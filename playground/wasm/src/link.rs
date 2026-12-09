@@ -34,12 +34,13 @@ pub enum UnitKind {
     Modula2,
     Hare,
     C3,
+    Zig,
 }
 
 impl UnitKind {
     /// A language whose files compile together into one program.
     pub fn is_frontend(self) -> bool {
-        matches!(self, Self::Modula2 | Self::Hare | Self::C3)
+        matches!(self, Self::Modula2 | Self::Hare | Self::C3 | Self::Zig)
     }
 
     /// The language's name, for a message.
@@ -50,6 +51,7 @@ impl UnitKind {
             Self::Modula2 => "Modula-2",
             Self::Hare => "Hare",
             Self::C3 => "C3",
+            Self::Zig => "Zig",
         }
     }
 }
@@ -67,24 +69,63 @@ pub struct ProjectFile {
 /// One unit per frontend language among `files`, holding all its files and
 /// named after its program module or its first file.
 pub fn frontend_units(files: &[ProjectFile], frontend: FrontendOptions) -> Vec<ProjectFile> {
-    [UnitKind::Modula2, UnitKind::Hare, UnitKind::C3]
-        .into_iter()
-        .filter_map(|kind| {
-            let members: Vec<&ProjectFile> = files.iter().filter(|f| f.kind == kind).collect();
-            let lead = (members.iter())
-                .find(|f| kind == UnitKind::Modula2 && is_m2_program(&f.content))
-                .or(members.first())?;
-            Some(ProjectFile {
-                name: lead.name.clone(),
-                content: lead.content.clone(),
-                kind,
-                group: (members.iter())
-                    .map(|f| (f.name.clone(), f.content.clone()))
-                    .collect(),
-                frontend,
+    [
+        UnitKind::Modula2,
+        UnitKind::Hare,
+        UnitKind::C3,
+        UnitKind::Zig,
+    ]
+    .into_iter()
+    .filter_map(|kind| {
+        let members: Vec<&ProjectFile> = files.iter().filter(|f| f.kind == kind).collect();
+        let lead = (members.iter())
+            .find(|f| match kind {
+                UnitKind::Modula2 => is_m2_program(&f.content),
+                UnitKind::Zig => f.name == "main.zig" || f.name.ends_with("/main.zig"),
+                _ => false,
             })
+            .or_else(|| {
+                (kind == UnitKind::Zig)
+                    .then(|| {
+                        members
+                            .iter()
+                            .find(|f| is_zig_root(&f.content, frontend.zig_test))
+                    })
+                    .flatten()
+            })
+            .or(members.first())?;
+        Some(ProjectFile {
+            name: lead.name.clone(),
+            content: lead.content.clone(),
+            kind,
+            group: (members.iter())
+                .map(|f| (f.name.clone(), f.content.clone()))
+                .collect(),
+            frontend,
         })
-        .collect()
+    })
+    .collect()
+}
+
+fn is_zig_root(text: &str, test_mode: bool) -> bool {
+    for line in text.lines() {
+        let s = line.trim_start();
+        if s.starts_with("//") {
+            continue;
+        }
+        if test_mode && (s.starts_with("test ") || s.starts_with("test\"")) {
+            return true;
+        }
+        if s.contains("fn main(")
+            || s.contains("fn _start(")
+            || s.contains("fn WinMain(")
+            || s.contains("fn DriverEntry(")
+            || s.contains("fn efi_main(")
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Whether a Modula-2 source is a program module: its first keyword is
@@ -251,6 +292,140 @@ fn c3_module_name(name: &str) -> String {
     }
 }
 
+/// Resolve a relative Zig `@import(...)` path against an in-memory project directory.
+fn resolve_zig_rel_path(from: &str, rel: &str) -> String {
+    let mut parts: Vec<&str> = match from.rsplit_once('/') {
+        Some((dir, _)) => dir.split('/').filter(|s| !s.is_empty()).collect(),
+        None => Vec::new(),
+    };
+    for seg in rel.split(['/', '\\']) {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            s => parts.push(s),
+        }
+    }
+    parts.join("/")
+}
+
+fn compile_zig(
+    unit: &ProjectFile,
+    target: Target,
+    virtual_files: &BTreeMap<String, Vec<u8>>,
+) -> Result<Program, C5Error> {
+    use badc::zig::{
+        self, BuildMode, CompileOptions as ZigOpts, FileId, LineMap, ModuleGraph, SourceFile,
+        ZigError,
+    };
+    // Place the root file (`unit.name`) at `FileId(0)` so sema treats it as root.
+    let mut ordered: Vec<(&str, &str)> = Vec::with_capacity(unit.group.len());
+    if let Some((n, s)) = unit.group.iter().find(|(n, _)| n == &unit.name) {
+        ordered.push((n.as_str(), s.as_str()));
+    }
+    for (n, s) in &unit.group {
+        if n != &unit.name {
+            ordered.push((n.as_str(), s.as_str()));
+        }
+    }
+    let maps: Vec<LineMap> = ordered.iter().map(|(_, s)| LineMap::new(s)).collect();
+    let diag = |e: &ZigError, fallback: usize| {
+        let k = e
+            .file
+            .as_ref()
+            .and_then(|f| ordered.iter().position(|(n, _)| *n == f))
+            .unwrap_or(fallback);
+        let line = maps[k].line_col(e.span.start).line;
+        frontend_error(zig_code(e.phase), ordered[k].0, line, &e.message)
+    };
+
+    let mut files: Vec<SourceFile> = Vec::with_capacity(ordered.len());
+    let mut path_to_id: BTreeMap<String, FileId> = BTreeMap::new();
+    let mut errors: Vec<Diagnostic> = Vec::new();
+    for (k, &(name, text)) in ordered.iter().enumerate() {
+        match zig::parse(text) {
+            Ok(ast) => {
+                let fid = FileId(files.len() as u32);
+                path_to_id.insert(name.to_string(), fid);
+                let stem = name.rsplit('/').next().unwrap_or(name);
+                let mod_name = if k == 0 {
+                    String::from("root")
+                } else {
+                    String::from(stem.strip_suffix(".zig").unwrap_or(stem))
+                };
+                files.push(SourceFile {
+                    name: mod_name,
+                    path: name.to_string(),
+                    ast,
+                    line_map: maps[k].clone(),
+                });
+            }
+            Err(errs) => errors.extend(errs.iter().map(|e| diag(e, k))),
+        }
+    }
+    if !errors.is_empty() {
+        return Err(C5Error::Compile(errors));
+    }
+
+    let mut named_modules: BTreeMap<String, FileId> = BTreeMap::new();
+    named_modules.insert(String::from("root"), FileId(0));
+    let mut relative_imports: BTreeMap<(FileId, String), FileId> = BTreeMap::new();
+    let mut embedded_files: BTreeMap<(FileId, String), Vec<u8>> = BTreeMap::new();
+    for (idx, sf) in files.iter().enumerate() {
+        let fid = FileId(idx as u32);
+        let (imports, embeds) = zig::collect_ast_imports(&sf.ast);
+        for imp in imports.into_iter().filter(|i| i.ends_with(".zig")) {
+            if let Some(&id) = path_to_id.get(&resolve_zig_rel_path(&sf.path, &imp)) {
+                relative_imports.insert((fid, imp), id);
+            }
+        }
+        for emb in embeds {
+            if let Some(bytes) = virtual_files.get(&resolve_zig_rel_path(&sf.path, &emb)) {
+                embedded_files.insert((fid, emb), bytes.clone());
+            }
+        }
+    }
+
+    let mode = unit.frontend.zig_mode.unwrap_or(BuildMode::Debug);
+    let mut opts = ZigOpts::default()
+        .with_target(target)
+        .with_stdlib(unit.frontend.zig_stdlib)
+        .with_test_mode(unit.frontend.zig_test)
+        .with_build_mode(mode);
+    opts.embedded_files = embedded_files;
+
+    let graph = ModuleGraph {
+        files,
+        named_modules,
+        relative_imports,
+    };
+    // A diagnostic in `builtin` or the bundled `std` names that module's line.
+    let added = |e: &ZigError| {
+        let file = e.file.as_deref()?;
+        let (path, source) = ["builtin", "std"]
+            .into_iter()
+            .find_map(|m| zig::added_module(m, &opts).filter(|(p, _)| *p == file))?;
+        let line = LineMap::new(&source).line_col(e.span.start).line;
+        Some(frontend_error(zig_code(e.phase), path, line, &e.message))
+    };
+    zig::compile_graph(graph, &opts).map_err(|errs| {
+        C5Error::Compile(
+            errs.iter()
+                .map(|e| added(e).unwrap_or_else(|| diag(e, 0)))
+                .collect(),
+        )
+    })
+}
+
+fn zig_code(phase: badc::zig::Phase) -> Code {
+    match phase {
+        badc::zig::Phase::Lex => Code::INVALID_TOKEN,
+        badc::zig::Phase::Parse => Code::SYNTAX,
+        _ => Code::INVALID_DECLARATION,
+    }
+}
+
 pub struct LinkedBuild {
     pub image: Vec<u8>,
     pub ssa_dump: String,
@@ -282,6 +457,7 @@ pub fn compile_unit(
         UnitKind::Modula2 => compile_modula2(file, target, hosted),
         UnitKind::Hare => compile_hare(file, target, &copts.diag),
         UnitKind::C3 => compile_c3(file, target),
+        UnitKind::Zig => compile_zig(file, target, &base_copts.files),
         UnitKind::HeaderOrData => Err(C5Error::Runtime(format!(
             "`{}` is not a compilable translation unit",
             file.name

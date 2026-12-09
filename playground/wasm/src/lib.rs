@@ -460,6 +460,8 @@ fn classify_file(name: &str, single_file_asm_override: Option<bool>) -> UnitKind
         UnitKind::Hare
     } else if matches!(ext, "c3" | "c3i") {
         UnitKind::C3
+    } else if ext == "zig" {
+        UnitKind::Zig
     } else if lower.ends_with(".c") {
         UnitKind::C
     } else if lower.ends_with(".s") || lower.ends_with(".asm") {
@@ -696,7 +698,7 @@ pub(crate) fn compile_interp_project(
 ) -> Result<CompiledInterp, (String, Vec<Diagnostic>)> {
     if units.is_empty() {
         return Err((
-            "badc: error: no compilable source files (.c, .mod, .ha, .c3) in project".into(),
+            "badc: error: no compilable source files (.c, .mod, .ha, .c3, .zig) in project".into(),
             Vec::new(),
         ));
     }
@@ -953,7 +955,7 @@ fn handle_request(req: &[u8]) -> u64 {
         return error_response(
             mode.as_str(),
             target.id_str(),
-            "badc: error: no compilable source files (.c, .s, .S, .mod, .ha, .c3) in project",
+            "badc: error: no compilable source files (.c, .s, .S, .mod, .ha, .c3, .zig) in project",
             None,
         );
     }

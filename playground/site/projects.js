@@ -63,7 +63,7 @@ export function isCompilableFilename(filename) {
   if (typeof filename !== "string") return false;
   if (filename.endsWith(".S") || filename.endsWith(".sx")) return true;
   const lower = filename.toLowerCase();
-  return /\.(?:c|s|asm|mod|m2|mi|def|ha|c3|c3i)$/.test(lower);
+  return /\.(?:c|s|asm|mod|m2|mi|def|ha|c3|c3i|zig)$/.test(lower);
 }
 
 export function defaultFilenameForLang(lang) {

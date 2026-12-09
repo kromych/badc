@@ -22,7 +22,7 @@ MODULE = HERE / "site" / "badc_playground.wasm"
 EXAMPLES = HERE / "examples"
 EXAMPLES_JS = HERE / "site" / "examples.js"
 # The languages an example may come in, in the order the page offers them.
-LANGS = ("c", "modula2", "hare", "c3", "asm")
+LANGS = ("c", "modula2", "hare", "c3", "zig", "asm")
 TARGET = "wasm32-unknown-unknown"
 # The wasm features rustc enables for the target, by its names, and the
 # wasm-opt flags that allow them. wasm-opt is told each one, so the result

@@ -519,6 +519,37 @@ fn int main() {
     return 0;
 }
 `,
+  zig: `// Zig with the bundled std and @import("builtin")
+const std = @import("std");
+const builtin = @import("builtin");
+
+fn fib(n: u32) u64 {
+    var a: u64 = 0;
+    var b: u64 = 1;
+    var i: u32 = 0;
+    while (i < n) : (i += 1) {
+        const t = a + b;
+        a = b;
+        b = t;
+    }
+    return a;
+}
+
+const limit: u32 = 10;
+
+pub fn main() !void {
+    const out = std.io.getStdOut().writer();
+    if (builtin.os.tag == .linux) {
+        try out.print("Hello from Zig on Linux!\\n", .{});
+    } else {
+        try out.print("Hello from Zig!\\n", .{});
+    }
+    var i: u32 = 0;
+    while (i <= limit) : (i += 1) {
+        try out.print("fib({d:2}) = {d}\\n", .{ i, fib(i) });
+    }
+}
+`,
 };
 
 // An example names a `target` only when it is bound to that target's OS; the
@@ -539,6 +570,7 @@ export const EXAMPLES = [
       modula2: { files: [{ name: "Fibonacci.mod", content: LANGUAGE_STARTERS.modula2 }] },
       hare: { files: [{ name: "main.ha", content: LANGUAGE_STARTERS.hare }] },
       c3: { files: [{ name: "main.c3", content: LANGUAGE_STARTERS.c3 }] },
+      zig: { files: [{ name: "main.zig", content: LANGUAGE_STARTERS.zig }] },
       asm: (target) => ({
         files: [{ name: "main.s", content: getAsmStarter(target) }],
         mode: "build",
@@ -731,6 +763,62 @@ fn int main() {
       },
     ],
   },
+  {
+    id: "zig-comptime-errors",
+    name: "Zig Comptime Generics & Error Unions",
+    mode: "run",
+    binaryKind: "exe",
+    flags: "-O",
+    files: [
+      {
+        name: "comptime_stack.zig",
+        content: `// Comptime generic stack, error unions, tagged unions, and @Vector reduction.
+const std = @import("std");
+
+const StackError = error{ Empty, Full };
+
+fn BoundedStack(comptime T: type, comptime cap: usize) type {
+    return struct {
+        items: [cap]T = undefined,
+        len: usize = 0,
+
+        pub fn push(self: *@This(), v: T) StackError!void {
+            if (self.len >= cap) return error.Full;
+            self.items[self.len] = v;
+            self.len += 1;
+        }
+
+        pub fn pop(self: *@This()) StackError!T {
+            if (self.len == 0) return error.Empty;
+            self.len -= 1;
+            return self.items[self.len];
+        }
+    };
+}
+
+pub fn main() !void {
+    const out = std.io.getStdOut().writer();
+    var stack = BoundedStack(i32, 4){};
+    var i: i32 = 1;
+    while (i <= 5) : (i += 1) {
+        stack.push(i * i) catch {
+            try out.print("stack full at {d}\\n", .{i});
+        };
+    }
+    try out.print("popped:", .{});
+    while (stack.pop()) |v| {
+        try out.print(" {d}", .{v});
+    } else |_| {}
+    try out.print("\\n", .{});
+
+    const a: @Vector(4, i32) = .{ 10, 20, 30, 40 };
+    const b: @Vector(4, i32) = .{ 1, 2, 3, 4 };
+    try out.print("dot = {d}\\n", .{@reduce(.Add, a * b)});
+}
+`,
+      },
+    ],
+  },
 ];
 
 // Precomputed set of every unmodified starter/example source so we never
@@ -773,7 +861,7 @@ export function exampleVariant(ex, lang, target) {
 
 /// The languages an example comes in, in the page's order.
 export function exampleLanguages(ex) {
-  return ["c", "modula2", "hare", "c3", "asm"].filter((l) => exampleVariant(ex, l, "linux-x64"));
+  return ["c", "modula2", "hare", "c3", "zig", "asm"].filter((l) => exampleVariant(ex, l, "linux-x64"));
 }
 
 export function isStarterSource(src) {

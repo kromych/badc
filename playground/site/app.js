@@ -3118,6 +3118,9 @@ function defaultContentForNewFile(name, existingFiles) {
     const firstHeader = existingFiles.find((f) => f.name.toLowerCase().endsWith(".h"));
     return firstHeader ? `#include "${firstHeader.name}"\n\n` : `/* ${name} */\n`;
   }
+  if (lower.endsWith(".zig")) {
+    return `// ${name}\n`;
+  }
   if (lower.endsWith(".c3") || lower.endsWith(".c3i")) {
     const mod = name.replace(/^.*\//, "").replace(/\.[^.]+$/, "").toLowerCase().replace(/[^a-z0-9_]/g, "_") || "helper";
     return `module ${mod};\n\n`;
@@ -3135,6 +3138,8 @@ function defaultContentForNewFile(name, existingFiles) {
 
 function defaultNewFilenameForLang(lang) {
   switch (lang) {
+    case "zig":
+      return "helper.zig";
     case "c3":
       return "helper.c3";
     case "hare":

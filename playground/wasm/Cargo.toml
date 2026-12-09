@@ -25,6 +25,7 @@ badc = { path = "../..", default-features = false, features = [
     "modula2",
     "hare",
     "c3",
+    "zig",
 ] }
 
 [profile.release]

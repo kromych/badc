@@ -1,4 +1,4 @@
-// Zero-dependency single-pass syntax highlighters for C, Hare, Modula-2, C3, and Asm.
+// Zero-dependency single-pass syntax highlighters for C, Hare, Modula-2, C3, Zig, and Asm.
 // Every highlighter is strictly O(n) and preserves all characters and newlines
 // verbatim so an overlaid <pre> aligns pixel-for-pixel with a <textarea>.
 
@@ -7,6 +7,7 @@ export const LANGUAGES = {
   hare: { label: "Hare", filename: "playground.ha" },
   modula2: { label: "Modula-2", filename: "playground.mod" },
   c3: { label: "C3", filename: "playground.c3" },
+  zig: { label: "Zig", filename: "playground.zig" },
   asm: { label: "Asm", filename: "playground.s" },
 };
 
@@ -20,8 +21,11 @@ export function langForFilename(filename, fallback = "c") {
     return "asm";
   }
   if (lower.endsWith(".ha")) return "hare";
-  if (lower.endsWith(".mod") || lower.endsWith(".def")) return "modula2";
+  if (lower.endsWith(".mod") || lower.endsWith(".def") || lower.endsWith(".m2") || lower.endsWith(".mi")) {
+    return "modula2";
+  }
   if (lower.endsWith(".c3") || lower.endsWith(".c3i")) return "c3";
+  if (lower.endsWith(".zig")) return "zig";
   return Object.hasOwn(LANGUAGES, fallback) ? fallback : "c";
 }
 
@@ -275,6 +279,12 @@ function highlightStringWithEscapes(src, start, end) {
           } else {
             break;
           }
+        }
+      } else if (next === 117 /* u */ && escEnd < end && src.charCodeAt(escEnd) === 123 /* { */) {
+        let j = escEnd + 1;
+        while (j < end && isHexDigit(src.charCodeAt(j))) j++;
+        if (j > escEnd + 1 && j < end && src.charCodeAt(j) === 125 /* } */) {
+          escEnd = j + 1;
         }
       } else if (next === 117 /* u */ || next === 85 /* U */) {
         const want = next === 117 ? 4 : 8;
@@ -1064,6 +1074,157 @@ export function highlightAsm(src) {
   return finalizeHtml(src, out);
 }
 
+const ZIG_KEYWORDS = new Set([
+  "addrspace", "align", "allowzero", "and", "asm", "async", "await", "break",
+  "callconv", "catch", "comptime", "const", "continue", "defer", "else", "enum",
+  "errdefer", "error", "export", "extern", "false", "fn", "for", "if", "inline",
+  "linksection", "noalias", "noinline", "nosuspend", "null", "opaque", "or",
+  "orelse", "packed", "pub", "resume", "return", "struct", "suspend", "switch",
+  "test", "threadlocal", "true", "try", "undefined", "union", "unreachable",
+  "usingnamespace", "var", "volatile", "while",
+]);
+
+const ZIG_TYPES = new Set([
+  "void", "bool", "noreturn", "type", "anytype", "anyerror", "anyopaque", "anyframe",
+  "comptime_int", "comptime_float", "isize", "usize",
+  "c_char", "c_short", "c_ushort", "c_int", "c_uint", "c_long", "c_ulong",
+  "c_longlong", "c_ulonglong", "c_longdouble",
+  "f16", "f32", "f64", "f80", "f128",
+]);
+
+function isZigIntType(word) {
+  if (word.length < 2) return false;
+  const first = word.charCodeAt(0);
+  if (first !== 105 /* i */ && first !== 117 /* u */) return false;
+  if (word.length > 6) return false;
+  if (word.length > 2 && word.charCodeAt(1) === 48 /* 0 */) return false;
+  let bits = 0;
+  for (let k = 1; k < word.length; k++) {
+    const c = word.charCodeAt(k);
+    if (c < 48 || c > 57) return false;
+    bits = bits * 10 + (c - 48);
+  }
+  return bits <= 65535;
+}
+
+export function highlightZig(src) {
+  const n = src.length;
+  let out = "";
+  let i = 0;
+
+  while (i < n) {
+    const ch = src.charCodeAt(i);
+
+    if (ch === 10) {
+      out += "\n";
+      i++;
+      continue;
+    }
+
+    if (ch === 32 || ch === 9 || ch === 13 || ch === 12) {
+      const end = scanSpaces(src, i);
+      out += src.slice(i, end);
+      i = end;
+      continue;
+    }
+
+    // Line / doc comment // ...
+    if (ch === 47 && i + 1 < n && src.charCodeAt(i + 1) === 47) {
+      const end = scanLineComment(src, i, false);
+      out += span("tok-cmt", src.slice(i, end));
+      i = end;
+      continue;
+    }
+
+    // Multiline string literal \\ ...
+    if (ch === 92 && i + 1 < n && src.charCodeAt(i + 1) === 92) {
+      const start = i;
+      while (i < n && src.charCodeAt(i) !== 10) i++;
+      out += span("tok-str", src.slice(start, i));
+      continue;
+    }
+
+    // Builtins (@import, @intCast, @Vector, ...) and @"quoted ident"
+    if (ch === 64 /* @ */ && i + 1 < n) {
+      const next = src.charCodeAt(i + 1);
+      if (isIdentStart(next, false)) {
+        const start = i;
+        i += 2;
+        while (i < n && isIdentPart(src.charCodeAt(i), false)) i++;
+        out += span("tok-pp", src.slice(start, i));
+        continue;
+      }
+      if (next === 34) {
+        const end = scanQuotedEscaped(src, i + 2, 34, false);
+        out += span("tok-str", src.slice(i, end));
+        i = end;
+        continue;
+      }
+    }
+
+    // Strings and char literals
+    if (ch === 34 || ch === 39) {
+      const end = scanQuotedEscaped(src, i + 1, ch, false);
+      out += highlightStringWithEscapes(src, i, end);
+      i = end;
+      continue;
+    }
+
+    // Numbers (0x, 0o, 0b, _ separators, floats)
+    if (isDigit(ch)) {
+      const end = scanCommonNumber(src, i, 95 /* _ */, true);
+      out += span("tok-num", src.slice(i, end));
+      i = end;
+      continue;
+    }
+
+    if (isIdentStart(ch, false)) {
+      const start = i;
+      i++;
+      while (i < n && isIdentPart(src.charCodeAt(i), false)) i++;
+      const word = src.slice(start, i);
+
+      if (ZIG_KEYWORDS.has(word)) {
+        out += span("tok-kw", word);
+      } else if (ZIG_TYPES.has(word) || isZigIntType(word)) {
+        out += span("tok-type", word);
+      } else if (isFollowedByParen(src, i)) {
+        out += span("tok-fn", word);
+      } else if (isAllCaps(word)) {
+        out += span("tok-macro", word);
+      } else if (isPascalType(word)) {
+        out += span("tok-type", word);
+      } else {
+        out += escapeHtml(word);
+      }
+      continue;
+    }
+
+    if (ch === 46 && i + 1 < n && src.charCodeAt(i + 1) === 46) {
+      const start = i;
+      while (i < n && src.charCodeAt(i) === 46) i++;
+      out += span("tok-op", src.slice(start, i));
+      continue;
+    }
+
+    if ("+-*/%&|^~!=<>?:".includes(src[i])) {
+      const start = i;
+      i++;
+      while (i < n && "+-*/%&|^~!=<>?:".includes(src[i])) {
+        if (src.charCodeAt(i) === 47 && i + 1 < n && src.charCodeAt(i + 1) === 47) break;
+        i++;
+      }
+      out += span("tok-op", src.slice(start, i));
+      continue;
+    }
+
+    out += escapeHtml(src[i]);
+    i++;
+  }
+
+  return finalizeHtml(src, out);
+}
+
 export function highlightCode(src, lang = "c") {
   switch (lang) {
     case "asm":
@@ -1074,6 +1235,8 @@ export function highlightCode(src, lang = "c") {
       return highlightHare(src);
     case "c3":
       return highlightC3(src);
+    case "zig":
+      return highlightZig(src);
     default:
       return highlightC(src);
   }

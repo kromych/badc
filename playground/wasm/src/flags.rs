@@ -185,14 +185,17 @@ impl BinaryKind {
     }
 }
 
-/// How the frontends compile a project's Modula-2 and C3 files: the CLI's
-/// `--m2-dialect=`, `--m2-checks` / `--m2-no-checks` and `--c3-checks` /
-/// `--c3-no-checks`.
+/// How the frontends compile a project's Modula-2, C3 and Zig files: the
+/// CLI's `--m2-dialect=`, `--m2-checks` / `--m2-no-checks`, `--c3-checks` /
+/// `--c3-no-checks`, `--zig-no-stdlib`, `--zig-test` and `--zig-mode=`.
 #[derive(Clone, Copy, Debug)]
 pub struct FrontendOptions {
     pub m2_dialect: badc::m2::Dialect,
     pub m2_checks: bool,
     pub c3_checks: bool,
+    pub zig_stdlib: bool,
+    pub zig_test: bool,
+    pub zig_mode: Option<badc::zig::BuildMode>,
 }
 
 impl Default for FrontendOptions {
@@ -201,6 +204,9 @@ impl Default for FrontendOptions {
             m2_dialect: badc::m2::Dialect::Iso,
             m2_checks: true,
             c3_checks: true,
+            zig_stdlib: true,
+            zig_test: false,
+            zig_mode: None,
         }
     }
 }
@@ -471,6 +477,8 @@ pub fn parse_cli_flags(
             "--m2-no-checks" => frontend.m2_checks = false,
             "--c3-checks" => frontend.c3_checks = true,
             "--c3-no-checks" => frontend.c3_checks = false,
+            "--zig-no-stdlib" => frontend.zig_stdlib = false,
+            "--zig-test" => frontend.zig_test = true,
             "--trace" => trace = true,
             "--dump-ssa" => dump_ssa = true,
             "--explain" => {
@@ -632,6 +640,20 @@ pub fn parse_cli_flags(
                         ));
                     }
                 };
+            }
+            _ if arg.starts_with("--zig-mode=") => {
+                use badc::zig::BuildMode;
+                frontend.zig_mode = Some(match &arg["--zig-mode=".len()..] {
+                    "debug" | "Debug" => BuildMode::Debug,
+                    "release-safe" | "ReleaseSafe" => BuildMode::ReleaseSafe,
+                    "release-fast" | "ReleaseFast" => BuildMode::ReleaseFast,
+                    "release-small" | "ReleaseSmall" => BuildMode::ReleaseSmall,
+                    other => {
+                        return Err(format!(
+                            "unknown Zig mode `{other}` (debug, release-safe, release-fast, release-small)"
+                        ));
+                    }
+                });
             }
             _ if arg.starts_with("--subsystem=") => {
                 let kind = &arg["--subsystem=".len()..];

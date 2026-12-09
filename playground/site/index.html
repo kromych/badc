@@ -231,6 +231,7 @@
                 <label class="lang-radio"><input type="radio" name="lang" value="hare" /><span>Hare</span></label>
                 <label class="lang-radio"><input type="radio" name="lang" value="modula2" /><span>Modula-2</span></label>
                 <label class="lang-radio"><input type="radio" name="lang" value="c3" /><span>C3</span></label>
+                <label class="lang-radio"><input type="radio" name="lang" value="zig" /><span>Zig</span></label>
                 <label class="lang-radio"><input type="radio" name="lang" value="asm" /><span>Asm</span></label>
               </div>
               <span id="size-meter" class="size-meter" title="Maximum source size is 32768 UTF-8 bytes (32 KiB)">0 / 32768 B</span>
@@ -249,13 +250,13 @@
               spellcheck="false"
               autocomplete="off"
               autocapitalize="off"
-              placeholder="helper.c, util.h, fast.S"
+              placeholder="helper.c, util.zig, fast.S"
               aria-label="New filename"
             />
             <button id="new-file-ok" type="button" class="btn btn-sm btn-primary">Add</button>
             <button id="new-file-cancel" type="button" class="btn btn-sm btn-ghost" aria-label="Cancel">&times;</button>
           </div>
-          <button id="add-file-btn" type="button" class="btn btn-sm btn-ghost file-add-btn" title="Add a file (.c, .h, .s, .S) to compile or #include">+ File</button>
+          <button id="add-file-btn" type="button" class="btn btn-sm btn-ghost file-add-btn" title="Add a file (.c, .h, .zig, .c3, .ha, .mod, .s, .S) to the project">+ File</button>
           <button id="bp-toggle-btn" type="button" class="btn btn-sm btn-ghost" aria-pressed="false" aria-keyshortcuts="F9" title="Toggle a breakpoint on the cursor's line (F9)"><span class="btn-icon dbg-dot-icon" aria-hidden="true">&#9679;</span> Breakpoint</button>
         </div>
         <div id="editor-readonly-bar" class="editor-readonly-bar hidden" role="status">
@@ -602,8 +603,8 @@
         <li><strong>Debugger:</strong> Click any line number in the gutter to set breakpoints across files. Starting <em>Debug</em> runs to the first breakpoint (or pauses at the entry of <code>main</code> when no breakpoints are set). Inspect call stack frames, parameters, locals, globals, structs, bitfields, arrays, C-strings, and dereferenceable pointers, or inspect live stack and variables after a runtime fault.</li>
         <li><strong>Binary:</strong> Choose Executable, Shared Library (<code>.so</code>/<code>.dylib</code>/<code>.dll</code>), Relocatable Object (<code>.o</code>), Windows GUI (<code>.exe</code>), Kernel Driver (<code>.sys</code>), NT Native (<code>.exe</code>), UEFI (<code>.efi</code>/<code>.rom</code>), Freestanding ELF, or macOS Bundle (<code>.bundle</code>).</li>
         <li><strong>Starters &amp; Projects:</strong> On first visit (or while holding an unmodified starter), switching Platform or Binary loads a matching compiling starter. Use the <strong>Project</strong> bar to create, rename, switch, or delete named multi-file projects persisted in <code>localStorage</code> (~5 MiB per origin), export a project via <strong>JSON &darr;</strong> (<code>Shift+click</code> to back up all projects) or <strong>ZIP &darr;</strong>, and restore via <strong>Import</strong> (<code>.json</code> or <code>.zip</code>).</li>
-        <li><strong>Multi-file Compilation &amp; Linking:</strong> Click <strong>+ File</strong> to add <code>.c</code>, <code>.h</code>, <code>.s</code>, or preprocessed <code>.S</code> files (double-click a tab to rename). <code>#include "local.h"</code> resolves project headers automatically; multi-file C projects execute directly in the SSA interpreter (<strong>Run</strong>), and mixed C + Assembly projects compile and link into native ELF / Mach-O / PE32+ binaries (or merged <code>.o</code> via relocatable link).</li>
-        <li><strong>Languages:</strong> A file's extension picks its compiler: C (<code>.c</code>), assembly (<code>.s</code>, <code>.S</code>, <code>.asm</code>), and badc's frontends for Modula-2 (<code>.mod</code>, <code>.def</code>, <code>.m2</code>, <code>.mi</code>), Hare (<code>.ha</code>) and C3 (<code>.c3</code>, <code>.c3i</code>). A language's files compile together into one program, which runs, lists, and links like a C unit. Hare's standard library is not bundled: Hare programs call the C library through <code>@symbol</code> declarations.</li>
+        <li><strong>Multi-file Compilation &amp; Linking:</strong> Click <strong>+ File</strong> to add <code>.c</code>, <code>.h</code>, <code>.zig</code>, <code>.c3</code>, <code>.ha</code>, <code>.mod</code>, <code>.def</code>, <code>.s</code>, or preprocessed <code>.S</code> files (double-click a tab to rename). Local includes and imports resolve across project files; multi-file projects execute directly in the SSA interpreter (<strong>Run</strong>) and debugger, and mixed source + Assembly projects compile and link into native ELF / Mach-O / PE32+ binaries (or merged <code>.o</code> via relocatable link).</li>
+        <li><strong>Languages:</strong> A file's extension picks its compiler: C (<code>.c</code>), assembly (<code>.s</code>, <code>.S</code>, <code>.asm</code>), and badc's frontends for Modula-2 (<code>.mod</code>, <code>.def</code>, <code>.m2</code>, <code>.mi</code>), Hare (<code>.ha</code>), C3 (<code>.c3</code>, <code>.c3i</code>) and Zig (<code>.zig</code>). A language's files compile together into one program, which runs, lists, and links like a C unit. Hare's standard library is not bundled: Hare programs call the C library through <code>@symbol</code> declarations.</li>
         <li><strong>Settings</strong> (&#9881;&#xFE0E;): the color scheme (<em>System</em> follows the device's light or dark appearance and its increased-contrast setting), the interface scale, the editor's font and size, and the time limit for a compile or a run; they are kept in this browser.</li>
         <li><strong>Source &harr; Assembly Line Tracking:</strong> In <em>Assembly (-S)</em> and <em>SSA IR</em> modes, compiled instructions are color-linked to their originating source lines across files (hover or click either pane to highlight/jump; toggle with <strong>Lines</strong>). Tracking clears immediately when you edit a file until the next compile.</li>
       </ul>
@@ -628,6 +629,7 @@
       <p class="modal-code-list">
         <code>--m2-dialect=iso|pim|gm2-iso|gm2-pim</code> <code>--m2-no-checks</code>
         <code>--c3-no-checks</code>
+        <code>--zig-test</code> <code>--zig-mode=debug|release-safe|release-fast|release-small</code>
       </p>
 
       <h3>Sharing &amp; Limits</h3>
@@ -753,7 +755,7 @@
     </div>
     <div class="modal-body modal-prose">
       <p>
-        <strong>badc playground</strong> is a zero-backend, client-side C17/C23, Modula-2, Hare and C3 compiler, SSA interpreter,
+        <strong>badc playground</strong> is a zero-backend, client-side C17/C23, Modula-2, Hare, C3 and Zig compiler, SSA interpreter,
         assembly explorer, and cross-platform native binary builder running
         <a href="https://github.com/kromych/badc" target="_blank" rel="noopener noreferrer"><code>badc</code></a>
         compiled to WebAssembly (<code>wasm32-unknown-unknown</code>).
@@ -769,7 +771,7 @@
         </div>
         <div>
           <dt>Languages</dt>
-          <dd>C &amp; Asm, and Modula-2 (ISO, PIM, gm2), Hare 0.26 and C3 through badc's frontends</dd>
+          <dd>C &amp; Asm, and Modula-2 (ISO, PIM, gm2), Hare 0.26, C3 and Zig through badc's frontends</dd>
         </div>
         <div>
           <dt>Privacy</dt>

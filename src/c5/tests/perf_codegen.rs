@@ -12492,3 +12492,24 @@ long diff24(const struct s24 *p, const struct s24 *q) { return p - q; }
         "exact ptrdiff should not emit idiv/mulh: {x64_24:x?}"
     );
 }
+
+#[test]
+fn void_conditional_call_tail_calls_through_empty_return() {
+    const SRC: &str = "\
+extern void slow(long x);
+void fast_or_slow(long x) {
+    if (x) slow(x);
+}
+";
+    let x = x64(SRC, "fast_or_slow");
+    assert!(
+        !x.iter().any(|i| i.op == 0xe8),
+        "x64 void conditional call should tail-call (jmp, not call): {x:x?}"
+    );
+    let a = a64(SRC, "fast_or_slow");
+    // `bl` has top 6 bits 100101 (0x9400_0000); tail-call `b` is 0x1400_0000.
+    assert!(
+        !a.iter().any(|&w| w & 0xFC00_0000 == 0x9400_0000),
+        "a64 void conditional call should tail-call (b, not bl): {a:08x?}"
+    );
+}

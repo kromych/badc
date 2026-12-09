@@ -60,12 +60,12 @@ Disassembly of section .text:
                	retq
 
 <quicksort>:
+               	cmpl	%edx, %esi
+               	jge	<addr>
                	subq	$0x20, %rsp
                	pushq	%rbx
                	movslq	%esi, %rcx
                	movslq	%edx, %rdx
-               	cmpl	%edx, %ecx
-               	jge	<addr>
                	movl	(%rdi,%rdx,4), %r9d
                	leaq	-0x1(%rcx), %rax
                	movq	%rcx, %rsi
@@ -98,9 +98,9 @@ Disassembly of section .text:
                	movq	0x18(%rsp), %rdi
                	movq	0x10(%rsp), %rdx
                	leal	0x1(%rbx), %esi
-               	callq	<addr>
                	popq	%rbx
                	addq	$0x20, %rsp
+               	jmp	<addr>
                	retq
 
 <main>:

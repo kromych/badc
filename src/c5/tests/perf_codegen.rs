@@ -9866,6 +9866,44 @@ long s = 0; for (long i = 0; i < n; i++) s += a[i] * (x * y + 3); return s; }\n"
     );
 }
 
+/// A bit count and a floating negation of a parameter are computed once
+/// before the loop that reads them, as the arithmetic they stand for is:
+/// `popcnt` / `cnt` and `xorpd` / `fneg` precede the loop head.
+#[test]
+fn invariant_bit_count_and_fneg_are_computed_before_the_loop() {
+    const SRC: &str = "long pop(long *a, long n, unsigned long x) {\n\
+long s = 0; for (long i = 0; i < n; i++) s += a[i] * __builtin_popcountl(x); return s; }\n\
+double neg(double *a, long n, double x) {\n\
+double s = 0; for (long i = 0; i < n; i++) s += a[i] * -x; return s; }\n";
+    // x86-64: the target of the backward `jcc`.
+    for (name, op) in [("pop", 0x0FB8), ("neg", 0x0F57)] {
+        let x = x64(SRC, name);
+        let back = x.iter().find(|i| i.is_jcc() && i.imm < 0).expect("loop");
+        let head = x.iter().position(|i| i.at == back.target());
+        let at = x.iter().rposition(|i| i.op == op);
+        assert!(
+            matches!((at, head), (Some(a), Some(h)) if a < h),
+            "{name}: the invariant operation is in the loop: {x:x?}"
+        );
+    }
+    // AArch64: the target of the backward `b.cond`; `cnt vD.8b` and `fneg dD`.
+    for (name, mask, bits) in [
+        ("pop", 0xBFFF_FC00, 0x0E20_5800),
+        ("neg", 0xFFFF_FC00, 0x1E61_4000),
+    ] {
+        let ws = a64(SRC, name);
+        let head = ws.iter().enumerate().find_map(|(i, &w)| {
+            let imm = (((w >> 5) & 0x7_FFFF) << 13) as i32 >> 13;
+            (w & 0xFF00_0010 == 0x5400_0000 && imm < 0).then(|| (i as i32 + imm) as usize)
+        });
+        let at = ws.iter().rposition(|&w| w & mask == bits);
+        assert!(
+            matches!((at, head), (Some(a), Some(h)) if a < h),
+            "{name}: the invariant operation is in the loop: {ws:08x?}"
+        );
+    }
+}
+
 /// Rows of a 56-byte struct indexed by two counters: row `i`'s position and
 /// mass are read once before the inner loop, whose stores reach only the
 /// velocity fields of rows `i` and `j`. Row `j`'s position and mass are one

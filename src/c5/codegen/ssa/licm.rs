@@ -891,7 +891,17 @@ fn invariant_op(func: &FunctionSsa, v: ValueId) -> bool {
                     && rhs_imm != 0
                     && rhs_imm != -1)
         }
-        Inst::Extend { .. } | Inst::Neg(_) | Inst::VecSplat { .. } | Inst::VecConst { .. } => true,
+        Inst::Extend { .. }
+        | Inst::Neg(_)
+        | Inst::Fneg(_)
+        | Inst::MulAdd { .. }
+        | Inst::ShiftOp { .. }
+        | Inst::BitField { .. }
+        | Inst::Bswap { .. }
+        | Inst::BitCount { .. }
+        | Inst::VecSplat { .. }
+        | Inst::VecConst { .. } => true,
+        Inst::Fma { .. } if !func.fenv_access => true,
         Inst::FpCast {
             kind: FpCastKind::FpBits | FpCastKind::BitsFp,
             ..

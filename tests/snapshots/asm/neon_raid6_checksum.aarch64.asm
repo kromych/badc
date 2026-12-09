@@ -169,50 +169,50 @@ Disassembly of section .text:
                	str	x20, [sp, #-0x80]!
                	stp	x29, x30, [sp, #0x70]
                	add	x29, sp, #0x70
-               	mov	x6, #0x0                // =0
+               	mov	x8, #0x0                // =0
                	mov	x1, #0x7                // =7
                	mov	x2, #0xd                // =13
                	mov	x10, #0x43              // =67
-               	adrp	x7, <page>
-               	add	x7, x7, <lo12>
+               	adrp	x9, <page>
+               	add	x9, x9, <lo12>
                	sub	x11, x29, #0x38
                	mov	x0, #0x0                // =0
-               	mul	x3, x6, x10
-               	add	x4, x7, x6, lsl #9
-               	madd	x5, x0, x2, x3
-               	asr	x8, x0, #3
-               	madd	x5, x8, x1, x5
+               	add	x3, x9, x8, lsl #9
+               	mul	x4, x8, x10
+               	madd	x5, x0, x2, x4
+               	asr	x6, x0, #3
+               	madd	x5, x6, x1, x5
                	add	x5, x5, #0x1
                	and	x5, x5, #0xff
-               	strb	w5, [x4, x0]
+               	strb	w5, [x3, x0]
                	add	x5, x0, #0x1
-               	madd	x8, x5, x2, x3
-               	asr	x9, x5, #3
-               	madd	x8, x9, x1, x8
-               	add	x8, x8, #0x1
-               	and	x8, x8, #0xff
-               	strb	w8, [x4, x5]
+               	madd	x6, x5, x2, x4
+               	asr	x7, x5, #3
+               	madd	x6, x7, x1, x6
+               	add	x6, x6, #0x1
+               	and	x6, x6, #0xff
+               	strb	w6, [x3, x5]
                	add	x5, x0, #0x2
-               	madd	x8, x5, x2, x3
-               	asr	x9, x5, #3
-               	madd	x8, x9, x1, x8
-               	add	x8, x8, #0x1
-               	and	x8, x8, #0xff
-               	strb	w8, [x4, x5]
+               	madd	x6, x5, x2, x4
+               	asr	x7, x5, #3
+               	madd	x6, x7, x1, x6
+               	add	x6, x6, #0x1
+               	and	x6, x6, #0xff
+               	strb	w6, [x3, x5]
                	add	x5, x0, #0x3
-               	madd	x8, x5, x2, x3
-               	asr	x9, x5, #3
-               	madd	x8, x9, x1, x8
-               	add	x8, x8, #0x1
-               	and	x8, x8, #0xff
-               	strb	w8, [x4, x5]
+               	madd	x6, x5, x2, x4
+               	asr	x7, x5, #3
+               	madd	x6, x7, x1, x6
+               	add	x6, x6, #0x1
+               	and	x6, x6, #0xff
+               	strb	w6, [x3, x5]
                	add	x0, x0, #0x4
                	cmp	w0, #0x200
                	b.lt	<addr>
-               	add	x0, x7, x6, lsl #9
-               	str	x0, [x11, x6, lsl #3]
-               	add	x6, x6, #0x1
-               	cmp	w6, #0x7
+               	add	x0, x9, x8, lsl #9
+               	str	x0, [x11, x8, lsl #3]
+               	add	x8, x8, #0x1
+               	cmp	w8, #0x7
                	b.lt	<addr>
                	adrp	x5, <page>
                	add	x5, x5, <lo12>

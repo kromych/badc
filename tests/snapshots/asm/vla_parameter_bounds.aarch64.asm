@@ -16,31 +16,31 @@ Disassembly of section .text:
 <pointer>:
                	sxtw	x7, w0
                	sxtw	x1, w1
-               	lsl	x5, x1, #2
-               	mul	x8, x7, x5
-               	mov	x4, #0x0                // =0
-               	mov	x0, x4
-               	cmp	w4, w7
+               	lsl	x8, x1, #2
+               	mul	x9, x7, x8
+               	mov	x6, #0x0                // =0
+               	mov	x0, x6
+               	cmp	w6, w7
                	b.ge	<addr>
                	mov	x3, #0x0                // =0
+               	madd	x4, x6, x8, x2
                	cmp	w3, w1
                	b.ge	<addr>
-               	madd	x6, x4, x5, x2
-               	ldrsw	x6, [x6, x3, lsl #2]
-               	add	x0, x0, x6
+               	ldrsw	x5, [x4, x3, lsl #2]
+               	add	x0, x0, x5
                	add	x3, x3, #0x1
                	cmp	w3, w1
                	b.lt	<addr>
-               	add	x4, x4, #0x1
-               	cmp	w4, w7
+               	add	x6, x6, #0x1
+               	cmp	w6, w7
                	b.lt	<addr>
                	mul	x2, x7, x1
                	sxtw	x2, w2
                	lsl	x2, x2, #2
-               	cmp	x8, x2
+               	cmp	x9, x2
                	b.ne	<addr>
                	lsl	x1, x1, #2
-               	cmp	x5, x1
+               	cmp	x8, x1
                	b.ne	<addr>
                	ret
                	mov	x0, #-0x1               // =-1
@@ -212,18 +212,18 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x2
                	b.lt	<addr>
-               	sub	x3, x29, #0x108
-               	mov	x2, #0x0                // =0
-               	mov	x1, x2
+               	sub	x5, x29, #0x108
+               	mov	x4, #0x0                // =0
+               	mov	x1, x4
+               	add	x2, x5, x4, lsl #4
                	mov	x0, #0x0                // =0
-               	add	x4, x3, x2, lsl #4
-               	ldrsw	x4, [x4, x0, lsl #2]
-               	add	x1, x1, x4
+               	ldrsw	x3, [x2, x0, lsl #2]
+               	add	x1, x1, x3
                	add	x0, x0, #0x1
                	cmp	w0, #0x4
                	b.lt	<addr>
-               	add	x2, x2, #0x1
-               	cmp	w2, #0x3
+               	add	x4, x4, #0x1
+               	cmp	w4, #0x3
                	b.lt	<addr>
                	cmp	w1, #0x8a
                	b.eq	<addr>

@@ -114,28 +114,28 @@ Disassembly of section .text:
                	ret
 
 <wrapped>:
-               	sxtw	x5, w0
-               	cmp	w5, #0x0
+               	sxtw	x3, w0
+               	cmp	w3, #0x0
                	b.lt	<addr>
-               	cmp	w5, #0x7
+               	cmp	w3, #0x7
                	b.le	<addr>
                	mov	x0, #-0x1               // =-1
                	ret
                	mov	x0, #0x0                // =0
-               	adrp	x3, <page>
-               	add	x3, x3, <lo12>
-               	mov	x4, #0x38               // =56
-               	madd	x5, x5, x4, x3
-               	add	x6, x1, #0x1
+               	adrp	x4, <page>
+               	add	x4, x4, <lo12>
+               	mov	x5, #0x38               // =56
+               	madd	x3, x3, x5, x4
+               	add	x1, x1, #0x1
+               	madd	x4, x1, x5, x4
                	mov	x1, x0
                	cmp	w0, w2
                	b.ge	<addr>
-               	ldr	x7, [x5, #0x8]
-               	add	x1, x1, x7
-               	madd	x7, x6, x4, x3
-               	add	x8, x0, #0x64
-               	sxtw	x8, w8
-               	str	x8, [x7]
+               	ldr	x5, [x3, #0x8]
+               	add	x1, x1, x5
+               	add	x5, x0, #0x64
+               	sxtw	x5, w5
+               	str	x5, [x4]
                	add	x0, x0, #0x1
                	cmp	w0, w2
                	b.lt	<addr>

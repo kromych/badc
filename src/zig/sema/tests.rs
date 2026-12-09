@@ -132,3 +132,36 @@ fn an_embedded_file_is_found_by_its_embedding_file() {
     let errs = analyze_with(elsewhere).expect_err("not embedded from this file");
     assert_eq!(errs[0].message, "cannot embed `data.bin`: no such file");
 }
+
+/// Each namespace is scanned once it exists: its comptime blocks run, its
+/// exported functions are analyzed, and in test mode its tests join the suite.
+#[test]
+fn every_namespace_runs_its_comptime_blocks_exports_and_tests() {
+    let src = "const S = struct {\n\
+                   export fn inner() u32 { return 1; }\n\
+                   test \"nested\" {}\n\
+                   const T = struct { comptime { if (false) @compileError(\"x\"); } test \"deeper\" {} };\n\
+                   comptime { _ = T; }\n\
+               };\n\
+               comptime { _ = S; }\n\
+               test \"top\" {}";
+    let hir = analyze_source(src).expect("analyze");
+    assert!(hir.fns.iter().any(|f| f.name == "inner" && f.is_exported));
+    let file = SourceFile {
+        name: "main".into(),
+        path: "main.zig".into(),
+        ast: parse(src).expect("parse"),
+        line_map: LineMap::new(src),
+    };
+    let mut config = config();
+    config.test_mode = true;
+    let hir = analyze(vec![file], config).expect("analyze tests");
+    let mut names: Vec<_> = hir.tests.iter().map(|t| t.name.as_str()).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["deeper", "nested", "top"]);
+    let errs = analyze_source(
+        "const S = struct { comptime { @compileError(\"ran\"); } };\ncomptime { _ = S; }",
+    )
+    .expect_err("nested comptime block");
+    assert_eq!(errs[0].message, "ran");
+}

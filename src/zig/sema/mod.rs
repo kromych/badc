@@ -268,13 +268,8 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
         .unwrap_or(FileId(0));
     let root_cid = sema.ensure_file_container(root_file);
 
-    // Run top-level comptime blocks in root file (e.g. `comptime { _ = @import("..."); }`).
-    sema.run_container_comptime_blocks(root_cid);
-
     let mut entry_fn = None;
-    if sema.config.test_mode {
-        sema.collect_and_analyze_tests(root_cid);
-    } else {
+    if !sema.config.test_mode {
         // Resolve `main` if present in root container.
         if let Some(binding) = sema.resolve_container_decl(root_cid, "main", Span::DUMMY) {
             match binding {
@@ -289,16 +284,31 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
                 }
             }
         }
-        // Also instantiate any `export fn` and `export var` declarations in root
-        sema.analyze_root_exports(root_cid);
     }
 
-    // Drain monomorphized function body queue (new instantiations may push more).
+    // Scan each namespace once it exists, as Zig does: its comptime blocks
+    // run, its exported declarations are analyzed, and in test mode the tests
+    // of the main module's namespaces join the suite. Scanning and function
+    // bodies create more namespaces.
+    let main_files = sema.main_module_files(root_file);
+    let mut scanned = 0usize;
     let mut cursor = 0usize;
-    while cursor < sema.fn_pending_bodies.len() {
-        let pending = sema.fn_pending_bodies[cursor].clone();
-        cursor += 1;
-        sema.analyze_fn_body(pending);
+    loop {
+        if scanned < sema.containers.len() {
+            let cid = ContainerId(scanned as u32);
+            scanned += 1;
+            sema.run_container_comptime_blocks(cid);
+            sema.analyze_container_exports(cid);
+            if sema.config.test_mode && main_files.contains(&sema.containers[cid.0 as usize].file) {
+                sema.analyze_container_tests(cid);
+            }
+        } else if cursor < sema.fn_pending_bodies.len() {
+            let pending = sema.fn_pending_bodies[cursor].clone();
+            cursor += 1;
+            sema.analyze_fn_body(pending);
+        } else {
+            break;
+        }
     }
 
     // Finalize layouts for every instantiated container before lowering to HIR/IR.
@@ -927,9 +937,9 @@ impl Sema {
         }
     }
 
-    fn analyze_root_exports(&mut self, root_cid: ContainerId) {
-        let file = self.containers[root_cid.0 as usize].file;
-        let members = self.containers[root_cid.0 as usize].members.clone();
+    fn analyze_container_exports(&mut self, cid: ContainerId) {
+        let file = self.containers[cid.0 as usize].file;
+        let members = self.containers[cid.0 as usize].members.clone();
         for m in members {
             if let ContainerMember::Decl(did) = m {
                 let decl = self.files[file.0 as usize].ast.decl(did).clone();
@@ -937,13 +947,13 @@ impl Sema {
                     DeclKind::Fn(f) if f.proto.linkage == LinkageKind::Export => {
                         let key = FnTemplateKey {
                             file,
-                            container: root_cid,
+                            container: cid,
                             decl: did,
                         };
                         let _ = self.instantiate_fn(&key, &[], CallSite::root(file, f.span));
                     }
                     DeclKind::Var(v) if v.linkage == LinkageKind::Export => {
-                        let _ = self.resolve_container_decl(root_cid, &v.name, v.span);
+                        let _ = self.resolve_container_decl(cid, &v.name, v.span);
                     }
                     _ => {}
                 }
@@ -951,55 +961,37 @@ impl Sema {
         }
     }
 
-    fn collect_and_analyze_tests(&mut self, root_cid: ContainerId) {
-        // Discover tests in root file and transitively imported user files (excluding bundled std/builtin).
-        let mut visited_files = BTreeSet::new();
-        let mut queue = vec![root_cid];
-        while let Some(cid) = queue.pop() {
-            let file = self.containers[cid.0 as usize].file;
-            if !visited_files.insert(file) {
-                continue;
-            }
-            let fname = self.files[file.0 as usize].name.clone();
-            if fname == "std" || fname == "builtin" || fname.starts_with("<std") {
-                continue;
-            }
-            self.run_container_comptime_blocks(cid);
-            // Collect tests from this file and its nested containers.
-            let members = self.containers[cid.0 as usize].members.clone();
-            for m in &members {
-                match m {
-                    ContainerMember::Test(td) => {
-                        let tname = td
-                            .name
-                            .clone()
-                            .unwrap_or_else(|| format!("test_{}", self.hir_tests.len()));
-                        if let Some(ref flt) = self.config.test_filter
-                            && !tname.contains(flt.as_str())
-                        {
-                            continue;
-                        }
-                        self.analyze_test_decl(file, cid, tname, td.body, td.span);
-                    }
-                    ContainerMember::Decl(did) => {
-                        // Also check if top-level const references `@import(...)` or a struct with tests
-                        let decl = self.files[file.0 as usize].ast.decl(*did).clone();
-                        if let DeclKind::Var(v) = decl.kind
-                            && v.is_const
-                            && let Some(init) = v.init
-                            && let ExprKind::BuiltinCall { ref name, .. } =
-                                self.files[file.0 as usize].ast.expr(init).kind
-                            && name == "import"
-                            && let Some(DeclBinding::Comptime(cv)) =
-                                self.resolve_container_decl(cid, &v.name, v.span)
-                            && let Some(tid) = cv.val.as_type()
-                            && let Some(ncid) = self.types.container_id_of(tid)
-                        {
-                            queue.push(ncid);
-                        }
-                    }
-                    _ => {}
+    /// The files of the root's module: the root and the files it reaches
+    /// through relative imports, which name no other module.
+    fn main_module_files(&self, root: FileId) -> BTreeSet<FileId> {
+        let mut files = BTreeSet::from([root]);
+        let mut queue = vec![root];
+        while let Some(f) = queue.pop() {
+            for (&(from, _), &to) in &self.config.relative_imports {
+                if from == f && files.insert(to) {
+                    queue.push(to);
                 }
+            }
+        }
+        files
+    }
+
+    fn analyze_container_tests(&mut self, cid: ContainerId) {
+        let file = self.containers[cid.0 as usize].file;
+        let members = self.containers[cid.0 as usize].members.clone();
+        for m in &members {
+            if let ContainerMember::Test(td) = m {
+                let tname = td
+                    .name
+                    .clone()
+                    .unwrap_or_else(|| format!("test_{}", self.hir_tests.len()));
+                if let Some(ref flt) = self.config.test_filter
+                    && td.name.is_some()
+                    && !tname.contains(flt.as_str())
+                {
+                    continue;
+                }
+                self.analyze_test_decl(file, cid, tname, td.body, td.span);
             }
         }
     }

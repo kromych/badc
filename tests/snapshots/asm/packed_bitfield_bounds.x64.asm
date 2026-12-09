@@ -491,7 +491,7 @@ Disassembly of section .text:
                	shlq	$0x1c, %rsi
                	orq	$0xfffffff, %rsi        # imm = 0xFFFFFFF
                	sarq	$0x1c, %rsi
-               	xorq	$-0x1, %rsi
+               	notq	%rsi
                	testq	%rsi, %rsi
                	jne	<addr>
                	cmpl	$0xff, %ecx
@@ -635,8 +635,8 @@ Disassembly of section .text:
                	shlq	$0x3f, %rsi
                	movabsq	$0x7fffffffffffffff, %r11 # imm = 0x7FFFFFFFFFFFFFFF
                	orq	%r11, %rsi
-               	xorq	$-0x1, %rdx
-               	xorq	$-0x1, %rsi
+               	notq	%rdx
+               	notq	%rsi
                	orq	%rsi, %rdx
                	testq	%rdx, %rdx
                	jne	<addr>

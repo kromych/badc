@@ -171,7 +171,7 @@ Disassembly of section .text:
                	vzeroupper
                	movl	%esi, 0x200(%rdi)
                	movq	%rsi, %rax
-               	xorq	$-0x1, %rax
+               	notq	%rax
                	movl	%eax, 0x204(%rdi)
                	movl	<rip>, %eax # <addr>
                	incq	%rax
@@ -198,7 +198,7 @@ Disassembly of section .text:
                	testq	%rcx, %rcx
                	je	<addr>
                	movl	0x204(%rdi), %eax
-               	xorq	$-0x1, %rsi
+               	notq	%rsi
                	cmpl	%esi, %eax
                	sete	%al
                	movzbq	%al, %rax

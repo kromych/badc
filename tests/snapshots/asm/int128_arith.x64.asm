@@ -128,9 +128,9 @@ Disassembly of section .text:
                	je	<addr>
                	retq
                	movq	%rcx, %rax
-               	xorq	$-0x1, %rax
+               	notq	%rax
                	movq	%rsi, %rdx
-               	xorq	$-0x1, %rdx
+               	notq	%rdx
                	movabsq	$-0x11223344556678, %r11 # imm = 0xFFEEDDCCBBAA9988
                	cmpq	%r11, %rax
                	jne	<addr>

@@ -6841,6 +6841,28 @@ fn x64_negation_takes_neg() {
     m.finish();
 }
 
+/// x86-64 complements a register with `not`, never `xor` by -1, whether
+/// the source spells `~x` or `x ^ -1`.
+#[test]
+fn x64_complement_takes_not() {
+    const SRC: &str = "long cpl(long x) { return ~x; }\n\
+        long xor_ones(long x) { return x ^ -1; }\n\
+        int cpl32(int x) { return ~x; }\n\
+        unsigned long cpl_add(unsigned long x, unsigned long y) { return ~x + y; }\n";
+    // `F7 /2` is NOT r/m; `81 /6` and `83 /6` are XOR r/m, imm.
+    let row = |i: &X64Insn| i.modrm.map(|m| (m >> 3) & 7);
+    let not = |i: &X64Insn| i.op == 0xF7 && i.reg_form() && row(i) == Some(2);
+    let xor_imm = |i: &X64Insn| matches!(i.op, 0x81 | 0x83) && row(i) == Some(6);
+    let mut m = Misses::default();
+    for name in ["cpl", "xor_ones", "cpl32", "cpl_add"] {
+        let insns = x64(SRC, name);
+        m.expect(insns.iter().any(not) && !insns.iter().any(xor_imm), || {
+            format!("{name}: {insns:x?}")
+        });
+    }
+    m.finish();
+}
+
 /// Counts whose operand carries a set bit in the counted width, and the
 /// same counts over an operand that may be zero.
 const COUNT_GUARDS: &str = "int ctz_set(unsigned x) { return __builtin_ctz(x | 1u); }\n\

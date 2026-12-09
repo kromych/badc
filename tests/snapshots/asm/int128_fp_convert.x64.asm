@@ -107,7 +107,7 @@ Disassembly of section .text:
                	movq	%rdx, %rcx
                	negq	%rcx
                	movq	%rcx, %r9
-               	xorq	$-0x1, %r9
+               	notq	%r9
                	shrxq	%rdi, %rsi, %rdx
                	shlxq	%r11, %rsi, %r11
                	shlq	%r11
@@ -213,7 +213,7 @@ Disassembly of section .text:
                	movq	%rcx, %r11
                	negq	%r11
                	movq	%r11, %r9
-               	xorq	$-0x1, %r9
+               	notq	%r9
                	shrxq	%rsi, %rdx, %rcx
                	shlxq	%r10, %rdx, %r10
                	shlq	%r10
@@ -334,7 +334,7 @@ Disassembly of section .text:
                	shrq	$0x6, %r10
                	negq	%r10
                	movq	%r10, %rbx
-               	xorq	$-0x1, %rbx
+               	notq	%rbx
                	shrxq	%rsi, %rax, %r11
                	shlxq	%rdi, %rax, %rdi
                	shlq	%rdi
@@ -453,7 +453,7 @@ Disassembly of section .text:
                	shrq	$0x6, %r8
                	negq	%r8
                	movq	%r8, %rbx
-               	xorq	$-0x1, %rbx
+               	notq	%rbx
                	shrxq	%rsi, %rax, %r10
                	shlxq	%rdi, %rax, %rdi
                	shlq	%rdi
@@ -533,7 +533,7 @@ Disassembly of section .text:
                	movq	%rdx, %r11
                	negq	%r11
                	movq	%r11, %r10
-               	xorq	$-0x1, %r10
+               	notq	%r10
                	shlxq	%rcx, %rsi, %rax
                	shrxq	%rbx, %rsi, %r8
                	shrq	%r8
@@ -554,7 +554,7 @@ Disassembly of section .text:
                	orq	%r11, %rcx
                	andq	%r10, %rax
                	movq	%r9, %r10
-               	xorq	$-0x1, %r10
+               	notq	%r10
                	andq	%r10, %r8
                	andq	%r9, %rcx
                	orq	%rcx, %r8
@@ -563,7 +563,7 @@ Disassembly of section .text:
                	orq	%rax, %rdx
                	movq	%r13, %rcx
                	sarq	$0x3f, %rcx
-               	xorq	$-0x1, %rcx
+               	notq	%rcx
                	andq	%rcx, %r8
                	andq	%rcx, %rdx
                	cmpl	$0x80, %r13d
@@ -571,12 +571,12 @@ Disassembly of section .text:
                	movzbq	%cl, %rcx
                	negq	%rcx
                	movq	%rcx, %r9
-               	xorq	$-0x1, %r9
+               	notq	%r9
                	andq	%r9, %r8
                	orq	%rcx, %r8
                	andq	%r9, %rdx
                	orq	%rcx, %rdx
-               	xorq	$-0x1, %r12
+               	notq	%r12
                	andq	%r12, %r8
                	andq	%r12, %rdx
                	cmpq	%r14, %rdx
@@ -616,7 +616,7 @@ Disassembly of section .text:
                	shrq	$0x6, %rax
                	negq	%rax
                	movq	%rax, %r11
-               	xorq	$-0x1, %r11
+               	notq	%r11
                	shlxq	%rdx, %rdi, %rsi
                	shrxq	%r12, %rdi, %r8
                	shrq	%r8
@@ -637,7 +637,7 @@ Disassembly of section .text:
                	orq	%rax, %rdx
                	andq	%r11, %rsi
                	movq	%r10, %rax
-               	xorq	$-0x1, %rax
+               	notq	%rax
                	andq	%rax, %r8
                	andq	%r10, %rdx
                	orq	%rdx, %r8
@@ -646,7 +646,7 @@ Disassembly of section .text:
                	orq	%rsi, %rcx
                	movq	%r13, %rdx
                	sarq	$0x3f, %rdx
-               	xorq	$-0x1, %rdx
+               	notq	%rdx
                	andq	%rdx, %r8
                	andq	%rdx, %rcx
                	cmpl	$0x80, %r13d
@@ -663,11 +663,11 @@ Disassembly of section .text:
                	subq	%r9, %rcx
                	subq	%rax, %rcx
                	movq	%r9, %rsi
-               	xorq	$-0x1, %rsi
+               	notq	%rsi
                	movabsq	$0x7fffffffffffffff, %rdi # imm = 0x7FFFFFFFFFFFFFFF
                	xorq	%r9, %rdi
                	movq	%rdx, %rax
-               	xorq	$-0x1, %rax
+               	notq	%rax
                	andq	%rax, %r8
                	andq	%rdx, %rsi
                	orq	%rsi, %r8
@@ -996,7 +996,7 @@ Disassembly of section .text:
                	movq	%rdx, %r9
                	negq	%r9
                	movq	%r9, %r8
-               	xorq	$-0x1, %r8
+               	notq	%r8
                	shlxq	%rcx, %r11, %r10
                	movq	%rax, 0x38(%rsp)
                	movq	%r10, 0x28(%rsp)
@@ -1024,7 +1024,7 @@ Disassembly of section .text:
                	orq	%r9, %rcx
                	andq	%r8, %r10
                	movq	%rdi, %r8
-               	xorq	$-0x1, %r8
+               	notq	%r8
                	andq	%r8, %rdx
                	andq	%rdi, %rcx
                	orq	%rcx, %rdx
@@ -1034,7 +1034,7 @@ Disassembly of section .text:
                	movq	0x30(%rsp), %rdi
                	movq	%rdi, %rcx
                	sarq	$0x3f, %rcx
-               	xorq	$-0x1, %rcx
+               	notq	%rcx
                	andq	%rcx, %rdx
                	andq	%rcx, %rax
                	cmpl	$0x80, %edi
@@ -1050,11 +1050,11 @@ Disassembly of section .text:
                	subq	%rsi, %rax
                	subq	%rdi, %rax
                	movq	%rsi, %rdi
-               	xorq	$-0x1, %rdi
+               	notq	%rdi
                	movabsq	$0x7fffffffffffffff, %r8 # imm = 0x7FFFFFFFFFFFFFFF
                	xorq	%rsi, %r8
                	movq	%rcx, %rsi
-               	xorq	$-0x1, %rsi
+               	notq	%rsi
                	andq	%rsi, %rdx
                	andq	%rcx, %rdi
                	orq	%rdi, %rdx
@@ -1135,7 +1135,7 @@ Disassembly of section .text:
                	movq	%rdx, %r9
                	negq	%r9
                	movq	%r9, %r8
-               	xorq	$-0x1, %r8
+               	notq	%r8
                	shlxq	%rcx, %r11, %r10
                	movq	%rax, 0x38(%rsp)
                	movq	%r10, 0x28(%rsp)
@@ -1163,7 +1163,7 @@ Disassembly of section .text:
                	orq	%r9, %rcx
                	andq	%r8, %r10
                	movq	%rdi, %r8
-               	xorq	$-0x1, %r8
+               	notq	%r8
                	andq	%r8, %rdx
                	andq	%rdi, %rcx
                	orq	%rcx, %rdx
@@ -1173,7 +1173,7 @@ Disassembly of section .text:
                	movq	0x30(%rsp), %rdi
                	movq	%rdi, %rcx
                	sarq	$0x3f, %rcx
-               	xorq	$-0x1, %rcx
+               	notq	%rcx
                	andq	%rcx, %rdx
                	andq	%rcx, %rax
                	cmpl	$0x80, %edi
@@ -1189,11 +1189,11 @@ Disassembly of section .text:
                	subq	%rsi, %rax
                	subq	%rdi, %rax
                	movq	%rsi, %rdi
-               	xorq	$-0x1, %rdi
+               	notq	%rdi
                	movabsq	$0x7fffffffffffffff, %r8 # imm = 0x7FFFFFFFFFFFFFFF
                	xorq	%rsi, %r8
                	movq	%rcx, %rsi
-               	xorq	$-0x1, %rsi
+               	notq	%rsi
                	andq	%rsi, %rdx
                	andq	%rcx, %rdi
                	orq	%rdi, %rdx
@@ -1243,7 +1243,7 @@ Disassembly of section .text:
                	movq	%rcx, %r10
                	negq	%r10
                	movq	%r10, %r11
-               	xorq	$-0x1, %r11
+               	notq	%r11
                	shlxq	%rax, %rdi, %rcx
                	andq	%r11, %rcx
                	shrxq	%rax, %r8, %rbx
@@ -1255,20 +1255,20 @@ Disassembly of section .text:
                	andq	%r10, %rbx
                	orq	%rbx, %rax
                	movq	%rdx, %rdi
-               	xorq	$-0x1, %rdi
+               	notq	%rdi
                	andq	%rdi, %rcx
                	andq	%rdx, %rax
                	orq	%rax, %rcx
                	movq	%rsi, %rax
                	sarq	$0x3f, %rax
-               	xorq	$-0x1, %rax
+               	notq	%rax
                	andq	%rax, %rcx
                	cmpl	$0x80, %esi
                	setge	%al
                	movzbq	%al, %rax
                	negq	%rax
                	movq	%rax, %rdx
-               	xorq	$-0x1, %rdx
+               	notq	%rdx
                	andq	%rdx, %rcx
                	orq	%rax, %rcx
                	xorq	$-0x1, 0x38(%rsp)
@@ -1302,7 +1302,7 @@ Disassembly of section .text:
                	shrq	$0x6, %r9
                	negq	%r9
                	movq	%r9, %r10
-               	xorq	$-0x1, %r10
+               	notq	%r10
                	shlxq	%rcx, %rax, %r11
                	shrxq	%r8, %rax, %r8
                	shrq	%r8
@@ -1314,23 +1314,23 @@ Disassembly of section .text:
                	shrxq	%rcx, %rdi, %rcx
                	andq	%r10, %rcx
                	movq	%rdx, %rdi
-               	xorq	$-0x1, %rdi
+               	notq	%rdi
                	andq	%rdi, %rax
                	andq	%rdx, %rcx
                	orq	%rcx, %rax
                	movq	%rsi, %rcx
                	sarq	$0x3f, %rcx
-               	xorq	$-0x1, %rcx
+               	notq	%rcx
                	andq	%rcx, %rax
                	cmpl	$0x80, %esi
                	setge	%cl
                	movzbq	%cl, %rcx
                	negq	%rcx
                	movq	%rcx, %rdx
-               	xorq	$-0x1, %rdx
+               	notq	%rdx
                	andq	%rdx, %rax
                	orq	%rcx, %rax
-               	xorq	$-0x1, %rbx
+               	notq	%rbx
                	andq	%rbx, %rax
                	testq	%rax, %rax
                	je	<addr>
@@ -1369,7 +1369,7 @@ Disassembly of section .text:
                	movq	%rcx, %r11
                	negq	%r11
                	movq	%r11, %rbx
-               	xorq	$-0x1, %rbx
+               	notq	%rbx
                	shlxq	%rax, %r8, %rcx
                	andq	%rbx, %rcx
                	movq	%r10, 0x28(%rsp)
@@ -1386,13 +1386,13 @@ Disassembly of section .text:
                	movq	%r10, 0x38(%rsp)
                	orq	0x38(%rsp), %rax
                	movq	%rsi, %r8
-               	xorq	$-0x1, %r8
+               	notq	%r8
                	andq	%r8, %rcx
                	andq	%rsi, %rax
                	orq	%rax, %rcx
                	movq	%rdi, %rax
                	sarq	$0x3f, %rax
-               	xorq	$-0x1, %rax
+               	notq	%rax
                	andq	%rax, %rcx
                	cmpl	$0x80, %edi
                	setge	%al
@@ -1400,9 +1400,9 @@ Disassembly of section .text:
                	negq	%rax
                	xorq	%rdx, %rcx
                	subq	%rdx, %rcx
-               	xorq	$-0x1, %rdx
+               	notq	%rdx
                	movq	%rax, %rsi
-               	xorq	$-0x1, %rsi
+               	notq	%rsi
                	andq	%rsi, %rcx
                	andq	%rax, %rdx
                	orq	%rdx, %rcx
@@ -1437,7 +1437,7 @@ Disassembly of section .text:
                	movq	%rdi, %r9
                	negq	%r9
                	movq	%r9, %r8
-               	xorq	$-0x1, %r8
+               	notq	%r8
                	shlxq	%rcx, %r11, %r10
                	movq	%rax, 0x38(%rsp)
                	movq	%r10, 0x28(%rsp)
@@ -1465,7 +1465,7 @@ Disassembly of section .text:
                	orq	%r9, %rcx
                	andq	%r8, %r10
                	movq	%rsi, %r8
-               	xorq	$-0x1, %r8
+               	notq	%r8
                	andq	%r8, %rdi
                	andq	%rsi, %rcx
                	orq	%rcx, %rdi
@@ -1475,7 +1475,7 @@ Disassembly of section .text:
                	movq	0x30(%rsp), %rsi
                	movq	%rsi, %rcx
                	sarq	$0x3f, %rcx
-               	xorq	$-0x1, %rcx
+               	notq	%rcx
                	andq	%rcx, %rdi
                	andq	%rcx, %rax
                	cmpl	$0x80, %esi
@@ -1492,7 +1492,7 @@ Disassembly of section .text:
                	movabsq	$0x7fffffffffffffff, %r11 # imm = 0x7FFFFFFFFFFFFFFF
                	xorq	%r11, %rdx
                	movq	%rcx, %rsi
-               	xorq	$-0x1, %rsi
+               	notq	%rsi
                	andq	%rsi, %rax
                	andq	%rcx, %rdx
                	orq	%rdx, %rax
@@ -1582,7 +1582,7 @@ Disassembly of section .text:
                	negq	%r10
                	movq	%r11, 0x28(%rsp)
                	movq	%r10, %r11
-               	xorq	$-0x1, %r11
+               	notq	%r11
                	movq	%r11, 0x30(%rsp)
                	shrxq	%rdx, %rcx, %rbx
                	movq	0x28(%rsp), %r11
@@ -1635,7 +1635,7 @@ Disassembly of section .text:
                	movq	%rcx, %r11
                	negq	%r11
                	movq	%r11, %rbx
-               	xorq	$-0x1, %rbx
+               	notq	%rbx
                	shlxq	%rax, %r10, %rcx
                	andq	%rbx, %rcx
                	movq	%r10, 0x28(%rsp)
@@ -1652,20 +1652,20 @@ Disassembly of section .text:
                	movq	%r10, 0x38(%rsp)
                	orq	0x38(%rsp), %rax
                	movq	%rdx, %rsi
-               	xorq	$-0x1, %rsi
+               	notq	%rsi
                	andq	%rsi, %rcx
                	andq	%rdx, %rax
                	orq	%rax, %rcx
                	movq	%r9, %rax
                	sarq	$0x3f, %rax
-               	xorq	$-0x1, %rax
+               	notq	%rax
                	andq	%rax, %rcx
                	cmpl	$0x80, %r9d
                	setge	%al
                	movzbq	%al, %rax
                	negq	%rax
                	movq	%rax, %rdx
-               	xorq	$-0x1, %rdx
+               	notq	%rdx
                	andq	%rdx, %rcx
                	andq	%rax, %r8
                	orq	%r8, %rcx
@@ -1758,7 +1758,7 @@ Disassembly of section .text:
                	negq	%r10
                	movq	%r11, 0x28(%rsp)
                	movq	%r10, %r11
-               	xorq	$-0x1, %r11
+               	notq	%r11
                	movq	%r11, 0x30(%rsp)
                	shrxq	%rdx, %rcx, %rbx
                	movq	0x28(%rsp), %r11
@@ -1810,7 +1810,7 @@ Disassembly of section .text:
                	shrq	$0x6, %r10
                	negq	%r10
                	movq	%r10, %r11
-               	xorq	$-0x1, %r11
+               	notq	%r11
                	shlxq	%rcx, %rax, %rbx
                	shrxq	%rdi, %rax, %rdi
                	shrq	%rdi
@@ -1822,20 +1822,20 @@ Disassembly of section .text:
                	shrxq	%rcx, %rsi, %rcx
                	andq	%r11, %rcx
                	movq	%rdx, %rsi
-               	xorq	$-0x1, %rsi
+               	notq	%rsi
                	andq	%rsi, %rax
                	andq	%rdx, %rcx
                	orq	%rcx, %rax
                	movq	%r9, %rcx
                	sarq	$0x3f, %rcx
-               	xorq	$-0x1, %rcx
+               	notq	%rcx
                	andq	%rcx, %rax
                	cmpl	$0x80, %r9d
                	setge	%cl
                	movzbq	%cl, %rcx
                	negq	%rcx
                	movq	%rcx, %rdx
-               	xorq	$-0x1, %rdx
+               	notq	%rdx
                	andq	%rcx, %r8
                	andq	%rdx, %rax
                	orq	%r8, %rax
@@ -1924,7 +1924,7 @@ Disassembly of section .text:
                	shrq	$0x6, %r8
                	negq	%r8
                	movq	%r8, %r11
-               	xorq	$-0x1, %r11
+               	notq	%r11
                	shrxq	%rdx, %rcx, %r9
                	shlxq	%rdi, %rcx, %rdi
                	shlq	%rdi
@@ -2045,7 +2045,7 @@ Disassembly of section .text:
                	shrq	$0x6, %r8
                	negq	%r8
                	movq	%r8, %rbx
-               	xorq	$-0x1, %rbx
+               	notq	%rbx
                	shrxq	%rsi, %rax, %r9
                	shlxq	%rdi, %rax, %rdi
                	shlq	%rdi

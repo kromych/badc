@@ -31,7 +31,7 @@ Disassembly of section .text:
                	sarq	$0x3f, %rcx
                	movq	%rax, %rdx
                	xorq	$-0x3, %rdx
-               	xorq	$-0x1, %rcx
+               	notq	%rcx
                	orq	%rcx, %rdx
                	testq	%rdx, %rdx
                	je	<addr>
@@ -40,15 +40,15 @@ Disassembly of section .text:
                	sarq	$0x3f, %rax
                	movq	%rax, %rcx
                	sarq	$0x3f, %rcx
-               	xorq	$-0x1, %rax
-               	xorq	$-0x1, %rcx
+               	notq	%rax
+               	notq	%rcx
                	orq	%rcx, %rax
                	testl	%eax, %eax
                	je	<addr>
                	movl	$0x3, %eax
                	retq
                	movq	<rip>, %rax # <addr>
-               	xorq	$-0x1, %rax
+               	notq	%rax
                	testq	%rax, %rax
                	je	<addr>
                	movl	$0x4, %eax
@@ -58,7 +58,7 @@ Disassembly of section .text:
                	sarq	$0x3f, %rcx
                	movq	%rax, %rdx
                	xorq	$-0x3, %rdx
-               	xorq	$-0x1, %rcx
+               	notq	%rcx
                	orq	%rcx, %rdx
                	testq	%rdx, %rdx
                	je	<addr>

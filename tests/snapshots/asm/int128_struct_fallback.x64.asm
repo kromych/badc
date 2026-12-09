@@ -81,7 +81,7 @@ Disassembly of section .text:
                	retq
                	movl	$0x1, %edi
                	callq	<addr>
-               	xorq	$-0x1, %rax
+               	notq	%rax
                	incq	%rax
                	testq	%rax, %rax
                	sete	%cl

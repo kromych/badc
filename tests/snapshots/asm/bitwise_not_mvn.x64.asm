@@ -34,9 +34,9 @@ Disassembly of section .text:
                	movabsq	$-0x5555aaaa5555aaab, %rax # imm = 0xAAAA5555AAAA5555
                	movq	%rax, 0x18(%rsp)
                	movq	0x8(%rsp), %rax
-               	xorq	$-0x1, %rax
+               	notq	%rax
                	movq	0x8(%rsp), %rcx
-               	xorq	$-0x1, %rcx
+               	notq	%rcx
                	cmpq	%rcx, %rax
                	je	<addr>
                	movl	$0x1, %eax
@@ -44,10 +44,10 @@ Disassembly of section .text:
                	retq
                	movq	0x8(%rsp), %rax
                	movq	0x10(%rsp), %rcx
-               	xorq	$-0x1, %rax
+               	notq	%rax
                	andq	%rcx, %rax
                	movq	0x8(%rsp), %rcx
-               	xorq	$-0x1, %rcx
+               	notq	%rcx
                	movq	0x10(%rsp), %rdx
                	andq	%rdx, %rcx
                	cmpq	%rcx, %rax
@@ -59,14 +59,14 @@ Disassembly of section .text:
                	movq	0x10(%rsp), %rcx
                	movq	0x18(%rsp), %rdx
                	andq	%rax, %rcx
-               	xorq	$-0x1, %rax
+               	notq	%rax
                	andq	%rdx, %rax
                	xorq	%rax, %rcx
                	movq	0x8(%rsp), %rax
                	movq	0x10(%rsp), %rdx
                	andq	%rdx, %rax
                	movq	0x8(%rsp), %rdx
-               	xorq	$-0x1, %rdx
+               	notq	%rdx
                	movq	0x18(%rsp), %rsi
                	andq	%rsi, %rdx
                	xorq	%rdx, %rax
@@ -78,7 +78,7 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	movq	%rax, 0x8(%rsp)
                	movq	0x8(%rsp), %rcx
-               	xorq	$-0x1, %rcx
+               	notq	%rcx
                	cmpq	$-0x1, %rcx
                	je	<addr>
                	movl	$0x4, %eax
@@ -86,7 +86,7 @@ Disassembly of section .text:
                	retq
                	movq	$-0x1, 0x8(%rsp)
                	movq	0x8(%rsp), %rcx
-               	xorq	$-0x1, %rcx
+               	notq	%rcx
                	testq	%rcx, %rcx
                	je	<addr>
                	movl	$0x5, %eax

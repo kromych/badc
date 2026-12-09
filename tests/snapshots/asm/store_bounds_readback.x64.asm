@@ -98,7 +98,7 @@ Disassembly of section .text:
                	movl	<rip>, %eax # <addr>
                	andq	$0x1ff, %rax            # imm = 0x1FF
                	andq	$0x7, %rax
-               	xorq	$-0x1, %rax
+               	notq	%rax
                	cmpl	$0x7fffffff, %eax       # imm = 0x7FFFFFFF
                	seta	%dl
                	movzbq	%dl, %rdx

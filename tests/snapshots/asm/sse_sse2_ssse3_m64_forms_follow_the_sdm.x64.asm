@@ -63,7 +63,7 @@ Disassembly of section .text:
                	jne	<addr>
                	movl	$0xff, %esi
                	shlxq	%rdx, %rsi, %rsi
-               	xorq	$-0x1, %rsi
+               	notq	%rsi
                	andq	%rax, %rsi
                	leaq	0x2(%rdx), %rax
                	shrxq	%rax, %rdi, %rax

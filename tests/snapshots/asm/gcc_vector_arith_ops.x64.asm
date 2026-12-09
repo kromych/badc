@@ -4403,7 +4403,7 @@ Disassembly of section .text:
                	movups	%xmm0, 0x40(%rsp)
                	xorl	%eax, %eax
                	movzbq	0x60(%rsp,%rax), %rcx
-               	xorq	$-0x1, %rcx
+               	notq	%rcx
                	andq	$0xff, %rcx
                	movb	%cl, -0x10(%rbp,%rax)
                	incq	%rax
@@ -4423,10 +4423,10 @@ Disassembly of section .text:
                	movups	%xmm0, 0x40(%rsp)
                	xorl	%eax, %eax
                	movq	0x140(%rsp,%rax,8), %rdx
-               	xorq	$-0x1, %rdx
+               	notq	%rdx
                	movq	%rdx, -0x10(%rbp,%rax,8)
                	incq	%rax
-               	nop
+               	nopl	(%rax)
                	cmpl	$0x2, %eax
                	jl	<addr>
                	xorl	%eax, %eax

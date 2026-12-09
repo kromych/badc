@@ -1952,6 +1952,11 @@ pub(super) fn emit_binop_imm(
             super::encode::emit_mov_r32_r32(code, rd, rn);
             true
         }
+        BinOp::Xor if rhs_imm == -1 => {
+            stage_lhs(code, rd, rn);
+            super::encode::emit_unary_r(code, Mnem::Not, 8, rd);
+            true
+        }
         BinOp::Add | BinOp::Sub | BinOp::And | BinOp::Or | BinOp::Xor if imm_fits_i32 => {
             stage_lhs(code, rd, rn);
             super::encode::emit_ri(code, alu_mnem(op).unwrap(), 8, rd, rhs_imm as i32);

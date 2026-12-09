@@ -40,7 +40,7 @@ Disassembly of section .text:
                	movq	%rcx, %r9
                	andq	%rsi, %r9
                	movq	%rcx, %r8
-               	xorq	$-0x1, %r8
+               	notq	%r8
                	andq	%rdx, %r8
                	xorq	%r8, %r9
                	movl	%edi, %r8d

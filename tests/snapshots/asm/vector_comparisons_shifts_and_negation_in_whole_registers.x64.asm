@@ -733,8 +733,8 @@ Disassembly of section .text:
                	cmpl	%r9d, %r8d
                	jne	<addr>
                	movl	0x60(%rsp,%rax,4), %r8d
-               	xorq	$-0x1, %rcx
-               	nopl	(%rax,%rax)
+               	notq	%rcx
+               	nopw	(%rax,%rax)
                	cmpl	%ecx, %r8d
                	jne	<addr>
                	incq	%rax

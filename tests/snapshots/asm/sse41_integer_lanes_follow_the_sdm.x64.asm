@@ -1011,7 +1011,7 @@ Disassembly of section .text:
                	andq	%rsi, %r9
                	movq	0x18(%rsp,%rax,8), %rsi
                	movzbq	(%rsi,%rcx), %rsi
-               	xorq	$-0x1, %rsi
+               	notq	%rsi
                	movq	0x18(%rsp,%r8,8), %r10
                	movzbq	(%r10,%rcx), %r10
                	andq	%r10, %rsi
@@ -1043,7 +1043,7 @@ Disassembly of section .text:
                	testq	%rcx, %rcx
                	sete	%cl
                	movzbq	%cl, %rcx
-               	nop
+               	nopl	(%rax)
                	cmpl	%edx, %ecx
                	jne	<addr>
                	vpand	%xmm1, %xmm0, %xmm2

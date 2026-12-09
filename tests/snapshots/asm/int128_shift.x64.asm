@@ -52,7 +52,7 @@ Disassembly of section .text:
                	movq	%rdi, %rbx
                	negq	%rbx
                	movq	%rbx, %r12
-               	xorq	$-0x1, %r12
+               	notq	%r12
                	shlxq	%rax, %r8, %rdi
                	shrxq	%rdx, %r8, %r13
                	shrq	%r13
@@ -82,7 +82,7 @@ Disassembly of section .text:
                	shrq	$0x6, %rax
                	negq	%rax
                	movq	%rax, %rbx
-               	xorq	$-0x1, %rbx
+               	notq	%rbx
                	shrxq	%rdx, %r9, %r10
                	shlxq	%rdi, %r9, %r12
                	shlq	%r12
@@ -97,9 +97,9 @@ Disassembly of section .text:
                	leaq	<rip>, %rax # <addr>
                	movq	(%rax,%rcx,8), %r12
                	leaq	0x1e(%rcx), %rax
-               	nopw	(%rax,%rax)
                	cmpq	%rbx, %rdi
                	jne	<addr>
+               	nopw	(%rax,%rax)
                	cmpq	%r12, %r10
                	je	<addr>
                	testq	%rax, %rax
@@ -111,7 +111,7 @@ Disassembly of section .text:
                	shrq	$0x6, %rax
                	negq	%rax
                	movq	%rax, %r10
-               	xorq	$-0x1, %r10
+               	notq	%r10
                	sarxq	%rdx, %r11, %rsi
                	shlxq	%rdi, %r11, %rdi
                	shlq	%rdi
@@ -130,9 +130,9 @@ Disassembly of section .text:
                	leaq	0x28(%rcx), %rax
                	cmpq	%rdi, %rdx
                	jne	<addr>
-               	nopw	(%rax,%rax)
                	cmpq	%r10, %rsi
                	je	<addr>
+               	nopl	(%rax)
                	testq	%rax, %rax
                	je	<addr>
                	jmp	<addr>
@@ -141,9 +141,9 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	jmp	<addr>
                	xorl	%eax, %eax
-               	nopl	(%rax)
                	jmp	<addr>
                	incq	%rcx
+               	nop
                	cmpl	$0x6, %ecx
                	jl	<addr>
                	movabsq	$0x11223344556677, %r11 # imm = 0x11223344556677
@@ -295,7 +295,7 @@ Disassembly of section .text:
                	shrq	$0x6, %rdx
                	negq	%rdx
                	movq	%rdx, %r9
-               	xorq	$-0x1, %r9
+               	notq	%r9
                	shrxq	%rcx, %r8, %rsi
                	shlxq	%rdi, %r8, %rdi
                	shlq	%rdi

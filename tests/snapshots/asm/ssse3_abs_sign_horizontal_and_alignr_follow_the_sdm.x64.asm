@@ -288,10 +288,10 @@ Disassembly of section .text:
                	jl	<addr>
                	jmp	<addr>
                	movq	%rdx, %rcx
-               	xorq	$-0x1, %rcx
+               	notq	%rcx
                	cmpq	%rcx, %rax
                	cmovlq	%rcx, %rax
-               	nop
+               	nopl	(%rax)
                	jmp	<addr>
                	incq	%r14
                	movq	%r15, %rax

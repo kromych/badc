@@ -26,7 +26,7 @@ Disassembly of section .text:
                	int3
 
 <zero_extended>:
-               	xorq	$-0x1, %rdi
+               	notq	%rdi
                	leaq	<rip>, %r8 # <addr>
                	movl	%edi, %eax
                	subq	$0x1, %rdx
@@ -40,12 +40,12 @@ Disassembly of section .text:
                	xorq	%rcx, %rax
                	subq	$0x1, %rdx
                	jae	<addr>
-               	xorq	$-0x1, %rax
+               	notq	%rax
                	retq
 
 <zero_extended_ref>:
                	subq	$0x18, %rsp
-               	xorq	$-0x1, %rdi
+               	notq	%rdi
                	leaq	<rip>, %r8 # <addr>
                	movl	%edi, 0x8(%rsp)
                	subq	$0x1, %rdx
@@ -63,7 +63,7 @@ Disassembly of section .text:
                	subq	$0x1, %rdx
                	jae	<addr>
                	movl	0x8(%rsp), %eax
-               	xorq	$-0x1, %rax
+               	notq	%rax
                	addq	$0x18, %rsp
                	retq
 

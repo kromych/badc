@@ -143,7 +143,7 @@ Disassembly of section .text:
                	cmpl	$0x1, %edx
                	jne	<addr>
                	movzbq	(%rdi,%rax), %rcx
-               	xorq	$-0x1, %rcx
+               	notq	%rcx
                	andq	$0xff, %rcx
                	movzbq	(%rsi,%rax), %r9
                	andq	%r9, %rcx
@@ -153,7 +153,6 @@ Disassembly of section .text:
                	movzbq	(%rdi,%rax), %rcx
                	movzbq	(%rsi,%rax), %r9
                	orq	%r9, %rcx
-               	nopl	(%rax,%rax)
                	jmp	<addr>
                	movzbq	(%rdi,%rax), %rcx
                	movzbq	(%rsi,%rax), %r9
@@ -162,7 +161,7 @@ Disassembly of section .text:
                	cmpl	%ecx, %r9d
                	jne	<addr>
                	incq	%rax
-               	nopl	(%rax)
+               	nopw	(%rax,%rax)
                	cmpl	$0x10, %eax
                	jl	<addr>
                	incq	%rdx

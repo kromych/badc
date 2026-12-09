@@ -1892,7 +1892,9 @@ impl super::ssa::emit_common::EmitBackend for super::ssa::emit_common::Aarch64Ba
     }
     fn fp_spill_store(&self, code: &mut CodeBuf, frame: Frame, slot: u32, src: u8) {
         // FP phi moves hold no integer value, so x16 is free for the base.
-        emit_spill_str_d_auto(code, frame, src, spill_off(frame, slot));
+        let (start, off) = (code.len(), spill_off(frame, slot));
+        emit_spill_str_d_auto(code, frame, src, off);
+        note_spill_store(code, start, frame, off, src, super::SpillWidth::Scalar);
     }
     fn fp_spill_load(&self, code: &mut CodeBuf, frame: Frame, slot: u32, dst: u8) {
         emit_spill_ldr_d_auto(code, frame, dst, spill_off(frame, slot));
@@ -1949,7 +1951,9 @@ impl super::ssa::emit_common::EmitBackend for super::ssa::emit_common::Aarch64Ba
         false
     }
     fn int_spill_store(&self, code: &mut CodeBuf, frame: Frame, slot: u32, src: u8, base: u8) {
-        emit_spill_str_x(code, frame, Reg(src), spill_off(frame, slot), Reg(base));
+        let (start, off) = (code.len(), spill_off(frame, slot));
+        emit_spill_str_x(code, frame, Reg(src), off, Reg(base));
+        note_spill_store(code, start, frame, off, src, super::SpillWidth::Int);
     }
     fn int_spill_load(&self, code: &mut CodeBuf, frame: Frame, slot: u32, dst: u8) {
         emit_spill_ldr_x(code, frame, Reg(dst), spill_off(frame, slot));
@@ -1962,10 +1966,14 @@ impl super::ssa::emit_common::EmitBackend for super::ssa::emit_common::Aarch64Ba
         stage: u8,
         hold: u8,
     ) {
-        emit_spill_str_x_borrow(code, frame, Reg(stage), spill_off(frame, slot), Reg(hold));
+        let (start, off) = (code.len(), spill_off(frame, slot));
+        emit_spill_str_x_borrow(code, frame, Reg(stage), off, Reg(hold));
+        note_spill_store(code, start, frame, off, stage, super::SpillWidth::Int);
     }
     fn int_spill_store_auto(&self, code: &mut CodeBuf, frame: Frame, slot: u32, src: u8) {
-        emit_spill_str_x_auto(code, frame, Reg(src), spill_off(frame, slot));
+        let (start, off) = (code.len(), spill_off(frame, slot));
+        emit_spill_str_x_auto(code, frame, Reg(src), off);
+        note_spill_store(code, start, frame, off, src, super::SpillWidth::Int);
     }
     fn int_reg_load_imm(&self, code: &mut CodeBuf, dst: u8, bits: i64) {
         super::encode::load_imm64(code, Reg(dst), bits as u64);

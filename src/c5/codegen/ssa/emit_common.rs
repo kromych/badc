@@ -1117,6 +1117,33 @@ pub(crate) fn emit_parts_return<B: EmitBackend>(
     schedule_place_moves(b, code, &mut int_moves, frame, hold, stage)
 }
 
+/// Whether block 0 can be entered by any CFG edge, computed goto, or SEH handler.
+pub(crate) fn entry_has_predecessor(func: &FunctionSsa) -> bool {
+    use crate::c5::ir::Terminator;
+    if func.is_seh_target(0) || func.computed_goto_targets.contains(&0) {
+        return true;
+    }
+    for table in &func.jump_tables {
+        if table.contains(&0) {
+            return true;
+        }
+    }
+    func.blocks.iter().any(|b| match b.terminator {
+        Terminator::Jmp(t) => t == 0,
+        Terminator::Bz {
+            target,
+            fall_through,
+            ..
+        }
+        | Terminator::Bnz {
+            target,
+            fall_through,
+            ..
+        } => target == 0 || fall_through == 0,
+        _ => false,
+    })
+}
+
 /// Sequentialize parallel integer location-to-location moves with distinct
 /// targets; an FP or None endpoint is an `Err`. A move is emitted once no
 /// other pending move reads its target, so an extension in place follows the

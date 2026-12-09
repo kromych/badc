@@ -36,7 +36,7 @@ Disassembly of section .text:
                	movq	%rdi, 0x58(%rsp)
                	movq	%rdx, 0x40(%rsp)
                	movq	%rsi, 0x48(%rsp)
-               	movq	0x58(%rsp), %r10
+               	movq	%rdi, %r10
                	movq	(%r10), %r14
                	movq	%r14, %r13
                	movq	0x48(%rsp), %r10

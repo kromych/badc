@@ -107,7 +107,9 @@ impl super::ssa::emit_common::EmitBackend for super::ssa::emit_common::X64Backen
     }
     fn fp_spill_store(&self, code: &mut CodeBuf, frame: Frame, slot: u32, src: u8) {
         let (sb, off) = spill_slot_addr(frame, slot);
+        let start = code.len();
         emit_movsd_mem_xmm(code, sb, off, Reg(src));
+        code.spill_stored(start, sb.0, off, src, super::SpillWidth::Scalar);
     }
     fn fp_spill_load(&self, code: &mut CodeBuf, frame: Frame, slot: u32, dst: u8) {
         let (sb, off) = spill_slot_addr(frame, slot);
@@ -118,7 +120,9 @@ impl super::ssa::emit_common::EmitBackend for super::ssa::emit_common::X64Backen
     }
     fn wide_spill_store(&self, code: &mut CodeBuf, frame: Frame, w: VecWidth, slot: u32, src: u8) {
         let (sb, off) = wide_spill_addr(frame, w, slot);
+        let start = code.len();
         emit_wide_store(code, w, sb, off, Reg(src));
+        code.spill_stored(start, sb.0, off, src, super::wide_spill_width(w));
     }
     fn wide_spill_load(&self, code: &mut CodeBuf, frame: Frame, w: VecWidth, slot: u32, dst: u8) {
         let (sb, off) = wide_spill_addr(frame, w, slot);
@@ -137,7 +141,9 @@ impl super::ssa::emit_common::EmitBackend for super::ssa::emit_common::X64Backen
     }
     fn v128_spill_store(&self, code: &mut CodeBuf, frame: Frame, slot: u32, src: u8) {
         let (sb, off) = v128_spill_addr(frame, slot);
+        let start = code.len();
         emit_movups_mem_xmm(code, sb, off, Reg(src));
+        code.spill_stored(start, sb.0, off, src, super::SpillWidth::Vector(16));
     }
     fn v128_spill_load(&self, code: &mut CodeBuf, frame: Frame, slot: u32, dst: u8) {
         let (sb, off) = v128_spill_addr(frame, slot);
@@ -155,7 +161,9 @@ impl super::ssa::emit_common::EmitBackend for super::ssa::emit_common::X64Backen
     }
     fn int_spill_store(&self, code: &mut CodeBuf, frame: Frame, slot: u32, src: u8, _base: u8) {
         let (sb, off) = spill_slot_addr(frame, slot);
+        let start = code.len();
         emit_mov_mem_r(code, sb, off, Reg(src));
+        code.spill_stored(start, sb.0, off, src, super::SpillWidth::Int);
     }
     fn int_spill_load(&self, code: &mut CodeBuf, frame: Frame, slot: u32, dst: u8) {
         let (sb, off) = spill_slot_addr(frame, slot);
@@ -170,11 +178,15 @@ impl super::ssa::emit_common::EmitBackend for super::ssa::emit_common::X64Backen
         _hold: u8,
     ) {
         let (sb, off) = spill_slot_addr(frame, slot);
+        let start = code.len();
         emit_mov_mem_r(code, sb, off, Reg(stage));
+        code.spill_stored(start, sb.0, off, stage, super::SpillWidth::Int);
     }
     fn int_spill_store_auto(&self, code: &mut CodeBuf, frame: Frame, slot: u32, src: u8) {
         let (sb, off) = spill_slot_addr(frame, slot);
+        let start = code.len();
         emit_mov_mem_r(code, sb, off, Reg(src));
+        code.spill_stored(start, sb.0, off, src, super::SpillWidth::Int);
     }
     fn int_reg_load_imm(&self, code: &mut CodeBuf, dst: u8, bits: i64) {
         emit_mov_r_imm64(code, Reg(dst), bits);
@@ -458,6 +470,8 @@ pub(crate) fn emit_function(
             abs32_addrs,
             endbr_targets,
             param_prebatched: alloc::vec![false; func.insts.len()],
+            entry_has_preds: super::ssa::emit_common::entry_has_predecessor(func),
+            entry_stored: super::ssa::code_buf::StoredSnapshot::default(),
             mem_dest: memory_destinations(func, alloc, fcx.frame, fcx.abi, &steps),
             frame_bases: frame_bases_only(func, alloc),
             flag_steps: steps,
@@ -586,6 +600,8 @@ struct FnEmit<'a, 'b> {
     endbr_targets: alloc::collections::BTreeSet<super::super::ir::BlockId>,
     /// `ParamRef` values the entry parallel copy already placed.
     param_prebatched: Vec<bool>,
+    entry_has_preds: bool,
+    entry_stored: super::ssa::code_buf::StoredSnapshot,
     /// Steps whose flags a branch reads, and the comparisons they answer
     /// ([`flag_steps`]).
     flag_steps: Vec<Option<FlagStep>>,
@@ -653,6 +669,7 @@ impl FnEmit<'_, '_> {
             self.out.cx.code.len(),
         );
         self.place_entry_params()?;
+        self.entry_stored = self.out.cx.code.snapshot_stored();
         let body = self.emit_body()?;
         let frame = self.fcx.frame;
         let kept = self.out.cx.code.take_kept();
@@ -1027,7 +1044,16 @@ impl FnEmit<'_, '_> {
         } = self.fcx;
         let block = &func.blocks[block_idx];
         self.block_offsets[block_idx] = self.out.cx.code.len();
-        self.out.cx.code.begin_block();
+        if block_idx == 0
+            && !self.entry_has_preds
+            && !func.is_seh_target(0)
+            && !self.endbr_targets.contains(&0)
+            && !self.upper.at_entry[0]
+        {
+            self.out.cx.code.restore_stored(self.entry_stored);
+        } else {
+            self.out.cx.code.begin_block();
+        }
         self.out.cx.code.label_block(block_idx as u32);
         self.out.cx.code.windows.enter_block(block_idx);
         // A `__try` handler is entered with rsp where the exception left it:

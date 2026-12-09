@@ -1457,7 +1457,7 @@ pub(super) fn store_spilled_int_rest(
 /// Record the spill store the bytes from `start` hold. A word of the
 /// branch, exception and system class (bits 28:26 = 101) earlier in the
 /// instruction may be a branch landing after it.
-fn note_spill_store(
+pub(super) fn note_spill_store(
     code: &mut CodeBuf,
     start: usize,
     frame: Frame,
@@ -1471,7 +1471,15 @@ fn note_spill_store(
     {
         code.note_branch();
     }
-    code.spill_stored(start, frame.dynamic_sp as u8, off as i32, reg, width);
+    let pure_store = code.len() - start == 4;
+    code.spill_stored_with_chain(
+        start,
+        frame.dynamic_sp as u8,
+        off as i32,
+        reg,
+        width,
+        pure_store,
+    );
 }
 
 /// The register the bytes end storing spill slot offset `off` from.

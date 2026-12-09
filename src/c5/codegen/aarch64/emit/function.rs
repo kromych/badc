@@ -955,6 +955,7 @@ impl FunctionEmitter<'_, '_> {
         } else {
             alloc::collections::BTreeSet::new()
         };
+        let entry_has_preds = super::ssa::emit_common::entry_has_predecessor(func);
         for (block_idx, block) in func.blocks.iter().enumerate() {
             if self.plan.is_skipped(block_idx) {
                 #[cfg(debug_assertions)]
@@ -969,7 +970,9 @@ impl FunctionEmitter<'_, '_> {
                 self.align_stream();
             }
             self.block_offsets[block_idx] = self.cx.code.len();
-            self.cx.code.begin_block();
+            if !(block_idx == 0 && !entry_has_preds && !bti && !func.has_seh()) {
+                self.cx.code.begin_block();
+            }
             self.cx.code.label_block(block_idx as u32);
             if func.has_seh() {
                 self.seh_placed

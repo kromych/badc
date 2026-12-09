@@ -12714,3 +12714,26 @@ void accum(double *acc, double *other, int n) {
         "may-alias pointer store must keep both stores inside loop"
     );
 }
+
+#[test]
+fn a64_early_clobber_inline_asm_binds_directly() {
+    const SRC: &str = "\
+long try_clear(long *ptr, long expected) {
+    __asm__ volatile(\"casal %0, xzr, [%1]\" : \"+&r\"(expected) : \"r\"(ptr) : \"memory\");
+    return expected;
+}
+long read_pair(long *ptr) {
+    long out;
+    __asm__ volatile(\"ldaxr %0, [%1]\" : \"=&r\"(out) : \"r\"(ptr) : \"memory\");
+    return out;
+}
+";
+    for name in ["try_clear", "read_pair"] {
+        let a = a64(SRC, name);
+        assert!(
+            a.len() <= 4,
+            "{name} should bind directly without stack staging ({} insns): {a:08x?}",
+            a.len()
+        );
+    }
+}

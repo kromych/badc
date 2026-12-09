@@ -39,9 +39,9 @@ Disassembly of section .text:
                	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	mrs	x1, TPIDR_EL0
-               	add	x1, x1, #0x0, lsl #12   // =0x0
-               	ldr	x0, [x1, #0x20]
+               	mrs	x16, TPIDR_EL0
+               	add	x16, x16, #0x0, lsl #12 // =0x0
+               	ldr	x0, [x16, #0x20]
                	cmp	x0, #0x2
                	b.eq	<addr>
                	mov	x0, #0x2                // =2

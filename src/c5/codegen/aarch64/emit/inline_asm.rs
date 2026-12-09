@@ -1429,7 +1429,8 @@ fn bind_operands(
             Some(r)
                 if !reads
                     .iter()
-                    .any(|&(j, rb, rr)| j != i && rb == b && rr == r) =>
+                    .any(|&(j, rb, rr)| j != i && rb == b && rr == r)
+                    && !rw.iter().any(|&(j, rr)| simd(j) == b && rr == r) =>
             {
                 r
             }
@@ -1512,6 +1513,12 @@ fn bind_operands(
         loads.push(rw_load(i, r)?);
     }
     let mut held: [Vec<u8>; 2] = [Vec::new(), Vec::new()];
+    let mut in_regs: [Vec<u8>; 2] = [Vec::new(), Vec::new()];
+    for (j, reg) in op_reg.iter().enumerate() {
+        if let Some(r) = *reg {
+            in_regs[usize::from(simd(j))].push(r);
+        }
+    }
     for &(i, place) in outs {
         held[usize::from(simd(i))].extend(own(i, place));
     }
@@ -1522,7 +1529,29 @@ fn bind_operands(
         outs.iter()
             .any(|&(j, place)| j == i && own(i, place) != Some(r))
     });
-    for &(i, place) in outs.iter().filter(|&&(i, _)| !asm.operands[i].is_rw) {
+    // Early-clobber outputs (`=&`) must not alias any input or rw register.
+    let mut assigned_ec: [Vec<u8>; 2] = [Vec::new(), Vec::new()];
+    for &(i, place) in outs
+        .iter()
+        .filter(|&&(i, _)| !asm.operands[i].is_rw && asm.operands[i].early_clobber)
+    {
+        let b = usize::from(simd(i));
+        let r = match own(i, place) {
+            Some(r) if !in_regs[b].contains(&r) && !assigned_ec[b].contains(&r) => r,
+            _ => {
+                let s = take(if b != 0 { &mut fp } else { &mut gp })?;
+                held[b].push(s);
+                out_scratch = true;
+                s
+            }
+        };
+        assigned_ec[b].push(r);
+        op_reg[i] = Some(r);
+    }
+    for &(i, place) in outs
+        .iter()
+        .filter(|&&(i, _)| !asm.operands[i].is_rw && !asm.operands[i].early_clobber)
+    {
         op_reg[i] = Some(match own(i, place) {
             Some(r) => r,
             None => {

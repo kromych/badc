@@ -806,6 +806,7 @@ pub(crate) fn asm_binds_directly(
         .count();
     let (mut gp_in, mut fp_in) = (0usize, 0usize);
     let (mut gp_out, mut fp_out) = (0usize, 0usize);
+    let (mut gp_ec, mut fp_ec) = (0usize, 0usize);
     for (i, op) in asm.operands.iter().enumerate() {
         let arg = args.get(i).copied();
         let addressed = naked && matches!(op.constraint, C::Mem | C::MemBase);
@@ -814,16 +815,24 @@ pub(crate) fn asm_binds_directly(
             return false;
         }
         if op.is_output && !addressed {
-            if !op.value || op.early_clobber {
+            if !op.value {
                 return false;
             }
             // A read-write operand's register is loaded before the template,
-            // so its scratch is one no input shares.
+            // so its scratch is one no input shares; a pure early-clobber
+            // output (`=&`) also needs a register disjoint from every input.
             let rw = usize::from(op.is_rw);
+            let ec = usize::from(!op.is_rw && op.early_clobber);
             match op.constraint {
-                C::Reg if op.width <= 8 => (gp_out, gp_in) = (gp_out + 1, gp_in + rw),
+                C::Reg if op.width <= 8 => {
+                    gp_out += 1;
+                    gp_in += rw;
+                    gp_ec += ec;
+                }
                 C::Fp if !op.is_rw || op.width <= 8 || op.width == 16 => {
-                    (fp_out, fp_in) = (fp_out + 1, fp_in + rw)
+                    fp_out += 1;
+                    fp_in += rw;
+                    fp_ec += ec;
                 }
                 _ => return false,
             }
@@ -855,7 +864,7 @@ pub(crate) fn asm_binds_directly(
             _ => return false,
         }
     }
-    gp_in.max(gp_out) <= gp_free && fp_in.max(fp_out) <= fp_free
+    (gp_in + gp_ec).max(gp_out) <= gp_free && (fp_in + fp_ec).max(fp_out) <= fp_free
 }
 
 /// The values a directly bound statement reads or defines in their own

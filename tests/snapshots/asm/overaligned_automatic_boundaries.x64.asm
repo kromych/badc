@@ -140,23 +140,21 @@ Disassembly of section .text:
                	movq	%rcx, <rip> # <addr>
                	movl	$0x1, %edx
                	movb	%dl, (%rsp)
-               	leaq	0x1000(%rcx), %rsi
-               	movb	$0x2, (%rsi)
-               	leaq	0x2327(%rcx), %rdi
-               	movb	$0x3, (%rdi)
+               	movb	$0x2, 0x1000(%rsp)
+               	movb	$0x3, 0x2327(%rsp)
                	andl	$0x3f, %ecx
                	xorl	%eax, %eax
                	testl	%ecx, %ecx
                	cmovneq	%rax, %rdx
                	testq	%rdx, %rdx
                	je	<addr>
-               	movsbq	(%rsi), %rcx
+               	movsbq	0x1000(%rsp), %rcx
                	cmpl	$0x2, %ecx
                	sete	%cl
                	movzbq	%cl, %rcx
                	testq	%rcx, %rcx
                	je	<addr>
-               	movsbq	(%rdi), %rax
+               	movsbq	0x2327(%rsp), %rax
                	cmpl	$0x3, %eax
                	sete	%al
                	movzbq	%al, %rax

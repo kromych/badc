@@ -753,7 +753,7 @@ pub(crate) static O: &[Pass] = &[
     Pass {
         name: "passes::index_fold::run",
         when: always,
-        run: |_, funcs| passes::index_fold::run(funcs),
+        run: |cx, funcs| passes::index_fold::run_for_target(funcs, cx.target),
     },
     // Dominator-scoped CSE of pure arithmetic and address values.
     // After the index fold, so merging cannot weld two `base + K`
@@ -904,10 +904,10 @@ pub(crate) static O_LAST: &[Pass] = &[
     Pass {
         name: "passes::index_fold::rebase_on_steps",
         when: always,
-        run: |_, funcs| {
+        run: |cx, funcs| {
             funcs
                 .iter_mut()
-                .for_each(passes::index_fold::rebase_on_steps)
+                .for_each(|f| passes::index_fold::rebase_on_steps_for_target(f, cx.target))
         },
     },
     // Block layout: fallthrough chains, loop rotation to

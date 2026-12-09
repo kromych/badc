@@ -42,12 +42,12 @@ fn ent_pc=0 n_params=0 variadic=false locals=0
     v32  Imm(1)                                           -> -
     v33  Imm(0)                                           -> -
     v34  Imm(0)                                           -> -
-    v35  BinopI { op=add, lhs=v8, rhs_imm=4096 }          -> x0
+    v35  BinopI { op=add, lhs=v8, rhs_imm=4096 }          -> -
     v36  Imm(4096)                                        -> -
     v37  Imm(1)                                           -> -
     v38  Imm(2)                                           -> -
     v39  Imm(2)                                           -> -
-    v40  Store { addr=v35, disp=0, value=v39, kind=I8 }   -> -
+    v40  Store { addr=v8, disp=4096, value=v39, kind=I8 } -> -
     v41  Imm(0)                                           -> -
     v42  Imm(8192)                                        -> -
     v43  Imm(0)                                           -> -
@@ -56,12 +56,12 @@ fn ent_pc=0 n_params=0 variadic=false locals=0
     v46  Imm(1)                                           -> -
     v47  Imm(0)                                           -> -
     v48  Imm(0)                                           -> -
-    v49  BinopI { op=add, lhs=v8, rhs_imm=8192 }          -> x0
+    v49  BinopI { op=add, lhs=v8, rhs_imm=8192 }          -> -
     v50  Imm(4096)                                        -> -
     v51  Imm(2)                                           -> -
     v52  Imm(3)                                           -> -
     v53  Imm(3)                                           -> -
-    v54  Store { addr=v49, disp=0, value=v53, kind=I8 }   -> -
+    v54  Store { addr=v8, disp=8192, value=v53, kind=I8 } -> -
     v55  Imm(0)                                           -> -
     v56  Imm(12288)                                       -> -
     v57  Imm(0)                                           -> -
@@ -70,12 +70,12 @@ fn ent_pc=0 n_params=0 variadic=false locals=0
     v60  Imm(1)                                           -> -
     v61  Imm(0)                                           -> -
     v62  Imm(0)                                           -> -
-    v63  BinopI { op=add, lhs=v8, rhs_imm=12288 }         -> x0
+    v63  BinopI { op=add, lhs=v8, rhs_imm=12288 }         -> -
     v64  Imm(4096)                                        -> -
     v65  Imm(3)                                           -> -
     v66  Imm(4)                                           -> -
     v67  Imm(4)                                           -> -
-    v68  Store { addr=v63, disp=0, value=v67, kind=I8 }   -> -
+    v68  Store { addr=v8, disp=12288, value=v67, kind=I8 } -> -
     v69  Imm(0)                                           -> -
     v70  Imm(16384)                                       -> -
     v71  Imm(0)                                           -> -

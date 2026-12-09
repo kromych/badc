@@ -122,7 +122,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     v84  ImmData(262144)                                  -> -
     v85  BinopI { op=add, lhs=v37, rhs_imm=65536 }        -> -
     v86  Imm(33)                                          -> -
-    v87  Store { addr=v47, disp=0, value=v86, kind=I64 pc_rel } -> -
+    v87  Store { addr=v37, disp=65536, value=v86, kind=I64 pc_rel } -> -
     v88  Load { addr=v10, disp=0, kind=I64 pc_rel }       -> x0
     v89  BinopI { op=ne, lhs=v88, rhs_imm=11 }            -> x0
     v90  Imm(1)                                           -> -
@@ -141,7 +141,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
   block 18  start_pc=0
     v100 ImmData(262144)                                  -> -
     v101 BinopI { op=add, lhs=v37, rhs_imm=65536 }        -> -
-    v102 Load { addr=v47, disp=0, kind=I64 pc_rel }       -> -
+    v102 Load { addr=v37, disp=65536, kind=I64 pc_rel }   -> -
     v103 Imm(0)                                           -> -
     v104 Imm(0)                                           -> -
     v105 Imm(0)                                           -> -

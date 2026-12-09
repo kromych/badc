@@ -215,14 +215,14 @@ fn ent_pc=7 n_params=0 variadic=false locals=0
     v7   StoreLocal { off=-1131, value=v6, kind=I8 }      -> -
     v8   LocalAddr(-1131)                                 -> -
     v9   Imm(4096)                                        -> -
-    v10  BinopI { op=add, lhs=v1, rhs_imm=4096 }          -> x6
+    v10  BinopI { op=add, lhs=v1, rhs_imm=4096 }          -> -
     v11  Imm(2)                                           -> -
-    v12  Store { addr=v10, disp=0, value=v11, kind=I8 }   -> -
+    v12  StoreLocal { off=-1131, disp=4096, value=v11, kind=I8 } -> -
     v13  LocalAddr(-1131)                                 -> -
     v14  Imm(8999)                                        -> -
-    v15  BinopI { op=add, lhs=v1, rhs_imm=8999 }          -> x7
+    v15  BinopI { op=add, lhs=v1, rhs_imm=8999 }          -> -
     v16  Imm(3)                                           -> -
-    v17  Store { addr=v15, disp=0, value=v16, kind=I8 }   -> -
+    v17  StoreLocal { off=-1131, disp=8999, value=v16, kind=I8 } -> -
     v18  LocalAddr(-1131)                                 -> -
     v19  Imm(64)                                          -> -
     v20  Imm(63)                                          -> -
@@ -245,7 +245,7 @@ fn ent_pc=7 n_params=0 variadic=false locals=0
     v39  LocalAddr(-1131)                                 -> -
     v40  Imm(4096)                                        -> -
     v41  BinopI { op=add, lhs=v1, rhs_imm=4096 }          -> -
-    v42  Load { addr=v10, disp=0, kind=I8 }               -> x1
+    v42  LoadLocal { off=-1131, disp=4096, kind=I8 }      -> x1
     v43  BinopI { op=eq, lhs=v42, rhs_imm=2 }             -> x1 [cmp32]
     v44  BinopI { op=ne, lhs=v43, rhs_imm=0 }             -> - [cmp32]
     v45  Imm(0)                                           -> -
@@ -260,7 +260,7 @@ fn ent_pc=7 n_params=0 variadic=false locals=0
     v50  LocalAddr(-1131)                                 -> -
     v51  Imm(8999)                                        -> -
     v52  BinopI { op=add, lhs=v1, rhs_imm=8999 }          -> -
-    v53  Load { addr=v15, disp=0, kind=I8 }               -> x0
+    v53  LoadLocal { off=-1131, disp=8999, kind=I8 }      -> x0
     v54  BinopI { op=eq, lhs=v53, rhs_imm=3 }             -> x0 [cmp32]
     v55  BinopI { op=ne, lhs=v54, rhs_imm=0 }             -> - [cmp32]
     v56  Imm(0)                                           -> -

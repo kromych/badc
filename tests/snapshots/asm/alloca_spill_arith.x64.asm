@@ -60,9 +60,8 @@ Disassembly of section .text:
                	movb	%r8b, 0x4(%rax)
                	movzbq	<rip>, %r14 # <addr>
                	movb	%r14b, 0x5(%rax)
-               	leaq	0xffff(%rax), %rcx
-               	movzbq	<rip>, %r9 # <addr>
-               	movb	%r9b, (%rcx)
+               	movzbq	<rip>, %rcx # <addr>
+               	movb	%cl, 0xffff(%rax)
                	leaq	(%r13,%rdx), %r9
                	leaq	(%rsi,%rdi), %rcx
                	leaq	(%r8,%r14), %r10
@@ -162,8 +161,7 @@ Disassembly of section .text:
                	addl	%edx, %ecx
                	addl	%r15d, %ecx
                	movzbq	(%rax), %rdx
-               	leaq	0xffff(%rax), %rsi
-               	movzbq	(%rsi), %rsi
+               	movzbq	0xffff(%rax), %rsi
                	addl	%edx, %esi
                	movzbq	0x2(%rax), %rdx
                	movzbq	0x3(%rax), %rax

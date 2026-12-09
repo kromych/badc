@@ -147,9 +147,8 @@ Disassembly of section .text:
                	movq	%rdi, %rcx
                	andq	$0x1fff, %rcx           # imm = 0x1FFF
                	movq	%rdi, -0x10000(%rbp,%rcx,8)
-               	movq	-0x10000(%rbp), %rcx
-               	addq	$0xfff8, %rax           # imm = 0xFFF8
-               	movq	(%rax), %rax
+               	movq	-0x10000(%rbp), %rax
+               	movq	-0x8(%rbp), %rcx
                	addq	%rcx, %rax
                	leave
                	retq

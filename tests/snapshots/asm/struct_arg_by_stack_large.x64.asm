@@ -6623,10 +6623,8 @@ Disassembly of section .text:
                	addq	$0x4, %rax
                	cmpl	$0x6008, %eax           # imm = 0x6008
                	jb	<addr>
-               	leaq	-0x6008(%rbp), %rcx
                	xorb	$-0x1, -0x6008(%rbp)
-               	leaq	0x6007(%rcx), %rax
-               	xorb	$-0x1, (%rax)
+               	xorb	$-0x1, -0x1(%rbp)
                	movq	%rdx, %rax
                	leave
                	retq

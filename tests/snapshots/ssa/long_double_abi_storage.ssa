@@ -95,12 +95,12 @@ fn ent_pc=0 n_params=0 variadic=false locals=0
     v85  Imm(0)                                           -> -
     v86  Imm(0)                                           -> -
     v87  Imm(33600)                                       -> -
-    v88  BinopI { op=add, lhs=v84, rhs_imm=33600 }        -> x0
+    v88  BinopI { op=add, lhs=v84, rhs_imm=33600 }        -> -
     v89  Imm(4613937818241073152)                         -> x1
-    v90  Store { addr=v88, disp=0, value=v89, kind=F80 }  -> -
+    v90  Store { addr=v84, disp=33600, value=v89, kind=F80 } -> -
     v91  Imm(0)                                           -> -
     v92  BinopI { op=add, lhs=v84, rhs_imm=33600 }        -> -
-    v93  Load { addr=v88, disp=0, kind=F80 }              -> d0
+    v93  Load { addr=v84, disp=33600, kind=F80 }          -> d0
     v94  Binop { op=fne, lhs=v93, rhs=v89 }               -> x0
     terminator Bz { cond=v94, target=b10, fall=b9 }
   block 9  start_pc=0

@@ -129,11 +129,11 @@ fn ent_pc=4 n_params=1 variadic=false locals=8192
     v11  StoreIndexed { base=v3, index=v8, scale=8, value=v1, kind=I64 } -> -
     v12  LocalAddr(-8192)                                 -> -
     v13  Imm(0)                                           -> -
-    v14  LoadLocal { off=-8192, kind=I64 }                -> x1
+    v14  LoadLocal { off=-8192, kind=I64 }                -> x0
     v15  LocalAddr(-8192)                                 -> -
     v16  Imm(65528)                                       -> -
-    v17  BinopI { op=add, lhs=v3, rhs_imm=65528 }         -> x0
-    v18  Load { addr=v17, disp=0, kind=I64 }              -> x0
+    v17  BinopI { op=add, lhs=v3, rhs_imm=65528 }         -> -
+    v18  LoadLocal { off=-8192, disp=65528, kind=I64 }    -> x1
     v19  Binop { op=add, lhs=v14, rhs=v18 }               -> x0
     v20  LifetimeEnd(-8192)                               -> -
     terminator Return(v19)

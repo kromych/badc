@@ -570,15 +570,11 @@ Disassembly of section .text:
                	movl	$0x8000, %esi           # imm = 0x8000
                	callq	<addr>
                	movq	-0x18(%rbp), %rax
-               	leaq	-0x8100(%rbp), %rcx
-               	addq	$0x80e7, %rcx           # imm = 0x80E7
-               	movzbq	(%rcx), %rcx
+               	movzbq	-0x19(%rbp), %rcx
                	imulq	%rcx, %rax
                	movq	%rax, -0x18(%rbp)
                	movl	-0x10(%rbp), %eax
-               	leaq	-0x19d40(%rbp), %rcx
-               	addq	$0x3039, %rcx           # imm = 0x3039
-               	movzbq	(%rcx), %rcx
+               	movzbq	-0x16d07(%rbp), %rcx
                	subl	%ecx, %eax
                	movl	%eax, -0x10(%rbp)
                	movss	-0x8(%rbp), %xmm0

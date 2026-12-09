@@ -168,13 +168,13 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     v118 ImmData(65536)                                   -> -
     v119 BinopI { op=add, lhs=v37, rhs_imm=16384 }        -> -
     v120 Imm(33)                                          -> -
-    v121 Store { addr=v47, disp=0, value=v120, kind=I32 pc_rel } -> -
+    v121 Store { addr=v37, disp=16384, value=v120, kind=I32 pc_rel } -> -
     v122 ImmData(98304)                                   -> -
     v123 Imm(65536)                                       -> -
     v124 BinopI { op=add, lhs=v56, rhs_imm=65536 }        -> -
     v125 BinopI { op=add, lhs=v56, rhs_imm=81920 }        -> -
     v126 Imm(44)                                          -> -
-    v127 Store { addr=v125, disp=0, value=v126, kind=I32 pc_rel } -> -
+    v127 Store { addr=v56, disp=81920, value=v126, kind=I32 pc_rel } -> -
     v128 Load { addr=v10, disp=0, kind=I32 pc_rel }       -> x0
     v129 BinopI { op=ne, lhs=v128, rhs_imm=11 }           -> x0 [cmp32]
     v130 Imm(1)                                           -> -
@@ -182,7 +182,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     terminator Bnz { cond=v129, target=b26, fall=b23 }
   block 23  start_pc=0
     v132 ImmData(32768)                                   -> -
-    v133 Load { addr=v132, disp=0, kind=I32 pc_rel }      -> x0
+    v133 Load { addr=v28, disp=0, kind=I32 pc_rel }       -> x0
     v134 BinopI { op=ne, lhs=v133, rhs_imm=22 }           -> x0 [cmp32]
     v135 BinopI { op=ne, lhs=v134, rhs_imm=0 }            -> - [cmp32]
     v136 Imm(0)                                           -> -
@@ -194,7 +194,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
   block 24  start_pc=0
     v141 ImmData(65536)                                   -> -
     v142 BinopI { op=add, lhs=v141, rhs_imm=16384 }       -> -
-    v143 Load { addr=v142, disp=0, kind=I32 pc_rel }      -> x0
+    v143 Load { addr=v141, disp=16384, kind=I32 pc_rel }  -> x0
     v144 BinopI { op=ne, lhs=v143, rhs_imm=33 }           -> x0 [cmp32]
     v145 BinopI { op=ne, lhs=v144, rhs_imm=0 }            -> - [cmp32]
     v146 Imm(0)                                           -> -
@@ -207,7 +207,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     v151 Imm(65536)                                       -> -
     v152 BinopI { op=add, lhs=v150, rhs_imm=65536 }       -> -
     v153 BinopI { op=add, lhs=v150, rhs_imm=81920 }       -> -
-    v154 Load { addr=v153, disp=0, kind=I32 pc_rel }      -> x0
+    v154 Load { addr=v150, disp=81920, kind=I32 pc_rel }  -> x0
     v155 BinopI { op=ne, lhs=v154, rhs_imm=44 }           -> x0 [cmp32]
     v156 Imm(0)                                           -> -
     v157 Imm(0)                                           -> -

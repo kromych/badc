@@ -12551,3 +12551,24 @@ void fast_or_slow(long x) {
         "a64 void conditional call should tail-call (b, not bl): {a:08x?}"
     );
 }
+
+#[test]
+fn x64_a_wide_constant_offset_folds_into_disp32() {
+    const SRC: &str = "\
+struct big { char pad[32768]; int x; };
+int read_far(const struct big *p) { return p->x; }
+int read_neg(const int *p) { return p[-128]; }
+";
+    let far = x64(SRC, "read_far");
+    assert_eq!(
+        far.len(),
+        2,
+        "wide disp32 load should be mov + ret: {far:x?}"
+    );
+    let neg = x64(SRC, "read_neg");
+    assert_eq!(
+        neg.len(),
+        2,
+        "negative disp32 load should be mov + ret: {neg:x?}"
+    );
+}

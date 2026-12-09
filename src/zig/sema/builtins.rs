@@ -638,40 +638,100 @@ impl Sema {
             }
             "popCount" | "clz" | "ctz" | "bitReverse" | "byteSwap" => {
                 let v = self.arg_val(file, cid, frame, *args.first()?, None)?;
-                let (_, bits) = self.types.int_info(v.ty).unwrap_or((false, 64));
-                let raw = wrap_int(v.val.as_int()?, false, bits) as u128;
-                let res = match name {
-                    "popCount" => i128::from(raw.count_ones()),
-                    "clz" => {
-                        let lz = raw.leading_zeros() as i128 - (128 - i128::from(bits));
-                        lz.max(0)
-                    }
-                    "ctz" => i128::from(raw.trailing_zeros().min(u32::from(bits))),
-                    "bitReverse" => (raw.reverse_bits() >> (128 - bits)) as i128,
-                    "byteSwap" => {
-                        let bytes = (bits / 8).max(1);
-                        (raw.swap_bytes() >> (128 - bytes * 8)) as i128
-                    }
-                    _ => 0,
+                let (elem_ty, len) = match self.types.get(v.ty) {
+                    TypeKind::Vector(vt) => (vt.child, Some(vt.len)),
+                    _ => (v.ty, None),
                 };
-                let rty = if matches!(name, "popCount" | "clz" | "ctz") {
-                    let log_bits = (16 - bits.leading_zeros()).max(1) as u16;
-                    self.types.intern_int(false, log_bits)
+                let Some((_, bits)) = self.types.int_info(elem_ty) else {
+                    let tn = self.types.type_name(v.ty);
+                    self.err(
+                        file,
+                        span,
+                        format!("`@{name}` expects an integer, found `{tn}`"),
+                    );
+                    return None;
+                };
+                if name == "byteSwap" && bits % 8 != 0 {
+                    let tn = self.types.type_name(elem_ty);
+                    let msg =
+                        format!("`@byteSwap` of `{tn}`: its bits are not a whole number of bytes");
+                    self.err(file, span, msg);
+                    return None;
+                }
+                let one = |x: i128| -> i128 {
+                    if bits == 0 {
+                        return 0;
+                    }
+                    let raw = wrap_int(x, false, bits) as u128;
+                    match name {
+                        "popCount" => i128::from(raw.count_ones()),
+                        "clz" => i128::from(raw.leading_zeros()) - (128 - i128::from(bits)),
+                        "ctz" => i128::from(raw.trailing_zeros().min(u32::from(bits))),
+                        "bitReverse" => (raw.reverse_bits() >> (128 - bits)) as i128,
+                        _ => (raw.swap_bytes() >> (128 - bits)) as i128,
+                    }
+                };
+                let elem_rty = if matches!(name, "popCount" | "clz" | "ctz") {
+                    self.types
+                        .intern_int(false, 16 - bits.leading_zeros() as u16)
                 } else {
-                    v.ty
+                    elem_ty
                 };
-                Some(TypedComptime::new(rty, ComptimeVal::Int(res)))
+                let canon = |t: &Self, r: i128| match t.types.int_info(elem_rty) {
+                    Some((signed, b)) => wrap_int(r, signed, b),
+                    None => r,
+                };
+                match (len, &v.val) {
+                    (Some(n), ComptimeVal::Vector(es)) => {
+                        let out = es
+                            .iter()
+                            .map(|e| e.as_int().map(|x| ComptimeVal::Int(canon(self, one(x)))))
+                            .collect::<Option<Vec<_>>>()?;
+                        let rty = self.types.intern_vector(n, elem_rty);
+                        Some(TypedComptime::new(rty, ComptimeVal::Vector(out)))
+                    }
+                    (None, val) => {
+                        let r = canon(self, one(val.as_int()?));
+                        Some(TypedComptime::new(elem_rty, ComptimeVal::Int(r)))
+                    }
+                    _ => None,
+                }
             }
             "shlExact" | "shrExact" => {
                 let a = self.arg_val(file, cid, frame, *args.first()?, target_ty)?;
                 let b = self.arg_val(file, cid, frame, *args.get(1)?, None)?;
                 let x = a.val.as_int()?;
-                let s = b.val.as_int()? as u32;
-                let r = if name == "shlExact" {
-                    x.wrapping_shl(s)
+                let s = b.val.as_int()?;
+                let (signed, bits) = self.types.int_info(a.ty)?;
+                if !(0..i128::from(bits.max(1))).contains(&s) {
+                    let tn = self.types.type_name(a.ty);
+                    self.err(
+                        file,
+                        span,
+                        format!("shift amount `{s}` is too large for operand type `{tn}`"),
+                    );
+                    return None;
+                }
+                let (r, exact) = if name == "shlExact" {
+                    let r = wrap_int(x.wrapping_shl(s as u32), signed, bits);
+                    let back = if signed {
+                        r >> s
+                    } else {
+                        ((r as u128) >> s) as i128
+                    };
+                    (r, back == x)
                 } else {
-                    x.wrapping_shr(s)
+                    let r = if signed {
+                        x >> s
+                    } else {
+                        ((wrap_int(x, false, bits) as u128) >> s) as i128
+                    };
+                    (r, wrap_int(r.wrapping_shl(s as u32), signed, bits) == x)
                 };
+                if !exact {
+                    self.err(file, span, format!("`@{name}` shifted out 1 bits"));
+                    return None;
+                }
                 Some(TypedComptime::new(a.ty, ComptimeVal::Int(r)))
             }
             _ => self.eval_comptime_vector_builtin(site, frame, name, args, target_ty),
@@ -737,7 +797,7 @@ impl Sema {
                 let bv = self.extract_val_list(&b.val).unwrap_or_default();
                 let mut out = Vec::with_capacity(pv.len());
                 for (i, p) in pv.iter().enumerate() {
-                    let take_a = p.as_bool().unwrap_or(false);
+                    let take_a = p.as_bool()?;
                     let chosen = if take_a { av.get(i) } else { bv.get(i) };
                     out.push(chosen.cloned().unwrap_or(ComptimeVal::Int(0)));
                 }

@@ -1323,6 +1323,28 @@ pub fn main() u8 {
 }
 
 #[test]
+fn bit_builtins_apply_to_each_vector_element() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var r: u8 = 0;
+    const v: @Vector(4, u16) = .{ 1, 0xff00, 3, 0x8000 };
+    const pc = comptime @popCount(v);
+    if (pc[1] == 8 and @TypeOf(pc) == @Vector(4, u5)) r += 1;
+    const br = comptime @bitReverse(v);
+    if (br[0] == 0x8000 and br[3] == 1) r += 2;
+    if ((comptime @byteSwap(v))[1] == 0x00ff) r += 4;
+    if (comptime @shlExact(@as(u8, 3), 6) == 192) r += 8;
+    if (comptime @shrExact(@as(i8, -64), 3) == -8) r += 16;
+    if (comptime @clz(@as(u0, 0)) == 0) r += 32;
+    return r;
+}
+"#,
+        63,
+    );
+}
+
+#[test]
 fn comparisons_with_out_of_range_constants_fold() {
     run_zig_both(
         r#"

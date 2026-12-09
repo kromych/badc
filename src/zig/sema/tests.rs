@@ -215,3 +215,14 @@ fn every_namespace_runs_its_comptime_blocks_exports_and_tests() {
     .expect_err("nested comptime block");
     assert_eq!(errs[0].message, "ran");
 }
+
+/// Each analysis unit has its own branch quota: two declarations whose
+/// evaluations together take more steps than one may are both analyzed.
+#[test]
+fn each_declaration_evaluates_under_its_own_branch_quota() {
+    let src = "fn spin(n: u32) u32 { var i: u32 = 0; while (i < n) : (i += 1) {} return i; }\n\
+               const a = spin(300_000);\n\
+               const b = spin(300_001);\n\
+               export fn g() u32 { return a + b; }";
+    analyze_source(src).unwrap_or_else(|e| panic!("{e:?}"));
+}

@@ -198,6 +198,10 @@ pub struct PendingFnBody {
 /// driver's stack, which is 64 MiB at the least.
 pub const MAX_COMPTIME_DEPTH: usize = 1000;
 
+/// The comptime steps an analysis unit may take before
+/// `@setEvalBranchQuota` raises the bound.
+const DEFAULT_EVAL_QUOTA: usize = 500_000;
+
 /// The most callers an error lists before summarizing the rest.
 const MAX_CALL_NOTES: usize = 6;
 
@@ -228,7 +232,7 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
         fn_type_loops: BTreeSet::new(),
         comptime_depth: 0,
         eval_steps: 0,
-        eval_quota: 500_000,
+        eval_quota: DEFAULT_EVAL_QUOTA,
         call_stack: Vec::new(),
         comptime_switches: Vec::new(),
         type_info_ty: None,
@@ -619,7 +623,9 @@ impl Sema {
         let members = self.containers[cid.0 as usize].members.clone();
         for m in members {
             if let ContainerMember::ComptimeBlock { body, .. } = m {
-                let _ = self.eval_comptime_expr(file, cid, &BTreeMap::new(), body, None);
+                self.branch_scope(|s| {
+                    let _ = s.eval_comptime_expr(file, cid, &BTreeMap::new(), body, None);
+                });
             }
         }
     }
@@ -664,7 +670,7 @@ impl Sema {
                 );
                 return None;
             }
-            let binding = self.analyze_container_decl(cid, decl_id);
+            let binding = self.branch_scope(|s| s.analyze_container_decl(cid, decl_id));
             self.containers[cid.0 as usize].resolving.remove(name);
             if let Some(ref b) = binding {
                 self.containers[cid.0 as usize]
@@ -966,7 +972,7 @@ impl Sema {
                 {
                     continue;
                 }
-                self.analyze_test_decl(file, cid, tname, td.body, td.span);
+                self.branch_scope(|s| s.analyze_test_decl(file, cid, tname, td.body, td.span));
             }
         }
     }
@@ -1305,8 +1311,18 @@ impl Sema {
     /// error inside it lists.
     fn analyze_fn_body(&mut self, pending: PendingFnBody) {
         let outer = core::mem::replace(&mut self.call_stack, pending.callers.clone());
-        self.analyze_fn_body_in(pending);
+        self.branch_scope(|s| s.analyze_fn_body_in(pending));
         self.call_stack = outer;
+    }
+
+    /// Run `f` as an analysis unit with its own branch quota, as each of Zig's
+    /// analyses of a declaration, a function body, a test or a comptime block has.
+    fn branch_scope<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        let outer = (self.eval_steps, self.eval_quota);
+        (self.eval_steps, self.eval_quota) = (0, DEFAULT_EVAL_QUOTA);
+        let r = f(self);
+        (self.eval_steps, self.eval_quota) = outer;
+        r
     }
 
     fn analyze_fn_body_in(&mut self, pending: PendingFnBody) {

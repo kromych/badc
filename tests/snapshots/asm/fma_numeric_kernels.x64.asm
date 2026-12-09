@@ -63,8 +63,8 @@ Disassembly of section .text:
                	jge	<addr>
                	movsd	<rip>, %xmm0
                	subsd	%xmm0, %xmm1
-               	xorl	%edx, %edx
-               	movq	%rdx, %xmm14
+               	xorl	%ecx, %ecx
+               	movq	%rcx, %xmm14
                	comisd	%xmm1, %xmm14
                	jbe	<addr>
                	vxorpd	<rip>, %xmm1, %xmm1
@@ -75,33 +75,33 @@ Disassembly of section .text:
                	addq	$0x98, %rsp
                	retq
                	xorl	%eax, %eax
-               	imulq	$0x18, %rdx, %rcx
-               	leaq	(%rdx,%rdx,2), %rsi
+               	imulq	$0x18, %rcx, %rdi
+               	leaq	(%rsp), %rdx
+               	addq	%rdi, %rdx
+               	leaq	(%rcx,%rcx,2), %rsi
+               	leaq	0x48(%rsp), %r8
+               	addq	%r8, %rdi
+               	nop
                	jmp	<addr>
                	movsd	%xmm0, (%rdi,%rax,8)
                	incq	%rax
-               	nopl	(%rax)
                	cmpl	$0x3, %eax
                	jge	<addr>
-               	leaq	(%rsp), %rdi
-               	addq	%rcx, %rdi
                	leaq	(%rsi,%rax), %r8
                	incq	%r8
                	xorps	%xmm0, %xmm0
                	cvtsi2sd	%r8, %xmm0
-               	movsd	%xmm0, (%rdi,%rax,8)
-               	leaq	0x48(%rsp), %rdi
-               	addq	%rcx, %rdi
-               	cmpl	%eax, %edx
+               	movsd	%xmm0, (%rdx,%rax,8)
+               	cmpl	%eax, %ecx
                	jne	<addr>
                	movabsq	$0x3ff0000000000000, %r11 # imm = 0x3FF0000000000000
                	movq	%r11, %xmm0
-               	nopl	(%rax,%rax)
                	jmp	<addr>
                	xorps	%xmm0, %xmm0
+               	nopl	(%rax,%rax)
                	jmp	<addr>
-               	incq	%rdx
-               	cmpl	$0x3, %edx
+               	incq	%rcx
+               	cmpl	$0x3, %ecx
                	jl	<addr>
                	xorl	%esi, %esi
                	movsd	0x48(%rsp), %xmm2
@@ -129,7 +129,7 @@ Disassembly of section .text:
                	jbe	<addr>
                	vxorpd	<rip>, %xmm0, %xmm0
                	movsd	<rip>, %xmm11
-               	nop
+               	nopl	(%rax)
                	comisd	%xmm0, %xmm11
                	jbe	<addr>
                	movapd	%xmm5, %xmm0

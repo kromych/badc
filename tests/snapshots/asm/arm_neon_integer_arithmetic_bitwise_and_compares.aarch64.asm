@@ -4222,17 +4222,22 @@ Disassembly of section .text:
                	cset	x25, eq
                	mov	x16, #0x0               // =0
                	str	x16, [sp, #0xf0]
+               	mov	x0, x16
+               	cmp	w0, #0x6
+               	b.ge	<addr>
                	mov	x16, #0x0               // =0
                	str	x16, [sp, #0xf8]
-               	mov	x0, x16
+               	adrp	x1, <page>
+               	add	x1, x1, <lo12>
+               	add	x28, x1, x0, lsl #4
+               	ldr	x0, [sp, #0xf8]
                	cmp	w0, #0x6
                	b.ge	<addr>
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
-               	ldr	x3, [sp, #0xf0]
-               	add	x28, x1, x3, lsl #4
                	add	x2, x1, x0, lsl #4
-               	add	x0, x3, x0
+               	ldr	x16, [sp, #0xf0]
+               	add	x0, x16, x0
                	mov	x17, #0xaaab            // =43691
                	movk	x17, #0x2aaa, lsl #16
                	mul	x3, x0, x17
@@ -4390,8 +4395,8 @@ Disassembly of section .text:
                	ldr	x16, [sp, #0xf0]
                	add	x16, x16, #0x1
                	str	x16, [sp, #0xf0]
-               	ldr	x16, [sp, #0xf0]
-               	cmp	w16, #0x6
+               	ldr	x0, [sp, #0xf0]
+               	cmp	w0, #0x6
                	b.lt	<addr>
                	ldr	x16, [sp, #0xe8]
                	add	x16, x16, #0x1

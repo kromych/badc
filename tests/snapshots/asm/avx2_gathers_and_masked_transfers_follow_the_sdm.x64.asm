@@ -7726,8 +7726,8 @@ Disassembly of section .text:
                	cmpl	%eax, %r13d
                	jl	<addr>
                	xorl	%r12d, %r12d
-               	movl	$0x20, %r13d
-               	subq	%r14, %r13
+               	leaq	-0x20(%rbp), %rax
+               	leaq	(%rax,%r14), %r13
                	jmp	<addr>
                	orq	%rcx, %r15
                	incq	%r12
@@ -7770,11 +7770,11 @@ Disassembly of section .text:
                	nopl	(%rax)
                	testq	%rax, %rax
                	jne	<addr>
-               	leaq	-0x20(%rbp), %rax
-               	leaq	(%rax,%r14), %rdi
                	leaq	-0xa0(%rbp), %rax
                	leaq	(%rax,%r14), %rsi
-               	movq	%r13, %rdx
+               	movl	$0x20, %edx
+               	subq	%r14, %rdx
+               	movq	%r13, %rdi
                	vzeroupper
                	callq	<addr>
                	movslq	%eax, %rax

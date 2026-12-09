@@ -30,7 +30,8 @@ Disassembly of section .text:
                	retq
 
 <stream_xor>:
-               	subq	$0x60, %rsp
+               	subq	$0x58, %rsp
+               	pushq	%r14
                	pushq	%r13
                	pushq	%r12
                	pushq	%rbx
@@ -57,6 +58,8 @@ Disassembly of section .text:
                	movb	%cl, 0x27(%rsp)
                	movl	$0x40, %r12d
                	andq	$-0x20, %r12
+               	leaq	0x30(%rsp), %rcx
+               	leaq	(%rcx,%r12), %r14
                	movq	%r13, %rdx
                	leaq	0x30(%rsp), %rdi
                	leaq	0x20(%rsp), %rsi
@@ -64,16 +67,14 @@ Disassembly of section .text:
                	callq	<addr>
                	xorl	%eax, %eax
                	movl	$0x40, %ecx
-               	nopw	(%rax,%rax)
                	cmpq	$0x40, %rcx
                	jb	<addr>
                	leaq	0x30(%rsp), %rcx
                	leaq	(%rbx,%r12), %rdx
-               	leaq	(%rcx,%r12), %rsi
                	cmpq	%rcx, %rdx
                	setbe	%dl
                	movzbq	%dl, %rdx
-               	cmpq	%rbx, %rsi
+               	cmpq	%rbx, %r14
                	setbe	%sil
                	movzbq	%sil, %rsi
                	orq	%rsi, %rdx
@@ -104,7 +105,8 @@ Disassembly of section .text:
                	popq	%rbx
                	popq	%r12
                	popq	%r13
-               	addq	$0x60, %rsp
+               	popq	%r14
+               	addq	$0x58, %rsp
                	retq
 
 <main>:

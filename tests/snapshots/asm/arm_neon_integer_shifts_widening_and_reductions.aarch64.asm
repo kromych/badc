@@ -5132,8 +5132,14 @@ Disassembly of section .text:
                	neg	x16, x1
                	str	x16, [sp, #0xf8]
                	str	x0, [sp, #0x108]
+               	ldr	x0, [sp, #0xb0]
+               	cmp	w0, #0x6
+               	b.ge	<addr>
                	mov	x16, #0x0               // =0
                	str	x16, [sp, #0xb8]
+               	adrp	x1, <page>
+               	add	x1, x1, <lo12>
+               	add	x25, x1, x0, lsl #4
                	b	<addr>
                	ldr	x16, [sp, #0xb8]
                	add	x16, x16, #0x1
@@ -5143,9 +5149,8 @@ Disassembly of section .text:
                	b.ge	<addr>
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
-               	ldr	x2, [sp, #0xb0]
-               	add	x25, x1, x2, lsl #4
-               	add	x2, x2, x0
+               	ldr	x16, [sp, #0xb0]
+               	add	x2, x16, x0
                	mov	x17, #0xaaab            // =43691
                	movk	x17, #0x2aaa, lsl #16
                	mul	x3, x2, x17
@@ -5915,8 +5920,8 @@ Disassembly of section .text:
                	ldr	x16, [sp, #0xb0]
                	add	x16, x16, #0x1
                	str	x16, [sp, #0xb0]
-               	ldr	x16, [sp, #0xb0]
-               	cmp	w16, #0x6
+               	ldr	x0, [sp, #0xb0]
+               	cmp	w0, #0x6
                	b.lt	<addr>
                	ldr	x16, [sp, #0xa8]
                	add	x16, x16, #0x1

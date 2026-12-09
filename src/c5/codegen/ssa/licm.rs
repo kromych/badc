@@ -969,8 +969,8 @@ fn plan_pure(func: &FunctionSsa, weights: &Weights) -> Vec<PureHoist> {
                     let at = insert_point(func, dest)?;
                     // An operand is available ahead of the copy: in a block
                     // dominating the destination, in the destination before
-                    // the insertion point, or an operand-free `Inst::Imm`
-                    // (which `apply_pure` clones ahead of the hoisted copy).
+                    // the insertion point, or an operand-free materialization
+                    // (`apply_pure` clones it ahead of the hoisted copy).
                     let ready = ops.iter().all(|&o| {
                         let (ob, oat) = home[o as usize];
                         let dom_ready = ob != NO_BLOCK
@@ -978,7 +978,7 @@ fn plan_pure(func: &FunctionSsa, weights: &Weights) -> Vec<PureHoist> {
                             && dominates(&idom, ob, dest)
                             && (ob != dest || oat < at || (oat == at && moved[o as usize]))
                             && (!moved[o as usize] || oat <= at);
-                        dom_ready || matches!(func.insts[o as usize], Inst::Imm(_))
+                        dom_ready || cloneable_pure_operand(&func.insts[o as usize])
                     });
                     ready.then_some((dest, at))
                 });
@@ -1019,17 +1019,28 @@ fn plan_pure(func: &FunctionSsa, weights: &Weights) -> Vec<PureHoist> {
     out
 }
 
+/// Whether an operand of a hoisted pure instruction is operand-free and
+/// can be cloned ahead of the hoisted copy when its own definition does not
+/// dominate the destination.
+fn cloneable_pure_operand(inst: &Inst) -> bool {
+    matches!(inst, Inst::Imm(_) | Inst::LocalAddr(_) | Inst::ImmData(_))
+}
+
 /// Place each pure instruction's copy, reading the copies of moved
 /// operands, and point its readers at it. Returns the copies' ids.
 fn apply_pure(func: &mut FunctionSsa, hoists: &[PureHoist]) -> (Undo, Vec<ValueId>) {
     let n_old = func.insts.len() as ValueId;
     let idom = dominators(func);
     let bof = block_of(func);
+    let data_sym = sym_of(&func.extern_imm_data_refs);
     let mut copy_of = vec![NO_VALUE; func.insts.len()];
     let mut ins: Vec<Insertion> = Vec::with_capacity(hoists.len());
     let mut hoist_ins_idx: Vec<usize> = Vec::with_capacity(hoists.len());
-    // Emit each hoisted instruction; if an operand is a loop-local `Inst::Imm`
-    // that does not already dominate `h.at`, clone it immediately ahead of `h`.
+    let mut cloned_mat: HashMap<(ValueId, ValueId), ValueId> = HashMap::new();
+    let mut cloned_data_syms: Vec<(usize, u32)> = Vec::new();
+    // Emit each hoisted instruction; if an operand is a loop-local
+    // operand-free materialization that does not already dominate `h.at`,
+    // clone it immediately ahead of `h`.
     for h in hoists {
         let site = h.sites[0];
         let dest_blk = bof[h.at as usize];
@@ -1041,20 +1052,28 @@ fn apply_pure(func: &mut FunctionSsa, hoists: &[PureHoist]) -> (Undo, Vec<ValueI
         inst.for_each_operand_mut(|o| {
             if copy_of[*o as usize] != NO_VALUE {
                 *o = copy_of[*o as usize];
-            } else if let Inst::Imm(k) = func.insts[*o as usize] {
+            } else if cloneable_pure_operand(&func.insts[*o as usize]) {
                 let ob = bof[*o as usize];
                 let dom_ready = ob != NO_BLOCK
                     && dominates(&idom, ob, dest_blk)
                     && (ob != dest_blk || *o < h.at);
                 if !dom_ready {
-                    let imm_id = n_old + ins.len() as ValueId;
-                    ins.push(Insertion {
-                        at: At::Before(h.at),
-                        inst: Inst::Imm(k),
-                        is_f32: func.is_f32(*o),
-                        copy_of: Some(*o),
+                    let mat_id = *cloned_mat.entry((h.at, *o)).or_insert_with(|| {
+                        let ins_idx = ins.len();
+                        if matches!(func.insts[*o as usize], Inst::ImmData(_))
+                            && let Some(&sym) = data_sym.get(o)
+                        {
+                            cloned_data_syms.push((ins_idx, sym));
+                        }
+                        ins.push(Insertion {
+                            at: At::Before(h.at),
+                            inst: func.insts[*o as usize].clone(),
+                            is_f32: func.is_f32(*o),
+                            copy_of: Some(*o),
+                        });
+                        n_old + ins_idx as ValueId
                     });
-                    *o = imm_id;
+                    *o = mat_id;
                 }
             }
         });
@@ -1072,6 +1091,9 @@ fn apply_pure(func: &mut FunctionSsa, hoists: &[PureHoist]) -> (Undo, Vec<ValueI
         });
     }
     let (rewrite, undo) = super::tape::insert_undoable(func, &ins);
+    for (idx, sym) in cloned_data_syms {
+        func.extern_imm_data_refs.push((rewrite.ids[idx], sym));
+    }
     let mut redirect: Vec<ValueId> = vec![NO_VALUE; func.insts.len()];
     let mut hoist_ids: Vec<ValueId> = Vec::with_capacity(hoists.len());
     for (k, h) in hoists.iter().enumerate() {
@@ -2958,6 +2980,59 @@ mod tests {
                 Inst::BinopI { op: BinOp::Xor, .. }
             )));
         });
+    }
+
+    #[test]
+    fn invariant_mul_add_with_loop_local_imm_hoists() {
+        let mut f = nested_loops(
+            vec![local(2), local(3), local(4)],
+            vec![
+                Inst::Imm(0x68),
+                Inst::MulAdd {
+                    a: 0,
+                    b: 5,
+                    c: 1,
+                    neg_product: false,
+                },
+                sink(6),
+            ],
+        );
+        let hoists = plan_pure(&f, &Weights::default());
+        assert_eq!(hoists.len(), 1);
+        allocate_hoisted(&mut f, Target::LinuxAarch64);
+        let in_pre = (f.blocks[0].inst_range.clone())
+            .any(|v| matches!(f.insts[v as usize], Inst::MulAdd { .. }));
+        assert!(in_pre, "loop-invariant MulAdd should hoist into preheader");
+    }
+
+    #[test]
+    fn invariant_mul_add_with_loop_local_imm_data_hoists() {
+        let mut f = nested_loops(
+            vec![local(2), local(3), local(4)],
+            vec![
+                Inst::ImmData(0x20),
+                Inst::Imm(0x68),
+                Inst::MulAdd {
+                    a: 0,
+                    b: 6,
+                    c: 5,
+                    neg_product: false,
+                },
+                sink(7),
+            ],
+        );
+        f.extern_imm_data_refs.push((5, 42));
+        let hoists = plan_pure(&f, &Weights::default());
+        assert_eq!(hoists.len(), 1);
+        allocate_hoisted(&mut f, Target::LinuxAarch64);
+        let pre_ma = (f.blocks[0].inst_range.clone())
+            .find(|&v| matches!(f.insts[v as usize], Inst::MulAdd { .. }))
+            .expect("MulAdd over loop-local ImmData should hoist into preheader");
+        let Inst::MulAdd { c, .. } = f.insts[pre_ma as usize] else {
+            unreachable!()
+        };
+        assert!(matches!(f.insts[c as usize], Inst::ImmData(0x20)));
+        assert!(f.extern_imm_data_refs.contains(&(c, 42)));
     }
 
     #[test]

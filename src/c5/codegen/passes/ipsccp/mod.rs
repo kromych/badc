@@ -858,7 +858,8 @@ impl<'a> Solver<'a> {
 /// Result of running IPSCCP + opportunistic CTFE to a fixed point.
 pub(crate) struct IpsccpResult {
     pub param_ranges: BTreeMap<usize, Vec<Range>>,
-    pub rewrites: usize,
+    /// Entry PCs of functions `materialize_func` modified.
+    pub touched: BTreeSet<usize>,
 }
 
 fn materialize_func(func: &mut FunctionSsa, st: &FuncState) -> usize {
@@ -1008,8 +1009,8 @@ pub(crate) fn run(
         solver.states
     };
 
-    let mut rewrites = 0usize;
     let mut param_ranges: BTreeMap<usize, Vec<Range>> = BTreeMap::new();
+    let mut touched: BTreeSet<usize> = BTreeSet::new();
 
     for (fi, func) in funcs.iter_mut().enumerate() {
         let st = &states[fi];
@@ -1023,11 +1024,13 @@ pub(crate) fn run(
                 param_ranges.insert(func.ent_pc, ranges);
             }
         }
-        rewrites += materialize_func(func, st);
+        if materialize_func(func, st) > 0 {
+            touched.insert(func.ent_pc);
+        }
     }
 
     IpsccpResult {
         param_ranges,
-        rewrites,
+        touched,
     }
 }

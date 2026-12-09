@@ -937,7 +937,7 @@ fn ipsccp(cx: &mut Cx<'_>, funcs: &mut Funcs) {
         .map(|f| f.ent_pc)
         .collect();
     let res = passes::ipsccp::run(funcs, cx.program, cx.target, &hooked);
-    let mut ranges_tightened = false;
+    let mut touched = res.touched;
     for (pc, ranges) in res.param_ranges {
         match cx.param_ranges.get_mut(&pc) {
             Some(existing) if existing.len() == ranges.len() => {
@@ -945,20 +945,22 @@ fn ipsccp(cx: &mut Cx<'_>, funcs: &mut Funcs) {
                     let m = e.meet(r);
                     if m != *e {
                         *e = m;
-                        ranges_tightened = true;
+                        touched.insert(pc);
                     }
                 }
             }
             _ => {
                 cx.param_ranges.insert(pc, ranges);
-                ranges_tightened = true;
+                touched.insert(pc);
             }
         }
     }
-    if res.rewrites == 0 && !ranges_tightened {
+    if touched.is_empty() {
         return;
     }
-    passes::simplify_branches::run_with_const_data(funcs, cx.program, &cx.param_ranges);
+    passes::simplify_branches::run_with_const_data_on(funcs, cx.program, &cx.param_ranges, |f| {
+        touched.contains(&f.ent_pc)
+    });
     if cx.native.inline_cap > 0 {
         cx.inline(funcs, false);
         passes::constfold::run(funcs);

@@ -272,7 +272,7 @@ fn compile_and_ipsccp(src: &str) -> (crate::Program, Vec<crate::c5::ir::Function
         crate::c5::codegen::ssa::verify::check(f)
             .unwrap_or_else(|e| panic!("SSA verify failed on `{}`: {e}", f.name));
     }
-    (prog, funcs, res.rewrites)
+    (prog, funcs, res.touched.len())
 }
 
 #[test]
@@ -296,8 +296,8 @@ fn ipsccp_opportunistic_ctfe_fixed_point_chain() {
             if (r != 120) unreachable_canary();\n\
             return r;\n\
         }\n";
-    let (_prog, funcs, rewrites) = compile_and_ipsccp(src);
-    assert!(rewrites > 0, "expected IPSCCP rewrites");
+    let (_prog, funcs, touched) = compile_and_ipsccp(src);
+    assert!(touched > 0, "expected IPSCCP to rewrite a function");
     let main_fn = funcs.iter().find(|f| f.name == "main").expect("main");
     let has_call_to_fgh = main_fn.insts.iter().any(|inst| {
         matches!(inst, crate::c5::ir::Inst::Call { target_pc, .. }
@@ -320,7 +320,7 @@ fn ipsccp_per_site_ctfe_with_distinct_arguments() {
         int main(void) {\n\
             return fib(10) + fib(8);\n\
         }\n";
-    let (_prog, funcs, _rewrites) = compile_and_ipsccp(src);
+    let (_prog, funcs, _touched) = compile_and_ipsccp(src);
     let main_fn = funcs.iter().find(|f| f.name == "main").expect("main");
     let any_call = main_fn
         .insts
@@ -351,7 +351,7 @@ fn ipsccp_path_sensitive_purity_preserves_impure_call() {
             int b = maybe_mutate(1);\n\
             return (a == 42 && b == 10 && g == 7) ? 0 : 1;\n\
         }\n";
-    let (_prog, funcs, _rewrites) = compile_and_ipsccp(src);
+    let (_prog, funcs, _touched) = compile_and_ipsccp(src);
     let main_fn = funcs.iter().find(|f| f.name == "main").expect("main");
     let call_count = main_fn
         .insts
@@ -378,7 +378,7 @@ fn ipsccp_trapping_call_does_not_error_or_fold() {
             if (ok != 5) bad = safe_div(1, 0);\n\
             return ok + bad == 5 ? 0 : 1;\n\
         }\n";
-    let (_prog, funcs, _rewrites) = compile_and_ipsccp(src);
+    let (_prog, funcs, _touched) = compile_and_ipsccp(src);
     let main_fn = funcs.iter().find(|f| f.name == "main").expect("main");
     assert!(
         main_fn
@@ -403,7 +403,7 @@ fn ipsccp_parameter_range_lattice_settles_guard() {
         int main(void) {\n\
             return check(2) + check(5);\n\
         }\n";
-    let (_prog, funcs, _rewrites) = compile_and_ipsccp(src);
+    let (_prog, funcs, _touched) = compile_and_ipsccp(src);
     let check_fn = funcs.iter().find(|f| f.name == "check").expect("check");
     // The entry block's branch `if (x > 10)` must be folded to an unconditional Jmp.
     assert!(
@@ -432,7 +432,7 @@ fn ipsccp_addr_const_data_and_string_ctfe() {
             int b = cstrlen(\"hello\");\n\
             return a + b;\n\
         }\n";
-    let (_prog, funcs, _rewrites) = compile_and_ipsccp(src);
+    let (_prog, funcs, _touched) = compile_and_ipsccp(src);
     let main_fn = funcs.iter().find(|f| f.name == "main").expect("main");
     let any_call = main_fn
         .insts
@@ -465,7 +465,7 @@ fn ipsccp_known_bits_alignment_and_flags() {
             return low + set;\n\
         }\n\
         int main(int argc, char **argv) { (void)argv; return check_align(argc, argc); }\n";
-    let (_prog, funcs, _rewrites) = compile_and_ipsccp(src);
+    let (_prog, funcs, _touched) = compile_and_ipsccp(src);
     let f = funcs
         .iter()
         .find(|f| f.name == "check_align")
@@ -496,7 +496,7 @@ fn ipsccp_replaces_uses_of_constant_returning_impure_call() {
             int r = bump_and_zero();\n\
             return r;\n\
         }\n";
-    let (_prog, funcs, _rewrites) = compile_and_ipsccp(src);
+    let (_prog, funcs, _touched) = compile_and_ipsccp(src);
     let main_fn = funcs.iter().find(|f| f.name == "main").expect("main");
     let call_v = main_fn
         .insts
@@ -578,7 +578,7 @@ fn ctfe_rejects_reading_relocated_pointer_slot_in_const_struct() {
             return p->s[0];\n\
         }\n\
         int main(void) { return first_ch(&TAB) == 'h' ? 0 : 1; }\n";
-    let (_prog, funcs, _rewrites) = compile_and_ipsccp(src);
+    let (_prog, funcs, _touched) = compile_and_ipsccp(src);
     let main_fn = funcs.iter().find(|f| f.name == "main").expect("main");
     let has_call = main_fn
         .insts
@@ -603,7 +603,7 @@ fn ipsccp_ctfe_does_not_fold_pointer_returning_helpers() {
             return (a[0] == 'h' && b[0] == 'e') ? 0 : 1;
         }
     "#;
-    let (_prog, funcs, _rewrites) = compile_and_ipsccp(src);
+    let (_prog, funcs, _touched) = compile_and_ipsccp(src);
     let main_fn = funcs.iter().find(|f| f.name == "main").expect("main");
     let has_call = main_fn
         .insts
@@ -625,7 +625,7 @@ fn ipsccp_keeps_the_calls_that_reach_a_weak_definition() {
         __attribute__((weak, noinline)) int pick(int x) { return x + 1; }\n\
         __attribute__((noinline)) static int twice(int x) { return 2 * pick(x); }\n\
         int main(void) { return pick(41) + twice(41); }\n";
-    let (_prog, funcs, _rewrites) = compile_and_ipsccp(src);
+    let (_prog, funcs, _touched) = compile_and_ipsccp(src);
     let main_fn = funcs.iter().find(|f| f.name == "main").expect("main");
     let calls: Vec<&str> = main_fn
         .insts
@@ -654,7 +654,7 @@ fn ctfe_evaluates_a_copy_larger_than_the_frame() {
             return y.a[k];\n\
         }\n\
         int main(void) { return f(3); }\n";
-    let (_prog, funcs, _rewrites) = compile_and_ipsccp(src);
+    let (_prog, funcs, _touched) = compile_and_ipsccp(src);
     let f = funcs.iter().find(|f| f.name == "f").expect("f");
     assert!(
         f.insts
@@ -689,7 +689,7 @@ fn ctfe_does_not_read_a_zero_initialized_mutable_object() {
             for (int i = 0; i < 180; i++) table[i] = i + 1;\n\
             return (int)ext(7);\n\
         }\n";
-    let (_prog, funcs, _rewrites) = compile_and_ipsccp(src);
+    let (_prog, funcs, _touched) = compile_and_ipsccp(src);
     let main_fn = funcs.iter().find(|f| f.name == "main").expect("main");
     assert!(
         main_fn
@@ -785,7 +785,7 @@ fn ctfe_does_not_touch_another_units_objects() {
         extern int out;\n\
         __attribute__((noinline)) static void touch(void) { if (flag) out = 1; }\n\
         int main(void) { touch(); return out; }\n";
-    let (_prog, funcs, _rewrites) = compile_and_ipsccp(src);
+    let (_prog, funcs, _touched) = compile_and_ipsccp(src);
     let main_fn = funcs.iter().find(|f| f.name == "main").expect("main");
     assert!(
         main_fn

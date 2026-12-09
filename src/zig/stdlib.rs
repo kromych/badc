@@ -2488,9 +2488,25 @@ pub const testing = struct {
     pub const allocator = heap.c_allocator;
     pub const io = Io{ .seed = 0x243f6a8885a308d3 };
 
-    pub fn refAllDecls(comptime _: type) void {}
+    pub fn refAllDecls(comptime T: type) void {
+        if (!_builtin.is_test) return;
+        inline for (comptime meta.declarations(T)) |name| {
+            _ = &@field(T, name);
+        }
+    }
 
-    pub fn refAllDeclsRecursive(comptime _: type) void {}
+    pub fn refAllDeclsRecursive(comptime T: type) void {
+        if (!_builtin.is_test) return;
+        inline for (comptime meta.declarations(T)) |name| {
+            if (@TypeOf(@field(T, name)) == type) {
+                switch (@typeInfo(@field(T, name))) {
+                    .@"struct", .@"enum", .@"union", .@"opaque" => refAllDeclsRecursive(@field(T, name)),
+                    else => {},
+                }
+            }
+            _ = &@field(T, name);
+        }
+    }
 
     pub fn expect(ok: bool) !void {
         if (!ok) return error.TestUnexpectedResult;

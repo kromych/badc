@@ -1095,6 +1095,33 @@ impl Sema {
         self.nested(site, |s| s.instantiate_fn_at(key, arg_specs, site))
     }
 
+    /// The runtime function a template names when it takes no compile-time
+    /// parameters; a generic one names no runtime function.
+    pub fn instantiate_concrete(&mut self, key: &FnTemplateKey, site: CallSite) -> Option<FnId> {
+        let DeclKind::Fn(fdecl) = &self.files[key.file.0 as usize].ast.decl(key.decl).kind else {
+            return None;
+        };
+        let params: Vec<_> = fdecl
+            .proto
+            .params
+            .iter()
+            .map(|p| (p.is_comptime, p.ty.clone()))
+            .collect();
+        let env = BTreeMap::new();
+        for (is_comptime, ty) in params {
+            let ParamType::Expr(te) = ty else {
+                return None;
+            };
+            let diags = self.diagnostics.len();
+            let pty = self.eval_type_expr(key.file, key.container, &env, te);
+            self.diagnostics.truncate(diags);
+            if is_comptime || pty.is_none_or(|t| self.types.is_comptime_only(t)) {
+                return None;
+            }
+        }
+        self.instantiate_fn(key, &[], site)
+    }
+
     /// Runs `f`, a comptime call or an instantiation, one level deeper;
     /// past [`MAX_COMPTIME_DEPTH`] levels it is an error, not a stack the
     /// compiler runs out of.
@@ -1669,7 +1696,7 @@ impl Sema {
                 {
                     // Function template / concrete fn -> `*const fn(...) ...`.
                     if let ComptimeVal::FnTemplate(ref key) = src.val {
-                        if let Some(fid) = self.instantiate_fn(key, &[], CallSite::at(_file, span))
+                        if let Some(fid) = self.instantiate_concrete(key, CallSite::at(_file, span))
                         {
                             return TypedComptime::new(
                                 dst_ty,

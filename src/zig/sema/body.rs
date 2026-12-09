@@ -1400,7 +1400,7 @@ impl<'a> FnAnalyzer<'a> {
             // Check if taking address of a function template `&func`
             if let Some(cv) = self.try_eval_comptime(operand, None)
                 && let ComptimeVal::FnTemplate(key) = cv.val
-                && let Some(fid) = self.sema.instantiate_fn(&key, &[], self.site(span))
+                && let Some(fid) = self.sema.instantiate_concrete(&key, self.site(span))
             {
                 let f = &self.sema.hir_fns[fid.0 as usize];
                 let fty = self.sema.types.intern_fn(FnTypeInfo {
@@ -1569,7 +1569,7 @@ impl<'a> FnAnalyzer<'a> {
                 if let Some(tt) = target_ty
                     && let TypeKind::Pointer(p) = self.sema.types.get(tt).clone()
                     && matches!(self.sema.types.get(p.child), TypeKind::Fn(_))
-                    && let Some(fid) = self.sema.instantiate_fn(&key, &[], self.site(span))
+                    && let Some(fid) = self.sema.instantiate_concrete(&key, self.site(span))
                 {
                     return HirExpr {
                         kind: HirExprKind::FnAddr(fid),
@@ -1578,7 +1578,7 @@ impl<'a> FnAnalyzer<'a> {
                     };
                 }
                 // Otherwise instantiate directly if non-generic.
-                if let Some(fid) = self.sema.instantiate_fn(&key, &[], self.site(span)) {
+                if let Some(fid) = self.sema.instantiate_concrete(&key, self.site(span)) {
                     let f = &self.sema.hir_fns[fid.0 as usize];
                     let fty = self.sema.types.intern_fn(FnTypeInfo {
                         params: f.params.iter().map(|&(_, t)| t).collect(),
@@ -1656,7 +1656,7 @@ impl<'a> FnAnalyzer<'a> {
                 span,
             },
             ComptimeVal::FnTemplate(key) => {
-                if let Some(fid) = self.sema.instantiate_fn(&key, &[], self.site(span)) {
+                if let Some(fid) = self.sema.instantiate_concrete(&key, self.site(span)) {
                     HirExpr {
                         kind: HirExprKind::FnAddr(fid),
                         ty,

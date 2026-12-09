@@ -1170,6 +1170,26 @@ pub fn main() u8 {
 }
 
 #[test]
+fn a_reference_to_a_generic_function_instantiates_nothing() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+const Api = struct {
+    pub fn generic(comptime T: type, x: T) T { return x; }
+    pub fn plain() u8 { return 5; }
+};
+pub fn main() u8 {
+    inline for (comptime std.meta.declarations(Api)) |name| {
+        _ = &@field(Api, name);
+    }
+    return Api.plain();
+}
+"#,
+        5,
+    );
+}
+
+#[test]
 fn return_inside_a_builtin_argument_leaves_the_comptime_call() {
     run_zig_both(
         r#"

@@ -1048,7 +1048,7 @@ impl Sema {
         };
         if let ComptimeVal::FnTemplate(ref key) = val.val {
             let span = self.files[file.0 as usize].ast.expr(operand).span;
-            if let Some(fid) = self.instantiate_fn(key, &[], CallSite::at(file, span)) {
+            if let Some(fid) = self.instantiate_concrete(key, CallSite::at(file, span)) {
                 let f = &self.hir_fns[fid.0 as usize];
                 let fty = self.types.intern_fn(FnTypeInfo {
                     params: f.params.iter().map(|&(_, t)| t).collect(),

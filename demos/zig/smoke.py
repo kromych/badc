@@ -54,7 +54,7 @@ SUMMARY_RE = re.compile(r"zig tests:\s+(\d+)/(\d+)\s+passed")
 
 def find_badc(explicit: str | None) -> Path:
     if explicit:
-        return Path(explicit)
+        return Path(explicit).resolve()
     for rel in ("target/release/badc", "target/debug/badc"):
         cand = REPO_ROOT / rel
         if cand.is_file():

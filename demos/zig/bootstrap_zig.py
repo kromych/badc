@@ -28,12 +28,19 @@ import sys
 import time
 from pathlib import Path
 
-ZIG_VERSION = "0.15.2"
-ZIG_REPO = "https://github.com/ziglang/zig.git"
-ZIG_COMMIT = "e4cbd752c8c05f131051f8c873cff7823177d7d3"
-
 ROOT = Path(__file__).resolve().parents[2]
 DEMO_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(DEMO_DIR))
+from setup import Pin, install  # noqa: E402
+
+ZIG_VERSION = "0.15.2"
+ZIG_SOURCE = Pin(
+    "zig",
+    "ziglang/zig",
+    "e4cbd752c8c05f131051f8c873cff7823177d7d3",
+    ZIG_VERSION,
+    "de1a889b3e5a977eab3188ba4950fcaefa18860c309a81a9a9b957168f252adc",
+)
 SRC_DIR = DEMO_DIR / "src" / f"zig-{ZIG_VERSION}"
 BUILD_DIR = DEMO_DIR / "build_zig"
 
@@ -122,25 +129,7 @@ def sha256_file(path: Path) -> str:
 
 
 def ensure_zig_source() -> None:
-    if not (SRC_DIR / ".git").exists():
-        if SRC_DIR.exists():
-            shutil.rmtree(SRC_DIR)
-        SRC_DIR.parent.mkdir(parents=True, exist_ok=True)
-        tmp_dir = SRC_DIR.parent / f".tmp-zig-{ZIG_VERSION}"
-        shutil.rmtree(tmp_dir, ignore_errors=True)
-        try:
-            run(
-                ["git", "clone", "--depth", "1", "--branch", ZIG_VERSION, ZIG_REPO, str(tmp_dir)],
-                timeout=300,
-                label="git clone zig",
-            )
-            tmp_dir.rename(SRC_DIR)
-        except Exception:
-            shutil.rmtree(tmp_dir, ignore_errors=True)
-            raise
-    rev, _ = run(["git", "-C", str(SRC_DIR), "rev-parse", "HEAD"], timeout=30, label="git rev-parse")
-    if rev.stdout.strip() != ZIG_COMMIT:
-        raise RuntimeError(f"expected zig {ZIG_VERSION} ({ZIG_COMMIT}), got {rev.stdout.strip()}")
+    install(ZIG_SOURCE, SRC_DIR, lambda msg: print(msg, flush=True))
 
 
 def patch_file(path: Path, edits: list[tuple[str, str, int]]) -> None:
@@ -408,7 +397,7 @@ def main() -> int:
     ap.add_argument("--targets", default=",".join(s.badc for s in ALL_TARGETS), help="Comma-separated badc targets")
     ap.add_argument("--macos-sdk", default=None, help="Path to macOS SDK sysroot (default: xcrun --show-sdk-path on macOS)")
     ap.add_argument("--jobs", type=int, default=5, help="Max parallel target workers")
-    ap.add_argument("--skip-clone", action="store_true", help="Assume demos/zig/src/zig-0.15.2 already exists")
+    ap.add_argument("--skip-fetch", action="store_true", help="Use demos/zig/src/zig-0.15.2 as it is")
     args = ap.parse_args()
 
     if args.jobs < 1:
@@ -438,7 +427,7 @@ def main() -> int:
         return 1
     targets = [spec_map[t] for t in wanted]
 
-    if not args.skip_clone:
+    if not args.skip_fetch:
         ensure_zig_source()
     apply_upstream_ub_fixes()
 

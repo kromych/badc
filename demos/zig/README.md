@@ -13,9 +13,11 @@ python3 demos/zig/setup.py -v
 python3 demos/zig/smoke.py -v
 ```
 
-`setup.py` checks out each repository into `demos/zig/src/` (gitignored) at its
-pinned commit SHA. `smoke.py` compiles each library with `-O --verify-ssa` and
-fails if any library drops below its pass floor.
+`setup.py` unpacks each library into `demos/zig/src/` (gitignored) from the
+GitHub archive of its pinned commit, mirrored on the vendor-deps release and
+checked against its sha256; `bootstrap_zig.py` takes Zig's source the same
+way. `smoke.py` compiles each library with `-O --verify-ssa` and fails if any
+library drops below its pass floor.
 
 ## Libraries tested
 

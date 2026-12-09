@@ -25,7 +25,8 @@ use alloc::vec::Vec;
 use crate::c5::error::C5Error;
 use crate::c5::object::elf_reloc_types::{
     R_AARCH64_ABS32, R_AARCH64_ABS64, R_AARCH64_ADR_GOT_PAGE, R_AARCH64_ADR_PREL_PG_HI21,
-    R_AARCH64_CALL26, R_AARCH64_LD64_GOT_LO12_NC, R_AARCH64_PREL32, R_AARCH64_PREL64,
+    R_AARCH64_CALL26, R_AARCH64_GOTPCREL32, R_AARCH64_LD64_GOT_LO12_NC, R_AARCH64_PREL32,
+    R_AARCH64_PREL64,
 };
 use crate::c5::object::unwind_info::{UNWIND_ARM64_MODE_DWARF, UNWIND_ARM64_MODE_MASK};
 
@@ -1515,6 +1516,17 @@ fn translate_reloc(
                 _ => pageoff12_rtype(insn, &site)?,
             }
         }
+        // `sym@GOT - .`, the distance to the symbol's slot: ld64 ignores
+        // what the field holds, as `__eh_frame` above does.
+        ARM64_RELOC_POINTER_TO_GOT
+            if r.pcrel
+                && r.length == 2
+                && r.extern_
+                && walk.pending_sub.is_none()
+                && sect.family != SectionFamily::Text =>
+        {
+            R_AARCH64_GOTPCREL32
+        }
         other => {
             return Err(link_err(
                 Code::MALFORMED_INPUT,
@@ -1949,6 +1961,48 @@ mod tests {
         let m = alloc::format!("{e}");
         assert!(m.contains("SUBTRACTOR"), "{m}");
         assert!(m.contains("elsewhere"), "{m}");
+    }
+
+    /// `sym@GOT - .` in a data section is the distance to the symbol's
+    /// slot, whatever the field holds (clang stores 0x40000004 for
+    /// `_x@GOT - . + 8`, and ld64 resolves it as `_x@GOT - .`); in code it
+    /// is no relocation Mach-O defines.
+    #[test]
+    fn pointer_to_got_in_data_is_the_distance_to_the_slot() {
+        let text = |relocated: bool| {
+            let t = Sec::new("__TEXT", "__text", PURE_INSTRUCTIONS, insns(&[0xd503_201f]));
+            if relocated {
+                t.reloc(0, ARM64_RELOC_POINTER_TO_GOT, true, 2, true, 0)
+            } else {
+                t
+            }
+        };
+        let data = Sec::new(
+            "__DATA",
+            "__const",
+            0,
+            0x4000_0004u32.to_le_bytes().to_vec(),
+        )
+        .reloc(0, ARM64_RELOC_POINTER_TO_GOT, true, 2, true, 0);
+        let undef = [("_x", N_UNDF | N_EXT, 0, 0, 0)];
+        let o = parse_native_mach_o(&build(
+            CPU_TYPE_ARM64,
+            MH_OBJECT,
+            &[text(false), data],
+            &undef,
+        ))
+        .expect("parse");
+        let [r] = o.relro_relocs[..] else {
+            panic!("one relocation: {:?}", o.relro_relocs);
+        };
+        assert_eq!(
+            (r.offset, r.sym_idx, r.rtype, r.addend),
+            (0, 1, R_AARCH64_GOTPCREL32, 0)
+        );
+        let err = parse_native_mach_o(&build(CPU_TYPE_ARM64, MH_OBJECT, &[text(true)], &undef))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("relocation type 7"), "{err}");
     }
 
     #[test]

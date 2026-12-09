@@ -25855,3 +25855,47 @@ fn a_gotpcrel_data_field_reads_the_symbols_slot() {
     let out = Command::new(dir.join("main")).output().expect("run");
     assert_eq!(out.status.code(), Some(42), "{out:?}");
 }
+
+/// `sym@GOT - .` in a data section of a host-assembled object reads the
+/// slot the link gives the symbol, for a symbol the link defines and for
+/// an import.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn a_pointer_to_got_field_reads_the_symbols_slot() {
+    let Some(cc) = host_cc() else {
+        eprintln!("skipping: no host C compiler");
+        return;
+    };
+    let dir = tempdir("pointer-to-got");
+    write_source(
+        &dir,
+        "ref.s",
+        ".section __DATA,__const\n.p2align 2\n.globl _ref, _ref_import\n\
+         _ref: .long _x@GOT - .\n_ref_import: .long _puts@GOT - .\n",
+    );
+    run(
+        Command::new(&cc)
+            .args(["-c", "ref.s", "-o", "ref.o"])
+            .current_dir(&dir),
+        "assemble",
+    );
+    write_source(
+        &dir,
+        "main.c",
+        "#include <stdio.h>\n\
+         int x = 42;\n\
+         extern int ref, ref_import;\n\
+         static void *slot(int *f) { return *(void **)((char *)f + *f); }\n\
+         int main(void) {\n\
+         \x20   return slot(&ref) == &x && slot(&ref_import) == (void *)puts ? x : 1;\n\
+         }\n",
+    );
+    run(
+        Command::new(badc())
+            .args(["main.c", "ref.o", "-o", "main"])
+            .current_dir(&dir),
+        "link",
+    );
+    let out = Command::new(dir.join("main")).output().expect("run");
+    assert_eq!(out.status.code(), Some(42), "{out:?}");
+}

@@ -517,18 +517,18 @@ fn emit_entry_adapter(
 /// tail it takes.
 fn start_stub_len(machine: Machine, libc_exit: bool) -> u64 {
     match (machine, libc_exit) {
-        (Machine::Aarch64, true) => 6 * 4,
-        (Machine::Aarch64, false) => 5 * 4,
-        (Machine::X86_64, true) => 23,
-        (Machine::X86_64, false) => 24,
+        (Machine::Aarch64, true) => 8 * 4,
+        (Machine::Aarch64, false) => 7 * 4,
+        (Machine::X86_64, true) => 28,
+        (Machine::X86_64, false) => 29,
     }
 }
 
 /// Emit the `_start` stub at the head of the code blob: the kernel's
-/// process-entry state puts argc at the stack top and argv one slot
-/// above it (System V AMD64 3.4.1, AAPCS64), so the stub loads both
-/// into the first two argument registers, calls the entry function and
-/// exits with its return value. Returns the offset of the call site
+/// process-entry state puts argc at the stack top, argv one slot above
+/// it and the environment vector past argv's null (System V AMD64 3.4.1,
+/// AAPCS64), so the stub loads the three into the first three argument
+/// registers, calls the entry function and exits with its return value. Returns the offset of the call site
 /// through the libc `exit` GOT slot, for the writer to patch once the
 /// GOT address is known.
 fn emit_start_stub(
@@ -543,16 +543,14 @@ fn emit_start_stub(
         Machine::X86_64 => {
             let mut buf = crate::c5::codegen::ssa::code_buf::CodeBuf::from(core::mem::take(out));
             let code = &mut buf;
-            let (argc, argv) = (
-                x86_64::Reg(abi.int_arg_regs[0]),
-                x86_64::Reg(abi.int_arg_regs[1]),
-            );
+            let [argc, argv, envp] = [0, 1, 2].map(|k| x86_64::Reg(abi.int_arg_regs[k]));
             // Read argc through memory rather than popping it: the
             // kernel hands `_start` a 16-byte-aligned rsp, and the call
             // below then lands the entry at the `(%rsp + 8) % 16 == 0`
             // state the ABI requires of a callee.
             x86_64::emit_mov_r_mem(code, argc, x86_64::Reg::RSP, 0);
             x86_64::emit_lea_r_mem(code, argv, x86_64::Reg::RSP, 8);
+            x86_64::emit_lea_sib_disp(code, envp, (argv, argc, 8, 8));
             let after_call = code.len() as i64 + 5;
             x86_64::emit_call_rel32(
                 code,
@@ -574,9 +572,11 @@ fn emit_start_stub(
         Machine::Aarch64 => {
             use aarch64::Reg;
             let code = &mut *out;
-            let (argc, argv) = (Reg(abi.int_arg_regs[0]), Reg(abi.int_arg_regs[1]));
+            let [argc, argv, envp] = [0, 1, 2].map(|k| Reg(abi.int_arg_regs[k]));
             aarch64::put(code, aarch64::enc_ldr_imm(argc, Reg::SP, 0));
             aarch64::put(code, aarch64::enc_add_imm(argv, Reg::SP, 8));
+            aarch64::put(code, aarch64::enc_add_reg_lsl(envp, argv, argc, 3));
+            aarch64::put(code, aarch64::enc_add_imm(envp, envp, 8));
             let bl_pc = code.len() as i64;
             let target = stub_len as i64 + entry_off as i64;
             aarch64::put(code, aarch64::enc_bl(((target - bl_pc) / 4) as i32));

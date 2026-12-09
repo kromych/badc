@@ -159,8 +159,9 @@ pub use c5::{
     Sanitize, SanitizerCheck, SourceLoc, StackFrameInfo, StackGuard, StackProtect, StackProtector,
     StepMode, StopReason, StructDef, SymVisibility, Target, TargetSet, Trace, VariableInfo, Vm,
     VmDebugger, X86ExtOption, X86Features, allocation_stats, dep_escape, dep_prerequisites,
-    dep_render, embedded_headers, fit_expr_depth_to_stack, fixed_register, jit_load, jit_run,
-    jit_run_with_options, mach_o_symbol_name, predefined_symbols, stack_guard_sysreg,
+    dep_render, embedded_headers, fit_expr_depth_to_stack, fixed_register, host_environment,
+    jit_load, jit_run, jit_run_with_options, mach_o_symbol_name, predefined_symbols,
+    stack_guard_sysreg,
 };
 #[cfg(feature = "native-emit")]
 pub use c5::{

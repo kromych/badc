@@ -21,7 +21,7 @@ extern __badc_fn __init_array_end[];\n\
 extern __badc_fn __fini_array_start[];\n\
 extern __badc_fn __fini_array_end[];\n\
 extern int atexit(void (*)(void));\n\
-extern int main(int argc, char **argv);\n\
+extern int main(int argc, char **argv, char **envp);\n\
 static int __badc_fini_ran = 0;\n\
 static void __badc_run_fini(void) {\n\
     if (__badc_fini_ran) return;\n\
@@ -31,12 +31,12 @@ static void __badc_run_fini(void) {\n\
         if (*p) (*p)();\n\
     }\n\
 }\n\
-int __badc_jit_entry(int argc, char **argv) {\n\
+int __badc_jit_entry(int argc, char **argv, char **envp) {\n\
     atexit(__badc_run_fini);\n\
     for (__badc_fn *p = __init_array_start; p < __init_array_end; ++p) {\n\
         if (*p) (*p)();\n\
     }\n\
-    int rc = main(argc, argv);\n\
+    int rc = main(argc, argv, envp);\n\
     __badc_run_fini();\n\
     return rc;\n\
 }\n";
@@ -191,9 +191,13 @@ fn invoke_main(sym: *mut std::ffi::c_void, argv: &[String]) -> i32 {
         .map(|b| b.as_mut_ptr() as *mut c_char)
         .collect();
     ptrs.push(std::ptr::null_mut());
-    type MainFn = extern "C" fn(c_int, *mut *mut c_char) -> c_int;
+    type MainFn = extern "C" fn(c_int, *mut *mut c_char, *const *const c_char) -> c_int;
     let main_fn: MainFn = unsafe { core::mem::transmute::<*mut c_void, MainFn>(sym) };
-    let rc = main_fn(bufs.len() as c_int, ptrs.as_mut_ptr());
+    let rc = main_fn(
+        bufs.len() as c_int,
+        ptrs.as_mut_ptr(),
+        badc::host_environment(),
+    );
     let _ = std::io::stdout().flush();
     let _ = std::io::stderr().flush();
     rc

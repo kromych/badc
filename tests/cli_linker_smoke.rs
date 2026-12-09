@@ -7242,6 +7242,8 @@ fn a_pe_link_that_supplies_the_ucrt_starts_through_it() {
         "__p___argc",
         "__p___argv",
         "__p___wargv",
+        "__p__environ",
+        "__p__wenviron",
     ];
     for (target, machine) in [("windows-x64", 0x8664), ("windows-arm64", 0xaa64)] {
         let dir = tempdir(&format!("pe-ucrt-startup-{target}"));
@@ -7259,9 +7261,9 @@ fn a_pe_link_that_supplies_the_ucrt_starts_through_it() {
         let members: Vec<(u16, &str, Option<u16>)> =
             names.iter().map(|&n| (machine, n, None)).collect();
         std::fs::write(dir.join("ucrt.lib"), short_import_library(UCRT, &members)).unwrap();
-        for (src, width, wanted) in [
-            ("narrow.c", "narrow", "_crt_atexit"),
-            ("wide.c", "wide", "_configure_wide_argv"),
+        for (src, width, wanted, environ) in [
+            ("narrow.c", "narrow", "_crt_atexit", "__p__environ"),
+            ("wide.c", "wide", "_configure_wide_argv", "__p__wenviron"),
         ] {
             run(
                 Command::new(badc())
@@ -7271,7 +7273,7 @@ fn a_pe_link_that_supplies_the_ucrt_starts_through_it() {
                 &format!("{target} {src}"),
             );
             let imports = pe_imports(&std::fs::read(dir.join("a.exe")).expect("read image"));
-            for name in ["exit", "_set_app_type", wanted] {
+            for name in ["exit", "_set_app_type", wanted, environ] {
                 assert!(
                     imports.contains(&(UCRT.into(), name.into())),
                     "{target} {src}: {imports:?}"

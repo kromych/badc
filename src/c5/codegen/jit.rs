@@ -58,6 +58,64 @@ thread_local! {
         const { core::cell::Cell::new(false) };
 }
 
+/// The calling process's environment vector, which `main` takes as its
+/// third parameter (C17 J.5.1) and a C library passes to constructors:
+/// `environ` on Linux, `_NSGetEnviron` on macOS, and on Windows the vector
+/// msvcrt's `__getmainargs` fills, as an image's startup passes it. Null
+/// on a host the JIT does not run on.
+pub fn host_environment() -> *const *const core::ffi::c_char {
+    #[cfg(all(feature = "std", target_os = "linux"))]
+    {
+        unsafe extern "C" {
+            static environ: *const *const core::ffi::c_char;
+        }
+        unsafe { environ }
+    }
+    #[cfg(all(feature = "std", target_os = "macos"))]
+    {
+        unsafe extern "C" {
+            fn _NSGetEnviron() -> *mut *const *const core::ffi::c_char;
+        }
+        unsafe { *_NSGetEnviron() }
+    }
+    #[cfg(all(feature = "std", target_os = "windows"))]
+    {
+        use core::ffi::{c_char, c_int, c_void};
+        unsafe extern "system" {
+            fn LoadLibraryA(name: *const c_char) -> *mut c_void;
+            fn GetProcAddress(handle: *mut c_void, name: *const c_char) -> *mut c_void;
+        }
+        type GetMainArgs = unsafe extern "C" fn(
+            *mut c_int,
+            *mut *mut *mut c_char,
+            *mut *mut *mut c_char,
+            c_int,
+            *mut c_int,
+        ) -> c_int;
+        let crt = unsafe { LoadLibraryA(c"msvcrt.dll".as_ptr()) };
+        let f = if crt.is_null() {
+            core::ptr::null_mut()
+        } else {
+            unsafe { GetProcAddress(crt, c"__getmainargs".as_ptr()) }
+        };
+        if f.is_null() {
+            return core::ptr::null();
+        }
+        let f: GetMainArgs = unsafe { core::mem::transmute(f) };
+        let (mut argc, mut argv, mut envp, mut startup) =
+            (0, core::ptr::null_mut(), core::ptr::null_mut(), 0);
+        unsafe { f(&mut argc, &mut argv, &mut envp, 0, &mut startup) };
+        envp as *const *const c_char
+    }
+    #[cfg(not(all(
+        feature = "std",
+        any(target_os = "linux", target_os = "macos", target_os = "windows")
+    )))]
+    {
+        core::ptr::null()
+    }
+}
+
 /// Compile, lower, and run `program` in-process. Returns the exit
 /// code as it would appear from a child process. `args` becomes the
 /// hosted program's argv. Discards what the lowering reports; a
@@ -604,23 +662,25 @@ mod jit_impl {
         argv: *const *const c_char,
     ) -> c_int {
         register_dtors(fini_addrs);
+        let envp = super::host_environment();
         let mut saved = 0usize;
         let saved = &raw mut saved;
         JIT_EXIT_CONTEXT.with(|c| c.set(saved as usize));
         let exited = || JIT_EXITED.with(|e| e.replace(false));
         let status = 'run: {
             for &ctor in init_addrs {
-                let status = unsafe { enter_main(saved, ctor, argc, argv) };
+                let status = unsafe { enter_main(saved, ctor, argc, argv, envp) };
                 if exited() {
                     break 'run status;
                 }
             }
-            let status = unsafe { enter_main(saved, entry, argc, argv) };
+            let status = unsafe { enter_main(saved, entry, argc, argv, envp) };
             if exited() {
                 break 'run status;
             }
             let exit = jit_exit_thunk as *const () as usize;
-            unsafe { enter_main(saved, exit, status, core::ptr::null()) }
+            let null = core::ptr::null();
+            unsafe { enter_main(saved, exit, status, null, null) }
         };
         JIT_EXIT_CONTEXT.with(|c| c.set(0));
         status
@@ -642,9 +702,9 @@ mod jit_impl {
             let ctor: extern "C" fn() = unsafe { core::mem::transmute(addr as *const ()) };
             ctor();
         }
-        let main_fn: extern "C" fn(c_int, *const *const c_char) -> c_int =
+        let main_fn: extern "C" fn(c_int, *const *const c_char, *const *const c_char) -> c_int =
             unsafe { core::mem::transmute(entry as *const ()) };
-        jit_exit_thunk(main_fn(argc, argv))
+        jit_exit_thunk(main_fn(argc, argv, super::host_environment()))
     }
 
     #[cfg(target_os = "windows")]
@@ -670,6 +730,7 @@ mod jit_impl {
         f: usize,
         argc: c_int,
         argv: *const *const c_char,
+        envp: *const *const c_char,
     ) -> c_int {
         core::arch::naked_asm!(
             "push rbp",
@@ -684,6 +745,7 @@ mod jit_impl {
             "mov rax, rsi",
             "mov edi, edx",
             "mov rsi, rcx",
+            "mov rdx, r8",
             "call rax",
             "add rsp, 8",
             "pop r15",
@@ -720,6 +782,7 @@ mod jit_impl {
         f: usize,
         argc: c_int,
         argv: *const *const c_char,
+        envp: *const *const c_char,
     ) -> c_int {
         core::arch::naked_asm!(
             "stp x29, x30, [sp, #-160]!",
@@ -738,6 +801,7 @@ mod jit_impl {
             "mov x9, x1",
             "mov w0, w2",
             "mov x1, x3",
+            "mov x2, x4",
             "blr x9",
             "ldp d14, d15, [sp, #144]",
             "ldp d12, d13, [sp, #128]",
@@ -785,10 +849,11 @@ mod jit_impl {
         f: usize,
         argc: c_int,
         argv: *const *const c_char,
+        envp: *const *const c_char,
     ) -> c_int {
-        let f: extern "C" fn(c_int, *const *const c_char) -> c_int =
+        let f: extern "C" fn(c_int, *const *const c_char, *const *const c_char) -> c_int =
             unsafe { core::mem::transmute(f as *const ()) };
-        f(argc, argv)
+        f(argc, argv, envp)
     }
 
     #[cfg(all(
@@ -977,14 +1042,15 @@ mod jit_impl {
                 .chain(core::iter::once(core::ptr::null()))
                 .collect();
             let argv = argv.leak().as_ptr();
-            type Entry = extern "C" fn(c_int, *const *const c_char) -> c_int;
+            type Entry = extern "C" fn(c_int, *const *const c_char, *const *const c_char) -> c_int;
             let argc = args.len() as c_int;
+            let envp = super::host_environment();
             for &ctor in &loaded.init {
                 let ctor: Entry = unsafe { core::mem::transmute(ctor as *const ()) };
-                ctor(argc, argv);
+                ctor(argc, argv, envp);
             }
             let main: Entry = unsafe { core::mem::transmute(loaded.entry as *const ()) };
-            let status = main(argc, argv);
+            let status = main(argc, argv, envp);
             let exit: extern "C" fn(c_int) -> ! =
                 unsafe { core::mem::transmute(self.exit as usize as *const ()) };
             exit(status)

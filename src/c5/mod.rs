@@ -73,7 +73,8 @@ pub use {
         FixedReg, FixedRegs, GuardSeg, GuardSymbol, Hardening, IndirectBranch, JitModule,
         JitProcess, MachOImageOptions, NativeOptions, OutputKind, PatchableEntry, PeImageOptions,
         Profiling, SYSV_TLS_GUARD_OFFSET, StackGuard, StackProtect, StackProtector, Target,
-        fixed_register, jit_load, jit_run, jit_run_with_options, stack_guard_sysreg,
+        fixed_register, host_environment, jit_load, jit_run, jit_run_with_options,
+        stack_guard_sysreg,
     },
     compiler::{
         AUTO_VAR_INIT_PATTERN_BYTE, AutoVarInit, CStd, CompileOptions, Compiler, FpContract,

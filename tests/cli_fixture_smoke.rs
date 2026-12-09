@@ -1976,6 +1976,80 @@ fn function_designator_address_constants_keep_their_offsets() {
     }
 }
 
+/// `main` declared with a third parameter receives the environment vector
+/// (C17 J.5.1) after the constructors ran: in a linked image, under `--jit`,
+/// and under `--jit` with an object input, which loads the link as a shared
+/// library.
+#[test]
+fn main_receives_envp_in_an_image_and_under_the_jit() {
+    let badc = env!("CARGO_BIN_EXE_badc");
+    let dir = TempDir::new("badc-envp");
+    let src = dir.join("envp.c");
+    std::fs::write(
+        &src,
+        "#include <string.h>\n\
+         static int ran;\n\
+         __attribute__((constructor)) static void ctor(void) { ran += 1; }\n\
+         int main(int argc, char **argv, char **envp) {\n\
+         \x20   (void)argc; (void)argv;\n\
+         \x20   if (ran != 1 || !envp) return 2;\n\
+         \x20   for (char **p = envp; *p; ++p)\n\
+         \x20       if (strcmp(*p, \"BADC_ENVP_TEST=ok\") == 0) return 0;\n\
+         \x20   return 3;\n\
+         }\n",
+    )
+    .expect("write envp.c");
+    let helper = dir.join("helper.c");
+    std::fs::write(&helper, "int helper(void) { return 1; }\n").expect("write helper.c");
+    let object = dir.join("helper.o");
+    let exe = dir.join(format!("envp{}", std::env::consts::EXE_SUFFIX));
+    let ok = |out: std::process::Output, what: &str| {
+        assert!(
+            out.status.success(),
+            "{what}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    ok(
+        Command::new(badc)
+            .arg("-c")
+            .arg(&helper)
+            .arg("-o")
+            .arg(&object)
+            .output()
+            .expect("badc"),
+        "compile helper.c",
+    );
+    ok(
+        Command::new(badc)
+            .arg(&src)
+            .arg("-o")
+            .arg(&exe)
+            .output()
+            .expect("badc"),
+        "link envp",
+    );
+    let image = Command::new(&exe)
+        .env("BADC_ENVP_TEST", "ok")
+        .output()
+        .expect("run envp");
+    assert_eq!(image.status.code(), Some(0), "image");
+    for inputs in [vec![&src], vec![&src, &object]] {
+        let out = Command::new(badc)
+            .arg("--jit")
+            .args(&inputs)
+            .env("BADC_ENVP_TEST", "ok")
+            .output()
+            .expect("run badc");
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "--jit {inputs:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
 // A `--jit` / `--interp` program receives the arguments after its input,
 // options and `--` included, and a shebang script without an extension
 // receives its own.

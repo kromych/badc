@@ -57,6 +57,9 @@ pub(crate) struct Cx<'a> {
     pub param_ranges: ParamRanges,
     /// The sizes before inlining, which every inline run counts growth from.
     pub inline_baseline: BTreeMap<usize, usize>,
+    /// Emitted sizes after the first inline round, so the late round runs
+    /// whenever subsequent folds shrank a caller or callee.
+    pub post_inline_sizes: BTreeMap<usize, usize>,
     /// The data liveness a probe stops at.
     pub liveness: Option<LiveSets>,
     /// True when the early devirtualization sweep rewrote at least one indirect call.
@@ -91,6 +94,7 @@ impl<'a> Cx<'a> {
             coalesced_slot_remap: Default::default(),
             param_ranges: ParamRanges::new(),
             inline_baseline: BTreeMap::new(),
+            post_inline_sizes: BTreeMap::new(),
             liveness: None,
             devirtualized: false,
             syms: OnceCell::new(),
@@ -476,7 +480,15 @@ pub(crate) static O: &[Pass] = &[
     Pass {
         name: "passes::inline::run",
         when: walked,
-        run: |cx, funcs| cx.inline(funcs, true),
+        run: |cx, funcs| {
+            cx.inline(funcs, true);
+            if cx.native.inline_cap > 0 {
+                cx.post_inline_sizes = funcs
+                    .iter()
+                    .map(|f| (f.ent_pc, inline::emitted_inst_count(f)))
+                    .collect();
+            }
+        },
     },
     // Turn self-tail-recursion into a loop back edge on the
     // post-inline bodies, before the phi-sensitive passes below.
@@ -684,7 +696,12 @@ pub(crate) static O: &[Pass] = &[
         name: "passes::simplify_branches::run",
         when: walked,
         run: |cx, funcs| {
-            passes::simplify_branches::run_with_const_data(funcs, cx.program, &cx.param_ranges);
+            passes::simplify_branches::run_with_const_data(
+                funcs,
+                cx.program,
+                &cx.param_ranges,
+                false,
+            );
         },
     },
     // Devirtualize indirect calls whose targets post-inline SROA and constant
@@ -1009,40 +1026,47 @@ fn ipsccp(cx: &mut Cx<'_>, funcs: &mut Funcs) {
             }
         }
     }
-    if touched.is_empty() && !cx.devirtualized {
-        return;
-    }
-    if !touched.is_empty() {
+    if !touched.is_empty() || funcs.iter().any(passes::constfold::has_deferred_queries) {
         passes::simplify_branches::run_with_const_data_on(
             funcs,
             cx.program,
             &cx.param_ranges,
-            |f| touched.contains(&f.ent_pc),
+            true,
+            |f| touched.contains(&f.ent_pc) || passes::constfold::has_deferred_queries(f),
         );
     }
     if cx.native.inline_cap > 0 {
-        let before: BTreeMap<usize, crate::c5::ir::BodyKey> =
-            funcs.iter().map(|f| (f.ent_pc, f.body_key())).collect();
-        cx.inline(funcs, false);
-        let inlined: BTreeSet<usize> = funcs
-            .iter()
-            .filter(|f| before.get(&f.ent_pc) != Some(&f.body_key()))
-            .map(|f| f.ent_pc)
-            .collect();
-        if !inlined.is_empty() {
-            for f in funcs
-                .iter_mut()
-                .filter(|f| inlined.contains(&f.ent_pc) && !f.has_seh())
-            {
-                promote(cx, f);
-                passes::constfold::run_one(f);
+        let shrank = inline::direct_call_participant_shrank(
+            funcs,
+            &cx.post_inline_sizes,
+            &cx.inline_baseline,
+            cx.native.inline_cap,
+        );
+        if !touched.is_empty() || cx.devirtualized || shrank {
+            let before: BTreeMap<usize, crate::c5::ir::BodyKey> =
+                funcs.iter().map(|f| (f.ent_pc, f.body_key())).collect();
+            cx.inline(funcs, false);
+            let inlined: BTreeSet<usize> = funcs
+                .iter()
+                .filter(|f| before.get(&f.ent_pc) != Some(&f.body_key()))
+                .map(|f| f.ent_pc)
+                .collect();
+            if !inlined.is_empty() {
+                for f in funcs
+                    .iter_mut()
+                    .filter(|f| inlined.contains(&f.ent_pc) && !f.has_seh())
+                {
+                    promote(cx, f);
+                    passes::constfold::run_one(f);
+                }
+                passes::simplify_branches::run_with_const_data_on(
+                    funcs,
+                    cx.program,
+                    &cx.param_ranges,
+                    true,
+                    |f| inlined.contains(&f.ent_pc),
+                );
             }
-            passes::simplify_branches::run_with_const_data_on(
-                funcs,
-                cx.program,
-                &cx.param_ranges,
-                |f| inlined.contains(&f.ent_pc),
-            );
         }
     }
 }

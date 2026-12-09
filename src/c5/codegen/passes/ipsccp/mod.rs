@@ -993,6 +993,7 @@ fn materialize_func(func: &mut FunctionSsa, st: &FuncState) -> usize {
                 | Inst::BitCount { .. }
                 | Inst::Select { .. }
                 | Inst::Copy { is_fp: false, .. } => true,
+                Inst::Intrinsic { kind, .. } if *kind == Intrinsic::ConstantP as i64 => true,
                 _ => false,
             };
             if can_replace {

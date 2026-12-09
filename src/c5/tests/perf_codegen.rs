@@ -13545,3 +13545,97 @@ int is_ws(int c) {
         "a64 is_ws should test the mask bit with tbz / tbnz: {a64_ws:08x?}"
     );
 }
+
+#[test]
+fn ipsccp_return_range_and_statically_true_fold() {
+    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, emit_native_with_options};
+    const SRC: &str = "
+extern void bad_plain(void) __attribute__((error(\"plain not proven\")));
+extern void bad_constp(void) __attribute__((error(\"constp not proven\")));
+extern int sink(int);
+static __attribute__((noinline)) int len(const unsigned char *c) { return 2 + c[1]; }
+static __attribute__((noinline)) int f(int size) {
+    if (size + 1 < 0)
+        bad_plain();
+    if (!(__builtin_constant_p(size + 1 >= 0) && (size + 1 >= 0)))
+        bad_constp();
+    return sink(size);
+}
+int a(const unsigned char *c) { return f(len(c)); }
+";
+    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+        let program = Compiler::with_options(
+            SRC.to_string(),
+            target,
+            CompileOptions::default()
+                .with_no_entry_point(true)
+                .with_optimize(true),
+        )
+        .compile()
+        .expect("compile");
+        let obj = emit_native_with_options(
+            &program,
+            target,
+            NativeOptions {
+                output_kind: OutputKind::Relocatable,
+                ..NativeOptions::new().with_optimize()
+            },
+        )
+        .expect("both unreachable error calls must fold away");
+        assert!(
+            !obj.windows(b"bad_plain".len()).any(|w| w == b"bad_plain"),
+            "{target:?}: bad_plain survived"
+        );
+        assert!(
+            !obj.windows(b"bad_constp".len()).any(|w| w == b"bad_constp"),
+            "{target:?}: bad_constp survived"
+        );
+    }
+}
+
+#[test]
+fn late_inline_runs_after_folds_shrink_without_ipsccp() {
+    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, emit_native_with_options};
+    // Callee starts above the inline cap until constant folding removes its
+    // dead branch, with no IPSCCP fact tightening on the exported entry.
+    const SRC: &str = "
+extern int ext(int);
+static int helper(int x) {
+    int y = x + 1;
+    if (0) {
+        y = ext(y) + ext(y + 1) + ext(y + 2) + ext(y + 3)
+          + ext(y + 4) + ext(y + 5) + ext(y + 6) + ext(y + 7)
+          + ext(y + 8) + ext(y + 9) + ext(y + 10) + ext(y + 11)
+          + ext(y + 12) + ext(y + 13) + ext(y + 14) + ext(y + 15)
+          + ext(y + 16) + ext(y + 17) + ext(y + 18) + ext(y + 19);
+    }
+    return y * 3 + 2;
+}
+int entry(int a, int b) {
+    return helper(a) + helper(b);
+}
+";
+    let program = Compiler::with_options(
+        SRC.to_string(),
+        Target::LinuxX64,
+        CompileOptions::default()
+            .with_no_entry_point(true)
+            .with_optimize(true),
+    )
+    .compile()
+    .expect("compile");
+    let obj = emit_native_with_options(
+        &program,
+        Target::LinuxX64,
+        NativeOptions {
+            output_kind: OutputKind::Relocatable,
+            ..NativeOptions::new().with_optimize()
+        },
+    )
+    .expect("emit");
+    let insns = x64_insns(&function_bytes(&obj, "entry"));
+    assert!(
+        !insns.iter().any(|i| i.op == 0xE8),
+        "entry should inline helper after folds shrink it: {insns:?}"
+    );
+}

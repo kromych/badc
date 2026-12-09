@@ -33,6 +33,5 @@ Disassembly of section .text:
                	subq	$0x18, %rsp
                	leaq	(%rsp), %rdi
                	callq	<addr>
-               	xorl	%eax, %eax
                	addq	$0x18, %rsp
                	retq

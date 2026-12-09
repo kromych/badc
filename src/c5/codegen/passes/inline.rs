@@ -2016,8 +2016,55 @@ fn live_inst_mask(func: &FunctionSsa) -> Vec<bool> {
 /// Code the emit issues for `func`: the values of [`live_inst_mask`]
 /// plus one control transfer per block. The arena holds no branches, so
 /// counting values alone under-measures a branchy body by its blocks.
-fn emitted_inst_count(func: &FunctionSsa) -> usize {
+pub(crate) fn emitted_inst_count(func: &FunctionSsa) -> usize {
     emitted_over(func, &live_inst_mask(func))
+}
+
+/// Whether folding shrank a direct callee into its [`body_cap`] or brought an
+/// over-budget direct caller back inside [`CALLER_INST_BUDGET`].
+pub(crate) fn direct_call_participant_shrank(
+    funcs: &[FunctionSsa],
+    prev_sizes: &BTreeMap<usize, usize>,
+    baseline: &BTreeMap<usize, usize>,
+    cap: u32,
+) -> bool {
+    let mut callees: BTreeSet<usize> = BTreeSet::new();
+    let mut callers: BTreeSet<usize> = BTreeSet::new();
+    for f in funcs {
+        let mut calls = false;
+        for b in &f.blocks {
+            for pc in b.inst_range.clone() {
+                if let Inst::Call { target_pc, .. } = f.insts[pc as usize] {
+                    callees.insert(target_pc);
+                    calls = true;
+                }
+            }
+        }
+        if calls {
+            callers.insert(f.ent_pc);
+        }
+    }
+    if callees.is_empty() {
+        return false;
+    }
+    funcs.iter().any(|f| {
+        let Some(&prev) = prev_sizes.get(&f.ent_pc) else {
+            return false;
+        };
+        let callee_crossed = callees.contains(&f.ent_pc) && {
+            let bound = body_cap(f, cap);
+            prev > bound && emitted_inst_count(f) <= bound
+        };
+        let caller_crossed = callers.contains(&f.ent_pc) && {
+            let limit = baseline
+                .get(&f.ent_pc)
+                .copied()
+                .unwrap_or(prev)
+                .saturating_add(CALLER_INST_BUDGET);
+            prev > limit && emitted_inst_count(f) <= limit
+        };
+        callee_crossed || caller_crossed
+    })
 }
 
 /// [`emitted_inst_count`] over `func`'s [`live_inst_mask`].

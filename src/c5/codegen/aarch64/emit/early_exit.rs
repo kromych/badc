@@ -213,9 +213,9 @@ impl Shadow<'_, '_> {
             && let Some(imm) = cmp_imm12(k)
         {
             let word = if narrow {
-                super::encode::enc_subs_imm_w(Reg::SP, rn, imm)
+                super::encode::enc_subs_imm_w(Reg::XZR, rn, imm)
             } else {
-                enc_subs_imm(Reg::SP, rn, imm)
+                enc_subs_imm(Reg::XZR, rn, imm)
             };
             emit(self.code, word);
             return Some(());

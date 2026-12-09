@@ -85,10 +85,14 @@ impl Reg {
     pub const CALLER_POOL_BASE: Reg = Reg(9);
     pub const X29: Reg = Reg(29); // frame pointer (fp)
     pub const X30: Reg = Reg(30); // link register (lr)
-    /// AArch64 conflates SP and the zero register at field-31 depending
-    /// on instruction context. The ARM ARM disambiguates per-encoding;
-    /// every instruction we use here treats field-31 as SP.
+    /// Register field 31 where the encoding reads it as the stack pointer:
+    /// a load or store base, `add` / `sub` (immediate or extended register)
+    /// other than a flag-setting destination, and logical-immediate results.
     pub const SP: Reg = Reg(31);
+    /// Register field 31 where the encoding reads it as zero: the
+    /// shifted-register and conditional-select forms, multiply operands,
+    /// flag-setting destinations, and an LSE store's discarded result.
+    pub const XZR: Reg = Reg(31);
 }
 
 /// An instruction word and, under the `listing` feature, how its assembly
@@ -579,9 +583,9 @@ pub(crate) fn enc_ldr_d_post(dt: u8, rn: Reg, imm: i32) -> Insn {
 /// SP). Use [`enc_add_imm`] with `imm=0` for the `mov xd, sp` case.
 pub(crate) fn enc_mov_reg(rd: Reg, rn: Reg) -> Insn {
     insn!(
-        rrr(ORR_REG, rd, Reg::SP, rn),
+        rrr(ORR_REG, rd, Reg::XZR, rn),
         "orr",
-        [t::x(rd), t::x(Reg::SP), t::x(rn)]
+        [t::x(rd), t::x(Reg::XZR), t::x(rn)]
     )
 }
 
@@ -904,9 +908,9 @@ pub(crate) fn enc_sub_reg(rd: Reg, rn: Reg, rm: Reg) -> Insn {
 /// zero register, not SP.
 pub(crate) fn enc_neg(rd: Reg, rm: Reg) -> Insn {
     insn!(
-        rrr(SUB_REG, rd, Reg::SP, rm),
+        rrr(SUB_REG, rd, Reg::XZR, rm),
         "sub",
-        [t::x(rd), t::x(Reg::SP), t::x(rm)]
+        [t::x(rd), t::x(Reg::XZR), t::x(rm)]
     )
 }
 
@@ -1079,11 +1083,11 @@ pub(crate) fn enc_mov_w_w(rd: Reg, rn: Reg) -> Insn {
         rrr(
             const { tb::form("orr", &[W, W, W, OptShift]) },
             rd,
-            Reg::SP,
+            Reg::XZR,
             rn
         ),
         "orr",
-        [t::w(rd), t::w(Reg::SP), t::w(rn)]
+        [t::w(rd), t::w(Reg::XZR), t::w(rn)]
     )
 }
 
@@ -1103,11 +1107,11 @@ pub(crate) fn enc_mvn(rd: Reg, rm: Reg) -> Insn {
         rrr(
             const { tb::form("orn", &[X, X, X, OptShift]) },
             rd,
-            Reg::SP,
+            Reg::XZR,
             rm
         ),
         "orn",
-        [t::x(rd), t::x(Reg::SP), t::x(rm)]
+        [t::x(rd), t::x(Reg::XZR), t::x(rm)]
     )
 }
 
@@ -1117,7 +1121,7 @@ pub(crate) fn enc_mul(rd: Reg, rn: Reg, rm: Reg) -> Insn {
     insn!(
         rrr(const { tb::form("mul", &[X, X, X]) }, rd, rn, rm),
         "madd",
-        [t::x(rd), t::x(rn), t::x(rm), t::x(Reg::SP)]
+        [t::x(rd), t::x(rn), t::x(rm), t::x(Reg::XZR)]
     )
 }
 
@@ -1371,7 +1375,7 @@ pub(crate) fn enc_mul32(rd: Reg, rn: Reg, rm: Reg) -> Insn {
     insn!(
         rrr(const { tb::form("mul", &[W, W, W]) }, rd, rn, rm),
         "madd",
-        [t::w(rd), t::w(rn), t::w(rm), t::w(Reg::SP)]
+        [t::w(rd), t::w(rn), t::w(rm), t::w(Reg::XZR)]
     )
 }
 
@@ -2465,12 +2469,12 @@ pub(crate) fn enc_cmp_reg(rn: Reg, rm: Reg) -> Insn {
     insn!(
         rrr(
             const { tb::form("subs", &[X, X, X, OptShift]) },
-            Reg::SP,
+            Reg::XZR,
             rn,
             rm
         ),
         "subs",
-        [t::x(Reg::SP), t::x(rn), t::x(rm)]
+        [t::x(Reg::XZR), t::x(rn), t::x(rm)]
     )
 }
 
@@ -2480,12 +2484,12 @@ pub(crate) fn enc_cmp_reg_w(rn: Reg, rm: Reg) -> Insn {
     insn!(
         rrr(
             const { tb::form("subs", &[W, W, W, OptShift]) },
-            Reg::SP,
+            Reg::XZR,
             rn,
             rm
         ),
         "subs",
-        [t::w(Reg::SP), t::w(rn), t::w(rm)]
+        [t::w(Reg::XZR), t::w(rn), t::w(rm)]
     )
 }
 
@@ -2683,9 +2687,14 @@ pub(crate) fn enc_fcsel(dd: u8, dn: u8, dm: u8, cond: Cond, single: bool) -> Ins
 /// Sets `Xd` to 1 if `cond` holds, 0 otherwise.
 pub(crate) fn enc_cset(rd: Reg, cond: Cond) -> Insn {
     insn!(
-        cond_sel(CSINC, rd, Reg::SP, Reg::SP, cond.invert()),
+        cond_sel(CSINC, rd, Reg::XZR, Reg::XZR, cond.invert()),
         "csinc",
-        [t::x(rd), t::x(Reg::SP), t::x(Reg::SP), t::cond(cond.flip())]
+        [
+            t::x(rd),
+            t::x(Reg::XZR),
+            t::x(Reg::XZR),
+            t::cond(cond.flip())
+        ]
     )
 }
 
@@ -3394,7 +3403,7 @@ pub(crate) fn enc_lse(
     let (wide, w) = (width == 8, width_slot(width));
     // A load into the zero register that does not acquire is the
     // `ST<op>` alias.
-    if rt == Reg::SP && !acq && op != LseOp::Swp {
+    if rt == Reg::XZR && !acq && op != LseOp::Swp {
         let f = LSE_STORE_FORMS[op as usize][usize::from(rel)][w];
         return insn!(
             regs(f, [rs.0, rn.0]),
@@ -5108,7 +5117,7 @@ mod tests {
         assert_eq!(Cond::Mi.flip(), Cond::Pl);
         // cset w0, vs; csinc x0, x0, xzr, le
         assert_eq!(enc_cset(r(0), Cond::Vs).word, 0x9A9F_77E0);
-        assert_eq!(enc_csinc(r(0), r(0), Reg::SP, Cond::Le).word, 0x9A9F_D400);
+        assert_eq!(enc_csinc(r(0), r(0), Reg::XZR, Cond::Le).word, 0x9A9F_D400);
     }
 
     #[test]

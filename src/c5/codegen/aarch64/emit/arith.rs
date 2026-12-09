@@ -187,9 +187,9 @@ pub(super) fn emit_select(
                 return fail("Select: condition not int reg / spill");
             };
             if super::super::passes::narrow::is_cmp32(&func.cmp32, v) {
-                emit(code, super::encode::enc_subs_imm_w(Reg::SP, rc, 0));
+                emit(code, super::encode::enc_subs_imm_w(Reg::XZR, rc, 0));
             } else {
-                emit(code, enc_subs_imm(Reg::SP, rc, 0));
+                emit(code, enc_subs_imm(Reg::XZR, rc, 0));
             }
             Cond::Ne
         }
@@ -639,7 +639,7 @@ pub(super) fn emit_binop(
             None => {
                 // `Fone`: less (N), or greater, which `le` excludes.
                 emit(code, enc_cset(rd, Cond::Mi));
-                emit(code, super::encode::enc_csinc(rd, rd, Reg::SP, Cond::Le));
+                emit(code, super::encode::enc_csinc(rd, rd, Reg::XZR, Cond::Le));
             }
         }
         store_spilled_int(code, frame, dst, rd);
@@ -972,7 +972,7 @@ pub(super) fn binop_imm_peephole(
                     super::encode::enc_rrr_shifted(
                         super::encode::SUB_REG,
                         rd,
-                        Reg::SP,
+                        Reg::XZR,
                         rn,
                         super::encode::RegShift::Lsl,
                         k,
@@ -1184,13 +1184,13 @@ pub(super) fn emit_binop_imm(
     let narrow_compare = narrow_cmp(func, v);
     let imm_compare = cmp_imm12(rhs_imm)
         .map(|k| match narrow_compare {
-            true => super::encode::enc_subs_imm_w(Reg::SP, rn, k),
-            false => enc_subs_imm(Reg::SP, rn, k),
+            true => super::encode::enc_subs_imm_w(Reg::XZR, rn, k),
+            false => enc_subs_imm(Reg::XZR, rn, k),
         })
         .or_else(|| {
             cmn_imm12(rhs_imm).map(|k| match narrow_compare {
-                true => super::encode::enc_adds_imm_w(Reg::SP, rn, k),
-                false => super::encode::enc_adds_imm(Reg::SP, rn, k),
+                true => super::encode::enc_adds_imm_w(Reg::XZR, rn, k),
+                false => super::encode::enc_adds_imm(Reg::XZR, rn, k),
             })
         });
     if compare_cond(op).is_some()

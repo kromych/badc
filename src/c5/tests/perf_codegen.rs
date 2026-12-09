@@ -5832,6 +5832,20 @@ int nan(void) { return __builtin_isless(__builtin_nan(\"\"), 1.0); }\n";
     m.finish();
 }
 
+/// The members of a by-value struct an inlined helper reads are constants
+/// once sroa splits the object; they fold before the FMA matcher fuses the
+/// multiply and add, so the function returns the constant.
+#[test]
+fn constant_members_of_an_inlined_by_value_struct_fold_before_fma() {
+    const SRC: &str = "struct p { float a, b; };\n\
+        static double take(struct p s, double x) { return s.a * 10 + s.b + x; }\n\
+        double f(void) { struct p s; s.a = 1; s.b = 2; return take(s, 0.5); }\n";
+    let x = x64(SRC, "f");
+    assert_eq!(x.len(), 2, "a constant load and the return: {x:x?}");
+    let a = a64(SRC, "f");
+    assert_eq!(a.len(), 2, "fmov d0, #12.5 and the return: {a:08x?}");
+}
+
 /// A table address the call-free first loop reads is set before it, even
 /// though setting the second loop's before it would hold a callee-saved
 /// register across its calls, which rejects the whole plan.

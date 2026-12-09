@@ -621,6 +621,18 @@ pub(crate) static O: &[Pass] = &[
         when: walked,
         run: |_, funcs| passes::copy_elide::run(funcs),
     },
+    // Fold constants promoted by post-inline mem2reg and sroa before the
+    // idiom matchers and const-global fold read them; skipped on functions
+    // unchanged since the earlier constfold.
+    Pass {
+        name: "passes::constfold::post_sroa",
+        when: walked,
+        run: |_, funcs| {
+            for f in funcs.iter_mut() {
+                super::settled::unless_settled(f, "constfold", &[], passes::constfold::run_one);
+            }
+        },
+    },
     // Rotate idiom recognition: collapses `(x >> c) | (x << (W -
     // c))` chains to `BinopI(Ror, x, c)`. Runs after the inliner
     // so post-inline parameter substitutions expose the constant

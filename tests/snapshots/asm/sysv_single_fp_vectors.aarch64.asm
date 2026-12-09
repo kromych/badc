@@ -68,33 +68,21 @@ Disassembly of section .text:
                	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	mov	x16, #0x4059000000000000 // =4636737291354636288
-               	fmov	d2, x16
-               	fmov	d1, #25.00000000
-               	fmov	d16, x2
-               	fmadd	d2, d16, d2, d1
-               	fcvtzs	x0, d2
-               	add	x0, x0, #0x7
-               	cmp	x0, #0xb6
-               	b.eq	<addr>
-               	mov	x0, #0x7                // =7
-               	add	sp, sp, #0x10
-               	ldp	x29, x30, [sp], #0x10
-               	ret
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
                	ldr	x16, [x0]
                	str	x16, [x1]
-               	ldr	s2, [x0]
+               	ldr	s1, [x0]
                	mov	x16, #0x42c80000        // =1120403456
-               	fmov	s3, w16
-               	ldr	s4, [x0, #0x4]
+               	fmov	s2, w16
+               	ldr	s3, [x0, #0x4]
                	mov	x16, #0x447a0000        // =1148846080
-               	fmov	s5, w16
-               	fmul	s4, s4, s5
-               	fmadd	s2, s2, s3, s4
-               	fcvt	d2, s2
-               	fadd	d1, d2, d1
+               	fmov	s4, w16
+               	fmul	s3, s3, s4
+               	fmadd	s1, s1, s2, s3
+               	fmov	d2, #25.00000000
+               	fcvt	d1, s1
+               	fadd	d1, d1, d2
                	fcvtzs	x0, d1
                	add	x0, x0, #0x7
                	cmp	x0, #0xc6e

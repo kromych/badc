@@ -1172,35 +1172,36 @@ Disassembly of section .text:
                	pushq	%rbx
                	xorl	%eax, %eax
                	movl	$0x15, %ecx
-               	leaq	<rip>, %rdx # <addr>
+               	movabsq	$-0x340d631b7bdddcdb, %rdx # imm = 0xCBF29CE484222325
+               	leaq	<rip>, %rsi # <addr>
                	cmpq	$0x8, %rcx
                	jl	<addr>
                	movq	%rcx, %rax
                	andq	$-0x4, %rax
-               	movq	%rax, %rsi
-               	shlq	$0x3, %rsi
-               	leaq	<rip>, %rdi # <addr>
+               	movq	%rax, %rdi
+               	shlq	$0x3, %rdi
+               	leaq	<rip>, %r8 # <addr>
                	xorl	%ecx, %ecx
                	movabsq	$-0x340d631b7bdddcdb, %r11 # imm = 0xCBF29CE484222325
                	vmovq	%r11, %xmm0
                	vpbroadcastq	%xmm0, %ymm0
-               	leaq	(%rdi,%rcx), %r8
-               	vmovups	%ymm0, (%r8)
+               	leaq	(%r8,%rcx), %r9
+               	vmovups	%ymm0, (%r9)
                	addq	$0x20, %rcx
-               	cmpq	%rsi, %rcx
+               	nopw	(%rax,%rax)
+               	cmpq	%rdi, %rcx
                	jne	<addr>
                	cmpl	$0x15, %eax
                	jge	<addr>
-               	movabsq	$-0x340d631b7bdddcdb, %rcx # imm = 0xCBF29CE484222325
-               	movq	%rcx, (%rdx,%rax,8)
+               	movq	%rdx, (%rsi,%rax,8)
                	incq	%rax
                	vzeroupper
                	cmpl	$0x15, %eax
                	jl	<addr>
                	xorl	%ebx, %ebx
+               	nopl	(%rax,%rax)
                	callq	<addr>
                	incl	%ebx
-               	nopl	(%rax)
                	cmpl	$0x190, %ebx            # imm = 0x190
                	jl	<addr>
                	xorl	%eax, %eax

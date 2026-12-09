@@ -155,10 +155,14 @@ struct Hoist {
     call_free: bool,
 }
 
-/// Native instructions the target spends materializing `k`.
+/// Native instructions the target spends materializing `k`. On x86-64 a
+/// constant that takes the 10-byte `movabs` cannot fold into an ALU
+/// immediate either, so it weighs above a single-word constant.
 fn imm_cost(target: Target, k: i64) -> u32 {
     if target.is_aarch64() {
         crate::c5::codegen::aarch64::encode::imm64_insts(k as u64)
+    } else if crate::c5::codegen::x86_64::encode::imm_needs_movabs(k) {
+        2
     } else {
         1
     }
@@ -325,7 +329,7 @@ fn plan_of(
     }
     let weights = weights_of(func, weights);
     let uses = super::operands::compute_use_counts(func);
-    let fp_imm = if frame {
+    let fp_imm = if frame || !target.is_aarch64() {
         let reads = super::operands::operands_read(func, &uses);
         super::reg_alloc::fp_constants(func, target, &reads)
     } else {
@@ -415,7 +419,14 @@ fn plan_of(
                 // A one-instruction integer constant costs no more at the
                 // site than the register it would occupy across the loop,
                 // except a `MulAdd` multiplier contracted from `BinopI(Mul)`.
-                Inst::Imm(k) if imm_cost(target, k) > 1 || mul_add_imm[v as usize] => {
+                // On x86-64 a floating `Inst::Imm` rides a RIP-relative literal
+                // load rather than `movabs`, so exclude it here.
+                Inst::Imm(k)
+                    if (imm_cost(target, k) > 1
+                        && (target.is_aarch64()
+                            || !fp_imm.get(v as usize).copied().unwrap_or(false)))
+                        || mul_add_imm[v as usize] =>
+                {
                     (Key::Imm(k, f32()), imm_cost(target, k), false)
                 }
                 Inst::BinopI { op, rhs_imm, .. } if materializes(v, op, rhs_imm) => {
@@ -1400,6 +1411,7 @@ fn try_hoist_materials(
     fixed: FixedRegs,
     hoists: &[Hoist],
     base_cost: u64,
+    base_traffic: u64,
 ) -> Option<(Undo, Allocation, u64)> {
     if hoists.is_empty() {
         return None;
@@ -1407,7 +1419,7 @@ fn try_hoist_materials(
     let mut active: Vec<Hoist> = hoists.to_vec();
     for _ in 0..8 {
         if active.is_empty() {
-            return None;
+            break;
         }
         let (undo, copy_ids) = apply_with_ids(func, &active);
         let alt = super::reg_alloc::allocate(func, target, fixed);
@@ -1441,6 +1453,46 @@ fn try_hoist_materials(
             active.truncate(next_len);
             active.sort_by_key(|h| (h.at, h.key));
         }
+    }
+    // Fall back to hoisting call-free unfolded wide immediates (e.g. a 10-byte
+    // `movabs` inside a hot loop) when doing so adds zero spill traffic and its
+    // loop profit outweighs the one-time prologue save / restore cost.
+    let mut wide: Vec<Hoist> = hoists
+        .iter()
+        .filter(|h| {
+            h.call_free
+                && !h.unfold.is_empty()
+                && matches!(h.key, Key::Imm(k, false) if imm_cost(target, k) >= 2)
+        })
+        .cloned()
+        .collect();
+    if wide.is_empty() {
+        return None;
+    }
+    wide.sort_by(|a, b| {
+        b.profit
+            .cmp(&a.profit)
+            .then((a.at, a.key).cmp(&(b.at, b.key)))
+    });
+    wide.truncate(2);
+    wide.sort_by_key(|h| (h.at, h.key));
+    for _ in 0..2 {
+        if wide.is_empty() {
+            return None;
+        }
+        let (undo, copy_ids) = apply_with_ids(func, &wide);
+        let alt = super::reg_alloc::allocate(func, target, fixed);
+        let any_spilled = copy_ids
+            .iter()
+            .any(|&c| matches!(alt.places[c as usize], Place::Spill(_)));
+        let alt_traffic = super::split_ranges::spill_traffic(func, &alt);
+        let cost = placement_cost(func, &alt, target);
+        let profit: u64 = wide.iter().map(|h| h.profit).sum();
+        if !any_spilled && alt_traffic <= base_traffic && cost < base_cost.saturating_add(profit) {
+            return Some((undo, alt, cost));
+        }
+        undo.restore(func);
+        wide.pop();
     }
     None
 }
@@ -1502,6 +1554,7 @@ pub(crate) fn allocate_hoisted(
         return super::split_ranges::allocate_split_with(func, target, fixed, picked);
     }
     let base = super::reg_alloc::allocate(func, target, fixed);
+    let base_traffic = super::split_ranges::spill_traffic(func, &base);
     let base_cost = placement_cost(func, &base, target);
     // A hoisted materialization removes work from the loop
     // unconditionally; the only way it can lose is by taking a register
@@ -1509,7 +1562,7 @@ pub(crate) fn allocate_hoisted(
     // or an extra save. The loads it makes invariant are judged with it:
     // a moved load stops one load per iteration, and a reload the longer
     // ranges add costs one.
-    let mat = try_hoist_materials(func, target, fixed, &hoists, base_cost);
+    let mat = try_hoist_materials(func, target, fixed, &hoists, base_cost, base_traffic);
     let loads = if hoists.is_empty() {
         early
     } else {
@@ -1557,8 +1610,10 @@ fn hoist_frame_values(
     if hoists.is_empty() {
         return alloc;
     }
+    let traffic = super::split_ranges::spill_traffic(func, &alloc);
     let cost = placement_cost(func, &alloc, target);
-    try_hoist_materials(func, target, fixed, &hoists, cost).map_or(alloc, |(_, alt, _)| alt)
+    try_hoist_materials(func, target, fixed, &hoists, cost, traffic)
+        .map_or(alloc, |(_, alt, _)| alt)
 }
 
 /// With the whole plan rejected, the copies for loops without a call: a
@@ -2893,5 +2948,28 @@ mod tests {
                 Inst::BinopI { op: BinOp::Xor, .. }
             )));
         });
+    }
+
+    #[test]
+    fn x64_imm_cost_charges_exactly_the_movabs_constants() {
+        use crate::c5::codegen::x86_64::encode::{Reg, emit_mov_r_imm64};
+        for k in [
+            1,
+            -1,
+            i64::from(i32::MIN),
+            0x8000_0001,
+            i64::from(u32::MAX),
+            1 << 32,
+            i64::MIN,
+        ] {
+            let mut code = super::super::code_buf::CodeBuf::default();
+            emit_mov_r_imm64(&mut code, Reg::RAX, k);
+            let movabs = code.len() == 10;
+            assert_eq!(
+                imm_cost(Target::LinuxX64, k),
+                if movabs { 2 } else { 1 },
+                "{k:#x}"
+            );
+        }
     }
 }

@@ -100,14 +100,14 @@ Disassembly of section .text:
                	movl	$0x1, %eax
                	popq	%r11
                	retq
-               	leaq	<rip>, %r8 # <addr>
+               	movabsq	$-0x768fa0ceed5d701b, %r8 # imm = 0x89705F3112A28FE5
+               	leaq	<rip>, %r9 # <addr>
                	xorl	%r10d, %r10d
                	movq	%r10, %rsi
                	xorl	%ecx, %ecx
-               	movq	(%r8,%rcx,8), %rdi
-               	movabsq	$-0x768fa0ceed5d701b, %r9 # imm = 0x89705F3112A28FE5
+               	movq	(%r9,%rcx,8), %rdi
                	movq	%rdi, %rax
-               	imulq	%r9
+               	imulq	%r8
                	leaq	(%rdx,%rdi), %rax
                	sarq	$0x1d, %rax
                	movq	%rax, %rdx
@@ -122,14 +122,14 @@ Disassembly of section .text:
                	jl	<addr>
                	cmpq	$0x1e, %rsi
                	je	<addr>
-               	leaq	<rip>, %r8 # <addr>
+               	movabsq	$-0x768fa0ceed5d701b, %r8 # imm = 0x89705F3112A28FE5
+               	leaq	<rip>, %r9 # <addr>
                	xorl	%r10d, %r10d
                	movq	%r10, %rsi
                	xorl	%ecx, %ecx
-               	movq	(%r8,%rcx,8), %rdi
-               	movabsq	$-0x768fa0ceed5d701b, %r9 # imm = 0x89705F3112A28FE5
+               	movq	(%r9,%rcx,8), %rdi
                	movq	%rdi, %rax
-               	imulq	%r9
+               	imulq	%r8
                	leaq	(%rdx,%rdi), %rax
                	sarq	$0x1d, %rax
                	movq	%rax, %rdx

@@ -101,12 +101,12 @@ Disassembly of section .text:
 <digits>:
                	movl	$0x1, %esi
                	xorl	%ecx, %ecx
+               	movabsq	$0x6666666666666667, %r9 # imm = 0x6666666666666667
                	movq	%rcx, %r8
                	testq	%rdi, %rdi
                	je	<addr>
                	movq	%rdi, %rax
                	shrq	%rax
-               	movabsq	$0x6666666666666667, %r9 # imm = 0x6666666666666667
                	mulq	%r9
                	shrq	%rdx
                	imulq	$0xa, %rdx, %rax

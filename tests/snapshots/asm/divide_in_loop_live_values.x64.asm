@@ -187,6 +187,7 @@ Disassembly of section .text:
                	jl	<addr>
                	xorl	%ecx, %ecx
                	movl	$0x92492493, %edi       # imm = 0x92492493
+               	movabsq	$0x4ec4ec4ec4ec4ec5, %r8 # imm = 0x4EC4EC4EC4EC4EC5
                	movslq	0x10(%rsp,%rcx,4), %rax
                	movq	%rax, %rdx
                	imulq	%rdi, %rdx
@@ -197,16 +198,15 @@ Disassembly of section .text:
                	movq	%rax, %rdx
                	imulq	%rdi, %rdx
                	sarq	$0x22, %rdx
-               	movq	%rdx, %r8
-               	shrq	$0x3f, %r8
-               	addl	%r8d, %edx
+               	movq	%rdx, %r9
+               	shrq	$0x3f, %r9
+               	addl	%r9d, %edx
                	imull	$0x7, %edx, %edx
                	subl	%edx, %eax
                	addl	%esi, %eax
                	addl	%eax, %ebx
                	imulq	$0x1f, %r12, %r10
                	movq	0x110(%rsp,%rcx,8), %rsi
-               	movabsq	$0x4ec4ec4ec4ec4ec5, %r8 # imm = 0x4EC4EC4EC4EC4EC5
                	movq	%rsi, %rax
                	mulq	%r8
                	movq	%rdx, %r9

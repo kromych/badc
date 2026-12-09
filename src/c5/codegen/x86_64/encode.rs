@@ -413,6 +413,12 @@ pub(crate) fn emit_extend_rax_for_return(code: &mut CodeBuf, ext: super::ReturnE
     super::table::encode_into(code, mnem, None, &[rw(Reg::RAX, 8), rw(Reg::RAX, from)]);
 }
 
+/// Whether [`emit_mov_r_imm64`] takes the 10-byte `movabs` for `imm`:
+/// neither a `u32` nor an `i32`.
+pub(crate) fn imm_needs_movabs(imm: i64) -> bool {
+    u32::try_from(imm).is_err() && i32::try_from(imm).is_err()
+}
+
 /// `dst = imm` in the shortest form: `xor` for zero, the zero-extending
 /// 32-bit `mov` for a `u32`, the sign-extending 64-bit one for an `i32`,
 /// else `movabs`.
@@ -420,9 +426,9 @@ pub(crate) fn emit_mov_r_imm64(code: &mut CodeBuf, dst: Reg, imm: i64) {
     let imm_op = super::table::Opnd::Imm(imm);
     if imm == 0 {
         emit_zero_r(code, dst);
-    } else if (0..=i64::from(u32::MAX)).contains(&imm) {
+    } else if u32::try_from(imm).is_ok() {
         super::table::encode_into(code, Mnem::Mov, Some(4), &[rw(dst, 4), imm_op]);
-    } else if i32::try_from(imm).is_ok() {
+    } else if !imm_needs_movabs(imm) {
         super::table::encode_into(code, Mnem::Mov, Some(8), &[rw(dst, 8), imm_op]);
     } else {
         super::table::encode_into(code, Mnem::Movabs, Some(8), &[rw(dst, 8), imm_op]);

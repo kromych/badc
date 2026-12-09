@@ -5933,6 +5933,45 @@ int f(const unsigned char *p, int n) {\n\
     assert!(!ws[first].iter().any(|&w| adrp(w)), "{ws:08x?}");
 }
 
+#[test]
+fn x64_a_movabs_reciprocal_hoists_out_of_a_call_free_loop() {
+    const SRC: &str = "\
+long long wide[8];
+long long nested(int rows) {
+    long long total = 0;
+    for (int r = 0; r < rows; ++r)
+        for (long long i = 0; i < 3000000LL; ++i) {
+            if (i > 4) break;
+            total += wide[(int)(i & 7)] / 1000000007LL;
+        }
+    return total;
+}
+";
+    // No `movabs` (REX.W B8+r) lies within a backward branch's range.
+    let x = x64(SRC, "nested");
+    let loops: Vec<(usize, usize)> = x
+        .iter()
+        .filter(|i| (i.is_jcc() || i.is_jmp()) && i.target() <= i.at)
+        .map(|i| (i.target(), i.at))
+        .collect();
+    assert!(!loops.is_empty(), "nested should loop: {x:x?}");
+    let movabs: Vec<usize> = x
+        .iter()
+        .filter(|i| i.rex_w() && (0xB8..=0xBF).contains(&i.op) && i.len == 10)
+        .map(|i| i.at)
+        .collect();
+    assert!(
+        !movabs.is_empty(),
+        "nested should build the reciprocal with movabs: {x:x?}"
+    );
+    assert!(
+        movabs
+            .iter()
+            .all(|&m| loops.iter().all(|&(lo, hi)| m < lo || m > hi)),
+        "nested: the reciprocal should be built outside the loops: {x:x?}"
+    );
+}
+
 /// How much more thread CPU time compiling `source(large)` takes than
 /// `source(small)`: four rounds alternate the two, the small one compiled
 /// `large / small` times a round, and the sums compare, so linear work

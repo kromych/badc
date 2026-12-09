@@ -2112,9 +2112,25 @@ fn bind_operands(stmt: &AsmStmt) -> Emit<BoundOperands> {
             moves.push(Transfer { dst, src, kind });
         }
     }
+    let out_vals = stmt.func.asm_output_values(stmt.site);
     let out_stores = plan
         .stores
         .iter()
+        .filter(|&&(i, _)| {
+            !matches!(
+                asm.operands[i].constraint,
+                super::super::ir::AsmConstraint::Flags(_)
+            ) || !out_vals.iter().any(|&(j, v)| {
+                j == i
+                    && stmt
+                        .alloc
+                        .selection
+                        .branch_fused
+                        .get(v as usize)
+                        .copied()
+                        .unwrap_or(false)
+            })
+        })
         .map(|&(i, s)| {
             let place = outs
                 .iter()
@@ -2604,9 +2620,24 @@ impl AsmScratch {
             Place,
             crate::c5::codegen::ssa::reg_alloc::VecWidth,
         )> = alloc::vec::Vec::new();
+        let out_vals = stmt.func.asm_output_values(stmt.site);
         for (i, place) in stmt.alloc.asm_output_places(stmt.func, stmt.site) {
             let Some(r) = op_reg[i] else { continue };
             let op = &stmt.asm.operands[i];
+            if matches!(op.constraint, AsmConstraint::Flags(_))
+                && out_vals.iter().any(|&(j, v)| {
+                    j == i
+                        && stmt
+                            .alloc
+                            .selection
+                            .branch_fused
+                            .get(v as usize)
+                            .copied()
+                            .unwrap_or(false)
+                })
+            {
+                continue;
+            }
             let xmm = matches!(op.constraint, AsmConstraint::Fp).then_some(op.width);
             match place {
                 Place::Spill(slot) => self.store_spilled(out.cx.code, stmt, r, slot, xmm),
@@ -4194,10 +4225,26 @@ impl AsmPass<'_> {
     /// whose `mov`s would otherwise follow the template first.
     fn emit_flag_outputs(&self, code: &mut CodeBuf) -> Emit {
         use super::super::ir::AsmConstraint;
+        let out_vals = self.stmt.func.asm_output_values(self.stmt.site);
         for (i, op) in self.stmt.asm.operands.iter().enumerate() {
             let AsmConstraint::Flags(nibble) = op.constraint else {
                 continue;
             };
+            if op.value
+                && out_vals.iter().any(|&(j, v)| {
+                    j == i
+                        && self
+                            .stmt
+                            .alloc
+                            .selection
+                            .branch_fused
+                            .get(v as usize)
+                            .copied()
+                            .unwrap_or(false)
+                })
+            {
+                continue;
+            }
             let Some(cc) = super::encode::Cc::from_nibble(nibble) else {
                 return fail("inline asm: bad flag-output condition");
             };

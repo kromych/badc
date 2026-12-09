@@ -12381,3 +12381,32 @@ void eval_a(const double *restrict u, double *restrict au, int n) {
         "legacy non-VEX SSE inside V256 loop: {vec_loop:x?}"
     );
 }
+
+#[test]
+fn x64_flag_output_branch_fuses_sign_and_overflow_inversions() {
+    const SRC: &str = "\
+void slow(void);
+void check_sign(long x) {
+    unsigned char s;
+    __asm__(\"testq %1, %1\" : \"=@ccs\"(s) : \"r\"(x) : \"cc\");
+    if (s) slow();
+}
+void check_overflow(long x, long y) {
+    unsigned char o;
+    __asm__(\"addq %3, %0\" : \"=r\"(x), \"=@cco\"(o) : \"0\"(x), \"r\"(y) : \"cc\");
+    if (o) slow();
+}
+";
+    for (name, jcc_short, jcc_near) in [
+        ("check_sign", 0x79u16, 0x0F89u16),
+        ("check_overflow", 0x71u16, 0x0F81u16),
+    ] {
+        let x = x64(SRC, name);
+        let has_setcc = x.iter().any(|i| (0x0F90..=0x0F9F).contains(&i.op));
+        let has_inverted = x.iter().any(|i| i.op == jcc_short || i.op == jcc_near);
+        assert!(
+            !has_setcc && has_inverted,
+            "{name} should fuse negated flag output into inverted jcc without setcc: {x:x?}"
+        );
+    }
+}

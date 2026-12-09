@@ -456,6 +456,7 @@ pub(crate) fn flags_survive(inst: &Inst, is_x86: bool) -> bool {
         | Inst::StoreIndexed { .. }
         | Inst::Extend { .. }
         | Inst::Copy { .. }
+        | Inst::AsmOut { .. }
         | Inst::Fneg(_)
         | Inst::Fma { .. } => true,
         Inst::FpCast { kind, .. } => {
@@ -505,7 +506,6 @@ pub(crate) fn flags_survive(inst: &Inst, is_x86: bool) -> bool {
         | Inst::LifetimeEnd(_)
         | Inst::ParamPart { .. }
         | Inst::RetPart { .. }
-        | Inst::AsmOut { .. }
         | Inst::AggParts { .. } => false,
     }
 }
@@ -3413,6 +3413,7 @@ fn plan_selection(
                     && (is_x86 || crate::c5::codegen::aarch64::emit::branch_fuses(*op)),
                 false,
             ),
+            Some(_) if is_x86 && asm_flag_output_nibble(func, cond).is_some() => (true, false),
             Some(inst) => {
                 let quad = matches!(
                     inst,
@@ -3499,6 +3500,7 @@ fn plan_selection(
                     false,
                 ),
                 ref load if is_x86 && zero_testable_load(load) => (true, false),
+                _ if is_x86 && asm_flag_output_nibble(func, c).is_some() => (true, false),
                 _ => (false, false),
             };
             if !fuses || branch_fused[c as usize] {
@@ -3580,6 +3582,48 @@ fn plan_selection(
         branch_fused,
         mask_tests,
     }
+}
+
+/// If `v` is an x86-64 `=@cc*` inline-asm flag output whose statement has no
+/// non-value register store-backs that could clobber flags on exit, return its
+/// condition-code nibble.
+pub(crate) fn asm_flag_output_nibble(func: &FunctionSsa, v: ValueId) -> Option<u8> {
+    use super::super::ir::AsmConstraint;
+    let (site, op_idx) = match func.insts.get(v as usize)? {
+        Inst::InlineAsm { asm, .. } => {
+            let first = asm.operands.iter().position(|o| o.value && o.is_output)?;
+            (v, first)
+        }
+        Inst::AsmOut { op, .. } => {
+            let mut s = v.checked_sub(1)?;
+            loop {
+                match func.insts.get(s as usize)? {
+                    Inst::InlineAsm { .. } => break (s, *op as usize),
+                    Inst::AsmOut { .. } => s = s.checked_sub(1)?,
+                    _ => return None,
+                }
+            }
+        }
+        _ => return None,
+    };
+    let Inst::InlineAsm { asm, .. } = func.insts.get(site as usize)? else {
+        return None;
+    };
+    let AsmConstraint::Flags(nibble) = asm.operands.get(op_idx)?.constraint else {
+        return None;
+    };
+    let has_mem_storeback = asm.operands.iter().any(|o| {
+        o.is_output
+            && !o.value
+            && !matches!(
+                o.constraint,
+                AsmConstraint::Mem | AsmConstraint::MemBase | AsmConstraint::Bound(_)
+            )
+    });
+    if has_mem_storeback {
+        return None;
+    }
+    Some(nibble)
 }
 
 /// The block whose end stores each node the coloring saved around calls,

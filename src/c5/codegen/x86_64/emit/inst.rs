@@ -209,16 +209,18 @@ pub(super) fn fused_branch_cc(
         | Inst::SegLoad { .. } => {
             return Some(FusedBranch::Jcc(if negate { Cc::E } else { Cc::Ne }));
         }
+        Inst::InlineAsm { .. } | Inst::AsmOut { .. } => {
+            let nibble = super::ssa::reg_alloc::asm_flag_output_nibble(func, cond)?;
+            let cc = Cc::from_nibble(nibble)?;
+            let cc = if negate { cc.flip() } else { cc };
+            return Some(FusedBranch::Jcc(cc));
+        }
         _ => return None,
     };
     if let Some(positive) = int_cmp_cc(op) {
         // A `cmp`-set flag state is never "unordered": inverting the
         // cc is the exact negation.
-        let cc = if negate {
-            invert_cc(positive)?
-        } else {
-            positive
-        };
+        let cc = if negate { positive.flip() } else { positive };
         return Some(FusedBranch::Jcc(cc));
     }
     // FP compares: `ucomisd` leaves ZF=PF=CF=1 on NaN, so `A` / `Ae` and
@@ -243,23 +245,6 @@ pub(super) fn fused_branch_cc(
         }
         BinOp::Fone => FusedBranch::Jcc(if negate { Cc::E } else { Cc::Ne }),
         BinOp::Funo => FusedBranch::Jcc(if negate { Cc::Np } else { Cc::P }),
-        _ => return None,
-    })
-}
-
-/// Logical complement of an integer-compare condition code.
-pub(super) fn invert_cc(cc: Cc) -> Option<Cc> {
-    Some(match cc {
-        Cc::E => Cc::Ne,
-        Cc::Ne => Cc::E,
-        Cc::L => Cc::Ge,
-        Cc::G => Cc::Le,
-        Cc::Le => Cc::G,
-        Cc::Ge => Cc::L,
-        Cc::B => Cc::Ae,
-        Cc::A => Cc::Be,
-        Cc::Be => Cc::A,
-        Cc::Ae => Cc::B,
         _ => return None,
     })
 }

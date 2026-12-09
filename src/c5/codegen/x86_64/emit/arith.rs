@@ -92,7 +92,7 @@ pub(super) fn emit_select(
     frame: Frame,
 ) -> Emit {
     use super::encode::{emit_cmovcc_rr, emit_movq_r_xmm, emit_movq_xmm_r};
-    use super::inst::{FusedBranch, fused_branch_cc, invert_cc};
+    use super::inst::{FusedBranch, fused_branch_cc};
     let fused = alloc
         .selection
         .branch_fused
@@ -120,12 +120,7 @@ pub(super) fn emit_select(
     let (cc, parity, a_first) = match shape {
         FusedBranch::Jcc(cc) => (cc, false, true),
         FusedBranch::JpOr(cc) => (cc, true, true),
-        FusedBranch::JnpAnd(cc) => {
-            let Some(inv) = invert_cc(cc) else {
-                return fail("Select: condition has no inverse");
-            };
-            (inv, true, false)
-        }
+        FusedBranch::JnpAnd(cc) => (cc.flip(), true, false),
     };
     if matches!(kind, LoadKind::F32 | LoadKind::F64) {
         let fp = frame.fp_scratch[0];
@@ -168,9 +163,7 @@ pub(super) fn emit_select(
     } else {
         // `rd` holds `x` and takes `y` when neither `cc` nor, under
         // `parity`, PF holds: a scratch copy of `y` takes `x` on PF first.
-        let Some(inv) = invert_cc(cc) else {
-            return fail("Select: condition has no inverse");
-        };
+        let inv = cc.flip();
         let y = if parity {
             let t = if y == scratch_reg(code, S0) || y == scratch_reg(code, S1) {
                 y

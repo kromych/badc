@@ -4648,3 +4648,44 @@ fn a_single_file_image_refuses_a_thread_local_operator() {
     let msg = alloc::format!("{err}");
     assert!(msg.contains("relocation operator on `tv`"), "{msg}");
 }
+
+#[cfg(feature = "native-emit")]
+#[test]
+fn x64_flag_output_fuses_into_branch_and_select() {
+    let branch_src = "\
+        void slow(unsigned long *);\n\
+        void f(unsigned long *p, unsigned long want) {\n\
+            unsigned long old = 0;\n\
+            _Bool ok;\n\
+            __asm__ volatile(\"lock cmpxchgq %3, %1\"\n\
+                             : \"=@ccz\"(ok), \"+m\"(*p), \"+a\"(old)\n\
+                             : \"r\"(want)\n\
+                             : \"memory\");\n\
+            if (!ok) slow(p);\n\
+        }\n";
+    let text = asm_text(branch_src, crate::Target::LinuxX64, true);
+    assert!(
+        !text
+            .windows(2)
+            .any(|w| w == [0x0f, 0x94] || w == [0x0f, 0x95]),
+        "flag output should fuse into jcc without setz/setnz: {:02x?}",
+        text
+    );
+    let select_src = "\
+        long g(unsigned long *p, unsigned long old, unsigned long nw, long a, long b) {\n\
+            _Bool ok;\n\
+            __asm__ volatile(\"lock cmpxchgq %3, %1\"\n\
+                             : \"=@ccz\"(ok), \"+m\"(*p), \"+a\"(old)\n\
+                             : \"r\"(nw)\n\
+                             : \"memory\");\n\
+            return ok ? a : b;\n\
+        }\n";
+    let sel_text = asm_text(select_src, crate::Target::LinuxX64, true);
+    assert!(
+        !sel_text
+            .windows(2)
+            .any(|w| w == [0x0f, 0x94] || w == [0x0f, 0x95]),
+        "flag output should fuse into cmov without setz/setnz: {:02x?}",
+        sel_text
+    );
+}

@@ -12881,6 +12881,62 @@ long guard(int i, int j, int t) {
     );
 }
 
+/// A byte swap, a bit count, a negation and a data address neither trap nor
+/// touch memory or a saved register, so an entry block computing one for
+/// the frame path still tests and returns ahead of the prologue.
+#[test]
+fn early_exit_test_precedes_the_frame_past_unary_ops_and_data_addresses() {
+    const SRC: &str = "\
+extern long work(long);
+extern long glob;
+long swap(long n, unsigned long m) {
+    unsigned long b = __builtin_bswap64(m);
+    if (n < 0) return 0;
+    return work(b) + work(n);
+}
+long count(long n, unsigned long m) {
+    long b = __builtin_popcountl(m);
+    if (n < 0) return 0;
+    return work(b) + work(n);
+}
+long negate(long n, long m) {
+    long b = -m;
+    if (n < 0) return 0;
+    return work(b) + work(n);
+}
+long address(long n) {
+    long *p = &glob;
+    if (n < 0) return 0;
+    return work(*p) + work(n);
+}
+";
+    for name in ["swap", "count", "negate", "address"] {
+        // x86-64: a `push` or `sub $imm, %rsp`.
+        let x = x64(SRC, name);
+        let frame = x.iter().position(|i| {
+            (0x50..=0x57).contains(&i.op) || (matches!(i.op, 0x81 | 0x83) && i.modrm == Some(0xEC))
+        });
+        let test = x.iter().position(|i| i.is_jcc());
+        assert!(
+            matches!((test, frame), (Some(t), Some(f)) if t < f),
+            "x64 {name}: the test should precede the frame: {x:x?}"
+        );
+        // AArch64: a `b.cond`, `cbz` / `cbnz` or `tbz` / `tbnz`, and a
+        // `sub sp, sp, #imm` or a pre-indexed `stp` off sp.
+        let ws = a64(SRC, name);
+        let frame = ws
+            .iter()
+            .position(|&w| (w & 0xFF00_03FF) == 0xD100_03FF || (w & 0x7FC0_03E0) == 0x2980_03E0);
+        let test = ws.iter().position(|&w| {
+            (w & 0xFF00_0010) == 0x5400_0000 || matches!(w & 0x7E00_0000, 0x3400_0000 | 0x3600_0000)
+        });
+        assert!(
+            matches!((test, frame), (Some(t), Some(f)) if t < f),
+            "a64 {name}: the test should precede the frame: {ws:08x?}"
+        );
+    }
+}
+
 #[test]
 fn multi_test_fp_early_exit_skips_frame() {
     const SRC: &str = "\

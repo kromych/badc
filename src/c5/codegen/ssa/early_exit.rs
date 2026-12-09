@@ -128,8 +128,18 @@ fn pure(func: &FunctionSsa, inst: &Inst) -> bool {
         Inst::ParamRef { .. }
         | Inst::ParamPart { .. }
         | Inst::Imm(_)
+        | Inst::ImmData(_)
+        | Inst::ImmCode(_)
+        | Inst::ImmExtCode(_)
+        | Inst::BlockAddr(_)
         | Inst::Undef
         | Inst::Extend { .. }
+        | Inst::Copy { .. }
+        | Inst::Neg(_)
+        | Inst::Fneg(_)
+        | Inst::Bswap { .. }
+        | Inst::BitCount { .. }
+        | Inst::Fma { .. }
         | Inst::Phi { .. }
         | Inst::LifetimeEnd(_)
         | Inst::ParentLocalAddr { .. }
@@ -146,11 +156,7 @@ fn pure(func: &FunctionSsa, inst: &Inst) -> bool {
         Inst::Binop { op, .. } | Inst::BinopI { op, .. } => {
             !matches!(op, BinOp::Div | BinOp::Mod | BinOp::Divu | BinOp::Modu)
         }
-        Inst::ImmData(_)
-        | Inst::ExceptionCode
-        | Inst::ImmCode(_)
-        | Inst::ImmExtCode(_)
-        | Inst::BlockAddr(_)
+        Inst::ExceptionCode
         | Inst::LocalAddr(_)
         | Inst::TlsAddr(_)
         | Inst::Load { .. }
@@ -161,13 +167,7 @@ fn pure(func: &FunctionSsa, inst: &Inst) -> bool {
         | Inst::StoreIndexed { .. }
         | Inst::SegLoad { .. }
         | Inst::SegStore { .. }
-        | Inst::Neg(_)
-        | Inst::Fneg(_)
-        | Inst::Fma { .. }
         | Inst::Udiv128 { .. }
-        | Inst::Bswap { .. }
-        | Inst::BitCount { .. }
-        | Inst::Copy { .. }
         | Inst::FpCast { .. }
         | Inst::Call { .. }
         | Inst::CallIndirect { .. }

@@ -173,9 +173,11 @@ pub struct Stmt {
 pub enum StmtKind {
     VarDecl(VarDecl),
     /// Destructuring declaration or assignment: `const a, var b = expr;` or `a, b = expr;`.
+    /// A leading `comptime` makes every declared variable comptime and every store comptime.
     Destructure {
         targets: Vec<DestructureTarget>,
         value: ExprId,
+        is_comptime: bool,
     },
     Assign {
         lhs: ExprId,
@@ -198,7 +200,6 @@ pub enum StmtKind {
 pub enum DestructureTarget {
     VarDecl {
         is_const: bool,
-        is_comptime: bool,
         name: String,
         ty: Option<ExprId>,
         span: Span,

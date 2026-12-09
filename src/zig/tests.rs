@@ -1472,6 +1472,28 @@ pub fn main() u8 {
 }
 
 #[test]
+fn comptime_destructures_and_statements_run_at_comptime() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+const assert = std.debug.assert;
+pub fn main() u8 {
+    comptime var x: f32 = undefined;
+    comptime x, const y, var z, const w: u32 = .{ 0.5, 123, 456, 789 };
+    _ = &z;
+    comptime assert(@TypeOf(y) == comptime_int and @TypeOf(z) == comptime_int);
+    comptime assert(@TypeOf(w) == u32 and x == 0.5 and w == 789);
+    comptime var p, var q = .{ 1, 2 };
+    comptime p, q = .{ q, p };
+    comptime assert(p == 2 and q == 1);
+    return 0;
+}
+"#,
+        0,
+    );
+}
+
+#[test]
 fn stores_into_comptime_vars_run_at_comptime() {
     run_zig_both(
         r#"

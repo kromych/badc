@@ -261,6 +261,26 @@ impl Sema {
         )
     }
 
+    /// Store `val` through the comptime lvalue `lhs`, whose variables are `slots`.
+    pub(crate) fn store_comptime_lvalue(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        slots: BTreeMap<String, LocalSlot>,
+        lhs: ExprId,
+        val: TypedComptime,
+    ) -> bool {
+        let mut frame = EvalFrame::from_slots(slots);
+        let Some((slot, path, dst_ty)) = self.resolve_comptime_lvalue(file, cid, &mut frame, lhs)
+        else {
+            return false;
+        };
+        let span = self.files[file.0 as usize].ast.expr(lhs).span;
+        let c = self.coerce_comptime(file, span, val, dst_ty);
+        self.heap.write_path(slot, &path, c.val);
+        true
+    }
+
     /// Execute a Zig function template at compile time with concrete comptime arguments.
     pub fn call_comptime_fn(
         &mut self,
@@ -2731,7 +2751,7 @@ impl Sema {
                 }
                 EvalFlow::Value(TypedComptime::new(TypeId::VOID, ComptimeVal::Void))
             }
-            StmtKind::Destructure { targets, value } => {
+            StmtKind::Destructure { targets, value, .. } => {
                 let rhs = match self.eval_expr_flow(file, cid, frame, *value, None) {
                     EvalFlow::Value(v) => v,
                     other => return other,

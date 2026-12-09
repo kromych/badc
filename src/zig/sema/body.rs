@@ -697,7 +697,12 @@ impl<'a> FnAnalyzer<'a> {
                     span,
                 });
             }
-            StmtKind::Destructure { targets, value } => {
+            StmtKind::Destructure {
+                targets,
+                value,
+                is_comptime: true,
+            } => self.check_comptime_destructure(targets, *value, span),
+            StmtKind::Destructure { targets, value, .. } => {
                 let ct_rhs = self.try_eval_comptime(*value, None);
                 if let Some(ref cv) = ct_rhs
                     && let Some(cid) = self.sema.types.container_id_of(cv.ty)
@@ -976,6 +981,74 @@ impl<'a> FnAnalyzer<'a> {
                         capture: capture.clone(),
                         body: *body,
                     });
+                }
+            }
+        }
+    }
+
+    /// `comptime a, var b, const c = rhs;`: the value is comptime-known, each
+    /// `var` is a comptime variable, and each stored-to expression a comptime one.
+    fn check_comptime_destructure(
+        &mut self,
+        targets: &[DestructureTarget],
+        value: ExprId,
+        span: Span,
+    ) {
+        let Some(rhs) = self.eval_comptime_live(value, None) else {
+            self.sema
+                .err(self.file, span, "unable to resolve comptime value");
+            return;
+        };
+        if let Some(cid) = self.sema.types.container_id_of(rhs.ty) {
+            self.sema.ensure_container_fields(cid);
+        }
+        let elems = self.sema.extract_val_list(&rhs.val).unwrap_or_default();
+        for (i, t) in targets.iter().enumerate() {
+            let ety = match self.sema.types.get(rhs.ty) {
+                TypeKind::Struct(s) => s.fields.get(i).map_or(TypeId::COMPTIME_INT, |f| f.ty),
+                TypeKind::Array(a) => a.child,
+                TypeKind::Vector(v) => v.child,
+                _ => TypeId::COMPTIME_INT,
+            };
+            let ev = TypedComptime::new(ety, elems.get(i).cloned().unwrap_or(ComptimeVal::Undef));
+            match t {
+                DestructureTarget::VarDecl { name, .. } if name == "_" => {}
+                DestructureTarget::VarDecl {
+                    is_const,
+                    name,
+                    ty,
+                    span: tspan,
+                } => {
+                    let env = self.current_comptime_env();
+                    let dst_ty = ty
+                        .and_then(|e| self.sema.eval_type_expr(self.file, self.cid, &env, e))
+                        .unwrap_or(ety);
+                    let c = self.sema.coerce_comptime(self.file, *tspan, ev, dst_ty);
+                    let entry = if *is_const {
+                        LocalEntry::Comptime(c)
+                    } else {
+                        let slot = self.sema.heap.alloc(dst_ty, c.val);
+                        LocalEntry::ComptimeVar { slot, ty: dst_ty }
+                    };
+                    self.bind_local(name.clone(), entry);
+                }
+                DestructureTarget::Expr(le) => {
+                    let ast = &self.sema.files[self.file.0 as usize].ast;
+                    let le_span = ast.expr(*le).span;
+                    if matches!(&ast.expr(*le).kind, ExprKind::Ident(n) if n == "_") {
+                        continue;
+                    }
+                    let slots = self.current_comptime_slots();
+                    if !self
+                        .sema
+                        .store_comptime_lvalue(self.file, self.cid, slots, *le, ev)
+                    {
+                        self.sema.err(
+                            self.file,
+                            le_span,
+                            "unable to evaluate comptime expression: store to a runtime value",
+                        );
+                    }
                 }
             }
         }

@@ -760,10 +760,9 @@ impl Parser {
                     return self
                         .alloc_stmt(StmtKind::Comptime(body), start.merge(self.prev_span()));
                 }
-                // `comptime expr;` or `comptime lhs = rhs;`
+                // `comptime expr;`, `comptime lhs = rhs;` or `comptime a, b = rhs;`
                 self.bump();
-                let inner = self.parse_stmt_expr_or_assign(start);
-                return inner;
+                return self.parse_stmt_expr_or_assign(start, true);
             }
             TokenKind::KwNosuspend => {
                 self.bump();
@@ -784,7 +783,7 @@ impl Parser {
             }
             _ => {}
         }
-        self.parse_stmt_expr_or_assign(start)
+        self.parse_stmt_expr_or_assign(start, false)
     }
 
     fn parse_local_var_or_destructure(
@@ -807,7 +806,6 @@ impl Parser {
         if *self.peek() == TokenKind::Comma {
             let mut targets = vec![DestructureTarget::VarDecl {
                 is_const,
-                is_comptime,
                 name,
                 ty,
                 span: start.merge(self.prev_span()),
@@ -819,7 +817,11 @@ impl Parser {
             let value = self.parse_expr(true);
             self.expect(&TokenKind::Semi, "';' after destructuring declaration");
             return self.alloc_stmt(
-                StmtKind::Destructure { targets, value },
+                StmtKind::Destructure {
+                    targets,
+                    value,
+                    is_comptime,
+                },
                 start.merge(self.prev_span()),
             );
         }
@@ -874,7 +876,6 @@ impl Parser {
 
     fn parse_destructure_target(&mut self) -> DestructureTarget {
         let start = self.span();
-        let is_comptime = self.eat(&TokenKind::KwComptime);
         if *self.peek() == TokenKind::KwConst || *self.peek() == TokenKind::KwVar {
             let is_const = self.eat(&TokenKind::KwConst);
             if !is_const {
@@ -888,7 +889,6 @@ impl Parser {
             };
             DestructureTarget::VarDecl {
                 is_const,
-                is_comptime,
                 name,
                 ty,
                 span: start.merge(self.prev_span()),
@@ -898,7 +898,7 @@ impl Parser {
         }
     }
 
-    fn parse_stmt_expr_or_assign(&mut self, start: Span) -> StmtId {
+    fn parse_stmt_expr_or_assign(&mut self, start: Span, is_comptime: bool) -> StmtId {
         let lhs = self.parse_expr(true);
         if *self.peek() == TokenKind::Comma {
             let mut targets = vec![DestructureTarget::Expr(lhs)];
@@ -909,24 +909,40 @@ impl Parser {
             let value = self.parse_expr(true);
             self.expect(&TokenKind::Semi, "';' after destructuring assignment");
             return self.alloc_stmt(
-                StmtKind::Destructure { targets, value },
+                StmtKind::Destructure {
+                    targets,
+                    value,
+                    is_comptime,
+                },
                 start.merge(self.prev_span()),
             );
         }
-        if let Some(op) = self.try_eat_assign_op() {
+        let kind = if let Some(op) = self.try_eat_assign_op() {
             let rhs = self.parse_expr(true);
             self.expect(&TokenKind::Semi, "';' after assignment");
-            return self.alloc_stmt(
-                StmtKind::Assign { lhs, op, rhs },
-                start.merge(self.prev_span()),
-            );
-        }
-        if self.expr_needs_semi(lhs) {
-            self.expect(&TokenKind::Semi, "';' after statement");
+            StmtKind::Assign { lhs, op, rhs }
         } else {
-            let _ = self.eat(&TokenKind::Semi);
+            if self.expr_needs_semi(lhs) {
+                self.expect(&TokenKind::Semi, "';' after statement");
+            } else {
+                let _ = self.eat(&TokenKind::Semi);
+            }
+            StmtKind::Expr(lhs)
+        };
+        let span = start.merge(self.prev_span());
+        let stmt = self.alloc_stmt(kind, span);
+        if !is_comptime {
+            return stmt;
         }
-        self.alloc_stmt(StmtKind::Expr(lhs), start.merge(self.prev_span()))
+        // A `comptime` statement is the comptime block holding it.
+        let block = self.alloc_expr(
+            ExprKind::Block {
+                label: None,
+                stmts: vec![stmt],
+            },
+            span,
+        );
+        self.alloc_stmt(StmtKind::Comptime(block), span)
     }
 
     fn try_eat_assign_op(&mut self) -> Option<AssignOp> {
@@ -1987,7 +2003,14 @@ impl Parser {
             self.expect(&TokenKind::Eq, "'=' in destructuring assignment");
             let value = self.parse_expr(true);
             let span = start.merge(self.prev_span());
-            let stmt = self.alloc_stmt(StmtKind::Destructure { targets, value }, span);
+            let stmt = self.alloc_stmt(
+                StmtKind::Destructure {
+                    targets,
+                    value,
+                    is_comptime: false,
+                },
+                span,
+            );
             return self.alloc_expr(
                 ExprKind::Block {
                     label: None,

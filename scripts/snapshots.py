@@ -631,9 +631,10 @@ FUNCTION_LABEL_RE = re.compile(r"^<[^>]+>:")
 # touches: the stores of those registers in its prologue, the run of
 # frame-record, stack-pointer and save instructions that opens it. A store
 # of such a register later in the body is the value it holds, not a save.
-# The saved sets exclude the frame record (aarch64 x29/x30, x86_64 %rbp),
-# which any frame carries whatever the allocator does with the rest of
-# the bank.
+# The frame register (aarch64 x29, x86_64 %rbp) is the frame record's when
+# the prologue then sets it from the stack pointer, which any frame does
+# whatever the allocator does with the rest of the bank; otherwise the
+# allocator holds a value in it, and its store is a save.
 ARCH_ACCESS: dict[str, dict[str, re.Pattern[str]]] = {
     "aarch64": {
         "mem": re.compile(r"^(ld|st|prfm)"),
@@ -642,6 +643,8 @@ ARCH_ACCESS: dict[str, dict[str, re.Pattern[str]]] = {
         "stack": re.compile(r"\b(sp|x29)\b"),
         "frame": re.compile(r"^(stp|str)\s+x29, x30|^str\s+x30|^mov\s+x29, sp|"
                             r"^(add|sub)\s+(x29|sp), sp"),
+        "fp": re.compile(r"\bx29\b"),
+        "fp_set": re.compile(r"^mov\s+x29, sp|^add\s+x29, sp"),
     },
     "x64": {
         # A memory operand is a base/index form or a RIP-relative one.
@@ -650,6 +653,8 @@ ARCH_ACCESS: dict[str, dict[str, re.Pattern[str]]] = {
         "saved": re.compile(r"%(rbx|ebx|bx|bl|r1[2-5][dwb]?)\b"),
         "stack": re.compile(r"\((%rsp|%rbp)\)|\(%rsp,|0x[0-9a-f]+\(%(rsp|rbp)\)"),
         "frame": re.compile(r"^push\w*\s+%rbp|^mov\w*\s+%rsp, %rbp|^(sub|add)\w*\s+\$\S+, %rsp"),
+        "fp": re.compile(r"%rbp\b"),
+        "fp_set": re.compile(r"^mov\w*\s+%rsp, %rbp"),
     },
 }
 
@@ -659,10 +664,14 @@ def access_counts(text: str, arch: str) -> tuple[int, int, int, int]:
     callee-saved register to the stack in one disassembly."""
     rules = ARCH_ACCESS[arch]
     funcs = insts = mem = saves = 0
+    # Stores of the frame register not yet known to be the frame record's.
+    fp_pending = 0
     prologue = False
     for line in text.splitlines():
         if FUNCTION_LABEL_RE.match(line):
             funcs += 1
+            saves += fp_pending
+            fp_pending = 0
             prologue = True
             continue
         m = MNEMONIC_RE.match(line)
@@ -673,16 +682,29 @@ def access_counts(text: str, arch: str) -> tuple[int, int, int, int]:
         # A save is a store of a callee-saved register to the stack.
         if arch == "x64":
             src, _, dst = operands.partition(",")
-            save = (mnemonic.startswith("push") and bool(rules["saved"].search(operands))) or (
-                mnemonic.startswith("mov") and bool(rules["saved"].search(src))
-                and bool(rules["stack"].search(dst)))
+
+            def stores(reg: re.Pattern[str]) -> bool:
+                return (mnemonic.startswith("push") and bool(reg.search(operands))) or (
+                    mnemonic.startswith("mov") and bool(reg.search(src))
+                    and bool(rules["stack"].search(dst)))
         else:
-            save = (mnemonic.startswith("st") and bool(rules["saved"].search(operands))
-                    and bool(rules["stack"].search(operands)))
-        if prologue and not save and not rules["frame"].match(f"{mnemonic} {operands}"):
+            stored = operands.split("[", 1)[0]
+
+            def stores(reg: re.Pattern[str]) -> bool:
+                return (mnemonic.startswith("st") and bool(reg.search(stored))
+                        and bool(rules["stack"].search(operands)))
+        save, fp_save = stores(rules["saved"]), stores(rules["fp"])
+        insn = f"{mnemonic} {operands}"
+        if prologue and not (save or fp_save) and not rules["frame"].match(insn):
             prologue = False
+            saves += fp_pending
+            fp_pending = 0
         if prologue and save:
             saves += 1
+        elif prologue and fp_save:
+            fp_pending += 1
+        if prologue and rules["fp_set"].match(insn):
+            fp_pending = 0
         if arch == "x64":
             # push / pop / leave name no operand but access the stack.
             if mnemonic.startswith(("push", "pop", "leave")):
@@ -694,7 +716,7 @@ def access_counts(text: str, arch: str) -> tuple[int, int, int, int]:
             continue
         if rules["mem"].match(mnemonic):
             mem += 1
-    return funcs, insts, mem, saves
+    return funcs, insts, mem, saves + fp_pending
 
 
 # Corpus ceiling per architecture: callee-saved accesses per function on
@@ -885,20 +907,33 @@ def self_test() -> int:
     access_cases = [
         ("aarch64",
          "<f>:\n\tstp\tx20, x21, [sp, #-0x20]!\n\tstp\tx29, x30, [sp, #0x10]\n"
-         "\tldr\tx0, [x1, #0x8]\n\tadd\tx0, x0, #0x1\n"
+         "\tadd\tx29, sp, #0x10\n\tldr\tx0, [x1, #0x8]\n\tadd\tx0, x0, #0x1\n"
          "\tldp\tx20, x21, [sp], #0x20\n\tret\n"
          "\tldp\tx20, x21, [sp], #0x20\n\tret\n",
-         (1, 8, 5, 1)),
+         (1, 9, 5, 1)),
         ("aarch64",
          "<f>:\n\tstp\tx29, x30, [sp, #-0x10]!\n\tmov\tx29, sp\n"
          "\tstur\tx19, [x29, #-0x8]\n\tldur\tx19, [x29, #-0x8]\n\tret\n",
          (1, 5, 3, 1)),
         ("x64",
-         "<f>:\n\tpushq\t%rbp\n\tpushq\t%rbx\n\tmovq\t%r12, 0x8(%rsp)\n"
+         "<f>:\n\tpushq\t%rbp\n\tmovq\t%rsp, %rbp\n\tpushq\t%rbx\n"
+         "\tmovq\t%r12, 0x8(%rsp)\n"
          "\tleaq\t(%rdi,%rcx), %rax\n\tmovq\t(%rax), %rdx\n"
          "\tmovq\t0x8(%rsp), %r12\n\tpopq\t%rbx\n\tretq\n"
          "\tpopq\t%rbx\n\tretq\n",
-         (1, 10, 7, 2)),
+         (1, 11, 7, 2)),
+        # The frame register holding a value is saved like the rest of the
+        # bank: no prologue instruction sets it from the stack pointer.
+        ("x64",
+         "<f>:\n\tpushq\t%rbp\n\tpushq\t%rbx\n\tmovq\t%rdi, %rbp\n"
+         "\tpopq\t%rbx\n\tpopq\t%rbp\n\tretq\n<g>:\n\tpushq\t%rbp\n\tretq\n",
+         (2, 8, 5, 3)),
+        ("aarch64",
+         "<f>:\n\tstp\tx29, x30, [sp, #-0x10]!\n\tmov\tx29, x0\n"
+         "\tldp\tx29, x30, [sp], #0x10\n\tret\n"
+         "<g>:\n\tstp\tx28, x29, [sp, #-0x10]!\n\tstr\tx30, [sp, #-0x10]!\n"
+         "\tret\n",
+         (2, 7, 4, 2)),
     ]
     for arch, text, want in access_cases:
         got = access_counts(text, arch)

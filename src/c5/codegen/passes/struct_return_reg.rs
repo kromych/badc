@@ -118,6 +118,9 @@ impl SlotUse {
 }
 
 fn run_one(func: &mut FunctionSsa, strict_align: bool) {
+    if !func.insts.iter().any(|i| matches!(i, Inst::LocalAddr(_))) {
+        return;
+    }
     // A copy out of one slot can leave a second slot in the single-store
     // shape (`S r = f();` copies the return slot into r's slot, then reads
     // r). Re-run until stable so a forwarding chain fully collapses; both

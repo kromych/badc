@@ -380,6 +380,17 @@ struct IndexedEntry {
     load_kind: Option<LoadKind>,
 }
 
+/// As [`Entry`], for the segment-prefixed location `seg:addr`.
+#[derive(Clone, Copy)]
+struct SegEntry {
+    seg: crate::c5::ir::AsmSeg,
+    addr: ValueId,
+    width: u8,
+    value: ValueId,
+    src_idx: u32,
+    load_kind: Option<LoadKind>,
+}
+
 /// How a load takes a location's available value: as it stands,
 /// sign- or zero-extended from the load's width, or its 64 bits moved to
 /// the other register file.
@@ -654,12 +665,18 @@ fn run_one(func: &mut FunctionSsa, objects: &[(i64, i64)]) {
                 .fits(kind);
         (kind, fit)
     };
-    type Tables = (PtrTable, Vec<IndexedEntry>, Vec<SlotEntry>, Vec<Copied>);
+    type Tables = (
+        PtrTable,
+        Vec<IndexedEntry>,
+        Vec<SlotEntry>,
+        Vec<Copied>,
+        Vec<SegEntry>,
+    );
     let mut exits: Vec<Option<Tables>> = alloc::vec![None; func.blocks.len()];
     let mut heirs = Heirs::new(&preds);
     for b in 0..func.blocks.len() {
         let range = func.blocks[b].inst_range.clone();
-        let (mut table, mut indexed, mut slot_table, mut copies) =
+        let (mut table, mut indexed, mut slot_table, mut copies, mut seg_table) =
             heirs.start(&mut exits, &preds, b);
         for idx in range {
             let i = idx as usize;
@@ -775,6 +792,7 @@ fn run_one(func: &mut FunctionSsa, objects: &[(i64, i64)]) {
                         })
                     });
                     indexed.clear();
+                    seg_table.clear();
                     match slot_bytes(func, addr, disp) {
                         Some(at) => slot_table
                             .retain(|e| !overlaps64(e.off * 8 + i64::from(e.disp), e.width, at, w)),
@@ -810,97 +828,16 @@ fn run_one(func: &mut FunctionSsa, objects: &[(i64, i64)]) {
                     if !slots.contains(&off) && !exposed.contains(&off) {
                         continue;
                     }
-                    let w = kind.bytes();
-                    let same = |e: &SlotEntry| e.off == off && e.disp == disp && e.width == w;
-                    // A load no entry serves seeds one for the next load of its kind.
-                    let hit = slot_table
-                        .iter()
-                        .rev()
-                        .find(|e| {
-                            same(e)
-                                && reuse(e.load_kind, kind).is_some()
-                                && span(e.src_idx, i) <= MAX_FORWARD_DISTANCE
-                        })
-                        .copied();
-                    // A lane of a vector the slot holds whole is that lane
-                    // of the vector's register.
-                    let lane = |e: &SlotEntry| {
-                        let at = disp - e.disp;
-                        e.off == off
-                            && matches!(e.load_kind, Some(LoadKind::V128 | LoadKind::V256))
-                            && lane_kind(kind, e.width)
-                            && at >= 0
-                            && at + i32::from(w) <= i32::from(e.width)
-                            && at % i32::from(w) == 0
-                            && span(e.src_idx, i) <= MAX_FORWARD_DISTANCE
-                    };
-                    // Two doubles the slot holds side by side are a 16-byte
-                    // vector: the high one inserted over the low one's
-                    // register.
-                    let half = |at: i32| {
-                        slot_table
-                            .iter()
-                            .rev()
-                            .find(|e| {
-                                e.off == off
-                                    && e.disp == at
-                                    && e.width == 8
-                                    && e.load_kind == Some(LoadKind::F64)
-                                    && span(e.src_idx, i) <= MAX_FORWARD_DISTANCE
-                            })
-                            .copied()
-                    };
-                    let pair = (kind == LoadKind::V128)
-                        .then(|| half(disp).zip(half(disp + 8)))
-                        .flatten();
-                    if let Some(e) = hit {
-                        let k = fits(func, b, e.value, e.load_kind, kind);
-                        let direct = take(&mut redirect, &mut rewrites, i, e.value, e.load_kind, k);
-                        any |= direct;
-                        // A load rewritten to an extension or a cast serves the
-                        // next load of its kind.
-                        if !direct {
-                            slot_table.push(SlotEntry {
-                                off,
-                                disp,
-                                width: w,
-                                value: i as ValueId,
-                                src_idx: idx,
-                                load_kind: Some(kind),
-                            });
-                        }
-                    } else if let Some((lo, hi)) = pair {
-                        rewrites.push((
-                            i,
-                            Inst::VecInsert {
-                                vec: lo.value,
-                                value: hi.value,
-                                off: 8,
-                                kind: StoreKind::F64,
-                                bytes: 16,
-                            },
-                        ));
-                    } else if let Some(e) = slot_table.iter().rev().find(|e| lane(e)).copied() {
-                        rewrites.push((
-                            i,
-                            Inst::VecExtract {
-                                vec: e.value,
-                                off: (disp - e.disp) as u8,
-                                kind,
-                                bytes: e.width,
-                            },
-                        ));
-                    } else {
-                        slot_table.retain(|e| !(same(e) && e.load_kind == Some(kind)));
-                        slot_table.push(SlotEntry {
-                            off,
-                            disp,
-                            width: w,
-                            value: i as ValueId,
-                            src_idx: idx,
-                            load_kind: Some(kind),
-                        });
-                    }
+                    let out = (&mut redirect[..], &mut rewrites);
+                    any |= forward_slot_load(
+                        func,
+                        &mut slot_table,
+                        (off, disp, kind),
+                        (idx, b),
+                        &span,
+                        &mut fits,
+                        out,
+                    );
                 }
                 Inst::StoreLocal {
                     off,
@@ -939,14 +876,48 @@ fn run_one(func: &mut FunctionSsa, objects: &[(i64, i64)]) {
                         });
                     }
                 }
+                // Non-volatile segment-prefixed loads forward from earlier
+                // accesses to the same `(seg, addr, width)` within the live
+                // range bound; any generic store, call, asm, or atomic clears
+                // `seg_table` conservatively.
+                Inst::SegLoad { volatile: true, .. } => {}
+                Inst::SegLoad {
+                    addr,
+                    kind,
+                    volatile: false,
+                    seg,
+                    ..
+                } => {
+                    let at = (*seg, *addr, *kind);
+                    let out = (&mut redirect[..], &mut rewrites);
+                    any |=
+                        forward_seg_load(func, &mut seg_table, at, (idx, b), &span, &mut fits, out);
+                }
+                Inst::SegStore {
+                    addr,
+                    value,
+                    kind,
+                    volatile,
+                    seg,
+                    ..
+                } => {
+                    let (addr, value, kind, volatile, seg) =
+                        (*addr, *value, *kind, *volatile, *seg);
+                    seg_table.retain(|e| e.seg != seg);
+                    if let Some(origin) = store_origin(func, kind, value).filter(|_| !volatile) {
+                        seg_table.push(SegEntry {
+                            seg,
+                            addr,
+                            width: kind.object_bytes(),
+                            value,
+                            src_idx: idx,
+                            load_kind: origin,
+                        });
+                    }
+                }
                 // Reads and pure computes the pass does not model: no
-                // clobber, no entry. A `__seg_gs` / `__seg_fs` access names a
-                // distinct address space that does not alias the generic-space
-                // pointer table or any tracked slot, so it neither forwards nor
-                // invalidates an entry here.
-                Inst::SegLoad { .. }
-                | Inst::SegStore { .. }
-                | Inst::Imm(_)
+                // clobber, no entry.
+                Inst::Imm(_)
                 | Inst::Undef
                 | Inst::ExceptionCode
                 | Inst::ParentLocalAddr { .. }
@@ -992,35 +963,17 @@ fn run_one(func: &mut FunctionSsa, objects: &[(i64, i64)]) {
                     kind,
                     ..
                 } => {
-                    let (base, index, ext, scale, kind) =
-                        (*base, *index, *index_ext, *scale, *kind);
-                    let w = kind.bytes();
-                    let same = |e: &IndexedEntry| {
-                        (e.base, e.index, e.index_ext, e.scale, e.width)
-                            == (base, index, ext, scale, w)
-                    };
-                    let hit = indexed
-                        .iter()
-                        .find(|e| same(e))
-                        .copied()
-                        .filter(|e| span(e.src_idx, i) <= MAX_FORWARD_DISTANCE);
-                    if let Some(e) = hit {
-                        let k = fits(func, b, e.value, e.load_kind, kind);
-                        any |= take(&mut redirect, &mut rewrites, i, e.value, e.load_kind, k);
-                    }
-                    if redirect[i].is_none() {
-                        indexed.retain(|e| !same(e));
-                        indexed.push(IndexedEntry {
-                            base,
-                            index,
-                            index_ext: ext,
-                            scale,
-                            width: w,
-                            value: i as ValueId,
-                            src_idx: idx,
-                            load_kind: Some(kind),
-                        });
-                    }
+                    let at = (*base, *index, *index_ext, *scale, *kind);
+                    let out = (&mut redirect[..], &mut rewrites);
+                    any |= forward_indexed_load(
+                        func,
+                        &mut indexed,
+                        at,
+                        (idx, b),
+                        &span,
+                        &mut fits,
+                        out,
+                    );
                 }
                 // No other location is known distinct from the written
                 // one (see the module note).
@@ -1035,6 +988,7 @@ fn run_one(func: &mut FunctionSsa, objects: &[(i64, i64)]) {
                 } => {
                     table.clear();
                     indexed.clear();
+                    seg_table.clear();
                     slot_table.retain(|e| !exposed.contains(&e.off));
                     if let Some(origin) = store_origin(func, *kind, *value) {
                         indexed.push(IndexedEntry {
@@ -1066,6 +1020,7 @@ fn run_one(func: &mut FunctionSsa, objects: &[(i64, i64)]) {
                 | Inst::AllocaInit(_) => {
                     table.clear();
                     indexed.clear();
+                    seg_table.clear();
                     slot_table.retain(|e| !exposed.contains(&e.off));
                 }
                 // A call cannot write a forwardable slot either, but
@@ -1082,11 +1037,12 @@ fn run_one(func: &mut FunctionSsa, objects: &[(i64, i64)]) {
                     table.clear();
                     indexed.clear();
                     slot_table.clear();
+                    seg_table.clear();
                 }
             }
         }
         if heirs.awaited(b) {
-            exits[b] = Some((table, indexed, slot_table, copies));
+            exits[b] = Some((table, indexed, slot_table, copies, seg_table));
         }
     }
     for (idx, inst) in rewrites {
@@ -1098,6 +1054,202 @@ fn run_one(func: &mut FunctionSsa, objects: &[(i64, i64)]) {
     }
 
     apply_redirects(func, &redirect);
+}
+
+/// Forwards slot load `idx` of `kind` at `disp` past slot `off`: from an entry
+/// of `slot_table` it can take, from two doubles that make up a 16-byte vector,
+/// or as a lane of a vector the slot holds whole; a load none serves seeds an
+/// entry. True when it recorded a redirect.
+fn forward_slot_load<F>(
+    func: &FunctionSsa,
+    slot_table: &mut Vec<SlotEntry>,
+    (off, disp, kind): (i64, i32, LoadKind),
+    (idx, b): (ValueId, usize),
+    span: &impl Fn(u32, usize) -> u32,
+    fits: &mut F,
+    (redirect, rewrites): (&mut [Option<ValueId>], &mut Vec<(usize, Inst)>),
+) -> bool
+where
+    F: FnMut(&FunctionSsa, usize, ValueId, Option<LoadKind>, LoadKind) -> (LoadKind, bool),
+{
+    let i = idx as usize;
+    let w = kind.bytes();
+    let same = |e: &SlotEntry| e.off == off && e.disp == disp && e.width == w;
+    // A load no entry serves seeds one for the next load of its kind.
+    let hit = slot_table
+        .iter()
+        .rev()
+        .find(|e| {
+            same(e)
+                && reuse(e.load_kind, kind).is_some()
+                && span(e.src_idx, i) <= MAX_FORWARD_DISTANCE
+        })
+        .copied();
+    // A lane of a vector the slot holds whole is that lane of the vector's register.
+    let lane = |e: &SlotEntry| {
+        let at = disp - e.disp;
+        e.off == off
+            && matches!(e.load_kind, Some(LoadKind::V128 | LoadKind::V256))
+            && lane_kind(kind, e.width)
+            && at >= 0
+            && at + i32::from(w) <= i32::from(e.width)
+            && at % i32::from(w) == 0
+            && span(e.src_idx, i) <= MAX_FORWARD_DISTANCE
+    };
+    // Two doubles the slot holds side by side are a 16-byte vector: the high one
+    // inserted over the low one's register.
+    let half = |at: i32| {
+        slot_table
+            .iter()
+            .rev()
+            .find(|e| {
+                e.off == off
+                    && e.disp == at
+                    && e.width == 8
+                    && e.load_kind == Some(LoadKind::F64)
+                    && span(e.src_idx, i) <= MAX_FORWARD_DISTANCE
+            })
+            .copied()
+    };
+    let pair = (kind == LoadKind::V128)
+        .then(|| half(disp).zip(half(disp + 8)))
+        .flatten();
+    if let Some(e) = hit {
+        let k = fits(func, b, e.value, e.load_kind, kind);
+        let direct = take(redirect, rewrites, i, e.value, e.load_kind, k);
+        // A load rewritten to an extension or a cast serves the next load of its kind.
+        if !direct {
+            slot_table.push(SlotEntry {
+                off,
+                disp,
+                width: w,
+                value: i as ValueId,
+                src_idx: idx,
+                load_kind: Some(kind),
+            });
+        }
+        return direct;
+    }
+    if let Some((lo, hi)) = pair {
+        rewrites.push((
+            i,
+            Inst::VecInsert {
+                vec: lo.value,
+                value: hi.value,
+                off: 8,
+                kind: StoreKind::F64,
+                bytes: 16,
+            },
+        ));
+    } else if let Some(e) = slot_table.iter().rev().find(|e| lane(e)).copied() {
+        rewrites.push((
+            i,
+            Inst::VecExtract {
+                vec: e.value,
+                off: (disp - e.disp) as u8,
+                kind,
+                bytes: e.width,
+            },
+        ));
+    } else {
+        slot_table.retain(|e| !(same(e) && e.load_kind == Some(kind)));
+        slot_table.push(SlotEntry {
+            off,
+            disp,
+            width: w,
+            value: i as ValueId,
+            src_idx: idx,
+            load_kind: Some(kind),
+        });
+    }
+    false
+}
+
+/// Forwards segment-prefixed load `idx` of `kind` at `seg:addr` from the entry
+/// of `seg_table` for the same bytes; a load not redirected replaces that
+/// entry. True when it recorded a redirect.
+fn forward_seg_load<F>(
+    func: &FunctionSsa,
+    seg_table: &mut Vec<SegEntry>,
+    (seg, addr, kind): (crate::c5::ir::AsmSeg, ValueId, LoadKind),
+    (idx, b): (ValueId, usize),
+    span: &impl Fn(u32, usize) -> u32,
+    fits: &mut F,
+    (redirect, rewrites): (&mut [Option<ValueId>], &mut Vec<(usize, Inst)>),
+) -> bool
+where
+    F: FnMut(&FunctionSsa, usize, ValueId, Option<LoadKind>, LoadKind) -> (LoadKind, bool),
+{
+    let i = idx as usize;
+    let w = kind.bytes();
+    let same = |e: &SegEntry| (e.seg, e.addr, e.width) == (seg, addr, w);
+    let hit = seg_table
+        .iter()
+        .find(|e| same(e))
+        .copied()
+        .filter(|e| span(e.src_idx, i) <= MAX_FORWARD_DISTANCE);
+    let mut direct = false;
+    if let Some(e) = hit {
+        let k = fits(func, b, e.value, e.load_kind, kind);
+        direct = take(redirect, rewrites, i, e.value, e.load_kind, k);
+    }
+    if redirect[i].is_none() {
+        seg_table.retain(|e| !same(e));
+        seg_table.push(SegEntry {
+            seg,
+            addr,
+            width: w,
+            value: i as ValueId,
+            src_idx: idx,
+            load_kind: Some(kind),
+        });
+    }
+    direct
+}
+
+/// As [`forward_seg_load`], for indexed load `idx` of `kind` at
+/// `base + index * scale`.
+fn forward_indexed_load<F>(
+    func: &FunctionSsa,
+    indexed: &mut Vec<IndexedEntry>,
+    (base, index, ext, scale, kind): (ValueId, ValueId, IndexExt, u8, LoadKind),
+    (idx, b): (ValueId, usize),
+    span: &impl Fn(u32, usize) -> u32,
+    fits: &mut F,
+    (redirect, rewrites): (&mut [Option<ValueId>], &mut Vec<(usize, Inst)>),
+) -> bool
+where
+    F: FnMut(&FunctionSsa, usize, ValueId, Option<LoadKind>, LoadKind) -> (LoadKind, bool),
+{
+    let i = idx as usize;
+    let w = kind.bytes();
+    let same = |e: &IndexedEntry| {
+        (e.base, e.index, e.index_ext, e.scale, e.width) == (base, index, ext, scale, w)
+    };
+    let hit = indexed
+        .iter()
+        .find(|e| same(e))
+        .copied()
+        .filter(|e| span(e.src_idx, i) <= MAX_FORWARD_DISTANCE);
+    let mut direct = false;
+    if let Some(e) = hit {
+        let k = fits(func, b, e.value, e.load_kind, kind);
+        direct = take(redirect, rewrites, i, e.value, e.load_kind, k);
+    }
+    if redirect[i].is_none() {
+        indexed.retain(|e| !same(e));
+        indexed.push(IndexedEntry {
+            base,
+            index,
+            index_ext: ext,
+            scale,
+            width: w,
+            value: i as ValueId,
+            src_idx: idx,
+            load_kind: Some(kind),
+        });
+    }
+    direct
 }
 
 /// A copy at `i` whose source bytes one store wrote whole -- through the
@@ -4031,5 +4183,68 @@ mod tests {
                 f.blocks[0].terminator
             );
         }
+    }
+
+    #[test]
+    fn non_volatile_seg_load_forwards_and_volatile_does_not() {
+        use crate::c5::ir::AsmSeg;
+        let make = |volatile: bool| {
+            let mut f = fresh(
+                alloc::vec![
+                    Inst::ParamRef {
+                        idx: 0,
+                        kind: LoadKind::I64,
+                    },
+                    Inst::SegLoad {
+                        addr: 0,
+                        kind: LoadKind::I64,
+                        volatile,
+                        seg: AsmSeg::Gs,
+                        pc_rel: false,
+                    },
+                    Inst::SegLoad {
+                        addr: 0,
+                        kind: LoadKind::I64,
+                        volatile,
+                        seg: AsmSeg::Gs,
+                        pc_rel: false,
+                    },
+                    Inst::Binop {
+                        op: BinOp::Add,
+                        lhs: 1,
+                        rhs: 2,
+                    },
+                ],
+                Terminator::Return(Some(3)),
+            );
+            run_one(&mut f, &[]);
+            f
+        };
+        let f_nv = make(false);
+        assert!(
+            matches!(
+                f_nv.insts[3],
+                Inst::Binop {
+                    op: BinOp::Add,
+                    lhs: 1,
+                    rhs: 1
+                }
+            ),
+            "non-volatile SegLoad should forward: {:?}",
+            f_nv.insts[3]
+        );
+        let f_vol = make(true);
+        assert!(
+            matches!(
+                f_vol.insts[3],
+                Inst::Binop {
+                    op: BinOp::Add,
+                    lhs: 1,
+                    rhs: 2
+                }
+            ),
+            "volatile SegLoad must not forward: {:?}",
+            f_vol.insts[3]
+        );
     }
 }

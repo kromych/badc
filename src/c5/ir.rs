@@ -2116,6 +2116,29 @@ impl AsmBlock {
             || sp_tokens(t).any(|(start, _)| !directive_keeps_token(t, start))
     }
 
+    /// True when the template names an x86-64 frame-pointer register (`rbp`,
+    /// `ebp`, `bp`, `bpl`), including inside directives such as `.cfi_*`.
+    pub fn references_bp(&self) -> bool {
+        const NAMES: [&[u8]; 4] = [b"rbp", b"ebp", b"bp", b"bpl"];
+        let t = &self.template;
+        let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+        let mut i = 0;
+        while i < t.len() {
+            if !is_word(t[i]) {
+                i += 1;
+                continue;
+            }
+            let start = i;
+            while i < t.len() && is_word(t[i]) {
+                i += 1;
+            }
+            if NAMES.iter().any(|n| t[start..i].eq_ignore_ascii_case(n)) {
+                return true;
+            }
+        }
+        false
+    }
+
     /// True when the template may leave the stack pointer moved, as a stack
     /// switch does: it lists sp as clobbered, names a bound output operand,
     /// or, with `target`'s assembler comments stripped, names sp other than

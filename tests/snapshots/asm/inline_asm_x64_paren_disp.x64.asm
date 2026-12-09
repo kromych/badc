@@ -26,9 +26,7 @@ Disassembly of section .text:
                	int3
 
 <main>:
-               	pushq	%rbp
-               	movq	%rsp, %rbp
-               	subq	$0x10, %rsp
+               	subq	$0x18, %rsp
                	leaq	<rip>, %rax # <addr>
                	jmp	<addr>
                	orl	(%rax), %eax
@@ -38,13 +36,13 @@ Disassembly of section .text:
                	addb	%cl, 0xbf98308(%rbx)
                	je	<addr>
                	movl	$0x1, %eax
-               	leave
+               	addq	$0x18, %rsp
                	retq
                	movl	0x4(%rax), %eax
                	cmpl	$0x16, %eax
                	je	<addr>
                	movl	$0x2, %eax
-               	leave
+               	addq	$0x18, %rsp
                	retq
                	leaq	<rip>, %rax # <addr>
                	jmp	<addr>
@@ -56,13 +54,13 @@ Disassembly of section .text:
                	cmpl	$0x21, %ecx
                	je	<addr>
                	movl	$0x3, %eax
-               	leave
+               	addq	$0x18, %rsp
                	retq
                	movl	0x4(%rax), %eax
                	cmpl	$0x2c, %eax
                	je	<addr>
                	movl	$0x4, %eax
-               	leave
+               	addq	$0x18, %rsp
                	retq
                	jmp	<addr>
                	<unknown>
@@ -74,25 +72,25 @@ Disassembly of section .text:
                	cmpl	$0x37, %ecx
                	je	<addr>
                	movl	$0x5, %eax
-               	leave
+               	addq	$0x18, %rsp
                	retq
                	movl	0x4(%rax), %eax
                	cmpl	$0x42, %eax
                	je	<addr>
                	movl	$0x6, %eax
-               	leave
+               	addq	$0x18, %rsp
                	retq
-               	leaq	-0x8(%rbp), %rax
+               	leaq	0x8(%rsp), %rax
                	leaq	<rip>, %rcx
                	movq	(%rcx), %r10
                	movq	%r10, (%rax)
-               	leaq	-0x8(%rbp), %r10
+               	leaq	0x8(%rsp), %r10
                	movl	0x4(%r10), %eax
                	cmpl	$0x6, %eax
                	je	<addr>
                	movl	$0x7, %eax
-               	leave
+               	addq	$0x18, %rsp
                	retq
                	movl	$0x2a, %eax
-               	leave
+               	addq	$0x18, %rsp
                	retq

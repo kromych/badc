@@ -210,9 +210,7 @@ Disassembly of section .text:
                	retq
 
 <main>:
-               	pushq	%rbp
-               	movq	%rsp, %rbp
-               	subq	$0x60, %rsp
+               	subq	$0x68, %rsp
                	movabsq	$-0x112053135014111, %rax # imm = 0xFEEDFACECAFEBEEF
                	movq	%rax, <rip> # <addr>
                	movl	$0x11223344, <rip> # imm = 0x11223344
@@ -242,7 +240,7 @@ Disassembly of section .text:
                	cmpq	%r11, %rax
                	je	<addr>
                	movl	$0x1, %eax
-               	leave
+               	addq	$0x68, %rsp
                	retq
                	movq	%gs:<rip>, %rax
                	movq	%rax, %gs:<rip>
@@ -267,7 +265,7 @@ Disassembly of section .text:
                	cmpq	%r11, %rax
                	je	<addr>
                	movl	$0x2, %eax
-               	leave
+               	addq	$0x68, %rsp
                	retq
                	movq	%gs:<rip>, %rax
                	movq	%gs:<rip>, %rcx
@@ -285,7 +283,7 @@ Disassembly of section .text:
                	cmpq	%r11, %rsi
                	je	<addr>
                	movl	$0x3, %eax
-               	leave
+               	addq	$0x68, %rsp
                	retq
                	movq	$0x0, <rip> # <addr>
                	movl	$0x0, <rip> # <addr>
@@ -313,7 +311,7 @@ Disassembly of section .text:
                	cmpq	%r11, %rcx
                	je	<addr>
                	movl	$0x4, %eax
-               	leave
+               	addq	$0x68, %rsp
                	retq
                	movl	$0x9e, %eax
                	movl	$0x1001, %edi           # imm = 0x1001
@@ -322,7 +320,7 @@ Disassembly of section .text:
                	testq	%rax, %rax
                	je	<addr>
                	movl	$0x5, %eax
-               	leave
+               	addq	$0x68, %rsp
                	retq
                	xorl	%eax, %eax
                	movl	$0x20, %edi
@@ -409,7 +407,7 @@ Disassembly of section .text:
                	testq	%rax, %rax
                	je	<addr>
                	movl	$0x6, %eax
-               	leave
+               	addq	$0x68, %rsp
                	retq
                	movq	0x50(%rsp), %rax
                	movabsq	$-0x112053135014111, %r11 # imm = 0xFEEDFACECAFEBEEF
@@ -425,7 +423,7 @@ Disassembly of section .text:
                	cmpq	%r11, %rax
                	je	<addr>
                	movl	$0x7, %eax
-               	leave
+               	addq	$0x68, %rsp
                	retq
                	movq	0x38(%rsp), %rax
                	movabsq	$-0x112053135014111, %r11 # imm = 0xFEEDFACECAFEBEEF
@@ -440,7 +438,7 @@ Disassembly of section .text:
                	cmpq	%r11, %rax
                	je	<addr>
                	movl	$0x8, %eax
-               	leave
+               	addq	$0x68, %rsp
                	retq
                	movq	0x28(%rsp), %rax
                	movabsq	$-0x112053135014111, %r11 # imm = 0xFEEDFACECAFEBEEF
@@ -457,14 +455,14 @@ Disassembly of section .text:
                	cmpq	%r11, %rax
                	je	<addr>
                	movl	$0x9, %eax
-               	leave
+               	addq	$0x68, %rsp
                	retq
                	movq	0x58(%rsp), %rax
                	movabsq	$0x114036bb3337aa, %r11 # imm = 0x114036BB3337AA
                	cmpq	%r11, %rax
                	je	<addr>
                	movl	$0xa, %eax
-               	leave
+               	addq	$0x68, %rsp
                	retq
                	movq	<rip>, %rax # <addr>
                	movabsq	$-0x112053135014111, %r11 # imm = 0xFEEDFACECAFEBEEF
@@ -481,7 +479,7 @@ Disassembly of section .text:
                	cmpq	%r11, %rax
                	je	<addr>
                	movl	$0xb, %eax
-               	leave
+               	addq	$0x68, %rsp
                	retq
                	movq	<rip>, %rax # <addr>
                	movabsq	$-0x112053135014111, %r11 # imm = 0xFEEDFACECAFEBEEF
@@ -498,15 +496,15 @@ Disassembly of section .text:
                	cmpq	%r11, %rax
                	je	<addr>
                	movl	$0xc, %eax
-               	leave
+               	addq	$0x68, %rsp
                	retq
                	movq	<rip>, %rax # <addr>
                	movabsq	$0x7777777777777777, %r11 # imm = 0x7777777777777777
                	cmpq	%r11, %rax
                	je	<addr>
                	movl	$0xd, %eax
-               	leave
+               	addq	$0x68, %rsp
                	retq
                	movl	$0x2a, %eax
-               	leave
+               	addq	$0x68, %rsp
                	retq

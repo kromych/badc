@@ -35,9 +35,6 @@ Disassembly of section .text:
                	retq
 
 <four>:
-               	pushq	%rbp
-               	movq	%rsp, %rbp
-               	subq	$0x8, %rsp
                	pushq	%rbx
                	movl	%edi, %esi
                	movl	%esi, %eax
@@ -51,7 +48,6 @@ Disassembly of section .text:
                	addq	%rcx, %rax
                	addq	%rdx, %rax
                	popq	%rbx
-               	leave
                	retq
 
 <dead>:
@@ -97,13 +93,12 @@ Disassembly of section .text:
                	retq
 
 <across>:
-               	pushq	%rbp
-               	movq	%rsp, %rbp
                	subq	$0x18, %rsp
                	pushq	%r15
                	pushq	%r14
                	pushq	%r13
                	pushq	%r12
+               	pushq	%rbp
                	pushq	%rbx
                	movq	%rdi, %rbx
                	movq	%r8, %r15
@@ -112,10 +107,10 @@ Disassembly of section .text:
                	movq	%rsi, %r12
                	movq	%rbx, %rdi
                	callq	<addr>
-               	movq	%rax, 0x38(%rsp)
+               	movq	%rax, %rbp
                	movq	%r12, %rdi
                	callq	<addr>
-               	movq	%rax, 0x30(%rsp)
+               	movq	%rax, 0x38(%rsp)
                	movq	%r13, %rdi
                	callq	<addr>
                	movq	%rax, %r13
@@ -132,8 +127,8 @@ Disassembly of section .text:
                	movq	%r10, %r12
                	movq	%rbx, %rdi
                	callq	<addr>
-               	movq	0x38(%rsp), %rcx
-               	addq	0x30(%rsp), %rcx
+               	movq	%rbp, %rcx
+               	addq	0x38(%rsp), %rcx
                	addq	%r13, %rcx
                	addq	%r14, %rcx
                	addq	%r15, %rcx
@@ -142,11 +137,12 @@ Disassembly of section .text:
                	addq	%r12, %rcx
                	addq	%rcx, %rax
                	popq	%rbx
+               	popq	%rbp
                	popq	%r12
                	popq	%r13
                	popq	%r14
                	popq	%r15
-               	leave
+               	addq	$0x18, %rsp
                	retq
 
 <main>:

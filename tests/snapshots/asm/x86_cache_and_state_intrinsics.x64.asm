@@ -26,16 +26,14 @@ Disassembly of section .text:
                	int3
 
 <main>:
-               	pushq	%rbp
-               	movq	%rsp, %rbp
-               	subq	$0x10, %rsp
+               	subq	$0x18, %rsp
                	xorl	%edi, %edi
-               	movl	$0x5, -0x8(%rbp)
-               	leaq	-0x8(%rbp), %r10
+               	movl	$0x5, 0x8(%rsp)
+               	leaq	0x8(%rsp), %r10
                	clflushopt	(%r10)
-               	leaq	-0x8(%rbp), %r10
+               	leaq	0x8(%rsp), %r10
                	prefetchw	(%r10)
-               	movl	-0x8(%rbp), %eax
+               	movl	0x8(%rsp), %eax
                	movl	$0x1, %ecx
                	cmpl	$0x5, %eax
                	cmovneq	%rcx, %rdi
@@ -77,14 +75,14 @@ Disassembly of section .text:
                	jne	<addr>
                	orq	$0x2, %rdi
                	fxrstor	<rip> # <addr>
-               	leaq	-0x10(%rbp), %rax
+               	leaq	(%rsp), %rax
                	stmxcsr	(%rax)
-               	movl	-0x10(%rbp), %eax
+               	movl	(%rsp), %eax
                	andq	$0xffc0, %rax           # imm = 0xFFC0
                	movq	%rdi, %rcx
                	orq	$0x4, %rcx
                	cmpl	$0x1f80, %eax           # imm = 0x1F80
                	movq	%rdi, %rax
                	cmovneq	%rcx, %rax
-               	leave
+               	addq	$0x18, %rsp
                	retq

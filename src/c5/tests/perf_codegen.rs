@@ -3215,12 +3215,14 @@ return v;\n}\n";
     m.expect(bytes == leaf, || {
         format!("x86-64 rdgs: not the four-instruction leaf: {bytes:02x?}")
     });
-    // `mov %rax, disp8(%rbp)`: the volatile write stays. Raw bytes, since
-    // the decoder takes no `rdgsbase`.
+    // `mov %rax, disp8(%rbp)` or `mov %rax, disp8(%rsp)` under omit-fp: the
+    // volatile write stays. Raw bytes, since the decoder takes no `rdgsbase`.
     let bytes = function_bytes(&object_at(X64, Target::LinuxX64, true), "keep");
-    m.expect(bytes.windows(3).any(|w| w == [0x48, 0x89, 0x45]), || {
-        format!("x86-64 keep: no store to the volatile local: {bytes:02x?}")
-    });
+    m.expect(
+        bytes.windows(3).any(|w| w == [0x48, 0x89, 0x45])
+            || bytes.windows(4).any(|w| w == [0x48, 0x89, 0x44, 0x24]),
+        || format!("x86-64 keep: no store to the volatile local: {bytes:02x?}"),
+    );
     let ws = a64(A64, "tpid");
     // `mrs x0, tpidr_el0; ret`.
     m.expect(ws == [0xD53B_D040, 0xD65F_03C0], || {

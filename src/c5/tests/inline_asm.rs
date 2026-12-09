@@ -3647,28 +3647,42 @@ fn x64_frame_pointer_clobber_stages_through_the_stack_pointer() {
     );
 }
 
-/// Bytes between rbp and rsp in the body of the function `text` opens with:
-/// the `sub $imm, %rsp` after `push %rbp; mov %rsp, %rbp`, in either
-/// immediate form or absent, plus the pushes of callee-saved registers that
-/// follow it.
+/// Bytes allocated in the prologue of the function `text` opens with: either
+/// `push %rbp; mov %rsp, %rbp` followed by `sub $imm, %rsp` and callee-saved
+/// pushes, or an omit-frame-pointer prologue of callee-saved pushes and
+/// `sub $imm, %rsp`.
 #[cfg(feature = "native-emit")]
 fn x64_frame_bytes(text: &[u8]) -> i32 {
-    assert_eq!(text[..4], [0x55, 0x48, 0x89, 0xe5], "{:02x?}", &text[..4]);
-    let (mut frame, mut at) = match text[4..] {
-        [0x48, 0x83, 0xec, imm8, ..] => (i32::from(imm8), 8),
-        [0x48, 0x81, 0xec, a, b, c, d, ..] => (i32::from_le_bytes([a, b, c, d]), 11),
-        _ => (0, 4),
+    let mut at = if text.starts_with(&[0x55, 0x48, 0x89, 0xe5]) {
+        4
+    } else {
+        0
     };
-    loop {
-        match text[at..] {
-            // push %rbx / %rsi / %rdi
-            [0x53 | 0x56 | 0x57, ..] => at += 1,
+    let mut frame = 0i32;
+    let take_pushes = |at: &mut usize, frame: &mut i32| loop {
+        match text[*at..] {
+            // push %rbx / %rbp / %rsi / %rdi
+            [0x53 | 0x55 | 0x56 | 0x57, ..] => *at += 1,
             // push %r12 .. %r15
-            [0x41, 0x54..=0x57, ..] => at += 2,
-            _ => return frame,
+            [0x41, 0x54..=0x57, ..] => *at += 2,
+            _ => return,
         }
-        frame += 8;
+        *frame += 8;
+    };
+    take_pushes(&mut at, &mut frame);
+    match text[at..] {
+        [0x48, 0x83, 0xec, imm8, ..] => {
+            frame += i32::from(imm8);
+            at += 4;
+        }
+        [0x48, 0x81, 0xec, a, b, c, d, ..] => {
+            frame += i32::from_le_bytes([a, b, c, d]);
+            at += 7;
+        }
+        _ => {}
     }
+    take_pushes(&mut at, &mut frame);
+    frame
 }
 
 /// Two objects whose lifetimes do not overlap share storage beside an asm
@@ -4687,5 +4701,23 @@ fn x64_flag_output_fuses_into_branch_and_select() {
             .any(|w| w == [0x0f, 0x94] || w == [0x0f, 0x95]),
         "flag output should fuse into cmov without setz/setnz: {:02x?}",
         sel_text
+    );
+}
+
+#[cfg(feature = "native-emit")]
+#[test]
+fn x64_omit_fp_allows_safe_inline_asm() {
+    let src = "\
+        void sink(long);\n\
+        void f(long x) {\n\
+            __asm__ volatile(\"\" ::: \"memory\");\n\
+            sink(x);\n\
+            sink(x + 1);\n\
+        }\n";
+    let text = asm_text(src, crate::Target::LinuxX64, true);
+    assert!(
+        !text.starts_with(&[0x55, 0x48, 0x89, 0xe5]),
+        "safe inline asm should not force push rbp; mov rsp, rbp: {:02x?}",
+        &text[..text.len().min(16)]
     );
 }

@@ -221,7 +221,21 @@ pub(crate) fn frame_pointer_free(
         .max();
     out.unwrap_or(0) <= super::ssa::emit_common::MAX_UNPROBED_STACK_STEP
         && func.insts.iter().all(|inst| match inst {
-            Inst::InlineAsm { .. } => false,
+            Inst::InlineAsm { asm, .. } => {
+                use super::super::ir::AsmConstraint;
+                !asm.may_move_sp(target)
+                    && !asm.references_sp()
+                    && !asm.references_bp()
+                    && asm.clobber_regs & (1 << 5) == 0
+                    && !asm.operands.iter().any(|o| {
+                        matches!(
+                            o.constraint,
+                            AsmConstraint::Fixed(5)
+                                | AsmConstraint::Bound(4)
+                                | AsmConstraint::Bound(5)
+                        )
+                    })
+            }
             Inst::Intrinsic { kind, .. } => {
                 I::from_i64(*kind).is_some_and(|i| !intrinsic_keeps_frame(i, abi) && i != I::VaArg)
             }

@@ -60,9 +60,7 @@ Disassembly of section .text:
                	retq
 
 <syndrome>:
-               	pushq	%rbp
-               	movq	%rsp, %rbp
-               	subq	$0x48, %rsp
+               	subq	$0x50, %rsp
                	pushq	%r15
                	pushq	%r14
                	pushq	%r13
@@ -72,9 +70,9 @@ Disassembly of section .text:
                	movq	%r8, %r15
                	movq	%rcx, %r14
                	movabsq	$0x1d1d1d1d1d1d1d1d, %rax # imm = 0x1D1D1D1D1D1D1D1D
-               	movq	%rax, -0x10(%rbp)
-               	movq	%rax, -0x8(%rbp)
-               	leaq	-0x10(%rbp), %rax
+               	movq	%rax, 0x60(%rsp)
+               	movq	%rax, 0x68(%rsp)
+               	leaq	0x60(%rsp), %rax
                	movdqu	(%rax), %xmm0
                	movapd	%xmm0, %xmm5
                	xorl	%ebx, %ebx
@@ -130,7 +128,7 @@ Disassembly of section .text:
                	popq	%r13
                	popq	%r14
                	popq	%r15
-               	leave
+               	addq	$0x50, %rsp
                	retq
 
 <main>:

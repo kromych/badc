@@ -26,29 +26,27 @@ Disassembly of section .text:
                	int3
 
 <tick_halves_are_clean>:
-               	pushq	%rbp
-               	movq	%rsp, %rbp
-               	subq	$0x10, %rsp
+               	subq	$0x18, %rsp
                	movabsq	$-0x2152411021524111, %rax # imm = 0xDEADBEEFDEADBEEF
-               	movq	%rax, -0x10(%rbp)
-               	movq	%rax, -0x8(%rbp)
+               	movq	%rax, (%rsp)
+               	movq	%rax, 0x8(%rsp)
                	rdtsc
-               	movq	%rax, -0x10(%rbp)
-               	movq	%rdx, -0x8(%rbp)
+               	movq	%rax, (%rsp)
+               	movq	%rdx, 0x8(%rsp)
                	shlq	$0x20, %rdx
                	orq	%rdx, %rax
                	movq	%rax, (%rdi)
-               	movq	-0x10(%rbp), %rcx
+               	movq	(%rsp), %rcx
                	shrq	$0x20, %rcx
                	xorl	%eax, %eax
                	testl	%ecx, %ecx
                	jne	<addr>
-               	movq	-0x8(%rbp), %rax
+               	movq	0x8(%rsp), %rax
                	shrq	$0x20, %rax
                	testl	%eax, %eax
                	sete	%al
                	movzbq	%al, %rax
-               	leave
+               	addq	$0x18, %rsp
                	retq
 
 <tick_int_halves>:
@@ -60,44 +58,40 @@ Disassembly of section .text:
                	retq
 
 <long_output_fills_all_bytes>:
-               	pushq	%rbp
-               	movq	%rsp, %rbp
-               	subq	$0x10, %rsp
+               	subq	$0x18, %rsp
                	movabsq	$-0x2152411021524111, %rax # imm = 0xDEADBEEFDEADBEEF
-               	movq	%rax, -0x8(%rbp)
+               	movq	%rax, 0x8(%rsp)
                	movl	$0x99, %eax
                	cmpq	$0x99, %rax
                	sete	%al
                	movzbq	%al, %rax
-               	leave
+               	addq	$0x18, %rsp
                	retq
 
 <short_output_keeps_neighbors>:
-               	pushq	%rbp
-               	movq	%rsp, %rbp
-               	subq	$0x10, %rsp
-               	leaq	-0x8(%rbp), %rax
+               	subq	$0x18, %rsp
+               	leaq	0x8(%rsp), %rax
                	xorl	%ecx, %ecx
-               	movl	$0xbeef, -0x8(%rbp)     # imm = 0xBEEF
-               	movw	$0xfeed, -0x4(%rbp)     # imm = 0xFEED
+               	movl	$0xbeef, 0x8(%rsp)      # imm = 0xBEEF
+               	movw	$0xfeed, 0xc(%rsp)      # imm = 0xFEED
                	leaq	0x2(%rax), %rdx
                	movl	$0x11223344, %eax       # imm = 0x11223344
                	movw	%ax, (%rdx)
-               	movzwq	-0x8(%rbp), %rax
+               	movzwq	0x8(%rsp), %rax
                	cmpl	$0xbeef, %eax           # imm = 0xBEEF
                	jne	<addr>
-               	movzwq	-0x6(%rbp), %rax
+               	movzwq	0xa(%rsp), %rax
                	cmpl	$0x3344, %eax           # imm = 0x3344
                	sete	%cl
                	movzbq	%cl, %rcx
                	xorl	%eax, %eax
                	testq	%rcx, %rcx
                	je	<addr>
-               	movzwq	-0x4(%rbp), %rax
+               	movzwq	0xc(%rsp), %rax
                	cmpl	$0xfeed, %eax           # imm = 0xFEED
                	sete	%al
                	movzbq	%al, %rax
-               	leave
+               	addq	$0x18, %rsp
                	retq
 
 <main>:

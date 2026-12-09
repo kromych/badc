@@ -26,9 +26,6 @@ Disassembly of section .text:
                	int3
 
 <main>:
-               	pushq	%rbp
-               	movq	%rsp, %rbp
-               	subq	$0x8, %rsp
                	pushq	%rbx
                	movl	$0x1234, %esi           # imm = 0x1234
                	movl	$0x0, %eax
@@ -40,5 +37,4 @@ Disassembly of section .text:
                	cmpl	$0x1234, %esi           # imm = 0x1234
                	cmovneq	%rcx, %rax
                	popq	%rbx
-               	leave
                	retq

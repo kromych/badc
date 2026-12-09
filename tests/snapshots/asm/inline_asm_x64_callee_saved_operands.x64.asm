@@ -30,9 +30,7 @@ Disassembly of section .text:
                	retq
 
 <main>:
-               	pushq	%rbp
-               	movq	%rsp, %rbp
-               	subq	$0x18, %rsp
+               	subq	$0x20, %rsp
                	pushq	%r15
                	pushq	%r14
                	pushq	%r13
@@ -65,7 +63,7 @@ Disassembly of section .text:
                	popq	%r13
                	popq	%r14
                	popq	%r15
-               	leave
+               	addq	$0x20, %rsp
                	retq
                	movl	$0x1, %eax
                	movl	$0x2, %ecx
@@ -105,7 +103,7 @@ Disassembly of section .text:
                	popq	%r13
                	popq	%r14
                	popq	%r15
-               	leave
+               	addq	$0x20, %rsp
                	retq
                	movq	<rip>, %rax # <addr>
                	movl	$0x3, %edi
@@ -132,7 +130,7 @@ Disassembly of section .text:
                	movl	$0x7d0, %r11d           # imm = 0x7D0
                	addq	%r11, %r10
                	addq	$0x11, %r10
-               	movq	%r10, -0x8(%rbp)
+               	movq	%r10, 0x38(%rsp)
                	movq	<rip>, %rax # <addr>
                	movq	%rbx, %rdi
                	callq	*%rax
@@ -154,7 +152,7 @@ Disassembly of section .text:
                	popq	%r13
                	popq	%r14
                	popq	%r15
-               	leave
+               	addq	$0x20, %rsp
                	retq
                	xorl	%eax, %eax
                	popq	%rbx
@@ -162,5 +160,5 @@ Disassembly of section .text:
                	popq	%r13
                	popq	%r14
                	popq	%r15
-               	leave
+               	addq	$0x20, %rsp
                	retq

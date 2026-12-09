@@ -26,9 +26,6 @@ Disassembly of section .text:
                	int3
 
 <cpuid_long_outputs_fill_all_bytes>:
-               	pushq	%rbp
-               	movq	%rsp, %rbp
-               	subq	$0x8, %rsp
                	pushq	%rbx
                	movabsq	$-0x2152411021524111, %rax # imm = 0xDEADBEEFDEADBEEF
                	movq	%rax, <rip> # <addr>
@@ -72,15 +69,11 @@ Disassembly of section .text:
                	sete	%al
                	movzbq	%al, %rax
                	popq	%rbx
-               	leave
                	retq
                	movq	%rax, %rcx
                	jmp	<addr>
 
 <cpuid_int_outputs_agree>:
-               	pushq	%rbp
-               	movq	%rsp, %rbp
-               	subq	$0x8, %rsp
                	pushq	%rbx
                	xorl	%esi, %esi
                	xorl	%eax, %eax
@@ -107,15 +100,12 @@ Disassembly of section .text:
                	sete	%al
                	movzbq	%al, %rax
                	popq	%rbx
-               	leave
                	retq
                	movq	%rax, %rcx
                	jmp	<addr>
 
 <xgetbv_long_outputs_fill_all_bytes>:
-               	pushq	%rbp
-               	movq	%rsp, %rbp
-               	subq	$0x18, %rsp
+               	subq	$0x20, %rsp
                	pushq	%rbx
                	movl	$0x1, %eax
                	xorl	%ecx, %ecx
@@ -124,15 +114,15 @@ Disassembly of section .text:
                	jne	<addr>
                	movl	$0x1, %eax
                	popq	%rbx
-               	leave
+               	addq	$0x20, %rsp
                	retq
                	movabsq	$-0x2152411021524111, %rax # imm = 0xDEADBEEFDEADBEEF
-               	movq	%rax, -0x10(%rbp)
-               	movq	%rax, -0x8(%rbp)
+               	movq	%rax, 0x10(%rsp)
+               	movq	%rax, 0x18(%rsp)
                	xorl	%esi, %esi
                	xorl	%ecx, %ecx
                	xgetbv
-               	movq	%rax, -0x10(%rbp)
+               	movq	%rax, 0x10(%rsp)
                	shrq	$0x20, %rax
                	shrq	$0x20, %rdx
                	testl	%edx, %edx
@@ -143,13 +133,13 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	testq	%rcx, %rcx
                	je	<addr>
-               	movq	-0x10(%rbp), %rax
+               	movq	0x10(%rsp), %rax
                	andq	$0x1, %rax
                	cmpl	$0x1, %eax
                	sete	%al
                	movzbq	%al, %rax
                	popq	%rbx
-               	leave
+               	addq	$0x20, %rsp
                	retq
 
 <main>:

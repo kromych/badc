@@ -26,9 +26,7 @@ Disassembly of section .text:
                	int3
 
 <main>:
-               	pushq	%rbp
-               	movq	%rsp, %rbp
-               	subq	$0x18, %rsp
+               	subq	$0x20, %rsp
                	pushq	%rbx
                	sfence
                	lfence
@@ -50,7 +48,7 @@ Disassembly of section .text:
                	je	<addr>
                	movl	$0x1, %eax
                	popq	%rbx
-               	leave
+               	addq	$0x20, %rsp
                	retq
                	xorl	%eax, %eax
                	movl	$0x80000000, %ecx       # imm = 0x80000000
@@ -68,9 +66,9 @@ Disassembly of section .text:
                	cpuid
                	testl	$0x8000000, %edx        # imm = 0x8000000
                	je	<addr>
-               	movl	$0xdeadbeef, -0x8(%rbp) # imm = 0xDEADBEEF
+               	movl	$0xdeadbeef, 0x18(%rsp) # imm = 0xDEADBEEF
                	rdtscp
-               	movl	%ecx, -0x8(%rbp)
+               	movl	%ecx, 0x18(%rsp)
                	movq	%rdx, %rsi
                	movl	%eax, %eax
                	shlq	$0x20, %rsi
@@ -79,7 +77,7 @@ Disassembly of section .text:
                	movl	%eax, %eax
                	shlq	$0x20, %rdx
                	orq	%rax, %rdx
-               	movl	-0x8(%rbp), %eax
+               	movl	0x18(%rsp), %eax
                	cmpl	$0xdeadbeef, %eax       # imm = 0xDEADBEEF
                	je	<addr>
                	cmpl	$0xdeadbeef, %ecx       # imm = 0xDEADBEEF
@@ -90,7 +88,7 @@ Disassembly of section .text:
                	jne	<addr>
                	movl	$0x2, %eax
                	popq	%rbx
-               	leave
+               	addq	$0x20, %rsp
                	retq
                	pushfq
                	popq	%rax
@@ -102,7 +100,7 @@ Disassembly of section .text:
                	je	<addr>
                	movl	$0x3, %eax
                	popq	%rbx
-               	leave
+               	addq	$0x20, %rsp
                	retq
                	movq	%rax, %rcx
                	xorq	$0x200000, %rcx         # imm = 0x200000
@@ -122,9 +120,9 @@ Disassembly of section .text:
                	je	<addr>
                	movl	$0x4, %eax
                	popq	%rbx
-               	leave
+               	addq	$0x20, %rsp
                	retq
                	xorl	%eax, %eax
                	popq	%rbx
-               	leave
+               	addq	$0x20, %rsp
                	retq

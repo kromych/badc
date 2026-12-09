@@ -26,101 +26,95 @@ Disassembly of section .text:
                	int3
 
 <classify>:
-               	pushq	%rbp
-               	movq	%rsp, %rbp
-               	subq	$0x10, %rsp
+               	subq	$0x18, %rsp
                	movslq	%edi, %rdi
                	movq	%rdi, %rcx
                	movl	%ecx, %eax
                	addl	$0x1, %eax
                	cmpl	$0xa, %ecx
                	jg	<addr>
-               	movl	%eax, -0x8(%rbp)
+               	movl	%eax, 0x8(%rsp)
                	jmp	<addr>
-               	movl	%eax, -0x8(%rbp)
+               	movl	%eax, 0x8(%rsp)
                	jmp	<addr>
-               	movl	-0x8(%rbp), %eax
-               	leave
+               	movl	0x8(%rsp), %eax
+               	addq	$0x18, %rsp
                	retq
-               	movl	-0x8(%rbp), %eax
+               	movl	0x8(%rsp), %eax
                	addq	$0x64, %rax
-               	leave
+               	addq	$0x18, %rsp
                	retq
 
 <accumulate>:
-               	pushq	%rbp
-               	movq	%rsp, %rbp
-               	subq	$0x10, %rsp
-               	movq	%rdi, -0x10(%rbp)
-               	movl	%edi, -0x10(%rbp)
-               	movl	-0x10(%rbp), %eax
+               	subq	$0x18, %rsp
+               	movq	%rdi, (%rsp)
+               	movl	%edi, (%rsp)
+               	movl	(%rsp), %eax
                	addl	$0x5, %eax
                	jmp	<addr>
-               	movl	%eax, -0x10(%rbp)
+               	movl	%eax, (%rsp)
                	jmp	<addr>
-               	movl	%eax, -0x10(%rbp)
+               	movl	%eax, (%rsp)
                	jmp	<addr>
                	movq	$-0x1, %rax
-               	leave
+               	addq	$0x18, %rsp
                	retq
-               	movl	-0x10(%rbp), %eax
-               	leave
+               	movl	(%rsp), %eax
+               	addq	$0x18, %rsp
                	retq
 
 <main>:
-               	pushq	%rbp
-               	movq	%rsp, %rbp
-               	subq	$0x10, %rsp
+               	subq	$0x18, %rsp
                	movl	$0x3, %ecx
                	movl	%ecx, %eax
                	addl	$0x1, %eax
                	cmpl	$0xa, %ecx
                	jg	<addr>
-               	movl	%eax, -0x8(%rbp)
+               	movl	%eax, 0x8(%rsp)
                	jmp	<addr>
-               	movl	%eax, -0x8(%rbp)
+               	movl	%eax, 0x8(%rsp)
                	jmp	<addr>
-               	movl	-0x8(%rbp), %eax
+               	movl	0x8(%rsp), %eax
                	cmpl	$0x4, %eax
                	je	<addr>
                	movl	$0x1, %eax
-               	leave
+               	addq	$0x18, %rsp
                	retq
                	movl	$0x14, %ecx
                	movl	%ecx, %eax
                	addl	$0x1, %eax
                	cmpl	$0xa, %ecx
                	jg	<addr>
-               	movl	%eax, -0x8(%rbp)
+               	movl	%eax, 0x8(%rsp)
                	jmp	<addr>
-               	movl	%eax, -0x8(%rbp)
+               	movl	%eax, 0x8(%rsp)
                	jmp	<addr>
-               	movl	-0x8(%rbp), %eax
+               	movl	0x8(%rsp), %eax
                	cmpl	$0x79, %eax
                	je	<addr>
                	movl	$0x2, %eax
-               	leave
+               	addq	$0x18, %rsp
                	retq
-               	movl	$0x25, -0x8(%rbp)
-               	movl	-0x8(%rbp), %eax
+               	movl	$0x25, 0x8(%rsp)
+               	movl	0x8(%rsp), %eax
                	addl	$0x5, %eax
                	jmp	<addr>
-               	movl	%eax, -0x8(%rbp)
+               	movl	%eax, 0x8(%rsp)
                	jmp	<addr>
-               	movl	%eax, -0x8(%rbp)
+               	movl	%eax, 0x8(%rsp)
                	jmp	<addr>
                	movl	$0x3, %eax
-               	leave
+               	addq	$0x18, %rsp
                	retq
-               	movl	-0x8(%rbp), %eax
+               	movl	0x8(%rsp), %eax
                	cmpl	$0x2a, %eax
                	jne	<addr>
                	movl	$0x2a, %eax
-               	leave
+               	addq	$0x18, %rsp
                	retq
-               	movl	-0x8(%rbp), %eax
+               	movl	0x8(%rsp), %eax
                	addq	$0x64, %rax
                	jmp	<addr>
-               	movl	-0x8(%rbp), %eax
+               	movl	0x8(%rsp), %eax
                	addq	$0x64, %rax
                	jmp	<addr>

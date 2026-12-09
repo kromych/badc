@@ -26,8 +26,6 @@ Disassembly of section .text:
                	int3
 
 <main>:
-               	pushq	%rbp
-               	movq	%rsp, %rbp
                	pushq	%r13
                	pushq	%r12
                	leaq	<rip>, %rdx # <addr>
@@ -44,7 +42,6 @@ Disassembly of section .text:
                	movl	$0x1, %eax
                	popq	%r12
                	popq	%r13
-               	popq	%rbp
                	retq
                	movq	<rip>, %rax # <addr>
                	movabsq	$0x1122334455667788, %r11 # imm = 0x1122334455667788
@@ -53,7 +50,6 @@ Disassembly of section .text:
                	movl	$0x2, %eax
                	popq	%r12
                	popq	%r13
-               	popq	%rbp
                	retq
                	movq	<rip>, %rax # <addr>
                	movabsq	$0x1122334455667788, %r11 # imm = 0x1122334455667788
@@ -62,7 +58,6 @@ Disassembly of section .text:
                	movl	$0x3, %eax
                	popq	%r12
                	popq	%r13
-               	popq	%rbp
                	retq
                	movq	<rip>, %rax # <addr>
                	movabsq	$0x1122334455667788, %r11 # imm = 0x1122334455667788
@@ -71,7 +66,6 @@ Disassembly of section .text:
                	movl	$0x4, %eax
                	popq	%r12
                	popq	%r13
-               	popq	%rbp
                	retq
                	leaq	<rip>, %r10 # <addr>
                	leaq	0x40(%r10), %r10
@@ -82,7 +76,6 @@ Disassembly of section .text:
                	movl	$0x5, %eax
                	popq	%r12
                	popq	%r13
-               	popq	%rbp
                	retq
                	leaq	<rip>, %rdx # <addr>
                	leaq	0x80(%rdx), %rdx
@@ -97,7 +90,6 @@ Disassembly of section .text:
                	movl	$0x6, %eax
                	popq	%r12
                	popq	%r13
-               	popq	%rbp
                	retq
                	movq	<rip>, %rax # <addr>
                	cmpq	$0xcafe, %rax           # imm = 0xCAFE
@@ -105,7 +97,6 @@ Disassembly of section .text:
                	movl	$0x7, %eax
                	popq	%r12
                	popq	%r13
-               	popq	%rbp
                	retq
                	movq	<rip>, %rax # <addr>
                	cmpq	$0xfe, %rax
@@ -113,7 +104,6 @@ Disassembly of section .text:
                	movl	$0x8, %eax
                	popq	%r12
                	popq	%r13
-               	popq	%rbp
                	retq
                	leaq	<rip>, %r10 # <addr>
                	leaq	0x100(%r10), %r10
@@ -131,7 +121,6 @@ Disassembly of section .text:
                	movl	$0x9, %eax
                	popq	%r12
                	popq	%r13
-               	popq	%rbp
                	retq
                	movq	<rip>, %rax # <addr>
                	movabsq	$-0xff20ff20ff20ff3, %r11 # imm = 0xF00DF00DF00DF00D
@@ -140,7 +129,6 @@ Disassembly of section .text:
                	movl	$0xa, %eax
                	popq	%r12
                	popq	%r13
-               	popq	%rbp
                	retq
                	movq	<rip>, %rax # <addr>
                	movabsq	$-0xff20ff20ff20ff3, %r11 # imm = 0xF00DF00DF00DF00D
@@ -149,7 +137,6 @@ Disassembly of section .text:
                	movl	$0xb, %eax
                	popq	%r12
                	popq	%r13
-               	popq	%rbp
                	retq
                	movq	<rip>, %rax # <addr>
                	movabsq	$-0xff20ff20ff20ff3, %r11 # imm = 0xF00DF00DF00DF00D
@@ -158,7 +145,6 @@ Disassembly of section .text:
                	movl	$0xc, %eax
                	popq	%r12
                	popq	%r13
-               	popq	%rbp
                	retq
                	leaq	<rip>, %rdx # <addr>
                	leaq	0x40(%rdx), %rdx
@@ -170,7 +156,6 @@ Disassembly of section .text:
                	movl	$0xd, %eax
                	popq	%r12
                	popq	%r13
-               	popq	%rbp
                	retq
                	leaq	<rip>, %rax # <addr>
                	leaq	<rip>, %r10 # <addr>
@@ -181,10 +166,8 @@ Disassembly of section .text:
                	movl	$0xe, %eax
                	popq	%r12
                	popq	%r13
-               	popq	%rbp
                	retq
                	movl	$0x2a, %eax
                	popq	%r12
                	popq	%r13
-               	popq	%rbp
                	retq

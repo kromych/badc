@@ -2314,7 +2314,11 @@ impl AsmScratch {
                 .copied()
                 .unwrap_or(Reg::R10.0);
             return Ok(AsmScratch {
-                anchor: Reg::RBP,
+                anchor: if stmt.frame.omit_fp {
+                    Reg::RSP
+                } else {
+                    Reg::RBP
+                },
                 base: 0,
                 fp_area: 0,
                 save_list: alloc::vec::Vec::new(),
@@ -2342,7 +2346,6 @@ impl AsmScratch {
         if writes_fp && staged && stmt.frame.dynamic_sp {
             return fail("inline asm: rbp cannot be used here: the frame is addressed through it");
         }
-        let anchor = if writes_fp { Reg::RSP } else { Reg::RBP };
         let rbp_base = stmt.frame.asm_scratch_off
             + super::frame::asm_region_offset(
                 stmt.func,
@@ -2355,10 +2358,12 @@ impl AsmScratch {
             rbp_base != 0 || (fp_area == 0 && save_list.is_empty()),
             "inline asm without a frame scratch region"
         );
-        let base = if anchor == Reg::RSP {
-            rbp_base + stmt.frame.frame_bytes as i32
+        let (anchor, base) = if stmt.frame.omit_fp {
+            stmt.frame.fp_addr(rbp_base)
+        } else if writes_fp {
+            (Reg::RSP, rbp_base + stmt.frame.frame_bytes as i32)
         } else {
-            rbp_base
+            (Reg::RBP, rbp_base)
         };
         Ok(AsmScratch {
             anchor,
@@ -2429,7 +2434,7 @@ impl AsmScratch {
 
     fn late_base(&self, stmt: &AsmStmt, base: Reg, disp: i32) -> (Reg, i32) {
         let frame_bytes = stmt.frame.frame_bytes as i32;
-        if stmt.frame.dynamic_sp || base == self.anchor {
+        if stmt.frame.dynamic_sp || stmt.frame.omit_fp || base == self.anchor {
             (base, disp)
         } else if base == Reg::RBP {
             (Reg::RSP, disp + frame_bytes)

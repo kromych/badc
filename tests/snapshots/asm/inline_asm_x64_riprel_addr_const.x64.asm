@@ -34,9 +34,7 @@ Disassembly of section .text:
                	retq
 
 <main>:
-               	pushq	%rbp
-               	movq	%rsp, %rbp
-               	subq	$0x20, %rsp
+               	subq	$0x28, %rsp
                	leaq	-<rip>, %rax # <addr>
                	leaq	-<rip>, %rdx # <addr>
                	leaq	<rip>, %rsi # <addr>
@@ -56,7 +54,7 @@ Disassembly of section .text:
                	cmpq	%rcx, %rdi
                	je	<addr>
                	movl	$0x1, %eax
-               	leave
+               	addq	$0x28, %rsp
                	retq
                	movq	%rdx, 0x10(%rsp)
                	movq	%rsi, 0x8(%rsp)
@@ -78,5 +76,5 @@ Disassembly of section .text:
                	addq	%rcx, %rax
                	movl	(%rdi), %ecx
                	addq	%rcx, %rax
-               	leave
+               	addq	$0x28, %rsp
                	retq

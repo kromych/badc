@@ -1283,6 +1283,29 @@ pub fn main() u8 {
 }
 
 #[test]
+fn inline_loops_unroll_no_further_than_a_comptime_break() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var k: u32 = 0;
+    comptime var lhs: u2 = 0;
+    inline while (true) : (lhs += 1) {
+        k += 1;
+        if (lhs == 3) break;
+    }
+    var j: u32 = 0;
+    inline for (.{ 1, 2, 3, 4 }) |v| {
+        if (v == 3) break;
+        j += v;
+    }
+    return @intCast(k * 10 + j);
+}
+"#,
+        43,
+    );
+}
+
+#[test]
 fn comparisons_with_out_of_range_constants_fold() {
     run_zig_both(
         r#"

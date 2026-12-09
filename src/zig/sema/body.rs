@@ -182,6 +182,25 @@ pub fn analyze_body_expr(
     }
 }
 
+/// Whether the body `e` of an unrolled iteration, labeled `iter_lid` for
+/// `continue`, ends in a `break` out of the loop or a `return`: a jump taken at
+/// compile time, after which the loop unrolls no further.
+fn leaves_inline_iteration(e: &HirExpr, iter_lid: u32) -> bool {
+    if e.ty != TypeId::NORETURN {
+        return false;
+    }
+    match &e.kind {
+        HirExprKind::Break { label, .. } => *label != iter_lid,
+        HirExprKind::Return(_) => true,
+        HirExprKind::Block(b) => match (b.stmts.last(), &b.result) {
+            (_, Some(r)) if r.ty == TypeId::NORETURN => leaves_inline_iteration(r, iter_lid),
+            (Some(HirStmt::Expr(s)), _) => leaves_inline_iteration(s, iter_lid),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
 impl<'a> FnAnalyzer<'a> {
     fn alloc_local(
         &mut self,
@@ -4162,6 +4181,7 @@ impl<'a> FnAnalyzer<'a> {
             let outer_scope_idx = self.scopes.len();
             self.scopes.push(sc);
             let mut stmts = Vec::new();
+            let mut exited = false;
             let cspan = self.sema.files[self.file.0 as usize]
                 .ast
                 .expr(cond_expr)
@@ -4204,6 +4224,7 @@ impl<'a> FnAnalyzer<'a> {
                 }
                 let mut iter_stmts = Vec::new();
                 let bh = self.check_expr(body_expr, None);
+                exited = leaves_inline_iteration(&bh, iter_lid);
                 if bh.ty != TypeId::VOID || !matches!(bh.kind, HirExprKind::Void) {
                     iter_stmts.push(HirStmt::Expr(bh));
                 }
@@ -4223,6 +4244,9 @@ impl<'a> FnAnalyzer<'a> {
                         span,
                     }));
                 }
+                if exited {
+                    break;
+                }
                 if let Some(ce) = cont_expr {
                     let ch = self.check_expr(ce, None);
                     if !matches!(ch.kind, HirExprKind::Void) {
@@ -4231,7 +4255,9 @@ impl<'a> FnAnalyzer<'a> {
                 }
             }
             let popped = self.scopes.pop().unwrap();
-            let else_hir = else_expr.map(|ee| self.check_expr(ee, target_ty));
+            let else_hir = else_expr
+                .filter(|_| !exited)
+                .map(|ee| self.check_expr(ee, target_ty));
             let bty = match (popped.break_ty, else_hir.as_ref()) {
                 (Some(bt), Some(eh)) => self.sema.peer_type(bt, eh.ty),
                 (Some(bt), None) => bt,
@@ -5145,7 +5171,11 @@ impl<'a> FnAnalyzer<'a> {
         self.scopes.push(sc);
 
         let mut stmts = init_stmts;
+        let mut exited = false;
         for i in 0..n {
+            if exited {
+                break;
+            }
             let iter_lid = self.sema.fresh_label();
             self.scopes[outer_scope_idx].inline_continue_label = Some(iter_lid);
             self.scopes.push(Scope::new());
@@ -5342,6 +5372,7 @@ impl<'a> FnAnalyzer<'a> {
                 }
             }
             let h = self.check_expr(body_expr, None);
+            exited = leaves_inline_iteration(&h, iter_lid);
             let mut defer_stmts = Vec::new();
             self.emit_defers_from(self.scopes.len() - 1, &mut defer_stmts);
             self.scopes.pop();
@@ -5360,7 +5391,9 @@ impl<'a> FnAnalyzer<'a> {
             }));
         }
         let popped = self.scopes.pop().unwrap();
-        let else_hir = else_expr.map(|ee| Box::new(self.check_expr(ee, target_ty)));
+        let else_hir = else_expr
+            .filter(|_| !exited)
+            .map(|ee| Box::new(self.check_expr(ee, target_ty)));
         let res_ty = popped.break_ty.unwrap_or(TypeId::VOID);
         HirExpr {
             kind: HirExprKind::Block(HirBlock {

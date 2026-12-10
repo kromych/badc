@@ -4333,3 +4333,36 @@ pub fn main() u8 {
         ["argument to comptime parameter must be comptime-known"]
     );
 }
+
+/// `catch` and `orelse` on a comptime-known operand analyze only the branch
+/// it takes: the payload, or the handler with its own type, whose prongs
+/// the other branch would not reach go unanalyzed.
+#[test]
+fn catch_and_orelse_on_comptime_operands_take_one_branch() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    const ok: anyerror!u32 = 0;
+    _ = ok catch |err| switch (err) {
+        if (true) comptime unreachable => unreachable,
+        else => unreachable,
+    };
+    const bad: anyerror!usize = error.A;
+    const p = &(bad catch |e| switch (e) {
+        else => 3,
+    });
+    if (@TypeOf(p) != *const comptime_int) return 1;
+    const none: ?u8 = null;
+    const x = none orelse 4;
+    if (@TypeOf(x) != comptime_int) return 2;
+    const y = comptime blk: {
+        const v = bad catch 5;
+        break :blk @TypeOf(v) == comptime_int and v == 5;
+    };
+    if (!y) return 3;
+    return 42;
+}
+"#,
+        42,
+    );
+}

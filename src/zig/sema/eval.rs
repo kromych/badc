@@ -1006,32 +1006,25 @@ impl Sema {
                 };
                 EvalFlow::Value(TypedComptime::new(pty, *v))
             }
+            // The handler of a comptime-known error is the value, with its
+            // own type: Zig analyzes only the branch the operand takes.
             ComptimeVal::ErrorUnion(Err(code)) | ComptimeVal::Error(code) => {
-                let pty = match self.types.get(val.ty) {
-                    TypeKind::ErrorUnion { payload, .. } => Some(*payload),
-                    _ => None,
+                let err_ty = match self.types.get(val.ty) {
+                    TypeKind::ErrorUnion { err, .. } => *err,
+                    _ => val.ty,
                 };
                 frame.push_scope();
                 if let Some(cname) = capture {
-                    frame.insert(
-                        cname,
-                        LocalSlot::Const(TypedComptime::new(
-                            TypeId::ANYERROR,
-                            ComptimeVal::Error(code),
-                        )),
-                    );
+                    let e = TypedComptime::new(err_ty, ComptimeVal::Error(code));
+                    frame.insert(cname, LocalSlot::Const(e));
                 }
-                let res = self.eval_expr_flow(file, cid, frame, rhs, target_ty.or(pty));
+                let res = self.eval_expr_flow(file, cid, frame, rhs, target_ty);
                 frame.pop_scope();
-                match res {
-                    EvalFlow::Value(rv) => {
-                        let final_ty = match pty {
-                            Some(p) => self.peer_type(p, rv.ty),
-                            None => rv.ty,
-                        };
-                        EvalFlow::Value(self.coerce_comptime(file, span, rv, final_ty))
+                match (res, target_ty) {
+                    (EvalFlow::Value(rv), Some(t)) => {
+                        EvalFlow::Value(self.coerce_comptime(file, span, rv, t))
                     }
-                    other => other,
+                    (other, _) => other,
                 }
             }
             ComptimeVal::RuntimeValue => {
@@ -1969,8 +1962,9 @@ impl Sema {
                     ComptimeVal::Optional(Some(inner)) => {
                         EvalFlow::Value(TypedComptime::new(inner_ty.unwrap_or(lv.ty), *inner))
                     }
+                    // The handler of a comptime-known null keeps its own type.
                     ComptimeVal::Optional(None) | ComptimeVal::Null => {
-                        self.eval_expr_flow(file, cid, frame, rhs_expr, target_ty.or(inner_ty))
+                        self.eval_expr_flow(file, cid, frame, rhs_expr, target_ty)
                     }
                     ComptimeVal::RuntimeValue => EvalFlow::Value(TypedComptime::new(
                         inner_ty.unwrap_or(lv.ty),

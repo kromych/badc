@@ -2647,6 +2647,10 @@ impl<'a> FnAnalyzer<'a> {
 
         // `orelse`: `opt orelse default`
         if op == BinaryOp::Orelse {
+            if let Some(taken) = self.unwrap_taken_branch(lhs_expr, None, rhs_expr, target_ty, span)
+            {
+                return taken;
+            }
             let l = self.check_expr(lhs_expr, None);
             // An optional or a C pointer; `null orelse b` is `b`.
             let (inner_ty, c_ptr) = match self.sema.types.get(l.ty) {
@@ -3231,6 +3235,41 @@ impl<'a> FnAnalyzer<'a> {
         self.sema.types.place_ptr(child, attrs)
     }
 
+    /// `lhs catch |capture| rhs` or `lhs orelse rhs` when `lhs` is
+    /// comptime-known: only the branch it takes is analyzed, as Zig's
+    /// branch on the operand analyzes it, the payload or the handler with
+    /// its own type, `capture` holding the comptime-known error.
+    fn unwrap_taken_branch(
+        &mut self,
+        lhs_expr: ExprId,
+        capture: Option<&str>,
+        rhs_expr: ExprId,
+        target_ty: Option<TypeId>,
+        span: Span,
+    ) -> Option<HirExpr> {
+        let cv = self.try_eval_comptime(lhs_expr, None)?;
+        match (self.sema.types.get(cv.ty).clone(), cv.val) {
+            (TypeKind::ErrorUnion { payload, .. }, ComptimeVal::ErrorUnion(Ok(v)))
+            | (TypeKind::Optional(payload), ComptimeVal::Optional(Some(v))) => {
+                Some(self.comptime_to_hir(TypedComptime::new(payload, *v), target_ty, span))
+            }
+            (TypeKind::ErrorUnion { err, .. }, ComptimeVal::ErrorUnion(Err(code))) => {
+                self.scopes.push(Scope::new());
+                if let Some(name) = capture {
+                    let e = TypedComptime::new(err, ComptimeVal::Error(code));
+                    self.bind_local(String::from(name), LocalEntry::Comptime(e));
+                }
+                let handler = self.check_expr(rhs_expr, target_ty);
+                self.scopes.pop();
+                Some(handler)
+            }
+            (TypeKind::Optional(_), ComptimeVal::Optional(None)) => {
+                Some(self.check_expr(rhs_expr, target_ty))
+            }
+            _ => None,
+        }
+    }
+
     fn check_catch(
         &mut self,
         lhs_expr: ExprId,
@@ -3239,6 +3278,10 @@ impl<'a> FnAnalyzer<'a> {
         target_ty: Option<TypeId>,
         span: Span,
     ) -> HirExpr {
+        if let Some(taken) = self.unwrap_taken_branch(lhs_expr, capture, rhs_expr, target_ty, span)
+        {
+            return taken;
+        }
         let diags = self.sema.diagnostics.len();
         let lhs = self.check_expr(lhs_expr, None);
         let payload_ty = match self.sema.types.get(lhs.ty).clone() {

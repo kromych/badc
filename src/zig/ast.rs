@@ -56,11 +56,17 @@ impl AstFile {
 
     /// Whether `id` refers to any of `names` by identifier, anywhere within it.
     pub fn mentions(&self, id: ExprId, names: &[&str]) -> bool {
+        self.any_expr(
+            id,
+            |k| matches!(k, ExprKind::Ident(n) if names.contains(&n.as_str())),
+        )
+    }
+
+    /// Whether `id` or any expression within it satisfies `pred`.
+    pub fn any_expr(&self, id: ExprId, mut pred: impl FnMut(&ExprKind) -> bool) -> bool {
         let mut work = alloc::vec![id];
         while let Some(e) = work.pop() {
-            if let ExprKind::Ident(n) = &self.expr(e).kind
-                && names.contains(&n.as_str())
-            {
+            if pred(&self.expr(e).kind) {
                 return true;
             }
             self.child_exprs(e, &mut work);

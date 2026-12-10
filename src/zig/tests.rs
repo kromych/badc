@@ -2008,3 +2008,39 @@ pub fn main() u8 {
         42,
     );
 }
+
+#[test]
+fn a_labeled_switch_without_continue_selects_one_prong_of_a_comptime_operand() {
+    run_zig_both(
+        r#"
+fn shl(comptime T: type, a: T, shift_amt: anytype) T {
+    const casted: u8 = casted: switch (@typeInfo(T)) {
+        .int => |info| {
+            if (shift_amt < info.bits) break :casted @intCast(shift_amt);
+            return 0;
+        },
+        .vector => |info| {
+            const child_info = @typeInfo(info.child).int;
+            if (shift_amt < child_info.bits) break :casted 1;
+            return 0;
+        },
+        else => @compileError("unsupported type"),
+    };
+    return a << @intCast(casted);
+}
+fn pick(comptime n: u8) u8 {
+    return sw: switch (n) {
+        0 => 1,
+        1 => break :sw 30,
+        else => @compileError("unreachable prong"),
+    };
+}
+pub fn main() u8 {
+    var a: usize = 5;
+    _ = &a;
+    return @as(u8, @intCast(shl(usize, a, @as(usize, 2)))) + pick(1) + pick(0) - 9;
+}
+"#,
+        42,
+    );
+}

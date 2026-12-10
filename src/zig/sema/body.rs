@@ -3991,6 +3991,52 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
+    /// The block labeled `id` that yields `res` and the values of the breaks
+    /// to it, which have the type `break_ty`.
+    fn labeled_value(
+        &mut self,
+        id: u32,
+        break_ty: Option<TypeId>,
+        res: HirExpr,
+        span: Span,
+    ) -> HirExpr {
+        let diverges = res.ty == TypeId::NORETURN;
+        let ty = match break_ty {
+            Some(b) if !diverges => self.sema.peer_type(b, res.ty),
+            Some(b) => b,
+            None if diverges => TypeId::VOID,
+            None => res.ty,
+        };
+        let brk = |value| HirExpr {
+            kind: HirExprKind::Break { label: id, value },
+            ty: TypeId::NORETURN,
+            span,
+        };
+        let mut stmts = Vec::new();
+        if diverges || ty == TypeId::VOID {
+            stmts.push(HirStmt::Expr(res));
+            if !diverges {
+                stmts.push(HirStmt::Expr(brk(None)));
+            }
+        } else {
+            stmts.push(HirStmt::Expr(brk(Some(Box::new(res)))));
+        }
+        if ty != TypeId::VOID {
+            self.coerce_breaks_in_stmts(&mut stmts, id, ty);
+        }
+        HirExpr {
+            kind: HirExprKind::Block(HirBlock {
+                label: Some(id),
+                stmts,
+                result: None,
+                ty,
+                span,
+            }),
+            ty,
+            span,
+        }
+    }
+
     fn coerce_breaks_in_stmts(&mut self, stmts: &mut [HirStmt], target_lid: u32, dst_ty: TypeId) {
         for s in stmts {
             match s {
@@ -5735,11 +5781,18 @@ impl<'a> FnAnalyzer<'a> {
         target_ty: Option<TypeId>,
         span: Span,
     ) -> HirExpr {
-        // A comptime-known operand selects one prong, unless a labeled
-        // switch's `continue` can dispatch again on a runtime value.
-        if label.is_none()
-            && let Some(cv) = self.try_eval_comptime(cond_expr, None)
-        {
+        // A comptime-known operand selects one prong, unless a `continue`
+        // to the switch's label can dispatch again on a runtime value.
+        let ast = &self.sema.files[self.file.0 as usize].ast;
+        let is_loop = label.is_some_and(|l| {
+            prongs.iter().any(|p| {
+                ast.any_expr(
+                    p.body,
+                    |k| matches!(k, ExprKind::Continue { label: Some(c), .. } if c == l),
+                )
+            })
+        });
+        if !is_loop && let Some(cv) = self.try_eval_comptime(cond_expr, None) {
             let env = self.current_comptime_env();
             let case_target = match self.sema.types.get(cv.ty) {
                 TypeKind::Union(u) => u.tag_ty,
@@ -5796,7 +5849,13 @@ impl<'a> FnAnalyzer<'a> {
                 }
             }
             if let Some(p) = matched.or(else_p) {
-                self.scopes.push(Scope::new());
+                let lid = label.map(|_| self.sema.fresh_label());
+                let mut sc = Scope::new();
+                if let (Some(name), Some(id)) = (label, lid) {
+                    sc.label = Some((String::from(name), id));
+                    sc.break_ty = target_ty;
+                }
+                self.scopes.push(sc);
                 if let Some(ref cap) = p.capture
                     && cap.name != "_"
                 {
@@ -5833,8 +5892,11 @@ impl<'a> FnAnalyzer<'a> {
                     self.bind_local(tname.clone(), LocalEntry::Comptime(tag_v));
                 }
                 let res = self.check_expr(p.body, target_ty);
-                self.scopes.pop();
-                return res;
+                let popped = self.scopes.pop().unwrap();
+                return match lid.filter(|_| popped.broken) {
+                    Some(id) => self.labeled_value(id, popped.break_ty, res, span),
+                    None => res,
+                };
             }
         }
 

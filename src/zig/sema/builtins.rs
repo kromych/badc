@@ -1153,6 +1153,9 @@ impl Sema {
                         if field_idx == idx {
                             return Some(TypedComptime::new(f.ty, (**payload).clone()));
                         }
+                        if let Some(v) = self.reinterpret_union_field(cur_ty, &cur_val, idx) {
+                            return Some(TypedComptime::new(f.ty, v));
+                        }
                         let active = u.fields.get(field_idx).map_or("", |a| a.name.as_str());
                         let msg = format!(
                             "access of union field `{fname}` while field `{active}` is active"
@@ -1470,6 +1473,49 @@ impl Sema {
                 TypedComptime::new(dst, val.val)
             }
             _ => TypedComptime::new(dst, val.val),
+        }
+    }
+
+    /// Field `idx` of the value `val` of the packed or extern union `ty`
+    /// while another field is active: the bits the two share, as Zig reads
+    /// an inactive field of such a union. A packed union's fields share its
+    /// low bits, an extern union's its first bytes.
+    pub fn reinterpret_union_field(
+        &mut self,
+        ty: TypeId,
+        val: &ComptimeVal,
+        idx: usize,
+    ) -> Option<ComptimeVal> {
+        let TypeKind::Union(u) = self.types.get(ty).clone() else {
+            return None;
+        };
+        let fty = u.fields.get(idx)?.ty;
+        let (mut bytes, mut relocs) = (Vec::new(), Vec::new());
+        serialize_comptime(&self.types, &self.heap, ty, val, &mut bytes, &mut relocs);
+        if !relocs.is_empty() {
+            return None;
+        }
+        match u.layout {
+            ContainerLayout::Extern => {
+                let n = usize::try_from(self.types.size_of(fty)).ok()?;
+                deserialize_comptime(&self.types, fty, bytes.get(..n)?)
+            }
+            ContainerLayout::Packed => {
+                let bits = u16::try_from(self.types.bit_size_of(fty))
+                    .ok()
+                    .filter(|&b| b <= 128)?;
+                let low = (bytes.iter().take(16).enumerate())
+                    .fold(0u128, |v, (i, &b)| v | u128::from(b) << (8 * i));
+                let low = if bits < 128 {
+                    low & ((1u128 << bits) - 1)
+                } else {
+                    low
+                };
+                let int_ty = self.types.intern_int(false, bits);
+                let iv = TypedComptime::new(int_ty, ComptimeVal::Int(low as i128));
+                Some(self.comptime_bitcast(iv, fty).val)
+            }
+            ContainerLayout::Auto => None,
         }
     }
 

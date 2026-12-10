@@ -1,6 +1,7 @@
 //! Comptime values, mutable comptime heap, and static data serialization.
 
 use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -356,6 +357,8 @@ impl TypedComptime {
 #[derive(Debug, Clone, Default)]
 pub struct ComptimeHeap {
     slots: Vec<(TypeId, ComptimeVal)>,
+    /// The alignment a variable declares beyond its type's.
+    aligns: BTreeMap<u32, u64>,
 }
 
 impl ComptimeHeap {
@@ -367,6 +370,14 @@ impl ComptimeHeap {
 
     pub fn read_slot(&self, slot: u32) -> Option<&ComptimeVal> {
         self.slots.get(slot as usize).map(|(_, v)| v)
+    }
+
+    pub fn set_align(&mut self, slot: u32, align: u64) {
+        self.aligns.insert(slot, align);
+    }
+
+    pub fn slot_align(&self, slot: u32) -> Option<u64> {
+        self.aligns.get(&slot).copied()
     }
 
     pub fn slot_ty(&self, slot: u32) -> Option<TypeId> {

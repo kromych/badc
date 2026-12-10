@@ -4830,3 +4830,87 @@ pub fn main() u8 {
         42,
     );
 }
+
+/// An element of a tuple is a place: at comptime a store through `&t[i]`
+/// or through a pointer to the tuple reaches it, and `&t[i]` of a `var` is
+/// a mutable pointer.
+#[test]
+fn a_tuple_element_is_a_place_at_comptime() {
+    run_zig_both(
+        r#"
+fn f() u8 {
+    var t: struct { u8, u8 } = .{ 1, 2 };
+    const p = &t[0];
+    p.* = 30;
+    const q = &t;
+    q[1] = 12;
+    if (@TypeOf(&t[0]) != *u8) return 1;
+    return t[0] + t[1];
+}
+pub fn main() u8 {
+    const a = comptime f();
+    if (a != 42) return a;
+    return f();
+}
+"#,
+        42,
+    );
+}
+
+/// A comptime variable keeps the alignment it declares: a pointer to its
+/// fields carries it, as at run time.
+#[test]
+fn a_comptime_variable_keeps_its_declared_alignment() {
+    run_zig_both(
+        r#"
+fn f() u8 {
+    const T = struct { u8, u32 };
+    var val: T align(2) = .{ 1, 2 };
+    if (@TypeOf(&val[0]) != *u8) return 1;
+    if (@TypeOf(&val[1]) != *align(2) u32) return 2;
+    var a: [4]u16 align(8) = .{ 1, 2, 3, 4 };
+    if (@TypeOf(&a[1]) != *align(2) u16) return 3;
+    if (@TypeOf(&a[0]) != *align(8) u16) return 4;
+    return val[0] + val[1] + @as(u8, @intCast(a[3])) + 35;
+}
+pub fn main() u8 {
+    const a = comptime f();
+    if (a != 42) return a;
+    return f();
+}
+"#,
+        42,
+    );
+}
+
+/// At comptime the active field of a union is a place, and an inactive
+/// field of a packed or extern union reads and writes the bits it shares
+/// with the active one.
+#[test]
+fn an_inactive_field_of_a_packed_or_extern_union_shares_its_bits_at_comptime() {
+    run_zig_both(
+        r#"
+const Flags = packed struct(u4) { a: bool = true, b: bool = false, c: bool = false, d: bool = false };
+const P = packed union { flags: Flags, bits: u4 };
+const E = extern union { x: u32, y: u8 };
+fn f() u8 {
+    var p: P = .{ .flags = .{} };
+    p.flags.b = true;
+    if (p.bits != 3) return 1;
+    p.bits = 12;
+    if (p.flags.a or p.flags.b or !p.flags.c or !p.flags.d) return 2;
+    const e = E{ .x = 0x55AAAA55 };
+    if (e.y != 0x55) return 3;
+    var u: union { a: struct { v: u8 }, b: u16 } = .{ .a = .{ .v = 1 } };
+    u.a.v = 40;
+    return u.a.v + @as(u8, p.bits) - 10;
+}
+pub fn main() u8 {
+    const a = comptime f();
+    if (a != 42) return a;
+    return f();
+}
+"#,
+        42,
+    );
+}

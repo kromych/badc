@@ -1367,7 +1367,8 @@ impl Sema {
         }
         if let Some((slot, path, elem_ty)) = self.resolve_comptime_lvalue(file, cid, frame, operand)
         {
-            let ptr_ty = self.types.intern_one_ptr(elem_ty, false);
+            let attrs = self.slot_place_attrs(slot, &path);
+            let ptr_ty = self.types.place_ptr(elem_ty, attrs);
             return EvalFlow::Value(TypedComptime::new(
                 ptr_ty,
                 ComptimeVal::Ptr(ComptimePtr::Slot {
@@ -1531,6 +1532,22 @@ impl Sema {
                 let Some(bt) = ty_of(self, frame, base) else {
                     return temp;
                 };
+                // A tuple's index names a field, through a pointer to it too.
+                let holder = match self.types.get(bt) {
+                    TypeKind::Pointer(p) if p.size == PtrSize::One => p.child,
+                    _ => bt,
+                };
+                if matches!(self.types.get(holder), TypeKind::Struct(s) if s.is_tuple) {
+                    let b = match self.types.pointee_place(bt) {
+                        Some(b) => b,
+                        None => self.runtime_place_attrs(file, cid, frame, base),
+                    };
+                    let i = match self.eval_expr_flow(file, cid, frame, index, None) {
+                        EvalFlow::Value(v) => v.val.as_int().and_then(|i| usize::try_from(i).ok()),
+                        _ => None,
+                    };
+                    return i.map_or(b, |i| self.types.field_place(b, holder, i));
+                }
                 let elem = match self.types.get(bt).clone() {
                     TypeKind::Array(a) => a.child,
                     TypeKind::Vector(v) => v.child,
@@ -1630,6 +1647,97 @@ impl Sema {
         }
     }
 
+    /// Field `name` of the `ty` held at `slot`/`path`: its index and type. A
+    /// union's field is a place only while it is the active one.
+    fn field_step(
+        &mut self,
+        ty: TypeId,
+        name: &str,
+        slot: u32,
+        path: &[ComptimePathStep],
+    ) -> Option<(usize, TypeId)> {
+        if let Some(c) = self.types.container_id_of(ty) {
+            self.ensure_container_fields(c);
+        }
+        match self.types.get(ty) {
+            TypeKind::Struct(s) => s
+                .fields
+                .iter()
+                .position(|f| f.name == name)
+                .map(|i| (i, s.fields[i].ty)),
+            TypeKind::Union(u) => {
+                let i = u.fields.iter().position(|f| f.name == name)?;
+                let (fty, tag_val, layout) = (u.fields[i].ty, u.fields[i].tag_val, u.layout);
+                let cur = self.heap.read_path(slot, path)?;
+                let ComptimeVal::Union { field_idx, .. } = cur else {
+                    return None;
+                };
+                if field_idx == i {
+                    return Some((i, fty));
+                }
+                // A store through an inactive field of a packed or extern
+                // union as wide as the union writes all of its bits.
+                let full = match layout {
+                    ContainerLayout::Packed => {
+                        self.types.bit_size_of(fty) == self.types.bit_size_of(ty)
+                    }
+                    ContainerLayout::Extern => self.types.size_of(fty) == self.types.size_of(ty),
+                    ContainerLayout::Auto => false,
+                };
+                let payload = self.reinterpret_union_field(ty, &cur, i).filter(|_| full)?;
+                let as_field = ComptimeVal::Union {
+                    field_idx: i,
+                    tag_val,
+                    payload: Box::new(payload),
+                };
+                self.heap
+                    .write_path(slot, path, as_field)
+                    .then_some((i, fty))
+            }
+            _ => None,
+        }
+    }
+
+    /// The type of field `idx` of `ty` when `ty` is a tuple and the field
+    /// has storage.
+    fn tuple_field_place(&mut self, ty: TypeId, idx: usize) -> Option<TypeId> {
+        self.ensure_type_laid_out(ty);
+        match self.types.get(ty) {
+            TypeKind::Struct(s) if s.is_tuple => {
+                let f = s.fields.get(idx)?;
+                (!f.is_comptime).then_some(f.ty)
+            }
+            _ => None,
+        }
+    }
+
+    /// Element `idx` of what the pointer `p` at `slot`/`path`/`offset`
+    /// points to: a field of a tuple it points to, else an element.
+    fn elem_of_slot_ptr(
+        &mut self,
+        p: &PtrTypeInfo,
+        slot: u32,
+        mut path: Vec<ComptimePathStep>,
+        offset: usize,
+        idx: usize,
+    ) -> Option<(u32, Vec<ComptimePathStep>, TypeId)> {
+        if p.size == PtrSize::One
+            && let Some(fty) = self.tuple_field_place(p.child, idx)
+        {
+            if offset > 0 {
+                path.push(ComptimePathStep::Index(offset));
+            }
+            path.push(ComptimePathStep::Field(idx));
+            return Some((slot, path, fty));
+        }
+        let child = match self.types.get(p.child) {
+            TypeKind::Array(a) if p.size == PtrSize::One => a.child,
+            _ => p.child,
+        };
+        path.push(ComptimePathStep::Index(offset + idx));
+        Some((slot, path, child))
+    }
+
     fn resolve_comptime_lvalue(
         &mut self,
         file: FileId,
@@ -1718,30 +1826,15 @@ impl Sema {
                                 npath.push(ComptimePathStep::Index(offset));
                             }
                             bty = p.child;
-                            if let Some(bcid) = self.types.container_id_of(bty) {
-                                self.ensure_container_fields(bcid);
-                            }
-                            if let TypeKind::Struct(s) = self.types.get(bty).clone()
-                                && let Some((idx, f)) =
-                                    s.fields.iter().enumerate().find(|(_, f)| f.name == name)
-                            {
-                                npath.push(ComptimePathStep::Field(idx));
-                                return Some((pslot, npath, f.ty));
-                            }
+                            let (idx, fty) = self.field_step(bty, &name, pslot, &npath)?;
+                            npath.push(ComptimePathStep::Field(idx));
+                            return Some((pslot, npath, fty));
                         }
                         return None;
                     }
-                    if let Some(bcid) = self.types.container_id_of(bty) {
-                        self.ensure_container_fields(bcid);
-                    }
-                    if let TypeKind::Struct(s) = self.types.get(bty).clone()
-                        && let Some((idx, f)) =
-                            s.fields.iter().enumerate().find(|(_, f)| f.name == name)
-                    {
-                        path.push(ComptimePathStep::Field(idx));
-                        return Some((slot, path, f.ty));
-                    }
-                    return None;
+                    let (idx, fty) = self.field_step(bty, &name, slot, &path)?;
+                    path.push(ComptimePathStep::Field(idx));
+                    return Some((slot, path, fty));
                 }
                 // Field write through a const pointer pointing to a mutable slot (e.g. `self: *Self`).
                 let base_v = match self.eval_expr_flow(file, cid, frame, base, None) {
@@ -1759,16 +1852,9 @@ impl Sema {
                     if offset > 0 {
                         npath.push(ComptimePathStep::Index(offset));
                     }
-                    if let Some(bcid) = self.types.container_id_of(p.child) {
-                        self.ensure_container_fields(bcid);
-                    }
-                    if let TypeKind::Struct(s) = self.types.get(p.child).clone()
-                        && let Some((idx, f)) =
-                            s.fields.iter().enumerate().find(|(_, f)| f.name == name)
-                    {
-                        npath.push(ComptimePathStep::Field(idx));
-                        return Some((pslot, npath, f.ty));
-                    }
+                    let (idx, fty) = self.field_step(p.child, &name, pslot, &npath)?;
+                    npath.push(ComptimePathStep::Field(idx));
+                    return Some((pslot, npath, fty));
                 }
                 None
             }
@@ -1780,6 +1866,10 @@ impl Sema {
                 if let Some((slot, mut path, bty)) =
                     self.resolve_comptime_lvalue(file, cid, frame, base)
                 {
+                    if let Some(fty) = self.tuple_field_place(bty, idx_val) {
+                        path.push(ComptimePathStep::Field(idx_val));
+                        return Some((slot, path, fty));
+                    }
                     match self.types.get(bty).clone() {
                         TypeKind::Array(a) => {
                             // An element of a range is an element of the array holding it.
@@ -1801,26 +1891,21 @@ impl Sema {
                             if let Some(
                                 ComptimeVal::Ptr(ComptimePtr::Slot {
                                     slot: pslot,
-                                    path: mut ppath,
+                                    path: ppath,
                                     offset,
                                 })
                                 | ComptimeVal::Slice {
                                     ptr:
                                         ComptimePtr::Slot {
                                             slot: pslot,
-                                            path: mut ppath,
+                                            path: ppath,
                                             offset,
                                         },
                                     ..
                                 },
                             ) = self.heap.read_path(slot, &path)
                             {
-                                let child = match self.types.get(p.child) {
-                                    TypeKind::Array(a) if p.size == PtrSize::One => a.child,
-                                    _ => p.child,
-                                };
-                                ppath.push(ComptimePathStep::Index(offset + idx_val));
-                                return Some((pslot, ppath, child));
+                                return self.elem_of_slot_ptr(&p, pslot, ppath, offset, idx_val);
                             }
                         }
                         _ => {}
@@ -1832,27 +1917,13 @@ impl Sema {
                     _ => return None,
                 };
                 if let TypeKind::Pointer(p) = self.types.get(base_v.ty).clone() {
-                    let child = match self.types.get(p.child) {
-                        TypeKind::Array(a) if p.size == PtrSize::One => a.child,
-                        _ => p.child,
-                    };
                     match base_v.val {
                         ComptimeVal::Slice {
-                            ptr:
-                                ComptimePtr::Slot {
-                                    slot,
-                                    mut path,
-                                    offset,
-                                },
+                            ptr: ComptimePtr::Slot { slot, path, offset },
                             ..
                         }
-                        | ComptimeVal::Ptr(ComptimePtr::Slot {
-                            slot,
-                            mut path,
-                            offset,
-                        }) => {
-                            path.push(ComptimePathStep::Index(offset + idx_val));
-                            return Some((slot, path, child));
+                        | ComptimeVal::Ptr(ComptimePtr::Slot { slot, path, offset }) => {
+                            return self.elem_of_slot_ptr(&p, slot, path, offset, idx_val);
                         }
                         _ => {}
                     }
@@ -2658,6 +2729,9 @@ impl Sema {
                     let packed = s.layout == ContainerLayout::Packed;
                     (f.ty, off + if packed { 0 } else { f.offset })
                 }
+                (ComptimePathStep::Field(i), TypeKind::Union(u)) => {
+                    (u.fields.get(*i)?.ty, off + u.payload_offset)
+                }
                 (ComptimePathStep::Index(i), TypeKind::Array(ArrayTypeInfo { child, .. }))
                 | (ComptimePathStep::Index(i), TypeKind::Vector(VectorTypeInfo { child, .. })) => {
                     (*child, off + *i as u64 * t.size_of(*child))
@@ -2674,6 +2748,41 @@ impl Sema {
             };
         }
         Some((ty, off))
+    }
+
+    /// What `&place` takes from the place `path` in the comptime variable
+    /// `slot`, as the checker's `place_attrs` does for a run-time variable.
+    fn slot_place_attrs(&self, slot: u32, path: &[ComptimePathStep]) -> PlaceAttrs {
+        let mut a = PlaceAttrs {
+            align: self.heap.slot_align(slot),
+            ..Default::default()
+        };
+        let Some(mut ty) = self.heap.slot_ty(slot) else {
+            return a;
+        };
+        for step in path {
+            let t = &self.types;
+            (ty, a) = match (step, t.get(ty)) {
+                (ComptimePathStep::Field(i), TypeKind::Struct(st)) => match st.fields.get(*i) {
+                    Some(f) => (f.ty, t.field_place(a, ty, *i)),
+                    None => break,
+                },
+                (ComptimePathStep::Field(i), TypeKind::Union(u)) => match u.fields.get(*i) {
+                    Some(f) => (f.ty, t.field_place(a, ty, *i)),
+                    None => break,
+                },
+                (ComptimePathStep::Index(i), TypeKind::Array(ArrayTypeInfo { child, .. }))
+                | (ComptimePathStep::Index(i), TypeKind::Vector(VectorTypeInfo { child, .. })) => {
+                    (*child, t.elem_place(a, *child, Some(*i as u64)))
+                }
+                (ComptimePathStep::Single | ComptimePathStep::Range { .. }, _) => (ty, a),
+                _ => {
+                    a.align = None;
+                    break;
+                }
+            };
+        }
+        a
     }
 
     /// The allocation a comptime pointer `p` points into and its byte offset
@@ -3540,6 +3649,15 @@ impl Sema {
                     );
                 } else {
                     let slot = self.heap.alloc(ty, init_val);
+                    if let Some(ae) = vd.align {
+                        match self.eval_expr_flow(file, cid, frame, ae, Some(TypeId::USIZE)) {
+                            EvalFlow::Value(a) => match a.val.as_int() {
+                                Some(a) if a > 0 => self.heap.set_align(slot, a as u64),
+                                _ => {}
+                            },
+                            other => return other,
+                        }
+                    }
                     frame.insert(vd.name.clone(), LocalSlot::Var { slot, ty });
                 }
                 EvalFlow::Value(TypedComptime::new(TypeId::VOID, ComptimeVal::Void))

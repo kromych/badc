@@ -246,6 +246,12 @@ impl Sema {
             "setRuntimeSafety" | "setFloatMode" | "branchHint" | "prefetch" => {
                 Some(TypedComptime::new(TypeId::VOID, ComptimeVal::Void))
             }
+            "export" => {
+                let target = self.arg_val(file, cid, frame, *args.first()?, None)?;
+                let opts = self.arg_val(file, cid, frame, *args.get(1)?, None)?;
+                self.export_symbol(file, span, target, &opts);
+                Some(TypedComptime::new(TypeId::VOID, ComptimeVal::Void))
+            }
             "compileLog" => {
                 let mut out = Vec::with_capacity(args.len());
                 for &a in args {
@@ -1487,6 +1493,103 @@ impl Sema {
                 TypedComptime::new(dst, val.val)
             }
             _ => TypedComptime::new(dst, val.val),
+        }
+    }
+
+    /// `@export(target, opts)`: the function or variable `target` points to
+    /// takes the name `opts.name` and the binding of `opts.linkage`.
+    fn export_symbol(
+        &mut self,
+        file: FileId,
+        span: Span,
+        target: TypedComptime,
+        opts: &TypedComptime,
+    ) {
+        let field = |s: &Self, name: &str| -> Option<ComptimeVal> {
+            let TypeKind::Struct(st) = s.types.get(opts.ty) else {
+                return None;
+            };
+            let i = st.fields.iter().position(|f| f.name == name)?;
+            match &opts.val {
+                ComptimeVal::Struct(v) => v.get(i).cloned(),
+                _ => None,
+            }
+        };
+        let name = field(self, "name")
+            .and_then(|v| v.as_bytes(&self.heap))
+            .and_then(|b| String::from_utf8(b).ok());
+        let Some(name) = name else {
+            self.err(file, span, "@export needs a comptime-known `name`");
+            return;
+        };
+        let linkage = match field(self, "linkage") {
+            None => String::from("strong"),
+            Some(ComptimeVal::EnumLiteral(l)) => l,
+            Some(ComptimeVal::Int(v)) => {
+                let st = self.types.get(opts.ty).clone();
+                let lty = match st {
+                    TypeKind::Struct(st) => {
+                        st.fields.iter().find(|f| f.name == "linkage").map(|f| f.ty)
+                    }
+                    _ => None,
+                };
+                match lty.map(|t| self.types.get(t).clone()) {
+                    Some(TypeKind::Enum(e)) => (e.fields.iter().find(|f| f.value == v))
+                        .map_or_else(String::new, |f| f.name.clone()),
+                    _ => String::new(),
+                }
+            }
+            Some(_) => String::new(),
+        };
+        let is_weak = match linkage.as_str() {
+            "internal" => return,
+            "strong" => false,
+            "weak" | "link_once" => true,
+            _ => {
+                self.err(
+                    file,
+                    span,
+                    "@export: `linkage` is not a `std.builtin.GlobalLinkage`",
+                );
+                return;
+            }
+        };
+        let fid = match target.val {
+            ComptimeVal::Ptr(ComptimePtr::Fn(fid)) | ComptimeVal::FnConcrete(fid) => Some(fid),
+            ComptimeVal::FnTemplate(ref key) => {
+                self.instantiate_concrete(key, super::CallSite::at(file, span))
+            }
+            _ => None,
+        };
+        let (link_name, is_exported) = match (fid, &target.val) {
+            (Some(fid), _) => {
+                let f = &mut self.hir_fns[fid.0 as usize];
+                (&mut f.link_name, &mut f.is_exported)
+            }
+            (None, ComptimeVal::Ptr(ComptimePtr::Global { id, offset: 0 })) => {
+                let g = &mut self.hir_globals[id.0 as usize];
+                g.is_weak = is_weak;
+                (&mut g.link_name, &mut g.is_exported)
+            }
+            _ => {
+                self.err(
+                    file,
+                    span,
+                    "@export takes a pointer to a function or a variable",
+                );
+                return;
+            }
+        };
+        // TODO: a second name for an exported symbol needs an alias.
+        if *is_exported && *link_name != name {
+            let msg =
+                format!("`{link_name}` is exported already; a second name `{name}` is unsupported");
+            self.err(file, span, msg);
+            return;
+        }
+        (*link_name, *is_exported) = (name, true);
+        if let Some(fid) = fid {
+            self.hir_fns[fid.0 as usize].is_weak = is_weak;
         }
     }
 

@@ -176,6 +176,7 @@ pub fn analyze_body_expr(
         name: existing.name,
         link_name: existing.link_name,
         is_exported: existing.is_exported,
+        is_weak: existing.is_weak,
         callconv: existing.callconv,
         params,
         ret: ret_ty,
@@ -7932,6 +7933,7 @@ impl<'a> FnAnalyzer<'a> {
                     "embedFile"
                         | "compileError"
                         | "compileLog"
+                        | "export"
                         | "setEvalBranchQuota"
                         | "setRuntimeSafety"
                         | "setFloatMode"

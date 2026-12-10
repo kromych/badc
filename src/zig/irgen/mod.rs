@@ -422,6 +422,7 @@ impl<'a> ModuleIrGen<'a> {
             } else {
                 Linkage::Internal
             };
+            sym.is_weak = f.is_weak;
             self.symbols.push(sym);
             if f.is_exported {
                 self.exports.push(ExportedFunction {
@@ -573,6 +574,7 @@ impl<'a> ModuleIrGen<'a> {
             } else {
                 Linkage::Internal
             };
+            sym.is_weak = g.is_weak;
             self.symbols.push(sym);
             self.global_sym_indices[i] = Some(sym_idx);
             if g.is_exported {

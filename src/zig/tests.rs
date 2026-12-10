@@ -4994,3 +4994,28 @@ pub fn main() u8 {
         "{errs:?}"
     );
 }
+
+/// A function or variable `@export` names is reached through an `extern`
+/// declaration of that name.
+#[test]
+fn an_exported_symbol_is_reached_through_its_extern_declaration() {
+    run_zig_both(
+        r#"
+fn internalAdd(a: u32, b: u32) callconv(.c) u32 {
+    return a + b;
+}
+var counter: u32 = 40;
+comptime {
+    @export(&internalAdd, .{ .name = "exported_add" });
+    @export(&counter, .{ .name = "exported_counter", .linkage = .strong });
+}
+extern fn exported_add(a: u32, b: u32) u32;
+extern var exported_counter: u32;
+pub fn main() u8 {
+    exported_counter += 1;
+    return @intCast(exported_add(exported_counter, counter - 40));
+}
+"#,
+        42,
+    );
+}

@@ -51,6 +51,8 @@ pub struct HirGlobal {
     pub is_threadlocal: bool,
     pub is_extern: bool,
     pub is_exported: bool,
+    /// Exported with weak binding, by `@export` with `.weak` or `.link_once`.
+    pub is_weak: bool,
     pub align: Option<u64>,
     pub init: HirGlobalInit,
     pub file: FileId,
@@ -118,6 +120,8 @@ pub struct HirFn {
     pub name: String,
     pub link_name: String,
     pub is_exported: bool,
+    /// Exported with weak binding, by `@export` with `.weak` or `.link_once`.
+    pub is_weak: bool,
     pub callconv: CallConvKind,
     pub params: Vec<(LocalId, TypeId)>,
     pub ret: TypeId,

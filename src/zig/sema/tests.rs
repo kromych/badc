@@ -223,3 +223,47 @@ fn each_declaration_evaluates_under_its_own_branch_quota() {
                export fn g() u32 { return a + b; }";
     analyze_source(src).unwrap_or_else(|e| panic!("{e:?}"));
 }
+
+/// `@export` gives a function or a variable its name in the object, with
+/// weak binding for `.weak` and `.link_once`; `.internal` exports nothing.
+#[test]
+fn export_names_a_function_or_variable_with_its_linkage() {
+    let hir = analyze_source(
+        "fn f() callconv(.c) u32 { return 1; }\n\
+         fn g() callconv(.c) u32 { return 2; }\n\
+         fn h() callconv(.c) u32 { return 3; }\n\
+         var v: u32 = 4;\n\
+         comptime {\n\
+             @export(&f, .{ .name = \"f_strong\" });\n\
+             @export(&g, .{ .name = \"g_weak\", .linkage = .weak });\n\
+             @export(&h, .{ .name = \"h_internal\", .linkage = .internal });\n\
+             @export(&v, .{ .name = \"v_once\", .linkage = .link_once });\n\
+         }",
+    )
+    .expect("analyze");
+    let fns: Vec<_> = (hir.fns.iter())
+        .map(|f| {
+            (
+                f.name.as_str(),
+                f.link_name.ends_with("_h"),
+                f.is_exported,
+                f.is_weak,
+            )
+        })
+        .collect();
+    assert_eq!(
+        fns,
+        [
+            ("f", false, true, false),
+            ("g", false, true, true),
+            ("h", true, false, false)
+        ]
+    );
+    assert_eq!(hir.fns[0].link_name, "f_strong");
+    assert_eq!(hir.fns[1].link_name, "g_weak");
+    let g = hir.globals.iter().find(|g| g.name == "v").expect("v");
+    assert_eq!(
+        (g.link_name.as_str(), g.is_exported, g.is_weak),
+        ("v_once", true, true)
+    );
+}

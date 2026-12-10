@@ -205,6 +205,19 @@ fn leaves_inline_iteration(e: &HirExpr, iter_lid: u32) -> bool {
     }
 }
 
+/// An operand of a run-time `for` loop: a range from `start_loc`, or a
+/// slice, many-item or C pointer, or array in `loc`, indexed in place.
+enum ForSrc {
+    Range {
+        start_loc: LocalId,
+    },
+    Indexed {
+        loc: LocalId,
+        ty: TypeId,
+        elem_ty: TypeId,
+    },
+}
+
 impl<'a> FnAnalyzer<'a> {
     fn alloc_local(
         &mut self,
@@ -5763,22 +5776,6 @@ impl<'a> FnAnalyzer<'a> {
 
         // Desugar runtime `for (in0, in1, ...) |c0, c1, ...| body` into a `While` loop over `__i: usize`
         let mut init_stmts = Vec::new();
-        enum ForSrc {
-            Range {
-                start_loc: LocalId,
-            },
-            /// A slice, or a many-item or C pointer, indexed in place.
-            Slice {
-                slice_loc: LocalId,
-                slice_ty: TypeId,
-                elem_ty: TypeId,
-            },
-            Array {
-                arr_loc: LocalId,
-                arr_ty: TypeId,
-                elem_ty: TypeId,
-            },
-        }
         let mut sources = Vec::with_capacity(inputs.len());
         let mut len_expr: Option<HirExpr> = None;
         let mut known = Vec::new();
@@ -5861,9 +5858,9 @@ impl<'a> FnAnalyzer<'a> {
                                     span,
                                 });
                             }
-                            sources.push(ForSrc::Slice {
-                                slice_loc: sloc,
-                                slice_ty: vty,
+                            sources.push(ForSrc::Indexed {
+                                loc: sloc,
+                                ty: vty,
                                 elem_ty: p.child,
                             });
                         }
@@ -5876,9 +5873,9 @@ impl<'a> FnAnalyzer<'a> {
                                 value: Some(v),
                                 span,
                             });
-                            sources.push(ForSrc::Slice {
-                                slice_loc: ploc,
-                                slice_ty: vty,
+                            sources.push(ForSrc::Indexed {
+                                loc: ploc,
+                                ty: vty,
                                 elem_ty: p.child,
                             });
                         }
@@ -5898,9 +5895,9 @@ impl<'a> FnAnalyzer<'a> {
                                         span,
                                     });
                                 }
-                                sources.push(ForSrc::Array {
-                                    arr_loc: aloc,
-                                    arr_ty: vty,
+                                sources.push(ForSrc::Indexed {
+                                    loc: aloc,
+                                    ty: vty,
                                     elem_ty: a.child,
                                 });
                             } else {
@@ -5923,9 +5920,9 @@ impl<'a> FnAnalyzer<'a> {
                                     span,
                                 });
                             }
-                            sources.push(ForSrc::Array {
-                                arr_loc: vloc,
-                                arr_ty: vty,
+                            sources.push(ForSrc::Indexed {
+                                loc: vloc,
+                                ty: vty,
                                 elem_ty: vt.child,
                             });
                         }
@@ -5951,9 +5948,9 @@ impl<'a> FnAnalyzer<'a> {
                                         span,
                                     });
                                 }
-                                sources.push(ForSrc::Array {
-                                    arr_loc: aloc,
-                                    arr_ty: pty,
+                                sources.push(ForSrc::Indexed {
+                                    loc: aloc,
+                                    ty: pty,
                                     elem_ty: a.child,
                                 });
                             } else {
@@ -5971,9 +5968,9 @@ impl<'a> FnAnalyzer<'a> {
                                         span,
                                     });
                                 }
-                                sources.push(ForSrc::Array {
-                                    arr_loc: aloc,
-                                    arr_ty: vty,
+                                sources.push(ForSrc::Indexed {
+                                    loc: aloc,
+                                    ty: vty,
                                     elem_ty: a.child,
                                 });
                             }
@@ -6041,113 +6038,7 @@ impl<'a> FnAnalyzer<'a> {
         }
         self.scopes.push(sc);
 
-        let mut body_stmts = Vec::new();
-        for (src, cap) in sources.iter().zip(captures.iter()) {
-            if cap.name == "_" {
-                continue;
-            }
-            let idx_ref = HirExpr {
-                kind: HirExprKind::Local(idx_loc),
-                ty: TypeId::USIZE,
-                span,
-            };
-            let (cty, cval) = match src {
-                ForSrc::Range { start_loc, .. } => (
-                    TypeId::USIZE,
-                    HirExpr {
-                        kind: HirExprKind::Binary {
-                            op: HirBinOp::Add,
-                            lhs: Box::new(HirExpr {
-                                kind: HirExprKind::Local(*start_loc),
-                                ty: TypeId::USIZE,
-                                span,
-                            }),
-                            rhs: Box::new(idx_ref),
-                        },
-                        ty: TypeId::USIZE,
-                        span,
-                    },
-                ),
-                ForSrc::Slice {
-                    slice_loc,
-                    slice_ty,
-                    elem_ty,
-                } => {
-                    let elem = HirExpr {
-                        kind: HirExprKind::Index {
-                            base: Box::new(HirExpr {
-                                kind: HirExprKind::Local(*slice_loc),
-                                ty: *slice_ty,
-                                span,
-                            }),
-                            index: Box::new(idx_ref),
-                        },
-                        ty: *elem_ty,
-                        span,
-                    };
-                    if cap.is_ptr {
-                        let pty = self.place_ptr_ty(&elem, *elem_ty, false);
-                        (
-                            pty,
-                            HirExpr {
-                                kind: HirExprKind::AddrOf(Box::new(elem)),
-                                ty: pty,
-                                span,
-                            },
-                        )
-                    } else {
-                        (*elem_ty, elem)
-                    }
-                }
-                ForSrc::Array {
-                    arr_loc,
-                    arr_ty,
-                    elem_ty,
-                    ..
-                } => {
-                    let elem = HirExpr {
-                        kind: HirExprKind::Index {
-                            base: Box::new(HirExpr {
-                                kind: HirExprKind::Local(*arr_loc),
-                                ty: *arr_ty,
-                                span,
-                            }),
-                            index: Box::new(idx_ref),
-                        },
-                        ty: *elem_ty,
-                        span,
-                    };
-                    if cap.is_ptr {
-                        let pty = self.place_ptr_ty(&elem, *elem_ty, false);
-                        (
-                            pty,
-                            HirExpr {
-                                kind: HirExprKind::AddrOf(Box::new(elem)),
-                                ty: pty,
-                                span,
-                            },
-                        )
-                    } else {
-                        (*elem_ty, elem)
-                    }
-                }
-            };
-            let cloc = self.alloc_local(cap.name.clone(), cty, false, None, cap.span);
-            self.bind_local(
-                cap.name.clone(),
-                LocalEntry::Runtime {
-                    id: cloc,
-                    ty: cty,
-                    comptime_val: None,
-                },
-            );
-            body_stmts.push(HirStmt::InitLocal {
-                local: cloc,
-                value: Some(cval),
-                span: cap.span,
-            });
-        }
-
+        let mut body_stmts = self.bind_for_captures(&sources, captures, idx_loc, span);
         let body = self.check_expr(body_expr, None);
         body_stmts.push(HirStmt::Expr(body));
         let popped = self.scopes.pop().unwrap();
@@ -6245,6 +6136,92 @@ impl<'a> FnAnalyzer<'a> {
             span,
         };
         self.loop_with_else_breaks(res, else_brk, span)
+    }
+
+    /// The statements binding each capture of a run-time `for` loop to its
+    /// operand's element at index `idx_loc`.
+    fn bind_for_captures(
+        &mut self,
+        sources: &[ForSrc],
+        captures: &[Capture],
+        idx_loc: LocalId,
+        span: Span,
+    ) -> Vec<HirStmt> {
+        let mut stmts = Vec::new();
+        for (src, cap) in sources.iter().zip(captures.iter()) {
+            if cap.name == "_" {
+                continue;
+            }
+            let idx_ref = HirExpr {
+                kind: HirExprKind::Local(idx_loc),
+                ty: TypeId::USIZE,
+                span,
+            };
+            let (cty, cval) = match *src {
+                ForSrc::Range { start_loc } => {
+                    let start = HirExpr {
+                        kind: HirExprKind::Local(start_loc),
+                        ty: TypeId::USIZE,
+                        span,
+                    };
+                    let kind = HirExprKind::Binary {
+                        op: HirBinOp::Add,
+                        lhs: Box::new(start),
+                        rhs: Box::new(idx_ref),
+                    };
+                    (
+                        TypeId::USIZE,
+                        HirExpr {
+                            kind,
+                            ty: TypeId::USIZE,
+                            span,
+                        },
+                    )
+                }
+                ForSrc::Indexed { loc, ty, elem_ty } => {
+                    let base = HirExpr {
+                        kind: HirExprKind::Local(loc),
+                        ty,
+                        span,
+                    };
+                    let elem = HirExpr {
+                        kind: HirExprKind::Index {
+                            base: Box::new(base),
+                            index: Box::new(idx_ref),
+                        },
+                        ty: elem_ty,
+                        span,
+                    };
+                    if cap.is_ptr {
+                        let pty = self.place_ptr_ty(&elem, elem_ty, false);
+                        let kind = HirExprKind::AddrOf(Box::new(elem));
+                        (
+                            pty,
+                            HirExpr {
+                                kind,
+                                ty: pty,
+                                span,
+                            },
+                        )
+                    } else {
+                        (elem_ty, elem)
+                    }
+                }
+            };
+            let cloc = self.alloc_local(cap.name.clone(), cty, false, None, cap.span);
+            let entry = LocalEntry::Runtime {
+                id: cloc,
+                ty: cty,
+                comptime_val: None,
+            };
+            self.bind_local(cap.name.clone(), entry);
+            stmts.push(HirStmt::InitLocal {
+                local: cloc,
+                value: Some(cval),
+                span: cap.span,
+            });
+        }
+        stmts
     }
 
     #[allow(clippy::too_many_arguments)]

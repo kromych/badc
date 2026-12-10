@@ -1072,6 +1072,7 @@ jobs:
       # The playground links the library for wasm32-unknown-unknown, whose
       # std starts no thread and has no clock or dynamic loader; a change
       # that needs one there fails here rather than in the pages build.
+      # The pre-push hook runs this step on the host.
       - name: the playground for wasm32
         working-directory: playground/wasm
         run: |

@@ -4530,3 +4530,28 @@ pub fn main() u8 {
         42,
     );
 }
+
+/// Tuple types are equal when their field types and comptime field values
+/// are, as Zig interns them.
+#[test]
+fn tuple_types_with_equal_fields_are_one_type() {
+    run_zig_both(
+        r#"
+fn TypeOf(x: anytype) type {
+    return @TypeOf(x);
+}
+pub fn main() u8 {
+    if (TypeOf(&.{}) != @TypeOf(&.{})) return 1;
+    if (@TypeOf(&.{}) != *const @TypeOf(.{})) return 2;
+    if (@TypeOf(.{@as(u8, 1)}) != @TypeOf(.{@as(u8, 3)})) return 3;
+    var v: u8 = 1;
+    _ = &v;
+    if (@TypeOf(.{ v, 2 }) != @TypeOf(.{ v, 2 })) return 4;
+    if (@TypeOf(.{ v, 2 }) == @TypeOf(.{ v, 3 })) return 5;
+    if (@TypeOf(@addWithOverflow(v, v)) != @TypeOf(@addWithOverflow(v, 1))) return 6;
+    return 42;
+}
+"#,
+        42,
+    );
+}

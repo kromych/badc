@@ -3178,18 +3178,22 @@ impl Sema {
             });
             vals.push(v.val);
         }
-        let mut sinfo = StructInfo {
-            name: format!("anon_tuple_{}", fields.len()),
-            layout: ContainerLayout::Auto,
-            backing_ty: None,
-            is_tuple,
-            fields: sfields,
-            size: 0,
-            align: 1,
-            container_id: None,
+        let sty = if is_tuple {
+            self.intern_tuple(sfields)
+        } else {
+            let mut sinfo = StructInfo {
+                name: format!("anon_struct_{}", fields.len()),
+                layout: ContainerLayout::Auto,
+                backing_ty: None,
+                is_tuple,
+                fields: sfields,
+                size: 0,
+                align: 1,
+                container_id: None,
+            };
+            self.types.layout_struct(&mut sinfo);
+            self.types.alloc_struct(sinfo)
         };
-        self.types.layout_struct(&mut sinfo);
-        let sty = self.types.alloc_struct(sinfo);
         EvalFlow::Value(TypedComptime::new(sty, ComptimeVal::Struct(vals)))
     }
 

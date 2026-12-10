@@ -304,6 +304,9 @@ impl Sema {
         is_tuple: bool,
         fields: Vec<StructFieldInfo>,
     ) -> TypeId {
+        if is_tuple && layout == ContainerLayout::Auto && backing_ty.is_none() {
+            return self.intern_tuple(fields);
+        }
         let mut sinfo = StructInfo {
             name: format!("Struct_{}", self.types.len()),
             layout,

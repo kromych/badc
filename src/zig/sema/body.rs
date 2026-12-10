@@ -523,19 +523,8 @@ impl<'a> FnAnalyzer<'a> {
                 .enumerate()
                 .filter_map(|(i, h)| Some((i, h?)))
                 .collect();
-            let mut sinfo = StructInfo {
-                name: format!("tuple_{}", self.locals.len()),
-                layout: ContainerLayout::Auto,
-                backing_ty: None,
-                is_tuple: true,
-                fields: sfields,
-                size: 0,
-                align: 1,
-                container_id: None,
-            };
-            self.sema.types.layout_struct(&mut sinfo);
             (
-                self.sema.types.alloc_struct(sinfo),
+                self.sema.intern_tuple(sfields),
                 HirExprKind::StructInit(inits),
             )
         } else {
@@ -4753,18 +4742,22 @@ impl<'a> FnAnalyzer<'a> {
             });
             hir_fields.push((i, h));
         }
-        let mut sinfo = StructInfo {
-            name: format!("tuple_{}", self.locals.len()),
-            layout: ContainerLayout::Auto,
-            backing_ty: None,
-            is_tuple,
-            fields: sfields,
-            size: 0,
-            align: 1,
-            container_id: None,
+        let sty = if is_tuple {
+            self.sema.intern_tuple(sfields)
+        } else {
+            let mut sinfo = StructInfo {
+                name: format!("anon_struct_{}", self.locals.len()),
+                layout: ContainerLayout::Auto,
+                backing_ty: None,
+                is_tuple,
+                fields: sfields,
+                size: 0,
+                align: 1,
+                container_id: None,
+            };
+            self.sema.types.layout_struct(&mut sinfo);
+            self.sema.types.alloc_struct(sinfo)
         };
-        self.sema.types.layout_struct(&mut sinfo);
-        let sty = self.sema.types.alloc_struct(sinfo);
         HirExpr {
             kind: HirExprKind::StructInit(hir_fields),
             ty: sty,
@@ -8414,41 +8407,30 @@ impl<'a> FnAnalyzer<'a> {
                     "mulWithOverflow" => HirOverflowOp::Mul,
                     _ => HirOverflowOp::Shl,
                 };
-                let mut sinfo = StructInfo {
-                    name: String::from("overflow_tuple"),
-                    layout: ContainerLayout::Auto,
-                    backing_ty: None,
-                    is_tuple: true,
-                    fields: vec![
-                        StructFieldInfo {
-                            name: String::from("0"),
-                            ty: lty,
-                            is_comptime: false,
-                            offset: 0,
-                            bit_offset: 0,
-                            bit_width: 0,
-                            align: 0,
-                            default_expr: None,
-                            comptime_val_idx: None,
-                        },
-                        StructFieldInfo {
-                            name: String::from("1"),
-                            ty: TypeId::U1,
-                            is_comptime: false,
-                            offset: 0,
-                            bit_offset: 0,
-                            bit_width: 0,
-                            align: 0,
-                            default_expr: None,
-                            comptime_val_idx: None,
-                        },
-                    ],
-                    size: 0,
-                    align: 1,
-                    container_id: None,
-                };
-                self.sema.types.layout_struct(&mut sinfo);
-                let tuple_ty = self.sema.types.alloc_struct(sinfo);
+                let tuple_ty = self.sema.intern_tuple(vec![
+                    StructFieldInfo {
+                        name: String::from("0"),
+                        ty: lty,
+                        is_comptime: false,
+                        offset: 0,
+                        bit_offset: 0,
+                        bit_width: 0,
+                        align: 0,
+                        default_expr: None,
+                        comptime_val_idx: None,
+                    },
+                    StructFieldInfo {
+                        name: String::from("1"),
+                        ty: TypeId::U1,
+                        is_comptime: false,
+                        offset: 0,
+                        bit_offset: 0,
+                        bit_width: 0,
+                        align: 0,
+                        default_expr: None,
+                        comptime_val_idx: None,
+                    },
+                ]);
                 return HirExpr {
                     kind: HirExprKind::OverflowOp {
                         op,

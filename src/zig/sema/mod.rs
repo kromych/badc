@@ -196,6 +196,8 @@ pub struct Sema {
     pub fn_pending_bodies: Vec<PendingFnBody>,
     pub heap: ComptimeHeap,
     pub comptime_defaults: Vec<TypedComptime>,
+    /// Tuple types by their field types and comptime field values.
+    tuple_types: BTreeMap<Vec<(TypeId, Option<ComptimeKey>)>, TypeId>,
     pub errors_map: BTreeMap<String, u16>,
     pub errors_list: Vec<String>,
     pub hir_globals: Vec<HirGlobal>,
@@ -275,6 +277,7 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
         fn_pending_bodies: Vec::new(),
         heap: ComptimeHeap::default(),
         comptime_defaults: Vec::new(),
+        tuple_types: BTreeMap::new(),
         errors_map: BTreeMap::new(),
         errors_list: Vec::new(),
         hir_globals: Vec::new(),
@@ -380,6 +383,43 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
 }
 
 impl Sema {
+    /// The tuple type with `fields`: equal to every tuple with the same field
+    /// types and comptime field values, as Zig's InternPool keys tuple types.
+    pub fn intern_tuple(&mut self, fields: Vec<StructFieldInfo>) -> TypeId {
+        let key: Vec<_> = (fields.iter())
+            .map(|f| {
+                let ct = f.comptime_val_idx.filter(|_| f.is_comptime);
+                (f.ty, ct.map(|i| self.comptime_defaults[i].val.to_key()))
+            })
+            .collect();
+        if let Some(&ty) = self.tuple_types.get(&key) {
+            return ty;
+        }
+        let names: Vec<String> = (fields.iter())
+            .map(|f| match f.is_comptime {
+                true => format!("comptime {}", self.types.type_name(f.ty)),
+                false => self.types.type_name(f.ty),
+            })
+            .collect();
+        let mut sinfo = StructInfo {
+            name: match names.is_empty() {
+                true => String::from("struct {}"),
+                false => format!("struct {{ {} }}", names.join(", ")),
+            },
+            layout: ContainerLayout::Auto,
+            backing_ty: None,
+            is_tuple: true,
+            fields,
+            size: 0,
+            align: 1,
+            container_id: None,
+        };
+        self.types.layout_struct(&mut sinfo);
+        let ty = self.types.alloc_struct(sinfo);
+        self.tuple_types.insert(key, ty);
+        ty
+    }
+
     pub fn err(&mut self, file: FileId, span: Span, msg: impl Into<String>) {
         if self.diagnostics.len() < 32 {
             let mut e = ZigError::new(Phase::Sema, span, msg);

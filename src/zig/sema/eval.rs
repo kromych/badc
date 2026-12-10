@@ -1837,23 +1837,21 @@ impl Sema {
                     other => return other,
                 };
                 let inner_ty = match self.types.get(lv.ty) {
-                    TypeKind::Optional(c) => *c,
-                    _ => lv.ty,
+                    TypeKind::Optional(c) => Some(*c),
+                    TypeKind::Null => None,
+                    _ => Some(lv.ty),
                 };
                 return match lv.val {
                     ComptimeVal::Optional(Some(inner)) => {
-                        EvalFlow::Value(TypedComptime::new(inner_ty, *inner))
+                        EvalFlow::Value(TypedComptime::new(inner_ty.unwrap_or(lv.ty), *inner))
                     }
-                    ComptimeVal::Optional(None) | ComptimeVal::Null => self.eval_expr_flow(
-                        file,
-                        cid,
-                        frame,
-                        rhs_expr,
-                        target_ty.or(Some(inner_ty)),
-                    ),
-                    ComptimeVal::RuntimeValue => {
-                        EvalFlow::Value(TypedComptime::new(inner_ty, ComptimeVal::RuntimeValue))
+                    ComptimeVal::Optional(None) | ComptimeVal::Null => {
+                        self.eval_expr_flow(file, cid, frame, rhs_expr, target_ty.or(inner_ty))
                     }
+                    ComptimeVal::RuntimeValue => EvalFlow::Value(TypedComptime::new(
+                        inner_ty.unwrap_or(lv.ty),
+                        ComptimeVal::RuntimeValue,
+                    )),
                     _ => EvalFlow::Value(lv),
                 };
             }

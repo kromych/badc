@@ -3130,3 +3130,31 @@ pub fn main() u8 {
         42,
     );
 }
+
+#[test]
+fn orelse_takes_its_right_operand_for_null_and_a_null_c_pointer() {
+    run_zig_both(
+        r#"
+var g: u8 = 7;
+fn get(n: bool) [*c]u8 {
+    return if (n) null else &g;
+}
+pub fn main() u8 {
+    const x: i32 = null orelse 1;
+    const y = (null orelse @as(i32, 2)) + 3;
+    var fallback: u8 = 30;
+    _ = &fallback;
+    const a: [*c]u8 = get(true) orelse &fallback;
+    const b: [*c]u8 = get(false) orelse &fallback;
+    return @intCast(x + y + a[0] + b[0] - 1);
+}
+"#,
+        42,
+    );
+    let errs = compile_errors("pub fn main() u8 { var v: u8 = 5; _ = &v; return v orelse 1; }");
+    assert!(
+        errs.iter()
+            .any(|e| e.message.contains("expected optional type, found `u8`")),
+        "{errs:?}"
+    );
+}

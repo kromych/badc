@@ -2565,9 +2565,17 @@ impl<'a> FnAnalyzer<'a> {
         // `orelse`: `opt orelse default`
         if op == BinaryOp::Orelse {
             let l = self.check_expr(lhs_expr, None);
-            let inner_ty = match self.sema.types.get(l.ty) {
-                TypeKind::Optional(c) => *c,
-                _ => return l,
+            // An optional or a C pointer; `null orelse b` is `b`.
+            let (inner_ty, c_ptr) = match self.sema.types.get(l.ty) {
+                TypeKind::Optional(c) => (*c, false),
+                TypeKind::Pointer(p) if p.size == PtrSize::C => (l.ty, true),
+                TypeKind::Null => return self.check_expr(rhs_expr, target_ty),
+                _ => {
+                    let name = self.sema.types.type_name(l.ty);
+                    let msg = format!("expected optional type, found `{name}`");
+                    self.sema.err(self.file, span, msg);
+                    return self.void_expr(span);
+                }
             };
             let tmp = self.alloc_local(String::from("__orelse"), l.ty, false, None, span);
             let r = self.check_expr(rhs_expr, target_ty.or(Some(inner_ty)));
@@ -2576,31 +2584,58 @@ impl<'a> FnAnalyzer<'a> {
             } else {
                 self.sema.peer_type(inner_ty, r.ty)
             };
-            let unwrap = self.coerce_hir(
+            let held = HirExpr {
+                kind: HirExprKind::Local(tmp),
+                ty: l.ty,
+                span,
+            };
+            let unwrapped = if c_ptr {
+                held.clone()
+            } else {
+                let kind = HirExprKind::OptionalUnwrap(Box::new(held.clone()));
                 HirExpr {
-                    kind: HirExprKind::OptionalUnwrap(Box::new(HirExpr {
-                        kind: HirExprKind::Local(tmp),
-                        ty: l.ty,
-                        span,
-                    })),
+                    kind,
                     ty: inner_ty,
                     span,
-                },
-                res_ty,
-            );
+                }
+            };
+            let unwrap = self.coerce_hir(unwrapped, res_ty);
             let r_coerced = if r.ty == TypeId::NORETURN {
                 r
             } else {
                 self.coerce_hir(r, res_ty)
             };
-            let cond = HirExpr {
-                kind: HirExprKind::OptionalIsSome(Box::new(HirExpr {
-                    kind: HirExprKind::Local(tmp),
-                    ty: l.ty,
+            let cond = if c_ptr {
+                let addr = HirExprKind::Cast {
+                    kind: HirCastKind::PtrToInt,
+                    operand: Box::new(held),
+                };
+                let zero = HirExpr {
+                    kind: HirExprKind::Int(0),
+                    ty: TypeId::USIZE,
                     span,
-                })),
-                ty: TypeId::BOOL,
-                span,
+                };
+                let kind = HirExprKind::Binary {
+                    op: HirBinOp::Ne,
+                    lhs: Box::new(HirExpr {
+                        kind: addr,
+                        ty: TypeId::USIZE,
+                        span,
+                    }),
+                    rhs: Box::new(zero),
+                };
+                HirExpr {
+                    kind,
+                    ty: TypeId::BOOL,
+                    span,
+                }
+            } else {
+                let kind = HirExprKind::OptionalIsSome(Box::new(held));
+                HirExpr {
+                    kind,
+                    ty: TypeId::BOOL,
+                    span,
+                }
             };
             return HirExpr {
                 kind: HirExprKind::Block(HirBlock {

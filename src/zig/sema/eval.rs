@@ -33,6 +33,18 @@ pub enum EvalFlow {
     Err,
 }
 
+/// The flow out of a loop labeled `label`: a `break` to it from the loop's
+/// `else` branch gives the loop's value.
+fn loop_flow(flow: EvalFlow, label: Option<&str>) -> EvalFlow {
+    match flow {
+        EvalFlow::Break {
+            label: Some(l),
+            value,
+        } if label == Some(l.as_str()) => EvalFlow::Value(value),
+        other => other,
+    }
+}
+
 /// Comptime local variable binding (either immutable value or mutable heap slot).
 #[derive(Debug, Clone)]
 pub(crate) enum LocalSlot {
@@ -854,19 +866,22 @@ impl Sema {
                 else_capture,
                 else_expr,
                 ..
-            } => self.eval_comptime_while(
-                file,
-                cid,
-                frame,
-                label.as_deref(),
-                cond,
-                capture.as_ref(),
-                cont,
-                body,
-                else_capture.as_ref(),
-                else_expr,
-                target_ty,
-            ),
+            } => {
+                let flow = self.eval_comptime_while(
+                    file,
+                    cid,
+                    frame,
+                    label.as_deref(),
+                    cond,
+                    capture.as_ref(),
+                    cont,
+                    body,
+                    else_capture.as_ref(),
+                    else_expr,
+                    target_ty,
+                );
+                loop_flow(flow, label.as_deref())
+            }
             ExprKind::For {
                 label,
                 inputs,
@@ -874,17 +889,20 @@ impl Sema {
                 body,
                 else_expr,
                 ..
-            } => self.eval_comptime_for(
-                file,
-                cid,
-                frame,
-                label.as_deref(),
-                &inputs,
-                &captures,
-                body,
-                else_expr,
-                target_ty,
-            ),
+            } => {
+                let flow = self.eval_comptime_for(
+                    file,
+                    cid,
+                    frame,
+                    label.as_deref(),
+                    &inputs,
+                    &captures,
+                    body,
+                    else_expr,
+                    target_ty,
+                );
+                loop_flow(flow, label.as_deref())
+            }
             ExprKind::Switch {
                 label,
                 cond,

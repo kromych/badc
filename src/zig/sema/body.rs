@@ -4155,6 +4155,44 @@ impl<'a> FnAnalyzer<'a> {
 
     /// The block labeled `id` that yields `res` and the values of the breaks
     /// to it, which have the type `break_ty`.
+    /// The `else` branch `e` of a loop labeled `label`. A `break :label`
+    /// there leaves the loop and an unlabeled `break` an enclosing loop, so
+    /// the branch is checked in a labeled scope that is not a loop scope.
+    /// Returns the branch and, when it breaks to the label, the label's id
+    /// and break type, for `labeled_value` around the loop.
+    fn check_loop_else(
+        &mut self,
+        label: Option<&str>,
+        e: ExprId,
+        target_ty: Option<TypeId>,
+        break_ty: Option<TypeId>,
+    ) -> (HirExpr, Option<(u32, Option<TypeId>)>) {
+        let Some(name) = label else {
+            return (self.check_expr(e, target_ty), None);
+        };
+        let id = self.sema.fresh_label();
+        let mut sc = Scope::new();
+        sc.label = Some((String::from(name), id));
+        sc.break_ty = break_ty;
+        self.scopes.push(sc);
+        let h = self.check_expr(e, target_ty);
+        let sc = self.scopes.pop().unwrap();
+        (h, sc.broken.then_some((id, sc.break_ty)))
+    }
+
+    /// `res`, the loop the `else` branch of which breaks as `brk` says.
+    fn loop_with_else_breaks(
+        &mut self,
+        res: HirExpr,
+        brk: Option<(u32, Option<TypeId>)>,
+        span: Span,
+    ) -> HirExpr {
+        match brk {
+            Some((id, ty)) => self.labeled_value(id, ty, res, span),
+            None => res,
+        }
+    }
+
     fn labeled_value(
         &mut self,
         id: u32,
@@ -4790,9 +4828,12 @@ impl<'a> FnAnalyzer<'a> {
                 }
             }
             let popped = self.scopes.pop().unwrap();
-            let else_hir = else_expr
-                .filter(|_| !exited)
-                .map(|ee| self.check_expr(ee, target_ty));
+            let mut else_brk = None;
+            let else_hir = else_expr.filter(|_| !exited).map(|ee| {
+                let (h, brk) = self.check_loop_else(label, ee, target_ty, popped.break_ty);
+                else_brk = brk;
+                h
+            });
             let bty = match (popped.break_ty, else_hir.as_ref()) {
                 (Some(bt), Some(eh)) => self.sema.peer_type(bt, eh.ty),
                 (Some(bt), None) => bt,
@@ -4806,7 +4847,7 @@ impl<'a> FnAnalyzer<'a> {
                     eh
                 })
             });
-            return HirExpr {
+            let res = HirExpr {
                 kind: HirExprKind::Block(HirBlock {
                     label: Some(lid),
                     stmts,
@@ -4817,6 +4858,7 @@ impl<'a> FnAnalyzer<'a> {
                 ty: bty,
                 span,
             };
+            return self.loop_with_else_breaks(res, else_brk, span);
         }
         let lid = self.sema.fresh_label();
         let mut sc = Scope::new();
@@ -5084,10 +5126,10 @@ impl<'a> FnAnalyzer<'a> {
 
         let cont = cont.or_else(|| cont_expr.map(|ce| Box::new(self.check_expr(ce, None))));
         let popped = self.scopes.pop().unwrap();
+        let mut else_brk = None;
         let else_hir = else_expr.map(|ee| {
-            if let (Some(ec), Some(eloc)) = (else_capture, err_else_local)
-                && ec.name != "_"
-            {
+            let capture = (else_capture.zip(err_else_local)).filter(|(ec, _)| ec.name != "_");
+            if let Some((ec, eloc)) = capture {
                 self.scopes.push(Scope::new());
                 self.bind_local(
                     ec.name.clone(),
@@ -5097,12 +5139,13 @@ impl<'a> FnAnalyzer<'a> {
                         comptime_val: None,
                     },
                 );
-                let eb = self.check_expr(ee, target_ty);
-                self.scopes.pop();
-                Box::new(eb)
-            } else {
-                Box::new(self.check_expr(ee, target_ty))
             }
+            let (eb, brk) = self.check_loop_else(label, ee, target_ty, popped.break_ty);
+            if capture.is_some() {
+                self.scopes.pop();
+            }
+            else_brk = brk;
+            Box::new(eb)
         });
         // A loop whose condition is `true` and that nothing breaks out of never completes.
         let endless = matches!(cond_bool.kind, HirExprKind::Bool(true)) && !popped.broken;
@@ -5114,7 +5157,7 @@ impl<'a> FnAnalyzer<'a> {
             popped.break_ty.unwrap_or(TypeId::VOID)
         };
 
-        HirExpr {
+        let res = HirExpr {
             kind: HirExprKind::While {
                 label: lid,
                 cond: Box::new(cond_bool),
@@ -5124,7 +5167,8 @@ impl<'a> FnAnalyzer<'a> {
             },
             ty: res_ty,
             span,
-        }
+        };
+        self.loop_with_else_breaks(res, else_brk, span)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -5516,10 +5560,15 @@ impl<'a> FnAnalyzer<'a> {
             ty: TypeId::VOID,
             span,
         };
-        let else_hir = else_expr.map(|ee| Box::new(self.check_expr(ee, target_ty)));
+        let mut else_brk = None;
+        let else_hir = else_expr.map(|ee| {
+            let (h, brk) = self.check_loop_else(label, ee, target_ty, popped.break_ty);
+            else_brk = brk;
+            Box::new(h)
+        });
         let res_ty = popped.break_ty.unwrap_or(TypeId::VOID);
 
-        HirExpr {
+        let res = HirExpr {
             kind: HirExprKind::Block(HirBlock {
                 label: None,
                 stmts: init_stmts,
@@ -5549,7 +5598,8 @@ impl<'a> FnAnalyzer<'a> {
             }),
             ty: res_ty,
             span,
-        }
+        };
+        self.loop_with_else_breaks(res, else_brk, span)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -5918,11 +5968,14 @@ impl<'a> FnAnalyzer<'a> {
             }));
         }
         let popped = self.scopes.pop().unwrap();
-        let else_hir = else_expr
-            .filter(|_| !exited)
-            .map(|ee| Box::new(self.check_expr(ee, target_ty)));
+        let mut else_brk = None;
+        let else_hir = else_expr.filter(|_| !exited).map(|ee| {
+            let (h, brk) = self.check_loop_else(label, ee, target_ty, popped.break_ty);
+            else_brk = brk;
+            Box::new(h)
+        });
         let res_ty = popped.break_ty.unwrap_or(TypeId::VOID);
-        HirExpr {
+        let res = HirExpr {
             kind: HirExprKind::Block(HirBlock {
                 label: Some(lid),
                 stmts,
@@ -5932,7 +5985,8 @@ impl<'a> FnAnalyzer<'a> {
             }),
             ty: res_ty,
             span,
-        }
+        };
+        self.loop_with_else_breaks(res, else_brk, span)
     }
 
     fn check_switch(

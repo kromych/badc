@@ -2718,3 +2718,34 @@ pub fn main() u8 {
         12 + 80 + 7 + 13 + 1 + 14 - 60,
     );
 }
+
+#[test]
+fn a_break_from_a_loops_else_branch_leaves_the_loop() {
+    run_zig_both(
+        r#"
+fn find(arr: []const u32, x: u32) bool {
+    return label: for (arr) |y| {
+        if (y == x) break :label false;
+    } else {
+        break :label true;
+    };
+}
+fn count(n: u32) u32 {
+    var i: u32 = 0;
+    return w: while (i < n) : (i += 1) {
+        if (i == 100) break :w 0;
+    } else {
+        break :w i + 1;
+    };
+}
+pub fn main() u8 {
+    const arr: []const u32 = &.{ 1, 3, 10 };
+    if (!find(arr, 5) or find(arr, 3)) return 1;
+    if (comptime !find(&.{ 1, 3, 10 }, 5)) return 2;
+    if (count(4) != 5 or comptime count(4) != 5) return 3;
+    return 42;
+}
+"#,
+        42,
+    );
+}

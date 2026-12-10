@@ -2624,54 +2624,14 @@ impl<'a> FnAnalyzer<'a> {
                 ty: l.ty,
                 span,
             };
-            let unwrapped = if c_ptr {
-                held.clone()
-            } else {
-                let kind = HirExprKind::OptionalUnwrap(Box::new(held.clone()));
-                HirExpr {
-                    kind,
-                    ty: inner_ty,
-                    span,
-                }
-            };
+            let unwrapped = self.payload_hir(held.clone(), inner_ty, c_ptr, span);
             let unwrap = self.coerce_hir(unwrapped, res_ty);
             let r_coerced = if r.ty == TypeId::NORETURN {
                 r
             } else {
                 self.coerce_hir(r, res_ty)
             };
-            let cond = if c_ptr {
-                let addr = HirExprKind::Cast {
-                    kind: HirCastKind::PtrToInt,
-                    operand: Box::new(held),
-                };
-                let zero = HirExpr {
-                    kind: HirExprKind::Int(0),
-                    ty: TypeId::USIZE,
-                    span,
-                };
-                let kind = HirExprKind::Binary {
-                    op: HirBinOp::Ne,
-                    lhs: Box::new(HirExpr {
-                        kind: addr,
-                        ty: TypeId::USIZE,
-                        span,
-                    }),
-                    rhs: Box::new(zero),
-                };
-                HirExpr {
-                    kind,
-                    ty: TypeId::BOOL,
-                    span,
-                }
-            } else {
-                let kind = HirExprKind::OptionalIsSome(Box::new(held));
-                HirExpr {
-                    kind,
-                    ty: TypeId::BOOL,
-                    span,
-                }
-            };
+            let cond = self.non_null_hir(held, c_ptr, span);
             return HirExpr {
                 kind: HirExprKind::Block(HirBlock {
                     label: None,
@@ -4734,6 +4694,50 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
+    /// Whether the optional, or with `c_ptr` the C pointer, `v` is not null.
+    fn non_null_hir(&self, v: HirExpr, c_ptr: bool, span: Span) -> HirExpr {
+        let kind = if c_ptr {
+            let addr = HirExprKind::Cast {
+                kind: HirCastKind::PtrToInt,
+                operand: Box::new(v),
+            };
+            let lhs = Box::new(HirExpr {
+                kind: addr,
+                ty: TypeId::USIZE,
+                span,
+            });
+            let rhs = Box::new(HirExpr {
+                kind: HirExprKind::Int(0),
+                ty: TypeId::USIZE,
+                span,
+            });
+            HirExprKind::Binary {
+                op: HirBinOp::Ne,
+                lhs,
+                rhs,
+            }
+        } else {
+            HirExprKind::OptionalIsSome(Box::new(v))
+        };
+        HirExpr {
+            kind,
+            ty: TypeId::BOOL,
+            span,
+        }
+    }
+
+    /// The payload of the optional, or with `c_ptr` the C pointer, `v`.
+    fn payload_hir(&self, v: HirExpr, inner: TypeId, c_ptr: bool, span: Span) -> HirExpr {
+        match c_ptr {
+            true => v,
+            false => HirExpr {
+                kind: HirExprKind::OptionalUnwrap(Box::new(v)),
+                ty: inner,
+                span,
+            },
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn check_if(
         &mut self,
@@ -4804,7 +4808,13 @@ impl<'a> FnAnalyzer<'a> {
                 self.void_expr(span)
             };
         }
-        match self.sema.types.get(cond.ty).clone() {
+        // A C pointer's payload is the pointer, known not null.
+        let c_ptr = capture.is_some() && self.sema.types.is_c_ptr(cond.ty);
+        let kind = match c_ptr {
+            true => TypeKind::Optional(cond.ty),
+            false => self.sema.types.get(cond.ty).clone(),
+        };
+        match kind {
             TypeKind::Optional(inner_ty) => {
                 // `if (opt) |val|` or `if (opt) |*ptr|`
                 let is_ptr_cap = capture.is_some_and(|c| c.is_ptr);
@@ -4825,11 +4835,7 @@ impl<'a> FnAnalyzer<'a> {
                         ty: cond.ty,
                         span,
                     };
-                    let cbool = HirExpr {
-                        kind: HirExprKind::OptionalIsSome(Box::new(deref.clone())),
-                        ty: TypeId::BOOL,
-                        span,
-                    };
+                    let cbool = self.non_null_hir(deref.clone(), c_ptr, span);
                     (
                         cbool,
                         deref,
@@ -4846,11 +4852,7 @@ impl<'a> FnAnalyzer<'a> {
                         ty: cond.ty,
                         span,
                     };
-                    let cbool = HirExpr {
-                        kind: HirExprKind::OptionalIsSome(Box::new(lref.clone())),
-                        ty: TypeId::BOOL,
-                        span,
-                    };
+                    let cbool = self.non_null_hir(lref.clone(), c_ptr, span);
                     (
                         cbool,
                         lref,
@@ -4867,11 +4869,7 @@ impl<'a> FnAnalyzer<'a> {
                 if let Some(cap) = capture
                     && cap.name != "_"
                 {
-                    let unwrap = HirExpr {
-                        kind: HirExprKind::OptionalUnwrap(Box::new(opt_ref_expr)),
-                        ty: inner_ty,
-                        span,
-                    };
+                    let unwrap = self.payload_hir(opt_ref_expr, inner_ty, c_ptr, span);
                     let (cap_ty, cap_init) = if cap.is_ptr {
                         let pty = self.sema.types.intern_one_ptr(inner_ty, false);
                         (
@@ -5290,7 +5288,12 @@ impl<'a> FnAnalyzer<'a> {
         // The continue expression sees the payload capture, so a capturing
         // arm checks it in the capture's scope.
         let mut cont = None;
-        let (cond_bool, body_wrapped) = match self.sema.types.get(cond_raw.ty).clone() {
+        let c_ptr = capture.is_some() && self.sema.types.is_c_ptr(cond_raw.ty);
+        let kind = match c_ptr {
+            true => TypeKind::Optional(cond_raw.ty),
+            false => self.sema.types.get(cond_raw.ty).clone(),
+        };
+        let (cond_bool, body_wrapped) = match kind {
             TypeKind::Optional(inner_ty) => {
                 // `while (opt) |val| : (cont) body` or `while (opt) |*ptr| : (cont) body`
                 let cap_is_ptr = capture.is_some_and(|c| c.is_ptr);
@@ -5318,11 +5321,7 @@ impl<'a> FnAnalyzer<'a> {
                                 }),
                                 span,
                             }],
-                            result: Some(Box::new(HirExpr {
-                                kind: HirExprKind::OptionalIsSome(Box::new(deref.clone())),
-                                ty: TypeId::BOOL,
-                                span,
-                            })),
+                            result: Some(Box::new(self.non_null_hir(deref.clone(), c_ptr, span))),
                             ty: TypeId::BOOL,
                             span,
                         }),
@@ -5346,11 +5345,7 @@ impl<'a> FnAnalyzer<'a> {
                                 value: Some(cond_raw),
                                 span,
                             }],
-                            result: Some(Box::new(HirExpr {
-                                kind: HirExprKind::OptionalIsSome(Box::new(lref.clone())),
-                                ty: TypeId::BOOL,
-                                span,
-                            })),
+                            result: Some(Box::new(self.non_null_hir(lref.clone(), c_ptr, span))),
                             ty: TypeId::BOOL,
                             span,
                         }),
@@ -5364,11 +5359,7 @@ impl<'a> FnAnalyzer<'a> {
                 if let Some(cap) = capture
                     && cap.name != "_"
                 {
-                    let unwrap = HirExpr {
-                        kind: HirExprKind::OptionalUnwrap(Box::new(opt_ref_expr)),
-                        ty: inner_ty,
-                        span,
-                    };
+                    let unwrap = self.payload_hir(opt_ref_expr, inner_ty, c_ptr, span);
                     let (cap_ty, cap_init) = if cap.is_ptr {
                         let pty = self.sema.types.intern_one_ptr(inner_ty, false);
                         (

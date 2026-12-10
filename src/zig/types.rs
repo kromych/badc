@@ -988,6 +988,11 @@ impl TypeTable {
         }
     }
 
+    /// Whether `id` is a C pointer `[*c]T`.
+    pub fn is_c_ptr(&self, id: TypeId) -> bool {
+        matches!(self.get(id), TypeKind::Pointer(p) if p.size == PtrSize::C)
+    }
+
     pub fn type_name(&self, id: TypeId) -> String {
         match id {
             TypeId::VOID => return String::from("void"),

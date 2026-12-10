@@ -3534,3 +3534,25 @@ pub fn main() u8 {
         0,
     );
 }
+
+#[test]
+fn if_and_while_take_the_payload_of_a_c_pointer() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var x: u8 = 5;
+    var p: [*c]u8 = &x;
+    _ = &p;
+    var r: u8 = 0;
+    if (p) |q| { if (q.* != 5) r |= 1; } else r |= 2;
+    var n: [*c]u8 = null;
+    _ = &n;
+    if (n) |_| { r |= 4; }
+    while (p) |q| : (p = null) { q.* += 1; }
+    if (x != 6) r |= 8;
+    return r;
+}
+"#,
+        0,
+    );
+}

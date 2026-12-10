@@ -684,6 +684,7 @@ impl Sema {
                                 dexpr,
                                 Some(fty),
                             ) {
+                                let v = self.coerce_comptime(file, f.span, v, fty);
                                 let cidx = self.comptime_defaults.len();
                                 self.comptime_defaults.push(v);
                                 Some(cidx)

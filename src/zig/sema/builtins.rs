@@ -1760,6 +1760,7 @@ impl Sema {
             let comptime_val_idx = match f.default {
                 Some(d) => {
                     let v = self.eval_comptime_with_target(file, cid, env, d, Some(ty))?;
+                    let v = self.coerce_comptime(file, f.span, v, ty);
                     self.comptime_defaults.push(v);
                     Some(self.comptime_defaults.len() - 1)
                 }

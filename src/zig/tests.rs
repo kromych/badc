@@ -5171,3 +5171,36 @@ pub fn main() u8 {
         42,
     );
 }
+
+/// A field's default value takes the field's type: a function becomes a
+/// pointer to it, in a local, a global and the target of `&.{...}`.
+#[test]
+fn a_function_default_of_a_pointer_field_is_its_address() {
+    run_zig_both(
+        r#"
+fn dflt() u8 {
+    return 2;
+}
+fn drain() u8 {
+    return 40;
+}
+const VTable = struct { drain: *const fn () u8, flush: *const fn () u8 = dflt };
+const Writer = struct { vtable: *const VTable };
+fn initInterface() Writer {
+    return .{ .vtable = &.{ .drain = drain } };
+}
+const T = struct {
+    w: Writer = initInterface(),
+    const init: T = .{};
+};
+var inst: T = .init;
+pub fn main() u8 {
+    var local: VTable = .{ .drain = drain };
+    _ = &local;
+    if (local.flush() != 2) return 1;
+    return inst.w.vtable.drain() + inst.w.vtable.flush();
+}
+"#,
+        42,
+    );
+}

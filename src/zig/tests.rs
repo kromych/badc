@@ -1606,6 +1606,63 @@ pub fn main() u8 {
     );
 }
 
+/// `bool`, numbers, pointers other than C pointers and structs other than
+/// tuples coerce to no other of these kinds, at run time or at comptime.
+#[test]
+fn a_coercion_between_kinds_zig_never_coerces_is_an_error() {
+    let errs = compile_errors(
+        r#"
+const S = struct { a: u32 };
+const k: bool = 1;
+fn a() u32 {
+    return true;
+}
+fn b() u32 {
+    const s = S{ .a = 1 };
+    return s;
+}
+fn c() bool {
+    return 5;
+}
+fn d() *u32 {
+    return 5;
+}
+fn e(x: u32) S {
+    return x;
+}
+fn f() []const u8 {
+    return 5;
+}
+fn g() ?u8 {
+    const x: u8 = true;
+    return x;
+}
+fn h(p: *u32) usize {
+    return p;
+}
+pub fn main() void {
+    _ = .{ a(), b(), c(), d(), e(1), f(), g(), h(undefined), k };
+}
+"#,
+    );
+    let msgs: Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+    assert_eq!(
+        msgs,
+        [
+            "expected type `bool`, found `comptime_int`",
+            "expected type `u32`, found `bool`",
+            "expected type `u32`, found `root.S`",
+            "expected type `bool`, found `comptime_int`",
+            "expected type `*u32`, found `comptime_int`",
+            "expected type `root.S`, found `u32`",
+            "expected type `[]const u8`, found `comptime_int`",
+            "expected type `u8`, found `bool`",
+            "expected type `usize`, found `*u32`"
+        ],
+        "{errs:?}"
+    );
+}
+
 /// `std.meta.eql` and `std.testing.expectEqual` compare vectors element by
 /// element, as Zig's `meta.eql` reduces `a == b` with `.And`.
 #[test]

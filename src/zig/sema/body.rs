@@ -9484,6 +9484,9 @@ impl<'a> FnAnalyzer<'a> {
                 span,
             };
         }
+        if self.sema.kinds_never_coerce(expr.ty, dst_ty) {
+            self.sema.err_coercion(self.file, span, expr.ty, dst_ty);
+        }
         expr
     }
 }

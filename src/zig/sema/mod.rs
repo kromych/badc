@@ -1562,6 +1562,39 @@ impl Sema {
     }
 
     /// The function type of instance `fid`.
+    /// Whether a value of `src` never coerces to `dst` by their kinds: `bool`,
+    /// numbers, pointers other than C pointers and structs other than tuples
+    /// coerce to no other of these kinds, as Zig's `coerceExtra` has no rule
+    /// for them.
+    pub fn kinds_never_coerce(&self, src: TypeId, dst: TypeId) -> bool {
+        #[derive(PartialEq)]
+        enum Kind {
+            Bool,
+            Number,
+            Pointer,
+            Struct,
+            Other,
+        }
+        let kind = |t: TypeId| match self.types.get(t) {
+            TypeKind::Bool => Kind::Bool,
+            TypeKind::Int { .. }
+            | TypeKind::ComptimeInt
+            | TypeKind::Float { .. }
+            | TypeKind::ComptimeFloat => Kind::Number,
+            TypeKind::Pointer(p) if p.size != PtrSize::C => Kind::Pointer,
+            TypeKind::Struct(s) if !s.is_tuple => Kind::Struct,
+            _ => Kind::Other,
+        };
+        let (s, d) = (kind(src), kind(dst));
+        s != d && s != Kind::Other && d != Kind::Other
+    }
+
+    /// Reports the coercion of a `src` value to `dst` that Zig rejects.
+    pub fn err_coercion(&mut self, file: FileId, span: Span, src: TypeId, dst: TypeId) {
+        let (d, s) = (self.types.type_name(dst), self.types.type_name(src));
+        self.err(file, span, format!("expected type `{d}`, found `{s}`"));
+    }
+
     pub fn is_non_slice_ptr(&self, t: TypeId) -> bool {
         matches!(self.types.get(t), TypeKind::Pointer(p) if p.size != PtrSize::Slice)
     }
@@ -2433,6 +2466,10 @@ impl Sema {
     ) -> TypedComptime {
         if src.ty == dst_ty || dst_ty == TypeId::COMPTIME_INT || dst_ty == TypeId::COMPTIME_FLOAT {
             return src;
+        }
+        if self.kinds_never_coerce(src.ty, dst_ty) {
+            self.err_coercion(_file, span, src.ty, dst_ty);
+            return TypedComptime::new(dst_ty, ComptimeVal::Undef);
         }
         if matches!(src.val, ComptimeVal::Undef) {
             return TypedComptime::new(dst_ty, ComptimeVal::Undef);

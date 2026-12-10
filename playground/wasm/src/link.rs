@@ -340,6 +340,11 @@ fn compile_zig(
         frontend_error(zig_code(e.phase), ordered[k].0, line, &e.message)
     };
 
+    // Every file is in the root's module, whose directory is the root's.
+    let root_dir = ordered
+        .first()
+        .and_then(|(n, _)| n.rsplit_once('/'))
+        .map(|(d, _)| d);
     let mut files: Vec<SourceFile> = Vec::with_capacity(ordered.len());
     let mut path_to_id: BTreeMap<String, FileId> = BTreeMap::new();
     let mut errors: Vec<Diagnostic> = Vec::new();
@@ -354,9 +359,13 @@ fn compile_zig(
                 } else {
                     String::from(stem.strip_suffix(".zig").unwrap_or(stem))
                 };
+                let sub_path = root_dir
+                    .and_then(|d| name.strip_prefix(d)?.strip_prefix('/'))
+                    .unwrap_or(name);
                 files.push(SourceFile {
                     name: mod_name,
                     path: name.to_string(),
+                    sub_path: sub_path.to_string(),
                     ast,
                     line_map: maps[k].clone(),
                 });

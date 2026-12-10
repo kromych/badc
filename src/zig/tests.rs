@@ -4914,3 +4914,26 @@ pub fn main() u8 {
         42,
     );
 }
+
+/// The peer type of three or more operands does not depend on their
+/// order: pointers to arrays of different lengths join a many-item pointer.
+#[test]
+fn peer_resolution_does_not_depend_on_the_order_of_the_peers() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    const m: [*:0]const u8 = "baz";
+    if (@TypeOf("", "a", m) != [*:0]const u8) return 1;
+    if (@TypeOf(m, "foo", "bar") != [*:0]const u8) return 2;
+    if (@TypeOf("fo", "bar") != [:0]const u8) return 3;
+    var a: u8 = 40;
+    var b: u16 = 2;
+    _ = .{ &a, &b };
+    const x = @max(a, b, @as(u8, 1));
+    if (@TypeOf(x) != u16) return 4;
+    return @intCast(x + 2);
+}
+"#,
+        42,
+    );
+}

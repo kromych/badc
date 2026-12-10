@@ -1695,6 +1695,19 @@ impl Sema {
     }
 
     /// Compute Zig peer type resolution over two types.
+    /// The peer type of `tys`, whatever their order. Zig resolves all peers
+    /// at once, so a many-item or C pointer joins pointers to arrays of any
+    /// lengths; it is taken first, before two such pointers meet as a slice.
+    pub fn peer_types(&mut self, tys: &[TypeId]) -> TypeId {
+        let many = |s: &Self, t: TypeId| matches!(s.types.get(t), TypeKind::Pointer(p) if matches!(p.size, PtrSize::Many | PtrSize::C));
+        let (first, rest): (Vec<TypeId>, Vec<TypeId>) = tys.iter().partition(|&&t| many(self, t));
+        let mut res = TypeId::NORETURN;
+        for t in first.into_iter().chain(rest) {
+            res = self.peer_type(res, t);
+        }
+        res
+    }
+
     pub fn peer_type(&mut self, a: TypeId, b: TypeId) -> TypeId {
         if a == b {
             return a;

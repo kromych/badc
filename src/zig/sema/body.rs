@@ -8651,14 +8651,8 @@ impl<'a> FnAnalyzer<'a> {
                         span,
                     };
                 }
-                let mut pty = TypeId::NORETURN;
-                for h in &hargs {
-                    pty = if pty == TypeId::NORETURN {
-                        h.ty
-                    } else {
-                        self.sema.peer_type(pty, h.ty)
-                    };
-                }
+                let tys: Vec<TypeId> = hargs.iter().map(|h| h.ty).collect();
+                let pty = self.sema.peer_types(&tys);
                 let pty = self.sema.default_runtime_type(pty);
                 let hargs: Vec<HirExpr> =
                     hargs.into_iter().map(|h| self.coerce_hir(h, pty)).collect();

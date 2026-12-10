@@ -46,28 +46,21 @@ impl Sema {
                 Some(TypedComptime::new(TypeId::TYPE, ComptimeVal::Type(ty)))
             }
             "TypeOf" => {
-                let mut res_ty = TypeId::NORETURN;
                 let outer = core::mem::replace(&mut self.typeof_operand, true);
                 let vals: Option<Vec<_>> = (args.iter())
                     .map(|&a| self.arg_val(file, cid, frame, a, None))
                     .collect();
                 self.typeof_operand = outer;
+                let mut tys = Vec::new();
                 for cv in vals? {
-                    let ty = if cv.ty == TypeId::TYPE {
-                        if let ComptimeVal::FnTemplate(ref key) = cv.val {
-                            self.fn_template_value(key.clone()).ty
-                        } else {
-                            cv.ty
+                    tys.push(match cv.val {
+                        ComptimeVal::FnTemplate(key) if cv.ty == TypeId::TYPE => {
+                            self.fn_template_value(key).ty
                         }
-                    } else {
-                        cv.ty
-                    };
-                    res_ty = if res_ty == TypeId::NORETURN {
-                        ty
-                    } else {
-                        self.peer_type(res_ty, ty)
-                    };
+                        _ => cv.ty,
+                    });
                 }
+                let mut res_ty = self.peer_types(&tys);
                 if res_ty == TypeId::NORETURN {
                     res_ty = TypeId::VOID;
                 }

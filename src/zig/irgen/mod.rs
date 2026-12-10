@@ -598,6 +598,12 @@ impl<'a> ModuleIrGen<'a> {
             self.emit_test_runner();
             return;
         }
+        // A `main` the program exports, as `std.start` does, is the entry
+        // point itself, and it calls the root's `main`.
+        if let Some(f) = (self.hir.fns.iter()).find(|f| f.is_exported && f.link_name == "main") {
+            self.entry_pc = self.fn_ent_pcs[&f.id];
+            return;
+        }
         let Some(entry_fid) = self.hir.entry_fn else {
             return;
         };

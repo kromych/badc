@@ -5019,3 +5019,17 @@ pub fn main() u8 {
         42,
     );
 }
+
+/// An exported `main` is the program's entry point, as the C runtime calls
+/// it.
+#[test]
+fn an_exported_main_is_the_entry_point() {
+    run_zig_both(
+        r#"
+export fn main() c_int {
+    return 42;
+}
+"#,
+        42,
+    );
+}

@@ -35,6 +35,16 @@ pub enum EvalFlow {
 
 /// The flow out of a loop labeled `label`: a `break` to it from the loop's
 /// `else` branch gives the loop's value.
+/// The sentinel of `a ++ b`: the right operand's, unless the left one has a
+/// different one.
+pub(crate) fn cat_sentinel(lhs: Option<i128>, rhs: Option<i128>) -> Option<i128> {
+    if lhs.is_none() || lhs == rhs {
+        rhs
+    } else {
+        None
+    }
+}
+
 fn loop_flow(flow: EvalFlow, label: Option<&str>) -> EvalFlow {
     match flow {
         EvalFlow::Break {
@@ -260,7 +270,7 @@ impl Sema {
     }
 
     /// The element type, sentinel and pointer-ness of a `++` or `**` operand.
-    fn seq_shape(&self, ty: TypeId) -> (TypeId, Option<i128>, bool) {
+    pub(crate) fn seq_shape(&self, ty: TypeId) -> (TypeId, Option<i128>, bool) {
         match self.types.get(ty) {
             TypeKind::Array(a) => (a.child, a.sentinel, false),
             TypeKind::Pointer(p) => match self.types.get(p.child) {
@@ -1931,7 +1941,7 @@ impl Sema {
             let (elem_ty, sentinel, by_ptr) = if op == BinaryOp::ArrayCat {
                 let (re, rs, rp) = self.seq_shape(rv.ty);
                 let elem = if le == TypeId::COMPTIME_INT { re } else { le };
-                (elem, if ls == rs { ls } else { None }, lp || rp)
+                (elem, cat_sentinel(ls, rs), lp || rp)
             } else {
                 (le, ls, lp)
             };

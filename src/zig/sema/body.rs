@@ -338,6 +338,226 @@ impl<'a> FnAnalyzer<'a> {
     }
 
     /// Evaluate `expr` in a comptime scope, which reports any value it cannot know.
+    /// The comptime value of `expr` when it has one, reporting nothing otherwise.
+    fn speculate_comptime(&mut self, expr: ExprId) -> Option<TypedComptime> {
+        let diags = self.sema.diagnostics.len();
+        self.sema.comptime_stop = None;
+        match self.eval_comptime_live(expr, None) {
+            Some(cv) if !cv.val.holds_runtime() && self.sema.diagnostics.len() == diags => Some(cv),
+            _ => {
+                self.sema.diagnostics.truncate(diags);
+                None
+            }
+        }
+    }
+
+    /// `a ++ b` with an operand known only at run time. Each run-time operand
+    /// is evaluated once into a temporary, and the result is assembled from
+    /// the elements: a tuple when an operand is one, otherwise an array of
+    /// the elements' peer type, or a constant pointer to one when an operand
+    /// is a pointer.
+    fn check_runtime_cat(
+        &mut self,
+        operands: [(ExprId, Option<TypedComptime>); 2],
+        span: Span,
+    ) -> HirExpr {
+        let mut stmts = Vec::new();
+        let mut fields: Vec<(StructFieldInfo, Option<HirExpr>)> = Vec::new();
+        let (mut elem_ty, mut sentinels, mut by_ptr, mut tuple) = (None, Vec::new(), false, false);
+        for (e, known) in operands {
+            let (ty, place) = match known {
+                Some(cv) => (cv.ty, Err(cv)),
+                None => {
+                    let h = self.check_expr(e, None);
+                    let ty = self.runtime_type_of(&h);
+                    let h = self.coerce_hir(h, ty);
+                    let tmp = self.alloc_local(String::from("cat"), ty, false, None, span);
+                    stmts.push(HirStmt::InitLocal {
+                        local: tmp,
+                        value: Some(h),
+                        span,
+                    });
+                    let local = HirExpr {
+                        kind: HirExprKind::Local(tmp),
+                        ty,
+                        span,
+                    };
+                    (ty, Ok(local))
+                }
+            };
+            let tuple_fields = match self.sema.types.get(ty) {
+                TypeKind::Struct(s) if s.is_tuple => Some(s.fields.clone()),
+                _ => None,
+            };
+            if let Some(tf) = tuple_fields {
+                tuple = true;
+                let vals = place.as_ref().err().and_then(|cv| match &cv.val {
+                    ComptimeVal::Struct(v) => Some(v.clone()),
+                    _ => None,
+                });
+                for (i, mut f) in tf.into_iter().enumerate() {
+                    f.name = format!("{}", fields.len());
+                    let h = match (&place, &vals) {
+                        _ if f.is_comptime => None,
+                        (Ok(local), _) => Some(HirExpr {
+                            kind: HirExprKind::Field {
+                                base: Box::new(local.clone()),
+                                field_idx: i,
+                            },
+                            ty: f.ty,
+                            span,
+                        }),
+                        (Err(_), Some(v)) => {
+                            let cv = TypedComptime::new(f.ty, v[i].clone());
+                            Some(self.comptime_to_hir(cv, Some(f.ty), span))
+                        }
+                        (Err(_), None) => None,
+                    };
+                    fields.push((f, h));
+                }
+                continue;
+            }
+            let (ety, sentinel, ptr) = self.sema.seq_shape(ty);
+            let elems: Vec<HirExpr> = match &place {
+                Err(cv) => {
+                    let vals = self.sema.extract_val_list(&cv.val).unwrap_or_default();
+                    vals.into_iter()
+                        .map(|v| self.comptime_to_hir(TypedComptime::new(ety, v), Some(ety), span))
+                        .collect()
+                }
+                Ok(local) => {
+                    let arr = match self.sema.types.get(ty) {
+                        TypeKind::Pointer(p) => p.child,
+                        _ => ty,
+                    };
+                    let TypeKind::Array(a) = self.sema.types.get(arr).clone() else {
+                        let at = self.sema.files[self.file.0 as usize].ast.expr(e).span;
+                        self.sema
+                            .err(self.file, at, "unable to resolve comptime value");
+                        return self.void_expr(span);
+                    };
+                    let base = if ptr {
+                        let k = HirExprKind::Deref(Box::new(local.clone()));
+                        HirExpr {
+                            kind: k,
+                            ty: arr,
+                            span,
+                        }
+                    } else {
+                        local.clone()
+                    };
+                    (0..a.len)
+                        .map(|i| {
+                            let index = HirExpr {
+                                kind: HirExprKind::Int(i128::from(i)),
+                                ty: TypeId::USIZE,
+                                span,
+                            };
+                            let k = HirExprKind::Index {
+                                base: Box::new(base.clone()),
+                                index: Box::new(index),
+                            };
+                            HirExpr {
+                                kind: k,
+                                ty: a.child,
+                                span,
+                            }
+                        })
+                        .collect()
+                }
+            };
+            elem_ty = Some(match elem_ty {
+                None => ety,
+                Some(t) => self.sema.peer_type(t, ety),
+            });
+            sentinels.push(sentinel);
+            by_ptr |= ptr;
+            for h in elems {
+                let f = StructFieldInfo {
+                    name: format!("{}", fields.len()),
+                    ty: ety,
+                    is_comptime: false,
+                    offset: 0,
+                    bit_offset: 0,
+                    bit_width: 0,
+                    align: 0,
+                    default_expr: None,
+                    comptime_val_idx: None,
+                };
+                fields.push((f, Some(h)));
+            }
+        }
+        let (ty, kind) = if tuple {
+            let (sfields, inits): (Vec<_>, Vec<_>) = fields.into_iter().unzip();
+            let inits = inits
+                .into_iter()
+                .enumerate()
+                .filter_map(|(i, h)| Some((i, h?)))
+                .collect();
+            let mut sinfo = StructInfo {
+                name: format!("tuple_{}", self.locals.len()),
+                layout: ContainerLayout::Auto,
+                backing_ty: None,
+                is_tuple: true,
+                fields: sfields,
+                size: 0,
+                align: 1,
+                container_id: None,
+            };
+            self.sema.types.layout_struct(&mut sinfo);
+            (
+                self.sema.types.alloc_struct(sinfo),
+                HirExprKind::StructInit(inits),
+            )
+        } else {
+            let ety = self
+                .sema
+                .default_runtime_type(elem_ty.unwrap_or(TypeId::U8));
+            let sentinel = super::eval::cat_sentinel(sentinels[0], sentinels[1]);
+            let elems = fields
+                .into_iter()
+                .filter_map(|(_, h)| Some(self.coerce_hir(h?, ety)))
+                .collect::<Vec<_>>();
+            let arr = self
+                .sema
+                .types
+                .intern_array(elems.len() as u64, ety, sentinel);
+            (arr, HirExprKind::ArrayInit(elems))
+        };
+        let mut result = HirExpr { kind, ty, span };
+        if by_ptr && !tuple {
+            let tmp = self.alloc_local(String::from("cat"), ty, false, None, span);
+            stmts.push(HirStmt::InitLocal {
+                local: tmp,
+                value: Some(result),
+                span,
+            });
+            let local = HirExpr {
+                kind: HirExprKind::Local(tmp),
+                ty,
+                span,
+            };
+            let pty = self.sema.types.intern_one_ptr(ty, true);
+            result = HirExpr {
+                kind: HirExprKind::AddrOf(Box::new(local)),
+                ty: pty,
+                span,
+            };
+        }
+        let ty = result.ty;
+        HirExpr {
+            kind: HirExprKind::Block(HirBlock {
+                label: None,
+                stmts,
+                result: Some(Box::new(result)),
+                ty,
+                span,
+            }),
+            ty,
+            span,
+        }
+    }
+
     fn eval_comptime_checked(
         &mut self,
         expr: ExprId,
@@ -2230,10 +2450,24 @@ impl<'a> FnAnalyzer<'a> {
         ) {
             let span_of = |s: &Self, e: ExprId| s.sema.files[s.file.0 as usize].ast.expr(e).span;
             let (lspan, rspan) = (span_of(self, lhs_expr), span_of(self, rhs_expr));
-            let (Some(lv), Some(rv)) = (
-                self.eval_comptime_checked(lhs_expr, None, lspan),
-                self.eval_comptime_checked(rhs_expr, None, rspan),
-            ) else {
+            let known = if op == BinaryOp::ArrayCat {
+                match (
+                    self.speculate_comptime(lhs_expr),
+                    self.speculate_comptime(rhs_expr),
+                ) {
+                    (Some(l), Some(r)) => Some((l, r)),
+                    (l, r) => return self.check_runtime_cat([(lhs_expr, l), (rhs_expr, r)], span),
+                }
+            } else {
+                None
+            };
+            let (Some(lv), Some(rv)) = (match known {
+                Some((l, r)) => (Some(l), Some(r)),
+                None => (
+                    self.eval_comptime_checked(lhs_expr, None, lspan),
+                    self.eval_comptime_checked(rhs_expr, None, rspan),
+                ),
+            }) else {
                 return self.void_expr(span);
             };
             return match self.sema.eval_binary_values(self.file, span, op, lv, rv) {

@@ -2982,3 +2982,36 @@ pub fn main() u8 {
         42,
     );
 }
+
+#[test]
+fn runtime_operands_concatenate_by_their_comptime_lengths() {
+    run_zig_both(
+        r#"
+const assert = @import("std").debug.assert;
+fn side(n: *u8) [2]u8 {
+    n.* += 1;
+    return .{ n.*, 9 };
+}
+pub fn main() u8 {
+    var a: [2]u3 = .{ 1, 7 };
+    var b: [3:69]u8 = .{ 200, 225, 255 };
+    _ = .{ &a, &b };
+    const c = a ++ b;
+    comptime assert(@TypeOf(c) == [5:69]u8);
+    if (c[1] != 7 or c[4] != 255 or @as([*]const u8, &c)[5] != 69) return 1;
+    var n: u8 = 0;
+    const d = side(&n) ++ side(&n);
+    if (n != 2 or d[0] != 1 or d[2] != 2) return 2;
+    const p = &a ++ "xy".*;
+    comptime assert(@TypeOf(p) == *const [4:0]u8);
+    if (p[3] != 'y') return 3;
+    var t: struct { u32, []const u8 } = .{ 1, "foo" };
+    _ = &t;
+    const tt = t ++ .{ @as(u8, 5), true };
+    if (tt.len != 4 or tt[0] != 1 or tt[2] != 5 or !tt[3] or tt[1][2] != 'o') return 4;
+    return 42;
+}
+"#,
+        42,
+    );
+}

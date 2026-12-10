@@ -1579,6 +1579,28 @@ pub fn main() u8 {
     );
 }
 
+/// `std.meta.eql` and `std.testing.expectEqual` compare vectors element by
+/// element, as Zig's `meta.eql` reduces `a == b` with `.And`.
+#[test]
+fn std_eql_compares_every_element_of_a_vector() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+pub fn main() u8 {
+    var a: @Vector(3, u32) = .{ 1, 2, 3 };
+    _ = &a;
+    const b: @Vector(3, u32) = .{ 1, 2, 3 };
+    const c: @Vector(3, u32) = .{ 1, 5, 3 };
+    if (!std.meta.eql(a, b)) return 1;
+    if (std.meta.eql(a, c)) return 2;
+    std.testing.expectEqual(b, a) catch return 3;
+    return 0;
+}
+"#,
+        0,
+    );
+}
+
 /// `!v` of a vector of `bool` negates each element and keeps the vector type.
 #[test]
 fn not_of_a_bool_vector_is_a_bool_vector() {

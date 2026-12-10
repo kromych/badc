@@ -2280,6 +2280,7 @@ pub const meta = struct {
                 }
                 return false;
             },
+            .vector => return @reduce(.And, a == b),
             else => return a == b,
         }
     }

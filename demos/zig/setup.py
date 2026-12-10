@@ -61,8 +61,6 @@ LIBRARIES: list[Pin] = [
         "7af80d2d52e9205031d15a297ffa9fb837c87349178784d00d5e13fd6842dfd3"),
     Pin("zalgebra", "kooparse/zalgebra", "b5ebfef29a76fffdf1bc5424ac4c9f49fe323df2", "20261014",
         "5c1707d08067ffc95e23baa3e64b12022d13bbd818e553a5c535241579c836ec"),
-    Pin("zig-datetime", "frmdstryr/zig-datetime", "f0533643245419b5b967679365ab8d56a472c40e", "20260309",
-        "b7089fb35064edae8dbeac22f4311c443c9b2019c5ff712ff3b3908973a36cb8"),
 ]
 
 

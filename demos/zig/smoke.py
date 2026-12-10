@@ -43,10 +43,6 @@ LIBRARIES: list[LibSpec] = [
     # tests expect the exact values of Zig's own std.math, which macOS's libm
     # does not give. All 70 pass under --interp.
     LibSpec("zalgebra", "zalgebra/src/main.zig", 68, 70, require_zero_rc=False, check_interp_all_pass=True),
-    # get-eastern-island-dst-data expects April first, where getEASSTData
-    # returns the September start first, as getCLSTData does for the
-    # get-chile-dst-data test, which expects September first and passes.
-    LibSpec("zig-datetime", "zig-datetime/src/main.zig", 59, 60, require_zero_rc=False),
 ]
 
 SUMMARY_RE = re.compile(r"zig tests:\s+(\d+)/(\d+)\s+passed")

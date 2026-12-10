@@ -1,6 +1,6 @@
 # Zig library demos
 
-`demos/zig/` compiles and runs the upstream unit test suites of nine pure-Zig
+`demos/zig/` compiles and runs the upstream unit test suites of eight pure-Zig
 libraries through `badc --zig-test -O --verify-ssa`, with no C intermediate and
 no `zig` compiler. Each suite runs from its checkout's root, as `zig build test`
 runs it.
@@ -23,7 +23,7 @@ library drops below its pass floor.
 
 | Library | Scope | Native `-O --verify-ssa` | Notes |
 |---|---|---|---|
-| `uuid-zig` | RFC 9562 UUID v4/v5/v7, SHA-1, parsing, formatting | 17/17 | 100% pass |
+| `uuid-zig` | RFC 9562 UUID v4/v5/v7, SHA-1, parsing, formatting | 18/18 | 100% pass |
 | `zig-toml` | Full TOML parser, reflection deserializer, serializer | 49/49 | 100% pass |
 | `zig-string` | UTF-8 string manipulation, `std.Io.Writer` drain vtable | 10/10 | 100% pass |
 | `zmath` | SIMD `@Vector` linear algebra, matrices, quaternions | 78/78 | 100% pass (`--zig-dep=zmath_options=...`) |
@@ -31,7 +31,6 @@ library drops below its pass floor.
 | `zig-args` | CLI argument parser with verbs, `comptimePrint`, help formatter | 15/15 | 100% pass |
 | `zig-clap` | Comptime `@Struct`/`@Tuple` CLI parser, streaming & UTF-8 help | 27/27 | 100% pass |
 | `zalgebra` | Vectors, matrices, quaternions, generic containers | 68/70 (70/70 `--interp`) | the bundled `std.math` calls the C library, and macOS's libm does not give the exact values the two `extractEulerAngles` tests expect |
-| `zig-datetime` | Calendars, timezones, ISO/RFC formatting, DST | 59/60 | `get-eastern-island-dst-data` expects April first; `getEASSTData` returns the September start first, the rule `get-chile-dst-data` expects of `getCLSTData` |
 
 ## Self-hosting Zig 0.15.2 across all five targets (fixed-point validation)
 

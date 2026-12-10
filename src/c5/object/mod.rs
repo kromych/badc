@@ -475,7 +475,7 @@ fn resolve_single_tu_extern_refs(
     }
     build.user_extern_data_refs = kept_data;
 
-    bind_label_calls(build, asm_labels, defs, machine == Machine::Aarch64);
+    bind_label_calls(build, asm_labels, defs, machine == Machine::Aarch64)?;
     for site in core::mem::take(&mut build.user_extern_call_sites) {
         if !weak_names.contains(site.symbol_name.as_str()) {
             return Err(undefined(&site.symbol_name));
@@ -1062,6 +1062,7 @@ pub(crate) mod test_support {
             a64_unwind: Vec::new(),
             reloc_call_sites: Vec::new(),
             user_extern_call_sites: Vec::new(),
+            far_branch_sites: Vec::new(),
             user_extern_data_refs: Vec::new(),
             ssa_line_rows: Vec::new(),
             imports: ResolvedImports::default(),

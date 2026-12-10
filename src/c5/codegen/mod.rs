@@ -2506,6 +2506,12 @@ pub(crate) struct Build {
     /// field untouched.
     #[allow(dead_code)] // consumed only by the std-only elf_reloc writer
     pub user_extern_call_sites: Vec<UserExternCallSite>,
+    /// Calls and tail branches to code of the unit beyond the branch's
+    /// reach. The `OutputKind::Relocatable` writer leaves each one a
+    /// relocation against the unit's text, which the link routes
+    /// through a range-extension thunk.
+    #[allow(dead_code)] // consumed only by the std-only elf_reloc writer
+    pub far_branch_sites: Vec<FarBranchSite>,
     /// Cross-TU data references. Populated by the SSA emitters
     /// for every `Inst::ImmData(0)` whose value-id appears in
     /// `FunctionSsa::extern_imm_data_refs`. The
@@ -4146,6 +4152,27 @@ pub(crate) struct RelocCallSite {
     /// against the import symbol rather than the call relocation.
     #[allow(dead_code)]
     pub is_addr: bool,
+}
+
+/// A call or tail branch to code of the unit that its displacement field
+/// cannot reach: the AArch64 `b` / `bl` field reaches 128 MiB either way.
+#[derive(Debug, Clone, Copy)]
+#[allow(dead_code)] // consumed only by the std-only elf_reloc writer
+pub(crate) struct FarBranchSite {
+    /// Byte offset within `Build::text` of the branch instruction.
+    pub instr_offset: usize,
+    /// Byte offset within `Build::text` of its target.
+    pub target: usize,
+    /// `true` for `b`, `false` for `bl`.
+    pub is_tail: bool,
+}
+
+/// The error for a branch at `from` whose target at `to` lies beyond its
+/// reach in an image the lowering lays out itself.
+pub(crate) fn branch_beyond_reach(from: usize, to: usize) -> crate::c5::error::C5Error {
+    crate::c5::error::C5Error::internal(alloc::format!(
+        "a branch at .text+{from:#x} cannot reach its target at .text+{to:#x}"
+    ))
 }
 
 /// Cross-TU user-function call site. Same shape as

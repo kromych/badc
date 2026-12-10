@@ -3506,6 +3506,14 @@ impl<'a> RelocWriter<'a> {
             };
             Self::push_rela(&mut table, r_offset, sym_idx, rtype, r_addend);
         }
+        for site in &build.far_branch_sites {
+            let rtype = match site.is_tail {
+                true => R_AARCH64_JUMP26,
+                false => R_AARCH64_CALL26,
+            };
+            let (at, sym) = (site.instr_offset as u64, self.syms.text_sym_idx);
+            Self::push_rela(&mut table, at, sym, rtype, site.target as i64);
+        }
         if self.elf_tls_interop {
             let tls_init_len = self.tls_init_len();
             let extern_sym = |name: &str| {

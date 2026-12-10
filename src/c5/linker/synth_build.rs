@@ -491,6 +491,7 @@ fn synth_program_and_build(
         guard_cf: merged.guard_cf.clone(),
         reloc_call_sites: Vec::new(),
         user_extern_call_sites: Vec::new(),
+        far_branch_sites: Vec::new(),
         user_extern_data_refs: Vec::new(),
         ssa_line_rows: Vec::new(),
         imports,

@@ -447,7 +447,7 @@ pub(crate) fn bind_label_calls(
     labels: &alloc::collections::BTreeMap<String, AsmLabelPlacement>,
     defs: &super::UnitDefs,
     is_a64: bool,
-) {
+) -> Result<(), crate::c5::error::C5Error> {
     for site in core::mem::take(&mut build.user_extern_call_sites) {
         let name = site.symbol_name.as_str();
         let target = match labels.get(name) {
@@ -465,12 +465,15 @@ pub(crate) fn bind_label_calls(
         let at = site.instr_offset;
         if is_a64 {
             let word = u32::from_le_bytes(build.text[at..at + 4].try_into().unwrap());
-            let imm = (((target_off as i64 - at as i64) >> 2) as u32) & 0x03FF_FFFF;
-            let patched = (word & 0xFC00_0000) | imm;
+            let distance = target_off as i64 - at as i64;
+            let patched = super::aarch64::patch::branch26_word(word, distance)
+                .ok_or_else(|| super::branch_beyond_reach(at, target_off))?;
             build.text[at..at + 4].copy_from_slice(&patched.to_le_bytes());
         } else {
-            let rel = target_off as i64 - (at as i64 + 5);
-            build.text[at + 1..at + 5].copy_from_slice(&(rel as i32).to_le_bytes());
+            let rel = i32::try_from(target_off as i64 - (at as i64 + 5))
+                .map_err(|_| super::branch_beyond_reach(at, target_off))?;
+            build.text[at + 1..at + 5].copy_from_slice(&rel.to_le_bytes());
         }
     }
+    Ok(())
 }

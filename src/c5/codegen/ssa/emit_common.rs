@@ -2911,6 +2911,10 @@ pub(crate) trait LowerTarget {
     fn fixup_target_ent_pc(f: &Self::Fixup) -> usize;
     /// The placeholder is a tail branch rather than a call.
     fn fixup_is_tail(f: &Self::Fixup) -> bool;
+    /// Whether a placeholder branch at code offset `from` reaches `to`.
+    fn fixup_reaches(_from: usize, _to: usize) -> bool {
+        true
+    }
 
     /// Patch every placeholder branch with its resolved displacement.
     fn apply_fixups(
@@ -3055,14 +3059,24 @@ fn reported(sink: &mut Sink) -> Result<alloc::vec::Vec<Diagnostic>, crate::c5::e
 
 /// The branch fixups of a lowered unit: a call to a function another unit
 /// defines, or one the linker resolves by name, becomes a call site to
-/// relocate by name, and the rest are patched in place.
+/// relocate by name; one beyond the branch's reach becomes a far site in a
+/// relocatable unit and an error otherwise; the rest are patched in place.
+#[allow(clippy::type_complexity)]
 fn resolve_call_fixups<B: LowerTarget>(
     b: &mut B,
     st: &mut LowerState,
     extern_pc_lookup: &alloc::collections::BTreeMap<usize, &str>,
     reloc_ctx: &super::RelocCalleeCtx,
     pc_extent: usize,
-) -> Result<alloc::vec::Vec<super::UserExternCallSite>, crate::c5::error::C5Error> {
+    relocatable: bool,
+) -> Result<
+    (
+        alloc::vec::Vec<super::UserExternCallSite>,
+        alloc::vec::Vec<super::FarBranchSite>,
+    ),
+    crate::c5::error::C5Error,
+> {
+    let mut far_branch_sites = alloc::vec::Vec::new();
     // Seeded with the inline-asm branch sites whose target this unit does
     // not define; they take the same by-name relocation.
     let mut user_extern_call_sites = core::mem::take(&mut st.asm_extern_call_sites);
@@ -3085,6 +3099,17 @@ fn resolve_call_fixups<B: LowerTarget>(
                     symbol_name: name.into(),
                     is_tail,
                 });
+            } else if let Some(&target) = (st.pc_to_native.get(target_ent_pc))
+                .filter(|&&t| t != usize::MAX && !B::fixup_reaches(instr_offset, t))
+            {
+                if !relocatable {
+                    return Err(super::branch_beyond_reach(instr_offset, target));
+                }
+                far_branch_sites.push(super::FarBranchSite {
+                    instr_offset,
+                    target,
+                    is_tail,
+                });
             } else {
                 out.push(f);
             }
@@ -3092,7 +3117,7 @@ fn resolve_call_fixups<B: LowerTarget>(
         out
     };
     B::apply_fixups(&mut st.code, &resolved_fixups, &st.pc_to_native, pc_extent)?;
-    Ok(user_extern_call_sites)
+    Ok((user_extern_call_sites, far_branch_sites))
 }
 
 /// The fixups of the function addresses a unit takes: the callee's body,
@@ -3729,8 +3754,15 @@ pub(crate) fn lower_unit<B: LowerTarget>(
     // may override -- likewise becomes a by-name call relocation.
     let reloc_ctx =
         super::reloc_callee_ctx(program, &ssa_funcs, &st.pc_to_native, native.output_kind);
-    let user_extern_call_sites =
-        resolve_call_fixups(b, &mut st, &extern_pc_lookup, &reloc_ctx, pc_extent)?;
+    let relocatable = native.output_kind == super::OutputKind::Relocatable;
+    let (user_extern_call_sites, far_branch_sites) = resolve_call_fixups(
+        b,
+        &mut st,
+        &extern_pc_lookup,
+        &reloc_ctx,
+        pc_extent,
+        relocatable,
+    )?;
 
     // Capture the import call sites before the PLT pass rewrites their
     // displacement fields. The `OutputKind::Relocatable` writer reads these
@@ -3860,6 +3892,7 @@ pub(crate) fn lower_unit<B: LowerTarget>(
         },
         reloc_call_sites,
         user_extern_call_sites,
+        far_branch_sites,
         user_extern_data_refs: st.user_extern_data_refs,
         ssa_line_rows: st.ssa_line_rows,
         // `imports` is set by `lower_for` after this returns; the

@@ -4307,6 +4307,10 @@ impl super::ssa::emit_common::LowerTarget for Aarch64Lower {
         matches!(f.kind, BranchKind::B)
     }
 
+    fn fixup_reaches(from: usize, to: usize) -> bool {
+        super::patch::branch26_word(0, to as i64 - from as i64).is_some()
+    }
+
     fn apply_fixups(
         code: &mut [u8],
         fixups: &[Fixup],

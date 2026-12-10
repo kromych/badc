@@ -20042,3 +20042,46 @@ fn both_link_readers_reject_the_same_damaged_object() {
         }
     }
 }
+
+/// One linux-aarch64 unit whose `main` calls `far_fn` across 129 MiB of
+/// code, beyond the 128 MiB a `bl` reaches.
+fn far_call_unit() -> crate::c5::linker::NativeObject {
+    use crate::c5::linker::parse_native_elf;
+    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+
+    let src = "int far_fn(int);\n\
+               int main(void) { return far_fn(41); }\n\
+               void filler(void) { __asm__ volatile(\".space 0x8100000\"); }\n\
+               int far_fn(int x) { return x + 1; }\n";
+    let copts = crate::c5::compiler::CompileOptions::default();
+    let prog = Compiler::with_options(src.to_string(), Target::LinuxAarch64, copts)
+        .compile()
+        .expect("compile");
+    let opts = NativeOptions {
+        output_kind: OutputKind::Relocatable,
+        ..Default::default()
+    };
+    let bytes = emit_native_with_options(&prog, Target::LinuxAarch64, opts).expect("emit");
+    parse_native_elf(&bytes).expect("parse")
+}
+
+#[test]
+fn a_call_beyond_branch_reach_is_left_a_relocation() {
+    use crate::c5::object::elf_reloc_types::R_AARCH64_CALL26;
+    let obj = far_call_unit();
+    let value = |name: &str| {
+        obj.symbols
+            .iter()
+            .find(|s| s.name == name)
+            .expect(name)
+            .value
+    };
+    let (main, far) = (value("main"), value("far_fn"));
+    assert!(
+        (obj.text_relocs.iter()).any(|r| r.rtype == R_AARCH64_CALL26
+            && (main..main + 64).contains(&r.offset)
+            && r.addend == far as i64),
+        "the call beyond reach is a relocation against `far_fn`: {:?}",
+        obj.text_relocs,
+    );
+}

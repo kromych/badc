@@ -1182,7 +1182,7 @@ mod jit_impl {
             defs.entry(name).or_insert(def);
         }
         let labels = fold_asm_sections(&program, &mut build, target, &defs, "the JIT")?;
-        bind_label_calls(&mut build, &labels, &defs, target.is_aarch64());
+        bind_label_calls(&mut build, &labels, &defs, target.is_aarch64())?;
         defs.extend(labels.iter().map(|(name, at)| (name.clone(), at.as_def())));
         bind_jit_unit_refs(&defs, &mut build);
         resolve_jit_asm_sym_targets(&defs, &mut build);

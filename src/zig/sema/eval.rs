@@ -3497,8 +3497,11 @@ impl Sema {
                 EvalFlow::Value(v) => v,
                 other => return other,
             };
-            // A comptime-only field is `comptime`; its type holds its value.
-            let is_comptime = self.types.is_comptime_only(v.ty);
+            // A comptime-known element is a `comptime` field, as the checker
+            // makes it, but for a pointer into a comptime variable.
+            let into_var = matches!(v.val, ComptimeVal::Ptr(ComptimePtr::Slot { .. }));
+            let is_comptime = self.types.is_comptime_only(v.ty)
+                || !(into_var || v.val.holds_runtime() || matches!(v.val, ComptimeVal::Undef));
             let comptime_val_idx = is_comptime.then(|| {
                 self.comptime_defaults.push(v.clone());
                 self.comptime_defaults.len() - 1

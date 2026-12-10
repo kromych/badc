@@ -4543,7 +4543,8 @@ fn TypeOf(x: anytype) type {
 pub fn main() u8 {
     if (TypeOf(&.{}) != @TypeOf(&.{})) return 1;
     if (@TypeOf(&.{}) != *const @TypeOf(.{})) return 2;
-    if (@TypeOf(.{@as(u8, 1)}) != @TypeOf(.{@as(u8, 3)})) return 3;
+    if (@TypeOf(.{@as(u8, 1)}) != @TypeOf(.{@as(u8, 1)})) return 3;
+    if (@TypeOf(.{@as(u8, 1)}) == @TypeOf(.{@as(u8, 3)})) return 7;
     var v: u8 = 1;
     _ = &v;
     if (@TypeOf(.{ v, 2 }) != @TypeOf(.{ v, 2 })) return 4;

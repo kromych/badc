@@ -4153,3 +4153,46 @@ pub fn main() u8 {
         assert_eq!(imported, !target.is_windows(), "{target:?}");
     }
 }
+
+/// A variadic argument passes as Zig's `coerceVarArgParam` takes it: a
+/// float narrower than `f64` as `f64`, an integer as `c_int` or `c_uint`
+/// when one holds it; a literal needs a fixed-size type.
+#[test]
+fn variadic_arguments_widen_to_double_and_c_int() {
+    run_zig_both(
+        r#"
+extern "c" fn snprintf(buf: [*]u8, size: usize, fmt: [*:0]const u8, ...) c_int;
+extern "c" fn strcmp(a: [*:0]const u8, b: [*:0]const u8) c_int;
+pub fn main() u8 {
+    var buf: [64]u8 = undefined;
+    var h: f16 = 0.5;
+    var f: f32 = 1.5;
+    var b: u8 = 200;
+    var s: i16 = -3;
+    var w: u64 = 1 << 40;
+    _ = .{ &h, &f, &b, &s, &w };
+    const n = snprintf(&buf, buf.len, "%.1f %.1f %u %d %llu", h, f, b, s, w);
+    if (n != 28) return 1;
+    if (strcmp(@ptrCast(&buf), "0.5 1.5 200 -3 1099511627776") != 0) return 2;
+    return 42;
+}
+"#,
+        42,
+    );
+    let Err(errs) = compile_source(
+        r#"
+extern "c" fn printf(fmt: [*:0]const u8, ...) c_int;
+pub fn main() void {
+    _ = printf("%d %f", 5, 1.5);
+}
+"#,
+    ) else {
+        panic!("a literal passed to a variadic function compiled");
+    };
+    let msgs: Vec<String> = errs.iter().map(|e| e.message.clone()).collect();
+    assert_eq!(msgs.len(), 2, "{msgs:?}");
+    assert!(
+        msgs.iter()
+            .all(|m| m.contains("must be casted to a fixed-size number type"))
+    );
+}

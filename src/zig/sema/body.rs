@@ -4155,6 +4155,65 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
+    /// The arguments of a call to a function with parameters `params`, each
+    /// coerced to its parameter's type; one past them, of a variadic callee,
+    /// to the type [`Self::vararg_type`] gives it.
+    fn check_call_args(
+        &mut self,
+        params: &[TypeId],
+        is_varargs: bool,
+        arg_exprs: &[ExprId],
+    ) -> Vec<HirExpr> {
+        let mut args = Vec::with_capacity(arg_exprs.len());
+        for (i, &ae) in arg_exprs.iter().enumerate() {
+            let expected = params.get(i).copied();
+            let h = self.check_expr(ae, expected);
+            let dst = match expected {
+                Some(t) => t,
+                None if is_varargs => self.vararg_type(&h),
+                None => self.runtime_type_of(&h),
+            };
+            args.push(self.coerce_hir(h, dst));
+        }
+        args
+    }
+
+    /// The type a variadic argument `h` passes as, after Zig's
+    /// `coerceVarArgParam`: a float narrower than `f64` as `f64`, an integer
+    /// as the first of `c_int`, `c_long` and `c_longlong` of its signedness
+    /// that holds it. A literal or an array is an error.
+    fn vararg_type(&mut self, h: &HirExpr) -> TypeId {
+        let msg = match self.sema.types.get(h.ty) {
+            TypeKind::ComptimeInt | TypeKind::ComptimeFloat => Some(
+                "integer and float literals passed to variadic function must be casted to a fixed-size number type",
+            ),
+            TypeKind::Array(_) => Some("arrays must be passed by reference to variadic function"),
+            _ => None,
+        };
+        if let Some(msg) = msg {
+            self.sema.err(self.file, h.span, msg);
+            return self.runtime_type_of(h);
+        }
+        let types = &self.sema.types;
+        if types.float_bits(h.ty).is_some_and(|b| b < 64) {
+            return TypeId::F64;
+        }
+        if let Some((signed, bits)) = types.int_info(h.ty) {
+            let ranks = [
+                (TypeId::C_INT, TypeId::C_UINT),
+                (TypeId::C_LONG, TypeId::C_ULONG),
+                (TypeId::C_LONGLONG, TypeId::C_ULONGLONG),
+            ];
+            for (s, u) in ranks {
+                let c = if signed { s } else { u };
+                if types.int_info(c).is_some_and(|(_, cb)| bits <= cb) {
+                    return c;
+                }
+            }
+        }
+        h.ty
+    }
+
     fn call_extern_fn(
         &mut self,
         id: ExternFnId,
@@ -4162,17 +4221,11 @@ impl<'a> FnAnalyzer<'a> {
         arg_exprs: &[ExprId],
         span: Span,
     ) -> HirExpr {
-        let (param_tys, ret_ty) = match self.sema.types.get(fn_ty).clone() {
-            TypeKind::Fn(fi) => (fi.params, fi.ret),
-            _ => (Vec::new(), TypeId::VOID),
+        let (param_tys, ret_ty, is_varargs) = match self.sema.types.get(fn_ty).clone() {
+            TypeKind::Fn(fi) => (fi.params, fi.ret, fi.is_varargs),
+            _ => (Vec::new(), TypeId::VOID, false),
         };
-        let mut args = Vec::with_capacity(arg_exprs.len());
-        for (i, &ae) in arg_exprs.iter().enumerate() {
-            let expected = param_tys.get(i).copied();
-            let h = self.check_expr(ae, expected);
-            let dst = expected.unwrap_or_else(|| self.runtime_type_of(&h));
-            args.push(self.coerce_hir(h, dst));
-        }
+        let args = self.check_call_args(&param_tys, is_varargs, arg_exprs);
         HirExpr {
             kind: HirExprKind::CallExtern { callee: id, args },
             ty: ret_ty,
@@ -4198,17 +4251,11 @@ impl<'a> FnAnalyzer<'a> {
                 return self.void_expr(span);
             }
         };
-        let (param_tys, ret_ty) = match self.sema.types.get(fn_ty).clone() {
-            TypeKind::Fn(fi) => (fi.params, fi.ret),
-            _ => (Vec::new(), TypeId::VOID),
+        let (param_tys, ret_ty, is_varargs) = match self.sema.types.get(fn_ty).clone() {
+            TypeKind::Fn(fi) => (fi.params, fi.ret, fi.is_varargs),
+            _ => (Vec::new(), TypeId::VOID, false),
         };
-        let mut args = Vec::with_capacity(arg_exprs.len());
-        for (i, &ae) in arg_exprs.iter().enumerate() {
-            let expected = param_tys.get(i).copied();
-            let h = self.check_expr(ae, expected);
-            let dst = expected.unwrap_or_else(|| self.runtime_type_of(&h));
-            args.push(self.coerce_hir(h, dst));
-        }
+        let args = self.check_call_args(&param_tys, is_varargs, arg_exprs);
         HirExpr {
             kind: HirExprKind::CallIndirect {
                 callee: Box::new(callee),

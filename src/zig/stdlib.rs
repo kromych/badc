@@ -355,6 +355,10 @@ pub const builtin = struct {
         };
         pub const CommonOptions = struct { incoming_stack_alignment: ?u64 = null };
     };
+    pub const StackTrace = struct {
+        index: usize,
+        instruction_addresses: []usize,
+    };
     pub const SourceLocation = struct {
         module: [:0]const u8 = "root",
         file: [:0]const u8 = "",

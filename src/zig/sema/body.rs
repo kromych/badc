@@ -8120,6 +8120,20 @@ impl<'a> FnAnalyzer<'a> {
                     span,
                 }
             }
+            // Error return traces are off (`builtin.have_error_return_tracing`).
+            "errorReturnTrace" => {
+                let st = self.sema.std_builtin_type("StackTrace", span);
+                let ty = st.map_or(TypeId::NULL, |st| {
+                    let p = self.sema.types.intern_one_ptr(st, false);
+                    self.sema.types.intern_optional(p)
+                });
+                let null = HirExpr {
+                    kind: HirExprKind::Null,
+                    ty: TypeId::NULL,
+                    span,
+                };
+                self.coerce_hir(null, ty)
+            }
             "truncate" => {
                 let dst = self.unwrap_rls_target(target_ty).unwrap_or(TypeId::U8);
                 // A `comptime_int` operand, of any width, truncates at comptime.

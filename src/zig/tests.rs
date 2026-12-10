@@ -5155,3 +5155,19 @@ pub fn main() u8 {
         42,
     );
 }
+
+/// With error return traces off, `@errorReturnTrace()` is a null
+/// `?*std.builtin.StackTrace`.
+#[test]
+fn error_return_trace_is_null_without_tracing() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+pub fn main() u8 {
+    const t: ?*std.builtin.StackTrace = @errorReturnTrace();
+    return if (t == null) 42 else 1;
+}
+"#,
+        42,
+    );
+}

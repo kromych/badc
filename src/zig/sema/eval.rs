@@ -628,6 +628,16 @@ impl Sema {
                     {
                         return EvalFlow::Value(self.coerce_comptime(file, span, dv, tt));
                     }
+                    // A struct has no tags: `.name` is one of its declarations.
+                    if matches!(self.types.get(tt), TypeKind::Struct(_)) {
+                        let tn = self.types.type_name(tt);
+                        self.err(
+                            file,
+                            span,
+                            format!("struct `{tn}` has no member named `{name}`"),
+                        );
+                        return EvalFlow::Err;
+                    }
                     return EvalFlow::Value(self.coerce_comptime(file, span, cv, tt));
                 }
                 EvalFlow::Value(cv)

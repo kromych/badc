@@ -1106,20 +1106,28 @@ impl Sema {
 
                 // Runtime global (`var`, `threadlocal var`, or `export const`).
                 let (ty, init) = if let Some(init_expr) = vdecl.init {
-                    let cv = self
-                        .eval_comptime_with_target(
+                    let cp = self.checkpoint();
+                    self.comptime_stop = None;
+                    let cv = self.eval_comptime_with_target(
+                        file,
+                        cid,
+                        &BTreeMap::new(),
+                        init_expr,
+                        explicit_ty,
+                    );
+                    // A global's initializer is comptime-known (Zig's "global
+                    // variable initializer must be comptime-known").
+                    if cv.is_none() && !self.reported_since(cp) {
+                        let at = self.files[file.0 as usize].ast.expr(init_expr).span;
+                        self.err_comptime_failed(
                             file,
-                            cid,
-                            &BTreeMap::new(),
-                            init_expr,
-                            explicit_ty,
-                        )
-                        .unwrap_or_else(|| {
-                            TypedComptime::new(
-                                explicit_ty.unwrap_or(TypeId::I64),
-                                ComptimeVal::Undef,
-                            )
-                        });
+                            at,
+                            "unable to evaluate comptime expression",
+                        );
+                    }
+                    // No global stands for a failed initializer, so a later
+                    // resolution reports the failure again.
+                    let cv = cv?;
                     let ty = explicit_ty.unwrap_or_else(|| self.default_runtime_type(cv.ty));
                     let coerced = self.coerce_comptime(file, vdecl.span, cv, ty);
                     let mut bytes = Vec::new();

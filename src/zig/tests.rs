@@ -5257,3 +5257,35 @@ pub fn main() u8 {
         42,
     );
 }
+
+/// An enum literal names a declaration of a struct, or a tag or declaration
+/// of an enum or union; one that names none is an error, not a zero.
+#[test]
+fn an_enum_literal_naming_no_member_is_an_error() {
+    let errs = compile_errors(
+        r#"
+const S = struct {
+    a: u32,
+    const zero: S = .{ .a = 0 };
+};
+const E = enum { a, b };
+const U = union(enum) { x: u8, y };
+var g: S = .missing;
+pub fn main() u8 {
+    var e: E = .c;
+    var u: U = .z;
+    _ = &e;
+    _ = &u;
+    return @intCast(g.a);
+}
+"#,
+    );
+    let msgs: Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+    for want in [
+        "struct `root.S` has no member named `missing`",
+        "enum `root.E` has no member named `c`",
+        "union `root.U` has no member named `z`",
+    ] {
+        assert!(msgs.contains(&want), "{msgs:?}");
+    }
+}

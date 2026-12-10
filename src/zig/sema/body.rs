@@ -1672,6 +1672,22 @@ impl<'a> FnAnalyzer<'a> {
                         }
                         _ => {}
                     }
+                    let kind = match self.sema.types.get(tt) {
+                        TypeKind::Struct(_) => "struct",
+                        TypeKind::Enum(_) => "enum",
+                        TypeKind::Union(_) => "union",
+                        _ => "",
+                    };
+                    if !kind.is_empty() {
+                        let tn = self.sema.types.type_name(tt);
+                        let msg = format!("{kind} `{tn}` has no member named `{name}`");
+                        self.sema.err(self.file, span, msg);
+                        return HirExpr {
+                            kind: HirExprKind::Undef,
+                            ty: tt,
+                            span,
+                        };
+                    }
                 }
                 HirExpr {
                     kind: HirExprKind::Int(0),

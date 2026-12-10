@@ -1751,3 +1751,24 @@ pub fn main() u8 {
         42,
     );
 }
+
+#[test]
+fn a_condition_decided_by_its_comptime_left_operand_selects_one_branch() {
+    run_zig_both(
+        r#"
+const O = struct { a: u8 };
+fn flags(rt: bool) u8 {
+    var o: O = .{ .a = 1 };
+    if (@hasField(O, "missing") and rt) o.missing = 5;
+    if (!(@hasField(O, "a") or rt)) o.missing = 6;
+    return o.a;
+}
+pub fn main() u8 {
+    var rt = true;
+    _ = &rt;
+    return flags(rt) + 41;
+}
+"#,
+        42,
+    );
+}

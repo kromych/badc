@@ -4092,6 +4092,17 @@ impl<'a> FnAnalyzer<'a> {
         }
 
         let cond = self.check_expr(cond_expr, None);
+        // A condition analysis folded, such as an `and` its comptime-known
+        // left operand decides, selects one branch.
+        if let HirExprKind::Bool(taken) = cond.kind {
+            return if taken {
+                self.check_expr(then_expr, target_ty)
+            } else if let Some(ee) = else_expr {
+                self.check_expr(ee, target_ty)
+            } else {
+                self.void_expr(span)
+            };
+        }
         match self.sema.types.get(cond.ty).clone() {
             TypeKind::Optional(inner_ty) => {
                 // `if (opt) |val|` or `if (opt) |*ptr|`

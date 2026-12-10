@@ -2009,7 +2009,7 @@ impl<'a> FnAnalyzer<'a> {
             let ptr_target = self.unwrap_rls_target(target_ty);
             let inner_target = ptr_target.and_then(|t| match self.sema.types.get(t).clone() {
                 TypeKind::Pointer(p) if p.size == PtrSize::One => Some(p.child),
-                TypeKind::Pointer(p) if p.size == PtrSize::Slice => {
+                TypeKind::Pointer(p) if p.size != PtrSize::One => {
                     if let ExprKind::Init {
                         ty: None,
                         ref fields,

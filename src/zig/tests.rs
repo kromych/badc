@@ -4555,3 +4555,24 @@ pub fn main() u8 {
         42,
     );
 }
+
+/// `&.{ ... }` for a many-item pointer or a slice gives the initializer the
+/// array type of the pointer's elements, which types each element.
+#[test]
+fn address_of_an_initializer_for_a_many_item_pointer_types_its_elements() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var my_u32: u32 = 123;
+    var my_u64: u64 = 456;
+    _ = .{ &my_u32, &my_u64 };
+    const foo: [*]const u16 = &.{ @intCast(my_u32), @intCast(my_u64), @truncate(my_u32), @truncate(my_u64) };
+    if (foo[0] != 123 or foo[1] != 456 or foo[2] != 123 or foo[3] != 456) return 1;
+    const bar: [*:0]const u16 = &.{ @intCast(my_u32), @intCast(my_u64) };
+    if (bar[1] != 456 or bar[2] != 0) return 2;
+    return 42;
+}
+"#,
+        42,
+    );
+}

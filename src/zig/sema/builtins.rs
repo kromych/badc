@@ -1118,6 +1118,10 @@ impl Sema {
                     TypeKind::Struct(si) => si,
                     _ => return None,
                 };
+                if s.is_tuple && fname == "len" {
+                    let len = ComptimeVal::Int(s.fields.len() as i128);
+                    return Some(TypedComptime::new(TypeId::USIZE, len));
+                }
                 if let Some((idx, f)) = s.fields.iter().enumerate().find(|(_, f)| f.name == fname) {
                     if f.is_comptime
                         && let Some(ci) = f.comptime_val_idx

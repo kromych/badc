@@ -2200,6 +2200,11 @@ impl Sema {
         // Array concatenation `++` and repetition `**`: an array, or a constant
         // pointer to one when an operand (`**`: the left one) is a pointer, with
         // the sentinel both operands (`**`: the left one) have.
+        if matches!(op, BinaryOp::ArrayCat | BinaryOp::ArrayMul)
+            && let Some(flow) = self.eval_tuple_cat(op, &lv, &rv)
+        {
+            return flow;
+        }
         if matches!(op, BinaryOp::ArrayCat | BinaryOp::ArrayMul) {
             let (le, ls, lp) = self.seq_shape(lv.ty);
             let (elem_ty, sentinel, by_ptr) = if op == BinaryOp::ArrayCat {
@@ -2695,6 +2700,48 @@ impl Sema {
             }
             _ => None,
         }
+    }
+
+    /// `a ++ b` of two tuples, or `a ** n` of a tuple: the tuple of their
+    /// fields, comptime ones kept, as Zig's `analyzeTupleCat` and
+    /// `analyzeTupleMul` give it.
+    fn eval_tuple_cat(
+        &mut self,
+        op: BinaryOp,
+        lv: &TypedComptime,
+        rv: &TypedComptime,
+    ) -> Option<EvalFlow> {
+        let fields_of = |s: &mut Self, v: &TypedComptime| {
+            s.ensure_type_laid_out(v.ty);
+            let TypeKind::Struct(st) = s.types.get(v.ty).clone() else {
+                return None;
+            };
+            let vals = match &v.val {
+                ComptimeVal::Undef => vec![ComptimeVal::Undef; st.fields.len()],
+                other => s.extract_val_list(other)?,
+            };
+            (st.is_tuple && vals.len() == st.fields.len()).then_some((st.fields, vals))
+        };
+        let (lf, lvals) = fields_of(self, lv)?;
+        let (fields, vals) = if op == BinaryOp::ArrayCat {
+            let (rf, rvals) = fields_of(self, rv)?;
+            ([lf, rf].concat(), [lvals, rvals].concat())
+        } else {
+            let n = usize::try_from(rv.val.as_int()?).ok()?;
+            let fields = (0..n).flat_map(|_| lf.iter().cloned()).collect();
+            (fields, (0..n).flat_map(|_| lvals.iter().cloned()).collect())
+        };
+        let fields = (fields.into_iter().enumerate())
+            .map(|(i, f)| StructFieldInfo {
+                name: format!("{i}"),
+                ..f
+            })
+            .collect();
+        let ty = self.intern_tuple(fields);
+        Some(EvalFlow::Value(TypedComptime::new(
+            ty,
+            ComptimeVal::Struct(vals),
+        )))
     }
 
     /// `a - b` of two comptime pointers into one allocation: their distance

@@ -4738,3 +4738,33 @@ pub fn main() u8 {
         42,
     );
 }
+
+/// At comptime `++` of two tuples and `**` of a tuple give a tuple, whose
+/// `.len` is its field count.
+#[test]
+fn tuple_concatenation_at_comptime_gives_a_tuple() {
+    run_zig_both(
+        r#"
+fn f() u8 {
+    var rt_var: u8 = 30;
+    _ = &rt_var;
+    const t1 = .{};
+    const t2 = .{rt_var} ++ .{};
+    if (t2.len != 1 or t2.@"0" != 30) return 1;
+    if ((t1 ++ t1).len != 0) return 2;
+    if ((.{ 0, 1, 2 } ++ .{ u8, 1, noreturn }).len != 6) return 3;
+    const t3 = .{u8} ++ .{rt_var} ++ .{true};
+    if (t3.len != 3 or !t3[2]) return 4;
+    const t4 = .{ 1, 30 } ** 3;
+    if (t4.len != 6) return 5;
+    return t4[5] + t4[4] + 11;
+}
+pub fn main() u8 {
+    const a = comptime f();
+    if (a != 42) return a;
+    return f();
+}
+"#,
+        42,
+    );
+}

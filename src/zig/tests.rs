@@ -3814,3 +3814,22 @@ pub fn main() void {
     let notes: alloc::vec::Vec<&str> = errs[2].notes.iter().map(|n| n.message.as_str()).collect();
     assert_eq!(notes, ["length 3 here", "length 2 here"]);
 }
+
+#[test]
+fn a_while_loop_with_a_comptime_false_condition_skips_its_body() {
+    run_zig_both(
+        r#"
+fn f(v: *const u8) u8 {
+    while (@typeInfo(@TypeOf(v)) == .int) : (@compileError("continue")) {
+        @compileError("body");
+    }
+    return while (false) {} else v.*;
+}
+pub fn main() u8 {
+    const x: u8 = 5;
+    return f(&x);
+}
+"#,
+        5,
+    );
+}

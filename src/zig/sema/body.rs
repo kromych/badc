@@ -5379,6 +5379,15 @@ impl<'a> FnAnalyzer<'a> {
         self.scopes.push(sc);
 
         let cond_raw = self.check_expr(cond_expr, None);
+        // A comptime-known false condition leaves the body and the continue
+        // expression unanalyzed, as `if` does its branch not taken.
+        if matches!(cond_raw.kind, HirExprKind::Bool(false)) {
+            self.scopes.pop();
+            return match else_expr {
+                Some(ee) => self.check_expr(ee, target_ty),
+                None => self.void_expr(span),
+            };
+        }
         let mut err_else_local: Option<LocalId> = None;
         // The continue expression sees the payload capture, so a capturing
         // arm checks it in the capture's scope.

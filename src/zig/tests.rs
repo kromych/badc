@@ -4103,3 +4103,26 @@ pub fn main() u8 {
         27 + 30 + 3 + 4,
     );
 }
+
+#[test]
+fn zero_size_fields_and_locals_take_their_alignment() {
+    run_zig_both(
+        r#"
+const S = extern struct { x: u8, a: [0]u16 = .{}, y: u8 };
+const T = struct { arr: [0]usize = .{} };
+pub fn main() u8 {
+    var v32: void align(32) = {};
+    var t32: T align(32) = .{};
+    _ = &v32;
+    _ = &t32;
+    var r: u8 = 0;
+    if (@alignOf(S) != 2 or @sizeOf(S) != 4) r |= 1;
+    if (@offsetOf(S, "a") != 2 or @offsetOf(S, "y") != 2) r |= 2;
+    if (@alignOf(T) != @alignOf(usize)) r |= 4;
+    if (@intFromPtr(&v32) % 32 != 0 or @intFromPtr(&t32.arr) % 32 != 0) r |= 8;
+    return r;
+}
+"#,
+        0,
+    );
+}

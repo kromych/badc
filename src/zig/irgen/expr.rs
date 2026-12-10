@@ -608,7 +608,13 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             HirExprKind::Local(lid) => {
                 let mut slot = self.local_slots[lid.0 as usize];
                 if slot == 0 {
-                    slot = self.b.alloc_synthetic_local();
+                    // A zero-size local's address still takes its alignment.
+                    let loc = &self.f.locals[lid.0 as usize];
+                    let al = loc.align.unwrap_or_else(|| self.types().align_of(loc.ty));
+                    slot = match al > 8 {
+                        true => self.b.alloc_synthetic_struct(1, al as i64),
+                        false => self.b.alloc_synthetic_local(),
+                    };
                     self.local_slots[lid.0 as usize] = slot;
                 }
                 self.b.local_addr(slot)

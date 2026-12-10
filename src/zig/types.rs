@@ -1249,14 +1249,12 @@ impl TypeTable {
                 self.align_of(f.ty)
             }
             .max(1);
-            if fsz > 0 {
-                offset = align_up(offset, fal);
-                f.offset = offset;
-                offset += fsz;
-                max_align = max_align.max(fal);
-            } else {
-                f.offset = offset;
-            }
+            // A zero-size field is aligned and aligns the struct too, as
+            // a C zero-length array member does.
+            offset = align_up(offset, fal);
+            f.offset = offset;
+            offset += fsz;
+            max_align = max_align.max(fal);
         }
         s.align = max_align;
         s.size = align_up(offset, max_align);

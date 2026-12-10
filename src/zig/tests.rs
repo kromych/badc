@@ -1938,3 +1938,36 @@ pub fn main() u8 {
         42,
     );
 }
+
+#[test]
+fn a_switch_prong_on_a_noreturn_union_field_is_not_analyzed() {
+    run_zig_both(
+        r#"
+const Never = if (false) struct { x: u8 } else noreturn;
+const Mode = union(enum) {
+    plain: u8,
+    fancy: Never,
+    other: Never,
+};
+fn get(m: Mode) u8 {
+    switch (m) {
+        .plain => |v| return v,
+        .fancy => |f| return f.x,
+        inline .other => |o| return o.x,
+    }
+}
+fn get2(m: Mode) u8 {
+    return switch (m) {
+        .plain => |v| v + 2,
+        else => |f| f.x,
+    };
+}
+pub fn main() u8 {
+    var m: Mode = .{ .plain = 20 };
+    _ = &m;
+    return get(m) + get2(m);
+}
+"#,
+        42,
+    );
+}

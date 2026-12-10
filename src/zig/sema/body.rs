@@ -5940,7 +5940,11 @@ impl<'a> FnAnalyzer<'a> {
             };
             for ranges in arms {
                 let field = self.union_field_for(cond_ty, &ranges);
-                let body = self.check_switch_arm(p, &arm, field, &ranges, target_ty);
+                let body = if self.selects_only_noreturn_fields(cond_ty, &ranges, false) {
+                    self.unreachable_expr(p.span)
+                } else {
+                    self.check_switch_arm(p, &arm, field, &ranges, target_ty)
+                };
                 peer(self.sema, &body);
                 cases.push(HirSwitchCase { ranges, body });
             }
@@ -5956,7 +5960,11 @@ impl<'a> FnAnalyzer<'a> {
                             continue;
                         }
                         let field = self.union_field_for(cond_ty, &[(v, v)]);
-                        let body = self.check_switch_arm(p, &arm, field, &[(v, v)], target_ty);
+                        let body = if self.selects_only_noreturn_fields(cond_ty, &[(v, v)], false) {
+                            self.unreachable_expr(p.span)
+                        } else {
+                            self.check_switch_arm(p, &arm, field, &[(v, v)], target_ty)
+                        };
                         peer(self.sema, &body);
                         cases.push(HirSwitchCase {
                             ranges: vec![(v, v)],
@@ -5965,7 +5973,15 @@ impl<'a> FnAnalyzer<'a> {
                     }
                 }
                 _ => {
-                    let body = self.check_switch_arm(p, &arm, None, &[], target_ty);
+                    let covered: Vec<(i128, i128)> = cases
+                        .iter()
+                        .flat_map(|c| c.ranges.iter().copied())
+                        .collect();
+                    let body = if self.selects_only_noreturn_fields(cond_ty, &covered, true) {
+                        self.unreachable_expr(p.span)
+                    } else {
+                        self.check_switch_arm(p, &arm, None, &[], target_ty)
+                    };
                     peer(self.sema, &body);
                     else_hir = Some(body);
                 }
@@ -6091,6 +6107,37 @@ impl<'a> FnAnalyzer<'a> {
             .filter_map(|&(v, _)| u.fields.iter().enumerate().find(|(_, f)| f.tag_val == v))
             .map(|(idx, f)| (idx, f.ty))
             .next_back()
+    }
+
+    /// Whether the fields of the tagged union `cond_ty` that `ranges` match,
+    /// or with `complement` those it leaves, are all `noreturn`: as in Zig,
+    /// such an arm is unreachable and its body is not analyzed.
+    fn selects_only_noreturn_fields(
+        &self,
+        cond_ty: TypeId,
+        ranges: &[(i128, i128)],
+        complement: bool,
+    ) -> bool {
+        let TypeKind::Union(u) = self.sema.types.get(cond_ty) else {
+            return false;
+        };
+        let mut fields = u.fields.iter().filter(|f| {
+            ranges
+                .iter()
+                .any(|&(lo, hi)| lo <= f.tag_val && f.tag_val <= hi)
+                != complement
+        });
+        u.tag_ty.is_some()
+            && fields.clone().next().is_some()
+            && fields.all(|f| f.ty == TypeId::NORETURN)
+    }
+
+    fn unreachable_expr(&self, span: Span) -> HirExpr {
+        HirExpr {
+            kind: HirExprKind::Unreachable,
+            ty: TypeId::NORETURN,
+            span,
+        }
     }
 
     /// A prong's body for one arm: `field` is the union field the arm

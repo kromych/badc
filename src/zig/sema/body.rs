@@ -7960,13 +7960,15 @@ impl<'a> FnAnalyzer<'a> {
             "min" | "max" => {
                 let hargs: Vec<HirExpr> =
                     args.iter().map(|&ae| self.check_expr(ae, None)).collect();
-                let ops: Vec<(TypeId, Option<ComptimeVal>)> = hargs
-                    .iter()
-                    .map(|h| match h.kind {
-                        HirExprKind::Int(v) => (h.ty, Some(ComptimeVal::Int(v))),
-                        _ => (h.ty, None),
-                    })
-                    .collect();
+                // A comptime-known operand, scalar or vector, bounds the result.
+                let mut ops: Vec<(TypeId, Option<ComptimeVal>)> = Vec::with_capacity(args.len());
+                for (&ae, h) in args.iter().zip(&hargs) {
+                    let known = match h.kind {
+                        HirExprKind::Int(v) => Some(ComptimeVal::Int(v)),
+                        _ => self.try_eval_comptime(ae, None).map(|c| c.val),
+                    };
+                    ops.push((h.ty, known));
+                }
                 let refs: Vec<_> = ops.iter().map(|(t, v)| (*t, v.as_ref())).collect();
                 let op = if name == "min" {
                     HirBuiltinOp::Min

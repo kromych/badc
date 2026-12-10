@@ -3391,3 +3391,25 @@ pub fn main() u8 {
         0,
     );
 }
+
+#[test]
+fn min_and_max_narrow_by_a_comptime_known_vector_operand() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var x: @Vector(2, u16) = .{ 140, 40 };
+    const y: @Vector(2, u64) = .{ 5, 100 };
+    var z: @Vector(2, u32) = .{ 10, 300 };
+    _ = .{ &x, &z };
+    const min = @min(x, y, z);
+    const max = @max(x, y, z);
+    var r: u8 = 0;
+    if (@TypeOf(min) != @Vector(2, u7)) r |= 1;
+    if (@TypeOf(max) != @Vector(2, u32)) r |= 2;
+    if (min[0] != 5 or min[1] != 40 or max[0] != 140 or max[1] != 300) r |= 4;
+    return r;
+}
+"#,
+        0,
+    );
+}

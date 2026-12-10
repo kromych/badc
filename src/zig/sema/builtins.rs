@@ -1011,7 +1011,7 @@ impl Sema {
                     match fname {
                         "len" => {
                             let len = ComptimeVal::Int(i128::from(a.len));
-                            return Some(TypedComptime::new(TypeId::COMPTIME_INT, len));
+                            return Some(TypedComptime::new(TypeId::USIZE, len));
                         }
                         "ptr" => {
                             let ty = self.types.intern_ptr(PtrTypeInfo {
@@ -1107,7 +1107,7 @@ impl Sema {
 
         match self.types.get(cur_ty).clone() {
             TypeKind::Array(a) if fname == "len" => Some(TypedComptime::new(
-                TypeId::COMPTIME_INT,
+                TypeId::USIZE,
                 ComptimeVal::Int(i128::from(a.len)),
             )),
             TypeKind::Struct(s) => {

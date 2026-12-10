@@ -4576,3 +4576,20 @@ pub fn main() u8 {
         42,
     );
 }
+
+/// The length of an array or of a pointer to one is a `usize`.
+#[test]
+fn an_array_length_is_a_usize() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var arr = [4]u8{ 0, 0, 0, 0 };
+    const ptr = &arr;
+    if (@TypeOf(arr.len) != usize) return 1;
+    if (@TypeOf(ptr.len) != usize) return 2;
+    return @intCast(arr.len + 38);
+}
+"#,
+        42,
+    );
+}

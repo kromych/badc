@@ -1369,6 +1369,15 @@ impl Sema {
             inferred_error_payload,
             callers: self.call_stack.clone(),
         });
+        // As in Zig's `analyzeCall`, the parameter and return types are laid out.
+        let sig: Vec<TypeId> = self.hir_fns[fn_id.0 as usize]
+            .params
+            .iter()
+            .map(|&(_, t)| t)
+            .collect();
+        for ty in sig.into_iter().chain([ret_ty]) {
+            self.ensure_type_laid_out(ty);
+        }
         Some(fn_id)
     }
 

@@ -1971,3 +1971,40 @@ pub fn main() u8 {
         42,
     );
 }
+
+#[test]
+fn a_switch_on_a_call_result_captures_the_payload_type() {
+    run_zig_both(
+        r#"
+const Instruction = union(enum) {
+    nop,
+    register: struct {
+        index: u8,
+        rule: union(enum) {
+            restore,
+            offset: i64,
+        },
+    },
+};
+fn make(b: u8) !Instruction {
+    if (b == 0) return error.Bad;
+    return .{ .register = .{ .index = b, .rule = .{ .offset = 2 } } };
+}
+fn step(b: u8) !u8 {
+    switch (try make(b)) {
+        .nop => return 0,
+        .register => |reg| return reg.index + switch (reg.rule) {
+            .restore => 0,
+            .offset => |o| @as(u8, @intCast(o)),
+        },
+    }
+}
+pub fn main() u8 {
+    var b: u8 = 40;
+    _ = &b;
+    return step(b) catch 99;
+}
+"#,
+        42,
+    );
+}

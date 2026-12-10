@@ -1876,3 +1876,38 @@ pub fn main() u8 {
         42,
     );
 }
+
+#[test]
+fn a_comptime_known_function_value_is_called_directly() {
+    run_zig_both(
+        r#"
+var total: u8 = 0;
+fn defaultLog(comptime level: u8, comptime fmt: []const u8, args: anytype) void {
+    _ = fmt;
+    total += level + @as(u8, args.len);
+}
+fn twice(x: u8) u8 {
+    return x * 2;
+}
+fn inc(x: u8) u8 {
+    return x + 1;
+}
+const Options = struct {
+    level: u8 = 2,
+    logFn: fn (comptime level: u8, comptime fmt: []const u8, args: anytype) void = defaultLog,
+    mapFn: fn (u8) u8 = twice,
+};
+const options: Options = .{};
+const table = [_]fn (u8) u8{ twice, inc };
+pub fn main() u8 {
+    var x: u8 = 3;
+    _ = &x;
+    options.logFn(24, "x", .{});
+    options.logFn(options.level, "y", .{ 1, 2 });
+    total += options.mapFn(x) + table[1](x);
+    return total + (if (options.level == 2) inc else twice)(x);
+}
+"#,
+        42,
+    );
+}

@@ -3358,6 +3358,9 @@ impl<'a> FnAnalyzer<'a> {
                     span,
                 );
             }
+            if let Some(h) = self.call_known_fn(callee_expr, arg_exprs, target_ty, span) {
+                return h;
+            }
             // Otherwise, `obj.fn_ptr_field(args...)`
             let field_hir = self.check_field(base, &name, None, span);
             return self.call_indirect(field_hir, arg_exprs, span);
@@ -3395,8 +3398,32 @@ impl<'a> FnAnalyzer<'a> {
         }
 
         // 4. Indirect call through function pointer or comptime-resolved template.
+        if !matches!(ce.kind, ExprKind::Call { .. })
+            && let Some(h) = self.call_known_fn(callee_expr, arg_exprs, target_ty, span)
+        {
+            return h;
+        }
         let cal = self.check_expr(callee_expr, None);
         self.call_indirect(cal, arg_exprs, span)
+    }
+
+    /// A callee that is a comptime-known function body, such as a field of a
+    /// comptime-known struct, is called directly, generic or not.
+    fn call_known_fn(
+        &mut self,
+        callee_expr: ExprId,
+        arg_exprs: &[ExprId],
+        target_ty: Option<TypeId>,
+        span: Span,
+    ) -> Option<HirExpr> {
+        let cv = self.try_eval_comptime(callee_expr, None)?;
+        match cv.val {
+            ComptimeVal::FnTemplate(key) => {
+                Some(self.call_fn_template(&key, None, arg_exprs, target_ty, span))
+            }
+            ComptimeVal::ExternFn(id) => Some(self.call_extern_fn(id, cv.ty, arg_exprs, span)),
+            _ => None,
+        }
     }
 
     fn call_fn_template(

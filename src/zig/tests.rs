@@ -1322,6 +1322,33 @@ pub fn main() u8 {
     assert_eq!(n, 2, "{errs:?}");
 }
 
+/// A declaration first analyzed while a speculative comptime evaluation runs
+/// keeps what it reported when the evaluation is taken back: its result is
+/// kept too.
+#[test]
+fn a_unit_begun_in_a_failed_speculation_keeps_its_reports() {
+    let errs = compile_errors(
+        r#"
+const v = blk: {
+    @compileLog("seen");
+    break :blk 1;
+};
+var g: u8 = 2;
+fn rt() u8 {
+    return g;
+}
+pub fn main() u8 {
+    const t = .{ v, rt() };
+    return t[0] + t[1];
+}
+"#,
+    );
+    assert!(
+        errs[0].message.starts_with("found compile log statement"),
+        "{errs:?}"
+    );
+}
+
 /// As in Zig, an analysis unit reports its first error, and a unit that uses
 /// a declaration whose analysis failed fails with no report of its own.
 #[test]

@@ -214,8 +214,14 @@ pub struct Sema {
     /// Outside an analysis unit `None`, else whether it failed: as in Zig, a
     /// unit reports its first error only.
     unit_failed: Option<bool>,
-    /// The declarations whose analysis failed, in that order.
+    /// The declarations whose analysis failed.
     failed_decls: Vec<(ContainerId, String)>,
+    /// The analysis units begun so far, and the one under way (0 outside any).
+    units_begun: u32,
+    unit: u32,
+    /// The unit each of `diagnostics` and of `compile_logs` was made in.
+    diag_units: Vec<u32>,
+    log_units: Vec<u32>,
     /// Functions whose type is being resolved, and those of them whose
     /// prototype names the function again.
     pub fn_types_resolving: BTreeSet<FnTemplateKey>,
@@ -304,6 +310,10 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
         reports: 0,
         unit_failed: None,
         failed_decls: Vec::new(),
+        units_begun: 0,
+        unit: 0,
+        diag_units: Vec::new(),
+        log_units: Vec::new(),
         fn_types_resolving: BTreeSet::new(),
         fn_type_loops: BTreeSet::new(),
         comptime_depth: 0,
@@ -418,15 +428,34 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
     })
 }
 
+/// Drops the entries of `items` from `from` on, and their `tags`, except those
+/// whose tag `keep` accepts.
+fn retain_tail<T>(
+    items: &mut Vec<T>,
+    tags: &mut Vec<u32>,
+    from: usize,
+    keep: impl Fn(&u32) -> bool,
+) {
+    let mut i = from;
+    while i < items.len() {
+        if keep(&tags[i]) {
+            i += 1;
+        } else {
+            items.remove(i);
+            tags.remove(i);
+        }
+    }
+}
+
 /// The reports made so far, which a speculative analysis that fails takes
-/// back.
+/// back, except those of the units it began: their results are kept.
 #[derive(Debug, Clone, Copy)]
 pub struct Checkpoint {
     diags: usize,
     logs: usize,
     reports: usize,
     unit_failed: Option<bool>,
-    failed_decls: usize,
+    units_begun: u32,
 }
 
 impl Sema {
@@ -436,7 +465,7 @@ impl Sema {
             logs: self.compile_logs.len(),
             reports: self.reports,
             unit_failed: self.unit_failed,
-            failed_decls: self.failed_decls.len(),
+            units_begun: self.units_begun,
         }
     }
 
@@ -446,10 +475,25 @@ impl Sema {
     }
 
     pub fn rollback(&mut self, cp: Checkpoint) {
-        self.diagnostics.truncate(cp.diags);
-        self.compile_logs.truncate(cp.logs);
-        self.failed_decls.truncate(cp.failed_decls);
+        let begun_since = |u: &u32| *u > cp.units_begun;
+        retain_tail(
+            &mut self.diagnostics,
+            &mut self.diag_units,
+            cp.diags,
+            begun_since,
+        );
+        retain_tail(
+            &mut self.compile_logs,
+            &mut self.log_units,
+            cp.logs,
+            begun_since,
+        );
         (self.reports, self.unit_failed) = (cp.reports, cp.unit_failed);
+    }
+
+    pub fn push_compile_log(&mut self, file: FileId, span: Span, text: String) {
+        self.compile_logs.push((file, span, text));
+        self.log_units.push(self.unit);
     }
 
     /// Fails the current analysis unit with no report, for its use of a
@@ -532,6 +576,7 @@ impl Sema {
                 });
             }
             self.diagnostics.push(e);
+            self.diag_units.push(self.unit);
         }
     }
 
@@ -1895,11 +1940,22 @@ impl Sema {
     /// Run `f` as an analysis unit with its own branch quota, as each of Zig's
     /// analyses of a declaration, a function body, a test or a comptime block has.
     fn branch_scope<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
-        let outer = (self.eval_steps, self.eval_quota, self.unit_failed);
+        let outer = (
+            self.eval_steps,
+            self.eval_quota,
+            self.unit_failed,
+            self.unit,
+        );
         (self.eval_steps, self.eval_quota) = (0, DEFAULT_EVAL_QUOTA);
-        self.unit_failed = Some(false);
+        self.units_begun += 1;
+        (self.unit_failed, self.unit) = (Some(false), self.units_begun);
         let r = self.comptime_scope(true, f);
-        (self.eval_steps, self.eval_quota, self.unit_failed) = outer;
+        (
+            self.eval_steps,
+            self.eval_quota,
+            self.unit_failed,
+            self.unit,
+        ) = outer;
         r
     }
 

@@ -267,7 +267,7 @@ impl Sema {
                     };
                     out.push(text);
                 }
-                self.compile_logs.push((file, span, out.join(", ")));
+                self.push_compile_log(file, span, out.join(", "));
                 Some(TypedComptime::new(TypeId::VOID, ComptimeVal::Void))
             }
             "compileError" => {

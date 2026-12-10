@@ -122,6 +122,7 @@ fn compile_zig_sources(cli: &Cli, zig_sources: &[String], stdin: &StdinSource) -
 
     let load_one = |path_str: &str,
                     mod_name: String,
+                    sub_path: String,
                     files: &mut Vec<SourceFile>,
                     file_texts: &mut Vec<String>,
                     file_dirs: &mut Vec<Option<PathBuf>>,
@@ -162,6 +163,7 @@ fn compile_zig_sources(cli: &Cli, zig_sources: &[String], stdin: &StdinSource) -
         files.push(SourceFile {
             name: mod_name,
             path: display_path,
+            sub_path,
             ast,
             line_map: map,
         });
@@ -174,6 +176,7 @@ fn compile_zig_sources(cli: &Cli, zig_sources: &[String], stdin: &StdinSource) -
     let root_id = load_one(
         root_path,
         String::from("root"),
+        file_name(root_path),
         &mut files,
         &mut file_texts,
         &mut file_dirs,
@@ -187,6 +190,7 @@ fn compile_zig_sources(cli: &Cli, zig_sources: &[String], stdin: &StdinSource) -
         let did = load_one(
             dep_path,
             dep_name.clone(),
+            file_name(dep_path),
             &mut files,
             &mut file_texts,
             &mut file_dirs,
@@ -207,6 +211,7 @@ fn compile_zig_sources(cli: &Cli, zig_sources: &[String], stdin: &StdinSource) -
         let sid = load_one(
             &std_path.to_string_lossy(),
             String::from("std"),
+            file_name(&std_path.to_string_lossy()),
             &mut files,
             &mut file_texts,
             &mut file_dirs,
@@ -220,6 +225,7 @@ fn compile_zig_sources(cli: &Cli, zig_sources: &[String], stdin: &StdinSource) -
     while let Some(fid) = queue.pop_front() {
         let (imps, embeds) = collect_ast_imports(&files[fid.0 as usize].ast);
         let base_dir = file_dirs[fid.0 as usize].clone();
+        let base_sub = files[fid.0 as usize].sub_path.clone();
         for imp in imps {
             if imp == "std" || imp == "builtin" || imp == "root" || named_modules.contains_key(&imp)
             {
@@ -240,6 +246,7 @@ fn compile_zig_sources(cli: &Cli, zig_sources: &[String], stdin: &StdinSource) -
                 let child_id = load_one(
                     &cand.to_string_lossy(),
                     stem,
+                    module_sub_path(&base_sub, &imp),
                     &mut files,
                     &mut file_texts,
                     &mut file_dirs,
@@ -535,4 +542,28 @@ fn link_zig_image(cli: &Cli, zig_sources: &[String], inputs: Inputs, stdin: &Std
     };
     obj.source = first.clone();
     super::native_link::link_image_with_prebuilt(cli, inputs, stdin, vec![obj], Some(first));
+}
+
+/// The name of the file at `path`, the module-relative path of a module's root.
+fn file_name(path: &str) -> String {
+    let name = Path::new(path)
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned());
+    name.unwrap_or_else(|| String::from(path))
+}
+
+/// The module-relative path of `imp` imported from the file at `from`.
+fn module_sub_path(from: &str, imp: &str) -> String {
+    let mut parts: Vec<&str> = from.split('/').collect();
+    parts.pop();
+    for c in imp.split('/') {
+        match c {
+            "" | "." => {}
+            ".." if parts.last().is_some_and(|p| *p != "..") => {
+                parts.pop();
+            }
+            _ => parts.push(c),
+        }
+    }
+    parts.join("/")
 }

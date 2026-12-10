@@ -941,6 +941,11 @@ impl<'a> FnAnalyzer<'a> {
                 let align = vd
                     .align
                     .and_then(|e| self.sema.eval_comptime_usize(self.file, self.cid, &env, e));
+                if let Some(ie) = vd.init {
+                    let scope = self.sema.scope_name(self.file, self.cid, span, false);
+                    self.sema
+                        .name_container(self.file, ie, format!("{scope}.{}", vd.name));
+                }
 
                 let comptime_init = vd.is_const
                     && vd.init.is_some_and(|ie| {

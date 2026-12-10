@@ -12,6 +12,7 @@ fn analyze_source(src: &str) -> Result<HirProgram, Vec<ZigError>> {
     let file = SourceFile {
         name: "main".into(),
         path: "main.zig".into(),
+        sub_path: "main.zig".into(),
         ast: parse(src)?,
         line_map: LineMap::new(src),
     };
@@ -111,6 +112,7 @@ fn an_embedded_file_is_found_by_its_embedding_file() {
         let file = SourceFile {
             name: "main".into(),
             path: "main.zig".into(),
+            sub_path: "main.zig".into(),
             ast: parse(src).expect("parse"),
             line_map: LineMap::new(src),
         };
@@ -194,6 +196,7 @@ fn every_namespace_runs_its_comptime_blocks_exports_and_tests() {
     let file = SourceFile {
         name: "main".into(),
         path: "main.zig".into(),
+        sub_path: "main.zig".into(),
         ast: parse(src).expect("parse"),
         line_map: LineMap::new(src),
     };

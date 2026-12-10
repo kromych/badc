@@ -847,16 +847,8 @@ impl Sema {
     fn eval_comptime_src(&mut self, file: FileId, span: Span) -> Option<TypedComptime> {
         let ty = self.std_builtin_type("SourceLocation", span)?;
         let module = self.module_of(file);
-        let root_dir = (self.config.named_modules.get(&module))
-            .map(|&r| self.files[r.0 as usize].path.clone())
-            .and_then(|p| p.rfind('/').map(|i| String::from(&p[..=i])))
-            .unwrap_or_default();
+        let path = self.files[file.0 as usize].sub_path.clone();
         let f = &self.files[file.0 as usize];
-        let path = f
-            .path
-            .strip_prefix(root_dir.as_str())
-            .unwrap_or(&f.path)
-            .to_string();
         let lc = f.line_map.line_col(span.start);
         let fn_name = enclosing_fn_name(&f.ast, span).unwrap_or_default();
         let str_ty = self.types.intern_slice(TypeId::U8, true, Some(0));
@@ -867,6 +859,72 @@ impl Sema {
         }
         vals.extend([lc.line, lc.col].map(|n| ComptimeVal::Int(i128::from(n))));
         Some(TypedComptime::new(ty, ComptimeVal::Struct(vals)))
+    }
+
+    /// The name of `file`'s namespace: its module-relative path with `.` for
+    /// each separator and no extension.
+    pub(crate) fn file_namespace_name(&self, file: FileId) -> String {
+        let path = &self.files[file.0 as usize].sub_path;
+        let base = path.rfind(['/', '\\']).map_or(0, |i| i + 1);
+        let stem = path[base..]
+            .rfind('.')
+            .filter(|&i| i > 0)
+            .map_or(path.as_str(), |i| &path[..base + i]);
+        stem.replace(['/', '\\'], ".")
+    }
+
+    /// The fully qualified name of what holds `span` in `cid`: the innermost
+    /// function or test there whose body holds it (a test is `test.name`),
+    /// or, with `vars`, a container-level variable whose initializer does,
+    /// or else `cid`.
+    pub(crate) fn scope_name(
+        &self,
+        file: FileId,
+        cid: ContainerId,
+        span: Span,
+        vars: bool,
+    ) -> String {
+        let base = self.types.type_name(self.containers[cid.0 as usize].ty);
+        match enclosing_decl(&self.files[file.0 as usize].ast, span, vars) {
+            Some((name, true)) => format!("{base}.test.{name}"),
+            Some((name, false)) => format!("{base}.{name}"),
+            None => base,
+        }
+    }
+
+    /// Names the container `expr` creates `name`, if `expr` is a container expression.
+    pub(crate) fn name_container(&mut self, file: FileId, expr: ExprId, name: String) {
+        let ast = &self.files[file.0 as usize].ast;
+        if matches!(ast.expr(expr).kind, ExprKind::Container { .. }) {
+            self.container_name_hint = Some((file, expr, name));
+        }
+    }
+
+    /// `Fn(arg,...)`, the name of a container a call of `name` in `cid` with
+    /// `args` returns, when each argument has a printed form.
+    pub(crate) fn fn_type_name(
+        &self,
+        cid: ContainerId,
+        name: &str,
+        args: &[TypedComptime],
+    ) -> Option<String> {
+        let parent = self.types.type_name(self.containers[cid.0 as usize].ty);
+        let args = (args.iter())
+            .map(|a| match (&a.val, self.types.get(a.ty)) {
+                (ComptimeVal::Type(t), _) => Some(self.types.type_name(*t)),
+                (ComptimeVal::Int(v), TypeKind::Enum(e)) => e
+                    .fields
+                    .iter()
+                    .find(|f| f.value == *v)
+                    .map(|f| format!(".{}", f.name)),
+                (ComptimeVal::Int(v), _) => Some(format!("{v}")),
+                (ComptimeVal::Bool(b), _) => Some(format!("{b}")),
+                (ComptimeVal::EnumLiteral(s), _) => Some(format!(".{s}")),
+                (ComptimeVal::Null, _) => Some(String::from("null")),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(format!("{parent}.{name}({})", args.join(",")))
     }
 
     /// The module `file` belongs to: the named module whose root it is, or the
@@ -1431,13 +1489,30 @@ impl Sema {
             .collect();
         cap_key.sort();
         let memo_key = (file, parent_cid, expr_id, cap_key);
+        let hint = (self.container_name_hint.take())
+            .and_then(|(f, e, name)| (f == file && e == expr_id).then_some(name));
         if let Some(&existing) = self.container_memo.get(&memo_key) {
             return existing;
         }
 
         let new_cid = ContainerId(self.containers.len() as u32);
         let decls_by_name = collect_decl_map(&self.files[file.0 as usize].ast, &members);
-        let cname = format!("{}#{}", self.files[file.0 as usize].name, new_cid.0);
+        // Unnamed by a declaration or a function, a container is named
+        // after what holds it.
+        let cname = hint.unwrap_or_else(|| {
+            let span = self.files[file.0 as usize].ast.expr(expr_id).span;
+            let word = match kind {
+                ContainerKind::Struct => "struct",
+                ContainerKind::Enum => "enum",
+                ContainerKind::Union => "union",
+                ContainerKind::Opaque => "opaque",
+            };
+            format!(
+                "{}__{word}_{}",
+                self.scope_name(file, parent_cid, span, true),
+                new_cid.0
+            )
+        });
 
         let ty = match kind {
             ContainerKind::Struct => self.types.alloc_struct(StructInfo {
@@ -1513,12 +1588,24 @@ impl Sema {
 
 /// The name of the innermost function or test of `ast` whose body holds `span`.
 fn enclosing_fn_name(ast: &AstFile, span: Span) -> Option<String> {
+    enclosing_decl(ast, span, false).map(|(name, _)| name)
+}
+
+/// The name of the innermost function or test of `ast` whose body holds
+/// `span`, or, with `vars`, a container-level variable whose initializer
+/// does, and whether it is a test.
+fn enclosing_decl(ast: &AstFile, span: Span, vars: bool) -> Option<(String, bool)> {
     let holds = |b: ExprId| {
         let s = ast.expr(b).span;
         (s.start <= span.start && span.end <= s.end).then_some(s.end - s.start)
     };
     let fns = ast.decls.iter().filter_map(|d| match &d.kind {
-        DeclKind::Fn(f) => Some((holds(f.body?)?, f.proto.name.clone().unwrap_or_default())),
+        DeclKind::Fn(f) => Some((
+            holds(f.body?)?,
+            f.proto.name.clone().unwrap_or_default(),
+            false,
+        )),
+        DeclKind::Var(v) if vars => Some((holds(v.init?)?, v.name.clone(), false)),
         DeclKind::Var(_) => None,
     });
     let nested = ast.exprs.iter().filter_map(|e| match &e.kind {
@@ -1529,10 +1616,12 @@ fn enclosing_fn_name(ast: &AstFile, span: Span) -> Option<String> {
         .chain(nested)
         .flatten()
         .filter_map(|m| match m {
-            ContainerMember::Test(t) => Some((holds(t.body)?, t.name.clone().unwrap_or_default())),
+            ContainerMember::Test(t) => {
+                Some((holds(t.body)?, t.name.clone().unwrap_or_default(), true))
+            }
             _ => None,
         });
     fns.chain(tests)
-        .min_by_key(|&(len, _)| len)
-        .map(|(_, name)| name)
+        .min_by_key(|&(len, _, _)| len)
+        .map(|(_, name, test)| (name, test))
 }

@@ -52,6 +52,9 @@ impl BuildMode {
 pub struct SourceFile {
     pub name: String,
     pub path: String,
+    /// The path from its module's root directory, which `@src().file` gives
+    /// and the file's type name is formed from.
+    pub sub_path: String,
     pub ast: AstFile,
     pub line_map: LineMap,
 }
@@ -211,6 +214,9 @@ pub struct Sema {
     /// The innermost expression whose comptime evaluation failed, kept
     /// while the evaluations enclosing it fail too.
     pub comptime_stop: Option<(FileId, Span)>,
+    /// The name the container expression `(file, expr)` takes when it is
+    /// instantiated next: its declaration's, or its function's with arguments.
+    pub container_name_hint: Option<(FileId, ExprId, String)>,
     /// The labeled switches under comptime evaluation, innermost last, with
     /// their operand types: the result type of a `continue` operand.
     pub comptime_switches: Vec<(String, TypeId)>,
@@ -276,6 +282,7 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
         typeof_operand: false,
         call_stack: Vec::new(),
         comptime_stop: None,
+        container_name_hint: None,
         comptime_switches: Vec::new(),
         type_info_ty: None,
         next_label_id: 1,
@@ -460,7 +467,7 @@ impl Sema {
             return cid;
         }
         let cid = ContainerId(self.containers.len() as u32);
-        let name = self.files[file.0 as usize].name.clone();
+        let name = self.file_namespace_name(file);
         let members = self.files[file.0 as usize].ast.root_members.clone();
         let ty = self.types.alloc_struct(StructInfo {
             name,
@@ -958,6 +965,8 @@ impl Sema {
                 if vdecl.is_const && vdecl.linkage != LinkageKind::Export && !vdecl.is_threadlocal {
                     // Container-level `const`: evaluate at comptime
                     if let Some(init_expr) = vdecl.init {
+                        let parent = self.types.type_name(self.containers[cid.0 as usize].ty);
+                        self.name_container(file, init_expr, format!("{parent}.{}", vdecl.name));
                         let cv = self.eval_comptime_with_target(
                             file,
                             cid,

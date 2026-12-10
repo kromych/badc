@@ -77,6 +77,8 @@ pub(crate) struct EvalFrame {
     ret_ty: Option<TypeId>,
     /// A `return`, `break` or `continue` reached inside a builtin's argument.
     arg_flow: Option<EvalFlow>,
+    /// The name of a container the call returns: `Fn(args)`.
+    type_name: Option<String>,
 }
 
 impl EvalFrame {
@@ -94,6 +96,7 @@ impl EvalFrame {
             cleanups: vec![Vec::new()],
             ret_ty: None,
             arg_flow: None,
+            type_name: None,
         }
     }
 
@@ -398,6 +401,8 @@ impl Sema {
         }
         let mut frame = EvalFrame::new(&env);
         frame.ret_ty = ret_ty;
+        let fn_name = fdecl.proto.name.as_deref().unwrap_or_default();
+        frame.type_name = self.fn_type_name(key.container, fn_name, args);
         // A call returning a comptime-only type is comptime wherever it is made.
         let comptime =
             !self.folding_runtime || ret_ty.is_some_and(|t| self.types.is_comptime_only(t));
@@ -933,6 +938,9 @@ impl Sema {
                     TypeKind::ErrorUnion { payload, .. } => *payload,
                     _ => rt,
                 });
+                if let (Some(e), Some(name)) = (val_expr, frame.type_name.clone()) {
+                    self.name_container(file, e, name);
+                }
                 let v = match val_expr {
                     Some(e) => match self.eval_expr_flow(file, cid, frame, e, ret_target) {
                         EvalFlow::Value(v) => v,
@@ -3050,6 +3058,10 @@ impl Sema {
             StmtKind::VarDecl(vd) => {
                 let env = frame.snapshot_env(&self.heap);
                 let explicit_ty = vd.ty.and_then(|e| self.eval_type_expr(file, cid, &env, e));
+                if let Some(ie) = vd.init {
+                    let scope = self.scope_name(file, cid, stmt.span, false);
+                    self.name_container(file, ie, format!("{scope}.{}", vd.name));
+                }
                 let val = if let Some(ie) = vd.init {
                     match self.eval_expr_flow(file, cid, frame, ie, explicit_ty) {
                         EvalFlow::Value(v) => v,

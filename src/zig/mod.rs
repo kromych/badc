@@ -118,6 +118,7 @@ pub fn root_graph(source: &str) -> Result<ModuleGraph, Vec<ZigError>> {
     let root = SourceFile {
         name: String::from("root"),
         path: String::from("<zig>"),
+        sub_path: String::from("root.zig"),
         ast: parse(source)?,
         line_map: LineMap::new(source),
     };
@@ -186,6 +187,7 @@ fn add_module(
     graph.files.push(SourceFile {
         name: String::from(name),
         path: String::from(path),
+        sub_path: format!("{name}.zig"),
         ast: parse(source)?,
         line_map: LineMap::new(source),
     });

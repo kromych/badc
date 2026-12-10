@@ -3463,3 +3463,47 @@ pub fn main() u8 {
         0,
     );
 }
+
+#[test]
+fn containers_take_the_names_of_what_declares_them() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+const A = struct {};
+const B = struct {
+    const C = enum { a };
+};
+fn F(comptime T: type, comptime n: u32) type {
+    return struct {
+        t: T,
+        const k = n;
+    };
+}
+fn Named() type {
+    return union { a: u8 };
+}
+fn inner() []const u8 {
+    return struct {
+        const name = @typeName(@This());
+    }.name;
+}
+pub fn main() u8 {
+    const L = union { a: u32 };
+    const t = .{ .T = struct {} };
+    const eql = std.mem.eql;
+    const starts = std.mem.startsWith;
+    if (!eql(u8, @typeName(A), "root.A")) return 1;
+    if (!eql(u8, @typeName(B.C), "root.B.C")) return 2;
+    if (!eql(u8, @typeName(F(u8, 3)), "root.F(u8,3)")) return 3;
+    if (!eql(u8, @typeName(F(A, 1)), "root.F(root.A,1)")) return 4;
+    if (!eql(u8, @typeName(Named()), "root.Named()")) return 5;
+    if (!eql(u8, @typeName(L), "root.main.L")) return 6;
+    if (!starts(u8, @typeName(t.T), "root.main__struct_")) return 7;
+    if (!starts(u8, inner(), "root.inner__struct_")) return 8;
+    if (!eql(u8, @typeName(@This()), "root")) return 9;
+    return 0;
+}
+"#,
+        0,
+    );
+}

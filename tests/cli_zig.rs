@@ -578,3 +578,38 @@ fn zig_driver_rules() {
         "{stderr}"
     );
 }
+
+/// A file is named by its path inside its module, which `@src().file` gives.
+#[test]
+fn zig_files_are_named_by_their_module_relative_path() {
+    let dir = TempDir::new("badc-cli-zig-names");
+    let sub = dir.join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::write(
+        sub.join("x.zig"),
+        "pub const X = struct {};\npub fn file() []const u8 {\n    return @src().file;\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("root.zig"),
+        "const std = @import(\"std\");\nconst sub = @import(\"sub/x.zig\");\n\
+         pub fn main() u8 {\n    const eql = std.mem.eql;\n\
+         if (!eql(u8, @typeName(sub.X), \"sub.x.X\")) return 1;\n\
+         if (!eql(u8, @typeName(sub), \"sub.x\")) return 2;\n\
+         if (!eql(u8, sub.file(), \"sub/x.zig\")) return 3;\n\
+         if (!eql(u8, @src().file, \"root.zig\")) return 4;\n    return 0;\n}\n",
+    )
+    .unwrap();
+    let run = badc()
+        .current_dir(&dir)
+        .arg("--interp")
+        .arg("root.zig")
+        .output()
+        .unwrap();
+    assert_eq!(
+        run.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+}

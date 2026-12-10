@@ -695,6 +695,19 @@ impl TypeTable {
         }
     }
 
+    /// The type whose declarations a decl literal of result type `ty` names:
+    /// `ty` with error unions, optionals and single-item pointers unwrapped.
+    pub fn decl_literal_scope(&self, mut ty: TypeId) -> TypeId {
+        loop {
+            ty = match self.get(ty) {
+                TypeKind::ErrorUnion { payload, .. } => *payload,
+                TypeKind::Optional(child) => *child,
+                TypeKind::Pointer(p) if p.size == PtrSize::One => p.child,
+                _ => return ty,
+            };
+        }
+    }
+
     pub fn is_comptime_only(&self, id: TypeId) -> bool {
         match self.get(id) {
             TypeKind::Type

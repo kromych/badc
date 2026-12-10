@@ -1716,3 +1716,38 @@ pub fn main() u8 {
         116,
     );
 }
+
+#[test]
+fn decl_literals_resolve_through_try_optionals_and_pointers() {
+    run_zig_both(
+        r#"
+const S = struct {
+    v: u8,
+    var shared: S = .{ .v = 7 };
+    fn start() error{Busy}!S {
+        return .{ .v = 30 };
+    }
+    fn of(n: u8) S {
+        return .{ .v = n };
+    }
+    fn get() *S {
+        return &shared;
+    }
+};
+fn run() !u8 {
+    const a: S = try .start();
+    const b: ?S = .of(4);
+    const c: *S = .get();
+    const d = comptime blk: {
+        const x: S = try .start();
+        break :blk x.v;
+    };
+    return a.v + b.?.v + c.v + d - 29;
+}
+pub fn main() u8 {
+    return run() catch 0;
+}
+"#,
+        42,
+    );
+}

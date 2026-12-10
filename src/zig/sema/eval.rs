@@ -541,7 +541,9 @@ impl Sema {
                 );
                 if let Some(tt) = target_ty {
                     // Support Zig 0.14+ decl literals like `var list: std.ArrayList(T) = .empty;`.
-                    if let Some(tcid) = self.types.container_id_of(tt)
+                    if let Some(tcid) = self
+                        .types
+                        .container_id_of(self.types.decl_literal_scope(tt))
                         && let Some(DeclBinding::Comptime(dv)) =
                             self.resolve_container_decl(tcid, &name, span)
                     {
@@ -623,7 +625,12 @@ impl Sema {
             }),
             ExprKind::NoSuspend(inner) => self.eval_expr_flow(file, cid, frame, inner, target_ty),
             ExprKind::Try(inner) => {
-                let val = match self.eval_expr_flow(file, cid, frame, inner, None) {
+                // Only a decl literal callee, `try .f(...)`, sees the result type.
+                let decl_call = matches!(&self.files[file.0 as usize].ast.expr(inner).kind,
+                    ExprKind::Call { callee, .. }
+                        if matches!(self.files[file.0 as usize].ast.expr(*callee).kind, ExprKind::EnumLiteral(_)));
+                let inner_ty = target_ty.filter(|_| decl_call);
+                let val = match self.eval_expr_flow(file, cid, frame, inner, inner_ty) {
                     EvalFlow::Value(v) => v,
                     other => return other,
                 };
@@ -2249,7 +2256,9 @@ impl Sema {
         let ce = self.files[file.0 as usize].ast.expr(callee_expr).clone();
         if let ExprKind::EnumLiteral(ref mname) = ce.kind
             && let Some(tt) = target_ty
-            && let Some(tcid) = self.types.container_id_of(tt)
+            && let Some(tcid) = self
+                .types
+                .container_id_of(self.types.decl_literal_scope(tt))
             && let Some(key) = self
                 .resolve_container_decl(tcid, mname, span)
                 .and_then(|b| b.fn_template().cloned())

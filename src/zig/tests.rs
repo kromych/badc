@@ -1293,6 +1293,30 @@ pub fn main() u8 {
 }
 
 #[test]
+fn a_failed_comptime_declaration_is_reported_once() {
+    let errs = compile_errors(
+        r#"
+fn inner() u32 {
+    var x: u32 = 0;
+    _ = @atomicRmw(u32, &x, .Add, 1, .seq_cst);
+    return x;
+}
+pub fn main() u8 {
+    const v = comptime inner();
+    comptime var w = inner();
+    _ = &w;
+    return @intCast(v);
+}
+"#,
+    );
+    let n = errs
+        .iter()
+        .filter(|e| e.message.contains("@atomicRmw"))
+        .count();
+    assert_eq!(n, 2, "{errs:?}");
+}
+
+#[test]
 fn inline_calls_keep_comptime_known_arguments_comptime_known() {
     run_zig_both(
         r#"

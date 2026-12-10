@@ -648,9 +648,12 @@ impl<'a> FnAnalyzer<'a> {
                             ExprKind::Comptime(_)
                         )
                     });
-                if (vd.is_comptime
+                let comptime_decl = vd.is_comptime
                     || comptime_init
-                    || explicit_ty.is_some_and(|t| self.sema.types.is_comptime_only(t)))
+                    || explicit_ty.is_some_and(|t| self.sema.types.is_comptime_only(t));
+                let diags = self.sema.diagnostics.len();
+                self.sema.comptime_stop = None;
+                if comptime_decl
                     && let Some(ie) = vd.init
                     && let Some(cv) = self.eval_comptime_live(ie, explicit_ty)
                 {
@@ -671,9 +674,19 @@ impl<'a> FnAnalyzer<'a> {
                     }
                     return;
                 }
+                // A comptime declaration whose value is unknown is reported once and
+                // declares the local without analyzing its initializer again.
+                let failed = comptime_decl && vd.init.is_some();
+                if let Some(ie) = vd.init.filter(|_| failed)
+                    && self.sema.diagnostics.len() == diags
+                {
+                    let at = self.sema.files[self.file.0 as usize].ast.expr(ie).span;
+                    let msg = "unable to evaluate comptime expression";
+                    self.sema.err_comptime_failed(self.file, at, msg);
+                }
 
                 // Try comptime eval for `const` bindings (to keep comptime_val if constant!).
-                let ct_val = if vd.is_const {
+                let ct_val = if vd.is_const && !failed {
                     vd.init
                         .and_then(|ie| self.try_eval_comptime(ie, explicit_ty))
                 } else {
@@ -689,7 +702,9 @@ impl<'a> FnAnalyzer<'a> {
                     return;
                 }
 
-                let init_hir = vd.init.map(|ie| self.check_expr(ie, explicit_ty));
+                let init_hir = (vd.init)
+                    .filter(|_| !failed)
+                    .map(|ie| self.check_expr(ie, explicit_ty));
                 let raw_ty = explicit_ty
                     .or_else(|| init_hir.as_ref().map(|h| h.ty))
                     .unwrap_or(TypeId::VOID);

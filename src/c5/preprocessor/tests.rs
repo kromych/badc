@@ -5198,10 +5198,10 @@ fn a_pragma_once_operator_from_an_expansion_marks_its_header() {
 }
 
 /// `#pragma once` and the include-guard drop identify a file by device
-/// and inode, so another spelling of the same file
-/// (`./`, `//`, an absolute path, a symbolic link, another case where the
-/// file system folds it) is the same file, and a file of the same name
-/// in another directory is another.
+/// and file number, so another spelling of the same file
+/// (`./`, `//`, an absolute path, a symbolic or a hard link, another case
+/// where the file system folds it) is the same file, and a file of the
+/// same name in another directory is another.
 #[test]
 fn pragma_once_and_the_guard_drop_identify_a_file_by_its_identity() {
     let (mut pp, base) = pp_with_headers(
@@ -5228,6 +5228,8 @@ fn pragma_once_and_the_guard_drop_identify_a_file_by_its_identity() {
         std::os::unix::fs::symlink(base.join("b.h"), base.join("link.h")).unwrap();
         spellings.push("<link.h>".to_string());
     }
+    std::fs::hard_link(base.join("b.h"), base.join("hard.h")).unwrap();
+    spellings.push("<hard.h>".to_string());
     if base.join("B.H").exists() {
         spellings.push("<B.H>".to_string());
     }

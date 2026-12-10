@@ -4078,3 +4078,28 @@ pub fn main() u8 {
         10,
     );
 }
+
+#[test]
+fn pointer_casts_of_slices_keep_both_words() {
+    run_zig_both(
+        r#"
+fn f(slice: []align(1) u32) usize {
+    const s: []align(4) u32 = @alignCast(slice);
+    return s.len * 10 + s[1];
+}
+pub fn main() u8 {
+    var array align(4) = [_]u32{ 1, 7 };
+    var bytes = [_]u8{ 1, 0, 2, 0, 3, 0 };
+    const b: []u8 = &bytes;
+    const h: []align(1) u16 = @ptrCast(b);
+    const c: []const u32 = &array;
+    const m: []u32 = @constCast(c);
+    m[0] = 4;
+    const o: ?[]align(1) u32 = &array;
+    const oa: ?[]align(4) u32 = @alignCast(o);
+    return @intCast(f(&array) + h.len * 10 + h[2] + oa.?[0]);
+}
+"#,
+        27 + 30 + 3 + 4,
+    );
+}

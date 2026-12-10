@@ -2265,6 +2265,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 };
                 IrVal::Scalar(out)
             }
+            HirCastKind::PtrToPtr if self.types().is_aggregate(src_ty) => {
+                self.cast_slice(ov, src_ty, dst_ty)
+            }
             HirCastKind::PtrToPtr | HirCastKind::PtrToInt | HirCastKind::IntToPtr => {
                 IrVal::Scalar(self.as_scalar(ov, src_ty))
             }
@@ -2277,6 +2280,33 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 IrVal::Scalar(self.b.binop_imm(BinOp::Ne, sv, 0))
             }
         }
+    }
+
+    /// A pointer cast of the slice, or the optional slice, `ov`: the same
+    /// pointer, and between slices of different element sizes the length
+    /// that covers the same bytes, as Zig's `@ptrCast` gives.
+    fn cast_slice(&mut self, ov: IrVal, src_ty: TypeId, dst_ty: TypeId) -> IrVal {
+        let elem_size = |s: &Self, t: TypeId| match s.types().get(t) {
+            TypeKind::Pointer(p) if p.size == PtrSize::Slice => Some(s.types().size_of(p.child)),
+            _ => None,
+        };
+        let (Some(se), Some(de)) = (elem_size(self, src_ty), elem_size(self, dst_ty)) else {
+            return ov;
+        };
+        if se == de || de == 0 {
+            return ov;
+        }
+        let saddr = self.as_addr(ov, src_ty);
+        let dst = self.alloc_temp_addr(dst_ty);
+        let ptr = self.b.load(saddr, LoadKind::I64);
+        self.b.store(dst, ptr, StoreKind::I64);
+        let laddr = self.b.binop_imm(BinOp::Add, saddr, 8);
+        let len = self.b.load(laddr, LoadKind::I64);
+        let bytes = self.b.binop_imm(BinOp::Mul, len, se as i64);
+        let new_len = self.b.binop_imm(BinOp::Divu, bytes, de as i64);
+        let dlen = self.b.binop_imm(BinOp::Add, dst, 8);
+        self.b.store(dlen, new_len, StoreKind::I64);
+        IrVal::Addr(dst)
     }
 
     fn emit_u32_bits_to_f32(&mut self, bits: ValueId) -> ValueId {

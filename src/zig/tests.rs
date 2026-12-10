@@ -2775,3 +2775,25 @@ pub fn main() u8 {
         42,
     );
 }
+
+#[test]
+fn std_math_rotates_integers_of_any_width() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+const math = std.math;
+pub fn main() u8 {
+    if (math.Log2Int(u1) != u0 or math.Log2Int(u8) != u3 or math.Log2Int(u9) != u4) return 1;
+    if (math.Log2Int(u128) != u7 or math.Log2Int(u256) != u8) return 2;
+    var x: u128 = 0x40000000000000000000000000000000;
+    _ = &x;
+    if (math.rotl(u128, x, @as(u8, 1)) != 0x80000000000000000000000000000000) return 3;
+    if (math.rotl(u128, x, @as(u8, 2)) != 1) return 4;
+    if (math.rotr(u7, 0b0000011, @as(u8, 1)) != 0b1000001) return 5;
+    if (math.rotl(u8, 0x81, @as(u8, 9)) != 0x03) return 6;
+    return 42;
+}
+"#,
+        42,
+    );
+}

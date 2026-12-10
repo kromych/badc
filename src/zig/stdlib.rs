@@ -1766,14 +1766,9 @@ pub const math = struct {
     }
 
     pub fn Log2Int(comptime T: type) type {
-        const info = @typeInfo(T).int;
-        if (info.bits <= 2) return u1;
-        if (info.bits <= 4) return u2;
-        if (info.bits <= 8) return u3;
-        if (info.bits <= 16) return u4;
-        if (info.bits <= 32) return u5;
-        if (info.bits <= 64) return u6;
-        return u7;
+        comptime var n: u16 = 0;
+        while ((1 << n) < @typeInfo(T).int.bits) n += 1;
+        return @Int(.unsigned, n);
     }
 
     pub fn log2_int(comptime T: type, x: T) Log2Int(T) {
@@ -1836,17 +1831,17 @@ pub const math = struct {
 
     pub fn rotl(comptime T: type, x: T, r: anytype) T {
         const bits = @typeInfo(T).int.bits;
-        const shift: u6 = @intCast(@mod(r, bits));
+        const shift: Log2Int(T) = @intCast(@mod(r, bits));
         if (shift == 0) return x;
-        const inv: u6 = @intCast(bits - @as(usize, shift));
+        const inv: Log2Int(T) = @intCast(bits - @as(usize, shift));
         return (x << shift) | (x >> inv);
     }
 
     pub fn rotr(comptime T: type, x: T, r: anytype) T {
         const bits = @typeInfo(T).int.bits;
-        const shift: u6 = @intCast(@mod(r, bits));
+        const shift: Log2Int(T) = @intCast(@mod(r, bits));
         if (shift == 0) return x;
-        const inv: u6 = @intCast(bits - @as(usize, shift));
+        const inv: Log2Int(T) = @intCast(bits - @as(usize, shift));
         return (x >> shift) | (x << inv);
     }
 };

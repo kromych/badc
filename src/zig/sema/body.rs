@@ -482,6 +482,16 @@ impl<'a> FnAnalyzer<'a> {
                     || self.expr_references_runtime_local(*then_expr)
                     || else_expr.is_some_and(|e| self.expr_references_runtime_local(e))
             }
+            ExprKind::Switch {
+                label: None,
+                cond,
+                prongs,
+            } => {
+                self.expr_references_runtime_local(*cond)
+                    || prongs
+                        .iter()
+                        .any(|p| self.expr_references_runtime_local(p.body))
+            }
             ExprKind::Block { .. }
             | ExprKind::While { .. }
             | ExprKind::For { .. }

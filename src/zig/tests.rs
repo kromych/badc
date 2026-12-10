@@ -1911,3 +1911,30 @@ pub fn main() u8 {
         42,
     );
 }
+
+#[test]
+fn a_switch_on_a_comptime_operand_selects_a_generic_function() {
+    run_zig_both(
+        r#"
+fn addT(comptime T: type, a: T, b: T) error{Overflow}!T {
+    return a + b;
+}
+fn subT(comptime T: type, a: T, b: T) error{Overflow}!T {
+    return a - b;
+}
+fn acc(comptime sign: enum { pos, neg }, x: u8) !u8 {
+    const op = switch (sign) {
+        .pos => addT,
+        .neg => subT,
+    };
+    return try op(u8, x, 2);
+}
+pub fn main() u8 {
+    var x: u8 = 21;
+    _ = &x;
+    return (acc(.pos, x) catch 0) + (acc(.neg, x) catch 0);
+}
+"#,
+        42,
+    );
+}

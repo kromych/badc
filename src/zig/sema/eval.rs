@@ -3276,6 +3276,11 @@ impl Sema {
             return self.typeof_branches(file, cid, frame, cv.ty, &branches, target_ty);
         }
         match self.types.get(cv.ty).clone() {
+            // `null` holds no payload.
+            TypeKind::Null if capture.is_some() => match else_expr {
+                Some(ee) => self.eval_expr_flow(file, cid, frame, ee, target_ty),
+                None => EvalFlow::Value(TypedComptime::new(TypeId::VOID, ComptimeVal::Void)),
+            },
             TypeKind::Optional(inner_ty) => match cv.val {
                 ComptimeVal::Optional(Some(inner)) => {
                     frame.push_scope();

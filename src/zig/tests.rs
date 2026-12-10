@@ -3710,3 +3710,38 @@ pub fn main() u8 {
         0,
     );
 }
+
+#[test]
+fn a_loop_with_else_takes_the_peer_type_of_its_breaks_and_else() {
+    run_zig_both(
+        r#"
+fn find(slice: []const u8, x: u8) ?u8 {
+    if (for (slice) |item| {
+        if (item == x) break item;
+    } else null) |v| return v;
+    return null;
+}
+fn findWhile(slice: []const u8, x: u8) ?u8 {
+    var i: usize = 0;
+    return while (i < slice.len) : (i += 1) {
+        if (slice[i] == x) break slice[i];
+    } else null;
+}
+pub fn main() u8 {
+    const s = [_]u8{ 1, 2, 10 };
+    var r: u8 = 0;
+    if (find(&s, 10) != 10 or find(&s, 3) != null) r |= 1;
+    if (findWhile(&s, 2) != 2 or findWhile(&s, 3) != null) r |= 2;
+    if (comptime find(&s, 3) != null) r |= 4;
+    var i: usize = 0;
+    _ = &i;
+    const t = for (s[i..]) |item| {
+        if (item == 7) break item;
+    } else null;
+    if (@TypeOf(t) != ?u8 or t != null) r |= 8;
+    return r;
+}
+"#,
+        0,
+    );
+}

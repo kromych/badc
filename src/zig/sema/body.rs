@@ -4650,6 +4650,34 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
+    /// The type of the loop labeled `lid` whose breaks have `break_ty`: the
+    /// peer type of the breaks and the `else` branch, to which both are coerced.
+    fn loop_peer_type(
+        &mut self,
+        lid: u32,
+        break_ty: Option<TypeId>,
+        body: &mut HirExpr,
+        else_hir: &mut Option<Box<HirExpr>>,
+    ) -> TypeId {
+        let Some(e) = else_hir.take() else {
+            return break_ty.unwrap_or(TypeId::VOID);
+        };
+        let ty = match break_ty {
+            Some(bt) if e.ty != TypeId::NORETURN => self.sema.peer_type(bt, e.ty),
+            Some(bt) => bt,
+            None => e.ty,
+        };
+        let e = match e.ty == ty || e.ty == TypeId::NORETURN {
+            true => *e,
+            false => self.coerce_hir(*e, ty),
+        };
+        *else_hir = Some(Box::new(e));
+        if break_ty.is_some_and(|bt| bt != ty) {
+            self.coerce_breaks_in_expr(body, lid, ty);
+        }
+        ty
+    }
+
     fn coerce_breaks_in_stmts(&mut self, stmts: &mut [HirStmt], target_lid: u32, dst_ty: TypeId) {
         for s in stmts {
             match s {
@@ -5626,8 +5654,10 @@ impl<'a> FnAnalyzer<'a> {
         });
         // A loop whose condition is `true` and that nothing breaks out of never completes.
         let endless = matches!(cond_bool.kind, HirExprKind::Bool(true)) && !popped.broken;
-        let res_ty = if let Some(ref e) = else_hir {
-            popped.break_ty.unwrap_or(e.ty)
+        let mut body_wrapped = body_wrapped;
+        let mut else_hir = else_hir;
+        let res_ty = if else_hir.is_some() {
+            self.loop_peer_type(lid, popped.break_ty, &mut body_wrapped, &mut else_hir)
         } else if endless {
             TypeId::NORETURN
         } else {
@@ -6038,12 +6068,23 @@ impl<'a> FnAnalyzer<'a> {
             span,
         };
         let mut else_brk = None;
-        let else_hir = else_expr.map(|ee| {
+        let mut else_hir = else_expr.map(|ee| {
             let (h, brk) = self.check_loop_else(label, ee, target_ty, popped.break_ty);
             else_brk = brk;
             Box::new(h)
         });
-        let res_ty = popped.break_ty.unwrap_or(TypeId::VOID);
+        let mut body = HirExpr {
+            kind: HirExprKind::Block(HirBlock {
+                label: None,
+                stmts: body_stmts,
+                result: None,
+                ty: TypeId::VOID,
+                span,
+            }),
+            ty: TypeId::VOID,
+            span,
+        };
+        let res_ty = self.loop_peer_type(lid, popped.break_ty, &mut body, &mut else_hir);
 
         let res = HirExpr {
             kind: HirExprKind::Block(HirBlock {
@@ -6054,17 +6095,7 @@ impl<'a> FnAnalyzer<'a> {
                         label: lid,
                         cond: Box::new(cond),
                         cont: Some(Box::new(cont)),
-                        body: Box::new(HirExpr {
-                            kind: HirExprKind::Block(HirBlock {
-                                label: None,
-                                stmts: body_stmts,
-                                result: None,
-                                ty: TypeId::VOID,
-                                span,
-                            }),
-                            ty: TypeId::VOID,
-                            span,
-                        }),
+                        body: Box::new(body),
                         else_expr: else_hir,
                     },
                     ty: res_ty,

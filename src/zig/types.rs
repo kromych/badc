@@ -121,6 +121,7 @@ pub struct StructFieldInfo {
     pub offset: u64,
     pub bit_offset: u32,
     pub bit_width: u32,
+    /// The declared `align(N)`; 0 when the field takes its type's.
     pub align: u64,
     pub default_expr: Option<(FileId, ExprId)>,
     pub comptime_val_idx: Option<usize>,
@@ -157,6 +158,7 @@ pub struct EnumInfo {
 pub struct UnionFieldInfo {
     pub name: String,
     pub ty: TypeId,
+    /// The declared `align(N)`; 0 when the field takes its type's.
     pub align: u64,
     pub tag_val: i128,
 }
@@ -1108,7 +1110,6 @@ impl TypeTable {
         for f in &mut s.fields {
             if f.is_comptime {
                 f.offset = 0;
-                f.align = 1;
                 continue;
             }
             let fsz = self.size_of(f.ty);
@@ -1118,7 +1119,6 @@ impl TypeTable {
                 self.align_of(f.ty)
             }
             .max(1);
-            f.align = fal;
             if fsz > 0 {
                 offset = align_up(offset, fal);
                 f.offset = offset;
@@ -1144,7 +1144,6 @@ impl TypeTable {
                 self.align_of(f.ty)
             }
             .max(1);
-            f.align = fal;
             max_payload_size = max_payload_size.max(fsz);
             if fsz > 0 {
                 max_payload_align = max_payload_align.max(fal);

@@ -3440,3 +3440,26 @@ pub fn main() u8 {
         0,
     );
 }
+
+#[test]
+fn type_info_reports_only_a_declared_field_alignment() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    const T = struct { comptime u32 = 1, []const u8 };
+    const S = struct { a: u8, b: u8 align(4) };
+    const U = union { a: u8, b: u16 align(8) };
+    const t = @typeInfo(T).@"struct";
+    const s = @typeInfo(S).@"struct";
+    const u = @typeInfo(U).@"union";
+    var r: u8 = 0;
+    if (t.field_attrs[0].@"align" != null or t.field_attrs[1].@"align" != null) r |= 1;
+    if (s.field_attrs[0].@"align" != null or s.field_attrs[1].@"align" != 4) r |= 2;
+    if (u.field_attrs[0].@"align" != null or u.field_attrs[1].@"align" != 8) r |= 4;
+    if (@offsetOf(S, "b") != 4 or @alignOf(U) != 8) r |= 8;
+    return r;
+}
+"#,
+        0,
+    );
+}

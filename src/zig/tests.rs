@@ -3745,3 +3745,72 @@ pub fn main() u8 {
         0,
     );
 }
+
+#[test]
+fn a_for_loop_takes_pointers_vectors_and_comptime_lengths() {
+    run_zig_both(
+        r#"
+fn sum(comptime a: u8, b: usize) usize {
+    return a + b;
+}
+pub fn main() u8 {
+    var buf: [10]u8 = undefined;
+    const slice: []const u8 = "blah";
+    const ptr: [*]u8 = buf[0..4];
+    var r: u8 = 0;
+    for (ptr, slice) |*a, b| a.* = b;
+    if (buf[0] != 'b' or buf[3] != 'h') r |= 1;
+    for (ptr, 0..4) |*a, i| a.* = @intCast('A' + i);
+    if (buf[0] != 'A' or buf[3] != 'D') r |= 2;
+    const v: @Vector(3, u8) = .{ 1, 2, 3 };
+    var n: usize = 0;
+    for (v) |x| n += x;
+    if (n != 6) r |= 4;
+    for (slice) |*c| {
+        if (@TypeOf(c) != *const u8) r |= 8;
+    }
+    const empty: []const u8 = &.{};
+    for (empty, 0..empty.len) |_, _| comptime unreachable;
+    var start: usize = 3;
+    _ = &start;
+    n = 0;
+    inline for ("hello"[3..5], start..5) |a, b| n += sum(a, b);
+    if (n != 'l' + 'o' + 7) r |= 16;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+#[test]
+fn a_for_loop_rejects_operands_without_a_matching_length() {
+    let errs = compile_errors(
+        r#"
+pub fn main() void {
+    const x: u32 = 5;
+    for (x) |c| _ = c;
+    var p: [*]const u8 = "ab";
+    _ = &p;
+    for (p) |c| _ = c;
+    const a = [_]u8{ 1, 2, 3 };
+    const b = [_]u8{ 1, 2 };
+    for (a, b) |c, d| _ = c + d;
+    inline for (a, 0..2) |c, i| _ = c + i;
+}
+"#,
+    );
+    let msgs: alloc::vec::Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+    assert_eq!(
+        msgs,
+        [
+            "type `u32` is not indexable and not a range",
+            "unbounded for loop",
+            "non-matching for loop lengths",
+            "non-matching for loop lengths"
+        ],
+        "{errs:?}"
+    );
+    let notes: alloc::vec::Vec<&str> = errs[2].notes.iter().map(|n| n.message.as_str()).collect();
+    assert_eq!(notes, ["length 3 here", "length 2 here"]);
+}

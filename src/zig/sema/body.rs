@@ -5678,6 +5678,68 @@ impl<'a> FnAnalyzer<'a> {
         self.loop_with_else_breaks(res, else_brk, span)
     }
 
+    /// The comptime-known length of the range `start..end`.
+    fn range_len(&mut self, start: ExprId, end: Option<ExprId>) -> Option<u64> {
+        let s = self
+            .try_eval_comptime(start, Some(TypeId::USIZE))?
+            .val
+            .as_int()?;
+        let e = self
+            .try_eval_comptime(end?, Some(TypeId::USIZE))?
+            .val
+            .as_int()?;
+        u64::try_from(e - s).ok()
+    }
+
+    /// The comptime-known length of the `for` operand `e` of type `ty`: an
+    /// array's or vector's, or a comptime-known slice's.
+    fn for_operand_len(&mut self, e: ExprId, ty: TypeId) -> Option<u64> {
+        match self.sema.types.get(ty).clone() {
+            TypeKind::Array(a) => Some(a.len),
+            TypeKind::Vector(v) => Some(u64::from(v.len)),
+            TypeKind::Pointer(p) if p.size == PtrSize::One => match self.sema.types.get(p.child) {
+                TypeKind::Array(a) => Some(a.len),
+                _ => None,
+            },
+            TypeKind::Pointer(p) if p.size == PtrSize::Slice => {
+                let cv = self.try_eval_comptime(e, None)?;
+                let list = self.sema.extract_val_list(&cv.val)?;
+                Some(list.len() as u64)
+            }
+            _ => None,
+        }
+    }
+
+    /// Reports `for` operands whose comptime-known lengths `known` differ.
+    fn check_for_lens(&mut self, known: &[(Span, u64)], span: Span) -> bool {
+        let Some(&(first_at, first)) = known.first() else {
+            return true;
+        };
+        let Some(&(at, n)) = known.iter().find(|&&(_, n)| n != first) else {
+            return true;
+        };
+        let notes = vec![
+            (first_at, format!("length {first} here")),
+            (at, format!("length {n} here")),
+        ];
+        let msg = "non-matching for loop lengths";
+        self.sema.err_with_notes(self.file, span, msg, notes);
+        false
+    }
+
+    fn expr_span(&self, e: ExprId) -> Span {
+        self.sema.files[self.file.0 as usize].ast.expr(e).span
+    }
+
+    /// Reports the `for` operand `e` of type `ty`, which is neither indexable
+    /// nor a range.
+    fn report_for_operand(&mut self, e: ExprId, ty: TypeId) {
+        let at = self.expr_span(e);
+        let name = self.sema.types.type_name(ty);
+        let msg = format!("type `{name}` is not indexable and not a range");
+        self.sema.err(self.file, at, msg);
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn check_for(
         &mut self,
@@ -5703,6 +5765,7 @@ impl<'a> FnAnalyzer<'a> {
             Range {
                 start_loc: LocalId,
             },
+            /// A slice, or a many-item or C pointer, indexed in place.
             Slice {
                 slice_loc: LocalId,
                 slice_ty: TypeId,
@@ -5716,10 +5779,14 @@ impl<'a> FnAnalyzer<'a> {
         }
         let mut sources = Vec::with_capacity(inputs.len());
         let mut len_expr: Option<HirExpr> = None;
+        let mut known = Vec::new();
 
         for (i, inp) in inputs.iter().enumerate() {
             match inp {
                 ForInput::Range { start, end } => {
+                    if let Some(n) = self.range_len(*start, *end) {
+                        known.push((self.expr_span(*start), n));
+                    }
                     let s = self.check_expr(*start, Some(TypeId::USIZE));
                     let s = self.coerce_hir(s, TypeId::USIZE);
                     let sloc =
@@ -5769,6 +5836,9 @@ impl<'a> FnAnalyzer<'a> {
                 ForInput::Expr(e) => {
                     let v = self.check_expr(*e, None);
                     let vty = v.ty;
+                    if let Some(n) = self.for_operand_len(*e, vty) {
+                        known.push((self.expr_span(*e), n));
+                    }
                     match self.sema.types.get(vty).clone() {
                         TypeKind::Pointer(p) if p.size == PtrSize::Slice => {
                             let sloc =
@@ -5795,6 +5865,21 @@ impl<'a> FnAnalyzer<'a> {
                                 elem_ty: p.child,
                             });
                         }
+                        // A many-item pointer takes its length from another operand.
+                        TypeKind::Pointer(p) if matches!(p.size, PtrSize::Many | PtrSize::C) => {
+                            let ploc =
+                                self.alloc_local(format!("__fmp{i}"), vty, false, None, span);
+                            init_stmts.push(HirStmt::InitLocal {
+                                local: ploc,
+                                value: Some(v),
+                                span,
+                            });
+                            sources.push(ForSrc::Slice {
+                                slice_loc: ploc,
+                                slice_ty: vty,
+                                elem_ty: p.child,
+                            });
+                        }
                         TypeKind::Pointer(p) if p.size == PtrSize::One => {
                             if let TypeKind::Array(a) = self.sema.types.get(p.child).clone() {
                                 let aloc =
@@ -5816,7 +5901,31 @@ impl<'a> FnAnalyzer<'a> {
                                     arr_ty: vty,
                                     elem_ty: a.child,
                                 });
+                            } else {
+                                self.report_for_operand(*e, vty);
+                                return self.void_expr(span);
                             }
+                        }
+                        TypeKind::Vector(vt) if !captures.get(i).is_some_and(|c| c.is_ptr) => {
+                            let vloc =
+                                self.alloc_local(format!("__fvec{i}"), vty, false, None, span);
+                            init_stmts.push(HirStmt::InitLocal {
+                                local: vloc,
+                                value: Some(v),
+                                span,
+                            });
+                            if len_expr.is_none() {
+                                len_expr = Some(HirExpr {
+                                    kind: HirExprKind::Int(i128::from(vt.len)),
+                                    ty: TypeId::USIZE,
+                                    span,
+                                });
+                            }
+                            sources.push(ForSrc::Array {
+                                arr_loc: vloc,
+                                arr_ty: vty,
+                                elem_ty: vt.child,
+                            });
                         }
                         TypeKind::Array(a) => {
                             let cap_wants_ptr = captures.get(i).is_some_and(|c| c.is_ptr);
@@ -5867,10 +5976,36 @@ impl<'a> FnAnalyzer<'a> {
                                 });
                             }
                         }
-                        _ => {}
+                        _ => {
+                            self.report_for_operand(*e, vty);
+                            return self.void_expr(span);
+                        }
                     }
                 }
             }
+        }
+        if len_expr.is_none() && !inputs.is_empty() {
+            self.sema.err(self.file, span, "unbounded for loop");
+            return self.void_expr(span);
+        }
+        // The comptime-known length is the loop's; with 0 the body is never analyzed.
+        if !self.check_for_lens(&known, span) {
+            return self.void_expr(span);
+        }
+        if known.first().is_some_and(|&(_, n)| n == 0) {
+            let res = else_expr.map(|ee| self.check_expr(ee, target_ty));
+            let ty = res.as_ref().map_or(TypeId::VOID, |h| h.ty);
+            return HirExpr {
+                kind: HirExprKind::Block(HirBlock {
+                    label: None,
+                    stmts: init_stmts,
+                    result: res.map(Box::new),
+                    ty,
+                    span,
+                }),
+                ty,
+                span,
+            };
         }
 
         let idx_loc = self.alloc_local(String::from("__fi"), TypeId::USIZE, false, None, span);
@@ -5949,7 +6084,7 @@ impl<'a> FnAnalyzer<'a> {
                         span,
                     };
                     if cap.is_ptr {
-                        let pty = self.sema.types.intern_one_ptr(*elem_ty, false);
+                        let pty = self.place_ptr_ty(&elem, *elem_ty, false);
                         (
                             pty,
                             HirExpr {
@@ -5981,7 +6116,7 @@ impl<'a> FnAnalyzer<'a> {
                         span,
                     };
                     if cap.is_ptr {
-                        let pty = self.sema.types.intern_one_ptr(*elem_ty, false);
+                        let pty = self.place_ptr_ty(&elem, *elem_ty, false);
                         (
                             pty,
                             HirExpr {
@@ -6132,17 +6267,39 @@ impl<'a> FnAnalyzer<'a> {
                 loc: LocalId,
                 ty: TypeId,
             },
+            /// A range whose start is known at run time, held in a local.
+            RuntimeRange(LocalId),
         }
         let mut init_stmts = Vec::new();
         let mut srcs = Vec::new();
-        let mut count: Option<usize> = None;
+        let mut known: Vec<(Span, u64)> = Vec::new();
+        let mut runtime_len = false;
         for (idx, inp) in inputs.iter().enumerate() {
             match inp {
                 ForInput::Range { start, end } => {
-                    let s = self
+                    let Some(s) = self
                         .sema
                         .eval_comptime_usize(self.file, self.cid, &env, *start)
-                        .unwrap_or(0) as usize;
+                    else {
+                        let h = self.check_expr(*start, Some(TypeId::USIZE));
+                        let h = self.coerce_hir(h, TypeId::USIZE);
+                        let loc = self.alloc_local(
+                            format!("__ifstart{idx}"),
+                            TypeId::USIZE,
+                            false,
+                            None,
+                            span,
+                        );
+                        init_stmts.push(HirStmt::InitLocal {
+                            local: loc,
+                            value: Some(h),
+                            span,
+                        });
+                        runtime_len = true;
+                        srcs.push(InlineSrc::RuntimeRange(loc));
+                        continue;
+                    };
+                    let s = s as usize;
                     let e = end.and_then(|ee| {
                         self.sema
                             .eval_comptime_usize(self.file, self.cid, &env, ee)
@@ -6150,7 +6307,10 @@ impl<'a> FnAnalyzer<'a> {
                     });
                     if let Some(ev) = e {
                         let n = ev.saturating_sub(s);
-                        count = Some(count.map_or(n, |c| c.min(n)));
+                        known.push((self.expr_span(*start), n as u64));
+                    }
+                    if e.is_none() && end.is_some() {
+                        runtime_len = true;
                     }
                     srcs.push(InlineSrc::Range(s));
                 }
@@ -6216,7 +6376,7 @@ impl<'a> FnAnalyzer<'a> {
                         } else {
                             None
                         };
-                        count = Some(count.map_or(typed_list.len(), |c| c.min(typed_list.len())));
+                        known.push((self.expr_span(*e), typed_list.len() as u64));
                         srcs.push(InlineSrc::List {
                             elems: typed_list,
                             base_global,
@@ -6247,18 +6407,40 @@ impl<'a> FnAnalyzer<'a> {
                         TypeKind::Struct(s) if s.is_tuple => Some(s.fields.len()),
                         _ => None,
                     };
-                    if let Some(n) = seq_len {
-                        let loc = self.alloc_local(format!("__ifseq{idx}"), hty, false, None, span);
-                        init_stmts.push(HirStmt::InitLocal {
-                            local: loc,
-                            value: Some(hir),
-                            span,
-                        });
-                        count = Some(count.map_or(n, |c| c.min(n)));
-                        srcs.push(InlineSrc::RuntimeSeq { loc, ty: hty });
+                    // A slice or many-item pointer takes its length from another operand.
+                    let unbounded = matches!(self.sema.types.get(hty),
+                        TypeKind::Pointer(p) if p.size != PtrSize::One);
+                    if seq_len.is_none() && !unbounded {
+                        self.report_for_operand(*e, hty);
+                        return self.void_expr(span);
                     }
+                    let loc = self.alloc_local(format!("__ifseq{idx}"), hty, false, None, span);
+                    init_stmts.push(HirStmt::InitLocal {
+                        local: loc,
+                        value: Some(hir),
+                        span,
+                    });
+                    if let Some(n) = seq_len {
+                        known.push((self.expr_span(*e), n as u64));
+                    }
+                    runtime_len |= unbounded;
+                    srcs.push(InlineSrc::RuntimeSeq { loc, ty: hty });
                 }
             }
+        }
+        if !self.check_for_lens(&known, span) {
+            return self.void_expr(span);
+        }
+        let count = known.first().map(|&(_, n)| n as usize);
+        if count.is_none() && !inputs.is_empty() {
+            let msg = match runtime_len {
+                true => {
+                    "unable to resolve comptime value: inline loop operands must be comptime-known"
+                }
+                false => "unbounded for loop",
+            };
+            self.sema.err(self.file, span, msg);
+            return self.void_expr(span);
         }
         let n = count.unwrap_or(0);
         let lid = self.sema.fresh_label();
@@ -6291,6 +6473,36 @@ impl<'a> FnAnalyzer<'a> {
                         let val =
                             TypedComptime::new(TypeId::USIZE, ComptimeVal::Int((s + i) as i128));
                         self.bind_local(cap.name.clone(), LocalEntry::Comptime(val));
+                    }
+                    InlineSrc::RuntimeRange(loc) => {
+                        let usize_expr = |kind| HirExpr {
+                            kind,
+                            ty: TypeId::USIZE,
+                            span,
+                        };
+                        let v = usize_expr(HirExprKind::Binary {
+                            op: HirBinOp::Add,
+                            lhs: Box::new(usize_expr(HirExprKind::Local(*loc))),
+                            rhs: Box::new(usize_expr(HirExprKind::Int(i as i128))),
+                        });
+                        let cloc = self.alloc_local(
+                            cap.name.clone(),
+                            TypeId::USIZE,
+                            false,
+                            None,
+                            cap.span,
+                        );
+                        let entry = LocalEntry::Runtime {
+                            id: cloc,
+                            ty: TypeId::USIZE,
+                            comptime_val: None,
+                        };
+                        self.bind_local(cap.name.clone(), entry);
+                        iter_stmts.push(HirStmt::InitLocal {
+                            local: cloc,
+                            value: Some(v),
+                            span,
+                        });
                     }
                     InlineSrc::List { elems, base_global } => {
                         let (ev, ety) = elems
@@ -6427,7 +6639,7 @@ impl<'a> FnAnalyzer<'a> {
                             _ => base_expr,
                         };
                         let (cty, cinit) = if cap.is_ptr {
-                            let pty = self.sema.types.intern_one_ptr(elem.ty, false);
+                            let pty = self.place_ptr_ty(&elem, elem.ty, false);
                             (
                                 pty,
                                 HirExpr {

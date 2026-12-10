@@ -400,6 +400,32 @@ impl Sema {
         }
     }
 
+    /// Reports `msg` with `notes`, each a span in `file` and its message.
+    pub fn err_with_notes(
+        &mut self,
+        file: FileId,
+        span: Span,
+        msg: &str,
+        notes: Vec<(Span, String)>,
+    ) {
+        let n = self.diagnostics.len();
+        self.err(file, span, msg);
+        let path = self.files.get(file.0 as usize).map(|f| f.path.clone());
+        if let Some(e) = self.diagnostics.get_mut(n) {
+            for (i, (span, message)) in notes.into_iter().enumerate() {
+                let file = path.clone();
+                e.notes.insert(
+                    i,
+                    ZigNote {
+                        span,
+                        file,
+                        message,
+                    },
+                );
+            }
+        }
+    }
+
     /// Reports `msg` for a comptime evaluation that failed with no
     /// diagnostic of its own, with a note at the expression it stopped at.
     pub fn err_comptime_failed(&mut self, file: FileId, span: Span, msg: &str) {

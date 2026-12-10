@@ -1974,6 +1974,9 @@ pub(crate) fn c5_type_tag(types: &TypeTable, ty: TypeId) -> Option<i64> {
 }
 
 pub(crate) fn is_known_libc_fn(target: Target, name: &str) -> bool {
+    if target.libc_defines(name) {
+        return false;
+    }
     // The GNU C library exports no `atexit`: libc_nonshared.a defines it over
     // `__cxa_atexit`, and so does the runtime badc links, as for C.
     if name == "atexit" && matches!(target, Target::LinuxX64 | Target::LinuxAarch64) {

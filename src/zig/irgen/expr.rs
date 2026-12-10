@@ -2828,10 +2828,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 let mlen = self.b.load(mlen_addr, LoadKind::I64);
                 let fmt_off = self.m.intern_bytes(b"panic: %.*s\n", true);
                 let fmt = self.b.imm_data(fmt_off);
-                let pbind = self.m.ensure_c_binding("printf");
-                let _ = self
-                    .b
-                    .call_ext(pbind, vec![fmt, mlen, mptr], FpMask::EMPTY, false);
+                let args = vec![fmt, mlen, mptr];
+                let _ = self.m.call_libc_variadic(&mut self.b, "printf", args, 1);
                 let abind = self.m.ensure_c_binding("abort");
                 let _ = self.b.call_ext(abind, Vec::new(), FpMask::EMPTY, false);
                 self.b.unreachable();
@@ -3378,23 +3376,48 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
 
     fn lower_extern_call(&mut self, callee: ExternFnId, args: &[HirExpr], ret_ty: TypeId) -> IrVal {
         let abi = self.m.extern_fn_abis[&callee].clone();
-        let fixed = self.m.hir.extern_fns[callee.0 as usize].params.len();
         let (call_args, agg_indices, out_slot) = self.prepare_call_args(&abi, args, ret_ty);
         let call_v = if let Some(&bidx) = self.m.extern_fn_bindings.get(&callee) {
             self.b
                 .call_ext(bidx, call_args, abi.fp_mask.clone(), abi.ret_is_fp)
         } else {
             let pc = self.m.extern_fn_pcs[&callee];
-            self.b.call(
+            let ef = &self.m.hir.extern_fns[callee.0 as usize];
+            let variadic = ef.is_varargs;
+            let fixed = self.fixed_call_args(&ef.params, &abi);
+            let fp_mask = self.call_fp_mask(&abi, variadic);
+            let v = self.b.call(
                 pc,
                 call_args,
                 fixed,
                 abi.ret_is_fp,
-                abi.fp_mask.clone(),
+                fp_mask,
                 CallConv::Target,
-            )
+            );
+            if variadic {
+                self.b.set_call_variadic(v, fixed);
+            }
+            v
         };
         self.finish_call_result(call_v, &abi, agg_indices, out_slot, ret_ty)
+    }
+
+    /// The count of a call's arguments that its parameters `params` name:
+    /// those of a size, and the result's address when it returns through one.
+    fn fixed_call_args(&self, params: &[TypeId], abi: &AbiSig) -> usize {
+        let sized = params.iter().filter(|&&t| !self.types().is_zero_sized(t));
+        sized.count() + usize::from(abi.ret_abi.is_out_ptr())
+    }
+
+    /// The FP mask of a call through `abi`, empty for a variadic callee under
+    /// the Microsoft ARM64 convention, which takes every argument in the
+    /// integer registers.
+    fn call_fp_mask(&self, abi: &AbiSig, variadic: bool) -> FpMask {
+        if variadic && self.m.target.abi_for(CallConv::Target).win_arm64_variadic() {
+            FpMask::EMPTY
+        } else {
+            abi.fp_mask.clone()
+        }
     }
 
     fn lower_indirect_call(
@@ -3412,18 +3435,15 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         };
         let abi = compute_abi_sig(self.types(), self.m.target, &param_tys, ret_ty);
         let (call_args, agg_indices, out_slot) = self.prepare_call_args(&abi, args, ret_ty);
-        let fixed = param_tys
-            .iter()
-            .filter(|&&t| !self.types().is_zero_sized(t))
-            .count()
-            + usize::from(abi.ret_abi.is_out_ptr());
+        let fixed = self.fixed_call_args(&param_tys, &abi);
+        let fp_mask = self.call_fp_mask(&abi, is_varargs);
         let call_v = self.b.call_indirect(
             target,
             call_args,
             is_varargs,
             fixed,
             abi.ret_is_fp,
-            abi.fp_mask.clone(),
+            fp_mask,
             CallConv::Target,
         );
         self.finish_call_result(call_v, &abi, agg_indices, out_slot, ret_ty)

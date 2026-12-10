@@ -440,19 +440,49 @@ impl<'a> ModuleIrGen<'a> {
                     self.ensure_c_binding_typed(&ef.link_name, &ef.params, ef.ret, ef.is_varargs);
                 self.extern_fn_bindings.insert(ef.id, bidx);
             } else {
-                let placeholder_pc = self.alloc_ent_pc();
-                let mut sym = make_symbol(ef.link_name.clone(), Token::Id as i64);
-                sym.class = Token::Fun as i64;
-                sym.val = placeholder_pc as i64;
-                sym.defined_here = false;
-                sym.linkage = Linkage::External;
-                sym.type_ = c5_type_tag(&self.hir.types, ef.ret).unwrap_or(Ty::Int as i64);
-                self.symbols.push(sym);
-                self.extern_fn_pcs.insert(ef.id, placeholder_pc);
-                self.extern_function_imports
-                    .push((placeholder_pc, ef.link_name.clone()));
+                let ret = c5_type_tag(&self.hir.types, ef.ret).unwrap_or(Ty::Int as i64);
+                let pc = self.extern_import_pc(&ef.link_name, ret);
+                self.extern_fn_pcs.insert(ef.id, pc);
             }
         }
+    }
+
+    /// The entry the link resolves to the external function `name`, of
+    /// return type tag `ret`: one per name.
+    pub(crate) fn extern_import_pc(&mut self, name: &str, ret: i64) -> usize {
+        if let Some(&(pc, _)) = self.extern_function_imports.iter().find(|(_, n)| n == name) {
+            return pc;
+        }
+        let pc = self.alloc_ent_pc();
+        let mut sym = make_symbol(String::from(name), Token::Id as i64);
+        sym.class = Token::Fun as i64;
+        sym.val = pc as i64;
+        sym.defined_here = false;
+        sym.linkage = Linkage::External;
+        sym.type_ = ret;
+        self.symbols.push(sym);
+        self.extern_function_imports.push((pc, String::from(name)));
+        pc
+    }
+
+    /// A call of the C library's variadic `name` with `args`, none of them
+    /// floating-point, the first `fixed` named: through its binding, or to
+    /// the definition the target's badc libc gives it.
+    pub(crate) fn call_libc_variadic(
+        &mut self,
+        b: &mut SsaBuilder,
+        name: &str,
+        args: Vec<u32>,
+        fixed: usize,
+    ) -> u32 {
+        if !self.target.libc_defines(name) {
+            let bind = self.ensure_c_binding(name);
+            return b.call_ext(bind, args, FpMask::EMPTY, false);
+        }
+        let pc = self.extern_import_pc(name, Ty::Int as i64);
+        let v = b.call(pc, args, fixed, false, FpMask::EMPTY, CallConv::Target);
+        b.set_call_variadic(v, fixed);
+        v
     }
 
     fn layout_globals(&mut self) {
@@ -665,7 +695,6 @@ impl<'a> ModuleIrGen<'a> {
         sym.linkage = Linkage::External;
         self.symbols.push(sym);
 
-        let printf_bind = self.ensure_c_binding("printf");
         let total = self.hir.tests.len();
 
         let mut b = SsaBuilder::new(wrapper_pc, 2, false);
@@ -727,7 +756,7 @@ impl<'a> ModuleIrGen<'a> {
                 let mut sw = ArgWidths::default();
                 sw.set(0, 8);
                 sw.set(1, 8);
-                let cs = b.call_ext(printf_bind, vec![s_fmt, s_name], FpMask::EMPTY, false);
+                let cs = self.call_libc_variadic(&mut b, "printf", vec![s_fmt, s_name], 1);
                 b.set_call_arg_widths(cs, sw);
                 b.jmp(bb_next);
                 b.switch_to(bb_real_fail);
@@ -743,12 +772,7 @@ impl<'a> ModuleIrGen<'a> {
             fw.set(0, 8);
             fw.set(1, 8);
             fw.set(2, 4);
-            let c1 = b.call_ext(
-                printf_bind,
-                vec![f_fmt, f_name, err_code],
-                FpMask::EMPTY,
-                false,
-            );
+            let c1 = self.call_libc_variadic(&mut b, "printf", vec![f_fmt, f_name, err_code], 1);
             b.set_call_arg_widths(c1, fw);
             b.jmp(bb_next);
 
@@ -758,7 +782,7 @@ impl<'a> ModuleIrGen<'a> {
             let mut pw = ArgWidths::default();
             pw.set(0, 8);
             pw.set(1, 8);
-            let c2 = b.call_ext(printf_bind, vec![p_fmt, p_name], FpMask::EMPTY, false);
+            let c2 = self.call_libc_variadic(&mut b, "printf", vec![p_fmt, p_name], 1);
             b.set_call_arg_widths(c2, pw);
             b.jmp(bb_next);
 
@@ -781,12 +805,7 @@ impl<'a> ModuleIrGen<'a> {
         sw.set(1, 8);
         sw.set(2, 8);
         sw.set(3, 8);
-        let c3 = b.call_ext(
-            printf_bind,
-            vec![s_fmt, passed, tot_v, skipped],
-            FpMask::EMPTY,
-            false,
-        );
+        let c3 = self.call_libc_variadic(&mut b, "printf", vec![s_fmt, passed, tot_v, skipped], 1);
         b.set_call_arg_widths(c3, sw);
 
         let any_fail = b.binop_imm(BinOp::Ne, failed, 0);
@@ -1173,6 +1192,9 @@ pub(crate) fn is_known_libm_fn(name: &str) -> bool {
 }
 
 pub(crate) fn is_known_libc_fn(target: Target, name: &str) -> bool {
+    if target.libc_defines(name) {
+        return false;
+    }
     let is_c_std = matches!(
         name,
         "malloc"

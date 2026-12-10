@@ -4126,3 +4126,30 @@ pub fn main() u8 {
         0,
     );
 }
+
+/// The C99 printf family is badc's libc's on Windows, as for C: msvcrt.dll
+/// exports no `snprintf`, so a Windows program takes it from the link, and
+/// the other targets import it from their C library.
+#[test]
+fn snprintf_is_a_c_library_import_except_on_windows() {
+    let src = r#"
+extern "c" fn snprintf(buf: [*]u8, size: usize, fmt: [*:0]const u8, ...) c_int;
+pub fn main() u8 {
+    var buf: [8]u8 = undefined;
+    return @intCast(snprintf(&buf, buf.len, "%d", @as(c_int, 7)));
+}
+"#;
+    for target in [
+        Target::LinuxX64,
+        Target::LinuxAarch64,
+        Target::MacOSAarch64,
+        Target::WindowsX64,
+        Target::WindowsAarch64,
+    ] {
+        let opts = CompileOptions::default().with_target(target);
+        let prog = compile_source_with_options(src, &opts).expect("compile failed");
+        let imported =
+            (prog.dylibs.iter()).any(|d| d.bindings.iter().any(|b| b.local_name == "snprintf"));
+        assert_eq!(imported, !target.is_windows(), "{target:?}");
+    }
+}

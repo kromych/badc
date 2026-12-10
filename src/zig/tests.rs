@@ -3920,3 +3920,30 @@ pub fn main() u8 {
         5,
     );
 }
+
+#[test]
+fn try_and_catch_need_an_error_union() {
+    let errs = compile_errors(
+        r#"
+fn f() !u8 {
+    var o: ?u8 = 1;
+    _ = &o;
+    const a = o catch 2;
+    const b = try o;
+    return a + b;
+}
+pub fn main() u8 {
+    return f() catch 0;
+}
+"#,
+    );
+    let msgs: alloc::vec::Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+    assert_eq!(
+        msgs,
+        [
+            "expected error union type, found `?u8`",
+            "expected error union type, found `?u8`"
+        ],
+        "{errs:?}"
+    );
+}

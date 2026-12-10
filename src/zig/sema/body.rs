@@ -2947,6 +2947,18 @@ impl<'a> FnAnalyzer<'a> {
 
     /// `try inner`. The operand has no result type, but in `try .f(...)` the
     /// decl literal `.f` is looked up in the result type, as in Zig.
+    /// Reports the operand `e` of `try` or `catch`, which is not an error
+    /// union, unless its analysis reported an error since `diags`.
+    fn expect_error_union(&mut self, e: &HirExpr, diags: usize) {
+        if e.ty != TypeId::NORETURN && self.sema.diagnostics.len() == diags {
+            let msg = format!(
+                "expected error union type, found `{}`",
+                self.sema.types.type_name(e.ty)
+            );
+            self.sema.err(self.file, e.span, msg);
+        }
+    }
+
     fn check_try(&mut self, inner_expr: ExprId, target_ty: Option<TypeId>, span: Span) -> HirExpr {
         let decl_call = match &self.sema.files[self.file.0 as usize]
             .ast
@@ -2956,6 +2968,7 @@ impl<'a> FnAnalyzer<'a> {
             ExprKind::Call { callee, args } => Some((*callee, args.clone())),
             _ => None,
         };
+        let diags = self.sema.diagnostics.len();
         let inner = match decl_call.and_then(|(c, args)| {
             let cspan = self.sema.files[self.file.0 as usize].ast.expr(c).span;
             Some((self.decl_literal_fn(c, target_ty, cspan)?, args))
@@ -2964,6 +2977,7 @@ impl<'a> FnAnalyzer<'a> {
             None => self.check_expr(inner_expr, None),
         };
         if !matches!(self.sema.types.get(inner.ty), TypeKind::ErrorUnion { .. }) {
+            self.expect_error_union(&inner, diags);
             return inner;
         }
         let (stmts, ok_val) = self.try_unwrap(inner, span);
@@ -3222,10 +3236,14 @@ impl<'a> FnAnalyzer<'a> {
         target_ty: Option<TypeId>,
         span: Span,
     ) -> HirExpr {
+        let diags = self.sema.diagnostics.len();
         let lhs = self.check_expr(lhs_expr, None);
         let payload_ty = match self.sema.types.get(lhs.ty).clone() {
             TypeKind::ErrorUnion { payload, .. } => payload,
-            _ => return lhs,
+            _ => {
+                self.expect_error_union(&lhs, diags);
+                return lhs;
+            }
         };
         let tmp = self.alloc_local(String::from("__catch"), lhs.ty, false, None, span);
         let err_local = self.alloc_local(

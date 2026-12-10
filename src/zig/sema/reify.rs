@@ -192,6 +192,15 @@ impl Sema {
             "Fn" => {
                 let params = arg(0)?;
                 let params = self.extract_type_list(&params.val)?;
+                let pattrs = arg(1)?;
+                let pattr_ty = self.list_elem_ty(pattrs.ty).unwrap_or(TypeId::VOID);
+                let pattrs = self.extract_val_list(&pattrs.val).unwrap_or_default();
+                let noalias_params = (pattrs.iter().take(32).enumerate())
+                    .filter(|(_, a)| {
+                        let flag = self.named_field(pattr_ty, a, "noalias");
+                        flag.and_then(|v| v.as_bool()).unwrap_or(false)
+                    })
+                    .fold(0, |m, (i, _)| m | 1 << i);
                 let ret = arg(2)?.val.as_type()?;
                 let attrs = arg(3)?;
                 let callconv = self
@@ -209,6 +218,7 @@ impl Sema {
                     is_varargs,
                     callconv,
                     comptime_params: 0,
+                    noalias_params,
                 })
             }
             _ => return None,

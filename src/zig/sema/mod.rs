@@ -1164,6 +1164,7 @@ impl Sema {
             .collect();
         let mut params = Vec::new();
         let mut comptime_params = 0u32;
+        let mut noalias_params = 0u32;
         for (i, p) in proto.params.iter().enumerate() {
             let prior: Vec<&str> = names[..i].iter().map(String::as_str).collect();
             let pt = match p.ty {
@@ -1175,6 +1176,9 @@ impl Sema {
             };
             if i < 32 && (p.is_comptime || pt != TypeId::GENERIC && self.comptime_only(pt)) {
                 comptime_params |= 1 << i;
+            }
+            if i < 32 && p.is_noalias {
+                noalias_params |= 1 << i;
             }
             params.push(pt);
         }
@@ -1191,6 +1195,7 @@ impl Sema {
             is_varargs: proto.is_varargs,
             callconv: cc,
             comptime_params,
+            noalias_params,
         }))
     }
 
@@ -1256,6 +1261,17 @@ impl Sema {
 
     /// The function type of instance `fid`.
     pub fn instance_fn_type(&mut self, fid: FnId) -> TypeId {
+        // The run-time parameters are those of the template with no bound value.
+        let noalias_params = self.fn_origins.get(&fid).map_or(0, |(key, bound)| {
+            let DeclKind::Fn(d) = &self.files[key.file.0 as usize].ast.decl(key.decl).kind else {
+                return 0;
+            };
+            (d.proto.params.iter().zip(bound))
+                .filter(|(_, b)| b.is_none())
+                .enumerate()
+                .filter(|(i, (p, _))| *i < 32 && p.is_noalias)
+                .fold(0, |m, (i, _)| m | 1 << i)
+        });
         let f = &self.hir_fns[fid.0 as usize];
         let info = FnTypeInfo {
             params: f.params.iter().map(|&(_, t)| t).collect(),
@@ -1263,6 +1279,7 @@ impl Sema {
             is_varargs: false,
             callconv: f.callconv,
             comptime_params: 0,
+            noalias_params,
         };
         self.types.intern_fn(info)
     }

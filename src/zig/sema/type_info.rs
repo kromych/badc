@@ -259,10 +259,11 @@ impl Sema {
                 ];
                 let known = |t: TypeId| (t != TypeId::GENERIC).then_some(ComptimeVal::Type(t));
                 let params = f.params.iter().map(|&p| opt(known(p))).collect();
-                let pattrs = f
-                    .params
-                    .iter()
-                    .map(|_| self.ti_struct(pattr_ty, Vec::new()))
+                let pattrs = (0..f.params.len())
+                    .map(|i| {
+                        let noalias = i < 32 && f.noalias_params & (1 << i) != 0;
+                        self.ti_struct(pattr_ty, vec![("noalias", ComptimeVal::Bool(noalias))])
+                    })
                     .collect();
                 let fields = vec![
                     ("attrs", self.ti_struct(attrs_ty, attrs)),

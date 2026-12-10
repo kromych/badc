@@ -3507,3 +3507,30 @@ pub fn main() u8 {
         0,
     );
 }
+
+#[test]
+fn a_function_type_keeps_its_noalias_parameters() {
+    run_zig_both(
+        r#"
+fn g(a: u8, noalias p: []u8) void {
+    p[0] = a;
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    if (@TypeOf(g) != fn (u8, noalias []u8) void) r |= 1;
+    const f: *const fn (u8, noalias []u8) void = &g;
+    var buf = [_]u8{0};
+    f(7, &buf);
+    if (buf[0] != 7) r |= 2;
+    const pa = @typeInfo(@TypeOf(g)).@"fn".param_attrs;
+    if (pa[0].@"noalias" or !pa[1].@"noalias") r |= 4;
+    const R = @Fn(&.{ u8, []u8 }, &.{ .{}, .{ .@"noalias" = true } }, void, .{});
+    if (R != @TypeOf(g)) r |= 8;
+    const std = @import("std");
+    if (!std.mem.eql(u8, @typeName(R), "fn (u8, noalias []u8) void")) r |= 16;
+    return r;
+}
+"#,
+        0,
+    );
+}

@@ -102,6 +102,8 @@ pub struct FnTypeInfo {
     pub callconv: CallConvKind,
     /// Bit `i` is set when parameter `i` is comptime, for the first 32.
     pub comptime_params: u32,
+    /// Bit `i` is set when parameter `i` is `noalias`, for the first 32.
+    pub noalias_params: u32,
 }
 
 impl FnTypeInfo {
@@ -1049,8 +1051,12 @@ impl TypeTable {
             TypeKind::Fn(f) => {
                 let mut ps: Vec<String> = (f.params.iter().enumerate())
                     .map(|(i, &p)| {
-                        let ct = i < 32 && f.comptime_params & (1 << i) != 0;
-                        format!("{}{}", if ct { "comptime " } else { "" }, self.type_name(p))
+                        let bit = |m: u32, q: &'static str| {
+                            if i < 32 && m & (1 << i) != 0 { q } else { "" }
+                        };
+                        let ct = bit(f.comptime_params, "comptime ");
+                        let na = bit(f.noalias_params, "noalias ");
+                        format!("{ct}{na}{}", self.type_name(p))
                     })
                     .collect();
                 if f.is_varargs {

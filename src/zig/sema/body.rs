@@ -6189,6 +6189,12 @@ impl<'a> FnAnalyzer<'a> {
         let ret_val = match val_expr {
             Some(ve) => {
                 let raw = self.check_expr(ve, Some(self.ret_ty));
+                // As Zig's `ret_is_non_err`, an operand that cannot be an error
+                // runs no errdefer, which is then never analyzed.
+                let may_err = matches!(
+                    self.sema.types.get(raw.ty),
+                    TypeKind::ErrorUnion { .. } | TypeKind::ErrorSet(_) | TypeKind::AnyError
+                );
                 let coerced = self.coerce_hir(raw, self.ret_ty);
                 if has_defers || has_errdefers {
                     let rloc =
@@ -6199,6 +6205,7 @@ impl<'a> FnAnalyzer<'a> {
                         span,
                     });
                     let eloc = if has_errdefers
+                        && may_err
                         && matches!(
                             self.sema.types.get(self.ret_ty),
                             TypeKind::ErrorUnion { .. }

@@ -1849,3 +1849,30 @@ pub fn main() u8 {
         42,
     );
 }
+
+#[test]
+fn an_errdefer_is_analyzed_only_on_returns_that_can_be_errors() {
+    run_zig_both(
+        r#"
+fn make(fail: bool) !*const u8 {
+    if (fail) return error.Nope;
+    const p: *const u8 = &@as(u8, 40);
+    errdefer comptime unreachable;
+    return p;
+}
+fn count(fail: bool, n: *u8) !u8 {
+    errdefer n.* += 1;
+    if (fail) return error.Nope;
+    return n.*;
+}
+pub fn main() u8 {
+    var n: u8 = 1;
+    _ = count(true, &n) catch {};
+    const v = count(false, &n) catch 0;
+    const p = make(false) catch return 1;
+    return p.* + v;
+}
+"#,
+        42,
+    );
+}

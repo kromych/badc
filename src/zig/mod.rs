@@ -45,7 +45,31 @@ pub struct CompileOptions {
     pub test_mode: bool,
     pub test_filter: Option<String>,
     pub build_mode: BuildMode,
+    pub output_mode: OutputMode,
     pub embedded_files: BTreeMap<(FileId, String), Vec<u8>>,
+}
+
+/// What a build makes, as `builtin.output_mode` and `builtin.link_mode`
+/// describe it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputMode {
+    Exe,
+    Obj,
+    StaticLib,
+    DynamicLib,
+}
+
+impl OutputMode {
+    /// The `std.lang.OutputMode` and `std.lang.LinkMode` tags, as Zig's
+    /// compiler resolves them for a build that links libc.
+    pub fn tags(self) -> (&'static str, &'static str) {
+        match self {
+            OutputMode::Exe => ("Exe", "dynamic"),
+            OutputMode::Obj => ("Obj", "static"),
+            OutputMode::StaticLib => ("Lib", "static"),
+            OutputMode::DynamicLib => ("Lib", "dynamic"),
+        }
+    }
 }
 
 impl Default for CompileOptions {
@@ -57,6 +81,7 @@ impl Default for CompileOptions {
             test_mode: false,
             test_filter: None,
             build_mode: BuildMode::Debug,
+            output_mode: OutputMode::Exe,
             embedded_files: BTreeMap::new(),
         }
     }
@@ -90,6 +115,11 @@ impl CompileOptions {
 
     pub fn with_build_mode(mut self, mode: BuildMode) -> Self {
         self.build_mode = mode;
+        self
+    }
+
+    pub fn with_output_mode(mut self, mode: OutputMode) -> Self {
+        self.output_mode = mode;
         self
     }
 
@@ -166,7 +196,7 @@ pub fn added_module(
     match name {
         "builtin" => {
             let source = if opts.upstream_std {
-                stdlib::upstream_builtin_source(opts.target, opts.test_mode, opts.build_mode)
+                stdlib::upstream_builtin_source(opts)
             } else {
                 stdlib::builtin_source(opts.target, opts.test_mode, opts.build_mode)
             };

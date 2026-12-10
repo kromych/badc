@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 
 use badc::zig::{
-    BuildMode, CompileOptions, FileId, LineMap, ModuleGraph, SourceFile, ZigError, added_module,
-    collect_ast_imports, compile_graph, parse, render_at,
+    BuildMode, CompileOptions, FileId, LineMap, ModuleGraph, OutputMode, SourceFile, ZigError,
+    added_module, collect_ast_imports, compile_graph, parse, render_at,
 };
 use badc::{NativeOptions, OnDemandSources, OutputKind, Vm};
 
@@ -92,6 +92,16 @@ pub(crate) fn run_zig(cli: Cli, mut inputs: Inputs, stdin: &StdinSource) {
         cli.mode.flag_name()
     ));
     std::process::exit(1);
+}
+
+/// What the command makes, which `builtin.output_mode` gives Zig's `std`.
+fn output_mode(cli: &Cli) -> OutputMode {
+    match cli.mode {
+        _ if cli.compile_only => OutputMode::Obj,
+        Mode::BuildArchive => OutputMode::StaticLib,
+        Mode::SharedLibrary => OutputMode::DynamicLib,
+        _ => OutputMode::Exe,
+    }
 }
 
 fn parse_build_mode(cli: &Cli) -> BuildMode {
@@ -274,7 +284,8 @@ fn compile_zig_sources(cli: &Cli, zig_sources: &[String], stdin: &StdinSource) -
         .with_upstream_std(cli.front.zig_std.is_some())
         .with_test_mode(cli.front.zig_test)
         .with_test_filter(cli.front.zig_test_filter.clone())
-        .with_build_mode(parse_build_mode(cli));
+        .with_build_mode(parse_build_mode(cli))
+        .with_output_mode(output_mode(cli));
     let mut opts = opts;
     opts.embedded_files = embedded_files;
 

@@ -151,7 +151,9 @@ pub const zig_backend: CompilerBackend = .other;
 /// The `builtin` module in the form Zig's compiler generates, over Zig's
 /// own `std`: the target's baseline CPU, default OS version range, and
 /// standard dynamic linker come from `std.Target`.
-pub fn upstream_builtin_source(target: Target, test_mode: bool, mode: BuildMode) -> String {
+pub fn upstream_builtin_source(opts: &super::CompileOptions) -> String {
+    let (target, test_mode) = (opts.target, opts.test_mode);
+    let (output_mode, link_mode) = opts.output_mode.tags();
     let (arch, os, abi, ofmt) = match target {
         Target::MacOSAarch64 => ("aarch64", "macos", "none", "macho"),
         Target::LinuxX64 => ("x86_64", "linux", "gnu", "elf"),
@@ -159,7 +161,7 @@ pub fn upstream_builtin_source(target: Target, test_mode: bool, mode: BuildMode)
         Target::WindowsX64 => ("x86_64", "windows", "msvc", "coff"),
         Target::WindowsAarch64 => ("aarch64", "windows", "msvc", "coff"),
     };
-    let mode_name = mode.as_enum_name();
+    let mode_name = opts.build_mode.as_enum_name();
     let test_fns = if test_mode {
         "pub var test_functions: []const std.lang.TestFn = &.{};\n"
     } else {
@@ -170,8 +172,8 @@ pub fn upstream_builtin_source(target: Target, test_mode: bool, mode: BuildMode)
 pub const zig_version = std.SemanticVersion.parse(zig_version_string) catch unreachable;
 pub const zig_version_string = "0.17.1";
 pub const zig_backend = std.lang.CompilerBackend.other;
-pub const output_mode: std.lang.OutputMode = .Exe;
-pub const link_mode: std.lang.LinkMode = .dynamic;
+pub const output_mode: std.lang.OutputMode = .{output_mode};
+pub const link_mode: std.lang.LinkMode = .{link_mode};
 pub const unwind_tables: std.lang.UnwindTables = .async;
 pub const is_test = {test_mode};
 pub const single_threaded = false;
@@ -3697,7 +3699,8 @@ pub const zig = struct {
 mod tests {
     use super::*;
     use crate::zig::{
-        CompileOptions, added_module, analyze_graph, collect_ast_imports, parse, root_graph,
+        CompileOptions, OutputMode, added_module, analyze_graph, collect_ast_imports, parse,
+        root_graph,
     };
 
     /// The bundled `std` and each target's and mode's `builtin` parse.
@@ -3709,8 +3712,14 @@ mod tests {
             for mode in [BuildMode::Debug, BuildMode::ReleaseFast] {
                 for test_mode in [false, true] {
                     parse(&builtin_source(target, test_mode, mode)).expect("builtin");
-                    parse(&upstream_builtin_source(target, test_mode, mode))
-                        .expect("upstream builtin");
+                    for output in [OutputMode::Exe, OutputMode::Obj, OutputMode::DynamicLib] {
+                        let opts = CompileOptions::default()
+                            .with_target(target)
+                            .with_test_mode(test_mode)
+                            .with_build_mode(mode)
+                            .with_output_mode(output);
+                        parse(&upstream_builtin_source(&opts)).expect("upstream builtin");
+                    }
                 }
             }
         }

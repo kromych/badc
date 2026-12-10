@@ -5457,3 +5457,35 @@ pub fn main() u8 {
         33,
     );
 }
+
+/// With Zig's own `std`, `builtin.output_mode` and `builtin.link_mode` give
+/// what the build makes, as Zig resolves them for a build linking libc.
+#[test]
+fn the_upstream_builtin_gives_the_output_and_link_modes() {
+    let root = "const builtin = @import(\"builtin\");\npub fn main() u8 {\n    return @as(u8, @intFromEnum(builtin.output_mode)) * 10 + @intFromEnum(builtin.link_mode);\n}\n";
+    let std = "pub const lang = struct {\n    pub const OutputMode = enum { Exe, Lib, Obj };\n    pub const LinkMode = enum { static, dynamic };\n};\n";
+    for (mode, expected) in [
+        (OutputMode::Exe, 1),
+        (OutputMode::Obj, 20),
+        (OutputMode::StaticLib, 10),
+        (OutputMode::DynamicLib, 11),
+    ] {
+        let mut graph = root_graph(root).expect("parse the root");
+        add_module(&mut graph, "std", "std.zig", std).expect("parse std");
+        let opts = CompileOptions::default()
+            .with_stdlib(false)
+            .with_upstream_std(true)
+            .with_output_mode(mode);
+        let prog = compile_graph(graph, &opts).unwrap_or_else(|e| {
+            panic!(
+                "compile failed: {:?}",
+                e.iter().map(|e| &e.message).collect::<Vec<_>>()
+            );
+        });
+        assert_eq!(
+            Vm::new(prog).run().expect("VM failed"),
+            expected,
+            "{mode:?}"
+        );
+    }
+}

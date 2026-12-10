@@ -1818,3 +1818,34 @@ pub fn main() u8 {
         42,
     );
 }
+
+#[test]
+fn analysis_stops_after_a_loop_that_never_completes() {
+    run_zig_both(
+        r#"
+const on = true;
+fn f(x: u8) u8 {
+    if (on or x == 0) {
+        while (true) {
+            if (x > 1) return 40;
+            return 2;
+        }
+    }
+    comptime unreachable;
+}
+fn g(x: u8) u8 {
+    while (true) {
+        if (x > 100) break;
+        return 2;
+    }
+    return 7;
+}
+pub fn main() u8 {
+    var x: u8 = 5;
+    _ = &x;
+    return f(x) + g(x);
+}
+"#,
+        42,
+    );
+}

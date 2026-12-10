@@ -55,6 +55,8 @@ struct Scope {
     switch_operand: Option<(LocalId, bool)>,
     is_loop: bool,
     break_ty: Option<TypeId>,
+    /// A `break` targets this scope.
+    broken: bool,
 }
 
 impl Scope {
@@ -69,6 +71,7 @@ impl Scope {
             switch_operand: None,
             is_loop: false,
             break_ty: None,
+            broken: false,
         }
     }
 }
@@ -4856,8 +4859,12 @@ impl<'a> FnAnalyzer<'a> {
                 Box::new(self.check_expr(ee, target_ty))
             }
         });
+        // A loop whose condition is `true` and that nothing breaks out of never completes.
+        let endless = matches!(cond_bool.kind, HirExprKind::Bool(true)) && !popped.broken;
         let res_ty = if let Some(ref e) = else_hir {
             popped.break_ty.unwrap_or(e.ty)
+        } else if endless {
+            TypeId::NORETURN
         } else {
             popped.break_ty.unwrap_or(TypeId::VOID)
         };
@@ -6300,6 +6307,7 @@ impl<'a> FnAnalyzer<'a> {
             return self.void_expr(span);
         };
         let target_ty = self.scopes[sidx].break_ty;
+        self.scopes[sidx].broken = true;
         let val = value.map(|ve| {
             let h = self.check_expr(ve, target_ty);
             let bty = match self.scopes[sidx].break_ty {

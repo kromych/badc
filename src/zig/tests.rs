@@ -3903,3 +3903,20 @@ pub fn main() u8 {
         0,
     );
 }
+
+#[test]
+fn a_comptime_var_takes_a_store_through_its_payload() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    comptime var m: ?u8 = null;
+    inline for ("ab") |_| {
+        m = 0;
+        m.? += 5;
+    }
+    return comptime m.?;
+}
+"#,
+        5,
+    );
+}

@@ -618,7 +618,9 @@ impl<'a> FnAnalyzer<'a> {
     fn stores_into_comptime_var(&self, mut lhs: ExprId) -> bool {
         loop {
             match &self.sema.files[self.file.0 as usize].ast.expr(lhs).kind {
-                ExprKind::Field { base, .. } | ExprKind::Index { base, .. } => lhs = *base,
+                ExprKind::Field { base, .. }
+                | ExprKind::Index { base, .. }
+                | ExprKind::UnwrapOptional(base) => lhs = *base,
                 ExprKind::Ident(n) => {
                     return matches!(self.lookup_local(n), Some(LocalEntry::ComptimeVar { .. }));
                 }

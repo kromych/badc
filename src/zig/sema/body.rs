@@ -398,9 +398,10 @@ impl<'a> FnAnalyzer<'a> {
         }
         let env = self.current_comptime_env();
         let saved_diags = self.sema.diagnostics.len();
-        let res = self
-            .sema
-            .eval_comptime_expr(self.file, self.cid, &env, expr, target_ty);
+        let (file, cid) = (self.file, self.cid);
+        let res = (self.sema).comptime_scope(false, |s| {
+            s.eval_comptime_expr(file, cid, &env, expr, target_ty)
+        });
         // A speculative evaluation that reports anything leaves the expression to runtime analysis.
         match res {
             Some(cv)

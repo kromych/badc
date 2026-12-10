@@ -1690,3 +1690,29 @@ fn reading_an_inactive_field_of_a_comptime_known_union_is_diagnosed() {
         );
     }
 }
+
+#[test]
+fn in_comptime_is_true_only_in_a_comptime_scope() {
+    run_zig_both(
+        r#"
+fn where() u8 {
+    if (@inComptime()) {
+        return 1;
+    } else {
+        return 2;
+    }
+}
+fn guarded() u8 {
+    if (@inComptime()) @compileError("reached at runtime");
+    return 4;
+}
+const at_decl = where();
+pub fn main() u8 {
+    const folded = where();
+    const forced = comptime where();
+    return at_decl * 100 + forced * 10 + folded + guarded();
+}
+"#,
+        116,
+    );
+}

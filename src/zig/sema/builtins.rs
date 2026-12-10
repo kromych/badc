@@ -242,7 +242,10 @@ impl Sema {
                     },
                 ))
             }
-            "inComptime" => Some(TypedComptime::new(TypeId::BOOL, ComptimeVal::Bool(true))),
+            "inComptime" => Some(TypedComptime::new(
+                TypeId::BOOL,
+                ComptimeVal::Bool(!self.folding_runtime),
+            )),
             "setEvalBranchQuota" => {
                 if let Some(q) = args
                     .first()

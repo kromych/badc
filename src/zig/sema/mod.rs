@@ -191,6 +191,9 @@ pub struct Sema {
     pub comptime_depth: usize,
     pub eval_steps: usize,
     pub eval_quota: usize,
+    /// Set while runtime analysis folds an expression, which is no comptime
+    /// scope: `@inComptime()` is false there.
+    pub folding_runtime: bool,
     /// The comptime calls and instantiations under way, outermost first.
     call_stack: Vec<CallSite>,
     /// The labeled switches under comptime evaluation, innermost last, with
@@ -253,6 +256,7 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
         comptime_depth: 0,
         eval_steps: 0,
         eval_quota: DEFAULT_EVAL_QUOTA,
+        folding_runtime: false,
         call_stack: Vec::new(),
         comptime_switches: Vec::new(),
         type_info_ty: None,
@@ -1381,8 +1385,16 @@ impl Sema {
     fn branch_scope<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
         let outer = (self.eval_steps, self.eval_quota);
         (self.eval_steps, self.eval_quota) = (0, DEFAULT_EVAL_QUOTA);
-        let r = f(self);
+        let r = self.comptime_scope(true, f);
         (self.eval_steps, self.eval_quota) = outer;
+        r
+    }
+
+    /// Run `f` in a comptime scope when `comptime`, else as runtime folding.
+    pub fn comptime_scope<T>(&mut self, comptime: bool, f: impl FnOnce(&mut Self) -> T) -> T {
+        let outer = core::mem::replace(&mut self.folding_runtime, !comptime);
+        let r = f(self);
+        self.folding_runtime = outer;
         r
     }
 

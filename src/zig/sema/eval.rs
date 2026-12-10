@@ -367,18 +367,23 @@ impl Sema {
         }
         let mut frame = EvalFrame::new(&env);
         frame.ret_ty = ret_ty;
-        let result =
-            match self.eval_expr_flow(key.file, key.container, &mut frame, body_expr, ret_ty) {
-                EvalFlow::Return(v) | EvalFlow::Value(v) => {
-                    let v = if let Some(rt) = ret_ty {
-                        self.coerce_comptime(site.file, site.span, v, rt)
-                    } else {
-                        v
-                    };
-                    Some(v)
-                }
-                _ => None,
-            };
+        // A call returning a comptime-only type is comptime wherever it is made.
+        let comptime =
+            !self.folding_runtime || ret_ty.is_some_and(|t| self.types.is_comptime_only(t));
+        let flow = self.comptime_scope(comptime, |s| {
+            s.eval_expr_flow(key.file, key.container, &mut frame, body_expr, ret_ty)
+        });
+        let result = match flow {
+            EvalFlow::Return(v) | EvalFlow::Value(v) => {
+                let v = if let Some(rt) = ret_ty {
+                    self.coerce_comptime(site.file, site.span, v, rt)
+                } else {
+                    v
+                };
+                Some(v)
+            }
+            _ => None,
+        };
         // Cache pure type-returning or non-mutating results (especially `fn(...) type`).
         if !has_slot_arg
             && self.diagnostics.len() == diags
@@ -613,9 +618,10 @@ impl Sema {
                     None => EvalFlow::Err,
                 }
             }
-            ExprKind::Comptime(inner) | ExprKind::NoSuspend(inner) => {
-                self.eval_expr_flow(file, cid, frame, inner, target_ty)
-            }
+            ExprKind::Comptime(inner) => self.comptime_scope(true, |s| {
+                s.eval_expr_flow(file, cid, frame, inner, target_ty)
+            }),
+            ExprKind::NoSuspend(inner) => self.eval_expr_flow(file, cid, frame, inner, target_ty),
             ExprKind::Try(inner) => {
                 let val = match self.eval_expr_flow(file, cid, frame, inner, None) {
                     EvalFlow::Value(v) => v,
@@ -2843,7 +2849,10 @@ impl Sema {
                 self.heap.write_path(slot, &path, new_val);
                 EvalFlow::Value(TypedComptime::new(TypeId::VOID, ComptimeVal::Void))
             }
-            StmtKind::Expr(e) | StmtKind::Comptime(e) | StmtKind::NoSuspend(e) => {
+            StmtKind::Comptime(e) => {
+                self.comptime_scope(true, |s| s.eval_expr_flow(file, cid, frame, *e, None))
+            }
+            StmtKind::Expr(e) | StmtKind::NoSuspend(e) => {
                 self.eval_expr_flow(file, cid, frame, *e, None)
             }
             StmtKind::Defer { body } => {

@@ -880,8 +880,17 @@ impl Sema {
             ExprKind::Init { ty, fields } => {
                 self.eval_comptime_init(EvalSite { file, cid, span }, frame, ty, &fields, target_ty)
             }
-            ExprKind::Block { label, stmts } => {
-                self.eval_comptime_block(file, cid, frame, label.as_deref(), &stmts)
+            ExprKind::Block {
+                label: Some(label),
+                stmts,
+            } => {
+                self.comptime_blocks.push((label.clone(), target_ty));
+                let flow = self.eval_comptime_block(file, cid, frame, Some(&label), &stmts);
+                self.comptime_blocks.pop();
+                flow
+            }
+            ExprKind::Block { label: None, stmts } => {
+                self.eval_comptime_block(file, cid, frame, None, &stmts)
             }
             ExprKind::If {
                 cond,
@@ -977,8 +986,11 @@ impl Sema {
                 EvalFlow::Return(v)
             }
             ExprKind::Break { label, value } => {
+                let block = (self.comptime_blocks.iter())
+                    .rfind(|(l, _)| label.as_deref() == Some(l.as_str()));
+                let result_ty = block.and_then(|&(_, t)| t);
                 let v = match value {
-                    Some(e) => match self.eval_expr_flow(file, cid, frame, e, None) {
+                    Some(e) => match self.eval_expr_flow(file, cid, frame, e, result_ty) {
                         EvalFlow::Value(v) => v,
                         other => return other,
                     },

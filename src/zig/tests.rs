@@ -5228,3 +5228,32 @@ pub fn main() u8 {
         42,
     );
 }
+
+/// A labeled block's `break` operand takes the block's result type at
+/// comptime too, so a decl literal in it resolves.
+#[test]
+fn a_comptime_break_operand_takes_the_block_result_type() {
+    run_zig_both(
+        r#"
+const Counter = struct {
+    n: u8,
+    fn init(n: u8) Counter {
+        return .{ .n = n };
+    }
+};
+const State = struct {
+    a: Counter,
+    b: u8,
+    const initial: State = blk: {
+        const k = 2;
+        break :blk .{ .a = .init(40), .b = k };
+    };
+};
+var state: State = .initial;
+pub fn main() u8 {
+    return state.a.n + state.b;
+}
+"#,
+        42,
+    );
+}

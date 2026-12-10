@@ -235,6 +235,9 @@ pub struct Sema {
     /// The labeled switches under comptime evaluation, innermost last, with
     /// their operand types: the result type of a `continue` operand.
     pub comptime_switches: Vec<ComptimeSwitch>,
+    /// The labeled blocks being evaluated, with the result type their
+    /// `break`s' operands take.
+    pub comptime_blocks: Vec<(String, Option<TypeId>)>,
     /// `std.lang.Type`, once `@typeInfo` has looked it up.
     pub type_info_ty: Option<TypeId>,
     pub next_label_id: u32,
@@ -301,6 +304,7 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
         compile_logs: Vec::new(),
         container_name_hint: None,
         comptime_switches: Vec::new(),
+        comptime_blocks: Vec::new(),
         type_info_ty: None,
         next_label_id: 1,
     };

@@ -3110,3 +3110,23 @@ pub fn main() u8 {
         "{errs:?}"
     );
 }
+
+#[test]
+fn an_aggregate_with_a_runtime_element_is_built_at_run_time() {
+    run_zig_both(
+        r#"
+const S = struct {
+    var n: u8 = 1;
+    var a: [1]u8 = .{1};
+};
+pub fn main() u8 {
+    S.n = 5;
+    const p = &[1]u8{S.n + 1};
+    @memcpy(&S.a, &[1]u8{S.a[0] + 2});
+    const t = .{ S.n, @as(u8, 30) };
+    return p[0] + S.a[0] + t[0] + t[1] - 2;
+}
+"#,
+        42,
+    );
+}

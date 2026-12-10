@@ -658,12 +658,10 @@ impl<'a> FnAnalyzer<'a> {
         let res = (self.sema).comptime_scope(false, |s| {
             s.eval_comptime_expr(file, cid, &env, expr, target_ty)
         });
-        // A speculative evaluation that reports anything leaves the expression to runtime analysis.
+        // A speculative evaluation that reports anything, or whose value has a
+        // run-time part, leaves the expression to runtime analysis.
         match res {
-            Some(cv)
-                if !matches!(cv.val, ComptimeVal::RuntimeValue)
-                    && self.sema.diagnostics.len() == saved_diags =>
-            {
+            Some(cv) if !cv.val.holds_runtime() && self.sema.diagnostics.len() == saved_diags => {
                 Some(cv)
             }
             _ => {

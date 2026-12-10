@@ -33,7 +33,7 @@ class LibSpec:
 
 LIBRARIES: list[LibSpec] = [
     LibSpec("uuid-zig", "uuid-zig/src/main.zig", 18, 18),
-    LibSpec("zig-toml", "zig-toml/src/root.zig", 49, 49),
+    LibSpec("zig-toml", "zig-toml/src/root.zig", 81, 81),
     LibSpec("zig-string", "zig-string/zig-string-tests.zig", 10, 10),
     LibSpec("zmath", "zmath/src/root.zig", 78, 78, needs_zmath_options=True),
     LibSpec("mvzr", "mvzr/src/mvzr.zig", 31, 31),

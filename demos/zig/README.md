@@ -24,7 +24,7 @@ library drops below its pass floor.
 | Library | Scope | Native `-O --verify-ssa` | Notes |
 |---|---|---|---|
 | `uuid-zig` | RFC 9562 UUID v4/v5/v7, SHA-1, parsing, formatting | 18/18 | 100% pass |
-| `zig-toml` | Full TOML parser, reflection deserializer, serializer | 49/49 | 100% pass |
+| `zig-toml` | Full TOML parser, reflection deserializer, serializer | 81/81 | 100% pass |
 | `zig-string` | UTF-8 string manipulation, `std.Io.Writer` drain vtable | 10/10 | 100% pass |
 | `zmath` | SIMD `@Vector` linear algebra, matrices, quaternions | 78/78 | 100% pass (`--zig-dep=zmath_options=...`) |
 | `mvzr` | Comptime + runtime regular expression engine | 31/31 | 100% pass |

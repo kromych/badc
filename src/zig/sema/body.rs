@@ -3670,11 +3670,10 @@ impl<'a> FnAnalyzer<'a> {
         if let Some(cv) = self.try_eval_comptime(base_expr, None) {
             if cv.ty == TypeId::TYPE {
                 if let Some(target_t) = cv.val.as_type() {
-                    if let Some(tcid) = self.sema.types.container_id_of(target_t) {
-                        self.sema.ensure_container_fields(tcid);
-                        if let Some(binding) = self.sema.resolve_container_decl(tcid, fname) {
-                            return self.binding_to_hir(binding, target_ty, span);
-                        }
+                    if let Some(tcid) = self.sema.types.container_id_of(target_t)
+                        && let Some(binding) = self.sema.resolve_container_decl(tcid, fname)
+                    {
+                        return self.binding_to_hir(binding, target_ty, span);
                     }
                     if let Some(val) = self
                         .sema

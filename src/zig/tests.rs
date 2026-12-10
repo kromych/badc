@@ -5361,3 +5361,24 @@ fn a_file_struct_field_may_name_its_importer_declaration() {
     });
     assert_eq!(Vm::new(prog).run().expect("VM failed"), 42);
 }
+
+/// A container's tag type may name one of its own declarations, and the
+/// union is laid out with that tag.
+#[test]
+fn a_union_tag_type_may_name_its_own_declaration() {
+    run_zig_both(
+        r#"
+const U = union(@This().Tag) {
+    a: u8,
+    b: u16,
+    pub const Tag = enum(u8) { a, b };
+};
+pub fn main() u8 {
+    var u: U = .{ .b = 5 };
+    _ = &u;
+    return @as(u8, @intFromEnum(@as(U.Tag, u))) + @as(u8, @sizeOf(U)) * 10;
+}
+"#,
+        41,
+    );
+}

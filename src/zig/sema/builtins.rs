@@ -1062,8 +1062,9 @@ impl Sema {
         // If `base` is a `type` value (`ComptimeVal::Type(t)`), access container declaration or enum/error variant
         if cur_ty == TypeId::TYPE {
             let target_t = cur_val.as_type()?;
+            // A declaration needs no layout: a container's tag or backing
+            // type may name one of its own (`union(@This().Tag)`).
             if let Some(tcid) = self.types.container_id_of(target_t) {
-                self.ensure_container_fields(tcid);
                 if let Some(binding) = self.resolve_container_decl(tcid, fname) {
                     return match binding {
                         DeclBinding::Comptime(cv) => Some(cv),
@@ -1076,6 +1077,7 @@ impl Sema {
                         }
                     };
                 }
+                self.ensure_container_fields(tcid);
             }
             match self.types.get(target_t).clone() {
                 TypeKind::Enum(e) => {

@@ -3669,3 +3669,22 @@ pub fn main() void {
         "{errs:?}"
     );
 }
+
+#[test]
+fn destructured_literal_elements_take_their_targets_types() {
+    run_zig_both(
+        r#"
+const E = enum { a, b };
+pub fn main() u8 {
+    var arr: [3]u8, const e: E, var w: u16 = .{ @splat(7), .b, @intCast(300) };
+    _ = .{ &arr, &w };
+    var r: u8 = 0;
+    if (arr[0] + arr[2] != 14) r |= 1;
+    if (e != .b) r |= 2;
+    if (w != 300) r |= 4;
+    return r;
+}
+"#,
+        0,
+    );
+}

@@ -1122,7 +1122,30 @@ impl<'a> FnAnalyzer<'a> {
                     }
                     return;
                 }
-                let rhs = self.check_expr(*value, None);
+                // A literal's elements take their targets' types as result types.
+                let lit = self.sema.files[self.file.0 as usize]
+                    .ast
+                    .expr(*value)
+                    .kind
+                    .clone();
+                let rhs = match lit {
+                    ExprKind::Init { ty: None, fields }
+                        if fields.len() == targets.len()
+                            && fields.iter().all(|f| matches!(f, InitField::Positional(_))) =>
+                    {
+                        let env = self.current_comptime_env();
+                        let tys: Vec<Option<TypeId>> = (targets.iter())
+                            .map(|t| match t {
+                                DestructureTarget::VarDecl { ty: Some(e), .. } => {
+                                    self.sema.eval_type_expr(self.file, self.cid, &env, *e)
+                                }
+                                _ => None,
+                            })
+                            .collect();
+                        self.check_anon_init(&fields, &tys, span)
+                    }
+                    _ => self.check_expr(*value, None),
+                };
                 let rhs_ty = rhs.ty;
                 let tmp = self.alloc_local(String::from("__destr"), rhs_ty, false, None, span);
                 out.push(HirStmt::InitLocal {
@@ -4352,8 +4375,18 @@ impl<'a> FnAnalyzer<'a> {
             }
         }
 
-        // Anonymous tuple/struct literal `.{ ... }`: build anonymous struct type from
-        // elements. A comptime-known element is a `comptime` field holding its value.
+        self.check_anon_init(fields, &[], span)
+    }
+
+    /// The anonymous tuple or struct literal `.{ ... }`, its type built from
+    /// its elements, element `i` analyzed with the result type `elem_tys[i]`.
+    /// A comptime-known element is a `comptime` field holding its value.
+    fn check_anon_init(
+        &mut self,
+        fields: &[InitField],
+        elem_tys: &[Option<TypeId>],
+        span: Span,
+    ) -> HirExpr {
         let mut sfields = Vec::with_capacity(fields.len());
         let mut hir_fields = Vec::with_capacity(fields.len());
         let is_tuple = !fields.iter().any(|f| matches!(f, InitField::Named { .. }));
@@ -4362,7 +4395,8 @@ impl<'a> FnAnalyzer<'a> {
                 InitField::Named { name, value, .. } => (name.clone(), *value),
                 InitField::Positional(value) => (format!("{i}"), *value),
             };
-            if let Some(cv) = self.try_eval_comptime(ve, None) {
+            let et = elem_tys.get(i).copied().flatten();
+            if let Some(cv) = self.try_eval_comptime(ve, et) {
                 let ci = self.sema.comptime_defaults.len();
                 let ty = cv.ty;
                 self.sema.comptime_defaults.push(cv);
@@ -4379,8 +4413,8 @@ impl<'a> FnAnalyzer<'a> {
                 });
                 continue;
             }
-            let h = self.check_expr(ve, None);
-            let fty = self.runtime_type_of(&h);
+            let h = self.check_expr(ve, et);
+            let fty = et.unwrap_or_else(|| self.runtime_type_of(&h));
             let h = self.coerce_hir(h, fty);
             sfields.push(StructFieldInfo {
                 name: fname,

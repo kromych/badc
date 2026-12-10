@@ -225,13 +225,11 @@ Disassembly of section .text:
                	movl	%edi, %eax
                	cltd
                	idivl	%esi
-               	movq	%rdx, %rax
-               	movq	<rip>, %rcx # <addr>
-               	movq	%rcx, %r10
+               	movq	<rip>, %rax # <addr>
                	movq	%rsi, %rdi
-               	movq	%rax, %rsi
+               	movq	%rdx, %rsi
                	popq	%r11
-               	jmpq	*%r10
+               	jmpq	*%rax
                	movq	%rdi, %rax
                	retq
 

@@ -171,24 +171,24 @@ fn ent_pc=1 n_params=2 variadic=false locals=0
     v63  Binop { op=mulhu, lhs=v62, rhs=v2 }              -> x2
     v64  Binop { op=mul, lhs=v62, rhs=v3 }                -> x0
     v65  Binop { op=mul, lhs=v62, rhs=v2 }                -> x9
-    v66  Binop { op=add, lhs=v63, rhs=v64 }               -> x10
-    v67  Binop { op=ult, lhs=v0, rhs=v65 }                -> x11
-    v68  Binop { op=sub, lhs=v0, rhs=v65 }                -> x0
+    v66  Binop { op=add, lhs=v63, rhs=v64 }               -> x0
+    v67  Binop { op=ult, lhs=v0, rhs=v65 }                -> x10
+    v68  Binop { op=sub, lhs=v0, rhs=v65 }                -> x7
     v69  Binop { op=sub, lhs=v1, rhs=v66 }                -> x2
     v70  Binop { op=sub, lhs=v69, rhs=v67 }               -> x2
     v71  Binop { op=ult, lhs=v70, rhs=v3 }                -> x6
-    v72  Binop { op=eq, lhs=v70, rhs=v3 }                 -> x7
+    v72  Binop { op=eq, lhs=v70, rhs=v3 }                 -> x0
     v73  Binop { op=ult, lhs=v68, rhs=v2 }                -> x9
-    v74  Binop { op=and, lhs=v72, rhs=v73 }               -> x7
+    v74  Binop { op=and, lhs=v72, rhs=v73 }               -> x0
     v75  Binop { op=or, lhs=v71, rhs=v74 }                -> x6
     v76  BinopI { op=xor, lhs=v75, rhs_imm=1 }            -> x6
-    v77  Binop { op=add, lhs=v62, rhs=v76 }               -> x9
+    v77  Binop { op=add, lhs=v62, rhs=v76 }               -> x0
     v78  Imm(0)                                           -> -
-    v79  Neg(v76)                                         -> x6
-    v80  Binop { op=and, lhs=v2, rhs=v79 }                -> x7
+    v79  Neg(v76)                                         -> x0
+    v80  Binop { op=and, lhs=v2, rhs=v79 }                -> x6
     v81  Binop { op=and, lhs=v3, rhs=v79 }                -> x1
-    v82  Binop { op=ult, lhs=v68, rhs=v80 }               -> x6
-    v83  Binop { op=sub, lhs=v68, rhs=v80 }               -> x0
+    v82  Binop { op=ult, lhs=v68, rhs=v80 }               -> x0
+    v83  Binop { op=sub, lhs=v68, rhs=v80 }               -> x7
     v84  Binop { op=sub, lhs=v70, rhs=v81 }               -> x2
     v85  Binop { op=sub, lhs=v84, rhs=v82 }               -> x2
     v86  Imm(0)                                           -> -
@@ -198,7 +198,7 @@ fn ent_pc=1 n_params=2 variadic=false locals=0
     terminator Jmp(b3)
   block 3  start_pc=0
     v28  Phi { incoming=[b8:v23, b6:v101, b2:v85], kind=I64 } -> x2
-    v29  Phi { incoming=[b8:v22, b6:v100, b2:v83], kind=I64 } -> x0
+    v29  Phi { incoming=[b8:v22, b6:v100, b2:v83], kind=I64 } -> x7
     v30  Phi { incoming=[b8:v23, b6:v96, b2:v78], kind=I64 } -> -
     v31  Phi { incoming=[b8:v20, b6:v98, b2:v77], kind=I64 } -> -
     v32  Imm(0)                                           -> -
@@ -232,9 +232,9 @@ fn ent_pc=1 n_params=2 variadic=false locals=0
     v95  Phi { incoming=[b7:v1, b5:v92], kind=I64 }       -> x6
     v96  Phi { incoming=[b7:v45, b5:v90], kind=I64 }      -> -
     v97  Imm(0)                                           -> -
-    v98  Udiv128 { hi=v95, lo=v0, divisor=v2 }            -> x9
-    v99  Binop { op=mul, lhs=v98, rhs=v2 }                -> x9
-    v100 Binop { op=sub, lhs=v0, rhs=v99 }                -> x0
+    v98  Udiv128 { hi=v95, lo=v0, divisor=v2 }            -> x0
+    v99  Binop { op=mul, lhs=v98, rhs=v2 }                -> x0
+    v100 Binop { op=sub, lhs=v0, rhs=v99 }                -> x7
     v101 Imm(0)                                           -> x2
     v102 Imm(0)                                           -> -
     v103 Imm(0)                                           -> -
@@ -243,9 +243,9 @@ fn ent_pc=1 n_params=2 variadic=false locals=0
   block 7  start_pc=0
     terminator Jmp(b6)
   block 8  start_pc=0
-    v20  Binop { op=divu, lhs=v0, rhs=v2 }                -> x9
+    v20  Binop { op=divu, lhs=v0, rhs=v2 }                -> x0
     v21  Binop { op=mul, lhs=v20, rhs=v2 }                -> -
-    v22  Binop { op=modu, lhs=v0, rhs=v2 }                -> x0
+    v22  Binop { op=modu, lhs=v0, rhs=v2 }                -> x7
     v23  Imm(0)                                           -> x2
     v24  Imm(0)                                           -> -
     v25  Imm(0)                                           -> -

@@ -158,9 +158,9 @@ fn ent_pc=1 n_params=3 variadic=false locals=0
     v70  Phi { incoming=[b5:v1, b2:v67], kind=I64 }       -> x7
     v71  Phi { incoming=[b5:v61, b2:v65], kind=I64 }      -> -
     v72  Imm(0)                                           -> -
-    v73  Udiv128 { hi=v70, lo=v3, divisor=v5 }            -> x2
-    v74  Binop { op=mul, lhs=v73, rhs=v5 }                -> x2
-    v75  Binop { op=sub, lhs=v3, rhs=v74 }                -> x0
+    v73  Udiv128 { hi=v70, lo=v3, divisor=v5 }            -> x0
+    v74  Binop { op=mul, lhs=v73, rhs=v5 }                -> x0
+    v75  Binop { op=sub, lhs=v3, rhs=v74 }                -> x2
     v76  Imm(0)                                           -> -
     v77  Imm(0)                                           -> -
     v78  Imm(0)                                           -> -
@@ -168,7 +168,7 @@ fn ent_pc=1 n_params=3 variadic=false locals=0
     terminator Jmp(b4)
   block 4  start_pc=0
     v47  Phi { incoming=[b6:v42, b3:v76], kind=I64 }      -> -
-    v48  Phi { incoming=[b6:v41, b3:v75], kind=I64 }      -> x0
+    v48  Phi { incoming=[b6:v41, b3:v75], kind=I64 }      -> x2
     v49  Phi { incoming=[b6:v42, b3:v71], kind=I64 }      -> -
     v50  Phi { incoming=[b6:v39, b3:v73], kind=I64 }      -> -
     v51  Imm(0)                                           -> -
@@ -185,9 +185,9 @@ fn ent_pc=1 n_params=3 variadic=false locals=0
   block 5  start_pc=0
     terminator Jmp(b3)
   block 6  start_pc=0
-    v39  Binop { op=divu, lhs=v3, rhs=v5 }                -> x2
+    v39  Binop { op=divu, lhs=v3, rhs=v5 }                -> x0
     v40  Binop { op=mul, lhs=v39, rhs=v5 }                -> -
-    v41  Binop { op=modu, lhs=v3, rhs=v5 }                -> x0
+    v41  Binop { op=modu, lhs=v3, rhs=v5 }                -> x2
     v42  Imm(0)                                           -> -
     v43  Imm(0)                                           -> -
     v44  Imm(0)                                           -> -

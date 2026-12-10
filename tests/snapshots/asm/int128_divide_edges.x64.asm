@@ -140,37 +140,38 @@ Disassembly of section .text:
                	movq	%r9, %rax
                	imulq	%rcx, %rax
                	imulq	%r8, %r9
-               	leaq	(%rdx,%rax), %r10
+               	addq	%rdx, %rax
                	cmpq	%r9, %rdi
-               	setb	%r11b
-               	movzbq	%r11b, %r11
-               	movq	%rdi, %rax
-               	subq	%r9, %rax
+               	setb	%r10b
+               	movzbq	%r10b, %r10
+               	subq	%r9, %rdi
                	movq	%rsi, %rdx
+               	subq	%rax, %rdx
                	subq	%r10, %rdx
-               	subq	%r11, %rdx
                	cmpq	%rcx, %rdx
                	setb	%sil
                	movzbq	%sil, %rsi
                	cmpq	%rcx, %rdx
-               	sete	%dil
-               	movzbq	%dil, %rdi
-               	cmpq	%r8, %rax
+               	sete	%al
+               	movzbq	%al, %rax
+               	cmpq	%r8, %rdi
                	setb	%r9b
                	movzbq	%r9b, %r9
-               	andq	%r9, %rdi
-               	orq	%rdi, %rsi
+               	andq	%r9, %rax
+               	orq	%rax, %rsi
                	xorq	$0x1, %rsi
-               	negq	%rsi
-               	movq	%r8, %rdi
-               	andq	%rsi, %rdi
-               	andq	%rsi, %rcx
-               	cmpq	%rdi, %rax
-               	setb	%sil
-               	movzbq	%sil, %rsi
-               	subq	%rdi, %rax
+               	movq	%rsi, %rax
+               	negq	%rax
+               	movq	%r8, %rsi
+               	andq	%rax, %rsi
+               	andq	%rax, %rcx
+               	cmpq	%rsi, %rdi
+               	setb	%al
+               	movzbq	%al, %rax
+               	subq	%rsi, %rdi
                	subq	%rcx, %rdx
-               	subq	%rsi, %rdx
+               	subq	%rax, %rdx
+               	movq	%rdi, %rax
                	retq
                	cmpq	%r8, %rsi
                	jb	<addr>
@@ -181,16 +182,14 @@ Disassembly of section .text:
                	movq	%rsi, %rdx
                	movq	%rdi, %rax
                	divq	%r8
-               	movq	%rax, %r9
-               	imulq	%r8, %r9
-               	movq	%rdi, %rax
-               	subq	%r9, %rax
+               	imulq	%r8, %rax
+               	subq	%rax, %rdi
                	xorl	%edx, %edx
                	jmp	<addr>
                	movq	%rdi, %rax
                	xorl	%edx, %edx
                	divq	%r8
-               	movq	%rdx, %rax
+               	movq	%rdx, %rdi
                	xorl	%edx, %edx
                	jmp	<addr>
 

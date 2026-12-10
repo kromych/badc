@@ -57,15 +57,14 @@ Disassembly of section .text:
                	movq	%rdi, %rdx
                	movq	%rsi, %rax
                	divq	%rcx
-               	movq	%rax, %rdx
-               	imulq	%rcx, %rdx
-               	movq	%rsi, %rax
-               	subq	%rdx, %rax
+               	imulq	%rcx, %rax
+               	movq	%rsi, %rdx
+               	subq	%rax, %rdx
+               	movq	%rdx, %rax
                	retq
                	movq	%rsi, %rax
                	xorl	%edx, %edx
                	divq	%rcx
-               	movq	%rdx, %rax
                	jmp	<addr>
 
 <rotate_dead>:

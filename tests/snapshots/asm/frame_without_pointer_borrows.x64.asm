@@ -125,8 +125,6 @@ Disassembly of section .text:
                	movq	%rdi, %rax
                	xorl	%edx, %edx
                	divq	%r8
-               	movq	%rdx, %rax
-               	movq	%rax, %rdx
                	movq	%r9, %rax
                	divq	%r8
                	movq	%rax, %rcx
@@ -151,7 +149,7 @@ Disassembly of section .text:
                	xorl	%edx, %edx
                	divq	%r8
                	jmp	<addr>
-               	movq	%rdi, %rax
+               	movq	%rdi, %rdx
                	jmp	<addr>
                	movq	%r9, %rax
                	xorl	%edx, %edx

@@ -185,12 +185,12 @@ fn ent_pc=2 n_params=3 variadic=false locals=0
   block 2  start_pc=0
     v49  Binop { op=divu, lhs=v1, rhs=v5 }                -> -
     v50  Binop { op=mul, lhs=v49, rhs=v5 }                -> -
-    v51  Binop { op=modu, lhs=v1, rhs=v5 }                -> x0
+    v51  Binop { op=modu, lhs=v1, rhs=v5 }                -> x2
     v52  Imm(0)                                           -> -
     v53  Imm(0)                                           -> -
     terminator Jmp(b3)
   block 3  start_pc=0
-    v54  Phi { incoming=[b11:v1, b2:v51], kind=I64 }      -> x0
+    v54  Phi { incoming=[b11:v1, b2:v51], kind=I64 }      -> x2
     v55  Phi { incoming=[b11:v45, b2:v49], kind=I64 }     -> -
     v56  Imm(0)                                           -> -
     v57  Udiv128 { hi=v54, lo=v23, divisor=v5 }           -> x1

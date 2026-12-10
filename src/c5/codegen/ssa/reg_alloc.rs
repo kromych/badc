@@ -1360,20 +1360,22 @@ fn x86_preferences(
     let mut udiv_divisors: Vec<ValueId> = Vec::new();
     for (v, inst) in func.insts.iter().enumerate() {
         // A `CMPXCHG` leaves the prior contents in rax; `div` reads rdx:rax.
+        // A result's fixed register outranks a reader's hint: either saves
+        // one move, and only the result's can always be taken.
         match *inst {
             Inst::AtomicCas { .. } => {
-                hints[v].get_or_insert(X86_RAX);
+                hints[v] = Some(X86_RAX);
             }
             Inst::Udiv128 { hi, lo, divisor }
                 if [hi, lo, divisor].iter().all(|&o| (o as usize) < n) =>
             {
-                hints[v].get_or_insert(X86_RAX);
+                hints[v] = Some(X86_RAX);
                 hints[lo as usize].get_or_insert(X86_RAX);
                 hints[hi as usize].get_or_insert(X86_RDX);
                 udiv_divisors.push(divisor);
             }
             Inst::AtomicRmw { op, .. } if cmpxchg_rmw(op) => {
-                hints[v].get_or_insert(X86_RAX);
+                hints[v] = Some(X86_RAX);
             }
             _ => {}
         }
@@ -1386,7 +1388,7 @@ fn x86_preferences(
         } else if is_rdx_rax_op(op) {
             hints[lhs as usize].get_or_insert(X86_RAX);
             let high = matches!(op, BinOp::Mod | BinOp::Modu | BinOp::Mulh | BinOp::Mulhu);
-            hints[v].get_or_insert(if high { X86_RDX } else { X86_RAX });
+            hints[v] = Some(if high { X86_RDX } else { X86_RAX });
         }
     }
     let mut apart: Vec<Vec<ValueId>> = vec![Vec::new(); n];
@@ -11897,6 +11899,22 @@ long f(long a, long b, long c, long d, int n) {
             let a64 = allocate(&rdx_rax_func(op), Target::LinuxAarch64);
             assert!(a64.implicit_live.iter().all(|&m| m == 0));
         }
+    }
+
+    /// A remainder that feeds a loop phi stays in rdx when the phi's own
+    /// register is busy at the division: the phi's hint cannot be taken
+    /// there, and any other register costs a move after the `idiv`.
+    #[test]
+    fn a_remainder_feeding_a_phi_stays_in_rdx() {
+        let f = promoted(
+            "long f(long a, long b) { while (b) { long t = a % b; a = b; b = t; } return a; }\n",
+            Target::LinuxX64,
+        );
+        let rem = (0..f.insts.len())
+            .find(|&v| matches!(f.insts[v], Inst::Binop { op: BinOp::Mod, .. }))
+            .expect("a remainder");
+        let x64 = super::with_default_registers(|| allocate(&f, Target::LinuxX64));
+        assert_eq!(x64.places[rem], Place::IntReg(X86_RDX));
     }
 
     /// Over the caller-saved rax, rcx and rdx, three values live across a

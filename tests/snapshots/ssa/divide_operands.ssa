@@ -26,7 +26,7 @@ fn ent_pc=1 n_params=2 variadic=false locals=0
     v6   Imm(0)                                           -> -
     v7   Binop { op=div, lhs=v1, rhs=v3 }                 -> -
     v8   Binop { op=mul, lhs=v7, rhs=v3 }                 -> -
-    v9   Binop { op=mod, lhs=v1, rhs=v3 }                 -> x0
+    v9   Binop { op=mod, lhs=v1, rhs=v3 }                 -> x2
     terminator Return(v9)
 ; --- SSA dump (ok=true) ent_pc=2 ---
 ; name=uquot
@@ -56,7 +56,7 @@ fn ent_pc=3 n_params=2 variadic=false locals=0
     v6   Imm(0)                                           -> -
     v7   Binop { op=divu, lhs=v1, rhs=v3 }                -> -
     v8   Binop { op=mul, lhs=v7, rhs=v3 }                 -> -
-    v9   Binop { op=modu, lhs=v1, rhs=v3 }                -> x0
+    v9   Binop { op=modu, lhs=v1, rhs=v3 }                -> x2
     terminator Return(v9)
 ; --- SSA dump (ok=true) ent_pc=4 ---
 ; name=quot32
@@ -88,7 +88,7 @@ fn ent_pc=5 n_params=2 variadic=false locals=0
     v6   Imm(0)                                           -> -
     v7   Binop { op=div, lhs=v1, rhs=v3 }                 -> - [div32]
     v8   Binop { op=mul, lhs=v7, rhs=v3 }                 -> -
-    v9   Binop { op=mod, lhs=v1, rhs=v3 }                 -> x0 [div32]
+    v9   Binop { op=mod, lhs=v1, rhs=v3 }                 -> x2 [div32]
     v10  Extend { value=v9, kind=I32, nsw }               -> -
     v11  Extend { value=v9, kind=I32 }                    -> -
     terminator Return(v9)

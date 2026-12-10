@@ -424,6 +424,7 @@ impl<'a> ModuleIrGen<'a> {
                 Linkage::Internal
             };
             sym.is_weak = f.is_weak;
+            sym.code_align = f.align.map_or(0, |a| a as u32);
             self.symbols.push(sym);
             if f.is_exported {
                 self.exports.push(ExportedFunction {

@@ -1504,6 +1504,44 @@ pub fn main() u8 {
     );
 }
 
+/// `align(N)` on a function places its code at a multiple of N, and `&f`
+/// has the type `*align(N) const fn ...`.
+#[test]
+fn a_function_alignment_places_its_code_and_types_its_address() {
+    let src = r#"
+fn overaligned_fn() align(0x1000) i32 {
+    return 42;
+}
+const S = struct {
+    fn alignExpr() align(@sizeOf(usize) * 2) i32 {
+        return 1234;
+    }
+};
+pub fn main() u8 {
+    if (@TypeOf(&S.alignExpr) != *align(@sizeOf(usize) * 2) const fn () i32) return 1;
+    if (@TypeOf(&overaligned_fn) == *const fn () i32) return 2;
+    const f: *const fn () i32 = &S.alignExpr;
+    if (overaligned_fn() != 42 or f() != 1234) return 3;
+    return 0;
+}
+"#;
+    run_zig_both(src, 0);
+    // TODO(#2555): the VM's code addresses do not carry the alignment.
+    let addr = r#"
+fn overaligned_fn() align(0x1000) i32 {
+    return 42;
+}
+fn other() i32 {
+    return 1;
+}
+pub fn main() u8 {
+    if (other() + overaligned_fn() != 43) return 2;
+    return @intFromBool(@intFromPtr(&overaligned_fn) & (0x1000 - 1) != 0);
+}
+"#;
+    assert_eq!(run_zig_jit(addr), 0);
+}
+
 /// `if (eu) |*v|` binds `v` to a pointer into the error union's payload.
 #[test]
 fn an_error_union_pointer_capture_points_into_the_operand() {

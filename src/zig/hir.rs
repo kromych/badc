@@ -124,6 +124,8 @@ pub struct HirFn {
     pub is_exported: bool,
     /// Exported with weak binding, by `@export` with `.weak` or `.link_once`.
     pub is_weak: bool,
+    /// An `align(N)` on the declaration: the alignment of its code.
+    pub align: Option<u64>,
     pub callconv: CallConvKind,
     pub params: Vec<(LocalId, TypeId)>,
     pub ret: TypeId,

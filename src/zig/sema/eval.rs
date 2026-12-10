@@ -1462,8 +1462,7 @@ impl Sema {
         if let ComptimeVal::FnTemplate(ref key) = val.val {
             let span = self.files[file.0 as usize].ast.expr(operand).span;
             if let Some(fid) = self.instantiate_concrete(key, CallSite::at(file, span)) {
-                let fty = self.instance_fn_type(fid);
-                let ptr_ty = self.types.intern_one_ptr(fty, true);
+                let ptr_ty = self.fn_ptr_type(fid);
                 return EvalFlow::Value(TypedComptime::new(
                     ptr_ty,
                     ComptimeVal::Ptr(ComptimePtr::Fn(fid)),

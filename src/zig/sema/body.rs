@@ -188,6 +188,7 @@ pub fn analyze_body_expr(
         link_name: existing.link_name,
         is_exported: existing.is_exported,
         is_weak: existing.is_weak,
+        align: existing.align,
         callconv: existing.callconv,
         params,
         ret: ret_ty,
@@ -2067,8 +2068,7 @@ impl<'a> FnAnalyzer<'a> {
                 && let ComptimeVal::FnTemplate(key) = cv.val
                 && let Some(fid) = self.sema.instantiate_concrete(&key, self.site(span))
             {
-                let fty = self.sema.instance_fn_type(fid);
-                let ptr_ty = self.sema.types.intern_one_ptr(fty, true);
+                let ptr_ty = self.sema.fn_ptr_type(fid);
                 return HirExpr {
                     kind: HirExprKind::FnAddr(fid),
                     ty: ptr_ty,
@@ -2327,8 +2327,7 @@ impl<'a> FnAnalyzer<'a> {
                 }
                 // Otherwise instantiate directly if non-generic.
                 if let Some(fid) = self.sema.instantiate_concrete(&key, self.site(span)) {
-                    let fty = self.sema.instance_fn_type(fid);
-                    let pty = self.sema.types.intern_one_ptr(fty, true);
+                    let pty = self.sema.fn_ptr_type(fid);
                     return HirExpr {
                         kind: HirExprKind::FnAddr(fid),
                         ty: pty,

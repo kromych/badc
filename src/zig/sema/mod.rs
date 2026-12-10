@@ -1326,6 +1326,7 @@ impl Sema {
             link_name,
             is_exported: false,
             is_weak: false,
+            align: None,
             callconv: CallConvKind::Auto,
             params: Vec::new(),
             ret: ret_ty,
@@ -1468,6 +1469,20 @@ impl Sema {
     }
 
     /// The function type of instance `fid`.
+    /// The type of `&f`: `*const fn ...`, aligned as `f` declares.
+    pub fn fn_ptr_type(&mut self, fid: FnId) -> TypeId {
+        let child = self.instance_fn_type(fid);
+        self.types.intern_ptr(PtrTypeInfo {
+            size: PtrSize::One,
+            is_const: true,
+            is_volatile: false,
+            is_allowzero: false,
+            align: self.hir_fns[fid.0 as usize].align.map(|a| a as u32),
+            sentinel: None,
+            child,
+        })
+    }
+
     pub fn instance_fn_type(&mut self, fid: FnId) -> TypeId {
         // The run-time parameters are those of the template with no bound value.
         let noalias_params = self.fn_origins.get(&fid).map_or(0, |(key, bound)| {
@@ -1695,6 +1710,19 @@ impl Sema {
             .eval_return_type(key.file, key.container, &env, proto.ret_ty)
             .unwrap_or(TypeId::VOID);
 
+        let fn_align = proto.align.and_then(|e| {
+            let a = self.eval_comptime_usize(key.file, key.container, &env, e)?;
+            if !a.is_power_of_two() {
+                let span = self.files[key.file.0 as usize].ast.expr(e).span;
+                self.err(
+                    key.file,
+                    span,
+                    format!("alignment value '{a}' is not a power of two"),
+                );
+                return None;
+            }
+            Some(a)
+        });
         let fn_id = FnId(self.hir_fns.len() as u32);
         let raw_name = proto
             .name
@@ -1725,6 +1753,7 @@ impl Sema {
             link_name,
             is_exported,
             is_weak: false,
+            align: fn_align,
             callconv,
             params: runtime_params
                 .iter()

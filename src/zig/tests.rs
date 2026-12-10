@@ -4716,3 +4716,25 @@ pub fn main() u8 {
         42,
     );
 }
+
+/// A packed union has the bit size of its widest field.
+#[test]
+fn a_packed_union_has_the_bit_size_of_its_widest_field() {
+    run_zig_both(
+        r#"
+const U = packed union {
+    a: u63,
+    b: packed struct(u63) { a: i32, b: u31 = 0 },
+};
+const S = packed struct { x: U, y: u1 };
+pub fn main() u8 {
+    if (@bitSizeOf(U) != 63) return 1;
+    if (@bitSizeOf(S) != 64 or @bitSizeOf(packed union { a: u5, b: u3 }) != 5) return 2;
+    const s: S = comptime @bitCast(@as(u64, 5 | 1 << 63));
+    if (s.y != 1) return 3;
+    return @intCast(s.x.b.a + 37);
+}
+"#,
+        42,
+    );
+}

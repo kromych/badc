@@ -948,6 +948,10 @@ impl TypeTable {
                     s.fields.iter().map(|f| u64::from(f.bit_width)).sum()
                 }
             }
+            TypeKind::Union(u) if u.layout == ContainerLayout::Packed => (u.fields.iter())
+                .map(|f| self.bit_size_of(f.ty))
+                .max()
+                .unwrap_or(0),
             TypeKind::Vector(v) => u64::from(v.len) * self.bit_size_of(v.child),
             TypeKind::Array(a) => {
                 let len = a.len + u64::from(a.sentinel.is_some());

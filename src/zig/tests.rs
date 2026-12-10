@@ -3212,3 +3212,45 @@ pub fn main() u8 {
         0,
     );
 }
+
+#[test]
+fn bit_operations_take_the_width_of_their_operand() {
+    run_zig_both(
+        r#"
+fn t(comptime I: type, comptime op: u8, x: I, want: I) u8 {
+    const got = switch (op) {
+        's' => @byteSwap(x),
+        else => @bitReverse(x),
+    };
+    return @intFromBool(got != want);
+}
+fn c(comptime I: type, x: I) [3]u8 {
+    return .{ @popCount(x), @clz(x), @ctz(x) };
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    r += t(u8, 's', 0x12, 0x12);
+    r += t(i8, 's', -50, -50);
+    r += t(u24, 's', 0x123456, 0x563412);
+    r += t(i24, 's', @bitCast(@as(u24, 0xf23456)), 0x5634f2);
+    r += t(u40, 's', 0x123456789a, 0x9a78563412);
+    r += t(u128, 's', 0x123456789abcdef11121314151617181, 0x8171615141312111f1debc9a78563412);
+    r += t(i96, 's', 0x123456789abcdef111213141, 0x41312111f1debc9a78563412);
+    r += t(u5, 'r', 0x12, 0x9);
+    r += t(i24, 'r', @bitCast(@as(u24, 0x12345f)), @bitCast(@as(u24, 0xfa2c48)));
+    r += t(u97, 'r', 0x1123456789abcdef111213141, 0x1051909111ef67ab23cd45891);
+    r += t(u128, 'r', 0x123456789abcdef11121314151617181, 0x818e868a828c84888f7b3d591e6a2c48);
+    const a = c(u128, 0x123456789abcdef11121314151617181);
+    if (a[0] != 54 or a[1] != 3 or a[2] != 0) r += 1;
+    const b = c(i128, -2);
+    if (b[0] != 127 or b[1] != 0 or b[2] != 1) r += 1;
+    const e = c(u65, 0x1_0000_0000_0000_0000);
+    if (e[0] != 1 or e[1] != 0 or e[2] != 64) r += 1;
+    const z = c(u100, 0);
+    if (z[0] != 0 or z[1] != 100 or z[2] != 100) r += 1;
+    return r;
+}
+"#,
+        0,
+    );
+}

@@ -2684,6 +2684,22 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             store_i128(&mut self.b, dst, res.0, res.1);
             return IrVal::Addr(dst);
         }
+        if let Some(in_ty) = args.first().map(|a| a.ty)
+            && let Some(signed) = self.types().is_128bit_int(in_ty)
+            && self.types().bit_size_of(in_ty) <= 128
+            && matches!(
+                op,
+                HirBuiltinOp::PopCount
+                    | HirBuiltinOp::Clz
+                    | HirBuiltinOp::Ctz
+                    | HirBuiltinOp::ByteSwap
+                    | HirBuiltinOp::BitReverse
+            )
+        {
+            let bits = self.types().bit_size_of(in_ty) as u16;
+            let a = self.lower_i128_arg(&args[0]);
+            return self.emit_bits_i128(op, a, signed, bits, ty);
+        }
 
         match op {
             HirBuiltinOp::Memcpy | HirBuiltinOp::Memmove => {
@@ -2882,6 +2898,60 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         }
     }
 
+    /// `@popCount`, `@clz`, `@ctz`, `@byteSwap` or `@bitReverse` of the
+    /// `bits`-bit integer `(lo, hi)`, `64 < bits <= 128`.
+    fn emit_bits_i128(
+        &mut self,
+        op: HirBuiltinOp,
+        (lo, hi): (ValueId, ValueId),
+        signed: bool,
+        bits: u16,
+        ty: TypeId,
+    ) -> IrVal {
+        let hi = normalize_int(&mut self.b, hi, false, bits - 64);
+        let (lo, hi) = match op {
+            HirBuiltinOp::PopCount => {
+                let pl = self.b.bit_count(BitCountOp::Popcount, lo, 8);
+                let ph = self.b.bit_count(BitCountOp::Popcount, hi, 8);
+                return IrVal::Scalar(self.b.binop(BinOp::Add, pl, ph));
+            }
+            // A count over a zero word is 64.
+            HirBuiltinOp::Clz => {
+                let ch = self.b.bit_count(BitCountOp::Clz, hi, 8);
+                let ch = self.b.binop_imm(BinOp::Sub, ch, i64::from(128 - bits));
+                let cl = self.b.bit_count(BitCountOp::Clz, lo, 8);
+                let hz = self.b.binop_imm(BinOp::Eq, hi, 0);
+                let zero = self.b.imm(0);
+                let add = self.select_i64(hz, cl, zero);
+                return IrVal::Scalar(self.b.binop(BinOp::Add, ch, add));
+            }
+            HirBuiltinOp::Ctz => {
+                let cl = self.b.bit_count(BitCountOp::Ctz, lo, 8);
+                let top = if bits < 128 {
+                    self.b.binop_imm(BinOp::Or, hi, 1 << (bits - 64))
+                } else {
+                    hi
+                };
+                let ch = self.b.bit_count(BitCountOp::Ctz, top, 8);
+                let lz = self.b.binop_imm(BinOp::Eq, lo, 0);
+                let zero = self.b.imm(0);
+                let add = self.select_i64(lz, ch, zero);
+                return IrVal::Scalar(self.b.binop(BinOp::Add, cl, add));
+            }
+            HirBuiltinOp::ByteSwap => (self.b.bswap(hi, 8), self.b.bswap(lo, 8)),
+            _ => (
+                bit_reverse_64(&mut self.b, hi),
+                bit_reverse_64(&mut self.b, lo),
+            ),
+        };
+        let amt = self.b.imm(i64::from(128 - bits));
+        let r = shr_i128(&mut self.b, (lo, hi), amt, false);
+        let r = normalize_i128(&mut self.b, r.0, r.1, signed, bits);
+        let dst = self.alloc_temp_addr(ty);
+        store_i128(&mut self.b, dst, r.0, r.1);
+        IrVal::Addr(dst)
+    }
+
     fn emit_scalar_builtin(
         &mut self,
         op: HirBuiltinOp,
@@ -3019,25 +3089,27 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     _ => unreachable!(),
                 }
             }
-            HirBuiltinOp::ByteSwap => {
-                let w = self.types().size_of(in_ty).clamp(1, 8) as u8;
-                self.b.bswap(args[0], w)
-            }
-            HirBuiltinOp::BitReverse => {
-                let bits = self.types().bit_size_of(in_ty).clamp(1, 64) as usize;
-                let mut res = self.b.imm(0);
-                for i in 0..bits {
-                    let bit = self.b.binop_imm(BinOp::Shru, args[0], i as i64);
-                    let bit1 = self.b.binop_imm(BinOp::And, bit, 1);
-                    let pos = (bits - 1 - i) as i64;
-                    let sh = if pos > 0 {
-                        self.b.binop_imm(BinOp::Shl, bit1, pos)
-                    } else {
-                        bit1
-                    };
-                    res = self.b.binop(BinOp::Or, res, sh);
+            // The swapped or reversed register keeps the type's bits at its top.
+            HirBuiltinOp::ByteSwap | HirBuiltinOp::BitReverse => {
+                let bits = self.types().bit_size_of(in_ty).min(64) as u16;
+                let signed = self.types().int_info(in_ty).is_some_and(|(s, _)| s);
+                let (r, width) = match op {
+                    _ if bits <= 8 && op == HirBuiltinOp::ByteSwap => return args[0],
+                    HirBuiltinOp::ByteSwap => {
+                        let w = bits.div_ceil(8).next_power_of_two() as u8;
+                        (self.b.bswap(args[0], w), u16::from(w) * 8)
+                    }
+                    _ => (bit_reverse_64(&mut self.b, args[0]), 64),
+                };
+                if bits == 0 {
+                    return self.b.imm(0);
                 }
-                res
+                let r = if bits < width {
+                    self.b.binop_imm(BinOp::Shru, r, i64::from(width - bits))
+                } else {
+                    r
+                };
+                normalize_int(&mut self.b, r, signed, bits)
             }
             HirBuiltinOp::DivExact | HirBuiltinOp::DivTrunc => {
                 if is_float {

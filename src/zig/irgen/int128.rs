@@ -25,6 +25,23 @@ pub(crate) fn normalize_int(b: &mut SsaBuilder, val: ValueId, signed: bool, bits
     }
 }
 
+/// The 64 bits of `x` in reverse order.
+pub(crate) fn bit_reverse_64(b: &mut SsaBuilder, x: ValueId) -> ValueId {
+    let mut x = x;
+    for (sh, m) in [
+        (1, 0x5555_5555_5555_5555u64),
+        (2, 0x3333_3333_3333_3333),
+        (4, 0x0F0F_0F0F_0F0F_0F0F),
+    ] {
+        let h = b.binop_imm(BinOp::Shru, x, sh);
+        let h = b.binop_imm(BinOp::And, h, m as i64);
+        let l = b.binop_imm(BinOp::And, x, m as i64);
+        let l = b.binop_imm(BinOp::Shl, l, sh);
+        x = b.binop(BinOp::Or, h, l);
+    }
+    b.bswap(x, 8)
+}
+
 /// Load a 128-bit integer `(lo, hi)` from memory address `addr`.
 pub(crate) fn load_i128(b: &mut SsaBuilder, addr: ValueId) -> (ValueId, ValueId) {
     let lo = b.load(addr, LoadKind::I64);

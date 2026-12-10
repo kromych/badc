@@ -5382,3 +5382,29 @@ pub fn main() u8 {
         41,
     );
 }
+
+/// The numeric casts take their destination from the result type without
+/// its error union and optional, as Zig's `resolveDestType` does.
+#[test]
+fn a_cast_takes_the_payload_of_an_optional_result_type() {
+    run_zig_both(
+        r#"
+const Index = packed struct(u32) { slot: u8, gen: u24 };
+fn get(x: u32) ?Index {
+    return if (x != 0) @bitCast(x) else null;
+}
+fn get2(x: u32) error{E}!?Index {
+    return @bitCast(x);
+}
+fn small(x: u32) ?u8 {
+    return @intCast(x);
+}
+pub fn main() u8 {
+    const i = get(0x0000_0329).?;
+    const j = (get2(0x0000_0100) catch unreachable).?;
+    return i.slot + @as(u8, @intCast(i.gen)) + @as(u8, @intCast(j.gen)) - 4 + small(1).?;
+}
+"#,
+        42,
+    );
+}

@@ -7976,11 +7976,22 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
-    fn unwrap_error_union_target(&self, ty: Option<TypeId>) -> Option<TypeId> {
-        match ty.map(|t| self.sema.types.get(t)) {
-            Some(TypeKind::ErrorUnion { payload, .. }) => Some(*payload),
-            _ => ty,
+    /// The destination a cast builtin takes from its result type, as Zig's
+    /// `resolveDestType`: with `eu` an error union's payload, then with
+    /// `opt` an optional's child.
+    fn cast_dest(&self, ty: Option<TypeId>, eu: bool, opt: bool) -> Option<TypeId> {
+        let mut ty = ty?;
+        if let TypeKind::ErrorUnion { payload, .. } = self.sema.types.get(ty)
+            && eu
+        {
+            ty = *payload;
         }
+        if let TypeKind::Optional(child) = self.sema.types.get(ty)
+            && opt
+        {
+            ty = *child;
+        }
+        Some(ty)
     }
 
     fn check_builtin(
@@ -8113,7 +8124,7 @@ impl<'a> FnAnalyzer<'a> {
                 self.void_expr(span)
             }
             "intCast" => {
-                let dst = self.unwrap_rls_target(target_ty).unwrap_or(TypeId::I64);
+                let dst = self.cast_dest(target_ty, true, true).unwrap_or(TypeId::I64);
                 let v = self.check_expr(args[0], None);
                 if let HirExprKind::Int(iv) = v.kind {
                     self.sema.check_int_fits(self.file, span, iv, v.ty, dst);
@@ -8152,7 +8163,7 @@ impl<'a> FnAnalyzer<'a> {
                 self.coerce_hir(null, ty)
             }
             "truncate" => {
-                let dst = self.unwrap_rls_target(target_ty).unwrap_or(TypeId::U8);
+                let dst = self.cast_dest(target_ty, true, true).unwrap_or(TypeId::U8);
                 // A `comptime_int` operand, of any width, truncates at comptime.
                 if let Some(cv) = self.try_eval_comptime(args[0], None)
                     && cv.ty == TypeId::COMPTIME_INT
@@ -8184,7 +8195,7 @@ impl<'a> FnAnalyzer<'a> {
                 }
             }
             "floatCast" => {
-                let dst = self.unwrap_rls_target(target_ty).unwrap_or(TypeId::F64);
+                let dst = self.cast_dest(target_ty, true, true).unwrap_or(TypeId::F64);
                 let v = self.check_expr(args[0], None);
                 HirExpr {
                     kind: HirExprKind::Cast {
@@ -8196,7 +8207,7 @@ impl<'a> FnAnalyzer<'a> {
                 }
             }
             "floatFromInt" | "intToFloat" => {
-                let dst = self.unwrap_rls_target(target_ty).unwrap_or(TypeId::F64);
+                let dst = self.cast_dest(target_ty, true, true).unwrap_or(TypeId::F64);
                 let v = self.check_expr(args[0], None);
                 HirExpr {
                     kind: HirExprKind::Cast {
@@ -8208,7 +8219,7 @@ impl<'a> FnAnalyzer<'a> {
                 }
             }
             "intFromFloat" => {
-                let dst = self.unwrap_rls_target(target_ty).unwrap_or(TypeId::I64);
+                let dst = self.cast_dest(target_ty, true, true).unwrap_or(TypeId::I64);
                 let v = self.check_expr(args[0], None);
                 if !self.sema.check_float_operand(self.file, v.span, v.ty) {
                     return self.void_expr(span);
@@ -8265,7 +8276,7 @@ impl<'a> FnAnalyzer<'a> {
                 }
             }
             "enumFromInt" | "fromBackingInt" => {
-                let dst = self.unwrap_rls_target(target_ty).unwrap_or(TypeId::I64);
+                let dst = self.cast_dest(target_ty, true, true).unwrap_or(TypeId::I64);
                 let v = self.check_expr(args[0], None);
                 let kind = if matches!(self.sema.types.get(dst), TypeKind::Struct(_)) {
                     HirCastKind::BitCast
@@ -8304,7 +8315,7 @@ impl<'a> FnAnalyzer<'a> {
                 }
             }
             "ptrCast" | "alignCast" | "constCast" | "volatileCast" | "errorCast" => {
-                let dst_raw = self.unwrap_error_union_target(target_ty);
+                let dst_raw = self.cast_dest(target_ty, true, false);
                 let inner_target = if matches!(name, "alignCast" | "constCast" | "volatileCast") {
                     dst_raw
                 } else {
@@ -8344,7 +8355,7 @@ impl<'a> FnAnalyzer<'a> {
             }
             "ptrFromInt" => {
                 let dst = self
-                    .unwrap_rls_target(target_ty)
+                    .cast_dest(target_ty, true, false)
                     .unwrap_or(self.sema.types.intern_one_ptr(TypeId::U8, false));
                 let v = self.check_expr(args[0], Some(TypeId::USIZE));
                 HirExpr {
@@ -8358,7 +8369,7 @@ impl<'a> FnAnalyzer<'a> {
             }
             "bitCast" => {
                 let v = self.check_expr(args[0], None);
-                let dst = self.unwrap_error_union_target(target_ty).unwrap_or(v.ty);
+                let dst = self.cast_dest(target_ty, true, true).unwrap_or(v.ty);
                 self.sema.check_bitcast_size(self.file, span, v.ty, dst);
                 HirExpr {
                     kind: HirExprKind::Cast {
@@ -8378,7 +8389,7 @@ impl<'a> FnAnalyzer<'a> {
                     .and_then(|b| String::from_utf8(b).ok())
                     .unwrap_or_default();
                 let ptr = self.check_expr(args[1], None);
-                let dst = self.unwrap_rls_target(target_ty).unwrap_or(ptr.ty);
+                let dst = self.cast_dest(target_ty, true, false).unwrap_or(ptr.ty);
                 let parent_ty = match self.sema.types.get(dst) {
                     TypeKind::Pointer(p) => p.child,
                     _ => dst,
@@ -8429,7 +8440,7 @@ impl<'a> FnAnalyzer<'a> {
     ) -> HirExpr {
         match name {
             "splat" => {
-                let Some(dst) = self.unwrap_rls_target(target_ty) else {
+                let Some(dst) = self.cast_dest(target_ty, true, true) else {
                     self.sema
                         .err(self.file, span, "@splat must have a known result type");
                     return self.void_expr(span);

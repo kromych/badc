@@ -3375,7 +3375,11 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
     }
 
     fn lower_extern_call(&mut self, callee: ExternFnId, args: &[HirExpr], ret_ty: TypeId) -> IrVal {
-        let abi = self.m.extern_fn_abis[&callee].clone();
+        let ef = &self.m.hir.extern_fns[callee.0 as usize];
+        let abi = match ef.is_varargs {
+            true => self.variadic_call_abi(&ef.params.clone(), args, ret_ty),
+            false => self.m.extern_fn_abis[&callee].clone(),
+        };
         let (call_args, agg_indices, out_slot) = self.prepare_call_args(&abi, args, ret_ty);
         let call_v = if let Some(&bidx) = self.m.extern_fn_bindings.get(&callee) {
             self.b
@@ -3409,6 +3413,18 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         sized.count() + usize::from(abi.ret_abi.is_out_ptr())
     }
 
+    /// The ABI of a call to a variadic callee with parameters `params`: the
+    /// arguments past them take the classes of their own (promoted) types.
+    fn variadic_call_abi(&self, params: &[TypeId], args: &[HirExpr], ret_ty: TypeId) -> AbiSig {
+        let extra = args.get(params.len()..).unwrap_or_default();
+        let all: Vec<TypeId> = params
+            .iter()
+            .copied()
+            .chain(extra.iter().map(|a| a.ty))
+            .collect();
+        compute_abi_sig(self.types(), self.m.target, &all, ret_ty)
+    }
+
     /// The FP mask of a call through `abi`, empty for a variadic callee under
     /// the Microsoft ARM64 convention, which takes every argument in the
     /// integer registers.
@@ -3433,7 +3449,10 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             TypeKind::Fn(fi) => (fi.params, fi.is_varargs),
             _ => (Vec::new(), false),
         };
-        let abi = compute_abi_sig(self.types(), self.m.target, &param_tys, ret_ty);
+        let abi = match is_varargs {
+            true => self.variadic_call_abi(&param_tys, args, ret_ty),
+            false => compute_abi_sig(self.types(), self.m.target, &param_tys, ret_ty),
+        };
         let (call_args, agg_indices, out_slot) = self.prepare_call_args(&abi, args, ret_ty);
         let fixed = self.fixed_call_args(&param_tys, &abi);
         let fp_mask = self.call_fp_mask(&abi, is_varargs);

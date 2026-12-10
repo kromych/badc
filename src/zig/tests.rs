@@ -4179,6 +4179,37 @@ pub fn main() u8 {
 "#,
         42,
     );
+    // Under SysV and AAPCS64 a variadic double travels in a vector register,
+    // which the host's own convention may not show.
+    let src = r#"
+extern "c" fn snprintf(buf: [*]u8, size: usize, fmt: [*:0]const u8, ...) c_int;
+pub fn main() u8 {
+    var buf: [64]u8 = undefined;
+    var f: f32 = 1.5;
+    var b: u8 = 200;
+    _ = .{ &f, &b };
+    return @intCast(snprintf(&buf, buf.len, "%.1f %u %f", f, b, @as(f64, 2.5)));
+}
+"#;
+    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+        let opts = CompileOptions::default().with_target(target);
+        let prog = compile_source_with_options(src, &opts).expect("compile failed");
+        let funcs = crate::c5::codegen::ssa::shadow::produce_ssa_funcs(&prog, target, false, true)
+            .expect("ssa");
+        let mask = (funcs.iter().flat_map(|f| f.insts.iter()))
+            .find_map(|i| match i {
+                crate::c5::ir::Inst::Call { call, .. }
+                | crate::c5::ir::Inst::CallExt { call, .. }
+                    if call.args.len() == 6 =>
+                {
+                    Some(call.fp_arg_mask.clone())
+                }
+                _ => None,
+            })
+            .expect("the snprintf call");
+        let fp: Vec<usize> = (0..6).filter(|&i| mask.has(i)).collect();
+        assert_eq!(fp, [3, 5], "{target:?}");
+    }
     let Err(errs) = compile_source(
         r#"
 extern "c" fn printf(fmt: [*:0]const u8, ...) c_int;

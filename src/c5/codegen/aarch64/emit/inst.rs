@@ -903,15 +903,16 @@ fn lane_bytes(kind: StoreKind) -> Option<u8> {
 /// that reads it: a non-volatile access through its address alone, of the
 /// lane's width and naturally aligned, with nothing emitted between the
 /// two, so `ld1` / `st1` of the lane performs both and the address and
-/// vector registers still hold their values there.
+/// vector registers still hold their values there. The use counts omit the
+/// reads of unread pure instructions, so the insert must itself be emitted
+/// for its read to be the one the count holds.
 pub(super) fn lane_memory(func: &FunctionSsa, alloc: &Allocation) -> Vec<bool> {
     let mut fused = alloc::vec![false; func.insts.len()];
     let single = |v: super::super::ir::ValueId| alloc.use_counts.get(v as usize) == Some(&1);
-    let quiet = |from: super::super::ir::ValueId, to: usize| {
-        (from as usize + 1..to).all(|u| {
-            super::ssa::emit_common::inst_emits_nothing(func, u as super::super::ir::ValueId, alloc)
-        })
+    let silent = |u: usize| {
+        super::ssa::emit_common::inst_emits_nothing(func, u as super::super::ir::ValueId, alloc)
     };
+    let quiet = |from: super::super::ir::ValueId, to: usize| (from as usize + 1..to).all(silent);
     let aligned = |align: u8, w: u8| align == 0 || align >= w;
     for block in &func.blocks {
         for v in block.inst_range.clone() {
@@ -938,6 +939,7 @@ pub(super) fn lane_memory(func: &FunctionSsa, alloc: &Allocation) -> Vec<bool> {
             let Some(w) = w else { continue };
             if !block.inst_range.contains(&value)
                 || value >= v
+                || silent(i)
                 || !single(value)
                 || !quiet(value, i)
             {

@@ -3876,3 +3876,30 @@ pub fn main() u8 {
         0,
     );
 }
+
+#[test]
+fn a_many_item_pointer_and_an_array_pointer_have_a_peer_type() {
+    run_zig_both(
+        r#"
+const E = error{Foo};
+pub fn main() u8 {
+    var a: E = error.Foo;
+    var b: *const [5:0]u8 = "hello";
+    var c: ?[*:0]u8 = null;
+    var x: u8 = 2;
+    _ = .{ &a, &b, &c, &x };
+    var r: u8 = 0;
+    if (@TypeOf(a, b, c) != E!?[*:0]const u8) r |= 1;
+    if (@TypeOf(c.?, b) != [*:0]const u8) r |= 2;
+    const s = switch (x) {
+        0 => a,
+        1 => c,
+        else => b,
+    } catch unreachable;
+    if (s.?[4] != 'o') r |= 4;
+    return r;
+}
+"#,
+        0,
+    );
+}

@@ -1676,31 +1676,8 @@ impl Sema {
         {
             return a;
         }
-        // `null` + `T` -> `?T` (or if `T` is already `?U`, `?U`).
-        if a == TypeId::NULL {
-            return if matches!(self.types.get(b), TypeKind::Optional(_)) {
-                b
-            } else {
-                self.types.intern_optional(b)
-            };
-        }
-        if b == TypeId::NULL {
-            return if matches!(self.types.get(a), TypeKind::Optional(_)) {
-                a
-            } else {
-                self.types.intern_optional(a)
-            };
-        }
-        // `?T` + `T` -> `?T`
-        if let TypeKind::Optional(inner) = self.types.get(a).clone() {
-            let p = self.peer_type(inner, b);
-            return self.types.intern_optional(p);
-        }
-        if let TypeKind::Optional(inner) = self.types.get(b).clone() {
-            let p = self.peer_type(a, inner);
-            return self.types.intern_optional(p);
-        }
-        // Error set + payload -> ErrorUnion, or ErrorUnion + payload/error -> ErrorUnion.
+        // Error set + payload -> ErrorUnion, or ErrorUnion + payload/error -> ErrorUnion;
+        // the error union holds any optional, as `E!?T`.
         if matches!(
             self.types.get(a),
             TypeKind::ErrorSet(_) | TypeKind::AnyError
@@ -1734,6 +1711,30 @@ impl Sema {
         if let TypeKind::ErrorUnion { err, payload } = self.types.get(b).clone() {
             let p = self.peer_type(a, payload);
             return self.types.intern_error_union(err, p);
+        }
+        // `null` + `T` -> `?T` (or if `T` is already `?U`, `?U`).
+        if a == TypeId::NULL {
+            return if matches!(self.types.get(b), TypeKind::Optional(_)) {
+                b
+            } else {
+                self.types.intern_optional(b)
+            };
+        }
+        if b == TypeId::NULL {
+            return if matches!(self.types.get(a), TypeKind::Optional(_)) {
+                a
+            } else {
+                self.types.intern_optional(a)
+            };
+        }
+        // `?T` + `T` -> `?T`
+        if let TypeKind::Optional(inner) = self.types.get(a).clone() {
+            let p = self.peer_type(inner, b);
+            return self.types.intern_optional(p);
+        }
+        if let TypeKind::Optional(inner) = self.types.get(b).clone() {
+            let p = self.peer_type(a, inner);
+            return self.types.intern_optional(p);
         }
         // Integer widening: two ints -> larger bit width (preferring signed if mixed).
         if let (Some((sa, ba)), Some((sb, bb))) = (self.types.int_info(a), self.types.int_info(b)) {
@@ -1810,6 +1811,22 @@ impl Sema {
                         None
                     },
                 );
+            }
+            // A many-item pointer and a pointer to an array of its element.
+            for (m, o) in [(&pa, &pb), (&pb, &pa)] {
+                if m.size == PtrSize::Many
+                    && o.size == PtrSize::One
+                    && let TypeKind::Array(arr) = self.types.get(o.child)
+                    && arr.child == m.child
+                {
+                    let sentinel = m.sentinel.filter(|_| m.sentinel == arr.sentinel);
+                    return self.types.intern_ptr(PtrTypeInfo {
+                        is_const: m.is_const || o.is_const,
+                        is_volatile: m.is_volatile || o.is_volatile,
+                        sentinel,
+                        ..*m
+                    });
+                }
             }
             // Const widening on pointers of same child & size.
             if pa.size == pb.size && pa.child == pb.child {

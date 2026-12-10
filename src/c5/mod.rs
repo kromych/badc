@@ -32,7 +32,7 @@ pub(crate) mod program;
 mod runtime;
 mod segment_pragma;
 mod simd;
-mod softfp;
+pub(crate) mod softfp;
 pub(crate) mod symbol;
 pub(crate) mod token;
 mod vm;

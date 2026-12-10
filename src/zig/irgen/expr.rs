@@ -21,6 +21,7 @@ use crate::zig::sema::comptime_val::{f64_to_f16_bits, f64_to_f32};
 use crate::zig::types::*;
 
 use super::abi::ZigReturnAbi;
+use super::float_image;
 use super::int128::*;
 use super::{AbiSig, ModuleIrGen, compute_abi_sig, load_kind_for, store_kind_for};
 
@@ -263,10 +264,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             IrVal::Void => {
                 self.b.mzero(dst_addr, sz as i64, al);
             }
-            IrVal::Scalar(v) => {
-                let sk = store_kind_for(self.types(), ty);
-                self.b.store(dst_addr, v, sk);
-            }
+            IrVal::Scalar(v) => self.store_scalar(dst_addr, v, ty),
             IrVal::Addr(src) => {
                 self.b.mcpy(dst_addr, src, sz as i64, al);
             }
@@ -302,9 +300,24 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         }
     }
 
+    /// Store the scalar `v` of type `ty` at `addr`, an `f80` or `f128` as
+    /// its storage image.
+    fn store_scalar(&mut self, addr: ValueId, v: ValueId, ty: TypeId) {
+        if let Some(bits) = self.types().wide_float_bits(ty) {
+            float_image::store(&mut self.b, self.m.target, addr, v, bits);
+        } else {
+            let sk = store_kind_for(self.types(), ty);
+            self.b.store(addr, v, sk);
+        }
+    }
+
     fn as_scalar(&mut self, val: IrVal, ty: TypeId) -> ValueId {
+        let wide = self.types().wide_float_bits(ty);
         match val {
             IrVal::Scalar(v) => v,
+            IrVal::Addr(a) if let Some(bits) = wide => {
+                float_image::load(&mut self.b, self.m.target, a, bits)
+            }
             IrVal::Addr(a) => match self.load_val_from_addr(a, ty) {
                 IrVal::Scalar(v) => v,
                 _ => self.b.imm(0),
@@ -318,8 +331,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             IrVal::Addr(a) => a,
             IrVal::Scalar(v) => {
                 let a = self.alloc_temp_addr(ty);
-                let sk = store_kind_for(self.types(), ty);
-                self.b.store(a, v, sk);
+                self.store_scalar(a, v, ty);
                 a
             }
             IrVal::Void => self.alloc_temp_addr(TypeId::U8),
@@ -729,6 +741,15 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
     }
 
     fn lower_expr(&mut self, expr: &HirExpr) -> IrVal {
+        match self.lower_expr_value(expr) {
+            IrVal::Scalar(v) if self.types().wide_float_bits(expr.ty).is_some() => {
+                IrVal::Addr(self.as_addr(IrVal::Scalar(v), expr.ty))
+            }
+            v => v,
+        }
+    }
+
+    fn lower_expr_value(&mut self, expr: &HirExpr) -> IrVal {
         self.set_src_from_span(expr.span);
         let ty = expr.ty;
         match &expr.kind {
@@ -1326,7 +1347,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 .b
                 .binop_imm(BinOp::Add, dst, (elems.len() as i64) * esz);
             let sv = self.b.imm(sent as i64);
-            self.b.store(saddr, sv, store_kind_for(self.types(), child));
+            self.store_scalar(saddr, sv, child);
         }
         IrVal::Addr(dst)
     }
@@ -1587,8 +1608,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 let ev = self.load_val_from_addr(saddr, vi.child);
                 let sv = self.as_scalar(ev, vi.child);
                 let rv = self.emit_scalar_unary(op, sv, vi.child);
-                self.b
-                    .store(daddr, rv, store_kind_for(self.types(), vi.child));
+                self.store_scalar(daddr, rv, vi.child);
             }
             return IrVal::Addr(dst);
         }
@@ -1779,7 +1799,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 let sa = self.as_scalar(ea, lvi.child);
                 let sb = self.as_scalar(eb, lvi.child);
                 let r = self.emit_scalar_binary(op, sa, sb, lvi.child, out_elem);
-                self.b.store(da, r, store_kind_for(self.types(), out_elem));
+                self.store_scalar(da, r, out_elem);
             }
             return IrVal::Addr(dst);
         }
@@ -2252,8 +2272,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             }
             HirCastKind::FloatToFloat => {
                 let fv = self.as_scalar(ov, src_ty);
-                let sb = self.types().float_bits(src_ty).unwrap_or(64);
-                let db = self.types().float_bits(dst_ty).unwrap_or(64);
+                // `f80` and `f128` compute in binary64.
+                let sb = self.types().float_bits(src_ty).unwrap_or(64).min(64);
+                let db = self.types().float_bits(dst_ty).unwrap_or(64).min(64);
                 let out = match (sb, db) {
                     (16, 32) => self.emit_f16_to_f32(fv),
                     (16, 64) => {
@@ -2610,7 +2631,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 } else {
                     self.b.binop_imm(BinOp::Add, dst, (i as i64) * esz)
                 };
-                self.b.store(da, rv, store_kind_for(self.types(), vi.child));
+                self.store_scalar(da, rv, vi.child);
             }
             return IrVal::Addr(dst);
         }

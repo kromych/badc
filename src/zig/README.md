@@ -89,9 +89,10 @@ builds each one on its own. `-c -o` does not take C inputs beside Zig ones.
 - Semantic analysis accepts some coercions Zig rejects, among them `bool`
   to an integer, a runtime integer to a narrower one, and an integer
   literal to a pointer.
-- `f128` values are not lowered: they compute as zero. `f80` and
-  `c_longdouble` are `f64` on every target, which differs from C's
-  `long double` on linux-x64 and linux-aarch64.
+- `f80` and `f128` objects hold their storage formats, and `c_longdouble`
+  is the target's C `long double`, but arithmetic on them runs in
+  binary64, as on C's `long double`: a value that needs more than 53
+  significand bits does not survive an operation.
 - Integer types wider than 128 bits are refused.
 - Comptime calls nest at most 1000 deep.
 - The bundled `std` is a subset of Zig's; its `std.math` calls the C

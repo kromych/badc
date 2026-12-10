@@ -3,6 +3,7 @@
 pub mod abi;
 pub mod dwarf;
 pub mod expr;
+mod float_image;
 pub mod int128;
 
 use alloc::collections::BTreeMap;

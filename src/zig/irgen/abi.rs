@@ -144,10 +144,14 @@ fn member_align_of(types: &TypeTable, ty: TypeId) -> u32 {
     }
 }
 
-fn scalar_kind_of(types: &TypeTable, ty: TypeId) -> ScalarKind {
+/// An `f80` is the x87 class on x86-64 System V and, as Zig lowers it
+/// where the target has no x87, a 16-byte integer elsewhere.
+fn scalar_kind_of(types: &TypeTable, target: Target, ty: TypeId) -> ScalarKind {
     match types.get(ty) {
         TypeKind::Float { bits: 32 } => ScalarKind::F32,
         TypeKind::Float { bits: 64 } => ScalarKind::F64,
+        TypeKind::Float { bits: 80 } if target == Target::LinuxX64 => ScalarKind::F80,
+        TypeKind::Float { bits: 128 } => ScalarKind::F128,
         _ => ScalarKind::Int,
     }
 }
@@ -168,7 +172,7 @@ fn flatten_type_fields(
     match types.get(ty) {
         TypeKind::Vector(v) => {
             let sz = types.size_of(ty) as u32;
-            let ek = scalar_kind_of(types, v.child);
+            let ek = scalar_kind_of(types, target, v.child);
             let whole = is_abi_vector_width(sz) || (sz == 32 && target == Target::LinuxX64);
             if whole {
                 out.push(FlatField {
@@ -351,7 +355,7 @@ fn flatten_type_fields(
             out.push(FlatField {
                 offset: base_off,
                 size: sz,
-                kind: scalar_kind_of(types, ty),
+                kind: scalar_kind_of(types, target, ty),
                 align: bound(al),
                 single_fp_vector: false,
             });
@@ -377,7 +381,7 @@ fn homogeneous_aggregate(
     let first = leaves[0];
     if !matches!(
         first.0,
-        ScalarKind::F32 | ScalarKind::F64 | ScalarKind::Vector
+        ScalarKind::F32 | ScalarKind::F64 | ScalarKind::F128 | ScalarKind::Vector
     ) {
         return None;
     }
@@ -407,6 +411,10 @@ fn collect_hfa_leaves(
         }
         TypeKind::Float { bits: 64 } => {
             out.push((ScalarKind::F64, 8));
+            true
+        }
+        TypeKind::Float { bits: 128 } => {
+            out.push((ScalarKind::F128, 16));
             true
         }
         TypeKind::Vector(_) => {

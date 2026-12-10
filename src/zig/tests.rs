@@ -3213,6 +3213,206 @@ pub fn main() u8 {
     );
 }
 
+/// `f80` and `f128` objects hold the x87 extended and the binary128 image,
+/// and their values compute in binary64.
+#[test]
+fn f80_and_f128_compute_in_binary64_over_their_storage_images() {
+    run_zig_opt_verified(
+        r#"
+fn half(x: f128) f128 {
+    return x / 2;
+}
+fn twice(x: f80) f80 {
+    return x * 2;
+}
+const S = struct { x: f80, y: f128 };
+pub fn main() u8 {
+    var a: f128 = 3.0;
+    var c: f80 = 1.5;
+    _ = &a;
+    _ = &c;
+    if (@as(u128, @bitCast(a)) != 0x4000_8000_0000_0000_0000_0000_0000_0000) return 1;
+    if (@as(u80, @bitCast(c)) != 0x3fff_c000_0000_0000_0000) return 2;
+    if (@sizeOf(f80) != 16 or @alignOf(f80) != 16 or @bitSizeOf(f80) != 80) return 3;
+    const h = half(a);
+    const t = twice(c);
+    if (h != 1.5 or t != 3.0) return 4;
+    if (@as(f64, @floatCast(h + t)) != 4.5) return 5;
+    var arr: [3]f128 = .{ 1, 2, 3 };
+    _ = &arr;
+    if (arr[0] + arr[1] + arr[2] != 6) return 6;
+    var st = S{ .x = -2.5, .y = 0.25 };
+    st.x -= 1;
+    if (st.x != -3.5 or st.y * 4 != 1) return 7;
+    if (@as(i64, @intFromFloat(-a)) != -3) return 8;
+    if (@as(f128, @floatFromInt(@as(i32, 7))) != 7) return 9;
+    return 42;
+}
+"#,
+        42,
+    );
+}
+
+/// A widening store and a narrowing load of `f80` and `f128` agree with
+/// `softfp` bit for bit, through the backend's conversion of the target's
+/// `long double` format and through the integer sequences for the other.
+#[test]
+fn f80_and_f128_images_convert_as_softfp_on_every_target() {
+    use crate::c5::softfp;
+    let widen_in: [u64; 17] = [
+        0,
+        1 << 63,
+        1.0f64.to_bits(),
+        1.5f64.to_bits(),
+        (-core::f64::consts::E).to_bits(),
+        f64::MAX.to_bits(),
+        f64::MIN_POSITIVE.to_bits(),
+        1,
+        0x000f_ffff_ffff_ffff,
+        0x8008_0000_0000_0001,
+        f64::INFINITY.to_bits(),
+        f64::NEG_INFINITY.to_bits(),
+        0x7ff8_0000_0000_0000,
+        0x7ff0_0000_0000_0001,
+        0xfff4_0000_0000_dead,
+        1e300f64.to_bits(),
+        1e-310f64.to_bits(),
+    ];
+    let f128_img = |(lo, hi): (u64, u64)| u128::from(hi) << 64 | u128::from(lo);
+    let f80_img = |(frac, se): (u64, u16)| u128::from(se) << 64 | u128::from(frac);
+    let mut narrow_128: Vec<u128> = widen_in
+        .iter()
+        .map(|&b| f128_img(softfp::f64_to_f128(b)))
+        .collect();
+    narrow_128.extend([
+        0x3fff_0000_0000_0000_0800_0000_0000_0000,
+        0x3fff_0000_0000_0000_0800_0000_0000_0001,
+        0x3fff_0000_0000_0000_1800_0000_0000_0000,
+        0x7ffe_ffff_ffff_ffff_ffff_ffff_ffff_ffff,
+        0x43fe_ffff_ffff_ffff_ffff_ffff_ffff_ffff,
+        0x3bf6_8000_0000_0001_8000_0000_0000_0000,
+        0x3bcc_0000_0000_0000_0000_0000_0000_0000,
+        0x3bcc_0000_0000_0000_0000_0000_0000_0001,
+        0x3bcb_ffff_ffff_ffff_ffff_ffff_ffff_ffff,
+        0x0000_0000_0000_0001_0000_0000_0000_0000,
+        0x7fff_0000_0000_0000_0000_0000_0000_0001,
+    ]);
+    let mut narrow_80: Vec<u128> = widen_in
+        .iter()
+        .map(|&b| f80_img(softfp::f64_to_f80(b)))
+        .collect();
+    narrow_80.extend([
+        0x3fff_4000_0000_0000_0000,
+        0x7fff_0000_0000_0000_0000,
+        0xffff_4000_0000_0000_0001,
+        0x0000_0000_0000_0000_0001,
+        0x0000_8000_0000_0000_0000,
+        0x3fff_8000_0000_0000_0400,
+        0x3fff_8000_0000_0000_0401,
+        0x3fff_8000_0000_0000_0c00,
+        0x43fe_ffff_ffff_ffff_ffff,
+        0x3bf6_c000_0000_0000_0801,
+        0xffff_c000_0000_0000_0800,
+    ]);
+    let list = |xs: &mut dyn Iterator<Item = u128>| {
+        xs.map(|x| format!("0x{x:x}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let src = format!(
+        r#"
+const widen_in = [_]u64{{ {} }};
+const widen_128 = [_]u128{{ {} }};
+const widen_80 = [_]u80{{ {} }};
+const narrow_128_in = [_]u128{{ {} }};
+const narrow_128 = [_]u64{{ {} }};
+const narrow_80_in = [_]u80{{ {} }};
+const narrow_80 = [_]u64{{ {} }};
+pub fn main() u8 {{
+    for (widen_in, 0..) |bits, i| {{
+        var x: f64 = @bitCast(bits);
+        _ = &x;
+        const q: f128 = x;
+        if (@as(u128, @bitCast(q)) != widen_128[i]) return @intCast(1 + i);
+        const e: f80 = x;
+        if (@as(u80, @bitCast(e)) != widen_80[i]) return @intCast(64 + i);
+    }}
+    for (narrow_128_in, 0..) |img, i| {{
+        var v = img;
+        _ = &v;
+        const d: f64 = @floatCast(@as(f128, @bitCast(v)));
+        if (@as(u64, @bitCast(d)) != narrow_128[i]) return @intCast(128 + i);
+    }}
+    for (narrow_80_in, 0..) |img, i| {{
+        var v = img;
+        _ = &v;
+        const d: f64 = @floatCast(@as(f80, @bitCast(v)));
+        if (@as(u64, @bitCast(d)) != narrow_80[i]) return @intCast(192 + i);
+    }}
+    return 0;
+}}
+"#,
+        list(&mut widen_in.iter().map(|&b| u128::from(b))),
+        list(&mut widen_in.iter().map(|&b| f128_img(softfp::f64_to_f128(b)))),
+        list(&mut widen_in.iter().map(|&b| f80_img(softfp::f64_to_f80(b)))),
+        list(&mut narrow_128.iter().copied()),
+        list(
+            &mut narrow_128
+                .iter()
+                .map(|&x| u128::from(softfp::f128_to_f64(x as u64, (x >> 64) as u64)))
+        ),
+        list(&mut narrow_80.iter().copied()),
+        list(
+            &mut narrow_80
+                .iter()
+                .map(|&x| u128::from(softfp::f80_to_f64(x as u64, (x >> 64) as u16)))
+        ),
+    );
+    for target in [Target::LinuxX64, Target::LinuxAarch64, Target::MacOSAarch64] {
+        let opts = CompileOptions {
+            target,
+            ..CompileOptions::default()
+        };
+        let prog = compile_source_with_options(&src, &opts)
+            .unwrap_or_else(|errs| panic!("{}", format_errors(&src, &errs)));
+        assert_eq!(Vm::new(prog).run().expect("VM failed"), 0, "{target:?}");
+    }
+    run_zig_opt_verified(&src, 0);
+}
+
+/// `c_longdouble` is a type of its own with the width of the target's C
+/// `long double`.
+#[test]
+fn c_longdouble_is_the_targets_long_double() {
+    for (target, bits, size) in [
+        (Target::LinuxX64, 80, 16),
+        (Target::LinuxAarch64, 128, 16),
+        (Target::MacOSAarch64, 64, 8),
+    ] {
+        let src = format!(
+            r#"
+const std = @import("std");
+pub fn main() u8 {{
+    if (c_longdouble == f64 or c_longdouble == f80 or c_longdouble == f128) return 1;
+    if (@typeInfo(c_longdouble).float.bits != {bits} or @sizeOf(c_longdouble) != {size}) return 2;
+    if (!std.mem.eql(u8, @typeName(c_longdouble), "c_longdouble")) return 3;
+    var x: c_longdouble = 2.5;
+    _ = &x;
+    if (@as(f64, @floatCast(x * 2)) != 5) return 4;
+    return 0;
+}}
+"#
+        );
+        let opts = CompileOptions {
+            target,
+            ..CompileOptions::default()
+        };
+        let prog = compile_source_with_options(&src, &opts)
+            .unwrap_or_else(|errs| panic!("{}", format_errors(&src, &errs)));
+        assert_eq!(Vm::new(prog).run().expect("VM failed"), 0, "{target:?}");
+    }
+}
+
 #[test]
 fn bit_operations_take_the_width_of_their_operand() {
     run_zig_both(

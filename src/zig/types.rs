@@ -5,7 +5,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::c5::codegen::Target;
+use crate::c5::codegen::{LongDoubleKind, Target};
 
 use super::ast::{ContainerLayout, ExprId, PtrSize};
 
@@ -60,6 +60,9 @@ impl TypeId {
     /// The type of a generic function's parameter or return value whose
     /// type depends on its comptime arguments (`anytype`, `comptime T: type`).
     pub const GENERIC: TypeId = TypeId(38);
+    pub const F80: TypeId = TypeId(39);
+    /// C's `long double`: binary64, x87 extended or binary128 by target.
+    pub const C_LONGDOUBLE: TypeId = TypeId(40);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -414,6 +417,21 @@ impl TypeTable {
         reg_int(&mut tt, false, 0, TypeId::U0);
         reg_int(&mut tt, false, 1, TypeId::U1);
         assert_eq!(push(&mut tt, TypeKind::Generic), TypeId::GENERIC);
+        assert_eq!(push(&mut tt, TypeKind::Float { bits: 80 }), TypeId::F80);
+        let long_double_bits = match target.long_double() {
+            LongDoubleKind::F64 => 64,
+            LongDoubleKind::X87 => 80,
+            LongDoubleKind::Binary128 => 128,
+        };
+        assert_eq!(
+            push(
+                &mut tt,
+                TypeKind::Float {
+                    bits: long_double_bits
+                }
+            ),
+            TypeId::C_LONGDOUBLE
+        );
         tt
     }
 
@@ -742,7 +760,7 @@ impl TypeTable {
             "f16" => Some(TypeId::F16),
             "f32" => Some(TypeId::F32),
             "f64" => Some(TypeId::F64),
-            "f80" => Some(TypeId::F64),
+            "f80" => Some(TypeId::F80),
             "f128" => Some(TypeId::F128),
             "c_char" => Some(TypeId::C_CHAR),
             "c_short" => Some(TypeId::C_SHORT),
@@ -753,7 +771,7 @@ impl TypeTable {
             "c_ulong" => Some(TypeId::C_ULONG),
             "c_longlong" => Some(TypeId::C_LONGLONG),
             "c_ulonglong" => Some(TypeId::C_ULONGLONG),
-            "c_longdouble" => Some(TypeId::F64),
+            "c_longdouble" => Some(TypeId::C_LONGDOUBLE),
             _ => {
                 let bytes = name.as_bytes();
                 if bytes.len() >= 2 && (bytes[0] == b'u' || bytes[0] == b'i') {
@@ -844,6 +862,12 @@ impl TypeTable {
             TypeKind::Float { bits } => Some(*bits),
             _ => None,
         }
+    }
+
+    /// The width of an `f80` or `f128` type, whose objects hold a storage
+    /// image and whose values compute in binary64.
+    pub fn wide_float_bits(&self, id: TypeId) -> Option<u16> {
+        self.float_bits(id).filter(|&bits| bits > 64)
     }
 
     /// The type whose declarations a decl literal of result type `ty` names:
@@ -998,7 +1022,8 @@ impl TypeTable {
             TypeKind::Bool => 1,
             TypeKind::AnyError | TypeKind::ErrorSet(_) => 2,
             TypeKind::Int { bits, .. } => int_byte_size(*bits),
-            TypeKind::Float { bits } => u64::from(*bits) / 8,
+            // An `f80` takes 16 bytes, as on every target Zig supports.
+            TypeKind::Float { bits } => u64::from(bits.next_power_of_two()) / 8,
             TypeKind::Pointer(p) => match p.size {
                 PtrSize::One | PtrSize::Many | PtrSize::C => 8,
                 PtrSize::Slice => 16,
@@ -1050,7 +1075,7 @@ impl TypeTable {
             TypeKind::Bool => 1,
             TypeKind::AnyError | TypeKind::ErrorSet(_) => 2,
             TypeKind::Int { bits, .. } => int_byte_size(*bits).clamp(1, 16),
-            TypeKind::Float { bits } => (u64::from(*bits) / 8).clamp(1, 16),
+            TypeKind::Float { bits } => (u64::from(bits.next_power_of_two()) / 8).clamp(1, 16),
             TypeKind::Pointer(_) => 8,
             TypeKind::Array(a) => self.align_of(a.child),
             TypeKind::Vector(_v) => {
@@ -1165,6 +1190,7 @@ impl TypeTable {
             TypeId::C_UINT => return String::from("c_uint"),
             TypeId::C_LONG => return String::from("c_long"),
             TypeId::C_ULONG => return String::from("c_ulong"),
+            TypeId::C_LONGDOUBLE => return String::from("c_longdouble"),
             _ => {}
         }
         match self.get(id) {

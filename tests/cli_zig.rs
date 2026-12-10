@@ -390,6 +390,65 @@ int main(void) {
     assert_eq!(run.status.code(), Some(42));
 }
 
+/// A `c_longdouble` crosses calls to and from C as C's `long double`, alone
+/// and as a member of a structure passed by value.
+#[test]
+fn zig_c_longdouble_crosses_calls_as_long_double() {
+    let dir = TempDir::new("badc-cli-zig-long-double");
+    let zig_src = dir.join("ld.zig");
+    let c_src = dir.join("ld.c");
+    std::fs::write(
+        &zig_src,
+        r#"
+const LD = extern struct { v: c_longdouble, tag: c_int };
+extern fn c_scale(x: c_longdouble, k: c_int) c_longdouble;
+extern fn c_field(s: LD) c_longdouble;
+export fn zig_add(a: c_longdouble, b: c_longdouble) c_longdouble {
+    return a + b;
+}
+export fn zig_check() c_int {
+    if (c_scale(1.5, 4) != 6) return 1;
+    if (c_field(.{ .v = 0.5, .tag = 3 }) != 3.5) return 2;
+    if (@sizeOf(LD) != @sizeOf(c_longdouble) * 2) return 3;
+    return 0;
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        &c_src,
+        r#"
+struct LD { long double v; int tag; };
+long double zig_add(long double a, long double b);
+int zig_check(void);
+long double c_scale(long double x, int k) { return x * k; }
+long double c_field(struct LD s) { return s.v + s.tag; }
+int main(void) {
+    if (zig_add(1.25L, 2.5L) != 3.75L) return 1;
+    if (sizeof(struct LD) != 2 * sizeof(long double)) return 2;
+    return zig_check() ? 3 : 42;
+}
+"#,
+    )
+    .unwrap();
+    let bin = exe_path(&dir, "ld");
+    let out = badc()
+        .args(["-O", "--verify-ssa"])
+        .arg(&zig_src)
+        .arg(&c_src)
+        .arg("-o")
+        .arg(&bin)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "C + Zig build failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let run = Command::new(&bin).output().unwrap();
+    assert_eq!(run.status.code(), Some(42));
+}
+
 #[test]
 fn zig_syntax_only_and_diagnostics() {
     let dir = TempDir::new("badc-cli-zig-diag");

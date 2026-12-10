@@ -368,6 +368,7 @@ fn scalar_tag(types: &TypeTable, tid: TypeId) -> i64 {
         TypeKind::Float { bits: 16 } => int_tag(2, false),
         TypeKind::Float { bits: 32 } => Ty::Float as i64,
         TypeKind::Float { bits: 64 } => Ty::Double as i64,
+        // TODO(#2554): `f80` and `f128` need a 16-byte float base type.
         TypeKind::Enum(e) => scalar_tag(types, e.backing_ty),
         TypeKind::AnyError | TypeKind::ErrorSet(_) | TypeKind::ErrorUnion { .. } => {
             int_tag(2, false)

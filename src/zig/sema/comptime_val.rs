@@ -8,6 +8,7 @@ use alloc::vec::Vec;
 use core::cmp::Ordering;
 
 use super::bigint::BigInt;
+use crate::c5::softfp;
 use crate::zig::ast::{ContainerLayout, DeclId, PtrSize};
 use crate::zig::hir::{ExternFnId, FnId, GlobalId, HirReloc};
 use crate::zig::types::{ContainerId, FileId, TypeId, TypeKind, TypeTable};
@@ -748,23 +749,9 @@ fn write_comptime_at(
             out[off..off + n].copy_from_slice(&le[..n]);
         }
         TypeKind::Float { bits } => {
-            let fv = val.as_float().unwrap_or(0.0);
-            match bits {
-                16 => {
-                    let h = f64_to_f16_bits(fv);
-                    out[off..off + 2].copy_from_slice(&h.to_le_bytes());
-                }
-                32 => {
-                    let b = f64_to_f32(fv).to_le_bytes();
-                    out[off..off + 4].copy_from_slice(&b);
-                }
-                // TODO(#2457): f80 and f128 hold an f64.
-                64 | 80 | 128 => {
-                    let b = fv.to_le_bytes();
-                    out[off..off + 8].copy_from_slice(&b);
-                }
-                _ => {}
-            }
+            let n = usize::from(bits / 8);
+            let image = float_image(val.as_float().unwrap_or(0.0), bits).to_le_bytes();
+            out[off..off + n].copy_from_slice(&image[..n]);
         }
         TypeKind::AnyError | TypeKind::ErrorSet(_) => {
             let code = match val {
@@ -1191,11 +1178,7 @@ fn pack_field_bits(types: &TypeTable, ty: TypeId, val: &ComptimeVal) -> u128 {
     match types.get(ty) {
         TypeKind::Bool => u128::from(val.as_bool().unwrap_or(false)),
         TypeKind::Int { .. } | TypeKind::Enum(_) => val.as_int().unwrap_or(0) as u128,
-        TypeKind::Float { bits: 32 } => {
-            u128::from(f64_to_f32(val.as_float().unwrap_or(0.0)).to_bits())
-        }
-        TypeKind::Float { bits: 64 } => u128::from(val.as_float().unwrap_or(0.0).to_bits()),
-        TypeKind::Float { bits: 16 } => u128::from(f64_to_f16_bits(val.as_float().unwrap_or(0.0))),
+        TypeKind::Float { bits } => float_image(val.as_float().unwrap_or(0.0), *bits),
         TypeKind::Struct(s) if s.layout == ContainerLayout::Packed => {
             if let ComptimeVal::Struct(vals) = val {
                 let mut acc: u128 = 0;
@@ -1228,9 +1211,7 @@ fn unpack_field_bits(types: &TypeTable, ty: TypeId, bits: u128) -> Option<Compti
         TypeKind::Bool => ComptimeVal::Bool(bits & 1 != 0),
         TypeKind::Int { signed, bits: w } => ComptimeVal::Int(wrap_int(bits as i128, *signed, *w)),
         TypeKind::Enum(e) => return unpack_field_bits(types, e.backing_ty, bits),
-        TypeKind::Float { bits: 16 } => ComptimeVal::Float(f16_bits_to_f64(bits as u16)),
-        TypeKind::Float { bits: 32 } => ComptimeVal::Float(f32_to_f64(f32::from_bits(bits as u32))),
-        TypeKind::Float { .. } => ComptimeVal::Float(f64::from_bits(bits as u64)),
+        TypeKind::Float { bits: w } => ComptimeVal::Float(float_from_image(bits, *w)),
         TypeKind::Struct(s) if s.layout == ContainerLayout::Packed => {
             let mut vals = Vec::with_capacity(s.fields.len());
             for f in &s.fields {
@@ -1279,6 +1260,38 @@ pub fn deserialize_comptime(types: &TypeTable, ty: TypeId, bytes: &[u8]) -> Opti
             unpack_field_bits(types, ty, u128::from_le_bytes(le))
         }
         _ => None,
+    }
+}
+
+/// The storage image of `v` as a float of `bits` bits, in the low bits:
+/// IEEE binary16, 32, 64 or 128, or the x87 extended format for 80.
+fn float_image(v: f64, bits: u16) -> u128 {
+    match bits {
+        16 => u128::from(f64_to_f16_bits(v)),
+        32 => u128::from(f64_to_f32(v).to_bits()),
+        80 => {
+            let (frac, sign_exp) = softfp::f64_to_f80(v.to_bits());
+            u128::from(sign_exp) << 64 | u128::from(frac)
+        }
+        128 => {
+            let (lo, hi) = softfp::f64_to_f128(v.to_bits());
+            u128::from(hi) << 64 | u128::from(lo)
+        }
+        _ => u128::from(v.to_bits()),
+    }
+}
+
+/// The value whose storage image as a float of `bits` bits is `image`,
+/// the inverse of [`float_image`], rounded to `f64`.
+fn float_from_image(image: u128, bits: u16) -> f64 {
+    let lo = image as u64;
+    let hi = (image >> 64) as u64;
+    match bits {
+        16 => f16_bits_to_f64(image as u16),
+        32 => f32_to_f64(f32::from_bits(image as u32)),
+        80 => f64::from_bits(softfp::f80_to_f64(lo, hi as u16)),
+        128 => f64::from_bits(softfp::f128_to_f64(lo, hi)),
+        _ => f64::from_bits(lo),
     }
 }
 

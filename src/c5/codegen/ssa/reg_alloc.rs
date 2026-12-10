@@ -5339,12 +5339,25 @@ pub(crate) fn color_graph(
     // by root, CSR, so the walk is one pass over the node's own rows
     // rather than a second graph built over the roots.
     let (memb_off, memb_val) = class_members(node_of);
+    // What the neighbor scan reads of another node, packed apart from the
+    // constraints so the scan stays in cache: an uncolored node's hint with
+    // its bank in the top bit, a spilled node's slot count.
+    let (hint_of, units_of): (Vec<u8>, Vec<u8>) = (constraints.iter())
+        .map(|c| match c {
+            Some(c) => (
+                c.hint.map_or(NO_HINT, |h| h | u8::from(c.is_fp) << 7),
+                c.wide.units() as u8,
+            ),
+            None => (NO_HINT, 1),
+        })
+        .unzip();
     for &node in &order {
         let Some(c) = constraints[node] else {
             continue;
         };
         stamp += 1;
-        let mut forbidden: [bool; 64] = [false; 64];
+        // The registers this node may not take, one bit each.
+        let mut forbidden: u64 = 0;
         // The hints of interfering neighbors still to be colored: a node
         // that cannot take its own hint leaves those registers to them.
         let mut hinted: u64 = 0;
@@ -5357,20 +5370,17 @@ pub(crate) fn color_graph(
                     continue;
                 }
                 match color[root as usize] {
-                    Place::IntReg(r) if !c.is_fp => forbidden[r as usize] = true,
-                    Place::FpReg(r) if c.is_fp => forbidden[r as usize] = true,
+                    Place::IntReg(r) if !c.is_fp => forbidden |= 1 << r,
+                    Place::FpReg(r) if c.is_fp => forbidden |= 1 << r,
                     Place::Spill(s) => {
-                        let units = constraints[root as usize].map_or(1, |nc| nc.wide.units());
-                        for u in s..s + units {
+                        for u in s..s + u32::from(units_of[root as usize]) {
                             slot_used[u as usize] = stamp;
                         }
                     }
                     Place::None => {
-                        if let Some(oc) = constraints[root as usize]
-                            && oc.is_fp == c.is_fp
-                            && let Some(h) = oc.hint
-                        {
-                            hinted |= 1 << h;
+                        let h = hint_of[root as usize];
+                        if h != NO_HINT && (h >> 7 != 0) == c.is_fp {
+                            hinted |= 1 << (h & 0x3f);
                         }
                     }
                     _ => {}
@@ -5381,19 +5391,11 @@ pub(crate) fn color_graph(
         // registers of later same-bank `ParamRef`s whose values are still
         // live at this node's definition. The forbid mask is in this
         // node's bank (set only for matching `is_fp`).
-        for r in 0..64u8 {
-            if (c.forbid >> r) & 1 != 0 {
-                forbidden[r as usize] = true;
-            }
-        }
+        forbidden |= c.forbid;
         // What only the calls the node crosses rule out, which a save
         // around each of them gives back.
         let unsaved = forbidden;
-        for r in 0..64u8 {
-            if (c.call_forbid >> r) & 1 != 0 {
-                forbidden[r as usize] = true;
-            }
-        }
+        forbidden |= c.call_forbid;
         // Bank size cap: BADC_MAX_GPR / BADC_MAX_FPR truncate each bank
         // to raise register pressure across the suite. Off (usize::MAX)
         // by default. The first `max` entries of each bank are kept so a
@@ -5418,7 +5420,7 @@ pub(crate) fn color_graph(
             &callee_full[..callee_full.len().min(cap)]
         };
         let caller = &caller_full[..caller_full.len().min(cap)];
-        let free = |r: u8| !forbidden[r as usize];
+        let free = |r: u8| (forbidden >> r) & 1 == 0;
         // A callee-saved register another node holds: the prologue saves it
         // once, so this node takes it at no further cost.
         let open = |r: &u8| free(*r) && (opened[usize::from(c.is_fp)] >> *r) & 1 != 0;
@@ -5476,7 +5478,7 @@ pub(crate) fn color_graph(
                     let saves = c.save_cost > 0
                         && c.save_cost < banks.open_cost
                         && c.save_cost < c.spill_cost
-                        && caller.iter().any(|&r| !unsaved[r as usize]);
+                        && caller.iter().any(|&r| (unsaved >> r) & 1 == 0);
                     callee.iter().copied().find(open).or_else(|| {
                         (!saves && (c.spill_cost == 0 || c.spill_cost >= banks.open_cost))
                             .then(|| callee.iter().copied().find(|&r| free(r)))
@@ -5501,7 +5503,7 @@ pub(crate) fn color_graph(
             // Its own hint first -- a parameter stays in its argument
             // register -- unless an instruction it lives across writes it,
             // then one no neighbor is hinted to, then any.
-            let savable = |r: &u8| caller.contains(r) && !unsaved[*r as usize];
+            let savable = |r: &u8| caller.contains(r) && (unsaved >> *r) & 1 == 0;
             let r = (c.hint.filter(|h| savable(h) && (c.avoid >> h) & 1 == 0))
                 .or_else(|| {
                     caller
@@ -5648,6 +5650,9 @@ pub(crate) fn color_graph(
         loop_saved,
     }
 }
+
+/// [`color_graph`]'s packed hint of a node with none.
+const NO_HINT: u8 = u8::MAX;
 
 /// Per-loop-level use-weight multiplier. A use in a block nested `d`
 /// loops deep counts `LOOP_WEIGHT^d` times so a value live in a hot

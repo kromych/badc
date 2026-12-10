@@ -514,6 +514,21 @@ impl TypeTable {
         id
     }
 
+    /// `std.math.Log2Int(ty)`, elementwise for a vector: the unsigned integer
+    /// that holds every shift amount below the bit width of `ty`.
+    pub fn log2_int_type(&mut self, ty: TypeId) -> Option<TypeId> {
+        if let TypeKind::Vector(v) = self.get(ty) {
+            let (len, child) = (v.len, v.child);
+            let elem = self.log2_int_type(child)?;
+            return Some(self.intern_vector(len, elem));
+        }
+        let (_, bits) = self.int_info(ty)?;
+        Some(self.intern_int(
+            false,
+            (u16::BITS - bits.saturating_sub(1).leading_zeros()) as u16,
+        ))
+    }
+
     pub fn intern_vector(&mut self, len: u32, child: TypeId) -> TypeId {
         let info = VectorTypeInfo { len, child };
         if let Some(&id) = self.vec_cache.get(&info) {

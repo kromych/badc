@@ -5131,3 +5131,27 @@ pub fn main() u8 {
         42,
     );
 }
+
+/// The amount of `<<` and `>>` has the result type `Log2Int` of the left
+/// operand's type, elementwise for a vector, so `@splat` takes it.
+#[test]
+fn a_shift_amount_takes_the_log2_type_of_the_operand() {
+    run_zig_both(
+        r#"
+fn rotl(x: @Vector(2, u8), r: u3) @Vector(2, u8) {
+    return (x << @splat(r)) | (x >> @splat(1 +% ~r));
+}
+pub fn main() u8 {
+    var v: @Vector(2, u8) = .{ 0x81, 0x03 };
+    _ = &v;
+    const w = rotl(v, 1);
+    if (w[0] != 0x03 or w[1] != 0x06) return 1;
+    var n: u32 = 1;
+    _ = &n;
+    if (n << @intCast(n + 3) != 16) return 2;
+    return 42;
+}
+"#,
+        42,
+    );
+}

@@ -2802,7 +2802,9 @@ impl<'a> FnAnalyzer<'a> {
             (lv, rv)
         } else if matches!(op, BinaryOp::Shl | BinaryOp::ShlSat | BinaryOp::Shr) {
             let lv = self.check_expr(lhs_expr, None);
-            let rv = self.check_expr(rhs_expr, None);
+            // The amount of `<<` and `>>` has the result type `Log2Int(@TypeOf(lhs))`.
+            let amount_ty = (op != BinaryOp::ShlSat).then(|| self.sema.types.log2_int_type(lv.ty));
+            let rv = self.check_expr(rhs_expr, amount_ty.flatten());
             (lv, rv)
         } else {
             let lv = self.check_expr(lhs_expr, None);

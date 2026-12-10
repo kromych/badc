@@ -1517,6 +1517,48 @@ impl Sema {
     }
 
     /// The function type of instance `fid`.
+    pub fn is_non_slice_ptr(&self, t: TypeId) -> bool {
+        matches!(self.types.get(t), TypeKind::Pointer(p) if p.size != PtrSize::Slice)
+    }
+
+    /// The element size `lhs - rhs` of two pointers counts in: that of the
+    /// child, or of the array a single pointer points to; `None` once an
+    /// error is reported, as Zig's `analyzeArithmetic` rejects the operands.
+    pub fn ptr_diff_elem_size(
+        &mut self,
+        file: FileId,
+        span: Span,
+        lhs: TypeId,
+        rhs: TypeId,
+    ) -> Option<u64> {
+        let elem = |s: &Self, t: TypeId| match s.types.get(t) {
+            TypeKind::Pointer(p) => match s.types.get(p.child) {
+                TypeKind::Array(a) if p.size == PtrSize::One => a.child,
+                _ => p.child,
+            },
+            _ => t,
+        };
+        let (le, re) = (elem(self, lhs), elem(self, rhs));
+        if le != re {
+            let (l, r) = (self.types.type_name(lhs), self.types.type_name(rhs));
+            self.err(
+                file,
+                span,
+                format!("incompatible pointer arithmetic operands `{l}` and `{r}`"),
+            );
+            return None;
+        }
+        let size = self.types.size_of(le);
+        if size == 0 {
+            let name = self.types.type_name(le);
+            let msg =
+                format!("pointer subtraction requires element type `{name}` to have runtime bits");
+            self.err(file, span, msg);
+            return None;
+        }
+        Some(size)
+    }
+
     /// The type of `&f`: `*const fn ...`, aligned as `f` declares.
     pub fn fn_ptr_type(&mut self, fid: FnId) -> TypeId {
         let child = self.instance_fn_type(fid);

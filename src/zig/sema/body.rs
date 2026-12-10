@@ -2983,6 +2983,12 @@ impl<'a> FnAnalyzer<'a> {
             _ => HirBinOp::Add,
         };
 
+        if hop == HirBinOp::Sub
+            && self.sema.is_non_slice_ptr(l.ty)
+            && self.sema.is_non_slice_ptr(r.ty)
+        {
+            return self.ptr_diff(l, r, span);
+        }
         if matches!(hop, HirBinOp::Add | HirBinOp::Sub)
             && matches!(self.sema.types.get(l.ty), TypeKind::Pointer(_))
         {
@@ -3062,6 +3068,40 @@ impl<'a> FnAnalyzer<'a> {
             ty: res_ty,
             span,
         }
+    }
+
+    /// `l - r` of two pointers: the elements between them, as a `usize`.
+    fn ptr_diff(&mut self, l: HirExpr, r: HirExpr, span: Span) -> HirExpr {
+        let Some(size) = self.sema.ptr_diff_elem_size(self.file, span, l.ty, r.ty) else {
+            return self.void_expr(span);
+        };
+        let usize_of = |e: HirExpr| HirExpr {
+            kind: HirExprKind::Cast {
+                kind: HirCastKind::PtrToInt,
+                operand: Box::new(e),
+            },
+            ty: TypeId::USIZE,
+            span,
+        };
+        let bin = |op, lhs, rhs| HirExpr {
+            kind: HirExprKind::Binary {
+                op,
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+            },
+            ty: TypeId::USIZE,
+            span,
+        };
+        let bytes = bin(HirBinOp::SubWrap, usize_of(l), usize_of(r));
+        if size == 1 {
+            return bytes;
+        }
+        let n = HirExpr {
+            kind: HirExprKind::Int(i128::from(size)),
+            ty: TypeId::USIZE,
+            span,
+        };
+        bin(HirBinOp::Div, bytes, n)
     }
 
     /// The result of comparing an integer with a constant outside the range
@@ -9443,7 +9483,6 @@ impl<'a> FnAnalyzer<'a> {
                 span,
             };
         }
-
         expr
     }
 }

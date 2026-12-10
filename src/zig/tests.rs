@@ -1579,6 +1579,71 @@ pub fn main() u8 {
     );
 }
 
+/// `p - q` of two pointers is the `usize` count of elements between them, of
+/// the child type or of the array a single pointer points to.
+#[test]
+fn pointer_subtraction_counts_elements_as_usize() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    {
+        const a: *u8 = @ptrFromInt(100);
+        const b: *u8 = @ptrFromInt(50);
+        if (a - b != 50) return 1;
+    }
+    {
+        var ptr: [*]const u8 = "abc";
+        _ = &ptr;
+        if (&ptr[1] - &ptr[0] != 1 or &ptr[2] - &ptr[0] != 2) return 2;
+    }
+    {
+        const a: *[100]u16 = @ptrFromInt(100);
+        const b: *[100]u16 = @ptrFromInt(50);
+        if (comptime a - b != 25) return 3;
+    }
+    var x: struct { a: u32, b: u32 } = undefined;
+    _ = &x;
+    const a = &x.a;
+    const b = &x.b;
+    if (a - a != 0 or b - b != 0 or b - a != 1) return 4;
+    if (@TypeOf(b - a) != usize) return 5;
+    var arr: [8]u64 = undefined;
+    var i: usize = 5;
+    _ = &i;
+    const p: [*]u64 = &arr;
+    if (&p[i] - p != 5) return 6;
+    return 0;
+}
+"#,
+        0,
+    );
+    let errs = compile_errors(
+        r#"
+var w: u16 = 0;
+var v: void = {};
+fn mixed(a: *u8) usize {
+    return a - &w;
+}
+fn empty(a: *void) usize {
+    return a - &v;
+}
+pub fn main() void {
+    var b: u8 = 0;
+    _ = mixed(&b);
+    _ = empty(&v);
+}
+"#,
+    );
+    let msgs: Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+    assert_eq!(
+        msgs,
+        [
+            "incompatible pointer arithmetic operands `*u8` and `*u16`",
+            "pointer subtraction requires element type `void` to have runtime bits"
+        ]
+    );
+}
+
 /// `align(N)` on a function places its code at a multiple of N, and `&f`
 /// has the type `*align(N) const fn ...`.
 #[test]

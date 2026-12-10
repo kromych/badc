@@ -24,6 +24,8 @@ enum ComptimeAlloc {
     Slot(u32),
     Global(GlobalId),
     Bytes(Vec<u8>),
+    /// A pointer given by its address, as `@ptrFromInt` gives one.
+    Address,
 }
 
 #[derive(Debug, Clone)]
@@ -2264,6 +2266,11 @@ impl Sema {
                 }
             } else if matches!(op, BinaryOp::Shl | BinaryOp::ShlSat | BinaryOp::Shr) {
                 lv.ty
+            } else if op == BinaryOp::Sub
+                && self.is_non_slice_ptr(lv.ty)
+                && self.is_non_slice_ptr(rv.ty)
+            {
+                TypeId::USIZE
             } else {
                 self.peer_type(lv.ty, rv.ty)
             };
@@ -2272,10 +2279,7 @@ impl Sema {
         if let Some(flow) = self.eval_vector_binary(file, span, op, &lv, &rv) {
             return flow;
         }
-        if op == BinaryOp::Sub
-            && matches!(self.types.get(lv.ty), TypeKind::Pointer(_))
-            && matches!(self.types.get(rv.ty), TypeKind::Pointer(_))
-        {
+        if op == BinaryOp::Sub && self.is_non_slice_ptr(lv.ty) && self.is_non_slice_ptr(rv.ty) {
             return self.eval_ptr_diff(file, span, &lv, &rv);
         }
 
@@ -2821,8 +2825,10 @@ impl Sema {
     /// The allocation a comptime pointer `p` points into and its byte offset
     /// there.
     fn comptime_addr(&self, p: &ComptimeVal) -> Option<(ComptimeAlloc, u64)> {
-        let ComptimeVal::Ptr(p) = p else {
-            return None;
+        let p = match p {
+            ComptimeVal::Ptr(p) => p,
+            ComptimeVal::Int(a) => return Some((ComptimeAlloc::Address, u64::try_from(*a).ok()?)),
+            _ => return None,
         };
         match p {
             ComptimePtr::Slot { slot, path, offset } => {
@@ -2895,14 +2901,10 @@ impl Sema {
         a: &TypedComptime,
         b: &TypedComptime,
     ) -> EvalFlow {
-        let elem = match self.types.get(a.ty) {
-            TypeKind::Pointer(p) => match self.types.get(p.child) {
-                TypeKind::Array(arr) if p.size == PtrSize::One => arr.child,
-                _ => p.child,
-            },
-            _ => return EvalFlow::Err,
+        let Some(size) = self.ptr_diff_elem_size(file, span, a.ty, b.ty) else {
+            return EvalFlow::Err;
         };
-        let size = i128::from(self.types.size_of(elem).max(1));
+        let size = i128::from(size);
         let (Some((ka, xa)), Some((kb, xb))) =
             (self.comptime_addr(&a.val), self.comptime_addr(&b.val))
         else {
@@ -2912,9 +2914,7 @@ impl Sema {
         let msg = if ka != kb {
             "pointers into different comptime allocations cannot be subtracted"
         } else if d < 0 {
-            "overflow of integer type `usize`"
-        } else if d % size != 0 {
-            "pointer difference is not a multiple of the element size"
+            "operation results in overflow"
         } else {
             return EvalFlow::Value(TypedComptime::new(
                 TypeId::USIZE,

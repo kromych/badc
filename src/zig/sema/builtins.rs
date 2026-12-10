@@ -1265,7 +1265,8 @@ impl Sema {
                 b.unwrap_or(ComptimeVal::Undef),
                 c.unwrap_or(ComptimeVal::Undef),
             );
-            if cmp_comptime(&self.types, &c, ct, &b, bt) == Some(want) {
+            let b_nan = matches!(b, ComptimeVal::Float(f) if f.is_nan());
+            if b_nan || cmp_comptime(&self.types, &c, ct, &b, bt) == Some(want) {
                 c
             } else {
                 b

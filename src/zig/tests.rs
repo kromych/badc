@@ -2328,3 +2328,30 @@ pub fn main() u8 {
         42,
     );
 }
+
+#[test]
+fn float_min_max_and_reduce_return_the_operand_that_is_not_nan() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+pub fn main() u8 {
+    var nan = std.math.nan(f32);
+    var one: f32 = 1.0;
+    var h: f16 = 2.0;
+    var g: f16 = -1.0;
+    var hn = std.math.nan(f16);
+    var v: @Vector(4, f64) = .{ std.math.nan(f64), 3.0, -1.0, std.math.nan(f64) };
+    _ = .{ &nan, &one, &h, &g, &hn, &v };
+    if (@min(nan, one) != 1.0 or @min(one, nan) != 1.0) return 1;
+    if (@max(one, nan) != 1.0 or @max(nan, one) != 1.0) return 2;
+    if (@min(h, hn) != 2.0 or @max(hn, h) != 2.0) return 3;
+    if (@min(h, g) != -1.0 or @max(h, g) != 2.0) return 4;
+    if (@reduce(.Min, v) != -1.0 or @reduce(.Max, v) != 3.0) return 5;
+    if (comptime @min(std.math.nan(f64), 2.0) != 2.0) return 6;
+    if (comptime @max(2.0, std.math.nan(f64)) != 2.0) return 7;
+    return 42;
+}
+"#,
+        42,
+    );
+}

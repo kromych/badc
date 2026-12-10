@@ -1476,12 +1476,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             let res = match op {
                 HirReduceOp::Add => self.b.binop(BinOp::Fadd, a, c),
                 HirReduceOp::Mul => self.b.binop(BinOp::Fmul, a, c),
-                HirReduceOp::Min => {
-                    let cmp = self.b.binop(BinOp::Flt, c, a);
-                    self.emit_select_scalar(cmp, c, a, op_ty)
-                }
-                HirReduceOp::Max => {
-                    let cmp = self.b.binop(BinOp::Fgt, c, a);
+                HirReduceOp::Min | HirReduceOp::Max => {
+                    let cmp = self.float_min_max_takes(op == HirReduceOp::Min, c, a);
                     self.emit_select_scalar(cmp, c, a, op_ty)
                 }
                 _ => a,
@@ -1510,6 +1506,15 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 }
             }
         }
+    }
+
+    /// Whether float `@min`/`@max` replace `acc` by `cur`: when `cur` orders
+    /// before (after) it, or when `acc` is NaN, which IEEE 754 `minNum` and
+    /// `maxNum` ignore.
+    fn float_min_max_takes(&mut self, want_min: bool, cur: ValueId, acc: ValueId) -> ValueId {
+        let ord = (self.b).binop(if want_min { BinOp::Flt } else { BinOp::Fgt }, cur, acc);
+        let nan = self.b.binop(BinOp::Fne, acc, acc);
+        self.b.binop(BinOp::Or, ord, nan)
     }
 
     fn emit_select_scalar(
@@ -2964,9 +2969,11 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 let want_min = op == HirBuiltinOp::Min;
                 let mut acc = args[0];
                 for &cur in &args[1..] {
-                    let cmp = if is_float {
-                        self.b
-                            .binop(if want_min { BinOp::Flt } else { BinOp::Fgt }, cur, acc)
+                    let cmp = if self.types().float_bits(in_ty) == Some(16) {
+                        let (c, a) = (self.emit_f16_to_f32(cur), self.emit_f16_to_f32(acc));
+                        self.float_min_max_takes(want_min, c, a)
+                    } else if is_float {
+                        self.float_min_max_takes(want_min, cur, acc)
                     } else {
                         let signed = self.types().int_info(in_ty).is_some_and(|(s, _)| s);
                         let bop = match (want_min, signed) {

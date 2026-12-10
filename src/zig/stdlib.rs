@@ -943,10 +943,15 @@ pub const mem = struct {
         return val;
     }
 
-    pub fn asBytes(ptr: anytype) []const u8 {
-        const T = @typeInfo(@TypeOf(ptr)).pointer.child;
-        const raw: [*]const u8 = @ptrCast(ptr);
-        return raw[0..@sizeOf(T)];
+    fn AsBytesReturnType(comptime P: type) type {
+        const ptr = @typeInfo(P).pointer;
+        var attrs = ptr.attrs;
+        if (attrs.@"align" == null and @alignOf(ptr.child) != 1) attrs.@"align" = @alignOf(ptr.child);
+        return @Pointer(.one, attrs, [@sizeOf(ptr.child)]u8, null);
+    }
+
+    pub fn asBytes(ptr: anytype) AsBytesReturnType(@TypeOf(ptr)) {
+        return @ptrCast(@alignCast(ptr));
     }
 
     pub fn copyForwards(comptime T: type, dest: []T, source: []const T) void {

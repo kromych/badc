@@ -461,7 +461,12 @@ impl Sema {
             }
             "ptrCast" | "alignCast" | "constCast" | "volatileCast" | "errorCast" => {
                 let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
-                let dst = target_ty.unwrap_or(val.ty);
+                let own = match name {
+                    "constCast" => self.types.without_qualifier(val.ty, true),
+                    "volatileCast" => self.types.without_qualifier(val.ty, false),
+                    _ => val.ty,
+                };
+                let dst = target_ty.unwrap_or(own);
                 Some(TypedComptime::new(dst, val.val))
             }
             "ptrFromInt" => {

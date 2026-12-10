@@ -514,6 +514,25 @@ impl TypeTable {
         id
     }
 
+    /// The pointer type `ty`, or the optional pointer type, without `const`
+    /// (`is_const`) or without `volatile`.
+    pub fn without_qualifier(&mut self, ty: TypeId, is_const: bool) -> TypeId {
+        match self.get(ty).clone() {
+            TypeKind::Optional(inner) => {
+                let inner = self.without_qualifier(inner, is_const);
+                self.intern_optional(inner)
+            }
+            TypeKind::Pointer(mut p) => {
+                match is_const {
+                    true => p.is_const = false,
+                    false => p.is_volatile = false,
+                }
+                self.intern_ptr(p)
+            }
+            _ => ty,
+        }
+    }
+
     pub fn intern_optional(&mut self, child: TypeId) -> TypeId {
         if let Some(&id) = self.opt_cache.get(&child) {
             return id;

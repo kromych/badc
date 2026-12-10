@@ -7888,10 +7888,16 @@ impl<'a> FnAnalyzer<'a> {
                     None
                 };
                 let v = self.check_expr(args[0], inner_target);
+                // With no result type, `@constCast` and `@volatileCast` drop their qualifier.
+                let own = match name {
+                    "constCast" => self.sema.types.without_qualifier(v.ty, true),
+                    "volatileCast" => self.sema.types.without_qualifier(v.ty, false),
+                    _ => v.ty,
+                };
                 let dst = if !matches!(self.sema.types.get(v.ty), TypeKind::Optional(_)) {
-                    self.unwrap_rls_target(dst_raw).unwrap_or(v.ty)
+                    self.unwrap_rls_target(dst_raw).unwrap_or(own)
                 } else {
-                    dst_raw.unwrap_or(v.ty)
+                    dst_raw.unwrap_or(own)
                 };
                 HirExpr {
                     kind: HirExprKind::Cast {

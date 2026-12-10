@@ -3833,3 +3833,46 @@ pub fn main() u8 {
         5,
     );
 }
+
+#[test]
+fn as_bytes_keeps_the_pointer_attributes() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+const U = struct { a: u32, b: u16 };
+pub fn main() u8 {
+    var x: U = .{ .a = 0, .b = 0 };
+    const c: U = .{ .a = 1, .b = 2 };
+    const s = std.mem.asBytes(&x);
+    var r: u8 = 0;
+    if (@TypeOf(s) != *align(4) [8]u8) r |= 1;
+    if (@TypeOf(std.mem.asBytes(&c)) != *align(4) const [8]u8) r |= 2;
+    const b: []u8 = s;
+    b[0] = 7;
+    if (x.a != 7) r |= 4;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+#[test]
+fn const_and_volatile_casts_drop_their_qualifier() {
+    run_zig_both(
+        r#"
+var g: u8 = 1;
+pub fn main() u8 {
+    const c: *const u8 = &g;
+    const v: ?*volatile u8 = &g;
+    var r: u8 = 0;
+    if (@TypeOf(@constCast(c)) != *u8) r |= 1;
+    if (@TypeOf(@volatileCast(v)) != ?*u8) r |= 2;
+    @constCast(c).* = 9;
+    if (g != 9) r |= 4;
+    return r;
+}
+"#,
+        0,
+    );
+}

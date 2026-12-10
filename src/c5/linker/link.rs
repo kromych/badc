@@ -234,6 +234,9 @@ pub struct MergedNative {
     /// under `--emit-relocs` can re-emit each as a `.rela.text` entry
     /// against the `.text` section symbol.
     pub applied_text_relocs: Vec<AppliedTextReloc>,
+    /// The range-extension thunk islands of `.text`, which the PLT pass
+    /// routes a call beyond a branch's reach through.
+    pub thunk_islands: super::thunks::ThunkIslands,
     /// Data-initializer slots that hold the address of an imported
     /// symbol, resolved by the PLT pass as [`DataImportSlots`] says.
     pub data_import_refs: Vec<DataImportBind>,
@@ -1688,6 +1691,7 @@ struct Link<'a> {
 
     pending_imports: Vec<PendingImportReloc>,
     applied_text_relocs: Vec<AppliedTextReloc>,
+    thunk_islands: super::thunks::ThunkIslands,
     data_abs_relocs: Vec<DataAbsReloc>,
     image_base_slots: Vec<crate::c5::codegen::ImageBaseSlot>,
     tls_image_base_slots: Vec<crate::c5::codegen::ImageBaseSlot>,
@@ -1817,6 +1821,7 @@ impl<'a> Link<'a> {
             static_tls: false,
             pending_imports: Vec::new(),
             applied_text_relocs: Vec::new(),
+            thunk_islands: Default::default(),
             data_abs_relocs: Vec::new(),
             image_base_slots: Vec::new(),
             tls_image_base_slots: Vec::new(),
@@ -2541,6 +2546,27 @@ impl<'a> Link<'a> {
         }
     }
 
+    /// The range-extension thunk islands the text needs: before which unit,
+    /// with room for how many thunks. A unit's distinct branch targets bound
+    /// the thunks its sites take, and the PLT holds at most one stub each.
+    fn plan_thunk_islands(&self) -> Vec<(usize, usize)> {
+        if self.machine != NativeMachine::Aarch64 {
+            return Vec::new();
+        }
+        let sizes: Vec<u64> = self.objs.iter().map(|o| o.text.len() as u64).collect();
+        let targets: Vec<usize> = (self.objs.iter())
+            .map(|o| {
+                (o.text_relocs.iter())
+                    .filter(|r| is_branch_reloc(self.machine, r.rtype))
+                    .map(|r| (r.sym_idx, r.addend))
+                    .collect::<BTreeSet<_>>()
+                    .len()
+            })
+            .collect();
+        let stubs = targets.iter().sum::<usize>() * plt_stub(self.machine).len();
+        super::thunks::plan_islands(&sizes, &targets, stubs as u64)
+    }
+
     /// Each unit's `.text` / `.rodata` / `.data` / `.bss` base in the
     /// merged image: 16-byte alignment for `.text` (matches the
     /// writer's section header) and 8-byte for `.data` / `.bss`, raised
@@ -2591,7 +2617,12 @@ impl<'a> Link<'a> {
                 align_up(&mut self.text, pe_code_section_align(objs) as usize);
             }
         }
+        let islands = self.plan_thunk_islands();
+        let mut island = islands.iter().peekable();
         for (i, obj) in objs.iter().enumerate() {
+            if let Some((_, count)) = island.next_if(|&&(at, _)| at == i) {
+                self.thunk_islands.reserve(&mut self.text, *count);
+            }
             let align = obj.text_align.max(16);
             align_up(&mut self.text, align);
             self.text_align = self.text_align.max(obj.text_align);
@@ -2629,6 +2660,9 @@ impl<'a> Link<'a> {
                 &self.groups,
                 &self.comdats,
             );
+        }
+        if let Some((_, count)) = island.next() {
+            self.thunk_islands.reserve(&mut self.text, *count);
         }
         self.keep_end_label_byte(SectionFamily::RoData);
         group_named_bytes(
@@ -4504,6 +4538,7 @@ impl<'a> Link<'a> {
             merged_target(section, value, 0, self.data.len())?;
         resolve_merged_target(
             &mut self.text,
+            &mut self.thunk_islands,
             &mut self.pending_imports,
             &mut self.applied_text_relocs,
             patch_offset,
@@ -5907,6 +5942,7 @@ impl<'a> Link<'a> {
             imports: self.imports,
             pending_imports: self.pending_imports,
             applied_text_relocs: self.applied_text_relocs,
+            thunk_islands: self.thunk_islands,
             data_abs_relocs: self.data_abs_relocs,
             image_base_slots: self.image_base_slots,
             tls_image_base_slots: self.tls_image_base_slots,
@@ -6626,10 +6662,13 @@ pub fn emit_aarch64_plt(
         |merged, reloc, tramp, parked_back| match reloc.rtype {
             R_AARCH64_CALL26 | R_AARCH64_JUMP26 => {
                 let name = import_name(merged, reloc.import_index).to_string();
+                let (site, target) = (reloc.text_offset as i64, tramp as i64 + reloc.addend);
+                let target =
+                    (merged.thunk_islands.route(&mut merged.text, site, target)).unwrap_or(target);
                 patch_aarch64_pcrel(
                     &mut merged.text,
                     reloc.text_offset as usize,
-                    tramp as i64 + reloc.addend,
+                    target,
                     &RelocOrigin::merged(".text").at(
                         NativeMachine::Aarch64,
                         reloc.rtype,
@@ -7121,6 +7160,7 @@ fn park_data_ref(
 #[allow(clippy::too_many_arguments)]
 fn resolve_merged_target(
     text: &mut [u8],
+    thunks: &mut super::thunks::ThunkIslands,
     pending: &mut Vec<PendingImportReloc>,
     applied: &mut Vec<AppliedTextReloc>,
     patch_offset: usize,
@@ -7142,6 +7182,12 @@ fn resolve_merged_target(
                     site,
                 )?;
             } else {
+                let off = match site.machine == NativeMachine::Aarch64
+                    && is_branch_reloc(site.machine, reloc.rtype)
+                {
+                    true => (thunks.route(text, patch_offset as i64, off)).unwrap_or(off),
+                    false => off,
+                };
                 apply_reloc(text, patch_offset, off, site)?;
                 applied.push(AppliedTextReloc {
                     text_offset: patch_offset as u64,

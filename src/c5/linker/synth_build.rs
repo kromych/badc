@@ -2086,6 +2086,7 @@ mod tests {
         );
         MergedNative {
             applied_text_relocs: Vec::new(),
+            thunk_islands: Default::default(),
             named_sections: Vec::new(),
             named_code_sections: Vec::new(),
             export_forms: Vec::new(),

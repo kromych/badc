@@ -20085,3 +20085,21 @@ fn a_call_beyond_branch_reach_is_left_a_relocation() {
         obj.text_relocs,
     );
 }
+
+#[test]
+fn a_call_beyond_branch_reach_links_through_a_thunk() {
+    let merged = crate::c5::linker::link_native_objects(&[far_call_unit()])
+        .expect("the link reaches `far_fn` through a thunk");
+    let at = |name: &str| merged.defined[name].value as usize;
+    let word = |o: usize| u32::from_le_bytes(merged.text[o..o + 4].try_into().unwrap());
+    let call = (at("main")..at("main") + 64)
+        .step_by(4)
+        .find(|&o| word(o) >> 26 == 0x25)
+        .expect("`main` calls");
+    let thunk = (call as i64 + (((word(call) << 6) as i32 >> 6) as i64) * 4) as usize;
+    assert_ne!(thunk, at("far_fn"), "a `bl` cannot reach `far_fn` directly");
+    assert_eq!(
+        crate::c5::linker::thunks::tests::thunk_target(&merged.text, thunk),
+        at("far_fn") as i64
+    );
+}

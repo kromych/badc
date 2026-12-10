@@ -494,9 +494,14 @@ impl Sema {
                 let dst = target_ty.unwrap_or(TypeId::USIZE);
                 Some(TypedComptime::new(dst, val.val))
             }
+            // Only an address given as an integer is known at comptime.
             "intFromPtr" => {
                 let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
-                let iv = val.val.as_int().unwrap_or(0);
+                let iv = match val.val {
+                    ComptimeVal::Int(_) => val.val.as_int()?,
+                    ComptimeVal::Null => 0,
+                    _ => return None,
+                };
                 Some(TypedComptime::new(TypeId::USIZE, ComptimeVal::Int(iv)))
             }
             "bitCast" => {

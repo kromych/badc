@@ -5204,3 +5204,27 @@ pub fn main() u8 {
         42,
     );
 }
+
+/// `@intFromPtr` is comptime-known only for an address given as an integer:
+/// a function's or a variable's address is not folded.
+#[test]
+fn int_from_ptr_of_a_symbol_is_not_comptime() {
+    run_zig_both(
+        r#"
+fn f() u8 {
+    return 2;
+}
+const S = struct { p: *const fn () u8 };
+var gv: S = .{ .p = f };
+var gi: u32 = 5;
+pub fn main() u8 {
+    if (@intFromPtr(gv.p) == 0) return 1;
+    if (@intFromPtr(&gi) == 0) return 2;
+    if (@intFromPtr(&f) == 0) return 3;
+    if (comptime @intFromPtr(@as(*u8, @ptrFromInt(0x1000))) != 0x1000) return 4;
+    return 42;
+}
+"#,
+        42,
+    );
+}

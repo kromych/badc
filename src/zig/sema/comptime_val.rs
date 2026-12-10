@@ -483,7 +483,7 @@ pub fn saturate_int(v: i128, signed: bool, bits: u16) -> i128 {
 
 /// Whether integer `v` lies in the range of `(signed, bits)`. `v` is the
 /// value itself; a `u128` value at or above 2^127, which is stored as a
-/// negative `i128`, is passed through [`Sema::int_value_fits`].
+/// negative `i128`, is passed through [`Sema::int_value_fits`](super::Sema::int_value_fits).
 pub fn int_fits(v: i128, signed: bool, bits: u16) -> bool {
     match (signed, bits) {
         (_, 0) => v == 0,

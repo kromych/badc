@@ -754,24 +754,41 @@ impl<'a> FnAnalyzer<'a> {
                     || self.expr_references_runtime_local(*then_expr)
                     || else_expr.is_some_and(|e| self.expr_references_runtime_local(e))
             }
-            ExprKind::Switch {
-                label: None,
-                cond,
-                prongs,
-            } => {
+            ExprKind::Switch { cond, prongs, .. } => {
                 self.expr_references_runtime_local(*cond)
                     || prongs
                         .iter()
                         .any(|p| self.expr_references_runtime_local(p.body))
             }
-            ExprKind::Block { .. }
-            | ExprKind::While { .. }
-            | ExprKind::For { .. }
-            | ExprKind::Switch { .. }
-            | ExprKind::Return(_)
-            | ExprKind::Break { .. }
-            | ExprKind::Continue { .. } => true,
+            ExprKind::Block { stmts, .. } => stmts
+                .iter()
+                .any(|&st| self.stmt_references_runtime_local(st)),
+            ExprKind::Break { value, .. } | ExprKind::Continue { value, .. } => {
+                value.is_some_and(|e| self.expr_references_runtime_local(e))
+            }
+            ExprKind::While { .. } | ExprKind::For { .. } | ExprKind::Return(_) => true,
             _ => false,
+        }
+    }
+
+    /// [`Self::expr_references_runtime_local`] for a statement of a block: a
+    /// run-time `var` the block declares makes its value run-time too.
+    fn stmt_references_runtime_local(&self, st: StmtId) -> bool {
+        match &self.sema.files[self.file.0 as usize].ast.stmt(st).kind {
+            StmtKind::VarDecl(vd) => {
+                !(vd.is_const || vd.is_comptime)
+                    || (vd.ty.iter().chain(&vd.init))
+                        .any(|&e| self.expr_references_runtime_local(e))
+            }
+            StmtKind::Assign { lhs, rhs, .. } => {
+                self.expr_references_runtime_local(*lhs) || self.expr_references_runtime_local(*rhs)
+            }
+            StmtKind::Expr(e) | StmtKind::Comptime(e) | StmtKind::NoSuspend(e) => {
+                self.expr_references_runtime_local(*e)
+            }
+            StmtKind::Destructure { .. } | StmtKind::Defer { .. } | StmtKind::ErrDefer { .. } => {
+                true
+            }
         }
     }
 

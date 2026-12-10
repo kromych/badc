@@ -4255,6 +4255,60 @@ pub fn main() u8 {
     );
 }
 
+/// A block or a labeled switch whose result comes from comptime-known
+/// values is comptime-known, as Zig analyzes it; a run-time `var` it
+/// declares makes it run-time.
+#[test]
+fn blocks_and_labeled_switches_of_comptime_values_are_comptime_known() {
+    run_zig_both(
+        r#"
+fn check(comptime ok: bool) void {
+    if (!ok) @compileError("not ok");
+}
+pub fn main() u8 {
+    const a = blk: {
+        const t = 3;
+        break :blk t == 3;
+    };
+    check(a);
+    const b = s: switch (@as(u32, 6)) {
+        0...4 => break :s false,
+        6 => continue :s 7,
+        7 => break :s true,
+        else => break :s false,
+    };
+    check(b);
+    const c = switch (@as(u8, 1)) {
+        1 => blk: {
+            break :blk true;
+        },
+        else => false,
+    };
+    check(c);
+    return 42;
+}
+"#,
+        42,
+    );
+    let errs = compile_errors(
+        r#"
+fn check(comptime ok: bool) void {
+    _ = ok;
+}
+pub fn main() void {
+    const x = blk: {
+        var t: u32 = 0;
+        t += 1;
+        break :blk t == 1;
+    };
+    check(x);
+}
+"#,
+    );
+    assert_eq!(errs.len(), 1, "{errs:?}");
+    assert_eq!(errs[0].message, "unable to resolve comptime value");
+}
+
 /// A run-time argument to a `comptime` parameter is an error at the
 /// argument, as Zig reports it, not inside the callee.
 #[test]

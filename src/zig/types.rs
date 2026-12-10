@@ -590,6 +590,17 @@ impl TypeTable {
         PlaceAttrs { align, ..base }
     }
 
+    /// The alignment of the peer type of pointers `a` and `b`: none when
+    /// neither has one, else the lower of the two, a pointer without one
+    /// counting its child's.
+    pub fn peer_ptr_align(&self, a: &PtrTypeInfo, b: &PtrTypeInfo) -> Option<u32> {
+        if a.align.is_none() && b.align.is_none() {
+            return None;
+        }
+        let of = |p: &PtrTypeInfo| p.align.map_or(self.align_of(p.child), u64::from);
+        Some(of(a).min(of(b)) as u32)
+    }
+
     /// The type of `&place` for a place of type `child` with `attrs`.
     pub fn place_ptr(&mut self, child: TypeId, attrs: PlaceAttrs) -> TypeId {
         self.attrs_ptr(PtrSize::One, child, attrs, None)

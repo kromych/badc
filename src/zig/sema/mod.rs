@@ -153,6 +153,17 @@ pub struct ContainerData {
     pub fields_resolved: bool,
 }
 
+/// A labeled `switch` the evaluator is in: its label, its operand's type,
+/// and the place of the operand a `continue` to it gave, where one did.
+pub struct ComptimeSwitch {
+    pub label: String,
+    pub operand_ty: TypeId,
+    pub place: Option<ComptimePlace>,
+}
+
+/// A comptime variable's slot and a path to a place in its value.
+pub type ComptimePlace = (u32, Vec<comptime_val::ComptimePathStep>);
+
 /// Cached `std.builtin.Type` layout built once on demand by `@typeInfo`.
 pub type ContainerMemoKey = (
     FileId,
@@ -219,7 +230,7 @@ pub struct Sema {
     pub container_name_hint: Option<(FileId, ExprId, String)>,
     /// The labeled switches under comptime evaluation, innermost last, with
     /// their operand types: the result type of a `continue` operand.
-    pub comptime_switches: Vec<(String, TypeId)>,
+    pub comptime_switches: Vec<ComptimeSwitch>,
     /// `std.lang.Type`, once `@typeInfo` has looked it up.
     pub type_info_ty: Option<TypeId>,
     pub next_label_id: u32,
@@ -1820,9 +1831,11 @@ impl Sema {
                     && arr.child == m.child
                 {
                     let sentinel = m.sentinel.filter(|_| m.sentinel == arr.sentinel);
+                    let align = self.types.peer_ptr_align(m, o);
                     return self.types.intern_ptr(PtrTypeInfo {
                         is_const: m.is_const || o.is_const,
                         is_volatile: m.is_volatile || o.is_volatile,
+                        align,
                         sentinel,
                         ..*m
                     });
@@ -1830,7 +1843,9 @@ impl Sema {
             }
             // Const widening on pointers of same child & size.
             if pa.size == pb.size && pa.child == pb.child {
+                let align = self.types.peer_ptr_align(&pa, &pb);
                 return self.types.intern_ptr(PtrTypeInfo {
+                    align,
                     is_const: pa.is_const || pb.is_const,
                     is_volatile: pa.is_volatile || pb.is_volatile,
                     is_allowzero: pa.is_allowzero || pb.is_allowzero,

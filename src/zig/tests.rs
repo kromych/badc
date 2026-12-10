@@ -4196,3 +4196,61 @@ pub fn main() void {
             .all(|m| m.contains("must be casted to a fixed-size number type"))
     );
 }
+
+/// A `|*x|` capture at comptime points into the comptime variable switched
+/// or branched on, and `continue :s v` of a labeled switch makes `v` the
+/// place its next prong captures. A pointer capture of a prong with several
+/// cases has the peer type of their field pointers, whose alignment is the
+/// lowest of theirs.
+#[test]
+fn comptime_pointer_captures_point_into_the_operand() {
+    run_zig_both(
+        r#"
+const U = union(enum) { a: u32, b: u32, c: u8 };
+const V = union(enum) { a: u8 align(8), b: u8 align(4), c: u8 };
+fn bump() [4]u32 {
+    var u: U = .{ .a = 1 };
+    switch (u) {
+        .a => |*x| x.* += 10,
+        else => {},
+    }
+    var o: ?u32 = 5;
+    if (o) |*x| x.* *= 3;
+    var e: anyerror!u32 = 7;
+    if (e) |*x| x.* += 1 else |_| {}
+    var p: U = .{ .a = 100 };
+    var q: U = .{ .b = 200 };
+    s: switch (p) {
+        .a => |*x| {
+            x.* += 1;
+            continue :s q;
+        },
+        .b => |*x| x.* += 2,
+        .c => {},
+    }
+    const v = V{ .a = 1 };
+    const ok = switch (v) {
+        .a, .b => |*ptr| @TypeOf(ptr) == *align(4) const u8,
+        .c => false,
+    };
+    return .{ u.a, o.?, (e catch 0) + @intFromBool(ok), p.a * 1000 + q.b };
+}
+pub fn main() u8 {
+    const r = comptime bump();
+    if (r[0] != 11) return 1;
+    if (r[1] != 15) return 2;
+    if (r[2] != 9) return 3;
+    if (r[3] != 101 * 1000 + 202) return 4;
+    var x: u32 align(8) = 1;
+    var y: u32 align(2) = 2;
+    var flag = true;
+    _ = .{ &x, &y, &flag };
+    const pa: *align(8) u32 = &x;
+    const pb: *align(2) u32 = &y;
+    if (@TypeOf(if (flag) pa else pb) != *align(2) u32) return 5;
+    return 42;
+}
+"#,
+        42,
+    );
+}

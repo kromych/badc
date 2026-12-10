@@ -6740,6 +6740,27 @@ fn attributes_are_separated_by_commas() {
 }
 
 #[test]
+fn a_declaration_ends_at_a_semicolon_and_a_definition_at_its_body() {
+    // C17 6.7p1: a declaration ends at `;`; only a function definition
+    // (6.9.1p1) ends at the `}` of its body.
+    for src in [
+        "int f}",
+        "int f } int g;",
+        "int x = 1 }",
+        "int(f)}",
+        "int f",
+        "int main(void) { int x } ",
+    ] {
+        expect_syntax_error(src, "expected `,` or `;` after declarator (got ");
+    }
+    let src = "int a, b;\n\
+               int f(void) { return a; } int g;\n\
+               int h(c) int c; { return c; }\n\
+               int main(void) { return f() + h(b) + g; }";
+    assert_eq!(super::run_str(src), 0);
+}
+
+#[test]
 fn block_declarators_are_separated_by_commas() {
     // C99 6.7p1: declarators are comma-separated in every declaration form.
     for src in [

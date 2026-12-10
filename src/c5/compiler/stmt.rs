@@ -2896,7 +2896,7 @@ impl Compiler {
     pub(super) fn accept_declarator_separator(&mut self) -> Result<(), C5Error> {
         if self.lex.tk == ',' {
             self.next()?;
-        } else if self.lex.tk != ';' && self.lex.tk != '}' && self.lex.tk != 0 {
+        } else if self.lex.tk != ';' {
             return Err(self.compile_err(
                 Code::SYNTAX,
                 alloc::format!(

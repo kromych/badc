@@ -76,7 +76,6 @@ Disassembly of section .text:
                	cmpb	$0x0, (%rcx,%rax)
                	jne	<addr>
                	incq	%rax
-               	nopl	(%rax)
                	cmpl	$0x64, %eax
                	jl	<addr>
                	movq	%fs:0x0, %rax

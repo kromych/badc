@@ -131,7 +131,6 @@ Disassembly of section .text:
                	movq	%rdi, %rcx
                	cmovbq	%r10, %rcx
                	cmovbq	%r9, %rax
-               	nopw	(%rax,%rax)
                	testl	%ecx, %ecx
                	jne	<addr>
                	cmpq	$0xd, %rsi

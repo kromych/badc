@@ -56,7 +56,6 @@ Disassembly of section .text:
                	movzbq	0x18(%rdx,%rax), %rsi
                	orl	%esi, %ecx
                	decq	%rax
-               	nopl	(%rax,%rax)
                	testl	%eax, %eax
                	jge	<addr>
                	andl	$0xffc0, %ecx           # imm = 0xFFC0

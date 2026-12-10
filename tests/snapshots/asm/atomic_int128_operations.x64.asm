@@ -278,7 +278,6 @@ Disassembly of section .text:
                	movq	-0x50(%rsp), %rax
                	movq	-0x48(%rsp), %rbx
                	movq	%r10, %r9
-               	nopw	(%rax,%rax)
                	testq	%r9, %r9
                	je	<addr>
                	movq	0x130(%rsp), %rsi
@@ -794,6 +793,7 @@ Disassembly of section .text:
                	movq	-0x50(%rsp), %rax
                	movq	-0x48(%rsp), %rbx
                	movq	%r10, %rsi
+               	nop
                	testq	%rsi, %rsi
                	je	<addr>
                	movq	0x210(%rsp), %rax

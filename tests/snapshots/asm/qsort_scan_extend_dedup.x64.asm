@@ -54,7 +54,6 @@ Disassembly of section .text:
                	jl	<addr>
                	movslq	%edx, %rdi
                	movl	(%rbp,%rdi,4), %r8d
-               	nopl	(%rax)
                	cmpl	%eax, %r8d
                	jle	<addr>
                	decl	%edx
@@ -74,7 +73,6 @@ Disassembly of section .text:
                	movq	%rbp, %rdi
                	callq	<addr>
                	movq	%rbx, %rsi
-               	nopw	(%rax,%rax)
                	cmpl	%r14d, %esi
                	jl	<addr>
                	popq	%rbx

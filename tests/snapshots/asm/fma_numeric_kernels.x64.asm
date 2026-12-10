@@ -58,7 +58,6 @@ Disassembly of section .text:
                	movl	$0x3, %eax
                	vfmadd213sd	0x68(%rsp,%rax,8), %xmm0, %xmm1 # xmm1 = (xmm0 * xmm1) + mem
                	decq	%rax
-               	nopl	(%rax,%rax)
                	testl	%eax, %eax
                	jge	<addr>
                	movsd	<rip>, %xmm0
@@ -81,7 +80,6 @@ Disassembly of section .text:
                	leaq	(%rcx,%rcx,2), %rsi
                	leaq	0x48(%rsp), %r8
                	addq	%r8, %rdi
-               	nop
                	jmp	<addr>
                	movsd	%xmm0, (%rdi,%rax,8)
                	incq	%rax
@@ -92,15 +90,16 @@ Disassembly of section .text:
                	xorps	%xmm0, %xmm0
                	cvtsi2sd	%r8, %xmm0
                	movsd	%xmm0, (%rdx,%rax,8)
+               	nopl	(%rax)
                	cmpl	%eax, %ecx
                	jne	<addr>
                	movabsq	$0x3ff0000000000000, %r11 # imm = 0x3FF0000000000000
                	movq	%r11, %xmm0
                	jmp	<addr>
                	xorps	%xmm0, %xmm0
-               	nopl	(%rax,%rax)
                	jmp	<addr>
                	incq	%rcx
+               	nopl	(%rax)
                	cmpl	$0x3, %ecx
                	jl	<addr>
                	xorl	%esi, %esi
@@ -129,7 +128,6 @@ Disassembly of section .text:
                	comisd	%xmm0, %xmm2
                	jbe	<addr>
                	vxorpd	<rip>, %xmm0, %xmm0
-               	nopl	(%rax)
                	comisd	%xmm0, %xmm1
                	jbe	<addr>
                	movapd	%xmm6, %xmm0
@@ -142,10 +140,10 @@ Disassembly of section .text:
                	addq	%rdx, %rcx
                	vsubsd	0x8(%rcx), %xmm0, %xmm0
                	xorps	%xmm2, %xmm2
-               	nopw	%cs:(%rax,%rax)
                	comisd	%xmm0, %xmm2
                	jbe	<addr>
                	vxorpd	<rip>, %xmm0, %xmm0
+               	nopl	(%rax,%rax)
                	comisd	%xmm0, %xmm1
                	jbe	<addr>
                	movapd	%xmm9, %xmm0
@@ -156,14 +154,13 @@ Disassembly of section .text:
                	addq	%rdx, %rcx
                	vsubsd	0x10(%rcx), %xmm0, %xmm0
                	xorps	%xmm2, %xmm2
-               	nopl	(%rax)
                	comisd	%xmm0, %xmm2
                	jbe	<addr>
                	vxorpd	<rip>, %xmm0, %xmm0
+               	nopl	(%rax)
                	comisd	%xmm0, %xmm1
                	jbe	<addr>
                	incq	%rax
-               	nopl	(%rax,%rax)
                	cmpl	$0x3, %eax
                	jl	<addr>
                	xorl	%eax, %eax

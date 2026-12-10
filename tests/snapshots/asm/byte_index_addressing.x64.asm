@@ -549,7 +549,6 @@ Disassembly of section .text:
                	cmpl	$0x40, %eax
                	jge	<addr>
                	leaq	<rip>, %rdi # <addr>
-               	nopl	(%rax)
                	cmpb	$0x0, (%rdi,%rcx)
                	jne	<addr>
                	movl	<rip>, %eax # <addr>

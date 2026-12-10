@@ -31,8 +31,6 @@ Disassembly of section .text:
                	cmpq	$0x0, 0x8(%rcx,%rax,8)
                	je	<addr>
                	incq	%rax
-               	nopw	%cs:(%rax,%rax)
-               	nop
                	cmpq	$0x0, 0x8(%rcx,%rax,8)
                	jne	<addr>
                	cmpl	$0x1, %eax
@@ -53,6 +51,7 @@ Disassembly of section .text:
                	cmpb	$0x0, (%rcx,%rax)
                	je	<addr>
                	incq	%rax
+               	nopw	(%rax,%rax)
                	cmpb	$0x0, (%rcx,%rax)
                	jne	<addr>
                	addl	$0x27, %eax

@@ -169,7 +169,6 @@ Disassembly of section .text:
                	movq	%r8, %rax
                	andq	$0xff, %rax
                	shrq	%rcx
-               	nopl	(%rax)
                	testq	%rcx, %rcx
                	jne	<addr>
                	movb	%dl, <rip> # <addr>
@@ -190,6 +189,7 @@ Disassembly of section .text:
                	movq	%r8, %rax
                	andq	$0xff, %rax
                	shrq	%rcx
+               	nop
                	testq	%rcx, %rcx
                	jne	<addr>
                	movb	%dl, <rip> # <addr>
@@ -250,7 +250,6 @@ Disassembly of section .text:
                	movq	%r8, %rax
                	andq	$0xff, %rax
                	shrq	%rcx
-               	nopl	(%rax,%rax)
                	testq	%rcx, %rcx
                	jne	<addr>
                	movb	%dl, <rip> # <addr>
@@ -291,6 +290,7 @@ Disassembly of section .text:
                	movq	%r8, %rax
                	andq	$0xff, %rax
                	shrq	%rcx
+               	nop
                	testq	%rcx, %rcx
                	jne	<addr>
                	movb	%dl, <rip> # <addr>
@@ -331,7 +331,6 @@ Disassembly of section .text:
                	movq	%r8, %rax
                	andq	$0xff, %rax
                	shrq	%rcx
-               	nopl	(%rax,%rax)
                	testq	%rcx, %rcx
                	jne	<addr>
                	movb	%dl, <rip> # <addr>
@@ -392,6 +391,7 @@ Disassembly of section .text:
                	movq	%r8, %rax
                	andq	$0xff, %rax
                	shrq	%rcx
+               	nop
                	testq	%rcx, %rcx
                	jne	<addr>
                	movb	%dl, <rip> # <addr>
@@ -412,7 +412,6 @@ Disassembly of section .text:
                	movq	%r8, %rax
                	andq	$0xff, %rax
                	shrq	%rcx
-               	nopl	(%rax,%rax)
                	testq	%rcx, %rcx
                	jne	<addr>
                	movb	%dl, <rip> # <addr>
@@ -493,7 +492,7 @@ Disassembly of section .text:
                	movq	%r8, %rax
                	andq	$0xff, %rax
                	shrq	%rcx
-               	nopl	(%rax,%rax)
+               	nop
                	testq	%rcx, %rcx
                	jne	<addr>
                	movb	%dl, <rip> # <addr>
@@ -574,7 +573,6 @@ Disassembly of section .text:
                	movq	%r8, %rax
                	andq	$0xff, %rax
                	shrq	%rcx
-               	nopl	(%rax,%rax)
                	testq	%rcx, %rcx
                	jne	<addr>
                	movb	%dl, <rip> # <addr>
@@ -595,6 +593,7 @@ Disassembly of section .text:
                	movq	%r8, %rax
                	andq	$0xff, %rax
                	shrq	%rcx
+               	nop
                	testq	%rcx, %rcx
                	jne	<addr>
                	movb	%dl, <rip> # <addr>
@@ -655,7 +654,6 @@ Disassembly of section .text:
                	movq	%r8, %rax
                	andq	$0xff, %rax
                	shrq	%rcx
-               	nopl	(%rax,%rax)
                	testq	%rcx, %rcx
                	jne	<addr>
                	movb	%dl, <rip> # <addr>
@@ -695,6 +693,7 @@ Disassembly of section .text:
                	movq	%rdi, %rsi
                	andq	$0xff, %rsi
                	shrq	%rax
+               	nopl	(%rax,%rax)
                	testq	%rax, %rax
                	jne	<addr>
                	movb	%cl, <rip> # <addr>
@@ -803,6 +802,7 @@ Disassembly of section .text:
                	leaq	(%rbx,%rcx), %rax
                	vmovntdq	%ymm4, (%rax)
                	addq	$0x20, %rcx
+               	nop
                	cmpl	$0x100, %ecx            # imm = 0x100
                	jb	<addr>
                	sfence
@@ -815,6 +815,7 @@ Disassembly of section .text:
                	cmpl	%edi, %esi
                	jne	<addr>
                	incq	%rax
+               	nopl	(%rax,%rax)
                	cmpl	$0x100, %eax            # imm = 0x100
                	jb	<addr>
                	leaq	<rip>, %rcx # <addr>
@@ -918,6 +919,7 @@ Disassembly of section .text:
                	movq	%rdi, %rax
                	andq	$0xff, %rax
                	shrq	%rcx
+               	nop
                	testq	%rcx, %rcx
                	jne	<addr>
                	cmpl	%edx, %r11d

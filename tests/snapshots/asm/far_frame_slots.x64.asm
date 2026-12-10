@@ -169,9 +169,9 @@ Disassembly of section .text:
                	vmovups	%ymm4, (%r8)
                	vpaddb	%ymm1, %ymm0, %ymm0
                	addq	$0x20, %rcx
-               	nopw	(%rax,%rax)
                	cmpq	%rax, %rcx
                	jne	<addr>
+               	nopl	(%rax)
                	cmpq	%rsi, %rax
                	jae	<addr>
                	leal	(%rdx,%rax), %ecx
@@ -179,7 +179,6 @@ Disassembly of section .text:
                	movb	%cl, (%rdi,%rax)
                	incq	%rax
                	vzeroupper
-               	nopl	(%rax)
                	cmpq	%rsi, %rax
                	jb	<addr>
                	retq

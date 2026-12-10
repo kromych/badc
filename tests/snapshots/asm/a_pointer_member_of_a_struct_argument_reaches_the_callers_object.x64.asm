@@ -75,7 +75,6 @@ Disassembly of section .text:
                	movq	%rcx, (%rdi,%rax,8)
                	incq	%rax
                	vzeroupper
-               	nopl	(%rax,%rax)
                	cmpq	%rsi, %rax
                	jl	<addr>
                	retq

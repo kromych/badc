@@ -74,7 +74,6 @@ Disassembly of section .text:
                	addq	%rsi, %rdx
                	addq	%rdx, %rcx
                	incl	%eax
-               	nopw	%cs:(%rax,%rax)
                	cmpl	-0xd0(%rbp), %eax
                	jl	<addr>
                	leaq	-0x18(%rbp), %rax

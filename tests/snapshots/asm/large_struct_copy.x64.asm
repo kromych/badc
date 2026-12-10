@@ -170,7 +170,6 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	movl	0x220(%rsp,%rax,4), %edx
                	leal	0x3e8(%rax), %esi
-               	nopl	(%rax)
                	cmpl	%esi, %edx
                	jne	<addr>
                	movl	0x2c4(%rsp,%rax,4), %edx

@@ -10430,6 +10430,90 @@ unsigned long mix(struct big *d, const struct big *s, unsigned long *w, double x
     }
 }
 
+/// A group pads only where it would cross or end on a 32-byte boundary at
+/// the length it has in the final layout: a loop's bottom test, a short
+/// `cmp` and `jl`, took the padding its 8-byte rel32 form of the first pass
+/// needed. At every entry shift each run of NOPs ahead of a jump, or of a
+/// flag-setting instruction and its jump, is one the group needs.
+#[test]
+fn x64_branch_groups_pad_at_their_final_length() {
+    use crate::{
+        CompileOptions, Compiler, NativeOptions, OutputKind, PatchableEntry,
+        emit_native_with_options,
+    };
+    const SRC: &str = "double f(const double *x, int n) {\n\
+        double s = 0;\n\
+        for (int i = 0; i < n; i++) s += x[i] * 1.5;\n\
+        return s;\n}\n";
+    let program = Compiler::with_options(
+        SRC.to_string(),
+        Target::LinuxX64,
+        CompileOptions::default()
+            .with_no_entry_point(true)
+            .with_optimize(true),
+    )
+    .compile()
+    .expect("compile");
+    let mut padded = 0;
+    for shift in 0..32 {
+        let opts = NativeOptions {
+            output_kind: OutputKind::Relocatable,
+            patchable_function_entry: PatchableEntry {
+                nops: shift,
+                before: 0,
+            },
+            ..NativeOptions::new().with_optimize()
+        };
+        let obj = emit_native_with_options(&program, Target::LinuxX64, opts).expect("emit");
+        let start = elf_func_value(&obj, "f").expect("f") as usize;
+        let insns = x64_insns(&function_bytes(&obj, "f"));
+        let nop = |i: &X64Insn| matches!(i.op, 0x90 | 0x0F1F);
+        let first = insns.iter().position(|i| !nop(i)).unwrap_or(0);
+        for k in first + 1..insns.len() {
+            if !nop(&insns[k - 1]) || nop(&insns[k]) {
+                continue;
+            }
+            let run = (insns[..k].iter().rev().take_while(|i| nop(i)).last()).map_or(0, |i| i.at);
+            let Some(end) =
+                (k..insns.len().min(k + 2)).find(|&j| insns[j].is_jcc() || insns[j].is_jmp())
+            else {
+                continue;
+            };
+            padded += 1;
+            let len = insns[end].at + insns[end].len - insns[k].at;
+            assert!(
+                (start + run) % 32 + len >= 32,
+                "shift {shift}: {} bytes of padding at {run:#x} ahead of a {len}-byte group",
+                insns[k].at - run
+            );
+        }
+    }
+    assert!(padded > 0, "no group pads at any shift");
+}
+
+/// A group pads only where the first pass measured it under 32 bytes:
+/// relax_branches reserves room for those alone. A `cmp` and the `jne`
+/// fused with it 28 bytes on measure 34 bytes with the rel32 `jne` and 30
+/// with the short one; padding the shorter group would put the loop's
+/// short back edge out of range.
+#[test]
+fn x64_a_group_the_first_pass_measured_past_a_window_takes_no_padding() {
+    const SRC: &str = "int a, e, f, h;\nlong b;\nint c[][1];\nint *volatile d;\nchar g;\n\
+        void i(void) {\n\
+            for (;;) {\n\
+                h ^= c[b][a] * (((e = 0) || *d) <= 5) || a;\n\
+                h = g = f;\n\
+            }\n}\n";
+    let insns = x64_insns(&function_bytes(
+        &object_at(SRC, Target::LinuxX64, true),
+        "i",
+    ));
+    assert!(
+        !insns.iter().any(|i| matches!(i.op, 0x90 | 0x0F1F)),
+        "{insns:x?}"
+    );
+}
+
 /// Under `-O`'s default only a loop's jumps pad, and only a group that may
 /// pad keeps room for it: a function with no loop and no call to itself
 /// takes the jump forms it takes with padding off.

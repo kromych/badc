@@ -48,7 +48,6 @@ Disassembly of section .text:
                	movl	$0x33, %esi
                	callq	<addr>
                	xorl	%eax, %eax
-               	nopw	(%rax,%rax)
                	cmpb	$0x33, (%rbx,%rax)
                	jne	<addr>
                	incq	%rax

@@ -118,10 +118,10 @@ Disassembly of section .text:
                	leal	(%r8,%rax), %esi
                	movl	%esi, (%rdi,%rax,4)
                	incq	%rax
-               	nopw	(%rax,%rax)
                	cmpl	%r9d, %eax
                	jl	<addr>
                	incq	%rbx
+               	nop
                	cmpl	-0x18(%rbp), %ebx
                	jl	<addr>
                	vzeroupper
@@ -187,7 +187,6 @@ Disassembly of section .text:
                	cmpq	%r14, %rax
                	jne	<addr>
                	movq	%rsi, %rax
-               	nop
                	cmpl	%r9d, %eax
                	jge	<addr>
                	movl	(%r8,%rax,4), %edx
@@ -197,7 +196,6 @@ Disassembly of section .text:
                	cmpl	%r9d, %eax
                	jl	<addr>
                	incq	%rbx
-               	nopl	(%rax)
                	cmpl	$0x3, %ebx
                	jl	<addr>
                	movq	%rcx, %rbx
@@ -248,7 +246,6 @@ Disassembly of section .text:
                	cmpl	%ecx, %eax
                	jl	<addr>
                	incq	%r8
-               	nopl	(%rax,%rax)
                	cmpl	%r9d, %r8d
                	jl	<addr>
                	incq	%r14
@@ -324,6 +321,7 @@ Disassembly of section .text:
                	movq	%r14, %rsi
                	imulq	%r13, %rsi
                	leaq	(%r15,%rsi), %r8
+               	nopl	(%rax,%rax)
                	cmpl	$0x10, %r9d
                	jl	<addr>
                	movq	%rdx, %rsi
@@ -343,7 +341,6 @@ Disassembly of section .text:
                	setbe	%bl
                	movzbq	%bl, %rbx
                	orq	%rbx, %r11
-               	nopw	(%rax,%rax)
                	testq	%r11, %r11
                	je	<addr>
                	xorl	%eax, %eax
@@ -362,7 +359,6 @@ Disassembly of section .text:
                	negl	%esi
                	movl	%esi, (%rdi,%rax,4)
                	incq	%rax
-               	nopw	(%rax,%rax)
                	cmpl	%r9d, %eax
                	jl	<addr>
                	incq	%r14
@@ -604,7 +600,6 @@ Disassembly of section .text:
                	imulq	%r10, %rax
                	leaq	(%r15,%rax), %rdi
                	xorl	%eax, %eax
-               	nopl	(%rax)
                	cmpl	%r9d, %eax
                	jge	<addr>
                	addl	(%rdi,%rax,4), %edx
@@ -625,7 +620,6 @@ Disassembly of section .text:
                	movq	-0x28(%rbp), %rdi
                	addq	%rax, %rdi
                	xorl	%eax, %eax
-               	nopl	(%rax)
                	cmpl	%r9d, %eax
                	jge	<addr>
                	addl	(%rdi,%rax,4), %edx

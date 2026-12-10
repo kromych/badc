@@ -391,7 +391,6 @@ Disassembly of section .text:
                	movl	$0x5, %esi
                	testq	%rcx, %rcx
                	cmoveq	%rsi, %rdx
-               	nopw	(%rax,%rax)
                	cmpq	%rdx, %rax
                	jne	<addr>
                	incq	%rcx

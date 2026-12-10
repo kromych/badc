@@ -42,7 +42,6 @@ Disassembly of section .text:
                	cmpl	%edx, %esi
                	jge	<addr>
                	movl	(%rdi,%rsi,4), %ecx
-               	nopw	(%rax,%rax)
                	cmpl	%r8d, %ecx
                	jg	<addr>
                	leaq	0x1(%rax), %r9

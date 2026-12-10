@@ -34,7 +34,6 @@ Disassembly of section .text:
                	movzbq	-0x1(%rdi), %rcx
                	addq	%rcx, %rax
                	subq	$0x1, %rsi
-               	nopl	(%rax,%rax)
                	jae	<addr>
                	retq
 
@@ -65,7 +64,6 @@ Disassembly of section .text:
                	movsbq	-0x1(%rdi), %rcx
                	addq	%rcx, %rax
                	subq	$0x1, %rsi
-               	nopl	(%rax,%rax)
                	jae	<addr>
                	retq
 
@@ -96,7 +94,6 @@ Disassembly of section .text:
                	movzwq	-0x2(%rdi), %rcx
                	addq	%rcx, %rax
                	subq	$0x1, %rsi
-               	nopl	(%rax)
                	jae	<addr>
                	retq
 
@@ -127,7 +124,6 @@ Disassembly of section .text:
                	movswq	-0x2(%rdi), %rcx
                	addq	%rcx, %rax
                	subq	$0x1, %rsi
-               	nopl	(%rax)
                	jae	<addr>
                	retq
 
@@ -158,7 +154,6 @@ Disassembly of section .text:
                	movl	-0x4(%rdi), %ecx
                	addq	%rcx, %rax
                	subq	$0x1, %rsi
-               	nopw	(%rax,%rax)
                	jae	<addr>
                	retq
 
@@ -189,7 +184,6 @@ Disassembly of section .text:
                	movslq	-0x4(%rdi), %rcx
                	addq	%rcx, %rax
                	subq	$0x1, %rsi
-               	nopl	(%rax,%rax)
                	jae	<addr>
                	retq
 

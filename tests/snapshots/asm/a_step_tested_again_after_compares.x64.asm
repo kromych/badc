@@ -39,19 +39,19 @@ Disassembly of section .text:
                	pushq	%rbx
                	movq	%rdi, %rbx
                	xorl	%ebp, %ebp
-               	nopw	%cs:(%rax,%rax)
                	movq	%rbx, %r14
                	addq	$0x9, %r14
                	jne	<addr>
+               	nop
                	callq	<addr>
                	movzbq	(%r14), %rax
                	andl	$0x38, %eax
                	testl	%eax, %eax
                	sete	%r15b
                	movzbq	%r15b, %r15
-               	nop
                	testq	%r14, %r14
                	jne	<addr>
+               	nopl	(%rax,%rax)
                	callq	<addr>
                	movzbq	(%r14), %rax
                	andl	$0x7, %eax

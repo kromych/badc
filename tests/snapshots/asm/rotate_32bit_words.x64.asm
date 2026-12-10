@@ -176,7 +176,6 @@ Disassembly of section .text:
                	movq	%rcx, %rdx
                	jmp	<addr>
                	incq	%rcx
-               	nopl	(%rax)
                	cmpl	$0x20, %ecx
                	jge	<addr>
                	shrxq	%rcx, %rbx, %rsi
@@ -188,6 +187,7 @@ Disassembly of section .text:
                	andq	$0x1f, %rsi
                	shlxq	%rsi, %r8, %rsi
                	orl	%esi, %edx
+               	nop
                	jmp	<addr>
                	cmpl	%edx, %eax
                	jne	<addr>
@@ -204,7 +204,6 @@ Disassembly of section .text:
                	cmpl	$0x20, %ecx
                	jge	<addr>
                	shrxq	%rcx, %rbx, %rsi
-               	nopw	(%rax,%rax)
                	testb	$0x1, %sil
                	je	<addr>
                	movl	$0x1, %r8d
@@ -213,7 +212,6 @@ Disassembly of section .text:
                	andq	$0x1f, %rsi
                	shlxq	%rsi, %r8, %rsi
                	orl	%esi, %edx
-               	nopl	(%rax,%rax)
                	jmp	<addr>
                	cmpl	%edx, %eax
                	jne	<addr>
@@ -221,16 +219,15 @@ Disassembly of section .text:
                	incl	%eax
                	movl	%eax, 0x30(%rsp)
                	movl	0x30(%rsp), %eax
-               	nopl	(%rax,%rax)
                	cmpl	$0x20, %eax
                	jb	<addr>
                	movq	%rbx, %rdi
                	callq	<addr>
                	xorl	%ecx, %ecx
                	movq	%rcx, %rdx
+               	nop
                	jmp	<addr>
                	incq	%rcx
-               	nopl	(%rax,%rax)
                	cmpl	$0x20, %ecx
                	jge	<addr>
                	shrxq	%rcx, %rbx, %rsi
@@ -247,6 +244,7 @@ Disassembly of section .text:
                	cmpq	%rcx, %rax
                	jne	<addr>
                	movq	%rbx, %rdi
+               	nopl	(%rax,%rax)
                	callq	<addr>
                	movq	%rbx, %rcx
                	shrq	$0x3, %rcx
@@ -256,6 +254,7 @@ Disassembly of section .text:
                	cmpl	%ecx, %eax
                	jne	<addr>
                	movq	%rbx, %rdi
+               	nop
                	callq	<addr>
                	movslq	%ebx, %rcx
                	sarq	$0x2, %rcx
@@ -265,6 +264,7 @@ Disassembly of section .text:
                	cmpl	%ecx, %eax
                	jne	<addr>
                	incq	%rbp
+               	nop
                	cmpl	$0x7, %ebp
                	jb	<addr>
                	leaq	0x20(%rsp), %rax
@@ -275,7 +275,6 @@ Disassembly of section .text:
                	movq	%rax, %rbx
                	jmp	<addr>
                	incq	%rax
-               	nopl	(%rax)
                	cmpl	$0x20, %eax
                	jge	<addr>
                	movl	$0xbfe1c8ab, %ecx       # imm = 0xBFE1C8AB
@@ -348,7 +347,6 @@ Disassembly of section .text:
                	movq	%rcx, %rdx
                	jmp	<addr>
                	incq	%rcx
-               	nopl	(%rax)
                	cmpl	$0x20, %ecx
                	jge	<addr>
                	shrxq	%rcx, %rdi, %rsi

@@ -441,22 +441,18 @@ Disassembly of section .text:
                	cmpq	0x98(%rsp), %rax
                	jne	<addr>
                	movq	0x60(%rsp), %rax
-               	nopw	%cs:(%rax,%rax)
-               	nop
                	cmpq	0xa0(%rsp), %rax
                	jne	<addr>
                	movq	0x68(%rsp), %rax
                	cmpq	0xa8(%rsp), %rax
                	jne	<addr>
                	movq	0x70(%rsp), %rax
-               	nop
                	cmpq	0xb0(%rsp), %rax
                	jne	<addr>
                	movq	0x78(%rsp), %rax
                	cmpq	0xb8(%rsp), %rax
                	jne	<addr>
                	incq	%rbx
-               	nopl	(%rax)
                	cmpl	$0x6, %ebx
                	jb	<addr>
                	xorl	%eax, %eax

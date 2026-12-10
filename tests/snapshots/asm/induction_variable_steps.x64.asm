@@ -138,7 +138,6 @@ Disassembly of section .text:
                	movslq	(%rdi,%rcx,4), %rdx
                	addq	%rdx, %rax
                	subq	$0x3, %rcx
-               	nopl	(%rax,%rax)
                	testl	%ecx, %ecx
                	jge	<addr>
                	retq
@@ -455,7 +454,6 @@ Disassembly of section .text:
                	movslq	0xc(%rdx,%rcx,4), %rdi
                	addq	%rdi, %rsi
                	addq	$0x4, %rcx
-               	nopl	(%rax)
                	cmpl	$0x40, %ecx
                	jl	<addr>
                	cmpl	$0x1b, %eax

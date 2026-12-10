@@ -127,7 +127,6 @@ Disassembly of section .text:
                	movswq	(%rdi,%rcx,2), %rdx
                	addq	%rdx, %rax
                	decq	%rcx
-               	nopl	(%rax,%rax)
                	testl	%ecx, %ecx
                	jge	<addr>
                	retq

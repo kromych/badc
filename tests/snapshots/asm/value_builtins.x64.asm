@@ -109,7 +109,6 @@ Disassembly of section .text:
                	incl	%ecx
                	movl	%ecx, 0x10(%rsp)
                	movl	0x10(%rsp), %ecx
-               	nopw	(%rax,%rax)
                	cmpl	$0x12c, %ecx            # imm = 0x12C
                	jl	<addr>
                	cmpl	$0x9761, %eax           # imm = 0x9761

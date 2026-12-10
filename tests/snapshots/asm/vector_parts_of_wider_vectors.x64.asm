@@ -194,7 +194,6 @@ Disassembly of section .text:
                	addl	$0x8, %ecx
                	addl	%eax, %ecx
                	andl	$0xff, %ecx
-               	nopw	(%rax,%rax)
                	cmpl	%ecx, %esi
                	jne	<addr>
                	incq	%rax

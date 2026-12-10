@@ -336,7 +336,6 @@ Disassembly of section .text:
                	vpinsrd	$0x0, %edx, %xmm1, %xmm1
                	vmovd	%xmm1, %edx
                	movslq	%edx, %rdx
-               	nopl	(%rax,%rax)
                	cmpq	$0x8, %rdx
                	jl	<addr>
                	vmovq	%rbx, %xmm2
@@ -346,6 +345,7 @@ Disassembly of section .text:
                	jne	<addr>
                	vmovq	%rbx, %xmm2
                	pmovmskb	%xmm2, %esi
+               	nopw	(%rax,%rax)
                	cmpl	%ecx, %esi
                	jne	<addr>
                	movq	%rbx, %rcx
@@ -390,7 +390,7 @@ Disassembly of section .text:
                	jne	<addr>
                	vpmulhuw	%xmm3, %xmm2, %xmm2
                	vmovq	%xmm2, %rsi
-               	nop
+               	nopl	(%rax)
                	cmpq	%rcx, %rsi
                	jne	<addr>
                	vpinsrd	$0x0, %edx, %xmm0, %xmm0
@@ -758,7 +758,6 @@ Disassembly of section .text:
                	je	<addr>
                	movsbq	0x20(%rsp,%rcx), %rdx
                	movb	%dl, 0x41(%rsp,%rcx)
-               	nopl	(%rax)
                	jmp	<addr>
                	xorl	%ecx, %ecx
                	movzbq	0x40(%rsp,%rcx), %rdx
@@ -766,7 +765,6 @@ Disassembly of section .text:
                	cmpl	%r8d, %edx
                	jne	<addr>
                	incq	%rcx
-               	nopl	(%rax)
                	cmpl	$0xa, %ecx
                	jl	<addr>
                	movq	%rax, 0x30(%rsp)
@@ -776,14 +774,12 @@ Disassembly of section .text:
                	incq	%rax
                	cmpl	$0x8, %eax
                	jge	<addr>
-               	nopl	(%rax,%rax)
                	testb	$-0x80, 0x38(%rsp,%rax)
                	je	<addr>
                	movsbq	0x30(%rsp,%rax), %rcx
                	movb	%cl, 0x41(%rsp,%rax)
                	jmp	<addr>
                	incl	%ebp
-               	nopw	%cs:(%rax,%rax)
                	cmpl	$0x7d0, %ebp            # imm = 0x7D0
                	jl	<addr>
                	leaq	0x58(%rsp), %rax
@@ -2478,7 +2474,6 @@ Disassembly of section .text:
                	jne	<addr>
                	vpinsrd	$0x0, %edx, %xmm1, %xmm1
                	movq	%rdx, %rcx
-               	nopl	(%rax,%rax)
                	jmp	<addr>
                	shlxq	%rsi, %rax, %rax
                	orq	%rax, %rcx
@@ -2488,6 +2483,7 @@ Disassembly of section .text:
                	vpinsrd	$0x0, %eax, %xmm1, %xmm1
                	vmovd	%xmm1, %eax
                	movslq	%eax, %rax
+               	nopl	(%rax,%rax)
                	cmpq	$0x8, %rax
                	jge	<addr>
                	vmovd	%xmm1, %eax

@@ -87,7 +87,6 @@ Disassembly of section .text:
                	movl	%ecx, (%rsi,%rax,4)
                	incq	%rax
                	vzeroupper
-               	nopw	(%rax,%rax)
                	cmpl	%edi, %eax
                	jl	<addr>
                	movq	%rdi, %rax

@@ -48,7 +48,6 @@ Disassembly of section .text:
                	movq	%rdx, %rcx
                	jmp	<addr>
                	movl	$0x1, %ecx
-               	nopl	(%rax)
                	jmp	<addr>
                	movq	%rdx, %rcx
                	cmpq	$0x1, %rsi

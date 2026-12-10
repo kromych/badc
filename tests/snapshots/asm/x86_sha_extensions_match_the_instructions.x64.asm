@@ -56,7 +56,6 @@ Disassembly of section .text:
                	movq	%rcx, %rsi
                	movq	%rdi, %rcx
                	movq	%r8, %rdi
-               	nopw	(%rax,%rax)
                	cmpl	$0x4, %eax
                	jl	<addr>
                	vmovd	%edx, %xmm0

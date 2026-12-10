@@ -261,7 +261,6 @@ Disassembly of section .text:
                	movl	$0x1, <rip> # <addr>
                	jmp	<addr>
                	movl	$0x0, <rip> # <addr>
-               	nopl	(%rax)
                	jmp	<addr>
                	movl	$0x2, <rip> # <addr>
                	popq	%rbx
@@ -349,7 +348,6 @@ Disassembly of section .text:
                	addq	$0x2, %rdi
                	imulq	$0x18, %rdi, %rdi
                	addq	%rdi, %rdx
-               	nopl	(%rax)
                	jmp	<addr>
                	xorl	%edx, %edx
                	jmp	<addr>
@@ -431,7 +429,6 @@ Disassembly of section .text:
                	callq	*%rax
                	movsbq	(%rbx), %rax
                	subq	$0x2a, %rax
-               	nopw	%cs:(%rax,%rax)
                	cmpq	$0x10, %rax
                	jae	<addr>
                	movl	$0xffc0, %ecx           # imm = 0xFFC0
@@ -440,7 +437,6 @@ Disassembly of section .text:
                	jne	<addr>
                	movl	$0xb, %ecx
                	shrxq	%rax, %rcx, %rax
-               	nop
                	testb	$0x1, %al
                	je	<addr>
                	movl	$0x1, <rip> # <addr>

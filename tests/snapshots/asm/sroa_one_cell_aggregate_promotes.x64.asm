@@ -40,7 +40,6 @@ Disassembly of section .text:
                	cmovbq	%r8, %rax
                	movq	%rdi, %rcx
                	cmovbq	%r9, %rcx
-               	nopl	(%rax,%rax)
                	testl	%ecx, %ecx
                	jne	<addr>
                	leal	0x7(%rdx), %eax

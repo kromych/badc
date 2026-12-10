@@ -581,7 +581,6 @@ Disassembly of section .text:
                	jne	<addr>
                	incq	%rax
                	vzeroupper
-               	nopw	(%rax,%rax)
                	cmpl	$0x4, %eax
                	jb	<addr>
                	movq	%rbx, %rsi
@@ -909,8 +908,6 @@ Disassembly of section .text:
                	callq	<addr>
                	movups	%xmm0, -0x30(%rbp)
                	xorl	%eax, %eax
-               	nopw	%cs:(%rax,%rax)
-               	nopl	(%rax)
                	cmpl	$0x12345, -0x30(%rbp,%rax,4) # imm = 0x12345
                	jne	<addr>
                	incq	%rax
@@ -927,7 +924,6 @@ Disassembly of section .text:
                	callq	<addr>
                	movups	%xmm0, -0x30(%rbp)
                	xorl	%eax, %eax
-               	nop
                	cmpl	$-0x1, -0x30(%rbp,%rax,4)
                	jne	<addr>
                	incq	%rax
@@ -936,7 +932,6 @@ Disassembly of section .text:
                	callq	<addr>
                	movsd	%xmm0, -0x28(%rbp)
                	xorl	%eax, %eax
-               	nop
                	cmpl	$0x12345, -0x28(%rbp,%rax,4) # imm = 0x12345
                	jne	<addr>
                	incq	%rax
@@ -949,6 +944,7 @@ Disassembly of section .text:
                	jne	<addr>
                	incq	%rax
                	vzeroupper
+               	nopl	(%rax)
                	cmpl	$0x8, %eax
                	jb	<addr>
                	callq	<addr>
@@ -958,6 +954,7 @@ Disassembly of section .text:
                	jne	<addr>
                	incq	%rax
                	vzeroupper
+               	nop
                	cmpl	$0x8, %eax
                	jb	<addr>
                	callq	<addr>

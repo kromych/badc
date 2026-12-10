@@ -433,7 +433,6 @@ Disassembly of section .text:
                	vmovups	%ymm0, (%rdi)
                	vpaddq	%ymm1, %ymm0, %ymm0
                	addq	$0x20, %rax
-               	nopw	(%rax,%rax)
                	cmpq	%rcx, %rax
                	jne	<addr>
                	vzeroupper

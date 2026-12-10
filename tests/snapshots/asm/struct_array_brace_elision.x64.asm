@@ -67,7 +67,6 @@ Disassembly of section .text:
                	cmpl	$0x0, 0x4(%rcx)
                	jne	<addr>
                	incq	%rax
-               	nopl	(%rax,%rax)
                	cmpl	$0x2, %eax
                	jl	<addr>
                	incq	%rdi

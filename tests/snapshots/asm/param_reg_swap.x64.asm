@@ -76,7 +76,6 @@ Disassembly of section .text:
                	movups	%xmm0, (%rsi)
                	vpaddb	%xmm1, %xmm0, %xmm0
                	addq	$0x10, %rax
-               	nopl	(%rax,%rax)
                	cmpq	%rcx, %rax
                	jne	<addr>
                	leaq	0x8(%rsp), %rdi

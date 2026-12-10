@@ -32,7 +32,6 @@ Disassembly of section .text:
                	addq	%rax, %rcx
                	movb	$-0x56, (%rcx)
                	incq	%rax
-               	nopw	%cs:(%rax,%rax)
                	cmpl	$0x800, %eax            # imm = 0x800
                	jb	<addr>
                	addq	$0x808, %rsp            # imm = 0x808
@@ -48,7 +47,6 @@ Disassembly of section .text:
                	movzbq	(%r8), %r8
                	orl	%r8d, %eax
                	incq	%rcx
-               	nopl	(%rax,%rax)
                	cmpl	%edx, %ecx
                	jb	<addr>
                	retq

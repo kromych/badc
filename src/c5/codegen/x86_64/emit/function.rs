@@ -998,6 +998,15 @@ impl FnEmit<'_, '_> {
             self.block_offsets.fill(0);
             self.branch_fixups.clear();
             let w = &mut self.out.cx.code.windows;
+            // Only a group under 32 bytes has its padding in `starts`, the
+            // bound relax_branches allowed for.
+            for (first, len) in (w.now.iter_mut().enumerate()).filter(|(_, len)| **len < 32) {
+                let group = first..first + usize::from(w.branches[first]);
+                let saved: usize = (branches[group].iter().zip(&self.branch_short[first..]))
+                    .map(|(b, &short)| if short { b.1 - 2 } else { 0 })
+                    .sum();
+                *len = len.saturating_sub(saved as u8);
+            }
             w.prev = core::mem::take(&mut w.now);
             w.closed_prev = core::mem::take(&mut w.closed_now);
             w.opens = 0;
@@ -1633,9 +1642,10 @@ impl FnEmit<'_, '_> {
     }
 
     /// Open a branch group at the current offset, unless `fresh` is unset
-    /// and one is open, padding first when the group the previous pass
-    /// measured would cross or end on a 32-byte boundary here. Returns the
-    /// emission index of the group's first branch.
+    /// and one is open, padding first when the group, at the length the
+    /// previous pass measured less the bytes its shortened branches save,
+    /// would cross or end on a 32-byte boundary here. Returns the emission
+    /// index of the group's first branch.
     fn open_branch_group(&mut self, fresh: bool) -> usize {
         let first = self.branch_fixups.len();
         let code = &mut *self.out.cx.code;
@@ -1670,8 +1680,10 @@ impl FnEmit<'_, '_> {
         w.closed_now[w.open_index] = true;
         if w.now.len() <= first {
             w.now.resize(first + 1, 0);
+            w.branches.resize(first + 1, 0);
         }
         w.now[first] = len.min(usize::from(u8::MAX)) as u8;
+        w.branches[first] = (self.branch_fixups.len() - first) as u8;
         // Room for the padding the group takes in the next pass, which only
         // a block that pads its jumps gives it.
         if w.here && len < 32 {

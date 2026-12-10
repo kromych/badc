@@ -70,7 +70,6 @@ Disassembly of section .text:
                	leal	(%r10,%rdx), %eax
                	leal	(%r9,%rax), %r8d
                	addq	$0x4, %rcx
-               	nopl	(%rax)
                	cmpl	$0x40, %ecx
                	jl	<addr>
                	movq	%r8, %rax

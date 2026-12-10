@@ -356,7 +356,6 @@ Disassembly of section .text:
                	movzbq	0x1(%rdi), %rdx
                	addq	$0x2, %rdi
                	addq	%rdx, %rax
-               	nopl	(%rax)
                	jmp	<addr>
                	retq
 

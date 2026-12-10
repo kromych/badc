@@ -34,7 +34,6 @@ Disassembly of section .text:
                	movzbq	-0x1(%rdi), %rcx
                	addq	%rcx, %rax
                	subq	$0x1, %rsi
-               	nopl	(%rax,%rax)
                	jae	<addr>
                	retq
 
@@ -173,7 +172,6 @@ Disassembly of section .text:
                	andl	$0xff, %edx
                	movb	%dl, 0x1b(%rsp,%rax)
                	addq	$0x4, %rax
-               	nopw	%cs:(%rax,%rax)
                	cmpl	$0xc8, %eax
                	jl	<addr>
                	leaq	0x18(%rsp), %rdi

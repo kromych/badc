@@ -907,7 +907,6 @@ Disassembly of section .text:
                	jge	<addr>
                	leaq	0x20(%rsp), %rcx
                	vmovss	0x20(%rsp,%rax,4), %xmm1
-               	nopl	(%rax,%rax)
                	ucomiss	%xmm0, %xmm1
                	jp	<addr>
                	je	<addr>

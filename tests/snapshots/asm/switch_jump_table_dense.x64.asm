@@ -41,25 +41,24 @@ Disassembly of section .text:
                	leaq	<rip>, %r11
                	jmpq	*(%r11,%rax,8)
                	movl	$0x1, %eax
-               	nopl	(%rax,%rax)
                	cmpl	%edx, %eax
                	je	<addr>
+               	nop
                	jmp	<addr>
                	movl	$0x2, %eax
                	jmp	<addr>
                	movl	$0x3, %eax
                	jmp	<addr>
                	movl	$0x4, %eax
-               	nopl	(%rax)
                	jmp	<addr>
                	movl	$0x5, %eax
+               	nop
                	jmp	<addr>
                	movl	$0x6, %eax
                	jmp	<addr>
                	movl	$0x7, %eax
                	jmp	<addr>
                	movl	$0x8, %eax
-               	nopl	(%rax)
                	jmp	<addr>
                	movl	$0x9, %eax
                	jmp	<addr>

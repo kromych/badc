@@ -139,9 +139,9 @@ Disassembly of section .text:
                	movl	$0x1, %r12d
                	jne	<addr>
                	xorl	%eax, %eax
-               	nopl	(%rax,%rax)
                	cmpq	%r14, %rax
                	jae	<addr>
+               	nopl	(%rax)
                	cmpb	$0x5a, (%r15,%rax)
                	jne	<addr>
                	incq	%rax
@@ -151,6 +151,7 @@ Disassembly of section .text:
                	testl	%eax, %eax
                	sete	%r12b
                	movzbq	%r12b, %r12
+               	nop
                	jmp	<addr>
                	xorl	%eax, %eax
                	jmp	<addr>

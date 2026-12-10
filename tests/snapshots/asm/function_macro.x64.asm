@@ -40,7 +40,6 @@ Disassembly of section .text:
                	incq	%rcx
                	incq	%rax
                	movsbq	(%rcx), %rdx
-               	nopw	(%rax,%rax)
                	testq	%rdx, %rdx
                	jne	<addr>
                	cmpb	$0x0, (%rcx)
@@ -57,7 +56,6 @@ Disassembly of section .text:
                	testq	%rdx, %rdx
                	je	<addr>
                	movsbq	(%rcx), %rsi
-               	nopl	(%rax,%rax)
                	cmpl	%esi, %edx
                	jne	<addr>
                	incq	%rax
@@ -139,7 +137,6 @@ Disassembly of section .text:
                	testq	%rcx, %rcx
                	je	<addr>
                	movsbq	(%r8), %rdx
-               	nopl	(%rax,%rax)
                	cmpl	%edx, %ecx
                	jne	<addr>
                	incq	%rax
@@ -159,7 +156,6 @@ Disassembly of section .text:
                	incq	%rsi
                	incq	%r9
                	movsbq	(%rsi), %rax
-               	nopw	(%rax,%rax)
                	testq	%rax, %rax
                	jne	<addr>
                	cmpb	$0x0, (%rsi)

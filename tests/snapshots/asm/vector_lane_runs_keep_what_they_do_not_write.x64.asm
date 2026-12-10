@@ -201,7 +201,6 @@ Disassembly of section .text:
                	andl	$0xff, %ecx
                	movb	%cl, 0x28(%rsp,%rax)
                	incq	%rax
-               	nopl	(%rax)
                	cmpl	$0x10, %eax
                	jl	<addr>
                	leaq	0x28(%rsp), %rdi

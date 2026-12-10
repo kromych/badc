@@ -88,7 +88,6 @@ Disassembly of section .text:
                	cmovneq	%rdx, %rcx
                	incl	%eax
                	movq	%rdi, %rdx
-               	nopw	(%rax,%rax)
                	cmpl	$0x7, %eax
                	jl	<addr>
                	leal	(%rdx,%rdx,2), %eax
@@ -158,11 +157,11 @@ Disassembly of section .text:
                	leal	(%rdi,%rdi,2), %edi
                	movl	%eax, %r9d
                	subl	%edi, %r9d
-               	nopl	(%rax)
                	testl	%r9d, %r9d
                	jne	<addr>
                	xchgq	%rcx, %rsi
                	xchgq	%rdx, %rcx
+               	nop
                	jmp	<addr>
                	imull	$0x64, %esi, %eax
                	imull	$0xa, %ecx, %ecx
@@ -179,6 +178,7 @@ Disassembly of section .text:
                	movabsq	$0x4000000000000000, %r11 # imm = 0x4000000000000000
                	movq	%r11, %xmm1
                	movq	%r8, %rax
+               	nopl	(%rax)
                	cmpl	$0x1, %eax
                	jl	<addr>
                	vfmadd132sd	<rip>, %xmm1, %xmm0 # xmm0 = (xmm0 * mem) + xmm1
@@ -203,6 +203,7 @@ Disassembly of section .text:
                	movapd	%xmm1, %xmm15
                	movapd	%xmm0, %xmm1
                	movapd	%xmm15, %xmm0
+               	nop
                	jmp	<addr>
                	vfmadd132sd	<rip>, %xmm1, %xmm0 # xmm0 = (xmm0 * mem) + xmm1
                                                 # <addr>
@@ -285,6 +286,7 @@ Disassembly of section .text:
                	testl	%edx, %edx
                	cmovneq	%rdi, %rcx
                	incq	%rax
+               	nopl	(%rax)
                	cmpl	$0x8, %eax
                	jl	<addr>
                	cmpl	$0x5, %ecx

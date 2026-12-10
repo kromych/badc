@@ -222,9 +222,9 @@ Disassembly of section .text:
                	movq	0x8(%rsp), %rdx
                	testq	%rcx, %rcx
                	je	<addr>
-               	nopw	%cs:(%rax,%rax)
                	cmpl	$0x0, 0x8(%rcx)
                	jne	<addr>
+               	nopl	(%rax)
                	cmpl	$0x8, 0xc(%rcx)
                	jne	<addr>
                	leaq	0x78(%rsp), %rax

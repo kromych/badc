@@ -522,7 +522,6 @@ Disassembly of section .text:
                	cmpl	%esi, %edi
                	jne	<addr>
                	movsbq	0x40(%rsp,%rax), %rcx
-               	nopl	(%rax,%rax)
                	cmpl	%edx, %ecx
                	jne	<addr>
                	incq	%rax
@@ -1286,7 +1285,6 @@ Disassembly of section .text:
                	sarxq	%rdx, %rcx, %rcx
                	movswq	%cx, %rdx
                	movswq	0x30(%rsp,%rax,2), %rdi
-               	nopl	(%rax)
                	cmpl	%esi, %edi
                	jne	<addr>
                	movswq	0x40(%rsp,%rax,2), %rcx
@@ -1296,7 +1294,6 @@ Disassembly of section .text:
                	cmpl	$0x8, %eax
                	jl	<addr>
                	incl	%ebx
-               	nopl	(%rax,%rax)
                	cmpl	$0x14, %ebx
                	jl	<addr>
                	xorl	%eax, %eax
@@ -1780,7 +1777,6 @@ Disassembly of section .text:
                	cmpl	%esi, %edi
                	jne	<addr>
                	movzwq	0x60(%rsp,%rax,2), %rdx
-               	nopl	(%rax,%rax)
                	cmpl	%ecx, %edx
                	jne	<addr>
                	incq	%rax

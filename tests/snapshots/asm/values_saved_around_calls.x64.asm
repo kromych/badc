@@ -191,7 +191,6 @@ Disassembly of section .text:
                	je	<addr>
                	movq	0x10(%rsp,%rax,8), %rcx
                	xorq	0x8(%rsp,%rax,8), %rcx
-               	nopl	(%rax)
                	jmp	<addr>
                	movq	0x10(%rsp,%rax,8), %rdi
                	movq	%rdi, %rcx
@@ -200,7 +199,6 @@ Disassembly of section .text:
                	testb	$0x7, %bl
                	jne	<addr>
                	movq	0x10(%rsp), %rdi
-               	nopl	(%rax,%rax)
                	callq	<addr>
                	movq	%rax, 0x10(%rsp)
                	jmp	<addr>

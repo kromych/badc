@@ -212,8 +212,8 @@ Disassembly of section .text:
                	cmpq	%rax, %rdx
                	sete	%al
                	movzbq	%al, %rax
-               	nopl	(%rax)
                	jmp	<addr>
+               	nop
                	cmpl	$0x1, %ebx
                	jne	<addr>
                	leaq	0x40(%rsp), %rdi
@@ -228,7 +228,7 @@ Disassembly of section .text:
                	callq	<addr>
                	jmp	<addr>
                	leaq	0x1(%rbx), %rax
-               	nop
+               	nopl	(%rax)
                	testq	%rax, %rax
                	je	<addr>
                	jmp	<addr>

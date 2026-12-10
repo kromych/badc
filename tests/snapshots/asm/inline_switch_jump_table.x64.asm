@@ -221,7 +221,6 @@ Disassembly of section .text:
                	je	<addr>
                	jmp	<addr>
                	movq	$-0x1, %rcx
-               	nopl	(%rax)
                	jmp	<addr>
                	movq	$-0x1, %rcx
                	movq	%rcx, %rdi
@@ -230,6 +229,7 @@ Disassembly of section .text:
                	movq	%rdx, %r8
                	jmp	<addr>
                	movl	$0x3e8, %esi            # imm = 0x3E8
+               	nop
                	jmp	<addr>
                	incq	%rbx
                	cmpl	$0xf, %ebx

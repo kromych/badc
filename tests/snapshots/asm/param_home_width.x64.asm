@@ -114,7 +114,6 @@ Disassembly of section .text:
                	sete	%dil
                	movzbq	%dil, %rdi
                	incl	%eax
-               	nopw	(%rax,%rax)
                	cmpl	%esi, %eax
                	jl	<addr>
                	andl	$0xff, %edi

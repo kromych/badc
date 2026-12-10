@@ -483,7 +483,6 @@ Disassembly of section .text:
                	orq	%rax, %r10
                	movq	%rcx, %rax
                	shrq	$0x3f, %rax
-               	nopw	(%rax,%rax)
                	testq	%rax, %rax
                	jne	<addr>
                	cmpq	%r14, %r10
@@ -538,7 +537,6 @@ Disassembly of section .text:
                	jmp	<addr>
                	movq	%rdi, %rax
                	movq	%r10, %rcx
-               	nop
                	jmp	<addr>
                	movq	0x30(%rsp), %rdi
                	movq	%rax, (%rdi)

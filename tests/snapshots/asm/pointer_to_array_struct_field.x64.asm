@@ -107,7 +107,6 @@ Disassembly of section .text:
                	leaq	(%rax,%rdi), %rsi
                	movswq	0xc(%rsi), %rsi
                	leal	0x6(%rdx), %edi
-               	nopl	(%rax,%rax)
                	cmpl	%edi, %esi
                	jne	<addr>
                	movl	$0x7, %edi
@@ -116,10 +115,10 @@ Disassembly of section .text:
                	addq	%rax, %rsi
                	movswq	0xe(%rsi), %rsi
                	addl	$0x7, %edx
-               	nopl	(%rax,%rax)
                	cmpl	%edx, %esi
                	jne	<addr>
                	incq	%rcx
+               	nopl	(%rax)
                	cmpl	$0x4, %ecx
                	jl	<addr>
                	movw	$0xffff, (%rax)         # imm = 0xFFFF

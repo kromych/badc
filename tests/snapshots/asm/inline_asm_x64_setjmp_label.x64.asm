@@ -33,9 +33,9 @@ Disassembly of section .text:
                	leal	(%rdi,%rax), %edx
                	movb	%dl, (%rcx)
                	incq	%rax
-               	nopl	(%rax,%rax)
                	cmpl	$0x100, %eax            # imm = 0x100
                	jl	<addr>
+               	nop
                	testl	%edi, %edi
                	jle	<addr>
                	decl	%edi

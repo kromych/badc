@@ -56,7 +56,6 @@ Disassembly of section .text:
                	vpsadbw	%ymm1, %ymm2, %ymm2
                	vpaddq	%ymm2, %ymm0, %ymm0
                	addq	$0x20, %rax
-               	nopl	(%rax,%rax)
                	cmpq	%rcx, %rax
                	jne	<addr>
                	vmovdqa	%xmm0, %xmm1

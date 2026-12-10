@@ -38,7 +38,6 @@ Disassembly of section .text:
                	movups	0x30(%rcx), %xmm14
                	movups	%xmm14, 0x30(%rax)
                	xorl	%edx, %edx
-               	nopw	(%rax,%rax)
                	cmpl	$0x0, (%rsp,%rdx,4)
                	jle	<addr>
                	leaq	0x1(%rdx), %rax
@@ -48,7 +47,6 @@ Disassembly of section .text:
                	cmpl	(%rsp,%rax,4), %esi
                	je	<addr>
                	incq	%rax
-               	nopw	(%rax,%rax)
                	cmpl	$0x10, %eax
                	jl	<addr>
                	incq	%rdx

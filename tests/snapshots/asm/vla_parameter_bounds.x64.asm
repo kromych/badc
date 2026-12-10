@@ -46,10 +46,10 @@ Disassembly of section .text:
                	jge	<addr>
                	addl	(%r8,%rcx,4), %eax
                	incq	%rcx
-               	nopl	(%rax,%rax)
                	cmpl	%esi, %ecx
                	jl	<addr>
                	incq	%rdx
+               	nop
                	cmpl	%edi, %edx
                	jl	<addr>
                	movl	%edi, %ecx

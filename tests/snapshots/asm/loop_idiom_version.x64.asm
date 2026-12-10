@@ -1381,7 +1381,6 @@ Disassembly of section .text:
                	vmovups	%ymm1, (%rdi)
                	vpaddb	%ymm2, %ymm0, %ymm0
                	addq	$0x20, %rax
-               	nopl	(%rax,%rax)
                	cmpq	%rdx, %rax
                	jne	<addr>
                	vzeroupper

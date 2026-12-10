@@ -59,7 +59,6 @@ Disassembly of section .text:
                	cmpl	%ecx, %edx
                	je	<addr>
                	incq	%rax
-               	nopw	(%rax,%rax)
                	cmpl	%r14d, %eax
                	jl	<addr>
                	movl	%ebx, (%rbp,%r14,4)

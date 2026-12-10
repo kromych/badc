@@ -121,10 +121,10 @@ Disassembly of section .text:
                	movq	%rdx, %rax
                	testl	%eax, %eax
                	jg	<addr>
-               	nopl	(%rax,%rax)
                	cmpl	%esi, %ecx
                	jne	<addr>
                	incq	%r8
+               	nop
                	jmp	<addr>
                	movq	%r8, %rax
                	retq
@@ -458,7 +458,6 @@ Disassembly of section .text:
                	imull	$0xa, %edx, %esi
                	subl	%esi, %eax
                	addl	%eax, %ecx
-               	nopl	(%rax,%rax)
                	cmpl	$0x9, %ecx
                	jg	<addr>
                	movq	%rdx, %rax

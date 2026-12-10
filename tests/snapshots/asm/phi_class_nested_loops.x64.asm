@@ -55,7 +55,6 @@ Disassembly of section .text:
                	jl	<addr>
                	addl	%ecx, %eax
                	incl	%edi
-               	nopw	(%rax,%rax)
                	cmpl	$0x7, %edi
                	jl	<addr>
                	retq

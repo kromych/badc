@@ -186,7 +186,6 @@ Disassembly of section .text:
                	cmpb	$0x0, 0x5e(%rsp)
                	sete	%dl
                	movzbq	%dl, %rdx
-               	nopl	(%rax)
                	testq	%rdx, %rdx
                	je	<addr>
                	cmpb	$0x1, 0x5f(%rsp)
@@ -197,6 +196,7 @@ Disassembly of section .text:
                	cmpl	$0x0, 0x60(%rsp)
                	seta	%cl
                	movzbq	%cl, %rcx
+               	nop
                	jmp	<addr>
                	movq	%rcx, %rdx
                	jmp	<addr>

@@ -293,14 +293,12 @@ Disassembly of section .text:
                	jmp	<addr>
                	movl	%ecx, 0x390(%rsp,%rdx,4)
                	incq	%rdx
-               	nopl	(%rax)
                	cmpl	$0x4, %edx
                	jge	<addr>
                	movl	0x390(%rsp,%rdx,4), %ecx
                	cmpl	0x380(%rsp,%rdx,4), %ecx
                	ja	<addr>
                	movl	0x380(%rsp,%rdx,4), %ecx
-               	nopl	(%rax)
                	jmp	<addr>
                	xorl	%ecx, %ecx
                	movl	0x3a0(%rsp,%rcx,4), %esi
@@ -374,6 +372,7 @@ Disassembly of section .text:
                	cmpl	$0x4, %ecx
                	jl	<addr>
                	incl	%r8d
+               	nop
                	cmpl	$0x4, %r8d
                	jl	<addr>
                	movups	0x170(%rsp), %xmm14
@@ -414,10 +413,10 @@ Disassembly of section .text:
                	movups	(%rdi), %xmm0
                	movups	%xmm0, 0x2e0(%rsp)
                	movl	0x2e0(%rsp,%rcx,4), %edx
-               	nopl	(%rax)
                	cmpl	(%rsi,%rcx,4), %edx
                	jne	<addr>
                	incq	%rcx
+               	nopl	(%rax,%rax)
                	cmpl	$0x4, %ecx
                	jl	<addr>
                	incq	%r8

@@ -183,11 +183,13 @@ impl Default for CodeBuf {
 pub(crate) struct BranchWindows {
     pub(crate) on: bool,
     /// Per local-branch group, keyed by its first branch's emission index,
-    /// its length in the previous pass, 0 where unknown. A pass shortens
-    /// branches only, so the length bounds the group's length in the next
-    /// pass. A call, a return or a jump out of the function has one length.
+    /// its length in the previous pass less what `relax_branches` saves in
+    /// it, which is its length in this pass; 0 where unknown. A call, a
+    /// return or a jump out of the function has one length.
     pub(crate) prev: Vec<u8>,
+    /// This pass's lengths, and how many local branches each group holds.
     pub(crate) now: Vec<u8>,
+    pub(crate) branches: Vec<u8>,
     /// Each group's start and the padding it can take ahead of it, in this
     /// pass's layout, in order.
     pub(crate) starts: Vec<(usize, usize)>,

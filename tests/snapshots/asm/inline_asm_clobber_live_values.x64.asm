@@ -154,7 +154,6 @@ Disassembly of section .text:
                	xorq	%r10, %r10
                	xorq	%r11, %r11
                	incq	%rbx
-               	nopl	(%rax,%rax)
                	cmpq	%r14, %rbx
                	jl	<addr>
                	movq	%rbp, %rax
@@ -252,7 +251,6 @@ Disassembly of section .text:
                	xorq	%r10, %r10
                	xorq	%r11, %r11
                	incq	%rbx
-               	nopw	(%rax,%rax)
                	cmpl	$0xa, %ebx
                	jl	<addr>
                	cmpq	$0x11d, %rbp            # imm = 0x11D

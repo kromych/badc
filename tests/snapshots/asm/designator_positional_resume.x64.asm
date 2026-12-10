@@ -48,10 +48,10 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	movsbq	(%rsp,%rax), %rsi
                	movsbq	(%rdx,%rax), %rdi
-               	nopl	(%rax,%rax)
                	cmpl	%edi, %esi
                	jne	<addr>
                	incq	%rax
+               	nop
                	cmpl	$0xc, %eax
                	jl	<addr>
                	xorl	%eax, %eax

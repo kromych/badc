@@ -184,7 +184,6 @@ Disassembly of section .text:
                	xorps	%xmm0, %xmm0
                	cvtsi2sd	%rax, %xmm0
                	vmulsd	<rip>, %xmm0, %xmm0 # <addr>
-               	nopl	(%rax)
                	jmp	<addr>
                	movsd	%xmm1, 0x18(%rsp)
                	leaq	0x20(%rsp), %rdi

@@ -41,7 +41,6 @@ Disassembly of section .text:
                	movsbq	(%rcx,%rax), %rdx
                	movb	%dl, 0x3(%rcx,%rax)
                	incq	%rax
-               	nopw	(%rax,%rax)
                	cmpl	$0x9, %eax
                	jl	<addr>
                	leaq	<rip>, %rdi # <addr>
@@ -89,7 +88,6 @@ Disassembly of section .text:
                	movsbq	(%rcx,%rax), %rdx
                	movb	%dl, 0x2(%rcx,%rax)
                	incq	%rax
-               	nop
                	cmpl	$0xa, %eax
                	jl	<addr>
                	leaq	<rip>, %rdi # <addr>

@@ -42,7 +42,6 @@ Disassembly of section .text:
                	movl	<rip>, %ecx # <addr>
                	incl	%ecx
                	movl	%ecx, <rip> # <addr>
-               	nopl	(%rax,%rax)
                	testl	%eax, %eax
                	jle	<addr>
                	decl	%eax
@@ -61,6 +60,7 @@ Disassembly of section .text:
                	ud2
                	leaq	<rip>, %rdi # <addr>
                	movl	$0x2a, %esi
+               	nop
                	callq	<addr>
                	ud2
                	leaq	<rip>, %rdi # <addr>

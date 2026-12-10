@@ -54,7 +54,6 @@ Disassembly of section .text:
                	addl	%eax, %ecx
                	movl	%ecx, 0x8(%rsp)
                	incl	%eax
-               	nopl	(%rax)
                	cmpl	$0x3, %eax
                	jl	<addr>
                	movl	0x8(%rsp), %eax

@@ -109,7 +109,6 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	jmp	<addr>
                	xorl	%eax, %eax
-               	nopw	%cs:(%rax,%rax)
                	cmpl	$0xb, 0x8(%rsp,%rax,4)
                	jne	<addr>
                	incq	%rax

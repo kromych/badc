@@ -49,7 +49,6 @@ Disassembly of section .text:
                	vpaddq	%ymm0, %ymm1, %ymm1
                	vpaddq	%ymm2, %ymm0, %ymm0
                	addq	$0x4, %rax
-               	nopw	(%rax,%rax)
                	cmpq	%rcx, %rax
                	jne	<addr>
                	vmovdqa	%xmm1, %xmm0
@@ -166,6 +165,7 @@ Disassembly of section .text:
                	movq	0x78(%rdx), %rdx
                	addq	%r8, %rdx
                	incq	%rax
+               	nopw	(%rax,%rax)
                	cmpl	$0x4, %eax
                	jl	<addr>
                	cmpq	%r10, %rdx

@@ -57,7 +57,6 @@ Disassembly of section .text:
                	movq	%rcx, %rax
                	lock
                	cmpxchgq	%r8, (%rdi)
-               	nopw	%cs:(%rax,%rax)
                	cmpq	%rcx, %rax
                	movq	(%rsp), %r10
                	jne	<addr>
@@ -78,6 +77,7 @@ Disassembly of section .text:
                	xorl	%ecx, %ecx
                	movb	%cl, (%rax)
                	incl	%r9d
+               	nopw	(%rax,%rax)
                	cmpl	$0x2710, %r9d           # imm = 0x2710
                	jl	<addr>
                	xorl	%eax, %eax

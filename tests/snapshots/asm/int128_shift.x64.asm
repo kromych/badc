@@ -132,9 +132,9 @@ Disassembly of section .text:
                	jne	<addr>
                	cmpq	%r10, %rsi
                	je	<addr>
-               	nopl	(%rax)
                	testq	%rax, %rax
                	je	<addr>
+               	nop
                	jmp	<addr>
                	xorl	%eax, %eax
                	jmp	<addr>
@@ -143,7 +143,7 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	jmp	<addr>
                	incq	%rcx
-               	nop
+               	nopw	(%rax,%rax)
                	cmpl	$0x6, %ecx
                	jl	<addr>
                	movabsq	$0x11223344556677, %r11 # imm = 0x11223344556677

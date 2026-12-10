@@ -1210,7 +1210,6 @@ Disassembly of section .text:
                	testb	$0x8, %al
                	je	<addr>
                	leaq	<rip>, %rcx # <addr>
-               	nopw	(%rax,%rax)
                	testb	$0x10, %al
                	je	<addr>
                	leaq	<rip>, %r8 # <addr>
@@ -1220,6 +1219,7 @@ Disassembly of section .text:
                	testl	%eax, %eax
                	je	<addr>
                	leaq	<rip>, %rax # <addr>
+               	nopl	(%rax,%rax)
                	jmp	<addr>
                	leaq	<rip>, %rax # <addr>
                	jmp	<addr>
@@ -1232,6 +1232,7 @@ Disassembly of section .text:
                	leaq	<rip>, %rdx # <addr>
                	jmp	<addr>
                	leaq	<rip>, %rsi # <addr>
+               	nop
                	jmp	<addr>
                	leaq	<rip>, %rax # <addr>
                	jmp	<addr>

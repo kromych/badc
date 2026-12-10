@@ -33,7 +33,6 @@ Disassembly of section .text:
                	movslq	%ecx, %rcx
                	incq	%rcx
                	incl	%eax
-               	nopw	(%rax,%rax)
                	cmpl	$0x32, %eax
                	jl	<addr>
                	xorl	%eax, %eax

@@ -54,7 +54,6 @@ Disassembly of section .text:
                	cmpl	%r10d, %r11d
                	je	<addr>
                	movl	$0x2, %eax
-               	nopl	(%rax,%rax)
                	jmp	<addr>
                	leal	(%rsi,%r11), %eax
                	addl	%r10d, %r9d
@@ -65,7 +64,6 @@ Disassembly of section .text:
                	movl	%edi, %eax
                	subl	%ebx, %eax
                	addl	%esi, %eax
-               	nopl	(%rax,%rax)
                	cmpl	%r9d, %eax
                	je	<addr>
                	movl	$0x4, %eax
@@ -74,7 +72,6 @@ Disassembly of section .text:
                	movl	%edi, %eax
                	subl	%esi, %eax
                	addl	%esi, %eax
-               	nopl	(%rax)
                	cmpl	%edi, %eax
                	je	<addr>
                	movl	$0x5, %eax

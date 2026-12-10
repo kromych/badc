@@ -208,7 +208,6 @@ Disassembly of section .text:
                	movl	%esi, (%r8,%rdx,4)
                	incq	%rdx
                	vzeroupper
-               	nopl	(%rax,%rax)
                	cmpl	$0x14, %edx
                	jl	<addr>
                	leaq	<rip>, %rdx # <addr>

@@ -111,7 +111,6 @@ Disassembly of section .text:
                	subq	%rcx, %r8
                	movq	%r8, (%rsp,%rcx,8)
                	incq	%rcx
-               	nopw	(%rax,%rax)
                	cmpl	%edx, %ecx
                	jl	<addr>
                	xorl	%ecx, %ecx
@@ -154,7 +153,6 @@ Disassembly of section .text:
                	jge	<addr>
                	addq	(%rsp,%rcx,8), %rax
                	incq	%rcx
-               	nopl	(%rax)
                	cmpl	%edx, %ecx
                	jl	<addr>
                	jmp	<addr>

@@ -608,7 +608,6 @@ Disassembly of section .text:
                	jne	<addr>
                	incq	%rax
                	vzeroupper
-               	nopl	(%rax,%rax)
                	cmpl	$0x8, %eax
                	jl	<addr>
                	leaq	0x40(%rsp), %r9
@@ -742,6 +741,7 @@ Disassembly of section .text:
                	jmp	<addr>
                	movl	(%rsp,%rax,4), %ecx
                	shll	%ecx
+               	nopl	(%rax)
                	cmpl	%ecx, %edi
                	jne	<addr>
                	incq	%rax

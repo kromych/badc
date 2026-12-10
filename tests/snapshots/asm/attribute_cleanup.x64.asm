@@ -69,7 +69,6 @@ Disassembly of section .text:
                	incl	%eax
                	cmpl	$0x3, %eax
                	jge	<addr>
-               	nopw	(%rax,%rax)
                	cmpl	$0x1, %eax
                	jne	<addr>
                	movslq	<rip>, %rdx # <addr>
@@ -77,7 +76,6 @@ Disassembly of section .text:
                	movl	%esi, <rip> # <addr>
                	movl	%eax, (%rcx,%rdx,4)
                	jmp	<addr>
-               	nopw	(%rax,%rax)
                	cmpl	$0x2, %eax
                	je	<addr>
                	movslq	<rip>, %rdx # <addr>

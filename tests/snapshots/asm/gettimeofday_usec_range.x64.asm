@@ -43,7 +43,6 @@ Disassembly of section .text:
                	cmpq	$0x0, 0x10(%rsp)
                	jle	<addr>
                	incl	%ebx
-               	nopw	(%rax,%rax)
                	cmpl	$0x64, %ebx
                	jl	<addr>
                	xorl	%eax, %eax

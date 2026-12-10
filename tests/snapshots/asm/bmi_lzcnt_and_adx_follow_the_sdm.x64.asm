@@ -212,7 +212,6 @@ Disassembly of section .text:
                	negl	%r9d
                	andl	%ecx, %r9d
                	orl	%r9d, %edx
-               	nopl	(%rax)
                	jmp	<addr>
                	testl	%edx, %edx
                	jne	<addr>
@@ -232,7 +231,6 @@ Disassembly of section .text:
                	shlq	%rsi
                	leaq	-0x1(%rcx), %r9
                	andq	%r9, %rcx
-               	nopl	(%rax)
                	testq	%rcx, %rcx
                	jne	<addr>
                	cmpl	$0xf0f0, %edx           # imm = 0xF0F0
@@ -253,6 +251,7 @@ Disassembly of section .text:
                	shlq	%rsi
                	leaq	-0x1(%rcx), %r9
                	andq	%r9, %rcx
+               	nopl	(%rax,%rax)
                	testq	%rcx, %rcx
                	jne	<addr>
                	cmpl	$0x3, %edx
@@ -268,7 +267,6 @@ Disassembly of section .text:
                	je	<addr>
                	movq	%rax, %r9
                	andq	%rsi, %r9
-               	nopl	(%rax)
                	testq	%r9, %r9
                	je	<addr>
                	movq	%rcx, %r9
@@ -297,6 +295,7 @@ Disassembly of section .text:
                	shlq	%rsi
                	leaq	-0x1(%rcx), %r9
                	andq	%r9, %rcx
+               	nopl	(%rax)
                	testq	%rcx, %rcx
                	jne	<addr>
                	cmpq	$0xe, %rdx

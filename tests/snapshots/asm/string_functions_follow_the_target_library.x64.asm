@@ -193,7 +193,6 @@ Disassembly of section .text:
                	leaq	<rip>, %rsi
                	leaq	0x78(%rsp), %rdx
                	callq	<addr>
-               	nopl	(%rax,%rax)
                	testq	%rax, %rax
                	jne	<addr>
                	leaq	0x88(%rsp), %rdi

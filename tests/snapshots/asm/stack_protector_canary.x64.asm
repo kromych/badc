@@ -114,7 +114,6 @@ Disassembly of section .text:
                	movq	%r10, %rdx
                	addl	(%rdx), %ecx
                	incl	%eax
-               	nopw	%cs:(%rax,%rax)
                	cmpl	-0xf0(%rbp), %eax
                	jl	<addr>
                	leaq	-0x28(%rbp), %rax

@@ -40,7 +40,6 @@ Disassembly of section .text:
                	jne	<addr>
                	cmpq	$0x7, %rcx
                	jne	<addr>
-               	nopl	(%rax,%rax)
                	cmpl	$0x3, %r8d
                	je	<addr>
                	xorl	%eax, %eax

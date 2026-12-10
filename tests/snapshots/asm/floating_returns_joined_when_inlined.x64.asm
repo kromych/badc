@@ -62,15 +62,15 @@ Disassembly of section .text:
                	movq	0x8(%rdi), %rax
                	xorps	%xmm0, %xmm0
                	cvtsi2sd	%rax, %xmm0
-               	nopl	(%rax)
                	jmp	<addr>
+               	nop
                	cmpl	$0x3, %eax
                	jne	<addr>
                	movsd	%xmm1, 0x28(%rsp)
                	callq	<addr>
                	movsd	0x28(%rsp), %xmm1
                	jmp	<addr>
-               	nopl	(%rax)
+               	nopl	(%rax,%rax)
                	cmpl	$0x4, %eax
                	jne	<addr>
                	movabsq	$-0x8000000000000000, %r11 # imm = 0x8000000000000000

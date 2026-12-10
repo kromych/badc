@@ -51,7 +51,6 @@ Disassembly of section .text:
                	cmpl	$0x4, %eax
                	je	<addr>
                	incl	%edi
-               	nopl	(%rax,%rax)
                	cmpl	%esi, %edi
                	jle	<addr>
                	movq	%rcx, %rax
@@ -79,7 +78,6 @@ Disassembly of section .text:
                	cmpl	$0x3, %eax
                	je	<addr>
                	addl	$0x4, %edi
-               	nopl	(%rax)
                	cmpl	%esi, %edi
                	jl	<addr>
                	movq	%rcx, %rax

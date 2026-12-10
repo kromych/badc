@@ -2966,3 +2966,19 @@ fn dereferencing_a_slice_or_a_non_pointer_is_an_error() {
         );
     }
 }
+
+#[test]
+fn the_length_of_a_runtime_array_is_comptime_known() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var s = "abc";
+    _ = &s;
+    const with_sentinel = s[0 .. s.len + 1].*;
+    comptime if (@TypeOf(with_sentinel) != [4]u8) unreachable;
+    return with_sentinel[3] + 42;
+}
+"#,
+        42,
+    );
+}

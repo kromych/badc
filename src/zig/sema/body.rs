@@ -440,6 +440,11 @@ impl<'a> FnAnalyzer<'a> {
                 self.lvalue_root_is_runtime_local(*operand)
                     || self.expr_references_runtime_local(*operand)
             }
+            // The length of an array, or of the array a pointer points to, is
+            // its type's.
+            ExprKind::Field { base, name } if name == "len" && self.local_has_array_len(*base) => {
+                false
+            }
             ExprKind::Unary { operand, .. }
             | ExprKind::Deref(operand)
             | ExprKind::UnwrapOptional(operand)
@@ -504,6 +509,21 @@ impl<'a> FnAnalyzer<'a> {
             | ExprKind::Continue { .. } => true,
             _ => false,
         }
+    }
+
+    fn local_has_array_len(&self, expr_id: ExprId) -> bool {
+        let ExprKind::Ident(n) = &self.sema.files[self.file.0 as usize].ast.expr(expr_id).kind
+        else {
+            return false;
+        };
+        let Some(LocalEntry::Runtime { ty, .. }) = self.lookup_local(n) else {
+            return false;
+        };
+        let ty = match self.sema.types.get(ty) {
+            TypeKind::Pointer(p) if p.size == PtrSize::One => p.child,
+            _ => ty,
+        };
+        matches!(self.sema.types.get(ty), TypeKind::Array(_))
     }
 
     fn lvalue_root_is_runtime_local(&self, expr_id: ExprId) -> bool {

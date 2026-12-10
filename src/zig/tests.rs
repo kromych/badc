@@ -2044,3 +2044,44 @@ pub fn main() u8 {
         42,
     );
 }
+
+#[test]
+fn a_comptime_expression_that_writes_a_comptime_var_runs_once() {
+    run_zig_both(
+        r#"
+const ArgState = struct {
+    next_arg: usize = 0,
+    fn nextArg(self: *@This(), pos: ?usize) ?usize {
+        return pos orelse blk: {
+            const a = self.next_arg;
+            self.next_arg += 1;
+            break :blk a;
+        };
+    }
+};
+fn pick(comptime n: usize, args: anytype) u8 {
+    comptime var st: ArgState = .{};
+    comptime var next: usize = 0;
+    var sum: u8 = 0;
+    comptime var k = 0;
+    inline while (k < n) : (k += 1) {
+        const idx = comptime st.nextArg(null) orelse @compileError("too few");
+        const same = comptime blk: {
+            const x = next;
+            next += 1;
+            break :blk x;
+        };
+        if (idx != same) return 0;
+        sum = sum * 10 + args[idx];
+    }
+    return sum;
+}
+pub fn main() u8 {
+    var a: u8 = 4;
+    _ = &a;
+    return pick(2, .{ a, @as(u8, 2) });
+}
+"#,
+        42,
+    );
+}

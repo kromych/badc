@@ -640,12 +640,18 @@ impl<'a> FnAnalyzer<'a> {
                     .align
                     .and_then(|e| self.sema.eval_comptime_usize(self.file, self.cid, &env, e));
 
+                let comptime_init = vd.is_const
+                    && vd.init.is_some_and(|ie| {
+                        matches!(
+                            self.sema.files[self.file.0 as usize].ast.expr(ie).kind,
+                            ExprKind::Comptime(_)
+                        )
+                    });
                 if (vd.is_comptime
+                    || comptime_init
                     || explicit_ty.is_some_and(|t| self.sema.types.is_comptime_only(t)))
                     && let Some(ie) = vd.init
-                    && let Some(cv) =
-                        self.sema
-                            .eval_comptime_expr(self.file, self.cid, &env, ie, explicit_ty)
+                    && let Some(cv) = self.eval_comptime_live(ie, explicit_ty)
                 {
                     let ty = explicit_ty.unwrap_or(cv.ty);
                     let c = self.sema.coerce_comptime(self.file, span, cv, ty);

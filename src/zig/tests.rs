@@ -4048,3 +4048,33 @@ pub fn main() u8 {
         4,
     );
 }
+
+#[test]
+fn a_slice_keeps_the_alignment_and_qualifiers_of_what_it_slices() {
+    run_zig_both(
+        r#"
+var g: [4]u32 align(16) = .{ 1, 2, 3, 4 };
+pub fn main() u8 {
+    var smaller align(2) = [_]u32{ 1, 2, 3, 4 };
+    var zero: usize = 0;
+    _ = &zero;
+    const c = [_]u8{ 5, 6 };
+    const v: *volatile [4]u32 = &g;
+    var r: u8 = 0;
+    const g02 = g[0..2];
+    const g1 = g[1..];
+    const c0 = c[0..];
+    const v13 = v[1..3];
+    if (@TypeOf(g02) != *align(16) [2]u32) r |= 1;
+    if (@TypeOf(g1) != *align(4) [3]u32) r |= 2;
+    if (@TypeOf(smaller[zero..]) != []align(2) u32) r |= 4;
+    if (@TypeOf(smaller[zero..].ptr) != [*]align(2) u32) r |= 8;
+    if (@TypeOf(c0) != *const [2]u8) r |= 16;
+    if (@TypeOf(v13) != *volatile [2]u32 or @TypeOf(v[zero..]) != []volatile u32) r |= 32;
+    const s = smaller[zero..];
+    return r + @as(u8, @intCast(s[3])) + c[1];
+}
+"#,
+        10,
+    );
+}

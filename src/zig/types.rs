@@ -592,13 +592,24 @@ impl TypeTable {
 
     /// The type of `&place` for a place of type `child` with `attrs`.
     pub fn place_ptr(&mut self, child: TypeId, attrs: PlaceAttrs) -> TypeId {
+        self.attrs_ptr(PtrSize::One, child, attrs, None)
+    }
+
+    /// A pointer of `size` to `child` that carries `attrs`.
+    pub fn attrs_ptr(
+        &mut self,
+        size: PtrSize,
+        child: TypeId,
+        attrs: PlaceAttrs,
+        sentinel: Option<i128>,
+    ) -> TypeId {
         self.intern_ptr(PtrTypeInfo {
-            size: PtrSize::One,
+            size,
             is_const: attrs.is_const,
             is_volatile: attrs.is_volatile,
             is_allowzero: false,
             align: attrs.align.map(|a| a as u32),
-            sentinel: None,
+            sentinel,
             child,
         })
     }

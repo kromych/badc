@@ -48,11 +48,11 @@ impl Sema {
             "TypeOf" => {
                 let mut res_ty = TypeId::NORETURN;
                 let outer = core::mem::replace(&mut self.typeof_operand, true);
-                let vals: Vec<_> = (args.iter())
+                let vals: Option<Vec<_>> = (args.iter())
                     .map(|&a| self.arg_val(file, cid, frame, a, None))
                     .collect();
                 self.typeof_operand = outer;
-                for cv in vals.into_iter().flatten() {
+                for cv in vals? {
                     let ty = if cv.ty == TypeId::TYPE {
                         if let ComptimeVal::FnTemplate(ref key) = cv.val {
                             self.fn_template_value(key.clone()).ty
@@ -985,7 +985,10 @@ impl Sema {
                         ));
                     }
                     "ptr" => {
-                        let mptr_ty = self.types.intern_many_ptr(p.child, p.is_const, p.sentinel);
+                        let mptr_ty = self.types.intern_ptr(PtrTypeInfo {
+                            size: PtrSize::Many,
+                            ..p.clone()
+                        });
                         if matches!(cur_val, ComptimeVal::RuntimeValue) {
                             return Some(TypedComptime::new(mptr_ty, ComptimeVal::RuntimeValue));
                         }
@@ -1011,7 +1014,12 @@ impl Sema {
                             return Some(TypedComptime::new(TypeId::COMPTIME_INT, len));
                         }
                         "ptr" => {
-                            let ty = self.types.intern_many_ptr(a.child, p.is_const, a.sentinel);
+                            let ty = self.types.intern_ptr(PtrTypeInfo {
+                                size: PtrSize::Many,
+                                child: a.child,
+                                sentinel: a.sentinel,
+                                ..p.clone()
+                            });
                             return Some(TypedComptime::new(ty, cur_val));
                         }
                         _ => {}

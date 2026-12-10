@@ -800,10 +800,11 @@ impl Sema {
                 end,
                 sentinel,
             } => {
-                let lo = match self.eval_expr_flow(file, cid, frame, start, None) {
-                    EvalFlow::Value(v) => v.val.as_int().unwrap_or(0) as usize,
+                let lo_known = match self.eval_expr_flow(file, cid, frame, start, None) {
+                    EvalFlow::Value(v) => v.val.as_int().map(|i| i as usize),
                     other => return other,
                 };
+                let lo = lo_known.unwrap_or(0);
                 let hi = match end {
                     Some(e) => match self.eval_expr_flow(file, cid, frame, e, None) {
                         EvalFlow::Value(v) => Some(v.val.as_int().unwrap_or(0) as usize),
@@ -839,7 +840,9 @@ impl Sema {
                     EvalFlow::Value(v) => v,
                     other => return other,
                 };
-                self.eval_comptime_slice(base_val, lo, hi, sent)
+                let place = (self.in_runtime_local(file, frame, base))
+                    .then(|| self.runtime_place_attrs(file, cid, frame, base));
+                self.eval_comptime_slice(base_val, lo_known, hi, sent, place)
             }
             ExprKind::BuiltinCall { name, args } => {
                 self.eval_builtin_call(EvalSite { file, cid, span }, frame, &name, &args, target_ty)
@@ -2542,13 +2545,17 @@ impl Sema {
         EvalFlow::Err
     }
 
+    /// `base[lo..hi]`, `lo` `None` where only known at run time; `place` is
+    /// the array place a run-time array `base` is in.
     fn eval_comptime_slice(
         &mut self,
         base: TypedComptime,
-        lo: usize,
+        lo_known: Option<usize>,
         hi: Option<usize>,
         sentinel: Option<i128>,
+        place: Option<PlaceAttrs>,
     ) -> EvalFlow {
+        let lo = lo_known.unwrap_or(0);
         let (elem_ty, is_const, base_len) = match self.types.get(base.ty).clone() {
             TypeKind::Array(a) => (a.child, true, a.len as usize),
             TypeKind::Pointer(p) => match self.types.get(p.child).clone() {
@@ -2568,7 +2575,14 @@ impl Sema {
         };
         let end = hi.unwrap_or(base_len);
         let new_len = end.saturating_sub(lo);
-        let slice_ty = self.types.intern_slice(elem_ty, is_const, sentinel);
+        let attrs = (self.types.pointee_place(base.ty).or(place)).unwrap_or(PlaceAttrs {
+            is_const,
+            ..Default::default()
+        });
+        let attrs = (self.types).elem_place(attrs, elem_ty, lo_known.map(|l| l as u64));
+        let slice_ty = self
+            .types
+            .attrs_ptr(PtrSize::Slice, elem_ty, attrs, sentinel);
         if matches!(base.val, ComptimeVal::RuntimeValue) {
             return EvalFlow::Value(TypedComptime::new(slice_ty, ComptimeVal::RuntimeValue));
         }
@@ -2620,6 +2634,10 @@ impl Sema {
                     len: new_len,
                 },
             ));
+        }
+        // A pointer into a global, read only at run time.
+        if matches!(base.val, ComptimeVal::Ptr(ComptimePtr::Global { .. })) {
+            return EvalFlow::Value(TypedComptime::new(slice_ty, ComptimeVal::RuntimeValue));
         }
         EvalFlow::Err
     }

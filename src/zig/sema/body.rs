@@ -3422,10 +3422,12 @@ impl<'a> FnAnalyzer<'a> {
             if let TypeKind::Array(a) = self.sema.types.get(p.child).clone()
                 && fname == "ptr"
             {
-                let ty = self
-                    .sema
-                    .types
-                    .intern_many_ptr(a.child, p.is_const, a.sentinel);
+                let ty = self.sema.types.intern_ptr(PtrTypeInfo {
+                    size: PtrSize::Many,
+                    child: a.child,
+                    sentinel: a.sentinel,
+                    ..p
+                });
                 let kind = HirExprKind::Cast {
                     kind: HirCastKind::PtrToPtr,
                     operand: Box::new(base),
@@ -3450,10 +3452,10 @@ impl<'a> FnAnalyzer<'a> {
                 };
             }
             if fname == "ptr" {
-                let mptr_ty = self
-                    .sema
-                    .types
-                    .intern_many_ptr(p.child, p.is_const, p.sentinel);
+                let mptr_ty = self.sema.types.intern_ptr(PtrTypeInfo {
+                    size: PtrSize::Many,
+                    ..p
+                });
                 return HirExpr {
                     kind: HirExprKind::SlicePtr(Box::new(base)),
                     ty: mptr_ty,
@@ -3559,105 +3561,112 @@ impl<'a> FnAnalyzer<'a> {
         let sent =
             sentinel_expr.and_then(|s| self.sema.eval_comptime_int(self.file, self.cid, &env, s));
 
-        let (base_ptr, base_len, base_ct_len, elem_ty, is_const) =
-            match self.sema.types.get(base.ty).clone() {
-                TypeKind::Array(a) => {
-                    let mptr = self.sema.types.intern_many_ptr(a.child, false, a.sentinel);
-                    let arr_ty = self.sema.types.intern_array(a.len, a.child, a.sentinel);
-                    let one_ptr_arr = self.sema.types.intern_one_ptr(arr_ty, false);
+        // The pointer the slice goes through, or the array place it takes.
+        let attrs = match self.sema.types.pointee_place(base.ty) {
+            Some(a) => a,
+            None => PlaceAttrs {
+                is_const: self.place_is_const(&base),
+                ..self.place_attrs(&base)
+            },
+        };
+        let (base_ptr, base_len, base_ct_len, elem_ty) = match self.sema.types.get(base.ty).clone()
+        {
+            TypeKind::Array(a) => {
+                let mptr = self.sema.types.intern_many_ptr(a.child, false, a.sentinel);
+                let arr_ty = self.sema.types.intern_array(a.len, a.child, a.sentinel);
+                let one_ptr_arr = self.sema.types.intern_one_ptr(arr_ty, false);
+                let ptr = HirExpr {
+                    kind: HirExprKind::Cast {
+                        kind: HirCastKind::PtrToPtr,
+                        operand: Box::new(HirExpr {
+                            kind: HirExprKind::AddrOf(Box::new(base)),
+                            ty: one_ptr_arr,
+                            span,
+                        }),
+                    },
+                    ty: mptr,
+                    span,
+                };
+                let len = HirExpr {
+                    kind: HirExprKind::Int(i128::from(a.len)),
+                    ty: TypeId::USIZE,
+                    span,
+                };
+                (ptr, Some(len), Some(a.len), a.child)
+            }
+            TypeKind::Pointer(p) => match p.size {
+                PtrSize::Slice => {
+                    let mptr = self
+                        .sema
+                        .types
+                        .intern_many_ptr(p.child, p.is_const, p.sentinel);
+                    let tmp = self.alloc_local(String::from("__sl"), base.ty, false, None, span);
                     let ptr = HirExpr {
-                        kind: HirExprKind::Cast {
-                            kind: HirCastKind::PtrToPtr,
-                            operand: Box::new(HirExpr {
-                                kind: HirExprKind::AddrOf(Box::new(base)),
-                                ty: one_ptr_arr,
+                        kind: HirExprKind::Block(HirBlock {
+                            label: None,
+                            stmts: vec![HirStmt::InitLocal {
+                                local: tmp,
+                                value: Some(base),
                                 span,
-                            }),
-                        },
-                        ty: mptr,
-                        span,
-                    };
-                    let len = HirExpr {
-                        kind: HirExprKind::Int(i128::from(a.len)),
-                        ty: TypeId::USIZE,
-                        span,
-                    };
-                    (ptr, Some(len), Some(a.len), a.child, false)
-                }
-                TypeKind::Pointer(p) => match p.size {
-                    PtrSize::Slice => {
-                        let mptr = self
-                            .sema
-                            .types
-                            .intern_many_ptr(p.child, p.is_const, p.sentinel);
-                        let tmp =
-                            self.alloc_local(String::from("__sl"), base.ty, false, None, span);
-                        let ptr = HirExpr {
-                            kind: HirExprKind::Block(HirBlock {
-                                label: None,
-                                stmts: vec![HirStmt::InitLocal {
-                                    local: tmp,
-                                    value: Some(base),
-                                    span,
-                                }],
-                                result: Some(Box::new(HirExpr {
-                                    kind: HirExprKind::SlicePtr(Box::new(HirExpr {
-                                        kind: HirExprKind::Local(tmp),
-                                        ty: self.locals[tmp.0 as usize].ty,
-                                        span,
-                                    })),
-                                    ty: mptr,
+                            }],
+                            result: Some(Box::new(HirExpr {
+                                kind: HirExprKind::SlicePtr(Box::new(HirExpr {
+                                    kind: HirExprKind::Local(tmp),
+                                    ty: self.locals[tmp.0 as usize].ty,
                                     span,
                                 })),
                                 ty: mptr,
                                 span,
-                            }),
+                            })),
+                            ty: mptr,
+                            span,
+                        }),
+                        ty: mptr,
+                        span,
+                    };
+                    let len = HirExpr {
+                        kind: HirExprKind::SliceLen(Box::new(HirExpr {
+                            kind: HirExprKind::Local(tmp),
+                            ty: self.locals[tmp.0 as usize].ty,
+                            span,
+                        })),
+                        ty: TypeId::USIZE,
+                        span,
+                    };
+                    (ptr, Some(len), None, p.child)
+                }
+                PtrSize::One => {
+                    if let TypeKind::Array(a) = self.sema.types.get(p.child).clone() {
+                        let mptr = self
+                            .sema
+                            .types
+                            .intern_many_ptr(a.child, p.is_const, a.sentinel);
+                        let ptr = HirExpr {
+                            kind: HirExprKind::Cast {
+                                kind: HirCastKind::PtrToPtr,
+                                operand: Box::new(base),
+                            },
                             ty: mptr,
                             span,
                         };
                         let len = HirExpr {
-                            kind: HirExprKind::SliceLen(Box::new(HirExpr {
-                                kind: HirExprKind::Local(tmp),
-                                ty: self.locals[tmp.0 as usize].ty,
-                                span,
-                            })),
+                            kind: HirExprKind::Int(i128::from(a.len)),
                             ty: TypeId::USIZE,
                             span,
                         };
-                        (ptr, Some(len), None, p.child, p.is_const)
+                        (ptr, Some(len), Some(a.len), a.child)
+                    } else {
+                        (base, None, None, p.child)
                     }
-                    PtrSize::One => {
-                        if let TypeKind::Array(a) = self.sema.types.get(p.child).clone() {
-                            let mptr = self
-                                .sema
-                                .types
-                                .intern_many_ptr(a.child, p.is_const, a.sentinel);
-                            let ptr = HirExpr {
-                                kind: HirExprKind::Cast {
-                                    kind: HirCastKind::PtrToPtr,
-                                    operand: Box::new(base),
-                                },
-                                ty: mptr,
-                                span,
-                            };
-                            let len = HirExpr {
-                                kind: HirExprKind::Int(i128::from(a.len)),
-                                ty: TypeId::USIZE,
-                                span,
-                            };
-                            (ptr, Some(len), Some(a.len), a.child, p.is_const)
-                        } else {
-                            (base, None, None, p.child, p.is_const)
-                        }
-                    }
-                    PtrSize::Many | PtrSize::C => (base, None, None, p.child, p.is_const),
-                },
-                _ => {
-                    self.sema
-                        .err(self.file, span, "cannot slice non-array/pointer type");
-                    return self.void_expr(span);
                 }
-            };
+                PtrSize::Many | PtrSize::C => (base, None, None, p.child),
+            },
+            _ => {
+                self.sema
+                    .err(self.file, span, "cannot slice non-array/pointer type");
+                return self.void_expr(span);
+            }
+        };
 
         let ct_end = if end_expr.is_some() {
             ct_end_explicit
@@ -3713,7 +3722,8 @@ impl<'a> FnAnalyzer<'a> {
             ty: TypeId::USIZE,
             span,
         };
-        let mptr_ty = self.sema.types.intern_many_ptr(elem_ty, is_const, sent);
+        let attrs = self.sema.types.elem_place(attrs, elem_ty, ct_start);
+        let mptr_ty = (self.sema.types).attrs_ptr(PtrSize::Many, elem_ty, attrs, sent);
         let new_ptr = HirExpr {
             kind: HirExprKind::Cast {
                 kind: HirCastKind::IntToPtr,
@@ -3729,7 +3739,7 @@ impl<'a> FnAnalyzer<'a> {
         {
             let n = hi_c - lo_c;
             let arr_ty = self.sema.types.intern_array(n, elem_ty, sent);
-            let arr_ptr_ty = self.sema.types.intern_one_ptr(arr_ty, is_const);
+            let arr_ptr_ty = self.sema.types.place_ptr(arr_ty, attrs);
             let arr_ptr = HirExpr {
                 kind: HirExprKind::Cast {
                     kind: HirCastKind::PtrToPtr,
@@ -3767,7 +3777,7 @@ impl<'a> FnAnalyzer<'a> {
             ty: TypeId::USIZE,
             span,
         };
-        let slice_ty = self.sema.types.intern_slice(elem_ty, is_const, sent);
+        let slice_ty = (self.sema.types).attrs_ptr(PtrSize::Slice, elem_ty, attrs, sent);
         HirExpr {
             kind: HirExprKind::Block(HirBlock {
                 label: None,

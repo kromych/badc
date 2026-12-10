@@ -153,7 +153,7 @@ impl Sema {
                 let has = self
                     .types
                     .container_id_of(ty)
-                    .is_some_and(|c| self.container_has_decl(c, dname));
+                    .is_some_and(|c| self.container_has_pub_decl(c, dname));
                 Some(TypedComptime::new(TypeId::BOOL, ComptimeVal::Bool(has)))
             }
             "hasField" => {

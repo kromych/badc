@@ -3158,3 +3158,23 @@ pub fn main() u8 {
         "{errs:?}"
     );
 }
+
+#[test]
+fn has_decl_sees_public_declarations_only() {
+    run_zig_both(
+        r#"
+const Bar = struct {
+    nope: i32,
+    const hi = 1;
+    pub var blah = "xxx";
+    pub fn f() void {}
+};
+pub fn main() u8 {
+    if (@hasDecl(Bar, "hi") or @hasDecl(Bar, "nope") or @hasDecl(Bar, "none")) return 1;
+    if (!@hasDecl(Bar, "blah") or !@hasDecl(Bar, "f")) return 2;
+    return 42;
+}
+"#,
+        42,
+    );
+}

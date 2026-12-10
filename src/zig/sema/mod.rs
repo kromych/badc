@@ -788,17 +788,23 @@ impl Sema {
     }
 
     pub fn container_has_decl(&mut self, cid: ContainerId, name: &str) -> bool {
-        if self.containers[cid.0 as usize]
-            .decls_by_name
-            .contains_key(name)
-        {
-            return true;
+        self.has_decl_in(cid, name, false)
+    }
+
+    /// Whether `name` is a public declaration of `cid`, as `@hasDecl` sees it.
+    pub fn container_has_pub_decl(&mut self, cid: ContainerId, name: &str) -> bool {
+        self.has_decl_in(cid, name, true)
+    }
+
+    fn has_decl_in(&mut self, cid: ContainerId, name: &str, public_only: bool) -> bool {
+        if let Some(&(_, is_pub)) = self.containers[cid.0 as usize].decls_by_name.get(name) {
+            return is_pub || !public_only;
         }
         self.ensure_usingnamespaces(cid);
         let ns_list = self.containers[cid.0 as usize].usingnamespaces.clone();
         for nsty in ns_list {
             if let Some(ncid) = self.types.container_id_of(nsty)
-                && self.container_has_decl(ncid, name)
+                && self.has_decl_in(ncid, name, public_only)
             {
                 return true;
             }

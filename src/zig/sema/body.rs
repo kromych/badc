@@ -1028,6 +1028,12 @@ impl<'a> FnAnalyzer<'a> {
                 let init_hir = (vd.init)
                     .filter(|_| !failed)
                     .map(|ie| self.check_expr(ie, explicit_ty));
+                // An initializer that does not complete ends the block, as an
+                // expression statement of type `noreturn` does.
+                if let Some(h) = init_hir.as_ref().filter(|h| h.ty == TypeId::NORETURN) {
+                    out.push(HirStmt::Expr(h.clone()));
+                    return;
+                }
                 let raw_ty = explicit_ty
                     .or_else(|| init_hir.as_ref().map(|h| h.ty))
                     .unwrap_or(TypeId::VOID);

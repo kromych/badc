@@ -5060,3 +5060,28 @@ pub fn main() u8 {
         42,
     );
 }
+
+/// A declaration whose initializer does not complete ends its block: what
+/// follows is not analyzed, as after a `noreturn` expression statement.
+#[test]
+fn a_declaration_whose_initializer_returns_ends_the_block() {
+    run_zig_both(
+        r#"
+const Options = struct {
+    const hook: ?*const fn () u8 = null;
+};
+fn get() u8 {
+    const f = Options.hook orelse return 40;
+    return f();
+}
+fn unwrap(x: ?u8) u8 {
+    const v = x orelse return 2;
+    return v;
+}
+pub fn main() u8 {
+    return get() + unwrap(null);
+}
+"#,
+        42,
+    );
+}

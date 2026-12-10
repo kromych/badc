@@ -184,6 +184,21 @@ impl Sema {
         cv.val.as_int()
     }
 
+    /// The sentinel `expr` of a sequence of `elem`, as the integer that
+    /// represents it: an enum literal is its tag's value.
+    pub fn eval_sentinel(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        env: &BTreeMap<String, TypedComptime>,
+        expr: ExprId,
+        elem: TypeId,
+    ) -> Option<i128> {
+        let cv = self.eval_comptime_expr(file, cid, env, expr, Some(elem))?;
+        let span = self.files[file.0 as usize].ast.expr(expr).span;
+        self.coerce_comptime(file, span, cv, elem).val.as_int()
+    }
+
     pub fn eval_comptime_usize(
         &mut self,
         file: FileId,
@@ -467,7 +482,7 @@ impl Sema {
                     .map(|a| a as u32);
                 let sentinel = pt
                     .sentinel
-                    .and_then(|e| self.eval_comptime_int(file, cid, env, e));
+                    .and_then(|e| self.eval_sentinel(file, cid, env, e, child));
                 self.types.intern_ptr(PtrTypeInfo {
                     size: pt.size,
                     is_const: pt.is_const,
@@ -487,7 +502,7 @@ impl Sema {
                 let len_val = len.map_or(0, |le| {
                     self.eval_comptime_usize(file, cid, env, le).unwrap_or(0)
                 });
-                let sent = sentinel.and_then(|e| self.eval_comptime_int(file, cid, env, e));
+                let sent = sentinel.and_then(|e| self.eval_sentinel(file, cid, env, e, child_ty));
                 self.types.intern_array(len_val, child_ty, sent)
             }
             ExprKind::ErrorUnion { err, payload } => {
@@ -2153,6 +2168,12 @@ impl Sema {
         if let Some(flow) = self.eval_vector_binary(file, span, op, &lv, &rv) {
             return flow;
         }
+        if op == BinaryOp::Sub
+            && matches!(self.types.get(lv.ty), TypeKind::Pointer(_))
+            && matches!(self.types.get(rv.ty), TypeKind::Pointer(_))
+        {
+            return self.eval_ptr_diff(file, span, &lv, &rv);
+        }
 
         // Error set merge: `E1 || E2`.
         if op == BinaryOp::ErrorMerge {
@@ -2174,12 +2195,6 @@ impl Sema {
             }
             let merged = self.types.intern_error_set(names);
             return EvalFlow::Value(TypedComptime::new(TypeId::TYPE, ComptimeVal::Type(merged)));
-        }
-        if op == BinaryOp::Sub
-            && matches!(self.types.get(lv.ty), TypeKind::Pointer(_))
-            && matches!(self.types.get(rv.ty), TypeKind::Pointer(_))
-        {
-            return self.eval_ptr_diff(file, span, &lv, &rv);
         }
 
         // Array concatenation `++` and repetition `**`: an array, or a constant
@@ -3157,7 +3172,7 @@ impl Sema {
             let Some(child_ty) = self.eval_type_expr(file, cid, &env, child) else {
                 return EvalFlow::Err;
             };
-            let sent = sentinel.and_then(|s| self.eval_comptime_int(file, cid, &env, s));
+            let sent = sentinel.and_then(|s| self.eval_sentinel(file, cid, &env, s, child_ty));
             let arr_ty = self.types.intern_array(fields.len() as u64, child_ty, sent);
             let mut elems = Vec::with_capacity(fields.len());
             for f in fields {

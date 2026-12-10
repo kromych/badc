@@ -4693,3 +4693,26 @@ pub fn main() u8 {
         42,
     );
 }
+
+/// A sentinel takes the element type: an enum literal is that enum's value.
+#[test]
+fn an_enum_literal_sentinel_is_the_enum_value() {
+    run_zig_both(
+        r#"
+const Number = enum { one, two, sentinel };
+fn f() bool {
+    var ptr: [*:.sentinel]const Number = &[_:.sentinel]Number{ .one, .two, .two, .one };
+    _ = &ptr;
+    return ptr[4] == .sentinel;
+}
+pub fn main() u8 {
+    if (!f()) return 1;
+    if (!comptime f()) return 2;
+    const a = [_:.two]Number{.one};
+    if (a[1] != .two) return 3;
+    return 42;
+}
+"#,
+        42,
+    );
+}

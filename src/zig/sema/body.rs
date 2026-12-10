@@ -3814,8 +3814,16 @@ impl<'a> FnAnalyzer<'a> {
         let lo_raw = self.check_expr(start_expr, Some(TypeId::USIZE));
         let lo = self.coerce_hir(lo_raw, TypeId::USIZE);
         let env = self.current_comptime_env();
-        let sent =
-            sentinel_expr.and_then(|s| self.sema.eval_comptime_int(self.file, self.cid, &env, s));
+        let elem = match self.sema.types.get(base.ty) {
+            TypeKind::Array(a) => a.child,
+            TypeKind::Pointer(p) => match self.sema.types.get(p.child) {
+                TypeKind::Array(a) if p.size == PtrSize::One => a.child,
+                _ => p.child,
+            },
+            _ => TypeId::U8,
+        };
+        let (file, cid) = (self.file, self.cid);
+        let sent = sentinel_expr.and_then(|s| self.sema.eval_sentinel(file, cid, &env, s, elem));
 
         // The pointer the slice goes through, or the array place it takes.
         let attrs = match self.sema.types.pointee_place(base.ty) {
@@ -4555,8 +4563,8 @@ impl<'a> FnAnalyzer<'a> {
                 .sema
                 .eval_type_expr(self.file, self.cid, &env, child)
                 .unwrap_or(TypeId::U8);
-            let sent =
-                sentinel.and_then(|s| self.sema.eval_comptime_int(self.file, self.cid, &env, s));
+            let (file, cid) = (self.file, self.cid);
+            let sent = sentinel.and_then(|s| self.sema.eval_sentinel(file, cid, &env, s, child_ty));
             let arr_ty = self
                 .sema
                 .types

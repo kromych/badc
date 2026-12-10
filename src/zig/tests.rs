@@ -1504,6 +1504,66 @@ pub fn main() u8 {
     );
 }
 
+/// `if (eu) |*v|` binds `v` to a pointer into the error union's payload.
+#[test]
+fn an_error_union_pointer_capture_points_into_the_operand() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var a: anyerror!usize = 3;
+    _ = &a;
+    const p = if (a) |*v| v else |_| return 1;
+    comptime @import("std").debug.assert(@TypeOf(p) == *usize);
+    p.* += 1;
+    if (a) |*v| v.* *= 10 else |_| return 2;
+    return @intCast(a catch 0);
+}
+"#,
+        40,
+    );
+}
+
+/// Under `&`, each branch of an `if`, each prong of a `switch` and each
+/// `break` operand of a labeled block yields a pointer to its own place.
+#[test]
+fn address_of_a_branching_expression_reaches_each_branch_place() {
+    run_zig_both(
+        r#"
+const assert = @import("std").debug.assert;
+fn run(sel: u8) !u8 {
+    var a: anyerror!usize = 0;
+    _ = &a;
+    const ptr = &(if (a) |*v| v.* else |e| switch (e) {
+        else => return e,
+    });
+    comptime assert(@TypeOf(ptr) == *usize);
+    ptr.* += 1;
+    var x: u8 = 10;
+    var y: u8 = 20;
+    const p = &(switch (sel) {
+        0 => x,
+        else => y,
+    });
+    comptime assert(@TypeOf(p) == *u8);
+    p.* += 1;
+    const q = &(blk: {
+        if (sel == 0) break :blk y;
+        break :blk x;
+    });
+    comptime assert(@TypeOf(q) == *u8);
+    q.* += 2;
+    const r = &(if (sel == 0) x else y);
+    r.* += 4;
+    return x + y + @as(u8, @intCast(a catch 0));
+}
+pub fn main() u8 {
+    return run(0) catch 255;
+}
+"#,
+        38,
+    );
+}
+
 #[test]
 fn overlapping_array_assignment_reads_the_source_first() {
     run_zig_both(
@@ -5737,23 +5797,4 @@ test f {}
             expected
         );
     }
-}
-
-/// `if (eu) |*v|` binds `v` to a pointer into the error union's payload.
-#[test]
-fn an_error_union_pointer_capture_points_into_the_operand() {
-    run_zig_both(
-        r#"
-pub fn main() u8 {
-    var a: anyerror!usize = 3;
-    _ = &a;
-    const p = if (a) |*v| v else |_| return 1;
-    comptime @import("std").debug.assert(@TypeOf(p) == *usize);
-    p.* += 1;
-    if (a) |*v| v.* *= 10 else |_| return 2;
-    return @intCast(a catch 0);
-}
-"#,
-        40,
-    );
 }

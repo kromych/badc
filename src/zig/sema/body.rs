@@ -2,7 +2,7 @@
 //! `inline` unrolling, `defer`/`errdefer` lowering, and HIR construction.
 
 use alloc::boxed::Box;
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec;
@@ -58,6 +58,8 @@ struct Scope {
     break_ty: Option<TypeId>,
     /// A `break` targets this scope.
     broken: bool,
+    /// The labeled block is under `&`: a `break` operand is taken by reference.
+    break_ref: bool,
 }
 
 impl Scope {
@@ -73,6 +75,7 @@ impl Scope {
             is_loop: false,
             break_ty: None,
             broken: false,
+            break_ref: false,
         }
     }
 }
@@ -87,6 +90,12 @@ pub struct FnAnalyzer<'a> {
     pub locals: Vec<HirLocal>,
     scopes: Vec<Scope>,
     wide_int_reported: bool,
+    /// The branch values and `break` operands of an `if`, `switch` or
+    /// labeled block under `&`, each checked as `&value`, as Zig's `ref`
+    /// result location reaches them.
+    ref_results: BTreeSet<ExprId>,
+    /// The next labeled block is under `&`.
+    block_by_ref: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -113,6 +122,8 @@ pub fn analyze_body_expr(
         locals: Vec::new(),
         scopes: vec![Scope::new()],
         wide_int_reported: false,
+        ref_results: BTreeSet::new(),
+        block_by_ref: false,
     };
 
     let mut params = Vec::with_capacity(runtime_params.len());
@@ -1528,6 +1539,12 @@ impl<'a> FnAnalyzer<'a> {
     }
 
     fn check_expr(&mut self, expr_id: ExprId, target_ty: Option<TypeId>) -> HirExpr {
+        if self.ref_results.remove(&expr_id) {
+            let span = self.sema.files[self.file.0 as usize].ast.expr(expr_id).span;
+            let h = self.check_unary(UnaryOp::AddrOf, expr_id, target_ty, span);
+            self.ref_results.insert(expr_id);
+            return h;
+        }
         let h = self.check_expr_kind(expr_id, target_ty);
         if let TypeKind::Int { bits, .. } = *self.sema.types.get(h.ty)
             && bits > 128
@@ -2058,6 +2075,28 @@ impl<'a> FnAnalyzer<'a> {
                     span,
                 };
             }
+            let ref_results = match &self.sema.files[self.file.0 as usize].ast.expr(operand).kind {
+                ExprKind::If {
+                    then_expr,
+                    else_expr: Some(else_expr),
+                    ..
+                } => Some(vec![*then_expr, *else_expr]),
+                ExprKind::Switch { prongs, .. } => Some(prongs.iter().map(|p| p.body).collect()),
+                ExprKind::Block { label: Some(_), .. } => Some(Vec::new()),
+                _ => None,
+            };
+            if let Some(results) = ref_results {
+                let added: Vec<ExprId> = (results.into_iter())
+                    .filter(|&e| self.ref_results.insert(e))
+                    .collect();
+                self.block_by_ref = true;
+                let h = self.check_expr(operand, target_ty);
+                self.block_by_ref = false;
+                for e in added {
+                    self.ref_results.remove(&e);
+                }
+                return h;
+            }
             let ptr_target = self.unwrap_rls_target(target_ty);
             let inner_target = ptr_target.and_then(|t| match self.sema.types.get(t).clone() {
                 TypeKind::Pointer(p) if p.size == PtrSize::One => Some(p.child),
@@ -2162,6 +2201,10 @@ impl<'a> FnAnalyzer<'a> {
                 } => self.check_field_as(base, &name, inner_target, fspan, true),
                 _ => self.check_expr(operand, inner_target),
             };
+            // A branch that does not complete yields no place.
+            if inner.ty == TypeId::NORETURN {
+                return inner;
+            }
             let child_ty = self.runtime_type_of(&inner);
             let inner = self.coerce_hir(inner, child_ty);
             let is_const = ptr_target.is_some_and(
@@ -4847,11 +4890,13 @@ impl<'a> FnAnalyzer<'a> {
         target_ty: Option<TypeId>,
         span: Span,
     ) -> HirExpr {
+        let by_ref = core::mem::take(&mut self.block_by_ref);
         let lid = label.map(|_| self.sema.fresh_label());
         let mut sc = Scope::new();
         if let (Some(name), Some(id)) = (label, lid) {
             sc.label = Some((String::from(name), id));
             sc.break_ty = target_ty;
+            sc.break_ref = by_ref;
         }
         self.scopes.push(sc);
         let mut hir_stmts = Vec::new();
@@ -7911,7 +7956,11 @@ impl<'a> FnAnalyzer<'a> {
         let target_ty = self.scopes[sidx].break_ty;
         self.scopes[sidx].broken = true;
         let val = value.map(|ve| {
+            let by_ref = self.scopes[sidx].break_ref && self.ref_results.insert(ve);
             let h = self.check_operand(ve, target_ty, comptime);
+            if by_ref {
+                self.ref_results.remove(&ve);
+            }
             let bty = match self.scopes[sidx].break_ty {
                 Some(prev) => self.sema.peer_type(prev, h.ty),
                 None => self.runtime_type_of(&h),

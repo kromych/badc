@@ -29,6 +29,29 @@ pub enum ComptimePathStep {
         start: usize,
         len: usize,
     },
+    /// The value as the only element of an array: where `*T` coerced to `*[1]T`.
+    Single,
+}
+
+/// `path` with each `Single` step resolved: followed by element 0 it is the
+/// value itself; whether a whole one-element array is left at the end.
+fn resolve_single(path: &[ComptimePathStep]) -> Option<(Vec<ComptimePathStep>, bool)> {
+    let mut out = Vec::with_capacity(path.len());
+    let mut it = path.iter().peekable();
+    while let Some(step) = it.next() {
+        if *step != ComptimePathStep::Single {
+            out.push(step.clone());
+            continue;
+        }
+        match it.next() {
+            Some(ComptimePathStep::Index(0)) => {}
+            Some(ComptimePathStep::Range { start: 0, len: 1 }) | None if it.peek().is_none() => {
+                return Some((out, true));
+            }
+            _ => return None,
+        }
+    }
+    Some((out, false))
 }
 
 #[derive(Debug, Clone)]
@@ -357,6 +380,16 @@ impl ComptimeHeap {
     }
 
     pub fn read_path(&self, slot: u32, path: &[ComptimePathStep]) -> Option<ComptimeVal> {
+        let (path, single) = resolve_single(path)?;
+        let v = self.read_resolved(slot, &path)?;
+        Some(if single {
+            ComptimeVal::Array(vec![v])
+        } else {
+            v
+        })
+    }
+
+    fn read_resolved(&self, slot: u32, path: &[ComptimePathStep]) -> Option<ComptimeVal> {
         let mut cur = self.read_slot(slot)?;
         for step in path {
             match (cur, step) {
@@ -391,6 +424,16 @@ impl ComptimeHeap {
     }
 
     pub fn write_path(&mut self, slot: u32, path: &[ComptimePathStep], val: ComptimeVal) -> bool {
+        let Some((path, single)) = resolve_single(path) else {
+            return false;
+        };
+        let val = match val {
+            ComptimeVal::Array(mut v) if single && v.len() == 1 => v.remove(0),
+            ComptimeVal::Bytes(b) if single && b.len() == 1 => ComptimeVal::Int(i128::from(b[0])),
+            _ if single => return false,
+            v => v,
+        };
+        let path = path.as_slice();
         let Some((_, root)) = self.slots.get_mut(slot as usize) else {
             return false;
         };

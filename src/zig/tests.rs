@@ -4508,3 +4508,25 @@ pub fn main() u8 {
         42,
     );
 }
+
+/// At comptime `*T` coerced to `*[1]T` points at the value as the only
+/// element of an array: reads and stores through it reach the value.
+#[test]
+fn a_comptime_pointer_to_one_value_coerces_to_a_pointer_to_one_element() {
+    run_zig_both(
+        r#"
+fn f() u8 {
+    var byte: u8 = 100;
+    const slice = @as(*[1]u8, &byte)[0..];
+    slice[0] += 1;
+    const p: *[1]u8 = &byte;
+    p[0] += 1;
+    return byte + p.len;
+}
+pub fn main() u8 {
+    return comptime f() - 61;
+}
+"#,
+        42,
+    );
+}

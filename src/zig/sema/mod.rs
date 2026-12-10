@@ -2281,6 +2281,22 @@ impl Sema {
                             ComptimeVal::Ptr(ComptimePtr::Const { val, ty }),
                         );
                     }
+                    if let ComptimeVal::Ptr(ComptimePtr::Slot { slot, path, offset }) = &src.val
+                        && let TypeKind::Pointer(sp) = self.types.get(src.ty)
+                        && sp.size == PtrSize::One
+                        && !matches!(self.types.get(sp.child), TypeKind::Array(_))
+                        && let TypeKind::Array(a) = self.types.get(dp.child)
+                        && (a.len, a.child) == (1, sp.child)
+                    {
+                        let mut path = path.clone();
+                        path.push(comptime_val::ComptimePathStep::Single);
+                        let ptr = ComptimePtr::Slot {
+                            slot: *slot,
+                            path,
+                            offset: *offset,
+                        };
+                        return TypedComptime::new(dst_ty, ComptimeVal::Ptr(ptr));
+                    }
                     return TypedComptime::new(dst_ty, src.val);
                 }
             }

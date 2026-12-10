@@ -2276,7 +2276,8 @@ impl<'a> FnAnalyzer<'a> {
             }
             _ => {}
         }
-        let rty = if hop == HirUnaryOp::Not {
+        let is_vector = matches!(self.sema.types.get(inner.ty), TypeKind::Vector(_));
+        let rty = if hop == HirUnaryOp::Not && !is_vector {
             TypeId::BOOL
         } else {
             inner.ty

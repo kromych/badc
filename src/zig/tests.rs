@@ -1579,6 +1579,28 @@ pub fn main() u8 {
     );
 }
 
+/// `!v` of a vector of `bool` negates each element and keeps the vector type.
+#[test]
+fn not_of_a_bool_vector_is_a_bool_vector() {
+    run_zig_both(
+        r#"
+const c: @Vector(2, bool) = .{ true, false };
+const d = !c;
+pub fn main() u8 {
+    var x: @Vector(4, bool) = .{ true, false, true, false };
+    _ = &x;
+    const y = !x;
+    if (@TypeOf(y) != @Vector(4, bool) or @TypeOf(d) != @Vector(2, bool)) return 1;
+    const a: [4]bool = y;
+    if (a[0] or !a[1] or a[2] or !a[3]) return 2;
+    if (d[0] or !d[1]) return 3;
+    return 0;
+}
+"#,
+        0,
+    );
+}
+
 /// `p - q` of two pointers is the `usize` count of elements between them, of
 /// the child type or of the array a single pointer points to.
 #[test]

@@ -1976,8 +1976,9 @@ impl Sema {
         op: UnaryOp,
         val: TypedComptime,
     ) -> EvalFlow {
+        let is_vector = matches!(self.types.get(val.ty), TypeKind::Vector(_));
         if matches!(val.val, ComptimeVal::RuntimeValue) {
-            let res_ty = if op == UnaryOp::Not {
+            let res_ty = if op == UnaryOp::Not && !is_vector {
                 TypeId::BOOL
             } else {
                 val.ty
@@ -1991,6 +1992,15 @@ impl Sema {
                         TypeId::BOOL,
                         ComptimeVal::Bool(!b),
                     ));
+                }
+                if let ComptimeVal::Vector(elems) = &val.val
+                    && is_vector
+                {
+                    let not = |e: &ComptimeVal| e.as_bool().map(|b| ComptimeVal::Bool(!b));
+                    if let Some(out) = elems.iter().map(not).collect::<Option<Vec<_>>>() {
+                        let v = ComptimeVal::Vector(out);
+                        return EvalFlow::Value(TypedComptime::new(val.ty, v));
+                    }
                 }
                 EvalFlow::Err
             }

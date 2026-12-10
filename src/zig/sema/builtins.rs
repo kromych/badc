@@ -1073,18 +1073,24 @@ impl Sema {
                     }
                 }
                 TypeKind::Union(u) => {
+                    // A field of a tagged union type names its tag value;
+                    // one with no payload is also a value of the union.
                     if let Some((idx, f)) =
                         u.fields.iter().enumerate().find(|(_, f)| f.name == fname)
-                        && f.ty == TypeId::VOID
                     {
-                        return Some(TypedComptime::new(
-                            target_t,
-                            ComptimeVal::Union {
-                                field_idx: idx,
-                                tag_val: f.tag_val,
-                                payload: Box::new(ComptimeVal::Void),
-                            },
-                        ));
+                        if f.ty == TypeId::VOID {
+                            return Some(TypedComptime::new(
+                                target_t,
+                                ComptimeVal::Union {
+                                    field_idx: idx,
+                                    tag_val: f.tag_val,
+                                    payload: Box::new(ComptimeVal::Void),
+                                },
+                            ));
+                        }
+                        if let Some(tag) = u.tag_ty {
+                            return Some(TypedComptime::new(tag, ComptimeVal::Int(f.tag_val)));
+                        }
                     }
                 }
                 TypeKind::ErrorSet(names) => {

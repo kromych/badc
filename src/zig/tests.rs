@@ -2797,3 +2797,27 @@ pub fn main() u8 {
         42,
     );
 }
+
+#[test]
+fn a_field_of_a_tagged_union_type_is_its_tag_value() {
+    run_zig_both(
+        r#"
+const U = union(enum) { One: void, Two: bool, Three: u32 };
+fn pick(u: U) u32 {
+    return switch (u) {
+        U.One => 1,
+        U.Two => |x| if (x) 2 else 0,
+        U.Three => |n| n,
+    };
+}
+pub fn main() u8 {
+    if (pick(.{ .One = {} }) != 1 or pick(.{ .Two = true }) != 2 or pick(.{ .Three = 30 }) != 30) return 1;
+    if (@field(U, "Two") != U.Two or U.Three != .Three) return 2;
+    const t: @typeInfo(U).@"union".tag_type.? = U.Three;
+    if (t != .Three) return 3;
+    return 42;
+}
+"#,
+        42,
+    );
+}

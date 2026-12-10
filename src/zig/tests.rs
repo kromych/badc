@@ -3084,3 +3084,29 @@ pub fn main() u8 {
         42,
     );
 }
+
+#[test]
+fn field_parent_ptr_of_a_union_field_is_the_union() {
+    run_zig_both(
+        r#"
+const C = union(enum) { a: bool, b: f32, c: struct { u8 }, d: i32 };
+pub fn main() u8 {
+    var c: C = .{ .d = 7 };
+    _ = &c;
+    const pc: *C = @alignCast(@fieldParentPtr("d", &c.d));
+    if (pc != &c) return 1;
+    const k: C = .{ .a = true };
+    const pk: *const C = @alignCast(@fieldParentPtr("a", &k.a));
+    return if (pk == &k) 42 else 2;
+}
+"#,
+        42,
+    );
+    let errs = compile_errors(
+        "const S = struct { a: u8 };\npub fn main() u8 { var s = S{ .a = 1 }; const p: *S = @fieldParentPtr(\"b\", &s.a); return p.a; }",
+    );
+    assert!(
+        errs.iter().any(|e| e.message.contains("has no field `b`")),
+        "{errs:?}"
+    );
+}

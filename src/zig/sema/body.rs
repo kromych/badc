@@ -7572,14 +7572,26 @@ impl<'a> FnAnalyzer<'a> {
                     TypeKind::Pointer(p) => p.child,
                     _ => dst,
                 };
+                if let Some(c) = self.sema.types.container_id_of(parent_ty) {
+                    self.sema.ensure_container_fields(c);
+                }
+                // A union's fields all start at its payload.
                 let offset = match self.sema.types.get(parent_ty) {
-                    TypeKind::Struct(s) => s
+                    TypeKind::Struct(s) => {
+                        s.fields.iter().find(|f| f.name == fname).map(|f| f.offset)
+                    }
+                    TypeKind::Union(u) => u
                         .fields
                         .iter()
-                        .find(|f| f.name == fname)
-                        .map(|f| f.offset as i64)
-                        .unwrap_or(0),
-                    _ => 0,
+                        .any(|f| f.name == fname)
+                        .then_some(u.payload_offset),
+                    _ => None,
+                };
+                let Some(offset) = offset.map(|o| o as i64) else {
+                    let tname = self.sema.types.type_name(parent_ty);
+                    let msg = format!("type `{tname}` has no field `{fname}`");
+                    self.sema.err(self.file, span, msg);
+                    return self.void_expr(span);
                 };
                 HirExpr {
                     kind: HirExprKind::PtrByteOffset {

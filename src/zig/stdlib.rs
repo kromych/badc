@@ -2471,7 +2471,113 @@ pub const fmt = struct {
             @memcpy(out[0..s.len], s);
             return s.len;
         }
+        if (info == .float or info == .comptime_float) return formatFloat(out, spec, val);
         return 0;
+    }
+
+    fn copyOut(out: []u8, s: []const u8) BufPrintError!usize {
+        if (s.len > out.len) return error.NoSpaceLeft;
+        @memcpy(out[0..s.len], s);
+        return s.len;
+    }
+
+    /// `val` in decimal (`d`) or scientific notation, with the digits of a
+    /// precision `.N` or else the fewest that read back as `val`.
+    fn formatFloat(out: []u8, spec: []const u8, val: anytype) BufPrintError!usize {
+        const T = @TypeOf(val);
+        const v: f64 = val;
+        if (v != v) return copyOut(out, "nan");
+        if (v == math.inf(f64)) return copyOut(out, "inf");
+        if (v == -math.inf(f64)) return copyOut(out, "-inf");
+        const decimal = spec.len > 0 and spec[0] == 'd';
+        var prec: ?usize = null;
+        if (mem.indexOfScalar(u8, spec, '.')) |dot| {
+            var p: usize = 0;
+            var i = dot + 1;
+            while (i < spec.len and spec[i] >= '0' and spec[i] <= '9') : (i += 1) p = p * 10 + (spec[i] - '0');
+            prec = p;
+        }
+        var tmp: [400]u8 = undefined;
+        if (prec != null and decimal) {
+            const n = c.snprintf(&tmp, tmp.len, "%.*f", @as(c_int, @intCast(prec.?)), v);
+            if (n < 0 or n >= tmp.len) return error.NoSpaceLeft;
+            return copyOut(out, tmp[0..@intCast(n)]);
+        }
+        // `tmp` holds `[-]d[.ddd]e(+|-)dd`.
+        var len: usize = 0;
+        var p: c_int = if (prec) |pr| @as(c_int, @intCast(pr)) + 1 else 1;
+        while (p <= 17) : (p += 1) {
+            const n = c.snprintf(&tmp, tmp.len, "%.*e", p - 1, v);
+            if (n < 0 or n >= tmp.len) return error.NoSpaceLeft;
+            len = @intCast(n);
+            if (prec != null) break;
+            const back = c.strtod(@ptrCast(&tmp), null);
+            const same = if (T == f16 or T == f32) @as(T, @floatCast(back)) == val else back == v;
+            if (same) break;
+        }
+        const s = tmp[0..len];
+        var digits: [24]u8 = undefined;
+        var nd: usize = 0;
+        var i: usize = 0;
+        const neg = s[0] == '-';
+        if (neg) i = 1;
+        while (s[i] != 'e') : (i += 1) {
+            if (s[i] == '.') continue;
+            digits[nd] = s[i];
+            nd += 1;
+        }
+        const exp_neg = s[i + 1] == '-';
+        var e: i32 = 0;
+        i += 2;
+        while (i < len) : (i += 1) e = e * 10 + @as(i32, s[i] - '0');
+        if (exp_neg) e = -e;
+        var buf: [400]u8 = undefined;
+        var o: usize = 0;
+        if (neg) {
+            buf[o] = '-';
+            o += 1;
+        }
+        if (!decimal) {
+            buf[o] = digits[0];
+            o += 1;
+            if (nd > 1) {
+                buf[o] = '.';
+                o += 1;
+                @memcpy(buf[o .. o + nd - 1], digits[1..nd]);
+                o += nd - 1;
+            }
+            buf[o] = 'e';
+            o += 1;
+            const en = c.snprintf(buf[o..].ptr, buf.len - o, "%d", @as(c_int, e));
+            o += @intCast(en);
+            return copyOut(out, buf[0..o]);
+        }
+        if (e < 0) {
+            const zeros: usize = @intCast(-e - 1);
+            if (o + 2 + zeros + nd > buf.len) return error.NoSpaceLeft;
+            buf[o] = '0';
+            buf[o + 1] = '.';
+            o += 2;
+            @memset(buf[o .. o + zeros], '0');
+            o += zeros;
+            @memcpy(buf[o .. o + nd], digits[0..nd]);
+            o += nd;
+            return copyOut(out, buf[0..o]);
+        }
+        const int_len: usize = @intCast(e + 1);
+        if (o + int_len + 1 + nd > buf.len) return error.NoSpaceLeft;
+        var k: usize = 0;
+        while (k < int_len) : (k += 1) {
+            buf[o] = if (k < nd) digits[k] else '0';
+            o += 1;
+        }
+        if (nd > int_len) {
+            buf[o] = '.';
+            o += 1;
+            @memcpy(buf[o .. o + nd - int_len], digits[int_len..nd]);
+            o += nd - int_len;
+        }
+        return copyOut(out, buf[0..o]);
     }
 
     pub fn bytesToHex(input: []const u8, case: Case) [16]u8 {

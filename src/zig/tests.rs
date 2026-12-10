@@ -2497,3 +2497,24 @@ pub fn main() u8 {
         42,
     );
 }
+
+#[test]
+fn std_fmt_formats_floats() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+pub fn main() u8 {
+    var x: f32 = 0.1;
+    var y: f64 = -1234.5e10;
+    var w: f64 = 1.5e-7;
+    var h: f16 = 0.3;
+    _ = .{ &x, &y, &w, &h };
+    var buf: [128]u8 = undefined;
+    const s = std.fmt.bufPrint(&buf, "{d} {d} {d} {d} {d:.2} {e} {d} {d}", .{ x, y, w, h, @as(f64, 2.719), y, @as(f64, 100.0), std.math.inf(f64) }) catch return 1;
+    if (!std.mem.eql(u8, s, "0.1 -12345000000000 0.00000015 0.3 2.72 -1.2345e13 100 inf")) return 2;
+    return 42;
+}
+"#,
+        42,
+    );
+}

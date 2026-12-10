@@ -1387,13 +1387,31 @@ impl<'a> FnAnalyzer<'a> {
                 if let Some(bcid) = self.sema.types.container_id_of(b.ty) {
                     self.sema.ensure_container_fields(bcid);
                 }
-                // Tuple indexing with comptime index `tuple[0]` -> `Field { field_idx: 0 }`
+                // A tuple's fields have their own types and comptime fields have no
+                // storage, so its index is a comptime-known field number.
                 if let TypeKind::Struct(s) = self.sema.types.get(b.ty).clone()
                     && s.is_tuple
-                    && let Some(cv) = self.try_eval_comptime(index, None)
                 {
-                    let idx = cv.val.as_int().unwrap_or(0) as usize;
-                    return self.struct_field_read(b, &s, idx, span);
+                    let len = s.fields.len();
+                    match self
+                        .try_eval_comptime(index, None)
+                        .and_then(|cv| cv.val.as_int())
+                    {
+                        Some(i) if (0..len as i128).contains(&i) => {
+                            return self.struct_field_read(b, &s, i as usize, span);
+                        }
+                        Some(i) => self.sema.err(
+                            self.file,
+                            span,
+                            format!("index {i} outside tuple of length {len}"),
+                        ),
+                        None => self.sema.err(
+                            self.file,
+                            span,
+                            "a tuple index must be a comptime-known integer",
+                        ),
+                    }
+                    return self.void_expr(span);
                 }
                 let idx_raw = self.check_expr(index, Some(TypeId::USIZE));
                 let idx = self.coerce_hir(idx_raw, TypeId::USIZE);
@@ -1404,7 +1422,14 @@ impl<'a> FnAnalyzer<'a> {
                         TypeKind::Array(a) if p.size == PtrSize::One => a.child,
                         _ => p.child,
                     },
-                    _ => TypeId::U8,
+                    _ => {
+                        if b.ty != TypeId::VOID {
+                            let name = self.sema.types.type_name(b.ty);
+                            let msg = format!("type `{name}` does not support indexing");
+                            self.sema.err(self.file, span, msg);
+                        }
+                        return self.void_expr(span);
+                    }
                 };
                 HirExpr {
                     kind: HirExprKind::Index {

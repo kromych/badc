@@ -2085,3 +2085,27 @@ pub fn main() u8 {
         42,
     );
 }
+
+#[test]
+fn a_tuple_index_is_a_comptime_known_field_number() {
+    for (src, msg) in [
+        (
+            "fn get(args: anytype, i: usize) u8 { return args[i]; }\npub fn main() u8 { var i: usize = 1; _ = &i; return get(.{ @as(u8, 4), @as(u8, 2) }, i); }",
+            "a tuple index must be a comptime-known integer",
+        ),
+        (
+            "pub fn main() u8 { const t = .{ @as(u8, 4), @as(u8, 2) }; return t[2]; }",
+            "index 2 outside tuple of length 2",
+        ),
+        (
+            "const S = struct { a: u8 };\npub fn main() u8 { var s: S = .{ .a = 1 }; _ = &s; return s[0]; }",
+            "` does not support indexing",
+        ),
+    ] {
+        let errs = compile_errors(src);
+        assert!(
+            errs.iter().any(|e| e.message.ends_with(msg)),
+            "{src}: {errs:?}"
+        );
+    }
+}

@@ -2010,7 +2010,17 @@ impl<'a> FnAnalyzer<'a> {
             {
                 return h;
             }
-            let inner = self.check_expr(operand, inner_target);
+            let inner = match self.sema.files[self.file.0 as usize]
+                .ast
+                .expr(operand)
+                .clone()
+            {
+                Expr {
+                    kind: ExprKind::Field { base, name },
+                    span: fspan,
+                } => self.check_field_as(base, &name, inner_target, fspan, true),
+                _ => self.check_expr(operand, inner_target),
+            };
             let child_ty = self.runtime_type_of(&inner);
             let inner = self.coerce_hir(inner, child_ty);
             let is_const = ptr_target.is_some_and(
@@ -3278,6 +3288,19 @@ impl<'a> FnAnalyzer<'a> {
         target_ty: Option<TypeId>,
         span: Span,
     ) -> HirExpr {
+        self.check_field_as(base_expr, fname, target_ty, span, false)
+    }
+
+    /// `base.fname`; as a `place` (the operand of `&`) a field with run-time
+    /// values stays a place in its container even when its value is known.
+    fn check_field_as(
+        &mut self,
+        base_expr: ExprId,
+        fname: &str,
+        target_ty: Option<TypeId>,
+        span: Span,
+        place: bool,
+    ) -> HirExpr {
         // First check if `base_expr` is a comptime type / namespace (e.g. `std.math.pi`, `MyEnum.foo`)
         // or a comptime value (e.g. `f.value` on `std.builtin.Type.EnumField` in `inline for`).
         if let Some(cv) = self.try_eval_comptime(base_expr, None) {
@@ -3305,14 +3328,15 @@ impl<'a> FnAnalyzer<'a> {
                     .sema
                     .eval_comptime_field_access(self.file, self.cid, cv, fname, span)
                 && (self.sema.types.is_comptime_only(val.ty)
-                    || matches!(
-                        val.val,
-                        ComptimeVal::Int(_)
-                            | ComptimeVal::Float(_)
-                            | ComptimeVal::Bool(_)
-                            | ComptimeVal::Type(_)
-                            | ComptimeVal::EnumLiteral(_)
-                    ))
+                    || !place
+                        && matches!(
+                            val.val,
+                            ComptimeVal::Int(_)
+                                | ComptimeVal::Float(_)
+                                | ComptimeVal::Bool(_)
+                                | ComptimeVal::Type(_)
+                                | ComptimeVal::EnumLiteral(_)
+                        ))
             {
                 return self.comptime_to_hir(val, target_ty, span);
             }

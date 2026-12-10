@@ -3065,3 +3065,22 @@ pub fn main() u8 {
         42,
     );
 }
+
+#[test]
+fn the_address_of_a_field_of_a_constant_is_inside_the_constant() {
+    run_zig_both(
+        r#"
+const S = struct { a: u8, b: u8 };
+pub fn main() u8 {
+    const c = S{ .a = 1, .b = 2 };
+    const pb = &c.b;
+    if (pb != &c.b) return 1;
+    if (@intFromPtr(pb) - @intFromPtr(&c) != @offsetOf(S, "b")) return 2;
+    const pc: *const S = @fieldParentPtr("b", pb);
+    if (pc != &c or pb.* != 2) return 3;
+    return 42;
+}
+"#,
+        42,
+    );
+}

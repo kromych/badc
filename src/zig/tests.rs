@@ -1772,6 +1772,86 @@ pub fn main() void {
     );
 }
 
+/// Slicing with comptime-known bounds gives a pointer to an array, at
+/// comptime as at run time, with the place's alignment and qualifiers, and
+/// the sequence's sentinel when the slice ends at its length.
+#[test]
+fn slicing_with_comptime_known_bounds_gives_a_pointer_to_an_array() {
+    run_zig_both(
+        r#"
+var g: [4]u32 align(16) = .{ 1, 2, 3, 4 };
+var z: [3:0]u8 = .{ 1, 2, 3 };
+fn sum(s: []const u32) u32 {
+    var t: u32 = 0;
+    for (s) |x| t += x;
+    return t;
+}
+pub fn main() u8 {
+    const c = [_]u8{ 5, 6, 7 };
+    const v: *volatile [4]u32 = &g;
+    const s: []const u8 = "hello";
+    if (@TypeOf(g[0..2]) != *align(16) [2]u32) return 1;
+    if (@TypeOf(g[1..]) != *align(4) [3]u32) return 2;
+    if (@TypeOf(c[0..]) != *const [3]u8) return 3;
+    if (@TypeOf(v[1..3]) != *volatile [2]u32) return 4;
+    if (@TypeOf(z[0..]) != *[3:0]u8 or @TypeOf(z[1..2]) != *[1]u8) return 5;
+    if (@TypeOf("abc"[1..]) != *const [2:0]u8) return 6;
+    if (@TypeOf(s[1..3]) != *const [2]u8) return 7;
+    const a = g[1..3];
+    const b = c[1..];
+    if (@TypeOf(a) != @TypeOf(g[1..3]) or @TypeOf(b) != @TypeOf(c[1..])) return 8;
+    g[1] = 10;
+    if (a[0] != 10 or sum(a) != 13 or sum(g[1..]) != 17) return 9;
+    const k = comptime c[1..];
+    if (k.len != 2 or k.*[1] != 7 or b[0] != 6) return 10;
+    const w: []const u8 = comptime "hello"[1..4];
+    if (w.len != 3 or w[2] != 'l') return 11;
+    const p = comptime g[2..];
+    if (@intFromPtr(p) != @intFromPtr(&g[2])) return 12;
+    return 0;
+}
+"#,
+        0,
+    );
+    run_zig_both(
+        r#"
+fn fill() [6]u8 {
+    comptime var a: [6]u8 = .{ 1, 2, 3, 4, 5, 6 };
+    const p = a[1..4];
+    if (@TypeOf(p) != *[3]u8) @compileError("type");
+    p[0] = 20;
+    p.*[2] = 40;
+    const q = p[1..];
+    if (@TypeOf(q) != *[2]u8 or q.len != 2) @compileError("q");
+    q[0] = 30;
+    const r: []u8 = a[4..];
+    r[1] = 60;
+    var i: usize = 0;
+    _ = &i;
+    return a;
+}
+pub fn main() u8 {
+    const a = comptime fill();
+    if (a[0] != 1 or a[1] != 20 or a[2] != 30 or a[3] != 40 or a[4] != 5 or a[5] != 60) return 1;
+    const t = comptime blk: {
+        var b = [_]u16{ 7, 8, 9 };
+        const s = b[0..2];
+        break :blk s.*;
+    };
+    if (@TypeOf(t) != [2]u16 or t[1] != 8) return 2;
+    const o = comptime blk: {
+        var a1: [3]usize = .{ 0, 1, 2 };
+        a1[1..3].* = a1[0..2].*;
+        break :blk a1;
+    };
+    if (o[0] != 0 or o[1] != 0 or o[2] != 1) return 3;
+    return 0;
+}
+"#,
+        0,
+    );
+}
+
 /// `align(N)` on a function places its code at a multiple of N, and `&f`
 /// has the type `*align(N) const fn ...`.
 #[test]

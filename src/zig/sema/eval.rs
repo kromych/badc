@@ -28,6 +28,14 @@ enum ComptimeAlloc {
     Address,
 }
 
+/// The end of a slicing: the sequence's length, or an explicit end, which
+/// may not be comptime-known.
+#[derive(Clone, Copy)]
+enum SliceEnd {
+    Len,
+    Explicit(Option<usize>),
+}
+
 #[derive(Debug, Clone)]
 pub enum EvalFlow {
     Value(TypedComptime),
@@ -841,13 +849,14 @@ impl Sema {
                     EvalFlow::Value(v) => v.val.as_int().map(|i| i as usize),
                     other => return other,
                 };
-                let lo = lo_known.unwrap_or(0);
                 let hi = match end {
                     Some(e) => match self.eval_expr_flow(file, cid, frame, e, None) {
-                        EvalFlow::Value(v) => Some(v.val.as_int().unwrap_or(0) as usize),
+                        EvalFlow::Value(v) => {
+                            SliceEnd::Explicit(v.val.as_int().map(|i| i as usize))
+                        }
                         other => return other,
                     },
-                    None => None,
+                    None => SliceEnd::Len,
                 };
                 let sent =
                     sentinel.and_then(|s| match self.eval_expr_flow(file, cid, frame, s, None) {
@@ -856,22 +865,30 @@ impl Sema {
                     });
                 if let Some((slot, path, bty)) =
                     self.resolve_comptime_lvalue(file, cid, frame, base)
-                    && let TypeKind::Array(a) = self.types.get(bty).clone()
+                    && matches!(self.types.get(bty), TypeKind::Array(_))
                 {
-                    let end_idx = hi.unwrap_or(a.len as usize);
-                    let new_len = end_idx.saturating_sub(lo);
-                    let slice_ty = self.types.intern_slice(a.child, false, sent);
-                    return EvalFlow::Value(TypedComptime::new(
-                        slice_ty,
-                        ComptimeVal::Slice {
-                            ptr: ComptimePtr::Slot {
-                                slot,
-                                path,
-                                offset: lo,
-                            },
-                            len: new_len,
-                        },
-                    ));
+                    let ptr_ty = self
+                        .types
+                        .place_ptr(bty, self.slot_place_attrs(slot, &path));
+                    let ptr = ComptimePtr::Slot {
+                        slot,
+                        path,
+                        offset: 0,
+                    };
+                    let at = TypedComptime::new(ptr_ty, ComptimeVal::Ptr(ptr));
+                    return self.eval_comptime_slice(at, lo_known, hi, sent, None);
+                }
+                // A global array is sliced through its address, which is comptime-known.
+                if let Some((id, offset, gty, attrs)) =
+                    self.resolve_comptime_global_lvalue(file, cid, frame, base)
+                    && matches!(self.types.get(gty), TypeKind::Array(_))
+                {
+                    let ptr_ty = self.types.place_ptr(gty, attrs);
+                    let at = TypedComptime::new(
+                        ptr_ty,
+                        ComptimeVal::Ptr(ComptimePtr::Global { id, offset }),
+                    );
+                    return self.eval_comptime_slice(at, lo_known, hi, sent, None);
                 }
                 let base_val = match self.eval_expr_flow(file, cid, frame, base, None) {
                     EvalFlow::Value(v) => v,
@@ -1128,7 +1145,7 @@ impl Sema {
             TypeKind::Pointer(p) => p.child,
             _ => base_val.ty,
         };
-        if matches!(base_val.val, ComptimeVal::RuntimeValue) {
+        if matches!(base_val.val, ComptimeVal::RuntimeValue) || base_val.val.targets_global() {
             return EvalFlow::Value(TypedComptime::new(child_ty, ComptimeVal::RuntimeValue));
         }
         if let Some(v) = self.read_comptime_ptr(&base_val.val, child_ty) {
@@ -2939,9 +2956,12 @@ impl Sema {
         &mut self,
         file: FileId,
         span: Span,
-        base: TypedComptime,
+        mut base: TypedComptime,
         idx: usize,
     ) -> EvalFlow {
+        if base.val.targets_global() {
+            base.val = ComptimeVal::RuntimeValue;
+        }
         // A single-item pointer to a tuple indexes the tuple.
         if let TypeKind::Pointer(p) = self.types.get(base.ty).clone()
             && p.size == PtrSize::One
@@ -3024,40 +3044,55 @@ impl Sema {
         &mut self,
         base: TypedComptime,
         lo_known: Option<usize>,
-        hi: Option<usize>,
+        hi: SliceEnd,
         sentinel: Option<i128>,
         place: Option<PlaceAttrs>,
     ) -> EvalFlow {
         let lo = lo_known.unwrap_or(0);
-        let (elem_ty, is_const, base_len) = match self.types.get(base.ty).clone() {
-            TypeKind::Array(a) => (a.child, true, a.len as usize),
+        let (elem_ty, is_const, type_len) = match self.types.get(base.ty).clone() {
+            TypeKind::Array(a) => (a.child, true, Some(a.len as usize)),
             TypeKind::Pointer(p) => match self.types.get(p.child).clone() {
                 TypeKind::Array(a) if p.size == PtrSize::One => {
-                    (a.child, p.is_const, a.len as usize)
+                    (a.child, p.is_const, Some(a.len as usize))
                 }
-                _ => {
-                    let bl = match &base.val {
-                        ComptimeVal::Slice { len, .. } => *len,
-                        ComptimeVal::Bytes(b) => b.len(),
-                        _ => 0,
-                    };
-                    (p.child, p.is_const, bl)
-                }
+                _ => (p.child, p.is_const, None),
             },
-            _ => (TypeId::U8, true, 0),
+            _ => (TypeId::U8, true, None),
         };
-        let end = hi.unwrap_or(base_len);
-        let new_len = end.saturating_sub(lo);
+        // A comptime-known slice has a comptime-known length, as in Zig.
+        let base_len = type_len.or(match &base.val {
+            ComptimeVal::Slice { len, .. } => Some(*len),
+            ComptimeVal::Bytes(b) => Some(b.len()),
+            _ => None,
+        });
+        let end = match hi {
+            SliceEnd::Len => base_len,
+            SliceEnd::Explicit(e) => e,
+        };
+        let new_len = end.unwrap_or(0).saturating_sub(lo);
         let attrs = (self.types.pointee_place(base.ty).or(place)).unwrap_or(PlaceAttrs {
             is_const,
             ..Default::default()
         });
-        let attrs = (self.types).elem_place(attrs, elem_ty, lo_known.map(|l| l as u64));
-        let slice_ty = self
-            .types
-            .attrs_ptr(PtrSize::Slice, elem_ty, attrs, sentinel);
-        if matches!(base.val, ComptimeVal::RuntimeValue) {
-            return EvalFlow::Value(TypedComptime::new(slice_ty, ComptimeVal::RuntimeValue));
+        let ends_at_len = matches!(hi, SliceEnd::Len) || (end.is_some() && end == base_len);
+        let seq_sentinel = self.types.seq_sentinel(base.ty);
+        let result_ty = self.types.slice_result_ty(
+            elem_ty,
+            attrs,
+            lo_known.map(|l| l as u64),
+            end.map(|e| e as u64),
+            ends_at_len,
+            seq_sentinel,
+            sentinel,
+        );
+        let to_array =
+            matches!(self.types.get(result_ty), TypeKind::Pointer(p) if p.size == PtrSize::One);
+        let value = |ptr: ComptimePtr| match to_array {
+            true => ComptimeVal::Ptr(ptr),
+            false => ComptimeVal::Slice { ptr, len: new_len },
+        };
+        if matches!(base.val, ComptimeVal::RuntimeValue) || lo_known.is_none() || end.is_none() {
+            return EvalFlow::Value(TypedComptime::new(result_ty, ComptimeVal::RuntimeValue));
         }
         match base.val {
             ComptimeVal::Slice {
@@ -3065,52 +3100,52 @@ impl Sema {
                 ..
             }
             | ComptimeVal::Ptr(ComptimePtr::Slot { slot, path, offset }) => {
-                return EvalFlow::Value(TypedComptime::new(
-                    slice_ty,
-                    ComptimeVal::Slice {
-                        ptr: ComptimePtr::Slot {
-                            slot,
-                            path,
-                            offset: offset + lo,
-                        },
-                        len: new_len,
-                    },
-                ));
+                let ptr = ComptimePtr::Slot {
+                    slot,
+                    path,
+                    offset: offset + lo,
+                };
+                return EvalFlow::Value(TypedComptime::new(result_ty, value(ptr)));
             }
             _ => {}
         }
-
+        let sub_sentinel = match self.types.get(result_ty) {
+            TypeKind::Pointer(p) => p.sentinel.or_else(|| match self.types.get(p.child) {
+                TypeKind::Array(a) => a.sentinel,
+                _ => None,
+            }),
+            _ => None,
+        };
         if let Some(bytes) = base.val.as_bytes(&self.heap) {
-            let slice_bytes = bytes.get(lo..end.min(bytes.len())).unwrap_or(&[]).to_vec();
-            return EvalFlow::Value(TypedComptime::new(
-                slice_ty,
-                ComptimeVal::Slice {
-                    ptr: ComptimePtr::Bytes {
-                        bytes: slice_bytes,
-                        offset: 0,
-                        nul_terminated: sentinel == Some(0),
-                    },
-                    len: new_len,
-                },
-            ));
+            let stop = end.unwrap_or(bytes.len()).min(bytes.len());
+            let ptr = ComptimePtr::Bytes {
+                bytes: bytes.get(lo..stop).unwrap_or(&[]).to_vec(),
+                offset: 0,
+                nul_terminated: sub_sentinel == Some(0),
+            };
+            return EvalFlow::Value(TypedComptime::new(result_ty, value(ptr)));
         }
         if let Some(elems) = self.extract_val_list(&base.val) {
-            let sub = elems.get(lo..end.min(elems.len())).unwrap_or(&[]).to_vec();
-            let arr_ty = self.types.intern_array(sub.len() as u64, elem_ty, sentinel);
-            return EvalFlow::Value(TypedComptime::new(
-                slice_ty,
-                ComptimeVal::Slice {
-                    ptr: ComptimePtr::Const {
-                        val: Box::new(ComptimeVal::Array(sub)),
-                        ty: arr_ty,
-                    },
-                    len: new_len,
-                },
-            ));
+            let stop = end.unwrap_or(elems.len()).min(elems.len());
+            let sub = elems.get(lo..stop).unwrap_or(&[]).to_vec();
+            let arr_ty = self
+                .types
+                .intern_array(sub.len() as u64, elem_ty, sub_sentinel);
+            let ptr = ComptimePtr::Const {
+                val: Box::new(ComptimeVal::Array(sub)),
+                ty: arr_ty,
+            };
+            return EvalFlow::Value(TypedComptime::new(result_ty, value(ptr)));
         }
-        // A pointer into a global, read only at run time.
-        if matches!(base.val, ComptimeVal::Ptr(ComptimePtr::Global { .. })) {
-            return EvalFlow::Value(TypedComptime::new(slice_ty, ComptimeVal::RuntimeValue));
+        if let ComptimeVal::Ptr(ComptimePtr::Global { id, offset })
+        | ComptimeVal::Slice {
+            ptr: ComptimePtr::Global { id, offset },
+            ..
+        } = base.val
+        {
+            let offset = offset + (lo as u64 * self.types.size_of(elem_ty)) as i64;
+            let ptr = ComptimePtr::Global { id, offset };
+            return EvalFlow::Value(TypedComptime::new(result_ty, value(ptr)));
         }
         EvalFlow::Err
     }

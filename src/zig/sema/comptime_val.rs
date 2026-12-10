@@ -169,6 +169,19 @@ impl ComptimePtr {
 }
 
 impl ComptimeVal {
+    /// Whether this is a pointer or slice into a global, whose contents are
+    /// loaded only at run time.
+    pub fn targets_global(&self) -> bool {
+        matches!(
+            self,
+            ComptimeVal::Ptr(ComptimePtr::Global { .. })
+                | ComptimeVal::Slice {
+                    ptr: ComptimePtr::Global { .. },
+                    ..
+                }
+        )
+    }
+
     /// Whether the value holds a run-time value, directly or through a
     /// constant pointer or an aggregate.
     pub fn holds_runtime(&self) -> bool {

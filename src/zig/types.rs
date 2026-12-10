@@ -657,6 +657,45 @@ impl TypeTable {
     }
 
     /// The type of `&place` for a place of type `child` with `attrs`.
+    /// The type of slicing elements `elem` reached through a place with
+    /// `attrs` from `start` to `end`, as Zig's `analyzeSlice` gives it: a
+    /// pointer to an array when both are comptime-known, else a slice, with
+    /// the given sentinel, else the sequence's when the slice ends at its
+    /// length.
+    #[allow(clippy::too_many_arguments)]
+    pub fn slice_result_ty(
+        &mut self,
+        elem: TypeId,
+        attrs: PlaceAttrs,
+        start: Option<u64>,
+        end: Option<u64>,
+        ends_at_len: bool,
+        seq_sentinel: Option<i128>,
+        sentinel: Option<i128>,
+    ) -> TypeId {
+        let attrs = self.elem_place(attrs, elem, start);
+        let sentinel = sentinel.or(seq_sentinel.filter(|_| ends_at_len));
+        match (start, end) {
+            (Some(lo), Some(hi)) if hi >= lo => {
+                let arr = self.intern_array(hi - lo, elem, sentinel);
+                self.place_ptr(arr, attrs)
+            }
+            _ => self.attrs_ptr(PtrSize::Slice, elem, attrs, sentinel),
+        }
+    }
+
+    /// The sentinel of the sequence a value of `ty` is sliced as.
+    pub fn seq_sentinel(&self, ty: TypeId) -> Option<i128> {
+        match self.get(ty) {
+            TypeKind::Array(a) => a.sentinel,
+            TypeKind::Pointer(p) => match self.get(p.child) {
+                TypeKind::Array(a) if p.size == PtrSize::One => a.sentinel,
+                _ => p.sentinel,
+            },
+            _ => None,
+        }
+    }
+
     pub fn place_ptr(&mut self, child: TypeId, attrs: PlaceAttrs) -> TypeId {
         self.attrs_ptr(PtrSize::One, child, attrs, None)
     }

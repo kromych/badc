@@ -3928,6 +3928,7 @@ impl<'a> FnAnalyzer<'a> {
         span: Span,
     ) -> HirExpr {
         let base = self.check_expr(base_expr, None);
+        let base_ty = base.ty;
         let ct_start = self
             .try_eval_comptime(start_expr, None)
             .and_then(|cv| cv.val.as_int())
@@ -4063,6 +4064,17 @@ impl<'a> FnAnalyzer<'a> {
         } else {
             base_ct_len
         };
+        let ends_at_len = end_expr.is_none() || (ct_end.is_some() && ct_end == base_ct_len);
+        let seq_sentinel = self.sema.types.seq_sentinel(base_ty);
+        let result_ty = (self.sema.types).slice_result_ty(
+            elem_ty,
+            attrs,
+            ct_start,
+            ct_end,
+            ends_at_len,
+            seq_sentinel,
+            sent,
+        );
 
         let hi = match end_expr {
             Some(e) => {
@@ -4124,12 +4136,10 @@ impl<'a> FnAnalyzer<'a> {
         };
         // In Zig, slicing with comptime-known start and end produces `*[N]T` (single-item pointer to array),
         // which supports `.len`, `.*`, and implicitly coerces to `[]T`
-        if let (Some(lo_c), Some(hi_c)) = (ct_start, ct_end)
-            && hi_c >= lo_c
+        if let TypeKind::Pointer(rp) = self.sema.types.get(result_ty)
+            && rp.size == PtrSize::One
         {
-            let n = hi_c - lo_c;
-            let arr_ty = self.sema.types.intern_array(n, elem_ty, sent);
-            let arr_ptr_ty = self.sema.types.place_ptr(arr_ty, attrs);
+            let arr_ptr_ty = result_ty;
             let arr_ptr = HirExpr {
                 kind: HirExprKind::Cast {
                     kind: HirCastKind::PtrToPtr,
@@ -4167,7 +4177,7 @@ impl<'a> FnAnalyzer<'a> {
             ty: TypeId::USIZE,
             span,
         };
-        let slice_ty = (self.sema.types).attrs_ptr(PtrSize::Slice, elem_ty, attrs, sent);
+        let slice_ty = result_ty;
         HirExpr {
             kind: HirExprKind::Block(HirBlock {
                 label: None,

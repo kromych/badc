@@ -1310,13 +1310,26 @@ impl Sema {
     pub fn read_comptime_ptr(&self, val: &ComptimeVal, expected_ty: TypeId) -> Option<ComptimeVal> {
         match val {
             ComptimeVal::Ptr(ComptimePtr::Slot { slot, path, offset }) => {
-                if *offset == 0 {
-                    self.heap.read_path(*slot, path)
-                } else {
-                    let mut p = path.clone();
-                    p.push(ComptimePathStep::Index(*offset));
-                    self.heap.read_path(*slot, &p)
+                let mut p = path.clone();
+                // A pointer to an array within a larger array reads a range of
+                // it, as the lvalue it dereferences to names one.
+                let held_len = match self.heap.read_path(*slot, path) {
+                    Some(ComptimeVal::Array(v)) => Some(v.len()),
+                    Some(ComptimeVal::Bytes(b)) => Some(b.len()),
+                    _ => None,
+                };
+                match self.types.get(expected_ty) {
+                    TypeKind::Array(a) if *offset > 0 || held_len != Some(a.len as usize) => {
+                        let len = a.len as usize;
+                        p.push(ComptimePathStep::Range {
+                            start: *offset,
+                            len,
+                        });
+                    }
+                    _ if *offset > 0 => p.push(ComptimePathStep::Index(*offset)),
+                    _ => {}
                 }
+                self.heap.read_path(*slot, &p)
             }
             ComptimeVal::Ptr(ComptimePtr::Const { val: inner, .. }) => Some((**inner).clone()),
             ComptimeVal::Ptr(ComptimePtr::Bytes { bytes, offset, .. }) => {

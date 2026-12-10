@@ -7326,8 +7326,12 @@ impl<'a> FnAnalyzer<'a> {
             }
         }
 
-        if label.is_some() {
-            self.scopes.pop();
+        // The values `break`s to the label give are results too.
+        if label.is_some()
+            && let Some(sc) = self.scopes.pop()
+            && let Some(bt) = sc.break_ty.filter(|_| sc.broken)
+        {
+            res_ty = Some(res_ty.map_or(bt, |rt| self.sema.peer_type(rt, bt)));
         }
 
         let final_ty = self

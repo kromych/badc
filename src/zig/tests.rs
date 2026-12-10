@@ -5033,3 +5033,30 @@ export fn main() c_int {
         42,
     );
 }
+
+/// A labeled switch on a runtime operand gives the values its `break`s
+/// give, when every prong breaks or continues.
+#[test]
+fn a_runtime_labeled_switch_gives_its_break_values() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var x: u32 = 6;
+    _ = &x;
+    const b = s: switch (x) {
+        0...4 => break :s false,
+        6 => continue :s 7,
+        7 => break :s true,
+        else => break :s false,
+    };
+    const n = s: switch (x) {
+        6 => continue :s 8,
+        8 => break :s @as(u8, 40),
+        else => break :s 1,
+    };
+    return if (b) n + 2 else 1;
+}
+"#,
+        42,
+    );
+}

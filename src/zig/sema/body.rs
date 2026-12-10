@@ -7606,6 +7606,42 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
+    /// Whether `e` cannot evaluate to an error by its form, as Zig's
+    /// `nodeMayEvalToError` decides: an initializer, a literal, an operator
+    /// other than `orelse`, an unlabeled block or a type.
+    fn never_an_error(&self, mut e: ExprId) -> bool {
+        loop {
+            return match &self.sema.files[self.file.0 as usize].ast.expr(e).kind {
+                ExprKind::Try(x)
+                | ExprKind::Comptime(x)
+                | ExprKind::NoSuspend(x)
+                | ExprKind::UnwrapOptional(x) => {
+                    e = *x;
+                    continue;
+                }
+                ExprKind::ErrorValue(_)
+                | ExprKind::Asm(_)
+                | ExprKind::Ident(_)
+                | ExprKind::Field { .. }
+                | ExprKind::Deref(_)
+                | ExprKind::Index { .. }
+                | ExprKind::Call { .. }
+                | ExprKind::If { .. }
+                | ExprKind::While { .. }
+                | ExprKind::For { .. }
+                | ExprKind::Switch { .. }
+                | ExprKind::Catch { .. }
+                | ExprKind::Block { label: Some(_), .. } => false,
+                ExprKind::Binary { op, .. } => *op != BinaryOp::Orelse,
+                ExprKind::BuiltinCall { name, .. } => !matches!(
+                    name.as_str(),
+                    "as" | "call" | "errorCast" | "field" | "errorFromInt"
+                ),
+                _ => true,
+            };
+        }
+    }
+
     fn check_return(&mut self, val_expr: Option<ExprId>, span: Span) -> HirExpr {
         let mut stmts = Vec::new();
         let has_defers = self
@@ -7623,10 +7659,11 @@ impl<'a> FnAnalyzer<'a> {
                 let raw = self.check_expr(ve, Some(self.ret_ty));
                 // As Zig's `ret_is_non_err`, an operand that cannot be an error
                 // runs no errdefer, which is then never analyzed.
-                let may_err = matches!(
-                    self.sema.types.get(raw.ty),
-                    TypeKind::ErrorUnion { .. } | TypeKind::ErrorSet(_) | TypeKind::AnyError
-                );
+                let may_err = !self.never_an_error(ve)
+                    && matches!(
+                        self.sema.types.get(raw.ty),
+                        TypeKind::ErrorUnion { .. } | TypeKind::ErrorSet(_) | TypeKind::AnyError
+                    );
                 let coerced = self.coerce_hir(raw, self.ret_ty);
                 if has_defers || has_errdefers {
                     let rloc =

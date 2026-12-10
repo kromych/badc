@@ -5085,3 +5085,27 @@ pub fn main() u8 {
         42,
     );
 }
+
+/// A `return` whose operand cannot be an error by its form, such as an
+/// initializer, runs no `errdefer`, which is then not analyzed; Zig's
+/// `nodeMayEvalToError`.
+#[test]
+fn a_return_that_cannot_be_an_error_runs_no_errdefer() {
+    run_zig_both(
+        r#"
+const R = struct { a: u8, b: ?u8 };
+fn make(x: u8) error{Bad}!R {
+    if (x == 0) return error.Bad;
+    errdefer comptime unreachable;
+    return .{ .a = x, .b = if (x == 1) 2 else null };
+}
+pub fn main() u8 {
+    var one: u8 = 1;
+    _ = &one;
+    const r = make(one) catch return 1;
+    return r.a + r.b.? + 39;
+}
+"#,
+        42,
+    );
+}

@@ -773,6 +773,15 @@ impl TypeTable {
                 }
             }
             TypeKind::Vector(v) => u64::from(v.len) * self.bit_size_of(v.child),
+            TypeKind::Array(a) => {
+                let len = a.len + u64::from(a.sentinel.is_some());
+                let elem = self.size_of(a.child);
+                match len {
+                    0 => 0,
+                    _ if elem == 0 => 0,
+                    _ => (len - 1) * 8 * elem + self.bit_size_of(a.child),
+                }
+            }
             _ => self.size_of(id) * 8,
         }
     }

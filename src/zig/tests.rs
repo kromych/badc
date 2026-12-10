@@ -2355,3 +2355,19 @@ pub fn main() u8 {
         42,
     );
 }
+
+#[test]
+fn bit_size_of_an_array_counts_whole_elements_before_the_last() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    if (@bitSizeOf([3]u7) != 23) return 1;
+    if (@bitSizeOf([2:0]u8) != 24) return 2;
+    if (@bitSizeOf([0]u32) != 0) return 3;
+    if (@bitSizeOf([2]u0) != 0) return 4;
+    return 42;
+}
+"#,
+        42,
+    );
+}

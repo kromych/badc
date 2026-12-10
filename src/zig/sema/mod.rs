@@ -1132,8 +1132,7 @@ impl Sema {
                 ParamType::Expr(e) => self.eval_type_expr(file, cid, env, e)?,
                 ParamType::Anytype => TypeId::GENERIC,
             };
-            if i < 32 && (p.is_comptime || self.types.is_comptime_only(pt) && pt != TypeId::GENERIC)
-            {
+            if i < 32 && (p.is_comptime || pt != TypeId::GENERIC && self.comptime_only(pt)) {
                 comptime_params |= 1 << i;
             }
             params.push(pt);
@@ -1295,7 +1294,7 @@ impl Sema {
             let diags = self.diagnostics.len();
             let pty = self.eval_type_expr(key.file, key.container, &env, te);
             self.diagnostics.truncate(diags);
-            if is_comptime || pty.is_none_or(|t| self.types.is_comptime_only(t)) {
+            if is_comptime || pty.is_none_or(|t| self.comptime_only(t)) {
                 return None;
             }
         }
@@ -1346,7 +1345,7 @@ impl Sema {
             let p_is_type_param = match p.ty {
                 ParamType::Expr(te) => {
                     if let Some(pty) = self.eval_type_expr(key.file, key.container, &env, te) {
-                        self.types.is_comptime_only(pty)
+                        self.comptime_only(pty)
                     } else {
                         false
                     }
@@ -2357,6 +2356,35 @@ impl Sema {
         });
         self.const_slice_globals.insert(key, gid);
         gid
+    }
+
+    /// Whether values of `ty` exist only at comptime, with the fields of the
+    /// containers it reaches resolved first.
+    pub fn comptime_only(&mut self, ty: TypeId) -> bool {
+        let mut seen = Vec::new();
+        let mut work = vec![ty];
+        while let Some(t) = work.pop() {
+            if seen.contains(&t) {
+                continue;
+            }
+            seen.push(t);
+            if let Some(cid) = self.types.container_id_of(t) {
+                self.ensure_container_fields(cid);
+            }
+            match self.types.get(t) {
+                TypeKind::Struct(s) => {
+                    work.extend(s.fields.iter().filter(|f| !f.is_comptime).map(|f| f.ty));
+                }
+                TypeKind::Union(u) => work.extend(u.fields.iter().map(|f| f.ty)),
+                TypeKind::Pointer(p) => work.push(p.child),
+                TypeKind::Array(a) => work.push(a.child),
+                TypeKind::Vector(v) => work.push(v.child),
+                TypeKind::Optional(c) => work.push(*c),
+                TypeKind::ErrorUnion { payload, .. } => work.push(*payload),
+                _ => {}
+            }
+        }
+        self.types.is_comptime_only(ty)
     }
 
     pub fn ensure_type_fields_deep(&mut self, ty: TypeId) {

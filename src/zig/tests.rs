@@ -2387,3 +2387,37 @@ fn bitcast_between_different_bit_sizes_is_an_error() {
         );
     }
 }
+
+#[test]
+fn parameters_of_comptime_only_aggregate_types_are_comptime() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+const U = union(enum) { t: type, n: u32 };
+fn size(u: U) usize {
+    return switch (u) {
+        .t => |t| @sizeOf(t),
+        .n => |n| n,
+    };
+}
+fn second(us: [2]U) usize {
+    return size(us[1]);
+}
+fn payload(e: error{X}!U) usize {
+    return size(e catch return 0);
+}
+fn childIsStruct(t: std.builtin.Type) bool {
+    return t == .pointer and @typeInfo(t.pointer.child) == .@"struct";
+}
+const S = struct { a: u32 };
+pub fn main() u8 {
+    if (size(.{ .t = u64 }) != 8 or size(.{ .n = 5 }) != 5) return 1;
+    if (second(.{ .{ .n = 1 }, .{ .t = u16 } }) != 2) return 2;
+    if (payload(U{ .t = u32 }) != 4) return 3;
+    if (!childIsStruct(@typeInfo(*S)) or childIsStruct(@typeInfo(*u8))) return 4;
+    return 42;
+}
+"#,
+        42,
+    );
+}

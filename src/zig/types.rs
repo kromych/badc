@@ -708,8 +708,16 @@ impl TypeTable {
         }
     }
 
+    /// Whether values of `id` exist only at comptime: `type` and the other
+    /// comptime types, and an aggregate, optional, error union or non-function
+    /// pointer that holds one.
     pub fn is_comptime_only(&self, id: TypeId) -> bool {
-        match self.get(id) {
+        self.comptime_only_in(id, &mut Vec::new())
+    }
+
+    fn comptime_only_in(&self, id: TypeId, seen: &mut Vec<TypeId>) -> bool {
+        let kind = self.get(id);
+        match kind {
             TypeKind::Type
             | TypeKind::ComptimeInt
             | TypeKind::ComptimeFloat
@@ -717,11 +725,33 @@ impl TypeTable {
             | TypeKind::Undefined
             | TypeKind::EnumLiteral
             | TypeKind::Generic
-            | TypeKind::Fn(_) => true,
-            TypeKind::Struct(s) => s
-                .fields
-                .iter()
-                .any(|f| !f.is_comptime && self.is_comptime_only(f.ty)),
+            | TypeKind::Fn(_) => return true,
+            TypeKind::Struct(_)
+            | TypeKind::Union(_)
+            | TypeKind::Pointer(_)
+            | TypeKind::Array(_)
+            | TypeKind::Vector(_)
+            | TypeKind::Optional(_)
+            | TypeKind::ErrorUnion { .. } => {}
+            _ => return false,
+        }
+        if seen.contains(&id) {
+            return false;
+        }
+        seen.push(id);
+        match kind {
+            TypeKind::Struct(s) => {
+                (s.fields.iter()).any(|f| !f.is_comptime && self.comptime_only_in(f.ty, seen))
+            }
+            TypeKind::Union(u) => u.fields.iter().any(|f| self.comptime_only_in(f.ty, seen)),
+            TypeKind::Pointer(p) => {
+                !matches!(self.get(p.child), TypeKind::Fn(_))
+                    && self.comptime_only_in(p.child, seen)
+            }
+            TypeKind::Array(a) => self.comptime_only_in(a.child, seen),
+            TypeKind::Vector(v) => self.comptime_only_in(v.child, seen),
+            TypeKind::Optional(c) => self.comptime_only_in(*c, seen),
+            TypeKind::ErrorUnion { payload, .. } => self.comptime_only_in(*payload, seen),
             _ => false,
         }
     }

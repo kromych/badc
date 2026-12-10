@@ -3568,7 +3568,7 @@ impl<'a> FnAnalyzer<'a> {
                 ParamType::Anytype => None,
             };
             let p_is_comptime =
-                p.is_comptime || p_expected.is_some_and(|t| self.sema.types.is_comptime_only(t));
+                p.is_comptime || p_expected.is_some_and(|t| self.sema.comptime_only(t));
 
             if pi == 0 && has_recv {
                 let (mut recv, recv_ct) = receiver.clone().unwrap();

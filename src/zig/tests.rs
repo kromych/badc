@@ -4593,3 +4593,30 @@ pub fn main() u8 {
         42,
     );
 }
+
+/// A tuple coerced to an array takes each element from its field, a
+/// `comptime` field's from the tuple type, which gives it no storage.
+#[test]
+fn a_tuple_coerces_to_an_array_with_its_comptime_fields() {
+    run_zig_both(
+        r#"
+const U = union { a: u32, b: bool, c: []const u8 };
+pub fn main() u8 {
+    var x1: u8 = 42;
+    _ = &x1;
+    const t1 = .{ x1, 56, 54 };
+    const arr1: [3]u8 = t1;
+    if (arr1[0] != 42 or arr1[1] != 56 or arr1[2] != 54) return 1;
+    var x2: U = .{ .a = 42 };
+    _ = &x2;
+    const t2 = .{ x2, U{ .b = true }, U{ .c = "hello" } };
+    const arr2: [3]U = t2;
+    if (arr2[0].a != 42 or !arr2[1].b or arr2[2].c.len != 5 or arr2[2].c[4] != 'o') return 2;
+    const v: @Vector(3, u16) = t1;
+    if (v[1] != 56) return 3;
+    return 42;
+}
+"#,
+        42,
+    );
+}

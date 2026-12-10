@@ -8848,6 +8848,75 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
+    /// A tuple coerced to an array or vector of as many elements: each its
+    /// field coerced to the element type, a `comptime` field's value taken
+    /// from the tuple type, which gives it no storage. `Err` gives `expr`
+    /// back when the coercion is not one.
+    fn coerce_tuple_to_array(&mut self, expr: HirExpr, dst_ty: TypeId) -> Result<HirExpr, HirExpr> {
+        let TypeKind::Struct(s) = self.sema.types.get(expr.ty).clone() else {
+            return Err(expr);
+        };
+        let (len, elem, vector) = match self.sema.types.get(dst_ty) {
+            TypeKind::Array(a) => (a.len, a.child, false),
+            TypeKind::Vector(v) => (u64::from(v.len), v.child, true),
+            _ => return Err(expr),
+        };
+        if !s.is_tuple || len != s.fields.len() as u64 {
+            return Err(expr);
+        }
+        let (span, src_ty) = (expr.span, expr.ty);
+        let tmp = self.alloc_local(String::from("__tuple"), src_ty, false, None, span);
+        let init = HirStmt::InitLocal {
+            local: tmp,
+            value: Some(expr),
+            span,
+        };
+        let mut elems = Vec::with_capacity(s.fields.len());
+        for (field_idx, f) in s.fields.iter().enumerate() {
+            let v = match f.comptime_val_idx.filter(|_| f.is_comptime) {
+                Some(ci) => {
+                    let cv = self.sema.comptime_defaults[ci].clone();
+                    self.comptime_to_hir(cv, Some(elem), span)
+                }
+                None => {
+                    let base = HirExpr {
+                        kind: HirExprKind::Local(tmp),
+                        ty: src_ty,
+                        span,
+                    };
+                    let base = Box::new(base);
+                    let kind = HirExprKind::Field { base, field_idx };
+                    HirExpr {
+                        kind,
+                        ty: f.ty,
+                        span,
+                    }
+                }
+            };
+            elems.push(self.coerce_hir(v, elem));
+        }
+        let kind = match vector {
+            true => HirExprKind::VectorInit(elems),
+            false => HirExprKind::ArrayInit(elems),
+        };
+        let result = HirExpr {
+            kind,
+            ty: dst_ty,
+            span,
+        };
+        Ok(HirExpr {
+            kind: HirExprKind::Block(HirBlock {
+                label: None,
+                stmts: vec![init],
+                result: Some(Box::new(result)),
+                ty: dst_ty,
+                span,
+            }),
+            ty: dst_ty,
+            span,
+        })
+    }
+
     fn coerce_hir(&mut self, expr: HirExpr, dst_ty: TypeId) -> HirExpr {
         if expr.ty == dst_ty || expr.ty == TypeId::NORETURN || dst_ty == TypeId::VOID {
             return expr;
@@ -8989,6 +9058,11 @@ impl<'a> FnAnalyzer<'a> {
                 };
             }
         }
+
+        let expr = match self.coerce_tuple_to_array(expr, dst_ty) {
+            Ok(h) => return h,
+            Err(expr) => expr,
+        };
 
         // `[N]T` <-> `@Vector(N, T)`
         if matches!(self.sema.types.get(expr.ty), TypeKind::Array(_))

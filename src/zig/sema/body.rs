@@ -2991,41 +2991,44 @@ impl<'a> FnAnalyzer<'a> {
 
         let mut base = self.check_expr(base_expr, None);
 
+        // Auto-dereference a single-item pointer: `ptr.field`, `ptr.len`.
+        if let TypeKind::Pointer(p) = self.sema.types.get(base.ty).clone()
+            && p.size == PtrSize::One
+        {
+            if let TypeKind::Array(a) = self.sema.types.get(p.child).clone()
+                && fname == "len"
+            {
+                return HirExpr {
+                    kind: HirExprKind::Int(i128::from(a.len)),
+                    ty: TypeId::USIZE,
+                    span,
+                };
+            }
+            base = HirExpr {
+                kind: HirExprKind::Deref(Box::new(base)),
+                ty: p.child,
+                span,
+            };
+        }
         // Slice `.ptr` and `.len`
-        if let TypeKind::Pointer(p) = self.sema.types.get(base.ty).clone() {
-            if p.size == PtrSize::Slice {
-                if fname == "len" {
-                    return HirExpr {
-                        kind: HirExprKind::SliceLen(Box::new(base)),
-                        ty: TypeId::USIZE,
-                        span,
-                    };
-                }
-                if fname == "ptr" {
-                    let mptr_ty = self
-                        .sema
-                        .types
-                        .intern_many_ptr(p.child, p.is_const, p.sentinel);
-                    return HirExpr {
-                        kind: HirExprKind::SlicePtr(Box::new(base)),
-                        ty: mptr_ty,
-                        span,
-                    };
-                }
-            } else if p.size == PtrSize::One {
-                // Auto-dereference single-item pointer `ptr.field` or `ptr.len`
-                if let TypeKind::Array(a) = self.sema.types.get(p.child).clone()
-                    && fname == "len"
-                {
-                    return HirExpr {
-                        kind: HirExprKind::Int(i128::from(a.len)),
-                        ty: TypeId::USIZE,
-                        span,
-                    };
-                }
-                base = HirExpr {
-                    kind: HirExprKind::Deref(Box::new(base)),
-                    ty: p.child,
+        if let TypeKind::Pointer(p) = self.sema.types.get(base.ty).clone()
+            && p.size == PtrSize::Slice
+        {
+            if fname == "len" {
+                return HirExpr {
+                    kind: HirExprKind::SliceLen(Box::new(base)),
+                    ty: TypeId::USIZE,
+                    span,
+                };
+            }
+            if fname == "ptr" {
+                let mptr_ty = self
+                    .sema
+                    .types
+                    .intern_many_ptr(p.child, p.is_const, p.sentinel);
+                return HirExpr {
+                    kind: HirExprKind::SlicePtr(Box::new(base)),
+                    ty: mptr_ty,
                     span,
                 };
             }

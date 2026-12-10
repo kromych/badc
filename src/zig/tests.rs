@@ -2451,3 +2451,22 @@ pub fn main() u8 {
         42,
     );
 }
+
+#[test]
+fn slice_len_and_ptr_reach_through_a_pointer() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var arr = [_]u8{ 1, 2, 3 };
+    var s: []u8 = &arr;
+    const p = &s;
+    const pp = &p;
+    if (p.len != 3) return 1;
+    if (p.ptr[1] != 2) return 2;
+    if (pp.*.len != 3) return 3;
+    return 42;
+}
+"#,
+        42,
+    );
+}

@@ -409,6 +409,30 @@ impl Sema {
         }
     }
 
+    /// Reports a `@bitCast` from `src` to `dst` that changes the bit size.
+    pub fn check_bitcast_size(&mut self, file: FileId, span: Span, src: TypeId, dst: TypeId) {
+        let comptime_num = matches!(
+            self.types.get(src),
+            TypeKind::ComptimeInt | TypeKind::ComptimeFloat
+        );
+        if src == dst || comptime_num {
+            return;
+        }
+        for t in [src, dst] {
+            if let Some(c) = self.types.container_id_of(t) {
+                self.ensure_container_fields(c);
+            }
+        }
+        let (s, d) = (self.types.bit_size_of(src), self.types.bit_size_of(dst));
+        if s != d {
+            let (sn, dn) = (self.types.type_name(src), self.types.type_name(dst));
+            let msg = format!(
+                "@bitCast size mismatch: destination type `{dn}` has {d} bits but source type `{sn}` has {s} bits"
+            );
+            self.err(file, span, msg);
+        }
+    }
+
     pub fn fresh_label(&mut self) -> u32 {
         let id = self.next_label_id;
         self.next_label_id += 1;

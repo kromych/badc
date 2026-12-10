@@ -7086,6 +7086,7 @@ impl<'a> FnAnalyzer<'a> {
             "bitCast" => {
                 let v = self.check_expr(args[0], None);
                 let dst = self.unwrap_error_union_target(target_ty).unwrap_or(v.ty);
+                self.sema.check_bitcast_size(self.file, span, v.ty, dst);
                 HirExpr {
                     kind: HirExprKind::Cast {
                         kind: HirCastKind::BitCast,

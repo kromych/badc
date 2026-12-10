@@ -2371,3 +2371,19 @@ pub fn main() u8 {
         42,
     );
 }
+
+#[test]
+fn bitcast_between_different_bit_sizes_is_an_error() {
+    for src in [
+        "pub fn main() u8 { var x: u16 = 1; _ = &x; const y: u32 = @bitCast(x); return @truncate(y); }",
+        "pub fn main() u8 { const y = comptime @as(u32, @bitCast(@as(u16, 1))); return @truncate(y); }",
+        "pub fn main() u8 { var a: [3]u8 = .{ 1, 2, 3 }; _ = &a; const y: u32 = @bitCast(a); return @truncate(y); }",
+    ] {
+        let errs = compile_errors(src);
+        assert!(
+            errs.iter()
+                .any(|e| e.message.contains("@bitCast size mismatch")),
+            "{errs:?}"
+        );
+    }
+}

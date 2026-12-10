@@ -518,6 +518,7 @@ impl Sema {
             "bitCast" => {
                 let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
                 let dst = target_ty.unwrap_or(val.ty);
+                self.check_bitcast_size(file, span, val.ty, dst);
                 Some(self.comptime_bitcast(val, dst))
             }
             "min" | "max" => {

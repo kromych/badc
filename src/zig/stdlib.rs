@@ -2249,7 +2249,9 @@ pub const fmt = struct {
         }
         if (!any) return error.InvalidCharacter;
         if (neg) {
-            if (acc == max_neg and info.bits == 128) return @bitCast(acc);
+            if (info.bits == 128) {
+                if (acc == max_neg) return @bitCast(acc);
+            }
             const signed_val: i128 = -@as(i128, @intCast(acc));
             return @intCast(signed_val);
         }

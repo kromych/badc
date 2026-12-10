@@ -1477,18 +1477,24 @@ pub const math = struct {
     }
 
     pub fn inf(comptime T: type) T {
+        if (T == f16) return @bitCast(@as(u16, 0x7c00));
         if (T == f32) return @bitCast(@as(u32, 0x7f800000));
-        return @bitCast(@as(u64, 0x7ff0000000000000));
+        const v: f64 = @bitCast(@as(u64, 0x7ff0000000000000));
+        return v;
     }
 
     pub fn nan(comptime T: type) T {
+        if (T == f16) return @bitCast(@as(u16, 0x7e00));
         if (T == f32) return @bitCast(@as(u32, 0x7fc00000));
-        return @bitCast(@as(u64, 0x7ff8000000000000));
+        const v: f64 = @bitCast(@as(u64, 0x7ff8000000000000));
+        return v;
     }
 
     pub fn snan(comptime T: type) T {
+        if (T == f16) return @bitCast(@as(u16, 0x7d00));
         if (T == f32) return @bitCast(@as(u32, 0x7fa00000));
-        return @bitCast(@as(u64, 0x7ff4000000000000));
+        const v: f64 = @bitCast(@as(u64, 0x7ff4000000000000));
+        return v;
     }
 
     pub fn isNan(x: anytype) bool {
@@ -1513,16 +1519,25 @@ pub const math = struct {
     }
 
     pub fn floatEps(comptime T: type) T {
+        if (T == f16) return 9.765625e-4;
         if (T == f32) return 1.1920928955078125e-7;
         return 2.220446049250313080847263336181640625e-16;
     }
 
     pub fn floatMin(comptime T: type) T {
+        if (T == f16) return 6.103515625e-5;
         if (T == f32) return 1.1754943508222875e-38;
         return 2.2250738585072014e-308;
     }
 
+    pub fn floatTrueMin(comptime T: type) T {
+        if (T == f16) return 5.9604644775390625e-8;
+        if (T == f32) return 1.401298464324817e-45;
+        return 4.9406564584124654e-324;
+    }
+
     pub fn floatMax(comptime T: type) T {
+        if (T == f16) return 65504.0;
         if (T == f32) return 3.4028234663852886e+38;
         return 1.7976931348623157e+308;
     }

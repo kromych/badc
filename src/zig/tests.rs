@@ -2307,3 +2307,24 @@ pub fn main() u8 {
         42,
     );
 }
+
+#[test]
+fn std_math_float_constants_cover_f16() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+pub fn main() u8 {
+    if (@as(u16, @bitCast(std.math.inf(f16))) != 0x7c00) return 1;
+    if (@as(u16, @bitCast(std.math.floatMax(f16))) != 0x7bff) return 2;
+    if (@as(u16, @bitCast(std.math.floatEps(f16))) != 0x1400) return 3;
+    if (@as(u16, @bitCast(std.math.floatMin(f16))) != 0x0400) return 4;
+    if (@as(u16, @bitCast(std.math.floatTrueMin(f16))) != 0x0001) return 5;
+    if (@as(u32, @bitCast(std.math.floatTrueMin(f32))) != 1) return 6;
+    if (@as(u64, @bitCast(std.math.floatTrueMin(f64))) != 1) return 7;
+    if (!std.math.isNan(std.math.nan(f16))) return 8;
+    return 42;
+}
+"#,
+        42,
+    );
+}

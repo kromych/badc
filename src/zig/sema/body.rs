@@ -2238,15 +2238,16 @@ impl<'a> FnAnalyzer<'a> {
             return self.coerce_hir(rv, TypeId::BOOL);
         }
 
-        // Fold `comptime_int` and `comptime_float` operands at their own precision
-        // (e.g. `180.0 / math.pi`) before coercing to `target_ty`.
+        // Operands of comptime-only types (`u8 != u16`, `180.0 / math.pi`) have
+        // no run-time values: fold them at their own precision before coercing
+        // to `target_ty`.
         if !matches!(op, BinaryOp::Orelse | BinaryOp::And | BinaryOp::Or)
             && let (Some(lv), Some(rv)) = (
                 self.try_eval_comptime(lhs_expr, None),
                 self.try_eval_comptime(rhs_expr, None),
             )
-            && matches!(lv.ty, TypeId::COMPTIME_INT | TypeId::COMPTIME_FLOAT)
-            && matches!(rv.ty, TypeId::COMPTIME_INT | TypeId::COMPTIME_FLOAT)
+            && self.sema.types.is_comptime_only(lv.ty)
+            && self.sema.types.is_comptime_only(rv.ty)
         {
             return match self.sema.eval_binary_values(self.file, span, op, lv, rv) {
                 super::eval::EvalFlow::Value(cv) => self.comptime_to_hir(cv, target_ty, span),

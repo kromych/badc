@@ -2924,3 +2924,21 @@ pub fn main() u8 {
         42,
     );
 }
+
+#[test]
+fn comparisons_of_types_are_comptime_known_as_arguments() {
+    run_zig_both(
+        r#"
+fn f(b: bool) u8 {
+    return if (b) 1 else 0;
+}
+pub fn main() u8 {
+    const T = struct { u32 };
+    var k: u8 = 38;
+    _ = &k;
+    return k + f(u8 != u16) + f(!(u8 == u16)) + f(T == T) + f(u8 == u16) + f(.a != .b);
+}
+"#,
+        42,
+    );
+}

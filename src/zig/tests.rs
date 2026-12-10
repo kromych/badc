@@ -4811,3 +4811,22 @@ pub fn main() u8 {
         42,
     );
 }
+
+/// A pointer into a `comptime var` in a tuple literal is a field of its
+/// own type, not a `comptime` field.
+#[test]
+fn a_pointer_into_a_comptime_var_is_not_a_comptime_field() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    comptime var a: u8 = 42;
+    const tuple = .{&a};
+    if (@TypeOf(tuple) != struct { *u8 }) return 1;
+    const n = .{ 1, &a };
+    if (@TypeOf(n) != struct { comptime comptime_int = 1, *u8 }) return 2;
+    return tuple[0].*;
+}
+"#,
+        42,
+    );
+}

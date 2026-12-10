@@ -4751,7 +4751,16 @@ impl<'a> FnAnalyzer<'a> {
                 InitField::Positional(value) => (format!("{i}"), *value),
             };
             let et = elem_tys.get(i).copied().flatten();
-            if let Some(cv) = self.try_eval_comptime(ve, et) {
+            // A pointer into a `comptime var` is not a comptime field, though
+            // its value is comptime-known.
+            let into_comptime_var = match self.sema.files[self.file.0 as usize].ast.expr(ve).kind {
+                ExprKind::Unary {
+                    op: UnaryOp::AddrOf,
+                    operand,
+                } => self.stores_into_comptime_var(operand),
+                _ => false,
+            };
+            if !into_comptime_var && let Some(cv) = self.try_eval_comptime(ve, et) {
                 let ci = self.sema.comptime_defaults.len();
                 let ty = cv.ty;
                 self.sema.comptime_defaults.push(cv);

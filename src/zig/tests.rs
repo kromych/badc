@@ -2877,3 +2877,21 @@ pub fn main() u8 {
         42,
     );
 }
+
+#[test]
+fn a_copy_of_a_one_possible_value_local_is_comptime_known() {
+    run_zig_both(
+        r#"
+const assert = @import("std").debug.assert;
+pub fn main() u8 {
+    var x: u0 = 0;
+    _ = &x;
+    const y = @as(u8, x);
+    const z = @as(u8, @truncate(x));
+    comptime assert(y == 0 and z == 0);
+    return 42;
+}
+"#,
+        42,
+    );
+}

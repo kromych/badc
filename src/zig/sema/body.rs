@@ -428,9 +428,10 @@ impl<'a> FnAnalyzer<'a> {
             ExprKind::Ident(n) => matches!(
                 self.lookup_local(n),
                 Some(LocalEntry::Runtime {
+                    ty,
                     comptime_val: None,
                     ..
-                })
+                }) if one_possible_value(&self.sema.types, ty).is_none()
             ),
             ExprKind::Unary {
                 op: UnaryOp::AddrOf,

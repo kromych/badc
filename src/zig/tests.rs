@@ -3605,3 +3605,26 @@ pub fn main() void {
         "{errs:?}"
     );
 }
+
+#[test]
+fn a_scalar_local_takes_its_declared_alignment() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var a: u8 align(16) = 1;
+    var b: u16 align(32) = 2;
+    var c: u32 align(64) = 3;
+    _ = .{ &a, &b, &c };
+    var r: u8 = 0;
+    if (@intFromPtr(&a) % 16 != 0) r |= 1;
+    if (@intFromPtr(&b) % 32 != 0) r |= 2;
+    if (@intFromPtr(&c) % 64 != 0) r |= 4;
+    a += 1;
+    c += b;
+    if (a + b + c != 2 + 2 + 5) r |= 16;
+    return r;
+}
+"#,
+        0,
+    );
+}

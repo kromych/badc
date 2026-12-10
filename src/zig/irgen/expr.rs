@@ -81,7 +81,8 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
     for loc in &f.locals {
         if m.hir.types.is_zero_sized(loc.ty) {
             local_slots.push(0);
-        } else if m.hir.types.is_aggregate(loc.ty) {
+        } else if m.hir.types.is_aggregate(loc.ty) || loc.align.is_some_and(|a| a > 8) {
+            // A scalar slot is 8-byte aligned; a stricter `align` needs the over-aligned region.
             let sz = m.hir.types.size_of(loc.ty).max(1) as i64;
             let al = loc
                 .align

@@ -3298,3 +3298,31 @@ pub fn main() u8 {
         0,
     );
 }
+
+#[test]
+fn a_tuple_built_at_comptime_keeps_its_comptime_field_values() {
+    run_zig_both(
+        r#"
+fn first(t: anytype) i64 {
+    return @field(t, "0");
+}
+fn viaConst(args: anytype) i64 {
+    const v = @field(args, "1");
+    return first(v);
+}
+fn viaIndex(args: anytype) i64 {
+    const v = args[1];
+    return v[0];
+}
+pub fn main() u8 {
+    var b = true;
+    _ = &b;
+    var r: u8 = 0;
+    if (viaConst(.{ b, .{ 5, true } }) != 5) r |= 1;
+    if (viaIndex(.{ b, .{ 6, true } }) != 6) r |= 2;
+    return r;
+}
+"#,
+        0,
+    );
+}

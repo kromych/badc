@@ -2908,16 +2908,22 @@ impl Sema {
                 EvalFlow::Value(v) => v,
                 other => return other,
             };
+            // A comptime-only field is `comptime`; its type holds its value.
+            let is_comptime = self.types.is_comptime_only(v.ty);
+            let comptime_val_idx = is_comptime.then(|| {
+                self.comptime_defaults.push(v.clone());
+                self.comptime_defaults.len() - 1
+            });
             sfields.push(StructFieldInfo {
                 name: fname,
                 ty: v.ty,
-                is_comptime: self.types.is_comptime_only(v.ty),
+                is_comptime,
                 offset: 0,
                 bit_offset: 0,
                 bit_width: 0,
                 align: 0,
                 default_expr: None,
-                comptime_val_idx: None,
+                comptime_val_idx,
             });
             vals.push(v.val);
         }

@@ -3628,3 +3628,44 @@ pub fn main() u8 {
         0,
     );
 }
+
+#[test]
+fn a_destructuring_target_takes_align() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var a: u8 align(16), var b: u16 align(8), const c: u8 align(64) = .{ 1, 2, 3 };
+    var y: u64 align(128), _ = .{ 5, 6 };
+    _ = .{ &a, &b, &y };
+    var r: u8 = 0;
+    if (@intFromPtr(&a) % 16 != 0 or @intFromPtr(&b) % 8 != 0) r |= 1;
+    if (@intFromPtr(&y) % 128 != 0) r |= 2;
+    if (a + b + c + y != 11) r |= 4;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+#[test]
+fn a_local_takes_no_address_space_or_section() {
+    let errs = compile_errors(
+        r#"
+pub fn main() void {
+    var x: u8 linksection(".a") = 0;
+    var y: u8 addrspace(.generic), var z: u8 = .{ 1, 2 };
+    _ = .{ &x, &y, &z };
+}
+"#,
+    );
+    let msgs: alloc::vec::Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+    assert_eq!(
+        msgs,
+        [
+            "cannot set section of local variable `x`",
+            "cannot set address space of local variable `y`"
+        ],
+        "{errs:?}"
+    );
+}

@@ -1143,12 +1143,15 @@ impl<'a> FnAnalyzer<'a> {
                             is_const,
                             name,
                             ty,
+                            align,
                             span: tspan,
-                            ..
                         } => {
                             let env = self.current_comptime_env();
                             let explicit_ty = ty.and_then(|e| {
                                 self.sema.eval_type_expr(self.file, self.cid, &env, e)
+                            });
+                            let align = align.and_then(|e| {
+                                self.sema.eval_comptime_usize(self.file, self.cid, &env, e)
                             });
                             let field_ct = match self.sema.types.get(rhs_ty) {
                                 TypeKind::Struct(s) => {
@@ -1192,7 +1195,7 @@ impl<'a> FnAnalyzer<'a> {
                                 out.push(HirStmt::Expr(val));
                             } else {
                                 let lid =
-                                    self.alloc_local(name.clone(), dst_ty, false, None, *tspan);
+                                    self.alloc_local(name.clone(), dst_ty, false, align, *tspan);
                                 let ct_coerced = ct_elem.map(|c| {
                                     self.sema.coerce_comptime(self.file, *tspan, c, dst_ty)
                                 });
@@ -1367,6 +1370,7 @@ impl<'a> FnAnalyzer<'a> {
                     name,
                     ty,
                     span: tspan,
+                    ..
                 } => {
                     let env = self.current_comptime_env();
                     let dst_ty = ty

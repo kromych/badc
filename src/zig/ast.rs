@@ -232,7 +232,10 @@ impl AstFile {
             StmtKind::Destructure { targets, value, .. } => {
                 for t in targets {
                     match t {
-                        DestructureTarget::VarDecl { ty, .. } => out.extend(*ty),
+                        DestructureTarget::VarDecl { ty, align, .. } => {
+                            out.extend(*ty);
+                            out.extend(*align);
+                        }
                         DestructureTarget::Expr(e) => out.push(*e),
                     }
                 }
@@ -431,6 +434,7 @@ pub enum DestructureTarget {
         is_const: bool,
         name: String,
         ty: Option<ExprId>,
+        align: Option<ExprId>,
         span: Span,
     },
     Expr(ExprId),

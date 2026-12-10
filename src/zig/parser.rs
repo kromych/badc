@@ -450,32 +450,7 @@ impl Parser {
         } else {
             None
         };
-        let mut align = None;
-        let mut addrspace = None;
-        let mut linksection = None;
-        loop {
-            match self.peek() {
-                TokenKind::KwAlign => {
-                    self.bump();
-                    self.expect(&TokenKind::LParen, "'(' after align");
-                    align = Some(self.parse_expr(true));
-                    self.expect(&TokenKind::RParen, "')' after align");
-                }
-                TokenKind::KwAddrspace => {
-                    self.bump();
-                    self.expect(&TokenKind::LParen, "'(' after addrspace");
-                    addrspace = Some(self.parse_expr(true));
-                    self.expect(&TokenKind::RParen, "')' after addrspace");
-                }
-                TokenKind::KwLinksection => {
-                    self.bump();
-                    self.expect(&TokenKind::LParen, "'(' after linksection");
-                    linksection = Some(self.parse_expr(true));
-                    self.expect(&TokenKind::RParen, "')' after linksection");
-                }
-                _ => break,
-            }
-        }
+        let (align, addrspace, linksection) = self.parse_var_attrs();
         let init = if self.eat(&TokenKind::Eq) {
             Some(self.parse_expr(true))
         } else {
@@ -595,30 +570,12 @@ impl Parser {
         let mut callconv = None;
         loop {
             match self.peek() {
-                TokenKind::KwAlign => {
-                    self.bump();
-                    self.expect(&TokenKind::LParen, "'(' after align");
-                    align = Some(self.parse_expr(true));
-                    self.expect(&TokenKind::RParen, "')' after align");
-                }
-                TokenKind::KwAddrspace => {
-                    self.bump();
-                    self.expect(&TokenKind::LParen, "'(' after addrspace");
-                    addrspace = Some(self.parse_expr(true));
-                    self.expect(&TokenKind::RParen, "')' after addrspace");
-                }
+                TokenKind::KwAlign => align = Some(self.parse_paren_attr("align")),
+                TokenKind::KwAddrspace => addrspace = Some(self.parse_paren_attr("addrspace")),
                 TokenKind::KwLinksection => {
-                    self.bump();
-                    self.expect(&TokenKind::LParen, "'(' after linksection");
-                    linksection = Some(self.parse_expr(true));
-                    self.expect(&TokenKind::RParen, "')' after linksection");
+                    linksection = Some(self.parse_paren_attr("linksection"));
                 }
-                TokenKind::KwCallconv => {
-                    self.bump();
-                    self.expect(&TokenKind::LParen, "'(' after callconv");
-                    callconv = Some(self.parse_expr(true));
-                    self.expect(&TokenKind::RParen, "')' after callconv");
-                }
+                TokenKind::KwCallconv => callconv = Some(self.parse_paren_attr("callconv")),
                 _ => break,
             }
         }
@@ -786,6 +743,44 @@ impl Parser {
         self.parse_stmt_expr_or_assign(start, false)
     }
 
+    /// `kw(expr)` once its keyword has been seen.
+    fn parse_paren_attr(&mut self, kw: &str) -> ExprId {
+        self.bump();
+        self.expect(&TokenKind::LParen, &format!("'(' after {kw}"));
+        let e = self.parse_expr(true);
+        self.expect(&TokenKind::RParen, &format!("')' after {kw}"));
+        e
+    }
+
+    /// A variable's `align`, `addrspace` and `linksection`, in any order.
+    fn parse_var_attrs(&mut self) -> (Option<ExprId>, Option<ExprId>, Option<ExprId>) {
+        let (mut align, mut addrspace, mut linksection) = (None, None, None);
+        loop {
+            match self.peek() {
+                TokenKind::KwAlign => align = Some(self.parse_paren_attr("align")),
+                TokenKind::KwAddrspace => addrspace = Some(self.parse_paren_attr("addrspace")),
+                TokenKind::KwLinksection => {
+                    linksection = Some(self.parse_paren_attr("linksection"));
+                }
+                _ => return (align, addrspace, linksection),
+            }
+        }
+    }
+
+    /// Reports an `addrspace` or `linksection` on the local variable `name`:
+    /// only a container-level one takes them.
+    fn reject_local_attrs(&mut self, name: &str, space: Option<ExprId>, section: Option<ExprId>) {
+        for (e, what) in [(space, "address space"), (section, "section")] {
+            if let Some(e) = e
+                && self.errors.len() < 32
+            {
+                let span = self.ast.expr(e).span;
+                let msg = format!("cannot set {what} of local variable `{name}`");
+                self.errors.push(ZigError::new(Phase::Parse, span, msg));
+            }
+        }
+    }
+
     fn parse_local_var_or_destructure(
         &mut self,
         start: Span,
@@ -803,11 +798,14 @@ impl Parser {
         } else {
             None
         };
+        let (align, addrspace, linksection) = self.parse_var_attrs();
+        self.reject_local_attrs(&name, addrspace, linksection);
         if *self.peek() == TokenKind::Comma {
             let mut targets = vec![DestructureTarget::VarDecl {
                 is_const,
                 name,
                 ty,
+                align,
                 span: start.merge(self.prev_span()),
             }];
             while self.eat(&TokenKind::Comma) {
@@ -824,32 +822,6 @@ impl Parser {
                 },
                 start.merge(self.prev_span()),
             );
-        }
-        let mut align = None;
-        let mut addrspace = None;
-        let mut linksection = None;
-        loop {
-            match self.peek() {
-                TokenKind::KwAlign => {
-                    self.bump();
-                    self.expect(&TokenKind::LParen, "'(' after align");
-                    align = Some(self.parse_expr(true));
-                    self.expect(&TokenKind::RParen, "')' after align");
-                }
-                TokenKind::KwAddrspace => {
-                    self.bump();
-                    self.expect(&TokenKind::LParen, "'(' after addrspace");
-                    addrspace = Some(self.parse_expr(true));
-                    self.expect(&TokenKind::RParen, "')' after addrspace");
-                }
-                TokenKind::KwLinksection => {
-                    self.bump();
-                    self.expect(&TokenKind::LParen, "'(' after linksection");
-                    linksection = Some(self.parse_expr(true));
-                    self.expect(&TokenKind::RParen, "')' after linksection");
-                }
-                _ => break,
-            }
         }
         let init = if self.eat(&TokenKind::Eq) {
             Some(self.parse_expr(true))
@@ -887,10 +859,13 @@ impl Parser {
             } else {
                 None
             };
+            let (align, addrspace, linksection) = self.parse_var_attrs();
+            self.reject_local_attrs(&name, addrspace, linksection);
             DestructureTarget::VarDecl {
                 is_const,
                 name,
                 ty,
+                align,
                 span: start.merge(self.prev_span()),
             }
         } else {

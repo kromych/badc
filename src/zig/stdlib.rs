@@ -512,6 +512,10 @@ pub const mem = struct {
         }
     }
 
+    pub fn sortUnstable(comptime T: type, items: []T, context: anytype, comptime lessThan: fn (@TypeOf(context), lhs: T, rhs: T) bool) void {
+        sort(T, items, context, lessThan);
+    }
+
     pub const Alignment = enum(u6) {
         @"1" = 0,
         @"2" = 1,
@@ -1427,18 +1431,51 @@ pub fn StringHashMap(comptime V: type) type {
         }
 
         pub fn remove(self: *Self, key: []const u8) bool {
+            return self.fetchRemove(key) != null;
+        }
+
+        /// Removes the entry for `key`, returning it.
+        pub fn fetchRemove(self: *Self, key: []const u8) ?KV {
             for (self.entries.items, 0..) |e, i| {
                 if (mem.eql(u8, e.key, key)) {
                     const last = self.entries.items.len - 1;
                     self.entries.items[i] = self.entries.items[last];
                     self.entries.items = self.entries.items[0..last];
-                    return true;
+                    return e;
                 }
             }
-            return false;
+            return null;
         }
 
         pub fn iterator(self: *const Self) Iterator {
+            return .{ .entries = self.entries.items };
+        }
+
+        pub const KeyIterator = struct {
+            entries: []KV,
+            idx: usize = 0,
+            pub fn next(self: *KeyIterator) ?*[]const u8 {
+                if (self.idx >= self.entries.len) return null;
+                self.idx += 1;
+                return &self.entries[self.idx - 1].key;
+            }
+        };
+
+        pub const ValueIterator = struct {
+            entries: []KV,
+            idx: usize = 0,
+            pub fn next(self: *ValueIterator) ?*V {
+                if (self.idx >= self.entries.len) return null;
+                self.idx += 1;
+                return &self.entries[self.idx - 1].value;
+            }
+        };
+
+        pub fn keyIterator(self: *const Self) KeyIterator {
+            return .{ .entries = self.entries.items };
+        }
+
+        pub fn valueIterator(self: *const Self) ValueIterator {
             return .{ .entries = self.entries.items };
         }
     };
@@ -1540,6 +1577,14 @@ pub const math = struct {
         if (T == f16) return 65504.0;
         if (T == f32) return 3.4028234663852886e+38;
         return 1.7976931348623157e+308;
+    }
+
+    /// `x` as a `T`, or null when `T` cannot hold it.
+    pub fn cast(comptime T: type, x: anytype) ?T {
+        const is_comptime = @TypeOf(x) == comptime_int;
+        if ((is_comptime or maxInt(@TypeOf(x)) > maxInt(T)) and x > maxInt(T)) return null;
+        if ((is_comptime or minInt(@TypeOf(x)) < minInt(T)) and x < minInt(T)) return null;
+        return @as(T, @intCast(x));
     }
 
     pub fn maxInt(comptime T: type) comptime_int {
@@ -3012,7 +3057,7 @@ pub const Io = struct {
 
         pub fn io(self: *Threaded) Io {
             _ = self;
-            return .{ .seed = @bitCast(time.milliTimestamp() ^ 0x9e3779b97f4a7c15) };
+            return .{ .seed = @as(u64, @bitCast(time.milliTimestamp())) ^ 0x9e3779b97f4a7c15 };
         }
 
         pub fn deinit(self: *Threaded) void {
@@ -3091,6 +3136,21 @@ pub const Io = struct {
             try self.ensureCapacity(bytes.len);
             if (bytes.len > 0) @memcpy(self.buffer[self.end .. self.end + bytes.len], bytes);
             self.end += bytes.len;
+        }
+
+        /// Copies from `file_reader` until `limit` bytes or the end of the file.
+        pub fn sendFileAll(self: *Writer, file_reader: *File.Reader, limit: Limit) (Error || File.Reader.Error)!usize {
+            var chunk: [4096]u8 = undefined;
+            var remaining: usize = @intFromEnum(limit);
+            var total: usize = 0;
+            while (remaining > 0) {
+                const n = try file_reader.readSome(chunk[0..@min(chunk.len, remaining)]);
+                if (n == 0) break;
+                try self.writeAll(chunk[0..n]);
+                total += n;
+                remaining -= n;
+            }
+            return total;
         }
 
         pub fn write(self: *Writer, bytes: []const u8) Error!usize {
@@ -3260,6 +3320,59 @@ pub const Io = struct {
     pub fn fixedBufferStream(buffer: []u8) FixedBufferStream {
         return .{ .buffer = buffer, .pos = 0 };
     }
+
+    pub const Limit = enum(usize) {
+        nothing = 0,
+        unlimited = math.maxInt(usize),
+        _,
+
+        pub fn limited(n: usize) Limit {
+            return @enumFromInt(n);
+        }
+    };
+
+    pub const File = struct {
+        handle: *anyopaque,
+
+        pub const OpenFlags = fs.File.OpenFlags;
+        pub const Stat = fs.File.Stat;
+
+        pub fn stat(self: File, _: Io) !Stat {
+            return (fs.File{ .handle = self.handle }).stat();
+        }
+
+        pub fn close(self: File, _: Io) void {
+            _ = c.fclose(self.handle);
+        }
+
+        pub fn reader(self: File, _: Io, buffer: []u8) Reader {
+            return .{ .file = self, .buffer = buffer };
+        }
+
+        pub const Reader = struct {
+            file: File,
+            buffer: []u8,
+
+            pub const Error = error{ReadFailed};
+
+            /// Reads up to `dest.len` bytes; 0 at the end of the file.
+            pub fn readSome(self: *Reader, dest: []u8) Error!usize {
+                if (dest.len == 0) return 0;
+                return c.fread(@ptrCast(dest.ptr), 1, dest.len, self.file.handle);
+            }
+        };
+    };
+
+    pub const Dir = struct {
+        pub fn cwd() Dir {
+            return .{};
+        }
+
+        pub fn openFile(_: Dir, _: Io, sub_path: []const u8, flags: File.OpenFlags) !File {
+            const f = try fs.cwd().openFile(sub_path, flags);
+            return .{ .handle = f.handle };
+        }
+    };
 };
 
 pub const io = Io;

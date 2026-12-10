@@ -2534,3 +2534,59 @@ pub fn main() u8 {
         42,
     );
 }
+
+#[test]
+fn std_hash_map_iterators_sort_unstable_and_math_cast() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+fn lt(_: void, a: u32, b: u32) bool {
+    return a < b;
+}
+pub fn main() u8 {
+    var m = std.StringHashMap(u32).init(std.heap.page_allocator);
+    defer m.deinit();
+    m.put("x", 1) catch return 1;
+    m.put("y", 2) catch return 1;
+    var sum: u32 = 0;
+    var ki = m.keyIterator();
+    while (ki.next()) |k| sum += k.*[0];
+    var vi = m.valueIterator();
+    while (vi.next()) |v| sum += v.*;
+    if (sum != 'x' + 'y' + 3) return 2;
+    const kv = m.fetchRemove("x") orelse return 3;
+    if (kv.value != 1 or m.count() != 1 or m.fetchRemove("x") != null) return 4;
+    var xs = [_]u32{ 3, 1, 2 };
+    std.mem.sortUnstable(u32, &xs, {}, lt);
+    if (xs[0] != 1 or xs[2] != 3) return 5;
+    if (std.math.cast(u8, @as(u32, 300)) != null) return 6;
+    if (std.math.cast(u8, @as(i32, -1)) != null) return 7;
+    if (std.math.cast(u8, @as(u32, 200)).? != 200) return 8;
+    return 42;
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn std_io_file_reads_through_a_reader_and_send_file_all() {
+    let src = r#"
+const std = @import("std");
+pub fn main() !u8 {
+    var threaded: std.Io.Threaded = .init_single_threaded;
+    const io = threaded.io();
+    const file = std.Io.Dir.cwd().openFile(io, "/nonexistent/badc-test", .{}) catch return 42;
+    defer file.close(io);
+    var rbuf: [16]u8 = undefined;
+    var reader = file.reader(io, &rbuf);
+    var obuf: [64]u8 = undefined;
+    var w = std.Io.Writer.fixed(&obuf);
+    _ = try w.sendFileAll(&reader, .unlimited);
+    return 1;
+}
+"#;
+    if let Err(errs) = compile_source(src) {
+        panic!("Zig compile failed:\n{}", format_errors(src, &errs));
+    }
+}

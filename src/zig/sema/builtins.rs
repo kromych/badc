@@ -1411,6 +1411,9 @@ impl Sema {
     }
 
     pub fn comptime_bitcast(&self, val: TypedComptime, dst: TypeId) -> TypedComptime {
+        if let Some(v) = self.bitcast_bytes(&val, dst) {
+            return TypedComptime::new(dst, v);
+        }
         match (self.types.get(val.ty), self.types.get(dst)) {
             (TypeKind::Float { bits: 32 }, TypeKind::Int { signed, bits: 32 }) => {
                 let b = (val.val.as_float().unwrap_or(0.0) as f32).to_bits();
@@ -1447,6 +1450,25 @@ impl Sema {
             }
             _ => TypedComptime::new(dst, val.val),
         }
+    }
+
+    /// `val` read back as a `dst` from its bytes, when both types have the same
+    /// size and the value holds no pointer.
+    fn bitcast_bytes(&self, val: &TypedComptime, dst: TypeId) -> Option<ComptimeVal> {
+        let size = self.types.size_of(dst);
+        if size == 0 || size != self.types.size_of(val.ty) {
+            return None;
+        }
+        if matches!(val.val, ComptimeVal::Undef) {
+            return Some(ComptimeVal::Undef);
+        }
+        let (mut bytes, mut relocs) = (Vec::new(), Vec::new());
+        let heap = &self.heap;
+        serialize_comptime(&self.types, heap, val.ty, &val.val, &mut bytes, &mut relocs);
+        if !relocs.is_empty() {
+            return None;
+        }
+        deserialize_comptime(&self.types, dst, &bytes)
     }
 
     /// Instantiate a container expression (`struct`/`enum`/`union`/`opaque`) at comptime,

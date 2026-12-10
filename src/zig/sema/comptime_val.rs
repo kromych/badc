@@ -624,11 +624,8 @@ fn write_comptime_at(
                     let b = (fv as f32).to_le_bytes();
                     out[off..off + 4].copy_from_slice(&b);
                 }
-                64 => {
-                    let b = fv.to_le_bytes();
-                    out[off..off + 8].copy_from_slice(&b);
-                }
-                128 => {
+                // TODO(#2457): f80 and f128 hold an f64.
+                64 | 80 | 128 => {
                     let b = fv.to_le_bytes();
                     out[off..off + 8].copy_from_slice(&b);
                 }
@@ -1086,6 +1083,68 @@ fn pack_field_bits(types: &TypeTable, ty: TypeId, val: &ComptimeVal) -> u128 {
             }
         }
         _ => val.as_int().unwrap_or(0) as u128,
+    }
+}
+
+/// The value of type `ty` packed in the low bits of `bits`, the inverse of
+/// [`pack_field_bits`].
+fn unpack_field_bits(types: &TypeTable, ty: TypeId, bits: u128) -> Option<ComptimeVal> {
+    Some(match types.get(ty) {
+        TypeKind::Void => ComptimeVal::Void,
+        TypeKind::Bool => ComptimeVal::Bool(bits & 1 != 0),
+        TypeKind::Int { signed, bits: w } => ComptimeVal::Int(wrap_int(bits as i128, *signed, *w)),
+        TypeKind::Enum(e) => return unpack_field_bits(types, e.backing_ty, bits),
+        TypeKind::Float { bits: 16 } => ComptimeVal::Float(f16_bits_to_f64(bits as u16)),
+        TypeKind::Float { bits: 32 } => ComptimeVal::Float(f64::from(f32::from_bits(bits as u32))),
+        TypeKind::Float { .. } => ComptimeVal::Float(f64::from_bits(bits as u64)),
+        TypeKind::Struct(s) if s.layout == ContainerLayout::Packed => {
+            let mut vals = Vec::with_capacity(s.fields.len());
+            for f in &s.fields {
+                if f.is_comptime {
+                    return None;
+                }
+                let mask = match f.bit_width {
+                    128.. => u128::MAX,
+                    w => (1u128 << w) - 1,
+                };
+                let at = bits.checked_shr(f.bit_offset).unwrap_or(0);
+                vals.push(unpack_field_bits(types, f.ty, at & mask)?);
+            }
+            ComptimeVal::Struct(vals)
+        }
+        _ => return None,
+    })
+}
+
+/// The value of type `ty` whose bytes are `bytes`, the inverse of
+/// [`serialize_comptime`] for a type that holds no pointer.
+pub fn deserialize_comptime(types: &TypeTable, ty: TypeId, bytes: &[u8]) -> Option<ComptimeVal> {
+    let b = bytes.get(..types.size_of(ty) as usize)?;
+    let elems = |child: TypeId, len: u32| -> Option<Vec<ComptimeVal>> {
+        let esz = types.size_of(child) as usize;
+        (0..len as usize)
+            .map(|i| deserialize_comptime(types, child, b.get(i * esz..)?))
+            .collect()
+    };
+    match types.get(ty) {
+        TypeKind::Array(a) => elems(a.child, u32::try_from(a.len).ok()?).map(ComptimeVal::Array),
+        TypeKind::Vector(v) => elems(v.child, v.len).map(ComptimeVal::Vector),
+        TypeKind::AnyError | TypeKind::ErrorSet(_) => {
+            Some(ComptimeVal::Error(u16::from_le_bytes([b[0], b[1]])))
+        }
+        TypeKind::Struct(s) if s.layout != ContainerLayout::Packed => (s.fields.iter())
+            .map(|f| match f.is_comptime {
+                true => None,
+                false => deserialize_comptime(types, f.ty, b.get(f.offset as usize..)?),
+            })
+            .collect::<Option<Vec<_>>>()
+            .map(ComptimeVal::Struct),
+        _ if b.len() <= 16 => {
+            let mut le = [0u8; 16];
+            le[..b.len()].copy_from_slice(b);
+            unpack_field_bits(types, ty, u128::from_le_bytes(le))
+        }
+        _ => None,
     }
 }
 

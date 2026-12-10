@@ -2262,3 +2262,26 @@ pub fn main() u8 {
         42,
     );
 }
+
+#[test]
+fn comptime_bitcast_reinterprets_the_bytes_of_the_source() {
+    run_zig_both(
+        r#"
+const P = extern struct { a: u16, b: u16 };
+pub fn main() u8 {
+    const w = comptime @as(u32, @bitCast(P{ .a = 0x1234, .b = 0x5678 }));
+    const arr = comptime @as([4]u8, @bitCast(@as(u32, 0x04030201)));
+    const back = comptime @as(P, @bitCast(@as(u32, 0x00020001)));
+    const v = comptime @as(@Vector(2, u16), @bitCast(@as(u32, 0x00090008)));
+    const f = comptime @as(f32, @bitCast([4]u8{ 0, 0, 0x80, 0x3f }));
+    if (w != 0x56781234) return 1;
+    if (arr[0] != 1 or arr[3] != 4) return 2;
+    if (back.a != 1 or back.b != 2) return 3;
+    if (v[0] != 8 or v[1] != 9) return 4;
+    if (f != 1.0) return 5;
+    return 42;
+}
+"#,
+        42,
+    );
+}

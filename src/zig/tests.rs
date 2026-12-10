@@ -2821,3 +2821,37 @@ pub fn main() u8 {
         42,
     );
 }
+
+#[test]
+fn a_containers_backing_and_tag_types_see_its_declarations() {
+    run_zig_both(
+        r#"
+const U = union(Tag) {
+    pub const Tag = enum { a, b };
+    a: u8,
+    b: u16,
+};
+const E = enum(Int) {
+    pub const Int = u8;
+    x,
+    y,
+};
+const P = packed struct(Backing) {
+    pub const Backing = u16;
+    lo: u8,
+    hi: u8,
+};
+pub fn main() u8 {
+    var u = U{ .b = 7 };
+    _ = &u;
+    switch (u) {
+        .a => return 1,
+        .b => |v| if (v != 7) return 2,
+    }
+    if (@sizeOf(E) != 1 or @bitSizeOf(P) != 16 or @typeInfo(P).@"struct".backing_integer.? != u16) return 3;
+    return 42;
+}
+"#,
+        42,
+    );
+}

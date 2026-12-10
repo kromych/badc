@@ -1506,17 +1506,6 @@ impl Sema {
             return existing;
         }
 
-        // Evaluate backing_ty and explicit union tag_ty before taking `new_cid`,
-        // because evaluating those type expressions may instantiate and push other
-        // containers onto `self.containers`, shifting its length
-        let backing_ty =
-            backing_ty_expr.and_then(|e| self.eval_type_expr(file, parent_cid, env, e));
-        let explicit_union_tag = match &union_tag {
-            UnionTag::None => None,
-            UnionTag::AutoEnum => Some(backing_ty.unwrap_or(TypeId::ENUM_LITERAL)),
-            UnionTag::Explicit(te) => self.eval_type_expr(file, parent_cid, env, *te),
-        };
-
         let new_cid = ContainerId(self.containers.len() as u32);
         let decls_by_name = collect_decl_map(&self.files[file.0 as usize].ast, &members);
         let cname = format!("{}#{}", self.files[file.0 as usize].name, new_cid.0);
@@ -1525,7 +1514,7 @@ impl Sema {
             ContainerKind::Struct => self.types.alloc_struct(StructInfo {
                 name: cname,
                 layout,
-                backing_ty,
+                backing_ty: None,
                 is_tuple: false,
                 fields: Vec::new(),
                 size: 0,
@@ -1534,7 +1523,7 @@ impl Sema {
             }),
             ContainerKind::Enum => self.types.alloc_enum(EnumInfo {
                 name: cname,
-                backing_ty: backing_ty.unwrap_or(TypeId::VOID),
+                backing_ty: TypeId::VOID,
                 fields: Vec::new(),
                 non_exhaustive,
                 container_id: Some(new_cid),
@@ -1542,7 +1531,7 @@ impl Sema {
             ContainerKind::Union => self.types.alloc_union(UnionInfo {
                 name: cname,
                 layout,
-                tag_ty: explicit_union_tag,
+                tag_ty: None,
                 fields: Vec::new(),
                 tag_offset: 0,
                 payload_offset: 0,
@@ -1570,6 +1559,21 @@ impl Sema {
             comptime_blocks_run: false,
             fields_resolved: false,
         });
+        // The backing type and the union's tag type are evaluated in the
+        // container's namespace, where its declarations are visible, once the
+        // container has its id.
+        let backing_ty = backing_ty_expr.and_then(|e| self.eval_type_expr(file, new_cid, env, e));
+        let union_tag = match &union_tag {
+            UnionTag::None => None,
+            UnionTag::AutoEnum => Some(backing_ty.unwrap_or(TypeId::ENUM_LITERAL)),
+            UnionTag::Explicit(te) => self.eval_type_expr(file, new_cid, env, *te),
+        };
+        match self.types.get_mut(ty) {
+            TypeKind::Struct(s) => s.backing_ty = backing_ty,
+            TypeKind::Enum(e) => e.backing_ty = backing_ty.unwrap_or(TypeId::VOID),
+            TypeKind::Union(u) => u.tag_ty = union_tag,
+            _ => {}
+        }
 
         // Keep field resolution lazy so mutually recursive container types
         // (e.g. `const Value = union(enum) { array: *ArrayList(Value) }`) can

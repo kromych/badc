@@ -1852,6 +1852,38 @@ pub fn main() u8 {
     );
 }
 
+/// A `comptime` declaration whose value is known only at run time is an
+/// error; the address of a global is comptime-known.
+#[test]
+fn a_comptime_declaration_of_a_run_time_value_is_an_error() {
+    let errs = compile_errors(
+        r#"
+var h: u32 = 7;
+var g: [4]u32 = .{ 1, 2, 3, 4 };
+fn a() u32 {
+    const y = comptime h;
+    return y;
+}
+fn b() u32 {
+    comptime var z = g[1..3][0];
+    _ = &z;
+    return z;
+}
+fn c() *[2]u32 {
+    const p = comptime g[1..3];
+    return p;
+}
+pub fn main() void {
+    _ = a();
+    _ = b();
+    _ = c();
+}
+"#,
+    );
+    let msgs: Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+    assert_eq!(msgs, ["unable to resolve comptime value"; 2]);
+}
+
 /// `align(N)` on a function places its code at a multiple of N, and `&f`
 /// has the type `*align(N) const fn ...`.
 #[test]

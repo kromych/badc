@@ -991,10 +991,19 @@ impl<'a> FnAnalyzer<'a> {
                     || explicit_ty.is_some_and(|t| self.sema.types.is_comptime_only(t));
                 let diags = self.sema.reports;
                 self.sema.comptime_stop = None;
-                if comptime_decl
-                    && let Some(ie) = vd.init
-                    && let Some(cv) = self.eval_comptime_live(ie, explicit_ty)
+                let live = (vd.init)
+                    .filter(|_| comptime_decl)
+                    .and_then(|ie| self.eval_comptime_live(ie, explicit_ty));
+                if let Some(ie) = vd.init
+                    && live
+                        .as_ref()
+                        .is_some_and(|cv| matches!(cv.val, ComptimeVal::RuntimeValue))
                 {
+                    let at = self.sema.files[self.file.0 as usize].ast.expr(ie).span;
+                    self.sema
+                        .err(self.file, at, "unable to resolve comptime value");
+                }
+                if let Some(cv) = live.filter(|cv| !matches!(cv.val, ComptimeVal::RuntimeValue)) {
                     let ty = explicit_ty.unwrap_or(cv.ty);
                     let c = self.sema.coerce_comptime(self.file, span, cv, ty);
                     if vd.is_const {

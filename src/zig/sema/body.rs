@@ -8120,6 +8120,14 @@ impl<'a> FnAnalyzer<'a> {
             }
             "truncate" => {
                 let dst = self.unwrap_rls_target(target_ty).unwrap_or(TypeId::U8);
+                // A `comptime_int` operand, of any width, truncates at comptime.
+                if let Some(cv) = self.try_eval_comptime(args[0], None)
+                    && cv.ty == TypeId::COMPTIME_INT
+                    && let Some(v) = int_value(&self.sema.types, &cv.val, cv.ty)
+                    && let Some(t) = int_of_type(&self.sema.types, &v, dst, true)
+                {
+                    return self.comptime_to_hir(TypedComptime::new(dst, t), Some(dst), span);
+                }
                 let v = self.check_expr(args[0], None);
                 if let HirExprKind::Int(iv) = v.kind {
                     let wrapped = if let Some((signed, bits)) = self.sema.types.int_info(dst) {

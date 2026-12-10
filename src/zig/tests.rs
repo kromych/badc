@@ -5109,3 +5109,25 @@ pub fn main() u8 {
         42,
     );
 }
+
+/// `@truncate` of a `comptime_int` of any width is evaluated at comptime.
+#[test]
+fn truncate_of_a_wide_comptime_int_is_comptime() {
+    run_zig_both(
+        r#"
+fn mix(comptime bits: u16, input: u64) u64 {
+    const Uint = @Int(.unsigned, bits);
+    const mult: Uint = @truncate(0xfac2e27ed2036860a062b5f264d80a512b00aa459b448bf1eca24d41c96f59e5b);
+    return @as(Uint, @truncate(input)) *% mult;
+}
+pub fn main() u8 {
+    var one: u64 = 1;
+    _ = &one;
+    if (mix(64, one) != 0x1eca24d41c96f59e5b & 0xffff_ffff_ffff_ffff) return 1;
+    if (mix(8, one) != 0x5b) return 2;
+    return 42;
+}
+"#,
+        42,
+    );
+}

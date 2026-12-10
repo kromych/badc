@@ -4972,3 +4972,25 @@ pub fn main() void {
                 @as(type, u16)";
     assert_eq!(errs[0].message, want);
 }
+
+/// `@intFromFloat` takes a float, a `comptime_float` or a vector of floats.
+#[test]
+fn int_from_float_takes_a_float_operand() {
+    let errs = compile_errors(
+        r#"
+pub fn main() u8 {
+    var b = true;
+    _ = &b;
+    const x: u8 = @intFromFloat(b);
+    const y: u8 = comptime @intFromFloat(true);
+    return x + y;
+}
+"#,
+    );
+    assert_eq!(errs.len(), 2, "{errs:?}");
+    assert!(
+        errs.iter()
+            .all(|e| e.message == "expected float type, found `bool`"),
+        "{errs:?}"
+    );
+}

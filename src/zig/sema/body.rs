@@ -8120,6 +8120,9 @@ impl<'a> FnAnalyzer<'a> {
             "intFromFloat" => {
                 let dst = self.unwrap_rls_target(target_ty).unwrap_or(TypeId::I64);
                 let v = self.check_expr(args[0], None);
+                if !self.sema.check_float_operand(self.file, v.span, v.ty) {
+                    return self.void_expr(span);
+                }
                 HirExpr {
                     kind: HirExprKind::Cast {
                         kind: HirCastKind::FloatToInt,

@@ -1736,6 +1736,21 @@ impl Sema {
     }
 
     /// Compute Zig peer type resolution over two types.
+    /// Reports `ty` unless it is a float, `comptime_float` or a vector of
+    /// floats, the operand `@intFromFloat` takes.
+    pub fn check_float_operand(&mut self, file: FileId, span: Span, ty: TypeId) -> bool {
+        let float = |k: &TypeKind| matches!(k, TypeKind::Float { .. } | TypeKind::ComptimeFloat);
+        let ok = match self.types.get(ty) {
+            TypeKind::Vector(v) => float(self.types.get(v.child)),
+            k => float(k),
+        };
+        if !ok {
+            let msg = format!("expected float type, found `{}`", self.types.type_name(ty));
+            self.err(file, span, msg);
+        }
+        ok
+    }
+
     /// The peer type of `tys`, whatever their order. Zig resolves all peers
     /// at once, so a many-item or C pointer joins pointers to arrays of any
     /// lengths; it is taken first, before two such pointers meet as a slice.

@@ -363,6 +363,9 @@ impl Sema {
             "intFromFloat" => {
                 let dst = target_ty.unwrap_or(TypeId::I64);
                 let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
+                if !self.check_float_operand(file, span, val.ty) {
+                    return None;
+                }
                 let fv = val.val.as_float()?;
                 Some(TypedComptime::new(dst, ComptimeVal::Int(fv as i128)))
             }

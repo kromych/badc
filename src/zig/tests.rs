@@ -4790,3 +4790,24 @@ pub fn main() u8 {
         42,
     );
 }
+
+/// A declared tuple type is one type with every tuple of the same fields.
+#[test]
+fn a_declared_tuple_is_the_tuple_of_its_fields() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var v: u8 = 1;
+    var w: u16 = 2;
+    _ = .{ &v, &w };
+    if (@TypeOf(.{ v, w }) != struct { u8, u16 }) return 1;
+    if (struct { u8, u16 } != struct { u8, u16 }) return 2;
+    const T = struct { u8, ?*const u8 };
+    const t: T = .{ 40, &v };
+    if (@TypeOf(t) != struct { u8, ?*const u8 }) return 3;
+    return t[0] + t[1].?.* + 1;
+}
+"#,
+        42,
+    );
+}

@@ -1492,6 +1492,51 @@ impl Sema {
         deserialize_comptime(&self.types, dst, &bytes)
     }
 
+    /// A `struct` of unnamed fields only is a tuple type, one type with
+    /// every tuple of the same field types and comptime values.
+    fn declared_tuple(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        env: &BTreeMap<String, TypedComptime>,
+        members: &[ContainerMember],
+    ) -> Option<TypeId> {
+        let defs: Vec<&FieldDef> = (members.iter())
+            .map(|m| match m {
+                ContainerMember::Field(f) if f.name.is_none() && f.align.is_none() => Some(f),
+                _ => None,
+            })
+            .collect::<Option<_>>()?;
+        if defs.is_empty() {
+            return None;
+        }
+        let mut fields = Vec::with_capacity(defs.len());
+        for (i, f) in defs.into_iter().enumerate() {
+            let ty = self.eval_type_expr(file, cid, env, f.ty?)?;
+            self.ensure_type_laid_out(ty);
+            let comptime_val_idx = match f.default {
+                Some(d) => {
+                    let v = self.eval_comptime_with_target(file, cid, env, d, Some(ty))?;
+                    self.comptime_defaults.push(v);
+                    Some(self.comptime_defaults.len() - 1)
+                }
+                None => None,
+            };
+            fields.push(StructFieldInfo {
+                name: format!("{i}"),
+                ty,
+                is_comptime: f.is_comptime,
+                offset: 0,
+                bit_offset: 0,
+                bit_width: 0,
+                align: 0,
+                default_expr: f.default.map(|d| (file, d)),
+                comptime_val_idx,
+            });
+        }
+        Some(self.intern_tuple(fields))
+    }
+
     /// Instantiate a container expression (`struct`/`enum`/`union`/`opaque`) at comptime,
     /// capturing enclosing comptime bindings and memoizing by `(file, expr_id, captured_env)`.
     pub fn instantiate_container(
@@ -1522,6 +1567,13 @@ impl Sema {
             .and_then(|(f, e, name)| (f == file && e == expr_id).then_some(name));
         if let Some(&existing) = self.container_memo.get(&memo_key) {
             return existing;
+        }
+        if kind == ContainerKind::Struct
+            && layout == ContainerLayout::Auto
+            && let Some(ty) = self.declared_tuple(file, parent_cid, env, &members)
+        {
+            self.container_memo.insert(memo_key, ty);
+            return ty;
         }
 
         let new_cid = ContainerId(self.containers.len() as u32);

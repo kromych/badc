@@ -2895,3 +2895,32 @@ pub fn main() u8 {
         42,
     );
 }
+
+#[test]
+fn typeof_analyzes_its_operand_without_evaluating_it() {
+    run_zig_both(
+        r#"
+const assert = @import("std").debug.assert;
+var calls: u8 = 0;
+fn bump() anyerror!i32 {
+    calls += 1;
+    return 5;
+}
+pub fn main() u8 {
+    var c: u8 = 1;
+    _ = &c;
+    const T = @TypeOf(bump() catch undefined);
+    comptime assert(T == i32);
+    const U = @TypeOf(if (c == 0) @as(u16, 1) else undefined);
+    comptime assert(U == u16);
+    const V = @TypeOf(if (c == 0) @as(u8, 1) else @as(u32, 2));
+    comptime assert(V == u32);
+    var o: ?u64 = 3;
+    _ = &o;
+    comptime assert(@TypeOf(if (o) |v| v else 0) == u64);
+    return if (calls == 0) 42 else 1;
+}
+"#,
+        42,
+    );
+}

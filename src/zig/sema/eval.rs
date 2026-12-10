@@ -378,9 +378,11 @@ impl Sema {
         if self.diagnostics.len() > diags {
             return None;
         }
+        // An @TypeOf operand is analyzed, not evaluated: only a call whose
+        // result has no run-time representation runs.
         if self.typeof_operand
             && let Some(rt) = ret_ty
-            && args.iter().any(|a| a.val.holds_runtime())
+            && (!self.types.is_comptime_only(rt) || args.iter().any(|a| a.val.holds_runtime()))
         {
             return Some(TypedComptime::new(rt, ComptimeVal::RuntimeValue));
         }
@@ -3222,6 +3224,10 @@ impl Sema {
             EvalFlow::Value(v) => v,
             other => return other,
         };
+        if self.typeof_operand && matches!(cv.val, ComptimeVal::RuntimeValue) {
+            let branches = [(Some(then_expr), capture), (else_expr, else_capture)];
+            return self.typeof_branches(file, cid, frame, cv.ty, &branches, target_ty);
+        }
         match self.types.get(cv.ty).clone() {
             TypeKind::Optional(inner_ty) => match cv.val {
                 ComptimeVal::Optional(Some(inner)) => {
@@ -3301,6 +3307,50 @@ impl Sema {
                 }
             }
         }
+    }
+
+    /// The type of an @TypeOf operand `if` on a run-time condition: the peer
+    /// type of its branches, each analyzed with its capture bound to a run-time
+    /// value of the payload or error type.
+    fn typeof_branches(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        frame: &mut EvalFrame,
+        cond_ty: TypeId,
+        branches: &[(Option<ExprId>, Option<&Capture>); 2],
+        target_ty: Option<TypeId>,
+    ) -> EvalFlow {
+        let (then_ty, else_ty) = match self.types.get(cond_ty) {
+            TypeKind::Optional(inner) => (*inner, TypeId::VOID),
+            TypeKind::ErrorUnion { err, payload } => (*payload, *err),
+            _ => (TypeId::VOID, TypeId::VOID),
+        };
+        let mut res = TypeId::NORETURN;
+        for (&(body, cap), cap_ty) in branches.iter().zip([then_ty, else_ty]) {
+            frame.push_scope();
+            if let Some(cap) = cap {
+                let ty = if cap.is_ptr {
+                    self.types.intern_one_ptr(cap_ty, false)
+                } else {
+                    cap_ty
+                };
+                let v = TypedComptime::new(ty, ComptimeVal::RuntimeValue);
+                frame.insert(cap.name.clone(), LocalSlot::Const(v));
+            }
+            let flow = match body {
+                Some(body) => self.eval_expr_flow(file, cid, frame, body, target_ty),
+                None => EvalFlow::Value(TypedComptime::new(TypeId::VOID, ComptimeVal::Void)),
+            };
+            frame.pop_scope();
+            match flow {
+                EvalFlow::Value(v) if res == TypeId::NORETURN => res = v.ty,
+                EvalFlow::Value(v) => res = self.peer_type(res, v.ty),
+                EvalFlow::Err => return EvalFlow::Err,
+                _ => {}
+            }
+        }
+        EvalFlow::Value(TypedComptime::new(res, ComptimeVal::RuntimeValue))
     }
 
     #[allow(clippy::too_many_arguments)]

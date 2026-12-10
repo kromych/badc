@@ -2131,6 +2131,27 @@ pub fn main() u8 {
 }
 
 #[test]
+fn comptime_slice_of_a_global_var_refers_to_the_global() {
+    run_zig_both(
+        r#"
+const S = struct {
+    var array: [2]u8 = .{ 1, 7 };
+    const slice: []u8 = &array;
+    const ptr: *[2]u8 = &array;
+};
+pub fn main() u8 {
+    const same_slice: u8 = @intFromBool(@intFromPtr(S.slice.ptr) == @intFromPtr(&S.array));
+    const same_ptr: u8 = @intFromBool(@intFromPtr(S.ptr) == @intFromPtr(&S.array));
+    S.ptr[1] = 9;
+    S.slice[0] = 4;
+    return same_slice * 20 + same_ptr * 10 + S.array[0] + S.array[1] - 1;
+}
+"#,
+        42,
+    );
+}
+
+#[test]
 fn memset_through_an_array_pointer_fills_elements_of_the_array() {
     run_zig_both(
         r#"

@@ -2002,6 +2002,35 @@ impl<'a> FnAnalyzer<'a> {
                 ty,
                 span,
             },
+            ComptimeVal::Slice {
+                ptr: ComptimePtr::Global { id, offset },
+                len,
+            } if self.sema.types.is_slice(ty) => {
+                // A slice of a global refers to the global, as `&global` does.
+                let TypeKind::Pointer(p) = self.sema.types.get(ty).clone() else {
+                    unreachable!()
+                };
+                let mptr = self
+                    .sema
+                    .types
+                    .intern_many_ptr(p.child, p.is_const, p.sentinel);
+                let at =
+                    TypedComptime::new(mptr, ComptimeVal::Ptr(ComptimePtr::Global { id, offset }));
+                let ptr = self.comptime_to_hir(at, None, span);
+                let len = HirExpr {
+                    kind: HirExprKind::Int(len as i128),
+                    ty: TypeId::USIZE,
+                    span,
+                };
+                HirExpr {
+                    kind: HirExprKind::SliceInit {
+                        ptr: Box::new(ptr),
+                        len: Box::new(len),
+                    },
+                    ty,
+                    span,
+                }
+            }
             ComptimeVal::Slice { ref ptr, len } => {
                 if let TypeKind::Pointer(p) = self.sema.types.get(ty).clone()
                     && p.size == PtrSize::Slice

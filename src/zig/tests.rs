@@ -3688,3 +3688,25 @@ pub fn main() u8 {
         0,
     );
 }
+
+#[test]
+fn the_builtin_target_lists_zigs_architectures_and_systems() {
+    run_zig_both(
+        r#"
+const builtin = @import("builtin");
+const std = @import("std");
+pub fn main() u8 {
+    const a = builtin.cpu.arch;
+    var r: u8 = 0;
+    if (a.isAarch64() != (a == .aarch64) or a.isAARCH64() != a.isAarch64()) r |= 1;
+    if (a.isX86() != (a == .x86_64)) r |= 2;
+    if (a.isWasm() or a.isMIPS() or a.isRISCV() or a.isPowerPC64() or a.isSpirV() or a.isArm()) r |= 4;
+    if (a.endian() != .little or std.Target.Cpu.Arch.mips.endian() != .big) r |= 8;
+    if (builtin.os.tag.isDarwin() != (builtin.os.tag == .macos)) r |= 16;
+    if (builtin.os.tag == .haiku or !std.Target.Os.Tag.freebsd.isBSD()) r |= 32;
+    return r;
+}
+"#,
+        0,
+    );
+}

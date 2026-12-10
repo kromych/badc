@@ -30,20 +30,68 @@ pub fn builtin_source(target: Target, test_mode: bool, mode: BuildMode) -> Strin
         r#"
 pub const Endian = enum {{ big, little }};
 pub const OptimizeMode = enum {{ Debug, ReleaseSafe, ReleaseFast, ReleaseSmall }};
-pub const OsTag = enum {{ freestanding, linux, macos, windows, freebsd, netbsd, openbsd, wasi, other }};
+pub const OsTag = enum {{
+    freestanding, other, contiki, fuchsia, hermit, managarm, haiku, hurd, illumos, linux, plan9, rtems,
+    serenity, dragonfly, freebsd, netbsd, openbsd, driverkit, ios, maccatalyst, macos, tvos, visionos, watchos,
+    windows, uefi, @"3ds", wiiu, @"switch", gba, psx, ps3, ps4, ps5, psp, vita,
+    emscripten, wasi, amdhsa, amdpal, cuda, mesa3d, nvcl, opencl, opengl, vulkan, tios, ashetos,
+    pub inline fn isDarwin(tag: OsTag) bool {{
+        return switch (tag) {{ .driverkit, .ios, .maccatalyst, .macos, .tvos, .visionos, .watchos => true, else => false }};
+    }}
+    pub inline fn isBSD(tag: OsTag) bool {{
+        return tag.isDarwin() or switch (tag) {{ .freebsd, .openbsd, .netbsd, .dragonfly => true, else => false }};
+    }}
+}};
 pub const CpuArch = enum {{
-    x86,
-    x86_64,
-    arm,
-    aarch64,
-    riscv64,
-    wasm32,
-    wasm64,
-    other,
-
-    pub fn endian(self: CpuArch) Endian {{
-        _ = self;
-        return .little;
+    aarch64, aarch64_be, alpha, amdgcn, arc, arceb, arm, armeb, avr, bpfeb,
+    bpfel, csky, ez80, hexagon, hppa, hppa64, kalimba, kvx, lanai, loongarch32,
+    loongarch64, m68k, m88k, microblaze, microblazeel, mips, mipsel, mips64, mips64el, msp430,
+    nvptx, nvptx64, or1k, powerpc, powerpcle, powerpc64, powerpc64le, propeller, riscv32, riscv32be,
+    riscv64, riscv64be, s390x, sh, sheb, sparc, sparc64, spork8, spirv32, spirv64,
+    thumb, thumbeb, ve, wasm32, wasm64, x86_16, x86, x86_64, xcore, xtensa,
+    xtensaeb,
+    pub inline fn isX86(arch: CpuArch) bool {{ return switch (arch) {{ .x86_16, .x86, .x86_64 => true, else => false }}; }}
+    pub inline fn isThumb(arch: CpuArch) bool {{ return switch (arch) {{ .thumb, .thumbeb => true, else => false }}; }}
+    pub inline fn isAarch64(arch: CpuArch) bool {{ return switch (arch) {{ .aarch64, .aarch64_be => true, else => false }}; }}
+    pub inline fn isArc(arch: CpuArch) bool {{ return switch (arch) {{ .arc, .arceb => true, else => false }}; }}
+    pub inline fn isHppa(arch: CpuArch) bool {{ return switch (arch) {{ .hppa, .hppa64 => true, else => false }}; }}
+    pub inline fn isWasm(arch: CpuArch) bool {{ return switch (arch) {{ .wasm32, .wasm64 => true, else => false }}; }}
+    pub inline fn isLoongarch(arch: CpuArch) bool {{ return switch (arch) {{ .loongarch32, .loongarch64 => true, else => false }}; }}
+    pub inline fn isRiscv32(arch: CpuArch) bool {{ return switch (arch) {{ .riscv32, .riscv32be => true, else => false }}; }}
+    pub inline fn isRiscv64(arch: CpuArch) bool {{ return switch (arch) {{ .riscv64, .riscv64be => true, else => false }}; }}
+    pub inline fn isMicroblaze(arch: CpuArch) bool {{ return switch (arch) {{ .microblaze, .microblazeel => true, else => false }}; }}
+    pub inline fn isMips32(arch: CpuArch) bool {{ return switch (arch) {{ .mips, .mipsel => true, else => false }}; }}
+    pub inline fn isMips64(arch: CpuArch) bool {{ return switch (arch) {{ .mips64, .mips64el => true, else => false }}; }}
+    pub inline fn isPowerpc32(arch: CpuArch) bool {{ return switch (arch) {{ .powerpc, .powerpcle => true, else => false }}; }}
+    pub inline fn isPowerpc64(arch: CpuArch) bool {{ return switch (arch) {{ .powerpc64, .powerpc64le => true, else => false }}; }}
+    pub inline fn isSparc(arch: CpuArch) bool {{ return switch (arch) {{ .sparc, .sparc64 => true, else => false }}; }}
+    pub inline fn isSpirv(arch: CpuArch) bool {{ return switch (arch) {{ .spirv32, .spirv64 => true, else => false }}; }}
+    pub inline fn isSh(arch: CpuArch) bool {{ return switch (arch) {{ .sh, .sheb => true, else => false }}; }}
+    pub inline fn isBpf(arch: CpuArch) bool {{ return switch (arch) {{ .bpfel, .bpfeb => true, else => false }}; }}
+    pub inline fn isNvptx(arch: CpuArch) bool {{ return switch (arch) {{ .nvptx, .nvptx64 => true, else => false }}; }}
+    pub inline fn isXtensa(arch: CpuArch) bool {{ return switch (arch) {{ .xtensa, .xtensaeb => true, else => false }}; }}
+    pub inline fn isArm(arch: CpuArch) bool {{ return arch == .arm or arch == .armeb or arch.isThumb(); }}
+    pub inline fn isRiscv(arch: CpuArch) bool {{ return arch.isRiscv32() or arch.isRiscv64(); }}
+    pub inline fn isMips(arch: CpuArch) bool {{ return arch.isMips32() or arch.isMips64(); }}
+    pub inline fn isPowerpc(arch: CpuArch) bool {{ return arch.isPowerpc32() or arch.isPowerpc64(); }}
+    pub const isAARCH64 = isAarch64;
+    pub const isLoongArch = isLoongarch;
+    pub const isRISCV = isRiscv;
+    pub const isMIPS = isMips;
+    pub const isMIPS32 = isMips32;
+    pub const isMIPS64 = isMips64;
+    pub const isPowerPC = isPowerpc;
+    pub const isPowerPC32 = isPowerpc32;
+    pub const isPowerPC64 = isPowerpc64;
+    pub const isSPARC = isSparc;
+    pub const isSpirV = isSpirv;
+    pub fn endian(arch: CpuArch) Endian {{
+        return switch (arch) {{
+            .aarch64_be, .arceb, .armeb, .bpfeb, .hppa, .hppa64, .lanai, .m68k, .m88k, .microblaze, .mips, .mips64,
+            .or1k, .powerpc, .powerpc64, .riscv32be, .riscv64be, .s390x, .sheb, .thumbeb, .sparc, .sparc64, .xtensaeb,
+            .spork8 => .big,
+            else => .little,
+        }};
     }}
 }};
 pub const Abi = enum {{ none, gnu, musl, msvc, other }};

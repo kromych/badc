@@ -7466,7 +7466,7 @@ fn fp_commutes(op: BinOp) -> bool {
 /// multiply-add reading it once, or a comparison reading it on the side
 /// `[u]comis` takes from memory, with no other constant operand. Such a
 /// constant takes no register.
-fn fp_literal_operands(
+pub(crate) fn fp_literal_operands(
     func: &FunctionSsa,
     use_counts: &[u32],
 ) -> alloc::collections::BTreeSet<ValueId> {

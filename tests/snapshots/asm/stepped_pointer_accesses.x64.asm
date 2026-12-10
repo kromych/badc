@@ -322,6 +322,10 @@ Disassembly of section .text:
                	pushq	%rbx
                	xorl	%eax, %eax
                	movabsq	$-0x61c8864680b583eb, %rsi # imm = 0x9E3779B97F4A7C15
+               	movsd	<rip>, %xmm1
+               	movsd	<rip>, %xmm2
+               	movsd	<rip>, %xmm3
+               	movsd	<rip>, %xmm4
                	leaq	<rip>, %rdi # <addr>
                	leaq	<rip>, %r8 # <addr>
                	leaq	<rip>, %r9 # <addr>
@@ -344,13 +348,10 @@ Disassembly of section .text:
                	movq	%rdx, (%r10,%rax,8)
                	xorps	%xmm0, %xmm0
                	cvtsi2sd	%rax, %xmm0
-               	movsd	<rip>, %xmm1
-               	movsd	<rip>, %xmm2
-               	vfmsub213sd	%xmm2, %xmm0, %xmm1 # xmm1 = (xmm0 * xmm1) - xmm2
-               	movsd	%xmm1, (%r11,%rax,8)
-               	movsd	<rip>, %xmm1
-               	movsd	<rip>, %xmm2
-               	vfmsub213sd	%xmm2, %xmm1, %xmm0 # xmm0 = (xmm1 * xmm0) - xmm2
+               	movapd	%xmm3, %xmm5
+               	vfmsub231sd	%xmm1, %xmm0, %xmm5 # xmm5 = (xmm0 * xmm1) - xmm5
+               	movsd	%xmm5, (%r11,%rax,8)
+               	vfmsub213sd	%xmm4, %xmm2, %xmm0 # xmm0 = (xmm2 * xmm0) - xmm4
                	cvtsd2ss	%xmm0, %xmm0
                	movss	%xmm0, (%rbx,%rax,4)
                	movq	%rcx, %rax

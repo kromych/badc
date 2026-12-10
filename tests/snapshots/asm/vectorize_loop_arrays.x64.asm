@@ -516,6 +516,7 @@ Disassembly of section .text:
                	movl	$0x23, %edx
                	callq	<addr>
                	movsd	0x18(%rsp), %xmm0
+               	vmovsd	<rip>, %xmm1
                	movl	$0x0, 0x868(%rsp)
                	jmp	<addr>
                	leaq	0x720(%rsp), %rax
@@ -523,10 +524,9 @@ Disassembly of section .text:
                	incl	%ecx
                	movslq	%ecx, %rcx
                	movslq	0x868(%rsp), %rdx
-               	vmovq	0x720(%rsp,%rdx,8), %xmm1
-               	vmovsd	<rip>, %xmm2
-               	vfmadd213sd	%xmm2, %xmm0, %xmm1 # xmm1 = (xmm0 * xmm1) + xmm2
-               	vmovsd	%xmm1, 0x720(%rsp,%rcx,8)
+               	movapd	%xmm0, %xmm2
+               	vfmadd132sd	0x720(%rsp,%rdx,8), %xmm1, %xmm2 # xmm2 = (xmm2 * mem) + xmm1
+               	vmovsd	%xmm2, 0x720(%rsp,%rcx,8)
                	movl	0x868(%rsp), %eax
                	incl	%eax
                	movl	%eax, 0x868(%rsp)

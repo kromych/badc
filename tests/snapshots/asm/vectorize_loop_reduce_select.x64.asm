@@ -574,18 +574,18 @@ Disassembly of section .text:
                	cmpl	$0x8, %r15d
                	jl	<addr>
                	xorl	%eax, %eax
-               	leaq	0x9c8(%rsp), %rdx
                	vmovsd	<rip>, %xmm0
+               	vmovsd	<rip>, %xmm1
+               	leaq	0x9c8(%rsp), %rdx
                	imulq	$0x33333334, %rax, %rcx # imm = 0x33333334
                	shrq	$0x20, %rcx
                	leaq	(%rcx,%rcx,4), %rcx
                	movq	%rax, %rsi
                	subq	%rcx, %rsi
-               	xorps	%xmm1, %xmm1
-               	cvtsi2sd	%rsi, %xmm1
-               	vmovsd	<rip>, %xmm2
-               	vfmadd231sd	%xmm2, %xmm1, %xmm0 # xmm0 = (xmm1 * xmm2) + xmm0
-               	vmovsd	%xmm0, 0x9c8(%rsp,%rax,8)
+               	xorps	%xmm2, %xmm2
+               	cvtsi2sd	%rsi, %xmm2
+               	vfmadd213sd	%xmm1, %xmm0, %xmm2 # xmm2 = (xmm0 * xmm2) + xmm1
+               	vmovsd	%xmm2, 0x9c8(%rsp,%rax,8)
                	incq	%rax
                	cmpl	$0x25, %eax
                	jl	<addr>

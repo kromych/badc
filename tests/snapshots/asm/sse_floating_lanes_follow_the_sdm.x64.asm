@@ -3477,8 +3477,10 @@ Disassembly of section .text:
                	cmpq	%r11, %rcx
                	jne	<addr>
                	movabsq	$-0x61c8864680b583eb, %rdx # imm = 0x9E3779B97F4A7C15
-               	movss	<rip>, %xmm0 # <addr>
-               	vbroadcastss	%xmm0, %xmm1
+               	movsd	<rip>, %xmm5 # <addr>
+               	movsd	<rip>, %xmm6 # <addr>
+               	movss	<rip>, %xmm4 # <addr>
+               	vbroadcastss	%xmm4, %xmm1
                	xorl	%ecx, %ecx
                	movq	<rip>, %rax # <addr>
                	movq	%rax, %rsi
@@ -3495,7 +3497,6 @@ Disassembly of section .text:
                	shrq	$0x29, %rax
                	xorps	%xmm0, %xmm0
                	movq	%rax, %r10
-               	nopl	(%rax)
                	testq	%r10, %r10
                	js	<addr>
                	cvtsi2ss	%r10, %xmm0
@@ -3507,32 +3508,30 @@ Disassembly of section .text:
                	cvtsi2ss	%r11, %xmm0
                	addss	%xmm0, %xmm0
                	vdivss	<rip>, %xmm0, %xmm0 # <addr>
-               	vaddss	<rip>, %xmm0, %xmm0 # <addr>
+               	vaddss	%xmm0, %xmm4, %xmm0
                	vbroadcastss	%xmm0, %xmm2
                	vdivps	%xmm2, %xmm1, %xmm3
                	sqrtps	%xmm2, %xmm2
                	vdivps	%xmm2, %xmm1, %xmm2
-               	vcvtss2sd	%xmm0, %xmm0, %xmm4
+               	vcvtss2sd	%xmm0, %xmm0, %xmm7
                	cvtss2sd	%xmm3, %xmm3
-               	vfmsub213sd	<rip>, %xmm4, %xmm3 # xmm3 = (xmm4 * xmm3) - mem
+               	vfmsub213sd	<rip>, %xmm7, %xmm3 # xmm3 = (xmm7 * xmm3) - mem
                                                 # <addr>
-               	vmovaps	%xmm2, %xmm4
-               	vmulss	%xmm2, %xmm4, %xmm2
+               	vmovaps	%xmm2, %xmm7
+               	vmulss	%xmm2, %xmm7, %xmm2
                	cvtss2sd	%xmm0, %xmm0
                	cvtss2sd	%xmm2, %xmm2
                	vfmsub213sd	<rip>, %xmm2, %xmm0 # xmm0 = (xmm2 * xmm0) - mem
                                                 # <addr>
+               	nopw	%cs:(%rax,%rax)
                	comisd	<rip>, %xmm3 # <addr>
                	ja	<addr>
-               	movsd	<rip>, %xmm2 # <addr>
-               	nop
-               	comisd	%xmm3, %xmm2
+               	comisd	%xmm3, %xmm5
                	ja	<addr>
                	comisd	<rip>, %xmm0 # <addr>
                	ja	<addr>
-               	movsd	<rip>, %xmm2 # <addr>
-               	nopl	(%rax,%rax)
-               	comisd	%xmm0, %xmm2
+               	nopw	(%rax,%rax)
+               	comisd	%xmm0, %xmm6
                	ja	<addr>
                	incl	%ecx
                	cmpl	$0xc8, %ecx

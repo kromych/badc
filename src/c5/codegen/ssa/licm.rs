@@ -154,6 +154,8 @@ struct Hoist {
     /// No call in the loops the copy is live across, so it never takes a
     /// callee-saved register.
     call_free: bool,
+    /// The copy is a constant every reader takes in an FP register.
+    fp: bool,
 }
 
 /// Native instructions the target spends materializing `k`. On x86-64 a
@@ -369,11 +371,12 @@ fn plan_of(
     }
     let weights = weights_of(func, weights);
     let uses = super::operands::compute_use_counts(func);
-    let fp_imm = if frame || !target.is_aarch64() {
-        let reads = super::operands::operands_read(func, &uses);
-        super::reg_alloc::fp_constants(func, target, &reads)
+    let fp_imm =
+        super::reg_alloc::fp_constants(func, target, &super::operands::operands_read(func, &uses));
+    let fp_literal = if !frame && target.is_x86_64() {
+        super::reg_alloc::fp_literal_operands(func, &uses)
     } else {
-        Vec::new()
+        alloc::collections::BTreeSet::new()
     };
     let mut mul_add_imm = vec![false; func.insts.len()];
     if !frame && target.is_aarch64() {
@@ -456,17 +459,20 @@ fn plan_of(
                 Inst::ImmCode(t) => (Key::Code(t, sym(&code_sym)), addr_cost(target), false),
                 Inst::ImmExtCode(import) => (Key::ExtCode(import), addr_cost(target), false),
                 Inst::TlsAddr(o) => (Key::Tls(o, sym(&tls_sym)), addr_cost(target), false),
+                // An x86-64 floating constant other than +0.0 is a load from
+                // its RIP-relative literal at each site where a reader holds
+                // it in a register; one every reader takes as its memory
+                // operand costs no instruction of its own.
+                Inst::Imm(k) if target.is_x86_64() && fp_imm.get(v as usize) == Some(&true) => {
+                    if k == 0 || fp_literal.contains(&v) {
+                        continue;
+                    }
+                    (Key::Imm(k, f32()), 1, false)
+                }
                 // A one-instruction integer constant costs no more at the
                 // site than the register it would occupy across the loop,
                 // except a `MulAdd` multiplier contracted from `BinopI(Mul)`.
-                // On x86-64 a floating `Inst::Imm` rides a RIP-relative literal
-                // load rather than `movabs`, so exclude it here.
-                Inst::Imm(k)
-                    if (imm_cost(target, k) > 1
-                        && (target.is_aarch64()
-                            || !fp_imm.get(v as usize).copied().unwrap_or(false)))
-                        || mul_add_imm[v as usize] =>
-                {
+                Inst::Imm(k) if imm_cost(target, k) > 1 || mul_add_imm[v as usize] => {
                     (Key::Imm(k, f32()), imm_cost(target, k), false)
                 }
                 Inst::BinopI { op, rhs_imm, .. } if materializes(v, op, rhs_imm) => {
@@ -474,6 +480,7 @@ fn plan_of(
                 }
                 _ => continue,
             };
+            let fp = matches!(key, Key::Imm(..)) && fp_imm.get(v as usize) == Some(&true);
             let slot = *slot_of.entry((to, key)).or_insert_with(|| {
                 out.push(Hoist {
                     key,
@@ -482,9 +489,11 @@ fn plan_of(
                     redirect: Vec::new(),
                     unfold: Vec::new(),
                     call_free: !calls[to as usize],
+                    fp,
                 });
                 out.len() - 1
             });
+            out[slot].fp &= fp;
             out[slot].profit = out[slot]
                 .profit
                 .saturating_add(wb.saturating_mul(cost as u64));
@@ -538,7 +547,7 @@ fn plain_key(
 }
 
 /// Keep the most profitable hoists per destination, bounded by a share
-/// of the register file. Every hoist adds a value live across the whole
+/// of each register bank. Every hoist adds a value live across the whole
 /// loop; past that bound the allocation retry would reject the plan
 /// wholesale and the profitable entries would go with it.
 fn cap_per_destination(
@@ -547,7 +556,8 @@ fn cap_per_destination(
     fixed: FixedRegs,
     mut hoists: Vec<Hoist>,
 ) -> Vec<Hoist> {
-    let cap = register_share(target, fixed);
+    let fp_regs = super::reg_alloc::bank_capacity(target, fixed).total[1] as usize;
+    let caps = [register_share(target, fixed), (fp_regs / 2).max(1)];
     // Destination block per hoist, read back off the insertion point.
     let block_of = block_of(func);
     hoists.sort_by(|a, b| {
@@ -555,10 +565,10 @@ fn cap_per_destination(
             .cmp(&a.profit)
             .then((a.at, a.key).cmp(&(b.at, b.key)))
     });
-    let mut taken: HashMap<BlockId, usize> = HashMap::new();
+    let mut taken: HashMap<(BlockId, bool), usize> = HashMap::new();
     hoists.retain(|h| {
-        let slot = taken.entry(block_of[h.at as usize]).or_insert(0);
-        if *slot >= cap {
+        let slot = taken.entry((block_of[h.at as usize], h.fp)).or_insert(0);
+        if *slot >= caps[usize::from(h.fp)] {
             return false;
         }
         *slot += 1;
@@ -3885,6 +3895,104 @@ mod tests {
             )),
             "Fmul over loop-local Imm(-2.0) should hoist to preheader on x86-64"
         );
+    }
+
+    /// `x * 1.5 + 2.25` over a double loaded in the loop.
+    fn fma_of_two_constants() -> FunctionSsa {
+        loop_func(vec![
+            Inst::LoadLocal {
+                disp: 0,
+                off: 5,
+                kind: LoadKind::F64,
+                volatile: false,
+            },
+            Inst::Imm(1.5f64.to_bits() as i64),
+            Inst::Imm(2.25f64.to_bits() as i64),
+            Inst::Fma {
+                a: BODY,
+                b: BODY + 1,
+                c: BODY + 2,
+                neg_product: false,
+                neg_addend: false,
+            },
+            sink(BODY + 3),
+        ])
+    }
+
+    /// An x86-64 fused multiply-add takes one memory operand, so of two
+    /// constant operands both are held in registers, each a RIP-relative
+    /// load per iteration until they move to the preheader.
+    #[test]
+    fn x86_64_floating_constants_a_reader_holds_move_out_of_the_loop() {
+        let mut f = fma_of_two_constants();
+        super::super::reg_alloc::with_default_registers(|| {
+            allocate_hoisted(&mut f, Target::LinuxX64)
+        });
+        let in_preheader = |k: f64| {
+            (f.blocks[0].inst_range.clone())
+                .any(|v| matches!(f.insts[v as usize], Inst::Imm(b) if b == k.to_bits() as i64))
+        };
+        assert!(in_preheader(1.5) && in_preheader(2.25));
+    }
+
+    /// A constant every reader takes as its memory operand stays: it costs
+    /// no instruction of its own in the loop.
+    #[test]
+    fn an_x86_64_floating_constant_every_reader_folds_stays() {
+        let f = loop_func(vec![
+            Inst::LoadLocal {
+                disp: 0,
+                off: 5,
+                kind: LoadKind::F64,
+                volatile: false,
+            },
+            Inst::Imm(1.5f64.to_bits() as i64),
+            Inst::Binop {
+                op: BinOp::Fmul,
+                lhs: BODY,
+                rhs: BODY + 1,
+            },
+            sink(BODY + 2),
+        ]);
+        super::super::reg_alloc::with_default_registers(|| {
+            assert!(plan(&f, Target::LinuxX64).is_empty());
+            assert_eq!(plan(&fma_of_two_constants(), Target::LinuxX64).len(), 2);
+        });
+    }
+
+    /// Constants held in FP registers count against the FP bank's share,
+    /// so they displace none of the addresses the integer bank keeps.
+    #[test]
+    fn floating_constants_take_the_fp_banks_share() {
+        // The share is the default register file's.
+        super::super::reg_alloc::with_default_registers(|| {
+            let target = Target::LinuxX64;
+            let cap = register_share(target, FixedRegs::NONE);
+            let mut body = fma_of_two_constants().insts[BODY as usize..].to_vec();
+            body.truncate(5);
+            let (mut idx, mut acc) = (BODY + 5, NO_VALUE);
+            for i in 0..cap {
+                body.push(Inst::ImmData(0x100 + i as i64 * 8));
+                body.push(load(idx));
+                let loaded = idx + 1;
+                idx += 2;
+                acc = if acc == NO_VALUE {
+                    loaded
+                } else {
+                    body.push(Inst::Binop {
+                        op: BinOp::Add,
+                        lhs: acc,
+                        rhs: loaded,
+                    });
+                    idx += 1;
+                    idx - 1
+                };
+            }
+            body.push(sink(acc));
+            let hoists = plan(&loop_func(body), target);
+            assert_eq!(hoists.iter().filter(|h| h.fp).count(), 2);
+            assert_eq!(hoists.len(), cap + 2);
+        });
     }
 
     #[test]

@@ -2109,3 +2109,23 @@ fn a_tuple_index_is_a_comptime_known_field_number() {
         );
     }
 }
+
+#[test]
+fn a_comptime_tuple_field_is_known_through_a_runtime_tuple() {
+    run_zig_both(
+        r#"
+fn scale(comptime k: u8, x: u8) u8 {
+    return k * x;
+}
+fn spread(args: anytype) u8 {
+    return scale(args[0], args[1]);
+}
+pub fn main() u8 {
+    var x: u8 = 3;
+    _ = &x;
+    return spread(.{ 14, x });
+}
+"#,
+        42,
+    );
+}

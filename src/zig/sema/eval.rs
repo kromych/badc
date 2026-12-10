@@ -2114,6 +2114,9 @@ impl Sema {
             },
             TypeKind::Struct(s) if s.is_tuple => {
                 if let Some(f) = s.fields.get(idx) {
+                    if let Some(ci) = f.comptime_val_idx.filter(|_| f.is_comptime) {
+                        return EvalFlow::Value(self.comptime_defaults[ci].clone());
+                    }
                     if matches!(base.val, ComptimeVal::RuntimeValue) {
                         return EvalFlow::Value(TypedComptime::new(
                             f.ty,

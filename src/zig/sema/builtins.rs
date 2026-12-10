@@ -841,105 +841,53 @@ impl Sema {
         }
     }
 
-    /// `@src()`: a `std.builtin.SourceLocation` for the call.
+    /// `@src()`: a `std.builtin.SourceLocation` for the call -- its module, its
+    /// file relative to the module's root directory, the function or test
+    /// it is in, and its line and column.
     fn eval_comptime_src(&mut self, file: FileId, span: Span) -> Option<TypedComptime> {
-        let fname = self
-            .files
-            .get(file.0 as usize)
-            .map(|f| f.path.clone())
+        let ty = self.std_builtin_type("SourceLocation", span)?;
+        let module = self.module_of(file);
+        let root_dir = (self.config.named_modules.get(&module))
+            .map(|&r| self.files[r.0 as usize].path.clone())
+            .and_then(|p| p.rfind('/').map(|i| String::from(&p[..=i])))
             .unwrap_or_default();
-        let lc = self
-            .files
-            .get(file.0 as usize)
-            .map(|f| f.line_map.line_col(span.start))
-            .unwrap_or(crate::zig::span::LineCol { line: 1, col: 1 });
+        let f = &self.files[file.0 as usize];
+        let path = f
+            .path
+            .strip_prefix(root_dir.as_str())
+            .unwrap_or(&f.path)
+            .to_string();
+        let lc = f.line_map.line_col(span.start);
+        let fn_name = enclosing_fn_name(&f.ast, span).unwrap_or_default();
         let str_ty = self.types.intern_slice(TypeId::U8, true, Some(0));
-        let mut s = StructInfo {
-            name: String::from("std.builtin.SourceLocation"),
-            layout: ContainerLayout::Auto,
-            backing_ty: None,
-            is_tuple: false,
-            fields: vec![
-                StructFieldInfo {
-                    name: String::from("module"),
-                    ty: str_ty,
-                    is_comptime: false,
-                    offset: 0,
-                    bit_offset: 0,
-                    bit_width: 0,
-                    align: 0,
-                    default_expr: None,
-                    comptime_val_idx: None,
-                },
-                StructFieldInfo {
-                    name: String::from("file"),
-                    ty: str_ty,
-                    is_comptime: false,
-                    offset: 0,
-                    bit_offset: 0,
-                    bit_width: 0,
-                    align: 0,
-                    default_expr: None,
-                    comptime_val_idx: None,
-                },
-                StructFieldInfo {
-                    name: String::from("fn_name"),
-                    ty: str_ty,
-                    is_comptime: false,
-                    offset: 0,
-                    bit_offset: 0,
-                    bit_width: 0,
-                    align: 0,
-                    default_expr: None,
-                    comptime_val_idx: None,
-                },
-                StructFieldInfo {
-                    name: String::from("line"),
-                    ty: TypeId::U32,
-                    is_comptime: false,
-                    offset: 0,
-                    bit_offset: 0,
-                    bit_width: 0,
-                    align: 0,
-                    default_expr: None,
-                    comptime_val_idx: None,
-                },
-                StructFieldInfo {
-                    name: String::from("column"),
-                    ty: TypeId::U32,
-                    is_comptime: false,
-                    offset: 0,
-                    bit_offset: 0,
-                    bit_width: 0,
-                    align: 0,
-                    default_expr: None,
-                    comptime_val_idx: None,
-                },
-            ],
-            size: 0,
-            align: 1,
-            container_id: None,
-        };
-        self.types.layout_struct(&mut s);
-        let sty = self.types.alloc_struct(s);
-        let mk_s = |s: &str| ComptimeVal::Slice {
-            ptr: ComptimePtr::Bytes {
-                bytes: s.as_bytes().to_vec(),
-                offset: 0,
-                nul_terminated: true,
-            },
-            len: s.len(),
-        };
-        Some(TypedComptime::new(
-            sty,
-            ComptimeVal::Struct(vec![
-                mk_s("root"),
-                mk_s(&fname),
-                mk_s("fn"),
-                ComptimeVal::Int(i128::from(lc.line)),
-                ComptimeVal::Int(i128::from(lc.col)),
-            ]),
-        ))
+        let mut vals = Vec::new();
+        for s in [module, path, fn_name] {
+            let lit = self.string_literal(s.into_bytes());
+            vals.push(self.coerce_comptime(file, span, lit, str_ty).val);
+        }
+        vals.extend([lc.line, lc.col].map(|n| ComptimeVal::Int(i128::from(n))));
+        Some(TypedComptime::new(ty, ComptimeVal::Struct(vals)))
+    }
+
+    /// The module `file` belongs to: the named module whose root it is, or the
+    /// module of a file that imports it by path.
+    pub(crate) fn module_of(&self, file: FileId) -> String {
+        let mut cur = file;
+        for _ in 0..self.files.len() {
+            if let Some((name, _)) = self.config.named_modules.iter().find(|(_, r)| **r == cur) {
+                return name.clone();
+            }
+            match self
+                .config
+                .relative_imports
+                .iter()
+                .find(|(_, child)| **child == cur)
+            {
+                Some(((importer, _), _)) => cur = *importer,
+                None => break,
+            }
+        }
+        String::from("root")
     }
 
     pub fn eval_comptime_field_access(
@@ -1561,4 +1509,30 @@ impl Sema {
         // finish registering their `TypeId` before resolving member types.
         ty
     }
+}
+
+/// The name of the innermost function or test of `ast` whose body holds `span`.
+fn enclosing_fn_name(ast: &AstFile, span: Span) -> Option<String> {
+    let holds = |b: ExprId| {
+        let s = ast.expr(b).span;
+        (s.start <= span.start && span.end <= s.end).then_some(s.end - s.start)
+    };
+    let fns = ast.decls.iter().filter_map(|d| match &d.kind {
+        DeclKind::Fn(f) => Some((holds(f.body?)?, f.proto.name.clone().unwrap_or_default())),
+        DeclKind::Var(_) => None,
+    });
+    let nested = ast.exprs.iter().filter_map(|e| match &e.kind {
+        ExprKind::Container { members, .. } => Some(members.as_slice()),
+        _ => None,
+    });
+    let tests = core::iter::once(ast.root_members.as_slice())
+        .chain(nested)
+        .flatten()
+        .filter_map(|m| match m {
+            ContainerMember::Test(t) => Some((holds(t.body)?, t.name.clone().unwrap_or_default())),
+            _ => None,
+        });
+    fns.chain(tests)
+        .min_by_key(|&(len, _)| len)
+        .map(|(_, name)| name)
 }

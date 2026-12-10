@@ -3038,3 +3038,30 @@ pub fn main() u8 {
         42,
     );
 }
+
+#[test]
+fn src_names_the_module_and_the_enclosing_function() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+const S = struct {
+    fn inner() std.builtin.SourceLocation {
+        return @src();
+    }
+};
+fn outer() std.builtin.SourceLocation {
+    const loc = @src();
+    return loc;
+}
+pub fn main() u8 {
+    const a = S.inner();
+    const b = outer();
+    comptime std.debug.assert(@TypeOf(a.fn_name) == [:0]const u8);
+    if (!std.mem.eql(u8, a.fn_name, "inner") or !std.mem.eql(u8, b.fn_name, "outer")) return 1;
+    if (!std.mem.eql(u8, a.module, "root") or a.line != 5 or b.line != 9 or a.fn_name[5] != 0) return 2;
+    return 42;
+}
+"#,
+        42,
+    );
+}

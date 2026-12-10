@@ -20,6 +20,13 @@ impl Sema {
         if let Some(t) = self.type_info_ty {
             return Some(t);
         }
+        let ty = self.std_builtin_type("Type", span)?;
+        self.type_info_ty = Some(ty);
+        Some(ty)
+    }
+
+    /// The type `std.builtin.<name>` (`std.lang.<name>`) of the graph's `std`.
+    pub(crate) fn std_builtin_type(&mut self, name: &str, span: Span) -> Option<TypeId> {
         let std_file = *self.config.named_modules.get("std")?;
         let std_cid = self.ensure_file_container(std_file);
         let ty = ["lang", "builtin"].into_iter().find_map(|ns| {
@@ -27,14 +34,12 @@ impl Sema {
                 return None;
             };
             let ns_cid = self.types.container_id_of(nv.val.as_type()?)?;
-            let DeclBinding::Comptime(tv) = self.resolve_container_decl(ns_cid, "Type", span)?
-            else {
+            let DeclBinding::Comptime(tv) = self.resolve_container_decl(ns_cid, name, span)? else {
                 return None;
             };
             tv.val.as_type()
         })?;
         self.ensure_type_laid_out(ty);
-        self.type_info_ty = Some(ty);
         Some(ty)
     }
 

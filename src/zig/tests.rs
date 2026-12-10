@@ -2749,3 +2749,29 @@ pub fn main() u8 {
         42,
     );
 }
+
+#[test]
+fn comptime_break_leaves_a_run_time_block() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var c = true;
+    _ = &c;
+    var reached = false;
+    blk: {
+        if (c) {
+            comptime break :blk;
+        }
+        reached = true;
+    }
+    if (reached) return 1;
+    const v: u8 = b: {
+        if (c) comptime break :b 40 + 2;
+        break :b 0;
+    };
+    return v;
+}
+"#,
+        42,
+    );
+}

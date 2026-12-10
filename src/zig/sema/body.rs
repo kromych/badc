@@ -1008,9 +1008,12 @@ impl<'a> FnAnalyzer<'a> {
                 let h = self.check_expr(*e, None);
                 out.push(HirStmt::Expr(h));
             }
-            StmtKind::Comptime(e) => {
-                let _ = self.eval_comptime_checked(*e, None, span);
-            }
+            StmtKind::Comptime(e) => match self.check_comptime_transfer(*e) {
+                Some(h) => out.push(HirStmt::Expr(h)),
+                None => {
+                    let _ = self.eval_comptime_checked(*e, None, span);
+                }
+            },
             StmtKind::Defer { body } => {
                 if let Some(s) = self.scopes.last_mut() {
                     s.cleanups.push(DeferItem::Defer(*body));
@@ -1360,9 +1363,12 @@ impl<'a> FnAnalyzer<'a> {
                 }
                 self.void_expr(span)
             }
-            ExprKind::Comptime(inner) => match self.eval_comptime_checked(inner, target_ty, span) {
-                Some(cv) => self.comptime_to_hir(cv, target_ty, span),
-                None => self.void_expr(span),
+            ExprKind::Comptime(inner) => match self.check_comptime_transfer(inner) {
+                Some(h) => h,
+                None => match self.eval_comptime_checked(inner, target_ty, span) {
+                    Some(cv) => self.comptime_to_hir(cv, target_ty, span),
+                    None => self.void_expr(span),
+                },
             },
             ExprKind::NoSuspend(inner) | ExprKind::Resume(inner) => {
                 self.check_expr(inner, target_ty)
@@ -1530,9 +1536,11 @@ impl<'a> FnAnalyzer<'a> {
                 prongs,
             } => self.check_switch(label.as_deref(), cond, &prongs, target_ty, span),
             ExprKind::Return(val_expr) => self.check_return(val_expr, span),
-            ExprKind::Break { label, value } => self.check_break(label.as_deref(), value, span),
+            ExprKind::Break { label, value } => {
+                self.check_break(label.as_deref(), value, false, span)
+            }
             ExprKind::Continue { label, value } => {
-                self.check_continue(label.as_deref(), value, span)
+                self.check_continue(label.as_deref(), value, false, span)
             }
             // Type expressions in value context evaluate at comptime.
             ExprKind::OptionalType(_)
@@ -6670,7 +6678,49 @@ impl<'a> FnAnalyzer<'a> {
         None
     }
 
-    fn check_break(&mut self, label: Option<&str>, value: Option<ExprId>, span: Span) -> HirExpr {
+    /// `comptime break :blk v` and `comptime continue`: control transfers at
+    /// run time and the operand is evaluated at comptime. `None` for any
+    /// other operand of `comptime`. A statement's operand is the block the
+    /// parser wraps it in.
+    fn check_comptime_transfer(&mut self, e: ExprId) -> Option<HirExpr> {
+        let ast = &self.sema.files[self.file.0 as usize].ast;
+        let mut ie = ast.expr(e).clone();
+        if let ExprKind::Block { label: None, stmts } = &ie.kind
+            && let [s] = stmts.as_slice()
+            && let StmtKind::Expr(inner) = ast.stmt(*s).kind
+        {
+            ie = ast.expr(inner).clone();
+        }
+        Some(match ie.kind {
+            ExprKind::Break { label, value } => {
+                self.check_break(label.as_deref(), value, true, ie.span)
+            }
+            ExprKind::Continue { label, value } => {
+                self.check_continue(label.as_deref(), value, true, ie.span)
+            }
+            _ => return None,
+        })
+    }
+
+    /// Expression `e`, evaluated at comptime when `comptime`.
+    fn check_operand(&mut self, e: ExprId, target: Option<TypeId>, comptime: bool) -> HirExpr {
+        if !comptime {
+            return self.check_expr(e, target);
+        }
+        let span = self.sema.files[self.file.0 as usize].ast.expr(e).span;
+        match self.eval_comptime_checked(e, target, span) {
+            Some(cv) => self.comptime_to_hir(cv, target, span),
+            None => self.void_expr(span),
+        }
+    }
+
+    fn check_break(
+        &mut self,
+        label: Option<&str>,
+        value: Option<ExprId>,
+        comptime: bool,
+        span: Span,
+    ) -> HirExpr {
         let Some((sidx, lid)) = self.find_target_scope(label, true) else {
             self.sema.err(self.file, span, "break target not found");
             return self.void_expr(span);
@@ -6678,7 +6728,7 @@ impl<'a> FnAnalyzer<'a> {
         let target_ty = self.scopes[sidx].break_ty;
         self.scopes[sidx].broken = true;
         let val = value.map(|ve| {
-            let h = self.check_expr(ve, target_ty);
+            let h = self.check_operand(ve, target_ty, comptime);
             let bty = match self.scopes[sidx].break_ty {
                 Some(prev) => self.sema.peer_type(prev, h.ty),
                 None => self.runtime_type_of(&h),
@@ -6718,6 +6768,7 @@ impl<'a> FnAnalyzer<'a> {
         &mut self,
         label: Option<&str>,
         value: Option<ExprId>,
+        comptime: bool,
         span: Span,
     ) -> HirExpr {
         let Some((sidx, lid)) = self.find_target_scope(label, true) else {
@@ -6728,7 +6779,7 @@ impl<'a> FnAnalyzer<'a> {
         let operand = self.scopes[sidx].switch_operand;
         let mut stmts = Vec::new();
         if let Some(ve) = value {
-            let h = self.check_expr(ve, cont_ty);
+            let h = self.check_operand(ve, cont_ty, comptime);
             let h = match cont_ty {
                 Some(ct) => self.coerce_hir(h, ct),
                 None => h,

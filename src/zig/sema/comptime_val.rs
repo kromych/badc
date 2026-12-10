@@ -701,7 +701,7 @@ fn write_comptime_at(
                     out[off..off + 2].copy_from_slice(&h.to_le_bytes());
                 }
                 32 => {
-                    let b = (fv as f32).to_le_bytes();
+                    let b = f64_to_f32(fv).to_le_bytes();
                     out[off..off + 4].copy_from_slice(&b);
                 }
                 // TODO(#2457): f80 and f128 hold an f64.
@@ -1138,7 +1138,7 @@ fn pack_field_bits(types: &TypeTable, ty: TypeId, val: &ComptimeVal) -> u128 {
         TypeKind::Bool => u128::from(val.as_bool().unwrap_or(false)),
         TypeKind::Int { .. } | TypeKind::Enum(_) => val.as_int().unwrap_or(0) as u128,
         TypeKind::Float { bits: 32 } => {
-            u128::from((val.as_float().unwrap_or(0.0) as f32).to_bits())
+            u128::from(f64_to_f32(val.as_float().unwrap_or(0.0)).to_bits())
         }
         TypeKind::Float { bits: 64 } => u128::from(val.as_float().unwrap_or(0.0).to_bits()),
         TypeKind::Float { bits: 16 } => u128::from(f64_to_f16_bits(val.as_float().unwrap_or(0.0))),
@@ -1175,7 +1175,7 @@ fn unpack_field_bits(types: &TypeTable, ty: TypeId, bits: u128) -> Option<Compti
         TypeKind::Int { signed, bits: w } => ComptimeVal::Int(wrap_int(bits as i128, *signed, *w)),
         TypeKind::Enum(e) => return unpack_field_bits(types, e.backing_ty, bits),
         TypeKind::Float { bits: 16 } => ComptimeVal::Float(f16_bits_to_f64(bits as u16)),
-        TypeKind::Float { bits: 32 } => ComptimeVal::Float(f64::from(f32::from_bits(bits as u32))),
+        TypeKind::Float { bits: 32 } => ComptimeVal::Float(f32_to_f64(f32::from_bits(bits as u32))),
         TypeKind::Float { .. } => ComptimeVal::Float(f64::from_bits(bits as u64)),
         TypeKind::Struct(s) if s.layout == ContainerLayout::Packed => {
             let mut vals = Vec::with_capacity(s.fields.len());
@@ -1228,6 +1228,25 @@ pub fn deserialize_comptime(types: &TypeTable, ty: TypeId, bytes: &[u8]) -> Opti
     }
 }
 
+/// `x` as `f64`; a NaN keeps its sign and payload, signaling or quiet.
+pub fn f32_to_f64(x: f32) -> f64 {
+    if !x.is_nan() {
+        return f64::from(x);
+    }
+    let b = x.to_bits();
+    f64::from_bits(u64::from(b >> 31) << 63 | 0x7FF << 52 | u64::from(b & 0x7F_FFFF) << 29)
+}
+
+/// `x` rounded to `f32`; a NaN keeps its sign and the high bits of its payload.
+pub fn f64_to_f32(x: f64) -> f32 {
+    if !x.is_nan() {
+        return x as f32;
+    }
+    let b = x.to_bits();
+    let frac = ((b >> 29) & 0x7F_FFFF) as u32;
+    f32::from_bits(((b >> 63) as u32) << 31 | 0xFF << 23 | frac.max(1))
+}
+
 /// IEEE 754 binary16 (`f16`) bits of `v`, rounded to nearest, ties to even.
 pub fn f64_to_f16_bits(v: f64) -> u16 {
     let bits = v.to_bits();
@@ -1236,7 +1255,7 @@ pub fn f64_to_f16_bits(v: f64) -> u16 {
     let frac = bits & ((1u64 << 52) - 1);
     if exp == 0x7FF {
         let nan = if frac != 0 {
-            0x0200 | ((frac >> 42) as u16 & 0x03FF)
+            ((frac >> 42) as u16 & 0x03FF).max(1)
         } else {
             0
         };
@@ -1291,7 +1310,7 @@ pub fn f16_bits_to_f64(h: u16) -> f64 {
     } else {
         sign | ((exp + 127 - 15) << 23) | (frac << 13)
     };
-    f64::from(f32::from_bits(f32_bits))
+    f32_to_f64(f32::from_bits(f32_bits))
 }
 
 /// Create a default zero/undef comptime value for any runtime type.

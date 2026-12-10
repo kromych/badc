@@ -17,7 +17,7 @@ use crate::c5::op::Intrinsic;
 
 use crate::zig::ast::{ContainerLayout, PtrSize};
 use crate::zig::hir::*;
-use crate::zig::sema::comptime_val::f64_to_f16_bits;
+use crate::zig::sema::comptime_val::{f64_to_f16_bits, f64_to_f32};
 use crate::zig::types::*;
 
 use super::abi::ZigReturnAbi;
@@ -755,7 +755,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             }
             HirExprKind::Float(v) => match self.types().float_bits(ty) {
                 Some(16) => IrVal::Scalar(self.b.imm(i64::from(f64_to_f16_bits(*v)))),
-                Some(32) => IrVal::Scalar(self.emit_f32_imm(*v as f32)),
+                Some(32) => IrVal::Scalar(self.emit_f32_imm(f64_to_f32(*v))),
                 _ => IrVal::Scalar(self.emit_f64_imm(*v)),
             },
             HirExprKind::ErrorCode(code) => IrVal::Scalar(self.b.imm(i64::from(*code))),

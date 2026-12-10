@@ -1350,12 +1350,12 @@ impl Sema {
         }
         match (self.types.get(val.ty), self.types.get(dst)) {
             (TypeKind::Float { bits: 32 }, TypeKind::Int { signed, bits: 32 }) => {
-                let b = (val.val.as_float().unwrap_or(0.0) as f32).to_bits();
+                let b = f64_to_f32(val.val.as_float().unwrap_or(0.0)).to_bits();
                 TypedComptime::new(dst, ComptimeVal::Int(wrap_int(i128::from(b), *signed, 32)))
             }
             (TypeKind::Int { bits: 32, .. }, TypeKind::Float { bits: 32 }) => {
                 let b = val.val.as_int().unwrap_or(0) as u32;
-                TypedComptime::new(dst, ComptimeVal::Float(f64::from(f32::from_bits(b))))
+                TypedComptime::new(dst, ComptimeVal::Float(f32_to_f64(f32::from_bits(b))))
             }
             (TypeKind::Float { bits: 64 }, TypeKind::Int { signed, bits: 64 }) => {
                 let b = val.val.as_float().unwrap_or(0.0).to_bits();

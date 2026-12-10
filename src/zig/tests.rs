@@ -3178,3 +3178,37 @@ pub fn main() u8 {
         42,
     );
 }
+
+#[test]
+fn signaling_nans_keep_their_bits_in_f16_and_f32() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+const math = std.math;
+const mem = std.mem;
+const qnan_u16: u16 = 0x7E00;
+const snan_u16: u16 = 0x7D00;
+const qnan_u32: u32 = 0x7FC00000;
+const snan_u32: u32 = 0x7FA00000;
+const qnan_u64: u64 = 0x7FF8000000000000;
+const snan_u64: u64 = 0x7FF4000000000000;
+const qnan_f16: f16 = math.nan(f16);
+const snan_f16: f16 = math.snan(f16);
+const qnan_f32: f32 = math.nan(f32);
+const snan_f32: f32 = math.snan(f32);
+const qnan_f64: f64 = math.nan(f64);
+const snan_f64: f64 = math.snan(f64);
+pub fn main() u8 {
+    var r: u8 = 0;
+    if (!mem.eql(u8, mem.asBytes(&snan_u16), mem.asBytes(&snan_f16))) r |= 1;
+    if (!mem.eql(u8, mem.asBytes(&snan_u32), mem.asBytes(&snan_f32))) r |= 2;
+    if (!mem.eql(u8, mem.asBytes(&snan_u64), mem.asBytes(&snan_f64))) r |= 4;
+    if (!mem.eql(u8, mem.asBytes(&qnan_u16), mem.asBytes(&qnan_f16))) r |= 8;
+    if (!mem.eql(u8, mem.asBytes(&qnan_u32), mem.asBytes(&qnan_f32))) r |= 16;
+    if (!mem.eql(u8, mem.asBytes(&qnan_u64), mem.asBytes(&qnan_f64))) r |= 32;
+    return r;
+}
+"#,
+        0,
+    );
+}

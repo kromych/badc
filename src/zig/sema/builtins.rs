@@ -80,19 +80,7 @@ impl Sema {
             "typeName" => {
                 let ty = self.arg_type(file, cid, frame, *args.first()?)?;
                 let tname = self.types.type_name(ty);
-                let bytes = tname.into_bytes();
-                let arr_ty = self
-                    .types
-                    .intern_array(bytes.len() as u64, TypeId::U8, Some(0));
-                let ptr_ty = self.types.intern_one_ptr(arr_ty, true);
-                Some(TypedComptime::new(
-                    ptr_ty,
-                    ComptimeVal::Ptr(ComptimePtr::Bytes {
-                        bytes,
-                        offset: 0,
-                        nul_terminated: true,
-                    }),
-                ))
+                Some(self.string_literal(tname.into_bytes()))
             }
             "sizeOf" => {
                 let ty = self.arg_type(file, cid, frame, *args.first()?)?;
@@ -443,20 +431,7 @@ impl Sema {
                         .unwrap_or_default(),
                     _ => String::new(),
                 };
-                let bytes = ename.into_bytes();
-                let len = bytes.len();
-                let ty = self.types.intern_slice(TypeId::U8, true, Some(0));
-                Some(TypedComptime::new(
-                    ty,
-                    ComptimeVal::Slice {
-                        ptr: ComptimePtr::Bytes {
-                            bytes,
-                            offset: 0,
-                            nul_terminated: true,
-                        },
-                        len,
-                    },
-                ))
+                Some(self.string_literal(ename.into_bytes()))
             }
             "tagName" => {
                 let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
@@ -482,20 +457,7 @@ impl Sema {
                         _ => String::new(),
                     },
                 };
-                let bytes = tname.into_bytes();
-                let len = bytes.len();
-                let ty = self.types.intern_slice(TypeId::U8, true, Some(0));
-                Some(TypedComptime::new(
-                    ty,
-                    ComptimeVal::Slice {
-                        ptr: ComptimePtr::Bytes {
-                            bytes,
-                            offset: 0,
-                            nul_terminated: true,
-                        },
-                        len,
-                    },
-                ))
+                Some(self.string_literal(tname.into_bytes()))
             }
             "ptrCast" | "alignCast" | "constCast" | "volatileCast" | "errorCast" => {
                 let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
@@ -1031,13 +993,18 @@ impl Sema {
                 }
             } else if p.size == PtrSize::One {
                 // Auto-dereference `ptr.field` or `ptr.len` for `*[N]T`.
-                if let TypeKind::Array(a) = self.types.get(p.child).clone()
-                    && fname == "len"
-                {
-                    return Some(TypedComptime::new(
-                        TypeId::COMPTIME_INT,
-                        ComptimeVal::Int(i128::from(a.len)),
-                    ));
+                if let TypeKind::Array(a) = self.types.get(p.child).clone() {
+                    match fname {
+                        "len" => {
+                            let len = ComptimeVal::Int(i128::from(a.len));
+                            return Some(TypedComptime::new(TypeId::COMPTIME_INT, len));
+                        }
+                        "ptr" => {
+                            let ty = self.types.intern_many_ptr(a.child, p.is_const, a.sentinel);
+                            return Some(TypedComptime::new(ty, cur_val));
+                        }
+                        _ => {}
+                    }
                 }
                 if matches!(cur_val, ComptimeVal::RuntimeValue) {
                     cur_ty = p.child;
@@ -1311,6 +1278,20 @@ impl Sema {
             }
             _ => None,
         }
+    }
+
+    /// `bytes` as a string literal: a constant pointer to a zero-terminated array.
+    pub fn string_literal(&mut self, bytes: Vec<u8>) -> TypedComptime {
+        let arr_ty = self
+            .types
+            .intern_array(bytes.len() as u64, TypeId::U8, Some(0));
+        let ptr_ty = self.types.intern_one_ptr(arr_ty, true);
+        let ptr = ComptimePtr::Bytes {
+            bytes,
+            offset: 0,
+            nul_terminated: true,
+        };
+        TypedComptime::new(ptr_ty, ComptimeVal::Ptr(ptr))
     }
 
     pub fn extract_val_list(&self, val: &ComptimeVal) -> Option<Vec<ComptimeVal>> {

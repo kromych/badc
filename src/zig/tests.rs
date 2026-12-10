@@ -3015,3 +3015,26 @@ pub fn main() u8 {
         42,
     );
 }
+
+#[test]
+fn string_literal_types_keep_their_sentinels() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+const E = enum { first };
+pub fn main() u8 {
+    const tag = @tagName(E.first);
+    const err = @errorName(error.Bad);
+    const s = "something";
+    comptime std.debug.assert(@TypeOf(tag) == *const [5:0]u8 and @TypeOf(err) == *const [3:0]u8);
+    comptime std.debug.assert(@TypeOf(s.ptr) == [*:0]const u8);
+    if (!std.mem.eql(u8, @typeName([*:0]const u8), "[*:0]const u8")) return 1;
+    if (!std.mem.eql(u8, @typeName(*align(4) volatile u8), "*align(4) volatile u8")) return 2;
+    if (!std.mem.eql(u8, @typeName([3:0]u8), "[3:0]u8")) return 3;
+    if (s.ptr[9] != 0 or tag[4] != 't') return 4;
+    return 42;
+}
+"#,
+        42,
+    );
+}

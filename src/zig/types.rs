@@ -1013,16 +1013,31 @@ impl TypeTable {
             }
             TypeKind::Float { bits } => format!("f{bits}"),
             TypeKind::Pointer(p) => {
-                let prefix = match p.size {
-                    PtrSize::One => "*",
-                    PtrSize::Many => "[*]",
-                    PtrSize::Slice => "[]",
-                    PtrSize::C => "[*c]",
+                let s = p.sentinel.map(|s| format!(":{s}")).unwrap_or_default();
+                let mut name = match p.size {
+                    PtrSize::One => String::from("*"),
+                    PtrSize::Many => format!("[*{s}]"),
+                    PtrSize::Slice => format!("[{s}]"),
+                    PtrSize::C => String::from("[*c]"),
                 };
-                let c = if p.is_const { "const " } else { "" };
-                format!("{prefix}{c}{}", self.type_name(p.child))
+                if p.is_allowzero && p.size != PtrSize::C {
+                    name.push_str("allowzero ");
+                }
+                if let Some(a) = p.align {
+                    name.push_str(&format!("align({a}) "));
+                }
+                if p.is_const {
+                    name.push_str("const ");
+                }
+                if p.is_volatile {
+                    name.push_str("volatile ");
+                }
+                name + &self.type_name(p.child)
             }
-            TypeKind::Array(a) => format!("[{}]{}", a.len, self.type_name(a.child)),
+            TypeKind::Array(a) => {
+                let s = a.sentinel.map(|s| format!(":{s}")).unwrap_or_default();
+                format!("[{}{s}]{}", a.len, self.type_name(a.child))
+            }
             TypeKind::Vector(v) => format!("@Vector({}, {})", v.len, self.type_name(v.child)),
             TypeKind::Optional(c) => format!("?{}", self.type_name(*c)),
             TypeKind::ErrorSet(names) => format!("error{{{}}}", names.join(",")),

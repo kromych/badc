@@ -287,6 +287,37 @@ impl<'a> FnAnalyzer<'a> {
         env
     }
 
+    /// The comptime value of `@name(args)` when its operands are comptime-known,
+    /// reporting nothing otherwise.
+    fn fold_comptime_builtin(
+        &mut self,
+        name: &str,
+        args: &[ExprId],
+        span: Span,
+    ) -> Option<TypedComptime> {
+        if args.iter().any(|&a| self.expr_references_runtime_local(a)) {
+            return None;
+        }
+        let env = self.current_comptime_env();
+        let diags = self.sema.diagnostics.len();
+        let mut frame = super::eval::EvalFrame::new(&env);
+        let site = EvalSite {
+            file: self.file,
+            cid: self.cid,
+            span,
+        };
+        match self
+            .sema
+            .eval_comptime_builtin(site, &mut frame, name, args, None)
+        {
+            Some(cv) if !cv.val.holds_runtime() && self.sema.diagnostics.len() == diags => Some(cv),
+            _ => {
+                self.sema.diagnostics.truncate(diags);
+                None
+            }
+        }
+    }
+
     fn current_comptime_slots(&self) -> BTreeMap<String, LocalSlot> {
         let mut slots = BTreeMap::new();
         for scope in &self.scopes {
@@ -3301,6 +3332,20 @@ impl<'a> FnAnalyzer<'a> {
                     ty: TypeId::USIZE,
                     span,
                 };
+            }
+            // `.ptr` of a pointer to an array: a many-item pointer to its elements.
+            if let TypeKind::Array(a) = self.sema.types.get(p.child).clone()
+                && fname == "ptr"
+            {
+                let ty = self
+                    .sema
+                    .types
+                    .intern_many_ptr(a.child, p.is_const, a.sentinel);
+                let kind = HirExprKind::Cast {
+                    kind: HirCastKind::PtrToPtr,
+                    operand: Box::new(base),
+                };
+                return HirExpr { kind, ty, span };
             }
             base = HirExpr {
                 kind: HirExprKind::Deref(Box::new(base)),
@@ -7973,6 +8018,12 @@ impl<'a> FnAnalyzer<'a> {
             }
             "trap" | "breakpoint" => (HirBuiltinOp::Trap, TypeId::NORETURN, Vec::new()),
             "returnAddress" => (HirBuiltinOp::ReturnAddress, TypeId::USIZE, Vec::new()),
+            // A name of a comptime-known operand is a string literal.
+            "errorName" | "tagName"
+                if let Some(cv) = self.fold_comptime_builtin(name, args, span) =>
+            {
+                return self.comptime_to_hir(cv, None, span);
+            }
             "errorName" => {
                 let err = self.check_expr(args[0], None);
                 let str_ty = self.sema.types.intern_slice(TypeId::U8, true, Some(0));

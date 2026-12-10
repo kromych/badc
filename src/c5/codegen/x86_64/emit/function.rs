@@ -517,6 +517,52 @@ fn repeated_blocks(func: &FunctionSsa) -> Vec<bool> {
     depths.iter().map(|&d| d > 0).collect()
 }
 
+/// Per block, whether its innermost natural loop holds no other, runs a
+/// 256-bit instruction (`inst_wide`) and reads or writes no narrower value
+/// in the FP file. A clear in an outer loop serves the loops it holds.
+fn dirty_loops(func: &FunctionSsa, alloc: &Allocation, inst_wide: &[bool]) -> Vec<bool> {
+    use super::ssa::mem2reg::{SuccGraph, dominators};
+    use super::ssa::reg_alloc::VecWidth;
+    use crate::c5::codegen::passes::layout::{LoopForest, natural_loops, rpo_numbers};
+    let n = func.blocks.len();
+    let narrow = |v: u32| {
+        let inst = &func.insts[v as usize];
+        alloc.is_fp_value(inst, v) && alloc.width(v) < VecWidth::V256
+    };
+    let fp_narrow = |i: u32| {
+        let mut any = narrow(i);
+        func.insts[i as usize].for_each_operand(|o| any |= narrow(o));
+        any
+    };
+    let rpo = rpo_numbers(func);
+    let idom = dominators(func);
+    let loops = natural_loops(func, &idom, &SuccGraph::current(func).preds(), &rpo);
+    let forest = LoopForest::build(n, &loops);
+    let mut own_wide = alloc::vec![false; loops.len()];
+    for (b, l) in forest.innermost.iter().enumerate() {
+        if let Some(l) = *l {
+            own_wide[l] |= func.blocks[b]
+                .inst_range
+                .clone()
+                .any(|i| inst_wide[i as usize]);
+        }
+    }
+    for &outer in forest.parent.iter().flatten() {
+        own_wide[outer] = false;
+    }
+    let quiet: Vec<bool> = (loops.iter().zip(own_wide))
+        .map(|(l, own_wide)| {
+            own_wide
+                && !(l.body.iter())
+                    .flat_map(|&b| func.blocks[b as usize].inst_range.clone())
+                    .any(fp_narrow)
+        })
+        .collect();
+    (forest.innermost.iter())
+        .map(|l| l.is_some_and(|l| quiet[l]))
+        .collect()
+}
+
 /// Per value, whether it is a frame object's address that only indexed
 /// accesses read, as their base; an instruction that emits nothing reads
 /// nothing.
@@ -1171,7 +1217,9 @@ impl FnEmit<'_, '_> {
         if call || matches!(inst, super::super::ir::Inst::InlineAsm { .. }) {
             begin_site(self.out.cx.code, plan);
             let lowered = self.lower_block_inst(block, v, tail_call);
-            return lowered.and(end_scratch(self.out.cx.code));
+            lowered.and(end_scratch(self.out.cx.code))?;
+            self.clear_after(v);
+            return Ok(());
         }
         let bit = |u: u32| int_reg(place_of(alloc, u)).map_or(0u16, |r| 1 << r.0);
         let mut reads = 0u16;
@@ -1184,7 +1232,16 @@ impl FnEmit<'_, '_> {
         });
         begin_inst_site(self.out.cx.code, plan, reads, bit(v));
         let lowered = self.lower_block_inst(block, v, tail_call);
-        lowered.and(end_inst_site(self.out.cx.code))
+        lowered.and(end_inst_site(self.out.cx.code))?;
+        self.clear_after(v);
+        Ok(())
+    }
+
+    /// The `vzeroupper` [`UpperClears::after`] places after `v`.
+    fn clear_after(&mut self, v: super::super::ir::ValueId) {
+        if self.upper.after.get(v as usize) == Some(&true) {
+            super::encode::emit_vzeroupper(self.out.cx.code);
+        }
     }
 
     fn lower_block_inst(
@@ -1762,6 +1819,9 @@ impl FnEmit<'_, '_> {
     fn emit_repeat(&mut self, block_idx: usize, h: super::super::ir::BlockId) -> Emit {
         let block = &self.fcx.func.blocks[h as usize];
         let decided = self.plan.decided_at(block_idx);
+        if self.upper.may_clear.get(h as usize) == Some(&true) && self.out.cx.code.upper_dirty {
+            super::encode::emit_vzeroupper(self.out.cx.code);
+        }
         for v in block.inst_range.clone() {
             if decided.is_none() || !self.plan.is_test_only(v) {
                 self.emit_block_inst(block, v, None)?;
@@ -3269,18 +3329,27 @@ fn call_save(code: &mut CodeBuf, frame: Frame, s: &super::ssa::reg_alloc::CallSa
     }
 }
 
-/// The blocks that open with `vzeroupper` in a body holding 256-bit values:
-/// those entered from code that may have run a 256-bit instruction since a
-/// clear, with no 256-bit value live into them. The legacy SSE code after a
-/// vector loop then runs with the upper halves clean, which Zen 2 and Intel
-/// cores otherwise merge into each such instruction.
+/// Where a body holding 256-bit values clears the upper halves with
+/// `vzeroupper`, so that the legacy SSE code after a vector loop runs with
+/// them clean, which Zen 2 and Intel cores otherwise merge into each such
+/// instruction. A block that runs 256-bit code and branches only into
+/// blocks no 256-bit value enters clears after its last such instruction,
+/// so a loop after it runs no clear of its own. A block entered from code
+/// that may have run a 256-bit instruction since a clear, with no 256-bit
+/// value live into it, opens with one. Neither stands in a loop that runs
+/// 256-bit code and no narrower FP instruction: it is dirty again on every
+/// iteration, and its exits clear.
 /// Per block, whether it opens with `vzeroupper` and whether 256-bit code
 /// may have run since a clear when it is entered; per instruction, whether
-/// it runs 256-bit code.
+/// it runs 256-bit code and whether a clear follows it.
 struct UpperClears {
     at_entry: Vec<bool>,
     dirty_in: Vec<bool>,
     runs_wide: Vec<bool>,
+    after: Vec<bool>,
+    /// Per block, whether a dirty entry clears: its copy where a
+    /// predecessor repeats its test, as its own entry does.
+    may_clear: Vec<bool>,
 }
 
 fn upper_clears(
@@ -3297,6 +3366,8 @@ fn upper_clears(
             at_entry: alloc::vec![false; n],
             dirty_in: alloc::vec![false; n],
             runs_wide: Vec::new(),
+            after: Vec::new(),
+            may_clear: Vec::new(),
         };
     }
     let wide = |v: ValueId| (alloc.wide.get(v as usize)).is_some_and(|&w| w >= VecWidth::V256);
@@ -3331,17 +3402,76 @@ fn upper_clears(
         })
         .collect();
     let preds = super::ssa::mem2reg::predecessors(func);
+    // A conditional reading a 256-bit instruction's result may fuse with
+    // it, and a repeat that decides its test skips what only the test reads.
+    let quiet = dirty_loops(func, alloc, &inst_wide);
+    let mut after = alloc::vec![false; func.insts.len()];
+    let mut clears_out = alloc::vec![false; n];
+    let mut exits = Vec::new();
+    for (b, block) in func.blocks.iter().enumerate() {
+        if quiet[b] {
+            continue;
+        }
+        let succs = match block.terminator {
+            Terminator::Jmp(t) => [Some(t), None],
+            Terminator::Bz {
+                cond,
+                target,
+                fall_through,
+            }
+            | Terminator::Bnz {
+                cond,
+                target,
+                fall_through,
+            } if !inst_wide[cond as usize] => [Some(target), Some(fall_through)],
+            _ => continue,
+        };
+        let range = block.inst_range.clone();
+        let last = (range.clone().rev()).find(|&i| inst_wide[i as usize] && plan.lowers(b, i));
+        if let Some(last) = last
+            && !plan.is_skipped(b)
+            && !range
+                .clone()
+                .any(|i| inst_wide[i as usize] && plan.is_test_only(i))
+            && succs.iter().flatten().all(|&t| !wide_in[t as usize])
+        {
+            after[last as usize] = true;
+            clears_out[b] = true;
+            exits.push((b, last, succs));
+        }
+    }
     // Dirty on exit: the block runs a 256-bit instruction, or it was entered
     // dirty and does not clear. Each round only adds dirty edges.
     let (mut clear, mut dirty_out) = (alloc::vec![false; n], alloc::vec![false; n]);
     let mut entered_dirty = alloc::vec![false; n];
+    let may_clear: Vec<bool> = (0..n).map(|b| !wide_in[b] && !quiet[b]).collect();
+    // The predecessors each emitted block is entered from, through the
+    // blocks the plan leaves out, and whether one repeats the block's test
+    // at its own end: that copy clears for its edge alone.
+    let mut entries: Vec<Vec<(usize, bool)>> = alloc::vec![Vec::new(); n];
+    let mut seen = alloc::vec![usize::MAX; n];
+    for b in (0..n).filter(|&b| !plan.is_skipped(b)) {
+        let mut stack: Vec<(BlockId, BlockId)> =
+            preds[b].iter().map(|&p| (p, b as BlockId)).collect();
+        while let Some((p, t)) = stack.pop() {
+            if !plan.is_skipped(p as usize) {
+                let repeats = plan.repeated_at(p as usize, t) == Some(b as BlockId);
+                entries[b].push((p as usize, repeats));
+            } else if core::mem::replace(&mut seen[p as usize], b) != b {
+                stack.extend(preds[p as usize].iter().map(|&q| (q, p)));
+            }
+        }
+    }
     loop {
         let mut changed = false;
-        for b in 0..n {
-            let dirty_in = preds[b].iter().any(|&p| dirty_out[p as usize]);
-            entered_dirty[b] = dirty_in;
-            let c = dirty_in && !wide_in[b];
-            let out = runs_wide[b] || (dirty_in && !c);
+        for b in (0..n).filter(|&b| !plan.is_skipped(b)) {
+            let (mut direct, mut repeated) = (false, false);
+            for &(_, repeats) in entries[b].iter().filter(|e| dirty_out[e.0]) {
+                *(if repeats { &mut repeated } else { &mut direct }) = true;
+            }
+            entered_dirty[b] = direct;
+            let c = direct && may_clear[b];
+            let out = !clears_out[b] && (runs_wide[b] || ((direct || repeated) && !may_clear[b]));
             changed |= c != clear[b] || out != dirty_out[b];
             (clear[b], dirty_out[b]) = (c, out);
         }
@@ -3349,19 +3479,27 @@ fn upper_clears(
             break;
         }
     }
-    // A block the plan leaves out stands where its edges land: the clear
-    // goes there, which holds no 256-bit value either.
-    for b in 0..n {
-        let lands = plan.resolve(b as BlockId) as usize;
-        if clear[b] && plan.is_skipped(b) && !wide_in[lands] {
-            clear[lands] = true;
+    // An exit clear is redundant where each edge lands on a clear: the
+    // target's own entry, or its repeat, which clears when entered dirty.
+    for (b, last, succs) in exits {
+        let served = |t: BlockId| {
+            let s = plan.resolve(t) as usize;
+            if plan.repeated_at(b, t).is_some() {
+                may_clear[s]
+            } else {
+                clear[s]
+            }
+        };
+        if succs.iter().flatten().all(|&t| served(t)) {
+            after[last as usize] = false;
         }
-        entered_dirty[lands] |= entered_dirty[b];
     }
     let dirty_in = (0..n).map(|b| entered_dirty[b] && !clear[b]).collect();
     UpperClears {
         at_entry: clear,
         dirty_in,
         runs_wide: inst_wide,
+        after,
+        may_clear,
     }
 }

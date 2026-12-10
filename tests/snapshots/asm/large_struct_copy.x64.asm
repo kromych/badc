@@ -128,16 +128,15 @@ Disassembly of section .text:
                	movq	%r10, 0x200(%rax)
                	movl	0x208(%rcx), %r10d
                	movl	%r10d, 0x208(%rax)
+               	vzeroupper
                	cmpl	$0x64, (%rsp)
                	jne	<addr>
-               	vzeroupper
                	cmpl	$0xc8, 0x4(%rsp)
                	jne	<addr>
                	cmpl	$0x12c, 0x8(%rsp)       # imm = 0x12C
                	jne	<addr>
                	cmpl	$0x190, 0xc(%rsp)       # imm = 0x190
                	je	<addr>
-               	vzeroupper
                	movl	$0x1, %eax
                	addq	$0x428, %rsp            # imm = 0x428
                	retq
@@ -181,6 +180,7 @@ Disassembly of section .text:
                	cmpl	%esi, %edx
                	jne	<addr>
                	incq	%rax
+               	nop
                	cmpl	$0x28, %eax
                	jl	<addr>
                	leaq	<rip>, %rdi

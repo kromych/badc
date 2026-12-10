@@ -284,6 +284,7 @@ Disassembly of section .text:
                	leaq	<rip>, %rcx
                	movl	(%rcx), %r10d
                	movl	%r10d, (%rax)
+               	vzeroupper
                	leaq	0x10(%rsp), %r9
                	movl	$0x3fc00000, 0x10(%rsp) # imm = 0x3FC00000
                	movss	0x68(%rsp), %xmm0
@@ -299,7 +300,6 @@ Disassembly of section .text:
                	movups	(%r10), %xmm0
                	movq	%rax, %r10
                	movups	(%r10), %xmm1
-               	vzeroupper
                	callq	<addr>
                	imull	$0x1f, %ebx, %eax
                	vmovd	%xmm0, %ecx
@@ -314,7 +314,6 @@ Disassembly of section .text:
                	movl	$0x1, %edx
                	cmpl	$0xcd89f746, %eax       # imm = 0xCD89F746
                	cmovneq	%rdx, %rcx
-               	vzeroupper
                	movq	%rcx, %rax
                	popq	%rbx
                	addq	$0x70, %rsp

@@ -65,6 +65,7 @@ Disassembly of section .text:
                	addq	$0x20, %rcx
                	cmpq	%r8, %rcx
                	jne	<addr>
+               	vzeroupper
                	cmpl	%edx, %eax
                	jge	<addr>
                	leaq	<rip>, %rcx # <addr>
@@ -78,7 +79,6 @@ Disassembly of section .text:
                	movzbq	%r8b, %r8
                	movl	%r8d, (%rcx,%rax,4)
                	incq	%rax
-               	vzeroupper
                	cmpl	%edx, %eax
                	jl	<addr>
                	retq

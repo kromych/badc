@@ -183,9 +183,9 @@ Disassembly of section .text:
                	leaq	(%r12,%rax), %r10
                	vmovups	%ymm0, (%r10)
                	addq	$0x20, %rax
-               	vzeroupper
                	cmpq	%r14, %rax
                	jne	<addr>
+               	vzeroupper
                	movq	%rsi, %rax
                	cmpl	%r9d, %eax
                	jge	<addr>

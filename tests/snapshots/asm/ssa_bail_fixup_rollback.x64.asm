@@ -86,9 +86,9 @@ Disassembly of section .text:
                	leaq	(%rbx,%rax), %rdx
                	vmovups	%ymm0, (%rdx)
                	addq	$0x20, %rax
-               	vzeroupper
                	cmpq	%rbp, %rax
                	jne	<addr>
+               	vzeroupper
                	movq	%rbp, %rax
                	cmpl	$0x40, %eax
                	jae	<addr>

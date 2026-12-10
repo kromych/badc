@@ -397,10 +397,10 @@ Disassembly of section .text:
                	vpsubb	%ymm1, %ymm0, %ymm0
                	vmovups	%ymm0, 0x20(%rsp)
                	xorl	%eax, %eax
+               	vzeroupper
                	cmpb	$0x45, 0x20(%rsp,%rax)
                	jne	<addr>
                	incq	%rax
-               	vzeroupper
                	cmpl	$0x20, %eax
                	jl	<addr>
                	xorl	%eax, %eax

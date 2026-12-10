@@ -102,11 +102,11 @@ Disassembly of section .text:
                	jne	<addr>
                	vmovdqa	%xmm1, %xmm0
                	vextracti128	$0x1, %ymm1, %xmm1
+               	vzeroupper
                	vpaddq	%xmm1, %xmm0, %xmm0
                	vpsrldq	$0x8, %xmm0, %xmm1      # xmm1 = xmm0[8,9,10,11,12,13,14,15],zero,zero,zero,zero,zero,zero,zero,zero
                	vpaddq	%xmm1, %xmm0, %xmm0
                	vmovq	%xmm0, %rax
-               	vzeroupper
                	cmpl	%eax, %r10d
                	je	<addr>
                	movl	$0x3, %eax
@@ -195,11 +195,11 @@ Disassembly of section .text:
                	jne	<addr>
                	vmovdqa	%xmm1, %xmm0
                	vextracti128	$0x1, %ymm1, %xmm1
+               	vzeroupper
                	vpaddq	%xmm1, %xmm0, %xmm0
                	vpsrldq	$0x8, %xmm0, %xmm1      # xmm1 = xmm0[8,9,10,11,12,13,14,15],zero,zero,zero,zero,zero,zero,zero,zero
                	vpaddq	%xmm1, %xmm0, %xmm0
                	vmovq	%xmm0, %rax
-               	vzeroupper
                	andl	$0x1, %eax
                	cmpl	%eax, %edx
                	je	<addr>
@@ -280,11 +280,11 @@ Disassembly of section .text:
                	jne	<addr>
                	vmovdqa	%xmm0, %xmm1
                	vextracti128	$0x1, %ymm0, %xmm0
+               	vzeroupper
                	vpaddq	%xmm0, %xmm1, %xmm0
                	vpsrldq	$0x8, %xmm0, %xmm1      # xmm1 = xmm0[8,9,10,11,12,13,14,15],zero,zero,zero,zero,zero,zero,zero,zero
                	vpaddq	%xmm1, %xmm0, %xmm0
                	vmovq	%xmm0, %rax
-               	vzeroupper
                	cmpl	%eax, %r8d
                	je	<addr>
                	movl	$0x9, %eax
@@ -350,11 +350,11 @@ Disassembly of section .text:
                	jne	<addr>
                	vmovdqa	%xmm0, %xmm1
                	vextracti128	$0x1, %ymm0, %xmm0
+               	vzeroupper
                	vpaddq	%xmm0, %xmm1, %xmm0
                	vpsrldq	$0x8, %xmm0, %xmm1      # xmm1 = xmm0[8,9,10,11,12,13,14,15],zero,zero,zero,zero,zero,zero,zero,zero
                	vpaddq	%xmm1, %xmm0, %xmm0
                	vmovq	%xmm0, %rax
-               	vzeroupper
                	cmpl	%eax, %r8d
                	je	<addr>
                	movl	$0x19, %eax
@@ -449,11 +449,11 @@ Disassembly of section .text:
                	jne	<addr>
                	vmovdqa	%xmm0, %xmm1
                	vextracti128	$0x1, %ymm0, %xmm0
+               	vzeroupper
                	vpaddq	%xmm0, %xmm1, %xmm0
                	vpsrldq	$0x8, %xmm0, %xmm1      # xmm1 = xmm0[8,9,10,11,12,13,14,15],zero,zero,zero,zero,zero,zero,zero,zero
                	vpaddq	%xmm1, %xmm0, %xmm0
                	vmovq	%xmm0, %rax
-               	vzeroupper
                	movslq	%eax, %rax
                	addq	%rdi, %rax
                	cmpq	%rax, %rsi
@@ -537,11 +537,11 @@ Disassembly of section .text:
                	jne	<addr>
                	vmovdqa	%xmm1, %xmm0
                	vextracti128	$0x1, %ymm1, %xmm1
+               	vzeroupper
                	vpaddq	%xmm1, %xmm0, %xmm0
                	vpsrldq	$0x8, %xmm0, %xmm1      # xmm1 = xmm0[8,9,10,11,12,13,14,15],zero,zero,zero,zero,zero,zero,zero,zero
                	vpaddq	%xmm1, %xmm0, %xmm0
                	vmovq	%xmm0, %rax
-               	vzeroupper
                	cmpl	%eax, %r9d
                	je	<addr>
                	movl	$0xd, %eax
@@ -627,11 +627,11 @@ Disassembly of section .text:
                	jne	<addr>
                	vmovdqa	%xmm1, %xmm0
                	vextracti128	$0x1, %ymm1, %xmm1
+               	vzeroupper
                	vpaddq	%xmm1, %xmm0, %xmm0
                	vpsrldq	$0x8, %xmm0, %xmm1      # xmm1 = xmm0[8,9,10,11,12,13,14,15],zero,zero,zero,zero,zero,zero,zero,zero
                	vpaddq	%xmm1, %xmm0, %xmm0
                	vmovq	%xmm0, %rax
-               	vzeroupper
                	andl	$0x1, %eax
                	cmpl	%eax, %ecx
                	je	<addr>
@@ -690,11 +690,11 @@ Disassembly of section .text:
                	jne	<addr>
                	vmovdqa	%xmm0, %xmm1
                	vextracti128	$0x1, %ymm0, %xmm0
+               	vzeroupper
                	vpaddq	%xmm0, %xmm1, %xmm0
                	vpsrldq	$0x8, %xmm0, %xmm1      # xmm1 = xmm0[8,9,10,11,12,13,14,15],zero,zero,zero,zero,zero,zero,zero,zero
                	vpaddq	%xmm1, %xmm0, %xmm0
                	vmovq	%xmm0, %rax
-               	vzeroupper
                	cmpl	%eax, %r8d
                	je	<addr>
                	movl	$0x1b, %eax
@@ -784,11 +784,11 @@ Disassembly of section .text:
                	jne	<addr>
                	vmovdqa	%xmm0, %xmm1
                	vextracti128	$0x1, %ymm0, %xmm0
+               	vzeroupper
                	vpaddq	%xmm0, %xmm1, %xmm0
                	vpsrldq	$0x8, %xmm0, %xmm1      # xmm1 = xmm0[8,9,10,11,12,13,14,15],zero,zero,zero,zero,zero,zero,zero,zero
                	vpaddq	%xmm1, %xmm0, %xmm0
                	vmovq	%xmm0, %rax
-               	vzeroupper
                	movslq	%eax, %rax
                	addq	%r8, %rax
                	cmpq	%rax, %rsi
@@ -870,11 +870,11 @@ Disassembly of section .text:
                	jne	<addr>
                	vmovdqa	%xmm1, %xmm0
                	vextracti128	$0x1, %ymm1, %xmm1
+               	vzeroupper
                	vpaddq	%xmm1, %xmm0, %xmm0
                	vpsrldq	$0x8, %xmm0, %xmm1      # xmm1 = xmm0[8,9,10,11,12,13,14,15],zero,zero,zero,zero,zero,zero,zero,zero
                	vpaddq	%xmm1, %xmm0, %xmm0
                	vmovq	%xmm0, %rax
-               	vzeroupper
                	cmpl	%eax, %r9d
                	je	<addr>
                	movl	$0x14, %eax
@@ -960,11 +960,11 @@ Disassembly of section .text:
                	jne	<addr>
                	vmovdqa	%xmm1, %xmm0
                	vextracti128	$0x1, %ymm1, %xmm1
+               	vzeroupper
                	vpaddq	%xmm1, %xmm0, %xmm0
                	vpsrldq	$0x8, %xmm0, %xmm1      # xmm1 = xmm0[8,9,10,11,12,13,14,15],zero,zero,zero,zero,zero,zero,zero,zero
                	vpaddq	%xmm1, %xmm0, %xmm0
                	vmovq	%xmm0, %rax
-               	vzeroupper
                	andl	$0x1, %eax
                	cmpl	%eax, %ecx
                	je	<addr>

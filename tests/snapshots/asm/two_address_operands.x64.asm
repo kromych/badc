@@ -103,13 +103,13 @@ Disassembly of section .text:
                	vpaddq	%xmm1, %xmm0, %xmm0
                	vmovq	%xmm0, %rcx
                	movq	%rdx, %rax
+               	vzeroupper
                	cmpl	%esi, %eax
                	jge	<addr>
                	shrxq	%rax, %rdi, %rdx
                	andq	$0x1, %rdx
                	addq	%rdx, %rcx
                	incq	%rax
-               	vzeroupper
                	cmpl	%esi, %eax
                	jl	<addr>
                	movq	%rcx, %rax

@@ -7545,6 +7545,49 @@ fn no_upper_clear_falls_inside_a_vector_loop() {
     }
 }
 
+/// x86-64: no loop runs a `vzeroupper`. The 256-bit code ahead of a scalar
+/// remainder loop clears the upper halves on its way out, after its last
+/// 256-bit instruction; a vector loop with no running sum, dirty again on
+/// every iteration, clears at its exit, outside the remainder loop it runs
+/// into. Each function clears once.
+#[test]
+fn no_loop_runs_an_upper_clear() {
+    const SRC: &str = "long long f(const long long *x, int n) {\n\
+        long long s = 0;\n\
+        for (int i = 0; i < n; i++) s += x[i] ^ 0x123456789abcLL;\n\
+        return s;\n}\n\
+        void g(float *a, const float *b, const float *c, int n) {\n\
+        for (int i = 0; i < n; i++) a[i] = b[i] + c[i];\n}\n\
+        void h(int *restrict a, const int *restrict b, const int *restrict c, int n) {\n\
+        for (int i = 0; i < n; i++) { int x = a[i]; a[i] = b[i] > c[i] ? x : 7; }\n}\n";
+    for (target, name) in [Target::LinuxX64, Target::WindowsX64]
+        .into_iter()
+        .flat_map(|t| [(t, "f"), (t, "g"), (t, "h")])
+    {
+        let insns = x64_insns(&function_bytes(&object_at(SRC, target, true), name));
+        assert!(
+            insns.iter().any(|i| i.l256),
+            "{target:?} {name}: no 256-bit code"
+        );
+        let clears: Vec<usize> = (insns.iter())
+            .filter(|i| i.vex && i.op == 0x0F77)
+            .map(|i| i.at)
+            .collect();
+        assert_eq!(clears.len(), 1, "{target:?} {name}: {insns:x?}");
+        for back in insns
+            .iter()
+            .filter(|i| (i.is_jcc() || i.is_jmp()) && i.target() < i.at)
+        {
+            assert!(
+                !clears.iter().any(|c| (back.target()..back.at).contains(c)),
+                "{target:?} {name}: vzeroupper in the loop {:#x}..{:#x}: {insns:x?}",
+                back.target(),
+                back.at
+            );
+        }
+    }
+}
+
 /// AArch64: a select's zero arm is `xzr`: no register holds the constant
 /// and no instruction sets it, so each function is the compare, the
 /// `csel` reading `xzr`, and the return, with the subtraction ahead.

@@ -356,13 +356,13 @@ Disassembly of section .text:
                	movapd	%xmm2, %xmm0
                	vpinsrq	$0x1, %rax, %xmm0, %xmm0
                	vinserti128	$0x1, %xmm0, %ymm1, %ymm0
+               	vzeroupper
                	vpcmpeqb	%xmm3, %xmm0, %xmm0
                	pmovmskb	%xmm0, %eax
                	xorl	%ecx, %ecx
                	movl	$0x7, %edx
                	cmpl	$0xffff, %eax           # imm = 0xFFFF
                	cmovneq	%rdx, %rcx
-               	vzeroupper
                	movq	%rcx, %rax
                	leave
                	retq

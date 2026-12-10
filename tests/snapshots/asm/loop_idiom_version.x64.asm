@@ -1521,13 +1521,12 @@ Disassembly of section .text:
                	vmovups	%ymm14, (%rdi)
                	vmovups	0x20(%rsi), %ymm14
                	vmovups	%ymm14, 0x20(%rdi)
-               	movl	$0x40, %edx
                	vzeroupper
+               	movl	$0x40, %edx
                	callq	<addr>
                	movslq	%eax, %rax
                	testq	%rax, %rax
                	je	<addr>
-               	vzeroupper
                	movl	$0x8, %eax
                	popq	%rbx
                	popq	%rbp
@@ -1537,7 +1536,6 @@ Disassembly of section .text:
                	popq	%r15
                	addq	$0x48, %rsp
                	retq
-               	vzeroupper
                	xorl	%eax, %eax
                	popq	%rbx
                	popq	%rbp

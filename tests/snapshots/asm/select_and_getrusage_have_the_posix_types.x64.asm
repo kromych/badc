@@ -33,20 +33,18 @@ Disassembly of section .text:
                	leaq	0x20(%rsp), %rax
                	vxorps	%xmm14, %xmm14, %xmm14
                	vmovups	%xmm14, (%rax)
-               	leaq	0x8(%rsp), %rdi
                	vzeroupper
+               	leaq	0x8(%rsp), %rdi
                	callq	<addr>
                	movslq	%eax, %rax
                	testq	%rax, %rax
                	jne	<addr>
-               	vzeroupper
                	movl	0xc(%rsp), %edi
                	leaq	<rip>, %rsi
                	movl	$0x1, %edx
                	callq	<addr>
                	cmpq	$0x1, %rax
                	je	<addr>
-               	vzeroupper
                	movl	$0x1, %eax
                	addq	$0x1c8, %rsp            # imm = 0x1C8
                	retq
@@ -57,6 +55,7 @@ Disassembly of section .text:
                	leaq	(%rcx,%rax), %rsi
                	vmovups	%ymm0, (%rsi)
                	addq	$0x20, %rax
+               	nop
                	cmpq	%rdx, %rax
                	jne	<addr>
                	vzeroupper
@@ -109,7 +108,6 @@ Disassembly of section .text:
                	leaq	(%rcx,%rax), %rsi
                	vmovups	%ymm0, (%rsi)
                	addq	$0x20, %rax
-               	nopl	(%rax,%rax)
                	cmpq	%rdx, %rax
                	jne	<addr>
                	vzeroupper

@@ -206,12 +206,12 @@ Disassembly of section .text:
                	addq	$0x20, %rcx
                	cmpq	%rdx, %rcx
                	jne	<addr>
+               	vzeroupper
                	cmpq	%r14, %rax
                	jge	<addr>
                	leaq	(%rax,%r15), %rcx
                	movq	%rcx, (%rbx,%rax,8)
                	incq	%rax
-               	vzeroupper
                	cmpq	%r14, %rax
                	jl	<addr>
                	movq	%rbx, %rdi

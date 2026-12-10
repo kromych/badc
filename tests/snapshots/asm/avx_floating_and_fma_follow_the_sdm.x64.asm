@@ -5565,12 +5565,12 @@ Disassembly of section .text:
                	movq	<rip>, %rcx # <addr>
                	movabsq	$0x100000001b3, %rdi    # imm = 0x100000001B3
                	xorl	%eax, %eax
+               	vzeroupper
                	movzbq	(%rsp,%rax), %rdx
                	xorq	%rcx, %rdx
                	movq	%rdx, %rcx
                	imulq	%rdi, %rcx
                	incq	%rax
-               	vzeroupper
                	cmpl	$0x20, %eax
                	jl	<addr>
                	movq	%rcx, <rip> # <addr>
@@ -5723,12 +5723,12 @@ Disassembly of section .text:
                	movq	<rip>, %rcx # <addr>
                	movabsq	$0x100000001b3, %rdi    # imm = 0x100000001B3
                	xorl	%eax, %eax
+               	vzeroupper
                	movzbq	0x20(%rsp,%rax), %rdx
                	xorq	%rcx, %rdx
                	movq	%rdx, %rcx
                	imulq	%rdi, %rcx
                	incq	%rax
-               	vzeroupper
                	cmpl	$0x20, %eax
                	jl	<addr>
                	movq	%rcx, <rip> # <addr>
@@ -5742,12 +5742,12 @@ Disassembly of section .text:
                	movq	<rip>, %rcx # <addr>
                	movabsq	$0x100000001b3, %rdi    # imm = 0x100000001B3
                	xorl	%eax, %eax
+               	vzeroupper
                	movzbq	0x20(%rsp,%rax), %rdx
                	xorq	%rcx, %rdx
                	movq	%rdx, %rcx
                	imulq	%rdi, %rcx
                	incq	%rax
-               	vzeroupper
                	cmpl	$0x20, %eax
                	jl	<addr>
                	movq	%rcx, <rip> # <addr>
@@ -5775,12 +5775,12 @@ Disassembly of section .text:
                	movq	<rip>, %rcx # <addr>
                	movabsq	$0x100000001b3, %rdi    # imm = 0x100000001B3
                	xorl	%eax, %eax
+               	vzeroupper
                	movzbq	(%rsp,%rax), %rdx
                	xorq	%rcx, %rdx
                	movq	%rdx, %rcx
                	imulq	%rdi, %rcx
                	incq	%rax
-               	vzeroupper
                	nop
                	cmpl	$0x20, %eax
                	jl	<addr>
@@ -5793,12 +5793,12 @@ Disassembly of section .text:
                	movq	<rip>, %rcx # <addr>
                	movabsq	$0x100000001b3, %rdi    # imm = 0x100000001B3
                	xorl	%eax, %eax
+               	vzeroupper
                	movzbq	(%rsp,%rax), %rdx
                	xorq	%rcx, %rdx
                	movq	%rdx, %rcx
                	imulq	%rdi, %rcx
                	incq	%rax
-               	vzeroupper
                	cmpl	$0x20, %eax
                	jl	<addr>
                	movq	%rcx, <rip> # <addr>

@@ -54,13 +54,13 @@ Disassembly of section .text:
                	vpsrldq	$0x8, %xmm0, %xmm1      # xmm1 = xmm0[8,9,10,11,12,13,14,15],zero,zero,zero,zero,zero,zero,zero,zero
                	vpaddq	%xmm1, %xmm0, %xmm0
                	vmovq	%xmm0, %rcx
+               	vzeroupper
                	cmpl	%esi, %eax
                	jge	<addr>
                	leaq	0x1(%rcx), %rdx
                	cmpb	$0x0, (%rdi,%rax)
                	cmoveq	%rdx, %rcx
                	incq	%rax
-               	vzeroupper
                	cmpl	%esi, %eax
                	jl	<addr>
                	movq	%rcx, %rax

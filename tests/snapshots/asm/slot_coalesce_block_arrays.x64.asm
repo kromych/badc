@@ -48,11 +48,11 @@ Disassembly of section .text:
                	vpsrldq	$0x8, %xmm0, %xmm1      # xmm1 = xmm0[8,9,10,11,12,13,14,15],zero,zero,zero,zero,zero,zero,zero,zero
                	vpaddq	%xmm1, %xmm0, %xmm0
                	vmovq	%xmm0, %rcx
+               	vzeroupper
                	cmpl	%esi, %eax
                	jge	<addr>
                	addq	(%rdi,%rax,8), %rcx
                	incq	%rax
-               	vzeroupper
                	nop
                	cmpl	%esi, %eax
                	jl	<addr>

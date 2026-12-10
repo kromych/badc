@@ -81,12 +81,12 @@ Disassembly of section .text:
                	addq	$0x20, %rcx
                	cmpq	%rdx, %rcx
                	jne	<addr>
+               	vzeroupper
                	cmpl	%edi, %eax
                	jge	<addr>
                	imull	$0xa, %eax, %ecx
                	movl	%ecx, (%rsi,%rax,4)
                	incq	%rax
-               	vzeroupper
                	cmpl	%edi, %eax
                	jl	<addr>
                	movq	%rdi, %rax

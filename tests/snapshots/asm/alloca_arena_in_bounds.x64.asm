@@ -60,11 +60,11 @@ Disassembly of section .text:
                	jne	<addr>
                	vmovdqa	%xmm0, %xmm1
                	vextracti128	$0x1, %ymm0, %xmm0
+               	vzeroupper
                	vpaddq	%xmm0, %xmm1, %xmm0
                	vpsrldq	$0x8, %xmm0, %xmm1      # xmm1 = xmm0[8,9,10,11,12,13,14,15],zero,zero,zero,zero,zero,zero,zero,zero
                	vpaddq	%xmm1, %xmm0, %xmm0
                	vmovq	%xmm0, %rax
-               	vzeroupper
                	xorl	%ecx, %ecx
                	movl	$0x1, %edx
                	cmpl	$0x5dc0, %eax           # imm = 0x5DC0

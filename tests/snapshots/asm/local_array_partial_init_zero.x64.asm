@@ -52,9 +52,9 @@ Disassembly of section .text:
                	movl	$0x0, 0x60(%rdx)
                	xorl	%eax, %eax
                	movq	%rax, %rcx
+               	vzeroupper
                	addl	0x38(%rsp,%rax,4), %ecx
                	incq	%rax
-               	vzeroupper
                	cmpl	$0x19, %eax
                	jl	<addr>
                	movl	$0xa0, %edx
@@ -80,9 +80,9 @@ Disassembly of section .text:
                	movl	$0x0, 0x60(%rsi)
                	xorl	%eax, %eax
                	movq	%rax, %rdx
+               	vzeroupper
                	addl	0x38(%rsp,%rax,4), %edx
                	incq	%rax
-               	vzeroupper
                	cmpl	$0x19, %eax
                	jl	<addr>
                	testl	%ecx, %ecx

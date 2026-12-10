@@ -473,11 +473,12 @@ Disassembly of section .text:
                	addq	$0x20, %rcx
                	cmpq	%rax, %rcx
                	jne	<addr>
+               	vzeroupper
+               	nopl	(%rax)
                	cmpl	$0x64, %eax
                	jge	<addr>
                	movb	%al, (%rdx,%rax)
                	incq	%rax
-               	vzeroupper
                	cmpl	$0x64, %eax
                	jl	<addr>
                	movq	%rdx, %rdi

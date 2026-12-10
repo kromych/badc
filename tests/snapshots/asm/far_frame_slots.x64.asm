@@ -171,14 +171,14 @@ Disassembly of section .text:
                	addq	$0x20, %rcx
                	cmpq	%rax, %rcx
                	jne	<addr>
-               	nopl	(%rax)
+               	vzeroupper
+               	nop
                	cmpq	%rsi, %rax
                	jae	<addr>
                	leal	(%rdx,%rax), %ecx
                	andl	$0xff, %ecx
                	movb	%cl, (%rdi,%rax)
                	incq	%rax
-               	vzeroupper
                	cmpq	%rsi, %rax
                	jb	<addr>
                	retq

@@ -53,11 +53,11 @@ Disassembly of section .text:
                	jne	<addr>
                	vmovdqa	%xmm1, %xmm0
                	vextracti128	$0x1, %ymm1, %xmm1
+               	vzeroupper
                	vpaddq	%xmm1, %xmm0, %xmm0
                	vpsrldq	$0x8, %xmm0, %xmm1      # xmm1 = xmm0[8,9,10,11,12,13,14,15],zero,zero,zero,zero,zero,zero,zero,zero
                	vpaddq	%xmm1, %xmm0, %xmm0
                	vmovq	%xmm0, %r10
-               	vzeroupper
                	leaq	(%rsp), %rcx
                	xorl	%edx, %edx
                	movq	%rdx, %rax

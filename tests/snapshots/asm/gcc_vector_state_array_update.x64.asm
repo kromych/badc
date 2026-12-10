@@ -1425,9 +1425,9 @@ Disassembly of section .text:
                	leaq	(%rsi,%rcx), %rdi
                	vmovups	%ymm0, (%rdi)
                	addq	$0x20, %rcx
-               	vzeroupper
                	cmpq	%rax, %rcx
                	jne	<addr>
+               	vzeroupper
                	cmpl	$0x50, %eax
                	jge	<addr>
                	movzbq	0x118(%rsp,%rax), %rdx
@@ -1471,9 +1471,9 @@ Disassembly of section .text:
                	leaq	(%rdx,%rax), %rsi
                	vmovups	%ymm0, (%rsi)
                	addq	$0x20, %rax
-               	vzeroupper
                	cmpq	%rbx, %rax
                	jne	<addr>
+               	vzeroupper
                	movq	%rbx, %rax
                	cmpl	$0x50, %eax
                	jge	<addr>

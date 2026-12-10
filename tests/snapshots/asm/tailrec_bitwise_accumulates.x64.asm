@@ -46,16 +46,14 @@ Disassembly of section .text:
                	leaq	<rip>, %rax
                	movl	(%rax), %r10d
                	movl	%r10d, (%rdi)
-               	xorl	%esi, %esi
                	vzeroupper
+               	xorl	%esi, %esi
                	callq	<addr>
                	cmpl	$0x12345678, %eax       # imm = 0x12345678
                	je	<addr>
-               	vzeroupper
                	movl	$0x1, %eax
                	addq	$0x18, %rsp
                	retq
-               	vzeroupper
                	movl	$0x5a5a5a5a, %ecx       # imm = 0x5A5A5A5A
                	movl	$0x1, %eax
                	imull	$0x9e3779b9, %eax, %edx # imm = 0x9E3779B9
@@ -113,12 +111,12 @@ Disassembly of section .text:
                	jne	<addr>
                	vmovdqa	%xmm1, %xmm0
                	vextracti128	$0x1, %ymm1, %xmm1
+               	vzeroupper
                	vpand	%xmm1, %xmm0, %xmm0
                	vpsrldq	$0x8, %xmm0, %xmm1      # xmm1 = xmm0[8,9,10,11,12,13,14,15],zero,zero,zero,zero,zero,zero,zero,zero
                	vpand	%xmm1, %xmm0, %xmm0
                	vmovq	%xmm0, %rax
                	andl	%esi, %eax
-               	vzeroupper
                	testl	%eax, %eax
                	je	<addr>
                	movl	$0x3, %eax

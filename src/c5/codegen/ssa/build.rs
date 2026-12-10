@@ -1462,6 +1462,16 @@ impl SsaBuilder {
         {
             return self.imm(folded);
         }
+        // The emitters take a division or remainder in the register form
+        // only: a constant divisor is strength-reduced here, unless
+        // `passes::divmod_const` expands it later (`set_defer_divmod`).
+        if matches!(op, BinOp::Div | BinOp::Divu | BinOp::Mod | BinOp::Modu) && !self.defer_divmod {
+            if let Some(v) = super::super::magic::lower_divmod(self, op, lhs, rhs_imm, 64) {
+                return v;
+            }
+            let rhs = self.imm(rhs_imm);
+            return self.binop(op, lhs, rhs);
+        }
         let identity = match op {
             BinOp::Add | BinOp::Sub | BinOp::Or | BinOp::Xor => rhs_imm == 0,
             BinOp::Shl | BinOp::Shr | BinOp::Shru => rhs_imm == 0,
@@ -2353,6 +2363,42 @@ impl super::super::magic::DivSink for SsaBuilder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The `BinopI` divisions and remainders of `func`.
+    fn divmod_imms(func: &FunctionSsa) -> usize {
+        let divmod = |op| matches!(op, BinOp::Div | BinOp::Divu | BinOp::Mod | BinOp::Modu);
+        (func.insts.iter())
+            .filter(|i| matches!(i, Inst::BinopI { op, .. } if divmod(*op)))
+            .count()
+    }
+
+    /// A division or remainder by a constant is strength-reduced, or by
+    /// zero left to the hardware divide: the emitters lower neither in the
+    /// `BinopI` form, which only `passes::divmod_const` expands.
+    #[test]
+    fn binop_imm_divisions_take_a_form_the_emitters_lower() {
+        let ops = [
+            (BinOp::Divu, 2),
+            (BinOp::Divu, 3),
+            (BinOp::Div, -7),
+            (BinOp::Mod, 8),
+            (BinOp::Modu, 10),
+            (BinOp::Divu, 0),
+        ];
+        for defer in [false, true] {
+            let mut b = SsaBuilder::new(0, 1, false);
+            b.set_defer_divmod(defer);
+            let n = b.load_local(2, LoadKind::I64);
+            let mut acc = n;
+            for (op, d) in ops {
+                let v = b.binop_imm(op, n, d);
+                acc = b.binop(BinOp::Add, acc, v);
+            }
+            b.return_(acc);
+            let deferred = if defer { ops.len() } else { 0 };
+            assert_eq!(divmod_imms(&b.finish()), deferred, "defer {defer}");
+        }
+    }
 
     /// Hand-build the SSA shape for:
     ///

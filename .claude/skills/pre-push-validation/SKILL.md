@@ -22,7 +22,10 @@ only SDK-libc target. `./scripts/validate_local_boxes.py` runs:
     `cargo doc --document-private-items` with warnings denied (every
     documentation link names an item that exists), and
     `scripts/harness_self_tests.py`, the demo and script harnesses' own
-    checks, as CI's `fmt + clippy` job runs all three
+    checks, as CI's `fmt + clippy` job runs all three; and the same
+    clippy and doc runs with the opt-in frontends' features, as CI's
+    `frontends` job runs them on Linux (a broken link in a frontend's
+    documentation passed every other local check and failed that job)
   * on the Linux lanes, `scripts/feature_combos.py`, as CI's `feature combos`
     job runs it: the default build, no features, each feature of Cargo.toml
     alone, the examples and all features, with warnings as errors, in

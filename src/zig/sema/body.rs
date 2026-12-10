@@ -2078,17 +2078,36 @@ impl<'a> FnAnalyzer<'a> {
                     span,
                 };
             }
-            if let ExprKind::Try(place) =
-                self.sema.files[self.file.0 as usize].ast.expr(operand).kind
-                && matches!(
-                    self.sema.files[self.file.0 as usize].ast.expr(place).kind,
+            let ast = &self.sema.files[self.file.0 as usize].ast;
+            let is_place = |e: ExprId| {
+                matches!(
+                    ast.expr(e).kind,
                     ExprKind::Ident(_)
                         | ExprKind::Deref(_)
                         | ExprKind::Field { .. }
                         | ExprKind::Index { .. }
                 )
-                && let Some(h) = self.check_addr_of_try_place(place, span)
-            {
+            };
+            let unwrap = match ast.expr(operand).kind.clone() {
+                ExprKind::Try(place) if is_place(place) => Some((place, None)),
+                ExprKind::Catch { lhs, capture, rhs } if is_place(lhs) => {
+                    Some((lhs, Some((capture, rhs))))
+                }
+                ExprKind::Binary {
+                    op: BinaryOp::Orelse,
+                    lhs,
+                    rhs,
+                } if is_place(lhs) => Some((lhs, Some((None, rhs)))),
+                _ => None,
+            };
+            let h = match unwrap {
+                Some((place, None)) => self.check_addr_of_try_place(place, span),
+                Some((place, Some((cap, rhs)))) => {
+                    self.check_addr_of_unwrap_place(place, cap.as_deref(), rhs, span)
+                }
+                None => None,
+            };
+            if let Some(h) = h {
                 return h;
             }
             let inner = match self.sema.files[self.file.0 as usize]
@@ -2107,7 +2126,12 @@ impl<'a> FnAnalyzer<'a> {
             let is_const = ptr_target.is_some_and(
                 |t| matches!(self.sema.types.get(t), TypeKind::Pointer(p) if p.is_const),
             );
-            let ptr_ty = self.place_ptr_ty(&inner, child_ty, is_const);
+            // A part of a `comptime var` reads as a copy of its value, as
+            // mutable as the variable.
+            let ptr_ty = match self.stores_into_comptime_var(operand) {
+                true => self.sema.types.intern_one_ptr(child_ty, is_const),
+                false => self.place_ptr_ty(&inner, child_ty, is_const),
+            };
             return HirExpr {
                 kind: HirExprKind::AddrOf(Box::new(inner)),
                 ty: ptr_ty,
@@ -3018,6 +3042,159 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
+    /// `&(place catch |capture| rhs)` or `&(place orelse rhs)`: a pointer into
+    /// the payload at `place` while it holds one, else to the handler's value,
+    /// as Zig takes the operand of `catch` and `orelse` by reference under `&`.
+    fn check_addr_of_unwrap_place(
+        &mut self,
+        place_expr: ExprId,
+        capture: Option<&str>,
+        rhs_expr: ExprId,
+        span: Span,
+    ) -> Option<HirExpr> {
+        // A comptime-known operand takes one branch, which `check_catch` and
+        // the `orelse` check analyze alone.
+        if self.try_eval_comptime(place_expr, None).is_some() {
+            return None;
+        }
+        let place = self.check_expr(place_expr, None);
+        let (payload_ty, is_eu) = match self.sema.types.get(place.ty) {
+            TypeKind::ErrorUnion { payload, .. } => (*payload, true),
+            TypeKind::Optional(c) => (*c, false),
+            _ => return None,
+        };
+        let holder_ty = place.ty;
+        let ptr_ty = self.place_ptr_ty(&place, holder_ty, false);
+        let tmp = self.alloc_local(String::from("__unwrap"), ptr_ty, false, None, span);
+        let held = HirExpr {
+            kind: HirExprKind::Deref(Box::new(HirExpr {
+                kind: HirExprKind::Local(tmp),
+                ty: ptr_ty,
+                span,
+            })),
+            ty: holder_ty,
+            span,
+        };
+        let mut stmts = vec![HirStmt::InitLocal {
+            local: tmp,
+            value: Some(HirExpr {
+                kind: HirExprKind::AddrOf(Box::new(place)),
+                ty: ptr_ty,
+                span,
+            }),
+            span,
+        }];
+        let (cond, payload) = if is_eu {
+            let err = self.alloc_local(
+                capture.unwrap_or("__unwrap_err").into(),
+                TypeId::ANYERROR,
+                false,
+                None,
+                span,
+            );
+            stmts.push(HirStmt::InitLocal {
+                local: err,
+                value: Some(HirExpr {
+                    kind: HirExprKind::ErrorUnionCode(Box::new(held.clone())),
+                    ty: TypeId::ANYERROR,
+                    span,
+                }),
+                span,
+            });
+            self.scopes.push(Scope::new());
+            if let Some(name) = capture {
+                let entry = LocalEntry::Runtime {
+                    id: err,
+                    ty: TypeId::ANYERROR,
+                    comptime_val: None,
+                };
+                self.bind_local(String::from(name), entry);
+            }
+            let code = HirExpr {
+                kind: HirExprKind::Cast {
+                    kind: HirCastKind::IntToInt,
+                    operand: Box::new(HirExpr {
+                        kind: HirExprKind::Local(err),
+                        ty: TypeId::ANYERROR,
+                        span,
+                    }),
+                },
+                ty: TypeId::U16,
+                span,
+            };
+            let zero = HirExpr {
+                kind: HirExprKind::Int(0),
+                ty: TypeId::U16,
+                span,
+            };
+            let cond = HirExpr {
+                kind: HirExprKind::Binary {
+                    op: HirBinOp::Eq,
+                    lhs: Box::new(code),
+                    rhs: Box::new(zero),
+                },
+                ty: TypeId::BOOL,
+                span,
+            };
+            let payload = HirExpr {
+                kind: HirExprKind::ErrorUnionPayload(Box::new(held)),
+                ty: payload_ty,
+                span,
+            };
+            (cond, payload)
+        } else {
+            self.scopes.push(Scope::new());
+            let cond = self.non_null_hir(held.clone(), false, span);
+            (cond, self.payload_hir(held, payload_ty, false, span))
+        };
+        let handler = self.check_expr(rhs_expr, None);
+        self.scopes.pop();
+        let then_ty = self.place_ptr_ty(&payload, payload_ty, false);
+        let then_ptr = HirExpr {
+            kind: HirExprKind::AddrOf(Box::new(payload)),
+            ty: then_ty,
+            span,
+        };
+        let (else_ptr, res_ty) = if handler.ty == TypeId::NORETURN {
+            (handler, then_ty)
+        } else {
+            let hty = match self.sema.types.is_comptime_only(handler.ty) {
+                true => payload_ty,
+                false => self.runtime_type_of(&handler),
+            };
+            let handler = self.coerce_hir(handler, hty);
+            let else_ty = self.place_ptr_ty(&handler, hty, true);
+            let res_ty = self.sema.peer_type(then_ty, else_ty);
+            let else_ptr = HirExpr {
+                kind: HirExprKind::AddrOf(Box::new(handler)),
+                ty: else_ty,
+                span,
+            };
+            (self.coerce_hir(else_ptr, res_ty), res_ty)
+        };
+        let then_ptr = self.coerce_hir(then_ptr, res_ty);
+        let result = HirExpr {
+            kind: HirExprKind::If {
+                cond: Box::new(cond),
+                then_expr: Box::new(then_ptr),
+                else_expr: Some(Box::new(else_ptr)),
+            },
+            ty: res_ty,
+            span,
+        };
+        Some(HirExpr {
+            kind: HirExprKind::Block(HirBlock {
+                label: None,
+                stmts,
+                result: Some(Box::new(result)),
+                ty: res_ty,
+                span,
+            }),
+            ty: res_ty,
+            span,
+        })
+    }
+
     /// `&(try place)`: the address of the payload of the error union at `place`,
     /// which the check reads through a pointer rather than a copy.
     fn check_addr_of_try_place(&mut self, place_expr: ExprId, span: Span) -> Option<HirExpr> {
@@ -3223,7 +3400,16 @@ impl<'a> FnAnalyzer<'a> {
             HirExprKind::ErrorUnionPayload(base) | HirExprKind::OptionalUnwrap(base) => {
                 self.place_attrs(base)
             }
-            _ => PlaceAttrs::default(),
+            HirExprKind::SlicePtr(base) | HirExprKind::SliceLen(base) => PlaceAttrs {
+                align: None,
+                ..self.place_attrs(base)
+            },
+            // Any other value is a temporary, whose address Zig's `analyzeRef`
+            // gives a `*const` pointer.
+            _ => PlaceAttrs {
+                is_const: true,
+                ..Default::default()
+            },
         }
     }
 

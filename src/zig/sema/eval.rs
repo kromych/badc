@@ -1215,6 +1215,71 @@ impl Sema {
         u64::try_from(self.arg_int(file, cid, frame, expr)?).ok()
     }
 
+    /// `&(place catch |e| rhs)` or `&(place orelse rhs)` with `place` in a
+    /// comptime variable: a pointer to the payload there while it holds one,
+    /// else to the handler's value, as Zig takes the operand by reference.
+    fn eval_addr_of_unwrap(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        frame: &mut EvalFrame,
+        operand: ExprId,
+    ) -> Option<EvalFlow> {
+        let (lhs, capture, rhs) = match self.files[file.0 as usize].ast.expr(operand).kind.clone() {
+            ExprKind::Catch { lhs, capture, rhs } => (lhs, capture, rhs),
+            ExprKind::Binary {
+                op: BinaryOp::Orelse,
+                lhs,
+                rhs,
+            } => (lhs, None, rhs),
+            _ => return None,
+        };
+        let (slot, path, holder) = self.resolve_comptime_lvalue(file, cid, frame, lhs)?;
+        let held = self.heap.read_path(slot, &path)?;
+        let (payload_ty, err_ty) = match self.types.get(holder) {
+            TypeKind::ErrorUnion { payload, err } => (*payload, *err),
+            TypeKind::Optional(c) => (*c, TypeId::ANYERROR),
+            _ => return None,
+        };
+        let code = match held {
+            ComptimeVal::ErrorUnion(Ok(_)) | ComptimeVal::Optional(Some(_)) => {
+                let mut path = path;
+                path.push(ComptimePathStep::Payload);
+                let ptr = ComptimePtr::Slot {
+                    slot,
+                    path,
+                    offset: 0,
+                };
+                let ty = self.types.intern_one_ptr(payload_ty, false);
+                return Some(EvalFlow::Value(TypedComptime::new(
+                    ty,
+                    ComptimeVal::Ptr(ptr),
+                )));
+            }
+            ComptimeVal::ErrorUnion(Err(code)) => Some(code),
+            ComptimeVal::Optional(None) => None,
+            _ => return None,
+        };
+        frame.push_scope();
+        if let (Some(name), Some(code)) = (capture, code) {
+            let e = TypedComptime::new(err_ty, ComptimeVal::Error(code));
+            frame.insert(name, LocalSlot::Const(e));
+        }
+        let flow = self.eval_expr_flow(file, cid, frame, rhs, None);
+        frame.pop_scope();
+        Some(match flow {
+            EvalFlow::Value(v) => {
+                let ty = self.types.intern_one_ptr(v.ty, true);
+                let ptr = ComptimePtr::Const {
+                    val: Box::new(v.val),
+                    ty: v.ty,
+                };
+                EvalFlow::Value(TypedComptime::new(ty, ComptimeVal::Ptr(ptr)))
+            }
+            other => other,
+        })
+    }
+
     fn eval_addr_of(
         &mut self,
         file: FileId,
@@ -1223,6 +1288,9 @@ impl Sema {
         operand: ExprId,
         target_ty: Option<TypeId>,
     ) -> EvalFlow {
+        if let Some(flow) = self.eval_addr_of_unwrap(file, cid, frame, operand) {
+            return flow;
+        }
         if let Some((slot, path, elem_ty)) = self.resolve_comptime_lvalue(file, cid, frame, operand)
         {
             let ptr_ty = self.types.intern_one_ptr(elem_ty, false);

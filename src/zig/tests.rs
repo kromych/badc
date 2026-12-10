@@ -4366,3 +4366,52 @@ pub fn main() u8 {
         42,
     );
 }
+
+/// Under `&`, `catch` and `orelse` take a variable operand by reference:
+/// the pointer is into its payload while it holds one, else to the
+/// handler's value. `&` of a value that is no place is `*const`.
+#[test]
+fn address_of_catch_and_orelse_points_into_the_operand() {
+    run_zig_both(
+        r#"
+const S = struct { o: ?u32 = 4, e: anyerror!u32 = error.Bad };
+fn f() u32 {
+    return 1;
+}
+fn bump() !u32 {
+    var a: anyerror!usize = 0;
+    _ = &a;
+    const ptr = &(a catch |e| switch (e) {
+        else => return e,
+    });
+    if (@TypeOf(ptr) != *usize) return error.Type;
+    ptr.* += 1;
+    return @intCast(a catch 99);
+}
+pub fn main() u8 {
+    var a: anyerror!u32 = 2;
+    _ = &a;
+    const p = &(a catch 9);
+    if (@TypeOf(p) != *const u32) return 1;
+    a = 6;
+    if (p.* != 6) return 2;
+    var s: S = .{};
+    _ = &s;
+    const q = &(s.o orelse unreachable);
+    if (@TypeOf(q) != *u32) return 3;
+    q.* += 1;
+    if (s.o.? != 5) return 4;
+    const r = &(s.e catch |err| if (err == error.Bad) @as(u32, 11) else 12);
+    if (r.* != 11) return 5;
+    if (@TypeOf(&f()) != *const u32) return 6;
+    if ((bump() catch 0) != 1) return 7;
+    if ((comptime bump() catch 0) != 1) return 8;
+    comptime var buf: [3:0]u8 = @splat(0);
+    const dest: [:0]u8 = &buf;
+    if (dest.len != 3) return 9;
+    return 42;
+}
+"#,
+        42,
+    );
+}

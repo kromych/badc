@@ -641,6 +641,7 @@ impl Sema {
                 }
             }
             TypeKind::Array(a) => self.ensure_type_laid_out(a.child),
+            TypeKind::Vector(v) => self.ensure_type_laid_out(v.child),
             TypeKind::Optional(c) => self.ensure_type_laid_out(c),
             TypeKind::ErrorUnion { payload, .. } => self.ensure_type_laid_out(payload),
             _ => {}

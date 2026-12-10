@@ -5315,3 +5315,24 @@ fn a_dependency_cycle_is_reported_at_the_declaration() {
         e.span
     );
 }
+
+/// A container's variable is assigned through its type before anything
+/// else lays the container out.
+#[test]
+fn a_container_variable_is_assigned_through_its_local_type() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    const Small = packed struct(u16) {
+        val: u8 = 0,
+        lo: u4 = 0,
+        hi: u4 = 0,
+        var p: @This() = undefined;
+    };
+    Small.p = .{ .val = 0x12, .lo = 3, .hi = 4 };
+    return Small.p.val + Small.p.lo + Small.p.hi + 17;
+}
+"#,
+        42,
+    );
+}

@@ -245,6 +245,11 @@ impl<'a> FnAnalyzer<'a> {
         if name == "_" {
             return;
         }
+        // A runtime local's type has its layout, which `one_possible_value`
+        // reads.
+        if let LocalEntry::Runtime { ty, .. } = entry {
+            self.sema.ensure_type_laid_out(ty);
+        }
         if let Some(s) = self.scopes.last_mut() {
             s.bindings.insert(name, entry);
         }
@@ -8932,6 +8937,7 @@ impl<'a> FnAnalyzer<'a> {
     fn check_assignable(&mut self, lhs: ExprId, place: &HirExpr, span: Span) {
         // A place with one possible value is checked as its value, so its
         // constness is its root's.
+        self.sema.ensure_type_laid_out(place.ty);
         let is_const = match one_possible_value(&self.sema.types, place.ty) {
             Some(_) => self.root_is_const(lhs),
             None => self.place_is_const(place),

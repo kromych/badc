@@ -3827,12 +3827,7 @@ impl<'a> FnAnalyzer<'a> {
             let env = self.current_comptime_env();
             self.sema.eval_type_expr(self.file, self.cid, &env, te)
         } else {
-            // Unwrap Optional or ErrorUnion target if initializing the payload directly (e.g. `return .{ .a = 1 }` in `!S` or `?S`)
-            target_ty.map(|t| match self.sema.types.get(t).clone() {
-                TypeKind::Optional(c) => c,
-                TypeKind::ErrorUnion { payload, .. } => payload,
-                _ => t,
-            })
+            target_ty.map(|t| self.sema.types.init_result_type(t))
         };
 
         if let Some(ty) = explicit_ty {

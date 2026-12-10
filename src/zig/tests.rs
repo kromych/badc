@@ -2421,3 +2421,33 @@ pub fn main() u8 {
         42,
     );
 }
+
+#[test]
+fn comptime_call_arguments_take_the_parameter_type_as_result_type() {
+    run_zig_both(
+        r#"
+const U = union(enum) { t: type, n: u32 };
+fn opt(o: ?U) usize {
+    const u = o orelse return 100;
+    return switch (u) {
+        .t => |t| @sizeOf(t),
+        .n => |n| n,
+    };
+}
+fn eu(e: error{X}!U) usize {
+    const u = e catch return 100;
+    return switch (u) {
+        .t => |t| @sizeOf(t),
+        .n => |n| n,
+    };
+}
+pub fn main() u8 {
+    if (comptime opt(.{ .t = u16 }) != 2) return 1;
+    if (opt(.{ .t = u32 }) != 4 or opt(null) != 100) return 2;
+    if (comptime eu(.{ .n = 7 }) != 7) return 3;
+    return 42;
+}
+"#,
+        42,
+    );
+}

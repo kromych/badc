@@ -2329,13 +2329,10 @@ impl Sema {
                 .resolve_container_decl(tcid, mname, span)
                 .and_then(|b| b.fn_template().cloned())
         {
-            let mut vals = Vec::with_capacity(arg_exprs.len());
-            for &ae in arg_exprs {
-                match self.eval_expr_flow(file, cid, frame, ae, None) {
-                    EvalFlow::Value(v) => vals.push(v),
-                    other => return other,
-                }
-            }
+            let vals = match self.eval_call_args(file, cid, frame, Some(&key), vec![], arg_exprs) {
+                Ok(vals) => vals,
+                Err(flow) => return flow,
+            };
             return match self.call_comptime_fn(&key, &vals, CallSite::at(file, span)) {
                 Some(v) => EvalFlow::Value(v),
                 None => EvalFlow::Err,
@@ -2357,13 +2354,17 @@ impl Sema {
                         .resolve_container_decl(tcid, &name, span)
                         .and_then(|b| b.fn_template().cloned())
                 {
-                    let mut vals = Vec::with_capacity(arg_exprs.len());
-                    for &ae in arg_exprs {
-                        match self.eval_expr_flow(file, cid, frame, ae, None) {
-                            EvalFlow::Value(v) => vals.push(v),
-                            other => return other,
-                        }
-                    }
+                    let vals = match self.eval_call_args(
+                        file,
+                        cid,
+                        frame,
+                        Some(&key),
+                        vec![],
+                        arg_exprs,
+                    ) {
+                        Ok(vals) => vals,
+                        Err(flow) => return flow,
+                    };
                     return match self.call_comptime_fn(&key, &vals, CallSite::at(file, span)) {
                         Some(v) => EvalFlow::Value(v),
                         None => EvalFlow::Err,
@@ -2417,14 +2418,17 @@ impl Sema {
                     } else {
                         base_val
                     };
-                    let mut vals = Vec::with_capacity(arg_exprs.len() + 1);
-                    vals.push(self_arg);
-                    for &ae in arg_exprs {
-                        match self.eval_expr_flow(file, cid, frame, ae, None) {
-                            EvalFlow::Value(v) => vals.push(v),
-                            other => return other,
-                        }
-                    }
+                    let vals = match self.eval_call_args(
+                        file,
+                        cid,
+                        frame,
+                        Some(&key),
+                        vec![self_arg],
+                        arg_exprs,
+                    ) {
+                        Ok(vals) => vals,
+                        Err(flow) => return flow,
+                    };
                     return match self.call_comptime_fn(&key, &vals, CallSite::at(file, span)) {
                         Some(v) => EvalFlow::Value(v),
                         None => EvalFlow::Err,
@@ -2437,13 +2441,14 @@ impl Sema {
             EvalFlow::Value(v) => v,
             other => return other,
         };
-        let mut vals = Vec::with_capacity(arg_exprs.len());
-        for &ae in arg_exprs {
-            match self.eval_expr_flow(file, cid, frame, ae, None) {
-                EvalFlow::Value(v) => vals.push(v),
-                other => return other,
-            }
-        }
+        let key = match callee_val.val {
+            ComptimeVal::FnTemplate(ref key) => Some(key.clone()),
+            _ => None,
+        };
+        let vals = match self.eval_call_args(file, cid, frame, key.as_ref(), vec![], arg_exprs) {
+            Ok(vals) => vals,
+            Err(flow) => return flow,
+        };
         match callee_val.val {
             ComptimeVal::FnTemplate(key) => {
                 match self.call_comptime_fn(&key, &vals, CallSite::at(file, span)) {
@@ -2468,6 +2473,58 @@ impl Sema {
                 EvalFlow::Err
             }
         }
+    }
+
+    /// Appends the values of `arg_exprs` to `vals`, each evaluated with its
+    /// parameter's type in `key` as the result type when that type resolves.
+    fn eval_call_args(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        frame: &mut EvalFrame,
+        key: Option<&FnTemplateKey>,
+        mut vals: Vec<TypedComptime>,
+        arg_exprs: &[ExprId],
+    ) -> Result<Vec<TypedComptime>, EvalFlow> {
+        for &ae in arg_exprs {
+            let target = key.and_then(|k| self.param_result_type(k, vals.len(), &vals));
+            match self.eval_expr_flow(file, cid, frame, ae, target) {
+                EvalFlow::Value(v) => vals.push(v),
+                other => return Err(other),
+            }
+        }
+        Ok(vals)
+    }
+
+    /// The type of parameter `idx` of `key` over the arguments `prior` before
+    /// it, or `None` for `anytype` and a type that does not resolve.
+    fn param_result_type(
+        &mut self,
+        key: &FnTemplateKey,
+        idx: usize,
+        prior: &[TypedComptime],
+    ) -> Option<TypeId> {
+        let DeclKind::Fn(fdecl) = &self.files[key.file.0 as usize].ast.decl(key.decl).kind else {
+            return None;
+        };
+        let ParamType::Expr(te) = fdecl.proto.params.get(idx)?.ty else {
+            return None;
+        };
+        let names: Vec<_> = fdecl.proto.params[..idx]
+            .iter()
+            .map(|p| p.name.clone())
+            .collect();
+        let env: BTreeMap<_, _> = (names.into_iter().zip(prior))
+            .filter_map(|(n, v)| Some((n?, v.clone())))
+            .collect();
+        let (diags, stop) = (self.diagnostics.len(), self.comptime_stop);
+        let ty = self.eval_type_expr(key.file, key.container, &env, te);
+        if self.diagnostics.len() > diags {
+            self.diagnostics.truncate(diags);
+            self.comptime_stop = stop;
+            return None;
+        }
+        ty.filter(|&t| t != TypeId::GENERIC)
     }
 
     pub fn first_param_is_ptr(&self, key: &FnTemplateKey) -> bool {
@@ -2528,7 +2585,7 @@ impl Sema {
             let env = frame.snapshot_env(&self.heap);
             self.eval_type_expr(file, cid, &env, te)
         } else {
-            target_ty
+            target_ty.map(|t| self.types.init_result_type(t))
         };
 
         if let Some(ty) = explicit_ty {

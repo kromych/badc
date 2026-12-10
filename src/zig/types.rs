@@ -708,6 +708,16 @@ impl TypeTable {
         }
     }
 
+    /// The type a `.{ ... }` initializer builds for result type `t`: the
+    /// payload of an optional or an error union, `t` itself otherwise.
+    pub fn init_result_type(&self, t: TypeId) -> TypeId {
+        match self.get(t) {
+            TypeKind::Optional(c) => *c,
+            TypeKind::ErrorUnion { payload, .. } => *payload,
+            _ => t,
+        }
+    }
+
     /// Whether values of `id` exist only at comptime: `type` and the other
     /// comptime types, and an aggregate, optional, error union or non-function
     /// pointer that holds one.

@@ -89,7 +89,6 @@ pub struct FnAnalyzer<'a> {
     pub inferred_error_payload: Option<TypeId>,
     pub locals: Vec<HirLocal>,
     scopes: Vec<Scope>,
-    wide_int_reported: bool,
     /// The branch values and `break` operands of an `if`, `switch` or
     /// labeled block under `&`, each checked as `&value`, as Zig's `ref`
     /// result location reaches them.
@@ -121,7 +120,6 @@ pub fn analyze_body_expr(
         inferred_error_payload,
         locals: Vec::new(),
         scopes: vec![Scope::new()],
-        wide_int_reported: false,
         ref_results: BTreeSet::new(),
         block_by_ref: false,
     };
@@ -612,7 +610,7 @@ impl<'a> FnAnalyzer<'a> {
         target_ty: Option<TypeId>,
         span: Span,
     ) -> Option<TypedComptime> {
-        let diags = self.sema.diagnostics.len();
+        let diags = self.sema.reports;
         self.sema.comptime_stop = None;
         match self.eval_comptime_live(expr, target_ty) {
             Some(cv) if matches!(cv.val, ComptimeVal::RuntimeValue) => {
@@ -622,7 +620,7 @@ impl<'a> FnAnalyzer<'a> {
             }
             Some(cv) => Some(cv),
             None => {
-                if self.sema.diagnostics.len() == diags {
+                if self.sema.reports == diags {
                     let msg = "unable to evaluate comptime expression";
                     self.sema.err_comptime_failed(self.file, span, msg);
                 }
@@ -991,7 +989,7 @@ impl<'a> FnAnalyzer<'a> {
                 let comptime_decl = vd.is_comptime
                     || comptime_init
                     || explicit_ty.is_some_and(|t| self.sema.types.is_comptime_only(t));
-                let diags = self.sema.diagnostics.len();
+                let diags = self.sema.reports;
                 self.sema.comptime_stop = None;
                 if comptime_decl
                     && let Some(ie) = vd.init
@@ -1018,7 +1016,7 @@ impl<'a> FnAnalyzer<'a> {
                 // declares the local without analyzing its initializer again.
                 let failed = comptime_decl && vd.init.is_some();
                 if let Some(ie) = vd.init.filter(|_| failed)
-                    && self.sema.diagnostics.len() == diags
+                    && self.sema.reports == diags
                 {
                     let at = self.sema.files[self.file.0 as usize].ast.expr(ie).span;
                     let msg = "unable to evaluate comptime expression";
@@ -1312,13 +1310,13 @@ impl<'a> FnAnalyzer<'a> {
                 }
                 // A store into a `comptime var` happens at comptime.
                 if self.stores_into_comptime_var(*lhs) {
-                    let diags = self.sema.diagnostics.len();
+                    let diags = self.sema.reports;
                     let slots = self.current_comptime_slots();
                     self.sema.comptime_stop = None;
                     if !self
                         .sema
                         .exec_comptime_stmt(self.file, self.cid, slots, stmt)
-                        && self.sema.diagnostics.len() == diags
+                        && self.sema.reports == diags
                     {
                         let msg = "unable to evaluate comptime expression";
                         self.sema.err_comptime_failed(self.file, span, msg);
@@ -1549,10 +1547,8 @@ impl<'a> FnAnalyzer<'a> {
         let h = self.check_expr_kind(expr_id, target_ty);
         if let TypeKind::Int { bits, .. } = *self.sema.types.get(h.ty)
             && bits > 128
-            && !self.wide_int_reported
         {
-            self.wide_int_reported = true;
-            // TODO(#2461): runtime integers wider than 128 bits.
+            // TODO(#2491): runtime integers wider than 128 bits.
             self.sema.err(
                 self.file,
                 h.span,
@@ -2708,11 +2704,11 @@ impl<'a> FnAnalyzer<'a> {
             }) else {
                 return self.void_expr(span);
             };
-            let diags = self.sema.diagnostics.len();
+            let diags = self.sema.reports;
             return match self.sema.eval_binary_values(self.file, span, op, lv, rv) {
                 super::eval::EvalFlow::Value(cv) => self.comptime_to_hir(cv, target_ty, span),
                 _ => {
-                    if self.sema.diagnostics.len() == diags {
+                    if self.sema.reports == diags {
                         let msg = "unable to evaluate comptime expression";
                         self.sema.err_comptime_failed(self.file, span, msg);
                     }
@@ -3098,7 +3094,7 @@ impl<'a> FnAnalyzer<'a> {
     /// Reports the operand `e` of `try` or `catch`, which is not an error
     /// union, unless its analysis reported an error since `diags`.
     fn expect_error_union(&mut self, e: &HirExpr, diags: usize) {
-        if e.ty != TypeId::NORETURN && self.sema.diagnostics.len() == diags {
+        if e.ty != TypeId::NORETURN && self.sema.reports == diags {
             let msg = format!(
                 "expected error union type, found `{}`",
                 self.sema.types.type_name(e.ty)
@@ -3116,7 +3112,7 @@ impl<'a> FnAnalyzer<'a> {
             ExprKind::Call { callee, args } => Some((*callee, args.clone())),
             _ => None,
         };
-        let diags = self.sema.diagnostics.len();
+        let diags = self.sema.reports;
         let inner = match decl_call
             .and_then(|(c, args)| Some((self.decl_literal_fn(c, target_ty)?, args)))
         {
@@ -3568,7 +3564,7 @@ impl<'a> FnAnalyzer<'a> {
         {
             return taken;
         }
-        let diags = self.sema.diagnostics.len();
+        let diags = self.sema.reports;
         let lhs = self.check_expr(lhs_expr, None);
         let payload_ty = match self.sema.types.get(lhs.ty).clone() {
             TypeKind::ErrorUnion { payload, .. } => payload,
@@ -4414,12 +4410,12 @@ impl<'a> FnAnalyzer<'a> {
 
             if p_is_comptime {
                 let env = self.current_comptime_env();
-                let diags = self.sema.diagnostics.len();
+                let diags = self.sema.reports;
                 let cv = (self.sema)
                     .eval_comptime_expr(self.file, self.cid, &env, ae, p_expected)
                     .filter(|cv| !cv.val.holds_runtime());
                 let Some(cv) = cv else {
-                    if self.sema.diagnostics.len() == diags {
+                    if self.sema.reports == diags {
                         let at = self.sema.files[self.file.0 as usize].ast.expr(ae).span;
                         let note = "argument to comptime parameter must be comptime-known";
                         let notes = vec![(at, String::from(note))];

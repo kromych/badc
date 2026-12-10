@@ -1301,11 +1301,17 @@ fn inner() u32 {
     _ = @atomicRmw(u32, &x, .Add, 1, .seq_cst);
     return x;
 }
-pub fn main() u8 {
+fn a() u32 {
     const v = comptime inner();
+    return v;
+}
+fn b() u32 {
     comptime var w = inner();
     _ = &w;
-    return @intCast(v);
+    return 0;
+}
+pub fn main() u8 {
+    return @intCast(a() + b());
 }
 "#,
     );
@@ -1314,6 +1320,41 @@ pub fn main() u8 {
         .filter(|e| e.message.contains("@atomicRmw"))
         .count();
     assert_eq!(n, 2, "{errs:?}");
+}
+
+/// As in Zig, an analysis unit reports its first error, and a unit that uses
+/// a declaration whose analysis failed fails with no report of its own.
+#[test]
+fn a_failed_unit_reports_once_and_its_users_fail_silently() {
+    let msgs = |src: &str| -> Vec<String> {
+        let errs = compile_errors(src);
+        errs.iter().map(|e| e.message.clone()).collect()
+    };
+    let import = msgs(
+        r#"
+const m = @import("missing.zig");
+const d = m.value;
+fn helper() u8 {
+    return d + m.other;
+}
+pub fn main() u8 {
+    m.f();
+    const n = m.g("x");
+    return @intCast(n) + helper();
+}
+"#,
+    );
+    assert_eq!(import, ["cannot find `@import(\"missing.zig\")`"]);
+    let undeclared = msgs(
+        r#"
+pub fn main() u8 {
+    foo.bar(1);
+    const x: u8 = foo.baz;
+    return x + foo.q.r;
+}
+"#,
+    );
+    assert_eq!(undeclared, ["undeclared identifier `foo`"]);
 }
 
 /// A name of the form of an integer type past Zig's widths is reported as
@@ -3893,20 +3934,28 @@ pub fn main() u8 {
 fn a_payload_capture_needs_an_optional_or_error_union_condition() {
     let errs = compile_errors(
         r#"
-pub fn main() void {
-    var x: u32 = 1;
-    _ = &x;
+var x: u32 = 1;
+fn optional() void {
     if (x) |v| {
         _ = v;
     }
+}
+fn loop() void {
     while (x) |v| {
         _ = v;
     }
+}
+fn error_union() void {
     if (x) |v| {
         _ = v;
     } else |e| {
         _ = e;
     }
+}
+pub fn main() void {
+    optional();
+    loop();
+    error_union();
 }
 "#,
     );
@@ -3920,10 +3969,16 @@ pub fn main() void {
 fn splat_needs_an_array_or_vector_result_type() {
     let errs = compile_errors(
         r#"
-pub fn main() void {
+fn untyped() void {
     var v = @splat(1);
-    const x: u32 = @splat(1);
-    _ = .{ &v, x };
+    _ = &v;
+}
+fn scalar() u32 {
+    return @splat(1);
+}
+pub fn main() void {
+    untyped();
+    _ = scalar();
 }
 "#,
     );
@@ -4119,16 +4174,28 @@ pub fn main() u8 {
 fn a_for_loop_rejects_operands_without_a_matching_length() {
     let errs = compile_errors(
         r#"
-pub fn main() void {
+const a = [_]u8{ 1, 2, 3 };
+fn int() void {
     const x: u32 = 5;
     for (x) |c| _ = c;
+}
+fn many() void {
     var p: [*]const u8 = "ab";
     _ = &p;
     for (p) |c| _ = c;
-    const a = [_]u8{ 1, 2, 3 };
+}
+fn arrays() void {
     const b = [_]u8{ 1, 2 };
     for (a, b) |c, d| _ = c + d;
+}
+fn range() void {
     inline for (a, 0..2) |c, i| _ = c + i;
+}
+pub fn main() void {
+    int();
+    many();
+    arrays();
+    range();
 }
 "#,
     );
@@ -4144,7 +4211,10 @@ pub fn main() void {
         "{errs:?}"
     );
     let notes: alloc::vec::Vec<&str> = errs[2].notes.iter().map(|n| n.message.as_str()).collect();
-    assert_eq!(notes, ["length 3 here", "length 2 here"]);
+    assert_eq!(
+        notes,
+        ["length 3 here", "length 2 here", "called from here"]
+    );
 }
 
 #[test]
@@ -4153,19 +4223,34 @@ fn an_assignment_needs_a_variable_and_a_coercion_keeps_const() {
         r#"
 var g: u8 = 1;
 const k: u8 = 2;
-fn f(c: *const u8, n: u8) void {
+const s: []const u8 = "abc";
+fn local() void {
+    const x: u8 = 1;
+    x = 2;
+}
+fn global() void {
+    k = 3;
+}
+fn element() void {
+    s[0] = 1;
+}
+fn capture() void {
+    for (s) |*c| c.* = 'z';
+}
+fn coerce(c: *const u8) void {
     const q: *u8 = c;
-    q.* = n;
+    q.* = 1;
+}
+fn param(n: u8) void {
     n = 3;
 }
 pub fn main() void {
-    const x: u8 = 1;
-    x = 2;
-    k = 3;
-    const s: []const u8 = "abc";
-    s[0] = 1;
-    for (s) |*c| c.* = 'z';
-    f(&g, x);
+    local();
+    global();
+    element();
+    capture();
+    coerce(&g);
+    param(1);
 }
 "#,
     );
@@ -4324,12 +4409,15 @@ pub fn main() u8 {
 fn try_and_catch_need_an_error_union() {
     let errs = compile_errors(
         r#"
+var o: ?u8 = 1;
+fn c() u8 {
+    return o catch 2;
+}
+fn t() !u8 {
+    return try o;
+}
 fn f() !u8 {
-    var o: ?u8 = 1;
-    _ = &o;
-    const a = o catch 2;
-    const b = try o;
-    return a + b;
+    return c() + try t();
 }
 pub fn main() u8 {
     return f() catch 0;
@@ -4545,8 +4633,15 @@ pub fn main() u8 {
     let Err(errs) = compile_source(
         r#"
 extern "c" fn printf(fmt: [*:0]const u8, ...) c_int;
+fn int() void {
+    _ = printf("%d", 5);
+}
+fn float() void {
+    _ = printf("%f", 1.5);
+}
 pub fn main() void {
-    _ = printf("%d %f", 5, 1.5);
+    int();
+    float();
 }
 "#,
     ) else {
@@ -5310,12 +5405,16 @@ pub fn main() void {
 fn int_from_float_takes_a_float_operand() {
     let errs = compile_errors(
         r#"
-pub fn main() u8 {
+fn runtime() u8 {
     var b = true;
     _ = &b;
-    const x: u8 = @intFromFloat(b);
-    const y: u8 = comptime @intFromFloat(true);
-    return x + y;
+    return @intFromFloat(b);
+}
+fn known() u8 {
+    return comptime @intFromFloat(true);
+}
+pub fn main() u8 {
+    return runtime() + known();
 }
 "#,
     );
@@ -5603,11 +5702,17 @@ const S = struct {
 const E = enum { a, b };
 const U = union(enum) { x: u8, y };
 var g: S = .missing;
-pub fn main() u8 {
+fn en() void {
     var e: E = .c;
-    var u: U = .z;
     _ = &e;
+}
+fn un() void {
+    var u: U = .z;
     _ = &u;
+}
+pub fn main() u8 {
+    en();
+    un();
     return @intCast(g.a);
 }
 "#,

@@ -209,6 +209,13 @@ pub struct Sema {
     pub extern_fn_by_link: BTreeMap<String, ExternFnId>,
     pub const_slice_globals: BTreeMap<(TypeId, ComptimeKey), GlobalId>,
     pub diagnostics: Vec<ZigError>,
+    /// Errors raised, including those a failed analysis unit does not report.
+    pub reports: usize,
+    /// Outside an analysis unit `None`, else whether it failed: as in Zig, a
+    /// unit reports its first error only.
+    unit_failed: Option<bool>,
+    /// The declarations whose analysis failed, in that order.
+    failed_decls: Vec<(ContainerId, String)>,
     /// Functions whose type is being resolved, and those of them whose
     /// prototype names the function again.
     pub fn_types_resolving: BTreeSet<FnTemplateKey>,
@@ -294,6 +301,9 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
         extern_fn_by_link: BTreeMap::new(),
         const_slice_globals: BTreeMap::new(),
         diagnostics: Vec::new(),
+        reports: 0,
+        unit_failed: None,
+        failed_decls: Vec::new(),
         fn_types_resolving: BTreeSet::new(),
         fn_type_loops: BTreeSet::new(),
         comptime_depth: 0,
@@ -414,6 +424,9 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
 pub struct Checkpoint {
     diags: usize,
     logs: usize,
+    reports: usize,
+    unit_failed: Option<bool>,
+    failed_decls: usize,
 }
 
 impl Sema {
@@ -421,17 +434,31 @@ impl Sema {
         Checkpoint {
             diags: self.diagnostics.len(),
             logs: self.compile_logs.len(),
+            reports: self.reports,
+            unit_failed: self.unit_failed,
+            failed_decls: self.failed_decls.len(),
         }
     }
 
     /// Whether an error was reported after `cp`.
     pub fn reported_since(&self, cp: Checkpoint) -> bool {
-        self.diagnostics.len() > cp.diags
+        self.reports > cp.reports
     }
 
     pub fn rollback(&mut self, cp: Checkpoint) {
         self.diagnostics.truncate(cp.diags);
         self.compile_logs.truncate(cp.logs);
+        self.failed_decls.truncate(cp.failed_decls);
+        (self.reports, self.unit_failed) = (cp.reports, cp.unit_failed);
+    }
+
+    /// Fails the current analysis unit with no report, for its use of a
+    /// declaration whose analysis failed, as Zig's transitive failure does.
+    fn fail_transitively(&mut self) {
+        self.reports += 1;
+        if let Some(f) = &mut self.unit_failed {
+            *f = true;
+        }
     }
 
     /// The tuple type with `fields`: equal to every tuple with the same field
@@ -472,6 +499,12 @@ impl Sema {
     }
 
     pub fn err(&mut self, file: FileId, span: Span, msg: impl Into<String>) {
+        self.reports += 1;
+        match self.unit_failed {
+            Some(true) => return,
+            Some(false) => self.unit_failed = Some(true),
+            None => {}
+        }
         if self.diagnostics.len() < 32 {
             let mut e = ZigError::new(Phase::Sema, span, msg);
             if let Some(f) = self.files.get(file.0 as usize) {
@@ -876,6 +909,14 @@ impl Sema {
             return Some(b);
         }
         if let Some(&(decl_id, _is_pub)) = self.containers[cid.0 as usize].decls_by_name.get(name) {
+            if self
+                .failed_decls
+                .iter()
+                .any(|(c, n)| *c == cid && n == name)
+            {
+                self.fail_transitively();
+                return None;
+            }
             if !self.containers[cid.0 as usize]
                 .resolving
                 .insert(String::from(name))
@@ -891,19 +932,26 @@ impl Sema {
                 );
                 return None;
             }
-            let diags = self.diagnostics.len();
-            let binding = self.branch_scope(|s| s.analyze_container_decl(cid, decl_id));
+            let binding = self.branch_scope(|s| {
+                let b = s.analyze_container_decl(cid, decl_id);
+                if b.is_none() {
+                    let file = s.containers[cid.0 as usize].file;
+                    let span = s.files[file.0 as usize].ast.decl(decl_id).span;
+                    let msg = format!("unable to evaluate the value of `{name}`");
+                    s.err_comptime_failed(file, span, &msg);
+                }
+                b
+            });
             self.containers[cid.0 as usize].resolving.remove(name);
-            if binding.is_none() && self.diagnostics.len() == diags {
-                let file = self.containers[cid.0 as usize].file;
-                let span = self.files[file.0 as usize].ast.decl(decl_id).span;
-                let msg = format!("unable to evaluate the value of `{name}`");
-                self.err_comptime_failed(file, span, &msg);
-            }
-            if let Some(ref b) = binding {
-                self.containers[cid.0 as usize]
-                    .resolved
-                    .insert(String::from(name), b.clone());
+            match binding {
+                Some(ref b) => {
+                    let resolved = &mut self.containers[cid.0 as usize].resolved;
+                    resolved.insert(String::from(name), b.clone());
+                }
+                None => {
+                    self.failed_decls.push((cid, String::from(name)));
+                    self.fail_transitively();
+                }
             }
             return binding;
         }
@@ -1805,10 +1853,11 @@ impl Sema {
     /// Run `f` as an analysis unit with its own branch quota, as each of Zig's
     /// analyses of a declaration, a function body, a test or a comptime block has.
     fn branch_scope<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
-        let outer = (self.eval_steps, self.eval_quota);
+        let outer = (self.eval_steps, self.eval_quota, self.unit_failed);
         (self.eval_steps, self.eval_quota) = (0, DEFAULT_EVAL_QUOTA);
+        self.unit_failed = Some(false);
         let r = self.comptime_scope(true, f);
-        (self.eval_steps, self.eval_quota) = outer;
+        (self.eval_steps, self.eval_quota, self.unit_failed) = outer;
         r
     }
 

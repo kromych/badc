@@ -409,9 +409,9 @@ impl Sema {
                 env.insert(pname.clone(), coerced);
             }
         }
-        let diags = self.diagnostics.len();
+        let diags = self.reports;
         let ret_ty = self.eval_return_type(key.file, key.container, &env, fdecl.proto.ret_ty);
-        if self.diagnostics.len() > diags {
+        if self.reports > diags {
             return None;
         }
         // An @TypeOf operand is analyzed, not evaluated: only a call whose
@@ -445,7 +445,7 @@ impl Sema {
         };
         // Cache pure type-returning or non-mutating results (especially `fn(...) type`).
         if !has_slot_arg
-            && self.diagnostics.len() == diags
+            && self.reports == diags
             && let Some(ref res) = result
             && (ret_ty == Some(TypeId::TYPE) || res.ty == TypeId::TYPE)
         {

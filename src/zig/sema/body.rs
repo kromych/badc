@@ -344,6 +344,7 @@ impl<'a> FnAnalyzer<'a> {
         span: Span,
     ) -> Option<TypedComptime> {
         let diags = self.sema.diagnostics.len();
+        self.sema.comptime_stop = None;
         match self.eval_comptime_live(expr, target_ty) {
             Some(cv) if matches!(cv.val, ComptimeVal::RuntimeValue) => {
                 self.sema
@@ -353,8 +354,8 @@ impl<'a> FnAnalyzer<'a> {
             Some(cv) => Some(cv),
             None => {
                 if self.sema.diagnostics.len() == diags {
-                    self.sema
-                        .err(self.file, span, "unable to evaluate comptime expression");
+                    let msg = "unable to evaluate comptime expression";
+                    self.sema.err_comptime_failed(self.file, span, msg);
                 }
                 None
             }
@@ -920,13 +921,14 @@ impl<'a> FnAnalyzer<'a> {
                 if self.stores_into_comptime_var(*lhs) {
                     let diags = self.sema.diagnostics.len();
                     let slots = self.current_comptime_slots();
+                    self.sema.comptime_stop = None;
                     if !self
                         .sema
                         .exec_comptime_stmt(self.file, self.cid, slots, stmt)
                         && self.sema.diagnostics.len() == diags
                     {
-                        self.sema
-                            .err(self.file, span, "unable to evaluate comptime expression");
+                        let msg = "unable to evaluate comptime expression";
+                        self.sema.err_comptime_failed(self.file, span, msg);
                     }
                     return;
                 }

@@ -203,6 +203,9 @@ pub struct Sema {
     pub folding_runtime: bool,
     /// The comptime calls and instantiations under way, outermost first.
     call_stack: Vec<CallSite>,
+    /// The innermost expression whose comptime evaluation failed, kept
+    /// while the evaluations enclosing it fail too.
+    pub comptime_stop: Option<(FileId, Span)>,
     /// The labeled switches under comptime evaluation, innermost last, with
     /// their operand types: the result type of a `continue` operand.
     pub comptime_switches: Vec<(String, TypeId)>,
@@ -266,6 +269,7 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
         eval_quota: DEFAULT_EVAL_QUOTA,
         folding_runtime: false,
         call_stack: Vec::new(),
+        comptime_stop: None,
         comptime_switches: Vec::new(),
         type_info_ty: None,
         next_label_id: 1,
@@ -380,6 +384,28 @@ impl Sema {
                 });
             }
             self.diagnostics.push(e);
+        }
+    }
+
+    /// Reports `msg` for a comptime evaluation that failed with no
+    /// diagnostic of its own, with a note at the expression it stopped at.
+    pub fn err_comptime_failed(&mut self, file: FileId, span: Span, msg: &str) {
+        let stop = self.comptime_stop.take();
+        let n = self.diagnostics.len();
+        self.err(file, span, msg);
+        let (Some((sf, ss)), Some(e)) = (stop, self.diagnostics.get_mut(n)) else {
+            return;
+        };
+        if (sf, ss) != (file, span) {
+            let path = self.files.get(sf.0 as usize).map(|f| f.path.clone());
+            e.notes.insert(
+                0,
+                ZigNote {
+                    span: ss,
+                    file: path,
+                    message: String::from("evaluation stopped here"),
+                },
+            );
         }
     }
 

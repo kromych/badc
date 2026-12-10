@@ -470,6 +470,27 @@ impl Sema {
         expr_id: ExprId,
         target_ty: Option<TypeId>,
     ) -> EvalFlow {
+        let outer = self.comptime_stop.take();
+        let flow = self.eval_expr_kind(file, cid, frame, expr_id, target_ty);
+        match flow {
+            EvalFlow::Err if self.comptime_stop.is_none() => {
+                let span = self.files[file.0 as usize].ast.expr(expr_id).span;
+                self.comptime_stop = Some((file, span));
+            }
+            EvalFlow::Err => {}
+            _ => self.comptime_stop = outer,
+        }
+        flow
+    }
+
+    fn eval_expr_kind(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        frame: &mut EvalFrame,
+        expr_id: ExprId,
+        target_ty: Option<TypeId>,
+    ) -> EvalFlow {
         let expr = self.files[file.0 as usize].ast.expr(expr_id).clone();
         let span = expr.span;
 

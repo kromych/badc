@@ -1264,6 +1264,35 @@ pub fn main() void {
 }
 
 #[test]
+fn comptime_evaluation_failures_note_where_evaluation_stopped() {
+    let src = r#"
+fn inner() u32 {
+    const p: *u8 = @ptrFromInt(0x1000);
+    return p.*;
+}
+fn outer() u32 {
+    return inner() + 1;
+}
+pub fn main() u8 {
+    const v = comptime outer();
+    return @intCast(v);
+}
+"#;
+    let errs = compile_errors(src);
+    let e = (errs.iter())
+        .find(|e| e.message == "unable to evaluate comptime expression")
+        .expect("error");
+    let stop = (e.notes.iter())
+        .find(|n| n.message == "evaluation stopped here")
+        .expect("note");
+    assert_eq!(
+        stop.span.start as usize,
+        src.find("p.*").unwrap(),
+        "{errs:?}"
+    );
+}
+
+#[test]
 fn inline_calls_keep_comptime_known_arguments_comptime_known() {
     run_zig_both(
         r#"

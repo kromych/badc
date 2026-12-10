@@ -7497,13 +7497,7 @@ impl<'a> FnAnalyzer<'a> {
                 let dst = self
                     .comptime_var_dest(args[0])
                     .unwrap_or_else(|| unreachable!());
-                let elem_ty = match self.sema.types.get(dst.ty) {
-                    TypeKind::Pointer(p) => match self.sema.types.get(p.child) {
-                        TypeKind::Array(a) => Some(a.child),
-                        _ => Some(p.child),
-                    },
-                    _ => None,
-                };
+                let elem_ty = self.sema.types.memory_elem(dst.ty);
                 let src_target = if name == "memset" { elem_ty } else { None };
                 if let Some(src) = self.eval_comptime_checked(args[1], src_target, span) {
                     if name == "memset" {
@@ -7526,10 +7520,7 @@ impl<'a> FnAnalyzer<'a> {
             }
             "memset" => {
                 let dst = self.check_expr(args[0], None);
-                let elem_ty = match self.sema.types.get(dst.ty) {
-                    TypeKind::Pointer(p) => p.child,
-                    _ => TypeId::U8,
-                };
+                let elem_ty = self.sema.types.memory_elem(dst.ty).unwrap_or(TypeId::U8);
                 let v0 = self.check_expr(args[1], Some(elem_ty));
                 let val = self.coerce_hir(v0, elem_ty);
                 (HirBuiltinOp::Memset, TypeId::VOID, vec![dst, val])

@@ -2686,13 +2686,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 let src_v = self.lower_expr(&args[1]);
                 let (dst_ptr, dst_len) = self.extract_ptr_and_len(dst_v, args[0].ty);
                 let (src_ptr, src_len) = self.extract_ptr_and_len(src_v, args[1].ty);
-                let elem_ty = match self.types().get(args[0].ty) {
-                    TypeKind::Pointer(p) => match self.types().get(p.child) {
-                        TypeKind::Array(a) if p.size == PtrSize::One => a.child,
-                        _ => p.child,
-                    },
-                    _ => TypeId::U8,
-                };
+                let elem_ty = self.types().memory_elem(args[0].ty).unwrap_or(TypeId::U8);
                 let esz = self.types().size_of(elem_ty).max(1) as i64;
                 let count = src_len.or(dst_len).unwrap_or_else(|| self.b.imm(0));
                 let nbytes = if esz == 1 {
@@ -2718,7 +2712,12 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 let elem_ty = args[1].ty;
                 let esz = self.types().size_of(elem_ty) as i64;
                 if esz == 1 {
-                    let sv = self.as_scalar(val_v, elem_ty);
+                    let sv = if self.types().is_aggregate(elem_ty) {
+                        let a = self.as_addr(val_v, elem_ty);
+                        self.b.load(a, LoadKind::U8)
+                    } else {
+                        self.as_scalar(val_v, elem_ty)
+                    };
                     let bidx = self.m.ensure_c_binding("memset");
                     let _ = self
                         .b

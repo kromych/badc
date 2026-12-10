@@ -901,6 +901,19 @@ impl TypeTable {
         matches!(self.get(id), TypeKind::Pointer(p) if p.size == PtrSize::Slice)
     }
 
+    /// The element `@memset`, `@memcpy` and `@memmove` access through
+    /// `ptr`: an array's element behind a single-item pointer, the pointee
+    /// behind any other pointer.
+    pub fn memory_elem(&self, ptr: TypeId) -> Option<TypeId> {
+        let TypeKind::Pointer(p) = self.get(ptr) else {
+            return None;
+        };
+        match (p.size, self.get(p.child)) {
+            (PtrSize::One, TypeKind::Array(a)) => Some(a.child),
+            _ => Some(p.child),
+        }
+    }
+
     pub fn is_vector(&self, id: TypeId) -> bool {
         matches!(self.get(id), TypeKind::Vector(_))
     }

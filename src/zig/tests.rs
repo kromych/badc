@@ -2131,6 +2131,33 @@ pub fn main() u8 {
 }
 
 #[test]
+fn memset_through_an_array_pointer_fills_elements_of_the_array() {
+    run_zig_both(
+        r#"
+const S = struct { x: bool };
+pub fn main() u8 {
+    var bytes: [20]u8 = undefined;
+    @memset(&bytes, 'A');
+    var words: [20]u32 = undefined;
+    @memset(&words, 1234);
+    var structs: [5]S = undefined;
+    @memset(&structs, .{ .x = true });
+    var arrays: [5][1]u8 = undefined;
+    @memset(&arrays, .{9});
+    var guard: [3]u8 = .{ 1, 2, 3 };
+    _ = &guard;
+    if (bytes[0] != 'A' or bytes[19] != 'A') return 1;
+    if (words[0] != 1234 or words[19] != 1234) return 2;
+    if (!structs[2].x or !structs[4].x) return 3;
+    if (arrays[0][0] != 9 or arrays[4][0] != 9) return 4;
+    return guard[0] + guard[1] + guard[2] + 36;
+}
+"#,
+        42,
+    );
+}
+
+#[test]
 fn builtin_call_applies_a_function_to_an_argument_tuple() {
     run_zig_both(
         r#"

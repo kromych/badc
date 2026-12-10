@@ -4488,3 +4488,23 @@ pub fn main() u8 {
     };
     assert!(!errs.is_empty());
 }
+
+/// A comptime pointer reads the sentinel of the array it reaches at that
+/// array's length, whatever type the pointer was cast to.
+#[test]
+fn a_comptime_pointer_reads_the_sentinel_of_its_array() {
+    run_zig_both(
+        r#"
+fn f() u8 {
+    var zero_sized: [0:0xde]u8 = [_:0xde]u8{};
+    var reinterpreted: *[1]u8 = @ptrCast(&zero_sized);
+    _ = &reinterpreted;
+    return reinterpreted[0];
+}
+pub fn main() u8 {
+    return comptime f() - 180;
+}
+"#,
+        42,
+    );
+}

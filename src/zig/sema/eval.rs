@@ -2549,6 +2549,28 @@ impl Sema {
         }
     }
 
+    /// The sentinel of the array a comptime pointer `p` reaches, which
+    /// follows its elements in memory whatever the pointer's own type.
+    fn pointee_sentinel(&self, p: &ComptimeVal) -> Option<i128> {
+        let ComptimeVal::Ptr(ComptimePtr::Slot { slot, path, .. }) = p else {
+            return None;
+        };
+        let mut ty = self.heap.slot_ty(*slot)?;
+        for step in path {
+            ty = match (step, self.types.get(ty)) {
+                (ComptimePathStep::Field(i), TypeKind::Struct(s)) => s.fields.get(*i)?.ty,
+                (ComptimePathStep::Index(_), TypeKind::Array(a)) => a.child,
+                (ComptimePathStep::Payload, TypeKind::Optional(c)) => *c,
+                (ComptimePathStep::Payload, TypeKind::ErrorUnion { payload, .. }) => *payload,
+                _ => return None,
+            };
+        }
+        match self.types.get(ty) {
+            TypeKind::Array(a) => a.sentinel,
+            _ => None,
+        }
+    }
+
     fn eval_comptime_index(
         &mut self,
         file: FileId,
@@ -2601,7 +2623,7 @@ impl Sema {
                     }),
                     _ => None,
                 };
-                if let Some(s) = sent {
+                if let Some(s) = sent.or_else(|| self.pointee_sentinel(&base.val)) {
                     return EvalFlow::Value(TypedComptime::new(elem_ty, ComptimeVal::Int(s)));
                 }
             }

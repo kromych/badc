@@ -2532,26 +2532,32 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
     fn lower_builtin(&mut self, op: HirBuiltinOp, args: &[HirExpr], ty: TypeId) -> IrVal {
         // Vector math/abs/min/max/mulAdd: lower lane-by-lane
         if let TypeKind::Vector(vi) = self.types().get(ty).clone() {
-            let arg_vals: Vec<IrVal> = args.iter().map(|a| self.lower_expr(a)).collect();
-            let arg_addrs: Vec<ValueId> = arg_vals
-                .iter()
-                .zip(args.iter())
-                .map(|(&v, a)| self.as_addr(v, a.ty))
-                .collect();
+            // An operand's lanes need not have the result's type (`@popCount`).
+            let mut arg_lanes = Vec::with_capacity(args.len());
+            for a in args {
+                let v = self.lower_expr(a);
+                let child = match self.types().get(a.ty) {
+                    TypeKind::Vector(av) => av.child,
+                    _ => a.ty,
+                };
+                arg_lanes.push((self.as_addr(v, a.ty), child));
+            }
+            let in_child = arg_lanes.first().map_or(vi.child, |l| l.1);
             let dst = self.alloc_temp_addr(ty);
             let esz = self.types().size_of(vi.child) as i64;
             for i in 0..vi.len as usize {
                 let mut lane_scalars = Vec::with_capacity(args.len());
-                for &aa in &arg_addrs {
-                    let ea = if i == 0 {
+                for &(aa, child) in &arg_lanes {
+                    let off = (i as i64) * self.types().size_of(child) as i64;
+                    let ea = if off == 0 {
                         aa
                     } else {
-                        self.b.binop_imm(BinOp::Add, aa, (i as i64) * esz)
+                        self.b.binop_imm(BinOp::Add, aa, off)
                     };
-                    let ev = self.load_val_from_addr(ea, vi.child);
-                    lane_scalars.push(self.as_scalar(ev, vi.child));
+                    let ev = self.load_val_from_addr(ea, child);
+                    lane_scalars.push(self.as_scalar(ev, child));
                 }
-                let rv = self.emit_scalar_builtin(op, &lane_scalars, vi.child, vi.child);
+                let rv = self.emit_scalar_builtin(op, &lane_scalars, in_child, vi.child);
                 let da = if i == 0 {
                     dst
                 } else {

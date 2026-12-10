@@ -3254,3 +3254,25 @@ pub fn main() u8 {
         0,
     );
 }
+
+#[test]
+fn bit_counts_of_a_vector_are_a_vector() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var x: @Vector(4, u32) = .{ 0xffffffff, 1, 0, 0x80000000 };
+    var y: @Vector(4, i16) = .{ -1, 1, 3, 7 };
+    _ = .{ &x, &y };
+    const p: [4]u6 = @popCount(x);
+    const l: [4]u6 = @clz(x);
+    const q: [4]u5 = @popCount(y);
+    var r: u8 = 0;
+    if (p[0] != 32 or p[1] != 1 or p[2] != 0 or p[3] != 1) r |= 1;
+    if (l[0] != 0 or l[1] != 31 or l[2] != 32 or l[3] != 0) r |= 2;
+    if (q[0] != 16 or q[1] != 1 or q[2] != 2 or q[3] != 3) r |= 4;
+    return r;
+}
+"#,
+        0,
+    );
+}

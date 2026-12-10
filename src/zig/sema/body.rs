@@ -7994,9 +7994,14 @@ impl<'a> FnAnalyzer<'a> {
                 let a = self.check_expr(args[0], None);
                 let aty = self.sema.default_runtime_type(a.ty);
                 let a = self.coerce_hir(a, aty);
-                let bits = self.sema.types.bit_size_of(aty).clamp(1, 128) as u16;
+                let (elem, len) = match self.sema.types.get(aty) {
+                    TypeKind::Vector(v) => (v.child, Some(v.len)),
+                    _ => (aty, None),
+                };
+                let bits = self.sema.types.bit_size_of(elem).clamp(1, 128) as u16;
                 let log_bits = (16 - bits.leading_zeros()).max(1) as u16;
                 let rty = self.sema.types.intern_int(false, log_bits);
+                let rty = len.map_or(rty, |n| self.sema.types.intern_vector(n, rty));
                 let op = match name {
                     "clz" => HirBuiltinOp::Clz,
                     "ctz" => HirBuiltinOp::Ctz,

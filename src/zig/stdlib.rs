@@ -2401,6 +2401,8 @@ pub const fmt = struct {
             } else if (si < spec.len and (spec[si] == '<' or spec[si] == '>' or spec[si] == '^')) {
                 align_dir = spec[si];
                 si += 1;
+            } else if (si < spec.len and spec[si] == '0') {
+                fill = '0';
             }
             while (si < spec.len and spec[si] >= '0' and spec[si] <= '9') : (si += 1) {
                 width = width * 10 + (spec[si] - '0');

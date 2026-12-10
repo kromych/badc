@@ -2518,3 +2518,19 @@ pub fn main() u8 {
         42,
     );
 }
+
+#[test]
+fn std_fmt_takes_a_leading_zero_in_the_width_as_the_fill() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+pub fn main() u8 {
+    var buf: [64]u8 = undefined;
+    const s = std.fmt.bufPrint(&buf, "{d:02}:{d:03}|{d:>3}|{d:0<3}", .{ @as(u8, 5), @as(u32, 7), @as(u8, 1), @as(u8, 9) }) catch return 1;
+    if (!std.mem.eql(u8, s, "05:007|  1|900")) return 2;
+    return 42;
+}
+"#,
+        42,
+    );
+}

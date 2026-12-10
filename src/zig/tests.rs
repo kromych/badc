@@ -1800,3 +1800,21 @@ pub fn main() u8 {
         42,
     );
 }
+
+#[test]
+fn return_address_is_the_callers_at_runtime_and_zero_at_comptime() {
+    run_zig_both(
+        r#"
+noinline fn ra() usize {
+    return @returnAddress();
+}
+pub fn main() u8 {
+    const a = ra();
+    const b = ra();
+    const z = comptime @returnAddress();
+    return if (a != 0 and b != 0 and a != b and z == 0) 42 else 1;
+}
+"#,
+        42,
+    );
+}

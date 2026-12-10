@@ -277,6 +277,8 @@ pub enum HirBuiltinOp {
     Memmove,
     Panic,
     Trap,
+    /// The address the current function returns to.
+    ReturnAddress,
     ErrorName,
     TagName,
     Fence,

@@ -7281,6 +7281,7 @@ impl<'a> FnAnalyzer<'a> {
                 (HirBuiltinOp::Panic, TypeId::NORETURN, vec![msg])
             }
             "trap" | "breakpoint" => (HirBuiltinOp::Trap, TypeId::NORETURN, Vec::new()),
+            "returnAddress" => (HirBuiltinOp::ReturnAddress, TypeId::USIZE, Vec::new()),
             "errorName" => {
                 let err = self.check_expr(args[0], None);
                 let str_ty = self.sema.types.intern_slice(TypeId::U8, true, Some(0));

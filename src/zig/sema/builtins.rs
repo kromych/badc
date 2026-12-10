@@ -242,6 +242,9 @@ impl Sema {
                     },
                 ))
             }
+            // As in Zig, comptime code has no return address; folded runtime code has one.
+            "returnAddress" => (!self.folding_runtime)
+                .then(|| TypedComptime::new(TypeId::USIZE, ComptimeVal::Int(0))),
             "inComptime" => Some(TypedComptime::new(
                 TypeId::BOOL,
                 ComptimeVal::Bool(!self.folding_runtime),

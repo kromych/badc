@@ -2773,6 +2773,10 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 IrVal::Void
             }
             HirBuiltinOp::Fence => IrVal::Void,
+            HirBuiltinOp::ReturnAddress => IrVal::Scalar(
+                self.b
+                    .intrinsic(Intrinsic::ReturnAddress as i64, Vec::new()),
+            ),
             HirBuiltinOp::ErrorName => {
                 let ev = self.lower_expr(&args[0]);
                 let code = self.as_scalar(ev, args[0].ty);

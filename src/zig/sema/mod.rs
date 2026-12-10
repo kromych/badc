@@ -1,6 +1,7 @@
 //! Semantic analyzer, lazy declaration resolver, comptime evaluator, and
 //! monomorphizing HIR builder for Zig.
 
+pub mod bigint;
 pub mod body;
 pub mod builtins;
 pub mod comptime_val;
@@ -22,6 +23,7 @@ use super::hir::*;
 use super::span::{LineMap, Span};
 use super::types::*;
 
+use self::bigint::BigInt;
 use self::comptime_val::{
     ComptimeHeap, ComptimeKey, ComptimePtr, ComptimeVal, FnTemplateKey, TypedComptime,
     serialize_comptime,
@@ -1868,36 +1870,25 @@ impl Sema {
         v: u128,
         ty: TypeId,
     ) -> Option<TypedComptime> {
-        if let Ok(iv) = i128::try_from(v) {
-            let fits = self.check_int_fits(file, span, iv, TypeId::COMPTIME_INT, ty);
-            return fits.then(|| TypedComptime::new(ty, ComptimeVal::Int(iv)));
+        self.exact_int(file, span, BigInt::from_u128(v), ty)
+    }
+
+    /// The exact integer `v` as a value of integer type `ty`, reported when
+    /// `ty` cannot represent it.
+    pub fn exact_int(
+        &mut self,
+        file: FileId,
+        span: Span,
+        v: BigInt,
+        ty: TypeId,
+    ) -> Option<TypedComptime> {
+        if let Some(cv) = comptime_val::int_of_type(&self.types, &v, ty, false) {
+            return Some(TypedComptime::new(ty, cv));
         }
-        // TODO(#2461): a `comptime_int` above i128::MAX is held as a `u128`.
-        let ty = if ty == TypeId::COMPTIME_INT {
-            TypeId::U128
-        } else {
-            ty
-        };
-        match self.types.int_info(ty) {
-            Some((false, 128)) => Some(TypedComptime::new(ty, ComptimeVal::Int(v as i128))),
-            Some((_, bits)) if bits <= 128 => {
-                let name = self.types.type_name(ty);
-                self.err(
-                    file,
-                    span,
-                    format!("type `{name}` cannot represent integer value `{v}`"),
-                );
-                None
-            }
-            _ => {
-                let msg = format!(
-                    "integer literal {v} of type `{}` is unsupported",
-                    self.types.type_name(ty)
-                );
-                self.err(file, span, msg);
-                None
-            }
-        }
+        let name = self.types.type_name(ty);
+        let msg = format!("type `{name}` cannot represent integer value `{v}`");
+        self.err(file, span, msg);
+        None
     }
 
     /// `-v`, or `-%v` when `wrap`, for integer `v` of type `ty`; `None` once
@@ -1944,18 +1935,7 @@ impl Sema {
             Some(t) if self.types.int_info(t).is_some() => t,
             _ => TypeId::COMPTIME_INT,
         };
-        if v > 1u128 << 127 {
-            // TODO(#2461): comptime integers outside the i128 range.
-            self.err(
-                file,
-                span,
-                "integer literal outside the i128 range is unsupported here",
-            );
-            return None;
-        }
-        let iv = (v as i128).wrapping_neg();
-        self.check_int_fits(file, span, iv, TypeId::COMPTIME_INT, ty)
-            .then(|| TypedComptime::new(ty, ComptimeVal::Int(iv)))
+        self.exact_int(file, span, BigInt::from_u128(v).neg(), ty)
     }
 
     pub fn coerce_comptime(
@@ -1979,6 +1959,19 @@ impl Sema {
         }
         match self.types.get(dst_ty).clone() {
             TypeKind::Int { signed, bits } => {
+                if (bits > 128 || matches!(src.val, ComptimeVal::BigInt(_)))
+                    && let Some(v) = comptime_val::int_value(&self.types, &src.val, src.ty)
+                {
+                    let types = &self.types;
+                    let cv = comptime_val::int_of_type(types, &v, dst_ty, false);
+                    let cv = cv.or_else(|| {
+                        let name = self.types.type_name(dst_ty);
+                        let msg = format!("type `{name}` cannot represent integer value `{v}`");
+                        self.err(_file, span, msg);
+                        comptime_val::int_of_type(&self.types, &v, dst_ty, true)
+                    });
+                    return TypedComptime::new(dst_ty, cv.unwrap_or(ComptimeVal::Undef));
+                }
                 if let Some(iv) = src.val.as_int() {
                     self.check_int_fits(_file, span, iv, src.ty, dst_ty);
                     return TypedComptime::new(

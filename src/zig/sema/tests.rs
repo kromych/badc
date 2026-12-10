@@ -82,12 +82,6 @@ fn inputs_that_ended_the_compiler_are_diagnosed() {
             "export fn g(x: u256) bool { return x == 0; }",
             "runtime integer of 256 bits is unsupported",
         ),
-        (
-            "const unused = 0x1_0000_0000_0000_0000_0000_0000_0000_0000;\n\
-             const big = 0b1_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000;\n\
-             export fn g() bool { return big > 0; }",
-            "integer literal wider than 128 bits is unsupported",
-        ),
     ];
     // The driver's reservation: a debug build's comptime frames are past the
     // 64 MiB a release build needs at the nesting bound.

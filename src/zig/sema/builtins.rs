@@ -348,18 +348,12 @@ impl Sema {
             "intCast" | "truncate" => {
                 let dst = target_ty.unwrap_or(TypeId::COMPTIME_INT);
                 let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
-                let iv = val.val.as_int()?;
-                if name == "intCast" && !self.check_int_fits(file, span, iv, val.ty, dst) {
-                    return None;
+                let v = int_value(&self.types, &val.val, val.ty)?;
+                if name == "intCast" {
+                    return self.exact_int(file, span, v, dst);
                 }
-                if let Some((signed, bits)) = self.types.int_info(dst) {
-                    Some(TypedComptime::new(
-                        dst,
-                        ComptimeVal::Int(wrap_int(iv, signed, bits)),
-                    ))
-                } else {
-                    Some(TypedComptime::new(dst, ComptimeVal::Int(iv)))
-                }
+                let cv = int_of_type(&self.types, &v, dst, true)?;
+                Some(TypedComptime::new(dst, cv))
             }
             "floatCast" | "floatFromInt" | "intToFloat" => {
                 let dst = target_ty.unwrap_or(TypeId::F64);

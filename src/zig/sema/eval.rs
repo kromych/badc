@@ -13,6 +13,7 @@ use crate::zig::hir::GlobalId;
 use crate::zig::span::Span;
 use crate::zig::types::*;
 
+use super::bigint::BigInt;
 use super::comptime_val::*;
 use super::{CallSite, DeclBinding, EvalSite, Sema};
 
@@ -514,14 +515,13 @@ impl Sema {
                     _ => cv,
                 })
             }
-            ExprKind::BigIntLit(_) => {
-                // TODO(#2461): comptime integers wider than 128 bits.
-                self.err(
-                    file,
-                    span,
-                    "integer literal wider than 128 bits is unsupported",
-                );
-                EvalFlow::Err
+            ExprKind::BigIntLit(limbs) => {
+                let v = ComptimeVal::from_big(BigInt::from_limbs(&limbs));
+                let cv = TypedComptime::new(TypeId::COMPTIME_INT, v);
+                EvalFlow::Value(match target_ty {
+                    Some(tt) => self.coerce_comptime(file, span, cv, tt),
+                    None => cv,
+                })
             }
             ExprKind::FloatLit(v) => {
                 let cv = TypedComptime::new(TypeId::COMPTIME_FLOAT, ComptimeVal::Float(v));
@@ -1598,10 +1598,28 @@ impl Sema {
                 EvalFlow::Err
             }
             UnaryOp::Neg | UnaryOp::NegWrap => match val.val {
-                ComptimeVal::Int(i) => {
+                ComptimeVal::Int(i)
+                    if self
+                        .types
+                        .int_info(val.ty)
+                        .map_or(i != i128::MIN, |t| t.1 <= 128) =>
+                {
                     match self.negate_int(file, span, i, val.ty, op == UnaryOp::NegWrap) {
                         Some(r) => EvalFlow::Value(TypedComptime::new(val.ty, ComptimeVal::Int(r))),
                         None => EvalFlow::Err,
+                    }
+                }
+                ComptimeVal::Int(_) | ComptimeVal::BigInt(_) => {
+                    let Some(v) = int_value(&self.types, &val.val, val.ty) else {
+                        return EvalFlow::Err;
+                    };
+                    match int_of_type(&self.types, &v.neg(), val.ty, op == UnaryOp::NegWrap) {
+                        Some(r) => EvalFlow::Value(TypedComptime::new(val.ty, r)),
+                        None => {
+                            let name = self.types.type_name(val.ty);
+                            self.err(file, span, format!("overflow of integer type `{name}`"));
+                            EvalFlow::Err
+                        }
                     }
                 }
                 ComptimeVal::Float(f) => {
@@ -1669,28 +1687,13 @@ impl Sema {
             return true;
         }
         let name = self.types.type_name(ty);
-        let msg = if self.types.int_info(ty).is_some() {
-            format!("overflow of integer type `{name}`")
-        } else {
-            // TODO(#2461): comptime integers outside the i128 range.
-            String::from("comptime integer arithmetic outside the i128 range is unsupported")
-        };
-        self.err(file, span, msg);
+        self.err(file, span, format!("overflow of integer type `{name}`"));
         false
     }
 
-    /// Reports a shift Zig rejects at comptime: a negative amount, an amount
-    /// at or above the width of a sized operand, or a `comptime_int` result
-    /// outside the i128 range.
-    fn check_shift(
-        &mut self,
-        file: FileId,
-        span: Span,
-        op: BinaryOp,
-        x: i128,
-        y: i128,
-        ty: TypeId,
-    ) -> bool {
+    /// Reports a shift Zig rejects at comptime: a negative amount, or an
+    /// amount at or above the width of a sized operand.
+    fn check_shift(&mut self, file: FileId, span: Span, y: i128, ty: TypeId) -> bool {
         let msg = if y < 0 {
             format!("shift by negative amount `{y}`")
         } else if let Some((_, bits)) = self.types.int_info(ty) {
@@ -1699,11 +1702,8 @@ impl Sema {
             }
             let name = self.types.type_name(ty);
             format!("shift amount `{y}` is too large for operand type `{name}`")
-        } else if op == BinaryOp::Shr || x == 0 || (y < 127 && (x << y) >> y == x) {
-            return true;
         } else {
-            // TODO(#2461): comptime integers outside the i128 range.
-            String::from("comptime integer shift outside the i128 range is unsupported")
+            return true;
         };
         self.err(file, span, msg);
         false
@@ -1846,8 +1846,8 @@ impl Sema {
         file: FileId,
         span: Span,
         op: BinaryOp,
-        lv: TypedComptime,
-        rv: TypedComptime,
+        mut lv: TypedComptime,
+        mut rv: TypedComptime,
     ) -> EvalFlow {
         if matches!(lv.val, ComptimeVal::RuntimeValue)
             || matches!(rv.val, ComptimeVal::RuntimeValue)
@@ -1992,6 +1992,9 @@ impl Sema {
             };
             return EvalFlow::Value(TypedComptime::new(pty, ComptimeVal::Float(r)));
         }
+        if let Some(flow) = self.eval_big_int_binary(file, span, op, &mut lv, &mut rv, pty) {
+            return flow;
+        }
         if let (Some(x), Some(y)) = (lv.val.as_int(), rv.val.as_int()) {
             let out_ty = if matches!(op, BinaryOp::Shl | BinaryOp::ShlSat | BinaryOp::Shr) {
                 lv.ty
@@ -1999,7 +2002,7 @@ impl Sema {
                 pty
             };
             if matches!(op, BinaryOp::Shl | BinaryOp::Shr)
-                && !self.check_shift(file, span, op, x, y, out_ty)
+                && !self.check_shift(file, span, y, out_ty)
             {
                 return EvalFlow::Err;
             }
@@ -2117,8 +2120,122 @@ impl Sema {
         EvalFlow::Err
     }
 
+    /// `lv op rv` on integers where the i128 arithmetic cannot give it: a
+    /// `comptime_int` operand or result outside the i128 range, or a type
+    /// wider than 128 bits. An operand outside the i128 range of a narrower
+    /// operation is first coerced to that operation's type.
+    fn eval_big_int_binary(
+        &mut self,
+        file: FileId,
+        span: Span,
+        op: BinaryOp,
+        lv: &mut TypedComptime,
+        rv: &mut TypedComptime,
+        pty: TypeId,
+    ) -> Option<EvalFlow> {
+        use BinaryOp::*;
+        let shift = matches!(op, Shl | ShlSat | Shr);
+        let out_ty = if shift { lv.ty } else { pty };
+        let info = self.types.int_info(out_ty);
+        let wide = info.map_or(out_ty == TypeId::COMPTIME_INT, |(_, bits)| bits > 128);
+        let name = self.types.type_name(out_ty);
+        if !wide {
+            if shift && let ComptimeVal::BigInt(y) = &rv.val {
+                let msg = format!("shift amount `{y}` is too large for operand type `{name}`");
+                self.err(file, span, msg);
+                return Some(EvalFlow::Err);
+            }
+            for v in [lv, rv] {
+                if matches!(v.val, ComptimeVal::BigInt(_)) && info.is_some() {
+                    *v = self.coerce_comptime(file, span, v.clone(), out_ty);
+                }
+            }
+            return None;
+        }
+        let x = int_value(&self.types, &lv.val, lv.ty)?;
+        let y = int_value(&self.types, &rv.val, rv.ty)?;
+        if info.is_none()
+            && let (Some(a), Some(b)) = (x.to_i128(), y.to_i128())
+        {
+            let exact = match op {
+                Add | AddWrap | AddSat => a.checked_add(b).is_some(),
+                Sub | SubWrap | SubSat => a.checked_sub(b).is_some(),
+                Mul | MulWrap | MulSat => a.checked_mul(b).is_some(),
+                Div => b == 0 || a.checked_div(b).is_some(),
+                Rem => b == 0 || a.checked_rem(b).is_some(),
+                Shl | ShlSat => b < 0 || a == 0 || (b < 127 && (a << b) >> b == a),
+                _ => true,
+            };
+            if exact {
+                return None;
+            }
+        }
+        let r = match op {
+            Add | AddWrap | AddSat => x.add(&y),
+            Sub | SubWrap | SubSat => x.sub(&y),
+            Mul | MulWrap | MulSat => x.mul(&y),
+            Div | Rem => {
+                let Some((q, r)) = x.div_rem(&y) else {
+                    let what = if op == Div { "division" } else { "remainder" };
+                    self.err(file, span, format!("{what} by zero at comptime"));
+                    return Some(EvalFlow::Err);
+                };
+                if op == Div { q } else { r }
+            }
+            BitAnd => x.bitwise(&y, |a, b| a & b),
+            BitOr => x.bitwise(&y, |a, b| a | b),
+            BitXor => x.bitwise(&y, |a, b| a ^ b),
+            Shl | ShlSat | Shr => {
+                // No integer type is wider than 65535 bits.
+                let limit = info.map_or(i128::from(u16::MAX), |(_, bits)| i128::from(bits) - 1);
+                let n = match y.to_i128() {
+                    Some(n) if (0..=limit).contains(&n) => n as u64,
+                    _ if y.is_neg() => {
+                        self.err(file, span, format!("shift by negative amount `{y}`"));
+                        return Some(EvalFlow::Err);
+                    }
+                    _ => {
+                        let msg =
+                            format!("shift amount `{y}` is too large for operand type `{name}`");
+                        self.err(file, span, msg);
+                        return Some(EvalFlow::Err);
+                    }
+                };
+                if op == Shr { x.shr(n) } else { x.shl(n) }
+            }
+            _ => return None,
+        };
+        let wraps = !matches!(
+            op,
+            Add | Sub | Mul | Div | AddSat | SubSat | MulSat | ShlSat
+        );
+        let r = match info {
+            Some((signed, bits)) if !wraps && !r.fits(signed, bits) => {
+                if !matches!(op, AddSat | SubSat | MulSat | ShlSat) {
+                    self.err(file, span, format!("overflow of integer type `{name}`"));
+                    return Some(EvalFlow::Err);
+                }
+                let max = BigInt::from_i128(1).shl(u64::from(bits - u16::from(signed)));
+                match r.is_neg() {
+                    true if signed => max.neg(),
+                    true => BigInt::from_i128(0),
+                    false => max.sub(&BigInt::from_i128(1)),
+                }
+            }
+            _ => r,
+        };
+        let v = int_of_type(&self.types, &r, out_ty, true)?;
+        Some(EvalFlow::Value(TypedComptime::new(out_ty, v)))
+    }
+
     pub fn comptime_eq(&self, a: &TypedComptime, b: &TypedComptime) -> bool {
         match (&a.val, &b.val) {
+            (ComptimeVal::BigInt(_), ComptimeVal::Int(_) | ComptimeVal::BigInt(_))
+            | (ComptimeVal::Int(_), ComptimeVal::BigInt(_)) => {
+                int_value(&self.types, &a.val, a.ty) == int_value(&self.types, &b.val, b.ty)
+            }
+            (ComptimeVal::BigInt(x), ComptimeVal::Float(y))
+            | (ComptimeVal::Float(y), ComptimeVal::BigInt(x)) => x.to_f64() == *y,
             (ComptimeVal::Type(ta), ComptimeVal::Type(tb)) => ta == tb,
             (ComptimeVal::Bool(x), ComptimeVal::Bool(y)) => x == y,
             (ComptimeVal::Int(x), ComptimeVal::Int(y)) => x == y,

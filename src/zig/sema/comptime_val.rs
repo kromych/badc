@@ -6,6 +6,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::cmp::Ordering;
 
+use super::bigint::BigInt;
 use crate::zig::ast::{ContainerLayout, DeclId, PtrSize};
 use crate::zig::hir::{ExternFnId, FnId, GlobalId, HirReloc};
 use crate::zig::types::{ContainerId, FileId, TypeId, TypeKind, TypeTable};
@@ -62,6 +63,8 @@ pub enum ComptimeVal {
     Null,
     Bool(bool),
     Int(i128),
+    /// A `comptime_int` outside the i128 range.
+    BigInt(Box<BigInt>),
     Float(f64),
     Type(TypeId),
     EnumLiteral(String),
@@ -100,6 +103,7 @@ pub enum ComptimeKey {
     Null,
     Bool(bool),
     Int(i128),
+    BigInt(BigInt),
     FloatBits(u64),
     Type(TypeId),
     EnumLiteral(String),
@@ -166,6 +170,7 @@ impl ComptimeVal {
             ComptimeVal::Null => ComptimeKey::Null,
             ComptimeVal::Bool(b) => ComptimeKey::Bool(*b),
             ComptimeVal::Int(i) => ComptimeKey::Int(*i),
+            ComptimeVal::BigInt(b) => ComptimeKey::BigInt((**b).clone()),
             ComptimeVal::Float(f) => ComptimeKey::FloatBits(f.to_bits()),
             ComptimeVal::Type(t) => ComptimeKey::Type(*t),
             ComptimeVal::EnumLiteral(s) => ComptimeKey::EnumLiteral(s.clone()),
@@ -201,6 +206,14 @@ impl ComptimeVal {
         }
     }
 
+    /// The integer `v`: an `Int` when it fits i128.
+    pub fn from_big(v: BigInt) -> Self {
+        match v.to_i128() {
+            Some(i) => ComptimeVal::Int(i),
+            None => ComptimeVal::BigInt(Box::new(v)),
+        }
+    }
+
     pub fn as_int(&self) -> Option<i128> {
         match self {
             ComptimeVal::Int(i) => Some(*i),
@@ -213,6 +226,7 @@ impl ComptimeVal {
         match self {
             ComptimeVal::Float(f) => Some(*f),
             ComptimeVal::Int(i) => Some(*i as f64),
+            ComptimeVal::BigInt(b) => Some(b.to_f64()),
             _ => None,
         }
     }
@@ -573,6 +587,12 @@ pub fn cmp_comptime(
     // A `u128` value at or above 2^127 is stored as a negative `i128`.
     let high = |v: i128, ty: TypeId| v < 0 && types.int_info(ty) == Some((false, 128));
     match (a, b) {
+        (ComptimeVal::BigInt(_), ComptimeVal::Int(_) | ComptimeVal::BigInt(_))
+        | (ComptimeVal::Int(_), ComptimeVal::BigInt(_)) => {
+            Some(int_value(types, a, a_ty)?.cmp(&int_value(types, b, b_ty)?))
+        }
+        (ComptimeVal::BigInt(x), ComptimeVal::Float(y)) => x.to_f64().partial_cmp(y),
+        (ComptimeVal::Float(x), ComptimeVal::BigInt(y)) => x.partial_cmp(&y.to_f64()),
         (ComptimeVal::Int(x), ComptimeVal::Int(y)) => {
             Some(match (high(*x, a_ty), high(*y, b_ty)) {
                 (true, true) => (*x as u128).cmp(&(*y as u128)),
@@ -586,6 +606,47 @@ pub fn cmp_comptime(
         (ComptimeVal::Float(x), ComptimeVal::Int(y)) => x.partial_cmp(&(*y as f64)),
         _ => None,
     }
+}
+
+/// The exact value of the integer `val` of type `ty`.
+pub fn int_value(types: &TypeTable, val: &ComptimeVal, ty: TypeId) -> Option<BigInt> {
+    match val {
+        // A `u128` value at or above 2^127 is stored as a negative `i128`.
+        ComptimeVal::Int(v) if *v < 0 && types.int_info(ty) == Some((false, 128)) => {
+            Some(BigInt::from_u128(*v as u128))
+        }
+        ComptimeVal::Int(v) => Some(BigInt::from_i128(*v)),
+        ComptimeVal::BigInt(b) => Some((**b).clone()),
+        _ => None,
+    }
+}
+
+/// `v` reduced to `bits` bits, two's complement when `signed`.
+pub fn wrap_big(v: &BigInt, signed: bool, bits: u16) -> BigInt {
+    let m = BigInt::from_i128(1).shl(u64::from(bits));
+    let r = v.bitwise(&m.sub(&BigInt::from_i128(1)), |a, b| a & b);
+    if signed && bits > 0 && r.bit_len() == u64::from(bits) {
+        r.sub(&m)
+    } else {
+        r
+    }
+}
+
+/// The integer `v` as a value of type `ty`, wrapped to its width when
+/// `wrap`; `None` when `ty` cannot represent it.
+pub fn int_of_type(types: &TypeTable, v: &BigInt, ty: TypeId, wrap: bool) -> Option<ComptimeVal> {
+    let Some((signed, bits)) = types.int_info(ty) else {
+        return Some(ComptimeVal::from_big(v.clone()));
+    };
+    if !wrap && !v.fits(signed, bits) {
+        return None;
+    }
+    let v = wrap_big(v, signed, bits);
+    // A `u128` value at or above 2^127 is stored as a negative `i128`.
+    Some(match bits {
+        ..=128 => ComptimeVal::Int(v.low_u128() as i128),
+        _ => ComptimeVal::from_big(v),
+    })
 }
 
 /// Serialize a concrete `ComptimeVal` of runtime type `ty` into little-endian bytes and relocations.

@@ -2627,3 +2627,50 @@ pub fn main() u8 {
         42,
     );
 }
+
+#[test]
+fn comptime_integers_beyond_i128_are_exact() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+const wide: u256 = (1 << 255) | 7;
+const low: u8 = @truncate(wide);
+const big = 0b1_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000;
+pub fn main() u8 {
+    const shifted: u8 = (1 << 200) >> 195;
+    const back: u128 = std.math.maxInt(u128) * 3 / 3;
+    const top: u64 = @truncate((1 << 128) >> 64);
+    if (low != 7 or shifted != 32 or top != 0 or !(big > 0)) return 1;
+    if (-(1 << 130) + (1 << 130) - 1 != -1) return 2;
+    if (back != std.math.maxInt(u128) or (1 << 127) != @as(u128, 1) << 127) return 3;
+    if (@as(f64, 1 << 128) != 3.402823669209385e38) return 4;
+    const k = std.math.minInt(i128);
+    var buf: [128]u8 = undefined;
+    const s = std.fmt.bufPrint(&buf, "{} {}", .{ std.math.maxInt(u128), k }) catch return 5;
+    if (!std.mem.eql(u8, s, "340282366920938463463374607431768211455 -170141183460469231731687303715884105728")) return 6;
+    return 42;
+}
+"#,
+        42,
+    );
+    for (src, want) in [
+        (
+            "pub fn main() u8 { const x: u128 = 1 << 128; _ = x; return 0; }",
+            "type `u128` cannot represent integer value `340282366920938463463374607431768211456`",
+        ),
+        (
+            "pub fn main() u8 { const x: u8 = @intCast((1 << 140) >> 132); return x; }",
+            "type `u8` cannot represent integer value `256`",
+        ),
+        (
+            "pub fn main() u8 { const x = (1 << 200) << 70000; _ = x; return 0; }",
+            "shift amount `70000` is too large",
+        ),
+    ] {
+        let errs = compile_errors(src);
+        assert!(
+            errs.iter().any(|e| e.message.contains(want)),
+            "{src}: {errs:?}"
+        );
+    }
+}

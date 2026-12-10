@@ -13,6 +13,7 @@ use crate::zig::hir::*;
 use crate::zig::span::Span;
 use crate::zig::types::*;
 
+use super::bigint::BigInt;
 use super::comptime_val::*;
 use super::eval::{DeferItem, LocalSlot};
 use super::{CALL_ARGS, DeclBinding, EvalSite, Sema};
@@ -1196,24 +1197,18 @@ impl<'a> FnAnalyzer<'a> {
                         span,
                     }
                 } else {
-                    let cv = self.sema.int_lit(self.file, span, v, ty);
-                    HirExpr {
-                        kind: HirExprKind::Int(
-                            cv.as_ref().and_then(|c| c.val.as_int()).unwrap_or(0),
-                        ),
-                        ty: cv.map_or(ty, |c| c.ty),
-                        span,
+                    match self.sema.int_lit(self.file, span, v, ty) {
+                        Some(cv) => self.comptime_to_hir(cv, None, span),
+                        None => self.void_expr(span),
                     }
                 }
             }
-            ExprKind::BigIntLit(_) => {
-                // TODO(#2461): comptime integers wider than 128 bits.
-                self.sema.err(
-                    self.file,
-                    span,
-                    "integer literal wider than 128 bits is unsupported",
-                );
-                self.void_expr(span)
+            ExprKind::BigIntLit(limbs) => {
+                let v = ComptimeVal::from_big(BigInt::from_limbs(&limbs));
+                let cv = TypedComptime::new(TypeId::COMPTIME_INT, v);
+                let target =
+                    target_ty.filter(|&t| self.sema.types.is_int(t) || self.sema.types.is_float(t));
+                self.comptime_to_hir(cv, target, span)
             }
             ExprKind::FloatLit(v) => {
                 let ty = match target_ty {
@@ -1738,11 +1733,7 @@ impl<'a> FnAnalyzer<'a> {
             && target_ty.is_none_or(|t| !self.sema.types.is_float(t))
         {
             return match self.sema.neg_int_lit(self.file, span, v, target_ty) {
-                Some(cv) => HirExpr {
-                    kind: HirExprKind::Int(cv.val.as_int().unwrap_or(0)),
-                    ty: cv.ty,
-                    span,
-                },
+                Some(cv) => self.comptime_to_hir(cv, None, span),
                 None => self.void_expr(span),
             };
         }
@@ -1907,6 +1898,19 @@ impl<'a> FnAnalyzer<'a> {
                 ty,
                 span,
             },
+            // A `comptime_int` above i128::MAX is held at run time as a `u128`.
+            ComptimeVal::BigInt(v) if v.fits(false, 128) => HirExpr {
+                kind: HirExprKind::Int(v.low_u128() as i128),
+                ty: TypeId::U128,
+                span,
+            },
+            ComptimeVal::BigInt(v) => {
+                // TODO(#2461): runtime integers wider than 128 bits.
+                let msg =
+                    format!("integer value `{v}` wider than 128 bits at run time is unsupported");
+                self.sema.err(self.file, span, msg);
+                self.void_expr(span)
+            }
             ComptimeVal::Float(f) => HirExpr {
                 kind: HirExprKind::Float(f),
                 ty,

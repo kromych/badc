@@ -3556,3 +3556,30 @@ pub fn main() u8 {
         0,
     );
 }
+
+#[test]
+fn a_payload_capture_needs_an_optional_or_error_union_condition() {
+    let errs = compile_errors(
+        r#"
+pub fn main() void {
+    var x: u32 = 1;
+    _ = &x;
+    if (x) |v| {
+        _ = v;
+    }
+    while (x) |v| {
+        _ = v;
+    }
+    if (x) |v| {
+        _ = v;
+    } else |e| {
+        _ = e;
+    }
+}
+"#,
+    );
+    let msgs: alloc::vec::Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+    let opt = "expected optional type, found `u32`";
+    let eu = "expected error union type, found `u32`";
+    assert_eq!(msgs, [opt, opt, eu], "{errs:?}");
+}

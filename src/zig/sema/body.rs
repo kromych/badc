@@ -4694,6 +4694,32 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
+    /// Reports a payload capture on a condition of type `ty`, which is
+    /// neither an optional nor an error union, and whether there is one.
+    fn check_payload_cond(
+        &mut self,
+        ty: TypeId,
+        capture: Option<&Capture>,
+        else_capture: Option<&Capture>,
+        cond_expr: ExprId,
+    ) -> bool {
+        let want = match (capture, else_capture) {
+            (_, Some(_)) => "error union",
+            (Some(_), None) => "optional",
+            (None, None) => return false,
+        };
+        let at = self.sema.files[self.file.0 as usize]
+            .ast
+            .expr(cond_expr)
+            .span;
+        let msg = format!(
+            "expected {want} type, found `{}`",
+            self.sema.types.type_name(ty)
+        );
+        self.sema.err(self.file, at, msg);
+        true
+    }
+
     /// Whether the optional, or with `c_ptr` the C pointer, `v` is not null.
     fn non_null_hir(&self, v: HirExpr, c_ptr: bool, span: Span) -> HirExpr {
         let kind = if c_ptr {
@@ -5098,6 +5124,9 @@ impl<'a> FnAnalyzer<'a> {
                 }
             }
             _ => {
+                if self.check_payload_cond(cond.ty, capture, else_capture, cond_expr) {
+                    return self.void_expr(span);
+                }
                 let then_b = self.check_expr(then_expr, target_ty);
                 let else_b = else_expr.map(|ee| self.check_expr(ee, target_ty));
                 let res_ty = match &else_b {
@@ -5525,6 +5554,10 @@ impl<'a> FnAnalyzer<'a> {
                 )
             }
             _ => {
+                if self.check_payload_cond(cond_raw.ty, capture, else_capture, cond_expr) {
+                    self.scopes.pop();
+                    return self.void_expr(span);
+                }
                 let body = self.check_expr(body_expr, None);
                 (cond_raw, body)
             }

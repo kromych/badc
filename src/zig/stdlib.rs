@@ -2327,14 +2327,15 @@ pub const fmt = struct {
 
     pub fn formatIntBuf(out_buf: []u8, value: anytype, base: u8, case: Case, _: anytype) usize {
         const digits = if (case == .upper) "0123456789ABCDEF" else "0123456789abcdef";
-        var v: i128 = @intCast(value);
-        var neg = false;
-        var u: u128 = 0;
-        if (v < 0) {
-            neg = true;
-            u = @intCast(-v);
+        const T = @TypeOf(value);
+        const neg = value < 0;
+        var u: u128 = undefined;
+        if (T == comptime_int) {
+            u = @abs(value);
+        } else if (@typeInfo(T).int.signedness == .signed) {
+            u = @abs(@as(i128, value));
         } else {
-            u = @intCast(v);
+            u = value;
         }
         var tmp: [128]u8 = undefined;
         var n: usize = 0;

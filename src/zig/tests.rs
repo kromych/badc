@@ -2590,3 +2590,22 @@ pub fn main() !u8 {
         panic!("Zig compile failed:\n{}", format_errors(src, &errs));
     }
 }
+
+#[test]
+fn std_fmt_formats_u128_above_the_i128_range() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+pub fn main() u8 {
+    var c: u128 = 0xffffffffffffffffffffffffffffffff;
+    var d: i128 = -170141183460469231731687303715884105728;
+    _ = .{ &c, &d };
+    var buf: [128]u8 = undefined;
+    const s = std.fmt.bufPrint(&buf, "{} {x} {}", .{ c, c >> 64, d }) catch return 1;
+    if (!std.mem.eql(u8, s, "340282366920938463463374607431768211455 ffffffffffffffff -170141183460469231731687303715884105728")) return 2;
+    return 42;
+}
+"#,
+        42,
+    );
+}

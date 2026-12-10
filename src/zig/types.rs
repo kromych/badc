@@ -70,6 +70,16 @@ pub enum CallConvKind {
     Naked,
 }
 
+/// What `&place` takes from a place: its constness, its volatility, and an
+/// alignment known beyond its type's, as Zig's `structFieldPtr` and
+/// `elemPtr` derive them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PlaceAttrs {
+    pub is_const: bool,
+    pub is_volatile: bool,
+    pub align: Option<u64>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct PtrTypeInfo {
     pub size: PtrSize,
@@ -512,6 +522,85 @@ impl TypeTable {
         self.types.push(TypeKind::Vector(info.clone()));
         self.vec_cache.insert(info, id);
         id
+    }
+
+    /// The place a pointer of type `ptr_ty` points to.
+    pub fn pointee_place(&self, ptr_ty: TypeId) -> Option<PlaceAttrs> {
+        match self.get(ptr_ty) {
+            TypeKind::Pointer(p) => Some(PlaceAttrs {
+                is_const: p.is_const,
+                is_volatile: p.is_volatile,
+                align: p.align.map(u64::from),
+            }),
+            _ => None,
+        }
+    }
+
+    /// Field `idx` of the place `base` of the struct or union `holder`, by
+    /// Zig's `fieldPtrAlign`: an extern struct's field narrows the place's
+    /// alignment to its offset, an extern or packed union's takes the
+    /// place's, and another field takes its own unless the place's is lower.
+    /// An alignment that only repeats the field type's is dropped where the
+    /// place has none of its own.
+    pub fn field_place(&self, base: PlaceAttrs, holder: TypeId, idx: usize) -> PlaceAttrs {
+        let (layout, holder_align, fty, own, off, comptime) = match self.get(holder) {
+            TypeKind::Struct(s) => match s.fields.get(idx) {
+                Some(f) => (s.layout, s.align, f.ty, f.align, f.offset, f.is_comptime),
+                None => return base,
+            },
+            TypeKind::Union(u) => match u.fields.get(idx) {
+                Some(f) => (u.layout, u.align, f.ty, f.align, 0, false),
+                None => return base,
+            },
+            _ => return base,
+        };
+        let natural = self.align_of(fty);
+        let outer = base.align.unwrap_or(holder_align.max(1));
+        let is_union = matches!(self.get(holder), TypeKind::Union(_));
+        let align = match layout {
+            _ if comptime => (own != 0).then_some(own),
+            ContainerLayout::Packed if !is_union => Some(outer),
+            ContainerLayout::Extern | ContainerLayout::Packed if is_union => {
+                base.align.or((natural != outer).then_some(outer))
+            }
+            ContainerLayout::Extern => {
+                let a = offset_align(outer, off);
+                (base.align.is_some() || own != 0 || a != natural).then_some(a)
+            }
+            _ => {
+                let a = if own != 0 { own } else { natural };
+                match outer < a {
+                    true => Some(outer),
+                    false => (own != 0 || a != natural).then_some(a),
+                }
+            }
+        };
+        PlaceAttrs { align, ..base }
+    }
+
+    /// Element `index` of type `elem` of the place `base`, by Zig's
+    /// `elemPtrType`; an index known only at run time counts as 1.
+    pub fn elem_place(&self, base: PlaceAttrs, elem: TypeId, index: Option<u64>) -> PlaceAttrs {
+        let align = match base.align {
+            Some(a) if self.size_of(elem) == 0 => Some(a),
+            Some(a) if self.is_comptime_only(elem) => Some(a.min(self.align_of(elem))),
+            Some(a) => Some(offset_align(a, index.unwrap_or(1) * self.size_of(elem))),
+            None => None,
+        };
+        PlaceAttrs { align, ..base }
+    }
+
+    /// The type of `&place` for a place of type `child` with `attrs`.
+    pub fn place_ptr(&mut self, child: TypeId, attrs: PlaceAttrs) -> TypeId {
+        self.intern_ptr(PtrTypeInfo {
+            size: PtrSize::One,
+            is_const: attrs.is_const,
+            is_volatile: attrs.is_volatile,
+            is_allowzero: false,
+            align: attrs.align.map(|a| a as u32),
+            sentinel: None,
+            child,
+        })
     }
 
     /// The pointer type `ty`, or the optional pointer type, without `const`
@@ -1241,6 +1330,14 @@ pub fn int_byte_size(bits: u16) -> u64 {
         33..=64 => 8,
         65..=128 => 16,
         _ => align_up(u64::from(bits).div_ceil(8), 16),
+    }
+}
+
+/// The alignment of byte offset `off` within a place aligned to `align`.
+fn offset_align(align: u64, off: u64) -> u64 {
+    match off {
+        0 => align,
+        _ => align.min(1 << off.trailing_zeros()),
     }
 }
 

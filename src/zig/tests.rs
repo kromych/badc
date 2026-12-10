@@ -3947,3 +3947,37 @@ pub fn main() u8 {
         "{errs:?}"
     );
 }
+
+#[test]
+fn the_address_of_a_place_takes_its_constness_and_alignment() {
+    run_zig_both(
+        r#"
+const E = extern struct { a: u32, b: u16, c: u16 };
+const S = struct { a: u32, b: u8 align(8) };
+var g: u32 align(16) = 0;
+var ge: E align(16) = .{ .a = 0, .b = 0, .c = 0 };
+fn id(p: anytype) @TypeOf(p) {
+    return p;
+}
+pub fn main() u8 {
+    var x: u8 = 0;
+    const p: @TypeOf(&x) = &x;
+    p.* = 3;
+    const c: u8 = 1;
+    var arr: [4]u32 align(16) = .{ 0, 0, 0, 0 };
+    var s: S align(16) = .{ .a = 0, .b = 0 };
+    _ = &s;
+    var r: u8 = 0;
+    if (@TypeOf(&c) != *const u8) r |= 1;
+    if (@TypeOf(id(&x)) != *u8) r |= 2;
+    if (@TypeOf(&g) != *align(16) u32) r |= 4;
+    if (@TypeOf(&ge.b) != *align(4) u16 or @TypeOf(&ge.c) != *align(2) u16) r |= 8;
+    if (@TypeOf(&arr[0]) != *align(16) u32 or @TypeOf(&arr[1]) != *align(4) u32) r |= 16;
+    if (@TypeOf(&s.a) != *u32 or @TypeOf(&s.b) != *align(8) u8) r |= 32;
+    arr[1] = r;
+    return x + arr[1] + c;
+}
+"#,
+        4,
+    );
+}

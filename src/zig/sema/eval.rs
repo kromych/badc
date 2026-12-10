@@ -1238,10 +1238,10 @@ impl Sema {
                 }),
             ));
         }
-        if let Some((id, offset, ty, is_const)) =
+        if let Some((id, offset, ty, attrs)) =
             self.resolve_comptime_global_lvalue(file, cid, frame, operand)
         {
-            let gptr_ty = self.types.intern_one_ptr(ty, is_const);
+            let gptr_ty = self.types.place_ptr(ty, attrs);
             return EvalFlow::Value(TypedComptime::new(
                 gptr_ty,
                 ComptimeVal::Ptr(ComptimePtr::Global { id, offset }),
@@ -1280,6 +1280,13 @@ impl Sema {
             EvalFlow::Value(v) => v,
             other => return other,
         };
+        // A place in a run-time local is at a run-time address, whatever is
+        // known of its value.
+        if self.in_runtime_local(file, frame, operand) {
+            let attrs = self.runtime_place_attrs(file, cid, frame, operand);
+            let ptr_ty = self.types.place_ptr(val.ty, attrs);
+            return EvalFlow::Value(TypedComptime::new(ptr_ty, ComptimeVal::RuntimeValue));
+        }
         if let ComptimeVal::FnTemplate(ref key) = val.val {
             let span = self.files[file.0 as usize].ast.expr(operand).span;
             if let Some(fid) = self.instantiate_concrete(key, CallSite::at(file, span)) {
@@ -1303,10 +1310,12 @@ impl Sema {
         } else {
             val
         };
-        let ptr_ty = self.types.intern_one_ptr(val.ty, true);
         if matches!(val.val, ComptimeVal::RuntimeValue) {
+            let attrs = self.runtime_place_attrs(file, cid, frame, operand);
+            let ptr_ty = self.types.place_ptr(val.ty, attrs);
             return EvalFlow::Value(TypedComptime::new(ptr_ty, ComptimeVal::RuntimeValue));
         }
+        let ptr_ty = self.types.intern_one_ptr(val.ty, true);
         EvalFlow::Value(TypedComptime::new(
             ptr_ty,
             ComptimeVal::Ptr(ComptimePtr::Const {
@@ -1316,14 +1325,112 @@ impl Sema {
         ))
     }
 
+    /// Whether the place `e` is a run-time local or a field, element or
+    /// payload of one: a local the env binds `&name` for.
+    fn in_runtime_local(&self, file: FileId, frame: &EvalFrame, mut e: ExprId) -> bool {
+        loop {
+            match &self.files[file.0 as usize].ast.expr(e).kind {
+                ExprKind::Field { base, .. }
+                | ExprKind::Index { base, .. }
+                | ExprKind::UnwrapOptional(base)
+                | ExprKind::Try(base) => e = *base,
+                ExprKind::Ident(n) => return frame.lookup(&format!("&{n}")).is_some(),
+                _ => return false,
+            }
+        }
+    }
+
+    /// What `&place` takes from the run-time place `e`: a run-time local
+    /// `x` from the type the env binds to `&x`, anything else as the
+    /// checker's `place_attrs` does. A temporary gives a constant.
+    fn runtime_place_attrs(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        frame: &mut EvalFrame,
+        e: ExprId,
+    ) -> PlaceAttrs {
+        let temp = PlaceAttrs {
+            is_const: true,
+            ..Default::default()
+        };
+        let ty_of = |s: &mut Self, frame: &mut EvalFrame, x: ExprId| match s
+            .eval_expr_flow(file, cid, frame, x, None)
+        {
+            EvalFlow::Value(v) => Some(v.ty),
+            _ => None,
+        };
+        match self.files[file.0 as usize].ast.expr(e).kind.clone() {
+            ExprKind::Ident(n) => match frame.lookup(&format!("&{n}")) {
+                Some(LocalSlot::Const(p)) => self.types.pointee_place(p.ty).unwrap_or(temp),
+                _ => temp,
+            },
+            ExprKind::Deref(p) => (ty_of(self, frame, p))
+                .and_then(|t| self.types.pointee_place(t))
+                .unwrap_or_default(),
+            ExprKind::Field { base, name } => {
+                let Some(bt) = ty_of(self, frame, base) else {
+                    return temp;
+                };
+                let (holder, b) = match self.types.get(bt) {
+                    TypeKind::Pointer(p) if p.size == PtrSize::One => {
+                        (p.child, self.types.pointee_place(bt).unwrap_or_default())
+                    }
+                    _ => (bt, self.runtime_place_attrs(file, cid, frame, base)),
+                };
+                if let Some(c) = self.types.container_id_of(holder) {
+                    self.ensure_container_fields(c);
+                }
+                let idx = match self.types.get(holder) {
+                    TypeKind::Struct(s) => s.fields.iter().position(|f| f.name == name),
+                    TypeKind::Union(u) => u.fields.iter().position(|f| f.name == name),
+                    _ => None,
+                };
+                idx.map_or(b, |i| self.types.field_place(b, holder, i))
+            }
+            ExprKind::Index { base, index } => {
+                let Some(bt) = ty_of(self, frame, base) else {
+                    return temp;
+                };
+                let elem = match self.types.get(bt).clone() {
+                    TypeKind::Array(a) => a.child,
+                    TypeKind::Vector(v) => v.child,
+                    TypeKind::Pointer(p) => match self.types.get(p.child) {
+                        TypeKind::Array(a) if p.size == PtrSize::One => a.child,
+                        _ => p.child,
+                    },
+                    _ => return temp,
+                };
+                let index = match self.eval_expr_flow(file, cid, frame, index, None) {
+                    EvalFlow::Value(v) => v.val.as_int().and_then(|i| u64::try_from(i).ok()),
+                    _ => None,
+                };
+                let b = match self.types.pointee_place(bt) {
+                    Some(b) => b,
+                    None => self.runtime_place_attrs(file, cid, frame, base),
+                };
+                self.types.elem_place(b, elem, index)
+            }
+            ExprKind::UnwrapOptional(b) | ExprKind::Try(b) => {
+                self.runtime_place_attrs(file, cid, frame, b)
+            }
+            _ => temp,
+        }
+    }
+
     fn resolve_comptime_global_lvalue(
         &mut self,
         file: FileId,
         cid: ContainerId,
         frame: &mut EvalFrame,
         expr_id: ExprId,
-    ) -> Option<(GlobalId, i64, TypeId, bool)> {
+    ) -> Option<(GlobalId, i64, TypeId, PlaceAttrs)> {
         let expr = self.files[file.0 as usize].ast.expr(expr_id).clone();
+        let global = |s: &Self, id: GlobalId, is_const| PlaceAttrs {
+            is_const,
+            align: s.hir_globals.get(id.0 as usize).and_then(|g| g.align),
+            ..Default::default()
+        };
         match expr.kind {
             ExprKind::Ident(name) => {
                 if frame.lookup(&name).is_some() {
@@ -1332,18 +1439,20 @@ impl Sema {
                 if let Some(DeclBinding::Global { id, ty, is_const }) =
                     self.lookup_lexical(cid, &name, expr.span)
                 {
-                    return Some((id, 0, ty, is_const));
+                    return Some((id, 0, ty, global(self, id, is_const)));
                 }
                 None
             }
             ExprKind::Field { base, name } => {
-                if let Some((id, off, base_ty, is_const)) =
+                if let Some((id, off, base_ty, attrs)) =
                     self.resolve_comptime_global_lvalue(file, cid, frame, base)
                 {
                     if let TypeKind::Struct(s) = self.types.get(base_ty).clone()
-                        && let Some(f) = s.fields.iter().find(|f| f.name == name)
+                        && let Some(i) = s.fields.iter().position(|f| f.name == name)
                     {
-                        return Some((id, off + f.offset as i64, f.ty, is_const));
+                        let (f_off, f_ty) = (s.fields[i].offset, s.fields[i].ty);
+                        let attrs = self.types.field_place(attrs, base_ty, i);
+                        return Some((id, off + f_off as i64, f_ty, attrs));
                     }
                     return None;
                 }
@@ -1356,13 +1465,13 @@ impl Sema {
                     if let Some(DeclBinding::Global { id, ty, is_const }) =
                         self.resolve_container_decl(tcid, &name, expr.span)
                     {
-                        return Some((id, 0, ty, is_const));
+                        return Some((id, 0, ty, global(self, id, is_const)));
                     }
                 }
                 None
             }
             ExprKind::Index { base, index } => {
-                let (id, off, base_ty, is_const) =
+                let (id, off, base_ty, attrs) =
                     self.resolve_comptime_global_lvalue(file, cid, frame, base)?;
                 let elem_ty = match self.types.get(base_ty) {
                     TypeKind::Array(a) => a.child,
@@ -1373,7 +1482,10 @@ impl Sema {
                 };
                 let idx = iv.val.as_int()? as i64;
                 let stride = self.types.size_of(elem_ty) as i64;
-                Some((id, off + idx * stride, elem_ty, is_const))
+                let attrs = self
+                    .types
+                    .elem_place(attrs, elem_ty, u64::try_from(idx).ok());
+                Some((id, off + idx * stride, elem_ty, attrs))
             }
             _ => None,
         }

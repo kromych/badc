@@ -220,6 +220,7 @@ impl<'a> FnAnalyzer<'a> {
             name,
             ty,
             is_param,
+            is_var: false,
             align,
             span,
         });
@@ -251,40 +252,18 @@ impl<'a> FnAnalyzer<'a> {
         TypedComptime::new(ty, v)
     }
 
-    fn current_comptime_env(&self) -> BTreeMap<String, TypedComptime> {
-        let mut env = BTreeMap::new();
-        for s in &self.scopes {
-            for (k, v) in &s.bindings {
-                match v {
-                    LocalEntry::Comptime(cv) => {
-                        env.insert(k.clone(), cv.clone());
-                    }
-                    LocalEntry::ComptimeVar { slot, ty } => {
-                        let val = self
-                            .sema
-                            .heap
-                            .read_slot(*slot)
-                            .cloned()
-                            .unwrap_or(ComptimeVal::Undef);
-                        env.insert(k.clone(), TypedComptime::new(*ty, val));
-                    }
-                    LocalEntry::Runtime {
-                        comptime_val: Some(cv),
-                        ..
-                    } => {
-                        env.insert(k.clone(), cv.clone());
-                    }
-                    LocalEntry::Runtime {
-                        ty,
-                        comptime_val: None,
-                        ..
-                    } => {
-                        env.insert(k.clone(), self.runtime_value(*ty));
-                    }
+    /// [`Self::current_comptime_slots`] with each comptime variable's value.
+    fn current_comptime_env(&mut self) -> BTreeMap<String, TypedComptime> {
+        let slots = self.current_comptime_slots();
+        (slots.into_iter())
+            .map(|(k, s)| match s {
+                LocalSlot::Const(cv) => (k, cv),
+                LocalSlot::Var { slot, ty } => {
+                    let val = self.sema.heap.read_slot(slot).cloned();
+                    (k, TypedComptime::new(ty, val.unwrap_or(ComptimeVal::Undef)))
                 }
-            }
-        }
-        env
+            })
+            .collect()
     }
 
     /// The comptime value of `@name(args)` when its operands are comptime-known,
@@ -318,38 +297,44 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
-    fn current_comptime_slots(&self) -> BTreeMap<String, LocalSlot> {
+    /// The bindings a comptime evaluation sees: each local by name, and as
+    /// `&name` the address of each run-time variable and of each constant
+    /// whose value is not comptime-known.
+    fn current_comptime_slots(&mut self) -> BTreeMap<String, LocalSlot> {
         let mut slots = BTreeMap::new();
+        let mut runtime = Vec::new();
         for scope in &self.scopes {
             for (k, entry) in &scope.bindings {
-                match entry {
-                    LocalEntry::Comptime(cv) => {
-                        slots.insert(k.clone(), LocalSlot::Const(cv.clone()));
-                    }
-                    LocalEntry::ComptimeVar { slot, ty } => {
-                        slots.insert(
-                            k.clone(),
-                            LocalSlot::Var {
-                                slot: *slot,
-                                ty: *ty,
-                            },
-                        );
-                    }
+                let slot = match entry {
+                    LocalEntry::Comptime(cv) => LocalSlot::Const(cv.clone()),
+                    LocalEntry::ComptimeVar { slot, ty } => LocalSlot::Var {
+                        slot: *slot,
+                        ty: *ty,
+                    },
                     LocalEntry::Runtime {
-                        comptime_val: Some(cv),
-                        ..
-                    } => {
-                        slots.insert(k.clone(), LocalSlot::Const(cv.clone()));
-                    }
-                    LocalEntry::Runtime {
+                        id,
                         ty,
-                        comptime_val: None,
-                        ..
+                        comptime_val,
                     } => {
-                        slots.insert(k.clone(), LocalSlot::Const(self.runtime_value(*ty)));
+                        if comptime_val.is_none() || self.locals[id.0 as usize].is_var {
+                            runtime.push((k.clone(), *id, *ty));
+                        }
+                        let cv = comptime_val.clone();
+                        LocalSlot::Const(cv.unwrap_or_else(|| self.runtime_value(*ty)))
                     }
-                }
+                };
+                slots.insert(k.clone(), slot);
             }
+        }
+        for (k, id, ty) in runtime {
+            let place = HirExpr {
+                kind: HirExprKind::Local(id),
+                ty,
+                span: Span::default(),
+            };
+            let pty = self.place_ptr_ty(&place, ty, false);
+            let addr = TypedComptime::new(pty, ComptimeVal::RuntimeValue);
+            slots.insert(format!("&{k}"), LocalSlot::Const(addr));
         }
         slots
     }
@@ -1029,6 +1014,7 @@ impl<'a> FnAnalyzer<'a> {
                     return;
                 }
                 let lid = self.alloc_local(vd.name.clone(), ty, false, align, span);
+                self.locals[lid.0 as usize].is_var = !vd.is_const;
                 let ct_coerced = ct_val.map(|c| self.sema.coerce_comptime(self.file, span, c, ty));
                 self.bind_local(
                     vd.name.clone(),
@@ -1221,6 +1207,7 @@ impl<'a> FnAnalyzer<'a> {
                             } else {
                                 let lid =
                                     self.alloc_local(name.clone(), dst_ty, false, align, *tspan);
+                                self.locals[lid.0 as usize].is_var = !*is_const;
                                 let ct_coerced = ct_elem.map(|c| {
                                     self.sema.coerce_comptime(self.file, *tspan, c, dst_ty)
                                 });
@@ -3154,78 +3141,62 @@ impl<'a> FnAnalyzer<'a> {
         (stmts, ok_val)
     }
 
-    /// The constness and alignment the pointers a place is reached through give
-    /// `&place`; `None` alignment is the natural one.
-    fn place_ptr_attrs(&self, e: &HirExpr) -> (bool, Option<u64>) {
+    /// What `&place` takes from `e`: from the local or global it names, the
+    /// pointer it is reached through, and the fields and elements on the way.
+    fn place_attrs(&self, e: &HirExpr) -> PlaceAttrs {
         let t = &self.sema.types;
-        let within = |(c, a): (bool, Option<u64>), off: u64| {
-            (
-                c,
-                a.map(|a| {
-                    if off == 0 {
-                        a
-                    } else {
-                        a.min(1 << off.trailing_zeros())
-                    }
-                }),
-            )
-        };
-        let through = |ty: TypeId| match t.get(ty) {
-            TypeKind::Pointer(p) => Some((p.is_const, p.align.map(u64::from))),
-            _ => None,
-        };
+        let through = |ty: TypeId| t.pointee_place(ty);
         match &e.kind {
-            HirExprKind::Deref(p) => through(p.ty).unwrap_or((false, None)),
-            HirExprKind::Local(lid) => (false, self.locals[lid.0 as usize].align),
+            HirExprKind::Deref(p) => through(p.ty).unwrap_or_default(),
+            HirExprKind::Local(lid) => {
+                let l = &self.locals[lid.0 as usize];
+                let (is_const, align) = (!l.is_var, l.align);
+                PlaceAttrs {
+                    is_const,
+                    align,
+                    ..Default::default()
+                }
+            }
+            HirExprKind::Global(g) => {
+                let g = &self.sema.hir_globals[g.0 as usize];
+                let (is_const, align) = (g.is_const, g.align);
+                PlaceAttrs {
+                    is_const,
+                    align,
+                    ..Default::default()
+                }
+            }
             HirExprKind::Field { base, field_idx } => {
-                let holder = match t.get(base.ty) {
-                    TypeKind::Pointer(p) => p.child,
-                    _ => base.ty,
+                let (holder, b) = match t.get(base.ty) {
+                    TypeKind::Pointer(p) => (p.child, through(base.ty).unwrap_or_default()),
+                    _ => (base.ty, self.place_attrs(base)),
                 };
-                let off = match t.get(holder) {
-                    TypeKind::Struct(s) => s.fields.get(*field_idx).map_or(0, |f| f.offset),
-                    _ => 0,
-                };
-                let base_attrs = through(base.ty).unwrap_or_else(|| self.place_ptr_attrs(base));
-                within(base_attrs, off)
+                t.field_place(b, holder, *field_idx)
             }
             HirExprKind::Index { base, index } => {
-                let esz = t.size_of(e.ty);
-                let off = match index.kind {
-                    HirExprKind::Int(i) => esz * i as u64,
-                    _ => esz,
+                let index = match index.kind {
+                    HirExprKind::Int(i) => u64::try_from(i).ok(),
+                    _ => None,
                 };
-                let base_attrs = through(base.ty).unwrap_or_else(|| self.place_ptr_attrs(base));
-                within(base_attrs, off)
+                let b = through(base.ty).unwrap_or_else(|| self.place_attrs(base));
+                t.elem_place(b, e.ty, index)
             }
-            HirExprKind::ErrorUnionPayload(base) => within(
-                self.place_ptr_attrs(base),
-                t.error_union_payload_offset(e.ty),
-            ),
-            HirExprKind::OptionalUnwrap(base) => self.place_ptr_attrs(base),
-            _ => (false, None),
+            HirExprKind::UnionPayload { base, field_idx } => {
+                t.field_place(self.place_attrs(base), base.ty, *field_idx)
+            }
+            HirExprKind::ErrorUnionPayload(base) | HirExprKind::OptionalUnwrap(base) => {
+                self.place_attrs(base)
+            }
+            _ => PlaceAttrs::default(),
         }
     }
 
-    /// The type of `&place` for a place of type `child`.
+    /// The type of `&place` for a place of type `child`, `const` also when
+    /// `want_const`.
     fn place_ptr_ty(&mut self, place: &HirExpr, child: TypeId, want_const: bool) -> TypeId {
-        let (is_const, align) = self.place_ptr_attrs(place);
-        let natural = self.sema.types.align_of(child);
-        match align.filter(|&a| a < natural) {
-            None => self
-                .sema
-                .types
-                .intern_one_ptr(child, is_const || want_const),
-            Some(a) => self.sema.types.intern_ptr(PtrTypeInfo {
-                size: PtrSize::One,
-                is_const: is_const || want_const,
-                is_volatile: false,
-                is_allowzero: false,
-                align: Some(a as u32),
-                sentinel: None,
-                child,
-            }),
-        }
+        let mut attrs = self.place_attrs(place);
+        attrs.is_const |= want_const;
+        self.sema.types.place_ptr(child, attrs)
     }
 
     fn check_catch(

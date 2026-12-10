@@ -106,6 +106,8 @@ pub struct HirLocal {
     pub name: String,
     pub ty: TypeId,
     pub is_param: bool,
+    /// Declared with `var`: the only kind of local an assignment may name.
+    pub is_var: bool,
     pub align: Option<u64>,
     pub span: Span,
 }

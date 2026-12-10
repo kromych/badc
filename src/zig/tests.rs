@@ -3583,3 +3583,25 @@ pub fn main() void {
     let eu = "expected error union type, found `u32`";
     assert_eq!(msgs, [opt, opt, eu], "{errs:?}");
 }
+
+#[test]
+fn splat_needs_an_array_or_vector_result_type() {
+    let errs = compile_errors(
+        r#"
+pub fn main() void {
+    var v = @splat(1);
+    const x: u32 = @splat(1);
+    _ = .{ &v, x };
+}
+"#,
+    );
+    let msgs: alloc::vec::Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+    assert_eq!(
+        msgs,
+        [
+            "@splat must have a known result type",
+            "expected array or vector type, found `u32`"
+        ],
+        "{errs:?}"
+    );
+}

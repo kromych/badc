@@ -7710,11 +7710,20 @@ impl<'a> FnAnalyzer<'a> {
     ) -> HirExpr {
         match name {
             "splat" => {
-                let dst = self.unwrap_rls_target(target_ty).unwrap_or(TypeId::VOID);
+                let Some(dst) = self.unwrap_rls_target(target_ty) else {
+                    self.sema
+                        .err(self.file, span, "@splat must have a known result type");
+                    return self.void_expr(span);
+                };
                 let elem_ty = match self.sema.types.get(dst).clone() {
                     TypeKind::Array(a) => a.child,
                     TypeKind::Vector(v) => v.child,
-                    _ => TypeId::U8,
+                    _ => {
+                        let name = self.sema.types.type_name(dst);
+                        let msg = format!("expected array or vector type, found `{name}`");
+                        self.sema.err(self.file, span, msg);
+                        return self.void_expr(span);
+                    }
                 };
                 let val = self.check_expr(args[0], Some(elem_ty));
                 let val = self.coerce_hir(val, elem_ty);

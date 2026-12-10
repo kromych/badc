@@ -3459,9 +3459,24 @@ impl<'a> Link<'a> {
                 size: 4,
             });
         }
-        if self.pe_image && !self.defined.contains_key(IMAGE_BASE_SYMBOL) {
+        // ld64 names the image's Mach-O header `___dso_handle`, the address
+        // `__cxa_atexit` registers a destructor of the image under, and
+        // `__mh_execute_header` or `__mh_dylib_header` by the image's type.
+        let header = match self.shared {
+            true => "_mh_dylib_header",
+            false => "_mh_execute_header",
+        };
+        let bases: &[&'static str] = match (self.pe_image, self.mach_o) {
+            (true, _) => &[IMAGE_BASE_SYMBOL],
+            (_, true) => &["__dso_handle", header],
+            _ => &[],
+        };
+        for &name in bases {
+            if self.defined.contains_key(name) {
+                continue;
+            }
             self.defined.insert(
-                Cow::Borrowed(IMAGE_BASE_SYMBOL),
+                Cow::Borrowed(name),
                 MergedSymbol {
                     section: NativeSymSection::ImageBase,
                     value: 0,

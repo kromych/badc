@@ -1260,6 +1260,7 @@ fn build_rebase_opcodes(
     data_relocs: &[crate::c5::program::DataReloc],
     code_relocs: &[crate::c5::program::CodeReloc],
     label_relocs: &[crate::c5::codegen::LabelReloc],
+    header_slots: &[crate::c5::codegen::ImageBaseSlot],
     data_slot: &dyn Fn(u64) -> (u8, u64),
     tls_segment: u8,
     tls_sites: &[(usize, u64)],
@@ -1268,6 +1269,7 @@ fn build_rebase_opcodes(
     if data_relocs.is_empty()
         && code_relocs.is_empty()
         && label_relocs.is_empty()
+        && header_slots.is_empty()
         && tls_sites.is_empty()
     {
         return Vec::new();
@@ -1284,6 +1286,7 @@ fn build_rebase_opcodes(
     all.extend(data_relocs.iter().map(|r| data_slot(r.data_offset)));
     all.extend(code_relocs.iter().map(|r| data_slot(r.data_offset)));
     all.extend(label_relocs.iter().map(|r| data_slot(r.data_offset)));
+    all.extend(header_slots.iter().map(|r| data_slot(r.data_offset)));
     all.extend(
         tls_sites
             .iter()
@@ -2508,6 +2511,7 @@ impl<'a> MachOWriter<'a> {
             &build.data_relocs,
             &build.code_relocs,
             &build.label_relocs,
+            &build.image_base_slots,
             &data_slot,
             seg_data,
             &tls_sites,
@@ -2522,7 +2526,7 @@ impl<'a> MachOWriter<'a> {
             self.build,
             &|off| self.data_off_to_vaddr(off),
             self.layout.code_vmaddr_base(),
-            None,
+            Some(self.layout.text_base()),
         )
     }
 
@@ -2999,11 +3003,28 @@ impl<'a> MachOWriter<'a> {
                  a Mach-O image does not place where a reference can name it",
             ));
         }
-        if !build.base_fixups.is_empty() || !build.image_rel_fields.is_empty() {
+        let got_base = |f: &crate::c5::codegen::BaseFixup| {
+            !matches!(f.base, crate::c5::codegen::ImageAddr::ImageBase)
+        };
+        if build.base_fixups.iter().any(got_base) || !build.image_rel_fields.is_empty() {
             return Err(C5Error::hard(
                 Code::OBJECT_FORMAT,
                 "`_GLOBAL_OFFSET_TABLE_` names an ELF construct; a Mach-O image has none",
             ));
+        }
+        // The image base is the Mach-O header, at the start of `__TEXT`.
+        for f in &build.base_fixups {
+            let header = l.text_base().wrapping_add_signed(f.offset);
+            let at = f.instr_offset;
+            patch_adrp_add(
+                out,
+                code_file_offset,
+                code_vmaddr_base,
+                at,
+                header,
+                f.part,
+                "header",
+            )?;
         }
         if !build.got_pcrel_fixups.is_empty() {
             return Err(C5Error::internal(String::from(
@@ -3123,7 +3144,7 @@ impl<'a> MachOWriter<'a> {
             build,
             ro_len,
             code_vmaddr_base,
-            None,
+            Some(l.text_base()),
             &|off| self.data_off_to_vaddr(off),
         )?;
         let tls_sites = match self.thread_template_written(l) {

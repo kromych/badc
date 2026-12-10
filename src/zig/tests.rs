@@ -2695,3 +2695,26 @@ pub fn main() u8 {
         "{errs:?}"
     );
 }
+
+#[test]
+fn comptime_vector_operations_follow_the_scalar_rules_in_each_lane() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    const a: @Vector(3, u32) = .{ 3, 40, 7 };
+    const b: @Vector(3, u32) = .{ 1, 3, 7 };
+    const s = comptime a << @as(@Vector(3, u5), .{ 2, 1, 0 });
+    const q = comptime a / b;
+    const r = comptime a % b;
+    const m = comptime a * @as(@Vector(3, u32), @splat(2));
+    const eq = comptime a == b;
+    if (@TypeOf(eq) != @Vector(3, bool)) return 1;
+    if (comptime @reduce(.And, a == a) != true) return 2;
+    if (comptime @reduce(.Or, a < b) != false) return 3;
+    if (!eq[2] or eq[0]) return 4;
+    return @intCast(s[0] + s[1] + s[2] + q[1] + r[1] + m[2] - 60);
+}
+"#,
+        12 + 80 + 7 + 13 + 1 + 14 - 60,
+    );
+}

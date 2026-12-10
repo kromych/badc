@@ -1863,13 +1863,22 @@ impl Sema {
                     | BinaryOp::Gt
                     | BinaryOp::Ge
             ) {
-                TypeId::BOOL
+                match self.types.get(lv.ty) {
+                    TypeKind::Vector(v) => {
+                        let len = v.len;
+                        self.types.intern_vector(len, TypeId::BOOL)
+                    }
+                    _ => TypeId::BOOL,
+                }
             } else if matches!(op, BinaryOp::Shl | BinaryOp::ShlSat | BinaryOp::Shr) {
                 lv.ty
             } else {
                 self.peer_type(lv.ty, rv.ty)
             };
             return EvalFlow::Value(TypedComptime::new(res_ty, ComptimeVal::RuntimeValue));
+        }
+        if let Some(flow) = self.eval_vector_binary(file, span, op, &lv, &rv) {
+            return flow;
         }
 
         // Error set merge: `E1 || E2`.
@@ -2083,43 +2092,55 @@ impl Sema {
             return EvalFlow::Value(TypedComptime::new(out_ty, ComptimeVal::Int(r)));
         }
 
-        // Vector elementwise arithmetic at comptime.
-        if let (ComptimeVal::Vector(av), ComptimeVal::Vector(bv)) = (&lv.val, &rv.val) {
-            let elem_ty = match self.types.get(lv.ty) {
-                TypeKind::Vector(v) => v.child,
-                _ => TypeId::F32,
-            };
-            let mut out = Vec::with_capacity(av.len());
-            for (ae, be) in av.iter().zip(bv.iter()) {
-                let res = if self.types.is_float(elem_ty) {
-                    let x = ae.as_float().unwrap_or(0.0);
-                    let y = be.as_float().unwrap_or(0.0);
-                    ComptimeVal::Float(match op {
-                        BinaryOp::Add => x + y,
-                        BinaryOp::Sub => x - y,
-                        BinaryOp::Mul => x * y,
-                        BinaryOp::Div => x / y,
-                        _ => 0.0,
-                    })
-                } else {
-                    let x = ae.as_int().unwrap_or(0);
-                    let y = be.as_int().unwrap_or(0);
-                    ComptimeVal::Int(match op {
-                        BinaryOp::Add | BinaryOp::AddWrap => x.wrapping_add(y),
-                        BinaryOp::Sub | BinaryOp::SubWrap => x.wrapping_sub(y),
-                        BinaryOp::Mul | BinaryOp::MulWrap => x.wrapping_mul(y),
-                        BinaryOp::BitAnd => x & y,
-                        BinaryOp::BitOr => x | y,
-                        BinaryOp::BitXor => x ^ y,
-                        _ => 0,
-                    })
-                };
-                out.push(res);
-            }
-            return EvalFlow::Value(TypedComptime::new(lv.ty, ComptimeVal::Vector(out)));
-        }
-
         EvalFlow::Err
+    }
+
+    /// `lv op rv` lane by lane when an operand is a vector, a scalar operand
+    /// splatted: each lane follows the scalar rules, and a comparison gives
+    /// a vector of `bool`.
+    fn eval_vector_binary(
+        &mut self,
+        file: FileId,
+        span: Span,
+        op: BinaryOp,
+        lv: &TypedComptime,
+        rv: &TypedComptime,
+    ) -> Option<EvalFlow> {
+        let shape = |s: &Self, t: TypeId| match s.types.get(t) {
+            TypeKind::Vector(v) => Some((v.len, v.child)),
+            _ => None,
+        };
+        let (len, child) = shape(self, lv.ty).or_else(|| shape(self, rv.ty))?;
+        let lanes = |v: &TypedComptime, s: &Self| match (&v.val, shape(s, v.ty)) {
+            (ComptimeVal::Vector(es), Some((_, c))) => Some(
+                es.iter()
+                    .map(|e| TypedComptime::new(c, e.clone()))
+                    .collect::<Vec<_>>(),
+            ),
+            (_, None) => Some(vec![v.clone(); len as usize]),
+            _ => None,
+        };
+        let (a, b) = (lanes(lv, self)?, lanes(rv, self)?);
+        let compare = matches!(
+            op,
+            BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge
+        );
+        let mut elem_ty = if compare { TypeId::BOOL } else { child };
+        let mut out = Vec::with_capacity(len as usize);
+        for (x, y) in a.into_iter().zip(b) {
+            match self.eval_binary_values(file, span, op, x, y) {
+                EvalFlow::Value(v) => {
+                    elem_ty = v.ty;
+                    out.push(v.val);
+                }
+                other => return Some(other),
+            }
+        }
+        let ty = self.types.intern_vector(len, elem_ty);
+        Some(EvalFlow::Value(TypedComptime::new(
+            ty,
+            ComptimeVal::Vector(out),
+        )))
     }
 
     /// `lv op rv` on integers where the i128 arithmetic cannot give it: a

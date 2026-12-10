@@ -1626,7 +1626,7 @@ impl<'a> FnAnalyzer<'a> {
                     let scope = self.sema.types.decl_literal_scope(tt);
                     if let Some(tcid) = self.sema.types.container_id_of(scope) {
                         self.sema.ensure_container_fields(tcid);
-                        if let Some(binding) = self.sema.resolve_container_decl(tcid, &name, span) {
+                        if let Some(binding) = self.sema.resolve_container_decl(tcid, &name) {
                             return self.binding_to_hir(binding, Some(tt), span);
                         }
                     }
@@ -1729,7 +1729,7 @@ impl<'a> FnAnalyzer<'a> {
                         }
                     };
                 }
-                if let Some(binding) = self.sema.lookup_lexical(self.cid, &name, span) {
+                if let Some(binding) = self.sema.lookup_lexical(self.cid, &name) {
                     return self.binding_to_hir(binding, target_ty, span);
                 }
                 if !self.sema.declared_lexically(self.cid, &name) {
@@ -3069,10 +3069,9 @@ impl<'a> FnAnalyzer<'a> {
             _ => None,
         };
         let diags = self.sema.diagnostics.len();
-        let inner = match decl_call.and_then(|(c, args)| {
-            let cspan = self.sema.files[self.file.0 as usize].ast.expr(c).span;
-            Some((self.decl_literal_fn(c, target_ty, cspan)?, args))
-        }) {
+        let inner = match decl_call
+            .and_then(|(c, args)| Some((self.decl_literal_fn(c, target_ty)?, args)))
+        {
             Some((key, args)) => self.call_fn_template(&key, None, &args, None, span),
             None => self.check_expr(inner_expr, None),
         };
@@ -3668,7 +3667,7 @@ impl<'a> FnAnalyzer<'a> {
                 if let Some(target_t) = cv.val.as_type() {
                     if let Some(tcid) = self.sema.types.container_id_of(target_t) {
                         self.sema.ensure_container_fields(tcid);
-                        if let Some(binding) = self.sema.resolve_container_decl(tcid, fname, span) {
+                        if let Some(binding) = self.sema.resolve_container_decl(tcid, fname) {
                             return self.binding_to_hir(binding, target_ty, span);
                         }
                     }
@@ -4114,7 +4113,6 @@ impl<'a> FnAnalyzer<'a> {
         &mut self,
         callee_expr: ExprId,
         target_ty: Option<TypeId>,
-        span: Span,
     ) -> Option<FnTemplateKey> {
         let ExprKind::EnumLiteral(mname) = &self.sema.files[self.file.0 as usize]
             .ast
@@ -4126,8 +4124,7 @@ impl<'a> FnAnalyzer<'a> {
         let mname = mname.clone();
         let scope = self.sema.types.decl_literal_scope(target_ty?);
         let tcid = self.sema.types.container_id_of(scope)?;
-        (self.sema.resolve_container_decl(tcid, &mname, span))
-            .and_then(|b| b.fn_template().cloned())
+        (self.sema.resolve_container_decl(tcid, &mname)).and_then(|b| b.fn_template().cloned())
     }
 
     fn check_call(
@@ -4143,7 +4140,7 @@ impl<'a> FnAnalyzer<'a> {
             .clone();
 
         // 1. Decl literal call: `.init(args...)` inferred from `target_ty`
-        if let Some(key) = self.decl_literal_fn(callee_expr, target_ty, span) {
+        if let Some(key) = self.decl_literal_fn(callee_expr, target_ty) {
             return self.call_fn_template(&key, None, arg_exprs, target_ty, span);
         }
 
@@ -4154,7 +4151,7 @@ impl<'a> FnAnalyzer<'a> {
                 && cv.ty == TypeId::TYPE
                 && let Some(target_t) = cv.val.as_type()
                 && let Some(tcid) = self.sema.types.container_id_of(target_t)
-                && let Some(binding) = self.sema.resolve_container_decl(tcid, &name, span)
+                && let Some(binding) = self.sema.resolve_container_decl(tcid, &name)
             {
                 return match binding {
                     DeclBinding::FnTemplate(key)
@@ -4182,7 +4179,7 @@ impl<'a> FnAnalyzer<'a> {
                 _ => recv_hir.ty,
             };
             if let Some(tcid) = self.sema.types.container_id_of(recv_struct_ty)
-                && let Some(key) = (self.sema.resolve_container_decl(tcid, &name, span))
+                && let Some(key) = (self.sema.resolve_container_decl(tcid, &name))
                     .and_then(|b| b.fn_template().cloned())
             {
                 return self.call_fn_template(
@@ -4204,7 +4201,7 @@ impl<'a> FnAnalyzer<'a> {
         // 3. Direct identifier call (`foo(args...)`).
         if let ExprKind::Ident(ref name) = ce.kind {
             if self.lookup_local(name).is_none() {
-                if let Some(binding) = self.sema.lookup_lexical(self.cid, name, span) {
+                if let Some(binding) = self.sema.lookup_lexical(self.cid, name) {
                     return match binding {
                         DeclBinding::FnTemplate(key)
                         | DeclBinding::Comptime(TypedComptime {
@@ -8138,7 +8135,7 @@ impl<'a> FnAnalyzer<'a> {
             }
             // Error return traces are off (`builtin.have_error_return_tracing`).
             "errorReturnTrace" => {
-                let st = self.sema.std_builtin_type("StackTrace", span);
+                let st = self.sema.std_builtin_type("StackTrace");
                 let ty = st.map_or(TypeId::NULL, |st| {
                     let p = self.sema.types.intern_one_ptr(st, false);
                     self.sema.types.intern_optional(p)

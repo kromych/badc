@@ -8,7 +8,6 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::zig::ast::{ContainerLayout, ContainerMember, DeclKind, PtrSize};
-use crate::zig::span::Span;
 use crate::zig::types::*;
 
 use super::comptime_val::*;
@@ -16,25 +15,25 @@ use super::{DeclBinding, Sema};
 
 impl Sema {
     /// The `Type` union of the graph's `std`.
-    fn type_info_ty(&mut self, span: Span) -> Option<TypeId> {
+    fn type_info_ty(&mut self) -> Option<TypeId> {
         if let Some(t) = self.type_info_ty {
             return Some(t);
         }
-        let ty = self.std_builtin_type("Type", span)?;
+        let ty = self.std_builtin_type("Type")?;
         self.type_info_ty = Some(ty);
         Some(ty)
     }
 
     /// The type `std.builtin.<name>` (`std.lang.<name>`) of the graph's `std`.
-    pub(crate) fn std_builtin_type(&mut self, name: &str, span: Span) -> Option<TypeId> {
+    pub(crate) fn std_builtin_type(&mut self, name: &str) -> Option<TypeId> {
         let std_file = *self.config.named_modules.get("std")?;
         let std_cid = self.ensure_file_container(std_file);
         let ty = ["lang", "builtin"].into_iter().find_map(|ns| {
-            let DeclBinding::Comptime(nv) = self.resolve_container_decl(std_cid, ns, span)? else {
+            let DeclBinding::Comptime(nv) = self.resolve_container_decl(std_cid, ns)? else {
                 return None;
             };
             let ns_cid = self.types.container_id_of(nv.val.as_type()?)?;
-            let DeclBinding::Comptime(tv) = self.resolve_container_decl(ns_cid, name, span)? else {
+            let DeclBinding::Comptime(tv) = self.resolve_container_decl(ns_cid, name)? else {
                 return None;
             };
             tv.val.as_type()
@@ -44,11 +43,11 @@ impl Sema {
     }
 
     /// The declaration `std.lang.Type.<path>`, such as `Struct.FieldAttributes`.
-    pub(crate) fn lang_type_member(&mut self, path: &[&str], span: Span) -> Option<TypeId> {
-        let mut ty = self.type_info_ty(span)?;
+    pub(crate) fn lang_type_member(&mut self, path: &[&str]) -> Option<TypeId> {
+        let mut ty = self.type_info_ty()?;
         for name in path {
             let cid = self.types.container_id_of(ty)?;
-            let DeclBinding::Comptime(v) = self.resolve_container_decl(cid, name, span)? else {
+            let DeclBinding::Comptime(v) = self.resolve_container_decl(cid, name)? else {
                 return None;
             };
             ty = v.val.as_type()?;
@@ -57,11 +56,11 @@ impl Sema {
         Some(ty)
     }
 
-    pub fn build_type_info_val(&mut self, ty: TypeId, span: Span) -> Option<TypedComptime> {
+    pub fn build_type_info_val(&mut self, ty: TypeId) -> Option<TypedComptime> {
         if let Some(cid) = self.types.container_id_of(ty) {
             self.ensure_container_fields(cid);
         }
-        let tu = self.type_info_ty(span)?;
+        let tu = self.type_info_ty()?;
         let (tag, fields): (&str, Vec<(&str, ComptimeVal)>) = match self.types.get(ty).clone() {
             TypeKind::Type => ("type", Vec::new()),
             TypeKind::Void => ("void", Vec::new()),

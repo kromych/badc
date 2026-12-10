@@ -68,7 +68,7 @@ impl Sema {
             }
             "typeInfo" => {
                 let ty = self.arg_type(file, cid, frame, *args.first()?)?;
-                self.build_type_info_val(ty, span)
+                self.build_type_info_val(ty)
             }
             "typeName" => {
                 let ty = self.arg_type(file, cid, frame, *args.first()?)?;
@@ -875,7 +875,7 @@ impl Sema {
     /// file relative to the module's root directory, the function or test
     /// it is in, and its line and column.
     fn eval_comptime_src(&mut self, file: FileId, span: Span) -> Option<TypedComptime> {
-        let ty = self.std_builtin_type("SourceLocation", span)?;
+        let ty = self.std_builtin_type("SourceLocation")?;
         let module = self.module_of(file);
         let path = self.files[file.0 as usize].sub_path.clone();
         let f = &self.files[file.0 as usize];
@@ -1064,7 +1064,7 @@ impl Sema {
             let target_t = cur_val.as_type()?;
             if let Some(tcid) = self.types.container_id_of(target_t) {
                 self.ensure_container_fields(tcid);
-                if let Some(binding) = self.resolve_container_decl(tcid, fname, span) {
+                if let Some(binding) = self.resolve_container_decl(tcid, fname) {
                     return match binding {
                         DeclBinding::Comptime(cv) => Some(cv),
                         DeclBinding::FnTemplate(key) => Some(self.fn_template_value(key)),

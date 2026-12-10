@@ -624,7 +624,7 @@ impl Sema {
                         .types
                         .container_id_of(self.types.decl_literal_scope(tt))
                         && let Some(DeclBinding::Comptime(dv)) =
-                            self.resolve_container_decl(tcid, &name, span)
+                            self.resolve_container_decl(tcid, &name)
                     {
                         return EvalFlow::Value(self.coerce_comptime(file, span, dv, tt));
                     }
@@ -665,7 +665,7 @@ impl Sema {
                     };
                     return EvalFlow::Value(cv);
                 }
-                if let Some(binding) = self.lookup_lexical(cid, &name, span) {
+                if let Some(binding) = self.lookup_lexical(cid, &name) {
                     let cv = match binding {
                         DeclBinding::Comptime(v) => v,
                         DeclBinding::FnTemplate(key) => self.fn_template_value(key),
@@ -1615,7 +1615,7 @@ impl Sema {
                     return None;
                 }
                 if let Some(DeclBinding::Global { id, ty, is_const }) =
-                    self.lookup_lexical(cid, &name, expr.span)
+                    self.lookup_lexical(cid, &name)
                 {
                     return Some((id, 0, ty, global(self, id, is_const)));
                 }
@@ -1641,7 +1641,7 @@ impl Sema {
                 {
                     self.ensure_container_fields(tcid);
                     if let Some(DeclBinding::Global { id, ty, is_const }) =
-                        self.resolve_container_decl(tcid, &name, expr.span)
+                        self.resolve_container_decl(tcid, &name)
                     {
                         return Some((id, 0, ty, global(self, id, is_const)));
                     }
@@ -3111,7 +3111,7 @@ impl Sema {
                 .types
                 .container_id_of(self.types.decl_literal_scope(tt))
             && let Some(key) = self
-                .resolve_container_decl(tcid, mname, span)
+                .resolve_container_decl(tcid, mname)
                 .and_then(|b| b.fn_template().cloned())
         {
             let vals = match self.eval_call_args(file, cid, frame, Some(&key), vec![], arg_exprs) {
@@ -3136,7 +3136,7 @@ impl Sema {
                 };
                 if let Some(tcid) = self.types.container_id_of(target_t)
                     && let Some(key) = self
-                        .resolve_container_decl(tcid, &name, span)
+                        .resolve_container_decl(tcid, &name)
                         .and_then(|b| b.fn_template().cloned())
                 {
                     let vals = match self.eval_call_args(
@@ -3163,7 +3163,7 @@ impl Sema {
                 };
                 if let Some(tcid) = self.types.container_id_of(recv_struct_ty)
                     && let Some(key) = self
-                        .resolve_container_decl(tcid, &name, span)
+                        .resolve_container_decl(tcid, &name)
                         .and_then(|b| b.fn_template().cloned())
                 {
                     // Determine if first param expects pointer to self.

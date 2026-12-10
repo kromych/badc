@@ -8,7 +8,6 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::zig::ast::{ContainerLayout, ExprId, PtrSize};
-use crate::zig::span::Span;
 use crate::zig::types::*;
 
 use super::comptime_val::*;
@@ -235,23 +234,17 @@ impl Sema {
         name: &str,
         args: &[ExprId],
     ) -> Option<Vec<TypedComptime>> {
-        let EvalSite { file, cid, span } = site;
+        let EvalSite { file, cid, .. } = site;
         let mut out: Vec<TypedComptime> = Vec::with_capacity(args.len());
         for (i, &e) in args.iter().enumerate() {
-            let target = self.reify_param_ty(name, i, &out, span);
+            let target = self.reify_param_ty(name, i, &out);
             out.push(self.arg_val(file, cid, frame, e, target)?);
         }
         Some(out)
     }
 
     /// The type `@name` declares for argument `i`, given the arguments before it.
-    fn reify_param_ty(
-        &mut self,
-        name: &str,
-        i: usize,
-        prior: &[TypedComptime],
-        span: Span,
-    ) -> Option<TypeId> {
+    fn reify_param_ty(&mut self, name: &str, i: usize, prior: &[TypedComptime]) -> Option<TypeId> {
         let list_len = |s: &Self, j: usize| {
             let v = &prior.get(j)?.val;
             s.extract_val_list(v).map(|l| l.len() as u64)
@@ -267,28 +260,28 @@ impl Sema {
         let opt_type = |s: &mut Self| s.types.intern_optional(TypeId::TYPE);
         match (name, i) {
             ("Tuple" | "Fn", 0) => Some(self.types.intern_slice(TypeId::TYPE, true, None)),
-            ("Struct" | "Union", 0) => self.lang_type_member(&["ContainerLayout"], span),
+            ("Struct" | "Union", 0) => self.lang_type_member(&["ContainerLayout"]),
             ("Struct" | "Union", 1) => Some(opt_type(self)),
             ("Struct" | "Union" | "Enum", 2) => Some(names_ty(self)),
             ("Struct" | "Union", 3) => ptr_to_array(self, list_len(self, 2), TypeId::TYPE),
             ("Struct" | "Union", 4) => {
                 let container = if name == "Struct" { "Struct" } else { "Union" };
-                let attrs = self.lang_type_member(&[container, "FieldAttributes"], span)?;
+                let attrs = self.lang_type_member(&[container, "FieldAttributes"])?;
                 ptr_to_array(self, list_len(self, 2), attrs)
             }
             ("Enum", 0) | ("Fn", 2) | ("Pointer", 2) => Some(TypeId::TYPE),
-            ("Enum", 1) => self.lang_type_member(&["Enum", "Mode"], span),
+            ("Enum", 1) => self.lang_type_member(&["Enum", "Mode"]),
             ("Enum", 3) => {
                 let tag = prior.first()?.val.as_type()?;
                 ptr_to_array(self, list_len(self, 2), tag)
             }
             ("Fn", 1) => {
-                let attrs = self.lang_type_member(&["Fn", "ParamAttributes"], span)?;
+                let attrs = self.lang_type_member(&["Fn", "ParamAttributes"])?;
                 ptr_to_array(self, list_len(self, 0), attrs)
             }
-            ("Fn", 3) => self.lang_type_member(&["Fn", "Attributes"], span),
-            ("Pointer", 0) => self.lang_type_member(&["Pointer", "Size"], span),
-            ("Pointer", 1) => self.lang_type_member(&["Pointer", "Attributes"], span),
+            ("Fn", 3) => self.lang_type_member(&["Fn", "Attributes"]),
+            ("Pointer", 0) => self.lang_type_member(&["Pointer", "Size"]),
+            ("Pointer", 1) => self.lang_type_member(&["Pointer", "Attributes"]),
             ("Pointer", 3) => {
                 let elem = prior.get(2)?.val.as_type()?;
                 Some(self.types.intern_optional(elem))

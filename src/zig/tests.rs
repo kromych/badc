@@ -5289,3 +5289,29 @@ pub fn main() u8 {
         assert!(msgs.contains(&want), "{msgs:?}");
     }
 }
+
+/// A dependency cycle is reported at the declaration, in its own file, when
+/// the use that closes it is in another.
+#[test]
+fn a_dependency_cycle_is_reported_at_the_declaration() {
+    let root =
+        "const b = @import(\"b\");\npub const Y: u8 = b.X;\npub fn main() u8 {\n    return Y;\n}\n";
+    let mut graph = root_graph(root).expect("parse the root");
+    add_module(
+        &mut graph,
+        "b",
+        "b.zig",
+        "pub const X: u8 = @import(\"root\").Y;\n",
+    )
+    .expect("parse b");
+    let errs = compile_graph(graph, &CompileOptions::default()).expect_err("a cycle");
+    let e = (errs.iter())
+        .find(|e| e.message.contains("cyclic dependency"))
+        .expect("the cycle is reported");
+    assert_eq!(e.file.as_deref(), Some("<zig>"), "{}", e.message);
+    assert!(
+        root[e.span.start as usize..].starts_with("pub const Y"),
+        "{:?}",
+        e.span
+    );
+}

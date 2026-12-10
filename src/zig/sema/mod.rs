@@ -320,7 +320,7 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
     let mut entry_fn = None;
     if !sema.config.test_mode {
         // Resolve `main` if present in root container.
-        if let Some(binding) = sema.resolve_container_decl(root_cid, "main", Span::DUMMY) {
+        if let Some(binding) = sema.resolve_container_decl(root_cid, "main") {
             match binding {
                 DeclBinding::FnTemplate(key) => {
                     let site = CallSite::root(key.file, Span::DUMMY);
@@ -866,12 +866,7 @@ impl Sema {
         self.containers[cid.0 as usize].usingnamespaces = ns;
     }
 
-    pub fn resolve_container_decl(
-        &mut self,
-        cid: ContainerId,
-        name: &str,
-        use_span: Span,
-    ) -> Option<DeclBinding> {
+    pub fn resolve_container_decl(&mut self, cid: ContainerId, name: &str) -> Option<DeclBinding> {
         if let Some(b) = self.containers[cid.0 as usize].resolved.get(name).cloned() {
             return Some(b);
         }
@@ -880,10 +875,13 @@ impl Sema {
                 .resolving
                 .insert(String::from(name))
             {
+                // The use may be in another file: the report is at the
+                // declaration.
                 let file = self.containers[cid.0 as usize].file;
+                let span = self.files[file.0 as usize].ast.decl(decl_id).span;
                 self.err(
                     file,
-                    use_span,
+                    span,
                     format!("cyclic dependency while resolving `{name}`"),
                 );
                 return None;
@@ -909,7 +907,7 @@ impl Sema {
         let ns_list = self.containers[cid.0 as usize].usingnamespaces.clone();
         for nsty in ns_list {
             if let Some(ncid) = self.types.container_id_of(nsty)
-                && let Some(b) = self.resolve_container_decl(ncid, name, use_span)
+                && let Some(b) = self.resolve_container_decl(ncid, name)
             {
                 return Some(b);
             }
@@ -956,16 +954,11 @@ impl Sema {
     }
 
     /// Look up a lexical identifier walking captured bindings -> enclosing containers -> primitives.
-    pub fn lookup_lexical(
-        &mut self,
-        cid: ContainerId,
-        name: &str,
-        span: Span,
-    ) -> Option<DeclBinding> {
+    pub fn lookup_lexical(&mut self, cid: ContainerId, name: &str) -> Option<DeclBinding> {
         // Walk container chain: check decls in `cur`, then captured comptime env of `cur`, then parent container.
         let mut cur = Some(cid);
         while let Some(c) = cur {
-            if let Some(b) = self.resolve_container_decl(c, name, span) {
+            if let Some(b) = self.resolve_container_decl(c, name) {
                 return Some(b);
             }
             if let Some(cv) = self.containers[c.0 as usize].captured.get(name).cloned() {
@@ -1190,7 +1183,7 @@ impl Sema {
                         let _ = self.instantiate_fn(&key, &[], CallSite::root(file, f.span));
                     }
                     DeclKind::Var(v) if v.linkage == LinkageKind::Export => {
-                        let _ = self.resolve_container_decl(cid, &v.name, v.span);
+                        let _ = self.resolve_container_decl(cid, &v.name);
                     }
                     _ => {}
                 }

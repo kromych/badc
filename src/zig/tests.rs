@@ -4669,3 +4669,27 @@ pub fn main() u8 {
         42,
     );
 }
+
+/// A slice of an `allowzero` pointer, and a pointer to a field through one,
+/// are `allowzero`.
+#[test]
+fn allowzero_carries_to_slices_and_field_pointers() {
+    run_zig_both(
+        r#"
+const S = struct { a: u8, b: u8 };
+pub fn main() u8 {
+    var ptr: [*]allowzero i32 = @ptrFromInt(0);
+    var zero: usize = 0;
+    _ = .{ &ptr, &zero };
+    const slice = ptr[zero..10];
+    if (@TypeOf(slice) != []allowzero i32) return 1;
+    var sp: *allowzero S = @ptrFromInt(0x1000);
+    _ = &sp;
+    if (@TypeOf(&sp.b) != *allowzero u8) return 2;
+    if (@intFromPtr(&slice[5]) != 20) return 3;
+    return 42;
+}
+"#,
+        42,
+    );
+}

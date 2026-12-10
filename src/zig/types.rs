@@ -70,13 +70,14 @@ pub enum CallConvKind {
     Naked,
 }
 
-/// What `&place` takes from a place: its constness, its volatility, and an
-/// alignment known beyond its type's, as Zig's `structFieldPtr` and
-/// `elemPtr` derive them.
+/// What `&place` takes from a place: its constness, its volatility, whether
+/// it is reached through an `allowzero` pointer, and an alignment known
+/// beyond its type's, as Zig's `structFieldPtr` and `elemPtr` derive them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PlaceAttrs {
     pub is_const: bool,
     pub is_volatile: bool,
+    pub is_allowzero: bool,
     pub align: Option<u64>,
 }
 
@@ -530,6 +531,7 @@ impl TypeTable {
             TypeKind::Pointer(p) => Some(PlaceAttrs {
                 is_const: p.is_const,
                 is_volatile: p.is_volatile,
+                is_allowzero: p.is_allowzero,
                 align: p.align.map(u64::from),
             }),
             _ => None,
@@ -618,7 +620,7 @@ impl TypeTable {
             size,
             is_const: attrs.is_const,
             is_volatile: attrs.is_volatile,
-            is_allowzero: false,
+            is_allowzero: attrs.is_allowzero,
             align: attrs.align.map(|a| a as u32),
             sentinel,
             child,

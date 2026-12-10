@@ -3413,3 +3413,30 @@ pub fn main() u8 {
         0,
     );
 }
+
+#[test]
+fn a_comptime_known_optional_equals_an_equal_payload_value() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    const c: ?u32 = 1;
+    const n: ?u32 = null;
+    const k: u32 = 1;
+    const cc: ??u32 = @as(?u32, 1);
+    var r: u8 = 0;
+    if (!(c == 1)) r |= 1;
+    if (c != 1) r |= 2;
+    if (n == 1) r |= 4;
+    if (!(c == k)) r |= 8;
+    if (!(k == c)) r |= 16;
+    if (c == 2) r |= 32;
+    if (!(cc == 1)) r |= 64;
+    comptime {
+        if (c != 1 or n == 1 or !(cc == c)) @compileError("ct");
+    }
+    return r;
+}
+"#,
+        0,
+    );
+}

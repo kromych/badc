@@ -2299,6 +2299,19 @@ impl Sema {
             | (ComptimeVal::Null, ComptimeVal::Optional(None)) => true,
             (ComptimeVal::Optional(Some(_)), ComptimeVal::Null)
             | (ComptimeVal::Null, ComptimeVal::Optional(Some(_))) => false,
+            // An optional equals a value of its child type when it holds an equal one.
+            (ComptimeVal::Optional(x), ComptimeVal::Optional(y)) => match (x, y) {
+                (Some(x), Some(y)) => {
+                    self.comptime_eq(&self.optional_payload(a, x), &self.optional_payload(b, y))
+                }
+                _ => x.is_none() && y.is_none(),
+            },
+            (ComptimeVal::Optional(x), _) => x
+                .as_ref()
+                .is_some_and(|x| self.comptime_eq(&self.optional_payload(a, x), b)),
+            (_, ComptimeVal::Optional(y)) => y
+                .as_ref()
+                .is_some_and(|y| self.comptime_eq(a, &self.optional_payload(b, y))),
             (ComptimeVal::EnumLiteral(sa), ComptimeVal::EnumLiteral(sb)) => sa == sb,
             // Enum / tagged union compared with `.enum_lit`
             (ComptimeVal::Int(iv), ComptimeVal::EnumLiteral(lit)) => {
@@ -2325,6 +2338,14 @@ impl Sema {
             | (ComptimeVal::Int(iv), ComptimeVal::Union { tag_val, .. }) => tag_val == iv,
             _ => a.val.to_key() == b.val.to_key(),
         }
+    }
+
+    fn optional_payload(&self, opt: &TypedComptime, payload: &ComptimeVal) -> TypedComptime {
+        let ty = match self.types.get(opt.ty) {
+            TypeKind::Optional(c) => *c,
+            _ => opt.ty,
+        };
+        TypedComptime::new(ty, payload.clone())
     }
 
     fn enum_val_matches_lit(&self, ty: TypeId, iv: i128, lit: &str) -> bool {

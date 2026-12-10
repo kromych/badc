@@ -157,6 +157,10 @@ pub type ContainerMemoKey = (
 );
 pub type FnMemoKey = (FnTemplateKey, Vec<(TypeId, Option<ComptimeKey>)>);
 
+/// The name a `@call` argument tuple that is not a literal is bound to; no
+/// identifier spells it.
+pub const CALL_ARGS: &str = "@call args";
+
 pub struct Sema {
     pub files: Vec<SourceFile>,
     pub config: SemaConfig,
@@ -169,6 +173,9 @@ pub struct Sema {
     /// comptime parameters, so a comptime call through a function pointer
     /// evaluates the template.
     pub fn_origins: BTreeMap<FnId, (FnTemplateKey, Vec<Option<TypedComptime>>)>,
+    /// The call each `@call` site stands for: by file, modifier expression,
+    /// argument count, and whether the tuple is read through `CALL_ARGS`.
+    call_nodes: BTreeMap<(FileId, ExprId, usize, bool), ExprId>,
     pub comptime_fn_memo: BTreeMap<(FnTemplateKey, Vec<(TypeId, ComptimeKey)>), TypedComptime>,
     pub fn_pending_bodies: Vec<PendingFnBody>,
     pub heap: ComptimeHeap,
@@ -238,6 +245,7 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
         container_memo: BTreeMap::new(),
         fn_memo: BTreeMap::new(),
         fn_origins: BTreeMap::new(),
+        call_nodes: BTreeMap::new(),
         comptime_fn_memo: BTreeMap::new(),
         fn_pending_bodies: Vec::new(),
         heap: ComptimeHeap::default(),
@@ -1094,6 +1102,66 @@ impl Sema {
             callconv: cc,
             comptime_params,
         }))
+    }
+
+    /// The fields of a tuple literal `.{ a, b }`.
+    pub fn tuple_literal_elems(&self, file: FileId, tuple: ExprId) -> Option<Vec<ExprId>> {
+        let ExprKind::Init { ty: None, fields } = &self.files[file.0 as usize].ast.expr(tuple).kind
+        else {
+            return None;
+        };
+        (fields.iter())
+            .map(|f| match f {
+                InitField::Positional(e) => Some(*e),
+                InitField::Named { .. } => None,
+            })
+            .collect()
+    }
+
+    /// The call `@call(modifier, callee, tuple)` stands for: `callee` applied
+    /// to a tuple literal's fields, or to the `len` fields of `tuple` or, with
+    /// `bound`, of the tuple named `CALL_ARGS`; a `comptime` call under
+    /// `.compile_time`. The other modifiers do not change what a call means.
+    pub fn call_builtin_node(
+        &mut self,
+        file: FileId,
+        args: [ExprId; 3],
+        len: usize,
+        bound: bool,
+    ) -> ExprId {
+        let [modifier, callee, tuple] = args;
+        let key = (file, modifier, len, bound);
+        if let Some(&node) = self.call_nodes.get(&key) {
+            return node;
+        }
+        let literal = self.tuple_literal_elems(file, tuple);
+        let ast = &mut self.files[file.0 as usize].ast;
+        let span = ast.expr(modifier).span;
+        let compile_time = matches!(&ast.expr(modifier).kind,
+            ExprKind::EnumLiteral(n) | ExprKind::Field { name: n, .. } if n == "compile_time");
+        let mut alloc = |kind| ast.alloc_expr(Expr { kind, span });
+        let elems = literal.unwrap_or_else(|| {
+            let base = if bound {
+                alloc(ExprKind::Ident(String::from(CALL_ARGS)))
+            } else {
+                tuple
+            };
+            (0..len)
+                .map(|i| {
+                    let index = alloc(ExprKind::IntLit(i as u128));
+                    alloc(ExprKind::Index { base, index })
+                })
+                .collect()
+        });
+        let mut node = alloc(ExprKind::Call {
+            callee,
+            args: elems,
+        });
+        if compile_time {
+            node = alloc(ExprKind::Comptime(node));
+        }
+        self.call_nodes.insert(key, node);
+        node
     }
 
     /// The function type of instance `fid`.

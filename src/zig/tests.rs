@@ -2129,3 +2129,35 @@ pub fn main() u8 {
         42,
     );
 }
+
+#[test]
+fn builtin_call_applies_a_function_to_an_argument_tuple() {
+    run_zig_both(
+        r#"
+var calls: u8 = 0;
+fn add(a: u8, b: u8) u8 {
+    return a + b;
+}
+fn scale(comptime k: u8, x: u8) u8 {
+    return k * x;
+}
+fn makeArgs(x: u8) struct { u8, u8 } {
+    calls += 1;
+    return .{ x, 1 };
+}
+fn spread(f: anytype, args: anytype) u8 {
+    return @call(.auto, f, args);
+}
+pub fn main() u8 {
+    var x: u8 = 3;
+    _ = &x;
+    const a = @call(.auto, add, .{ x, 4 });
+    const b = spread(scale, .{ 2, x });
+    const c = @call(.never_inline, add, makeArgs(x));
+    const d = @call(.compile_time, scale, .{ 3, 5 });
+    return a + b + c + d + calls * 8 + 2;
+}
+"#,
+        42,
+    );
+}

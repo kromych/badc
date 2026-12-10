@@ -1015,6 +1015,43 @@ impl Sema {
         }
     }
 
+    /// `@call` at comptime: the call it stands for, over the argument tuple's value.
+    fn eval_call_builtin(
+        &mut self,
+        site: EvalSite,
+        frame: &mut EvalFrame,
+        args: [ExprId; 3],
+        target_ty: Option<TypeId>,
+    ) -> EvalFlow {
+        let EvalSite { file, cid, span } = site;
+        if self.tuple_literal_elems(file, args[2]).is_some() {
+            let node = self.call_builtin_node(file, args, 0, false);
+            return self.eval_expr_flow(file, cid, frame, node, target_ty);
+        }
+        let tv = match self.eval_expr_flow(file, cid, frame, args[2], None) {
+            EvalFlow::Value(v) => v,
+            other => return other,
+        };
+        let len = match self.types.get(tv.ty) {
+            TypeKind::Struct(s) if s.is_tuple => s.fields.len(),
+            _ => {
+                let name = self.types.type_name(tv.ty);
+                self.err(
+                    file,
+                    span,
+                    format!("`@call` takes an argument tuple, not `{name}`"),
+                );
+                return EvalFlow::Err;
+            }
+        };
+        frame.push_scope();
+        frame.insert(String::from(super::CALL_ARGS), LocalSlot::Const(tv));
+        let node = self.call_builtin_node(file, args, len, true);
+        let flow = self.eval_expr_flow(file, cid, frame, node, target_ty);
+        frame.pop_scope();
+        flow
+    }
+
     fn eval_builtin_call(
         &mut self,
         site: EvalSite,
@@ -1024,6 +1061,11 @@ impl Sema {
         target_ty: Option<TypeId>,
     ) -> EvalFlow {
         let EvalSite { file, cid, span } = site;
+        if name == "call"
+            && let &[modifier, callee, tuple] = args
+        {
+            return self.eval_call_builtin(site, frame, [modifier, callee, tuple], target_ty);
+        }
         if name == "memcpy" && args.len() >= 2 {
             let dst = match self.eval_expr_flow(file, cid, frame, args[0], None) {
                 EvalFlow::Value(v) => v,

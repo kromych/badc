@@ -15,7 +15,7 @@ use crate::zig::types::*;
 
 use super::comptime_val::*;
 use super::eval::{DeferItem, LocalSlot};
-use super::{DeclBinding, EvalSite, Sema};
+use super::{CALL_ARGS, DeclBinding, EvalSite, Sema};
 
 #[derive(Debug, Clone)]
 enum LocalEntry {
@@ -4022,6 +4022,73 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
+    /// `@call(modifier, f, args)`: the call it stands for. An argument tuple
+    /// that contains a call is evaluated once, into a local.
+    fn check_call_builtin(
+        &mut self,
+        args: &[ExprId],
+        target_ty: Option<TypeId>,
+        span: Span,
+    ) -> HirExpr {
+        let &[modifier, callee, tuple] = args else {
+            let msg = "`@call` takes a modifier, a function and an argument tuple";
+            self.sema.err(self.file, span, msg);
+            return self.void_expr(span);
+        };
+        let args = [modifier, callee, tuple];
+        if self.sema.tuple_literal_elems(self.file, tuple).is_some() {
+            let node = self.sema.call_builtin_node(self.file, args, 0, false);
+            return self.check_expr(node, target_ty);
+        }
+        let bound = self.sema.files[self.file.0 as usize]
+            .ast
+            .any_expr(tuple, |k| {
+                matches!(k, ExprKind::Call { .. } | ExprKind::BuiltinCall { .. })
+            });
+        let h = self.check_expr(tuple, None);
+        let len = match self.sema.types.get(h.ty) {
+            TypeKind::Struct(s) if s.is_tuple => s.fields.len(),
+            _ => {
+                let name = self.sema.types.type_name(h.ty);
+                let msg = format!("`@call` takes an argument tuple, not `{name}`");
+                self.sema.err(self.file, span, msg);
+                return self.void_expr(span);
+            }
+        };
+        if !bound {
+            let node = self.sema.call_builtin_node(self.file, args, len, false);
+            return self.check_expr(node, target_ty);
+        }
+        self.scopes.push(Scope::new());
+        let lid = self.alloc_local(String::from(CALL_ARGS), h.ty, false, None, span);
+        let entry = LocalEntry::Runtime {
+            id: lid,
+            ty: h.ty,
+            comptime_val: None,
+        };
+        self.bind_local(String::from(CALL_ARGS), entry);
+        let node = self.sema.call_builtin_node(self.file, args, len, true);
+        let call = self.check_expr(node, target_ty);
+        self.scopes.pop();
+        let ty = call.ty;
+        let init = HirStmt::InitLocal {
+            local: lid,
+            value: Some(h),
+            span,
+        };
+        HirExpr {
+            kind: HirExprKind::Block(HirBlock {
+                label: None,
+                stmts: vec![init],
+                result: Some(Box::new(call)),
+                ty,
+                span,
+            }),
+            ty,
+            span,
+        }
+    }
+
     /// The block labeled `id` that yields `res` and the values of the breaks
     /// to it, which have the type `break_ty`.
     fn labeled_value(
@@ -6676,6 +6743,7 @@ impl<'a> FnAnalyzer<'a> {
                 ty: TypeId::BOOL,
                 span,
             },
+            "call" => self.check_call_builtin(args, target_ty, span),
             "TypeOf" => {
                 let mut res = TypeId::NORETURN;
                 for &a in args {

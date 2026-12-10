@@ -140,6 +140,25 @@ impl ComptimePtr {
 }
 
 impl ComptimeVal {
+    /// Whether the value holds a run-time value, directly or through a
+    /// constant pointer or an aggregate.
+    pub fn holds_runtime(&self) -> bool {
+        match self {
+            ComptimeVal::RuntimeValue => true,
+            ComptimeVal::Ptr(ComptimePtr::Const { val, .. })
+            | ComptimeVal::Slice {
+                ptr: ComptimePtr::Const { val, .. },
+                ..
+            } => val.holds_runtime(),
+            ComptimeVal::Array(vs) | ComptimeVal::Vector(vs) | ComptimeVal::Struct(vs) => {
+                vs.iter().any(Self::holds_runtime)
+            }
+            ComptimeVal::Optional(Some(v)) | ComptimeVal::ErrorUnion(Ok(v)) => v.holds_runtime(),
+            ComptimeVal::Union { payload, .. } => payload.holds_runtime(),
+            _ => false,
+        }
+    }
+
     pub fn to_key(&self) -> ComptimeKey {
         match self {
             ComptimeVal::Void => ComptimeKey::Void,

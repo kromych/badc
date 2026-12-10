@@ -47,23 +47,26 @@ impl Sema {
             }
             "TypeOf" => {
                 let mut res_ty = TypeId::NORETURN;
-                for &a in args {
-                    if let Some(cv) = self.arg_val(file, cid, frame, a, None) {
-                        let ty = if cv.ty == TypeId::TYPE {
-                            if let ComptimeVal::FnTemplate(ref key) = cv.val {
-                                self.fn_template_value(key.clone()).ty
-                            } else {
-                                cv.ty
-                            }
+                let outer = core::mem::replace(&mut self.typeof_operand, true);
+                let vals: Vec<_> = (args.iter())
+                    .map(|&a| self.arg_val(file, cid, frame, a, None))
+                    .collect();
+                self.typeof_operand = outer;
+                for cv in vals.into_iter().flatten() {
+                    let ty = if cv.ty == TypeId::TYPE {
+                        if let ComptimeVal::FnTemplate(ref key) = cv.val {
+                            self.fn_template_value(key.clone()).ty
                         } else {
                             cv.ty
-                        };
-                        res_ty = if res_ty == TypeId::NORETURN {
-                            ty
-                        } else {
-                            self.peer_type(res_ty, ty)
-                        };
-                    }
+                        }
+                    } else {
+                        cv.ty
+                    };
+                    res_ty = if res_ty == TypeId::NORETURN {
+                        ty
+                    } else {
+                        self.peer_type(res_ty, ty)
+                    };
                 }
                 if res_ty == TypeId::NORETURN {
                     res_ty = TypeId::VOID;

@@ -201,6 +201,9 @@ pub struct Sema {
     /// Set while runtime analysis folds an expression, which is no comptime
     /// scope: `@inComptime()` is false there.
     pub folding_runtime: bool,
+    /// Set while the operand of `@TypeOf` is evaluated, which has no run-time
+    /// effects: a call on a run-time value yields its return type unrun.
+    pub typeof_operand: bool,
     /// The comptime calls and instantiations under way, outermost first.
     call_stack: Vec<CallSite>,
     /// The innermost expression whose comptime evaluation failed, kept
@@ -268,6 +271,7 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
         eval_steps: 0,
         eval_quota: DEFAULT_EVAL_QUOTA,
         folding_runtime: false,
+        typeof_operand: false,
         call_stack: Vec::new(),
         comptime_stop: None,
         comptime_switches: Vec::new(),

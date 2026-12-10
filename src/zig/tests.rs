@@ -2470,3 +2470,30 @@ pub fn main() u8 {
         42,
     );
 }
+
+#[test]
+fn typeof_does_not_run_a_call_on_a_run_time_value() {
+    run_zig_both(
+        r#"
+const It = struct {
+    items: []u32,
+    i: usize = 0,
+    fn next(self: *It) ?*u32 {
+        if (self.i >= self.items.len) return null;
+        self.i += 1;
+        return &self.items[self.i - 1];
+    }
+};
+pub fn main() u8 {
+    var data = [_]u32{ 7, 8 };
+    var it = It{ .items = &data };
+    const info = @typeInfo(@TypeOf(it.next().?.*));
+    if (info != .int or info.int.bits != 32) return 1;
+    if (@sizeOf(@TypeOf(it.next().?.*)) != 4) return 2;
+    if (it.i != 0) return 3;
+    return 42;
+}
+"#,
+        42,
+    );
+}

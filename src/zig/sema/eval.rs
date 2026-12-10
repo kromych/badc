@@ -365,6 +365,12 @@ impl Sema {
         if self.diagnostics.len() > diags {
             return None;
         }
+        if self.typeof_operand
+            && let Some(rt) = ret_ty
+            && args.iter().any(|a| a.val.holds_runtime())
+        {
+            return Some(TypedComptime::new(rt, ComptimeVal::RuntimeValue));
+        }
         let mut frame = EvalFrame::new(&env);
         frame.ret_ty = ret_ty;
         // A call returning a comptime-only type is comptime wherever it is made.

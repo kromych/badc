@@ -18,6 +18,14 @@ use super::comptime_val::*;
 use super::{CallSite, ComptimePlace, ComptimeSwitch, DeclBinding, EvalSite, Sema};
 
 /// Control-flow transfer during comptime execution.
+/// The allocation a comptime pointer points into.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ComptimeAlloc {
+    Slot(u32),
+    Global(GlobalId),
+    Bytes(Vec<u8>),
+}
+
 #[derive(Debug, Clone)]
 pub enum EvalFlow {
     Value(TypedComptime),
@@ -1215,6 +1223,54 @@ impl Sema {
         u64::try_from(self.arg_int(file, cid, frame, expr)?).ok()
     }
 
+    /// `&base[i]` with `base` a pointer into constant bytes: a pointer into
+    /// the same bytes, which keeps its distance to the others into them.
+    fn eval_addr_of_byte(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        frame: &mut EvalFrame,
+        operand: ExprId,
+    ) -> Option<EvalFlow> {
+        let ExprKind::Index { base, index } = self.files[file.0 as usize].ast.expr(operand).kind
+        else {
+            return None;
+        };
+        let EvalFlow::Value(b) = self.eval_expr_flow(file, cid, frame, base, None) else {
+            return None;
+        };
+        let ComptimeVal::Ptr(ComptimePtr::Bytes {
+            bytes,
+            offset,
+            nul_terminated,
+        }) = b.val
+        else {
+            return None;
+        };
+        let TypeKind::Pointer(p) = self.types.get(b.ty).clone() else {
+            return None;
+        };
+        let EvalFlow::Value(i) = self.eval_expr_flow(file, cid, frame, index, Some(TypeId::USIZE))
+        else {
+            return None;
+        };
+        let i = usize::try_from(i.val.as_int()?).ok()?;
+        let elem = match self.types.get(p.child) {
+            TypeKind::Array(a) => a.child,
+            _ => p.child,
+        };
+        let ty = self.types.intern_one_ptr(elem, true);
+        let ptr = ComptimePtr::Bytes {
+            bytes,
+            offset: offset + i,
+            nul_terminated,
+        };
+        Some(EvalFlow::Value(TypedComptime::new(
+            ty,
+            ComptimeVal::Ptr(ptr),
+        )))
+    }
+
     /// `&(place catch |e| rhs)` or `&(place orelse rhs)` with `place` in a
     /// comptime variable: a pointer to the payload there while it holds one,
     /// else to the handler's value, as Zig takes the operand by reference.
@@ -1289,6 +1345,9 @@ impl Sema {
         target_ty: Option<TypeId>,
     ) -> EvalFlow {
         if let Some(flow) = self.eval_addr_of_unwrap(file, cid, frame, operand) {
+            return flow;
+        }
+        if let Some(flow) = self.eval_addr_of_byte(file, cid, frame, operand) {
             return flow;
         }
         if let Some((slot, path, elem_ty)) = self.resolve_comptime_lvalue(file, cid, frame, operand)
@@ -2116,6 +2175,12 @@ impl Sema {
             let merged = self.types.intern_error_set(names);
             return EvalFlow::Value(TypedComptime::new(TypeId::TYPE, ComptimeVal::Type(merged)));
         }
+        if op == BinaryOp::Sub
+            && matches!(self.types.get(lv.ty), TypeKind::Pointer(_))
+            && matches!(self.types.get(rv.ty), TypeKind::Pointer(_))
+        {
+            return self.eval_ptr_diff(file, span, &lv, &rv);
+        }
 
         // Array concatenation `++` and repetition `**`: an array, or a constant
         // pointer to one when an operand (`**`: the left one) is a pointer, with
@@ -2555,20 +2620,105 @@ impl Sema {
         let ComptimeVal::Ptr(ComptimePtr::Slot { slot, path, .. }) = p else {
             return None;
         };
-        let mut ty = self.heap.slot_ty(*slot)?;
-        for step in path {
-            ty = match (step, self.types.get(ty)) {
-                (ComptimePathStep::Field(i), TypeKind::Struct(s)) => s.fields.get(*i)?.ty,
-                (ComptimePathStep::Index(_), TypeKind::Array(a)) => a.child,
-                (ComptimePathStep::Payload, TypeKind::Optional(c)) => *c,
-                (ComptimePathStep::Payload, TypeKind::ErrorUnion { payload, .. }) => *payload,
-                _ => return None,
-            };
-        }
-        match self.types.get(ty) {
+        match self.types.get(self.slot_place(*slot, path)?.0) {
             TypeKind::Array(a) => a.sentinel,
             _ => None,
         }
+    }
+
+    /// The type of the place `path` reaches in comptime variable `slot`, and
+    /// its byte offset there; a packed struct's field is at its host's.
+    fn slot_place(&self, slot: u32, path: &[ComptimePathStep]) -> Option<(TypeId, u64)> {
+        let (mut ty, mut off) = (self.heap.slot_ty(slot)?, 0);
+        for step in path {
+            let t = &self.types;
+            (ty, off) = match (step, t.get(ty)) {
+                (ComptimePathStep::Field(i), TypeKind::Struct(s)) => {
+                    let f = s.fields.get(*i)?;
+                    let packed = s.layout == ContainerLayout::Packed;
+                    (f.ty, off + if packed { 0 } else { f.offset })
+                }
+                (ComptimePathStep::Index(i), TypeKind::Array(ArrayTypeInfo { child, .. }))
+                | (ComptimePathStep::Index(i), TypeKind::Vector(VectorTypeInfo { child, .. })) => {
+                    (*child, off + *i as u64 * t.size_of(*child))
+                }
+                (ComptimePathStep::Range { start, .. }, TypeKind::Array(a)) => {
+                    (ty, off + *start as u64 * t.size_of(a.child))
+                }
+                (ComptimePathStep::Payload, TypeKind::Optional(c)) => (*c, off),
+                (ComptimePathStep::Payload, TypeKind::ErrorUnion { payload, .. }) => {
+                    (*payload, off + t.error_union_payload_offset(*payload))
+                }
+                (ComptimePathStep::Single | ComptimePathStep::Index(0), _) => (ty, off),
+                _ => return None,
+            };
+        }
+        Some((ty, off))
+    }
+
+    /// The allocation a comptime pointer `p` points into and its byte offset
+    /// there.
+    fn comptime_addr(&self, p: &ComptimeVal) -> Option<(ComptimeAlloc, u64)> {
+        let ComptimeVal::Ptr(p) = p else {
+            return None;
+        };
+        match p {
+            ComptimePtr::Slot { slot, path, offset } => {
+                let (ty, off) = self.slot_place(*slot, path)?;
+                let elem = match self.types.get(ty) {
+                    TypeKind::Array(a) => a.child,
+                    _ => ty,
+                };
+                let off = off + *offset as u64 * self.types.size_of(elem);
+                Some((ComptimeAlloc::Slot(*slot), off))
+            }
+            ComptimePtr::Global { id, offset } => {
+                Some((ComptimeAlloc::Global(*id), u64::try_from(*offset).ok()?))
+            }
+            ComptimePtr::Bytes { bytes, offset, .. } => {
+                Some((ComptimeAlloc::Bytes(bytes.clone()), *offset as u64))
+            }
+            _ => None,
+        }
+    }
+
+    /// `a - b` of two comptime pointers into one allocation: their distance
+    /// in elements of `a`'s pointee, which must divide it.
+    fn eval_ptr_diff(
+        &mut self,
+        file: FileId,
+        span: Span,
+        a: &TypedComptime,
+        b: &TypedComptime,
+    ) -> EvalFlow {
+        let elem = match self.types.get(a.ty) {
+            TypeKind::Pointer(p) => match self.types.get(p.child) {
+                TypeKind::Array(arr) if p.size == PtrSize::One => arr.child,
+                _ => p.child,
+            },
+            _ => return EvalFlow::Err,
+        };
+        let size = i128::from(self.types.size_of(elem).max(1));
+        let (Some((ka, xa)), Some((kb, xb))) =
+            (self.comptime_addr(&a.val), self.comptime_addr(&b.val))
+        else {
+            return EvalFlow::Err;
+        };
+        let d = i128::from(xa) - i128::from(xb);
+        let msg = if ka != kb {
+            "pointers into different comptime allocations cannot be subtracted"
+        } else if d < 0 {
+            "overflow of integer type `usize`"
+        } else if d % size != 0 {
+            "pointer difference is not a multiple of the element size"
+        } else {
+            return EvalFlow::Value(TypedComptime::new(
+                TypeId::USIZE,
+                ComptimeVal::Int(d / size),
+            ));
+        };
+        self.err(file, span, msg);
+        EvalFlow::Err
     }
 
     fn eval_comptime_index(

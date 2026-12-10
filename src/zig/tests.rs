@@ -4640,3 +4640,32 @@ pub fn main() u8 {
         42,
     );
 }
+
+/// At comptime `a - b` of two pointers into one variable or one string is
+/// their distance in elements; the fields of a packed struct share their
+/// host's address.
+#[test]
+fn comptime_pointer_subtraction_counts_elements() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    const r = comptime blk: {
+        var x: extern struct { a: u32, b: u32 } = undefined;
+        const a = &x.a;
+        const b = &x.b;
+        var y: packed struct { a: u1, b: u1 } = undefined;
+        const pa = &y.a;
+        const pb = &y.b;
+        var z: [64][64]u8 = undefined;
+        const za = &z[0][12];
+        const zb = &z[15][3];
+        const s: *const [3]u8 = "abc";
+        const m: [*]const u8 = @ptrCast(s);
+        break :blk (b - a) + (pb - pa) * 10 + (zb - za) / 100 + (&s[1] - &m[0]) * 20 + (a - a);
+    };
+    return r + 12;
+}
+"#,
+        42,
+    );
+}

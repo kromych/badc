@@ -5430,3 +5430,30 @@ pub fn main() u8 {
         42,
     );
 }
+
+/// `comptime if (c) break;` in an inline loop leaves the loop when `c`.
+#[test]
+fn a_comptime_if_may_break_an_inline_loop() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var n: u8 = 0;
+    inline for (0..4) |j| {
+        const x = 8 / (1 << j);
+        comptime if (x < 4) break;
+        n += 1;
+    }
+    inline for (0..4) |j| {
+        comptime if (j == 1) continue;
+        n += 10;
+    }
+    inline for (0..3) |j| {
+        comptime if (j != 1) {} else break;
+        n += 1;
+    }
+    return n;
+}
+"#,
+        33,
+    );
+}

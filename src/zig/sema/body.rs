@@ -7816,8 +7816,46 @@ impl<'a> FnAnalyzer<'a> {
             ExprKind::Continue { label, value } => {
                 self.check_continue(label.as_deref(), value, true, ie.span)
             }
+            // `comptime if (c) break;`: the branch `c` selects, at comptime.
+            ExprKind::If {
+                cond,
+                capture: None,
+                then_expr,
+                else_expr,
+                ..
+            } if self.transfers_control(then_expr)
+                || else_expr.is_some_and(|x| self.transfers_control(x)) =>
+            {
+                let c = self.eval_comptime_checked(cond, Some(TypeId::BOOL), ie.span)?;
+                let branch = match c.val {
+                    ComptimeVal::Bool(true) => Some(then_expr),
+                    ComptimeVal::Bool(false) => else_expr,
+                    _ => return None,
+                };
+                let Some(b) = branch else {
+                    return Some(self.void_expr(ie.span));
+                };
+                if let Some(h) = self.check_comptime_transfer(b) {
+                    return Some(h);
+                }
+                let cv = self.eval_comptime_checked(b, None, ie.span)?;
+                self.comptime_to_hir(cv, None, ie.span)
+            }
             _ => return None,
         })
+    }
+
+    /// Whether `e` is a `break` or `continue`, alone or in a block.
+    fn transfers_control(&self, e: ExprId) -> bool {
+        let ast = &self.sema.files[self.file.0 as usize].ast;
+        match &ast.expr(e).kind {
+            ExprKind::Break { .. } | ExprKind::Continue { .. } => true,
+            ExprKind::Block { label: None, stmts } => match stmts.as_slice() {
+                [s] => matches!(ast.stmt(*s).kind, StmtKind::Expr(x) if self.transfers_control(x)),
+                _ => false,
+            },
+            _ => false,
+        }
     }
 
     /// Expression `e`, evaluated at comptime when `comptime`.

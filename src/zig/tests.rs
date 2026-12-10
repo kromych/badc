@@ -2942,3 +2942,27 @@ pub fn main() u8 {
         42,
     );
 }
+
+#[test]
+fn dereferencing_a_slice_or_a_non_pointer_is_an_error() {
+    for (src, want) in [
+        (
+            "pub fn main() u8 { var n: usize = 2; _ = &n; const s: []const u8 = \"abc\"[0..n]; return s.*; }",
+            "index syntax required for slice type `[]const u8`",
+        ),
+        (
+            "pub fn main() u8 { const p: [*]const u8 = \"abc\"; return p.*; }",
+            "index syntax required for unknown-length pointer type `[*]const u8`",
+        ),
+        (
+            "pub fn main() u8 { var x: u8 = 1; _ = &x; return x.*; }",
+            "cannot dereference non-pointer type `u8`",
+        ),
+    ] {
+        let errs = compile_errors(src);
+        assert!(
+            errs.iter().any(|e| e.message.contains(want)),
+            "{src}: {errs:?}"
+        );
+    }
+}

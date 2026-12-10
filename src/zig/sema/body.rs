@@ -1384,9 +1384,23 @@ impl<'a> FnAnalyzer<'a> {
             ExprKind::Field { base, name } => self.check_field(base, &name, target_ty, span),
             ExprKind::Deref(base) => {
                 let b = self.check_expr(base, None);
-                let child = match self.sema.types.get(b.ty) {
-                    TypeKind::Pointer(p) => p.child,
-                    _ => b.ty,
+                let child = match self.sema.types.get(b.ty).clone() {
+                    TypeKind::Pointer(p) if matches!(p.size, PtrSize::One | PtrSize::C) => p.child,
+                    TypeKind::Void | TypeKind::NoReturn | TypeKind::Generic => b.ty,
+                    kind => {
+                        let what = match kind {
+                            TypeKind::Pointer(p) if p.size == PtrSize::Slice => {
+                                "index syntax required for slice type"
+                            }
+                            TypeKind::Pointer(_) => {
+                                "index syntax required for unknown-length pointer type"
+                            }
+                            _ => "cannot dereference non-pointer type",
+                        };
+                        let name = self.sema.types.type_name(b.ty);
+                        self.sema.err(self.file, span, format!("{what} `{name}`"));
+                        return self.void_expr(span);
+                    }
                 };
                 HirExpr {
                     kind: HirExprKind::Deref(Box::new(b)),

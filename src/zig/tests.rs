@@ -4768,3 +4768,25 @@ pub fn main() u8 {
         42,
     );
 }
+
+/// `a ** n` with `a` known only at run time repeats its elements, each
+/// read from one evaluation of `a`.
+#[test]
+fn repetition_of_a_run_time_operand_repeats_its_elements() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var rt_var: u8 = 30;
+    _ = &rt_var;
+    const t = .{ 1, rt_var } ** 3;
+    if (t.len != 6) return 1;
+    var arr: [2:0]u8 = .{ 4, 1 };
+    _ = &arr;
+    const rep = arr ** 2;
+    if (@TypeOf(rep) != [4:0]u8 or rep[4] != 0 or rep[2] != 4) return 2;
+    return t[5] + t[4] + rep[3] + 10;
+}
+"#,
+        42,
+    );
+}

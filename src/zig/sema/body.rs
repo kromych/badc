@@ -380,20 +380,21 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
-    /// `a ++ b` with an operand known only at run time. Each run-time operand
-    /// is evaluated once into a temporary, and the result is assembled from
-    /// the elements: a tuple when an operand is one, otherwise an array of
-    /// the elements' peer type, or a constant pointer to one when an operand
-    /// is a pointer.
+    /// `a ++ b`, or `a ** repeat`, with an operand known only at run time.
+    /// Each run-time operand is evaluated once into a temporary, and the
+    /// result is assembled from the elements: a tuple when an operand is
+    /// one, otherwise an array of the elements' peer type, or a constant
+    /// pointer to one when an operand is a pointer.
     fn check_runtime_cat(
         &mut self,
-        operands: [(ExprId, Option<TypedComptime>); 2],
+        operands: &[(ExprId, Option<TypedComptime>)],
+        repeat: u64,
         span: Span,
     ) -> HirExpr {
         let mut stmts = Vec::new();
         let mut fields: Vec<(StructFieldInfo, Option<HirExpr>)> = Vec::new();
         let (mut elem_ty, mut sentinels, mut by_ptr, mut tuple) = (None, Vec::new(), false, false);
-        for (e, known) in operands {
+        for (e, known) in operands.iter().cloned() {
             let (ty, place) = match known {
                 Some(cv) => (cv.ty, Err(cv)),
                 None => {
@@ -516,6 +517,13 @@ impl<'a> FnAnalyzer<'a> {
                 fields.push((f, Some(h)));
             }
         }
+        let fields = (0..repeat).flat_map(|_| fields.iter().cloned());
+        let fields: Vec<_> = (fields.enumerate())
+            .map(|(i, (f, h))| {
+                let name = format!("{i}");
+                (StructFieldInfo { name, ..f }, h)
+            })
+            .collect();
         let (ty, kind) = if tuple {
             let (sfields, inits): (Vec<_>, Vec<_>) = fields.into_iter().unzip();
             let inits = inits
@@ -531,7 +539,11 @@ impl<'a> FnAnalyzer<'a> {
             let ety = self
                 .sema
                 .default_runtime_type(elem_ty.unwrap_or(TypeId::U8));
-            let sentinel = super::eval::cat_sentinel(sentinels[0], sentinels[1]);
+            let sentinel = match sentinels[..] {
+                [a, b] => super::eval::cat_sentinel(a, b),
+                [a] => a,
+                _ => None,
+            };
             let elems = fields
                 .into_iter()
                 .filter_map(|(_, h)| Some(self.coerce_hir(h?, ety)))
@@ -2605,8 +2617,16 @@ impl<'a> FnAnalyzer<'a> {
                     self.speculate_comptime(rhs_expr),
                 ) {
                     (Some(l), Some(r)) => Some((l, r)),
-                    (l, r) => return self.check_runtime_cat([(lhs_expr, l), (rhs_expr, r)], span),
+                    (l, r) => {
+                        return self.check_runtime_cat(&[(lhs_expr, l), (rhs_expr, r)], 1, span);
+                    }
                 }
+            } else if op == BinaryOp::ArrayMul && self.speculate_comptime(lhs_expr).is_none() {
+                let n = self.eval_comptime_checked(rhs_expr, None, rspan);
+                let Some(n) = n.and_then(|n| u64::try_from(n.val.as_int()?).ok()) else {
+                    return self.void_expr(span);
+                };
+                return self.check_runtime_cat(&[(lhs_expr, None)], n, span);
             } else {
                 None
             };

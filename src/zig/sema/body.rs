@@ -5431,12 +5431,30 @@ impl<'a> FnAnalyzer<'a> {
                 }
             }
             TypeKind::ErrorUnion { payload, .. } => {
-                let tmp = self.alloc_local(String::from("__eu"), cond.ty, false, None, span);
-                let lref = HirExpr {
+                // `|*v|` points into the operand, which is held by reference.
+                let is_ptr_cap = capture.is_some_and(|c| c.is_ptr);
+                let eu_ty = cond.ty;
+                let held = match is_ptr_cap {
+                    true => HirExpr {
+                        ty: self.sema.types.intern_one_ptr(eu_ty, false),
+                        kind: HirExprKind::AddrOf(Box::new(cond)),
+                        span,
+                    },
+                    false => cond,
+                };
+                let tmp = self.alloc_local(String::from("__eu"), held.ty, false, None, span);
+                let mut lref = HirExpr {
                     kind: HirExprKind::Local(tmp),
-                    ty: cond.ty,
+                    ty: held.ty,
                     span,
                 };
+                if is_ptr_cap {
+                    lref = HirExpr {
+                        kind: HirExprKind::Deref(Box::new(lref)),
+                        ty: eu_ty,
+                        span,
+                    };
+                }
                 let err_code = HirExpr {
                     kind: HirExprKind::ErrorUnionCode(Box::new(lref.clone())),
                     ty: TypeId::ANYERROR,
@@ -5468,22 +5486,31 @@ impl<'a> FnAnalyzer<'a> {
                 if let Some(cap) = capture
                     && cap.name != "_"
                 {
-                    let cloc = self.alloc_local(cap.name.clone(), payload, false, None, cap.span);
+                    let mut value = HirExpr {
+                        kind: HirExprKind::ErrorUnionPayload(Box::new(lref)),
+                        ty: payload,
+                        span,
+                    };
+                    if cap.is_ptr {
+                        value = HirExpr {
+                            ty: self.sema.types.intern_one_ptr(payload, false),
+                            kind: HirExprKind::AddrOf(Box::new(value)),
+                            span,
+                        };
+                    }
+                    let cty = value.ty;
+                    let cloc = self.alloc_local(cap.name.clone(), cty, false, None, cap.span);
                     self.bind_local(
                         cap.name.clone(),
                         LocalEntry::Runtime {
                             id: cloc,
-                            ty: payload,
+                            ty: cty,
                             comptime_val: None,
                         },
                     );
                     then_stmts.push(HirStmt::InitLocal {
                         local: cloc,
-                        value: Some(HirExpr {
-                            kind: HirExprKind::ErrorUnionPayload(Box::new(lref)),
-                            ty: payload,
-                            span,
-                        }),
+                        value: Some(value),
                         span: cap.span,
                     });
                 }
@@ -5562,7 +5589,7 @@ impl<'a> FnAnalyzer<'a> {
                         label: None,
                         stmts: vec![HirStmt::InitLocal {
                             local: tmp,
-                            value: Some(cond),
+                            value: Some(held),
                             span,
                         }],
                         result: Some(Box::new(HirExpr {

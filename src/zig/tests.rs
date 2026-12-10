@@ -5738,3 +5738,22 @@ test f {}
         );
     }
 }
+
+/// `if (eu) |*v|` binds `v` to a pointer into the error union's payload.
+#[test]
+fn an_error_union_pointer_capture_points_into_the_operand() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var a: anyerror!usize = 3;
+    _ = &a;
+    const p = if (a) |*v| v else |_| return 1;
+    comptime @import("std").debug.assert(@TypeOf(p) == *usize);
+    p.* += 1;
+    if (a) |*v| v.* *= 10 else |_| return 2;
+    return @intCast(a catch 0);
+}
+"#,
+        40,
+    );
+}

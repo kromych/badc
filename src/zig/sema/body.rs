@@ -1234,6 +1234,7 @@ impl<'a> FnAnalyzer<'a> {
                                 continue;
                             }
                             let lhs_hir = self.check_expr(*le, None);
+                            self.check_assignable(*le, &lhs_hir, span);
                             let val = self.coerce_hir(elem_expr, lhs_hir.ty);
                             out.push(HirStmt::Assign {
                                 lhs: lhs_hir,
@@ -1272,6 +1273,7 @@ impl<'a> FnAnalyzer<'a> {
                     return;
                 }
                 let lhs_hir = self.check_expr(*lhs, None);
+                self.check_assignable(*lhs, &lhs_hir, span);
                 let dst_ty = lhs_hir.ty;
                 let is_ptr_arith = matches!(self.sema.types.get(dst_ty), TypeKind::Pointer(_))
                     && matches!(op, AssignOp::Add | AssignOp::Sub);
@@ -8484,11 +8486,105 @@ impl<'a> FnAnalyzer<'a> {
     }
 
     /// Insert implicit Zig coercions converting `expr` to `dst_ty`.
+    /// The qualifier, `const` or `volatile`, that coercing the pointer type
+    /// `src` to `dst` drops. C pointers coerce either way, and a pointer to
+    /// an empty array or tuple drops `const`, as Zig's `checkPtrAttributes` allows.
+    fn discarded_qualifier(&self, src: TypeId, dst: TypeId) -> Option<&'static str> {
+        let t = &self.sema.types;
+        let unopt = |ty| match t.get(ty) {
+            TypeKind::Optional(inner) => *inner,
+            _ => ty,
+        };
+        let (TypeKind::Pointer(s), TypeKind::Pointer(d)) = (t.get(unopt(src)), t.get(unopt(dst)))
+        else {
+            return None;
+        };
+        let empty = match t.get(s.child) {
+            TypeKind::Array(a) => {
+                a.len == 0
+                    && (a.sentinel.is_none()
+                        || d.sentinel.is_none() && !matches!(d.size, PtrSize::C | PtrSize::Many))
+            }
+            TypeKind::Struct(st) => st.is_tuple && st.fields.is_empty(),
+            _ => false,
+        };
+        if s.size == PtrSize::C || d.size == PtrSize::C {
+            None
+        } else if s.is_const && !d.is_const && !empty {
+            Some("const")
+        } else if s.is_volatile && !d.is_volatile {
+            Some("volatile")
+        } else {
+            None
+        }
+    }
+
+    /// Reports an assignment to `place`, checked from `lhs`, that is not a variable.
+    fn check_assignable(&mut self, lhs: ExprId, place: &HirExpr, span: Span) {
+        // A place with one possible value is checked as its value, so its
+        // constness is its root's.
+        let is_const = match one_possible_value(&self.sema.types, place.ty) {
+            Some(_) => self.root_is_const(lhs),
+            None => self.place_is_const(place),
+        };
+        if is_const {
+            self.sema.err(self.file, span, "cannot assign to constant");
+        }
+    }
+
+    /// Whether the local that `lhs` projects fields, elements or payloads
+    /// of is a constant, or the pointer it reaches them through is.
+    fn root_is_const(&self, mut lhs: ExprId) -> bool {
+        let mut projected = false;
+        loop {
+            match &self.sema.files[self.file.0 as usize].ast.expr(lhs).kind {
+                ExprKind::Field { base, .. }
+                | ExprKind::Index { base, .. }
+                | ExprKind::UnwrapOptional(base) => (lhs, projected) = (*base, true),
+                ExprKind::Ident(n) => {
+                    return match self.lookup_local(n) {
+                        Some(LocalEntry::Runtime { id, ty, .. }) => match self.sema.types.get(ty) {
+                            TypeKind::Pointer(p) if projected => p.is_const,
+                            _ => !self.locals[id.0 as usize].is_var,
+                        },
+                        Some(LocalEntry::Comptime(_)) => true,
+                        _ => false,
+                    };
+                }
+                _ => return false,
+            }
+        }
+    }
+
+    /// Whether `place` is a constant: a local not declared `var`, a `const`
+    /// global, memory reached through a `*const` pointer, or a comptime-known value.
+    fn place_is_const(&self, e: &HirExpr) -> bool {
+        match &e.kind {
+            HirExprKind::Int(_)
+            | HirExprKind::Bool(_)
+            | HirExprKind::Float(_)
+            | HirExprKind::Null
+            | HirExprKind::ErrorCode(_)
+            | HirExprKind::ConstData { .. }
+            | HirExprKind::ConstAggregate { .. } => true,
+            _ => self.place_attrs(e).is_const,
+        }
+    }
+
     fn coerce_hir(&mut self, expr: HirExpr, dst_ty: TypeId) -> HirExpr {
         if expr.ty == dst_ty || expr.ty == TypeId::NORETURN || dst_ty == TypeId::VOID {
             return expr;
         }
         let span = expr.span;
+        if let Some(q) = self.discarded_qualifier(expr.ty, dst_ty) {
+            let (dst, src) = (
+                self.sema.types.type_name(dst_ty),
+                self.sema.types.type_name(expr.ty),
+            );
+            let msg = format!("expected type `{dst}`, found `{src}`");
+            let note = vec![(span, format!("cast discards {q} qualifier"))];
+            self.sema.err_with_notes(self.file, span, &msg, note);
+        }
         if expr.ty == TypeId::UNDEFINED {
             return HirExpr {
                 kind: HirExprKind::Undef,

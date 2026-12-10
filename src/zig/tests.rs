@@ -3816,6 +3816,73 @@ pub fn main() void {
 }
 
 #[test]
+fn an_assignment_needs_a_variable_and_a_coercion_keeps_const() {
+    let errs = compile_errors(
+        r#"
+var g: u8 = 1;
+const k: u8 = 2;
+fn f(c: *const u8, n: u8) void {
+    const q: *u8 = c;
+    q.* = n;
+    n = 3;
+}
+pub fn main() void {
+    const x: u8 = 1;
+    x = 2;
+    k = 3;
+    const s: []const u8 = "abc";
+    s[0] = 1;
+    for (s) |*c| c.* = 'z';
+    f(&g, x);
+}
+"#,
+    );
+    let msgs: alloc::vec::Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+    assert_eq!(
+        msgs,
+        [
+            "cannot assign to constant",
+            "cannot assign to constant",
+            "cannot assign to constant",
+            "cannot assign to constant",
+            "expected type `*u8`, found `*const u8`",
+            "cannot assign to constant"
+        ],
+        "{errs:?}"
+    );
+    assert_eq!(errs[4].notes[0].message, "cast discards const qualifier");
+}
+
+#[test]
+fn variables_and_mutable_pointers_take_assignments() {
+    run_zig_both(
+        r#"
+var g: u8 = 1;
+const S = struct { a: u8, b: [2]u8 };
+fn set(p: *S, v: u8) void {
+    p.a = v;
+    p.b[1] = v;
+}
+pub fn main() u8 {
+    var s: S = .{ .a = 0, .b = .{ 0, 0 } };
+    set(&s, 4);
+    var empty: []u8 = &[_]u8{};
+    empty = &.{};
+    var buf = [_]u8{ 1, 2 };
+    const m: []u8 = &buf;
+    m[0] = 7;
+    const c: *const u8 = &g;
+    @constCast(c).* = 9;
+    var a: u8, var b: u8 = .{ 1, 2 };
+    a, b = .{ b, a };
+    return s.a + s.b[1] + @as(u8, @intCast(empty.len)) + buf[0] + g + a - b;
+}
+"#,
+        4 + 4 + 7 + 9 + 1,
+    );
+}
+
+#[test]
 fn a_while_loop_with_a_comptime_false_condition_skips_its_body() {
     run_zig_both(
         r#"

@@ -306,6 +306,8 @@ pub enum ContainerMember {
 #[derive(Debug, Clone)]
 pub struct TestDecl {
     pub name: Option<String>,
+    /// Named by a declaration (`test foo {}`) rather than a string.
+    pub is_decltest: bool,
     pub body: ExprId,
     pub span: Span,
 }

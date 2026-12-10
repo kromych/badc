@@ -38,6 +38,8 @@ pub struct HirProgram {
 #[derive(Debug, Clone)]
 pub struct HirTest {
     pub name: String,
+    /// The name Zig's test runner reports: `<namespace>.test.<name>`.
+    pub fqn: String,
     pub fn_id: FnId,
 }
 

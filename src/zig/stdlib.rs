@@ -25,6 +25,11 @@ pub fn builtin_source(target: Target, test_mode: bool, mode: BuildMode) -> Strin
     };
     let mode_name = mode.as_enum_name();
     let is_test = if test_mode { "true" } else { "false" };
+    let test_fns = if test_mode {
+        "pub var test_functions: []const @import(\"std\").builtin.TestFn = &.{};\n"
+    } else {
+        ""
+    };
 
     format!(
         r#"
@@ -140,7 +145,7 @@ pub const abi: Abi = .{abi_tag};
 pub const target: Target = .{{ .os = os, .cpu = cpu, .abi = abi }};
 pub const mode: OptimizeMode = .{mode_name};
 pub const is_test: bool = {is_test};
-pub const single_threaded: bool = true;
+{test_fns}pub const single_threaded: bool = true;
 pub const link_libc: bool = true;
 pub const zig_version: SemanticVersion = .{{ .major = 0, .minor = 17, .patch = 0 }};
 pub const zig_backend: CompilerBackend = .other;
@@ -360,6 +365,10 @@ pub const builtin = struct {
     pub const StackTrace = struct {
         index: usize,
         instruction_addresses: []usize,
+    };
+    pub const TestFn = struct {
+        name: []const u8,
+        func: *const fn () anyerror!void,
     };
     pub const SourceLocation = struct {
         module: [:0]const u8 = "root",

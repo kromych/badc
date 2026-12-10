@@ -207,6 +207,9 @@ pub(crate) struct FrontEnd {
     /// `--zig-test-filter=<substr>`: run only tests whose name contains `<substr>`.
     #[cfg(feature = "zig")]
     pub(crate) zig_test_filter: Option<String>,
+    /// `--zig-test-runner=<path>`: the root module of a `--zig-test` build.
+    #[cfg(feature = "zig")]
+    pub(crate) zig_test_runner: Option<String>,
     /// `--zig-mode=<debug|release-safe|release-fast|release-small>`: build mode exposed via `@import("builtin").mode`.
     #[cfg(feature = "zig")]
     pub(crate) zig_mode: Option<String>,
@@ -1965,6 +1968,10 @@ impl Parser {
             #[cfg(feature = "zig")]
             s if s.starts_with("--zig-test-filter=") => {
                 front.zig_test_filter = Some(s["--zig-test-filter=".len()..].to_string());
+            }
+            #[cfg(feature = "zig")]
+            s if s.starts_with("--zig-test-runner=") => {
+                front.zig_test_runner = Some(s["--zig-test-runner=".len()..].to_string());
             }
             #[cfg(feature = "zig")]
             "--zig-mode" => {

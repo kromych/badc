@@ -70,6 +70,8 @@ pub struct SemaConfig {
     /// The contents `@embedFile` names, by the embedding file and the path
     /// as written there.
     pub embedded_files: BTreeMap<(FileId, String), Vec<u8>>,
+    /// The root file of the module whose tests a test runner `root` runs.
+    pub main_module: Option<FileId>,
 }
 
 /// Where a call is written: the caller's file and the call's span. A root
@@ -318,7 +320,7 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
     let root_cid = sema.ensure_file_container(root_file);
 
     let mut entry_fn = None;
-    if !sema.config.test_mode {
+    if !sema.config.test_mode || sema.config.main_module.is_some() {
         // Resolve `main` if present in root container.
         if let Some(binding) = sema.resolve_container_decl(root_cid, "main") {
             match binding {
@@ -339,7 +341,9 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
     // run, its exported declarations are analyzed, and in test mode the tests
     // of the main module's namespaces join the suite. Scanning and function
     // bodies create more namespaces.
-    let main_files = sema.main_module_files(root_file);
+    let main_root = sema.config.main_module.unwrap_or(root_file);
+    sema.ensure_file_container(main_root);
+    let main_files = sema.main_module_files(main_root);
     let mut scanned = 0usize;
     let mut cursor = 0usize;
     loop {
@@ -359,6 +363,8 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
             break;
         }
     }
+
+    sema.fill_test_functions();
 
     // Finalize layouts for every instantiated container before lowering to HIR/IR.
     let mut cidx = 0usize;
@@ -1205,24 +1211,99 @@ impl Sema {
         files
     }
 
+    /// Each test of `cid` joins the suite under its fully qualified name, as
+    /// Zig names it: `<namespace>.test.<name>`, `<namespace>.decltest.<name>`
+    /// or `<namespace>.test_<i>` for the i-th unnamed one, which a filter
+    /// does not select.
     fn analyze_container_tests(&mut self, cid: ContainerId) {
         let file = self.containers[cid.0 as usize].file;
+        let ns = self.types.type_name(self.containers[cid.0 as usize].ty);
         let members = self.containers[cid.0 as usize].members.clone();
+        let mut unnamed = 0;
         for m in &members {
             if let ContainerMember::Test(td) = m {
-                let tname = td
-                    .name
-                    .clone()
-                    .unwrap_or_else(|| format!("test_{}", self.hir_tests.len()));
+                let fqn = match &td.name {
+                    Some(n) if td.is_decltest => format!("{ns}.decltest.{n}"),
+                    Some(n) => format!("{ns}.test.{n}"),
+                    None => {
+                        unnamed += 1;
+                        format!("{ns}.test_{}", unnamed - 1)
+                    }
+                };
                 if let Some(ref flt) = self.config.test_filter
                     && td.name.is_some()
-                    && !tname.contains(flt.as_str())
+                    && !fqn.contains(flt.as_str())
                 {
                     continue;
                 }
-                self.branch_scope(|s| s.analyze_test_decl(file, cid, tname, td.body, td.span));
+                let tname = td
+                    .name
+                    .clone()
+                    .unwrap_or_else(|| format!("test_{}", unnamed - 1));
+                self.branch_scope(|s| s.analyze_test_decl(file, cid, tname, fqn, td.body, td.span));
             }
         }
+    }
+
+    /// With a test runner as `root`, `builtin.test_functions` lists the
+    /// suite, as Zig's compiler sets it once every test is analyzed.
+    fn fill_test_functions(&mut self) {
+        if self.config.main_module.is_none() {
+            return;
+        }
+        let Some(&builtin) = self.config.named_modules.get("builtin") else {
+            return;
+        };
+        let Some(gi) =
+            (self.hir_globals.iter()).position(|g| g.file == builtin && g.name == "test_functions")
+        else {
+            return;
+        };
+        let (file, span, slice_ty) = {
+            let g = &self.hir_globals[gi];
+            (g.file, g.span, g.ty)
+        };
+        let test_fn_ty = match self.types.get(slice_ty) {
+            TypeKind::Pointer(p) if p.size == PtrSize::Slice => p.child,
+            _ => return,
+        };
+        let TypeKind::Struct(info) = self.types.get(test_fn_ty).clone() else {
+            return;
+        };
+        let mut vals = Vec::new();
+        for t in self.hir_tests.clone() {
+            let mut fields = Vec::new();
+            for f in &info.fields {
+                let v = match f.name.as_str() {
+                    "name" => {
+                        let lit = self.string_literal(t.fqn.clone().into_bytes());
+                        self.coerce_comptime(file, span, lit, f.ty).val
+                    }
+                    "func" => ComptimeVal::Ptr(ComptimePtr::Fn(t.fn_id)),
+                    _ => ComptimeVal::Undef,
+                };
+                fields.push(v);
+            }
+            vals.push(ComptimeVal::Struct(fields));
+        }
+        let arr_ty = self.types.intern_array(vals.len() as u64, test_fn_ty, None);
+        let val = ComptimeVal::Slice {
+            len: vals.len(),
+            ptr: ComptimePtr::Const {
+                val: Box::new(ComptimeVal::Array(vals)),
+                ty: arr_ty,
+            },
+        };
+        let (mut bytes, mut relocs) = (Vec::new(), Vec::new());
+        serialize_comptime(
+            &self.types,
+            &self.heap,
+            slice_ty,
+            &val,
+            &mut bytes,
+            &mut relocs,
+        );
+        self.hir_globals[gi].init = HirGlobalInit::Bytes { bytes, relocs };
     }
 
     fn analyze_test_decl(
@@ -1230,6 +1311,7 @@ impl Sema {
         file: FileId,
         cid: ContainerId,
         name: String,
+        fqn: String,
         body_expr: ExprId,
         span: Span,
     ) {
@@ -1271,7 +1353,7 @@ impl Sema {
             span,
         );
         self.hir_fns[fn_id.0 as usize] = hir_fn;
-        self.hir_tests.push(HirTest { name, fn_id });
+        self.hir_tests.push(HirTest { name, fqn, fn_id });
     }
 
     /// The type of a function with prototype `proto`. A parameter declared

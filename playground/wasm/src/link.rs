@@ -405,6 +405,7 @@ fn compile_zig(
     opts.embedded_files = embedded_files;
 
     let graph = ModuleGraph {
+        main_module: None,
         files,
         named_modules,
         relative_imports,

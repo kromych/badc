@@ -839,7 +839,12 @@ Zig options (the `zig` feature; `.zig` inputs are Zig sources):
                            standard library.
   --zig-dep=<name>=<path>  Bind `@import(\"<name>\")` to a Zig root file.
   --zig-test               Synthesize a `main` that runs every `test` block.
-  --zig-test-filter=<pat>  Run only `test` blocks whose name matches <pat>.
+  --zig-test-filter=<pat>  Run only `test` blocks whose fully qualified name
+                           (`<file>.test.<name>`) contains <pat>.
+  --zig-test-runner=<path> The root module of a --zig-test build, which runs
+                           the tests through `builtin.test_functions`; with
+                           --zig-std, Zig's `compiler/test_runner.zig` is the
+                           default.
   --zig-mode=<mode>        Build mode (`debug`, `release-safe`, `release-fast`,
                            `release-small`) exposed via `@import(\"builtin\")`."
     };

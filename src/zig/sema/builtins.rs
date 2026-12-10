@@ -1587,7 +1587,7 @@ impl Sema {
                 return;
             }
         };
-        // TODO: a second name for an exported symbol needs an alias.
+        // TODO(#2553): a second name for an exported symbol needs an alias.
         if *is_exported && *link_name != name {
             let msg =
                 format!("`{link_name}` is exported already; a second name `{name}` is unsupported");

@@ -28,6 +28,7 @@ fn config() -> SemaConfig {
         named_modules: BTreeMap::new(),
         relative_imports: BTreeMap::new(),
         embedded_files: BTreeMap::new(),
+        main_module: None,
     }
 }
 

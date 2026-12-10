@@ -208,6 +208,54 @@ test "delta skipped" {
     );
 }
 
+/// `--zig-test-runner` makes the runner the root module, and its `main`
+/// runs the user's tests through `builtin.test_functions`, under the names
+/// Zig gives them.
+#[test]
+fn zig_test_runner_flag_roots_the_build_at_the_runner() {
+    let dir = TempDir::new("badc-cli-zig-test-runner");
+    let src = dir.join("suite.zig");
+    std::fs::write(&src, "test \"ok\" {}\ntest \"bad\" { return error.Bad; }\n").unwrap();
+    let runner = dir.join("runner.zig");
+    std::fs::write(
+        &runner,
+        r#"
+const std = @import("std");
+const builtin = @import("builtin");
+pub fn main() u8 {
+    var rc: u8 = 0;
+    for (builtin.test_functions) |t| {
+        std.debug.print("{s}\n", .{t.name});
+        t.func() catch {
+            rc += 10;
+        };
+        rc += 1;
+    }
+    return rc;
+}
+"#,
+    )
+    .unwrap();
+    let bin = exe_path(&dir, "suite");
+    let out = badc()
+        .arg("--zig-test")
+        .arg(format!("--zig-test-runner={}", runner.display()))
+        .arg(&src)
+        .arg("-o")
+        .arg(&bin)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "compile failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let run = Command::new(&bin).output().unwrap();
+    assert_eq!(run.status.code(), Some(12));
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(stderr, "suite.test.ok\nsuite.test.bad\n");
+}
+
 #[test]
 fn zig_deps_modes_and_no_stdlib() {
     let dir = TempDir::new("badc-cli-zig-deps");

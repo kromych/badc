@@ -231,6 +231,25 @@ fn compile_zig_sources(cli: &Cli, zig_sources: &[String], stdin: &StdinSource) -
         named_modules.insert(String::from("std"), sid);
     }
 
+    // As `zig test` does, a test runner is the `root` module and runs the
+    // tests of the main module, the user's.
+    let mut main_module = None;
+    if let Some(runner) = test_runner_path(cli) {
+        let runner = runner.to_string_lossy();
+        let rid = load_one(
+            &runner,
+            String::from("root"),
+            file_name(&runner),
+            &mut files,
+            &mut file_texts,
+            &mut file_dirs,
+            &mut path_to_id,
+            &mut queue,
+        );
+        named_modules.insert(String::from("root"), rid);
+        main_module = Some(root_id);
+    }
+
     // Recursively discover relative `@import("...zig")` and `@embedFile("...")`.
     while let Some(fid) = queue.pop_front() {
         let (imps, embeds) = collect_ast_imports(&files[fid.0 as usize].ast);
@@ -304,6 +323,7 @@ fn compile_zig_sources(cli: &Cli, zig_sources: &[String], stdin: &StdinSource) -
     }
 
     let graph = ModuleGraph {
+        main_module,
         files,
         named_modules,
         relative_imports,
@@ -553,6 +573,32 @@ fn link_zig_image(cli: &Cli, zig_sources: &[String], inputs: Inputs, stdin: &Std
     };
     obj.source = first.clone();
     super::native_link::link_image_with_prebuilt(cli, inputs, stdin, vec![obj], Some(first));
+}
+
+/// The test runner of a `--zig-test` build: `--zig-test-runner`, or with
+/// `--zig-std` the runner of that Zig library, `compiler/test_runner.zig`.
+fn test_runner_path(cli: &Cli) -> Option<PathBuf> {
+    if !cli.front.zig_test {
+        return None;
+    }
+    if let Some(ref p) = cli.front.zig_test_runner {
+        return Some(PathBuf::from(p));
+    }
+    let std_dir = PathBuf::from(cli.front.zig_std.as_ref()?);
+    let std_dir = if std_dir.is_file() {
+        std_dir.parent()?.to_path_buf()
+    } else {
+        std_dir
+    };
+    let runner = std_dir.parent()?.join("compiler").join("test_runner.zig");
+    if !runner.is_file() {
+        eprint_diagnostic(format!(
+            "badc: error: no Zig test runner at `{}`; name one with --zig-test-runner=<path>",
+            runner.display()
+        ));
+        std::process::exit(1);
+    }
+    Some(runner)
 }
 
 /// The name of the file at `path`, the module-relative path of a module's root.

@@ -141,6 +141,9 @@ pub struct ModuleGraph {
     pub files: Vec<SourceFile>,
     pub named_modules: BTreeMap<String, FileId>,
     pub relative_imports: BTreeMap<(FileId, String), FileId>,
+    /// In test mode with a test runner as `root`, the root file of the
+    /// module whose tests the runner runs; none: the root's own.
+    pub main_module: Option<FileId>,
 }
 
 /// A graph of one module, `source`, named `root`.
@@ -158,6 +161,7 @@ pub fn root_graph(source: &str) -> Result<ModuleGraph, Vec<ZigError>> {
         files: vec![root],
         named_modules,
         relative_imports: BTreeMap::new(),
+        main_module: None,
     })
 }
 
@@ -182,6 +186,7 @@ pub fn analyze_graph(
         named_modules: graph.named_modules,
         relative_imports: graph.relative_imports,
         embedded_files: opts.embedded_files.clone(),
+        main_module: graph.main_module,
     };
     analyze(graph.files, config)
 }
@@ -240,10 +245,10 @@ pub fn compile_source_with_options(
 
 /// Compile a pre-parsed multi-file Zig `ModuleGraph` into a `badc::Program`.
 pub fn compile_graph(graph: ModuleGraph, opts: &CompileOptions) -> Result<Program, Vec<ZigError>> {
+    // A test runner in the graph is the program's `main`.
+    let test_mode = opts.test_mode && graph.main_module.is_none();
     let hir = analyze_graph(graph, opts)?;
-    let lower = LowerOptions {
-        test_mode: opts.test_mode,
-    };
+    let lower = LowerOptions { test_mode };
     Ok(lower_to_program(&hir, opts.target, lower))
 }
 

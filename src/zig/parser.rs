@@ -350,6 +350,7 @@ impl Parser {
     fn parse_test_decl(&mut self) -> TestDecl {
         let start = self.span();
         self.bump(); // 'test'
+        let is_decltest = matches!(self.peek(), TokenKind::Ident(_));
         let name = match self.peek().clone() {
             TokenKind::StringLit(bytes) => {
                 self.bump();
@@ -364,6 +365,7 @@ impl Parser {
         let body = self.parse_block(None);
         TestDecl {
             name,
+            is_decltest,
             body,
             span: start.merge(self.prev_span()),
         }

@@ -5489,3 +5489,52 @@ fn the_upstream_builtin_gives_the_output_and_link_modes() {
         );
     }
 }
+
+/// With a test runner as `root`, as `zig test` arranges it, the runner's
+/// `main` is the entry point and `builtin.test_functions` lists the main
+/// module's tests under the names Zig gives them; a filter matches those
+/// names and does not drop an unnamed test.
+#[test]
+fn a_test_runner_root_runs_the_main_module_tests() {
+    let runner = r#"
+const builtin = @import("builtin");
+pub fn main() u8 {
+    var rc: u8 = 0;
+    for (builtin.test_functions) |t| {
+        if (t.func()) |_| {} else |_| rc += 100;
+        rc += @intCast(t.name.len);
+    }
+    return rc;
+}
+"#;
+    let user = r#"
+test "a" {}
+test "bb" { return error.X; }
+test {}
+fn f() void {}
+test f {}
+"#;
+    for (filter, expected) in [(None, 137), (Some("decltest"), 20)] {
+        let mut graph = root_graph(runner).expect("parse the runner");
+        let main = FileId(graph.files.len() as u32);
+        graph.files.push(SourceFile {
+            name: "root".into(),
+            path: "t.zig".into(),
+            sub_path: "t.zig".into(),
+            ast: parse(user).expect("parse the tests"),
+            line_map: LineMap::new(user),
+        });
+        graph.main_module = Some(main);
+        let opts = CompileOptions::default()
+            .with_test_mode(true)
+            .with_test_filter(filter.map(String::from));
+        let prog = compile_graph(graph, &opts).unwrap_or_else(|e| {
+            panic!("test runner compile failed:\n{}", format_errors(user, &e));
+        });
+        assert_eq!(Vm::new(prog.clone()).run().expect("VM failed"), expected);
+        assert_eq!(
+            i64::from(jit_run(&prog, &[]).expect("JIT failed")),
+            expected
+        );
+    }
+}

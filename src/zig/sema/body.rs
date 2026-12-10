@@ -4497,7 +4497,7 @@ impl<'a> FnAnalyzer<'a> {
                 let iter_lid = self.sema.fresh_label();
                 self.scopes[outer_scope_idx].inline_continue_label = Some(iter_lid);
                 self.scopes.push(Scope::new());
-                if let (Some(cap), Some(val)) = (capture, cap_val)
+                if let (Some(cap), Some(val)) = (capture, cap_val.clone())
                     && cap.name != "_"
                 {
                     self.bind_local(cap.name.clone(), LocalEntry::Comptime(val));
@@ -4528,7 +4528,14 @@ impl<'a> FnAnalyzer<'a> {
                     break;
                 }
                 if let Some(ce) = cont_expr {
+                    self.scopes.push(Scope::new());
+                    if let (Some(cap), Some(val)) = (capture, cap_val)
+                        && cap.name != "_"
+                    {
+                        self.bind_local(cap.name.clone(), LocalEntry::Comptime(val));
+                    }
                     let ch = self.check_expr(ce, None);
+                    self.scopes.pop();
                     if !matches!(ch.kind, HirExprKind::Void) {
                         stmts.push(HirStmt::Expr(ch));
                     }
@@ -4575,6 +4582,9 @@ impl<'a> FnAnalyzer<'a> {
 
         let cond_raw = self.check_expr(cond_expr, None);
         let mut err_else_local: Option<LocalId> = None;
+        // The continue expression sees the payload capture, so a capturing
+        // arm checks it in the capture's scope.
+        let mut cont = None;
         let (cond_bool, body_wrapped) = match self.sema.types.get(cond_raw.ty).clone() {
             TypeKind::Optional(inner_ty) => {
                 // `while (opt) |val| : (cont) body` or `while (opt) |*ptr| : (cont) body`
@@ -4683,6 +4693,7 @@ impl<'a> FnAnalyzer<'a> {
                     });
                 }
                 let body = self.check_expr(body_expr, None);
+                cont = cont_expr.map(|ce| Box::new(self.check_expr(ce, None)));
                 self.scopes.pop();
                 bstmts.push(HirStmt::Expr(body));
                 (
@@ -4799,6 +4810,7 @@ impl<'a> FnAnalyzer<'a> {
                     });
                 }
                 let body = self.check_expr(body_expr, None);
+                cont = cont_expr.map(|ce| Box::new(self.check_expr(ce, None)));
                 self.scopes.pop();
                 bstmts.push(HirStmt::Expr(body));
                 (
@@ -4822,7 +4834,7 @@ impl<'a> FnAnalyzer<'a> {
             }
         };
 
-        let cont = cont_expr.map(|ce| Box::new(self.check_expr(ce, None)));
+        let cont = cont.or_else(|| cont_expr.map(|ce| Box::new(self.check_expr(ce, None))));
         let popped = self.scopes.pop().unwrap();
         let else_hir = else_expr.map(|ee| {
             if let (Some(ec), Some(eloc)) = (else_capture, err_else_local)

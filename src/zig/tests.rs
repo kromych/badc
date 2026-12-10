@@ -1772,3 +1772,31 @@ pub fn main() u8 {
         42,
     );
 }
+
+#[test]
+fn a_while_continue_expression_sees_the_payload_capture() {
+    run_zig_both(
+        r#"
+fn next(s: []const u8, from: usize) ?usize {
+    var k = from;
+    while (k < s.len) : (k += 1) {
+        if (s[k] == ',') return k - from;
+    }
+    return null;
+}
+pub fn main() u8 {
+    const s = "ab,cde,f,";
+    var i: usize = 0;
+    var n: u8 = 0;
+    while (next(s, i)) |len| : (i += len + 1) {
+        n = n * 10 + @as(u8, @intCast(len));
+    }
+    var m: u8 = 0;
+    comptime var it: ?u8 = 0;
+    inline while (it) |v| : (it = if (v < 2) v + 1 else null) m += 10;
+    return n - 231 + m + 12;
+}
+"#,
+        42,
+    );
+}

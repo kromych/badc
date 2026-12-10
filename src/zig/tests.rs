@@ -3326,3 +3326,68 @@ pub fn main() u8 {
         0,
     );
 }
+
+#[test]
+fn a_comptime_field_of_a_run_time_tuple_is_comptime_known() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+fn size(args: anytype) usize {
+    const T = @field(args, "0");
+    return @sizeOf(T);
+}
+fn name(buf: []u8, args: anytype) []const u8 {
+    _ = buf;
+    return @typeName(args[0]);
+}
+pub fn main() u8 {
+    var buf: [4]u8 = undefined;
+    var r: u8 = @intCast(size(.{u16}) + size(.{u32}) * 10);
+    if (!std.mem.eql(u8, name(&buf, .{u32}), "u32")) r += 100;
+    return r;
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn std_fmt_formats_every_kind_of_value() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+const E = enum { a, b };
+const U = union(enum) { i: i32, f: bool };
+const P = struct { x: i32, y: ?u8, e: E };
+const F = struct {
+    v: u8,
+    pub fn format(self: F, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        try w.print("F<{d}>", .{self.v});
+    }
+};
+fn check(comptime f: []const u8, args: anytype, want: []const u8) u8 {
+    var buf: [256]u8 = undefined;
+    const s = std.fmt.bufPrint(&buf, f, args) catch return 1;
+    return @intFromBool(!std.mem.eql(u8, s, want));
+}
+pub fn main() u8 {
+    var v: @Vector(3, u8) = .{ 1, 2, 3 };
+    _ = &v;
+    const s: []const u16 = &.{ 7, 8 };
+    const o: ?i32 = null;
+    const eu: anyerror!u8 = error.Bad;
+    var r: u8 = 0;
+    r += check("{any} {any}", .{ v, s }, "{ 1, 2, 3 } { 7, 8 }");
+    r += check("{any} {?} {any}", .{ o, @as(?i32, 4), eu }, "null 4 error.Bad");
+    r += check("{} {t} {d}", .{ E.a, E.b, E.b }, ".a b 1");
+    r += check("{any}", .{P{ .x = -1, .y = 5, .e = .b }}, ".{ .x = -1, .y = 5, .e = .b }");
+    r += check("{any} {f} {any}", .{ U{ .i = 3 }, F{ .v = 9 }, .{ 1, true } }, ".{ .i = 3 } F<9> .{ 1, true }");
+    r += check("{} {d:.2} {e} {}", .{ 1.5, 2.0, 1.5, 1e-7 }, "1.5 2.00 1.5e0 0.0000001");
+    r += check("{d:^5}|{x}|{any:2}", .{ 7, "hi", [2]u8{ 1, 2 } }, "  7  |6869|{  1,  2 }");
+    r += check("{} {} {any}", .{ u8, {}, error.Oops }, "u8 void error.Oops");
+    return r;
+}
+"#,
+        0,
+    );
+}

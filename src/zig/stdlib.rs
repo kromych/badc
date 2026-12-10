@@ -2445,71 +2445,232 @@ pub const fmt = struct {
     }
 
     fn formatOne(out: []u8, spec: []const u8, val: anytype) BufPrintError!usize {
-        var fill: u8 = ' ';
-        var align_dir: u8 = 0;
-        var width: usize = 0;
-        if (mem.indexOfScalar(u8, spec, ':')) |colon| {
-            var si = colon + 1;
-            if (si + 1 < spec.len and (spec[si + 1] == '<' or spec[si + 1] == '>' or spec[si + 1] == '^')) {
-                fill = spec[si];
-                align_dir = spec[si + 1];
-                si += 2;
-            } else if (si < spec.len and (spec[si] == '<' or spec[si] == '>' or spec[si] == '^')) {
-                align_dir = spec[si];
-                si += 1;
-            } else if (si < spec.len and spec[si] == '0') {
-                fill = '0';
-            }
-            while (si < spec.len and spec[si] >= '0' and spec[si] <= '9') : (si += 1) {
-                width = width * 10 + (spec[si] - '0');
-            }
-        }
-        var raw_buf: [256]u8 = undefined;
-        const raw_len = try formatRaw(&raw_buf, spec, val);
-        const total = if (width > raw_len) width else raw_len;
-        if (total > out.len) return error.NoSpaceLeft;
-        const pad = total - raw_len;
-        if (align_dir == '<') {
-            if (raw_len > 0) @memcpy(out[0..raw_len], raw_buf[0..raw_len]);
-            if (pad > 0) @memset(out[raw_len..total], fill);
-        } else {
-            if (pad > 0) @memset(out[0..pad], fill);
-            if (raw_len > 0) @memcpy(out[pad..total], raw_buf[0..raw_len]);
-        }
-        return total;
+        const colon = mem.indexOfScalar(u8, spec, ':');
+        const conv = if (colon) |k| spec[0..k] else spec;
+        const opts = if (colon) |k| spec[k + 1 ..] else spec[spec.len..];
+        return formatValue(out, conv, opts, val, 3);
     }
 
-    fn formatRaw(out: []u8, spec: []const u8, val: anytype) BufPrintError!usize {
+    fn stripPrefix(conv: []const u8, ch: u8) []const u8 {
+        return if (conv.len > 0 and conv[0] == ch) conv[1..] else conv;
+    }
+
+    /// `val` as `std.Io.Writer.printValue` writes it: `conv` is the
+    /// placeholder's conversion and `opts` its fill, alignment, width and
+    /// precision, which apply to each scalar of an aggregate.
+    fn formatValue(out: []u8, conv: []const u8, opts: []const u8, val: anytype, depth: usize) BufPrintError!usize {
+        const T = @TypeOf(val);
+        const one: u8 = if (conv.len == 1) conv[0] else 0;
+        const any = mem.eql(u8, conv, "any");
+        switch (@typeInfo(T)) {
+            .@"struct", .@"union", .@"enum", .@"opaque" => if (@hasDecl(T, "format")) {
+                if (one == 'f') {
+                    var w = Io.Writer.fixed(out);
+                    val.format(&w) catch return error.NoSpaceLeft;
+                    return w.end;
+                }
+            },
+            .pointer, .optional => if (one == '*') return formatAddress(out, val),
+            else => {},
+        }
+        switch (@typeInfo(T)) {
+            .int, .float, .bool => return formatPadded(out, conv, opts, val),
+            // The conversion is known only at run time: every branch takes a run-time type.
+            .comptime_int => return formatPadded(out, conv, opts, @as(if (val < 0) i128 else u128, val)),
+            .comptime_float => return formatPadded(out, conv, opts, @as(f64, val)),
+            .void => return formatPadded(out, "s", opts, @as([]const u8, "void")),
+            .null => return formatPadded(out, "s", opts, @as([]const u8, "null")),
+            .type => return formatPadded(out, "s", opts, @as([]const u8, @typeName(val))),
+            .enum_literal => return joinOut(out, ".", @tagName(val)),
+            .error_set => return joinOut(out, "error.", @errorName(val)),
+            .@"enum" => |e| {
+                if (one == 'd' or one == 'x' or one == 'X' or one == 'b' or one == 'o' or one == 'c') {
+                    return formatPadded(out, conv, opts, @intFromEnum(val));
+                }
+                inline for (e.field_names) |name| {
+                    if (val == @field(T, name)) {
+                        if (one == 't') return formatPadded(out, "s", opts, @as([]const u8, name));
+                        return joinOut(out, ".", name);
+                    }
+                }
+                const n = try copyOut(out, "@fromBackingInt(");
+                const m = n + try formatPadded(out[n..], "d", "", @intFromEnum(val));
+                return m + try copyOut(out[m..], ")");
+            },
+            .optional => {
+                if (val) |p| return formatValue(out, stripPrefix(conv, '?'), opts, p, depth);
+                return formatPadded(out, "s", opts, @as([]const u8, "null"));
+            },
+            .error_union => {
+                if (val) |p| {
+                    return formatValue(out, stripPrefix(conv, '!'), opts, p, depth);
+                } else |err| {
+                    return formatValue(out, "", opts, err, depth);
+                }
+            },
+            .pointer => |p| switch (p.size) {
+                .one => switch (@typeInfo(p.child)) {
+                    .array => |a| return formatValue(out, conv, opts, @as([]const a.child, val), depth),
+                    .@"enum", .@"union", .@"struct" => return formatValue(out, conv, opts, val.*, depth),
+                    else => return formatAddress(out, val),
+                },
+                .many, .c => {
+                    if (p.child == u8 and (p.size == .c or p.sentinel_ptr != null)) {
+                        if (one == 's' or one == 'x' or one == 'X') {
+                            return formatBytes(out, conv, opts, mem.span(@as([*:0]const u8, @ptrCast(val))));
+                        }
+                    }
+                    return formatAddress(out, val);
+                },
+                .slice => {
+                    if (p.child == u8 and !any) return formatBytes(out, conv, opts, val);
+                    return formatList(out, conv, opts, val, depth);
+                },
+            },
+            .array => |a| {
+                if (a.child == u8 and !any) return formatBytes(out, conv, opts, &val);
+                return formatList(out, conv, opts, &val, depth);
+            },
+            .vector => |v| {
+                const arr: [v.len]v.child = val;
+                return formatList(out, conv, opts, &arr, depth);
+            },
+            .@"struct" => |s| {
+                if (depth == 0) return copyOut(out, ".{ ... }");
+                var n = try copyOut(out, ".{");
+                inline for (s.field_names, 0..) |name, i| {
+                    n += try copyOut(out[n..], if (i == 0) " " else ", ");
+                    if (!s.is_tuple) n += try joinOut(out[n..], ".", name ++ " = ");
+                    n += try formatValue(out[n..], "any", opts, @field(val, name), depth - 1);
+                }
+                return n + try copyOut(out[n..], " }");
+            },
+            .@"union" => |u| {
+                if (depth == 0) return copyOut(out, ".{ ... }");
+                if (u.tag_type != null) {
+                    const Tag = u.tag_type.?;
+                    const tag: Tag = val;
+                    var n = try joinOut(out, ".{ .", @tagName(tag));
+                    n += try copyOut(out[n..], " = ");
+                    inline for (u.field_names) |name| {
+                        if (tag == @field(Tag, name)) {
+                            n += try formatValue(out[n..], "any", opts, @field(val, name), depth - 1);
+                        }
+                    }
+                    return n + try copyOut(out[n..], " }");
+                }
+                if (u.layout == .auto) return copyOut(out, ".{ ... }");
+                if (u.field_names.len == 0) return copyOut(out, ".{}");
+                var n = try copyOut(out, ".{ ");
+                inline for (u.field_names, 1..) |name, i| {
+                    n += try joinOut(out[n..], ".", name ++ " = ");
+                    n += try formatValue(out[n..], "any", opts, @field(val, name), depth - 1);
+                    n += try copyOut(out[n..], if (i < u.field_names.len) ", " else " }");
+                }
+                return n;
+            },
+            else => return 0,
+        }
+    }
+
+    fn formatList(out: []u8, conv: []const u8, opts: []const u8, items: anytype, depth: usize) BufPrintError!usize {
+        if (depth == 0) return copyOut(out, "{ ... }");
+        var n = try copyOut(out, "{ ");
+        for (items, 0..) |item, i| {
+            if (i > 0) n += try copyOut(out[n..], ", ");
+            n += try formatValue(out[n..], conv, opts, item, depth - 1);
+        }
+        return n + try copyOut(out[n..], " }");
+    }
+
+    /// Bytes as text, or as hexadecimal digit pairs for `x` and `X`.
+    fn formatBytes(out: []u8, conv: []const u8, opts: []const u8, s: []const u8) BufPrintError!usize {
+        if (conv.len == 1 and (conv[0] == 'x' or conv[0] == 'X')) {
+            const digits = if (conv[0] == 'x') "0123456789abcdef" else "0123456789ABCDEF";
+            if (2 * s.len > out.len) return error.NoSpaceLeft;
+            for (s, 0..) |b, i| {
+                out[2 * i] = digits[b >> 4];
+                out[2 * i + 1] = digits[b & 15];
+            }
+            return 2 * s.len;
+        }
+        return formatPadded(out, "s", opts, s);
+    }
+
+    /// `T@address` for a pointer to `T`; an optional pointer names its pointer type.
+    fn formatAddress(out: []u8, val: anytype) BufPrintError!usize {
+        switch (@typeInfo(@TypeOf(val))) {
+            .pointer => |p| {
+                const addr = if (p.size == .slice) @intFromPtr(val.ptr) else @intFromPtr(val);
+                const n = try joinOut(out, @typeName(p.child), "@");
+                return n + try formatPadded(out[n..], "x", "", addr);
+            },
+            .optional => |o| if (@typeInfo(o.child) == .pointer) {
+                const addr: usize = if (val) |p| @intFromPtr(p) else 0;
+                const n = try joinOut(out, @typeName(o.child), "@");
+                return n + try formatPadded(out[n..], "x", "", addr);
+            } else return 0,
+            else => return 0,
+        }
+    }
+
+    fn joinOut(out: []u8, a: []const u8, b: []const u8) BufPrintError!usize {
+        const n = try copyOut(out, a);
+        return n + try copyOut(out[n..], b);
+    }
+
+    /// A scalar or text written by `formatRaw`, padded to the width of `opts`.
+    fn formatPadded(out: []u8, conv: []const u8, opts: []const u8, val: anytype) BufPrintError!usize {
+        var fill: u8 = ' ';
+        var align_dir: u8 = '>';
+        var width: usize = 0;
+        var si: usize = 0;
+        if (si + 1 < opts.len and (opts[si + 1] == '<' or opts[si + 1] == '>' or opts[si + 1] == '^')) {
+            fill = opts[si];
+            align_dir = opts[si + 1];
+            si += 2;
+        } else if (si < opts.len and (opts[si] == '<' or opts[si] == '>' or opts[si] == '^')) {
+            align_dir = opts[si];
+            si += 1;
+        } else if (si < opts.len and opts[si] == '0') {
+            fill = '0';
+        }
+        while (si < opts.len and opts[si] >= '0' and opts[si] <= '9') : (si += 1) {
+            width = width * 10 + (opts[si] - '0');
+        }
+        const len = try formatRaw(out, conv, opts, val);
+        if (width <= len) return len;
+        if (width > out.len) return error.NoSpaceLeft;
+        const pad = width - len;
+        const left: usize = switch (align_dir) {
+            '<' => 0,
+            '^' => pad / 2,
+            else => pad,
+        };
+        if (left > 0) {
+            mem.copyBackwards(u8, out[left .. left + len], out[0..len]);
+            @memset(out[0..left], fill);
+        }
+        if (pad > left) @memset(out[left + len .. width], fill);
+        return width;
+    }
+
+    fn formatRaw(out: []u8, conv: []const u8, opts: []const u8, val: anytype) BufPrintError!usize {
         const T = @TypeOf(val);
         const info = @typeInfo(T);
-        if (info == .pointer) {
-            if (info.pointer.size == .slice and info.pointer.child == u8) {
-                if (val.len > out.len) return error.NoSpaceLeft;
-                if (val.len > 0) @memcpy(out[0..val.len], val);
-                return val.len;
-            }
-            if (info.pointer.size == .one and @typeInfo(info.pointer.child) == .array) {
-                const a = @typeInfo(info.pointer.child).array;
-                if (a.child == u8) {
-                    const sl: []const u8 = val;
-                    if (sl.len > out.len) return error.NoSpaceLeft;
-                    if (sl.len > 0) @memcpy(out[0..sl.len], sl);
-                    return sl.len;
-                }
-            }
-        }
+        if (info == .pointer) return copyOut(out, val);
         if (info == .int or info == .comptime_int) {
             var base: u8 = 10;
             var case: Case = .lower;
-            if (spec.len > 0) {
-                if (spec[0] == 'x') base = 16;
-                if (spec[0] == 'X') {
+            if (conv.len > 0) {
+                if (conv[0] == 'x') base = 16;
+                if (conv[0] == 'X') {
                     base = 16;
                     case = .upper;
                 }
-                if (spec[0] == 'b') base = 2;
-                if (spec[0] == 'o') base = 8;
-                if (spec[0] == 'c') {
+                if (conv[0] == 'b') base = 2;
+                if (conv[0] == 'o') base = 8;
+                if (conv[0] == 'c') {
                     if (out.len < 1) return error.NoSpaceLeft;
                     out[0] = @intCast(val);
                     return 1;
@@ -2517,19 +2678,8 @@ pub const fmt = struct {
             }
             return formatIntBuf(out, val, base, case, .{});
         }
-        if (info == .bool) {
-            const s = if (val) "true" else "false";
-            if (s.len > out.len) return error.NoSpaceLeft;
-            @memcpy(out[0..s.len], s);
-            return s.len;
-        }
-        if (info == .@"enum") {
-            const s = @tagName(val);
-            if (s.len > out.len) return error.NoSpaceLeft;
-            @memcpy(out[0..s.len], s);
-            return s.len;
-        }
-        if (info == .float or info == .comptime_float) return formatFloat(out, spec, val);
+        if (info == .bool) return copyOut(out, if (val) "true" else "false");
+        if (info == .float or info == .comptime_float) return formatFloat(out, conv, opts, val);
         return 0;
     }
 
@@ -2541,18 +2691,18 @@ pub const fmt = struct {
 
     /// `val` in decimal (`d`) or scientific notation, with the digits of a
     /// precision `.N` or else the fewest that read back as `val`.
-    fn formatFloat(out: []u8, spec: []const u8, val: anytype) BufPrintError!usize {
+    fn formatFloat(out: []u8, conv: []const u8, opts: []const u8, val: anytype) BufPrintError!usize {
         const T = @TypeOf(val);
         const v: f64 = val;
         if (v != v) return copyOut(out, "nan");
         if (v == math.inf(f64)) return copyOut(out, "inf");
         if (v == -math.inf(f64)) return copyOut(out, "-inf");
-        const decimal = spec.len > 0 and spec[0] == 'd';
+        const decimal = !(conv.len > 0 and conv[0] == 'e');
         var prec: ?usize = null;
-        if (mem.indexOfScalar(u8, spec, '.')) |dot| {
+        if (mem.indexOfScalar(u8, opts, '.')) |dot| {
             var p: usize = 0;
             var i = dot + 1;
-            while (i < spec.len and spec[i] >= '0' and spec[i] <= '9') : (i += 1) p = p * 10 + (spec[i] - '0');
+            while (i < opts.len and opts[i] >= '0' and opts[i] <= '9') : (i += 1) p = p * 10 + (opts[i] - '0');
             prec = p;
         }
         var tmp: [400]u8 = undefined;

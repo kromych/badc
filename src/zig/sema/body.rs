@@ -694,6 +694,21 @@ impl<'a> FnAnalyzer<'a> {
             ExprKind::Field { base, name } if name == "len" && self.local_has_array_len(*base) => {
                 false
             }
+            // A `comptime` field is read from the type; the evaluator decides.
+            ExprKind::Field { base, .. } if self.local_has_comptime_field(*base) => false,
+            ExprKind::Index { base, index } if self.local_has_comptime_field(*base) => {
+                self.expr_references_runtime_local(*index)
+            }
+            ExprKind::BuiltinCall { name, args }
+                if name == "field"
+                    && args
+                        .first()
+                        .is_some_and(|&b| self.local_has_comptime_field(b)) =>
+            {
+                args[1..]
+                    .iter()
+                    .any(|&a| self.expr_references_runtime_local(a))
+            }
             ExprKind::Unary { operand, .. }
             | ExprKind::Deref(operand)
             | ExprKind::UnwrapOptional(operand)
@@ -773,6 +788,21 @@ impl<'a> FnAnalyzer<'a> {
             _ => ty,
         };
         matches!(self.sema.types.get(ty), TypeKind::Array(_))
+    }
+
+    fn local_has_comptime_field(&self, expr_id: ExprId) -> bool {
+        let ExprKind::Ident(n) = &self.sema.files[self.file.0 as usize].ast.expr(expr_id).kind
+        else {
+            return false;
+        };
+        let Some(LocalEntry::Runtime { ty, .. }) = self.lookup_local(n) else {
+            return false;
+        };
+        let ty = match self.sema.types.get(ty) {
+            TypeKind::Pointer(p) if p.size == PtrSize::One => p.child,
+            _ => ty,
+        };
+        matches!(self.sema.types.get(ty), TypeKind::Struct(s) if s.fields.iter().any(|f| f.is_comptime))
     }
 
     fn lvalue_root_is_runtime_local(&self, expr_id: ExprId) -> bool {

@@ -1354,8 +1354,10 @@ impl<'a> FnAnalyzer<'a> {
                 if let Some(binding) = self.sema.lookup_lexical(self.cid, &name, span) {
                     return self.binding_to_hir(binding, target_ty, span);
                 }
-                self.sema
-                    .err(self.file, span, format!("undeclared identifier `{name}`"));
+                if !self.sema.declared_lexically(self.cid, &name) {
+                    let msg = format!("undeclared identifier `{name}`");
+                    self.sema.err(self.file, span, msg);
+                }
                 self.void_expr(span)
             }
             ExprKind::Comptime(inner) => match self.eval_comptime_checked(inner, target_ty, span) {

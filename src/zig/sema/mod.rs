@@ -758,8 +758,15 @@ impl Sema {
                 );
                 return None;
             }
+            let diags = self.diagnostics.len();
             let binding = self.branch_scope(|s| s.analyze_container_decl(cid, decl_id));
             self.containers[cid.0 as usize].resolving.remove(name);
+            if binding.is_none() && self.diagnostics.len() == diags {
+                let file = self.containers[cid.0 as usize].file;
+                let span = self.files[file.0 as usize].ast.decl(decl_id).span;
+                let msg = format!("unable to evaluate the value of `{name}`");
+                self.err_comptime_failed(file, span, &msg);
+            }
             if let Some(ref b) = binding {
                 self.containers[cid.0 as usize]
                     .resolved
@@ -795,6 +802,19 @@ impl Sema {
             {
                 return true;
             }
+        }
+        false
+    }
+
+    /// Whether `name` is declared in `cid` or a container enclosing it: a
+    /// lookup that fails then failed in its declaration, which reported it.
+    pub fn declared_lexically(&mut self, cid: ContainerId, name: &str) -> bool {
+        let mut cur = Some(cid);
+        while let Some(c) = cur {
+            if self.container_has_decl(c, name) {
+                return true;
+            }
+            cur = self.containers[c.0 as usize].parent;
         }
         false
     }

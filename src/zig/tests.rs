@@ -2674,3 +2674,24 @@ pub fn main() u8 {
         );
     }
 }
+
+#[test]
+fn a_container_constant_that_cannot_be_evaluated_is_reported_at_its_declaration() {
+    let errs = compile_errors(
+        r#"
+const low: u8 = @truncate(@as(f32, 1.0));
+pub fn main() u8 {
+    return low;
+}
+"#,
+    );
+    assert!(
+        errs.iter()
+            .any(|e| e.message.contains("unable to evaluate the value of `low`")),
+        "{errs:?}"
+    );
+    assert!(
+        !errs.iter().any(|e| e.message.contains("undeclared")),
+        "{errs:?}"
+    );
+}

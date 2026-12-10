@@ -616,7 +616,9 @@ impl Sema {
                     };
                     return EvalFlow::Value(cv);
                 }
-                self.err(file, span, format!("undeclared identifier `{name}`"));
+                if !self.declared_lexically(cid, &name) {
+                    self.err(file, span, format!("undeclared identifier `{name}`"));
+                }
                 EvalFlow::Err
             }
             ExprKind::ErrorValue(name) => {

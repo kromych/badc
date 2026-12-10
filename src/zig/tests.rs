@@ -4938,3 +4938,37 @@ pub fn main() u8 {
         42,
     );
 }
+
+/// `@compileLog` fails the build at its first call, with what each call
+/// analyzed printed, once per call: a speculative evaluation that is taken
+/// back prints nothing.
+#[test]
+fn compile_log_fails_the_build_with_what_it_printed() {
+    let errs = compile_errors(
+        r#"
+const E = enum { a, b };
+fn g(comptime T: type) void {
+    @compileLog(T);
+}
+pub fn main() void {
+    var r: u8 = 3;
+    _ = &r;
+    @compileLog(@TypeOf(1), 2 + 3);
+    const x = comptime blk: {
+        @compileLog(E.b, "hi", .{ 1, true });
+        break :blk 5;
+    };
+    @compileLog(x, r);
+    g(u16);
+}
+"#,
+    );
+    assert_eq!(errs.len(), 1, "{errs:?}");
+    let want = "found compile log statement\n\nCompile Log Output:\n\
+                @as(type, comptime_int), @as(comptime_int, 5)\n\
+                @as(root.E, .b), @as(*const [2:0]u8, \"hi\"), \
+                @as(struct { comptime comptime_int, comptime bool }, .{ 1, true })\n\
+                @as(comptime_int, 5), @as(u8, [runtime value])\n\
+                @as(type, u16)";
+    assert_eq!(errs[0].message, want);
+}

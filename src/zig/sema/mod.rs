@@ -227,6 +227,8 @@ pub struct Sema {
     /// The innermost expression whose comptime evaluation failed, kept
     /// while the evaluations enclosing it fail too.
     pub comptime_stop: Option<(FileId, Span)>,
+    /// What each `@compileLog` analyzed printed, at its call.
+    pub compile_logs: Vec<(FileId, Span, String)>,
     /// The name the container expression `(file, expr)` takes when it is
     /// instantiated next: its declaration's, or its function's with arguments.
     pub container_name_hint: Option<(FileId, ExprId, String)>,
@@ -296,6 +298,7 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
         typeof_operand: false,
         call_stack: Vec::new(),
         comptime_stop: None,
+        compile_logs: Vec::new(),
         container_name_hint: None,
         comptime_switches: Vec::new(),
         type_info_ty: None,
@@ -360,6 +363,19 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
         cidx += 1;
     }
 
+    // Zig fails a build that analyzed a `@compileLog`, at the first one,
+    // with what each printed.
+    if let Some(&(file, span, _)) = sema.compile_logs.first() {
+        let out: Vec<String> = (sema.compile_logs.iter())
+            .map(|(_, _, l)| l.clone())
+            .collect();
+        let msg = format!(
+            "found compile log statement\n\nCompile Log Output:\n{}",
+            out.join("\n")
+        );
+        sema.diagnostics.truncate(31);
+        sema.err(file, span, msg);
+    }
     if !sema.diagnostics.is_empty() {
         return Err(sema.diagnostics);
     }
@@ -382,7 +398,32 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
     })
 }
 
+/// The reports made so far, which a speculative analysis that fails takes
+/// back.
+#[derive(Debug, Clone, Copy)]
+pub struct Checkpoint {
+    diags: usize,
+    logs: usize,
+}
+
 impl Sema {
+    pub fn checkpoint(&self) -> Checkpoint {
+        Checkpoint {
+            diags: self.diagnostics.len(),
+            logs: self.compile_logs.len(),
+        }
+    }
+
+    /// Whether an error was reported after `cp`.
+    pub fn reported_since(&self, cp: Checkpoint) -> bool {
+        self.diagnostics.len() > cp.diags
+    }
+
+    pub fn rollback(&mut self, cp: Checkpoint) {
+        self.diagnostics.truncate(cp.diags);
+        self.compile_logs.truncate(cp.logs);
+    }
+
     /// The tuple type with `fields`: equal to every tuple with the same field
     /// types and comptime field values, as Zig's InternPool keys tuple types.
     pub fn intern_tuple(&mut self, fields: Vec<StructFieldInfo>) -> TypeId {
@@ -1426,9 +1467,9 @@ impl Sema {
             let ParamType::Expr(te) = ty else {
                 return None;
             };
-            let diags = self.diagnostics.len();
+            let cp = self.checkpoint();
             let pty = self.eval_type_expr(key.file, key.container, &env, te);
-            self.diagnostics.truncate(diags);
+            self.rollback(cp);
             if is_comptime || pty.is_none_or(|t| self.comptime_only(t)) {
                 return None;
             }

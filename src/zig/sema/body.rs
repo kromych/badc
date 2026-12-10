@@ -291,7 +291,7 @@ impl<'a> FnAnalyzer<'a> {
             return None;
         }
         let env = self.current_comptime_env();
-        let diags = self.sema.diagnostics.len();
+        let cp = self.sema.checkpoint();
         let mut frame = super::eval::EvalFrame::new(&env);
         let site = EvalSite {
             file: self.file,
@@ -302,9 +302,9 @@ impl<'a> FnAnalyzer<'a> {
             .sema
             .eval_comptime_builtin(site, &mut frame, name, args, None)
         {
-            Some(cv) if !cv.val.holds_runtime() && self.sema.diagnostics.len() == diags => Some(cv),
+            Some(cv) if !cv.val.holds_runtime() && !self.sema.reported_since(cp) => Some(cv),
             _ => {
-                self.sema.diagnostics.truncate(diags);
+                self.sema.rollback(cp);
                 None
             }
         }
@@ -369,12 +369,12 @@ impl<'a> FnAnalyzer<'a> {
     /// Evaluate `expr` in a comptime scope, which reports any value it cannot know.
     /// The comptime value of `expr` when it has one, reporting nothing otherwise.
     fn speculate_comptime(&mut self, expr: ExprId) -> Option<TypedComptime> {
-        let diags = self.sema.diagnostics.len();
+        let cp = self.sema.checkpoint();
         self.sema.comptime_stop = None;
         match self.eval_comptime_live(expr, None) {
-            Some(cv) if !cv.val.holds_runtime() && self.sema.diagnostics.len() == diags => Some(cv),
+            Some(cv) if !cv.val.holds_runtime() && !self.sema.reported_since(cp) => Some(cv),
             _ => {
-                self.sema.diagnostics.truncate(diags);
+                self.sema.rollback(cp);
                 None
             }
         }
@@ -633,9 +633,9 @@ impl<'a> FnAnalyzer<'a> {
         if self.expr_references_runtime_local(dest) {
             return None;
         }
-        let diags = self.sema.diagnostics.len();
+        let cp = self.sema.checkpoint();
         let v = self.eval_comptime_live(dest, None);
-        self.sema.diagnostics.truncate(diags);
+        self.sema.rollback(cp);
         let v = v?;
         let slot_ptr = |p: &ComptimePtr| matches!(p, ComptimePtr::Slot { .. });
         match &v.val {
@@ -654,7 +654,7 @@ impl<'a> FnAnalyzer<'a> {
             return None;
         }
         let env = self.current_comptime_env();
-        let saved_diags = self.sema.diagnostics.len();
+        let cp = self.sema.checkpoint();
         let (file, cid) = (self.file, self.cid);
         let res = (self.sema).comptime_scope(false, |s| {
             s.eval_comptime_expr(file, cid, &env, expr, target_ty)
@@ -662,11 +662,9 @@ impl<'a> FnAnalyzer<'a> {
         // A speculative evaluation that reports anything, or whose value has a
         // run-time part, leaves the expression to runtime analysis.
         match res {
-            Some(cv) if !cv.val.holds_runtime() && self.sema.diagnostics.len() == saved_diags => {
-                Some(cv)
-            }
+            Some(cv) if !cv.val.holds_runtime() && !self.sema.reported_since(cp) => Some(cv),
             _ => {
-                self.sema.diagnostics.truncate(saved_diags);
+                self.sema.rollback(cp);
                 None
             }
         }

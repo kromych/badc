@@ -3280,10 +3280,10 @@ impl Sema {
         let env: BTreeMap<_, _> = (names.into_iter().zip(prior))
             .filter_map(|(n, v)| Some((n?, v.clone())))
             .collect();
-        let (diags, stop) = (self.diagnostics.len(), self.comptime_stop);
+        let (cp, stop) = (self.checkpoint(), self.comptime_stop);
         let ty = self.eval_type_expr(key.file, key.container, &env, te);
-        if self.diagnostics.len() > diags {
-            self.diagnostics.truncate(diags);
+        if self.reported_since(cp) {
+            self.rollback(cp);
             self.comptime_stop = stop;
             return None;
         }

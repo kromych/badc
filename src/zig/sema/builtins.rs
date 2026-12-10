@@ -243,7 +243,25 @@ impl Sema {
                 }
                 Some(TypedComptime::new(TypeId::VOID, ComptimeVal::Void))
             }
-            "setRuntimeSafety" | "setFloatMode" | "branchHint" | "prefetch" | "compileLog" => {
+            "setRuntimeSafety" | "setFloatMode" | "branchHint" | "prefetch" => {
+                Some(TypedComptime::new(TypeId::VOID, ComptimeVal::Void))
+            }
+            "compileLog" => {
+                let mut out = Vec::with_capacity(args.len());
+                for &a in args {
+                    let text = match self.arg_val(file, cid, frame, a, None) {
+                        Some(v) => {
+                            format!(
+                                "@as({}, {})",
+                                self.types.type_name(v.ty),
+                                self.comptime_text(&v)
+                            )
+                        }
+                        None => String::from("[unresolved]"),
+                    };
+                    out.push(text);
+                }
+                self.compile_logs.push((file, span, out.join(", ")));
                 Some(TypedComptime::new(TypeId::VOID, ComptimeVal::Void))
             }
             "compileError" => {
@@ -1217,20 +1235,20 @@ impl Sema {
                 self.fn_type_loops.insert(key.clone());
             } else {
                 let env = self.containers[key.container.0 as usize].captured.clone();
-                let saved_diags = self.diagnostics.len();
+                let cp = self.checkpoint();
                 let res = self.resolve_fn_proto_type(key.file, key.container, &env, &fdecl.proto);
                 self.fn_types_resolving.remove(&key);
                 if self.fn_type_loops.remove(&key) {
-                    self.diagnostics.truncate(saved_diags);
+                    self.rollback(cp);
                     let name = fdecl.proto.name.as_deref().unwrap_or("fn");
                     let msg = format!("dependency loop: the type of `{name}` names `{name}`");
                     self.err(key.file, fdecl.span, msg);
-                } else if self.diagnostics.len() == saved_diags {
+                } else if !self.reported_since(cp) {
                     if let Some(fty) = res {
                         return TypedComptime::new(fty, ComptimeVal::FnTemplate(key));
                     }
                 } else {
-                    self.diagnostics.truncate(saved_diags);
+                    self.rollback(cp);
                 }
             }
         }
@@ -1466,6 +1484,86 @@ impl Sema {
                 TypedComptime::new(dst, val.val)
             }
             _ => TypedComptime::new(dst, val.val),
+        }
+    }
+
+    /// `v` as Zig's `@compileLog` prints a value.
+    fn comptime_text(&self, v: &TypedComptime) -> String {
+        let list = |items: Vec<String>| match items.is_empty() {
+            true => String::from(".{}"),
+            false => format!(".{{ {} }}", items.join(", ")),
+        };
+        match (&v.val, self.types.get(v.ty)) {
+            (ComptimeVal::RuntimeValue, _) => String::from("[runtime value]"),
+            (ComptimeVal::Undef, _) => String::from("undefined"),
+            (ComptimeVal::Void, _) => String::from("{}"),
+            (ComptimeVal::Null | ComptimeVal::Optional(None), _) => String::from("null"),
+            (ComptimeVal::Bool(b), _) => format!("{b}"),
+            (ComptimeVal::Int(i), TypeKind::Enum(e)) => {
+                match e.fields.iter().find(|f| f.value == *i) {
+                    Some(f) => format!(".{}", f.name),
+                    None => format!("@enumFromInt({i})"),
+                }
+            }
+            (ComptimeVal::Int(i), _) => format!("{i}"),
+            (ComptimeVal::BigInt(b), _) => format!("{b}"),
+            (ComptimeVal::Float(f), _) => format!("{f}"),
+            (ComptimeVal::Type(t), _) => self.types.type_name(*t),
+            (ComptimeVal::EnumLiteral(n), _) => format!(".{n}"),
+            (ComptimeVal::Error(c) | ComptimeVal::ErrorUnion(Err(c)), _) => {
+                let name = self.errors_list.get((*c as usize).wrapping_sub(1));
+                format!("error.{}", name.map_or("?", |n| n.as_str()))
+            }
+            (ComptimeVal::Optional(Some(p)), TypeKind::Optional(c)) => {
+                self.comptime_text(&TypedComptime::new(*c, (**p).clone()))
+            }
+            (ComptimeVal::ErrorUnion(Ok(p)), TypeKind::ErrorUnion { payload, .. }) => {
+                self.comptime_text(&TypedComptime::new(*payload, (**p).clone()))
+            }
+            (ComptimeVal::Bytes(b), _) => format!("{:?}", String::from_utf8_lossy(b)),
+            (
+                ComptimeVal::Array(e) | ComptimeVal::Vector(e),
+                TypeKind::Array(ArrayTypeInfo { child, .. }),
+            )
+            | (
+                ComptimeVal::Array(e) | ComptimeVal::Vector(e),
+                TypeKind::Vector(VectorTypeInfo { child, .. }),
+            ) => {
+                let items = e
+                    .iter()
+                    .map(|x| self.comptime_text(&TypedComptime::new(*child, x.clone())));
+                list(items.collect())
+            }
+            (ComptimeVal::Struct(vals), TypeKind::Struct(s)) => {
+                let items = (s.fields.iter().zip(vals)).map(|(f, x)| {
+                    let t = self.comptime_text(&TypedComptime::new(f.ty, x.clone()));
+                    if s.is_tuple {
+                        t
+                    } else {
+                        format!(".{} = {t}", f.name)
+                    }
+                });
+                list(items.collect())
+            }
+            (
+                ComptimeVal::Union {
+                    field_idx, payload, ..
+                },
+                TypeKind::Union(u),
+            ) => match u.fields.get(*field_idx) {
+                Some(f) => {
+                    let t = self.comptime_text(&TypedComptime::new(f.ty, (**payload).clone()));
+                    format!(".{{ .{} = {t} }}", f.name)
+                }
+                None => String::from(".{}"),
+            },
+            (ComptimeVal::Ptr(_) | ComptimeVal::Slice { .. }, TypeKind::Pointer(_)) => {
+                match v.val.as_bytes(&self.heap) {
+                    Some(b) => format!("{:?}", String::from_utf8_lossy(&b)),
+                    None => String::from("[pointer]"),
+                }
+            }
+            _ => String::from("[value]"),
         }
     }
 

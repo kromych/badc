@@ -1148,28 +1148,44 @@ pub fn deserialize_comptime(types: &TypeTable, ty: TypeId, bytes: &[u8]) -> Opti
     }
 }
 
-/// Convert IEEE 754 `f64` to IEEE 754 binary16 (`f16`) bits.
+/// IEEE 754 binary16 (`f16`) bits of `v`, rounded to nearest, ties to even.
 pub fn f64_to_f16_bits(v: f64) -> u16 {
-    let f = v as f32;
-    let bits = f.to_bits();
-    let sign = ((bits >> 16) & 0x8000) as u16;
-    let exp = ((bits >> 23) & 0xFF) as i32;
-    let frac = bits & 0x7FFFFF;
-    if exp == 255 {
-        return sign | 0x7C00 | if frac != 0 { 0x0200 } else { 0 };
+    let bits = v.to_bits();
+    let sign = ((bits >> 48) & 0x8000) as u16;
+    let exp = ((bits >> 52) & 0x7FF) as i32;
+    let frac = bits & ((1u64 << 52) - 1);
+    if exp == 0x7FF {
+        let nan = if frac != 0 {
+            0x0200 | ((frac >> 42) as u16 & 0x03FF)
+        } else {
+            0
+        };
+        return sign | 0x7C00 | nan;
     }
-    let new_exp = exp - 127 + 15;
-    if new_exp >= 31 {
+    let e = exp - 1023;
+    if exp == 0 || e < -25 {
+        return sign;
+    }
+    if e > 15 {
         return sign | 0x7C00;
     }
-    if new_exp <= 0 {
-        if new_exp < -10 {
-            return sign;
-        }
-        let m = (frac | 0x800000) >> (14 - new_exp);
-        return sign | (m as u16);
-    }
-    sign | ((new_exp as u16) << 10) | ((frac >> 13) as u16)
+    // Below 2^-14 the result is subnormal, in units of 2^-24.
+    let (shift, biased) = match e {
+        ..-14 => ((28 - e) as u32, 0),
+        _ => (42, (e + 15) as u32),
+    };
+    let mant = frac | (1u64 << 52);
+    let (kept, rem, half) = (
+        mant >> shift,
+        mant & ((1u64 << shift) - 1),
+        1u64 << (shift - 1),
+    );
+    let rounded = kept + u64::from(rem > half || (rem == half && kept & 1 == 1));
+    let h = match biased {
+        0 => rounded as u32,
+        b => (b << 10) + rounded as u32 - (1 << 10),
+    };
+    sign | h.min(0x7C00) as u16
 }
 
 /// Convert IEEE 754 binary16 (`f16`) bits to `f64`.

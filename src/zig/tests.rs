@@ -2285,3 +2285,25 @@ pub fn main() u8 {
         42,
     );
 }
+
+#[test]
+fn f16_constants_round_to_nearest_even() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var d: f64 = 0.3;
+    _ = &d;
+    const h: f16 = 0.3;
+    const from_d: f16 = @floatCast(d);
+    if (@as(u16, @bitCast(h)) != 0x34cd or h != from_d) return 1;
+    if (@as(u16, @bitCast(@as(f16, 65519.0))) != 0x7bff) return 2;
+    if (@as(u16, @bitCast(@as(f16, 65520.0))) != 0x7c00) return 3;
+    if (@as(u16, @bitCast(@as(f16, 2.98023223876953125e-8))) != 0) return 4;
+    if (@as(u16, @bitCast(@as(f16, 2.99e-8))) != 1) return 5;
+    if (@as(u16, @bitCast(@as(f16, 6.1e-5))) != 0x03ff) return 6;
+    return 42;
+}
+"#,
+        42,
+    );
+}

@@ -2609,3 +2609,21 @@ pub fn main() u8 {
         42,
     );
 }
+
+#[test]
+fn a_comptime_int_outside_the_i64_range_takes_i128_at_run_time() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+pub fn main() u8 {
+    const k = -170141183460469231731687303715884105728;
+    const m = 0x7fff_ffff_ffff_ffff_ffff;
+    var buf: [96]u8 = undefined;
+    const s = std.fmt.bufPrint(&buf, "{} {x}", .{ k, m }) catch return 1;
+    if (!std.mem.eql(u8, s, "-170141183460469231731687303715884105728 7fffffffffffffffffff")) return 2;
+    return 42;
+}
+"#,
+        42,
+    );
+}

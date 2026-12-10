@@ -708,7 +708,10 @@ impl<'a> FnAnalyzer<'a> {
                 let raw_ty = explicit_ty
                     .or_else(|| init_hir.as_ref().map(|h| h.ty))
                     .unwrap_or(TypeId::VOID);
-                let ty = self.sema.default_runtime_type(raw_ty);
+                let ty = match &init_hir {
+                    Some(h) if explicit_ty.is_none() => self.runtime_type_of(h),
+                    _ => self.sema.default_runtime_type(raw_ty),
+                };
 
                 let init_coerced = init_hir.map(|h| self.coerce_hir(h, ty));
                 if vd.name == "_" {
@@ -876,8 +879,8 @@ impl<'a> FnAnalyzer<'a> {
                                 self.bind_local(name.clone(), LocalEntry::Comptime(cv.clone()));
                                 continue;
                             }
-                            let dst_ty = explicit_ty
-                                .unwrap_or_else(|| self.sema.default_runtime_type(elem_expr.ty));
+                            let dst_ty =
+                                explicit_ty.unwrap_or_else(|| self.runtime_type_of(&elem_expr));
                             let val = self.coerce_hir(elem_expr, dst_ty);
                             if name == "_" {
                                 out.push(HirStmt::Expr(val));
@@ -1717,7 +1720,7 @@ impl<'a> FnAnalyzer<'a> {
                 return h;
             }
             let inner = self.check_expr(operand, inner_target);
-            let child_ty = self.sema.default_runtime_type(inner.ty);
+            let child_ty = self.runtime_type_of(&inner);
             let inner = self.coerce_hir(inner, child_ty);
             let is_const = ptr_target.is_some_and(
                 |t| matches!(self.sema.types.get(t), TypeKind::Pointer(p) if p.is_const),
@@ -1848,6 +1851,17 @@ impl<'a> FnAnalyzer<'a> {
                 }
                 self.void_expr(span)
             }
+        }
+    }
+
+    /// The run-time type of `h`: `i64` for a `comptime_int`, `i128` when
+    /// its value needs one, `f64` for a `comptime_float`.
+    fn runtime_type_of(&self, h: &HirExpr) -> TypeId {
+        match h.kind {
+            HirExprKind::Int(v) if h.ty == TypeId::COMPTIME_INT && i64::try_from(v).is_err() => {
+                TypeId::I128
+            }
+            _ => self.sema.default_runtime_type(h.ty),
         }
     }
 
@@ -3660,7 +3674,7 @@ impl<'a> FnAnalyzer<'a> {
                     continue;
                 }
                 let mut h = self.check_expr(ae, p_expected);
-                let final_ty = p_expected.unwrap_or_else(|| self.sema.default_runtime_type(h.ty));
+                let final_ty = p_expected.unwrap_or_else(|| self.runtime_type_of(&h));
                 h = self.coerce_hir(h, final_ty);
                 ct_env.insert(
                     pname,
@@ -3732,7 +3746,7 @@ impl<'a> FnAnalyzer<'a> {
         for (i, &ae) in arg_exprs.iter().enumerate() {
             let expected = param_tys.get(i).copied();
             let h = self.check_expr(ae, expected);
-            let dst = expected.unwrap_or_else(|| self.sema.default_runtime_type(h.ty));
+            let dst = expected.unwrap_or_else(|| self.runtime_type_of(&h));
             args.push(self.coerce_hir(h, dst));
         }
         HirExpr {
@@ -3768,7 +3782,7 @@ impl<'a> FnAnalyzer<'a> {
         for (i, &ae) in arg_exprs.iter().enumerate() {
             let expected = param_tys.get(i).copied();
             let h = self.check_expr(ae, expected);
-            let dst = expected.unwrap_or_else(|| self.sema.default_runtime_type(h.ty));
+            let dst = expected.unwrap_or_else(|| self.runtime_type_of(&h));
             args.push(self.coerce_hir(h, dst));
         }
         HirExpr {
@@ -3981,7 +3995,7 @@ impl<'a> FnAnalyzer<'a> {
                 continue;
             }
             let h = self.check_expr(ve, None);
-            let fty = self.sema.default_runtime_type(h.ty);
+            let fty = self.runtime_type_of(&h);
             let h = self.coerce_hir(h, fty);
             sfields.push(StructFieldInfo {
                 name: fname,
@@ -6607,7 +6621,7 @@ impl<'a> FnAnalyzer<'a> {
             let h = self.check_expr(ve, target_ty);
             let bty = match self.scopes[sidx].break_ty {
                 Some(prev) => self.sema.peer_type(prev, h.ty),
-                None => self.sema.default_runtime_type(h.ty),
+                None => self.runtime_type_of(&h),
             };
             self.scopes[sidx].break_ty = Some(bty);
             Box::new(self.coerce_hir(h, bty))

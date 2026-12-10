@@ -4063,12 +4063,20 @@ impl<'a> FnAnalyzer<'a> {
 
             if p_is_comptime {
                 let env = self.current_comptime_env();
-                let cv = self
-                    .sema
+                let diags = self.sema.diagnostics.len();
+                let cv = (self.sema)
                     .eval_comptime_expr(self.file, self.cid, &env, ae, p_expected)
-                    .unwrap_or_else(|| {
-                        TypedComptime::new(p_expected.unwrap_or(TypeId::VOID), ComptimeVal::Void)
-                    });
+                    .filter(|cv| !cv.val.holds_runtime());
+                let Some(cv) = cv else {
+                    if self.sema.diagnostics.len() == diags {
+                        let at = self.sema.files[self.file.0 as usize].ast.expr(ae).span;
+                        let note = "argument to comptime parameter must be comptime-known";
+                        let notes = vec![(at, String::from(note))];
+                        let msg = "unable to resolve comptime value";
+                        self.sema.err_with_notes(self.file, at, msg, notes);
+                    }
+                    return self.void_expr(span);
+                };
                 let coerced = if let Some(et) = p_expected {
                     self.sema.coerce_comptime(self.file, span, cv, et)
                 } else {

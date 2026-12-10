@@ -4254,3 +4254,28 @@ pub fn main() u8 {
         42,
     );
 }
+
+/// A run-time argument to a `comptime` parameter is an error at the
+/// argument, as Zig reports it, not inside the callee.
+#[test]
+fn a_comptime_parameter_needs_a_comptime_known_argument() {
+    let errs = compile_errors(
+        r#"
+fn check(comptime ok: bool) u8 {
+    return if (ok) 1 else 0;
+}
+pub fn main() u8 {
+    var v = true;
+    _ = &v;
+    return check(v);
+}
+"#,
+    );
+    assert_eq!(errs.len(), 1, "{errs:?}");
+    assert_eq!(errs[0].message, "unable to resolve comptime value");
+    let notes: Vec<&str> = errs[0].notes.iter().map(|n| n.message.as_str()).collect();
+    assert_eq!(
+        notes,
+        ["argument to comptime parameter must be comptime-known"]
+    );
+}

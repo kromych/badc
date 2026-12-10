@@ -2578,6 +2578,23 @@ impl Sema {
         base: TypedComptime,
         idx: usize,
     ) -> EvalFlow {
+        // A single-item pointer to a tuple indexes the tuple.
+        if let TypeKind::Pointer(p) = self.types.get(base.ty).clone()
+            && p.size == PtrSize::One
+        {
+            self.ensure_type_laid_out(p.child);
+            if matches!(self.types.get(p.child), TypeKind::Struct(s) if s.is_tuple) {
+                let val = match base.val {
+                    ComptimeVal::RuntimeValue => ComptimeVal::RuntimeValue,
+                    ref v => match self.read_comptime_ptr(v, p.child) {
+                        Some(v) => v,
+                        None => return EvalFlow::Err,
+                    },
+                };
+                let tuple = TypedComptime::new(p.child, val);
+                return self.eval_comptime_index(file, span, tuple, idx);
+            }
+        }
         let elem_ty = match self.types.get(base.ty) {
             TypeKind::Array(a) => a.child,
             TypeKind::Vector(v) => v.child,

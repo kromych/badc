@@ -4620,3 +4620,23 @@ pub fn main() u8 {
         42,
     );
 }
+
+/// Indexing a single-item pointer to a tuple indexes the tuple.
+#[test]
+fn indexing_a_pointer_to_a_tuple_reads_a_field() {
+    run_zig_both(
+        r#"
+const Tuple = struct { u64, *const u32 };
+pub fn main() u8 {
+    const foo: *const Tuple = &.{ @intCast(12345), @ptrFromInt(0x1000) };
+    if (@TypeOf(foo[0]) != u64 or foo[0] != 12345) return 1;
+    if (@intFromPtr(foo[1]) != 0x1000) return 2;
+    var t: struct { u8, u16 } = .{ 1, 2 };
+    const p = &t;
+    p[1] += 40;
+    return @intCast(t[1]);
+}
+"#,
+        42,
+    );
+}

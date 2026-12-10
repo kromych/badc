@@ -1762,7 +1762,21 @@ impl<'a> FnAnalyzer<'a> {
                 }
             }
             ExprKind::Index { base, index } => {
-                let b = self.check_expr(base, None);
+                let mut b = self.check_expr(base, None);
+                // A single-item pointer to a tuple indexes the tuple.
+                if let TypeKind::Pointer(p) = self.sema.types.get(b.ty).clone()
+                    && p.size == PtrSize::One
+                {
+                    self.sema.ensure_type_laid_out(p.child);
+                    if matches!(self.sema.types.get(p.child), TypeKind::Struct(s) if s.is_tuple) {
+                        let kind = HirExprKind::Deref(Box::new(b));
+                        b = HirExpr {
+                            kind,
+                            ty: p.child,
+                            span,
+                        };
+                    }
+                }
                 if let Some(bcid) = self.sema.types.container_id_of(b.ty) {
                     self.sema.ensure_container_fields(bcid);
                 }

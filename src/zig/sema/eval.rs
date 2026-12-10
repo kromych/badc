@@ -1095,11 +1095,21 @@ impl Sema {
             other => return other,
         };
         if let ComptimeVal::Slice { len, .. } = base_val.val {
-            let (elem_ty, sent) = match self.types.get(base_val.ty) {
-                TypeKind::Pointer(p) => (p.child, p.sentinel),
-                _ => (TypeId::U8, None),
+            // A `*[N]T` may hold its elements as a slice does.
+            let arr_ty = match self.types.get(base_val.ty).clone() {
+                TypeKind::Pointer(p)
+                    if p.size != PtrSize::Slice
+                        && matches!(self.types.get(p.child), TypeKind::Array(_)) =>
+                {
+                    p.child
+                }
+                TypeKind::Pointer(p) => self.types.intern_array(len as u64, p.child, p.sentinel),
+                _ => self.types.intern_array(len as u64, TypeId::U8, None),
             };
-            let arr_ty = self.types.intern_array(len as u64, elem_ty, sent);
+            let elem_ty = match self.types.get(arr_ty) {
+                TypeKind::Array(a) => a.child,
+                _ => TypeId::U8,
+            };
             if elem_ty == TypeId::U8
                 && let Some(bytes) = base_val.val.as_bytes(&self.heap)
             {

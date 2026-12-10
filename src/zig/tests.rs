@@ -5408,3 +5408,25 @@ pub fn main() u8 {
         42,
     );
 }
+
+/// At comptime, a pointer to an array taken by slicing dereferences to that
+/// array.
+#[test]
+fn a_comptime_sliced_array_pointer_dereferences_to_the_array() {
+    run_zig_both(
+        r#"
+fn readInt(buffer: *const [8]u8) u64 {
+    const v: u64 = @bitCast(buffer.*);
+    return v + @sizeOf(@TypeOf(buffer.*)) - 8;
+}
+fn init(key: *const [16]u8) u64 {
+    return readInt(key[0..8]) +% readInt(key[8..16]);
+}
+const h: u64 = init(&.{ 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0 });
+pub fn main() u8 {
+    return @intCast(h + 39);
+}
+"#,
+        42,
+    );
+}

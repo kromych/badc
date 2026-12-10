@@ -3276,3 +3276,25 @@ pub fn main() u8 {
         0,
     );
 }
+
+#[test]
+fn a_65_to_127_bit_integer_is_extended_from_its_width_when_read() {
+    run_zig_both(
+        r#"
+fn same(a: i96, b: i96) bool {
+    return a == b;
+}
+pub fn main() u8 {
+    var u: u96 = 0x828c84888f7b3d591e6a2c48;
+    _ = &u;
+    const s: i96 = @bitCast(u);
+    var r: u8 = 0;
+    if (!same(s, -0x7d737b777084c2a6e195d3b8)) r |= 1;
+    if (@as(i128, s) != -0x7d737b777084c2a6e195d3b8) r |= 2;
+    if (s >= 0) r |= 4;
+    return r;
+}
+"#,
+        0,
+    );
+}

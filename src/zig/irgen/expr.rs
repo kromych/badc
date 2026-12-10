@@ -291,6 +291,16 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         IrVal::Scalar(v)
     }
 
+    /// The `(lo, hi)` words of the 65- to 128-bit integer of type `ty` at
+    /// `addr`, extended from the type's width as a scalar load is.
+    fn load_int_pair(&mut self, addr: ValueId, ty: TypeId) -> (ValueId, ValueId) {
+        let (lo, hi) = load_i128(&mut self.b, addr);
+        match self.types().int_info(ty) {
+            Some((signed, bits @ 65..128)) => normalize_i128(&mut self.b, lo, hi, signed, bits),
+            _ => (lo, hi),
+        }
+    }
+
     fn as_scalar(&mut self, val: IrVal, ty: TypeId) -> ValueId {
         match val {
             IrVal::Scalar(v) => v,
@@ -1578,7 +1588,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         // 128-bit integer unary op
         if let Some(signed) = self.types().is_128bit_int(ty) {
             let src = self.as_addr(ov, operand.ty);
-            let a = load_i128(&mut self.b, src);
+            let a = self.load_int_pair(src, operand.ty);
             let res = match op {
                 HirUnaryOp::Neg | HirUnaryOp::NegWrap => neg_i128(&mut self.b, a),
                 HirUnaryOp::BitNot => {
@@ -1707,8 +1717,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             let eq_val = if self.types().is_zero_sized(child) {
                 self.b.imm(1)
             } else if let Some(signed) = self.types().is_128bit_int(child) {
-                let av = load_i128(&mut self.b, a_addr);
-                let bv = load_i128(&mut self.b, b_addr);
+                let av = self.load_int_pair(a_addr, child);
+                let bv = self.load_int_pair(b_addr, child);
                 cmp_i128(&mut self.b, BinOp::Eq, av, bv, signed)
             } else {
                 let av = self.load_val_from_addr(a_addr, child);
@@ -1770,7 +1780,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         // 128-bit integer binary op
         if let Some(signed) = self.types().is_128bit_int(lhs.ty) {
             let a_addr = self.as_addr(lv, lhs.ty);
-            let a = load_i128(&mut self.b, a_addr);
+            let a = self.load_int_pair(a_addr, lhs.ty);
             if matches!(op, HirBinOp::Shl | HirBinOp::ShlSat | HirBinOp::Shr) {
                 let amt = if self.types().is_128bit_int(rhs.ty).is_some() {
                     let r_addr = self.as_addr(rv, rhs.ty);
@@ -1790,7 +1800,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 return IrVal::Addr(dst);
             }
             let b_addr = self.as_addr(rv, rhs.ty);
-            let c = load_i128(&mut self.b, b_addr);
+            let c = self.load_int_pair(b_addr, rhs.ty);
             if matches!(
                 op,
                 HirBinOp::Eq
@@ -2156,7 +2166,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 match (src_128, dst_128) {
                     (Some(_), Some(ds)) => {
                         let saddr = self.as_addr(ov, src_ty);
-                        let a = load_i128(&mut self.b, saddr);
+                        let a = self.load_int_pair(saddr, src_ty);
                         let db = self.types().int_info(dst_ty).map(|(_, b)| b).unwrap_or(128);
                         let n = normalize_i128(&mut self.b, a.0, a.1, ds, db);
                         let dst = self.alloc_temp_addr(dst_ty);
@@ -2165,7 +2175,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     }
                     (Some(_), None) => {
                         let saddr = self.as_addr(ov, src_ty);
-                        let a = load_i128(&mut self.b, saddr);
+                        let a = self.load_int_pair(saddr, src_ty);
                         let (ds, db) = self.types().int_info(dst_ty).unwrap_or((false, 64));
                         IrVal::Scalar(normalize_int(&mut self.b, a.0, ds, db))
                     }
@@ -2515,7 +2525,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         let v = self.lower_expr(expr);
         if self.types().is_128bit_int(expr.ty).is_some() {
             let addr = self.as_addr(v, expr.ty);
-            load_i128(&mut self.b, addr)
+            self.load_int_pair(addr, expr.ty)
         } else {
             let sv = self.as_scalar(v, expr.ty);
             let signed = expr.ty == TypeId::COMPTIME_INT

@@ -2161,16 +2161,23 @@ impl Sema {
                 });
             }
             let elems = match count {
-                Some(k) => (self.extract_val_list(&lv.val))
+                Some(k) => (self.seq_elems(&lv))
                     .map(|la| (0..k).flat_map(|_| la.iter().cloned()).collect::<Vec<_>>()),
-                None => (self.extract_val_list(&lv.val))
-                    .zip(self.extract_val_list(&rv.val))
+                None => (self.seq_elems(&lv))
+                    .zip(self.seq_elems(&rv))
                     .map(|(la, lb)| [la, lb].concat()),
             };
             if let Some(la) = elems {
                 let arr_ty = self.types.intern_array(la.len() as u64, elem_ty, sentinel);
                 return EvalFlow::Value(self.array_result(arr_ty, la, by_ptr));
             }
+            let bad = match op == BinaryOp::ArrayCat && self.seq_elems(&lv).is_some() {
+                true => rv.ty,
+                false => lv.ty,
+            };
+            let name = self.types.type_name(bad);
+            self.err(file, span, format!("expected indexable; found `{name}`"));
+            return EvalFlow::Err;
         }
 
         // Equality / inequality (handles types, enums, tagged unions vs enum literals, optionals, ints, floats, bools, errors).

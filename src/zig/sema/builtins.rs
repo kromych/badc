@@ -1313,6 +1313,18 @@ impl Sema {
         TypedComptime::new(ptr_ty, ComptimeVal::Ptr(ptr))
     }
 
+    /// The elements of the sequence `v`; an undefined array or tuple has
+    /// undefined elements.
+    pub fn seq_elems(&mut self, v: &TypedComptime) -> Option<Vec<ComptimeVal>> {
+        self.ensure_type_laid_out(v.ty);
+        let len = match (&v.val, self.types.get(v.ty)) {
+            (ComptimeVal::Undef, TypeKind::Array(a)) => usize::try_from(a.len).ok()?,
+            (ComptimeVal::Undef, TypeKind::Struct(s)) if s.is_tuple => s.fields.len(),
+            (val, _) => return self.extract_val_list(val),
+        };
+        Some(vec![ComptimeVal::Undef; len])
+    }
+
     pub fn extract_val_list(&self, val: &ComptimeVal) -> Option<Vec<ComptimeVal>> {
         match val {
             ComptimeVal::Array(v) | ComptimeVal::Vector(v) | ComptimeVal::Struct(v) => {

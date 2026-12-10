@@ -4446,3 +4446,45 @@ pub fn main() u8 {
         42,
     );
 }
+
+/// `++` and `**` at comptime take an undefined array or tuple as that many
+/// undefined elements, and a concatenation that cannot be evaluated is an
+/// error rather than a `void` value.
+#[test]
+fn comptime_concatenation_takes_undefined_operands() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    const a = comptime blk: {
+        var array = "hello".* ++ @as([5]u8, undefined);
+        array[5..10].* = "world".*;
+        break :blk array;
+    };
+    if (a[0] != 'h' or a[5] != 'w' or a[9] != 'd') return 1;
+    const b = comptime blk: {
+        const arr: [2]u64 = .{ 1, 2 };
+        var seq = @as(struct { u32, u16 }, undefined) ++ arr;
+        seq[0] = 3;
+        seq[1] = 4;
+        break :blk seq;
+    };
+    if (@TypeOf(b) != [4]u64 or b[0] != 3 or b[1] != 4 or b[3] != 2) return 2;
+    const c = comptime @as([2]u8, undefined) ** 3;
+    if (c.len != 6) return 3;
+    return 42;
+}
+"#,
+        42,
+    );
+    let Err(errs) = compile_source(
+        r#"
+pub fn main() u8 {
+    const x = 1 ++ 2;
+    return x;
+}
+"#,
+    ) else {
+        panic!("`1 ++ 2` compiled");
+    };
+    assert!(!errs.is_empty());
+}

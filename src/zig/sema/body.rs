@@ -2616,9 +2616,16 @@ impl<'a> FnAnalyzer<'a> {
             }) else {
                 return self.void_expr(span);
             };
+            let diags = self.sema.diagnostics.len();
             return match self.sema.eval_binary_values(self.file, span, op, lv, rv) {
                 super::eval::EvalFlow::Value(cv) => self.comptime_to_hir(cv, target_ty, span),
-                _ => self.void_expr(span),
+                _ => {
+                    if self.sema.diagnostics.len() == diags {
+                        let msg = "unable to evaluate comptime expression";
+                        self.sema.err_comptime_failed(self.file, span, msg);
+                    }
+                    self.void_expr(span)
+                }
             };
         }
 

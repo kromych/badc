@@ -618,8 +618,6 @@ impl Sema {
             fields_resolved: false,
         });
         self.file_containers.insert(file, cid);
-        // Resolve top-level struct fields if the file has any.
-        self.ensure_container_fields(cid);
         cid
     }
 

@@ -5336,3 +5336,28 @@ pub fn main() u8 {
         42,
     );
 }
+
+/// A file's fields are resolved when its layout is needed, not when it is
+/// imported, so a field may name a declaration that is still resolving in
+/// the importing file.
+#[test]
+fn a_file_struct_field_may_name_its_importer_declaration() {
+    let mut graph =
+        root_graph("const m = @import(\"b\");\npub fn main() u8 {\n    return m.B.x;\n}\n")
+            .expect("parse the root");
+    add_module(&mut graph, "b", "b.zig", "pub const B = @import(\"c\");\n").expect("parse b");
+    add_module(
+        &mut graph,
+        "c",
+        "c.zig",
+        "const B = @import(\"b\").B;\nf: ?*B,\npub const x: u8 = 42;\n",
+    )
+    .expect("parse c");
+    let prog = compile_graph(graph, &CompileOptions::default()).unwrap_or_else(|e| {
+        panic!(
+            "compile failed: {:?}",
+            e.iter().map(|e| &e.message).collect::<Vec<_>>()
+        );
+    });
+    assert_eq!(Vm::new(prog).run().expect("VM failed"), 42);
+}

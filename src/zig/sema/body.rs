@@ -1756,7 +1756,8 @@ impl<'a> FnAnalyzer<'a> {
                     return self.binding_to_hir(binding, target_ty, span);
                 }
                 if !self.sema.declared_lexically(self.cid, &name) {
-                    let msg = format!("undeclared identifier `{name}`");
+                    let msg = int_type_name_error(&name)
+                        .unwrap_or_else(|| format!("undeclared identifier `{name}`"));
                     self.sema.err(self.file, span, msg);
                 }
                 self.void_expr(span)
@@ -2399,7 +2400,7 @@ impl<'a> FnAnalyzer<'a> {
                 span,
             },
             ComptimeVal::BigInt(v) => {
-                // TODO(#2461): runtime integers wider than 128 bits.
+                // TODO(#2491): runtime integers wider than 128 bits.
                 let msg =
                     format!("integer value `{v}` wider than 128 bits at run time is unsupported");
                 self.sema.err(self.file, span, msg);

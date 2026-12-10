@@ -2254,7 +2254,7 @@ impl Sema {
             let msg = if self.types.int_info(ty).is_some() {
                 format!("overflow of integer type `{}`", self.types.type_name(ty))
             } else {
-                // TODO(#2461): comptime integers outside the i128 range.
+                // TODO(#2491): integer literals outside the i128 range.
                 String::from("comptime integer negation outside the i128 range is unsupported")
             };
             self.err(file, span, msg);

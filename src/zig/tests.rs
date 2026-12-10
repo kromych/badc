@@ -1316,6 +1316,40 @@ pub fn main() u8 {
     assert_eq!(n, 2, "{errs:?}");
 }
 
+/// A name of the form of an integer type past Zig's widths is reported as
+/// Zig reports it, not as an undeclared identifier.
+#[test]
+fn an_integer_type_name_zig_rejects_is_reported_as_such() {
+    let errs = compile_errors(
+        r#"
+fn a() void {
+    _ = u65536;
+}
+fn b() void {
+    _ = i0;
+}
+fn c() void {
+    _ = u08;
+}
+pub fn main() void {
+    a();
+    b();
+    c();
+    _ = u65535;
+}
+"#,
+    );
+    let msgs: Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+    assert_eq!(
+        msgs,
+        [
+            "primitive integer type `u65536` exceeds maximum bit width of 65535",
+            "signed integer cannot have bit width 0",
+            "primitive integer type `u08` has leading zero"
+        ]
+    );
+}
+
 #[test]
 fn inline_calls_keep_comptime_known_arguments_comptime_known() {
     run_zig_both(

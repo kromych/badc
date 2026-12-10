@@ -247,6 +247,26 @@ pub struct TypeTable {
     fn_cache: BTreeMap<FnTypeInfo, TypeId>,
 }
 
+/// Zig's error for a name of the form of an integer type that names none:
+/// `i0`, a width past 65535, or a width with a leading zero.
+pub fn int_type_name_error(name: &str) -> Option<String> {
+    let rest = name.strip_prefix(['u', 'i'])?;
+    if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if name == "i0" {
+        Some(String::from("signed integer cannot have bit width 0"))
+    } else if rest.parse::<u16>().is_err() {
+        Some(format!(
+            "primitive integer type `{name}` exceeds maximum bit width of 65535"
+        ))
+    } else if rest.len() > 1 && rest.starts_with('0') {
+        Some(format!("primitive integer type `{name}` has leading zero"))
+    } else {
+        None
+    }
+}
+
 impl TypeTable {
     pub fn new(target: Target) -> Self {
         let mut tt = Self {
@@ -776,8 +796,7 @@ impl TypeTable {
                 let bytes = name.as_bytes();
                 if bytes.len() >= 2 && (bytes[0] == b'u' || bytes[0] == b'i') {
                     let rest = &name[1..];
-                    if rest.bytes().all(|b| b.is_ascii_digit())
-                        && (rest.len() == 1 || !rest.starts_with('0'))
+                    if int_type_name_error(name).is_none()
                         && let Ok(bits) = rest.parse::<u16>()
                     {
                         return Some(self.intern_int(bytes[0] == b'i', bits));

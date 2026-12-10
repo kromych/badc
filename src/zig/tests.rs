@@ -2855,3 +2855,25 @@ pub fn main() u8 {
         42,
     );
 }
+
+#[test]
+fn std_meta_args_tuple_and_mem_order_z() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+fn add(a: u8, b: u16) u32 {
+    return a + b;
+}
+pub fn main() u8 {
+    const Args = std.meta.ArgsTuple(@TypeOf(add));
+    if (@typeInfo(Args).@"struct".field_types[1] != u16) return 1;
+    const args: Args = .{ 30, 12 };
+    const r = @call(.auto, add, args);
+    if (std.mem.orderZ(u8, "abc", "abd") != .lt or std.mem.orderZ(u8, "ab", "ab") != .eq) return 2;
+    if (std.mem.orderZ(u8, "abc", "ab") != .gt) return 3;
+    return @intCast(r);
+}
+"#,
+        42,
+    );
+}

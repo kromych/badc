@@ -669,6 +669,12 @@ pub const mem = struct {
         return .eq;
     }
 
+    pub fn orderZ(comptime T: type, lhs: [*:0]const T, rhs: [*:0]const T) math.Order {
+        var i: usize = 0;
+        while (lhs[i] == rhs[i] and lhs[i] != 0) : (i += 1) {}
+        return math.order(lhs[i], rhs[i]);
+    }
+
     pub fn startsWith(comptime T: type, haystack: []const T, needle: []const T) bool {
         if (needle.len > haystack.len) return false;
         return eql(T, haystack[0..needle.len], needle);
@@ -2131,6 +2137,15 @@ pub const meta = struct {
         for (0..names.len) |i| values[i] = i;
         const final = values;
         return @Enum(@Int(.unsigned, bits), .exhaustive, names, &final);
+    }
+
+    pub fn ArgsTuple(comptime Function: type) type {
+        const info = @typeInfo(Function).@"fn";
+        var types: [info.param_types.len]type = undefined;
+        for (info.param_types, 0..) |t, i| {
+            types[i] = t orelse @compileError("ArgsTuple of a function with a generic parameter");
+        }
+        return @Tuple(&types);
     }
 
     pub fn fieldTypes(comptime T: type) []const type {

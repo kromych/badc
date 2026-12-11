@@ -17,7 +17,7 @@ use json::{JsonObj, push_json_str};
 use link::{ProjectFile, UnitKind, build_multi_unit, compile_unit};
 
 /// Hard source-size cap (total across all files in a project) enforced on UI and WASM.
-const MAX_SOURCE_BYTES: usize = 32 * 1024;
+const MAX_SOURCE_BYTES: usize = 256 * 1024;
 /// The module's memory is the tab's: a program's static storage, a line's
 /// macro expansion and the interpreter's memory are bounded, so a program
 /// past them is refused, or its allocation fails, rather than exhausting it.
@@ -652,7 +652,7 @@ pub(crate) fn prepare_project_files(
 
     if total_bytes > MAX_SOURCE_BYTES {
         return Err(format!(
-            "source exceeds the {MAX_SOURCE_BYTES}-byte (32 KiB) playground limit ({total_bytes} bytes)"
+            "source exceeds the {MAX_SOURCE_BYTES}-byte (256 KiB) playground limit ({total_bytes} bytes)"
         ));
     }
     Ok(PreparedProject {

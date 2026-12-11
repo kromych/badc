@@ -8,10 +8,10 @@ import { MAX_PROJECT_FILES, sanitizeFilename, sanitizeProjectName } from "./proj
 import { BINARY_KINDS, TARGET_META, isKindCompatible } from "./starters.js";
 
 export const VALID_MODES = new Set(["run", "debug", "asm", "ssa", "pp", "build"]);
-export const MAX_SOURCE_BYTES = 32 * 1024;
+export const MAX_SOURCE_BYTES = 256 * 1024;
 const MAX_FLAGS_LEN = 512;
-const MAX_HASH_CHARS = 128 * 1024;
-const MAX_DECOMPRESSED_BYTES = 96 * 1024;
+const MAX_HASH_CHARS = 512 * 1024;
+const MAX_DECOMPRESSED_BYTES = 320 * 1024;
 const DEFAULT_FLAGS = "-O -Wall";
 
 const encoder = new TextEncoder();
@@ -116,7 +116,7 @@ export async function encodeShareHash(state) {
       cleanFiles.push({ n: name, c: content });
     }
     if (totalBytes > MAX_SOURCE_BYTES) {
-      throw new Error("source exceeds the 32 KiB limit");
+      throw new Error("source exceeds the 256 KiB limit");
     }
     payload.fs = cleanFiles;
     const cleanActive = sanitizeFilename(state.activeFile);
@@ -127,7 +127,7 @@ export async function encodeShareHash(state) {
     const singleFile = Array.isArray(state.files) && state.files.length === 1 ? state.files[0] : null;
     const source = String(singleFile ? singleFile.content ?? "" : state.source ?? "");
     if (encoder.encode(source).length > MAX_SOURCE_BYTES) {
-      throw new Error("source exceeds the 32 KiB limit");
+      throw new Error("source exceeds the 256 KiB limit");
     }
     payload.c = source;
     if (singleFile) {
@@ -220,7 +220,7 @@ export async function decodeShareHash(hash) {
         seen.add(lower);
         totalBytes += encoder.encode(item.c).length;
         if (totalBytes > MAX_SOURCE_BYTES) {
-          return { ok: false, reason: "shared project exceeds the 32 KiB limit" };
+          return { ok: false, reason: "shared project exceeds the 256 KiB limit" };
         }
         files.push({ name, content: item.c });
       }
@@ -249,7 +249,7 @@ export async function decodeShareHash(hash) {
       return { ok: false, reason: "share link is missing source code" };
     }
     if (encoder.encode(obj.c).length > MAX_SOURCE_BYTES) {
-      return { ok: false, reason: "shared source exceeds the 32 KiB limit" };
+      return { ok: false, reason: "shared source exceeds the 256 KiB limit" };
     }
     const singleName =
       sanitizeFilename(obj.n) ||

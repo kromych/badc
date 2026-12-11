@@ -1,0 +1,433 @@
+//! Rust token definitions for parsing and declarative macro expansion.
+
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use super::span::Span;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Kw {
+    As,
+    Break,
+    Const,
+    Continue,
+    Crate,
+    Else,
+    Enum,
+    Extern,
+    False,
+    Fn,
+    For,
+    If,
+    Impl,
+    In,
+    Let,
+    Loop,
+    Match,
+    Mod,
+    Move,
+    Mut,
+    Pub,
+    Ref,
+    Return,
+    SelfLower,
+    SelfUpper,
+    Static,
+    Struct,
+    Super,
+    Trait,
+    True,
+    Type,
+    Unsafe,
+    Use,
+    Where,
+    While,
+}
+
+impl Kw {
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "as" => Kw::As,
+            "break" => Kw::Break,
+            "const" => Kw::Const,
+            "continue" => Kw::Continue,
+            "crate" => Kw::Crate,
+            "else" => Kw::Else,
+            "enum" => Kw::Enum,
+            "extern" => Kw::Extern,
+            "false" => Kw::False,
+            "fn" => Kw::Fn,
+            "for" => Kw::For,
+            "if" => Kw::If,
+            "impl" => Kw::Impl,
+            "in" => Kw::In,
+            "let" => Kw::Let,
+            "loop" => Kw::Loop,
+            "match" => Kw::Match,
+            "mod" => Kw::Mod,
+            "move" => Kw::Move,
+            "mut" => Kw::Mut,
+            "pub" => Kw::Pub,
+            "ref" => Kw::Ref,
+            "return" => Kw::Return,
+            "self" => Kw::SelfLower,
+            "Self" => Kw::SelfUpper,
+            "static" => Kw::Static,
+            "struct" => Kw::Struct,
+            "super" => Kw::Super,
+            "trait" => Kw::Trait,
+            "true" => Kw::True,
+            "type" => Kw::Type,
+            "unsafe" => Kw::Unsafe,
+            "use" => Kw::Use,
+            "where" => Kw::Where,
+            "while" => Kw::While,
+            _ => return None,
+        })
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Kw::As => "as",
+            Kw::Break => "break",
+            Kw::Const => "const",
+            Kw::Continue => "continue",
+            Kw::Crate => "crate",
+            Kw::Else => "else",
+            Kw::Enum => "enum",
+            Kw::Extern => "extern",
+            Kw::False => "false",
+            Kw::Fn => "fn",
+            Kw::For => "for",
+            Kw::If => "if",
+            Kw::Impl => "impl",
+            Kw::In => "in",
+            Kw::Let => "let",
+            Kw::Loop => "loop",
+            Kw::Match => "match",
+            Kw::Mod => "mod",
+            Kw::Move => "move",
+            Kw::Mut => "mut",
+            Kw::Pub => "pub",
+            Kw::Ref => "ref",
+            Kw::Return => "return",
+            Kw::SelfLower => "self",
+            Kw::SelfUpper => "Self",
+            Kw::Static => "static",
+            Kw::Struct => "struct",
+            Kw::Super => "super",
+            Kw::Trait => "trait",
+            Kw::True => "true",
+            Kw::Type => "type",
+            Kw::Unsafe => "unsafe",
+            Kw::Use => "use",
+            Kw::Where => "where",
+            Kw::While => "while",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum IntSuffix {
+    I8,
+    I16,
+    I32,
+    I64,
+    I128,
+    Isize,
+    U8,
+    U16,
+    U32,
+    U64,
+    U128,
+    Usize,
+}
+
+impl IntSuffix {
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "i8" => IntSuffix::I8,
+            "i16" => IntSuffix::I16,
+            "i32" => IntSuffix::I32,
+            "i64" => IntSuffix::I64,
+            "i128" => IntSuffix::I128,
+            "isize" => IntSuffix::Isize,
+            "u8" => IntSuffix::U8,
+            "u16" => IntSuffix::U16,
+            "u32" => IntSuffix::U32,
+            "u64" => IntSuffix::U64,
+            "u128" => IntSuffix::U128,
+            "usize" => IntSuffix::Usize,
+            _ => return None,
+        })
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            IntSuffix::I8 => "i8",
+            IntSuffix::I16 => "i16",
+            IntSuffix::I32 => "i32",
+            IntSuffix::I64 => "i64",
+            IntSuffix::I128 => "i128",
+            IntSuffix::Isize => "isize",
+            IntSuffix::U8 => "u8",
+            IntSuffix::U16 => "u16",
+            IntSuffix::U32 => "u32",
+            IntSuffix::U64 => "u64",
+            IntSuffix::U128 => "u128",
+            IntSuffix::Usize => "usize",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FloatSuffix {
+    F32,
+    F64,
+}
+
+impl FloatSuffix {
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "f32" => FloatSuffix::F32,
+            "f64" => FloatSuffix::F64,
+            _ => return None,
+        })
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            FloatSuffix::F32 => "f32",
+            FloatSuffix::F64 => "f64",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Delim {
+    Paren,
+    Bracket,
+    Brace,
+}
+
+/// Invisible grouping tag inserted by `macro_rules!` transcription around
+/// metavariable captures to preserve fragment precedence (`$x:expr`, etc.).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FragGroup {
+    Expr,
+    Ty,
+    Pat,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum TokenKind {
+    Kw(Kw),
+    Ident(String),
+    Lifetime(String),
+    IntLit {
+        value: u128,
+        suffix: Option<IntSuffix>,
+    },
+    FloatLit {
+        value: f64,
+        suffix: Option<FloatSuffix>,
+    },
+    UnknownSuffixedLit(String),
+    CharLit(char),
+    ByteLit(u8),
+    StrLit(String),
+    RawStrLit(String, u8),
+    ByteStrLit(Vec<u8>),
+    CStrLit(Vec<u8>),
+
+    LParen,
+    RParen,
+    LBracket,
+    RBracket,
+    LBrace,
+    RBrace,
+
+    // Synthetic invisible delimiters from macro transcription.
+    FragOpen(FragGroup),
+    FragClose(FragGroup),
+
+    // Single-character punctuation.
+    Semi,
+    Comma,
+    Dot,
+    At,
+    Pound,
+    Tilde,
+    Question,
+    Colon,
+    Dollar,
+    Eq,
+    Bang,
+    Lt,
+    Gt,
+    Minus,
+    And,
+    Or,
+    Plus,
+    Star,
+    Slash,
+    Caret,
+    Percent,
+
+    // Multi-character punctuation.
+    ColonColon,
+    Arrow,
+    FatArrow,
+    DotDot,
+    DotDotEq,
+    DotDotDot,
+    EqEq,
+    Ne,
+    Le,
+    Ge,
+    AndAnd,
+    OrOr,
+    Shl,
+    Shr,
+    PlusEq,
+    MinusEq,
+    StarEq,
+    SlashEq,
+    PercentEq,
+    AndEq,
+    OrEq,
+    CaretEq,
+    ShlEq,
+    ShrEq,
+
+    Eof,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Token {
+    pub kind: TokenKind,
+    pub span: Span,
+    pub is_raw: bool,
+}
+
+impl Token {
+    pub fn new(kind: TokenKind, span: Span) -> Self {
+        Self {
+            kind,
+            span,
+            is_raw: false,
+        }
+    }
+
+    pub fn to_source_string(&self) -> String {
+        if self.is_raw {
+            match &self.kind {
+                TokenKind::Ident(s) => return format!("r#{s}"),
+                TokenKind::Lifetime(s) => return format!("'r#{s}"),
+                _ => {}
+            }
+        }
+        self.kind.to_source_string()
+    }
+}
+
+impl TokenKind {
+    pub fn is_open_delim(&self) -> Option<Delim> {
+        match self {
+            TokenKind::LParen => Some(Delim::Paren),
+            TokenKind::LBracket => Some(Delim::Bracket),
+            TokenKind::LBrace => Some(Delim::Brace),
+            _ => None,
+        }
+    }
+
+    pub fn is_close_delim(&self) -> Option<Delim> {
+        match self {
+            TokenKind::RParen => Some(Delim::Paren),
+            TokenKind::RBracket => Some(Delim::Bracket),
+            TokenKind::RBrace => Some(Delim::Brace),
+            _ => None,
+        }
+    }
+
+    /// Render token back to source text for `stringify!` and diagnostics.
+    pub fn to_source_string(&self) -> String {
+        match self {
+            TokenKind::Kw(k) => String::from(k.as_str()),
+            TokenKind::Ident(s) => s.clone(),
+            TokenKind::Lifetime(s) => format!("'{s}"),
+            TokenKind::IntLit { value, suffix } => match suffix {
+                Some(sfx) => format!("{value}{}", sfx.as_str()),
+                None => format!("{value}"),
+            },
+            TokenKind::FloatLit { value, suffix } => match suffix {
+                Some(sfx) => format!("{value}{}", sfx.as_str()),
+                None => format!("{value}"),
+            },
+            TokenKind::UnknownSuffixedLit(raw) => raw.clone(),
+            TokenKind::CharLit(c) => format!("{c:?}"),
+            TokenKind::ByteLit(b) => format!("b'{}'", *b as char),
+            TokenKind::StrLit(s) => format!("{s:?}"),
+            TokenKind::RawStrLit(s, hashes) => {
+                let h = "#".repeat(*hashes as usize);
+                format!("r{h}\"{s}\"{h}")
+            }
+            TokenKind::ByteStrLit(bytes) => format!("b\"{}\"", String::from_utf8_lossy(bytes)),
+            TokenKind::CStrLit(bytes) => format!("c\"{}\"", String::from_utf8_lossy(bytes)),
+            TokenKind::LParen => String::from("("),
+            TokenKind::RParen => String::from(")"),
+            TokenKind::LBracket => String::from("["),
+            TokenKind::RBracket => String::from("]"),
+            TokenKind::LBrace => String::from("{"),
+            TokenKind::RBrace => String::from("}"),
+            TokenKind::FragOpen(_) | TokenKind::FragClose(_) => String::new(),
+            TokenKind::Semi => String::from(";"),
+            TokenKind::Comma => String::from(","),
+            TokenKind::Dot => String::from("."),
+            TokenKind::At => String::from("@"),
+            TokenKind::Pound => String::from("#"),
+            TokenKind::Tilde => String::from("~"),
+            TokenKind::Question => String::from("?"),
+            TokenKind::Colon => String::from(":"),
+            TokenKind::Dollar => String::from("$"),
+            TokenKind::Eq => String::from("="),
+            TokenKind::Bang => String::from("!"),
+            TokenKind::Lt => String::from("<"),
+            TokenKind::Gt => String::from(">"),
+            TokenKind::Minus => String::from("-"),
+            TokenKind::And => String::from("&"),
+            TokenKind::Or => String::from("|"),
+            TokenKind::Plus => String::from("+"),
+            TokenKind::Star => String::from("*"),
+            TokenKind::Slash => String::from("/"),
+            TokenKind::Caret => String::from("^"),
+            TokenKind::Percent => String::from("%"),
+            TokenKind::ColonColon => String::from("::"),
+            TokenKind::Arrow => String::from("->"),
+            TokenKind::FatArrow => String::from("=>"),
+            TokenKind::DotDot => String::from(".."),
+            TokenKind::DotDotEq => String::from("..="),
+            TokenKind::DotDotDot => String::from("..."),
+            TokenKind::EqEq => String::from("=="),
+            TokenKind::Ne => String::from("!="),
+            TokenKind::Le => String::from("<="),
+            TokenKind::Ge => String::from(">="),
+            TokenKind::AndAnd => String::from("&&"),
+            TokenKind::OrOr => String::from("||"),
+            TokenKind::Shl => String::from("<<"),
+            TokenKind::Shr => String::from(">>"),
+            TokenKind::PlusEq => String::from("+="),
+            TokenKind::MinusEq => String::from("-="),
+            TokenKind::StarEq => String::from("*="),
+            TokenKind::SlashEq => String::from("/="),
+            TokenKind::PercentEq => String::from("%="),
+            TokenKind::AndEq => String::from("&="),
+            TokenKind::OrEq => String::from("|="),
+            TokenKind::CaretEq => String::from("^="),
+            TokenKind::ShlEq => String::from("<<="),
+            TokenKind::ShrEq => String::from(">>="),
+            TokenKind::Eof => String::from("<eof>"),
+        }
+    }
+}

@@ -29,6 +29,16 @@ fn run_zig_both(src: &str, expected: i64) {
     assert_eq!(jit_res, expected, "JIT mismatch");
 }
 
+/// The exit status of `src` run under the JIT at `-O`, its SSA verified.
+fn run_zig_opt(src: &str) -> i64 {
+    let prog = compile_source(src).unwrap_or_else(|errs| {
+        panic!("Zig compile failed:\n{}", format_errors(src, &errs));
+    });
+    let opts = NativeOptions::new().with_optimize().with_verify_ssa();
+    let res = crate::jit_run_with_options(&prog, &[], opts, &mut |_| {});
+    i64::from(res.expect("JIT -O failed"))
+}
+
 fn format_errors(src: &str, errs: &[ZigError]) -> alloc::string::String {
     let map = LineMap::new(src);
     let mut out = alloc::string::String::new();
@@ -4423,6 +4433,23 @@ pub fn main() u8 {
 "#,
         0,
     );
+}
+
+/// A `noinline` function stays out of line at `-O`: `@returnAddress()` in
+/// it is its own call site's.
+#[test]
+fn a_noinline_function_stays_out_of_line() {
+    let src = r#"
+noinline fn ra() usize {
+    return @returnAddress();
+}
+pub fn main() u8 {
+    const a = ra();
+    const b = ra();
+    return if (a != 0 and b != 0 and a != b) 42 else 1;
+}
+"#;
+    assert_eq!(run_zig_opt(src), 42);
 }
 
 /// The exit status of `src` built in `mode`, run under the VM.

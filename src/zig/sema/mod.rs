@@ -1582,6 +1582,7 @@ impl Sema {
             is_exported: false,
             is_weak: false,
             align: None,
+            is_noinline: false,
             callconv: CallConvKind::Auto,
             params: Vec::new(),
             ret: ret_ty,
@@ -2158,6 +2159,7 @@ impl Sema {
             is_exported,
             is_weak: false,
             align: fn_align,
+            is_noinline: proto.is_noinline,
             callconv,
             params: runtime_params
                 .iter()

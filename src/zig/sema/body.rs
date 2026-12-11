@@ -198,6 +198,7 @@ pub fn analyze_body_expr(
         is_exported: existing.is_exported,
         is_weak: existing.is_weak,
         align: existing.align,
+        is_noinline: existing.is_noinline,
         callconv: existing.callconv,
         params,
         ret: ret_ty,

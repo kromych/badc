@@ -281,6 +281,8 @@ pub struct HirFn {
     pub is_weak: bool,
     /// An `align(N)` on the declaration: the alignment of its code.
     pub align: Option<u64>,
+    /// Declared `noinline`: no call to it is inlined.
+    pub is_noinline: bool,
     pub callconv: CallConvKind,
     pub params: Vec<(LocalId, TypeId)>,
     pub ret: TypeId,

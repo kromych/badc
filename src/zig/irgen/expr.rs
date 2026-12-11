@@ -219,7 +219,9 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
     ir.b.close_dead_blocks();
     ir.b.place_region_members();
     ir.b.set_end_pc(ent_pc + 1);
-    ir.b.finish()
+    let mut func = ir.b.finish();
+    func.is_noinline = f.is_noinline;
+    func
 }
 
 impl<'a, 'b> FnIrGen<'a, 'b> {

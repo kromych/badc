@@ -64,6 +64,10 @@ pub struct SourceFile {
     pub line_map: LineMap,
 }
 
+/// An untyped struct literal's file, span, and field names, types and
+/// comptime values.
+type AnonStructKey = (u32, u32, u32, Vec<(String, TypeId, Option<ComptimeKey>)>);
+
 #[derive(Debug, Clone)]
 pub struct SemaConfig {
     pub target: Target,
@@ -214,6 +218,7 @@ pub struct Sema {
     pub comptime_defaults: Vec<TypedComptime>,
     /// Tuple types by their field types and comptime field values.
     tuple_types: BTreeMap<Vec<(TypeId, Option<ComptimeKey>)>, TypeId>,
+    anon_struct_types: BTreeMap<AnonStructKey, TypeId>,
     pub errors_map: BTreeMap<String, u16>,
     pub errors_list: Vec<String>,
     pub hir_globals: Vec<HirGlobal>,
@@ -321,6 +326,7 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
         heap: ComptimeHeap::default(),
         comptime_defaults: Vec::new(),
         tuple_types: BTreeMap::new(),
+        anon_struct_types: BTreeMap::new(),
         errors_map: BTreeMap::new(),
         errors_list: Vec::new(),
         hir_globals: Vec::new(),
@@ -620,6 +626,54 @@ impl Sema {
         self.types.layout_struct(&mut sinfo);
         let ty = self.types.alloc_struct(sinfo);
         self.tuple_types.insert(key, ty);
+        ty
+    }
+
+    /// The type of the untyped struct literal at `span` of `file`, with
+    /// `fields`: the same for each evaluation of the literal that gives the
+    /// fields the same types and comptime values, as Zig keys the type by
+    /// the literal and those.
+    pub(crate) fn intern_anon_struct(
+        &mut self,
+        site: EvalSite,
+        fields: Vec<StructFieldInfo>,
+    ) -> TypeId {
+        let EvalSite { file, cid, span } = site;
+        let field_key = |f: &StructFieldInfo| {
+            let ct = f.comptime_val_idx.filter(|_| f.is_comptime);
+            (
+                f.name.clone(),
+                f.ty,
+                ct.map(|i| self.comptime_defaults[i].val.to_key()),
+            )
+        };
+        let key = (
+            file.0,
+            span.start,
+            span.end,
+            fields.iter().map(field_key).collect(),
+        );
+        if let Some(&ty) = self.anon_struct_types.get(&key) {
+            return ty;
+        }
+        let name = format!(
+            "{}__struct_{}",
+            self.scope_name(file, cid, span, true),
+            self.types.len()
+        );
+        let mut sinfo = StructInfo {
+            name,
+            layout: ContainerLayout::Auto,
+            backing_ty: None,
+            is_tuple: false,
+            fields,
+            size: 0,
+            align: 1,
+            container_id: None,
+        };
+        self.types.layout_struct(&mut sinfo);
+        let ty = self.types.alloc_struct(sinfo);
+        self.anon_struct_types.insert(key, ty);
         ty
     }
 
@@ -1712,6 +1766,7 @@ impl Sema {
             _ => Kind::Other,
         };
         match (kind(src), kind(dst)) {
+            (Kind::Struct, Kind::Struct) => src != dst,
             (s, d) if s == d => false,
             (Kind::Other, _) | (_, Kind::Other) | (_, Kind::Optional) => false,
             (Kind::EnumLiteral, Kind::Enum | Kind::Union) => false,

@@ -5489,18 +5489,12 @@ impl<'a> FnAnalyzer<'a> {
         let sty = if is_tuple {
             self.sema.intern_tuple(sfields)
         } else {
-            let mut sinfo = StructInfo {
-                name: format!("anon_struct_{}", self.locals.len()),
-                layout: ContainerLayout::Auto,
-                backing_ty: None,
-                is_tuple,
-                fields: sfields,
-                size: 0,
-                align: 1,
-                container_id: None,
+            let site = EvalSite {
+                file: self.file,
+                cid: self.cid,
+                span,
             };
-            self.sema.types.layout_struct(&mut sinfo);
-            self.sema.types.alloc_struct(sinfo)
+            self.sema.intern_anon_struct(site, sfields)
         };
         HirExpr {
             kind: HirExprKind::StructInit(hir_fields),

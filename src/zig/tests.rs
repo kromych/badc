@@ -2902,6 +2902,71 @@ pub fn main() u8 {
     );
 }
 
+/// Zig coerces one struct type to another only tuple to tuple: a named or
+/// untyped struct value of another type does not coerce, at run time or at
+/// comptime. An untyped struct literal has one type for each evaluation that
+/// gives its fields the same types and comptime values, named for its scope.
+#[test]
+fn a_struct_does_not_coerce_to_another_struct_type() {
+    let errs = compile_errors(
+        r#"
+const S = struct { n: u32 };
+const T = struct { n: u32 };
+const g = .{ .n = 1 };
+const k: S = g;
+fn a() S {
+    const t = .{ .n = 1 };
+    return t;
+}
+fn b() ?S {
+    const t: T = .{ .n = 1 };
+    return t;
+}
+fn c(x: u32) error{X}!S {
+    const t = .{ .n = x };
+    return t;
+}
+pub fn main() void {
+    _ = .{ a(), b(), c(1), k };
+}
+"#,
+    );
+    let msgs: Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+    assert_eq!(msgs.len(), 4, "{msgs:?}");
+    for (m, from) in msgs.iter().zip([
+        "root.g__struct_",
+        "root.a__struct_",
+        "root.T",
+        "root.c__struct_",
+    ]) {
+        assert!(
+            m.starts_with(&format!("expected type `root.S`, found `{from}")),
+            "{msgs:?}"
+        );
+    }
+    run_zig_both(
+        r#"
+const std = @import("std");
+fn get() u32 {
+    return 7;
+}
+fn same(comptime x: comptime_int) type {
+    return @TypeOf(.{ .n = x });
+}
+pub fn main() u8 {
+    const t = .{ .n = 1 };
+    const r = .{ .n = get() };
+    var bad: u8 = 0;
+    if (!std.mem.startsWith(u8, @typeName(@TypeOf(t)), "root.main__struct_")) bad |= 1;
+    if (t.n != 1 or r.n != 7) bad |= 2;
+    if (same(1) != same(1) or same(1) == same(2)) bad |= 4;
+    return bad;
+}
+"#,
+        0,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

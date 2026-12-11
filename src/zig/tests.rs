@@ -3212,15 +3212,26 @@ fn d(k: u8) usize {
     };
     return @sizeOf(T);
 }
+fn e(b: bool, x: u8) u8 {
+    return x + if (b) 10 else 20;
+}
 pub fn main() void {
-    _ = .{ a(true), c(true), d(0) };
+    _ = .{ a(true), c(true), d(0), e(true, 1) };
 }
 "#,
     );
     let msgs: Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
     let ct =
         |t: &str| format!("value with comptime-only type `{t}` depends on runtime control flow");
-    assert_eq!(msgs, [ct("type"), ct("comptime_int"), ct("type")]);
+    assert_eq!(
+        msgs,
+        [
+            ct("type"),
+            ct("comptime_int"),
+            ct("type"),
+            ct("comptime_int")
+        ]
+    );
     run_zig_both(
         r#"
 fn f(b: bool) u8 {
@@ -3229,7 +3240,7 @@ fn f(b: bool) u8 {
         true => @as(u8, 3),
         false => 4,
     };
-    return x + y + if (b) 10 else 20;
+    return x + y + @as(u8, if (b) 10 else 20);
 }
 pub fn main() u8 {
     return f(true) + f(false);
@@ -5006,6 +5017,59 @@ pub fn main() u8 {
 }
 "#,
         0,
+    );
+}
+
+/// The operands of an arithmetic operator have no result type: they
+/// resolve as peers, and a `comptime_int` shifted by a comptime-known amount
+/// stays comptime-known.
+#[test]
+fn arithmetic_operands_resolve_as_peers() {
+    run_zig_both(
+        r#"
+const N: usize = 256;
+const D: u32 = 13;
+fn size(comptime g: u8) usize {
+    return ((g + 1) * N) / 8;
+}
+fn round(a: u32) u32 {
+    var a0 = a & ((1 << D) - 1);
+    a0 +%= @as(u32, @bitCast(@as(i32, @bitCast(a0)) >> 31)) & (1 << D);
+    return a0;
+}
+fn mix(x: f32, y: f64) f64 {
+    return x * y;
+}
+fn wide(x: u8, y: u16) u16 {
+    return x + y;
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    if (size(17) != 576) r |= 1;
+    var x: u32 = 0x12345;
+    _ = &x;
+    if (round(x) != 0x345) r |= 2;
+    if (mix(1.5, 0.1) != @as(f64, 1.5) * 0.1) r |= 4;
+    if (wide(200, 300) != 500) r |= 8;
+    return r;
+}
+"#,
+        0,
+    );
+    let errs = compile_errors(
+        r#"
+fn sh(n: u5) u32 {
+    return 1 << n;
+}
+pub fn main() void {
+    _ = sh(3);
+}
+"#,
+    );
+    let msgs: Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+    assert_eq!(
+        msgs,
+        ["LHS of shift must be a fixed-width integer type, or RHS must be comptime-known"]
     );
 }
 

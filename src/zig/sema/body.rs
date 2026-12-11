@@ -3144,14 +3144,15 @@ impl<'a> FnAnalyzer<'a> {
 
         // Operands of comptime-only types (`u8 != u16`, `180.0 / math.pi`) have
         // no run-time values: fold them at their own precision before coercing
-        // to `target_ty`.
+        // to `target_ty`. A shift of one takes any comptime-known amount.
+        let shift = matches!(op, BinaryOp::Shl | BinaryOp::ShlSat | BinaryOp::Shr);
         if !matches!(op, BinaryOp::Orelse | BinaryOp::And | BinaryOp::Or)
             && let (Some(lv), Some(rv)) = (
                 self.try_eval_comptime(lhs_expr, None),
                 self.try_eval_comptime(rhs_expr, None),
             )
             && self.sema.comptime_only(lv.ty)
-            && self.sema.comptime_only(rv.ty)
+            && (self.sema.comptime_only(rv.ty) || shift)
         {
             return match self.sema.eval_binary_values(self.file, span, op, lv, rv) {
                 super::eval::EvalFlow::Value(cv) => self.comptime_to_hir(cv, target_ty, span),
@@ -3296,7 +3297,8 @@ impl<'a> FnAnalyzer<'a> {
                 && matches!(op, BinaryOp::Add | BinaryOp::Sub)
             {
                 Some(TypeId::USIZE)
-            } else if is_cmp && self.sema.types.int_info(lv.ty).is_some() {
+            } else if self.sema.types.int_info(lv.ty).is_some() || self.sema.types.is_float(lv.ty) {
+                // Zig gives the operands no result type: they resolve as peers.
                 None
             } else if let TypeKind::ErrorUnion { err, .. } = self.sema.types.get(lv.ty)
                 && is_cmp
@@ -3473,6 +3475,10 @@ impl<'a> FnAnalyzer<'a> {
         }
 
         if matches!(hop, HirBinOp::Shl | HirBinOp::ShlSat | HirBinOp::Shr) {
+            if l.ty == TypeId::COMPTIME_INT {
+                let msg = "LHS of shift must be a fixed-width integer type, or RHS must be comptime-known";
+                self.sema.err(self.file, span, msg);
+            }
             let lty = self.sema.default_runtime_type(l.ty);
             let l = self.coerce_hir(l, lty);
             let rty = self.sema.default_runtime_type(r.ty);

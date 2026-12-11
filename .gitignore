@@ -396,6 +396,13 @@ demos/c3/*
 !demos/c3/smoke.py
 !demos/c3/frontend_smoke.py
 !demos/c3/README.md
+# fortran -- upstream Reference BLAS/LAPACK, MINPACK, FFTPACK, and QUADPACK.
+# `setup.py` clones the upstream repos under `src/` and `smoke.py` builds into
+# `build/`; only the runner scripts and README are committed.
+demos/fortran/*
+!demos/fortran/setup.py
+!demos/fortran/smoke.py
+!demos/fortran/README.md
 
 # csmith fuzzing -- the paths the CI job passes `scripts/csmith_fuzz.py` for
 # the offending sources and its report. `platform.info`, which csmith drops

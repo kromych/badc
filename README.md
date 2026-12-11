@@ -59,11 +59,13 @@ exercises.
   targets, [Lua](./demos/lua/), [QuickJS](./demos/quickjs/),
   [Tcl](./demos/tcl/).
 * _Language frontends_: [Modula-2](./src/m2/README.md) (ISO, PIM, gm2),
-  [Hare](./src/hare/README.md) and [C3](./src/c3/README.md), each behind an
-  opt-in feature (`modula2`, `hare`, `c3`); each release ships `badc-x`, the
-  compiler with all three, beside `badc`. Each README says how to enable and
-  run the frontend and what it implements. Their demos
-  ([Modula-2](./demos/modula2/), [Hare](./demos/hare/), [C3](./demos/c3/)) build
+  [Hare](./src/hare/README.md), [C3](./src/c3/README.md), and
+  [Fortran](./src/fortran/README.md) (Fortran 90/77 and F2003/F2008 subsets),
+  each behind an opt-in feature (`modula2`, `hare`, `c3`, `fortran`); each
+  release ships `badc-x`, the compiler with all additional frontends, beside
+  `badc`. Each README says how to enable and run the frontend and what it
+  implements. Their demos ([Modula-2](./demos/modula2/),
+  [Hare](./demos/hare/), [C3](./demos/c3/), [Fortran](./demos/fortran/)) build
   and run various real-world codebases and tests.
 * _Systems software_: [SQLite](./demos/sqlite3/), [curl](./demos/curl/),
   [QEMU](./demos/qemu/). QEMU is over a thousand units per target, linked by
@@ -159,8 +161,9 @@ exit(0) cycle = 11152710
 * [`--interp` and `--jit`](./doc/interpreter.md): running C without writing
   an image, and the interpreter's pointer checks.
 * [Library and `no_std`](./doc/library-and-no-std.md): using badc from Rust.
-* [Additional frontends](./doc/additional-frontends.md): Modula-2, Hare and C3
-  -- enabling, running, mixing with C, what is checked, and the limits.
+* [Additional frontends](./doc/additional-frontends.md): Modula-2, Hare, C3,
+  and Fortran -- enabling, running, mixing with C, what is checked, and the
+  limits.
   * [Modula-2 frontend](./src/m2/README.md): the opt-in ISO/IEC 10514-1 and
     PIM Modula-2 front end (`--features modula2`), its bundled library, and
     calls between Modula-2 and C.
@@ -169,6 +172,10 @@ exit(0) cycle = 11152710
     programs of many modules, and the Hare toolchain it builds.
   * [C3 frontend](./src/c3/README.md): the opt-in C3 frontend
     (`--features c3`), which compiles `.c3` and `.c3i` sources beside C.
+  * [Fortran frontend](./src/fortran/README.md): the opt-in Fortran 90/77
+    frontend (`--features fortran`), compiling free- and fixed-form Fortran
+    beside C with no `libgfortran`, and its third-party library compatibility
+    results.
 * [Testing](./doc/testing.md): the suites, fixtures, snapshots, fuzzing,
   benchmarks, and CI.
 * [Tools](./doc/tools.md): the helper programs under `tools/` and `scripts/`.

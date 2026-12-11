@@ -9238,20 +9238,25 @@ impl<'a> FnAnalyzer<'a> {
             }
             "addWithOverflow" | "subWithOverflow" | "mulWithOverflow" | "shlWithOverflow" => {
                 let a = self.check_expr(args[0], None);
-                let b = self.check_expr(args[1], Some(a.ty));
                 let lty = self.sema.default_runtime_type(a.ty);
-                let a = self.coerce_hir(a, lty);
-                let b = if name == "shlWithOverflow" {
-                    let rt = self.sema.default_runtime_type(b.ty);
-                    self.coerce_hir(b, rt)
-                } else {
-                    self.coerce_hir(b, lty)
+                // The amount of `@shlWithOverflow` is a `Log2Int` of the operand.
+                let b_ty = match name {
+                    "shlWithOverflow" => self.sema.types.log2_int_type(lty).unwrap_or(lty),
+                    _ => lty,
                 };
+                let b = self.check_expr(args[1], Some(b_ty));
+                let a = self.coerce_hir(a, lty);
+                let b = self.coerce_value(args[1], b, b_ty);
                 let op = match name {
                     "addWithOverflow" => HirOverflowOp::Add,
                     "subWithOverflow" => HirOverflowOp::Sub,
                     "mulWithOverflow" => HirOverflowOp::Mul,
                     _ => HirOverflowOp::Shl,
+                };
+                // The overflow bits of vector operands are a vector of `u1`.
+                let ov_ty = match self.sema.types.get(lty).clone() {
+                    TypeKind::Vector(v) => self.sema.types.intern_vector(v.len, TypeId::U1),
+                    _ => TypeId::U1,
                 };
                 let tuple_ty = self.sema.intern_tuple(vec![
                     StructFieldInfo {
@@ -9267,7 +9272,7 @@ impl<'a> FnAnalyzer<'a> {
                     },
                     StructFieldInfo {
                         name: String::from("1"),
-                        ty: TypeId::U1,
+                        ty: ov_ty,
                         is_comptime: false,
                         offset: 0,
                         bit_offset: 0,

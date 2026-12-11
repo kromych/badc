@@ -1922,10 +1922,13 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 } else {
                     self.as_scalar(rv, rhs.ty)
                 };
-                let res = if op == HirBinOp::Shr {
-                    shr_i128(&mut self.b, a, amt, signed)
-                } else {
-                    shl_i128(&mut self.b, a, amt)
+                let zero = self.b.imm(0);
+                let res = match op {
+                    HirBinOp::Shr => shr_i128(&mut self.b, a, amt, signed),
+                    HirBinOp::ShlSat => {
+                        self.wide_overflow_arith(HirOverflowOp::Shl, a, (amt, zero), ty, true)
+                    }
+                    _ => shl_i128(&mut self.b, a, amt),
                 };
                 let bits = self.types().int_info(ty).map(|(_, b)| b).unwrap_or(128);
                 let norm = normalize_i128(&mut self.b, res.0, res.1, signed, bits);
@@ -1955,37 +1958,53 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 };
                 return IrVal::Scalar(cmp_i128(&mut self.b, bop, a, c, signed));
             }
-            let res = match op {
-                HirBinOp::Add | HirBinOp::AddWrap | HirBinOp::AddSat => add_i128(&mut self.b, a, c),
-                HirBinOp::Sub | HirBinOp::SubWrap | HirBinOp::SubSat => sub_i128(&mut self.b, a, c),
-                HirBinOp::Mul | HirBinOp::MulWrap | HirBinOp::MulSat => mul_i128(&mut self.b, a, c),
-                HirBinOp::Div => {
-                    if signed {
-                        sdivmod_i128(&mut self.b, a, c, false)
-                    } else {
-                        udivmod_i128(&mut self.b, a, c, false)
+            let checked = match op {
+                HirBinOp::Add | HirBinOp::AddSat => Some(HirOverflowOp::Add),
+                HirBinOp::Sub | HirBinOp::SubSat => Some(HirOverflowOp::Sub),
+                HirBinOp::Mul | HirBinOp::MulSat => Some(HirOverflowOp::Mul),
+                _ => None,
+            };
+            let sat = matches!(op, HirBinOp::AddSat | HirBinOp::SubSat | HirBinOp::MulSat);
+            let res = match checked {
+                Some(ov_op) if sat => self.wide_overflow_arith(ov_op, a, c, ty, sat),
+                _ => match op {
+                    HirBinOp::Add | HirBinOp::AddWrap | HirBinOp::AddSat => {
+                        add_i128(&mut self.b, a, c)
                     }
-                }
-                HirBinOp::Rem => {
-                    if signed {
-                        sdivmod_i128(&mut self.b, a, c, true)
-                    } else {
-                        udivmod_i128(&mut self.b, a, c, true)
+                    HirBinOp::Sub | HirBinOp::SubWrap | HirBinOp::SubSat => {
+                        sub_i128(&mut self.b, a, c)
                     }
-                }
-                HirBinOp::BitAnd => (
-                    self.b.binop(BinOp::And, a.0, c.0),
-                    self.b.binop(BinOp::And, a.1, c.1),
-                ),
-                HirBinOp::BitOr => (
-                    self.b.binop(BinOp::Or, a.0, c.0),
-                    self.b.binop(BinOp::Or, a.1, c.1),
-                ),
-                HirBinOp::BitXor => (
-                    self.b.binop(BinOp::Xor, a.0, c.0),
-                    self.b.binop(BinOp::Xor, a.1, c.1),
-                ),
-                _ => a,
+                    HirBinOp::Mul | HirBinOp::MulWrap | HirBinOp::MulSat => {
+                        mul_i128(&mut self.b, a, c)
+                    }
+                    HirBinOp::Div => {
+                        if signed {
+                            sdivmod_i128(&mut self.b, a, c, false)
+                        } else {
+                            udivmod_i128(&mut self.b, a, c, false)
+                        }
+                    }
+                    HirBinOp::Rem => {
+                        if signed {
+                            sdivmod_i128(&mut self.b, a, c, true)
+                        } else {
+                            udivmod_i128(&mut self.b, a, c, true)
+                        }
+                    }
+                    HirBinOp::BitAnd => (
+                        self.b.binop(BinOp::And, a.0, c.0),
+                        self.b.binop(BinOp::And, a.1, c.1),
+                    ),
+                    HirBinOp::BitOr => (
+                        self.b.binop(BinOp::Or, a.0, c.0),
+                        self.b.binop(BinOp::Or, a.1, c.1),
+                    ),
+                    HirBinOp::BitXor => (
+                        self.b.binop(BinOp::Xor, a.0, c.0),
+                        self.b.binop(BinOp::Xor, a.1, c.1),
+                    ),
+                    _ => a,
+                },
             };
             let bits = self.types().int_info(ty).map(|(_, b)| b).unwrap_or(128);
             let norm = normalize_i128(&mut self.b, res.0, res.1, signed, bits);
@@ -2727,6 +2746,56 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         rhs: &HirExpr,
         tuple_ty: TypeId,
     ) -> IrVal {
+        let TypeKind::Struct(s) = self.types().get(tuple_ty).clone() else {
+            return IrVal::Void;
+        };
+        let (f0, f1) = (&s.fields[0], &s.fields[1]);
+        if let TypeKind::Vector(vi) = self.types().get(lhs.ty).clone() {
+            let lane = |this: &Self, t: TypeId| match this.types().get(t) {
+                TypeKind::Vector(v) => v.child,
+                _ => t,
+            };
+            let (b_child, ov_child) = (lane(self, rhs.ty), lane(self, f1.ty));
+            let (signed, bits) = self.types().int_info(vi.child).unwrap_or((false, 64));
+            let lv = self.lower_expr(lhs);
+            let rv = self.lower_expr(rhs);
+            let (aa, ba) = (self.as_addr(lv, lhs.ty), self.as_addr(rv, rhs.ty));
+            let dst = self.alloc_temp_addr(tuple_ty);
+            for i in 0..vi.len as i64 {
+                let at = |this: &mut Self, base: ValueId, off: u64, t: TypeId| {
+                    let sz = this.types().size_of(t) as i64;
+                    this.b.binop_imm(BinOp::Add, base, off as i64 + i * sz)
+                };
+                let (ea, eb) = (at(self, aa, 0, vi.child), at(self, ba, 0, b_child));
+                let va = self.load_val_from_addr(ea, vi.child);
+                let vb = self.load_val_from_addr(eb, b_child);
+                let (sa, sb) = (self.as_scalar(va, vi.child), self.as_scalar(vb, b_child));
+                let (res, ov) = self.lower_int_overflow_scalar(op, sa, sb, signed, bits);
+                let ra = at(self, dst, f0.offset, vi.child);
+                self.store_scalar(ra, res, vi.child);
+                let oa = at(self, dst, f1.offset, ov_child);
+                self.b.store(oa, ov, StoreKind::I8);
+            }
+            return IrVal::Addr(dst);
+        }
+        if let Some(signed) = self.types().is_128bit_int(lhs.ty) {
+            let bits = self.types().int_info(lhs.ty).map_or(128, |(_, b)| b);
+            let a = self.lower_i128_arg(lhs);
+            let c = match op {
+                HirOverflowOp::Shl => {
+                    let v = self.lower_expr(rhs);
+                    (self.as_scalar(v, rhs.ty), self.b.imm(0))
+                }
+                _ => self.lower_i128_arg(rhs),
+            };
+            let (res, ov) = overflow_i128(&mut self.b, op, a, c, (signed, bits));
+            let dst = self.alloc_temp_addr(tuple_ty);
+            let a0 = self.b.binop_imm(BinOp::Add, dst, f0.offset as i64);
+            store_i128(&mut self.b, a0, res.0, res.1);
+            let a1 = self.b.binop_imm(BinOp::Add, dst, f1.offset as i64);
+            self.b.store(a1, ov, StoreKind::I8);
+            return IrVal::Addr(dst);
+        }
         let lv = self.lower_expr(lhs);
         let rv = self.lower_expr(rhs);
         let sa = self.as_scalar(lv, lhs.ty);
@@ -2734,14 +2803,52 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         let (signed, bits) = self.types().int_info(lhs.ty).unwrap_or((false, 64));
         let (res, ov) = self.lower_int_overflow_scalar(op, sa, sb, signed, bits);
         let dst = self.alloc_temp_addr(tuple_ty);
-        if let TypeKind::Struct(s) = self.types().get(tuple_ty).clone() {
-            let f0 = &s.fields[0];
-            let f1 = &s.fields[1];
-            self.b.store(dst, res, store_kind_for(self.types(), f0.ty));
-            let a1 = self.b.binop_imm(BinOp::Add, dst, f1.offset as i64);
-            self.b.store(a1, ov, StoreKind::I8);
-        }
+        let a0 = self.b.binop_imm(BinOp::Add, dst, f0.offset as i64);
+        self.b.store(a0, res, store_kind_for(self.types(), f0.ty));
+        let a1 = self.b.binop_imm(BinOp::Add, dst, f1.offset as i64);
+        self.b.store(a1, ov, StoreKind::I8);
         IrVal::Addr(dst)
+    }
+
+    /// `a op c` on the integer type `ty` of 65 to 128 bits: saturated when
+    /// `sat`, else panicking on overflow.
+    fn wide_overflow_arith(
+        &mut self,
+        op: HirOverflowOp,
+        a: (ValueId, ValueId),
+        c: (ValueId, ValueId),
+        ty: TypeId,
+        sat: bool,
+    ) -> (ValueId, ValueId) {
+        let (signed, bits) = self.types().int_info(ty).unwrap_or((false, 128));
+        let (res, ov) = overflow_i128(&mut self.b, op, a, c, (signed, bits));
+        if !sat {
+            self.check_or_panic(ov, "integer overflow");
+            return res;
+        }
+        let ones = self.b.imm(-1);
+        let limit = match (signed, op) {
+            (false, HirOverflowOp::Sub) => (self.b.imm(0), self.b.imm(0)),
+            (false, _) => normalize_i128(&mut self.b, ones, ones, false, bits),
+            (true, _) => {
+                let max = normalize_i128(&mut self.b, ones, ones, false, bits - 1);
+                let min = normalize_i128(&mut self.b, ones, ones, false, bits - 1);
+                let min = neg_i128(&mut self.b, min);
+                let minus_one = (ones, ones);
+                let min = add_i128(&mut self.b, min, minus_one);
+                let sign = match op {
+                    HirOverflowOp::Mul => self.b.binop(BinOp::Xor, a.1, c.1),
+                    _ => a.1,
+                };
+                let neg = self.b.binop_imm(BinOp::Lt, sign, 0);
+                let lo = self.select_i64(neg, min.0, max.0);
+                let hi = self.select_i64(neg, min.1, max.1);
+                (lo, hi)
+            }
+        };
+        let lo = self.select_i64(ov, limit.0, res.0);
+        let hi = self.select_i64(ov, limit.1, res.1);
+        (lo, hi)
     }
 
     fn lower_i128_arg(&mut self, expr: &HirExpr) -> (ValueId, ValueId) {

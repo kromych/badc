@@ -2,6 +2,7 @@
 
 use crate::c5::codegen::ssa::build::SsaBuilder;
 use crate::c5::ir::{BinOp, LoadKind, StoreKind, ValueId};
+use crate::zig::hir::HirOverflowOp;
 
 /// Normalize a scalar integer SSA value (<= 64 bits) to exact `(signed, bits)`.
 pub(crate) fn normalize_int(b: &mut SsaBuilder, val: ValueId, signed: bool, bits: u16) -> ValueId {
@@ -253,6 +254,105 @@ pub(crate) fn cmp_i128(
         }
         _ => b.imm(0),
     }
+}
+
+/// `a op c` on integers of `bits` bits, 65 to 128, reduced to them, and
+/// whether the exact result does not fit them. For `Shl`, `c.0` is the
+/// shift amount.
+pub(crate) fn overflow_i128(
+    b: &mut SsaBuilder,
+    op: HirOverflowOp,
+    a: (ValueId, ValueId),
+    c: (ValueId, ValueId),
+    (signed, bits): (bool, u16),
+) -> ((ValueId, ValueId), ValueId) {
+    let raw = match op {
+        HirOverflowOp::Add => add_i128(b, a, c),
+        HirOverflowOp::Sub => sub_i128(b, a, c),
+        HirOverflowOp::Mul => mul_i128(b, a, c),
+        HirOverflowOp::Shl => shl_i128(b, a, c.0),
+    };
+    let res = normalize_i128(b, raw.0, raw.1, signed, bits);
+    // Below 128 bits a sum or difference of in-range operands is exact in
+    // 128 bits, so it overflows when reducing it changes it.
+    let reduced = cmp_i128(b, BinOp::Ne, raw, res, signed);
+    let sign = |b: &mut SsaBuilder, v: ValueId| b.binop_imm(BinOp::Lt, v, 0);
+    let ov = match op {
+        HirOverflowOp::Add | HirOverflowOp::Sub if bits < 128 => reduced,
+        HirOverflowOp::Add if signed => {
+            let xa = b.binop(BinOp::Xor, a.1, raw.1);
+            let xc = b.binop(BinOp::Xor, c.1, raw.1);
+            let both = b.binop(BinOp::And, xa, xc);
+            sign(b, both)
+        }
+        HirOverflowOp::Add => cmp_i128(b, BinOp::Ult, raw, a, false),
+        HirOverflowOp::Sub if signed => {
+            let x1 = b.binop(BinOp::Xor, a.1, c.1);
+            let x2 = b.binop(BinOp::Xor, a.1, raw.1);
+            let both = b.binop(BinOp::And, x1, x2);
+            sign(b, both)
+        }
+        HirOverflowOp::Sub => cmp_i128(b, BinOp::Ult, a, c, false),
+        HirOverflowOp::Mul => mul_overflows_i128(b, a, c, signed, bits),
+        HirOverflowOp::Shl => {
+            let back = shr_i128(b, res, c.0, signed);
+            cmp_i128(b, BinOp::Ne, back, a, signed)
+        }
+    };
+    (res, ov)
+}
+
+/// Whether `a * c` does not fit `bits` bits: the unsigned product of the
+/// magnitudes exceeds 128 bits when dividing it back by one does not give
+/// the other, else it is compared with the largest magnitude of the sign.
+fn mul_overflows_i128(
+    b: &mut SsaBuilder,
+    a: (ValueId, ValueId),
+    c: (ValueId, ValueId),
+    signed: bool,
+    bits: u16,
+) -> ValueId {
+    let magnitude = |b: &mut SsaBuilder, v: (ValueId, ValueId)| {
+        if !signed {
+            return v;
+        }
+        let n = neg_i128(b, v);
+        let neg = b.binop_imm(BinOp::Lt, v.1, 0);
+        let lo = select(b, neg, n.0, v.0);
+        let hi = select(b, neg, n.1, v.1);
+        (lo, hi)
+    };
+    let (ma, mc) = (magnitude(b, a), magnitude(b, c));
+    let prod = mul_i128(b, ma, mc);
+    let zero = b.imm(0);
+    let a_zero = cmp_i128(b, BinOp::Eq, ma, (zero, zero), false);
+    let den = (b.binop(BinOp::Add, ma.0, a_zero), ma.1);
+    let quot = udivmod_i128(b, prod, den, false);
+    let differs = cmp_i128(b, BinOp::Ne, quot, mc, false);
+    let wide = b.binop_imm(BinOp::Eq, a_zero, 0);
+    let wide = b.binop(BinOp::And, wide, differs);
+    // The largest magnitude: 2^bits - 1, or 2^(bits-1) - 1 plus one when
+    // the product is negative.
+    let ones = b.imm(-1);
+    let limit = match signed {
+        false => normalize_i128(b, ones, ones, false, bits),
+        true => {
+            let max = normalize_i128(b, ones, ones, false, bits - 1);
+            let xs = b.binop(BinOp::Xor, a.1, c.1);
+            let neg = b.binop_imm(BinOp::Lt, xs, 0);
+            add_i128(b, max, (neg, zero))
+        }
+    };
+    let over = cmp_i128(b, BinOp::Ugt, prod, limit, false);
+    b.binop(BinOp::Or, wide, over)
+}
+
+/// `t` when `cond` is nonzero, else `f`.
+fn select(b: &mut SsaBuilder, cond: ValueId, t: ValueId, f: ValueId) -> ValueId {
+    let mask = b.neg(cond);
+    let x = b.binop(BinOp::Xor, t, f);
+    let m = b.binop(BinOp::And, x, mask);
+    b.binop(BinOp::Xor, f, m)
 }
 
 /// Unsigned 128-bit division/remainder via restoring binary long division loop.

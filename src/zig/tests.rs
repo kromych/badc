@@ -1940,6 +1940,48 @@ pub fn main() void {
     assert_eq!(msgs, expected, "{}", format_errors(SRC, &errs));
 }
 
+/// `@addWithOverflow` and its kin compute on every bit of an integer
+/// wider than 64 bits and on every lane of a vector, and the saturating
+/// operators saturate such integers.
+#[test]
+fn overflow_builtins_cover_wide_integers_and_vectors() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var a: u128 = (1 << 100) + 5;
+    var b: u128 = 1 << 100;
+    var m: u128 = ~@as(u128, 0);
+    var s: i128 = -(1 << 120);
+    var w: u100 = 1 << 99;
+    var smax: i128 = (1 << 126) + ((1 << 126) - 1);
+    var va: @Vector(4, u8) = .{ 250, 1, 128, 0 };
+    var vb: @Vector(4, u8) = .{ 10, 2, 128, 0 };
+    _ = .{ &a, &b, &m, &s, &w, &smax, &va, &vb };
+    var bad: u16 = 0;
+    const r1 = @addWithOverflow(a, b);
+    if (r1[0] != (1 << 101) + 5 or r1[1] != 0) bad |= 1;
+    const r2 = @addWithOverflow(m, 1);
+    if (r2[0] != 0 or r2[1] != 1) bad |= 2;
+    if (@subWithOverflow(b, a)[1] != 1) bad |= 4;
+    const r4 = @mulWithOverflow(a, 4);
+    if (r4[0] != (1 << 102) + 20 or r4[1] != 0) bad |= 8;
+    if (@mulWithOverflow(b, b)[1] != 1) bad |= 16;
+    if (@addWithOverflow(s, s)[0] != -(1 << 121)) bad |= 32;
+    if (@shlWithOverflow(b, 30)[1] != 1) bad |= 64;
+    if (m +| 1 != m or b -| a != 0 or smax +| 1 != smax) bad |= 128;
+    if (-smax -| 2 != -smax - 1 or m *| 2 != m) bad |= 256;
+    if (w *| 2 != ~@as(u100, 0) or w <<| 1 != ~@as(u100, 0)) bad |= 512;
+    const rv = @addWithOverflow(va, vb);
+    const sum: @Vector(4, u8) = .{ 4, 3, 0, 0 };
+    const ov: @Vector(4, u1) = .{ 1, 0, 1, 0 };
+    if (!@reduce(.And, rv[0] == sum) or !@reduce(.And, rv[1] == ov)) bad |= 1024;
+    return @intCast(@popCount(bad));
+}
+"#,
+        0,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

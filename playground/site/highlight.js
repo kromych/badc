@@ -20,7 +20,9 @@ export function langForFilename(filename, fallback = "c") {
     return "asm";
   }
   if (lower.endsWith(".ha")) return "hare";
-  if (lower.endsWith(".mod") || lower.endsWith(".def")) return "modula2";
+  if (lower.endsWith(".mod") || lower.endsWith(".def") || lower.endsWith(".m2") || lower.endsWith(".mi")) {
+    return "modula2";
+  }
   if (lower.endsWith(".c3") || lower.endsWith(".c3i")) return "c3";
   return Object.hasOwn(LANGUAGES, fallback) ? fallback : "c";
 }
@@ -254,13 +256,12 @@ function scanQuotedEscaped(src, start, quote, allowMultiline = false) {
   return i;
 }
 
-function highlightStringWithEscapes(src, start, end) {
-  let out = '<span class="tok-str">';
+function scanStringEscapes(src, start, end, onPlain, onEsc) {
   let i = start;
   let chunkStart = i;
   while (i < end) {
     if (src.charCodeAt(i) === 92 /* \ */ && i + 1 < end) {
-      if (i > chunkStart) out += escapeHtml(src.slice(chunkStart, i));
+      if (i > chunkStart) onPlain(chunkStart, i);
       let escEnd = i + 2;
       const next = src.charCodeAt(i + 1);
       if (next === 120 /* x */) {
@@ -284,16 +285,73 @@ function highlightStringWithEscapes(src, start, end) {
           count++;
         }
       }
-      out += `<span class="tok-esc">${escapeHtml(src.slice(i, escEnd))}</span>`;
+      onEsc(i, escEnd);
       i = escEnd;
       chunkStart = i;
     } else {
       i++;
     }
   }
-  if (end > chunkStart) out += escapeHtml(src.slice(chunkStart, end));
+  if (end > chunkStart) onPlain(chunkStart, end);
+}
+
+function highlightStringWithEscapes(src, start, end) {
+  let out = '<span class="tok-str">';
+  scanStringEscapes(
+    src,
+    start,
+    end,
+    (a, b) => {
+      out += escapeHtml(src.slice(a, b));
+    },
+    (a, b) => {
+      out += `<span class="tok-esc">${escapeHtml(src.slice(a, b))}</span>`;
+    }
+  );
   out += "</span>";
   return out;
+}
+
+function createHtmlEmitter(src) {
+  let out = "";
+  let pos = 0;
+  return {
+    tok(kind, start, end) {
+      if (start > pos) out += escapeHtml(src.slice(pos, start));
+      out += span(`tok-${kind}`, src.slice(start, end));
+      pos = end;
+    },
+    strEsc(start, end) {
+      if (start > pos) out += escapeHtml(src.slice(pos, start));
+      out += highlightStringWithEscapes(src, start, end);
+      pos = end;
+    },
+    finish() {
+      if (pos < src.length) out += escapeHtml(src.slice(pos));
+      return finalizeHtml(src, out);
+    },
+  };
+}
+
+function createTokenEmitter(src) {
+  const tokens = [];
+  return {
+    tok(kind, start, end) {
+      if (end > start) tokens.push({ kind, start, end });
+    },
+    strEsc(start, end) {
+      scanStringEscapes(
+        src,
+        start,
+        end,
+        (a, b) => tokens.push({ kind: "str", start: a, end: b }),
+        (a, b) => tokens.push({ kind: "esc", start: a, end: b })
+      );
+    },
+    finish() {
+      return tokens;
+    },
+  };
 }
 
 function scanCommonNumber(src, i, sepCode, allowOctalPrefix = false) {
@@ -360,9 +418,8 @@ function finalizeHtml(src, out) {
   return src.endsWith("\n") ? `${out} ` : out;
 }
 
-export function highlightC(src) {
+function scanC(src, emit) {
   const n = src.length;
-  let out = "";
   let i = 0;
   let atLineStart = true;
   let expectIncludeArg = false;
@@ -372,7 +429,6 @@ export function highlightC(src) {
     const ch = src.charCodeAt(i);
 
     if (ch === 10) {
-      out += "\n";
       i++;
       atLineStart = true;
       expectIncludeArg = false;
@@ -381,15 +437,13 @@ export function highlightC(src) {
     }
 
     if (ch === 32 || ch === 9 || ch === 13 || ch === 12) {
-      const end = scanSpaces(src, i);
-      out += src.slice(i, end);
-      i = end;
+      i = scanSpaces(src, i);
       continue;
     }
 
     if (ch === 47 && i + 1 < n && src.charCodeAt(i + 1) === 47) {
       const end = scanLineComment(src, i, true);
-      out += span("tok-cmt", src.slice(i, end));
+      emit.tok("cmt", i, end);
       i = end;
       atLineStart = false;
       continue;
@@ -397,7 +451,7 @@ export function highlightC(src) {
 
     if (ch === 47 && i + 1 < n && src.charCodeAt(i + 1) === 42) {
       const end = scanNestedBlockComment(src, i, 47, 42, 42, 47, false);
-      out += span("tok-cmt", src.slice(i, end));
+      emit.tok("cmt", i, end);
       i = end;
       atLineStart = false;
       continue;
@@ -409,7 +463,7 @@ export function highlightC(src) {
       const dirStart = i;
       while (i < n && isIdentPart(src.charCodeAt(i))) i++;
       const dirName = src.slice(dirStart, i);
-      out += span("tok-pp", src.slice(start, i));
+      emit.tok("pp", start, i);
       atLineStart = false;
       expectIncludeArg = dirName === "include" || dirName === "include_next" || dirName === "embed";
       expectMacroName = dirName === "define" || dirName === "undef" || dirName === "ifdef" || dirName === "ifndef";
@@ -423,7 +477,7 @@ export function highlightC(src) {
       i++;
       while (i < n && src.charCodeAt(i) !== 62 && src.charCodeAt(i) !== 10) i++;
       if (i < n && src.charCodeAt(i) === 62) i++;
-      out += span("tok-str", src.slice(start, i));
+      emit.tok("str", start, i);
       expectIncludeArg = false;
       continue;
     }
@@ -447,7 +501,7 @@ export function highlightC(src) {
     if (ch === 34 || ch === 39 || litPrefixLen > 0) {
       const quote = src.charCodeAt(i + litPrefixLen);
       const end = scanQuotedEscaped(src, i + litPrefixLen + 1, quote, false);
-      out += highlightStringWithEscapes(src, i, end);
+      emit.strEsc(i, end);
       i = end;
       expectIncludeArg = false;
       continue;
@@ -455,7 +509,7 @@ export function highlightC(src) {
 
     if (isDigit(ch) || (ch === 46 && i + 1 < n && isDigit(src.charCodeAt(i + 1)))) {
       const end = scanCommonNumber(src, i, 39 /* ' */, false);
-      out += span("tok-num", src.slice(i, end));
+      emit.tok("num", i, end);
       i = end;
       continue;
     }
@@ -468,19 +522,17 @@ export function highlightC(src) {
 
       if (expectMacroName) {
         expectMacroName = false;
-        out += span("tok-macro", word);
+        emit.tok("macro", start, i);
       } else if (C_KEYWORDS.has(word)) {
-        out += span("tok-kw", word);
+        emit.tok("kw", start, i);
       } else if (C_TYPES.has(word) || (word.length > 2 && word.endsWith("_t") && !word.startsWith("__"))) {
-        out += span("tok-type", word);
+        emit.tok("type", start, i);
       } else if (C_MACROS.has(word)) {
-        out += span("tok-macro", word);
+        emit.tok("macro", start, i);
       } else if (word.startsWith("__builtin_") || isFollowedByParen(src, i)) {
-        out += span("tok-fn", word);
+        emit.tok("fn", start, i);
       } else if (isAllCaps(word)) {
-        out += span("tok-macro", word);
-      } else {
-        out += escapeHtml(word);
+        emit.tok("macro", start, i);
       }
       continue;
     }
@@ -494,42 +546,41 @@ export function highlightC(src) {
         }
         i++;
       }
-      out += span("tok-op", src.slice(start, i));
+      emit.tok("op", start, i);
       continue;
     }
 
-    out += escapeHtml(src[i]);
     i++;
   }
 
-  return finalizeHtml(src, out);
+  return emit.finish();
 }
 
-export function highlightModula2(src) {
+export function highlightC(src) {
+  return scanC(src, createHtmlEmitter(src));
+}
+
+function scanModula2(src, emit) {
   const n = src.length;
-  let out = "";
   let i = 0;
 
   while (i < n) {
     const ch = src.charCodeAt(i);
 
     if (ch === 10) {
-      out += "\n";
       i++;
       continue;
     }
 
     if (ch === 32 || ch === 9 || ch === 13 || ch === 12) {
-      const end = scanSpaces(src, i);
-      out += src.slice(i, end);
-      i = end;
+      i = scanSpaces(src, i);
       continue;
     }
 
     // Nested Modula-2 comment: (* ... *)
     if (ch === 40 && i + 1 < n && src.charCodeAt(i + 1) === 42) {
       const end = scanNestedBlockComment(src, i, 40, 42, 42, 41, true);
-      out += span("tok-cmt", src.slice(i, end));
+      emit.tok("cmt", i, end);
       i = end;
       continue;
     }
@@ -537,7 +588,7 @@ export function highlightModula2(src) {
     // ISO Modula-2 pragma: <* ... *>
     if (ch === 60 && i + 1 < n && src.charCodeAt(i + 1) === 42) {
       const end = scanNestedBlockComment(src, i, 60, 42, 42, 62, false);
-      out += span("tok-pp", src.slice(i, end));
+      emit.tok("pp", i, end);
       i = end;
       continue;
     }
@@ -549,7 +600,7 @@ export function highlightModula2(src) {
       i++;
       while (i < n && src.charCodeAt(i) !== quote && src.charCodeAt(i) !== 10) i++;
       if (i < n && src.charCodeAt(i) === quote) i++;
-      out += span("tok-str", src.slice(start, i));
+      emit.tok("str", start, i);
       continue;
     }
 
@@ -581,7 +632,7 @@ export function highlightModula2(src) {
           while (i < n && isDigit(src.charCodeAt(i))) i++;
         }
       }
-      out += span("tok-num", src.slice(start, i));
+      emit.tok("num", start, i);
       continue;
     }
 
@@ -592,24 +643,22 @@ export function highlightModula2(src) {
       const word = src.slice(start, i);
 
       if (M2_KEYWORDS.has(word)) {
-        out += span("tok-kw", word);
+        emit.tok("kw", start, i);
       } else if (M2_TYPES.has(word)) {
-        out += span("tok-type", word);
+        emit.tok("type", start, i);
       } else if (M2_CONSTS.has(word)) {
-        out += span("tok-macro", word);
+        emit.tok("macro", start, i);
       } else if (M2_BUILTINS.has(word) || isFollowedByParen(src, i)) {
-        out += span("tok-fn", word);
+        emit.tok("fn", start, i);
       } else if (isAllCaps(word)) {
-        out += span("tok-macro", word);
-      } else {
-        out += escapeHtml(word);
+        emit.tok("macro", start, i);
       }
       continue;
     }
 
     // Range operator ..
     if (ch === 46 && i + 1 < n && src.charCodeAt(i + 1) === 46) {
-      out += span("tok-op", "..");
+      emit.tok("op", i, i + 2);
       i += 2;
       continue;
     }
@@ -622,42 +671,41 @@ export function highlightModula2(src) {
         if (src.charCodeAt(i) === 60 && i + 1 < n && src.charCodeAt(i + 1) === 42) break;
         i++;
       }
-      out += span("tok-op", src.slice(start, i));
+      emit.tok("op", start, i);
       continue;
     }
 
-    out += escapeHtml(src[i]);
     i++;
   }
 
-  return finalizeHtml(src, out);
+  return emit.finish();
 }
 
-export function highlightHare(src) {
+export function highlightModula2(src) {
+  return scanModula2(src, createHtmlEmitter(src));
+}
+
+function scanHare(src, emit) {
   const n = src.length;
-  let out = "";
   let i = 0;
 
   while (i < n) {
     const ch = src.charCodeAt(i);
 
     if (ch === 10) {
-      out += "\n";
       i++;
       continue;
     }
 
     if (ch === 32 || ch === 9 || ch === 13 || ch === 12) {
-      const end = scanSpaces(src, i);
-      out += src.slice(i, end);
-      i = end;
+      i = scanSpaces(src, i);
       continue;
     }
 
     // Line comment // ...
     if (ch === 47 && i + 1 < n && src.charCodeAt(i + 1) === 47) {
       const end = scanLineComment(src, i, false);
-      out += span("tok-cmt", src.slice(i, end));
+      emit.tok("cmt", i, end);
       i = end;
       continue;
     }
@@ -667,7 +715,7 @@ export function highlightHare(src) {
       const start = i;
       i += 2;
       while (i < n && isIdentPart(src.charCodeAt(i))) i++;
-      out += span("tok-pp", src.slice(start, i));
+      emit.tok("pp", start, i);
       continue;
     }
 
@@ -677,14 +725,14 @@ export function highlightHare(src) {
       i++;
       while (i < n && src.charCodeAt(i) !== 96) i++;
       if (i < n) i++;
-      out += span("tok-str", src.slice(start, i));
+      emit.tok("str", start, i);
       continue;
     }
 
     // Double-quoted strings & rune literals '...'
     if (ch === 34 || ch === 39) {
       const end = scanQuotedEscaped(src, i + 1, ch, false);
-      out += highlightStringWithEscapes(src, i, end);
+      emit.strEsc(i, end);
       i = end;
       continue;
     }
@@ -692,7 +740,7 @@ export function highlightHare(src) {
     // Numbers (0x, 0o, 0b, _ separators, Hare suffixes like u32/i64/z/f64)
     if (isDigit(ch)) {
       const end = scanCommonNumber(src, i, 95 /* _ */, true);
-      out += span("tok-num", src.slice(i, end));
+      emit.tok("num", i, end);
       i = end;
       continue;
     }
@@ -704,17 +752,15 @@ export function highlightHare(src) {
       const word = src.slice(start, i);
 
       if (word === "size" && isFollowedByParen(src, i)) {
-        out += span("tok-kw", word);
+        emit.tok("kw", start, i);
       } else if (HARE_KEYWORDS.has(word)) {
-        out += span("tok-kw", word);
+        emit.tok("kw", start, i);
       } else if (HARE_TYPES.has(word)) {
-        out += span("tok-type", word);
+        emit.tok("type", start, i);
       } else if (isFollowedByParen(src, i)) {
-        out += span("tok-fn", word);
+        emit.tok("fn", start, i);
       } else if (isAllCaps(word)) {
-        out += span("tok-macro", word);
-      } else {
-        out += escapeHtml(word);
+        emit.tok("macro", start, i);
       }
       continue;
     }
@@ -723,7 +769,7 @@ export function highlightHare(src) {
     if (ch === 46 && i + 1 < n && src.charCodeAt(i + 1) === 46) {
       const start = i;
       while (i < n && src.charCodeAt(i) === 46) i++;
-      out += span("tok-op", src.slice(start, i));
+      emit.tok("op", start, i);
       continue;
     }
 
@@ -734,42 +780,41 @@ export function highlightHare(src) {
         if (src.charCodeAt(i) === 47 && i + 1 < n && src.charCodeAt(i + 1) === 47) break;
         i++;
       }
-      out += span("tok-op", src.slice(start, i));
+      emit.tok("op", start, i);
       continue;
     }
 
-    out += escapeHtml(src[i]);
     i++;
   }
 
-  return finalizeHtml(src, out);
+  return emit.finish();
 }
 
-export function highlightC3(src) {
+export function highlightHare(src) {
+  return scanHare(src, createHtmlEmitter(src));
+}
+
+function scanC3(src, emit) {
   const n = src.length;
-  let out = "";
   let i = 0;
 
   while (i < n) {
     const ch = src.charCodeAt(i);
 
     if (ch === 10) {
-      out += "\n";
       i++;
       continue;
     }
 
     if (ch === 32 || ch === 9 || ch === 13 || ch === 12) {
-      const end = scanSpaces(src, i);
-      out += src.slice(i, end);
-      i = end;
+      i = scanSpaces(src, i);
       continue;
     }
 
     // Line comment // ...
     if (ch === 47 && i + 1 < n && src.charCodeAt(i + 1) === 47) {
       const end = scanLineComment(src, i, false);
-      out += span("tok-cmt", src.slice(i, end));
+      emit.tok("cmt", i, end);
       i = end;
       continue;
     }
@@ -777,7 +822,7 @@ export function highlightC3(src) {
     // Nested C3 block comment /* ... */
     if (ch === 47 && i + 1 < n && src.charCodeAt(i + 1) === 42) {
       const end = scanNestedBlockComment(src, i, 47, 42, 42, 47, true);
-      out += span("tok-cmt", src.slice(i, end));
+      emit.tok("cmt", i, end);
       i = end;
       continue;
     }
@@ -785,7 +830,7 @@ export function highlightC3(src) {
     // C3 doc/contract comment <* ... *>
     if (ch === 60 && i + 1 < n && src.charCodeAt(i + 1) === 42) {
       const end = scanNestedBlockComment(src, i, 60, 42, 42, 62, false);
-      out += span("tok-cmt", src.slice(i, end));
+      emit.tok("cmt", i, end);
       i = end;
       continue;
     }
@@ -798,7 +843,7 @@ export function highlightC3(src) {
         const start = i;
         i = identAt + 1;
         while (i < n && isIdentPart(src.charCodeAt(i))) i++;
-        out += span("tok-pp", src.slice(start, i));
+        emit.tok("pp", start, i);
         continue;
       }
     }
@@ -818,7 +863,7 @@ export function highlightC3(src) {
         }
         i++;
       }
-      out += span("tok-str", src.slice(start, i));
+      emit.tok("str", start, i);
       continue;
     }
 
@@ -840,14 +885,14 @@ export function highlightC3(src) {
       i += bytePrefix + 1;
       while (i < n && src.charCodeAt(i) !== quote) i++;
       if (i < n) i++;
-      out += span("tok-str", src.slice(start, i));
+      emit.tok("str", start, i);
       continue;
     }
 
     // Standard strings and char literals
     if (ch === 34 || ch === 39) {
       const end = scanQuotedEscaped(src, i + 1, ch, false);
-      out += highlightStringWithEscapes(src, i, end);
+      emit.strEsc(i, end);
       i = end;
       continue;
     }
@@ -855,7 +900,7 @@ export function highlightC3(src) {
     // Numbers (0x, 0o, 0b, _ separators, floats)
     if (isDigit(ch) || (ch === 46 && i + 1 < n && isDigit(src.charCodeAt(i + 1)))) {
       const end = scanCommonNumber(src, i, 95 /* _ */, true);
-      out += span("tok-num", src.slice(i, end));
+      emit.tok("num", i, end);
       i = end;
       continue;
     }
@@ -867,17 +912,15 @@ export function highlightC3(src) {
       const word = src.slice(start, i);
 
       if (C3_KEYWORDS.has(word)) {
-        out += span("tok-kw", word);
+        emit.tok("kw", start, i);
       } else if (C3_TYPES.has(word)) {
-        out += span("tok-type", word);
+        emit.tok("type", start, i);
       } else if (isFollowedByParen(src, i)) {
-        out += span("tok-fn", word);
+        emit.tok("fn", start, i);
       } else if (isAllCaps(word)) {
-        out += span("tok-macro", word);
+        emit.tok("macro", start, i);
       } else if (isPascalType(word)) {
-        out += span("tok-type", word);
-      } else {
-        out += escapeHtml(word);
+        emit.tok("type", start, i);
       }
       continue;
     }
@@ -885,7 +928,7 @@ export function highlightC3(src) {
     if (ch === 46 && i + 1 < n && src.charCodeAt(i + 1) === 46) {
       const start = i;
       while (i < n && src.charCodeAt(i) === 46) i++;
-      out += span("tok-op", src.slice(start, i));
+      emit.tok("op", start, i);
       continue;
     }
 
@@ -898,15 +941,18 @@ export function highlightC3(src) {
         if ((c === 47 && (nxt === 47 || nxt === 42)) || (c === 60 && nxt === 42)) break;
         i++;
       }
-      out += span("tok-op", src.slice(start, i));
+      emit.tok("op", start, i);
       continue;
     }
 
-    out += escapeHtml(src[i]);
     i++;
   }
 
-  return finalizeHtml(src, out);
+  return emit.finish();
+}
+
+export function highlightC3(src) {
+  return scanC3(src, createHtmlEmitter(src));
 }
 
 const AARCH64_REG_RE =
@@ -921,9 +967,8 @@ function isAsmImmediateAt(src, i) {
   return p < n && isDigit(src.charCodeAt(p));
 }
 
-export function highlightAsm(src) {
+function scanAsm(src, emit) {
   const n = src.length;
-  let out = "";
   let i = 0;
   let atStmtStart = true;
 
@@ -931,16 +976,13 @@ export function highlightAsm(src) {
     const ch = src.charCodeAt(i);
 
     if (ch === 10) {
-      out += "\n";
       i++;
       atStmtStart = true;
       continue;
     }
 
     if (ch === 32 || ch === 9 || ch === 13 || ch === 12) {
-      const end = scanSpaces(src, i);
-      out += src.slice(i, end);
-      i = end;
+      i = scanSpaces(src, i);
       continue;
     }
 
@@ -952,14 +994,14 @@ export function highlightAsm(src) {
     ) {
       const start = i;
       while (i < n && src.charCodeAt(i) !== 10) i++;
-      out += span("tok-cmt", src.slice(start, i));
+      emit.tok("cmt", start, i);
       continue;
     }
 
     // Block comment /* ... */
     if (ch === 47 && i + 1 < n && src.charCodeAt(i + 1) === 42) {
       const end = scanNestedBlockComment(src, i, 47, 42, 42, 47, false);
-      out += span("tok-cmt", src.slice(i, end));
+      emit.tok("cmt", i, end);
       i = end;
       continue;
     }
@@ -967,7 +1009,7 @@ export function highlightAsm(src) {
     // Strings and char literals
     if (ch === 34 || ch === 39) {
       const end = scanQuotedEscaped(src, i + 1, ch, false);
-      out += highlightStringWithEscapes(src, i, end);
+      emit.strEsc(i, end);
       i = end;
       atStmtStart = false;
       continue;
@@ -978,7 +1020,7 @@ export function highlightAsm(src) {
       const start = i;
       i += 2;
       while (i < n && isIdentPart(src.charCodeAt(i))) i++;
-      out += span("tok-type", src.slice(start, i));
+      emit.tok("type", start, i);
       atStmtStart = false;
       continue;
     }
@@ -989,7 +1031,7 @@ export function highlightAsm(src) {
       i++;
       if (src.charCodeAt(i) === 45 || src.charCodeAt(i) === 43) i++;
       i = scanCommonNumber(src, i, 0, false);
-      out += span("tok-num", src.slice(start, i));
+      emit.tok("num", start, i);
       atStmtStart = false;
       continue;
     }
@@ -1001,10 +1043,10 @@ export function highlightAsm(src) {
       while (i < n && (isIdentPart(src.charCodeAt(i)) || src.charCodeAt(i) === 46)) i++;
       if (i < n && src.charCodeAt(i) === 58 /* : */) {
         i++;
-        out += span("tok-fn", src.slice(start, i));
+        emit.tok("fn", start, i);
         atStmtStart = true;
       } else {
-        out += span("tok-pp", src.slice(start, i));
+        emit.tok("pp", start, i);
         atStmtStart = false;
       }
       continue;
@@ -1015,11 +1057,11 @@ export function highlightAsm(src) {
       const start = i;
       const end = scanCommonNumber(src, i, 0, false);
       if (end < n && src.charCodeAt(end) === 58 /* : */) {
-        out += span("tok-fn", src.slice(start, end + 1));
+        emit.tok("fn", start, end + 1);
         i = end + 1;
         atStmtStart = true;
       } else {
-        out += span("tok-num", src.slice(start, end));
+        emit.tok("num", start, end);
         i = end;
         atStmtStart = false;
       }
@@ -1035,33 +1077,34 @@ export function highlightAsm(src) {
 
       if (i < n && src.charCodeAt(i) === 58 /* : */) {
         i++;
-        out += span("tok-fn", src.slice(start, i));
+        emit.tok("fn", start, i);
         atStmtStart = true;
       } else if (atStmtStart) {
-        out += span("tok-kw", word);
+        emit.tok("kw", start, i);
         atStmtStart = false;
       } else if (AARCH64_REG_RE.test(word)) {
-        out += span("tok-type", word);
+        emit.tok("type", start, i);
       } else if (isAllCaps(word)) {
-        out += span("tok-macro", word);
-      } else {
-        out += escapeHtml(word);
+        emit.tok("macro", start, i);
       }
       continue;
     }
 
     if ("+-*/%&|^~!=<>@".includes(src[i])) {
-      out += span("tok-op", src[i]);
+      emit.tok("op", i, i + 1);
       i++;
       atStmtStart = false;
       continue;
     }
 
-    out += escapeHtml(src[i]);
     i++;
   }
 
-  return finalizeHtml(src, out);
+  return emit.finish();
+}
+
+export function highlightAsm(src) {
+  return scanAsm(src, createHtmlEmitter(src));
 }
 
 export function highlightCode(src, lang = "c") {
@@ -1076,5 +1119,21 @@ export function highlightCode(src, lang = "c") {
       return highlightC3(src);
     default:
       return highlightC(src);
+  }
+}
+
+export function tokenizeCode(src, lang = "c") {
+  const emit = createTokenEmitter(src);
+  switch (lang) {
+    case "asm":
+      return scanAsm(src, emit);
+    case "modula2":
+      return scanModula2(src, emit);
+    case "hare":
+      return scanHare(src, emit);
+    case "c3":
+      return scanC3(src, emit);
+    default:
+      return scanC(src, emit);
   }
 }

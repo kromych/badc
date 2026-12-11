@@ -8,6 +8,7 @@ use badc::{
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum RequestMode {
     Run,
+    Check,
     Asm,
     Ssa,
     Preprocess,
@@ -17,6 +18,7 @@ pub enum RequestMode {
 impl RequestMode {
     pub fn parse(s: &str) -> Self {
         match s {
+            "check" => Self::Check,
             "asm" => Self::Asm,
             "ssa" => Self::Ssa,
             "pp" | "preprocess" => Self::Preprocess,
@@ -28,6 +30,7 @@ impl RequestMode {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Run => "run",
+            Self::Check => "check",
             Self::Asm => "asm",
             Self::Ssa => "ssa",
             Self::Preprocess => "pp",
@@ -353,6 +356,7 @@ pub fn parse_cli_flags(
     flags_str: &str,
     default_target: Target,
     epoch_secs: i64,
+    allow_virtual_includes: bool,
 ) -> Result<ParsedFlags, String> {
     let tokens = split_shell_words(flags_str)?;
 
@@ -407,6 +411,7 @@ pub fn parse_cli_flags(
     let mut aarch64_cpu: Option<String> = None;
     let mut prog_args: Vec<String> = Vec::new();
     let mut libs: Vec<String> = Vec::new();
+    let mut include_paths: Vec<String> = Vec::new();
 
     let mut i = 0;
     while i < tokens.len() {
@@ -416,6 +421,24 @@ pub fn parse_cli_flags(
         if arg == "--" {
             prog_args.extend(tokens[i..].iter().cloned());
             break;
+        }
+
+        // Allow sanitized relative virtual `-I` directories when enabled by a desktop host.
+        if allow_virtual_includes && (arg == "-I" || (arg.starts_with("-I") && arg.len() > 2)) {
+            let raw_dir = if arg == "-I" {
+                let next = tokens
+                    .get(i)
+                    .ok_or_else(|| "`-I` requires a directory".to_string())?;
+                i += 1;
+                next.as_str()
+            } else {
+                &arg[2..]
+            };
+            let clean = crate::sanitize_project_path(raw_dir).map_err(|_| {
+                format!("`-I {raw_dir}` must be a relative virtual include directory")
+            })?;
+            include_paths.push(clean);
+            continue;
         }
 
         // Reject host / filesystem / linker flags cleanly.
@@ -828,6 +851,9 @@ pub fn parse_cli_flags(
         .with_translation_time(Some(epoch_secs))
         .with_diag(diag.clone());
 
+    if !include_paths.is_empty() {
+        copts = copts.with_include_paths(include_paths);
+    }
     if gnu_compat {
         copts.gnu = true;
     }

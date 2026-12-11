@@ -4,6 +4,7 @@ mod json;
 mod link;
 
 use std::alloc::{Layout, alloc, dealloc};
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use badc::diag::{Diagnostic, Level, Selector, Severity};
@@ -16,16 +17,35 @@ use flags::{BinaryKind, RequestMode, parse_cli_flags};
 use json::{JsonObj, push_json_str};
 use link::{ProjectFile, UnitKind, build_multi_unit, compile_unit};
 
-/// Hard source-size cap (total across all files in a project) enforced on UI and WASM.
-const MAX_SOURCE_BYTES: usize = 32 * 1024;
+/// Default source-size cap (total across all files in a project) enforced on UI and WASM.
+const DEFAULT_MAX_SOURCE_BYTES: usize = 32 * 1024;
+/// Upper bound accepted by `wasm_set_limits` for desktop hosts (e.g. editors).
+const HARD_MAX_SOURCE_BYTES: usize = 16 * 1024 * 1024;
 /// The module's memory is the tab's: a program's static storage, a line's
 /// macro expansion and the interpreter's memory are bounded, so a program
 /// past them is refused, or its allocation fails, rather than exhausting it.
 pub(crate) const STATIC_STORAGE_LIMIT: usize = 64 << 20;
 pub(crate) const MACRO_EXPANSION_LIMIT: usize = 1 << 20;
 pub(crate) const VM_MEMORY_LIMIT: u64 = 512 << 20;
-/// Maximum number of files in a single playground project.
-const MAX_PROJECT_FILES: usize = 32;
+/// Default maximum number of files in a single playground project.
+const DEFAULT_MAX_PROJECT_FILES: usize = 32;
+/// Upper bound accepted by `wasm_set_limits` for file count.
+const HARD_MAX_PROJECT_FILES: usize = 512;
+
+thread_local! {
+    static PROJECT_LIMITS: Cell<(usize, usize, bool)> = const {
+        Cell::new((DEFAULT_MAX_SOURCE_BYTES, DEFAULT_MAX_PROJECT_FILES, false))
+    };
+}
+
+pub(crate) fn current_limits() -> (usize, usize) {
+    let (bytes, files, _) = PROJECT_LIMITS.with(Cell::get);
+    (bytes, files)
+}
+
+pub(crate) fn virtual_includes_enabled() -> bool {
+    PROJECT_LIMITS.with(Cell::get).2
+}
 /// Maximum captured stdout/stderr bytes per run so runaway prints cannot OOM the tab.
 const MAX_OUTPUT_BYTES: usize = 256 * 1024;
 /// Maximum simultaneously open in-memory `tmpfile()` descriptors per run.
@@ -405,7 +425,7 @@ pub(crate) fn read_u32_le(input: &[u8], pos: &mut usize) -> Option<u32> {
 
 pub(crate) fn sanitize_project_path(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.len() > 128 {
+    if trimmed.is_empty() || trimmed.len() > 256 {
         return Err(format!("invalid filename `{raw}`"));
     }
     if trimmed.bytes().any(|b| b < 0x20 || b == 0x7f) {
@@ -425,10 +445,9 @@ pub(crate) fn sanitize_project_path(raw: &str) -> Result<String, String> {
             "" | "." => continue,
             ".." => return Err(format!("filename `{raw}` cannot contain `..`")),
             s => {
-                if !s
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'-'))
-                {
+                if !s.bytes().all(|b| {
+                    b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'-' | b' ')
+                }) {
                     return Err(format!("filename `{raw}` contains invalid characters"));
                 }
                 parts.push(s);
@@ -648,9 +667,15 @@ pub(crate) fn prepare_project_files(
         });
     }
 
-    if total_bytes > MAX_SOURCE_BYTES {
+    let (max_source_bytes, _) = current_limits();
+    if total_bytes > max_source_bytes {
+        if max_source_bytes == DEFAULT_MAX_SOURCE_BYTES {
+            return Err(format!(
+                "source exceeds the {max_source_bytes}-byte (32 KiB) playground limit ({total_bytes} bytes)"
+            ));
+        }
         return Err(format!(
-            "source exceeds the {MAX_SOURCE_BYTES}-byte (32 KiB) playground limit ({total_bytes} bytes)"
+            "source exceeds the {max_source_bytes}-byte limit ({total_bytes} bytes)"
         ));
     }
     Ok(PreparedProject {
@@ -663,9 +688,10 @@ pub(crate) fn read_raw_files(req: &[u8], pos: &mut usize) -> Result<Vec<(String,
     let Some(file_count) = read_u32_le(req, pos) else {
         return Err("malformed multi-file playground request".into());
     };
-    if file_count as usize > MAX_PROJECT_FILES {
+    let (_, max_project_files) = current_limits();
+    if file_count as usize > max_project_files {
         return Err(format!(
-            "project exceeds maximum of {MAX_PROJECT_FILES} files"
+            "project exceeds maximum of {max_project_files} files"
         ));
     }
     let mut raw_files = Vec::with_capacity(file_count as usize);
@@ -811,7 +837,12 @@ fn handle_request(req: &[u8]) -> u64 {
     }
 
     let now_epoch = epoch_secs();
-    let parsed = match parse_cli_flags(flags_s, default_target, now_epoch) {
+    let parsed = match parse_cli_flags(
+        flags_s,
+        default_target,
+        now_epoch,
+        virtual_includes_enabled(),
+    ) {
         Ok(p) => p,
         Err(msg) => {
             return error_response(
@@ -840,9 +871,10 @@ fn handle_request(req: &[u8]) -> u64 {
         return res.finish(&[]);
     }
 
-    // Passive modes (Asm/SSA/-E) must never silently execute guest code via `--interp`.
+    // Passive modes (Check/Asm/SSA/-E) must never silently execute guest code via `--interp`.
     let mode = match req_mode {
         RequestMode::Build => RequestMode::Build,
+        RequestMode::Check => RequestMode::Check,
         RequestMode::Run => parsed.mode_override.unwrap_or(req_mode),
         _ => match parsed.mode_override {
             Some(RequestMode::Run) => req_mode,
@@ -1014,6 +1046,43 @@ fn handle_request(req: &[u8]) -> u64 {
                     res.error = &msg;
                     res.finish(&[])
                 }
+            }
+        }
+
+        RequestMode::Check => {
+            let unit_copts = copts.with_no_entry_point(true);
+            let mut all_diags: Vec<Diagnostic> = Vec::new();
+            let mut first_error: Option<String> = None;
+
+            for unit in &units {
+                match compile_unit(unit, target, &unit_copts, binary_kind.hosted()) {
+                    Ok(program) => {
+                        all_diags.extend(program.warnings.iter().cloned());
+                    }
+                    Err(e) => {
+                        if first_error.is_none() {
+                            first_error = Some(e.to_string());
+                        }
+                        all_diags.extend(e.diagnostics().iter().cloned());
+                    }
+                }
+            }
+            if first_error.is_none() && all_diags.iter().any(|d| d.level == Level::Error) {
+                first_error = Some("badc: error: warnings treated as errors".into());
+            }
+
+            let compile_ms = (now_ms() - t_compile_start).max(0.0);
+            let mut res = ResponseMeta::ok("check", target.id_str());
+            res.compile_ms = compile_ms;
+            res.binary_kind = binary_kind.as_str();
+            res.linked_units_json = linked_units_json;
+            res.diagnostics_json = render_diagnostics_json(&all_diags);
+            if let Some(msg) = first_error {
+                res.ok = false;
+                res.error = &msg;
+                res.finish(&[])
+            } else {
+                res.finish(&[])
             }
         }
 
@@ -1210,6 +1279,24 @@ pub unsafe extern "C" fn wasm_dealloc(ptr: *mut u8, len: usize) {
     if let Ok(layout) = Layout::from_size_align(len, 1) {
         unsafe { dealloc(ptr, layout) }
     }
+}
+
+/// Configure the project source-byte and file-count caps for the current instance
+/// and enable sanitized relative virtual `-I` include directories.
+/// Passing `0` for either argument restores its playground default (32 KiB / 32 files).
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_set_limits(max_source_bytes: usize, max_project_files: usize) {
+    let bytes = if max_source_bytes == 0 {
+        DEFAULT_MAX_SOURCE_BYTES
+    } else {
+        max_source_bytes.min(HARD_MAX_SOURCE_BYTES)
+    };
+    let files = if max_project_files == 0 {
+        DEFAULT_MAX_PROJECT_FILES
+    } else {
+        max_project_files.min(HARD_MAX_PROJECT_FILES)
+    };
+    PROJECT_LIMITS.with(|cell| cell.set((bytes, files, true)));
 }
 
 #[unsafe(no_mangle)]

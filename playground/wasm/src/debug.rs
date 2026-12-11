@@ -7,7 +7,7 @@ use badc::{
 };
 
 use crate::flags::parse_cli_flags;
-use crate::json::JsonObj;
+use crate::json::{JsonObj, push_json_str};
 use crate::link::{self, ProjectFile, UnitKind};
 use crate::{
     BrowserHost, MACRO_EXPANSION_LIMIT, STATIC_STORAGE_LIMIT, VM_MEMORY_LIMIT, WASM_STACK_BYTES,
@@ -258,7 +258,12 @@ pub fn handle_debug_start(req: &[u8]) -> u64 {
 
     let default_target = Target::parse(Some(target_s)).unwrap_or(Target::LinuxX64);
     let now_epoch = epoch_secs();
-    let parsed = match parse_cli_flags(flags_s, default_target, now_epoch) {
+    let parsed = match parse_cli_flags(
+        flags_s,
+        default_target,
+        now_epoch,
+        crate::virtual_includes_enabled(),
+    ) {
         Ok(p) => p,
         Err(msg) => return debug_error_json(&format!("badc: error: {msg}"), None),
     };
@@ -399,6 +404,30 @@ pub fn handle_debug_cmd(req: &[u8]) -> u64 {
                         debug_error_json(&e.to_string(), None)
                     }
                 }
+            }
+            "breakable_lines" => {
+                use core::fmt::Write as _;
+                let map = dbg.breakable_lines();
+                let mut lines_json = String::from("{");
+                for (fi, (file, lines)) in map.iter().enumerate() {
+                    if fi > 0 {
+                        lines_json.push(',');
+                    }
+                    push_json_str(&mut lines_json, file);
+                    lines_json.push_str(":[");
+                    for (li, &ln) in lines.iter().enumerate() {
+                        if li > 0 {
+                            lines_json.push(',');
+                        }
+                        let _ = write!(lines_json, "{ln}");
+                    }
+                    lines_json.push(']');
+                }
+                lines_json.push('}');
+                let mut obj = JsonObj::new();
+                obj.bool("ok", true);
+                obj.raw("lines", &lines_json);
+                pack_json(obj.finish())
             }
             "set_breakpoints" => {
                 let Some(bps) = read_breakpoints(req, &mut pos) else {

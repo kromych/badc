@@ -21,6 +21,7 @@ let debugSliceTimer = null;
 let debugYieldCount = 0;
 let wasmModule = null;
 let wasmImports = null;
+let wasmLimits = null;
 let wasmTrapped = false;
 
 // Throttle streamed stdout/stderr postMessage calls so tight `while (1) printf(...)`
@@ -86,13 +87,23 @@ function noteTrap(err) {
   cancelDebugSlice();
 }
 
+function applyLimits() {
+  if (wasm && wasmLimits && typeof wasm.wasm_set_limits === "function") {
+    wasm.wasm_set_limits(
+      Number(wasmLimits.maxSourceBytes) || 0,
+      Number(wasmLimits.maxProjectFiles) || 0
+    );
+  }
+}
+
 async function replaceTrappedInstance() {
   if (!wasmTrapped || !wasmModule) return;
   wasmTrapped = false;
   wasm = (await WebAssembly.instantiate(wasmModule, wasmImports)).exports;
+  applyLimits();
 }
 
-async function initWasm(wasmUrl, precompiledModule) {
+async function initWasm(wasmUrl, precompiledModule, limits) {
   const imports = {
     env: {
       host_now_ms: () => performance.now(),
@@ -137,6 +148,8 @@ async function initWasm(wasmUrl, precompiledModule) {
   wasm = instance.exports;
   wasmModule = module;
   wasmImports = imports;
+  wasmLimits = limits || null;
+  applyLimits();
 
   const [vPtr, vLen] = unpackPtrLen(wasm.wasm_version());
   if (!vPtr || vLen === 0) {
@@ -280,7 +293,7 @@ function handleDebugStart(msg) {
   }
 }
 
-const REPLY_OPS = new Set(["set_breakpoints", "frame_vars", "expand"]);
+const REPLY_OPS = new Set(["set_breakpoints", "breakable_lines", "frame_vars", "expand"]);
 
 function handleDebugCmd(msg) {
   const isReplyOp = REPLY_OPS.has(msg.op);
@@ -330,7 +343,7 @@ self.onmessage = async (event) => {
   try {
     if (msg.type === "init") {
       const defaultWasm = new URL("./badc_playground.wasm", self.location.href).href;
-      await initWasm(msg.wasmUrl || defaultWasm, msg.module || null);
+      await initWasm(msg.wasmUrl || defaultWasm, msg.module || null, msg.limits || null);
     } else if (msg.type === "run") {
       await replaceTrappedInstance();
       runRequest(msg);

@@ -2863,6 +2863,45 @@ pub fn main() u8 {
     );
 }
 
+/// A comptime call is memoized by its arguments coerced to the parameter
+/// types, a pointer to a constant included: only an argument that reaches a
+/// `comptime var` is evaluated anew.
+#[test]
+fn a_comptime_call_is_memoized_by_its_coerced_arguments() {
+    run_zig_both(
+        r#"
+const P = struct { name: [:0]const u8 };
+fn Args(comptime params: []const P) type {
+    var names: [params.len][:0]const u8 = undefined;
+    var types: [params.len]type = undefined;
+    for (params, 0..) |p, i| {
+        names[i] = p.name;
+        types[i] = u32;
+    }
+    return @Struct(.auto, null, &names, &types, &@splat(.{}));
+}
+fn Count(comptime p: *const u32) type {
+    return [p.*]u8;
+}
+const ps = [_]P{ .{ .name = "x" }, .{ .name = "y" } };
+pub fn main() u8 {
+    var bad: u8 = 0;
+    if (Args(&ps) != Args(&ps)) bad |= 1;
+    const sl: []const P = &ps;
+    if (Args(sl) != Args(&ps)) bad |= 2;
+    const a: Args(&ps) = .{ .x = 1, .y = 2 };
+    if (a.x + a.y != 3) bad |= 4;
+    comptime var n: u32 = 1;
+    const A = Count(&n);
+    n = 2;
+    if (A == Count(&n) or @sizeOf(Count(&n)) != 2) bad |= 8;
+    return bad;
+}
+"#,
+        0,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

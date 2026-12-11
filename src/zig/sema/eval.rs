@@ -404,24 +404,11 @@ impl Sema {
         };
         let body_expr = fdecl.body?;
 
-        let has_slot_arg = args.iter().any(|a| {
-            matches!(
-                a.val,
-                ComptimeVal::Ptr(ComptimePtr::Slot { .. })
-                    | ComptimeVal::Slice {
-                        ptr: ComptimePtr::Slot { .. },
-                        ..
-                    }
-            )
-        });
-        let memo_args: Vec<(TypeId, ComptimeKey)> =
-            args.iter().map(|a| (a.ty, a.val.to_key())).collect();
-        let memo_key = (key.clone(), memo_args);
-        if !has_slot_arg && let Some(cached) = self.comptime_fn_memo.get(&memo_key).cloned() {
-            return Some(cached);
-        }
-
+        // The call is memoized by its arguments coerced to the parameter
+        // types, unless one reaches a `comptime var`, which can change between
+        // calls; a constant's slot cannot.
         let mut env = BTreeMap::new();
+        let (mut memo_args, mut has_slot_arg) = (Vec::with_capacity(args.len()), false);
         for (i, p) in fdecl.proto.params.iter().enumerate() {
             let Some(arg) = args.get(i).cloned() else {
                 break;
@@ -436,9 +423,15 @@ impl Sema {
                 }
                 ParamType::Anytype => arg,
             };
+            has_slot_arg |= coerced.val.refs_comptime_var(&self.heap);
+            memo_args.push((coerced.ty, coerced.val.to_key()));
             if let Some(ref pname) = p.name {
                 env.insert(pname.clone(), LocalSlot::Const(coerced));
             }
+        }
+        let memo_key = (key.clone(), memo_args);
+        if !has_slot_arg && let Some(cached) = self.comptime_fn_memo.get(&memo_key).cloned() {
+            return Some(cached);
         }
         let diags = self.reports;
         let inferred = self

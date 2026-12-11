@@ -4950,6 +4950,65 @@ pub fn main() u8 {
     );
 }
 
+/// A run-time `if`, `switch` or labeled block whose one result is a comptime
+/// number yields that number after its control flow, as Zig's block with
+/// one merge does, at any depth.
+#[test]
+fn a_branch_with_one_constant_result_yields_the_constant() {
+    run_zig_both(
+        r#"
+const E = error{ EndOfStream, ReadFailed };
+fn rd(k: u8) E!usize {
+    return switch (k) {
+        0 => error.EndOfStream,
+        1 => error.ReadFailed,
+        else => k,
+    };
+}
+fn read(n: usize, k: u8) E!usize {
+    return n + (rd(k) catch |err| switch (err) {
+        error.EndOfStream => if (n == 0) return error.EndOfStream else 0,
+        error.ReadFailed => |e| return e,
+    });
+}
+fn prong(n: usize, k: u8) usize {
+    return n + switch (k) {
+        0 => if (n == 0) return 1 else 0,
+        else => return 2,
+    };
+}
+fn local(n: usize, k: u8) u8 {
+    const v = if (k == 0) return 1 else 4;
+    const w = switch (k) {
+        1 => return 2,
+        else => blk: {
+            if (n == 0) return 3;
+            break :blk if (n == 1) return 4 else 5;
+        },
+    };
+    return v + w;
+}
+fn index(comptime K: type, p: [*]const K, q: [*]const K) usize {
+    const idx = if (@sizeOf(K) > 0) p - q else 0;
+    return idx;
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    if ((read(5, 0) catch 99) != 5 or (read(5, 7) catch 99) != 12) r |= 1;
+    if (read(0, 0) != error.EndOfStream or read(5, 1) != error.ReadFailed) r |= 2;
+    if (prong(5, 0) != 5 or prong(0, 0) != 1 or prong(5, 3) != 2) r |= 4;
+    if (local(5, 0) != 1 or local(5, 1) != 2 or local(0, 2) != 3) r |= 8;
+    if (local(1, 2) != 4 or local(5, 2) != 9) r |= 16;
+    const a = [_]u16{ 1, 2, 3 };
+    const z = [_]void{ {}, {} };
+    if (index(u16, a[2..].ptr, &a) != 2 or index(void, z[1..].ptr, &z) != 0) r |= 32;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

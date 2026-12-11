@@ -1171,7 +1171,7 @@ impl<'a> FnAnalyzer<'a> {
                     return;
                 }
 
-                let init_hir = (vd.init)
+                let mut init_hir = (vd.init)
                     .filter(|_| !failed)
                     .map(|ie| self.check_expr(ie, explicit_ty));
                 // An initializer that does not complete ends the block, as an
@@ -1182,16 +1182,14 @@ impl<'a> FnAnalyzer<'a> {
                 }
                 if vd.is_const
                     && explicit_ty.is_none()
-                    && let Some(cv) = init_hir
-                        .as_ref()
-                        .and_then(|h| self.block_comptime_number(h))
-                    && let Some(mut h) = init_hir
+                    && let Some(h) = init_hir.as_mut().filter(|h| constant_of(h).is_some())
+                    && let Some(c) = take_constant(h)
+                    && let Some(val) = literal_val(&c.kind)
                 {
-                    if let HirExprKind::Block(b) = &mut h.kind {
-                        (b.result, b.ty) = (None, TypeId::VOID);
+                    if !matches!(h.kind, HirExprKind::Void) {
+                        out.push(HirStmt::Expr(core::mem::replace(h, self.void_expr(span))));
                     }
-                    h.ty = TypeId::VOID;
-                    out.push(HirStmt::Expr(h));
+                    let cv = TypedComptime::new(c.ty, val);
                     self.bind_local(vd.name.clone(), LocalEntry::Comptime(cv));
                     return;
                 }
@@ -2193,7 +2191,7 @@ impl<'a> FnAnalyzer<'a> {
                 then_expr,
                 else_capture,
                 else_expr,
-            } => self.check_if(
+            } => hoist_constant(self.check_if(
                 cond,
                 capture.as_ref(),
                 then_expr,
@@ -2201,7 +2199,7 @@ impl<'a> FnAnalyzer<'a> {
                 else_expr,
                 target_ty,
                 span,
-            ),
+            )),
             ExprKind::While {
                 label,
                 is_inline,
@@ -8551,7 +8549,7 @@ impl<'a> FnAnalyzer<'a> {
                     .iter_mut()
                     .map(|c| &mut c.body)
                     .chain(else_hir.as_mut());
-                self.take_sole_literal(bodies, span)
+                take_sole_constant(bodies)
             })
             .flatten();
         let final_ty = match sole {
@@ -8599,38 +8597,6 @@ impl<'a> FnAnalyzer<'a> {
             }),
             ty,
             span,
-        }
-    }
-
-    /// The comptime number the unlabeled block `h` yields after its control
-    /// flow, which keeps a `const` it initializes comptime-known.
-    fn block_comptime_number(&self, h: &HirExpr) -> Option<TypedComptime> {
-        let HirExprKind::Block(b) = &h.kind else {
-            return None;
-        };
-        let r = b.result.as_ref().filter(|_| b.label.is_none())?;
-        let val = literal_val(&r.kind)?;
-        let comptime = matches!(r.ty, TypeId::COMPTIME_INT | TypeId::COMPTIME_FLOAT);
-        comptime.then(|| TypedComptime::new(r.ty, val))
-    }
-
-    /// The one value among the arm results `bodies` when it is a number
-    /// literal and every other is `noreturn`; `{}` takes its place.
-    fn take_sole_literal<'b>(
-        &self,
-        bodies: impl Iterator<Item = &'b mut HirExpr>,
-        span: Span,
-    ) -> Option<HirExpr> {
-        let mut vals: Vec<&mut HirExpr> = bodies.filter(|b| b.ty != TypeId::NORETURN).collect();
-        match vals.as_mut_slice() {
-            [v] if matches!(
-                v.kind,
-                HirExprKind::Int(_) | HirExprKind::WideInt(_) | HirExprKind::Float(_)
-            ) =>
-            {
-                Some(core::mem::replace(*v, self.void_expr(span)))
-            }
-            _ => None,
         }
     }
 
@@ -9207,8 +9173,7 @@ impl<'a> FnAnalyzer<'a> {
                 None => self.runtime_type_of(&h),
             };
             // A labeled block may yield a constant of a comptime-only type.
-            let constant = matches!(h.ty, TypeId::COMPTIME_INT | TypeId::COMPTIME_FLOAT)
-                && literal_val(&h.kind).is_some();
+            let constant = constant_of(&h).is_some();
             let bty = match self.scopes[sidx].break_ty {
                 Some(prev) => self.sema.peer_type(prev, h.ty),
                 None if constant && !self.scopes[sidx].is_loop => h.ty,
@@ -11126,6 +11091,93 @@ fn after_effects(cond: HirExpr, value: HirExpr) -> HirExpr {
 }
 
 /// The value of the number or `bool` literal `kind`.
+/// Whether `ty` is `comptime_int` or `comptime_float`.
+fn comptime_number(ty: TypeId) -> bool {
+    matches!(ty, TypeId::COMPTIME_INT | TypeId::COMPTIME_FLOAT)
+}
+
+/// The comptime number literal `e` yields after its control flow: `e`
+/// itself, or the result of an unlabeled block that yields one.
+fn constant_of(e: &HirExpr) -> Option<&HirExpr> {
+    match &e.kind {
+        _ if !comptime_number(e.ty) => None,
+        HirExprKind::Int(_) | HirExprKind::WideInt(_) | HirExprKind::Float(_) => Some(e),
+        HirExprKind::Block(b) if b.label.is_none() => constant_of(b.result.as_deref()?),
+        _ => None,
+    }
+}
+
+/// Takes out the comptime number `e` yields as its one result, as Zig's
+/// block with one merge yields it after its control flow, and leaves `{}`:
+/// a literal, an unlabeled block's result, or the one branch of an `if` or
+/// `switch` that is not `noreturn`.
+fn take_constant(e: &mut HirExpr) -> Option<HirExpr> {
+    let span = e.span;
+    let c = match &mut e.kind {
+        _ if !comptime_number(e.ty) => return None,
+        HirExprKind::Int(_) | HirExprKind::WideInt(_) | HirExprKind::Float(_) => {
+            let void = HirExpr {
+                kind: HirExprKind::Void,
+                ty: TypeId::VOID,
+                span,
+            };
+            return Some(core::mem::replace(e, void));
+        }
+        HirExprKind::Block(b) if b.label.is_none() => {
+            let c = take_constant(b.result.as_deref_mut()?)?;
+            b.ty = TypeId::VOID;
+            c
+        }
+        HirExprKind::If {
+            then_expr,
+            else_expr: Some(else_expr),
+            ..
+        } => take_sole_constant([&mut **then_expr, &mut **else_expr])?,
+        HirExprKind::Switch {
+            cases, else_expr, ..
+        } => {
+            let bodies = cases.iter_mut().map(|c| &mut c.body);
+            take_sole_constant(bodies.chain(else_expr.as_deref_mut()))?
+        }
+        _ => return None,
+    };
+    e.ty = TypeId::VOID;
+    Some(c)
+}
+
+/// `take_constant` over the one of `bodies` that is not `noreturn`.
+fn take_sole_constant<'b>(bodies: impl IntoIterator<Item = &'b mut HirExpr>) -> Option<HirExpr> {
+    let mut vals = bodies.into_iter().filter(|b| b.ty != TypeId::NORETURN);
+    let v = vals.next()?;
+    if vals.next().is_some() {
+        return None;
+    }
+    take_constant(v)
+}
+
+/// `e` followed by the comptime number it yields as its one result.
+fn hoist_constant(mut e: HirExpr) -> HirExpr {
+    if constant_of(&e).is_some() {
+        return e;
+    }
+    let Some(c) = take_constant(&mut e) else {
+        return e;
+    };
+    let (ty, span) = (c.ty, e.span);
+    let block = HirBlock {
+        label: None,
+        stmts: vec![HirStmt::Expr(e)],
+        result: Some(Box::new(c)),
+        ty,
+        span,
+    };
+    HirExpr {
+        kind: HirExprKind::Block(block),
+        ty,
+        span,
+    }
+}
+
 fn literal_val(kind: &HirExprKind) -> Option<ComptimeVal> {
     Some(match kind {
         HirExprKind::Int(v) => ComptimeVal::Int(*v),

@@ -2615,6 +2615,37 @@ fn safe_modes_fill_undefined_with_0xaa() {
     assert_eq!(vm_status_in(src, BuildMode::ReleaseSafe), 31);
 }
 
+/// A labeled block with no result type resolves the peer type of its
+/// `break` operands, a tuple's field by field, before it is destructured;
+/// typed targets give the elements of the destructured value their types.
+#[test]
+fn a_labeled_block_resolves_the_peer_type_of_its_breaks() {
+    run_zig_both(
+        r#"
+fn f(a: []align(16) const u8, b: []const u8, k: bool) usize {
+    const x, const y = blk: {
+        if (k) break :blk .{ a, a };
+        break :blk .{ a, b };
+    };
+    const t = blk: {
+        if (!k) break :blk .{ b, a };
+        break :blk .{ a, a };
+    };
+    const p: u32, const q: u8 = blk: {
+        if (k) break :blk .{ 1, 2 };
+        break :blk .{ 4, 5 };
+    };
+    return x.len * 100 + y.len * 10 + t[0].len + p + q;
+}
+var buf: [4]u8 align(16) = .{ 1, 2, 3, 4 };
+pub fn main() u8 {
+    return @intCast(f(&buf, buf[1..], false) - 400);
+}
+"#,
+        42,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

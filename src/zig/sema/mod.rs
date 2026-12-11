@@ -555,6 +555,23 @@ impl Sema {
         }
     }
 
+    /// The tuple of runtime fields of the types `tys`.
+    pub fn tuple_of(&mut self, tys: &[TypeId]) -> TypeId {
+        let field = |(i, &ty): (usize, &TypeId)| StructFieldInfo {
+            name: format!("{i}"),
+            ty,
+            is_comptime: false,
+            offset: 0,
+            bit_offset: 0,
+            bit_width: 0,
+            align: 0,
+            default_expr: None,
+            comptime_val_idx: None,
+        };
+        let fields = tys.iter().enumerate().map(field).collect();
+        self.intern_tuple(fields)
+    }
+
     /// The tuple type with `fields`: equal to every tuple with the same field
     /// types and comptime field values, as Zig's InternPool keys tuple types.
     pub fn intern_tuple(&mut self, fields: Vec<StructFieldInfo>) -> TypeId {
@@ -2442,6 +2459,33 @@ impl Sema {
             && matches!(self.types.get(a), TypeKind::Array(_))
         {
             return b;
+        }
+        // Tuples of as many fields, field by field; a field stays comptime
+        // where both peers hold the same comptime value.
+        if let (TypeKind::Struct(sa), TypeKind::Struct(sb)) =
+            (self.types.get(a).clone(), self.types.get(b).clone())
+            && sa.is_tuple
+            && sb.is_tuple
+            && sa.fields.len() == sb.fields.len()
+        {
+            let mut fields = Vec::with_capacity(sa.fields.len());
+            for (fa, fb) in sa.fields.iter().zip(&sb.fields) {
+                let same = fa.ty == fb.ty
+                    && fa.is_comptime == fb.is_comptime
+                    && fa
+                        .comptime_val_idx
+                        .map(|i| self.comptime_defaults[i].val.to_key())
+                        == fb
+                            .comptime_val_idx
+                            .map(|i| self.comptime_defaults[i].val.to_key());
+                let mut f = fa.clone();
+                if !same {
+                    (f.ty, f.is_comptime, f.comptime_val_idx) =
+                        (self.peer_type(fa.ty, fb.ty), false, None);
+                }
+                fields.push(f);
+            }
+            return self.intern_tuple(fields);
         }
         a
     }

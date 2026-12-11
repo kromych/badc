@@ -55,6 +55,9 @@ struct Scope {
     /// the operand: `continue` with an operand stores it there.
     switch_operand: Option<(LocalId, bool)>,
     is_loop: bool,
+    /// The result type of the scope's `break` operands, and the peer type
+    /// of those checked so far.
+    break_result: Option<TypeId>,
     break_ty: Option<TypeId>,
     /// A `break` targets this scope.
     broken: bool,
@@ -73,6 +76,7 @@ impl Scope {
             continue_ty: None,
             switch_operand: None,
             is_loop: false,
+            break_result: None,
             break_ty: None,
             broken: false,
             break_ref: false,
@@ -1236,29 +1240,34 @@ impl<'a> FnAnalyzer<'a> {
                     }
                     return;
                 }
-                // A literal's elements take their targets' types as result types.
+                // The elements take their targets' types as result types: a
+                // literal's each, another value's as a tuple when all are typed.
                 let lit = self.sema.files[self.file.0 as usize]
                     .ast
                     .expr(*value)
                     .kind
                     .clone();
+                let env = self.current_comptime_env();
+                let tys: Vec<Option<TypeId>> = (targets.iter())
+                    .map(|t| match t {
+                        DestructureTarget::VarDecl { ty: Some(e), .. } => {
+                            self.sema.eval_type_expr(self.file, self.cid, &env, *e)
+                        }
+                        _ => None,
+                    })
+                    .collect();
                 let rhs = match lit {
                     ExprKind::Init { ty: None, fields }
                         if fields.len() == targets.len()
                             && fields.iter().all(|f| matches!(f, InitField::Positional(_))) =>
                     {
-                        let env = self.current_comptime_env();
-                        let tys: Vec<Option<TypeId>> = (targets.iter())
-                            .map(|t| match t {
-                                DestructureTarget::VarDecl { ty: Some(e), .. } => {
-                                    self.sema.eval_type_expr(self.file, self.cid, &env, *e)
-                                }
-                                _ => None,
-                            })
-                            .collect();
                         self.check_anon_init(&fields, &tys, span)
                     }
-                    _ => self.check_expr(*value, None),
+                    _ => {
+                        let all: Option<Vec<TypeId>> = tys.iter().copied().collect();
+                        let tuple = all.map(|tys| self.sema.tuple_of(&tys));
+                        self.check_expr(*value, tuple)
+                    }
                 };
                 let rhs_ty = rhs.ty;
                 let tmp = self.alloc_local(String::from("__destr"), rhs_ty, false, None, span);
@@ -5478,7 +5487,7 @@ impl<'a> FnAnalyzer<'a> {
         let mut sc = Scope::new();
         if let (Some(name), Some(id)) = (label, lid) {
             sc.label = Some((String::from(name), id));
-            sc.break_ty = target_ty;
+            (sc.break_result, sc.break_ty) = (target_ty, target_ty);
             sc.break_ref = by_ref;
         }
         self.scopes.push(sc);
@@ -5606,7 +5615,7 @@ impl<'a> FnAnalyzer<'a> {
         let id = self.sema.fresh_label();
         let mut sc = Scope::new();
         sc.label = Some((String::from(name), id));
-        sc.break_ty = break_ty;
+        (sc.break_result, sc.break_ty) = (target_ty, break_ty);
         self.scopes.push(sc);
         let h = self.check_expr(e, target_ty);
         let sc = self.scopes.pop().unwrap();
@@ -6342,7 +6351,7 @@ impl<'a> FnAnalyzer<'a> {
             let mut sc = Scope::new();
             sc.is_loop = true;
             sc.loop_id = Some(lid);
-            sc.break_ty = target_ty;
+            (sc.break_result, sc.break_ty) = (target_ty, target_ty);
             if let Some(name) = label {
                 sc.label = Some((String::from(name), lid));
             }
@@ -6466,7 +6475,7 @@ impl<'a> FnAnalyzer<'a> {
         let mut sc = Scope::new();
         sc.is_loop = true;
         sc.loop_id = Some(lid);
-        sc.break_ty = target_ty;
+        (sc.break_result, sc.break_ty) = (target_ty, target_ty);
         if let Some(name) = label {
             sc.label = Some((String::from(name), lid));
         }
@@ -7128,7 +7137,7 @@ impl<'a> FnAnalyzer<'a> {
         let mut sc = Scope::new();
         sc.is_loop = true;
         sc.loop_id = Some(lid);
-        sc.break_ty = target_ty;
+        (sc.break_result, sc.break_ty) = (target_ty, target_ty);
         if let Some(name) = label {
             sc.label = Some((String::from(name), lid));
         }
@@ -7522,7 +7531,7 @@ impl<'a> FnAnalyzer<'a> {
         let mut sc = Scope::new();
         sc.is_loop = true;
         sc.loop_id = Some(lid);
-        sc.break_ty = target_ty;
+        (sc.break_result, sc.break_ty) = (target_ty, target_ty);
         if let Some(name) = label {
             sc.label = Some((String::from(name), lid));
         }
@@ -7852,7 +7861,7 @@ impl<'a> FnAnalyzer<'a> {
                 let mut sc = Scope::new();
                 if let (Some(name), Some(id)) = (label, lid) {
                     sc.label = Some((String::from(name), id));
-                    sc.break_ty = target_ty;
+                    (sc.break_result, sc.break_ty) = (target_ty, target_ty);
                 }
                 self.scopes.push(sc);
                 if let Some(ref cap) = p.capture
@@ -7961,7 +7970,7 @@ impl<'a> FnAnalyzer<'a> {
             let mut sc = Scope::new();
             sc.label = Some((String::from(name), id));
             sc.is_loop = true;
-            sc.break_ty = target_ty;
+            (sc.break_result, sc.break_ty) = (target_ty, target_ty);
             sc.continue_ty = Some(cond_ty);
             sc.switch_operand = Some((operand_loc, has_ptr_cap));
             self.scopes.push(sc);
@@ -8608,7 +8617,7 @@ impl<'a> FnAnalyzer<'a> {
             self.sema.err(self.file, span, "break target not found");
             return self.void_expr(span);
         };
-        let target_ty = self.scopes[sidx].break_ty;
+        let target_ty = self.scopes[sidx].break_result;
         self.scopes[sidx].broken = true;
         let val = value.map(|ve| {
             let by_ref = self.scopes[sidx].break_ref && self.ref_results.insert(ve);

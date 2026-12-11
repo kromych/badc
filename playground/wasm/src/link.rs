@@ -357,6 +357,7 @@ fn compile_zig(
                 files.push(SourceFile {
                     name: mod_name,
                     path: name.to_string(),
+                    sub_path: name.to_string(),
                     ast,
                     line_map: maps[k].clone(),
                 });

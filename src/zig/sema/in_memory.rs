@@ -221,12 +221,10 @@ impl Sema {
                     && df.is_varargs == sf.is_varargs
                     && df.comptime_params == sf.comptime_params
                     && df.params.len() == sf.params.len()
-                    && self.in_memory(df.ret, sf.ret, false)
-                    && df
-                        .params
-                        .iter()
-                        .zip(&sf.params)
-                        .all(|(&dp, &sp)| self.in_memory(sp, dp, false))
+                    && (sf.ret == TypeId::NORETURN && !dest_is_mut
+                        || self.in_memory(df.ret, sf.ret, dest_is_mut))
+                    && (df.params.iter().zip(&sf.params))
+                        .all(|(&dp, &sp)| self.in_memory(sp, dp, dest_is_mut))
             }
             _ => false,
         }

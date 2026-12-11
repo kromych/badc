@@ -1852,7 +1852,8 @@ pub fn main() void {
 /// A pointer coerces to another pointer type only when its element type
 /// coerces in memory, its size, sentinel and alignment allow it, or by
 /// one of Zig's pointer rules: `*T` to `*[1]T`, `*[N]T` to a slice or a
-/// many-item pointer, and a non-pointer element to `*anyopaque`.
+/// many-item pointer, and a non-pointer element to `*anyopaque`; a
+/// function returning `noreturn` coerces to one of any return type.
 #[test]
 fn a_pointer_coerces_only_to_a_pointer_its_element_coerces_to_in_memory() {
     const SRC: &str = r#"
@@ -1903,6 +1904,16 @@ fn mutableInner() void {
     const p: **const u32 = &pp;
     _ = p;
 }
+fn give() u8 {
+    return 1;
+}
+fn stop() noreturn {
+    while (true) {}
+}
+fn otherReturn() void {
+    const p: *const fn () u16 = &give;
+    _ = p;
+}
 fn accepted() void {
     const a: *align(8) u32 = &y8;
     const b: *align(2) u32 = &y;
@@ -1916,11 +1927,13 @@ fn accepted() void {
     const j: []const u8 = &.{ 1, 2 };
     const k: *const ?*u32 = &pp;
     const l: *const *const u32 = &pp;
-    _ = .{ a, b, c, d, e, f, g, h, i, j, k, l };
+    const m: *const fn () void = &stop;
+    _ = .{ a, b, c, d, e, f, g, h, i, j, k, l, m };
 }
 pub fn main() void {
     _ = .{ wider(), signedness(), manyOfOne(), sliceElem(), arrayLen(), alignment() };
-    _ = .{ optional(), sentinel(), doublePtrToOpaque(), mutableInner(), accepted() };
+    _ = .{ optional(), sentinel(), doublePtrToOpaque(), mutableInner(), otherReturn() };
+    accepted();
 }
 "#;
     let errs = compile_errors(SRC);
@@ -1936,6 +1949,7 @@ pub fn main() void {
         "expected type `[*:0]const u8`, found `*[2]u8`",
         "expected type `*const anyopaque`, found `**u32`",
         "expected type `**const u32`, found `**u32`",
+        "expected type `*const fn () u16`, found `*const fn () u8`",
     ];
     assert_eq!(msgs, expected, "{}", format_errors(SRC, &errs));
 }

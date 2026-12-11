@@ -3290,6 +3290,30 @@ pub fn main() u8 {
     );
 }
 
+/// `&f` of an `extern` function is the function's address, also when a
+/// run-time choice selects it.
+#[test]
+fn the_address_of_an_extern_function_is_the_function() {
+    run_zig_both(
+        r#"
+extern "c" fn strlen(s: [*:0]const u8) usize;
+extern "c" fn abs(x: c_int) c_int;
+fn pick(k: u8) *const fn ([*:0]const u8) callconv(.c) usize {
+    return switch (k) {
+        0 => &strlen,
+        else => &strlen,
+    };
+}
+pub fn main() u8 {
+    const f = &strlen;
+    const g = &abs;
+    return @intCast(f("abcd") + pick(1)("xy") + @as(usize, @intCast(g(-3))));
+}
+"#,
+        9,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

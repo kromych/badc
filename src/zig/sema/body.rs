@@ -2307,17 +2307,32 @@ impl<'a> FnAnalyzer<'a> {
         span: Span,
     ) -> HirExpr {
         if op == UnaryOp::AddrOf {
-            // Check if taking address of a function template `&func`
-            if let Some(cv) = self.try_eval_comptime(operand, None)
-                && let ComptimeVal::FnTemplate(key) = cv.val
-                && let Some(fid) = self.sema.instantiate_concrete(&key, self.site(span))
-            {
-                let ptr_ty = self.sema.fn_ptr_type(fid);
-                return HirExpr {
-                    kind: HirExprKind::FnAddr(fid),
-                    ty: ptr_ty,
-                    span,
-                };
+            // `&func` is the function's address.
+            match self.try_eval_comptime(operand, None) {
+                Some(TypedComptime {
+                    val: ComptimeVal::FnTemplate(key),
+                    ..
+                }) => {
+                    if let Some(fid) = self.sema.instantiate_concrete(&key, self.site(span)) {
+                        let ptr_ty = self.sema.fn_ptr_type(fid);
+                        return HirExpr {
+                            kind: HirExprKind::FnAddr(fid),
+                            ty: ptr_ty,
+                            span,
+                        };
+                    }
+                }
+                Some(TypedComptime {
+                    val: ComptimeVal::ExternFn(eid),
+                    ty,
+                }) => {
+                    return HirExpr {
+                        kind: HirExprKind::ExternFnAddr(eid),
+                        ty: self.sema.types.intern_one_ptr(ty, true),
+                        span,
+                    };
+                }
+                _ => {}
             }
             let ref_results = match &self.sema.files[self.file.0 as usize].ast.expr(operand).kind {
                 ExprKind::If {

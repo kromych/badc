@@ -1948,6 +1948,10 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     self.as_scalar(rv, rhs.ty)
                 };
                 let zero = self.b.imm(0);
+                if op != HirBinOp::ShlSat {
+                    let bits = self.types().int_info(lhs.ty).map_or(128, |(_, b)| b);
+                    self.check_shift_amount(amt, bits);
+                }
                 let res = match op {
                     HirBinOp::Shr => shr_i128(&mut self.b, a, amt, signed),
                     HirBinOp::ShlSat => {
@@ -2194,6 +2198,10 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             let sb = match op {
                 HirBinOp::Div | HirBinOp::Rem if self.types().int_info(op_ty).is_some() => {
                     self.int_divisor(sa, sb, (signed, bits), op == HirBinOp::Div)
+                }
+                HirBinOp::Shl | HirBinOp::Shr if self.types().int_info(op_ty).is_some() => {
+                    self.check_shift_amount(sb, bits);
+                    sb
                 }
                 _ => sb,
             };
@@ -2873,6 +2881,15 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         let high = self.b.binop(BinOp::Fge, fv, hi);
         let out = self.b.binop(BinOp::Or, low, high);
         self.check_or_panic(out, "integer part of floating point value out of bounds");
+    }
+
+    /// Panics on a shift amount of `bits` or more, which only a width that
+    /// is not a power of two admits.
+    fn check_shift_amount(&mut self, amount: ValueId, bits: u16) {
+        if self.safety && !bits.is_power_of_two() {
+            let out = self.b.binop_imm(BinOp::Uge, amount, i64::from(bits));
+            self.check_or_panic(out, "shift amount is greater than the type size");
+        }
     }
 
     /// Panics with `msg` when `fail` is nonzero.
@@ -3849,14 +3866,31 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     self.emit_select_scalar(fix, r_plus, r, ret_ty)
                 }
             }
-            HirBuiltinOp::ShlExact => self.b.binop(BinOp::Shl, args[0], args[1]),
+            HirBuiltinOp::ShlExact => {
+                let (signed, bits) = self.types().int_info(in_ty).unwrap_or((false, 64));
+                if !self.safety {
+                    return self.b.binop(BinOp::Shl, args[0], args[1]);
+                }
+                self.check_shift_amount(args[1], bits);
+                let ov_op = HirOverflowOp::Shl;
+                let (res, ov) =
+                    self.lower_int_overflow_scalar(ov_op, args[0], args[1], signed, bits);
+                self.check_or_panic(ov, "left shift overflowed bits");
+                res
+            }
             HirBuiltinOp::ShrExact => {
-                let signed = self.types().int_info(in_ty).is_some_and(|(s, _)| s);
-                self.b.binop(
-                    if signed { BinOp::Shr } else { BinOp::Shru },
-                    args[0],
-                    args[1],
-                )
+                let (signed, bits) = self.types().int_info(in_ty).unwrap_or((false, 64));
+                let shr = if signed { BinOp::Shr } else { BinOp::Shru };
+                if self.safety {
+                    self.check_shift_amount(args[1], bits);
+                }
+                let res = self.b.binop(shr, args[0], args[1]);
+                if self.safety {
+                    let back = self.b.binop(BinOp::Shl, res, args[1]);
+                    let lost = self.b.binop(BinOp::Ne, back, args[0]);
+                    self.check_or_panic(lost, "right shift overflowed bits");
+                }
+                res
             }
             _ => self.b.imm(0),
         }

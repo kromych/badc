@@ -2163,6 +2163,42 @@ fn safe_modes_check_null_and_casts() {
     }
 }
 
+/// The safe modes panic on a shift amount of the operand's width or more,
+/// which only a width that is not a power of two admits, and on bits that
+/// `@shlExact` or `@shrExact` shifts out.
+#[test]
+fn safe_modes_check_shifts() {
+    let aborted = if cfg!(windows) { 3 } else { 134 };
+    let program = |body: &str| {
+        format!(
+            "fn f(a: u7, k: u3, b: u8, m: u3, w: u100, wk: u7) u8 {{\n    _ = .{{ a, k, b, m, w, wk }};\n{body}\n}}\npub fn main() u8 {{\n    return f(3, 7, 0x81, 1, 1, 100);\n}}\n"
+        )
+    };
+    let cases = [
+        ("    return a << k;", aborted),
+        ("    return a >> k;", aborted),
+        ("    return a << (k - 1);", 64),
+        ("    return a <<| k;", 127),
+        ("    return @shlExact(b, m);", aborted),
+        ("    return @shlExact(b >> 1, m);", 128),
+        ("    return @shrExact(b, m);", aborted),
+        ("    return @shrExact(b - 1, m);", 64),
+        ("    return @truncate(w << wk);", aborted),
+        ("    return @truncate(w << (wk - 1));", 0),
+        (
+            "    const v: @Vector(2, u7) = .{ 1, a };\n    const s: @Vector(2, u3) = .{ 0, k };\n    return (v << s)[0];",
+            aborted,
+        ),
+    ];
+    for (body, want) in cases {
+        assert_eq!(
+            vm_status_in(&program(body), BuildMode::Debug),
+            want,
+            "{body}"
+        );
+    }
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

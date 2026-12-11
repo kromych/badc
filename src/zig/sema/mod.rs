@@ -2431,14 +2431,8 @@ impl Sema {
                 )
                 && aa.child == ab.child
             {
-                let sent = if aa.sentinel == ab.sentinel {
-                    aa.sentinel
-                } else {
-                    None
-                };
-                return self
-                    .types
-                    .intern_slice(aa.child, pa.is_const || pb.is_const, sent);
+                let sent = aa.sentinel.filter(|_| aa.sentinel == ab.sentinel);
+                return self.types.peer_slice(aa.child, &pa, &pb, sent);
             }
             // Slice + pointer to array -> slice.
             if pa.size == PtrSize::Slice {
@@ -2446,26 +2440,12 @@ impl Sema {
                     if let TypeKind::Array(ab) = self.types.get(pb.child).clone()
                         && ab.child == pa.child
                     {
-                        return self.types.intern_slice(
-                            pa.child,
-                            pa.is_const || pb.is_const,
-                            if pa.sentinel == ab.sentinel {
-                                pa.sentinel
-                            } else {
-                                None
-                            },
-                        );
+                        let sent = pa.sentinel.filter(|_| pa.sentinel == ab.sentinel);
+                        return self.types.peer_slice(pa.child, &pa, &pb, sent);
                     }
                 } else if pb.size == PtrSize::Slice && pa.child == pb.child {
-                    return self.types.intern_slice(
-                        pa.child,
-                        pa.is_const || pb.is_const,
-                        if pa.sentinel == pb.sentinel {
-                            pa.sentinel
-                        } else {
-                            None
-                        },
-                    );
+                    let sent = pa.sentinel.filter(|_| pa.sentinel == pb.sentinel);
+                    return self.types.peer_slice(pa.child, &pa, &pb, sent);
                 }
             }
             if pb.size == PtrSize::Slice
@@ -2473,15 +2453,8 @@ impl Sema {
                 && let TypeKind::Array(aa) = self.types.get(pa.child).clone()
                 && aa.child == pb.child
             {
-                return self.types.intern_slice(
-                    pb.child,
-                    pa.is_const || pb.is_const,
-                    if pb.sentinel == aa.sentinel {
-                        pb.sentinel
-                    } else {
-                        None
-                    },
-                );
+                let sent = pb.sentinel.filter(|_| pb.sentinel == aa.sentinel);
+                return self.types.peer_slice(pb.child, &pb, &pa, sent);
             }
             // A many-item pointer and a pointer to an array of its element.
             for (m, o) in [(&pa, &pb), (&pb, &pa)] {

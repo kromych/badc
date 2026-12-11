@@ -3257,6 +3257,39 @@ pub fn main() u8 {
     );
 }
 
+/// Peer pointers resolve to their lower alignment, stated when either
+/// states one, a slice or a pointer to an array included, and with each
+/// qualifier either has.
+#[test]
+fn peer_slices_keep_their_common_alignment_and_qualifiers() {
+    run_zig_both(
+        r#"
+var buf: [64]u8 align(16) = undefined;
+fn get(n: usize) []align(16) u8 {
+    return buf[0..n];
+}
+fn f(n: usize) usize {
+    const m: []align(16) const u8 = blk: {
+        break :blk get(n);
+    };
+    return m.len;
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    const a: []align(16) u8 = get(3);
+    const b: []align(16) const u8 = get(4);
+    const c: []u8 = buf[1..2];
+    if (@TypeOf(a, b) != []align(16) const u8) r |= 1;
+    if (@TypeOf(a, c) != []align(1) u8) r |= 2;
+    if (@TypeOf(a, &buf) != []align(16) u8) r |= 4;
+    if (@TypeOf(b, @as(*align(16) volatile [64]u8, &buf)) != []align(16) const volatile u8) r |= 8;
+    return r + @as(u8, @intCast(f(5)));
+}
+"#,
+        5,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

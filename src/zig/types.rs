@@ -745,6 +745,28 @@ impl TypeTable {
         Some(of(a).min(of(b)) as u32)
     }
 
+    /// The slice of `child` that pointers `a` and `b` resolve to as peers:
+    /// their lower alignment, each qualifier either has, and `sentinel`.
+    pub fn peer_slice(
+        &mut self,
+        child: TypeId,
+        a: &PtrTypeInfo,
+        b: &PtrTypeInfo,
+        sentinel: Option<i128>,
+    ) -> TypeId {
+        let align = self.peer_ptr_align(a, b);
+        self.intern_ptr(PtrTypeInfo {
+            size: PtrSize::Slice,
+            is_const: a.is_const || b.is_const,
+            is_volatile: a.is_volatile || b.is_volatile,
+            is_allowzero: a.is_allowzero || b.is_allowzero,
+            align,
+            sentinel,
+            child,
+            packed: None,
+        })
+    }
+
     /// The type of `&place` for a place of type `child` with `attrs`.
     /// The type of slicing elements `elem` reached through a place with
     /// `attrs` from `start` to `end`, as Zig's `analyzeSlice` gives it: a

@@ -1,7 +1,7 @@
 # badc playground
 
 badc compiled to WebAssembly (`wasm32-unknown-unknown`) and a static page that
-drives it: C, Modula-2, Hare and C3 sources are compiled, run and linked, and
+drives it: C, Modula-2, Hare, C3, and Fortran 90/77 sources are compiled, run and linked, and
 assembly sources assembled and linked, in the browser, with no server beyond
 the one that serves the files. The
 site is published at <https://badc.dev/playground/>.
@@ -14,8 +14,10 @@ site is published at <https://badc.dev/playground/>.
   carries a project in the URL's fragment.
 * **Languages:** a file's extension picks its compiler: C (`.c`), assembly
   (`.s`, `.S`, `.asm`), and badc's frontends for Modula-2 (`.mod`, `.def`,
-  `.m2`, `.mi`), Hare (`.ha`) and C3 (`.c3`, `.c3i`). A language's files
-  compile together into one program, which links with the C units.
+  `.m2`, `.mi`), Hare (`.ha`), C3 (`.c3`, `.c3i`), and Fortran 90/77 (`.f90`,
+  `.f95`, `.f03`, `.f08`, `.f`, `.for`, `.f77`, `.ftn`, uppercase with cpp). A
+  language's files compile together into one program, which links with the C
+  units.
 * **Run:** the program runs in badc's interpreter in a Web Worker, with
   `--track-pointers` and `--trace` available and stdout and stderr streamed
   as it runs.
@@ -38,7 +40,8 @@ site is published at <https://badc.dev/playground/>.
 * **Options:** the platform, output, binary kind and `-O` are menus; a
   command-line field takes badc's options and stays in step with them,
   including the frontends' `--m2-dialect=iso|pim|gm2-iso|gm2-pim`,
-  `--m2-no-checks` and `--c3-no-checks`.
+  `--m2-no-checks`, `--c3-no-checks`, `-ffree-form`, `-ffixed-form`,
+  `-fdefault-real-8`, `-fdefault-integer-8`, `-fimplicit-none`, and `-cpp`.
 * **Settings:** the color scheme -- dark, light, eleven named schemes and
   two high-contrast ones (WCAG AAA contrast), with *System* following the
   device's appearance and its increased-contrast preference -- the
@@ -78,7 +81,7 @@ clipboard need.
 * `examples/` -- one directory per example: `example.json` (its name, mode,
   `flags`, and `flagsByLang`, the flags of a language's version in place of
   `flags`) and a directory per language it comes in (`c`, `modula2`, `hare`,
-  `c3`, `asm`). `build.py` bundles them into `site/examples.js`.
+  `c3`, `fortran`, `asm`). `build.py` bundles them into `site/examples.js`.
 
 The pages workflow builds the module, runs the checks, and publishes `site/`
 at `/playground/`.

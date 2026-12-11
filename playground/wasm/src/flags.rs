@@ -185,14 +185,18 @@ impl BinaryKind {
     }
 }
 
-/// How the frontends compile a project's Modula-2 and C3 files: the CLI's
-/// `--m2-dialect=`, `--m2-checks` / `--m2-no-checks` and `--c3-checks` /
-/// `--c3-no-checks`.
+/// How the frontends compile a project's Modula-2, C3, and Fortran files.
 #[derive(Clone, Copy, Debug)]
 pub struct FrontendOptions {
     pub m2_dialect: badc::m2::Dialect,
     pub m2_checks: bool,
     pub c3_checks: bool,
+    pub fortran_form: Option<badc::fortran::SourceForm>,
+    pub fortran_fixed_line_length: Option<usize>,
+    pub fortran_default_real_kind: Option<u8>,
+    pub fortran_default_int_kind: Option<u8>,
+    pub fortran_implicit_none: bool,
+    pub fortran_cpp: Option<bool>,
 }
 
 impl Default for FrontendOptions {
@@ -201,6 +205,12 @@ impl Default for FrontendOptions {
             m2_dialect: badc::m2::Dialect::Iso,
             m2_checks: true,
             c3_checks: true,
+            fortran_form: None,
+            fortran_fixed_line_length: None,
+            fortran_default_real_kind: None,
+            fortran_default_int_kind: None,
+            fortran_implicit_none: false,
+            fortran_cpp: None,
         }
     }
 }
@@ -436,7 +446,9 @@ pub fn parse_cli_flags(
                 | "-MQ"
                 | "-M"
                 | "-MM"
+                | "-J"
         ) || arg.starts_with("-I")
+            || arg.starts_with("-J")
             || arg.starts_with("-L")
             || arg.starts_with("-o")
             || arg.starts_with("-Wl,")
@@ -471,6 +483,29 @@ pub fn parse_cli_flags(
             "--m2-no-checks" => frontend.m2_checks = false,
             "--c3-checks" => frontend.c3_checks = true,
             "--c3-no-checks" => frontend.c3_checks = false,
+            "-ffree-form" | "--fortran-form=free" => {
+                frontend.fortran_form = Some(badc::fortran::SourceForm::Free);
+            }
+            "-ffixed-form" | "--fortran-form=fixed" => {
+                let ll = frontend.fortran_fixed_line_length.unwrap_or(72);
+                frontend.fortran_form = Some(badc::fortran::SourceForm::Fixed { line_length: ll });
+            }
+            "-ffixed-line-length-none" | "-ffixed-line-length-0" => {
+                frontend.fortran_fixed_line_length = Some(0);
+            }
+            _ if arg.starts_with("-ffixed-line-length-") => {
+                let nstr = &arg["-ffixed-line-length-".len()..];
+                let n: usize = nstr
+                    .parse()
+                    .map_err(|_| format!("invalid line length in `{arg}`"))?;
+                frontend.fortran_fixed_line_length = Some(n);
+            }
+            "-fdefault-real-8" => frontend.fortran_default_real_kind = Some(8),
+            "-fdefault-double-8" => {}
+            "-fdefault-integer-8" => frontend.fortran_default_int_kind = Some(8),
+            "-fimplicit-none" => frontend.fortran_implicit_none = true,
+            "-cpp" => frontend.fortran_cpp = Some(true),
+            "-nocpp" => frontend.fortran_cpp = Some(false),
             "--trace" => trace = true,
             "--dump-ssa" => dump_ssa = true,
             "--explain" => {

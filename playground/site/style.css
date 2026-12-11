@@ -1715,7 +1715,8 @@ select optgroup {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 0.5rem;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.5rem;
   width: 100%;
   min-width: 0;
 }
@@ -1723,9 +1724,12 @@ select optgroup {
 .editor-header-right {
   display: inline-flex;
   align-items: center;
-  gap: 0.5rem;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.5rem;
   margin-left: auto;
-  flex-shrink: 0;
+  flex-shrink: 1;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .pane-title {
@@ -1733,7 +1737,7 @@ select optgroup {
   font-size: 0.75rem;
   font-weight: 600;
   color: var(--text);
-  flex: 1 1 0;
+  flex: 1 1 6rem;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1748,8 +1752,9 @@ select optgroup {
   border-radius: 6px;
   background: var(--bg-input);
   border: 1px solid var(--border);
-  flex-wrap: nowrap;
-  flex-shrink: 0;
+  flex-wrap: wrap;
+  flex-shrink: 1;
+  max-width: 100%;
 }
 
 .lang-radio {

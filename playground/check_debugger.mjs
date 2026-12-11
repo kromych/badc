@@ -292,7 +292,42 @@ int main(void) {
   assert.equal(findVar(hareRes.variables.locals, "out").value, "15");
   assert.equal(findVar(hareRes.variables.globals, "g_scale").value, "3");
   assert.equal(debugCmd("continue").exit_code, 0);
-  console.log("5. C3, Modula-2, and Hare WASM debugging (params, locals, globals): ok");
+
+  const f90Res = debugStart({
+    files: [{
+      name: "main.f90",
+      content: [
+        "module m_dbg",
+        "    implicit none",
+        "    integer :: g_bias = 5",
+        "contains",
+        "    integer function inc(x) result(y)",
+        "        integer, value :: x",
+        "        y = x + g_bias",
+        "        return",
+        "    end function inc",
+        "end module m_dbg",
+        "program main",
+        "    use m_dbg, only: inc",
+        "    implicit none",
+        "    print '(I0)', inc(37)",
+        "end program main",
+        "",
+      ].join("\n"),
+    }],
+    startAction: "continue",
+    breakpoints: [{ file: "main.f90", line: 8 }],
+  });
+  assert.equal(f90Res.status, "paused");
+  assert.equal(f90Res.location.file, "main.f90");
+  assert.equal(f90Res.location.line, 8);
+  assert.equal(findVar(f90Res.variables.params, "x").value, "37");
+  assert.equal(findVar(f90Res.variables.locals, "y").value, "42");
+  assert.equal(findVar(f90Res.variables.globals, "g_bias").value, "5");
+  assert.equal(debugCmd("continue").exit_code, 0);
+  endOutput();
+  assert.equal(out[1], "42\n");
+  console.log("5. C3, Modula-2, Hare, and Fortran WASM debugging (params, locals, globals): ok");
 }
 
 // 6. Breakpoint line adjustment, pending expand, and path disambiguation unit checks

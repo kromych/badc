@@ -34,12 +34,13 @@ pub enum UnitKind {
     Modula2,
     Hare,
     C3,
+    Fortran,
 }
 
 impl UnitKind {
     /// A language whose files compile together into one program.
     pub fn is_frontend(self) -> bool {
-        matches!(self, Self::Modula2 | Self::Hare | Self::C3)
+        matches!(self, Self::Modula2 | Self::Hare | Self::C3 | Self::Fortran)
     }
 
     /// The language's name, for a message.
@@ -50,6 +51,7 @@ impl UnitKind {
             Self::Modula2 => "Modula-2",
             Self::Hare => "Hare",
             Self::C3 => "C3",
+            Self::Fortran => "Fortran",
         }
     }
 }
@@ -67,24 +69,50 @@ pub struct ProjectFile {
 /// One unit per frontend language among `files`, holding all its files and
 /// named after its program module or its first file.
 pub fn frontend_units(files: &[ProjectFile], frontend: FrontendOptions) -> Vec<ProjectFile> {
-    [UnitKind::Modula2, UnitKind::Hare, UnitKind::C3]
-        .into_iter()
-        .filter_map(|kind| {
-            let members: Vec<&ProjectFile> = files.iter().filter(|f| f.kind == kind).collect();
-            let lead = (members.iter())
-                .find(|f| kind == UnitKind::Modula2 && is_m2_program(&f.content))
-                .or(members.first())?;
-            Some(ProjectFile {
-                name: lead.name.clone(),
-                content: lead.content.clone(),
-                kind,
-                group: (members.iter())
-                    .map(|f| (f.name.clone(), f.content.clone()))
-                    .collect(),
-                frontend,
+    [
+        UnitKind::Modula2,
+        UnitKind::Hare,
+        UnitKind::C3,
+        UnitKind::Fortran,
+    ]
+    .into_iter()
+    .filter_map(|kind| {
+        let members: Vec<&ProjectFile> = files.iter().filter(|f| f.kind == kind).collect();
+        let lead = (members.iter())
+            .find(|f| {
+                (kind == UnitKind::Modula2 && is_m2_program(&f.content))
+                    || (kind == UnitKind::Fortran
+                        && (f.name.starts_with("main.") || is_fortran_program(&f.content)))
             })
+            .or(members.first())?;
+        Some(ProjectFile {
+            name: lead.name.clone(),
+            content: lead.content.clone(),
+            kind,
+            group: (members.iter())
+                .map(|f| (f.name.clone(), f.content.clone()))
+                .collect(),
+            frontend,
         })
-        .collect()
+    })
+    .collect()
+}
+
+/// Whether a Fortran source contains a `PROGRAM` main-unit header.
+fn is_fortran_program(text: &str) -> bool {
+    for raw_line in text.lines() {
+        let line = raw_line.trim_start();
+        if line.is_empty() || line.starts_with('!') || line.starts_with('#') {
+            continue;
+        }
+        let lower = line.to_ascii_lowercase();
+        if let Some(rest) = lower.strip_prefix("program")
+            && (rest.is_empty() || rest.starts_with(|c: char| c.is_ascii_whitespace()))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Whether a Modula-2 source is a program module: its first keyword is
@@ -232,6 +260,213 @@ fn compile_c3(unit: &ProjectFile, target: Target) -> Result<Program, C5Error> {
         .map_err(|errs| C5Error::Compile(errs.iter().map(|e| diag(e, 0)).collect()))
 }
 
+fn classify_fortran_ext(name: &str) -> (badc::fortran::SourceForm, bool) {
+    use badc::fortran::SourceForm;
+    let ext = name.rsplit_once('.').map_or("", |(_, e)| e);
+    match ext {
+        "F90" | "F95" | "F03" | "F08" => (SourceForm::Free, true),
+        "f" | "for" | "f77" | "ftn" => (SourceForm::Fixed { line_length: 72 }, false),
+        "F" | "FOR" | "F77" | "FTN" => (SourceForm::Fixed { line_length: 72 }, true),
+        _ => (SourceForm::Free, false),
+    }
+}
+
+fn effective_fortran_form_and_cpp(
+    name: &str,
+    frontend: FrontendOptions,
+) -> (badc::fortran::SourceForm, bool) {
+    use badc::fortran::SourceForm;
+    let (mut form, mut cpp) = classify_fortran_ext(name);
+    if let Some(override_form) = frontend.fortran_form {
+        form = override_form;
+    }
+    if let SourceForm::Fixed { line_length } = &mut form
+        && let Some(ll) = frontend.fortran_fixed_line_length
+    {
+        *line_length = ll;
+    }
+    if let Some(override_cpp) = frontend.fortran_cpp {
+        cpp = override_cpp;
+    }
+    (form, cpp)
+}
+
+fn fortran_pp_options(
+    name: &str,
+    base_copts: &CompileOptions,
+    frontend: FrontendOptions,
+) -> badc::fortran::PreprocessOptions {
+    let (form, enable_cpp) = effective_fortran_form_and_cpp(name, frontend);
+    let defines: BTreeMap<String, String> = base_copts.defines.iter().cloned().collect();
+    let include_files: BTreeMap<String, String> = base_copts
+        .files
+        .iter()
+        .map(|(k, bytes)| {
+            let s = String::from_utf8(bytes.clone())
+                .unwrap_or_else(|e| e.into_bytes().into_iter().map(char::from).collect());
+            (k.clone(), s)
+        })
+        .collect();
+    badc::fortran::PreprocessOptions {
+        enable_cpp,
+        defines,
+        include_files,
+        form,
+    }
+}
+
+fn fortran_error_to_diag(
+    e: &badc::fortran::FortranError,
+    sources: &[(String, badc::fortran::LineMap)],
+    fallback_idx: usize,
+) -> Diagnostic {
+    use badc::fortran::Phase;
+    let k = (e.file.as_ref())
+        .and_then(|f| sources.iter().position(|(n, _)| n == f))
+        .unwrap_or(fallback_idx.min(sources.len().saturating_sub(1)));
+    let code = match e.phase {
+        Phase::Preprocess | Phase::Lex => Code::INVALID_TOKEN,
+        Phase::Parse => Code::SYNTAX,
+        _ => Code::INVALID_DECLARATION,
+    };
+    let (file, line) = sources
+        .get(k)
+        .map(|(n, lm)| (n.as_str(), lm.line_col(e.span.start).line))
+        .unwrap_or(("<fortran>", 1));
+    frontend_error(code, file, line, &e.message)
+}
+
+pub fn preprocess_fortran(
+    file: &ProjectFile,
+    base_copts: &CompileOptions,
+    frontend: FrontendOptions,
+) -> Result<String, C5Error> {
+    let pp_opts = fortran_pp_options(&file.name, base_copts, frontend);
+    let raw_map = badc::fortran::LineMap::new(&file.content);
+    badc::fortran::preprocess(&file.content, &pp_opts).map_err(|errs| {
+        let srcs = vec![(file.name.clone(), raw_map)];
+        C5Error::Compile(
+            errs.iter()
+                .map(|e| fortran_error_to_diag(e, &srcs, 0))
+                .collect(),
+        )
+    })
+}
+
+fn topo_order_fortran_units(units: &[badc::fortran::SourceUnit]) -> Vec<usize> {
+    use std::collections::VecDeque;
+    let n = units.len();
+    let mut mod_provider: BTreeMap<String, usize> = BTreeMap::new();
+    for (i, u) in units.iter().enumerate() {
+        for m in badc::fortran::collect_defined_modules(&u.file) {
+            mod_provider.entry(m).or_insert(i);
+        }
+    }
+    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut indeg: Vec<usize> = vec![0; n];
+    for (i, u) in units.iter().enumerate() {
+        let mut seen = BTreeSet::new();
+        for used in badc::fortran::collect_unit_uses(&u.file) {
+            if let Some(&prov) = mod_provider.get(&used)
+                && prov != i
+                && seen.insert(prov)
+            {
+                adj[prov].push(i);
+                indeg[i] += 1;
+            }
+        }
+    }
+    let mut q: VecDeque<usize> = (0..n).filter(|&i| indeg[i] == 0).collect();
+    let mut order = Vec::with_capacity(n);
+    while let Some(u) = q.pop_front() {
+        order.push(u);
+        for &v in &adj[u] {
+            indeg[v] -= 1;
+            if indeg[v] == 0 {
+                q.push_back(v);
+            }
+        }
+    }
+    for i in 0..n {
+        if !order.contains(&i) {
+            order.push(i);
+        }
+    }
+    order
+}
+
+fn compile_fortran(
+    unit: &ProjectFile,
+    target: Target,
+    base_copts: &CompileOptions,
+) -> Result<Program, C5Error> {
+    use badc::fortran::{self, LineMap, SourceUnit};
+    let mut parsed_units: Vec<SourceUnit> = Vec::with_capacity(unit.group.len());
+    let mut debug_sources: Vec<(String, LineMap)> = Vec::with_capacity(unit.group.len());
+    let mut errors: Vec<Diagnostic> = Vec::new();
+
+    for (name, text) in &unit.group {
+        let pp_opts = fortran_pp_options(name, base_copts, unit.frontend);
+        let form = pp_opts.form;
+        let raw_map = LineMap::new(text);
+        let expanded = match fortran::preprocess(text, &pp_opts) {
+            Ok(s) => s,
+            Err(errs) => {
+                let srcs = vec![(name.clone(), raw_map)];
+                errors.extend(errs.iter().map(|e| fortran_error_to_diag(e, &srcs, 0)));
+                continue;
+            }
+        };
+        let exp_map = LineMap::new(&expanded);
+        match fortran::parse(&expanded, form) {
+            Ok(file) => {
+                parsed_units.push(SourceUnit {
+                    file_name: name.clone(),
+                    external_only: false,
+                    file,
+                });
+                debug_sources.push((name.clone(), exp_map));
+            }
+            Err(errs) => {
+                let srcs = vec![(name.clone(), exp_map)];
+                errors.extend(errs.iter().map(|e| fortran_error_to_diag(e, &srcs, 0)));
+            }
+        }
+    }
+    if !errors.is_empty() {
+        return Err(C5Error::Compile(errors));
+    }
+
+    let order = topo_order_fortran_units(&parsed_units);
+    let ordered_units: Vec<SourceUnit> = order.iter().map(|&i| parsed_units[i].clone()).collect();
+    let ordered_debug: Vec<(String, LineMap)> =
+        order.iter().map(|&i| debug_sources[i].clone()).collect();
+    let primary_idx = ordered_units
+        .iter()
+        .position(|u| u.file_name == unit.name)
+        .unwrap_or(0);
+
+    let mut opts = fortran::CompileOptions::default()
+        .with_target(target)
+        .with_implicit_none(unit.frontend.fortran_implicit_none)
+        .with_debug_sources(ordered_debug.clone());
+    opts.primary_source_idx = primary_idx;
+    if let Some(rk) = unit.frontend.fortran_default_real_kind {
+        opts = opts.with_default_real_kind(rk);
+    }
+    if let Some(ik) = unit.frontend.fortran_default_int_kind {
+        opts = opts.with_default_int_kind(ik);
+    }
+
+    fortran::compile_units(&ordered_units, &opts).map_err(|errs| {
+        C5Error::Compile(
+            errs.iter()
+                .map(|e| fortran_error_to_diag(e, &ordered_debug, primary_idx))
+                .collect(),
+        )
+    })
+}
+
 /// A file's default C3 module: its stem, lowercased, other characters as `_`.
 fn c3_module_name(name: &str) -> String {
     let stem = name.rsplit('/').next().unwrap_or(name);
@@ -282,6 +517,7 @@ pub fn compile_unit(
         UnitKind::Modula2 => compile_modula2(file, target, hosted),
         UnitKind::Hare => compile_hare(file, target, &copts.diag),
         UnitKind::C3 => compile_c3(file, target),
+        UnitKind::Fortran => compile_fortran(file, target, &copts),
         UnitKind::HeaderOrData => Err(C5Error::Runtime(format!(
             "`{}` is not a compilable translation unit",
             file.name

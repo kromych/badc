@@ -519,6 +519,32 @@ fn int main() {
     return 0;
 }
 `,
+  fortran: `! Fortran 90/77 frontend lowering directly to badc SSA and native code
+program fibonacci
+    implicit none
+    integer, parameter :: LIMIT = 10
+    integer :: i
+
+    print '(A)', 'Hello from Fortran 90!'
+    do i = 0, LIMIT
+        print '(A,I2,A,I0)', 'fib(', i, ') = ', fib(i)
+    end do
+contains
+    pure integer(8) function fib(n) result(res)
+        integer, intent(in) :: n
+        integer(8) :: a, b, t
+        integer :: k
+        a = 0_8
+        b = 1_8
+        do k = 1, n
+            t = a + b
+            a = b
+            b = t
+        end do
+        res = a
+    end function fib
+end program fibonacci
+`,
 };
 
 // An example names a `target` only when it is bound to that target's OS; the
@@ -539,6 +565,7 @@ export const EXAMPLES = [
       modula2: { files: [{ name: "Fibonacci.mod", content: LANGUAGE_STARTERS.modula2 }] },
       hare: { files: [{ name: "main.ha", content: LANGUAGE_STARTERS.hare }] },
       c3: { files: [{ name: "main.c3", content: LANGUAGE_STARTERS.c3 }] },
+      fortran: { files: [{ name: "main.f90", content: LANGUAGE_STARTERS.fortran }] },
       asm: (target) => ({
         files: [{ name: "main.s", content: getAsmStarter(target) }],
         mode: "build",
@@ -731,6 +758,85 @@ fn int main() {
       },
     ],
   },
+  {
+    id: "fortran-modules",
+    name: "Fortran 90 Modules, Arrays & Linear Algebra",
+    mode: "run",
+    binaryKind: "exe",
+    flags: "-O",
+    files: [
+      {
+        name: "main.f90",
+        content: `! Multi-file Fortran 90: modules, derived types, whole-array ops, MATMUL,
+! DOT_PRODUCT, ALLOCATABLE arrays, and formatted I/O.
+program fortran_demo
+    use linalg_mod, only: vec3, cross, norm2_vec, mat_trace
+    implicit none
+
+    type(vec3) :: u, v, w
+    real(8), allocatable :: a(:,:), b(:,:), c(:,:)
+    real(8) :: vals(6)
+    integer :: i, j
+
+    u = vec3(1.0d0, 2.0d0, 3.0d0)
+    v = vec3(4.0d0, 5.0d0, 6.0d0)
+    w = cross(u, v)
+    print '(A,3(F6.2,1X))', 'u x v = ', w%x, w%y, w%z
+    print '(A,F8.4)', '|u x v| = ', norm2_vec(w)
+
+    allocate(a(3, 3), b(3, 3), c(3, 3))
+    do j = 1, 3
+        do i = 1, 3
+            a(i, j) = dble(i + 2 * j)
+            b(i, j) = dble(4 - i + j)
+        end do
+    end do
+    c = matmul(a, b)
+    print '(A,F8.2)', 'trace(A * B) = ', mat_trace(c)
+    deallocate(a, b, c)
+
+    vals = [(dble(i * i), i = 1, 6)]
+    print '(A,F8.2,A,F8.2)', 'sum(squares) = ', sum(vals), ', dot(1..6, 1..6) = ', &
+        dot_product([(dble(i), i = 1, 6)], [(dble(i), i = 1, 6)])
+end program fortran_demo
+`,
+      },
+      {
+        name: "linalg_mod.f90",
+        content: `module linalg_mod
+    implicit none
+
+    type :: vec3
+        real(8) :: x, y, z
+    end type vec3
+
+contains
+    pure type(vec3) function cross(a, b) result(r)
+        type(vec3), intent(in) :: a, b
+        r%x = a%y * b%z - a%z * b%y
+        r%y = a%z * b%x - a%x * b%z
+        r%z = a%x * b%y - a%y * b%x
+    end function cross
+
+    pure real(8) function norm2_vec(v) result(r)
+        type(vec3), intent(in) :: v
+        r = sqrt(v%x * v%x + v%y * v%y + v%z * v%z)
+    end function norm2_vec
+
+    pure real(8) function mat_trace(m) result(tr)
+        real(8), intent(in) :: m(:,:)
+        integer :: k, n
+        n = min(size(m, 1), size(m, 2))
+        tr = 0.0d0
+        do k = 1, n
+            tr = tr + m(k, k)
+        end do
+    end function mat_trace
+end module linalg_mod
+`,
+      },
+    ],
+  },
 ];
 
 // Precomputed set of every unmodified starter/example source so we never
@@ -773,7 +879,7 @@ export function exampleVariant(ex, lang, target) {
 
 /// The languages an example comes in, in the page's order.
 export function exampleLanguages(ex) {
-  return ["c", "modula2", "hare", "c3", "asm"].filter((l) => exampleVariant(ex, l, "linux-x64"));
+  return ["c", "modula2", "hare", "c3", "fortran", "asm"].filter((l) => exampleVariant(ex, l, "linux-x64"));
 }
 
 export function isStarterSource(src) {

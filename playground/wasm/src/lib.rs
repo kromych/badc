@@ -460,6 +460,11 @@ fn classify_file(name: &str, single_file_asm_override: Option<bool>) -> UnitKind
         UnitKind::Hare
     } else if matches!(ext, "c3" | "c3i") {
         UnitKind::C3
+    } else if matches!(
+        ext,
+        "f90" | "f95" | "f03" | "f08" | "f" | "for" | "f77" | "ftn"
+    ) {
+        UnitKind::Fortran
     } else if lower.ends_with(".c") {
         UnitKind::C
     } else if lower.ends_with(".s") || lower.ends_with(".asm") {
@@ -696,7 +701,8 @@ pub(crate) fn compile_interp_project(
 ) -> Result<CompiledInterp, (String, Vec<Diagnostic>)> {
     if units.is_empty() {
         return Err((
-            "badc: error: no compilable source files (.c, .mod, .ha, .c3) in project".into(),
+            "badc: error: no compilable source files (.c, .mod, .ha, .c3, .f90, .f) in project"
+                .into(),
             Vec::new(),
         ));
     }
@@ -911,9 +917,25 @@ fn handle_request(req: &[u8]) -> u64 {
             })
             .or_else(|| project_files.first())
             .unwrap();
+        if target_file.kind == UnitKind::Fortran {
+            let t0 = now_ms();
+            match link::preprocess_fortran(target_file, &copts, parsed.frontend) {
+                Ok(pp) => {
+                    let mut res = ResponseMeta::ok("pp", target.id_str());
+                    res.pp = &pp;
+                    res.compile_ms = (now_ms() - t0).max(0.0);
+                    res.binary_kind = binary_kind.as_str();
+                    return res.finish(&[]);
+                }
+                Err(e) => {
+                    let msg = e.to_string();
+                    return error_response("pp", target.id_str(), &msg, Some(e.diagnostics()));
+                }
+            }
+        }
         if target_file.kind.is_frontend() {
             let msg = format!(
-                "badc: error: `-E` preprocesses C and assembly; `{}` is a {} source",
+                "badc: error: `-E` preprocesses C, Fortran, and assembly; `{}` is a {} source",
                 target_file.name,
                 target_file.kind.language()
             );
@@ -953,7 +975,7 @@ fn handle_request(req: &[u8]) -> u64 {
         return error_response(
             mode.as_str(),
             target.id_str(),
-            "badc: error: no compilable source files (.c, .s, .S, .mod, .ha, .c3) in project",
+            "badc: error: no compilable source files (.c, .s, .S, .mod, .ha, .c3, .f90, .f) in project",
             None,
         );
     }

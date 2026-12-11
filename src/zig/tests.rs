@@ -3977,6 +3977,35 @@ pub fn main() u8 {
     );
 }
 
+/// The numeric cast builtins convert a vector lane by lane at comptime, as
+/// they do at run time.
+#[test]
+fn comptime_numeric_casts_convert_each_lane_of_a_vector() {
+    run_zig_both(
+        r#"
+fn casts() u8 {
+    const a: @Vector(3, i32) = .{ -2, 0, 300 };
+    const b: @Vector(3, i64) = @intCast(a);
+    const c: @Vector(3, u8) = @truncate(@as(@Vector(3, u32), @bitCast(a)));
+    const d: @Vector(3, f32) = @floatFromInt(a);
+    const e: @Vector(3, i16) = @intFromFloat(d);
+    const f: @Vector(3, f64) = @floatCast(d);
+    var r: u8 = 0;
+    if (b[0] != -2 or b[2] != 300) r |= 1;
+    if (c[0] != 0xfe or c[2] != 44) r |= 2;
+    if (d[0] != -2.0 or d[2] != 300.0) r |= 4;
+    if (e[0] != -2 or e[2] != 300) r |= 8;
+    if (f[2] != 300.0) r |= 16;
+    return r;
+}
+pub fn main() u8 {
+    return casts() | comptime casts();
+}
+"#,
+        0,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

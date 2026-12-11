@@ -351,34 +351,29 @@ impl Sema {
                 let val = self.arg_val(file, cid, frame, *args.get(1)?, Some(dst))?;
                 Some(self.coerce_comptime(file, span, val, dst))
             }
-            "intCast" | "truncate" => {
-                let dst = target_ty.unwrap_or(TypeId::COMPTIME_INT);
+            "intCast" | "truncate" | "floatCast" | "floatFromInt" | "intToFloat"
+            | "intFromFloat" => {
+                let dst = target_ty.unwrap_or(match name {
+                    "intCast" | "truncate" => TypeId::COMPTIME_INT,
+                    "intFromFloat" => TypeId::I64,
+                    _ => TypeId::F64,
+                });
                 let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
-                let v = int_value(&self.types, &val.val, val.ty)?;
-                if name == "intCast" {
-                    return self.exact_int(file, span, v, dst);
-                }
-                let cv = int_of_type(&self.types, &v, dst, true)?;
-                Some(TypedComptime::new(dst, cv))
-            }
-            "floatCast" | "floatFromInt" | "intToFloat" => {
-                let dst = target_ty.unwrap_or(TypeId::F64);
-                let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
-                let fv = self.round_float(dst, val.val.as_float()?);
-                Some(TypedComptime::new(dst, ComptimeVal::Float(fv)))
-            }
-            "intFromFloat" => {
-                let dst = target_ty.unwrap_or(TypeId::I64);
-                let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
-                if !self.check_float_operand(file, span, val.ty) {
-                    return None;
-                }
-                let fv = val.val.as_float()?;
-                if !self.types.is_int(dst) {
-                    return Some(TypedComptime::new(dst, ComptimeVal::Int(fv as i128)));
-                }
-                let v = self.int_from_float(file, span, fv, dst, false)?;
-                Some(TypedComptime::new(dst, v))
+                // A vector converts lane by lane.
+                let (TypeKind::Vector(d), TypeKind::Vector(s)) =
+                    (self.types.get(dst).clone(), self.types.get(val.ty).clone())
+                else {
+                    return self.numeric_cast(name, file, span, val, dst);
+                };
+                let ComptimeVal::Vector(elems) = val.val else {
+                    return Some(TypedComptime::new(dst, ComptimeVal::RuntimeValue));
+                };
+                let lanes = elems.into_iter().map(|e| {
+                    let lane = TypedComptime::new(s.child, e);
+                    Some(self.numeric_cast(name, file, span, lane, d.child)?.val)
+                });
+                let lanes = lanes.collect::<Option<Vec<_>>>()?;
+                Some(TypedComptime::new(dst, ComptimeVal::Vector(lanes)))
             }
             "intFromBool" => {
                 let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
@@ -1304,6 +1299,42 @@ impl Sema {
                 let mut p = path.clone();
                 p.push(ComptimePathStep::Index(offset + i));
                 self.heap.write_path(slot, &p, elem);
+            }
+        }
+    }
+
+    /// The scalar `val` converted to `dst` by the numeric cast builtin `name`.
+    fn numeric_cast(
+        &mut self,
+        name: &str,
+        file: FileId,
+        span: Span,
+        val: TypedComptime,
+        dst: TypeId,
+    ) -> Option<TypedComptime> {
+        match name {
+            "intCast" | "truncate" => {
+                let v = int_value(&self.types, &val.val, val.ty)?;
+                if name == "intCast" {
+                    return self.exact_int(file, span, v, dst);
+                }
+                let cv = int_of_type(&self.types, &v, dst, true)?;
+                Some(TypedComptime::new(dst, cv))
+            }
+            "intFromFloat" => {
+                if !self.check_float_operand(file, span, val.ty) {
+                    return None;
+                }
+                let fv = val.val.as_float()?;
+                if !self.types.is_int(dst) {
+                    return Some(TypedComptime::new(dst, ComptimeVal::Int(fv as i128)));
+                }
+                let v = self.int_from_float(file, span, fv, dst, false)?;
+                Some(TypedComptime::new(dst, v))
+            }
+            _ => {
+                let fv = self.round_float(dst, val.val.as_float()?);
+                Some(TypedComptime::new(dst, ComptimeVal::Float(fv)))
             }
         }
     }

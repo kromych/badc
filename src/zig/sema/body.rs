@@ -4645,6 +4645,73 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
+    /// For `@ptrCast` of a single-item pointer of type `src` to the slice type
+    /// `dst`, the many-item pointer the slice holds and its length: the
+    /// pointee's bytes in `dst`'s elements, as Zig infers it.
+    fn ptr_cast_slice_len(
+        &mut self,
+        src: TypeId,
+        dst: TypeId,
+        span: Span,
+    ) -> Option<(TypeId, u64)> {
+        let types = &self.sema.types;
+        let (TypeKind::Pointer(sp), TypeKind::Pointer(dp)) = (types.get(src), types.get(dst))
+        else {
+            return None;
+        };
+        if dp.size != PtrSize::Slice || sp.size == PtrSize::Slice {
+            return None;
+        }
+        let (sp, dp) = (sp.clone(), dp.clone());
+        let msg = match sp.size {
+            PtrSize::Many => Some(String::from("many-item pointer")),
+            PtrSize::C => Some(String::from("C pointer")),
+            _ => None,
+        };
+        if let Some(what) = msg {
+            let msg = format!("cannot infer length of slice from {what}");
+            self.sema.err(self.file, span, msg);
+            return None;
+        }
+        let (src_elem, src_len) = match types.get(sp.child) {
+            TypeKind::Array(a) => (a.child, a.len),
+            _ => (sp.child, 1),
+        };
+        let len = if src_elem == dp.child {
+            src_len
+        } else {
+            let (se, de) = (types.size_of(src_elem), types.size_of(dp.child));
+            let name = |t| self.sema.types.type_name(t);
+            let msg = match (types.get(src_elem), de) {
+                (TypeKind::Opaque { .. }, _) => Some(format!(
+                    "cannot infer length of slice of '{}' from pointer to opaque type '{}' with unknown size",
+                    name(dp.child),
+                    name(src_elem)
+                )),
+                (_, 0) => Some(format!(
+                    "cannot infer length of slice of zero-bit '{}' from '{}'",
+                    name(dp.child),
+                    name(src)
+                )),
+                _ if (src_len * se) % de != 0 => Some(format!(
+                    "type '{}' does not divide exactly into destination elements",
+                    name(sp.child)
+                )),
+                _ => None,
+            };
+            if let Some(msg) = msg {
+                self.sema.err(self.file, span, msg);
+                return None;
+            }
+            src_len * se / de
+        };
+        let many = PtrTypeInfo {
+            size: PtrSize::Many,
+            ..dp
+        };
+        Some((self.sema.types.intern_ptr(many), len))
+    }
+
     /// The pointer `index` elements of `elem_ty` past `base`, of type `ty`.
     fn advance_ptr(
         &self,
@@ -9570,10 +9637,33 @@ impl<'a> FnAnalyzer<'a> {
                 } else {
                     dst_raw.unwrap_or(own)
                 };
-                HirExpr {
+                let slice_len = (name == "ptrCast")
+                    .then(|| self.ptr_cast_slice_len(v.ty, dst, span))
+                    .flatten();
+                let (ptr_ty, len) = match slice_len {
+                    Some((many, len)) => (many, Some(len)),
+                    None => (dst, None),
+                };
+                let ptr = HirExpr {
                     kind: HirExprKind::Cast {
                         kind: HirCastKind::PtrCast,
                         operand: Box::new(v),
+                    },
+                    ty: ptr_ty,
+                    span,
+                };
+                let Some(len) = len else {
+                    return ptr;
+                };
+                let len = HirExpr {
+                    kind: HirExprKind::Int(i128::from(len)),
+                    ty: TypeId::USIZE,
+                    span,
+                };
+                HirExpr {
+                    kind: HirExprKind::SliceInit {
+                        ptr: Box::new(ptr),
+                        len: Box::new(len),
                     },
                     ty: dst,
                     span,

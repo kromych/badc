@@ -3763,6 +3763,46 @@ fn std_is_analyzed_when_the_program_does_not_refer_to_it() {
     assert!(errs.iter().any(|e| e.message == "std analyzed"), "{errs:?}");
 }
 
+/// `@ptrCast` of a single-item pointer to a slice has the length the
+/// pointee's bytes hold, exactly: `*T` is one `T`, `*[N]E` is `N` `E`s.
+#[test]
+fn ptr_cast_of_a_single_item_pointer_to_a_slice_takes_its_length() {
+    run_zig_both(
+        r#"
+const P = extern struct { a: u64, b: u64, c: u64 };
+pub fn main() u8 {
+    var p: P = .{ .a = 1, .b = 2, .c = 3 };
+    var r: u8 = 0;
+    const bytes: []u8 = @ptrCast(&p);
+    if (bytes.len != 24) r |= 1;
+    const words: []const u64 = @ptrCast(&p);
+    if (words.len != 3 or words[2] != 3) r |= 2;
+    var arr = [_]u16{ 1, 2, 3, 4 };
+    const halves: []u32 = @ptrCast(&arr);
+    if (halves.len != 2) r |= 4;
+    const one: []u8 = @ptrCast(&arr[1]);
+    if (one.len != 2) r |= 8;
+    return r;
+}
+"#,
+        0,
+    );
+    for (src, msg) in [
+        (
+            "pub fn main() void {\n    var a = [_]u8{ 1, 2, 3 };\n    const p: [*]u8 = &a;\n    const s: []u8 = @ptrCast(p);\n    _ = s;\n}\n",
+            "cannot infer length of slice from many-item pointer",
+        ),
+        (
+            "pub fn main() void {\n    var a = [_]u8{ 1, 2, 3 };\n    const s: []u16 = @ptrCast(&a);\n    _ = s;\n}\n",
+            "type '[3]u8' does not divide exactly into destination elements",
+        ),
+    ] {
+        let errs = compile_errors(src);
+        assert_eq!(errs.len(), 1, "{errs:?}");
+        assert_eq!(errs[0].message, msg, "{errs:?}");
+    }
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

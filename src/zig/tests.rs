@@ -3401,6 +3401,48 @@ pub fn main() u8 {
     );
 }
 
+/// `catch` of an error set takes its handler, as Zig's `is_non_err`
+/// decides at compile time; a capture of the error is rejected.
+#[test]
+fn catch_of_an_error_set_takes_its_handler() {
+    run_zig_both(
+        r#"
+const E = error{Unexpected};
+var hits: u8 = 0;
+fn unexpected(code: u32) E {
+    hits += @intCast(code);
+    return error.Unexpected;
+}
+pub fn main() u8 {
+    switch (@as(u32, 3)) {
+        0 => {},
+        else => |c| unexpected(c) catch {},
+    }
+    const v: u8 = unexpected(4) catch 30;
+    return hits + v;
+}
+"#,
+        37,
+    );
+    let errs = compile_errors(
+        r#"
+fn unexpected() error{Unexpected} {
+    return error.Unexpected;
+}
+pub fn main() void {
+    unexpected() catch |e| {
+        _ = e;
+    };
+}
+"#,
+    );
+    assert_eq!(errs.len(), 1, "{errs:?}");
+    assert!(
+        errs[0].message.starts_with("expected error union type"),
+        "{errs:?}"
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

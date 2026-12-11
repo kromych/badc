@@ -4272,6 +4272,23 @@ impl<'a> FnAnalyzer<'a> {
         let lhs = self.check_expr(lhs_expr, None);
         let (err_ty, payload_ty) = match self.sema.types.get(lhs.ty).clone() {
             TypeKind::ErrorUnion { err, payload } => (err, payload),
+            // An error set is always an error: as Zig's `is_non_err` decides
+            // at compile time, only the handler is analyzed, which no capture
+            // takes the error code into.
+            TypeKind::ErrorSet(_) | TypeKind::AnyError if capture.is_none() => {
+                let rhs = self.check_expr(rhs_expr, target_ty);
+                return HirExpr {
+                    ty: rhs.ty,
+                    kind: HirExprKind::Block(HirBlock {
+                        label: None,
+                        stmts: vec![HirStmt::Expr(lhs)],
+                        ty: rhs.ty,
+                        result: Some(Box::new(rhs)),
+                        span,
+                    }),
+                    span,
+                };
+            }
             _ => {
                 self.expect_error_union(&lhs, diags);
                 return lhs;

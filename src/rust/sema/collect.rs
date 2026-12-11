@@ -248,8 +248,12 @@ impl Sema {
                             continue;
                         }
                     }
+                    if matches!(item.vis, Vis::Private) {
+                        self.modules[mod_id].private_consts.insert(c.name.clone());
+                    }
                     self.pending_consts.push(PendingConst {
                         mod_id,
+                        file,
                         self_ty: None,
                         decl: c.clone(),
                     });
@@ -388,15 +392,25 @@ impl Sema {
                 }
                 ItemKind::ExternCrate { name, alias } => {
                     let bind = alias.clone().unwrap_or_else(|| name.clone());
+                    let is_priv = matches!(item.vis, Vis::Private);
                     if name == "self" {
                         let root = self.modules[mod_id].crate_root;
+                        if is_priv {
+                            self.modules[mod_id].private_submodules.insert(bind.clone());
+                        }
                         self.modules[mod_id].submodules.insert(bind, root);
                     } else if (name == "core" || name == "alloc" || name == "std")
                         && !self.extern_crates.contains_key(name)
                         && let Some(cm) = self.core_mod_id
                     {
+                        if is_priv {
+                            self.modules[mod_id].private_submodules.insert(bind.clone());
+                        }
                         self.modules[mod_id].submodules.insert(bind, cm);
                     } else if let Some(&em) = self.extern_crates.get(name) {
+                        if is_priv {
+                            self.modules[mod_id].private_submodules.insert(bind.clone());
+                        }
                         self.modules[mod_id].submodules.insert(bind, em);
                     }
                 }
@@ -430,17 +444,37 @@ impl Sema {
                             (file, list.clone(), np)
                         }
                         None => {
+                            let path_attr = item.attrs.iter().find_map(|a| {
+                                if a.path.len() == 1
+                                    && a.path[0] == "path"
+                                    && let AttrArgs::EqStr(s) = &a.args
+                                {
+                                    Some(s.clone())
+                                } else {
+                                    None
+                                }
+                            });
                             let key = if inline_prefix.is_empty() {
                                 name.clone()
                             } else {
                                 format!("{}::{name}", inline_prefix.join("::"))
                             };
-                            if let Some(&cfid) = self
-                                .config
-                                .child_files
-                                .get(&(file, key))
+                            let found_cfid = path_attr
+                                .as_deref()
+                                .and_then(|ep| {
+                                    self.config
+                                        .child_files
+                                        .get(&(file, format!("{key}#path={ep}")))
+                                        .or_else(|| {
+                                            self.config
+                                                .child_files
+                                                .get(&(file, format!("{name}#path={ep}")))
+                                        })
+                                })
+                                .or_else(|| self.config.child_files.get(&(file, key)))
                                 .or_else(|| self.config.child_files.get(&(file, name.clone())))
-                            {
+                                .copied();
+                            if let Some(cfid) = found_cfid {
                                 (
                                     cfid,
                                     self.files[cfid.0 as usize].ast.items.clone(),
@@ -464,6 +498,9 @@ impl Sema {
                         parent: Some(mod_id),
                         ..Default::default()
                     });
+                    if matches!(item.vis, Vis::Private) {
+                        self.modules[mod_id].private_submodules.insert(name.clone());
+                    }
                     self.modules[mod_id].submodules.insert(name.clone(), sub_id);
                     self.collect_module_items_with_prefix(
                         sub_id,
@@ -645,6 +682,18 @@ impl Sema {
         Ok(fid)
     }
 
+    fn is_descendant_mod(&self, mut child: usize, ancestor: usize) -> bool {
+        loop {
+            if child == ancestor {
+                return true;
+            }
+            match self.modules[child].parent {
+                Some(p) => child = p,
+                None => return false,
+            }
+        }
+    }
+
     pub(super) fn module_symbol_count(&self) -> usize {
         self.modules
             .iter()
@@ -720,6 +769,7 @@ impl Sema {
                         self.resolve_module_path(prefix, mod_id)
                     };
                 if let Some(target_mod) = glob_target {
+                    let can_see_priv = self.is_descendant_mod(mod_id, target_mod);
                     let src = self.modules[target_mod].clone();
                     let dst = &mut self.modules[mod_id];
                     for (k, v) in src.types {
@@ -732,6 +782,9 @@ impl Sema {
                         dst.extern_fns.entry(k).or_insert(v);
                     }
                     for (k, v) in src.consts {
+                        if !can_see_priv && src.private_consts.contains(&k) {
+                            continue;
+                        }
                         dst.consts.entry(k).or_insert(v);
                     }
                     for (k, v) in src.statics {
@@ -750,6 +803,9 @@ impl Sema {
                         dst.generic_enum_variants.entry(k).or_insert(v);
                     }
                     for (k, v) in src.submodules {
+                        if !can_see_priv && src.private_submodules.contains(&k) {
+                            continue;
+                        }
                         dst.submodules.entry(k).or_insert(v);
                     }
                     for (k, v) in src.traits {
@@ -1078,6 +1134,7 @@ impl Sema {
                     ItemKind::Const(c) => {
                         self.pending_consts.push(PendingConst {
                             mod_id: imp.mod_id,
+                            file: imp.file,
                             self_ty: Some(target_ty),
                             decl: c.clone(),
                         });
@@ -1346,17 +1403,19 @@ impl Sema {
             if !progress {
                 break;
             }
+            self.resolve_uses();
         }
         for pc in remaining {
+            let fpath = self.files[pc.file.0 as usize].path.clone();
             match self.resolve_type(&pc.decl.ty, pc.mod_id, pc.self_ty) {
                 Ok(ty) => {
                     if let Err(e) =
                         self.eval_const_expr(&pc.decl.init, Some(ty), pc.mod_id, pc.self_ty)
                     {
-                        self.errors.push(e);
+                        self.errors.push(e.with_file(fpath));
                     }
                 }
-                Err(e) => self.errors.push(e),
+                Err(e) => self.errors.push(e.with_file(fpath)),
             }
         }
     }

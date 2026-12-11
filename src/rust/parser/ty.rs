@@ -40,14 +40,16 @@ impl<'a> Parser<'a> {
         // Qualified associated type: `<Self as Trait>::Assoc` or `<<A as B>::C as D>::E`.
         if self.eat_opening_angle() {
             let self_ty = self.parse_type()?;
-            let trait_path = if self.eat_kw(Kw::As) {
+            let (trait_path, trait_args) = if self.eat_kw(Kw::As) {
                 let (segs, _) = self.parse_simple_path()?;
-                if self.at_opening_angle() {
-                    let _ = self.parse_type_generic_args()?;
-                }
-                Some(segs)
+                let targs = if self.at_opening_angle() {
+                    self.parse_type_generic_args()?
+                } else {
+                    Vec::new()
+                };
+                (Some(segs), targs)
             } else {
-                None
+                (None, Vec::new())
             };
             self.expect_closing_angle()?;
             self.expect(&TokenKind::ColonColon)?;
@@ -61,6 +63,7 @@ impl<'a> Parser<'a> {
                 kind: TypeExprKind::Qualified {
                     self_ty: Box::new(self_ty),
                     trait_path,
+                    trait_args,
                     assoc,
                     args,
                 },
@@ -81,6 +84,7 @@ impl<'a> Parser<'a> {
                     kind: TypeExprKind::Qualified {
                         self_ty: Box::new(ty),
                         trait_path: None,
+                        trait_args: Vec::new(),
                         assoc: next_assoc,
                         args: next_args,
                     },
@@ -287,7 +291,7 @@ impl<'a> Parser<'a> {
 
         // `impl Fn(...) [-> Ret]` or general `impl Trait + ...`.
         if self.eat_kw(Kw::Impl) {
-            let (fb, trait_bounds, _, _) = self.parse_bounds()?;
+            let (fb, trait_bounds, trait_bound_args, assoc_bounds) = self.parse_bounds()?;
             let end = self.tokens[self.pos.saturating_sub(1)].span;
             if let Some(bound) = fb {
                 return Ok(TypeExpr {
@@ -297,7 +301,11 @@ impl<'a> Parser<'a> {
             }
             if !trait_bounds.is_empty() {
                 return Ok(TypeExpr {
-                    kind: TypeExprKind::ImplTrait(trait_bounds),
+                    kind: TypeExprKind::ImplTrait {
+                        bounds: trait_bounds,
+                        bound_args: trait_bound_args,
+                        assoc_bounds,
+                    },
                     span: start.merge(end),
                 });
             }
@@ -308,12 +316,11 @@ impl<'a> Parser<'a> {
             ));
         }
 
-        // `dyn Trait + ...` trait object type.
+        // `dyn Trait + ...` trait object type (including `dyn ::crate::Trait`).
         if matches!(&self.cur().kind, TokenKind::Ident(s) if s == "dyn")
             && !matches!(
                 self.peek(1).kind,
-                TokenKind::ColonColon
-                    | TokenKind::Comma
+                TokenKind::Comma
                     | TokenKind::Gt
                     | TokenKind::Shr
                     | TokenKind::RParen
@@ -360,6 +367,12 @@ impl<'a> Parser<'a> {
                 let mut sub = self.sub_parser_for_macro(expanded, &def);
                 return sub.parse_type();
             }
+            if self.at(&TokenKind::ColonColon)
+                && (self.peek(1).kind == TokenKind::Lt
+                    || (!self.in_cast_type && self.peek(1).kind == TokenKind::Shl))
+            {
+                self.bump();
+            }
             let args =
                 if self.at(&TokenKind::Lt) || (!self.in_cast_type && self.at(&TokenKind::Shl)) {
                     let prev_cast = self.in_cast_type;
@@ -384,6 +397,12 @@ impl<'a> Parser<'a> {
                 let (assoc, aend) = self.expect_ident()?;
                 let mut end = aend;
                 let mut qargs = Vec::new();
+                if self.at(&TokenKind::ColonColon)
+                    && (self.peek(1).kind == TokenKind::Lt
+                        || (!self.in_cast_type && self.peek(1).kind == TokenKind::Shl))
+                {
+                    self.bump();
+                }
                 if self.at(&TokenKind::Lt) || (!self.in_cast_type && self.at(&TokenKind::Shl)) {
                     let prev_cast = self.in_cast_type;
                     self.in_cast_type = false;
@@ -396,6 +415,7 @@ impl<'a> Parser<'a> {
                     kind: TypeExprKind::Qualified {
                         self_ty: Box::new(ty),
                         trait_path: None,
+                        trait_args: Vec::new(),
                         assoc,
                         args: qargs,
                     },
@@ -514,12 +534,21 @@ impl<'a> Parser<'a> {
         Ok(params)
     }
 
+    #[allow(clippy::type_complexity)]
     pub(crate) fn parse_where_clause(
         &mut self,
         generics: &mut [GenericParam],
-    ) -> Result<(), RustError> {
+    ) -> Result<
+        (
+            Vec<(TypeExpr, Vec<String>, String, TypeExpr)>,
+            Vec<(TypeExpr, Vec<String>, Vec<GenericArg>)>,
+        ),
+        RustError,
+    > {
+        let mut extra_assoc_bounds = Vec::new();
+        let mut extra_trait_bounds = Vec::new();
         if !self.eat_kw(Kw::Where) {
-            return Ok(());
+            return Ok((extra_assoc_bounds, extra_trait_bounds));
         }
         while !self.at(&TokenKind::LBrace)
             && !self.at(&TokenKind::Semi)
@@ -538,6 +567,7 @@ impl<'a> Parser<'a> {
                 let ty = self.parse_type()?;
                 self.expect(&TokenKind::Colon)?;
                 let (fb, tbounds, tbargs, abounds) = self.parse_bounds()?;
+                let mut matched_param = false;
                 if let TypeExprKind::Path { segs, args } = &ty.kind
                     && segs.len() == 1
                     && args.is_empty()
@@ -553,6 +583,7 @@ impl<'a> Parser<'a> {
                         } = gp
                             && *name == segs[0]
                         {
+                            matched_param = true;
                             if let Some(bound) = &fb
                                 && fn_bound.is_none()
                             {
@@ -564,12 +595,22 @@ impl<'a> Parser<'a> {
                         }
                     }
                 }
+                if !matched_param {
+                    for (tpath, aname, ate) in abounds {
+                        extra_assoc_bounds.push((ty.clone(), tpath, aname, ate));
+                    }
+                    for (tpath, targs) in tbargs {
+                        if !targs.is_empty() {
+                            extra_trait_bounds.push((ty.clone(), tpath, targs));
+                        }
+                    }
+                }
             }
             if !self.eat(&TokenKind::Comma) {
                 break;
             }
         }
-        Ok(())
+        Ok((extra_assoc_bounds, extra_trait_bounds))
     }
 
     #[allow(clippy::type_complexity)]
@@ -606,7 +647,14 @@ impl<'a> Parser<'a> {
                 let (segs, _) = self.parse_simple_path()?;
                 if let Some(last) = segs.last()
                     && matches!(last.as_str(), "Fn" | "FnMut" | "FnOnce")
-                    && self.eat(&TokenKind::LParen)
+                    && (self.eat(&TokenKind::LParen)
+                        || (self.at(&TokenKind::ColonColon)
+                            && matches!(self.peek(1).kind, TokenKind::LParen)
+                            && {
+                                self.bump();
+                                self.bump();
+                                true
+                            }))
                 {
                     let mut params = Vec::new();
                     while !self.at(&TokenKind::RParen) && !self.at_eof() {
@@ -692,7 +740,20 @@ impl<'a> Parser<'a> {
                 args.push(GenericArg::Const(e));
             } else {
                 let ty = self.parse_type()?;
-                args.push(GenericArg::Type(ty));
+                if let TypeExprKind::Path { ref segs, .. } = ty.kind
+                    && segs.len() == 1
+                    && self.eat(&TokenKind::Eq)
+                {
+                    let aty = self.parse_type()?;
+                    assocs.push((segs[0].clone(), aty));
+                } else if let TypeExprKind::Path { ref segs, .. } = ty.kind
+                    && segs.len() == 1
+                    && self.eat(&TokenKind::Colon)
+                {
+                    let _ = self.parse_bounds()?;
+                } else {
+                    args.push(GenericArg::Type(ty));
+                }
             }
             if !self.eat(&TokenKind::Comma) {
                 break;
@@ -737,7 +798,14 @@ impl<'a> Parser<'a> {
                 let (segs, _) = self.parse_simple_path()?;
                 if let Some(last) = segs.last()
                     && matches!(last.as_str(), "Fn" | "FnMut" | "FnOnce")
-                    && self.eat(&TokenKind::LParen)
+                    && (self.eat(&TokenKind::LParen)
+                        || (self.at(&TokenKind::ColonColon)
+                            && matches!(self.peek(1).kind, TokenKind::LParen)
+                            && {
+                                self.bump();
+                                self.bump();
+                                true
+                            }))
                 {
                     let mut params = Vec::new();
                     while !self.at(&TokenKind::RParen) && !self.at_eof() {
@@ -814,7 +882,19 @@ impl<'a> Parser<'a> {
                 args.push(GenericArg::Const(e));
             } else {
                 let t = self.parse_type()?;
-                args.push(GenericArg::Type(t));
+                if let TypeExprKind::Path { ref segs, .. } = t.kind
+                    && segs.len() == 1
+                    && self.eat(&TokenKind::Eq)
+                {
+                    let _ = self.parse_type()?;
+                } else if let TypeExprKind::Path { ref segs, .. } = t.kind
+                    && segs.len() == 1
+                    && self.eat(&TokenKind::Colon)
+                {
+                    let _ = self.parse_bounds()?;
+                } else {
+                    args.push(GenericArg::Type(t));
+                }
             }
             if !self.eat(&TokenKind::Comma) {
                 break;
@@ -883,6 +963,19 @@ impl<'a> Parser<'a> {
                 Ok(Expr {
                     kind: ExprKind::ByteLit(b),
                     span: start,
+                })
+            }
+            TokenKind::Ident(_)
+            | TokenKind::ColonColon
+            | TokenKind::Kw(Kw::SelfLower | Kw::SelfUpper | Kw::Super | Kw::Crate) => {
+                let (segs, end) = self.parse_simple_path()?;
+                Ok(Expr {
+                    kind: ExprKind::Path {
+                        segs,
+                        parent_ty_args: Vec::new(),
+                        ty_args: Vec::new(),
+                    },
+                    span: start.merge(end),
                 })
             }
             _ => self.parse_expr(),

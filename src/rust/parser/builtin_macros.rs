@@ -15,6 +15,54 @@ use crate::rust::span::Span;
 use crate::rust::token::{IntSuffix, Kw, Token, TokenKind};
 
 impl<'a> Parser<'a> {
+    /// Evaluate Rust's built-in `cfg_select! { cfg => { ... }, _ => { ... } }` macro,
+    /// returning the raw tokens of the first matching arm.
+    pub(crate) fn eval_cfg_select_tokens(
+        &mut self,
+        arg_tokens: Vec<Token>,
+        _span: Span,
+    ) -> Result<Vec<Token>, RustError> {
+        let mut sub = self.sub_parser(arg_tokens, self.macro_depth + 1);
+        while !sub.at_eof() {
+            let matched = if matches!(&sub.cur().kind, TokenKind::Ident(s) if s == "_") {
+                sub.bump();
+                true
+            } else {
+                let meta = sub.parse_attr_meta()?;
+                self.cfg.eval_meta(&meta)
+            };
+            sub.expect(&TokenKind::FatArrow)?;
+            let body = if sub.at(&TokenKind::LBrace) {
+                let (_, toks, _) = sub.parse_delim_group()?;
+                let _ = sub.eat(&TokenKind::Comma);
+                toks
+            } else {
+                let mut toks = Vec::new();
+                let mut depth = 0usize;
+                while !sub.at_eof() {
+                    if depth == 0 && sub.at(&TokenKind::Comma) {
+                        sub.bump();
+                        break;
+                    }
+                    let t = sub.bump();
+                    match t.kind {
+                        TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
+                        TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
+                            depth = depth.saturating_sub(1);
+                        }
+                        _ => {}
+                    }
+                    toks.push(t);
+                }
+                toks
+            };
+            if matched {
+                return Ok(body);
+            }
+        }
+        Ok(Vec::new())
+    }
+
     /// Evaluate a built-in compile-time macro that expands directly into an expression.
     pub(crate) fn eval_builtin_macro_expr(
         &mut self,
@@ -388,6 +436,74 @@ impl<'a> Parser<'a> {
                     Ok(Some(expr))
                 }
             }
+            "is_aarch64_feature_detected" => {
+                let mut sub = self.sub_parser(arg_tokens, self.macro_depth + 1);
+                let e = sub.parse_expr()?;
+                let feat = match e.kind {
+                    ExprKind::StrLit(s) => s,
+                    _ => String::new(),
+                };
+                let detected = matches!(
+                    self.cfg.target,
+                    crate::c5::codegen::Target::MacOSAarch64
+                        | crate::c5::codegen::Target::LinuxAarch64
+                        | crate::c5::codegen::Target::WindowsAarch64
+                ) && matches!(
+                    feat.as_str(),
+                    "neon"
+                        | "asimd"
+                        | "fp"
+                        | "crc"
+                        | "aes"
+                        | "pmull"
+                        | "sha2"
+                        | "sha3"
+                        | "lse"
+                        | "rdm"
+                        | "dotprod"
+                        | "fp16"
+                        | "rcpc"
+                        | "rcpc2"
+                        | "fcma"
+                        | "jsconv"
+                        | "sb"
+                        | "dpb"
+                        | "dpb2"
+                        | "dit"
+                        | "flagm"
+                        | "flagm2"
+                        | "frintts"
+                        | "fhm"
+                        | "paca"
+                        | "pacg"
+                        | "bti"
+                        | "bf16"
+                        | "i8mm"
+                );
+                Ok(Some(Expr {
+                    kind: ExprKind::BoolLit(detected),
+                    span,
+                }))
+            }
+            "is_x86_feature_detected" => {
+                let mut sub = self.sub_parser(arg_tokens, self.macro_depth + 1);
+                let e = sub.parse_expr()?;
+                let feat = match e.kind {
+                    ExprKind::StrLit(s) => s,
+                    _ => String::new(),
+                };
+                let detected = matches!(
+                    self.cfg.target,
+                    crate::c5::codegen::Target::LinuxX64 | crate::c5::codegen::Target::WindowsX64
+                ) && matches!(
+                    feat.as_str(),
+                    "sse" | "sse2" | "sse3" | "ssse3" | "sse4.1" | "sse4.2"
+                );
+                Ok(Some(Expr {
+                    kind: ExprKind::BoolLit(detected),
+                    span,
+                }))
+            }
             "include_str" => {
                 let mut sub = self.sub_parser(arg_tokens, self.macro_depth + 1);
                 let e = sub.parse_expr()?;
@@ -419,6 +535,65 @@ impl<'a> Parser<'a> {
                     .unwrap_or_default();
                 Ok(Some(Expr {
                     kind: ExprKind::ByteStrLit(bytes),
+                    span,
+                }))
+            }
+            "cfg_select" => {
+                let selected = self.eval_cfg_select_tokens(arg_tokens, span)?;
+                if selected.is_empty() {
+                    Ok(Some(Expr {
+                        kind: ExprKind::Tuple(Vec::new()),
+                        span,
+                    }))
+                } else {
+                    let mut sub = self.sub_parser(selected, self.macro_depth + 1);
+                    let e = sub.parse_expr()?;
+                    Ok(Some(e))
+                }
+            }
+            "pin" => {
+                let mut sub = self.sub_parser(arg_tokens, self.macro_depth + 1);
+                let val_expr = sub.parse_expr()?;
+                let _ = sub.eat(&TokenKind::Comma);
+                let val_span = val_expr.span;
+                let mut_ref = Expr {
+                    kind: ExprKind::Unary {
+                        op: UnaryOp::AddrOfMut,
+                        expr: Box::new(val_expr),
+                    },
+                    span: val_span,
+                };
+                let callee = Expr {
+                    kind: ExprKind::Path {
+                        segs: vec![
+                            String::new(),
+                            String::from("core"),
+                            String::from("pin"),
+                            String::from("Pin"),
+                            String::from("new_unchecked"),
+                        ],
+                        parent_ty_args: Vec::new(),
+                        ty_args: Vec::new(),
+                    },
+                    span,
+                };
+                let call = Expr {
+                    kind: ExprKind::Call {
+                        callee: Box::new(callee),
+                        args: vec![mut_ref],
+                    },
+                    span,
+                };
+                Ok(Some(Expr {
+                    kind: ExprKind::Block {
+                        label: None,
+                        block: Block {
+                            stmts: Vec::new(),
+                            tail: Some(Box::new(call)),
+                            span,
+                        },
+                        is_unsafe: true,
+                    },
                     span,
                 }))
             }
@@ -494,6 +669,11 @@ impl<'a> Parser<'a> {
                     },
                     span,
                 };
+                let static_lit = if args.is_empty() && !fmt.contains('{') && !fmt.contains('}') {
+                    Some(fmt.clone())
+                } else {
+                    None
+                };
                 let write_expr = Expr {
                     kind: ExprKind::FormatWrite {
                         target: Box::new(Expr {
@@ -516,6 +696,45 @@ impl<'a> Parser<'a> {
                     },
                     span,
                 };
+                let lit_expr = match static_lit {
+                    Some(s) => Expr {
+                        kind: ExprKind::Call {
+                            callee: Box::new(Expr {
+                                kind: ExprKind::Path {
+                                    segs: vec![
+                                        String::new(),
+                                        String::from("core"),
+                                        String::from("option"),
+                                        String::from("Option"),
+                                        String::from("Some"),
+                                    ],
+                                    parent_ty_args: Vec::new(),
+                                    ty_args: Vec::new(),
+                                },
+                                span,
+                            }),
+                            args: vec![Expr {
+                                kind: ExprKind::StrLit(s),
+                                span,
+                            }],
+                        },
+                        span,
+                    },
+                    None => Expr {
+                        kind: ExprKind::Path {
+                            segs: vec![
+                                String::new(),
+                                String::from("core"),
+                                String::from("option"),
+                                String::from("Option"),
+                                String::from("None"),
+                            ],
+                            parent_ty_args: Vec::new(),
+                            ty_args: Vec::new(),
+                        },
+                        span,
+                    },
+                };
                 let args_lit = Expr {
                     kind: ExprKind::StructLit {
                         path: vec![
@@ -537,6 +756,7 @@ impl<'a> Parser<'a> {
                                     span,
                                 },
                             ),
+                            (String::from("__lit"), lit_expr),
                             (
                                 String::from("_marker"),
                                 Expr {

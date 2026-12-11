@@ -1095,6 +1095,122 @@ impl<'a> DropElaborator<'a> {
                 })
             }
 
+            // Move out of an rvalue `*box_expr` (e.g. `*Box::from_raw(p)`):
+            // copy `*b.__ptr`, free `b.__ptr` without running `Box<T>::drop` on the moved-out `T`.
+            HirExprKind::Unary {
+                op: UnaryOp::Deref,
+                expr: inner,
+            } if matches!(
+                &inner.kind,
+                HirExprKind::Field { base, field_idx: 0, .. }
+                    if self.sema.box_inner_ty(base.ty) == Some(ty)
+                        && !self.is_hir_place_expr(base)
+            ) =>
+            {
+                let HirExprKind::Field {
+                    base,
+                    field_idx,
+                    offset,
+                    is_packed,
+                } = inner.kind
+                else {
+                    unreachable!()
+                };
+                let ptr_ty = inner.ty;
+                let ptr_span = inner.span;
+                let ebase = self.elaborate_expr(*base, None)?;
+                let bptr = self.alloc_local(String::from("__box_ptr"), ptr_ty, false, span);
+                let mv = self.alloc_local(String::from("__box_mv"), ty, false, span);
+                let bptr_expr = HirExpr {
+                    kind: HirExprKind::Local(bptr),
+                    ty: ptr_ty,
+                    span: ptr_span,
+                };
+                let mut stmts = vec![
+                    HirStmt::Let {
+                        pat: HirPat {
+                            kind: HirPatKind::Binding {
+                                local: bptr,
+                                by_ref: false,
+                                subpat: None,
+                            },
+                            ty: ptr_ty,
+                            span: ptr_span,
+                        },
+                        init: Some(HirExpr {
+                            kind: HirExprKind::Field {
+                                base: Box::new(ebase),
+                                field_idx,
+                                offset,
+                                is_packed,
+                            },
+                            ty: ptr_ty,
+                            span: ptr_span,
+                        }),
+                        span: ptr_span,
+                    },
+                    HirStmt::Let {
+                        pat: HirPat {
+                            kind: HirPatKind::Binding {
+                                local: mv,
+                                by_ref: false,
+                                subpat: None,
+                            },
+                            ty,
+                            span,
+                        },
+                        init: Some(HirExpr {
+                            kind: HirExprKind::Unary {
+                                op: UnaryOp::Deref,
+                                expr: Box::new(bptr_expr.clone()),
+                            },
+                            ty,
+                            span,
+                        }),
+                        span,
+                    },
+                ];
+                if self.sema.types.size_of(ty) > 0
+                    && let Some(free_eid) = self.sema.resolve_core_alloc_free()
+                {
+                    let u8_ptr = self.sema.types.intern_ptr(true, crate::rust::types::TY_U8);
+                    stmts.push(HirStmt::Expr {
+                        expr: HirExpr {
+                            kind: HirExprKind::CallExtern {
+                                callee: free_eid,
+                                args: vec![HirExpr {
+                                    kind: HirExprKind::Cast {
+                                        expr: Box::new(bptr_expr),
+                                    },
+                                    ty: u8_ptr,
+                                    span,
+                                }],
+                            },
+                            ty: TY_UNIT,
+                            span,
+                        },
+                        span,
+                    });
+                }
+                Ok(HirExpr {
+                    kind: HirExprKind::Block {
+                        label_id: None,
+                        block: HirBlock {
+                            stmts,
+                            tail: Some(Box::new(HirExpr {
+                                kind: HirExprKind::Local(mv),
+                                ty,
+                                span,
+                            })),
+                            ty,
+                            span,
+                        },
+                    },
+                    ty,
+                    span,
+                })
+            }
+
             HirExprKind::Unary { op, expr: inner } => Ok(HirExpr {
                 kind: HirExprKind::Unary {
                     op,

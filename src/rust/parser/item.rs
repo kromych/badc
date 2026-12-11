@@ -115,6 +115,23 @@ impl<'a> Parser<'a> {
                     let _ = self.eval_builtin_macro_expr(mname, arg_toks, full_span)?;
                     return Ok(Vec::new());
                 }
+                if Self::is_builtin_macro_path(&segs) && mname == "cfg_select" {
+                    let selected = self.eval_cfg_select_tokens(arg_toks, full_span)?;
+                    let mut sub = self.sub_parser(selected, self.macro_depth + 1);
+                    let mut items = Vec::new();
+                    while !sub.at_eof() {
+                        items.extend(sub.parse_items_or_macro()?);
+                    }
+                    if let Some(sub_scope) = sub.macros.last() {
+                        for v in sub_scope.values() {
+                            self.define_macro(v.clone());
+                        }
+                    }
+                    for (k, v) in sub.exported_macros {
+                        self.exported_macros.insert(k, v);
+                    }
+                    return Ok(items);
+                }
                 if Self::is_builtin_macro_path(&segs) && mname == "thread_local" {
                     return self.expand_thread_local_macro(arg_toks, full_span);
                 }
@@ -188,6 +205,7 @@ impl<'a> Parser<'a> {
         } else if let ItemKind::ExternCrate { name, alias } = &item.kind {
             if let Some(al) = alias {
                 self.crate_aliases.insert(al.clone(), name.clone());
+                self.replay_pending_use_macros();
             }
             if has_attr(&item.attrs, "macro_use")
                 && let Some(ext) = self.extern_macros
@@ -256,6 +274,7 @@ impl<'a> Parser<'a> {
             self.parse_where_clause(&mut generics)?;
             self.expect(&TokenKind::Eq)?;
             let ty = self.parse_type()?;
+            self.parse_where_clause(&mut generics)?;
             let end = self.expect(&TokenKind::Semi)?;
             return Ok(Item {
                 attrs,
@@ -339,6 +358,9 @@ impl<'a> Parser<'a> {
             self.bump();
             let tree = self.parse_use_tree()?;
             let end = self.expect(&TokenKind::Semi)?;
+            if vis != Vis::Private && self.cfg.attrs_enabled(&attrs) {
+                self.register_pub_use_macros(&tree);
+            }
             return Ok(Item {
                 attrs,
                 vis,
@@ -545,7 +567,7 @@ impl<'a> Parser<'a> {
         } else {
             None
         };
-        self.parse_where_clause(&mut generics)?;
+        let (where_assoc_bounds, where_trait_bounds) = self.parse_where_clause(&mut generics)?;
         let (body, end) = if is_extern_item || self.at(&TokenKind::Semi) {
             let end = self.expect(&TokenKind::Semi)?;
             (None, end)
@@ -556,11 +578,15 @@ impl<'a> Parser<'a> {
         };
         let (body, ret) = if is_async {
             let fut_ret = Some(TypeExpr {
-                kind: TypeExprKind::ImplTrait(alloc::vec![alloc::vec![
-                    String::from("core"),
-                    String::from("future"),
-                    String::from("Future"),
-                ]]),
+                kind: TypeExprKind::ImplTrait {
+                    bounds: alloc::vec![alloc::vec![
+                        String::from("core"),
+                        String::from("future"),
+                        String::from("Future"),
+                    ]],
+                    bound_args: Vec::new(),
+                    assoc_bounds: Vec::new(),
+                },
                 span: start.merge(end),
             });
             let wrapped_body = body.map(|blk| {
@@ -614,6 +640,8 @@ impl<'a> Parser<'a> {
         Ok(FnDecl {
             name,
             generics,
+            where_assoc_bounds,
+            where_trait_bounds,
             is_unsafe,
             is_const,
             abi,
@@ -1192,6 +1220,8 @@ impl<'a> Parser<'a> {
                 kind: ItemKind::Fn(FnDecl {
                     name: helper_name.clone(),
                     generics: Vec::new(),
+                    where_assoc_bounds: Vec::new(),
+                    where_trait_bounds: Vec::new(),
                     params: Vec::new(),
                     ret: Some(ptr_const_ty),
                     is_const: false,
@@ -1419,7 +1449,7 @@ impl<'a> Parser<'a> {
             let end = self.tokens[self.pos.saturating_sub(1)].span;
             // Eagerly load external `#[macro_use] mod foo;` files so macros defined in
             // them are available to subsequent items in the parent file.
-            if is_macro_use && self.cfg.attrs_enabled(&attrs) {
+            if is_macro_use && !self.skip_macros && self.cfg.attrs_enabled(&attrs) {
                 let explicit_path = extract_path_attr(&attrs);
                 if let Some((child_display, child_src)) = self
                     .mod_loader
@@ -1481,6 +1511,70 @@ impl<'a> Parser<'a> {
         })
     }
 
+    fn register_pub_use_macros(&mut self, tree: &UseTree) {
+        match tree {
+            UseTree::Path { rest, .. } => self.register_pub_use_macros(rest),
+            UseTree::Group(list) => {
+                for t in list {
+                    self.register_pub_use_macros(t);
+                }
+            }
+            UseTree::Name { name, alias } => {
+                let export_name = alias.as_ref().unwrap_or(name).clone();
+                if let Some(mut def) = self.lookup_macro(name) {
+                    def.name = export_name.clone();
+                    self.exported_macros
+                        .insert(export_name.clone(), def.clone());
+                    if let Some(root) = self.macros.first_mut() {
+                        root.entry(export_name).or_insert(def);
+                    }
+                } else if matches!(
+                    name.as_str(),
+                    "eprintln"
+                        | "println"
+                        | "print"
+                        | "eprint"
+                        | "format"
+                        | "format_args"
+                        | "write"
+                        | "writeln"
+                        | "panic"
+                        | "todo"
+                        | "unimplemented"
+                        | "unreachable"
+                        | "assert"
+                        | "assert_eq"
+                        | "assert_ne"
+                        | "debug_assert"
+                        | "debug_assert_eq"
+                        | "debug_assert_ne"
+                        | "matches"
+                        | "vec"
+                        | "cfg"
+                        | "concat"
+                        | "stringify"
+                ) {
+                    let src = format!("(($($__a:tt)*) => {{ {name}!($($__a)*) }};)");
+                    if let Ok(toks) = crate::rust::lexer::lex(&src)
+                        && toks.len() >= 2
+                        && let Ok(def) = crate::rust::macros::parse_macro_rules_body(
+                            export_name.clone(),
+                            &toks[1..toks.len() - 1],
+                            Span::DUMMY,
+                        )
+                    {
+                        self.exported_macros
+                            .insert(export_name.clone(), def.clone());
+                        if let Some(root) = self.macros.first_mut() {
+                            root.entry(export_name).or_insert(def);
+                        }
+                    }
+                }
+            }
+            UseTree::Glob => {}
+        }
+    }
+
     fn parse_included_items(
         &mut self,
         file_name: &str,
@@ -1492,12 +1586,27 @@ impl<'a> Parser<'a> {
             e
         })?;
         let line_map = crate::rust::span::LineMap::new(source);
+        let inc_dir = file_name.rfind(['/', '\\']).map(|i| &file_name[..i]);
+        let parent_loader = self.file_loader;
+        let nested_loader = |raw: &str| {
+            let loader = parent_loader?;
+            if !raw.starts_with('/')
+                && !raw.starts_with('\\')
+                && let Some(dir) = inc_dir
+            {
+                let joined = alloc::format!("{dir}/{raw}");
+                if let Some(res) = loader(&joined) {
+                    return Some(res);
+                }
+            }
+            loader(raw)
+        };
         let env = super::ParseEnv {
             crate_name: self.crate_name,
             extern_macros: self.extern_macros,
             initial_macros: None,
             mod_loader: self.mod_loader,
-            file_loader: self.file_loader,
+            file_loader: parent_loader.map(|_| &nested_loader as super::FileLoaderFn<'_>),
             env_loader: self.env_loader,
         };
         let mut child = Parser::new_with_env(tokens, file_name, &line_map, self.cfg, &env);
@@ -1525,20 +1634,54 @@ impl<'a> Parser<'a> {
 
     fn import_use_macros(&mut self, tree: &UseTree, is_pub: bool) {
         let mut prefix = Vec::new();
-        self.collect_use_macros(tree, &mut prefix, is_pub);
+        let mut alias_added = false;
+        let resolved = self.collect_use_macros(tree, &mut prefix, is_pub, &mut alias_added);
+        if alias_added {
+            self.replay_pending_use_macros();
+        }
+        if !resolved && self.pending_use_macros.len() < 128 {
+            self.pending_use_macros.push((tree.clone(), is_pub));
+        }
     }
 
-    fn collect_use_macros(&mut self, tree: &UseTree, prefix: &mut Vec<String>, is_pub: bool) {
+    fn replay_pending_use_macros(&mut self) {
+        if self.pending_use_macros.is_empty() {
+            return;
+        }
+        let pending = core::mem::take(&mut self.pending_use_macros);
+        let mut still_pending = Vec::new();
+        for (tree, is_pub) in pending {
+            let mut prefix = Vec::new();
+            let mut alias_added = false;
+            if !self.collect_use_macros(&tree, &mut prefix, is_pub, &mut alias_added) {
+                still_pending.push((tree, is_pub));
+            }
+        }
+        self.pending_use_macros = still_pending;
+    }
+
+    fn collect_use_macros(
+        &mut self,
+        tree: &UseTree,
+        prefix: &mut Vec<String>,
+        is_pub: bool,
+        alias_added: &mut bool,
+    ) -> bool {
         match tree {
             UseTree::Path { prefix: seg, rest } => {
                 prefix.push(seg.clone());
-                self.collect_use_macros(rest, prefix, is_pub);
+                let ok = self.collect_use_macros(rest, prefix, is_pub, alias_added);
                 prefix.pop();
+                ok
             }
             UseTree::Group(list) => {
+                let mut all_ok = true;
                 for item in list {
-                    self.collect_use_macros(item, prefix, is_pub);
+                    if !self.collect_use_macros(item, prefix, is_pub, alias_added) {
+                        all_ok = false;
+                    }
                 }
+                all_ok
             }
             UseTree::Glob => {
                 let trimmed = if prefix.first().is_some_and(String::is_empty) {
@@ -1557,29 +1700,67 @@ impl<'a> Parser<'a> {
                             self.exported_macros.insert(def.name.clone(), def.clone());
                         }
                     }
+                    return true;
                 }
+                false
             }
             UseTree::Name { name, alias } => {
                 let mut full = prefix.clone();
                 if name != "self" {
                     full.push(name.clone());
                 }
-                if full.len() < 2 {
-                    return;
+                let trimmed: &[String] = if full.first().is_some_and(String::is_empty) {
+                    &full[1..]
+                } else {
+                    &full[..]
+                };
+                if trimmed.len() == 1 {
+                    if let Some(al) = alias {
+                        let target = self
+                            .crate_aliases
+                            .get(&trimmed[0])
+                            .cloned()
+                            .unwrap_or_else(|| trimmed[0].clone());
+                        if self.extern_macros.is_some_and(|e| e.contains_key(&target)) {
+                            self.crate_aliases.insert(al.clone(), target);
+                            *alias_added = true;
+                            return true;
+                        }
+                    }
+                    return true;
                 }
-                let local_name = alias.as_deref().unwrap_or(full.last().unwrap().as_str());
+                if trimmed.is_empty() {
+                    return true;
+                }
+                let local_name = alias.as_deref().unwrap_or(trimmed.last().unwrap().as_str());
                 if let Some(mut def) = self.lookup_macro_path(&full) {
                     def.name = String::from(local_name);
                     self.define_macro(def.clone());
                     if is_pub {
                         self.exported_macros.insert(def.name.clone(), def);
                     }
+                    true
+                } else {
+                    false
                 }
             }
         }
     }
 
     fn parse_use_tree(&mut self) -> Result<UseTree, RustError> {
+        let leading_abs = self.eat(&TokenKind::ColonColon);
+        let tree = self.parse_use_tree_inner()?;
+        if leading_abs {
+            Ok(UseTree::Path {
+                prefix: String::new(),
+                rest: Box::new(tree),
+            })
+        } else {
+            Ok(tree)
+        }
+    }
+
+    fn parse_use_tree_inner(&mut self) -> Result<UseTree, RustError> {
         let _ = self.eat(&TokenKind::ColonColon);
         if self.eat(&TokenKind::Star) {
             return Ok(UseTree::Glob);
@@ -1587,7 +1768,7 @@ impl<'a> Parser<'a> {
         if self.eat(&TokenKind::LBrace) {
             let mut list = Vec::new();
             while !self.at(&TokenKind::RBrace) && !self.at_eof() {
-                list.push(self.parse_use_tree()?);
+                list.push(self.parse_use_tree_inner()?);
                 if !self.eat(&TokenKind::Comma) {
                     break;
                 }
@@ -1597,7 +1778,7 @@ impl<'a> Parser<'a> {
         }
         let (seg, _) = self.expect_path_seg()?;
         if self.eat(&TokenKind::ColonColon) {
-            let rest = self.parse_use_tree()?;
+            let rest = self.parse_use_tree_inner()?;
             Ok(UseTree::Path {
                 prefix: seg,
                 rest: Box::new(rest),
@@ -1781,15 +1962,19 @@ fn desugar_arg_impl_trait(
                 span,
             }
         }
-        TypeExprKind::ImplTrait(bounds) => {
+        TypeExprKind::ImplTrait {
+            bounds,
+            bound_args,
+            assoc_bounds,
+        } => {
             let gname = format!("__impl_tr_{}", *counter);
             *counter += 1;
             generics.push(GenericParam::Type {
                 name: gname.clone(),
                 fn_bound: None,
                 trait_bounds: bounds,
-                trait_bound_args: Vec::new(),
-                assoc_bounds: Vec::new(),
+                trait_bound_args: bound_args,
+                assoc_bounds,
                 default: None,
                 span,
             });

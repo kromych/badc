@@ -8,6 +8,7 @@ use alloc::vec::Vec;
 use crate::rust::ast::*;
 use crate::rust::diag::RustError;
 use crate::rust::sema::generics::*;
+use crate::rust::span::Span;
 use crate::rust::types::*;
 
 use super::BodyChecker;
@@ -77,6 +78,7 @@ impl<'a> BodyChecker<'a> {
             TypeExprKind::Array(el, len_expr) => {
                 let (act_el, act_len) = match self.sema.types.get(actual).clone() {
                     TypeKind::Array { elem, len } => (elem, len),
+                    TypeKind::Slice(elem) => (elem, 0),
                     _ => (actual, 0),
                 };
                 let resolved_el = self.resolve_partial_type_expr(el, act_el)?;
@@ -156,6 +158,791 @@ impl<'a> BodyChecker<'a> {
         fallback
     }
 
+    pub(super) fn infer_partial_collection_block_hint(
+        &mut self,
+        pt: &TypeExpr,
+        init: &Expr,
+    ) -> Option<TypeId> {
+        let TypeExprKind::Path { segs, args } = &pt.kind else {
+            return None;
+        };
+        let ExprKind::Block { block, .. } = &init.kind else {
+            return None;
+        };
+        let tail = block.tail.as_deref()?;
+        let ExprKind::Path {
+            segs: tsegs,
+            parent_ty_args,
+            ty_args,
+        } = &tail.kind
+        else {
+            return None;
+        };
+        if tsegs.len() != 1 || !parent_ty_args.is_empty() || !ty_args.is_empty() {
+            return None;
+        }
+        let vname = tsegs[0].as_str();
+        let raw_gid = self.sema.resolve_generic_type_path(segs, self.mod_id)?;
+        let gid = self.unwrap_generic_type_alias(raw_gid);
+        let tpl = self.sema.generic_types[gid.0 as usize].clone();
+        let mut inf_types = BTreeMap::new();
+        let mut inf_consts = BTreeMap::new();
+        for (gp, ga) in tpl.generics.iter().zip(args.iter()) {
+            if let (GenericParam::Type { name, .. }, GenericArg::Type(ate)) = (gp, ga)
+                && !type_expr_has_infer(ate)
+                && let Ok(ct) = self.sema.resolve_type(ate, self.mod_id, self.self_ty)
+            {
+                inf_types.insert(name.clone(), ct);
+            }
+        }
+        // Infer missing type params from inherent method calls on `vname` inside `block.stmts`.
+        let mut impl_methods: Vec<(Vec<GenericParam>, usize, String, Vec<TypeExpr>)> = Vec::new();
+        for imp in &self.sema.generic_impls {
+            if let TypeExprKind::Path { segs: isegs, .. } = &imp.block.target.kind
+                && self.sema.resolve_generic_type_path(isegs, imp.mod_id) == Some(gid)
+            {
+                for it in &imp.block.items {
+                    if let ItemKind::Fn(f) = &it.kind
+                        && f.generics.is_empty()
+                        && matches!(f.params.first(), Some(FnParam::SelfParam { .. }))
+                    {
+                        let ptes: Vec<TypeExpr> = f
+                            .params
+                            .iter()
+                            .skip(1)
+                            .filter_map(|p| match p {
+                                FnParam::Typed { ty, .. } => Some(ty.clone()),
+                                _ => None,
+                            })
+                            .collect();
+                        impl_methods.push((
+                            imp.block.generics.clone(),
+                            imp.mod_id,
+                            f.name.clone(),
+                            ptes,
+                        ));
+                    }
+                }
+            }
+        }
+        for st in &block.stmts {
+            let StmtKind::Expr { expr: se, .. } = &st.kind else {
+                continue;
+            };
+            let ExprKind::MethodCall {
+                receiver,
+                method,
+                args: margs,
+                ..
+            } = &se.kind
+            else {
+                continue;
+            };
+            if !is_var_path(receiver, vname) {
+                continue;
+            }
+            for (igens, imod, mname, ptes) in &impl_methods {
+                if mname != method || ptes.len() != margs.len() {
+                    continue;
+                }
+                for (pte, ma) in ptes.iter().zip(margs.iter()) {
+                    if let Some(at) = self.quick_infer_expr_ty_ex(ma, true) {
+                        self.sema.unify_type_expr(
+                            pte,
+                            at,
+                            igens,
+                            &mut inf_types,
+                            &mut inf_consts,
+                            *imod,
+                            None,
+                        );
+                    }
+                }
+            }
+        }
+        let (_, mono_args) = self
+            .finalize_generic_bindings(
+                &tpl.name,
+                &tpl.generics,
+                &inf_types,
+                &inf_consts,
+                tpl.mod_id,
+                init.span,
+            )
+            .ok()?;
+        self.sema
+            .instantiate_generic_type_mono(gid, mono_args, init.span)
+            .ok()
+    }
+
+    pub(super) fn infer_partial_collect_map_ret_hint(
+        &mut self,
+        pt: &TypeExpr,
+        inner_item_ty: TypeId,
+        closure: &Expr,
+    ) -> Option<TypeId> {
+        let TypeExprKind::Path { segs, args } = &pt.kind else {
+            return None;
+        };
+        let ExprKind::Closure {
+            params: cparams,
+            body: cbody,
+            ..
+        } = &closure.kind
+        else {
+            return None;
+        };
+        if cparams.len() != 1 {
+            return None;
+        }
+        let raw_gid = self.sema.resolve_generic_type_path(segs, self.mod_id)?;
+        let gid = self.unwrap_generic_type_alias(raw_gid);
+        let fi_tid = self.sema.core_trait_id("iter", "FromIterator")?;
+        for idx in 0..self.sema.trait_impls.len() {
+            if self.sema.trait_impls[idx].trait_id != Some(fi_tid) {
+                continue;
+            }
+            let imp_mod = self.sema.trait_impls[idx].mod_id;
+            let imp_block = self.sema.trait_impls[idx].block.clone();
+            let TypeExprKind::Path {
+                segs: tsegs,
+                args: targs,
+            } = &imp_block.target.kind
+            else {
+                continue;
+            };
+            let Some(imp_raw_gid) = self.sema.resolve_generic_type_path(tsegs, imp_mod) else {
+                continue;
+            };
+            if self.unwrap_generic_type_alias(imp_raw_gid) != gid {
+                continue;
+            }
+            let Some((_, ref fi_targs)) = imp_block.trait_path else {
+                continue;
+            };
+            let Some(GenericArg::Type(elem_te)) = fi_targs.first() else {
+                continue;
+            };
+            let mut subst = SubstEnv::default();
+            for (ta, pa) in targs.iter().zip(args.iter()) {
+                if let (
+                    GenericArg::Type(TypeExpr {
+                        kind:
+                            TypeExprKind::Path {
+                                segs: tps,
+                                args: tpa,
+                            },
+                        ..
+                    }),
+                    GenericArg::Type(pte),
+                ) = (ta, pa)
+                    && tps.len() == 1
+                    && tpa.is_empty()
+                    && !type_expr_has_infer(pte)
+                    && let Ok(ct) = self.sema.resolve_type(pte, self.mod_id, self.self_ty)
+                {
+                    subst.types.insert(tps[0].clone(), ct);
+                }
+            }
+            if subst.types.is_empty() {
+                continue;
+            }
+            self.sema.push_subst(subst);
+            let direct = self.sema.resolve_type(elem_te, imp_mod, None).ok();
+            if direct.is_some() {
+                self.sema.pop_subst();
+                return direct;
+            }
+            let mut body_expr = cbody.as_ref();
+            while let ExprKind::Block { block, .. } = &body_expr.kind {
+                if block.stmts.is_empty()
+                    && let Some(tail) = &block.tail
+                {
+                    body_expr = tail;
+                } else {
+                    break;
+                }
+            }
+            let tup_res = if let (TypeExprKind::Tuple(te_elems), ExprKind::Tuple(be_elems)) =
+                (&elem_te.kind, &body_expr.kind)
+                && te_elems.len() == be_elems.len()
+            {
+                let env_mark = self.hint_env.len();
+                self.push_pat_hint_bindings(&cparams[0].pat, inner_item_ty, "");
+                let mut resolved = Vec::with_capacity(te_elems.len());
+                let mut all_ok = true;
+                for (te, be) in te_elems.iter().zip(be_elems.iter()) {
+                    if let Ok(t) = self.sema.resolve_type(te, imp_mod, None) {
+                        resolved.push(t);
+                    } else if let Some(t) = self.quick_infer_expr_ty(be) {
+                        resolved.push(t);
+                    } else {
+                        all_ok = false;
+                        break;
+                    }
+                }
+                self.hint_env.truncate(env_mark);
+                if all_ok {
+                    Some(self.sema.types.intern_tuple(resolved))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            self.sema.pop_subst();
+            if tup_res.is_some() {
+                return tup_res;
+            }
+        }
+        None
+    }
+
+    pub(super) fn infer_partial_collect_empty_array_hint(
+        &mut self,
+        pt: &TypeExpr,
+        map_recv: &Expr,
+        closure: &Expr,
+    ) -> Option<TypeId> {
+        let (is_enum, into_iter_expr) = match &map_recv.kind {
+            ExprKind::MethodCall {
+                receiver,
+                method,
+                args,
+                ..
+            } if method == "enumerate" && args.is_empty() => (true, receiver.as_ref()),
+            _ => (false, map_recv),
+        };
+        let ExprKind::MethodCall {
+            receiver: arr_expr,
+            method: ii_m,
+            args: ii_args,
+            ..
+        } = &into_iter_expr.kind
+        else {
+            return None;
+        };
+        if ii_m != "into_iter"
+            || !ii_args.is_empty()
+            || !matches!(&arr_expr.kind, ExprKind::Array(es) if es.is_empty())
+        {
+            return None;
+        }
+        let ExprKind::Closure {
+            params: cparams,
+            body: cbody,
+            ..
+        } = &closure.kind
+        else {
+            return None;
+        };
+        if cparams.len() != 1 {
+            return None;
+        }
+        let elem_var: &str = if is_enum {
+            let PatKind::Tuple { elems, .. } = &cparams[0].pat.kind else {
+                return None;
+            };
+            if elems.len() != 2 {
+                return None;
+            }
+            match &elems[1].kind {
+                PatKind::Ident {
+                    name, subpat: None, ..
+                } => name.as_str(),
+                _ => return None,
+            }
+        } else {
+            match &cparams[0].pat.kind {
+                PatKind::Ident {
+                    name, subpat: None, ..
+                } => name.as_str(),
+                _ => return None,
+            }
+        };
+        let TypeExprKind::Path { segs, args } = &pt.kind else {
+            return None;
+        };
+        let raw_gid = self.sema.resolve_generic_type_path(segs, self.mod_id)?;
+        let gid = self.unwrap_generic_type_alias(raw_gid);
+        let fi_tid = self.sema.core_trait_id("iter", "FromIterator")?;
+        let mut inferred_elem: Option<TypeId> = None;
+        for idx in 0..self.sema.trait_impls.len() {
+            if self.sema.trait_impls[idx].trait_id != Some(fi_tid) {
+                continue;
+            }
+            let imp_mod = self.sema.trait_impls[idx].mod_id;
+            let imp_block = self.sema.trait_impls[idx].block.clone();
+            let TypeExprKind::Path {
+                segs: tsegs,
+                args: targs,
+            } = &imp_block.target.kind
+            else {
+                continue;
+            };
+            let Some(imp_raw_gid) = self.sema.resolve_generic_type_path(tsegs, imp_mod) else {
+                continue;
+            };
+            if self.unwrap_generic_type_alias(imp_raw_gid) != gid {
+                continue;
+            }
+            let Some((_, ref fi_targs)) = imp_block.trait_path else {
+                continue;
+            };
+            let Some(GenericArg::Type(elem_te)) = fi_targs.first() else {
+                continue;
+            };
+            let mut subst = SubstEnv::default();
+            for (ta, pa) in targs.iter().zip(args.iter()) {
+                if let (
+                    GenericArg::Type(TypeExpr {
+                        kind:
+                            TypeExprKind::Path {
+                                segs: tps,
+                                args: tpa,
+                            },
+                        ..
+                    }),
+                    GenericArg::Type(pte),
+                ) = (ta, pa)
+                    && tps.len() == 1
+                    && tpa.is_empty()
+                    && !type_expr_has_infer(pte)
+                    && let Ok(ct) = self.sema.resolve_type(pte, self.mod_id, self.self_ty)
+                {
+                    subst.types.insert(tps[0].clone(), ct);
+                }
+            }
+            if subst.types.is_empty() {
+                continue;
+            }
+            self.sema.push_subst(subst);
+            let mut body_expr = cbody.as_ref();
+            while let ExprKind::Block { block, .. } = &body_expr.kind {
+                if block.stmts.is_empty()
+                    && let Some(tail) = &block.tail
+                {
+                    body_expr = tail;
+                } else {
+                    break;
+                }
+            }
+            if let Ok(direct_t) = self.sema.resolve_type(elem_te, imp_mod, None)
+                && let Some(t) = self.unwrap_var_use(body_expr, elem_var, direct_t)
+            {
+                inferred_elem = Some(t);
+            } else if let (TypeExprKind::Tuple(te_elems), ExprKind::Tuple(be_elems)) =
+                (&elem_te.kind, &body_expr.kind)
+                && te_elems.len() == be_elems.len()
+            {
+                for (te, be) in te_elems.iter().zip(be_elems.iter()) {
+                    if let Ok(ct) = self.sema.resolve_type(te, imp_mod, None)
+                        && let Some(t) = self.unwrap_var_use(be, elem_var, ct)
+                    {
+                        inferred_elem = Some(t);
+                        break;
+                    }
+                }
+            }
+            self.sema.pop_subst();
+            if inferred_elem.is_some() {
+                break;
+            }
+        }
+        let elem_ty = inferred_elem?;
+        let arr_iter_gid = self.sema.resolve_generic_type_path(
+            &[
+                String::new(),
+                String::from("core"),
+                String::from("array"),
+                String::from("IntoIter"),
+            ],
+            self.mod_id,
+        )?;
+        let arr_iter_ty = self
+            .sema
+            .instantiate_generic_type_mono(
+                arr_iter_gid,
+                vec![MonoArg::Type(elem_ty), MonoArg::Const(0)],
+                map_recv.span,
+            )
+            .ok()?;
+        if is_enum {
+            let enum_gid = self.sema.resolve_generic_type_path(
+                &[
+                    String::new(),
+                    String::from("core"),
+                    String::from("iter"),
+                    String::from("Enumerate"),
+                ],
+                self.mod_id,
+            )?;
+            self.sema
+                .instantiate_generic_type_mono(
+                    enum_gid,
+                    vec![MonoArg::Type(arr_iter_ty)],
+                    map_recv.span,
+                )
+                .ok()
+        } else {
+            Some(arr_iter_ty)
+        }
+    }
+
+    pub(super) fn infer_partial_into_target_ty(
+        &mut self,
+        pt: &TypeExpr,
+        src_ty: TypeId,
+    ) -> Option<TypeId> {
+        let TypeExprKind::Path { segs, args } = &pt.kind else {
+            return None;
+        };
+        let raw_gid = self.sema.resolve_generic_type_path(segs, self.mod_id)?;
+        let gid = self.unwrap_generic_type_alias(raw_gid);
+        let from_tid = self.sema.core_trait_id("convert", "From")?;
+        let tpl_gens = self.sema.generic_types[gid.0 as usize].generics.clone();
+        let tpl_mod = self.sema.generic_types[gid.0 as usize].mod_id;
+        for idx in 0..self.sema.trait_impls.len() {
+            if self.sema.trait_impls[idx].trait_id != Some(from_tid) {
+                continue;
+            }
+            let imp_mod = self.sema.trait_impls[idx].mod_id;
+            let imp_block = self.sema.trait_impls[idx].block.clone();
+            let TypeExprKind::Path {
+                segs: tsegs,
+                args: targs,
+            } = &imp_block.target.kind
+            else {
+                continue;
+            };
+            let Some(imp_raw_gid) = self.sema.resolve_generic_type_path(tsegs, imp_mod) else {
+                continue;
+            };
+            if self.unwrap_generic_type_alias(imp_raw_gid) != gid {
+                continue;
+            }
+            let Some((_, ref from_targs)) = imp_block.trait_path else {
+                continue;
+            };
+            let Some(GenericArg::Type(from_te)) = from_targs.first() else {
+                continue;
+            };
+            let mut inf_types = BTreeMap::new();
+            let mut inf_consts = BTreeMap::new();
+            for (ta, pa) in targs.iter().zip(args.iter()) {
+                if let (GenericArg::Type(ite), GenericArg::Type(pte)) = (ta, pa)
+                    && !type_expr_has_infer(pte)
+                    && let Ok(ct) = self.sema.resolve_type(pte, self.mod_id, self.self_ty)
+                {
+                    self.sema.unify_type_expr(
+                        ite,
+                        ct,
+                        &imp_block.generics,
+                        &mut inf_types,
+                        &mut inf_consts,
+                        imp_mod,
+                        None,
+                    );
+                }
+            }
+            self.sema.unify_type_expr(
+                from_te,
+                src_ty,
+                &imp_block.generics,
+                &mut inf_types,
+                &mut inf_consts,
+                imp_mod,
+                None,
+            );
+            for (ta, tgp) in targs.iter().zip(tpl_gens.iter()) {
+                if let (
+                    GenericArg::Type(TypeExpr {
+                        kind:
+                            TypeExprKind::Path {
+                                segs: isegs,
+                                args: iargs,
+                            },
+                        ..
+                    }),
+                    GenericParam::Type {
+                        default: Some(def_te),
+                        ..
+                    },
+                ) = (ta, tgp)
+                    && isegs.len() == 1
+                    && iargs.is_empty()
+                    && !inf_types.contains_key(&isegs[0])
+                    && let Ok(def_ty) = self.sema.resolve_type(def_te, tpl_mod, None)
+                {
+                    inf_types.insert(isegs[0].clone(), def_ty);
+                }
+            }
+            if let Some(resolved_from) =
+                self.try_resolve_under(from_te, imp_mod, None, None, &inf_types, &inf_consts)
+                && resolved_from == src_ty
+                && let Some(target_ty) = self.try_resolve_under(
+                    &imp_block.target,
+                    imp_mod,
+                    None,
+                    None,
+                    &inf_types,
+                    &inf_consts,
+                )
+            {
+                return Some(target_ty);
+            }
+        }
+        None
+    }
+
+    pub(super) fn infer_iter_next_hint(
+        &mut self,
+        name: &str,
+        init: &Expr,
+        rem_stmts: &[Stmt],
+        tail: Option<&Expr>,
+    ) -> Option<TypeId> {
+        let ExprKind::MethodCall {
+            receiver,
+            method,
+            ty_args,
+            args,
+        } = &init.kind
+        else {
+            return None;
+        };
+        if !ty_args.is_empty() || !args.is_empty() {
+            return None;
+        }
+        let rty = self.quick_infer_expr_ty_ex(receiver, true)?;
+        let (_, imp_subst, fdecl, _, fn_mod, _) =
+            self.sema
+                .find_trait_impl_method_ex(rty, method, None, &[], true)?;
+        if fdecl.generics.len() != 1 {
+            return None;
+        }
+        let GenericParam::Type { name: gname, .. } = &fdecl.generics[0] else {
+            return None;
+        };
+        let ret_te = fdecl.ret.as_ref()?;
+        let is_next_call = |e: &Expr| -> bool {
+            matches!(
+                &e.kind,
+                ExprKind::MethodCall { receiver: mr, method: mm, args: ma, .. }
+                    if mm == "next" && ma.is_empty() && is_var_path(mr, name)
+            )
+        };
+        let mut next_opt_ty: Option<TypeId> = None;
+        let scan_expr_next = |this: &mut Self, e: &Expr| -> Option<TypeId> {
+            match &e.kind {
+                ExprKind::AssertEq { lhs, rhs, .. }
+                | ExprKind::Binary {
+                    op: BinOpKind::Eq | BinOpKind::Ne,
+                    lhs,
+                    rhs,
+                } => {
+                    if is_next_call(lhs) {
+                        this.quick_infer_expr_ty_ex(rhs, true)
+                    } else if is_next_call(rhs) {
+                        this.quick_infer_expr_ty_ex(lhs, true)
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            }
+        };
+        for st in rem_stmts {
+            if let StmtKind::Expr { expr: se, .. } = &st.kind
+                && let Some(t) = scan_expr_next(self, se)
+            {
+                next_opt_ty = Some(t);
+                break;
+            }
+        }
+        if next_opt_ty.is_none()
+            && let Some(te) = tail
+        {
+            next_opt_ty = scan_expr_next(self, te);
+        }
+        let opt_ty = next_opt_ty?;
+        let item_ty = match self.sema.types.get(opt_ty) {
+            TypeKind::Enum(et) => et
+                .variants
+                .iter()
+                .find(|v| v.name == "Some" && v.fields.len() == 1)
+                .map(|v| v.fields[0].ty),
+            _ => None,
+        }?;
+        let mut inf_types = BTreeMap::new();
+        inf_types.insert(gname.clone(), item_ty);
+        self.try_resolve_under(
+            ret_te,
+            fn_mod,
+            Some(rty),
+            Some(&imp_subst),
+            &inf_types,
+            &BTreeMap::new(),
+        )
+    }
+
+    pub(super) fn infer_iter_item_hint_from_uses(
+        &mut self,
+        name: &str,
+        rem_stmts: &[Stmt],
+        tail: Option<&Expr>,
+    ) -> Option<TypeId> {
+        for st in rem_stmts {
+            match &st.kind {
+                StmtKind::Expr { expr, .. } => {
+                    if let Some(t) = self.scan_expr_for_iter_item_use(name, expr) {
+                        return Some(t);
+                    }
+                }
+                StmtKind::Let {
+                    pat,
+                    init: Some(ie),
+                    ..
+                } => {
+                    if let Some(t) = self.scan_expr_for_iter_item_use(name, ie) {
+                        return Some(t);
+                    }
+                    if pat_binds_name(pat, name) {
+                        return None;
+                    }
+                }
+                _ => {}
+            }
+        }
+        tail.and_then(|te| self.scan_expr_for_iter_item_use(name, te))
+    }
+
+    fn scan_expr_for_iter_item_use(&mut self, name: &str, expr: &Expr) -> Option<TypeId> {
+        let is_next_call = |e: &Expr| -> bool {
+            matches!(
+                &e.kind,
+                ExprKind::MethodCall { receiver, method, args, .. }
+                    if method == "next" && args.is_empty() && is_var_path(receiver, name)
+            )
+        };
+        let is_next_unwrap = |e: &Expr| -> bool {
+            matches!(
+                &e.kind,
+                ExprKind::MethodCall { receiver, method, .. }
+                    if matches!(method.as_str(), "unwrap" | "expect") && is_next_call(receiver)
+            )
+        };
+        match &expr.kind {
+            ExprKind::AssertEq { lhs, rhs, .. }
+            | ExprKind::Binary {
+                op: BinOpKind::Eq | BinOpKind::Ne,
+                lhs,
+                rhs,
+            } => {
+                if is_next_unwrap(lhs)
+                    && let Some(t) = self.quick_infer_expr_ty_ex(rhs, true)
+                {
+                    return Some(t);
+                }
+                if is_next_unwrap(rhs)
+                    && let Some(t) = self.quick_infer_expr_ty_ex(lhs, true)
+                {
+                    return Some(t);
+                }
+                if is_next_call(lhs)
+                    && let Some(ot) = self.quick_infer_expr_ty_ex(rhs, true)
+                    && let TypeKind::Enum(et) = self.sema.types.get(ot)
+                    && let Some(sv) = et
+                        .variants
+                        .iter()
+                        .find(|v| v.name == "Some" && v.fields.len() == 1)
+                {
+                    return Some(sv.fields[0].ty);
+                }
+                if is_next_call(rhs)
+                    && let Some(ot) = self.quick_infer_expr_ty_ex(lhs, true)
+                    && let TypeKind::Enum(et) = self.sema.types.get(ot)
+                    && let Some(sv) = et
+                        .variants
+                        .iter()
+                        .find(|v| v.name == "Some" && v.fields.len() == 1)
+                {
+                    return Some(sv.fields[0].ty);
+                }
+                self.scan_expr_for_iter_item_use(name, lhs)
+                    .or_else(|| self.scan_expr_for_iter_item_use(name, rhs))
+            }
+            ExprKind::Unary { expr: inner, .. } => self.scan_expr_for_iter_item_use(name, inner),
+            ExprKind::Block { block, .. } | ExprKind::Loop { body: block, .. } => {
+                self.infer_iter_item_hint_from_uses(name, &block.stmts, block.tail.as_deref())
+            }
+            ExprKind::If {
+                cond,
+                then_blk,
+                else_expr,
+            } => self
+                .scan_expr_for_iter_item_use(name, cond)
+                .or_else(|| {
+                    self.infer_iter_item_hint_from_uses(
+                        name,
+                        &then_blk.stmts,
+                        then_blk.tail.as_deref(),
+                    )
+                })
+                .or_else(|| {
+                    else_expr
+                        .as_deref()
+                        .and_then(|e| self.scan_expr_for_iter_item_use(name, e))
+                }),
+            ExprKind::While { cond, body, .. } => {
+                self.scan_expr_for_iter_item_use(name, cond).or_else(|| {
+                    self.infer_iter_item_hint_from_uses(name, &body.stmts, body.tail.as_deref())
+                })
+            }
+            ExprKind::For {
+                pat, iter, body, ..
+            } => {
+                if pat_binds_name(pat, name) {
+                    return None;
+                }
+                let mark = self.hint_env.len();
+                let elem_ty = self.infer_for_iter_elem_ty(iter, false).or_else(|| {
+                    if let ExprKind::Range {
+                        start: Some(lo),
+                        end: Some(hi),
+                        ..
+                    } = &iter.kind
+                        && is_untyped_int_expr(lo)
+                        && is_untyped_int_expr(hi)
+                    {
+                        Some(TY_I32)
+                    } else {
+                        None
+                    }
+                });
+                if let Some(et) = elem_ty {
+                    self.push_pat_hint_bindings(pat, et, name);
+                }
+                let res =
+                    self.infer_iter_item_hint_from_uses(name, &body.stmts, body.tail.as_deref());
+                self.hint_env.truncate(mark);
+                res
+            }
+            ExprKind::Match { scrutinee, arms } => self
+                .scan_expr_for_iter_item_use(name, scrutinee)
+                .or_else(|| {
+                    arms.iter().find_map(|a| {
+                        if pat_binds_name(&a.pat, name) {
+                            None
+                        } else {
+                            self.scan_expr_for_iter_item_use(name, &a.body)
+                        }
+                    })
+                }),
+            _ => None,
+        }
+    }
+
     pub(super) fn infer_local_hint(
         &mut self,
         name: &str,
@@ -164,6 +951,88 @@ impl<'a> BodyChecker<'a> {
         block_expected: Option<TypeId>,
     ) -> Option<TypeId> {
         self.scan_stmts_for_var_hint(name, rem_stmts, tail, block_expected)
+    }
+
+    pub(super) fn infer_unwrap_ret_hint(
+        &mut self,
+        name: &str,
+        init: &Expr,
+        rem_stmts: &[Stmt],
+        tail: Option<&Expr>,
+        block_expected: Option<TypeId>,
+    ) -> Option<TypeId> {
+        let ExprKind::Call { callee, .. } = &init.kind else {
+            return None;
+        };
+        let ExprKind::Path {
+            segs,
+            parent_ty_args,
+            ty_args,
+        } = &callee.kind
+        else {
+            return None;
+        };
+        if !parent_ty_args.is_empty() || !ty_args.is_empty() {
+            return None;
+        }
+        let gfid = self.sema.resolve_generic_fn_path(segs, self.mod_id)?;
+        let tpl = self.sema.generic_fns[gfid.0 as usize].clone();
+        let ret_te = tpl.decl.ret.as_ref()?;
+        let TypeExprKind::Path {
+            segs: rsegs,
+            args: rargs,
+        } = &ret_te.kind
+        else {
+            return None;
+        };
+        let rgid = self.sema.resolve_generic_type_path(rsegs, tpl.mod_id)?;
+        let res_gid = self.sema.core_result_gid()?;
+        if self.unwrap_generic_type_alias(rgid) != res_gid || rargs.len() != 2 {
+            return None;
+        }
+        let GenericArg::Type(err_te) = &rargs[1] else {
+            return None;
+        };
+        let err_ty = self.sema.resolve_type(err_te, tpl.mod_id, None).ok()?;
+        let is_unwrap_of = |e: &Expr| -> bool {
+            matches!(
+                &e.kind,
+                ExprKind::MethodCall { receiver, method, .. }
+                    if matches!(method.as_str(), "unwrap" | "expect")
+                        && is_var_path(receiver, name)
+            )
+        };
+        let mut inner_exp: Option<TypeId> = None;
+        if let (Some(te), Some(exp)) = (tail, block_expected)
+            && is_unwrap_of(te)
+        {
+            inner_exp = Some(exp);
+        }
+        if inner_exp.is_none() && !self.is_inferring_ret {
+            for st in rem_stmts {
+                if let StmtKind::Expr {
+                    expr:
+                        Expr {
+                            kind: ExprKind::Return { value: Some(v) },
+                            ..
+                        },
+                    ..
+                } = &st.kind
+                    && is_unwrap_of(v)
+                {
+                    inner_exp = Some(self.ret_ty);
+                    break;
+                }
+            }
+        }
+        let ok_ty = inner_exp?;
+        self.sema
+            .instantiate_generic_type_mono(
+                res_gid,
+                vec![MonoArg::Type(ok_ty), MonoArg::Type(err_ty)],
+                init.span,
+            )
+            .ok()
     }
 
     pub(super) fn infer_pat_hint_from_block(
@@ -176,6 +1045,7 @@ impl<'a> BodyChecker<'a> {
             PatKind::Ident {
                 name, subpat: None, ..
             } => self.infer_local_hint(name, stmts, tail, None),
+            PatKind::Ref { inner, .. } => self.infer_pat_hint_from_block(inner, stmts, tail),
             PatKind::Tuple {
                 elems: ps,
                 rest_pos: None,
@@ -196,6 +1066,67 @@ impl<'a> BodyChecker<'a> {
                 Some(self.sema.types.intern_tuple(elems))
             }
             _ => None,
+        }
+    }
+
+    pub(super) fn adapt_pat_hint_to_expr(&mut self, hint: TypeId, expr: &Expr) -> Option<TypeId> {
+        if is_untyped_int_expr(expr) {
+            return self.sema.types.is_int(hint).then_some(hint);
+        }
+        if is_untyped_float_expr(expr) {
+            return self.sema.types.is_float(hint).then_some(hint);
+        }
+        match &expr.kind {
+            ExprKind::Range {
+                start,
+                end,
+                inclusive,
+            } => {
+                let elem = self
+                    .sema
+                    .vec_elem_ty(hint)
+                    .or_else(|| self.sema.types.is_int(hint).then_some(hint))?;
+                let rname = match (start.is_some(), end.is_some(), *inclusive) {
+                    (true, true, false) => "Range",
+                    (true, true, true) => "RangeInclusive",
+                    (true, false, false) => "RangeFrom",
+                    (false, true, false) => "RangeTo",
+                    (false, true, true) => "RangeToInclusive",
+                    _ => return None,
+                };
+                let gid = self.sema.resolve_generic_type_path(
+                    &[
+                        String::new(),
+                        String::from("core"),
+                        String::from("ops"),
+                        String::from(rname),
+                    ],
+                    self.mod_id,
+                )?;
+                self.sema
+                    .instantiate_generic_type_mono(gid, vec![MonoArg::Type(elem)], expr.span)
+                    .ok()
+            }
+            ExprKind::Tuple(es) => {
+                let TypeKind::Tuple(ts) = self.sema.types.get(hint).clone() else {
+                    return None;
+                };
+                if es.len() != ts.elems.len() {
+                    return None;
+                }
+                let mut out = Vec::with_capacity(es.len());
+                for (e, &t) in es.iter().zip(ts.elems.iter()) {
+                    out.push(self.adapt_pat_hint_to_expr(t, e)?);
+                }
+                Some(self.sema.types.intern_tuple(out))
+            }
+            _ => {
+                if !super::ast_util::expr_needs_inference_hint(expr) {
+                    self.quick_infer_expr_ty(expr).or(Some(hint))
+                } else {
+                    Some(hint)
+                }
+            }
         }
     }
 
@@ -286,7 +1217,61 @@ impl<'a> BodyChecker<'a> {
                         found = Some(ts);
                         break;
                     }
+                    let is_var_clone_init = |ie: &Expr| -> bool {
+                        if is_var_path(ie, var) {
+                            return true;
+                        }
+                        match &ie.kind {
+                            ExprKind::Unary {
+                                op: UnaryOp::AddrOf | UnaryOp::AddrOfMut,
+                                expr: inner,
+                            } => is_var_path(inner, var),
+                            ExprKind::MethodCall {
+                                receiver,
+                                method,
+                                args,
+                                ..
+                            } => method == "clone" && args.is_empty() && is_var_path(receiver, var),
+                            ExprKind::Call { callee, args } if args.len() == 1 => {
+                                matches!(
+                                    &callee.kind,
+                                    ExprKind::Path { segs, .. }
+                                        if segs.last().map(String::as_str) == Some("clone")
+                                ) && match &args[0].kind {
+                                    ExprKind::Unary {
+                                        op: UnaryOp::AddrOf | UnaryOp::AddrOfMut,
+                                        expr: inner,
+                                    } => is_var_path(inner, var),
+                                    _ => is_var_path(&args[0], var),
+                                }
+                            }
+                            _ => false,
+                        }
+                    };
                     if pat_binds_name(pat, var) {
+                        if init.as_ref().is_some_and(is_var_clone_init) {
+                            continue;
+                        }
+                        break;
+                    }
+                    if let PatKind::Ident {
+                        name: bname,
+                        subpat: None,
+                        ..
+                    } = &pat.kind
+                        && bname != var
+                        && init.as_ref().is_some_and(is_var_clone_init)
+                        && let Some(ts) = self.scan_stmts_for_method_args_inner(
+                            bname,
+                            methods,
+                            arity,
+                            only_arg,
+                            &stmts[si + 1..],
+                            tail,
+                            default_nums,
+                        )
+                    {
+                        found = Some(ts);
                         break;
                     }
                     let inferred = ann
@@ -341,6 +1326,20 @@ impl<'a> BodyChecker<'a> {
                     }
                 }
                 StmtKind::Expr { expr, .. } => {
+                    if let ExprKind::Assign { lhs, rhs } = &expr.kind
+                        && let ExprKind::Path {
+                            segs,
+                            parent_ty_args,
+                            ty_args,
+                        } = &lhs.kind
+                        && segs.len() == 1
+                        && parent_ty_args.is_empty()
+                        && ty_args.is_empty()
+                        && segs[0] != var
+                        && let Some(rty) = self.quick_infer_expr_ty_ex(rhs, default_nums)
+                    {
+                        self.hint_env.push((segs[0].clone(), Some(rty)));
+                    }
                     if let Some(ts) = self.scan_expr_for_method_args(
                         var,
                         methods,
@@ -416,7 +1415,94 @@ impl<'a> BodyChecker<'a> {
                 ) {
                     return Some(ts);
                 }
-                for a in args {
+                for (arg_i, a) in args.iter().enumerate() {
+                    if let ExprKind::Closure {
+                        params: cparams,
+                        body: cbody,
+                        ..
+                    } = &a.kind
+                        && !cparams.is_empty()
+                    {
+                        let mut param_tys: Vec<Option<TypeId>> = vec![None; cparams.len()];
+                        if let Some(rty) = self.quick_infer_expr_ty_ex(receiver, default_nums) {
+                            let rinner = self.sema.types.deref_inner(rty).unwrap_or(rty);
+                            if let Some((_, impl_subst, fdecl, _, imp_mod, _)) =
+                                self.sema.find_generic_impl_method(rinner, method)
+                                && let Some(FnParam::Typed { ty: fpte, .. }) =
+                                    fdecl.params.get(arg_i + 1)
+                                && let TypeExprKind::Path {
+                                    segs: fsegs,
+                                    args: fargs,
+                                } = &fpte.kind
+                                && fsegs.len() == 1
+                                && fargs.is_empty()
+                                && let Some(fb) = fdecl.generics.iter().find_map(|gp| match gp {
+                                    GenericParam::Type {
+                                        name,
+                                        fn_bound: Some(fb),
+                                        ..
+                                    } if name == &fsegs[0] => Some(fb),
+                                    _ => None,
+                                })
+                                && fb.params.len() == cparams.len()
+                            {
+                                self.sema.push_subst(impl_subst);
+                                for (pi, pte) in fb.params.iter().enumerate() {
+                                    if let Ok(pt) =
+                                        self.sema.resolve_type(pte, imp_mod, Some(rinner))
+                                    {
+                                        param_tys[pi] = Some(pt);
+                                    }
+                                }
+                                self.sema.pop_subst();
+                            }
+                            if cparams.len() == 1 && param_tys[0].is_none() {
+                                param_tys[0] = if matches!(method.as_str(), "retain" | "retain_mut")
+                                {
+                                    self.sema.vec_elem_ty(rinner).map(|et| {
+                                        self.sema.types.intern_ref(method == "retain_mut", et)
+                                    })
+                                } else if let TypeKind::Enum(et) =
+                                    self.sema.types.get(rinner).clone()
+                                    && let Some(v) = et.variants.iter().find(|v| {
+                                        matches!(v.name.as_str(), "Some" | "Ok")
+                                            && v.fields.len() == 1
+                                    })
+                                {
+                                    Some(v.fields[0].ty)
+                                } else {
+                                    self.infer_for_iter_elem_ty(receiver, default_nums)
+                                };
+                            }
+                        }
+                        let mark = self.hint_env.len();
+                        for (cp, pt_opt) in cparams.iter().zip(param_tys) {
+                            let pt = pt_opt.or_else(|| {
+                                cp.ty
+                                    .as_ref()
+                                    .filter(|te| !type_expr_has_infer(te))
+                                    .and_then(|te| {
+                                        self.sema.resolve_type(te, self.mod_id, self.self_ty).ok()
+                                    })
+                            });
+                            if let Some(pt) = pt {
+                                self.push_pat_hint_bindings(&cp.pat, pt, var);
+                            }
+                        }
+                        let res = self.scan_expr_for_method_args(
+                            var,
+                            methods,
+                            arity,
+                            only_arg,
+                            cbody,
+                            default_nums,
+                        );
+                        self.hint_env.truncate(mark);
+                        if res.is_some() {
+                            return res;
+                        }
+                        continue;
+                    }
                     if let Some(ts) = self.scan_expr_for_method_args(
                         var,
                         methods,
@@ -465,8 +1551,25 @@ impl<'a> BodyChecker<'a> {
                     block.tail.as_deref(),
                     default_nums,
                 ),
-            ExprKind::Closure { body, .. } => {
-                self.scan_expr_for_method_args(var, methods, arity, only_arg, body, default_nums)
+            ExprKind::Closure { params, body, .. } => {
+                let mark = self.hint_env.len();
+                for p in params {
+                    if let Some(te) = &p.ty
+                        && let Ok(pt) = self.sema.resolve_type(te, self.mod_id, self.self_ty)
+                    {
+                        self.push_pat_hint_bindings(&p.pat, pt, var);
+                    }
+                }
+                let res = self.scan_expr_for_method_args(
+                    var,
+                    methods,
+                    arity,
+                    only_arg,
+                    body,
+                    default_nums,
+                );
+                self.hint_env.truncate(mark);
+                res
             }
             ExprKind::If {
                 cond,
@@ -691,27 +1794,65 @@ impl<'a> BodyChecker<'a> {
         tail: Option<&Expr>,
         default_nums: bool,
     ) -> Option<TypeId> {
+        let saved_hints = self.hint_env.len();
+        let mut res = None;
         for st in stmts {
             match &st.kind {
-                StmtKind::Let { pat, init, .. } => {
+                StmtKind::Let { pat, ty, init, .. } => {
                     if let Some(ie) = init
                         && let Some(t) = self.scan_expr_for_extend_elem_ty(var, ie, default_nums)
                     {
-                        return Some(t);
+                        res = Some(t);
+                        break;
                     }
                     if pat_binds_name(pat, var) {
-                        return None;
+                        break;
+                    }
+                    let bty = ty
+                        .as_ref()
+                        .and_then(|te| self.sema.resolve_type(te, self.mod_id, self.self_ty).ok())
+                        .or_else(|| {
+                            init.as_ref()
+                                .and_then(|ie| self.quick_infer_expr_ty_ex(ie, default_nums))
+                        })
+                        .or_else(|| {
+                            let ie = init.as_ref()?;
+                            let item_ty = self.infer_for_iter_elem_ty(ie, default_nums)?;
+                            let empty_gid = self.sema.resolve_generic_type_path(
+                                &[
+                                    String::new(),
+                                    String::from("core"),
+                                    String::from("iter"),
+                                    String::from("Empty"),
+                                ],
+                                self.mod_id,
+                            )?;
+                            self.sema
+                                .instantiate_generic_type_mono(
+                                    empty_gid,
+                                    vec![MonoArg::Type(item_ty)],
+                                    ie.span,
+                                )
+                                .ok()
+                        });
+                    if let Some(bt) = bty {
+                        self.push_pat_hint_bindings(pat, bt, var);
                     }
                 }
                 StmtKind::Expr { expr, .. } => {
                     if let Some(t) = self.scan_expr_for_extend_elem_ty(var, expr, default_nums) {
-                        return Some(t);
+                        res = Some(t);
+                        break;
                     }
                 }
                 _ => {}
             }
         }
-        tail.and_then(|t| self.scan_expr_for_extend_elem_ty(var, t, default_nums))
+        if res.is_none() {
+            res = tail.and_then(|t| self.scan_expr_for_extend_elem_ty(var, t, default_nums));
+        }
+        self.hint_env.truncate(saved_hints);
+        res
     }
 
     fn scan_expr_for_extend_elem_ty(
@@ -729,9 +1870,26 @@ impl<'a> BodyChecker<'a> {
             } if method == "extend" && args.len() == 1 && is_var_path(receiver, var) => {
                 self.infer_for_iter_elem_ty(&args[0], default_nums)
             }
+            ExprKind::MethodCall {
+                receiver,
+                method,
+                args,
+                ..
+            } if method == "extend_from_slice" && args.len() == 1 && is_var_path(receiver, var) => {
+                let aty = self.quick_infer_expr_ty_ex(&args[0], default_nums)?;
+                let inner = match self.sema.types.get(aty) {
+                    TypeKind::Ref { inner, .. } => *inner,
+                    _ => aty,
+                };
+                match self.sema.types.get(inner) {
+                    TypeKind::Slice(e) | TypeKind::Array { elem: e, .. } => Some(*e),
+                    _ => self.sema.vec_elem_ty(inner),
+                }
+            }
             ExprKind::Block { block, .. }
             | ExprKind::Loop { body: block, .. }
             | ExprKind::While { body: block, .. }
+            | ExprKind::WhileLet { body: block, .. }
             | ExprKind::For { body: block, .. } => self.scan_stmts_for_extend_elem_ty(
                 var,
                 &block.stmts,
@@ -739,6 +1897,11 @@ impl<'a> BodyChecker<'a> {
                 default_nums,
             ),
             ExprKind::If {
+                then_blk,
+                else_expr,
+                ..
+            }
+            | ExprKind::IfLet {
                 then_blk,
                 else_expr,
                 ..
@@ -754,8 +1917,319 @@ impl<'a> BodyChecker<'a> {
                         .as_deref()
                         .and_then(|e| self.scan_expr_for_extend_elem_ty(var, e, default_nums))
                 }),
+            ExprKind::Match { arms, .. } => arms
+                .iter()
+                .find_map(|a| self.scan_expr_for_extend_elem_ty(var, &a.body, default_nums)),
             _ => None,
         }
+    }
+
+    fn disambiguate_extend_ref_elem(
+        &mut self,
+        name: &str,
+        et: TypeId,
+        rem_stmts: &[Stmt],
+        tail: Option<&Expr>,
+        block_expected: Option<TypeId>,
+    ) -> TypeId {
+        let TypeKind::Ref {
+            mutable: false,
+            inner,
+        } = self.sema.types.get(et).clone()
+        else {
+            return et;
+        };
+        if self.sema.type_needs_drop(inner) {
+            return et;
+        }
+        if let Some(vh) = self.scan_stmts_for_var_hint(name, rem_stmts, tail, block_expected) {
+            let elem_from_vh = self.sema.vec_elem_ty(vh).or_else(|| {
+                match self
+                    .sema
+                    .types
+                    .get(self.sema.types.deref_inner(vh).unwrap_or(vh))
+                {
+                    TypeKind::Slice(e) | TypeKind::Array { elem: e, .. } => Some(*e),
+                    _ => None,
+                }
+            });
+            if elem_from_vh == Some(inner) {
+                return inner;
+            }
+        }
+        if self.sema.types.is_int(inner) {
+            fn has_untyped_int_elem_call(var: &str, e: &Expr) -> bool {
+                match &e.kind {
+                    ExprKind::MethodCall {
+                        receiver,
+                        method,
+                        args,
+                        ..
+                    } if is_var_path(receiver, var) => match (method.as_str(), args.len()) {
+                        ("resize", 2) => is_untyped_int_expr(&args[1]),
+                        ("push" | "push_back" | "push_front", 1) => is_untyped_int_expr(&args[0]),
+                        _ => false,
+                    },
+                    ExprKind::Block { block, .. }
+                    | ExprKind::Loop { body: block, .. }
+                    | ExprKind::While { body: block, .. }
+                    | ExprKind::WhileLet { body: block, .. }
+                    | ExprKind::For { body: block, .. } => block_has_int_elem_call(var, block),
+                    ExprKind::If {
+                        then_blk,
+                        else_expr,
+                        ..
+                    }
+                    | ExprKind::IfLet {
+                        then_blk,
+                        else_expr,
+                        ..
+                    } => {
+                        block_has_int_elem_call(var, then_blk)
+                            || else_expr
+                                .as_deref()
+                                .is_some_and(|ee| has_untyped_int_elem_call(var, ee))
+                    }
+                    _ => false,
+                }
+            }
+            fn block_has_int_elem_call(var: &str, b: &Block) -> bool {
+                b.stmts.iter().any(|s| match &s.kind {
+                    StmtKind::Expr { expr, .. } => has_untyped_int_elem_call(var, expr),
+                    StmtKind::Let { init, .. } => init
+                        .as_ref()
+                        .is_some_and(|ie| has_untyped_int_elem_call(var, ie)),
+                    StmtKind::Item(_) => false,
+                }) || b
+                    .tail
+                    .as_deref()
+                    .is_some_and(|t| has_untyped_int_elem_call(var, t))
+            }
+            let found_int_call = rem_stmts.iter().any(|s| match &s.kind {
+                StmtKind::Expr { expr, .. } => has_untyped_int_elem_call(name, expr),
+                StmtKind::Let { init, .. } => init
+                    .as_ref()
+                    .is_some_and(|ie| has_untyped_int_elem_call(name, ie)),
+                StmtKind::Item(_) => false,
+            }) || tail.is_some_and(|t| has_untyped_int_elem_call(name, t));
+            if found_int_call {
+                return inner;
+            }
+        }
+        et
+    }
+
+    fn scan_stmts_for_into_iter_inspect_elem(
+        &mut self,
+        var: &str,
+        gid: GenericTypeId,
+        stmts: &[Stmt],
+    ) -> Option<TypeId> {
+        let ii_tid = self.sema.core_trait_id("iter", "IntoIterator")?;
+        let mut key_ty_opt: Option<(TypeId, usize)> = None;
+        let n_ti = self.sema.trait_impls.len();
+        for ti_idx in 0..n_ti {
+            if self.sema.trait_impls[ti_idx].trait_id != Some(ii_tid)
+                || self.sema.trait_impls[ti_idx].block.generics.len() != 1
+            {
+                continue;
+            }
+            let ti_mod = self.sema.trait_impls[ti_idx].mod_id;
+            let GenericParam::Type { name: tname, .. } =
+                self.sema.trait_impls[ti_idx].block.generics[0].clone()
+            else {
+                continue;
+            };
+            let target_base = match &self.sema.trait_impls[ti_idx].block.target.kind {
+                TypeExprKind::Ref { inner, .. } => inner.as_ref(),
+                _ => &self.sema.trait_impls[ti_idx].block.target,
+            };
+            let TypeExprKind::Path { segs, .. } = &target_base.kind else {
+                continue;
+            };
+            if self.sema.resolve_generic_type_path(segs, ti_mod) != Some(gid) {
+                continue;
+            }
+            let key_te_opt = self.sema.trait_impls[ti_idx].block.items.iter().find_map(|it| {
+                if let ItemKind::TypeAlias { name, ty, .. } = &it.kind
+                    && name == "Item"
+                    && let TypeExprKind::Tuple(elems) = &ty.kind
+                    && elems.len() == 2
+                {
+                    let is_t = |te: &TypeExpr| -> bool {
+                        let inner = match &te.kind {
+                            TypeExprKind::Ref { inner, .. } => inner.as_ref(),
+                            _ => te,
+                        };
+                        matches!(&inner.kind, TypeExprKind::Path { segs: s, args: a } if s.len() == 1 && a.is_empty() && s[0] == tname)
+                    };
+                    if is_t(&elems[1]) && !type_expr_has_infer(&elems[0]) {
+                        return Some(elems[0].clone());
+                    }
+                }
+                None
+            });
+            if let Some(kte) = key_te_opt {
+                let saved = core::mem::take(&mut self.sema.subst_stack);
+                let kt = self.sema.resolve_type(&kte, ti_mod, None).ok();
+                self.sema.subst_stack = saved;
+                if let Some(k) = kt {
+                    key_ty_opt = Some((k, 0));
+                    break;
+                }
+            }
+        }
+        let (key_ty, key_idx) = key_ty_opt?;
+        let val_idx = 1 - key_idx;
+        fn find_inspect_closure<'b>(
+            var: &str,
+            e: &'b Expr,
+        ) -> Option<(&'b [ClosureParam], &'b Expr)> {
+            if let ExprKind::MethodCall {
+                receiver,
+                method,
+                args,
+                ..
+            } = &e.kind
+            {
+                if matches!(method.as_str(), "inspect" | "for_each" | "filter" | "map")
+                    && args.len() == 1
+                    && let ExprKind::Closure { params, body, .. } = &args[0].kind
+                    && params.len() == 1
+                {
+                    let mut cur = receiver.as_ref();
+                    while let ExprKind::MethodCall {
+                        receiver: r,
+                        method: m,
+                        ..
+                    } = &cur.kind
+                    {
+                        if matches!(
+                            m.as_str(),
+                            "into_iter" | "iter" | "iter_mut" | "rev" | "take" | "skip"
+                        ) && is_var_path(r, var)
+                        {
+                            return Some((params.as_slice(), body.as_ref()));
+                        }
+                        cur = r.as_ref();
+                    }
+                }
+                return find_inspect_closure(var, receiver);
+            }
+            None
+        }
+        for st in stmts {
+            let e_opt = match &st.kind {
+                StmtKind::Let { init, .. } => init.as_ref(),
+                StmtKind::Expr { expr, .. } => Some(expr),
+                _ => None,
+            };
+            let Some(e) = e_opt else { continue };
+            if let Some((params, body)) = find_inspect_closure(var, e) {
+                let inner_pat = match &params[0].pat.kind {
+                    PatKind::Ref { inner, .. } => inner.as_ref(),
+                    _ => &params[0].pat,
+                };
+                if let PatKind::Tuple { elems, .. } = &inner_pat.kind
+                    && elems.len() == 2
+                    && let PatKind::Ident {
+                        name: vname,
+                        subpat: None,
+                        ..
+                    } = &elems[val_idx].kind
+                {
+                    let mark = self.hint_env.len();
+                    self.push_pat_hint_bindings(&elems[key_idx], key_ty, vname);
+                    let res = self.scan_expr_for_var_hint(vname, body);
+                    self.hint_env.truncate(mark);
+                    if let Some(vt) = res {
+                        return Some(self.sema.types.deref_inner(vt).unwrap_or(vt));
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn scan_stmts_for_entry_or_index_elem(
+        &mut self,
+        var: &str,
+        stmts: &[Stmt],
+        tail: Option<&Expr>,
+        default_nums: bool,
+    ) -> Option<TypeId> {
+        for (i, st) in stmts.iter().enumerate() {
+            match &st.kind {
+                StmtKind::Let {
+                    pat:
+                        Pat {
+                            kind:
+                                PatKind::Ident {
+                                    name: ename,
+                                    subpat: None,
+                                    ..
+                                },
+                            ..
+                        },
+                    init:
+                        Some(Expr {
+                            kind:
+                                ExprKind::MethodCall {
+                                    receiver, method, ..
+                                },
+                            ..
+                        }),
+                    ..
+                } if is_var_path(receiver, var) && method.contains("entry") => {
+                    if let Some(ts) = self.scan_stmts_for_method_args(
+                        ename,
+                        &["insert"],
+                        1,
+                        &stmts[i + 1..],
+                        tail,
+                        default_nums,
+                    ) {
+                        return Some(ts[0]);
+                    }
+                }
+                StmtKind::Expr { expr, .. } => match &expr.kind {
+                    ExprKind::Block { block, .. } => {
+                        if let Some(t) = self.scan_stmts_for_entry_or_index_elem(
+                            var,
+                            &block.stmts,
+                            block.tail.as_deref(),
+                            default_nums,
+                        ) {
+                            return Some(t);
+                        }
+                    }
+                    ExprKind::AssertEq { lhs, rhs, .. }
+                    | ExprKind::Binary {
+                        op: BinOpKind::Eq | BinOpKind::Ne,
+                        lhs,
+                        rhs,
+                    } => {
+                        let val_opt = match (&lhs.kind, &rhs.kind) {
+                            (ExprKind::Index { base, .. }, _) if is_var_path(base, var) => {
+                                Some(rhs.as_ref())
+                            }
+                            (_, ExprKind::Index { base, .. }) if is_var_path(base, var) => {
+                                Some(lhs.as_ref())
+                            }
+                            _ => None,
+                        };
+                        if let Some(ve) = val_opt
+                            && let Some(vt) = self.quick_infer_expr_ty_ex(ve, default_nums)
+                        {
+                            return Some(vt);
+                        }
+                    }
+                    _ => {}
+                },
+                _ => {}
+            }
+        }
+        None
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -768,7 +2242,11 @@ impl<'a> BodyChecker<'a> {
         block_expected: Option<TypeId>,
         default_nums: bool,
     ) -> Option<TypeId> {
-        let ExprKind::Call { callee, .. } = &init.kind else {
+        let ExprKind::Call {
+            callee,
+            args: call_args,
+        } = &init.kind
+        else {
             return None;
         };
         let ExprKind::Path {
@@ -779,7 +2257,117 @@ impl<'a> BodyChecker<'a> {
         else {
             return None;
         };
-        if segs.len() < 2 || !parent_ty_args.is_empty() || !ty_args.is_empty() {
+        let parent_has_infer = parent_ty_args
+            .iter()
+            .any(|ga| matches!(ga, GenericArg::Type(t) if type_expr_has_infer(t)));
+        if segs.len() == 1
+            && parent_ty_args.is_empty()
+            && ty_args.is_empty()
+            && call_args.len() == 1
+            && let Some((egid, _)) = self
+                .sema
+                .resolve_generic_enum_variant_path(segs, self.mod_id)
+        {
+            let tpl = self.sema.generic_types[egid.0 as usize].clone();
+            if tpl.generics.len() == 2
+                && let GenericTypeKind::Enum(ed) = &tpl.kind
+            {
+                let mut inf_types: BTreeMap<String, TypeId> = BTreeMap::new();
+                let mut inf_consts: BTreeMap<String, (i128, TypeId)> = BTreeMap::new();
+                let mut apply_variant = |this: &mut Self, vname: &str, varg: &Expr| -> bool {
+                    let Some(var_def) = ed.variants.iter().find(|v| v.name == vname) else {
+                        return false;
+                    };
+                    let StructKind::Tuple(fte_list) = &var_def.kind else {
+                        return false;
+                    };
+                    if fte_list.len() != 1 {
+                        return false;
+                    }
+                    if let Some(aty) = this.quick_infer_expr_ty_ex(varg, default_nums) {
+                        this.sema.unify_type_expr(
+                            &fte_list[0].ty,
+                            aty,
+                            &tpl.generics,
+                            &mut inf_types,
+                            &mut inf_consts,
+                            tpl.mod_id,
+                            None,
+                        );
+                        return true;
+                    }
+                    false
+                };
+                apply_variant(self, &segs[0], &call_args[0]);
+                for st in rem_stmts {
+                    let StmtKind::Expr { expr, .. } = &st.kind else {
+                        continue;
+                    };
+                    let other_opt = match &expr.kind {
+                        ExprKind::AssertEq { lhs, rhs, .. }
+                        | ExprKind::Binary {
+                            op: BinOpKind::Eq | BinOpKind::Ne,
+                            lhs,
+                            rhs,
+                        } => {
+                            if is_var_path(lhs, name) {
+                                Some(rhs.as_ref())
+                            } else if is_var_path(rhs, name) {
+                                Some(lhs.as_ref())
+                            } else {
+                                None
+                            }
+                        }
+                        ExprKind::Assign { lhs, rhs } if is_var_path(lhs, name) => {
+                            Some(rhs.as_ref())
+                        }
+                        _ => None,
+                    };
+                    if let Some(Expr {
+                        kind:
+                            ExprKind::Call {
+                                callee: oc,
+                                args: oa,
+                            },
+                        ..
+                    }) = other_opt
+                        && oa.len() == 1
+                        && let ExprKind::Path {
+                            segs: osegs,
+                            parent_ty_args: op,
+                            ty_args: ot,
+                        } = &oc.kind
+                        && op.is_empty()
+                        && ot.is_empty()
+                        && let Some(ov) = osegs.last()
+                    {
+                        apply_variant(self, ov, &oa[0]);
+                    }
+                }
+                if inf_types.len() == 2
+                    && let (
+                        GenericParam::Type { name: g0, .. },
+                        GenericParam::Type { name: g1, .. },
+                    ) = (&tpl.generics[0], &tpl.generics[1])
+                    && let (Some(&t0), Some(&t1)) =
+                        (inf_types.get(g0.as_str()), inf_types.get(g1.as_str()))
+                {
+                    return self
+                        .sema
+                        .instantiate_generic_type_mono(
+                            egid,
+                            vec![MonoArg::Type(t0), MonoArg::Type(t1)],
+                            init.span,
+                        )
+                        .ok();
+                }
+            }
+            return None;
+        }
+        if segs.len() < 2
+            || (!parent_ty_args.is_empty() && !parent_has_infer)
+            || !ty_args.is_empty()
+        {
             return None;
         }
         let ctor = segs.last()?.as_str();
@@ -799,6 +2387,64 @@ impl<'a> BodyChecker<'a> {
                 break;
             }
         }
+        if parent_has_infer && parent_ty_args.len() == 1 {
+            if let GenericArg::Type(pte) = &parent_ty_args[0] {
+                // `SmallVec::<[_; 8]>::new()` -> infer element from `.push(elem)`.
+                if let TypeExprKind::Array(elem_te, len_expr) = &pte.kind
+                    && type_expr_has_infer(elem_te)
+                    && let Ok((cv, _)) = self.sema.eval_const_expr(
+                        len_expr,
+                        Some(TY_USIZE),
+                        self.mod_id,
+                        self.self_ty,
+                    )
+                    && let Some(n) = cv.as_i128()
+                    && n >= 0
+                    && let Some(elem) = self
+                        .scan_stmts_for_method_args(
+                            name,
+                            &["push"],
+                            1,
+                            rem_stmts,
+                            tail,
+                            default_nums,
+                        )
+                        .map(|ts| ts[0])
+                {
+                    let arr_ty = self.sema.types.intern_array(elem, n as u64);
+                    return self
+                        .sema
+                        .instantiate_generic_type_mono(gid, vec![MonoArg::Type(arr_ty)], init.span)
+                        .ok();
+                }
+                // `TomlSink::<Option<_>>::new(...)` / `TomlSink::<Vec<_>>::new(...)`:
+                // infer inner arg from `.into_inner()` usage in `rem_stmts` / `tail`.
+                if let TypeExprKind::Path {
+                    segs: psegs,
+                    args: pargs,
+                } = &pte.kind
+                    && pargs.len() == 1
+                    && let Some(inner_res) =
+                        self.infer_into_inner_usage_ty(name, rem_stmts, tail, block_expected)
+                    && let Some(outer_gid) = self.sema.resolve_generic_type_path(psegs, self.mod_id)
+                    && self
+                        .sema
+                        .mono_type_origin
+                        .get(&inner_res)
+                        .is_some_and(|(og, _)| *og == outer_gid)
+                {
+                    return self
+                        .sema
+                        .instantiate_generic_type_mono(
+                            gid,
+                            vec![MonoArg::Type(inner_res)],
+                            init.span,
+                        )
+                        .ok();
+                }
+            }
+            return None;
+        }
         if let Some(exp_ty) = block_expected
             && tail.is_some_and(|t| is_var_path(t, name))
             && self
@@ -813,7 +2459,7 @@ impl<'a> BodyChecker<'a> {
         if matches!(ctor, "new" | "with_capacity") {
             match type_name.as_str() {
                 "Vec" | "BinaryHeap" => {
-                    let elem = self
+                    if let Some(elem) = self
                         .scan_stmts_for_method_args(
                             name,
                             &["push"],
@@ -824,12 +2470,39 @@ impl<'a> BodyChecker<'a> {
                         )
                         .map(|ts| ts[0])
                         .or_else(|| {
-                            self.scan_stmts_for_extend_elem_ty(name, rem_stmts, tail, default_nums)
-                        })?;
-                    return self
-                        .sema
-                        .instantiate_generic_type_mono(gid, vec![MonoArg::Type(elem)], init.span)
-                        .ok();
+                            self.infer_generic_enum_from_push_args(
+                                name,
+                                &["push"],
+                                rem_stmts,
+                                default_nums,
+                                init.span,
+                            )
+                        })
+                        .or_else(|| {
+                            let et = self.scan_stmts_for_extend_elem_ty(
+                                name,
+                                rem_stmts,
+                                tail,
+                                default_nums,
+                            )?;
+                            Some(self.disambiguate_extend_ref_elem(
+                                name,
+                                et,
+                                rem_stmts,
+                                tail,
+                                block_expected,
+                            ))
+                        })
+                    {
+                        return self
+                            .sema
+                            .instantiate_generic_type_mono(
+                                gid,
+                                vec![MonoArg::Type(elem)],
+                                init.span,
+                            )
+                            .ok();
+                    }
                 }
                 "VecDeque" | "LinkedList" => {
                     let elem = self
@@ -843,7 +2516,39 @@ impl<'a> BodyChecker<'a> {
                         )
                         .map(|ts| ts[0])
                         .or_else(|| {
-                            self.scan_stmts_for_extend_elem_ty(name, rem_stmts, tail, default_nums)
+                            self.scan_stmts_for_single_method_arg(
+                                name,
+                                "resize",
+                                2,
+                                1,
+                                rem_stmts,
+                                tail,
+                                default_nums,
+                            )
+                        })
+                        .or_else(|| {
+                            self.infer_generic_enum_from_push_args(
+                                name,
+                                &["push_back", "push_front"],
+                                rem_stmts,
+                                default_nums,
+                                init.span,
+                            )
+                        })
+                        .or_else(|| {
+                            let et = self.scan_stmts_for_extend_elem_ty(
+                                name,
+                                rem_stmts,
+                                tail,
+                                default_nums,
+                            )?;
+                            Some(self.disambiguate_extend_ref_elem(
+                                name,
+                                et,
+                                rem_stmts,
+                                tail,
+                                block_expected,
+                            ))
                         })?;
                     return self
                         .sema
@@ -859,6 +2564,8 @@ impl<'a> BodyChecker<'a> {
                                 "insert_full",
                                 "insert_sorted",
                                 "insert_unique_unchecked",
+                                "replace",
+                                "replace_full",
                             ],
                             1,
                             rem_stmts,
@@ -866,6 +2573,18 @@ impl<'a> BodyChecker<'a> {
                             default_nums,
                         )
                         .map(|ts| ts[0])
+                        .or_else(|| {
+                            self.scan_stmts_for_method_args_inner(
+                                name,
+                                &["shift_insert", "insert_before"],
+                                2,
+                                Some(1),
+                                rem_stmts,
+                                tail,
+                                default_nums,
+                            )
+                            .map(|ts| ts[0])
+                        })
                         .or_else(|| {
                             self.scan_stmts_for_extend_elem_ty(name, rem_stmts, tail, default_nums)
                                 .map(|et| match self.sema.types.get(et) {
@@ -1118,18 +2837,155 @@ impl<'a> BodyChecker<'a> {
                         )
                         .ok();
                 }
-                _ => {}
+                _ => {
+                    // Generic 1-param empty collection fallback (e.g. `FlatSet::new()`,
+                    // `FlatSet::with_capacity(n)`). Exclude value wrappers like `ManuallyDrop::new(x)`.
+                    let is_empty_ctor = (ctor == "new" && call_args.is_empty())
+                        || (ctor == "with_capacity" && call_args.len() == 1);
+                    if is_empty_ctor
+                        && self.sema.generic_types[gid.0 as usize].generics.len() == 1
+                        && matches!(
+                            self.sema.generic_types[gid.0 as usize].generics[0],
+                            GenericParam::Type { .. }
+                        )
+                    {
+                        let elem = self
+                            .scan_stmts_for_method_args(
+                                name,
+                                &["insert", "push"],
+                                1,
+                                rem_stmts,
+                                tail,
+                                default_nums,
+                            )
+                            .map(|ts| ts[0])
+                            .or_else(|| {
+                                self.scan_stmts_for_extend_elem_ty(
+                                    name,
+                                    rem_stmts,
+                                    tail,
+                                    default_nums,
+                                )
+                            })
+                            .or_else(|| {
+                                self.scan_stmts_for_entry_or_index_elem(
+                                    name,
+                                    rem_stmts,
+                                    tail,
+                                    default_nums,
+                                )
+                            })
+                            .or_else(|| {
+                                self.scan_stmts_for_into_iter_inspect_elem(name, gid, rem_stmts)
+                            });
+                        if let Some(et) = elem {
+                            return self
+                                .sema
+                                .instantiate_generic_type_mono(
+                                    gid,
+                                    vec![MonoArg::Type(et)],
+                                    init.span,
+                                )
+                                .ok();
+                        }
+                    }
+                }
             }
         }
-        // Generic fallback for any 1-type-parameter container/wrapper (e.g. `Attr::none`, `VecAttr::none`):
-        // inspect its inherent methods whose parameter has type `T` or `Option<T>` and infer `T` from calls on `name`.
+        // Generic builder fallback: if `tail` is `name.finisher()` expecting `exp`, match
+        // inherent methods on `gid` whose return type unifies with `exp` (e.g. `ArrayBuilder::take`).
+        if let (Some(te), Some(exp)) = (tail, block_expected)
+            && let ExprKind::MethodCall {
+                receiver,
+                method,
+                args,
+                ..
+            } = &te.kind
+            && args.is_empty()
+            && is_var_path(receiver, name)
+        {
+            let n_gi = self.sema.generic_impls.len();
+            for idx in 0..n_gi {
+                let imp_mod = self.sema.generic_impls[idx].mod_id;
+                let matches_gid = matches!(
+                    &self.sema.generic_impls[idx].block.target.kind,
+                    TypeExprKind::Path { segs, .. }
+                        if self.sema.resolve_generic_type_path(segs, imp_mod) == Some(gid)
+                );
+                if !matches_gid {
+                    continue;
+                }
+                let fdecl_opt = self.sema.generic_impls[idx]
+                    .block
+                    .items
+                    .iter()
+                    .find_map(|it| match &it.kind {
+                        ItemKind::Fn(f)
+                            if f.name == *method
+                                && f.generics.is_empty()
+                                && f.params.len() == 1
+                                && matches!(f.params.first(), Some(FnParam::SelfParam { .. })) =>
+                        {
+                            Some(f.ret.clone())
+                        }
+                        _ => None,
+                    });
+                let Some(Some(ret_te)) = fdecl_opt else {
+                    continue;
+                };
+                let imp_gens = self.sema.generic_impls[idx].block.generics.clone();
+                let imp_target = self.sema.generic_impls[idx].block.target.clone();
+                let mut inf_types = BTreeMap::new();
+                let mut inf_consts = BTreeMap::new();
+                self.sema.unify_type_expr(
+                    &ret_te,
+                    exp,
+                    &imp_gens,
+                    &mut inf_types,
+                    &mut inf_consts,
+                    imp_mod,
+                    None,
+                );
+                if let Some(recv_ty) = self.try_resolve_under(
+                    &imp_target,
+                    imp_mod,
+                    None,
+                    None,
+                    &inf_types,
+                    &inf_consts,
+                ) {
+                    return Some(recv_ty);
+                }
+            }
+        }
+        // Generic fallback for any 1-type-parameter container/wrapper (e.g. `Attr::none`,
+        // `VecAttr::none`, `OnceCell::new` + `get_or_init`): inspect inherent methods whose
+        // parameter has type `T`, `Option<T>`, or `F: FnOnce() -> T` / `Result<T, _>`.
         if self.sema.generic_types[gid.0 as usize].generics.len() == 1
             && matches!(
                 self.sema.generic_types[gid.0 as usize].generics[0],
                 GenericParam::Type { .. }
             )
         {
-            let mut method_specs: Vec<(String, usize, usize, bool)> = Vec::new();
+            #[derive(Copy, Clone)]
+            enum ArgExtract {
+                Direct,
+                OptionInner,
+                FnRet,
+                FnRetResultOk,
+            }
+            struct FnParamSpec {
+                mname: String,
+                arity: usize,
+                arg_idx: usize,
+                fixed_idx: usize,
+                fixed_te: TypeExpr,
+                imp_mod: usize,
+                t_idx: usize,
+                t_is_ref: bool,
+            }
+            let mut method_specs: Vec<(String, usize, usize, ArgExtract)> = Vec::new();
+            let mut fn_param_specs: Vec<FnParamSpec> = Vec::new();
             for imp in &self.sema.generic_impls {
                 if imp.block.generics.len() != 1 {
                     continue;
@@ -1158,7 +3014,112 @@ impl<'a> BodyChecker<'a> {
                                         && pargs.is_empty()
                                         && psegs[0] == *tname =>
                                     {
-                                        method_specs.push((f.name.clone(), arity, arg_idx, false));
+                                        method_specs.push((
+                                            f.name.clone(),
+                                            arity,
+                                            arg_idx,
+                                            ArgExtract::Direct,
+                                        ));
+                                    }
+                                    TypeExprKind::Path {
+                                        segs: psegs,
+                                        args: pargs,
+                                    } if psegs.len() == 1 && pargs.is_empty() => {
+                                        if let Some(fb) =
+                                            f.generics.iter().find_map(|gp| match gp {
+                                                GenericParam::Type {
+                                                    name: fn_p,
+                                                    fn_bound: Some(fb),
+                                                    ..
+                                                } if fn_p == &psegs[0] => Some(fb),
+                                                _ => None,
+                                            })
+                                        {
+                                            if let Some(ret_te) = fb.ret.as_deref() {
+                                                match &ret_te.kind {
+                                                    TypeExprKind::Path {
+                                                        segs: rsegs,
+                                                        args: rargs,
+                                                    } if rsegs.len() == 1
+                                                        && rargs.is_empty()
+                                                        && rsegs[0] == *tname =>
+                                                    {
+                                                        method_specs.push((
+                                                            f.name.clone(),
+                                                            arity,
+                                                            arg_idx,
+                                                            ArgExtract::FnRet,
+                                                        ));
+                                                    }
+                                                    TypeExprKind::Path {
+                                                        segs: rsegs,
+                                                        args: rargs,
+                                                    } if rsegs.last().map(String::as_str)
+                                                        == Some("Result")
+                                                        && !rargs.is_empty()
+                                                        && matches!(
+                                                            &rargs[0],
+                                                            GenericArg::Type(TypeExpr {
+                                                                kind: TypeExprKind::Path { segs: isegs, args: iargs },
+                                                                ..
+                                                            }) if isegs.len() == 1 && iargs.is_empty() && isegs[0] == *tname
+                                                        ) =>
+                                                    {
+                                                        method_specs.push((
+                                                            f.name.clone(),
+                                                            arity,
+                                                            arg_idx,
+                                                            ArgExtract::FnRetResultOk,
+                                                        ));
+                                                    }
+                                                    _ => {}
+                                                }
+                                            }
+                                            if fb.params.len() == 2 {
+                                                let match_t = |te: &TypeExpr| -> Option<bool> {
+                                                    match &te.kind {
+                                                        TypeExprKind::Ref { inner, .. } => {
+                                                            matches!(&inner.kind, TypeExprKind::Path { segs: s, args: a } if s.len() == 1 && a.is_empty() && s[0] == *tname).then_some(true)
+                                                        }
+                                                        TypeExprKind::Path { segs: s, args: a }
+                                                            if s.len() == 1
+                                                                && a.is_empty()
+                                                                && s[0] == *tname =>
+                                                        {
+                                                            Some(false)
+                                                        }
+                                                        _ => None,
+                                                    }
+                                                };
+                                                if let Some(is_ref) = match_t(&fb.params[1])
+                                                    && !type_expr_has_infer(&fb.params[0])
+                                                {
+                                                    fn_param_specs.push(FnParamSpec {
+                                                        mname: f.name.clone(),
+                                                        arity,
+                                                        arg_idx,
+                                                        fixed_idx: 0,
+                                                        fixed_te: fb.params[0].clone(),
+                                                        imp_mod: imp.mod_id,
+                                                        t_idx: 1,
+                                                        t_is_ref: is_ref,
+                                                    });
+                                                } else if let Some(is_ref) = match_t(&fb.params[0])
+                                                    && !type_expr_has_infer(&fb.params[1])
+                                                {
+                                                    fn_param_specs.push(FnParamSpec {
+                                                        mname: f.name.clone(),
+                                                        arity,
+                                                        arg_idx,
+                                                        fixed_idx: 1,
+                                                        fixed_te: fb.params[1].clone(),
+                                                        imp_mod: imp.mod_id,
+                                                        t_idx: 0,
+                                                        t_is_ref: is_ref,
+                                                    });
+                                                }
+                                            }
+                                        }
                                     }
                                     TypeExprKind::Path {
                                         segs: psegs,
@@ -1173,7 +3134,12 @@ impl<'a> BodyChecker<'a> {
                                             }) if isegs.len() == 1 && iargs.is_empty() && isegs[0] == *tname
                                         ) =>
                                     {
-                                        method_specs.push((f.name.clone(), arity, arg_idx, true));
+                                        method_specs.push((
+                                            f.name.clone(),
+                                            arity,
+                                            arg_idx,
+                                            ArgExtract::OptionInner,
+                                        ));
                                     }
                                     _ => {}
                                 }
@@ -1182,7 +3148,65 @@ impl<'a> BodyChecker<'a> {
                     }
                 }
             }
-            for (mname, arity, arg_idx, is_opt) in method_specs {
+            for FnParamSpec {
+                mname,
+                arity,
+                arg_idx,
+                fixed_idx,
+                fixed_te,
+                imp_mod,
+                t_idx,
+                t_is_ref,
+            } in fn_param_specs
+            {
+                let Ok(fixed_ty) = self.sema.resolve_type(&fixed_te, imp_mod, None) else {
+                    continue;
+                };
+                for st in rem_stmts {
+                    let StmtKind::Expr { expr, .. } = &st.kind else {
+                        continue;
+                    };
+                    if let ExprKind::MethodCall {
+                        receiver,
+                        method,
+                        args,
+                        ..
+                    } = &expr.kind
+                        && is_var_path(receiver, name)
+                        && *method == mname
+                        && args.len() == arity
+                        && let ExprKind::Closure { params, body, .. } = &args[arg_idx].kind
+                        && params.len() == 2
+                        && let PatKind::Ident {
+                            name: t_pname,
+                            subpat: None,
+                            ..
+                        } = &params[t_idx].pat.kind
+                    {
+                        let mark = self.hint_env.len();
+                        self.push_pat_hint_bindings(&params[fixed_idx].pat, fixed_ty, t_pname);
+                        let raw = self.scan_expr_for_var_hint(t_pname, body);
+                        self.hint_env.truncate(mark);
+                        if let Some(rt) = raw {
+                            let elem_t = if t_is_ref {
+                                self.sema.types.deref_inner(rt).unwrap_or(rt)
+                            } else {
+                                rt
+                            };
+                            if !self.sema.types.is_unsized(elem_t)
+                                && let Ok(inst) = self.sema.instantiate_generic_type_mono(
+                                    gid,
+                                    vec![MonoArg::Type(elem_t)],
+                                    init.span,
+                                )
+                            {
+                                return Some(inst);
+                            }
+                        }
+                    }
+                }
+            }
+            for (mname, arity, arg_idx, extract) in method_specs {
                 if let Some(mut t) = self.scan_stmts_for_single_method_arg(
                     name,
                     &mname,
@@ -1192,18 +3216,49 @@ impl<'a> BodyChecker<'a> {
                     tail,
                     default_nums,
                 ) {
-                    if is_opt {
-                        let Some(inner) = (match self.sema.types.get(t) {
-                            TypeKind::Enum(et) => et
-                                .variants
-                                .iter()
-                                .find(|v| v.name == "Some" && v.fields.len() == 1)
-                                .map(|v| v.fields[0].ty),
-                            _ => None,
-                        }) else {
-                            continue;
-                        };
-                        t = inner;
+                    match extract {
+                        ArgExtract::Direct => {}
+                        ArgExtract::OptionInner => {
+                            let Some(inner) = (match self.sema.types.get(t) {
+                                TypeKind::Enum(et) => et
+                                    .variants
+                                    .iter()
+                                    .find(|v| v.name == "Some" && v.fields.len() == 1)
+                                    .map(|v| v.fields[0].ty),
+                                _ => None,
+                            }) else {
+                                continue;
+                            };
+                            t = inner;
+                        }
+                        ArgExtract::FnRet => {
+                            let TypeKind::FnPtr(fp) = self.sema.types.get(t) else {
+                                continue;
+                            };
+                            if fp.ret == TY_NEVER {
+                                continue;
+                            }
+                            t = fp.ret;
+                        }
+                        ArgExtract::FnRetResultOk => {
+                            let TypeKind::FnPtr(fp) = self.sema.types.get(t) else {
+                                continue;
+                            };
+                            if fp.ret == TY_NEVER {
+                                continue;
+                            }
+                            let Some(ok_ty) = (match self.sema.types.get(fp.ret) {
+                                TypeKind::Enum(et) => et
+                                    .variants
+                                    .iter()
+                                    .find(|v| v.name == "Ok" && v.fields.len() == 1)
+                                    .map(|v| v.fields[0].ty),
+                                _ => None,
+                            }) else {
+                                continue;
+                            };
+                            t = ok_ty;
+                        }
                     }
                     return self
                         .sema
@@ -1212,7 +3267,265 @@ impl<'a> BodyChecker<'a> {
                 }
             }
         }
+        // Concrete trait-impl specialization fallback: if `name.m(...)` calls a trait method
+        // implemented only for a single concrete specialization of `gid` (e.g. `impl BufMut for Vec<u8>`
+        // or `impl io::Write for Vec<u8>`), infer that specialization directly.
+        if let Some(spec_ty) = self.infer_unique_concrete_trait_target(name, gid, rem_stmts, tail) {
+            return Some(spec_ty);
+        }
         None
+    }
+
+    fn infer_unique_concrete_trait_target(
+        &mut self,
+        var: &str,
+        gid: GenericTypeId,
+        stmts: &[Stmt],
+        tail: Option<&Expr>,
+    ) -> Option<TypeId> {
+        fn collect_expr(var: &str, e: &Expr, out: &mut Vec<String>) {
+            match &e.kind {
+                ExprKind::MethodCall {
+                    receiver,
+                    method,
+                    args,
+                    ..
+                } => {
+                    if is_var_path(receiver, var) && !out.contains(method) {
+                        out.push(method.clone());
+                    }
+                    collect_expr(var, receiver, out);
+                    for a in args {
+                        collect_expr(var, a, out);
+                    }
+                }
+                ExprKind::Call { callee, args } => {
+                    collect_expr(var, callee, out);
+                    for a in args {
+                        collect_expr(var, a, out);
+                    }
+                }
+                ExprKind::Unary { expr, .. }
+                | ExprKind::Cast { expr, .. }
+                | ExprKind::Try(expr)
+                | ExprKind::Field { base: expr, .. } => collect_expr(var, expr, out),
+                ExprKind::Binary { lhs, rhs, .. }
+                | ExprKind::Assign { lhs, rhs }
+                | ExprKind::CompoundAssign { lhs, rhs, .. }
+                | ExprKind::Index {
+                    base: lhs,
+                    index: rhs,
+                }
+                | ExprKind::AssertEq { lhs, rhs, .. } => {
+                    collect_expr(var, lhs, out);
+                    collect_expr(var, rhs, out);
+                }
+                ExprKind::Block { block, .. } => {
+                    collect_stmts(var, &block.stmts, block.tail.as_deref(), out);
+                }
+                ExprKind::If {
+                    cond,
+                    then_blk,
+                    else_expr,
+                } => {
+                    collect_expr(var, cond, out);
+                    collect_stmts(var, &then_blk.stmts, then_blk.tail.as_deref(), out);
+                    if let Some(ee) = else_expr {
+                        collect_expr(var, ee, out);
+                    }
+                }
+                ExprKind::IfLet {
+                    scrutinee,
+                    then_blk,
+                    else_expr,
+                    ..
+                } => {
+                    collect_expr(var, scrutinee, out);
+                    collect_stmts(var, &then_blk.stmts, then_blk.tail.as_deref(), out);
+                    if let Some(ee) = else_expr {
+                        collect_expr(var, ee, out);
+                    }
+                }
+                ExprKind::Loop { body, .. } => {
+                    collect_stmts(var, &body.stmts, body.tail.as_deref(), out);
+                }
+                ExprKind::While { cond, body, .. } => {
+                    collect_expr(var, cond, out);
+                    collect_stmts(var, &body.stmts, body.tail.as_deref(), out);
+                }
+                ExprKind::For { iter, body, .. } => {
+                    collect_expr(var, iter, out);
+                    collect_stmts(var, &body.stmts, body.tail.as_deref(), out);
+                }
+                ExprKind::Match { scrutinee, arms } => {
+                    collect_expr(var, scrutinee, out);
+                    for a in arms {
+                        if let Some(g) = &a.guard {
+                            collect_expr(var, g, out);
+                        }
+                        collect_expr(var, &a.body, out);
+                    }
+                }
+                ExprKind::Tuple(es) | ExprKind::Array(es) => {
+                    for x in es {
+                        collect_expr(var, x, out);
+                    }
+                }
+                ExprKind::Closure { body, .. } => collect_expr(var, body, out),
+                _ => {}
+            }
+        }
+        fn collect_stmts(var: &str, stmts: &[Stmt], tail: Option<&Expr>, out: &mut Vec<String>) {
+            for st in stmts {
+                match &st.kind {
+                    StmtKind::Let { pat, init, .. } => {
+                        if let Some(ie) = init {
+                            collect_expr(var, ie, out);
+                        }
+                        if pat_binds_name(pat, var) {
+                            return;
+                        }
+                    }
+                    StmtKind::Expr { expr, .. } => collect_expr(var, expr, out),
+                    _ => {}
+                }
+            }
+            if let Some(te) = tail {
+                collect_expr(var, te, out);
+            }
+        }
+        let mut called = Vec::new();
+        collect_stmts(var, stmts, tail, &mut called);
+        for mname in &called {
+            if let Some(rt) = self.find_unique_concrete_trait_target_for_method(gid, mname, None) {
+                return Some(rt);
+            }
+        }
+        None
+    }
+
+    pub(super) fn extract_unannotated_ctor_gid(&self, expr: &Expr) -> Option<GenericTypeId> {
+        match &expr.kind {
+            ExprKind::Call { callee, .. } => {
+                let ExprKind::Path {
+                    segs,
+                    parent_ty_args,
+                    ty_args,
+                } = &callee.kind
+                else {
+                    return None;
+                };
+                if segs.len() < 2 || !parent_ty_args.is_empty() || !ty_args.is_empty() {
+                    return None;
+                }
+                if !matches!(
+                    segs.last().map(String::as_str),
+                    Some("new" | "with_capacity")
+                ) {
+                    return None;
+                }
+                let raw = self
+                    .sema
+                    .resolve_generic_type_path(&segs[..segs.len() - 1], self.mod_id)?;
+                Some(self.unwrap_generic_type_alias(raw))
+            }
+            ExprKind::Block { block, .. } => {
+                if block.stmts.is_empty() {
+                    return block
+                        .tail
+                        .as_deref()
+                        .and_then(|t| self.extract_unannotated_ctor_gid(t));
+                }
+                if let Some(StmtKind::Let {
+                    pat,
+                    init: Some(ie),
+                    ..
+                }) = block.stmts.first().map(|s| &s.kind)
+                    && let PatKind::Ident { name, .. } = &pat.kind
+                    && block.tail.as_deref().is_some_and(|t| is_var_path(t, name))
+                    && block.stmts.len() == 1
+                {
+                    return self.extract_unannotated_ctor_gid(ie);
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn find_unique_concrete_trait_target_for_method(
+        &mut self,
+        gid: GenericTypeId,
+        mname: &str,
+        required_trait: Option<TraitId>,
+    ) -> Option<TypeId> {
+        if required_trait.is_none()
+            && self
+                .sema
+                .find_generic_impl_for_type_template(gid, mname)
+                .is_some()
+        {
+            return None;
+        }
+        let n_impls = self.sema.trait_impls.len();
+        let mut unique_target: Option<TypeId> = None;
+        let mut ambiguous = false;
+        let mut has_generic_for_gid = false;
+        for idx in 0..n_impls {
+            if let Some(req_tid) = required_trait {
+                if self.sema.trait_impls[idx].trait_id != Some(req_tid) {
+                    continue;
+                }
+            } else if !self
+                .sema
+                .trait_impl_has_method(&self.sema.trait_impls[idx], mname)
+            {
+                continue;
+            }
+            let imp_resolved = if let Some(rt) = self.sema.trait_impls[idx].resolved_target {
+                Some(rt)
+            } else if self.sema.trait_impls[idx].block.generics.is_empty() {
+                let target_te = self.sema.trait_impls[idx].block.target.clone();
+                let imp_mod = self.sema.trait_impls[idx].mod_id;
+                let saved = core::mem::take(&mut self.sema.subst_stack);
+                let resolved = self.sema.resolve_type(&target_te, imp_mod, None).ok();
+                self.sema.subst_stack = saved;
+                if let Some(rt) = resolved {
+                    self.sema.trait_impls[idx].resolved_target = Some(rt);
+                }
+                resolved
+            } else {
+                None
+            };
+            if let Some(rt) = imp_resolved {
+                if self
+                    .sema
+                    .mono_type_origin
+                    .get(&rt)
+                    .is_some_and(|(og, _)| *og == gid)
+                {
+                    if unique_target.is_none() {
+                        unique_target = Some(rt);
+                    } else if unique_target != Some(rt) {
+                        ambiguous = true;
+                    }
+                }
+            } else {
+                let imp_mod = self.sema.trait_impls[idx].mod_id;
+                if let TypeExprKind::Path { segs, .. } =
+                    &self.sema.trait_impls[idx].block.target.kind
+                    && self.sema.resolve_generic_type_path(segs, imp_mod) == Some(gid)
+                {
+                    has_generic_for_gid = true;
+                    break;
+                }
+            }
+        }
+        if !has_generic_for_gid && !ambiguous {
+            unique_target
+        } else {
+            None
+        }
     }
 
     pub(super) fn infer_channel_ctor_hint(
@@ -1291,7 +3604,11 @@ impl<'a> BodyChecker<'a> {
                 name, subpat: None, ..
             } => self
                 .infer_local_hint(name, rem, tail, expected)
-                .or_else(|| self.infer_untyped_assign_fallback(name, rem, tail)),
+                .filter(|&t| !self.sema.types.is_unsized(t))
+                .or_else(|| {
+                    self.infer_untyped_assign_fallback(name, rem, tail)
+                        .filter(|&t| !self.sema.types.is_unsized(t))
+                }),
             PatKind::Tuple { elems, .. } => {
                 if elems.is_empty() {
                     return Some(TY_UNIT);
@@ -1303,6 +3620,9 @@ impl<'a> BodyChecker<'a> {
                 Some(self.sema.types.intern_tuple(tys))
             }
             PatKind::Wildcard => Some(TY_UNIT),
+            PatKind::Struct { path, .. } | PatKind::TupleStruct { path, .. } => {
+                self.sema.resolve_type_path(path, self.mod_id, self.self_ty)
+            }
             _ => None,
         }
     }
@@ -1682,6 +4002,11 @@ impl<'a> BodyChecker<'a> {
         if !self.expr_has_unbound_generic_ret(scrutinee) {
             return None;
         }
+        if let PatKind::Ident { name, .. } = &pat.kind
+            && let Some(h) = self.infer_local_hint(name, &body.stmts, body.tail.as_deref(), None)
+        {
+            return Some(h);
+        }
         let PatKind::TupleStruct { path, elems, .. } = &pat.kind else {
             return None;
         };
@@ -1692,6 +4017,18 @@ impl<'a> BodyChecker<'a> {
             PatKind::Ident {
                 name, subpat: None, ..
             } => self.infer_local_hint(name, &body.stmts, body.tail.as_deref(), None)?,
+            PatKind::TupleStruct { path: ipath, .. } | PatKind::Struct { path: ipath, .. } => self
+                .sema
+                .resolve_enum_variant_path(ipath, self.mod_id, self.self_ty)
+                .map(|(ety, _)| ety)
+                .or_else(|| {
+                    self.sema
+                        .resolve_type_path(ipath, self.mod_id, self.self_ty)
+                })?,
+            PatKind::Path(ipath) => self
+                .sema
+                .resolve_enum_variant_path(ipath, self.mod_id, self.self_ty)
+                .map(|(ety, _)| ety)?,
             PatKind::Tuple { elems: telems, .. } if !telems.is_empty() => {
                 let mut elem_tys = Vec::with_capacity(telems.len());
                 for te in telems {
@@ -1709,6 +4046,9 @@ impl<'a> BodyChecker<'a> {
             }
             _ => return None,
         };
+        if self.sema.types.is_unsized(inner_ty) {
+            return None;
+        }
         match path.last().map(String::as_str) {
             Some("Ok") => {
                 let res_gid = self.sema.core_result_gid()?;
@@ -1752,31 +4092,62 @@ impl<'a> BodyChecker<'a> {
         tail: Option<&Expr>,
         block_expected: Option<TypeId>,
     ) -> Option<(Vec<TypeId>, Option<TypeId>)> {
-        for st in rem_stmts {
+        let env_mark = self.hint_env.len();
+        let mut found = None;
+        for (si, st) in rem_stmts.iter().enumerate() {
             match &st.kind {
                 StmtKind::Let { pat, ty, init, .. } => {
                     let ann = ty
                         .as_ref()
                         .filter(|te| !type_expr_has_infer(te))
-                        .and_then(|te| self.sema.resolve_type(te, self.mod_id, self.self_ty).ok());
+                        .and_then(|te| self.sema.resolve_type(te, self.mod_id, self.self_ty).ok())
+                        .or_else(|| {
+                            if let PatKind::Ident {
+                                name: vname,
+                                subpat: None,
+                                ..
+                            } = &pat.kind
+                                && vname != name
+                            {
+                                self.infer_local_hint(
+                                    vname,
+                                    &rem_stmts[si + 1..],
+                                    tail,
+                                    block_expected,
+                                )
+                            } else {
+                                None
+                            }
+                        });
                     if let Some(ie) = init
                         && let Some(sig) = self.scan_expr_for_closure_sig(name, ie, ann)
                     {
-                        return Some(sig);
+                        found = Some(sig);
+                        break;
                     }
                     if pat_binds_name(pat, name) {
-                        return None;
+                        break;
+                    }
+                    if let Some(bty) =
+                        ann.or_else(|| init.as_ref().and_then(|ie| self.quick_infer_expr_ty(ie)))
+                    {
+                        self.push_pat_hint_bindings(pat, bty, name);
                     }
                 }
                 StmtKind::Expr { expr, .. } => {
                     if let Some(sig) = self.scan_expr_for_closure_sig(name, expr, None) {
-                        return Some(sig);
+                        found = Some(sig);
+                        break;
                     }
                 }
                 StmtKind::Item(_) => {}
             }
         }
-        tail.and_then(|t| self.scan_expr_for_closure_sig(name, t, block_expected))
+        if found.is_none() {
+            found = tail.and_then(|t| self.scan_expr_for_closure_sig(name, t, block_expected));
+        }
+        self.hint_env.truncate(env_mark);
+        found
     }
 
     fn scan_expr_for_closure_sig(
@@ -1786,6 +4157,44 @@ impl<'a> BodyChecker<'a> {
         expected: Option<TypeId>,
     ) -> Option<(Vec<TypeId>, Option<TypeId>)> {
         match &expr.kind {
+            ExprKind::Try(inner) => {
+                let inner_exp = expected.and_then(|ok_ty| {
+                    if let TypeKind::Enum(ret_et) = self.sema.types.get(self.ret_ty).clone() {
+                        if let Some(err_v) = ret_et
+                            .variants
+                            .iter()
+                            .find(|v| v.name == "Err" && v.fields.len() == 1)
+                            && let Some(res_gid) = self.sema.core_result_gid()
+                        {
+                            return self
+                                .sema
+                                .instantiate_generic_type_mono(
+                                    res_gid,
+                                    vec![MonoArg::Type(ok_ty), MonoArg::Type(err_v.fields[0].ty)],
+                                    expr.span,
+                                )
+                                .ok();
+                        }
+                        if ret_et
+                            .variants
+                            .iter()
+                            .any(|v| v.name == "Some" && v.fields.len() == 1)
+                            && let Some(opt_gid) = self.sema.core_option_gid()
+                        {
+                            return self
+                                .sema
+                                .instantiate_generic_type_mono(
+                                    opt_gid,
+                                    vec![MonoArg::Type(ok_ty)],
+                                    expr.span,
+                                )
+                                .ok();
+                        }
+                    }
+                    None
+                });
+                self.scan_expr_for_closure_sig(name, inner, inner_exp)
+            }
             ExprKind::Call { callee, args } => {
                 if is_var_path(callee, name) {
                     let mut ptys = Vec::with_capacity(args.len());
@@ -1803,6 +4212,69 @@ impl<'a> BodyChecker<'a> {
                     }
                     return Some((ptys, expected));
                 }
+                if let ExprKind::Path { segs, .. } = &callee.kind
+                    && let Some(gfid) = self.sema.resolve_generic_fn_path(segs, self.mod_id)
+                {
+                    let (tpl_mod, tpl_gens, typed_params) = {
+                        let tpl = &self.sema.generic_fns[gfid.0 as usize];
+                        let ps: Vec<TypeExpr> = tpl
+                            .decl
+                            .params
+                            .iter()
+                            .filter_map(|p| match p {
+                                FnParam::Typed { ty, .. } => Some(ty.clone()),
+                                _ => None,
+                            })
+                            .collect();
+                        (tpl.mod_id, tpl.decl.generics.clone(), ps)
+                    };
+                    for (a, pte) in args.iter().zip(typed_params.iter()) {
+                        if !is_var_path(a, name) {
+                            continue;
+                        }
+                        let inner = match &pte.kind {
+                            TypeExprKind::Ref { inner, .. } => inner.as_ref(),
+                            _ => pte,
+                        };
+                        let TypeExprKind::Path {
+                            segs: psegs,
+                            args: pargs,
+                        } = &inner.kind
+                        else {
+                            continue;
+                        };
+                        if psegs.len() != 1 || !pargs.is_empty() {
+                            continue;
+                        }
+                        let Some(fb) = tpl_gens.iter().find_map(|g| match g {
+                            GenericParam::Type {
+                                name: gname,
+                                fn_bound: Some(fb),
+                                ..
+                            } if gname == &psegs[0] => Some(fb),
+                            _ => None,
+                        }) else {
+                            continue;
+                        };
+                        let mut ptys = Vec::with_capacity(fb.params.len());
+                        let mut ok = true;
+                        for fp in &fb.params {
+                            if let Ok(t) = self.sema.resolve_type(fp, tpl_mod, None) {
+                                ptys.push(t);
+                            } else {
+                                ok = false;
+                                break;
+                            }
+                        }
+                        if ok {
+                            let rty = fb
+                                .ret
+                                .as_deref()
+                                .and_then(|rt| self.sema.resolve_type(rt, tpl_mod, None).ok());
+                            return Some((ptys, rty));
+                        }
+                    }
+                }
                 for a in args {
                     if let Some(sig) = self.scan_expr_for_closure_sig(name, a, None) {
                         return Some(sig);
@@ -1818,9 +4290,12 @@ impl<'a> BodyChecker<'a> {
                 };
                 self.scan_expr_for_closure_sig(name, v, rexp)
             }
-            ExprKind::AssertEq { lhs, rhs, .. } | ExprKind::Binary { lhs, rhs, .. } => self
-                .scan_expr_for_closure_sig(name, lhs, None)
-                .or_else(|| self.scan_expr_for_closure_sig(name, rhs, None)),
+            ExprKind::AssertEq { lhs, rhs, .. }
+            | ExprKind::Binary { lhs, rhs, .. }
+            | ExprKind::Assign { lhs, rhs }
+            | ExprKind::CompoundAssign { lhs, rhs, .. } => self
+                .scan_expr_for_closure_sig(name, rhs, None)
+                .or_else(|| self.scan_expr_for_closure_sig(name, lhs, None)),
             ExprKind::Unary { expr: inner, .. } => {
                 self.scan_expr_for_closure_sig(name, inner, None)
             }
@@ -1830,6 +4305,12 @@ impl<'a> BodyChecker<'a> {
                 args,
                 ..
             } => {
+                if is_var_path(receiver, name)
+                    && let Some(sig) =
+                        self.blanket_fn_trait_method_closure_hint(method, args.len(), expected)
+                {
+                    return Some(sig);
+                }
                 for (i, a) in args.iter().enumerate() {
                     if is_var_path(a, name)
                         && let Some(rty) = self.quick_infer_expr_ty(receiver)
@@ -1881,6 +4362,47 @@ impl<'a> BodyChecker<'a> {
                 }
                 base.as_deref()
                     .and_then(|b| self.scan_expr_for_closure_sig(name, b, None))
+            }
+            ExprKind::For {
+                pat, iter, body, ..
+            } => {
+                if let Some(sig) = self.scan_expr_for_closure_sig(name, iter, None) {
+                    return Some(sig);
+                }
+                let mark = self.hint_env.len();
+                if let Some(et) = self.infer_for_iter_elem_ty(iter, true) {
+                    self.push_pat_hint_bindings(pat, et, name);
+                }
+                let res =
+                    self.infer_closure_sig_hint(name, &body.stmts, body.tail.as_deref(), None);
+                self.hint_env.truncate(mark);
+                res
+            }
+            ExprKind::While { cond, body, .. } => self
+                .scan_expr_for_closure_sig(name, cond, None)
+                .or_else(|| {
+                    self.infer_closure_sig_hint(name, &body.stmts, body.tail.as_deref(), None)
+                }),
+            ExprKind::WhileLet {
+                pat,
+                scrutinee,
+                body,
+                ..
+            } => {
+                if let Some(sig) = self.scan_expr_for_closure_sig(name, scrutinee, None) {
+                    return Some(sig);
+                }
+                let mark = self.hint_env.len();
+                if let Some(sty) = self.quick_infer_expr_ty(scrutinee) {
+                    self.push_pat_hint_bindings(pat, sty, name);
+                }
+                let res =
+                    self.infer_closure_sig_hint(name, &body.stmts, body.tail.as_deref(), None);
+                self.hint_env.truncate(mark);
+                res
+            }
+            ExprKind::Loop { body, .. } => {
+                self.infer_closure_sig_hint(name, &body.stmts, body.tail.as_deref(), None)
             }
             ExprKind::Match { scrutinee, arms } => {
                 if let Some(sig) = self.scan_expr_for_closure_sig(name, scrutinee, None) {
@@ -1976,6 +4498,316 @@ impl<'a> BodyChecker<'a> {
                 continue;
             }
             break;
+        }
+        None
+    }
+
+    pub(super) fn infer_generic_enum_from_push_args(
+        &mut self,
+        var: &str,
+        methods: &[&str],
+        stmts: &[Stmt],
+        default_nums: bool,
+        span: Span,
+    ) -> Option<TypeId> {
+        let mut target_gid: Option<GenericTypeId> = None;
+        let mut inf_types: BTreeMap<String, TypeId> = BTreeMap::new();
+        let mut inf_consts: BTreeMap<String, (i128, TypeId)> = BTreeMap::new();
+        for st in stmts {
+            let StmtKind::Expr { expr, .. } = &st.kind else {
+                continue;
+            };
+            let ExprKind::MethodCall {
+                receiver,
+                method,
+                args,
+                ..
+            } = &expr.kind
+            else {
+                continue;
+            };
+            if !methods.contains(&method.as_str()) || args.len() != 1 || !is_var_path(receiver, var)
+            {
+                continue;
+            }
+            let arg = &args[0];
+            let (segs, cargs): (&[String], &[Expr]) = match &arg.kind {
+                ExprKind::Call { callee, args: ca } => match &callee.kind {
+                    ExprKind::Path {
+                        segs,
+                        parent_ty_args,
+                        ty_args,
+                    } if parent_ty_args.is_empty() && ty_args.is_empty() => (segs, ca),
+                    _ => continue,
+                },
+                ExprKind::Path {
+                    segs,
+                    parent_ty_args,
+                    ty_args,
+                } if parent_ty_args.is_empty() && ty_args.is_empty() => (segs, &[]),
+                _ => continue,
+            };
+            let Some((egid, vidx)) = self
+                .sema
+                .resolve_generic_enum_variant_path(segs, self.mod_id)
+            else {
+                continue;
+            };
+            if let Some(prev) = target_gid {
+                if prev != egid {
+                    return None;
+                }
+            } else {
+                target_gid = Some(egid);
+            }
+            let tpl = self.sema.generic_types[egid.0 as usize].clone();
+            let crate::rust::sema::generics::GenericTypeKind::Enum(ed) = &tpl.kind else {
+                continue;
+            };
+            let Some(vdecl) = ed.variants.get(vidx) else {
+                continue;
+            };
+            if let StructKind::Tuple(tfs) = &vdecl.kind
+                && tfs.len() == cargs.len()
+            {
+                for (vf, ca) in tfs.iter().zip(cargs.iter()) {
+                    if let Some(at) = self.quick_infer_expr_ty_ex(ca, default_nums) {
+                        self.sema.unify_type_expr(
+                            &vf.ty,
+                            at,
+                            &tpl.generics,
+                            &mut inf_types,
+                            &mut inf_consts,
+                            tpl.mod_id,
+                            None,
+                        );
+                    }
+                }
+            }
+        }
+        let egid = target_gid?;
+        let tpl = self.sema.generic_types[egid.0 as usize].clone();
+        let (_, mono_args) = self
+            .finalize_generic_bindings(
+                &tpl.name,
+                &tpl.generics,
+                &inf_types,
+                &inf_consts,
+                tpl.mod_id,
+                span,
+            )
+            .ok()?;
+        self.sema
+            .instantiate_generic_type_mono(egid, mono_args, span)
+            .ok()
+    }
+
+    fn blanket_fn_trait_method_closure_hint(
+        &mut self,
+        method: &str,
+        arg_count: usize,
+        expected: Option<TypeId>,
+    ) -> Option<(Vec<TypeId>, Option<TypeId>)> {
+        fn subst_self_assocs(te: &TypeExpr, assocs: &[(String, TypeExpr)]) -> TypeExpr {
+            let kind = match &te.kind {
+                TypeExprKind::Path { segs, args } => {
+                    if segs.len() == 2
+                        && segs[0] == "Self"
+                        && args.is_empty()
+                        && let Some((_, rep)) = assocs.iter().find(|(n, _)| n == &segs[1])
+                    {
+                        return rep.clone();
+                    }
+                    TypeExprKind::Path {
+                        segs: segs.clone(),
+                        args: args
+                            .iter()
+                            .map(|ga| match ga {
+                                GenericArg::Type(t) => {
+                                    GenericArg::Type(subst_self_assocs(t, assocs))
+                                }
+                                GenericArg::Const(c) => GenericArg::Const(c.clone()),
+                            })
+                            .collect(),
+                    }
+                }
+                TypeExprKind::Ref { mutable, inner } => TypeExprKind::Ref {
+                    mutable: *mutable,
+                    inner: Box::new(subst_self_assocs(inner, assocs)),
+                },
+                TypeExprKind::Tuple(es) => {
+                    TypeExprKind::Tuple(es.iter().map(|e| subst_self_assocs(e, assocs)).collect())
+                }
+                other => other.clone(),
+            };
+            TypeExpr {
+                kind,
+                span: te.span,
+            }
+        }
+        let n = self.sema.trait_impls.len();
+        for idx in 0..n {
+            let imp_ref = &self.sema.trait_impls[idx];
+            if imp_ref.resolved_target.is_some() {
+                continue;
+            }
+            let TypeExprKind::Path { segs, args } = &imp_ref.block.target.kind else {
+                continue;
+            };
+            if segs.len() != 1 || !args.is_empty() {
+                continue;
+            }
+            let pname = segs[0].as_str();
+            let Some(fb) = imp_ref.block.generics.iter().find_map(|g| match g {
+                GenericParam::Type {
+                    name,
+                    fn_bound: Some(fb),
+                    ..
+                } if name == pname => Some(fb.clone()),
+                _ => None,
+            }) else {
+                continue;
+            };
+            let imp = self.sema.trait_impls[idx].clone();
+            let Some((fdecl, _, fn_mod, _)) =
+                self.sema.lookup_trait_impl_or_default_method(&imp, method)
+            else {
+                continue;
+            };
+            if !matches!(fdecl.params.first(), Some(FnParam::SelfParam { .. }))
+                || fdecl.params.len() != arg_count + 1
+            {
+                continue;
+            }
+            let assocs: Vec<(String, TypeExpr)> = imp
+                .block
+                .items
+                .iter()
+                .filter_map(|it| match &it.kind {
+                    ItemKind::TypeAlias { name, ty, .. } => Some((name.clone(), ty.clone())),
+                    _ => None,
+                })
+                .collect();
+            let mut inf_types = BTreeMap::new();
+            let mut inf_consts = BTreeMap::new();
+            if let (Some(ret_te), Some(exp)) = (&fdecl.ret, expected) {
+                let sub_ret = subst_self_assocs(ret_te, &assocs);
+                self.sema.unify_type_expr(
+                    &sub_ret,
+                    exp,
+                    &imp.block.generics,
+                    &mut inf_types,
+                    &mut inf_consts,
+                    fn_mod,
+                    None,
+                );
+            }
+            let mut ptys = Vec::with_capacity(fb.params.len());
+            let mut ok = true;
+            for pte in &fb.params {
+                if let Some(pt) =
+                    self.try_resolve_under(pte, imp.mod_id, None, None, &inf_types, &inf_consts)
+                {
+                    ptys.push(pt);
+                } else {
+                    ok = false;
+                    break;
+                }
+            }
+            if !ok {
+                continue;
+            }
+            let ret_opt = fb.ret.as_deref().and_then(|rte| {
+                self.try_resolve_under(rte, imp.mod_id, None, None, &inf_types, &inf_consts)
+            });
+            return Some((ptys, ret_opt));
+        }
+        None
+    }
+
+    /// Infer the return type of `var.into_inner()` from its usage in `rem_stmts` / `tail`
+    /// (e.g. `if let Some(err) = errors.into_inner() { Err(err) }` or `(val, errors.into_inner())`).
+    fn infer_into_inner_usage_ty(
+        &mut self,
+        var: &str,
+        rem_stmts: &[Stmt],
+        tail: Option<&Expr>,
+        block_expected: Option<TypeId>,
+    ) -> Option<TypeId> {
+        let is_into_inner = |e: &Expr| -> bool {
+            matches!(
+                &e.kind,
+                ExprKind::MethodCall { receiver, method, args, ty_args }
+                    if method == "into_inner"
+                        && args.is_empty()
+                        && ty_args.is_empty()
+                        && is_var_path(receiver, var)
+            )
+        };
+        let check_expr_usage = |this: &mut Self, e: &Expr, exp: Option<TypeId>| -> Option<TypeId> {
+            if is_into_inner(e) {
+                return exp;
+            }
+            if let ExprKind::Tuple(es) = &e.kind
+                && let Some(et) = exp
+                && let TypeKind::Tuple(tt) = this.sema.types.get(et).clone()
+                && tt.elems.len() == es.len()
+            {
+                for (sub, &sub_ty) in es.iter().zip(tt.elems.iter()) {
+                    if is_into_inner(sub) {
+                        return Some(sub_ty);
+                    }
+                }
+            }
+            if let ExprKind::IfLet {
+                pat,
+                scrutinee,
+                then_blk,
+                ..
+            } = &e.kind
+                && is_into_inner(scrutinee)
+                && let PatKind::TupleStruct { path, elems, .. } = &pat.kind
+                && elems.len() == 1
+                && path.last().map(String::as_str) == Some("Some")
+                && let PatKind::Ident {
+                    name: bname,
+                    subpat: None,
+                    ..
+                } = &elems[0].kind
+                && let Some(inner_ty) =
+                    this.infer_local_hint(bname, &then_blk.stmts, then_blk.tail.as_deref(), exp)
+                && let Some(opt_gid) = this.sema.core_option_gid()
+            {
+                return this
+                    .sema
+                    .instantiate_generic_type_mono(opt_gid, vec![MonoArg::Type(inner_ty)], e.span)
+                    .ok();
+            }
+            None
+        };
+        for st in rem_stmts {
+            match &st.kind {
+                StmtKind::Expr { expr, .. } => {
+                    if let Some(t) = check_expr_usage(self, expr, None) {
+                        return Some(t);
+                    }
+                }
+                StmtKind::Let {
+                    ty, init: Some(ie), ..
+                } => {
+                    let ann = ty
+                        .as_ref()
+                        .filter(|te| !type_expr_has_infer(te))
+                        .and_then(|te| self.sema.resolve_type(te, self.mod_id, self.self_ty).ok());
+                    if let Some(t) = check_expr_usage(self, ie, ann) {
+                        return Some(t);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(t) = tail {
+            return check_expr_usage(self, t, block_expected);
         }
         None
     }

@@ -25,6 +25,7 @@ enum ConstControl {
 #[derive(Debug, Clone)]
 pub(crate) enum ConstVal {
     Unit,
+    UntypedNone,
     Int(i128),
     Float(f64),
     Bool(bool),
@@ -71,6 +72,16 @@ impl ConstVal {
         }
         match self {
             ConstVal::Unit => {}
+            ConstVal::UntypedNone => {
+                if let TypeKind::Enum(e) = types.get(ty)
+                    && let Some(v) = e
+                        .variants
+                        .iter()
+                        .find(|v| v.name == "None" && v.fields.is_empty())
+                {
+                    ConstVal::Int(v.discriminant).encode(types, e.tag_ty, base_offset, out, relocs);
+                }
+            }
             ConstVal::Bool(b) => {
                 out[0] = u8::from(*b);
             }
@@ -202,6 +213,7 @@ fn const_vals_equal(types: &TypeTable, a: &ConstVal, b: &ConstVal, ty: TypeId) -
         (ConstVal::Str(x), ConstVal::Str(y)) => x == y,
         (ConstVal::Bytes(x), ConstVal::Bytes(y)) => x == y,
         (ConstVal::Unit, ConstVal::Unit) => true,
+        (ConstVal::UntypedNone, ConstVal::UntypedNone) => true,
         (ConstVal::Aggregate { bytes: bx, .. }, ConstVal::Aggregate { bytes: by, .. }) => bx == by,
         _ => false,
     }

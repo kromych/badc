@@ -206,17 +206,64 @@ pub(super) fn expr_needs_inference_hint(e: &Expr) -> bool {
             ty_args,
             args,
             ..
-        } if (matches!(method.as_str(), "into" | "collect" | "try_into" | "parse")
-            && ty_args.is_empty()
+        } if (matches!(
+            method.as_str(),
+            "into" | "collect" | "try_into" | "parse" | "cast" | "as_chunks"
+        ) && ty_args.is_empty()
             && args.is_empty())
+            || (method == "collect"
+                && args.is_empty()
+                && expr_needs_inference_hint(receiver)
+                && ty_args
+                    .iter()
+                    .any(|ga| matches!(ga, GenericArg::Type(t) if type_expr_has_infer(t))))
             || (matches!(
                 method.as_str(),
-                "unwrap" | "expect" | "ok" | "unwrap_or" | "unwrap_or_default"
+                "unwrap"
+                    | "expect"
+                    | "ok"
+                    | "unwrap_or"
+                    | "unwrap_or_default"
+                    | "map_err"
+                    | "ok_or"
+                    | "ok_or_else"
+                    | "and_then"
+                    | "or_else"
+                    | "transpose"
+                    | "into_boxed_slice"
+                    | "into_iter"
+                    | "as_slice"
+                    | "as_mut_slice"
             ) && expr_needs_inference_hint(receiver))
-            || (ty_args.is_empty() && args.iter().any(expr_needs_inference_hint)) =>
+            || (matches!(
+                method.as_str(),
+                "map"
+                    | "zip"
+                    | "chain"
+                    | "filter"
+                    | "take"
+                    | "skip"
+                    | "rev"
+                    | "enumerate"
+                    | "cycle"
+                    | "peekable"
+                    | "fuse"
+            ) && (expr_needs_inference_hint(receiver)
+                || args.iter().any(expr_needs_inference_hint)))
+            || (ty_args.is_empty()
+                && !(method == "unwrap_or"
+                    && args.len() == 1
+                    && is_bare_none_path(&args[0])
+                    && !expr_needs_inference_hint(receiver))
+                && args.iter().any(expr_needs_inference_hint)) =>
         {
             true
         }
+        ExprKind::Index { base, .. } | ExprKind::Field { base, .. } => {
+            expr_needs_inference_hint(base)
+        }
+        ExprKind::Closure { body, .. } => expr_needs_inference_hint(body),
+        ExprKind::Try(inner) => expr_needs_inference_hint(inner),
         ExprKind::Cast { ty, .. } => type_expr_has_infer(ty),
         ExprKind::Call { callee, args } => {
             if let ExprKind::Path {
@@ -224,11 +271,14 @@ pub(super) fn expr_needs_inference_hint(e: &Expr) -> bool {
                 parent_ty_args,
                 ty_args,
             } = &callee.kind
-                && parent_ty_args.is_empty()
+                && (parent_ty_args.is_empty()
+                    || parent_ty_args
+                        .iter()
+                        .any(|ga| matches!(ga, GenericArg::Type(t) if type_expr_has_infer(t))))
                 && ty_args.is_empty()
                 && segs.last().is_some_and(|s| match s.as_str() {
                     "Some" | "Ok" | "Err" | "default" | "null" | "null_mut" | "zeroed"
-                    | "transmute" => true,
+                    | "transmute" | "uninit" => true,
                     "new" | "with_capacity" => !matches!(
                         segs.len()
                             .checked_sub(2)
@@ -250,16 +300,48 @@ pub(super) fn expr_needs_inference_hint(e: &Expr) -> bool {
         } => {
             parent_ty_args.is_empty()
                 && ty_args.is_empty()
-                && segs
-                    .last()
-                    .and_then(|s| s.chars().next())
-                    .is_some_and(|c| c.is_ascii_uppercase())
+                && (segs.last().is_some_and(|s| {
+                    s.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+                        && s.bytes().any(|b| b.is_ascii_lowercase())
+                }) || (segs.len() >= 2
+                    && segs[segs.len() - 2]
+                        .chars()
+                        .next()
+                        .is_some_and(|c| c.is_ascii_uppercase())
+                    && matches!(
+                        segs.last().map(String::as_str),
+                        Some("from" | "try_from" | "into" | "try_into" | "default" | "new")
+                    )))
         }
         ExprKind::Block { block, .. } => block.tail.as_deref().is_some_and(|t| {
             is_var_path(t, "__v")
                 || is_var_path(t, "__vec_lit")
                 || is_var_path(t, "__vec_buf")
                 || expr_needs_inference_hint(t)
+                || (if let ExprKind::Path {
+                    segs,
+                    parent_ty_args,
+                    ty_args,
+                } = &t.kind
+                    && segs.len() == 1
+                    && parent_ty_args.is_empty()
+                    && ty_args.is_empty()
+                {
+                    let vname = &segs[0];
+                    block.stmts.iter().any(|st| {
+                        matches!(
+                            &st.kind,
+                            StmtKind::Let {
+                                pat: Pat { kind: PatKind::Ident { name, .. }, .. },
+                                ty: None,
+                                init: Some(ie),
+                                ..
+                            } if name == vname && expr_needs_inference_hint(ie)
+                        )
+                    })
+                } else {
+                    false
+                })
         }),
         ExprKind::StructLit { fields, .. } => {
             fields.iter().any(|(_, e)| expr_needs_inference_hint(e))
@@ -320,19 +402,167 @@ pub(in crate::rust::sema) fn type_expr_has_infer(te: &TypeExpr) -> bool {
     }
 }
 
+pub(super) fn expr_mentions_ident(expr: &Expr, name: &str) -> bool {
+    match &expr.kind {
+        ExprKind::Path { segs, .. } => segs.first().is_some_and(|s| s == name),
+        ExprKind::Unary { expr: inner, .. }
+        | ExprKind::Cast { expr: inner, .. }
+        | ExprKind::Field { base: inner, .. }
+        | ExprKind::Try(inner)
+        | ExprKind::Return { value: Some(inner) }
+        | ExprKind::Break {
+            value: Some(inner), ..
+        } => expr_mentions_ident(inner, name),
+        ExprKind::Binary { lhs, rhs, .. }
+        | ExprKind::Assign { lhs, rhs }
+        | ExprKind::CompoundAssign { lhs, rhs, .. }
+        | ExprKind::AssertEq { lhs, rhs, .. } => {
+            expr_mentions_ident(lhs, name) || expr_mentions_ident(rhs, name)
+        }
+        ExprKind::Call { callee, args } => {
+            expr_mentions_ident(callee, name) || args.iter().any(|a| expr_mentions_ident(a, name))
+        }
+        ExprKind::MethodCall { receiver, args, .. } => {
+            expr_mentions_ident(receiver, name) || args.iter().any(|a| expr_mentions_ident(a, name))
+        }
+        ExprKind::Index { base, index } => {
+            expr_mentions_ident(base, name) || expr_mentions_ident(index, name)
+        }
+        ExprKind::Range { start, end, .. } => {
+            start
+                .as_deref()
+                .is_some_and(|s| expr_mentions_ident(s, name))
+                || end.as_deref().is_some_and(|e| expr_mentions_ident(e, name))
+        }
+        ExprKind::Tuple(es) | ExprKind::Array(es) => {
+            es.iter().any(|e| expr_mentions_ident(e, name))
+        }
+        ExprKind::ArrayRepeat { value, count } => {
+            expr_mentions_ident(value, name) || expr_mentions_ident(count, name)
+        }
+        ExprKind::StructLit { fields, base, .. } => {
+            fields.iter().any(|(_, e)| expr_mentions_ident(e, name))
+                || base
+                    .as_deref()
+                    .is_some_and(|b| expr_mentions_ident(b, name))
+        }
+        ExprKind::Closure { params, body, .. } => {
+            !params.iter().any(|p| pat_binds_name(&p.pat, name)) && expr_mentions_ident(body, name)
+        }
+        ExprKind::Block { block, .. } | ExprKind::Loop { body: block, .. } => {
+            block_mentions_ident(block, name)
+        }
+        ExprKind::If {
+            cond,
+            then_blk,
+            else_expr,
+        } => {
+            expr_mentions_ident(cond, name)
+                || block_mentions_ident(then_blk, name)
+                || else_expr
+                    .as_deref()
+                    .is_some_and(|e| expr_mentions_ident(e, name))
+        }
+        ExprKind::IfLet {
+            pat,
+            scrutinee,
+            then_blk,
+            else_expr,
+        } => {
+            expr_mentions_ident(scrutinee, name)
+                || (!pat_binds_name(pat, name) && block_mentions_ident(then_blk, name))
+                || else_expr
+                    .as_deref()
+                    .is_some_and(|e| expr_mentions_ident(e, name))
+        }
+        ExprKind::While { cond, body, .. } => {
+            expr_mentions_ident(cond, name) || block_mentions_ident(body, name)
+        }
+        ExprKind::WhileLet {
+            pat,
+            scrutinee,
+            body,
+            ..
+        } => {
+            expr_mentions_ident(scrutinee, name)
+                || (!pat_binds_name(pat, name) && block_mentions_ident(body, name))
+        }
+        ExprKind::For {
+            pat, iter, body, ..
+        } => {
+            expr_mentions_ident(iter, name)
+                || (!pat_binds_name(pat, name) && block_mentions_ident(body, name))
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            expr_mentions_ident(scrutinee, name)
+                || arms.iter().any(|a| {
+                    !pat_binds_name(&a.pat, name)
+                        && (a
+                            .guard
+                            .as_ref()
+                            .is_some_and(|g| expr_mentions_ident(g, name))
+                            || expr_mentions_ident(&a.body, name))
+                })
+        }
+        ExprKind::FormatPrint { args, .. } | ExprKind::Panic { args, .. } => {
+            args.iter().any(|a| expr_mentions_ident(a, name))
+        }
+        ExprKind::FormatWrite { target, args, .. } => {
+            expr_mentions_ident(target, name) || args.iter().any(|a| expr_mentions_ident(a, name))
+        }
+        _ => false,
+    }
+}
+
+fn block_mentions_ident(block: &Block, name: &str) -> bool {
+    for st in &block.stmts {
+        match &st.kind {
+            StmtKind::Let {
+                pat,
+                init,
+                else_blk,
+                ..
+            } => {
+                if init.as_ref().is_some_and(|e| expr_mentions_ident(e, name))
+                    || else_blk
+                        .as_ref()
+                        .is_some_and(|b| block_mentions_ident(b, name))
+                {
+                    return true;
+                }
+                if pat_binds_name(pat, name) {
+                    return false;
+                }
+            }
+            StmtKind::Expr { expr, .. } => {
+                if expr_mentions_ident(expr, name) {
+                    return true;
+                }
+            }
+            StmtKind::Item(_) => {}
+        }
+    }
+    block
+        .tail
+        .as_deref()
+        .is_some_and(|t| expr_mentions_ident(t, name))
+}
+
 pub(super) fn type_expr_mentions_ident(te: &TypeExpr, ident: &str) -> bool {
     match &te.kind {
         TypeExprKind::Path { segs, args } => {
             segs.first().is_some_and(|s| s == ident)
                 || args.iter().any(|a| match a {
                     GenericArg::Type(t) => type_expr_mentions_ident(t, ident),
-                    GenericArg::Const(_) => false,
+                    GenericArg::Const(ce) => is_var_path(ce, ident),
                 })
         }
         TypeExprKind::Ref { inner, .. }
         | TypeExprKind::Ptr { inner, .. }
         | TypeExprKind::Slice(inner) => type_expr_mentions_ident(inner, ident),
-        TypeExprKind::Array(el, _) => type_expr_mentions_ident(el, ident),
+        TypeExprKind::Array(el, len_e) => {
+            type_expr_mentions_ident(el, ident) || is_var_path(len_e, ident)
+        }
         TypeExprKind::Tuple(es) => es.iter().any(|e| type_expr_mentions_ident(e, ident)),
         TypeExprKind::FnPtr { params, ret, .. } => {
             params.iter().any(|p| type_expr_mentions_ident(p, ident))
@@ -367,8 +597,17 @@ pub(super) fn type_expr_mentions_ident(te: &TypeExpr, ident: &str) -> bool {
                             .is_some_and(|r| type_expr_mentions_ident(r, ident))
                 })
         }
-        TypeExprKind::Qualified { self_ty, args, .. } => {
+        TypeExprKind::Qualified {
+            self_ty,
+            trait_args,
+            args,
+            ..
+        } => {
             type_expr_mentions_ident(self_ty, ident)
+                || trait_args.iter().any(|a| match a {
+                    GenericArg::Type(t) => type_expr_mentions_ident(t, ident),
+                    GenericArg::Const(_) => false,
+                })
                 || args.iter().any(|a| match a {
                     GenericArg::Type(t) => type_expr_mentions_ident(t, ident),
                     GenericArg::Const(_) => false,
@@ -427,10 +666,12 @@ pub(super) fn subst_param_assoc_in_type_expr(
         TypeExprKind::Qualified {
             self_ty,
             trait_path,
+            trait_args,
             assoc,
             args,
         } => {
             if args.is_empty()
+                && trait_args.is_empty()
                 && matches!(
                     &self_ty.kind,
                     TypeExprKind::Path { segs, args: sa }
@@ -444,6 +685,15 @@ pub(super) fn subst_param_assoc_in_type_expr(
                 kind: TypeExprKind::Qualified {
                     self_ty: Box::new(subst_param_assoc_in_type_expr(self_ty, pname, assoc_map)),
                     trait_path: trait_path.clone(),
+                    trait_args: trait_args
+                        .iter()
+                        .map(|a| match a {
+                            GenericArg::Type(t) => GenericArg::Type(
+                                subst_param_assoc_in_type_expr(t, pname, assoc_map),
+                            ),
+                            other => other.clone(),
+                        })
+                        .collect(),
                     assoc: assoc.clone(),
                     args: args
                         .iter()
@@ -553,9 +803,17 @@ pub(super) fn replace_self_type_expr(te: &TypeExpr, self_te: &TypeExpr) -> TypeE
         TypeExprKind::Qualified {
             self_ty,
             trait_path,
+            trait_args,
             assoc,
             args,
         } => {
+            let new_targs = trait_args
+                .iter()
+                .map(|a| match a {
+                    GenericArg::Type(t) => GenericArg::Type(replace_self_type_expr(t, self_te)),
+                    GenericArg::Const(e) => GenericArg::Const(e.clone()),
+                })
+                .collect();
             let new_args = args
                 .iter()
                 .map(|a| match a {
@@ -566,6 +824,7 @@ pub(super) fn replace_self_type_expr(te: &TypeExpr, self_te: &TypeExpr) -> TypeE
             TypeExprKind::Qualified {
                 self_ty: Box::new(replace_self_type_expr(self_ty, self_te)),
                 trait_path: trait_path.clone(),
+                trait_args: new_targs,
                 assoc: assoc.clone(),
                 args: new_args,
             }
@@ -617,7 +876,33 @@ pub(super) fn replace_self_type_expr(te: &TypeExpr, self_te: &TypeExpr) -> TypeE
                 .as_ref()
                 .map(|r| Box::new(replace_self_type_expr(r, self_te))),
         }),
-        TypeExprKind::ImplTrait(bs) => TypeExprKind::ImplTrait(bs.clone()),
+        TypeExprKind::ImplTrait {
+            bounds,
+            bound_args,
+            assoc_bounds,
+        } => TypeExprKind::ImplTrait {
+            bounds: bounds.clone(),
+            bound_args: bound_args
+                .iter()
+                .map(|(p, args)| {
+                    (
+                        p.clone(),
+                        args.iter()
+                            .map(|ga| match ga {
+                                GenericArg::Type(t) => {
+                                    GenericArg::Type(replace_self_type_expr(t, self_te))
+                                }
+                                GenericArg::Const(c) => GenericArg::Const(c.clone()),
+                            })
+                            .collect(),
+                    )
+                })
+                .collect(),
+            assoc_bounds: assoc_bounds
+                .iter()
+                .map(|(p, n, t)| (p.clone(), n.clone(), replace_self_type_expr(t, self_te)))
+                .collect(),
+        },
         TypeExprKind::DynTrait {
             path,
             args,

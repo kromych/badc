@@ -175,6 +175,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         } else {
             let v = if ret_ty == TY_F32 {
                 self.b.mark_f32(call_v)
+            } else if self.types().is_int(ret_ty) || ret_ty == TY_BOOL {
+                self.normalize_int(call_v, ret_ty)
             } else {
                 call_v
             };

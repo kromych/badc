@@ -79,7 +79,21 @@ impl<'a> BodyChecker<'a> {
             let hl = self.coerce_expr(hl, hr.ty)?;
             (hl, hr)
         } else {
-            let l_exp = if is_cmp { None } else { expected };
+            let l_exp = if is_cmp {
+                if let ExprKind::MethodCall { method, args, .. } = &lhs.kind
+                    && args.is_empty()
+                    && matches!(
+                        method.as_str(),
+                        "borrow" | "borrow_mut" | "as_ref" | "as_mut" | "into"
+                    )
+                {
+                    self.quick_infer_expr_ty(rhs)
+                } else {
+                    None
+                }
+            } else {
+                expected.filter(|&t| self.sema.types.is_numeric(t) || t == TY_BOOL)
+            };
             let mut hl = self.check_expr(lhs, l_exp)?;
             if !is_cmp
                 && let TypeKind::Ref { inner, .. } = self.sema.types.get(hl.ty).clone()
@@ -219,7 +233,12 @@ impl<'a> BodyChecker<'a> {
                     self.sema
                         .types
                         .get(self.sema.types.deref_inner(hl.ty).unwrap_or(hl.ty)),
-                    TypeKind::Struct(_) | TypeKind::Union(_) | TypeKind::Enum(_)
+                    TypeKind::Struct(_)
+                        | TypeKind::Union(_)
+                        | TypeKind::Enum(_)
+                        | TypeKind::Array { .. }
+                        | TypeKind::Slice(_)
+                        | TypeKind::Str
                 )
                 && let Some(call) = self.try_dispatch_cmp_trait(op, hl.clone(), hr.clone(), span)?
             {
@@ -798,7 +817,11 @@ impl<'a> BodyChecker<'a> {
                 ),
                 _ => false,
             };
-            if !is_builtin
+            let custom_idx = !is_builtin
+                || self
+                    .quick_infer_expr_ty(index)
+                    .is_some_and(|it| !self.sema.types.is_int(it));
+            if custom_idx
                 && let Some(indexed) = self.try_call_index_trait(hb, index, true, lhs.span)?
             {
                 return Ok(indexed);
@@ -949,6 +972,13 @@ impl<'a> BodyChecker<'a> {
                 .find_trait_impl_method(target_ty, method_name, Some(tid));
         }
         let Some((impl_idx, impl_subst, fdecl, fattrs, fn_mod, fn_file)) = found else {
+            // Try derefing slice-backed containers (e.g. `Vec<T>` -> `[T]` for `impl Index<PatternID> for [T]`).
+            let unwrapped = self.unwrap_indexable_container(cur.clone(), mutable, span);
+            if unwrapped.ty != cur.ty
+                && let Some(res) = self.try_call_index_trait(unwrapped, idx_expr, mutable, span)?
+            {
+                return Ok(Some(res));
+            }
             if mutable {
                 return self.try_call_index_trait(cur, idx_expr, false, span);
             }
@@ -1097,19 +1127,35 @@ impl<'a> BodyChecker<'a> {
         span: Span,
     ) -> Result<Option<(HirExpr, TypeId)>, RustError> {
         let ty = recv.ty;
-        if self.sema.types.deref_inner(ty).is_some()
-            || self.sema.box_inner_ty(ty).is_some()
-            || self.sema.rc_inner_ty(ty).is_some()
-            || self.sema.vec_elem_ty(ty).is_some()
-            || self.sema.is_string_ty(ty)
-        {
-            return Ok(None);
-        }
-        if mutable
+        let (target_ty, allow_mut) = match self.sema.types.get(ty).clone() {
+            TypeKind::Ref {
+                mutable: rmut,
+                inner,
+            } if self.sema.types.is_unsized(inner)
+                && !matches!(
+                    self.sema.types.get(inner),
+                    TypeKind::Str | TypeKind::Slice(_) | TypeKind::DynTrait(_)
+                ) =>
+            {
+                (inner, mutable && rmut)
+            }
+            _ => {
+                if self.sema.types.deref_inner(ty).is_some()
+                    || self.sema.box_inner_ty(ty).is_some()
+                    || self.sema.rc_inner_ty(ty).is_some()
+                    || self.sema.vec_elem_ty(ty).is_some()
+                    || self.sema.is_string_ty(ty)
+                {
+                    return Ok(None);
+                }
+                (ty, mutable)
+            }
+        };
+        if allow_mut
             && let Some(dmtid) = self.sema.core_trait_id("ops", "DerefMut")
             && let Some((impl_idx, impl_subst, fdecl, fattrs, fn_mod, fn_file)) = self
                 .sema
-                .find_trait_impl_method(ty, "deref_mut", Some(dmtid))
+                .find_trait_impl_method(target_ty, "deref_mut", Some(dmtid))
         {
             let impl_generics = self.sema.trait_impls[impl_idx].block.generics.clone();
             let call = self.call_generic_fn_or_method(
@@ -1119,7 +1165,7 @@ impl<'a> BodyChecker<'a> {
                 },
                 fn_mod,
                 fn_file,
-                Some(ty),
+                Some(target_ty),
                 &impl_generics,
                 Some(&impl_subst),
                 &fdecl,
@@ -1130,14 +1176,15 @@ impl<'a> BodyChecker<'a> {
                 None,
                 span,
             )?;
-            if let Some(target_ty) = self.sema.types.deref_inner(call.ty) {
-                return Ok(Some((call, target_ty)));
+            if let Some(deref_target) = self.sema.types.deref_inner(call.ty) {
+                return Ok(Some((call, deref_target)));
             }
             return Ok(None);
         }
         if let Some(dtid) = self.sema.core_trait_id("ops", "Deref")
-            && let Some((impl_idx, impl_subst, fdecl, fattrs, fn_mod, fn_file)) =
-                self.sema.find_trait_impl_method(ty, "deref", Some(dtid))
+            && let Some((impl_idx, impl_subst, fdecl, fattrs, fn_mod, fn_file)) = self
+                .sema
+                .find_trait_impl_method(target_ty, "deref", Some(dtid))
         {
             let impl_generics = self.sema.trait_impls[impl_idx].block.generics.clone();
             let call = self.call_generic_fn_or_method(
@@ -1147,7 +1194,7 @@ impl<'a> BodyChecker<'a> {
                 },
                 fn_mod,
                 fn_file,
-                Some(ty),
+                Some(target_ty),
                 &impl_generics,
                 Some(&impl_subst),
                 &fdecl,
@@ -1158,8 +1205,8 @@ impl<'a> BodyChecker<'a> {
                 None,
                 span,
             )?;
-            if let Some(target_ty) = self.sema.types.deref_inner(call.ty) {
-                return Ok(Some((call, target_ty)));
+            if let Some(deref_target) = self.sema.types.deref_inner(call.ty) {
+                return Ok(Some((call, deref_target)));
             }
         }
         Ok(None)

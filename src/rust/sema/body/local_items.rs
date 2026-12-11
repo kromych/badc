@@ -70,10 +70,11 @@ impl<'a> BodyChecker<'a> {
                 for (si, item) in flat_items.iter().enumerate() {
                     if let ItemKind::Struct(s) = &item.kind
                         && s.generics.is_empty()
-                        && !self
-                            .sema
-                            .local_item_types
-                            .contains_key(&(self.file, s.span))
+                        && !self.sema.local_item_types.contains_key(&(
+                            self.file,
+                            s.span,
+                            s.name.clone(),
+                        ))
                     {
                         let repr = crate::rust::sema::parse_repr_attrs(&item.attrs);
                         let tid = self.sema.types.push(TypeKind::Struct(StructType {
@@ -84,7 +85,9 @@ impl<'a> BodyChecker<'a> {
                             size: 0,
                             align: 1,
                         }));
-                        self.sema.local_item_types.insert((self.file, s.span), tid);
+                        self.sema
+                            .local_item_types
+                            .insert((self.file, s.span, s.name.clone()), tid);
                         let prev = self.sema.modules[self.mod_id]
                             .types
                             .insert(s.name.clone(), tid);
@@ -314,7 +317,9 @@ impl<'a> BodyChecker<'a> {
             }
             ItemKind::Struct(s) if s.generics.is_empty() => {
                 let ty_id = if let Some(&cached) =
-                    self.sema.local_item_types.get(&(self.file, s.span))
+                    self.sema
+                        .local_item_types
+                        .get(&(self.file, s.span, s.name.clone()))
                 {
                     cached
                 } else {
@@ -346,7 +351,9 @@ impl<'a> BodyChecker<'a> {
                         size,
                         align,
                     }));
-                    self.sema.local_item_types.insert((self.file, s.span), tid);
+                    self.sema
+                        .local_item_types
+                        .insert((self.file, s.span, s.name.clone()), tid);
                     if crate::rust::sema::has_derive(&item.attrs, "PartialEq")
                         || crate::rust::sema::has_derive(&item.attrs, "Eq")
                     {
@@ -371,85 +378,90 @@ impl<'a> BodyChecker<'a> {
                 }
             }
             ItemKind::Enum(e) if e.generics.is_empty() => {
-                let ty_id =
-                    if let Some(&cached) = self.sema.local_item_types.get(&(self.file, e.span)) {
-                        cached
-                    } else {
-                        let repr = crate::rust::sema::parse_repr_attrs(&item.attrs);
-                        let mut vlist = Vec::new();
-                        let disc_ty = repr
-                            .int_tag
-                            .map(|k| self.sema.types.int_type(k))
-                            .unwrap_or(TY_ISIZE);
-                        let mut next_disc: i128 = 0;
-                        for v in &e.variants {
-                            let disc = if let Some(de) = &v.discriminant {
-                                let (cv, _) = self.sema.eval_const_expr(
-                                    de,
-                                    Some(disc_ty),
-                                    self.mod_id,
-                                    self.self_ty,
-                                )?;
-                                cv.as_i128().unwrap_or(next_disc)
-                            } else {
-                                next_disc
-                            };
-                            next_disc = disc.wrapping_add(1);
-                            let mut vfields = Vec::new();
-                            let is_tuple = matches!(v.kind, StructKind::Tuple(_));
-                            match &v.kind {
-                                StructKind::Unit => {}
-                                StructKind::Tuple(tfs) => {
-                                    for (i, tf) in tfs.iter().enumerate() {
-                                        let ft = self.sema.resolve_type(
-                                            &tf.ty,
-                                            self.mod_id,
-                                            self.self_ty,
-                                        )?;
-                                        vfields.push((format!("{i}"), ft));
-                                    }
-                                }
-                                StructKind::Named(nfs) => {
-                                    for nf in nfs {
-                                        let ft = self.sema.resolve_type(
-                                            &nf.ty,
-                                            self.mod_id,
-                                            self.self_ty,
-                                        )?;
-                                        vfields.push((nf.name.clone(), ft));
-                                    }
+                let ty_id = if let Some(&cached) =
+                    self.sema
+                        .local_item_types
+                        .get(&(self.file, e.span, e.name.clone()))
+                {
+                    cached
+                } else {
+                    let repr = crate::rust::sema::parse_repr_attrs(&item.attrs);
+                    let mut vlist = Vec::new();
+                    let disc_ty = repr
+                        .int_tag
+                        .map(|k| self.sema.types.int_type(k))
+                        .unwrap_or(TY_ISIZE);
+                    let mut next_disc: i128 = 0;
+                    for v in &e.variants {
+                        let disc = if let Some(de) = &v.discriminant {
+                            let (cv, _) = self.sema.eval_const_expr(
+                                de,
+                                Some(disc_ty),
+                                self.mod_id,
+                                self.self_ty,
+                            )?;
+                            cv.as_i128().unwrap_or(next_disc)
+                        } else {
+                            next_disc
+                        };
+                        next_disc = disc.wrapping_add(1);
+                        let mut vfields = Vec::new();
+                        let is_tuple = matches!(v.kind, StructKind::Tuple(_));
+                        match &v.kind {
+                            StructKind::Unit => {}
+                            StructKind::Tuple(tfs) => {
+                                for (i, tf) in tfs.iter().enumerate() {
+                                    let ft = self.sema.resolve_type(
+                                        &tf.ty,
+                                        self.mod_id,
+                                        self.self_ty,
+                                    )?;
+                                    vfields.push((format!("{i}"), ft));
                                 }
                             }
-                            vlist.push((v.name.clone(), disc, is_tuple, vfields));
+                            StructKind::Named(nfs) => {
+                                for nf in nfs {
+                                    let ft = self.sema.resolve_type(
+                                        &nf.ty,
+                                        self.mod_id,
+                                        self.self_ty,
+                                    )?;
+                                    vfields.push((nf.name.clone(), ft));
+                                }
+                            }
                         }
-                        let lay = self.sema.layout_enum(repr, &vlist);
-                        let tid = self.sema.types.push(TypeKind::Enum(EnumType {
-                            name: e.name.clone(),
-                            repr,
-                            tag_ty: lay.tag_ty,
-                            has_payload: lay.has_payload,
-                            payload_offset: lay.payload_offset,
-                            variants: lay.variants,
-                            size: lay.size,
-                            align: lay.align,
-                        }));
-                        self.sema.local_item_types.insert((self.file, e.span), tid);
-                        if crate::rust::sema::has_derive(&item.attrs, "PartialEq")
-                            || crate::rust::sema::has_derive(&item.attrs, "Eq")
-                        {
-                            self.sema.derived_partial_eq.insert(tid);
-                        }
-                        if !item.attrs.is_empty() {
-                            self.sema.synthesize_derives_for(
-                                self.mod_id,
-                                self.file,
-                                &item.attrs,
-                                &crate::rust::sema::derive::DeriveDecl::Enum(e.clone()),
-                                Some(tid),
-                            );
-                        }
-                        tid
-                    };
+                        vlist.push((v.name.clone(), disc, is_tuple, vfields));
+                    }
+                    let lay = self.sema.layout_enum(repr, &vlist);
+                    let tid = self.sema.types.push(TypeKind::Enum(EnumType {
+                        name: e.name.clone(),
+                        repr,
+                        tag_ty: lay.tag_ty,
+                        has_payload: lay.has_payload,
+                        payload_offset: lay.payload_offset,
+                        variants: lay.variants,
+                        size: lay.size,
+                        align: lay.align,
+                    }));
+                    self.sema
+                        .local_item_types
+                        .insert((self.file, e.span, e.name.clone()), tid);
+                    if crate::rust::sema::has_derive(&item.attrs, "PartialEq")
+                        || crate::rust::sema::has_derive(&item.attrs, "Eq")
+                    {
+                        self.sema.derived_partial_eq.insert(tid);
+                    }
+                    if !item.attrs.is_empty() {
+                        self.sema.synthesize_derives_for(
+                            self.mod_id,
+                            self.file,
+                            &item.attrs,
+                            &crate::rust::sema::derive::DeriveDecl::Enum(e.clone()),
+                            Some(tid),
+                        );
+                    }
+                    tid
+                };
                 let prev = self.sema.modules[self.mod_id]
                     .types
                     .insert(e.name.clone(), ty_id);
@@ -458,36 +470,41 @@ impl<'a> BodyChecker<'a> {
                 }
             }
             ItemKind::Union(u) if u.generics.is_empty() => {
-                let ty_id =
-                    if let Some(&cached) = self.sema.local_item_types.get(&(self.file, u.span)) {
-                        cached
-                    } else {
-                        let repr = crate::rust::sema::parse_repr_attrs(&item.attrs);
-                        let mut flist = Vec::with_capacity(u.fields.len());
-                        for nf in &u.fields {
-                            let ft = self.sema.resolve_type(&nf.ty, self.mod_id, self.self_ty)?;
-                            flist.push((nf.name.clone(), ft));
-                        }
-                        let (fields, size, align) = self.sema.types.layout_union(&flist, repr);
-                        let tid = self.sema.types.push(TypeKind::Union(UnionType {
-                            name: u.name.clone(),
-                            repr,
-                            fields,
-                            size,
-                            align,
-                        }));
-                        self.sema.local_item_types.insert((self.file, u.span), tid);
-                        if crate::rust::sema::has_derive(&item.attrs, "Clone") {
-                            self.sema.synthesize_derives_for(
-                                self.mod_id,
-                                self.file,
-                                &item.attrs,
-                                &crate::rust::sema::derive::DeriveDecl::Union(u.clone()),
-                                Some(tid),
-                            );
-                        }
-                        tid
-                    };
+                let ty_id = if let Some(&cached) =
+                    self.sema
+                        .local_item_types
+                        .get(&(self.file, u.span, u.name.clone()))
+                {
+                    cached
+                } else {
+                    let repr = crate::rust::sema::parse_repr_attrs(&item.attrs);
+                    let mut flist = Vec::with_capacity(u.fields.len());
+                    for nf in &u.fields {
+                        let ft = self.sema.resolve_type(&nf.ty, self.mod_id, self.self_ty)?;
+                        flist.push((nf.name.clone(), ft));
+                    }
+                    let (fields, size, align) = self.sema.types.layout_union(&flist, repr);
+                    let tid = self.sema.types.push(TypeKind::Union(UnionType {
+                        name: u.name.clone(),
+                        repr,
+                        fields,
+                        size,
+                        align,
+                    }));
+                    self.sema
+                        .local_item_types
+                        .insert((self.file, u.span, u.name.clone()), tid);
+                    if crate::rust::sema::has_derive(&item.attrs, "Clone") {
+                        self.sema.synthesize_derives_for(
+                            self.mod_id,
+                            self.file,
+                            &item.attrs,
+                            &crate::rust::sema::derive::DeriveDecl::Union(u.clone()),
+                            Some(tid),
+                        );
+                    }
+                    tid
+                };
                 let prev = self.sema.modules[self.mod_id]
                     .types
                     .insert(u.name.clone(), ty_id);
@@ -614,6 +631,15 @@ impl<'a> BodyChecker<'a> {
                     r.push((name.clone(), prev));
                 }
             }
+            ItemKind::Impl(imp) if imp.trait_path.is_none() && !imp.generics.is_empty() => {
+                self.sema
+                    .generic_impls
+                    .push(crate::rust::sema::generics::GenericImplTemplate {
+                        mod_id: self.mod_id,
+                        file: self.file,
+                        block: imp.clone(),
+                    });
+            }
             ItemKind::Impl(imp) if imp.trait_path.is_none() && imp.generics.is_empty() => {
                 let target_ty = self
                     .sema
@@ -621,22 +647,16 @@ impl<'a> BodyChecker<'a> {
                 for sub in &imp.items {
                     match &sub.kind {
                         ItemKind::Fn(f) if f.generics.is_empty() => {
-                            if !self
-                                .sema
+                            let fid = self.sema.register_local_fn(
+                                self.mod_id,
+                                self.file,
+                                Some(target_ty),
+                                f,
+                                &sub.attrs,
+                            )?;
+                            self.sema
                                 .inherent_methods
-                                .contains_key(&(target_ty, f.name.clone()))
-                            {
-                                let fid = self.sema.register_local_fn(
-                                    self.mod_id,
-                                    self.file,
-                                    Some(target_ty),
-                                    f,
-                                    &sub.attrs,
-                                )?;
-                                self.sema
-                                    .inherent_methods
-                                    .insert((target_ty, f.name.clone()), fid);
-                            }
+                                .insert((target_ty, f.name.clone()), fid);
                         }
                         ItemKind::Const(_) => {}
                         _ => {}
@@ -793,6 +813,43 @@ impl<'a> BodyChecker<'a> {
                     .insert(name.clone(), sub_id);
                 if let Some(r) = self.local_submod_restores.last_mut() {
                     r.push((name.clone(), prev));
+                }
+            }
+            ItemKind::Mod { name, items: None } => {
+                let path_attr = item.attrs.iter().find_map(|a| {
+                    if a.path.len() == 1
+                        && a.path[0] == "path"
+                        && let AttrArgs::EqStr(s) = &a.args
+                    {
+                        Some(s.clone())
+                    } else {
+                        None
+                    }
+                });
+                let found_cfid = path_attr
+                    .as_deref()
+                    .and_then(|ep| {
+                        self.sema
+                            .config
+                            .child_files
+                            .get(&(self.file, format!("{name}#path={ep}")))
+                    })
+                    .or_else(|| self.sema.config.child_files.get(&(self.file, name.clone())))
+                    .copied();
+                if let Some(cfid) = found_cfid {
+                    let child_items = self.sema.files[cfid.0 as usize].ast.items.clone();
+                    let sub_id = self.sema.populate_inline_local_mod(
+                        self.mod_id,
+                        cfid,
+                        name,
+                        &child_items,
+                    )?;
+                    let prev = self.sema.modules[self.mod_id]
+                        .submodules
+                        .insert(name.clone(), sub_id);
+                    if let Some(r) = self.local_submod_restores.last_mut() {
+                        r.push((name.clone(), prev));
+                    }
                 }
             }
             ItemKind::Use(tree) => {

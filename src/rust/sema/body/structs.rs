@@ -764,17 +764,108 @@ impl<'a> BodyChecker<'a> {
         }
 
         // 2. Generic struct, union, or type alias literal: `Pair { a: 1, b: 2 }` / `Pair::<i32, f64> { ... }`.
-        if let Some(gid) = self.sema.resolve_generic_type_path(path, self.mod_id) {
-            let tpl = self.sema.generic_types[gid.0 as usize].clone();
-            if matches!(tpl.kind, GenericTypeKind::Alias(_)) {
-                let ty = self.sema.instantiate_generic_type(
-                    gid,
-                    ty_args,
-                    self.mod_id,
-                    self.self_ty,
-                    span,
-                )?;
-                return self.check_concrete_struct_or_union_lit(ty, fields, base, span);
+        if let Some(mut gid) = self.sema.resolve_generic_type_path(path, self.mod_id) {
+            let mut tpl = self.sema.generic_types[gid.0 as usize].clone();
+            let mut inf_types = BTreeMap::new();
+            let mut inf_consts = BTreeMap::new();
+            if let GenericTypeKind::Alias(alias_te) = &tpl.kind {
+                if !ty_args.is_empty() || tpl.generics.is_empty() {
+                    let ty = self.sema.instantiate_generic_type(
+                        gid,
+                        ty_args,
+                        self.mod_id,
+                        self.self_ty,
+                        span,
+                    )?;
+                    return self.check_concrete_struct_or_union_lit(ty, fields, base, span);
+                }
+                if let Some(exp) = expected {
+                    let mut a_types = BTreeMap::new();
+                    let mut a_consts = BTreeMap::new();
+                    self.sema.unify_type_expr(
+                        alias_te,
+                        exp,
+                        &tpl.generics,
+                        &mut a_types,
+                        &mut a_consts,
+                        tpl.mod_id,
+                        self.self_ty,
+                    );
+                    if let Ok((_, mono_args)) = self.finalize_generic_bindings(
+                        &tpl.name,
+                        &tpl.generics,
+                        &a_types,
+                        &a_consts,
+                        tpl.mod_id,
+                        span,
+                    ) && let Ok(ty) = self
+                        .sema
+                        .instantiate_generic_type_mono(gid, mono_args, span)
+                    {
+                        return self.check_concrete_struct_or_union_lit(ty, fields, base, span);
+                    }
+                }
+                // Unwrap generic type alias to its underlying generic struct/union,
+                // preserving any concrete arguments fixed by the alias definition.
+                let mut cur_te = alias_te.clone();
+                let mut cur_mod = tpl.mod_id;
+                let mut cur_gens = tpl.generics.clone();
+                for _ in 0..8 {
+                    if let TypeExprKind::Path {
+                        segs: target_segs,
+                        args: target_args,
+                    } = &cur_te.kind
+                        && let Some(next_gid) =
+                            self.sema.resolve_generic_type_path(target_segs, cur_mod)
+                    {
+                        let next_tpl = self.sema.generic_types[next_gid.0 as usize].clone();
+                        match &next_tpl.kind {
+                            GenericTypeKind::Alias(next_alias) => {
+                                cur_te = next_alias.clone();
+                                cur_mod = next_tpl.mod_id;
+                                cur_gens = next_tpl.generics;
+                            }
+                            _ => {
+                                for (gp, ga) in next_tpl.generics.iter().zip(target_args.iter()) {
+                                    if let (
+                                        GenericParam::Type { name, .. },
+                                        GenericArg::Type(ate),
+                                    ) = (gp, ga)
+                                    {
+                                        let mentions_alias_param = cur_gens.iter().any(|ag| {
+                                            let an = match ag {
+                                                GenericParam::Type { name, .. }
+                                                | GenericParam::Const { name, .. } => name.as_str(),
+                                            };
+                                            super::ast_util::type_expr_mentions_ident(ate, an)
+                                        });
+                                        if !mentions_alias_param
+                                            && let Ok(cty) =
+                                                self.sema.resolve_type(ate, cur_mod, self.self_ty)
+                                        {
+                                            inf_types.insert(name.clone(), cty);
+                                        }
+                                    }
+                                }
+                                gid = next_gid;
+                                tpl = next_tpl;
+                                break;
+                            }
+                        }
+                    } else {
+                        break;
+                    }
+                }
+                if matches!(tpl.kind, GenericTypeKind::Alias(_)) {
+                    let ty = self.sema.instantiate_generic_type(
+                        gid,
+                        ty_args,
+                        self.mod_id,
+                        self.self_ty,
+                        span,
+                    )?;
+                    return self.check_concrete_struct_or_union_lit(ty, fields, base, span);
+                }
             }
             let decl_fields: Vec<FieldDecl> = match &tpl.kind {
                 GenericTypeKind::Struct(StructDecl {
@@ -784,8 +875,6 @@ impl<'a> BodyChecker<'a> {
                 GenericTypeKind::Union(ud) => ud.fields.clone(),
                 _ => Vec::new(),
             };
-            let mut inf_types = BTreeMap::new();
-            let mut inf_consts = BTreeMap::new();
             self.bind_explicit_generic_args(
                 &tpl.generics,
                 ty_args,

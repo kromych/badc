@@ -1718,6 +1718,10 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             let src = self.as_addr(ov, operand.ty);
             let a = self.load_int_pair(src, operand.ty);
             let res = match op {
+                HirUnaryOp::Neg if self.safety => {
+                    let zero = self.b.imm(0);
+                    self.wide_overflow_arith(HirOverflowOp::Sub, (zero, zero), a, ty, false)
+                }
                 HirUnaryOp::Neg | HirUnaryOp::NegWrap => neg_i128(&mut self.b, a),
                 HirUnaryOp::BitNot => {
                     let lo = self.b.binop_imm(BinOp::Xor, a.0, -1);
@@ -1966,7 +1970,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             };
             let sat = matches!(op, HirBinOp::AddSat | HirBinOp::SubSat | HirBinOp::MulSat);
             let res = match checked {
-                Some(ov_op) if sat => self.wide_overflow_arith(ov_op, a, c, ty, sat),
+                Some(ov_op) if sat || self.safety => self.wide_overflow_arith(ov_op, a, c, ty, sat),
                 _ => match op {
                     HirBinOp::Add | HirBinOp::AddWrap | HirBinOp::AddSat => {
                         add_i128(&mut self.b, a, c)

@@ -2040,6 +2040,35 @@ fn safe_modes_panic_on_overflow_and_unreachable() {
     assert_eq!(vm_status_in(&scoped, BuildMode::Debug), aborted);
 }
 
+/// The overflow checks of the safe modes cover integers of 65 to 128 bits.
+#[test]
+fn safe_modes_check_overflow_of_wide_integers() {
+    let aborted = if cfg!(windows) { 3 } else { 134 };
+    let program = |body: &str| {
+        format!(
+            "fn f(m: u128, s: i128, w: u100) u128 {{\n{body}\n}}\npub fn main() u8 {{\n    return @truncate(f(~@as(u128, 0), -(1 << 126) * 2, 1 << 99));\n}}\n"
+        )
+    };
+    let cases = [
+        ("    return m + 1;", aborted),
+        ("    return m * 2;", aborted),
+        ("    return w + w;", aborted),
+        ("    _ = s - 1;\n    return 5;", aborted),
+        ("    _ = -s;\n    return 5;", aborted),
+        ("    return (m - 1) * 1;", 254),
+        ("    return w *| 2;", 255),
+        ("    return m +% 1;", 0),
+        ("    _ = -%s;\n    return 6;", 6),
+    ];
+    for (body, want) in cases {
+        assert_eq!(
+            vm_status_in(&program(body), BuildMode::Debug),
+            want,
+            "{body}"
+        );
+    }
+}
+
 /// `std.meta.eql` and `std.testing.expectEqual` compare vectors element by
 /// element, as Zig's `meta.eql` reduces `a == b` with `.And`.
 #[test]

@@ -12,7 +12,7 @@ use crate::zig::span::Span;
 use crate::zig::types::*;
 
 use super::comptime_val::*;
-use super::eval::EvalFrame;
+use super::eval::{EvalEnv, EvalFrame, LocalSlot, const_env};
 use super::{ContainerData, DeclBinding, EvalSite, Sema, collect_decl_map};
 
 impl Sema {
@@ -1252,7 +1252,12 @@ impl Sema {
             } else {
                 let env = self.containers[key.container.0 as usize].captured.clone();
                 let cp = self.checkpoint();
-                let res = self.resolve_fn_proto_type(key.file, key.container, &env, &fdecl.proto);
+                let res = self.resolve_fn_proto_type(
+                    key.file,
+                    key.container,
+                    &const_env(&env),
+                    &fdecl.proto,
+                );
                 self.fn_types_resolving.remove(&key);
                 if self.fn_type_loops.remove(&key) {
                     self.rollback(cp);
@@ -1761,7 +1766,7 @@ impl Sema {
         &mut self,
         file: FileId,
         cid: ContainerId,
-        env: &BTreeMap<String, TypedComptime>,
+        env: &EvalEnv,
         members: &[ContainerMember],
     ) -> Option<TypeId> {
         let defs: Vec<&FieldDef> = (members.iter())
@@ -1803,11 +1808,11 @@ impl Sema {
 
     /// Instantiate a container expression (`struct`/`enum`/`union`/`opaque`) at comptime,
     /// capturing enclosing comptime bindings and memoizing by `(file, expr_id, captured_env)`.
-    pub fn instantiate_container(
+    pub(crate) fn instantiate_container(
         &mut self,
         file: FileId,
         parent_cid: ContainerId,
-        env: &BTreeMap<String, TypedComptime>,
+        env: &EvalEnv,
         expr_id: ExprId,
     ) -> TypeId {
         let ExprKind::Container {
@@ -1821,7 +1826,20 @@ impl Sema {
         else {
             return TypeId::VOID;
         };
-        let mut cap_key: Vec<(String, TypeId, ComptimeKey)> = env
+        // A type captures the values its scope's bindings hold.
+        let captured: BTreeMap<String, TypedComptime> = (env.iter())
+            .map(|(k, v)| match v {
+                LocalSlot::Const(cv) => (k.clone(), cv.clone()),
+                LocalSlot::Var { slot, ty } => {
+                    let val = self.heap.read_slot(*slot).cloned();
+                    (
+                        k.clone(),
+                        TypedComptime::new(*ty, val.unwrap_or(ComptimeVal::Undef)),
+                    )
+                }
+            })
+            .collect();
+        let mut cap_key: Vec<(String, TypeId, ComptimeKey)> = captured
             .iter()
             .map(|(k, v)| (k.clone(), v.ty, v.val.to_key()))
             .collect();
@@ -1898,7 +1916,7 @@ impl Sema {
             file,
             ty,
             parent: Some(parent_cid),
-            captured: env.clone(),
+            captured,
             members,
             decls_by_name,
             resolved: BTreeMap::new(),

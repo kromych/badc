@@ -1884,6 +1884,37 @@ pub fn main() void {
     assert_eq!(msgs, ["unable to resolve comptime value"; 2]);
 }
 
+/// A comptime evaluation in a function body sees its `comptime var`s in
+/// place: `&v` is a mutable pointer, and a speculative evaluation does not
+/// repeat a store that the analysis performs.
+#[test]
+fn a_comptime_evaluation_sees_comptime_variables_in_place() {
+    run_zig_both(
+        r#"
+fn id(x: u32) u32 {
+    return x;
+}
+var r: u32 = 0;
+pub fn main() u8 {
+    comptime var buf: [3:0]u8 = @splat(0);
+    if (@TypeOf(&buf) != *[3:0]u8 or @TypeOf(&buf[1]) != *u8) return 1;
+    comptime var n: u32 = 0;
+    const a = id(comptime blk: {
+        n += 1;
+        break :blk n;
+    });
+    const b = r + comptime blk: {
+        n += 10;
+        break :blk n;
+    };
+    if (a != 1 or b != 11 or n != 11) return 2;
+    return 0;
+}
+"#,
+        0,
+    );
+}
+
 /// `align(N)` on a function places its code at a multiple of N, and `&f`
 /// has the type `*align(N) const fn ...`.
 #[test]

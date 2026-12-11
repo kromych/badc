@@ -1,7 +1,7 @@
 //! Comptime values, mutable comptime heap, and static data serialization.
 
 use alloc::boxed::Box;
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -373,6 +373,21 @@ pub struct ComptimeHeap {
     slots: Vec<(TypeId, ComptimeVal)>,
     /// The alignment a variable declares beyond its type's.
     aligns: BTreeMap<u32, u64>,
+    /// The value each slot held before an open speculation first wrote it,
+    /// oldest first.
+    undo: Vec<(u32, ComptimeVal)>,
+    /// The open speculations, innermost last.
+    levels: Vec<UndoLevel>,
+}
+
+/// A speculative evaluation whose writes to older slots can be undone.
+#[derive(Debug, Clone, Default)]
+struct UndoLevel {
+    /// The slots that existed when it began.
+    floor: u32,
+    /// Where its entries in `undo` begin.
+    start: usize,
+    saved: BTreeSet<u32>,
 }
 
 impl ComptimeHeap {
@@ -398,7 +413,49 @@ impl ComptimeHeap {
         self.slots.get(slot as usize).map(|(t, _)| *t)
     }
 
+    /// Begins a speculative evaluation, ended by [`Self::end_speculation`].
+    pub fn begin_speculation(&mut self) {
+        self.levels.push(UndoLevel {
+            floor: self.slots.len() as u32,
+            start: self.undo.len(),
+            saved: BTreeSet::new(),
+        });
+    }
+
+    /// Ends the innermost speculative evaluation, undoing its writes to
+    /// slots older than it unless `keep`.
+    pub fn end_speculation(&mut self, keep: bool) {
+        let Some(level) = self.levels.pop() else {
+            return;
+        };
+        if !keep {
+            for (slot, val) in self.undo.drain(level.start..).rev() {
+                self.slots[slot as usize].1 = val;
+            }
+        }
+        if self.levels.is_empty() {
+            self.undo.clear();
+        }
+    }
+
+    /// Whether the innermost speculation wrote a slot older than it.
+    pub fn speculation_wrote(&self) -> bool {
+        self.levels.last().is_some_and(|l| !l.saved.is_empty())
+    }
+
+    /// Records `slot`'s value before the innermost speculation first writes it.
+    fn note_write(&mut self, slot: u32) {
+        if let Some(level) = self.levels.last_mut()
+            && slot < level.floor
+            && level.saved.insert(slot)
+            && let Some((_, v)) = self.slots.get(slot as usize)
+        {
+            self.undo.push((slot, v.clone()));
+        }
+    }
+
     pub fn write_slot(&mut self, slot: u32, val: ComptimeVal) {
+        self.note_write(slot);
         if let Some((_, v)) = self.slots.get_mut(slot as usize) {
             *v = val;
         }
@@ -459,6 +516,7 @@ impl ComptimeHeap {
             v => v,
         };
         let path = path.as_slice();
+        self.note_write(slot);
         let Some((_, root)) = self.slots.get_mut(slot as usize) else {
             return false;
         };

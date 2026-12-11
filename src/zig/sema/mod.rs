@@ -28,6 +28,7 @@ use self::comptime_val::{
     ComptimeHeap, ComptimeKey, ComptimePtr, ComptimeVal, FnTemplateKey, TypedComptime,
     serialize_comptime,
 };
+use self::eval::{EvalEnv, const_env};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BuildMode {
@@ -466,6 +467,22 @@ impl Sema {
             reports: self.reports,
             unit_failed: self.unit_failed,
             units_begun: self.units_begun,
+        }
+    }
+
+    /// A checkpoint that also begins a speculative evaluation of comptime
+    /// state, ended by [`Self::end_speculation`].
+    pub fn begin_speculation(&mut self) -> Checkpoint {
+        self.heap.begin_speculation();
+        self.checkpoint()
+    }
+
+    /// Ends the speculation begun at `cp`: kept, or rolled back with the
+    /// writes it made to comptime variables.
+    pub fn end_speculation(&mut self, cp: Checkpoint, keep: bool) {
+        self.heap.end_speculation(keep);
+        if !keep {
+            self.rollback(cp);
         }
     }
 
@@ -1454,11 +1471,11 @@ impl Sema {
     /// `anytype` or whose type names an earlier parameter, and a return type
     /// that names a parameter, are [`TypeId::GENERIC`], as Zig decides them
     /// from the declaration alone.
-    pub fn resolve_fn_proto_type(
+    pub(crate) fn resolve_fn_proto_type(
         &mut self,
         file: FileId,
         cid: ContainerId,
-        env: &BTreeMap<String, TypedComptime>,
+        env: &EvalEnv,
         proto: &FnProto,
     ) -> Option<TypeId> {
         let names: Vec<String> = (proto.params.iter())
@@ -1675,11 +1692,11 @@ impl Sema {
         self.types.intern_fn(info)
     }
 
-    pub fn eval_callconv(
+    pub(crate) fn eval_callconv(
         &mut self,
         file: FileId,
         cid: ContainerId,
-        env: &BTreeMap<String, TypedComptime>,
+        env: &EvalEnv,
         cc_expr: Option<ExprId>,
         linkage: LinkageKind,
     ) -> CallConvKind {
@@ -1696,11 +1713,11 @@ impl Sema {
         }
     }
 
-    pub fn eval_return_type(
+    pub(crate) fn eval_return_type(
         &mut self,
         file: FileId,
         cid: ContainerId,
-        env: &BTreeMap<String, TypedComptime>,
+        env: &EvalEnv,
         ret_expr: ExprId,
     ) -> Option<TypeId> {
         if let ExprKind::InferredErrorUnion(inner) =
@@ -1741,7 +1758,7 @@ impl Sema {
                 return None;
             };
             let cp = self.checkpoint();
-            let pty = self.eval_type_expr(key.file, key.container, &env, te);
+            let pty = self.eval_type_expr(key.file, key.container, &const_env(&env), te);
             self.rollback(cp);
             if is_comptime || pty.is_none_or(|t| self.comptime_only(t)) {
                 return None;
@@ -1793,7 +1810,9 @@ impl Sema {
             let spec = arg_specs.get(i);
             let p_is_type_param = match p.ty {
                 ParamType::Expr(te) => {
-                    if let Some(pty) = self.eval_type_expr(key.file, key.container, &env, te) {
+                    if let Some(pty) =
+                        self.eval_type_expr(key.file, key.container, &const_env(&env), te)
+                    {
                         self.comptime_only(pty)
                     } else {
                         false
@@ -1803,7 +1822,9 @@ impl Sema {
             };
             if p.is_comptime || p_is_type_param {
                 let expected = match p.ty {
-                    ParamType::Expr(te) => self.eval_type_expr(key.file, key.container, &env, te),
+                    ParamType::Expr(te) => {
+                        self.eval_type_expr(key.file, key.container, &const_env(&env), te)
+                    }
                     ParamType::Anytype => None,
                 };
                 let cv = match spec.and_then(|(_, c)| c.clone()) {
@@ -1847,7 +1868,7 @@ impl Sema {
                         self.default_runtime_type(raw)
                     }
                     ParamType::Expr(te) => self
-                        .eval_type_expr(key.file, key.container, &env, te)
+                        .eval_type_expr(key.file, key.container, &const_env(&env), te)
                         .unwrap_or(TypeId::VOID),
                 };
                 memo_key_args.push((pty, None));
@@ -1868,18 +1889,18 @@ impl Sema {
             self.files[key.file.0 as usize].ast.expr(proto.ret_ty).kind
         {
             Some(
-                self.eval_type_expr(key.file, key.container, &env, inner)
+                self.eval_type_expr(key.file, key.container, &const_env(&env), inner)
                     .unwrap_or(TypeId::VOID),
             )
         } else {
             None
         };
         let ret_ty = self
-            .eval_return_type(key.file, key.container, &env, proto.ret_ty)
+            .eval_return_type(key.file, key.container, &const_env(&env), proto.ret_ty)
             .unwrap_or(TypeId::VOID);
 
         let fn_align = proto.align.and_then(|e| {
-            let a = self.eval_comptime_usize(key.file, key.container, &env, e)?;
+            let a = self.eval_comptime_usize(key.file, key.container, &const_env(&env), e)?;
             if !a.is_power_of_two() {
                 let span = self.files[key.file.0 as usize].ast.expr(e).span;
                 self.err(
@@ -1897,8 +1918,13 @@ impl Sema {
             .clone()
             .unwrap_or_else(|| format!("anon_{}", fn_id.0));
         let is_exported = proto.linkage == LinkageKind::Export;
-        let callconv =
-            self.eval_callconv(key.file, key.container, &env, proto.callconv, proto.linkage);
+        let callconv = self.eval_callconv(
+            key.file,
+            key.container,
+            &const_env(&env),
+            proto.callconv,
+            proto.linkage,
+        );
         let link_name = if is_exported {
             raw_name.clone()
         } else {

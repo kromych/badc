@@ -15,7 +15,7 @@ use crate::zig::types::*;
 
 use super::bigint::BigInt;
 use super::comptime_val::*;
-use super::eval::{DeferItem, LocalSlot};
+use super::eval::{DeferItem, EvalEnv, LocalSlot, const_env};
 use super::{CALL_ARGS, DeclBinding, EvalSite, Sema};
 
 #[derive(Debug, Clone)]
@@ -281,18 +281,9 @@ impl<'a> FnAnalyzer<'a> {
         TypedComptime::new(ty, v)
     }
 
-    /// [`Self::current_comptime_slots`] with each comptime variable's value.
-    fn current_comptime_env(&mut self) -> BTreeMap<String, TypedComptime> {
-        let slots = self.current_comptime_slots();
-        (slots.into_iter())
-            .map(|(k, s)| match s {
-                LocalSlot::Const(cv) => (k, cv),
-                LocalSlot::Var { slot, ty } => {
-                    let val = self.sema.heap.read_slot(slot).cloned();
-                    (k, TypedComptime::new(ty, val.unwrap_or(ComptimeVal::Undef)))
-                }
-            })
-            .collect()
+    /// The bindings a comptime evaluation sees, as [`Self::current_comptime_slots`].
+    fn current_comptime_env(&mut self) -> EvalEnv {
+        self.current_comptime_slots()
     }
 
     /// The comptime value of `@name(args)` when its operands are comptime-known,
@@ -307,23 +298,15 @@ impl<'a> FnAnalyzer<'a> {
             return None;
         }
         let env = self.current_comptime_env();
-        let cp = self.sema.checkpoint();
+        let cp = self.sema.begin_speculation();
         let mut frame = super::eval::EvalFrame::new(&env);
         let site = EvalSite {
             file: self.file,
             cid: self.cid,
             span,
         };
-        match self
-            .sema
-            .eval_comptime_builtin(site, &mut frame, name, args, None)
-        {
-            Some(cv) if !cv.val.holds_runtime() && !self.sema.reported_since(cp) => Some(cv),
-            _ => {
-                self.sema.rollback(cp);
-                None
-            }
-        }
+        let res = (self.sema).eval_comptime_builtin(site, &mut frame, name, args, None);
+        self.keep_speculation(cp, res)
     }
 
     /// The bindings a comptime evaluation sees: each local by name, and as
@@ -385,15 +368,27 @@ impl<'a> FnAnalyzer<'a> {
     /// Evaluate `expr` in a comptime scope, which reports any value it cannot know.
     /// The comptime value of `expr` when it has one, reporting nothing otherwise.
     fn speculate_comptime(&mut self, expr: ExprId) -> Option<TypedComptime> {
-        let cp = self.sema.checkpoint();
+        let cp = self.sema.begin_speculation();
         self.sema.comptime_stop = None;
-        match self.eval_comptime_live(expr, None) {
-            Some(cv) if !cv.val.holds_runtime() && !self.sema.reported_since(cp) => Some(cv),
-            _ => {
-                self.sema.rollback(cp);
-                None
-            }
-        }
+        let res = self.eval_comptime_live(expr, None);
+        self.keep_speculation(cp, res)
+    }
+
+    /// The value of a speculation begun at `cp`, kept when it is fully known,
+    /// reported nothing and wrote no comptime variable, which the analysis
+    /// that follows does; otherwise none, with the speculation undone.
+    fn keep_speculation(
+        &mut self,
+        cp: super::Checkpoint,
+        res: Option<TypedComptime>,
+    ) -> Option<TypedComptime> {
+        let res = res.filter(|cv| {
+            !cv.val.holds_runtime()
+                && !self.sema.reported_since(cp)
+                && !self.sema.heap.speculation_wrote()
+        });
+        self.sema.end_speculation(cp, res.is_some());
+        res
     }
 
     /// `a ++ b`, or `a ** repeat`, with an operand known only at run time.
@@ -649,9 +644,9 @@ impl<'a> FnAnalyzer<'a> {
         if self.expr_references_runtime_local(dest) {
             return None;
         }
-        let cp = self.sema.checkpoint();
+        let cp = self.sema.begin_speculation();
         let v = self.eval_comptime_live(dest, None);
-        self.sema.rollback(cp);
+        self.sema.end_speculation(cp, false);
         let v = v?;
         let slot_ptr = |p: &ComptimePtr| matches!(p, ComptimePtr::Slot { .. });
         match &v.val {
@@ -670,20 +665,14 @@ impl<'a> FnAnalyzer<'a> {
             return None;
         }
         let env = self.current_comptime_env();
-        let cp = self.sema.checkpoint();
+        let cp = self.sema.begin_speculation();
         let (file, cid) = (self.file, self.cid);
         let res = (self.sema).comptime_scope(false, |s| {
             s.eval_comptime_expr(file, cid, &env, expr, target_ty)
         });
         // A speculative evaluation that reports anything, or whose value has a
         // run-time part, leaves the expression to runtime analysis.
-        match res {
-            Some(cv) if !cv.val.holds_runtime() && !self.sema.reported_since(cp) => Some(cv),
-            _ => {
-                self.sema.rollback(cp);
-                None
-            }
-        }
+        self.keep_speculation(cp, res)
     }
 
     fn expr_references_runtime_local(&self, expr_id: ExprId) -> bool {
@@ -4411,7 +4400,7 @@ impl<'a> FnAnalyzer<'a> {
             let p_expected = match p.ty {
                 ParamType::Expr(te) => {
                     self.sema
-                        .eval_type_expr(key.file, key.container, &ct_env, te)
+                        .eval_type_expr(key.file, key.container, &const_env(&ct_env), te)
                 }
                 ParamType::Anytype => None,
             };
@@ -4526,9 +4515,9 @@ impl<'a> FnAnalyzer<'a> {
 
         // If the return type is comptime-only (e.g. `comptime_float`, `comptime_int`, `type`)
         // and all arguments are comptime-known, evaluate the call at comptime.
-        let eval_ret_ty = self
-            .sema
-            .eval_type_expr(key.file, key.container, &ct_env, proto.ret_ty);
+        let eval_ret_ty =
+            self.sema
+                .eval_type_expr(key.file, key.container, &const_env(&ct_env), proto.ret_ty);
         if eval_ret_ty.is_some_and(|rt| self.sema.types.is_comptime_only(rt))
             && arg_specs.iter().all(|(_, ct)| ct.is_some())
         {
@@ -7532,7 +7521,7 @@ impl<'a> FnAnalyzer<'a> {
         &mut self,
         p: &SwitchProng,
         tag_ty: TypeId,
-        env: &BTreeMap<String, TypedComptime>,
+        env: &EvalEnv,
     ) -> Vec<(i128, i128)> {
         let mut ranges = Vec::new();
         for c in &p.cases {
@@ -8606,7 +8595,7 @@ impl<'a> FnAnalyzer<'a> {
         args: &[ExprId],
         target_ty: Option<TypeId>,
         span: Span,
-        env: &BTreeMap<String, TypedComptime>,
+        env: &EvalEnv,
     ) -> HirExpr {
         match name {
             "splat" => {

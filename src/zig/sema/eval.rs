@@ -80,6 +80,17 @@ pub(crate) enum LocalSlot {
     Var { slot: u32, ty: TypeId },
 }
 
+/// The bindings a comptime evaluation starts from; a comptime variable is
+/// its slot, which the evaluation reads and writes in place.
+pub(crate) type EvalEnv = BTreeMap<String, LocalSlot>;
+
+/// `values` as an environment of constants.
+pub(crate) fn const_env(values: &BTreeMap<String, TypedComptime>) -> EvalEnv {
+    (values.iter())
+        .map(|(k, v)| (k.clone(), LocalSlot::Const(v.clone())))
+        .collect()
+}
+
 #[derive(Debug, Clone)]
 pub(crate) enum DeferItem {
     Defer(ExprId),
@@ -100,12 +111,8 @@ pub(crate) struct EvalFrame {
 }
 
 impl EvalFrame {
-    pub(crate) fn new(initial: &BTreeMap<String, TypedComptime>) -> Self {
-        let mut root = BTreeMap::new();
-        for (k, v) in initial {
-            root.insert(k.clone(), LocalSlot::Const(v.clone()));
-        }
-        Self::from_slots(root)
+    pub(crate) fn new(initial: &EvalEnv) -> Self {
+        Self::from_slots(initial.clone())
     }
 
     fn from_slots(root: BTreeMap<String, LocalSlot>) -> Self {
@@ -151,43 +158,33 @@ impl EvalFrame {
         }
     }
 
-    fn snapshot_env(&self, heap: &ComptimeHeap) -> BTreeMap<String, TypedComptime> {
+    /// The bindings in scope, the innermost of each name.
+    fn env(&self) -> EvalEnv {
         let mut out = BTreeMap::new();
         for scope in &self.locals {
-            for (k, v) in scope {
-                match v {
-                    LocalSlot::Const(cv) => {
-                        out.insert(k.clone(), cv.clone());
-                    }
-                    LocalSlot::Var { slot, ty } => {
-                        if let Some(val) = heap.read_slot(*slot) {
-                            out.insert(k.clone(), TypedComptime::new(*ty, val.clone()));
-                        }
-                    }
-                }
-            }
+            out.extend(scope.iter().map(|(k, v)| (k.clone(), v.clone())));
         }
         out
     }
 }
 
 impl Sema {
-    pub fn eval_type_expr(
+    pub(crate) fn eval_type_expr(
         &mut self,
         file: FileId,
         cid: ContainerId,
-        env: &BTreeMap<String, TypedComptime>,
+        env: &EvalEnv,
         expr: ExprId,
     ) -> Option<TypeId> {
         let cv = self.eval_comptime_expr(file, cid, env, expr, Some(TypeId::TYPE))?;
         cv.val.as_type()
     }
 
-    pub fn eval_comptime_int(
+    pub(crate) fn eval_comptime_int(
         &mut self,
         file: FileId,
         cid: ContainerId,
-        env: &BTreeMap<String, TypedComptime>,
+        env: &EvalEnv,
         expr: ExprId,
     ) -> Option<i128> {
         let cv = self.eval_comptime_expr(file, cid, env, expr, None)?;
@@ -196,11 +193,11 @@ impl Sema {
 
     /// The sentinel `expr` of a sequence of `elem`, as the integer that
     /// represents it: an enum literal is its tag's value.
-    pub fn eval_sentinel(
+    pub(crate) fn eval_sentinel(
         &mut self,
         file: FileId,
         cid: ContainerId,
-        env: &BTreeMap<String, TypedComptime>,
+        env: &EvalEnv,
         expr: ExprId,
         elem: TypeId,
     ) -> Option<i128> {
@@ -209,33 +206,33 @@ impl Sema {
         self.coerce_comptime(file, span, cv, elem).val.as_int()
     }
 
-    pub fn eval_comptime_usize(
+    pub(crate) fn eval_comptime_usize(
         &mut self,
         file: FileId,
         cid: ContainerId,
-        env: &BTreeMap<String, TypedComptime>,
+        env: &EvalEnv,
         expr: ExprId,
     ) -> Option<u64> {
         let v = self.eval_comptime_int(file, cid, env, expr)?;
         if v < 0 { None } else { Some(v as u64) }
     }
 
-    pub fn eval_comptime_with_target(
+    pub(crate) fn eval_comptime_with_target(
         &mut self,
         file: FileId,
         cid: ContainerId,
-        env: &BTreeMap<String, TypedComptime>,
+        env: &EvalEnv,
         expr: ExprId,
         target_ty: Option<TypeId>,
     ) -> Option<TypedComptime> {
         self.eval_comptime_expr(file, cid, env, expr, target_ty)
     }
 
-    pub fn eval_comptime_expr(
+    pub(crate) fn eval_comptime_expr(
         &mut self,
         file: FileId,
         cid: ContainerId,
-        env: &BTreeMap<String, TypedComptime>,
+        env: &EvalEnv,
         expr: ExprId,
         target_ty: Option<TypeId>,
     ) -> Option<TypedComptime> {
@@ -416,7 +413,7 @@ impl Sema {
                 ParamType::Anytype => arg,
             };
             if let Some(ref pname) = p.name {
-                env.insert(pname.clone(), coerced);
+                env.insert(pname.clone(), LocalSlot::Const(coerced));
             }
         }
         let diags = self.reports;
@@ -469,7 +466,7 @@ impl Sema {
         &mut self,
         file: FileId,
         cid: ContainerId,
-        env: &BTreeMap<String, TypedComptime>,
+        env: &EvalEnv,
         expr_id: ExprId,
         kind: ExprKind,
     ) -> Option<TypeId> {
@@ -715,7 +712,7 @@ impl Sema {
             | ExprKind::FnType(_)
             | ExprKind::AnyFrameType(_)
             | ExprKind::Container { .. }) => {
-                let env = frame.snapshot_env(&self.heap);
+                let env = frame.env();
                 match self.eval_type_ctor(file, cid, &env, expr_id, kind) {
                     Some(ty) => {
                         EvalFlow::Value(TypedComptime::new(TypeId::TYPE, ComptimeVal::Type(ty)))
@@ -3359,7 +3356,7 @@ impl Sema {
             .filter_map(|(n, v)| Some((n?, v.clone())))
             .collect();
         let (cp, stop) = (self.checkpoint(), self.comptime_stop);
-        let ty = self.eval_type_expr(key.file, key.container, &env, te);
+        let ty = self.eval_type_expr(key.file, key.container, &const_env(&env), te);
         if self.reported_since(cp) {
             self.rollback(cp);
             self.comptime_stop = stop;
@@ -3402,7 +3399,7 @@ impl Sema {
                 child,
             } = self.files[file.0 as usize].ast.expr(te).kind.clone()
         {
-            let env = frame.snapshot_env(&self.heap);
+            let env = frame.env();
             let Some(child_ty) = self.eval_type_expr(file, cid, &env, child) else {
                 return EvalFlow::Err;
             };
@@ -3423,7 +3420,7 @@ impl Sema {
         }
 
         let explicit_ty = if let Some(te) = ty_expr {
-            let env = frame.snapshot_env(&self.heap);
+            let env = frame.env();
             self.eval_type_expr(file, cid, &env, te)
         } else {
             target_ty.map(|t| self.types.init_result_type(t))
@@ -3701,7 +3698,7 @@ impl Sema {
     ) -> EvalFlow {
         match &stmt.kind {
             StmtKind::VarDecl(vd) => {
-                let env = frame.snapshot_env(&self.heap);
+                let env = frame.env();
                 let explicit_ty = vd.ty.and_then(|e| self.eval_type_expr(file, cid, &env, e));
                 if let Some(ie) = vd.init {
                     let scope = self.scope_name(file, cid, stmt.span, false);
@@ -3768,7 +3765,7 @@ impl Sema {
                         DestructureTarget::VarDecl {
                             is_const, name, ty, ..
                         } => {
-                            let env = frame.snapshot_env(&self.heap);
+                            let env = frame.env();
                             let dst_ty = ty
                                 .and_then(|e| self.eval_type_expr(file, cid, &env, e))
                                 .unwrap_or(ety);

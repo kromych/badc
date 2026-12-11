@@ -3761,8 +3761,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 IrVal::Void
             }
             HirBuiltinOp::Trap => {
-                let abind = self.m.ensure_c_binding("abort");
-                let _ = self.b.call_ext(abind, Vec::new(), FpMask::EMPTY, false);
+                let _ = self.b.intrinsic(Intrinsic::Trap as i64, Vec::new());
                 self.b.unreachable();
                 self.terminated = true;
                 IrVal::Void

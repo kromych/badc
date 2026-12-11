@@ -408,6 +408,39 @@ fn zig_safety_panic_goes_to_stderr() {
     }
 }
 
+/// `@trap` executes the target's trap instruction, `ud2` or `brk`, which
+/// ends the program with SIGILL or SIGTRAP, or with an exception status on
+/// Windows, where `abort` exits with 3.
+#[test]
+fn zig_trap_executes_a_trap_instruction() {
+    let dir = TempDir::new("badc-cli-zig-trap");
+    let src = dir.join("trap.zig");
+    let text = "fn get(k: u8) u8 {\n    return k;\n}\npub fn main() u8 {\n    if (get(1) == 1) @trap();\n    return 5;\n}\n";
+    std::fs::write(&src, text).unwrap();
+    let bin = exe_path(&dir, "trap");
+    let out = badc().arg(&src).arg("-o").arg(&bin).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let run = Command::new(&bin).output().unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        assert!(
+            matches!(run.status.signal(), Some(4 | 5)),
+            "{:?}",
+            run.status
+        );
+    }
+    #[cfg(windows)]
+    {
+        let code = run.status.code().map(|c| c as u32);
+        assert!(code.is_some_and(|c| c >= 0x8000_0000), "{:?}", run.status);
+    }
+}
+
 #[test]
 fn zig_mixed_with_c() {
     let dir = TempDir::new("badc-cli-zig-c-mix");

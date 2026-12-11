@@ -1507,6 +1507,10 @@ fn ctfe_run(
 /// boundary above, so it never surfaces as a user-visible error.
 const EXIT_SIGNAL_PREFIX: &str = "vm_ssa-exit-status:";
 
+/// The failure of a program that reached a trap instruction.
+const TRAPPED: &str =
+    "vm_ssa: the program trapped (a trap, a trapping check, or an unreachable point reached)";
+
 fn exit_signal(status: i64) -> C5Error {
     C5Error::Runtime(format!("{EXIT_SIGNAL_PREFIX}{status}"))
 }
@@ -1823,15 +1827,10 @@ pub(super) fn branch(
             ));
         }
         Terminator::Unreachable => {
-            // Native code executes a trap instruction here: the seal of
-            // `__builtin_trap`, of a trapping `-fsanitize` check, of
-            // `__builtin_unreachable`, and of a noreturn call that
-            // returned.
-            return Err(C5Error::Runtime(
-                "vm_ssa: the program trapped (`__builtin_trap`, a trapping check, or \
-                 an unreachable point reached)"
-                    .to_string(),
-            ));
+            // Native code executes a trap instruction here: the seal of a
+            // trap, of a trapping `-fsanitize` check, of an unreachable
+            // point, and of a noreturn call that returned.
+            return Err(C5Error::Runtime(TRAPPED.to_string()));
         }
     })
 }
@@ -5449,10 +5448,9 @@ fn run_intrinsic(
                 round_if_f32(r.to_bits() as i64, frame.func.f32_values.get(v as usize));
             Ok(())
         }
-        // `__builtin_trap()` raises an illegal-instruction exception on
-        // the native targets; the interpreter cannot continue past it,
-        // so it surfaces as a runtime failure.
-        Intrinsic::Trap => Err(C5Error::Runtime("__builtin_trap".to_string())),
+        // A trap instruction raises an exception on the native targets;
+        // the interpreter cannot continue past it.
+        Intrinsic::Trap => Err(C5Error::Runtime(TRAPPED.to_string())),
         // A spin-loop hint with no architectural effect; the
         // interpreter need do nothing.
         Intrinsic::CpuRelax => {

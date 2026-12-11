@@ -3036,6 +3036,66 @@ pub fn main() u8 {
     );
 }
 
+/// A tuple coerces to another tuple type field by field, as Zig's
+/// `coerceTupleToTuple`; a comptime field takes only its own value, a
+/// missing field must be one, and a longer tuple does not coerce.
+#[test]
+fn a_tuple_coerces_to_another_tuple_type_field_by_field() {
+    run_zig_both(
+        r#"
+fn get(v: u8) u8 {
+    return v;
+}
+pub fn main() u8 {
+    const p = .{ get(1), get(2) };
+    var q: struct { u64, u8 } = p;
+    _ = &q;
+    const c = .{ 7, get(3) };
+    var r: struct { u32, u16 } = c;
+    _ = &r;
+    var bad: u8 = 0;
+    if (q[0] != 1 or q[1] != 2) bad |= 1;
+    if (r[0] != 7 or r[1] != 3) bad |= 2;
+    return bad;
+}
+"#,
+        0,
+    );
+    let errs = compile_errors(
+        r#"
+fn get(v: u8) u8 {
+    return v;
+}
+fn a() struct { u8, u8 } {
+    const t = .{ get(1), get(2), get(3) };
+    return t;
+}
+fn b() struct { u8, u8 } {
+    const u = .{get(1)};
+    return u;
+}
+fn c() struct { comptime u8 = 2, u8 } {
+    const v = .{ 1, get(2) };
+    return v;
+}
+pub fn main() void {
+    _ = .{ a(), b(), c() };
+}
+"#,
+    );
+    let msgs: Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+    assert_eq!(msgs.len(), 3, "{msgs:?}");
+    assert!(
+        msgs[0].starts_with("expected type `struct { u8, u8 }`"),
+        "{msgs:?}"
+    );
+    assert_eq!(msgs[1], "missing tuple field: 1");
+    assert_eq!(
+        msgs[2],
+        "value stored in comptime field does not match the default value of the field"
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

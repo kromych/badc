@@ -1597,6 +1597,78 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
+    /// A tuple coerced to another tuple type field by field, as Zig's
+    /// `coerceTupleToTuple`: a comptime field of `dst` takes only its own
+    /// value, and a field the source lacks must be one.
+    fn coerce_tuple_to_tuple(
+        &mut self,
+        expr: HirExpr,
+        src: &StructInfo,
+        dst: &StructInfo,
+        dst_ty: TypeId,
+    ) -> HirExpr {
+        let (span, src_ty) = (expr.span, expr.ty);
+        if src.fields.len() > dst.fields.len() {
+            self.sema.err_coercion(self.file, span, src_ty, dst_ty);
+            return expr;
+        }
+        let tmp = self.alloc_local(String::from("__tuple"), src_ty, false, None, span);
+        let base = HirExpr {
+            kind: HirExprKind::Local(tmp),
+            ty: src_ty,
+            span,
+        };
+        let mut inits = Vec::new();
+        for (i, df) in dst.fields.iter().enumerate() {
+            let want = df.comptime_val_idx.filter(|_| df.is_comptime);
+            let want = want.map(|ci| self.sema.comptime_defaults[ci].clone());
+            if i >= src.fields.len() {
+                if want.is_none() {
+                    self.sema
+                        .err(self.file, span, format!("missing tuple field: {i}"));
+                }
+                continue;
+            }
+            let Some(want) = want else {
+                let elem = self.struct_field_read(base.clone(), src, i, span);
+                inits.push((i, self.coerce_hir(elem, df.ty)));
+                continue;
+            };
+            let sf = &src.fields[i];
+            let have = sf.comptime_val_idx.filter(|_| sf.is_comptime);
+            let have = have.map(|ci| self.sema.comptime_defaults[ci].clone());
+            match have.map(|h| self.sema.coerce_comptime(self.file, span, h, df.ty)) {
+                Some(h) if h.val.to_key() == want.val.to_key() => {}
+                Some(_) => {
+                    let msg = "value stored in comptime field does not match the default value of the field";
+                    self.sema.err(self.file, span, msg);
+                }
+                None => self
+                    .sema
+                    .err(self.file, span, "unable to resolve comptime value"),
+            }
+        }
+        HirExpr {
+            kind: HirExprKind::Block(HirBlock {
+                label: None,
+                stmts: vec![HirStmt::InitLocal {
+                    local: tmp,
+                    value: Some(expr),
+                    span,
+                }],
+                result: Some(Box::new(HirExpr {
+                    kind: HirExprKind::StructInit(inits),
+                    ty: dst_ty,
+                    span,
+                })),
+                ty: dst_ty,
+                span,
+            }),
+            ty: dst_ty,
+            span,
+        }
+    }
+
     fn extract_destructure_elem(
         &mut self,
         base: HirExpr,
@@ -10308,6 +10380,14 @@ impl<'a> FnAnalyzer<'a> {
 
         if let Some(shape) = self.tuple_to_array(expr.ty, dst_ty) {
             return self.coerce_tuple_to_array(expr, dst_ty, shape);
+        }
+        if let (TypeKind::Struct(src), TypeKind::Struct(dst)) = (
+            self.sema.types.get(expr.ty).clone(),
+            self.sema.types.get(dst_ty).clone(),
+        ) && src.is_tuple
+            && dst.is_tuple
+        {
+            return self.coerce_tuple_to_tuple(expr, &src, &dst, dst_ty);
         }
 
         // `[N]A` -> `[N]B` coerces each element, as Zig's `coerceArrayLike`.

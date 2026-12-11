@@ -3507,6 +3507,50 @@ pub fn main() u8 {
     );
 }
 
+/// A run-time `switch` whose one value is a number literal, every other
+/// prong `noreturn`, has that comptime-known value, as Zig's block with one
+/// result: a `catch` handler of that form takes the payload's type.
+#[test]
+fn a_switch_with_one_literal_value_has_that_value() {
+    run_zig_both(
+        r#"
+const E = error{ Missing, Bad };
+fn addr(k: u8) E!u64 {
+    return switch (k) {
+        0 => error.Missing,
+        1 => error.Bad,
+        else => 1 << 40,
+    };
+}
+fn base(k: u8) E!u64 {
+    const b = addr(k) catch |err| switch (err) {
+        error.Missing => 0,
+        else => return err,
+    };
+    if (@TypeOf(b) != u64) @compileError("type");
+    return b;
+}
+fn shifted(k: u8) u64 {
+    const v = switch (k) {
+        0 => 7,
+        else => unreachable,
+    };
+    if (@TypeOf(v) != comptime_int) @compileError("type");
+    return v << 61;
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    if (shifted(0) != 7 << 61) r |= 8;
+    if ((base(0) catch 9) != 0) r |= 1;
+    if ((base(1) catch 9) != 9) r |= 2;
+    if ((base(2) catch 9) != 1 << 40) r |= 4;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

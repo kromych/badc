@@ -1176,6 +1176,21 @@ impl<'a> FnAnalyzer<'a> {
                     out.push(HirStmt::Expr(h.clone()));
                     return;
                 }
+                if vd.is_const
+                    && explicit_ty.is_none()
+                    && let Some(cv) = init_hir
+                        .as_ref()
+                        .and_then(|h| self.block_comptime_number(h))
+                    && let Some(mut h) = init_hir
+                {
+                    if let HirExprKind::Block(b) = &mut h.kind {
+                        (b.result, b.ty) = (None, TypeId::VOID);
+                    }
+                    h.ty = TypeId::VOID;
+                    out.push(HirStmt::Expr(h));
+                    self.bind_local(vd.name.clone(), LocalEntry::Comptime(cv));
+                    return;
+                }
                 let raw_ty = explicit_ty
                     .or_else(|| init_hir.as_ref().map(|h| h.ty))
                     .unwrap_or(TypeId::VOID);
@@ -8335,9 +8350,23 @@ impl<'a> FnAnalyzer<'a> {
         if let Some(ty) = res_ty {
             self.check_runtime_merge(ty, results, cond_expr, span);
         }
-        let final_ty = self
-            .sema
-            .default_runtime_type(res_ty.unwrap_or(TypeId::VOID));
+        // As Zig's block with one result, a run-time switch whose one value
+        // is a comptime number literal has that value after its control flow.
+        let sole = (label.is_none() && res_ty.is_some_and(|t| self.sema.types.is_comptime_only(t)))
+            .then(|| {
+                let bodies = cases
+                    .iter_mut()
+                    .map(|c| &mut c.body)
+                    .chain(else_hir.as_mut());
+                self.take_sole_literal(bodies, span)
+            })
+            .flatten();
+        let final_ty = match sole {
+            Some(_) => TypeId::VOID,
+            None => self
+                .sema
+                .default_runtime_type(res_ty.unwrap_or(TypeId::VOID)),
+        };
         for c in &mut cases {
             if c.body.ty != TypeId::NORETURN {
                 let old = core::mem::replace(&mut c.body, self.void_expr(span));
@@ -8352,25 +8381,62 @@ impl<'a> FnAnalyzer<'a> {
             })
         });
 
+        let switch = HirExpr {
+            kind: HirExprKind::Switch {
+                label: sw_label,
+                cond: Box::new(sw_disc),
+                cases,
+                else_expr: else_c,
+            },
+            ty: final_ty,
+            span,
+        };
+        let (stmts, result) = match sole {
+            Some(v) => (vec![cond_init_stmt, HirStmt::Expr(switch)], v),
+            None => (vec![cond_init_stmt], switch),
+        };
+        let ty = result.ty;
         HirExpr {
             kind: HirExprKind::Block(HirBlock {
                 label: None,
-                stmts: vec![cond_init_stmt],
-                result: Some(Box::new(HirExpr {
-                    kind: HirExprKind::Switch {
-                        label: sw_label,
-                        cond: Box::new(sw_disc),
-                        cases,
-                        else_expr: else_c,
-                    },
-                    ty: final_ty,
-                    span,
-                })),
-                ty: final_ty,
+                stmts,
+                result: Some(Box::new(result)),
+                ty,
                 span,
             }),
-            ty: final_ty,
+            ty,
             span,
+        }
+    }
+
+    /// The comptime number the unlabeled block `h` yields after its control
+    /// flow, which keeps a `const` it initializes comptime-known.
+    fn block_comptime_number(&self, h: &HirExpr) -> Option<TypedComptime> {
+        let HirExprKind::Block(b) = &h.kind else {
+            return None;
+        };
+        let r = b.result.as_ref().filter(|_| b.label.is_none())?;
+        let val = match (&r.kind, r.ty) {
+            (HirExprKind::Int(v), TypeId::COMPTIME_INT) => ComptimeVal::Int(*v),
+            (HirExprKind::Float(v), TypeId::COMPTIME_FLOAT) => ComptimeVal::Float(*v),
+            _ => return None,
+        };
+        Some(TypedComptime::new(r.ty, val))
+    }
+
+    /// The one value among the arm results `bodies` when it is a number
+    /// literal and every other is `noreturn`; `{}` takes its place.
+    fn take_sole_literal<'b>(
+        &self,
+        bodies: impl Iterator<Item = &'b mut HirExpr>,
+        span: Span,
+    ) -> Option<HirExpr> {
+        let mut vals: Vec<&mut HirExpr> = bodies.filter(|b| b.ty != TypeId::NORETURN).collect();
+        match vals.as_mut_slice() {
+            [v] if matches!(v.kind, HirExprKind::Int(_) | HirExprKind::Float(_)) => {
+                Some(core::mem::replace(*v, self.void_expr(span)))
+            }
+            _ => None,
         }
     }
 
@@ -10393,7 +10459,24 @@ impl<'a> FnAnalyzer<'a> {
         self.coerce_hir(value, dst)
     }
 
-    fn coerce_hir(&mut self, expr: HirExpr, dst_ty: TypeId) -> HirExpr {
+    /// Coerces the result of `expr` to `dst_ty` when `expr` is an unlabeled
+    /// block yielding a comptime number; whether it was one.
+    fn coerce_block_result(&mut self, expr: &mut HirExpr, dst_ty: TypeId) -> bool {
+        let HirExprKind::Block(b) = &mut expr.kind else {
+            return false;
+        };
+        if !matches!(expr.ty, TypeId::COMPTIME_INT | TypeId::COMPTIME_FLOAT) || b.label.is_some() {
+            return false;
+        }
+        let Some(r) = b.result.take() else {
+            return false;
+        };
+        b.result = Some(Box::new(self.coerce_hir(*r, dst_ty)));
+        (b.ty, expr.ty) = (dst_ty, dst_ty);
+        true
+    }
+
+    fn coerce_hir(&mut self, mut expr: HirExpr, dst_ty: TypeId) -> HirExpr {
         if expr.ty == dst_ty || expr.ty == TypeId::NORETURN || dst_ty == TypeId::VOID {
             return expr;
         }
@@ -10422,6 +10505,9 @@ impl<'a> FnAnalyzer<'a> {
                 ty: dst_ty,
                 span,
             };
+        }
+        if self.coerce_block_result(&mut expr, dst_ty) {
+            return expr;
         }
 
         // `null` -> `?T`

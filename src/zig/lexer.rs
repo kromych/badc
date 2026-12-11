@@ -443,6 +443,7 @@ impl<'a> Lexer<'a> {
                 break;
             }
         }
+        let int_end = self.pos;
         let mut is_float = false;
         let mut frac_start = self.pos;
         let mut frac_end = self.pos;
@@ -462,7 +463,7 @@ impl<'a> Lexer<'a> {
             }
             frac_end = self.pos;
         }
-        let mut exp_val: i32 = 0;
+        let mut exp_val: i64 = 0;
         if matches!(self.peek(), Some(b'p' | b'P')) {
             is_float = true;
             self.pos += 1;
@@ -477,7 +478,9 @@ impl<'a> Lexer<'a> {
                 if b == b'_' {
                     self.pos += 1;
                 } else if b.is_ascii_digit() {
-                    exp_val = exp_val.saturating_mul(10).saturating_add((b - b'0') as i32);
+                    exp_val = exp_val
+                        .saturating_mul(10)
+                        .saturating_add(i64::from(b - b'0'));
                     self.pos += 1;
                 } else {
                     break;
@@ -500,28 +503,9 @@ impl<'a> Lexer<'a> {
                 Span::new(start, self.pos),
             );
         }
-        // Parse hexadecimal floating-point literal: 0x<int>.<frac>p<exp>.
-        let int_end = if frac_start > digits_start {
-            frac_start.saturating_sub(1)
-        } else {
-            digits_start
-        };
-        let int_slice = &self.src[digits_start..int_end.min(self.pos)];
-        let frac_slice = &self.src[frac_start..frac_end];
-        let mut acc: f64 = 0.0;
-        for &b in int_slice {
-            if let Some(d) = hex_digit(b) {
-                acc = acc * 16.0 + (d as f64);
-            }
-        }
-        let mut frac_scale: f64 = 1.0 / 16.0;
-        for &b in frac_slice {
-            if let Some(d) = hex_digit(b) {
-                acc += (d as f64) * frac_scale;
-                frac_scale /= 16.0;
-            }
-        }
-        let val = libm::ldexp(acc, exp_val);
+        let int = &self.src[digits_start..int_end];
+        let frac = &self.src[frac_start..frac_end];
+        let val = crate::c5::softfp::hex_float(int, frac, exp_val, false);
         Token::new(TokenKind::FloatLit(val), Span::new(start, self.pos))
     }
 

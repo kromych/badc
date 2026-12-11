@@ -3,8 +3,23 @@
 // The mantissa is hexadecimal with an optional fractional part;
 // the binary-exponent part `p`/`P` is mandatory and scales the
 // mantissa by a power of two. A trailing `f`/`F`/`l`/`L` selects
-// the type only. Each constant below is exactly representable in
-// IEEE-754 double, so the equality compares are exact.
+// the type only. The constants up to 11 are exactly representable in
+// IEEE-754 double. C17 6.4.4.2p3 rounds the others correctly: once,
+// from all their digits, to the type the suffix gives.
+
+#include <string.h>
+
+static unsigned long long dbits(double x) {
+    unsigned long long u;
+    memcpy(&u, &x, sizeof u);
+    return u;
+}
+
+static unsigned fbits(float x) {
+    unsigned u;
+    memcpy(&u, &x, sizeof u);
+    return u;
+}
 
 int main(void) {
     if (0x1p4 != 16.0) return 1;        // 1 * 2^4
@@ -20,5 +35,10 @@ int main(void) {
 
     double d = 0x1.4p3;                 // 1.25 * 8
     if (d != 10.0) return 11;
+    if (dbits(0x1.00000000000008p0) != 0x3ff0000000000000ull) return 12;
+    if (dbits(0x1.0000000000000801p0) != 0x3ff0000000000001ull) return 13;
+    if (dbits(0x1.8p-1074) != 2) return 14;
+    if (fbits(0x1.0000010000000001p0f) != 0x3f800001u) return 15;
+    if (fbits(0x1.000001p0f) != 0x3f800000u) return 16;
     return 0;
 }

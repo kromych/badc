@@ -6498,3 +6498,24 @@ pub fn main() void {
         ]
     );
 }
+
+#[test]
+fn a_hexadecimal_float_literal_is_rounded_once_from_all_its_digits() {
+    run_zig_both(
+        r#"
+fn bits(x: f64) u64 {
+    return @bitCast(x);
+}
+pub fn main() u8 {
+    if (0x1p4 != 16.0 or 0x10p-2 != 4.0 or 0x1_0p0 != 16.0) return 1;
+    if (0x1P+3 != 8.0 or 0x1.8p1 != 3.0) return 2;
+    if (@as(f64, 0x1p-60) != 1.0 / 1152921504606846976.0) return 3;
+    if (bits(0x1.00000000000008p0) != 0x3ff0000000000000) return 4;
+    if (bits(0x1.0000000000000801p0) != 0x3ff0000000000001) return 5;
+    if (bits(0x1.8p-1074) != 2) return 6;
+    return 0;
+}
+"#,
+        0,
+    );
+}

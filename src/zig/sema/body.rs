@@ -62,8 +62,8 @@ struct Scope {
     /// of those checked so far.
     break_result: Option<TypeId>,
     break_ty: Option<TypeId>,
-    /// A `break` targets this scope.
-    broken: bool,
+    /// The `break`s that target this scope.
+    breaks: u32,
     /// The labeled block is under `&`: a `break` operand is taken by reference.
     break_ref: bool,
 }
@@ -85,7 +85,7 @@ impl Scope {
             is_loop: false,
             break_result: None,
             break_ty: None,
-            broken: false,
+            breaks: 0,
             break_ref: false,
         }
     }
@@ -105,6 +105,8 @@ pub struct FnAnalyzer<'a> {
     ref_results: BTreeSet<ExprId>,
     /// The next labeled block is under `&`.
     block_by_ref: bool,
+    /// The labeled blocks one `break` leaves.
+    sole_break_labels: BTreeSet<u32>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -130,6 +132,7 @@ pub fn analyze_body_expr(
         scopes: vec![Scope::new()],
         ref_results: BTreeSet::new(),
         block_by_ref: false,
+        sole_break_labels: BTreeSet::new(),
     };
 
     let mut params = Vec::with_capacity(runtime_params.len());
@@ -1277,6 +1280,9 @@ impl<'a> FnAnalyzer<'a> {
                     }
                 };
                 let rhs_ty = rhs.ty;
+                let known: Vec<_> = (0..targets.len())
+                    .map(|i| self.known_tuple_elem(&rhs, i))
+                    .collect();
                 let tmp = self.alloc_local(String::from("__destr"), rhs_ty, false, None, span);
                 out.push(HirStmt::InitLocal {
                     local: tmp,
@@ -1322,8 +1328,9 @@ impl<'a> FnAnalyzer<'a> {
                                     None => raw,
                                 })
                             } else if *is_const {
-                                ct_elems.as_ref().and_then(|es| es.get(i)).map(|(v, et)| {
-                                    let raw = TypedComptime::new(*et, v.clone());
+                                let elem = ct_elems.as_ref().and_then(|es| es.get(i));
+                                let elem = elem.map(|(v, et)| TypedComptime::new(*et, v.clone()));
+                                elem.or_else(|| known[i].clone()).map(|raw| {
                                     if let Some(et_dst) = explicit_ty {
                                         self.sema.coerce_comptime(self.file, *tspan, raw, et_dst)
                                     } else {
@@ -1666,6 +1673,48 @@ impl<'a> FnAnalyzer<'a> {
             }),
             ty: dst_ty,
             span,
+        }
+    }
+
+    /// The value `rhs` stores in element `i` of the tuple it yields when it
+    /// is a constant with no run-time control flow before it: reached through
+    /// block results and the one `break` to a labeled block, as Zig keeps a
+    /// `const` comptime-known whose one store is.
+    fn known_tuple_elem(&self, rhs: &HirExpr, i: usize) -> Option<TypedComptime> {
+        if let TypeKind::Struct(s) = self.sema.types.get(rhs.ty)
+            && let Some(f) = s.fields.get(i).filter(|f| f.is_comptime)
+        {
+            return f
+                .comptime_val_idx
+                .map(|ci| self.sema.comptime_defaults[ci].clone());
+        }
+        match &rhs.kind {
+            HirExprKind::Block(b) => match (&b.result, b.label) {
+                (Some(r), _) => self.known_tuple_elem(r, i),
+                (None, Some(l)) if self.sole_break_labels.contains(&l) => match b.stmts.last() {
+                    Some(HirStmt::Expr(HirExpr {
+                        kind:
+                            HirExprKind::Break {
+                                label,
+                                value: Some(v),
+                            },
+                        ..
+                    })) if *label == l => self.known_tuple_elem(v, i),
+                    _ => None,
+                },
+                _ => None,
+            },
+            HirExprKind::StructInit(inits) => {
+                let (_, e) = inits.iter().find(|(j, _)| *j == i)?;
+                let val = match e.kind {
+                    HirExprKind::Int(v) => ComptimeVal::Int(v),
+                    HirExprKind::Bool(b) => ComptimeVal::Bool(b),
+                    HirExprKind::Float(f) => ComptimeVal::Float(f),
+                    _ => return None,
+                };
+                Some(TypedComptime::new(e.ty, val))
+            }
+            _ => None,
         }
     }
 
@@ -5602,6 +5651,9 @@ impl<'a> FnAnalyzer<'a> {
             self.emit_defers_from(scope_idx, &mut hir_stmts);
         }
         let popped = self.scopes.pop().unwrap();
+        if let Some(id) = lid.filter(|_| popped.breaks == 1) {
+            self.sole_break_labels.insert(id);
+        }
         let bty = if label.is_some() {
             popped.break_ty.unwrap_or(if diverged {
                 TypeId::NORETURN
@@ -5699,8 +5751,6 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
-    /// The block labeled `id` that yields `res` and the values of the breaks
-    /// to it, which have the type `break_ty`.
     /// The `else` branch `e` of a loop labeled `label`. A `break :label`
     /// there leaves the loop and an unlabeled `break` an enclosing loop, so
     /// the branch is checked in a labeled scope that is not a loop scope.
@@ -5723,7 +5773,7 @@ impl<'a> FnAnalyzer<'a> {
         self.scopes.push(sc);
         let h = self.check_expr(e, target_ty);
         let sc = self.scopes.pop().unwrap();
-        (h, sc.broken.then_some((id, sc.break_ty)))
+        (h, (sc.breaks > 0).then_some((id, sc.break_ty)))
     }
 
     /// `res`, the loop the `else` branch of which breaks as `brk` says.
@@ -5739,6 +5789,8 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
+    /// The block labeled `id` that yields `res` and the values of the breaks
+    /// to it, which have the type `break_ty`.
     fn labeled_value(
         &mut self,
         id: u32,
@@ -6870,7 +6922,7 @@ impl<'a> FnAnalyzer<'a> {
             Box::new(eb)
         });
         // A loop whose condition is `true` and that nothing breaks out of never completes.
-        let endless = matches!(cond_bool.kind, HirExprKind::Bool(true)) && !popped.broken;
+        let endless = matches!(cond_bool.kind, HirExprKind::Bool(true)) && popped.breaks == 0;
         let mut body_wrapped = body_wrapped;
         let mut else_hir = else_hir;
         let res_ty = if else_hir.is_some() {
@@ -8005,7 +8057,7 @@ impl<'a> FnAnalyzer<'a> {
                 }
                 let res = self.check_expr(p.body, target_ty);
                 let popped = self.scopes.pop().unwrap();
-                return match lid.filter(|_| popped.broken) {
+                return match lid.filter(|_| popped.breaks > 0) {
                     Some(id) => self.labeled_value(id, popped.break_ty, res, span),
                     None => res,
                 };
@@ -8171,7 +8223,7 @@ impl<'a> FnAnalyzer<'a> {
         // The values `break`s to the label give are results too.
         if label.is_some()
             && let Some(sc) = self.scopes.pop()
-            && let Some(bt) = sc.break_ty.filter(|_| sc.broken)
+            && let Some(bt) = sc.break_ty.filter(|_| sc.breaks > 0)
         {
             res_ty = Some(res_ty.map_or(bt, |rt| self.sema.peer_type(rt, bt)));
         }
@@ -8760,7 +8812,7 @@ impl<'a> FnAnalyzer<'a> {
             return self.void_expr(span);
         };
         let target_ty = self.scopes[sidx].break_result;
-        self.scopes[sidx].broken = true;
+        self.scopes[sidx].breaks += 1;
         let val = value.map(|ve| {
             let by_ref = self.scopes[sidx].break_ref && self.ref_results.insert(ve);
             let h = self.check_operand(ve, target_ty, comptime);

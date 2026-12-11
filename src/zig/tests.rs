@@ -3096,6 +3096,43 @@ pub fn main() void {
     );
 }
 
+/// A destructured `const` whose one store is comptime-known, with no
+/// run-time control flow before it, is comptime-known: through a labeled
+/// block's one `break` and the prong a comptime-known operand selects.
+#[test]
+fn a_destructured_const_from_a_comptime_known_store_is_comptime_known() {
+    run_zig_both(
+        r#"
+const Sg = enum { signed, unsigned };
+fn f(comptime s: Sg, x: u8) u8 {
+    const a: u7, var fits: bool = switch (s) {
+        .unsigned => blk: {
+            const ok = x < 100;
+            break :blk .{ 0, ok };
+        },
+        .signed => .{ @truncate(x), false },
+    };
+    switch (s) {
+        .unsigned => comptime if (a != 0) unreachable,
+        .signed => {},
+    }
+    const b: u8, const c: bool = .{ 5, x > 3 };
+    comptime if (b != 5) unreachable;
+    const d: u8, const e: bool = blk: {
+        break :blk .{ 6, x > 3 };
+    };
+    comptime if (d != 6) unreachable;
+    if (x == 7) fits = false;
+    return @as(u8, a) + @intFromBool(fits) + @intFromBool(c) + d + @intFromBool(e);
+}
+pub fn main() u8 {
+    return f(.unsigned, 7) + f(.signed, 9) * 10;
+}
+"#,
+        178,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

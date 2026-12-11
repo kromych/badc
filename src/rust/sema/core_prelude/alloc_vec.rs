@@ -207,6 +207,12 @@ pub mod boxed {
         }
     }
 
+    impl crate::convert::From<crate::string::String> for Box<str> {
+        fn from(s: crate::string::String) -> Box<str> {
+            s.into_boxed_str()
+        }
+    }
+
     impl crate::convert::From<&str> for Box<[u8]> {
         fn from(s: &str) -> Box<[u8]> {
             <Box<[u8]> as crate::convert::From<&[u8]>>::from(s.as_bytes())
@@ -266,34 +272,88 @@ pub mod boxed {
         }
     }
 
-    impl<T> crate::ops::Deref for Box<T> {
+    impl<T: ?Sized> crate::ops::Deref for Box<T> {
         type Target = T;
         fn deref(&self) -> &T {
             unsafe { &*self.__ptr }
         }
     }
 
-    impl<T> crate::ops::DerefMut for Box<T> {
+    impl<T: ?Sized> crate::ops::DerefMut for Box<T> {
         fn deref_mut(&mut self) -> &mut T {
             unsafe { &mut *self.__ptr }
         }
     }
 
-    impl<T> crate::convert::AsRef<T> for Box<T> {
+    impl<T: ?Sized> crate::convert::AsRef<T> for Box<T> {
         fn as_ref(&self) -> &T {
             unsafe { &*self.__ptr }
         }
     }
 
-    impl<T> crate::convert::AsMut<T> for Box<T> {
+    impl<T: ?Sized> crate::convert::AsMut<T> for Box<T> {
         fn as_mut(&mut self) -> &mut T {
             unsafe { &mut *self.__ptr }
         }
     }
 
-    impl<T: crate::fmt::Debug> crate::fmt::Debug for Box<T> {
+    #[derive(Clone, Debug)]
+    pub struct __StringError(pub crate::string::String);
+    impl crate::fmt::Display for __StringError {
         fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
-            unsafe { crate::fmt::Debug::fmt(&*self.__ptr, f) }
+            crate::fmt::Write::write_str(f, self.0.as_str())
+        }
+    }
+    impl crate::error::Error for __StringError {}
+
+    impl<E: crate::error::Error> crate::convert::From<E> for Box<dyn crate::error::Error> {
+        fn from(err: E) -> Box<dyn crate::error::Error> {
+            let b: Box<E> = Box::new(err);
+            b
+        }
+    }
+
+    impl crate::convert::From<crate::string::String> for Box<dyn crate::error::Error> {
+        fn from(s: crate::string::String) -> Box<dyn crate::error::Error> {
+            let b: Box<__StringError> = Box::new(__StringError(s));
+            b
+        }
+    }
+
+    impl crate::convert::From<&str> for Box<dyn crate::error::Error> {
+        fn from(s: &str) -> Box<dyn crate::error::Error> {
+            let b: Box<__StringError> = Box::new(__StringError(crate::string::String::from(s)));
+            b
+        }
+    }
+
+    impl Box<dyn crate::error::Error> {
+        pub fn downcast<T: crate::error::Error>(
+            self,
+        ) -> crate::result::Result<Box<T>, Box<dyn crate::error::Error>> {
+            let tid = unsafe { (&*self.__ptr).__type_id() };
+            if tid == crate::any::TypeId::of::<T>() {
+                let raw: *mut T = self.__ptr as *mut T;
+                crate::mem::forget(self);
+                crate::result::Result::Ok(Box { __ptr: raw })
+            } else {
+                crate::result::Result::Err(self)
+            }
+        }
+    }
+
+    impl Box<dyn crate::any::Any> {
+        pub fn downcast<T>(
+            self,
+        ) -> crate::result::Result<Box<T>, Box<dyn crate::any::Any>> {
+            let tid = unsafe { (&*self.__ptr).type_id() };
+            if tid == crate::any::TypeId::of::<T>() {
+                let raw: *mut T = self.__ptr as *mut T;
+                crate::mem::forget(self);
+                crate::result::Result::Ok(Box { __ptr: raw })
+            } else {
+                crate::result::Result::Err(self)
+            }
         }
     }
 }
@@ -315,6 +375,22 @@ pub mod vec {
                 __len: 0,
                 __cap: 0,
             }
+        }
+
+        pub unsafe fn from_raw_parts(ptr: *mut T, length: usize, capacity: usize) -> Vec<T> {
+            Vec {
+                __ptr: ptr,
+                __len: length,
+                __cap: capacity,
+            }
+        }
+
+        pub fn into_raw_parts(self) -> (*mut T, usize, usize) {
+            let ptr = self.__ptr;
+            let len = self.__len;
+            let cap = self.__cap;
+            crate::mem::forget(self);
+            (ptr, len, cap)
         }
 
         pub fn with_capacity(capacity: usize) -> Vec<T> {
@@ -363,6 +439,13 @@ pub mod vec {
             unsafe { crate::slice::from_raw_parts_mut(self.__ptr, self.__len) }
         }
 
+        pub fn spare_capacity_mut(&mut self) -> &mut [crate::mem::MaybeUninit<T>] {
+            let elem_sz = crate::mem::size_of::<T>();
+            let p =
+                ((self.__ptr as usize) + self.__len * elem_sz) as *mut crate::mem::MaybeUninit<T>;
+            unsafe { crate::slice::from_raw_parts_mut(p, self.__cap - self.__len) }
+        }
+
         pub fn reserve(&mut self, additional: usize) {
             let elem_sz = crate::mem::size_of::<T>();
             if elem_sz == 0 {
@@ -386,7 +469,22 @@ pub mod vec {
         }
 
         pub fn reserve_exact(&mut self, additional: usize) {
-            self.reserve(additional);
+            let elem_sz = crate::mem::size_of::<T>();
+            if elem_sz == 0 {
+                return;
+            }
+            let needed = self.__len + additional;
+            if needed <= self.__cap {
+                return;
+            }
+            let new_ptr = if self.__cap == 0 {
+                unsafe { crate::alloc::malloc(needed * elem_sz) } as *mut T
+            } else {
+                unsafe { crate::alloc::__c_realloc(self.__ptr as *mut u8, needed * elem_sz) }
+                    as *mut T
+            };
+            self.__ptr = new_ptr;
+            self.__cap = needed;
         }
 
         pub fn try_reserve(
@@ -401,8 +499,40 @@ pub mod vec {
             &mut self,
             additional: usize,
         ) -> crate::result::Result<(), crate::alloc::TryReserveError> {
-            self.reserve(additional);
+            self.reserve_exact(additional);
             crate::result::Result::Ok(())
+        }
+
+        pub fn shrink_to(&mut self, min_capacity: usize) {
+            let elem_sz = crate::mem::size_of::<T>();
+            if elem_sz == 0 {
+                return;
+            }
+            let target = if min_capacity > self.__len {
+                min_capacity
+            } else {
+                self.__len
+            };
+            if target >= self.__cap {
+                return;
+            }
+            if target == 0 {
+                if self.__cap > 0 {
+                    unsafe { crate::alloc::free(self.__ptr as *mut u8); }
+                }
+                self.__ptr = crate::mem::align_of::<T>() as *mut T;
+                self.__cap = 0;
+            } else {
+                let new_ptr =
+                    unsafe { crate::alloc::__c_realloc(self.__ptr as *mut u8, target * elem_sz) }
+                        as *mut T;
+                self.__ptr = new_ptr;
+                self.__cap = target;
+            }
+        }
+
+        pub fn shrink_to_fit(&mut self) {
+            self.shrink_to(0);
         }
 
         pub fn push(&mut self, value: T) {
@@ -911,6 +1041,7 @@ pub mod vec {
         pub __cap: usize,
     }
     pub use VecIntoIter as IntoIter;
+    pub use VecIntoIter as Drain;
 
     impl<T> VecIntoIter<T> {
         pub fn next(&mut self) -> Option<T> {
@@ -940,6 +1071,34 @@ pub mod vec {
             let rem = self.__len - self.__idx;
             (rem, Option::Some(rem))
         }
+
+        pub fn as_slice(&self) -> &[T] {
+            let rem = self.__len - self.__idx;
+            let elem_sz = crate::mem::size_of::<T>();
+            let p = ((self.__ptr as usize) + self.__idx * elem_sz) as *const T;
+            unsafe { crate::slice::from_raw_parts(p, rem) }
+        }
+
+        pub fn as_mut_slice(&mut self) -> &mut [T] {
+            let rem = self.__len - self.__idx;
+            let elem_sz = crate::mem::size_of::<T>();
+            let p = ((self.__ptr as usize) + self.__idx * elem_sz) as *mut T;
+            unsafe { crate::slice::from_raw_parts_mut(p, rem) }
+        }
+    }
+
+    impl<T: crate::clone::Clone> crate::clone::Clone for VecIntoIter<T> {
+        fn clone(&self) -> VecIntoIter<T> {
+            let mut v: Vec<T> = Vec::new();
+            let mut i = self.__idx;
+            let elem_sz = crate::mem::size_of::<T>();
+            while i < self.__len {
+                let p = ((self.__ptr as usize) + i * elem_sz) as *const T;
+                v.push(crate::clone::Clone::clone(unsafe { &*p }));
+                i += 1;
+            }
+            v.into_iter()
+        }
     }
 
     impl<T> crate::iter::Iterator for VecIntoIter<T> {
@@ -957,6 +1116,8 @@ pub mod vec {
             VecIntoIter::next_back(self)
         }
     }
+
+    impl<T> crate::iter::FusedIterator for VecIntoIter<T> {}
 
     impl<T> crate::iter::ExactSizeIterator for VecIntoIter<T> {
         fn len(&self) -> usize {
@@ -1065,6 +1226,121 @@ pub mod vec {
         }
     }
 
+    impl<T> crate::ops::Index<usize> for Vec<T> {
+        type Output = T;
+        fn index(&self, index: usize) -> &T {
+            &self.as_slice()[index]
+        }
+    }
+
+    impl<T> crate::ops::IndexMut<usize> for Vec<T> {
+        fn index_mut(&mut self, index: usize) -> &mut T {
+            &mut self.as_mut_slice()[index]
+        }
+    }
+
+    impl<T> crate::ops::Index<crate::ops::Range<usize>> for Vec<T> {
+        type Output = [T];
+        fn index(&self, index: crate::ops::Range<usize>) -> &[T] {
+            &self.as_slice()[index.start..index.end]
+        }
+    }
+
+    impl<T> crate::ops::IndexMut<crate::ops::Range<usize>> for Vec<T> {
+        fn index_mut(&mut self, index: crate::ops::Range<usize>) -> &mut [T] {
+            &mut self.as_mut_slice()[index.start..index.end]
+        }
+    }
+
+    impl<T> crate::ops::Index<crate::ops::RangeFrom<usize>> for Vec<T> {
+        type Output = [T];
+        fn index(&self, index: crate::ops::RangeFrom<usize>) -> &[T] {
+            &self.as_slice()[index.start..]
+        }
+    }
+
+    impl<T> crate::ops::IndexMut<crate::ops::RangeFrom<usize>> for Vec<T> {
+        fn index_mut(&mut self, index: crate::ops::RangeFrom<usize>) -> &mut [T] {
+            &mut self.as_mut_slice()[index.start..]
+        }
+    }
+
+    impl<T> crate::ops::Index<crate::ops::RangeTo<usize>> for Vec<T> {
+        type Output = [T];
+        fn index(&self, index: crate::ops::RangeTo<usize>) -> &[T] {
+            &self.as_slice()[..index.end]
+        }
+    }
+
+    impl<T> crate::ops::IndexMut<crate::ops::RangeTo<usize>> for Vec<T> {
+        fn index_mut(&mut self, index: crate::ops::RangeTo<usize>) -> &mut [T] {
+            &mut self.as_mut_slice()[..index.end]
+        }
+    }
+
+    impl<T> crate::ops::Index<crate::ops::RangeFull> for Vec<T> {
+        type Output = [T];
+        fn index(&self, _index: crate::ops::RangeFull) -> &[T] {
+            self.as_slice()
+        }
+    }
+
+    impl<T> crate::ops::IndexMut<crate::ops::RangeFull> for Vec<T> {
+        fn index_mut(&mut self, _index: crate::ops::RangeFull) -> &mut [T] {
+            self.as_mut_slice()
+        }
+    }
+
+    impl<T> crate::ops::Index<crate::ops::RangeInclusive<usize>> for Vec<T> {
+        type Output = [T];
+        fn index(&self, index: crate::ops::RangeInclusive<usize>) -> &[T] {
+            if index.exhausted {
+                &self.as_slice()[0..0]
+            } else {
+                &self.as_slice()[index.start..=index.end]
+            }
+        }
+    }
+
+    impl<T> crate::ops::IndexMut<crate::ops::RangeInclusive<usize>> for Vec<T> {
+        fn index_mut(&mut self, index: crate::ops::RangeInclusive<usize>) -> &mut [T] {
+            if index.exhausted {
+                &mut self.as_mut_slice()[0..0]
+            } else {
+                &mut self.as_mut_slice()[index.start..=index.end]
+            }
+        }
+    }
+
+    impl<T> crate::ops::Index<crate::ops::RangeToInclusive<usize>> for Vec<T> {
+        type Output = [T];
+        fn index(&self, index: crate::ops::RangeToInclusive<usize>) -> &[T] {
+            &self.as_slice()[..=index.end]
+        }
+    }
+
+    impl<T> crate::ops::IndexMut<crate::ops::RangeToInclusive<usize>> for Vec<T> {
+        fn index_mut(&mut self, index: crate::ops::RangeToInclusive<usize>) -> &mut [T] {
+            &mut self.as_mut_slice()[..=index.end]
+        }
+    }
+
+    impl<T> crate::ops::Index<(crate::ops::Bound<usize>, crate::ops::Bound<usize>)> for Vec<T> {
+        type Output = [T];
+        fn index(&self, index: (crate::ops::Bound<usize>, crate::ops::Bound<usize>)) -> &[T] {
+            crate::slice::__index_bounds(self.as_slice(), index)
+        }
+    }
+
+    impl<T> crate::ops::IndexMut<(crate::ops::Bound<usize>, crate::ops::Bound<usize>)> for Vec<T> {
+        fn index_mut(
+            &mut self,
+            index: (crate::ops::Bound<usize>, crate::ops::Bound<usize>),
+        ) -> &mut [T] {
+            crate::slice::__index_bounds_mut(self.as_mut_slice(), index)
+        }
+    }
+
     impl<T> crate::ops::Drop for VecIntoIter<T> {
         fn drop(&mut self) {
             let elem_sz = crate::mem::size_of::<T>();
@@ -1140,6 +1416,13 @@ pub mod vec {
     impl<T> crate::default::Default for Vec<T> {
         fn default() -> Vec<T> {
             Vec::new()
+        }
+    }
+
+    impl<T> crate::iter::FromIterator<T> for crate::boxed::Box<[T]> {
+        fn from_iter<I: crate::iter::IntoIterator<Item = T>>(iter: I) -> crate::boxed::Box<[T]> {
+            let v: Vec<T> = <Vec<T> as crate::iter::FromIterator<T>>::from_iter(iter);
+            v.into_boxed_slice()
         }
     }
 

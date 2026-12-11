@@ -4,7 +4,36 @@ pub mod marker {
     pub trait Send {}
     pub trait Sync {}
     pub trait Unpin {}
-    pub struct PhantomData<T>;
+    pub struct PhantomData<T: ?Sized>;
+    impl<T: ?Sized> crate::marker::Copy for PhantomData<T> {}
+    impl<T: ?Sized> crate::clone::Clone for PhantomData<T> {
+        fn clone(&self) -> PhantomData<T> { PhantomData }
+    }
+    impl<T: ?Sized> crate::default::Default for PhantomData<T> {
+        fn default() -> PhantomData<T> { PhantomData }
+    }
+    impl<T: ?Sized> crate::cmp::PartialEq for PhantomData<T> {
+        fn eq(&self, _other: &PhantomData<T>) -> bool { true }
+    }
+    impl<T: ?Sized> crate::cmp::Eq for PhantomData<T> {}
+    impl<T: ?Sized> crate::cmp::PartialOrd for PhantomData<T> {
+        fn partial_cmp(&self, _other: &PhantomData<T>) -> crate::option::Option<crate::cmp::Ordering> {
+            crate::option::Option::Some(crate::cmp::Ordering::Equal)
+        }
+    }
+    impl<T: ?Sized> crate::cmp::Ord for PhantomData<T> {
+        fn cmp(&self, _other: &PhantomData<T>) -> crate::cmp::Ordering {
+            crate::cmp::Ordering::Equal
+        }
+    }
+    impl<T: ?Sized> crate::fmt::Debug for PhantomData<T> {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            f.write_str("PhantomData")
+        }
+    }
+    impl<T: ?Sized> crate::hash::Hash for PhantomData<T> {
+        fn hash<H: crate::hash::Hasher>(&self, _state: &mut H) {}
+    }
     pub struct PhantomPinned;
 }
 
@@ -205,24 +234,24 @@ pub mod cmp {
             Ord::cmp(&a.len(), &b.len())
         }
     }
-    impl<T: PartialEq> PartialEq for &T {
+    impl<T: PartialEq + ?Sized> PartialEq for &T {
         fn eq(&self, other: &&T) -> bool { <T as PartialEq>::eq(*self, *other) }
     }
-    impl<A: PartialEq<B>, B> PartialEq<&B> for &A {
+    impl<A: PartialEq<B> + ?Sized, B: ?Sized> PartialEq<&B> for &A {
         fn eq(&self, other: &&B) -> bool { <A as PartialEq<B>>::eq(*self, *other) }
     }
-    impl<T: Eq> Eq for &T {}
-    impl<T: PartialOrd> PartialOrd for &T {
+    impl<T: Eq + ?Sized> Eq for &T {}
+    impl<T: PartialOrd + ?Sized> PartialOrd for &T {
         fn partial_cmp(&self, other: &&T) -> Option<Ordering> { PartialOrd::partial_cmp(*self, *other) }
     }
-    impl<T: Ord> Ord for &T {
+    impl<T: Ord + ?Sized> Ord for &T {
         fn cmp(&self, other: &&T) -> Ordering { Ord::cmp(*self, *other) }
     }
-    impl<T: PartialEq> PartialEq for &mut T {
+    impl<T: PartialEq + ?Sized> PartialEq for &mut T {
         fn eq(&self, other: &&mut T) -> bool { <T as PartialEq>::eq(&**self, &**other) }
     }
-    impl<T: Eq> Eq for &mut T {}
-    impl<T: PartialOrd> PartialOrd for &mut T {
+    impl<T: Eq + ?Sized> Eq for &mut T {}
+    impl<T: PartialOrd + ?Sized> PartialOrd for &mut T {
         fn partial_cmp(&self, other: &&mut T) -> Option<Ordering> { <T as PartialOrd>::partial_cmp(&**self, &**other) }
     }
     impl<T: Ord> Ord for &mut T {
@@ -280,6 +309,87 @@ pub mod cmp {
             }
         }
     }
+    impl<A: PartialEq, B: PartialEq, C: PartialEq, D: PartialEq> PartialEq for (A, B, C, D) {
+        fn eq(&self, other: &(A, B, C, D)) -> bool {
+            PartialEq::eq(&self.0, &other.0)
+                && PartialEq::eq(&self.1, &other.1)
+                && PartialEq::eq(&self.2, &other.2)
+                && PartialEq::eq(&self.3, &other.3)
+        }
+    }
+    impl<A: Eq, B: Eq, C: Eq, D: Eq> Eq for (A, B, C, D) {}
+    impl<A: PartialOrd, B: PartialOrd, C: PartialOrd, D: PartialOrd> PartialOrd for (A, B, C, D) {
+        fn partial_cmp(&self, other: &(A, B, C, D)) -> Option<Ordering> {
+            match PartialOrd::partial_cmp(&self.0, &other.0) {
+                Option::Some(Ordering::Equal) => match PartialOrd::partial_cmp(&self.1, &other.1) {
+                    Option::Some(Ordering::Equal) => match PartialOrd::partial_cmp(&self.2, &other.2) {
+                        Option::Some(Ordering::Equal) => PartialOrd::partial_cmp(&self.3, &other.3),
+                        other => other,
+                    },
+                    other => other,
+                },
+                other => other,
+            }
+        }
+    }
+    impl<A: Ord, B: Ord, C: Ord, D: Ord> Ord for (A, B, C, D) {
+        fn cmp(&self, other: &(A, B, C, D)) -> Ordering {
+            match Ord::cmp(&self.0, &other.0) {
+                Ordering::Equal => match Ord::cmp(&self.1, &other.1) {
+                    Ordering::Equal => match Ord::cmp(&self.2, &other.2) {
+                        Ordering::Equal => Ord::cmp(&self.3, &other.3),
+                        other => other,
+                    },
+                    other => other,
+                },
+                other => other,
+            }
+        }
+    }
+    impl<A: PartialEq, B: PartialEq, C: PartialEq, D: PartialEq, E: PartialEq> PartialEq for (A, B, C, D, E) {
+        fn eq(&self, other: &(A, B, C, D, E)) -> bool {
+            PartialEq::eq(&self.0, &other.0)
+                && PartialEq::eq(&self.1, &other.1)
+                && PartialEq::eq(&self.2, &other.2)
+                && PartialEq::eq(&self.3, &other.3)
+                && PartialEq::eq(&self.4, &other.4)
+        }
+    }
+    impl<A: Eq, B: Eq, C: Eq, D: Eq, E: Eq> Eq for (A, B, C, D, E) {}
+    impl<A: PartialOrd, B: PartialOrd, C: PartialOrd, D: PartialOrd, E: PartialOrd> PartialOrd for (A, B, C, D, E) {
+        fn partial_cmp(&self, other: &(A, B, C, D, E)) -> Option<Ordering> {
+            match PartialOrd::partial_cmp(&self.0, &other.0) {
+                Option::Some(Ordering::Equal) => match PartialOrd::partial_cmp(&self.1, &other.1) {
+                    Option::Some(Ordering::Equal) => match PartialOrd::partial_cmp(&self.2, &other.2) {
+                        Option::Some(Ordering::Equal) => match PartialOrd::partial_cmp(&self.3, &other.3) {
+                            Option::Some(Ordering::Equal) => PartialOrd::partial_cmp(&self.4, &other.4),
+                            other => other,
+                        },
+                        other => other,
+                    },
+                    other => other,
+                },
+                other => other,
+            }
+        }
+    }
+    impl<A: Ord, B: Ord, C: Ord, D: Ord, E: Ord> Ord for (A, B, C, D, E) {
+        fn cmp(&self, other: &(A, B, C, D, E)) -> Ordering {
+            match Ord::cmp(&self.0, &other.0) {
+                Ordering::Equal => match Ord::cmp(&self.1, &other.1) {
+                    Ordering::Equal => match Ord::cmp(&self.2, &other.2) {
+                        Ordering::Equal => match Ord::cmp(&self.3, &other.3) {
+                            Ordering::Equal => Ord::cmp(&self.4, &other.4),
+                            other => other,
+                        },
+                        other => other,
+                    },
+                    other => other,
+                },
+                other => other,
+            }
+        }
+    }
     impl<T: PartialEq> PartialEq for Option<T> {
         fn eq(&self, other: &Option<T>) -> bool {
             match (self, other) {
@@ -310,24 +420,24 @@ pub mod cmp {
             }
         }
     }
-    impl<T: PartialEq> PartialEq for crate::boxed::Box<T> {
+    impl<T: PartialEq + ?Sized> PartialEq for crate::boxed::Box<T> {
         fn eq(&self, other: &crate::boxed::Box<T>) -> bool { <T as PartialEq>::eq(&**self, &**other) }
     }
-    impl<T: Eq> Eq for crate::boxed::Box<T> {}
-    impl<T: PartialOrd> PartialOrd for crate::boxed::Box<T> {
+    impl<T: Eq + ?Sized> Eq for crate::boxed::Box<T> {}
+    impl<T: PartialOrd + ?Sized> PartialOrd for crate::boxed::Box<T> {
         fn partial_cmp(&self, other: &crate::boxed::Box<T>) -> Option<Ordering> { <T as PartialOrd>::partial_cmp(&**self, &**other) }
     }
-    impl<T: Ord> Ord for crate::boxed::Box<T> {
+    impl<T: Ord + ?Sized> Ord for crate::boxed::Box<T> {
         fn cmp(&self, other: &crate::boxed::Box<T>) -> Ordering { <T as Ord>::cmp(&**self, &**other) }
     }
-    impl<T: PartialEq> PartialEq for crate::rc::Rc<T> {
+    impl<T: PartialEq + ?Sized> PartialEq for crate::rc::Rc<T> {
         fn eq(&self, other: &crate::rc::Rc<T>) -> bool { <T as PartialEq>::eq(&**self, &**other) }
     }
-    impl<T: Eq> Eq for crate::rc::Rc<T> {}
-    impl<T: PartialEq> PartialEq for crate::sync::Arc<T> {
+    impl<T: Eq + ?Sized> Eq for crate::rc::Rc<T> {}
+    impl<T: PartialEq + ?Sized> PartialEq for crate::sync::Arc<T> {
         fn eq(&self, other: &crate::sync::Arc<T>) -> bool { <T as PartialEq>::eq(&**self, &**other) }
     }
-    impl<T: Eq> Eq for crate::sync::Arc<T> {}
+    impl<T: Eq + ?Sized> Eq for crate::sync::Arc<T> {}
     impl<T: PartialEq, E: PartialEq> PartialEq for crate::result::Result<T, E> {
         fn eq(&self, other: &crate::result::Result<T, E>) -> bool {
             match (self, other) {
@@ -351,8 +461,26 @@ pub mod cmp {
         }
     }
     impl<A: Eq, B: Eq, C: Eq, D: Eq> Eq for (A, B, C, D) {}
-    impl<T: PartialEq> PartialEq for crate::vec::Vec<T> {
-        fn eq(&self, other: &crate::vec::Vec<T>) -> bool {
+    macro_rules! impl_peq_tuple {
+        ($($t:ident : $i:tt),+) => {
+            impl<$($t: PartialEq),+> PartialEq for ($($t,)+) {
+                fn eq(&self, other: &($($t,)+)) -> bool {
+                    true $(&& <$t as PartialEq>::eq(&self.$i, &other.$i))+
+                }
+            }
+            impl<$($t: Eq),+> Eq for ($($t,)+) {}
+        };
+    }
+    impl_peq_tuple!(A: 0, B: 1, C: 2, D: 3, E: 4);
+    impl_peq_tuple!(A: 0, B: 1, C: 2, D: 3, E: 4, F: 5);
+    impl_peq_tuple!(A: 0, B: 1, C: 2, D: 3, E: 4, F: 5, G: 6);
+    impl_peq_tuple!(A: 0, B: 1, C: 2, D: 3, E: 4, F: 5, G: 6, H: 7);
+    impl_peq_tuple!(A: 0, B: 1, C: 2, D: 3, E: 4, F: 5, G: 6, H: 7, I: 8);
+    impl_peq_tuple!(A: 0, B: 1, C: 2, D: 3, E: 4, F: 5, G: 6, H: 7, I: 8, J: 9);
+    impl_peq_tuple!(A: 0, B: 1, C: 2, D: 3, E: 4, F: 5, G: 6, H: 7, I: 8, J: 9, K: 10);
+    impl_peq_tuple!(A: 0, B: 1, C: 2, D: 3, E: 4, F: 5, G: 6, H: 7, I: 8, J: 9, K: 10, L: 11);
+    impl<T: PartialEq<U>, U> PartialEq<crate::vec::Vec<U>> for crate::vec::Vec<T> {
+        fn eq(&self, other: &crate::vec::Vec<U>) -> bool {
             let a = self.as_slice();
             let b = other.as_slice();
             if a.len() != b.len() { return false; }
@@ -479,11 +607,33 @@ pub mod cmp {
             Ord::cmp(&a.len(), &b.len())
         }
     }
-    impl<T: PartialEq> PartialEq for [T] {
-        fn eq(&self, other: &[T]) -> bool {
+    impl<T: PartialEq<U>, U> PartialEq<[U]> for [T] {
+        fn eq(&self, other: &[U]) -> bool {
             if self.len() != other.len() { return false; }
             let mut i: usize = 0;
             while i < self.len() {
+                if !PartialEq::eq(&self[i], &other[i]) { return false; }
+                i += 1;
+            }
+            true
+        }
+    }
+    impl<T: PartialEq<U>, U, const N: usize> PartialEq<[U; N]> for [T] {
+        fn eq(&self, other: &[U; N]) -> bool {
+            if self.len() != N { return false; }
+            let mut i: usize = 0;
+            while i < N {
+                if !PartialEq::eq(&self[i], &other[i]) { return false; }
+                i += 1;
+            }
+            true
+        }
+    }
+    impl<T: PartialEq<U>, U, const N: usize> PartialEq<[U]> for [T; N] {
+        fn eq(&self, other: &[U]) -> bool {
+            if N != other.len() { return false; }
+            let mut i: usize = 0;
+            while i < N {
                 if !PartialEq::eq(&self[i], &other[i]) { return false; }
                 i += 1;
             }
@@ -585,21 +735,12 @@ pub mod mem {
 
     pub fn swap<T>(x: &mut T, y: &mut T) {
         unsafe {
-            let px = x as *mut T;
-            let py = y as *mut T;
-            let tmp = *px;
-            *px = *py;
-            *py = tmp;
+            crate::ptr::swap(x as *mut T, y as *mut T);
         }
     }
 
     pub fn replace<T>(dest: &mut T, src: T) -> T {
-        unsafe {
-            let p = dest as *mut T;
-            let old = *p;
-            *p = src;
-            old
-        }
+        unsafe { crate::ptr::replace(dest as *mut T, src) }
     }
 
     pub fn take<T: crate::default::Default>(dest: &mut T) -> T {
@@ -637,36 +778,43 @@ pub mod mem {
         unsafe { *(src as *const T as *const U) }
     }
 
+    #[derive(Copy, Clone, PartialEq, Eq, Debug, Hash)]
+    pub struct Discriminant<T>(pub u64, pub crate::marker::PhantomData<T>);
+
+    pub fn discriminant<T>(_v: &T) -> Discriminant<T> {
+        Discriminant(0, crate::marker::PhantomData)
+    }
+
     #[repr(transparent)]
     pub struct ManuallyDrop<T> {
-        value: T,
+        __md_value: T,
     }
 
     impl<T> ManuallyDrop<T> {
         pub const fn new(value: T) -> ManuallyDrop<T> {
-            ManuallyDrop { value }
+            ManuallyDrop { __md_value: value }
         }
         pub const fn into_inner(slot: ManuallyDrop<T>) -> T {
-            slot.value
+            slot.__md_value
         }
         pub unsafe fn take(slot: &mut ManuallyDrop<T>) -> T {
-            slot.value
+            unsafe { crate::ptr::read(&slot.__md_value as *const T) }
         }
         pub unsafe fn drop(slot: &mut ManuallyDrop<T>) {
             unsafe {
-                crate::ptr::drop_in_place(&mut slot.value as *mut T);
+                crate::ptr::drop_in_place(&mut slot.__md_value as *mut T);
             }
         }
     }
     impl<T> crate::ops::Deref for ManuallyDrop<T> {
         type Target = T;
         fn deref(&self) -> &T {
-            &self.value
+            &self.__md_value
         }
     }
     impl<T> crate::ops::DerefMut for ManuallyDrop<T> {
         fn deref_mut(&mut self) -> &mut T {
-            &mut self.value
+            &mut self.__md_value
         }
     }
 
@@ -679,14 +827,16 @@ pub mod mem {
         pub const fn new(val: T) -> MaybeUninit<T> {
             MaybeUninit { value: val }
         }
-        pub fn uninit() -> MaybeUninit<T> {
+        pub const fn uninit() -> MaybeUninit<T> {
             unsafe { zeroed::<MaybeUninit<T>>() }
         }
-        pub fn zeroed() -> MaybeUninit<T> {
+        pub const fn zeroed() -> MaybeUninit<T> {
             unsafe { zeroed::<MaybeUninit<T>>() }
         }
         pub fn write(&mut self, val: T) -> &mut T {
-            self.value = val;
+            unsafe {
+                crate::ptr::write(&mut self.value as *mut T, val);
+            }
             &mut self.value
         }
         pub const fn as_ptr(&self) -> *const T {
@@ -706,6 +856,11 @@ pub mod mem {
         }
         pub unsafe fn assume_init_read(&self) -> T {
             unsafe { *(&self.value as *const T) }
+        }
+        pub unsafe fn assume_init_drop(&mut self) {
+            unsafe {
+                crate::ptr::drop_in_place(self.as_mut_ptr());
+            }
         }
     }
 }
@@ -742,8 +897,16 @@ pub mod ptr {
         unsafe { *src }
     }
     pub unsafe fn write<T>(dst: *mut T, src: T) {
-        unsafe {
-            *dst = src;
+        let src = crate::mem::ManuallyDrop::new(src);
+        let sz = crate::mem::size_of::<T>();
+        if sz > 0 {
+            unsafe {
+                crate::alloc::memcpy(
+                    dst as *mut u8,
+                    (&src as *const crate::mem::ManuallyDrop<T>) as *const u8,
+                    sz,
+                );
+            }
         }
     }
     pub unsafe fn read_volatile<T>(src: *const T) -> T {
@@ -751,7 +914,7 @@ pub mod ptr {
     }
     pub unsafe fn write_volatile<T>(dst: *mut T, src: T) {
         unsafe {
-            *dst = src;
+            write(dst, src);
         }
     }
     pub unsafe fn read_unaligned<T>(src: *const T) -> T {
@@ -759,29 +922,14 @@ pub mod ptr {
     }
     pub unsafe fn write_unaligned<T>(dst: *mut T, src: T) {
         unsafe {
-            *dst = src;
-        }
-    }
-    pub unsafe fn write_bytes<T>(dst: *mut T, val: u8, count: usize) {
-        let total = count * crate::mem::size_of::<T>();
-        let p = dst as *mut u8;
-        let mut i: usize = 0;
-        while i < total {
-            unsafe {
-                *((p as usize + i) as *mut u8) = val;
-            }
-            i += 1;
+            write(dst, src);
         }
     }
     pub unsafe fn swap_nonoverlapping<T>(x: *mut T, y: *mut T, count: usize) {
         let mut i: usize = 0;
         while i < count {
             unsafe {
-                let px = x.add(i);
-                let py = y.add(i);
-                let tmp = *px;
-                *px = *py;
-                *py = tmp;
+                swap(x.add(i), y.add(i));
             }
             i += 1;
         }
@@ -820,43 +968,42 @@ pub mod ptr {
     }
     pub unsafe fn replace<T>(dst: *mut T, src: T) -> T {
         unsafe {
-            let old = *dst;
-            *dst = src;
+            let old = read(dst);
+            write(dst, src);
             old
         }
     }
     pub unsafe fn swap<T>(x: *mut T, y: *mut T) {
+        if x == y {
+            return;
+        }
+        let sz = crate::mem::size_of::<T>();
+        if sz == 0 {
+            return;
+        }
         unsafe {
-            let tmp = *x;
-            *x = *y;
-            *y = tmp;
+            let tmp = crate::mem::ManuallyDrop::new(read(x));
+            crate::alloc::memcpy(x as *mut u8, y as *const u8, sz);
+            crate::alloc::memcpy(
+                y as *mut u8,
+                (&tmp as *const crate::mem::ManuallyDrop<T>) as *const u8,
+                sz,
+            );
         }
     }
     pub unsafe fn copy_nonoverlapping<T>(src: *const T, dst: *mut T, count: usize) {
-        let mut i: usize = 0;
-        while i < count {
+        let n = count * crate::mem::size_of::<T>();
+        if n > 0 {
             unsafe {
-                *dst.add(i) = *src.add(i);
+                crate::alloc::memcpy(dst as *mut u8, src as *const u8, n);
             }
-            i += 1;
         }
     }
     pub unsafe fn copy<T>(src: *const T, dst: *mut T, count: usize) {
-        if (dst as usize) <= (src as usize) {
-            let mut i: usize = 0;
-            while i < count {
-                unsafe {
-                    *dst.add(i) = *src.add(i);
-                }
-                i += 1;
-            }
-        } else {
-            let mut i = count;
-            while i > 0 {
-                i -= 1;
-                unsafe {
-                    *dst.add(i) = *src.add(i);
-                }
+        let n = count * crate::mem::size_of::<T>();
+        if n > 0 {
+            unsafe {
+                crate::alloc::memmove(dst as *mut u8, src as *const u8, n);
             }
         }
     }
@@ -879,8 +1026,56 @@ pub mod ptr {
     }
 
     #[repr(transparent)]
-    pub struct NonNull<T> {
+    pub struct NonNull<T: ?Sized> {
         pointer: *const T,
+    }
+
+    impl<T: ?Sized> crate::marker::Copy for NonNull<T> {}
+    impl<T: ?Sized> crate::clone::Clone for NonNull<T> {
+        fn clone(&self) -> NonNull<T> { *self }
+    }
+    impl<T: ?Sized> crate::cmp::PartialEq for NonNull<T> {
+        fn eq(&self, other: &NonNull<T>) -> bool {
+            (self.pointer as *const u8 as usize) == (other.pointer as *const u8 as usize)
+        }
+    }
+    impl<T: ?Sized> crate::cmp::Eq for NonNull<T> {}
+    impl<T: ?Sized> crate::cmp::PartialOrd for NonNull<T> {
+        fn partial_cmp(&self, other: &NonNull<T>) -> Option<crate::cmp::Ordering> {
+            Option::Some(crate::cmp::Ord::cmp(self, other))
+        }
+    }
+    impl<T: ?Sized> crate::cmp::Ord for NonNull<T> {
+        fn cmp(&self, other: &NonNull<T>) -> crate::cmp::Ordering {
+            let a = self.pointer as *const u8 as usize;
+            let b = other.pointer as *const u8 as usize;
+            crate::cmp::Ord::cmp(&a, &b)
+        }
+    }
+    impl<T: ?Sized> crate::fmt::Debug for NonNull<T> {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            crate::fmt::Debug::fmt(&(self.pointer as *const u8 as usize), f)
+        }
+    }
+    impl<T: ?Sized> crate::hash::Hash for NonNull<T> {
+        fn hash<H: crate::hash::Hasher>(&self, state: &mut H) {
+            state.write_usize(self.pointer as *const u8 as usize);
+        }
+    }
+    impl<T: ?Sized> crate::convert::From<&mut T> for NonNull<T> {
+        fn from(reference: &mut T) -> NonNull<T> {
+            NonNull {
+                pointer: reference as *const T,
+            }
+        }
+    }
+
+    impl<T: ?Sized> crate::convert::From<&T> for NonNull<T> {
+        fn from(reference: &T) -> NonNull<T> {
+            NonNull {
+                pointer: reference as *const T,
+            }
+        }
     }
 
     impl<T> NonNull<T> {
@@ -889,13 +1084,16 @@ pub mod ptr {
                 pointer: crate::mem::align_of::<T>() as *const T,
             }
         }
+    }
+
+    impl<T: ?Sized> NonNull<T> {
         pub const unsafe fn new_unchecked(ptr: *mut T) -> NonNull<T> {
             NonNull {
                 pointer: ptr as *const T,
             }
         }
         pub fn new(ptr: *mut T) -> Option<NonNull<T>> {
-            if (ptr as usize) == 0 {
+            if (ptr as *const u8 as usize) == 0 {
                 Option::None
             } else {
                 Option::Some(NonNull {
@@ -906,7 +1104,7 @@ pub mod ptr {
         pub const fn as_ptr(self) -> *mut T {
             self.pointer as *mut T
         }
-        pub unsafe fn as_ref(&self) -> &T {
+        pub const unsafe fn as_ref(&self) -> &T {
             unsafe { &*self.pointer }
         }
         pub unsafe fn as_mut(&mut self) -> &mut T {
@@ -1002,6 +1200,37 @@ pub mod cell {
             self.value.get()
         }
     }
+    impl<T: crate::marker::Copy + crate::cmp::PartialEq> crate::cmp::PartialEq for Cell<T> {
+        fn eq(&self, other: &Cell<T>) -> bool {
+            self.get() == other.get()
+        }
+    }
+    impl<T: crate::marker::Copy + crate::cmp::Eq> crate::cmp::Eq for Cell<T> {}
+    impl<T: crate::marker::Copy + crate::cmp::PartialOrd> crate::cmp::PartialOrd for Cell<T> {
+        fn partial_cmp(&self, other: &Cell<T>) -> crate::option::Option<crate::cmp::Ordering> {
+            self.get().partial_cmp(&other.get())
+        }
+    }
+    impl<T: crate::marker::Copy + crate::cmp::Ord> crate::cmp::Ord for Cell<T> {
+        fn cmp(&self, other: &Cell<T>) -> crate::cmp::Ordering {
+            self.get().cmp(&other.get())
+        }
+    }
+    impl<T: crate::marker::Copy> crate::clone::Clone for Cell<T> {
+        fn clone(&self) -> Cell<T> {
+            Cell::new(self.get())
+        }
+    }
+    impl<T: crate::default::Default> crate::default::Default for Cell<T> {
+        fn default() -> Cell<T> {
+            Cell::new(T::default())
+        }
+    }
+    impl<T: crate::marker::Copy + crate::fmt::Debug> crate::fmt::Debug for Cell<T> {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            crate::fmt::Debug::fmt(&self.get(), f)
+        }
+    }
 
     pub struct Ref<T> {
         value: *const T,
@@ -1069,6 +1298,27 @@ pub mod cell {
         }
         pub const fn as_ptr(&self) -> *mut T {
             self.value.get()
+        }
+    }
+    impl<T: crate::cmp::PartialEq> crate::cmp::PartialEq for RefCell<T> {
+        fn eq(&self, other: &RefCell<T>) -> bool {
+            *self.borrow() == *other.borrow()
+        }
+    }
+    impl<T: crate::cmp::Eq> crate::cmp::Eq for RefCell<T> {}
+    impl<T: crate::clone::Clone> crate::clone::Clone for RefCell<T> {
+        fn clone(&self) -> RefCell<T> {
+            RefCell::new(crate::clone::Clone::clone(self.borrow()))
+        }
+    }
+    impl<T: crate::default::Default> crate::default::Default for RefCell<T> {
+        fn default() -> RefCell<T> {
+            RefCell::new(T::default())
+        }
+    }
+    impl<T: crate::fmt::Debug> crate::fmt::Debug for RefCell<T> {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            crate::fmt::Debug::fmt(self.borrow(), f)
         }
     }
 

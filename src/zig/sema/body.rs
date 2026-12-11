@@ -33,12 +33,15 @@ enum LocalEntry {
 }
 
 /// The switch operand an arm's captures read.
+#[derive(Clone, Copy)]
 struct SwitchArmOperand<'h> {
     cond_ref: &'h HirExpr,
     /// The operand's tag, or the operand itself when it has none.
     disc: &'h HirExpr,
     cond_ty: TypeId,
     tag_ty: TypeId,
+    /// The values the other prongs list, for an `else` prong.
+    covered: &'h [(i128, i128)],
 }
 
 /// The most values one `inline` prong is expanded to.
@@ -8022,6 +8025,7 @@ impl<'a> FnAnalyzer<'a> {
             disc: &sw_disc,
             cond_ty,
             tag_ty,
+            covered: &[],
         };
         let mut else_prong = None;
         for p in prongs {
@@ -8080,6 +8084,10 @@ impl<'a> FnAnalyzer<'a> {
                     let body = if self.selects_only_noreturn_fields(cond_ty, &covered, true) {
                         self.unreachable_expr(p.span)
                     } else {
+                        let arm = SwitchArmOperand {
+                            covered: &covered,
+                            ..arm
+                        };
                         self.check_switch_arm(p, &arm, None, &[], target_ty)
                     };
                     peer(self.sema, &body);
@@ -8255,6 +8263,35 @@ impl<'a> FnAnalyzer<'a> {
     /// capture only for an integer or enum operand); a tag capture is
     /// comptime-known when the arm matches one value, and reads the
     /// operand's tag otherwise.
+    /// The type of a prong's capture over the error set `op.cond_ty`: the
+    /// errors the prong lists, or for a non-inline `else` those no other
+    /// prong lists, as Zig types it. `None` for an operand of another type or
+    /// an inferred set not yet resolved.
+    fn error_capture_ty(
+        &mut self,
+        op: &SwitchArmOperand<'_>,
+        p: &SwitchProng,
+        ranges: &[(i128, i128)],
+    ) -> Option<TypeId> {
+        let TypeKind::ErrorSet(names) = self.sema.types.get(op.cond_ty).clone() else {
+            return None;
+        };
+        if names.is_empty() {
+            return None;
+        }
+        let within = |rs: &[(i128, i128)], c: i128| rs.iter().any(|&(lo, hi)| lo <= c && c <= hi);
+        let rest = p.is_else && ranges.is_empty();
+        let keep = (names.into_iter()).filter(|n| {
+            let c = i128::from(self.sema.errors_map.get(n).copied().unwrap_or(0));
+            if rest {
+                !within(op.covered, c)
+            } else {
+                within(ranges, c)
+            }
+        });
+        Some(self.sema.types.intern_error_set(keep.collect()))
+    }
+
     fn check_switch_arm(
         &mut self,
         p: &SwitchProng,
@@ -8293,7 +8330,11 @@ impl<'a> FnAnalyzer<'a> {
                             ty: fty,
                             span: cap.span,
                         },
-                        None => op.cond_ref.clone(),
+                        None => {
+                            let mut b = op.cond_ref.clone();
+                            b.ty = self.error_capture_ty(op, p, ranges).unwrap_or(b.ty);
+                            b
+                        }
                     };
                     let (cap_ty, cap_init) = if cap.is_ptr {
                         let pty = self.sema.types.intern_one_ptr(base.ty, false);

@@ -2989,6 +2989,53 @@ pub fn main() u8 {
     );
 }
 
+/// A prong's capture over an error set holds the prong's errors, and an
+/// `else` capture the errors no other prong lists, so neither adds the
+/// handled errors to an inferred error set.
+#[test]
+fn an_error_switch_capture_holds_only_its_prong_errors() {
+    run_zig_both(
+        r#"
+const E = error{ A, B, C };
+fn f(x: u8) E!void {
+    return switch (x) {
+        0 => error.A,
+        1 => error.B,
+        2 => error.C,
+        else => {},
+    };
+}
+fn g(x: u8) !void {
+    f(x) catch |err| switch (err) {
+        error.A => {},
+        else => |e| return e,
+    };
+}
+fn k(x: u8) !void {
+    f(x) catch |err| switch (err) {
+        error.A, error.B => |e| return e,
+        error.C => {},
+    };
+}
+fn h(x: u8) u8 {
+    g(x) catch |err| switch (err) {
+        error.B => return 1,
+        error.C => return 2,
+    };
+    k(x) catch |err| switch (err) {
+        error.A => return 3,
+        error.B => return 4,
+    };
+    return 0;
+}
+pub fn main() u8 {
+    return h(0) + h(1) * 10 + h(2) * 100;
+}
+"#,
+        213,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

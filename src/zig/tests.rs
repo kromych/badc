@@ -3803,6 +3803,40 @@ pub fn main() u8 {
     }
 }
 
+/// A slice with a sentinel coerces to the many-item pointer with that
+/// sentinel and, when it is 0, to a C pointer: the slice's pointer, at a
+/// call's argument as at a declaration.
+#[test]
+fn a_sentinel_slice_coerces_to_a_many_item_pointer() {
+    run_zig_both(
+        r#"
+fn first(p: [*:0]const u8) u8 {
+    return p[0];
+}
+fn second(p: [*c]const u8) u8 {
+    return p[1];
+}
+pub fn main() u8 {
+    var buf = [_:0]u8{ 'a', 'b', 'c' };
+    const s: [:0]u8 = buf[1..];
+    var r: u8 = 0;
+    const p: [*:0]const u8 = s;
+    if (p[0] != 'b') r |= 1;
+    if (first(s) != 'b') r |= 2;
+    if (second(s) != 'c') r |= 4;
+    const f = first;
+    if (f(s) != 'b') r |= 8;
+    return r;
+}
+"#,
+        0,
+    );
+    let errs = compile_errors(
+        "fn f(p: [*]const u8) u8 {\n    return p[0];\n}\npub fn main() u8 {\n    var a = [_]u8{ 1, 2 };\n    const s: []u8 = &a;\n    return f(s);\n}\n",
+    );
+    assert_eq!(errs.len(), 1, "{errs:?}");
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

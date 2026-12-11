@@ -10731,6 +10731,24 @@ impl<'a> FnAnalyzer<'a> {
                     span,
                 };
             }
+            // `[:s]T` -> `[*:s]T` and `[:0]T` -> `[*c]T`: the slice's pointer.
+            let to_ptr = match dp.size {
+                PtrSize::Many => sp.sentinel.is_some() && sp.sentinel == dp.sentinel,
+                PtrSize::C => sp.sentinel == Some(0),
+                _ => false,
+            };
+            if sp.size == PtrSize::Slice && to_ptr {
+                let many = PtrTypeInfo {
+                    size: PtrSize::Many,
+                    ..sp
+                };
+                let ptr = HirExpr {
+                    kind: HirExprKind::SlicePtr(Box::new(expr)),
+                    ty: self.sema.types.intern_ptr(many),
+                    span,
+                };
+                return self.coerce_hir(ptr, dst_ty);
+            }
             if sp.size == PtrSize::Slice && dp.size == PtrSize::Slice {
                 // `[]T` -> `[]const T` or `[:0]T` -> `[]T`: identical layout
                 return HirExpr {

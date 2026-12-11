@@ -2056,7 +2056,7 @@ impl Sema {
                 let pty = match p.ty {
                     ParamType::Anytype => {
                         let raw = spec.map(|(t, _)| *t).unwrap_or(TypeId::VOID);
-                        if self.types.is_comptime_only(raw)
+                        if self.comptime_only(raw)
                             && let Some(cv) = spec.and_then(|(_, c)| c.clone())
                         {
                             memo_key_args.push((cv.ty, Some(cv.val.to_key())));

@@ -3916,6 +3916,35 @@ pub fn main() u8 {
     );
 }
 
+/// A call whose result type is comptime-only runs at comptime, so a `const`
+/// bound to it is comptime-known, whether or not the result type's fields
+/// were resolved before the call.
+#[test]
+fn a_call_returning_a_comptime_only_struct_is_comptime_known() {
+    run_zig_both(
+        r#"
+const Info = struct { name: [:0]const u8, type: type };
+fn info(comptime T: type) Info {
+    return .{ .name = "a", .type = T };
+}
+const Bare = struct { type: type };
+fn bare(comptime T: type) Bare {
+    return .{ .type = T };
+}
+pub fn main() u8 {
+    const sf = info(u8);
+    const b = bare(u16);
+    var r: u8 = 0;
+    if (comptime sf.type != u8) r |= 1;
+    if (comptime b.type != u16) r |= 2;
+    if (sf.name[0] != 'a') r |= 4;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
 /// Comptime `@memcpy` and `@memmove` copy as many elements as the
 /// operands hold: a pointer to an array holds its type's length, not the
 /// rest of the array it points into.

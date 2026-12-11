@@ -1102,7 +1102,7 @@ impl<'a> FnAnalyzer<'a> {
                     });
                 let comptime_decl = vd.is_comptime
                     || comptime_init
-                    || explicit_ty.is_some_and(|t| self.sema.types.is_comptime_only(t));
+                    || explicit_ty.is_some_and(|t| self.sema.comptime_only(t));
                 let diags = self.sema.reports;
                 self.sema.comptime_stop = None;
                 let live = (vd.init)
@@ -1156,7 +1156,7 @@ impl<'a> FnAnalyzer<'a> {
 
                 // Comptime-only, or referring to a comptime variable: no run-time value.
                 if let Some(ref cv) = ct_val
-                    && ((explicit_ty.is_none() && self.sema.types.is_comptime_only(cv.ty))
+                    && ((explicit_ty.is_none() && self.sema.comptime_only(cv.ty))
                         || cv.val.refs_comptime_var(&self.sema.heap))
                 {
                     let c = match explicit_ty {
@@ -1269,7 +1269,7 @@ impl<'a> FnAnalyzer<'a> {
                     });
                 // Pure comptime-only destructuring (e.g. `const a, const b = comptime_tuple_fn()`).
                 if let Some(ref cv) = ct_rhs
-                    && self.sema.types.is_comptime_only(cv.ty)
+                    && self.sema.comptime_only(cv.ty)
                     && targets
                         .iter()
                         .all(|t| matches!(t, DestructureTarget::VarDecl { .. }))
@@ -1398,8 +1398,7 @@ impl<'a> FnAnalyzer<'a> {
                             };
                             if let Some(ref cv) = ct_elem
                                 && (is_ct_field
-                                    || explicit_ty.is_none()
-                                        && self.sema.types.is_comptime_only(cv.ty))
+                                    || explicit_ty.is_none() && self.sema.comptime_only(cv.ty))
                             {
                                 self.bind_local(name.clone(), LocalEntry::Comptime(cv.clone()));
                                 continue;
@@ -1463,7 +1462,7 @@ impl<'a> FnAnalyzer<'a> {
                         return;
                     }
                     let r = self.check_expr(*rhs, None);
-                    if !self.sema.types.is_comptime_only(r.ty) {
+                    if !self.sema.comptime_only(r.ty) {
                         out.push(HirStmt::Expr(r));
                     }
                     return;
@@ -2753,7 +2752,7 @@ impl<'a> FnAnalyzer<'a> {
         span: Span,
     ) -> HirExpr {
         let coerced = if let Some(tt) = target_ty {
-            if !self.sema.types.is_comptime_only(tt) {
+            if !self.sema.comptime_only(tt) {
                 self.sema.coerce_comptime(self.file, span, cv, tt)
             } else {
                 cv
@@ -2762,7 +2761,7 @@ impl<'a> FnAnalyzer<'a> {
             cv
         };
         let ty = coerced.ty;
-        if !self.sema.types.is_comptime_only(ty) && coerced.val.refs_comptime_var(&self.sema.heap) {
+        if !self.sema.comptime_only(ty) && coerced.val.refs_comptime_var(&self.sema.heap) {
             self.sema.err_with_notes(
                 self.file,
                 span,
@@ -3144,8 +3143,8 @@ impl<'a> FnAnalyzer<'a> {
                 self.try_eval_comptime(lhs_expr, None),
                 self.try_eval_comptime(rhs_expr, None),
             )
-            && self.sema.types.is_comptime_only(lv.ty)
-            && self.sema.types.is_comptime_only(rv.ty)
+            && self.sema.comptime_only(lv.ty)
+            && self.sema.comptime_only(rv.ty)
         {
             return match self.sema.eval_binary_values(self.file, span, op, lv, rv) {
                 super::eval::EvalFlow::Value(cv) => self.comptime_to_hir(cv, target_ty, span),
@@ -3956,7 +3955,7 @@ impl<'a> FnAnalyzer<'a> {
         let (else_ptr, res_ty) = if handler.ty == TypeId::NORETURN {
             (handler, then_ty)
         } else {
-            let hty = match self.sema.types.is_comptime_only(handler.ty) {
+            let hty = match self.sema.comptime_only(handler.ty) {
                 true => payload_ty,
                 false => self.runtime_type_of(&handler),
             };
@@ -4493,7 +4492,7 @@ impl<'a> FnAnalyzer<'a> {
                 && let Some(val) = self
                     .sema
                     .eval_comptime_field_access(self.file, self.cid, cv, fname, span)
-                && (self.sema.types.is_comptime_only(val.ty)
+                && (self.sema.comptime_only(val.ty)
                     || !place
                         && matches!(
                             val.val,
@@ -5376,7 +5375,7 @@ impl<'a> FnAnalyzer<'a> {
                 // Check if `anytype` parameter receives a comptime-only value (e.g. a `type` or tuple with comptime fields).
                 if matches!(p.ty, ParamType::Anytype)
                     && let Some(cv) = self.try_eval_comptime(ae, None)
-                    && self.sema.types.is_comptime_only(cv.ty)
+                    && self.sema.comptime_only(cv.ty)
                 {
                     ct_env.insert(pname, cv.clone());
                     arg_specs.push((cv.ty, Some(cv)));
@@ -5399,7 +5398,7 @@ impl<'a> FnAnalyzer<'a> {
         let eval_ret_ty =
             self.sema
                 .eval_type_expr(key.file, key.container, &const_env(&ct_env), proto.ret_ty);
-        if eval_ret_ty.is_some_and(|rt| self.sema.types.is_comptime_only(rt))
+        if eval_ret_ty.is_some_and(|rt| self.sema.comptime_only(rt))
             && arg_specs.iter().all(|(_, ct)| ct.is_some())
         {
             let ct_args: Vec<TypedComptime> =
@@ -6206,7 +6205,7 @@ impl<'a> FnAnalyzer<'a> {
         cond: ExprId,
         span: Span,
     ) {
-        if results.into_iter().filter(|&r| r).count() < 2 || !self.sema.types.is_comptime_only(ty) {
+        if results.into_iter().filter(|&r| r).count() < 2 || !self.sema.comptime_only(ty) {
             return;
         }
         let name = self.sema.types.type_name(ty);
@@ -6664,11 +6663,7 @@ impl<'a> FnAnalyzer<'a> {
                         let merged = [then_b.ty, eb.ty].map(|t| t != TypeId::NORETURN);
                         self.check_runtime_merge(target_ty.unwrap_or(p), merged, cond_expr, span);
                         if let Some(tt) = target_ty {
-                            if !self.sema.types.is_comptime_only(tt) {
-                                tt
-                            } else {
-                                p
-                            }
+                            if !self.sema.comptime_only(tt) { tt } else { p }
                         } else {
                             p
                         }
@@ -7807,7 +7802,7 @@ impl<'a> FnAnalyzer<'a> {
                         {
                             uniform_elem.and_then(|(ety, sent)| {
                                 if self.sema.types.is_zero_sized(ety)
-                                    || self.sema.types.is_comptime_only(ety)
+                                    || self.sema.comptime_only(ety)
                                 {
                                     None
                                 } else {
@@ -8444,7 +8439,7 @@ impl<'a> FnAnalyzer<'a> {
         }
         // As Zig's block with one result, a run-time switch whose one value
         // is a comptime number literal has that value after its control flow.
-        let sole = (label.is_none() && res_ty.is_some_and(|t| self.sema.types.is_comptime_only(t)))
+        let sole = (label.is_none() && res_ty.is_some_and(|t| self.sema.comptime_only(t)))
             .then(|| {
                 let bodies = cases
                     .iter_mut()

@@ -453,19 +453,19 @@ impl Sema {
         if self.reports > diags {
             return None;
         }
+        // The fields of the result type are resolved to tell.
+        let ret_comptime_only = ret_ty.is_some_and(|t| self.comptime_only(t));
         // An @TypeOf operand is analyzed, not evaluated: only a call whose
         // result has no run-time representation runs.
         if self.typeof_operand
             && let Some(rt) = ret_ty
-            && (!self.types.is_comptime_only(rt) || args.iter().any(|a| a.val.holds_runtime()))
+            && (!ret_comptime_only || args.iter().any(|a| a.val.holds_runtime()))
         {
             return Some(TypedComptime::new(rt, ComptimeVal::RuntimeValue));
         }
         // In a run-time context a call to a function that is not `inline` is a
         // run-time call unless its result type is comptime-only.
-        if self.folding_runtime
-            && !fdecl.proto.is_inline
-            && ret_ty.is_some_and(|rt| !self.types.is_comptime_only(rt))
+        if self.folding_runtime && !fdecl.proto.is_inline && ret_ty.is_some() && !ret_comptime_only
         {
             return None;
         }
@@ -474,8 +474,7 @@ impl Sema {
         let fn_name = fdecl.proto.name.as_deref().unwrap_or_default();
         frame.type_name = self.fn_type_name(key.container, fn_name, args);
         // A call returning a comptime-only type is comptime wherever it is made.
-        let comptime =
-            !self.folding_runtime || ret_ty.is_some_and(|t| self.types.is_comptime_only(t));
+        let comptime = !self.folding_runtime || ret_comptime_only;
         let flow = self.comptime_scope(comptime, |s| {
             s.eval_expr_flow(key.file, key.container, &mut frame, body_expr, ret_ty)
         });
@@ -3745,7 +3744,7 @@ impl Sema {
             // A comptime-known element is a `comptime` field, as the checker
             // makes it, but for a pointer into a comptime variable.
             let into_var = matches!(v.val, ComptimeVal::Ptr(ComptimePtr::Slot { .. }));
-            let is_comptime = self.types.is_comptime_only(v.ty)
+            let is_comptime = self.comptime_only(v.ty)
                 || !(into_var || v.val.holds_runtime() || matches!(v.val, ComptimeVal::Undef));
             let comptime_val_idx = is_comptime.then(|| {
                 self.comptime_defaults.push(v.clone());

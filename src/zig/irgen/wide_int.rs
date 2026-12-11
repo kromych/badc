@@ -2,7 +2,7 @@
 //! vector of 64-bit limbs, least significant first.
 
 use crate::c5::codegen::ssa::build::SsaBuilder;
-use crate::c5::ir::{BinOp, BitCountOp, LoadKind, StoreKind, ValueId};
+use crate::c5::ir::{BinOp, BitCountOp, FpCastKind, LoadKind, StoreKind, ValueId};
 use crate::zig::hir::HirOverflowOp;
 
 /// Normalize a scalar integer SSA value (<= 64 bits) to exact `(signed, bits)`.
@@ -580,3 +580,85 @@ pub(crate) fn clz_limbs(b: &mut SsaBuilder, a: &[ValueId]) -> ValueId {
     res
 }
 
+/// The `f64` nearest the integer `a`, ties to even, or, when `to_f32`, the
+/// nearest `f32` widened to `f64`; infinite past the largest finite value.
+pub(crate) fn limbs_to_float(
+    b: &mut SsaBuilder,
+    a: &[ValueId],
+    signed: bool,
+    to_f32: bool,
+) -> ValueId {
+    let n = a.len();
+    let neg = match signed {
+        true => b.binop_imm(BinOp::Lt, a[n - 1], 0),
+        false => b.imm(0),
+    };
+    let na = neg_limbs(b, a);
+    let mag: Limbs = (na.iter().zip(a))
+        .map(|(&x, &y)| select(b, neg, x, y))
+        .collect();
+    // The top 64 bits, the bits below them folded into the lowest as a
+    // sticky bit, convert with one rounding; scaling by 2^sh is exact.
+    let lz = clz_limbs(b, &mag);
+    let below = b.binop_imm(BinOp::Sub, lz, 64 * n as i64 - 64);
+    let zero = b.imm(0);
+    let neg_below = b.binop(BinOp::Sub, zero, below);
+    let pos = b.binop_imm(BinOp::Gt, neg_below, 0);
+    let sh = select(b, pos, neg_below, zero);
+    let top = shr_limbs(b, &mag, sh, false);
+    let back = shl_limbs(b, &top, sh);
+    let sticky = cmp_limbs(b, BinOp::Ne, &back, &mag, false);
+    let m = b.binop(BinOp::Or, top[0], sticky);
+    let f = match to_f32 {
+        true => {
+            let f = b.fp_cast_to_f32(FpCastKind::UIntToFp, m);
+            b.fp_widen_to_f64(f)
+        }
+        false => b.fp_cast(FpCastKind::UIntToFp, m),
+    };
+    let exp = b.binop_imm(BinOp::Add, sh, 1023);
+    let exp = b.binop_imm(BinOp::Shl, exp, 52);
+    let inf = b.imm(0x7ff0_0000_0000_0000);
+    let huge = b.binop_imm(BinOp::Gt, sh, 1023);
+    let scale = select(b, huge, inf, exp);
+    let scale = b.fp_cast(FpCastKind::BitsFp, scale);
+    let f = b.binop(BinOp::Fmul, f, scale);
+    let bits = b.fp_cast(FpCastKind::FpBits, f);
+    let sign = b.binop_imm(BinOp::Shl, neg, 63);
+    let bits = b.binop(BinOp::Xor, bits, sign);
+    b.fp_cast(FpCastKind::BitsFp, bits)
+}
+
+/// The finite `f64` `fv` truncated toward zero, in `n` limbs.
+pub(crate) fn float_to_limbs(b: &mut SsaBuilder, fv: ValueId, n: usize) -> Limbs {
+    let bits = b.fp_cast(FpCastKind::FpBits, fv);
+    let field = b.binop_imm(BinOp::Shru, bits, 52);
+    let field = b.binop_imm(BinOp::And, field, 0x7ff);
+    let frac = b.binop_imm(BinOp::And, bits, (1 << 52) - 1);
+    let mant = b.binop_imm(BinOp::Or, frac, 1 << 52);
+    // `fv` is `mant * 2^e`.
+    let e = b.binop_imm(BinOp::Sub, field, 1075);
+    let small = b.binop_imm(BinOp::Lt, e, 0);
+    let zero = b.imm(0);
+    let right = b.binop(BinOp::Sub, zero, e);
+    let right = select(b, small, right, zero);
+    let gone = b.binop_imm(BinOp::Gt, right, 63);
+    let amt = select(b, gone, zero, right);
+    let low = b.binop(BinOp::Shru, mant, amt);
+    let low = select(b, gone, zero, low);
+    let left = select(b, small, zero, e);
+    let mut base = const_limbs(b, 0, n);
+    base[0] = mant;
+    let wide = shl_limbs(b, &base, left);
+    let mag: Limbs = (wide.iter().enumerate())
+        .map(|(i, &w)| match i {
+            0 => select(b, small, low, w),
+            _ => select(b, small, zero, w),
+        })
+        .collect();
+    let neg = b.binop_imm(BinOp::Lt, bits, 0);
+    let nm = neg_limbs(b, &mag);
+    (nm.iter().zip(&mag))
+        .map(|(&x, &y)| select(b, neg, x, y))
+        .collect()
+}

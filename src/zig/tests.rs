@@ -4657,6 +4657,49 @@ pub fn main() u8 {
     );
 }
 
+/// `@floatFromInt` of an integer wider than 64 bits rounds to the nearest
+/// `f64` or `f32`, ties to even, and `@intFromFloat` to one truncates.
+#[test]
+fn float_conversions_of_wide_integers_round_and_truncate() {
+    run_zig_both(
+        r#"
+fn f64of(x: anytype) f64 {
+    return @floatFromInt(x);
+}
+fn f32of(x: anytype) f32 {
+    return @floatFromInt(x);
+}
+pub fn main() u8 {
+    var r: u16 = 0;
+    var a: u128 = ((1 << 53) + 1) << 20;
+    var b: u128 = (((1 << 53) + 1) << 20) + 1;
+    var c: u256 = (1 << 200) + (1 << 147) + 1;
+    var d: i128 = -(1 << 90);
+    var e: u256 = ((1 << 24) + 1) << 40;
+    var f: u256 = (1 << 256) - 1;
+    _ = .{ &a, &b, &c, &d, &e, &f };
+    if (f64of(a) != 0x1p73) r |= 1;
+    if (f64of(b) != 0x1.0000000000001p73) r |= 2;
+    if (f64of(c) != 0x1.0000000000001p200) r |= 4;
+    if (f64of(d) != -0x1p90) r |= 8;
+    if (f32of(e) != 0x1p64) r |= 16;
+    if (f64of(f) != 0x1p256) r |= 32;
+    var g: f64 = 0x1.fffffffffffffp+127;
+    var h: f64 = -0x1.8p+200;
+    var k: f32 = 0x1.fffffep+100;
+    var m: f64 = -2.75;
+    _ = .{ &g, &h, &k, &m };
+    if (@as(u128, @intFromFloat(g)) != 0xfffffffffffff8 << 72) r |= 64;
+    if (@as(i256, @intFromFloat(h)) != -(3 << 199)) r |= 128;
+    if (@as(u200, @intFromFloat(k)) != 0xffffff << 77) r |= 256;
+    if (@as(i130, @intFromFloat(m)) != -2) r |= 512;
+    return @intCast(@popCount(r));
+}
+"#,
+        0,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

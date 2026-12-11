@@ -2503,6 +2503,21 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     }
                 }
             }
+            HirCastKind::IntToFloat if self.types().wide_int_signed(src_ty).is_some() => {
+                let signed = self.int_bits(src_ty).is_some_and(|(s, _)| s);
+                let addr = self.as_addr(ov, src_ty);
+                let a = self.load_int_limbs(addr, src_ty);
+                let to_f32 = matches!(self.types().float_bits(dst_ty), Some(16 | 32));
+                let fv = limbs_to_float(&mut self.b, &a, signed, to_f32);
+                match self.types().float_bits(dst_ty) {
+                    Some(16) => {
+                        let f32v = self.b.fp_narrow_to_f32(fv);
+                        IrVal::Scalar(self.emit_f32_to_f16(f32v))
+                    }
+                    Some(32) => IrVal::Scalar(self.b.fp_narrow_to_f32(fv)),
+                    _ => IrVal::Scalar(fv),
+                }
+            }
             HirCastKind::IntToFloat => {
                 let sv = self.as_scalar(ov, src_ty);
                 let signed = src_ty == TypeId::COMPTIME_INT
@@ -2533,9 +2548,14 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     }
                     _ => {}
                 }
-                let (signed, bits) = self.types().int_info(dst_ty).unwrap_or((true, 64));
+                let (signed, bits) = self.int_bits(dst_ty).unwrap_or((true, 64));
                 if self.safety {
                     self.check_int_part(fv, signed, bits);
+                }
+                if self.types().wide_int_signed(dst_ty).is_some() {
+                    let n = self.limb_count(dst_ty);
+                    let v = float_to_limbs(&mut self.b, fv, n);
+                    return self.store_int_limbs(&v, dst_ty);
                 }
                 let fk = if signed {
                     FpCastKind::FpToInt

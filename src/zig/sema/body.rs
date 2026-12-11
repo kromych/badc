@@ -9579,7 +9579,15 @@ impl<'a> FnAnalyzer<'a> {
             }
             "enumFromInt" | "fromBackingInt" => {
                 let dst = self.cast_dest(target_ty, true, true).unwrap_or(TypeId::I64);
-                let v = self.check_expr(args[0], None);
+                // `@fromBackingInt` coerces its operand to the backing integer.
+                let backing = (name == "fromBackingInt")
+                    .then(|| self.sema.types.backing_int_of(dst))
+                    .flatten();
+                let v = self.check_expr(args[0], backing);
+                let v = match backing {
+                    Some(b) => self.coerce_hir(v, b),
+                    None => v,
+                };
                 let kind = match self.sema.types.get(dst) {
                     TypeKind::Struct(_) => HirCastKind::BitCast,
                     TypeKind::Enum(_) => HirCastKind::EnumFromInt,

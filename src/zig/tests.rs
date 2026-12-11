@@ -4165,6 +4165,34 @@ pub fn main() u8 {
     );
 }
 
+/// `@fromBackingInt` gives its operand the destination's backing integer
+/// as its result type.
+#[test]
+fn from_backing_int_operand_takes_the_backing_type() {
+    run_zig_both(
+        r#"
+const E = enum(usize) { zero = 0, _ };
+const P = packed struct(u16) { lo: u8, hi: u8 };
+fn maxOf(comptime T: type) comptime_int {
+    return (1 << @typeInfo(T).int.bits) - 1;
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    const e: E = @fromBackingInt(@intCast(maxOf(usize)));
+    if (@intFromEnum(e) != maxOf(usize)) r |= 1;
+    var w: u32 = 0x1234;
+    _ = &w;
+    const p: P = @fromBackingInt(@intCast(w));
+    if (p.lo != 0x34 or p.hi != 0x12) r |= 2;
+    const c: P = comptime @fromBackingInt(@intCast(0xabcd));
+    if (c.hi != 0xab) r |= 4;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

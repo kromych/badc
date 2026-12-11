@@ -469,7 +469,14 @@ impl Sema {
                 Some(TypedComptime::new(dst, ComptimeVal::Int(iv)))
             }
             "enumFromInt" | "fromBackingInt" => {
-                let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
+                let backing = (name == "fromBackingInt")
+                    .then(|| target_ty.and_then(|t| self.types.backing_int_of(t)))
+                    .flatten();
+                let val = self.arg_val(file, cid, frame, *args.first()?, backing)?;
+                let val = match backing {
+                    Some(b) => self.coerce_comptime(file, span, val, b),
+                    None => val,
+                };
                 let dst = target_ty.unwrap_or(val.ty);
                 let iv = val.val.as_int().unwrap_or(0);
                 Some(TypedComptime::new(dst, ComptimeVal::Int(iv)))

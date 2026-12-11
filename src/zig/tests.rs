@@ -6519,3 +6519,38 @@ pub fn main() u8 {
         0,
     );
 }
+
+#[test]
+fn comptime_float_operations_round_to_their_type() {
+    run_zig_both(
+        r#"
+fn cross(a: [3]f32, b: [3]f32) [3]f32 {
+    return .{ a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0] };
+}
+fn bits(x: f32) u32 {
+    return @bitCast(x);
+}
+pub fn main() u8 {
+    const b = [3]f32{ 2.5, 3.45, 1.0 };
+    const r = comptime cross(.{ 1.5, 2.6, 3.7 }, b);
+    var a = [3]f32{ 1.5, 2.6, 3.7 };
+    _ = &a;
+    const rr = cross(a, b);
+    if (bits(r[0]) != 0xc122a3d8 or bits(r[2]) != 0xbfa99998) return 1;
+    if (r[0] != rr[0] or r[2] != rr[2]) return 2;
+    const y: f32 = 2.6;
+    if (comptime (@as(f64, y) == 2.6)) return 3;
+    const h = comptime @as(f16, @bitCast(@as(u16, 0x4006))) * @as(f16, @bitCast(@as(u16, 0x4316))) -
+        @as(f16, @bitCast(@as(u16, 0x43f7)));
+    if (@as(u16, @bitCast(h)) != 0x424b) return 4;
+    const m = comptime @mulAdd(f32, 1.000244140625, 1.000244140625, 0x1p-60);
+    if (bits(m) != 0x3f801001) return 5;
+    var one: f32 = 1.000244140625;
+    _ = &one;
+    if (@mulAdd(f32, one, one, 0x1p-60) != m) return 6;
+    return 0;
+}
+"#,
+        0,
+    );
+}

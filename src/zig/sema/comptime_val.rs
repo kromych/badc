@@ -1359,6 +1359,18 @@ pub fn deserialize_comptime(types: &TypeTable, ty: TypeId, bytes: &[u8]) -> Opti
     }
 }
 
+/// `v` rounded to the float type `ty`, or to the element type of a vector
+/// `ty`; a wider float or `comptime_float` keeps the `f64` value.
+pub fn round_float(types: &TypeTable, ty: TypeId, v: f64) -> f64 {
+    match types.get(ty) {
+        TypeKind::Vector(vt) => round_float(types, vt.child, v),
+        TypeKind::Float {
+            bits: bits @ (16 | 32),
+        } => float_from_image(float_image(v, *bits), *bits),
+        _ => v,
+    }
+}
+
 /// The storage image of `v` as a float of `bits` bits, in the low bits:
 /// IEEE binary16, 32, 64 or 128, or the x87 extended format for 80.
 fn float_image(v: f64, bits: u16) -> u128 {

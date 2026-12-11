@@ -2532,6 +2532,7 @@ impl Sema {
             }
             TypeKind::Float { .. } => {
                 if let Some(fv) = src.val.as_float() {
+                    let fv = comptime_val::round_float(&self.types, dst_ty, fv);
                     return TypedComptime::new(dst_ty, ComptimeVal::Float(fv));
                 }
             }

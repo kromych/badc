@@ -2458,6 +2458,7 @@ impl Sema {
             let (Some(x), Some(y)) = (lv.val.as_float(), rv.val.as_float()) else {
                 return EvalFlow::Err;
             };
+            let (x, y) = (self.round_float(pty, x), self.round_float(pty, y));
             let r = match op {
                 BinaryOp::Add => x + y,
                 BinaryOp::Sub => x - y,
@@ -2469,6 +2470,7 @@ impl Sema {
                     return EvalFlow::Err;
                 }
             };
+            let r = self.round_float(pty, r);
             return EvalFlow::Value(TypedComptime::new(pty, ComptimeVal::Float(r)));
         }
         if let Some(flow) = self.eval_big_int_binary(file, span, op, &mut lv, &mut rv, pty) {
@@ -2717,6 +2719,11 @@ impl Sema {
         };
         let v = int_of_type(&self.types, &r, out_ty, true)?;
         Some(EvalFlow::Value(TypedComptime::new(out_ty, v)))
+    }
+
+    /// `v` rounded to the float type `ty`, as each comptime float operation is.
+    pub(crate) fn round_float(&self, ty: TypeId, v: f64) -> f64 {
+        super::comptime_val::round_float(&self.types, ty, v)
     }
 
     pub fn comptime_eq(&self, a: &TypedComptime, b: &TypedComptime) -> bool {

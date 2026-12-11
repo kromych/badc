@@ -363,7 +363,7 @@ impl Sema {
             "floatCast" | "floatFromInt" | "intToFloat" => {
                 let dst = target_ty.unwrap_or(TypeId::F64);
                 let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
-                let fv = val.val.as_float()?;
+                let fv = self.round_float(dst, val.val.as_float()?);
                 Some(TypedComptime::new(dst, ComptimeVal::Float(fv)))
             }
             "intFromFloat" => {
@@ -567,6 +567,7 @@ impl Sema {
                 } else {
                     TypeId::COMPTIME_FLOAT
                 };
+                let r = self.round_float(rty, r);
                 Some(TypedComptime::new(rty, ComptimeVal::Float(r)))
             }
             "mulAdd" => {
@@ -583,10 +584,15 @@ impl Sema {
                     .arg_val(file, cid, frame, *args.get(3)?, Some(ty))?
                     .val
                     .as_float()?;
-                Some(TypedComptime::new(
-                    ty,
-                    ComptimeVal::Float(libm::fma(a, b, c)),
-                ))
+                // An `f64` fma rounded to `f32` rounds twice; `fmaf` rounds once.
+                let r = match self.types.get(ty) {
+                    TypeKind::Float { bits: 16 | 32 } => {
+                        f64::from(libm::fmaf(a as f32, b as f32, c as f32))
+                    }
+                    _ => libm::fma(a, b, c),
+                };
+                let r = self.round_float(ty, r);
+                Some(TypedComptime::new(ty, ComptimeVal::Float(r)))
             }
             "divExact" | "divTrunc" | "divFloor" | "divCeil" | "mod" | "rem" => {
                 let a = self.arg_val(file, cid, frame, *args.first()?, target_ty)?;
@@ -628,6 +634,7 @@ impl Sema {
                         }
                         _ => 0.0,
                     };
+                    let r = self.round_float(pty, r);
                     return Some(TypedComptime::new(pty, ComptimeVal::Float(r)));
                 }
                 None
@@ -816,10 +823,10 @@ impl Sema {
                 for e in &elems[1..] {
                     acc = match (op, &acc, e) {
                         ("Add", ComptimeVal::Float(x), ComptimeVal::Float(y)) => {
-                            ComptimeVal::Float(x + y)
+                            ComptimeVal::Float(self.round_float(elem_ty, x + y))
                         }
                         ("Mul", ComptimeVal::Float(x), ComptimeVal::Float(y)) => {
-                            ComptimeVal::Float(x * y)
+                            ComptimeVal::Float(self.round_float(elem_ty, x * y))
                         }
                         ("Min", ComptimeVal::Float(x), ComptimeVal::Float(y)) => {
                             ComptimeVal::Float(x.min(*y))

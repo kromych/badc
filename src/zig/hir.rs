@@ -307,6 +307,10 @@ pub enum HirBuiltinOp {
     /// The safe modes' check that the element `args[0]` at a slice's end
     /// is the sentinel `args[1]` the slice names.
     CheckSentinel,
+    /// The safe modes' check of the error code `args[0]`: no error when
+    /// `args[1]` is true, any error of the program when `args[2]` is, and
+    /// the codes that follow.
+    CheckErrorCode,
     /// The safe modes' check that a `for` loop's operands, each given by
     /// its length, have the first one's.
     CheckForLens,

@@ -3629,6 +3629,34 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 }
                 IrVal::Void
             }
+            HirBuiltinOp::CheckErrorCode => {
+                if self.safety {
+                    let v = self.lower_expr(&args[0]);
+                    let code = self.as_scalar(v, args[0].ty);
+                    let flag = |a: &HirExpr| matches!(a.kind, HirExprKind::Bool(true));
+                    let ok = if flag(&args[2]) {
+                        let index = self.b.binop_imm(BinOp::Sub, code, 1);
+                        let count = self.m.hir.errors.len() as i64;
+                        self.b.binop_imm(BinOp::Ult, index, count)
+                    } else {
+                        let none = self.b.binop_imm(BinOp::Eq, code, 0);
+                        let mut ok = match flag(&args[1]) {
+                            true => none,
+                            false => self.b.imm(0),
+                        };
+                        for a in &args[3..] {
+                            if let HirExprKind::Int(c) = a.kind {
+                                let eq = self.b.binop_imm(BinOp::Eq, code, c as i64);
+                                ok = self.b.binop(BinOp::Or, ok, eq);
+                            }
+                        }
+                        ok
+                    };
+                    let bad = self.b.binop_imm(BinOp::Eq, ok, 0);
+                    self.check_or_panic(bad, "invalid error code");
+                }
+                IrVal::Void
+            }
             HirBuiltinOp::CheckSentinel => {
                 if self.safety {
                     let v = self.lower_expr(&args[0]);

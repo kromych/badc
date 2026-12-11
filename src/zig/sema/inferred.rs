@@ -226,7 +226,7 @@ impl Sema {
         }
     }
 
-    fn collecting(&self, ty: TypeId) -> bool {
+    pub(crate) fn collecting(&self, ty: TypeId) -> bool {
         let open = |s: &InferredSet| matches!(s.state, State::Analyzing | State::Resolving);
         self.inferred_sets.get(&ty).is_some_and(open)
     }

@@ -2482,6 +2482,59 @@ fn safe_modes_check_sentinels() {
     }
 }
 
+/// The safe modes panic on `@errorCast` of an error outside the result's
+/// set, and on `@errorFromInt` of a code that names no error.
+#[test]
+fn safe_modes_check_error_codes() {
+    let aborted = if cfg!(windows) { 3 } else { 134 };
+    let program = |body: &str| {
+        format!(
+            "const A = error{{ X, Y }};\nconst B = error{{ Y, Z }};\nfn f(k: u8) u8 {{\n{body}\n}}\npub fn main() u8 {{\n    return f(1);\n}}\n"
+        )
+    };
+    let cases = [
+        (
+            "    const e: A = if (k == 1) error.X else error.Y;\n    const b: B = @errorCast(e);\n    return if (b == error.Y) 3 else 4;",
+            aborted,
+        ),
+        (
+            "    const e: A = if (k == 1) error.Y else error.X;\n    const b: B = @errorCast(e);\n    return if (b == error.Y) 3 else 4;",
+            3,
+        ),
+        (
+            "    const r: A!u8 = if (k == 1) error.X else 5;\n    const s: B!u8 = @errorCast(r);\n    return s catch 6;",
+            aborted,
+        ),
+        (
+            "    const r: A!u8 = if (k == 1) 5 else error.X;\n    const s: B!u8 = @errorCast(r);\n    return s catch 6;",
+            5,
+        ),
+        (
+            "    const e: A = if (k == 1) error.X else error.Y;\n    const w: anyerror = @errorCast(e);\n    return if (w == error.X) 7 else 0;",
+            7,
+        ),
+        (
+            "    const c = @intFromError(error.Y) * k;\n    return if (@errorFromInt(c) == error.Y) 8 else 0;",
+            8,
+        ),
+        (
+            "    const c: u16 = k - 1;\n    return if (@errorFromInt(c) == error.Y) 8 else 0;",
+            aborted,
+        ),
+        (
+            "    const c = @intFromError(error.Y) + 1000 * @as(u16, k);\n    return if (@errorFromInt(c) == error.Y) 8 else 0;",
+            aborted,
+        ),
+    ];
+    for (body, want) in cases {
+        assert_eq!(
+            vm_status_in(&program(body), BuildMode::Debug),
+            want,
+            "{body}"
+        );
+    }
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

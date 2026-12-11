@@ -3386,13 +3386,24 @@ impl<'a> FnAnalyzer<'a> {
                 .err(self.file, span, "@errorCast must have a known result type");
             return v;
         };
-        if self
-            .sema
-            .error_cast_sets(self.file, span, v.ty, dst)
-            .is_none()
-        {
+        let Some((src_set, dst_set)) = self.sema.error_cast_sets(self.file, span, v.ty, dst) else {
             return v;
-        }
+        };
+        // The safe modes check the error against the destination set, as
+        // Zig's `zirErrorCast`; an operand whose set lies within it passes.
+        let members = |s: &mut Self, t| match s.sema.types.get(t) {
+            TypeKind::AnyError => None,
+            _ if s.sema.collecting(t) => None,
+            _ => s.sema.error_set_members(t),
+        };
+        let (dst_names, src_names) = (members(self, dst_set), members(self, src_set));
+        let within =
+            |names: &[String]| src_names.is_some_and(|s| s.iter().all(|n| names.contains(n)));
+        let codes = dst_names.filter(|names| !within(names));
+        let (code, v) = match codes {
+            Some(_) => self.error_code_local(v, span),
+            None => (None, v),
+        };
         let kind = match self.sema.types.get(v.ty) {
             TypeKind::ErrorUnion { .. } => v.kind,
             _ if matches!(self.sema.types.get(dst), TypeKind::ErrorUnion { .. }) => {
@@ -3400,9 +3411,89 @@ impl<'a> FnAnalyzer<'a> {
             }
             _ => v.kind,
         };
-        HirExpr {
+        let result = HirExpr {
             kind,
             ty: dst,
+            span,
+        };
+        let allow_none = matches!(self.sema.types.get(dst), TypeKind::ErrorUnion { .. });
+        let codes = codes.map(|names| names.iter().map(|n| self.sema.intern_error(n)).collect());
+        match code {
+            Some(code) => self.checked_error_code(Some(code), allow_none, codes, result),
+            None => result,
+        }
+    }
+
+    /// `v`, an error set's or error union's value, held in a local: the
+    /// local's initialization and error code, and the local.
+    fn error_code_local(
+        &mut self,
+        v: HirExpr,
+        span: Span,
+    ) -> (Option<(HirStmt, HirExpr)>, HirExpr) {
+        let tmp = self.alloc_local(String::from("__ecode"), v.ty, false, None, span);
+        let local = HirExpr {
+            kind: HirExprKind::Local(tmp),
+            ty: v.ty,
+            span,
+        };
+        let code = match self.sema.types.get(v.ty) {
+            TypeKind::ErrorUnion { err, .. } => HirExpr {
+                kind: HirExprKind::ErrorUnionCode(Box::new(local.clone())),
+                ty: *err,
+                span,
+            },
+            _ => local.clone(),
+        };
+        let init = HirStmt::InitLocal {
+            local: tmp,
+            value: Some(v),
+            span,
+        };
+        (Some((init, code)), local)
+    }
+
+    /// `result` after the safe modes' check of an error code: no error when
+    /// `allow_none`, and `codes`, or else any error of the program.
+    fn checked_error_code(
+        &mut self,
+        code: Option<(HirStmt, HirExpr)>,
+        allow_none: bool,
+        codes: Option<Vec<u16>>,
+        result: HirExpr,
+    ) -> HirExpr {
+        let Some((init, code)) = code else {
+            return result;
+        };
+        let (span, ty) = (result.span, result.ty);
+        let flag = |b: bool| HirExpr {
+            kind: HirExprKind::Bool(b),
+            ty: TypeId::BOOL,
+            span,
+        };
+        let mut args = vec![code, flag(allow_none), flag(codes.is_none())];
+        args.extend(codes.unwrap_or_default().into_iter().map(|c| HirExpr {
+            kind: HirExprKind::Int(i128::from(c)),
+            ty: TypeId::U16,
+            span,
+        }));
+        let check = HirExpr {
+            kind: HirExprKind::Builtin {
+                op: HirBuiltinOp::CheckErrorCode,
+                args,
+            },
+            ty: TypeId::VOID,
+            span,
+        };
+        HirExpr {
+            kind: HirExprKind::Block(HirBlock {
+                label: None,
+                stmts: vec![init, HirStmt::Expr(check)],
+                result: Some(Box::new(result)),
+                ty,
+                span,
+            }),
+            ty,
             span,
         }
     }
@@ -9021,14 +9112,17 @@ impl<'a> FnAnalyzer<'a> {
             }
             "errorFromInt" => {
                 let v = self.check_expr(args[0], Some(TypeId::U16));
-                HirExpr {
+                let v = self.coerce_hir(v, TypeId::U16);
+                let (code, local) = self.error_code_local(v, span);
+                let cast = HirExpr {
                     kind: HirExprKind::Cast {
                         kind: HirCastKind::IntToInt,
-                        operand: Box::new(v),
+                        operand: Box::new(local),
                     },
                     ty: TypeId::ANYERROR,
                     span,
-                }
+                };
+                self.checked_error_code(code, false, None, cast)
             }
             "errorCast" => self.check_error_cast(args[0], target_ty, span),
             "ptrCast" | "alignCast" | "constCast" | "volatileCast" => {

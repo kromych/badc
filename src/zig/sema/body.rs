@@ -2301,7 +2301,7 @@ impl<'a> FnAnalyzer<'a> {
         let template = self
             .sema
             .eval_comptime_expr(self.file, self.cid, &env, asm.template, None)
-            .and_then(|cv| cv.val.as_bytes(&self.sema.heap))
+            .and_then(|cv| cv.val.as_bytes(&self.sema.heap, &self.sema.types))
             .unwrap_or_default();
         let mut outputs = Vec::with_capacity(asm.outputs.len());
         let mut ret_output = None;
@@ -9256,7 +9256,7 @@ impl<'a> FnAnalyzer<'a> {
                 self.sema
                     .eval_comptime_expr(self.file, self.cid, &env, a, None)
             })
-            .and_then(|cv| cv.val.as_bytes(&self.sema.heap))
+            .and_then(|cv| cv.val.as_bytes(&self.sema.heap, &self.sema.types))
             .and_then(|b| String::from_utf8(b).ok())
             .unwrap_or_default();
         if let TypeKind::Union(u) = self.sema.types.get(uty).clone()
@@ -9398,7 +9398,7 @@ impl<'a> FnAnalyzer<'a> {
                         self.sema
                             .eval_comptime_expr(self.file, self.cid, &env, a, None)
                     })
-                    .and_then(|cv| cv.val.as_bytes(&self.sema.heap))
+                    .and_then(|cv| cv.val.as_bytes(&self.sema.heap, &self.sema.types))
                     .and_then(|b| String::from_utf8(b).ok())
                     .unwrap_or_default();
                 if let Some(&base_e) = args.first() {
@@ -9721,7 +9721,7 @@ impl<'a> FnAnalyzer<'a> {
                 let fname = self
                     .sema
                     .eval_comptime_expr(self.file, self.cid, &env, args[0], None)
-                    .and_then(|cv| cv.val.as_bytes(&self.sema.heap))
+                    .and_then(|cv| cv.val.as_bytes(&self.sema.heap, &self.sema.types))
                     .and_then(|b| String::from_utf8(b).ok())
                     .unwrap_or_default();
                 let ptr = self.check_expr(args[1], None);

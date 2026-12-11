@@ -3184,11 +3184,13 @@ impl Sema {
                 ComptimeVal::Array(a) => a.len(),
                 _ => 0,
             },
-            ComptimePtr::Slot { slot, path, offset } => match self.heap.read_path(*slot, path) {
-                Some(ComptimeVal::Bytes(b)) => b.len().saturating_sub(*offset),
-                Some(ComptimeVal::Array(a)) => a.len().saturating_sub(*offset),
-                _ => 0,
-            },
+            ComptimePtr::Slot { slot, path, offset } => {
+                match self.heap.read_path(&self.types, *slot, path) {
+                    Some(ComptimeVal::Bytes(b)) => b.len().saturating_sub(*offset),
+                    Some(ComptimeVal::Array(a)) => a.len().saturating_sub(*offset),
+                    _ => 0,
+                }
+            }
             _ => 0,
         }
     }

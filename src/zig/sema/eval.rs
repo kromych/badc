@@ -1205,7 +1205,7 @@ impl Sema {
                 _ => TypeId::U8,
             };
             if elem_ty == TypeId::U8
-                && let Some(bytes) = base_val.val.as_bytes(&self.heap)
+                && let Some(bytes) = base_val.val.as_bytes(&self.heap, &self.types)
             {
                 return EvalFlow::Value(TypedComptime::new(arr_ty, ComptimeVal::Bytes(bytes)));
             }
@@ -1432,7 +1432,7 @@ impl Sema {
             _ => return None,
         };
         let (slot, path, holder) = self.resolve_comptime_lvalue(file, cid, frame, lhs)?;
-        let held = self.heap.read_path(slot, &path)?;
+        let held = self.heap.read_path(&self.types, slot, &path)?;
         let (payload_ty, err_ty) = match self.types.get(holder) {
             TypeKind::ErrorUnion { payload, err } => (*payload, *err),
             TypeKind::Optional(c) => (*c, TypeId::ANYERROR),
@@ -1799,7 +1799,7 @@ impl Sema {
             TypeKind::Union(u) => {
                 let i = u.fields.iter().position(|f| f.name == name)?;
                 let (fty, tag_val, layout) = (u.fields[i].ty, u.fields[i].tag_val, u.layout);
-                let cur = self.heap.read_path(slot, path)?;
+                let cur = self.heap.read_path(&self.types, slot, path)?;
                 let ComptimeVal::Union { field_idx, .. } = cur else {
                     return None;
                 };
@@ -1986,7 +1986,7 @@ impl Sema {
                     } => {
                         let mut path = path;
                         // A pointer to an array within a larger array names a range of it.
-                        let held = self.heap.read_path(slot, &path);
+                        let held = self.heap.read_path(&self.types, slot, &path);
                         let held_len = held.as_ref().and_then(|h| match h {
                             ComptimeVal::Array(v) => Some(v.len()),
                             ComptimeVal::Bytes(b) => Some(b.len()),
@@ -2014,7 +2014,7 @@ impl Sema {
                     TypeKind::ErrorUnion { payload, .. } => *payload,
                     _ => return None,
                 };
-                match self.heap.read_path(slot, &path)? {
+                match self.heap.read_path(&self.types, slot, &path)? {
                     ComptimeVal::Optional(Some(_)) | ComptimeVal::ErrorUnion(Ok(_)) => {}
                     _ => return None,
                 }
@@ -2032,7 +2032,7 @@ impl Sema {
                             slot: pslot,
                             path: mut npath,
                             offset,
-                        })) = self.heap.read_path(slot, &path)
+                        })) = self.heap.read_path(&self.types, slot, &path)
                         {
                             if offset > 0 {
                                 npath.push(ComptimePathStep::Index(offset));
@@ -2121,7 +2121,7 @@ impl Sema {
                                         },
                                     ..
                                 },
-                            ) = self.heap.read_path(slot, &path)
+                            ) = self.heap.read_path(&self.types, slot, &path)
                             {
                                 return self.elem_of_slot_ptr(&p, pslot, ppath, offset, idx_val);
                             }
@@ -2509,9 +2509,12 @@ impl Sema {
                 (op == BinaryOp::ArrayMul).then(|| rv.val.as_int().unwrap_or(0).max(0) as usize);
             let bytes = match count {
                 _ if elem_ty != TypeId::U8 => None,
-                Some(k) => lv.val.as_bytes(&self.heap).map(|ba| ba.repeat(k)),
-                None => (lv.val.as_bytes(&self.heap))
-                    .zip(rv.val.as_bytes(&self.heap))
+                Some(k) => lv
+                    .val
+                    .as_bytes(&self.heap, &self.types)
+                    .map(|ba| ba.repeat(k)),
+                None => (lv.val.as_bytes(&self.heap, &self.types))
+                    .zip(rv.val.as_bytes(&self.heap, &self.types))
                     .map(|(ba, bb)| [ba, bb].concat()),
             };
             if let Some(ba) = bytes {
@@ -3282,7 +3285,7 @@ impl Sema {
             }),
             _ => None,
         };
-        if let Some(bytes) = base.val.as_bytes(&self.heap) {
+        if let Some(bytes) = base.val.as_bytes(&self.heap, &self.types) {
             let stop = end.unwrap_or(bytes.len()).min(bytes.len());
             let ptr = ComptimePtr::Bytes {
                 bytes: bytes.get(lo..stop).unwrap_or(&[]).to_vec(),
@@ -3993,7 +3996,7 @@ impl Sema {
                 };
                 let cur = self
                     .heap
-                    .read_path(slot, &path)
+                    .read_path(&self.types, slot, &path)
                     .unwrap_or(ComptimeVal::Undef);
                 let Some(new_val) =
                     self.apply_comptime_compound_op(file, stmt.span, *op, dst_ty, cur, rhs_val)
@@ -4436,7 +4439,8 @@ impl Sema {
                                     }),
                                 )
                             } else {
-                                let live = self.heap.read_path(*slot, &p).unwrap_or(ev);
+                                let live =
+                                    self.heap.read_path(&self.types, *slot, &p).unwrap_or(ev);
                                 TypedComptime::new(elem_ty, live)
                             }
                         } else if cap.is_ptr {

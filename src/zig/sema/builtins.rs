@@ -62,7 +62,7 @@ impl Sema {
         match name {
             "import" => {
                 let path_cv = self.arg_val(file, cid, frame, *args.first()?, None)?;
-                let bytes = path_cv.val.as_bytes(&self.heap)?;
+                let bytes = path_cv.val.as_bytes(&self.heap, &self.types)?;
                 let path_str = core::str::from_utf8(&bytes).ok()?;
                 let Some(fid) = self.resolve_import(file, path_str) else {
                     self.err(file, span, format!("cannot find `@import(\"{path_str}\")`"));
@@ -145,7 +145,7 @@ impl Sema {
                     self.ensure_container_fields(c);
                 }
                 let name_cv = self.arg_val(file, cid, frame, *args.get(1)?, None)?;
-                let fname_bytes = name_cv.val.as_bytes(&self.heap)?;
+                let fname_bytes = name_cv.val.as_bytes(&self.heap, &self.types)?;
                 let fname = core::str::from_utf8(&fname_bytes).ok()?;
                 if let TypeKind::Struct(s) = self.types.get(ty)
                     && let Some(f) = s.fields.iter().find(|f| f.name == fname)
@@ -172,7 +172,7 @@ impl Sema {
             "hasDecl" => {
                 let ty = self.arg_type(file, cid, frame, *args.first()?)?;
                 let name_cv = self.arg_val(file, cid, frame, *args.get(1)?, None)?;
-                let bytes = name_cv.val.as_bytes(&self.heap)?;
+                let bytes = name_cv.val.as_bytes(&self.heap, &self.types)?;
                 let dname = core::str::from_utf8(&bytes).ok()?;
                 let has = self
                     .types
@@ -186,7 +186,7 @@ impl Sema {
                     self.ensure_container_fields(c);
                 }
                 let name_cv = self.arg_val(file, cid, frame, *args.get(1)?, None)?;
-                let bytes = name_cv.val.as_bytes(&self.heap)?;
+                let bytes = name_cv.val.as_bytes(&self.heap, &self.types)?;
                 let fname = core::str::from_utf8(&bytes).ok()?;
                 let has = match self.types.get(ty) {
                     TypeKind::Struct(s) => s.fields.iter().any(|f| f.name == fname),
@@ -202,7 +202,7 @@ impl Sema {
                     self.ensure_container_fields(c);
                 }
                 let name_cv = self.arg_val(file, cid, frame, *args.get(1)?, None)?;
-                let bytes = name_cv.val.as_bytes(&self.heap)?;
+                let bytes = name_cv.val.as_bytes(&self.heap, &self.types)?;
                 let fname = core::str::from_utf8(&bytes).ok()?;
                 let fty = match self.types.get(ty) {
                     TypeKind::Struct(s) => s.fields.iter().find(|f| f.name == fname).map(|f| f.ty),
@@ -214,7 +214,7 @@ impl Sema {
             "field" => {
                 let base = self.arg_val(file, cid, frame, *args.first()?, None)?;
                 let name_cv = self.arg_val(file, cid, frame, *args.get(1)?, None)?;
-                let bytes = name_cv.val.as_bytes(&self.heap)?;
+                let bytes = name_cv.val.as_bytes(&self.heap, &self.types)?;
                 let fname = core::str::from_utf8(&bytes).ok()?;
                 self.eval_comptime_field_access(file, cid, base, fname, span)
             }
@@ -236,7 +236,7 @@ impl Sema {
                     self.ensure_container_fields(c);
                 }
                 let fname_cv = self.arg_val(file, cid, frame, *args.get(1)?, None)?;
-                let bytes = fname_cv.val.as_bytes(&self.heap)?;
+                let bytes = fname_cv.val.as_bytes(&self.heap, &self.types)?;
                 let fname = core::str::from_utf8(&bytes).ok()?;
                 let TypeKind::Union(uinfo) = self.types.get(uty).clone() else {
                     return None;
@@ -305,7 +305,7 @@ impl Sema {
                 let msg = args
                     .first()
                     .and_then(|&a| self.arg_val(file, cid, frame, a, None))
-                    .and_then(|cv| cv.val.as_bytes(&self.heap))
+                    .and_then(|cv| cv.val.as_bytes(&self.heap, &self.types))
                     .and_then(|b| String::from_utf8(b).ok())
                     .unwrap_or_else(|| String::from("compile error"));
                 self.err(file, span, msg);
@@ -313,7 +313,7 @@ impl Sema {
             }
             "embedFile" => {
                 let p = self.arg_val(file, cid, frame, *args.first()?, None)?;
-                let bytes = p.val.as_bytes(&self.heap)?;
+                let bytes = p.val.as_bytes(&self.heap, &self.types)?;
                 let key = (file, String::from_utf8(bytes).ok()?);
                 let Some(data) = self.config.embedded_files.get(&key).cloned() else {
                     self.err(
@@ -355,7 +355,7 @@ impl Sema {
                 let msg = args
                     .first()
                     .and_then(|&a| self.arg_val(file, cid, frame, a, None))
-                    .and_then(|cv| cv.val.as_bytes(&self.heap))
+                    .and_then(|cv| cv.val.as_bytes(&self.heap, &self.types))
                     .and_then(|b| String::from_utf8(b).ok())
                     .unwrap_or_else(|| String::from("comptime panic"));
                 self.err(file, span, format!("comptime panic: {msg}"));
@@ -566,6 +566,11 @@ impl Sema {
                     _ => val.ty,
                 };
                 let dst = target_ty.unwrap_or(own);
+                if name == "ptrCast"
+                    && let Some(view) = self.view_cast(&val, dst)
+                {
+                    return Some(TypedComptime::new(dst, view));
+                }
                 Some(TypedComptime::new(dst, val.val))
             }
             "ptrFromInt" => {
@@ -1370,6 +1375,86 @@ impl Sema {
         }
     }
 
+    /// `@ptrCast` of the comptime pointer `val` to `dst`, whose element type
+    /// differs: a pointer that reads the same bytes as `dst`'s elements.
+    /// `None` when the element type is the same, or the bytes are not known.
+    fn view_cast(&mut self, val: &TypedComptime, dst: TypeId) -> Option<ComptimeVal> {
+        let (TypeKind::Pointer(sp), TypeKind::Pointer(dp)) =
+            (self.types.get(val.ty).clone(), self.types.get(dst).clone())
+        else {
+            return None;
+        };
+        let elem = |s: &Self, p: &PtrTypeInfo| match (p.size, s.types.get(p.child)) {
+            (PtrSize::One, TypeKind::Array(a)) => (a.child, Some(a.len as usize)),
+            (PtrSize::One, _) => (p.child, Some(1)),
+            _ => (p.child, None),
+        };
+        let ((s_elem, s_count), (d_elem, _)) = (elem(self, &sp), elem(self, &dp));
+        let d_size = self.types.size_of(d_elem) as usize;
+        if s_elem == d_elem || d_size == 0 || self.types.size_of(s_elem) == 0 {
+            return None;
+        }
+        let (ptr, s_count) = match &val.val {
+            ComptimeVal::Slice { ptr, len } => (ptr.clone(), Some(*len)),
+            ComptimeVal::Ptr(ptr) => (ptr.clone(), s_count),
+            _ => return None,
+        };
+        let (slot, path, offset) = match ptr {
+            ComptimePtr::Slot { slot, path, offset } => (slot, path, offset),
+            ComptimePtr::Const { val, ty } => (self.heap.intern_const(ty, *val), Vec::new(), 0),
+            ComptimePtr::Bytes { bytes, offset, .. } => {
+                let ty = self
+                    .types
+                    .intern_array(bytes.len() as u64, TypeId::U8, None);
+                (
+                    self.heap.intern_const(ty, ComptimeVal::Bytes(bytes)),
+                    Vec::new(),
+                    offset,
+                )
+            }
+            _ => return None,
+        };
+        // A value seen as a one-element array has the value's bytes.
+        let mut path = path;
+        if path.last() == Some(&ComptimePathStep::Single) {
+            path.pop();
+        }
+        let region_ty = self.heap.path_type(&self.types, slot, &path);
+        let region_size = self.types.size_of(region_ty) as usize;
+        let byte_offset = match self.types.get(region_ty) {
+            TypeKind::Array(a) => offset * self.types.size_of(a.child) as usize,
+            _ if offset == 0 => 0,
+            _ => return None,
+        };
+        let s_bytes = match s_count {
+            Some(n) => n * self.types.size_of(s_elem) as usize,
+            None => region_size.checked_sub(byte_offset)?,
+        };
+        let (view_ty, len) = match (dp.size, self.types.get(dp.child)) {
+            (PtrSize::One, _) => (dp.child, None),
+            _ => {
+                let n = s_bytes / d_size;
+                (self.types.intern_array(n as u64, d_elem, None), Some(n))
+            }
+        };
+        if byte_offset + self.types.size_of(view_ty) as usize > region_size {
+            return None;
+        }
+        path.push(ComptimePathStep::View {
+            byte_offset,
+            ty: view_ty,
+        });
+        let ptr = ComptimePtr::Slot {
+            slot,
+            path,
+            offset: 0,
+        };
+        Some(match (dp.size, len) {
+            (PtrSize::Slice, Some(len)) => ComptimeVal::Slice { ptr, len },
+            _ => ComptimeVal::Ptr(ptr),
+        })
+    }
+
     /// The element count of a `@memcpy` operand: a slice's length or a
     /// pointer to an array's; `None` for a many-item pointer.
     fn copy_operand_len(&self, v: &TypedComptime) -> Option<usize> {
@@ -1531,7 +1616,7 @@ impl Sema {
                 let mut p = path.clone();
                 // A pointer to an array within a larger array reads a range of
                 // it, as the lvalue it dereferences to names one.
-                let held_len = match self.heap.read_path(*slot, path) {
+                let held_len = match self.heap.read_path(&self.types, *slot, path) {
                     Some(ComptimeVal::Array(v)) => Some(v.len()),
                     Some(ComptimeVal::Bytes(b)) => Some(b.len()),
                     _ => None,
@@ -1547,7 +1632,7 @@ impl Sema {
                     _ if *offset > 0 => p.push(ComptimePathStep::Index(*offset)),
                     _ => {}
                 }
-                self.heap.read_path(*slot, &p)
+                self.heap.read_path(&self.types, *slot, &p)
             }
             ComptimeVal::Ptr(ComptimePtr::Const { val: inner, .. }) => Some((**inner).clone()),
             ComptimeVal::Ptr(ComptimePtr::Bytes { bytes, offset, .. }) => {
@@ -1608,7 +1693,7 @@ impl Sema {
                     .collect(),
             ),
             ComptimeVal::Ptr(ComptimePtr::Slot { slot, path, offset }) => {
-                let inner = self.heap.read_path(*slot, path)?;
+                let inner = self.heap.read_path(&self.types, *slot, path)?;
                 let v = self.extract_val_list(&inner)?;
                 Some(v.get(*offset..).unwrap_or(&[]).to_vec())
             }
@@ -1624,7 +1709,7 @@ impl Sema {
                     }
                 }
                 ComptimePtr::Slot { slot, path, offset } => {
-                    let inner = self.heap.read_path(*slot, path)?;
+                    let inner = self.heap.read_path(&self.types, *slot, path)?;
                     let v = self.extract_val_list(&inner)?;
                     let end = (*offset + *len).min(v.len());
                     Some(v.get(*offset..end).unwrap_or(&[]).to_vec())
@@ -1657,7 +1742,7 @@ impl Sema {
         let vals = self.extract_val_list(val)?;
         let mut out = Vec::with_capacity(vals.len());
         for v in vals {
-            let b = v.as_bytes(&self.heap)?;
+            let b = v.as_bytes(&self.heap, &self.types)?;
             out.push(String::from_utf8_lossy(&b).into_owned());
         }
         Some(out)
@@ -1757,7 +1842,7 @@ impl Sema {
             }
         };
         let name = field(self, "name")
-            .and_then(|v| v.as_bytes(&self.heap))
+            .and_then(|v| v.as_bytes(&self.heap, &self.types))
             .and_then(|b| String::from_utf8(b).ok());
         let Some(name) = name else {
             self.err(file, span, "@export needs a comptime-known `name`");
@@ -1905,7 +1990,7 @@ impl Sema {
                 None => String::from(".{}"),
             },
             (ComptimeVal::Ptr(_) | ComptimeVal::Slice { .. }, TypeKind::Pointer(_)) => {
-                match v.val.as_bytes(&self.heap) {
+                match v.val.as_bytes(&self.heap, &self.types) {
                     Some(b) => format!("{:?}", String::from_utf8_lossy(&b)),
                     None => String::from("[pointer]"),
                 }

@@ -4115,7 +4115,54 @@ pub fn main() u8 {
         "fn h(x: u16) u16 {\n    return x * 2;\n}\npub fn main() u8 {\n    const n = h(4);\n    return @bitSizeOf(@Int(.unsigned, n));\n}\n",
     );
     assert_eq!(errs.len(), 1, "{errs:?}");
-    assert_eq!(errs[0].message, "unable to resolve comptime value", "{errs:?}");
+    assert_eq!(
+        errs[0].message, "unable to resolve comptime value",
+        "{errs:?}"
+    );
+}
+
+/// A comptime pointer cast to another element type views the same bytes:
+/// reads take them from the value it points into, and writes change it.
+#[test]
+fn a_comptime_pointer_cast_views_the_same_bytes() {
+    run_zig_both(
+        r#"
+const Foo = packed struct { a: u4, b: u4 };
+fn packedWrite() u8 {
+    var foo: Foo = .{ .a = 0, .b = 0 };
+    const p: [*]u8 = @ptrCast(@as(*[1]Foo, &foo));
+    p[0] = 0x13;
+    return @as(u8, foo.a) * 16 + foo.b;
+}
+fn wordsAsBytes() u32 {
+    var h = [_]u32{ 0x04030201, 0x08070605 };
+    const b = @as(*[8]u8, @ptrCast(&h)).*;
+    return @as(u32, b[0]) + b[7];
+}
+fn sliceView() u8 {
+    const w = [_]u16{ 0x0201, 0x0403 };
+    const s: []const u16 = &w;
+    const bytes: []const u8 = @ptrCast(s);
+    return @as(u8, @intCast(bytes.len)) * 10 + bytes[1] + bytes[3];
+}
+fn aliasing() u32 {
+    var x: u32 = 0;
+    const b: *[4]u8 = @ptrCast(&x);
+    b[1] = 2;
+    x += 1;
+    return @as(u32, b[0]) * 1000 + x;
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    if (comptime packedWrite() != 0x31 or packedWrite() != 0x31) r |= 1;
+    if (comptime wordsAsBytes() != 9 or wordsAsBytes() != 9) r |= 2;
+    if (comptime sliceView() != 46 or sliceView() != 46) r |= 4;
+    if (comptime aliasing() != 1513 or aliasing() != 1513) r |= 8;
+    return r;
+}
+"#,
+        0,
+    );
 }
 
 /// The exit status of `src` built in `mode`, run under the VM.

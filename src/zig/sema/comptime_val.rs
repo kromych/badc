@@ -33,6 +33,12 @@ pub enum ComptimePathStep {
     },
     /// The value as the only element of an array: where `*T` coerced to `*[1]T`.
     Single,
+    /// The bytes of the value at `byte_offset`, read as a `ty`: where a
+    /// pointer was cast to another element type.
+    View {
+        byte_offset: usize,
+        ty: TypeId,
+    },
 }
 
 /// `path` with each `Single` step resolved: followed by element 0 it is the
@@ -308,7 +314,7 @@ impl ComptimeVal {
         }
     }
 
-    pub fn as_bytes(&self, heap: &ComptimeHeap) -> Option<Vec<u8>> {
+    pub fn as_bytes(&self, heap: &ComptimeHeap, types: &TypeTable) -> Option<Vec<u8>> {
         match self {
             ComptimeVal::Bytes(b) => Some(b.clone()),
             ComptimeVal::Ptr(ComptimePtr::Bytes { bytes, offset, .. }) => {
@@ -320,7 +326,7 @@ impl ComptimeVal {
                     Some(bytes.get(*offset..end).unwrap_or(&[]).to_vec())
                 }
                 ComptimePtr::Slot { slot, path, offset } => {
-                    let base = heap.read_path(*slot, path)?;
+                    let base = heap.read_path(types, *slot, path)?;
                     match base {
                         ComptimeVal::Bytes(b) => {
                             let end = (*offset + *len).min(b.len());
@@ -338,7 +344,7 @@ impl ComptimeVal {
                     }
                 }
                 ComptimePtr::Const { val, .. } => {
-                    if let Some(mut b) = val.as_bytes(heap) {
+                    if let Some(mut b) = val.as_bytes(heap, types) {
                         b.truncate(*len);
                         Some(b)
                     } else if *len == 1 {
@@ -356,11 +362,11 @@ impl ComptimeVal {
                 }
                 Some(out)
             }
-            ComptimeVal::Ptr(ComptimePtr::Const { val, .. }) => val.as_bytes(heap),
+            ComptimeVal::Ptr(ComptimePtr::Const { val, .. }) => val.as_bytes(heap, types),
             ComptimeVal::Ptr(ComptimePtr::Slot { slot, path, offset }) => {
-                let base = heap.read_path(*slot, path)?;
+                let base = heap.read_path(types, *slot, path)?;
                 if *offset == 0 {
-                    base.as_bytes(heap)
+                    base.as_bytes(heap, types)
                 } else {
                     match base {
                         ComptimeVal::Bytes(b) => Some(b.get(*offset..).unwrap_or(&[]).to_vec()),
@@ -574,9 +580,15 @@ impl ComptimeHeap {
         }
     }
 
-    pub fn read_path(&self, slot: u32, path: &[ComptimePathStep]) -> Option<ComptimeVal> {
+    pub fn read_path(
+        &self,
+        types: &TypeTable,
+        slot: u32,
+        path: &[ComptimePathStep],
+    ) -> Option<ComptimeVal> {
         let (path, single) = resolve_single(path)?;
-        let v = self.read_resolved(slot, &path)?;
+        let (ty, root) = self.slots.get(slot as usize)?;
+        let v = self.read_in(types, root, *ty, &path)?;
         Some(if single {
             ComptimeVal::Array(vec![v])
         } else {
@@ -584,9 +596,25 @@ impl ComptimeHeap {
         })
     }
 
-    fn read_resolved(&self, slot: u32, path: &[ComptimePathStep]) -> Option<ComptimeVal> {
-        let mut cur = self.read_slot(slot)?;
-        for step in path {
+    /// The part of `root`, of type `ty`, that `path` selects.
+    fn read_in(
+        &self,
+        types: &TypeTable,
+        root: &ComptimeVal,
+        ty: TypeId,
+        path: &[ComptimePathStep],
+    ) -> Option<ComptimeVal> {
+        let (mut cur, mut ty) = (root, ty);
+        for (i, step) in path.iter().enumerate() {
+            if let ComptimePathStep::View {
+                byte_offset,
+                ty: vty,
+            } = *step
+            {
+                let view = self.view_of(types, cur, ty, byte_offset, vty)?;
+                return self.read_in(types, &view, vty, &path[i + 1..]);
+            }
+            ty = step_type(types, ty, step).unwrap_or(ty);
             match (cur, step) {
                 (ComptimeVal::Struct(fields), ComptimePathStep::Field(i)) => {
                     cur = fields.get(*i)?;
@@ -646,13 +674,94 @@ impl ComptimeHeap {
             *root = val;
             return true;
         }
-        write_path_rec(types, root, *ty, path, val)
+        let ty = *ty;
+        // The root is moved out while a view in the path reads its bytes.
+        let mut root = core::mem::replace(root, ComptimeVal::Undef);
+        let done = self.write_in(types, &mut root, ty, path, val);
+        self.slots[slot as usize].1 = root;
+        done
+    }
+
+    /// The type of the part of slot `slot` that `path` selects.
+    pub fn path_type(&self, types: &TypeTable, slot: u32, path: &[ComptimePathStep]) -> TypeId {
+        let ty = self.slot_ty(slot).unwrap_or(TypeId::VOID);
+        (path.iter()).fold(ty, |t, s| step_type(types, t, s).unwrap_or(t))
+    }
+
+    /// The `vty` that the bytes of `val`, a `ty`, hold at `byte_offset`;
+    /// `None` when `val` holds a pointer, whose address is not known.
+    fn view_of(
+        &self,
+        types: &TypeTable,
+        val: &ComptimeVal,
+        ty: TypeId,
+        byte_offset: usize,
+        vty: TypeId,
+    ) -> Option<ComptimeVal> {
+        let (mut bytes, mut relocs) = (Vec::new(), Vec::new());
+        serialize_comptime(types, self, ty, val, &mut bytes, &mut relocs);
+        let end = byte_offset + types.size_of(vty) as usize;
+        if !relocs.is_empty() || end > bytes.len() {
+            return None;
+        }
+        deserialize_comptime(types, vty, &bytes[byte_offset..end])
+    }
+
+    /// Writes `val` to the part of `cur`, a `ty`, that `path` selects; a
+    /// view in it writes its bytes back into the value it views.
+    fn write_in(
+        &self,
+        types: &TypeTable,
+        cur: &mut ComptimeVal,
+        ty: TypeId,
+        path: &[ComptimePathStep],
+        val: ComptimeVal,
+    ) -> bool {
+        let Some(at) = (path.iter()).position(|s| matches!(s, ComptimePathStep::View { .. }))
+        else {
+            return write_path_rec(types, cur, ty, path, val);
+        };
+        let ComptimePathStep::View {
+            byte_offset,
+            ty: vty,
+        } = path[at]
+        else {
+            return false;
+        };
+        let (prefix, rest) = (&path[..at], &path[at + 1..]);
+        let Some(region) = self.read_in(types, cur, ty, prefix) else {
+            return false;
+        };
+        let region_ty = (prefix.iter()).fold(ty, |t, s| step_type(types, t, s).unwrap_or(t));
+        let Some(mut view) = self.view_of(types, &region, region_ty, byte_offset, vty) else {
+            return false;
+        };
+        if !self.write_in(types, &mut view, vty, rest, val) {
+            return false;
+        }
+        let (mut bytes, mut relocs) = (Vec::new(), Vec::new());
+        serialize_comptime(types, self, region_ty, &region, &mut bytes, &mut relocs);
+        let mut patch = Vec::new();
+        serialize_comptime(types, self, vty, &view, &mut patch, &mut relocs);
+        let Some(dst) = bytes.get_mut(byte_offset..byte_offset + patch.len()) else {
+            return false;
+        };
+        dst.copy_from_slice(&patch);
+        let Some(region) = deserialize_comptime(types, region_ty, &bytes) else {
+            return false;
+        };
+        if prefix.is_empty() {
+            *cur = region;
+            return true;
+        }
+        write_path_rec(types, cur, ty, prefix, region)
     }
 }
 
 /// The type of the part of a `ty` value that `step` selects.
 fn step_type(types: &TypeTable, ty: TypeId, step: &ComptimePathStep) -> Option<TypeId> {
     Some(match (types.get(ty), step) {
+        (_, ComptimePathStep::View { ty, .. }) => *ty,
         (TypeKind::Struct(s), ComptimePathStep::Field(i)) => s.fields.get(*i)?.ty,
         (TypeKind::Union(u), ComptimePathStep::Field(i)) => u.fields.get(*i)?.ty,
         (TypeKind::Array(a), _) => a.child,
@@ -1024,7 +1133,7 @@ fn write_comptime_at(
                         out[off + 8..off + 16].copy_from_slice(&(b.len() as u64).to_le_bytes());
                     }
                     ComptimeVal::Ptr(ComptimePtr::Slot { slot, path, offset }) => {
-                        let total = match heap.read_path(*slot, path) {
+                        let total = match heap.read_path(types, *slot, path) {
                             Some(ComptimeVal::Array(a)) => a.len().saturating_sub(*offset),
                             Some(ComptimeVal::Bytes(b)) => b.len().saturating_sub(*offset),
                             _ => 0,
@@ -1252,7 +1361,7 @@ fn write_slot_slice_at(
     let total_elems = len + usize::from(sentinel.is_some());
     let mut sub_bytes = vec![0u8; total_elems * elem_sz];
     let mut sub_relocs = Vec::new();
-    if let Some(base) = heap.read_path(slot, path) {
+    if let Some(base) = heap.read_path(types, slot, path) {
         match base {
             ComptimeVal::Bytes(b) => {
                 let end = (elem_offset + len).min(b.len());
@@ -1397,7 +1506,7 @@ fn write_ptr_at(
             if *offset > 0 {
                 full_path.push(ComptimePathStep::Index(*offset));
             }
-            if let Some(inner) = heap.read_path(*slot, &full_path) {
+            if let Some(inner) = heap.read_path(types, *slot, &full_path) {
                 let ser_ty = if pointee_ty != TypeId::ANYOPAQUE && types.size_of(pointee_ty) > 0 {
                     pointee_ty
                 } else {

@@ -339,7 +339,8 @@ pub fn main() u8 {
 }
 
 /// A Debug build writes Zig's panic message to standard error and
-/// aborts; a ReleaseFast build wraps.
+/// aborts; a ReleaseFast build wraps, and is not run where reaching the
+/// check is undefined there.
 #[test]
 fn zig_safety_panic_goes_to_stderr() {
     let dir = TempDir::new("badc-cli-zig-panic");
@@ -348,22 +349,32 @@ fn zig_safety_panic_goes_to_stderr() {
             "overflow",
             "pub fn main() u8 {\n    var x: u8 = 255;\n    x += 1;\n    return x;\n}\n",
             "panic: integer overflow\n",
+            true,
         ),
         (
             "bounds",
             "pub fn main() u8 {\n    var buf: [16]u8 = @splat(0);\n    var i: usize = 7;\n    _ = &i;\n    const s: []u8 = buf[0..5];\n    return s[i];\n}\n",
             "panic: index out of bounds: index 7, len 5\n",
+            true,
         ),
         (
             "union",
             "const U = union(enum) { alpha: u8, beta: u16 };\nfn f(u: U) u8 {\n    return switch (u) {\n        .alpha => 0,\n        .beta => u.alpha,\n    };\n}\npub fn main() u8 {\n    return f(.{ .alpha = 0 }) + f(.{ .beta = 0 });\n}\n",
             "panic: access of union field 'alpha' while field 'beta' is active\n",
+            true,
+        ),
+        (
+            "catch",
+            "fn g(k: u8) error{Boom}!u8 {\n    return if (k == 1) error.Boom else k;\n}\npub fn main() u8 {\n    return g(1) catch unreachable;\n}\n",
+            "panic: attempt to unwrap error: Boom\n",
+            false,
         ),
     ];
-    for (name, text, message) in programs {
+    for (name, text, message, fast) in programs {
         let src = dir.join(format!("{name}.zig"));
         std::fs::write(&src, text).unwrap();
-        for (mode, panics) in [("debug", true), ("release-fast", false)] {
+        let modes = [("debug", true), ("release-fast", false)];
+        for (mode, panics) in modes.into_iter().take(1 + usize::from(fast)) {
             let bin = exe_path(&dir, &format!("{name}_{mode}"));
             let out = badc()
                 .arg(format!("--zig-mode={mode}"))

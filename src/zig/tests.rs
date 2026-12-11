@@ -2390,6 +2390,36 @@ fn a_windows_panic_runs_under_the_interpreter() {
     assert_eq!(Vm::new(prog).run().expect("run"), 3);
 }
 
+/// `x catch unreachable` reaching its handler panics in the safe modes,
+/// as at any `unreachable`; ReleaseFast takes it as unreachable.
+#[test]
+fn catch_unreachable_follows_the_build_mode() {
+    let aborted = if cfg!(windows) { 3 } else { 134 };
+    let program = |body: &str| {
+        format!(
+            "fn g(k: u8) error{{Boom}}!u8 {{\n    return if (k == 1) error.Boom else k;\n}}\nfn f(k: u8) u8 {{\n{body}\n}}\npub fn main() u8 {{\n    return f(1);\n}}\n"
+        )
+    };
+    let cases = [
+        ("    return g(k) catch unreachable;", aborted),
+        ("    return g(k + 1) catch unreachable;", 2),
+        ("    return g(k) catch (unreachable);", aborted),
+        (
+            "    return g(k) catch {\n        unreachable;\n    };",
+            aborted,
+        ),
+    ];
+    for (body, want) in cases {
+        assert_eq!(
+            vm_status_in(&program(body), BuildMode::Debug),
+            want,
+            "{body}"
+        );
+    }
+    let safe = "    @setRuntimeSafety(false);\n    return g(k + 1) catch unreachable;";
+    assert_eq!(vm_status_in(&program(safe), BuildMode::Debug), 2);
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

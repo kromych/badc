@@ -3663,6 +3663,26 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 self.b.mcpy(dst, entry, 16, 8);
                 IrVal::Addr(dst)
             }
+            HirBuiltinOp::UnwrapErrorPanic => {
+                let ev = self.lower_expr(&args[0]);
+                let code = self.as_scalar(ev, args[0].ty);
+                if !self.safety {
+                    self.b.unreachable();
+                } else {
+                    let (toff, count) = self.m.ensure_error_name_table();
+                    let known = self.b.binop_imm(BinOp::Ult, code, count as i64);
+                    let zero = self.b.imm(0);
+                    let idx = self.emit_select_scalar(known, code, zero, TypeId::USIZE);
+                    let off = self.b.binop_imm(BinOp::Mul, idx, 16);
+                    let table = self.b.imm_data(toff);
+                    let entry = self.b.binop(BinOp::Add, table, off);
+                    let name = self.b.load(entry, LoadKind::I64);
+                    let text = "attempt to unwrap error: ";
+                    self.panic_operands(text, name, "", None, STR_OPERAND);
+                }
+                self.terminated = true;
+                IrVal::Void
+            }
             HirBuiltinOp::TagName => {
                 let ev = self.lower_expr(&args[0]);
                 let tag_val = match self.types().get(args[0].ty).clone() {

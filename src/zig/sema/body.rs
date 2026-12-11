@@ -3994,7 +3994,26 @@ impl<'a> FnAnalyzer<'a> {
                 },
             );
         }
-        let rhs = self.check_expr(rhs_expr, target_ty.or(Some(payload_ty)));
+        // `catch unreachable` reports the error, as Zig's `maybeErrorUnwrap`.
+        let rhs_ast = &self.sema.files[self.file.0 as usize]
+            .ast
+            .expr(rhs_expr)
+            .kind;
+        let rhs = match (capture, rhs_ast) {
+            (None, ExprKind::Unreachable) => HirExpr {
+                kind: HirExprKind::Builtin {
+                    op: HirBuiltinOp::UnwrapErrorPanic,
+                    args: vec![HirExpr {
+                        kind: HirExprKind::Local(err_local),
+                        ty: err_ty,
+                        span,
+                    }],
+                },
+                ty: TypeId::NORETURN,
+                span,
+            },
+            _ => self.check_expr(rhs_expr, target_ty.or(Some(payload_ty))),
+        };
         self.scopes.pop();
 
         let res_ty = if rhs.ty == TypeId::NORETURN {

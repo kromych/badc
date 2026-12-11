@@ -2398,9 +2398,13 @@ impl Sema {
                 self.types.intern_optional(a)
             };
         }
-        // `?T` + `T` -> `?T`
+        // `?T` + `U` or `?U` -> `?peer(T, U)`
         if let TypeKind::Optional(inner) = self.types.get(a).clone() {
-            let p = self.peer_type(inner, b);
+            let b_inner = match self.types.get(b) {
+                TypeKind::Optional(c) => *c,
+                _ => b,
+            };
+            let p = self.peer_type(inner, b_inner);
             return self.types.intern_optional(p);
         }
         if let TypeKind::Optional(inner) = self.types.get(b).clone() {

@@ -3314,6 +3314,37 @@ pub fn main() u8 {
     );
 }
 
+/// The peer type of two optionals is the optional of their children's
+/// peer type.
+#[test]
+fn two_optionals_resolve_to_the_optional_of_their_peer() {
+    run_zig_both(
+        r#"
+var zbuf = [_:0]u16{ 1, 2 };
+fn o1(b: bool) ?[]const u16 {
+    return if (b) &.{ 5, 6 } else null;
+}
+fn o2(b: bool) ?[:0]u16 {
+    return if (b) zbuf[0..2 :0] else null;
+}
+pub fn main() u8 {
+    var b = false;
+    _ = &b;
+    const x = if (b) o1(b) else o2(true);
+    const t = if (b) .{o1(b)} else .{o2(true)};
+    const n: ??u8 = 4;
+    const y = if (b) n else @as(?u8, 5);
+    var r: u8 = 0;
+    if (@TypeOf(x) != ?[]const u16 or @TypeOf(t[0]) != ?[]const u16) r |= 1;
+    if (@TypeOf(y) != ??u8) r |= 2;
+    if (x.?.len != 2 or t[0].?[1] != 2) r |= 4;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

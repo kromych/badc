@@ -374,7 +374,9 @@ impl<H: Host> Vm<H> {
         let prog = ssa::Program::new(funcs, &index, self.target)
             .with_bindings(&self.binding_names)
             .with_tls_base(self.launch.tls_base);
-        let (mut mem, argv) = ssa::engine::load(&prog, &self.launch, &self.options, self.target)?;
+        let env = self.host.environment();
+        let (mut mem, argv) =
+            ssa::engine::load(&prog, &self.launch, &self.options, &env, self.target)?;
         let trace = self.options.trace;
         ssa::engine::run_to_exit(&prog, &mut mem, &mut self.host, &self.launch, argv, trace)
     }

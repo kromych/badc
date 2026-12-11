@@ -1054,7 +1054,9 @@ pub(super) fn run_program<H: Host>(
     };
     let index = entry_index(funcs);
     let prog = Program::new(funcs, &index, target).with_bindings(binding_names);
-    let (mut mem, argv) = engine::load(&prog, &launch, &super::RunOptions::default(), target)?;
+    let env = host.environment();
+    let (mut mem, argv) =
+        engine::load(&prog, &launch, &super::RunOptions::default(), &env, target)?;
     engine::run_to_exit(&prog, &mut mem, host, &launch, argv, false)
 }
 
@@ -1522,33 +1524,38 @@ pub(super) fn exit_status_of(e: &C5Error) -> Option<i64> {
     }
 }
 
-/// Lay out the argv strings + the argv pointer array at the end
-/// of the data segment and return (data_with_argv, argc, argv_addr).
-/// argc and argv_addr are both 0 when `args` is empty; a `main`
-/// declared without parameters ignores them either way.
-pub(super) fn stage_argv(data: &[u8], args: &[alloc::string::String]) -> (Vec<u8>, i64, i64) {
+/// The data image with `main`'s arguments staged past it, and the
+/// arguments: `argc`, then `argv` and `envp`, each a null-terminated array
+/// of the addresses of its strings, as C17 5.1.2.2.1 and the common
+/// three-parameter `main` have them.
+pub(super) fn stage_main_args(
+    data: &[u8],
+    args: &[alloc::string::String],
+    env: &[alloc::string::String],
+) -> (Vec<u8>, [i64; 3]) {
     let mut out = data.to_vec();
-    if args.is_empty() {
-        return (out, 0, 0);
-    }
+    // Address 0 stays the null pointer.
     if out.is_empty() {
         out.resize(8, 0);
     }
-    let argc = args.len();
-    let argv_addr = out.len();
-    out.resize(argv_addr + (argc + 1) * 8, 0);
-    let mut entries: Vec<i64> = Vec::with_capacity(argc);
-    for arg in args {
-        let start = out.len();
-        out.extend_from_slice(arg.as_bytes());
+    let argv = stage_strings(&mut out, args);
+    let envp = stage_strings(&mut out, env);
+    (out, [args.len() as i64, argv, envp])
+}
+
+/// Appends `strings` and the null-terminated array of their addresses to
+/// `out`; the array's address.
+fn stage_strings(out: &mut Vec<u8>, strings: &[alloc::string::String]) -> i64 {
+    out.resize(out.len().next_multiple_of(8), 0);
+    let at = out.len();
+    out.resize(at + (strings.len() + 1) * 8, 0);
+    for (i, s) in strings.iter().enumerate() {
+        let addr = out.len() as i64;
+        out.extend_from_slice(s.as_bytes());
         out.push(0);
-        entries.push(start as i64);
+        out[at + i * 8..at + i * 8 + 8].copy_from_slice(&addr.to_le_bytes());
     }
-    for (i, &addr) in entries.iter().enumerate() {
-        let slot = argv_addr + i * 8;
-        out[slot..slot + 8].copy_from_slice(&addr.to_le_bytes());
-    }
-    (out, argc as i64, argv_addr as i64)
+    at as i64
 }
 
 #[cfg(test)]

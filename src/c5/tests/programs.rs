@@ -9702,6 +9702,69 @@ fn a_read_of_zero_bytes_returns_at_once_under_the_interpreter() {
     assert_eq!(rc, 0);
 }
 
+/// A host whose environment holds `A=1` and `B=two`.
+struct FixedEnv;
+
+impl crate::Host for FixedEnv {
+    fn open(&mut self, _: &str) -> i64 {
+        -1
+    }
+    fn close(&mut self, _: i64) -> i64 {
+        0
+    }
+    fn read(&mut self, _: i64, _: &mut [u8]) -> i64 {
+        -1
+    }
+    fn write(&mut self, _: i64, buf: &[u8]) -> i64 {
+        buf.len() as i64
+    }
+    fn getenv(&mut self, name: &str) -> Option<alloc::string::String> {
+        let v = match name {
+            "A" => "1",
+            "B" => "two",
+            _ => return None,
+        };
+        Some(v.into())
+    }
+    fn setenv(&mut self, _: &str, _: &str, _: crate::Overwrite) {}
+    fn environment(&mut self) -> Vec<alloc::string::String> {
+        vec!["A=1".into(), "B=two".into()]
+    }
+    fn dlopen(&mut self, _: Option<&str>, _: i64) -> i64 {
+        0
+    }
+    fn dlsym(&mut self, _: i64, _: &str) -> i64 {
+        0
+    }
+    fn dlclose(&mut self, _: i64) -> i64 {
+        0
+    }
+    fn dlerror(&mut self) -> Option<alloc::string::String> {
+        None
+    }
+}
+
+/// C17 J.5.1: `main`'s third parameter is the null-terminated array of the
+/// environment's strings, and `argv[argc]` is a null pointer (5.1.2.2.1).
+#[test]
+fn main_receives_the_environment_under_the_interpreter() {
+    let src = "#include <string.h>\n\
+               int main(int argc, char **argv, char **envp) {\n\
+               \x20   int r = 0;\n\
+               \x20   if (argc != 2 || strcmp(argv[1], \"x\") || argv[2]) r |= 1;\n\
+               \x20   if (strcmp(envp[0], \"A=1\") || strcmp(envp[1], \"B=two\")) r |= 2;\n\
+               \x20   if (envp[2]) r |= 4;\n\
+               \x20   return r;\n\
+               }\n";
+    let vm = super::Vm::with_host(super::compile_str(src), FixedEnv);
+    assert_eq!(vm.with_args(["prog", "x"]).run().expect("run"), 0);
+    let src = "int main(int argc, char **argv, char **envp) {\n\
+               \x20   return argc != 0 || argv[0] || !envp[0] || envp[2];\n\
+               }\n";
+    let vm = super::Vm::with_host(super::compile_str(src), FixedEnv);
+    assert_eq!(vm.run().expect("run"), 0);
+}
+
 /// The interpreter runs the Microsoft C runtime's `_write`, `_read` and
 /// `_fileno`, the names a Windows program calls `write`, `read` and `fileno`
 /// by.

@@ -29,6 +29,7 @@ pub(crate) const STD_HAS_CLOCK: bool = !cfg!(all(target_family = "wasm", target_
 pub(crate) const STD_HAS_THREADS: bool = !cfg!(all(target_family = "wasm", target_os = "unknown"));
 
 use alloc::string::String;
+use alloc::vec::Vec;
 
 /// Whether [`Host::setenv`] should replace an existing value.
 ///
@@ -68,6 +69,11 @@ pub trait Host {
 
     /// Set `name` to `value`, honoring `overwrite`.
     fn setenv(&mut self, name: &str, value: &str, overwrite: Overwrite);
+
+    /// The environment as `NAME=value` strings, what `getenv` reads.
+    fn environment(&mut self) -> Vec<String> {
+        Vec::new()
+    }
 
     /// `dlopen` -- load a shared library at runtime. `path = None`
     /// is POSIX `dlopen(NULL, ...)` (the global symbol table). Return
@@ -355,6 +361,17 @@ mod std_host {
             if overwrite == Overwrite::Force || self.getenv(name).is_none() {
                 self.env.insert(String::from(name), String::from(value));
             }
+        }
+
+        fn environment(&mut self) -> Vec<String> {
+            let host = std::env::vars_os()
+                .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)));
+            let host: Vec<(String, String)> =
+                host.filter(|(k, _)| !self.env.contains_key(k)).collect();
+            let set = self.env.iter().map(|(k, v)| (k.clone(), v.clone()));
+            (host.into_iter().chain(set))
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect()
         }
 
         // ---- libdl bridge. POSIX has `dlopen` / `dlsym` /

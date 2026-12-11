@@ -524,7 +524,7 @@ pub struct VmDebugger<H: Host> {
     /// Per unified `file_idx`, `(min_line, max_line)` span of each user function.
     fn_line_spans: BTreeMap<u32, Vec<(u32, u32)>>,
     mem: Option<Memory>,
-    argv: [i64; 2],
+    argv: [i64; 3],
     active: ParkedStack<FrameDebug>,
     coros: BTreeMap<usize, ParkedStack<FrameDebug>>,
     phase: Phase,
@@ -575,7 +575,7 @@ impl<H: Host> VmDebugger<H> {
             breakable_by_file: BTreeMap::new(),
             fn_line_spans: BTreeMap::new(),
             mem: None,
-            argv: [0; 2],
+            argv: [0; 3],
             active: ParkedStack::root(),
             coros: BTreeMap::new(),
             phase: Phase::NotStarted,
@@ -875,7 +875,8 @@ impl<H: Host> VmDebugger<H> {
         let prog = SsaProgram::new(funcs, &self.ent_pc_to_idx, self.target)
             .with_bindings(&self.binding_names)
             .with_tls_base(self.launch.tls_base);
-        let (mem, argv) = engine::load(&prog, &self.launch, &self.options, self.target)?;
+        let env = self.host.environment();
+        let (mem, argv) = engine::load(&prog, &self.launch, &self.options, &env, self.target)?;
         self.mem = Some(mem);
         self.argv = argv;
         self.enter_phase(Phase::NotStarted.next(&self.launch, 0));

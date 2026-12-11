@@ -1,0 +1,1544 @@
+//! Generic item templates, substitution environments, structural type
+//! unification, and on-demand monomorphization for functions, methods,
+//! structs, enums, unions, and type aliases.
+
+mod traits;
+
+use alloc::collections::BTreeMap;
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use crate::rust::ast::*;
+use crate::rust::diag::{Phase, RustError};
+use crate::rust::hir::*;
+use crate::rust::span::Span;
+use crate::rust::types::*;
+
+use super::const_eval::ConstVal;
+use super::{FnSig, PendingFn, Sema, VariantSpec, compute_link_name, has_attr, parse_inline_attrs};
+
+pub(crate) type VtableSlot = (Option<TraitId>, String, Option<(FnDecl, usize)>);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct GenericTypeId(pub u32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct GenericFnId(pub u32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TraitId(pub u32);
+
+#[derive(Debug, Clone)]
+pub(crate) struct TraitTemplate {
+    pub mod_id: usize,
+    pub file: FileId,
+    pub decl: TraitDecl,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct TraitImplTemplate {
+    pub mod_id: usize,
+    pub file: FileId,
+    pub trait_id: Option<TraitId>,
+    pub resolved_target: Option<TypeId>,
+    pub block: ImplBlock,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) enum MonoArg {
+    Type(TypeId),
+    Const(i128),
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct SubstEnv {
+    pub types: BTreeMap<String, TypeId>,
+    pub consts: BTreeMap<String, (i128, TypeId)>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum GenericTypeKind {
+    Struct(StructDecl),
+    Enum(EnumDecl),
+    Union(UnionDecl),
+    Alias(TypeExpr),
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct GenericTypeTemplate {
+    pub mod_id: usize,
+    pub name: String,
+    pub generics: Vec<GenericParam>,
+    pub repr: Repr,
+    pub kind: GenericTypeKind,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct GenericFnTemplate {
+    pub mod_id: usize,
+    pub file: FileId,
+    pub name: String,
+    pub decl: FnDecl,
+    pub attrs: Vec<Attr>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct GenericImplTemplate {
+    pub mod_id: usize,
+    pub file: FileId,
+    pub block: ImplBlock,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) enum MonoFnKey {
+    Free(GenericFnId),
+    ImplMethod {
+        impl_idx: usize,
+        method_name: String,
+    },
+    TraitMethod {
+        impl_idx: usize,
+        method_name: String,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ClosureInfo {
+    pub env_ty: TypeId,
+    pub call_fn: FnId,
+    pub plain_fn: Option<FnId>,
+    pub params: Vec<TypeId>,
+    pub ret: TypeId,
+    pub consumes_env: bool,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct RpitFnSig {
+    pub params: Vec<TypeId>,
+    pub ret: TypeId,
+}
+
+const MAX_MONO_INSTANCES: usize = 32768;
+
+impl Sema {
+    pub(crate) fn push_subst(&mut self, env: SubstEnv) {
+        self.subst_stack.push(env);
+    }
+
+    pub(crate) fn pop_subst(&mut self) {
+        self.subst_stack.pop();
+    }
+
+    pub(crate) fn lookup_subst_type(&self, name: &str) -> Option<TypeId> {
+        self.subst_stack.last()?.types.get(name).copied()
+    }
+
+    pub(crate) fn lookup_subst_const(&self, name: &str) -> Option<(i128, TypeId)> {
+        self.subst_stack.last()?.consts.get(name).copied()
+    }
+
+    pub(crate) fn resolve_generic_type_path(
+        &self,
+        segs: &[String],
+        mod_id: usize,
+    ) -> Option<GenericTypeId> {
+        if segs.is_empty() {
+            return None;
+        }
+        if segs.len() == 1 {
+            let name = &segs[0];
+            if let Some(&gid) = self.modules[mod_id].generic_types.get(name) {
+                return Some(gid);
+            }
+            if self.modules[mod_id].types.contains_key(name) {
+                return None;
+            }
+            if let Some(pm) = self.prelude_mod_id
+                && let Some(&gid) = self.modules[pm].generic_types.get(name)
+            {
+                return Some(gid);
+            }
+            let mut cur = self.modules[mod_id].parent;
+            while let Some(m) = cur {
+                if let Some(&gid) = self.modules[m].generic_types.get(name) {
+                    return Some(gid);
+                }
+                if self.modules[m].types.contains_key(name) {
+                    return None;
+                }
+                cur = self.modules[m].parent;
+            }
+            return None;
+        }
+        let target_mod = self.resolve_module_path(&segs[..segs.len() - 1], mod_id)?;
+        let last = segs.last()?;
+        self.modules[target_mod].generic_types.get(last).copied()
+    }
+
+    pub(crate) fn resolve_generic_enum_variant_path(
+        &self,
+        segs: &[String],
+        mod_id: usize,
+    ) -> Option<(GenericTypeId, usize)> {
+        if segs.is_empty() {
+            return None;
+        }
+        if segs.len() == 1 {
+            let name = &segs[0];
+            let mut cur = Some(mod_id);
+            while let Some(m) = cur {
+                if let Some(&ev) = self.modules[m].generic_enum_variants.get(name) {
+                    return Some(ev);
+                }
+                cur = self.modules[m].parent;
+            }
+            if let Some(pm) = self.prelude_mod_id
+                && let Some(&ev) = self.modules[pm].generic_enum_variants.get(name)
+            {
+                return Some(ev);
+            }
+            return None;
+        }
+        let vname = segs.last()?;
+        if let Some(target_mod) = self.resolve_module_path(&segs[..segs.len() - 1], mod_id)
+            && let Some(&ev) = self.modules[target_mod].generic_enum_variants.get(vname)
+        {
+            return Some(ev);
+        }
+        let gid = self.resolve_generic_type_path(&segs[..segs.len() - 1], mod_id)?;
+        let mut cur_gid = gid;
+        for _ in 0..8 {
+            let tpl = &self.generic_types[cur_gid.0 as usize];
+            match &tpl.kind {
+                GenericTypeKind::Enum(ed) => {
+                    if let Some(idx) = ed.variants.iter().position(|v| v.name == *vname) {
+                        return Some((cur_gid, idx));
+                    }
+                    return None;
+                }
+                GenericTypeKind::Alias(te) => {
+                    if let TypeExprKind::Path {
+                        segs: target_segs, ..
+                    } = &te.kind
+                        && let Some(next_gid) =
+                            self.resolve_generic_type_path(target_segs, tpl.mod_id)
+                    {
+                        cur_gid = next_gid;
+                        continue;
+                    }
+                    return None;
+                }
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    pub(crate) fn resolve_trait_path(&self, segs: &[String], mod_id: usize) -> Option<TraitId> {
+        if segs.is_empty() {
+            return None;
+        }
+        if segs.len() == 1 {
+            let name = &segs[0];
+            let mut cur = Some(mod_id);
+            while let Some(m) = cur {
+                if let Some(&tid) = self.modules[m].traits.get(name) {
+                    return Some(tid);
+                }
+                cur = self.modules[m].parent;
+            }
+            if let Some(pm) = self.prelude_mod_id
+                && let Some(&tid) = self.modules[pm].traits.get(name)
+            {
+                return Some(tid);
+            }
+            return None;
+        }
+        let target_mod = self.resolve_module_path(&segs[..segs.len() - 1], mod_id)?;
+        let last = segs.last()?;
+        self.modules[target_mod].traits.get(last).copied()
+    }
+
+    pub(crate) fn resolve_generic_fn_path(
+        &self,
+        segs: &[String],
+        mod_id: usize,
+    ) -> Option<GenericFnId> {
+        if segs.is_empty() {
+            return None;
+        }
+        if segs.len() == 1 {
+            let name = &segs[0];
+            let mut cur = Some(mod_id);
+            while let Some(m) = cur {
+                if let Some(&gid) = self.modules[m].generic_fns.get(name) {
+                    return Some(gid);
+                }
+                cur = self.modules[m].parent;
+            }
+            if let Some(pm) = self.prelude_mod_id
+                && let Some(&gid) = self.modules[pm].generic_fns.get(name)
+            {
+                return Some(gid);
+            }
+            return None;
+        }
+        let target_mod = self.resolve_module_path(&segs[..segs.len() - 1], mod_id)?;
+        let last = segs.last()?;
+        self.modules[target_mod].generic_fns.get(last).copied()
+    }
+
+    /// Evaluate a `GenericArg` as a compile-time constant integer for a `const N: Ty` parameter.
+    pub(crate) fn eval_generic_const_arg(
+        &mut self,
+        arg: &GenericArg,
+        expected_ty: TypeId,
+        mod_id: usize,
+        self_ty: Option<TypeId>,
+        span: Span,
+    ) -> Result<i128, RustError> {
+        match arg {
+            GenericArg::Const(e) => {
+                let (cv, _) = self.eval_const_expr(e, Some(expected_ty), mod_id, self_ty)?;
+                cv.as_i128().ok_or_else(|| {
+                    RustError::new(
+                        Phase::Sema,
+                        e.span,
+                        "const generic argument must evaluate to an integer, bool, or char",
+                    )
+                })
+            }
+            GenericArg::Type(te) => {
+                // Single-segment identifier parsed as a type arg, e.g. `ArrayBuf<i32, N>`.
+                if let TypeExprKind::Path { segs, args } = &te.kind
+                    && args.is_empty()
+                {
+                    let fake = Expr {
+                        kind: ExprKind::Path {
+                            segs: segs.clone(),
+                            parent_ty_args: Vec::new(),
+                            ty_args: Vec::new(),
+                        },
+                        span: te.span,
+                    };
+                    let (cv, _) =
+                        self.eval_const_expr(&fake, Some(expected_ty), mod_id, self_ty)?;
+                    return cv.as_i128().ok_or_else(|| {
+                        RustError::new(
+                            Phase::Sema,
+                            te.span,
+                            "const generic argument must evaluate to an integer, bool, or char",
+                        )
+                    });
+                }
+                Err(RustError::new(
+                    Phase::Sema,
+                    span,
+                    "expected const generic argument, found type",
+                ))
+            }
+        }
+    }
+
+    /// Resolve a `GenericArg` as a concrete `TypeId` for a type parameter.
+    pub(crate) fn eval_generic_type_arg(
+        &mut self,
+        arg: &GenericArg,
+        mod_id: usize,
+        self_ty: Option<TypeId>,
+        span: Span,
+    ) -> Result<TypeId, RustError> {
+        match arg {
+            GenericArg::Type(te) => self.resolve_type(te, mod_id, self_ty),
+            GenericArg::Const(_) => Err(RustError::new(
+                Phase::Sema,
+                span,
+                "expected type generic argument, found constant",
+            )),
+        }
+    }
+
+    /// Instantiate a generic type template from syntactic `GenericArg`s.
+    pub(crate) fn instantiate_generic_type(
+        &mut self,
+        gid: GenericTypeId,
+        raw_args: &[GenericArg],
+        caller_mod: usize,
+        caller_self: Option<TypeId>,
+        span: Span,
+    ) -> Result<TypeId, RustError> {
+        let tpl = self.generic_types[gid.0 as usize].clone();
+        if raw_args.len() > tpl.generics.len() {
+            return Err(RustError::new(
+                Phase::Sema,
+                span,
+                format!(
+                    "type `{}` expects at most {} generic argument(s), found {}",
+                    tpl.name,
+                    tpl.generics.len(),
+                    raw_args.len()
+                ),
+            ));
+        }
+
+        let mut subst = SubstEnv::default();
+        let mut mono_args = Vec::with_capacity(tpl.generics.len());
+
+        for (i, gp) in tpl.generics.iter().enumerate() {
+            match gp {
+                GenericParam::Type { name, default, .. } => {
+                    let tid = if let Some(arg) = raw_args.get(i) {
+                        self.eval_generic_type_arg(arg, caller_mod, caller_self, span)?
+                    } else if let Some(def_ty) = default {
+                        self.push_subst(subst.clone());
+                        let res = self.resolve_type(def_ty, tpl.mod_id, None);
+                        self.pop_subst();
+                        res?
+                    } else {
+                        return Err(RustError::new(
+                            Phase::Sema,
+                            span,
+                            format!("missing generic type argument `{name}` for `{}`", tpl.name),
+                        ));
+                    };
+                    subst.types.insert(name.clone(), tid);
+                    mono_args.push(MonoArg::Type(tid));
+                }
+                GenericParam::Const {
+                    name, ty, default, ..
+                } => {
+                    self.push_subst(subst.clone());
+                    let cty = self.resolve_type(ty, tpl.mod_id, None);
+                    self.pop_subst();
+                    let cty = cty?;
+                    let val = if let Some(arg) = raw_args.get(i) {
+                        self.eval_generic_const_arg(arg, cty, caller_mod, caller_self, span)?
+                    } else if let Some(def_expr) = default {
+                        self.push_subst(subst.clone());
+                        let res = self.eval_const_expr(def_expr, Some(cty), tpl.mod_id, None);
+                        self.pop_subst();
+                        let (cv, _) = res?;
+                        cv.as_i128().ok_or_else(|| {
+                            RustError::new(
+                                Phase::Sema,
+                                def_expr.span,
+                                "const generic default must be integer, bool, or char",
+                            )
+                        })?
+                    } else {
+                        return Err(RustError::new(
+                            Phase::Sema,
+                            span,
+                            format!("missing const generic argument `{name}` for `{}`", tpl.name),
+                        ));
+                    };
+                    subst.consts.insert(name.clone(), (val, cty));
+                    mono_args.push(MonoArg::Const(val));
+                }
+            }
+        }
+
+        self.instantiate_generic_type_mono(gid, mono_args, span)
+    }
+
+    /// Instantiate a generic type template from concrete `MonoArg`s, with full memoization.
+    pub(crate) fn instantiate_generic_type_mono(
+        &mut self,
+        gid: GenericTypeId,
+        mono_args: Vec<MonoArg>,
+        span: Span,
+    ) -> Result<TypeId, RustError> {
+        let cache_key = (gid, mono_args.clone());
+        if let Some(&existing) = self.mono_types.get(&cache_key) {
+            return Ok(existing);
+        }
+        if self.mono_types.len() >= MAX_MONO_INSTANCES {
+            return Err(RustError::new(
+                Phase::Sema,
+                span,
+                "monomorphization recursion limit exceeded for generic types",
+            ));
+        }
+
+        let tpl = self.generic_types[gid.0 as usize].clone();
+        let subst = self.build_subst_env(&tpl.generics, &mono_args, tpl.mod_id)?;
+        let inst_name = self.format_mono_name(&tpl.name, &mono_args);
+
+        match &tpl.kind {
+            GenericTypeKind::Alias(target_ty) => {
+                self.push_subst(subst);
+                let resolved = self.resolve_type(target_ty, tpl.mod_id, None);
+                self.pop_subst();
+                let tid = resolved?;
+                self.mono_types.insert(cache_key, tid);
+                Ok(tid)
+            }
+            GenericTypeKind::Struct(sd) => {
+                let ty_id = self.types.push(TypeKind::Struct(StructType {
+                    name: inst_name,
+                    is_tuple: matches!(sd.kind, StructKind::Tuple(_)),
+                    repr: tpl.repr,
+                    fields: Vec::new(),
+                    size: 0,
+                    align: 1,
+                }));
+                self.mono_types.insert(cache_key, ty_id);
+                self.mono_type_origin.insert(ty_id, (gid, mono_args));
+
+                self.push_subst(subst);
+                let mut flist = Vec::new();
+                let res: Result<(), RustError> = (|| {
+                    match &sd.kind {
+                        StructKind::Unit => {}
+                        StructKind::Tuple(tfs) => {
+                            for (i, tf) in tfs.iter().enumerate() {
+                                let ft = self.resolve_type(&tf.ty, tpl.mod_id, Some(ty_id))?;
+                                flist.push((format!("{i}"), ft));
+                            }
+                        }
+                        StructKind::Named(nfs) => {
+                            for nf in nfs {
+                                let ft = self.resolve_type(&nf.ty, tpl.mod_id, Some(ty_id))?;
+                                flist.push((nf.name.clone(), ft));
+                            }
+                        }
+                    }
+                    Ok(())
+                })();
+                self.pop_subst();
+                res?;
+
+                let (fields, size, align) = self.types.layout_fields(&flist, tpl.repr);
+                if let TypeKind::Struct(st) = self.types.get_mut(ty_id) {
+                    st.fields = fields;
+                    st.size = size;
+                    st.align = align;
+                }
+                Ok(ty_id)
+            }
+            GenericTypeKind::Union(ud) => {
+                let ty_id = self.types.push(TypeKind::Union(UnionType {
+                    name: inst_name,
+                    repr: tpl.repr,
+                    fields: Vec::new(),
+                    size: 0,
+                    align: 1,
+                }));
+                self.mono_types.insert(cache_key, ty_id);
+                self.mono_type_origin.insert(ty_id, (gid, mono_args));
+
+                self.push_subst(subst);
+                let mut flist = Vec::new();
+                let res: Result<(), RustError> = (|| {
+                    for nf in &ud.fields {
+                        let ft = self.resolve_type(&nf.ty, tpl.mod_id, Some(ty_id))?;
+                        flist.push((nf.name.clone(), ft));
+                    }
+                    Ok(())
+                })();
+                self.pop_subst();
+                res?;
+
+                let (fields, size, align) = self.types.layout_union(&flist, tpl.repr);
+                if let TypeKind::Union(ut) = self.types.get_mut(ty_id) {
+                    ut.fields = fields;
+                    ut.size = size;
+                    ut.align = align;
+                }
+                Ok(ty_id)
+            }
+            GenericTypeKind::Enum(ed) => {
+                let ty_id = self.types.push(TypeKind::Enum(EnumType {
+                    name: inst_name,
+                    repr: tpl.repr,
+                    tag_ty: TY_I32,
+                    has_payload: false,
+                    payload_offset: 0,
+                    variants: Vec::new(),
+                    size: 4,
+                    align: 4,
+                }));
+                self.mono_types.insert(cache_key, ty_id);
+                self.mono_type_origin.insert(ty_id, (gid, mono_args));
+
+                self.push_subst(subst);
+                let mut vlist: Vec<VariantSpec> = Vec::new();
+                let res: Result<(), RustError> = (|| {
+                    let mut next_disc: i128 = 0;
+                    for v in &ed.variants {
+                        let disc = if let Some(dexpr) = &v.discriminant {
+                            let (cv, _) = self.eval_const_expr(
+                                dexpr,
+                                Some(TY_ISIZE),
+                                tpl.mod_id,
+                                Some(ty_id),
+                            )?;
+                            cv.as_i128().unwrap_or(next_disc)
+                        } else {
+                            next_disc
+                        };
+                        next_disc = disc.wrapping_add(1);
+                        let mut vfields = Vec::new();
+                        let is_tuple = matches!(v.kind, StructKind::Tuple(_));
+                        match &v.kind {
+                            StructKind::Unit => {}
+                            StructKind::Tuple(tfs) => {
+                                for (i, tf) in tfs.iter().enumerate() {
+                                    let ft = self.resolve_type(&tf.ty, tpl.mod_id, Some(ty_id))?;
+                                    vfields.push((format!("{i}"), ft));
+                                }
+                            }
+                            StructKind::Named(nfs) => {
+                                for nf in nfs {
+                                    let ft = self.resolve_type(&nf.ty, tpl.mod_id, Some(ty_id))?;
+                                    vfields.push((nf.name.clone(), ft));
+                                }
+                            }
+                        }
+                        vlist.push((v.name.clone(), disc, is_tuple, vfields));
+                    }
+                    Ok(())
+                })();
+                self.pop_subst();
+                res?;
+
+                let lay = self.layout_enum(tpl.repr, &vlist);
+                if let TypeKind::Enum(et) = self.types.get_mut(ty_id) {
+                    et.tag_ty = lay.tag_ty;
+                    et.has_payload = lay.has_payload;
+                    et.payload_offset = lay.payload_offset;
+                    et.variants = lay.variants;
+                    et.size = lay.size;
+                    et.align = lay.align;
+                }
+                Ok(ty_id)
+            }
+        }
+    }
+
+    pub(crate) fn build_subst_env(
+        &mut self,
+        generics: &[GenericParam],
+        mono_args: &[MonoArg],
+        mod_id: usize,
+    ) -> Result<SubstEnv, RustError> {
+        let mut subst = SubstEnv::default();
+        for (gp, arg) in generics.iter().zip(mono_args.iter()) {
+            match (gp, arg) {
+                (GenericParam::Type { name, .. }, MonoArg::Type(tid)) => {
+                    subst.types.insert(name.clone(), *tid);
+                }
+                (GenericParam::Const { name, ty, .. }, MonoArg::Const(val)) => {
+                    self.push_subst(subst.clone());
+                    let cty = self.resolve_type(ty, mod_id, None);
+                    self.pop_subst();
+                    subst.consts.insert(name.clone(), (*val, cty?));
+                }
+                _ => {}
+            }
+        }
+        Ok(subst)
+    }
+
+    pub(crate) fn format_mono_name(&self, base: &str, args: &[MonoArg]) -> String {
+        if args.is_empty() {
+            return String::from(base);
+        }
+        let parts: Vec<String> = args
+            .iter()
+            .map(|a| match a {
+                MonoArg::Type(t) => self.types.type_name(*t),
+                MonoArg::Const(v) => format!("{v}"),
+            })
+            .collect();
+        format!("{base}<{}>", parts.join(", "))
+    }
+
+    /// Structurally unify a `TypeExpr` pattern (which may mention `generics`) against a
+    /// concrete `TypeId`, populating `inferred_types` and `inferred_consts`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn unify_type_expr(
+        &self,
+        pat: &TypeExpr,
+        concrete: TypeId,
+        generics: &[GenericParam],
+        inferred_types: &mut BTreeMap<String, TypeId>,
+        inferred_consts: &mut BTreeMap<String, (i128, TypeId)>,
+        tpl_mod: usize,
+        tpl_self: Option<TypeId>,
+    ) {
+        if concrete == TY_NEVER {
+            return;
+        }
+        match &pat.kind {
+            TypeExprKind::Infer
+            | TypeExprKind::Never
+            | TypeExprKind::ImplFn(_)
+            | TypeExprKind::ImplTrait(_)
+            | TypeExprKind::Qualified { .. } => {}
+            TypeExprKind::DynTrait {
+                args,
+                assoc_bindings,
+                fn_bound,
+                ..
+            } => {
+                if let TypeKind::DynTrait(dt) = self.types.get(concrete).clone() {
+                    if let (Some(fb), Some((fp, fr))) = (fn_bound, &dt.fn_sig) {
+                        for (pte, &pt) in fb.params.iter().zip(fp.iter()) {
+                            self.unify_type_expr(
+                                pte,
+                                pt,
+                                generics,
+                                inferred_types,
+                                inferred_consts,
+                                tpl_mod,
+                                tpl_self,
+                            );
+                        }
+                        if let Some(rte) = &fb.ret {
+                            self.unify_type_expr(
+                                rte,
+                                *fr,
+                                generics,
+                                inferred_types,
+                                inferred_consts,
+                                tpl_mod,
+                                tpl_self,
+                            );
+                        }
+                    }
+                    let mut ti = 0usize;
+                    for ga in args {
+                        if let GenericArg::Type(te) = ga
+                            && let Some(&ct) = dt.type_args.get(ti)
+                        {
+                            self.unify_type_expr(
+                                te,
+                                ct,
+                                generics,
+                                inferred_types,
+                                inferred_consts,
+                                tpl_mod,
+                                tpl_self,
+                            );
+                            ti += 1;
+                        }
+                    }
+                    for (aname, ate) in assoc_bindings {
+                        if let Some(&(_, at)) = dt.assoc_bindings.iter().find(|(n, _)| n == aname) {
+                            self.unify_type_expr(
+                                ate,
+                                at,
+                                generics,
+                                inferred_types,
+                                inferred_consts,
+                                tpl_mod,
+                                tpl_self,
+                            );
+                        }
+                    }
+                }
+            }
+            TypeExprKind::Path { segs, args } => {
+                if segs.len() == 1 && args.is_empty() {
+                    let pname = &segs[0];
+                    if pname == "Self" {
+                        return;
+                    }
+                    if let Some(gp) = generics.iter().find(|g| match g {
+                        GenericParam::Type { name, .. } => name == pname,
+                        _ => false,
+                    }) {
+                        inferred_types.entry(pname.clone()).or_insert(concrete);
+                        // If this type parameter carries a `Fn(A) -> R` bound, also unify
+                        // its bound parameters and return type against the concrete closure/fnptr!
+                        if let GenericParam::Type {
+                            fn_bound: Some(fb), ..
+                        } = gp
+                        {
+                            self.unify_fn_bound(
+                                fb,
+                                concrete,
+                                generics,
+                                inferred_types,
+                                inferred_consts,
+                                tpl_mod,
+                                tpl_self,
+                            );
+                        }
+                        return;
+                    }
+                }
+                if !args.is_empty()
+                    && let Some(gid) = self.resolve_generic_type_path(segs, tpl_mod)
+                {
+                    if let GenericTypeKind::Alias(aliased_te) =
+                        &self.generic_types[gid.0 as usize].kind
+                    {
+                        let aliased_te = aliased_te.clone();
+                        let tpl_gens = self.generic_types[gid.0 as usize].generics.clone();
+                        let alias_mod = self.generic_types[gid.0 as usize].mod_id;
+                        let mut alias_inf_types = BTreeMap::new();
+                        let mut alias_inf_consts = BTreeMap::new();
+                        self.unify_type_expr(
+                            &aliased_te,
+                            concrete,
+                            &tpl_gens,
+                            &mut alias_inf_types,
+                            &mut alias_inf_consts,
+                            alias_mod,
+                            tpl_self,
+                        );
+                        for (gp, ga) in tpl_gens.iter().zip(args.iter()) {
+                            match (gp, ga) {
+                                (GenericParam::Type { name, .. }, GenericArg::Type(ate)) => {
+                                    if let Some(&bound_ty) = alias_inf_types.get(name) {
+                                        self.unify_type_expr(
+                                            ate,
+                                            bound_ty,
+                                            generics,
+                                            inferred_types,
+                                            inferred_consts,
+                                            tpl_mod,
+                                            tpl_self,
+                                        );
+                                    }
+                                }
+                                (GenericParam::Const { name, .. }, GenericArg::Const(ce)) => {
+                                    if let Some(&(cv, _)) = alias_inf_consts.get(name)
+                                        && let ExprKind::Path {
+                                            segs: cs,
+                                            parent_ty_args,
+                                            ty_args,
+                                        } = &ce.kind
+                                        && cs.len() == 1
+                                        && parent_ty_args.is_empty()
+                                        && ty_args.is_empty()
+                                    {
+                                        self.bind_const_param(
+                                            &cs[0],
+                                            cv,
+                                            generics,
+                                            inferred_consts,
+                                        );
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        return;
+                    }
+                    if let Some((cgid, cargs)) = self.mono_type_origin.get(&concrete).cloned()
+                        && cgid == gid
+                    {
+                        for (ga, ma) in args.iter().zip(cargs.iter()) {
+                            match (ga, ma) {
+                                (GenericArg::Type(sub_te), MonoArg::Type(sub_tid)) => {
+                                    self.unify_type_expr(
+                                        sub_te,
+                                        *sub_tid,
+                                        generics,
+                                        inferred_types,
+                                        inferred_consts,
+                                        tpl_mod,
+                                        tpl_self,
+                                    );
+                                }
+                                (GenericArg::Type(sub_te), MonoArg::Const(cv)) => {
+                                    if let TypeExprKind::Path { segs: cs, args: ca } = &sub_te.kind
+                                        && cs.len() == 1
+                                        && ca.is_empty()
+                                    {
+                                        self.bind_const_param(
+                                            &cs[0],
+                                            *cv,
+                                            generics,
+                                            inferred_consts,
+                                        );
+                                    }
+                                }
+                                (GenericArg::Const(ce), MonoArg::Const(cv)) => {
+                                    if let ExprKind::Path {
+                                        segs: cs,
+                                        parent_ty_args,
+                                        ty_args,
+                                    } = &ce.kind
+                                        && cs.len() == 1
+                                        && parent_ty_args.is_empty()
+                                        && ty_args.is_empty()
+                                    {
+                                        self.bind_const_param(
+                                            &cs[0],
+                                            *cv,
+                                            generics,
+                                            inferred_consts,
+                                        );
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+            }
+            TypeExprKind::Ref { inner: p_in, .. } => {
+                if let TypeKind::Ref { inner: c_in, .. } = self.types.get(concrete).clone() {
+                    // Allow `&[T]` pattern to unify against `&[E; N]` unsized coercion!
+                    if let (TypeExprKind::Slice(p_elem), TypeKind::Array { elem: c_elem, .. }) =
+                        (&p_in.kind, self.types.get(c_in).clone())
+                    {
+                        self.unify_type_expr(
+                            p_elem,
+                            c_elem,
+                            generics,
+                            inferred_types,
+                            inferred_consts,
+                            tpl_mod,
+                            tpl_self,
+                        );
+                    } else {
+                        let before = inferred_types.len() + inferred_consts.len();
+                        self.unify_type_expr(
+                            p_in,
+                            c_in,
+                            generics,
+                            inferred_types,
+                            inferred_consts,
+                            tpl_mod,
+                            tpl_self,
+                        );
+                        // Also allow smart-pointer Deref coercion during inference
+                        // (e.g. `&Rc<Cell<T>>` / `&Box<T>` unified against `&Cell<U>` / `&U`).
+                        if inferred_types.len() + inferred_consts.len() == before
+                            && let Some(dt) =
+                                self.rc_inner_ty(c_in).or_else(|| self.box_inner_ty(c_in))
+                        {
+                            self.unify_type_expr(
+                                p_in,
+                                dt,
+                                generics,
+                                inferred_types,
+                                inferred_consts,
+                                tpl_mod,
+                                tpl_self,
+                            );
+                        }
+                    }
+                }
+            }
+            TypeExprKind::Ptr { inner: p_in, .. } => {
+                let c_inner = match self.types.get(concrete) {
+                    TypeKind::Ptr { inner, .. } | TypeKind::Ref { inner, .. } => Some(*inner),
+                    _ => None,
+                };
+                if let Some(c_in) = c_inner {
+                    self.unify_type_expr(
+                        p_in,
+                        c_in,
+                        generics,
+                        inferred_types,
+                        inferred_consts,
+                        tpl_mod,
+                        tpl_self,
+                    );
+                }
+            }
+            TypeExprKind::Slice(p_elem) => {
+                let c_elem = match self.types.get(concrete) {
+                    TypeKind::Slice(e) | TypeKind::Array { elem: e, .. } => Some(*e),
+                    _ => self.vec_elem_ty(concrete).or_else(|| {
+                        let bin = self.box_inner_ty(concrete)?;
+                        match self.types.get(bin) {
+                            TypeKind::Slice(e) | TypeKind::Array { elem: e, .. } => Some(*e),
+                            _ => None,
+                        }
+                    }),
+                };
+                if let Some(ce) = c_elem {
+                    self.unify_type_expr(
+                        p_elem,
+                        ce,
+                        generics,
+                        inferred_types,
+                        inferred_consts,
+                        tpl_mod,
+                        tpl_self,
+                    );
+                }
+            }
+            TypeExprKind::Array(p_elem, p_len) => {
+                if let TypeKind::Array { elem: ce, len } = self.types.get(concrete).clone() {
+                    self.unify_type_expr(
+                        p_elem,
+                        ce,
+                        generics,
+                        inferred_types,
+                        inferred_consts,
+                        tpl_mod,
+                        tpl_self,
+                    );
+                    if let ExprKind::Path {
+                        segs,
+                        parent_ty_args,
+                        ty_args,
+                    } = &p_len.kind
+                        && segs.len() == 1
+                        && parent_ty_args.is_empty()
+                        && ty_args.is_empty()
+                    {
+                        self.bind_const_param(&segs[0], len as i128, generics, inferred_consts);
+                    }
+                }
+            }
+            TypeExprKind::Tuple(p_elems) => {
+                if let TypeKind::Tuple(ct) = self.types.get(concrete).clone() {
+                    for (pe, ce) in p_elems.iter().zip(ct.elems.iter()) {
+                        self.unify_type_expr(
+                            pe,
+                            *ce,
+                            generics,
+                            inferred_types,
+                            inferred_consts,
+                            tpl_mod,
+                            tpl_self,
+                        );
+                    }
+                }
+            }
+            TypeExprKind::FnPtr { params, ret, .. } => {
+                let (c_params, c_ret) = match self.types.get(concrete).clone() {
+                    TypeKind::FnPtr(fp) => (fp.params, fp.ret),
+                    _ => match self.closures.get(&concrete) {
+                        Some(ci) => (ci.params.clone(), ci.ret),
+                        None => return,
+                    },
+                };
+                for (pp, cp) in params.iter().zip(c_params.iter()) {
+                    self.unify_type_expr(
+                        pp,
+                        *cp,
+                        generics,
+                        inferred_types,
+                        inferred_consts,
+                        tpl_mod,
+                        tpl_self,
+                    );
+                }
+                if let Some(pr) = ret {
+                    self.unify_type_expr(
+                        pr,
+                        c_ret,
+                        generics,
+                        inferred_types,
+                        inferred_consts,
+                        tpl_mod,
+                        tpl_self,
+                    );
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn unify_fn_bound(
+        &self,
+        fb: &FnBound,
+        concrete: TypeId,
+        generics: &[GenericParam],
+        inferred_types: &mut BTreeMap<String, TypeId>,
+        inferred_consts: &mut BTreeMap<String, (i128, TypeId)>,
+        tpl_mod: usize,
+        tpl_self: Option<TypeId>,
+    ) {
+        let (c_params, c_ret) = if let Some(ci) = self.closures.get(&concrete) {
+            (ci.params.clone(), ci.ret)
+        } else if let TypeKind::FnPtr(fp) = self.types.get(concrete) {
+            (fp.params.clone(), fp.ret)
+        } else {
+            return;
+        };
+        for (pp, cp) in fb.params.iter().zip(c_params.iter()) {
+            self.unify_type_expr(
+                pp,
+                *cp,
+                generics,
+                inferred_types,
+                inferred_consts,
+                tpl_mod,
+                tpl_self,
+            );
+        }
+        if let Some(pr) = &fb.ret {
+            self.unify_type_expr(
+                pr,
+                c_ret,
+                generics,
+                inferred_types,
+                inferred_consts,
+                tpl_mod,
+                tpl_self,
+            );
+        }
+    }
+
+    fn bind_const_param(
+        &self,
+        cname: &str,
+        val: i128,
+        generics: &[GenericParam],
+        inferred_consts: &mut BTreeMap<String, (i128, TypeId)>,
+    ) {
+        if generics
+            .iter()
+            .any(|g| matches!(g, GenericParam::Const { name, .. } if name == cname))
+        {
+            inferred_consts
+                .entry(String::from(cname))
+                .or_insert((val, TY_USIZE));
+        }
+    }
+
+    /// Find a generic `impl` block matching `target_ty` that defines a method named `method`.
+    pub(crate) fn find_generic_impl_method(
+        &mut self,
+        target_ty: TypeId,
+        method: &str,
+    ) -> Option<(usize, SubstEnv, FnDecl, Vec<Attr>, usize, FileId)> {
+        let n = self.generic_impls.len();
+        for idx in 0..n {
+            if !self.generic_impls[idx]
+                .block
+                .items
+                .iter()
+                .any(|it| matches!(&it.kind, ItemKind::Fn(f) if f.name == method))
+            {
+                continue;
+            }
+            let imp = self.generic_impls[idx].clone();
+            let found_fn = imp.block.items.iter().find_map(|it| match &it.kind {
+                ItemKind::Fn(f) if f.name == method => Some((f.clone(), it.attrs.clone())),
+                _ => None,
+            });
+            let Some((fdecl, fattrs)) = found_fn else {
+                continue;
+            };
+            if let Some(subst) = self.match_impl_target(
+                &imp.block.generics,
+                &imp.block.target,
+                target_ty,
+                imp.mod_id,
+            ) {
+                return Some((idx, subst, fdecl, fattrs, imp.mod_id, imp.file));
+            }
+        }
+        None
+    }
+
+    /// Find a generic `impl` block matching `target_ty` that defines an associated `const`.
+    pub(crate) fn resolve_generic_impl_const(
+        &mut self,
+        target_ty: TypeId,
+        const_name: &str,
+    ) -> Option<(ConstVal, TypeId)> {
+        let n = self.generic_impls.len();
+        for idx in 0..n {
+            if !self.generic_impls[idx]
+                .block
+                .items
+                .iter()
+                .any(|it| matches!(&it.kind, ItemKind::Const(c) if c.name == const_name))
+            {
+                continue;
+            }
+            let imp = self.generic_impls[idx].clone();
+            let found_const = imp.block.items.iter().find_map(|it| match &it.kind {
+                ItemKind::Const(c) if c.name == const_name => Some(c.clone()),
+                _ => None,
+            });
+            let Some(cdecl) = found_const else {
+                continue;
+            };
+            if let Some(subst) = self.match_impl_target(
+                &imp.block.generics,
+                &imp.block.target,
+                target_ty,
+                imp.mod_id,
+            ) {
+                self.push_subst(subst);
+                let res = (|| -> Result<(ConstVal, TypeId), RustError> {
+                    let cty = self.resolve_type(&cdecl.ty, imp.mod_id, Some(target_ty))?;
+                    self.eval_const_expr(&cdecl.init, Some(cty), imp.mod_id, Some(target_ty))
+                })();
+                self.pop_subst();
+                if let Ok(val) = res {
+                    return Some(val);
+                }
+            }
+        }
+        None
+    }
+
+    /// Match an `impl<...> TargetType` header against a concrete `TypeId`, returning
+    /// the concrete `SubstEnv` for the impl's generic parameters if it matches.
+    pub(crate) fn match_impl_target(
+        &mut self,
+        impl_generics: &[GenericParam],
+        impl_target: &TypeExpr,
+        concrete_ty: TypeId,
+        impl_mod: usize,
+    ) -> Option<SubstEnv> {
+        self.match_impl_target_with_trait_args(
+            impl_generics,
+            impl_target,
+            concrete_ty,
+            None,
+            &[],
+            &[],
+            impl_mod,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn match_impl_target_with_trait_args(
+        &mut self,
+        impl_generics: &[GenericParam],
+        impl_target: &TypeExpr,
+        concrete_ty: TypeId,
+        trait_id: Option<TraitId>,
+        trait_args: &[GenericArg],
+        trait_arg_tys: &[TypeId],
+        impl_mod: usize,
+    ) -> Option<SubstEnv> {
+        let mut inf_types = BTreeMap::new();
+        let mut inf_consts = BTreeMap::new();
+        self.unify_type_expr(
+            impl_target,
+            concrete_ty,
+            impl_generics,
+            &mut inf_types,
+            &mut inf_consts,
+            impl_mod,
+            None,
+        );
+        for (ga, &aty) in trait_args.iter().zip(trait_arg_tys.iter()) {
+            if let GenericArg::Type(te) = ga {
+                self.unify_type_expr(
+                    te,
+                    aty,
+                    impl_generics,
+                    &mut inf_types,
+                    &mut inf_consts,
+                    impl_mod,
+                    None,
+                );
+            }
+        }
+        // Deduce remaining type/const params from associated-type bounds such as
+        // `impl<W: Word, const N: usize, G: Generator<Output = [W; N]>> BlockRng<G>`.
+        for _ in 0..3 {
+            let before = inf_types.len() + inf_consts.len();
+            for gp in impl_generics {
+                let GenericParam::Type {
+                    name, assoc_bounds, ..
+                } = gp
+                else {
+                    continue;
+                };
+                if assoc_bounds.is_empty() {
+                    continue;
+                }
+                let Some(&bound_ty) = inf_types.get(name) else {
+                    continue;
+                };
+                for (tpath, assoc_name, assoc_te) in assoc_bounds {
+                    let req_tid = self.resolve_trait_path(tpath, impl_mod);
+                    if let Some(actual_assoc) =
+                        self.resolve_assoc_type(bound_ty, req_tid, assoc_name)
+                    {
+                        self.unify_type_expr(
+                            assoc_te,
+                            actual_assoc,
+                            impl_generics,
+                            &mut inf_types,
+                            &mut inf_consts,
+                            impl_mod,
+                            None,
+                        );
+                    }
+                }
+            }
+            if inf_types.len() + inf_consts.len() == before {
+                break;
+            }
+        }
+        let mut subst = SubstEnv::default();
+        for gp in impl_generics {
+            match gp {
+                GenericParam::Type { name, .. } => {
+                    let &tid = inf_types.get(name)?;
+                    subst.types.insert(name.clone(), tid);
+                }
+                GenericParam::Const { name, ty, .. } => {
+                    let &(val, _) = inf_consts.get(name)?;
+                    self.push_subst(subst.clone());
+                    let cty = self.resolve_type(ty, impl_mod, None).ok();
+                    self.pop_subst();
+                    subst.consts.insert(name.clone(), (val, cty?));
+                }
+            }
+        }
+        self.push_subst(subst.clone());
+        let resolved = self.resolve_type(impl_target, impl_mod, None).ok();
+        let mut args_ok = true;
+        if !trait_arg_tys.is_empty() {
+            for (i, &aty) in trait_arg_tys.iter().enumerate() {
+                if let Some(ga) = trait_args.get(i) {
+                    if let GenericArg::Type(te) = ga
+                        && self.resolve_type(te, impl_mod, Some(concrete_ty)).ok() != Some(aty)
+                    {
+                        args_ok = false;
+                        break;
+                    }
+                } else if let Some(tid) = trait_id
+                    && let Some(GenericParam::Type {
+                        default: Some(def_te),
+                        ..
+                    }) = self.traits[tid.0 as usize].decl.generics.get(i).cloned()
+                {
+                    let tmod = self.traits[tid.0 as usize].mod_id;
+                    if self.resolve_type(&def_te, tmod, Some(concrete_ty)).ok() != Some(aty) {
+                        args_ok = false;
+                        break;
+                    }
+                } else {
+                    args_ok = false;
+                    break;
+                }
+            }
+        }
+        self.pop_subst();
+        if resolved == Some(concrete_ty) && args_ok {
+            Some(subst)
+        } else {
+            None
+        }
+    }
+
+    /// Find a generic `impl` targeting a generic type template `gid` that defines an
+    /// associated function `fn_name` (used for unannotated `Pair::new(1, 2)` calls).
+    pub(crate) fn find_generic_impl_for_type_template(
+        &self,
+        gid: GenericTypeId,
+        fn_name: &str,
+    ) -> Option<(usize, GenericImplTemplate, FnDecl, Vec<Attr>)> {
+        for (idx, imp) in self.generic_impls.iter().enumerate() {
+            if let TypeExprKind::Path { segs, .. } = &imp.block.target.kind
+                && self.resolve_generic_type_path(segs, imp.mod_id) == Some(gid)
+                && let Some((fdecl, fattrs)) =
+                    imp.block.items.iter().find_map(|it| match &it.kind {
+                        ItemKind::Fn(f) if f.name == fn_name => Some((f.clone(), it.attrs.clone())),
+                        _ => None,
+                    })
+            {
+                return Some((idx, imp.clone(), fdecl, fattrs));
+            }
+        }
+        None
+    }
+
+    /// Monomorphize a generic function or generic impl method for concrete `subst` and `mono_args`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn instantiate_mono_fn(
+        &mut self,
+        key: MonoFnKey,
+        mono_args: Vec<MonoArg>,
+        mod_id: usize,
+        file: FileId,
+        self_ty: Option<TypeId>,
+        decl: &FnDecl,
+        attrs: &[Attr],
+        subst: SubstEnv,
+        span: Span,
+    ) -> Result<FnId, RustError> {
+        let cache_key = (key, mono_args);
+        if let Some(&fid) = self.mono_fns.get(&cache_key) {
+            return Ok(fid);
+        }
+        if self.mono_fns.len() >= MAX_MONO_INSTANCES {
+            return Err(RustError::new(
+                Phase::Sema,
+                span,
+                "monomorphization recursion limit exceeded for generic functions",
+            ));
+        }
+
+        let fid = FnId(self.fn_sigs.len() as u32);
+        let is_c_abi = decl
+            .abi
+            .as_deref()
+            .is_some_and(|a| a == "C" || a == "system");
+        let (is_inline, is_always_inline, is_noinline) = parse_inline_attrs(attrs);
+        let is_cold = has_attr(attrs, "cold");
+        let prefix = if let Some(st) = self_ty {
+            self.types.type_name(st)
+        } else {
+            self.modules[mod_id].path_prefix.clone()
+        };
+        let raw_link = compute_link_name(&prefix, &decl.name, attrs, true);
+        let link_name = format!("{raw_link}__m{}", fid.0);
+
+        self.fn_sigs.push(FnSig {
+            name: decl.name.clone(),
+            link_name,
+            is_exported: false,
+            is_c_abi,
+            is_inline,
+            is_always_inline,
+            is_noinline,
+            is_cold,
+            self_param: None,
+            params: Vec::new(),
+            ret: TY_UNIT,
+            rpit_sig: None,
+            is_rpit: false,
+            needs_rpit_body: false,
+        });
+        self.mono_fns.insert(cache_key.clone(), fid);
+
+        struct ResolvedMonoSig {
+            self_param: Option<(bool, bool)>,
+            param_tys: Vec<TypeId>,
+            ret_ty: TypeId,
+            rpit_sig: Option<RpitFnSig>,
+        }
+
+        self.push_subst(subst.clone());
+        let sig_res: Result<(ResolvedMonoSig, bool), RustError> = (|| {
+            let mut param_tys = Vec::new();
+            let mut self_param = None;
+            for p in &decl.params {
+                match p {
+                    FnParam::SelfParam {
+                        is_ref,
+                        is_mut,
+                        span: psp,
+                    } => {
+                        let Some(st) = self_ty else {
+                            return Err(RustError::new(
+                                Phase::Sema,
+                                *psp,
+                                "`self` parameter is only allowed inside an `impl` block",
+                            ));
+                        };
+                        self_param = Some((*is_ref, *is_mut));
+                        let pty = if *is_ref {
+                            self.types.intern_ref(*is_mut, st)
+                        } else {
+                            st
+                        };
+                        param_tys.push(pty);
+                    }
+                    FnParam::Typed { ty, .. } => {
+                        let pt = self.resolve_type(ty, mod_id, self_ty)?;
+                        param_tys.push(pt);
+                    }
+                }
+            }
+            let (ret_ty, rpit_sig, is_rpit) = match &decl.ret {
+                Some(TypeExpr {
+                    kind: TypeExprKind::ImplFn(fb),
+                    ..
+                }) => {
+                    let mut fparams = Vec::with_capacity(fb.params.len());
+                    for fp in &fb.params {
+                        fparams.push(self.resolve_type(fp, mod_id, self_ty)?);
+                    }
+                    let fret = match &fb.ret {
+                        Some(fr) => self.resolve_type(fr, mod_id, self_ty)?,
+                        None => TY_UNIT,
+                    };
+                    (
+                        TY_UNIT,
+                        Some(RpitFnSig {
+                            params: fparams,
+                            ret: fret,
+                        }),
+                        true,
+                    )
+                }
+                Some(rt) if super::type_expr_has_impl_trait(rt) => (TY_UNIT, None, true),
+                Some(rt) => (self.resolve_type(rt, mod_id, self_ty)?, None, false),
+                None => (TY_UNIT, None, false),
+            };
+            Ok((
+                ResolvedMonoSig {
+                    self_param,
+                    param_tys,
+                    ret_ty,
+                    rpit_sig,
+                },
+                is_rpit,
+            ))
+        })();
+        self.pop_subst();
+
+        let (
+            ResolvedMonoSig {
+                self_param,
+                param_tys,
+                ret_ty,
+                rpit_sig,
+            },
+            is_rpit,
+        ) = match sig_res {
+            Ok(v) => v,
+            Err(e) => {
+                self.mono_fns.remove(&cache_key);
+                return Err(e);
+            }
+        };
+        let sig = &mut self.fn_sigs[fid.0 as usize];
+        sig.self_param = self_param;
+        sig.params = param_tys;
+        sig.ret = ret_ty;
+        sig.rpit_sig = rpit_sig;
+        sig.is_rpit = is_rpit;
+        sig.needs_rpit_body = is_rpit;
+
+        let pf = PendingFn {
+            mod_id,
+            file,
+            self_ty,
+            fn_id: fid,
+            decl: decl.clone(),
+            subst: Some(subst),
+        };
+        if is_rpit {
+            self.pending_rpit_fns.insert(fid, pf);
+        } else {
+            self.mono_worklist.push_back(pf);
+        }
+        Ok(fid)
+    }
+
+    /// Force body-checking of an `-> impl Fn(...)` function so its concrete closure return type
+    /// is resolved before its caller uses the returned value.
+    pub(crate) fn ensure_rpit_fn_checked(&mut self, fid: FnId) -> Result<(), RustError> {
+        if !self.fn_sigs[fid.0 as usize].needs_rpit_body {
+            return Ok(());
+        }
+        self.fn_sigs[fid.0 as usize].needs_rpit_body = false;
+        let Some(pf) = self.pending_rpit_fns.remove(&fid) else {
+            return Ok(());
+        };
+        let subst = pf.subst.clone().unwrap_or_default();
+        self.push_subst(subst);
+        let res = self.check_fn_body(pf);
+        self.pop_subst();
+        let hf = res?;
+        self.fn_sigs[fid.0 as usize].ret = hf.ret;
+        self.completed_hir_fns.push(hf);
+        Ok(())
+    }
+}

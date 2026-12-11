@@ -1,0 +1,1491 @@
+//! Closure capture analysis, anonymous environment struct synthesis,
+//! synthetic closure function generation, and closure call lowering.
+
+use alloc::boxed::Box;
+use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::format;
+use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
+
+use crate::rust::ast::*;
+use crate::rust::diag::{Phase, RustError};
+use crate::rust::hir::*;
+use crate::rust::span::Span;
+use crate::rust::types::*;
+
+use super::FnSig;
+use super::body::BodyChecker;
+use super::generics::ClosureInfo;
+
+#[derive(Debug, Clone)]
+pub(super) struct CapturedVar {
+    pub field_idx: usize,
+    pub field_offset: u64,
+    pub inner_ty: TypeId,
+    pub by_ref: bool,
+    pub ref_mut: bool,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct CapturedEnv {
+    pub env_local: LocalId,
+    pub env_ty: TypeId,
+    pub env_by_val: bool,
+    pub vars: BTreeMap<String, CapturedVar>,
+}
+
+impl<'a> BodyChecker<'a> {
+    pub(super) fn has_capturable_var(&self, name: &str) -> bool {
+        self.lookup_local(name).is_some()
+            || self
+                .captured_env
+                .as_ref()
+                .is_some_and(|ce| ce.vars.contains_key(name))
+    }
+
+    pub(super) fn is_capturable_var_mut(&self, name: &str) -> bool {
+        if let Some((lid, _)) = self.lookup_local(name) {
+            return self.locals[lid.0 as usize].is_mut;
+        }
+        if let Some(ce) = &self.captured_env
+            && let Some(cv) = ce.vars.get(name)
+        {
+            return !cv.by_ref || cv.ref_mut;
+        }
+        false
+    }
+
+    pub(super) fn capturable_var_ty(&self, name: &str) -> Option<TypeId> {
+        if let Some((_, ty)) = self.lookup_local(name) {
+            return Some(ty);
+        }
+        self.captured_env
+            .as_ref()
+            .and_then(|ce| ce.vars.get(name))
+            .map(|cv| cv.inner_ty)
+    }
+
+    /// Lower a reference to an outer local or captured environment variable as an HIR lvalue.
+    pub(super) fn emit_var_access(&mut self, name: &str, span: Span) -> Option<HirExpr> {
+        if let Some((lid, ty)) = self.lookup_local(name) {
+            return Some(HirExpr {
+                kind: HirExprKind::Local(lid),
+                ty,
+                span,
+            });
+        }
+        let (env_local, env_ty, env_by_val, cv) = {
+            let ce = self.captured_env.as_ref()?;
+            let cv = ce.vars.get(name)?.clone();
+            (ce.env_local, ce.env_ty, ce.env_by_val, cv)
+        };
+        let env_base = if env_by_val {
+            HirExpr {
+                kind: HirExprKind::Local(env_local),
+                ty: env_ty,
+                span,
+            }
+        } else {
+            let env_ptr_ty = self.sema.types.intern_ref(true, env_ty);
+            HirExpr {
+                kind: HirExprKind::Unary {
+                    op: UnaryOp::Deref,
+                    expr: Box::new(HirExpr {
+                        kind: HirExprKind::Local(env_local),
+                        ty: env_ptr_ty,
+                        span,
+                    }),
+                },
+                ty: env_ty,
+                span,
+            }
+        };
+        let field_ty = if cv.by_ref {
+            self.sema.types.intern_ref(cv.ref_mut, cv.inner_ty)
+        } else {
+            cv.inner_ty
+        };
+        let field_expr = HirExpr {
+            kind: HirExprKind::Field {
+                base: Box::new(env_base),
+                field_idx: cv.field_idx,
+                offset: cv.field_offset,
+                is_packed: false,
+            },
+            ty: field_ty,
+            span,
+        };
+        if cv.by_ref {
+            Some(HirExpr {
+                kind: HirExprKind::Unary {
+                    op: UnaryOp::Deref,
+                    expr: Box::new(field_expr),
+                },
+                ty: cv.inner_ty,
+                span,
+            })
+        } else {
+            Some(field_expr)
+        }
+    }
+
+    /// Type-check and lower a closure literal (`[move] |params| [-> ret] body`).
+    pub(super) fn check_closure_expr(
+        &mut self,
+        is_move: bool,
+        params: &[ClosureParam],
+        ret: Option<&TypeExpr>,
+        body: &Expr,
+        expected: Option<TypeId>,
+        span: Span,
+    ) -> Result<HirExpr, RustError> {
+        // 1. Determine expected parameter and return types from:
+        //    (a) explicit `expected: fn(P...) -> R`, or
+        //    (b) `self.expected_closure_sig` (from generic `Fn(...)` bound or RPIT return).
+        let (exp_params, exp_ret): (Vec<TypeId>, Option<TypeId>) = if let Some(exp_ty) = expected
+            && let TypeKind::FnPtr(fp) = self.sema.types.get(exp_ty).clone()
+        {
+            (fp.params, Some(fp.ret))
+        } else if let Some(exp_ty) = expected
+            && let TypeKind::DynTrait(dt) = self.sema.types.get(exp_ty).clone()
+            && let Some((ps, r)) = dt.fn_sig
+        {
+            (ps, Some(r))
+        } else if let Some((ps, r)) = self.expected_closure_sig.clone() {
+            (ps, r)
+        } else {
+            (Vec::new(), None)
+        };
+
+        // 2. Resolve each closure parameter's concrete type.
+        let mut param_tys = Vec::with_capacity(params.len());
+        for (i, cp) in params.iter().enumerate() {
+            let pty = if let Some(te) = &cp.ty
+                && !matches!(te.kind, TypeExprKind::Infer)
+            {
+                if super::body::type_expr_has_infer(te)
+                    && let Some(&et) = exp_params.get(i)
+                {
+                    self.resolve_partial_type_expr(te, et)?
+                } else {
+                    self.sema.resolve_type(te, self.mod_id, self.self_ty)?
+                }
+            } else if let Some(&et) = exp_params.get(i) {
+                et
+            } else if let PatKind::Ident { name, .. } = &cp.pat.kind
+                && let Some(inferred) = self.scan_expr_for_var_hint(name, body)
+            {
+                inferred
+            } else {
+                return Err(RustError::new(
+                    Phase::Sema,
+                    cp.span,
+                    "type annotation needed for closure parameter",
+                ));
+            };
+            param_tys.push(pty);
+        }
+
+        let explicit_ret = match ret {
+            Some(r) if !matches!(r.kind, TypeExprKind::Infer) => {
+                if super::body::type_expr_has_infer(r) {
+                    exp_ret
+                } else {
+                    Some(self.sema.resolve_type(r, self.mod_id, self.self_ty)?)
+                }
+            }
+            _ => exp_ret,
+        };
+
+        // 3. Collect free outer variables referenced by the closure body.
+        let mut bound: Vec<BTreeSet<String>> = vec![BTreeSet::new()];
+        for cp in params {
+            collect_pat_bindings(&cp.pat, bound.last_mut().unwrap());
+        }
+        let mut raw_captures: Vec<(String, u8)> = Vec::new();
+        let mut cap_indices: BTreeMap<String, usize> = BTreeMap::new();
+        self.scan_value_expr_captures(body, &mut bound, &mut raw_captures, &mut cap_indices);
+
+        // 4. Synthesize the anonymous closure environment struct type.
+        let closure_num = self.sema.closures.len();
+        let env_name = format!("__closure_{closure_num}");
+        let mut field_specs: Vec<(String, TypeId)> = Vec::with_capacity(raw_captures.len());
+        let mut capture_entries: Vec<(String, TypeId, bool, bool)> =
+            Vec::with_capacity(raw_captures.len());
+        let mut consumes_env = false;
+
+        for (cname, cap_mode) in &raw_captures {
+            let inner_ty = self.capturable_var_ty(cname).unwrap_or(TY_UNIT);
+            let consumed_drop = *cap_mode == 2 && self.sema.type_needs_drop(inner_ty);
+            if consumed_drop {
+                consumes_env = true;
+            }
+            let must_move = is_move || consumed_drop;
+            let (by_ref, ref_mut, field_ty) = if must_move {
+                (false, false, inner_ty)
+            } else {
+                let rmut = *cap_mode >= 1;
+                let rty = self.sema.types.intern_ref(rmut, inner_ty);
+                (true, rmut, rty)
+            };
+            field_specs.push((cname.clone(), field_ty));
+            capture_entries.push((cname.clone(), inner_ty, by_ref, ref_mut));
+        }
+
+        let (sfields, ssize, salign) = self.sema.types.layout_fields(&field_specs, Repr::default());
+        let env_ty = self.sema.types.push(TypeKind::Struct(StructType {
+            name: env_name.clone(),
+            is_tuple: false,
+            repr: Repr::default(),
+            fields: sfields.clone(),
+            size: ssize,
+            align: salign,
+        }));
+        let env_ptr_ty = self.sema.types.intern_ref(true, env_ty);
+
+        // 5. Build the closure body's `BodyChecker` and type-check the body.
+        let is_non_capturing = capture_entries.is_empty();
+        let mut cap_map = BTreeMap::new();
+        for (idx, (cname, inner_ty, by_ref, ref_mut)) in capture_entries.iter().enumerate() {
+            cap_map.insert(
+                cname.clone(),
+                CapturedVar {
+                    field_idx: idx,
+                    field_offset: sfields[idx].offset,
+                    inner_ty: *inner_ty,
+                    by_ref: *by_ref,
+                    ref_mut: *ref_mut,
+                },
+            );
+        }
+
+        let mut inner_bc = BodyChecker {
+            sema: self.sema,
+            mod_id: self.mod_id,
+            file: self.file,
+            self_ty: self.self_ty,
+            ret_ty: explicit_ret.unwrap_or(TY_UNIT),
+            is_inferring_ret: explicit_ret.is_none(),
+            inferred_ret: None,
+            provisional_try_ret: None,
+            partial_rpit_ret: self.expected_closure_partial_ret.clone(),
+            rpit_sig: None,
+            expected_closure_sig: None,
+            expected_closure_partial_ret: None,
+            param_into_hints: BTreeMap::new(),
+            locals: Vec::new(),
+            scopes: vec![BTreeMap::new()],
+            local_consts: self.local_consts.clone(),
+            local_const_restores: vec![Vec::new()],
+            local_type_restores: vec![Vec::new()],
+            local_fn_restores: vec![Vec::new()],
+            local_static_restores: vec![Vec::new()],
+            local_submod_restores: vec![Vec::new()],
+            local_mod_restores: vec![None],
+            or_pat_bindings: None,
+            loops: Vec::new(),
+            captured_env: None,
+            hint_env: Vec::new(),
+            ctor_hint_depth: 0,
+        };
+
+        let mut fn_params: Vec<(LocalId, TypeId)> = Vec::new();
+        let call_env_param_ty = if consumes_env { env_ty } else { env_ptr_ty };
+        if !is_non_capturing {
+            let env_lid = inner_bc.alloc_local(
+                String::from("__env"),
+                call_env_param_ty,
+                consumes_env,
+                true,
+                span,
+            );
+            fn_params.push((env_lid, call_env_param_ty));
+            inner_bc.captured_env = Some(CapturedEnv {
+                env_local: env_lid,
+                env_ty,
+                env_by_val: consumes_env,
+                vars: cap_map,
+            });
+        }
+
+        let mut param_stmts = Vec::new();
+        for (i, (cp, &pty)) in params.iter().zip(param_tys.iter()).enumerate() {
+            match &cp.pat.kind {
+                PatKind::Ident {
+                    is_mut,
+                    name,
+                    subpat: None,
+                    ..
+                } => {
+                    let lid = inner_bc.alloc_local(name.clone(), pty, *is_mut, true, cp.span);
+                    inner_bc.bind_local(name.clone(), lid);
+                    fn_params.push((lid, pty));
+                }
+                PatKind::Wildcard => {
+                    let lid = inner_bc.alloc_local(format!("__arg{i}"), pty, false, true, cp.span);
+                    fn_params.push((lid, pty));
+                }
+                _ => {
+                    let lid = inner_bc.alloc_local(format!("__arg{i}"), pty, false, true, cp.span);
+                    fn_params.push((lid, pty));
+                    let hpat = inner_bc.check_pat(&cp.pat, pty)?;
+                    param_stmts.push(HirStmt::Let {
+                        pat: hpat,
+                        init: Some(HirExpr {
+                            kind: HirExprKind::Local(lid),
+                            ty: pty,
+                            span: cp.span,
+                        }),
+                        span: cp.span,
+                    });
+                }
+            }
+        }
+
+        // Check body expression. If return type wasn't explicitly specified, infer from body or `return`!
+        let hbody = inner_bc.check_expr(body, explicit_ret)?;
+        let ret_ty = match explicit_ret {
+            Some(rt) => rt,
+            None => inner_bc.inferred_ret.unwrap_or(if hbody.ty == TY_NEVER {
+                inner_bc.provisional_try_ret.unwrap_or(TY_UNIT)
+            } else {
+                hbody.ty
+            }),
+        };
+        let mut hbody = inner_bc.coerce_expr(hbody, ret_ty)?;
+        if inner_bc.provisional_try_ret.is_some() {
+            patch_provisional_try_returns(&mut hbody, ret_ty, &inner_bc.sema.types);
+        }
+
+        let hir_block = HirBlock {
+            stmts: param_stmts,
+            tail: Some(Box::new(hbody)),
+            ty: ret_ty,
+            span: body.span,
+        };
+        let inner_locals = inner_bc.locals;
+
+        // 6. Emit the synthetic closure function(s) into `self.sema`.
+        let (call_fn, plain_fn) = if is_non_capturing {
+            // Body lives in `plain_fn(p0, ...)` (so coercing to `fn(...)` has zero overhead),
+            // and `call_fn(__env, p0, ...)` forwards directly to `plain_fn(p0, ...)`.
+            let pfid = FnId(self.sema.fn_sigs.len() as u32);
+            let plink = format!("__rs_closure_fn_{}", pfid.0);
+            self.sema.fn_sigs.push(FnSig {
+                name: format!("{env_name}_fn"),
+                link_name: plink.clone(),
+                is_exported: false,
+                is_c_abi: false,
+                is_inline: true,
+                is_always_inline: false,
+                is_noinline: false,
+                is_cold: false,
+                self_param: None,
+                params: param_tys.clone(),
+                ret: ret_ty,
+                rpit_sig: None,
+                is_rpit: false,
+                needs_rpit_body: false,
+            });
+            self.sema.completed_hir_fns.push(HirFn {
+                id: pfid,
+                name: format!("{env_name}_fn"),
+                link_name: plink,
+                is_exported: false,
+                is_c_abi: false,
+                is_inline: true,
+                is_always_inline: false,
+                is_noinline: false,
+                is_cold: false,
+                params: fn_params,
+                ret: ret_ty,
+                locals: inner_locals,
+                body: hir_block,
+                file: self.file,
+                span,
+            });
+
+            // Wrapper `call_fn(__env: &mut Env, p0, ...) -> ret` forwarding to `plain_fn`.
+            let cfid = FnId(self.sema.fn_sigs.len() as u32);
+            let clink = format!("__rs_closure_call_{}", cfid.0);
+            let mut call_param_tys = Vec::with_capacity(param_tys.len() + 1);
+            call_param_tys.push(call_env_param_ty);
+            call_param_tys.extend_from_slice(&param_tys);
+            self.sema.fn_sigs.push(FnSig {
+                name: env_name.clone(),
+                link_name: clink.clone(),
+                is_exported: false,
+                is_c_abi: false,
+                is_inline: true,
+                is_always_inline: false,
+                is_noinline: false,
+                is_cold: false,
+                self_param: None,
+                params: call_param_tys,
+                ret: ret_ty,
+                rpit_sig: None,
+                is_rpit: false,
+                needs_rpit_body: false,
+            });
+            let mut w_locals = Vec::with_capacity(param_tys.len() + 1);
+            let mut w_params = Vec::with_capacity(param_tys.len() + 1);
+            let env_lid = LocalId(0);
+            w_locals.push(HirLocal {
+                id: env_lid,
+                name: String::from("__env"),
+                ty: env_ptr_ty,
+                is_mut: false,
+                is_param: true,
+                span,
+            });
+            w_params.push((env_lid, env_ptr_ty));
+            let mut fwd_args = Vec::with_capacity(param_tys.len());
+            for (i, &pty) in param_tys.iter().enumerate() {
+                let lid = LocalId((i + 1) as u32);
+                w_locals.push(HirLocal {
+                    id: lid,
+                    name: format!("__p{i}"),
+                    ty: pty,
+                    is_mut: false,
+                    is_param: true,
+                    span,
+                });
+                w_params.push((lid, pty));
+                fwd_args.push(HirExpr {
+                    kind: HirExprKind::Local(lid),
+                    ty: pty,
+                    span,
+                });
+            }
+            let fwd_call = HirExpr {
+                kind: HirExprKind::CallDirect {
+                    callee: pfid,
+                    args: fwd_args,
+                },
+                ty: ret_ty,
+                span,
+            };
+            self.sema.completed_hir_fns.push(HirFn {
+                id: cfid,
+                name: env_name,
+                link_name: clink,
+                is_exported: false,
+                is_c_abi: false,
+                is_inline: true,
+                is_always_inline: false,
+                is_noinline: false,
+                is_cold: false,
+                params: w_params,
+                ret: ret_ty,
+                locals: w_locals,
+                body: HirBlock {
+                    stmts: Vec::new(),
+                    tail: Some(Box::new(fwd_call)),
+                    ty: ret_ty,
+                    span,
+                },
+                file: self.file,
+                span,
+            });
+            (cfid, Some(pfid))
+        } else {
+            let cfid = FnId(self.sema.fn_sigs.len() as u32);
+            let clink = format!("__rs_closure_call_{}", cfid.0);
+            let mut call_param_tys = Vec::with_capacity(param_tys.len() + 1);
+            call_param_tys.push(call_env_param_ty);
+            call_param_tys.extend_from_slice(&param_tys);
+            self.sema.fn_sigs.push(FnSig {
+                name: env_name.clone(),
+                link_name: clink.clone(),
+                is_exported: false,
+                is_c_abi: false,
+                is_inline: true,
+                is_always_inline: false,
+                is_noinline: false,
+                is_cold: false,
+                self_param: None,
+                params: call_param_tys,
+                ret: ret_ty,
+                rpit_sig: None,
+                is_rpit: false,
+                needs_rpit_body: false,
+            });
+            self.sema.completed_hir_fns.push(HirFn {
+                id: cfid,
+                name: env_name,
+                link_name: clink,
+                is_exported: false,
+                is_c_abi: false,
+                is_inline: true,
+                is_always_inline: false,
+                is_noinline: false,
+                is_cold: false,
+                params: fn_params,
+                ret: ret_ty,
+                locals: inner_locals,
+                body: hir_block,
+                file: self.file,
+                span,
+            });
+            (cfid, None)
+        };
+
+        self.sema.closures.insert(
+            env_ty,
+            ClosureInfo {
+                env_ty,
+                call_fn,
+                plain_fn,
+                params: param_tys,
+                ret: ret_ty,
+                consumes_env,
+            },
+        );
+
+        // 7. Construct the capture environment struct at the closure literal site.
+        let mut init_fields = Vec::with_capacity(capture_entries.len());
+        for (idx, (cname, _inner_ty, by_ref, ref_mut)) in capture_entries.iter().enumerate() {
+            let access = self
+                .emit_var_access(cname, span)
+                .expect("captured variable must exist");
+            let val = if *by_ref {
+                let rty = self.sema.types.intern_ref(*ref_mut, access.ty);
+                HirExpr {
+                    kind: HirExprKind::Unary {
+                        op: if *ref_mut {
+                            UnaryOp::AddrOfMut
+                        } else {
+                            UnaryOp::AddrOf
+                        },
+                        expr: Box::new(access),
+                    },
+                    ty: rty,
+                    span,
+                }
+            } else {
+                access
+            };
+            init_fields.push((idx, val));
+        }
+
+        Ok(HirExpr {
+            kind: HirExprKind::StructInit {
+                fields: init_fields,
+            },
+            ty: env_ty,
+            span,
+        })
+    }
+
+    /// Lower a call expression whose callee evaluates to a closure (or `&closure` / `&mut closure`).
+    pub(super) fn try_emit_closure_call(
+        &mut self,
+        mut hcallee: HirExpr,
+        args: &[Expr],
+        span: Span,
+    ) -> Result<Option<HirExpr>, RustError> {
+        let mut found_closure: Option<(ClosureInfo, bool)> = None;
+        for _ in 0..8 {
+            if let Some(ci) = self.sema.closures.get(&hcallee.ty).cloned() {
+                found_closure = Some((ci, false));
+                break;
+            }
+            if let TypeKind::Ref { inner, .. } = self.sema.types.get(hcallee.ty).clone() {
+                if let Some(ci) = self.sema.closures.get(&inner).cloned() {
+                    found_closure = Some((ci, true));
+                    break;
+                }
+                if !self.sema.types.is_unsized(inner) {
+                    hcallee = HirExpr {
+                        kind: HirExprKind::Unary {
+                            op: UnaryOp::Deref,
+                            expr: Box::new(hcallee),
+                        },
+                        ty: inner,
+                        span,
+                    };
+                    continue;
+                }
+                break;
+            }
+            if let Some(derefed) = self.try_deref_smart_ptr_value(hcallee.clone(), span)? {
+                hcallee = derefed;
+                continue;
+            }
+            break;
+        }
+        let Some((cinfo, already_ref)) = found_closure else {
+            return Ok(None);
+        };
+
+        if args.len() != cinfo.params.len() {
+            return Err(RustError::new(
+                Phase::Sema,
+                span,
+                format!(
+                    "closure expects {} argument(s), found {}",
+                    cinfo.params.len(),
+                    args.len()
+                ),
+            ));
+        }
+
+        let env_ptr_ty = self.sema.types.intern_ref(true, cinfo.env_ty);
+        let mut checked_args = Vec::with_capacity(args.len());
+        for (a, &pt) in args.iter().zip(cinfo.params.iter()) {
+            let ha = self.check_expr(a, Some(pt))?;
+            checked_args.push(self.coerce_expr(ha, pt)?);
+        }
+
+        if cinfo.consumes_env {
+            let env_arg = if already_ref {
+                HirExpr {
+                    kind: HirExprKind::Unary {
+                        op: UnaryOp::Deref,
+                        expr: Box::new(hcallee),
+                    },
+                    ty: cinfo.env_ty,
+                    span,
+                }
+            } else {
+                hcallee
+            };
+            let mut full_args = Vec::with_capacity(checked_args.len() + 1);
+            full_args.push(env_arg);
+            full_args.extend(checked_args);
+            return Ok(Some(HirExpr {
+                kind: HirExprKind::CallDirect {
+                    callee: cinfo.call_fn,
+                    args: full_args,
+                },
+                ty: cinfo.ret,
+                span,
+            }));
+        }
+
+        if already_ref {
+            let env_arg = if hcallee.ty == env_ptr_ty {
+                hcallee
+            } else {
+                HirExpr {
+                    kind: HirExprKind::Cast {
+                        expr: Box::new(hcallee),
+                    },
+                    ty: env_ptr_ty,
+                    span,
+                }
+            };
+            let mut full_args = Vec::with_capacity(checked_args.len() + 1);
+            full_args.push(env_arg);
+            full_args.extend(checked_args);
+            return Ok(Some(HirExpr {
+                kind: HirExprKind::CallDirect {
+                    callee: cinfo.call_fn,
+                    args: full_args,
+                },
+                ty: cinfo.ret,
+                span,
+            }));
+        }
+
+        if is_hir_lvalue(&hcallee) {
+            let env_arg = HirExpr {
+                kind: HirExprKind::Unary {
+                    op: UnaryOp::AddrOfMut,
+                    expr: Box::new(hcallee),
+                },
+                ty: env_ptr_ty,
+                span,
+            };
+            let mut full_args = Vec::with_capacity(checked_args.len() + 1);
+            full_args.push(env_arg);
+            full_args.extend(checked_args);
+            return Ok(Some(HirExpr {
+                kind: HirExprKind::CallDirect {
+                    callee: cinfo.call_fn,
+                    args: full_args,
+                },
+                ty: cinfo.ret,
+                span,
+            }));
+        }
+
+        // Materialize an rvalue closure (e.g. `(|x| x + 1)(41)` or `make_adder(5)(37)`)
+        // into a temporary local so we can pass `&mut __closure_tmp`.
+        let tmp_lid = self.alloc_local(
+            String::from("__closure_tmp"),
+            cinfo.env_ty,
+            true,
+            false,
+            span,
+        );
+        let env_arg = HirExpr {
+            kind: HirExprKind::Unary {
+                op: UnaryOp::AddrOfMut,
+                expr: Box::new(HirExpr {
+                    kind: HirExprKind::Local(tmp_lid),
+                    ty: cinfo.env_ty,
+                    span,
+                }),
+            },
+            ty: env_ptr_ty,
+            span,
+        };
+        let mut full_args = Vec::with_capacity(checked_args.len() + 1);
+        full_args.push(env_arg);
+        full_args.extend(checked_args);
+        let call = HirExpr {
+            kind: HirExprKind::CallDirect {
+                callee: cinfo.call_fn,
+                args: full_args,
+            },
+            ty: cinfo.ret,
+            span,
+        };
+        Ok(Some(HirExpr {
+            kind: HirExprKind::Block {
+                label_id: None,
+                block: HirBlock {
+                    stmts: vec![HirStmt::Let {
+                        pat: HirPat {
+                            kind: HirPatKind::Binding {
+                                local: tmp_lid,
+                                by_ref: false,
+                                subpat: None,
+                            },
+                            ty: cinfo.env_ty,
+                            span,
+                        },
+                        init: Some(hcallee),
+                        span,
+                    }],
+                    tail: Some(Box::new(call)),
+                    ty: cinfo.ret,
+                    span,
+                },
+            },
+            ty: cinfo.ret,
+            span,
+        }))
+    }
+
+    fn record_capture(
+        &self,
+        name: &str,
+        mode: u8,
+        bound: &[BTreeSet<String>],
+        out: &mut Vec<(String, u8)>,
+        indices: &mut BTreeMap<String, usize>,
+    ) {
+        if bound.iter().rev().any(|s| s.contains(name)) {
+            return;
+        }
+        if !self.has_capturable_var(name) {
+            return;
+        }
+        if let Some(&idx) = indices.get(name) {
+            if mode > out[idx].1 {
+                out[idx].1 = mode;
+            }
+        } else {
+            let idx = out.len();
+            out.push((String::from(name), mode));
+            indices.insert(String::from(name), idx);
+        }
+    }
+
+    fn scan_block_captures(
+        &self,
+        blk: &Block,
+        bound: &mut Vec<BTreeSet<String>>,
+        out: &mut Vec<(String, u8)>,
+        indices: &mut BTreeMap<String, usize>,
+    ) {
+        bound.push(BTreeSet::new());
+        for st in &blk.stmts {
+            match &st.kind {
+                StmtKind::Let {
+                    pat,
+                    init,
+                    else_blk,
+                    ..
+                } => {
+                    if let Some(ie) = init {
+                        if let Some(vname) = bare_ident_expr(ie)
+                            && pat_moves_value(pat)
+                        {
+                            self.record_capture(vname, 2, bound, out, indices);
+                        }
+                        self.scan_expr_captures(ie, bound, out, indices);
+                    }
+                    if let Some(eb) = else_blk {
+                        self.scan_block_captures(eb, bound, out, indices);
+                    }
+                    collect_pat_bindings(pat, bound.last_mut().unwrap());
+                }
+                StmtKind::Expr { expr, .. } => {
+                    self.scan_expr_captures(expr, bound, out, indices);
+                }
+                StmtKind::Item(_) => {}
+            }
+        }
+        if let Some(tail) = &blk.tail {
+            self.scan_value_expr_captures(tail, bound, out, indices);
+        }
+        bound.pop();
+    }
+
+    fn scan_value_expr_captures(
+        &self,
+        expr: &Expr,
+        bound: &mut Vec<BTreeSet<String>>,
+        out: &mut Vec<(String, u8)>,
+        indices: &mut BTreeMap<String, usize>,
+    ) {
+        if let Some(vname) = bare_ident_expr(expr) {
+            self.record_capture(vname, 2, bound, out, indices);
+        }
+        self.scan_expr_captures(expr, bound, out, indices);
+    }
+
+    fn method_takes_self_by_val(&self, ty: TypeId, method: &str) -> bool {
+        if let Some(&fid) = self.sema.inherent_methods.get(&(ty, String::from(method))) {
+            return matches!(
+                self.sema.fn_sigs[fid.0 as usize].self_param,
+                Some((false, _))
+            );
+        }
+        let target_name = if let Some((gid, _)) = self.sema.mono_type_origin.get(&ty) {
+            Some(self.sema.generic_types[gid.0 as usize].name.as_str())
+        } else {
+            match self.sema.types.get(ty) {
+                TypeKind::Struct(s) => Some(s.name.as_str()),
+                TypeKind::Enum(e) => Some(e.name.as_str()),
+                TypeKind::Union(u) => Some(u.name.as_str()),
+                _ => None,
+            }
+        };
+        let impl_matches_name = |te: &TypeExpr, tname: &str| -> bool {
+            matches!(&te.kind, TypeExprKind::Path { segs, .. } if segs.last().is_some_and(|s| s == tname))
+        };
+        if let Some(tname) = target_name {
+            for imp in &self.sema.generic_impls {
+                if impl_matches_name(&imp.block.target, tname) {
+                    for it in &imp.block.items {
+                        if let ItemKind::Fn(fd) = &it.kind
+                            && fd.name == method
+                        {
+                            return matches!(
+                                fd.params.first(),
+                                Some(FnParam::SelfParam { is_ref: false, .. })
+                            );
+                        }
+                    }
+                }
+            }
+            for imp in &self.sema.trait_impls {
+                if !impl_matches_name(&imp.block.target, tname) {
+                    continue;
+                }
+                for it in &imp.block.items {
+                    if let ItemKind::Fn(fd) = &it.kind
+                        && fd.name == method
+                    {
+                        return matches!(
+                            fd.params.first(),
+                            Some(FnParam::SelfParam { is_ref: false, .. })
+                        );
+                    }
+                }
+                if let Some(tid) = imp.trait_id {
+                    for tit in &self.sema.traits[tid.0 as usize].decl.items {
+                        if let TraitItem::Fn(fd) = tit
+                            && fd.name == method
+                        {
+                            return matches!(
+                                fd.params.first(),
+                                Some(FnParam::SelfParam { is_ref: false, .. })
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        for imp in &self.sema.trait_impls {
+            let is_blanket = matches!(
+                &imp.block.target.kind,
+                TypeExprKind::Path { segs, args }
+                    if segs.len() == 1
+                        && args.is_empty()
+                        && imp.block.generics.iter().any(|g| matches!(
+                            g,
+                            GenericParam::Type { name, .. } if name == &segs[0]
+                        ))
+            );
+            if !is_blanket {
+                continue;
+            }
+            for it in &imp.block.items {
+                if let ItemKind::Fn(fd) = &it.kind
+                    && fd.name == method
+                {
+                    return matches!(
+                        fd.params.first(),
+                        Some(FnParam::SelfParam { is_ref: false, .. })
+                    );
+                }
+            }
+            if let Some(tid) = imp.trait_id {
+                for tit in &self.sema.traits[tid.0 as usize].decl.items {
+                    if let TraitItem::Fn(fd) = tit
+                        && fd.name == method
+                    {
+                        return matches!(
+                            fd.params.first(),
+                            Some(FnParam::SelfParam { is_ref: false, .. })
+                        );
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    fn scan_expr_captures(
+        &self,
+        expr: &Expr,
+        bound: &mut Vec<BTreeSet<String>>,
+        out: &mut Vec<(String, u8)>,
+        indices: &mut BTreeMap<String, usize>,
+    ) {
+        match &expr.kind {
+            ExprKind::Path {
+                segs,
+                parent_ty_args,
+                ty_args,
+            } => {
+                if segs.len() == 1 && parent_ty_args.is_empty() && ty_args.is_empty() {
+                    self.record_capture(&segs[0], 0, bound, out, indices);
+                }
+            }
+            ExprKind::QualifiedPath { .. } => {}
+            ExprKind::Block { block, .. } | ExprKind::Loop { body: block, .. } => {
+                self.scan_block_captures(block, bound, out, indices);
+            }
+            ExprKind::ConstBlock(_) => {}
+            ExprKind::If {
+                cond,
+                then_blk,
+                else_expr,
+            } => {
+                self.scan_expr_captures(cond, bound, out, indices);
+                self.scan_block_captures(then_blk, bound, out, indices);
+                if let Some(ee) = else_expr {
+                    self.scan_expr_captures(ee, bound, out, indices);
+                }
+            }
+            ExprKind::IfLet {
+                pat,
+                scrutinee,
+                then_blk,
+                else_expr,
+            } => {
+                if let Some(vname) = bare_ident_expr(scrutinee)
+                    && pat_moves_value(pat)
+                {
+                    self.record_capture(vname, 2, bound, out, indices);
+                }
+                self.scan_expr_captures(scrutinee, bound, out, indices);
+                bound.push(BTreeSet::new());
+                collect_pat_bindings(pat, bound.last_mut().unwrap());
+                self.scan_block_captures(then_blk, bound, out, indices);
+                bound.pop();
+                if let Some(ee) = else_expr {
+                    self.scan_expr_captures(ee, bound, out, indices);
+                }
+            }
+            ExprKind::Let { pat, scrutinee } => {
+                if let Some(vname) = bare_ident_expr(scrutinee)
+                    && pat_moves_value(pat)
+                {
+                    self.record_capture(vname, 2, bound, out, indices);
+                }
+                self.scan_expr_captures(scrutinee, bound, out, indices);
+                if let Some(top) = bound.last_mut() {
+                    collect_pat_bindings(pat, top);
+                }
+            }
+            ExprKind::While { cond, body, .. } => {
+                self.scan_expr_captures(cond, bound, out, indices);
+                self.scan_block_captures(body, bound, out, indices);
+            }
+            ExprKind::WhileLet {
+                pat,
+                scrutinee,
+                body,
+                ..
+            } => {
+                self.scan_expr_captures(scrutinee, bound, out, indices);
+                bound.push(BTreeSet::new());
+                collect_pat_bindings(pat, bound.last_mut().unwrap());
+                self.scan_block_captures(body, bound, out, indices);
+                bound.pop();
+            }
+            ExprKind::For {
+                pat, iter, body, ..
+            } => {
+                if let Some(vname) = bare_ident_expr(iter) {
+                    self.record_capture(vname, 2, bound, out, indices);
+                }
+                self.scan_expr_captures(iter, bound, out, indices);
+                bound.push(BTreeSet::new());
+                collect_pat_bindings(pat, bound.last_mut().unwrap());
+                self.scan_block_captures(body, bound, out, indices);
+                bound.pop();
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                if let Some(vname) = bare_ident_expr(scrutinee)
+                    && arms.iter().any(|a| pat_moves_value(&a.pat))
+                {
+                    self.record_capture(vname, 2, bound, out, indices);
+                }
+                self.scan_expr_captures(scrutinee, bound, out, indices);
+                for arm in arms {
+                    bound.push(BTreeSet::new());
+                    collect_pat_bindings(&arm.pat, bound.last_mut().unwrap());
+                    if let Some(g) = &arm.guard {
+                        self.scan_expr_captures(g, bound, out, indices);
+                    }
+                    self.scan_value_expr_captures(&arm.body, bound, out, indices);
+                    bound.pop();
+                }
+            }
+            ExprKind::Break { value, .. } | ExprKind::Return { value } => {
+                if let Some(v) = value {
+                    if let Some(vname) = bare_ident_expr(v) {
+                        self.record_capture(vname, 2, bound, out, indices);
+                    }
+                    self.scan_expr_captures(v, bound, out, indices);
+                }
+            }
+            ExprKind::Unary { op, expr: inner } => {
+                if *op == UnaryOp::AddrOfMut
+                    && let Some(root) = root_place_ident(inner)
+                {
+                    self.record_capture(root, 1, bound, out, indices);
+                }
+                self.scan_expr_captures(inner, bound, out, indices);
+            }
+            ExprKind::Binary { lhs, rhs, .. } => {
+                self.scan_expr_captures(lhs, bound, out, indices);
+                self.scan_expr_captures(rhs, bound, out, indices);
+            }
+            ExprKind::Assign { lhs, rhs } | ExprKind::CompoundAssign { lhs, rhs, .. } => {
+                if let Some(root) = root_place_ident(lhs) {
+                    self.record_capture(root, 1, bound, out, indices);
+                }
+                if let Some(vname) = bare_ident_expr(rhs) {
+                    self.record_capture(vname, 2, bound, out, indices);
+                }
+                self.scan_expr_captures(lhs, bound, out, indices);
+                self.scan_expr_captures(rhs, bound, out, indices);
+            }
+            ExprKind::Cast { expr: inner, .. }
+            | ExprKind::Field { base: inner, .. }
+            | ExprKind::Try(inner) => {
+                self.scan_expr_captures(inner, bound, out, indices);
+            }
+            ExprKind::Call { callee, args } => {
+                if let Some(root) = root_place_ident(callee)
+                    && let Some(cty) = self.capturable_var_ty(root)
+                    && let Some(ci) = self.sema.closures.get(&cty)
+                {
+                    let mode = if ci.consumes_env { 2 } else { 1 };
+                    self.record_capture(root, mode, bound, out, indices);
+                }
+                self.scan_expr_captures(callee, bound, out, indices);
+                for a in args {
+                    if let Some(vname) = bare_ident_expr(a) {
+                        self.record_capture(vname, 2, bound, out, indices);
+                    }
+                    self.scan_expr_captures(a, bound, out, indices);
+                }
+            }
+            ExprKind::MethodCall {
+                receiver,
+                method,
+                args,
+                ..
+            } => {
+                if let Some(vname) = bare_ident_expr(receiver)
+                    && let Some(rty) = self.capturable_var_ty(vname)
+                    && self.method_takes_self_by_val(rty, method)
+                {
+                    self.record_capture(vname, 2, bound, out, indices);
+                } else if let Some(root) = root_place_ident(receiver)
+                    && self.is_capturable_var_mut(root)
+                {
+                    self.record_capture(root, 1, bound, out, indices);
+                }
+                self.scan_expr_captures(receiver, bound, out, indices);
+                for a in args {
+                    if let Some(vname) = bare_ident_expr(a) {
+                        self.record_capture(vname, 2, bound, out, indices);
+                    }
+                    self.scan_expr_captures(a, bound, out, indices);
+                }
+            }
+            ExprKind::Index { base, index } => {
+                self.scan_expr_captures(base, bound, out, indices);
+                self.scan_expr_captures(index, bound, out, indices);
+            }
+            ExprKind::Tuple(es) | ExprKind::Array(es) => {
+                for e in es {
+                    if let Some(vname) = bare_ident_expr(e) {
+                        self.record_capture(vname, 2, bound, out, indices);
+                    }
+                    self.scan_expr_captures(e, bound, out, indices);
+                }
+            }
+            ExprKind::ArrayRepeat { value, count } => {
+                self.scan_expr_captures(value, bound, out, indices);
+                self.scan_expr_captures(count, bound, out, indices);
+            }
+            ExprKind::StructLit { fields, base, .. } => {
+                for (_, fe) in fields {
+                    if let Some(vname) = bare_ident_expr(fe) {
+                        self.record_capture(vname, 2, bound, out, indices);
+                    }
+                    self.scan_expr_captures(fe, bound, out, indices);
+                }
+                if let Some(b) = base {
+                    self.scan_expr_captures(b, bound, out, indices);
+                }
+            }
+            ExprKind::Range { start, end, .. } => {
+                if let Some(s) = start {
+                    self.scan_expr_captures(s, bound, out, indices);
+                }
+                if let Some(e) = end {
+                    self.scan_expr_captures(e, bound, out, indices);
+                }
+            }
+            ExprKind::FormatPrint { args, .. } | ExprKind::Panic { args, .. } => {
+                for a in args {
+                    self.scan_expr_captures(a, bound, out, indices);
+                }
+            }
+            ExprKind::FormatWrite { target, args, .. } => {
+                if let Some(root) = root_place_ident(target)
+                    && self.is_capturable_var_mut(root)
+                {
+                    self.record_capture(root, 1, bound, out, indices);
+                }
+                self.scan_expr_captures(target, bound, out, indices);
+                for a in args {
+                    self.scan_expr_captures(a, bound, out, indices);
+                }
+            }
+            ExprKind::AssertEq { lhs, rhs, .. } => {
+                self.scan_expr_captures(lhs, bound, out, indices);
+                self.scan_expr_captures(rhs, bound, out, indices);
+            }
+            ExprKind::Closure {
+                is_move: inner_move,
+                params: cparams,
+                body: cbody,
+                ..
+            } => {
+                bound.push(BTreeSet::new());
+                for cp in cparams {
+                    collect_pat_bindings(&cp.pat, bound.last_mut().unwrap());
+                }
+                if *inner_move {
+                    let mut inner_out = Vec::new();
+                    let mut inner_idx = BTreeMap::new();
+                    self.scan_value_expr_captures(cbody, bound, &mut inner_out, &mut inner_idx);
+                    for (vname, _) in inner_out {
+                        self.record_capture(&vname, 2, bound, out, indices);
+                    }
+                } else {
+                    self.scan_value_expr_captures(cbody, bound, out, indices);
+                }
+                bound.pop();
+            }
+            ExprKind::IntLit { .. }
+            | ExprKind::FloatLit { .. }
+            | ExprKind::BoolLit(_)
+            | ExprKind::CharLit(_)
+            | ExprKind::ByteLit(_)
+            | ExprKind::StrLit(_)
+            | ExprKind::ByteStrLit(_)
+            | ExprKind::CStrLit(_)
+            | ExprKind::OffsetOf { .. }
+            | ExprKind::Continue { .. } => {}
+        }
+    }
+}
+
+fn bare_ident_expr(expr: &Expr) -> Option<&str> {
+    match &expr.kind {
+        ExprKind::Path {
+            segs,
+            parent_ty_args,
+            ty_args,
+        } if segs.len() == 1 && parent_ty_args.is_empty() && ty_args.is_empty() => {
+            Some(segs[0].as_str())
+        }
+        _ => None,
+    }
+}
+
+fn pat_moves_value(pat: &Pat) -> bool {
+    match &pat.kind {
+        PatKind::Ident { by_ref, subpat, .. } => {
+            !*by_ref || subpat.as_deref().is_some_and(pat_moves_value)
+        }
+        PatKind::TupleStruct { elems, .. } | PatKind::Tuple { elems, .. } => {
+            elems.iter().any(pat_moves_value)
+        }
+        PatKind::Struct { fields, .. } => fields.iter().any(|fp| pat_moves_value(&fp.pat)),
+        PatKind::Slice {
+            prefix,
+            rest,
+            suffix,
+        } => {
+            prefix.iter().any(pat_moves_value)
+                || rest.as_ref().is_some_and(|r| r.is_some())
+                || suffix.iter().any(pat_moves_value)
+        }
+        PatKind::Or(alts) => alts.iter().any(pat_moves_value),
+        PatKind::Ref { .. }
+        | PatKind::Wildcard
+        | PatKind::Lit(_)
+        | PatKind::Range { .. }
+        | PatKind::Path(_) => false,
+    }
+}
+
+fn root_place_ident(expr: &Expr) -> Option<&str> {
+    match &expr.kind {
+        ExprKind::Path {
+            segs,
+            parent_ty_args,
+            ty_args,
+        } if segs.len() == 1 && parent_ty_args.is_empty() && ty_args.is_empty() => {
+            Some(segs[0].as_str())
+        }
+        ExprKind::Field { base, .. } | ExprKind::Index { base, .. } => root_place_ident(base),
+        ExprKind::Unary {
+            op: UnaryOp::Deref,
+            expr: inner,
+        } => root_place_ident(inner),
+        _ => None,
+    }
+}
+
+fn is_hir_lvalue(expr: &HirExpr) -> bool {
+    matches!(
+        expr.kind,
+        HirExprKind::Local(_)
+            | HirExprKind::Global(_)
+            | HirExprKind::Field { .. }
+            | HirExprKind::UnionField { .. }
+            | HirExprKind::Index { .. }
+            | HirExprKind::Unary {
+                op: UnaryOp::Deref,
+                ..
+            }
+    )
+}
+
+fn collect_pat_bindings(pat: &Pat, out: &mut BTreeSet<String>) {
+    match &pat.kind {
+        PatKind::Ident { name, subpat, .. } => {
+            out.insert(name.clone());
+            if let Some(sp) = subpat {
+                collect_pat_bindings(sp, out);
+            }
+        }
+        PatKind::TupleStruct { elems, .. } | PatKind::Tuple { elems, .. } => {
+            for e in elems {
+                collect_pat_bindings(e, out);
+            }
+        }
+        PatKind::Struct { fields, .. } => {
+            for fp in fields {
+                collect_pat_bindings(&fp.pat, out);
+            }
+        }
+        PatKind::Slice {
+            prefix,
+            rest,
+            suffix,
+        } => {
+            for p in prefix {
+                collect_pat_bindings(p, out);
+            }
+            if let Some(Some(rname)) = rest {
+                out.insert(rname.clone());
+            }
+            for s in suffix {
+                collect_pat_bindings(s, out);
+            }
+        }
+        PatKind::Ref { inner, .. } => collect_pat_bindings(inner, out),
+        PatKind::Or(alts) => {
+            for a in alts {
+                collect_pat_bindings(a, out);
+            }
+        }
+        PatKind::Wildcard | PatKind::Lit(_) | PatKind::Range { .. } | PatKind::Path(_) => {}
+    }
+}
+
+fn patch_provisional_try_block(block: &mut HirBlock, ret_ty: TypeId, types: &TypeTable) {
+    for st in &mut block.stmts {
+        match st {
+            HirStmt::Let { init: Some(e), .. } | HirStmt::Expr { expr: e, .. } => {
+                patch_provisional_try_returns(e, ret_ty, types);
+            }
+            HirStmt::Let { init: None, .. } => {}
+        }
+    }
+    if let Some(t) = &mut block.tail {
+        patch_provisional_try_returns(t, ret_ty, types);
+    }
+}
+
+fn patch_provisional_try_returns(expr: &mut HirExpr, ret_ty: TypeId, types: &TypeTable) {
+    match &mut expr.kind {
+        HirExprKind::Return { value: Some(v) } => {
+            patch_provisional_try_returns(v, ret_ty, types);
+            if v.ty != ret_ty
+                && let HirExprKind::EnumInit {
+                    variant_idx,
+                    discriminant,
+                    fields,
+                } = &mut v.kind
+                && let TypeKind::Enum(ret_et) = types.get(ret_ty)
+            {
+                if fields.is_empty()
+                    && let Some((ni, nv)) = ret_et
+                        .variants
+                        .iter()
+                        .enumerate()
+                        .find(|(_, var)| var.name == "None" && var.fields.is_empty())
+                {
+                    *variant_idx = ni;
+                    *discriminant = nv.discriminant;
+                    v.ty = ret_ty;
+                } else if fields.len() == 1
+                    && let Some((ei, ev)) = ret_et
+                        .variants
+                        .iter()
+                        .enumerate()
+                        .find(|(_, var)| var.name == "Err" && var.fields.len() == 1)
+                {
+                    *variant_idx = ei;
+                    *discriminant = ev.discriminant;
+                    v.ty = ret_ty;
+                }
+            }
+        }
+        HirExprKind::Block { block, .. } | HirExprKind::Loop { body: block, .. } => {
+            patch_provisional_try_block(block, ret_ty, types);
+        }
+        HirExprKind::If {
+            cond,
+            then_blk,
+            else_expr,
+        } => {
+            patch_provisional_try_returns(cond, ret_ty, types);
+            patch_provisional_try_block(then_blk, ret_ty, types);
+            if let Some(ee) = else_expr {
+                patch_provisional_try_returns(ee, ret_ty, types);
+            }
+        }
+        HirExprKind::Match { scrutinee, arms } => {
+            patch_provisional_try_returns(scrutinee, ret_ty, types);
+            for a in arms {
+                if let Some(g) = &mut a.guard {
+                    patch_provisional_try_returns(g, ret_ty, types);
+                }
+                patch_provisional_try_returns(&mut a.body, ret_ty, types);
+            }
+        }
+        HirExprKind::Break { value: Some(e), .. }
+        | HirExprKind::Unary { expr: e, .. }
+        | HirExprKind::Cast { expr: e }
+        | HirExprKind::UnsizeToDyn { expr: e, .. }
+        | HirExprKind::Transmute(e)
+        | HirExprKind::UnionInit { value: e, .. }
+        | HirExprKind::ArrayRepeat { value: e, .. }
+        | HirExprKind::Field { base: e, .. }
+        | HirExprKind::UnionField { base: e, .. }
+        | HirExprKind::ArrayToSlice { array_ptr: e, .. }
+        | HirExprKind::DropBoxDyn(e)
+        | HirExprKind::SliceLen(e)
+        | HirExprKind::SlicePtr(e) => {
+            patch_provisional_try_returns(e, ret_ty, types);
+        }
+        HirExprKind::Binary { lhs, rhs, .. }
+        | HirExprKind::Assign { lhs, rhs }
+        | HirExprKind::CompoundAssign { lhs, rhs, .. }
+        | HirExprKind::Index {
+            base: lhs,
+            index: rhs,
+        }
+        | HirExprKind::MakeSlice { ptr: lhs, len: rhs }
+        | HirExprKind::AssertEq { lhs, rhs, .. } => {
+            patch_provisional_try_returns(lhs, ret_ty, types);
+            patch_provisional_try_returns(rhs, ret_ty, types);
+        }
+        HirExprKind::BuiltinInt { lhs, rhs, .. } | HirExprKind::BuiltinFloat { lhs, rhs, .. } => {
+            patch_provisional_try_returns(lhs, ret_ty, types);
+            if let Some(r) = rhs {
+                patch_provisional_try_returns(r, ret_ty, types);
+            }
+        }
+        HirExprKind::Slice {
+            base, start, end, ..
+        } => {
+            patch_provisional_try_returns(base, ret_ty, types);
+            if let Some(s) = start {
+                patch_provisional_try_returns(s, ret_ty, types);
+            }
+            if let Some(e) = end {
+                patch_provisional_try_returns(e, ret_ty, types);
+            }
+        }
+        HirExprKind::CallDirect { args, .. }
+        | HirExprKind::CallExtern { args, .. }
+        | HirExprKind::TupleInit(args)
+        | HirExprKind::ArrayInit(args)
+        | HirExprKind::FormatPrint { args, .. }
+        | HirExprKind::Panic { args, .. } => {
+            for a in args {
+                patch_provisional_try_returns(a, ret_ty, types);
+            }
+        }
+        HirExprKind::CallIndirect { callee, args } => {
+            patch_provisional_try_returns(callee, ret_ty, types);
+            for a in args {
+                patch_provisional_try_returns(a, ret_ty, types);
+            }
+        }
+        HirExprKind::DynMethodCall { receiver, args, .. } => {
+            patch_provisional_try_returns(receiver, ret_ty, types);
+            for a in args {
+                patch_provisional_try_returns(a, ret_ty, types);
+            }
+        }
+        HirExprKind::StructInit { fields } | HirExprKind::EnumInit { fields, .. } => {
+            for (_, f) in fields {
+                patch_provisional_try_returns(f, ret_ty, types);
+            }
+        }
+        _ => {}
+    }
+}

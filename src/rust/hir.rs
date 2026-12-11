@@ -1,0 +1,440 @@
+//! Concrete, fully-typed High-Level IR produced by semantic analysis and
+//! consumed by SSA lowering (`irgen`).
+
+use alloc::boxed::Box;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use super::ast::{BinOpKind, UnaryOp};
+use super::span::{LineMap, Span};
+use super::types::{FileId, TypeId, TypeTable};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct FnId(pub u32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ExternFnId(pub u32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct GlobalId(pub u32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct LocalId(pub u32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct VtableId(pub u32);
+
+#[derive(Debug, Clone)]
+pub struct HirVtable {
+    pub id: VtableId,
+    pub drop_fn: Option<FnId>,
+    pub size: u64,
+    pub align: u64,
+    pub methods: Vec<Option<FnId>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct HirProgram {
+    pub types: TypeTable,
+    pub fns: Vec<HirFn>,
+    pub extern_fns: Vec<HirExternFn>,
+    pub globals: Vec<HirGlobal>,
+    pub vtables: Vec<HirVtable>,
+    pub entry_fn: Option<FnId>,
+    pub tests: Vec<HirTest>,
+    pub debug_sources: Vec<(String, LineMap)>,
+}
+
+#[derive(Debug, Clone)]
+pub struct HirTest {
+    pub name: String,
+    pub fn_id: FnId,
+    pub should_panic: bool,
+    pub ignored: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct HirLocal {
+    pub id: LocalId,
+    pub name: String,
+    pub ty: TypeId,
+    pub is_mut: bool,
+    pub is_param: bool,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct HirFn {
+    pub id: FnId,
+    pub name: String,
+    pub link_name: String,
+    pub is_exported: bool,
+    pub is_c_abi: bool,
+    pub is_inline: bool,
+    pub is_always_inline: bool,
+    pub is_noinline: bool,
+    pub is_cold: bool,
+    pub params: Vec<(LocalId, TypeId)>,
+    pub ret: TypeId,
+    pub locals: Vec<HirLocal>,
+    pub body: HirBlock,
+    pub file: FileId,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct HirExternFn {
+    pub id: ExternFnId,
+    pub name: String,
+    pub link_name: String,
+    pub params: Vec<TypeId>,
+    pub ret: TypeId,
+    pub is_variadic: bool,
+    pub link_lib: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub enum HirReloc {
+    Global {
+        offset: usize,
+        target: GlobalId,
+        addend: i64,
+    },
+    Bytes {
+        offset: usize,
+        bytes: Vec<u8>,
+        align: usize,
+        addend: i64,
+        mutable: bool,
+        sub_relocs: Vec<HirReloc>,
+    },
+    Fn {
+        offset: usize,
+        target: FnId,
+    },
+    ExternFn {
+        offset: usize,
+        target: ExternFnId,
+    },
+    Vtable {
+        offset: usize,
+        target: VtableId,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub enum HirGlobalInit {
+    Zero,
+    Bytes {
+        bytes: Vec<u8>,
+        relocs: Vec<HirReloc>,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct HirGlobal {
+    pub id: GlobalId,
+    pub name: String,
+    pub link_name: String,
+    pub ty: TypeId,
+    pub is_mut: bool,
+    pub is_extern: bool,
+    pub is_exported: bool,
+    pub is_thread_local: bool,
+    pub init: HirGlobalInit,
+    pub file: FileId,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct HirBlock {
+    pub stmts: Vec<HirStmt>,
+    pub tail: Option<Box<HirExpr>>,
+    pub ty: TypeId,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub enum HirStmt {
+    Let {
+        pat: HirPat,
+        init: Option<HirExpr>,
+        span: Span,
+    },
+    Expr {
+        expr: HirExpr,
+        span: Span,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct HirMatchArm {
+    pub pat: HirPat,
+    pub guard: Option<HirExpr>,
+    pub body: HirExpr,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct HirPat {
+    pub kind: HirPatKind,
+    pub ty: TypeId,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub enum HirPatKind {
+    Wildcard,
+    Binding {
+        local: LocalId,
+        by_ref: bool,
+        subpat: Option<Box<HirPat>>,
+    },
+    IntLit(i128),
+    FloatLit(f64),
+    BoolLit(bool),
+    StrLit(String),
+    ByteStrLit(Vec<u8>),
+    IntRange {
+        lo: i128,
+        hi: i128,
+        inclusive: bool,
+    },
+    FloatRange {
+        lo: f64,
+        hi: f64,
+        inclusive: bool,
+    },
+    EnumVariant {
+        variant_idx: usize,
+        discriminant: i128,
+        fields: Vec<(usize, HirPat)>,
+    },
+    Struct {
+        fields: Vec<(usize, HirPat)>,
+    },
+    Tuple {
+        elems: Vec<(usize, HirPat)>,
+    },
+    Array {
+        elems: Vec<(usize, HirPat)>,
+    },
+    Slice {
+        prefix: Vec<HirPat>,
+        has_rest: bool,
+        rest_binding: Option<LocalId>,
+        suffix: Vec<HirPat>,
+    },
+    Deref(Box<HirPat>),
+    Or(Vec<HirPat>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BuiltinIntOp {
+    WrappingAdd,
+    WrappingSub,
+    WrappingMul,
+    WrappingNeg,
+    SaturatingAdd,
+    SaturatingSub,
+    Abs,
+    Min,
+    Max,
+    CountOnes,
+    LeadingZeros,
+    TrailingZeros,
+    SwapBytes,
+    RotateLeft,
+    RotateRight,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BuiltinFloatOp {
+    Abs,
+    Sqrt,
+    Floor,
+    Ceil,
+    Trunc,
+    Min,
+    Max,
+    ToBits,
+    FromBits,
+}
+
+#[derive(Debug, Clone)]
+pub struct HirExpr {
+    pub kind: HirExprKind,
+    pub ty: TypeId,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub enum HirExprKind {
+    Unit,
+    IntLit(i128),
+    FloatLit(f64),
+    BoolLit(bool),
+    CharLit(u32),
+    StrLit(String),
+    ByteStrLit(Vec<u8>),
+    CStrLit(Vec<u8>),
+    Local(LocalId),
+    Global(GlobalId),
+    FnRef(FnId),
+    ExternFnRef(ExternFnId),
+    ConstBytes {
+        bytes: Vec<u8>,
+        align: usize,
+        relocs: Vec<HirReloc>,
+    },
+    Block {
+        label_id: Option<u32>,
+        block: HirBlock,
+    },
+    If {
+        cond: Box<HirExpr>,
+        then_blk: HirBlock,
+        else_expr: Option<Box<HirExpr>>,
+    },
+    Match {
+        scrutinee: Box<HirExpr>,
+        arms: Vec<HirMatchArm>,
+    },
+    Loop {
+        label_id: u32,
+        body: HirBlock,
+    },
+    Break {
+        label_id: u32,
+        value: Option<Box<HirExpr>>,
+    },
+    Continue {
+        label_id: u32,
+    },
+    Return {
+        value: Option<Box<HirExpr>>,
+    },
+    Unary {
+        op: UnaryOp,
+        expr: Box<HirExpr>,
+    },
+    Binary {
+        op: BinOpKind,
+        lhs: Box<HirExpr>,
+        rhs: Box<HirExpr>,
+    },
+    Assign {
+        lhs: Box<HirExpr>,
+        rhs: Box<HirExpr>,
+    },
+    CompoundAssign {
+        op: BinOpKind,
+        lhs: Box<HirExpr>,
+        rhs: Box<HirExpr>,
+    },
+    Cast {
+        expr: Box<HirExpr>,
+    },
+    CallDirect {
+        callee: FnId,
+        args: Vec<HirExpr>,
+    },
+    CallExtern {
+        callee: ExternFnId,
+        args: Vec<HirExpr>,
+    },
+    CallIndirect {
+        callee: Box<HirExpr>,
+        args: Vec<HirExpr>,
+    },
+    UnsizeToDyn {
+        expr: Box<HirExpr>,
+        vtable: VtableId,
+    },
+    Transmute(Box<HirExpr>),
+    DynMethodCall {
+        receiver: Box<HirExpr>,
+        slot: usize,
+        args: Vec<HirExpr>,
+        param_tys: Vec<TypeId>,
+        ret_ty: TypeId,
+    },
+    StructInit {
+        fields: Vec<(usize, HirExpr)>,
+    },
+    UnionInit {
+        field_idx: usize,
+        value: Box<HirExpr>,
+    },
+    EnumInit {
+        variant_idx: usize,
+        discriminant: i128,
+        fields: Vec<(usize, HirExpr)>,
+    },
+    TupleInit(Vec<HirExpr>),
+    ArrayInit(Vec<HirExpr>),
+    ArrayRepeat {
+        value: Box<HirExpr>,
+        len: u64,
+    },
+    Field {
+        base: Box<HirExpr>,
+        field_idx: usize,
+        offset: u64,
+        is_packed: bool,
+    },
+    UnionField {
+        base: Box<HirExpr>,
+        field_idx: usize,
+    },
+    Index {
+        base: Box<HirExpr>,
+        index: Box<HirExpr>,
+    },
+    Slice {
+        base: Box<HirExpr>,
+        start: Option<Box<HirExpr>>,
+        end: Option<Box<HirExpr>>,
+        inclusive: bool,
+    },
+    /// Convert `&[T; N]` / `&mut [T; N]` into fat slice `&[T]` / `&mut [T]`.
+    ArrayToSlice {
+        array_ptr: Box<HirExpr>,
+        len: u64,
+    },
+    /// Construct a fat slice `&[T]` / `&mut [T]` / `&str` from raw `(ptr, len)`.
+    MakeSlice {
+        ptr: Box<HirExpr>,
+        len: Box<HirExpr>,
+    },
+    /// Drop the concrete value behind a fat `*mut dyn Trait` via vtable word 0 and free heap memory if `size > 0`.
+    DropBoxDyn(Box<HirExpr>),
+    SliceLen(Box<HirExpr>),
+    SlicePtr(Box<HirExpr>),
+    BuiltinInt {
+        op: BuiltinIntOp,
+        lhs: Box<HirExpr>,
+        rhs: Option<Box<HirExpr>>,
+    },
+    BuiltinFloat {
+        op: BuiltinFloatOp,
+        lhs: Box<HirExpr>,
+        rhs: Option<Box<HirExpr>>,
+    },
+    FormatPrint {
+        stderr: bool,
+        newline: bool,
+        fmt: String,
+        args: Vec<HirExpr>,
+    },
+    Panic {
+        fmt: Option<String>,
+        args: Vec<HirExpr>,
+    },
+    AssertEq {
+        is_ne: bool,
+        lhs: Box<HirExpr>,
+        rhs: Box<HirExpr>,
+        msg: Option<String>,
+    },
+}

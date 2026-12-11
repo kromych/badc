@@ -395,6 +395,11 @@ impl Sema {
                 let dst = target_ty
                     .or_else(|| self.types.backing_int_of(val.ty))
                     .unwrap_or(TypeId::COMPTIME_INT);
+                if let TypeKind::Union(u) = self.types.get(val.ty)
+                    && u.layout == ContainerLayout::Packed
+                {
+                    return Some(self.comptime_bitcast(val, dst));
+                }
                 let iv = match val.val {
                     ComptimeVal::Int(i) => i,
                     ComptimeVal::Union { tag_val, .. } => tag_val,
@@ -1949,6 +1954,7 @@ impl Sema {
                 name: cname,
                 layout,
                 tag_ty: None,
+                backing_ty: None,
                 fields: Vec::new(),
                 tag_offset: 0,
                 payload_offset: 0,
@@ -1988,6 +1994,7 @@ impl Sema {
         match self.types.get_mut(ty) {
             TypeKind::Struct(s) => s.backing_ty = backing_ty,
             TypeKind::Enum(e) => e.backing_ty = backing_ty.unwrap_or(TypeId::VOID),
+            TypeKind::Union(u) if u.layout == ContainerLayout::Packed => u.backing_ty = union_tag,
             TypeKind::Union(u) => u.tag_ty = union_tag,
             _ => {}
         }

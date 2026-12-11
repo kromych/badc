@@ -2701,6 +2701,44 @@ fn the_root_panic_handler_receives_every_panic() {
     );
 }
 
+/// `packed union(T)` declares the union's backing integer, which gives its
+/// size, alignment and bit size and is what `@backingInt` reads, at run
+/// time and at comptime; `@typeInfo` reports a packed container's backing
+/// integer, declared or inferred.
+#[test]
+fn a_packed_union_takes_its_declared_backing_integer() {
+    run_zig_both(
+        r#"
+const U1 = packed union(u8) { a: u8, b: i8 };
+const U2 = packed union(i20) { a: u20, b: enum(i20) { x, y, z } };
+const U3 = packed union(i32) {
+    a: packed struct(u32) { x: u18, y: i14 },
+    b: packed union(u32) { x: i32, y: enum(u32) { u, v } },
+};
+const S = packed struct { a: u3, b: u5 };
+fn get(k: i8) i8 {
+    return k;
+}
+pub fn main() u8 {
+    var bad: u8 = 0;
+    const v1: U1 = .{ .b = get(-123) };
+    if (@backingInt(v1) != @as(u8, @bitCast(@as(i8, -123)))) bad |= 1;
+    const v2: U2 = .{ .b = .z };
+    if (@backingInt(v2) != 2) bad |= 2;
+    var v3: U3 = .{ .b = .{ .y = .v } };
+    _ = &v3;
+    if (@backingInt(v3) != 1) bad |= 4;
+    if (@typeInfo(U2).@"union".backing_integer.? != i20) bad |= 8;
+    if (@typeInfo(S).@"struct".backing_integer.? != u8) bad |= 16;
+    if (@sizeOf(U3) != 4 or @sizeOf(U2) != 4 or @bitSizeOf(U2) != 20) bad |= 32;
+    if (@sizeOf(U1) != 1 or @alignOf(U3) != 4) bad |= 64;
+    return bad;
+}
+"#,
+        0,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

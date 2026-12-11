@@ -195,6 +195,8 @@ pub struct UnionInfo {
     pub name: String,
     pub layout: ContainerLayout,
     pub tag_ty: Option<TypeId>,
+    /// A packed union's declared backing integer, `packed union(T)`.
+    pub backing_ty: Option<TypeId>,
     pub fields: Vec<UnionFieldInfo>,
     pub tag_offset: u64,
     pub payload_offset: u64,
@@ -1155,10 +1157,12 @@ impl TypeTable {
                     s.fields.iter().map(|f| u64::from(f.bit_width)).sum()
                 }
             }
-            TypeKind::Union(u) if u.layout == ContainerLayout::Packed => (u.fields.iter())
-                .map(|f| self.bit_size_of(f.ty))
-                .max()
-                .unwrap_or(0),
+            TypeKind::Union(u) if u.layout == ContainerLayout::Packed => match u.backing_ty {
+                Some(bt) => self.bit_size_of(bt),
+                None => (u.fields.iter().map(|f| self.bit_size_of(f.ty)))
+                    .max()
+                    .unwrap_or(0),
+            },
             TypeKind::Vector(v) => u64::from(v.len) * self.bit_size_of(v.child),
             TypeKind::Array(a) => {
                 let len = a.len + u64::from(a.sentinel.is_some());
@@ -1515,6 +1519,9 @@ impl TypeTable {
                 max_payload_align = max_payload_align.max(fal);
             }
         }
+        if let Some(bt) = u.backing_ty {
+            (max_payload_size, max_payload_align) = (self.size_of(bt), self.align_of(bt).max(1));
+        }
         u.payload_size = max_payload_size;
         if let Some(tag_ty) = u.tag_ty {
             let tsz = self.size_of(tag_ty);
@@ -1550,10 +1557,15 @@ impl TypeTable {
         }
     }
 
-    /// Resolve the backing integer type of a packed struct or enum.
+    /// Resolve the backing integer type of a packed struct or union, or
+    /// of an enum.
     pub fn backing_int_of(&mut self, id: TypeId) -> Option<TypeId> {
         match self.get(id).clone() {
             TypeKind::Enum(e) => Some(e.backing_ty),
+            TypeKind::Union(u) if u.layout == ContainerLayout::Packed => {
+                let bits = self.bit_size_of(id).min(65535) as u16;
+                Some(u.backing_ty.unwrap_or_else(|| self.intern_int(false, bits)))
+            }
             TypeKind::Struct(s) if s.layout == ContainerLayout::Packed => {
                 if let Some(bt) = s.backing_ty {
                     Some(bt)

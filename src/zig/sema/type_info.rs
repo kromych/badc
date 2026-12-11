@@ -61,6 +61,16 @@ impl Sema {
             self.ensure_container_fields(cid);
         }
         let tu = self.type_info_ty()?;
+        // A packed container's backing integer, declared or inferred.
+        let backing = match self.types.get(ty) {
+            TypeKind::Struct(s) if s.layout == ContainerLayout::Packed => {
+                self.types.backing_int_of(ty)
+            }
+            TypeKind::Union(u) if u.layout == ContainerLayout::Packed => {
+                self.types.backing_int_of(ty)
+            }
+            _ => None,
+        };
         let (tag, fields): (&str, Vec<(&str, ComptimeVal)>) = match self.types.get(ty).clone() {
             TypeKind::Type => ("type", Vec::new()),
             TypeKind::Void => ("void", Vec::new()),
@@ -177,7 +187,7 @@ impl Sema {
                 let fields = vec![
                     ("is_tuple", ComptimeVal::Bool(s.is_tuple)),
                     ("layout", self.ti_layout(layout_ty, s.layout)),
-                    ("backing_integer", opt(s.backing_ty.map(ComptimeVal::Type))),
+                    ("backing_integer", opt(backing.map(ComptimeVal::Type))),
                     (
                         "field_names",
                         self.ti_named_slice(pty, "field_names", names)?,
@@ -234,7 +244,7 @@ impl Sema {
                 let fields = vec![
                     ("layout", self.ti_layout(layout_ty, u.layout)),
                     ("tag_type", opt(u.tag_ty.map(ComptimeVal::Type))),
-                    ("backing_integer", opt(None)),
+                    ("backing_integer", opt(backing.map(ComptimeVal::Type))),
                     (
                         "field_names",
                         self.ti_named_slice(pty, "field_names", names)?,

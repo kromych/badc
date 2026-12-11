@@ -142,6 +142,7 @@ impl Sema {
                     name: format!("Union_{}", self.types.len()),
                     layout,
                     tag_ty,
+                    backing_ty: arg_ty.filter(|_| layout == ContainerLayout::Packed),
                     fields,
                     tag_offset: 0,
                     payload_offset: 0,

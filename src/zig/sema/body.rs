@@ -9077,7 +9077,10 @@ impl<'a> FnAnalyzer<'a> {
                     .backing_int_of(v.ty)
                     .or(target_ty)
                     .unwrap_or(TypeId::I64);
-                let kind = if matches!(self.sema.types.get(v.ty), TypeKind::Struct(_)) {
+                let kind = if matches!(
+                    self.sema.types.get(v.ty),
+                    TypeKind::Struct(_) | TypeKind::Union(_)
+                ) {
                     HirCastKind::BitCast
                 } else {
                     HirCastKind::IntToInt

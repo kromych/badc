@@ -169,9 +169,9 @@ pub mod hash {
     }
     impl Hash for &str { fn hash<H: Hasher>(&self, state: &mut H) { state.write_str(*self); } }
     impl Hash for crate::string::String { fn hash<H: Hasher>(&self, state: &mut H) { state.write_str(self.as_str()); } }
-    impl<T: Hash> Hash for &T { fn hash<H: Hasher>(&self, state: &mut H) { Hash::hash(*self, state); } }
-    impl<T: Hash> Hash for &mut T { fn hash<H: Hasher>(&self, state: &mut H) { Hash::hash(&**self, state); } }
-    impl<T: Hash> Hash for crate::boxed::Box<T> { fn hash<H: Hasher>(&self, state: &mut H) { Hash::hash(&**self, state); } }
+    impl<T: Hash + ?Sized> Hash for &T { fn hash<H: Hasher>(&self, state: &mut H) { Hash::hash(*self, state); } }
+    impl<T: Hash + ?Sized> Hash for &mut T { fn hash<H: Hasher>(&self, state: &mut H) { Hash::hash(&**self, state); } }
+    impl<T: Hash + ?Sized> Hash for crate::boxed::Box<T> { fn hash<H: Hasher>(&self, state: &mut H) { Hash::hash(&**self, state); } }
     impl<T: Hash> Hash for crate::option::Option<T> {
         fn hash<H: Hasher>(&self, state: &mut H) {
             match self {
@@ -191,14 +191,24 @@ pub mod hash {
             }
         }
     }
-    impl<T: Hash> Hash for &[T] {
+    impl<T: Hash> Hash for [T] {
         fn hash<H: Hasher>(&self, state: &mut H) {
             state.write_usize(self.len());
             let mut i: usize = 0;
             while i < self.len() {
-                Hash::hash(&(*self)[i], state);
+                Hash::hash(&self[i], state);
                 i += 1;
             }
+        }
+    }
+    impl<T: Hash> Hash for &[T] {
+        fn hash<H: Hasher>(&self, state: &mut H) {
+            Hash::hash(*self, state);
+        }
+    }
+    impl<T: Hash> Hash for &mut [T] {
+        fn hash<H: Hasher>(&self, state: &mut H) {
+            Hash::hash(&**self, state);
         }
     }
     impl<A: Hash, B: Hash> Hash for (A, B) {
@@ -266,8 +276,34 @@ pub mod task {
 
     impl Waker {
         pub unsafe fn from_raw(waker: RawWaker) -> Waker { Waker { raw: waker } }
-        pub fn wake(self) { unsafe { ((*self.raw.vtable).wake)(self.raw.data); } }
+        pub fn wake(self) {
+            let raw = self.raw;
+            crate::mem::forget(self);
+            unsafe { ((*raw.vtable).wake)(raw.data); }
+        }
         pub fn wake_by_ref(&self) { unsafe { ((*self.raw.vtable).wake_by_ref)(self.raw.data); } }
+        pub fn will_wake(&self, other: &Waker) -> bool {
+            (self.raw.data as usize) == (other.raw.data as usize)
+                && (self.raw.vtable as usize) == (other.raw.vtable as usize)
+        }
+        pub fn as_raw(&self) -> &RawWaker { &self.raw }
+        pub fn data(&self) -> *const () { self.raw.data }
+        pub fn vtable(&self) -> &'static RawWakerVTable { unsafe { &*self.raw.vtable } }
+        pub fn noop() -> &'static Waker {
+            fn noop_clone(p: *const ()) -> RawWaker { RawWaker::new(p, &NOOP_VTABLE) }
+            fn noop_wake(_: *const ()) {}
+            static NOOP_VTABLE: RawWakerVTable = RawWakerVTable::new(noop_clone, noop_wake, noop_wake, noop_wake);
+            static NOOP_WAKER: Waker = Waker { raw: RawWaker::new(0 as *const (), &NOOP_VTABLE) };
+            &NOOP_WAKER
+        }
+    }
+
+    impl crate::ops::Drop for Waker {
+        fn drop(&mut self) {
+            if (self.raw.vtable as usize) != 0 {
+                unsafe { ((*self.raw.vtable).drop)(self.raw.data); }
+            }
+        }
     }
 
     impl crate::clone::Clone for Waker {
@@ -311,6 +347,21 @@ pub mod future {
 
     pub fn ready<T>(t: T) -> Ready<T> {
         Ready(crate::option::Option::Some(t))
+    }
+
+    pub struct PollFn<F> {
+        f: F,
+    }
+
+    pub fn poll_fn<T, F: FnMut(&mut Context<'_>) -> Poll<T>>(f: F) -> PollFn<F> {
+        PollFn { f }
+    }
+
+    impl<T, F: FnMut(&mut Context<'_>) -> Poll<T>> Future for PollFn<F> {
+        type Output = T;
+        fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<T> {
+            (self.as_mut().get_mut().f)(cx)
+        }
     }
 
     impl<T> Future for Ready<T> {
@@ -451,6 +502,12 @@ pub mod time {
         pub const fn subsec_nanos(&self) -> u32 {
             self.nanos
         }
+        pub const fn subsec_micros(&self) -> u32 {
+            self.nanos / 1_000
+        }
+        pub const fn subsec_millis(&self) -> u32 {
+            self.nanos / 1_000_000
+        }
         pub const fn as_millis(&self) -> u128 {
             (self.secs as u128) * 1_000 + ((self.nanos / 1_000_000) as u128)
         }
@@ -459,6 +516,136 @@ pub mod time {
         }
         pub const fn is_zero(&self) -> bool {
             self.secs == 0 && self.nanos == 0
+        }
+        pub const fn checked_add(self, rhs: Duration) -> crate::option::Option<Duration> {
+            let mut s = self.secs.wrapping_add(rhs.secs);
+            let mut n = self.nanos + rhs.nanos;
+            if n >= 1_000_000_000 {
+                n -= 1_000_000_000;
+                s = s.wrapping_add(1);
+            }
+            crate::option::Option::Some(Duration { secs: s, nanos: n })
+        }
+        pub const fn checked_sub(self, rhs: Duration) -> crate::option::Option<Duration> {
+            if self.secs < rhs.secs || (self.secs == rhs.secs && self.nanos < rhs.nanos) {
+                return crate::option::Option::None;
+            }
+            if self.nanos >= rhs.nanos {
+                crate::option::Option::Some(Duration { secs: self.secs - rhs.secs, nanos: self.nanos - rhs.nanos })
+            } else {
+                crate::option::Option::Some(Duration { secs: self.secs - rhs.secs - 1, nanos: self.nanos + 1_000_000_000 - rhs.nanos })
+            }
+        }
+        pub const fn saturating_add(self, rhs: Duration) -> Duration {
+            match self.checked_add(rhs) {
+                crate::option::Option::Some(d) => d,
+                crate::option::Option::None => Duration::MAX,
+            }
+        }
+        pub const fn saturating_sub(self, rhs: Duration) -> Duration {
+            match self.checked_sub(rhs) {
+                crate::option::Option::Some(d) => d,
+                crate::option::Option::None => Duration::ZERO,
+            }
+        }
+    }
+
+    impl crate::ops::Add<Duration> for Duration {
+        type Output = Duration;
+        fn add(self, rhs: Duration) -> Duration { self.saturating_add(rhs) }
+    }
+    impl crate::ops::Sub<Duration> for Duration {
+        type Output = Duration;
+        fn sub(self, rhs: Duration) -> Duration { self.saturating_sub(rhs) }
+    }
+
+    #[repr(C)]
+    struct __Timespec {
+        tv_sec: i64,
+        tv_nsec: i64,
+    }
+    extern "C" {
+        fn clock_gettime(clk_id: i32, tp: *mut __Timespec) -> i32;
+    }
+
+    #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+    pub struct Instant {
+        secs: u64,
+        nanos: u32,
+    }
+
+    impl Instant {
+        pub fn now() -> Instant {
+            let mut ts = __Timespec { tv_sec: 0, tv_nsec: 0 };
+            #[cfg(target_os = "macos")]
+            let clk: i32 = 6;
+            #[cfg(not(target_os = "macos"))]
+            let clk: i32 = 1;
+            unsafe { let _ = clock_gettime(clk, &mut ts as *mut __Timespec); }
+            Instant {
+                secs: if ts.tv_sec > 0 { ts.tv_sec as u64 } else { 0 },
+                nanos: if ts.tv_nsec > 0 { ts.tv_nsec as u32 } else { 0 },
+            }
+        }
+        pub fn duration_since(&self, earlier: Instant) -> Duration {
+            self.saturating_duration_since(earlier)
+        }
+        pub fn checked_duration_since(&self, earlier: Instant) -> crate::option::Option<Duration> {
+            if self.secs < earlier.secs || (self.secs == earlier.secs && self.nanos < earlier.nanos) {
+                return crate::option::Option::None;
+            }
+            if self.nanos >= earlier.nanos {
+                crate::option::Option::Some(Duration { secs: self.secs - earlier.secs, nanos: self.nanos - earlier.nanos })
+            } else {
+                crate::option::Option::Some(Duration { secs: self.secs - earlier.secs - 1, nanos: self.nanos + 1_000_000_000 - earlier.nanos })
+            }
+        }
+        pub fn saturating_duration_since(&self, earlier: Instant) -> Duration {
+            match self.checked_duration_since(earlier) {
+                crate::option::Option::Some(d) => d,
+                crate::option::Option::None => Duration::ZERO,
+            }
+        }
+        pub fn elapsed(&self) -> Duration {
+            Instant::now().saturating_duration_since(*self)
+        }
+        pub fn checked_add(&self, duration: Duration) -> crate::option::Option<Instant> {
+            let mut s = self.secs.checked_add(duration.secs)?;
+            let mut n = self.nanos + duration.nanos;
+            if n >= 1_000_000_000 {
+                n -= 1_000_000_000;
+                s = s.checked_add(1)?;
+            }
+            crate::option::Option::Some(Instant { secs: s, nanos: n })
+        }
+        pub fn checked_sub(&self, duration: Duration) -> crate::option::Option<Instant> {
+            if self.secs < duration.secs || (self.secs == duration.secs && self.nanos < duration.nanos) {
+                return crate::option::Option::None;
+            }
+            if self.nanos >= duration.nanos {
+                crate::option::Option::Some(Instant { secs: self.secs - duration.secs, nanos: self.nanos - duration.nanos })
+            } else {
+                crate::option::Option::Some(Instant { secs: self.secs - duration.secs - 1, nanos: self.nanos + 1_000_000_000 - duration.nanos })
+            }
+        }
+    }
+
+    impl crate::ops::Add<Duration> for Instant {
+        type Output = Instant;
+        fn add(self, other: Duration) -> Instant {
+            self.checked_add(other).unwrap()
+        }
+    }
+    impl crate::ops::Sub<Duration> for Instant {
+        type Output = Instant;
+        fn sub(self, other: Duration) -> Instant {
+            self.checked_sub(other).unwrap()
+        }
+    }
+    impl crate::ops::Sub<Instant> for Instant {
+        type Output = Duration;
+        fn sub(self, other: Instant) -> Duration {
+            self.saturating_duration_since(other)
         }
     }
 }
@@ -565,11 +752,11 @@ impl crate::convert::TryFrom<char> for u8 {
     }
 }
 impl crate::convert::TryFrom<u32> for char {
-    type Error = crate::num::TryFromIntError;
-    fn try_from(v: u32) -> crate::result::Result<char, crate::num::TryFromIntError> {
+    type Error = crate::char::CharTryFromError;
+    fn try_from(v: u32) -> crate::result::Result<char, crate::char::CharTryFromError> {
         match crate::char::from_u32(v) {
             crate::option::Option::Some(c) => crate::result::Result::Ok(c),
-            crate::option::Option::None => crate::result::Result::Err(crate::num::TryFromIntError),
+            crate::option::Option::None => crate::result::Result::Err(crate::char::CharTryFromError),
         }
     }
 }
@@ -617,6 +804,9 @@ pub mod error {
         fn source(&self) -> crate::option::Option<&dyn Error> {
             crate::option::Option::None
         }
+        fn __type_id(&self) -> crate::any::TypeId {
+            crate::any::TypeId::of::<Self>()
+        }
     }
     impl Error for crate::string::String {}
     impl Error for &str {}
@@ -630,6 +820,7 @@ pub mod array {
             crate::fmt::Write::write_str(f, "could not convert slice to array")
         }
     }
+    impl crate::error::Error for TryFromSliceError {}
 
     pub fn map<T, U, const N: usize, F: FnMut(T) -> U>(arr: [T; N], mut f: F) -> [U; N] {
         let mut md = crate::mem::ManuallyDrop::new(arr);
@@ -762,6 +953,9 @@ pub mod arch {
         pub struct uint16x8_t(pub [u16; 8]);
         #[repr(C)]
         #[derive(Copy, Clone, Debug)]
+        pub struct uint32x4_t(pub [u32; 4]);
+        #[repr(C)]
+        #[derive(Copy, Clone, Debug)]
         pub struct uint64x1_t(pub [u64; 1]);
         #[repr(C)]
         #[derive(Copy, Clone, Debug)]
@@ -857,7 +1051,7 @@ pub mod arch {
             }
             uint64x1_t([v])
         }
-        pub unsafe fn vreinterpretq_u64_u8(a: uint8x16_t) -> uint64x2_t {
+        pub fn vreinterpretq_u64_u8(a: uint8x16_t) -> uint64x2_t {
             let mut lo: u64 = 0;
             let mut hi: u64 = 0;
             let mut i: usize = 0;
@@ -867,6 +1061,203 @@ pub mod arch {
                 i += 1;
             }
             uint64x2_t([lo, hi])
+        }
+        pub fn vreinterpretq_u32_u8(a: uint8x16_t) -> uint32x4_t {
+            let mut out = [0u32; 4];
+            let mut i: usize = 0;
+            while i < 4 {
+                let b = i * 4;
+                out[i] = (a.0[b] as u32)
+                    | ((a.0[b + 1] as u32) << 8)
+                    | ((a.0[b + 2] as u32) << 16)
+                    | ((a.0[b + 3] as u32) << 24);
+                i += 1;
+            }
+            uint32x4_t(out)
+        }
+        pub unsafe fn vld1q_u32(ptr: *const u32) -> uint32x4_t {
+            uint32x4_t([*ptr, *ptr.add(1), *ptr.add(2), *ptr.add(3)])
+        }
+        pub unsafe fn vld1q_u64(ptr: *const u64) -> uint64x2_t {
+            uint64x2_t([*ptr, *ptr.add(1)])
+        }
+        pub unsafe fn vst1q_u32(ptr: *mut u32, a: uint32x4_t) {
+            *ptr = a.0[0];
+            *ptr.add(1) = a.0[1];
+            *ptr.add(2) = a.0[2];
+            *ptr.add(3) = a.0[3];
+        }
+        pub unsafe fn vst1q_u64(ptr: *mut u64, a: uint64x2_t) {
+            *ptr = a.0[0];
+            *ptr.add(1) = a.0[1];
+        }
+        pub fn vaddq_u32(a: uint32x4_t, b: uint32x4_t) -> uint32x4_t {
+            uint32x4_t([
+                a.0[0].wrapping_add(b.0[0]),
+                a.0[1].wrapping_add(b.0[1]),
+                a.0[2].wrapping_add(b.0[2]),
+                a.0[3].wrapping_add(b.0[3]),
+            ])
+        }
+        pub fn vaddq_u64(a: uint64x2_t, b: uint64x2_t) -> uint64x2_t {
+            uint64x2_t([
+                a.0[0].wrapping_add(b.0[0]),
+                a.0[1].wrapping_add(b.0[1]),
+            ])
+        }
+        pub fn vextq_u64(a: uint64x2_t, b: uint64x2_t, n: i32) -> uint64x2_t {
+            if (n & 1) == 0 {
+                a
+            } else {
+                uint64x2_t([a.0[1], b.0[0]])
+            }
+        }
+        pub fn vrev32q_u8(a: uint8x16_t) -> uint8x16_t {
+            let mut out = [0u8; 16];
+            let mut i: usize = 0;
+            while i < 16 {
+                out[i] = a.0[i + 3];
+                out[i + 1] = a.0[i + 2];
+                out[i + 2] = a.0[i + 1];
+                out[i + 3] = a.0[i];
+                i += 4;
+            }
+            uint8x16_t(out)
+        }
+        pub fn vrev64q_u8(a: uint8x16_t) -> uint8x16_t {
+            let mut out = [0u8; 16];
+            let mut i: usize = 0;
+            while i < 8 {
+                out[i] = a.0[7 - i];
+                out[8 + i] = a.0[15 - i];
+                i += 1;
+            }
+            uint8x16_t(out)
+        }
+        pub fn vsha256hq_u32(hash_abcd: uint32x4_t, hash_efgh: uint32x4_t, wk: uint32x4_t) -> uint32x4_t {
+            let mut a = hash_abcd.0[0];
+            let mut b = hash_abcd.0[1];
+            let mut c = hash_abcd.0[2];
+            let mut d = hash_abcd.0[3];
+            let mut e = hash_efgh.0[0];
+            let mut f = hash_efgh.0[1];
+            let mut g = hash_efgh.0[2];
+            let mut h = hash_efgh.0[3];
+            let mut i: usize = 0;
+            while i < 4 {
+                let ch = (e & f) ^ ((!e) & g);
+                let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+                let t1 = h.wrapping_add(s1).wrapping_add(ch).wrapping_add(wk.0[i]);
+                let maj = (a & b) ^ (a & c) ^ (b & c);
+                let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+                let t2 = s0.wrapping_add(maj);
+                h = g;
+                g = f;
+                f = e;
+                e = d.wrapping_add(t1);
+                d = c;
+                c = b;
+                b = a;
+                a = t1.wrapping_add(t2);
+                i += 1;
+            }
+            uint32x4_t([a, b, c, d])
+        }
+        pub fn vsha256h2q_u32(hash_efgh: uint32x4_t, hash_abcd: uint32x4_t, wk: uint32x4_t) -> uint32x4_t {
+            let mut a = hash_abcd.0[0];
+            let mut b = hash_abcd.0[1];
+            let mut c = hash_abcd.0[2];
+            let mut d = hash_abcd.0[3];
+            let mut e = hash_efgh.0[0];
+            let mut f = hash_efgh.0[1];
+            let mut g = hash_efgh.0[2];
+            let mut h = hash_efgh.0[3];
+            let mut i: usize = 0;
+            while i < 4 {
+                let ch = (e & f) ^ ((!e) & g);
+                let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+                let t1 = h.wrapping_add(s1).wrapping_add(ch).wrapping_add(wk.0[i]);
+                let maj = (a & b) ^ (a & c) ^ (b & c);
+                let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+                let t2 = s0.wrapping_add(maj);
+                h = g;
+                g = f;
+                f = e;
+                e = d.wrapping_add(t1);
+                d = c;
+                c = b;
+                b = a;
+                a = t1.wrapping_add(t2);
+                i += 1;
+            }
+            uint32x4_t([e, f, g, h])
+        }
+        pub fn vsha256su0q_u32(w0_3: uint32x4_t, w4_7: uint32x4_t) -> uint32x4_t {
+            let mut out = [0u32; 4];
+            let t = [w0_3.0[1], w0_3.0[2], w0_3.0[3], w4_7.0[0]];
+            let mut i: usize = 0;
+            while i < 4 {
+                let x = t[i];
+                let s0 = x.rotate_right(7) ^ x.rotate_right(18) ^ (x >> 3);
+                out[i] = w0_3.0[i].wrapping_add(s0);
+                i += 1;
+            }
+            uint32x4_t(out)
+        }
+        pub fn vsha256su1q_u32(tw0_3: uint32x4_t, w8_11: uint32x4_t, w12_15: uint32x4_t) -> uint32x4_t {
+            let x0 = w12_15.0[2];
+            let s1_0 = x0.rotate_right(17) ^ x0.rotate_right(19) ^ (x0 >> 10);
+            let o0 = tw0_3.0[0].wrapping_add(w8_11.0[1]).wrapping_add(s1_0);
+            let x1 = w12_15.0[3];
+            let s1_1 = x1.rotate_right(17) ^ x1.rotate_right(19) ^ (x1 >> 10);
+            let o1 = tw0_3.0[1].wrapping_add(w8_11.0[2]).wrapping_add(s1_1);
+            let s1_2 = o0.rotate_right(17) ^ o0.rotate_right(19) ^ (o0 >> 10);
+            let o2 = tw0_3.0[2].wrapping_add(w8_11.0[3]).wrapping_add(s1_2);
+            let s1_3 = o1.rotate_right(17) ^ o1.rotate_right(19) ^ (o1 >> 10);
+            let o3 = tw0_3.0[3].wrapping_add(w12_15.0[0]).wrapping_add(s1_3);
+            uint32x4_t([o0, o1, o2, o3])
+        }
+        pub fn vsha512hq_u64(q: uint64x2_t, m: uint64x2_t, n: uint64x2_t) -> uint64x2_t {
+            let e0 = n.0[1];
+            let s1_0 = e0.rotate_right(14) ^ e0.rotate_right(18) ^ e0.rotate_right(41);
+            let ch0 = (e0 & m.0[0]) ^ ((!e0) & m.0[1]);
+            let o1 = q.0[1].wrapping_add(s1_0).wrapping_add(ch0);
+            let e1 = n.0[0].wrapping_add(o1);
+            let s1_1 = e1.rotate_right(14) ^ e1.rotate_right(18) ^ e1.rotate_right(41);
+            let ch1 = (e1 & e0) ^ ((!e1) & m.0[0]);
+            let o0 = q.0[0].wrapping_add(s1_1).wrapping_add(ch1);
+            uint64x2_t([o0, o1])
+        }
+        pub fn vsha512h2q_u64(q: uint64x2_t, m: uint64x2_t, n: uint64x2_t) -> uint64x2_t {
+            let a0 = n.0[0];
+            let b0 = n.0[1];
+            let c0 = m.0[0];
+            let s0_0 = a0.rotate_right(28) ^ a0.rotate_right(34) ^ a0.rotate_right(39);
+            let maj0 = (a0 & b0) ^ (a0 & c0) ^ (b0 & c0);
+            let o1 = q.0[1].wrapping_add(s0_0).wrapping_add(maj0);
+            let a1 = o1;
+            let s0_1 = a1.rotate_right(28) ^ a1.rotate_right(34) ^ a1.rotate_right(39);
+            let maj1 = (a1 & a0) ^ (a1 & b0) ^ (a0 & b0);
+            let o0 = q.0[0].wrapping_add(s0_1).wrapping_add(maj1);
+            uint64x2_t([o0, o1])
+        }
+        pub fn vsha512su0q_u64(w0_1: uint64x2_t, w2_3: uint64x2_t) -> uint64x2_t {
+            let x0 = w0_1.0[1];
+            let s0_0 = x0.rotate_right(1) ^ x0.rotate_right(8) ^ (x0 >> 7);
+            let o0 = w0_1.0[0].wrapping_add(s0_0);
+            let x1 = w2_3.0[0];
+            let s0_1 = x1.rotate_right(1) ^ x1.rotate_right(8) ^ (x1 >> 7);
+            let o1 = w0_1.0[1].wrapping_add(s0_1);
+            uint64x2_t([o0, o1])
+        }
+        pub fn vsha512su1q_u64(tw0_1: uint64x2_t, w14_15: uint64x2_t, w9_10: uint64x2_t) -> uint64x2_t {
+            let x0 = w14_15.0[0];
+            let s1_0 = x0.rotate_right(19) ^ x0.rotate_right(61) ^ (x0 >> 6);
+            let o0 = tw0_1.0[0].wrapping_add(w9_10.0[0]).wrapping_add(s1_0);
+            let x1 = w14_15.0[1];
+            let s1_1 = x1.rotate_right(19) ^ x1.rotate_right(61) ^ (x1 >> 6);
+            let o1 = tw0_1.0[1].wrapping_add(w9_10.0[1]).wrapping_add(s1_1);
+            uint64x2_t([o0, o1])
         }
         pub unsafe fn vget_lane_u64(a: uint64x1_t, _lane: i32) -> u64 {
             a.0[0]
@@ -956,6 +1347,49 @@ macro_rules! impl_uint_ext {
             pub const fn overflowing_neg(self) -> ($t, bool) {
                 (self.wrapping_neg(), self != 0)
             }
+            pub const fn pow(self, mut exp: u32) -> $t {
+                let mut base = self;
+                let mut acc: $t = 1;
+                while exp > 0 {
+                    if (exp & 1) == 1 {
+                        acc = acc.wrapping_mul(base);
+                    }
+                    exp >>= 1;
+                    if exp > 0 {
+                        base = base.wrapping_mul(base);
+                    }
+                }
+                acc
+            }
+            pub const fn wrapping_pow(self, exp: u32) -> $t {
+                self.pow(exp)
+            }
+            pub const fn checked_pow(self, mut exp: u32) -> crate::option::Option<$t> {
+                let mut base = self;
+                let mut acc: $t = 1;
+                while exp > 0 {
+                    if (exp & 1) == 1 {
+                        match acc.checked_mul(base) {
+                            crate::option::Option::Some(v) => acc = v,
+                            crate::option::Option::None => return crate::option::Option::None,
+                        }
+                    }
+                    exp >>= 1;
+                    if exp > 0 {
+                        match base.checked_mul(base) {
+                            crate::option::Option::Some(v) => base = v,
+                            crate::option::Option::None => return crate::option::Option::None,
+                        }
+                    }
+                }
+                crate::option::Option::Some(acc)
+            }
+            pub const fn saturating_pow(self, exp: u32) -> $t {
+                match self.checked_pow(exp) {
+                    crate::option::Option::Some(v) => v,
+                    crate::option::Option::None => <$t>::MAX,
+                }
+            }
             pub const fn div_ceil(self, rhs: $t) -> $t {
                 let q = self / rhs;
                 let r = self % rhs;
@@ -970,12 +1404,31 @@ macro_rules! impl_uint_ext {
             pub const fn is_power_of_two(self) -> bool {
                 self != 0 && (self & (self - 1)) == 0
             }
+            pub const fn is_multiple_of(self, rhs: $t) -> bool {
+                if rhs == 0 {
+                    self == 0
+                } else {
+                    (self % rhs) == 0
+                }
+            }
             pub const fn next_power_of_two(self) -> $t {
                 if self <= 1 {
                     1
                 } else {
                     let shift = ($bits as u32) - (self - 1).leading_zeros();
                     (1 as $t) << shift
+                }
+            }
+            pub const fn checked_next_power_of_two(self) -> crate::option::Option<$t> {
+                if self <= 1 {
+                    crate::option::Option::Some(1)
+                } else {
+                    let shift = ($bits as u32) - (self - 1).leading_zeros();
+                    if shift >= ($bits as u32) {
+                        crate::option::Option::None
+                    } else {
+                        crate::option::Option::Some((1 as $t) << shift)
+                    }
                 }
             }
             pub const fn to_le(self) -> $t { self }
@@ -1113,6 +1566,51 @@ macro_rules! impl_sint_ext {
                     crate::option::Option::Some(v) => v,
                     crate::option::Option::None => {
                         if (self < 0) == (rhs < 0) { <$t>::MAX } else { <$t>::MIN }
+                    }
+                }
+            }
+            pub const fn pow(self, mut exp: u32) -> $t {
+                let mut base = self;
+                let mut acc: $t = 1;
+                while exp > 0 {
+                    if (exp & 1) == 1 {
+                        acc = acc.wrapping_mul(base);
+                    }
+                    exp >>= 1;
+                    if exp > 0 {
+                        base = base.wrapping_mul(base);
+                    }
+                }
+                acc
+            }
+            pub const fn wrapping_pow(self, exp: u32) -> $t {
+                self.pow(exp)
+            }
+            pub const fn checked_pow(self, mut exp: u32) -> crate::option::Option<$t> {
+                let mut base = self;
+                let mut acc: $t = 1;
+                while exp > 0 {
+                    if (exp & 1) == 1 {
+                        match acc.checked_mul(base) {
+                            crate::option::Option::Some(v) => acc = v,
+                            crate::option::Option::None => return crate::option::Option::None,
+                        }
+                    }
+                    exp >>= 1;
+                    if exp > 0 {
+                        match base.checked_mul(base) {
+                            crate::option::Option::Some(v) => base = v,
+                            crate::option::Option::None => return crate::option::Option::None,
+                        }
+                    }
+                }
+                crate::option::Option::Some(acc)
+            }
+            pub const fn saturating_pow(self, exp: u32) -> $t {
+                match self.checked_pow(exp) {
+                    crate::option::Option::Some(v) => v,
+                    crate::option::Option::None => {
+                        if self < 0 && (exp & 1) == 1 { <$t>::MIN } else { <$t>::MAX }
                     }
                 }
             }

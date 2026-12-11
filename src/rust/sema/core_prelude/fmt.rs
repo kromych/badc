@@ -5,11 +5,22 @@ pub mod fmt {
     pub struct Error;
     pub type Result = CoreResult<(), Error>;
 
+    #[derive(Copy, Clone, PartialEq, Eq, Debug)]
+    pub enum Alignment {
+        Left,
+        Right,
+        Center,
+    }
+
     pub trait Write {
         fn write_str(&mut self, s: &str) -> Result;
 
         fn write_char(&mut self, c: char) -> Result {
             __write_char(self, c)
+        }
+
+        fn write_fmt(&mut self, args: Arguments) -> Result {
+            self.write_str(args.fmt.as_str())
         }
     }
 
@@ -18,6 +29,9 @@ pub mod fmt {
         pub __write_fn: fn(*mut u8, &str) -> Result,
         pub __alt: bool,
         pub __indent: usize,
+        pub __width: usize,
+        pub __align: u8,
+        pub __fill: char,
     }
 
     impl Write for Formatter {
@@ -38,7 +52,7 @@ pub mod fmt {
     }
 
     impl DebugStruct {
-        pub fn field<T: Debug>(&mut self, name: &str, value: &T) -> &mut DebugStruct {
+        pub fn field<T: Debug + ?Sized>(&mut self, name: &str, value: &T) -> &mut DebugStruct {
             unsafe {
                 let f = &mut *self.fmt;
                 if f.__alt {
@@ -82,6 +96,25 @@ pub mod fmt {
                 }
             }
         }
+        pub fn finish_non_exhaustive(&mut self) -> Result {
+            unsafe {
+                let f = &mut *self.fmt;
+                if self.has_fields {
+                    if f.__alt {
+                        f.__indent += 4;
+                        let _ = f.__write_indent();
+                        let _ = f.write_str("..\n");
+                        f.__indent -= 4;
+                        let _ = f.__write_indent();
+                        f.write_str("}")
+                    } else {
+                        f.write_str(", .. }")
+                    }
+                } else {
+                    f.write_str(" { .. }")
+                }
+            }
+        }
     }
 
     pub struct DebugTuple {
@@ -90,7 +123,7 @@ pub mod fmt {
     }
 
     impl DebugTuple {
-        pub fn field<T: Debug>(&mut self, value: &T) -> &mut DebugTuple {
+        pub fn field<T: Debug + ?Sized>(&mut self, value: &T) -> &mut DebugTuple {
             unsafe {
                 let f = &mut *self.fmt;
                 if f.__alt {
@@ -136,7 +169,7 @@ pub mod fmt {
     }
 
     impl DebugList {
-        pub fn entry<T: Debug>(&mut self, value: &T) -> &mut DebugList {
+        pub fn entry<T: Debug + ?Sized>(&mut self, value: &T) -> &mut DebugList {
             unsafe {
                 let f = &mut *self.fmt;
                 if f.__alt {
@@ -183,7 +216,7 @@ pub mod fmt {
     }
 
     impl DebugMap {
-        pub fn entry<K: Debug, V: Debug>(&mut self, key: &K, value: &V) -> &mut DebugMap {
+        pub fn entry<K: Debug + ?Sized, V: Debug + ?Sized>(&mut self, key: &K, value: &V) -> &mut DebugMap {
             unsafe {
                 let f = &mut *self.fmt;
                 if f.__alt {
@@ -234,7 +267,7 @@ pub mod fmt {
     }
 
     impl DebugSet {
-        pub fn entry<T: Debug>(&mut self, value: &T) -> &mut DebugSet {
+        pub fn entry<T: Debug + ?Sized>(&mut self, value: &T) -> &mut DebugSet {
             unsafe {
                 let f = &mut *self.fmt;
                 if f.__alt {
@@ -277,6 +310,58 @@ pub mod fmt {
 
     impl Formatter {
         pub fn alternate(&self) -> bool { self.__alt }
+        pub fn width(&self) -> crate::option::Option<usize> {
+            if self.__width > 0 { crate::option::Option::Some(self.__width) } else { crate::option::Option::None }
+        }
+        pub fn precision(&self) -> crate::option::Option<usize> { crate::option::Option::None }
+        pub fn align(&self) -> crate::option::Option<Alignment> {
+            if self.__align == 1 {
+                crate::option::Option::Some(Alignment::Left)
+            } else if self.__align == 2 {
+                crate::option::Option::Some(Alignment::Right)
+            } else if self.__align == 3 {
+                crate::option::Option::Some(Alignment::Center)
+            } else {
+                crate::option::Option::None
+            }
+        }
+        pub fn fill(&self) -> char { self.__fill }
+        pub fn sign_plus(&self) -> bool { false }
+        pub fn sign_minus(&self) -> bool { false }
+        pub fn sign_aware_zero_pad(&self) -> bool { false }
+        pub fn write_fmt(&mut self, args: Arguments) -> Result {
+            self.write_str(args.fmt.as_str())
+        }
+        pub fn pad(&mut self, s: &str) -> Result {
+            if self.__width == 0 {
+                return self.write_str(s);
+            }
+            let len = s.chars().count();
+            if len >= self.__width {
+                return self.write_str(s);
+            }
+            let pad = self.__width - len;
+            let (left, right) = if self.__align == 2 {
+                (pad, 0usize)
+            } else if self.__align == 3 {
+                let l = pad / 2;
+                (l, pad - l)
+            } else {
+                (0usize, pad)
+            };
+            let mut i = 0usize;
+            while i < left {
+                self.write_char(self.__fill)?;
+                i += 1;
+            }
+            self.write_str(s)?;
+            let mut j = 0usize;
+            while j < right {
+                self.write_char(self.__fill)?;
+                j += 1;
+            }
+            CoreResult::Ok(())
+        }
         pub fn __write_indent(&mut self) -> Result {
             let mut n = self.__indent;
             while n >= 4 {
@@ -315,13 +400,26 @@ pub mod fmt {
         unsafe { (*(ctx as *mut W)).write_str(s) }
     }
 
-    pub fn __make_formatter_alt<W: Write>(w: &mut W, alt: bool) -> Formatter {
+    pub fn __make_formatter_spec<W: Write>(
+        w: &mut W,
+        alt: bool,
+        width: usize,
+        align: u8,
+        fill: char,
+    ) -> Formatter {
         Formatter {
             __ctx: (w as *mut W) as *mut u8,
             __write_fn: __trampoline::<W>,
             __alt: alt,
             __indent: 0,
+            __width: width,
+            __align: align,
+            __fill: fill,
         }
+    }
+
+    pub fn __make_formatter_alt<W: Write>(w: &mut W, alt: bool) -> Formatter {
+        __make_formatter_spec(w, alt, 0, 0, ' ')
     }
 
     pub fn __make_formatter<W: Write>(w: &mut W) -> Formatter {
@@ -335,6 +433,217 @@ pub mod fmt {
     pub trait Debug {
         fn fmt(&self, f: &mut Formatter) -> Result;
     }
+
+    pub trait Binary {
+        fn fmt(&self, f: &mut Formatter) -> Result;
+    }
+
+    pub trait Octal {
+        fn fmt(&self, f: &mut Formatter) -> Result;
+    }
+
+    pub trait LowerHex {
+        fn fmt(&self, f: &mut Formatter) -> Result;
+    }
+
+    pub trait UpperHex {
+        fn fmt(&self, f: &mut Formatter) -> Result;
+    }
+
+    pub trait Pointer {
+        fn fmt(&self, f: &mut Formatter) -> Result;
+    }
+
+    pub trait LowerExp {
+        fn fmt(&self, f: &mut Formatter) -> Result;
+    }
+
+    pub trait UpperExp {
+        fn fmt(&self, f: &mut Formatter) -> Result;
+    }
+
+    impl<T: Binary + ?Sized> Binary for &T {
+        fn fmt(&self, f: &mut Formatter) -> Result {
+            <T as Binary>::fmt(*self, f)
+        }
+    }
+    impl<T: Binary + ?Sized> Binary for &mut T {
+        fn fmt(&self, f: &mut Formatter) -> Result {
+            <T as Binary>::fmt(*self, f)
+        }
+    }
+    impl<T: Octal + ?Sized> Octal for &T {
+        fn fmt(&self, f: &mut Formatter) -> Result {
+            <T as Octal>::fmt(*self, f)
+        }
+    }
+    impl<T: Octal + ?Sized> Octal for &mut T {
+        fn fmt(&self, f: &mut Formatter) -> Result {
+            <T as Octal>::fmt(*self, f)
+        }
+    }
+    impl<T: LowerHex + ?Sized> LowerHex for &T {
+        fn fmt(&self, f: &mut Formatter) -> Result {
+            <T as LowerHex>::fmt(*self, f)
+        }
+    }
+    impl<T: LowerHex + ?Sized> LowerHex for &mut T {
+        fn fmt(&self, f: &mut Formatter) -> Result {
+            <T as LowerHex>::fmt(*self, f)
+        }
+    }
+    impl<T: UpperHex + ?Sized> UpperHex for &T {
+        fn fmt(&self, f: &mut Formatter) -> Result {
+            <T as UpperHex>::fmt(*self, f)
+        }
+    }
+    impl<T: UpperHex + ?Sized> UpperHex for &mut T {
+        fn fmt(&self, f: &mut Formatter) -> Result {
+            <T as UpperHex>::fmt(*self, f)
+        }
+    }
+    impl<T: LowerExp + ?Sized> LowerExp for &T {
+        fn fmt(&self, f: &mut Formatter) -> Result {
+            <T as LowerExp>::fmt(*self, f)
+        }
+    }
+    impl<T: LowerExp + ?Sized> LowerExp for &mut T {
+        fn fmt(&self, f: &mut Formatter) -> Result {
+            <T as LowerExp>::fmt(*self, f)
+        }
+    }
+    impl<T: UpperExp + ?Sized> UpperExp for &T {
+        fn fmt(&self, f: &mut Formatter) -> Result {
+            <T as UpperExp>::fmt(*self, f)
+        }
+    }
+    impl<T: UpperExp + ?Sized> UpperExp for &mut T {
+        fn fmt(&self, f: &mut Formatter) -> Result {
+            <T as UpperExp>::fmt(*self, f)
+        }
+    }
+    impl<T> Pointer for *const T {
+        fn fmt(&self, f: &mut Formatter) -> Result {
+            __write_u64_hex(f, (*self) as usize as u64, true, false, 0, false)
+        }
+    }
+    impl<T> Pointer for *mut T {
+        fn fmt(&self, f: &mut Formatter) -> Result {
+            __write_u64_hex(f, (*self) as usize as u64, true, false, 0, false)
+        }
+    }
+    impl<T> Pointer for &T {
+        fn fmt(&self, f: &mut Formatter) -> Result {
+            __write_u64_hex(f, ((*self) as *const T) as usize as u64, true, false, 0, false)
+        }
+    }
+    impl<T> Pointer for &mut T {
+        fn fmt(&self, f: &mut Formatter) -> Result {
+            __write_u64_hex(f, ((*self) as *const T) as usize as u64, true, false, 0, false)
+        }
+    }
+    pub fn __write_u64_exp<W: Write>(w: &mut W, mut v: u64, neg: bool, upper: bool) -> Result {
+        if neg {
+            w.write_str("-")?;
+        }
+        if v == 0 {
+            return w.write_str(if upper { "0E0" } else { "0e0" });
+        }
+        let mut digits: [u8; 20] = [0u8; 20];
+        let mut n: usize = 0;
+        while v > 0 {
+            digits[n] = b'0' + ((v % 10) as u8);
+            v /= 10;
+            n += 1;
+        }
+        let exp = n - 1;
+        let mut last: usize = 0;
+        while last < n - 1 && digits[last] == b'0' {
+            last += 1;
+        }
+        let mut buf: [u8; 24] = [0u8; 24];
+        let mut pos: usize = 0;
+        buf[pos] = digits[n - 1];
+        pos += 1;
+        if n - 1 > last {
+            buf[pos] = b'.';
+            pos += 1;
+            let mut k = n - 1;
+            while k > last {
+                k -= 1;
+                buf[pos] = digits[k];
+                pos += 1;
+            }
+        }
+        buf[pos] = if upper { b'E' } else { b'e' };
+        pos += 1;
+        let s = unsafe { crate::str::from_utf8_unchecked(&buf[..pos]) };
+        w.write_str(s)?;
+        __write_u64_dec(w, exp as u64, 0, false)
+    }
+    macro_rules! __impl_exp_signed {
+        ($($t:ty),*) => {$(
+            impl LowerExp for $t {
+                fn fmt(&self, f: &mut Formatter) -> Result {
+                    let v = (*self) as i64;
+                    let neg = v < 0;
+                    let mag = if neg { (0i64).wrapping_sub(v) as u64 } else { v as u64 };
+                    __write_u64_exp(f, mag, neg, false)
+                }
+            }
+            impl UpperExp for $t {
+                fn fmt(&self, f: &mut Formatter) -> Result {
+                    let v = (*self) as i64;
+                    let neg = v < 0;
+                    let mag = if neg { (0i64).wrapping_sub(v) as u64 } else { v as u64 };
+                    __write_u64_exp(f, mag, neg, true)
+                }
+            }
+        )*};
+    }
+    macro_rules! __impl_exp_unsigned {
+        ($($t:ty),*) => {$(
+            impl LowerExp for $t {
+                fn fmt(&self, f: &mut Formatter) -> Result {
+                    __write_u64_exp(f, (*self) as u64, false, false)
+                }
+            }
+            impl UpperExp for $t {
+                fn fmt(&self, f: &mut Formatter) -> Result {
+                    __write_u64_exp(f, (*self) as u64, false, true)
+                }
+            }
+        )*};
+    }
+    __impl_exp_signed!(i8, i16, i32, i64, isize);
+    __impl_exp_unsigned!(u8, u16, u32, u64, usize);
+    macro_rules! __impl_radix_fmt {
+        ($($t:ty),*) => {
+            $(
+                impl Binary for $t {
+                    fn fmt(&self, f: &mut Formatter) -> Result {
+                        __write_u64_bin(f, (*self) as u64, f.__alt, 0, false)
+                    }
+                }
+                impl Octal for $t {
+                    fn fmt(&self, f: &mut Formatter) -> Result {
+                        __write_u64_oct(f, (*self) as u64, f.__alt, 0, false)
+                    }
+                }
+                impl LowerHex for $t {
+                    fn fmt(&self, f: &mut Formatter) -> Result {
+                        __write_u64_hex(f, (*self) as u64, f.__alt, false, 0, false)
+                    }
+                }
+                impl UpperHex for $t {
+                    fn fmt(&self, f: &mut Formatter) -> Result {
+                        __write_u64_hex(f, (*self) as u64, f.__alt, true, 0, false)
+                    }
+                }
+            )*
+        };
+    }
+    __impl_radix_fmt!(u8, u16, u32, u64, usize, u128, i8, i16, i32, i64, isize, i128);
 
     const ASCII_PRINT: &str =
         " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~";
@@ -737,12 +1046,13 @@ pub mod fmt {
 
     pub struct Arguments<'a> {
         pub fmt: crate::string::String,
+        pub __lit: crate::option::Option<&'static str>,
         pub _marker: crate::marker::PhantomData<&'a ()>,
     }
 
     impl<'a> Arguments<'a> {
         pub fn as_str(&self) -> crate::option::Option<&'static str> {
-            crate::option::Option::None
+            self.__lit
         }
     }
 
@@ -756,6 +1066,24 @@ pub mod fmt {
         fn fmt(&self, f: &mut Formatter) -> Result {
             f.write_str(self.fmt.as_str())
         }
+    }
+
+    impl<'a> crate::clone::Clone for Arguments<'a> {
+        fn clone(&self) -> Arguments<'a> {
+            Arguments {
+                fmt: self.fmt.clone(),
+                __lit: self.__lit,
+                _marker: crate::marker::PhantomData,
+            }
+        }
+    }
+
+    pub fn write(output: &mut dyn Write, args: Arguments<'_>) -> Result {
+        output.write_str(args.fmt.as_str())
+    }
+
+    pub fn format(args: Arguments<'_>) -> crate::string::String {
+        args.fmt
     }
 }
 

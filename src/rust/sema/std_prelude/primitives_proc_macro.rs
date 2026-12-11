@@ -1,4 +1,78 @@
 pub mod char {
+    pub const REPLACEMENT_CHARACTER: char = '\u{FFFD}';
+    pub const MAX: char = '\u{10FFFF}';
+
+    #[derive(Copy, Clone, PartialEq, Eq, Debug)]
+    pub struct DecodeUtf16Error {
+        code: u16,
+    }
+    impl DecodeUtf16Error {
+        pub fn unpaired_surrogate(&self) -> u16 {
+            self.code
+        }
+    }
+    impl crate::fmt::Display for DecodeUtf16Error {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            crate::fmt::Write::write_str(f, "unpaired surrogate found")
+        }
+    }
+    impl crate::error::Error for DecodeUtf16Error {}
+
+    #[derive(Clone, Debug)]
+    pub struct DecodeUtf16<I> {
+        iter: I,
+        buf: crate::option::Option<u16>,
+    }
+    impl<I: crate::iter::Iterator<Item = u16>> crate::iter::Iterator for DecodeUtf16<I> {
+        type Item = crate::result::Result<char, DecodeUtf16Error>;
+        fn next(&mut self) -> crate::option::Option<crate::result::Result<char, DecodeUtf16Error>> {
+            let u = match self.buf.take() {
+                crate::option::Option::Some(u) => u,
+                crate::option::Option::None => match self.iter.next() {
+                    crate::option::Option::Some(u) => u,
+                    crate::option::Option::None => return crate::option::Option::None,
+                },
+            };
+            if u < 0xD800 || u > 0xDFFF {
+                return crate::option::Option::Some(crate::result::Result::Ok(unsafe {
+                    from_u32_unchecked(u as u32)
+                }));
+            }
+            if u >= 0xDC00 {
+                return crate::option::Option::Some(crate::result::Result::Err(DecodeUtf16Error { code: u }));
+            }
+            let u2 = match self.iter.next() {
+                crate::option::Option::Some(v) => v,
+                crate::option::Option::None => {
+                    return crate::option::Option::Some(crate::result::Result::Err(DecodeUtf16Error { code: u }));
+                }
+            };
+            if u2 < 0xDC00 || u2 > 0xDFFF {
+                self.buf = crate::option::Option::Some(u2);
+                return crate::option::Option::Some(crate::result::Result::Err(DecodeUtf16Error { code: u }));
+            }
+            let cp = 0x10000u32 + ((((u - 0xD800) as u32) << 10) | ((u2 - 0xDC00) as u32));
+            crate::option::Option::Some(crate::result::Result::Ok(unsafe {
+                from_u32_unchecked(cp)
+            }))
+        }
+    }
+    pub fn decode_utf16<I: crate::iter::IntoIterator<Item = u16>>(iter: I) -> DecodeUtf16<I::IntoIter> {
+        DecodeUtf16 {
+            iter: iter.into_iter(),
+            buf: crate::option::Option::None,
+        }
+    }
+
+    #[derive(Copy, Clone, PartialEq, Eq, Debug)]
+    pub struct CharTryFromError;
+    impl crate::fmt::Display for CharTryFromError {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            crate::fmt::Write::write_str(f, "converted integer out of range for `char`")
+        }
+    }
+    impl crate::error::Error for CharTryFromError {}
+
     pub struct EscapeDebug {
         buf: [char; 12],
         idx: usize,
@@ -76,6 +150,137 @@ pub mod char {
             }
         }
     }
+    impl crate::fmt::Display for EscapeDebug {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            let mut i = self.idx;
+            while i < self.len {
+                crate::fmt::Write::write_char(f, self.buf[i])?;
+                i += 1;
+            }
+            crate::result::Result::Ok(())
+        }
+    }
+    impl crate::fmt::Debug for EscapeDebug {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            crate::fmt::Write::write_char(f, '"')?;
+            crate::fmt::Display::fmt(self, f)?;
+            crate::fmt::Write::write_char(f, '"')
+        }
+    }
+
+    #[derive(Clone, Debug)]
+    pub struct ToLowercase {
+        buf: [char; 3],
+        idx: usize,
+        end: usize,
+    }
+    impl ToLowercase {
+        pub fn new(c: char) -> ToLowercase {
+            let b = c as u32;
+            let mapped = if b >= 65 && b <= 90 {
+                unsafe { crate::mem::transmute::<u32, char>(b + 32) }
+            } else if (b >= 0xC0 && b <= 0xD6) || (b >= 0xD8 && b <= 0xDE) {
+                unsafe { crate::mem::transmute::<u32, char>(b + 32) }
+            } else {
+                c
+            };
+            ToLowercase { buf: [mapped, '\0', '\0'], idx: 0, end: 1 }
+        }
+    }
+    impl crate::iter::Iterator for ToLowercase {
+        type Item = char;
+        fn next(&mut self) -> crate::option::Option<char> {
+            if self.idx < self.end {
+                let c = self.buf[self.idx];
+                self.idx += 1;
+                crate::option::Option::Some(c)
+            } else {
+                crate::option::Option::None
+            }
+        }
+    }
+    impl crate::iter::DoubleEndedIterator for ToLowercase {
+        fn next_back(&mut self) -> crate::option::Option<char> {
+            if self.idx < self.end {
+                self.end -= 1;
+                crate::option::Option::Some(self.buf[self.end])
+            } else {
+                crate::option::Option::None
+            }
+        }
+    }
+    impl crate::iter::ExactSizeIterator for ToLowercase {
+        fn len(&self) -> usize { self.end - self.idx }
+    }
+    impl crate::fmt::Display for ToLowercase {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            let mut i = self.idx;
+            while i < self.end {
+                let mut tmp = [0u8; 4];
+                let s = self.buf[i].encode_utf8(&mut tmp);
+                f.write_str(s)?;
+                i += 1;
+            }
+            crate::result::Result::Ok(())
+        }
+    }
+
+    #[derive(Clone, Debug)]
+    pub struct ToUppercase {
+        buf: [char; 3],
+        idx: usize,
+        end: usize,
+    }
+    impl ToUppercase {
+        pub fn new(c: char) -> ToUppercase {
+            let b = c as u32;
+            let mapped = if b >= 97 && b <= 122 {
+                unsafe { crate::mem::transmute::<u32, char>(b - 32) }
+            } else if (b >= 0xE0 && b <= 0xF6) || (b >= 0xF8 && b <= 0xFE) {
+                unsafe { crate::mem::transmute::<u32, char>(b - 32) }
+            } else {
+                c
+            };
+            ToUppercase { buf: [mapped, '\0', '\0'], idx: 0, end: 1 }
+        }
+    }
+    impl crate::iter::Iterator for ToUppercase {
+        type Item = char;
+        fn next(&mut self) -> crate::option::Option<char> {
+            if self.idx < self.end {
+                let c = self.buf[self.idx];
+                self.idx += 1;
+                crate::option::Option::Some(c)
+            } else {
+                crate::option::Option::None
+            }
+        }
+    }
+    impl crate::iter::DoubleEndedIterator for ToUppercase {
+        fn next_back(&mut self) -> crate::option::Option<char> {
+            if self.idx < self.end {
+                self.end -= 1;
+                crate::option::Option::Some(self.buf[self.end])
+            } else {
+                crate::option::Option::None
+            }
+        }
+    }
+    impl crate::iter::ExactSizeIterator for ToUppercase {
+        fn len(&self) -> usize { self.end - self.idx }
+    }
+    impl crate::fmt::Display for ToUppercase {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            let mut i = self.idx;
+            while i < self.end {
+                let mut tmp = [0u8; 4];
+                let s = self.buf[i].encode_utf8(&mut tmp);
+                f.write_str(s)?;
+                i += 1;
+            }
+            crate::result::Result::Ok(())
+        }
+    }
     use crate::option::Option;
 
     pub const MAX: char = '\u{10FFFF}';
@@ -118,11 +323,22 @@ pub mod f32 {
         pub const PI: f32 = 3.14159265358979323846;
         pub const TAU: f32 = 6.28318530717958647692;
         pub const FRAC_PI_2: f32 = 1.57079632679489661923;
+        pub const FRAC_PI_3: f32 = 1.04719755119659774615;
         pub const FRAC_PI_4: f32 = 0.78539816339744830961;
+        pub const FRAC_PI_6: f32 = 0.52359877559829887307;
+        pub const FRAC_PI_8: f32 = 0.39269908169872415480;
+        pub const FRAC_1_PI: f32 = 0.31830988618379067153;
+        pub const FRAC_2_PI: f32 = 0.63661977236758134307;
+        pub const FRAC_2_SQRT_PI: f32 = 1.12837916709551257389;
+        pub const SQRT_2: f32 = 1.41421356237309504880;
+        pub const FRAC_1_SQRT_2: f32 = 0.70710678118654752440;
         pub const E: f32 = 2.71828182845904523536;
+        pub const LOG2_E: f32 = 1.44269504088896340735;
+        pub const LOG2_10: f32 = 3.32192809488736234787;
+        pub const LOG10_E: f32 = 0.43429448190325182765;
+        pub const LOG10_2: f32 = 0.30102999566398119521;
         pub const LN_2: f32 = 0.69314718055994530941;
         pub const LN_10: f32 = 2.30258509299404568401;
-        pub const SQRT_2: f32 = 1.41421356237309504880;
     }
 }
 
@@ -144,11 +360,22 @@ pub mod f64 {
         pub const PI: f64 = 3.14159265358979323846;
         pub const TAU: f64 = 6.28318530717958647692;
         pub const FRAC_PI_2: f64 = 1.57079632679489661923;
+        pub const FRAC_PI_3: f64 = 1.04719755119659774615;
         pub const FRAC_PI_4: f64 = 0.78539816339744830961;
+        pub const FRAC_PI_6: f64 = 0.52359877559829887307;
+        pub const FRAC_PI_8: f64 = 0.39269908169872415480;
+        pub const FRAC_1_PI: f64 = 0.31830988618379067153;
+        pub const FRAC_2_PI: f64 = 0.63661977236758134307;
+        pub const FRAC_2_SQRT_PI: f64 = 1.12837916709551257389;
+        pub const SQRT_2: f64 = 1.41421356237309504880;
+        pub const FRAC_1_SQRT_2: f64 = 0.70710678118654752440;
         pub const E: f64 = 2.71828182845904523536;
+        pub const LOG2_E: f64 = 1.44269504088896340735;
+        pub const LOG2_10: f64 = 3.32192809488736234787;
+        pub const LOG10_E: f64 = 0.43429448190325182765;
+        pub const LOG10_2: f64 = 0.30102999566398119521;
         pub const LN_2: f64 = 0.69314718055994530941;
         pub const LN_10: f64 = 2.30258509299404568401;
-        pub const SQRT_2: f64 = 1.41421356237309504880;
     }
 }
 
@@ -185,7 +412,14 @@ pub mod proc_macro {
     use crate::result::Result;
     use crate::fmt;
 
-    pub fn is_available() -> bool { false }
+    static __AVAILABLE: crate::sync::atomic::AtomicBool =
+        crate::sync::atomic::AtomicBool::new(false);
+    pub fn __set_available(v: bool) {
+        __AVAILABLE.store(v, crate::sync::atomic::Ordering::Relaxed);
+    }
+    pub fn is_available() -> bool {
+        __AVAILABLE.load(crate::sync::atomic::Ordering::Relaxed)
+    }
 
     #[derive(Copy, Clone, PartialEq, Eq, Debug)]
     pub struct Span {
@@ -249,7 +483,28 @@ pub mod proc_macro {
     }
     impl fmt::Display for Group {
         fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-            fmt::Display::fmt(&self.stream, f)
+            match self.delimiter {
+                Delimiter::Parenthesis => {
+                    fmt::Write::write_char(f, '(')?;
+                    fmt::Display::fmt(&self.stream, f)?;
+                    fmt::Write::write_char(f, ')')
+                }
+                Delimiter::Bracket => {
+                    fmt::Write::write_char(f, '[')?;
+                    fmt::Display::fmt(&self.stream, f)?;
+                    fmt::Write::write_char(f, ']')
+                }
+                Delimiter::Brace => {
+                    fmt::Write::write_char(f, '{')?;
+                    fmt::Display::fmt(&self.stream, f)?;
+                    fmt::Write::write_char(f, '}')
+                }
+                Delimiter::None => {
+                    fmt::Write::write_char(f, ' ')?;
+                    fmt::Display::fmt(&self.stream, f)?;
+                    fmt::Write::write_char(f, ' ')
+                }
+            }
         }
     }
 
@@ -297,45 +552,132 @@ pub mod proc_macro {
         }
     }
 
+    fn __fmt_u128(mut n: u128, suffix: &str) -> String {
+        let mut digits: Vec<u8> = Vec::new();
+        if n == 0 {
+            digits.push(b'0');
+        } else {
+            while n > 0 {
+                digits.push(b'0' + (n % 10) as u8);
+                n /= 10;
+            }
+        }
+        let mut s = String::new();
+        while let Option::Some(d) = digits.pop() {
+            s.push(d as char);
+        }
+        s.push_str(suffix);
+        s
+    }
+
+    fn __fmt_i128(n: i128, suffix: &str) -> String {
+        let mut s = String::new();
+        let mag: u128 = if n < 0 {
+            s.push('-');
+            n.wrapping_neg() as u128
+        } else {
+            n as u128
+        };
+        let body = __fmt_u128(mag, suffix);
+        s.push_str(body.as_str());
+        s
+    }
+
+    fn __quote_str(s: &str) -> String {
+        let mut out = String::new();
+        out.push('"');
+        for c in s.chars() {
+            match c {
+                '\\' => out.push_str("\\\\"),
+                '"' => out.push_str("\\\""),
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                '\t' => out.push_str("\\t"),
+                '\0' => out.push_str("\\0"),
+                _ => out.push(c),
+            }
+        }
+        out.push('"');
+        out
+    }
+
     #[derive(Clone, Debug)]
     pub struct Literal {
         text: String,
         span: Span,
     }
     impl Literal {
-        pub fn u8_suffixed(_n: u8) -> Literal { Literal { text: String::new(), span: Span::call_site() } }
-        pub fn u16_suffixed(_n: u16) -> Literal { Literal { text: String::new(), span: Span::call_site() } }
-        pub fn u32_suffixed(_n: u32) -> Literal { Literal { text: String::new(), span: Span::call_site() } }
-        pub fn u64_suffixed(_n: u64) -> Literal { Literal { text: String::new(), span: Span::call_site() } }
-        pub fn u128_suffixed(_n: u128) -> Literal { Literal { text: String::new(), span: Span::call_site() } }
-        pub fn usize_suffixed(_n: usize) -> Literal { Literal { text: String::new(), span: Span::call_site() } }
-        pub fn i8_suffixed(_n: i8) -> Literal { Literal { text: String::new(), span: Span::call_site() } }
-        pub fn i16_suffixed(_n: i16) -> Literal { Literal { text: String::new(), span: Span::call_site() } }
-        pub fn i32_suffixed(_n: i32) -> Literal { Literal { text: String::new(), span: Span::call_site() } }
-        pub fn i64_suffixed(_n: i64) -> Literal { Literal { text: String::new(), span: Span::call_site() } }
-        pub fn i128_suffixed(_n: i128) -> Literal { Literal { text: String::new(), span: Span::call_site() } }
-        pub fn isize_suffixed(_n: isize) -> Literal { Literal { text: String::new(), span: Span::call_site() } }
-        pub fn u8_unsuffixed(_n: u8) -> Literal { Literal { text: String::new(), span: Span::call_site() } }
-        pub fn u16_unsuffixed(_n: u16) -> Literal { Literal { text: String::new(), span: Span::call_site() } }
-        pub fn u32_unsuffixed(_n: u32) -> Literal { Literal { text: String::new(), span: Span::call_site() } }
-        pub fn u64_unsuffixed(_n: u64) -> Literal { Literal { text: String::new(), span: Span::call_site() } }
-        pub fn u128_unsuffixed(_n: u128) -> Literal { Literal { text: String::new(), span: Span::call_site() } }
-        pub fn usize_unsuffixed(_n: usize) -> Literal { Literal { text: String::new(), span: Span::call_site() } }
-        pub fn i8_unsuffixed(_n: i8) -> Literal { Literal { text: String::new(), span: Span::call_site() } }
-        pub fn i16_unsuffixed(_n: i16) -> Literal { Literal { text: String::new(), span: Span::call_site() } }
-        pub fn i32_unsuffixed(_n: i32) -> Literal { Literal { text: String::new(), span: Span::call_site() } }
-        pub fn i64_unsuffixed(_n: i64) -> Literal { Literal { text: String::new(), span: Span::call_site() } }
-        pub fn i128_unsuffixed(_n: i128) -> Literal { Literal { text: String::new(), span: Span::call_site() } }
-        pub fn isize_unsuffixed(_n: isize) -> Literal { Literal { text: String::new(), span: Span::call_site() } }
-        pub fn f32_suffixed(_n: f32) -> Literal { Literal { text: String::new(), span: Span::call_site() } }
-        pub fn f32_unsuffixed(_n: f32) -> Literal { Literal { text: String::new(), span: Span::call_site() } }
-        pub fn f64_suffixed(_n: f64) -> Literal { Literal { text: String::new(), span: Span::call_site() } }
-        pub fn f64_unsuffixed(_n: f64) -> Literal { Literal { text: String::new(), span: Span::call_site() } }
-        pub fn string(s: &str) -> Literal { Literal { text: String::from(s), span: Span::call_site() } }
-        pub fn character(_c: char) -> Literal { Literal { text: String::new(), span: Span::call_site() } }
-        pub fn byte_character(_b: u8) -> Literal { Literal { text: String::new(), span: Span::call_site() } }
-        pub fn byte_string(_b: &[u8]) -> Literal { Literal { text: String::new(), span: Span::call_site() } }
-        pub fn c_string(_s: &crate::ffi::CStr) -> Literal { Literal { text: String::new(), span: Span::call_site() } }
+        pub fn u8_suffixed(n: u8) -> Literal { Literal { text: __fmt_u128(n as u128, "u8"), span: Span::call_site() } }
+        pub fn u16_suffixed(n: u16) -> Literal { Literal { text: __fmt_u128(n as u128, "u16"), span: Span::call_site() } }
+        pub fn u32_suffixed(n: u32) -> Literal { Literal { text: __fmt_u128(n as u128, "u32"), span: Span::call_site() } }
+        pub fn u64_suffixed(n: u64) -> Literal { Literal { text: __fmt_u128(n as u128, "u64"), span: Span::call_site() } }
+        pub fn u128_suffixed(n: u128) -> Literal { Literal { text: __fmt_u128(n, "u128"), span: Span::call_site() } }
+        pub fn usize_suffixed(n: usize) -> Literal { Literal { text: __fmt_u128(n as u128, "usize"), span: Span::call_site() } }
+        pub fn i8_suffixed(n: i8) -> Literal { Literal { text: __fmt_i128(n as i128, "i8"), span: Span::call_site() } }
+        pub fn i16_suffixed(n: i16) -> Literal { Literal { text: __fmt_i128(n as i128, "i16"), span: Span::call_site() } }
+        pub fn i32_suffixed(n: i32) -> Literal { Literal { text: __fmt_i128(n as i128, "i32"), span: Span::call_site() } }
+        pub fn i64_suffixed(n: i64) -> Literal { Literal { text: __fmt_i128(n as i128, "i64"), span: Span::call_site() } }
+        pub fn i128_suffixed(n: i128) -> Literal { Literal { text: __fmt_i128(n, "i128"), span: Span::call_site() } }
+        pub fn isize_suffixed(n: isize) -> Literal { Literal { text: __fmt_i128(n as i128, "isize"), span: Span::call_site() } }
+        pub fn u8_unsuffixed(n: u8) -> Literal { Literal { text: __fmt_u128(n as u128, ""), span: Span::call_site() } }
+        pub fn u16_unsuffixed(n: u16) -> Literal { Literal { text: __fmt_u128(n as u128, ""), span: Span::call_site() } }
+        pub fn u32_unsuffixed(n: u32) -> Literal { Literal { text: __fmt_u128(n as u128, ""), span: Span::call_site() } }
+        pub fn u64_unsuffixed(n: u64) -> Literal { Literal { text: __fmt_u128(n as u128, ""), span: Span::call_site() } }
+        pub fn u128_unsuffixed(n: u128) -> Literal { Literal { text: __fmt_u128(n, ""), span: Span::call_site() } }
+        pub fn usize_unsuffixed(n: usize) -> Literal { Literal { text: __fmt_u128(n as u128, ""), span: Span::call_site() } }
+        pub fn i8_unsuffixed(n: i8) -> Literal { Literal { text: __fmt_i128(n as i128, ""), span: Span::call_site() } }
+        pub fn i16_unsuffixed(n: i16) -> Literal { Literal { text: __fmt_i128(n as i128, ""), span: Span::call_site() } }
+        pub fn i32_unsuffixed(n: i32) -> Literal { Literal { text: __fmt_i128(n as i128, ""), span: Span::call_site() } }
+        pub fn i64_unsuffixed(n: i64) -> Literal { Literal { text: __fmt_i128(n as i128, ""), span: Span::call_site() } }
+        pub fn i128_unsuffixed(n: i128) -> Literal { Literal { text: __fmt_i128(n, ""), span: Span::call_site() } }
+        pub fn isize_unsuffixed(n: isize) -> Literal { Literal { text: __fmt_i128(n as i128, ""), span: Span::call_site() } }
+        pub fn f32_suffixed(_n: f32) -> Literal { Literal { text: String::from("0.0f32"), span: Span::call_site() } }
+        pub fn f32_unsuffixed(_n: f32) -> Literal { Literal { text: String::from("0.0"), span: Span::call_site() } }
+        pub fn f64_suffixed(_n: f64) -> Literal { Literal { text: String::from("0.0f64"), span: Span::call_site() } }
+        pub fn f64_unsuffixed(_n: f64) -> Literal { Literal { text: String::from("0.0"), span: Span::call_site() } }
+        pub fn string(s: &str) -> Literal { Literal { text: __quote_str(s), span: Span::call_site() } }
+        pub fn character(c: char) -> Literal {
+            let mut out = String::from("'");
+            if c == '\'' { out.push_str("\\'"); }
+            else if c == '\\' { out.push_str("\\\\"); }
+            else if c == '\n' { out.push_str("\\n"); }
+            else if c == '\r' { out.push_str("\\r"); }
+            else if c == '\t' { out.push_str("\\t"); }
+            else { out.push(c); }
+            out.push('\'');
+            Literal { text: out, span: Span::call_site() }
+        }
+        pub fn byte_character(b: u8) -> Literal {
+            let mut out = String::from("b'");
+            out.push(b as char);
+            out.push('\'');
+            Literal { text: out, span: Span::call_site() }
+        }
+        pub fn byte_string(b: &[u8]) -> Literal {
+            let mut out = String::from("b\"");
+            let mut i: usize = 0;
+            while i < b.len() {
+                let c = b[i];
+                if c == b'\\' { out.push_str("\\\\"); }
+                else if c == b'"' { out.push_str("\\\""); }
+                else if c >= 0x20 && c <= 0x7e { out.push(c as char); }
+                else {
+                    let hex = b"0123456789abcdef";
+                    out.push_str("\\x");
+                    out.push(hex[(c >> 4) as usize] as char);
+                    out.push(hex[(c & 0xf) as usize] as char);
+                }
+                i += 1;
+            }
+            out.push('"');
+            Literal { text: out, span: Span::call_site() }
+        }
+        pub fn c_string(s: &crate::ffi::CStr) -> Literal {
+            let mut out = String::from("c");
+            let quoted = __quote_str(s.to_str().unwrap_or(""));
+            out.push_str(quoted.as_str());
+            Literal { text: out, span: Span::call_site() }
+        }
         pub fn from_str_checked(s: &str) -> Result<Literal, LexError> { Result::Ok(Literal { text: String::from(s), span: Span::call_site() }) }
         pub fn from_str_unchecked(s: &str) -> Literal { Literal { text: String::from(s), span: Span::call_site() } }
         pub fn span(&self) -> Span { self.span }
@@ -392,6 +734,329 @@ pub mod proc_macro {
     impl crate::convert::From<Punct> for TokenTree { fn from(p: Punct) -> TokenTree { TokenTree::Punct(p) } }
     impl crate::convert::From<Literal> for TokenTree { fn from(l: Literal) -> TokenTree { TokenTree::Literal(l) } }
 
+    fn __is_ident_start(b: u8) -> bool {
+        (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') || b == b'_' || b >= 0x80
+    }
+    fn __is_ident_cont(b: u8) -> bool {
+        __is_ident_start(b) || (b >= b'0' && b <= b'9')
+    }
+    fn __is_punct_byte(b: u8) -> bool {
+        matches!(
+            b,
+            b'!' | b'#' | b'$' | b'%' | b'&' | b'*' | b'+' | b',' | b'-' | b'.'
+                | b'/' | b':' | b';' | b'<' | b'=' | b'>' | b'?' | b'@' | b'^'
+                | b'|' | b'~'
+        )
+    }
+
+    fn __push_doc_attr(trees: &mut Vec<TokenTree>, is_inner: bool, text: &str) {
+        trees.push(TokenTree::Punct(Punct::new('#', Spacing::Alone)));
+        if is_inner {
+            trees.push(TokenTree::Punct(Punct::new('!', Spacing::Alone)));
+        }
+        let mut inner_trees: Vec<TokenTree> = Vec::new();
+        inner_trees.push(TokenTree::Ident(Ident {
+            sym: String::from("doc"),
+            span: Span::call_site(),
+        }));
+        inner_trees.push(TokenTree::Punct(Punct::new('=', Spacing::Alone)));
+        inner_trees.push(TokenTree::Literal(Literal::string(text)));
+        trees.push(TokenTree::Group(Group::new(
+            Delimiter::Bracket,
+            TokenStream { trees: inner_trees },
+        )));
+    }
+
+    fn __lex_group(src: &str, pos: &mut usize, close: u8) -> Result<TokenStream, LexError> {
+        let bytes = src.as_bytes();
+        let n = bytes.len();
+        let mut trees: Vec<TokenTree> = Vec::new();
+        while *pos < n {
+            let b = bytes[*pos];
+            if b == b' ' || b == b'\t' || b == b'\r' || b == b'\n' {
+                *pos += 1;
+                continue;
+            }
+            if b == b'/' && *pos + 1 < n && bytes[*pos + 1] == b'/' {
+                let is_outer_doc = *pos + 2 < n
+                    && bytes[*pos + 2] == b'/'
+                    && !(*pos + 3 < n && bytes[*pos + 3] == b'/');
+                let is_inner_doc = *pos + 2 < n && bytes[*pos + 2] == b'!';
+                let content_start = if is_outer_doc || is_inner_doc {
+                    *pos + 3
+                } else {
+                    *pos + 2
+                };
+                *pos = content_start;
+                while *pos < n && bytes[*pos] != b'\n' {
+                    *pos += 1;
+                }
+                if is_outer_doc || is_inner_doc {
+                    let mut end = *pos;
+                    if end > content_start && bytes[end - 1] == b'\r' {
+                        end -= 1;
+                    }
+                    __push_doc_attr(&mut trees, is_inner_doc, &src[content_start..end]);
+                }
+                continue;
+            }
+            if b == b'/' && *pos + 1 < n && bytes[*pos + 1] == b'*' {
+                let is_outer_doc = *pos + 2 < n
+                    && bytes[*pos + 2] == b'*'
+                    && !(*pos + 3 < n && (bytes[*pos + 3] == b'*' || bytes[*pos + 3] == b'/'));
+                let is_inner_doc = *pos + 2 < n && bytes[*pos + 2] == b'!';
+                let content_start = if is_outer_doc || is_inner_doc {
+                    *pos + 3
+                } else {
+                    *pos + 2
+                };
+                *pos += 2;
+                let mut depth: usize = 1;
+                let mut content_end = *pos;
+                while *pos + 1 < n && depth > 0 {
+                    if bytes[*pos] == b'/' && bytes[*pos + 1] == b'*' {
+                        depth += 1;
+                        *pos += 2;
+                    } else if bytes[*pos] == b'*' && bytes[*pos + 1] == b'/' {
+                        depth -= 1;
+                        if depth == 0 {
+                            content_end = *pos;
+                        }
+                        *pos += 2;
+                    } else {
+                        *pos += 1;
+                    }
+                }
+                if (is_outer_doc || is_inner_doc) && content_end >= content_start {
+                    __push_doc_attr(&mut trees, is_inner_doc, &src[content_start..content_end]);
+                }
+                continue;
+            }
+            if close != 0 && b == close {
+                *pos += 1;
+                return Result::Ok(TokenStream { trees });
+            }
+            if b == b')' || b == b']' || b == b'}' {
+                return Result::Err(LexError);
+            }
+            if b == b'(' || b == b'[' || b == b'{' {
+                let (delim, expected_close) = if b == b'(' {
+                    (Delimiter::Parenthesis, b')')
+                } else if b == b'[' {
+                    (Delimiter::Bracket, b']')
+                } else {
+                    (Delimiter::Brace, b'}')
+                };
+                *pos += 1;
+                let inner = __lex_group(src, pos, expected_close)?;
+                trees.push(TokenTree::Group(Group::new(delim, inner)));
+                continue;
+            }
+            // Raw string literals: r"...", r#"..."#, br"...", br#"..."#, cr"...", cr#"..."#
+            let raw_start = if b == b'r' {
+                Option::Some(*pos + 1)
+            } else if (b == b'b' || b == b'c') && *pos + 1 < n && bytes[*pos + 1] == b'r' {
+                Option::Some(*pos + 2)
+            } else {
+                Option::None
+            };
+            if let Option::Some(mut j) = raw_start {
+                let mut hashes: usize = 0;
+                while j < n && bytes[j] == b'#' {
+                    hashes += 1;
+                    j += 1;
+                }
+                if j < n && bytes[j] == b'"' {
+                    let start = *pos;
+                    j += 1;
+                    let mut closed = false;
+                    while j < n {
+                        if bytes[j] == b'"' {
+                            let mut k: usize = 0;
+                            while k < hashes && j + 1 + k < n && bytes[j + 1 + k] == b'#' {
+                                k += 1;
+                            }
+                            if k == hashes {
+                                j = j + 1 + hashes;
+                                closed = true;
+                                break;
+                            }
+                        }
+                        j += 1;
+                    }
+                    if !closed {
+                        return Result::Err(LexError);
+                    }
+                    *pos = j;
+                    trees.push(TokenTree::Literal(Literal {
+                        text: String::from(&src[start..j]),
+                        span: Span::call_site(),
+                    }));
+                    continue;
+                }
+            }
+            // Raw identifier: r#ident
+            if b == b'r' && *pos + 2 < n && bytes[*pos + 1] == b'#' && __is_ident_start(bytes[*pos + 2]) {
+                let start = *pos;
+                *pos += 2;
+                while *pos < n && __is_ident_cont(bytes[*pos]) {
+                    *pos += 1;
+                }
+                trees.push(TokenTree::Ident(Ident {
+                    sym: String::from(&src[start..*pos]),
+                    span: Span::call_site(),
+                }));
+                continue;
+            }
+            // Byte/C/regular string literal: "...", b"...", c"..."
+            let str_q = if b == b'"' {
+                Option::Some(*pos)
+            } else if (b == b'b' || b == b'c') && *pos + 1 < n && bytes[*pos + 1] == b'"' {
+                Option::Some(*pos + 1)
+            } else {
+                Option::None
+            };
+            if let Option::Some(qpos) = str_q {
+                let start = *pos;
+                let mut j = qpos + 1;
+                let mut closed = false;
+                while j < n {
+                    if bytes[j] == b'\\' {
+                        j += 2;
+                        continue;
+                    }
+                    if bytes[j] == b'"' {
+                        j += 1;
+                        closed = true;
+                        break;
+                    }
+                    j += 1;
+                }
+                if !closed {
+                    return Result::Err(LexError);
+                }
+                *pos = j;
+                trees.push(TokenTree::Literal(Literal {
+                    text: String::from(&src[start..j]),
+                    span: Span::call_site(),
+                }));
+                continue;
+            }
+            // Byte char literal: b'...'
+            if b == b'b' && *pos + 1 < n && bytes[*pos + 1] == b'\'' {
+                let start = *pos;
+                let mut j = *pos + 2;
+                while j < n {
+                    if bytes[j] == b'\\' {
+                        j += 2;
+                        continue;
+                    }
+                    if bytes[j] == b'\'' {
+                        j += 1;
+                        break;
+                    }
+                    j += 1;
+                }
+                *pos = j;
+                trees.push(TokenTree::Literal(Literal {
+                    text: String::from(&src[start..j]),
+                    span: Span::call_site(),
+                }));
+                continue;
+            }
+            // Char literal vs lifetime starting with '\''
+            if b == b'\'' {
+                let start = *pos;
+                if *pos + 2 < n && bytes[*pos + 1] == b'\\' {
+                    let mut j = *pos + 3;
+                    while j < n && bytes[j] != b'\'' {
+                        j += 1;
+                    }
+                    if j < n {
+                        j += 1;
+                        *pos = j;
+                        trees.push(TokenTree::Literal(Literal {
+                            text: String::from(&src[start..j]),
+                            span: Span::call_site(),
+                        }));
+                        continue;
+                    }
+                } else {
+                    let rest = &src[*pos + 1..];
+                    let mut chars = rest.chars();
+                    if let Option::Some(ch) = chars.next() {
+                        let clen = ch.len_utf8();
+                        if *pos + 1 + clen < n && bytes[*pos + 1 + clen] == b'\'' {
+                            let end = *pos + 2 + clen;
+                            *pos = end;
+                            trees.push(TokenTree::Literal(Literal {
+                                text: String::from(&src[start..end]),
+                                span: Span::call_site(),
+                            }));
+                            continue;
+                        }
+                    }
+                }
+                *pos += 1;
+                trees.push(TokenTree::Punct(Punct::new('\'', Spacing::Joint)));
+                continue;
+            }
+            // Numeric literal
+            if b >= b'0' && b <= b'9' {
+                let start = *pos;
+                let is_hex = b == b'0' && *pos + 1 < n && (bytes[*pos + 1] == b'x' || bytes[*pos + 1] == b'X');
+                *pos += 1;
+                while *pos < n {
+                    let c = bytes[*pos];
+                    if __is_ident_cont(c) {
+                        if !is_hex && (c == b'e' || c == b'E') && *pos + 1 < n && (bytes[*pos + 1] == b'+' || bytes[*pos + 1] == b'-') {
+                            *pos += 2;
+                        } else {
+                            *pos += 1;
+                        }
+                    } else if c == b'.' && *pos + 1 < n && bytes[*pos + 1] >= b'0' && bytes[*pos + 1] <= b'9' {
+                        *pos += 1;
+                    } else {
+                        break;
+                    }
+                }
+                trees.push(TokenTree::Literal(Literal {
+                    text: String::from(&src[start..*pos]),
+                    span: Span::call_site(),
+                }));
+                continue;
+            }
+            // Identifier
+            if __is_ident_start(b) {
+                let start = *pos;
+                *pos += 1;
+                while *pos < n && __is_ident_cont(bytes[*pos]) {
+                    *pos += 1;
+                }
+                trees.push(TokenTree::Ident(Ident {
+                    sym: String::from(&src[start..*pos]),
+                    span: Span::call_site(),
+                }));
+                continue;
+            }
+            // Punctuation
+            if __is_punct_byte(b) {
+                let next_is_punct = *pos + 1 < n
+                    && __is_punct_byte(bytes[*pos + 1])
+                    && !(bytes[*pos + 1] == b'/' && *pos + 2 < n && (bytes[*pos + 2] == b'/' || bytes[*pos + 2] == b'*'));
+                let spacing = if next_is_punct { Spacing::Joint } else { Spacing::Alone };
+                *pos += 1;
+                trees.push(TokenTree::Punct(Punct::new(b as char, spacing)));
+                continue;
+            }
+            return Result::Err(LexError);
+        }
+        if close != 0 {
+            return Result::Err(LexError);
+        }
+        Result::Ok(TokenStream { trees })
+    }
+
     #[derive(Clone, Default, Debug)]
     pub struct TokenStream {
         pub trees: Vec<TokenTree>,
@@ -399,14 +1064,30 @@ pub mod proc_macro {
     impl TokenStream {
         pub fn new() -> TokenStream { TokenStream { trees: Vec::new() } }
         pub fn is_empty(&self) -> bool { self.trees.is_empty() }
-        pub fn from_str_checked(_s: &str) -> Result<TokenStream, LexError> { Result::Ok(TokenStream::new()) }
-        pub fn from_str_unchecked(_s: &str) -> TokenStream { TokenStream::new() }
+        pub fn from_str_checked(s: &str) -> Result<TokenStream, LexError> {
+            let mut pos: usize = 0;
+            __lex_group(s, &mut pos, 0)
+        }
+        pub fn from_str_unchecked(s: &str) -> TokenStream {
+            match TokenStream::from_str_checked(s) {
+                Result::Ok(ts) => ts,
+                Result::Err(_) => TokenStream::new(),
+            }
+        }
     }
     impl fmt::Display for TokenStream {
         fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
             let mut i: usize = 0;
+            let mut prev_joint = false;
             while i < self.trees.len() {
+                if i > 0 && !prev_joint {
+                    fmt::Write::write_char(f, ' ')?;
+                }
                 fmt::Display::fmt(&self.trees[i], f)?;
+                prev_joint = match &self.trees[i] {
+                    TokenTree::Punct(p) => matches!(p.spacing(), Spacing::Joint),
+                    _ => false,
+                };
                 i += 1;
             }
             Result::Ok(())

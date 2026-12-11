@@ -176,6 +176,48 @@ pub mod env {
         Vars { done: false }
     }
 
+    pub struct VarsOs {
+        done: bool,
+    }
+    impl crate::iter::Iterator for VarsOs {
+        type Item = (crate::ffi::OsString, crate::ffi::OsString);
+        fn next(&mut self) -> Option<(crate::ffi::OsString, crate::ffi::OsString)> {
+            self.done = true;
+            Option::None
+        }
+    }
+    pub fn vars_os() -> VarsOs {
+        VarsOs { done: false }
+    }
+
+    pub struct SplitPaths {
+        items: crate::vec::Vec<PathBuf>,
+        idx: usize,
+    }
+    impl crate::iter::Iterator for SplitPaths {
+        type Item = PathBuf;
+        fn next(&mut self) -> Option<PathBuf> {
+            if self.idx < self.items.len() {
+                let p = self.items[self.idx].clone();
+                self.idx += 1;
+                Option::Some(p)
+            } else {
+                Option::None
+            }
+        }
+    }
+    pub fn split_paths<T: crate::convert::AsRef<crate::ffi::OsStr>>(unparsed: &T) -> SplitPaths {
+        let s = <T as crate::convert::AsRef<crate::ffi::OsStr>>::as_ref(unparsed).to_str().unwrap_or("");
+        let mut items: crate::vec::Vec<PathBuf> = crate::vec::Vec::new();
+        if !s.is_empty() {
+            let mut it = s.split(':');
+            while let Option::Some(part) = it.next() {
+                items.push(PathBuf::from(part));
+            }
+        }
+        SplitPaths { items, idx: 0 }
+    }
+
     pub mod consts {
         #[cfg(target_os = "macos")]
         pub const OS: &str = "macos";
@@ -234,6 +276,7 @@ pub mod process {
         fn open(path: *const i8, oflag: i32) -> i32;
         fn close(fd: i32) -> i32;
         fn setenv(name: *const i8, value: *const i8, overwrite: i32) -> i32;
+        fn unsetenv(name: *const i8) -> i32;
         fn chdir(path: *const i8) -> i32;
     }
 
@@ -252,12 +295,21 @@ pub mod process {
         raw: i32,
     }
     impl ExitStatus {
+        pub fn __raw(&self) -> i32 { self.raw }
         pub fn success(&self) -> bool { self.raw == 0 }
         pub fn code(&self) -> Option<i32> {
             if (self.raw & 0x7f) == 0 {
                 Option::Some((self.raw >> 8) & 0xff)
             } else {
                 Option::None
+            }
+        }
+    }
+    impl crate::fmt::Display for ExitStatus {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            match self.code() {
+                Option::Some(c) => write!(f, "exit status: {}", c),
+                Option::None => write!(f, "signal: {}", self.raw & 0x7f),
             }
         }
     }
@@ -425,7 +477,7 @@ pub mod process {
     pub struct Command {
         program: String,
         args: Vec<String>,
-        envs: Vec<(String, String)>,
+        envs: Vec<(String, crate::option::Option<String>)>,
         cwd: crate::option::Option<String>,
         stdin_cfg: u8,
         stdout_cfg: u8,
@@ -462,8 +514,59 @@ pub mod process {
         pub fn env<K: crate::convert::AsRef<crate::ffi::OsStr>, V: crate::convert::AsRef<crate::ffi::OsStr>>(&mut self, k: K, v: V) -> &mut Command {
             let ks = <K as crate::convert::AsRef<crate::ffi::OsStr>>::as_ref(&k).to_str().unwrap_or("");
             let vs = <V as crate::convert::AsRef<crate::ffi::OsStr>>::as_ref(&v).to_str().unwrap_or("");
-            self.envs.push((String::from(ks), String::from(vs)));
+            let mut i: usize = 0;
+            while i < self.envs.len() {
+                if self.envs[i].0.as_str() == ks {
+                    self.envs[i].1 = crate::option::Option::Some(String::from(vs));
+                    return self;
+                }
+                i += 1;
+            }
+            self.envs.push((String::from(ks), crate::option::Option::Some(String::from(vs))));
             self
+        }
+        pub fn envs<I, K, V>(&mut self, vars: I) -> &mut Command
+        where
+            I: crate::iter::IntoIterator<Item = (K, V)>,
+            K: crate::convert::AsRef<crate::ffi::OsStr>,
+            V: crate::convert::AsRef<crate::ffi::OsStr>,
+        {
+            for (k, v) in vars {
+                self.env(k, v);
+            }
+            self
+        }
+        pub fn env_remove<K: crate::convert::AsRef<crate::ffi::OsStr>>(&mut self, k: K) -> &mut Command {
+            let ks = <K as crate::convert::AsRef<crate::ffi::OsStr>>::as_ref(&k).to_str().unwrap_or("");
+            let mut i: usize = 0;
+            while i < self.envs.len() {
+                if self.envs[i].0.as_str() == ks {
+                    self.envs[i].1 = crate::option::Option::None;
+                    return self;
+                }
+                i += 1;
+            }
+            self.envs.push((String::from(ks), crate::option::Option::None));
+            self
+        }
+        pub fn env_clear(&mut self) -> &mut Command {
+            self.envs.clear();
+            self
+        }
+        pub fn get_program(&self) -> &crate::ffi::OsStr {
+            crate::ffi::OsStr::new(self.program.as_str())
+        }
+        pub fn get_current_dir(&self) -> Option<&crate::path::Path> {
+            match &self.cwd {
+                Option::Some(s) => Option::Some(crate::path::Path::new(s.as_str())),
+                Option::None => Option::None,
+            }
+        }
+        pub fn get_args(&self) -> CommandArgs<'_> {
+            CommandArgs { slice: self.args.as_slice(), idx: 0 }
+        }
+        pub fn get_envs(&self) -> CommandEnvs<'_> {
+            CommandEnvs { slice: self.envs.as_slice(), idx: 0 }
         }
         pub fn current_dir<P: crate::convert::AsRef<crate::path::Path>>(&mut self, dir: P) -> &mut Command {
             let s = <P as crate::convert::AsRef<crate::path::Path>>::as_ref(&dir).to_str().unwrap_or("");
@@ -489,16 +592,19 @@ pub mod process {
                 cstrings.push(ac);
                 i += 1;
             }
-            let mut env_cs: Vec<(CString, CString)> = Vec::new();
+            let mut env_cs: Vec<(CString, crate::option::Option<CString>)> = Vec::new();
             let mut ei: usize = 0;
             while ei < self.envs.len() {
                 let kc = match CString::new(self.envs[ei].0.as_bytes()) {
                     Result::Ok(c) => c,
                     Result::Err(_) => return Result::Err(Error::from(ErrorKind::InvalidInput)),
                 };
-                let vc = match CString::new(self.envs[ei].1.as_bytes()) {
-                    Result::Ok(c) => c,
-                    Result::Err(_) => return Result::Err(Error::from(ErrorKind::InvalidInput)),
+                let vc = match &self.envs[ei].1 {
+                    crate::option::Option::Some(v) => match CString::new(v.as_bytes()) {
+                        Result::Ok(c) => crate::option::Option::Some(c),
+                        Result::Err(_) => return Result::Err(Error::from(ErrorKind::InvalidInput)),
+                    },
+                    crate::option::Option::None => crate::option::Option::None,
                 };
                 env_cs.push((kc, vc));
                 ei += 1;
@@ -549,7 +655,14 @@ pub mod process {
                     }
                     let mut j: usize = 0;
                     while j < env_cs.len() {
-                        let _ = setenv(env_cs[j].0.as_ptr(), env_cs[j].1.as_ptr(), 1);
+                        match &env_cs[j].1 {
+                            crate::option::Option::Some(v) => {
+                                let _ = setenv(env_cs[j].0.as_ptr(), v.as_ptr(), 1);
+                            }
+                            crate::option::Option::None => {
+                                let _ = unsetenv(env_cs[j].0.as_ptr());
+                            }
+                        }
                         j += 1;
                     }
                     if let crate::option::Option::Some(ref cd) = cwd_c {
@@ -655,6 +768,44 @@ pub mod process {
             Result::Ok(Output { status: ExitStatus { raw }, stdout, stderr })
         }
     }
+
+    pub struct CommandArgs<'a> {
+        slice: &'a [String],
+        idx: usize,
+    }
+    impl<'a> crate::iter::Iterator for CommandArgs<'a> {
+        type Item = &'a crate::ffi::OsStr;
+        fn next(&mut self) -> Option<&'a crate::ffi::OsStr> {
+            if self.idx < self.slice.len() {
+                let s = self.slice[self.idx].as_str();
+                self.idx += 1;
+                Option::Some(crate::ffi::OsStr::new(s))
+            } else {
+                Option::None
+            }
+        }
+    }
+
+    pub struct CommandEnvs<'a> {
+        slice: &'a [(String, crate::option::Option<String>)],
+        idx: usize,
+    }
+    impl<'a> crate::iter::Iterator for CommandEnvs<'a> {
+        type Item = (&'a crate::ffi::OsStr, Option<&'a crate::ffi::OsStr>);
+        fn next(&mut self) -> Option<(&'a crate::ffi::OsStr, Option<&'a crate::ffi::OsStr>)> {
+            if self.idx < self.slice.len() {
+                let k = crate::ffi::OsStr::new(self.slice[self.idx].0.as_str());
+                let v = match &self.slice[self.idx].1 {
+                    crate::option::Option::Some(s) => Option::Some(crate::ffi::OsStr::new(s.as_str())),
+                    crate::option::Option::None => Option::None,
+                };
+                self.idx += 1;
+                Option::Some((k, v))
+            } else {
+                Option::None
+            }
+        }
+    }
 }
 
 pub mod any {
@@ -676,6 +827,26 @@ pub mod any {
     impl<T> Any for T {
         fn type_id(&self) -> TypeId {
             TypeId::of::<T>()
+        }
+    }
+
+    impl dyn Any {
+        pub fn is<T: Any>(&self) -> bool {
+            self.type_id() == TypeId::of::<T>()
+        }
+        pub fn downcast_ref<T: Any>(&self) -> crate::option::Option<&T> {
+            if self.type_id() == TypeId::of::<T>() {
+                unsafe { crate::option::Option::Some(&*(self as *const dyn Any as *const T)) }
+            } else {
+                crate::option::Option::None
+            }
+        }
+        pub fn downcast_mut<T: Any>(&mut self) -> crate::option::Option<&mut T> {
+            if self.type_id() == TypeId::of::<T>() {
+                unsafe { crate::option::Option::Some(&mut *(self as *mut dyn Any as *mut T)) }
+            } else {
+                crate::option::Option::None
+            }
         }
     }
 
@@ -861,8 +1032,23 @@ pub mod panic {
     pub fn panic_any<M>(_msg: M) -> ! {
         panic!("panic_any")
     }
-    pub fn set_hook<F>(_hook: F) {}
-    pub fn take_hook() {}
+    pub struct PanicHookInfo {
+        __priv: u8,
+    }
+    impl PanicHookInfo {
+        pub fn location(&self) -> crate::option::Option<&Location> {
+            crate::option::Option::None
+        }
+        pub fn payload_as_str(&self) -> crate::option::Option<&str> {
+            crate::option::Option::None
+        }
+    }
+    pub type PanicInfo = PanicHookInfo;
+
+    pub fn set_hook(_hook: crate::boxed::Box<dyn Fn(&PanicHookInfo)>) {}
+    pub fn take_hook() -> crate::boxed::Box<dyn Fn(&PanicHookInfo)> {
+        crate::boxed::Box::new(|_: &PanicHookInfo| {})
+    }
 }
 
 pub mod net {
@@ -886,6 +1072,12 @@ pub mod net {
             write!(f, "{}.{}.{}.{}", self.octets[0], self.octets[1], self.octets[2], self.octets[3])
         }
     }
+    impl crate::convert::From<[u8; 4]> for Ipv4Addr {
+        fn from(octets: [u8; 4]) -> Ipv4Addr { Ipv4Addr { octets } }
+    }
+    impl crate::convert::From<u32> for Ipv4Addr {
+        fn from(ip: u32) -> Ipv4Addr { Ipv4Addr { octets: ip.to_be_bytes() } }
+    }
 
     #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
     pub struct Ipv6Addr {
@@ -905,6 +1097,14 @@ pub mod net {
             }
         }
         pub const fn octets(&self) -> [u8; 16] { self.octets }
+    }
+    impl crate::convert::From<[u8; 16]> for Ipv6Addr {
+        fn from(octets: [u8; 16]) -> Ipv6Addr { Ipv6Addr { octets } }
+    }
+    impl crate::convert::From<u128> for Ipv6Addr {
+        fn from(ip: u128) -> Ipv6Addr { Ipv6Addr { octets: ip.to_be_bytes() } }
+    }
+    impl Ipv6Addr {
         pub const fn segments(&self) -> [u16; 8] {
             [
                 ((self.octets[0] as u16) << 8) | (self.octets[1] as u16),
@@ -927,6 +1127,12 @@ pub mod net {
     impl IpAddr {
         pub const fn is_ipv4(&self) -> bool { matches!(self, IpAddr::V4(_)) }
         pub const fn is_ipv6(&self) -> bool { matches!(self, IpAddr::V6(_)) }
+    }
+    impl crate::convert::From<Ipv4Addr> for IpAddr {
+        fn from(v4: Ipv4Addr) -> IpAddr { IpAddr::V4(v4) }
+    }
+    impl crate::convert::From<Ipv6Addr> for IpAddr {
+        fn from(v6: Ipv6Addr) -> IpAddr { IpAddr::V6(v6) }
     }
 
     #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
@@ -974,6 +1180,59 @@ pub mod net {
                 SocketAddr::V4(a) => a.port(),
                 SocketAddr::V6(a) => a.port(),
             }
+        }
+    }
+    impl crate::convert::From<SocketAddrV4> for SocketAddr {
+        fn from(v4: SocketAddrV4) -> SocketAddr { SocketAddr::V4(v4) }
+    }
+    impl crate::convert::From<SocketAddrV6> for SocketAddr {
+        fn from(v6: SocketAddrV6) -> SocketAddr { SocketAddr::V6(v6) }
+    }
+
+    #[derive(Copy, Clone, PartialEq, Eq, Debug)]
+    pub enum Shutdown {
+        Read,
+        Write,
+        Both,
+    }
+}
+
+pub mod backtrace {
+    #[derive(Copy, Clone, PartialEq, Eq, Debug)]
+    pub enum BacktraceStatus {
+        Unsupported,
+        Disabled,
+        Captured,
+    }
+
+    pub struct Backtrace {
+        status_: BacktraceStatus,
+    }
+
+    impl Backtrace {
+        pub fn capture() -> Backtrace {
+            Backtrace { status_: BacktraceStatus::Disabled }
+        }
+        pub fn force_capture() -> Backtrace {
+            Backtrace { status_: BacktraceStatus::Captured }
+        }
+        pub const fn disabled() -> Backtrace {
+            Backtrace { status_: BacktraceStatus::Disabled }
+        }
+        pub fn status(&self) -> BacktraceStatus {
+            self.status_
+        }
+    }
+
+    impl crate::fmt::Display for Backtrace {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            f.write_str("disabled backtrace")
+        }
+    }
+
+    impl crate::fmt::Debug for Backtrace {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            f.write_str("Backtrace(<disabled>)")
         }
     }
 }

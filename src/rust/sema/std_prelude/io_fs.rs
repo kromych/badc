@@ -33,33 +33,38 @@ pub mod io {
         Other,
     }
 
-    #[derive(Clone, Debug)]
     pub struct Error {
         kind_: ErrorKind,
         msg_: String,
+        inner_: Option<crate::boxed::Box<dyn crate::error::Error>>,
+        os_code_: Option<i32>,
     }
 
     impl Error {
-        pub fn new<E: crate::fmt::Display>(kind: ErrorKind, error: E) -> Error {
+        pub fn new<E: crate::error::Error>(kind: ErrorKind, error: E) -> Error {
+            let msg = format!("{}", error);
+            let boxed: crate::boxed::Box<dyn crate::error::Error> =
+                crate::boxed::Box::new(error);
             Error {
                 kind_: kind,
-                msg_: format!("{}", error),
+                msg_: msg,
+                inner_: Option::Some(boxed),
+                os_code_: Option::None,
             }
         }
-        pub fn other<E: crate::fmt::Display>(error: E) -> Error {
+        pub fn other<E: crate::error::Error>(error: E) -> Error {
             Error::new(ErrorKind::Other, error)
-        }
-        pub fn from(kind: ErrorKind) -> Error {
-            Error {
-                kind_: kind,
-                msg_: String::new(),
-            }
         }
         pub fn from_raw_os_error(code: i32) -> Error {
             Error {
                 kind_: ErrorKind::Other,
                 msg_: format!("os error {}", code),
+                inner_: Option::None,
+                os_code_: Option::Some(code),
             }
+        }
+        pub fn raw_os_error(&self) -> Option<i32> {
+            self.os_code_
         }
         pub fn last_os_error() -> Error {
             Error::from(ErrorKind::Other)
@@ -67,10 +72,95 @@ pub mod io {
         pub fn kind(&self) -> ErrorKind {
             self.kind_
         }
+        pub fn into_inner(self) -> Option<crate::boxed::Box<dyn crate::error::Error>> {
+            self.inner_
+        }
+        pub fn get_ref(&self) -> Option<&dyn crate::error::Error> {
+            match &self.inner_ {
+                Option::Some(b) => Option::Some(unsafe { &*b.__ptr }),
+                Option::None => Option::None,
+            }
+        }
+    }
+
+    impl crate::fmt::Debug for Error {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            if self.inner_.is_some() {
+                let mut d = f.debug_struct("Custom");
+                d.field("kind", &self.kind_);
+                d.field("error", &self.msg_);
+                d.finish()
+            } else {
+                let mut d = f.debug_tuple("Kind");
+                d.field(&self.kind_);
+                d.finish()
+            }
+        }
+    }
+
+    #[derive(Copy, Clone)]
+    #[repr(transparent)]
+    pub struct IoSlice<'a> {
+        vec: &'a [u8],
+    }
+    impl<'a> IoSlice<'a> {
+        pub fn new(buf: &'a [u8]) -> IoSlice<'a> { IoSlice { vec: buf } }
+        pub fn advance(&mut self, n: usize) { self.vec = &self.vec[n..]; }
+        pub fn as_slice(&self) -> &'a [u8] { self.vec }
+    }
+    impl<'a> crate::ops::Deref for IoSlice<'a> {
+        type Target = [u8];
+        fn deref(&self) -> &[u8] { self.vec }
+    }
+    impl<'a> crate::convert::AsRef<[u8]> for IoSlice<'a> {
+        fn as_ref(&self) -> &[u8] { self.vec }
+    }
+    impl<'a> crate::fmt::Debug for IoSlice<'a> {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            crate::fmt::Debug::fmt(&self.vec, f)
+        }
+    }
+
+    #[repr(transparent)]
+    pub struct IoSliceMut<'a> {
+        vec: &'a mut [u8],
+    }
+    impl<'a> IoSliceMut<'a> {
+        pub fn new(buf: &'a mut [u8]) -> IoSliceMut<'a> { IoSliceMut { vec: buf } }
+        pub fn advance(&mut self, n: usize) {
+            let p = unsafe { self.vec.as_mut_ptr().add(n) };
+            let len = self.vec.len() - n;
+            self.vec = unsafe { crate::slice::from_raw_parts_mut(p, len) };
+        }
+    }
+    impl<'a> crate::ops::Deref for IoSliceMut<'a> {
+        type Target = [u8];
+        fn deref(&self) -> &[u8] { self.vec }
+    }
+    impl<'a> crate::ops::DerefMut for IoSliceMut<'a> {
+        fn deref_mut(&mut self) -> &mut [u8] { self.vec }
+    }
+    impl<'a> crate::convert::AsRef<[u8]> for IoSliceMut<'a> {
+        fn as_ref(&self) -> &[u8] { self.vec }
+    }
+    impl<'a> crate::convert::AsMut<[u8]> for IoSliceMut<'a> {
+        fn as_mut(&mut self) -> &mut [u8] { self.vec }
+    }
+    impl<'a> crate::fmt::Debug for IoSliceMut<'a> {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            crate::fmt::Debug::fmt(&self.vec, f)
+        }
     }
 
     impl crate::convert::From<ErrorKind> for Error {
-        fn from(kind: ErrorKind) -> Error { Error::from(kind) }
+        fn from(kind: ErrorKind) -> Error {
+            Error {
+                kind_: kind,
+                msg_: String::new(),
+                inner_: Option::None,
+                os_code_: Option::None,
+            }
+        }
     }
     impl crate::fmt::Display for Error {
         fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
@@ -480,6 +570,12 @@ pub mod io {
         fn write(&mut self, buf: &[u8]) -> Result<usize> { stdout().write(buf) }
         fn flush(&mut self) -> Result<()> { CoreResult::Ok(()) }
     }
+    impl crate::os::fd::AsFd for Stdout {
+        fn as_fd(&self) -> crate::os::fd::BorrowedFd { unsafe { crate::os::fd::BorrowedFd::borrow_raw(1) } }
+    }
+    impl crate::os::fd::AsFd for StdoutLock {
+        fn as_fd(&self) -> crate::os::fd::BorrowedFd { unsafe { crate::os::fd::BorrowedFd::borrow_raw(1) } }
+    }
 
     pub struct Stderr;
     pub struct StderrLock;
@@ -498,14 +594,33 @@ pub mod io {
         fn write(&mut self, buf: &[u8]) -> Result<usize> { stderr().write(buf) }
         fn flush(&mut self) -> Result<()> { CoreResult::Ok(()) }
     }
+    impl crate::os::fd::AsFd for Stderr {
+        fn as_fd(&self) -> crate::os::fd::BorrowedFd { unsafe { crate::os::fd::BorrowedFd::borrow_raw(2) } }
+    }
+    impl crate::os::fd::AsFd for StderrLock {
+        fn as_fd(&self) -> crate::os::fd::BorrowedFd { unsafe { crate::os::fd::BorrowedFd::borrow_raw(2) } }
+    }
 
     pub struct Stdin;
+    pub struct StdinLock;
     pub fn stdin() -> Stdin { Stdin }
+    impl Stdin {
+        pub fn lock(&self) -> StdinLock { StdinLock }
+    }
     impl Read for Stdin {
         fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
             let n = unsafe { read(0, buf.as_mut_ptr(), buf.len()) };
             if n < 0 { CoreResult::Err(Error::from(ErrorKind::Other)) } else { CoreResult::Ok(n as usize) }
         }
+    }
+    impl Read for StdinLock {
+        fn read(&mut self, buf: &mut [u8]) -> Result<usize> { stdin().read(buf) }
+    }
+    impl crate::os::fd::AsFd for Stdin {
+        fn as_fd(&self) -> crate::os::fd::BorrowedFd { unsafe { crate::os::fd::BorrowedFd::borrow_raw(0) } }
+    }
+    impl crate::os::fd::AsFd for StdinLock {
+        fn as_fd(&self) -> crate::os::fd::BorrowedFd { unsafe { crate::os::fd::BorrowedFd::borrow_raw(0) } }
     }
 
     pub fn copy<R: Read, W: Write>(reader: &mut R, writer: &mut W) -> Result<u64> {
@@ -552,6 +667,127 @@ pub mod path {
             crate::fmt::Debug::fmt(&self.path.as_str(), f)
         }
     }
+
+    #[derive(Copy, Clone, PartialEq, Eq, Debug)]
+    pub enum Component<'a> {
+        RootDir,
+        CurDir,
+        ParentDir,
+        Normal(&'a OsStr),
+    }
+
+    impl<'a> Component<'a> {
+        pub fn as_os_str(&self) -> &'a OsStr {
+            match self {
+                Component::RootDir => OsStr::from_str("/"),
+                Component::CurDir => OsStr::from_str("."),
+                Component::ParentDir => OsStr::from_str(".."),
+                Component::Normal(s) => *s,
+            }
+        }
+    }
+
+    #[derive(Clone)]
+    pub struct Components<'a> {
+        path: &'a str,
+        front_root: bool,
+        has_root: bool,
+        front_cur: bool,
+    }
+
+    impl<'a> Components<'a> {
+        pub fn as_path(&self) -> &'a Path {
+            Path::from_str(self.path)
+        }
+    }
+
+    impl<'a> crate::iter::Iterator for Components<'a> {
+        type Item = Component<'a>;
+        fn next(&mut self) -> Option<Component<'a>> {
+            if self.front_root {
+                self.front_root = false;
+                return Option::Some(Component::RootDir);
+            }
+            if self.front_cur {
+                self.front_cur = false;
+                return Option::Some(Component::CurDir);
+            }
+            loop {
+                let bs = self.path.as_bytes();
+                let mut i: usize = 0;
+                while i < bs.len() && bs[i] == b'/' {
+                    i += 1;
+                }
+                self.path = &self.path[i..];
+                if self.path.is_empty() {
+                    return Option::None;
+                }
+                let bs = self.path.as_bytes();
+                let mut end: usize = 0;
+                while end < bs.len() && bs[end] != b'/' {
+                    end += 1;
+                }
+                let seg = &self.path[..end];
+                self.path = &self.path[end..];
+                if seg == "." {
+                    continue;
+                }
+                if seg == ".." {
+                    return Option::Some(Component::ParentDir);
+                }
+                return Option::Some(Component::Normal(OsStr::from_str(seg)));
+            }
+        }
+    }
+
+    impl<'a> crate::iter::DoubleEndedIterator for Components<'a> {
+        fn next_back(&mut self) -> Option<Component<'a>> {
+            loop {
+                let bs = self.path.as_bytes();
+                let mut end = bs.len();
+                while end > 0 && bs[end - 1] == b'/' {
+                    end -= 1;
+                }
+                self.path = &self.path[..end];
+                if self.path.is_empty() {
+                    if self.front_cur {
+                        self.front_cur = false;
+                        return Option::Some(Component::CurDir);
+                    }
+                    if self.front_root {
+                        self.front_root = false;
+                        return Option::Some(Component::RootDir);
+                    }
+                    return Option::None;
+                }
+                let bs = self.path.as_bytes();
+                let mut start = bs.len();
+                while start > 0 && bs[start - 1] != b'/' {
+                    start -= 1;
+                }
+                let seg = &self.path[start..];
+                self.path = &self.path[..start];
+                if seg == "." {
+                    continue;
+                }
+                if seg == ".." {
+                    return Option::Some(Component::ParentDir);
+                }
+                return Option::Some(Component::Normal(OsStr::from_str(seg)));
+            }
+        }
+    }
+
+    #[derive(Copy, Clone, PartialEq, Eq, Debug)]
+    pub struct StripPrefixError {
+        _priv: (),
+    }
+    impl crate::fmt::Display for StripPrefixError {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            f.write_str("prefix not found")
+        }
+    }
+    impl crate::error::Error for StripPrefixError {}
 
     impl Path {
         pub fn new<S: crate::convert::AsRef<OsStr>>(s: &S) -> &Path {
@@ -666,6 +902,107 @@ pub mod path {
         pub fn exists(&self) -> bool {
             crate::fs::exists(self)
         }
+        pub fn is_dir(&self) -> bool {
+            match crate::fs::metadata(self) {
+                crate::result::Result::Ok(m) => m.is_dir(),
+                crate::result::Result::Err(_) => false,
+            }
+        }
+        pub fn is_file(&self) -> bool {
+            match crate::fs::metadata(self) {
+                crate::result::Result::Ok(m) => m.is_file(),
+                crate::result::Result::Err(_) => false,
+            }
+        }
+        pub fn components(&self) -> Components<'_> {
+            let s = self.as_str();
+            let bs = s.as_bytes();
+            let has_root = !bs.is_empty() && bs[0] == b'/';
+            let mut rest = s;
+            if has_root {
+                let mut i: usize = 0;
+                while i < bs.len() && bs[i] == b'/' {
+                    i += 1;
+                }
+                rest = &s[i..];
+            }
+            let front_cur = !has_root && (rest == "." || rest.starts_with("./"));
+            if front_cur {
+                rest = if rest.len() > 1 { &rest[2..] } else { "" };
+            }
+            Components {
+                path: rest,
+                front_root: has_root,
+                has_root,
+                front_cur,
+            }
+        }
+        pub fn strip_prefix<P: crate::convert::AsRef<Path>>(&self, base: P) -> crate::result::Result<&Path, StripPrefixError> {
+            let b_str = <P as crate::convert::AsRef<Path>>::as_ref(&base).as_str();
+            let s = self.as_str();
+            let mut b_trim = b_str;
+            while b_trim.len() > 1 && b_trim.ends_with("/") {
+                b_trim = &b_trim[..b_trim.len() - 1];
+            }
+            if b_trim.is_empty() {
+                return crate::result::Result::Ok(self);
+            }
+            if s == b_trim {
+                return crate::result::Result::Ok(Path::new(""));
+            }
+            if b_trim == "/" {
+                if s.starts_with("/") {
+                    let mut rest = &s[1..];
+                    while rest.starts_with("/") {
+                        rest = &rest[1..];
+                    }
+                    return crate::result::Result::Ok(Path::new(rest));
+                }
+                return crate::result::Result::Err(StripPrefixError { _priv: () });
+            }
+            if s.starts_with(b_trim) {
+                let tail = &s[b_trim.len()..];
+                if tail.starts_with("/") {
+                    let mut rest = &tail[1..];
+                    while rest.starts_with("/") {
+                        rest = &rest[1..];
+                    }
+                    return crate::result::Result::Ok(Path::new(rest));
+                }
+            }
+            crate::result::Result::Err(StripPrefixError { _priv: () })
+        }
+        pub fn with_file_name<S: crate::convert::AsRef<OsStr>>(&self, file_name: S) -> PathBuf {
+            let mut pb = self.to_path_buf();
+            pb.set_file_name(file_name);
+            pb
+        }
+        pub fn starts_with<P: crate::convert::AsRef<Path>>(&self, base: P) -> bool {
+            let mut a = self.components();
+            let mut b = <P as crate::convert::AsRef<Path>>::as_ref(&base).components();
+            loop {
+                match b.next() {
+                    Option::None => return true,
+                    Option::Some(bc) => match a.next() {
+                        Option::Some(ac) if ac == bc => {}
+                        _ => return false,
+                    },
+                }
+            }
+        }
+        pub fn ends_with<P: crate::convert::AsRef<Path>>(&self, child: P) -> bool {
+            let mut a = self.components();
+            let mut b = <P as crate::convert::AsRef<Path>>::as_ref(&child).components();
+            loop {
+                match b.next_back() {
+                    Option::None => return true,
+                    Option::Some(bc) => match a.next_back() {
+                        Option::Some(ac) if ac == bc => {}
+                        _ => return false,
+                    },
+                }
+            }
+        }
     }
 
     impl crate::cmp::PartialEq for Path {
@@ -761,6 +1098,13 @@ pub mod path {
                 Option::None => false,
             }
         }
+        pub fn set_file_name<S: crate::convert::AsRef<OsStr>>(&mut self, file_name: S) {
+            if self.as_path().file_name().is_some() {
+                let _ = self.pop();
+            }
+            let os = <S as crate::convert::AsRef<OsStr>>::as_ref(&file_name);
+            self.push(os.to_str().unwrap_or(""));
+        }
         pub fn set_extension(&mut self, extension: &str) -> bool {
             let s = self.inner.as_str();
             let bs = s.as_bytes();
@@ -831,6 +1175,164 @@ pub mod path {
     impl crate::convert::From<&PathBuf> for PathBuf {
         fn from(p: &PathBuf) -> PathBuf { p.clone() }
     }
+    impl crate::convert::From<crate::sync::Arc<OsStr>> for PathBuf {
+        fn from(s: crate::sync::Arc<OsStr>) -> PathBuf {
+            PathBuf { inner: String::from((*s).to_str().unwrap_or("")) }
+        }
+    }
+    impl crate::convert::From<&crate::sync::Arc<OsStr>> for PathBuf {
+        fn from(s: &crate::sync::Arc<OsStr>) -> PathBuf {
+            PathBuf { inner: String::from((**s).to_str().unwrap_or("")) }
+        }
+    }
+    impl<T: crate::convert::AsRef<OsStr> + ?Sized> crate::convert::From<&T> for PathBuf {
+        fn from(s: &T) -> PathBuf {
+            let os = <T as crate::convert::AsRef<OsStr>>::as_ref(s);
+            PathBuf { inner: String::from(os.to_str().unwrap_or("")) }
+        }
+    }
+    impl crate::convert::AsRef<Path> for crate::borrow::Cow<Path> {
+        fn as_ref(&self) -> &Path {
+            match self {
+                crate::borrow::Cow::Borrowed(p) => p,
+                crate::borrow::Cow::Owned(p) => p.as_path(),
+            }
+        }
+    }
+    impl crate::convert::AsRef<OsStr> for crate::borrow::Cow<Path> {
+        fn as_ref(&self) -> &OsStr {
+            match self {
+                crate::borrow::Cow::Borrowed(p) => p.as_os_str(),
+                crate::borrow::Cow::Owned(p) => p.as_os_str(),
+            }
+        }
+    }
+    impl crate::convert::From<&Path> for crate::boxed::Box<Path> {
+        fn from(p: &Path) -> crate::boxed::Box<Path> {
+            let bs = p.as_str().as_bytes();
+            let len = bs.len();
+            let raw = unsafe { crate::alloc::malloc(if len == 0 { 1 } else { len }) };
+            unsafe {
+                if len > 0 {
+                    crate::alloc::memcpy(raw, bs.as_ptr(), len);
+                }
+                let fat = crate::ptr::slice_from_raw_parts_mut(raw, len);
+                crate::boxed::Box { __ptr: crate::mem::transmute::<*mut [u8], *mut Path>(fat) }
+            }
+        }
+    }
+    impl crate::convert::From<PathBuf> for crate::boxed::Box<Path> {
+        fn from(p: PathBuf) -> crate::boxed::Box<Path> {
+            <crate::boxed::Box<Path> as crate::convert::From<&Path>>::from(p.as_path())
+        }
+    }
+    impl crate::default::Default for &Path {
+        fn default() -> &'static Path { Path::new("") }
+    }
+    impl crate::cmp::PartialEq<Path> for PathBuf {
+        fn eq(&self, other: &Path) -> bool { self.as_path() == other }
+    }
+    impl crate::cmp::PartialEq<&Path> for PathBuf {
+        fn eq(&self, other: &&Path) -> bool { self.as_path() == *other }
+    }
+    impl crate::cmp::PartialEq<PathBuf> for Path {
+        fn eq(&self, other: &PathBuf) -> bool { self == other.as_path() }
+    }
+    impl crate::cmp::PartialEq<PathBuf> for &Path {
+        fn eq(&self, other: &PathBuf) -> bool { *self == other.as_path() }
+    }
+    impl crate::default::Default for crate::borrow::Cow<Path> {
+        fn default() -> crate::borrow::Cow<Path> { crate::borrow::Cow::Borrowed(Path::new("")) }
+    }
+    impl crate::default::Default for crate::boxed::Box<Path> {
+        fn default() -> crate::boxed::Box<Path> {
+            <crate::boxed::Box<Path> as crate::convert::From<&Path>>::from(Path::new(""))
+        }
+    }
+    impl crate::clone::Clone for crate::boxed::Box<Path> {
+        fn clone(&self) -> crate::boxed::Box<Path> {
+            <crate::boxed::Box<Path> as crate::convert::From<&Path>>::from(&**self)
+        }
+    }
+    impl crate::convert::From<crate::boxed::Box<Path>> for PathBuf {
+        fn from(p: crate::boxed::Box<Path>) -> PathBuf { (*p).to_path_buf() }
+    }
+    impl crate::convert::From<crate::sync::Arc<Path>> for PathBuf {
+        fn from(p: crate::sync::Arc<Path>) -> PathBuf { (*p).to_path_buf() }
+    }
+    impl crate::convert::From<&crate::sync::Arc<Path>> for PathBuf {
+        fn from(p: &crate::sync::Arc<Path>) -> PathBuf { (**p).to_path_buf() }
+    }
+    impl crate::convert::From<crate::borrow::Cow<Path>> for PathBuf {
+        fn from(p: crate::borrow::Cow<Path>) -> PathBuf {
+            match p {
+                crate::borrow::Cow::Borrowed(b) => b.to_path_buf(),
+                crate::borrow::Cow::Owned(o) => o,
+            }
+        }
+    }
+    impl crate::convert::From<crate::boxed::Box<OsStr>> for PathBuf {
+        fn from(s: crate::boxed::Box<OsStr>) -> PathBuf { Path::new(&*s).to_path_buf() }
+    }
+    impl crate::convert::From<crate::borrow::Cow<OsStr>> for PathBuf {
+        fn from(s: crate::borrow::Cow<OsStr>) -> PathBuf {
+            match s {
+                crate::borrow::Cow::Borrowed(b) => Path::new(b).to_path_buf(),
+                crate::borrow::Cow::Owned(o) => PathBuf::from(o),
+            }
+        }
+    }
+    impl crate::convert::From<crate::boxed::Box<str>> for PathBuf {
+        fn from(s: crate::boxed::Box<str>) -> PathBuf { PathBuf::from(&*s) }
+    }
+    impl crate::convert::From<crate::borrow::Cow<str>> for PathBuf {
+        fn from(s: crate::borrow::Cow<str>) -> PathBuf {
+            match s {
+                crate::borrow::Cow::Borrowed(b) => PathBuf::from(b),
+                crate::borrow::Cow::Owned(o) => PathBuf::from(o),
+            }
+        }
+    }
+    impl crate::convert::From<PathBuf> for OsString {
+        fn from(p: PathBuf) -> OsString { p.into_os_string() }
+    }
+    impl crate::convert::From<&Path> for OsString {
+        fn from(p: &Path) -> OsString { p.as_os_str().to_os_string() }
+    }
+    impl crate::convert::From<crate::boxed::Box<Path>> for OsString {
+        fn from(p: crate::boxed::Box<Path>) -> OsString { (*p).as_os_str().to_os_string() }
+    }
+    impl crate::convert::From<crate::sync::Arc<Path>> for OsString {
+        fn from(p: crate::sync::Arc<Path>) -> OsString { (*p).as_os_str().to_os_string() }
+    }
+    impl crate::convert::From<crate::borrow::Cow<Path>> for OsString {
+        fn from(p: crate::borrow::Cow<Path>) -> OsString {
+            match p {
+                crate::borrow::Cow::Borrowed(b) => b.as_os_str().to_os_string(),
+                crate::borrow::Cow::Owned(o) => o.into_os_string(),
+            }
+        }
+    }
+    impl crate::convert::From<&Path> for crate::sync::Arc<Path> {
+        fn from(p: &Path) -> crate::sync::Arc<Path> {
+            let bs = p.as_str().as_bytes();
+            let len = bs.len();
+            let raw = unsafe { crate::alloc::malloc(8 + len) };
+            unsafe {
+                *(raw as *mut usize) = 1usize;
+                if len > 0 {
+                    crate::alloc::memcpy(((raw as usize) + 8) as *mut u8, bs.as_ptr(), len);
+                }
+                let fat = crate::ptr::slice_from_raw_parts(raw as *const u8, len);
+                crate::sync::Arc { __arc_ptr: crate::mem::transmute::<*const [u8], *mut crate::sync::ArcInner<Path>>(fat) }
+            }
+        }
+    }
+    impl crate::convert::From<PathBuf> for crate::sync::Arc<Path> {
+        fn from(p: PathBuf) -> crate::sync::Arc<Path> {
+            <crate::sync::Arc<Path> as crate::convert::From<&Path>>::from(p.as_path())
+        }
+    }
     impl crate::fmt::Debug for PathBuf {
         fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
             crate::fmt::Debug::fmt(&self.inner, f)
@@ -852,12 +1354,33 @@ pub mod fs {
         fn fwrite(ptr: *const u8, size: usize, nmemb: usize, stream: *mut u8) -> usize;
         fn fclose(stream: *mut u8) -> i32;
         fn fflush(stream: *mut u8) -> i32;
+        fn fileno(stream: *mut u8) -> i32;
         fn fseek(stream: *mut u8, offset: isize, whence: i32) -> i32;
         fn ftell(stream: *mut u8) -> isize;
         fn remove(path: *const i8) -> i32;
         fn rmdir(path: *const i8) -> i32;
         fn access(path: *const i8, mode: i32) -> i32;
         fn mkdir(path: *const i8, mode: u32) -> i32;
+        fn link(oldpath: *const i8, newpath: *const i8) -> i32;
+    }
+
+    pub fn hard_link<P: crate::convert::AsRef<Path>, Q: crate::convert::AsRef<Path>>(
+        original: P,
+        link_path: Q,
+    ) -> Result<()> {
+        let orig_s = <P as crate::convert::AsRef<Path>>::as_ref(&original).as_str();
+        let link_s = <Q as crate::convert::AsRef<Path>>::as_ref(&link_path).as_str();
+        let Ok(c_orig) = CString::new(orig_s) else {
+            return CoreResult::Err(Error::from(ErrorKind::InvalidInput));
+        };
+        let Ok(c_link) = CString::new(link_s) else {
+            return CoreResult::Err(Error::from(ErrorKind::InvalidInput));
+        };
+        if unsafe { link(c_orig.as_ptr(), c_link.as_ptr()) } == 0 {
+            CoreResult::Ok(())
+        } else {
+            CoreResult::Err(Error::from(ErrorKind::Other))
+        }
     }
 
     pub struct Permissions {
@@ -896,7 +1419,17 @@ pub mod fs {
         fp: *mut u8,
     }
 
+    impl crate::os::fd::AsFd for File {
+        fn as_fd(&self) -> crate::os::fd::BorrowedFd {
+            let fd = if (self.fp as usize) == 0 { -1 } else { unsafe { fileno(self.fp) } };
+            unsafe { crate::os::fd::BorrowedFd::borrow_raw(fd) }
+        }
+    }
+
     impl File {
+        pub(crate) fn from_raw_fd_stub() -> File {
+            File { fp: 0 as *mut u8 }
+        }
         fn open_mode<P: crate::convert::AsRef<Path>>(path: P, mode: &str) -> Result<File> {
             let p_cstr = match CString::new(<P as crate::convert::AsRef<Path>>::as_ref(&path).as_str().as_bytes()) {
                 CoreResult::Ok(c) => c,
@@ -973,20 +1506,32 @@ pub mod fs {
         append_: bool,
         truncate_: bool,
         create_: bool,
+        create_new_: bool,
     }
     impl OpenOptions {
         pub fn new() -> OpenOptions {
-            OpenOptions { read_: false, write_: false, append_: false, truncate_: false, create_: false }
+            OpenOptions {
+                read_: false,
+                write_: false,
+                append_: false,
+                truncate_: false,
+                create_: false,
+                create_new_: false,
+            }
         }
         pub fn read(&mut self, read: bool) -> &mut OpenOptions { self.read_ = read; self }
         pub fn write(&mut self, write: bool) -> &mut OpenOptions { self.write_ = write; self }
         pub fn append(&mut self, append: bool) -> &mut OpenOptions { self.append_ = append; self }
         pub fn truncate(&mut self, truncate: bool) -> &mut OpenOptions { self.truncate_ = truncate; self }
         pub fn create(&mut self, create: bool) -> &mut OpenOptions { self.create_ = create; self }
+        pub fn create_new(&mut self, create_new: bool) -> &mut OpenOptions { self.create_new_ = create_new; self }
         pub fn open<P: crate::convert::AsRef<Path>>(&self, path: P) -> Result<File> {
+            if self.create_new_ && exists(&path) {
+                return CoreResult::Err(Error::from(ErrorKind::AlreadyExists));
+            }
             let mode = if self.append_ {
                 if self.read_ { "a+b" } else { "ab" }
-            } else if self.write_ && self.truncate_ {
+            } else if (self.write_ && self.truncate_) || self.create_new_ {
                 if self.read_ { "w+b" } else { "wb" }
             } else if self.write_ {
                 if self.read_ { "r+b" } else { "wb" }
@@ -1040,6 +1585,29 @@ pub mod fs {
         }
     }
 
+    pub fn create_dir_all<P: crate::convert::AsRef<Path>>(path: P) -> Result<()> {
+        let s = <P as crate::convert::AsRef<Path>>::as_ref(&path).as_str();
+        if s.is_empty() || exists(s) {
+            return CoreResult::Ok(());
+        }
+        let bs = s.as_bytes();
+        let mut i: usize = 1;
+        while i <= bs.len() {
+            if i == bs.len() || bs[i] == b'/' {
+                let prefix = &s[..i];
+                if !prefix.is_empty() && !exists(prefix) {
+                    let _ = create_dir(prefix);
+                }
+            }
+            i += 1;
+        }
+        if exists(s) {
+            CoreResult::Ok(())
+        } else {
+            CoreResult::Err(Error::from(ErrorKind::Other))
+        }
+    }
+
     pub fn remove_dir<P: crate::convert::AsRef<Path>>(path: P) -> Result<()> {
         let c = match CString::new(<P as crate::convert::AsRef<Path>>::as_ref(&path).as_str().as_bytes()) {
             CoreResult::Ok(c) => c,
@@ -1054,6 +1622,13 @@ pub mod fs {
 
     pub fn remove_dir_all<P: crate::convert::AsRef<Path>>(path: P) -> Result<()> {
         remove_dir(path)
+    }
+
+    pub fn copy<P: crate::convert::AsRef<Path>, Q: crate::convert::AsRef<Path>>(from: P, to: Q) -> Result<u64> {
+        let data = read(from)?;
+        let len = data.len() as u64;
+        write(to, &data)?;
+        CoreResult::Ok(len)
     }
 
     pub fn exists<P: crate::convert::AsRef<Path>>(path: P) -> bool {

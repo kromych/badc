@@ -7,22 +7,27 @@ pub mod clone {
     }
 
     impl Clone for () { fn clone(&self) -> () { () } }
-    impl<A: Clone> Clone for (A,) {
-        fn clone(&self) -> (A,) { (Clone::clone(&self.0),) }
+    macro_rules! impl_clone_tuple {
+        ($($t:ident : $i:tt),+) => {
+            impl<$($t: Clone),+> Clone for ($($t,)+) {
+                fn clone(&self) -> ($($t,)+) {
+                    ($(Clone::clone(&self.$i),)+)
+                }
+            }
+        };
     }
-    impl<A: Clone, B: Clone> Clone for (A, B) {
-        fn clone(&self) -> (A, B) { (Clone::clone(&self.0), Clone::clone(&self.1)) }
-    }
-    impl<A: Clone, B: Clone, C: Clone> Clone for (A, B, C) {
-        fn clone(&self) -> (A, B, C) {
-            (Clone::clone(&self.0), Clone::clone(&self.1), Clone::clone(&self.2))
-        }
-    }
-    impl<A: Clone, B: Clone, C: Clone, D: Clone> Clone for (A, B, C, D) {
-        fn clone(&self) -> (A, B, C, D) {
-            (Clone::clone(&self.0), Clone::clone(&self.1), Clone::clone(&self.2), Clone::clone(&self.3))
-        }
-    }
+    impl_clone_tuple!(A: 0);
+    impl_clone_tuple!(A: 0, B: 1);
+    impl_clone_tuple!(A: 0, B: 1, C: 2);
+    impl_clone_tuple!(A: 0, B: 1, C: 2, D: 3);
+    impl_clone_tuple!(A: 0, B: 1, C: 2, D: 3, E: 4);
+    impl_clone_tuple!(A: 0, B: 1, C: 2, D: 3, E: 4, F: 5);
+    impl_clone_tuple!(A: 0, B: 1, C: 2, D: 3, E: 4, F: 5, G: 6);
+    impl_clone_tuple!(A: 0, B: 1, C: 2, D: 3, E: 4, F: 5, G: 6, H: 7);
+    impl_clone_tuple!(A: 0, B: 1, C: 2, D: 3, E: 4, F: 5, G: 6, H: 7, I: 8);
+    impl_clone_tuple!(A: 0, B: 1, C: 2, D: 3, E: 4, F: 5, G: 6, H: 7, I: 8, J: 9);
+    impl_clone_tuple!(A: 0, B: 1, C: 2, D: 3, E: 4, F: 5, G: 6, H: 7, I: 8, J: 9, K: 10);
+    impl_clone_tuple!(A: 0, B: 1, C: 2, D: 3, E: 4, F: 5, G: 6, H: 7, I: 8, J: 9, K: 10, L: 11);
     impl Clone for bool { fn clone(&self) -> bool { *self } }
     impl Clone for char { fn clone(&self) -> char { *self } }
     impl Clone for i8 { fn clone(&self) -> i8 { *self } }
@@ -70,11 +75,6 @@ pub mod clone {
             }
         }
     }
-    impl<T: Clone> Clone for crate::boxed::Box<T> {
-        fn clone(&self) -> crate::boxed::Box<T> {
-            crate::boxed::Box::new(Clone::clone(&**self))
-        }
-    }
     impl Clone for crate::boxed::Box<str> {
         fn clone(&self) -> crate::boxed::Box<str> {
             let s: &str = self;
@@ -84,13 +84,18 @@ pub mod clone {
     impl<T: Clone> Clone for crate::boxed::Box<[T]> {
         fn clone(&self) -> crate::boxed::Box<[T]> {
             let sl: &[T] = self;
-            let mut v = crate::vec::Vec::with_capacity(sl.len());
+            let mut v: crate::vec::Vec<T> = crate::vec::Vec::with_capacity(sl.len());
             let mut i: usize = 0;
             while i < sl.len() {
                 v.push(Clone::clone(&sl[i]));
                 i += 1;
             }
             v.into_boxed_slice()
+        }
+    }
+    impl<T: Clone> Clone for crate::boxed::Box<T> {
+        fn clone(&self) -> crate::boxed::Box<T> {
+            crate::boxed::Box::new(Clone::clone(&**self))
         }
     }
 }
@@ -123,6 +128,8 @@ pub mod default {
     impl Default for f32 { fn default() -> f32 { 0.0 } }
     impl Default for f64 { fn default() -> f64 { 0.0 } }
     impl Default for &str { fn default() -> &str { "" } }
+    impl<T> Default for &[T] { fn default() -> &[T] { &[] } }
+    impl<T> Default for &mut [T] { fn default() -> &mut [T] { &mut [] } }
     impl<T> Default for crate::option::Option<T> {
         fn default() -> crate::option::Option<T> {
             crate::option::Option::None
@@ -216,14 +223,61 @@ pub mod convert {
         fn into(self) -> T;
     }
 
+    impl<T, U> Into<U> for T where U: From<T> {
+        fn into(self) -> U {
+            <U as From<T>>::from(self)
+        }
+    }
+
+    macro_rules! impl_from_tuple_array {
+        ($n:expr; $($v:ident : $t:ident),+) => {
+            impl<T> From<($($t,)+)> for [T; $n] {
+                fn from(($($v,)+): ($($t,)+)) -> [T; $n] {
+                    [$($v,)+]
+                }
+            }
+            impl<T> From<[T; $n]> for ($($t,)+) {
+                fn from([$($v,)+]: [T; $n]) -> ($($t,)+) {
+                    ($($v,)+)
+                }
+            }
+        };
+    }
+    impl_from_tuple_array!(1; a: T);
+    impl_from_tuple_array!(2; a: T, b: T);
+    impl_from_tuple_array!(3; a: T, b: T, c: T);
+    impl_from_tuple_array!(4; a: T, b: T, c: T, d: T);
+    impl_from_tuple_array!(5; a: T, b: T, c: T, d: T, e: T);
+    impl_from_tuple_array!(6; a: T, b: T, c: T, d: T, e: T, f: T);
+    impl_from_tuple_array!(7; a: T, b: T, c: T, d: T, e: T, f: T, g: T);
+    impl_from_tuple_array!(8; a: T, b: T, c: T, d: T, e: T, f: T, g: T, h: T);
+    impl_from_tuple_array!(9; a: T, b: T, c: T, d: T, e: T, f: T, g: T, h: T, i: T);
+    impl_from_tuple_array!(10; a: T, b: T, c: T, d: T, e: T, f: T, g: T, h: T, i: T, j: T);
+    impl_from_tuple_array!(11; a: T, b: T, c: T, d: T, e: T, f: T, g: T, h: T, i: T, j: T, k: T);
+    impl_from_tuple_array!(12; a: T, b: T, c: T, d: T, e: T, f: T, g: T, h: T, i: T, j: T, k: T, l: T);
+
     pub trait TryFrom<T> {
         type Error;
         fn try_from(value: T) -> crate::result::Result<Self, Self::Error>;
     }
 
+    impl<T> TryFrom<T> for T {
+        type Error = Infallible;
+        fn try_from(value: T) -> crate::result::Result<Self, Infallible> {
+            crate::result::Result::Ok(value)
+        }
+    }
+
     pub trait TryInto<T> {
         type Error;
         fn try_into(self) -> crate::result::Result<T, Self::Error>;
+    }
+
+    impl<T, U> TryInto<U> for T where U: TryFrom<T> {
+        type Error = <U as TryFrom<T>>::Error;
+        fn try_into(self) -> crate::result::Result<U, <U as TryFrom<T>>::Error> {
+            <U as TryFrom<T>>::try_from(self)
+        }
     }
 
     pub trait AsRef<T> {
@@ -279,6 +333,16 @@ pub mod convert {
     }
     impl<T, const N: usize> AsMut<[T]> for [T; N] {
         fn as_mut(&mut self) -> &mut [T] { self }
+    }
+    impl<T: ?Sized, U: ?Sized> AsRef<U> for &T where T: AsRef<U> {
+        fn as_ref(&self) -> &U {
+            <T as AsRef<U>>::as_ref(*self)
+        }
+    }
+    impl<T: ?Sized, U: ?Sized> AsRef<U> for &mut T where T: AsRef<U> {
+        fn as_ref(&self) -> &U {
+            <T as AsRef<U>>::as_ref(*self)
+        }
     }
 }
 

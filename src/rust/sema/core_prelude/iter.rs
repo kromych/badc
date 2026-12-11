@@ -9,16 +9,20 @@ pub mod iter {
             (0, Option::None)
         }
 
-        fn map<B, F: FnMut(Self::Item) -> B>(self, f: F) -> Map<Self, F, B> {
-            Map { iter: self, f, __m: crate::marker::PhantomData }
+        fn map<B, F: FnMut(Self::Item) -> B>(self, f: F) -> Map<Self, F> {
+            Map { iter: self, f }
+        }
+
+        fn inspect<F: FnMut(&Self::Item)>(self, f: F) -> Inspect<Self, F> {
+            Inspect { iter: self, f }
         }
 
         fn filter<P: FnMut(&Self::Item) -> bool>(self, predicate: P) -> Filter<Self, P> {
             Filter { iter: self, predicate }
         }
 
-        fn filter_map<B, F: FnMut(Self::Item) -> Option<B>>(self, f: F) -> FilterMap<Self, F, B> {
-            FilterMap { iter: self, f, __m: crate::marker::PhantomData }
+        fn filter_map<B, F: FnMut(Self::Item) -> Option<B>>(self, f: F) -> FilterMap<Self, F> {
+            FilterMap { iter: self, f }
         }
 
         fn flatten(self) -> Flatten<Self, <Self::Item as IntoIterator>::IntoIter>
@@ -28,7 +32,7 @@ pub mod iter {
             Flatten { iter: self, frontiter: Option::None }
         }
 
-        fn flat_map<U: IntoIterator, F: FnMut(Self::Item) -> U>(self, f: F) -> Flatten<Map<Self, F, U>, U::IntoIter> {
+        fn flat_map<U: IntoIterator, F: FnMut(Self::Item) -> U>(self, f: F) -> Flatten<Map<Self, F>, U::IntoIter> {
             Flatten { iter: self.map(f), frontiter: Option::None }
         }
 
@@ -204,12 +208,12 @@ pub mod iter {
             P::product(self)
         }
 
-        fn cloned<T: crate::clone::Clone>(self) -> Cloned<Self, T> {
-            Cloned { iter: self, __m: crate::marker::PhantomData }
+        fn cloned(self) -> Cloned<Self> {
+            Cloned { iter: self }
         }
 
-        fn copied<T: crate::marker::Copy>(self) -> Copied<Self, T> {
-            Copied { iter: self, __m: crate::marker::PhantomData }
+        fn copied(self) -> Copied<Self> {
+            Copied { iter: self }
         }
 
         fn by_ref(&mut self) -> &mut Self {
@@ -255,6 +259,64 @@ pub mod iter {
             while let Option::Some(x) = self.next() {
                 if crate::cmp::Ord::cmp(&x, &best).is_lt() {
                     best = x;
+                }
+            }
+            Option::Some(best)
+        }
+
+        fn max_by<F: FnMut(&Self::Item, &Self::Item) -> crate::cmp::Ordering>(mut self, mut compare: F) -> Option<Self::Item> {
+            let mut best = match self.next() {
+                Option::Some(v) => v,
+                Option::None => return Option::None,
+            };
+            while let Option::Some(x) = self.next() {
+                if compare(&x, &best).is_ge() {
+                    best = x;
+                }
+            }
+            Option::Some(best)
+        }
+
+        fn min_by<F: FnMut(&Self::Item, &Self::Item) -> crate::cmp::Ordering>(mut self, mut compare: F) -> Option<Self::Item> {
+            let mut best = match self.next() {
+                Option::Some(v) => v,
+                Option::None => return Option::None,
+            };
+            while let Option::Some(x) = self.next() {
+                if compare(&x, &best).is_lt() {
+                    best = x;
+                }
+            }
+            Option::Some(best)
+        }
+
+        fn max_by_key<B: crate::cmp::Ord, F: FnMut(&Self::Item) -> B>(mut self, mut f: F) -> Option<Self::Item> {
+            let mut best = match self.next() {
+                Option::Some(v) => v,
+                Option::None => return Option::None,
+            };
+            let mut best_k = f(&best);
+            while let Option::Some(x) = self.next() {
+                let k = f(&x);
+                if crate::cmp::Ord::cmp(&k, &best_k).is_ge() {
+                    best = x;
+                    best_k = k;
+                }
+            }
+            Option::Some(best)
+        }
+
+        fn min_by_key<B: crate::cmp::Ord, F: FnMut(&Self::Item) -> B>(mut self, mut f: F) -> Option<Self::Item> {
+            let mut best = match self.next() {
+                Option::Some(v) => v,
+                Option::None => return Option::None,
+            };
+            let mut best_k = f(&best);
+            while let Option::Some(x) = self.next() {
+                let k = f(&x);
+                if crate::cmp::Ord::cmp(&k, &best_k).is_lt() {
+                    best = x;
+                    best_k = k;
                 }
             }
             Option::Some(best)
@@ -382,21 +444,19 @@ pub mod iter {
         }
     }
 
-    pub struct Cloned<I, T> {
+    pub struct Cloned<I> {
         pub iter: I,
-        pub __m: crate::marker::PhantomData<T>,
     }
 
-    impl<I: crate::clone::Clone, T> crate::clone::Clone for Cloned<I, T> {
-        fn clone(&self) -> Cloned<I, T> {
+    impl<I: crate::clone::Clone> crate::clone::Clone for Cloned<I> {
+        fn clone(&self) -> Cloned<I> {
             Cloned {
                 iter: <I as crate::clone::Clone>::clone(&self.iter),
-                __m: crate::marker::PhantomData,
             }
         }
     }
 
-    impl<I: Iterator<Item = &T>, T: crate::clone::Clone> Iterator for Cloned<I, T> {
+    impl<I: Iterator<Item = &T>, T: crate::clone::Clone> Iterator for Cloned<I> {
         type Item = T;
         fn next(&mut self) -> Option<T> {
             match self.iter.next() {
@@ -404,29 +464,63 @@ pub mod iter {
                 Option::None => Option::None,
             }
         }
+        fn size_hint(&self) -> (usize, Option<usize>) {
+            self.iter.size_hint()
+        }
     }
 
-    pub struct Copied<I, T> {
-        pub iter: I,
-        pub __m: crate::marker::PhantomData<T>,
-    }
-
-    impl<I: crate::clone::Clone, T> crate::clone::Clone for Copied<I, T> {
-        fn clone(&self) -> Copied<I, T> {
-            Copied {
-                iter: <I as crate::clone::Clone>::clone(&self.iter),
-                __m: crate::marker::PhantomData,
+    impl<I: DoubleEndedIterator + Iterator<Item = &T>, T: crate::clone::Clone> DoubleEndedIterator for Cloned<I> {
+        fn next_back(&mut self) -> Option<T> {
+            match self.iter.next_back() {
+                Option::Some(r) => Option::Some(crate::clone::Clone::clone(r)),
+                Option::None => Option::None,
             }
         }
     }
 
-    impl<I: Iterator<Item = &T>, T: crate::marker::Copy> Iterator for Copied<I, T> {
+    impl<I: ExactSizeIterator + Iterator<Item = &T>, T: crate::clone::Clone> ExactSizeIterator for Cloned<I> {
+        fn len(&self) -> usize {
+            ExactSizeIterator::len(&self.iter)
+        }
+    }
+
+    pub struct Copied<I> {
+        pub iter: I,
+    }
+
+    impl<I: crate::clone::Clone> crate::clone::Clone for Copied<I> {
+        fn clone(&self) -> Copied<I> {
+            Copied {
+                iter: <I as crate::clone::Clone>::clone(&self.iter),
+            }
+        }
+    }
+
+    impl<I: Iterator<Item = &T>, T: crate::marker::Copy> Iterator for Copied<I> {
         type Item = T;
         fn next(&mut self) -> Option<T> {
             match self.iter.next() {
                 Option::Some(r) => Option::Some(*r),
                 Option::None => Option::None,
             }
+        }
+        fn size_hint(&self) -> (usize, Option<usize>) {
+            self.iter.size_hint()
+        }
+    }
+
+    impl<I: DoubleEndedIterator + Iterator<Item = &T>, T: crate::marker::Copy> DoubleEndedIterator for Copied<I> {
+        fn next_back(&mut self) -> Option<T> {
+            match self.iter.next_back() {
+                Option::Some(r) => Option::Some(*r),
+                Option::None => Option::None,
+            }
+        }
+    }
+
+    impl<I: ExactSizeIterator + Iterator<Item = &T>, T: crate::marker::Copy> ExactSizeIterator for Copied<I> {
+        fn len(&self) -> usize {
+            ExactSizeIterator::len(&self.iter)
         }
     }
 
@@ -444,6 +538,34 @@ pub mod iter {
                 Option::Some(Option::Some(v)) => Option::Some(v),
                 _ => Option::None,
             }
+        }
+        pub fn peek_mut(&mut self) -> Option<&mut I::Item> {
+            if self.peeked.is_none() {
+                self.peeked = Option::Some(self.iter.next());
+            }
+            match &mut self.peeked {
+                Option::Some(Option::Some(v)) => Option::Some(v),
+                _ => Option::None,
+            }
+        }
+        pub fn next_if<F: FnOnce(&I::Item) -> bool>(&mut self, func: F) -> Option<I::Item> {
+            match self.next() {
+                Option::Some(matched) => {
+                    if func(&matched) {
+                        Option::Some(matched)
+                    } else {
+                        self.peeked = Option::Some(Option::Some(matched));
+                        Option::None
+                    }
+                }
+                Option::None => Option::None,
+            }
+        }
+        pub fn next_if_eq<T: ?Sized>(&mut self, expected: &T) -> Option<I::Item>
+        where
+            I::Item: crate::cmp::PartialEq<T>,
+        {
+            self.next_if(|next| next == expected)
         }
     }
 
@@ -507,7 +629,8 @@ pub mod iter {
 
     pub trait ExactSizeIterator: Iterator {
         fn len(&self) -> usize {
-            0
+            let (lower, _) = self.size_hint();
+            lower
         }
     }
     impl<I: ExactSizeIterator> ExactSizeIterator for &mut I {
@@ -623,13 +746,69 @@ pub mod iter {
         }
     }
 
-    pub struct Map<I, F, B> {
-        pub iter: I,
-        pub f: F,
-        pub __m: crate::marker::PhantomData<B>,
+    pub struct FromFn<F> {
+        f: F,
     }
 
-    impl<I: Iterator, F: FnMut(I::Item) -> B, B> Iterator for Map<I, F, B> {
+    impl<T, F: FnMut() -> Option<T>> Iterator for FromFn<F> {
+        type Item = T;
+        fn next(&mut self) -> Option<T> {
+            (self.f)()
+        }
+    }
+
+    pub fn from_fn<T, F: FnMut() -> Option<T>>(f: F) -> FromFn<F> {
+        FromFn { f }
+    }
+
+    pub struct Inspect<I, F> {
+        pub iter: I,
+        pub f: F,
+    }
+
+    impl<I: Iterator, F: FnMut(&I::Item)> Iterator for Inspect<I, F> {
+        type Item = I::Item;
+        fn next(&mut self) -> Option<I::Item> {
+            match self.iter.next() {
+                Option::Some(x) => {
+                    (self.f)(&x);
+                    Option::Some(x)
+                }
+                Option::None => Option::None,
+            }
+        }
+        fn size_hint(&self) -> (usize, Option<usize>) {
+            self.iter.size_hint()
+        }
+    }
+
+    impl<I: DoubleEndedIterator, F: FnMut(&I::Item)> DoubleEndedIterator for Inspect<I, F> {
+        fn next_back(&mut self) -> Option<I::Item> {
+            match self.iter.next_back() {
+                Option::Some(x) => {
+                    (self.f)(&x);
+                    Option::Some(x)
+                }
+                Option::None => Option::None,
+            }
+        }
+    }
+
+    pub struct Map<I, F> {
+        pub iter: I,
+        pub f: F,
+    }
+
+    impl<I: crate::clone::Clone, F: crate::clone::Clone> crate::clone::Clone for Map<I, F> {
+        fn clone(&self) -> Map<I, F> {
+            Map {
+                iter: <I as crate::clone::Clone>::clone(&self.iter),
+                f: <F as crate::clone::Clone>::clone(&self.f),
+            }
+        }
+    }
+
+    impl<I: Iterator, F: FnMut(I::Item) -> B, B> Iterator for Map<I, F> {
         type Item = B;
         fn next(&mut self) -> Option<B> {
             match self.iter.next() {
@@ -637,9 +816,12 @@ pub mod iter {
                 Option::None => Option::None,
             }
         }
+        fn size_hint(&self) -> (usize, Option<usize>) {
+            self.iter.size_hint()
+        }
     }
 
-    impl<I: DoubleEndedIterator, F: FnMut(I::Item) -> B, B> DoubleEndedIterator for Map<I, F, B> {
+    impl<I: DoubleEndedIterator, F: FnMut(I::Item) -> B, B> DoubleEndedIterator for Map<I, F> {
         fn next_back(&mut self) -> Option<B> {
             match self.iter.next_back() {
                 Option::Some(x) => Option::Some((self.f)(x)),
@@ -648,9 +830,24 @@ pub mod iter {
         }
     }
 
+    impl<I: ExactSizeIterator, F: FnMut(I::Item) -> B, B> ExactSizeIterator for Map<I, F> {
+        fn len(&self) -> usize {
+            ExactSizeIterator::len(&self.iter)
+        }
+    }
+
     pub struct Filter<I, P> {
         pub iter: I,
         pub predicate: P,
+    }
+
+    impl<I: crate::clone::Clone, P: crate::clone::Clone> crate::clone::Clone for Filter<I, P> {
+        fn clone(&self) -> Filter<I, P> {
+            Filter {
+                iter: <I as crate::clone::Clone>::clone(&self.iter),
+                predicate: <P as crate::clone::Clone>::clone(&self.predicate),
+            }
+        }
     }
 
     impl<I: Iterator, P: FnMut(&I::Item) -> bool> Iterator for Filter<I, P> {
@@ -665,13 +862,21 @@ pub mod iter {
         }
     }
 
-    pub struct FilterMap<I, F, B> {
+    pub struct FilterMap<I, F> {
         pub iter: I,
         pub f: F,
-        pub __m: crate::marker::PhantomData<B>,
     }
 
-    impl<I: Iterator, F: FnMut(I::Item) -> Option<B>, B> Iterator for FilterMap<I, F, B> {
+    impl<I: crate::clone::Clone, F: crate::clone::Clone> crate::clone::Clone for FilterMap<I, F> {
+        fn clone(&self) -> FilterMap<I, F> {
+            FilterMap {
+                iter: <I as crate::clone::Clone>::clone(&self.iter),
+                f: <F as crate::clone::Clone>::clone(&self.f),
+            }
+        }
+    }
+
+    impl<I: Iterator, F: FnMut(I::Item) -> Option<B>, B> Iterator for FilterMap<I, F> {
         type Item = B;
         fn next(&mut self) -> Option<B> {
             while let Option::Some(x) = self.iter.next() {
@@ -683,9 +888,18 @@ pub mod iter {
         }
     }
 
-    pub struct Flatten<I, U> {
+    pub struct Flatten<I: Iterator, U = <<I as Iterator>::Item as IntoIterator>::IntoIter> {
         pub iter: I,
         pub frontiter: Option<U>,
+    }
+
+    impl<I: Iterator + crate::clone::Clone, U: crate::clone::Clone> crate::clone::Clone for Flatten<I, U> {
+        fn clone(&self) -> Flatten<I, U> {
+            Flatten {
+                iter: <I as crate::clone::Clone>::clone(&self.iter),
+                frontiter: crate::clone::Clone::clone(&self.frontiter),
+            }
+        }
     }
 
     impl<I: Iterator, U: Iterator> Iterator for Flatten<I, U>
@@ -732,6 +946,24 @@ pub mod iter {
         }
     }
 
+    impl<I: ExactSizeIterator> ExactSizeIterator for Enumerate<I> {
+        fn len(&self) -> usize {
+            ExactSizeIterator::len(&self.iter)
+        }
+    }
+
+    impl<I: DoubleEndedIterator + ExactSizeIterator> DoubleEndedIterator for Enumerate<I> {
+        fn next_back(&mut self) -> Option<(usize, I::Item)> {
+            match self.iter.next_back() {
+                Option::Some(x) => {
+                    let l = ExactSizeIterator::len(&self.iter);
+                    Option::Some((self.count + l, x))
+                }
+                Option::None => Option::None,
+            }
+        }
+    }
+
     pub struct Zip<A, B> {
         pub a: A,
         pub b: B,
@@ -758,6 +990,25 @@ pub mod iter {
         }
     }
 
+    impl<A: DoubleEndedIterator + ExactSizeIterator, B: DoubleEndedIterator + ExactSizeIterator> DoubleEndedIterator for Zip<A, B> {
+        fn next_back(&mut self) -> Option<(A::Item, B::Item)> {
+            let mut la = ExactSizeIterator::len(&self.a);
+            let mut lb = ExactSizeIterator::len(&self.b);
+            while la > lb {
+                let _ = self.a.next_back();
+                la -= 1;
+            }
+            while lb > la {
+                let _ = self.b.next_back();
+                lb -= 1;
+            }
+            match (self.a.next_back(), self.b.next_back()) {
+                (Option::Some(x), Option::Some(y)) => Option::Some((x, y)),
+                _ => Option::None,
+            }
+        }
+    }
+
     pub struct Take<I> {
         pub iter: I,
         pub n: usize,
@@ -779,6 +1030,13 @@ pub mod iter {
                 }
             }
         }
+        fn size_hint(&self) -> (usize, Option<usize>) {
+            match self.orig.size_hint() {
+                (0, Option::Some(0)) => (0, Option::Some(0)),
+                (0, _) => (0, Option::None),
+                _ => (usize::MAX, Option::None),
+            }
+        }
     }
 
     impl<I: Iterator> Iterator for Take<I> {
@@ -789,6 +1047,28 @@ pub mod iter {
             }
             self.n -= 1;
             self.iter.next()
+        }
+    }
+
+    impl<I: ExactSizeIterator> ExactSizeIterator for Take<I> {
+        fn len(&self) -> usize {
+            let l = ExactSizeIterator::len(&self.iter);
+            if l < self.n { l } else { self.n }
+        }
+    }
+
+    impl<I: DoubleEndedIterator + ExactSizeIterator> DoubleEndedIterator for Take<I> {
+        fn next_back(&mut self) -> Option<I::Item> {
+            if self.n == 0 {
+                return Option::None;
+            }
+            let mut l = ExactSizeIterator::len(&self.iter);
+            while l > self.n {
+                let _ = self.iter.next_back();
+                l -= 1;
+            }
+            self.n -= 1;
+            self.iter.next_back()
         }
     }
 
@@ -808,6 +1088,23 @@ pub mod iter {
                 }
             }
             self.iter.next()
+        }
+    }
+
+    impl<I: ExactSizeIterator> ExactSizeIterator for Skip<I> {
+        fn len(&self) -> usize {
+            let l = ExactSizeIterator::len(&self.iter);
+            if l > self.n { l - self.n } else { 0 }
+        }
+    }
+
+    impl<I: DoubleEndedIterator + ExactSizeIterator> DoubleEndedIterator for Skip<I> {
+        fn next_back(&mut self) -> Option<I::Item> {
+            if ExactSizeIterator::len(&self.iter) > self.n {
+                self.iter.next_back()
+            } else {
+                Option::None
+            }
         }
     }
 
@@ -944,6 +1241,12 @@ pub mod iter {
         }
     }
 
+    impl<I: DoubleEndedIterator + ExactSizeIterator> ExactSizeIterator for Rev<I> {
+        fn len(&self) -> usize {
+            ExactSizeIterator::len(&self.iter)
+        }
+    }
+
     pub struct Fuse<I> {
         pub iter: I,
         pub done: bool,
@@ -956,6 +1259,38 @@ pub mod iter {
                 return Option::None;
             }
             match self.iter.next() {
+                Option::Some(x) => Option::Some(x),
+                Option::None => {
+                    self.done = true;
+                    Option::None
+                }
+            }
+        }
+        fn size_hint(&self) -> (usize, Option<usize>) {
+            if self.done {
+                (0, Option::Some(0))
+            } else {
+                self.iter.size_hint()
+            }
+        }
+    }
+
+    impl<I: ExactSizeIterator> ExactSizeIterator for Fuse<I> {
+        fn len(&self) -> usize {
+            if self.done {
+                0
+            } else {
+                ExactSizeIterator::len(&self.iter)
+            }
+        }
+    }
+
+    impl<I: DoubleEndedIterator> DoubleEndedIterator for Fuse<I> {
+        fn next_back(&mut self) -> Option<I::Item> {
+            if self.done {
+                return Option::None;
+            }
+            match self.iter.next_back() {
                 Option::Some(x) => Option::Some(x),
                 Option::None => {
                     self.done = true;

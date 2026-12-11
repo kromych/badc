@@ -82,10 +82,10 @@ pub mod slice {
             self.end - self.idx
         }
 
-        pub fn enumerate(self) -> SliceEnumerate<T> {
-            SliceEnumerate {
-                data: self.data,
-                idx: self.idx,
+        pub fn enumerate(self) -> crate::iter::Enumerate<SliceIter<T>> {
+            crate::iter::Enumerate {
+                iter: self,
+                count: 0,
             }
         }
 
@@ -237,6 +237,10 @@ pub mod slice {
         fn next(&mut self) -> Option<&T> {
             SliceIter::next(self)
         }
+        fn size_hint(&self) -> (usize, Option<usize>) {
+            let l = self.end - self.idx;
+            (l, Option::Some(l))
+        }
     }
 
     impl<T> crate::iter::DoubleEndedIterator for SliceIter<T> {
@@ -249,6 +253,10 @@ pub mod slice {
         type Item = &mut T;
         fn next(&mut self) -> Option<&mut T> {
             SliceIterMut::next(self)
+        }
+        fn size_hint(&self) -> (usize, Option<usize>) {
+            let l = self.end - self.idx;
+            (l, Option::Some(l))
         }
     }
 
@@ -488,6 +496,25 @@ pub mod slice {
         }
     }
 
+    pub fn split_at_mut_checked<T>(s: &mut [T], mid: usize) -> Option<(&mut [T], &mut [T])> {
+        if mid > s.len() {
+            Option::None
+        } else {
+            Option::Some(split_at_mut(s, mid))
+        }
+    }
+
+    pub unsafe fn split_at_mut_unchecked<T>(s: &mut [T], mid: usize) -> (&mut [T], &mut [T]) {
+        let ptr = s.as_mut_ptr();
+        let len = s.len();
+        unsafe {
+            (
+                from_raw_parts_mut(ptr, mid),
+                from_raw_parts_mut(ptr.add(mid), len - mid),
+            )
+        }
+    }
+
     pub fn rotate_left<T>(s: &mut [T], mid: usize) {
         let n = s.len();
         if n == 0 || mid == 0 || mid == n {
@@ -594,6 +621,77 @@ pub mod slice {
         true
     }
 
+    pub fn strip_prefix<T: crate::cmp::PartialEq>(s: &[T], prefix: &[T]) -> Option<&[T]> {
+        if starts_with(s, prefix) {
+            Option::Some(&s[prefix.len()..])
+        } else {
+            Option::None
+        }
+    }
+
+    pub fn strip_suffix<T: crate::cmp::PartialEq>(s: &[T], suffix: &[T]) -> Option<&[T]> {
+        if ends_with(s, suffix) {
+            Option::Some(&s[..s.len() - suffix.len()])
+        } else {
+            Option::None
+        }
+    }
+
+    pub fn eq_ignore_ascii_case(a: &[u8], b: &[u8]) -> bool {
+        if a.len() != b.len() {
+            return false;
+        }
+        let mut i: usize = 0;
+        while i < a.len() {
+            let mut ca = a[i];
+            let mut cb = b[i];
+            if ca >= b'A' && ca <= b'Z' { ca += 32; }
+            if cb >= b'A' && cb <= b'Z' { cb += 32; }
+            if ca != cb {
+                return false;
+            }
+            i += 1;
+        }
+        true
+    }
+
+    pub fn as_chunks<const N: usize, T>(s: &[T]) -> (&[[T; N]], &[T]) {
+        assert!(N != 0, "chunk size must be non-zero");
+        let len = s.len() / N;
+        let rem_off = len * N;
+        let head = unsafe { from_raw_parts(s.as_ptr() as *const [T; N], len) };
+        let tail = &s[rem_off..];
+        (head, tail)
+    }
+
+    pub struct SliceSplitInclusive<T, P> {
+        slice: &[T],
+        pred: P,
+    }
+    impl<T, P: FnMut(&T) -> bool> crate::iter::Iterator for SliceSplitInclusive<T, P> {
+        type Item = &[T];
+        fn next(&mut self) -> Option<&[T]> {
+            if self.slice.is_empty() {
+                return Option::None;
+            }
+            let mut i: usize = 0;
+            while i < self.slice.len() {
+                if (self.pred)(&self.slice[i]) {
+                    let ret = &self.slice[..i + 1];
+                    self.slice = &self.slice[i + 1..];
+                    return Option::Some(ret);
+                }
+                i += 1;
+            }
+            let ret = self.slice;
+            self.slice = &self.slice[self.slice.len()..];
+            Option::Some(ret)
+        }
+    }
+    pub fn split_inclusive<T, P: FnMut(&T) -> bool>(s: &[T], pred: P) -> SliceSplitInclusive<T, P> {
+        SliceSplitInclusive { slice: s, pred }
+    }
+
     pub fn copy_from_slice<T: crate::marker::Copy>(dst: &mut [T], src: &[T]) {
         let elem_sz = crate::mem::size_of::<T>();
         if dst.len() > 0 && elem_sz > 0 {
@@ -602,6 +700,38 @@ pub mod slice {
                     dst.as_mut_ptr() as *mut u8,
                     src.as_ptr() as *const u8,
                     dst.len() * elem_sz,
+                );
+            }
+        }
+    }
+
+    pub fn copy_within<T: crate::marker::Copy, R: crate::ops::RangeBounds<usize>>(
+        s: &mut [T],
+        src: R,
+        dest: usize,
+    ) {
+        let len = s.len();
+        let start: usize = match <R as crate::ops::RangeBounds<usize>>::start_bound(&src) {
+            crate::ops::Bound::Included(v) => *v,
+            crate::ops::Bound::Excluded(v) => *v + 1usize,
+            crate::ops::Bound::Unbounded => 0usize,
+        };
+        let end: usize = match <R as crate::ops::RangeBounds<usize>>::end_bound(&src) {
+            crate::ops::Bound::Included(v) => *v + 1usize,
+            crate::ops::Bound::Excluded(v) => *v,
+            crate::ops::Bound::Unbounded => len,
+        };
+        assert!(start <= end && end <= len);
+        let count = end - start;
+        assert!(dest <= len && count <= len - dest);
+        let elem_sz = crate::mem::size_of::<T>();
+        if count > 0 && elem_sz > 0 {
+            let base = s.as_mut_ptr() as usize;
+            unsafe {
+                crate::alloc::memmove(
+                    (base + dest * elem_sz) as *mut u8,
+                    (base + start * elem_sz) as *const u8,
+                    count * elem_sz,
                 );
             }
         }
@@ -617,6 +747,29 @@ pub mod slice {
 
     pub fn split_at<T>(s: &[T], mid: usize) -> (&[T], &[T]) {
         (&s[..mid], &s[mid..])
+    }
+
+    pub fn split_at_checked<T>(s: &[T], mid: usize) -> Option<(&[T], &[T])> {
+        if mid > s.len() {
+            Option::None
+        } else {
+            Option::Some((&s[..mid], &s[mid..]))
+        }
+    }
+
+    pub unsafe fn split_at_unchecked<T>(s: &[T], mid: usize) -> (&[T], &[T]) {
+        (&s[..mid], &s[mid..])
+    }
+
+    pub fn is_ascii(s: &[u8]) -> bool {
+        let mut i: usize = 0;
+        while i < s.len() {
+            if s[i] >= 0x80 {
+                return false;
+            }
+            i += 1;
+        }
+        true
     }
 
     pub fn sort<T: crate::cmp::Ord>(s: &mut [T]) {
@@ -647,6 +800,110 @@ pub mod slice {
             }
             i += 1;
         }
+    }
+
+    pub fn sort_by_key<T, K: crate::cmp::Ord, F: FnMut(&T) -> K>(s: &mut [T], mut f: F) {
+        let n = s.len();
+        let mut i: usize = 1;
+        while i < n {
+            let mut j = i;
+            while j > 0 {
+                if f(&s[j]).cmp(&f(&s[j - 1])) == crate::cmp::Ordering::Less {
+                    swap(s, j - 1, j);
+                    j -= 1;
+                } else {
+                    break;
+                }
+            }
+            i += 1;
+        }
+    }
+
+    pub fn sort_unstable_by_key<T, K: crate::cmp::Ord, F: FnMut(&T) -> K>(s: &mut [T], f: F) {
+        sort_by_key(s, f);
+    }
+
+    pub fn sort_by_cached_key<T, K: crate::cmp::Ord, F: FnMut(&T) -> K>(s: &mut [T], mut f: F) {
+        let n = s.len();
+        let mut keys: crate::vec::Vec<K> = crate::vec::Vec::with_capacity(n);
+        let mut i: usize = 0;
+        while i < n {
+            keys.push(f(&s[i]));
+            i += 1;
+        }
+        i = 1;
+        while i < n {
+            let mut j = i;
+            while j > 0 {
+                if keys[j].cmp(&keys[j - 1]) == crate::cmp::Ordering::Less {
+                    swap(s, j - 1, j);
+                    keys.swap(j - 1, j);
+                    j -= 1;
+                } else {
+                    break;
+                }
+            }
+            i += 1;
+        }
+    }
+
+    pub fn is_sorted<T: crate::cmp::PartialOrd>(s: &[T]) -> bool {
+        let n = s.len();
+        let mut i: usize = 1;
+        while i < n {
+            if !(s[i - 1] <= s[i]) {
+                return false;
+            }
+            i += 1;
+        }
+        true
+    }
+
+    pub fn is_sorted_by<T, F: FnMut(&T, &T) -> bool>(s: &[T], mut compare: F) -> bool {
+        let n = s.len();
+        let mut i: usize = 1;
+        while i < n {
+            if !compare(&s[i - 1], &s[i]) {
+                return false;
+            }
+            i += 1;
+        }
+        true
+    }
+
+    pub fn is_sorted_by_key<T, K: crate::cmp::PartialOrd, F: FnMut(&T) -> K>(
+        s: &[T],
+        mut f: F,
+    ) -> bool {
+        let n = s.len();
+        if n <= 1 {
+            return true;
+        }
+        let mut prev = f(&s[0]);
+        let mut i: usize = 1;
+        while i < n {
+            let cur = f(&s[i]);
+            if !(prev <= cur) {
+                return false;
+            }
+            prev = cur;
+            i += 1;
+        }
+        true
+    }
+
+    pub fn partition_point<T, P: FnMut(&T) -> bool>(s: &[T], mut pred: P) -> usize {
+        let mut lo: usize = 0;
+        let mut hi: usize = s.len();
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2usize;
+            if pred(&s[mid]) {
+                lo = mid + 1usize;
+            } else {
+                hi = mid;
+            }
+        }
+        lo
     }
 
     pub fn windows<T>(s: &[T], size: usize) -> Windows<T> {
@@ -712,6 +969,249 @@ pub mod slice {
             }
         }
         Result::Err(lo)
+    }
+
+    impl<T> crate::ops::Index<usize> for [T] {
+        type Output = T;
+        fn index(&self, index: usize) -> &T {
+            &self[index]
+        }
+    }
+
+    impl<T> crate::ops::IndexMut<usize> for [T] {
+        fn index_mut(&mut self, index: usize) -> &mut T {
+            &mut self[index]
+        }
+    }
+
+    impl<T> crate::ops::Index<crate::ops::Range<usize>> for [T] {
+        type Output = [T];
+        fn index(&self, index: crate::ops::Range<usize>) -> &[T] {
+            &self[index.start..index.end]
+        }
+    }
+
+    impl<T> crate::ops::IndexMut<crate::ops::Range<usize>> for [T] {
+        fn index_mut(&mut self, index: crate::ops::Range<usize>) -> &mut [T] {
+            &mut self[index.start..index.end]
+        }
+    }
+
+    impl<T> crate::ops::Index<crate::ops::RangeFrom<usize>> for [T] {
+        type Output = [T];
+        fn index(&self, index: crate::ops::RangeFrom<usize>) -> &[T] {
+            &self[index.start..]
+        }
+    }
+
+    impl<T> crate::ops::IndexMut<crate::ops::RangeFrom<usize>> for [T] {
+        fn index_mut(&mut self, index: crate::ops::RangeFrom<usize>) -> &mut [T] {
+            &mut self[index.start..]
+        }
+    }
+
+    impl<T> crate::ops::Index<crate::ops::RangeTo<usize>> for [T] {
+        type Output = [T];
+        fn index(&self, index: crate::ops::RangeTo<usize>) -> &[T] {
+            &self[..index.end]
+        }
+    }
+
+    impl<T> crate::ops::IndexMut<crate::ops::RangeTo<usize>> for [T] {
+        fn index_mut(&mut self, index: crate::ops::RangeTo<usize>) -> &mut [T] {
+            &mut self[..index.end]
+        }
+    }
+
+    impl<T> crate::ops::Index<crate::ops::RangeFull> for [T] {
+        type Output = [T];
+        fn index(&self, _index: crate::ops::RangeFull) -> &[T] {
+            self
+        }
+    }
+
+    impl<T> crate::ops::IndexMut<crate::ops::RangeFull> for [T] {
+        fn index_mut(&mut self, _index: crate::ops::RangeFull) -> &mut [T] {
+            self
+        }
+    }
+
+    impl<T> crate::ops::Index<crate::ops::RangeInclusive<usize>> for [T] {
+        type Output = [T];
+        fn index(&self, index: crate::ops::RangeInclusive<usize>) -> &[T] {
+            if index.exhausted {
+                &self[0..0]
+            } else {
+                &self[index.start..=index.end]
+            }
+        }
+    }
+
+    impl<T> crate::ops::IndexMut<crate::ops::RangeInclusive<usize>> for [T] {
+        fn index_mut(&mut self, index: crate::ops::RangeInclusive<usize>) -> &mut [T] {
+            if index.exhausted {
+                &mut self[0..0]
+            } else {
+                &mut self[index.start..=index.end]
+            }
+        }
+    }
+
+    impl<T> crate::ops::Index<crate::ops::RangeToInclusive<usize>> for [T] {
+        type Output = [T];
+        fn index(&self, index: crate::ops::RangeToInclusive<usize>) -> &[T] {
+            &self[..=index.end]
+        }
+    }
+
+    impl<T> crate::ops::IndexMut<crate::ops::RangeToInclusive<usize>> for [T] {
+        fn index_mut(&mut self, index: crate::ops::RangeToInclusive<usize>) -> &mut [T] {
+            &mut self[..=index.end]
+        }
+    }
+
+    pub fn __index_bounds<T>(
+        s: &[T],
+        bounds: (crate::ops::Bound<usize>, crate::ops::Bound<usize>),
+    ) -> &[T] {
+        let start = match bounds.0 {
+            crate::ops::Bound::Included(v) => v,
+            crate::ops::Bound::Excluded(v) => v + 1,
+            crate::ops::Bound::Unbounded => 0,
+        };
+        let end = match bounds.1 {
+            crate::ops::Bound::Included(v) => v + 1,
+            crate::ops::Bound::Excluded(v) => v,
+            crate::ops::Bound::Unbounded => s.len(),
+        };
+        &s[start..end]
+    }
+
+    pub fn __index_bounds_mut<T>(
+        s: &mut [T],
+        bounds: (crate::ops::Bound<usize>, crate::ops::Bound<usize>),
+    ) -> &mut [T] {
+        let start = match bounds.0 {
+            crate::ops::Bound::Included(v) => v,
+            crate::ops::Bound::Excluded(v) => v + 1,
+            crate::ops::Bound::Unbounded => 0,
+        };
+        let end = match bounds.1 {
+            crate::ops::Bound::Included(v) => v + 1,
+            crate::ops::Bound::Excluded(v) => v,
+            crate::ops::Bound::Unbounded => s.len(),
+        };
+        &mut s[start..end]
+    }
+
+    impl<T> crate::ops::Index<(crate::ops::Bound<usize>, crate::ops::Bound<usize>)> for [T] {
+        type Output = [T];
+        fn index(&self, index: (crate::ops::Bound<usize>, crate::ops::Bound<usize>)) -> &[T] {
+            __index_bounds(self, index)
+        }
+    }
+
+    impl<T> crate::ops::IndexMut<(crate::ops::Bound<usize>, crate::ops::Bound<usize>)> for [T] {
+        fn index_mut(
+            &mut self,
+            index: (crate::ops::Bound<usize>, crate::ops::Bound<usize>),
+        ) -> &mut [T] {
+            __index_bounds_mut(self, index)
+        }
+    }
+
+    pub struct SliceSplit<T, P> {
+        slice: &[T],
+        pred: P,
+        pos: usize,
+        done: bool,
+    }
+    impl<T, P: FnMut(&T) -> bool> crate::iter::Iterator for SliceSplit<T, P> {
+        type Item = &[T];
+        fn next(&mut self) -> crate::option::Option<&[T]> {
+            if self.done {
+                return crate::option::Option::None;
+            }
+            let start = self.pos;
+            let mut i = start;
+            while i < self.slice.len() {
+                if (self.pred)(&self.slice[i]) {
+                    self.pos = i + 1;
+                    return crate::option::Option::Some(&self.slice[start..i]);
+                }
+                i += 1;
+            }
+            self.done = true;
+            crate::option::Option::Some(&self.slice[start..])
+        }
+    }
+    pub fn split<T, P: FnMut(&T) -> bool>(s: &[T], pred: P) -> SliceSplit<T, P> {
+        SliceSplit { slice: s, pred, pos: 0, done: false }
+    }
+
+    pub struct SliceRSplit<T, P> {
+        slice: &[T],
+        pred: P,
+        end: usize,
+        done: bool,
+    }
+    impl<T, P: FnMut(&T) -> bool> crate::iter::Iterator for SliceRSplit<T, P> {
+        type Item = &[T];
+        fn next(&mut self) -> crate::option::Option<&[T]> {
+            if self.done {
+                return crate::option::Option::None;
+            }
+            let hi = self.end;
+            let mut i = hi;
+            while i > 0 {
+                i -= 1;
+                if (self.pred)(&self.slice[i]) {
+                    self.end = i;
+                    return crate::option::Option::Some(&self.slice[i + 1..hi]);
+                }
+            }
+            self.done = true;
+            crate::option::Option::Some(&self.slice[..hi])
+        }
+    }
+    pub fn rsplit<T, P: FnMut(&T) -> bool>(s: &[T], pred: P) -> SliceRSplit<T, P> {
+        let n = s.len();
+        SliceRSplit { slice: s, pred, end: n, done: false }
+    }
+
+    pub struct SliceSplitMut<T, P> {
+        ptr: *mut T,
+        len: usize,
+        pred: P,
+        done: bool,
+    }
+    impl<T, P: FnMut(&T) -> bool> crate::iter::Iterator for SliceSplitMut<T, P> {
+        type Item = &mut [T];
+        fn next(&mut self) -> crate::option::Option<&mut [T]> {
+            if self.done {
+                return crate::option::Option::None;
+            }
+            let mut i: usize = 0;
+            while i < self.len {
+                let elem = unsafe { &*self.ptr.add(i) };
+                if (self.pred)(elem) {
+                    let head = unsafe { from_raw_parts_mut(self.ptr, i) };
+                    self.ptr = unsafe { self.ptr.add(i + 1) };
+                    self.len = self.len - i - 1;
+                    return crate::option::Option::Some(head);
+                }
+                i += 1;
+            }
+            self.done = true;
+            let rem = unsafe { from_raw_parts_mut(self.ptr, self.len) };
+            self.len = 0;
+            crate::option::Option::Some(rem)
+        }
+    }
+    pub fn split_mut<T, P: FnMut(&T) -> bool>(s: &mut [T], pred: P) -> SliceSplitMut<T, P> {
+        let ptr = s.as_mut_ptr();
+        let len = s.len();
+        SliceSplitMut { ptr, len, pred, done: false }
     }
 }
 

@@ -169,7 +169,7 @@ pub mod collections {
                     }
                     if b != TOMBSTONE {
                         let idx = b - 1;
-                        if self.hashes[idx] == h && PartialEq::eq(Borrow::borrow(&self.entries[idx].0), key) {
+                        if self.hashes[idx] == h && PartialEq::eq(<K as Borrow<Q>>::borrow(&self.entries[idx].0), key) {
                             return Option::Some((idx, slot));
                         }
                     }
@@ -830,7 +830,7 @@ pub mod collections {
                 let mut hi: usize = self.entries.len();
                 while lo < hi {
                     let mid = lo + (hi - lo) / 2;
-                    match Ord::cmp(Borrow::borrow(&self.entries[mid].0), key) {
+                    match Ord::cmp(<K as Borrow<Q>>::borrow(&self.entries[mid].0), key) {
                         Ordering::Less => lo = mid + 1,
                         Ordering::Greater => hi = mid,
                         Ordering::Equal => return Result::Ok(mid),
@@ -1051,6 +1051,24 @@ pub mod collections {
         impl<K, V> crate::default::Default for BTreeMap<K, V> {
             fn default() -> BTreeMap<K, V> { BTreeMap::new() }
         }
+        impl<K: Ord, V> crate::iter::FromIterator<(K, V)> for BTreeMap<K, V> {
+            fn from_iter<I: crate::iter::IntoIterator<Item = (K, V)>>(iter: I) -> BTreeMap<K, V> {
+                let mut m = BTreeMap::new();
+                let mut it = iter.into_iter();
+                while let Option::Some((k, v)) = it.next() {
+                    let _ = m.insert(k, v);
+                }
+                m
+            }
+        }
+        impl<K: Ord, V> crate::iter::Extend<(K, V)> for BTreeMap<K, V> {
+            fn extend<I: crate::iter::IntoIterator<Item = (K, V)>>(&mut self, iter: I) {
+                let mut it = iter.into_iter();
+                while let Option::Some((k, v)) = it.next() {
+                    let _ = self.insert(k, v);
+                }
+            }
+        }
         impl<K: crate::clone::Clone, V: crate::clone::Clone> crate::clone::Clone for BTreeMap<K, V> {
             fn clone(&self) -> BTreeMap<K, V> { BTreeMap { entries: self.entries.clone() } }
         }
@@ -1269,6 +1287,29 @@ pub mod collections {
             pub fn is_empty(&self) -> bool { self.len == 0 }
             pub fn capacity(&self) -> usize { self.cap }
 
+            pub fn reserve(&mut self, additional: usize) {
+                let needed = self.len + additional;
+                while self.cap < needed {
+                    self.grow();
+                }
+            }
+
+            pub fn reserve_exact(&mut self, additional: usize) {
+                self.reserve(additional);
+            }
+
+            pub fn resize(&mut self, new_len: usize, value: T)
+            where
+                T: crate::clone::Clone,
+            {
+                while self.len > new_len {
+                    self.pop_back();
+                }
+                while self.len < new_len {
+                    self.push_back(value.clone());
+                }
+            }
+
             fn phys(&self, idx: usize) -> usize {
                 (self.head + idx) & (self.cap - 1)
             }
@@ -1378,6 +1419,53 @@ pub mod collections {
                 while let Option::Some(_) = self.pop_front() {}
             }
 
+            pub fn drain<R: crate::ops::RangeBounds<usize>>(&mut self, range: R) -> crate::vec::VecIntoIter<T> {
+                let start = match range.start_bound() {
+                    crate::ops::Bound::Included(&s) => s,
+                    crate::ops::Bound::Excluded(&s) => s + 1,
+                    crate::ops::Bound::Unbounded => 0,
+                };
+                let end = match range.end_bound() {
+                    crate::ops::Bound::Included(&e) => e + 1,
+                    crate::ops::Bound::Excluded(&e) => e,
+                    crate::ops::Bound::Unbounded => self.len,
+                };
+                let mut drained: crate::vec::Vec<T> = crate::vec::Vec::new();
+                if start >= end || start >= self.len {
+                    return drained.into_iter();
+                }
+                let end = if end > self.len { self.len } else { end };
+                if start == 0 {
+                    let mut i: usize = 0;
+                    while i < end {
+                        if let Option::Some(v) = self.pop_front() {
+                            drained.push(v);
+                        }
+                        i += 1;
+                    }
+                    return drained.into_iter();
+                }
+                let count = end - start;
+                let mut i: usize = 0;
+                while i < count {
+                    let p = self.phys(start + i);
+                    drained.push(unsafe { crate::ptr::read(self.buf.add(p)) });
+                    i += 1;
+                }
+                let mut j: usize = end;
+                while j < self.len {
+                    let src = self.phys(j);
+                    let dst = self.phys(j - count);
+                    unsafe {
+                        let v = crate::ptr::read(self.buf.add(src));
+                        crate::ptr::write(self.buf.add(dst), v);
+                    }
+                    j += 1;
+                }
+                self.len -= count;
+                drained.into_iter()
+            }
+
             pub fn append(&mut self, other: &mut VecDeque<T>) {
                 while let Option::Some(v) = other.pop_front() {
                     self.push_back(v);
@@ -1386,6 +1474,26 @@ pub mod collections {
 
             pub fn iter(&self) -> Iter<T> {
                 Iter { deque: self as *const VecDeque<T>, idx: 0 }
+            }
+
+            pub fn as_slices(&self) -> (&[T], &[T]) {
+                if self.len == 0 || self.cap == 0 {
+                    let empty = unsafe { crate::slice::from_raw_parts(1 as *const T, 0) };
+                    return (empty, empty);
+                }
+                let head = self.head;
+                let end = head + self.len;
+                if end <= self.cap {
+                    let a = unsafe { crate::slice::from_raw_parts(self.buf.add(head) as *const T, self.len) };
+                    let b = unsafe { crate::slice::from_raw_parts(1 as *const T, 0) };
+                    (a, b)
+                } else {
+                    let first_len = self.cap - head;
+                    let second_len = self.len - first_len;
+                    let a = unsafe { crate::slice::from_raw_parts(self.buf.add(head) as *const T, first_len) };
+                    let b = unsafe { crate::slice::from_raw_parts(self.buf as *const T, second_len) };
+                    (a, b)
+                }
             }
         }
 
@@ -1482,6 +1590,15 @@ pub mod collections {
                 d
             }
         }
+        impl<T> crate::convert::From<VecDeque<T>> for Vec<T> {
+            fn from(mut d: VecDeque<T>) -> Vec<T> {
+                let mut v = Vec::with_capacity(d.len());
+                while let Option::Some(x) = d.pop_front() {
+                    v.push(x);
+                }
+                v
+            }
+        }
         impl<T, const N: usize> crate::convert::From<[T; N]> for VecDeque<T> {
             fn from(arr: [T; N]) -> VecDeque<T> {
                 let mut d = VecDeque::with_capacity(N);
@@ -1506,6 +1623,14 @@ pub mod collections {
                 let mut it = iter.into_iter();
                 while let Option::Some(x) = it.next() {
                     self.push_back(x);
+                }
+            }
+        }
+        impl<'a, T: crate::marker::Copy> crate::iter::Extend<&'a T> for VecDeque<T> {
+            fn extend<I: crate::iter::IntoIterator<Item = &'a T>>(&mut self, iter: I) {
+                let mut it = iter.into_iter();
+                while let Option::Some(x) = it.next() {
+                    self.push_back(*x);
                 }
             }
         }

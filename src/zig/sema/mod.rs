@@ -630,6 +630,21 @@ impl Sema {
         }
     }
 
+    /// Reports `e`, an error of `file` found by AstGen, which no rollback
+    /// takes back as the file is analyzed once.
+    fn err_astgen(&mut self, file: FileId, e: ZigError) {
+        self.reports += 1;
+        if self.diagnostics.len() < 32 {
+            let path = self.files[file.0 as usize].path.clone();
+            let mut e = e.with_file(path.clone());
+            for n in &mut e.notes {
+                n.file.get_or_insert_with(|| path.clone());
+            }
+            self.diagnostics.push(e);
+            self.diag_units.push(u32::MAX);
+        }
+    }
+
     /// Reports `msg` with `notes`, each a span in `file` and its message.
     pub fn err_with_notes(
         &mut self,
@@ -736,6 +751,9 @@ impl Sema {
             container_id: Some(cid),
         });
         let decls_by_name = collect_decl_map(&self.files[file.0 as usize].ast, &members);
+        for e in self.files[file.0 as usize].ast.astgen_errors.clone() {
+            self.err_astgen(file, e);
+        }
         self.containers.push(ContainerData {
             id: cid,
             file,

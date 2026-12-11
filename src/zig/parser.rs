@@ -136,7 +136,7 @@ impl Parser {
             file: None,
             message: format!("consider using @\"{name}\" to disambiguate"),
         });
-        self.errors.push(e);
+        self.ast.astgen_errors.push(e);
     }
 
     fn err_here(&mut self, msg: impl Into<String>) {
@@ -150,6 +150,7 @@ impl Parser {
     /// name two of them take is an error at the later one.
     fn check_member_names(&mut self, members: &[ContainerMember]) {
         let mut seen = BTreeSet::new();
+        let mut errors = Vec::new();
         for m in members {
             let (name, span) = match m {
                 ContainerMember::Field(f) => (f.name.as_deref(), f.span),
@@ -165,12 +166,12 @@ impl Parser {
             };
             if let Some(name) = name
                 && !seen.insert(name)
-                && self.errors.len() < 32
             {
                 let msg = format!("duplicate member name `{name}`");
-                self.errors.push(ZigError::new(Phase::Parse, span, msg));
+                errors.push(ZigError::new(Phase::Parse, span, msg));
             }
         }
+        self.ast.astgen_errors.append(&mut errors);
     }
 
     fn enter_depth(&mut self) -> bool {
@@ -545,6 +546,8 @@ impl Parser {
             None
         };
         self.expect(&TokenKind::LParen, "'(' in function prototype");
+        // An extern function's parameters are named as a function type's.
+        let checked_names = allow_name && linkage != LinkageKind::Extern;
         let mut params = Vec::new();
         let mut is_varargs = false;
         while *self.peek() != TokenKind::RParen && *self.peek() != TokenKind::Eof {
@@ -568,7 +571,7 @@ impl Parser {
             let (pname, pty) = if matches!(self.peek(), TokenKind::Ident(_))
                 && *self.peek_at(1) == TokenKind::Colon
             {
-                let n = match allow_name {
+                let n = match checked_names {
                     true => self.expect_decl_name("parameter name"),
                     false => self.expect_ident("parameter name"),
                 };
@@ -2446,11 +2449,18 @@ mod tests {
             ("const S = struct { x: u32, fn x() void {} };", "x"),
         ] {
             assert_eq!(
-                first_error(src),
+                astgen_errors(src)[0].message,
                 alloc::format!("duplicate member name `{name}`")
             );
         }
-        parse("const S = struct { x: u32 };\nconst T = struct { x: u32 };").expect("parse");
+        assert!(
+            astgen_errors("const S = struct { x: u32 };\nconst T = struct { x: u32 };").is_empty()
+        );
+    }
+
+    /// The errors AstGen reports, which the file raises when it is analyzed.
+    fn astgen_errors(src: &str) -> Vec<ZigError> {
+        parse(src).expect(src).astgen_errors
     }
 
     fn first_error(src: &str) -> alloc::string::String {
@@ -2471,8 +2481,8 @@ mod tests {
     }
 
     /// A declaration, parameter or capture may take a primitive's name only
-    /// as `@"name"`; a field, and a parameter of a function type, may take
-    /// it as is.
+    /// as `@"name"`; a field, and a parameter of a function type or of an
+    /// extern function, may take it as is.
     #[test]
     fn a_declaration_may_not_shadow_a_primitive() {
         let shadows = [
@@ -2484,7 +2494,7 @@ mod tests {
             ("fn f(x: []u8) void { for (x) |usize| _ = usize; }", "usize"),
         ];
         for (src, name) in shadows {
-            let errs = parse(src).unwrap_err();
+            let errs = astgen_errors(src);
             assert_eq!(
                 errs[0].message,
                 alloc::format!("name shadows primitive '{name}'")
@@ -2496,10 +2506,11 @@ mod tests {
             "const @\"u8\" = 1;",
             "const S = struct { u8: u8 };",
             "const T = fn (u8: u8) void;",
+            "extern fn getauxval(type: c_ulong) c_ulong;",
             "const uint = 1;",
             "const u_8 = 1;",
         ] {
-            parse(src).expect(src);
+            assert!(astgen_errors(src).is_empty(), "{src}");
         }
     }
 

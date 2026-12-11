@@ -130,6 +130,30 @@ fn an_embedded_file_is_found_by_its_embedding_file() {
     assert_eq!(errs[0].message, "cannot embed `data.bin`: no such file");
 }
 
+/// A file raises the errors AstGen finds in it once analysis imports it,
+/// as Zig generates a file's code then.
+#[test]
+fn a_file_raises_its_astgen_errors_once_imported() {
+    let file = |name: &str, src: &str| SourceFile {
+        name: name.into(),
+        path: name.into(),
+        sub_path: name.into(),
+        ast: parse(src).expect("parse"),
+        line_map: LineMap::new(src),
+    };
+    let analyze_root = |root: &str| {
+        let other = file("other.zig", "const u100 = 1;\npub const x = 2;\n");
+        let mut config = config();
+        (config.relative_imports).insert((FileId(0), "other.zig".into()), FileId(1));
+        analyze(vec![file("main.zig", root), other], config)
+    };
+    analyze_root("export fn f() u32 { return 1; }").expect("not imported");
+    let uses = "const o = @import(\"other.zig\");\nexport fn f() u32 { return o.x; }";
+    let errs = analyze_root(uses).expect_err("imported");
+    assert_eq!(errs[0].message, "name shadows primitive 'u100'");
+    assert_eq!(errs[0].file.as_deref(), Some("other.zig"));
+}
+
 /// An integer value outside its type is an error wherever it is known: in
 /// a coercion, in comptime arithmetic and in a comptime shift.
 #[test]

@@ -4,6 +4,7 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use super::diag::ZigError;
 use super::span::Span;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -21,6 +22,9 @@ pub struct AstFile {
     pub stmts: Vec<Stmt>,
     pub decls: Vec<Decl>,
     pub root_members: Vec<ContainerMember>,
+    /// The errors Zig's AstGen reports beyond the syntax, which a file
+    /// raises once analysis imports it.
+    pub astgen_errors: Vec<ZigError>,
 }
 
 impl AstFile {

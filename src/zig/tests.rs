@@ -3378,6 +3378,29 @@ pub fn main() u8 {
     );
 }
 
+/// The length of an array place reached through fields, elements or a
+/// pointer from a run-time local is comptime-known.
+#[test]
+fn the_length_of_an_array_place_is_comptime_known() {
+    run_zig_both(
+        r#"
+const Space = struct { len: usize, data: [40:0]u16 };
+fn f(x: u32) u32 {
+    return x;
+}
+pub fn main() u8 {
+    var s: Space = undefined;
+    s.len = 0;
+    var a: [10]u16 = undefined;
+    _ = &a;
+    const p = &s;
+    return @intCast(f(a.len * 2) + f(s.data.len * 2) + f(p.data.len) - 100);
+}
+"#,
+        40,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

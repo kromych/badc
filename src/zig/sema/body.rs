@@ -876,18 +876,59 @@ impl<'a> FnAnalyzer<'a> {
     }
 
     fn local_has_array_len(&self, expr_id: ExprId) -> bool {
-        let ExprKind::Ident(n) = &self.sema.files[self.file.0 as usize].ast.expr(expr_id).kind
-        else {
+        let Some(ty) = self.local_place_type(expr_id) else {
             return false;
         };
-        let Some(LocalEntry::Runtime { ty, .. }) = self.lookup_local(n) else {
-            return false;
-        };
-        let ty = match self.sema.types.get(ty) {
+        matches!(
+            self.sema.types.get(self.one_ptr_child(ty)),
+            TypeKind::Array(_)
+        )
+    }
+
+    /// The child of `ty` when it is a single-item pointer, else `ty`.
+    fn one_ptr_child(&self, ty: TypeId) -> TypeId {
+        match self.sema.types.get(ty) {
             TypeKind::Pointer(p) if p.size == PtrSize::One => p.child,
             _ => ty,
-        };
-        matches!(self.sema.types.get(ty), TypeKind::Array(_))
+        }
+    }
+
+    /// The type of the place `e` names from a run-time local through
+    /// fields, elements, dereferences and unwraps, without analyzing it.
+    fn local_place_type(&self, e: ExprId) -> Option<TypeId> {
+        let types = &self.sema.types;
+        Some(
+            match &self.sema.files[self.file.0 as usize].ast.expr(e).kind {
+                ExprKind::Ident(n) => match self.lookup_local(n)? {
+                    LocalEntry::Runtime { ty, .. } => ty,
+                    _ => return None,
+                },
+                ExprKind::Field { base, name } => {
+                    match types.get(self.one_ptr_child(self.local_place_type(*base)?)) {
+                        TypeKind::Struct(s) => s.fields.iter().find(|f| f.name == *name)?.ty,
+                        TypeKind::Union(u) => u.fields.iter().find(|f| f.name == *name)?.ty,
+                        _ => return None,
+                    }
+                }
+                ExprKind::Index { base, .. } => {
+                    match types.get(self.one_ptr_child(self.local_place_type(*base)?)) {
+                        TypeKind::Array(ArrayTypeInfo { child, .. })
+                        | TypeKind::Vector(VectorTypeInfo { child, .. }) => *child,
+                        TypeKind::Pointer(p) if p.size != PtrSize::One => p.child,
+                        _ => return None,
+                    }
+                }
+                ExprKind::Deref(base) => match types.get(self.local_place_type(*base)?) {
+                    TypeKind::Pointer(p) => p.child,
+                    _ => return None,
+                },
+                ExprKind::UnwrapOptional(base) => match types.get(self.local_place_type(*base)?) {
+                    TypeKind::Optional(c) => *c,
+                    _ => return None,
+                },
+                _ => return None,
+            },
+        )
     }
 
     fn local_has_comptime_field(&self, expr_id: ExprId) -> bool {

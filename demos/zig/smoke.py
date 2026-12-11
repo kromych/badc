@@ -153,6 +153,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     ok_all = True
+    failed: list[str] = []
     total_passed = 0
     total_tests = 0
     with tempfile.TemporaryDirectory(prefix="badc-zig-smoke-") as td:
@@ -178,8 +179,11 @@ def main(argv: list[str] | None = None) -> int:
                 total_tests += int(m.group(2))
             if not ok:
                 ok_all = False
+                failed.append(spec.name)
 
     print(f"zig demo summary: {total_passed}/{total_tests} tests passed across {len(selected)} libraries")
+    if failed:
+        print(f"zig demo summary: failed: {', '.join(failed)}")
     return 0 if ok_all else 1
 
 

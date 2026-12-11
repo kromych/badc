@@ -1,4 +1,577 @@
-//! Embedded `core` and `std` prelude modules.
+//! Multi-pass semantic analysis, name/module resolution, layout computation,
+//! constant evaluation, type checking, and match exhaustiveness checking.
 
+mod body;
+mod closures;
+mod collect;
+mod const_eval;
 pub(crate) mod core_prelude;
+mod derive;
+mod drops;
+pub(crate) mod exhaustiveness;
+pub(crate) mod generics;
+mod resolve;
 pub(crate) mod std_prelude;
+
+use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
+use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
+
+use crate::c5::codegen::Target;
+
+use super::ast::*;
+use super::diag::{Phase, RustError};
+use super::hir::*;
+use super::span::{LineMap, Span};
+use super::types::*;
+
+use const_eval::ConstVal;
+use derive::PendingDerive;
+use generics::*;
+use resolve::{compute_link_name, has_attr, parse_inline_attrs, parse_repr_attrs};
+pub(crate) use resolve::{has_derive, strip_impl_trait_to_infer, type_expr_has_impl_trait};
+
+#[derive(Debug, Clone)]
+pub struct SourceFile {
+    pub name: String,
+    pub path: String,
+    pub ast: Crate,
+    pub line_map: LineMap,
+}
+
+#[derive(Debug, Clone)]
+pub struct SemaConfig {
+    pub target: Target,
+    pub test_mode: bool,
+    pub child_files: BTreeMap<(FileId, String), FileId>,
+    pub extern_crates: BTreeMap<String, FileId>,
+}
+
+impl Default for SemaConfig {
+    fn default() -> Self {
+        Self {
+            target: Target::host(),
+            test_mode: false,
+            child_files: BTreeMap::new(),
+            extern_crates: BTreeMap::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct FnSig {
+    pub name: String,
+    pub link_name: String,
+    pub is_exported: bool,
+    pub is_c_abi: bool,
+    pub is_inline: bool,
+    pub is_always_inline: bool,
+    pub is_noinline: bool,
+    pub is_cold: bool,
+    pub self_param: Option<(bool /*is_ref*/, bool /*is_mut*/)>,
+    pub params: Vec<TypeId>,
+    pub ret: TypeId,
+    pub rpit_sig: Option<RpitFnSig>,
+    pub is_rpit: bool,
+    pub needs_rpit_body: bool,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ExternFnSig {
+    pub id: ExternFnId,
+    pub name: String,
+    pub link_name: String,
+    pub params: Vec<TypeId>,
+    pub ret: TypeId,
+    pub is_variadic: bool,
+    pub link_lib: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ModuleScope {
+    pub path_prefix: String,
+    pub crate_root: usize,
+    pub parent: Option<usize>,
+    pub submodules: BTreeMap<String, usize>,
+    pub types: BTreeMap<String, TypeId>,
+    pub consts: BTreeMap<String, (ConstVal, TypeId)>,
+    pub statics: BTreeMap<String, (GlobalId, TypeId)>,
+    pub fns: BTreeMap<String, FnId>,
+    pub extern_fns: BTreeMap<String, ExternFnId>,
+    pub enum_variants: BTreeMap<String, (TypeId, usize)>,
+    pub generic_types: BTreeMap<String, GenericTypeId>,
+    pub generic_fns: BTreeMap<String, GenericFnId>,
+    pub generic_enum_variants: BTreeMap<String, (GenericTypeId, usize)>,
+    pub traits: BTreeMap<String, TraitId>,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct PendingStruct {
+    mod_id: usize,
+    ty_id: TypeId,
+    decl: StructDecl,
+    repr: Repr,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct PendingUnion {
+    mod_id: usize,
+    ty_id: TypeId,
+    decl: UnionDecl,
+    repr: Repr,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct PendingEnum {
+    mod_id: usize,
+    ty_id: TypeId,
+    decl: EnumDecl,
+    repr: Repr,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct PendingTypeAlias {
+    mod_id: usize,
+    name: String,
+    ty: TypeExpr,
+    span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct PendingConst {
+    mod_id: usize,
+    self_ty: Option<TypeId>,
+    decl: ConstDecl,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct PendingStatic {
+    mod_id: usize,
+    global_id: GlobalId,
+    decl: StaticDecl,
+    is_extern: bool,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct PendingFn {
+    pub(super) mod_id: usize,
+    pub(super) file: FileId,
+    pub(super) self_ty: Option<TypeId>,
+    pub(super) fn_id: FnId,
+    pub(super) decl: FnDecl,
+    pub(super) subst: Option<SubstEnv>,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct PendingExternFn {
+    mod_id: usize,
+    id: ExternFnId,
+    decl: FnDecl,
+    attrs: Vec<Attr>,
+    block_attrs: Vec<Attr>,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct PendingImpl {
+    mod_id: usize,
+    file: FileId,
+    block: ImplBlock,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct PendingUse {
+    mod_id: usize,
+    tree: UseTree,
+}
+
+pub(crate) struct Sema {
+    pub(crate) files: Vec<SourceFile>,
+    pub(crate) config: SemaConfig,
+    pub(crate) types: TypeTable,
+    pub(crate) modules: Vec<ModuleScope>,
+    pub(crate) fn_sigs: Vec<FnSig>,
+    pub(crate) extern_fns: Vec<ExternFnSig>,
+    pub(crate) globals: Vec<HirGlobal>,
+    pub(crate) inherent_methods: BTreeMap<(TypeId, String), FnId>,
+    pub(crate) inherent_consts: BTreeMap<(TypeId, String), (ConstVal, TypeId)>,
+    pub(crate) entry_fn: Option<FnId>,
+    pub(crate) tests: Vec<HirTest>,
+    pub(crate) errors: Vec<RustError>,
+
+    pub(crate) core_mod_id: Option<usize>,
+    pub(crate) prelude_mod_id: Option<usize>,
+    pub(crate) extern_crates: BTreeMap<String, usize>,
+    pub(crate) traits: Vec<TraitTemplate>,
+    pub(crate) trait_impls: Vec<TraitImplTemplate>,
+    pub(crate) assoc_const_cache: BTreeMap<(TypeId, usize, String), (ConstVal, TypeId)>,
+    pub(crate) const_fns: BTreeMap<FnId, (usize, Option<TypeId>, FnDecl)>,
+    pub(crate) const_env: Vec<BTreeMap<String, (ConstVal, TypeId)>>,
+    pub(crate) static_vals: BTreeMap<GlobalId, ConstVal>,
+    pub(crate) local_item_types: BTreeMap<(FileId, Span), TypeId>,
+    pub(crate) derived_partial_eq: BTreeSet<TypeId>,
+    pub(crate) pending_derives: Vec<PendingDerive>,
+
+    pub(crate) generic_types: Vec<GenericTypeTemplate>,
+    pub(crate) generic_fns: Vec<GenericFnTemplate>,
+    pub(crate) generic_impls: Vec<GenericImplTemplate>,
+    pub(crate) mono_types: BTreeMap<(GenericTypeId, Vec<MonoArg>), TypeId>,
+    pub(crate) mono_type_origin: BTreeMap<TypeId, (GenericTypeId, Vec<MonoArg>)>,
+    pub(crate) mono_fns: BTreeMap<(MonoFnKey, Vec<MonoArg>), FnId>,
+    pub(crate) mono_worklist: VecDeque<PendingFn>,
+    pub(crate) pending_rpit_fns: BTreeMap<FnId, PendingFn>,
+    pub(crate) completed_hir_fns: Vec<HirFn>,
+    pub(crate) closures: BTreeMap<TypeId, ClosureInfo>,
+    pub(crate) subst_stack: Vec<SubstEnv>,
+    pub(crate) vtables: Vec<HirVtable>,
+    pub(crate) vtable_concrete_tys: Vec<TypeId>,
+    pub(crate) vtable_cache: BTreeMap<(TypeId, TypeId), VtableId>,
+    pub(crate) fn_ptr_vtable_shims: BTreeMap<TypeId, FnId>,
+    pub(crate) ctor_fn_cache: BTreeMap<(TypeId, Option<usize>), FnId>,
+    pub(crate) drop_trait_id: Option<TraitId>,
+    pub(crate) local_trait_impl_methods: BTreeMap<(TypeId, TraitId, String), FnId>,
+    pub(crate) needs_drop_cache: BTreeMap<TypeId, bool>,
+    pub(crate) drop_glue_cache: BTreeMap<TypeId, FnId>,
+    pub(crate) drop_glue_fn_ids: BTreeSet<FnId>,
+    pub(crate) layouts_resolved: bool,
+
+    pending_structs: Vec<PendingStruct>,
+    pending_unions: Vec<PendingUnion>,
+    pending_enums: Vec<PendingEnum>,
+    pending_aliases: Vec<PendingTypeAlias>,
+    pending_consts: Vec<PendingConst>,
+    pending_statics: Vec<PendingStatic>,
+    pending_fns: Vec<PendingFn>,
+    pending_extern_fns: Vec<PendingExternFn>,
+    pending_impls: Vec<PendingImpl>,
+    pending_uses: Vec<PendingUse>,
+    next_label_id: u32,
+}
+
+type FieldList = Vec<(String, TypeId)>;
+type VariantSpec = (String, i128, bool, FieldList);
+
+pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram, Vec<RustError>> {
+    let mut sema = Sema::new(files, config);
+    sema.run()
+}
+
+impl Sema {
+    fn new(files: Vec<SourceFile>, config: SemaConfig) -> Self {
+        Self {
+            files,
+            config,
+            types: TypeTable::new(),
+            modules: Vec::new(),
+            fn_sigs: Vec::new(),
+            extern_fns: Vec::new(),
+            globals: Vec::new(),
+            inherent_methods: BTreeMap::new(),
+            inherent_consts: BTreeMap::new(),
+            entry_fn: None,
+            tests: Vec::new(),
+            errors: Vec::new(),
+            core_mod_id: None,
+            prelude_mod_id: None,
+            extern_crates: BTreeMap::new(),
+            traits: Vec::new(),
+            trait_impls: Vec::new(),
+            assoc_const_cache: BTreeMap::new(),
+            const_fns: BTreeMap::new(),
+            const_env: Vec::new(),
+            static_vals: BTreeMap::new(),
+            local_item_types: BTreeMap::new(),
+            derived_partial_eq: BTreeSet::new(),
+            pending_derives: Vec::new(),
+            generic_types: Vec::new(),
+            generic_fns: Vec::new(),
+            generic_impls: Vec::new(),
+            mono_types: BTreeMap::new(),
+            mono_type_origin: BTreeMap::new(),
+            mono_fns: BTreeMap::new(),
+            mono_worklist: VecDeque::new(),
+            pending_rpit_fns: BTreeMap::new(),
+            completed_hir_fns: Vec::new(),
+            closures: BTreeMap::new(),
+            subst_stack: Vec::new(),
+            vtables: Vec::new(),
+            vtable_concrete_tys: Vec::new(),
+            vtable_cache: BTreeMap::new(),
+            fn_ptr_vtable_shims: BTreeMap::new(),
+            ctor_fn_cache: BTreeMap::new(),
+            drop_trait_id: None,
+            local_trait_impl_methods: BTreeMap::new(),
+            needs_drop_cache: BTreeMap::new(),
+            drop_glue_cache: BTreeMap::new(),
+            drop_glue_fn_ids: BTreeSet::new(),
+            layouts_resolved: false,
+            pending_structs: Vec::new(),
+            pending_unions: Vec::new(),
+            pending_enums: Vec::new(),
+            pending_aliases: Vec::new(),
+            pending_consts: Vec::new(),
+            pending_statics: Vec::new(),
+            pending_fns: Vec::new(),
+            pending_extern_fns: Vec::new(),
+            pending_impls: Vec::new(),
+            pending_uses: Vec::new(),
+            next_label_id: 1,
+        }
+    }
+
+    pub(crate) fn fresh_label_id(&mut self) -> u32 {
+        let id = self.next_label_id;
+        self.next_label_id += 1;
+        id
+    }
+
+    fn run(&mut self) -> Result<HirProgram, Vec<RustError>> {
+        if self.files.is_empty() {
+            return Err(vec![RustError::new(
+                Phase::Sema,
+                Span::DUMMY,
+                "no source files to analyze",
+            )]);
+        }
+
+        // Create root module (id 0) for the primary crate.
+        self.modules.push(ModuleScope {
+            path_prefix: String::new(),
+            crate_root: 0,
+            parent: None,
+            ..Default::default()
+        });
+
+        // Inject built-in `core` library crate and prelude.
+        self.load_builtin_core();
+
+        // Collect any `--extern name=path` dependency crates as top-level crate roots.
+        let ext_list: Vec<(String, FileId)> = self
+            .config
+            .extern_crates
+            .iter()
+            .map(|(k, &v)| (k.clone(), v))
+            .collect();
+        for (cname, fid) in ext_list {
+            let ext_mod_id = self.modules.len();
+            self.modules.push(ModuleScope {
+                path_prefix: cname.clone(),
+                crate_root: ext_mod_id,
+                parent: None,
+                ..Default::default()
+            });
+            self.extern_crates.insert(cname, ext_mod_id);
+            let ext_items = self.files[fid.0 as usize].ast.items.clone();
+            self.collect_module_items(ext_mod_id, fid, &ext_items);
+        }
+
+        let root_items = self.files[0].ast.items.clone();
+        self.collect_module_items(0, FileId(0), &root_items);
+
+        // Pass 1: resolve `use` imports (iterative fixed-point for chained uses).
+        self.resolve_uses();
+
+        // Pass 1b: register trait impl templates early so associated types like
+        // `<MyFlags as PublicFlags>::Internal` can be projected during type-alias
+        // and struct-layout resolution.
+        self.register_trait_impls();
+
+        // Pass 1c: preliminarily evaluate simple module-level `const` items (e.g.
+        // `const ALPHABET_LEN: usize = 64`) so `[T; CONST]` works in struct layouts.
+        self.resolve_consts_prelim();
+        self.resolve_uses();
+
+        // Pass 2: resolve type aliases (iterative for aliases referencing aliases).
+        self.resolve_type_aliases();
+
+        // Pass 2b: evaluate module-level `const` items whose types depend on
+        // resolved type aliases (e.g. `const IFNAMSIZ: c_int = 16`), plus early
+        // inherent `const` items (e.g. `impl S { const ENABLE: bool = ...; }`)
+        // that struct field arrays may reference via `Self::ENABLE` in Pass 3.
+        self.resolve_impl_consts_prelim();
+        self.resolve_consts_prelim();
+        self.resolve_uses();
+
+        // Pass 3: resolve struct, union, and enum layouts (iterative to support
+        // structs/enums containing other value structs/enums in any declaration order).
+        self.resolve_type_layouts();
+        self.layouts_resolved = true;
+        self.needs_drop_cache.clear();
+
+        // Re-run `use` imports now that enum variants are populated (for `use Color::*;`).
+        self.resolve_uses();
+
+        // Pass 4: resolve `impl` targets and register inherent & trait methods/consts.
+        self.resolve_impl_headers();
+
+        // Pass 4b: preliminarily evaluate inherent associated consts (e.g.
+        // `Group::WIDTH = size_of::<Self>()`) before Pass 5 resolves fn signatures.
+        self.resolve_consts_prelim();
+        self.resolve_uses();
+
+        // Synthesize `#[derive(...)]` trait impls for derived structs/enums.
+        self.synthesize_all_derived_impls();
+
+        // Pass 5: resolve function & extern function signatures.
+        self.resolve_fn_sigs();
+
+        // Pass 6: evaluate `const` items (iterative for consts referencing consts).
+        self.resolve_consts();
+
+        // Re-run `use` imports so imported `const` values propagate.
+        self.resolve_uses();
+
+        // Pass 7: resolve and evaluate `static` items.
+        self.resolve_statics();
+
+        // Re-run `use` imports so imported `static` items get their resolved types.
+        self.resolve_uses();
+
+        if !self.errors.is_empty() {
+            return Err(core::mem::take(&mut self.errors));
+        }
+
+        // Pass 8: type-check all concrete, monomorphized, RPIT, and closure bodies into HIR.
+        let pending_fns = core::mem::take(&mut self.pending_fns);
+        for pf in pending_fns {
+            let fpath = self.files[pf.file.0 as usize].path.clone();
+            match self.check_fn_body(pf) {
+                Ok(hf) => self.completed_hir_fns.push(hf),
+                Err(mut e) => {
+                    if e.file.is_none() {
+                        e.file = Some(fpath);
+                    }
+                    self.errors.push(e);
+                }
+            }
+        }
+        loop {
+            while let Some(pf) = self.mono_worklist.pop_front() {
+                let fpath = self.files[pf.file.0 as usize].path.clone();
+                let subst = pf.subst.clone();
+                let res = if let Some(s) = subst {
+                    self.push_subst(s);
+                    let r = self.check_fn_body(pf);
+                    self.pop_subst();
+                    r
+                } else {
+                    self.check_fn_body(pf)
+                };
+                match res {
+                    Ok(hf) => self.completed_hir_fns.push(hf),
+                    Err(mut e) => {
+                        if e.file.is_none() {
+                            e.file = Some(fpath);
+                        }
+                        self.errors.push(e);
+                    }
+                }
+            }
+            let next_rpit = self.pending_rpit_fns.keys().next().copied();
+            if let Some(fid) = next_rpit {
+                if let Err(e) = self.ensure_rpit_fn_checked(fid) {
+                    self.errors.push(e);
+                }
+            } else {
+                break;
+            }
+        }
+
+        if !self.errors.is_empty() {
+            return Err(core::mem::take(&mut self.errors));
+        }
+
+        // Pass 9: synthesize `Drop` glue and elaborate automatic scope-exit drops & drop flags.
+        if let Err(e) = self.elaborate_all_drops() {
+            self.errors.push(e);
+        }
+        if !self.errors.is_empty() {
+            return Err(core::mem::take(&mut self.errors));
+        }
+
+        let mut hir_fns = core::mem::take(&mut self.completed_hir_fns);
+        hir_fns.sort_by_key(|f| f.id.0);
+        debug_assert!(
+            hir_fns
+                .iter()
+                .enumerate()
+                .all(|(i, f)| f.id.0 as usize == i),
+            "HirFn IDs must form a dense 0..N sequence"
+        );
+
+        let extern_fns: Vec<HirExternFn> = self
+            .extern_fns
+            .iter()
+            .map(|e| HirExternFn {
+                id: e.id,
+                name: e.name.clone(),
+                link_name: e.link_name.clone(),
+                params: e.params.clone(),
+                ret: e.ret,
+                is_variadic: e.is_variadic,
+                link_lib: e.link_lib.clone(),
+            })
+            .collect();
+
+        let debug_sources: Vec<(String, LineMap)> = self
+            .files
+            .iter()
+            .map(|f| (f.path.clone(), f.line_map.clone()))
+            .collect();
+
+        Ok(HirProgram {
+            types: self.types.clone(),
+            fns: hir_fns,
+            extern_fns,
+            globals: core::mem::take(&mut self.globals),
+            vtables: core::mem::take(&mut self.vtables),
+            entry_fn: self.entry_fn,
+            tests: core::mem::take(&mut self.tests),
+            debug_sources,
+        })
+    }
+
+    fn load_builtin_core(&mut self) {
+        let src = core_prelude::CORE_LIB_SRC;
+        let cfg = crate::rust::parser::CfgContext::for_target(self.config.target);
+        let Ok(ast) = crate::rust::parser::parse_with_cfg(src, "<core>", &cfg) else {
+            return;
+        };
+        let core_file = FileId(self.files.len() as u32);
+        let items = ast.items.clone();
+        self.files.push(SourceFile {
+            name: String::from("core"),
+            path: String::from("<core>"),
+            ast,
+            line_map: LineMap::new(src),
+        });
+        let core_mod = self.modules.len();
+        self.modules.push(ModuleScope {
+            path_prefix: String::from("core"),
+            crate_root: core_mod,
+            parent: None,
+            ..Default::default()
+        });
+        self.core_mod_id = Some(core_mod);
+        self.collect_module_items(core_mod, core_file, &items);
+        let std_src = std_prelude::STD_LIB_SRC;
+        if let Ok(std_ast) = crate::rust::parser::parse_with_cfg(std_src, "<std>", &cfg) {
+            let std_file = FileId(self.files.len() as u32);
+            let std_items = std_ast.items.clone();
+            self.files.push(SourceFile {
+                name: String::from("std"),
+                path: String::from("<std>"),
+                ast: std_ast,
+                line_map: LineMap::new(std_src),
+            });
+            self.collect_module_items(core_mod, std_file, &std_items);
+        }
+        self.prelude_mod_id = self.modules[core_mod].submodules.get("prelude").copied();
+        if !self.extern_crates.contains_key("proc_macro")
+            && let Some(&pm_mod) = self.modules[core_mod].submodules.get("proc_macro")
+        {
+            self.extern_crates
+                .insert(String::from("proc_macro"), pm_mod);
+        }
+    }
+}

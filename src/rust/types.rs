@@ -1,0 +1,884 @@
+//! Concrete Rust type table and target-aware layout computation.
+
+use alloc::format;
+use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct FileId(pub u32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TypeId(pub u32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Repr {
+    pub is_c: bool,
+    pub is_transparent: bool,
+    pub packed: Option<u32>,
+    pub align: Option<u32>,
+    pub int_tag: Option<IntKind>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum IntKind {
+    I8,
+    I16,
+    I32,
+    I64,
+    I128,
+    Isize,
+    U8,
+    U16,
+    U32,
+    U64,
+    U128,
+    Usize,
+}
+
+impl IntKind {
+    pub fn signed(self) -> bool {
+        matches!(
+            self,
+            IntKind::I8
+                | IntKind::I16
+                | IntKind::I32
+                | IntKind::I64
+                | IntKind::I128
+                | IntKind::Isize
+        )
+    }
+
+    pub fn bits(self) -> u16 {
+        match self {
+            IntKind::I8 | IntKind::U8 => 8,
+            IntKind::I16 | IntKind::U16 => 16,
+            IntKind::I32 | IntKind::U32 => 32,
+            IntKind::I64 | IntKind::U64 | IntKind::Isize | IntKind::Usize => 64,
+            IntKind::I128 | IntKind::U128 => 128,
+        }
+    }
+
+    pub fn bytes(self) -> u64 {
+        u64::from(self.bits() / 8)
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            IntKind::I8 => "i8",
+            IntKind::I16 => "i16",
+            IntKind::I32 => "i32",
+            IntKind::I64 => "i64",
+            IntKind::I128 => "i128",
+            IntKind::Isize => "isize",
+            IntKind::U8 => "u8",
+            IntKind::U16 => "u16",
+            IntKind::U32 => "u32",
+            IntKind::U64 => "u64",
+            IntKind::U128 => "u128",
+            IntKind::Usize => "usize",
+        }
+    }
+
+    pub fn from_repr_name(s: &str) -> Option<Self> {
+        Some(match s {
+            "i8" => IntKind::I8,
+            "i16" => IntKind::I16,
+            "i32" => IntKind::I32,
+            "i64" => IntKind::I64,
+            "i128" => IntKind::I128,
+            "isize" => IntKind::Isize,
+            "u8" => IntKind::U8,
+            "u16" => IntKind::U16,
+            "u32" => IntKind::U32,
+            "u64" => IntKind::U64,
+            "u128" => IntKind::U128,
+            "usize" => IntKind::Usize,
+            _ => return None,
+        })
+    }
+
+    pub fn min_val(self) -> i128 {
+        match self {
+            IntKind::I8 => i128::from(i8::MIN),
+            IntKind::I16 => i128::from(i16::MIN),
+            IntKind::I32 => i128::from(i32::MIN),
+            IntKind::I64 | IntKind::Isize => i128::from(i64::MIN),
+            IntKind::I128 => i128::MIN,
+            IntKind::U8
+            | IntKind::U16
+            | IntKind::U32
+            | IntKind::U64
+            | IntKind::U128
+            | IntKind::Usize => 0,
+        }
+    }
+
+    pub fn max_val_u128(self) -> u128 {
+        match self {
+            IntKind::I8 => i8::MAX as u128,
+            IntKind::I16 => i16::MAX as u128,
+            IntKind::I32 => i32::MAX as u128,
+            IntKind::I64 | IntKind::Isize => i64::MAX as u128,
+            IntKind::I128 => i128::MAX as u128,
+            IntKind::U8 => u128::from(u8::MAX),
+            IntKind::U16 => u128::from(u16::MAX),
+            IntKind::U32 => u128::from(u32::MAX),
+            IntKind::U64 | IntKind::Usize => u128::from(u64::MAX),
+            IntKind::U128 => u128::MAX,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FloatKind {
+    F32,
+    F64,
+}
+
+impl FloatKind {
+    pub fn bits(self) -> u16 {
+        match self {
+            FloatKind::F32 => 32,
+            FloatKind::F64 => 64,
+        }
+    }
+
+    pub fn bytes(self) -> u64 {
+        match self {
+            FloatKind::F32 => 4,
+            FloatKind::F64 => 8,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            FloatKind::F32 => "f32",
+            FloatKind::F64 => "f64",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct StructFieldInfo {
+    pub name: String,
+    pub ty: TypeId,
+    pub offset: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct StructType {
+    pub name: String,
+    pub is_tuple: bool,
+    pub repr: Repr,
+    pub fields: Vec<StructFieldInfo>,
+    pub size: u64,
+    pub align: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct UnionType {
+    pub name: String,
+    pub repr: Repr,
+    pub fields: Vec<StructFieldInfo>,
+    pub size: u64,
+    pub align: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct EnumVariantInfo {
+    pub name: String,
+    pub discriminant: i128,
+    pub is_tuple: bool,
+    pub fields: Vec<StructFieldInfo>, // offsets are relative to the variant payload start
+    pub payload_size: u64,
+    pub payload_align: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct EnumType {
+    pub name: String,
+    pub repr: Repr,
+    pub tag_ty: TypeId,
+    pub has_payload: bool,
+    pub payload_offset: u64,
+    pub variants: Vec<EnumVariantInfo>,
+    pub size: u64,
+    pub align: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct TupleType {
+    pub elems: Vec<TypeId>,
+    pub offsets: Vec<u64>,
+    pub size: u64,
+    pub align: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FnPtrType {
+    pub params: Vec<TypeId>,
+    pub ret: TypeId,
+    pub is_c_abi: bool,
+    pub is_variadic: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct DynTraitType {
+    pub trait_id: usize,
+    pub name: String,
+    pub type_args: Vec<TypeId>,
+    pub assoc_bindings: Vec<(String, TypeId)>,
+    pub fn_sig: Option<(Vec<TypeId>, TypeId)>,
+}
+
+#[derive(Debug, Clone)]
+pub enum TypeKind {
+    Unit,
+    Never,
+    Bool,
+    Char,
+    Int(IntKind),
+    Float(FloatKind),
+    Str,
+    Slice(TypeId),
+    Ptr { mutable: bool, inner: TypeId },
+    Ref { mutable: bool, inner: TypeId },
+    Array { elem: TypeId, len: u64 },
+    Tuple(TupleType),
+    Struct(StructType),
+    Union(UnionType),
+    Enum(EnumType),
+    FnPtr(FnPtrType),
+    DynTrait(DynTraitType),
+}
+
+/// Pre-interned primitive TypeIds.
+pub const TY_UNIT: TypeId = TypeId(0);
+pub const TY_NEVER: TypeId = TypeId(1);
+pub const TY_BOOL: TypeId = TypeId(2);
+pub const TY_CHAR: TypeId = TypeId(3);
+pub const TY_I8: TypeId = TypeId(4);
+pub const TY_I16: TypeId = TypeId(5);
+pub const TY_I32: TypeId = TypeId(6);
+pub const TY_I64: TypeId = TypeId(7);
+pub const TY_I128: TypeId = TypeId(8);
+pub const TY_ISIZE: TypeId = TypeId(9);
+pub const TY_U8: TypeId = TypeId(10);
+pub const TY_U16: TypeId = TypeId(11);
+pub const TY_U32: TypeId = TypeId(12);
+pub const TY_U64: TypeId = TypeId(13);
+pub const TY_U128: TypeId = TypeId(14);
+pub const TY_USIZE: TypeId = TypeId(15);
+pub const TY_F32: TypeId = TypeId(16);
+pub const TY_F64: TypeId = TypeId(17);
+pub const TY_STR: TypeId = TypeId(18);
+pub const TY_STR_REF: TypeId = TypeId(19);
+
+#[derive(Debug, Clone)]
+pub struct TypeTable {
+    kinds: Vec<TypeKind>,
+}
+
+impl Default for TypeTable {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TypeTable {
+    pub fn new() -> Self {
+        let kinds = vec![
+            TypeKind::Unit,                  // 0
+            TypeKind::Never,                 // 1
+            TypeKind::Bool,                  // 2
+            TypeKind::Char,                  // 3
+            TypeKind::Int(IntKind::I8),      // 4
+            TypeKind::Int(IntKind::I16),     // 5
+            TypeKind::Int(IntKind::I32),     // 6
+            TypeKind::Int(IntKind::I64),     // 7
+            TypeKind::Int(IntKind::I128),    // 8
+            TypeKind::Int(IntKind::Isize),   // 9
+            TypeKind::Int(IntKind::U8),      // 10
+            TypeKind::Int(IntKind::U16),     // 11
+            TypeKind::Int(IntKind::U32),     // 12
+            TypeKind::Int(IntKind::U64),     // 13
+            TypeKind::Int(IntKind::U128),    // 14
+            TypeKind::Int(IntKind::Usize),   // 15
+            TypeKind::Float(FloatKind::F32), // 16
+            TypeKind::Float(FloatKind::F64), // 17
+            TypeKind::Str,                   // 18
+            TypeKind::Ref {
+                mutable: false,
+                inner: TY_STR,
+            }, // 19
+        ];
+        Self { kinds }
+    }
+
+    pub fn len(&self) -> usize {
+        self.kinds.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.kinds.is_empty()
+    }
+
+    pub fn get(&self, id: TypeId) -> &TypeKind {
+        &self.kinds[id.0 as usize]
+    }
+
+    pub fn get_mut(&mut self, id: TypeId) -> &mut TypeKind {
+        &mut self.kinds[id.0 as usize]
+    }
+
+    pub fn push(&mut self, kind: TypeKind) -> TypeId {
+        let id = TypeId(self.kinds.len() as u32);
+        self.kinds.push(kind);
+        id
+    }
+
+    pub fn int_type(&self, k: IntKind) -> TypeId {
+        match k {
+            IntKind::I8 => TY_I8,
+            IntKind::I16 => TY_I16,
+            IntKind::I32 => TY_I32,
+            IntKind::I64 => TY_I64,
+            IntKind::I128 => TY_I128,
+            IntKind::Isize => TY_ISIZE,
+            IntKind::U8 => TY_U8,
+            IntKind::U16 => TY_U16,
+            IntKind::U32 => TY_U32,
+            IntKind::U64 => TY_U64,
+            IntKind::U128 => TY_U128,
+            IntKind::Usize => TY_USIZE,
+        }
+    }
+
+    pub fn intern_ptr(&mut self, mutable: bool, inner: TypeId) -> TypeId {
+        for (i, k) in self.kinds.iter().enumerate() {
+            if matches!(k, TypeKind::Ptr { mutable: m, inner: t } if *m == mutable && *t == inner) {
+                return TypeId(i as u32);
+            }
+        }
+        self.push(TypeKind::Ptr { mutable, inner })
+    }
+
+    pub fn intern_ref(&mut self, mutable: bool, inner: TypeId) -> TypeId {
+        for (i, k) in self.kinds.iter().enumerate() {
+            if matches!(k, TypeKind::Ref { mutable: m, inner: t } if *m == mutable && *t == inner) {
+                return TypeId(i as u32);
+            }
+        }
+        self.push(TypeKind::Ref { mutable, inner })
+    }
+
+    pub fn intern_slice(&mut self, elem: TypeId) -> TypeId {
+        for (i, k) in self.kinds.iter().enumerate() {
+            if matches!(k, TypeKind::Slice(e) if *e == elem) {
+                return TypeId(i as u32);
+            }
+        }
+        self.push(TypeKind::Slice(elem))
+    }
+
+    pub fn intern_array(&mut self, elem: TypeId, len: u64) -> TypeId {
+        for (i, k) in self.kinds.iter().enumerate() {
+            if matches!(k, TypeKind::Array { elem: e, len: l } if *e == elem && *l == len) {
+                return TypeId(i as u32);
+            }
+        }
+        self.push(TypeKind::Array { elem, len })
+    }
+
+    pub fn intern_tuple(&mut self, elems: Vec<TypeId>) -> TypeId {
+        if elems.is_empty() {
+            return TY_UNIT;
+        }
+        for (i, k) in self.kinds.iter().enumerate() {
+            if let TypeKind::Tuple(t) = k
+                && t.elems == elems
+            {
+                return TypeId(i as u32);
+            }
+        }
+        let mut offsets = Vec::with_capacity(elems.len());
+        let mut off = 0u64;
+        let mut max_align = 1u64;
+        for &et in &elems {
+            let ea = self.align_of(et).max(1);
+            let es = self.size_of(et);
+            off = align_up(off, ea);
+            offsets.push(off);
+            off = off.saturating_add(es);
+            max_align = max_align.max(ea);
+        }
+        let size = align_up(off, max_align);
+        self.push(TypeKind::Tuple(TupleType {
+            elems,
+            offsets,
+            size,
+            align: max_align,
+        }))
+    }
+
+    pub fn recompute_all_aggregate_layouts(&mut self) -> bool {
+        let mut changed = false;
+        for i in 0..self.kinds.len() {
+            match self.kinds[i].clone() {
+                TypeKind::Tuple(t) => {
+                    let mut offsets = Vec::with_capacity(t.elems.len());
+                    let mut off = 0u64;
+                    let mut max_align = 1u64;
+                    for &et in &t.elems {
+                        let ea = self.align_of(et).max(1);
+                        let es = self.size_of(et);
+                        off = align_up(off, ea);
+                        offsets.push(off);
+                        off = off.saturating_add(es);
+                        max_align = max_align.max(ea);
+                    }
+                    let size = align_up(off, max_align);
+                    if let TypeKind::Tuple(tm) = &mut self.kinds[i]
+                        && (tm.size != size || tm.align != max_align || tm.offsets != offsets)
+                    {
+                        tm.offsets = offsets;
+                        tm.size = size;
+                        tm.align = max_align;
+                        changed = true;
+                    }
+                }
+                TypeKind::Struct(st) if !st.fields.is_empty() => {
+                    let flist: Vec<(String, TypeId)> =
+                        st.fields.iter().map(|f| (f.name.clone(), f.ty)).collect();
+                    let (fields, size, align) = self.layout_fields(&flist, st.repr);
+                    let off_diff = st
+                        .fields
+                        .iter()
+                        .zip(fields.iter())
+                        .any(|(a, b)| a.offset != b.offset);
+                    if let TypeKind::Struct(sm) = &mut self.kinds[i]
+                        && (sm.size != size || sm.align != align || off_diff)
+                    {
+                        sm.fields = fields;
+                        sm.size = size;
+                        sm.align = align;
+                        changed = true;
+                    }
+                }
+                TypeKind::Union(ut) if !ut.fields.is_empty() => {
+                    let flist: Vec<(String, TypeId)> =
+                        ut.fields.iter().map(|f| (f.name.clone(), f.ty)).collect();
+                    let (fields, size, align) = self.layout_union(&flist, ut.repr);
+                    if let TypeKind::Union(um) = &mut self.kinds[i]
+                        && (um.size != size || um.align != align)
+                    {
+                        um.fields = fields;
+                        um.size = size;
+                        um.align = align;
+                        changed = true;
+                    }
+                }
+                TypeKind::Enum(et) if et.has_payload && !et.variants.is_empty() => {
+                    let tag_size = self.size_of(et.tag_ty);
+                    let tag_align = self.align_of(et.tag_ty).max(1);
+                    let mut variants = Vec::with_capacity(et.variants.len());
+                    let mut max_p_size = 0u64;
+                    let mut max_p_align = 1u64;
+                    let mut field_changed = false;
+                    for v in &et.variants {
+                        let flist: Vec<(String, TypeId)> =
+                            v.fields.iter().map(|f| (f.name.clone(), f.ty)).collect();
+                        let (fields, psize, palign) = self.layout_fields(&flist, Repr::default());
+                        if psize != v.payload_size
+                            || palign != v.payload_align
+                            || v.fields
+                                .iter()
+                                .zip(fields.iter())
+                                .any(|(a, b)| a.offset != b.offset)
+                        {
+                            field_changed = true;
+                        }
+                        max_p_size = max_p_size.max(psize);
+                        max_p_align = max_p_align.max(palign);
+                        variants.push(EnumVariantInfo {
+                            name: v.name.clone(),
+                            discriminant: v.discriminant,
+                            is_tuple: v.is_tuple,
+                            fields,
+                            payload_size: psize,
+                            payload_align: palign,
+                        });
+                    }
+                    let al = tag_align
+                        .max(max_p_align)
+                        .max(u64::from(et.repr.align.unwrap_or(1)));
+                    let poff = align_up(tag_size, max_p_align);
+                    let size = align_up(poff.saturating_add(max_p_size), al);
+                    if let TypeKind::Enum(em) = &mut self.kinds[i]
+                        && (em.size != size
+                            || em.align != al
+                            || em.payload_offset != poff
+                            || field_changed)
+                    {
+                        em.payload_offset = poff;
+                        em.variants = variants;
+                        em.size = size;
+                        em.align = al;
+                        changed = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        changed
+    }
+
+    pub fn intern_fn_ptr(&mut self, fp: FnPtrType) -> TypeId {
+        for (i, k) in self.kinds.iter().enumerate() {
+            if matches!(k, TypeKind::FnPtr(existing) if existing == &fp) {
+                return TypeId(i as u32);
+            }
+        }
+        self.push(TypeKind::FnPtr(fp))
+    }
+
+    pub fn intern_dyn_trait(&mut self, dt: DynTraitType) -> TypeId {
+        for (i, k) in self.kinds.iter().enumerate() {
+            if matches!(k, TypeKind::DynTrait(existing) if existing == &dt) {
+                return TypeId(i as u32);
+            }
+        }
+        self.push(TypeKind::DynTrait(dt))
+    }
+
+    pub fn is_unsized(&self, id: TypeId) -> bool {
+        self.is_unsized_depth(id, 0)
+    }
+
+    /// Unwrap a chain of single-field offset-0 transparent wrapper structs
+    /// (e.g. `NoDrop<ManuallyDrop<T>>`) down to the leaf type `T`.
+    pub fn peel_single_field_wrappers(&self, mut id: TypeId) -> TypeId {
+        for _ in 0..8 {
+            if let TypeKind::Struct(st) = self.get(id)
+                && st.fields.len() == 1
+                && st.fields[0].offset == 0
+            {
+                id = st.fields[0].ty;
+            } else {
+                break;
+            }
+        }
+        id
+    }
+
+    fn is_unsized_depth(&self, id: TypeId, depth: usize) -> bool {
+        if depth > 16 {
+            return false;
+        }
+        match self.get(id) {
+            TypeKind::Str | TypeKind::Slice(_) | TypeKind::DynTrait(_) => true,
+            TypeKind::Struct(st) => st
+                .fields
+                .last()
+                .is_some_and(|f| self.is_unsized_depth(f.ty, depth + 1)),
+            _ => false,
+        }
+    }
+
+    /// True for fat pointer types (`&[T]`, `&mut [T]`, `&str`, `*const [T]`, `*mut [T]`, `*const str`).
+    pub fn is_fat_ptr(&self, id: TypeId) -> bool {
+        match self.get(id) {
+            TypeKind::Ref { inner, .. } | TypeKind::Ptr { inner, .. } => self.is_unsized(*inner),
+            _ => false,
+        }
+    }
+
+    pub fn fat_ptr_elem(&self, id: TypeId) -> Option<TypeId> {
+        match self.get(id) {
+            TypeKind::Ref { inner, .. } | TypeKind::Ptr { inner, .. } => match self.get(*inner) {
+                TypeKind::Slice(e) => Some(*e),
+                TypeKind::Str => Some(TY_U8),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    pub fn size_of(&self, id: TypeId) -> u64 {
+        match self.get(id) {
+            TypeKind::Unit | TypeKind::Never => 0,
+            TypeKind::Bool => 1,
+            TypeKind::Char => 4,
+            TypeKind::Int(k) => k.bytes(),
+            TypeKind::Float(k) => k.bytes(),
+            TypeKind::Str | TypeKind::Slice(_) | TypeKind::DynTrait(_) => 0,
+            TypeKind::Ptr { inner, .. } | TypeKind::Ref { inner, .. } => {
+                if self.is_unsized(*inner) { 16 } else { 8 }
+            }
+            TypeKind::Array { elem, len } => self.size_of(*elem).saturating_mul(*len),
+            TypeKind::Tuple(t) => t.size,
+            TypeKind::Struct(s) => s.size,
+            TypeKind::Union(u) => u.size,
+            TypeKind::Enum(e) => e.size,
+            TypeKind::FnPtr(_) => 8,
+        }
+    }
+
+    pub fn align_of(&self, id: TypeId) -> u64 {
+        match self.get(id) {
+            TypeKind::Unit | TypeKind::Never | TypeKind::Bool => 1,
+            TypeKind::Char => 4,
+            TypeKind::Int(k) => k.bytes().min(16),
+            TypeKind::Float(k) => k.bytes(),
+            TypeKind::Str | TypeKind::DynTrait(_) => 1,
+            TypeKind::Slice(e) => self.align_of(*e),
+            TypeKind::Ptr { .. } | TypeKind::Ref { .. } | TypeKind::FnPtr(_) => 8,
+            TypeKind::Array { elem, .. } => self.align_of(*elem),
+            TypeKind::Tuple(t) => t.align,
+            TypeKind::Struct(s) => s.align,
+            TypeKind::Union(u) => u.align,
+            TypeKind::Enum(e) => e.align,
+        }
+    }
+
+    pub fn is_zero_sized(&self, id: TypeId) -> bool {
+        !self.is_unsized(id) && self.size_of(id) == 0
+    }
+
+    /// True for types that live in memory / pass as aggregates rather than a
+    /// single 64-bit scalar register.
+    pub fn is_aggregate(&self, id: TypeId) -> bool {
+        match self.get(id) {
+            TypeKind::Unit
+            | TypeKind::Never
+            | TypeKind::Bool
+            | TypeKind::Char
+            | TypeKind::Float(_)
+            | TypeKind::FnPtr(_) => false,
+            TypeKind::Int(IntKind::I128 | IntKind::U128) => true,
+            TypeKind::Int(_) => false,
+            TypeKind::Ptr { .. } | TypeKind::Ref { .. } => self.is_fat_ptr(id),
+            TypeKind::Enum(e) => e.has_payload && !self.is_zero_sized(id),
+            TypeKind::Struct(_)
+            | TypeKind::Union(_)
+            | TypeKind::Tuple(_)
+            | TypeKind::Array { .. } => !self.is_zero_sized(id),
+            TypeKind::Str | TypeKind::Slice(_) | TypeKind::DynTrait(_) => true,
+        }
+    }
+
+    pub fn int_kind(&self, id: TypeId) -> Option<IntKind> {
+        match self.get(id) {
+            TypeKind::Int(k) => Some(*k),
+            _ => None,
+        }
+    }
+
+    pub fn float_kind(&self, id: TypeId) -> Option<FloatKind> {
+        match self.get(id) {
+            TypeKind::Float(k) => Some(*k),
+            _ => None,
+        }
+    }
+
+    pub fn is_signed_int(&self, id: TypeId) -> bool {
+        self.int_kind(id).is_some_and(IntKind::signed)
+    }
+
+    pub fn is_int(&self, id: TypeId) -> bool {
+        self.int_kind(id).is_some()
+    }
+
+    pub fn is_float(&self, id: TypeId) -> bool {
+        self.float_kind(id).is_some()
+    }
+
+    pub fn is_numeric(&self, id: TypeId) -> bool {
+        self.is_int(id) || self.is_float(id)
+    }
+
+    pub fn is_thin_ptr_or_ref(&self, id: TypeId) -> bool {
+        matches!(self.get(id), TypeKind::Ptr { .. } | TypeKind::Ref { .. }) && !self.is_fat_ptr(id)
+    }
+
+    pub fn deref_inner(&self, id: TypeId) -> Option<TypeId> {
+        match self.get(id) {
+            TypeKind::Ptr { inner, .. } | TypeKind::Ref { inner, .. } => Some(*inner),
+            _ => None,
+        }
+    }
+
+    pub fn is_str_ref(&self, id: TypeId) -> bool {
+        matches!(self.get(id), TypeKind::Ref { inner, .. } if *inner == TY_STR)
+    }
+
+    pub fn is_fieldless_enum(&self, id: TypeId) -> bool {
+        matches!(self.get(id), TypeKind::Enum(e) if !e.has_payload)
+    }
+
+    pub fn type_name(&self, id: TypeId) -> String {
+        match self.get(id) {
+            TypeKind::Unit => String::from("()"),
+            TypeKind::Never => String::from("!"),
+            TypeKind::Bool => String::from("bool"),
+            TypeKind::Char => String::from("char"),
+            TypeKind::Int(k) => String::from(k.name()),
+            TypeKind::Float(k) => String::from(k.name()),
+            TypeKind::Str => String::from("str"),
+            TypeKind::Slice(e) => format!("[{}]", self.type_name(*e)),
+            TypeKind::Ptr { mutable, inner } => {
+                if *mutable {
+                    format!("*mut {}", self.type_name(*inner))
+                } else {
+                    format!("*const {}", self.type_name(*inner))
+                }
+            }
+            TypeKind::Ref { mutable, inner } => {
+                if *mutable {
+                    format!("&mut {}", self.type_name(*inner))
+                } else {
+                    format!("&{}", self.type_name(*inner))
+                }
+            }
+            TypeKind::Array { elem, len } => format!("[{}; {len}]", self.type_name(*elem)),
+            TypeKind::Tuple(t) => {
+                let mut s = String::from("(");
+                for (i, &e) in t.elems.iter().enumerate() {
+                    if i > 0 {
+                        s.push_str(", ");
+                    }
+                    s.push_str(&self.type_name(e));
+                }
+                if t.elems.len() == 1 {
+                    s.push(',');
+                }
+                s.push(')');
+                s
+            }
+            TypeKind::Struct(st) => st.name.clone(),
+            TypeKind::Union(u) => u.name.clone(),
+            TypeKind::Enum(e) => e.name.clone(),
+            TypeKind::FnPtr(fp) => {
+                let mut s = String::from("fn(");
+                for (i, &p) in fp.params.iter().enumerate() {
+                    if i > 0 {
+                        s.push_str(", ");
+                    }
+                    s.push_str(&self.type_name(p));
+                }
+                s.push_str(") -> ");
+                s.push_str(&self.type_name(fp.ret));
+                s
+            }
+            TypeKind::DynTrait(dt) => format!("dyn {}", dt.name),
+        }
+    }
+
+    /// Compute field offsets, total size, and alignment for a struct.
+    pub fn layout_fields(
+        &self,
+        fields: &[(String, TypeId)],
+        repr: Repr,
+    ) -> (Vec<StructFieldInfo>, u64, u64) {
+        let mut out = Vec::with_capacity(fields.len());
+        let mut off = 0u64;
+        let mut max_align = 1u64;
+        for (name, ty) in fields {
+            let mut fa = self.align_of(*ty).max(1);
+            if let Some(p) = repr.packed {
+                fa = fa.min(u64::from(p.max(1)));
+            }
+            let fs = self.size_of(*ty);
+            off = align_up(off, fa);
+            out.push(StructFieldInfo {
+                name: name.clone(),
+                ty: *ty,
+                offset: off,
+            });
+            off = off.saturating_add(fs);
+            max_align = max_align.max(fa);
+        }
+        if let Some(a) = repr.align {
+            max_align = max_align.max(u64::from(a.max(1)));
+        }
+        let size = align_up(off, max_align);
+        (out, size, max_align)
+    }
+
+    /// Compute layout for a union (all fields at offset 0).
+    pub fn layout_union(
+        &self,
+        fields: &[(String, TypeId)],
+        repr: Repr,
+    ) -> (Vec<StructFieldInfo>, u64, u64) {
+        let mut out = Vec::with_capacity(fields.len());
+        let mut max_size = 0u64;
+        let mut max_align = 1u64;
+        for (name, ty) in fields {
+            let mut fa = self.align_of(*ty).max(1);
+            if let Some(p) = repr.packed {
+                fa = fa.min(u64::from(p.max(1)));
+            }
+            max_size = max_size.max(self.size_of(*ty));
+            max_align = max_align.max(fa);
+            out.push(StructFieldInfo {
+                name: name.clone(),
+                ty: *ty,
+                offset: 0,
+            });
+        }
+        if let Some(a) = repr.align {
+            max_align = max_align.max(u64::from(a.max(1)));
+        }
+        let size = align_up(max_size, max_align);
+        (out, size, max_align)
+    }
+
+    pub fn has_interior_mutability(&self, ty: TypeId) -> bool {
+        self.has_interior_mutability_rec(ty, 0)
+    }
+
+    fn has_interior_mutability_rec(&self, ty: TypeId, depth: usize) -> bool {
+        if depth > 16 {
+            return false;
+        }
+        match self.get(ty) {
+            TypeKind::Struct(st) => {
+                if st.name.starts_with("UnsafeCell")
+                    || st.name.starts_with("Atomic")
+                    || st.name.starts_with("Cell")
+                    || st.name.starts_with("RefCell")
+                {
+                    return true;
+                }
+                st.fields
+                    .iter()
+                    .any(|f| self.has_interior_mutability_rec(f.ty, depth + 1))
+            }
+            TypeKind::Enum(et) => et.variants.iter().any(|v| {
+                v.fields
+                    .iter()
+                    .any(|f| self.has_interior_mutability_rec(f.ty, depth + 1))
+            }),
+            TypeKind::Tuple(tt) => tt
+                .elems
+                .iter()
+                .any(|&e| self.has_interior_mutability_rec(e, depth + 1)),
+            TypeKind::Array { elem, len } => {
+                *len > 0 && self.has_interior_mutability_rec(*elem, depth + 1)
+            }
+            _ => false,
+        }
+    }
+}
+
+pub fn align_up(offset: u64, align: u64) -> u64 {
+    let a = align.max(1);
+    let rem = offset % a;
+    if rem == 0 {
+        offset
+    } else {
+        offset.saturating_add(a - rem)
+    }
+}

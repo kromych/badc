@@ -7111,3 +7111,22 @@ pub fn main() u8 {
         );
     }
 }
+
+#[test]
+fn an_error_named_on_anyerror_has_the_set_of_that_error() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    const E1 = @TypeOf(error.Foo);
+    if (@TypeOf(E1.Foo) != E1) return 1;
+    const E2 = error{ A, B, C };
+    if (@TypeOf(E2.A) != E2) return 2;
+    if (@TypeOf(@field(anyerror, "NotFound")) != error{NotFound}) return 3;
+    if (@TypeOf(anyerror.Other) != error{Other}) return 4;
+    if (anyerror.Other != error.Other) return 5;
+    return 0;
+}
+"#,
+        0,
+    );
+}

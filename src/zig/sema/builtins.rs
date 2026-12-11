@@ -1149,12 +1149,11 @@ impl Sema {
                         return Some(TypedComptime::new(target_t, ComptimeVal::Error(code)));
                     }
                 }
+                // `anyerror.Name` is `error.Name`, of the set of that error.
                 TypeKind::AnyError => {
                     let code = self.intern_error(fname);
-                    return Some(TypedComptime::new(
-                        TypeId::ANYERROR,
-                        ComptimeVal::Error(code),
-                    ));
+                    let set = self.types.intern_error_set(vec![String::from(fname)]);
+                    return Some(TypedComptime::new(set, ComptimeVal::Error(code)));
                 }
                 _ => {}
             }

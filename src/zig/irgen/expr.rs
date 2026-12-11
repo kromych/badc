@@ -519,7 +519,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 }
                 _ => None,
             },
-            HirExprKind::UnionPayload { base, .. } | HirExprKind::OptionalUnwrap(base) => {
+            HirExprKind::UnionPayload { base, .. } | HirExprKind::OptionalUnwrap { base, .. } => {
                 self.packed_bits(base)
             }
             HirExprKind::Deref(inner) => match t.get(inner.ty) {
@@ -749,7 +749,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             // A packed place is addressed by its host integer.
             HirExprKind::Field { base, .. }
             | HirExprKind::UnionPayload { base, .. }
-            | HirExprKind::OptionalUnwrap(base)
+            | HirExprKind::OptionalUnwrap { base, .. }
                 if self.packed_bits(expr).is_some() =>
             {
                 self.lower_lvalue(base)
@@ -839,7 +839,13 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     self.b.binop_imm(BinOp::Add, base_addr, poff)
                 }
             }
-            HirExprKind::OptionalUnwrap(inner) => self.lower_lvalue(inner),
+            HirExprKind::OptionalUnwrap { base, checked } => {
+                let addr = self.lower_lvalue(base);
+                if *checked && self.safety {
+                    self.check_non_null(IrVal::Addr(addr), base.ty);
+                }
+                addr
+            }
             HirExprKind::ErrorUnionPayload(inner) => {
                 let base_addr = self.lower_lvalue(inner);
                 let poff = self.types().error_union_payload_offset(expr.ty) as i64;
@@ -1067,23 +1073,16 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             }
             HirExprKind::OptionalIsSome(inner) => {
                 let ov = self.lower_expr(inner);
-                let child = match self.types().get(inner.ty) {
-                    TypeKind::Optional(c) => *c,
-                    _ => return IrVal::Scalar(self.b.imm(1)),
-                };
-                if self.types().optional_null_is_zero(child) {
-                    let p = self.as_scalar(ov, inner.ty);
-                    IrVal::Scalar(self.b.binop_imm(BinOp::Ne, p, 0))
-                } else {
-                    let addr = self.as_addr(ov, inner.ty);
-                    let foff = self.types().optional_flag_offset(child) as i64;
-                    let faddr = self.b.binop_imm(BinOp::Add, addr, foff);
-                    let flag = self.b.load(faddr, LoadKind::U8);
-                    IrVal::Scalar(self.b.binop_imm(BinOp::Ne, flag, 0))
-                }
+                IrVal::Scalar(self.optional_is_some(ov, inner.ty))
             }
-            HirExprKind::OptionalUnwrap(inner) => {
+            HirExprKind::OptionalUnwrap {
+                base: inner,
+                checked,
+            } => {
                 let ov = self.lower_expr(inner);
+                if *checked && self.safety {
+                    self.check_non_null(ov, inner.ty);
+                }
                 let child = ty;
                 if self.types().optional_null_is_zero(child) {
                     IrVal::Scalar(self.as_scalar(ov, inner.ty))
@@ -2349,7 +2348,10 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 self.copy_val_to_addr(ov, addr, src_ty);
                 self.load_val_from_addr(addr, dst_ty)
             }
-            HirCastKind::IntToInt | HirCastKind::Truncate => {
+            HirCastKind::IntToInt | HirCastKind::Truncate | HirCastKind::IntCast => {
+                if kind == HirCastKind::IntCast && self.safety && constant.is_none() {
+                    self.check_int_fits(ov, src_ty, dst_ty);
+                }
                 // Preserve full 128-bit precision if operand is a constant `HirExprKind::Int(v)`.
                 if let Some(raw_v) = constant
                     && let Some(ds) = self.types().is_128bit_int(dst_ty)
@@ -2436,6 +2438,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     _ => {}
                 }
                 let (signed, bits) = self.types().int_info(dst_ty).unwrap_or((true, 64));
+                if self.safety {
+                    self.check_int_part(fv, signed, bits);
+                }
                 let fk = if signed {
                     FpCastKind::FpToInt
                 } else {
@@ -2760,6 +2765,114 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         let any = self.b.binop(BinOp::Or, c.0, c.1);
         let zero = self.b.binop_imm(BinOp::Eq, any, 0);
         self.check_or_panic(zero, "division by zero");
+    }
+
+    /// Whether the optional `ov` of the type `opt_ty` holds a value.
+    fn optional_is_some(&mut self, ov: IrVal, opt_ty: TypeId) -> ValueId {
+        let TypeKind::Optional(child) = *self.types().get(opt_ty) else {
+            return self.b.imm(1);
+        };
+        if self.types().optional_null_is_zero(child) {
+            let p = self.as_scalar(ov, opt_ty);
+            return self.b.binop_imm(BinOp::Ne, p, 0);
+        }
+        let addr = self.as_addr(ov, opt_ty);
+        let foff = self.types().optional_flag_offset(child) as i64;
+        let faddr = self.b.binop_imm(BinOp::Add, addr, foff);
+        let flag = self.b.load(faddr, LoadKind::U8);
+        self.b.binop_imm(BinOp::Ne, flag, 0)
+    }
+
+    /// Panics when the optional `ov` of the type `opt_ty` is null.
+    fn check_non_null(&mut self, ov: IrVal, opt_ty: TypeId) {
+        let some = self.optional_is_some(ov, opt_ty);
+        let null = self.b.binop_imm(BinOp::Eq, some, 0);
+        self.check_or_panic(null, "attempt to use null value");
+    }
+
+    /// Panics unless the integer `ov` of `src_ty` has a value `dst_ty`
+    /// holds.
+    fn check_int_fits(&mut self, ov: IrVal, src_ty: TypeId, dst_ty: TypeId) {
+        let (Some((ss, sb)), Some((ds, db))) =
+            (self.types().int_info(src_ty), self.types().int_info(dst_ty))
+        else {
+            return;
+        };
+        if db >= sb + u16::from(ds && !ss) && (ss == ds || ds) {
+            return;
+        }
+        let (src_wide, dst_wide) = (sb > 64, db > 64);
+        let zero = self.b.imm(0);
+        let fits = if src_wide {
+            let addr = self.as_addr(ov, src_ty);
+            let a = self.load_int_pair(addr, src_ty);
+            let norm = if dst_wide {
+                normalize_i128(&mut self.b, a.0, a.1, ds, db)
+            } else {
+                let lo = normalize_int(&mut self.b, a.0, ds, db);
+                let hi = if ds {
+                    self.b.binop_imm(BinOp::Shr, lo, 63)
+                } else {
+                    zero
+                };
+                (lo, hi)
+            };
+            let same = cmp_i128(&mut self.b, BinOp::Eq, a, norm, false);
+            match (ss, ds) {
+                (true, false) => {
+                    let nonneg = self.b.binop_imm(BinOp::Ge, a.1, 0);
+                    self.b.binop(BinOp::And, same, nonneg)
+                }
+                (false, true) => {
+                    let nonneg = self.b.binop_imm(BinOp::Ge, norm.1, 0);
+                    self.b.binop(BinOp::And, same, nonneg)
+                }
+                _ => same,
+            }
+        } else {
+            let v = self.as_scalar(ov, src_ty);
+            let norm = if dst_wide {
+                v
+            } else {
+                normalize_int(&mut self.b, v, ds, db)
+            };
+            let same = self.b.binop(BinOp::Eq, v, norm);
+            let sign = match (ss, ds) {
+                (true, false) => Some(v),
+                (false, true) => Some(norm),
+                _ => None,
+            };
+            match sign {
+                Some(s) => {
+                    let nonneg = self.b.binop_imm(BinOp::Ge, s, 0);
+                    self.b.binop(BinOp::And, same, nonneg)
+                }
+                None => same,
+            }
+        };
+        let out = self.b.binop_imm(BinOp::Eq, fits, 0);
+        self.check_or_panic(out, "integer does not fit in destination type");
+    }
+
+    /// Panics unless the binary64 `fv` truncates to an integer of `bits`
+    /// bits: Zig's bounds are the minimum less one, rounded down, and the
+    /// maximum plus one, rounded up, which a NaN passes.
+    fn check_int_part(&mut self, fv: ValueId, signed: bool, bits: u16) {
+        let (below, above) = match signed {
+            false => (-1.0, 2f64.powi(i32::from(bits))),
+            true => {
+                let m = 2f64.powi(i32::from(bits.max(1)) - 1);
+                match bits <= 53 {
+                    true => (-m - 1.0, m),
+                    false => (f64::from_bits((-m).to_bits() + 1), m),
+                }
+            }
+        };
+        let (lo, hi) = (self.emit_f64_imm(below), self.emit_f64_imm(above));
+        let low = self.b.binop(BinOp::Fle, fv, lo);
+        let high = self.b.binop(BinOp::Fge, fv, hi);
+        let out = self.b.binop(BinOp::Or, low, high);
+        self.check_or_panic(out, "integer part of floating point value out of bounds");
     }
 
     /// Panics with `msg` when `fail` is nonzero.

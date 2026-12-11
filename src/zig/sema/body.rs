@@ -1914,7 +1914,10 @@ impl<'a> FnAnalyzer<'a> {
                     _ => return b,
                 };
                 HirExpr {
-                    kind: HirExprKind::OptionalUnwrap(Box::new(b)),
+                    kind: HirExprKind::OptionalUnwrap {
+                        base: Box::new(b),
+                        checked: true,
+                    },
                     ty: inner_ty,
                     span,
                 }
@@ -3883,7 +3886,7 @@ impl<'a> FnAnalyzer<'a> {
             HirExprKind::UnionPayload { base, field_idx } => {
                 t.field_place(self.place_attrs(base), base.ty, *field_idx)
             }
-            HirExprKind::ErrorUnionPayload(base) | HirExprKind::OptionalUnwrap(base) => {
+            HirExprKind::ErrorUnionPayload(base) | HirExprKind::OptionalUnwrap { base, .. } => {
                 self.place_attrs(base)
             }
             HirExprKind::SlicePtr(base) | HirExprKind::SliceLen(base) => PlaceAttrs {
@@ -5695,7 +5698,10 @@ impl<'a> FnAnalyzer<'a> {
         match c_ptr {
             true => v,
             false => HirExpr {
-                kind: HirExprKind::OptionalUnwrap(Box::new(v)),
+                kind: HirExprKind::OptionalUnwrap {
+                    base: Box::new(v),
+                    checked: false,
+                },
                 ty: inner,
                 span,
             },
@@ -8774,7 +8780,7 @@ impl<'a> FnAnalyzer<'a> {
                 }
                 HirExpr {
                     kind: HirExprKind::Cast {
-                        kind: HirCastKind::IntToInt,
+                        kind: HirCastKind::IntCast,
                         operand: Box::new(v),
                     },
                     ty: dst,

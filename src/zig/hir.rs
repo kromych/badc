@@ -209,6 +209,8 @@ pub enum HirBinOp {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HirCastKind {
     IntToInt,
+    /// `@intCast`: `IntToInt` the safe modes check.
+    IntCast,
     Truncate,
     IntToFloat,
     FloatToInt,
@@ -376,7 +378,12 @@ pub enum HirExprKind {
     /// Optional operations.
     OptionalWrap(Box<HirExpr>),
     OptionalIsSome(Box<HirExpr>),
-    OptionalUnwrap(Box<HirExpr>),
+    /// The payload of an optional; `checked`, for `.?`, makes the safe
+    /// modes panic on null.
+    OptionalUnwrap {
+        base: Box<HirExpr>,
+        checked: bool,
+    },
 
     /// Error union operations.
     ErrorUnionOk(Box<HirExpr>),

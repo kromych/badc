@@ -2103,6 +2103,66 @@ fn safe_modes_check_bounds() {
     }
 }
 
+/// The safe modes panic on `.?` of null, on an `@intCast` operand its
+/// result type does not hold, and on an `@intFromFloat` operand whose
+/// integer part that type does not hold.
+#[test]
+fn safe_modes_check_null_and_casts() {
+    let aborted = if cfg!(windows) { 3 } else { 134 };
+    let program = |body: &str| {
+        format!(
+            "fn f(o: ?u8, p: ?*u8, x: i64, y: u64, w: i128, fl: f64, h: f32) u8 {{\n    _ = .{{ o, p, x, y, w, fl, h }};\n{body}\n}}\npub fn main() u8 {{\n    return f(null, null, -1, 0xffffffffffffffff, -(1 << 100), 255.5, -0.75);\n}}\n"
+        )
+    };
+    let cases = [
+        ("    return o.?;", aborted),
+        ("    return p.?.*;", aborted),
+        ("    var q = o;\n    q.? = 3;\n    return 1;", aborted),
+        ("    if (o) |v| return v;\n    return 7;", 7),
+        ("    return @intCast(x);", aborted),
+        (
+            "    const z: i64 = @intCast(y);\n    return @truncate(@as(u64, @bitCast(z)));",
+            aborted,
+        ),
+        (
+            "    const z: i8 = @intCast(x);\n    return @bitCast(z);",
+            255,
+        ),
+        (
+            "    const z: u64 = @intCast(w);\n    return @truncate(z);",
+            aborted,
+        ),
+        (
+            "    const z: i100 = @intCast(w >> 20);\n    return @truncate(@as(u100, @bitCast(z)));",
+            0,
+        ),
+        (
+            "    const z: i128 = @intCast(y);\n    return @truncate(@as(u128, @bitCast(z)));",
+            255,
+        ),
+        (
+            "    const v: @Vector(2, i64) = .{ 1, x };\n    const u: @Vector(2, u8) = @intCast(v);\n    return u[0];",
+            aborted,
+        ),
+        ("    return @intFromFloat(fl);", 255),
+        ("    return @intFromFloat(fl + 0.5);", aborted),
+        ("    return @intFromFloat(h);", 0),
+        ("    return @intFromFloat(h - 0.25);", aborted),
+        (
+            "    const z: i64 = @intFromFloat(fl * 1e30);\n    return @truncate(@as(u64, @bitCast(z)));",
+            aborted,
+        ),
+        ("    const z: u8 = @floor(fl + 1);\n    return z;", aborted),
+    ];
+    for (body, want) in cases {
+        assert_eq!(
+            vm_status_in(&program(body), BuildMode::Debug),
+            want,
+            "{body}"
+        );
+    }
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

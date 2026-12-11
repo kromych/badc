@@ -1065,12 +1065,15 @@ impl TypeTable {
         }
     }
 
-    /// True if `?child` uses a null-pointer representation (0 = null, nonzero = ptr).
-    pub fn optional_uses_null_ptr(&self, child: TypeId) -> bool {
+    /// Whether `?child` is a `child` whose zero value, which no value of
+    /// `child` takes, is null: a pointer that is not `allowzero`, and an
+    /// error set, whose codes start at 1.
+    pub fn optional_null_is_zero(&self, child: TypeId) -> bool {
         match self.get(child) {
             TypeKind::Pointer(p) => {
                 !p.is_allowzero && matches!(p.size, PtrSize::One | PtrSize::Many)
             }
+            TypeKind::ErrorSet(_) | TypeKind::AnyError => true,
             _ => false,
         }
     }
@@ -1158,8 +1161,8 @@ impl TypeTable {
             }
             TypeKind::Vector(v) => u64::from(v.len).saturating_mul(self.size_of(v.child)),
             TypeKind::Optional(child) => {
-                if self.optional_uses_null_ptr(*child) {
-                    8
+                if self.optional_null_is_zero(*child) {
+                    self.size_of(*child)
                 } else {
                     let csz = self.size_of(*child);
                     let cal = self.align_of(*child).max(1);
@@ -1211,8 +1214,8 @@ impl TypeTable {
                 }
             }
             TypeKind::Optional(child) => {
-                if self.optional_uses_null_ptr(*child) {
-                    8
+                if self.optional_null_is_zero(*child) {
+                    self.align_of(*child)
                 } else {
                     self.align_of(*child).max(1)
                 }
@@ -1238,7 +1241,7 @@ impl TypeTable {
             TypeKind::Array(_) => self.size_of(id) > 0,
             TypeKind::Vector(_) => self.size_of(id) > 0,
             TypeKind::Pointer(p) => p.size == PtrSize::Slice,
-            TypeKind::Optional(child) => !self.optional_uses_null_ptr(*child),
+            TypeKind::Optional(child) => !self.optional_null_is_zero(*child),
             TypeKind::ErrorUnion { payload, .. } => self.size_of(*payload) > 0,
             TypeKind::Int { bits, .. } if *bits > 64 => true,
             TypeKind::Float { bits } if *bits > 64 => true,

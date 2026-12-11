@@ -1079,7 +1079,7 @@ fn write_comptime_at(
             }
         }
         TypeKind::Optional(child) => {
-            if types.optional_uses_null_ptr(child) {
+            if types.optional_null_is_zero(child) {
                 if let ComptimeVal::Optional(Some(inner)) = val {
                     write_comptime_at(types, heap, child, inner, off, out, relocs);
                 }

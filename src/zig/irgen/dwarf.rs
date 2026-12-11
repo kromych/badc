@@ -189,7 +189,7 @@ impl DwarfBuilder {
                 TypeKind::Array(a) => tid = a.child,
                 TypeKind::Vector(v) => tid = v.child,
                 TypeKind::Pointer(p) if p.size != PtrSize::Slice => tid = p.child,
-                TypeKind::Optional(c) if types.optional_uses_null_ptr(*c) => tid = *c,
+                TypeKind::Optional(c) if types.optional_null_is_zero(*c) => tid = *c,
                 _ => return None,
             }
         }
@@ -351,7 +351,7 @@ impl TypeShapes for Shapes<'_> {
             }
             TypeKind::Array(a) => Shape::Array(a.child, Some(a.len)),
             TypeKind::Vector(v) => Shape::Array(v.child, Some(u64::from(v.len))),
-            TypeKind::Optional(child) if types.optional_uses_null_ptr(*child) => self.shape(*child),
+            TypeKind::Optional(child) if types.optional_null_is_zero(*child) => self.shape(*child),
             _ => Shape::Leaf(scalar_tag(types, tid)),
         }
     }

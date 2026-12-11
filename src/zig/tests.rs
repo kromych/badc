@@ -6994,3 +6994,43 @@ pub fn main() u8 {
         63,
     );
 }
+
+#[test]
+fn an_optional_error_set_is_the_error_set_with_zero_for_null() {
+    run_zig_both(
+        r#"
+const E = error{ A, B };
+fn get(x: u8) ?anyerror {
+    return switch (x) {
+        0 => null,
+        1 => error.A,
+        else => error.B,
+    };
+}
+const S = struct { a: u8, e: ?E, b: u8 };
+pub fn main() u8 {
+    if (@sizeOf(?anyerror) != @sizeOf(anyerror) or @sizeOf(?E) != 2) return 1;
+    var x: u8 = 0;
+    _ = &x;
+    if (get(x) != null) return 2;
+    if (get(x + 1).? != error.A) return 3;
+    const e = get(x + 2) orelse return 4;
+    if (e != error.B) return 5;
+    var s: S = .{ .a = 1, .e = null, .b = 2 };
+    _ = &s;
+    if (s.e != null) return 6;
+    s.e = error.B;
+    if (s.e.? != error.B or s.a != 1 or s.b != 2) return 7;
+    const c: ?E = comptime blk: {
+        var o: ?E = null;
+        o = error.A;
+        break :blk o;
+    };
+    if (c.? != error.A) return 8;
+    if (if (get(x)) |_| true else false) return 9;
+    return 0;
+}
+"#,
+        0,
+    );
+}

@@ -1020,7 +1020,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     TypeKind::Optional(c) => *c,
                     _ => inner.ty,
                 };
-                if self.types().optional_uses_null_ptr(child) {
+                if self.types().optional_null_is_zero(child) {
                     IrVal::Scalar(self.as_scalar(iv, child))
                 } else {
                     let dst = self.alloc_temp_addr(ty);
@@ -1038,7 +1038,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     TypeKind::Optional(c) => *c,
                     _ => return IrVal::Scalar(self.b.imm(1)),
                 };
-                if self.types().optional_uses_null_ptr(child) {
+                if self.types().optional_null_is_zero(child) {
                     let p = self.as_scalar(ov, inner.ty);
                     IrVal::Scalar(self.b.binop_imm(BinOp::Ne, p, 0))
                 } else {
@@ -1052,7 +1052,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             HirExprKind::OptionalUnwrap(inner) => {
                 let ov = self.lower_expr(inner);
                 let child = ty;
-                if self.types().optional_uses_null_ptr(child) {
+                if self.types().optional_null_is_zero(child) {
                     IrVal::Scalar(self.as_scalar(ov, inner.ty))
                 } else {
                     let addr = self.as_addr(ov, inner.ty);
@@ -1800,10 +1800,10 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             return IrVal::Void;
         }
 
-        // Aggregate optional equality (`==` / `!=` on `?T` where `!optional_uses_null_ptr(T)`).
+        // Aggregate optional equality (`==` / `!=` on `?T` where `!optional_null_is_zero(T)`).
         if matches!(op, HirBinOp::Eq | HirBinOp::Ne)
             && let TypeKind::Optional(child) = self.types().get(lhs.ty).clone()
-            && !self.types().optional_uses_null_ptr(child)
+            && !self.types().optional_null_is_zero(child)
         {
             let a_addr = self.as_addr(lv, lhs.ty);
             let b_addr = self.as_addr(rv, rhs.ty);

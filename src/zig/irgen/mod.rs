@@ -1041,6 +1041,7 @@ pub(crate) fn load_kind_for(types: &TypeTable, ty: TypeId) -> LoadKind {
     match types.get(ty) {
         TypeKind::Bool => LoadKind::U8,
         TypeKind::AnyError | TypeKind::ErrorSet(_) => LoadKind::U16,
+        TypeKind::Optional(c) if types.optional_null_is_zero(*c) => load_kind_for(types, *c),
         TypeKind::ErrorUnion { payload, .. } if types.is_zero_sized(*payload) => LoadKind::U16,
         TypeKind::Enum(e) => load_kind_for(types, e.backing_ty),
         TypeKind::Int { signed, bits } => match (*signed, *bits) {
@@ -1064,6 +1065,7 @@ pub(crate) fn store_kind_for(types: &TypeTable, ty: TypeId) -> StoreKind {
     match types.get(ty) {
         TypeKind::Bool => StoreKind::I8,
         TypeKind::AnyError | TypeKind::ErrorSet(_) => StoreKind::I16,
+        TypeKind::Optional(c) if types.optional_null_is_zero(*c) => store_kind_for(types, *c),
         TypeKind::ErrorUnion { payload, .. } if types.is_zero_sized(*payload) => StoreKind::I16,
         TypeKind::Enum(e) => store_kind_for(types, e.backing_ty),
         TypeKind::Int { bits, .. } => match *bits {
@@ -1084,6 +1086,7 @@ pub(crate) fn c5_type_tag(types: &TypeTable, ty: TypeId) -> Option<i64> {
         TypeKind::Void | TypeKind::NoReturn => None,
         TypeKind::Bool => Some((Ty::Char as i64) | UNSIGNED_BIT),
         TypeKind::AnyError | TypeKind::ErrorSet(_) => Some((Ty::Short as i64) | UNSIGNED_BIT),
+        TypeKind::Optional(c) if types.optional_null_is_zero(*c) => c5_type_tag(types, *c),
         TypeKind::ErrorUnion { payload, .. } if types.is_zero_sized(*payload) => {
             Some((Ty::Short as i64) | UNSIGNED_BIT)
         }

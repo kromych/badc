@@ -274,12 +274,13 @@ fn flatten_type_fields(
             });
         }
         TypeKind::Optional(child) => {
-            if types.optional_uses_null_ptr(*child) {
+            if types.optional_null_is_zero(*child) {
+                let size = types.size_of(*child) as u32;
                 out.push(FlatField {
                     offset: base_off,
-                    size: 8,
+                    size,
                     kind: ScalarKind::Int,
-                    align: bound(8),
+                    align: bound(size),
                     single_fp_vector: false,
                 });
             } else {

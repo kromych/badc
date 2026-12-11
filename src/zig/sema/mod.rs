@@ -2725,12 +2725,7 @@ impl Sema {
             None => v.checked_neg(),
         };
         if exact.is_none() {
-            let msg = if self.types.int_info(ty).is_some() {
-                format!("overflow of integer type `{}`", self.types.type_name(ty))
-            } else {
-                // TODO(#2491): integer literals outside the i128 range.
-                String::from("comptime integer negation outside the i128 range is unsupported")
-            };
+            let msg = format!("overflow of integer type `{}`", self.types.type_name(ty));
             self.err(file, span, msg);
         }
         exact
@@ -2741,14 +2736,23 @@ impl Sema {
         &mut self,
         file: FileId,
         span: Span,
-        v: u128,
+        v: BigInt,
         target: Option<TypeId>,
     ) -> Option<TypedComptime> {
         let ty = match target {
             Some(t) if self.types.int_info(t).is_some() => t,
             _ => TypeId::COMPTIME_INT,
         };
-        self.exact_int(file, span, BigInt::from_u128(v).neg(), ty)
+        self.exact_int(file, span, v.neg(), ty)
+    }
+
+    /// The value of the integer literal `expr`, of any width.
+    pub fn int_lit_value(&self, file: FileId, expr: ExprId) -> Option<BigInt> {
+        match &self.files[file.0 as usize].ast.expr(expr).kind {
+            ExprKind::IntLit(v) => Some(BigInt::from_u128(*v)),
+            ExprKind::BigIntLit(limbs) => Some(BigInt::from_limbs(limbs)),
+            _ => None,
+        }
     }
 
     pub fn coerce_comptime(

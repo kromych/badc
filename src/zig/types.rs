@@ -1346,10 +1346,10 @@ impl TypeTable {
 
     /// The signedness of an integer, or of an enum's backing integer,
     /// wider than 64 bits.
-    pub fn is_128bit_int(&self, id: TypeId) -> Option<bool> {
+    pub fn wide_int_signed(&self, id: TypeId) -> Option<bool> {
         match self.get(id) {
             TypeKind::Int { signed, bits } if *bits > 64 => Some(*signed),
-            TypeKind::Enum(e) => self.is_128bit_int(e.backing_ty),
+            TypeKind::Enum(e) => self.wide_int_signed(e.backing_ty),
             _ => None,
         }
     }

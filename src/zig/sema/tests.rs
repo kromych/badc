@@ -80,10 +80,6 @@ fn inputs_that_ended_the_compiler_are_diagnosed() {
              export fn g() u32 { return comptime spin(0); }",
             "comptime evaluation exceeded branch quota",
         ),
-        (
-            "export fn g(x: u256) bool { return x == 0; }",
-            "runtime integer of 256 bits is unsupported",
-        ),
     ];
     // The driver's reservation: a debug build's comptime frames are past the
     // 64 MiB a release build needs at the nesting bound.

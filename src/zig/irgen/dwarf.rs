@@ -106,7 +106,7 @@ impl DwarfBuilder {
                 }
                 TypeKind::Int { bits, .. } if *bits > 64 => {
                     let sid = me.structs.len();
-                    let sd = StructDef::empty(String::from("__int128"), 16, 8, false);
+                    let sd = StructDef::empty(types.type_name(tid), size, align, false);
                     me.type_to_struct_id.insert(tid, sid);
                     me.structs.push(sd);
                 }

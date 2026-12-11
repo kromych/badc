@@ -314,20 +314,18 @@ fn flatten_type_fields(
             }
         }
         TypeKind::Int { bits, .. } if *bits > 64 => {
-            out.push(FlatField {
-                offset: base_off,
-                size: 8,
-                kind: ScalarKind::Int,
-                align: bound(8),
-                single_fp_vector: false,
-            });
-            out.push(FlatField {
-                offset: base_off + 8,
-                size: 8,
-                kind: ScalarKind::Int,
-                align: bound(8),
-                single_fp_vector: false,
-            });
+            push_words(out, base_off, types.size_of(ty) as u32, bound);
+        }
+        TypeKind::Enum(e) if types.is_aggregate(e.backing_ty) => {
+            flatten_type_fields(
+                types,
+                target,
+                e.backing_ty,
+                base_off,
+                checked,
+                depth + 1,
+                out,
+            );
         }
         _ => {
             let sz = types.size_of(ty) as u32;

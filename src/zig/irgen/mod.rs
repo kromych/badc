@@ -4,8 +4,8 @@ pub mod abi;
 pub mod dwarf;
 pub mod expr;
 mod float_image;
-pub mod int128;
 mod panic;
+pub mod wide_int;
 
 use alloc::collections::BTreeMap;
 use alloc::format;

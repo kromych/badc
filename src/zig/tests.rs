@@ -4543,6 +4543,120 @@ pub fn main() u8 {
     );
 }
 
+/// Run-time arithmetic, bitwise, shift, comparison, division and bit
+/// builtins on integers wider than 128 bits agree with comptime.
+#[test]
+fn run_time_integers_wider_than_128_bits_compute_as_at_comptime() {
+    run_zig_both(
+        r#"
+const P = struct { a: u256, b: i256 };
+fn ops(x: u256, y: u256, s: i256, t: i256) [24]u256 {
+    return .{
+        x + y,            x -% y,          x *% y,          x / y,
+        x % y,            x << 7,          x >> 70,         x & y,
+        x | y,            x ^ y,           ~x,              @intFromBool(x < y),
+        @bitCast(@divFloor(s, t)), @bitCast(@mod(s, t)), @bitCast(@divTrunc(s, t)), @bitCast(@rem(s, t)),
+        @clz(x),          @ctz(y),          @popCount(x),    @byteSwap(x),
+        @bitReverse(y),   @bitCast(s >> 100), @as(u256, @intCast(@as(u64, @truncate(x)))), @bitCast(-%s),
+    };
+}
+fn pass(p: P) P {
+    return .{ .a = p.a *% 3, .b = p.b - 1 };
+}
+pub fn main() u8 {
+    const x: u256 = 0x1234_5678_9abc_def0_0fed_cba9_8765_4321_1111_2222_3333_4444_5555_6666_7777_8888;
+    const y: u256 = 0x0000_0000_0000_0001_ffff_ffff_ffff_ffff_0000_0000_0000_0003;
+    const s: i256 = -0x1_0000_0000_0000_0000_0000_0000_0000_0005;
+    const t: i256 = 0x1234_5678_9abc;
+    const want = comptime ops(x, y, s, t);
+    var vx = x;
+    var vy = y;
+    var vs = s;
+    var vt = t;
+    _ = .{ &vx, &vy, &vs, &vt };
+    const got = ops(vx, vy, vs, vt);
+    var r: u8 = 0;
+    for (want, got) |w, g| {
+        if (w != g) r |= 1;
+    }
+    var p: P = .{ .a = vx, .b = vs };
+    p = pass(p);
+    if (p.a != x *% 3 or p.b != s - 1) r |= 2;
+    const ov = @addWithOverflow(vx, ~@as(u256, 0));
+    if (ov[1] != 1 or ov[0] != x - 1) r |= 4;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+/// A `comptime_int` outside the `i128` range, or a `u128`-range one,
+/// coerces to a run-time integer type wider than 128 bits exactly.
+#[test]
+fn a_wide_comptime_int_coerces_to_a_run_time_type() {
+    run_zig_both(
+        r#"
+const n = 115792089237316195423570985008687907852837564279074904382605163141518161494337;
+fn id(comptime T: type, x: T) T {
+    return x;
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    const xs = [_]u256{ 1, n - 1, (1 << 128) - 1 };
+    var i: usize = 1;
+    _ = &i;
+    if (xs[i] != n - 1) r |= 1;
+    if (id(i333, -(1 << 332)) != -(1 << 332)) r |= 2;
+    if (id(u256, ~@as(u256, 0)) != (1 << 256) - 1) r |= 4;
+    var w: i256 = -(1 << 200);
+    _ = &w;
+    if (-w != 1 << 200) r |= 8;
+    i = 2;
+    if (xs[i] >> 127 != 1 or xs[i] >> 128 != 0) r |= 16;
+    if (id(u256, 340282366920938463463374607431768211455) >> 128 != 0) r |= 32;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+/// Integers of widths that are not a multiple of 64 wrap, extend and shift
+/// within their own width, and `@truncate` takes the low bits.
+#[test]
+fn wide_integers_of_odd_widths_keep_their_width() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var r: u8 = 0;
+    var a: u129 = (1 << 129) - 1;
+    _ = &a;
+    a +%= 1;
+    if (a != 0) r |= 1;
+    var s: i64 = -3;
+    _ = &s;
+    const w: i200 = s;
+    if (w >> 150 != -1 or @as(u200, @bitCast(w)) != (1 << 200) - 3) r |= 2;
+    var x: u200 = 1;
+    _ = &x;
+    if (x << 199 != 1 << 199 or (x << 199) >> 198 != 2) r |= 4;
+    var k: u256 = 1 << 200;
+    _ = &k;
+    const t: u8 = @truncate(k + 0xab);
+    if (t != 0xab) r |= 8;
+    var m: i256 = -1;
+    _ = &m;
+    if (@as(i256, @intCast(@as(i8, -1))) != m or m > 0 or !(m < 1 << 200)) r |= 16;
+    const ov = @shlWithOverflow(x, 200);
+    if (ov[1] != 1 or ov[0] != 0) r |= 32;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

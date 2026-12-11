@@ -1762,13 +1762,7 @@ impl<'a> FnAnalyzer<'a> {
             },
             HirExprKind::StructInit(inits) => {
                 let (_, e) = inits.iter().find(|(j, _)| *j == i)?;
-                let val = match e.kind {
-                    HirExprKind::Int(v) => ComptimeVal::Int(v),
-                    HirExprKind::Bool(b) => ComptimeVal::Bool(b),
-                    HirExprKind::Float(f) => ComptimeVal::Float(f),
-                    _ => return None,
-                };
-                Some(TypedComptime::new(e.ty, val))
+                Some(TypedComptime::new(e.ty, literal_val(&e.kind)?))
             }
             _ => None,
         }
@@ -1821,18 +1815,7 @@ impl<'a> FnAnalyzer<'a> {
             self.ref_results.insert(expr_id);
             return h;
         }
-        let h = self.check_expr_kind(expr_id, target_ty);
-        if let TypeKind::Int { bits, .. } = *self.sema.types.get(h.ty)
-            && bits > 128
-        {
-            // TODO(#2491): runtime integers wider than 128 bits.
-            self.sema.err(
-                self.file,
-                h.span,
-                format!("runtime integer of {bits} bits is unsupported"),
-            );
-        }
-        h
+        self.check_expr_kind(expr_id, target_ty)
     }
 
     fn check_expr_kind(&mut self, expr_id: ExprId, target_ty: Option<TypeId>) -> HirExpr {
@@ -2502,8 +2485,7 @@ impl<'a> FnAnalyzer<'a> {
             };
         }
         if matches!(op, UnaryOp::Neg | UnaryOp::NegWrap)
-            && let ExprKind::IntLit(v) =
-                self.sema.files[self.file.0 as usize].ast.expr(operand).kind
+            && let Some(v) = self.sema.int_lit_value(self.file, operand)
             && target_ty.is_none_or(|t| !self.sema.types.is_float(t))
         {
             return match self.sema.neg_int_lit(self.file, span, v, target_ty) {
@@ -2523,14 +2505,25 @@ impl<'a> FnAnalyzer<'a> {
         // Fold literal unary negation/not directly so comptime_int/comptime_float
         // literals keep their exact constant value during coercion.
         match (hop, &inner.kind) {
-            (HirUnaryOp::Neg | HirUnaryOp::NegWrap, HirExprKind::Int(v)) => {
+            (
+                HirUnaryOp::Neg | HirUnaryOp::NegWrap,
+                HirExprKind::Int(_) | HirExprKind::WideInt(_),
+            ) => {
+                let v = literal_val(&inner.kind)
+                    .and_then(|v| int_value(&self.sema.types, &v, inner.ty))
+                    .unwrap_or_else(|| BigInt::from_i128(0));
                 let wrap = hop == HirUnaryOp::NegWrap;
-                let r = self.sema.negate_int(self.file, span, *v, inner.ty, wrap);
-                return HirExpr {
-                    kind: HirExprKind::Int(r.unwrap_or(0)),
-                    ty: inner.ty,
-                    span,
+                let Some(r) = int_of_type(&self.sema.types, &v.neg(), inner.ty, wrap) else {
+                    let tn = self.sema.types.type_name(inner.ty);
+                    self.sema
+                        .err(self.file, span, format!("overflow of integer type `{tn}`"));
+                    return HirExpr {
+                        kind: HirExprKind::Int(0),
+                        ty: inner.ty,
+                        span,
+                    };
                 };
+                return self.comptime_to_hir(TypedComptime::new(inner.ty, r), None, span);
             }
             (HirUnaryOp::Neg | HirUnaryOp::NegWrap, HirExprKind::Float(v)) => {
                 return HirExpr {
@@ -2539,16 +2532,12 @@ impl<'a> FnAnalyzer<'a> {
                     span,
                 };
             }
-            (HirUnaryOp::BitNot, HirExprKind::Int(v)) => {
-                let r = match self.sema.types.int_info(inner.ty) {
-                    Some((signed, bits)) => wrap_int(!*v, signed, bits),
-                    None => !*v,
-                };
-                return HirExpr {
-                    kind: HirExprKind::Int(r),
-                    ty: inner.ty,
-                    span,
-                };
+            (HirUnaryOp::BitNot, HirExprKind::Int(_) | HirExprKind::WideInt(_)) => {
+                let r = literal_val(&inner.kind)
+                    .and_then(|v| int_value(&self.sema.types, &v, inner.ty))
+                    .and_then(|v| int_of_type(&self.sema.types, &v.not(), inner.ty, true))
+                    .unwrap_or(ComptimeVal::Int(0));
+                return self.comptime_to_hir(TypedComptime::new(inner.ty, r), None, span);
             }
             (HirUnaryOp::Not, HirExprKind::Bool(b)) => {
                 return HirExpr {
@@ -2800,16 +2789,32 @@ impl<'a> FnAnalyzer<'a> {
                 ty,
                 span,
             },
+            ComptimeVal::BigInt(v)
+                if self
+                    .sema
+                    .types
+                    .int_info(ty)
+                    .is_some_and(|(_, bits)| bits > 128) =>
+            {
+                HirExpr {
+                    kind: HirExprKind::WideInt(*v),
+                    ty,
+                    span,
+                }
+            }
             // A `comptime_int` above i128::MAX is held at run time as a `u128`.
             ComptimeVal::BigInt(v) if v.fits(false, 128) => HirExpr {
                 kind: HirExprKind::Int(v.low_u128() as i128),
                 ty: TypeId::U128,
                 span,
             },
+            ComptimeVal::BigInt(v) if ty == TypeId::COMPTIME_INT => HirExpr {
+                kind: HirExprKind::WideInt(*v),
+                ty,
+                span,
+            },
             ComptimeVal::BigInt(v) => {
-                // TODO(#2491): runtime integers wider than 128 bits.
-                let msg =
-                    format!("integer value `{v}` wider than 128 bits at run time is unsupported");
+                let msg = format!("integer value `{v}` does not fit a run-time integer type");
                 self.sema.err(self.file, span, msg);
                 self.void_expr(span)
             }
@@ -8504,12 +8509,9 @@ impl<'a> FnAnalyzer<'a> {
             return None;
         };
         let r = b.result.as_ref().filter(|_| b.label.is_none())?;
-        let val = match (&r.kind, r.ty) {
-            (HirExprKind::Int(v), TypeId::COMPTIME_INT) => ComptimeVal::Int(*v),
-            (HirExprKind::Float(v), TypeId::COMPTIME_FLOAT) => ComptimeVal::Float(*v),
-            _ => return None,
-        };
-        Some(TypedComptime::new(r.ty, val))
+        let val = literal_val(&r.kind)?;
+        let comptime = matches!(r.ty, TypeId::COMPTIME_INT | TypeId::COMPTIME_FLOAT);
+        comptime.then(|| TypedComptime::new(r.ty, val))
     }
 
     /// The one value among the arm results `bodies` when it is a number
@@ -8521,7 +8523,11 @@ impl<'a> FnAnalyzer<'a> {
     ) -> Option<HirExpr> {
         let mut vals: Vec<&mut HirExpr> = bodies.filter(|b| b.ty != TypeId::NORETURN).collect();
         match vals.as_mut_slice() {
-            [v] if matches!(v.kind, HirExprKind::Int(_) | HirExprKind::Float(_)) => {
+            [v] if matches!(
+                v.kind,
+                HirExprKind::Int(_) | HirExprKind::WideInt(_) | HirExprKind::Float(_)
+            ) =>
+            {
                 Some(core::mem::replace(*v, self.void_expr(span)))
             }
             _ => None,
@@ -10119,7 +10125,7 @@ impl<'a> FnAnalyzer<'a> {
                 let mut ops: Vec<(TypeId, Option<ComptimeVal>)> = Vec::with_capacity(args.len());
                 for (&ae, h) in args.iter().zip(&hargs) {
                     let known = match h.kind {
-                        HirExprKind::Int(v) => Some(ComptimeVal::Int(v)),
+                        HirExprKind::Int(_) | HirExprKind::WideInt(_) => literal_val(&h.kind),
                         _ => self.try_eval_comptime(ae, None).map(|c| c.val),
                     };
                     ops.push((h.ty, known));
@@ -10407,6 +10413,7 @@ impl<'a> FnAnalyzer<'a> {
     fn place_is_const(&self, e: &HirExpr) -> bool {
         match &e.kind {
             HirExprKind::Int(_)
+            | HirExprKind::WideInt(_)
             | HirExprKind::Bool(_)
             | HirExprKind::Float(_)
             | HirExprKind::Null
@@ -10870,7 +10877,25 @@ impl<'a> FnAnalyzer<'a> {
         }
 
         // Numeric coercions (comptime_int -> int/float, int widening, float widening).
+        if let HirExprKind::WideInt(v) = &expr.kind
+            && (self.sema.types.is_int(dst_ty) || self.sema.types.is_float(dst_ty))
+        {
+            let cv = TypedComptime::new(expr.ty, ComptimeVal::from_big(v.clone()));
+            let c = self.sema.coerce_comptime(self.file, span, cv, dst_ty);
+            return self.comptime_to_hir(c, None, span);
+        }
         if self.sema.types.is_int(expr.ty) && self.sema.types.is_int(dst_ty) {
+            if let HirExprKind::Int(v) = expr.kind
+                && self
+                    .sema
+                    .types
+                    .int_info(dst_ty)
+                    .is_some_and(|(_, bits)| bits > 128)
+            {
+                let cv = TypedComptime::new(expr.ty, ComptimeVal::Int(v));
+                let c = self.sema.coerce_comptime(self.file, span, cv, dst_ty);
+                return self.comptime_to_hir(c, None, span);
+            }
             if let HirExprKind::Int(v) = expr.kind {
                 self.sema
                     .check_int_fits(self.file, span, v, expr.ty, dst_ty);
@@ -10937,4 +10962,15 @@ impl<'a> FnAnalyzer<'a> {
         }
         expr
     }
+}
+
+/// The value of the number or `bool` literal `kind`.
+fn literal_val(kind: &HirExprKind) -> Option<ComptimeVal> {
+    Some(match kind {
+        HirExprKind::Int(v) => ComptimeVal::Int(*v),
+        HirExprKind::WideInt(v) => ComptimeVal::from_big(v.clone()),
+        HirExprKind::Bool(b) => ComptimeVal::Bool(*b),
+        HirExprKind::Float(f) => ComptimeVal::Float(*f),
+        _ => return None,
+    })
 }

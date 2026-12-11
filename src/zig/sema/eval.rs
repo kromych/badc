@@ -825,7 +825,7 @@ impl Sema {
                     return self.eval_addr_of(file, cid, frame, operand, target_ty);
                 }
                 if matches!(op, UnaryOp::Neg | UnaryOp::NegWrap)
-                    && let ExprKind::IntLit(v) = self.files[file.0 as usize].ast.expr(operand).kind
+                    && let Some(v) = self.int_lit_value(file, operand)
                 {
                     return match (self.neg_int_lit(file, span, v, target_ty), target_ty) {
                         (Some(cv), Some(t)) if t != cv.ty => {

@@ -8,6 +8,7 @@ use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use super::sema::bigint::BigInt;
 use super::span::{LineMap, Span};
 use super::types::{CallConvKind, FileId, TypeId, TypeTable};
 
@@ -506,6 +507,9 @@ pub enum HirExprKind {
     Null,
     Bool(bool),
     Int(i128),
+    /// An integer outside the `i128` range: a `comptime_int`, or a value of
+    /// an integer type wider than 128 bits.
+    WideInt(BigInt),
     Float(f64),
     ErrorCode(u16),
     /// Pointer to static constant bytes (with optional relocs).

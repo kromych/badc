@@ -126,7 +126,6 @@ at pinned commits.
 * C3: on Windows, a program that imports `lib/std` does not link yet; on
   macOS, such a program stops under `--interp` and `--jit`.
 * Zig: no runtime safety check is emitted in Debug or ReleaseSafe; `f128`
-  values are not lowered and `f80` is `f64`; integers are at most 128 bits
-  wide; the bundled `std` is a subset.
+  values are not lowered and `f80` is `f64`; the bundled `std` is a subset.
 
 Each README lists its frontend's limits in full.

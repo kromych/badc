@@ -37,7 +37,7 @@ It is the opt-in `zig` Cargo feature, part of neither `default` nor `full`
    every exit.
 4. **Lowering (`irgen/`)**: HIR onto `Program` through `SsaBuilder`, with the
    target's C calling convention for `export` and `extern` functions
-   (`abi.rs`), 128-bit integer arithmetic (`int128.rs`), `@Vector`
+   (`abi.rs`), integer arithmetic past 64 bits (`wide_int.rs`), `@Vector`
    operations (`@splat`, `@shuffle`, `@select`, `@reduce`, lane arithmetic),
    saturating and `*WithOverflow` arithmetic, packed field access, optionals
    and error unions, inline `asm`, the `--zig-test` runner, and DWARF line
@@ -91,7 +91,6 @@ builds each one on its own. `-c -o` does not take C inputs beside Zig ones.
   is the target's C `long double`, but arithmetic on them runs in
   binary64, as on C's `long double`: a value that needs more than 53
   significand bits does not survive an operation.
-- Integer types wider than 128 bits are refused.
 - Comptime calls nest at most 1000 deep.
 - The bundled `std` is a subset of Zig's; its `std.math` calls the C
   library, so results follow the platform's libm.

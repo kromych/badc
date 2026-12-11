@@ -852,4 +852,32 @@ macro_rules! zig_usage {
     };
 }
 
-pub(crate) const USAGE: &str = concat!(base_usage!(), m2_usage!(), c3_usage!(), zig_usage!());
+#[cfg(feature = "rust")]
+macro_rules! rust_usage {
+    () => {
+        "
+
+Rust options (the `rust` feature; `.rs` inputs are Rust sources):
+  -x rust | rs             Take the inputs after it as Rust sources.
+  --rust-checks            Runtime bounds and division checks (default).
+  --rust-no-checks         No runtime bounds or division checks.
+  --rust-test              Synthesize a `main` that runs every `#[test]`
+                           function.
+  --cfg <flag|k=v>         Set a custom `#[cfg(...)]` / `cfg!(...)` predicate."
+    };
+}
+
+#[cfg(not(feature = "rust"))]
+macro_rules! rust_usage {
+    () => {
+        ""
+    };
+}
+
+pub(crate) const USAGE: &str = concat!(
+    base_usage!(),
+    m2_usage!(),
+    c3_usage!(),
+    zig_usage!(),
+    rust_usage!()
+);

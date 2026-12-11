@@ -1,0 +1,782 @@
+//! CLI driver entry point for Rust (`.rs`) translation units.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::path::{Path, PathBuf};
+
+use badc::rust::{
+    CompileOptions, FileId, LineMap, MacroDef, ModuleGraph, ParseEnv, RustError, SourceFile,
+    collect_mod_decls, compile_graph, parse_with_env,
+};
+use badc::{NativeOptions, OnDemandSources, OutputKind, Vm};
+
+use super::args::Cli;
+use super::diag::{eprint_diagnostic, rendered};
+use super::inputs::{
+    Inputs, LinkInput, StdinSource, native_defined_globals, unreadable_object_reason,
+};
+use super::options::Mode;
+use super::output::write_output;
+
+/// Dispatch a CLI invocation containing one or more Rust sources.
+pub(crate) fn run_rust(cli: Cli, mut inputs: Inputs, stdin: &StdinSource) {
+    let mut rust_sources: Vec<String> = Vec::new();
+    let mut remaining_sources: Vec<String> = Vec::new();
+    let mut remap: Vec<Option<usize>> = Vec::with_capacity(inputs.sources.len());
+    for src in core::mem::take(&mut inputs.sources) {
+        if cli.front.source_kind(&src).is_rust() {
+            remap.push(None);
+            rust_sources.push(src);
+        } else {
+            let new_idx = remaining_sources.len();
+            remap.push(Some(new_idx));
+            remaining_sources.push(src);
+        }
+    }
+    inputs.sources = remaining_sources;
+    let mut new_ordered = Vec::with_capacity(inputs.ordered.len());
+    for item in core::mem::take(&mut inputs.ordered) {
+        match item {
+            LinkInput::Source(old) => {
+                if let Some(new_idx) = remap.get(old).copied().flatten() {
+                    new_ordered.push(LinkInput::Source(new_idx));
+                }
+            }
+            other => new_ordered.push(other),
+        }
+    }
+    inputs.ordered = new_ordered;
+
+    if rust_sources.is_empty() {
+        eprint_diagnostic("badc: error: no Rust source files specified");
+        std::process::exit(1);
+    }
+    if let [root, next, ..] = rust_sources.as_slice()
+        && !(cli.compile_only && cli.output_path.is_none())
+    {
+        eprint_diagnostic(format!(
+            "badc: error: `{next}` follows the crate root `{root}`; \
+             a Rust crate reaches other files through `mod <name>;`"
+        ));
+        std::process::exit(1);
+    }
+
+    if cli.syntax_only {
+        let _ = compile_rust_sources(&cli, &rust_sources, stdin);
+        return;
+    }
+
+    if matches!(cli.mode, Mode::Jit | Mode::Interp) {
+        let exec = run_rust_in_process(&cli, &rust_sources, &inputs, stdin);
+        return super::hand_off(exec);
+    }
+
+    if cli.compile_only {
+        compile_rust_objects(&cli, &rust_sources, &inputs, stdin);
+        return;
+    }
+
+    if cli.mode == Mode::BuildArchive {
+        build_rust_archive(&cli, &rust_sources, &inputs, stdin);
+        return;
+    }
+
+    if cli.mode == Mode::NativeExecutable || cli.mode == Mode::SharedLibrary {
+        link_rust_image(&cli, &rust_sources, inputs, stdin);
+        return;
+    }
+
+    eprint_diagnostic(format!(
+        "badc: error: {} is not supported for Rust sources",
+        cli.mode.flag_name()
+    ));
+    std::process::exit(1);
+}
+
+fn build_compile_options(cli: &Cli) -> CompileOptions {
+    let mut opts = CompileOptions::default()
+        .with_target(cli.target)
+        .with_runtime_checks(!cli.front.rust_no_checks)
+        .with_test_mode(cli.front.rust_test)
+        .with_debug_assertions(!cli.front.optimize);
+    for (k, v) in &cli.front.rust_cfgs {
+        match v {
+            Some(val) => {
+                opts = opts.with_cfg_kv(k.clone(), val.clone());
+            }
+            None => {
+                opts = opts.with_cfg_flag(k.clone());
+            }
+        }
+    }
+    opts
+}
+
+fn compile_rust_sources(cli: &Cli, rust_sources: &[String], stdin: &StdinSource) -> badc::Program {
+    let opts = build_compile_options(cli);
+    let cfg = opts.cfg_context();
+    let root_path = &rust_sources[0];
+
+    let mut files: Vec<SourceFile> = Vec::new();
+    let mut file_texts: Vec<String> = Vec::new();
+    let mut file_search_dirs: Vec<Option<PathBuf>> = Vec::new();
+    let mut file_own_dirs: Vec<Option<PathBuf>> = Vec::new();
+    let mut file_crates: Vec<Option<String>> = Vec::new();
+    let mut file_scope_macros: Vec<BTreeMap<String, MacroDef>> = Vec::new();
+    let mut path_to_id: BTreeMap<PathBuf, FileId> = BTreeMap::new();
+    let mut child_files: BTreeMap<(FileId, String), FileId> = BTreeMap::new();
+    let mut extern_crates: BTreeMap<String, FileId> = BTreeMap::new();
+    let mut extern_macros: BTreeMap<String, BTreeMap<String, MacroDef>> = BTreeMap::new();
+    let mut queue: VecDeque<FileId> = VecDeque::new();
+
+    // Reserve slot 0 for the primary crate root so `FileId(0)` is always the root crate,
+    // while `--extern` crates are parsed first so their `#[macro_export]` macros are
+    // available to subsequent `--extern` crates and to the primary crate.
+    files.push(SourceFile {
+        name: String::from("crate"),
+        path: String::new(),
+        ast: badc::rust::ast::Crate {
+            attrs: Vec::new(),
+            items: Vec::new(),
+        },
+        line_map: LineMap::default(),
+    });
+    file_texts.push(String::new());
+    file_search_dirs.push(None);
+    file_own_dirs.push(None);
+    file_crates.push(None);
+    file_scope_macros.push(BTreeMap::new());
+
+    struct LoadedRustFile {
+        src: String,
+        search_dir: Option<PathBuf>,
+        own_dir: Option<PathBuf>,
+        display_path: String,
+        ast: badc::rust::ast::Crate,
+        map: LineMap,
+        exported: BTreeMap<String, MacroDef>,
+        scope_macros: BTreeMap<String, MacroDef>,
+    }
+
+    let parse_source_file = |path_str: &str,
+                             use_parent_dir: bool,
+                             crate_name: Option<&str>,
+                             is_extern: bool,
+                             ext_macros: &BTreeMap<String, BTreeMap<String, MacroDef>>,
+                             initial_macros: Option<&BTreeMap<String, MacroDef>>|
+     -> LoadedRustFile {
+        let (src, search_dir, file_dir, display_path) = if path_str == "-" {
+            (stdin.read(), None, None, String::from("<stdin>"))
+        } else {
+            let p = Path::new(path_str);
+            let canon = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+            let text = std::fs::read_to_string(&canon).unwrap_or_else(|e| {
+                eprint_diagnostic(format!("badc: error: cannot read `{path_str}`: {e}"));
+                std::process::exit(1);
+            });
+            let parent = canon.parent().map(PathBuf::from);
+            // Crate root, `mod.rs`, and `#[path = "..."]` files search directly in their own directory;
+            // named module files `foo.rs` search in `<dir>/foo/` first.
+            let is_mod_rs = canon.file_name().is_some_and(|n| n == "mod.rs");
+            let search = if use_parent_dir || is_mod_rs {
+                parent.clone()
+            } else {
+                match (parent.as_ref(), canon.file_stem()) {
+                    (Some(dir), Some(stem)) => Some(dir.join(stem)),
+                    (p, _) => p.cloned(),
+                }
+            };
+            (text, search, parent, path_str.to_string())
+        };
+        let map = LineMap::new(&src);
+        let mod_loader_base = search_dir.clone();
+        let mod_loader = |prefix: &[String], mname: &str, explicit_path: Option<&str>| {
+            let base = mod_loader_base.as_ref()?;
+            let mut dir = base.clone();
+            for seg in prefix {
+                dir = dir.join(seg);
+            }
+            let cand = if let Some(ep) = explicit_path {
+                let p1 = dir.join(ep);
+                if p1.is_file() {
+                    Some(p1)
+                } else {
+                    let p2 = base.join(ep);
+                    if p2.is_file() { Some(p2) } else { None }
+                }
+            } else {
+                let c1 = dir.join(format!("{mname}.rs"));
+                if c1.is_file() {
+                    Some(c1)
+                } else {
+                    let c2 = dir.join(mname).join("mod.rs");
+                    if c2.is_file() { Some(c2) } else { None }
+                }
+            }?;
+            let text = std::fs::read_to_string(&cand).ok()?;
+            Some((cand.to_string_lossy().into_owned(), text))
+        };
+        let file_loader_base = file_dir.clone();
+        let file_loader = |raw_path: &str| {
+            let p = Path::new(raw_path);
+            let resolved = if p.is_absolute() {
+                p.to_path_buf()
+            } else if let Some(base) = file_loader_base.as_ref() {
+                base.join(p)
+            } else {
+                p.to_path_buf()
+            };
+            let text = std::fs::read_to_string(&resolved).ok()?;
+            Some((resolved.to_string_lossy().into_owned(), text))
+        };
+        let crate_env_lookup = |key: &str| {
+            if is_extern
+                && let Some(cname) = crate_name
+                && let Some((_, _, val)) = cli
+                    .front
+                    .rust_extern_envs
+                    .iter()
+                    .rev()
+                    .find(|(c, k, _)| c == cname && k == key)
+            {
+                return Some(val.clone());
+            }
+            std::env::var(key).ok()
+        };
+        let env = ParseEnv {
+            crate_name,
+            extern_macros: Some(ext_macros),
+            initial_macros,
+            mod_loader: Some(&mod_loader),
+            file_loader: Some(&file_loader),
+            env_loader: Some(&crate_env_lookup),
+        };
+        let mut file_cfg = if is_extern {
+            let mut ec = badc::rust::CfgContext::for_target(cli.target);
+            ec.debug_assertions = !cli.front.optimize;
+            ec.test_mode = false;
+            if let Some(cname) = crate_name {
+                for (target_crate, k, v) in &cli.front.rust_extern_cfgs {
+                    if target_crate == cname {
+                        match v {
+                            Some(val) => {
+                                ec.key_values
+                                    .entry(k.clone())
+                                    .or_default()
+                                    .push(val.clone());
+                            }
+                            None => {
+                                ec.flags.insert(k.clone());
+                            }
+                        }
+                    }
+                }
+            }
+            ec
+        } else {
+            cfg.clone()
+        };
+        let _ = &mut file_cfg;
+        let out = match parse_with_env(&src, &display_path, &file_cfg, &env) {
+            Ok(o) => o,
+            Err(errs) => {
+                for e in &errs {
+                    if let Some(err_file) = e.file.as_deref()
+                        && err_file != display_path
+                        && let Ok(other_src) = std::fs::read_to_string(err_file)
+                    {
+                        let other_map = LineMap::new(&other_src);
+                        eprint_diagnostic(e.render_rich(err_file, &other_src, &other_map));
+                    } else {
+                        eprint_diagnostic(e.render_rich(&display_path, &src, &map));
+                    }
+                }
+                std::process::exit(1);
+            }
+        };
+        LoadedRustFile {
+            src,
+            search_dir,
+            own_dir: file_dir,
+            display_path,
+            ast: out.ast,
+            map,
+            exported: out.exported_macros,
+            scope_macros: out.scope_macros,
+        }
+    };
+
+    #[allow(clippy::too_many_arguments)]
+    let drain_queue =
+        |queue: &mut VecDeque<FileId>,
+         files: &mut Vec<SourceFile>,
+         file_texts: &mut Vec<String>,
+         file_search_dirs: &mut Vec<Option<PathBuf>>,
+         file_own_dirs: &mut Vec<Option<PathBuf>>,
+         file_crates: &mut Vec<Option<String>>,
+         file_scope_macros: &mut Vec<BTreeMap<String, MacroDef>>,
+         path_to_id: &mut BTreeMap<PathBuf, FileId>,
+         child_files: &mut BTreeMap<(FileId, String), FileId>,
+         extern_macros: &mut BTreeMap<String, BTreeMap<String, MacroDef>>| {
+            while let Some(fid) = queue.pop_front() {
+                // Propagate `extern crate foo as bar;` aliases for macro resolution in submodules.
+                for item in &files[fid.0 as usize].ast.items {
+                    if let badc::rust::ast::ItemKind::ExternCrate {
+                        name,
+                        alias: Some(al),
+                    } = &item.kind
+                        && let Some(macros) = extern_macros.get(name).cloned()
+                    {
+                        extern_macros.entry(al.clone()).or_default().extend(macros);
+                    }
+                }
+                let mut decls = collect_mod_decls(&files[fid.0 as usize].ast);
+                // Parse `macros` submodules first so `#[macro_export]` macros are available to
+                // sibling submodules regardless of declaration order in the parent module.
+                decls.sort_by_key(|(_, name, _)| if name.contains("macro") { 0u8 } else { 1u8 });
+                let Some(base_dir) = file_search_dirs[fid.0 as usize].clone() else {
+                    continue;
+                };
+                let own_dir = file_own_dirs[fid.0 as usize].clone();
+                let owning_crate = file_crates[fid.0 as usize].clone();
+                let parent_macros = file_scope_macros[fid.0 as usize].clone();
+                for (inline_prefix, mod_name, path_attr) in decls {
+                    let mut dir = base_dir.clone();
+                    for seg in &inline_prefix {
+                        dir = dir.join(seg);
+                    }
+                    let has_explicit_path = path_attr.is_some();
+                    let found = if let Some(ep) = path_attr {
+                        let p1 = dir.join(&ep);
+                        if p1.is_file() {
+                            Some(p1)
+                        } else {
+                            let p2 = base_dir.join(&ep);
+                            if p2.is_file() {
+                                Some(p2)
+                            } else if let Some(od) = own_dir.as_ref() {
+                                let mut odir = od.clone();
+                                for seg in &inline_prefix {
+                                    odir = odir.join(seg);
+                                }
+                                let p3 = odir.join(&ep);
+                                if p3.is_file() {
+                                    Some(p3)
+                                } else {
+                                    let p4 = od.join(&ep);
+                                    if p4.is_file() { Some(p4) } else { None }
+                                }
+                            } else {
+                                None
+                            }
+                        }
+                    } else {
+                        let cand_rs = dir.join(format!("{mod_name}.rs"));
+                        let cand_mod = dir.join(&mod_name).join("mod.rs");
+                        if cand_rs.is_file() {
+                            Some(cand_rs)
+                        } else if cand_mod.is_file() {
+                            Some(cand_mod)
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some(child_path) = found {
+                        let canon = std::fs::canonicalize(&child_path)
+                            .unwrap_or_else(|_| child_path.clone());
+                        let child_id = if let Some(&existing) = path_to_id.get(&canon) {
+                            existing
+                        } else {
+                            let eff_crate = owning_crate
+                                .as_deref()
+                                .or(cli.front.rust_crate_name.as_deref());
+                            let loaded = parse_source_file(
+                                &child_path.to_string_lossy(),
+                                has_explicit_path,
+                                eff_crate,
+                                owning_crate.is_some(),
+                                extern_macros,
+                                Some(&parent_macros),
+                            );
+                            if let Some(cname) = eff_crate
+                                && !loaded.exported.is_empty()
+                            {
+                                extern_macros
+                                    .entry(String::from(cname))
+                                    .or_default()
+                                    .extend(loaded.exported);
+                            }
+                            let cid = FileId(files.len() as u32);
+                            path_to_id.insert(canon, cid);
+                            files.push(SourceFile {
+                                name: mod_name.clone(),
+                                path: loaded.display_path,
+                                ast: loaded.ast,
+                                line_map: loaded.map,
+                            });
+                            file_texts.push(loaded.src);
+                            file_search_dirs.push(loaded.search_dir);
+                            file_own_dirs.push(loaded.own_dir);
+                            file_crates.push(owning_crate.clone());
+                            file_scope_macros.push(loaded.scope_macros);
+                            queue.push_back(cid);
+                            cid
+                        };
+                        let child_key = if inline_prefix.is_empty() {
+                            mod_name
+                        } else {
+                            format!("{}::{mod_name}", inline_prefix.join("::"))
+                        };
+                        child_files.insert((fid, child_key), child_id);
+                    }
+                }
+            }
+        };
+
+    // 1. Load each `--extern name=path` dependency crate in order, discovering its
+    //    submodules and collecting its `#[macro_export]` macros before later crates.
+    for (crate_name, crate_path) in &cli.front.rust_externs {
+        let p = Path::new(crate_path);
+        let canon = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let ext_id = if let Some(&existing) = path_to_id.get(&canon) {
+            existing
+        } else {
+            let loaded = parse_source_file(
+                crate_path,
+                true,
+                Some(crate_name.as_str()),
+                true,
+                &extern_macros,
+                None,
+            );
+            if !loaded.exported.is_empty() {
+                extern_macros
+                    .entry(crate_name.clone())
+                    .or_default()
+                    .extend(loaded.exported);
+            }
+            let fid = FileId(files.len() as u32);
+            path_to_id.insert(canon, fid);
+            files.push(SourceFile {
+                name: crate_name.clone(),
+                path: loaded.display_path,
+                ast: loaded.ast,
+                line_map: loaded.map,
+            });
+            file_texts.push(loaded.src);
+            file_search_dirs.push(loaded.search_dir);
+            file_own_dirs.push(loaded.own_dir);
+            file_crates.push(Some(crate_name.clone()));
+            file_scope_macros.push(loaded.scope_macros);
+            queue.push_back(fid);
+            fid
+        };
+        extern_crates.insert(crate_name.clone(), ext_id);
+        drain_queue(
+            &mut queue,
+            &mut files,
+            &mut file_texts,
+            &mut file_search_dirs,
+            &mut file_own_dirs,
+            &mut file_crates,
+            &mut file_scope_macros,
+            &mut path_to_id,
+            &mut child_files,
+            &mut extern_macros,
+        );
+    }
+
+    // 2. Load the primary crate root into slot 0 with all `--extern` macros visible.
+    {
+        let loaded = parse_source_file(
+            root_path,
+            true,
+            cli.front.rust_crate_name.as_deref(),
+            false,
+            &extern_macros,
+            None,
+        );
+        if root_path != "-" {
+            let p = Path::new(root_path);
+            let canon = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+            path_to_id.insert(canon, FileId(0));
+        }
+        files[0] = SourceFile {
+            name: String::from("crate"),
+            path: loaded.display_path,
+            ast: loaded.ast,
+            line_map: loaded.map,
+        };
+        file_texts[0] = loaded.src;
+        file_search_dirs[0] = loaded.search_dir;
+        file_own_dirs[0] = loaded.own_dir;
+        file_crates[0] = None;
+        file_scope_macros[0] = loaded.scope_macros;
+        queue.push_back(FileId(0));
+        drain_queue(
+            &mut queue,
+            &mut files,
+            &mut file_texts,
+            &mut file_search_dirs,
+            &mut file_own_dirs,
+            &mut file_crates,
+            &mut file_scope_macros,
+            &mut path_to_id,
+            &mut child_files,
+            &mut extern_macros,
+        );
+    }
+
+    let file_meta: Vec<(String, String, LineMap)> = files
+        .iter()
+        .zip(file_texts.iter())
+        .map(|(f, t)| (f.path.clone(), t.clone(), f.line_map.clone()))
+        .collect();
+
+    let graph = ModuleGraph {
+        files,
+        child_files,
+        extern_crates,
+    };
+
+    match compile_graph(graph, &opts) {
+        Ok(prog) => prog,
+        Err(errs) => {
+            print_rust_errors(&errs, &file_meta);
+            std::process::exit(1);
+        }
+    }
+}
+
+fn print_rust_errors(errs: &[RustError], files: &[(String, String, LineMap)]) {
+    for err in errs {
+        let found = err
+            .file
+            .as_deref()
+            .and_then(|f| files.iter().find(|(p, _, _)| p == f));
+        let (fname, src, map) = match found {
+            Some((p, s, m)) => (p.as_str(), s.as_str(), m),
+            None => match files.first() {
+                Some((p, s, m)) => (p.as_str(), s.as_str(), m),
+                None => ("<rust>", "", &LineMap::default()),
+            },
+        };
+        eprint_diagnostic(err.render_rich(fname, src, map));
+    }
+}
+
+fn run_rust_in_process(
+    cli: &Cli,
+    rust_sources: &[String],
+    inputs: &Inputs,
+    stdin: &StdinSource,
+) -> super::Exec {
+    if !inputs.sources.is_empty() || !inputs.objects.is_empty() || !inputs.archives.is_empty() {
+        eprint_diagnostic(format!(
+            "badc: error: {} runs Rust sources directly and does not mix C/object/archive inputs",
+            cli.mode.flag_name()
+        ));
+        std::process::exit(1);
+    }
+    let program = compile_rust_sources(cli, rust_sources, stdin);
+    let mut prog_args: Vec<String> = vec![rust_sources[0].clone()];
+    if inputs.prog_args_start < cli.positional.len() {
+        prog_args.extend(cli.positional[inputs.prog_args_start..].iter().cloned());
+    }
+    let front = super::native_link::embedded_compile_options(cli, "on-demand.c");
+    if cli.mode == Mode::Jit {
+        let mut jit_opts = NativeOptions::new()
+            .with_inline_cap(cli.codegen.inline_cap)
+            .with_diag(cli.front.diag.clone());
+        jit_opts.fixed_regs = cli.codegen.fixed_regs;
+        jit_opts.frame_larger_than = cli.codegen.frame_larger_than;
+        jit_opts.dump_ssa = cli.codegen.dump_ssa;
+        jit_opts.verify_ssa = cli.codegen.verify_ssa;
+        if cli.front.optimize {
+            jit_opts = jit_opts.with_optimize();
+        }
+        let tty = super::diag::color_diagnostics();
+        let mut report = |d: &badc::diag::Diagnostic| {
+            eprintln!("{}", rendered(d, tty));
+        };
+        let sources = OnDemandSources::new(badc::Target::host(), front)
+            .with_required(cli.link.required.clone());
+        return super::jit_exec(&program, &prog_args, jit_opts, &sources, &mut report);
+    }
+    let sources =
+        OnDemandSources::new(program.target, front).with_required(cli.link.required.clone());
+    let mut vm = Vm::with_sources(program, badc::StdHost::default(), &sources).with_args(prog_args);
+    if cli.track_pointers {
+        vm = vm.with_pointer_tracking();
+    }
+    if cli.trace {
+        vm = vm.with_trace();
+    }
+    match vm.run() {
+        Ok(res) => {
+            use std::io::Write;
+            let _ = std::io::stdout().flush();
+            let _ = std::io::stderr().flush();
+            std::process::exit(res as i32);
+        }
+        Err(e) => {
+            eprint_diagnostic(e);
+            std::process::exit(1);
+        }
+    }
+}
+
+fn rust_reloc_options(cli: &Cli, pic_link: bool) -> NativeOptions {
+    let mut opts = cli
+        .codegen
+        .relocatable_options(cli.front.optimize, pic_link, &cli.front.diag);
+    opts.output_kind = OutputKind::Relocatable;
+    opts
+}
+
+fn emit_rust_reloc_bytes(
+    cli: &Cli,
+    program: badc::Program,
+    mut opts: NativeOptions,
+) -> (Vec<u8>, String) {
+    let want_listing = opts.listing;
+    opts.output_kind = OutputKind::Relocatable;
+    match badc::emit_native_reporting(program, cli.target, opts, None) {
+        Ok(emitted) => {
+            let bytes = if want_listing {
+                emitted.listing.into_bytes()
+            } else {
+                emitted.image
+            };
+            (bytes, emitted.ssa_dump)
+        }
+        Err(e) => {
+            eprint_diagnostic(format!("badc: error: {e}"));
+            std::process::exit(1);
+        }
+    }
+}
+
+fn compile_rust_objects(cli: &Cli, rust_sources: &[String], inputs: &Inputs, stdin: &StdinSource) {
+    let pic_link = !cli.codegen.fno_pic && cli.codegen.code_model != badc::CodeModel::Kernel;
+    let mut opts = rust_reloc_options(cli, pic_link);
+    opts.listing = cli.assembly;
+    let extension = if cli.assembly { "s" } else { "o" };
+
+    if let Some(out) = cli.output_path.as_deref() {
+        if !inputs.sources.is_empty() {
+            eprint_diagnostic(
+                "badc: error: -c -o cannot mix C and Rust inputs into a single output file",
+            );
+            std::process::exit(1);
+        }
+        let program = compile_rust_sources(cli, rust_sources, stdin);
+        let (bytes, dump) = emit_rust_reloc_bytes(cli, program, opts);
+        eprint!("{dump}");
+        if cli.assembly && out == Path::new("-") {
+            use std::io::Write;
+            let _ = std::io::stdout().write_all(&bytes);
+            return;
+        }
+        write_output(out, &bytes, cli.target, cli.quiet, false);
+        return;
+    }
+
+    for src in rust_sources {
+        let program = compile_rust_sources(cli, core::slice::from_ref(src), stdin);
+        let (bytes, dump) = emit_rust_reloc_bytes(cli, program, opts.clone());
+        eprint!("{dump}");
+        let out = Path::new(src)
+            .with_extension(extension)
+            .file_name()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| Path::new(src).with_extension(extension));
+        write_output(&out, &bytes, cli.target, cli.quiet, false);
+    }
+    if !inputs.sources.is_empty() {
+        super::objects::compile_objects(cli, inputs, stdin);
+    }
+}
+
+fn build_rust_archive(cli: &Cli, rust_sources: &[String], inputs: &Inputs, stdin: &StdinSource) {
+    let Some(out_path) = cli.output_path.clone() else {
+        eprint_diagnostic("badc: error: --ar requires -o <archive>.a");
+        std::process::exit(1);
+    };
+    let pic_link = !cli.codegen.fno_pic && cli.codegen.code_model != badc::CodeModel::Kernel;
+    let opts = rust_reloc_options(cli, pic_link);
+    let program = compile_rust_sources(cli, rust_sources, stdin);
+    let (bytes, dump) = emit_rust_reloc_bytes(cli, program, opts);
+    eprint!("{dump}");
+    let first = &rust_sources[0];
+    let defined = native_defined_globals(&bytes, first, cli.target).unwrap_or_else(|e| {
+        eprint_diagnostic(e);
+        std::process::exit(1);
+    });
+    let base = Path::new(first)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| String::from("rust"));
+    let mut members = vec![badc::ArchiveMember {
+        name: format!("{base}.o"),
+        bytes,
+    }];
+    let mut sym_index = vec![(0usize, defined)];
+    for (member, c_defined) in
+        super::objects::compile_c_archive_members(cli, &inputs.sources, stdin)
+    {
+        sym_index.push((members.len(), c_defined));
+        members.push(member);
+    }
+    for (i, obj_path) in inputs.objects.iter().enumerate() {
+        let obase = Path::new(obj_path)
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| format!("obj{i}"));
+        let obytes = std::fs::read(obj_path).unwrap_or_else(|e| {
+            eprint_diagnostic(format!("badc: error: cannot read `{obj_path}`: {e}"));
+            std::process::exit(1);
+        });
+        if !badc::is_native_object(&obytes) {
+            eprint_diagnostic(format!(
+                "badc: error: `{obj_path}`: {}",
+                unreadable_object_reason(&obytes, cli.target)
+            ));
+            std::process::exit(1);
+        }
+        let odef = native_defined_globals(&obytes, obj_path, cli.target).unwrap_or_else(|e| {
+            eprint_diagnostic(e);
+            std::process::exit(1);
+        });
+        sym_index.push((members.len(), odef));
+        members.push(badc::ArchiveMember {
+            name: format!("{obase}.o"),
+            bytes: obytes,
+        });
+    }
+    let blob = badc::write_archive(&members, &sym_index);
+    write_output(&out_path, &blob, cli.target, cli.quiet, false);
+}
+
+fn link_rust_image(cli: &Cli, rust_sources: &[String], inputs: Inputs, stdin: &StdinSource) {
+    let program = compile_rust_sources(cli, rust_sources, stdin);
+    let placed = cli.mode == Mode::NativeExecutable
+        && cli.exec_form().placed()
+        && cli.target.binary_format() == badc::BinaryFormat::Elf;
+    let mut reloc_opts = rust_reloc_options(cli, !placed);
+    if cli.mode == Mode::SharedLibrary {
+        reloc_opts.pic = true;
+        reloc_opts.pie = false;
+    }
+    let (bytes, dump) = emit_rust_reloc_bytes(cli, program, reloc_opts);
+    eprint!("{dump}");
+    let first = &rust_sources[0];
+    let mut obj = match badc::parse_native_elf(&bytes) {
+        Ok(o) => o,
+        Err(e) => {
+            eprint_diagnostic(format!("badc: {first}: {e}"));
+            std::process::exit(1);
+        }
+    };
+    obj.source = first.clone();
+    super::native_link::link_image_with_prebuilt(cli, inputs, stdin, vec![obj], Some(first));
+}

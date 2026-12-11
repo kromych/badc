@@ -210,6 +210,27 @@ pub(crate) struct FrontEnd {
     /// `--zig-mode=<debug|release-safe|release-fast|release-small>`: build mode exposed via `@import("builtin").mode`.
     #[cfg(feature = "zig")]
     pub(crate) zig_mode: Option<String>,
+    /// `--rust-no-checks`: disable Rust runtime bounds and division-by-zero checks.
+    #[cfg(feature = "rust")]
+    pub(crate) rust_no_checks: bool,
+    /// `--rust-test`: synthesize a test runner `main` executing `#[test]` functions.
+    #[cfg(feature = "rust")]
+    pub(crate) rust_test: bool,
+    /// `--cfg <flag|key="val">`: custom Rust conditional compilation configuration.
+    #[cfg(feature = "rust")]
+    pub(crate) rust_cfgs: Vec<(String, Option<String>)>,
+    /// `--extern <name>=<path>`: external Rust dependency crate root.
+    #[cfg(feature = "rust")]
+    pub(crate) rust_externs: Vec<(String, String)>,
+    /// `--extern-cfg <crate>:<flag|key="val">`: per-dependency Rust cfg predicate.
+    #[cfg(feature = "rust")]
+    pub(crate) rust_extern_cfgs: Vec<(String, String, Option<String>)>,
+    /// `--extern-env <crate>:<KEY>=<VAL>`: per-dependency env var for `env!`/`option_env!`.
+    #[cfg(feature = "rust")]
+    pub(crate) rust_extern_envs: Vec<(String, String, String)>,
+    /// `--crate-name <name>`: primary Rust crate name for `module_path!()`.
+    #[cfg(feature = "rust")]
+    pub(crate) rust_crate_name: Option<String>,
 }
 
 /// Code-generation options for the native emitters.
@@ -841,6 +862,87 @@ fn operand(iter: &mut Args<'_>, missing: &str) -> Result<String, ParseError> {
     iter.next().ok_or_else(|| ParseError::diag(missing))
 }
 
+#[cfg(feature = "rust")]
+fn push_rust_cfg(out: &mut Vec<(String, Option<String>)>, spec: &str) {
+    if let Some((k, v)) = spec.split_once('=') {
+        let v = v
+            .strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+            .unwrap_or(v);
+        out.push((k.trim().to_string(), Some(v.to_string())));
+    } else {
+        out.push((spec.trim().to_string(), None));
+    }
+}
+
+#[cfg(feature = "rust")]
+fn push_rust_extern(out: &mut Vec<(String, String)>, spec: &str) -> Result<(), ParseError> {
+    let Some((name, path)) = spec.split_once('=') else {
+        return Err(ParseError::diag(format!(
+            "badc: error: `--extern` requires `<name>=<path>`, got `{spec}`"
+        )));
+    };
+    let name = name.trim();
+    let path = path.trim();
+    if name.is_empty() || path.is_empty() {
+        return Err(ParseError::diag(format!(
+            "badc: error: `--extern` requires non-empty `<name>=<path>`, got `{spec}`"
+        )));
+    }
+    out.push((name.to_string(), path.to_string()));
+    Ok(())
+}
+
+#[cfg(feature = "rust")]
+fn push_rust_extern_cfg(
+    out: &mut Vec<(String, String, Option<String>)>,
+    spec: &str,
+) -> Result<(), ParseError> {
+    let Some((crate_name, cfg_spec)) = spec.split_once(':') else {
+        return Err(ParseError::diag(format!(
+            "badc: error: `--extern-cfg` requires `<crate>:<cfg>`, got `{spec}`"
+        )));
+    };
+    let crate_name = crate_name.trim();
+    if crate_name.is_empty() || cfg_spec.trim().is_empty() {
+        return Err(ParseError::diag(format!(
+            "badc: error: `--extern-cfg` requires non-empty `<crate>:<cfg>`, got `{spec}`"
+        )));
+    }
+    let mut tmp = Vec::new();
+    push_rust_cfg(&mut tmp, cfg_spec);
+    for (k, v) in tmp {
+        out.push((crate_name.to_string(), k, v));
+    }
+    Ok(())
+}
+
+#[cfg(feature = "rust")]
+fn push_rust_extern_env(
+    out: &mut Vec<(String, String, String)>,
+    spec: &str,
+) -> Result<(), ParseError> {
+    let Some((crate_name, kv)) = spec.split_once(':') else {
+        return Err(ParseError::diag(format!(
+            "badc: error: `--extern-env` requires `<crate>:<KEY>=<VAL>`, got `{spec}`"
+        )));
+    };
+    let Some((key, val)) = kv.split_once('=') else {
+        return Err(ParseError::diag(format!(
+            "badc: error: `--extern-env` requires `<crate>:<KEY>=<VAL>`, got `{spec}`"
+        )));
+    };
+    let crate_name = crate_name.trim();
+    let key = key.trim();
+    if crate_name.is_empty() || key.is_empty() {
+        return Err(ParseError::diag(format!(
+            "badc: error: `--extern-env` requires non-empty `<crate>:<KEY>=<VAL>`, got `{spec}`"
+        )));
+    }
+    out.push((crate_name.to_string(), key.to_string(), val.to_string()));
+    Ok(())
+}
+
 /// A byte count: a decimal integer with an optional unit, decimal (`kB`,
 /// `MB`, `GB`, `TB`, `PB`, `EB`) or binary (`KiB`, `MiB`, `GiB`, `TiB`,
 /// `PiB`, `EiB`).
@@ -1215,6 +1317,8 @@ fn source_language(name: &str) -> Result<Option<SourceKind>, ParseError> {
         "c3" | "c3i" => SourceKind::C3,
         #[cfg(feature = "zig")]
         "zig" => SourceKind::Zig,
+        #[cfg(feature = "rust")]
+        "rust" | "rs" => SourceKind::Rust,
         _ => {
             return Err(ParseError::diag(format!(
                 "badc: error: language `{name}` not recognized"
@@ -1976,6 +2080,60 @@ impl Parser {
             #[cfg(feature = "zig")]
             s if s.starts_with("--zig-mode=") => {
                 front.zig_mode = Some(s["--zig-mode=".len()..].to_string());
+            }
+            #[cfg(feature = "rust")]
+            "--rust-checks" => front.rust_no_checks = false,
+            #[cfg(feature = "rust")]
+            "--rust-no-checks" => front.rust_no_checks = true,
+            #[cfg(feature = "rust")]
+            "--rust-test" => front.rust_test = true,
+            #[cfg(feature = "rust")]
+            "--cfg" => {
+                let spec = operand(iter, "badc: error: --cfg requires <flag> or <key>=<val>")?;
+                push_rust_cfg(&mut front.rust_cfgs, &spec);
+            }
+            #[cfg(feature = "rust")]
+            s if s.starts_with("--cfg=") => {
+                push_rust_cfg(&mut front.rust_cfgs, &s["--cfg=".len()..]);
+            }
+            #[cfg(feature = "rust")]
+            "--extern" => {
+                let spec = operand(iter, "badc: error: --extern requires <name>=<path>")?;
+                push_rust_extern(&mut front.rust_externs, &spec)?;
+            }
+            #[cfg(feature = "rust")]
+            s if s.starts_with("--extern=") => {
+                push_rust_extern(&mut front.rust_externs, &s["--extern=".len()..])?;
+            }
+            #[cfg(feature = "rust")]
+            "--extern-cfg" => {
+                let spec = operand(iter, "badc: error: --extern-cfg requires <crate>:<cfg>")?;
+                push_rust_extern_cfg(&mut front.rust_extern_cfgs, &spec)?;
+            }
+            #[cfg(feature = "rust")]
+            s if s.starts_with("--extern-cfg=") => {
+                push_rust_extern_cfg(&mut front.rust_extern_cfgs, &s["--extern-cfg=".len()..])?;
+            }
+            #[cfg(feature = "rust")]
+            "--extern-env" => {
+                let spec = operand(
+                    iter,
+                    "badc: error: --extern-env requires <crate>:<KEY>=<VAL>",
+                )?;
+                push_rust_extern_env(&mut front.rust_extern_envs, &spec)?;
+            }
+            #[cfg(feature = "rust")]
+            s if s.starts_with("--extern-env=") => {
+                push_rust_extern_env(&mut front.rust_extern_envs, &s["--extern-env=".len()..])?;
+            }
+            #[cfg(feature = "rust")]
+            "--crate-name" => {
+                let name = operand(iter, "badc: error: --crate-name requires <name>")?;
+                front.rust_crate_name = Some(name);
+            }
+            #[cfg(feature = "rust")]
+            s if s.starts_with("--crate-name=") => {
+                front.rust_crate_name = Some(s["--crate-name=".len()..].to_string());
             }
             // `-fgnu89-inline`: make the GNU89 inline linkage model the
             // unit default in place of C99's.

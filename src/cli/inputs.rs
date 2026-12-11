@@ -540,6 +540,8 @@ impl Inputs {
                 "c3" | "c3i" => InputKind::Source,
                 #[cfg(feature = "zig")]
                 "zig" => InputKind::Source,
+                #[cfg(feature = "rust")]
+                "rs" => InputKind::Source,
                 // link.exe takes rc.exe's compiled resources and module-definition
                 // files among the objects.
                 "o" | "obj" | "res" | "def" => InputKind::Object,

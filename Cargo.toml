@@ -95,6 +95,10 @@ name = "cli_zig"
 path = "tests/cli_zig.rs"
 required-features = ["full", "zig"]
 
+[[test]]
+name = "cli_rust"
+path = "tests/cli_rust.rs"
+required-features = ["full", "rust"]
 
 [features]
 # The default library is the host-arch JIT only (lexer / parser /

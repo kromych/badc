@@ -43,6 +43,8 @@ mod options;
 mod output;
 mod paths;
 mod preprocess;
+#[cfg(feature = "rust")]
+mod rust;
 mod script_link;
 pub(crate) mod stats;
 mod usage;

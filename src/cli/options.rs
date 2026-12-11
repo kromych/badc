@@ -103,6 +103,8 @@ pub(crate) enum SourceKind {
     C3,
     #[cfg(feature = "zig")]
     Zig,
+    #[cfg(feature = "rust")]
+    Rust,
 }
 
 impl SourceKind {
@@ -123,6 +125,8 @@ impl SourceKind {
             "c3" | "c3i" => SourceKind::C3,
             #[cfg(feature = "zig")]
             "zig" => SourceKind::Zig,
+            #[cfg(feature = "rust")]
+            "rs" => SourceKind::Rust,
             _ => SourceKind::C {
                 preprocessed: false,
             },
@@ -158,6 +162,11 @@ impl SourceKind {
     #[cfg(feature = "zig")]
     pub(crate) fn is_zig(self) -> bool {
         matches!(self, SourceKind::Zig)
+    }
+
+    #[cfg(feature = "rust")]
+    pub(crate) fn is_rust(self) -> bool {
+        matches!(self, SourceKind::Rust)
     }
 }
 

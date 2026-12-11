@@ -789,42 +789,26 @@ impl Sema {
                     self.err(file, span, msg);
                     return None;
                 }
-                let one = |x: i128| -> i128 {
-                    if bits == 0 {
-                        return 0;
-                    }
-                    let raw = wrap_int(x, false, bits) as u128;
-                    match name {
-                        "popCount" => i128::from(raw.count_ones()),
-                        "clz" => i128::from(raw.leading_zeros()) - (128 - i128::from(bits)),
-                        "ctz" => i128::from(raw.trailing_zeros().min(u32::from(bits))),
-                        "bitReverse" => (raw.reverse_bits() >> (128 - bits)) as i128,
-                        _ => (raw.swap_bytes() >> (128 - bits)) as i128,
-                    }
-                };
                 let elem_rty = if matches!(name, "popCount" | "clz" | "ctz") {
                     self.types
                         .intern_int(false, 16 - bits.leading_zeros() as u16)
                 } else {
                     elem_ty
                 };
-                let canon = |t: &Self, r: i128| match t.types.int_info(elem_rty) {
-                    Some((signed, b)) => wrap_int(r, signed, b),
-                    None => r,
+                let one = |t: &Self, x: &ComptimeVal| {
+                    let r = bit_builtin(name, &int_value(&t.types, x, elem_ty)?, bits);
+                    int_of_type(&t.types, &r, elem_rty, true)
                 };
                 match (len, &v.val) {
                     (Some(n), ComptimeVal::Vector(es)) => {
                         let out = es
                             .iter()
-                            .map(|e| e.as_int().map(|x| ComptimeVal::Int(canon(self, one(x)))))
+                            .map(|e| one(self, e))
                             .collect::<Option<Vec<_>>>()?;
                         let rty = self.types.intern_vector(n, elem_rty);
                         Some(TypedComptime::new(rty, ComptimeVal::Vector(out)))
                     }
-                    (None, val) => {
-                        let r = canon(self, one(val.as_int()?));
-                        Some(TypedComptime::new(elem_rty, ComptimeVal::Int(r)))
-                    }
+                    (None, val) => Some(TypedComptime::new(elem_rty, one(self, val)?)),
                     _ => None,
                 }
             }

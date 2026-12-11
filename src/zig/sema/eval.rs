@@ -2229,13 +2229,20 @@ impl Sema {
                 _ => EvalFlow::Err,
             },
             UnaryOp::BitNot => match val.val {
-                ComptimeVal::Int(i) => {
+                ComptimeVal::Int(i) if self.types.int_info(val.ty).is_none_or(|t| t.1 <= 128) => {
                     let r = if let Some((signed, bits)) = self.types.int_info(val.ty) {
                         wrap_int(!i, signed, bits)
                     } else {
                         !i
                     };
                     EvalFlow::Value(TypedComptime::new(val.ty, ComptimeVal::Int(r)))
+                }
+                ComptimeVal::Int(_) | ComptimeVal::BigInt(_) => {
+                    let v = int_value(&self.types, &val.val, val.ty);
+                    match v.and_then(|v| int_of_type(&self.types, &v.not(), val.ty, true)) {
+                        Some(r) => EvalFlow::Value(TypedComptime::new(val.ty, r)),
+                        None => EvalFlow::Err,
+                    }
                 }
                 _ => EvalFlow::Err,
             },

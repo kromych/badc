@@ -4522,6 +4522,27 @@ pub fn main() u8 {
     );
 }
 
+/// Comptime `~` and the bit builtins cover integers wider than 128 bits.
+#[test]
+fn comptime_bit_operations_cover_integers_wider_than_128_bits() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var r: u8 = 0;
+    if (comptime ~@as(u256, 5) != (1 << 256) - 6) r |= 1;
+    if (comptime @bitReverse(@as(u256, 1)) != 1 << 255) r |= 2;
+    if (comptime @byteSwap(@as(u256, 0xab)) != 0xab << 248) r |= 4;
+    if (comptime @clz(@as(u256, 1) << 200) != 55) r |= 8;
+    if (comptime @ctz(@as(u256, 1) << 200) != 200) r |= 16;
+    if (comptime @popCount(~@as(u256, 0)) != 256) r |= 32;
+    if (comptime @bitReverse(@as(u130, 1)) != 1 << 129) r |= 64;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

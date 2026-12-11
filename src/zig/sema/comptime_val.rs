@@ -1014,6 +1014,29 @@ pub fn wrap_big(v: &BigInt, signed: bool, bits: u16) -> BigInt {
     }
 }
 
+/// `@popCount`, `@clz`, `@ctz`, `@bitReverse` or `@byteSwap` of the
+/// `bits`-bit integer `v`.
+pub fn bit_builtin(name: &str, v: &BigInt, bits: u16) -> BigInt {
+    let n = usize::from(bits);
+    let bytes = v.to_le_bytes(n.div_ceil(8));
+    let bit = |i: usize| ((bytes[i / 8] >> (i % 8)) & 1) == 1;
+    let zeros = |it: &mut dyn Iterator<Item = usize>| it.take_while(|&i| !bit(i)).count();
+    let from_bits = |f: &dyn Fn(usize) -> bool| {
+        let mut out = vec![0u8; n.div_ceil(8)];
+        for i in (0..n).filter(|&i| f(i)) {
+            out[i / 8] |= 1 << (i % 8);
+        }
+        BigInt::from_le_bytes(&out)
+    };
+    match name {
+        "popCount" => BigInt::from_i128((0..n).filter(|&i| bit(i)).count() as i128),
+        "clz" => BigInt::from_i128(zeros(&mut (0..n).rev()) as i128),
+        "ctz" => BigInt::from_i128(zeros(&mut (0..n)) as i128),
+        "bitReverse" => from_bits(&|i| bit(n - 1 - i)),
+        _ => from_bits(&|i| bit((n / 8 - 1 - i / 8) * 8 + i % 8)),
+    }
+}
+
 /// The integer `v` as a value of type `ty`, wrapped to its width when
 /// `wrap`; `None` when `ty` cannot represent it.
 pub fn int_of_type(types: &TypeTable, v: &BigInt, ty: TypeId, wrap: bool) -> Option<ComptimeVal> {

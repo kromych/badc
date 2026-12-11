@@ -4081,6 +4081,43 @@ pub fn main() u8 {
     );
 }
 
+/// The operands of the type-constructing builtins are comptime
+/// expressions: a call among them runs at comptime, and a run-time value
+/// there is an error.
+#[test]
+fn type_constructor_operands_are_comptime() {
+    run_zig_both(
+        r#"
+fn h(x: u16) !u16 {
+    if (x > 100) return error.Big;
+    return x * 2;
+}
+fn twice(x: u32) u32 {
+    return x * 2;
+}
+fn a() !u8 {
+    const N = @Int(.unsigned, try h(4));
+    return @bitSizeOf(N);
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    if ((a() catch 0) != 8) r |= 1;
+    const M = @Int(.signed, h(8) catch unreachable);
+    if (@bitSizeOf(M) != 16) r |= 2;
+    const V = @Vector(twice(2), u8);
+    if (@typeInfo(V).vector.len != 4) r |= 4;
+    return r;
+}
+"#,
+        0,
+    );
+    let errs = compile_errors(
+        "fn h(x: u16) u16 {\n    return x * 2;\n}\npub fn main() u8 {\n    const n = h(4);\n    return @bitSizeOf(@Int(.unsigned, n));\n}\n",
+    );
+    assert_eq!(errs.len(), 1, "{errs:?}");
+    assert_eq!(errs[0].message, "unable to resolve comptime value", "{errs:?}");
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

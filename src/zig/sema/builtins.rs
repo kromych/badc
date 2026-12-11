@@ -27,6 +27,37 @@ impl Sema {
         args: &[ExprId],
         target_ty: Option<TypeId>,
     ) -> Option<TypedComptime> {
+        // The operands of the type-constructing builtins are comptime
+        // expressions, as AstGen evaluates them.
+        if !self.folding_runtime
+            || !matches!(
+                name,
+                "Int"
+                    | "Tuple"
+                    | "Struct"
+                    | "Union"
+                    | "Enum"
+                    | "Pointer"
+                    | "Fn"
+                    | "Vector"
+                    | "FieldType"
+            )
+        {
+            return self.eval_builtin_in_scope(site, frame, name, args, target_ty);
+        }
+        self.comptime_scope(true, |s| {
+            s.eval_builtin_in_scope(site, frame, name, args, target_ty)
+        })
+    }
+
+    fn eval_builtin_in_scope(
+        &mut self,
+        site: EvalSite,
+        frame: &mut EvalFrame,
+        name: &str,
+        args: &[ExprId],
+        target_ty: Option<TypeId>,
+    ) -> Option<TypedComptime> {
         let EvalSite { file, cid, span } = site;
         match name {
             "import" => {

@@ -78,6 +78,13 @@ pub mod option {
             }
         }
 
+        pub fn inspect<F: FnOnce(&T)>(self, f: F) -> Option<T> {
+            if let Option::Some(ref v) = self {
+                f(v);
+            }
+            self
+        }
+
         pub fn map<U, F: FnOnce(T) -> U>(self, f: F) -> Option<U> {
             match self {
                 Option::Some(v) => Option::Some(f(v)),
@@ -212,6 +219,25 @@ pub mod option {
         }
     }
 
+    impl<T> Option<Option<T>> {
+        pub fn flatten(self) -> Option<T> {
+            match self {
+                Option::Some(inner) => inner,
+                Option::None => Option::None,
+            }
+        }
+    }
+
+    impl<T, E> Option<crate::result::Result<T, E>> {
+        pub fn transpose(self) -> crate::result::Result<Option<T>, E> {
+            match self {
+                Option::Some(crate::result::Result::Ok(x)) => crate::result::Result::Ok(Option::Some(x)),
+                Option::Some(crate::result::Result::Err(e)) => crate::result::Result::Err(e),
+                Option::None => crate::result::Result::Ok(Option::None),
+            }
+        }
+    }
+
     pub struct Iter<T> {
         ptr: *const T,
     }
@@ -326,9 +352,34 @@ pub mod option {
             }
         }
 
-        pub fn cloned(self) -> Option<T> {
+        pub fn cloned(self) -> Option<T>
+        where
+            T: crate::clone::Clone,
+        {
+            match self {
+                Option::Some(v) => Option::Some(crate::clone::Clone::clone(v)),
+                Option::None => Option::None,
+            }
+        }
+    }
+
+    impl<T> Option<&mut T> {
+        pub fn copied(self) -> Option<T>
+        where
+            T: crate::marker::Copy,
+        {
             match self {
                 Option::Some(v) => Option::Some(*v),
+                Option::None => Option::None,
+            }
+        }
+
+        pub fn cloned(self) -> Option<T>
+        where
+            T: crate::clone::Clone,
+        {
+            match self {
+                Option::Some(v) => Option::Some(crate::clone::Clone::clone(v)),
                 Option::None => Option::None,
             }
         }
@@ -488,6 +539,20 @@ pub mod result {
             }
         }
 
+        pub fn inspect<F: FnOnce(&T)>(self, f: F) -> Result<T, E> {
+            if let Result::Ok(ref v) = self {
+                f(v);
+            }
+            self
+        }
+
+        pub fn inspect_err<F: FnOnce(&E)>(self, f: F) -> Result<T, E> {
+            if let Result::Err(ref e) = self {
+                f(e);
+            }
+            self
+        }
+
         pub fn map<U, F: FnOnce(T) -> U>(self, op: F) -> Result<U, E> {
             match self {
                 Result::Ok(v) => Result::Ok(op(v)),
@@ -506,6 +571,34 @@ pub mod result {
             match self {
                 Result::Ok(v) => op(v),
                 Result::Err(e) => Result::Err(e),
+            }
+        }
+    }
+
+    impl<T: crate::ops::Deref, E> Result<T, E> {
+        pub fn as_deref(&self) -> Result<&T::Target, &E> {
+            match self {
+                Result::Ok(t) => Result::Ok(crate::ops::Deref::deref(t)),
+                Result::Err(e) => Result::Err(e),
+            }
+        }
+    }
+
+    impl<T: crate::ops::DerefMut, E> Result<T, E> {
+        pub fn as_deref_mut(&mut self) -> Result<&mut T::Target, &mut E> {
+            match self {
+                Result::Ok(t) => Result::Ok(crate::ops::DerefMut::deref_mut(t)),
+                Result::Err(e) => Result::Err(e),
+            }
+        }
+    }
+
+    impl<T, E> Result<crate::option::Option<T>, E> {
+        pub fn transpose(self) -> crate::option::Option<Result<T, E>> {
+            match self {
+                Result::Ok(crate::option::Option::Some(x)) => crate::option::Option::Some(Result::Ok(x)),
+                Result::Ok(crate::option::Option::None) => crate::option::Option::None,
+                Result::Err(e) => crate::option::Option::Some(Result::Err(e)),
             }
         }
     }

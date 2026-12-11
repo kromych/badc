@@ -1,22 +1,22 @@
 pub mod borrow {
-    pub trait Borrow<Borrowed> {
+    pub trait Borrow<Borrowed: ?Sized> {
         fn borrow(&self) -> &Borrowed;
     }
 
-    pub trait BorrowMut<Borrowed>: Borrow<Borrowed> {
+    pub trait BorrowMut<Borrowed: ?Sized>: Borrow<Borrowed> {
         fn borrow_mut(&mut self) -> &mut Borrowed;
     }
 
-    impl<T> Borrow<T> for T {
+    impl<T: ?Sized> Borrow<T> for T {
         fn borrow(&self) -> &T { self }
     }
-    impl<T> Borrow<T> for &T {
+    impl<T: ?Sized> Borrow<T> for &T {
         fn borrow(&self) -> &T { *self }
     }
-    impl<T> Borrow<T> for &mut T {
+    impl<T: ?Sized> Borrow<T> for &mut T {
         fn borrow(&self) -> &T { *self }
     }
-    impl<T> BorrowMut<T> for T {
+    impl<T: ?Sized> BorrowMut<T> for T {
         fn borrow_mut(&mut self) -> &mut T { self }
     }
     impl Borrow<str> for crate::string::String {
@@ -25,8 +25,14 @@ pub mod borrow {
     impl<T> Borrow<[T]> for crate::vec::Vec<T> {
         fn borrow(&self) -> &[T] { self.as_slice() }
     }
-    impl<T> Borrow<T> for crate::boxed::Box<T> {
+    impl<T: ?Sized> Borrow<T> for crate::boxed::Box<T> {
         fn borrow(&self) -> &T { unsafe { &*self.__ptr } }
+    }
+    impl<T: ?Sized> Borrow<T> for crate::rc::Rc<T> {
+        fn borrow(&self) -> &T { crate::ops::Deref::deref(self) }
+    }
+    impl<T: ?Sized> Borrow<T> for crate::sync::Arc<T> {
+        fn borrow(&self) -> &T { crate::ops::Deref::deref(self) }
     }
 
     pub trait ToOwned {
@@ -115,6 +121,23 @@ pub mod borrow {
         }
     }
 
+    impl<T: crate::clone::Clone> crate::convert::From<&[T]> for Cow<[T]> {
+        fn from(s: &[T]) -> Cow<[T]> { Cow::Borrowed(s) }
+    }
+    impl<T: crate::clone::Clone> crate::convert::From<crate::vec::Vec<T>> for Cow<[T]> {
+        fn from(v: crate::vec::Vec<T>) -> Cow<[T]> { Cow::Owned(v) }
+    }
+    impl<B: ToOwned + ?Sized> crate::convert::AsRef<B> for Cow<B>
+    where
+        <B as ToOwned>::Owned: Borrow<B>,
+    {
+        fn as_ref(&self) -> &B {
+            match self {
+                Cow::Borrowed(b) => b,
+                Cow::Owned(o) => Borrow::borrow(o),
+            }
+        }
+    }
     impl crate::convert::From<&str> for Cow<str> {
         fn from(s: &str) -> Cow<str> { Cow::Borrowed(s) }
     }
@@ -124,6 +147,9 @@ pub mod borrow {
     impl crate::default::Default for Cow<str> {
         fn default() -> Cow<str> { Cow::Borrowed("") }
     }
+    impl<T: crate::clone::Clone> crate::default::Default for Cow<[T]> {
+        fn default() -> Cow<[T]> { Cow::Borrowed(&[]) }
+    }
     impl crate::cmp::PartialEq for Cow<str> {
         fn eq(&self, other: &Cow<str>) -> bool {
             let a: &str = match self { Cow::Borrowed(s) => s, Cow::Owned(s) => s.as_str() };
@@ -131,7 +157,85 @@ pub mod borrow {
             a == b
         }
     }
+    impl crate::cmp::PartialEq<&str> for Cow<str> {
+        fn eq(&self, other: &&str) -> bool {
+            let a: &str = match self { Cow::Borrowed(s) => s, Cow::Owned(s) => s.as_str() };
+            a == *other
+        }
+    }
+    impl crate::cmp::PartialEq<str> for Cow<str> {
+        fn eq(&self, other: &str) -> bool {
+            let a: &str = match self { Cow::Borrowed(s) => s, Cow::Owned(s) => s.as_str() };
+            a == other
+        }
+    }
+    impl crate::cmp::PartialEq<crate::string::String> for Cow<str> {
+        fn eq(&self, other: &crate::string::String) -> bool {
+            let a: &str = match self { Cow::Borrowed(s) => s, Cow::Owned(s) => s.as_str() };
+            a == other.as_str()
+        }
+    }
+    impl crate::cmp::PartialEq<Cow<str>> for &str {
+        fn eq(&self, other: &Cow<str>) -> bool {
+            let b: &str = match other { Cow::Borrowed(s) => s, Cow::Owned(s) => s.as_str() };
+            *self == b
+        }
+    }
+    impl crate::cmp::PartialEq<Cow<str>> for str {
+        fn eq(&self, other: &Cow<str>) -> bool {
+            let b: &str = match other { Cow::Borrowed(s) => s, Cow::Owned(s) => s.as_str() };
+            self == b
+        }
+    }
+    impl crate::cmp::PartialEq<Cow<str>> for crate::string::String {
+        fn eq(&self, other: &Cow<str>) -> bool {
+            let b: &str = match other { Cow::Borrowed(s) => s, Cow::Owned(s) => s.as_str() };
+            self.as_str() == b
+        }
+    }
+    impl<T: crate::clone::Clone + crate::cmp::PartialEq> crate::cmp::PartialEq<&[T]> for Cow<[T]> {
+        fn eq(&self, other: &&[T]) -> bool {
+            let a: &[T] = match self { Cow::Borrowed(s) => s, Cow::Owned(v) => v.as_slice() };
+            a == *other
+        }
+    }
+    impl<T: crate::clone::Clone + crate::cmp::PartialEq> crate::cmp::PartialEq<Cow<[T]>> for &[T] {
+        fn eq(&self, other: &Cow<[T]>) -> bool {
+            let b: &[T] = match other { Cow::Borrowed(s) => s, Cow::Owned(v) => v.as_slice() };
+            *self == b
+        }
+    }
     impl crate::cmp::Eq for Cow<str> {}
+    impl crate::cmp::PartialOrd for Cow<str> {
+        fn partial_cmp(&self, other: &Cow<str>) -> crate::option::Option<crate::cmp::Ordering> {
+            let a: &str = match self { Cow::Borrowed(s) => s, Cow::Owned(s) => s.as_str() };
+            let b: &str = match other { Cow::Borrowed(s) => s, Cow::Owned(s) => s.as_str() };
+            crate::option::Option::Some(crate::cmp::Ord::cmp(&a, &b))
+        }
+    }
+    impl crate::cmp::Ord for Cow<str> {
+        fn cmp(&self, other: &Cow<str>) -> crate::cmp::Ordering {
+            let a: &str = match self { Cow::Borrowed(s) => s, Cow::Owned(s) => s.as_str() };
+            let b: &str = match other { Cow::Borrowed(s) => s, Cow::Owned(s) => s.as_str() };
+            crate::cmp::Ord::cmp(&a, &b)
+        }
+    }
+    impl crate::hash::Hash for Cow<str> {
+        fn hash<H: crate::hash::Hasher>(&self, state: &mut H) {
+            let s: &str = match self { Cow::Borrowed(x) => x, Cow::Owned(x) => x.as_str() };
+            crate::hash::Hash::hash(&s, state);
+        }
+    }
+    impl crate::convert::AsRef<str> for Cow<str> {
+        fn as_ref(&self) -> &str {
+            match self { Cow::Borrowed(s) => s, Cow::Owned(s) => s.as_str() }
+        }
+    }
+    impl Borrow<str> for Cow<str> {
+        fn borrow(&self) -> &str {
+            match self { Cow::Borrowed(s) => s, Cow::Owned(s) => s.as_str() }
+        }
+    }
     impl crate::fmt::Display for Cow<str> {
         fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
             let s: &str = match self { Cow::Borrowed(x) => x, Cow::Owned(x) => x.as_str() };
@@ -158,11 +262,32 @@ pub mod string {
         fn to_string(&self) -> String;
     }
 
+    impl<T: crate::fmt::Display + ?Sized> ToString for T {
+        fn to_string(&self) -> String {
+            let mut s = String::new();
+            let mut f = crate::fmt::__make_formatter(&mut s);
+            let _ = crate::fmt::Display::fmt(self, &mut f);
+            s
+        }
+    }
+
     impl String {
         pub const fn new() -> String {
             String {
                 vec: crate::vec::Vec::new(),
             }
+        }
+
+        pub unsafe fn from_raw_parts(buf: *mut u8, length: usize, capacity: usize) -> String {
+            String {
+                vec: unsafe { crate::vec::Vec::from_raw_parts(buf, length, capacity) },
+            }
+        }
+
+        pub fn into_raw_parts(self) -> (*mut u8, usize, usize) {
+            let v = self.vec;
+            crate::mem::forget(self);
+            v.into_raw_parts()
         }
 
         pub fn with_capacity(capacity: usize) -> String {
@@ -325,6 +450,26 @@ pub mod string {
 
         pub fn truncate(&mut self, new_len: usize) {
             self.vec.truncate(new_len);
+        }
+
+        pub fn replace_range<R: crate::ops::RangeBounds<usize>>(&mut self, range: R, replace_with: &str) {
+            let len = self.vec.__len;
+            let start = match <R as crate::ops::RangeBounds<usize>>::start_bound(&range) {
+                crate::ops::Bound::Included(n) => *n,
+                crate::ops::Bound::Excluded(n) => *n + 1,
+                crate::ops::Bound::Unbounded => 0,
+            };
+            let end = match <R as crate::ops::RangeBounds<usize>>::end_bound(&range) {
+                crate::ops::Bound::Included(n) => *n + 1,
+                crate::ops::Bound::Excluded(n) => *n,
+                crate::ops::Bound::Unbounded => len,
+            };
+            let s = self.as_str();
+            let mut out = String::with_capacity(start + replace_with.len() + (len - end));
+            out.push_str(&s[..start]);
+            out.push_str(replace_with);
+            out.push_str(&s[end..]);
+            *self = out;
         }
 
         pub fn split_off(&mut self, at: usize) -> String {
@@ -640,12 +785,12 @@ pub mod string {
 }
 
 pub mod rc {
-    pub struct RcInner<T> {
+    pub struct RcInner<T: ?Sized> {
         pub strong: usize,
         pub value: T,
     }
 
-    pub struct Rc<T> {
+    pub struct Rc<T: ?Sized> {
         pub __rc_ptr: *mut RcInner<T>,
     }
 
@@ -658,26 +803,28 @@ pub mod rc {
             }
             Rc { __rc_ptr: raw }
         }
-        pub fn strong_count(this: &Rc<T>) -> usize {
-            unsafe { (*this.__rc_ptr).strong }
+        pub fn into_raw(this: Rc<T>) -> *const T {
+            let p = unsafe { &(*this.__rc_ptr).value as *const T };
+            crate::mem::forget(this);
+            p
         }
-        pub fn ptr_eq(this: &Rc<T>, other: &Rc<T>) -> bool {
-            (this.__rc_ptr as usize) == (other.__rc_ptr as usize)
+        pub fn as_ptr(this: &Rc<T>) -> *const T {
+            unsafe { &(*this.__rc_ptr).value as *const T }
         }
-        pub fn clone(this: &Rc<T>) -> Rc<T> {
-            unsafe {
-                (*this.__rc_ptr).strong += 1;
-            }
-            Rc { __rc_ptr: this.__rc_ptr }
+        pub unsafe fn from_raw(ptr: *const T) -> Rc<T> {
+            let a = crate::mem::align_of::<T>();
+            let off = if a > 8 { a } else { 8 };
+            let raw = ((ptr as usize) - off) as *mut RcInner<T>;
+            Rc { __rc_ptr: raw }
         }
-        pub fn get_mut(this: &mut Rc<T>) -> crate::option::Option<&mut T> {
-            unsafe {
-                if (*this.__rc_ptr).strong == 1 {
-                    crate::option::Option::Some(&mut (*this.__rc_ptr).value)
-                } else {
-                    crate::option::Option::None
-                }
-            }
+        pub unsafe fn increment_strong_count(ptr: *const T) {
+            let a = crate::mem::align_of::<T>();
+            let off = if a > 8 { a } else { 8 };
+            let raw = ((ptr as usize) - off) as *mut RcInner<T>;
+            unsafe { (*raw).strong += 1; }
+        }
+        pub unsafe fn decrement_strong_count(ptr: *const T) {
+            let _ = unsafe { Rc::from_raw(ptr) };
         }
         pub fn make_mut(this: &mut Rc<T>) -> &mut T where T: crate::clone::Clone {
             unsafe {
@@ -703,20 +850,77 @@ pub mod rc {
         }
     }
 
-    impl<T> crate::clone::Clone for Rc<T> {
+    impl<T: ?Sized> Rc<T> {
+        pub fn strong_count(this: &Rc<T>) -> usize {
+            unsafe { (*this.__rc_ptr).strong }
+        }
+        pub fn ptr_eq(this: &Rc<T>, other: &Rc<T>) -> bool {
+            (this.__rc_ptr as *const u8 as usize) == (other.__rc_ptr as *const u8 as usize)
+        }
+        pub fn clone(this: &Rc<T>) -> Rc<T> {
+            unsafe {
+                (*this.__rc_ptr).strong += 1;
+            }
+            Rc { __rc_ptr: this.__rc_ptr }
+        }
+        pub fn get_mut(this: &mut Rc<T>) -> crate::option::Option<&mut T> {
+            unsafe {
+                if (*this.__rc_ptr).strong == 1 {
+                    crate::option::Option::Some(&mut (*this.__rc_ptr).value)
+                } else {
+                    crate::option::Option::None
+                }
+            }
+        }
+    }
+
+    impl<T: ?Sized> crate::clone::Clone for Rc<T> {
         fn clone(&self) -> Rc<T> {
             Rc::clone(self)
         }
     }
 
-    impl<T> crate::ops::Deref for Rc<T> {
+    impl<T: ?Sized> crate::ops::Deref for Rc<T> {
         type Target = T;
         fn deref(&self) -> &T {
             unsafe { &(*self.__rc_ptr).value }
         }
     }
 
-    impl<T> crate::ops::Drop for Rc<T> {
+    impl<T: ?Sized> crate::convert::AsRef<T> for Rc<T> {
+        fn as_ref(&self) -> &T {
+            unsafe { &(*self.__rc_ptr).value }
+        }
+    }
+
+    impl<T: crate::clone::Clone> crate::convert::From<&[T]> for Rc<[T]> {
+        fn from(s: &[T]) -> Rc<[T]> {
+            let len = s.len();
+            let elem_size = crate::mem::size_of::<T>();
+            let elem_align = crate::mem::align_of::<T>();
+            let header = if elem_align > 8 { elem_align } else { 8 };
+            let raw = unsafe { crate::alloc::malloc(header + len * elem_size) };
+            unsafe {
+                *(raw as *mut usize) = 1usize;
+                let dst = ((raw as usize) + header) as *mut T;
+                let mut i: usize = 0;
+                while i < len {
+                    crate::ptr::write(dst.add(i), crate::clone::Clone::clone(&s[i]));
+                    i += 1;
+                }
+                let fat = crate::ptr::slice_from_raw_parts(raw as *const T, len);
+                Rc { __rc_ptr: crate::mem::transmute::<*const [T], *mut RcInner<[T]>>(fat) }
+            }
+        }
+    }
+
+    impl<T: crate::default::Default> crate::default::Default for Rc<T> {
+        fn default() -> Rc<T> {
+            Rc::new(T::default())
+        }
+    }
+
+    impl<T: ?Sized> crate::ops::Drop for Rc<T> {
         fn drop(&mut self) {
             unsafe {
                 (*self.__rc_ptr).strong -= 1;
@@ -776,9 +980,6 @@ impl char {
     pub fn escape_default(self) -> crate::char::EscapeDebug {
         crate::char::EscapeDebug::new(self)
     }
-    pub fn is_whitespace(self) -> bool {
-        self == ' ' || self == '\t' || self == '\n' || self == '\r' || self == '\x0b' || self == '\x0c'
-    }
     pub const fn is_ascii(&self) -> bool { (*self as u32) <= 0x7F }
     pub const fn is_ascii_alphabetic(&self) -> bool {
         let b = *self as u32;
@@ -824,15 +1025,19 @@ impl char {
     pub const fn to_ascii_uppercase(&self) -> char {
         if self.is_ascii_lowercase() { ((*self as u8) - 32) as char } else { *self }
     }
-    pub const fn is_whitespace(&self) -> bool {
-        let b = *self as u32;
+    pub const fn is_whitespace(self) -> bool {
+        let b = self as u32;
         if b == 9 || b == 10 || b == 11 || b == 12 || b == 13 || b == 32 { return true; }
         if b == 0x85 || b == 0xA0 || b == 0x1680 || b == 0x2028 || b == 0x2029 { return true; }
         if b == 0x202F || b == 0x205F || b == 0x3000 { return true; }
         b >= 0x2000 && b <= 0x200A
     }
-    pub const fn is_alphabetic(&self) -> bool {
-        let b = *self as u32;
+    pub const fn is_control(self) -> bool {
+        let b = self as u32;
+        b <= 0x1F || (b >= 0x7F && b <= 0x9F)
+    }
+    pub const fn is_alphabetic(self) -> bool {
+        let b = self as u32;
         if (b >= 65 && b <= 90) || (b >= 97 && b <= 122) { return true; }
         if b < 0x80 { return false; }
         if b == 0xAA || b == 0xB5 || b == 0xBA { return true; }
@@ -847,8 +1052,8 @@ impl char {
         if (b >= 0xAC00 && b <= 0xD7A3) || (b >= 0xF900 && b <= 0xFAFF) { return true; }
         (b >= 0xFF21 && b <= 0xFF3A) || (b >= 0xFF41 && b <= 0xFF5A)
     }
-    pub const fn is_numeric(&self) -> bool {
-        let b = *self as u32;
+    pub const fn is_numeric(self) -> bool {
+        let b = self as u32;
         if b >= 48 && b <= 57 { return true; }
         if b < 0x80 { return false; }
         if b == 0xB2 || b == 0xB3 || b == 0xB9 || (b >= 0xBC && b <= 0xBE) { return true; }
@@ -857,11 +1062,23 @@ impl char {
         if (b >= 0x2150 && b <= 0x2189) || (b >= 0x2460 && b <= 0x249B) { return true; }
         b >= 0xFF10 && b <= 0xFF19
     }
-    pub const fn is_alphanumeric(&self) -> bool {
+    pub const fn is_alphanumeric(self) -> bool {
         self.is_alphabetic() || self.is_numeric()
     }
-    pub const fn is_lowercase(&self) -> bool { self.is_ascii_lowercase() }
-    pub const fn is_uppercase(&self) -> bool { self.is_ascii_uppercase() }
+    pub const fn is_lowercase(self) -> bool {
+        let b = self as u32;
+        (b >= 97 && b <= 122) || (b >= 0xDF && b <= 0xF6) || (b >= 0xF8 && b <= 0xFF)
+    }
+    pub const fn is_uppercase(self) -> bool {
+        let b = self as u32;
+        (b >= 65 && b <= 90) || (b >= 0xC0 && b <= 0xD6) || (b >= 0xD8 && b <= 0xDE)
+    }
+    pub fn to_lowercase(self) -> crate::char::ToLowercase {
+        crate::char::ToLowercase::new(self)
+    }
+    pub fn to_uppercase(self) -> crate::char::ToUppercase {
+        crate::char::ToUppercase::new(self)
+    }
     pub const fn len_utf8(self) -> usize {
         let code = self as u32;
         if code < 0x80 { 1 } else if code < 0x800 { 2 } else if code < 0x10000 { 3 } else { 4 }
@@ -962,7 +1179,7 @@ impl u8 {
 
 impl crate::fmt::Display for str {
     fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
-        crate::fmt::Write::write_str(f, self)
+        f.pad(self)
     }
 }
 impl crate::fmt::Debug for str {
@@ -974,7 +1191,7 @@ impl crate::fmt::Debug for str {
 }
 impl crate::fmt::Display for &str {
     fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
-        crate::fmt::Write::write_str(f, *self)
+        f.pad(*self)
     }
 }
 impl crate::fmt::Debug for &str {
@@ -1035,34 +1252,34 @@ impl crate::fmt::Debug for usize { fn fmt(&self, f: &mut crate::fmt::Formatter) 
 impl crate::fmt::Debug for f32 { fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { crate::fmt::__write_f32(f, *self, -1) } }
 impl crate::fmt::Debug for f64 { fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { crate::fmt::__write_f64(f, *self, -1) } }
 impl crate::fmt::Debug for () { fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { crate::fmt::Write::write_str(f, "()") } }
-impl<T: crate::fmt::Display> crate::fmt::Display for &T {
+impl<T: crate::fmt::Display + ?Sized> crate::fmt::Display for &T {
     fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { crate::fmt::Display::fmt(*self, f) }
 }
-impl<T: crate::fmt::Display> crate::fmt::Display for &mut T {
+impl<T: crate::fmt::Display + ?Sized> crate::fmt::Display for &mut T {
     fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { crate::fmt::Display::fmt(&**self, f) }
 }
-impl<T: crate::fmt::Debug> crate::fmt::Debug for &T {
+impl<T: crate::fmt::Debug + ?Sized> crate::fmt::Debug for &T {
     fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { crate::fmt::Debug::fmt(*self, f) }
 }
-impl<T: crate::fmt::Debug> crate::fmt::Debug for &mut T {
+impl<T: crate::fmt::Debug + ?Sized> crate::fmt::Debug for &mut T {
     fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { crate::fmt::Debug::fmt(&**self, f) }
 }
-impl<T: crate::fmt::Display> crate::fmt::Display for crate::boxed::Box<T> {
+impl<T: crate::fmt::Display + ?Sized> crate::fmt::Display for crate::boxed::Box<T> {
     fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { crate::fmt::Display::fmt(&**self, f) }
 }
-impl<T: crate::fmt::Debug> crate::fmt::Debug for crate::boxed::Box<T> {
+impl<T: crate::fmt::Debug + ?Sized> crate::fmt::Debug for crate::boxed::Box<T> {
     fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { crate::fmt::Debug::fmt(&**self, f) }
 }
-impl<T: crate::fmt::Display> crate::fmt::Display for crate::rc::Rc<T> {
+impl<T: crate::fmt::Display + ?Sized> crate::fmt::Display for crate::rc::Rc<T> {
     fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { crate::fmt::Display::fmt(&**self, f) }
 }
-impl<T: crate::fmt::Debug> crate::fmt::Debug for crate::rc::Rc<T> {
+impl<T: crate::fmt::Debug + ?Sized> crate::fmt::Debug for crate::rc::Rc<T> {
     fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { crate::fmt::Debug::fmt(&**self, f) }
 }
-impl<T: crate::fmt::Display> crate::fmt::Display for crate::sync::Arc<T> {
+impl<T: crate::fmt::Display + ?Sized> crate::fmt::Display for crate::sync::Arc<T> {
     fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { crate::fmt::Display::fmt(&**self, f) }
 }
-impl<T: crate::fmt::Debug> crate::fmt::Debug for crate::sync::Arc<T> {
+impl<T: crate::fmt::Debug + ?Sized> crate::fmt::Debug for crate::sync::Arc<T> {
     fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { crate::fmt::Debug::fmt(&**self, f) }
 }
 impl<T: crate::fmt::Debug> crate::fmt::Debug for crate::vec::Vec<T> {
@@ -1174,6 +1391,39 @@ impl<T: crate::fmt::Debug> crate::fmt::Debug for &[T] {
             i += 1;
         }
         list.finish()
+    }
+}
+impl<T: crate::fmt::Debug> crate::fmt::Debug for [T] {
+    fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+        let mut list = f.debug_list();
+        let mut i: usize = 0;
+        while i < self.len() {
+            list.entry(&self[i]);
+            i += 1;
+        }
+        list.finish()
+    }
+}
+impl<T: crate::fmt::Debug, const N: usize> crate::fmt::Debug for [T; N] {
+    fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+        let mut list = f.debug_list();
+        let mut i: usize = 0;
+        while i < N {
+            list.entry(&self[i]);
+            i += 1;
+        }
+        list.finish()
+    }
+}
+impl crate::fmt::Display for str {
+    fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+        f.pad(self)
+    }
+}
+impl crate::fmt::Debug for str {
+    fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+        let s: &str = self;
+        crate::fmt::Debug::fmt(&s, f)
     }
 }
 

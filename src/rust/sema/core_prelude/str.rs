@@ -469,6 +469,117 @@ pub mod str {
         Option::None
     }
 
+    pub fn as_bytes(s: &str) -> &[u8] {
+        s.as_bytes()
+    }
+
+    pub fn len(s: &str) -> usize {
+        s.len()
+    }
+
+    pub fn is_empty(s: &str) -> bool {
+        s.is_empty()
+    }
+
+    pub fn parse<F: FromStr>(s: &str) -> crate::result::Result<F, F::Err> {
+        F::from_str(s)
+    }
+
+    pub struct SplitWhitespace {
+        s: &str,
+    }
+    impl crate::clone::Clone for SplitWhitespace {
+        fn clone(&self) -> SplitWhitespace { SplitWhitespace { s: self.s } }
+    }
+    impl crate::iter::Iterator for SplitWhitespace {
+        type Item = &str;
+        fn next(&mut self) -> Option<&str> {
+            let bs = self.s.as_bytes();
+            let mut start: usize = 0;
+            while start < bs.len() && (bs[start] == b' ' || bs[start] == b'\t' || bs[start] == b'\n' || bs[start] == b'\r' || bs[start] == 0x0b || bs[start] == 0x0c) {
+                start += 1;
+            }
+            if start >= bs.len() {
+                self.s = "";
+                return Option::None;
+            }
+            let mut end = start;
+            while end < bs.len() && !(bs[end] == b' ' || bs[end] == b'\t' || bs[end] == b'\n' || bs[end] == b'\r' || bs[end] == 0x0b || bs[end] == 0x0c) {
+                end += 1;
+            }
+            let tok = &self.s[start..end];
+            self.s = &self.s[end..];
+            Option::Some(tok)
+        }
+    }
+    pub fn split_whitespace(s: &str) -> SplitWhitespace {
+        SplitWhitespace { s }
+    }
+    pub fn split_ascii_whitespace(s: &str) -> SplitWhitespace {
+        SplitWhitespace { s }
+    }
+
+    pub struct SplitCharSlice {
+        s: &str,
+        pats: &[char],
+        done: bool,
+    }
+    impl crate::iter::Iterator for SplitCharSlice {
+        type Item = &str;
+        fn next(&mut self) -> Option<&str> {
+            if self.done {
+                return Option::None;
+            }
+            let mut ci = char_indices(self.s);
+            while let Option::Some((idx, c)) = ci.next() {
+                let mut j: usize = 0;
+                while j < self.pats.len() {
+                    if self.pats[j] == c {
+                        let out = &self.s[..idx];
+                        self.s = &self.s[idx + c.len_utf8()..];
+                        return Option::Some(out);
+                    }
+                    j += 1;
+                }
+            }
+            self.done = true;
+            Option::Some(self.s)
+        }
+    }
+    pub fn split_char_slice(s: &str, pats: &[char]) -> SplitCharSlice {
+        SplitCharSlice { s, pats, done: false }
+    }
+    pub fn split_char_arr<const N: usize>(s: &str, pats: [char; N]) -> SplitCharArr<N> {
+        SplitCharArr { s, pats, done: false }
+    }
+    pub struct SplitCharArr<const N: usize> {
+        s: &str,
+        pats: [char; N],
+        done: bool,
+    }
+    impl<const N: usize> crate::iter::Iterator for SplitCharArr<N> {
+        type Item = &str;
+        fn next(&mut self) -> Option<&str> {
+            if self.done {
+                return Option::None;
+            }
+            let mut ci = char_indices(self.s);
+            while let Option::Some((idx, c)) = ci.next() {
+                let mut j: usize = 0;
+                while j < N {
+                    if self.pats[j] == c {
+                        let out = &self.s[..idx];
+                        self.s = &self.s[idx + c.len_utf8()..];
+                        return Option::Some(out);
+                    }
+                    j += 1;
+                }
+            }
+            self.done = true;
+            Option::Some(self.s)
+        }
+    }
+
     pub fn contains(s: &str, pat: &str) -> bool {
         find(s, pat).is_some()
     }
@@ -538,6 +649,75 @@ pub mod str {
             Option::Some((idx, c)) if c == ch => Option::Some(&s[..idx]),
             _ => Option::None,
         }
+    }
+
+    pub struct StrSplitFn<F> {
+        pub s: &str,
+        pub f: F,
+        pub finished: bool,
+    }
+
+    impl<F: FnMut(char) -> bool> crate::iter::Iterator for StrSplitFn<F> {
+        type Item = &str;
+        fn next(&mut self) -> Option<&str> {
+            if self.finished {
+                return Option::None;
+            }
+            let mut ci = char_indices(self.s);
+            while let Option::Some((idx, ch)) = ci.next() {
+                if (self.f)(ch) {
+                    let head = &self.s[..idx];
+                    self.s = ci.as_str();
+                    return Option::Some(head);
+                }
+            }
+            self.finished = true;
+            Option::Some(self.s)
+        }
+    }
+
+    impl<F: FnMut(char) -> bool> crate::iter::DoubleEndedIterator for StrSplitFn<F> {
+        fn next_back(&mut self) -> Option<&str> {
+            if self.finished {
+                return Option::None;
+            }
+            let mut ci = char_indices(self.s);
+            while let Option::Some((idx, ch)) = ci.next_back() {
+                if (self.f)(ch) {
+                    let end_sep = idx + ch.len_utf8();
+                    let tail = &self.s[end_sep..];
+                    self.s = &self.s[..idx];
+                    return Option::Some(tail);
+                }
+            }
+            self.finished = true;
+            Option::Some(self.s)
+        }
+    }
+
+    pub fn split_fn<F: FnMut(char) -> bool>(s: &str, f: F) -> StrSplitFn<F> {
+        StrSplitFn { s, f, finished: false }
+    }
+
+    pub struct StrRSplitFn<F> {
+        pub inner: StrSplitFn<F>,
+    }
+
+    impl<F: FnMut(char) -> bool> crate::iter::Iterator for StrRSplitFn<F> {
+        type Item = &str;
+        fn next(&mut self) -> Option<&str> {
+            crate::iter::DoubleEndedIterator::next_back(&mut self.inner)
+        }
+    }
+
+    impl<F: FnMut(char) -> bool> crate::iter::DoubleEndedIterator for StrRSplitFn<F> {
+        fn next_back(&mut self) -> Option<&str> {
+            crate::iter::Iterator::next(&mut self.inner)
+        }
+    }
+
+    pub fn rsplit_fn<F: FnMut(char) -> bool>(s: &str, f: F) -> StrRSplitFn<F> {
+        StrRSplitFn { inner: StrSplitFn { s, f, finished: false } }
     }
 
     pub fn starts_with_fn<F: FnMut(char) -> bool>(s: &str, mut f: F) -> bool {
@@ -651,6 +831,18 @@ pub mod str {
     }
 
     pub fn split_at(s: &str, mid: usize) -> (&str, &str) {
+        (&s[..mid], &s[mid..])
+    }
+
+    pub fn split_at_checked(s: &str, mid: usize) -> Option<(&str, &str)> {
+        if is_char_boundary(s, mid) {
+            Option::Some((&s[..mid], &s[mid..]))
+        } else {
+            Option::None
+        }
+    }
+
+    pub unsafe fn split_at_unchecked(s: &str, mid: usize) -> (&str, &str) {
         (&s[..mid], &s[mid..])
     }
 
@@ -996,7 +1188,14 @@ pub mod str {
             if b < b'0' || b > b'9' {
                 return Result::Err(crate::num::ParseIntError);
             }
-            acc = acc * 10 + ((b - b'0') as u128);
+            let d = (b - b'0') as u128;
+            match acc.checked_mul(10) {
+                Option::Some(m) => match m.checked_add(d) {
+                    Option::Some(n) => { acc = n; }
+                    Option::None => return Result::Err(crate::num::ParseIntError),
+                },
+                Option::None => return Result::Err(crate::num::ParseIntError),
+            }
             i += 1;
         }
         Result::Ok(acc)
@@ -1025,7 +1224,16 @@ pub mod str {
                 return Result::Err(crate::num::ParseIntError);
             }
             let d = (b - b'0') as i128;
-            acc = if neg { acc * 10 - d } else { acc * 10 + d };
+            match acc.checked_mul(10) {
+                Option::Some(m) => {
+                    let next = if neg { m.checked_sub(d) } else { m.checked_add(d) };
+                    match next {
+                        Option::Some(n) => { acc = n; }
+                        Option::None => return Result::Err(crate::num::ParseIntError),
+                    }
+                }
+                Option::None => return Result::Err(crate::num::ParseIntError),
+            }
             i += 1;
         }
         Result::Ok(acc)
@@ -1044,18 +1252,138 @@ pub mod str {
         }
     }
 
-    impl FromStr for i8 { type Err = crate::num::ParseIntError; fn from_str(s: &str) -> Result<i8, crate::num::ParseIntError> { match __parse_i128(s) { Result::Ok(v) => Result::Ok(v as i8), Result::Err(e) => Result::Err(e) } } }
-    impl FromStr for i16 { type Err = crate::num::ParseIntError; fn from_str(s: &str) -> Result<i16, crate::num::ParseIntError> { match __parse_i128(s) { Result::Ok(v) => Result::Ok(v as i16), Result::Err(e) => Result::Err(e) } } }
-    impl FromStr for i32 { type Err = crate::num::ParseIntError; fn from_str(s: &str) -> Result<i32, crate::num::ParseIntError> { match __parse_i128(s) { Result::Ok(v) => Result::Ok(v as i32), Result::Err(e) => Result::Err(e) } } }
-    impl FromStr for i64 { type Err = crate::num::ParseIntError; fn from_str(s: &str) -> Result<i64, crate::num::ParseIntError> { match __parse_i128(s) { Result::Ok(v) => Result::Ok(v as i64), Result::Err(e) => Result::Err(e) } } }
+    impl FromStr for i8 { type Err = crate::num::ParseIntError; fn from_str(s: &str) -> Result<i8, crate::num::ParseIntError> { match __parse_i128(s) { Result::Ok(v) if v >= (i8::MIN as i128) && v <= (i8::MAX as i128) => Result::Ok(v as i8), _ => Result::Err(crate::num::ParseIntError) } } }
+    impl FromStr for i16 { type Err = crate::num::ParseIntError; fn from_str(s: &str) -> Result<i16, crate::num::ParseIntError> { match __parse_i128(s) { Result::Ok(v) if v >= (i16::MIN as i128) && v <= (i16::MAX as i128) => Result::Ok(v as i16), _ => Result::Err(crate::num::ParseIntError) } } }
+    impl FromStr for i32 { type Err = crate::num::ParseIntError; fn from_str(s: &str) -> Result<i32, crate::num::ParseIntError> { match __parse_i128(s) { Result::Ok(v) if v >= (i32::MIN as i128) && v <= (i32::MAX as i128) => Result::Ok(v as i32), _ => Result::Err(crate::num::ParseIntError) } } }
+    impl FromStr for i64 { type Err = crate::num::ParseIntError; fn from_str(s: &str) -> Result<i64, crate::num::ParseIntError> { match __parse_i128(s) { Result::Ok(v) if v >= (i64::MIN as i128) && v <= (i64::MAX as i128) => Result::Ok(v as i64), _ => Result::Err(crate::num::ParseIntError) } } }
     impl FromStr for i128 { type Err = crate::num::ParseIntError; fn from_str(s: &str) -> Result<i128, crate::num::ParseIntError> { __parse_i128(s) } }
-    impl FromStr for isize { type Err = crate::num::ParseIntError; fn from_str(s: &str) -> Result<isize, crate::num::ParseIntError> { match __parse_i128(s) { Result::Ok(v) => Result::Ok(v as isize), Result::Err(e) => Result::Err(e) } } }
-    impl FromStr for u8 { type Err = crate::num::ParseIntError; fn from_str(s: &str) -> Result<u8, crate::num::ParseIntError> { match __parse_u128(s) { Result::Ok(v) => Result::Ok(v as u8), Result::Err(e) => Result::Err(e) } } }
-    impl FromStr for u16 { type Err = crate::num::ParseIntError; fn from_str(s: &str) -> Result<u16, crate::num::ParseIntError> { match __parse_u128(s) { Result::Ok(v) => Result::Ok(v as u16), Result::Err(e) => Result::Err(e) } } }
-    impl FromStr for u32 { type Err = crate::num::ParseIntError; fn from_str(s: &str) -> Result<u32, crate::num::ParseIntError> { match __parse_u128(s) { Result::Ok(v) => Result::Ok(v as u32), Result::Err(e) => Result::Err(e) } } }
-    impl FromStr for u64 { type Err = crate::num::ParseIntError; fn from_str(s: &str) -> Result<u64, crate::num::ParseIntError> { match __parse_u128(s) { Result::Ok(v) => Result::Ok(v as u64), Result::Err(e) => Result::Err(e) } } }
+    impl FromStr for isize { type Err = crate::num::ParseIntError; fn from_str(s: &str) -> Result<isize, crate::num::ParseIntError> { match __parse_i128(s) { Result::Ok(v) if v >= (isize::MIN as i128) && v <= (isize::MAX as i128) => Result::Ok(v as isize), _ => Result::Err(crate::num::ParseIntError) } } }
+    impl FromStr for u8 { type Err = crate::num::ParseIntError; fn from_str(s: &str) -> Result<u8, crate::num::ParseIntError> { match __parse_u128(s) { Result::Ok(v) if v <= (u8::MAX as u128) => Result::Ok(v as u8), _ => Result::Err(crate::num::ParseIntError) } } }
+    impl FromStr for u16 { type Err = crate::num::ParseIntError; fn from_str(s: &str) -> Result<u16, crate::num::ParseIntError> { match __parse_u128(s) { Result::Ok(v) if v <= (u16::MAX as u128) => Result::Ok(v as u16), _ => Result::Err(crate::num::ParseIntError) } } }
+    impl FromStr for u32 { type Err = crate::num::ParseIntError; fn from_str(s: &str) -> Result<u32, crate::num::ParseIntError> { match __parse_u128(s) { Result::Ok(v) if v <= (u32::MAX as u128) => Result::Ok(v as u32), _ => Result::Err(crate::num::ParseIntError) } } }
+    impl FromStr for u64 { type Err = crate::num::ParseIntError; fn from_str(s: &str) -> Result<u64, crate::num::ParseIntError> { match __parse_u128(s) { Result::Ok(v) if v <= (u64::MAX as u128) => Result::Ok(v as u64), _ => Result::Err(crate::num::ParseIntError) } } }
     impl FromStr for u128 { type Err = crate::num::ParseIntError; fn from_str(s: &str) -> Result<u128, crate::num::ParseIntError> { __parse_u128(s) } }
-    impl FromStr for usize { type Err = crate::num::ParseIntError; fn from_str(s: &str) -> Result<usize, crate::num::ParseIntError> { match __parse_u128(s) { Result::Ok(v) => Result::Ok(v as usize), Result::Err(e) => Result::Err(e) } } }
+    impl FromStr for usize { type Err = crate::num::ParseIntError; fn from_str(s: &str) -> Result<usize, crate::num::ParseIntError> { match __parse_u128(s) { Result::Ok(v) if v <= (usize::MAX as u128) => Result::Ok(v as usize), _ => Result::Err(crate::num::ParseIntError) } } }
+    impl FromStr for char {
+        type Err = crate::num::ParseIntError;
+        fn from_str(s: &str) -> Result<char, crate::num::ParseIntError> {
+            let mut it = chars(s);
+            match it.next() {
+                Option::Some(c) => match it.next() {
+                    Option::None => Result::Ok(c),
+                    Option::Some(_) => Result::Err(crate::num::ParseIntError),
+                },
+                Option::None => Result::Err(crate::num::ParseIntError),
+            }
+        }
+    }
+
+    pub fn __parse_f64(s: &str) -> Result<f64, crate::num::ParseFloatError> {
+        let bs = s.as_bytes();
+        let n = bs.len();
+        if n == 0 {
+            return Result::Err(crate::num::ParseFloatError);
+        }
+        let mut i: usize = 0;
+        let mut neg = false;
+        if bs[i] == b'-' {
+            neg = true;
+            i += 1;
+        } else if bs[i] == b'+' {
+            i += 1;
+        }
+        if i >= n {
+            return Result::Err(crate::num::ParseFloatError);
+        }
+        let rest = &s[i..];
+        if eq_ignore_ascii_case(rest, "inf") || eq_ignore_ascii_case(rest, "infinity") {
+            let v: f64 = 1.0 / 0.0;
+            return Result::Ok(if neg { -v } else { v });
+        }
+        if eq_ignore_ascii_case(rest, "nan") {
+            let v: f64 = 0.0 / 0.0;
+            return Result::Ok(if neg { -v } else { v });
+        }
+        let mut val: f64 = 0.0;
+        let mut digits: usize = 0;
+        while i < n && bs[i] >= b'0' && bs[i] <= b'9' {
+            val = val * 10.0 + ((bs[i] - b'0') as f64);
+            digits += 1;
+            i += 1;
+        }
+        if i < n && bs[i] == b'.' {
+            i += 1;
+            let mut scale: f64 = 0.1;
+            while i < n && bs[i] >= b'0' && bs[i] <= b'9' {
+                val += ((bs[i] - b'0') as f64) * scale;
+                scale *= 0.1;
+                digits += 1;
+                i += 1;
+            }
+        }
+        if digits == 0 {
+            return Result::Err(crate::num::ParseFloatError);
+        }
+        if i < n && (bs[i] == b'e' || bs[i] == b'E') {
+            i += 1;
+            let mut exp_neg = false;
+            if i < n && bs[i] == b'-' {
+                exp_neg = true;
+                i += 1;
+            } else if i < n && bs[i] == b'+' {
+                i += 1;
+            }
+            let mut exp: i32 = 0;
+            let mut edigits: usize = 0;
+            while i < n && bs[i] >= b'0' && bs[i] <= b'9' {
+                if exp < 10000 {
+                    exp = exp * 10 + ((bs[i] - b'0') as i32);
+                }
+                edigits += 1;
+                i += 1;
+            }
+            if edigits == 0 {
+                return Result::Err(crate::num::ParseFloatError);
+            }
+            let mut pow10: f64 = 1.0;
+            let mut base: f64 = 10.0;
+            let mut e = exp;
+            while e > 0 {
+                if (e & 1) == 1 {
+                    pow10 *= base;
+                }
+                base *= base;
+                e >>= 1;
+            }
+            if exp_neg {
+                val /= pow10;
+            } else {
+                val *= pow10;
+            }
+        }
+        if i != n {
+            return Result::Err(crate::num::ParseFloatError);
+        }
+        Result::Ok(if neg { -val } else { val })
+    }
+
+    impl FromStr for f64 {
+        type Err = crate::num::ParseFloatError;
+        fn from_str(s: &str) -> Result<f64, crate::num::ParseFloatError> {
+            __parse_f64(s)
+        }
+    }
+
+    impl FromStr for f32 {
+        type Err = crate::num::ParseFloatError;
+        fn from_str(s: &str) -> Result<f32, crate::num::ParseFloatError> {
+            match __parse_f64(s) {
+                Result::Ok(v) => Result::Ok(v as f32),
+                Result::Err(e) => Result::Err(e),
+            }
+        }
+    }
+
     impl FromStr for crate::string::String {
         type Err = crate::num::ParseIntError;
         fn from_str(s: &str) -> Result<crate::string::String, crate::num::ParseIntError> {
@@ -1132,6 +1460,467 @@ pub mod str {
             }
         }
         Option::None
+    }
+
+    pub fn rsplit_once_str(s: &str, pat: &str) -> Option<(&str, &str)> {
+        match rfind(s, pat) {
+            Option::Some(idx) => Option::Some((&s[..idx], &s[idx + pat.len()..])),
+            Option::None => Option::None,
+        }
+    }
+
+    pub fn split_once(s: &str, ch: char) -> Option<(&str, &str)> {
+        match find_char(s, ch) {
+            Option::Some(idx) => Option::Some((&s[..idx], &s[idx + ch.len_utf8()..])),
+            Option::None => Option::None,
+        }
+    }
+
+    pub fn split_once_str(s: &str, pat: &str) -> Option<(&str, &str)> {
+        match find(s, pat) {
+            Option::Some(idx) => Option::Some((&s[..idx], &s[idx + pat.len()..])),
+            Option::None => Option::None,
+        }
+    }
+
+    pub struct SplitStr {
+        pub s: &str,
+        pub pat: &str,
+        pub pos: usize,
+        pub done: bool,
+    }
+    impl SplitStr {
+        pub fn next(&mut self) -> Option<&str> {
+            if self.done {
+                return Option::None;
+            }
+            let rest = &self.s[self.pos..];
+            if self.pat.is_empty() {
+                if self.pos >= self.s.len() {
+                    self.done = true;
+                    return Option::Some("");
+                }
+                let start = self.pos;
+                self.pos += 1;
+                return Option::Some(&self.s[start..start]);
+            }
+            match find(rest, self.pat) {
+                Option::Some(off) => {
+                    let start = self.pos;
+                    self.pos = start + off + self.pat.len();
+                    Option::Some(&self.s[start..start + off])
+                }
+                Option::None => {
+                    self.done = true;
+                    Option::Some(rest)
+                }
+            }
+        }
+    }
+    impl crate::iter::Iterator for SplitStr {
+        type Item = &str;
+        fn next(&mut self) -> Option<&str> { SplitStr::next(self) }
+    }
+    pub fn split_str(s: &str, pat: &str) -> SplitStr {
+        SplitStr { s, pat, pos: 0, done: false }
+    }
+
+    pub struct RSplitChar {
+        pub s: &str,
+        pub sep: u8,
+        pub end: usize,
+        pub done: bool,
+    }
+    impl RSplitChar {
+        pub fn next(&mut self) -> Option<&str> {
+            if self.done {
+                return Option::None;
+            }
+            let bytes = self.s.as_bytes();
+            let mut i = self.end;
+            while i > 0 {
+                i -= 1;
+                if bytes[i] == self.sep {
+                    let seg = &self.s[i + 1..self.end];
+                    self.end = i;
+                    return Option::Some(seg);
+                }
+            }
+            self.done = true;
+            Option::Some(&self.s[..self.end])
+        }
+    }
+    impl crate::iter::Iterator for RSplitChar {
+        type Item = &str;
+        fn next(&mut self) -> Option<&str> { RSplitChar::next(self) }
+    }
+    pub fn rsplit(s: &str, ch: char) -> RSplitChar {
+        RSplitChar { s, sep: (ch as u32) as u8, end: s.len(), done: false }
+    }
+
+    pub struct RSplitStr {
+        pub s: &str,
+        pub pat: &str,
+        pub end: usize,
+        pub done: bool,
+    }
+    impl RSplitStr {
+        pub fn next(&mut self) -> Option<&str> {
+            if self.done {
+                return Option::None;
+            }
+            let prefix = &self.s[..self.end];
+            match rfind(prefix, self.pat) {
+                Option::Some(idx) => {
+                    let seg = &self.s[idx + self.pat.len()..self.end];
+                    self.end = idx;
+                    Option::Some(seg)
+                }
+                Option::None => {
+                    self.done = true;
+                    Option::Some(prefix)
+                }
+            }
+        }
+    }
+    impl crate::iter::Iterator for RSplitStr {
+        type Item = &str;
+        fn next(&mut self) -> Option<&str> { RSplitStr::next(self) }
+    }
+    pub fn rsplit_str(s: &str, pat: &str) -> RSplitStr {
+        RSplitStr { s, pat, end: s.len(), done: false }
+    }
+
+    pub fn starts_with_char_slice(s: &str, pat: &[char]) -> bool {
+        match chars(s).next() {
+            Option::Some(c) => {
+                let mut i: usize = 0;
+                while i < pat.len() {
+                    if pat[i] == c { return true; }
+                    i += 1;
+                }
+                false
+            }
+            Option::None => false,
+        }
+    }
+    pub fn starts_with_char_arr<const N: usize>(s: &str, pat: [char; N]) -> bool {
+        starts_with_char_slice(s, &pat[..])
+    }
+    pub fn ends_with_char_slice(s: &str, pat: &[char]) -> bool {
+        match chars(s).next_back() {
+            Option::Some(c) => {
+                let mut i: usize = 0;
+                while i < pat.len() {
+                    if pat[i] == c { return true; }
+                    i += 1;
+                }
+                false
+            }
+            Option::None => false,
+        }
+    }
+    pub fn ends_with_char_arr<const N: usize>(s: &str, pat: [char; N]) -> bool {
+        ends_with_char_slice(s, &pat[..])
+    }
+    pub fn strip_prefix_char_slice(s: &str, pat: &[char]) -> Option<&str> {
+        match chars(s).next() {
+            Option::Some(c) => {
+                let mut i: usize = 0;
+                while i < pat.len() {
+                    if pat[i] == c { return Option::Some(&s[c.len_utf8()..]); }
+                    i += 1;
+                }
+                Option::None
+            }
+            Option::None => Option::None,
+        }
+    }
+    pub fn strip_prefix_char_arr<const N: usize>(s: &str, pat: [char; N]) -> Option<&str> {
+        strip_prefix_char_slice(s, &pat[..])
+    }
+    pub fn strip_suffix_char_slice(s: &str, pat: &[char]) -> Option<&str> {
+        match char_indices(s).next_back() {
+            Option::Some((idx, c)) => {
+                let mut i: usize = 0;
+                while i < pat.len() {
+                    if pat[i] == c { return Option::Some(&s[..idx]); }
+                    i += 1;
+                }
+                Option::None
+            }
+            Option::None => Option::None,
+        }
+    }
+    pub fn strip_suffix_char_arr<const N: usize>(s: &str, pat: [char; N]) -> Option<&str> {
+        strip_suffix_char_slice(s, &pat[..])
+    }
+    pub fn find_char_slice(s: &str, pat: &[char]) -> Option<usize> {
+        let mut ci = char_indices(s);
+        while let Option::Some((idx, c)) = ci.next() {
+            let mut i: usize = 0;
+            while i < pat.len() {
+                if pat[i] == c { return Option::Some(idx); }
+                i += 1;
+            }
+        }
+        Option::None
+    }
+    pub fn find_char_arr<const N: usize>(s: &str, pat: [char; N]) -> Option<usize> {
+        find_char_slice(s, &pat[..])
+    }
+    pub fn rfind_char_slice(s: &str, pat: &[char]) -> Option<usize> {
+        let mut found: Option<usize> = Option::None;
+        let mut ci = char_indices(s);
+        while let Option::Some((idx, c)) = ci.next() {
+            let mut i: usize = 0;
+            while i < pat.len() {
+                if pat[i] == c { found = Option::Some(idx); break; }
+                i += 1;
+            }
+        }
+        found
+    }
+    pub fn rfind_char_arr<const N: usize>(s: &str, pat: [char; N]) -> Option<usize> {
+        rfind_char_slice(s, &pat[..])
+    }
+    pub fn contains_char_slice(s: &str, pat: &[char]) -> bool {
+        find_char_slice(s, pat).is_some()
+    }
+    pub fn contains_char_arr<const N: usize>(s: &str, pat: [char; N]) -> bool {
+        find_char_slice(s, &pat[..]).is_some()
+    }
+    pub fn trim_start_matches_char_slice(s: &str, pat: &[char]) -> &str {
+        let mut ci = char_indices(s);
+        while let Option::Some((idx, c)) = ci.next() {
+            let mut matched = false;
+            let mut i: usize = 0;
+            while i < pat.len() {
+                if pat[i] == c { matched = true; break; }
+                i += 1;
+            }
+            if !matched { return &s[idx..]; }
+        }
+        ""
+    }
+    pub fn trim_start_matches_char_arr<const N: usize>(s: &str, pat: [char; N]) -> &str {
+        trim_start_matches_char_slice(s, &pat[..])
+    }
+    pub fn trim_end_matches_char_slice(s: &str, pat: &[char]) -> &str {
+        let mut ci = char_indices(s);
+        let mut end = s.len();
+        while let Option::Some((idx, c)) = ci.next_back() {
+            let mut matched = false;
+            let mut i: usize = 0;
+            while i < pat.len() {
+                if pat[i] == c { matched = true; break; }
+                i += 1;
+            }
+            if !matched { return &s[..end]; }
+            end = idx;
+        }
+        ""
+    }
+    pub fn trim_end_matches_char_arr<const N: usize>(s: &str, pat: [char; N]) -> &str {
+        trim_end_matches_char_slice(s, &pat[..])
+    }
+    pub fn trim_matches(s: &str, pat: &str) -> &str {
+        trim_end_matches(trim_start_matches(s, pat), pat)
+    }
+    pub fn trim_matches_char(s: &str, ch: char) -> &str {
+        trim_end_matches_char(trim_start_matches_char(s, ch), ch)
+    }
+    pub fn trim_matches_char_slice(s: &str, pat: &[char]) -> &str {
+        trim_end_matches_char_slice(trim_start_matches_char_slice(s, pat), pat)
+    }
+    pub fn trim_matches_char_arr<const N: usize>(s: &str, pat: [char; N]) -> &str {
+        trim_matches_char_slice(s, &pat[..])
+    }
+    pub fn trim_matches_fn<F: FnMut(char) -> bool>(s: &str, mut f: F) -> &str {
+        let mut ci = char_indices(s);
+        let mut start = s.len();
+        while let Option::Some((idx, c)) = ci.next() {
+            if !f(c) { start = idx; break; }
+        }
+        let s2 = &s[start..];
+        let mut ci2 = char_indices(s2);
+        let mut end = s2.len();
+        while let Option::Some((idx, c)) = ci2.next_back() {
+            if !f(c) { return &s2[..end]; }
+            end = idx;
+        }
+        ""
+    }
+    pub fn trim_start(s: &str) -> &str {
+        let mut ci = char_indices(s);
+        while let Option::Some((idx, c)) = ci.next() {
+            if !c.is_whitespace() { return &s[idx..]; }
+        }
+        ""
+    }
+    pub fn trim_end(s: &str) -> &str {
+        let mut ci = char_indices(s);
+        let mut end = s.len();
+        while let Option::Some((idx, c)) = ci.next_back() {
+            if !c.is_whitespace() { return &s[..end]; }
+            end = idx;
+        }
+        ""
+    }
+
+    #[derive(Clone)]
+    pub struct EscapeDebug {
+        buf: crate::string::String,
+        pos: usize,
+    }
+    impl crate::iter::Iterator for EscapeDebug {
+        type Item = char;
+        fn next(&mut self) -> Option<char> {
+            let s = self.buf.as_str();
+            if self.pos >= s.len() {
+                return Option::None;
+            }
+            let mut it = char_indices(&s[self.pos..]);
+            if let Option::Some((_, c)) = it.next() {
+                self.pos += c.len_utf8();
+                Option::Some(c)
+            } else {
+                Option::None
+            }
+        }
+    }
+    impl crate::fmt::Display for EscapeDebug {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            f.write_str(&self.buf.as_str()[self.pos..])
+        }
+    }
+    impl crate::fmt::Debug for EscapeDebug {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            crate::fmt::Debug::fmt(&&self.buf.as_str()[self.pos..], f)
+        }
+    }
+    pub fn escape_debug(s: &str) -> EscapeDebug {
+        let mut out = crate::string::String::with_capacity(s.len());
+        let mut it = chars(s);
+        while let Option::Some(c) = it.next() {
+            match c {
+                '\t' => out.push_str("\\t"),
+                '\r' => out.push_str("\\r"),
+                '\n' => out.push_str("\\n"),
+                '\\' => out.push_str("\\\\"),
+                '\'' => out.push_str("\\'"),
+                '\"' => out.push_str("\\\""),
+                '\0' => out.push_str("\\0"),
+                _ => {
+                    let cp = c as u32;
+                    if cp < 0x20 || cp == 0x7F {
+                        out.push_str("\\u{");
+                        let hex = b"0123456789abcdef";
+                        if cp >= 0x10 {
+                            out.push(hex[((cp >> 4) & 0xF) as usize] as char);
+                        }
+                        out.push(hex[(cp & 0xF) as usize] as char);
+                        out.push('}');
+                    } else {
+                        out.push(c);
+                    }
+                }
+            }
+        }
+        EscapeDebug { buf: out, pos: 0 }
+    }
+}
+
+pub mod ascii {
+    use crate::option::Option;
+
+    pub struct EscapeDefault {
+        buf: [u8; 4],
+        start: usize,
+        end: usize,
+    }
+
+    impl EscapeDefault {
+        pub fn as_slice(&self) -> &[u8] {
+            &self.buf[self.start..self.end]
+        }
+    }
+
+    impl crate::clone::Clone for EscapeDefault {
+        fn clone(&self) -> EscapeDefault {
+            EscapeDefault { buf: self.buf, start: self.start, end: self.end }
+        }
+    }
+
+    impl crate::iter::Iterator for EscapeDefault {
+        type Item = u8;
+        fn next(&mut self) -> Option<u8> {
+            if self.start < self.end {
+                let b = self.buf[self.start];
+                self.start += 1;
+                Option::Some(b)
+            } else {
+                Option::None
+            }
+        }
+        fn size_hint(&self) -> (usize, Option<usize>) {
+            let n = self.end - self.start;
+            (n, Option::Some(n))
+        }
+    }
+
+    impl crate::iter::DoubleEndedIterator for EscapeDefault {
+        fn next_back(&mut self) -> Option<u8> {
+            if self.start < self.end {
+                self.end -= 1;
+                Option::Some(self.buf[self.end])
+            } else {
+                Option::None
+            }
+        }
+    }
+
+    impl crate::iter::ExactSizeIterator for EscapeDefault {
+        fn len(&self) -> usize {
+            self.end - self.start
+        }
+    }
+
+    impl crate::fmt::Display for EscapeDefault {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            match crate::str::from_utf8(&self.buf[self.start..self.end]) {
+                crate::result::Result::Ok(s) => f.write_str(s),
+                crate::result::Result::Err(_) => crate::result::Result::Ok(()),
+            }
+        }
+    }
+
+    impl crate::fmt::Debug for EscapeDefault {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            crate::fmt::Display::fmt(self, f)
+        }
+    }
+
+    pub fn escape_default(c: u8) -> EscapeDefault {
+        let mut buf: [u8; 4] = [0; 4];
+        let end: usize = match c {
+            b'\t' => { buf[0] = b'\\'; buf[1] = b't'; 2 }
+            b'\r' => { buf[0] = b'\\'; buf[1] = b'r'; 2 }
+            b'\n' => { buf[0] = b'\\'; buf[1] = b'n'; 2 }
+            b'\\' => { buf[0] = b'\\'; buf[1] = b'\\'; 2 }
+            b'\'' => { buf[0] = b'\\'; buf[1] = b'\''; 2 }
+            b'\"' => { buf[0] = b'\\'; buf[1] = b'\"'; 2 }
+            0x20..=0x7e => { buf[0] = c; 1 }
+            _ => {
+                let hex = b"0123456789abcdef";
+                buf[0] = b'\\';
+                buf[1] = b'x';
+                buf[2] = hex[((c >> 4) & 0xf) as usize];
+                buf[3] = hex[(c & 0xf) as usize];
+                4
+            }
+        };
+        EscapeDefault { buf, start: 0, end }
     }
 }
 

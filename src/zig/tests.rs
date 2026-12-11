@@ -3133,6 +3133,25 @@ pub fn main() u8 {
     );
 }
 
+/// An `extern "c"` function is imported from the target's C library, by
+/// any name the bundled libc does not define.
+#[test]
+fn an_extern_c_function_is_a_c_library_import() {
+    let src = r#"
+extern "c" fn getppid() c_int;
+pub fn main() u8 {
+    return @intFromBool(getppid() < 0);
+}
+"#;
+    for target in [Target::LinuxX64, Target::LinuxAarch64, Target::MacOSAarch64] {
+        let opts = CompileOptions::default().with_target(target);
+        let prog = compile_source_with_options(src, &opts).expect("compile failed");
+        let imported =
+            (prog.dylibs.iter()).any(|d| d.bindings.iter().any(|b| b.local_name == "getppid"));
+        assert!(imported, "{target:?}");
+    }
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

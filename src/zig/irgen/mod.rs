@@ -478,11 +478,18 @@ impl<'a> ModuleIrGen<'a> {
             }
         }
 
-        // Predeclare extern functions (either C/math library bindings or cross-TU extern imports).
+        // Predeclare extern functions: C library bindings, an `extern "c"`
+        // name badc's libc does not define included, or imports another
+        // object resolves.
         for ef in &self.hir.extern_fns {
             let abi = compute_abi_sig(&self.hir.types, self.target, &ef.params, ef.ret);
             self.extern_fn_abis.insert(ef.id, abi);
-            if is_known_libc_fn(self.target, &ef.link_name) || is_known_libm_fn(&ef.link_name) {
+            let from_libc = (ef.extern_lib.as_deref()).is_some_and(|l| l.eq_ignore_ascii_case("c"))
+                && !self.target.libc_defines(&ef.link_name);
+            if from_libc
+                || is_known_libc_fn(self.target, &ef.link_name)
+                || is_known_libm_fn(&ef.link_name)
+            {
                 let bidx =
                     self.ensure_c_binding_typed(&ef.link_name, &ef.params, ef.ret, ef.is_varargs);
                 self.extern_fn_bindings.insert(ef.id, bidx);

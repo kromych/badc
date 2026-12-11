@@ -6406,3 +6406,95 @@ pub fn main() u8 {
         0,
     );
 }
+
+#[test]
+fn a_pointer_to_a_packed_field_is_a_bit_pointer_into_its_host() {
+    run_zig_both(
+        r#"
+const In = packed struct { x: u2, y: u3 };
+const U = packed union { a: u4, b: i4 };
+const S = packed struct { pad: u3, in: In, u: U, t: u4 };
+const P = packed struct { pad: u3, p: ?*u8 };
+fn bump(p: *align(2:3:2) In) void {
+    p.y += 1;
+    p.*.x = 2;
+}
+fn set(p: anytype, v: u4) void {
+    p.* = v;
+}
+pub fn main() u8 {
+    var s: S = .{ .pad = 5, .in = .{ .x = 1, .y = 5 }, .u = .{ .a = 9 }, .t = 11 };
+    const py = &s.in.y;
+    py.* += 1;
+    s.u.b = -3;
+    bump(&s.in);
+    set(&s.t, 12);
+    if (@TypeOf(py) != *align(2:5:2) u3 or @TypeOf(&s.u) != *align(2:8:2) U) return 1;
+    if (s.pad != 5 or s.in.x != 2 or s.in.y != 7 or s.u.a != 13 or s.t != 12) return 2;
+    if (@intFromPtr(&s.t) != @intFromPtr(&s)) return 3;
+    const ps: *S = @fieldParentPtr("t", &s.t);
+    if (ps != &s) return 4;
+    const c: S = s;
+    if (@TypeOf(&c.t) != *align(2:12:2) const u4) return 5;
+    var byte: u8 = 7;
+    var p: P = .{ .pad = 6, .p = null };
+    p.p = &byte;
+    p.p.?.* += 1;
+    if (byte != 8 or p.pad != 6) return 6;
+    return 0;
+}
+"#,
+        0,
+    );
+    let errs = compile_errors(
+        r#"
+const S = packed struct { a: u3, b: u5, c: u8 };
+fn plain(p: *u5) void {
+    p.* = 1;
+}
+fn other(p: *align(2:4:2) u5) void {
+    p.* = 1;
+}
+fn to_plain() void {
+    var s: S = .{ .a = 1, .b = 2, .c = 3 };
+    plain(&s.b);
+}
+fn to_other() void {
+    var s: S = .{ .a = 1, .b = 2, .c = 3 };
+    other(&s.b);
+}
+pub fn main() void {
+    to_plain();
+    to_other();
+}
+"#,
+    );
+    let got: Vec<(&str, Vec<&str>)> = (errs.iter())
+        .map(|e| {
+            (
+                e.message.as_str(),
+                e.notes.iter().map(|n| n.message.as_str()).collect(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (
+                "expected type `*u5`, found `*align(2:3:2) u5`",
+                vec![
+                    "pointer host size '2' cannot cast into pointer host size '0'",
+                    "pointer bit offset '3' cannot cast into pointer bit offset '0'",
+                    "called from here",
+                ]
+            ),
+            (
+                "expected type `*align(2:4:2) u5`, found `*align(2:3:2) u5`",
+                vec![
+                    "pointer bit offset '3' cannot cast into pointer bit offset '4'",
+                    "called from here",
+                ]
+            ),
+        ]
+    );
+}

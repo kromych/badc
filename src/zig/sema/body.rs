@@ -8626,10 +8626,14 @@ impl<'a> FnAnalyzer<'a> {
                 if let Some(c) = self.sema.types.container_id_of(parent_ty) {
                     self.sema.ensure_container_fields(c);
                 }
-                // A union's fields all start at its payload.
+                // A union's fields all start at its payload; a packed struct's
+                // field pointer addresses the struct, its host integer.
                 let offset = match self.sema.types.get(parent_ty) {
                     TypeKind::Struct(s) => {
-                        s.fields.iter().find(|f| f.name == fname).map(|f| f.offset)
+                        (s.fields.iter().find(|f| f.name == fname)).map(|f| match s.layout {
+                            ContainerLayout::Packed => 0,
+                            _ => f.offset,
+                        })
                     }
                     TypeKind::Union(u) => u
                         .fields
@@ -9138,11 +9142,11 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
-    /// Insert implicit Zig coercions converting `expr` to `dst_ty`.
-    /// The qualifier, `const` or `volatile`, that coercing the pointer type
-    /// `src` to `dst` drops. C pointers coerce either way, and a pointer to
-    /// an empty array or tuple drops `const`, as Zig's `checkPtrAttributes` allows.
-    fn discarded_qualifier(&self, src: TypeId, dst: TypeId) -> Option<&'static str> {
+    /// Why the pointer type `src` does not coerce to `dst`: it drops `const`
+    /// or `volatile`, or its child lies at another bit range of a host
+    /// integer. C pointers coerce either way, and a pointer to an empty array
+    /// or tuple drops `const`, as Zig's `checkPtrAttributes` allows.
+    fn ptr_coercion_notes(&self, src: TypeId, dst: TypeId) -> Vec<String> {
         let t = &self.sema.types;
         let unopt = |ty| match t.get(ty) {
             TypeKind::Optional(inner) => *inner,
@@ -9150,7 +9154,7 @@ impl<'a> FnAnalyzer<'a> {
         };
         let (TypeKind::Pointer(s), TypeKind::Pointer(d)) = (t.get(unopt(src)), t.get(unopt(dst)))
         else {
-            return None;
+            return Vec::new();
         };
         let empty = match t.get(s.child) {
             TypeKind::Array(a) => {
@@ -9161,14 +9165,22 @@ impl<'a> FnAnalyzer<'a> {
             TypeKind::Struct(st) => st.is_tuple && st.fields.is_empty(),
             _ => false,
         };
+        let (sp, dp) = (s.packed.unwrap_or_default(), d.packed.unwrap_or_default());
         if s.size == PtrSize::C || d.size == PtrSize::C {
-            None
+            Vec::new()
         } else if s.is_const && !d.is_const && !empty {
-            Some("const")
+            vec![String::from("cast discards const qualifier")]
         } else if s.is_volatile && !d.is_volatile {
-            Some("volatile")
+            vec![String::from("cast discards volatile qualifier")]
         } else {
-            None
+            let (sh, dh, so, d_o) = (sp.host_size, dp.host_size, sp.bit_offset, dp.bit_offset);
+            let host = (sh != dh).then(|| {
+                format!("pointer host size '{sh}' cannot cast into pointer host size '{dh}'")
+            });
+            let off = (so != d_o).then(|| {
+                format!("pointer bit offset '{so}' cannot cast into pointer bit offset '{d_o}'")
+            });
+            host.into_iter().chain(off).collect()
         }
     }
 
@@ -9306,14 +9318,15 @@ impl<'a> FnAnalyzer<'a> {
             return expr;
         }
         let span = expr.span;
-        if let Some(q) = self.discarded_qualifier(expr.ty, dst_ty) {
+        let notes = self.ptr_coercion_notes(expr.ty, dst_ty);
+        if !notes.is_empty() {
             let (dst, src) = (
                 self.sema.types.type_name(dst_ty),
                 self.sema.types.type_name(expr.ty),
             );
             let msg = format!("expected type `{dst}`, found `{src}`");
-            let note = vec![(span, format!("cast discards {q} qualifier"))];
-            self.sema.err_with_notes(self.file, span, &msg, note);
+            let notes = notes.into_iter().map(|n| (span, n)).collect();
+            self.sema.err_with_notes(self.file, span, &msg, notes);
         }
         if expr.ty == TypeId::UNDEFINED {
             return HirExpr {

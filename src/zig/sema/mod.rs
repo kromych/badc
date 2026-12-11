@@ -1665,6 +1665,7 @@ impl Sema {
             align: self.hir_fns[fid.0 as usize].align.map(|a| a as u32),
             sentinel: None,
             child,
+            packed: None,
         })
     }
 
@@ -2276,8 +2277,8 @@ impl Sema {
                     });
                 }
             }
-            // Const widening on pointers of same child & size.
-            if pa.size == pb.size && pa.child == pb.child {
+            // Const widening on pointers of same child, size, and bit range.
+            if pa.size == pb.size && pa.child == pb.child && pa.packed == pb.packed {
                 let align = self.types.peer_ptr_align(&pa, &pb);
                 return self.types.intern_ptr(PtrTypeInfo {
                     align,

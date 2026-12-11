@@ -441,19 +441,15 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     let _ = self.lower_expr(rhs);
                     return;
                 }
-                // Check packed struct field write
-                if let HirExprKind::Field { base, field_idx } = &lhs.kind
-                    && let TypeKind::Struct(s) = self.types().get(base.ty).clone()
-                    && s.layout == ContainerLayout::Packed
-                {
+                if let Some((host, bit)) = self.packed_bits(lhs) {
                     let rv = self.lower_expr(rhs);
                     if self.terminated {
                         return;
                     }
                     let sv = self.irval_to_packed_bits(rv, ty);
-                    let base_addr = self.lower_lvalue(base);
-                    let f = &s.fields[*field_idx];
-                    self.store_packed_field(base_addr, s.size, f.bit_offset, f.bit_width, sv);
+                    let host_addr = self.lower_lvalue(lhs);
+                    let width = self.types().bit_size_of(ty) as u32;
+                    self.store_packed_field(host_addr, host, bit, width, sv);
                     return;
                 }
                 // Direct local store optimization for scalars:
@@ -493,6 +489,34 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             HirStmt::Expr(e) => {
                 let _ = self.lower_expr(e);
             }
+        }
+    }
+
+    /// The size in bytes of the host integer of the place `expr` and the bit
+    /// offset of `expr` in it, when `expr` is a field of a packed struct, a
+    /// projection of one, or the pointee of a bit pointer.
+    fn packed_bits(&self, expr: &HirExpr) -> Option<(u64, u32)> {
+        let t = self.types();
+        match &expr.kind {
+            HirExprKind::Field { base, field_idx } => match t.get(base.ty) {
+                TypeKind::Struct(s) if s.layout == ContainerLayout::Packed => {
+                    let f = s.fields.get(*field_idx).filter(|f| !f.is_comptime)?;
+                    let (host, bit) =
+                        (self.packed_bits(base)).unwrap_or((t.bit_size_of(base.ty).div_ceil(8), 0));
+                    Some((host, bit + f.bit_offset))
+                }
+                _ => None,
+            },
+            HirExprKind::UnionPayload { base, .. } | HirExprKind::OptionalUnwrap(base) => {
+                self.packed_bits(base)
+            }
+            HirExprKind::Deref(inner) => match t.get(inner.ty) {
+                TypeKind::Pointer(p) => {
+                    (p.packed).map(|b| (u64::from(b.host_size), u32::from(b.bit_offset)))
+                }
+                _ => None,
+            },
+            _ => None,
         }
     }
 
@@ -710,6 +734,14 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 let base_addr = self.lower_lvalue(base);
                 self.b.binop_imm(BinOp::Add, base_addr, 8)
             }
+            // A packed place is addressed by its host integer.
+            HirExprKind::Field { base, .. }
+            | HirExprKind::UnionPayload { base, .. }
+            | HirExprKind::OptionalUnwrap(base)
+                if self.packed_bits(expr).is_some() =>
+            {
+                self.lower_lvalue(base)
+            }
             HirExprKind::Field { base, field_idx } => {
                 let base_addr = self.lower_lvalue(base);
                 let foff = match self.types().get(base.ty) {
@@ -803,6 +835,16 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
     fn lower_expr_value(&mut self, expr: &HirExpr) -> IrVal {
         self.set_src_from_span(expr.span);
         let ty = expr.ty;
+        if let Some((host, bit)) = self.packed_bits(expr)
+            && !self.types().is_zero_sized(ty)
+        {
+            let host_addr = self.lower_lvalue(expr);
+            if self.terminated {
+                return IrVal::Void;
+            }
+            let width = self.types().bit_size_of(ty) as u32;
+            return self.load_packed_field(host_addr, host, bit, width, ty);
+        }
         match &expr.kind {
             HirExprKind::Void => IrVal::Void,
             HirExprKind::Undef => {
@@ -1269,12 +1311,6 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             return IrVal::Void;
         }
         if let TypeKind::Struct(s) = self.types().get(base.ty).clone() {
-            if s.layout == ContainerLayout::Packed {
-                let bval = self.lower_expr(base);
-                let baddr = self.as_addr(bval, base.ty);
-                let f = &s.fields[field_idx];
-                return self.load_packed_field(baddr, s.size, f.bit_offset, f.bit_width, f.ty);
-            }
             let foff = s.fields[field_idx].offset as i64;
             let bval = self.lower_expr(base);
             if self.terminated {

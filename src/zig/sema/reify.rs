@@ -186,6 +186,7 @@ impl Sema {
                     align,
                     sentinel,
                     child,
+                    packed: None,
                 })
             }
             "Fn" => {

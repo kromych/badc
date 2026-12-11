@@ -74,14 +74,24 @@ pub enum CallConvKind {
 }
 
 /// What `&place` takes from a place: its constness, its volatility, whether
-/// it is reached through an `allowzero` pointer, and an alignment known
-/// beyond its type's, as Zig's `structFieldPtr` and `elemPtr` derive them.
+/// it is reached through an `allowzero` pointer, an alignment known beyond
+/// its type's, and the bits of a host integer it occupies, as Zig's
+/// `structFieldPtr` and `elemPtr` derive them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PlaceAttrs {
     pub is_const: bool,
     pub is_volatile: bool,
     pub is_allowzero: bool,
     pub align: Option<u64>,
+    pub packed: Option<PackedOffset>,
+}
+
+/// Where a bit pointer's child lies in the integer that holds it, Zig's
+/// `packed_offset`: `*align(A:bit_offset:host_size) T`, the host size in bytes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct PackedOffset {
+    pub host_size: u16,
+    pub bit_offset: u16,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -93,6 +103,7 @@ pub struct PtrTypeInfo {
     pub align: Option<u32>,
     pub sentinel: Option<i128>,
     pub child: TypeId,
+    pub packed: Option<PackedOffset>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -481,7 +492,18 @@ impl TypeTable {
         id
     }
 
-    pub fn intern_ptr(&mut self, info: PtrTypeInfo) -> TypeId {
+    pub fn intern_ptr(&mut self, mut info: PtrTypeInfo) -> TypeId {
+        // A host as wide as the child is no host; a bit pointer states its alignment.
+        if info.size != PtrSize::One {
+            info.packed = None;
+        }
+        if let Some(p) = info.packed {
+            if u64::from(p.host_size) * 8 == self.bit_size_of(info.child) {
+                info.packed = None;
+            } else {
+                info.align = info.align.or(Some(self.align_of(info.child).max(1) as u32));
+            }
+        }
         if let Some(&id) = self.ptr_cache.get(&info) {
             return id;
         }
@@ -505,6 +527,7 @@ impl TypeTable {
             align: None,
             sentinel,
             child,
+            packed: None,
         })
     }
 
@@ -517,6 +540,7 @@ impl TypeTable {
             align: None,
             sentinel: None,
             child,
+            packed: None,
         })
     }
 
@@ -534,6 +558,7 @@ impl TypeTable {
             align: None,
             sentinel,
             child,
+            packed: None,
         })
     }
 
@@ -586,6 +611,7 @@ impl TypeTable {
                 is_volatile: p.is_volatile,
                 is_allowzero: p.is_allowzero,
                 align: p.align.map(u64::from),
+                packed: p.packed,
             }),
             _ => None,
         }
@@ -600,6 +626,23 @@ impl TypeTable {
     pub fn field_place(&self, base: PlaceAttrs, holder: TypeId, idx: usize) -> PlaceAttrs {
         let (layout, holder_align, fty, own, off, comptime) = match self.get(holder) {
             TypeKind::Struct(s) => match s.fields.get(idx) {
+                // A field of a packed struct lies in the bits of its host integer.
+                Some(f) if s.layout == ContainerLayout::Packed && !f.is_comptime => {
+                    let host = base.packed.unwrap_or(PackedOffset {
+                        host_size: self.bit_size_of(holder).div_ceil(8) as u16,
+                        bit_offset: 0,
+                    });
+                    let packed = Some(PackedOffset {
+                        host_size: host.host_size,
+                        bit_offset: host.bit_offset + f.bit_offset as u16,
+                    });
+                    let align = Some(base.align.unwrap_or(s.align.max(1)));
+                    return PlaceAttrs {
+                        align,
+                        packed,
+                        ..base
+                    };
+                }
                 Some(f) => (s.layout, s.align, f.ty, f.align, f.offset, f.is_comptime),
                 None => return base,
             },
@@ -716,6 +759,7 @@ impl TypeTable {
             align: attrs.align.map(|a| a as u32),
             sentinel,
             child,
+            packed: attrs.packed,
         })
     }
 
@@ -1267,8 +1311,13 @@ impl TypeTable {
                 if p.is_allowzero && p.size != PtrSize::C {
                     name.push_str("allowzero ");
                 }
-                if let Some(a) = p.align {
-                    name.push_str(&format!("align({a}) "));
+                match (p.align, p.packed) {
+                    (Some(a), Some(b)) => {
+                        let (bit, host) = (b.bit_offset, b.host_size);
+                        name.push_str(&format!("align({a}:{bit}:{host}) "));
+                    }
+                    (Some(a), None) => name.push_str(&format!("align({a}) ")),
+                    _ => {}
                 }
                 if p.is_const {
                     name.push_str("const ");

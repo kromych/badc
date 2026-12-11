@@ -505,6 +505,13 @@ impl Sema {
                 let sentinel = pt
                     .sentinel
                     .and_then(|e| self.eval_sentinel(file, cid, env, e, child));
+                let packed = match pt.align_bit_range {
+                    Some((b, h)) => Some(PackedOffset {
+                        bit_offset: self.eval_comptime_usize(file, cid, env, b)? as u16,
+                        host_size: self.eval_comptime_usize(file, cid, env, h)? as u16,
+                    }),
+                    None => None,
+                };
                 self.types.intern_ptr(PtrTypeInfo {
                     size: pt.size,
                     is_const: pt.is_const,
@@ -513,6 +520,7 @@ impl Sema {
                     align,
                     sentinel,
                     child,
+                    packed,
                 })
             }
             ExprKind::ArrayType {
@@ -1519,7 +1527,14 @@ impl Sema {
             let ptr_ty = self.types.place_ptr(val.ty, attrs);
             return EvalFlow::Value(TypedComptime::new(ptr_ty, ComptimeVal::RuntimeValue));
         }
-        let ptr_ty = self.types.intern_one_ptr(val.ty, true);
+        let attrs = self.runtime_place_attrs(file, cid, frame, operand);
+        let ptr_ty = (self.types).place_ptr(
+            val.ty,
+            PlaceAttrs {
+                is_const: true,
+                ..attrs
+            },
+        );
         EvalFlow::Value(TypedComptime::new(
             ptr_ty,
             ComptimeVal::Ptr(ComptimePtr::Const {

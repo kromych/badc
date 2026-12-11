@@ -1068,6 +1068,11 @@ fn write_comptime_at(
                 out[off] = u8::from(*b);
             }
         }
+        TypeKind::Int { signed, bits } if bits > 128 => {
+            let v = int_value(types, val, ty).unwrap_or_else(|| BigInt::from_i128(0));
+            let le = wrap_big(&v, signed, bits).to_le_bytes(sz);
+            out[off..off + sz].copy_from_slice(&le);
+        }
         TypeKind::Int { signed, bits } => {
             let iv = val.as_int().unwrap_or(0);
             let w = wrap_int(iv, signed, bits) as u128;
@@ -1611,6 +1616,10 @@ pub fn deserialize_comptime(types: &TypeTable, ty: TypeId, bytes: &[u8]) -> Opti
             })
             .collect::<Option<Vec<_>>>()
             .map(ComptimeVal::Struct),
+        TypeKind::Int { signed, bits } if *bits > 128 => {
+            let v = wrap_big(&BigInt::from_le_bytes(b), *signed, *bits);
+            Some(ComptimeVal::from_big(v))
+        }
         _ if b.len() <= 16 => {
             let mut le = [0u8; 16];
             le[..b.len()].copy_from_slice(b);

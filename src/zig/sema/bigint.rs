@@ -332,6 +332,27 @@ impl BigInt {
         v
     }
 
+    /// The low `n` bytes of the value in two's complement, little-endian.
+    pub fn to_le_bytes(&self, n: usize) -> Vec<u8> {
+        let mut out: Vec<u8> = (self.twos(n.div_ceil(8)).iter())
+            .flat_map(|l| l.to_le_bytes())
+            .collect();
+        out.truncate(n);
+        out
+    }
+
+    /// The little-endian `bytes` as an unsigned value.
+    pub fn from_le_bytes(bytes: &[u8]) -> Self {
+        let limbs: Vec<u64> = (bytes.chunks(8))
+            .map(|c| {
+                let mut w = [0u8; 8];
+                w[..c.len()].copy_from_slice(c);
+                u64::from_le_bytes(w)
+            })
+            .collect();
+        Self::from_limbs(&limbs)
+    }
+
     fn from_twos(v: Vec<u64>) -> Self {
         if v.last().is_some_and(|&t| t >> 63 == 1) {
             let inv: Vec<u64> = v.iter().map(|x| !x).collect();

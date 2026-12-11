@@ -4393,6 +4393,38 @@ pub fn main() u8 {
     );
 }
 
+/// A comptime `@bitCast` of an integer wider than 128 bits keeps all of
+/// its bytes, in both directions and for negative values.
+#[test]
+fn comptime_bitcast_of_a_wide_integer_keeps_its_bytes() {
+    run_zig_both(
+        r#"
+const x: u256 = 48439561293906451759052585252797914202762949526041747995844080717082404635286;
+fn toBytes(v: u256) [32]u8 {
+    return @bitCast(v);
+}
+fn fromBytes(b: [32]u8) u256 {
+    return @bitCast(b);
+}
+fn negative() [25]u8 {
+    const v: i200 = -2;
+    return @bitCast(v);
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    const b = comptime toBytes(x);
+    if (b[0] != 0x96 or b[31] != 0x6b) r |= 1;
+    if (comptime fromBytes(toBytes(x)) != x) r |= 2;
+    if ((comptime toBytes(1 << 200))[25] != 1) r |= 4;
+    const n = comptime negative();
+    if (n[0] != 0xfe or n[24] != 0xff) r |= 8;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

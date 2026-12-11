@@ -574,6 +574,7 @@ impl Sema {
                     _ => val.ty,
                 };
                 let dst = target_ty.unwrap_or(own);
+                let val = self.element_ptr_as_offset(val, dst);
                 if name == "ptrCast"
                     && let Some(view) = self.view_cast(&val, dst)
                 {
@@ -1373,6 +1374,39 @@ impl Sema {
                 Some(TypedComptime::new(dst, ComptimeVal::Float(fv)))
             }
         }
+    }
+
+    /// `val`, a pointer to an array element, as a pointer at that element's
+    /// offset in the array, when `dst` addresses a sequence: a many-item
+    /// pointer or a pointer to an array reaches the elements that follow.
+    fn element_ptr_as_offset(&mut self, val: TypedComptime, dst: TypeId) -> TypedComptime {
+        let seq = match self.types.get(dst) {
+            TypeKind::Pointer(p) => {
+                p.size == PtrSize::Many || matches!(self.types.get(p.child), TypeKind::Array(_))
+            }
+            _ => false,
+        };
+        let ComptimeVal::Ptr(ComptimePtr::Slot {
+            slot,
+            path,
+            offset: 0,
+        }) = &val.val
+        else {
+            return val;
+        };
+        let Some((ComptimePathStep::Index(i), parent)) = path.split_last() else {
+            return val;
+        };
+        let parent_ty = self.heap.path_type(&self.types, *slot, parent);
+        if !seq || !matches!(self.types.get(parent_ty), TypeKind::Array(_)) {
+            return val;
+        }
+        let ptr = ComptimePtr::Slot {
+            slot: *slot,
+            path: parent.to_vec(),
+            offset: *i,
+        };
+        TypedComptime::new(val.ty, ComptimeVal::Ptr(ptr))
     }
 
     /// `@ptrCast` of the comptime pointer `val` to `dst`, whose element type

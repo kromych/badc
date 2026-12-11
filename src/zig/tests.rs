@@ -4846,6 +4846,46 @@ pub fn main() u8 {
     );
 }
 
+/// A comptime `@ptrCast` of a pointer to an array element, to a many-item
+/// pointer or a pointer to an array, reaches the elements that follow it.
+#[test]
+fn a_comptime_cast_element_pointer_reaches_the_following_elements() {
+    run_zig_both(
+        r#"
+inline fn offsetPtr(ptr: [*]const u8, offset: usize) [*]const u8 {
+    return @as([*]const u8, @ptrCast(&ptr[offset]));
+}
+fn fetch32(ptr: [*]const u8, offset: usize) u32 {
+    return @bitCast(offsetPtr(ptr, offset)[0..4].*);
+}
+fn probe(k: u8) u32 {
+    var buf: [8]u8 = undefined;
+    for (0..8) |i| buf[i] = @intCast(i + 1);
+    const str: []const u8 = buf[0..6];
+    const m: [*]const u8 = @ptrCast(&str[1]);
+    return switch (k) {
+        0 => m[0],
+        1 => m[2],
+        2 => m[0..4].*[3],
+        3 => fetch32(str.ptr, 0),
+        4 => fetch32(str.ptr, 2),
+        else => @as(*const [4]u8, @ptrCast(&str[2])).*[0],
+    };
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    const want = [_]u32{ 2, 4, 5, 0x04030201, 0x06050403, 3 };
+    inline for (want, 0..) |w, k| {
+        if (comptime probe(k) != w) r |= 1 << k;
+        if (probe(k) != w) r |= 64;
+    }
+    return r;
+}
+"#,
+        0,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

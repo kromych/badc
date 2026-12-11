@@ -4499,6 +4499,29 @@ pub fn main() u8 {
     assert_eq!(run_zig_opt(src), 7);
 }
 
+/// Comptime integer division builtins are exact on a `u128` at or above
+/// 2^127 and on operands outside the `i128` range.
+#[test]
+fn comptime_integer_division_is_exact_past_the_i128_encoding() {
+    run_zig_both(
+        r#"
+const s: i256 = -0x1_0000_0000_0000_0000_0000_0000_0000_0005;
+const t: i256 = 0x1234_5678_9abc;
+pub fn main() u8 {
+    var r: u8 = 0;
+    if (comptime @divTrunc(@as(u128, 1 << 127), 3) != 56713727820156410577229101238628035242) r |= 1;
+    if (comptime @rem(@as(u128, 1 << 127) + 1, 3) != 0) r |= 2;
+    if (comptime @divFloor(s, t) != -17000519338331462644531201) r |= 4;
+    if (comptime @rem(s, t) != -644513529861) r |= 8;
+    if (comptime @mod(s, t) != 19371484814007) r |= 16;
+    if (comptime @divCeil(s, t) != -17000519338331462644531200) r |= 32;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

@@ -11,6 +11,7 @@ use crate::zig::ast::*;
 use crate::zig::span::Span;
 use crate::zig::types::*;
 
+use super::bigint::BigInt;
 use super::comptime_val::*;
 use super::eval::{EvalEnv, EvalFrame, LocalSlot, const_env};
 use super::{ContainerData, DeclBinding, EvalSite, Sema, collect_decl_map};
@@ -719,25 +720,33 @@ impl Sema {
                 let a = self.arg_val(file, cid, frame, *args.first()?, target_ty)?;
                 let b = self.arg_val(file, cid, frame, *args.get(1)?, Some(a.ty))?;
                 let pty = self.peer_type(a.ty, b.ty);
-                if let (Some(x), Some(y)) = (a.val.as_int(), b.val.as_int()) {
-                    if y == 0 {
+                if let (Some(x), Some(y)) = (
+                    int_value(&self.types, &a.val, a.ty),
+                    int_value(&self.types, &b.val, b.ty),
+                ) {
+                    let Some(((q, r), (fq, fr))) = x.div_rem(&y).zip(x.div_mod_floor(&y)) else {
                         self.err(file, span, "division by zero at comptime");
                         return None;
-                    }
-                    let q = x.wrapping_div(y);
-                    let r = x.wrapping_rem(y);
-                    if name == "divExact" && r != 0 {
+                    };
+                    let exact = r == BigInt::from_i128(0);
+                    if name == "divExact" && !exact {
                         self.err(file, span, "exact division produced remainder");
                         return None;
                     }
                     let r = match name {
                         "divExact" | "divTrunc" => q,
-                        "divFloor" => q - i128::from(r != 0 && (r < 0) != (y < 0)),
-                        "divCeil" => q + i128::from(r != 0 && (r < 0) == (y < 0)),
-                        "mod" if r != 0 && (r < 0) != (y < 0) => r + y,
+                        "divFloor" => fq,
+                        "divCeil" if exact => fq,
+                        "divCeil" => fq.add(&BigInt::from_i128(1)),
+                        "mod" => fr,
                         _ => r,
                     };
-                    return Some(TypedComptime::new(pty, ComptimeVal::Int(r)));
+                    let Some(v) = int_of_type(&self.types, &r, pty, false) else {
+                        let tn = self.types.type_name(pty);
+                        self.err(file, span, format!("overflow of integer type `{tn}`"));
+                        return None;
+                    };
+                    return Some(TypedComptime::new(pty, v));
                 }
                 if let (Some(x), Some(y)) = (a.val.as_float(), b.val.as_float()) {
                     let r = match name {

@@ -3648,6 +3648,49 @@ pub fn main() u8 {
     );
 }
 
+/// `@atomicStore`, `@atomicRmw`, `@atomicLoad` and `@cmpxchgStrong` take a
+/// packed struct by the integer its bits form, of the struct's width.
+#[test]
+fn atomic_operations_take_a_packed_struct_by_its_bits() {
+    run_zig_both(
+        r#"
+const Size = packed struct(usize) {
+    resizing: bool,
+    _: @Int(.unsigned, @bitSizeOf(usize) - 1) = 0,
+    fn toInt(size: Size) usize {
+        var int = size;
+        int.resizing = false;
+        return @bitCast(int);
+    }
+};
+const P32 = packed struct(u32) { lo: u8, hi: u24 };
+const Pair = extern struct { p: P32, guard: u32 };
+pub fn main() u8 {
+    var r: u8 = 0;
+    var s: Size = @bitCast(@as(usize, 96));
+    const old = @atomicRmw(Size, &s, .Or, .{ .resizing = true }, .acquire);
+    if (old.resizing or old.toInt() != 96) r |= 1;
+    if (!s.resizing or s.toInt() != 96) r |= 2;
+    @atomicStore(Size, &s, @bitCast(@as(usize, 200)), .release);
+    if (s.resizing or s.toInt() != 200) r |= 4;
+    var pair: Pair = .{ .p = @bitCast(@as(u32, 0)), .guard = 0x5a5a5a5a };
+    @atomicStore(P32, &pair.p, .{ .lo = 1, .hi = 2 }, .seq_cst);
+    if (@as(u32, @bitCast(pair.p)) != 0x201 or pair.guard != 0x5a5a5a5a) r |= 8;
+    const l = @atomicLoad(P32, &pair.p, .seq_cst);
+    if (l.lo != 1 or l.hi != 2) r |= 16;
+    const want: P32 = .{ .lo = 1, .hi = 2 };
+    if (@cmpxchgStrong(P32, &pair.p, want, .{ .lo = 3, .hi = 4 }, .seq_cst, .seq_cst) != null) r |= 32;
+    if (pair.p.lo != 3 or pair.p.hi != 4 or pair.guard != 0x5a5a5a5a) r |= 64;
+    if (@cmpxchgStrong(P32, &pair.p, want, want, .seq_cst, .seq_cst)) |o| {
+        if (o.lo != 3) r |= 128;
+    } else r |= 128;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

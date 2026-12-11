@@ -331,6 +331,38 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         }
     }
 
+    /// The operand `v` of type `ty` of an atomic operation as the integer its
+    /// bytes hold: a packed struct or union is read from its storage.
+    fn atomic_operand(&mut self, v: IrVal, ty: TypeId) -> ValueId {
+        match v {
+            IrVal::Addr(a) if self.types().is_aggregate(ty) => {
+                let w = self.types().size_of(ty).clamp(1, 8) as u8;
+                self.b.load(a, LoadKind::int_of_width(w))
+            }
+            v => self.as_scalar(v, ty),
+        }
+    }
+
+    /// The store of an atomic operation's value of type `ty`.
+    fn atomic_store_kind(&self, ty: TypeId) -> StoreKind {
+        match self.types().is_aggregate(ty) {
+            true => StoreKind::int_of_width(self.types().size_of(ty).clamp(1, 8) as u8),
+            false => store_kind_for(self.types(), ty),
+        }
+    }
+
+    /// The value `v` an atomic operation yields as type `ty`, stored to a
+    /// temporary for a packed struct or union.
+    fn atomic_result(&mut self, v: ValueId, ty: TypeId) -> IrVal {
+        if !self.types().is_aggregate(ty) {
+            return IrVal::Scalar(v);
+        }
+        let a = self.alloc_temp_addr(ty);
+        let sk = self.atomic_store_kind(ty);
+        self.b.store(a, v, sk);
+        IrVal::Addr(a)
+    }
+
     fn as_addr(&mut self, val: IrVal, ty: TypeId) -> ValueId {
         match val {
             IrVal::Addr(a) => a,
@@ -1252,13 +1284,13 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 let addr = self.as_scalar(pv, ptr.ty);
                 let w = self.types().size_of(ty).clamp(1, 8) as u8;
                 let v = self.b.atomic_load(addr, w, MemOrder::SeqCst);
-                IrVal::Scalar(v)
+                self.atomic_result(v, ty)
             }
             HirExprKind::AtomicStore { ptr, val } => {
                 let pv = self.lower_expr(ptr);
                 let vv = self.lower_expr(val);
                 let addr = self.as_scalar(pv, ptr.ty);
-                let sv = self.as_scalar(vv, val.ty);
+                let sv = self.atomic_operand(vv, val.ty);
                 let w = self.types().size_of(val.ty).clamp(1, 8) as u8;
                 self.b.atomic_store(addr, sv, w, MemOrder::SeqCst);
                 IrVal::Void
@@ -1267,7 +1299,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 let pv = self.lower_expr(ptr);
                 let vv = self.lower_expr(val);
                 let addr = self.as_scalar(pv, ptr.ty);
-                let sv = self.as_scalar(vv, val.ty);
+                let sv = self.atomic_operand(vv, val.ty);
                 let w = self.types().size_of(ty).clamp(1, 8) as u8;
                 let aop = match op {
                     HirAtomicRmwOp::Xchg => AtomicRmwOp::Xchg,
@@ -1278,7 +1310,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     HirAtomicRmwOp::Xor => AtomicRmwOp::Xor,
                     _ => AtomicRmwOp::Xchg,
                 };
-                IrVal::Scalar(self.b.atomic_rmw(aop, addr, sv, w, MemOrder::SeqCst))
+                let v = self.b.atomic_rmw(aop, addr, sv, w, MemOrder::SeqCst);
+                self.atomic_result(v, ty)
             }
             HirExprKind::Cmpxchg {
                 ptr,
@@ -1633,14 +1666,15 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         let ev = self.lower_expr(expected);
         let dv = self.lower_expr(desired);
         let addr = self.as_scalar(pv, ptr.ty);
-        let exp = self.as_scalar(ev, expected.ty);
-        let des = self.as_scalar(dv, desired.ty);
+        let exp = self.atomic_operand(ev, expected.ty);
+        let des = self.atomic_operand(dv, desired.ty);
         let w = self.types().size_of(expected.ty).clamp(1, 8) as u8;
         let prev = self.b.atomic_cas(addr, exp, des, w, MemOrder::SeqCst);
         let failed = self.b.binop(BinOp::Ne, prev, exp);
         let dst = self.alloc_temp_addr(ty);
         let child = expected.ty;
-        self.b.store(dst, prev, store_kind_for(self.types(), child));
+        let sk = self.atomic_store_kind(child);
+        self.b.store(dst, prev, sk);
         let foff = self.types().optional_flag_offset(child) as i64;
         let faddr = self.b.binop_imm(BinOp::Add, dst, foff);
         self.b.store(faddr, failed, StoreKind::I8);

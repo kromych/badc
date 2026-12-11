@@ -1785,6 +1785,9 @@ impl Sema {
     }
 
     pub fn comptime_bitcast(&self, val: TypedComptime, dst: TypeId) -> TypedComptime {
+        if let Some(only) = one_possible_value(&self.types, dst) {
+            return TypedComptime::new(dst, only);
+        }
         if val.val.holds_runtime() {
             return TypedComptime::new(dst, ComptimeVal::RuntimeValue);
         }

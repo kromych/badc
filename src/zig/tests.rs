@@ -4193,6 +4193,35 @@ pub fn main() u8 {
     );
 }
 
+/// A comptime `@bitCast` to a type with one possible value gives that
+/// value, even from an undefined operand.
+#[test]
+fn bitcast_to_a_one_value_type_gives_its_value() {
+    run_zig_both(
+        r#"
+fn readZero() u0 {
+    var bytes: [0]u8 = undefined;
+    _ = &bytes;
+    const x: u0 = @bitCast(bytes);
+    const y: u0 = @truncate(x);
+    return y;
+}
+const Unit = struct { a: u0, b: void };
+fn unit() Unit {
+    const v: [0]u8 = undefined;
+    return @bitCast(v);
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    if (comptime readZero() != 0 or readZero() != 0) r |= 1;
+    if (comptime unit().a != 0) r |= 2;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

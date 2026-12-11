@@ -98,13 +98,22 @@ impl ModuleIrGen<'_> {
         sym.artificial = true;
         self.symbols.push(sym);
 
-        let write_name = if self.target.is_windows() {
-            "_write"
-        } else {
-            "write"
+        // Windows takes the bytes through kernel32's `WriteFile`, as Zig's
+        // handler does: the C runtime's `_write` turns a newline into CR LF.
+        let (usize, u32) = (TypeId::USIZE, TypeId::U32);
+        let (write, std_handle) = match self.target.is_windows() {
+            true => {
+                let get = self.ensure_kernel32_binding("GetStdHandle", &[u32], usize);
+                let params = [usize, usize, u32, usize, usize];
+                let write = self.ensure_kernel32_binding("WriteFile", &params, TypeId::I32);
+                (write, Some(get))
+            }
+            false => {
+                let params = [TypeId::I32, usize, usize];
+                let write = self.ensure_c_binding_typed("write", &params, TypeId::I64, false);
+                (write, None)
+            }
         };
-        let params = [TypeId::I32, TypeId::USIZE, TypeId::USIZE];
-        let write = self.ensure_c_binding_typed(write_name, &params, TypeId::I64, false);
         let abort = self.ensure_c_binding("abort");
         let prefix = self.intern_bytes(b"panic: ", false);
         let newline = self.intern_bytes(b"\n", false);
@@ -127,9 +136,24 @@ impl ModuleIrGen<'_> {
             .collect();
         let buf = b.alloc_synthetic_struct(DIGITS, 8);
         let (n_slot, i_slot) = (b.alloc_synthetic_local(), b.alloc_synthetic_local());
+        let written = b.alloc_synthetic_struct(8, 8);
+        let out = match std_handle {
+            // STD_ERROR_HANDLE.
+            Some(get) => {
+                let which = b.imm(-12);
+                b.call_ext(get, Vec::from([which]), FpMask::EMPTY, false)
+            }
+            None => b.imm(2),
+        };
         let write_bytes = |b: &mut SsaBuilder, ptr: ValueId, len: ValueId| {
-            let fd = b.imm(2);
-            let _ = b.call_ext(write, Vec::from([fd, ptr, len]), FpMask::EMPTY, false);
+            let args = match std_handle {
+                Some(_) => {
+                    let (count, none) = (b.local_addr(written), b.imm(0));
+                    Vec::from([out, ptr, len, count, none])
+                }
+                None => Vec::from([out, ptr, len]),
+            };
+            let _ = b.call_ext(write, args, FpMask::EMPTY, false);
         };
 
         let (ptr, len) = (b.imm_data(prefix), b.imm(7));

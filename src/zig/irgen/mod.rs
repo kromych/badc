@@ -69,12 +69,15 @@ pub(crate) struct AbiSig {
 pub(crate) enum CLibrary {
     C,
     Math,
+    /// kernel32.dll, on Windows.
+    Kernel32,
 }
 
 impl CLibrary {
     pub(crate) fn name_and_path(self, target: Target) -> (&'static str, &'static str) {
         match (self, target) {
             (_, Target::MacOSAarch64) => ("libc", "/usr/lib/libSystem.B.dylib"),
+            (CLibrary::Kernel32, _) => ("kernel32", "kernel32.dll"),
             (CLibrary::C, Target::LinuxX64 | Target::LinuxAarch64) => ("libc", "libc.so.6"),
             (CLibrary::Math, Target::LinuxX64 | Target::LinuxAarch64) => ("libm", "libm.so.6"),
             (CLibrary::C, Target::WindowsX64 | Target::WindowsAarch64) => ("libc", "msvcrt.dll"),
@@ -252,6 +255,41 @@ impl<'a> ModuleIrGen<'a> {
             return idx;
         }
         let (lib, export_sym) = c_library_binding(self.target, name);
+        let sig = (is_variadic, fixed_args, param_types, return_type_tag);
+        self.push_binding(lib, name, export_sym, sig)
+    }
+
+    /// A binding of kernel32.dll's `name`, for a Windows target.
+    pub(crate) fn ensure_kernel32_binding(
+        &mut self,
+        name: &str,
+        params: &[TypeId],
+        ret: TypeId,
+    ) -> i64 {
+        if let Some(&idx) = self.binding_map.get(name) {
+            return idx;
+        }
+        let tag = |m: &Self, t| c5_type_tag(&m.hir.types, t);
+        let tags: Vec<i64> = params
+            .iter()
+            .map(|&t| tag(self, t).unwrap_or(Ty::LongLong as i64))
+            .collect();
+        let sig = (false, tags.len(), tags, tag(self, ret));
+        self.push_binding(CLibrary::Kernel32, name, name, sig)
+    }
+
+    fn push_binding(
+        &mut self,
+        lib: CLibrary,
+        name: &str,
+        export_sym: &str,
+        (is_variadic, fixed_args, param_types, return_type_tag): (
+            bool,
+            usize,
+            Vec<i64>,
+            Option<i64>,
+        ),
+    ) -> i64 {
         let real_symbol = if self.target == Target::MacOSAarch64 {
             format!("_{export_sym}")
         } else {

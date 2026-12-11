@@ -2365,6 +2365,31 @@ fn safe_modes_check_pointer_casts() {
     }
 }
 
+/// A Windows program's panic writes through kernel32's `WriteFile`, which
+/// the interpreter supplies on every host.
+#[test]
+fn a_windows_panic_runs_under_the_interpreter() {
+    let opts = CompileOptions::default()
+        .with_build_mode(BuildMode::Debug)
+        .with_target(Target::WindowsX64);
+    let src = "fn f(x: u8) u8 {\n    return x + 255;\n}\npub fn main() u8 {\n    return f(1);\n}\n";
+    let prog = compile_source_with_options(src, &opts).expect("compile");
+    let names = |lib: &str| {
+        let d = prog.dylibs.iter().find(|d| d.path == lib);
+        d.map(|d| {
+            d.bindings
+                .iter()
+                .map(|b| b.local_name.clone())
+                .collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(
+        names("kernel32.dll").unwrap(),
+        ["GetStdHandle", "WriteFile"]
+    );
+    assert_eq!(Vm::new(prog).run().expect("run"), 3);
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

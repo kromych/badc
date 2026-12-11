@@ -28,6 +28,7 @@ mod stream;
 mod string;
 mod strtox;
 mod system;
+mod win32;
 
 /// `Inst::ImmCode` results are tagged with this bit set so
 /// `Inst::CallIndirect` can distinguish a function pointer from
@@ -2742,6 +2743,7 @@ pub(super) fn interp_supplies(name: &str) -> bool {
         || stream::NAMES.contains(&name)
         || sort::NAMES.contains(&name)
         || system::NAMES.contains(&name)
+        || win32::NAMES.contains(&name)
         || matches!(
             name,
             "exit"
@@ -2914,6 +2916,9 @@ fn dispatch_callext<H: Host>(
         return r;
     }
     if let Some(r) = system::call(name, args, mem, host) {
+        return r;
+    }
+    if let Some(r) = win32::call(name, args, mem, host) {
         return r;
     }
     if let Some(r) = stream::call(name, args, mem, host) {
@@ -6661,6 +6666,22 @@ mod tests {
         assert_eq!(crate::Vm::new(program).run().expect("run"), 0);
     }
 
+    /// kernel32's console output: a standard handle takes the bytes and
+    /// reports their count, another handle fails.
+    #[test]
+    fn write_file_writes_to_a_standard_handle() {
+        let src = "void *GetStdHandle(unsigned);\n\
+                   int WriteFile(void *, const void *, unsigned, unsigned *, void *);\n\
+                   int main(void) {\n\
+                       unsigned n = 9;\n\
+                       int ok = WriteFile(GetStdHandle(-12), \"ab\", 2, &n, 0);\n\
+                       int bad = WriteFile((void *)8, \"ab\", 2, 0, 0);\n\
+                       return ok * 100 + (int)n * 10 + bad + (GetStdHandle(7) == (void *)-1);\n\
+                   }\n";
+        let program = Compiler::new(src.to_string()).compile().expect("compile");
+        assert_eq!(crate::Vm::new(program).run().expect("run"), 121);
+    }
+
     #[test]
     fn every_function_the_interpreter_supplies_has_a_definition() {
         let mut mem = Memory::with_stdio(&[0u8; 64], crate::c5::codegen::Target::LinuxX64);
@@ -6713,7 +6734,8 @@ mod tests {
             .chain(scan::NAMES)
             .chain(locale::NAMES)
             .chain(stream::NAMES)
-            .chain(system::NAMES);
+            .chain(system::NAMES)
+            .chain(win32::NAMES);
         for name in names.into_iter().chain(libraries.copied()) {
             assert!(interp_supplies(name), "{name}");
             if let Err(C5Error::Runtime(m)) =

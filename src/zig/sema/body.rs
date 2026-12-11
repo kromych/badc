@@ -4433,6 +4433,7 @@ impl<'a> FnAnalyzer<'a> {
             sent,
         );
 
+        let check_len = base_len.clone();
         let hi = match end_expr {
             Some(e) => {
                 let raw = self.check_expr(e, Some(TypeId::USIZE));
@@ -4491,70 +4492,100 @@ impl<'a> FnAnalyzer<'a> {
             ty: mptr_ty,
             span,
         };
-        // In Zig, slicing with comptime-known start and end produces `*[N]T` (single-item pointer to array),
-        // which supports `.len`, `.*`, and implicitly coerces to `[]T`
-        if let TypeKind::Pointer(rp) = self.sema.types.get(result_ty)
-            && rp.size == PtrSize::One
-        {
-            let arr_ptr_ty = result_ty;
-            let arr_ptr = HirExpr {
+        // The pointer and the end, in locals, precede the safe modes' checks:
+        // `start <= end`, then `end <= len`, each end and length counting a
+        // sentinel.
+        let ptr_local = self.alloc_local(String::from("__sptr"), mptr_ty, false, None, span);
+        let hi_local = self.alloc_local(String::from("__shi"), TypeId::USIZE, false, None, span);
+        let local = |id: LocalId, ty: TypeId| HirExpr {
+            kind: HirExprKind::Local(id),
+            ty,
+            span,
+        };
+        let plus_one = |e: HirExpr, sentinel: bool| match sentinel {
+            false => e,
+            true => HirExpr {
+                kind: HirExprKind::Binary {
+                    op: HirBinOp::AddWrap,
+                    lhs: Box::new(e),
+                    rhs: Box::new(HirExpr {
+                        kind: HirExprKind::Int(1),
+                        ty: TypeId::USIZE,
+                        span,
+                    }),
+                },
+                ty: TypeId::USIZE,
+                span,
+            },
+        };
+        let mut checks = vec![
+            local(lo_local, TypeId::USIZE),
+            local(hi_local, TypeId::USIZE),
+            plus_one(local(hi_local, TypeId::USIZE), sent.is_some()),
+        ];
+        checks.extend(check_len.map(|len| plus_one(len, seq_sentinel.is_some())));
+        let stmts = vec![
+            HirStmt::InitLocal {
+                local: lo_local,
+                value: Some(lo),
+                span,
+            },
+            HirStmt::InitLocal {
+                local: ptr_local,
+                value: Some(new_ptr),
+                span,
+            },
+            HirStmt::InitLocal {
+                local: hi_local,
+                value: Some(hi),
+                span,
+            },
+            HirStmt::Expr(HirExpr {
+                kind: HirExprKind::Builtin {
+                    op: HirBuiltinOp::CheckSlice,
+                    args: checks,
+                },
+                ty: TypeId::VOID,
+                span,
+            }),
+        ];
+        let new_ptr = local(ptr_local, mptr_ty);
+        // Slicing with comptime-known start and end gives `*[N]T`.
+        let result = match self.sema.types.get(result_ty) {
+            TypeKind::Pointer(rp) if rp.size == PtrSize::One => HirExpr {
                 kind: HirExprKind::Cast {
                     kind: HirCastKind::PtrToPtr,
                     operand: Box::new(new_ptr),
                 },
-                ty: arr_ptr_ty,
+                ty: result_ty,
                 span,
-            };
-            return HirExpr {
-                kind: HirExprKind::Block(HirBlock {
-                    label: None,
-                    stmts: vec![HirStmt::InitLocal {
-                        local: lo_local,
-                        value: Some(lo),
-                        span,
-                    }],
-                    result: Some(Box::new(arr_ptr)),
-                    ty: arr_ptr_ty,
-                    span,
-                }),
-                ty: arr_ptr_ty,
-                span,
-            };
-        }
-        let new_len = HirExpr {
-            kind: HirExprKind::Binary {
-                op: HirBinOp::SubWrap,
-                lhs: Box::new(hi),
-                rhs: Box::new(HirExpr {
-                    kind: HirExprKind::Local(lo_local),
-                    ty: TypeId::USIZE,
-                    span,
-                }),
             },
-            ty: TypeId::USIZE,
-            span,
+            _ => HirExpr {
+                kind: HirExprKind::SliceInit {
+                    ptr: Box::new(new_ptr),
+                    len: Box::new(HirExpr {
+                        kind: HirExprKind::Binary {
+                            op: HirBinOp::SubWrap,
+                            lhs: Box::new(local(hi_local, TypeId::USIZE)),
+                            rhs: Box::new(local(lo_local, TypeId::USIZE)),
+                        },
+                        ty: TypeId::USIZE,
+                        span,
+                    }),
+                },
+                ty: result_ty,
+                span,
+            },
         };
-        let slice_ty = result_ty;
         HirExpr {
             kind: HirExprKind::Block(HirBlock {
                 label: None,
-                stmts: vec![HirStmt::InitLocal {
-                    local: lo_local,
-                    value: Some(lo),
-                    span,
-                }],
-                result: Some(Box::new(HirExpr {
-                    kind: HirExprKind::SliceInit {
-                        ptr: Box::new(new_ptr),
-                        len: Box::new(new_len),
-                    },
-                    ty: slice_ty,
-                    span,
-                })),
-                ty: slice_ty,
+                stmts,
+                result: Some(Box::new(result)),
+                ty: result_ty,
                 span,
             }),
-            ty: slice_ty,
+            ty: result_ty,
             span,
         }
     }

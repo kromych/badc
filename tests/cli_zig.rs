@@ -343,40 +343,46 @@ pub fn main() u8 {
 #[test]
 fn zig_safety_panic_goes_to_stderr() {
     let dir = TempDir::new("badc-cli-zig-panic");
-    let src = dir.join("overflow.zig");
-    std::fs::write(
-        &src,
-        "pub fn main() u8 {\n    var x: u8 = 255;\n    x += 1;\n    return x;\n}\n",
-    )
-    .unwrap();
-    for (mode, panics) in [("debug", true), ("release-fast", false)] {
-        let bin = exe_path(&dir, &format!("overflow_{mode}"));
-        let out = badc()
-            .arg(format!("--zig-mode={mode}"))
-            .arg(&src)
-            .arg("-o")
-            .arg(&bin)
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let run = Command::new(&bin).output().unwrap();
-        let stderr = String::from_utf8_lossy(&run.stderr);
-        assert_eq!(
-            run.status.success(),
-            !panics,
-            "{mode}: {:?} {stderr}",
-            run.status
-        );
-        let want = if panics {
-            "panic: integer overflow\n"
-        } else {
-            ""
-        };
-        assert_eq!(stderr, want, "{mode}");
+    let programs = [
+        (
+            "overflow",
+            "pub fn main() u8 {\n    var x: u8 = 255;\n    x += 1;\n    return x;\n}\n",
+            "panic: integer overflow\n",
+        ),
+        (
+            "bounds",
+            "pub fn main() u8 {\n    var buf: [16]u8 = @splat(0);\n    var i: usize = 7;\n    _ = &i;\n    const s: []u8 = buf[0..5];\n    return s[i];\n}\n",
+            "panic: index out of bounds: index 7, len 5\n",
+        ),
+    ];
+    for (name, text, message) in programs {
+        let src = dir.join(format!("{name}.zig"));
+        std::fs::write(&src, text).unwrap();
+        for (mode, panics) in [("debug", true), ("release-fast", false)] {
+            let bin = exe_path(&dir, &format!("{name}_{mode}"));
+            let out = badc()
+                .arg(format!("--zig-mode={mode}"))
+                .arg(&src)
+                .arg("-o")
+                .arg(&bin)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let run = Command::new(&bin).output().unwrap();
+            let stderr = String::from_utf8_lossy(&run.stderr);
+            assert_eq!(
+                run.status.success(),
+                !panics,
+                "{name} {mode}: {:?} {stderr}",
+                run.status
+            );
+            let want = if panics { message } else { "" };
+            assert_eq!(stderr, want, "{name} {mode}");
+        }
     }
 }
 

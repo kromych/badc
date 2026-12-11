@@ -292,6 +292,10 @@ pub enum HirBuiltinOp {
     Trap,
     /// `@setRuntimeSafety(b)`, `b` a `Bool` constant.
     SetRuntimeSafety,
+    /// The safe modes' checks of a slice's bounds: start, end, end with
+    /// the result's sentinel, and the length with the operand's sentinel
+    /// when it has one.
+    CheckSlice,
     /// The address the current function returns to.
     ReturnAddress,
     ErrorName,

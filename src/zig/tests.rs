@@ -2060,6 +2060,49 @@ pub fn main() u8 {
     );
 }
 
+/// The safe modes check an index against the length, one past it with a
+/// sentinel, and a slice's start against its end and its end against the
+/// length.
+#[test]
+fn safe_modes_check_bounds() {
+    let aborted = if cfg!(windows) { 3 } else { 134 };
+    let program = |body: &str| {
+        format!(
+            "fn f(s: []u8, z: [:0]const u8, i: usize, j: usize) u8 {{\n    var a: [4]u8 = .{{ 1, 2, 3, 4 }};\n    var st: [3:0]u8 = .{{ 7, 8, 9 }};\n    _ = .{{ &a, &st, s, z, i, j }};\n{body}\n}}\npub fn main() u8 {{\n    var buf: [5]u8 = .{{ 10, 11, 12, 13, 14 }};\n    return f(&buf, \"hey\", 5, 2);\n}}\n"
+        )
+    };
+    let cases = [
+        ("    return a[i];", aborted),
+        ("    return s[i];", aborted),
+        ("    return s[i - 1];", 14),
+        ("    return z[i - 2];", 0),
+        ("    return z[i - 1];", aborted),
+        ("    return st[i - 2];", 0),
+        ("    return s[i..j][0];", aborted),
+        ("    return s[j..i + 1][0];", aborted),
+        ("    return s[j..i - 1][0];", 12),
+        ("    return @intCast(z[0..i :0].len);", aborted),
+        ("    return @intCast(a[j..i].len);", aborted),
+        (
+            "    const p: [*]u8 = s.ptr;\n    return p[i..j][0];",
+            aborted,
+        ),
+        ("    return s[1..6][1];", aborted),
+        (
+            "    var v: @Vector(4, u8) = .{ 1, 2, 3, 4 };\n    _ = &v;\n    return v[i];",
+            aborted,
+        ),
+        ("    @setRuntimeSafety(false);\n    return s[1..3][1];", 12),
+    ];
+    for (body, want) in cases {
+        assert_eq!(
+            vm_status_in(&program(body), BuildMode::Debug),
+            want,
+            "{body}"
+        );
+    }
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

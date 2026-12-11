@@ -84,9 +84,10 @@ builds each one on its own. `-c -o` does not take C inputs beside Zig ones.
 ## Limitations
 
 - Debug and ReleaseSafe check `+`, `-`, `*` and negation of integers for
-  overflow, check integer division, and panic at `unreachable`; the other
-  run-time safety checks (bounds, null unwrapping, casts, shifts) are not
-  made, and a panic does not reach a `panic` declared in the root file.
+  overflow, check integer division, indices and slice bounds, and panic
+  at `unreachable`; the other run-time safety checks (null unwrapping,
+  casts, shifts, sentinels) are not made, and a panic does not reach a
+  `panic` declared in the root file.
 - `f80` and `f128` objects hold their storage formats, and `c_longdouble`
   is the target's C `long double`, but arithmetic on them runs in
   binary64, as on C's `long double`: a value that needs more than 53

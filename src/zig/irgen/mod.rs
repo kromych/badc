@@ -5,6 +5,7 @@ pub mod dwarf;
 pub mod expr;
 mod float_image;
 pub mod int128;
+mod panic;
 
 use alloc::collections::BTreeMap;
 use alloc::format;
@@ -41,6 +42,7 @@ pub fn lower_to_program(hir: &HirProgram, target: Target, opts: LowerOptions) ->
     ctx.layout_globals();
     ctx.lower_all_fns();
     ctx.emit_entry_wrapper();
+    ctx.emit_panic_fn();
     ctx.finish()
 }
 
@@ -119,6 +121,7 @@ pub(crate) struct ModuleIrGen<'a> {
     pub(crate) exports: Vec<ExportedFunction>,
     pub(crate) exported_objects: Vec<String>,
     pub(crate) entry_pc: usize,
+    pub(crate) panic_fn: Option<usize>,
     pub(crate) error_name_table: Option<(i64, usize)>,
     pub(crate) variables: Vec<VariableInfo>,
 }
@@ -163,6 +166,7 @@ impl<'a> ModuleIrGen<'a> {
             exports: Vec::new(),
             exported_objects: Vec::new(),
             entry_pc: 0,
+            panic_fn: None,
             error_name_table: None,
             variables: Vec::new(),
         }
@@ -943,7 +947,7 @@ impl<'a> ModuleIrGen<'a> {
     }
 }
 
-fn make_symbol(name: String, token: i64) -> Symbol {
+pub(crate) fn make_symbol(name: String, token: i64) -> Symbol {
     Symbol {
         name,
         token,

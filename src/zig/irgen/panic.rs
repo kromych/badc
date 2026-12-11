@@ -1,0 +1,136 @@
+//! The panic path of the run-time safety checks: one function per module
+//! writes `panic: `, the message with its operands in decimal, and a newline
+//! to standard error and aborts, as Zig's default panic handler.
+
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use super::{ModuleIrGen, make_symbol};
+use crate::c5::codegen::ssa::build::SsaBuilder;
+use crate::c5::codegen::{ArgPlacement, plan_param_regs_aggs};
+use crate::c5::ir::{ArgWidths, BinOp, FpMask, LoadKind, StoreKind, ValueId};
+use crate::c5::symbol::Linkage;
+use crate::c5::token::Token;
+use crate::zig::types::TypeId;
+
+/// The panic function's arguments: the first text's address and length,
+/// the first operand, the second text's address and length, the second
+/// operand, and how many operands the message has. The message is the
+/// first text, then the first operand and the second text, then the
+/// second operand.
+pub(crate) const PANIC_ARGS: usize = 7;
+
+const DIGITS: i64 = 20;
+
+impl ModuleIrGen<'_> {
+    /// The entry of the module's panic function, which is built after the
+    /// module's functions once one of them calls it.
+    pub(crate) fn panic_fn_pc(&mut self) -> usize {
+        match self.panic_fn {
+            Some(pc) => pc,
+            None => {
+                let pc = self.alloc_ent_pc();
+                self.panic_fn = Some(pc);
+                pc
+            }
+        }
+    }
+
+    pub(crate) fn emit_panic_fn(&mut self) {
+        let Some(pc) = self.panic_fn else {
+            return;
+        };
+        let name = String::from("__zig_panic");
+        let mut sym = make_symbol(name.clone(), Token::Id as i64);
+        sym.class = Token::Fun as i64;
+        sym.val = pc as i64;
+        sym.defined_here = true;
+        sym.linkage = Linkage::Internal;
+        sym.artificial = true;
+        self.symbols.push(sym);
+
+        let write_name = if self.target.is_windows() {
+            "_write"
+        } else {
+            "write"
+        };
+        let params = [TypeId::I32, TypeId::USIZE, TypeId::USIZE];
+        let write = self.ensure_c_binding_typed(write_name, &params, TypeId::I64, false);
+        let abort = self.ensure_c_binding("abort");
+        let prefix = self.intern_bytes(b"panic: ", false);
+        let newline = self.intern_bytes(b"\n", false);
+
+        let mut b = SsaBuilder::new(pc, PANIC_ARGS, false);
+        b.set_name(name);
+        let mut widths = ArgWidths::default();
+        for i in 0..PANIC_ARGS {
+            widths.set(i, 8);
+        }
+        b.set_param_widths(widths);
+        let aggs = [const { None }; PANIC_ARGS];
+        let plan =
+            plan_param_regs_aggs(PANIC_ARGS, &FpMask::EMPTY, self.target.abi(), &aggs, widths);
+        let p: Vec<ValueId> = (0..PANIC_ARGS)
+            .map(|i| match plan.placements.get(i) {
+                Some(ArgPlacement::IntReg(_)) => b.param_ref(i as u32, LoadKind::I64),
+                _ => b.load_local(2 + i as i64, LoadKind::I64),
+            })
+            .collect();
+        let buf = b.alloc_synthetic_struct(DIGITS, 8);
+        let (n_slot, i_slot) = (b.alloc_synthetic_local(), b.alloc_synthetic_local());
+        let write_bytes = |b: &mut SsaBuilder, ptr: ValueId, len: ValueId| {
+            let fd = b.imm(2);
+            let _ = b.call_ext(write, Vec::from([fd, ptr, len]), FpMask::EMPTY, false);
+        };
+
+        let (ptr, len) = (b.imm_data(prefix), b.imm(7));
+        write_bytes(&mut b, ptr, len);
+        write_bytes(&mut b, p[0], p[1]);
+        let tail = b.new_block();
+        for (k, value) in [p[2], p[5]].into_iter().enumerate() {
+            let more = b.binop_imm(BinOp::Gt, p[6], k as i64);
+            let next = b.new_block();
+            b.branch_nonzero(more, next, tail);
+            b.switch_to(next);
+            // The digits of `value`, last first, end at the buffer's end.
+            b.store_local(n_slot, value, StoreKind::I64);
+            let end = b.imm(DIGITS);
+            b.store_local(i_slot, end, StoreKind::I64);
+            let (body, done) = (b.new_block(), b.new_block());
+            b.jmp(body);
+            b.switch_to(body);
+            let n = b.load_local(n_slot, LoadKind::I64);
+            let i = b.load_local(i_slot, LoadKind::I64);
+            let i = b.binop_imm(BinOp::Sub, i, 1);
+            let ten = b.imm(10);
+            let digit = b.binop(BinOp::Modu, n, ten);
+            let digit = b.binop_imm(BinOp::Add, digit, i64::from(b'0'));
+            let base = b.local_addr(buf);
+            let at = b.binop(BinOp::Add, base, i);
+            b.store(at, digit, StoreKind::I8);
+            let q = b.binop(BinOp::Divu, n, ten);
+            b.store_local(n_slot, q, StoreKind::I64);
+            b.store_local(i_slot, i, StoreKind::I64);
+            b.branch_nonzero(q, body, done);
+            b.switch_to(done);
+            let i = b.load_local(i_slot, LoadKind::I64);
+            let base = b.local_addr(buf);
+            let at = b.binop(BinOp::Add, base, i);
+            let end = b.imm(DIGITS);
+            let len = b.binop(BinOp::Sub, end, i);
+            write_bytes(&mut b, at, len);
+            if k == 0 {
+                write_bytes(&mut b, p[3], p[4]);
+            }
+        }
+        b.jmp(tail);
+        b.switch_to(tail);
+        let (ptr, len) = (b.imm_data(newline), b.imm(1));
+        write_bytes(&mut b, ptr, len);
+        let _ = b.call_ext(abort, Vec::new(), FpMask::EMPTY, false);
+        b.unreachable();
+        b.place_region_members();
+        b.set_end_pc(pc + 1);
+        self.ssa_funcs.push(b.finish());
+    }
+}

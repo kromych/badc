@@ -23,6 +23,7 @@ use crate::zig::types::*;
 use super::abi::ZigReturnAbi;
 use super::float_image;
 use super::int128::*;
+use super::panic::PANIC_ARGS;
 use super::{AbiSig, ModuleIrGen, compute_abi_sig, load_kind_for, store_kind_for};
 
 #[derive(Debug, Clone, Copy)]
@@ -768,20 +769,37 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             HirExprKind::Index { base, index } => {
                 let iv = self.lower_expr(index);
                 let idx = self.as_scalar(iv, index.ty);
+                // The length an index is checked against, and whether a
+                // sentinel follows it.
+                let mut bound = None;
                 let (ptr, elem_ty) = match self.types().get(base.ty).clone() {
-                    TypeKind::Array(a) => (self.lower_lvalue(base), a.child),
-                    TypeKind::Vector(v) => (self.lower_lvalue(base), v.child),
+                    TypeKind::Array(a) => {
+                        bound = Some((Err(a.len), a.sentinel.is_some()));
+                        (self.lower_lvalue(base), a.child)
+                    }
+                    TypeKind::Vector(v) => {
+                        bound = Some((Err(u64::from(v.len)), false));
+                        (self.lower_lvalue(base), v.child)
+                    }
                     TypeKind::Pointer(p) => match p.size {
                         PtrSize::Slice => {
                             let saddr = self.lower_lvalue(base);
                             let ptr = self.b.load(saddr, LoadKind::I64);
+                            if self.safety {
+                                let at = self.b.binop_imm(BinOp::Add, saddr, 8);
+                                let len = self.b.load(at, LoadKind::I64);
+                                bound = Some((Ok(len), p.sentinel.is_some()));
+                            }
                             (ptr, p.child)
                         }
                         PtrSize::One => {
                             let pv = self.lower_expr(base);
                             let ptr = self.as_scalar(pv, base.ty);
-                            let child = match self.types().get(p.child) {
-                                TypeKind::Array(a) => a.child,
+                            let child = match self.types().get(p.child).clone() {
+                                TypeKind::Array(a) => {
+                                    bound = Some((Err(a.len), a.sentinel.is_some()));
+                                    a.child
+                                }
                                 _ => p.child,
                             };
                             (ptr, child)
@@ -794,6 +812,10 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     },
                     _ => (self.lower_lvalue(base), TypeId::U8),
                 };
+                if let Some((len, sentinel)) = bound.filter(|_| self.safety) {
+                    let len = len.unwrap_or_else(|n| self.b.imm(n as i64));
+                    self.check_index(idx, len, sentinel);
+                }
                 let esz = self.types().size_of(elem_ty) as i64;
                 if esz == 0 {
                     return ptr;
@@ -2632,31 +2654,36 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         self.b.binop(BinOp::Xor, else_v, masked)
     }
 
-    /// Writes `panic: `, the `len` bytes at `ptr` and a newline to standard
-    /// error and aborts, as Zig's default panic handler.
+    /// Panics with the `len` bytes at `ptr` as the message.
     fn emit_panic(&mut self, ptr: ValueId, len: ValueId) {
-        let name = if self.m.target.is_windows() {
-            "_write"
-        } else {
-            "write"
+        let zero = self.b.imm(0);
+        self.call_panic_fn([ptr, len, zero, zero, zero, zero, zero]);
+    }
+
+    /// Panics with `text`, `first`, `between` and `second`, the operands
+    /// in decimal as Zig's default handler formats `{d}`.
+    fn panic_fmt(&mut self, text: &str, first: ValueId, between: &str, second: Option<ValueId>) {
+        let text_arg = |this: &mut Self, t: &str| {
+            let off = this.m.intern_bytes(t.as_bytes(), false);
+            (this.b.imm_data(off), this.b.imm(t.len() as i64))
         };
-        let params = [TypeId::I32, TypeId::USIZE, TypeId::USIZE];
-        let write = self
-            .m
-            .ensure_c_binding_typed(name, &params, TypeId::I64, false);
-        let prefix = self.m.intern_bytes(b"panic: ", false);
-        let newline = self.m.intern_bytes(b"\n", false);
-        let parts = [
-            (self.b.imm_data(prefix), self.b.imm(7)),
-            (ptr, len),
-            (self.b.imm_data(newline), self.b.imm(1)),
-        ];
-        for (p, l) in parts {
-            let fd = self.b.imm(2);
-            let _ = self.b.call_ext(write, vec![fd, p, l], FpMask::EMPTY, false);
-        }
-        let abort = self.m.ensure_c_binding("abort");
-        let _ = self.b.call_ext(abort, Vec::new(), FpMask::EMPTY, false);
+        let (p0, l0) = text_arg(self, text);
+        let (p1, l1) = text_arg(self, between);
+        let n = self.b.imm(1 + i64::from(second.is_some()));
+        let second = second.unwrap_or(n);
+        self.call_panic_fn([p0, l0, first, p1, l1, second, n]);
+    }
+
+    fn call_panic_fn(&mut self, args: [ValueId; PANIC_ARGS]) {
+        let pc = self.m.panic_fn_pc();
+        let _ = (self.b).call(
+            pc,
+            args.to_vec(),
+            PANIC_ARGS,
+            false,
+            FpMask::EMPTY,
+            CallConv::Target,
+        );
         self.b.unreachable();
     }
 
@@ -2737,11 +2764,26 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
 
     /// Panics with `msg` when `fail` is nonzero.
     fn check_or_panic(&mut self, fail: ValueId, msg: &str) {
+        self.check_or_panic_with(fail, |this| this.panic_with(msg));
+    }
+
+    /// Runs `panic`, which panics, when `fail` is nonzero.
+    fn check_or_panic_with(&mut self, fail: ValueId, panic: impl FnOnce(&mut Self)) {
         let (bb_fail, bb_ok) = (self.b.new_block(), self.b.new_block());
         self.b.branch_nonzero(fail, bb_fail, bb_ok);
         self.b.switch_to(bb_fail);
-        self.panic_with(msg);
+        panic(self);
         self.b.switch_to(bb_ok);
+    }
+
+    /// Panics unless `index` is below `len`, or at most `len` when
+    /// `inclusive`, as Zig's `outOfBounds` reports it.
+    fn check_index(&mut self, index: ValueId, len: ValueId, inclusive: bool) {
+        let op = if inclusive { BinOp::Ugt } else { BinOp::Uge };
+        let out = self.b.binop(op, index, len);
+        self.check_or_panic_with(out, |this| {
+            this.panic_fmt("index out of bounds: index ", index, ", len ", Some(len));
+        });
     }
 
     fn lower_int_overflow_scalar(
@@ -3217,6 +3259,25 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 let mlen = self.b.load(mlen_addr, LoadKind::I64);
                 self.emit_panic(mptr, mlen);
                 self.terminated = true;
+                IrVal::Void
+            }
+            HirBuiltinOp::CheckSlice => {
+                if self.safety {
+                    let v: Vec<ValueId> = (args.iter())
+                        .map(|a| {
+                            let v = self.lower_expr(a);
+                            self.as_scalar(v, a.ty)
+                        })
+                        .collect();
+                    let late = self.b.binop(BinOp::Ugt, v[0], v[1]);
+                    self.check_or_panic_with(late, |this| {
+                        let text = " is larger than end index ";
+                        this.panic_fmt("start index ", v[0], text, Some(v[1]));
+                    });
+                    if let Some(&len) = v.get(3) {
+                        self.check_index(v[2], len, true);
+                    }
+                }
                 IrVal::Void
             }
             HirBuiltinOp::SetRuntimeSafety => {

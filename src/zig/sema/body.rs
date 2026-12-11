@@ -6455,7 +6455,7 @@ impl<'a> FnAnalyzer<'a> {
         false
     }
 
-    fn expr_span(&self, e: ExprId) -> Span {
+    pub(super) fn expr_span(&self, e: ExprId) -> Span {
         self.sema.files[self.file.0 as usize].ast.expr(e).span
     }
 
@@ -7409,6 +7409,7 @@ impl<'a> FnAnalyzer<'a> {
         });
         if !is_loop && let Some(cv) = self.try_eval_comptime(cond_expr, None) {
             let env = self.current_comptime_env();
+            self.validate_switch(cv.ty, prongs, &env, span);
             let case_target = match self.sema.types.get(cv.ty) {
                 TypeKind::Union(u) => u.tag_ty,
                 _ => Some(cv.ty),
@@ -7584,6 +7585,7 @@ impl<'a> FnAnalyzer<'a> {
         }
 
         let env = self.current_comptime_env();
+        self.validate_switch(cond_ty, prongs, &env, span);
         let mut cases = Vec::new();
         let mut else_hir = None;
         let mut res_ty: Option<TypeId> = target_ty;
@@ -7720,46 +7722,51 @@ impl<'a> FnAnalyzer<'a> {
         tag_ty: TypeId,
         env: &EvalEnv,
     ) -> Vec<(i128, i128)> {
-        let mut ranges = Vec::new();
-        for c in &p.cases {
-            match c {
-                SwitchCase::Single(ce) => {
-                    if let Some(cv) =
-                        self.sema
-                            .eval_comptime_expr(self.file, self.cid, env, *ce, Some(tag_ty))
-                    {
-                        let coerced = self.sema.coerce_comptime(self.file, p.span, cv, tag_ty);
-                        let iv = match coerced.val {
-                            ComptimeVal::Int(v) => v,
-                            ComptimeVal::Error(e) => i128::from(e),
-                            ComptimeVal::Bool(b) => i128::from(b),
-                            _ => 0,
-                        };
-                        ranges.push((iv, iv));
-                    }
-                }
-                SwitchCase::Range(lo_e, hi_e) => {
-                    let a = self
-                        .sema
-                        .eval_comptime_int(self.file, self.cid, env, *lo_e)
-                        .unwrap_or(0);
-                    let b = self
-                        .sema
-                        .eval_comptime_int(self.file, self.cid, env, *hi_e)
-                        .unwrap_or(a);
-                    ranges.push((a, b));
-                }
-                SwitchCase::Unnamed => match self.sema.types.unnamed_enum_ranges(tag_ty) {
-                    Some(r) => ranges.extend(r),
-                    None => self.sema.err(
-                        self.file,
-                        p.span,
-                        "a `_` prong needs a non-exhaustive enum operand",
-                    ),
-                },
+        (p.cases.iter())
+            .flat_map(|c| self.switch_case_ranges(c, p.span, tag_ty, env))
+            .collect()
+    }
+
+    pub(super) fn switch_case_ranges(
+        &mut self,
+        c: &SwitchCase,
+        span: Span,
+        tag_ty: TypeId,
+        env: &EvalEnv,
+    ) -> Vec<(i128, i128)> {
+        match c {
+            SwitchCase::Single(ce) => {
+                let Some(cv) =
+                    (self.sema).eval_comptime_expr(self.file, self.cid, env, *ce, Some(tag_ty))
+                else {
+                    return Vec::new();
+                };
+                let iv = match self.sema.coerce_comptime(self.file, span, cv, tag_ty).val {
+                    ComptimeVal::Int(v) => v,
+                    ComptimeVal::Error(e) => i128::from(e),
+                    ComptimeVal::Bool(b) => i128::from(b),
+                    _ => 0,
+                };
+                vec![(iv, iv)]
             }
+            SwitchCase::Range(lo_e, hi_e) => {
+                let a = (self.sema)
+                    .eval_comptime_int(self.file, self.cid, env, *lo_e)
+                    .unwrap_or(0);
+                let b = (self.sema)
+                    .eval_comptime_int(self.file, self.cid, env, *hi_e)
+                    .unwrap_or(a);
+                vec![(a, b)]
+            }
+            SwitchCase::Unnamed => match self.sema.types.unnamed_enum_ranges(tag_ty) {
+                Some(r) => r,
+                None => {
+                    let msg = "'_' prong only allowed when switching on non-exhaustive enums";
+                    self.sema.err(self.file, span, msg);
+                    Vec::new()
+                }
+            },
         }
-        ranges
     }
 
     /// Each value of an `inline` prong's ranges: the prong is analyzed once

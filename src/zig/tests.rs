@@ -6733,3 +6733,116 @@ pub fn main() u8 {
     let want = "type `u8` cannot represent integer value `300`";
     assert!(errs.iter().any(|e| e.message.contains(want)), "{errs:?}");
 }
+
+#[test]
+fn a_switch_handles_each_value_of_its_operand_once() {
+    run_zig_both(
+        r#"
+const E = enum(u8) { a, b, _ };
+const U = union(enum) { x: u8, y: void };
+fn tag(e: E) u8 {
+    return switch (e) {
+        .a => 1,
+        @as(E, @enumFromInt(7)) => 7,
+        _ => 9,
+        .b => 2,
+    };
+}
+fn byte(x: u8) u8 {
+    return switch (x) {
+        0...99 => 1,
+        100, 101 => 2,
+        102...255 => 3,
+    };
+}
+fn err(e: error{ A, B }) u8 {
+    return switch (e) {
+        error.A => 1,
+        error.B => 2,
+        else => unreachable,
+    };
+}
+pub fn main() u8 {
+    var e: E = @enumFromInt(7);
+    var u: U = .{ .x = 4 };
+    var b = true;
+    _ = .{ &e, &u, &b };
+    const k: u8 = switch (u) {
+        .x => |v| v,
+        .y => 0,
+    };
+    const t: u8 = switch (b) {
+        true => 1,
+        false => 0,
+    };
+    const name: u8 = switch (@TypeOf(e)) {
+        E => 1,
+        else => 0,
+    };
+    return tag(e) + tag(@enumFromInt(5)) + byte(101) + err(error.B) + k + t + name;
+}
+"#,
+        7 + 9 + 2 + 2 + 4 + 1 + 1,
+    );
+    for (body, want) in [
+        (
+            "const E = enum { a, b }; var e: E = .a; _ = &e; return switch (e) { .a => 1 };",
+            "unhandled enumeration value: 'b'",
+        ),
+        (
+            "var x: u8 = 0; _ = &x; return switch (x) { 0 => 1 };",
+            "switch must handle all possibilities",
+        ),
+        (
+            "var x = true; _ = &x; return switch (x) { true => 1 };",
+            "switch must handle all possibilities",
+        ),
+        (
+            "const E = enum { a }; var e: E = .a; _ = &e; return switch (e) { .a => 1, else => 2 };",
+            "unreachable else prong; all cases already handled",
+        ),
+        (
+            "var x: u8 = 0; _ = &x; return switch (x) { 0...255 => 1, else => 2 };",
+            "unreachable else prong; all cases already handled",
+        ),
+        (
+            "const E = enum(u8) { a, _ }; var e: E = .a; _ = &e; return switch (e) { .a => 1, _ => 2, else => 3 };",
+            "unreachable else prong; all explicit cases already handled",
+        ),
+        (
+            "const E = enum(u8) { a, _ }; var e: E = .a; _ = &e; return switch (e) { .a => 1 };",
+            "switch on non-exhaustive enum must include 'else' or '_' prong or both",
+        ),
+        (
+            "var x: u8 = 0; _ = &x; return switch (x) { 1, 2 => 1, 2 => 2, else => 3 };",
+            "duplicate switch value",
+        ),
+        (
+            "var e: error{ A, B } = error.A; _ = &e; return switch (e) { error.A => 1 };",
+            "unhandled error value: 'error.B'",
+        ),
+        (
+            "var e: error{A} = error.A; _ = &e; return switch (e) { error.A => 1, else => 2 };",
+            "unreachable else prong; all cases already handled",
+        ),
+        (
+            "const T = u8; return switch (T) { u8 => 1 };",
+            "else prong required when switching on type 'type'",
+        ),
+        (
+            "const U = union { a: u8 }; var u: U = .{ .a = 1 }; _ = &u; return switch (u) { .a => 1 };",
+            "switch on union with no attached enum",
+        ),
+        (
+            "var f: f32 = 1; _ = &f; return switch (f) { else => 1 };",
+            "invalid switch operand type 'f32'",
+        ),
+    ] {
+        let src = format!("pub fn main() u8 {{ {body} }}");
+        let errs = compile_errors(&src);
+        let found = errs
+            .iter()
+            .any(|e| e.message.contains(want) || e.notes.iter().any(|n| n.message.contains(want)));
+        assert!(found, "{src}: {errs:?}");
+    }
+}

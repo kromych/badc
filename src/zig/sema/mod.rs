@@ -7,6 +7,7 @@ pub mod builtins;
 pub mod comptime_val;
 pub mod eval;
 mod reify;
+mod switch_cover;
 mod type_info;
 
 use alloc::collections::{BTreeMap, BTreeSet};

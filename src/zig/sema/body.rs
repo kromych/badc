@@ -17,6 +17,7 @@ use super::bigint::BigInt;
 use super::comptime_val::*;
 use super::eval::{DeferItem, EvalEnv, LocalSlot, const_env};
 use super::{CALL_ARGS, DeclBinding, EvalSite, Sema};
+use core::cmp::Ordering;
 
 #[derive(Debug, Clone)]
 enum LocalEntry {
@@ -3265,6 +3266,23 @@ impl<'a> FnAnalyzer<'a> {
             (lv, rv)
         } else {
             let lv = self.check_expr(lhs_expr, None);
+            // A left operand analysis folded decides `and` and `or` as a
+            // comptime-known one does.
+            if matches!(op, BinaryOp::And | BinaryOp::Or)
+                && let Some(b) = known_bool(&lv)
+            {
+                let rest = if b == (op == BinaryOp::Or) {
+                    HirExpr {
+                        kind: HirExprKind::Bool(b),
+                        ty: TypeId::BOOL,
+                        span,
+                    }
+                } else {
+                    let rv = self.check_expr(rhs_expr, Some(TypeId::BOOL));
+                    self.coerce_hir(rv, TypeId::BOOL)
+                };
+                return after_effects(lv, rest);
+            }
             let is_cmp = matches!(
                 op,
                 BinaryOp::Eq
@@ -3560,8 +3578,6 @@ impl<'a> FnAnalyzer<'a> {
         bin(HirBinOp::Div, bytes, n)
     }
 
-    /// The result of comparing an integer with a constant outside the range
-    /// of its type, which Zig compares by value rather than coercing.
     /// `@errorCast`: error codes are global, so the operand keeps its bits
     /// under the result type, and an error becomes an error union's error.
     fn check_error_cast(&mut self, arg: ExprId, dst: Option<TypeId>, span: Span) -> HirExpr {
@@ -3704,31 +3720,30 @@ impl<'a> FnAnalyzer<'a> {
         None
     }
 
+    /// The result of comparing an integer with a constant that every value
+    /// of the integer's type gives: Zig compares by value, so a constant
+    /// outside the type's range, or at its bound, decides the result.
     fn cmp_out_of_range(&self, op: HirBinOp, l: &HirExpr, r: &HirExpr) -> Option<bool> {
-        let (c, c_ty, other_ty, c_left) = match (&l.kind, &r.kind) {
-            (HirExprKind::Int(c), _) if l.ty != r.ty => (*c, l.ty, r.ty, true),
-            (_, HirExprKind::Int(c)) if l.ty != r.ty => (*c, r.ty, l.ty, false),
+        let (c, c_ty, other_ty, c_left) = match (literal_val(&l.kind), literal_val(&r.kind)) {
+            (Some(c), None) => (c, l.ty, r.ty, true),
+            (None, Some(c)) => (c, r.ty, l.ty, false),
             _ => return None,
         };
         let types = &self.sema.types;
-        if types.int_info(other_ty).is_none() || self.sema.int_value_fits(c, c_ty, other_ty) {
-            return None;
-        }
-        let above = c >= 0 || types.int_info(c_ty) == Some((false, 128));
-        // Whether the constant is the greater operand.
-        let c_greater = above;
-        let left_greater = c_greater == c_left;
-        Some(match op {
-            HirBinOp::Eq => false,
-            HirBinOp::Ne => true,
-            HirBinOp::Lt | HirBinOp::Le => !left_greater,
-            HirBinOp::Gt | HirBinOp::Ge => left_greater,
+        let (signed, bits) = types.int_info(other_ty)?;
+        let c = int_value(types, &c, c_ty)?;
+        let holds: fn(Ordering) -> bool = match op {
+            HirBinOp::Eq => |o| o.is_eq(),
+            HirBinOp::Ne => |o| o.is_ne(),
+            HirBinOp::Lt => |o| o.is_lt(),
+            HirBinOp::Le => |o| o.is_le(),
+            HirBinOp::Gt => |o| o.is_gt(),
+            HirBinOp::Ge => |o| o.is_ge(),
             _ => return None,
-        })
+        };
+        cmp_known_over_type(&c, c_left, signed, bits, holds)
     }
 
-    /// `try inner`. The operand has no result type, but in `try .f(...)` the
-    /// decl literal `.f` is looked up in the result type, as in Zig.
     /// Reports the operand `e` of `try` or `catch`, which is not an error
     /// union, unless its analysis reported an error since `diags`.
     fn expect_error_union(&mut self, e: &HirExpr, diags: usize) {
@@ -3741,6 +3756,8 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
+    /// `try inner`. The operand has no result type, but in `try .f(...)` the
+    /// decl literal `.f` is looked up in the result type, as in Zig.
     fn check_try(&mut self, inner_expr: ExprId, target_ty: Option<TypeId>, span: Span) -> HirExpr {
         let decl_call = match &self.sema.files[self.file.0 as usize]
             .ast
@@ -6314,14 +6331,15 @@ impl<'a> FnAnalyzer<'a> {
         let cond = self.check_expr(cond_expr, None);
         // A condition analysis folded, such as an `and` its comptime-known
         // left operand decides, selects one branch.
-        if let HirExprKind::Bool(taken) = cond.kind {
-            return if taken {
+        if let Some(taken) = known_bool(&cond) {
+            let branch = if taken {
                 self.check_expr(then_expr, target_ty)
             } else if let Some(ee) = else_expr {
                 self.check_expr(ee, target_ty)
             } else {
                 self.void_expr(span)
             };
+            return after_effects(cond, branch);
         }
         // A C pointer's payload is the pointer, known not null.
         let c_ptr = capture.is_some() && self.sema.types.is_c_ptr(cond.ty);
@@ -10969,6 +10987,36 @@ impl<'a> FnAnalyzer<'a> {
             self.sema.err_coercion(self.file, span, expr.ty, dst_ty);
         }
         expr
+    }
+}
+
+/// The value of the `bool` condition `e` when analysis folded it: a literal,
+/// or a block that evaluates operands for their effects and yields one.
+fn known_bool(e: &HirExpr) -> Option<bool> {
+    match &e.kind {
+        HirExprKind::Bool(b) => Some(*b),
+        HirExprKind::Block(b) if b.label.is_none() => known_bool(b.result.as_deref()?),
+        _ => None,
+    }
+}
+
+/// `value` after the effects of the folded condition `cond`.
+fn after_effects(cond: HirExpr, value: HirExpr) -> HirExpr {
+    if matches!(cond.kind, HirExprKind::Bool(_)) {
+        return value;
+    }
+    let (ty, span) = (value.ty, value.span);
+    let block = HirBlock {
+        label: None,
+        stmts: vec![HirStmt::Expr(cond)],
+        result: Some(Box::new(value)),
+        ty,
+        span,
+    };
+    HirExpr {
+        kind: HirExprKind::Block(block),
+        ty,
+        span,
     }
 }
 

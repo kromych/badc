@@ -1003,6 +1003,42 @@ pub fn int_value(types: &TypeTable, val: &ComptimeVal, ty: TypeId) -> Option<Big
     }
 }
 
+/// The result of comparing the integer `c` with a value of the integer
+/// type (`signed`, `bits`), when every value of the type gives the same one,
+/// as Zig's `compareIntsOnlyPossibleResult` decides it. `holds` maps the
+/// order of the left operand to the right one to the result; `c_left`
+/// puts `c` on the left.
+pub fn cmp_known_over_type(
+    c: &BigInt,
+    c_left: bool,
+    signed: bool,
+    bits: u16,
+    holds: impl Fn(Ordering) -> bool,
+) -> Option<bool> {
+    let (zero, one) = (BigInt::from_i128(0), BigInt::from_i128(1));
+    let (min, max) = match (signed, bits) {
+        (_, 0) => (zero.clone(), zero),
+        (true, b) => {
+            let half = one.shl(u64::from(b) - 1);
+            (half.neg(), half.sub(&one))
+        }
+        (false, b) => (zero, one.shl(u64::from(b)).sub(&one)),
+    };
+    // The orders of `c` to the type's values: above those below it, equal
+    // to itself in range, below those above it.
+    let orders = [
+        (min < *c, Ordering::Greater),
+        (min <= *c && *c <= max, Ordering::Equal),
+        (*c < max, Ordering::Less),
+    ];
+    let mut results = orders
+        .into_iter()
+        .filter(|&(seen, _)| seen)
+        .map(|(_, o)| holds(if c_left { o } else { o.reverse() }));
+    let first = results.next()?;
+    results.all(|r| r == first).then_some(first)
+}
+
 /// `v` reduced to `bits` bits, two's complement when `signed`.
 pub fn wrap_big(v: &BigInt, signed: bool, bits: u16) -> BigInt {
     let m = BigInt::from_i128(1).shl(u64::from(bits));

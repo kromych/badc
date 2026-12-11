@@ -4768,6 +4768,53 @@ pub fn main() u8 {
     );
 }
 
+/// A comparison that every value of the integer operand's type decides is
+/// comptime-known: the branch it rules out is not analyzed, and the operands
+/// are still evaluated.
+#[test]
+fn a_comparison_the_operand_type_decides_is_comptime_known() {
+    run_zig_both(
+        r#"
+var g: u8 = 0;
+fn f() u8 {
+    g += 1;
+    return g;
+}
+fn pick(comptime T: type, x: T) T {
+    if (x == -1) return -1;
+    return x;
+}
+fn nonneg(x: u8) u8 {
+    if (x < 0) @compileError("unsigned");
+    return x;
+}
+fn one(comptime T: type, x: T) ?u8 {
+    if (x == 0) return null;
+    const y = x - 1;
+    _ = y;
+    return 1;
+}
+pub fn main() u8 {
+    var v: u8 = 3;
+    var z: u0 = 0;
+    var s: i8 = -5;
+    _ = .{ &v, &z, &s };
+    var r: u8 = 0;
+    if (pick(u8, v) != 3 or pick(i8, s) != -5 or nonneg(v) != 3) r |= 1;
+    if (one(u0, z) != null) r |= 2;
+    if (f() == 300) r |= 4;
+    if (f() != 300 and g == 2) {} else r |= 8;
+    if (v >= 0 and v <= 255) {} else r |= 16;
+    if (s < -128 or s > 127) r |= 32;
+    const k = f() > 255 or f() == 4;
+    if (!k or g != 4) r |= 64;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

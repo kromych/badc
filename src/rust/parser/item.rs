@@ -1,0 +1,1855 @@
+//! Item-level parsing: `fn`, `struct`, `enum`, `union`, `type`, `const`,
+//! `static`, `extern`, `impl`, `mod`, `use`, `macro_rules!`, and top-level
+//! macro invocations.
+
+use alloc::boxed::Box;
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use super::Parser;
+use crate::rust::ast::*;
+use crate::rust::diag::{Phase, RustError};
+use crate::rust::macros;
+use crate::rust::span::Span;
+use crate::rust::token::{Delim, Kw, TokenKind};
+
+impl<'a> Parser<'a> {
+    pub(crate) fn parse_crate(&mut self) -> Result<Crate, Vec<RustError>> {
+        let attrs = match self.parse_inner_attrs() {
+            Ok(a) => a,
+            Err(e) => return Err(alloc::vec![e]),
+        };
+        if !self.cfg.attrs_enabled(&attrs) {
+            return Ok(Crate {
+                attrs,
+                items: Vec::new(),
+            });
+        }
+        let mut items = Vec::new();
+        while !self.at_eof() {
+            match self.parse_items_or_macro() {
+                Ok(mut more) => items.append(&mut more),
+                Err(e) => {
+                    self.errors.push(e);
+                    break;
+                }
+            }
+        }
+        if !self.errors.is_empty() {
+            return Err(core::mem::take(&mut self.errors));
+        }
+        Ok(Crate { attrs, items })
+    }
+
+    /// Parse one item, or a macro invocation expanding to zero or more items.
+    pub(crate) fn parse_items_or_macro(&mut self) -> Result<Vec<Item>, RustError> {
+        let attrs = self.parse_outer_attrs()?;
+        self.parse_items_with_attrs(attrs)
+    }
+
+    pub(crate) fn parse_items_with_attrs(
+        &mut self,
+        attrs: Vec<Attr>,
+    ) -> Result<Vec<Item>, RustError> {
+        let start = self.cur().span;
+        let vis = self.parse_vis()?;
+
+        // `macro_rules! name { ... }`
+        if matches!(&self.cur().kind, TokenKind::Ident(s) if s == "macro_rules")
+            && self.peek(1).kind == TokenKind::Bang
+        {
+            self.bump();
+            self.bump();
+            let (name, _) = self.expect_ident()?;
+            let (delim, body_toks, body_span) = self.parse_delim_group()?;
+            if delim != Delim::Brace {
+                self.expect(&TokenKind::Semi)?;
+            }
+            let full_span = start.merge(body_span);
+            let mut def = macros::parse_macro_rules_body(name, &body_toks, full_span)?;
+            def.origin_crate = self.crate_name.map(String::from);
+            def.local_inner_macros = attrs.iter().any(|a| {
+                a.path.last().map(String::as_str) == Some("macro_export")
+                    && matches!(
+                        &a.args,
+                        AttrArgs::List(items)
+                            if items.iter().any(|m| matches!(m, AttrMeta::Word(w) if w == "local_inner_macros"))
+                    )
+            });
+            if self.cfg.attrs_enabled(&attrs) {
+                let is_exported = attrs
+                    .iter()
+                    .any(|a| a.path.last().map(String::as_str) == Some("macro_export"));
+                self.define_macro(def.clone());
+                if is_exported {
+                    self.exported_macros.insert(def.name.clone(), def.clone());
+                }
+                return Ok(alloc::vec![Item {
+                    attrs,
+                    vis,
+                    kind: ItemKind::MacroDef(def),
+                    span: full_span,
+                }]);
+            }
+            return Ok(Vec::new());
+        }
+
+        // Top-level macro invocation: `ident!(...)` or path-qualified `a::b::mac!{...}`.
+        if self.is_path_start() {
+            let save = self.pos;
+            if let Ok((segs, mspan)) = self.parse_simple_path()
+                && self.at(&TokenKind::Bang)
+            {
+                self.bump(); // `!`
+                let (delim, arg_toks, grp_span) = self.parse_delim_group()?;
+                if delim != Delim::Brace {
+                    let _ = self.eat(&TokenKind::Semi);
+                }
+                let full_span = mspan.merge(grp_span);
+                if self.skip_macros || !self.cfg.attrs_enabled(&attrs) {
+                    return Ok(Vec::new());
+                }
+                let mname = segs.last().map(String::as_str).unwrap_or("");
+                if Self::is_builtin_macro_path(&segs) && mname == "compile_error" {
+                    let _ = self.eval_builtin_macro_expr(mname, arg_toks, full_span)?;
+                    return Ok(Vec::new());
+                }
+                if Self::is_builtin_macro_path(&segs) && mname == "thread_local" {
+                    return self.expand_thread_local_macro(arg_toks, full_span);
+                }
+                if Self::is_builtin_macro_path(&segs) && mname == "include" {
+                    let mut path_sub = self.sub_parser(arg_toks, self.macro_depth + 1);
+                    let path_expr = path_sub.parse_expr()?;
+                    let path_str = match path_expr.kind {
+                        ExprKind::StrLit(s) => s,
+                        _ => {
+                            return Err(RustError::new(
+                                Phase::Macro,
+                                full_span,
+                                "include! argument must evaluate to a string literal",
+                            ));
+                        }
+                    };
+                    let Some((inc_display, inc_src)) =
+                        self.file_loader.and_then(|loader| loader(&path_str))
+                    else {
+                        return Err(RustError::new(
+                            Phase::Macro,
+                            full_span,
+                            format!("cannot include file `{path_str}`"),
+                        ));
+                    };
+                    return self.parse_included_items(&inc_display, &inc_src);
+                }
+                if let Some(def) = self.lookup_macro_path(&segs) {
+                    let expanded = self.expand_user_macro(&def, &arg_toks, full_span)?;
+                    let mut sub = self.sub_parser_for_macro(expanded, &def);
+                    let mut items = Vec::new();
+                    while !sub.at_eof() {
+                        items.extend(sub.parse_items_or_macro()?);
+                    }
+                    // Propagate any macros defined or exported by the expansion into the current scope.
+                    if let Some(sub_scope) = sub.macros.last() {
+                        for v in sub_scope.values() {
+                            self.define_macro(v.clone());
+                        }
+                    }
+                    for (k, v) in sub.exported_macros {
+                        self.exported_macros.insert(k, v);
+                    }
+                    return Ok(items);
+                }
+                if mname == "bitflags" {
+                    return self.expand_bitflags_macro(arg_toks, full_span);
+                }
+                return Err(RustError::new(
+                    Phase::Macro,
+                    full_span,
+                    format!("unknown macro `{}!`", segs.join("::")),
+                ));
+            }
+            self.pos = save;
+        }
+
+        let enabled = !self.skip_macros && self.cfg.attrs_enabled(&attrs);
+        let prev_skip = self.skip_macros;
+        if !enabled {
+            self.skip_macros = true;
+        }
+        let item_res = self.parse_item_after_vis(attrs, vis, start);
+        self.skip_macros = prev_skip;
+        let item = item_res?;
+        if !enabled {
+            return Ok(Vec::new());
+        }
+        if let ItemKind::Use(tree) = &item.kind {
+            self.import_use_macros(tree, item.vis == Vis::Pub);
+        } else if let ItemKind::ExternCrate { name, alias } = &item.kind {
+            if let Some(al) = alias {
+                self.crate_aliases.insert(al.clone(), name.clone());
+            }
+            if has_attr(&item.attrs, "macro_use")
+                && let Some(ext) = self.extern_macros
+                && let Some(crate_macros) = ext.get(name)
+            {
+                for def in crate_macros.values() {
+                    self.define_macro(def.clone());
+                }
+            }
+        }
+        if let Some(expanded) = self.try_expand_bitfield_struct(&item)? {
+            return Ok(expanded);
+        }
+        Ok(alloc::vec![item])
+    }
+
+    pub(crate) fn parse_item(&mut self) -> Result<Item, RustError> {
+        let attrs = self.parse_outer_attrs()?;
+        let start = self.cur().span;
+        let vis = self.parse_vis()?;
+        self.parse_item_after_vis(attrs, vis, start)
+    }
+
+    fn parse_item_after_vis(
+        &mut self,
+        attrs: Vec<Attr>,
+        vis: Vis,
+        start: Span,
+    ) -> Result<Item, RustError> {
+        if self.at_kw(Kw::Struct) {
+            let decl = self.parse_struct_decl()?;
+            let span = start.merge(decl.span);
+            return Ok(Item {
+                attrs,
+                vis,
+                kind: ItemKind::Struct(decl),
+                span,
+            });
+        }
+        if self.at_kw(Kw::Enum) {
+            let decl = self.parse_enum_decl()?;
+            let span = start.merge(decl.span);
+            return Ok(Item {
+                attrs,
+                vis,
+                kind: ItemKind::Enum(decl),
+                span,
+            });
+        }
+        if matches!(&self.cur().kind, TokenKind::Ident(s) if s == "union")
+            && matches!(self.peek(1).kind, TokenKind::Ident(_))
+        {
+            let decl = self.parse_union_decl()?;
+            let span = start.merge(decl.span);
+            return Ok(Item {
+                attrs,
+                vis,
+                kind: ItemKind::Union(decl),
+                span,
+            });
+        }
+        if self.at_kw(Kw::Type) {
+            self.bump();
+            let (name, _) = self.expect_ident()?;
+            let mut generics = self.parse_generic_params()?;
+            self.parse_where_clause(&mut generics)?;
+            self.expect(&TokenKind::Eq)?;
+            let ty = self.parse_type()?;
+            let end = self.expect(&TokenKind::Semi)?;
+            return Ok(Item {
+                attrs,
+                vis,
+                kind: ItemKind::TypeAlias { name, generics, ty },
+                span: start.merge(end),
+            });
+        }
+        if self.at_kw(Kw::Static) {
+            let decl = self.parse_static_decl(false)?;
+            let span = start.merge(decl.span);
+            return Ok(Item {
+                attrs,
+                vis,
+                kind: ItemKind::Static(decl),
+                span,
+            });
+        }
+        if self.at_kw(Kw::Const) && !self.is_fn_start() {
+            let decl = self.parse_const_decl()?;
+            let span = start.merge(decl.span);
+            return Ok(Item {
+                attrs,
+                vis,
+                kind: ItemKind::Const(decl),
+                span,
+            });
+        }
+        if self.at_kw(Kw::Trait)
+            || (self.at_kw(Kw::Unsafe) && self.peek(1).kind == TokenKind::Kw(Kw::Trait))
+        {
+            let _ = self.eat_kw(Kw::Unsafe);
+            let decl = self.parse_trait_decl()?;
+            let span = start.merge(decl.span);
+            return Ok(Item {
+                attrs,
+                vis,
+                kind: ItemKind::Trait(decl),
+                span,
+            });
+        }
+        if self.at_kw(Kw::Impl)
+            || (self.at_kw(Kw::Unsafe) && self.peek(1).kind == TokenKind::Kw(Kw::Impl))
+        {
+            let _ = self.eat_kw(Kw::Unsafe);
+            let decl = self.parse_impl_block()?;
+            let span = start.merge(decl.span);
+            return Ok(Item {
+                attrs,
+                vis,
+                kind: ItemKind::Impl(decl),
+                span,
+            });
+        }
+        if self.at_kw(Kw::Extern) && self.peek(1).kind == TokenKind::Kw(Kw::Crate) {
+            self.bump(); // extern
+            self.bump(); // crate
+            let name = if self.eat_kw(Kw::SelfLower) {
+                String::from("self")
+            } else {
+                self.expect_ident()?.0
+            };
+            let alias = if self.eat_kw(Kw::As) {
+                let (a, _) = self.expect_ident()?;
+                Some(a)
+            } else {
+                None
+            };
+            let end = self.expect(&TokenKind::Semi)?;
+            return Ok(Item {
+                attrs,
+                vis,
+                kind: ItemKind::ExternCrate { name, alias },
+                span: start.merge(end),
+            });
+        }
+        if self.at_kw(Kw::Mod) {
+            return self.parse_mod_item(attrs, vis, start);
+        }
+        if self.at_kw(Kw::Use) {
+            self.bump();
+            let tree = self.parse_use_tree()?;
+            let end = self.expect(&TokenKind::Semi)?;
+            return Ok(Item {
+                attrs,
+                vis,
+                kind: ItemKind::Use(tree),
+                span: start.merge(end),
+            });
+        }
+        // `extern ["C"] { ... }` block (including Edition 2024 `unsafe extern "C" { ... }`).
+        if self.is_extern_block_start() {
+            let block = self.parse_extern_block()?;
+            let span = start.merge(block.span);
+            return Ok(Item {
+                attrs,
+                vis,
+                kind: ItemKind::ExternBlock(block),
+                span,
+            });
+        }
+        // Function declaration: `[const] [unsafe] [extern ["C"]] fn ...`
+        if self.is_fn_start() {
+            let decl = self.parse_fn_decl(false)?;
+            let span = start.merge(decl.span);
+            return Ok(Item {
+                attrs,
+                vis,
+                kind: ItemKind::Fn(decl),
+                span,
+            });
+        }
+
+        Err(RustError::new(
+            Phase::Parse,
+            self.cur().span,
+            format!(
+                "expected item, found `{}`",
+                self.cur().kind.to_source_string()
+            ),
+        ))
+    }
+
+    fn is_extern_block_start(&self) -> bool {
+        let mut idx = 0;
+        if self.peek(idx).kind == TokenKind::Kw(Kw::Unsafe) {
+            idx += 1;
+        }
+        if self.peek(idx).kind != TokenKind::Kw(Kw::Extern) {
+            return false;
+        }
+        idx += 1;
+        if matches!(
+            self.peek(idx).kind,
+            TokenKind::StrLit(_) | TokenKind::RawStrLit(_, _)
+        ) {
+            idx += 1;
+        }
+        self.peek(idx).kind == TokenKind::LBrace
+    }
+
+    fn is_fn_start(&self) -> bool {
+        let mut idx = 0;
+        if self.peek(idx).kind == TokenKind::Kw(Kw::Const) {
+            idx += 1;
+        }
+        if matches!(&self.peek(idx).kind, TokenKind::Ident(s) if s == "async") {
+            idx += 1;
+        }
+        if self.peek(idx).kind == TokenKind::Kw(Kw::Unsafe) {
+            idx += 1;
+        }
+        if self.peek(idx).kind == TokenKind::Kw(Kw::Extern) {
+            idx += 1;
+            if matches!(
+                self.peek(idx).kind,
+                TokenKind::StrLit(_) | TokenKind::RawStrLit(_, _)
+            ) {
+                idx += 1;
+            }
+        }
+        self.peek(idx).kind == TokenKind::Kw(Kw::Fn)
+    }
+
+    fn parse_fn_decl(&mut self, is_extern_item: bool) -> Result<FnDecl, RustError> {
+        let start = self.cur().span;
+        let is_const = self.eat_kw(Kw::Const);
+        let is_async = if matches!(&self.cur().kind, TokenKind::Ident(s) if s == "async") {
+            self.bump();
+            true
+        } else {
+            false
+        };
+        let is_unsafe = self.eat_kw(Kw::Unsafe);
+        let abi = if self.eat_kw(Kw::Extern) {
+            if let TokenKind::StrLit(s) | TokenKind::RawStrLit(s, _) = &self.cur().kind {
+                let a = s.clone();
+                self.bump();
+                Some(a)
+            } else {
+                Some(String::from("C"))
+            }
+        } else {
+            None
+        };
+        self.expect_kw(Kw::Fn)?;
+        let (name, _) = self.expect_ident()?;
+        let mut generics = self.parse_generic_params()?;
+        self.expect(&TokenKind::LParen)?;
+
+        let mut params = Vec::new();
+        let mut is_variadic = false;
+        let mut impl_param_idx = 0usize;
+        while !self.at(&TokenKind::RParen) && !self.at_eof() {
+            let pattrs = self.parse_outer_attrs()?;
+            let param_enabled = self.cfg.attrs_enabled(&pattrs);
+            let prev_skip = self.skip_macros;
+            if !param_enabled {
+                self.skip_macros = true;
+            }
+            if self.eat(&TokenKind::DotDotDot) {
+                self.skip_macros = prev_skip;
+                is_variadic = true;
+                break;
+            }
+            let pspan = self.cur().span;
+            // Self receiver: `self`, `mut self`, `&self`, `&mut self`.
+            if params.is_empty() && self.is_self_param() {
+                let is_ref = self.eat(&TokenKind::And);
+                if is_ref && matches!(self.cur().kind, TokenKind::Lifetime(_)) {
+                    self.bump();
+                }
+                let is_mut = self.eat_kw(Kw::Mut);
+                let sp = self.expect_kw(Kw::SelfLower)?;
+                self.skip_macros = prev_skip;
+                if param_enabled {
+                    params.push(FnParam::SelfParam {
+                        is_ref,
+                        is_mut,
+                        span: pspan.merge(sp),
+                    });
+                }
+            } else if params.is_empty() && self.is_typed_self_param() {
+                let is_mut = self.eat_kw(Kw::Mut);
+                let sp = self.expect_kw(Kw::SelfLower)?;
+                self.expect(&TokenKind::Colon)?;
+                let raw_ty = self.parse_type();
+                self.skip_macros = prev_skip;
+                let raw_ty = raw_ty?;
+                let end = raw_ty.span;
+                if param_enabled {
+                    let ty = desugar_arg_impl_trait(raw_ty, &mut generics, &mut impl_param_idx);
+                    params.push(FnParam::Typed {
+                        pat: Pat {
+                            kind: PatKind::Ident {
+                                is_mut,
+                                by_ref: false,
+                                name: String::from("self"),
+                                subpat: None,
+                            },
+                            span: pspan.merge(sp),
+                        },
+                        ty,
+                        span: pspan.merge(end),
+                    });
+                }
+            } else {
+                let pat = self.parse_pat();
+                let pat = match pat {
+                    Ok(p) => p,
+                    Err(e) => {
+                        self.skip_macros = prev_skip;
+                        return Err(e);
+                    }
+                };
+                if let Err(e) = self.expect(&TokenKind::Colon) {
+                    self.skip_macros = prev_skip;
+                    return Err(e);
+                }
+                if self.eat(&TokenKind::DotDotDot) {
+                    self.skip_macros = prev_skip;
+                    is_variadic = true;
+                    let _ = self.eat(&TokenKind::Comma);
+                    break;
+                }
+                let raw_ty = self.parse_type();
+                self.skip_macros = prev_skip;
+                let raw_ty = raw_ty?;
+                let end = raw_ty.span;
+                if param_enabled {
+                    // Desugar argument-position `impl Fn(...)` and `impl Trait` (including inside `&mut impl Write`).
+                    let ty = desugar_arg_impl_trait(raw_ty, &mut generics, &mut impl_param_idx);
+                    params.push(FnParam::Typed {
+                        pat,
+                        ty,
+                        span: pspan.merge(end),
+                    });
+                }
+            }
+            if !self.eat(&TokenKind::Comma) {
+                break;
+            }
+        }
+        self.expect(&TokenKind::RParen)?;
+        let ret = if self.eat(&TokenKind::Arrow) {
+            Some(self.parse_type()?)
+        } else {
+            None
+        };
+        self.parse_where_clause(&mut generics)?;
+        let (body, end) = if is_extern_item || self.at(&TokenKind::Semi) {
+            let end = self.expect(&TokenKind::Semi)?;
+            (None, end)
+        } else {
+            let blk = self.parse_block()?;
+            let end = blk.span;
+            (Some(blk), end)
+        };
+        let (body, ret) = if is_async {
+            let fut_ret = Some(TypeExpr {
+                kind: TypeExprKind::ImplTrait(alloc::vec![alloc::vec![
+                    String::from("core"),
+                    String::from("future"),
+                    String::from("Future"),
+                ]]),
+                span: start.merge(end),
+            });
+            let wrapped_body = body.map(|blk| {
+                let bsp = blk.span;
+                let inner_expr = Expr {
+                    kind: ExprKind::Block {
+                        label: None,
+                        block: blk,
+                        is_unsafe: false,
+                    },
+                    span: bsp,
+                };
+                let clos = Expr {
+                    kind: ExprKind::Closure {
+                        is_move: true,
+                        params: Vec::new(),
+                        ret: ret.map(Box::new),
+                        body: Box::new(inner_expr),
+                    },
+                    span: bsp,
+                };
+                let lazy_call = Expr {
+                    kind: ExprKind::Call {
+                        callee: Box::new(Expr {
+                            kind: ExprKind::Path {
+                                segs: alloc::vec![
+                                    String::new(),
+                                    String::from("core"),
+                                    String::from("future"),
+                                    String::from("__lazy"),
+                                ],
+                                parent_ty_args: Vec::new(),
+                                ty_args: Vec::new(),
+                            },
+                            span: bsp,
+                        }),
+                        args: alloc::vec![clos],
+                    },
+                    span: bsp,
+                };
+                Block {
+                    stmts: Vec::new(),
+                    tail: Some(Box::new(lazy_call)),
+                    span: bsp,
+                }
+            });
+            (wrapped_body, fut_ret)
+        } else {
+            (body, ret)
+        };
+        Ok(FnDecl {
+            name,
+            generics,
+            is_unsafe,
+            is_const,
+            abi,
+            params,
+            is_variadic,
+            ret,
+            body,
+            span: start.merge(end),
+        })
+    }
+
+    fn is_self_param(&self) -> bool {
+        let mut idx = 0;
+        if self.peek(idx).kind == TokenKind::And {
+            idx += 1;
+            if matches!(self.peek(idx).kind, TokenKind::Lifetime(_)) {
+                idx += 1;
+            }
+        }
+        if self.peek(idx).kind == TokenKind::Kw(Kw::Mut) {
+            idx += 1;
+        }
+        self.peek(idx).kind == TokenKind::Kw(Kw::SelfLower)
+            && self.peek(idx + 1).kind != TokenKind::Colon
+    }
+
+    fn is_typed_self_param(&self) -> bool {
+        let mut idx = 0;
+        if self.peek(idx).kind == TokenKind::Kw(Kw::Mut) {
+            idx += 1;
+        }
+        self.peek(idx).kind == TokenKind::Kw(Kw::SelfLower)
+            && self.peek(idx + 1).kind == TokenKind::Colon
+    }
+
+    fn parse_struct_decl(&mut self) -> Result<StructDecl, RustError> {
+        let start = self.expect_kw(Kw::Struct)?;
+        let (name, _) = self.expect_ident()?;
+        let mut generics = self.parse_generic_params()?;
+        let (kind, end) = if self.at(&TokenKind::LParen) {
+            let (fields, _) = self.parse_tuple_fields()?;
+            self.parse_where_clause(&mut generics)?;
+            let end = self.expect(&TokenKind::Semi)?;
+            (StructKind::Tuple(fields), end)
+        } else {
+            self.parse_where_clause(&mut generics)?;
+            if self.at(&TokenKind::LBrace) {
+                let (fields, end) = self.parse_named_fields()?;
+                (StructKind::Named(fields), end)
+            } else {
+                let end = self.expect(&TokenKind::Semi)?;
+                (StructKind::Unit, end)
+            }
+        };
+        Ok(StructDecl {
+            name,
+            generics,
+            kind,
+            span: start.merge(end),
+        })
+    }
+
+    fn parse_named_fields(&mut self) -> Result<(Vec<FieldDecl>, Span), RustError> {
+        self.expect(&TokenKind::LBrace)?;
+        let mut fields = Vec::new();
+        while !self.at(&TokenKind::RBrace) && !self.at_eof() {
+            let attrs = self.parse_outer_attrs()?;
+            let fstart = self.cur().span;
+            let vis = self.parse_vis()?;
+            let (name, _) = self.expect_ident()?;
+            self.expect(&TokenKind::Colon)?;
+            let ty = self.parse_type()?;
+            let fend = ty.span;
+            if self.cfg.attrs_enabled(&attrs) {
+                fields.push(FieldDecl {
+                    attrs,
+                    vis,
+                    name,
+                    ty,
+                    span: fstart.merge(fend),
+                });
+            }
+            if !self.eat(&TokenKind::Comma) {
+                break;
+            }
+        }
+        let end = self.expect(&TokenKind::RBrace)?;
+        Ok((fields, end))
+    }
+
+    fn parse_tuple_fields(&mut self) -> Result<(Vec<TupleFieldDecl>, Span), RustError> {
+        self.expect(&TokenKind::LParen)?;
+        let mut fields = Vec::new();
+        while !self.at(&TokenKind::RParen) && !self.at_eof() {
+            let attrs = self.parse_outer_attrs()?;
+            let fstart = self.cur().span;
+            let vis = self.parse_vis()?;
+            let ty = self.parse_type()?;
+            let fend = ty.span;
+            if self.cfg.attrs_enabled(&attrs) {
+                fields.push(TupleFieldDecl {
+                    vis,
+                    ty,
+                    span: fstart.merge(fend),
+                });
+            }
+            if !self.eat(&TokenKind::Comma) {
+                break;
+            }
+        }
+        let end = self.expect(&TokenKind::RParen)?;
+        Ok((fields, end))
+    }
+
+    fn parse_enum_decl(&mut self) -> Result<EnumDecl, RustError> {
+        let start = self.expect_kw(Kw::Enum)?;
+        let (name, _) = self.expect_ident()?;
+        let mut generics = self.parse_generic_params()?;
+        self.parse_where_clause(&mut generics)?;
+        self.expect(&TokenKind::LBrace)?;
+        let mut variants = Vec::new();
+        while !self.at(&TokenKind::RBrace) && !self.at_eof() {
+            let attrs = self.parse_outer_attrs()?;
+            let vstart = self.cur().span;
+            let (vname, mut vend) = self.expect_ident()?;
+            let kind = if self.at(&TokenKind::LBrace) {
+                let (fields, end) = self.parse_named_fields()?;
+                vend = end;
+                StructKind::Named(fields)
+            } else if self.at(&TokenKind::LParen) {
+                let (fields, end) = self.parse_tuple_fields()?;
+                vend = end;
+                StructKind::Tuple(fields)
+            } else {
+                StructKind::Unit
+            };
+            let discriminant = if self.eat(&TokenKind::Eq) {
+                let e = self.parse_expr()?;
+                vend = e.span;
+                Some(e)
+            } else {
+                None
+            };
+            if self.cfg.attrs_enabled(&attrs) {
+                let is_default = attrs
+                    .iter()
+                    .any(|a| a.path.last().map(String::as_str) == Some("default"));
+                variants.push(VariantDecl {
+                    name: vname,
+                    kind,
+                    discriminant,
+                    is_default,
+                    span: vstart.merge(vend),
+                });
+            }
+            if !self.eat(&TokenKind::Comma) {
+                break;
+            }
+        }
+        let end = self.expect(&TokenKind::RBrace)?;
+        Ok(EnumDecl {
+            name,
+            generics,
+            variants,
+            span: start.merge(end),
+        })
+    }
+
+    fn parse_union_decl(&mut self) -> Result<UnionDecl, RustError> {
+        let start = self.bump().span; // contextual keyword `union`
+        let (name, _) = self.expect_ident()?;
+        let mut generics = self.parse_generic_params()?;
+        self.parse_where_clause(&mut generics)?;
+        let (fields, end) = self.parse_named_fields()?;
+        Ok(UnionDecl {
+            name,
+            generics,
+            fields,
+            span: start.merge(end),
+        })
+    }
+
+    fn parse_const_decl(&mut self) -> Result<ConstDecl, RustError> {
+        let start = self.expect_kw(Kw::Const)?;
+        let (name, _) = self.expect_ident()?;
+        self.expect(&TokenKind::Colon)?;
+        let ty = self.parse_type()?;
+        self.expect(&TokenKind::Eq)?;
+        let init = self.parse_expr()?;
+        let end = self.expect(&TokenKind::Semi)?;
+        Ok(ConstDecl {
+            name,
+            ty,
+            init,
+            span: start.merge(end),
+        })
+    }
+
+    fn parse_static_decl(&mut self, is_extern_item: bool) -> Result<StaticDecl, RustError> {
+        let start = self.expect_kw(Kw::Static)?;
+        let is_mut = self.eat_kw(Kw::Mut);
+        let (name, _) = self.expect_ident()?;
+        self.expect(&TokenKind::Colon)?;
+        let ty = self.parse_type()?;
+        let init = if is_extern_item {
+            None
+        } else {
+            self.expect(&TokenKind::Eq)?;
+            Some(self.parse_expr()?)
+        };
+        let end = self.expect(&TokenKind::Semi)?;
+        Ok(StaticDecl {
+            name,
+            is_mut,
+            ty,
+            init,
+            span: start.merge(end),
+        })
+    }
+
+    fn parse_extern_block(&mut self) -> Result<ExternBlock, RustError> {
+        let start = self.cur().span;
+        let _ = self.eat_kw(Kw::Unsafe);
+        self.expect_kw(Kw::Extern)?;
+        let abi = if let TokenKind::StrLit(s) | TokenKind::RawStrLit(s, _) = &self.cur().kind {
+            let a = s.clone();
+            self.bump();
+            Some(a)
+        } else {
+            Some(String::from("C"))
+        };
+        self.expect(&TokenKind::LBrace)?;
+        let _ = self.parse_inner_attrs()?;
+        let mut items = Vec::new();
+        while !self.at(&TokenKind::RBrace) && !self.at_eof() {
+            let attrs = self.parse_outer_attrs()?;
+            let istart = self.cur().span;
+            let vis = self.parse_vis()?;
+            if self.at_kw(Kw::Static) {
+                let sdecl = self.parse_static_decl(true)?;
+                let span = istart.merge(sdecl.span);
+                if self.cfg.attrs_enabled(&attrs) {
+                    items.push(Item {
+                        attrs,
+                        vis,
+                        kind: ItemKind::Static(sdecl),
+                        span,
+                    });
+                }
+            } else {
+                let fdecl = self.parse_fn_decl(true)?;
+                let span = istart.merge(fdecl.span);
+                if self.cfg.attrs_enabled(&attrs) {
+                    items.push(Item {
+                        attrs,
+                        vis,
+                        kind: ItemKind::Fn(fdecl),
+                        span,
+                    });
+                }
+            }
+        }
+        let end = self.expect(&TokenKind::RBrace)?;
+        Ok(ExternBlock {
+            abi,
+            items,
+            span: start.merge(end),
+        })
+    }
+
+    fn parse_trait_decl(&mut self) -> Result<TraitDecl, RustError> {
+        let start = self.expect_kw(Kw::Trait)?;
+        let (name, _) = self.expect_ident()?;
+        let mut generics = self.parse_generic_params()?;
+        let (supertraits, supertrait_assocs) = if self.eat(&TokenKind::Colon) {
+            let (_, bounds, _, assoc_bounds) = self.parse_bounds()?;
+            let assocs = assoc_bounds
+                .into_iter()
+                .map(|(_, aname, ate)| (aname, ate))
+                .collect();
+            (bounds, assocs)
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        self.parse_where_clause(&mut generics)?;
+        self.expect(&TokenKind::LBrace)?;
+        let _ = self.parse_inner_attrs()?;
+        let mut items = Vec::new();
+        while !self.at(&TokenKind::RBrace) && !self.at_eof() {
+            let attrs = self.parse_outer_attrs()?;
+            let _vis = self.parse_vis()?;
+            if self.at_kw(Kw::Type) {
+                let tstart = self.bump().span;
+                let (tname, _) = self.expect_ident()?;
+                let _ = self.parse_generic_params()?;
+                if self.eat(&TokenKind::Colon) {
+                    let _ = self.parse_bounds()?;
+                }
+                let default = if self.eat(&TokenKind::Eq) {
+                    Some(self.parse_type()?)
+                } else {
+                    None
+                };
+                let mut empty_gen = Vec::new();
+                self.parse_where_clause(&mut empty_gen)?;
+                let tend = self.expect(&TokenKind::Semi)?;
+                if self.cfg.attrs_enabled(&attrs) {
+                    items.push(TraitItem::Type {
+                        name: tname,
+                        default,
+                        span: tstart.merge(tend),
+                    });
+                }
+            } else if self.at_kw(Kw::Const)
+                && self.peek(1).kind != TokenKind::Kw(Kw::Fn)
+                && !(self.peek(1).kind == TokenKind::Kw(Kw::Unsafe)
+                    && self.peek(2).kind == TokenKind::Kw(Kw::Fn))
+            {
+                let cstart = self.bump().span;
+                let (cname, _) = self.expect_ident()?;
+                self.expect(&TokenKind::Colon)?;
+                let cty = self.parse_type()?;
+                let default = if self.eat(&TokenKind::Eq) {
+                    Some(self.parse_expr()?)
+                } else {
+                    None
+                };
+                let cend = self.expect(&TokenKind::Semi)?;
+                if self.cfg.attrs_enabled(&attrs) {
+                    items.push(TraitItem::Const {
+                        name: cname,
+                        ty: cty,
+                        default,
+                        span: cstart.merge(cend),
+                    });
+                }
+            } else {
+                let fdecl = self.parse_fn_decl(false)?;
+                if self.cfg.attrs_enabled(&attrs) {
+                    items.push(TraitItem::Fn(fdecl));
+                }
+            }
+        }
+        let end = self.expect(&TokenKind::RBrace)?;
+        Ok(TraitDecl {
+            name,
+            generics,
+            supertraits,
+            supertrait_assocs,
+            items,
+            span: start.merge(end),
+        })
+    }
+
+    fn parse_impl_block(&mut self) -> Result<ImplBlock, RustError> {
+        let start = self.expect_kw(Kw::Impl)?;
+        let mut generics = self.parse_generic_params()?;
+        let first_ty = self.parse_type()?;
+        let (trait_path, target) = if self.eat_kw(Kw::For) {
+            let tp = match first_ty.kind {
+                TypeExprKind::Path { segs, args } => (segs, args),
+                _ => {
+                    return Err(RustError::new(
+                        Phase::Parse,
+                        first_ty.span,
+                        "expected trait path before `for` in `impl`",
+                    ));
+                }
+            };
+            let tgt = self.parse_type()?;
+            (Some(tp), tgt)
+        } else {
+            (None, first_ty)
+        };
+        self.parse_where_clause(&mut generics)?;
+        self.expect(&TokenKind::LBrace)?;
+        let _ = self.parse_inner_attrs()?;
+        let mut items = Vec::new();
+        while !self.at(&TokenKind::RBrace) && !self.at_eof() {
+            items.extend(self.parse_items_or_macro()?);
+        }
+        let end = self.expect(&TokenKind::RBrace)?;
+        Ok(ImplBlock {
+            generics,
+            trait_path,
+            target,
+            items,
+            span: start.merge(end),
+        })
+    }
+
+    /// Expand `thread_local! { #[attrs] vis static NAME: Ty = init; ... }` into
+    /// lazy-initialized `::core::thread::LocalKey<Ty>` statics.
+    pub(crate) fn expand_thread_local_macro(
+        &mut self,
+        arg_toks: Vec<crate::rust::token::Token>,
+        span: Span,
+    ) -> Result<Vec<Item>, RustError> {
+        let mut sub = self.sub_parser(arg_toks, self.macro_depth + 1);
+        let mut out = Vec::new();
+        while !sub.at_eof() {
+            let attrs = sub.parse_outer_attrs()?;
+            let vis = sub.parse_vis()?;
+            sub.expect_kw(Kw::Static)?;
+            let (name, nspan) = sub.expect_ident()?;
+            sub.expect(&TokenKind::Colon)?;
+            let ty = sub.parse_type()?;
+            sub.expect(&TokenKind::Eq)?;
+            let init = if sub.at_kw(Kw::Const) && sub.peek(1).kind == TokenKind::LBrace {
+                sub.bump();
+                let blk = sub.parse_block()?;
+                let bsp = blk.span;
+                Expr {
+                    kind: ExprKind::Block {
+                        label: None,
+                        is_unsafe: false,
+                        block: blk,
+                    },
+                    span: bsp,
+                }
+            } else {
+                sub.parse_expr()?
+            };
+            let _ = sub.eat(&TokenKind::Semi);
+            if !sub.cfg.attrs_enabled(&attrs) {
+                continue;
+            }
+            let sp = nspan.merge(init.span);
+            let helper_name = format!("__tls_get_{}_{}", name, sp.start);
+            let ptr_const_ty = TypeExpr {
+                kind: TypeExprKind::Ptr {
+                    mutable: false,
+                    inner: Box::new(ty.clone()),
+                },
+                span: sp,
+            };
+            let ptr_mut_ty = TypeExpr {
+                kind: TypeExprKind::Ptr {
+                    mutable: true,
+                    inner: Box::new(ty.clone()),
+                },
+                span: sp,
+            };
+            let slot_static = Item {
+                attrs: Vec::new(),
+                vis: Vis::Private,
+                kind: ItemKind::Static(StaticDecl {
+                    name: String::from("__SLOT"),
+                    is_mut: true,
+                    ty: ptr_mut_ty.clone(),
+                    init: Some(Expr {
+                        kind: ExprKind::Cast {
+                            expr: Box::new(Expr {
+                                kind: ExprKind::IntLit {
+                                    value: 0,
+                                    suffix: None,
+                                },
+                                span: sp,
+                            }),
+                            ty: ptr_mut_ty,
+                        },
+                        span: sp,
+                    }),
+                    span: sp,
+                }),
+                span: sp,
+            };
+            let slot_path = || Expr {
+                kind: ExprKind::Path {
+                    segs: alloc::vec![String::from("__SLOT")],
+                    parent_ty_args: Vec::new(),
+                    ty_args: Vec::new(),
+                },
+                span: sp,
+            };
+            let usize_ty = TypeExpr {
+                kind: TypeExprKind::Path {
+                    segs: alloc::vec![String::from("usize")],
+                    args: Vec::new(),
+                },
+                span: sp,
+            };
+            let box_new_call = Expr {
+                kind: ExprKind::Call {
+                    callee: Box::new(Expr {
+                        kind: ExprKind::Path {
+                            segs: alloc::vec![
+                                String::new(),
+                                String::from("core"),
+                                String::from("boxed"),
+                                String::from("Box"),
+                                String::from("new"),
+                            ],
+                            parent_ty_args: Vec::new(),
+                            ty_args: Vec::new(),
+                        },
+                        span: sp,
+                    }),
+                    args: alloc::vec![init],
+                },
+                span: sp,
+            };
+            let into_raw_call = Expr {
+                kind: ExprKind::Call {
+                    callee: Box::new(Expr {
+                        kind: ExprKind::Path {
+                            segs: alloc::vec![
+                                String::new(),
+                                String::from("core"),
+                                String::from("boxed"),
+                                String::from("Box"),
+                                String::from("into_raw"),
+                            ],
+                            parent_ty_args: Vec::new(),
+                            ty_args: Vec::new(),
+                        },
+                        span: sp,
+                    }),
+                    args: alloc::vec![box_new_call],
+                },
+                span: sp,
+            };
+            let if_init = Expr {
+                kind: ExprKind::If {
+                    cond: Box::new(Expr {
+                        kind: ExprKind::Binary {
+                            op: crate::rust::ast::BinOpKind::Eq,
+                            lhs: Box::new(Expr {
+                                kind: ExprKind::Cast {
+                                    expr: Box::new(slot_path()),
+                                    ty: usize_ty,
+                                },
+                                span: sp,
+                            }),
+                            rhs: Box::new(Expr {
+                                kind: ExprKind::IntLit {
+                                    value: 0,
+                                    suffix: None,
+                                },
+                                span: sp,
+                            }),
+                        },
+                        span: sp,
+                    }),
+                    then_blk: Block {
+                        stmts: alloc::vec![Stmt {
+                            kind: StmtKind::Expr {
+                                expr: Expr {
+                                    kind: ExprKind::Assign {
+                                        lhs: Box::new(slot_path()),
+                                        rhs: Box::new(into_raw_call),
+                                    },
+                                    span: sp,
+                                },
+                                has_semi: true,
+                            },
+                            span: sp,
+                        }],
+                        tail: None,
+                        span: sp,
+                    },
+                    else_expr: None,
+                },
+                span: sp,
+            };
+            let ret_cast = Expr {
+                kind: ExprKind::Cast {
+                    expr: Box::new(slot_path()),
+                    ty: ptr_const_ty.clone(),
+                },
+                span: sp,
+            };
+            let helper_fn = Item {
+                attrs: Vec::new(),
+                vis: Vis::Private,
+                kind: ItemKind::Fn(FnDecl {
+                    name: helper_name.clone(),
+                    generics: Vec::new(),
+                    params: Vec::new(),
+                    ret: Some(ptr_const_ty),
+                    is_const: false,
+                    is_unsafe: false,
+                    is_variadic: false,
+                    abi: None,
+                    body: Some(Block {
+                        stmts: alloc::vec![Stmt {
+                            kind: StmtKind::Item(slot_static),
+                            span: sp,
+                        }],
+                        tail: Some(Box::new(Expr {
+                            kind: ExprKind::Block {
+                                label: None,
+                                is_unsafe: true,
+                                block: Block {
+                                    stmts: alloc::vec![Stmt {
+                                        kind: StmtKind::Expr {
+                                            expr: if_init,
+                                            has_semi: true,
+                                        },
+                                        span: sp,
+                                    }],
+                                    tail: Some(Box::new(ret_cast)),
+                                    span: sp,
+                                },
+                            },
+                            span: sp,
+                        })),
+                        span: sp,
+                    }),
+                    span: sp,
+                }),
+                span: sp,
+            };
+            let local_key_ty = TypeExpr {
+                kind: TypeExprKind::Path {
+                    segs: alloc::vec![
+                        String::new(),
+                        String::from("core"),
+                        String::from("thread"),
+                        String::from("LocalKey"),
+                    ],
+                    args: alloc::vec![GenericArg::Type(ty)],
+                },
+                span: sp,
+            };
+            let key_init = Expr {
+                kind: ExprKind::StructLit {
+                    path: alloc::vec![
+                        String::new(),
+                        String::from("core"),
+                        String::from("thread"),
+                        String::from("LocalKey"),
+                    ],
+                    ty_args: Vec::new(),
+                    fields: alloc::vec![(
+                        String::from("__get"),
+                        Expr {
+                            kind: ExprKind::Path {
+                                segs: alloc::vec![helper_name],
+                                parent_ty_args: Vec::new(),
+                                ty_args: Vec::new(),
+                            },
+                            span: sp,
+                        },
+                    )],
+                    base: None,
+                },
+                span: sp,
+            };
+            out.push(helper_fn);
+            out.push(Item {
+                attrs,
+                vis,
+                kind: ItemKind::Static(StaticDecl {
+                    name,
+                    is_mut: false,
+                    ty: local_key_ty,
+                    init: Some(key_init),
+                    span: sp,
+                }),
+                span: span.merge(sp),
+            });
+        }
+        Ok(out)
+    }
+
+    /// Expand a `bitflags! { #[derive(...)] pub struct Name: Repr { const A = ...; ... } }` block.
+    fn expand_bitflags_macro(
+        &mut self,
+        arg_toks: Vec<crate::rust::token::Token>,
+        span: Span,
+    ) -> Result<Vec<Item>, RustError> {
+        let mut sub = self.sub_parser(arg_toks, self.macro_depth + 1);
+        let mut out = Vec::new();
+        while !sub.at_eof() {
+            let attrs = sub.parse_outer_attrs()?;
+            let vis = sub.parse_vis()?;
+            sub.expect_kw(Kw::Struct)?;
+            let (name, _) = sub.expect_ident()?;
+            sub.expect(&TokenKind::Colon)?;
+            let repr_ty = sub.parse_type()?;
+            sub.expect(&TokenKind::LBrace)?;
+            let mut consts = Vec::new();
+            while !sub.at(&TokenKind::RBrace) && !sub.at_eof() {
+                let cattrs = sub.parse_outer_attrs()?;
+                let _cvis = sub.parse_vis()?;
+                sub.expect_kw(Kw::Const)?;
+                let (cname, _) = sub.expect_ident()?;
+                sub.expect(&TokenKind::Eq)?;
+                let init = sub.parse_expr()?;
+                let cend = sub.expect(&TokenKind::Semi)?;
+                if sub.cfg.attrs_enabled(&cattrs) {
+                    consts.push((cname, init, cend));
+                }
+            }
+            let _ = sub.expect(&TokenKind::RBrace)?;
+            if !sub.cfg.attrs_enabled(&attrs) {
+                continue;
+            }
+            let self_ty = TypeExpr {
+                kind: TypeExprKind::Path {
+                    segs: alloc::vec![name.clone()],
+                    args: Vec::new(),
+                },
+                span,
+            };
+            // `pub struct Name(pub Repr);`
+            out.push(Item {
+                attrs,
+                vis,
+                kind: ItemKind::Struct(StructDecl {
+                    name: name.clone(),
+                    generics: Vec::new(),
+                    kind: StructKind::Tuple(alloc::vec![TupleFieldDecl {
+                        vis: Vis::Pub,
+                        ty: repr_ty.clone(),
+                        span,
+                    }]),
+                    span,
+                }),
+                span,
+            });
+            // `impl Name { const FLAG = Name(expr); empty(), from_bits_retain(), bits(), contains(), intersects(), is_empty() }`
+            let mut impl_items = Vec::new();
+            for (cname, cinit, cspan) in consts {
+                let wrapped = Expr {
+                    kind: ExprKind::Call {
+                        callee: Box::new(Expr {
+                            kind: ExprKind::Path {
+                                segs: alloc::vec![name.clone()],
+                                parent_ty_args: Vec::new(),
+                                ty_args: Vec::new(),
+                            },
+                            span: cspan,
+                        }),
+                        args: alloc::vec![cinit],
+                    },
+                    span: cspan,
+                };
+                impl_items.push(Item {
+                    attrs: Vec::new(),
+                    vis: Vis::Pub,
+                    kind: ItemKind::Const(ConstDecl {
+                        name: cname,
+                        ty: self_ty.clone(),
+                        init: wrapped,
+                        span: cspan,
+                    }),
+                    span: cspan,
+                });
+            }
+            // Synthesize standard bitflags inherent methods by parsing a tiny snippet.
+            let repr_str = match &repr_ty.kind {
+                TypeExprKind::Path { segs, .. } => segs.join("::"),
+                _ => String::from("u64"),
+            };
+            let methods_src = format!(
+                "impl {name} {{\n\
+                    pub const fn empty() -> Self {{ Self(0) }}\n\
+                    pub const fn from_bits_retain(bits: {repr_str}) -> Self {{ Self(bits) }}\n\
+                    pub const fn bits(&self) -> {repr_str} {{ self.0 }}\n\
+                    pub const fn is_empty(&self) -> bool {{ self.0 == 0 }}\n\
+                    pub const fn contains(&self, other: Self) -> bool {{ (self.0 & other.0) == other.0 }}\n\
+                    pub const fn intersects(&self, other: Self) -> bool {{ (self.0 & other.0) != 0 }}\n\
+                }}"
+            );
+            let mtoks = crate::rust::lexer::lex(&methods_src).map_err(|mut es| es.remove(0))?;
+            let mut mp = self.sub_parser(mtoks, self.macro_depth + 1);
+            if let Ok(mut parsed) = mp.parse_items_or_macro()
+                && let Some(Item {
+                    kind: ItemKind::Impl(mut ib),
+                    ..
+                }) = parsed.pop()
+            {
+                impl_items.append(&mut ib.items);
+            }
+            out.push(Item {
+                attrs: Vec::new(),
+                vis: Vis::Private,
+                kind: ItemKind::Impl(ImplBlock {
+                    generics: Vec::new(),
+                    trait_path: None,
+                    target: self_ty,
+                    items: impl_items,
+                    span,
+                }),
+                span,
+            });
+        }
+        Ok(out)
+    }
+
+    fn parse_mod_item(
+        &mut self,
+        attrs: Vec<Attr>,
+        vis: Vis,
+        start: Span,
+    ) -> Result<Item, RustError> {
+        self.expect_kw(Kw::Mod)?;
+        let (name, _) = self.expect_ident()?;
+        let is_macro_use = has_attr(&attrs, "macro_use");
+        if self.eat(&TokenKind::Semi) {
+            let end = self.tokens[self.pos.saturating_sub(1)].span;
+            // Eagerly load external `#[macro_use] mod foo;` files so macros defined in
+            // them are available to subsequent items in the parent file.
+            if is_macro_use && self.cfg.attrs_enabled(&attrs) {
+                let explicit_path = extract_path_attr(&attrs);
+                if let Some((child_display, child_src)) = self
+                    .mod_loader
+                    .and_then(|loader| loader(&self.mod_prefix, &name, explicit_path.as_deref()))
+                {
+                    self.mod_prefix.push(name.clone());
+                    let res = self.parse_included_items(&child_display, &child_src);
+                    self.mod_prefix.pop();
+                    let items = res?;
+                    return Ok(Item {
+                        attrs,
+                        vis,
+                        kind: ItemKind::Mod {
+                            name,
+                            items: Some(items),
+                        },
+                        span: start.merge(end),
+                    });
+                }
+            }
+            return Ok(Item {
+                attrs,
+                vis,
+                kind: ItemKind::Mod { name, items: None },
+                span: start.merge(end),
+            });
+        }
+        self.expect(&TokenKind::LBrace)?;
+        self.mod_prefix.push(name.clone());
+        self.push_macro_scope();
+        let _inner_attrs = self.parse_inner_attrs()?;
+        let mut items = Vec::new();
+        while !self.at(&TokenKind::RBrace) && !self.at_eof() {
+            items.extend(self.parse_items_or_macro()?);
+        }
+        let popped = if self.macros.len() > 1 {
+            self.macros.pop()
+        } else {
+            None
+        };
+        if is_macro_use
+            && self.cfg.attrs_enabled(&attrs)
+            && let Some(scope) = popped
+        {
+            for def in scope.into_values() {
+                self.define_macro(def);
+            }
+        }
+        self.mod_prefix.pop();
+        let end = self.expect(&TokenKind::RBrace)?;
+        Ok(Item {
+            attrs,
+            vis,
+            kind: ItemKind::Mod {
+                name,
+                items: Some(items),
+            },
+            span: start.merge(end),
+        })
+    }
+
+    fn parse_included_items(
+        &mut self,
+        file_name: &str,
+        source: &str,
+    ) -> Result<Vec<Item>, RustError> {
+        let tokens = crate::rust::lexer::lex(source).map_err(|mut es| {
+            let mut e = es.remove(0);
+            e.file = Some(String::from(file_name));
+            e
+        })?;
+        let line_map = crate::rust::span::LineMap::new(source);
+        let env = super::ParseEnv {
+            crate_name: self.crate_name,
+            extern_macros: self.extern_macros,
+            initial_macros: None,
+            mod_loader: self.mod_loader,
+            file_loader: self.file_loader,
+            env_loader: self.env_loader,
+        };
+        let mut child = Parser::new_with_env(tokens, file_name, &line_map, self.cfg, &env);
+        child.mod_prefix = self.mod_prefix.clone();
+        child.macros = self.macros.clone();
+        child.exported_macros = self.exported_macros.clone();
+        child.macro_depth = self.macro_depth + 1;
+        let parsed = child.parse_crate().map_err(|mut es| {
+            let mut e = es.remove(0);
+            if e.file.is_none() {
+                e.file = Some(String::from(file_name));
+            }
+            e
+        })?;
+        if let Some(scope) = child.macros.last() {
+            for def in scope.values() {
+                self.define_macro(def.clone());
+            }
+        }
+        for (k, v) in child.exported_macros {
+            self.exported_macros.insert(k, v);
+        }
+        Ok(parsed.items)
+    }
+
+    fn import_use_macros(&mut self, tree: &UseTree, is_pub: bool) {
+        let mut prefix = Vec::new();
+        self.collect_use_macros(tree, &mut prefix, is_pub);
+    }
+
+    fn collect_use_macros(&mut self, tree: &UseTree, prefix: &mut Vec<String>, is_pub: bool) {
+        match tree {
+            UseTree::Path { prefix: seg, rest } => {
+                prefix.push(seg.clone());
+                self.collect_use_macros(rest, prefix, is_pub);
+                prefix.pop();
+            }
+            UseTree::Group(list) => {
+                for item in list {
+                    self.collect_use_macros(item, prefix, is_pub);
+                }
+            }
+            UseTree::Glob => {
+                let trimmed = if prefix.first().is_some_and(String::is_empty) {
+                    &prefix[1..]
+                } else {
+                    &prefix[..]
+                };
+                if let Some(first) = trimmed.first()
+                    && let Some(ext) = self.extern_macros
+                    && let Some(crate_macros) =
+                        ext.get(self.crate_aliases.get(first).unwrap_or(first))
+                {
+                    for def in crate_macros.values() {
+                        self.define_macro(def.clone());
+                        if is_pub {
+                            self.exported_macros.insert(def.name.clone(), def.clone());
+                        }
+                    }
+                }
+            }
+            UseTree::Name { name, alias } => {
+                let mut full = prefix.clone();
+                if name != "self" {
+                    full.push(name.clone());
+                }
+                if full.len() < 2 {
+                    return;
+                }
+                let local_name = alias.as_deref().unwrap_or(full.last().unwrap().as_str());
+                if let Some(mut def) = self.lookup_macro_path(&full) {
+                    def.name = String::from(local_name);
+                    self.define_macro(def.clone());
+                    if is_pub {
+                        self.exported_macros.insert(def.name.clone(), def);
+                    }
+                }
+            }
+        }
+    }
+
+    fn parse_use_tree(&mut self) -> Result<UseTree, RustError> {
+        let _ = self.eat(&TokenKind::ColonColon);
+        if self.eat(&TokenKind::Star) {
+            return Ok(UseTree::Glob);
+        }
+        if self.eat(&TokenKind::LBrace) {
+            let mut list = Vec::new();
+            while !self.at(&TokenKind::RBrace) && !self.at_eof() {
+                list.push(self.parse_use_tree()?);
+                if !self.eat(&TokenKind::Comma) {
+                    break;
+                }
+            }
+            self.expect(&TokenKind::RBrace)?;
+            return Ok(UseTree::Group(list));
+        }
+        let (seg, _) = self.expect_path_seg()?;
+        if self.eat(&TokenKind::ColonColon) {
+            let rest = self.parse_use_tree()?;
+            Ok(UseTree::Path {
+                prefix: seg,
+                rest: Box::new(rest),
+            })
+        } else if self.eat_kw(Kw::As) {
+            let (alias, _) = self.expect_ident()?;
+            Ok(UseTree::Name {
+                name: seg,
+                alias: Some(alias),
+            })
+        } else {
+            Ok(UseTree::Name {
+                name: seg,
+                alias: None,
+            })
+        }
+    }
+
+    /// Expand `#[bitfield(Repr)] struct Name { #[bits(W)] field: Ty, ... }` into a
+    /// newtype wrapper `struct Name(pub Repr)` plus `from_bits`/`into_bits`/getter methods.
+    fn try_expand_bitfield_struct(&mut self, item: &Item) -> Result<Option<Vec<Item>>, RustError> {
+        let repr_name = item.attrs.iter().find_map(|a| {
+            if a.path.last().map(String::as_str) == Some("bitfield")
+                && let AttrArgs::List(metas) = &a.args
+                && let Some(AttrMeta::Word(w)) = metas.first()
+            {
+                Some(w.clone())
+            } else {
+                None
+            }
+        });
+        let Some(repr_str) = repr_name else {
+            return Ok(None);
+        };
+        let ItemKind::Struct(sd) = &item.kind else {
+            return Ok(None);
+        };
+        let StructKind::Named(fields) = &sd.kind else {
+            return Ok(None);
+        };
+
+        let span = item.span;
+        let name = &sd.name;
+        let kept_attrs: Vec<Attr> = item
+            .attrs
+            .iter()
+            .filter(|a| a.path.last().map(String::as_str) != Some("bitfield"))
+            .cloned()
+            .collect();
+        let repr_ty = TypeExpr {
+            kind: TypeExprKind::Path {
+                segs: alloc::vec![repr_str.clone()],
+                args: Vec::new(),
+            },
+            span,
+        };
+        let struct_item = Item {
+            attrs: kept_attrs,
+            vis: item.vis,
+            kind: ItemKind::Struct(StructDecl {
+                name: name.clone(),
+                generics: Vec::new(),
+                kind: StructKind::Tuple(alloc::vec![TupleFieldDecl {
+                    vis: Vis::Pub,
+                    ty: repr_ty,
+                    span,
+                }]),
+                span,
+            }),
+            span,
+        };
+
+        let mut methods = format!(
+            "impl {name} {{\n\
+                pub const fn from_bits(bits: {repr_str}) -> Self {{ Self(bits) }}\n\
+                pub const fn into_bits(self) -> {repr_str} {{ self.0 }}\n\
+                pub const fn new() -> Self {{ Self(0) }}\n"
+        );
+        let mut bit_off: u64 = 0;
+        for f in fields {
+            let fty_str = match &f.ty.kind {
+                TypeExprKind::Path { segs, .. } => segs.join("::"),
+                _ => repr_str.clone(),
+            };
+            let width: u64 = f
+                .attrs
+                .iter()
+                .find_map(|a| {
+                    if a.path.last().map(String::as_str) == Some("bits")
+                        && let AttrArgs::List(metas) = &a.args
+                        && let Some(AttrMeta::Int(n)) = metas.first()
+                    {
+                        Some(*n as u64)
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or(match fty_str.as_str() {
+                    "bool" => 1,
+                    "u8" | "i8" => 8,
+                    "u16" | "i16" => 16,
+                    "u32" | "i32" => 32,
+                    "u64" | "i64" => 64,
+                    _ => 32,
+                });
+            if f.name != "_" && !f.name.starts_with("__") {
+                if fty_str == "bool" {
+                    methods.push_str(&format!(
+                        "pub const fn {}(&self) -> bool {{ ((self.0 >> {bit_off}) & 1) != 0 }}\n",
+                        f.name
+                    ));
+                } else {
+                    let mask: u128 = if width >= 64 {
+                        u64::MAX as u128
+                    } else {
+                        (1u128 << width) - 1
+                    };
+                    methods.push_str(&format!(
+                        "pub const fn {}(&self) -> {fty_str} {{ (((self.0 >> {bit_off}) & {mask}) as {fty_str}) }}\n",
+                        f.name
+                    ));
+                }
+            }
+            bit_off += width;
+        }
+        methods.push_str("}\n");
+
+        let mtoks = crate::rust::lexer::lex(&methods).map_err(|mut es| es.remove(0))?;
+        let mut mp = self.sub_parser(mtoks, self.macro_depth + 1);
+        let mut out = alloc::vec![struct_item];
+        while !mp.at_eof() {
+            out.extend(mp.parse_items_or_macro()?);
+        }
+        Ok(Some(out))
+    }
+}
+
+fn has_attr(attrs: &[Attr], name: &str) -> bool {
+    attrs
+        .iter()
+        .any(|a| a.path.last().map(String::as_str) == Some(name))
+}
+
+fn extract_path_attr(attrs: &[Attr]) -> Option<String> {
+    attrs.iter().find_map(|a| {
+        if a.path.len() == 1
+            && a.path[0] == "path"
+            && let AttrArgs::EqStr(s) = &a.args
+        {
+            Some(s.clone())
+        } else {
+            None
+        }
+    })
+}
+
+fn desugar_arg_impl_trait(
+    ty: TypeExpr,
+    generics: &mut Vec<GenericParam>,
+    counter: &mut usize,
+) -> TypeExpr {
+    let span = ty.span;
+    match ty.kind {
+        TypeExprKind::ImplFn(fb) => {
+            let gname = format!("__impl_fn_{}", *counter);
+            *counter += 1;
+            generics.push(GenericParam::Type {
+                name: gname.clone(),
+                fn_bound: Some(fb),
+                trait_bounds: Vec::new(),
+                trait_bound_args: Vec::new(),
+                assoc_bounds: Vec::new(),
+                default: None,
+                span,
+            });
+            TypeExpr {
+                kind: TypeExprKind::Path {
+                    segs: alloc::vec![gname],
+                    args: Vec::new(),
+                },
+                span,
+            }
+        }
+        TypeExprKind::ImplTrait(bounds) => {
+            let gname = format!("__impl_tr_{}", *counter);
+            *counter += 1;
+            generics.push(GenericParam::Type {
+                name: gname.clone(),
+                fn_bound: None,
+                trait_bounds: bounds,
+                trait_bound_args: Vec::new(),
+                assoc_bounds: Vec::new(),
+                default: None,
+                span,
+            });
+            TypeExpr {
+                kind: TypeExprKind::Path {
+                    segs: alloc::vec![gname],
+                    args: Vec::new(),
+                },
+                span,
+            }
+        }
+        TypeExprKind::Ref { mutable, inner } => TypeExpr {
+            kind: TypeExprKind::Ref {
+                mutable,
+                inner: Box::new(desugar_arg_impl_trait(*inner, generics, counter)),
+            },
+            span,
+        },
+        TypeExprKind::Ptr { mutable, inner } => TypeExpr {
+            kind: TypeExprKind::Ptr {
+                mutable,
+                inner: Box::new(desugar_arg_impl_trait(*inner, generics, counter)),
+            },
+            span,
+        },
+        TypeExprKind::Tuple(elems) => TypeExpr {
+            kind: TypeExprKind::Tuple(
+                elems
+                    .into_iter()
+                    .map(|e| desugar_arg_impl_trait(e, generics, counter))
+                    .collect(),
+            ),
+            span,
+        },
+        TypeExprKind::Slice(inner) => TypeExpr {
+            kind: TypeExprKind::Slice(Box::new(desugar_arg_impl_trait(*inner, generics, counter))),
+            span,
+        },
+        TypeExprKind::Array(inner, len) => TypeExpr {
+            kind: TypeExprKind::Array(
+                Box::new(desugar_arg_impl_trait(*inner, generics, counter)),
+                len,
+            ),
+            span,
+        },
+        TypeExprKind::Path { segs, args } => TypeExpr {
+            kind: TypeExprKind::Path {
+                segs,
+                args: args
+                    .into_iter()
+                    .map(|a| match a {
+                        GenericArg::Type(t) => {
+                            GenericArg::Type(desugar_arg_impl_trait(t, generics, counter))
+                        }
+                        other => other,
+                    })
+                    .collect(),
+            },
+            span,
+        },
+        other => TypeExpr { kind: other, span },
+    }
+}

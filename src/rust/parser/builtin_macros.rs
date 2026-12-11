@@ -1,0 +1,1296 @@
+//! Built-in compile-time macro expansion (`stringify!`, `concat!`, `cfg!`,
+//! `include*!`, `format*!`, `assert*!`, `matches!`, `vec!`, `env!`, etc.).
+
+use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
+use alloc::format;
+use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
+
+use super::Parser;
+use crate::rust::ast::*;
+use crate::rust::diag::{Phase, RustError};
+use crate::rust::span::Span;
+use crate::rust::token::{IntSuffix, Kw, Token, TokenKind};
+
+impl<'a> Parser<'a> {
+    /// Evaluate a built-in compile-time macro that expands directly into an expression.
+    pub(crate) fn eval_builtin_macro_expr(
+        &mut self,
+        name: &str,
+        arg_tokens: Vec<Token>,
+        span: Span,
+    ) -> Result<Option<Expr>, RustError> {
+        match name {
+            "stringify" => {
+                let mut out = String::new();
+                for (i, t) in arg_tokens.iter().enumerate() {
+                    let s = t.to_source_string();
+                    if s.is_empty() {
+                        continue;
+                    }
+                    if i > 0 && !out.is_empty() {
+                        out.push(' ');
+                    }
+                    out.push_str(&s);
+                }
+                Ok(Some(Expr {
+                    kind: ExprKind::StrLit(out),
+                    span,
+                }))
+            }
+            "concat" => {
+                let mut sub = self.sub_parser(arg_tokens, self.macro_depth + 1);
+                let mut out = String::new();
+                while !sub.at_eof() {
+                    let e = sub.parse_expr()?;
+                    match e.kind {
+                        ExprKind::StrLit(s) => out.push_str(&s),
+                        ExprKind::CharLit(c) => out.push(c),
+                        ExprKind::IntLit { value, .. } => out.push_str(&format!("{value}")),
+                        ExprKind::FloatLit { value, .. } => out.push_str(&format!("{value}")),
+                        ExprKind::BoolLit(b) => out.push_str(if b { "true" } else { "false" }),
+                        ExprKind::Unary {
+                            op: UnaryOp::Neg,
+                            expr,
+                        } => match expr.kind {
+                            ExprKind::IntLit { value, .. } => out.push_str(&format!("-{value}")),
+                            ExprKind::FloatLit { value, .. } => out.push_str(&format!("-{value}")),
+                            _ => {
+                                return Err(RustError::new(
+                                    Phase::Macro,
+                                    e.span,
+                                    "concat! expects literal arguments",
+                                ));
+                            }
+                        },
+                        _ => {
+                            return Err(RustError::new(
+                                Phase::Macro,
+                                e.span,
+                                "concat! expects literal arguments",
+                            ));
+                        }
+                    }
+                    if !sub.eat(&TokenKind::Comma) {
+                        break;
+                    }
+                }
+                Ok(Some(Expr {
+                    kind: ExprKind::StrLit(out),
+                    span,
+                }))
+            }
+            "file" => Ok(Some(Expr {
+                kind: ExprKind::StrLit(String::from(self.file_name)),
+                span,
+            })),
+            "module_path" => {
+                let root = if let Some(cn) = self.crate_name {
+                    String::from(cn)
+                } else {
+                    let base = self.file_name.rsplit(['/', '\\']).next().unwrap_or("");
+                    let stem = base.strip_suffix(".rs").unwrap_or(base);
+                    if stem.is_empty() || stem.starts_with('<') {
+                        String::from("crate")
+                    } else {
+                        stem.replace('-', "_")
+                    }
+                };
+                let mut path = root;
+                for seg in &self.mod_prefix {
+                    path.push_str("::");
+                    path.push_str(seg);
+                }
+                Ok(Some(Expr {
+                    kind: ExprKind::StrLit(path),
+                    span,
+                }))
+            }
+            "line" => {
+                let lc = self.line_map.line_col(span.start);
+                Ok(Some(Expr {
+                    kind: ExprKind::IntLit {
+                        value: u128::from(lc.line),
+                        suffix: Some(IntSuffix::U32),
+                    },
+                    span,
+                }))
+            }
+            "column" => {
+                let lc = self.line_map.line_col(span.start);
+                Ok(Some(Expr {
+                    kind: ExprKind::IntLit {
+                        value: u128::from(lc.col),
+                        suffix: Some(IntSuffix::U32),
+                    },
+                    span,
+                }))
+            }
+            "cfg" => {
+                let mut sub = self.sub_parser(arg_tokens, self.macro_depth + 1);
+                let meta = sub.parse_attr_meta()?;
+                let val = self.cfg.eval_meta(&meta);
+                Ok(Some(Expr {
+                    kind: ExprKind::BoolLit(val),
+                    span,
+                }))
+            }
+            "asm" => {
+                // Support optimization-barrier `asm!("/*{0}*/", ...)` / empty template `asm!("")`.
+                let is_noop_asm = arg_tokens.first().is_some_and(|t| match &t.kind {
+                    TokenKind::StrLit(s) | TokenKind::RawStrLit(s, _) => {
+                        let tr = s.trim();
+                        tr.is_empty()
+                            || (tr.starts_with("/*") && tr.ends_with("*/"))
+                            || tr.starts_with("//")
+                            || tr == "nop"
+                    }
+                    _ => false,
+                });
+                if is_noop_asm {
+                    return Ok(Some(Expr {
+                        kind: ExprKind::Tuple(Vec::new()),
+                        span,
+                    }));
+                }
+                Ok(None)
+            }
+            "compile_error" => {
+                let mut sub = self.sub_parser(arg_tokens, self.macro_depth + 1);
+                let e = sub.parse_expr()?;
+                let msg = match e.kind {
+                    ExprKind::StrLit(s) => s,
+                    _ => String::from("compile_error! invoked"),
+                };
+                Err(RustError::new(Phase::Macro, span, msg))
+            }
+            "matches" => {
+                let mut sub = self.sub_parser(arg_tokens, self.macro_depth + 1);
+                let scrutinee = sub.parse_expr()?;
+                sub.expect(&TokenKind::Comma)?;
+                let pat = sub.parse_pat()?;
+                let guard = if sub.eat_kw(Kw::If) {
+                    Some(sub.parse_expr()?)
+                } else {
+                    None
+                };
+                let _ = sub.eat(&TokenKind::Comma);
+                Ok(Some(Expr {
+                    kind: ExprKind::Match {
+                        scrutinee: Box::new(scrutinee),
+                        arms: vec![
+                            MatchArm {
+                                pat,
+                                guard,
+                                body: Expr {
+                                    kind: ExprKind::BoolLit(true),
+                                    span,
+                                },
+                                span,
+                            },
+                            MatchArm {
+                                pat: Pat {
+                                    kind: PatKind::Wildcard,
+                                    span,
+                                },
+                                guard: None,
+                                body: Expr {
+                                    kind: ExprKind::BoolLit(false),
+                                    span,
+                                },
+                                span,
+                            },
+                        ],
+                    },
+                    span,
+                }))
+            }
+            "assert" | "debug_assert" => {
+                let is_debug = name == "debug_assert";
+                let mut sub = self.sub_parser(arg_tokens, self.macro_depth + 1);
+                let cond = sub.parse_expr()?;
+                let (fmt, args) = if sub.eat(&TokenKind::Comma) && !sub.at_eof() {
+                    let (f, a) = parse_fmt_args(&mut sub)?;
+                    (Some(f), a)
+                } else {
+                    (Some(String::from("assertion failed")), Vec::new())
+                };
+                if is_debug && !self.cfg.debug_assertions {
+                    return Ok(Some(Expr {
+                        kind: ExprKind::Tuple(Vec::new()),
+                        span,
+                    }));
+                }
+                Ok(Some(Expr {
+                    kind: ExprKind::If {
+                        cond: Box::new(Expr {
+                            kind: ExprKind::Unary {
+                                op: UnaryOp::Not,
+                                expr: Box::new(cond),
+                            },
+                            span,
+                        }),
+                        then_blk: Block {
+                            stmts: vec![Stmt {
+                                kind: StmtKind::Expr {
+                                    expr: Expr {
+                                        kind: ExprKind::Panic { fmt, args },
+                                        span,
+                                    },
+                                    has_semi: true,
+                                },
+                                span,
+                            }],
+                            tail: None,
+                            span,
+                        },
+                        else_expr: None,
+                    },
+                    span,
+                }))
+            }
+            "assert_eq" | "assert_ne" | "debug_assert_eq" | "debug_assert_ne" => {
+                let is_debug = name.starts_with("debug_");
+                let is_ne = name.ends_with("_ne");
+                let mut sub = self.sub_parser(arg_tokens, self.macro_depth + 1);
+                let lhs = sub.parse_expr()?;
+                sub.expect(&TokenKind::Comma)?;
+                let rhs = sub.parse_expr()?;
+                let msg = if sub.eat(&TokenKind::Comma) && !sub.at_eof() {
+                    let (f, _) = parse_fmt_args(&mut sub)?;
+                    Some(f)
+                } else {
+                    None
+                };
+                if is_debug && !self.cfg.debug_assertions {
+                    return Ok(Some(Expr {
+                        kind: ExprKind::Tuple(Vec::new()),
+                        span,
+                    }));
+                }
+                Ok(Some(Expr {
+                    kind: ExprKind::AssertEq {
+                        is_ne,
+                        lhs: Box::new(lhs),
+                        rhs: Box::new(rhs),
+                        msg,
+                    },
+                    span,
+                }))
+            }
+            "panic" | "unreachable" | "todo" | "unimplemented" => {
+                let mut sub = self.sub_parser(arg_tokens, self.macro_depth + 1);
+                let (fmt, args) = if !sub.at_eof() {
+                    let (f, a) = parse_fmt_args(&mut sub)?;
+                    (Some(f), a)
+                } else {
+                    let default_msg = match name {
+                        "unreachable" => "entered unreachable code",
+                        "todo" => "not yet implemented",
+                        "unimplemented" => "not implemented",
+                        _ => "explicit panic",
+                    };
+                    (Some(String::from(default_msg)), Vec::new())
+                };
+                Ok(Some(Expr {
+                    kind: ExprKind::Panic { fmt, args },
+                    span,
+                }))
+            }
+            "println" | "print" | "eprintln" | "eprint" => {
+                let stderr = name.starts_with('e');
+                let newline = name.ends_with("ln");
+                let mut sub = self.sub_parser(arg_tokens, self.macro_depth + 1);
+                let (fmt, args) = if sub.at_eof() {
+                    (String::new(), Vec::new())
+                } else {
+                    parse_fmt_args(&mut sub)?
+                };
+                Ok(Some(Expr {
+                    kind: ExprKind::FormatPrint {
+                        stderr,
+                        newline,
+                        fmt,
+                        args,
+                    },
+                    span,
+                }))
+            }
+            "env" | "option_env" => {
+                let mut sub = self.sub_parser(arg_tokens, self.macro_depth + 1);
+                let e = sub.parse_expr()?;
+                let key = match e.kind {
+                    ExprKind::StrLit(s) => s,
+                    _ => String::new(),
+                };
+                let val = self.env_loader.and_then(|f| f(&key));
+                if name == "env" {
+                    let s = val.unwrap_or_default();
+                    Ok(Some(Expr {
+                        kind: ExprKind::StrLit(s),
+                        span,
+                    }))
+                } else {
+                    let str_ref_ty = TypeExpr {
+                        kind: TypeExprKind::Ref {
+                            mutable: false,
+                            inner: Box::new(TypeExpr {
+                                kind: TypeExprKind::Path {
+                                    segs: vec![String::from("str")],
+                                    args: Vec::new(),
+                                },
+                                span,
+                            }),
+                        },
+                        span,
+                    };
+                    let expr = match val {
+                        Some(s) => Expr {
+                            kind: ExprKind::Call {
+                                callee: Box::new(Expr {
+                                    kind: ExprKind::Path {
+                                        segs: vec![
+                                            String::new(),
+                                            String::from("core"),
+                                            String::from("option"),
+                                            String::from("Option"),
+                                            String::from("Some"),
+                                        ],
+                                        parent_ty_args: vec![GenericArg::Type(str_ref_ty)],
+                                        ty_args: Vec::new(),
+                                    },
+                                    span,
+                                }),
+                                args: vec![Expr {
+                                    kind: ExprKind::StrLit(s),
+                                    span,
+                                }],
+                            },
+                            span,
+                        },
+                        None => Expr {
+                            kind: ExprKind::Path {
+                                segs: vec![
+                                    String::new(),
+                                    String::from("core"),
+                                    String::from("option"),
+                                    String::from("Option"),
+                                    String::from("None"),
+                                ],
+                                parent_ty_args: vec![GenericArg::Type(str_ref_ty)],
+                                ty_args: Vec::new(),
+                            },
+                            span,
+                        },
+                    };
+                    Ok(Some(expr))
+                }
+            }
+            "include_str" => {
+                let mut sub = self.sub_parser(arg_tokens, self.macro_depth + 1);
+                let e = sub.parse_expr()?;
+                let path = match e.kind {
+                    ExprKind::StrLit(s) => s,
+                    _ => String::new(),
+                };
+                let text = self
+                    .file_loader
+                    .and_then(|f| f(&path))
+                    .map(|(_, s)| s)
+                    .unwrap_or_default();
+                Ok(Some(Expr {
+                    kind: ExprKind::StrLit(text),
+                    span,
+                }))
+            }
+            "include_bytes" => {
+                let mut sub = self.sub_parser(arg_tokens, self.macro_depth + 1);
+                let e = sub.parse_expr()?;
+                let path = match e.kind {
+                    ExprKind::StrLit(s) => s,
+                    _ => String::new(),
+                };
+                let bytes = self
+                    .file_loader
+                    .and_then(|f| f(&path))
+                    .map(|(_, s)| s.into_bytes())
+                    .unwrap_or_default();
+                Ok(Some(Expr {
+                    kind: ExprKind::ByteStrLit(bytes),
+                    span,
+                }))
+            }
+            "offset_of" => {
+                let mut sub = self.sub_parser(arg_tokens, self.macro_depth + 1);
+                let ty = sub.parse_type()?;
+                sub.expect(&TokenKind::Comma)?;
+                let mut fields = Vec::new();
+                loop {
+                    let f = match sub.cur().kind.clone() {
+                        TokenKind::Ident(s) => {
+                            sub.bump();
+                            FieldName::Named(s)
+                        }
+                        TokenKind::IntLit { value: v, .. } => {
+                            sub.bump();
+                            FieldName::Index(v as u32)
+                        }
+                        TokenKind::FloatLit { value, .. } => {
+                            sub.bump();
+                            let raw = format!("{value}");
+                            for part in raw.split('.') {
+                                if let Ok(idx) = part.parse::<u32>() {
+                                    fields.push(FieldName::Index(idx));
+                                }
+                            }
+                            if !sub.eat(&TokenKind::Dot) {
+                                break;
+                            }
+                            continue;
+                        }
+                        _ => break,
+                    };
+                    fields.push(f);
+                    if !sub.eat(&TokenKind::Dot) {
+                        break;
+                    }
+                }
+                let _ = sub.eat(&TokenKind::Comma);
+                Ok(Some(Expr {
+                    kind: ExprKind::OffsetOf {
+                        ty: Box::new(ty),
+                        fields,
+                    },
+                    span,
+                }))
+            }
+            "format_args" => {
+                let mut sub = self.sub_parser(arg_tokens, self.macro_depth + 1);
+                let (fmt, args) = if sub.at_eof() {
+                    (String::new(), Vec::new())
+                } else {
+                    parse_fmt_args(&mut sub)?
+                };
+                let buf_ident = String::from("__fmt_args_buf");
+                let init_buf = Expr {
+                    kind: ExprKind::Call {
+                        callee: Box::new(Expr {
+                            kind: ExprKind::Path {
+                                segs: vec![
+                                    String::new(),
+                                    String::from("core"),
+                                    String::from("string"),
+                                    String::from("String"),
+                                    String::from("new"),
+                                ],
+                                parent_ty_args: Vec::new(),
+                                ty_args: Vec::new(),
+                            },
+                            span,
+                        }),
+                        args: Vec::new(),
+                    },
+                    span,
+                };
+                let write_expr = Expr {
+                    kind: ExprKind::FormatWrite {
+                        target: Box::new(Expr {
+                            kind: ExprKind::Unary {
+                                op: UnaryOp::AddrOfMut,
+                                expr: Box::new(Expr {
+                                    kind: ExprKind::Path {
+                                        segs: vec![buf_ident.clone()],
+                                        parent_ty_args: Vec::new(),
+                                        ty_args: Vec::new(),
+                                    },
+                                    span,
+                                }),
+                            },
+                            span,
+                        }),
+                        newline: false,
+                        fmt,
+                        args,
+                    },
+                    span,
+                };
+                let args_lit = Expr {
+                    kind: ExprKind::StructLit {
+                        path: vec![
+                            String::new(),
+                            String::from("core"),
+                            String::from("fmt"),
+                            String::from("Arguments"),
+                        ],
+                        ty_args: Vec::new(),
+                        fields: vec![
+                            (
+                                String::from("fmt"),
+                                Expr {
+                                    kind: ExprKind::Path {
+                                        segs: vec![buf_ident.clone()],
+                                        parent_ty_args: Vec::new(),
+                                        ty_args: Vec::new(),
+                                    },
+                                    span,
+                                },
+                            ),
+                            (
+                                String::from("_marker"),
+                                Expr {
+                                    kind: ExprKind::Path {
+                                        segs: vec![
+                                            String::new(),
+                                            String::from("core"),
+                                            String::from("marker"),
+                                            String::from("PhantomData"),
+                                        ],
+                                        parent_ty_args: Vec::new(),
+                                        ty_args: Vec::new(),
+                                    },
+                                    span,
+                                },
+                            ),
+                        ],
+                        base: None,
+                    },
+                    span,
+                };
+                Ok(Some(Expr {
+                    kind: ExprKind::Block {
+                        label: None,
+                        is_unsafe: false,
+                        block: Block {
+                            stmts: vec![
+                                Stmt {
+                                    kind: StmtKind::Let {
+                                        pat: Pat {
+                                            kind: PatKind::Ident {
+                                                is_mut: true,
+                                                by_ref: false,
+                                                name: buf_ident,
+                                                subpat: None,
+                                            },
+                                            span,
+                                        },
+                                        ty: None,
+                                        init: Some(init_buf),
+                                        else_blk: None,
+                                    },
+                                    span,
+                                },
+                                Stmt {
+                                    kind: StmtKind::Expr {
+                                        expr: write_expr,
+                                        has_semi: true,
+                                    },
+                                    span,
+                                },
+                            ],
+                            tail: Some(Box::new(args_lit)),
+                            span,
+                        },
+                    },
+                    span,
+                }))
+            }
+            "write" | "writeln" => {
+                let newline = name == "writeln";
+                let mut sub = self.sub_parser(arg_tokens, self.macro_depth + 1);
+                let target = sub.parse_expr()?;
+                let (fmt, args) = if sub.eat(&TokenKind::Comma) && !sub.at_eof() {
+                    parse_fmt_args(&mut sub)?
+                } else {
+                    (String::new(), Vec::new())
+                };
+                Ok(Some(Expr {
+                    kind: ExprKind::FormatWrite {
+                        target: Box::new(target),
+                        newline,
+                        fmt,
+                        args,
+                    },
+                    span,
+                }))
+            }
+            "format" => {
+                let mut sub = self.sub_parser(arg_tokens, self.macro_depth + 1);
+                let (fmt, args) = if sub.at_eof() {
+                    (String::new(), Vec::new())
+                } else {
+                    parse_fmt_args(&mut sub)?
+                };
+                let buf_ident = String::from("__fmt_string_buf");
+                let init_buf = Expr {
+                    kind: ExprKind::Call {
+                        callee: Box::new(Expr {
+                            kind: ExprKind::Path {
+                                segs: vec![
+                                    String::new(),
+                                    String::from("core"),
+                                    String::from("string"),
+                                    String::from("String"),
+                                    String::from("new"),
+                                ],
+                                parent_ty_args: Vec::new(),
+                                ty_args: Vec::new(),
+                            },
+                            span,
+                        }),
+                        args: Vec::new(),
+                    },
+                    span,
+                };
+                let write_expr = Expr {
+                    kind: ExprKind::FormatWrite {
+                        target: Box::new(Expr {
+                            kind: ExprKind::Unary {
+                                op: UnaryOp::AddrOfMut,
+                                expr: Box::new(Expr {
+                                    kind: ExprKind::Path {
+                                        segs: vec![buf_ident.clone()],
+                                        parent_ty_args: Vec::new(),
+                                        ty_args: Vec::new(),
+                                    },
+                                    span,
+                                }),
+                            },
+                            span,
+                        }),
+                        newline: false,
+                        fmt,
+                        args,
+                    },
+                    span,
+                };
+                Ok(Some(Expr {
+                    kind: ExprKind::Block {
+                        label: None,
+                        is_unsafe: false,
+                        block: Block {
+                            stmts: vec![
+                                Stmt {
+                                    kind: StmtKind::Let {
+                                        pat: Pat {
+                                            kind: PatKind::Ident {
+                                                name: buf_ident.clone(),
+                                                is_mut: true,
+                                                by_ref: false,
+                                                subpat: None,
+                                            },
+                                            span,
+                                        },
+                                        ty: None,
+                                        init: Some(init_buf),
+                                        else_blk: None,
+                                    },
+                                    span,
+                                },
+                                Stmt {
+                                    kind: StmtKind::Let {
+                                        pat: Pat {
+                                            kind: PatKind::Wildcard,
+                                            span,
+                                        },
+                                        ty: None,
+                                        init: Some(write_expr),
+                                        else_blk: None,
+                                    },
+                                    span,
+                                },
+                            ],
+                            tail: Some(Box::new(Expr {
+                                kind: ExprKind::Path {
+                                    segs: vec![buf_ident],
+                                    parent_ty_args: Vec::new(),
+                                    ty_args: Vec::new(),
+                                },
+                                span,
+                            })),
+                            span,
+                        },
+                    },
+                    span,
+                }))
+            }
+            "vec" => {
+                let mut sub = self.sub_parser(arg_tokens, self.macro_depth + 1);
+                if sub.at_eof() {
+                    return Ok(Some(Expr {
+                        kind: ExprKind::Call {
+                            callee: Box::new(Expr {
+                                kind: ExprKind::Path {
+                                    segs: vec![
+                                        String::new(),
+                                        String::from("core"),
+                                        String::from("vec"),
+                                        String::from("Vec"),
+                                        String::from("new"),
+                                    ],
+                                    parent_ty_args: Vec::new(),
+                                    ty_args: Vec::new(),
+                                },
+                                span,
+                            }),
+                            args: Vec::new(),
+                        },
+                        span,
+                    }));
+                }
+                let first = sub.parse_expr()?;
+                if sub.eat(&TokenKind::Semi) {
+                    let count = sub.parse_expr()?;
+                    let _ = sub.eat(&TokenKind::Comma);
+                    let n_id = String::from("__vec_n");
+                    let v_id = String::from("__vec_buf");
+                    let val_id = String::from("__vec_val");
+                    let i_id = String::from("__vec_i");
+                    let path_var = |s: &str| Expr {
+                        kind: ExprKind::Path {
+                            segs: vec![String::from(s)],
+                            parent_ty_args: Vec::new(),
+                            ty_args: Vec::new(),
+                        },
+                        span,
+                    };
+                    let usize_ty = TypeExpr {
+                        kind: TypeExprKind::Path {
+                            segs: vec![String::from("usize")],
+                            args: Vec::new(),
+                        },
+                        span,
+                    };
+                    let mk_vec = Expr {
+                        kind: ExprKind::Call {
+                            callee: Box::new(Expr {
+                                kind: ExprKind::Path {
+                                    segs: vec![
+                                        String::new(),
+                                        String::from("core"),
+                                        String::from("vec"),
+                                        String::from("Vec"),
+                                        String::from("with_capacity"),
+                                    ],
+                                    parent_ty_args: Vec::new(),
+                                    ty_args: Vec::new(),
+                                },
+                                span,
+                            }),
+                            args: vec![path_var(&n_id)],
+                        },
+                        span,
+                    };
+                    let loop_blk = Block {
+                        stmts: vec![
+                            Stmt {
+                                kind: StmtKind::Expr {
+                                    expr: Expr {
+                                        kind: ExprKind::MethodCall {
+                                            receiver: Box::new(path_var(&v_id)),
+                                            method: String::from("push"),
+                                            ty_args: Vec::new(),
+                                            args: vec![Expr {
+                                                kind: ExprKind::MethodCall {
+                                                    receiver: Box::new(path_var(&val_id)),
+                                                    method: String::from("clone"),
+                                                    ty_args: Vec::new(),
+                                                    args: Vec::new(),
+                                                },
+                                                span,
+                                            }],
+                                        },
+                                        span,
+                                    },
+                                    has_semi: true,
+                                },
+                                span,
+                            },
+                            Stmt {
+                                kind: StmtKind::Expr {
+                                    expr: Expr {
+                                        kind: ExprKind::CompoundAssign {
+                                            op: BinOpKind::Add,
+                                            lhs: Box::new(path_var(&i_id)),
+                                            rhs: Box::new(Expr {
+                                                kind: ExprKind::IntLit {
+                                                    value: 1,
+                                                    suffix: Some(IntSuffix::Usize),
+                                                },
+                                                span,
+                                            }),
+                                        },
+                                        span,
+                                    },
+                                    has_semi: true,
+                                },
+                                span,
+                            },
+                        ],
+                        tail: None,
+                        span,
+                    };
+                    let fill_if = Expr {
+                        kind: ExprKind::If {
+                            cond: Box::new(Expr {
+                                kind: ExprKind::Binary {
+                                    op: BinOpKind::Gt,
+                                    lhs: Box::new(path_var(&n_id)),
+                                    rhs: Box::new(Expr {
+                                        kind: ExprKind::IntLit {
+                                            value: 0,
+                                            suffix: Some(IntSuffix::Usize),
+                                        },
+                                        span,
+                                    }),
+                                },
+                                span,
+                            }),
+                            then_blk: Block {
+                                stmts: vec![
+                                    Stmt {
+                                        kind: StmtKind::Let {
+                                            pat: Pat {
+                                                kind: PatKind::Ident {
+                                                    name: val_id.clone(),
+                                                    is_mut: false,
+                                                    by_ref: false,
+                                                    subpat: None,
+                                                },
+                                                span,
+                                            },
+                                            ty: None,
+                                            init: Some(first),
+                                            else_blk: None,
+                                        },
+                                        span,
+                                    },
+                                    Stmt {
+                                        kind: StmtKind::Let {
+                                            pat: Pat {
+                                                kind: PatKind::Ident {
+                                                    name: i_id.clone(),
+                                                    is_mut: true,
+                                                    by_ref: false,
+                                                    subpat: None,
+                                                },
+                                                span,
+                                            },
+                                            ty: Some(usize_ty.clone()),
+                                            init: Some(Expr {
+                                                kind: ExprKind::IntLit {
+                                                    value: 1,
+                                                    suffix: Some(IntSuffix::Usize),
+                                                },
+                                                span,
+                                            }),
+                                            else_blk: None,
+                                        },
+                                        span,
+                                    },
+                                    Stmt {
+                                        kind: StmtKind::Expr {
+                                            expr: Expr {
+                                                kind: ExprKind::While {
+                                                    label: None,
+                                                    cond: Box::new(Expr {
+                                                        kind: ExprKind::Binary {
+                                                            op: BinOpKind::Lt,
+                                                            lhs: Box::new(path_var(&i_id)),
+                                                            rhs: Box::new(path_var(&n_id)),
+                                                        },
+                                                        span,
+                                                    }),
+                                                    body: loop_blk,
+                                                },
+                                                span,
+                                            },
+                                            has_semi: true,
+                                        },
+                                        span,
+                                    },
+                                    Stmt {
+                                        kind: StmtKind::Expr {
+                                            expr: Expr {
+                                                kind: ExprKind::MethodCall {
+                                                    receiver: Box::new(path_var(&v_id)),
+                                                    method: String::from("push"),
+                                                    ty_args: Vec::new(),
+                                                    args: vec![path_var(&val_id)],
+                                                },
+                                                span,
+                                            },
+                                            has_semi: true,
+                                        },
+                                        span,
+                                    },
+                                ],
+                                tail: None,
+                                span,
+                            },
+                            else_expr: None,
+                        },
+                        span,
+                    };
+                    return Ok(Some(Expr {
+                        kind: ExprKind::Block {
+                            label: None,
+                            is_unsafe: false,
+                            block: Block {
+                                stmts: vec![
+                                    Stmt {
+                                        kind: StmtKind::Let {
+                                            pat: Pat {
+                                                kind: PatKind::Ident {
+                                                    name: n_id.clone(),
+                                                    is_mut: false,
+                                                    by_ref: false,
+                                                    subpat: None,
+                                                },
+                                                span,
+                                            },
+                                            ty: Some(usize_ty),
+                                            init: Some(count),
+                                            else_blk: None,
+                                        },
+                                        span,
+                                    },
+                                    Stmt {
+                                        kind: StmtKind::Let {
+                                            pat: Pat {
+                                                kind: PatKind::Ident {
+                                                    name: v_id.clone(),
+                                                    is_mut: true,
+                                                    by_ref: false,
+                                                    subpat: None,
+                                                },
+                                                span,
+                                            },
+                                            ty: None,
+                                            init: Some(mk_vec),
+                                            else_blk: None,
+                                        },
+                                        span,
+                                    },
+                                    Stmt {
+                                        kind: StmtKind::Expr {
+                                            expr: fill_if,
+                                            has_semi: true,
+                                        },
+                                        span,
+                                    },
+                                ],
+                                tail: Some(Box::new(path_var(&v_id))),
+                                span,
+                            },
+                        },
+                        span,
+                    }));
+                }
+                let mut elems = vec![first];
+                while sub.eat(&TokenKind::Comma) && !sub.at_eof() {
+                    elems.push(sub.parse_expr()?);
+                }
+                let v_id = String::from("__vec_lit");
+                let mut stmts = vec![Stmt {
+                    kind: StmtKind::Let {
+                        pat: Pat {
+                            kind: PatKind::Ident {
+                                name: v_id.clone(),
+                                is_mut: true,
+                                by_ref: false,
+                                subpat: None,
+                            },
+                            span,
+                        },
+                        ty: None,
+                        init: Some(Expr {
+                            kind: ExprKind::Call {
+                                callee: Box::new(Expr {
+                                    kind: ExprKind::Path {
+                                        segs: vec![
+                                            String::new(),
+                                            String::from("core"),
+                                            String::from("vec"),
+                                            String::from("Vec"),
+                                            String::from("with_capacity"),
+                                        ],
+                                        parent_ty_args: Vec::new(),
+                                        ty_args: Vec::new(),
+                                    },
+                                    span,
+                                }),
+                                args: vec![Expr {
+                                    kind: ExprKind::IntLit {
+                                        value: elems.len() as u128,
+                                        suffix: Some(IntSuffix::Usize),
+                                    },
+                                    span,
+                                }],
+                            },
+                            span,
+                        }),
+                        else_blk: None,
+                    },
+                    span,
+                }];
+                for e in elems {
+                    let esp = e.span;
+                    stmts.push(Stmt {
+                        kind: StmtKind::Expr {
+                            expr: Expr {
+                                kind: ExprKind::MethodCall {
+                                    receiver: Box::new(Expr {
+                                        kind: ExprKind::Path {
+                                            segs: vec![v_id.clone()],
+                                            parent_ty_args: Vec::new(),
+                                            ty_args: Vec::new(),
+                                        },
+                                        span: esp,
+                                    }),
+                                    method: String::from("push"),
+                                    ty_args: Vec::new(),
+                                    args: vec![e],
+                                },
+                                span: esp,
+                            },
+                            has_semi: true,
+                        },
+                        span: esp,
+                    });
+                }
+                Ok(Some(Expr {
+                    kind: ExprKind::Block {
+                        label: None,
+                        is_unsafe: false,
+                        block: Block {
+                            stmts,
+                            tail: Some(Box::new(Expr {
+                                kind: ExprKind::Path {
+                                    segs: vec![v_id],
+                                    parent_ty_args: Vec::new(),
+                                    ty_args: Vec::new(),
+                                },
+                                span,
+                            })),
+                            span,
+                        },
+                    },
+                    span,
+                }))
+            }
+            "dbg" => {
+                let mut sub = self.sub_parser(arg_tokens, self.macro_depth + 1);
+                if sub.at_eof() {
+                    return Ok(Some(Expr {
+                        kind: ExprKind::FormatPrint {
+                            stderr: true,
+                            newline: true,
+                            fmt: String::from("[dbg]"),
+                            args: Vec::new(),
+                        },
+                        span,
+                    }));
+                }
+                let mut items = Vec::new();
+                while !sub.at_eof() {
+                    let e = sub.parse_expr()?;
+                    let tmp = format!("__dbg_val_{}", items.len());
+                    items.push(Expr {
+                        kind: ExprKind::Block {
+                            label: None,
+                            is_unsafe: false,
+                            block: Block {
+                                stmts: vec![
+                                    Stmt {
+                                        kind: StmtKind::Let {
+                                            pat: Pat {
+                                                kind: PatKind::Ident {
+                                                    name: tmp.clone(),
+                                                    is_mut: false,
+                                                    by_ref: false,
+                                                    subpat: None,
+                                                },
+                                                span: e.span,
+                                            },
+                                            ty: None,
+                                            init: Some(e),
+                                            else_blk: None,
+                                        },
+                                        span,
+                                    },
+                                    Stmt {
+                                        kind: StmtKind::Expr {
+                                            expr: Expr {
+                                                kind: ExprKind::FormatPrint {
+                                                    stderr: true,
+                                                    newline: true,
+                                                    fmt: String::from("{:?}"),
+                                                    args: vec![Expr {
+                                                        kind: ExprKind::Path {
+                                                            segs: vec![tmp.clone()],
+                                                            parent_ty_args: Vec::new(),
+                                                            ty_args: Vec::new(),
+                                                        },
+                                                        span,
+                                                    }],
+                                                },
+                                                span,
+                                            },
+                                            has_semi: true,
+                                        },
+                                        span,
+                                    },
+                                ],
+                                tail: Some(Box::new(Expr {
+                                    kind: ExprKind::Path {
+                                        segs: vec![tmp],
+                                        parent_ty_args: Vec::new(),
+                                        ty_args: Vec::new(),
+                                    },
+                                    span,
+                                })),
+                                span,
+                            },
+                        },
+                        span,
+                    });
+                    if !sub.eat(&TokenKind::Comma) {
+                        break;
+                    }
+                }
+                if items.len() == 1 {
+                    Ok(Some(items.pop().unwrap()))
+                } else {
+                    Ok(Some(Expr {
+                        kind: ExprKind::Tuple(items),
+                        span,
+                    }))
+                }
+            }
+            "addr_of" | "addr_of_mut" => {
+                let mutable = name == "addr_of_mut";
+                let mut sub = self.sub_parser(arg_tokens, self.macro_depth + 1);
+                let place = sub.parse_expr()?;
+                Ok(Some(Expr {
+                    kind: ExprKind::Cast {
+                        expr: Box::new(Expr {
+                            kind: ExprKind::Unary {
+                                op: if mutable {
+                                    UnaryOp::AddrOfMut
+                                } else {
+                                    UnaryOp::AddrOf
+                                },
+                                expr: Box::new(place),
+                            },
+                            span,
+                        }),
+                        ty: TypeExpr {
+                            kind: TypeExprKind::Ptr {
+                                mutable,
+                                inner: Box::new(TypeExpr {
+                                    kind: TypeExprKind::Infer,
+                                    span,
+                                }),
+                            },
+                            span,
+                        },
+                    },
+                    span,
+                }))
+            }
+            _ => Ok(None),
+        }
+    }
+}
+
+fn parse_fmt_args(sub: &mut Parser<'_>) -> Result<(String, Vec<Expr>), RustError> {
+    let first = sub.parse_expr()?;
+    let fmt_span = first.span;
+    let raw_fmt = match first.kind {
+        ExprKind::StrLit(s) => s,
+        _ => {
+            return Err(RustError::new(
+                Phase::Macro,
+                first.span,
+                "format argument must be a string literal",
+            ));
+        }
+    };
+    let mut pos_args: Vec<Expr> = Vec::new();
+    let mut named_args: BTreeMap<String, Expr> = BTreeMap::new();
+    while sub.eat(&TokenKind::Comma) && !sub.at_eof() {
+        if let TokenKind::Ident(n) = sub.cur().kind.clone()
+            && sub.peek(1).kind == TokenKind::Eq
+        {
+            sub.bump();
+            sub.bump();
+            named_args.insert(n, sub.parse_expr()?);
+        } else {
+            pos_args.push(sub.parse_expr()?);
+        }
+    }
+
+    let mut out_fmt = String::with_capacity(raw_fmt.len());
+    let mut out_args = Vec::new();
+    let mut next_pos = 0usize;
+    let bytes = raw_fmt.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'{' {
+            if i + 1 < bytes.len() && bytes[i + 1] == b'{' {
+                out_fmt.push_str("{{");
+                i += 2;
+                continue;
+            }
+            let start_inner = i + 1;
+            let mut j = start_inner;
+            while j < bytes.len() && bytes[j] != b'}' {
+                j += 1;
+            }
+            let inner = &raw_fmt[start_inner..j];
+            let (arg_part, spec_part) = match inner.find(':') {
+                Some(colon) => (&inner[..colon], &inner[colon..]),
+                None => (inner, ""),
+            };
+            let expr = if arg_part.is_empty() {
+                let e = pos_args.get(next_pos).cloned().unwrap_or(Expr {
+                    kind: ExprKind::Tuple(Vec::new()),
+                    span: fmt_span,
+                });
+                next_pos += 1;
+                e
+            } else if let Ok(idx) = arg_part.parse::<usize>() {
+                pos_args.get(idx).cloned().unwrap_or(Expr {
+                    kind: ExprKind::Tuple(Vec::new()),
+                    span: fmt_span,
+                })
+            } else if let Some(e) = named_args.get(arg_part) {
+                e.clone()
+            } else {
+                Expr {
+                    kind: ExprKind::Path {
+                        segs: vec![String::from(arg_part)],
+                        parent_ty_args: Vec::new(),
+                        ty_args: Vec::new(),
+                    },
+                    span: fmt_span,
+                }
+            };
+            out_fmt.push('{');
+            out_fmt.push_str(spec_part);
+            out_fmt.push('}');
+            out_args.push(expr);
+            i = if j < bytes.len() { j + 1 } else { j };
+        } else if bytes[i] == b'}' && i + 1 < bytes.len() && bytes[i + 1] == b'}' {
+            out_fmt.push_str("}}");
+            i += 2;
+        } else {
+            let ch = raw_fmt[i..].chars().next().unwrap();
+            out_fmt.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    Ok((out_fmt, out_args))
+}

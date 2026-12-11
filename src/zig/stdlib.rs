@@ -966,6 +966,12 @@ pub const mem = struct {
         return ptr[0..n :0];
     }
 
+    pub fn indexOfSentinel(comptime T: type, comptime sentinel: T, p: [*:sentinel]const T) usize {
+        var i: usize = 0;
+        while (p[i] != sentinel) : (i += 1) {}
+        return i;
+    }
+
     pub fn zeroes(comptime T: type) T {
         var val: T = undefined;
         const ptr: [*]u8 = @ptrCast(&val);

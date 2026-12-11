@@ -7130,3 +7130,18 @@ pub fn main() u8 {
         0,
     );
 }
+
+#[test]
+fn index_of_sentinel_counts_the_elements_before_the_sentinel() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+pub fn main() u8 {
+    const s: [*:0]const u8 = "abcd";
+    const w = [_:7]u16{ 1, 2, 3 };
+    return @intCast(std.mem.indexOfSentinel(u8, 0, s) * 10 + std.mem.indexOfSentinel(u16, 7, &w));
+}
+"#,
+        43,
+    );
+}

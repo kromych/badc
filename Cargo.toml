@@ -95,6 +95,7 @@ name = "cli_zig"
 path = "tests/cli_zig.rs"
 required-features = ["full", "zig"]
 
+
 [features]
 # The default library is the host-arch JIT only (lexer / parser /
 # preprocessor / codegen passes / `jit_run`). On-disk native output
@@ -189,6 +190,10 @@ c3 = []
 # `.zig` inputs. Excluded from `default` and `full`; builds under
 # `--no-default-features --features zig` (`no_std + alloc`).
 zig = []
+# The Rust frontend (`badc::rust`: `rustc_lexer`-backed lexer, declarative
+# macro expander, parser, type/exhaustiveness checker, and SSA lowering onto
+# `Program`) and the driver's `.rs` inputs. Excluded from `default` and `full`.
+rust = ["std", "dep:ra-ap-rustc_lexer"]
 
 [dependencies]
 # `hashbrown` is the no_std-friendly hash table the preprocessor uses
@@ -204,6 +209,8 @@ hashbrown = { version = "0.17", default-features = false, features = ["default-h
 # round identically but is `std`-only; routing through `libm` keeps the
 # `--no-default-features` (no_std) build working unchanged.
 libm = { version = "0.2", default-features = false }
+# Official `rustc_lexer` mirror used by the opt-in `rust` frontend.
+ra-ap-rustc_lexer = { version = "0.189", optional = true }
 
 # The shipped binary: fat LTO over one codegen unit. `release` keeps Cargo's
 # defaults, since the test and validation builds use it and one codegen unit

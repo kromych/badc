@@ -143,6 +143,8 @@ pub mod c5;
 pub mod hare;
 #[cfg(feature = "modula2")]
 pub mod m2;
+#[cfg(feature = "rust")]
+pub mod rust;
 #[cfg(feature = "zig")]
 pub mod zig;
 

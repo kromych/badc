@@ -151,6 +151,34 @@ impl<'a> Parser<'a> {
                             }
                         }
                     } else if Self::is_builtin_macro_path(&segs)
+                        && segs.last().map(String::as_str) == Some("cfg_select")
+                    {
+                        self.bump(); // `!`
+                        if let Ok((delim, arg_toks, grp_span)) = self.parse_delim_group() {
+                            if delim != Delim::Brace {
+                                let _ = self.eat(&TokenKind::Semi);
+                            }
+                            let full_span = mspan.merge(grp_span);
+                            self.skip_macros = prev_skip;
+                            let selected = self.eval_cfg_select_tokens(arg_toks, full_span)?;
+                            if !selected.is_empty() {
+                                let mut sub = self.sub_parser(selected, self.macro_depth + 1);
+                                let (sub_stmts, sub_tail) = sub.parse_block_stmts_until(false)?;
+                                stmts.extend(sub_stmts);
+                                if let Some(t) = sub_tail {
+                                    let sp = t.span;
+                                    stmts.push(Stmt {
+                                        kind: StmtKind::Expr {
+                                            expr: *t,
+                                            has_semi: true,
+                                        },
+                                        span: sp,
+                                    });
+                                }
+                            }
+                            continue;
+                        }
+                    } else if Self::is_builtin_macro_path(&segs)
                         && segs.last().map(String::as_str) == Some("thread_local")
                     {
                         self.bump(); // `!`
@@ -752,7 +780,9 @@ impl<'a> Parser<'a> {
                     UnaryOp::AddrOfMut
                 } else {
                     // Also accept `&raw const` / `&raw mut` as plain address-of.
-                    if matches!(&self.cur().kind, TokenKind::Ident(s) if s == "raw") {
+                    if matches!(&self.cur().kind, TokenKind::Ident(s) if s == "raw")
+                        && matches!(self.peek(1).kind, TokenKind::Kw(Kw::Const | Kw::Mut))
+                    {
                         self.bump();
                         if self.eat_kw(Kw::Mut) {
                             UnaryOp::AddrOfMut
@@ -935,6 +965,46 @@ impl<'a> Parser<'a> {
         Ok(base)
     }
 
+    /// Parse an expression element in a comma-delimited list (such as `[...]`),
+    /// returning `Ok(None)` when a direct or macro-expanded outer `#[cfg(...)]`
+    /// attribute evaluates to false.
+    fn parse_cfg_elem_expr(&mut self) -> Result<Option<Expr>, RustError> {
+        let eattrs = self.parse_outer_attrs()?;
+        if !self.cfg.attrs_enabled(&eattrs) {
+            let prev = self.skip_macros;
+            self.skip_macros = true;
+            let res = self.parse_expr();
+            self.skip_macros = prev;
+            let _ = res?;
+            return Ok(None);
+        }
+        // If this element is a standalone macro invocation `path!(...)`, expand it
+        // first so macro-emitted outer `#[cfg(...)]` attributes (e.g. `bitflags!`)
+        // are properly evaluated and can omit the element.
+        if !self.skip_macros && self.is_path_start() {
+            let save = self.pos;
+            if let Ok((segs, pspan)) = self.parse_simple_path()
+                && self.eat(&TokenKind::Bang)
+                && let Ok((_delim, arg_toks, grp_span)) = self.parse_delim_group()
+                && matches!(
+                    self.cur().kind,
+                    TokenKind::Comma | TokenKind::RBracket | TokenKind::RParen | TokenKind::Eof
+                )
+                && let Some(def) = self.lookup_macro_path(&segs)
+            {
+                let full_span = pspan.merge(grp_span);
+                let expanded = self.expand_user_macro(&def, &arg_toks, full_span)?;
+                if expanded.is_empty() {
+                    return Ok(None);
+                }
+                let mut sub = self.sub_parser_for_macro(expanded, &def);
+                return sub.parse_cfg_elem_expr();
+            }
+            self.pos = save;
+        }
+        self.parse_expr().map(Some)
+    }
+
     fn parse_turbofish(&mut self) -> Result<Vec<GenericArg>, RustError> {
         self.expect(&TokenKind::ColonColon)?;
         self.parse_type_generic_args()
@@ -1006,13 +1076,14 @@ impl<'a> Parser<'a> {
                     ExprKind::QualifiedPath {
                         self_ty,
                         trait_path,
+                        trait_args,
                         item: assoc,
                         ty_args,
-                        ..
                     } => TypeExpr {
                         kind: TypeExprKind::Qualified {
                             self_ty,
                             trait_path,
+                            trait_args,
                             assoc,
                             args: ty_args,
                         },
@@ -1205,15 +1276,15 @@ impl<'a> Parser<'a> {
                 let mut elems = Vec::new();
                 let mut repeat_pair: Option<(Expr, Expr)> = None;
                 while !self.at(&TokenKind::RBracket) && !self.at_eof() {
-                    let eattrs = self.parse_outer_attrs()?;
-                    let enabled = self.cfg.attrs_enabled(&eattrs);
-                    let elem = self.parse_expr()?;
+                    let elem_opt = self.parse_cfg_elem_expr()?;
                     if elems.is_empty() && self.eat(&TokenKind::Semi) {
                         let count = self.parse_expr()?;
-                        repeat_pair = Some((elem, count));
+                        if let Some(elem) = elem_opt {
+                            repeat_pair = Some((elem, count));
+                        }
                         break;
                     }
-                    if enabled {
+                    if let Some(elem) = elem_opt {
                         elems.push(elem);
                     }
                     if !self.eat(&TokenKind::Comma) {

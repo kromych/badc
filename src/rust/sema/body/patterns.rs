@@ -826,9 +826,9 @@ impl<'a> BodyChecker<'a> {
                 self.mod_id,
                 self.self_ty,
             )
-            && let Some(c) = self
-                .sema
-                .resolve_trait_assoc_const(t, None, segs.last().unwrap())
+            && let Some(c) =
+                self.sema
+                    .resolve_trait_assoc_const(t, None, segs.last().unwrap(), None)
         {
             return Some(c);
         }
@@ -837,7 +837,7 @@ impl<'a> BodyChecker<'a> {
 
     fn const_val_to_pat(&self, cv: &ConstVal, ty: TypeId, span: Span) -> Result<HirPat, RustError> {
         match cv {
-            ConstVal::Unit => Ok(HirPat {
+            ConstVal::Unit | ConstVal::UntypedNone => Ok(HirPat {
                 kind: HirPatKind::Wildcard,
                 ty,
                 span,

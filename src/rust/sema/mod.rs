@@ -104,6 +104,8 @@ pub(crate) struct ModuleScope {
     pub generic_fns: BTreeMap<String, GenericFnId>,
     pub generic_enum_variants: BTreeMap<String, (GenericTypeId, usize)>,
     pub traits: BTreeMap<String, TraitId>,
+    pub private_consts: BTreeSet<String>,
+    pub private_submodules: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -141,6 +143,7 @@ pub(super) struct PendingTypeAlias {
 #[derive(Debug, Clone)]
 pub(super) struct PendingConst {
     mod_id: usize,
+    file: FileId,
     self_ty: Option<TypeId>,
     decl: ConstDecl,
 }
@@ -185,6 +188,9 @@ pub(super) struct PendingUse {
     tree: UseTree,
 }
 
+pub(crate) type AssocTypeKey = (TypeId, Option<TraitId>, Vec<TypeId>, String);
+pub(crate) type AssocTypeCache = (usize, BTreeMap<AssocTypeKey, Option<TypeId>>);
+
 pub(crate) struct Sema {
     pub(crate) files: Vec<SourceFile>,
     pub(crate) config: SemaConfig,
@@ -204,11 +210,15 @@ pub(crate) struct Sema {
     pub(crate) extern_crates: BTreeMap<String, usize>,
     pub(crate) traits: Vec<TraitTemplate>,
     pub(crate) trait_impls: Vec<TraitImplTemplate>,
+    pub(crate) assoc_type_active: Vec<(TypeId, usize, String)>,
+    pub(crate) assoc_type_cache: AssocTypeCache,
     pub(crate) assoc_const_cache: BTreeMap<(TypeId, usize, String), (ConstVal, TypeId)>,
     pub(crate) const_fns: BTreeMap<FnId, (usize, Option<TypeId>, FnDecl)>,
     pub(crate) const_env: Vec<BTreeMap<String, (ConstVal, TypeId)>>,
+    pub(crate) const_untyped_arrays: BTreeSet<(usize, String)>,
+    pub(crate) const_fn_ret_ty: Vec<TypeId>,
     pub(crate) static_vals: BTreeMap<GlobalId, ConstVal>,
-    pub(crate) local_item_types: BTreeMap<(FileId, Span), TypeId>,
+    pub(crate) local_item_types: BTreeMap<(FileId, Span, String), TypeId>,
     pub(crate) derived_partial_eq: BTreeSet<TypeId>,
     pub(crate) pending_derives: Vec<PendingDerive>,
 
@@ -276,9 +286,13 @@ impl Sema {
             extern_crates: BTreeMap::new(),
             traits: Vec::new(),
             trait_impls: Vec::new(),
+            assoc_type_active: Vec::new(),
+            assoc_type_cache: (0, BTreeMap::new()),
             assoc_const_cache: BTreeMap::new(),
             const_fns: BTreeMap::new(),
             const_env: Vec::new(),
+            const_untyped_arrays: BTreeSet::new(),
+            const_fn_ret_ty: Vec::new(),
             static_vals: BTreeMap::new(),
             local_item_types: BTreeMap::new(),
             derived_partial_eq: BTreeSet::new(),
@@ -346,13 +360,20 @@ impl Sema {
         self.load_builtin_core();
 
         // Collect any `--extern name=path` dependency crates as top-level crate roots.
+        // Multiple `--extern` names pointing to the same `FileId` (e.g. Cargo dep renames)
+        // share a single module root so their types and traits unify.
         let ext_list: Vec<(String, FileId)> = self
             .config
             .extern_crates
             .iter()
             .map(|(k, &v)| (k.clone(), v))
             .collect();
+        let mut ext_fid_to_mod: BTreeMap<FileId, usize> = BTreeMap::new();
         for (cname, fid) in ext_list {
+            if let Some(&existing_mod_id) = ext_fid_to_mod.get(&fid) {
+                self.extern_crates.insert(cname, existing_mod_id);
+                continue;
+            }
             let ext_mod_id = self.modules.len();
             self.modules.push(ModuleScope {
                 path_prefix: cname.clone(),
@@ -360,6 +381,7 @@ impl Sema {
                 parent: None,
                 ..Default::default()
             });
+            ext_fid_to_mod.insert(fid, ext_mod_id);
             self.extern_crates.insert(cname, ext_mod_id);
             let ext_items = self.files[fid.0 as usize].ast.items.clone();
             self.collect_module_items(ext_mod_id, fid, &ext_items);

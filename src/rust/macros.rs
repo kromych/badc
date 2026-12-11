@@ -820,24 +820,8 @@ fn match_fragment(
                 Some(pos)
             }
         }
-        FragSpec::Path => {
-            let mut p = pos;
-            if p < tokens.len() && tokens[p].kind == TokenKind::ColonColon {
-                p += 1;
-            }
-            if !is_path_seg(tokens.get(p)?) {
-                return None;
-            }
-            p += 1;
-            while p + 1 < tokens.len()
-                && tokens[p].kind == TokenKind::ColonColon
-                && is_path_seg(&tokens[p + 1])
-            {
-                p += 2;
-            }
-            Some(p)
-        }
-        FragSpec::Expr
+        FragSpec::Path
+        | FragSpec::Expr
         | FragSpec::Ty
         | FragSpec::Pat
         | FragSpec::PatParam
@@ -864,13 +848,6 @@ fn find_frag_close(tokens: &[Token], open_pos: usize) -> Option<usize> {
     None
 }
 
-fn is_path_seg(tok: &Token) -> bool {
-    matches!(
-        tok.kind,
-        TokenKind::Ident(_) | TokenKind::Kw(Kw::SelfLower | Kw::SelfUpper | Kw::Super | Kw::Crate)
-    )
-}
-
 struct HygieneRenames {
     exp_id: u64,
     labels: alloc::collections::BTreeSet<String>,
@@ -882,13 +859,6 @@ impl HygieneRenames {
         static NEXT_EXP_ID: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(1);
         let mut labels = alloc::collections::BTreeSet::new();
         let mut vars = alloc::collections::BTreeSet::new();
-        if template_defines_macro(template) {
-            return Self {
-                exp_id: 0,
-                labels,
-                vars,
-            };
-        }
         collect_hygiene_items(template, &mut labels, &mut vars);
         exclude_colon_bound_idents(template, &mut vars);
         let exp_id = if labels.is_empty() && vars.is_empty() {
@@ -902,25 +872,6 @@ impl HygieneRenames {
             vars,
         }
     }
-}
-
-fn template_defines_macro(items: &[TemplateItem]) -> bool {
-    for it in items {
-        match it {
-            TemplateItem::Token(t) => {
-                if matches!(&t.kind, TokenKind::Ident(s) if s == "macro_rules") {
-                    return true;
-                }
-            }
-            TemplateItem::Group(_, _, sub) | TemplateItem::Repeat { items: sub, .. } => {
-                if template_defines_macro(sub) {
-                    return true;
-                }
-            }
-            TemplateItem::MetaVar(..) => {}
-        }
-    }
-    false
 }
 
 fn is_hygienic_var_name(s: &str) -> bool {
@@ -955,6 +906,30 @@ fn collect_hygiene_items(
                             ))
                     {
                         labels.insert(lbl.clone());
+                    }
+                }
+                // Skip nested `macro_rules! name { ... }` definitions when collecting
+                // outer hygiene vars; handle recursive TT-muncher calls otherwise.
+                TokenKind::Bang => {
+                    let is_macro_rules = matches!(
+                        i.checked_sub(1).and_then(|p| items.get(p)),
+                        Some(TemplateItem::Token(pt))
+                            if matches!(&pt.kind, TokenKind::Ident(s) if s == "macro_rules")
+                    );
+                    if is_macro_rules {
+                        if matches!(
+                            items.get(i + 2),
+                            Some(TemplateItem::Group(
+                                Delim::Brace | Delim::Paren | Delim::Bracket,
+                                _,
+                                _
+                            ))
+                        ) {
+                            i += 3;
+                            continue;
+                        }
+                    } else if let Some(TemplateItem::Group(_, _, call_args)) = items.get(i + 1) {
+                        collect_macro_arrow_hyg_vars(call_args, vars);
                     }
                 }
                 // Local `let [mut] x`
@@ -1100,6 +1075,62 @@ fn collect_hygiene_items(
     }
 }
 
+fn collect_macro_arrow_hyg_vars(
+    call_args: &[TemplateItem],
+    vars: &mut alloc::collections::BTreeSet<String>,
+) {
+    let Some(fa_idx) = call_args
+        .iter()
+        .position(|it| matches!(it, TemplateItem::Token(t) if t.kind == TokenKind::FatArrow))
+    else {
+        return;
+    };
+    fn gather_plain_idents(slice: &[TemplateItem], out: &mut alloc::collections::BTreeSet<String>) {
+        for (idx, it) in slice.iter().enumerate() {
+            match it {
+                TemplateItem::Token(tok) => {
+                    if let TokenKind::Ident(v) = &tok.kind
+                        && is_hygienic_var_name(v)
+                    {
+                        let prev = idx.checked_sub(1).and_then(|p| slice.get(p));
+                        let next = slice.get(idx + 1);
+                        let blocked_prev = matches!(
+                            prev,
+                            Some(TemplateItem::Token(pt))
+                                if matches!(
+                                    pt.kind,
+                                    TokenKind::Dot | TokenKind::ColonColon | TokenKind::At
+                                )
+                        );
+                        let blocked_next = matches!(
+                            next,
+                            Some(TemplateItem::Token(nt))
+                                if matches!(
+                                    nt.kind,
+                                    TokenKind::ColonColon | TokenKind::Bang | TokenKind::Colon
+                                )
+                        );
+                        if !blocked_prev && !blocked_next {
+                            out.insert(v.clone());
+                        }
+                    }
+                }
+                TemplateItem::Group(_, _, sub) | TemplateItem::Repeat { items: sub, .. } => {
+                    gather_plain_idents(sub, out);
+                }
+                TemplateItem::MetaVar(..) => {}
+            }
+        }
+    }
+    let mut lhs = alloc::collections::BTreeSet::new();
+    let mut rhs = alloc::collections::BTreeSet::new();
+    gather_plain_idents(&call_args[..fa_idx], &mut lhs);
+    gather_plain_idents(&call_args[fa_idx + 1..], &mut rhs);
+    for v in lhs.intersection(&rhs) {
+        vars.insert(v.clone());
+    }
+}
+
 fn collect_match_arm_hyg_vars(
     arm_items: &[TemplateItem],
     vars: &mut alloc::collections::BTreeSet<String>,
@@ -1241,8 +1272,9 @@ fn transcribe_seq(
                                         )
                                 )
                             );
-                            let blocked_next = matches!(next_tok, Some(TokenKind::Colon))
-                                && !matches!(prev_tok, Some(TokenKind::Kw(Kw::Let | Kw::Mut)));
+                            let blocked_next = matches!(next_tok, Some(TokenKind::ColonColon))
+                                || (matches!(next_tok, Some(TokenKind::Colon))
+                                    && !matches!(prev_tok, Some(TokenKind::Kw(Kw::Let | Kw::Mut))));
                             if !blocked_prev && !blocked_next {
                                 TokenKind::Ident(alloc::format!("{v}__hyg_{}", hygiene.exp_id))
                             } else {

@@ -6018,6 +6018,26 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
+    /// Reports a run-time branch on `cond` that merges two or more `results`
+    /// of the comptime-only type `ty`, as Zig does: such a value exists only
+    /// at comptime.
+    fn check_runtime_merge(
+        &mut self,
+        ty: TypeId,
+        results: impl IntoIterator<Item = bool>,
+        cond: ExprId,
+        span: Span,
+    ) {
+        if results.into_iter().filter(|&r| r).count() < 2 || !self.sema.types.is_comptime_only(ty) {
+            return;
+        }
+        let name = self.sema.types.type_name(ty);
+        let msg = format!("value with comptime-only type `{name}` depends on runtime control flow");
+        let cond_span = self.sema.files[self.file.0 as usize].ast.expr(cond).span;
+        let note = (cond_span, String::from("runtime control flow here"));
+        self.sema.err_with_notes(self.file, span, &msg, vec![note]);
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn check_if(
         &mut self,
@@ -6214,6 +6234,8 @@ impl<'a> FnAnalyzer<'a> {
                 let res_ty = match &else_body {
                     Some(eb) => {
                         let p = self.sema.peer_type(then_body.ty, eb.ty);
+                        let merged = [then_body.ty, eb.ty].map(|t| t != TypeId::NORETURN);
+                        self.check_runtime_merge(target_ty.unwrap_or(p), merged, cond_expr, span);
                         target_ty.unwrap_or(p)
                     }
                     None => TypeId::VOID,
@@ -6385,7 +6407,11 @@ impl<'a> FnAnalyzer<'a> {
                 });
                 let res_ty = match &else_body {
                     Some((_, eb)) => {
-                        target_ty.unwrap_or_else(|| self.sema.peer_type(then_body.ty, eb.ty))
+                        let ty =
+                            target_ty.unwrap_or_else(|| self.sema.peer_type(then_body.ty, eb.ty));
+                        let merged = [then_body.ty, eb.ty].map(|t| t != TypeId::NORETURN);
+                        self.check_runtime_merge(ty, merged, cond_expr, span);
+                        ty
                     }
                     None => TypeId::VOID,
                 };
@@ -6457,6 +6483,8 @@ impl<'a> FnAnalyzer<'a> {
                 let res_ty = match &else_b {
                     Some(eb) => {
                         let p = self.sema.peer_type(then_b.ty, eb.ty);
+                        let merged = [then_b.ty, eb.ty].map(|t| t != TypeId::NORETURN);
+                        self.check_runtime_merge(target_ty.unwrap_or(p), merged, cond_expr, span);
                         if let Some(tt) = target_ty {
                             if !self.sema.types.is_comptime_only(tt) {
                                 tt
@@ -8228,6 +8256,12 @@ impl<'a> FnAnalyzer<'a> {
             res_ty = Some(res_ty.map_or(bt, |rt| self.sema.peer_type(rt, bt)));
         }
 
+        let results = (cases.iter().map(|c| c.body.ty))
+            .chain(else_hir.iter().map(|e| e.ty))
+            .map(|t| t != TypeId::NORETURN);
+        if let Some(ty) = res_ty {
+            self.check_runtime_merge(ty, results, cond_expr, span);
+        }
         let final_ty = self
             .sema
             .default_runtime_type(res_ty.unwrap_or(TypeId::VOID));

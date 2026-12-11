@@ -3179,6 +3179,55 @@ pub fn main() u8 {
     );
 }
 
+/// A run-time `if` or `switch` that merges two or more results of a
+/// comptime-only type is an error, as in Zig; a result type, or one result
+/// with the other branches `noreturn`, leaves a run-time value.
+#[test]
+fn a_comptime_only_value_does_not_depend_on_runtime_control_flow() {
+    let errs = compile_errors(
+        r#"
+fn a(b: bool) usize {
+    const T = if (b) u64 else u32;
+    return @sizeOf(T);
+}
+fn c(b: bool) u8 {
+    const x = if (b) 1 else 2;
+    return x;
+}
+fn d(k: u8) usize {
+    const T = switch (k) {
+        0 => u8,
+        else => u16,
+    };
+    return @sizeOf(T);
+}
+pub fn main() void {
+    _ = .{ a(true), c(true), d(0) };
+}
+"#,
+    );
+    let msgs: Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+    let ct =
+        |t: &str| format!("value with comptime-only type `{t}` depends on runtime control flow");
+    assert_eq!(msgs, [ct("type"), ct("comptime_int"), ct("type")]);
+    run_zig_both(
+        r#"
+fn f(b: bool) u8 {
+    const x: u8 = if (b) 1 else 2;
+    const y = switch (b) {
+        true => @as(u8, 3),
+        false => 4,
+    };
+    return x + y + if (b) 10 else 20;
+}
+pub fn main() u8 {
+    return f(true) + f(false);
+}
+"#,
+        40,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

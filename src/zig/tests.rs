@@ -2967,6 +2967,28 @@ pub fn main() u8 {
     );
 }
 
+/// `.?` is a place: `&(x.? catch ...)` points into the optional's payload.
+#[test]
+fn the_address_of_an_unwrap_of_an_optional_payload_points_into_it() {
+    run_zig_both(
+        r#"
+const S = struct { buf: [2]u32, len: usize };
+const M = struct { u: ?(error{X}!S) };
+fn get(m: *M) error{X}![]u32 {
+    const us = &(m.u.? catch |err| return err);
+    return us.buf[0..us.len];
+}
+pub fn main() u8 {
+    var m: M = .{ .u = .{ .buf = .{ 1, 2 }, .len = 2 } };
+    const s = get(&m) catch return 9;
+    s[1] = 7;
+    return @intCast((m.u.? catch unreachable).buf[1]);
+}
+"#,
+        7,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

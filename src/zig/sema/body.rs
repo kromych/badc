@@ -3599,6 +3599,7 @@ impl<'a> FnAnalyzer<'a> {
                     | ExprKind::Deref(_)
                     | ExprKind::Field { .. }
                     | ExprKind::Index { .. }
+                    | ExprKind::UnwrapOptional(_)
             ) || self.unwrap_ref_operand(e).is_some()
         };
         match ast.expr(e).kind.clone() {

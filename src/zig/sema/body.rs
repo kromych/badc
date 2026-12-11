@@ -4475,7 +4475,15 @@ impl<'a> FnAnalyzer<'a> {
     ) -> HirExpr {
         // First check if `base_expr` is a comptime type / namespace (e.g. `std.math.pi`, `MyEnum.foo`)
         // or a comptime value (e.g. `f.value` on `std.builtin.Type.EnumField` in `inline for`).
-        if let Some(cv) = self.try_eval_comptime(base_expr, None) {
+        if let Some(mut cv) = self.try_eval_comptime(base_expr, None) {
+            // A single-item pointer to a type reaches the type's declarations.
+            if let TypeKind::Pointer(p) = self.sema.types.get(cv.ty)
+                && p.size == PtrSize::One
+                && p.child == TypeId::TYPE
+                && let Some(v) = self.sema.read_comptime_ptr(&cv.val, TypeId::TYPE)
+            {
+                cv = TypedComptime::new(TypeId::TYPE, v);
+            }
             if cv.ty == TypeId::TYPE {
                 if let Some(target_t) = cv.val.as_type() {
                     if let Some(tcid) = self.sema.types.container_id_of(target_t)

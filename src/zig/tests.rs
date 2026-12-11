@@ -4727,6 +4727,47 @@ pub fn main() u8 {
     );
 }
 
+/// A declaration reached through a single-item pointer to a type is the
+/// type's own, at run time and at comptime.
+#[test]
+fn a_declaration_is_reached_through_a_pointer_to_a_type() {
+    run_zig_both(
+        r#"
+const A = struct {
+    const K = 3;
+    fn get() u8 {
+        return 4;
+    }
+};
+const B = struct {
+    const K = 5;
+    fn get() u8 {
+        return 6;
+    }
+};
+fn use(comptime t: anytype) u8 {
+    return t.K + t.get();
+}
+fn k(comptime t: anytype) comptime_int {
+    return t.K * 2;
+}
+const x = k(&A);
+pub fn main() u8 {
+    const p = &A;
+    const direct: u8 = p.K;
+    var r: u8 = 0;
+    if (use(&A) != 7 or use(&B) != 11) r |= 1;
+    if (direct != 3) r |= 2;
+    if (x != 6 or comptime k(&B) != 10) r |= 4;
+    const tables = if (direct == 3) &A else &B;
+    if (tables.K != 3) r |= 8;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

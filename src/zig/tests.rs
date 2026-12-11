@@ -3863,6 +3863,36 @@ pub fn main() u8 {
     );
 }
 
+/// A unary operator's operand has no result type: `-x` of a comptime
+/// integer negates it before the result coerces.
+#[test]
+fn a_unary_operand_takes_no_result_type() {
+    run_zig_both(
+        r#"
+inline fn minInt(comptime T: type) comptime_int {
+    return -(1 << (@bitSizeOf(T) - 1));
+}
+fn k() comptime_int {
+    return -5;
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    const a = @as(u32, -minInt(i32));
+    if (a != 2147483648) r |= 1;
+    const m = minInt(i8);
+    const b: u8 = -m;
+    if (b != 128) r |= 2;
+    const c: u8 = -k();
+    if (c != 5) r |= 4;
+    const d: u8 = ~@as(u8, 0x0f);
+    if (d != 0xf0) r |= 8;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

@@ -2511,7 +2511,8 @@ impl<'a> FnAnalyzer<'a> {
                 None => self.void_expr(span),
             };
         }
-        let inner = self.check_expr(operand, target_ty);
+        // The operand has no result type, as AstGen evaluates it.
+        let inner = self.check_expr(operand, None);
         let hop = match op {
             UnaryOp::Not => HirUnaryOp::Not,
             UnaryOp::Neg => HirUnaryOp::Neg,

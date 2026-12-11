@@ -2535,6 +2535,51 @@ fn safe_modes_check_error_codes() {
     }
 }
 
+/// The safe modes panic on a switch operand no prong names: with no
+/// `else`, and before the `else` of a switch on an exhaustive enum.
+#[test]
+fn safe_modes_check_switch_operands() {
+    let aborted = if cfg!(windows) { 3 } else { 134 };
+    let program = |body: &str| {
+        format!(
+            "const E = enum(u8) {{ a, b, c }};\nconst N = enum(u8) {{ a, b, _ }};\nfn corrupt(k: u8) E {{\n    @setRuntimeSafety(false);\n    return @enumFromInt(k);\n}}\nfn f(k: u8) u8 {{\n{body}\n}}\npub fn main() u8 {{\n    return f(7);\n}}\n"
+        )
+    };
+    let cases = [
+        (
+            "    return switch (corrupt(k)) {\n        .a => 1,\n        .b => 2,\n        .c => 3,\n    };",
+            aborted,
+        ),
+        (
+            "    return switch (corrupt(k)) {\n        .a => 1,\n        else => 4,\n    };",
+            aborted,
+        ),
+        (
+            "    return switch (corrupt(k - 6)) {\n        .a => 1,\n        .b => 2,\n        .c => 3,\n    };",
+            2,
+        ),
+        (
+            "    return switch (corrupt(k - 5)) {\n        .a => 1,\n        else => 4,\n    };",
+            4,
+        ),
+        (
+            "    const n: N = @enumFromInt(k);\n    return switch (n) {\n        .a => 1,\n        else => 5,\n    };",
+            5,
+        ),
+        (
+            "    const x: u2 = @intCast(k - 5);\n    return switch (x) {\n        0 => 1,\n        1 => 2,\n        2 => 7,\n        3 => 3,\n    };",
+            7,
+        ),
+    ];
+    for (body, want) in cases {
+        assert_eq!(
+            vm_status_in(&program(body), BuildMode::Debug),
+            want,
+            "{body}"
+        );
+    }
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

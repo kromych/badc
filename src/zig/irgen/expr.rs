@@ -2967,10 +2967,17 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             return;
         }
         let v = self.as_scalar(ov, src_ty);
+        let named = self.is_named_enum_value(v, &e);
+        let out = self.b.binop_imm(BinOp::Eq, named, 0);
+        self.check_or_panic(out, msg);
+    }
+
+    /// Whether `v` is the value of one of the fields of the enum `e`.
+    fn is_named_enum_value(&mut self, v: ValueId, e: &EnumInfo) -> ValueId {
         let mut values: Vec<i128> = e.fields.iter().map(|f| f.value).collect();
         values.sort_unstable();
         values.dedup();
-        let named = match (values.first(), values.last()) {
+        match (values.first(), values.last()) {
             (Some(&lo), Some(&hi)) if hi - lo + 1 == values.len() as i128 => {
                 let off = self.b.binop_imm(BinOp::Sub, v, lo as i64);
                 self.b.binop_imm(BinOp::Ule, off, (hi - lo) as i64)
@@ -2983,9 +2990,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 }
                 any
             }
-        };
-        let out = self.b.binop_imm(BinOp::Eq, named, 0);
-        self.check_or_panic(out, msg);
+        }
     }
 
     /// Panics unless the binary64 `fv` truncates to an integer of `bits`
@@ -4622,6 +4627,27 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
 
         self.b.switch_to(bb_else);
         self.terminated = false;
+        // The safe modes panic on an operand no prong names, as Zig's
+        // `corrupt_switch`: one an exhaustive enum does not name, before an
+        // `else`, and any, with none.
+        let corrupt = "switch on corrupt value";
+        let exhaustive = match self.types().get(disc_ty).clone() {
+            TypeKind::Enum(e)
+                if !e.non_exhaustive
+                    && self
+                        .types()
+                        .int_info(e.backing_ty)
+                        .is_some_and(|i| i.1 <= 64) =>
+            {
+                Some(e)
+            }
+            _ => None,
+        };
+        if let (Some(_), Some(e), true) = (else_expr, exhaustive, self.safety) {
+            let named = self.is_named_enum_value(disc, &e);
+            let out = self.b.binop_imm(BinOp::Eq, named, 0);
+            self.check_or_panic(out, corrupt);
+        }
         if let Some(ee) = else_expr {
             let v = self.lower_expr(ee);
             if !self.terminated {
@@ -4632,9 +4658,10 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 self.b.jmp(bb_exit);
                 any_falls_through = true;
             }
+        } else if self.safety {
+            self.panic_with(corrupt);
         } else {
-            self.b.jmp(bb_exit);
-            any_falls_through = true;
+            self.b.unreachable();
         }
 
         if let Some(lid) = label {

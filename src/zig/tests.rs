@@ -3551,6 +3551,103 @@ pub fn main() u8 {
     );
 }
 
+/// A labeled block or `switch` that a `break` with no operand leaves
+/// completes with `{}`, also when its body ends in a `noreturn` statement:
+/// the code after it runs.
+#[test]
+fn a_labeled_block_left_by_a_valueless_break_completes() {
+    run_zig_both(
+        r#"
+var trace: u32 = 0;
+fn endResize() void {
+    trace += 100;
+}
+fn f(a: ?u32, b: ?u32, c: bool) u32 {
+    var iters: u32 = 0;
+    retry: while (true) {
+        iters += 1;
+        if (iters > 5) return 99;
+        const first: ?u32, const prev: u32 = first: {
+            const x = a orelse break :first .{ null, 0 };
+            break :first .{ x, 1 };
+        };
+        _ = prev;
+        resize: {
+            const v = first orelse break :resize;
+            defer endResize();
+            if (v == 1) continue :retry;
+        }
+        from_free: {
+            const fl = b orelse break :from_free;
+            switch (c) {
+                true => return fl,
+                false => continue :retry,
+            }
+        }
+        return 7;
+    }
+}
+fn main0() u8 {
+    var r: u8 = 0;
+    if (f(null, null, true) != 7) r |= 1;
+    if (f(null, 4, true) != 4) r |= 2;
+    if (f(2, null, true) != 7) r |= 4;
+    if (f(null, 4, false) != 99) r |= 8;
+    return r;
+}
+fn sw(b: ?u32, c: u8) u32 {
+    s: switch (c) {
+        0 => {
+            const x = b orelse break :s;
+            return x;
+        },
+        else => return 5,
+    }
+    return 7;
+}
+fn lp(b: ?u32) u32 {
+    l: while (true) {
+        const x = b orelse break :l;
+        return x;
+    }
+    return 7;
+}
+fn fr(b: ?u32) u32 {
+    var i: u32 = 0;
+    l: for (0..3) |_| {
+        i += 1;
+        const x = b orelse break :l;
+        return x;
+    }
+    return 7 + i;
+}
+fn nested(b: ?u32, c: ?u32) u32 {
+    outer: {
+        inner: {
+            const x = b orelse break :inner;
+            const y = c orelse break :outer;
+            return x + y;
+        }
+        return 3;
+    }
+    return 7;
+}
+fn main1() u8 {
+    var r: u8 = 0;
+    if (sw(null, 0) != 7 or sw(4, 0) != 4 or sw(null, 1) != 5) r |= 1;
+    if (lp(null) != 7 or lp(4) != 4) r |= 2;
+    if (fr(null) != 8 or fr(4) != 4) r |= 4;
+    if (nested(null, 1) != 3 or nested(1, null) != 7 or nested(1, 2) != 3) r |= 8;
+    return r;
+}
+pub fn main() u8 {
+    return main0() | main1() << 4;
+}
+"#,
+        0,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

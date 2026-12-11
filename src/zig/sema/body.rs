@@ -5742,12 +5742,15 @@ impl<'a> FnAnalyzer<'a> {
         if let Some(id) = lid.filter(|_| popped.breaks == 1) {
             self.sole_break_labels.insert(id);
         }
+        // A `break` with no operand leaves the block with `{}`.
         let bty = if label.is_some() {
-            popped.break_ty.unwrap_or(if diverged {
-                TypeId::NORETURN
-            } else {
-                TypeId::VOID
-            })
+            popped
+                .break_ty
+                .unwrap_or(if diverged && popped.breaks == 0 {
+                    TypeId::NORETURN
+                } else {
+                    TypeId::VOID
+                })
         } else if diverged {
             TypeId::NORETURN
         } else {
@@ -8336,11 +8339,13 @@ impl<'a> FnAnalyzer<'a> {
             }
         }
 
-        // The values `break`s to the label give are results too.
+        // The values `break`s to the label give are results too, `{}` for a
+        // `break` with no operand.
         if label.is_some()
             && let Some(sc) = self.scopes.pop()
-            && let Some(bt) = sc.break_ty.filter(|_| sc.breaks > 0)
+            && sc.breaks > 0
         {
+            let bt = sc.break_ty.unwrap_or(TypeId::VOID);
             res_ty = Some(res_ty.map_or(bt, |rt| self.sema.peer_type(rt, bt)));
         }
 

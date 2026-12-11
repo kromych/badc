@@ -1,0 +1,1 @@
+{"name": "FS Minifilter (.sys)", "group": ["Windows", "Drivers"], "mode": "build", "binaryKind": "win-driver", "target": "windows-x64", "flags": "-O -Wall", "order": 30}

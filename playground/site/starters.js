@@ -859,6 +859,53 @@ export function exampleVariant(ex, lang, target) {
   };
 }
 
+/// Canonical ordering of top-level OS groups in the example picker.
+export const EXAMPLE_GROUP_ORDER = ["Linux", "macOS", "Windows"];
+
+/// Build a hierarchical tree from the flat `examples` list using each
+/// example's optional `group` path (e.g. `["Windows", "Drivers"]`).
+/// Returns `{ label, path, items, groups, count }` recursively.
+export function buildExampleTree(examples = EXAMPLES) {
+  const root = { label: "", path: "", items: [], groups: [], count: 0 };
+  const byPath = new Map([["", root]]);
+
+  function ensureGroup(segments) {
+    let parent = root;
+    let acc = "";
+    for (const seg of segments) {
+      acc = acc ? `${acc}/${seg}` : seg;
+      let node = byPath.get(acc);
+      if (!node) {
+        node = { label: seg, path: acc, items: [], groups: [], count: 0 };
+        byPath.set(acc, node);
+        parent.groups.push(node);
+      }
+      parent = node;
+    }
+    return parent;
+  }
+
+  for (const ex of examples) {
+    const segs = Array.isArray(ex.group) ? ex.group : [];
+    ensureGroup(segs).items.push(ex);
+  }
+
+  const rankGroup = (label) => {
+    const idx = EXAMPLE_GROUP_ORDER.indexOf(label);
+    return idx === -1 ? EXAMPLE_GROUP_ORDER.length : idx;
+  };
+  root.groups.sort((a, b) => rankGroup(a.label) - rankGroup(b.label) || a.label.localeCompare(b.label));
+
+  function tally(node) {
+    let total = node.items.length;
+    for (const child of node.groups) total += tally(child);
+    node.count = total;
+    return total;
+  }
+  tally(root);
+  return root;
+}
+
 /// The languages an example comes in, in the page's order.
 export function exampleLanguages(ex) {
   return ["c", "modula2", "hare", "c3", "zig", "asm"].filter((l) => exampleVariant(ex, l, "linux-x64"));
@@ -866,4 +913,127 @@ export function exampleLanguages(ex) {
 
 export function isStarterSource(src) {
   return src === "" || KNOWN_STARTER_SOURCES.has(src);
+}
+
+export function exampleCatalogEntry(ex) {
+  const group = Array.isArray(ex.group) ? ex.group : [];
+  return {
+    id: ex.id,
+    name: ex.name,
+    group,
+    group_path: group.length ? group.join("/") : "root",
+    target: ex.target || "linux-x64",
+    binary_kind: ex.binaryKind || "exe",
+    mode: ex.mode || "run",
+    flags: ex.flags || "-O -Wall",
+    languages: exampleLanguages(ex),
+  };
+}
+
+/**
+ * Search built-in playground examples by keyword query, hierarchical group,
+ * and/or language. Returns ranked catalog entries.
+ */
+export function searchExamples({ query = "", group = "", language = "" } = {}, examples = EXAMPLES) {
+  const wantGroup = String(group || "").trim().toLowerCase();
+  const wantLang = String(language || "").trim().toLowerCase();
+  const q = String(query || "").trim().toLowerCase();
+  const tokens = q ? q.split(/[^a-z0-9_+]+/).filter(Boolean) : [];
+
+  const scored = [];
+  for (const ex of examples) {
+    const entry = exampleCatalogEntry(ex);
+    const gPath = entry.group_path.toLowerCase();
+    if (wantGroup) {
+      if (wantGroup === "root") {
+        if (gPath !== "root") continue;
+      } else if (gPath !== wantGroup && !gPath.startsWith(wantGroup + "/")) {
+        continue;
+      }
+    }
+    if (wantLang && !entry.languages.includes(wantLang)) continue;
+
+    if (!tokens.length) {
+      scored.push({ entry, score: 1 });
+      continue;
+    }
+
+    const idL = entry.id.toLowerCase();
+    const nameL = entry.name.toLowerCase();
+    const hay = [
+      idL,
+      nameL,
+      gPath,
+      entry.target.toLowerCase(),
+      entry.binary_kind.toLowerCase(),
+      entry.languages.join(" "),
+    ].join(" ");
+
+    let score = 0;
+    if (idL === q || nameL === q) {
+      score = 100;
+    } else if (idL.startsWith(q) || nameL.startsWith(q)) {
+      score = 85;
+    } else if (idL.includes(q) || nameL.includes(q)) {
+      score = 72;
+    } else {
+      let matched = 0;
+      let nameHits = 0;
+      for (const tok of tokens) {
+        if (hay.includes(tok)) {
+          matched++;
+          if (idL.includes(tok) || nameL.includes(tok)) nameHits++;
+        }
+      }
+      if (matched === 0) continue;
+      score = matched === tokens.length ? 50 + nameHits * 5 : matched * 10 + nameHits * 3;
+    }
+    scored.push({ entry, score });
+  }
+
+  scored.sort((a, b) => b.score - a.score || a.entry.name.localeCompare(b.entry.name));
+  return scored.map(({ entry, score }) => (tokens.length ? { ...entry, score } : entry));
+}
+
+/**
+ * Resolve an example by exact ID/name or ranked keyword search.
+ * Returns `{ ok: true, example }` when unambiguously found, or
+ * `{ ok: false, ambiguous, error, matches }` otherwise.
+ */
+export function resolveExampleMatch({ id = "", query = "", group = "", language = "" } = {}, examples = EXAMPLES) {
+  const idClean = String(id || "").trim();
+  const qClean = String(query || "").trim();
+  if (!idClean && !qClean) {
+    return { ok: false, ambiguous: false, error: "Provide an example 'id' or search 'query'.", matches: [] };
+  }
+
+  if (idClean) {
+    const exact = examples.find(
+      (e) => e.id.toLowerCase() === idClean.toLowerCase() || e.name.toLowerCase() === idClean.toLowerCase()
+    );
+    if (exact) return { ok: true, example: exact, matches: [exampleCatalogEntry(exact)] };
+  }
+
+  const matches = searchExamples({ query: qClean || idClean, group, language }, examples);
+  if (!matches.length) {
+    return {
+      ok: false,
+      ambiguous: false,
+      error: `No built-in example matched "${qClean || idClean}".`,
+      matches: [],
+    };
+  }
+  if (
+    matches.length === 1 ||
+    ((matches[0].score ?? 0) >= 70 && (matches[0].score ?? 0) > (matches[1]?.score ?? 0))
+  ) {
+    const found = examples.find((e) => e.id === matches[0].id);
+    return { ok: true, example: found, matches: matches.slice(0, 5) };
+  }
+  return {
+    ok: false,
+    ambiguous: true,
+    error: `Multiple examples matched "${qClean || idClean}": ${matches.slice(0, 6).map((m) => `${m.id} (${m.name})`).join(", ")}. Specify an exact id.`,
+    matches: matches.slice(0, 8),
+  };
 }

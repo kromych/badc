@@ -41,6 +41,14 @@ const C_KEYWORDS = new Set([
   "asm", "__asm", "__asm__", "__volatile__", "__inline", "__inline__",
   "__restrict", "__restrict__", "__attribute__", "__declspec",
   "__extension__", "__typeof__", "__typeof",
+  "__try", "__except", "__finally", "__leave",
+]);
+
+const C_SEH_INTRINSICS = new Set([
+  "GetExceptionCode", "GetExceptionInformation", "AbnormalTermination",
+  "exception_code", "exception_info", "abnormal_termination",
+  "_exception_code", "_exception_info", "_abnormal_termination",
+  "__exception_code", "__exception_info", "__abnormal_termination",
 ]);
 
 const C_TYPES = new Set([
@@ -57,14 +65,19 @@ const C_TYPES = new Set([
   "int_fast8_t", "int_fast16_t", "int_fast32_t", "int_fast64_t",
   "uint_fast8_t", "uint_fast16_t", "uint_fast32_t", "uint_fast64_t",
   "NTSTATUS", "EFI_STATUS", "EFI_HANDLE", "CHAR16",
-  "BOOL", "BYTE", "WORD", "DWORD", "QWORD", "HANDLE", "HINSTANCE", "HWND",
+  "BOOL", "BOOLEAN", "BYTE", "CCHAR", "WCHAR", "WORD", "DWORD", "QWORD",
+  "ULONG", "ULONG_PTR", "PVOID", "HANDLE", "HINSTANCE", "HWND", "LARGE_INTEGER",
   "LPSTR", "LPCSTR", "LPWSTR", "LPCWSTR",
+  "UNICODE_STRING", "PUNICODE_STRING", "DRIVER_OBJECT", "PDRIVER_OBJECT",
+  "DEVICE_OBJECT", "PDEVICE_OBJECT", "IRP", "PIRP",
+  "EXCEPTION_DISPOSITION", "EXCEPTION_RECORD", "EXCEPTION_POINTERS", "PEXCEPTION_POINTERS",
 ]);
 
 const C_MACROS = new Set([
   "NULL", "EOF", "EXIT_SUCCESS", "EXIT_FAILURE",
   "STDIN_FILENO", "STDOUT_FILENO", "STDERR_FILENO",
   "CLOCK_MONOTONIC", "CLOCK_REALTIME",
+  "EXCEPTION_EXECUTE_HANDLER", "EXCEPTION_CONTINUE_SEARCH", "EXCEPTION_CONTINUE_EXECUTION",
   "__LINE__", "__FILE__", "__func__", "__DATE__", "__TIME__",
   "__STDC__", "__STDC_VERSION__", "__STDC_HOSTED__",
   "__x86_64__", "__aarch64__", "__linux__", "__APPLE__", "_WIN32",
@@ -485,7 +498,7 @@ export function highlightC(src) {
         out += span("tok-type", word);
       } else if (C_MACROS.has(word)) {
         out += span("tok-macro", word);
-      } else if (word.startsWith("__builtin_") || isFollowedByParen(src, i)) {
+      } else if (word.startsWith("__builtin_") || C_SEH_INTRINSICS.has(word) || isFollowedByParen(src, i)) {
         out += span("tok-fn", word);
       } else if (isAllCaps(word)) {
         out += span("tok-macro", word);

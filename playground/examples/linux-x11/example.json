@@ -1,1 +1,1 @@
-{"name": "Linux X11 Window", "mode": "build", "binaryKind": "exe", "target": "linux-x64", "flags": "-O", "order": 23}
+{"name": "Linux X11 Window", "group": ["Linux"], "mode": "build", "binaryKind": "exe", "target": "linux-x64", "flags": "-O", "order": 20}

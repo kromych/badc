@@ -1,0 +1,284 @@
+pub mod clone {
+    pub trait Clone {
+        fn clone(&self) -> Self;
+        fn clone_from(&mut self, source: &Self) {
+            *self = source.clone();
+        }
+    }
+
+    impl Clone for () { fn clone(&self) -> () { () } }
+    impl<A: Clone> Clone for (A,) {
+        fn clone(&self) -> (A,) { (Clone::clone(&self.0),) }
+    }
+    impl<A: Clone, B: Clone> Clone for (A, B) {
+        fn clone(&self) -> (A, B) { (Clone::clone(&self.0), Clone::clone(&self.1)) }
+    }
+    impl<A: Clone, B: Clone, C: Clone> Clone for (A, B, C) {
+        fn clone(&self) -> (A, B, C) {
+            (Clone::clone(&self.0), Clone::clone(&self.1), Clone::clone(&self.2))
+        }
+    }
+    impl<A: Clone, B: Clone, C: Clone, D: Clone> Clone for (A, B, C, D) {
+        fn clone(&self) -> (A, B, C, D) {
+            (Clone::clone(&self.0), Clone::clone(&self.1), Clone::clone(&self.2), Clone::clone(&self.3))
+        }
+    }
+    impl Clone for bool { fn clone(&self) -> bool { *self } }
+    impl Clone for char { fn clone(&self) -> char { *self } }
+    impl Clone for i8 { fn clone(&self) -> i8 { *self } }
+    impl Clone for i16 { fn clone(&self) -> i16 { *self } }
+    impl Clone for i32 { fn clone(&self) -> i32 { *self } }
+    impl Clone for i64 { fn clone(&self) -> i64 { *self } }
+    impl Clone for i128 { fn clone(&self) -> i128 { *self } }
+    impl Clone for isize { fn clone(&self) -> isize { *self } }
+    impl Clone for u8 { fn clone(&self) -> u8 { *self } }
+    impl Clone for u16 { fn clone(&self) -> u16 { *self } }
+    impl Clone for u32 { fn clone(&self) -> u32 { *self } }
+    impl Clone for u64 { fn clone(&self) -> u64 { *self } }
+    impl Clone for u128 { fn clone(&self) -> u128 { *self } }
+    impl Clone for usize { fn clone(&self) -> usize { *self } }
+    impl Clone for f32 { fn clone(&self) -> f32 { *self } }
+    impl Clone for f64 { fn clone(&self) -> f64 { *self } }
+    impl<T: Clone, const N: usize> Clone for [T; N] {
+        fn clone(&self) -> [T; N] {
+            let mut out = crate::mem::MaybeUninit::<[T; N]>::uninit();
+            let ptr = out.as_mut_ptr() as *mut T;
+            let mut i: usize = 0;
+            while i < N {
+                unsafe { ptr.add(i).write(Clone::clone(&self[i])); }
+                i += 1;
+            }
+            unsafe { out.assume_init() }
+        }
+    }
+    impl Clone for &str { fn clone(&self) -> &str { *self } }
+    impl<T> Clone for &T { fn clone(&self) -> &T { *self } }
+    impl<T> Clone for crate::marker::PhantomData<T> { fn clone(&self) -> crate::marker::PhantomData<T> { crate::marker::PhantomData } }
+    impl<T: Clone> Clone for crate::option::Option<T> {
+        fn clone(&self) -> crate::option::Option<T> {
+            match self {
+                crate::option::Option::Some(v) => crate::option::Option::Some(Clone::clone(v)),
+                crate::option::Option::None => crate::option::Option::None,
+            }
+        }
+    }
+    impl<T: Clone, E: Clone> Clone for crate::result::Result<T, E> {
+        fn clone(&self) -> crate::result::Result<T, E> {
+            match self {
+                crate::result::Result::Ok(v) => crate::result::Result::Ok(Clone::clone(v)),
+                crate::result::Result::Err(e) => crate::result::Result::Err(Clone::clone(e)),
+            }
+        }
+    }
+    impl<T: Clone> Clone for crate::boxed::Box<T> {
+        fn clone(&self) -> crate::boxed::Box<T> {
+            crate::boxed::Box::new(Clone::clone(&**self))
+        }
+    }
+    impl Clone for crate::boxed::Box<str> {
+        fn clone(&self) -> crate::boxed::Box<str> {
+            let s: &str = self;
+            crate::boxed::Box::from(s)
+        }
+    }
+    impl<T: Clone> Clone for crate::boxed::Box<[T]> {
+        fn clone(&self) -> crate::boxed::Box<[T]> {
+            let sl: &[T] = self;
+            let mut v = crate::vec::Vec::with_capacity(sl.len());
+            let mut i: usize = 0;
+            while i < sl.len() {
+                v.push(Clone::clone(&sl[i]));
+                i += 1;
+            }
+            v.into_boxed_slice()
+        }
+    }
+}
+
+pub mod default {
+    pub trait Default {
+        fn default() -> Self;
+    }
+
+    impl Default for () { fn default() -> () { () } }
+    impl Default for bool { fn default() -> bool { false } }
+    impl Default for char { fn default() -> char { '\0' } }
+    impl Default for i8 { fn default() -> i8 { 0 } }
+    impl Default for i16 { fn default() -> i16 { 0 } }
+    impl Default for i32 { fn default() -> i32 { 0 } }
+    impl Default for i64 { fn default() -> i64 { 0 } }
+    impl<T: Default, const N: usize> Default for [T; N] {
+        fn default() -> [T; N] {
+            crate::array::from_fn(|_| T::default())
+        }
+    }
+    impl Default for i128 { fn default() -> i128 { 0 } }
+    impl Default for isize { fn default() -> isize { 0 } }
+    impl Default for u8 { fn default() -> u8 { 0 } }
+    impl Default for u16 { fn default() -> u16 { 0 } }
+    impl Default for u32 { fn default() -> u32 { 0 } }
+    impl Default for u64 { fn default() -> u64 { 0 } }
+    impl Default for u128 { fn default() -> u128 { 0 } }
+    impl Default for usize { fn default() -> usize { 0 } }
+    impl Default for f32 { fn default() -> f32 { 0.0 } }
+    impl Default for f64 { fn default() -> f64 { 0.0 } }
+    impl Default for &str { fn default() -> &str { "" } }
+    impl<T> Default for crate::option::Option<T> {
+        fn default() -> crate::option::Option<T> {
+            crate::option::Option::None
+        }
+    }
+    impl<T> Default for crate::marker::PhantomData<T> {
+        fn default() -> crate::marker::PhantomData<T> {
+            crate::marker::PhantomData
+        }
+    }
+    impl<T: Default> Default for crate::boxed::Box<T> {
+        fn default() -> crate::boxed::Box<T> {
+            crate::boxed::Box::new(T::default())
+        }
+    }
+    impl<T> Default for crate::vec::Vec<T> {
+        fn default() -> crate::vec::Vec<T> {
+            crate::vec::Vec::new()
+        }
+    }
+    impl Default for crate::string::String {
+        fn default() -> crate::string::String {
+            crate::string::String::new()
+        }
+    }
+    impl<T: Default> Default for crate::cell::Cell<T> {
+        fn default() -> crate::cell::Cell<T> {
+            crate::cell::Cell::new(T::default())
+        }
+    }
+    impl<T: Default> Default for crate::cell::RefCell<T> {
+        fn default() -> crate::cell::RefCell<T> {
+            crate::cell::RefCell::new(T::default())
+        }
+    }
+    impl<A: Default, B: Default> Default for (A, B) {
+        fn default() -> (A, B) { (A::default(), B::default()) }
+    }
+    impl<A: Default, B: Default, C: Default> Default for (A, B, C) {
+        fn default() -> (A, B, C) { (A::default(), B::default(), C::default()) }
+    }
+}
+
+pub mod convert {
+    #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
+    pub enum Infallible {}
+
+    pub trait From<T> {
+        fn from(value: T) -> Self;
+    }
+
+    impl<T> From<T> for T {
+        fn from(value: T) -> T { value }
+    }
+
+    macro_rules! impl_prim_from {
+        ($(($src:ty => $dst:ty)),* $(,)?) => {
+            $(
+                impl From<$src> for $dst {
+                    fn from(v: $src) -> $dst { v as $dst }
+                }
+            )*
+        };
+    }
+
+    impl_prim_from!(
+        (bool => u8), (bool => u16), (bool => u32), (bool => u64), (bool => u128), (bool => usize),
+        (bool => i8), (bool => i16), (bool => i32), (bool => i64), (bool => i128), (bool => isize),
+        (u8 => u16), (u8 => u32), (u8 => u64), (u8 => u128), (u8 => usize),
+        (u8 => i16), (u8 => i32), (u8 => i64), (u8 => i128), (u8 => isize),
+        (u8 => f32), (u8 => f64), (u8 => char),
+        (u16 => u32), (u16 => u64), (u16 => u128), (u16 => usize),
+        (u16 => i32), (u16 => i64), (u16 => i128), (u16 => isize),
+        (u16 => f32), (u16 => f64),
+        (u32 => u64), (u32 => u128), (u32 => usize),
+        (u32 => i64), (u32 => i128), (u32 => isize),
+        (u32 => f64),
+        (u64 => u128), (u64 => i128),
+        (i8 => i16), (i8 => i32), (i8 => i64), (i8 => i128), (i8 => isize),
+        (i8 => f32), (i8 => f64),
+        (i16 => i32), (i16 => i64), (i16 => i128), (i16 => isize),
+        (i16 => f32), (i16 => f64),
+        (i32 => i64), (i32 => i128), (i32 => isize),
+        (i32 => f64),
+        (i64 => i128),
+        (char => u32), (char => u64), (char => u128),
+        (f32 => f64),
+    );
+
+    pub trait Into<T> {
+        fn into(self) -> T;
+    }
+
+    pub trait TryFrom<T> {
+        type Error;
+        fn try_from(value: T) -> crate::result::Result<Self, Self::Error>;
+    }
+
+    pub trait TryInto<T> {
+        type Error;
+        fn try_into(self) -> crate::result::Result<T, Self::Error>;
+    }
+
+    pub trait AsRef<T> {
+        fn as_ref(&self) -> &T;
+    }
+
+    pub trait AsMut<T> {
+        fn as_mut(&mut self) -> &mut T;
+    }
+
+    pub const fn identity<T>(x: T) -> T {
+        x
+    }
+
+    impl AsRef<str> for str {
+        fn as_ref(&self) -> &str { self }
+    }
+    impl AsRef<[u8]> for str {
+        fn as_ref(&self) -> &[u8] { self.as_bytes() }
+    }
+    impl AsRef<str> for &str {
+        fn as_ref(&self) -> &str { *self }
+    }
+    impl AsRef<str> for &&str {
+        fn as_ref(&self) -> &str { **self }
+    }
+    impl AsRef<[u8]> for &str {
+        fn as_ref(&self) -> &[u8] { (*self).as_bytes() }
+    }
+    impl AsRef<str> for crate::string::String {
+        fn as_ref(&self) -> &str { self.as_str() }
+    }
+    impl AsRef<str> for &crate::string::String {
+        fn as_ref(&self) -> &str { (*self).as_str() }
+    }
+    impl AsRef<[u8]> for crate::string::String {
+        fn as_ref(&self) -> &[u8] { self.as_bytes() }
+    }
+    impl<T> AsRef<[T]> for [T] {
+        fn as_ref(&self) -> &[T] { self }
+    }
+    impl<T> AsRef<[T]> for &[T] {
+        fn as_ref(&self) -> &[T] { *self }
+    }
+    impl<T> AsRef<[T]> for crate::vec::Vec<T> {
+        fn as_ref(&self) -> &[T] { self.as_slice() }
+    }
+    impl<T> AsMut<[T]> for crate::vec::Vec<T> {
+        fn as_mut(&mut self) -> &mut [T] { self.as_mut_slice() }
+    }
+    impl<T, const N: usize> AsRef<[T]> for [T; N] {
+        fn as_ref(&self) -> &[T] { self }
+    }
+    impl<T, const N: usize> AsMut<[T]> for [T; N] {
+        fn as_mut(&mut self) -> &mut [T] { self }
+    }
+}
+

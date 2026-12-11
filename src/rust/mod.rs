@@ -5,6 +5,7 @@ pub mod diag;
 pub mod lexer;
 pub mod macros;
 pub mod parser;
+pub mod sema;
 pub mod span;
 pub mod token;
 

@@ -360,9 +360,17 @@ impl<'a> FnAnalyzer<'a> {
         expr: ExprId,
         target_ty: Option<TypeId>,
     ) -> Option<TypedComptime> {
+        Some(self.eval_comptime_live_flow(expr, target_ty)?.0)
+    }
+
+    fn eval_comptime_live_flow(
+        &mut self,
+        expr: ExprId,
+        target_ty: Option<TypeId>,
+    ) -> Option<(TypedComptime, bool)> {
         let slots = self.current_comptime_slots();
-        self.sema
-            .eval_comptime_with_slots(self.file, self.cid, slots, expr, target_ty)
+        let tys = (target_ty, Some(self.ret_ty));
+        (self.sema).eval_comptime_with_slots(self.file, self.cid, slots, expr, tys)
     }
 
     /// Evaluate `expr` in a comptime scope, which reports any value it cannot know.
@@ -605,13 +613,22 @@ impl<'a> FnAnalyzer<'a> {
         target_ty: Option<TypeId>,
         span: Span,
     ) -> Option<TypedComptime> {
+        Some(self.eval_comptime_checked_flow(expr, target_ty, span)?.0)
+    }
+
+    fn eval_comptime_checked_flow(
+        &mut self,
+        expr: ExprId,
+        target_ty: Option<TypeId>,
+        span: Span,
+    ) -> Option<(TypedComptime, bool)> {
         let diags = self.sema.reports;
         self.sema.comptime_stop = None;
-        match self.eval_comptime_live(expr, target_ty) {
-            Some(cv) if matches!(cv.val, ComptimeVal::RuntimeValue) => {
+        match self.eval_comptime_live_flow(expr, target_ty) {
+            Some((cv, ret)) if matches!(cv.val, ComptimeVal::RuntimeValue) => {
                 self.sema
                     .err(self.file, span, "unable to resolve comptime value");
-                Some(cv)
+                Some((cv, ret))
             }
             Some(cv) => Some(cv),
             None => {
@@ -1442,7 +1459,10 @@ impl<'a> FnAnalyzer<'a> {
             StmtKind::Comptime(e) => match self.check_comptime_transfer(*e) {
                 Some(h) => out.push(HirStmt::Expr(h)),
                 None => {
-                    let _ = self.eval_comptime_checked(*e, None, span);
+                    if let Some((cv, true)) = self.eval_comptime_checked_flow(*e, None, span) {
+                        let ret = self.comptime_return(cv, span);
+                        out.push(HirStmt::Expr(ret));
+                    }
                 }
             },
             StmtKind::Defer { body } => {
@@ -1838,8 +1858,9 @@ impl<'a> FnAnalyzer<'a> {
             }
             ExprKind::Comptime(inner) => match self.check_comptime_transfer(inner) {
                 Some(h) => h,
-                None => match self.eval_comptime_checked(inner, target_ty, span) {
-                    Some(cv) => self.comptime_to_hir(cv, target_ty, span),
+                None => match self.eval_comptime_checked_flow(inner, target_ty, span) {
+                    Some((cv, true)) => self.comptime_return(cv, span),
+                    Some((cv, false)) => self.comptime_to_hir(cv, target_ty, span),
                     None => self.void_expr(span),
                 },
             },
@@ -7947,6 +7968,32 @@ impl<'a> FnAnalyzer<'a> {
     }
 
     fn check_return(&mut self, val_expr: Option<ExprId>, span: Span) -> HirExpr {
+        let val = val_expr.map(|ve| {
+            let raw = self.check_expr(ve, Some(self.ret_ty));
+            // As Zig's `ret_is_non_err`, an operand that cannot be an error
+            // runs no errdefer, which is then never analyzed.
+            let may_err = !self.never_an_error(ve)
+                && matches!(
+                    self.sema.types.get(raw.ty),
+                    TypeKind::ErrorUnion { .. } | TypeKind::ErrorSet(_) | TypeKind::AnyError
+                );
+            (raw, may_err)
+        });
+        self.return_value(val, span)
+    }
+
+    /// The run-time `return` of the value a `comptime` block returned.
+    fn comptime_return(&mut self, cv: TypedComptime, span: Span) -> HirExpr {
+        if self.ret_ty == TypeId::VOID {
+            return self.return_value(None, span);
+        }
+        let may_err = matches!(cv.val, ComptimeVal::Error(_));
+        let raw = self.comptime_to_hir(cv, Some(self.ret_ty), span);
+        self.return_value(Some((raw, may_err)), span)
+    }
+
+    /// `return` with the analyzed operand `val` and whether it may be an error.
+    fn return_value(&mut self, val: Option<(HirExpr, bool)>, span: Span) -> HirExpr {
         let mut stmts = Vec::new();
         let has_defers = self
             .scopes
@@ -7958,16 +8005,8 @@ impl<'a> FnAnalyzer<'a> {
                 .any(|c| matches!(c, DeferItem::ErrDefer { .. }))
         });
 
-        let ret_val = match val_expr {
-            Some(ve) => {
-                let raw = self.check_expr(ve, Some(self.ret_ty));
-                // As Zig's `ret_is_non_err`, an operand that cannot be an error
-                // runs no errdefer, which is then never analyzed.
-                let may_err = !self.never_an_error(ve)
-                    && matches!(
-                        self.sema.types.get(raw.ty),
-                        TypeKind::ErrorUnion { .. } | TypeKind::ErrorSet(_) | TypeKind::AnyError
-                    );
+        let ret_val = match val {
+            Some((raw, may_err)) => {
                 let coerced = self.coerce_hir(raw, self.ret_ty);
                 if has_defers || has_errdefers {
                     let rloc =

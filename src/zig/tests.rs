@@ -6598,3 +6598,48 @@ pub fn main() u8 {
         0,
     );
 }
+
+#[test]
+fn a_return_in_a_comptime_block_returns_from_the_function_at_run_time() {
+    run_zig_both(
+        r#"
+var g: u8 = 0;
+fn six(k: u8) u8 {
+    _ = k;
+    defer g += 1;
+    comptime {
+        return 6;
+    }
+}
+fn fail(k: u8) error{X}!u8 {
+    _ = k;
+    errdefer g += 10;
+    comptime {
+        return error.X;
+    }
+}
+inline fn xs(comptime n: usize) *const [n:0]u8 {
+    comptime {
+        var buf: [n:0]u8 = undefined;
+        @memset(&buf, 'x');
+        buf[n] = 0;
+        const final = buf;
+        return &final;
+    }
+}
+pub fn main() u8 {
+    var k: u8 = 0;
+    _ = &k;
+    if (six(k) != 6 or g != 1) return 1;
+    if (fail(k)) |_| return 2 else |_| {}
+    if (g != 11) return 3;
+    const a = xs(3);
+    var i: usize = 1;
+    _ = &i;
+    if (a[i] != 'x' or a.len != 3) return 4;
+    return 0;
+}
+"#,
+        0,
+    );
+}

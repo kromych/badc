@@ -258,17 +258,21 @@ impl Sema {
         }
     }
 
+    /// The value of `expr`, and whether a `return` it ran produced it.
     pub(crate) fn eval_comptime_with_slots(
         &mut self,
         file: FileId,
         cid: ContainerId,
         slots: BTreeMap<String, LocalSlot>,
         expr: ExprId,
-        target_ty: Option<TypeId>,
-    ) -> Option<TypedComptime> {
+        tys: (Option<TypeId>, Option<TypeId>),
+    ) -> Option<(TypedComptime, bool)> {
+        let (target_ty, ret_ty) = tys;
         let mut frame = EvalFrame::from_slots(slots);
+        frame.ret_ty = ret_ty;
         match self.eval_expr_flow(file, cid, &mut frame, expr, target_ty) {
-            EvalFlow::Value(v) | EvalFlow::Return(v) => Some(v),
+            EvalFlow::Value(v) => Some((v, false)),
+            EvalFlow::Return(v) => Some((v, true)),
             _ => None,
         }
     }

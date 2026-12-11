@@ -27,6 +27,7 @@ fn run_zig_both(src: &str, expected: i64) {
     assert_eq!(vm_res, expected, "VM mismatch");
     let jit_res = i64::from(jit_run(&prog, &[]).expect("JIT failed"));
     assert_eq!(jit_res, expected, "JIT mismatch");
+    assert_eq!(run_zig_opt(src), expected, "JIT -O mismatch");
 }
 
 /// The exit status of `src` run under the JIT at `-O`, its SSA verified.

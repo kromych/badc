@@ -33,10 +33,10 @@ fn ent_pc=0 n_params=0 variadic=false locals=0
     v126 Load { addr=v13, disp=8, kind=F64 }              -> -
     terminator Jmp(b3)
   block 3  start_pc=0
-    v27  Phi { incoming=[b2:v121, b4:v60], kind=F64 }     -> d0
-    v28  Phi { incoming=[b2:v122, b4:v71], kind=F64 }     -> d1
-    v29  Phi { incoming=[b2:v123, b4:v82], kind=F64 }     -> d2
-    v30  Phi { incoming=[b2:v15, b4:v119], kind=I64 }     -> x1
+    v27  Phi { incoming=[b2:v121, b9:v60], kind=F64 }     -> d0
+    v28  Phi { incoming=[b2:v122, b9:v71], kind=F64 }     -> d1
+    v29  Phi { incoming=[b2:v123, b9:v82], kind=F64 }     -> d2
+    v30  Phi { incoming=[b2:v15, b9:v119], kind=I64 }     -> x1
     v31  ImmData(160)                                     -> -
     v32  Extend { value=v30, kind=I32 }                   -> -
     v33  BinopI { op=mul, lhs=v30, rhs_imm=56 }           -> x0
@@ -132,7 +132,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=0
     v24  Undef                                            -> -
     v25  Extend { value=v119, kind=I32 }                  -> -
     v26  BinopI { op=lt, lhs=v119, rhs_imm=5 }            -> x0 [cmp32]
-    terminator Bz { cond=v26, target=b5, fall=b3 }
+    terminator Bz { cond=v26, target=b5, fall=b9 }
   block 5  start_pc=0
     v127 Store { addr=v13, disp=24, value=v60, kind=F64 } -> -
     v128 Store { addr=v13, disp=32, value=v71, kind=F64 } -> -
@@ -150,6 +150,8 @@ fn ent_pc=0 n_params=0 variadic=false locals=0
     terminator Bz { cond=v6, target=b8, fall=b1 }
   block 8  start_pc=0
     terminator Return
+  block 9  start_pc=0
+    terminator Jmp(b3)
 ; --- SSA dump (ok=true) ent_pc=1 ---
 ; name=next_row
 fn ent_pc=1 n_params=2 variadic=false locals=0

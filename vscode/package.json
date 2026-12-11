@@ -1,0 +1,655 @@
+{
+  "name": "badc-vscode",
+  "displayName": "badc (C, Modula-2, Hare, C3, Assembly)",
+  "description": "Zero-toolchain syntax highlighting, Run Now, interactive source-level SSA debugging, live Assembly/SSA/Preprocessed inspection, diagnostics, and cross-platform native binary builds powered by badc WebAssembly.",
+  "version": "0.5.2",
+  "publisher": "badc",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/kromych/badc"
+  },
+  "icon": "media/icon.svg",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Debuggers",
+    "Linters",
+    "Other"
+  ],
+  "keywords": [
+    "badc",
+    "c",
+    "modula-2",
+    "hare",
+    "c3",
+    "assembly",
+    "ssa",
+    "debugger",
+    "cross-compiler",
+    "wasm"
+  ],
+  "activationEvents": [
+    "onStartupFinished",
+    "onLanguage:c",
+    "onLanguage:badc-modula2",
+    "onLanguage:badc-hare",
+    "onLanguage:badc-c3",
+    "onLanguage:badc-asm",
+    "onLanguage:badc-ssa",
+    "onDebugResolve:badc",
+    "onDebugInitialConfigurations",
+    "onWalkthrough:badc.gettingStarted",
+    "onCommand:badc.openTrainer",
+    "onCommand:badc.trainerStartLesson",
+    "onCommand:badc.openWalkthrough",
+    "onCommand:badc.configureIncludePaths",
+    "onCommand:badc.configureLibraryPaths",
+    "onCommand:badc.configureLibraries",
+    "onCommand:badc.newFromExample",
+    "onCommand:badc.importPlaygroundProject",
+    "onCommand:badc.explainDiagnostic"
+  ],
+  "main": "./src/extension.cjs",
+  "contributes": {
+    "languages": [
+      {
+        "id": "badc-modula2",
+        "aliases": ["Modula-2", "modula2", "m2"],
+        "extensions": [".mod", ".def", ".m2", ".mi"],
+        "configuration": "./languages/modula2.configuration.json"
+      },
+      {
+        "id": "badc-hare",
+        "aliases": ["Hare", "hare"],
+        "extensions": [".ha"],
+        "configuration": "./languages/hare.configuration.json"
+      },
+      {
+        "id": "badc-c3",
+        "aliases": ["C3", "c3"],
+        "extensions": [".c3", ".c3i"],
+        "configuration": "./languages/c3.configuration.json"
+      },
+      {
+        "id": "badc-asm",
+        "aliases": ["Assembly (badc)", "asm"],
+        "extensions": [".s", ".S", ".sx", ".asm"],
+        "configuration": "./languages/asm.configuration.json"
+      },
+      {
+        "id": "badc-ssa",
+        "aliases": ["badc SSA IR", "ssa"],
+        "extensions": [".ssa"],
+        "configuration": "./languages/ssa.configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "badc-modula2",
+        "scopeName": "source.badc-modula2",
+        "path": "./syntaxes/modula2.tmLanguage.json"
+      },
+      {
+        "language": "badc-hare",
+        "scopeName": "source.badc-hare",
+        "path": "./syntaxes/hare.tmLanguage.json"
+      },
+      {
+        "language": "badc-c3",
+        "scopeName": "source.badc-c3",
+        "path": "./syntaxes/c3.tmLanguage.json"
+      },
+      {
+        "language": "badc-asm",
+        "scopeName": "source.badc-asm",
+        "path": "./syntaxes/badc-asm.tmLanguage.json"
+      },
+      {
+        "language": "badc-ssa",
+        "scopeName": "source.badc-ssa",
+        "path": "./syntaxes/badc-ssa.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      { "language": "badc-modula2", "path": "./snippets/modula2.json" },
+      { "language": "badc-hare", "path": "./snippets/hare.json" },
+      { "language": "badc-c3", "path": "./snippets/c3.json" },
+      { "language": "c", "path": "./snippets/c.json" }
+    ],
+    "breakpoints": [
+      { "language": "c" },
+      { "language": "badc-modula2" },
+      { "language": "badc-hare" },
+      { "language": "badc-c3" }
+    ],
+    "debuggers": [
+      {
+        "type": "badc",
+        "label": "badc SSA Debugger",
+        "languages": ["c", "badc-modula2", "badc-hare", "badc-c3"],
+        "configurationAttributes": {
+          "launch": {
+            "properties": {
+              "program": {
+                "type": "string",
+                "description": "Path to the entry source file (.c, .mod, .ha, .c3).",
+                "default": "${file}"
+              },
+              "files": {
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "Optional explicit list of source/header files to compile and link together."
+              },
+              "cwd": {
+                "type": "string",
+                "description": "Working / project base directory.",
+                "default": "${workspaceFolder}"
+              },
+              "target": {
+                "type": "string",
+                "enum": ["linux-x64", "linux-aarch64", "macos-aarch64", "windows-x64", "windows-arm64"],
+                "default": "linux-x64",
+                "description": "Target ABI / platform."
+              },
+              "flags": {
+                "type": "string",
+                "default": "-Wall",
+                "description": "Additional badc compiler flags (e.g. -O, -Wall, --m2-dialect=pim)."
+              },
+              "args": {
+                "type": "array",
+                "items": { "type": "string" },
+                "default": [],
+                "description": "Command-line arguments passed to main(argc, argv)."
+              },
+              "stopOnEntry": {
+                "type": "boolean",
+                "default": false,
+                "description": "Pause on the first executable line of main()."
+              },
+              "trackPointers": {
+                "type": "boolean",
+                "default": false,
+                "description": "Enable --track-pointers (use-after-free, out-of-bounds, and provenance checks)."
+              },
+              "trace": {
+                "type": "boolean",
+                "default": false,
+                "description": "Enable --trace execution tracing."
+              },
+              "projectScope": {
+                "type": "string",
+                "enum": ["directory", "singleFile", "workspace"],
+                "default": "directory",
+                "description": "How sibling files are collected for multi-file debugging."
+              },
+              "includePaths": {
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "Extra header search directories (-I) mounted into the debug compilation."
+              }
+            }
+          }
+        },
+        "initialConfigurations": [
+          {
+            "type": "badc",
+            "request": "launch",
+            "name": "badc: Debug Current File",
+            "program": "${file}",
+            "stopOnEntry": false
+          },
+          {
+            "type": "badc",
+            "request": "launch",
+            "name": "badc: Debug with Pointer Tracking",
+            "program": "${file}",
+            "trackPointers": true,
+            "stopOnEntry": false
+          }
+        ],
+        "configurationSnippets": [
+          {
+            "label": "badc: Debug Current File",
+            "description": "Launch the badc SSA interpreter debugger on the active file",
+            "body": {
+              "type": "badc",
+              "request": "launch",
+              "name": "badc: Debug Current File",
+              "program": "^\"\\${file}\"",
+              "target": "linux-x64",
+              "flags": "-Wall",
+              "stopOnEntry": false
+            }
+          },
+          {
+            "label": "badc: Debug with Pointer Tracking",
+            "description": "Launch with --track-pointers for use-after-free and bounds checking",
+            "body": {
+              "type": "badc",
+              "request": "launch",
+              "name": "badc: Debug with Pointer Tracking",
+              "program": "^\"\\${file}\"",
+              "trackPointers": true,
+              "stopOnEntry": false
+            }
+          }
+        ]
+      }
+    ],
+    "commands": [
+      {
+        "command": "badc.runFile",
+        "title": "Run File / Project",
+        "category": "badc",
+        "icon": "$(play)"
+      },
+      {
+        "command": "badc.runWithTrackPointers",
+        "title": "Run with Pointer Tracking (--track-pointers)",
+        "category": "badc",
+        "icon": "$(shield)"
+      },
+      {
+        "command": "badc.stopRun",
+        "title": "Stop Running Program",
+        "category": "badc",
+        "icon": "$(debug-stop)"
+      },
+      {
+        "command": "badc.debugFile",
+        "title": "Debug File / Project",
+        "category": "badc",
+        "icon": "$(debug-alt)"
+      },
+      {
+        "command": "badc.debugWithTrackPointers",
+        "title": "Debug with Pointer Tracking (--track-pointers)",
+        "category": "badc"
+      },
+      {
+        "command": "badc.showAsm",
+        "title": "Show Assembly (-S)",
+        "category": "badc",
+        "icon": "$(file-code)"
+      },
+      {
+        "command": "badc.showSsa",
+        "title": "Show SSA IR",
+        "category": "badc"
+      },
+      {
+        "command": "badc.showPreprocessed",
+        "title": "Show Preprocessed (-E)",
+        "category": "badc"
+      },
+      {
+        "command": "badc.buildBinary",
+        "title": "Build Native Binary...",
+        "category": "badc",
+        "icon": "$(package)"
+      },
+      {
+        "command": "badc.configureIncludePaths",
+        "title": "Configure Include Paths (-I)...",
+        "category": "badc"
+      },
+      {
+        "command": "badc.configureLibraryPaths",
+        "title": "Configure Library Paths (-L)...",
+        "category": "badc"
+      },
+      {
+        "command": "badc.configureLibraries",
+        "title": "Configure Linked Libraries (-l)...",
+        "category": "badc"
+      },
+      {
+        "command": "badc.openTrainer",
+        "title": "Start Interactive Trainer",
+        "category": "badc"
+      },
+      {
+        "command": "badc.trainerStartLesson",
+        "title": "Open Trainer Lesson",
+        "category": "badc"
+      },
+      {
+        "command": "badc.openWalkthrough",
+        "title": "Open Getting Started Walkthrough",
+        "category": "badc"
+      },
+      {
+        "command": "badc.explainDiagnostic",
+        "title": "Explain Diagnostic...",
+        "category": "badc"
+      },
+      {
+        "command": "badc.selectTarget",
+        "title": "Select Target Platform...",
+        "category": "badc"
+      },
+      {
+        "command": "badc.toggleOptimize",
+        "title": "Toggle Optimization (-O / -O0)",
+        "category": "badc"
+      },
+      {
+        "command": "badc.newFromExample",
+        "title": "New from Playground Example...",
+        "category": "badc"
+      },
+      {
+        "command": "badc.copyShareLink",
+        "title": "Copy Playground Share Link",
+        "category": "badc"
+      },
+      {
+        "command": "badc.exportPlaygroundProject",
+        "title": "Export Playground Project (.badc.json)...",
+        "category": "badc"
+      },
+      {
+        "command": "badc.importPlaygroundProject",
+        "title": "Import Playground Project (.badc.json / .zip)...",
+        "category": "badc"
+      }
+    ],
+    "submenus": [
+      {
+        "id": "badc.editorTitleSubmenu",
+        "label": "badc Actions",
+        "icon": "$(play)"
+      },
+      {
+        "id": "badc.editorContextSubmenu",
+        "label": "badc"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "badc.stopRun",
+          "when": "badc.isRunning && (editorLangId == c || editorLangId == badc-modula2 || editorLangId == badc-hare || editorLangId == badc-c3)",
+          "group": "navigation@1"
+        },
+        {
+          "submenu": "badc.editorTitleSubmenu",
+          "when": "editorLangId == c || editorLangId == badc-modula2 || editorLangId == badc-hare || editorLangId == badc-c3 || editorLangId == badc-asm",
+          "group": "navigation@2"
+        },
+        {
+          "command": "badc.showAsm",
+          "when": "editorLangId == c || editorLangId == badc-modula2 || editorLangId == badc-hare || editorLangId == badc-c3 || editorLangId == badc-asm",
+          "group": "navigation@3"
+        }
+      ],
+      "badc.editorTitleSubmenu": [
+        { "command": "badc.runFile", "group": "1_run@1" },
+        { "command": "badc.runWithTrackPointers", "group": "1_run@2" },
+        { "command": "badc.debugFile", "group": "1_run@3" },
+        { "command": "badc.debugWithTrackPointers", "group": "1_run@4" },
+        { "command": "badc.showAsm", "group": "2_inspect@1" },
+        { "command": "badc.showSsa", "group": "2_inspect@2" },
+        { "command": "badc.showPreprocessed", "group": "2_inspect@3" },
+        { "command": "badc.buildBinary", "group": "3_build@1" },
+        { "command": "badc.configureIncludePaths", "group": "3_build@2" },
+        { "command": "badc.configureLibraryPaths", "group": "3_build@3" },
+        { "command": "badc.copyShareLink", "group": "4_playground@1" },
+        { "command": "badc.openTrainer", "group": "5_help@1" }
+      ],
+      "editor/context": [
+        {
+          "submenu": "badc.editorContextSubmenu",
+          "when": "editorLangId == c || editorLangId == badc-modula2 || editorLangId == badc-hare || editorLangId == badc-c3 || editorLangId == badc-asm",
+          "group": "1_modification"
+        }
+      ],
+      "badc.editorContextSubmenu": [
+        { "command": "badc.runFile", "group": "1_run@1" },
+        { "command": "badc.runWithTrackPointers", "group": "1_run@2" },
+        { "command": "badc.debugFile", "group": "1_run@3" },
+        { "command": "badc.showAsm", "group": "2_inspect@1" },
+        { "command": "badc.showSsa", "group": "2_inspect@2" },
+        { "command": "badc.showPreprocessed", "group": "2_inspect@3" },
+        { "command": "badc.buildBinary", "group": "3_build@1" },
+        { "command": "badc.copyShareLink", "group": "4_playground@1" }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "badc.runFile",
+        "key": "ctrl+alt+r",
+        "mac": "cmd+alt+r",
+        "when": "editorTextFocus && (editorLangId == c || editorLangId == badc-modula2 || editorLangId == badc-hare || editorLangId == badc-c3)"
+      },
+      {
+        "command": "badc.showAsm",
+        "key": "ctrl+alt+s",
+        "mac": "cmd+alt+s",
+        "when": "editorTextFocus && (editorLangId == c || editorLangId == badc-modula2 || editorLangId == badc-hare || editorLangId == badc-c3 || editorLangId == badc-asm)"
+      }
+    ],
+    "taskDefinitions": [
+      {
+        "type": "badc",
+        "required": ["action"],
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": ["run", "build"],
+            "description": "Run in the SSA interpreter or build a native binary."
+          },
+          "backend": {
+            "type": "string",
+            "enum": ["auto", "wasm", "cli"],
+            "description": "Build backend: auto (uses CLI when -L libraryPaths are set), wasm, or cli."
+          },
+          "cliPath": {
+            "type": "string",
+            "description": "Path to local badc CLI executable when using the cli backend."
+          },
+          "target": {
+            "type": "string",
+            "enum": ["linux-x64", "linux-aarch64", "macos-aarch64", "windows-x64", "windows-arm64"]
+          },
+          "binaryKind": {
+            "type": "string",
+            "enum": [
+              "exe", "shared", "obj", "freestanding", "macos-bundle",
+              "win-gui", "win-driver", "win-native",
+              "efi-app", "efi-boot", "efi-runtime", "efi-rom"
+            ]
+          },
+          "flags": { "type": "string" },
+          "includePaths": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "Extra include search directories (-I)."
+          },
+          "libraryPaths": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "Extra library search directories (-L, uses native CLI backend)."
+          },
+          "libraries": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "Libraries to link (-l<name>)."
+          },
+          "program": { "type": "string" },
+          "output": { "type": "string" },
+          "projectScope": {
+            "type": "string",
+            "enum": ["directory", "singleFile", "workspace"]
+          }
+        }
+      }
+    ],
+    "problemMatchers": [
+      {
+        "name": "badc",
+        "owner": "badc",
+        "fileLocation": ["relative", "${workspaceFolder}"],
+        "pattern": {
+          "regexp": "^([^:\\n]+):(\\d+):\\s+(error|warning|note):\\s+(.*?)(?:\\s+\\[(B\\d{4})\\])?(?:\\s+\\[([^\\]]+)\\])?$",
+          "file": 1,
+          "line": 2,
+          "severity": 3,
+          "message": 4,
+          "code": 5
+        }
+      }
+    ],
+    "walkthroughs": [
+      {
+        "id": "badc.gettingStarted",
+        "title": "Get Started with badc",
+        "description": "Hands-on tour of zero-toolchain Run Now, SSA debugging with --track-pointers, live Assembly/SSA views, diagnostics, and native builds.",
+        "steps": [
+          {
+            "id": "run-now",
+            "title": "Run C, Modula-2, Hare, or C3 Instantly",
+            "description": "Open a sandboxed lesson and execute it immediately in badc's embedded WASM SSA interpreter.\n[Open Lesson 1: Run Now](command:badc.trainerStartLesson?%5B%22run%22%5D)",
+            "media": { "markdown": "walkthrough/01-run.md" },
+            "completionEvents": ["onCommand:badc.runFile"]
+          },
+          {
+            "id": "debug-pointers",
+            "title": "Debug with Breakpoints & --track-pointers",
+            "description": "Step through structs and linked lists, hover expressions like `p->val`, and catch use-after-free bugs post-mortem.\n[Open Lesson 2: Debugger & Pointer Tracking](command:badc.trainerStartLesson?%5B%22debug%22%5D)",
+            "media": { "markdown": "walkthrough/02-debug.md" },
+            "completionEvents": ["onCommand:badc.debugFile", "onCommand:badc.debugWithTrackPointers"]
+          },
+          {
+            "id": "inspect-asm",
+            "title": "Inspect Live Assembly (-S) & SSA IR",
+            "description": "Open side-by-side Assembly with bidirectional source-to-instruction highlighting and live target / -O switching.\n[Open Lesson 3: Live Assembly & SSA](command:badc.trainerStartLesson?%5B%22inspect%22%5D)",
+            "media": { "markdown": "walkthrough/03-inspect.md" },
+            "completionEvents": ["onCommand:badc.showAsm", "onCommand:badc.showSsa"]
+          },
+          {
+            "id": "diagnostics-explain",
+            "title": "Inspect Diagnostics & --explain Quick Fixes",
+            "description": "See badc diagnostic codes in Problems and open built-in `--explain` explanations from the Quick Fix menu.\n[Open Lesson 4: Diagnostics & --explain](command:badc.trainerStartLesson?%5B%22diagnostics%22%5D)",
+            "media": { "markdown": "walkthrough/04-diagnostics.md" },
+            "completionEvents": ["onCommand:badc.explainDiagnostic"]
+          },
+          {
+            "id": "native-build",
+            "title": "Cross-Compile Native Binaries & Configure -I / -L",
+            "description": "Build native ELF, Mach-O, or PE binaries, configure `-I` include paths and `-L` library paths, and optionally sign outputs.\n[Open Lesson 5: Native Build & Paths](command:badc.trainerStartLesson?%5B%22build%22%5D)",
+            "media": { "markdown": "walkthrough/05-build.md" },
+            "completionEvents": ["onCommand:badc.buildBinary", "onCommand:badc.configureIncludePaths"]
+          }
+        ]
+      }
+    ],
+    "configuration": {
+      "title": "badc",
+      "properties": {
+        "badc.target": {
+          "type": "string",
+          "enum": ["linux-x64", "linux-aarch64", "macos-aarch64", "windows-x64", "windows-arm64"],
+          "default": "linux-x64",
+          "description": "Default target platform for compilation, assembly/SSA inspection, and binary builds."
+        },
+        "badc.flags": {
+          "type": "string",
+          "default": "-Wall",
+          "description": "Additional badc compiler flags (e.g. -Wall -Wextra, --m2-dialect=pim, --c3-no-checks)."
+        },
+        "badc.optimize": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable SSA optimizations (-O) by default."
+        },
+        "badc.projectScope": {
+          "type": "string",
+          "enum": ["directory", "singleFile", "workspace"],
+          "default": "directory",
+          "description": "Files collected together when running, debugging, checking, or building."
+        },
+        "badc.diagnostics.mode": {
+          "type": "string",
+          "enum": ["onSave", "onType", "off"],
+          "default": "onSave",
+          "description": "When to run background badc compiler diagnostics."
+        },
+        "badc.runTimeoutSeconds": {
+          "type": "number",
+          "default": 15,
+          "minimum": 1,
+          "maximum": 300,
+          "description": "Maximum execution time in seconds before terminating a running interpreter worker."
+        },
+        "badc.codeLens.enable": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show inline Run and Debug CodeLens actions above main() and MODULE entry points."
+        },
+        "badc.semanticHighlighting.enable": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable single-pass semantic token highlighting from the playground tokenizer for Modula-2, Hare, C3, and Assembly."
+        },
+        "badc.semanticHighlighting.includeC": {
+          "type": "boolean",
+          "default": false,
+          "description": "Also apply badc semantic token highlighting to C files (off by default to avoid clashing with clangd / C/C++ extensions)."
+        },
+        "badc.limits.maxSourceKiB": {
+          "type": "number",
+          "default": 4096,
+          "minimum": 32,
+          "maximum": 16384,
+          "description": "Maximum total project source size (KiB) passed to the embedded badc WASM instance."
+        },
+        "badc.limits.maxProjectFiles": {
+          "type": "number",
+          "default": 256,
+          "minimum": 32,
+          "maximum": 512,
+          "description": "Maximum number of project files passed to the embedded badc WASM instance."
+        },
+        "badc.native.backend": {
+          "type": "string",
+          "enum": ["auto", "wasm", "cli"],
+          "default": "auto",
+          "description": "Backend for native binary builds: `auto` uses bundled WASM by default and prefers the native CLI when `-L` libraryPaths are configured."
+        },
+        "badc.native.cliPath": {
+          "type": "string",
+          "default": "badc",
+          "description": "Path to the local `badc` (or `badc-x`) executable used by the native CLI build backend."
+        },
+        "badc.native.includePaths": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": [],
+          "description": "Extra include search directories (`-I`). Passed to the native CLI and virtually mounted for WASM Run, Debug, Diagnostics, Assembly, and Build. Supports `${workspaceFolder}`."
+        },
+        "badc.native.libraryPaths": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": [],
+          "description": "Extra library search directories (`-L`) for native CLI builds. Supports `${workspaceFolder}`."
+        },
+        "badc.native.libraries": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": [],
+          "description": "Libraries to link (`-l<name>`, e.g. `m`, `pthread`, `user32`) during native builds."
+        },
+        "badc.showWelcomeOnInstall": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show a one-time welcome prompt offering the interactive badc trainer after install."
+        }
+      }
+    }
+  }
+}

@@ -430,7 +430,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     return;
                 }
                 if let Some(v) = value {
-                    if matches!(v.kind, HirExprKind::Undef) {
+                    if matches!(v.kind, HirExprKind::Undef) && !self.safety {
                         return;
                     }
                     let rv = self.lower_expr(v);
@@ -896,6 +896,15 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             HirExprKind::Undef => {
                 if self.types().is_zero_sized(ty) {
                     IrVal::Void
+                } else if self.safety {
+                    // The safe modes store and return `undefined` as 0xaa
+                    // bytes, as Zig's `store_safe` and `ret_safe`.
+                    let addr = self.alloc_temp_addr(ty);
+                    self.fill_undefined(addr, self.types().size_of(ty));
+                    match self.types().is_aggregate(ty) {
+                        true => IrVal::Addr(addr),
+                        false => self.load_val_from_addr(addr, ty),
+                    }
                 } else if self.types().is_aggregate(ty) {
                     IrVal::Addr(self.alloc_temp_addr(ty))
                 } else {
@@ -4288,6 +4297,30 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 call_v
             };
             IrVal::Scalar(v)
+        }
+    }
+
+    /// Fills the `size` bytes at `addr` with 0xaa.
+    fn fill_undefined(&mut self, addr: ValueId, size: u64) {
+        if size > 64 {
+            let memset = self.m.ensure_c_binding("memset");
+            let (byte, len) = (self.b.imm(0xaa), self.b.imm(size as i64));
+            let args = vec![addr, byte, len];
+            let _ = self.b.call_ext(memset, args, FpMask::EMPTY, false);
+            return;
+        }
+        let word = self.b.imm(0xaaaa_aaaa_aaaa_aaaa_u64 as i64);
+        let mut off = 0;
+        while off < size {
+            let (kind, step) = match size - off {
+                8.. => (StoreKind::I64, 8),
+                4.. => (StoreKind::I32, 4),
+                2.. => (StoreKind::I16, 2),
+                _ => (StoreKind::I8, 1),
+            };
+            let at = self.b.binop_imm(BinOp::Add, addr, off as i64);
+            self.b.store(at, word, kind);
+            off += step;
         }
     }
 

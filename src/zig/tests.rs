@@ -2592,6 +2592,15 @@ fn a_noreturn_call_does_not_continue() {
     assert_eq!(vm_status_in(exits, BuildMode::Debug), 9);
 }
 
+/// The safe modes store and return `undefined` as 0xaa bytes: a local's
+/// initializer, an assignment, and a returned scalar or aggregate.
+#[test]
+fn safe_modes_fill_undefined_with_0xaa() {
+    let src = "const R = struct {\n    x: f32,\n    fn s() @This() {\n        return undefined;\n    }\n    fn i() u32 {\n        return undefined;\n    }\n};\npub fn main() u8 {\n    var a: u16 = undefined;\n    _ = &a;\n    var arr: [100]u8 = undefined;\n    _ = &arr;\n    var ok: u8 = 0;\n    if (@as(u32, @bitCast(R.s().x)) == 0xAAAAAAAA) ok += 1;\n    if (R.i() == 0xAAAAAAAA) ok += 2;\n    if (a == 0xAAAA) ok += 4;\n    if (arr[99] == 0xaa and arr[0] == 0xaa) ok += 8;\n    var b: u64 = 5;\n    b = undefined;\n    if (b == 0xAAAAAAAAAAAAAAAA) ok += 16;\n    return ok;\n}\n";
+    assert_eq!(vm_status_in(src, BuildMode::Debug), 31);
+    assert_eq!(vm_status_in(src, BuildMode::ReleaseSafe), 31);
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

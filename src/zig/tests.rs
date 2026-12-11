@@ -4479,6 +4479,25 @@ pub fn main() u8 {
     assert_eq!(run_zig_opt(src), 0);
 }
 
+/// A `packed struct` of 24 bytes returned from a call the inliner splices
+/// keeps every byte.
+#[test]
+fn a_packed_struct_wider_than_16_bytes_returns_whole() {
+    let src = r#"
+const P = packed struct { a: u64, b: u64, c: u64 };
+fn mk(x: u64) P {
+    return .{ .a = x, .b = x + 1, .c = x + 2 };
+}
+pub fn main() u8 {
+    var x: u64 = 5;
+    _ = &x;
+    const p = mk(x);
+    return @intCast(p.c);
+}
+"#;
+    assert_eq!(run_zig_opt(src), 7);
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

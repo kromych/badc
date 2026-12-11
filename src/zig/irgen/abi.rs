@@ -203,25 +203,7 @@ fn flatten_type_fields(
         TypeKind::Struct(s) => {
             let packed = s.layout == ContainerLayout::Packed;
             if packed {
-                let sz = types.size_of(ty) as u32;
-                if sz > 0 {
-                    out.push(FlatField {
-                        offset: base_off,
-                        size: sz.min(8),
-                        kind: ScalarKind::Int,
-                        align: 1,
-                        single_fp_vector: false,
-                    });
-                    if sz > 8 {
-                        out.push(FlatField {
-                            offset: base_off + 8,
-                            size: (sz - 8).min(8),
-                            kind: ScalarKind::Int,
-                            align: 1,
-                            single_fp_vector: false,
-                        });
-                    }
-                }
+                push_words(out, base_off, types.size_of(ty) as u32, |_| 1);
                 return;
             }
             for f in &s.fields {
@@ -361,6 +343,21 @@ fn flatten_type_fields(
                 single_fp_vector: false,
             });
         }
+    }
+}
+
+/// The integer words of the `size` bytes at `off`, each of up to 8 bytes,
+/// aligned as `align` gives for its width.
+fn push_words(out: &mut Vec<FlatField>, off: u32, size: u32, align: impl Fn(u32) -> u32) {
+    for at in (0..size).step_by(8) {
+        let chunk = (size - at).min(8);
+        out.push(FlatField {
+            offset: off + at,
+            size: chunk,
+            kind: ScalarKind::Int,
+            align: align(chunk),
+            single_fp_vector: false,
+        });
     }
 }
 

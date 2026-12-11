@@ -6,7 +6,12 @@ mod ast;
 mod attr;
 pub(crate) mod codegen;
 pub(crate) mod compiler;
-#[cfg(any(feature = "modula2", feature = "hare", feature = "c3"))]
+#[cfg(any(
+    feature = "modula2",
+    feature = "hare",
+    feature = "c3",
+    feature = "fortran"
+))]
 pub(crate) mod debug_info;
 mod depfile;
 pub mod diag;

@@ -179,6 +179,11 @@ hare = []
 # from `default` and `full`; builds under `--no-default-features --features
 # c3` (`no_std + alloc`).
 c3 = []
+# The Fortran 90 frontend (`badc::fortran`: lexer, parser, semantic analysis,
+# `.mod` interface files, and SSA lowering onto `Program`) and the driver's
+# `.f90` / `.f` inputs. Excluded from `default` and `full`; builds under
+# `--no-default-features --features fortran` (`no_std + alloc`).
+fortran = []
 
 [dependencies]
 # `hashbrown` is the no_std-friendly hash table the preprocessor uses

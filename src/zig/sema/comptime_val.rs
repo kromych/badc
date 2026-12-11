@@ -184,25 +184,25 @@ impl ComptimeVal {
 
     /// Whether this refers to a comptime variable, which Zig's
     /// `canMutateComptimeVarState` asks of a value used at run time.
-    pub fn refs_comptime_var(&self) -> bool {
+    pub fn refs_comptime_var(&self, heap: &ComptimeHeap) -> bool {
         match self {
-            ComptimeVal::Ptr(ComptimePtr::Slot { .. })
+            ComptimeVal::Ptr(ComptimePtr::Slot { slot, .. })
             | ComptimeVal::Slice {
-                ptr: ComptimePtr::Slot { .. },
+                ptr: ComptimePtr::Slot { slot, .. },
                 ..
-            } => true,
+            } => !heap.is_const(*slot),
             ComptimeVal::Ptr(ComptimePtr::Const { val, .. })
             | ComptimeVal::Slice {
                 ptr: ComptimePtr::Const { val, .. },
                 ..
-            } => val.refs_comptime_var(),
+            } => val.refs_comptime_var(heap),
             ComptimeVal::Array(vs) | ComptimeVal::Vector(vs) | ComptimeVal::Struct(vs) => {
-                vs.iter().any(Self::refs_comptime_var)
+                vs.iter().any(|v| v.refs_comptime_var(heap))
             }
             ComptimeVal::Optional(Some(v)) | ComptimeVal::ErrorUnion(Ok(v)) => {
-                v.refs_comptime_var()
+                v.refs_comptime_var(heap)
             }
-            ComptimeVal::Union { payload, .. } => payload.refs_comptime_var(),
+            ComptimeVal::Union { payload, .. } => payload.refs_comptime_var(heap),
             _ => false,
         }
     }
@@ -403,6 +403,12 @@ pub struct ComptimeHeap {
     undo: Vec<(u32, ComptimeVal)>,
     /// The open speculations, innermost last.
     levels: Vec<UndoLevel>,
+    /// The slots that hold constants, which are never written, each with the
+    /// constant global it lowers to once a run-time value refers to it.
+    consts: BTreeMap<u32, Option<GlobalId>>,
+    /// The constant slot of a type and value, as Zig interns an anonymous
+    /// declaration.
+    const_slots: BTreeMap<(TypeId, ComptimeKey), u32>,
 }
 
 /// A speculative evaluation whose writes to older slots can be undone.
@@ -436,6 +442,87 @@ impl ComptimeHeap {
 
     pub fn slot_ty(&self, slot: u32) -> Option<TypeId> {
         self.slots.get(slot as usize).map(|(t, _)| *t)
+    }
+
+    /// The constant slot holding `val` of type `ty`, one per type and value.
+    pub fn intern_const(&mut self, ty: TypeId, val: ComptimeVal) -> u32 {
+        let key = (ty, val.to_key());
+        if let Some(&slot) = self.const_slots.get(&key) {
+            return slot;
+        }
+        let slot = self.alloc_const(ty, val);
+        self.const_slots.insert(key, slot);
+        slot
+    }
+
+    /// A new constant slot holding `val` of type `ty`.
+    pub fn alloc_const(&mut self, ty: TypeId, val: ComptimeVal) -> u32 {
+        let slot = self.alloc(ty, val);
+        self.consts.insert(slot, None);
+        slot
+    }
+
+    pub fn is_const(&self, slot: u32) -> bool {
+        self.consts.contains_key(&slot)
+    }
+
+    pub fn const_global(&self, slot: u32) -> Option<GlobalId> {
+        self.consts.get(&slot).copied().flatten()
+    }
+
+    pub fn set_const_global(&mut self, slot: u32, gid: GlobalId) {
+        self.consts.insert(slot, Some(gid));
+    }
+
+    /// The byte offset from the start of `slot` of the place `path` and
+    /// then `offset` elements reach, when the layout fixes one.
+    pub fn place_offset(
+        &self,
+        types: &TypeTable,
+        slot: u32,
+        path: &[ComptimePathStep],
+        offset: usize,
+    ) -> Option<i64> {
+        let mut ty = self.slot_ty(slot)?;
+        let mut at = 0u64;
+        let elem_of = |ty| match types.get(ty) {
+            TypeKind::Array(a) => Some(a.child),
+            TypeKind::Vector(v) if types.size_of(v.child) * 8 == types.bit_size_of(v.child) => {
+                Some(v.child)
+            }
+            _ => None,
+        };
+        for step in path {
+            (ty, at) = match (step, types.get(ty)) {
+                (ComptimePathStep::Field(i), TypeKind::Struct(st))
+                    if st.layout != ContainerLayout::Packed =>
+                {
+                    let f = st.fields.get(*i)?;
+                    (f.ty, at + f.offset)
+                }
+                (ComptimePathStep::Field(i), TypeKind::Union(u)) => {
+                    (u.fields.get(*i)?.ty, at + u.payload_offset)
+                }
+                (ComptimePathStep::Index(i), _) => {
+                    let e = elem_of(ty)?;
+                    (e, at + *i as u64 * types.size_of(e))
+                }
+                // A range is last; `offset` counts its elements.
+                (ComptimePathStep::Range { start, .. }, _) => {
+                    let e = elem_of(ty)?;
+                    let at = at + (*start + offset) as u64 * types.size_of(e);
+                    return i64::try_from(at).ok();
+                }
+                (ComptimePathStep::Payload, TypeKind::Optional(c)) => (*c, at),
+                (ComptimePathStep::Payload, TypeKind::ErrorUnion { payload, .. }) => {
+                    (*payload, at + types.error_union_payload_offset(*payload))
+                }
+                (ComptimePathStep::Single, _) => (ty, at),
+                _ => return None,
+            };
+        }
+        let elem = elem_of(ty).map_or(0, |e| types.size_of(e));
+        i64::try_from(at + offset as u64 * elem).ok()
     }
 
     /// Begins a speculative evaluation, ended by [`Self::end_speculation`].
@@ -480,6 +567,7 @@ impl ComptimeHeap {
     }
 
     pub fn write_slot(&mut self, slot: u32, val: ComptimeVal) {
+        debug_assert!(!self.is_const(slot), "a write to the constant slot {slot}");
         self.note_write(slot);
         if let Some((_, v)) = self.slots.get_mut(slot as usize) {
             *v = val;
@@ -541,6 +629,9 @@ impl ComptimeHeap {
             v => v,
         };
         let path = path.as_slice();
+        if self.is_const(slot) {
+            return false;
+        }
         self.note_write(slot);
         let Some((_, root)) = self.slots.get_mut(slot as usize) else {
             return false;
@@ -1090,6 +1181,19 @@ fn write_comptime_at(
     }
 }
 
+/// The constant global and byte offset of a place in a constant slot that
+/// has been lowered.
+fn const_place_global(
+    types: &TypeTable,
+    heap: &ComptimeHeap,
+    slot: u32,
+    path: &[ComptimePathStep],
+    offset: usize,
+) -> Option<(GlobalId, i64)> {
+    let gid = heap.const_global(slot)?;
+    Some((gid, heap.place_offset(types, slot, path, offset)?))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn write_slot_slice_at(
     types: &TypeTable,
@@ -1104,6 +1208,15 @@ fn write_slot_slice_at(
     out: &mut [u8],
     relocs: &mut Vec<HirReloc>,
 ) {
+    if let Some((target, addend)) = const_place_global(types, heap, slot, path, elem_offset) {
+        relocs.push(HirReloc::Global {
+            offset: off,
+            target,
+            addend,
+        });
+        out[off + 8..off + 16].copy_from_slice(&(len as u64).to_le_bytes());
+        return;
+    }
     let elem_sz = types.size_of(elem_ty) as usize;
     let total_elems = len + usize::from(sentinel.is_some());
     let mut sub_bytes = vec![0u8; total_elems * elem_sz];
@@ -1241,6 +1354,14 @@ fn write_ptr_at(
             });
         }
         ComptimeVal::Ptr(ComptimePtr::Slot { slot, path, offset }) => {
+            if let Some((target, addend)) = const_place_global(types, heap, *slot, path, *offset) {
+                relocs.push(HirReloc::Global {
+                    offset: off,
+                    target,
+                    addend,
+                });
+                return;
+            }
             let mut full_path = path.clone();
             if *offset > 0 {
                 full_path.push(ComptimePathStep::Index(*offset));

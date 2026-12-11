@@ -6500,6 +6500,50 @@ pub fn main() void {
 }
 
 #[test]
+fn a_constant_has_one_address_at_comptime_and_at_run_time() {
+    run_zig_both(
+        r#"
+const t = [_]u8{ 0, 0, 7 };
+const S = struct { a: u32, b: u64 };
+const s: S = .{ .a = 1, .b = 2 };
+fn first() *const u8 {
+    return &t[0];
+}
+pub fn main() u8 {
+    var i: usize = 1;
+    _ = &i;
+    if (comptime (&t[0] == &t[1])) return 1;
+    if (&t[i] != &t[1] or @intFromPtr(&t[i]) - @intFromPtr(&t[0]) != 1) return 2;
+    if (first() != &t[0] or &s.b != &s.b) return 3;
+    const nc: i32 = 1234;
+    const y1: [*c]const i32 = &nc;
+    if (comptime (y1 == null or y1.?.* != 1234)) return 4;
+    const params = [_]S{ .{ .a = 5, .b = 6 }, .{ .a = 7, .b = 8 } };
+    const a = &params[1];
+    if (comptime (a.b != 8 or a != &params[1])) return 5;
+    if (a != &params[i] or a.a != 7) return 6;
+    const c: S = .{ .a = 3, .b = 4 };
+    const pb = &c.b;
+    if (pb != &c.b or pb.* != 4) return 7;
+    if (hits(&params, &params[i]) != 1) return 8;
+    inline for (params, 0..) |*q, j| {
+        if (q != &params[j]) return 9;
+    }
+    return 0;
+}
+fn hits(comptime ps: []const S, p: *const S) u8 {
+    var n: u8 = 0;
+    inline for (ps) |*q| {
+        if (q == p) n += 1;
+    }
+    return n;
+}
+"#,
+        0,
+    );
+}
+
+#[test]
 fn a_hexadecimal_float_literal_is_rounded_once_from_all_its_digits() {
     run_zig_both(
         r#"

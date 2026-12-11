@@ -209,6 +209,8 @@ pub struct Sema {
     pub hir_tests: Vec<HirTest>,
     pub extern_fn_by_link: BTreeMap<String, ExternFnId>,
     pub const_slice_globals: BTreeMap<(TypeId, ComptimeKey), GlobalId>,
+    /// The constant slot of each container-level constant whose address is taken.
+    decl_const_slots: BTreeMap<(ContainerId, String), u32>,
     pub diagnostics: Vec<ZigError>,
     /// Errors raised, including those a failed analysis unit does not report.
     pub reports: usize,
@@ -307,6 +309,7 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
         hir_tests: Vec::new(),
         extern_fn_by_link: BTreeMap::new(),
         const_slice_globals: BTreeMap::new(),
+        decl_const_slots: BTreeMap::new(),
         diagnostics: Vec::new(),
         reports: 0,
         unit_failed: None,
@@ -1069,6 +1072,22 @@ impl Sema {
     }
 
     /// Look up a lexical identifier walking captured bindings -> enclosing containers -> primitives.
+    /// The container whose declaration binds `name` as seen from `cid`;
+    /// None when a captured comptime value or a built-in binds it.
+    pub fn declaring_container(&mut self, cid: ContainerId, name: &str) -> Option<ContainerId> {
+        let mut cur = Some(cid);
+        while let Some(c) = cur {
+            if self.resolve_container_decl(c, name).is_some() {
+                return Some(c);
+            }
+            if self.containers[c.0 as usize].captured.contains_key(name) {
+                return None;
+            }
+            cur = self.containers[c.0 as usize].parent;
+        }
+        None
+    }
+
     pub fn lookup_lexical(&mut self, cid: ContainerId, name: &str) -> Option<DeclBinding> {
         // Walk container chain: check decls in `cur`, then captured comptime env of `cur`, then parent container.
         let mut cur = Some(cid);
@@ -1238,16 +1257,7 @@ impl Sema {
                     let cv = cv?;
                     let ty = explicit_ty.unwrap_or_else(|| self.default_runtime_type(cv.ty));
                     let coerced = self.coerce_comptime(file, vdecl.span, cv, ty);
-                    let mut bytes = Vec::new();
-                    let mut relocs = Vec::new();
-                    serialize_comptime(
-                        &self.types,
-                        &self.heap,
-                        ty,
-                        &coerced.val,
-                        &mut bytes,
-                        &mut relocs,
-                    );
+                    let (bytes, relocs) = self.serialize_value(ty, &coerced.val, file, vdecl.span);
                     (ty, HirGlobalInit::Bytes { bytes, relocs })
                 } else {
                     (explicit_ty.unwrap_or(TypeId::I64), HirGlobalInit::Zero)
@@ -1404,15 +1414,7 @@ impl Sema {
                 ty: arr_ty,
             },
         };
-        let (mut bytes, mut relocs) = (Vec::new(), Vec::new());
-        serialize_comptime(
-            &self.types,
-            &self.heap,
-            slice_ty,
-            &val,
-            &mut bytes,
-            &mut relocs,
-        );
+        let (bytes, relocs) = self.serialize_value(slice_ty, &val, file, span);
         self.hir_globals[gi].init = HirGlobalInit::Bytes { bytes, relocs };
     }
 
@@ -2874,6 +2876,115 @@ impl Sema {
         }
     }
 
+    /// The constant slot that `&` of the constant `v` points into: one per
+    /// type and value, as Zig interns an anonymous declaration. None for a
+    /// value with no run-time representation.
+    pub fn const_slot(&mut self, v: &TypedComptime) -> Option<u32> {
+        let val = v.val.clone();
+        self.const_representable(v)
+            .then(|| self.heap.intern_const(v.ty, val))
+    }
+
+    /// The constant slot of the container-level constant `name` of `cid`:
+    /// one per declaration, as each declaration has its own address.
+    pub fn decl_const_slot(
+        &mut self,
+        cid: ContainerId,
+        name: &str,
+        v: &TypedComptime,
+    ) -> Option<u32> {
+        let key = (cid, String::from(name));
+        if let Some(&slot) = self.decl_const_slots.get(&key) {
+            return Some(slot);
+        }
+        let slot = self
+            .const_representable(v)
+            .then(|| self.heap.alloc_const(v.ty, v.val.clone()))?;
+        self.decl_const_slots.insert(key, slot);
+        Some(slot)
+    }
+
+    fn const_representable(&mut self, v: &TypedComptime) -> bool {
+        self.types.size_of(v.ty) > 0
+            && !self.comptime_only(v.ty)
+            && !v.val.holds_runtime()
+            && !v.val.refs_comptime_var(&self.heap)
+    }
+
+    /// The constant global that the constant slot `slot` lowers to.
+    pub fn const_slot_global(&mut self, slot: u32, file: FileId, span: Span) -> GlobalId {
+        if let Some(gid) = self.heap.const_global(slot) {
+            return gid;
+        }
+        let ty = self.heap.slot_ty(slot).unwrap_or(TypeId::U8);
+        let val = self
+            .heap
+            .read_slot(slot)
+            .cloned()
+            .unwrap_or(ComptimeVal::Undef);
+        let (bytes, relocs) = self.serialize_value(ty, &val, file, span);
+        let gid = GlobalId(self.hir_globals.len() as u32);
+        let name = format!("__zig_const_{}", gid.0);
+        self.hir_globals.push(HirGlobal {
+            id: gid,
+            link_name: name.clone(),
+            name,
+            ty,
+            is_const: true,
+            is_threadlocal: false,
+            is_extern: false,
+            is_exported: false,
+            is_weak: false,
+            align: self.heap.slot_align(slot),
+            init: HirGlobalInit::Bytes { bytes, relocs },
+            file,
+            span,
+        });
+        self.heap.set_const_global(slot, gid);
+        gid
+    }
+
+    /// `val` of type `ty` as bytes and relocations, each constant it points
+    /// into lowered to its global first.
+    pub fn serialize_value(
+        &mut self,
+        ty: TypeId,
+        val: &ComptimeVal,
+        file: FileId,
+        span: Span,
+    ) -> (Vec<u8>, Vec<HirReloc>) {
+        self.lower_const_slots(val, file, span);
+        let (mut bytes, mut relocs) = (Vec::new(), Vec::new());
+        serialize_comptime(&self.types, &self.heap, ty, val, &mut bytes, &mut relocs);
+        (bytes, relocs)
+    }
+
+    fn lower_const_slots(&mut self, val: &ComptimeVal, file: FileId, span: Span) {
+        match val {
+            ComptimeVal::Ptr(ComptimePtr::Slot { slot, .. })
+            | ComptimeVal::Slice {
+                ptr: ComptimePtr::Slot { slot, .. },
+                ..
+            } if self.heap.is_const(*slot) => {
+                self.const_slot_global(*slot, file, span);
+            }
+            ComptimeVal::Ptr(ComptimePtr::Const { val, .. })
+            | ComptimeVal::Slice {
+                ptr: ComptimePtr::Const { val, .. },
+                ..
+            } => self.lower_const_slots(val, file, span),
+            ComptimeVal::Array(vs) | ComptimeVal::Vector(vs) | ComptimeVal::Struct(vs) => {
+                for v in vs {
+                    self.lower_const_slots(v, file, span);
+                }
+            }
+            ComptimeVal::Optional(Some(v))
+            | ComptimeVal::ErrorUnion(Ok(v))
+            | ComptimeVal::Union { payload: v, .. } => self.lower_const_slots(v, file, span),
+            _ => {}
+        }
+    }
+
     /// Intern a canonical read-only global for a comptime sequence so pointer identity
     /// holds across slice uses and `inline for (slice) |*elem|` captures.
     pub fn intern_const_seq_global(
@@ -2892,16 +3003,7 @@ impl Sema {
         }
         let elems = self.extract_val_list(val).unwrap_or_default();
         let arr_val = ComptimeVal::Array(elems);
-        let mut bytes = Vec::new();
-        let mut relocs = Vec::new();
-        serialize_comptime(
-            &self.types,
-            &self.heap,
-            arr_ty,
-            &arr_val,
-            &mut bytes,
-            &mut relocs,
-        );
+        let (bytes, relocs) = self.serialize_value(arr_ty, &arr_val, file, span);
         let gid = GlobalId(self.hir_globals.len() as u32);
         let align = self.types.align_of(elem_ty).max(1);
         self.hir_globals.push(HirGlobal {

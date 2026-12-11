@@ -883,8 +883,7 @@ impl Sema {
                         EvalFlow::Value(v) => v.val.as_int(),
                         _ => None,
                     });
-                if let Some((slot, path, bty)) =
-                    self.resolve_comptime_lvalue(file, cid, frame, base)
+                if let Some((slot, path, bty)) = self.resolve_place(file, cid, frame, base, true)
                     && matches!(self.types.get(bty), TypeKind::Array(_))
                 {
                     let ptr_ty = self
@@ -1438,8 +1437,7 @@ impl Sema {
         if let Some(flow) = self.eval_addr_of_byte(file, cid, frame, operand) {
             return flow;
         }
-        if let Some((slot, path, elem_ty)) = self.resolve_comptime_lvalue(file, cid, frame, operand)
-        {
+        if let Some((slot, path, elem_ty)) = self.resolve_place(file, cid, frame, operand, true) {
             let attrs = self.slot_place_attrs(slot, &path);
             let ptr_ty = self.types.place_ptr(elem_ty, attrs);
             return EvalFlow::Value(TypedComptime::new(
@@ -1817,6 +1815,49 @@ impl Sema {
         Some((slot, path, child))
     }
 
+    /// The value of `&seq[idx]` for `seq`, a comptime pointer or slice into a
+    /// slot or a global, typed `ptr_ty`.
+    pub(crate) fn seq_elem_ptr(
+        &mut self,
+        seq: &TypedComptime,
+        idx: usize,
+        ptr_ty: TypeId,
+    ) -> Option<TypedComptime> {
+        let TypeKind::Pointer(p) = self.types.get(seq.ty).clone() else {
+            return None;
+        };
+        let ptr = match &seq.val {
+            ComptimeVal::Ptr(ptr) | ComptimeVal::Slice { ptr, .. } => ptr,
+            _ => return None,
+        };
+        let val = match ptr {
+            ComptimePtr::Slot { slot, path, offset } => {
+                let (slot, path, _) =
+                    self.elem_of_slot_ptr(&p, *slot, path.clone(), *offset, idx)?;
+                ComptimePtr::Slot {
+                    slot,
+                    path,
+                    offset: 0,
+                }
+            }
+            ComptimePtr::Global { id, offset } => {
+                let elem = match self.types.get(p.child) {
+                    TypeKind::Array(a) if p.size == PtrSize::One => a.child,
+                    _ => p.child,
+                };
+                let at = offset + (idx as i64) * self.types.size_of(elem) as i64;
+                ComptimePtr::Global {
+                    id: *id,
+                    offset: at,
+                }
+            }
+            _ => return None,
+        };
+        Some(TypedComptime::new(ptr_ty, ComptimeVal::Ptr(val)))
+    }
+
+    /// The comptime variable place `expr_id` names: a slot, a path in it and
+    /// the place's type.
     fn resolve_comptime_lvalue(
         &mut self,
         file: FileId,
@@ -1824,11 +1865,49 @@ impl Sema {
         frame: &mut EvalFrame,
         expr_id: ExprId,
     ) -> Option<(u32, Vec<ComptimePathStep>, TypeId)> {
+        let place = self.resolve_place(file, cid, frame, expr_id, false)?;
+        (!self.heap.is_const(place.0)).then_some(place)
+    }
+
+    /// The place of the container-level constant `name` of `owner`.
+    fn decl_const_place(
+        &mut self,
+        owner: ContainerId,
+        name: &str,
+    ) -> Option<(u32, Vec<ComptimePathStep>, TypeId)> {
+        match self.resolve_container_decl(owner, name)? {
+            DeclBinding::Comptime(v) => {
+                Some((self.decl_const_slot(owner, name, &v)?, Vec::new(), v.ty))
+            }
+            _ => None,
+        }
+    }
+
+    /// The comptime place `expr_id` names, in a comptime variable or, with
+    /// `consts`, in a constant, whose slot holds it for its address.
+    fn resolve_place(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        frame: &mut EvalFrame,
+        expr_id: ExprId,
+        consts: bool,
+    ) -> Option<(u32, Vec<ComptimePathStep>, TypeId)> {
         let expr = self.files[file.0 as usize].ast.expr(expr_id).clone();
         match expr.kind {
-            ExprKind::Ident(name) => match frame.lookup(&name)? {
-                LocalSlot::Var { slot, ty } => Some((slot, Vec::new(), ty)),
-                LocalSlot::Const(_) => None,
+            ExprKind::Ident(name) => match frame.lookup(&name) {
+                Some(LocalSlot::Var { slot, ty }) => Some((slot, Vec::new(), ty)),
+                _ if !consts => None,
+                // A run-time local's address is a run-time value.
+                Some(LocalSlot::Const(_)) if frame.lookup(&format!("&{name}")).is_some() => None,
+                Some(LocalSlot::Const(v)) => Some((self.const_slot(&v)?, Vec::new(), v.ty)),
+                None => match self.declaring_container(cid, &name) {
+                    Some(owner) => self.decl_const_place(owner, &name),
+                    None => match self.lookup_lexical(cid, &name)? {
+                        DeclBinding::Comptime(v) => Some((self.const_slot(&v)?, Vec::new(), v.ty)),
+                        _ => None,
+                    },
+                },
             },
             ExprKind::Deref(inner) => {
                 let v = match self.eval_expr_flow(file, cid, frame, inner, None) {
@@ -1875,7 +1954,7 @@ impl Sema {
                 }
             }
             ExprKind::Try(inner) | ExprKind::UnwrapOptional(inner) => {
-                let (slot, mut path, ty) = self.resolve_comptime_lvalue(file, cid, frame, inner)?;
+                let (slot, mut path, ty) = self.resolve_place(file, cid, frame, inner, consts)?;
                 let payload = match self.types.get(ty) {
                     TypeKind::Optional(c) => *c,
                     TypeKind::ErrorUnion { payload, .. } => *payload,
@@ -1890,7 +1969,7 @@ impl Sema {
             }
             ExprKind::Field { base, name } => {
                 if let Some((slot, mut path, mut bty)) =
-                    self.resolve_comptime_lvalue(file, cid, frame, base)
+                    self.resolve_place(file, cid, frame, base, consts)
                 {
                     if let TypeKind::Pointer(p) = self.types.get(bty).clone()
                         && p.size == PtrSize::One
@@ -1920,6 +1999,12 @@ impl Sema {
                     EvalFlow::Value(v) => v,
                     _ => return None,
                 };
+                if consts
+                    && let Some(t) = base_v.val.as_type()
+                    && let Some(owner) = self.types.container_id_of(t)
+                {
+                    return self.decl_const_place(owner, &name);
+                }
                 if let TypeKind::Pointer(p) = self.types.get(base_v.ty).clone()
                     && p.size == PtrSize::One
                     && let ComptimeVal::Ptr(ComptimePtr::Slot {
@@ -1943,7 +2028,7 @@ impl Sema {
                     _ => return None,
                 };
                 if let Some((slot, mut path, bty)) =
-                    self.resolve_comptime_lvalue(file, cid, frame, base)
+                    self.resolve_place(file, cid, frame, base, consts)
                 {
                     if let Some(fty) = self.tuple_field_place(bty, idx_val) {
                         path.push(ComptimePathStep::Field(idx_val));
@@ -2852,6 +2937,7 @@ impl Sema {
     /// `slot`, as the checker's `place_attrs` does for a run-time variable.
     fn slot_place_attrs(&self, slot: u32, path: &[ComptimePathStep]) -> PlaceAttrs {
         let mut a = PlaceAttrs {
+            is_const: self.heap.is_const(slot),
             align: self.heap.slot_align(slot),
             ..Default::default()
         };

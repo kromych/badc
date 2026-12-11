@@ -6643,3 +6643,26 @@ pub fn main() u8 {
         0,
     );
 }
+
+#[test]
+fn an_asm_expression_bound_to_a_constant_is_its_run_time_value() {
+    let src = r#"
+pub fn main() u8 {
+    var a: u64 = 19;
+    _ = &a;
+    const s = asm ("add %[b], %[a]"
+        : [ret] "=r" (-> u64),
+        : [a] "0" (a),
+          [b] "r" (@as(u64, 23)),
+    );
+    const t = .{s};
+    return @intCast(t[0]);
+}
+"#;
+    let options = CompileOptions {
+        target: Target::LinuxX64,
+        ..CompileOptions::default()
+    };
+    let prog = compile_source_with_options(src, &options).expect("asm compile");
+    assert_eq!(Vm::new(prog).run().expect("asm run"), 42);
+}

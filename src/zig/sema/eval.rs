@@ -1069,7 +1069,22 @@ impl Sema {
                 }
                 EvalFlow::Continue { label, value: v }
             }
-            _ => EvalFlow::Value(TypedComptime::new(TypeId::VOID, ComptimeVal::Void)),
+            // These run only at run time: an `@TypeOf` operand has their type.
+            ExprKind::Asm(asm) if self.typeof_operand => {
+                let env = frame.env();
+                let out = asm.outputs.iter().find_map(|o| o.ret_ty);
+                let ty = out.map_or(Some(TypeId::VOID), |t| {
+                    self.eval_type_expr(file, cid, &env, t)
+                });
+                let Some(ty) = ty else {
+                    return EvalFlow::Err;
+                };
+                EvalFlow::Value(TypedComptime::new(ty, ComptimeVal::RuntimeValue))
+            }
+            ExprKind::Suspend(_) | ExprKind::Resume(_) if self.typeof_operand => {
+                EvalFlow::Value(TypedComptime::new(TypeId::VOID, ComptimeVal::RuntimeValue))
+            }
+            ExprKind::Asm(_) | ExprKind::Suspend(_) | ExprKind::Resume(_) => EvalFlow::Err,
         }
     }
 

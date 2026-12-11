@@ -1487,6 +1487,9 @@ impl Sema {
     }
 
     pub fn comptime_bitcast(&self, val: TypedComptime, dst: TypeId) -> TypedComptime {
+        if val.val.holds_runtime() {
+            return TypedComptime::new(dst, ComptimeVal::RuntimeValue);
+        }
         if let Some(v) = self.bitcast_bytes(&val, dst) {
             return TypedComptime::new(dst, v);
         }

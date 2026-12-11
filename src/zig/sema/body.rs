@@ -373,13 +373,16 @@ impl<'a> FnAnalyzer<'a> {
         (self.sema).eval_comptime_with_slots(self.file, self.cid, slots, expr, tys)
     }
 
-    /// Evaluate `expr` in a comptime scope, which reports any value it cannot know.
-    /// The comptime value of `expr` when it has one, reporting nothing otherwise.
+    /// The value of `expr` if comptime-known in this run-time context, silently.
     fn speculate_comptime(&mut self, expr: ExprId) -> Option<TypedComptime> {
         let cp = self.sema.begin_speculation();
         self.sema.comptime_stop = None;
-        let res = self.eval_comptime_live(expr, None);
-        self.keep_speculation(cp, res)
+        let slots = self.current_comptime_slots();
+        let (file, cid, tys) = (self.file, self.cid, (None, Some(self.ret_ty)));
+        let res = (self.sema).comptime_scope(false, |s| {
+            s.eval_comptime_with_slots(file, cid, slots, expr, tys)
+        });
+        self.keep_speculation(cp, res.and_then(|(v, ret)| (!ret).then_some(v)))
     }
 
     /// The value of a speculation begun at `cp`, kept when it is fully known,
@@ -730,8 +733,9 @@ impl<'a> FnAnalyzer<'a> {
         let cp = self.sema.begin_speculation();
         let (file, cid) = (self.file, self.cid);
         let res = (self.sema).comptime_scope(false, |s| {
-            s.eval_comptime_expr(file, cid, &env, expr, target_ty)
+            s.eval_comptime_with_slots(file, cid, env, expr, (target_ty, None))
         });
+        let res = res.and_then(|(v, ret)| (!ret).then_some(v));
         // A speculative evaluation that reports anything, or whose value has a
         // run-time part, leaves the expression to runtime analysis.
         self.keep_speculation(cp, res)
@@ -832,7 +836,9 @@ impl<'a> FnAnalyzer<'a> {
             ExprKind::Break { value, .. } | ExprKind::Continue { value, .. } => {
                 value.is_some_and(|e| self.expr_references_runtime_local(e))
             }
-            ExprKind::While { .. } | ExprKind::For { .. } | ExprKind::Return(_) => true,
+            // A `return` the evaluation takes is no value; folding refuses it.
+            ExprKind::Return(value) => value.is_some_and(|e| self.expr_references_runtime_local(e)),
+            ExprKind::While { .. } | ExprKind::For { .. } => true,
             _ => false,
         }
     }

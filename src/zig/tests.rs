@@ -6666,3 +6666,70 @@ pub fn main() u8 {
     let prog = compile_source_with_options(src, &options).expect("asm compile");
     assert_eq!(Vm::new(prog).run().expect("asm run"), 42);
 }
+
+#[test]
+fn a_call_to_a_run_time_function_is_a_run_time_call() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+var g: u8 = 0;
+fn two() u8 {
+    g += 10;
+    return 2;
+}
+fn f(p: u32) u32 {
+    return p;
+}
+const U = union(enum) { t: type, n: u32 };
+fn size(u: U) usize {
+    return switch (u) {
+        .t => |t| @sizeOf(t),
+        .n => |n| n,
+    };
+}
+fn sizeOpt(o: ?U) usize {
+    const u = o orelse return 100;
+    return size(u);
+}
+const NoHook = struct { x: u8 };
+fn build(comptime T: type) T {
+    if (std.meta.hasFn(T, "make")) return T.make();
+    return .{ .x = 3 };
+}
+pub fn main() u8 {
+    const v = blk: {
+        _ = two();
+        break :blk 5;
+    };
+    const t = .{f(2)};
+    if (@typeInfo(@TypeOf(t)).@"struct".field_attrs[0].@"comptime") return 1;
+    const a: u64 = 255;
+    var b: u8 = a;
+    _ = &b;
+    if (g != 10 or v != 5 or t[0] + b != 257) return 2;
+    if (sizeOpt(.{ .t = u32 }) != 4 or sizeOpt(.{ .t = u64 }) != 8 or sizeOpt(null) != 100) return 3;
+    if (@as(u16, @bitCast(std.math.inf(f16))) != 0x7c00) return 4;
+    if (build(NoHook).x != 3) return 5;
+    return 0;
+}
+"#,
+        0,
+    );
+    let errs = compile_errors(
+        r#"
+fn f(p: u32) u32 {
+    if (p == 1) {
+        const y: u8 = 300;
+        _ = y;
+    }
+    return p;
+}
+pub fn main() u8 {
+    const t = .{f(2)};
+    return @intCast(t[0]);
+}
+"#,
+    );
+    let want = "type `u8` cannot represent integer value `300`";
+    assert!(errs.iter().any(|e| e.message.contains(want)), "{errs:?}");
+}

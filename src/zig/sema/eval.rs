@@ -169,6 +169,7 @@ impl EvalFrame {
 }
 
 impl Sema {
+    /// A type, and a length, alignment or sentinel in one, is comptime anywhere.
     pub(crate) fn eval_type_expr(
         &mut self,
         file: FileId,
@@ -176,7 +177,9 @@ impl Sema {
         env: &EvalEnv,
         expr: ExprId,
     ) -> Option<TypeId> {
-        let cv = self.eval_comptime_expr(file, cid, env, expr, Some(TypeId::TYPE))?;
+        let cv = self.comptime_scope(true, |s| {
+            s.eval_comptime_expr(file, cid, env, expr, Some(TypeId::TYPE))
+        })?;
         cv.val.as_type()
     }
 
@@ -187,7 +190,7 @@ impl Sema {
         env: &EvalEnv,
         expr: ExprId,
     ) -> Option<i128> {
-        let cv = self.eval_comptime_expr(file, cid, env, expr, None)?;
+        let cv = self.comptime_scope(true, |s| s.eval_comptime_expr(file, cid, env, expr, None))?;
         cv.val.as_int()
     }
 
@@ -201,7 +204,9 @@ impl Sema {
         expr: ExprId,
         elem: TypeId,
     ) -> Option<i128> {
-        let cv = self.eval_comptime_expr(file, cid, env, expr, Some(elem))?;
+        let cv = self.comptime_scope(true, |s| {
+            s.eval_comptime_expr(file, cid, env, expr, Some(elem))
+        })?;
         let span = self.files[file.0 as usize].ast.expr(expr).span;
         self.coerce_comptime(file, span, cv, elem).val.as_int()
     }
@@ -447,6 +452,14 @@ impl Sema {
             && (!self.types.is_comptime_only(rt) || args.iter().any(|a| a.val.holds_runtime()))
         {
             return Some(TypedComptime::new(rt, ComptimeVal::RuntimeValue));
+        }
+        // In a run-time context a call to a function that is not `inline` is a
+        // run-time call unless its result type is comptime-only.
+        if self.folding_runtime
+            && !fdecl.proto.is_inline
+            && ret_ty.is_some_and(|rt| !self.types.is_comptime_only(rt))
+        {
+            return None;
         }
         let mut frame = EvalFrame::new(&env);
         frame.ret_ty = ret_ty;

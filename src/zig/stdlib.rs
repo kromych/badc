@@ -1018,7 +1018,7 @@ pub const mem = struct {
         }
     }
 
-    pub fn readInt(comptime T: type, bytes: *const [@divExact(@typeInfo(T).int.bits, 8)]u8, endian: builtin.Endian) T {
+    pub inline fn readInt(comptime T: type, bytes: *const [@divExact(@typeInfo(T).int.bits, 8)]u8, endian: builtin.Endian) T {
         const n = @divExact(@typeInfo(T).int.bits, 8);
         var acc: u128 = 0;
         if (endian == .big) {
@@ -1036,7 +1036,7 @@ pub const mem = struct {
         return @truncate(acc);
     }
 
-    pub fn writeInt(comptime T: type, buf: *[@divExact(@typeInfo(T).int.bits, 8)]u8, value: T, endian: builtin.Endian) void {
+    pub inline fn writeInt(comptime T: type, buf: *[@divExact(@typeInfo(T).int.bits, 8)]u8, value: T, endian: builtin.Endian) void {
         const n = @divExact(@typeInfo(T).int.bits, 8);
         const uval: u128 = @intCast(value);
         if (endian == .big) {
@@ -1602,21 +1602,21 @@ pub const math = struct {
         return .eq;
     }
 
-    pub fn inf(comptime T: type) T {
+    pub inline fn inf(comptime T: type) T {
         if (T == f16) return @bitCast(@as(u16, 0x7c00));
         if (T == f32) return @bitCast(@as(u32, 0x7f800000));
         const v: f64 = @bitCast(@as(u64, 0x7ff0000000000000));
         return v;
     }
 
-    pub fn nan(comptime T: type) T {
+    pub inline fn nan(comptime T: type) T {
         if (T == f16) return @bitCast(@as(u16, 0x7e00));
         if (T == f32) return @bitCast(@as(u32, 0x7fc00000));
         const v: f64 = @bitCast(@as(u64, 0x7ff8000000000000));
         return v;
     }
 
-    pub fn snan(comptime T: type) T {
+    pub inline fn snan(comptime T: type) T {
         if (T == f16) return @bitCast(@as(u16, 0x7d00));
         if (T == f32) return @bitCast(@as(u32, 0x7fa00000));
         const v: f64 = @bitCast(@as(u64, 0x7ff4000000000000));
@@ -1627,16 +1627,16 @@ pub const math = struct {
         return x != x;
     }
 
-    pub fn isInf(x: anytype) bool {
+    pub inline fn isInf(x: anytype) bool {
         const T = @TypeOf(x);
         return x == inf(T) or x == -inf(T);
     }
 
-    pub fn isPositiveInf(x: anytype) bool {
+    pub inline fn isPositiveInf(x: anytype) bool {
         return x == inf(@TypeOf(x));
     }
 
-    pub fn isNegativeInf(x: anytype) bool {
+    pub inline fn isNegativeInf(x: anytype) bool {
         return x == -inf(@TypeOf(x));
     }
 
@@ -1644,25 +1644,25 @@ pub const math = struct {
         return !isNan(x) and !isInf(x);
     }
 
-    pub fn floatEps(comptime T: type) T {
+    pub inline fn floatEps(comptime T: type) T {
         if (T == f16) return 9.765625e-4;
         if (T == f32) return 1.1920928955078125e-7;
         return 2.220446049250313080847263336181640625e-16;
     }
 
-    pub fn floatMin(comptime T: type) T {
+    pub inline fn floatMin(comptime T: type) T {
         if (T == f16) return 6.103515625e-5;
         if (T == f32) return 1.1754943508222875e-38;
         return 2.2250738585072014e-308;
     }
 
-    pub fn floatTrueMin(comptime T: type) T {
+    pub inline fn floatTrueMin(comptime T: type) T {
         if (T == f16) return 5.9604644775390625e-8;
         if (T == f32) return 1.401298464324817e-45;
         return 4.9406564584124654e-324;
     }
 
-    pub fn floatMax(comptime T: type) T {
+    pub inline fn floatMax(comptime T: type) T {
         if (T == f16) return 65504.0;
         if (T == f32) return 3.4028234663852886e+38;
         return 1.7976931348623157e+308;
@@ -1695,15 +1695,15 @@ pub const math = struct {
         return @sqrt(x);
     }
 
-    pub fn sin(x: anytype) @TypeOf(x) {
+    pub inline fn sin(x: anytype) @TypeOf(x) {
         return @sin(x);
     }
 
-    pub fn cos(x: anytype) @TypeOf(x) {
+    pub inline fn cos(x: anytype) @TypeOf(x) {
         return @cos(x);
     }
 
-    pub fn tan(x: anytype) @TypeOf(x) {
+    pub inline fn tan(x: anytype) @TypeOf(x) {
         return @tan(x);
     }
 
@@ -1796,11 +1796,11 @@ pub const math = struct {
         return q;
     }
 
-    pub fn exp(x: anytype) @TypeOf(x) {
+    pub inline fn exp(x: anytype) @TypeOf(x) {
         return @exp(x);
     }
 
-    pub fn exp2(x: anytype) @TypeOf(x) {
+    pub inline fn exp2(x: anytype) @TypeOf(x) {
         return @exp2(x);
     }
 
@@ -1816,19 +1816,19 @@ pub const math = struct {
         return @log10(x);
     }
 
-    pub fn floor(x: anytype) @TypeOf(x) {
+    pub inline fn floor(x: anytype) @TypeOf(x) {
         return @floor(x);
     }
 
-    pub fn ceil(x: anytype) @TypeOf(x) {
+    pub inline fn ceil(x: anytype) @TypeOf(x) {
         return @ceil(x);
     }
 
-    pub fn trunc(x: anytype) @TypeOf(x) {
+    pub inline fn trunc(x: anytype) @TypeOf(x) {
         return @trunc(x);
     }
 
-    pub fn round(x: anytype) @TypeOf(x) {
+    pub inline fn round(x: anytype) @TypeOf(x) {
         return @round(x);
     }
 
@@ -1865,7 +1865,7 @@ pub const math = struct {
         return @intCast(@as(usize, info.bits - 1) - @as(usize, @clz(x)));
     }
 
-    pub fn sign(i: anytype) @TypeOf(i) {
+    pub inline fn sign(i: anytype) @TypeOf(i) {
         if (i > 0) return 1;
         if (i < 0) return -1;
         return 0;
@@ -2151,7 +2151,7 @@ pub const meta = struct {
         };
     }
 
-    pub fn sentinel(comptime T: type) ?Child(T) {
+    pub inline fn sentinel(comptime T: type) ?Child(T) {
         return switch (@typeInfo(T)) {
             .array => |a| a.sentinel(),
             .pointer => |p| p.sentinel(),
@@ -2307,11 +2307,11 @@ pub const meta = struct {
         return null;
     }
 
-    pub fn hasMethod(comptime T: type, comptime name: []const u8) bool {
+    pub inline fn hasMethod(comptime T: type, comptime name: []const u8) bool {
         return @hasDecl(T, name);
     }
 
-    pub fn hasFn(comptime T: type, comptime name: []const u8) bool {
+    pub inline fn hasFn(comptime T: type, comptime name: []const u8) bool {
         return @hasDecl(T, name);
     }
 };
@@ -2935,14 +2935,14 @@ pub const testing = struct {
         if (!ok) return error.TestUnexpectedResult;
     }
 
-    pub fn expectEqual(expected: anytype, actual: anytype) !void {
+    pub inline fn expectEqual(expected: anytype, actual: anytype) !void {
         const T = @TypeOf(expected, actual);
         const exp: T = expected;
         const act: T = actual;
         if (!meta.eql(exp, act)) return error.TestExpectedEqual;
     }
 
-    pub fn expectEqualDeep(expected: anytype, actual: anytype) !void {
+    pub inline fn expectEqualDeep(expected: anytype, actual: anytype) !void {
         return expectEqual(expected, actual);
     }
 
@@ -2963,12 +2963,12 @@ pub const testing = struct {
         if (actual[actual.len] != sentinel) return error.TestExpectedEqual;
     }
 
-    pub fn expectApproxEqAbs(expected: anytype, actual: anytype, tolerance: anytype) !void {
+    pub inline fn expectApproxEqAbs(expected: anytype, actual: anytype, tolerance: anytype) !void {
         const T = @TypeOf(expected, actual, tolerance);
         if (!math.approxEqAbs(T, expected, actual, tolerance)) return error.TestExpectedApproxEqAbs;
     }
 
-    pub fn expectApproxEqRel(expected: anytype, actual: anytype, tolerance: anytype) !void {
+    pub inline fn expectApproxEqRel(expected: anytype, actual: anytype, tolerance: anytype) !void {
         const T = @TypeOf(expected, actual, tolerance);
         if (!math.approxEqRel(T, expected, actual, tolerance)) return error.TestExpectedApproxEqRel;
     }

@@ -751,12 +751,19 @@ impl Sema {
                 let code = self.intern_error(&name);
                 let es = self.types.intern_error_set(vec![name]);
                 let cv = TypedComptime::new(es, ComptimeVal::Error(code));
-                let out = if let Some(tt) = target_ty {
-                    self.coerce_comptime(file, span, cv, tt)
-                } else {
-                    cv
+                // An error coerces only to an error type; a consumer reports any other.
+                let to_error = |k: &TypeKind| {
+                    matches!(
+                        k,
+                        TypeKind::ErrorSet(_) | TypeKind::AnyError | TypeKind::ErrorUnion { .. }
+                    )
                 };
-                EvalFlow::Value(out)
+                EvalFlow::Value(match target_ty {
+                    Some(tt) if to_error(self.types.get(tt)) => {
+                        self.coerce_comptime(file, span, cv, tt)
+                    }
+                    _ => cv,
+                })
             }
             kind @ (ExprKind::ErrorSet(_)
             | ExprKind::OptionalType(_)
@@ -1002,10 +1009,7 @@ impl Sema {
                 target_ty,
             ),
             ExprKind::Return(val_expr) => {
-                let ret_target = frame.ret_ty.map(|rt| match self.types.get(rt) {
-                    TypeKind::ErrorUnion { payload, .. } => *payload,
-                    _ => rt,
-                });
+                let ret_target = frame.ret_ty;
                 if let (Some(e), Some(name)) = (val_expr, frame.type_name.clone()) {
                     self.name_container(file, e, name);
                 }

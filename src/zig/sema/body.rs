@@ -8071,7 +8071,10 @@ impl<'a> FnAnalyzer<'a> {
         if self.ret_ty == TypeId::VOID {
             return self.return_value(None, span);
         }
-        let may_err = matches!(cv.val, ComptimeVal::Error(_));
+        let may_err = matches!(
+            cv.val,
+            ComptimeVal::Error(_) | ComptimeVal::ErrorUnion(Err(_))
+        );
         let raw = self.comptime_to_hir(cv, Some(self.ret_ty), span);
         self.return_value(Some((raw, may_err)), span)
     }

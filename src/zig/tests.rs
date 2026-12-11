@@ -6938,3 +6938,33 @@ pub fn main() u8 {
         );
     }
 }
+
+#[test]
+fn a_comptime_return_of_an_error_from_an_optional_payload_function_is_the_error() {
+    run_zig_both(
+        r#"
+fn getE() anyerror!?i32 {
+    return error.Failure;
+}
+fn f() !i32 {
+    _ = try getE();
+    return 1;
+}
+fn a() anyerror!?i32 {
+    const b = error.A;
+    return b;
+}
+fn b2(c: bool) anyerror!?i32 {
+    return if (c) error.B else null;
+}
+fn isErr(v: anyerror!?i32) u8 {
+    return if (v) |_| 0 else |_| 1;
+}
+pub fn main() u8 {
+    const failed: u8 = comptime if (f()) |_| 0 else |_| 1;
+    return comptime isErr(a()) + isErr(b2(true)) + isErr(b2(false)) + failed;
+}
+"#,
+        3,
+    );
+}

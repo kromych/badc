@@ -4886,6 +4886,70 @@ pub fn main() u8 {
     );
 }
 
+/// A labeled block's one `break` of a constant gives the block the constant,
+/// of its comptime-only type; merged `break`s take a run-time type.
+#[test]
+fn a_labeled_block_yields_the_constant_of_its_one_break() {
+    run_zig_both(
+        r#"
+fn get(c: bool) ?u8 {
+    return if (c) 3 else null;
+}
+fn id(x: u8) u8 {
+    return x;
+}
+fn width(args: anytype) usize {
+    comptime var cnt: usize = 0;
+    const w = blk: {
+        cnt += 1;
+        break :blk @field(args, "1");
+    };
+    const o: ?usize = w;
+    return (o orelse 0) + cnt;
+}
+fn one(c: bool) u8 {
+    const v = blk: {
+        if (c) break :blk 5;
+        return 1;
+    };
+    return v + 1;
+}
+fn two(c: bool) i64 {
+    const v = blk: {
+        if (c) break :blk 7;
+        break :blk 9;
+    };
+    return v;
+}
+fn merged(c: bool) u16 {
+    const v = blk: {
+        _ = id(get(c) orelse break :blk @as(u8, 1));
+        break :blk @as(u16, 300);
+    };
+    return v;
+}
+pub fn main() u8 {
+    var a: usize = 5;
+    var c = true;
+    _ = .{ &a, &c };
+    var r: u8 = 0;
+    if (width(.{ a, 16 }) != 17) r |= 1;
+    if (one(c) != 6 or one(!c) != 1) r |= 2;
+    if (two(c) != 7 or two(!c) != 9) r |= 4;
+    if (merged(c) != 300 or merged(!c) != 1) r |= 8;
+    const f = blk: {
+        var t: u8 = 0;
+        t += 1;
+        break :blk 2.5;
+    };
+    if (@TypeOf(f) != comptime_float or f != 2.5) r |= 16;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

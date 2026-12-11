@@ -59,10 +59,11 @@ struct Scope {
     /// the operand: `continue` with an operand stores it there.
     switch_operand: Option<(LocalId, bool)>,
     is_loop: bool,
-    /// The result type of the scope's `break` operands, and the peer type
-    /// of those checked so far.
+    /// The result type of the scope's `break` operands, the peer type of
+    /// those checked so far, and that type with constants given run-time types.
     break_result: Option<TypeId>,
     break_ty: Option<TypeId>,
+    break_runtime_ty: Option<TypeId>,
     /// The `break`s that target this scope.
     breaks: u32,
     /// The labeled block is under `&`: a `break` operand is taken by reference.
@@ -86,6 +87,7 @@ impl Scope {
             is_loop: false,
             break_result: None,
             break_ty: None,
+            break_runtime_ty: None,
             breaks: 0,
             break_ref: false,
         }
@@ -5860,7 +5862,7 @@ impl<'a> FnAnalyzer<'a> {
             self.sole_break_labels.insert(id);
         }
         // A `break` with no operand leaves the block with `{}`.
-        let bty = if label.is_some() {
+        let mut bty = if label.is_some() {
             popped
                 .break_ty
                 .unwrap_or(if diverged && popped.breaks == 0 {
@@ -5873,6 +5875,60 @@ impl<'a> FnAnalyzer<'a> {
         } else {
             TypeId::VOID
         };
+        if matches!(bty, TypeId::COMPTIME_INT | TypeId::COMPTIME_FLOAT) {
+            // Zig takes the operand of a sole trailing `break` as the block's
+            // value; merged `break`s need a run-time type.
+            if let Some(id) = lid.filter(|_| popped.breaks == 1) {
+                if let Some(v) = sole_trailing_break(&mut hir_stmts, id) {
+                    let block = HirBlock {
+                        label: None,
+                        stmts: hir_stmts,
+                        result: Some(Box::new(v)),
+                        ty: bty,
+                        span,
+                    };
+                    return HirExpr {
+                        kind: HirExprKind::Block(block),
+                        ty: bty,
+                        span,
+                    };
+                }
+                // Elsewhere, the block yields `{}` and its value follows it.
+                let mut taken = None;
+                let mut take = |_: &mut Self, v| {
+                    taken = Some(v);
+                    None
+                };
+                self.map_breaks_in_stmts(&mut hir_stmts, id, &mut take);
+                if let Some(v) = taken {
+                    let void_block = HirBlock {
+                        label: lid,
+                        stmts: hir_stmts,
+                        result: None,
+                        ty: TypeId::VOID,
+                        span,
+                    };
+                    let e = HirExpr {
+                        kind: HirExprKind::Block(void_block),
+                        ty: TypeId::VOID,
+                        span,
+                    };
+                    let block = HirBlock {
+                        label: None,
+                        stmts: vec![HirStmt::Expr(e)],
+                        result: Some(Box::new(v)),
+                        ty: bty,
+                        span,
+                    };
+                    return HirExpr {
+                        kind: HirExprKind::Block(block),
+                        ty: bty,
+                        span,
+                    };
+                }
+            }
+            bty = popped.break_runtime_ty.unwrap_or(bty);
+        }
         if let Some(id) = lid
             && bty != TypeId::VOID
             && bty != TypeId::NORETURN
@@ -6072,40 +6128,58 @@ impl<'a> FnAnalyzer<'a> {
     }
 
     fn coerce_breaks_in_stmts(&mut self, stmts: &mut [HirStmt], target_lid: u32, dst_ty: TypeId) {
+        let mut f = |s: &mut Self, v: HirExpr| Some(s.coerce_hir(v, dst_ty));
+        self.map_breaks_in_stmts(stmts, target_lid, &mut f);
+    }
+
+    fn coerce_breaks_in_expr(&mut self, expr: &mut HirExpr, target_lid: u32, dst_ty: TypeId) {
+        let mut f = |s: &mut Self, v: HirExpr| Some(s.coerce_hir(v, dst_ty));
+        self.map_breaks_in_expr(expr, target_lid, &mut f);
+    }
+
+    /// Replaces the operand of each `break` to `target_lid` in `stmts` with
+    /// what `f` makes of it.
+    fn map_breaks_in_stmts(
+        &mut self,
+        stmts: &mut [HirStmt],
+        target_lid: u32,
+        f: &mut dyn FnMut(&mut Self, HirExpr) -> Option<HirExpr>,
+    ) {
         for s in stmts {
             match s {
                 HirStmt::InitLocal { value: Some(e), .. } | HirStmt::Expr(e) => {
-                    self.coerce_breaks_in_expr(e, target_lid, dst_ty)
+                    self.map_breaks_in_expr(e, target_lid, f)
                 }
                 HirStmt::Assign { lhs, rhs, .. } => {
-                    self.coerce_breaks_in_expr(lhs, target_lid, dst_ty);
-                    self.coerce_breaks_in_expr(rhs, target_lid, dst_ty);
+                    self.map_breaks_in_expr(lhs, target_lid, f);
+                    self.map_breaks_in_expr(rhs, target_lid, f);
                 }
                 HirStmt::InitLocal { value: None, .. } => {}
             }
         }
     }
 
-    fn coerce_breaks_in_expr(&mut self, expr: &mut HirExpr, target_lid: u32, dst_ty: TypeId) {
+    /// `map_breaks_in_stmts` over the expression `expr`.
+    fn map_breaks_in_expr(
+        &mut self,
+        expr: &mut HirExpr,
+        target_lid: u32,
+        f: &mut dyn FnMut(&mut Self, HirExpr) -> Option<HirExpr>,
+    ) {
         match &mut expr.kind {
             HirExprKind::Break { label, value } => {
                 if *label == target_lid {
                     if let Some(v) = value.take() {
-                        let coerced = if v.ty != dst_ty {
-                            self.coerce_hir(*v, dst_ty)
-                        } else {
-                            *v
-                        };
-                        *value = Some(Box::new(coerced));
+                        *value = f(self, *v).map(Box::new);
                     }
                 } else if let Some(v) = value.as_mut() {
-                    self.coerce_breaks_in_expr(v, target_lid, dst_ty);
+                    self.map_breaks_in_expr(v, target_lid, f);
                 }
             }
             HirExprKind::Block(blk) => {
-                self.coerce_breaks_in_stmts(&mut blk.stmts, target_lid, dst_ty);
+                self.map_breaks_in_stmts(&mut blk.stmts, target_lid, f);
                 if let Some(res) = blk.result.as_mut() {
-                    self.coerce_breaks_in_expr(res, target_lid, dst_ty);
+                    self.map_breaks_in_expr(res, target_lid, f);
                 }
             }
             HirExprKind::If {
@@ -6113,10 +6187,10 @@ impl<'a> FnAnalyzer<'a> {
                 then_expr,
                 else_expr,
             } => {
-                self.coerce_breaks_in_expr(cond, target_lid, dst_ty);
-                self.coerce_breaks_in_expr(then_expr, target_lid, dst_ty);
+                self.map_breaks_in_expr(cond, target_lid, f);
+                self.map_breaks_in_expr(then_expr, target_lid, f);
                 if let Some(ee) = else_expr.as_mut() {
-                    self.coerce_breaks_in_expr(ee, target_lid, dst_ty);
+                    self.map_breaks_in_expr(ee, target_lid, f);
                 }
             }
             HirExprKind::While {
@@ -6126,13 +6200,13 @@ impl<'a> FnAnalyzer<'a> {
                 else_expr,
                 ..
             } => {
-                self.coerce_breaks_in_expr(cond, target_lid, dst_ty);
+                self.map_breaks_in_expr(cond, target_lid, f);
                 if let Some(c) = cont.as_mut() {
-                    self.coerce_breaks_in_expr(c, target_lid, dst_ty);
+                    self.map_breaks_in_expr(c, target_lid, f);
                 }
-                self.coerce_breaks_in_expr(body, target_lid, dst_ty);
+                self.map_breaks_in_expr(body, target_lid, f);
                 if let Some(ee) = else_expr.as_mut() {
-                    self.coerce_breaks_in_expr(ee, target_lid, dst_ty);
+                    self.map_breaks_in_expr(ee, target_lid, f);
                 }
             }
             HirExprKind::Switch {
@@ -6141,12 +6215,12 @@ impl<'a> FnAnalyzer<'a> {
                 else_expr,
                 ..
             } => {
-                self.coerce_breaks_in_expr(cond, target_lid, dst_ty);
+                self.map_breaks_in_expr(cond, target_lid, f);
                 for c in cases {
-                    self.coerce_breaks_in_expr(&mut c.body, target_lid, dst_ty);
+                    self.map_breaks_in_expr(&mut c.body, target_lid, f);
                 }
                 if let Some(ee) = else_expr.as_mut() {
-                    self.coerce_breaks_in_expr(ee, target_lid, dst_ty);
+                    self.map_breaks_in_expr(ee, target_lid, f);
                 }
             }
             _ => {}
@@ -9128,10 +9202,19 @@ impl<'a> FnAnalyzer<'a> {
             if by_ref {
                 self.ref_results.remove(&ve);
             }
-            let bty = match self.scopes[sidx].break_ty {
+            let rty = match self.scopes[sidx].break_runtime_ty {
                 Some(prev) => self.sema.peer_type(prev, h.ty),
                 None => self.runtime_type_of(&h),
             };
+            // A labeled block may yield a constant of a comptime-only type.
+            let constant = matches!(h.ty, TypeId::COMPTIME_INT | TypeId::COMPTIME_FLOAT)
+                && literal_val(&h.kind).is_some();
+            let bty = match self.scopes[sidx].break_ty {
+                Some(prev) => self.sema.peer_type(prev, h.ty),
+                None if constant && !self.scopes[sidx].is_loop => h.ty,
+                None => rty,
+            };
+            self.scopes[sidx].break_runtime_ty = Some(rty);
             self.scopes[sidx].break_ty = Some(bty);
             Box::new(self.coerce_hir(h, bty))
         });
@@ -10987,6 +11070,28 @@ impl<'a> FnAnalyzer<'a> {
             self.sema.err_coercion(self.file, span, expr.ty, dst_ty);
         }
         expr
+    }
+}
+
+/// The operand of the `break` to `label` that ends `stmts`, taken out.
+fn sole_trailing_break(stmts: &mut Vec<HirStmt>, label: u32) -> Option<HirExpr> {
+    match stmts.last() {
+        Some(HirStmt::Expr(HirExpr {
+            kind:
+                HirExprKind::Break {
+                    label: l,
+                    value: Some(_),
+                },
+            ..
+        })) if *l == label => {}
+        _ => return None,
+    }
+    match stmts.pop() {
+        Some(HirStmt::Expr(HirExpr {
+            kind: HirExprKind::Break { value: Some(v), .. },
+            ..
+        })) => Some(*v),
+        _ => None,
     }
 }
 

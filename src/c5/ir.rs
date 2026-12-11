@@ -1388,6 +1388,17 @@ pub(crate) enum LoadKind {
 }
 
 impl LoadKind {
+    /// The zero-extending integer load of `width` bytes, the access an
+    /// `Inst::AtomicLoad` performs.
+    pub(crate) fn int_of_width(width: u8) -> LoadKind {
+        match width {
+            1 => LoadKind::U8,
+            2 => LoadKind::U16,
+            4 => LoadKind::U32,
+            _ => LoadKind::I64,
+        }
+    }
+
     /// Bytes the access reads; an `F80` reads its 10 bytes from a 16-byte
     /// object. Zero for the SVE kinds, which no access carries.
     pub(crate) fn bytes(self) -> u8 {
@@ -1478,6 +1489,16 @@ pub(crate) enum StoreKind {
 }
 
 impl StoreKind {
+    /// The integer store of `width` bytes.
+    pub(crate) fn int_of_width(width: u8) -> StoreKind {
+        match width {
+            1 => StoreKind::I8,
+            2 => StoreKind::I16,
+            4 => StoreKind::I32,
+            _ => StoreKind::I64,
+        }
+    }
+
     /// Bytes the access writes; an `F80` writes 10 of its object's 16.
     pub(crate) fn bytes(self) -> u8 {
         match self {

@@ -1915,6 +1915,53 @@ pub fn main() u8 {
     );
 }
 
+/// A pointer to a `comptime var` is comptime-known: a store or a load
+/// through it happens at comptime, and using it at run time is an error.
+#[test]
+fn a_pointer_to_a_comptime_var_is_comptime_known() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    comptime var buf: [3:0]u8 = @splat(0);
+    const p = &buf;
+    p[1] = 'b';
+    comptime {
+        p[2] = 'c';
+    }
+    _ = &buf;
+    if (buf[1] != 'b' or buf[2] != 'c' or p[1] != 'b' or p.*[2] != 'c') return 1;
+    return 0;
+}
+"#,
+        0,
+    );
+    let errs = compile_errors(
+        r#"
+fn set(p: *[3:0]u8) void {
+    p[0] = 'x';
+}
+fn direct() void {
+    comptime var buf: [3:0]u8 = @splat(0);
+    set(&buf);
+}
+fn through_const() void {
+    comptime var buf: [3:0]u8 = @splat(0);
+    const q = &buf;
+    set(q);
+}
+pub fn main() void {
+    direct();
+    through_const();
+}
+"#,
+    );
+    let msgs: Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+    assert_eq!(
+        msgs,
+        ["runtime value contains reference to comptime var"; 2]
+    );
+}
+
 /// The bundled `std.fmt.comptimePrint` gives a pointer to a constant
 /// zero-terminated array, as Zig's does, holding no reference to the
 /// `comptime var` it prints into.

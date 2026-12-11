@@ -639,6 +639,46 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
+    /// Whether `e` reads through a constant that refers to a `comptime var`.
+    fn through_comptime_var_ptr(&self, mut e: ExprId) -> bool {
+        let ast = &self.sema.files[self.file.0 as usize].ast;
+        if !matches!(
+            ast.expr(e).kind,
+            ExprKind::Deref(_)
+                | ExprKind::Index { .. }
+                | ExprKind::Field { .. }
+                | ExprKind::Slice { .. }
+        ) {
+            return false;
+        }
+        loop {
+            match &ast.expr(e).kind {
+                ExprKind::Deref(b)
+                | ExprKind::Index { base: b, .. }
+                | ExprKind::Field { base: b, .. }
+                | ExprKind::Slice { base: b, .. }
+                | ExprKind::UnwrapOptional(b) => e = *b,
+                ExprKind::Ident(n) => {
+                    return matches!(self.lookup_local(n),
+                        Some(LocalEntry::Comptime(cv)) if cv.val.refs_comptime_var());
+                }
+                _ => return false,
+            }
+        }
+    }
+
+    /// Whether the place `lhs` is in a `comptime var`, reached through a pointer.
+    fn in_comptime_var(&mut self, lhs: ExprId) -> bool {
+        if self.expr_references_runtime_local(lhs) {
+            return false;
+        }
+        let slots = self.current_comptime_slots();
+        let cp = self.sema.begin_speculation();
+        let addr = (self.sema).eval_comptime_addr_of(self.file, self.cid, slots, lhs);
+        self.sema.end_speculation(cp, false);
+        addr.is_some_and(|a| matches!(a.val, ComptimeVal::Ptr(ComptimePtr::Slot { .. })))
+    }
+
     /// The value of `dest` when it points into a `comptime var`.
     fn comptime_var_dest(&mut self, dest: ExprId) -> Option<TypedComptime> {
         if self.expr_references_runtime_local(dest) {
@@ -1029,12 +1069,16 @@ impl<'a> FnAnalyzer<'a> {
                     None
                 };
 
-                // If `const` evaluates to a comptime-only type (e.g. `const T = ...;` or `const f = fn;`), keep as Comptime
+                // Comptime-only, or referring to a comptime variable: no run-time value.
                 if let Some(ref cv) = ct_val
-                    && explicit_ty.is_none()
-                    && self.sema.types.is_comptime_only(cv.ty)
+                    && ((explicit_ty.is_none() && self.sema.types.is_comptime_only(cv.ty))
+                        || cv.val.refs_comptime_var())
                 {
-                    self.bind_local(vd.name.clone(), LocalEntry::Comptime(cv.clone()));
+                    let c = match explicit_ty {
+                        Some(t) => self.sema.coerce_comptime(self.file, span, cv.clone(), t),
+                        None => cv.clone(),
+                    };
+                    self.bind_local(vd.name.clone(), LocalEntry::Comptime(c));
                     return;
                 }
 
@@ -1300,14 +1344,20 @@ impl<'a> FnAnalyzer<'a> {
                     &self.sema.files[self.file.0 as usize].ast.expr(*lhs).kind,
                     ExprKind::Ident(n) if n == "_"
                 ) {
+                    if self
+                        .try_eval_comptime(*rhs, None)
+                        .is_some_and(|cv| cv.val.refs_comptime_var())
+                    {
+                        return;
+                    }
                     let r = self.check_expr(*rhs, None);
                     if !self.sema.types.is_comptime_only(r.ty) {
                         out.push(HirStmt::Expr(r));
                     }
                     return;
                 }
-                // A store into a `comptime var` happens at comptime.
-                if self.stores_into_comptime_var(*lhs) {
+                // A store into a `comptime var`, by name or through a pointer, is at comptime.
+                if self.stores_into_comptime_var(*lhs) || self.in_comptime_var(*lhs) {
                     let diags = self.sema.reports;
                     let slots = self.current_comptime_slots();
                     self.sema.comptime_stop = None;
@@ -1562,6 +1612,12 @@ impl<'a> FnAnalyzer<'a> {
             .expr(expr_id)
             .clone();
         let span = expr.span;
+        // A load through a pointer into a `comptime var` is at comptime.
+        if self.through_comptime_var_ptr(expr_id)
+            && let Some(cv) = self.eval_comptime_live(expr_id, target_ty)
+        {
+            return self.comptime_to_hir(cv, target_ty, span);
+        }
 
         match expr.kind {
             ExprKind::IntLit(v) => {
@@ -2185,6 +2241,14 @@ impl<'a> FnAnalyzer<'a> {
             if let Some(h) = h {
                 return h;
             }
+            // The address of a part of a `comptime var` is comptime-known.
+            if self.stores_into_comptime_var(operand) {
+                let slots = self.current_comptime_slots();
+                let addr = (self.sema).eval_comptime_addr_of(self.file, self.cid, slots, operand);
+                if let Some(cv) = addr {
+                    return self.comptime_to_hir(cv, None, span);
+                }
+            }
             let inner = match self.sema.files[self.file.0 as usize]
                 .ast
                 .expr(operand)
@@ -2205,12 +2269,7 @@ impl<'a> FnAnalyzer<'a> {
             let is_const = ptr_target.is_some_and(
                 |t| matches!(self.sema.types.get(t), TypeKind::Pointer(p) if p.is_const),
             );
-            // A part of a `comptime var` reads as a copy of its value, as
-            // mutable as the variable.
-            let ptr_ty = match self.stores_into_comptime_var(operand) {
-                true => self.sema.types.intern_one_ptr(child_ty, is_const),
-                false => self.place_ptr_ty(&inner, child_ty, is_const),
-            };
+            let ptr_ty = self.place_ptr_ty(&inner, child_ty, is_const);
             return HirExpr {
                 kind: HirExprKind::AddrOf(Box::new(inner)),
                 ty: ptr_ty,
@@ -2362,6 +2421,17 @@ impl<'a> FnAnalyzer<'a> {
             cv
         };
         let ty = coerced.ty;
+        if !self.sema.types.is_comptime_only(ty) && coerced.val.refs_comptime_var() {
+            self.sema.err_with_notes(
+                self.file,
+                span,
+                "runtime value contains reference to comptime var",
+                vec![(
+                    span,
+                    "comptime var pointers are not available at runtime".into(),
+                )],
+            );
+        }
         match coerced.val {
             ComptimeVal::Void => HirExpr {
                 kind: HirExprKind::Void,

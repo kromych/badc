@@ -243,6 +243,21 @@ impl Sema {
         }
     }
 
+    /// The address of the place `operand` names, as `&operand` evaluates.
+    pub(crate) fn eval_comptime_addr_of(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        slots: EvalEnv,
+        operand: ExprId,
+    ) -> Option<TypedComptime> {
+        let mut frame = EvalFrame::from_slots(slots);
+        match self.eval_addr_of(file, cid, &mut frame, operand, None) {
+            EvalFlow::Value(v) => Some(v),
+            _ => None,
+        }
+    }
+
     pub(crate) fn eval_comptime_with_slots(
         &mut self,
         file: FileId,

@@ -184,6 +184,31 @@ impl ComptimeVal {
 
     /// Whether the value holds a run-time value, directly or through a
     /// constant pointer or an aggregate.
+    /// Whether this refers to a comptime variable, which Zig's
+    /// `canMutateComptimeVarState` asks of a value used at run time.
+    pub fn refs_comptime_var(&self) -> bool {
+        match self {
+            ComptimeVal::Ptr(ComptimePtr::Slot { .. })
+            | ComptimeVal::Slice {
+                ptr: ComptimePtr::Slot { .. },
+                ..
+            } => true,
+            ComptimeVal::Ptr(ComptimePtr::Const { val, .. })
+            | ComptimeVal::Slice {
+                ptr: ComptimePtr::Const { val, .. },
+                ..
+            } => val.refs_comptime_var(),
+            ComptimeVal::Array(vs) | ComptimeVal::Vector(vs) | ComptimeVal::Struct(vs) => {
+                vs.iter().any(Self::refs_comptime_var)
+            }
+            ComptimeVal::Optional(Some(v)) | ComptimeVal::ErrorUnion(Ok(v)) => {
+                v.refs_comptime_var()
+            }
+            ComptimeVal::Union { payload, .. } => payload.refs_comptime_var(),
+            _ => false,
+        }
+    }
+
     pub fn holds_runtime(&self) -> bool {
         match self {
             ComptimeVal::RuntimeValue => true,

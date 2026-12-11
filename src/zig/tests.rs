@@ -2778,6 +2778,31 @@ pub fn main() u8 {
     );
 }
 
+/// An untyped initializer builds the type under every optional and error
+/// union of its result type, as Zig's `optEuBaseType`.
+#[test]
+fn an_untyped_initializer_takes_the_type_under_every_wrapper() {
+    run_zig_both(
+        r#"
+const S = struct { n: u32 };
+pub fn main() u8 {
+    var a: ?(error{X}!S) = .{ .n = 1 };
+    _ = &a;
+    var b: error{X}!?S = .{ .n = 2 };
+    _ = &b;
+    var c: ??S = .{ .n = 3 };
+    _ = &c;
+    var bad: u8 = 0;
+    if ((a.? catch unreachable).n != 1) bad |= 1;
+    if ((b catch unreachable).?.n != 2) bad |= 2;
+    if (c.?.?.n != 3) bad |= 4;
+    return bad;
+}
+"#,
+        0,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

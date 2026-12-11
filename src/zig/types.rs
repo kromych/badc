@@ -1050,13 +1050,16 @@ impl TypeTable {
         }
     }
 
-    /// The type a `.{ ... }` initializer builds for result type `t`: the
-    /// payload of an optional or an error union, `t` itself otherwise.
-    pub fn init_result_type(&self, t: TypeId) -> TypeId {
-        match self.get(t) {
-            TypeKind::Optional(c) => *c,
-            TypeKind::ErrorUnion { payload, .. } => *payload,
-            _ => t,
+    /// The type a `.{ ... }` initializer builds for result type `t`: `t`
+    /// with every optional and error union around it removed, as Zig's
+    /// `optEuBaseType`.
+    pub fn init_result_type(&self, mut t: TypeId) -> TypeId {
+        loop {
+            t = match self.get(t) {
+                TypeKind::Optional(c) => *c,
+                TypeKind::ErrorUnion { payload, .. } => *payload,
+                _ => return t,
+            };
         }
     }
 

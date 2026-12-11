@@ -441,7 +441,22 @@ impl Sema {
             }
         }
         let diags = self.reports;
-        let ret_ty = self.eval_return_type(key.file, key.container, &env, fdecl.proto.ret_ty);
+        let inferred = self
+            .infers_error_set(key.file, fdecl.proto.ret_ty)
+            .then(|| {
+                let specs: Vec<_> = (args.iter())
+                    .map(|a| (a.ty, (!a.val.holds_runtime()).then(|| a.clone())))
+                    .collect();
+                let (_, _, memo) = self.instance_params(key, &fdecl.proto, &specs, site)?;
+                Some(self.inferred_error_set(&memo, &specs))
+            });
+        let ret_ty = self.eval_return_type(
+            key.file,
+            key.container,
+            &env,
+            fdecl.proto.ret_ty,
+            inferred.flatten(),
+        );
         if self.reports > diags {
             return None;
         }
@@ -561,7 +576,7 @@ impl Sema {
                 let p_ty = self.eval_type_expr(file, cid, env, payload)?;
                 self.types.intern_error_union(TypeId::ANYERROR, p_ty)
             }
-            ExprKind::FnType(proto) => self.resolve_fn_proto_type(file, cid, env, &proto)?,
+            ExprKind::FnType(proto) => self.resolve_fn_proto_type(file, cid, env, &proto, None)?,
             ExprKind::AnyFrameType(_) => TypeId::USIZE,
             ExprKind::Container { .. } => self.instantiate_container(file, cid, env, expr_id),
             _ => return None,
@@ -2470,20 +2485,10 @@ impl Sema {
             let (Some(ta), Some(tb)) = (lv.val.as_type(), rv.val.as_type()) else {
                 return EvalFlow::Err;
             };
-            if ta == TypeId::ANYERROR || tb == TypeId::ANYERROR {
-                return EvalFlow::Value(TypedComptime::new(
-                    TypeId::TYPE,
-                    ComptimeVal::Type(TypeId::ANYERROR),
-                ));
-            }
-            let mut names = Vec::new();
-            if let TypeKind::ErrorSet(na) = self.types.get(ta) {
-                names.extend(na.iter().cloned());
-            }
-            if let TypeKind::ErrorSet(nb) = self.types.get(tb) {
-                names.extend(nb.iter().cloned());
-            }
-            let merged = self.types.intern_error_set(names);
+            let merged = match (self.error_set_members(ta), self.error_set_members(tb)) {
+                (Some(na), Some(nb)) => self.types.intern_error_set([na, nb].concat()),
+                _ => TypeId::ANYERROR,
+            };
             return EvalFlow::Value(TypedComptime::new(TypeId::TYPE, ComptimeVal::Type(merged)));
         }
 

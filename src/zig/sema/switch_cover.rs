@@ -20,6 +20,7 @@ enum Domain {
     /// The integers from the first to the second, or unbounded.
     Ints(Option<(i128, i128)>),
     ElseRequired,
+    AnyError,
     Invalid,
     Unchecked,
 }
@@ -50,6 +51,10 @@ impl FnAnalyzer<'_> {
                 )
             }
             Domain::ElseRequired => return,
+            Domain::AnyError if else_prong.is_none() => {
+                String::from("else prong required when switching on type 'anyerror'")
+            }
+            Domain::AnyError => return,
             Domain::Named(names, open, what) => {
                 let covered = self.switch_items(prongs, ty, env);
                 let missing: Vec<(Span, String)> = (names.iter())
@@ -118,15 +123,15 @@ impl FnAnalyzer<'_> {
             TypeKind::Bool => Domain::Ints(Some((0, 1))),
             TypeKind::Int { signed, bits } => Domain::Ints(int_bounds(signed, bits)),
             TypeKind::ComptimeInt => Domain::Ints(None),
-            TypeKind::ErrorSet(names) => {
-                let names = (names.into_iter())
-                    .map(|n| (i128::from(self.sema.intern_error(&n)), format!("error.{n}")))
-                    .collect();
-                Domain::Named(names, false, "error value")
-            }
-            // TODO(#2511): an inferred error set is `anyerror` until it has
-            // its own members, so `anyerror` cannot require `else` yet.
-            TypeKind::AnyError => Domain::Unchecked,
+            TypeKind::ErrorSet(_) | TypeKind::AnyError => match self.sema.error_set_members(ty) {
+                Some(names) => {
+                    let names = (names.into_iter())
+                        .map(|n| (i128::from(self.sema.intern_error(&n)), format!("error.{n}")))
+                        .collect();
+                    Domain::Named(names, false, "error value")
+                }
+                None => Domain::AnyError,
+            },
             TypeKind::EnumLiteral
             | TypeKind::Void
             | TypeKind::Fn(_)

@@ -135,7 +135,10 @@ impl Sema {
                 ("error_union", fields)
             }
             TypeKind::AnyError => ("error_set", vec![("error_names", opt(None))]),
-            TypeKind::ErrorSet(names) => {
+            TypeKind::ErrorSet(_) => {
+                let Some(names) = self.error_set_members(ty) else {
+                    return self.build_type_info_val(TypeId::ANYERROR);
+                };
                 let pty = self.ti_field_ty(tu, "error_set")?;
                 let names_ty = self.ti_field_ty(pty, "error_names")?;
                 let names_ty = match self.types.get(names_ty) {

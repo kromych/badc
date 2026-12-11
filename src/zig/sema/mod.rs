@@ -6,6 +6,7 @@ pub mod body;
 pub mod builtins;
 pub mod comptime_val;
 pub mod eval;
+mod inferred;
 mod reify;
 mod switch_cover;
 mod type_info;
@@ -198,6 +199,15 @@ pub struct Sema {
     call_nodes: BTreeMap<(FileId, ExprId, usize, bool), ExprId>,
     pub comptime_fn_memo: BTreeMap<(FnTemplateKey, Vec<(TypeId, ComptimeKey)>), TypedComptime>,
     pub fn_pending_bodies: Vec<PendingFnBody>,
+    /// Each instance's place in `fn_pending_bodies`, and the instances whose
+    /// body has been analyzed or is under way.
+    body_queue_index: BTreeMap<FnId, usize>,
+    bodies_done: BTreeSet<FnId>,
+    /// The inferred error sets, by type and by the instance they belong to,
+    /// and the one the body under analysis adds to.
+    inferred_sets: BTreeMap<TypeId, inferred::InferredSet>,
+    inferred_by_key: BTreeMap<FnMemoKey, TypeId>,
+    open_inferred: Option<TypeId>,
     pub heap: ComptimeHeap,
     pub comptime_defaults: Vec<TypedComptime>,
     /// Tuple types by their field types and comptime field values.
@@ -269,7 +279,6 @@ pub struct PendingFnBody {
     pub runtime_params: Vec<(String, TypeId)>,
     pub comptime_bindings: BTreeMap<String, TypedComptime>,
     pub ret_ty: TypeId,
-    pub inferred_error_payload: Option<TypeId>,
     /// The calls under way when the body was instantiated.
     pub callers: Vec<CallSite>,
 }
@@ -299,6 +308,11 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
         call_nodes: BTreeMap::new(),
         comptime_fn_memo: BTreeMap::new(),
         fn_pending_bodies: Vec::new(),
+        body_queue_index: BTreeMap::new(),
+        bodies_done: BTreeSet::new(),
+        inferred_sets: BTreeMap::new(),
+        inferred_by_key: BTreeMap::new(),
+        open_inferred: None,
         heap: ComptimeHeap::default(),
         comptime_defaults: Vec::new(),
         tuple_types: BTreeMap::new(),
@@ -383,7 +397,9 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
         } else if cursor < sema.fn_pending_bodies.len() {
             let pending = sema.fn_pending_bodies[cursor].clone();
             cursor += 1;
-            sema.analyze_fn_body(pending);
+            if sema.bodies_done.insert(pending.fn_id) {
+                sema.analyze_fn_body(pending);
+            }
         } else {
             break;
         }
@@ -462,6 +478,14 @@ pub struct Checkpoint {
     unit_failed: Option<bool>,
     units_begun: u32,
 }
+
+/// The comptime parameter values, the run-time parameters and the memo key
+/// of a function instance.
+pub(crate) type InstanceParams = (
+    BTreeMap<String, TypedComptime>,
+    Vec<(String, TypeId)>,
+    FnMemoKey,
+);
 
 impl Sema {
     pub fn checkpoint(&self) -> Checkpoint {
@@ -1149,8 +1173,13 @@ impl Sema {
                 }
                 if fdecl.proto.linkage == LinkageKind::Extern && fdecl.body.is_none() {
                     let fname = fdecl.proto.name.clone().unwrap_or_default();
-                    let fn_ty =
-                        self.resolve_fn_proto_type(file, cid, &BTreeMap::new(), &fdecl.proto)?;
+                    let fn_ty = self.resolve_fn_proto_type(
+                        file,
+                        cid,
+                        &BTreeMap::new(),
+                        &fdecl.proto,
+                        None,
+                    )?;
                     let (params, ret, is_varargs, callconv) = match self.types.get(fn_ty).clone() {
                         TypeKind::Fn(fi) => (fi.params, fi.ret, fi.is_varargs, fi.callconv),
                         _ => return None,
@@ -1462,7 +1491,6 @@ impl Sema {
             &[],
             &BTreeMap::new(),
             ret_ty,
-            Some(TypeId::VOID),
             body_expr,
             span,
         );
@@ -1473,13 +1501,15 @@ impl Sema {
     /// The type of a function with prototype `proto`. A parameter declared
     /// `anytype` or whose type names an earlier parameter, and a return type
     /// that names a parameter, are [`TypeId::GENERIC`], as Zig decides them
-    /// from the declaration alone.
+    /// from the declaration alone. `!T` takes the inferred error set of the
+    /// function `key`, unless it is generic.
     pub(crate) fn resolve_fn_proto_type(
         &mut self,
         file: FileId,
         cid: ContainerId,
         env: &EvalEnv,
         proto: &FnProto,
+        key: Option<&FnTemplateKey>,
     ) -> Option<TypeId> {
         let names: Vec<String> = (proto.params.iter())
             .map(|p| p.name.clone().unwrap_or_default())
@@ -1505,10 +1535,21 @@ impl Sema {
             params.push(pt);
         }
         let all: Vec<&str> = names.iter().map(String::as_str).collect();
-        let ret = if self.files[file.0 as usize].ast.mentions(proto.ret_ty, &all) {
+        let generic = comptime_params != 0 || params.contains(&TypeId::GENERIC);
+        let inferred = match key {
+            Some(k) if !generic && self.infers_error_set(file, proto.ret_ty) => {
+                let args: Vec<_> = params.iter().map(|&t| (t, None)).collect();
+                let memo = (k.clone(), params.iter().map(|&t| (t, None)).collect());
+                Some(self.inferred_error_set(&memo, &args))
+            }
+            _ => None,
+        };
+        let ret = if self.files[file.0 as usize].ast.mentions(proto.ret_ty, &all)
+            || generic && inferred.is_none() && self.infers_error_set(file, proto.ret_ty)
+        {
             TypeId::GENERIC
         } else {
-            self.eval_return_type(file, cid, env, proto.ret_ty)?
+            self.eval_return_type(file, cid, env, proto.ret_ty, inferred)?
         };
         let cc = self.eval_callconv(file, cid, env, proto.callconv, proto.linkage);
         Some(self.types.intern_fn(FnTypeInfo {
@@ -1717,20 +1758,28 @@ impl Sema {
         }
     }
 
+    /// The return type `ret_expr` names; `!T` takes the error set `inferred`.
     pub(crate) fn eval_return_type(
         &mut self,
         file: FileId,
         cid: ContainerId,
         env: &EvalEnv,
         ret_expr: ExprId,
+        inferred: Option<TypeId>,
     ) -> Option<TypeId> {
         if let ExprKind::InferredErrorUnion(inner) =
             self.files[file.0 as usize].ast.expr(ret_expr).kind
         {
             let payload = self.eval_type_expr(file, cid, env, inner)?;
-            return Some(self.types.intern_error_union(TypeId::ANYERROR, payload));
+            let err = inferred.unwrap_or(TypeId::ANYERROR);
+            return Some(self.types.intern_error_union(err, payload));
         }
         self.eval_type_expr(file, cid, env, ret_expr)
+    }
+
+    pub(crate) fn infers_error_set(&self, file: FileId, ret_expr: ExprId) -> bool {
+        let kind = &self.files[file.0 as usize].ast.expr(ret_expr).kind;
+        matches!(kind, ExprKind::InferredErrorUnion(_))
     }
 
     /// Instantiate (or reuse memoized) concrete runtime `FnId` for a function template.
@@ -1792,19 +1841,15 @@ impl Sema {
         r
     }
 
-    fn instantiate_fn_at(
+    /// The comptime bindings, the run-time parameters and the memo key of the
+    /// instance of `key` that a call with `arg_specs` names.
+    pub(crate) fn instance_params(
         &mut self,
         key: &FnTemplateKey,
+        proto: &FnProto,
         arg_specs: &[(TypeId, Option<TypedComptime>)],
         site: CallSite,
-    ) -> Option<FnId> {
-        let decl = self.files[key.file.0 as usize].ast.decl(key.decl).clone();
-        let DeclKind::Fn(fdecl) = decl.kind else {
-            return None;
-        };
-        let proto = &fdecl.proto;
-
-        // Build comptime binding map and runtime parameter list.
+    ) -> Option<InstanceParams> {
         let mut env: BTreeMap<String, TypedComptime> = BTreeMap::new();
         let mut runtime_params: Vec<(String, TypeId)> = Vec::new();
         let mut memo_key_args: Vec<(TypeId, Option<ComptimeKey>)> = Vec::new();
@@ -1884,23 +1929,35 @@ impl Sema {
             }
         }
 
-        let memo_key = (key.clone(), memo_key_args);
+        Some((env, runtime_params, (key.clone(), memo_key_args)))
+    }
+
+    fn instantiate_fn_at(
+        &mut self,
+        key: &FnTemplateKey,
+        arg_specs: &[(TypeId, Option<TypedComptime>)],
+        site: CallSite,
+    ) -> Option<FnId> {
+        let decl = self.files[key.file.0 as usize].ast.decl(key.decl).clone();
+        let DeclKind::Fn(fdecl) = decl.kind else {
+            return None;
+        };
+        let proto = &fdecl.proto;
+        let (env, runtime_params, memo_key) = self.instance_params(key, proto, arg_specs, site)?;
         if let Some(&existing) = self.fn_memo.get(&memo_key) {
             return Some(existing);
         }
 
-        let inferred_error_payload = if let ExprKind::InferredErrorUnion(inner) =
-            self.files[key.file.0 as usize].ast.expr(proto.ret_ty).kind
-        {
-            Some(
-                self.eval_type_expr(key.file, key.container, &const_env(&env), inner)
-                    .unwrap_or(TypeId::VOID),
-            )
-        } else {
-            None
-        };
+        let inferred = self.infers_error_set(key.file, proto.ret_ty);
+        let inferred = inferred.then(|| self.inferred_error_set(&memo_key, arg_specs));
         let ret_ty = self
-            .eval_return_type(key.file, key.container, &const_env(&env), proto.ret_ty)
+            .eval_return_type(
+                key.file,
+                key.container,
+                &const_env(&env),
+                proto.ret_ty,
+                inferred,
+            )
             .unwrap_or(TypeId::VOID);
 
         let fn_align = proto.align.and_then(|e| {
@@ -1977,9 +2034,13 @@ impl Sema {
             runtime_params,
             comptime_bindings: env,
             ret_ty,
-            inferred_error_payload,
             callers: self.call_stack.clone(),
         });
+        self.body_queue_index
+            .insert(fn_id, self.fn_pending_bodies.len() - 1);
+        if let Some(set) = inferred.and_then(|t| self.inferred_sets.get_mut(&t)) {
+            set.fn_id = Some(fn_id);
+        }
         // As in Zig's `analyzeCall`, the parameter and return types are laid out.
         let sig: Vec<TypeId> = self.hir_fns[fn_id.0 as usize]
             .params
@@ -1996,8 +2057,29 @@ impl Sema {
     /// error inside it lists.
     fn analyze_fn_body(&mut self, pending: PendingFnBody) {
         let outer = core::mem::replace(&mut self.call_stack, pending.callers.clone());
+        let typeof_operand = core::mem::take(&mut self.typeof_operand);
+        let stop = self.comptime_stop.take();
+        let switches = core::mem::take(&mut self.comptime_switches);
+        let blocks = core::mem::take(&mut self.comptime_blocks);
+        let hint = self.container_name_hint.take();
+        let inferred = self.open_inferred_set(pending.fn_id, pending.ret_ty);
         self.branch_scope(|s| s.analyze_fn_body_in(pending));
+        self.close_inferred_set(inferred);
+        (self.typeof_operand, self.comptime_stop) = (typeof_operand, stop);
+        (self.comptime_switches, self.comptime_blocks) = (switches, blocks);
+        self.container_name_hint = hint;
         self.call_stack = outer;
+    }
+
+    /// Analyzes the body of `fn_id` now, ahead of its place in the queue,
+    /// unless it has been.
+    pub(crate) fn ensure_body_analyzed(&mut self, fn_id: FnId) {
+        if let Some(&i) = self.body_queue_index.get(&fn_id)
+            && self.bodies_done.insert(fn_id)
+        {
+            let pending = self.fn_pending_bodies[i].clone();
+            self.analyze_fn_body(pending);
+        }
     }
 
     /// Run `f` as an analysis unit with its own branch quota, as each of Zig's
@@ -2049,7 +2131,6 @@ impl Sema {
             &pending.runtime_params,
             &pending.comptime_bindings,
             pending.ret_ty,
-            pending.inferred_error_payload,
             body_expr,
             fdecl.span,
         );
@@ -2126,41 +2207,37 @@ impl Sema {
         {
             return a;
         }
-        // Error set + payload -> ErrorUnion, or ErrorUnion + payload/error -> ErrorUnion;
-        // the error union holds any optional, as `E!?T`.
-        if matches!(
-            self.types.get(a),
-            TypeKind::ErrorSet(_) | TypeKind::AnyError
-        ) {
-            return match self.types.get(b).clone() {
-                TypeKind::ErrorSet(_) | TypeKind::AnyError => TypeId::ANYERROR,
-                TypeKind::ErrorUnion { payload, .. } => {
-                    self.types.intern_error_union(TypeId::ANYERROR, payload)
-                }
-                _ => self.types.intern_error_union(a, b),
-            };
-        }
-        if matches!(
-            self.types.get(b),
-            TypeKind::ErrorSet(_) | TypeKind::AnyError
-        ) {
-            return match self.types.get(a).clone() {
-                TypeKind::ErrorUnion { payload, .. } => {
-                    self.types.intern_error_union(TypeId::ANYERROR, payload)
-                }
-                _ => self.types.intern_error_union(b, a),
-            };
-        }
-        if let TypeKind::ErrorUnion { err, payload } = self.types.get(a).clone() {
-            let p = match self.types.get(b).clone() {
-                TypeKind::ErrorUnion { payload: pb, .. } => self.peer_type(payload, pb),
-                _ => self.peer_type(payload, b),
-            };
-            return self.types.intern_error_union(err, p);
-        }
-        if let TypeKind::ErrorUnion { err, payload } = self.types.get(b).clone() {
-            let p = self.peer_type(a, payload);
-            return self.types.intern_error_union(err, p);
+        // Error sets merge; an error set and a payload make an error union,
+        // which holds any optional, as `E!?T`.
+        let (ka, kb) = (self.types.get(a).clone(), self.types.get(b).clone());
+        let is_set = |k: &TypeKind| matches!(k, TypeKind::ErrorSet(_) | TypeKind::AnyError);
+        match (ka, kb) {
+            (ka, kb) if is_set(&ka) && is_set(&kb) => return self.merge_error_sets(a, b),
+            (ka, TypeKind::ErrorUnion { err, payload }) if is_set(&ka) => {
+                let e = self.merge_error_sets(a, err);
+                return self.types.intern_error_union(e, payload);
+            }
+            (TypeKind::ErrorUnion { err, payload }, kb) if is_set(&kb) => {
+                let e = self.merge_error_sets(err, b);
+                return self.types.intern_error_union(e, payload);
+            }
+            (ka, _) if is_set(&ka) => return self.types.intern_error_union(a, b),
+            (_, kb) if is_set(&kb) => return self.types.intern_error_union(b, a),
+            (TypeKind::ErrorUnion { err, payload }, kb) => {
+                let (e, p) = match kb {
+                    TypeKind::ErrorUnion {
+                        err: eb,
+                        payload: pb,
+                    } => (self.merge_error_sets(err, eb), self.peer_type(payload, pb)),
+                    _ => (err, self.peer_type(payload, b)),
+                };
+                return self.types.intern_error_union(e, p);
+            }
+            (_, TypeKind::ErrorUnion { err, payload }) => {
+                let p = self.peer_type(a, payload);
+                return self.types.intern_error_union(err, p);
+            }
+            _ => {}
         }
         // `null` + `T` -> `?T` (or if `T` is already `?U`, `?U`).
         if a == TypeId::NULL {
@@ -2494,6 +2571,7 @@ impl Sema {
         src: TypedComptime,
         dst_ty: TypeId,
     ) -> TypedComptime {
+        self.note_error_flow(src.ty, dst_ty);
         if src.ty == dst_ty || dst_ty == TypeId::COMPTIME_INT || dst_ty == TypeId::COMPTIME_FLOAT {
             return src;
         }

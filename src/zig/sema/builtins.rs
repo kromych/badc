@@ -1113,7 +1113,8 @@ impl Sema {
                         }
                     }
                 }
-                TypeKind::ErrorSet(names) => {
+                TypeKind::ErrorSet(_) => {
+                    let names = self.error_set_members(target_t).unwrap_or_default();
                     if names.iter().any(|n| n == fname) {
                         let code = self.intern_error(fname);
                         return Some(TypedComptime::new(target_t, ComptimeVal::Error(code)));
@@ -1264,6 +1265,7 @@ impl Sema {
                     key.container,
                     &const_env(&env),
                     &fdecl.proto,
+                    Some(&key),
                 );
                 self.fn_types_resolving.remove(&key);
                 if self.fn_type_loops.remove(&key) {

@@ -6846,3 +6846,95 @@ pub fn main() u8 {
         assert!(found, "{src}: {errs:?}");
     }
 }
+
+#[test]
+fn an_inferred_error_set_holds_the_errors_its_function_returns() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+const S = struct {
+    fn foo() !void {
+        return @This().bar();
+    }
+    fn bar() !void {
+        return error.Bad;
+    }
+    fn baz() !void {
+        return quux();
+    }
+    fn quux() anyerror!void {}
+    fn f1() !void {
+        var a = true;
+        _ = &a;
+        if (a) return error.Foo;
+        return error.Bar;
+    }
+    fn f2() !void {
+        try @This().f1();
+    }
+    fn x(n: u8) !u8 {
+        if (n == 0) return error.Zero;
+        return try x(n - 1);
+    }
+    fn none() !u8 {
+        return 7;
+    }
+    fn noErrdefer() !u8 {
+        errdefer @compileError("no error path");
+        return try none();
+    }
+    var left: u8 = 3;
+    fn loop() !noreturn {
+        while (true) {
+            left -= 1;
+            if (left == 0) return error.Done;
+        }
+    }
+};
+pub fn main() u8 {
+    const FooError = @typeInfo(@typeInfo(@TypeOf(S.foo)).@"fn".return_type.?).error_union.error_set;
+    const BarError = @typeInfo(@typeInfo(@TypeOf(S.bar)).@"fn".return_type.?).error_union.error_set;
+    const BazError = @typeInfo(@typeInfo(@TypeOf(S.baz)).@"fn".return_type.?).error_union.error_set;
+    if (BarError == error{Bad}) return 1;
+    if (FooError == anyerror or BarError == anyerror or BazError == anyerror) return 2;
+    if (FooError == BarError or FooError == BazError or BarError == BazError) return 3;
+    const names = @typeInfo(BarError).error_set.error_names.?;
+    if (names.len != 1 or !std.mem.eql(u8, names[0], "Bad")) return 4;
+    if (@typeInfo(BazError).error_set.error_names != null) return 5;
+    S.f2() catch |err| switch (err) {
+        error.Foo => {},
+        error.Bar => return 6,
+    };
+    const v = S.none() catch @compileError("no error to catch");
+    if (S.none()) |w| {
+        if (w != v) return 7;
+    } else |_| @compileError("no error to branch on");
+    if ((S.noErrdefer() catch 0) != 7) return 8;
+    if (S.loop()) {
+        @compileError("no payload to branch on");
+    } else |err| if (err != error.Done) return 9;
+    _ = S.x(3) catch |e| switch (e) {
+        error.Zero => return 0,
+    };
+    return 10;
+}
+"#,
+        0,
+    );
+    for (src, want) in [
+        (
+            "fn r() !void { const E = @typeInfo(@typeInfo(@TypeOf(r)).@\"fn\".return_type.?).error_union.error_set; _ = @typeInfo(E); }\npub fn main() void { r() catch {}; }",
+            "unable to resolve inferred error set",
+        ),
+        (
+            "pub fn main() u8 { var e: anyerror = error.A; _ = &e; return switch (e) { error.A => 1 }; }",
+            "else prong required when switching on type 'anyerror'",
+        ),
+    ] {
+        let errs = compile_errors(src);
+        assert!(
+            errs.iter().any(|e| e.message.contains(want)),
+            "{src}: {errs:?}"
+        );
+    }
+}

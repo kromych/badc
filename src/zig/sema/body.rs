@@ -86,7 +86,6 @@ pub struct FnAnalyzer<'a> {
     pub file: FileId,
     pub cid: ContainerId,
     pub ret_ty: TypeId,
-    pub inferred_error_payload: Option<TypeId>,
     pub locals: Vec<HirLocal>,
     scopes: Vec<Scope>,
     /// The branch values and `break` operands of an `if`, `switch` or
@@ -106,7 +105,6 @@ pub fn analyze_body_expr(
     runtime_params: &[(String, TypeId)],
     comptime_bindings: &BTreeMap<String, TypedComptime>,
     ret_ty: TypeId,
-    inferred_error_payload: Option<TypeId>,
     body_expr: ExprId,
     fn_span: Span,
 ) -> HirFn {
@@ -117,7 +115,6 @@ pub fn analyze_body_expr(
         file,
         cid,
         ret_ty,
-        inferred_error_payload,
         locals: Vec::new(),
         scopes: vec![Scope::new()],
         ref_results: BTreeSet::new(),
@@ -3362,9 +3359,22 @@ impl<'a> FnAnalyzer<'a> {
             _ => None,
         };
         let diags = self.sema.reports;
-        let inner = match decl_call
-            .and_then(|(c, args)| Some((self.decl_literal_fn(c, target_ty)?, args)))
-        {
+        let decl_call =
+            decl_call.and_then(|(c, args)| Some((self.decl_literal_fn(c, target_ty)?, args)));
+        // A comptime-known operand decides the branch by its value, which
+        // leaves its inferred error set unresolved, as in Zig.
+        let known = match decl_call {
+            Some(_) => None,
+            None => self.try_eval_comptime(inner_expr, None),
+        };
+        let known_err = match known.map(|cv| (self.sema.types.get(cv.ty).clone(), cv.val)) {
+            Some((TypeKind::ErrorUnion { payload, .. }, ComptimeVal::ErrorUnion(Ok(v)))) => {
+                return self.comptime_to_hir(TypedComptime::new(payload, *v), None, span);
+            }
+            Some((TypeKind::ErrorUnion { .. }, _)) => true,
+            _ => false,
+        };
+        let inner = match decl_call {
             Some((key, args)) => self.call_fn_template(&key, None, &args, None, span),
             None => self.check_expr(inner_expr, None),
         };
@@ -3372,7 +3382,7 @@ impl<'a> FnAnalyzer<'a> {
             self.expect_error_union(&inner, diags);
             return inner;
         }
-        let (stmts, ok_val) = self.try_unwrap(inner, span);
+        let (stmts, ok_val) = self.try_unwrap(inner, span, known_err);
         let ty = ok_val.ty;
         HirExpr {
             kind: HirExprKind::Block(HirBlock {
@@ -3403,9 +3413,9 @@ impl<'a> FnAnalyzer<'a> {
             return None;
         }
         let place = self.check_expr(place_expr, None);
-        let (payload_ty, is_eu) = match self.sema.types.get(place.ty) {
-            TypeKind::ErrorUnion { payload, .. } => (*payload, true),
-            TypeKind::Optional(c) => (*c, false),
+        let (payload_ty, is_eu, err_ty) = match self.sema.types.get(place.ty) {
+            TypeKind::ErrorUnion { err, payload } => (*payload, true, *err),
+            TypeKind::Optional(c) => (*c, false, TypeId::ANYERROR),
             _ => return None,
         };
         let holder_ty = place.ty;
@@ -3432,7 +3442,7 @@ impl<'a> FnAnalyzer<'a> {
         let (cond, payload) = if is_eu {
             let err = self.alloc_local(
                 capture.unwrap_or("__unwrap_err").into(),
-                TypeId::ANYERROR,
+                err_ty,
                 false,
                 None,
                 span,
@@ -3441,7 +3451,7 @@ impl<'a> FnAnalyzer<'a> {
                 local: err,
                 value: Some(HirExpr {
                     kind: HirExprKind::ErrorUnionCode(Box::new(held.clone())),
-                    ty: TypeId::ANYERROR,
+                    ty: err_ty,
                     span,
                 }),
                 span,
@@ -3450,7 +3460,7 @@ impl<'a> FnAnalyzer<'a> {
             if let Some(name) = capture {
                 let entry = LocalEntry::Runtime {
                     id: err,
-                    ty: TypeId::ANYERROR,
+                    ty: err_ty,
                     comptime_val: None,
                 };
                 self.bind_local(String::from(name), entry);
@@ -3460,7 +3470,7 @@ impl<'a> FnAnalyzer<'a> {
                     kind: HirCastKind::IntToInt,
                     operand: Box::new(HirExpr {
                         kind: HirExprKind::Local(err),
-                        ty: TypeId::ANYERROR,
+                        ty: err_ty,
                         span,
                     }),
                 },
@@ -3553,7 +3563,7 @@ impl<'a> FnAnalyzer<'a> {
             ty: ptr_ty,
             span,
         };
-        let (stmts, ok_val) = self.try_unwrap(ptr, span);
+        let (stmts, ok_val) = self.try_unwrap(ptr, span, false);
         let addr_ty = self.place_ptr_ty(&ok_val, ok_val.ty, false);
         let addr = HirExpr {
             kind: HirExprKind::AddrOf(Box::new(ok_val)),
@@ -3574,16 +3584,23 @@ impl<'a> FnAnalyzer<'a> {
     }
 
     /// The statements of `try` that return the error of the error union `held`
-    /// holds, or of the one it points to, and the payload they leave.
-    fn try_unwrap(&mut self, held: HirExpr, span: Span) -> (Vec<HirStmt>, HirExpr) {
+    /// holds, or of the one it points to, and the payload they leave;
+    /// `known_err` when `held` is known to hold an error.
+    fn try_unwrap(
+        &mut self,
+        held: HirExpr,
+        span: Span,
+        known_err: bool,
+    ) -> (Vec<HirStmt>, HirExpr) {
         let by_ptr = match self.sema.types.get(held.ty) {
             TypeKind::Pointer(p) => Some(p.child),
             _ => None,
         };
         let eu_ty = by_ptr.unwrap_or(held.ty);
-        let payload_ty = match self.sema.types.get(eu_ty).clone() {
-            TypeKind::ErrorUnion { payload, .. } => payload,
-            _ => TypeId::VOID,
+        self.sema.note_error_flow(eu_ty, self.ret_ty);
+        let (payload_ty, err_ty) = match self.sema.types.get(eu_ty).clone() {
+            TypeKind::ErrorUnion { payload, err } => (payload, err),
+            _ => (TypeId::VOID, TypeId::ANYERROR),
         };
         let inner = held;
         let tmp = self.alloc_local(String::from("__try"), inner.ty, false, None, span);
@@ -3611,12 +3628,23 @@ impl<'a> FnAnalyzer<'a> {
             span,
         );
 
-        let mut stmts = vec![
-            HirStmt::InitLocal {
-                local: tmp,
-                value: Some(inner),
+        let init = HirStmt::InitLocal {
+            local: tmp,
+            value: Some(inner),
+            span,
+        };
+        // With no error possible the error path, and the errdefers it runs,
+        // are not analyzed.
+        if !known_err && self.sema.error_set_empty(err_ty) {
+            let ok_val = HirExpr {
+                kind: HirExprKind::ErrorUnionPayload(Box::new(holder(self))),
+                ty: payload_ty,
                 span,
-            },
+            };
+            return (vec![init], ok_val);
+        }
+        let mut stmts = vec![
+            init,
             HirStmt::InitLocal {
                 local: err_code,
                 value: Some(HirExpr {
@@ -3815,17 +3843,25 @@ impl<'a> FnAnalyzer<'a> {
         }
         let diags = self.sema.reports;
         let lhs = self.check_expr(lhs_expr, None);
-        let payload_ty = match self.sema.types.get(lhs.ty).clone() {
-            TypeKind::ErrorUnion { payload, .. } => payload,
+        let (err_ty, payload_ty) = match self.sema.types.get(lhs.ty).clone() {
+            TypeKind::ErrorUnion { err, payload } => (err, payload),
             _ => {
                 self.expect_error_union(&lhs, diags);
                 return lhs;
             }
         };
+        // With no error possible the handler is not analyzed.
+        if self.sema.error_set_empty(err_ty) {
+            return HirExpr {
+                kind: HirExprKind::ErrorUnionPayload(Box::new(lhs)),
+                ty: payload_ty,
+                span,
+            };
+        }
         let tmp = self.alloc_local(String::from("__catch"), lhs.ty, false, None, span);
         let err_local = self.alloc_local(
             capture.unwrap_or("__catch_err").into(),
-            TypeId::ANYERROR,
+            err_ty,
             false,
             None,
             span,
@@ -3837,7 +3873,7 @@ impl<'a> FnAnalyzer<'a> {
                 String::from(cname),
                 LocalEntry::Runtime {
                     id: err_local,
-                    ty: TypeId::ANYERROR,
+                    ty: err_ty,
                     comptime_val: None,
                 },
             );
@@ -3876,7 +3912,7 @@ impl<'a> FnAnalyzer<'a> {
                         kind: HirCastKind::IntToInt,
                         operand: Box::new(HirExpr {
                             kind: HirExprKind::Local(err_local),
-                            ty: TypeId::ANYERROR,
+                            ty: err_ty,
                             span,
                         }),
                     },
@@ -3910,7 +3946,7 @@ impl<'a> FnAnalyzer<'a> {
                                 ty: self.locals[tmp.0 as usize].ty,
                                 span,
                             })),
-                            ty: TypeId::ANYERROR,
+                            ty: err_ty,
                             span,
                         }),
                         span,
@@ -5553,6 +5589,30 @@ impl<'a> FnAnalyzer<'a> {
                         self.void_expr(span)
                     };
                 }
+                TypeKind::ErrorUnion { err, payload } => {
+                    let pick = match cv.val {
+                        ComptimeVal::ErrorUnion(Ok(v)) => {
+                            Some((Some(then_expr), capture, payload, *v))
+                        }
+                        ComptimeVal::ErrorUnion(Err(c)) | ComptimeVal::Error(c) => {
+                            Some((else_expr, else_capture, err, ComptimeVal::Error(c)))
+                        }
+                        _ => None,
+                    };
+                    if let Some((taken, bind, ty, val)) = pick {
+                        let Some(taken) = taken else {
+                            return self.void_expr(span);
+                        };
+                        self.scopes.push(Scope::new());
+                        if let Some(cap) = bind {
+                            let v = TypedComptime::new(ty, val);
+                            self.bind_local(cap.name.clone(), LocalEntry::Comptime(v));
+                        }
+                        let res = self.check_expr(taken, target_ty);
+                        self.scopes.pop();
+                        return res;
+                    }
+                }
                 TypeKind::Optional(inner_ty) => {
                     return match cv.val {
                         ComptimeVal::Optional(Some(inner)) => {
@@ -5730,7 +5790,10 @@ impl<'a> FnAnalyzer<'a> {
                     span,
                 }
             }
-            TypeKind::ErrorUnion { payload, .. } => {
+            TypeKind::ErrorUnion {
+                err: err_ty,
+                payload,
+            } => {
                 // `|*v|` points into the operand, which is held by reference.
                 let is_ptr_cap = capture.is_some_and(|c| c.is_ptr);
                 let eu_ty = cond.ty;
@@ -5757,7 +5820,7 @@ impl<'a> FnAnalyzer<'a> {
                 }
                 let err_code = HirExpr {
                     kind: HirExprKind::ErrorUnionCode(Box::new(lref.clone())),
-                    ty: TypeId::ANYERROR,
+                    ty: err_ty,
                     span,
                 };
                 let is_ok = HirExpr {
@@ -5781,10 +5844,15 @@ impl<'a> FnAnalyzer<'a> {
                     span,
                 };
 
+                // A branch the operand's type rules out is not analyzed: the
+                // payload of a `!noreturn`, the error of an empty error set.
+                let never_ok = payload == TypeId::NORETURN;
+                let never_err = self.sema.error_set_empty(err_ty);
                 self.scopes.push(Scope::new());
                 let mut then_stmts = Vec::new();
                 if let Some(cap) = capture
                     && cap.name != "_"
+                    && !never_ok
                 {
                     let mut value = HirExpr {
                         kind: HirExprKind::ErrorUnionPayload(Box::new(lref)),
@@ -5814,27 +5882,27 @@ impl<'a> FnAnalyzer<'a> {
                         span: cap.span,
                     });
                 }
-                let then_body = self.check_expr(then_expr, target_ty);
+                let then_body = match never_ok {
+                    true => self.unreachable_expr(span),
+                    false => self.check_expr(then_expr, target_ty),
+                };
                 self.scopes.pop();
 
                 let else_body = else_expr.map(|ee| {
+                    if never_err {
+                        return (Vec::new(), self.unreachable_expr(span));
+                    }
                     self.scopes.push(Scope::new());
                     let mut estmts = Vec::new();
                     if let Some(ec) = else_capture
                         && ec.name != "_"
                     {
-                        let eloc = self.alloc_local(
-                            ec.name.clone(),
-                            TypeId::ANYERROR,
-                            false,
-                            None,
-                            ec.span,
-                        );
+                        let eloc = self.alloc_local(ec.name.clone(), err_ty, false, None, ec.span);
                         self.bind_local(
                             ec.name.clone(),
                             LocalEntry::Runtime {
                                 id: eloc,
-                                ty: TypeId::ANYERROR,
+                                ty: err_ty,
                                 comptime_val: None,
                             },
                         );
@@ -6230,11 +6298,13 @@ impl<'a> FnAnalyzer<'a> {
                     },
                 )
             }
-            TypeKind::ErrorUnion { payload, .. } => {
+            TypeKind::ErrorUnion {
+                err: err_ty,
+                payload,
+            } => {
                 // `while (eu) |val| : (cont) body else |err| else_body`
                 let tmp = self.alloc_local(String::from("__weu"), cond_raw.ty, false, None, span);
-                let eloc =
-                    self.alloc_local(String::from("__werr"), TypeId::ANYERROR, false, None, span);
+                let eloc = self.alloc_local(String::from("__werr"), err_ty, false, None, span);
                 err_else_local = Some(eloc);
                 let lref = HirExpr {
                     kind: HirExprKind::Local(tmp),
@@ -6254,7 +6324,7 @@ impl<'a> FnAnalyzer<'a> {
                                 local: eloc,
                                 value: Some(HirExpr {
                                     kind: HirExprKind::ErrorUnionCode(Box::new(lref.clone())),
-                                    ty: TypeId::ANYERROR,
+                                    ty: err_ty,
                                     span,
                                 }),
                                 span,
@@ -6268,7 +6338,7 @@ impl<'a> FnAnalyzer<'a> {
                                         kind: HirCastKind::IntToInt,
                                         operand: Box::new(HirExpr {
                                             kind: HirExprKind::Local(eloc),
-                                            ty: TypeId::ANYERROR,
+                                            ty: err_ty,
                                             span,
                                         }),
                                     },
@@ -6364,14 +6434,13 @@ impl<'a> FnAnalyzer<'a> {
             let capture = (else_capture.zip(err_else_local)).filter(|(ec, _)| ec.name != "_");
             if let Some((ec, eloc)) = capture {
                 self.scopes.push(Scope::new());
-                self.bind_local(
-                    ec.name.clone(),
-                    LocalEntry::Runtime {
-                        id: eloc,
-                        ty: TypeId::ANYERROR,
-                        comptime_val: None,
-                    },
-                );
+                let ty = self.locals[eloc.0 as usize].ty;
+                let entry = LocalEntry::Runtime {
+                    id: eloc,
+                    ty,
+                    comptime_val: None,
+                };
+                self.bind_local(ec.name.clone(), entry);
             }
             let (eb, brk) = self.check_loop_else(label, ee, target_ty, popped.break_ty);
             if capture.is_some() {
@@ -9469,6 +9538,7 @@ impl<'a> FnAnalyzer<'a> {
         if expr.ty == dst_ty || expr.ty == TypeId::NORETURN || dst_ty == TypeId::VOID {
             return expr;
         }
+        self.sema.note_error_flow(expr.ty, dst_ty);
         let span = expr.span;
         let notes = self.ptr_coercion_notes(expr.ty, dst_ty);
         if !notes.is_empty() {

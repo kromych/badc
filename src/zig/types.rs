@@ -256,6 +256,8 @@ pub struct TypeTable {
     err_union_cache: BTreeMap<(TypeId, TypeId), TypeId>,
     err_set_cache: BTreeMap<Vec<String>, TypeId>,
     fn_cache: BTreeMap<FnTypeInfo, TypeId>,
+    /// The name of each inferred error set, an error set no other is equal to.
+    inferred_names: BTreeMap<TypeId, String>,
 }
 
 /// Zig's error for a name of the form of an integer type that names none:
@@ -291,6 +293,7 @@ impl TypeTable {
             err_union_cache: BTreeMap::new(),
             err_set_cache: BTreeMap::new(),
             fn_cache: BTreeMap::new(),
+            inferred_names: BTreeMap::new(),
         };
         let push = |tt: &mut Self, k: TypeKind| -> TypeId {
             let id = TypeId(tt.types.len() as u32);
@@ -804,6 +807,25 @@ impl TypeTable {
         id
     }
 
+    /// A new inferred error set named `name`, with no members until they are
+    /// set.
+    pub fn new_inferred_error_set(&mut self, name: String) -> TypeId {
+        let id = TypeId(self.types.len() as u32);
+        self.types.push(TypeKind::ErrorSet(Vec::new()));
+        self.inferred_names.insert(id, name);
+        id
+    }
+
+    pub fn is_inferred_error_set(&self, id: TypeId) -> bool {
+        self.inferred_names.contains_key(&id)
+    }
+
+    pub fn set_inferred_members(&mut self, id: TypeId, mut names: Vec<String>) {
+        names.sort();
+        names.dedup();
+        self.types[id.0 as usize] = TypeKind::ErrorSet(names);
+    }
+
     pub fn intern_error_union(&mut self, err: TypeId, payload: TypeId) -> TypeId {
         if let Some(&id) = self.err_union_cache.get(&(err, payload)) {
             return id;
@@ -1272,6 +1294,9 @@ impl TypeTable {
     }
 
     pub fn type_name(&self, id: TypeId) -> String {
+        if let Some(name) = self.inferred_names.get(&id) {
+            return name.clone();
+        }
         match id {
             TypeId::VOID => return String::from("void"),
             TypeId::NORETURN => return String::from("noreturn"),

@@ -16,14 +16,15 @@ use crate::zig::types::{TypeId, TypeKind};
 
 /// The panic function's arguments: the first text's address and length,
 /// the first operand, the second text's address and length, the second
-/// operand, and how many operands the message has, plus `STR_OPERAND`
-/// shifted by an operand's position for one that is the address of a
-/// NUL-terminated string rather than a number. The message is the first
-/// text, then the first operand and the second text, then the second
-/// operand.
+/// operand, and how many operands the message has, plus, shifted by an
+/// operand's position, `STR_OPERAND` for one that is the address of a
+/// NUL-terminated string and `SIGNED_OPERAND` for a signed number. The
+/// message is the first text, then the first operand and the second text,
+/// then the second operand.
 pub(crate) const PANIC_ARGS: usize = 7;
 
 pub(crate) const STR_OPERAND: i64 = 4;
+pub(crate) const SIGNED_OPERAND: i64 = 16;
 
 const DIGITS: i64 = 20;
 
@@ -117,6 +118,7 @@ impl ModuleIrGen<'_> {
         let abort = self.ensure_c_binding("abort");
         let prefix = self.intern_bytes(b"panic: ", false);
         let newline = self.intern_bytes(b"\n", false);
+        let dash = self.intern_bytes(b"-", false);
 
         let mut b = SsaBuilder::new(pc, PANIC_ARGS, false);
         b.set_name(name);
@@ -188,8 +190,22 @@ impl ModuleIrGen<'_> {
             write_bytes(&mut b, value, len);
             b.jmp(after);
             b.switch_to(number);
-            // The digits of `value`, last first, end at the buffer's end.
+            let signed = b.binop_imm(BinOp::And, p[6], SIGNED_OPERAND << k);
+            let signed = b.binop_imm(BinOp::Ne, signed, 0);
+            let negative = b.binop_imm(BinOp::Lt, value, 0);
+            let minus = b.binop(BinOp::And, signed, negative);
             b.store_local(n_slot, value, StoreKind::I64);
+            let (sign, digits) = (b.new_block(), b.new_block());
+            b.branch_nonzero(minus, sign, digits);
+            b.switch_to(sign);
+            let (ptr, len) = (b.imm_data(dash), b.imm(1));
+            write_bytes(&mut b, ptr, len);
+            let zero = b.imm(0);
+            let magnitude = b.binop(BinOp::Sub, zero, value);
+            b.store_local(n_slot, magnitude, StoreKind::I64);
+            b.jmp(digits);
+            // The digits of the magnitude, last first, end at the buffer's end.
+            b.switch_to(digits);
             let end = b.imm(DIGITS);
             b.store_local(i_slot, end, StoreKind::I64);
             let (body, done) = (b.new_block(), b.new_block());

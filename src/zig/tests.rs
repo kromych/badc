@@ -2420,6 +2420,51 @@ fn catch_unreachable_follows_the_build_mode() {
     assert_eq!(vm_status_in(&program(safe), BuildMode::Debug), 2);
 }
 
+/// The safe modes panic when a slice that names a sentinel ends at an
+/// element other than it, after checking its bounds.
+#[test]
+fn safe_modes_check_sentinels() {
+    let aborted = if cfg!(windows) { 3 } else { 134 };
+    let program = |body: &str| {
+        format!(
+            "var buf: [8]u8 = .{{ 1, 2, 0, 4, 5, 0, 7, 0 }};\nvar ibuf: [4]i8 = .{{ 3, -1, -5, 0 }};\nfn f(k: usize) u8 {{\n{body}\n}}\npub fn main() u8 {{\n    return f(1);\n}}\n"
+        )
+    };
+    let cases = [
+        (
+            "    const s: [:0]u8 = buf[0 .. k + 1 :0];\n    return @intCast(s.len);",
+            2,
+        ),
+        (
+            "    const s: [:0]u8 = buf[0 .. k + 2 :0];\n    return @intCast(s.len);",
+            aborted,
+        ),
+        (
+            "    const s: [:4]u8 = buf[0 .. k + 2 :4];\n    return @intCast(s.len);",
+            3,
+        ),
+        (
+            "    const s: [:-1]i8 = ibuf[0..k :-1];\n    return @intCast(s.len);",
+            1,
+        ),
+        (
+            "    const s: [:-1]i8 = ibuf[0 .. k + 1 :-1];\n    return @intCast(s.len);",
+            aborted,
+        ),
+        (
+            "    const p: [*]u8 = &buf;\n    const s: [:0]u8 = p[0 .. k + 2 :0];\n    return @intCast(s.len);",
+            aborted,
+        ),
+    ];
+    for (body, want) in cases {
+        assert_eq!(
+            vm_status_in(&program(body), BuildMode::Debug),
+            want,
+            "{body}"
+        );
+    }
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

@@ -369,6 +369,12 @@ fn zig_safety_panic_goes_to_stderr() {
             "panic: attempt to unwrap error: Boom\n",
             false,
         ),
+        (
+            "sentinel",
+            "var buf: [4]i8 = .{ 3, -1, -5, 0 };\npub fn main() u8 {\n    var k: usize = 2;\n    _ = &k;\n    const s: [:-1]i8 = buf[0..k :-1];\n    return @intCast(s[0] - 3);\n}\n",
+            "panic: sentinel mismatch: expected -1, found -5\n",
+            true,
+        ),
     ];
     for (name, text, message, fast) in programs {
         let src = dir.join(format!("{name}.zig"));

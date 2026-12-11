@@ -4547,7 +4547,7 @@ impl<'a> FnAnalyzer<'a> {
             plus_one(local(hi_local, TypeId::USIZE), sent.is_some()),
         ];
         checks.extend(check_len.map(|len| plus_one(len, seq_sentinel.is_some())));
-        let stmts = vec![
+        let mut stmts = vec![
             HirStmt::InitLocal {
                 local: lo_local,
                 value: Some(lo),
@@ -4572,6 +4572,40 @@ impl<'a> FnAnalyzer<'a> {
                 span,
             }),
         ];
+        // TODO(#2459): the sentinels of wider integers and of other types.
+        let narrow =
+            matches!(self.sema.types.get(elem_ty), TypeKind::Int { bits, .. } if *bits <= 64);
+        if let Some(value) = sent.filter(|_| narrow) {
+            let at_end = HirExpr {
+                kind: HirExprKind::Index {
+                    base: Box::new(local(ptr_local, mptr_ty)),
+                    index: Box::new(HirExpr {
+                        kind: HirExprKind::Binary {
+                            op: HirBinOp::SubWrap,
+                            lhs: Box::new(local(hi_local, TypeId::USIZE)),
+                            rhs: Box::new(local(lo_local, TypeId::USIZE)),
+                        },
+                        ty: TypeId::USIZE,
+                        span,
+                    }),
+                },
+                ty: elem_ty,
+                span,
+            };
+            let expected = HirExpr {
+                kind: HirExprKind::Int(value),
+                ty: elem_ty,
+                span,
+            };
+            stmts.push(HirStmt::Expr(HirExpr {
+                kind: HirExprKind::Builtin {
+                    op: HirBuiltinOp::CheckSentinel,
+                    args: vec![at_end, expected],
+                },
+                ty: TypeId::VOID,
+                span,
+            }));
+        }
         let new_ptr = local(ptr_local, mptr_ty);
         // Slicing with comptime-known start and end gives `*[N]T`.
         let result = match self.sema.types.get(result_ty) {

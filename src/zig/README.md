@@ -87,10 +87,11 @@ builds each one on its own. `-c -o` does not take C inputs beside Zig ones.
   overflow, check integer division, shifts, indices, slice bounds, `.?`,
   `@intCast`, `@intFromFloat`, `@enumFromInt`, pointer casts for null and
   alignment, `for` lengths, `@memcpy` and the active field of a tagged
-  union, and panic at `unreachable`, naming the error at `catch
-  unreachable`; a
-  bare union has no hidden tag to check, sentinels are not checked, and
-  a panic does not reach a `panic` declared in the root file.
+  union and the sentinel a slice names, and panic at `unreachable`,
+  naming the error at `catch unreachable`; a
+  bare union has no hidden tag to check, a sentinel is checked only for
+  integers of up to 64 bits, and a panic does not reach a `panic`
+  declared in the root file.
 - `f80` and `f128` objects hold their storage formats, and `c_longdouble`
   is the target's C `long double`, but arithmetic on them runs in
   binary64, as on C's `long double`: a value that needs more than 53

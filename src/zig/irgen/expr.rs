@@ -23,7 +23,7 @@ use crate::zig::types::*;
 use super::abi::ZigReturnAbi;
 use super::float_image;
 use super::int128::*;
-use super::panic::{PANIC_ARGS, STR_OPERAND};
+use super::panic::{PANIC_ARGS, SIGNED_OPERAND, STR_OPERAND};
 use super::{AbiSig, ModuleIrGen, compute_abi_sig, load_kind_for, store_kind_for};
 
 #[derive(Debug, Clone, Copy)]
@@ -3614,6 +3614,22 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     if let Some(&len) = v.get(3) {
                         self.check_index(v[2], len, true);
                     }
+                }
+                IrVal::Void
+            }
+            HirBuiltinOp::CheckSentinel => {
+                if self.safety {
+                    let v = self.lower_expr(&args[0]);
+                    let found = self.as_scalar(v, args[0].ty);
+                    let v = self.lower_expr(&args[1]);
+                    let expected = self.as_scalar(v, args[1].ty);
+                    let signed = self.types().int_info(args[0].ty).is_some_and(|i| i.0);
+                    let flags = i64::from(signed) * (SIGNED_OPERAND | SIGNED_OPERAND << 1);
+                    let differs = self.b.binop(BinOp::Ne, found, expected);
+                    self.check_or_panic_with(differs, |this| {
+                        let text = "sentinel mismatch: expected ";
+                        this.panic_operands(text, expected, ", found ", Some(found), flags);
+                    });
                 }
                 IrVal::Void
             }

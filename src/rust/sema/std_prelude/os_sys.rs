@@ -1,0 +1,980 @@
+pub mod env {
+    use crate::ffi::{CStr, CString, OsString};
+    use crate::io::{Error, ErrorKind, Result as IoResult};
+    use crate::option::Option;
+    use crate::path::PathBuf;
+    use crate::result::Result;
+    use crate::string::String;
+
+    #[no_mangle]
+    pub static mut __badc_rs_argc: i32 = 0;
+    #[no_mangle]
+    pub static mut __badc_rs_argv: *const *const u8 = 0 as *const *const u8;
+
+    extern "C" {
+        fn getenv(name: *const i8) -> *const i8;
+        fn setenv(name: *const i8, value: *const i8, overwrite: i32) -> i32;
+        fn unsetenv(name: *const i8) -> i32;
+        fn getcwd(buf: *mut i8, size: usize) -> *mut i8;
+    }
+
+    #[derive(Clone, PartialEq, Eq, Debug)]
+    pub enum VarError {
+        NotPresent,
+        NotUnicode(OsString),
+    }
+    impl crate::fmt::Display for VarError {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            match self {
+                VarError::NotPresent => crate::fmt::Write::write_str(f, "environment variable not found"),
+                VarError::NotUnicode(_) => crate::fmt::Write::write_str(f, "environment variable was not valid unicode"),
+            }
+        }
+    }
+    impl crate::error::Error for VarError {}
+
+    pub fn var(key: &str) -> Result<String, VarError> {
+        let c = match CString::new(key.as_bytes()) {
+            Result::Ok(c) => c,
+            Result::Err(_) => return Result::Err(VarError::NotPresent),
+        };
+        let p = unsafe { getenv(c.as_ptr()) };
+        if (p as usize) == 0 {
+            return Result::Err(VarError::NotPresent);
+        }
+        let cs = unsafe { CStr::from_ptr(p) };
+        match cs.to_str() {
+            Result::Ok(s) => Result::Ok(String::from(s)),
+            Result::Err(_) => Result::Err(VarError::NotUnicode(OsString::new())),
+        }
+    }
+
+    pub fn var_os(key: &str) -> Option<OsString> {
+        match var(key) {
+            Result::Ok(s) => Option::Some(OsString::from(s.as_str())),
+            Result::Err(_) => Option::None,
+        }
+    }
+
+    pub fn set_var(key: &str, value: &str) {
+        if let Result::Ok(k) = CString::new(key.as_bytes())
+            && let Result::Ok(v) = CString::new(value.as_bytes())
+        {
+            unsafe { let _ = setenv(k.as_ptr(), v.as_ptr(), 1); }
+        }
+    }
+
+    pub fn remove_var(key: &str) {
+        if let Result::Ok(k) = CString::new(key.as_bytes()) {
+            unsafe { let _ = unsetenv(k.as_ptr()); }
+        }
+    }
+
+    pub fn current_dir() -> IoResult<PathBuf> {
+        let mut buf = [0i8; 1024];
+        let p = unsafe { getcwd(buf.as_mut_ptr(), 1024) };
+        if (p as usize) == 0 {
+            return Result::Err(Error::from(ErrorKind::Other));
+        }
+        let cs = unsafe { CStr::from_ptr(p as *const i8) };
+        match cs.to_str() {
+            Result::Ok(s) => Result::Ok(PathBuf::from(s)),
+            Result::Err(_) => Result::Err(Error::from(ErrorKind::InvalidData)),
+        }
+    }
+
+    pub fn temp_dir() -> PathBuf {
+        match var("TMPDIR") {
+            Result::Ok(s) => PathBuf::from(s.as_str()),
+            Result::Err(_) => PathBuf::from("/tmp"),
+        }
+    }
+
+    pub fn current_exe() -> IoResult<PathBuf> {
+        match args().next() {
+            Option::Some(s) => Result::Ok(PathBuf::from(s.as_str())),
+            Option::None => Result::Err(Error::from(ErrorKind::NotFound)),
+        }
+    }
+
+    pub struct Args {
+        idx: usize,
+        len: usize,
+        argv: *const *const u8,
+    }
+    impl Args {
+        pub fn len(&self) -> usize {
+            if self.idx >= self.len { 0 } else { self.len - self.idx }
+        }
+    }
+    impl crate::iter::ExactSizeIterator for Args {
+        fn len(&self) -> usize {
+            if self.idx >= self.len { 0 } else { self.len - self.idx }
+        }
+    }
+    impl crate::iter::Iterator for Args {
+        type Item = String;
+        fn next(&mut self) -> Option<String> {
+            if self.idx >= self.len || (self.argv as usize) == 0 {
+                return Option::None;
+            }
+            let i = self.idx;
+            self.idx += 1;
+            let ptr = unsafe { *self.argv.add(i) as *const i8 };
+            if (ptr as usize) == 0 {
+                return Option::None;
+            }
+            let cs = unsafe { CStr::from_ptr(ptr) };
+            match cs.to_str() {
+                Result::Ok(s) => Option::Some(String::from(s)),
+                Result::Err(_) => Option::Some(String::new()),
+            }
+        }
+    }
+
+    pub fn args() -> Args {
+        let (len, argv) = unsafe {
+            let c = if __badc_rs_argc > 0 { __badc_rs_argc as usize } else { 0 };
+            (c, __badc_rs_argv)
+        };
+        Args { idx: 0, len, argv }
+    }
+
+    pub struct ArgsOs {
+        inner: Args,
+    }
+    impl ArgsOs {
+        pub fn len(&self) -> usize { self.inner.len() }
+    }
+    impl crate::iter::ExactSizeIterator for ArgsOs {
+        fn len(&self) -> usize { self.inner.len() }
+    }
+    impl crate::iter::Iterator for ArgsOs {
+        type Item = OsString;
+        fn next(&mut self) -> Option<OsString> {
+            match self.inner.next() {
+                Option::Some(s) => Option::Some(OsString { inner: s }),
+                Option::None => Option::None,
+            }
+        }
+    }
+    pub fn args_os() -> ArgsOs {
+        ArgsOs { inner: args() }
+    }
+
+    pub struct Vars {
+        done: bool,
+    }
+    impl crate::iter::Iterator for Vars {
+        type Item = (String, String);
+        fn next(&mut self) -> Option<(String, String)> {
+            self.done = true;
+            Option::None
+        }
+    }
+    pub fn vars() -> Vars {
+        Vars { done: false }
+    }
+
+    pub mod consts {
+        #[cfg(target_os = "macos")]
+        pub const OS: &str = "macos";
+        #[cfg(target_os = "linux")]
+        pub const OS: &str = "linux";
+        #[cfg(target_os = "windows")]
+        pub const OS: &str = "windows";
+
+        #[cfg(target_arch = "aarch64")]
+        pub const ARCH: &str = "aarch64";
+        #[cfg(target_arch = "x86_64")]
+        pub const ARCH: &str = "x86_64";
+
+        #[cfg(unix)]
+        pub const FAMILY: &str = "unix";
+        #[cfg(windows)]
+        pub const FAMILY: &str = "windows";
+
+        pub const DLL_PREFIX: &str = "lib";
+        #[cfg(target_os = "macos")]
+        pub const DLL_SUFFIX: &str = ".dylib";
+        #[cfg(target_os = "linux")]
+        pub const DLL_SUFFIX: &str = ".so";
+        #[cfg(target_os = "windows")]
+        pub const DLL_SUFFIX: &str = ".dll";
+        pub const EXE_SUFFIX: &str = "";
+        pub const EXE_EXTENSION: &str = "";
+    }
+}
+
+pub mod process {
+    use crate::convert::AsRef;
+    use crate::ffi::CString;
+    use crate::io::{Error, ErrorKind, Result as IoResult};
+    use crate::option::Option;
+    use crate::result::Result;
+    use crate::string::String;
+    use crate::vec::Vec;
+
+    extern "C" {
+        #[link_name = "exit"]
+        fn c_exit(status: i32) -> !;
+        fn _exit(status: i32) -> !;
+        #[link_name = "abort"]
+        fn c_abort() -> !;
+        fn getpid() -> i32;
+        fn fork() -> i32;
+        fn execvp(file: *const i8, argv: *const *const i8) -> i32;
+        fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
+        fn kill(pid: i32, sig: i32) -> i32;
+        fn pipe(fds: *mut i32) -> i32;
+        fn dup2(oldfd: i32, newfd: i32) -> i32;
+        fn read(fd: i32, buf: *mut u8, count: usize) -> isize;
+        #[link_name = "write"]
+        fn c_write(fd: i32, buf: *const u8, count: usize) -> isize;
+        fn open(path: *const i8, oflag: i32) -> i32;
+        fn close(fd: i32) -> i32;
+        fn setenv(name: *const i8, value: *const i8, overwrite: i32) -> i32;
+        fn chdir(path: *const i8) -> i32;
+    }
+
+    pub fn exit(code: i32) -> ! {
+        unsafe { c_exit(code) }
+    }
+    pub fn abort() -> ! {
+        unsafe { c_abort() }
+    }
+    pub fn id() -> u32 {
+        unsafe { getpid() as u32 }
+    }
+
+    #[derive(Copy, Clone, PartialEq, Eq, Debug)]
+    pub struct ExitStatus {
+        raw: i32,
+    }
+    impl ExitStatus {
+        pub fn success(&self) -> bool { self.raw == 0 }
+        pub fn code(&self) -> Option<i32> {
+            if (self.raw & 0x7f) == 0 {
+                Option::Some((self.raw >> 8) & 0xff)
+            } else {
+                Option::None
+            }
+        }
+    }
+
+    #[derive(Clone, Debug)]
+    pub struct Output {
+        pub status: ExitStatus,
+        pub stdout: Vec<u8>,
+        pub stderr: Vec<u8>,
+    }
+
+    pub struct Stdio {
+        mode: u8,
+    }
+    impl Stdio {
+        pub fn inherit() -> Stdio { Stdio { mode: 0 } }
+        pub fn piped() -> Stdio { Stdio { mode: 1 } }
+        pub fn null() -> Stdio { Stdio { mode: 2 } }
+    }
+
+    pub struct ChildStdin {
+        fd: i32,
+    }
+    impl crate::io::Write for ChildStdin {
+        fn write(&mut self, buf: &[u8]) -> IoResult<usize> {
+            if self.fd < 0 {
+                return Result::Ok(buf.len());
+            }
+            let n = unsafe { c_write(self.fd, buf.as_ptr(), buf.len()) };
+            if n < 0 {
+                Result::Err(Error::from(ErrorKind::Other))
+            } else {
+                Result::Ok(n as usize)
+            }
+        }
+        fn flush(&mut self) -> IoResult<()> { Result::Ok(()) }
+    }
+    impl crate::ops::Drop for ChildStdin {
+        fn drop(&mut self) {
+            if self.fd >= 0 {
+                unsafe { let _ = close(self.fd); }
+                self.fd = -1;
+            }
+        }
+    }
+    pub struct ChildStdout {
+        fd: i32,
+    }
+    impl crate::io::Read for ChildStdout {
+        fn read(&mut self, buf: &mut [u8]) -> IoResult<usize> {
+            if self.fd < 0 {
+                return Result::Ok(0);
+            }
+            let n = unsafe { read(self.fd, buf.as_mut_ptr(), buf.len()) };
+            if n < 0 {
+                Result::Err(Error::from(ErrorKind::Other))
+            } else {
+                Result::Ok(n as usize)
+            }
+        }
+    }
+    impl crate::ops::Drop for ChildStdout {
+        fn drop(&mut self) {
+            if self.fd >= 0 {
+                unsafe { let _ = close(self.fd); }
+                self.fd = -1;
+            }
+        }
+    }
+    pub struct ChildStderr {
+        fd: i32,
+    }
+    impl crate::io::Read for ChildStderr {
+        fn read(&mut self, buf: &mut [u8]) -> IoResult<usize> {
+            if self.fd < 0 {
+                return Result::Ok(0);
+            }
+            let n = unsafe { read(self.fd, buf.as_mut_ptr(), buf.len()) };
+            if n < 0 {
+                Result::Err(Error::from(ErrorKind::Other))
+            } else {
+                Result::Ok(n as usize)
+            }
+        }
+    }
+    impl crate::ops::Drop for ChildStderr {
+        fn drop(&mut self) {
+            if self.fd >= 0 {
+                unsafe { let _ = close(self.fd); }
+                self.fd = -1;
+            }
+        }
+    }
+
+    pub struct Child {
+        pub stdin: crate::option::Option<ChildStdin>,
+        pub stdout: crate::option::Option<ChildStdout>,
+        pub stderr: crate::option::Option<ChildStderr>,
+        pid: i32,
+        exited: crate::option::Option<ExitStatus>,
+    }
+    impl Child {
+        pub fn id(&self) -> u32 { self.pid as u32 }
+        pub fn kill(&mut self) -> IoResult<()> {
+            if self.exited.is_some() {
+                return Result::Ok(());
+            }
+            if self.pid > 0 {
+                unsafe { let _ = kill(self.pid, 9); }
+            }
+            Result::Ok(())
+        }
+        pub fn wait(&mut self) -> IoResult<ExitStatus> {
+            if let crate::option::Option::Some(st) = self.exited {
+                return Result::Ok(st);
+            }
+            let mut raw: i32 = 0;
+            let r = unsafe { waitpid(self.pid, &mut raw, 0) };
+            if r < 0 {
+                return Result::Err(Error::from(ErrorKind::Other));
+            }
+            let st = ExitStatus { raw };
+            self.exited = crate::option::Option::Some(st);
+            Result::Ok(st)
+        }
+        pub fn try_wait(&mut self) -> IoResult<crate::option::Option<ExitStatus>> {
+            if let crate::option::Option::Some(st) = self.exited {
+                return Result::Ok(crate::option::Option::Some(st));
+            }
+            let mut raw: i32 = 0;
+            let r = unsafe { waitpid(self.pid, &mut raw, 1) };
+            if r < 0 {
+                return Result::Err(Error::from(ErrorKind::Other));
+            }
+            if r == 0 {
+                return Result::Ok(crate::option::Option::None);
+            }
+            let st = ExitStatus { raw };
+            self.exited = crate::option::Option::Some(st);
+            Result::Ok(crate::option::Option::Some(st))
+        }
+        pub fn wait_with_output(mut self) -> IoResult<Output> {
+            let st = self.wait()?;
+            Result::Ok(Output { status: st, stdout: Vec::new(), stderr: Vec::new() })
+        }
+    }
+
+    fn read_fd_all(fd: i32) -> Vec<u8> {
+        let mut out: Vec<u8> = Vec::new();
+        let mut buf: [u8; 512] = [0; 512];
+        loop {
+            let n = unsafe { read(fd, buf.as_mut_ptr(), 512) };
+            if n <= 0 {
+                break;
+            }
+            let mut i: usize = 0;
+            while i < (n as usize) {
+                out.push(buf[i]);
+                i += 1;
+            }
+        }
+        out
+    }
+
+    pub struct Command {
+        program: String,
+        args: Vec<String>,
+        envs: Vec<(String, String)>,
+        cwd: crate::option::Option<String>,
+        stdin_cfg: u8,
+        stdout_cfg: u8,
+        stderr_cfg: u8,
+    }
+    impl Command {
+        pub fn new<S: crate::convert::AsRef<crate::ffi::OsStr>>(program: S) -> Command {
+            let s = <S as crate::convert::AsRef<crate::ffi::OsStr>>::as_ref(&program).to_str().unwrap_or("");
+            Command {
+                program: String::from(s),
+                args: Vec::new(),
+                envs: Vec::new(),
+                cwd: crate::option::Option::None,
+                stdin_cfg: 0,
+                stdout_cfg: 0,
+                stderr_cfg: 0,
+            }
+        }
+        pub fn arg<S: crate::convert::AsRef<crate::ffi::OsStr>>(&mut self, arg: S) -> &mut Command {
+            let s = <S as crate::convert::AsRef<crate::ffi::OsStr>>::as_ref(&arg).to_str().unwrap_or("");
+            self.args.push(String::from(s));
+            self
+        }
+        pub fn args<I, S>(&mut self, args: I) -> &mut Command
+        where
+            I: crate::iter::IntoIterator<Item = S>,
+            S: crate::convert::AsRef<crate::ffi::OsStr>,
+        {
+            for a in args {
+                self.arg(a);
+            }
+            self
+        }
+        pub fn env<K: crate::convert::AsRef<crate::ffi::OsStr>, V: crate::convert::AsRef<crate::ffi::OsStr>>(&mut self, k: K, v: V) -> &mut Command {
+            let ks = <K as crate::convert::AsRef<crate::ffi::OsStr>>::as_ref(&k).to_str().unwrap_or("");
+            let vs = <V as crate::convert::AsRef<crate::ffi::OsStr>>::as_ref(&v).to_str().unwrap_or("");
+            self.envs.push((String::from(ks), String::from(vs)));
+            self
+        }
+        pub fn current_dir<P: crate::convert::AsRef<crate::path::Path>>(&mut self, dir: P) -> &mut Command {
+            let s = <P as crate::convert::AsRef<crate::path::Path>>::as_ref(&dir).to_str().unwrap_or("");
+            self.cwd = crate::option::Option::Some(String::from(s));
+            self
+        }
+        pub fn stdin(&mut self, cfg: Stdio) -> &mut Command { self.stdin_cfg = cfg.mode; self }
+        pub fn stdout(&mut self, cfg: Stdio) -> &mut Command { self.stdout_cfg = cfg.mode; self }
+        pub fn stderr(&mut self, cfg: Stdio) -> &mut Command { self.stderr_cfg = cfg.mode; self }
+        fn spawn_inner(&mut self, in_pipe: i32, out_pipe: i32, err_pipe: i32, close_in: i32, close_out: i32, close_err: i32) -> IoResult<i32> {
+            let mut cstrings: Vec<CString> = Vec::new();
+            let prog_c = match CString::new(self.program.as_bytes()) {
+                Result::Ok(c) => c,
+                Result::Err(_) => return Result::Err(Error::from(ErrorKind::InvalidInput)),
+            };
+            cstrings.push(prog_c);
+            let mut i: usize = 0;
+            while i < self.args.len() {
+                let ac = match CString::new(self.args[i].as_bytes()) {
+                    Result::Ok(c) => c,
+                    Result::Err(_) => return Result::Err(Error::from(ErrorKind::InvalidInput)),
+                };
+                cstrings.push(ac);
+                i += 1;
+            }
+            let mut env_cs: Vec<(CString, CString)> = Vec::new();
+            let mut ei: usize = 0;
+            while ei < self.envs.len() {
+                let kc = match CString::new(self.envs[ei].0.as_bytes()) {
+                    Result::Ok(c) => c,
+                    Result::Err(_) => return Result::Err(Error::from(ErrorKind::InvalidInput)),
+                };
+                let vc = match CString::new(self.envs[ei].1.as_bytes()) {
+                    Result::Ok(c) => c,
+                    Result::Err(_) => return Result::Err(Error::from(ErrorKind::InvalidInput)),
+                };
+                env_cs.push((kc, vc));
+                ei += 1;
+            }
+            let cwd_c: crate::option::Option<CString> = match &self.cwd {
+                crate::option::Option::Some(d) => match CString::new(d.as_bytes()) {
+                    Result::Ok(c) => crate::option::Option::Some(c),
+                    Result::Err(_) => return Result::Err(Error::from(ErrorKind::InvalidInput)),
+                },
+                crate::option::Option::None => crate::option::Option::None,
+            };
+            let mut argv: Vec<*const i8> = Vec::new();
+            let mut ai: usize = 0;
+            while ai < cstrings.len() {
+                argv.push(cstrings[ai].as_ptr());
+                ai += 1;
+            }
+            argv.push(0 as *const i8);
+            let pid = unsafe { fork() };
+            if pid < 0 {
+                return Result::Err(Error::from(ErrorKind::Other));
+            }
+            if pid == 0 {
+                unsafe {
+                    if close_in >= 0 { let _ = close(close_in); }
+                    if close_out >= 0 { let _ = close(close_out); }
+                    if close_err >= 0 { let _ = close(close_err); }
+                    if in_pipe >= 0 {
+                        let _ = dup2(in_pipe, 0);
+                        let _ = close(in_pipe);
+                    } else if self.stdin_cfg == 2 {
+                        let dn = open(b"/dev/null\0".as_ptr() as *const i8, 0);
+                        if dn >= 0 { let _ = dup2(dn, 0); let _ = close(dn); }
+                    }
+                    if out_pipe >= 0 {
+                        let _ = dup2(out_pipe, 1);
+                        let _ = close(out_pipe);
+                    } else if self.stdout_cfg == 2 {
+                        let dn = open(b"/dev/null\0".as_ptr() as *const i8, 1);
+                        if dn >= 0 { let _ = dup2(dn, 1); let _ = close(dn); }
+                    }
+                    if err_pipe >= 0 {
+                        let _ = dup2(err_pipe, 2);
+                        let _ = close(err_pipe);
+                    } else if self.stderr_cfg == 2 {
+                        let dn = open(b"/dev/null\0".as_ptr() as *const i8, 1);
+                        if dn >= 0 { let _ = dup2(dn, 2); let _ = close(dn); }
+                    }
+                    let mut j: usize = 0;
+                    while j < env_cs.len() {
+                        let _ = setenv(env_cs[j].0.as_ptr(), env_cs[j].1.as_ptr(), 1);
+                        j += 1;
+                    }
+                    if let crate::option::Option::Some(ref cd) = cwd_c {
+                        let _ = chdir(cd.as_ptr());
+                    }
+                    let _ = execvp(argv[0], argv.as_ptr());
+                    _exit(127);
+                }
+            }
+            Result::Ok(pid)
+        }
+        pub fn status(&mut self) -> IoResult<ExitStatus> {
+            let mut child = self.spawn()?;
+            child.wait()
+        }
+        pub fn spawn(&mut self) -> IoResult<Child> {
+            let mut in_fds: [i32; 2] = [-1, -1];
+            let mut out_fds: [i32; 2] = [-1, -1];
+            let mut err_fds: [i32; 2] = [-1, -1];
+            if self.stdin_cfg == 1 && unsafe { pipe(in_fds.as_mut_ptr()) } != 0 {
+                return Result::Err(Error::from(ErrorKind::Other));
+            }
+            if self.stdout_cfg == 1 && unsafe { pipe(out_fds.as_mut_ptr()) } != 0 {
+                unsafe {
+                    if in_fds[0] >= 0 { let _ = close(in_fds[0]); }
+                    if in_fds[1] >= 0 { let _ = close(in_fds[1]); }
+                }
+                return Result::Err(Error::from(ErrorKind::Other));
+            }
+            if self.stderr_cfg == 1 && unsafe { pipe(err_fds.as_mut_ptr()) } != 0 {
+                unsafe {
+                    if in_fds[0] >= 0 { let _ = close(in_fds[0]); }
+                    if in_fds[1] >= 0 { let _ = close(in_fds[1]); }
+                    if out_fds[0] >= 0 { let _ = close(out_fds[0]); }
+                    if out_fds[1] >= 0 { let _ = close(out_fds[1]); }
+                }
+                return Result::Err(Error::from(ErrorKind::Other));
+            }
+            let pid = match self.spawn_inner(in_fds[0], out_fds[1], err_fds[1], in_fds[1], out_fds[0], err_fds[0]) {
+                Result::Ok(p) => p,
+                Result::Err(e) => {
+                    unsafe {
+                        if in_fds[0] >= 0 { let _ = close(in_fds[0]); }
+                        if in_fds[1] >= 0 { let _ = close(in_fds[1]); }
+                        if out_fds[0] >= 0 { let _ = close(out_fds[0]); }
+                        if out_fds[1] >= 0 { let _ = close(out_fds[1]); }
+                        if err_fds[0] >= 0 { let _ = close(err_fds[0]); }
+                        if err_fds[1] >= 0 { let _ = close(err_fds[1]); }
+                    }
+                    return Result::Err(e);
+                }
+            };
+            unsafe {
+                if in_fds[0] >= 0 { let _ = close(in_fds[0]); }
+                if out_fds[1] >= 0 { let _ = close(out_fds[1]); }
+                if err_fds[1] >= 0 { let _ = close(err_fds[1]); }
+            }
+            Result::Ok(Child {
+                stdin: if in_fds[1] >= 0 { crate::option::Option::Some(ChildStdin { fd: in_fds[1] }) } else { crate::option::Option::None },
+                stdout: if out_fds[0] >= 0 { crate::option::Option::Some(ChildStdout { fd: out_fds[0] }) } else { crate::option::Option::None },
+                stderr: if err_fds[0] >= 0 { crate::option::Option::Some(ChildStderr { fd: err_fds[0] }) } else { crate::option::Option::None },
+                pid,
+                exited: crate::option::Option::None,
+            })
+        }
+        pub fn output(&mut self) -> IoResult<Output> {
+            let mut out_fds: [i32; 2] = [-1, -1];
+            let mut err_fds: [i32; 2] = [-1, -1];
+            if unsafe { pipe(out_fds.as_mut_ptr()) } != 0 {
+                return Result::Err(Error::from(ErrorKind::Other));
+            }
+            if unsafe { pipe(err_fds.as_mut_ptr()) } != 0 {
+                unsafe {
+                    let _ = close(out_fds[0]);
+                    let _ = close(out_fds[1]);
+                }
+                return Result::Err(Error::from(ErrorKind::Other));
+            }
+            let pid = match self.spawn_inner(-1, out_fds[1], err_fds[1], -1, out_fds[0], err_fds[0]) {
+                Result::Ok(p) => p,
+                Result::Err(e) => {
+                    unsafe {
+                        let _ = close(out_fds[0]);
+                        let _ = close(out_fds[1]);
+                        let _ = close(err_fds[0]);
+                        let _ = close(err_fds[1]);
+                    }
+                    return Result::Err(e);
+                }
+            };
+            unsafe {
+                let _ = close(out_fds[1]);
+                let _ = close(err_fds[1]);
+            }
+            let stdout = read_fd_all(out_fds[0]);
+            let stderr = read_fd_all(err_fds[0]);
+            unsafe {
+                let _ = close(out_fds[0]);
+                let _ = close(err_fds[0]);
+            }
+            let mut raw: i32 = 0;
+            let _ = unsafe { waitpid(pid, &mut raw, 0) };
+            Result::Ok(Output { status: ExitStatus { raw }, stdout, stderr })
+        }
+    }
+}
+
+pub mod any {
+    #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+    pub struct TypeId {
+        pub __id: u64,
+    }
+
+    impl TypeId {
+        pub fn of<T>() -> TypeId {
+            TypeId { __id: 0 }
+        }
+    }
+
+    pub trait Any {
+        fn type_id(&self) -> TypeId;
+    }
+
+    impl<T> Any for T {
+        fn type_id(&self) -> TypeId {
+            TypeId::of::<T>()
+        }
+    }
+
+    pub const fn type_name<T>() -> &str {
+        ""
+    }
+
+    pub const fn type_name_of_val<T>(_val: &T) -> &str {
+        ""
+    }
+}
+
+pub mod thread {
+    use crate::option::Option;
+    use crate::result::Result;
+    use crate::string::String;
+    use crate::time::Duration;
+
+    extern "C" {
+        fn usleep(usec: u32) -> i32;
+    }
+
+    #[derive(Copy, Clone, PartialEq, Eq, Debug)]
+    pub struct AccessError;
+
+    pub struct LocalKey<T> {
+        pub __get: fn() -> *const T,
+    }
+
+    impl<T> LocalKey<T> {
+        pub fn with<F: FnOnce(&T) -> R, R>(&self, f: F) -> R {
+            unsafe { f(&*(self.__get)()) }
+        }
+        pub fn try_with<F: FnOnce(&T) -> R, R>(&self, f: F) -> Result<R, AccessError> {
+            Result::Ok(self.with(f))
+        }
+    }
+
+    impl<T> LocalKey<crate::cell::Cell<T>> {
+        pub fn get(&self) -> T {
+            self.with(|c| c.get())
+        }
+        pub fn set(&self, value: T) {
+            self.with(|c| c.set(value));
+        }
+        pub fn replace(&self, value: T) -> T {
+            self.with(|c| c.replace(value))
+        }
+        pub fn take(&self) -> T
+        where
+            T: crate::default::Default,
+        {
+            self.with(|c| c.take())
+        }
+    }
+
+    impl<T> LocalKey<crate::cell::RefCell<T>> {
+        pub fn with_borrow<F: FnOnce(&T) -> R, R>(&self, f: F) -> R {
+            self.with(|c| f(c.borrow()))
+        }
+        pub fn with_borrow_mut<F: FnOnce(&mut T) -> R, R>(&self, f: F) -> R {
+            self.with(|c| f(c.borrow_mut()))
+        }
+        pub fn replace(&self, value: T) -> T {
+            self.with(|c| c.replace(value))
+        }
+        pub fn take(&self) -> T
+        where
+            T: crate::default::Default,
+        {
+            self.with(|c| c.take())
+        }
+    }
+
+    #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
+    pub struct ThreadId(u64);
+
+    #[derive(Clone, Debug)]
+    pub struct Thread {
+        id: ThreadId,
+        name: Option<String>,
+    }
+    impl Thread {
+        pub fn id(&self) -> ThreadId { self.id }
+        pub fn name(&self) -> Option<&str> {
+            match &self.name {
+                Option::Some(s) => Option::Some(s.as_str()),
+                Option::None => Option::None,
+            }
+        }
+        pub fn unpark(&self) {}
+    }
+
+    pub struct JoinHandle<T> {
+        val: Option<T>,
+    }
+    impl<T> JoinHandle<T> {
+        pub fn join(mut self) -> Result<T, crate::boxed::Box<dyn crate::any::Any>> {
+            Result::Ok(self.val.take().unwrap())
+        }
+        pub fn is_finished(&self) -> bool { true }
+        pub fn thread(&self) -> Thread { current() }
+    }
+
+    pub fn spawn<F: FnOnce() -> T, T>(f: F) -> JoinHandle<T> {
+        JoinHandle { val: Option::Some(f()) }
+    }
+
+    pub struct Builder {
+        name: Option<String>,
+    }
+    impl Builder {
+        pub fn new() -> Builder { Builder { name: Option::None } }
+        pub fn name(mut self, name: String) -> Builder { self.name = Option::Some(name); self }
+        pub fn stack_size(self, _size: usize) -> Builder { self }
+        pub fn spawn<F: FnOnce() -> T, T>(self, f: F) -> crate::io::Result<JoinHandle<T>> {
+            Result::Ok(spawn(f))
+        }
+    }
+
+    pub fn current() -> Thread {
+        Thread { id: ThreadId(1), name: Option::Some(String::from("main")) }
+    }
+    pub fn panicking() -> bool { false }
+    pub fn yield_now() {}
+    pub fn park() {}
+    pub fn sleep(dur: Duration) {
+        let us = (dur.as_secs() * 1_000_000) + ((dur.subsec_nanos() / 1_000) as u64);
+        if us > 0 {
+            let clamped = if us > (u32::MAX as u64) { u32::MAX } else { us as u32 };
+            unsafe { let _ = usleep(clamped); }
+        }
+    }
+    pub fn sleep_ms(ms: u32) {
+        sleep(Duration::from_millis(ms as u64));
+    }
+}
+
+pub mod panic {
+    pub trait UnwindSafe {}
+    pub trait RefUnwindSafe {}
+    impl<T> UnwindSafe for T {}
+    impl<T> RefUnwindSafe for T {}
+
+    #[derive(Copy, Clone, Default, Debug)]
+    pub struct AssertUnwindSafe<T>(pub T);
+
+    impl<T> crate::ops::Deref for AssertUnwindSafe<T> {
+        type Target = T;
+        fn deref(&self) -> &T { &self.0 }
+    }
+    impl<T> crate::ops::DerefMut for AssertUnwindSafe<T> {
+        fn deref_mut(&mut self) -> &mut T { &mut self.0 }
+    }
+
+    #[derive(Copy, Clone, PartialEq, Eq, Debug)]
+    pub struct Location {
+        file_: &str,
+        line_: u32,
+        col_: u32,
+    }
+    impl Location {
+        pub const fn caller() -> &Location {
+            static LOC: Location = Location { file_: "<unknown>", line_: 0, col_: 0 };
+            &LOC
+        }
+        pub const fn file(&self) -> &str { self.file_ }
+        pub const fn line(&self) -> u32 { self.line_ }
+        pub const fn column(&self) -> u32 { self.col_ }
+    }
+    impl crate::fmt::Display for Location {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            write!(f, "{}:{}:{}", self.file_, self.line_, self.col_)
+        }
+    }
+
+    pub fn catch_unwind<F: FnOnce() -> R, R>(f: F) -> crate::result::Result<R, crate::boxed::Box<dyn crate::any::Any>> {
+        crate::result::Result::Ok(f())
+    }
+    pub fn resume_unwind(_payload: crate::boxed::Box<dyn crate::any::Any>) -> ! {
+        panic!("resume_unwind")
+    }
+    pub fn panic_any<M>(_msg: M) -> ! {
+        panic!("panic_any")
+    }
+    pub fn set_hook<F>(_hook: F) {}
+    pub fn take_hook() {}
+}
+
+pub mod net {
+    #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+    pub struct Ipv4Addr {
+        octets: [u8; 4],
+    }
+    impl Ipv4Addr {
+        pub const LOCALHOST: Ipv4Addr = Ipv4Addr { octets: [127, 0, 0, 1] };
+        pub const UNSPECIFIED: Ipv4Addr = Ipv4Addr { octets: [0, 0, 0, 0] };
+        pub const BROADCAST: Ipv4Addr = Ipv4Addr { octets: [255, 255, 255, 255] };
+        pub const fn new(a: u8, b: u8, c: u8, d: u8) -> Ipv4Addr { Ipv4Addr { octets: [a, b, c, d] } }
+        pub const fn octets(&self) -> [u8; 4] { self.octets }
+        pub const fn is_loopback(&self) -> bool { self.octets[0] == 127 }
+        pub const fn is_unspecified(&self) -> bool {
+            self.octets[0] == 0 && self.octets[1] == 0 && self.octets[2] == 0 && self.octets[3] == 0
+        }
+    }
+    impl crate::fmt::Display for Ipv4Addr {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            write!(f, "{}.{}.{}.{}", self.octets[0], self.octets[1], self.octets[2], self.octets[3])
+        }
+    }
+
+    #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+    pub struct Ipv6Addr {
+        octets: [u8; 16],
+    }
+    impl Ipv6Addr {
+        pub const LOCALHOST: Ipv6Addr = Ipv6Addr { octets: [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1] };
+        pub const UNSPECIFIED: Ipv6Addr = Ipv6Addr { octets: [0; 16] };
+        pub const fn new(a: u16, b: u16, c: u16, d: u16, e: u16, f: u16, g: u16, h: u16) -> Ipv6Addr {
+            Ipv6Addr {
+                octets: [
+                    (a >> 8) as u8, a as u8, (b >> 8) as u8, b as u8,
+                    (c >> 8) as u8, c as u8, (d >> 8) as u8, d as u8,
+                    (e >> 8) as u8, e as u8, (f >> 8) as u8, f as u8,
+                    (g >> 8) as u8, g as u8, (h >> 8) as u8, h as u8,
+                ],
+            }
+        }
+        pub const fn octets(&self) -> [u8; 16] { self.octets }
+        pub const fn segments(&self) -> [u16; 8] {
+            [
+                ((self.octets[0] as u16) << 8) | (self.octets[1] as u16),
+                ((self.octets[2] as u16) << 8) | (self.octets[3] as u16),
+                ((self.octets[4] as u16) << 8) | (self.octets[5] as u16),
+                ((self.octets[6] as u16) << 8) | (self.octets[7] as u16),
+                ((self.octets[8] as u16) << 8) | (self.octets[9] as u16),
+                ((self.octets[10] as u16) << 8) | (self.octets[11] as u16),
+                ((self.octets[12] as u16) << 8) | (self.octets[13] as u16),
+                ((self.octets[14] as u16) << 8) | (self.octets[15] as u16),
+            ]
+        }
+    }
+
+    #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+    pub enum IpAddr {
+        V4(Ipv4Addr),
+        V6(Ipv6Addr),
+    }
+    impl IpAddr {
+        pub const fn is_ipv4(&self) -> bool { matches!(self, IpAddr::V4(_)) }
+        pub const fn is_ipv6(&self) -> bool { matches!(self, IpAddr::V6(_)) }
+    }
+
+    #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+    pub struct SocketAddrV4 {
+        ip: Ipv4Addr,
+        port: u16,
+    }
+    impl SocketAddrV4 {
+        pub const fn new(ip: Ipv4Addr, port: u16) -> SocketAddrV4 { SocketAddrV4 { ip, port } }
+        pub const fn ip(&self) -> &Ipv4Addr { &self.ip }
+        pub const fn port(&self) -> u16 { self.port }
+    }
+
+    #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+    pub struct SocketAddrV6 {
+        ip: Ipv6Addr,
+        port: u16,
+        flowinfo: u32,
+        scope_id: u32,
+    }
+    impl SocketAddrV6 {
+        pub const fn new(ip: Ipv6Addr, port: u16, flowinfo: u32, scope_id: u32) -> SocketAddrV6 {
+            SocketAddrV6 { ip, port, flowinfo, scope_id }
+        }
+        pub const fn ip(&self) -> &Ipv6Addr { &self.ip }
+        pub const fn port(&self) -> u16 { self.port }
+        pub const fn flowinfo(&self) -> u32 { self.flowinfo }
+        pub const fn scope_id(&self) -> u32 { self.scope_id }
+    }
+
+    #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+    pub enum SocketAddr {
+        V4(SocketAddrV4),
+        V6(SocketAddrV6),
+    }
+    impl SocketAddr {
+        pub const fn new(ip: IpAddr, port: u16) -> SocketAddr {
+            match ip {
+                IpAddr::V4(v4) => SocketAddr::V4(SocketAddrV4::new(v4, port)),
+                IpAddr::V6(v6) => SocketAddr::V6(SocketAddrV6::new(v6, port, 0, 0)),
+            }
+        }
+        pub const fn port(&self) -> u16 {
+            match self {
+                SocketAddr::V4(a) => a.port(),
+                SocketAddr::V6(a) => a.port(),
+            }
+        }
+    }
+}
+

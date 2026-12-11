@@ -4,7 +4,7 @@
 use crate::rust::{CompileOptions, compile_source_with_options};
 use crate::{NativeOptions, OutputKind, Target, Vm, emit_native_with_options};
 
-use super::{expect_compile_err, format_errors, run_rust_both};
+use super::{expect_compile_err, format_errors, run_rust_both, with_large_stack};
 
 #[test]
 fn arithmetic_loops_and_labeled_breaks() {
@@ -567,19 +567,21 @@ fn main() -> i32 {
     val()
 }
 "#;
-    let opts = CompileOptions::default().with_cfg_flag("my_flag");
-    let prog = compile_source_with_options(src, &opts).unwrap_or_else(|e| {
-        panic!("{}", format_errors(src, &e));
-    });
-    assert_eq!(Vm::new(prog).run().unwrap(), 42);
+    with_large_stack(move || {
+        let opts = CompileOptions::default().with_cfg_flag("my_flag");
+        let prog = compile_source_with_options(src, &opts).unwrap_or_else(|e| {
+            panic!("{}", format_errors(src, &e));
+        });
+        assert_eq!(Vm::new(prog).run().unwrap(), 42);
 
-    let test_opts = CompileOptions::default()
-        .with_cfg_flag("my_flag")
-        .with_test_mode(true);
-    let test_prog = compile_source_with_options(src, &test_opts).unwrap_or_else(|e| {
-        panic!("{}", format_errors(src, &e));
+        let test_opts = CompileOptions::default()
+            .with_cfg_flag("my_flag")
+            .with_test_mode(true);
+        let test_prog = compile_source_with_options(src, &test_opts).unwrap_or_else(|e| {
+            panic!("{}", format_errors(src, &e));
+        });
+        assert_eq!(Vm::new(test_prog).run().unwrap(), 0);
     });
-    assert_eq!(Vm::new(test_prog).run().unwrap(), 0);
 }
 
 #[test]
@@ -603,25 +605,27 @@ fn main() -> i32 {
     eval_op(0, 20, 22)
 }
 "#;
-    for target in [
-        Target::LinuxX64,
-        Target::LinuxAarch64,
-        Target::MacOSAarch64,
-        Target::WindowsX64,
-        Target::WindowsAarch64,
-    ] {
-        let opts = CompileOptions::default().with_target(target);
-        let prog = compile_source_with_options(src, &opts).unwrap_or_else(|e| {
-            panic!("compile failed for {target:?}:\n{}", format_errors(src, &e));
-        });
-        let mut nopts = NativeOptions::new().with_optimize();
-        nopts.output_kind = OutputKind::Relocatable;
-        nopts.verify_ssa = true;
-        let obj = emit_native_with_options(&prog, target, nopts)
-            .unwrap_or_else(|e| panic!("emit_native failed for {target:?}: {e}"));
-        assert!(
-            obj.starts_with(b"\x7fELF"),
-            "expected ELF relocatable object for {target:?}"
-        );
-    }
+    with_large_stack(move || {
+        for target in [
+            Target::LinuxX64,
+            Target::LinuxAarch64,
+            Target::MacOSAarch64,
+            Target::WindowsX64,
+            Target::WindowsAarch64,
+        ] {
+            let opts = CompileOptions::default().with_target(target);
+            let prog = compile_source_with_options(src, &opts).unwrap_or_else(|e| {
+                panic!("compile failed for {target:?}:\n{}", format_errors(src, &e));
+            });
+            let mut nopts = NativeOptions::new().with_optimize();
+            nopts.output_kind = OutputKind::Relocatable;
+            nopts.verify_ssa = true;
+            let obj = emit_native_with_options(&prog, target, nopts)
+                .unwrap_or_else(|e| panic!("emit_native failed for {target:?}: {e}"));
+            assert!(
+                obj.starts_with(b"\x7fELF"),
+                "expected ELF relocatable object for {target:?}"
+            );
+        }
+    });
 }

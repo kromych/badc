@@ -4,7 +4,7 @@
 use crate::rust::{CompileOptions, compile_source_with_options};
 use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
 
-use super::{expect_compile_err, format_errors, run_rust_both};
+use super::{expect_compile_err, format_errors, run_rust_both, with_large_stack};
 
 #[test]
 fn generic_functions_inference_turbofish_and_fn_ptrs() {
@@ -653,25 +653,27 @@ fn main() -> i32 {
     compute(18)
 }
 "#;
-    for target in [
-        Target::LinuxX64,
-        Target::LinuxAarch64,
-        Target::MacOSAarch64,
-        Target::WindowsX64,
-        Target::WindowsAarch64,
-    ] {
-        let opts = CompileOptions::default().with_target(target);
-        let prog = compile_source_with_options(src, &opts).unwrap_or_else(|e| {
-            panic!("compile failed for {target:?}:\n{}", format_errors(src, &e));
-        });
-        let mut nopts = NativeOptions::new().with_optimize();
-        nopts.output_kind = OutputKind::Relocatable;
-        nopts.verify_ssa = true;
-        let obj = emit_native_with_options(&prog, target, nopts)
-            .unwrap_or_else(|e| panic!("emit_native failed for {target:?}: {e}"));
-        assert!(
-            obj.starts_with(b"\x7fELF"),
-            "expected ELF relocatable object for {target:?}"
-        );
-    }
+    with_large_stack(move || {
+        for target in [
+            Target::LinuxX64,
+            Target::LinuxAarch64,
+            Target::MacOSAarch64,
+            Target::WindowsX64,
+            Target::WindowsAarch64,
+        ] {
+            let opts = CompileOptions::default().with_target(target);
+            let prog = compile_source_with_options(src, &opts).unwrap_or_else(|e| {
+                panic!("compile failed for {target:?}:\n{}", format_errors(src, &e));
+            });
+            let mut nopts = NativeOptions::new().with_optimize();
+            nopts.output_kind = OutputKind::Relocatable;
+            nopts.verify_ssa = true;
+            let obj = emit_native_with_options(&prog, target, nopts)
+                .unwrap_or_else(|e| panic!("emit_native failed for {target:?}: {e}"));
+            assert!(
+                obj.starts_with(b"\x7fELF"),
+                "expected ELF relocatable object for {target:?}"
+            );
+        }
+    });
 }

@@ -2878,6 +2878,8 @@ impl Sema {
             (ComptimeVal::Int(x), ComptimeVal::Float(y)) => (*x as f64) == *y,
             (ComptimeVal::Float(x), ComptimeVal::Int(y)) => *x == (*y as f64),
             (ComptimeVal::Error(x), ComptimeVal::Error(y)) => x == y,
+            (ComptimeVal::Error(x), ComptimeVal::ErrorUnion(r))
+            | (ComptimeVal::ErrorUnion(r), ComptimeVal::Error(x)) => r.as_ref().err() == Some(x),
             (ComptimeVal::Null, ComptimeVal::Null) => true,
             (ComptimeVal::Optional(None), ComptimeVal::Null)
             | (ComptimeVal::Null, ComptimeVal::Optional(None)) => true,

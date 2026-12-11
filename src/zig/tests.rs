@@ -6968,3 +6968,29 @@ pub fn main() u8 {
         3,
     );
 }
+
+#[test]
+fn an_error_union_equals_an_error_it_holds() {
+    run_zig_both(
+        r#"
+fn errorable(x: bool) anyerror!i32 {
+    if (x) return 3;
+    return error.Failure;
+}
+pub fn main() u8 {
+    var t = false;
+    _ = &t;
+    var r: u8 = 0;
+    if (error.Failure == errorable(t)) r += 1;
+    if (errorable(t) == error.Failure) r += 2;
+    if (errorable(!t) == error.Failure) r += 100;
+    if (errorable(!t) != error.Failure) r += 32;
+    if (comptime (error.Failure == errorable(false))) r += 4;
+    if (comptime (errorable(false) == error.Failure)) r += 8;
+    if (comptime (errorable(true) != error.Failure)) r += 16;
+    return r;
+}
+"#,
+        63,
+    );
+}

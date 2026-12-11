@@ -3062,6 +3062,9 @@ impl<'a> FnAnalyzer<'a> {
             let lv = self.check_expr(lhs_expr, None);
             let rt = match self.sema.types.get(lv.ty) {
                 TypeKind::Union(u) => u.tag_ty.or(Some(lv.ty)),
+                TypeKind::ErrorUnion { err, .. } if matches!(op, BinaryOp::Eq | BinaryOp::Ne) => {
+                    Some(*err)
+                }
                 _ => Some(lv.ty),
             };
             let rv = self.check_expr(rhs_expr, rt);
@@ -3089,6 +3092,10 @@ impl<'a> FnAnalyzer<'a> {
                 Some(TypeId::USIZE)
             } else if is_cmp && self.sema.types.int_info(lv.ty).is_some() {
                 None
+            } else if let TypeKind::ErrorUnion { err, .. } = self.sema.types.get(lv.ty)
+                && is_cmp
+            {
+                Some(*err)
             } else {
                 Some(lv.ty)
             };
@@ -3116,6 +3123,54 @@ impl<'a> FnAnalyzer<'a> {
                     span,
                 };
             }
+        }
+
+        // An error union equals an error when it holds it: its error code, 0
+        // for a payload, is the error's.
+        let is_eu =
+            |s: &Self, t: TypeId| matches!(s.sema.types.get(t), TypeKind::ErrorUnion { .. });
+        let is_set = |s: &Self, t: TypeId| {
+            matches!(
+                s.sema.types.get(t),
+                TypeKind::ErrorSet(_) | TypeKind::AnyError
+            )
+        };
+        if matches!(op, BinaryOp::Eq | BinaryOp::Ne)
+            && (is_eu(self, l.ty) && is_set(self, r.ty) || is_set(self, l.ty) && is_eu(self, r.ty))
+        {
+            let code = |e: HirExpr, s: &Self| {
+                let e = match s.sema.types.get(e.ty) {
+                    TypeKind::ErrorUnion { err, .. } => HirExpr {
+                        ty: *err,
+                        kind: HirExprKind::ErrorUnionCode(Box::new(e)),
+                        span,
+                    },
+                    _ => e,
+                };
+                HirExpr {
+                    kind: HirExprKind::Cast {
+                        kind: HirCastKind::IntToInt,
+                        operand: Box::new(e),
+                    },
+                    ty: TypeId::U16,
+                    span,
+                }
+            };
+            let (lc, rc) = (code(l, self), code(r, self));
+            let hop = if op == BinaryOp::Eq {
+                HirBinOp::Eq
+            } else {
+                HirBinOp::Ne
+            };
+            return HirExpr {
+                kind: HirExprKind::Binary {
+                    op: hop,
+                    lhs: Box::new(lc),
+                    rhs: Box::new(rc),
+                },
+                ty: TypeId::BOOL,
+                span,
+            };
         }
 
         // Optional == null or null == Optional

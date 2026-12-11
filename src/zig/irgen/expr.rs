@@ -2356,9 +2356,18 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 self.copy_val_to_addr(ov, addr, src_ty);
                 self.load_val_from_addr(addr, dst_ty)
             }
-            HirCastKind::IntToInt | HirCastKind::Truncate | HirCastKind::IntCast => {
-                if kind == HirCastKind::IntCast && self.safety && constant.is_none() {
-                    self.check_int_fits(ov, src_ty, dst_ty);
+            HirCastKind::IntToInt
+            | HirCastKind::Truncate
+            | HirCastKind::IntCast
+            | HirCastKind::EnumFromInt => {
+                match kind {
+                    _ if !self.safety || constant.is_some() => {}
+                    HirCastKind::IntCast => {
+                        let msg = "integer does not fit in destination type";
+                        self.check_int_fits(ov, src_ty, dst_ty, msg);
+                    }
+                    HirCastKind::EnumFromInt => self.check_enum_value(ov, src_ty, dst_ty),
+                    _ => {}
                 }
                 // Preserve full 128-bit precision if operand is a constant `HirExprKind::Int(v)`.
                 if let Some(raw_v) = constant
@@ -2798,9 +2807,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         self.check_or_panic(null, "attempt to use null value");
     }
 
-    /// Panics unless the integer `ov` of `src_ty` has a value `dst_ty`
-    /// holds.
-    fn check_int_fits(&mut self, ov: IrVal, src_ty: TypeId, dst_ty: TypeId) {
+    /// Panics with `msg` unless the integer `ov` of `src_ty` has a value
+    /// `dst_ty` holds.
+    fn check_int_fits(&mut self, ov: IrVal, src_ty: TypeId, dst_ty: TypeId, msg: &str) {
         let (Some((ss, sb)), Some((ds, db))) =
             (self.types().int_info(src_ty), self.types().int_info(dst_ty))
         else {
@@ -2859,7 +2868,42 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             }
         };
         let out = self.b.binop_imm(BinOp::Eq, fits, 0);
-        self.check_or_panic(out, "integer does not fit in destination type");
+        self.check_or_panic(out, msg);
+    }
+
+    /// Panics unless the integer `ov` of `src_ty` is a value of the enum
+    /// `enum_ty`: one its tag type holds and, unless the enum is
+    /// non-exhaustive, the value of one of its fields.
+    fn check_enum_value(&mut self, ov: IrVal, src_ty: TypeId, enum_ty: TypeId) {
+        let TypeKind::Enum(e) = self.types().get(enum_ty).clone() else {
+            return;
+        };
+        let msg = "invalid enum value";
+        self.check_int_fits(ov, src_ty, e.backing_ty, msg);
+        let wide = |t: TypeId| self.types().int_info(t).is_none_or(|(_, b)| b > 64);
+        if e.non_exhaustive || wide(src_ty) || wide(e.backing_ty) {
+            return;
+        }
+        let v = self.as_scalar(ov, src_ty);
+        let mut values: Vec<i128> = e.fields.iter().map(|f| f.value).collect();
+        values.sort_unstable();
+        values.dedup();
+        let named = match (values.first(), values.last()) {
+            (Some(&lo), Some(&hi)) if hi - lo + 1 == values.len() as i128 => {
+                let off = self.b.binop_imm(BinOp::Sub, v, lo as i64);
+                self.b.binop_imm(BinOp::Ule, off, (hi - lo) as i64)
+            }
+            _ => {
+                let mut any = self.b.imm(0);
+                for value in values {
+                    let eq = self.b.binop_imm(BinOp::Eq, v, value as i64);
+                    any = self.b.binop(BinOp::Or, any, eq);
+                }
+                any
+            }
+        };
+        let out = self.b.binop_imm(BinOp::Eq, named, 0);
+        self.check_or_panic(out, msg);
     }
 
     /// Panics unless the binary64 `fv` truncates to an integer of `bits`
@@ -3322,13 +3366,33 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 let (dst_ptr, dst_len) = self.extract_ptr_and_len(dst_v, args[0].ty);
                 let (src_ptr, src_len) = self.extract_ptr_and_len(src_v, args[1].ty);
                 let elem_ty = self.types().memory_elem(args[0].ty).unwrap_or(TypeId::U8);
-                let esz = self.types().size_of(elem_ty).max(1) as i64;
+                let esz = self.types().size_of(elem_ty) as i64;
+                if let (Some(d), Some(s)) = (dst_len, src_len)
+                    && self.safety
+                {
+                    let differs = self.b.binop(BinOp::Ne, d, s);
+                    let msg = "source and destination arguments have non-equal lengths";
+                    self.check_or_panic(differs, msg);
+                }
                 let count = src_len.or(dst_len).unwrap_or_else(|| self.b.imm(0));
                 let nbytes = if esz == 1 {
                     count
                 } else {
                     self.b.binop_imm(BinOp::Mul, count, esz)
                 };
+                // Zero-bit elements occupy no memory: there is nothing to copy.
+                if esz == 0 {
+                    return IrVal::Void;
+                }
+                if op == HirBuiltinOp::Memcpy && self.safety {
+                    let dst_end = self.b.binop(BinOp::Add, dst_ptr, nbytes);
+                    let src_end = self.b.binop(BinOp::Add, src_ptr, nbytes);
+                    let before = self.b.binop(BinOp::Ule, src_end, dst_ptr);
+                    let after = self.b.binop(BinOp::Ule, dst_end, src_ptr);
+                    let apart = self.b.binop(BinOp::Or, before, after);
+                    let alias = self.b.binop_imm(BinOp::Eq, apart, 0);
+                    self.check_or_panic(alias, "@memcpy arguments alias");
+                }
                 let bidx = self.m.ensure_c_binding(if op == HirBuiltinOp::Memmove {
                     "memmove"
                 } else {
@@ -3406,6 +3470,20 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     });
                     if let Some(&len) = v.get(3) {
                         self.check_index(v[2], len, true);
+                    }
+                }
+                IrVal::Void
+            }
+            HirBuiltinOp::CheckForLens => {
+                if self.safety {
+                    let v = self.lower_expr(&args[0]);
+                    let first = self.as_scalar(v, args[0].ty);
+                    for a in &args[1..] {
+                        let v = self.lower_expr(a);
+                        let len = self.as_scalar(v, a.ty);
+                        let differs = self.b.binop(BinOp::Ne, first, len);
+                        let msg = "for loop over objects with non-equal lengths";
+                        self.check_or_panic(differs, msg);
                     }
                 }
                 IrVal::Void

@@ -211,6 +211,8 @@ pub enum HirCastKind {
     IntToInt,
     /// `@intCast`: `IntToInt` the safe modes check.
     IntCast,
+    /// `@enumFromInt` of an enum: `IntToInt` the safe modes check.
+    EnumFromInt,
     Truncate,
     IntToFloat,
     FloatToInt,
@@ -298,6 +300,9 @@ pub enum HirBuiltinOp {
     /// the result's sentinel, and the length with the operand's sentinel
     /// when it has one.
     CheckSlice,
+    /// The safe modes' check that a `for` loop's operands, each given by
+    /// its length, have the first one's.
+    CheckForLens,
     /// The address the current function returns to.
     ReturnAddress,
     ErrorName,

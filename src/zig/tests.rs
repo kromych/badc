@@ -2199,6 +2199,63 @@ fn safe_modes_check_shifts() {
     }
 }
 
+/// The safe modes panic on an `@enumFromInt` operand that is not a value
+/// of the enum, on `for` operands of unequal lengths, and on `@memcpy`
+/// arguments of unequal lengths or that overlap.
+#[test]
+fn safe_modes_check_enums_for_lengths_and_memcpy() {
+    let aborted = if cfg!(windows) { 3 } else { 134 };
+    let program = |body: &str| {
+        format!(
+            "const E = enum(u8) {{ a, b, c }};\nconst S = enum(i8) {{ x = -5, y = 7, z = 100 }};\nconst N = enum(u4) {{ p, q, _ }};\nfn f(a: []u8, b: []u8, n: usize, i: u8, j: i32, k: u16) u8 {{\n    _ = .{{ a, b, n, i, j, k }};\n{body}\n}}\npub fn main() u8 {{\n    var x: [4]u8 = .{{ 1, 2, 3, 4 }};\n    var y: [3]u8 = .{{ 5, 6, 7 }};\n    return f(&x, &y, 3, 2, -5, 300);\n}}\n"
+        )
+    };
+    let cases = [
+        ("    return @intFromEnum(@as(E, @enumFromInt(i)));", 2),
+        (
+            "    return @intFromEnum(@as(E, @enumFromInt(i + 1)));",
+            aborted,
+        ),
+        (
+            "    return @bitCast(@intFromEnum(@as(S, @enumFromInt(j))));",
+            251,
+        ),
+        (
+            "    return @bitCast(@intFromEnum(@as(S, @enumFromInt(j + 1))));",
+            aborted,
+        ),
+        ("    return @intFromEnum(@as(N, @enumFromInt(i + 10)));", 12),
+        ("    return @intFromEnum(@as(N, @enumFromInt(k)));", aborted),
+        (
+            "    var s: u8 = 0;\n    for (a, b) |p, q| s += p + q;\n    return s;",
+            aborted,
+        ),
+        (
+            "    var s: u8 = 0;\n    for (a[0..3], b) |p, q| s += p + q;\n    return s;",
+            24,
+        ),
+        (
+            "    var s: usize = 0;\n    for (a, 0..n) |_, q| s += q;\n    return @intCast(s);",
+            aborted,
+        ),
+        ("    @memcpy(a, b);\n    return a[0];", aborted),
+        ("    @memcpy(a[0..3], b);\n    return a[0];", 5),
+        ("    @memcpy(a[1..4], a[0..3]);\n    return a[3];", aborted),
+        ("    @memmove(a[1..4], a[0..3]);\n    return a[3];", 3),
+        (
+            "    var v: [3]void = @splat({});\n    const sv: []void = &v;\n    @memcpy(sv, sv);\n    return 4;",
+            4,
+        ),
+    ];
+    for (body, want) in cases {
+        assert_eq!(
+            vm_status_in(&program(body), BuildMode::Debug),
+            want,
+            "{body}"
+        );
+    }
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

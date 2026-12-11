@@ -6721,7 +6721,8 @@ impl<'a> FnAnalyzer<'a> {
         // Desugar runtime `for (in0, in1, ...) |c0, c1, ...| body` into a `While` loop over `__i: usize`
         let mut init_stmts = Vec::new();
         let mut sources = Vec::with_capacity(inputs.len());
-        let mut len_expr: Option<HirExpr> = None;
+        // The length of each operand that has one; the first is the loop's.
+        let mut lens: Vec<HirExpr> = Vec::new();
         let mut known = Vec::new();
 
         for (i, inp) in inputs.iter().enumerate() {
@@ -6754,25 +6755,23 @@ impl<'a> FnAnalyzer<'a> {
                             value: Some(e),
                             span,
                         });
-                        if len_expr.is_none() {
-                            len_expr = Some(HirExpr {
-                                kind: HirExprKind::Binary {
-                                    op: HirBinOp::Sub,
-                                    lhs: Box::new(HirExpr {
-                                        kind: HirExprKind::Local(el),
-                                        ty: TypeId::USIZE,
-                                        span,
-                                    }),
-                                    rhs: Box::new(HirExpr {
-                                        kind: HirExprKind::Local(sloc),
-                                        ty: TypeId::USIZE,
-                                        span,
-                                    }),
-                                },
-                                ty: TypeId::USIZE,
-                                span,
-                            });
-                        }
+                        lens.push(HirExpr {
+                            kind: HirExprKind::Binary {
+                                op: HirBinOp::Sub,
+                                lhs: Box::new(HirExpr {
+                                    kind: HirExprKind::Local(el),
+                                    ty: TypeId::USIZE,
+                                    span,
+                                }),
+                                rhs: Box::new(HirExpr {
+                                    kind: HirExprKind::Local(sloc),
+                                    ty: TypeId::USIZE,
+                                    span,
+                                }),
+                            },
+                            ty: TypeId::USIZE,
+                            span,
+                        });
                     }
                     sources.push(ForSrc::Range { start_loc: sloc });
                 }
@@ -6791,17 +6790,15 @@ impl<'a> FnAnalyzer<'a> {
                                 value: Some(v),
                                 span,
                             });
-                            if len_expr.is_none() {
-                                len_expr = Some(HirExpr {
-                                    kind: HirExprKind::SliceLen(Box::new(HirExpr {
-                                        kind: HirExprKind::Local(sloc),
-                                        ty: vty,
-                                        span,
-                                    })),
-                                    ty: TypeId::USIZE,
+                            lens.push(HirExpr {
+                                kind: HirExprKind::SliceLen(Box::new(HirExpr {
+                                    kind: HirExprKind::Local(sloc),
+                                    ty: vty,
                                     span,
-                                });
-                            }
+                                })),
+                                ty: TypeId::USIZE,
+                                span,
+                            });
                             sources.push(ForSrc::Indexed {
                                 loc: sloc,
                                 ty: vty,
@@ -6832,13 +6829,11 @@ impl<'a> FnAnalyzer<'a> {
                                     value: Some(v),
                                     span,
                                 });
-                                if len_expr.is_none() {
-                                    len_expr = Some(HirExpr {
-                                        kind: HirExprKind::Int(i128::from(a.len)),
-                                        ty: TypeId::USIZE,
-                                        span,
-                                    });
-                                }
+                                lens.push(HirExpr {
+                                    kind: HirExprKind::Int(i128::from(a.len)),
+                                    ty: TypeId::USIZE,
+                                    span,
+                                });
                                 sources.push(ForSrc::Indexed {
                                     loc: aloc,
                                     ty: vty,
@@ -6857,13 +6852,11 @@ impl<'a> FnAnalyzer<'a> {
                                 value: Some(v),
                                 span,
                             });
-                            if len_expr.is_none() {
-                                len_expr = Some(HirExpr {
-                                    kind: HirExprKind::Int(i128::from(vt.len)),
-                                    ty: TypeId::USIZE,
-                                    span,
-                                });
-                            }
+                            lens.push(HirExpr {
+                                kind: HirExprKind::Int(i128::from(vt.len)),
+                                ty: TypeId::USIZE,
+                                span,
+                            });
                             sources.push(ForSrc::Indexed {
                                 loc: vloc,
                                 ty: vty,
@@ -6885,13 +6878,11 @@ impl<'a> FnAnalyzer<'a> {
                                     }),
                                     span,
                                 });
-                                if len_expr.is_none() {
-                                    len_expr = Some(HirExpr {
-                                        kind: HirExprKind::Int(i128::from(a.len)),
-                                        ty: TypeId::USIZE,
-                                        span,
-                                    });
-                                }
+                                lens.push(HirExpr {
+                                    kind: HirExprKind::Int(i128::from(a.len)),
+                                    ty: TypeId::USIZE,
+                                    span,
+                                });
                                 sources.push(ForSrc::Indexed {
                                     loc: aloc,
                                     ty: pty,
@@ -6905,13 +6896,11 @@ impl<'a> FnAnalyzer<'a> {
                                     value: Some(v),
                                     span,
                                 });
-                                if len_expr.is_none() {
-                                    len_expr = Some(HirExpr {
-                                        kind: HirExprKind::Int(i128::from(a.len)),
-                                        ty: TypeId::USIZE,
-                                        span,
-                                    });
-                                }
+                                lens.push(HirExpr {
+                                    kind: HirExprKind::Int(i128::from(a.len)),
+                                    ty: TypeId::USIZE,
+                                    span,
+                                });
                                 sources.push(ForSrc::Indexed {
                                     loc: aloc,
                                     ty: vty,
@@ -6927,6 +6916,8 @@ impl<'a> FnAnalyzer<'a> {
                 }
             }
         }
+        let mut lens = lens.into_iter();
+        let len_expr = lens.next();
         if len_expr.is_none() && !inputs.is_empty() {
             self.sema.err(self.file, span, "unbounded for loop");
             return self.void_expr(span);
@@ -6971,6 +6962,22 @@ impl<'a> FnAnalyzer<'a> {
             })),
             span,
         });
+        let other_lens: Vec<HirExpr> = lens.collect();
+        if !other_lens.is_empty() {
+            let len = HirExpr {
+                kind: HirExprKind::Local(len_loc),
+                ty: TypeId::USIZE,
+                span,
+            };
+            init_stmts.push(HirStmt::Expr(HirExpr {
+                kind: HirExprKind::Builtin {
+                    op: HirBuiltinOp::CheckForLens,
+                    args: core::iter::once(len).chain(other_lens).collect(),
+                },
+                ty: TypeId::VOID,
+                span,
+            }));
+        }
 
         let lid = self.sema.fresh_label();
         let mut sc = Scope::new();
@@ -8925,10 +8932,10 @@ impl<'a> FnAnalyzer<'a> {
             "enumFromInt" | "fromBackingInt" => {
                 let dst = self.cast_dest(target_ty, true, true).unwrap_or(TypeId::I64);
                 let v = self.check_expr(args[0], None);
-                let kind = if matches!(self.sema.types.get(dst), TypeKind::Struct(_)) {
-                    HirCastKind::BitCast
-                } else {
-                    HirCastKind::IntToInt
+                let kind = match self.sema.types.get(dst) {
+                    TypeKind::Struct(_) => HirCastKind::BitCast,
+                    TypeKind::Enum(_) => HirCastKind::EnumFromInt,
+                    _ => HirCastKind::IntToInt,
                 };
                 HirExpr {
                     kind: HirExprKind::Cast {

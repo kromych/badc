@@ -1,0 +1,1461 @@
+//! Declarative `macro_rules!` definition, pattern matching, and transcription.
+
+use alloc::collections::BTreeMap;
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use super::diag::{Phase, RustError};
+use super::span::Span;
+use super::token::{Delim, FragGroup, Kw, Token, TokenKind};
+
+pub const MAX_MACRO_DEPTH: usize = 128;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FragSpec {
+    Ident,
+    Expr,
+    Ty,
+    Pat,
+    PatParam,
+    Stmt,
+    Block,
+    Item,
+    Literal,
+    Tt,
+    Path,
+    Vis,
+    Meta,
+    Lifetime,
+}
+
+impl FragSpec {
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "ident" => FragSpec::Ident,
+            "expr" | "expr_2021" => FragSpec::Expr,
+            "ty" => FragSpec::Ty,
+            "pat" => FragSpec::Pat,
+            "pat_param" => FragSpec::PatParam,
+            "stmt" => FragSpec::Stmt,
+            "block" => FragSpec::Block,
+            "item" => FragSpec::Item,
+            "literal" => FragSpec::Literal,
+            "tt" => FragSpec::Tt,
+            "path" => FragSpec::Path,
+            "vis" => FragSpec::Vis,
+            "meta" => FragSpec::Meta,
+            "lifetime" => FragSpec::Lifetime,
+            _ => return None,
+        })
+    }
+
+    pub fn group_tag(self) -> Option<FragGroup> {
+        match self {
+            FragSpec::Expr => Some(FragGroup::Expr),
+            FragSpec::Ty => Some(FragGroup::Ty),
+            FragSpec::Pat | FragSpec::PatParam => Some(FragGroup::Pat),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RepKind {
+    ZeroOrMore,
+    OneOrMore,
+    ZeroOrOne,
+}
+
+#[derive(Debug, Clone)]
+pub enum MatcherItem {
+    Token(TokenKind),
+    Group(Delim, Vec<MatcherItem>),
+    MetaVar {
+        name: String,
+        frag: FragSpec,
+    },
+    Repeat {
+        items: Vec<MatcherItem>,
+        sep: Option<TokenKind>,
+        kind: RepKind,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub enum TemplateItem {
+    Token(Token),
+    Group(Delim, Span, Vec<TemplateItem>),
+    MetaVar(String, TokenKind, Span),
+    Repeat {
+        items: Vec<TemplateItem>,
+        sep: Option<Token>,
+        kind: RepKind,
+        span: Span,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct MacroRule {
+    pub matcher: Vec<MatcherItem>,
+    pub template: Vec<TemplateItem>,
+}
+
+#[derive(Debug, Clone)]
+pub struct MacroDef {
+    pub name: String,
+    pub origin_crate: Option<String>,
+    pub local_inner_macros: bool,
+    pub rules: Vec<MacroRule>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+enum Binding {
+    Single { tokens: Vec<Token>, frag: FragSpec },
+    Seq(Vec<Binding>),
+}
+
+type Bindings = BTreeMap<String, Binding>;
+
+/// Parse the body of `macro_rules! name { rule1; rule2; ... }` from the tokens
+/// *inside* the outer delimiters.
+pub fn parse_macro_rules_body(
+    name: String,
+    tokens: &[Token],
+    span: Span,
+) -> Result<MacroDef, RustError> {
+    let mut rules = Vec::new();
+    let mut i = 0;
+    while i < tokens.len() {
+        let Some(open_delim) = tokens[i].kind.is_open_delim() else {
+            return Err(RustError::new(
+                Phase::Macro,
+                tokens[i].span,
+                format!(
+                    "expected macro rule matcher delimiter, found `{}`",
+                    tokens[i].kind.to_source_string()
+                ),
+            ));
+        };
+        let (m_slice, next_i) = slice_balanced(tokens, i, open_delim)?;
+        let matcher = parse_matcher(m_slice)?;
+        i = next_i;
+
+        if i >= tokens.len() || tokens[i].kind != TokenKind::FatArrow {
+            let sp = tokens.get(i).map_or(span, |t| t.span);
+            return Err(RustError::new(
+                Phase::Macro,
+                sp,
+                "expected `=>` after macro matcher",
+            ));
+        }
+        i += 1;
+
+        if i >= tokens.len() {
+            return Err(RustError::new(
+                Phase::Macro,
+                span,
+                "expected macro transcriber after `=>`",
+            ));
+        }
+        let Some(t_delim) = tokens[i].kind.is_open_delim() else {
+            return Err(RustError::new(
+                Phase::Macro,
+                tokens[i].span,
+                "expected delimiter for macro transcriber",
+            ));
+        };
+        let (t_slice, next_i) = slice_balanced(tokens, i, t_delim)?;
+        let template = parse_template(t_slice)?;
+        i = next_i;
+
+        rules.push(MacroRule { matcher, template });
+
+        if i < tokens.len() {
+            if tokens[i].kind == TokenKind::Semi {
+                i += 1;
+            } else if t_delim != Delim::Brace {
+                return Err(RustError::new(
+                    Phase::Macro,
+                    tokens[i].span,
+                    "expected `;` between macro rules",
+                ));
+            }
+        }
+    }
+    Ok(MacroDef {
+        name,
+        origin_crate: None,
+        local_inner_macros: false,
+        rules,
+        span,
+    })
+}
+
+fn slice_balanced(
+    tokens: &[Token],
+    open_idx: usize,
+    delim: Delim,
+) -> Result<(&[Token], usize), RustError> {
+    let mut depth = 0usize;
+    let mut i = open_idx;
+    while i < tokens.len() {
+        if tokens[i].kind.is_open_delim() == Some(delim) {
+            depth += 1;
+        } else if tokens[i].kind.is_close_delim() == Some(delim) {
+            depth -= 1;
+            if depth == 0 {
+                return Ok((&tokens[open_idx + 1..i], i + 1));
+            }
+        }
+        i += 1;
+    }
+    Err(RustError::new(
+        Phase::Macro,
+        tokens[open_idx].span,
+        "unclosed delimiter in macro definition",
+    ))
+}
+
+fn parse_matcher(tokens: &[Token]) -> Result<Vec<MatcherItem>, RustError> {
+    let mut items = Vec::new();
+    let mut i = 0;
+    while i < tokens.len() {
+        if tokens[i].kind == TokenKind::Dollar {
+            let dspan = tokens[i].span;
+            if i + 1 >= tokens.len()
+                || !matches!(
+                    tokens[i + 1].kind,
+                    TokenKind::LParen | TokenKind::Ident(_) | TokenKind::Kw(_)
+                )
+            {
+                items.push(MatcherItem::Token(TokenKind::Dollar));
+                i += 1;
+                continue;
+            }
+            i += 1;
+            if tokens[i].kind == TokenKind::LParen {
+                let (inner, next_i) = slice_balanced(tokens, i, Delim::Paren)?;
+                let sub_items = parse_matcher(inner)?;
+                i = next_i;
+                if i >= tokens.len() {
+                    return Err(RustError::new(
+                        Phase::Macro,
+                        dspan,
+                        "expected repetition operator `*`, `+`, or `?` after `$(...)`",
+                    ));
+                }
+                let (sep, kind) = parse_rep_op(tokens, &mut i, dspan)?;
+                items.push(MatcherItem::Repeat {
+                    items: sub_items,
+                    sep,
+                    kind,
+                });
+                continue;
+            }
+            let name = match &tokens[i].kind {
+                TokenKind::Ident(s) => s.clone(),
+                TokenKind::Kw(k) => String::from(k.as_str()),
+                _ => {
+                    return Err(RustError::new(
+                        Phase::Macro,
+                        tokens[i].span,
+                        "expected metavariable name after `$`",
+                    ));
+                }
+            };
+            i += 1;
+            if i >= tokens.len() || tokens[i].kind != TokenKind::Colon {
+                let sp = tokens.get(i).map_or(dspan, |t| t.span);
+                return Err(RustError::new(
+                    Phase::Macro,
+                    sp,
+                    format!("expected `:` and fragment specifier after `${name}`"),
+                ));
+            }
+            i += 1;
+            let frag_name = match tokens.get(i).map(|t| &t.kind) {
+                Some(TokenKind::Ident(s)) => s.as_str(),
+                Some(TokenKind::Kw(k)) => k.as_str(),
+                _ => {
+                    let sp = tokens.get(i).map_or(dspan, |t| t.span);
+                    return Err(RustError::new(
+                        Phase::Macro,
+                        sp,
+                        "expected fragment specifier after `:`",
+                    ));
+                }
+            };
+            let frag = FragSpec::parse(frag_name).ok_or_else(|| {
+                RustError::new(
+                    Phase::Macro,
+                    tokens[i].span,
+                    format!("unknown macro fragment specifier `{frag_name}`"),
+                )
+            })?;
+            i += 1;
+            items.push(MatcherItem::MetaVar { name, frag });
+            continue;
+        }
+        if let Some(delim) = tokens[i].kind.is_open_delim() {
+            let (inner, next_i) = slice_balanced(tokens, i, delim)?;
+            items.push(MatcherItem::Group(delim, parse_matcher(inner)?));
+            i = next_i;
+            continue;
+        }
+        items.push(MatcherItem::Token(tokens[i].kind.clone()));
+        i += 1;
+    }
+    Ok(items)
+}
+
+fn parse_rep_op(
+    tokens: &[Token],
+    i: &mut usize,
+    span: Span,
+) -> Result<(Option<TokenKind>, RepKind), RustError> {
+    if let Some(kind) = token_to_rep_kind(&tokens[*i].kind) {
+        *i += 1;
+        return Ok((None, kind));
+    }
+    let sep = tokens[*i].kind.clone();
+    *i += 1;
+    if *i >= tokens.len() {
+        return Err(RustError::new(
+            Phase::Macro,
+            span,
+            "expected `*`, `+`, or `?` after repetition separator",
+        ));
+    }
+    let kind = token_to_rep_kind(&tokens[*i].kind).ok_or_else(|| {
+        RustError::new(
+            Phase::Macro,
+            tokens[*i].span,
+            format!(
+                "expected `*`, `+`, or `?` in macro repetition, found `{}`",
+                tokens[*i].kind.to_source_string()
+            ),
+        )
+    })?;
+    *i += 1;
+    Ok((Some(sep), kind))
+}
+
+fn token_to_rep_kind(kind: &TokenKind) -> Option<RepKind> {
+    match kind {
+        TokenKind::Star => Some(RepKind::ZeroOrMore),
+        TokenKind::Plus => Some(RepKind::OneOrMore),
+        TokenKind::Question => Some(RepKind::ZeroOrOne),
+        _ => None,
+    }
+}
+
+fn parse_template(tokens: &[Token]) -> Result<Vec<TemplateItem>, RustError> {
+    let mut items = Vec::new();
+    let mut i = 0;
+    while i < tokens.len() {
+        if tokens[i].kind == TokenKind::Dollar {
+            let dspan = tokens[i].span;
+            if i + 1 < tokens.len() && tokens[i + 1].kind == TokenKind::Dollar {
+                // `$$` escapes a literal `$` inside a macro transcriber.
+                items.push(TemplateItem::Token(tokens[i + 1].clone()));
+                i += 2;
+                continue;
+            }
+            i += 1;
+            if i >= tokens.len() {
+                return Err(RustError::new(
+                    Phase::Macro,
+                    dspan,
+                    "unexpected end of macro transcriber after `$`",
+                ));
+            }
+            if tokens[i].kind == TokenKind::LParen {
+                let (inner, next_i) = slice_balanced(tokens, i, Delim::Paren)?;
+                let sub = parse_template(inner)?;
+                i = next_i;
+                if i >= tokens.len() {
+                    return Err(RustError::new(
+                        Phase::Macro,
+                        dspan,
+                        "expected repetition operator after `$(...)` in transcriber",
+                    ));
+                }
+                let (sep, kind) = if let Some(k) = token_to_rep_kind(&tokens[i].kind) {
+                    i += 1;
+                    (None, k)
+                } else {
+                    let sep_tok = tokens[i].clone();
+                    i += 1;
+                    if i >= tokens.len() {
+                        return Err(RustError::new(
+                            Phase::Macro,
+                            dspan,
+                            "expected `*`, `+`, or `?` after transcriber separator",
+                        ));
+                    }
+                    let k = token_to_rep_kind(&tokens[i].kind).ok_or_else(|| {
+                        RustError::new(
+                            Phase::Macro,
+                            tokens[i].span,
+                            "expected `*`, `+`, or `?` in transcriber repetition",
+                        )
+                    })?;
+                    i += 1;
+                    (Some(sep_tok), k)
+                };
+                items.push(TemplateItem::Repeat {
+                    items: sub,
+                    sep,
+                    kind,
+                    span: dspan,
+                });
+                continue;
+            }
+            let (name, raw_kind) = match &tokens[i].kind {
+                TokenKind::Ident(s) => (s.clone(), tokens[i].kind.clone()),
+                TokenKind::Kw(k) => (String::from(k.as_str()), tokens[i].kind.clone()),
+                _ => {
+                    return Err(RustError::new(
+                        Phase::Macro,
+                        tokens[i].span,
+                        "expected metavariable name after `$` in transcriber",
+                    ));
+                }
+            };
+            let mspan = dspan.merge(tokens[i].span);
+            i += 1;
+            items.push(TemplateItem::MetaVar(name, raw_kind, mspan));
+            continue;
+        }
+        if let Some(delim) = tokens[i].kind.is_open_delim() {
+            let ospan = tokens[i].span;
+            let (inner, next_i) = slice_balanced(tokens, i, delim)?;
+            let cspan = tokens[next_i - 1].span;
+            items.push(TemplateItem::Group(
+                delim,
+                ospan.merge(cspan),
+                parse_template(inner)?,
+            ));
+            i = next_i;
+            continue;
+        }
+        items.push(TemplateItem::Token(tokens[i].clone()));
+        i += 1;
+    }
+    Ok(items)
+}
+
+/// Callback that probes whether `tokens[pos..]` starts with a valid fragment
+/// of kind `frag`, returning the index immediately past the fragment if so.
+pub type FragmentProber<'a> = &'a dyn Fn(&[Token], usize, FragSpec) -> Option<usize>;
+
+/// Expand a `macro_rules!` invocation over `arg_tokens` (the tokens inside the
+/// invocation's delimiters).
+pub fn expand_macro(
+    def: &MacroDef,
+    arg_tokens: &[Token],
+    call_span: Span,
+    probe: FragmentProber<'_>,
+) -> Result<Vec<Token>, RustError> {
+    expand_macro_in_crate(def, arg_tokens, call_span, None, probe)
+}
+
+/// Expand a `macro_rules!` invocation over `arg_tokens`, resolving `$crate`
+/// against `def.origin_crate` when it differs from `caller_crate`.
+pub fn expand_macro_in_crate(
+    def: &MacroDef,
+    arg_tokens: &[Token],
+    call_span: Span,
+    caller_crate: Option<&str>,
+    probe: FragmentProber<'_>,
+) -> Result<Vec<Token>, RustError> {
+    let effective_origin = def
+        .origin_crate
+        .as_deref()
+        .filter(|&c| caller_crate != Some(c));
+    for rule in &def.rules {
+        let mut bindings = Bindings::new();
+        if let Some(end) = match_seq(&rule.matcher, arg_tokens, 0, &mut bindings, probe)
+            && end == arg_tokens.len()
+        {
+            let hygiene = HygieneRenames::collect(&rule.template);
+            let mut out = Vec::new();
+            transcribe_seq(
+                &rule.template,
+                &bindings,
+                &[],
+                effective_origin,
+                call_span,
+                &hygiene,
+                &mut out,
+            )?;
+            return Ok(out);
+        }
+    }
+    Err(RustError::new(
+        Phase::Macro,
+        call_span,
+        format!("no rules expected the tokens in macro `{}!`", def.name),
+    ))
+}
+
+fn match_seq(
+    pattern: &[MatcherItem],
+    tokens: &[Token],
+    mut pos: usize,
+    bindings: &mut Bindings,
+    probe: FragmentProber<'_>,
+) -> Option<usize> {
+    for (idx, item) in pattern.iter().enumerate() {
+        match item {
+            MatcherItem::Token(expected) => {
+                // Skip synthetic fragment wrappers if matching a literal token.
+                while pos < tokens.len()
+                    && matches!(
+                        tokens[pos].kind,
+                        TokenKind::FragOpen(_) | TokenKind::FragClose(_)
+                    )
+                {
+                    pos += 1;
+                }
+                if pos >= tokens.len() || tokens[pos].kind != *expected {
+                    return None;
+                }
+                pos += 1;
+            }
+            MatcherItem::Group(delim, sub_pat) => {
+                while pos < tokens.len()
+                    && matches!(
+                        tokens[pos].kind,
+                        TokenKind::FragOpen(_) | TokenKind::FragClose(_)
+                    )
+                {
+                    pos += 1;
+                }
+                if pos >= tokens.len() || tokens[pos].kind.is_open_delim() != Some(*delim) {
+                    return None;
+                }
+                let (inner, next_pos) = slice_balanced(tokens, pos, *delim).ok()?;
+                let end = match_seq(sub_pat, inner, 0, bindings, probe)?;
+                if end != inner.len() {
+                    return None;
+                }
+                pos = next_pos;
+            }
+            MatcherItem::MetaVar { name, frag } => {
+                // When `:pat` is directly followed by `|` in the matcher, match a single
+                // non-or pattern (`pat_param`) so `($a:pat | $b:pat)` and `$($p:pat)|+` split on `|`.
+                let eff_frag = if *frag == FragSpec::Pat
+                    && matches!(
+                        pattern.get(idx + 1),
+                        Some(MatcherItem::Token(TokenKind::Or))
+                    ) {
+                    FragSpec::PatParam
+                } else {
+                    *frag
+                };
+                let end = match_fragment(tokens, pos, eff_frag, probe)?;
+                let captured = tokens[pos..end].to_vec();
+                bindings.insert(
+                    name.clone(),
+                    Binding::Single {
+                        tokens: captured,
+                        frag: eff_frag,
+                    },
+                );
+                pos = end;
+            }
+            MatcherItem::Repeat { items, sep, kind } => {
+                let rest_pat = &pattern[idx + 1..];
+                return match_repeat(
+                    items,
+                    sep.as_ref(),
+                    *kind,
+                    rest_pat,
+                    tokens,
+                    pos,
+                    bindings,
+                    probe,
+                );
+            }
+        }
+    }
+    while pos < tokens.len()
+        && matches!(
+            tokens[pos].kind,
+            TokenKind::FragOpen(_) | TokenKind::FragClose(_)
+        )
+    {
+        pos += 1;
+    }
+    Some(pos)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn match_repeat(
+    rep_items: &[MatcherItem],
+    sep: Option<&TokenKind>,
+    kind: RepKind,
+    rest_pat: &[MatcherItem],
+    tokens: &[Token],
+    start_pos: usize,
+    bindings: &mut Bindings,
+    probe: FragmentProber<'_>,
+) -> Option<usize> {
+    let mut vars = Vec::new();
+    collect_matcher_vars(rep_items, &mut vars);
+
+    // Collect greedy sequence of iterations, saving lightweight (pos, len) snapshots
+    // so we can backtrack if the tail of the pattern needs an earlier stop.
+    let mut snapshots: Vec<(usize, usize)> = Vec::new();
+    let mut iters: Vec<Bindings> = Vec::new();
+    let mut pos = start_pos;
+
+    if matches!(kind, RepKind::ZeroOrMore | RepKind::ZeroOrOne) {
+        snapshots.push((pos, 0));
+    }
+
+    let max_iters = if kind == RepKind::ZeroOrOne {
+        1
+    } else {
+        usize::MAX
+    };
+
+    while iters.len() < max_iters {
+        let mut iter_pos = pos;
+        if !iters.is_empty()
+            && let Some(sep_tok) = sep
+        {
+            while iter_pos < tokens.len()
+                && matches!(
+                    tokens[iter_pos].kind,
+                    TokenKind::FragOpen(_) | TokenKind::FragClose(_)
+                )
+            {
+                iter_pos += 1;
+            }
+            if iter_pos >= tokens.len() || tokens[iter_pos].kind != *sep_tok {
+                break;
+            }
+            iter_pos += 1;
+        }
+        let mut iter_bindings = Bindings::new();
+        // If a repetition uses `|` as separator and ends with `:pat`, pass a synthetic trailing
+        // `|` hint so `:pat` stops before the separator.
+        let eff_rep: Vec<MatcherItem>;
+        let rep_slice = if sep == Some(&TokenKind::Or)
+            && matches!(
+                rep_items.last(),
+                Some(MatcherItem::MetaVar {
+                    frag: FragSpec::Pat,
+                    ..
+                })
+            ) {
+            eff_rep = rep_items
+                .iter()
+                .enumerate()
+                .map(|(i, it)| {
+                    if i + 1 == rep_items.len()
+                        && let MatcherItem::MetaVar { name, .. } = it
+                    {
+                        MatcherItem::MetaVar {
+                            name: name.clone(),
+                            frag: FragSpec::PatParam,
+                        }
+                    } else {
+                        it.clone()
+                    }
+                })
+                .collect();
+            &eff_rep[..]
+        } else {
+            rep_items
+        };
+        let Some(next_pos) = match_seq(rep_slice, tokens, iter_pos, &mut iter_bindings, probe)
+        else {
+            break;
+        };
+        // Guard against zero-width infinite loops in `*`/`+`.
+        if next_pos == pos {
+            break;
+        }
+        iters.push(iter_bindings);
+        pos = next_pos;
+        if kind != RepKind::OneOrMore || !iters.is_empty() {
+            snapshots.push((pos, iters.len()));
+        }
+    }
+
+    // Try from longest match down to shortest (greedy with backtracking).
+    for (snap_pos, snap_len) in snapshots.into_iter().rev() {
+        let mut trial = bindings.clone();
+        for v in &vars {
+            let seq: Vec<Binding> = iters[..snap_len]
+                .iter()
+                .filter_map(|ib| ib.get(v).cloned())
+                .collect();
+            trial.insert(v.clone(), Binding::Seq(seq));
+        }
+        if let Some(final_pos) = match_seq(rest_pat, tokens, snap_pos, &mut trial, probe) {
+            *bindings = trial;
+            return Some(final_pos);
+        }
+    }
+    None
+}
+
+fn collect_matcher_vars(items: &[MatcherItem], out: &mut Vec<String>) {
+    for it in items {
+        match it {
+            MatcherItem::MetaVar { name, .. } => {
+                if !out.contains(name) {
+                    out.push(name.clone());
+                }
+            }
+            MatcherItem::Group(_, sub) | MatcherItem::Repeat { items: sub, .. } => {
+                collect_matcher_vars(sub, out);
+            }
+            MatcherItem::Token(_) => {}
+        }
+    }
+}
+
+fn match_fragment(
+    tokens: &[Token],
+    pos: usize,
+    frag: FragSpec,
+    probe: FragmentProber<'_>,
+) -> Option<usize> {
+    if pos >= tokens.len() {
+        return match frag {
+            FragSpec::Vis => Some(pos),
+            _ => None,
+        };
+    }
+    // If the input starts with a matching invisible fragment wrapper, consume it whole.
+    if let TokenKind::FragOpen(fg) = tokens[pos].kind {
+        let end = find_frag_close(tokens, pos)?;
+        let matches = matches!(
+            (fg, frag),
+            (FragGroup::Ty, FragSpec::Ty) | (FragGroup::Pat, FragSpec::Pat | FragSpec::PatParam)
+        );
+        if matches {
+            return Some(end);
+        }
+        if frag == FragSpec::Tt {
+            return Some(end);
+        }
+    }
+    match frag {
+        FragSpec::Ident => match &tokens[pos].kind {
+            TokenKind::Ident(s) if s != "_" => Some(pos + 1),
+            TokenKind::Kw(_) => Some(pos + 1),
+            _ => None,
+        },
+        FragSpec::Lifetime => match &tokens[pos].kind {
+            TokenKind::Lifetime(_) => Some(pos + 1),
+            _ => None,
+        },
+        FragSpec::Literal => {
+            let mut p = pos;
+            if tokens[p].kind == TokenKind::Minus {
+                p += 1;
+                if p >= tokens.len() {
+                    return None;
+                }
+                if matches!(
+                    tokens[p].kind,
+                    TokenKind::IntLit { .. }
+                        | TokenKind::FloatLit { .. }
+                        | TokenKind::UnknownSuffixedLit(_)
+                        | TokenKind::Kw(Kw::True | Kw::False)
+                ) {
+                    return Some(p + 1);
+                }
+                return None;
+            }
+            match &tokens[p].kind {
+                TokenKind::IntLit { .. }
+                | TokenKind::FloatLit { .. }
+                | TokenKind::UnknownSuffixedLit(_)
+                | TokenKind::CharLit(_)
+                | TokenKind::ByteLit(_)
+                | TokenKind::StrLit(_)
+                | TokenKind::RawStrLit(_, _)
+                | TokenKind::ByteStrLit(_)
+                | TokenKind::CStrLit(_)
+                | TokenKind::Kw(Kw::True | Kw::False) => Some(p + 1),
+                _ => None,
+            }
+        }
+        FragSpec::Tt => {
+            if let Some(delim) = tokens[pos].kind.is_open_delim() {
+                let (_, next_pos) = slice_balanced(tokens, pos, delim).ok()?;
+                Some(next_pos)
+            } else if tokens[pos].kind.is_close_delim().is_some() {
+                None
+            } else {
+                Some(pos + 1)
+            }
+        }
+        FragSpec::Block => {
+            if tokens[pos].kind == TokenKind::LBrace {
+                let (_, next_pos) = slice_balanced(tokens, pos, Delim::Brace).ok()?;
+                Some(next_pos)
+            } else {
+                None
+            }
+        }
+        FragSpec::Vis => {
+            if tokens[pos].kind == TokenKind::Kw(Kw::Pub) {
+                if pos + 1 < tokens.len() && tokens[pos + 1].kind == TokenKind::LParen {
+                    let (_, next_pos) = slice_balanced(tokens, pos + 1, Delim::Paren).ok()?;
+                    Some(next_pos)
+                } else {
+                    Some(pos + 1)
+                }
+            } else {
+                Some(pos)
+            }
+        }
+        FragSpec::Path => {
+            let mut p = pos;
+            if p < tokens.len() && tokens[p].kind == TokenKind::ColonColon {
+                p += 1;
+            }
+            if !is_path_seg(tokens.get(p)?) {
+                return None;
+            }
+            p += 1;
+            while p + 1 < tokens.len()
+                && tokens[p].kind == TokenKind::ColonColon
+                && is_path_seg(&tokens[p + 1])
+            {
+                p += 2;
+            }
+            Some(p)
+        }
+        FragSpec::Expr
+        | FragSpec::Ty
+        | FragSpec::Pat
+        | FragSpec::PatParam
+        | FragSpec::Stmt
+        | FragSpec::Item
+        | FragSpec::Meta => probe(tokens, pos, frag),
+    }
+}
+
+fn find_frag_close(tokens: &[Token], open_pos: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (i, t) in tokens.iter().enumerate().skip(open_pos) {
+        match t.kind {
+            TokenKind::FragOpen(_) => depth += 1,
+            TokenKind::FragClose(_) => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn is_path_seg(tok: &Token) -> bool {
+    matches!(
+        tok.kind,
+        TokenKind::Ident(_) | TokenKind::Kw(Kw::SelfLower | Kw::SelfUpper | Kw::Super | Kw::Crate)
+    )
+}
+
+struct HygieneRenames {
+    exp_id: u64,
+    labels: alloc::collections::BTreeSet<String>,
+    vars: alloc::collections::BTreeSet<String>,
+}
+
+impl HygieneRenames {
+    fn collect(template: &[TemplateItem]) -> Self {
+        static NEXT_EXP_ID: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(1);
+        let mut labels = alloc::collections::BTreeSet::new();
+        let mut vars = alloc::collections::BTreeSet::new();
+        if template_defines_macro(template) {
+            return Self {
+                exp_id: 0,
+                labels,
+                vars,
+            };
+        }
+        collect_hygiene_items(template, &mut labels, &mut vars);
+        exclude_colon_bound_idents(template, &mut vars);
+        let exp_id = if labels.is_empty() && vars.is_empty() {
+            0
+        } else {
+            NEXT_EXP_ID.fetch_add(1, core::sync::atomic::Ordering::Relaxed)
+        };
+        Self {
+            exp_id,
+            labels,
+            vars,
+        }
+    }
+}
+
+fn template_defines_macro(items: &[TemplateItem]) -> bool {
+    for it in items {
+        match it {
+            TemplateItem::Token(t) => {
+                if matches!(&t.kind, TokenKind::Ident(s) if s == "macro_rules") {
+                    return true;
+                }
+            }
+            TemplateItem::Group(_, _, sub) | TemplateItem::Repeat { items: sub, .. } => {
+                if template_defines_macro(sub) {
+                    return true;
+                }
+            }
+            TemplateItem::MetaVar(..) => {}
+        }
+    }
+    false
+}
+
+fn is_hygienic_var_name(s: &str) -> bool {
+    if s == "_" || s == "self" || s == "Self" || s.is_empty() {
+        return false;
+    }
+    let first = s.as_bytes()[0];
+    first == b'_' || first.is_ascii_lowercase()
+}
+
+fn collect_hygiene_items(
+    items: &[TemplateItem],
+    labels: &mut alloc::collections::BTreeSet<String>,
+    vars: &mut alloc::collections::BTreeSet<String>,
+) {
+    let mut i = 0;
+    while i < items.len() {
+        match &items[i] {
+            TemplateItem::Token(t) => match &t.kind {
+                // Label definition: `'lbl: loop|while|for|{`
+                TokenKind::Lifetime(lbl) => {
+                    if matches!(items.get(i + 1), Some(TemplateItem::Token(c)) if c.kind == TokenKind::Colon)
+                        && matches!(
+                            items.get(i + 2),
+                            Some(TemplateItem::Token(k))
+                                if matches!(k.kind, TokenKind::Kw(Kw::Loop | Kw::While | Kw::For))
+                        )
+                        || (matches!(items.get(i + 1), Some(TemplateItem::Token(c)) if c.kind == TokenKind::Colon)
+                            && matches!(
+                                items.get(i + 2),
+                                Some(TemplateItem::Group(Delim::Brace, _, _))
+                            ))
+                    {
+                        labels.insert(lbl.clone());
+                    }
+                }
+                // Local `let [mut] x`
+                TokenKind::Kw(Kw::Let) => {
+                    let mut j = i + 1;
+                    if matches!(items.get(j), Some(TemplateItem::Token(m)) if m.kind == TokenKind::Kw(Kw::Mut))
+                    {
+                        j += 1;
+                    }
+                    if let Some(TemplateItem::Token(id)) = items.get(j)
+                        && let TokenKind::Ident(v) = &id.kind
+                        && is_hygienic_var_name(v)
+                        && !matches!(
+                            items.get(j + 1),
+                            Some(TemplateItem::Token(n)) if n.kind == TokenKind::ColonColon
+                        )
+                        && !matches!(
+                            items.get(j + 1),
+                            Some(TemplateItem::Group(Delim::Paren | Delim::Brace, _, _))
+                        )
+                    {
+                        vars.insert(v.clone());
+                    }
+                }
+                // `for x in`
+                TokenKind::Kw(Kw::For) => {
+                    if let Some(TemplateItem::Token(id)) = items.get(i + 1)
+                        && let TokenKind::Ident(v) = &id.kind
+                        && is_hygienic_var_name(v)
+                        && matches!(items.get(i + 2), Some(TemplateItem::Token(k)) if k.kind == TokenKind::Kw(Kw::In))
+                    {
+                        vars.insert(v.clone());
+                    }
+                }
+                // `match expr { pat => ... }`
+                TokenKind::Kw(Kw::Match) => {
+                    let mut j = i + 1;
+                    while j < items.len() {
+                        if let TemplateItem::Group(Delim::Brace, _, arm_items) = &items[j] {
+                            collect_match_arm_hyg_vars(arm_items, vars);
+                            break;
+                        }
+                        j += 1;
+                    }
+                }
+                // Closure parameter list `|a, mut b: T|` when starting an expression.
+                TokenKind::Or => {
+                    let prev_starts_expr = match i.checked_sub(1).and_then(|p| items.get(p)) {
+                        None => true,
+                        Some(TemplateItem::Token(pt)) => matches!(
+                            pt.kind,
+                            TokenKind::Comma
+                                | TokenKind::Semi
+                                | TokenKind::Eq
+                                | TokenKind::FatArrow
+                                | TokenKind::Colon
+                                | TokenKind::And
+                                | TokenKind::AndAnd
+                                | TokenKind::OrOr
+                                | TokenKind::Bang
+                                | TokenKind::Plus
+                                | TokenKind::Minus
+                                | TokenKind::Star
+                                | TokenKind::Slash
+                                | TokenKind::Percent
+                                | TokenKind::Lt
+                                | TokenKind::Gt
+                                | TokenKind::EqEq
+                                | TokenKind::Ne
+                                | TokenKind::Le
+                                | TokenKind::Ge
+                                | TokenKind::DotDot
+                                | TokenKind::DotDotEq
+                                | TokenKind::Kw(Kw::Move | Kw::Return | Kw::Break | Kw::In)
+                        ),
+                        _ => false,
+                    };
+                    if prev_starts_expr {
+                        let mut j = i + 1;
+                        let mut close = None;
+                        while j < items.len() {
+                            match &items[j] {
+                                TemplateItem::Token(nt) if nt.kind == TokenKind::Or => {
+                                    close = Some(j);
+                                    break;
+                                }
+                                TemplateItem::Token(nt) if nt.kind == TokenKind::Semi => break,
+                                TemplateItem::Group(Delim::Brace, _, _) => break,
+                                _ => j += 1,
+                            }
+                        }
+                        if let Some(end_idx) = close {
+                            let mut k = i + 1;
+                            let mut at_param = true;
+                            while k < end_idx {
+                                if at_param {
+                                    if matches!(
+                                        items.get(k),
+                                        Some(TemplateItem::Token(m))
+                                            if matches!(m.kind, TokenKind::Kw(Kw::Mut | Kw::Ref))
+                                    ) {
+                                        k += 1;
+                                        continue;
+                                    }
+                                    if let Some(TemplateItem::Token(id)) = items.get(k)
+                                        && let TokenKind::Ident(v) = &id.kind
+                                        && is_hygienic_var_name(v)
+                                        && matches!(
+                                            items.get(k + 1),
+                                            Some(TemplateItem::Token(n))
+                                                if matches!(
+                                                    n.kind,
+                                                    TokenKind::Comma
+                                                        | TokenKind::Or
+                                                        | TokenKind::Colon
+                                                )
+                                        )
+                                    {
+                                        vars.insert(v.clone());
+                                    }
+                                    at_param = false;
+                                } else if matches!(
+                                    items.get(k),
+                                    Some(TemplateItem::Token(c)) if c.kind == TokenKind::Comma
+                                ) {
+                                    at_param = true;
+                                }
+                                k += 1;
+                            }
+                            i = end_idx + 1;
+                            continue;
+                        }
+                    }
+                }
+                _ => {}
+            },
+            TemplateItem::Group(_, _, sub) | TemplateItem::Repeat { items: sub, .. } => {
+                collect_hygiene_items(sub, labels, vars);
+            }
+            TemplateItem::MetaVar(..) => {}
+        }
+        i += 1;
+    }
+}
+
+fn collect_match_arm_hyg_vars(
+    arm_items: &[TemplateItem],
+    vars: &mut alloc::collections::BTreeSet<String>,
+) {
+    let mut at_arm_start = true;
+    for (idx, it) in arm_items.iter().enumerate() {
+        if at_arm_start
+            && let TemplateItem::Token(t) = it
+            && let TokenKind::Ident(v) = &t.kind
+            && is_hygienic_var_name(v)
+            && matches!(
+                arm_items.get(idx + 1),
+                Some(TemplateItem::Token(n)) if matches!(n.kind, TokenKind::FatArrow | TokenKind::Kw(Kw::If))
+            )
+        {
+            vars.insert(v.clone());
+        }
+        match it {
+            TemplateItem::Token(t) if matches!(t.kind, TokenKind::Comma | TokenKind::Or) => {
+                at_arm_start = true;
+            }
+            TemplateItem::Group(Delim::Brace, _, _) => {
+                at_arm_start = true;
+            }
+            _ => {
+                at_arm_start = false;
+            }
+        }
+    }
+}
+
+fn exclude_colon_bound_idents(
+    items: &[TemplateItem],
+    vars: &mut alloc::collections::BTreeSet<String>,
+) {
+    if vars.is_empty() {
+        return;
+    }
+    for (ti, item) in items.iter().enumerate() {
+        match item {
+            TemplateItem::Token(tok) => {
+                if let TokenKind::Ident(v) = &tok.kind
+                    && vars.contains(v)
+                    && matches!(
+                        items.get(ti + 1),
+                        Some(TemplateItem::Token(nt)) if nt.kind == TokenKind::Colon
+                    )
+                    && !matches!(
+                        ti.checked_sub(1).and_then(|p| items.get(p)),
+                        Some(TemplateItem::Token(pt))
+                            if matches!(pt.kind, TokenKind::Kw(Kw::Let | Kw::Mut))
+                    )
+                {
+                    vars.remove(v);
+                }
+            }
+            TemplateItem::Group(delim, _, sub) => {
+                // Exclude struct-literal shorthand fields such as `UniformFloat { low, scale }`.
+                let looks_like_struct_lit = *delim == Delim::Brace
+                    && matches!(
+                        ti.checked_sub(1).and_then(|p| items.get(p)),
+                        Some(TemplateItem::Token(pt))
+                            if matches!(&pt.kind, TokenKind::Ident(s) if s.as_bytes().first().is_some_and(|b| b.is_ascii_uppercase()))
+                                || matches!(&pt.kind, TokenKind::Kw(Kw::SelfUpper) | TokenKind::Gt)
+                    );
+                if looks_like_struct_lit {
+                    for (si, sit) in sub.iter().enumerate() {
+                        if let TemplateItem::Token(st) = sit
+                            && let TokenKind::Ident(v) = &st.kind
+                            && vars.contains(v)
+                        {
+                            let prev_ok = si == 0
+                                || matches!(
+                                    sub.get(si - 1),
+                                    Some(TemplateItem::Token(pt)) if pt.kind == TokenKind::Comma
+                                );
+                            let next_ok = si + 1 == sub.len()
+                                || matches!(
+                                    sub.get(si + 1),
+                                    Some(TemplateItem::Token(nt)) if nt.kind == TokenKind::Comma
+                                );
+                            if prev_ok && next_ok {
+                                vars.remove(v);
+                            }
+                        }
+                    }
+                }
+                exclude_colon_bound_idents(sub, vars);
+            }
+            TemplateItem::Repeat { items: sub, .. } => {
+                exclude_colon_bound_idents(sub, vars);
+            }
+            TemplateItem::MetaVar(..) => {}
+        }
+    }
+}
+
+fn transcribe_seq(
+    template: &[TemplateItem],
+    bindings: &Bindings,
+    indices: &[usize],
+    origin_crate: Option<&str>,
+    call_span: Span,
+    hygiene: &HygieneRenames,
+    out: &mut Vec<Token>,
+) -> Result<(), RustError> {
+    for (ti, item) in template.iter().enumerate() {
+        match item {
+            TemplateItem::Token(tok) => {
+                let kind = if hygiene.exp_id != 0 {
+                    match &tok.kind {
+                        TokenKind::Lifetime(lbl) if hygiene.labels.contains(lbl) => {
+                            TokenKind::Lifetime(alloc::format!("{lbl}__hyg_{}", hygiene.exp_id))
+                        }
+                        TokenKind::Ident(v) if hygiene.vars.contains(v) => {
+                            let prev_tok = ti.checked_sub(1).and_then(|p| match &template[p] {
+                                TemplateItem::Token(pt) => Some(&pt.kind),
+                                _ => None,
+                            });
+                            let next_tok = template.get(ti + 1).and_then(|n| match n {
+                                TemplateItem::Token(nt) => Some(&nt.kind),
+                                _ => None,
+                            });
+                            let blocked_prev = matches!(
+                                prev_tok,
+                                Some(
+                                    TokenKind::Dot
+                                        | TokenKind::ColonColon
+                                        | TokenKind::At
+                                        | TokenKind::Kw(
+                                            Kw::Fn
+                                                | Kw::Struct
+                                                | Kw::Enum
+                                                | Kw::Type
+                                                | Kw::Trait
+                                                | Kw::Mod
+                                                | Kw::Const
+                                                | Kw::Static
+                                        )
+                                )
+                            );
+                            let blocked_next = matches!(next_tok, Some(TokenKind::Colon))
+                                && !matches!(prev_tok, Some(TokenKind::Kw(Kw::Let | Kw::Mut)));
+                            if !blocked_prev && !blocked_next {
+                                TokenKind::Ident(alloc::format!("{v}__hyg_{}", hygiene.exp_id))
+                            } else {
+                                tok.kind.clone()
+                            }
+                        }
+                        _ => tok.kind.clone(),
+                    }
+                } else {
+                    tok.kind.clone()
+                };
+                let mut out_tok = Token::new(kind, call_span);
+                out_tok.is_raw = tok.is_raw;
+                out.push(out_tok);
+            }
+            TemplateItem::Group(delim, _span, sub) => {
+                let (open, close) = match delim {
+                    Delim::Paren => (TokenKind::LParen, TokenKind::RParen),
+                    Delim::Bracket => (TokenKind::LBracket, TokenKind::RBracket),
+                    Delim::Brace => (TokenKind::LBrace, TokenKind::RBrace),
+                };
+                out.push(Token::new(open, call_span));
+                transcribe_seq(
+                    sub,
+                    bindings,
+                    indices,
+                    origin_crate,
+                    call_span,
+                    hygiene,
+                    out,
+                )?;
+                out.push(Token::new(close, call_span));
+            }
+            TemplateItem::MetaVar(name, raw_kind, mspan) => {
+                if name == "crate" {
+                    if let Some(cname) = origin_crate {
+                        out.push(Token::new(TokenKind::ColonColon, call_span));
+                        out.push(Token::new(TokenKind::Ident(String::from(cname)), call_span));
+                    } else {
+                        out.push(Token::new(TokenKind::Kw(Kw::Crate), call_span));
+                    }
+                    continue;
+                }
+                let Some(b) = bindings.get(name) else {
+                    // Unbound `$ident` passes through literally (required for nested `macro_rules!`).
+                    out.push(Token::new(TokenKind::Dollar, call_span));
+                    out.push(Token::new(raw_kind.clone(), call_span));
+                    continue;
+                };
+                let (toks, frag) = lookup_binding(b, indices, name, *mspan)?;
+                if let Some(group) = frag.group_tag()
+                    && toks.len() > 1
+                    && !matches!(toks.first().map(|t| &t.kind), Some(TokenKind::FragOpen(g)) if *g == group)
+                {
+                    out.push(Token::new(TokenKind::FragOpen(group), call_span));
+                    out.extend(toks.iter().cloned());
+                    out.push(Token::new(TokenKind::FragClose(group), call_span));
+                } else {
+                    out.extend(toks.iter().cloned());
+                }
+            }
+            TemplateItem::Repeat {
+                items,
+                sep,
+                kind,
+                span,
+            } => {
+                let Some(count) = resolve_repeat_count(items, bindings, indices, *span)? else {
+                    // No bound repeating variables at this depth: emit literally for nested `macro_rules!`.
+                    out.push(Token::new(TokenKind::Dollar, call_span));
+                    out.push(Token::new(TokenKind::LParen, call_span));
+                    transcribe_seq(
+                        items,
+                        bindings,
+                        indices,
+                        origin_crate,
+                        call_span,
+                        hygiene,
+                        out,
+                    )?;
+                    out.push(Token::new(TokenKind::RParen, call_span));
+                    if let Some(sep_tok) = sep {
+                        out.push(Token::new(sep_tok.kind.clone(), call_span));
+                    }
+                    let op_kind = match kind {
+                        RepKind::ZeroOrMore => TokenKind::Star,
+                        RepKind::OneOrMore => TokenKind::Plus,
+                        RepKind::ZeroOrOne => TokenKind::Question,
+                    };
+                    out.push(Token::new(op_kind, call_span));
+                    continue;
+                };
+                let mut next_indices = indices.to_vec();
+                next_indices.push(0);
+                for k in 0..count {
+                    if k > 0
+                        && let Some(sep_tok) = sep
+                    {
+                        out.push(Token::new(sep_tok.kind.clone(), call_span));
+                    }
+                    *next_indices.last_mut().unwrap() = k;
+                    transcribe_seq(
+                        items,
+                        bindings,
+                        &next_indices,
+                        origin_crate,
+                        call_span,
+                        hygiene,
+                        out,
+                    )?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn lookup_binding<'a>(
+    mut b: &'a Binding,
+    indices: &[usize],
+    name: &str,
+    span: Span,
+) -> Result<(&'a [Token], FragSpec), RustError> {
+    let mut depth = 0;
+    loop {
+        match b {
+            Binding::Single { tokens, frag } => return Ok((tokens.as_slice(), *frag)),
+            Binding::Seq(elems) => {
+                let idx = *indices.get(depth).ok_or_else(|| {
+                    RustError::new(
+                        Phase::Macro,
+                        span,
+                        format!("variable `${name}` is still repeating at this depth"),
+                    )
+                })?;
+                b = elems.get(idx).ok_or_else(|| {
+                    RustError::new(
+                        Phase::Macro,
+                        span,
+                        format!("repetition index out of range for `${name}`"),
+                    )
+                })?;
+                depth += 1;
+            }
+        }
+    }
+}
+
+fn resolve_repeat_count(
+    items: &[TemplateItem],
+    bindings: &Bindings,
+    indices: &[usize],
+    span: Span,
+) -> Result<Option<usize>, RustError> {
+    let mut vars = Vec::new();
+    collect_template_vars(items, &mut vars);
+    let mut found: Option<usize> = None;
+    for name in vars {
+        let Some(mut b) = bindings.get(&name) else {
+            continue;
+        };
+        let mut ok = true;
+        for &idx in indices {
+            match b {
+                Binding::Seq(elems) => {
+                    if let Some(sub) = elems.get(idx) {
+                        b = sub;
+                    } else {
+                        ok = false;
+                        break;
+                    }
+                }
+                Binding::Single { .. } => {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        if !ok {
+            continue;
+        }
+        if let Binding::Seq(elems) = b {
+            let n = elems.len();
+            if let Some(prev) = found {
+                if prev != n {
+                    return Err(RustError::new(
+                        Phase::Macro,
+                        span,
+                        format!(
+                            "meta-variable `${name}` repeats {n} times, but earlier variable repeats {prev} times"
+                        ),
+                    ));
+                }
+            } else {
+                found = Some(n);
+            }
+        }
+    }
+    Ok(found)
+}
+
+fn collect_template_vars(items: &[TemplateItem], out: &mut Vec<String>) {
+    for it in items {
+        match it {
+            TemplateItem::MetaVar(name, _, _) => {
+                if !out.contains(name) {
+                    out.push(name.clone());
+                }
+            }
+            TemplateItem::Group(_, _, sub) | TemplateItem::Repeat { items: sub, .. } => {
+                collect_template_vars(sub, out);
+            }
+            TemplateItem::Token(_) => {}
+        }
+    }
+}

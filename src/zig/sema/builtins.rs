@@ -2055,8 +2055,8 @@ impl Sema {
     /// `val` read back as a `dst` from its bytes, when both types have the same
     /// size and the value holds no pointer.
     fn bitcast_bytes(&self, val: &TypedComptime, dst: TypeId) -> Option<ComptimeVal> {
-        let size = self.types.size_of(dst);
-        if size == 0 || size != self.types.size_of(val.ty) {
+        let bits = self.types.bit_size_of(dst);
+        if bits == 0 || bits != self.types.bit_size_of(val.ty) {
             return None;
         }
         if matches!(val.val, ComptimeVal::Undef) {
@@ -2068,6 +2068,8 @@ impl Sema {
         if !relocs.is_empty() {
             return None;
         }
+        // Equal bit sizes may differ in padding: `[5]u8` and `u40`.
+        bytes.resize(self.types.size_of(dst) as usize, 0);
         deserialize_comptime(&self.types, dst, &bytes)
     }
 

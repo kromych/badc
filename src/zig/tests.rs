@@ -4222,6 +4222,36 @@ pub fn main() u8 {
     );
 }
 
+/// A comptime `@bitCast` between types of equal bit size converts even
+/// when their ABI sizes differ.
+#[test]
+fn comptime_bitcast_matches_bit_sizes() {
+    run_zig_both(
+        r#"
+fn toInt(v: u8) u40 {
+    var b: [5]u8 = undefined;
+    for (&b, 0..) |*x, i| x.* = v + @as(u8, @intCast(i));
+    return @bitCast(b);
+}
+fn toBytes(x: u40) [5]u8 {
+    return @bitCast(x);
+}
+fn signed() i33 {
+    const u: u33 = 0x1ffffffff;
+    return @bitCast(u);
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    if (comptime toInt(1) != 0x0504030201 or toInt(1) != 0x0504030201) r |= 1;
+    if ((comptime toBytes(0x0a04030201))[4] != 10) r |= 2;
+    if (comptime signed() != -1 or signed() != -1) r |= 4;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

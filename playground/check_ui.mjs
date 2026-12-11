@@ -463,6 +463,595 @@ async function run(cdp, origin) {
   await cdp.waitFor(`document.getElementById("status-pill").textContent === "paused (entry)"`, "the session on the replacement");
   assert.match(await announced(cdp), /^Paused, entry, in main\(\) at main\.c:2/);
   console.log(`11. stop fallback: answered stop keeps the worker; unanswered one replaces it after ${waited} ms: ok`);
+
+  // End the debug session so we can test the hierarchical Example picker cleanly.
+  await cdp.eval(`document.getElementById("dbg-stop-btn").click()`);
+  await cdp.waitFor(`!document.getElementById("code-editor").readOnly`, "the editor unlocked after stop");
+
+  // 12. Hierarchical Example dropdown: root platform-independent items, OS
+  // containers (Linux, macOS, Windows), nested Windows -> Drivers group,
+  // keyboard navigation, selection, auto-expand on reopen, and touch sizing.
+  await cdp.eval(`document.getElementById("example-select").focus()`);
+  await cdp.enter();
+  await cdp.waitFor(`!document.getElementById("example-menu").classList.contains("hidden")`, "example menu open");
+  const treeInfo = await cdp.eval(`(() => {
+    const menu = document.getElementById("example-menu");
+    const rootItems = [...menu.querySelectorAll(":scope > .example-item-row")].map((e) => e.dataset.exampleId);
+    const rootGroups = [...menu.querySelectorAll(":scope > .example-group > .example-group-row")].map((e) => ({
+      path: e.dataset.groupPath,
+      expanded: e.getAttribute("aria-expanded"),
+    }));
+    return { rootItems, rootGroups };
+  })()`);
+  assert.ok(treeInfo.rootItems.includes("hello-fib"), "hello-fib stays in root");
+  assert.ok(treeInfo.rootItems.includes("uefi-app"), "uefi-app stays in root");
+  assert.ok(!treeInfo.rootItems.includes("linux-x11"), "linux-x11 moved out of root");
+  assert.ok(!treeInfo.rootItems.includes("macos-cocoa"), "macos-cocoa moved out of root");
+  assert.ok(!treeInfo.rootItems.includes("win-gui"), "win-gui moved out of root");
+  assert.ok(!treeInfo.rootItems.includes("win-driver"), "win-driver moved out of root");
+  assert.deepEqual(
+    treeInfo.rootGroups.map((g) => g.path),
+    ["Linux", "macOS", "Windows"]
+  );
+  assert.ok(treeInfo.rootGroups.every((g) => g.expanded === "false"), "OS groups start collapsed");
+
+  // Expand Linux and macOS to verify their OS-specific demos.
+  await cdp.eval(`document.querySelector('.example-group-row[data-group-path="Linux"]').click()`);
+  await cdp.eval(`document.querySelector('.example-group-row[data-group-path="macOS"]').click()`);
+  const osItems = await cdp.eval(`(() => ({
+    linux: [...document.querySelectorAll('.example-group[data-group-path="Linux"] .example-item-row')].map((e) => e.dataset.exampleId),
+    macos: [...document.querySelectorAll('.example-group[data-group-path="macOS"] .example-item-row')].map((e) => e.dataset.exampleId),
+  }))()`);
+  assert.deepEqual(osItems.linux, ["linux-x11", "freestanding-elf"]);
+  assert.deepEqual(osItems.macos, ["macos-cocoa", "macos-bundle"]);
+
+  // Collapse Linux/macOS, then expand Windows and Windows/Drivers by keyboard ArrowRight.
+  await cdp.eval(`document.querySelector('.example-group-row[data-group-path="Linux"]').click()`);
+  await cdp.eval(`document.querySelector('.example-group-row[data-group-path="macOS"]').click()`);
+  await cdp.eval(`document.querySelector('.example-group-row[data-group-path="Windows"]').focus()`);
+  await cdp.key("ArrowRight", "ArrowRight", 39);
+  assert.equal(await cdp.eval(`document.querySelector('.example-group-row[data-group-path="Windows"]').getAttribute("aria-expanded")`), "true");
+  await cdp.eval(`document.querySelector('.example-group-row[data-group-path="Windows/Drivers"]').focus()`);
+  await cdp.key("ArrowRight", "ArrowRight", 39);
+  assert.equal(await cdp.eval(`document.querySelector('.example-group-row[data-group-path="Windows/Drivers"]').getAttribute("aria-expanded")`), "true");
+  const winTree = await cdp.eval(`(() => ({
+    winDirect: [...document.querySelectorAll('.example-group[data-group-path="Windows"] > .example-group-children > .example-item-row')].map((e) => e.dataset.exampleId),
+    drivers: [...document.querySelectorAll('.example-group[data-group-path="Windows/Drivers"] .example-item-row')].map((e) => e.dataset.exampleId),
+  }))()`);
+  assert.deepEqual(winTree.winDirect, ["win-gui"]);
+  assert.deepEqual(winTree.drivers, [
+    "win-driver",
+    "win-driver-pnp",
+    "win-driver-minifilter",
+    "win-driver-ioctl",
+    "win-driver-ioctl-ctl",
+    "win-driver-registry",
+    "win-driver-process",
+    "win-driver-wfp",
+  ]);
+  await cdp.shot("example-hierarchy");
+
+  // Coarse pointer: trigger and rows inside the open menu meet 44px height.
+  await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+  await cdp.send("Emulation.setEmulatedMedia", { features: [{ name: "pointer", value: "coarse" }] });
+  const pickerTouch = await cdp.eval(`(() => {
+    const t = document.getElementById("example-select").getBoundingClientRect();
+    const g = document.querySelector('.example-group-row[data-group-path="Windows/Drivers"]').getBoundingClientRect();
+    const i = document.querySelector('.example-item-row[data-example-id="win-driver-minifilter"]').getBoundingClientRect();
+    return { t: Math.round(t.height), g: Math.round(g.height), i: Math.round(i.height) };
+  })()`);
+  assert.ok(pickerTouch.t >= 44 && pickerTouch.g >= 44 && pickerTouch.i >= 44, `picker touch heights: ${JSON.stringify(pickerTouch)}`);
+  await cdp.send("Emulation.setEmulatedMedia", { features: [] });
+  await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+
+  // Select a nested driver example via keyboard Enter; menu closes and loads it.
+  await cdp.eval(`document.querySelector('.example-item-row[data-example-id="win-driver-ioctl"]').focus()`);
+  // ArrowLeft from a depth-2 leaf moves focus up to its parent group (Windows/Drivers).
+  await cdp.key("ArrowLeft", "ArrowLeft", 37);
+  assert.equal(await cdp.eval(`document.activeElement?.dataset?.groupPath`), "Windows/Drivers");
+  // Type-ahead: repeated letter cycles matching items ('p' -> PnP -> Process).
+  await cdp.key("p", "KeyP", 80, "p");
+  assert.equal(await cdp.eval(`document.activeElement?.dataset?.exampleId`), "win-driver-pnp");
+  await cdp.key("p", "KeyP", 80, "p");
+  assert.equal(await cdp.eval(`document.activeElement?.dataset?.exampleId`), "win-driver-process");
+  await cdp.eval(`document.querySelector('.example-item-row[data-example-id="win-driver-ioctl"]').focus()`);
+  await cdp.enter();
+  await cdp.waitFor(`document.getElementById("example-menu").classList.contains("hidden")`, "example menu closed");
+  assert.equal(await cdp.eval(`document.getElementById("example-trigger-text").textContent`), "IOCTL Device Driver (.sys)");
+  assert.equal(await cdp.eval(`document.getElementById("target-select").value`), "windows-x64");
+  assert.equal(await cdp.eval(`document.getElementById("binary-select").value`), "win-driver");
+  await cdp.waitFor(`document.getElementById("status-pill").textContent.startsWith("built")`, "IOCTL driver built");
+  const sehTokens = await cdp.eval(`[...document.querySelectorAll("#code-highlight .tok-kw")].map((e) => e.textContent)`);
+  for (const kw of ["__try", "__except", "__finally", "__leave"]) {
+    assert.ok(sehTokens.includes(kw), `SEH keyword ${kw} highlighted as tok-kw`);
+  }
+
+  // Reopening auto-expands ancestors and focuses the selected example; forced-colors
+  // renders the selected row with distinct foreground/background; Escape closes even
+  // after focus leaves a row and returns focus to the trigger.
+  await cdp.eval(`document.getElementById("example-select").click()`);
+  await cdp.waitFor(`!document.getElementById("example-menu").classList.contains("hidden")`, "example menu reopened");
+  assert.equal(await cdp.eval(`document.activeElement?.dataset?.exampleId`), "win-driver-ioctl");
+  await cdp.send("Emulation.setEmulatedMedia", { features: [{ name: "forced-colors", value: "active" }] });
+  const forcedPicker = await cdp.eval(`(() => {
+    const row = document.querySelector('.example-item-row.is-selected');
+    const cs = getComputedStyle(row);
+    const lbl = getComputedStyle(row.querySelector('.example-row-label'));
+    return { bg: cs.backgroundColor, fg: lbl.color, fca: cs.forcedColorAdjust };
+  })()`);
+  assert.equal(forcedPicker.fca, "none");
+  assert.notEqual(forcedPicker.bg, forcedPicker.fg, "selected item remains legible in forced colors");
+  await cdp.send("Emulation.setEmulatedMedia", { features: [] });
+  await cdp.eval(`document.querySelector('.example-divider').click()`);
+  await cdp.key("Escape", "Escape", 27);
+  await cdp.waitFor(`document.getElementById("example-menu").classList.contains("hidden")`, "example menu closed by Escape");
+  assert.equal(await cdp.eval(`document.activeElement?.id`), "example-select");
+  console.log("12. hierarchical example picker: root/OS/Drivers groups, keyboard nav, selection, touch: ok");
+
+  // 13. AI coding assistant: setup, model discovery, real SSE streaming + multi-step
+  // tool loop (write buggy C -> badc WASM diagnostic -> write fix -> badc run exit 0),
+  // XSS-safe markdown, touch sizing, Undo AI Edits, and Escape dismissal.
+  const aiObserved = { sawDiagnostic: false, sawRunSuccess: false, requests: 0 };
+  const mockAi = createServer((req, res) => {
+    res.setHeader("access-control-allow-origin", "*");
+    res.setHeader("access-control-allow-methods", "GET, POST, OPTIONS");
+    res.setHeader("access-control-allow-headers", "content-type, authorization");
+    if (req.method === "OPTIONS") {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+    if (req.method === "GET" && req.url === "/v1/models") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ data: [{ id: "mock-coder-7b" }, { id: "mock-coder-32b" }] }));
+      return;
+    }
+    if (req.method === "POST" && req.url === "/v1/chat/completions") {
+      let bodyStr = "";
+      req.on("data", (chunk) => { bodyStr += chunk; });
+      req.on("end", () => {
+        aiObserved.requests++;
+        const body = JSON.parse(bodyStr || "{}");
+        const msgs = body.messages || [];
+        const toolMsgs = msgs.filter((m) => m.role === "tool");
+        res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8" });
+        const sendChunk = (delta) => {
+          res.write(`data: ${JSON.stringify({ choices: [{ delta }] })}\n\n`);
+        };
+        const lastUserIdx = msgs.map((m) => m.role).lastIndexOf("user");
+        const lastUser = lastUserIdx >= 0 ? String(msgs[lastUserIdx]?.content || "") : "";
+        if (/debug/i.test(lastUser)) {
+          const turnTools = msgs.slice(lastUserIdx + 1).filter((m) => m.role === "tool");
+          if (turnTools.length === 0) {
+            sendChunk({
+              tool_calls: [
+                {
+                  index: 0,
+                  id: "tc_se",
+                  type: "function",
+                  function: { name: "search_examples", arguments: JSON.stringify({ query: "fibonacci" }) },
+                },
+                {
+                  index: 1,
+                  id: "tc_le",
+                  type: "function",
+                  function: { name: "load_example", arguments: JSON.stringify({ query: "fibonacci", language: "modula2" }) },
+                },
+                {
+                  index: 2,
+                  id: "tc_ds",
+                  type: "function",
+                  function: {
+                    name: "debug_start",
+                    arguments: JSON.stringify({
+                      breakpoints: [{ file: "Fibonacci.mod", line_text: "t := a + b;" }],
+                      condition: "i == 9",
+                    }),
+                  },
+                },
+              ],
+            });
+          } else if (turnTools.length === 3) {
+            const searchRes = JSON.parse(turnTools[0].content || "{}");
+            const loadRes = JSON.parse(turnTools[1].content || "{}");
+            const startRes = JSON.parse(turnTools[2].content || "{}");
+            if (searchRes.ok && searchRes.examples?.[0]?.id === "hello-fib" && loadRes.ok && loadRes.id === "hello-fib" && loadRes.language === "modula2") {
+              aiObserved.sawExampleSearchAndLoad = true;
+            }
+            if (
+              startRes.ok &&
+              startRes.status === "paused" &&
+              startRes.condition_matched === true &&
+              startRes.hits === 45 &&
+              startRes.location?.line === 16 &&
+              /Fib/i.test(startRes.frames?.[0]?.function || "") &&
+              startRes.variables?.locals?.some((v) => v.name === "i" && v.value === "9") &&
+              startRes.variables?.params?.some((p) => p.name === "n" && p.value === "9") &&
+              startRes.variables?.globals?.some((g) => /k$/i.test(g.name))
+            ) {
+              aiObserved.sawDebugPausedInFib = true;
+            }
+            sendChunk({
+              tool_calls: [
+                { index: 0, id: "tc_so", type: "function", function: { name: "debug_step", arguments: JSON.stringify({ op: "step_over" }) } },
+                { index: 1, id: "tc_fv", type: "function", function: { name: "debug_step", arguments: JSON.stringify({ op: "frame_vars", frame_index: 1 }) } },
+                { index: 2, id: "tc_gs", type: "function", function: { name: "debug_get_state", arguments: "{}" } },
+                { index: 3, id: "tc_st", type: "function", function: { name: "debug_step", arguments: JSON.stringify({ op: "stop" }) } },
+              ],
+            });
+          } else {
+            const fvRes = JSON.parse(turnTools[4]?.content || "{}");
+            aiObserved.lastFrameVars = fvRes;
+            if (fvRes.ok && fvRes.selected_frame === 1) aiObserved.sawCallerFrame = true;
+            sendChunk({ content: "Paused in `fib(n=4)`, stepped over `g_calls++`, inspected caller frame `#1`, and stopped cleanly." });
+          }
+          res.write("data: [DONE]\n\n");
+          res.end();
+          return;
+        }
+        if (toolMsgs.length === 0) {
+          sendChunk({
+            tool_calls: [
+              {
+                index: 0,
+                id: "tc_cfg",
+                type: "function",
+                function: { name: "set_config", arguments: JSON.stringify({ target: "linux-x64", binary_kind: "exe", mode: "run" }) },
+              },
+              {
+                index: 1,
+                id: "tc_w1",
+                type: "function",
+                function: {
+                  name: "write_file",
+                  arguments: JSON.stringify({
+                    name: "main.c",
+                    content: '#include <stdio.h>\nint main(void) {\n    int x = unknown_var;\n    printf("sum=%d\\n", x);\n    return 0;\n}\n',
+                  }),
+                },
+              },
+              {
+                index: 2,
+                id: "tc_d1",
+                type: "function",
+                function: { name: "delete_file", arguments: JSON.stringify({ name: "driver.c" }) },
+              },
+              {
+                index: 3,
+                id: "tc_r1",
+                type: "function",
+                function: { name: "compile_or_run", arguments: JSON.stringify({ mode: "run" }) },
+              },
+            ],
+          });
+        } else if (toolMsgs.length === 4) {
+          const runRes = JSON.parse(toolMsgs[3].content || "{}");
+          const diagText = JSON.stringify(runRes);
+          if (runRes.ok === false && /unknown_var/i.test(diagText)) {
+            aiObserved.sawDiagnostic = true;
+          }
+          sendChunk({
+            tool_calls: [
+              {
+                index: 0,
+                id: "tc_w2",
+                type: "function",
+                function: {
+                  name: "edit_file",
+                  arguments: JSON.stringify({
+                    name: "main.c",
+                    old_text: "int x = unknown_var;",
+                    new_text: "int x = 42;",
+                  }),
+                },
+              },
+              {
+                index: 1,
+                id: "tc_r2",
+                type: "function",
+                function: { name: "compile_or_run", arguments: JSON.stringify({ mode: "run" }) },
+              },
+            ],
+          });
+        } else {
+          const runRes = JSON.parse(toolMsgs[toolMsgs.length - 1].content || "{}");
+          if (runRes.ok === true && runRes.exit_code === 0 && /sum=42/.test(runRes.stdout || "")) {
+            aiObserved.sawRunSuccess = true;
+          }
+          sendChunk({ content: "Fixed **main.c** and verified with `badc` (`sum=42`).\n```c\nint x = 42;\n```\n<img src=x onerror=alert(1)>" });
+          res.write(
+            `data: ${JSON.stringify({
+              choices: [],
+              usage: { prompt_tokens: 412, prompt_tokens_details: { cached_tokens: 256 }, completion_tokens: 28, total_tokens: 440 },
+              timings: { prompt_n: 412, prompt_ms: 120, prompt_per_second: 3433, predicted_n: 28, predicted_ms: 560, predicted_per_second: 50.0 },
+            })}\n\n`
+          );
+        }
+        res.write("data: [DONE]\n\n");
+        res.end();
+      });
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise((resolve) => mockAi.listen(0, "127.0.0.1", resolve));
+  const mockAiUrl = `http://127.0.0.1:${mockAi.address().port}/v1`;
+
+  try {
+    await cdp.eval(`document.getElementById("ai-toggle-btn").click()`);
+    await cdp.waitFor(`!document.getElementById("ai-panel").classList.contains("hidden")`, "AI panel opened");
+    assert.equal(await cdp.eval(`document.getElementById("ai-setup").classList.contains("hidden")`), false, "setup opens on first visit");
+
+    // Switching to OpenRouter reveals OAuth PKCE button and flags Setup needed until key is provided.
+    await cdp.eval(`(() => {
+      const s = document.getElementById("ai-provider-select");
+      s.value = "openrouter";
+      s.dispatchEvent(new Event("change"));
+    })()`);
+    assert.equal(await cdp.eval(`document.getElementById("ai-pkce-btn").classList.contains("hidden")`), false, "OpenRouter PKCE shown");
+    assert.equal(await cdp.eval(`document.getElementById("ai-mode-badge").textContent`), "Setup needed");
+
+    // Point Ollama/local preset at the mock local endpoint and run Test connection.
+    await cdp.eval(`(() => {
+      const s = document.getElementById("ai-provider-select");
+      s.value = "ollama";
+      s.dispatchEvent(new Event("change"));
+      const ep = document.getElementById("ai-endpoint-input");
+      ep.value = ${JSON.stringify(mockAiUrl)};
+      ep.dispatchEvent(new Event("input"));
+      const m = document.getElementById("ai-model-input");
+      m.value = "";
+      m.dispatchEvent(new Event("input"));
+    })()`);
+    await cdp.eval(`document.getElementById("ai-test-btn").click()`);
+    await cdp.waitFor(
+      `document.getElementById("ai-test-status").classList.contains("is-ok")`,
+      "AI test connection succeeded"
+    );
+    assert.equal(await cdp.eval(`document.getElementById("ai-model-input").value`), "mock-coder-32b");
+    assert.equal(await cdp.eval(`document.getElementById("ai-mode-badge").textContent`), "Local");
+    assert.equal(await cdp.eval(`document.getElementById("ai-model-list").options.length`), 2);
+
+    // Snapshot pre-AI state (currently IOCTL driver on windows-x64).
+    const preAi = await cdp.eval(`({
+      code: document.getElementById("code-editor").value,
+      target: document.getElementById("target-select").value,
+      kind: document.getElementById("binary-select").value,
+    })`);
+
+    // Send a prompt and wait for the full closed-loop compile-fail -> fix -> compile-pass cycle.
+    await cdp.eval(`(() => {
+      const inp = document.getElementById("ai-input");
+      inp.value = "Write a sum demo and fix any errors";
+      inp.dispatchEvent(new Event("input"));
+      document.getElementById("ai-send-btn").click();
+    })()`);
+    await cdp.waitFor(`Boolean(document.querySelector(".ai-undo-btn"))`, "AI turn finished with Undo button", 15000);
+    await cdp.shot("ai-assistant");
+
+    assert.equal(aiObserved.requests, 3, "expected 3 model turns (bug -> diag -> fix -> pass)");
+    assert.ok(aiObserved.sawDiagnostic, "model received real badc WASM diagnostic for unknown_var");
+    assert.ok(aiObserved.sawRunSuccess, "model received real badc run exit 0 + sum=42");
+    assert.ok((await cdp.eval(`document.getElementById("code-editor").value`)).includes("int x = 42;"));
+    assert.ok((await cdp.eval(`document.getElementById("stdout-pre").textContent`)).includes("sum=42"));
+    assert.equal(await cdp.eval(`document.getElementById("status-pill").textContent`), "exit 0");
+    assert.equal(await cdp.eval(`document.querySelectorAll(".ai-tool-chip").length`), 6);
+    assert.equal(await cdp.eval(`document.querySelectorAll(".ai-tool-err").length`), 1, "one failed compile tool chip");
+    assert.equal(await cdp.eval(`document.getElementById("ai-setup").classList.contains("hidden")`), true, "setup auto-collapses on send");
+    assert.equal(await cdp.eval(`document.querySelectorAll(".ai-code-block").length`), 1, "markdown code block rendered");
+    assert.equal(await cdp.eval(`document.querySelectorAll("#ai-messages img").length`), 0, "raw HTML escaped (XSS-safe)");
+    const aiMetricsText = await cdp.eval(`document.querySelector(".ai-msg-metrics")?.textContent || ""`);
+    assert.ok(aiMetricsText.includes("tok/s") && aiMetricsText.includes("out") && aiMetricsText.includes("cached"), `AI metrics rendered: ${aiMetricsText}`);
+    assert.equal(await cdp.eval(`document.querySelectorAll("#ai-quick-model-menu .ai-model-option").length`), 2, "1-click model switcher populated");
+    // Open custom model popover and verify it anchors directly beneath the trigger inside #ai-panel (never center of viewport).
+    await cdp.eval(`document.getElementById("ai-quick-model").click()`);
+    const modelPop = await cdp.eval(`(() => {
+      const btn = document.getElementById("ai-quick-model").getBoundingClientRect();
+      const menu = document.getElementById("ai-quick-model-menu").getBoundingClientRect();
+      const panel = document.getElementById("ai-panel").getBoundingClientRect();
+      return {
+        btnLeft: Math.round(btn.left), btnBottom: Math.round(btn.bottom),
+        menuLeft: Math.round(menu.left), menuTop: Math.round(menu.top), menuRight: Math.round(menu.right),
+        panelLeft: Math.round(panel.left), panelRight: Math.round(panel.right),
+      };
+    })()`);
+    assert.ok(Math.abs(modelPop.menuLeft - modelPop.btnLeft) <= 2, `model menu left anchored to trigger: ${JSON.stringify(modelPop)}`);
+    assert.ok(modelPop.menuTop >= modelPop.btnBottom && modelPop.menuTop <= modelPop.btnBottom + 10, `model menu directly below trigger: ${JSON.stringify(modelPop)}`);
+    assert.ok(modelPop.menuRight <= modelPop.panelRight + 1, `model menu stays inside AI panel: ${JSON.stringify(modelPop)}`);
+    await cdp.eval(`document.querySelectorAll("#ai-quick-model-menu .ai-model-option")[1].click()`);
+    assert.equal(await cdp.eval(`document.getElementById("ai-model-input").value`), "mock-coder-7b", "custom model popover switched model");
+    assert.equal(await cdp.eval(`document.getElementById("ai-quick-model-menu").classList.contains("hidden")`), true, "model menu closed on select");
+    assert.equal(await cdp.eval(`document.getElementById("ai-hud-stats").classList.contains("hidden")`), false, "Live telemetry HUD visible");
+    assert.equal(await cdp.eval(`document.getElementById("ai-hud-verify").textContent`), "PASS \u00b7 exit 0", "HUD shows objective badc pass verdict");
+    assert.equal(await cdp.eval(`document.getElementById("ai-bench-toggle-btn").textContent`), "Bench (1)", "Bench counter incremented");
+    assert.equal(await cdp.eval(`document.getElementById("ai-replay-btn").classList.contains("hidden")`), false, "Replay button visible after turn");
+    await cdp.eval(`document.getElementById("ai-bench-toggle-btn").click()`);
+    assert.equal(await cdp.eval(`document.querySelectorAll("#ai-bench-body tbody tr").length`), 1, "Bench scoreboard row rendered");
+    await cdp.eval(`document.getElementById("ai-bench-toggle-btn").click()`);
+
+    // No horizontal overflow with AI drawer open; coarse pointer targets meet 44px.
+    const aiOverflow = await cdp.eval(`document.documentElement.scrollWidth - document.documentElement.clientWidth`);
+    assert.ok(aiOverflow <= 1, `AI drawer horizontal overflow: ${aiOverflow}px`);
+    await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+    await cdp.send("Emulation.setEmulatedMedia", { features: [{ name: "pointer", value: "coarse" }] });
+    const aiTouch = await cdp.eval(`(() => ({
+      input: Math.round(document.getElementById("ai-input").getBoundingClientRect().height),
+      send: Math.round(document.getElementById("ai-send-btn").getBoundingClientRect().height),
+      undo: Math.round(document.querySelector(".ai-undo-btn").getBoundingClientRect().height),
+    }))()`);
+    assert.ok(aiTouch.input >= 44 && aiTouch.send >= 44 && aiTouch.undo >= 44, `AI touch heights: ${JSON.stringify(aiTouch)}`);
+    await cdp.send("Emulation.setEmulatedMedia", { features: [] });
+    await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+
+    // Undo AI Edits restores exact pre-turn files, code, and target/binary config.
+    await cdp.eval(`document.querySelector(".ai-undo-btn").click()`);
+    const postUndo = await cdp.eval(`({
+      code: document.getElementById("code-editor").value,
+      target: document.getElementById("target-select").value,
+      kind: document.getElementById("binary-select").value,
+      tabs: [...document.querySelectorAll(".file-tab-name")].map((e) => e.textContent),
+      disabled: document.querySelector(".ai-undo-btn").disabled,
+    })`);
+    assert.equal(postUndo.code, preAi.code);
+    assert.equal(postUndo.target, preAi.target);
+    assert.equal(postUndo.kind, preAi.kind);
+    assert.deepEqual(postUndo.tabs, ["driver.c", "ioctl_shared.h"]);
+    assert.equal(postUndo.disabled, true);
+
+    // 13b. Live AI debugger turn: set breakpoint by function name ("Fib"), pause, step_over, frame_vars, stop.
+    await cdp.eval(`(() => {
+      document.getElementById("target-select").value = "linux-x64";
+      document.getElementById("target-select").dispatchEvent(new Event("change"));
+      const inp = document.getElementById("ai-input");
+      inp.value = "Set a breakpoint on Fib and debug it";
+      inp.dispatchEvent(new Event("input"));
+      document.getElementById("ai-send-btn").click();
+    })()`);
+    await cdp.waitFor(
+      `document.getElementById("ai-messages").textContent.includes("inspected caller frame")`,
+      "AI debugger turn finished",
+      15000
+    );
+    assert.equal(aiObserved.sawExampleSearchAndLoad, true, "AI searched and loaded Modula-2 Fibonacci example");
+    assert.equal(aiObserved.sawDebugPausedInFib, true, "AI paused in Fib with params & globals");
+    assert.equal(aiObserved.sawCallerFrame, true, "AI inspected caller frame_vars");
+    assert.equal(await cdp.eval(`document.getElementById("example-trigger-text").textContent`), "Hello & Fibonacci", "example picker reflects AI-loaded example");
+    assert.equal(await cdp.eval(`document.querySelector(".tab.active")?.dataset.mode`), "debug", "browser switched to Debug tab");
+    assert.ok(
+      await cdp.eval(`document.querySelectorAll(".ln.has-bp").length >= 1`),
+      "breakpoint visible in editor gutter"
+    );
+
+    // 13c. Saved AI presets CRUD, 1-click quick switcher, RAM-only key isolation, and non-sticky debug reload.
+    const savedBeforeReload = await cdp.eval(`localStorage.getItem("badc_playground_projects_v4") || ""`);
+    assert.ok(!savedBeforeReload.includes('"mode":"debug"'), "active debug session must not persist mode=debug to localStorage");
+
+    await cdp.eval(`(() => {
+      if (document.getElementById("ai-setup").classList.contains("hidden")) {
+        document.getElementById("ai-setup-toggle-btn").click();
+      }
+      document.getElementById("ai-preset-new-btn").click();
+      const inp = document.getElementById("ai-preset-name-input");
+      inp.value = "Local Mock 7B";
+      inp.dispatchEvent(new Event("input"));
+      document.getElementById("ai-preset-confirm-btn").click();
+    })()`);
+    assert.equal(await cdp.eval(`document.getElementById("ai-quick-model-text").textContent`), "Local Mock 7B");
+    assert.equal(await cdp.eval(`document.getElementById("ai-preset-save-btn").disabled`), true, "clean preset Save button disabled");
+
+    // Configure a second cloud preset with an API key and save it; key must NEVER enter localStorage.
+    const fakeSecret = "sk-or-secret-never-persist-999";
+    await cdp.eval(`(() => {
+      const s = document.getElementById("ai-provider-select");
+      s.value = "openrouter";
+      s.dispatchEvent(new Event("change"));
+      const m = document.getElementById("ai-model-input");
+      m.value = "anthropic/claude-sonnet-4";
+      m.dispatchEvent(new Event("input"));
+      const k = document.getElementById("ai-key-input");
+      k.value = ${JSON.stringify(fakeSecret)};
+      k.dispatchEvent(new Event("input"));
+      const t = document.getElementById("ai-tools-check");
+      t.checked = false;
+      t.dispatchEvent(new Event("change"));
+      document.getElementById("ai-preset-new-btn").click();
+      const inp = document.getElementById("ai-preset-name-input");
+      inp.value = "Cloud OpenRouter";
+      inp.dispatchEvent(new Event("input"));
+      document.getElementById("ai-preset-confirm-btn").click();
+    })()`);
+    const presetStorageRaw = await cdp.eval(`(localStorage.getItem("badc_playground_ai_presets_v1") || "") + (localStorage.getItem("badc_playground_ai_v1") || "")`);
+    assert.ok(presetStorageRaw.includes("Local Mock 7B") && presetStorageRaw.includes("Cloud OpenRouter"), "presets persisted in localStorage");
+    assert.ok(!presetStorageRaw.includes(fakeSecret), "API key must NEVER be stored in localStorage");
+
+    // Switch back to Local Mock 7B via 1-click header popover: key must not leak to Ollama!
+    await cdp.eval(`document.getElementById("ai-quick-model").click()`);
+    assert.equal(await cdp.eval(`document.querySelectorAll("#ai-quick-model-menu .ai-preset-option").length`), 2, "2 saved presets in 1-click menu");
+    await cdp.eval(`document.querySelectorAll("#ai-quick-model-menu .ai-preset-option")[1].click()`);
+    assert.equal(await cdp.eval(`document.getElementById("ai-provider-select").value`), "ollama");
+    assert.equal(await cdp.eval(`document.getElementById("ai-model-input").value`), "mock-coder-7b");
+    assert.equal(await cdp.eval(`document.getElementById("ai-tools-check").checked`), true);
+    assert.equal(await cdp.eval(`document.getElementById("ai-key-input").value`), "", "cloud API key cleared when switching to local preset");
+
+    // Switch back to Cloud OpenRouter via Setup dropdown: RAM keyRing restores key within the same session.
+    await cdp.eval(`(() => {
+      const sel = document.getElementById("ai-preset-select");
+      const opt = [...sel.options].find((o) => o.textContent.startsWith("Cloud OpenRouter"));
+      sel.value = opt.value;
+      sel.dispatchEvent(new Event("change"));
+    })()`);
+    assert.equal(await cdp.eval(`document.getElementById("ai-provider-select").value`), "openrouter");
+    assert.equal(await cdp.eval(`document.getElementById("ai-key-input").value`), fakeSecret, "RAM keyRing restored cloud key");
+    assert.equal(await cdp.eval(`document.getElementById("ai-tools-check").checked`), false);
+
+    // Edit model -> preset shows (modified) and Save updates in place.
+    await cdp.eval(`(() => {
+      const m = document.getElementById("ai-model-input");
+      m.value = "anthropic/claude-opus-4";
+      m.dispatchEvent(new Event("input"));
+    })()`);
+    assert.equal(await cdp.eval(`document.getElementById("ai-preset-save-btn").disabled`), false, "Save enabled when preset modified");
+    assert.ok(await cdp.eval(`document.getElementById("ai-preset-select").selectedOptions[0].textContent.includes("(modified)")`));
+    await cdp.eval(`document.getElementById("ai-preset-save-btn").click()`);
+    assert.equal(await cdp.eval(`document.getElementById("ai-preset-save-btn").disabled`), true, "Save disabled after updating preset");
+
+    // Inject legacy sticky mode="debug" into localStorage and reload: page must NOT auto-enter debugging,
+    // while saved AI presets persist (without API key).
+    await cdp.eval(`(() => {
+      const raw = JSON.parse(localStorage.getItem("badc_playground_projects_v4"));
+      for (const p of raw.projects) p.mode = "debug";
+      localStorage.setItem("badc_playground_projects_v4", JSON.stringify(raw));
+    })()`);
+    await cdp.send("Page.reload");
+    await cdp.waitFor(
+      `document.getElementById("status-pill") && document.getElementById("status-pill").textContent !== "loading" && !document.getElementById("run-btn").disabled`,
+      "playground booted after reload",
+      15000
+    );
+    const afterReload = await cdp.eval(`({
+      mode: document.querySelector(".tab.active")?.dataset.mode,
+      readOnly: document.getElementById("code-editor").readOnly,
+      roHidden: document.getElementById("editor-readonly-bar").classList.contains("hidden"),
+      presetCount: JSON.parse(localStorage.getItem("badc_playground_ai_presets_v1") || "[]").length,
+      activeModel: document.getElementById("ai-model-input").value,
+      keyValue: document.getElementById("ai-key-input").value,
+    })`);
+    assert.notEqual(afterReload.mode, "debug", "reloaded playground must not stick in debug mode");
+    assert.equal(afterReload.readOnly, false, "editor must be writable after reload");
+    assert.equal(afterReload.roHidden, true, "read-only debug banner hidden after reload");
+    assert.equal(afterReload.presetCount, 2, "AI presets persisted across reload");
+    assert.equal(afterReload.activeModel, "anthropic/claude-opus-4", "updated preset model persisted across reload");
+    assert.equal(afterReload.keyValue, "", "API key did not persist across reload when Keep for tab is unchecked");
+
+    // Delete the active preset and verify storage updates.
+    await cdp.eval(`(() => {
+      if (document.getElementById("ai-panel").classList.contains("hidden")) {
+        document.getElementById("ai-toggle-btn").click();
+      }
+      if (document.getElementById("ai-setup").classList.contains("hidden")) {
+        document.getElementById("ai-setup-toggle-btn").click();
+      }
+      document.getElementById("ai-preset-delete-btn").click();
+    })()`);
+    assert.equal(
+      await cdp.eval(`JSON.parse(localStorage.getItem("badc_playground_ai_presets_v1") || "[]").length`),
+      1,
+      "deleted preset removed from localStorage"
+    );
+
+    // Escape closes the setup/drawer and returns focus to the AI toggle button.
+    await cdp.eval(`document.getElementById("ai-input").focus()`);
+    await cdp.key("Escape", "Escape", 27);
+    if (!await cdp.eval(`document.getElementById("ai-panel").classList.contains("hidden")`)) {
+      await cdp.key("Escape", "Escape", 27);
+    }
+    await cdp.waitFor(`document.getElementById("ai-panel").classList.contains("hidden")`, "AI panel closed by Escape");
+    assert.equal(await cdp.eval(`document.activeElement?.id`), "ai-toggle-btn");
+    console.log("13. AI coding assistant: discovery, SSE tool loop, presets, non-sticky debug reload, badc verify, touch, undo: ok");
+  } finally {
+    mockAi.close();
+  }
 }
 
 const profile = await mkdtemp(join(tmpdir(), "badc-check-ui-"));

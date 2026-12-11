@@ -6,6 +6,7 @@
 pub mod ast;
 pub mod diag;
 pub mod hir;
+pub mod irgen;
 pub mod lexer;
 pub mod macros;
 pub mod parser;
@@ -20,9 +21,11 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::c5::codegen::Target;
+use crate::c5::program::Program;
 
 pub use diag::{Phase, RustError};
 pub use hir::HirProgram;
+pub use irgen::{LowerOptions, lower_to_program};
 pub use macros::MacroDef;
 pub use parser::{CfgContext, ParseEnv, ParseOutput, parse, parse_with_cfg, parse_with_env};
 pub use sema::{SemaConfig, SourceFile, analyze};
@@ -134,6 +137,29 @@ pub fn analyze_graph(
     analyze(graph.files, config)
 }
 
+/// Compile a single Rust source string into a `badc::Program` for the host target.
+pub fn compile_source(source: &str) -> Result<Program, Vec<RustError>> {
+    compile_source_with_options(source, &CompileOptions::default())
+}
+
+/// Compile a single Rust source string into a `badc::Program` with explicit options.
+pub fn compile_source_with_options(
+    source: &str,
+    opts: &CompileOptions,
+) -> Result<Program, Vec<RustError>> {
+    compile_graph(root_graph(source, opts)?, opts)
+}
+
+/// Compile a pre-parsed multi-file Rust `ModuleGraph` into a `badc::Program`.
+pub fn compile_graph(graph: ModuleGraph, opts: &CompileOptions) -> Result<Program, Vec<RustError>> {
+    let hir = analyze_graph(graph, opts)?;
+    let lower = LowerOptions {
+        runtime_checks: opts.runtime_checks,
+        test_mode: opts.test_mode,
+    };
+    Ok(lower_to_program(&hir, opts.target, lower))
+}
+
 /// Collect external `mod name;` declarations from a parsed crate.
 /// Each entry is `(inline_mod_prefix, external_mod_name, optional_path_attr)`.
 pub fn collect_mod_decls(ast: &ast::Crate) -> Vec<(Vec<String>, String, Option<String>)> {
@@ -173,3 +199,6 @@ fn collect_mod_decls_in_items(
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

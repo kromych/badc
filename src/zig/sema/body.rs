@@ -3157,7 +3157,7 @@ impl<'a> FnAnalyzer<'a> {
                 }
             };
             let tmp = self.alloc_local(String::from("__orelse"), l.ty, false, None, span);
-            let r = self.check_expr(rhs_expr, target_ty.or(Some(inner_ty)));
+            let r = self.check_expr(rhs_expr, target_ty);
             let res_ty = if r.ty == TypeId::NORETURN {
                 inner_ty
             } else {
@@ -4340,7 +4340,7 @@ impl<'a> FnAnalyzer<'a> {
                 ty: TypeId::NORETURN,
                 span,
             },
-            _ => self.check_expr(rhs_expr, target_ty.or(Some(payload_ty))),
+            _ => self.check_expr(rhs_expr, target_ty),
         };
         self.scopes.pop();
 

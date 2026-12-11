@@ -3443,6 +3443,70 @@ pub fn main() void {
     );
 }
 
+/// The right operand of `catch` or `orelse` takes the expression's result
+/// type, not the payload's, and the two are peers: `null` makes an optional.
+#[test]
+fn catch_and_orelse_resolve_their_operands_as_peers() {
+    run_zig_both(
+        r#"
+var words = [_]u32{ 1, 2, 3 };
+fn take(i: usize) error{End}!*align(1) u32 {
+    if (i >= words.len) return error.End;
+    return &words[i];
+}
+pub fn main() u8 {
+    var i: usize = 0;
+    var sum: u32 = 0;
+    while (take(i) catch null) |p| : (i += 1) sum += p.*;
+    const q = take(9) catch null;
+    if (q != null) sum += 100;
+    return @intCast(sum);
+}
+"#,
+        6,
+    );
+    run_zig_both(
+        r#"
+const Color = enum { red, green };
+const P = struct {
+    x: u8 = 1,
+    y: u8 = 2,
+    fn origin() P {
+        return .{ .x = 0, .y = 0 };
+    }
+};
+fn c(ok: bool) error{No}!Color {
+    return if (ok) .green else error.No;
+}
+fn o(ok: bool) ?P {
+    return if (ok) P{ .x = 5, .y = 6 } else null;
+}
+fn n(ok: bool) error{No}!u8 {
+    return if (ok) 200 else error.No;
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    const a = c(false) catch .red;
+    if (a != .red or @TypeOf(a) != Color) r |= 1;
+    const b: P = o(false) orelse .{};
+    if (b.x != 1) r |= 2;
+    const e: P = o(false) orelse .origin();
+    if (e.y != 0) r |= 4;
+    const f = n(false) catch 7;
+    if (f != 7 or @TypeOf(f) != u8) r |= 8;
+    const g = o(true) orelse P{};
+    if (g.x != 5) r |= 16;
+    const h = n(false) catch |err| switch (err) {
+        error.No => 9,
+    };
+    if (h != 9) r |= 32;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

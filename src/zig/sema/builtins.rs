@@ -305,8 +305,9 @@ impl Sema {
                     }),
                 ))
             }
-            "memcpy" => {
-                // Comptime `@memcpy(dest, src)`.
+            "memcpy" | "memmove" => {
+                // Comptime `@memcpy(dest, src)`; the source is read whole
+                // first, so an overlap copies as `@memmove` does.
                 let dst = self.arg_val(file, cid, frame, *args.first()?, None)?;
                 let src = self.arg_val(file, cid, frame, *args.get(1)?, None)?;
                 self.exec_comptime_memcpy(&dst, &src);

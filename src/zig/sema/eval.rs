@@ -1280,7 +1280,7 @@ impl Sema {
         {
             return self.eval_call_builtin(site, frame, [modifier, callee, tuple], target_ty);
         }
-        if name == "memcpy" && args.len() >= 2 {
+        if matches!(name, "memcpy" | "memmove") && args.len() >= 2 {
             let dst = match self.eval_expr_flow(file, cid, frame, args[0], None) {
                 EvalFlow::Value(v) => v,
                 other => return other,

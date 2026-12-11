@@ -3893,6 +3893,29 @@ pub fn main() u8 {
     );
 }
 
+/// `@memmove` evaluates at comptime, overlapping ranges included.
+#[test]
+fn memmove_evaluates_at_comptime() {
+    run_zig_both(
+        r#"
+fn shift() [5]u8 {
+    var parts = [_]u8{ 1, 2, 3, 0, 0 };
+    @memmove(parts[2..5], parts[0..3]);
+    return parts;
+}
+pub fn main() u8 {
+    const a = comptime shift();
+    const b = shift();
+    var r: u8 = 0;
+    if (a[2] != 1 or a[3] != 2 or a[4] != 3) r |= 1;
+    if (b[2] != 1 or b[3] != 2 or b[4] != 3) r |= 2;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

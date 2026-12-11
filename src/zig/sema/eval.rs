@@ -882,57 +882,8 @@ impl Sema {
                 end,
                 sentinel,
             } => {
-                let lo_known = match self.eval_expr_flow(file, cid, frame, start, None) {
-                    EvalFlow::Value(v) => v.val.as_int().map(|i| i as usize),
-                    other => return other,
-                };
-                let hi = match end {
-                    Some(e) => match self.eval_expr_flow(file, cid, frame, e, None) {
-                        EvalFlow::Value(v) => {
-                            SliceEnd::Explicit(v.val.as_int().map(|i| i as usize))
-                        }
-                        other => return other,
-                    },
-                    None => SliceEnd::Len,
-                };
-                let sent =
-                    sentinel.and_then(|s| match self.eval_expr_flow(file, cid, frame, s, None) {
-                        EvalFlow::Value(v) => v.val.as_int(),
-                        _ => None,
-                    });
-                if let Some((slot, path, bty)) = self.resolve_place(file, cid, frame, base, true)
-                    && matches!(self.types.get(bty), TypeKind::Array(_))
-                {
-                    let ptr_ty = self
-                        .types
-                        .place_ptr(bty, self.slot_place_attrs(slot, &path));
-                    let ptr = ComptimePtr::Slot {
-                        slot,
-                        path,
-                        offset: 0,
-                    };
-                    let at = TypedComptime::new(ptr_ty, ComptimeVal::Ptr(ptr));
-                    return self.eval_comptime_slice(at, lo_known, hi, sent, None);
-                }
-                // A global array is sliced through its address, which is comptime-known.
-                if let Some((id, offset, gty, attrs)) =
-                    self.resolve_comptime_global_lvalue(file, cid, frame, base)
-                    && matches!(self.types.get(gty), TypeKind::Array(_))
-                {
-                    let ptr_ty = self.types.place_ptr(gty, attrs);
-                    let at = TypedComptime::new(
-                        ptr_ty,
-                        ComptimeVal::Ptr(ComptimePtr::Global { id, offset }),
-                    );
-                    return self.eval_comptime_slice(at, lo_known, hi, sent, None);
-                }
-                let base_val = match self.eval_expr_flow(file, cid, frame, base, None) {
-                    EvalFlow::Value(v) => v,
-                    other => return other,
-                };
-                let place = (self.in_runtime_local(file, frame, base))
-                    .then(|| self.runtime_place_attrs(file, cid, frame, base));
-                self.eval_comptime_slice(base_val, lo_known, hi, sent, place)
+                let site = EvalSite { file, cid, span };
+                self.eval_slice_expr(site, frame, base, start, end, sentinel)
             }
             ExprKind::BuiltinCall { name, args } => {
                 self.eval_builtin_call(EvalSite { file, cid, span }, frame, &name, &args, target_ty)
@@ -1099,6 +1050,66 @@ impl Sema {
             }
             ExprKind::Asm(_) | ExprKind::Suspend(_) | ExprKind::Resume(_) => EvalFlow::Err,
         }
+    }
+
+    /// `base[start..end :sentinel]`, sliced through the place `base` names when it
+    /// is an array.
+    fn eval_slice_expr(
+        &mut self,
+        site: EvalSite,
+        frame: &mut EvalFrame,
+        base: ExprId,
+        start: ExprId,
+        end: Option<ExprId>,
+        sentinel: Option<ExprId>,
+    ) -> EvalFlow {
+        let EvalSite { file, cid, .. } = site;
+        let lo_known = match self.eval_expr_flow(file, cid, frame, start, None) {
+            EvalFlow::Value(v) => v.val.as_int().map(|i| i as usize),
+            other => return other,
+        };
+        let hi = match end {
+            Some(e) => match self.eval_expr_flow(file, cid, frame, e, None) {
+                EvalFlow::Value(v) => SliceEnd::Explicit(v.val.as_int().map(|i| i as usize)),
+                other => return other,
+            },
+            None => SliceEnd::Len,
+        };
+        let sent = sentinel.and_then(|s| match self.eval_expr_flow(file, cid, frame, s, None) {
+            EvalFlow::Value(v) => v.val.as_int(),
+            _ => None,
+        });
+        if let Some((slot, path, bty)) = self.resolve_place(file, cid, frame, base, true)
+            && matches!(self.types.get(bty), TypeKind::Array(_))
+        {
+            let ptr_ty = self
+                .types
+                .place_ptr(bty, self.slot_place_attrs(slot, &path));
+            let ptr = ComptimePtr::Slot {
+                slot,
+                path,
+                offset: 0,
+            };
+            let at = TypedComptime::new(ptr_ty, ComptimeVal::Ptr(ptr));
+            return self.eval_comptime_slice(at, lo_known, hi, sent, None);
+        }
+        // A global array is sliced through its address, which is comptime-known.
+        if let Some((id, offset, gty, attrs)) =
+            self.resolve_comptime_global_lvalue(file, cid, frame, base)
+            && matches!(self.types.get(gty), TypeKind::Array(_))
+        {
+            let ptr_ty = self.types.place_ptr(gty, attrs);
+            let at =
+                TypedComptime::new(ptr_ty, ComptimeVal::Ptr(ComptimePtr::Global { id, offset }));
+            return self.eval_comptime_slice(at, lo_known, hi, sent, None);
+        }
+        let base_val = match self.eval_expr_flow(file, cid, frame, base, None) {
+            EvalFlow::Value(v) => v,
+            other => return other,
+        };
+        let place = (self.in_runtime_local(file, frame, base))
+            .then(|| self.runtime_place_attrs(file, cid, frame, base));
+        self.eval_comptime_slice(base_val, lo_known, hi, sent, place)
     }
 
     fn eval_catch(

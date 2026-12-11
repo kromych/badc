@@ -2090,70 +2090,72 @@ impl<'a> FnAnalyzer<'a> {
                     self.void_expr(span)
                 }
             }
-            ExprKind::Asm(asm) => {
-                if asm.outputs.is_empty() && !asm.is_volatile {
-                    self.sema.err(
-                        self.file,
-                        span,
-                        "assembly expression with no output must be marked volatile",
-                    );
-                }
-                let env = self.current_comptime_env();
-                let template = self
+            ExprKind::Asm(asm) => self.check_asm(&asm, span),
+        }
+    }
+
+    fn check_asm(&mut self, asm: &AsmExpr, span: Span) -> HirExpr {
+        if asm.outputs.is_empty() && !asm.is_volatile {
+            self.sema.err(
+                self.file,
+                span,
+                "assembly expression with no output must be marked volatile",
+            );
+        }
+        let env = self.current_comptime_env();
+        let template = self
+            .sema
+            .eval_comptime_expr(self.file, self.cid, &env, asm.template, None)
+            .and_then(|cv| cv.val.as_bytes(&self.sema.heap))
+            .unwrap_or_default();
+        let mut outputs = Vec::with_capacity(asm.outputs.len());
+        let mut ret_output = None;
+        let mut ret_ty = TypeId::VOID;
+        for out in &asm.outputs {
+            if let Some(ty_expr) = out.ret_ty {
+                let ty = self
                     .sema
-                    .eval_comptime_expr(self.file, self.cid, &env, asm.template, None)
-                    .and_then(|cv| cv.val.as_bytes(&self.sema.heap))
-                    .unwrap_or_default();
-                let mut outputs = Vec::with_capacity(asm.outputs.len());
-                let mut ret_output = None;
-                let mut ret_ty = TypeId::VOID;
-                for out in &asm.outputs {
-                    if let Some(ty_expr) = out.ret_ty {
-                        let ty = self
-                            .sema
-                            .eval_type_expr(self.file, self.cid, &env, ty_expr)
-                            .unwrap_or(TypeId::USIZE);
-                        ret_output = Some(outputs.len());
-                        ret_ty = ty;
-                        outputs.push(HirAsmOutput {
-                            name: out.name.clone(),
-                            constraint: out.constraint.clone(),
-                            target: None,
-                            ty,
-                        });
-                    } else if let Some(tgt_expr) = out.target {
-                        let target = self.check_expr(tgt_expr, None);
-                        let ty = target.ty;
-                        outputs.push(HirAsmOutput {
-                            name: out.name.clone(),
-                            constraint: out.constraint.clone(),
-                            target: Some(target),
-                            ty,
-                        });
-                    }
-                }
-                let mut inputs = Vec::with_capacity(asm.inputs.len());
-                for inp in &asm.inputs {
-                    let expr = self.check_expr(inp.expr, None);
-                    inputs.push(HirAsmInput {
-                        name: inp.name.clone(),
-                        constraint: inp.constraint.clone(),
-                        expr,
-                    });
-                }
-                HirExpr {
-                    kind: HirExprKind::Asm {
-                        template,
-                        outputs,
-                        inputs,
-                        clobbers: asm.clobbers.clone(),
-                        ret_output,
-                        volatile: asm.is_volatile,
-                    },
-                    ty: ret_ty,
-                    span,
-                }
+                    .eval_type_expr(self.file, self.cid, &env, ty_expr)
+                    .unwrap_or(TypeId::USIZE);
+                ret_output = Some(outputs.len());
+                ret_ty = ty;
+                outputs.push(HirAsmOutput {
+                    name: out.name.clone(),
+                    constraint: out.constraint.clone(),
+                    target: None,
+                    ty,
+                });
+            } else if let Some(tgt_expr) = out.target {
+                let target = self.check_expr(tgt_expr, None);
+                let ty = target.ty;
+                outputs.push(HirAsmOutput {
+                    name: out.name.clone(),
+                    constraint: out.constraint.clone(),
+                    target: Some(target),
+                    ty,
+                });
             }
+        }
+        let mut inputs = Vec::with_capacity(asm.inputs.len());
+        for inp in &asm.inputs {
+            let expr = self.check_expr(inp.expr, None);
+            inputs.push(HirAsmInput {
+                name: inp.name.clone(),
+                constraint: inp.constraint.clone(),
+                expr,
+            });
+        }
+        HirExpr {
+            kind: HirExprKind::Asm {
+                template,
+                outputs,
+                inputs,
+                clobbers: asm.clobbers.clone(),
+                ret_output,
+                volatile: asm.is_volatile,
+            },
+            ty: ret_ty,
+            span,
         }
     }
 

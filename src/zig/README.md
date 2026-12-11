@@ -88,8 +88,9 @@ builds each one on its own. `-c -o` does not take C inputs beside Zig ones.
   `@intCast`, `@intFromFloat`, `@enumFromInt`, `@errorCast`, `@errorFromInt`,
   pointer casts for null, alignment and whole elements, `for` lengths, `@memcpy` and the active field of a tagged
   union and the sentinel a slice names, and panic at `unreachable`,
-  naming the error at `catch unreachable`, and on a switch operand no
-  prong names; a
+  naming the error at `catch unreachable`, on a switch operand no prong
+  names, and when a `noreturn` function called through a pointer
+  returns; a
   bare union has no hidden tag to check, a sentinel is checked only for
   integers of up to 64 bits, and a panic does not reach a `panic`
   declared in the root file.

@@ -2580,6 +2580,18 @@ fn safe_modes_check_switch_operands() {
     }
 }
 
+/// A call through a pointer to a `noreturn` function that returns panics
+/// in the safe modes; a direct call of an extern `noreturn` function ends
+/// the program as the function does.
+#[test]
+fn a_noreturn_call_does_not_continue() {
+    let aborted = if cfg!(windows) { 3 } else { 134 };
+    let through_pointer = "var hits: u8 = 0;\nfn back() callconv(.c) void {\n    hits += 1;\n}\nfn f(k: u8) u8 {\n    const p: *const fn () callconv(.c) noreturn = @ptrCast(&back);\n    if (k == 1) p();\n    return 3;\n}\npub fn main() u8 {\n    return f(1) + hits * 10;\n}\n";
+    assert_eq!(vm_status_in(through_pointer, BuildMode::Debug), aborted);
+    let exits = "extern fn exit(c: c_int) noreturn;\nfn f(k: u8) u8 {\n    if (k == 2) exit(9);\n    return 3;\n}\npub fn main() u8 {\n    return f(2) + f(1);\n}\n";
+    assert_eq!(vm_status_in(exits, BuildMode::Debug), 9);
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

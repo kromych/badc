@@ -1276,13 +1276,22 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 expected,
                 desired,
             } => self.lower_cmpxchg(ptr, expected, desired, ty),
-            HirExprKind::Call { callee, args } => self.lower_direct_call(*callee, args, ty),
-            HirExprKind::CallExtern { callee, args } => self.lower_extern_call(*callee, args, ty),
+            HirExprKind::Call { callee, args } => {
+                let v = self.lower_direct_call(*callee, args, ty);
+                self.end_noreturn_call(v, ty, false)
+            }
+            HirExprKind::CallExtern { callee, args } => {
+                let v = self.lower_extern_call(*callee, args, ty);
+                self.end_noreturn_call(v, ty, false)
+            }
             HirExprKind::CallIndirect {
                 callee,
                 args,
                 fn_ty,
-            } => self.lower_indirect_call(callee, args, *fn_ty, ty),
+            } => {
+                let v = self.lower_indirect_call(callee, args, *fn_ty, ty);
+                self.end_noreturn_call(v, ty, true)
+            }
             HirExprKind::Block(blk) => self.lower_block(blk),
             HirExprKind::If {
                 cond,
@@ -4280,6 +4289,21 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             };
             IrVal::Scalar(v)
         }
+    }
+
+    /// The end of a call of result `ty`: one of a `noreturn` function does
+    /// not return, and one through a pointer panics in the safe modes when
+    /// it does, as Zig's `noreturn_returned`.
+    fn end_noreturn_call(&mut self, v: IrVal, ty: TypeId, indirect: bool) -> IrVal {
+        if ty != TypeId::NORETURN || self.terminated {
+            return v;
+        }
+        match indirect && self.safety {
+            true => self.panic_with("'noreturn' function returned"),
+            false => self.b.unreachable(),
+        }
+        self.terminated = true;
+        IrVal::Void
     }
 
     fn lower_direct_call(&mut self, callee: FnId, args: &[HirExpr], ret_ty: TypeId) -> IrVal {

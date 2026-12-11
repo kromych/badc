@@ -2493,12 +2493,20 @@ pub const fmt = struct {
         return buf[0..s.len :0];
     }
 
-    pub inline fn comptimePrint(comptime fmt_str: []const u8, args: anytype) []const u8 {
-        return comptime blk: {
-            var buf: [4096]u8 = undefined;
-            const s = bufPrint(&buf, fmt_str, args) catch @compileError("comptimePrint overflow");
-            break :blk s[0..s.len];
-        };
+    pub fn count(comptime fmt_str: []const u8, args: anytype) usize {
+        var buf: [4096]u8 = undefined;
+        const s = bufPrint(&buf, fmt_str, args) catch @panic("fmt.count overflow");
+        return s.len;
+    }
+
+    pub inline fn comptimePrint(comptime fmt_str: []const u8, args: anytype) *const [count(fmt_str, args):0]u8 {
+        comptime {
+            var buf: [count(fmt_str, args):0]u8 = undefined;
+            _ = bufPrint(&buf, fmt_str, args) catch unreachable;
+            buf[buf.len] = 0;
+            const final = buf;
+            return &final;
+        }
     }
 
     pub fn allocPrint(allocator: mem.Allocator, comptime fmt_str: []const u8, args: anytype) ![]u8 {

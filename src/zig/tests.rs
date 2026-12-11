@@ -1915,6 +1915,31 @@ pub fn main() u8 {
     );
 }
 
+/// The bundled `std.fmt.comptimePrint` gives a pointer to a constant
+/// zero-terminated array, as Zig's does, holding no reference to the
+/// `comptime var` it prints into.
+#[test]
+fn comptime_print_gives_a_pointer_to_a_constant_array() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+pub fn main() u8 {
+    const a = std.fmt.comptimePrint("{}", .{100});
+    if (@TypeOf(a) != *const [3:0]u8) return 1;
+    if (!std.mem.eql(u8, a, "100")) return 2;
+    comptime var m = 0;
+    m += 7;
+    const f = std.fmt.comptimePrint("--{{s: <{}}}  {{s}}", .{m});
+    var buf: [64]u8 = undefined;
+    const out = std.fmt.bufPrint(&buf, f, .{ "ab", "c" }) catch return 3;
+    if (!std.mem.eql(u8, out, "--ab       c")) return 4;
+    return 0;
+}
+"#,
+        0,
+    );
+}
+
 /// `align(N)` on a function places its code at a multiple of N, and `&f`
 /// has the type `*align(N) const fn ...`.
 #[test]

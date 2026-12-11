@@ -9666,6 +9666,50 @@ impl<'a> FnAnalyzer<'a> {
         (s.is_tuple && len == s.fields.len() as u64).then(|| (s.clone(), elem, vector))
     }
 
+    /// The array `expr` as the array type `dst_ty` of `len` elements of
+    /// `child`, each element coerced.
+    fn coerce_array_elems(
+        &mut self,
+        expr: HirExpr,
+        dst_ty: TypeId,
+        len: u64,
+        child: TypeId,
+    ) -> HirExpr {
+        let (span, src_ty) = (expr.span, expr.ty);
+        let tmp = self.alloc_local(String::from("__array"), src_ty, false, None, span);
+        let init = HirStmt::InitLocal {
+            local: tmp,
+            value: Some(expr),
+            span,
+        };
+        let mut elems = Vec::with_capacity(len as usize);
+        for i in 0..len {
+            let base = HirExpr {
+                kind: HirExprKind::Local(tmp),
+                ty: src_ty,
+                span,
+            };
+            let e = self.extract_destructure_elem(base, src_ty, i as usize, span);
+            elems.push(self.coerce_hir(e, child));
+        }
+        let result = HirExpr {
+            kind: HirExprKind::ArrayInit(elems),
+            ty: dst_ty,
+            span,
+        };
+        HirExpr {
+            kind: HirExprKind::Block(HirBlock {
+                label: None,
+                stmts: vec![init],
+                result: Some(Box::new(result)),
+                ty: dst_ty,
+                span,
+            }),
+            ty: dst_ty,
+            span,
+        }
+    }
+
     /// A tuple coerced to an array or vector of as many elements: each its
     /// field coerced to the element type, a `comptime` field's value taken
     /// from the tuple type, which gives it no storage.
@@ -9732,7 +9776,7 @@ impl<'a> FnAnalyzer<'a> {
     /// scope, to `dst` where Zig rejects it: a run-time number coerces only
     /// to a type holding all its values, a comptime-known one if it fits.
     fn check_coercion(&mut self, src: ExprId, value: &HirExpr, dst: TypeId) {
-        let mut num_dst = dst;
+        let (mut num_src, mut num_dst) = (value.ty, dst);
         let t = &self.sema.types;
         let wraps = |k: &TypeKind| matches!(k, TypeKind::ErrorUnion { .. } | TypeKind::Optional(_));
         while !wraps(t.get(value.ty)) {
@@ -9742,6 +9786,10 @@ impl<'a> FnAnalyzer<'a> {
                 _ => break,
             }
         }
+        let target = num_dst;
+        while let (TypeKind::Array(a), TypeKind::Array(b)) = (t.get(num_src), t.get(num_dst)) {
+            (num_src, num_dst) = (a.child, b.child);
+        }
         match value.kind {
             HirExprKind::Float(fv) if self.sema.types.is_int(num_dst) => {
                 _ = self
@@ -9750,18 +9798,14 @@ impl<'a> FnAnalyzer<'a> {
                 return;
             }
             HirExprKind::Int(_) | HirExprKind::Float(_) => return,
-            _ if self.sema.runtime_coerces(value.ty, num_dst) => return,
+            _ if self.sema.runtime_coerces(num_src, num_dst) => return,
             _ => {}
         }
         match self.try_eval_comptime(src, None) {
-            Some(cv) => {
-                _ = self
-                    .sema
-                    .coerce_comptime(self.file, value.span, cv, num_dst)
-            }
+            Some(cv) => _ = self.sema.coerce_comptime(self.file, value.span, cv, target),
             None => self
                 .sema
-                .err_coercion(self.file, value.span, value.ty, num_dst),
+                .err_coercion(self.file, value.span, value.ty, target),
         }
     }
 
@@ -9925,6 +9969,18 @@ impl<'a> FnAnalyzer<'a> {
 
         if let Some(shape) = self.tuple_to_array(expr.ty, dst_ty) {
             return self.coerce_tuple_to_array(expr, dst_ty, shape);
+        }
+
+        // `[N]A` -> `[N]B` coerces each element, as Zig's `coerceArrayLike`.
+        if let (TypeKind::Array(sa), TypeKind::Array(da)) = (
+            self.sema.types.get(expr.ty).clone(),
+            self.sema.types.get(dst_ty).clone(),
+        ) {
+            if sa.len != da.len || da.sentinel.is_some_and(|d| sa.sentinel != Some(d)) {
+                self.sema.err_coercion(self.file, span, expr.ty, dst_ty);
+            } else if sa.child != da.child {
+                return self.coerce_array_elems(expr, dst_ty, sa.len, da.child);
+            }
         }
 
         // `[N]T` <-> `@Vector(N, T)`

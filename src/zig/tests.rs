@@ -1801,6 +1801,54 @@ pub fn main() u8 {
     );
 }
 
+/// An array coerces to an array of the same length by coercing each
+/// element; a different length, or a sentinel the source lacks, is an error.
+#[test]
+fn an_array_coerces_element_by_element() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var arr = [_]u8{ 1, 2 };
+    var neg = [_]i8{ -3, 4 };
+    _ = .{ &arr, &neg };
+    const w: [2]u16 = arr;
+    const v: [2]i32 = neg;
+    const f: [2]f32 = .{ 1.5, 2.5 };
+    const g: [2]f64 = f;
+    return @intCast(w[1] * 10 + w[0] + @as(i32, @intCast(v[0] + v[1])) * 30 + @as(u16, @intFromFloat(g[0] + g[1])));
+}
+"#,
+        55,
+    );
+    const SRC: &str = r#"
+var arr = [_]u8{ 1, 2 };
+var wide = [_]u32{ 1, 2 };
+fn length() void {
+    const z: [3]u8 = arr;
+    _ = z;
+}
+fn sentinel() void {
+    const z: [2:0]u8 = arr;
+    _ = z;
+}
+fn narrow() void {
+    const z: [2]u8 = wide;
+    _ = z;
+}
+pub fn main() void {
+    _ = .{ length(), sentinel(), narrow() };
+}
+"#;
+    let errs = compile_errors(SRC);
+    let msgs: Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+    let expected = [
+        "expected type `[3]u8`, found `[2]u8`",
+        "expected type `[2:0]u8`, found `[2]u8`",
+        "expected type `[2]u8`, found `[2]u32`",
+    ];
+    assert_eq!(msgs, expected, "{}", format_errors(SRC, &errs));
+}
+
 /// `std.meta.eql` and `std.testing.expectEqual` compare vectors element by
 /// element, as Zig's `meta.eql` reduces `a == b` with `.And`.
 #[test]

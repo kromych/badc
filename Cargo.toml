@@ -135,6 +135,11 @@ name = "cli_fortran"
 path = "tests/cli_fortran.rs"
 required-features = ["full", "fortran"]
 
+[[test]]
+name = "cli_rust"
+path = "tests/cli_rust.rs"
+required-features = ["full", "rust"]
+
 [features]
 # The default library is the host-arch JIT only (lexer / parser /
 # preprocessor / codegen passes / `jit_run`). On-disk native output

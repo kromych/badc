@@ -3841,15 +3841,15 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             }
             HirBuiltinOp::TagName => {
                 let ev = self.lower_expr(&args[0]);
-                let tag_val = match self.types().get(args[0].ty).clone() {
+                let (tag, signed) = match self.types().get(args[0].ty).clone() {
                     TypeKind::Union(u) => {
                         let addr = self.as_addr(ev, args[0].ty);
                         let taddr = self.b.binop_imm(BinOp::Add, addr, u.tag_offset as i64);
                         let tt = u.tag_ty.unwrap_or(TypeId::U32);
                         let tv = self.load_val_from_addr(taddr, tt);
-                        self.as_scalar(tv, tt)
+                        self.int_words(tv, tt)
                     }
-                    _ => self.as_scalar(ev, args[0].ty),
+                    _ => self.int_words(ev, args[0].ty),
                 };
                 let variants: Vec<(i128, String)> = match self.types().get(args[0].ty).clone() {
                     TypeKind::Enum(e) => {
@@ -3865,7 +3865,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 let dst = self.alloc_temp_addr(ty);
                 let bb_done = self.b.new_block();
                 for (val, name) in variants {
-                    let eq = self.b.binop_imm(BinOp::Eq, tag_val, val as i64);
+                    let eq = self.words_match(tag, val, val, signed);
                     let bb_hit = self.b.new_block();
                     let bb_next = self.b.new_block();
                     self.b.branch_nonzero(eq, bb_hit, bb_next);
@@ -4672,6 +4672,51 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         }
     }
 
+    /// The integer or enum `v` of type `ty` as its words, and whether it
+    /// is signed.
+    fn int_words(&mut self, v: IrVal, ty: TypeId) -> (IntWords, bool) {
+        if let Some(signed) = self.types().is_128bit_int(ty) {
+            let addr = self.as_addr(v, ty);
+            let (lo, hi) = self.load_int_pair(addr, ty);
+            return (IntWords::Pair(lo, hi), signed);
+        }
+        let int_ty = match self.types().get(ty) {
+            TypeKind::Enum(e) => e.backing_ty,
+            _ => ty,
+        };
+        let signed = self.types().int_info(int_ty).is_some_and(|(s, _)| s);
+        (IntWords::Word(self.as_scalar(v, ty)), signed)
+    }
+
+    /// Whether `disc` lies in `lo..=hi`.
+    fn words_match(&mut self, disc: IntWords, lo: i128, hi: i128, signed: bool) -> ValueId {
+        let (lt, gt) = match signed {
+            true => (BinOp::Le, BinOp::Ge),
+            false => (BinOp::Ule, BinOp::Uge),
+        };
+        match disc {
+            IntWords::Word(v) if lo == hi => self.b.binop_imm(BinOp::Eq, v, lo as i64),
+            IntWords::Word(v) => {
+                let ge = self.b.binop_imm(gt, v, lo as i64);
+                let le = self.b.binop_imm(lt, v, hi as i64);
+                self.b.binop(BinOp::And, ge, le)
+            }
+            IntWords::Pair(vl, vh) => {
+                let mut words = |x: i128| {
+                    let l = self.b.imm(x as i64);
+                    (l, self.b.imm(((x as u128) >> 64) as i64))
+                };
+                let (lo_w, hi_w) = (words(lo), words(hi));
+                if lo == hi {
+                    return cmp_i128(&mut self.b, BinOp::Eq, (vl, vh), lo_w, signed);
+                }
+                let ge = cmp_i128(&mut self.b, BinOp::Ge, (vl, vh), lo_w, signed);
+                let le = cmp_i128(&mut self.b, BinOp::Le, (vl, vh), hi_w, signed);
+                self.b.binop(BinOp::And, ge, le)
+            }
+        }
+    }
+
     fn lower_switch(
         &mut self,
         label: Option<u32>,
@@ -5083,4 +5128,11 @@ fn host_load_kind(bytes: u64) -> (LoadKind, StoreKind) {
         3..=4 => (LoadKind::U32, StoreKind::I32),
         _ => (LoadKind::I64, StoreKind::I64),
     }
+}
+
+/// An integer as one word, or as the two words of a 65- to 128-bit one.
+#[derive(Clone, Copy)]
+enum IntWords {
+    Word(ValueId),
+    Pair(ValueId, ValueId),
 }

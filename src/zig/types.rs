@@ -1319,6 +1319,7 @@ impl TypeTable {
             TypeKind::ErrorUnion { payload, .. } => self.size_of(*payload) > 0,
             TypeKind::Int { bits, .. } if *bits > 64 => true,
             TypeKind::Float { bits } if *bits > 64 => true,
+            TypeKind::Enum(e) => self.is_aggregate(e.backing_ty),
             _ => false,
         }
     }
@@ -1348,9 +1349,12 @@ impl TypeTable {
         matches!(self.get(id), TypeKind::Vector(_))
     }
 
+    /// The signedness of an integer, or of an enum's backing integer,
+    /// wider than 64 bits.
     pub fn is_128bit_int(&self, id: TypeId) -> Option<bool> {
         match self.get(id) {
             TypeKind::Int { signed, bits } if *bits > 64 => Some(*signed),
+            TypeKind::Enum(e) => self.is_128bit_int(e.backing_ty),
             _ => None,
         }
     }

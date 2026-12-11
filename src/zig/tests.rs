@@ -4277,6 +4277,42 @@ pub fn main() u8 {
     );
 }
 
+/// An enum whose backing integer is wider than 64 bits keeps all of its
+/// bits: through a call, `@intFromEnum`, `@enumFromInt`, `==` and
+/// `@tagName`.
+#[test]
+fn an_enum_wider_than_64_bits_keeps_all_its_bits() {
+    run_zig_both(
+        r#"
+const E = enum(u128) { small = 1, big = 1 << 90 };
+const S = enum(i100) { neg = -(1 << 80), zero = 0 };
+fn pass(e: E) E {
+    return e;
+}
+fn eql(a: []const u8, b: []const u8) bool {
+    if (a.len != b.len) return false;
+    for (a, b) |x, y| if (x != y) return false;
+    return true;
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    var e: E = .big;
+    _ = &e;
+    const i = @intFromEnum(pass(e));
+    if (i != 1 << 90) r |= 1;
+    const back: E = @enumFromInt(i);
+    if (back != .big or back == .small) r |= 2;
+    var s: S = .neg;
+    _ = &s;
+    if (!eql(@tagName(s), "neg") or !eql(@tagName(e), "big")) r |= 4;
+    if (@intFromEnum(s) != -(1 << 80)) r |= 8;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

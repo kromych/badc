@@ -3285,7 +3285,9 @@ impl Sema {
             }),
             _ => None,
         };
-        if let Some(bytes) = base.val.as_bytes(&self.heap, &self.types) {
+        if elem_ty == TypeId::U8
+            && let Some(bytes) = base.val.as_bytes(&self.heap, &self.types)
+        {
             let stop = end.unwrap_or(bytes.len()).min(bytes.len());
             let ptr = ComptimePtr::Bytes {
                 bytes: bytes.get(lo..stop).unwrap_or(&[]).to_vec(),

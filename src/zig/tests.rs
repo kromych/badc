@@ -4252,6 +4252,31 @@ pub fn main() u8 {
     );
 }
 
+/// Slicing a comptime constant array of integers wider than a byte keeps
+/// its elements.
+#[test]
+fn slicing_a_comptime_constant_keeps_wide_elements() {
+    run_zig_both(
+        r#"
+const E = enum(i4) { a = -2, c = 6, b = 4 };
+fn values() [3]comptime_int {
+    var v = @typeInfo(E).@"enum".field_values[0..3].*;
+    _ = &v;
+    return v;
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    const v = comptime values();
+    if (v[0] != -2 or v[1] != 6 or v[2] != 4) r |= 1;
+    const s = comptime @typeInfo(E).@"enum".field_values[1..];
+    if (s.len != 2 or s[0] != 6) r |= 2;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

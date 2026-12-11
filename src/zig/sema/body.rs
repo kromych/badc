@@ -3374,6 +3374,36 @@ impl<'a> FnAnalyzer<'a> {
 
     /// The result of comparing an integer with a constant outside the range
     /// of its type, which Zig compares by value rather than coercing.
+    /// `@errorCast`: error codes are global, so the operand keeps its bits
+    /// under the result type, and an error becomes an error union's error.
+    fn check_error_cast(&mut self, arg: ExprId, dst: Option<TypeId>, span: Span) -> HirExpr {
+        let v = self.check_expr(arg, None);
+        let Some(dst) = dst else {
+            self.sema
+                .err(self.file, span, "@errorCast must have a known result type");
+            return v;
+        };
+        if self
+            .sema
+            .error_cast_sets(self.file, span, v.ty, dst)
+            .is_none()
+        {
+            return v;
+        }
+        let kind = match self.sema.types.get(v.ty) {
+            TypeKind::ErrorUnion { .. } => v.kind,
+            _ if matches!(self.sema.types.get(dst), TypeKind::ErrorUnion { .. }) => {
+                HirExprKind::ErrorUnionErr(Box::new(v))
+            }
+            _ => v.kind,
+        };
+        HirExpr {
+            kind,
+            ty: dst,
+            span,
+        }
+    }
+
     /// Two integer constants compare at comptime; a `u128` above
     /// `i128::MAX` is held wrapped, so it is left to run time.
     fn cmp_constants(&self, op: HirBinOp, l: &HirExpr, r: &HirExpr) -> Option<bool> {
@@ -8857,7 +8887,8 @@ impl<'a> FnAnalyzer<'a> {
                     span,
                 }
             }
-            "ptrCast" | "alignCast" | "constCast" | "volatileCast" | "errorCast" => {
+            "errorCast" => self.check_error_cast(args[0], target_ty, span),
+            "ptrCast" | "alignCast" | "constCast" | "volatileCast" => {
                 let dst_raw = self.cast_dest(target_ty, true, false);
                 let inner_target = if matches!(name, "alignCast" | "constCast" | "volatileCast") {
                     dst_raw

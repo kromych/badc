@@ -482,7 +482,33 @@ impl Sema {
                 };
                 Some(self.string_literal(tname.into_bytes()))
             }
-            "ptrCast" | "alignCast" | "constCast" | "volatileCast" | "errorCast" => {
+            "errorCast" => {
+                let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
+                let Some(dst) = target_ty else {
+                    self.err(file, span, "@errorCast must have a known result type");
+                    return None;
+                };
+                let (_, dst_set) = self.error_cast_sets(file, span, val.ty, dst)?;
+                let to_eu = matches!(self.types.get(dst), TypeKind::ErrorUnion { .. });
+                let out = match val.val {
+                    ComptimeVal::Error(c) | ComptimeVal::ErrorUnion(Err(c)) => {
+                        if !self.error_set_holds(dst_set, c) {
+                            let name = self.errors_list[usize::from(c) - 1].clone();
+                            let set = self.types.type_name(dst_set);
+                            let msg = format!("'error.{name}' not a member of error set '{set}'");
+                            self.err(file, span, msg);
+                            return None;
+                        }
+                        match to_eu {
+                            true => ComptimeVal::ErrorUnion(Err(c)),
+                            false => ComptimeVal::Error(c),
+                        }
+                    }
+                    v => v,
+                };
+                Some(TypedComptime::new(dst, out))
+            }
+            "ptrCast" | "alignCast" | "constCast" | "volatileCast" => {
                 let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
                 let own = match name {
                     "constCast" => self.types.without_qualifier(val.ty, true),

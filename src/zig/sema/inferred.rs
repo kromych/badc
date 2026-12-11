@@ -11,7 +11,8 @@ use alloc::vec::Vec;
 
 use crate::zig::ast::DeclKind;
 use crate::zig::hir::FnId;
-use crate::zig::types::{TypeId, TypeKind};
+use crate::zig::span::Span;
+use crate::zig::types::{FileId, TypeId, TypeKind};
 
 use super::comptime_val::TypedComptime;
 use super::{CallSite, FnMemoKey, FnTemplateKey, Sema};
@@ -161,6 +162,67 @@ impl Sema {
             [] => Some(0),
             [name] => Some(i128::from(self.intern_error(name))),
             _ => None,
+        }
+    }
+
+    /// The error sets of `@errorCast` from `src` to `dst`, error sets or
+    /// error unions with one payload type, or `None` after reporting why the
+    /// cast is invalid. An inferred set being collected takes `src`'s errors.
+    pub(crate) fn error_cast_sets(
+        &mut self,
+        file: FileId,
+        span: Span,
+        src: TypeId,
+        dst: TypeId,
+    ) -> Option<(TypeId, TypeId)> {
+        let parts = |s: &Self, t: TypeId| match s.types.get(t) {
+            TypeKind::ErrorSet(_) | TypeKind::AnyError => Some((t, None)),
+            TypeKind::ErrorUnion { err, payload } => Some((*err, Some(*payload))),
+            _ => None,
+        };
+        let msg = match (parts(self, src), parts(self, dst)) {
+            (Some((_, Some(_))), Some((_, None))) => {
+                String::from("cannot cast an error union type to error set")
+            }
+            (Some((_, Some(a))), Some((_, Some(b)))) if a != b => {
+                String::from("payload types of error unions must match")
+            }
+            (Some((s, sp)), Some((d, dp))) => {
+                self.note_error_flow(s, d);
+                let known = |me: &mut Self, t| match me.collecting(t) {
+                    true => None,
+                    false => me.error_set_members(t),
+                };
+                if let (Some(sn), Some(dn)) = (known(self, s), known(self, d))
+                    && !(sp.is_some() && dp.is_some())
+                    && !sn.iter().any(|n| dn.contains(n))
+                {
+                    let (sn, dn) = (self.types.type_name(s), self.types.type_name(d));
+                    format!("error sets `{sn}` and `{dn}` have no common errors")
+                } else {
+                    return Some((s, d));
+                }
+            }
+            (None, _) | (_, None) => {
+                let bad = if parts(self, dst).is_none() { dst } else { src };
+                let name = self.types.type_name(bad);
+                format!("expected error set or error union type, found `{name}`")
+            }
+        };
+        self.err(file, span, msg);
+        None
+    }
+
+    /// Whether the error `code` is a value of the error set `set`, or `set`
+    /// is not resolved yet.
+    pub(crate) fn error_set_holds(&mut self, set: TypeId, code: u16) -> bool {
+        let name = self
+            .errors_list
+            .get(usize::from(code).wrapping_sub(1))
+            .cloned();
+        match (self.collecting(set), self.error_set_members(set), name) {
+            (false, Some(names), Some(name)) => names.contains(&name),
+            _ => true,
         }
     }
 

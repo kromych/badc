@@ -7056,3 +7056,58 @@ pub fn main() u8 {
         4,
     );
 }
+
+#[test]
+fn an_error_cast_keeps_the_error_under_its_result_type() {
+    run_zig_both(
+        r#"
+fn retErrUnion() anyerror!i32 {
+    return 1234;
+}
+fn setToUnion(set: error{ A, B }) error{A}!i32 {
+    return @errorCast(set);
+}
+fn own(b: bool) !void {
+    if (b) return @errorCast(error.Bad);
+}
+pub fn main() u8 {
+    const casted: error{Bad}!i32 = @errorCast(retErrUnion());
+    const v = casted catch return 1;
+    if (v != 1234) return 2;
+    if (setToUnion(error.A)) |_| return 3 else |e| if (e != error.A) return 4;
+    if (comptime setToUnion(error.A)) |_| return 5 else |e| if (e != error.A) return 6;
+    own(false) catch return 7;
+    if (own(true)) |_| return 8 else |e| if (e != error.Bad) return 9;
+    const names = @typeInfo(@typeInfo(@TypeOf(own(false))).error_union.error_set).error_set.error_names.?;
+    if (names.len != 1) return 10;
+    return 0;
+}
+"#,
+        0,
+    );
+    for (body, want) in [
+        (
+            "var u: anyerror!u8 = 1; _ = &u; const e: anyerror = @errorCast(u); _ = e;",
+            "cannot cast an error union type to error set",
+        ),
+        (
+            "var u: anyerror!u8 = 1; _ = &u; const e: anyerror!u16 = @errorCast(u); _ = e;",
+            "payload types of error unions must match",
+        ),
+        (
+            "var s: error{A} = error.A; _ = &s; const e: error{B} = @errorCast(s); _ = e;",
+            "have no common errors",
+        ),
+        (
+            "const e: error{A} = comptime @errorCast(@as(error{ A, B }, error.B)); _ = e;",
+            "'error.B' not a member of error set",
+        ),
+    ] {
+        let src = alloc::format!("pub fn main() void {{ {body} }}");
+        let errs = compile_errors(&src);
+        assert!(
+            errs.iter().any(|e| e.message.contains(want)),
+            "{src}: {errs:?}"
+        );
+    }
+}

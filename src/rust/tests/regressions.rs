@@ -525,3 +525,447 @@ fn main() -> i32 {
         42,
     );
 }
+
+#[test]
+fn phase13_crates25_topo_regressions() {
+    run_rust_both(
+        r#"
+use core::cell::Cell;
+use core::mem::{ManuallyDrop, MaybeUninit};
+use core::ops::{Deref, DerefMut};
+use core::ptr;
+use core::sync::atomic::{AtomicUsize, Ordering};
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+static DROPS: AtomicUsize = AtomicUsize::new(0);
+static CLONES: AtomicUsize = AtomicUsize::new(0);
+
+struct Counted(i32);
+impl Drop for Counted {
+    fn drop(&mut self) {
+        DROPS.fetch_add(1, Ordering::SeqCst);
+    }
+}
+impl Clone for Counted {
+    fn clone(&self) -> Self {
+        CLONES.fetch_add(1, Ordering::SeqCst);
+        Counted(self.0 + 100)
+    }
+}
+
+// 1. ManuallyDrop deref must not shadow inner `.value` field.
+struct Guard<T> {
+    value: T,
+}
+impl<T> Deref for Guard<T> {
+    type Target = T;
+    fn deref(&self) -> &T { &self.value }
+}
+impl<T> DerefMut for Guard<T> {
+    fn deref_mut(&mut self) -> &mut T { &mut self.value }
+}
+
+// 2. ExactSizeIterator default `len()` delegates to `size_hint().0`.
+struct Countdown(usize);
+impl Iterator for Countdown {
+    type Item = usize;
+    fn next(&mut self) -> Option<usize> {
+        if self.0 == 0 {
+            None
+        } else {
+            self.0 -= 1;
+            Some(self.0)
+        }
+    }
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.0, Some(self.0))
+    }
+}
+impl ExactSizeIterator for Countdown {}
+
+// 3. Array-to-slice fat-pointer coercion in `<[_] as PartialEq<_>>::eq(self, other)`.
+struct MySlice([i32]);
+impl MySlice {
+    fn from_slice(s: &[i32]) -> &Self {
+        unsafe { &*(s as *const [i32] as *const MySlice) }
+    }
+}
+impl PartialEq<MySlice> for [i32] {
+    fn eq(&self, other: &MySlice) -> bool {
+        self.len() == other.0.len() && self.iter().zip(other.0.iter()).all(|(a, b)| a == b)
+    }
+}
+impl<const N: usize> PartialEq<MySlice> for [i32; N] {
+    fn eq(&self, other: &MySlice) -> bool {
+        <[_] as PartialEq<_>>::eq(self, other)
+    }
+}
+
+// 4. Shadowing `let dir = dir.into();` followed by generic `AsRef<Path>` + struct field.
+fn probe_path<P: AsRef<Path>>(_p: P) {}
+fn takes_path(_p: &Path) -> usize { 1 }
+struct Cfg {
+    n: usize,
+    out_dir: PathBuf,
+}
+impl Cfg {
+    fn with_dir<T: Into<PathBuf>>(dir: T) -> Result<Self, ()> {
+        let dir = dir.into();
+        probe_path(&dir);
+        let ac = Cfg { n: takes_path(&dir), out_dir: dir };
+        Ok(ac)
+    }
+}
+
+// 5. Shadowing `[None; N]` -> `.map(Option::unwrap)` inference.
+fn collect_exact<const N: usize>(xs: &[i32]) -> [i32; N] {
+    let mut items = [None; N];
+    for (slot, &v) in items.iter_mut().zip(xs.iter()) {
+        *slot = Some(v);
+    }
+    let items = items.map(Option::unwrap);
+    items
+}
+
+// 6. RPIT-in-Result match arm ordering (Err before Ok and Ok before Err).
+fn make_iter(flag: bool) -> Result<impl Iterator<Item = i32>, i32> {
+    match flag {
+        false => Err(-1),
+        true => Ok([10, 20, 30].into_iter()),
+    }
+}
+
+// 7. Single-block RMW loop (LICM critical-edge split) + narrow-int return + IPSCCP FP callee.
+#[inline(never)]
+fn narrow_ret(x: i32) -> i8 {
+    (x - 10) as i8
+}
+
+#[inline(never)]
+fn shared_calc(x: i32) -> i32 {
+    x * 3 + 1
+}
+
+#[inline(never)]
+fn via_f32(y: i32) -> f32 {
+    shared_calc(y) as f32
+}
+
+#[inline(never)]
+fn rmw_loop_sum(state: &mut u64, limit: u64) -> u64 {
+    loop {
+        let cur = *state;
+        let next = cur.wrapping_add(7);
+        *state = next;
+        if next >= limit {
+            return next;
+        }
+    }
+}
+
+fn main() -> i32 {
+    // 1. ManuallyDrop inner `.value` field access.
+    let mut md = ManuallyDrop::new(Guard { value: 77i32 });
+    assert_eq!(md.value, 77);
+    md.value = 88;
+    assert_eq!(md.value, 88);
+
+    // 2. ptr::write / *mut T::write / MaybeUninit::write / swap drop-safety.
+    DROPS.store(0, Ordering::SeqCst);
+    {
+        let mut slot: MaybeUninit<Counted> = MaybeUninit::uninit();
+        unsafe {
+            ptr::write(slot.as_mut_ptr(), Counted(1));
+            let old = ptr::replace(slot.as_mut_ptr(), Counted(2));
+            assert_eq!(old.0, 1);
+            drop(old);
+            assert_eq!(DROPS.load(Ordering::SeqCst), 1);
+            let mut other = Counted(3);
+            core::mem::swap(&mut *slot.as_mut_ptr(), &mut other);
+            assert_eq!(other.0, 2);
+            let mut slot2: MaybeUninit<Counted> = MaybeUninit::uninit();
+            slot2.as_mut_ptr().write(other);
+            assert_eq!(DROPS.load(Ordering::SeqCst), 1);
+            ptr::drop_in_place(slot.as_mut_ptr());
+            ptr::drop_in_place(slot2.as_mut_ptr());
+        }
+    }
+    assert_eq!(DROPS.load(Ordering::SeqCst), 3);
+
+    // 3. Option<&T>::cloned calls custom Clone::clone.
+    CLONES.store(0, Ordering::SeqCst);
+    {
+        let c = Counted(5);
+        let cloned = Some(&c).cloned().unwrap();
+        assert_eq!(cloned.0, 105);
+        assert_eq!(CLONES.load(Ordering::SeqCst), 1);
+    }
+
+    // 4. ExactSizeIterator::len default + Vec::reserve_exact / shrink_to + Cell derives.
+    let cd = Countdown(5);
+    assert_eq!(cd.len(), 5);
+    let mut v: Vec<i32> = Vec::new();
+    v.reserve_exact(5);
+    assert_eq!(v.capacity(), 5);
+    v.push(1);
+    v.push(2);
+    v.shrink_to(3);
+    assert!(v.capacity() <= 5);
+    v.shrink_to_fit();
+    assert_eq!(v.capacity(), 2);
+    assert_eq!(Cell::new(4), Cell::new(4));
+    assert!(Cell::new(2) < Cell::new(5));
+    assert_eq!(Cell::new(9).clone().get(), 9);
+
+    // 5. Array-to-slice coercion via `<[_] as PartialEq<_>>::eq`.
+    let arr = [10, 20, 30, 40];
+    let backing = [10, 20, 30, 40];
+    let ms = MySlice::from_slice(&backing);
+    assert!(arr == *ms);
+    let bad = [10, 20, 30];
+    assert!(!(arr == *MySlice::from_slice(&bad)));
+
+    // 6. Shadowing `let dir = dir.into();` with `OsString -> PathBuf`.
+    let cfg = Cfg::with_dir(OsString::from("/tmp")).unwrap();
+    assert_eq!(cfg.n, 1);
+    assert_eq!(cfg.out_dir.as_str(), "/tmp");
+
+    // 7. Shadowing `[None; N]` -> `.map(Option::unwrap)` + RPIT-in-Result match arm ordering.
+    let got: [i32; 3] = collect_exact(&[7, 8, 9]);
+    assert_eq!(got, [7, 8, 9]);
+    let sum: i32 = make_iter(true).unwrap().sum();
+    assert_eq!(sum, 60);
+    assert!(make_iter(false).is_err());
+
+    // 8. Narrow-int return, single-block RMW loop, and IPSCCP FP-returning callee.
+    assert_eq!(narrow_ret(5) as i32, -5);
+    let mut st = 0u64;
+    assert_eq!(rmw_loop_sum(&mut st, 25), 28);
+    assert_eq!(st, 28);
+    let a = shared_calc(10);
+    let b = via_f32(20) as i32;
+    assert_eq!(a, 31);
+    assert_eq!(b, 61);
+
+    42
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn phase14_next50_topo_regressions() {
+    run_rust_both(
+        r#"
+use std::collections::VecDeque;
+use std::error::Error;
+use std::ffi::OsStr;
+use std::fmt;
+use std::mem::ManuallyDrop;
+use std::num::Wrapping;
+use std::pin::Pin;
+use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+static BOX_DROPS: AtomicUsize = AtomicUsize::new(0);
+
+struct Tracked {
+    val: u64,
+}
+impl Drop for Tracked {
+    fn drop(&mut self) {
+        BOX_DROPS.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+struct MyErr(i32);
+impl fmt::Display for MyErr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "disp:{}", self.0)
+    }
+}
+impl fmt::Debug for MyErr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "dbg:{}", self.0)
+    }
+}
+impl Error for MyErr {}
+
+trait RawBits: Sized {
+    fn inc_bits(self) -> Self;
+}
+impl RawBits for f32 {
+    fn inc_bits(self) -> Self {
+        Self::from_bits(self.to_bits() + 1)
+    }
+}
+
+struct Guard<T>(T);
+impl<T> Guard<T> {
+    fn roundtrip(s: Self) -> Self {
+        let s = ManuallyDrop::new(s);
+        ManuallyDrop::into_inner(s)
+    }
+}
+
+struct PinPair<T, U> {
+    a: T,
+    b: U,
+}
+impl<T, U> PinPair<T, U> {
+    fn swap_b(self: Pin<&mut Self>, new_b: U) -> U {
+        let this = unsafe { self.get_unchecked_mut() };
+        std::mem::replace(&mut this.b, new_b)
+    }
+}
+
+trait MiniBuf {
+    fn rem(&self) -> usize;
+    fn adv(&mut self, n: usize);
+}
+impl MiniBuf for &[u8] {
+    fn rem(&self) -> usize { self.len() }
+    fn adv(&mut self, n: usize) { *self = &self[n..]; }
+}
+fn drain_buf<B: MiniBuf>(mut b: B) -> usize {
+    let mut steps = 0usize;
+    while b.rem() > 0 {
+        let k = b.rem();
+        b.adv(k);
+        steps += 1;
+    }
+    steps
+}
+
+const U128_MAX_F64: f64 = u128::MAX as f64;
+const U128_MAX_F32: f32 = u128::MAX as f32;
+
+struct ParseErr;
+type ParseRes<T> = Result<T, ParseErr>;
+trait MiniParse: Sized {
+    fn parse(input: i32) -> ParseRes<Self>;
+}
+struct MiniLit(i32);
+struct MiniPath(i32);
+impl MiniParse for MiniLit {
+    fn parse(input: i32) -> ParseRes<Self> { Ok(MiniLit(input)) }
+}
+impl MiniParse for MiniPath {
+    fn parse(input: i32) -> ParseRes<Self> { Ok(MiniPath(input + 1)) }
+}
+impl MiniLit {
+    fn parse<T: MiniParse>(&self) -> ParseRes<T> { T::parse(self.0) }
+}
+fn parse_lit_into_mini_path(lit: MiniLit) -> ParseRes<Option<MiniPath>> {
+    Ok(match lit.parse() {
+        Ok(p) => Some(p),
+        Err(_) => None,
+    })
+}
+
+fn main() -> i32 {
+    // 1. Rvalue `*Box::from_raw(p)` deref-move does not drop moved-out `T`.
+    BOX_DROPS.store(0, Ordering::SeqCst);
+    {
+        let raw = Box::into_raw(Box::new(Tracked { val: 77 }));
+        let moved = unsafe { *Box::from_raw(raw) };
+        assert_eq!(BOX_DROPS.load(Ordering::SeqCst), 0);
+        assert_eq!(moved.val, 77);
+    }
+    assert_eq!(BOX_DROPS.load(Ordering::SeqCst), 1);
+
+    // 2. Immutable slicing `&mut_slice[..]` produces `&[u8]`, not `&mut [u8]`.
+    let mut arr = *b"abcdef";
+    let mslice: &mut [u8] = &mut arr[..];
+    assert_eq!(drain_buf(&mslice[..]), 1);
+
+    // 3. Const-eval unsigned int-to-float, `to_int_unchecked`, and `Self::from_bits`.
+    assert!(U128_MAX_F64 > 1.0e38);
+    assert!(U128_MAX_F32.is_infinite());
+    let f: f64 = 123.75;
+    let u: u128 = unsafe { f.to_int_unchecked::<u128>() };
+    assert_eq!(u, 123);
+    assert!(1.0f32.inc_bits() > 1.0f32);
+
+    // 4. `dyn Error` Display vs Debug vtable dispatch + `Arguments::as_str`.
+    let e = MyErr(9);
+    let de: &dyn Error = &e;
+    assert_eq!(format!("{}", de), "disp:9");
+    assert_eq!(format!("{:?}", de), "dbg:9");
+    assert_eq!(format_args!("literal").as_str(), Some("literal"));
+    assert_eq!(format_args!("n={}", 1).as_str(), None);
+
+    // 5. Formatter width/align/fill, Pointer, LowerExp, UpperExp.
+    assert_eq!(format!("{:>5}", "ab"), "   ab");
+    assert_eq!(format!("{:*^6}", "hi"), "**hi**");
+    let null_p: *const u32 = std::ptr::null();
+    assert_eq!(format!("{:p}", null_p), "0x0");
+    assert_eq!(format!("{:e}", 49374i32), "4.9374e4");
+    assert_eq!(format!("{:E}", 49374i32), "4.9374E4");
+
+    // 6. Integer `FromStr` overflow checking.
+    assert_eq!("127".parse::<i8>(), Ok(127));
+    assert!("128".parse::<i8>().is_err());
+    assert!("-129".parse::<i8>().is_err());
+    assert!("256".parse::<u8>().is_err());
+
+    // 7. `Wrapping<u8>` ops + UFCS `<u8>::wrapping_add`.
+    assert_eq!((Wrapping(255u8) + Wrapping(1u8)).0, 0);
+    assert_eq!((-Wrapping(255u8)).0, 1);
+    assert_eq!(<u8>::wrapping_add(250, 10), 4);
+
+    // 8. Caller `subst_stack` isolation + arbitrary `self: Pin<&mut Self>`.
+    let g = Guard::roundtrip(Guard((10i32, 20i32)));
+    assert_eq!(g.0, (10, 20));
+    let mut pp = PinPair { a: 1i32, b: 2i32 };
+    let old = Pin::new(&mut pp).swap_b(9);
+    assert_eq!(old, 2);
+    assert_eq!(pp.b, 9);
+
+    // 9. `VecDeque` split ring-buffer + `Option::flatten` + `Iterator::inspect`.
+    let mut dq = VecDeque::new();
+    dq.reserve_exact(8);
+    let extra = dq.capacity() - 3;
+    dq.resize(extra, 0u8);
+    dq.extend(b"AB");
+    dq.drain(..extra);
+    dq.extend(b"CD");
+    let (s1, s2) = dq.as_slices();
+    assert!(!s1.is_empty() && !s2.is_empty());
+    assert_eq!(s1.len() + s2.len(), 4);
+    assert_eq!(Some(Some(5i32)).flatten(), Some(5));
+    let mut seen = 0i32;
+    let sum: i32 = [1, 2, 3].into_iter().inspect(|&x| seen += x).sum();
+    assert_eq!(sum, 6);
+    assert_eq!(seen, 6);
+
+    // 10. Closure `provisional_result_ok`, generic assoc fn value, and `Command::env` overwrite.
+    let f = |ok: bool| {
+        if !ok {
+            return Err("boom");
+        }
+        Ok(())
+    };
+    assert!(f(true).is_ok());
+    assert_eq!(f(false), Err("boom"));
+    let os = OsStr::new;
+    assert_eq!(os("cc").to_str(), Some("cc"));
+    let mut cmd = Command::new("cc");
+    cmd.env("K", "v1").env("K", "v2").env_remove("R");
+    let envs: Vec<(&OsStr, Option<&OsStr>)> = cmd.get_envs().collect();
+    assert_eq!(envs.len(), 2);
+    assert_eq!(envs[0], (OsStr::new("K"), Some(OsStr::new("v2"))));
+    assert_eq!(envs[1], (OsStr::new("R"), None));
+
+    // 11. Inherent generic method shadowing trait assoc fn in `match ... { Ok(p) => Some(p) }`.
+    let parsed = parse_lit_into_mini_path(MiniLit(40));
+    assert_eq!(parsed.ok().and_then(|o| o.map(|p| p.0)), Some(41));
+
+    42
+}
+"#,
+        42,
+    );
+}

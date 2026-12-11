@@ -85,8 +85,8 @@ builds each one on its own. `-c -o` does not take C inputs beside Zig ones.
 
 - Debug and ReleaseSafe check `+`, `-`, `*` and negation of integers for
   overflow, check integer division, shifts, indices, slice bounds, `.?`,
-  `@intCast`, `@intFromFloat`, `@enumFromInt`, pointer casts for null and
-  alignment, `for` lengths, `@memcpy` and the active field of a tagged
+  `@intCast`, `@intFromFloat`, `@enumFromInt`, pointer casts for null,
+  alignment and whole elements, `for` lengths, `@memcpy` and the active field of a tagged
   union and the sentinel a slice names, and panic at `unreachable`,
   naming the error at `catch unreachable`; a
   bare union has no hidden tag to check, a sentinel is checked only for

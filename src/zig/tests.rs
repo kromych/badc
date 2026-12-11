@@ -2290,8 +2290,9 @@ fn safe_modes_check_the_active_union_field() {
 }
 
 /// The safe modes panic on a pointer cast or C pointer coercion that gives
-/// a null address to a pointer that cannot be null, and on a cast to an
-/// alignment the address does not have; an empty slice and a pointee with no
+/// a null address to a pointer that cannot be null, on a cast to an
+/// alignment the address does not have, and on a slice cast whose bytes do
+/// not divide into whole elements; an empty slice and a pointee with no
 /// bits are not checked. A function takes an instruction's alignment.
 #[test]
 fn safe_modes_check_pointer_casts() {
@@ -2350,6 +2351,22 @@ fn safe_modes_check_pointer_casts() {
         (
             "    const p: *const fn () u8 = @ptrFromInt(@intFromPtr(&g) + 2 * k);\n    return p();",
             aborted,
+        ),
+        (
+            "    const s: []u8 = buf[0 .. 4 * k + 1];\n    const t: []u32 = @ptrCast(@alignCast(s));\n    return @intCast(t.len);",
+            aborted,
+        ),
+        (
+            "    const s: []u8 = buf[0 .. 4 * k + 4];\n    const t: []u32 = @ptrCast(@alignCast(s));\n    return @intCast(t.len + 12);",
+            14,
+        ),
+        (
+            "    const s: [][3]u8 = @ptrCast(buf[0 .. 3 * k]);\n    const t: [][2]u8 = @ptrCast(s);\n    return @intCast(t.len);",
+            aborted,
+        ),
+        (
+            "    const s: [][3]u8 = @ptrCast(buf[0 .. 6 * k]);\n    const t: [][2]u8 = @ptrCast(s);\n    return @intCast(t.len + 12);",
+            15,
         ),
         (
             "    const want = if (builtin.cpu.arch == .aarch64) 4 else 1;\n    return if (@alignOf(fn () void) == want) 11 else 0;",

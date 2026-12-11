@@ -2508,8 +2508,12 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             }
             HirCastKind::PtrCast | HirCastKind::PtrFromInt => {
                 let from_int = kind == HirCastKind::PtrFromInt;
-                if self.safety && constant.is_none() {
+                let checked = self.safety && constant.is_none();
+                if checked {
                     self.check_ptr_cast(ov, src_ty, dst_ty, from_int);
+                }
+                if !from_int && self.types().is_aggregate(src_ty) {
+                    return self.cast_slice(ov, src_ty, dst_ty, checked);
                 }
                 let plain = match from_int {
                     true => HirCastKind::IntToPtr,
@@ -2518,7 +2522,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 self.cast_val(plain, ov, constant, src_ty, dst_ty)
             }
             HirCastKind::PtrToPtr if self.types().is_aggregate(src_ty) => {
-                self.cast_slice(ov, src_ty, dst_ty)
+                self.cast_slice(ov, src_ty, dst_ty, false)
             }
             HirCastKind::PtrToPtr | HirCastKind::PtrToInt | HirCastKind::IntToPtr => {
                 IrVal::Scalar(self.as_scalar(ov, src_ty))
@@ -2536,8 +2540,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
 
     /// A pointer cast of the slice, or the optional slice, `ov`: the same
     /// pointer, and between slices of different element sizes the length
-    /// that covers the same bytes, as Zig's `@ptrCast` gives.
-    fn cast_slice(&mut self, ov: IrVal, src_ty: TypeId, dst_ty: TypeId) -> IrVal {
+    /// that covers the same bytes, as Zig's `@ptrCast` gives; with `checked`,
+    /// a panic when the bytes do not divide into whole elements.
+    fn cast_slice(&mut self, ov: IrVal, src_ty: TypeId, dst_ty: TypeId, checked: bool) -> IrVal {
         let elem_size = |s: &Self, t: TypeId| match s.types().get(t) {
             TypeKind::Pointer(p) if p.size == PtrSize::Slice => Some(s.types().size_of(p.child)),
             _ => None,
@@ -2555,6 +2560,13 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         let laddr = self.b.binop_imm(BinOp::Add, saddr, 8);
         let len = self.b.load(laddr, LoadKind::I64);
         let bytes = self.b.binop_imm(BinOp::Mul, len, se as i64);
+        if checked {
+            let rest = self.b.binop_imm(BinOp::Modu, bytes, de as i64);
+            self.check_or_panic_with(rest, |this| {
+                let text = "' does not divide exactly into destination elements";
+                this.panic_fmt("slice length '", len, text, None);
+            });
+        }
         let new_len = self.b.binop_imm(BinOp::Divu, bytes, de as i64);
         let dlen = self.b.binop_imm(BinOp::Add, dst, 8);
         self.b.store(dlen, new_len, StoreKind::I64);

@@ -7034,3 +7034,25 @@ pub fn main() u8 {
         0,
     );
 }
+
+#[test]
+fn the_code_of_an_error_of_a_one_member_set_is_comptime_known() {
+    run_zig_both(
+        r#"
+fn check(x: error{A}, comptime value: u16) u8 {
+    if (@intFromError(x) != value) @compileError("the code is known");
+    return 1;
+}
+fn none(x: error{}) u16 {
+    return @intFromError(x);
+}
+pub fn main() u8 {
+    var e: error{A} = error.A;
+    _ = &e;
+    const n: u8 = if (3 > 2) 2 else @compileError("constants compare at comptime");
+    return check(e, @intFromError(error.A)) + n + @intFromBool(@TypeOf(none) == fn (error{}) u16);
+}
+"#,
+        4,
+    );
+}

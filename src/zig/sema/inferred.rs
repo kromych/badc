@@ -151,6 +151,19 @@ impl Sema {
         !self.collecting(ty) && self.error_set_members(ty).is_some_and(|n| n.is_empty())
     }
 
+    /// The code of every value of the error set `ty` when it has at most
+    /// one member: 0 for an empty set.
+    pub(crate) fn sole_error_code(&mut self, ty: TypeId) -> Option<i128> {
+        if self.collecting(ty) {
+            return None;
+        }
+        match self.error_set_members(ty)?.as_slice() {
+            [] => Some(0),
+            [name] => Some(i128::from(self.intern_error(name))),
+            _ => None,
+        }
+    }
+
     fn collecting(&self, ty: TypeId) -> bool {
         let open = |s: &InferredSet| matches!(s.state, State::Analyzing | State::Resolving);
         self.inferred_sets.get(&ty).is_some_and(open)

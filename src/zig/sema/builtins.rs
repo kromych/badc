@@ -429,7 +429,10 @@ impl Sema {
                 let code = match val.val {
                     ComptimeVal::Error(e) => i128::from(e),
                     ComptimeVal::Int(i) => i,
-                    _ => 0,
+                    _ => match self.sole_error_code(val.ty) {
+                        Some(c) => c,
+                        None => return Some(TypedComptime::new(TypeId::U16, val.val)),
+                    },
                 };
                 Some(TypedComptime::new(TypeId::U16, ComptimeVal::Int(code)))
             }

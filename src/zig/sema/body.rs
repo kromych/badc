@@ -3282,6 +3282,13 @@ impl<'a> FnAnalyzer<'a> {
             };
         }
 
+        if let Some(known) = self.cmp_constants(hop, &l, &r) {
+            return HirExpr {
+                kind: HirExprKind::Bool(known),
+                ty: TypeId::BOOL,
+                span,
+            };
+        }
         if let Some(known) = self.cmp_out_of_range(hop, &l, &r) {
             return HirExpr {
                 kind: HirExprKind::Block(HirBlock {
@@ -3367,6 +3374,27 @@ impl<'a> FnAnalyzer<'a> {
 
     /// The result of comparing an integer with a constant outside the range
     /// of its type, which Zig compares by value rather than coercing.
+    /// Two integer constants compare at comptime; a `u128` above
+    /// `i128::MAX` is held wrapped, so it is left to run time.
+    fn cmp_constants(&self, op: HirBinOp, l: &HirExpr, r: &HirExpr) -> Option<bool> {
+        let wide = |t: TypeId| self.sema.types.int_info(t) == Some((false, 128));
+        if let (HirExprKind::Int(a), HirExprKind::Int(b)) = (&l.kind, &r.kind)
+            && !wide(l.ty)
+            && !wide(r.ty)
+        {
+            return Some(match op {
+                HirBinOp::Eq => a == b,
+                HirBinOp::Ne => a != b,
+                HirBinOp::Lt => a < b,
+                HirBinOp::Le => a <= b,
+                HirBinOp::Gt => a > b,
+                HirBinOp::Ge => a >= b,
+                _ => return None,
+            });
+        }
+        None
+    }
+
     fn cmp_out_of_range(&self, op: HirBinOp, l: &HirExpr, r: &HirExpr) -> Option<bool> {
         let (c, c_ty, other_ty, c_left) = match (&l.kind, &r.kind) {
             (HirExprKind::Int(c), _) if l.ty != r.ty => (*c, l.ty, r.ty, true),
@@ -8802,6 +8830,13 @@ impl<'a> FnAnalyzer<'a> {
             }
             "intFromError" => {
                 let v = self.check_expr(args[0], None);
+                if let Some(code) = self.sema.sole_error_code(v.ty) {
+                    return HirExpr {
+                        kind: HirExprKind::Int(code),
+                        ty: TypeId::U16,
+                        span,
+                    };
+                }
                 HirExpr {
                     kind: HirExprKind::Cast {
                         kind: HirCastKind::IntToInt,

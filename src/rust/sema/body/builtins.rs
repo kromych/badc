@@ -1,0 +1,2478 @@
+//! Built-in slice, array, primitive, and range method/index lowering.
+
+use alloc::boxed::Box;
+use alloc::format;
+use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
+
+use crate::rust::ast::*;
+use crate::rust::diag::{Phase, RustError};
+use crate::rust::hir::*;
+use crate::rust::sema::generics::*;
+use crate::rust::span::Span;
+use crate::rust::types::*;
+
+use super::BodyChecker;
+use super::ast_util::expr_is_closure_like;
+
+impl<'a> BodyChecker<'a> {
+    pub(super) fn try_builtin_slice_or_array_method(
+        &mut self,
+        mut recv: HirExpr,
+        method: &str,
+        ty_args: &[GenericArg],
+        args: &[Expr],
+        expected: Option<TypeId>,
+        span: Span,
+    ) -> Result<Option<HirExpr>, RustError> {
+        // Auto-ref bare unsized `[T]` or `str` receivers (e.g. `dst.slice.len()`).
+        if matches!(
+            self.sema.types.get(recv.ty),
+            TypeKind::Slice(_) | TypeKind::Str
+        ) {
+            let is_mut_method = matches!(
+                method,
+                "iter_mut"
+                    | "reverse"
+                    | "swap"
+                    | "copy_from_slice"
+                    | "fill"
+                    | "sort"
+                    | "sort_by"
+                    | "as_mut_ptr"
+            );
+            let rref_ty = self.sema.types.intern_ref(is_mut_method, recv.ty);
+            recv = HirExpr {
+                kind: HirExprKind::Unary {
+                    op: if is_mut_method {
+                        UnaryOp::AddrOfMut
+                    } else {
+                        UnaryOp::AddrOf
+                    },
+                    expr: Box::new(recv),
+                },
+                ty: rref_ty,
+                span,
+            };
+        }
+        let rty = recv.ty;
+        // Fixed array `[T; N]` or `&[T; N]`.
+        let arr_info = match self.sema.types.get(rty) {
+            TypeKind::Array { elem, len } => Some((*elem, *len, false, false)),
+            TypeKind::Ref { mutable, inner } => match self.sema.types.get(*inner) {
+                TypeKind::Array { elem, len } => Some((*elem, *len, true, *mutable)),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some((elem, len, is_ref, is_mut)) = arr_info {
+            match method {
+                "len" if args.is_empty() => {
+                    return Ok(Some(HirExpr {
+                        kind: HirExprKind::IntLit(len as i128),
+                        ty: TY_USIZE,
+                        span,
+                    }));
+                }
+                "is_empty" if args.is_empty() => {
+                    return Ok(Some(HirExpr {
+                        kind: HirExprKind::BoolLit(len == 0),
+                        ty: TY_BOOL,
+                        span,
+                    }));
+                }
+                "map" if args.len() == 1 && !is_ref => {
+                    return self
+                        .call_core_helper("array", "map", ty_args, recv, args, expected, span)
+                        .map(Some);
+                }
+                "as_ptr" | "as_mut_ptr" if args.is_empty() => {
+                    let mut_ptr = method == "as_mut_ptr";
+                    let ptr_ty = self.sema.types.intern_ptr(mut_ptr, elem);
+                    let arr_ptr = if is_ref {
+                        recv
+                    } else {
+                        let rt = self.sema.types.intern_ref(mut_ptr || is_mut, rty);
+                        HirExpr {
+                            kind: HirExprKind::Unary {
+                                op: if mut_ptr {
+                                    UnaryOp::AddrOfMut
+                                } else {
+                                    UnaryOp::AddrOf
+                                },
+                                expr: Box::new(recv),
+                            },
+                            ty: rt,
+                            span,
+                        }
+                    };
+                    return Ok(Some(HirExpr {
+                        kind: HirExprKind::Cast {
+                            expr: Box::new(arr_ptr),
+                        },
+                        ty: ptr_ty,
+                        span,
+                    }));
+                }
+                "as_slice" if args.is_empty() => {
+                    let sl = self.sema.types.intern_slice(elem);
+                    let sl_ref = self.sema.types.intern_ref(false, sl);
+                    let arr_ptr = if is_ref {
+                        recv
+                    } else {
+                        let rt = self.sema.types.intern_ref(false, rty);
+                        HirExpr {
+                            kind: HirExprKind::Unary {
+                                op: UnaryOp::AddrOf,
+                                expr: Box::new(recv),
+                            },
+                            ty: rt,
+                            span,
+                        }
+                    };
+                    return Ok(Some(HirExpr {
+                        kind: HirExprKind::ArrayToSlice {
+                            array_ptr: Box::new(arr_ptr),
+                            len,
+                        },
+                        ty: sl_ref,
+                        span,
+                    }));
+                }
+                "iter_mut" | "reverse" | "swap" | "copy_from_slice" | "fill" | "sort"
+                | "sort_by" | "sort_unstable" | "sort_unstable_by" | "rotate_left"
+                | "rotate_right" | "first_mut" | "last_mut" | "split_first_mut"
+                | "split_last_mut" | "split_at_mut" | "get_mut" | "get_unchecked_mut"
+                | "chunks_mut" | "chunks_exact_mut" | "rchunks_mut" | "rchunks_exact_mut" => {
+                    let sl = self.sema.types.intern_slice(elem);
+                    let sl_ref = self.sema.types.intern_ref(true, sl);
+                    let arr_ptr = if is_ref {
+                        recv
+                    } else {
+                        let rt = self.sema.types.intern_ref(true, rty);
+                        HirExpr {
+                            kind: HirExprKind::Unary {
+                                op: UnaryOp::AddrOfMut,
+                                expr: Box::new(recv),
+                            },
+                            ty: rt,
+                            span,
+                        }
+                    };
+                    let sl_expr = HirExpr {
+                        kind: HirExprKind::ArrayToSlice {
+                            array_ptr: Box::new(arr_ptr),
+                            len,
+                        },
+                        ty: sl_ref,
+                        span,
+                    };
+                    if matches!(method, "get_mut" | "get_unchecked_mut")
+                        && args.len() == 1
+                        && let Some(ranged) = self.try_slice_range_get(
+                            sl_expr.clone(),
+                            elem,
+                            &args[0],
+                            true,
+                            method == "get_unchecked_mut",
+                            span,
+                        )?
+                    {
+                        return Ok(Some(ranged));
+                    }
+                    return self
+                        .call_core_helper("slice", method, ty_args, sl_expr, args, expected, span)
+                        .map(Some);
+                }
+                "into_iter" if args.is_empty() && is_ref => {
+                    let sl = self.sema.types.intern_slice(elem);
+                    let sl_ref = self.sema.types.intern_ref(is_mut, sl);
+                    let sl_expr = HirExpr {
+                        kind: HirExprKind::ArrayToSlice {
+                            array_ptr: Box::new(recv),
+                            len,
+                        },
+                        ty: sl_ref,
+                        span,
+                    };
+                    let helper = if is_mut { "iter_mut" } else { "iter" };
+                    return self
+                        .call_core_helper("slice", helper, ty_args, sl_expr, args, expected, span)
+                        .map(Some);
+                }
+                "try_into" if args.is_empty() && !self.sema.types.is_str_ref(rty) => {
+                    if let Some(exp_ty) = expected
+                        && let Some(res_expr) =
+                            self.try_slice_try_into_array(recv.clone(), elem, exp_ty, span)?
+                    {
+                        return Ok(Some(res_expr));
+                    }
+                }
+                "first"
+                | "last"
+                | "split_first"
+                | "split_last"
+                | "get"
+                | "get_unchecked"
+                | "iter"
+                | "windows"
+                | "chunks"
+                | "chunks_exact"
+                | "rchunks"
+                | "rchunks_exact"
+                | "contains"
+                | "starts_with"
+                | "ends_with"
+                | "split_at"
+                | "binary_search"
+                | "binary_search_by"
+                | "binary_search_by_key"
+                | "first_chunk"
+                | "last_chunk"
+                | "join" => {
+                    let sl = self.sema.types.intern_slice(elem);
+                    let sl_ref = self.sema.types.intern_ref(false, sl);
+                    let arr_ptr = if is_ref {
+                        recv
+                    } else {
+                        let rt = self.sema.types.intern_ref(false, rty);
+                        HirExpr {
+                            kind: HirExprKind::Unary {
+                                op: UnaryOp::AddrOf,
+                                expr: Box::new(recv),
+                            },
+                            ty: rt,
+                            span,
+                        }
+                    };
+                    let sl_expr = HirExpr {
+                        kind: HirExprKind::ArrayToSlice {
+                            array_ptr: Box::new(arr_ptr),
+                            len,
+                        },
+                        ty: sl_ref,
+                        span,
+                    };
+                    if matches!(method, "get" | "get_unchecked")
+                        && args.len() == 1
+                        && let Some(ranged) = self.try_slice_range_get(
+                            sl_expr.clone(),
+                            elem,
+                            &args[0],
+                            false,
+                            method == "get_unchecked",
+                            span,
+                        )?
+                    {
+                        return Ok(Some(ranged));
+                    }
+                    return self
+                        .call_core_helper("slice", method, ty_args, sl_expr, args, expected, span)
+                        .map(Some);
+                }
+                _ => {}
+            }
+        }
+
+        // Fat pointer `&[T]`, `&mut [T]`, `&str`.
+        if let Some(elem) = self.sema.types.fat_ptr_elem(rty) {
+            match method {
+                "len" if args.is_empty() => {
+                    return Ok(Some(HirExpr {
+                        kind: HirExprKind::SliceLen(Box::new(recv)),
+                        ty: TY_USIZE,
+                        span,
+                    }));
+                }
+                "is_empty" if args.is_empty() => {
+                    let len_e = HirExpr {
+                        kind: HirExprKind::SliceLen(Box::new(recv)),
+                        ty: TY_USIZE,
+                        span,
+                    };
+                    return Ok(Some(HirExpr {
+                        kind: HirExprKind::Binary {
+                            op: BinOpKind::Eq,
+                            lhs: Box::new(len_e),
+                            rhs: Box::new(HirExpr {
+                                kind: HirExprKind::IntLit(0),
+                                ty: TY_USIZE,
+                                span,
+                            }),
+                        },
+                        ty: TY_BOOL,
+                        span,
+                    }));
+                }
+                "as_ptr" | "as_mut_ptr" if args.is_empty() => {
+                    let ptr_ty = self.sema.types.intern_ptr(method == "as_mut_ptr", elem);
+                    return Ok(Some(HirExpr {
+                        kind: HirExprKind::SlicePtr(Box::new(recv)),
+                        ty: ptr_ty,
+                        span,
+                    }));
+                }
+                "as_bytes" if args.is_empty() && self.sema.types.is_str_ref(rty) => {
+                    let sl = self.sema.types.intern_slice(TY_U8);
+                    let sl_ref = self.sema.types.intern_ref(false, sl);
+                    return Ok(Some(HirExpr {
+                        kind: HirExprKind::Cast {
+                            expr: Box::new(recv),
+                        },
+                        ty: sl_ref,
+                        span,
+                    }));
+                }
+                "rsplit_once"
+                | "trim"
+                | "trim_start_matches"
+                | "trim_end_matches"
+                | "starts_with"
+                | "ends_with"
+                | "strip_prefix"
+                | "strip_suffix"
+                | "split"
+                | "splitn"
+                | "split_at"
+                | "bytes"
+                | "chars"
+                | "char_indices"
+                | "lines"
+                | "find"
+                | "rfind"
+                | "contains"
+                | "matches"
+                | "is_ascii"
+                | "is_char_boundary"
+                | "eq_ignore_ascii_case"
+                | "repeat"
+                | "replace"
+                | "parse"
+                | "to_ascii_lowercase"
+                | "to_ascii_uppercase"
+                | "to_lowercase"
+                | "to_uppercase"
+                    if self.sema.types.is_str_ref(rty) =>
+                {
+                    let arg_is_fn = args.len() == 1
+                        && (expr_is_closure_like(&args[0])
+                            || self.quick_infer_expr_ty(&args[0]).is_some_and(|t| {
+                                self.sema.closures.contains_key(&t)
+                                    || matches!(self.sema.types.get(t), TypeKind::FnPtr(_))
+                            }));
+                    let helper_name = if matches!(
+                        method,
+                        "find"
+                            | "rfind"
+                            | "contains"
+                            | "matches"
+                            | "starts_with"
+                            | "ends_with"
+                            | "strip_prefix"
+                            | "strip_suffix"
+                    ) && arg_is_fn
+                    {
+                        match method {
+                            "find" => "find_fn",
+                            "rfind" => "rfind_fn",
+                            "contains" => "contains_fn",
+                            "matches" => "matches_fn",
+                            "starts_with" => "starts_with_fn",
+                            "ends_with" => "ends_with_fn",
+                            "strip_prefix" => "strip_prefix_fn",
+                            "strip_suffix" => "strip_suffix_fn",
+                            _ => method,
+                        }
+                    } else if matches!(method, "trim_start_matches" | "trim_end_matches")
+                        && args.len() == 1
+                        && arg_is_fn
+                    {
+                        if method == "trim_start_matches" {
+                            "trim_start_matches_fn"
+                        } else {
+                            "trim_end_matches_fn"
+                        }
+                    } else if matches!(
+                        method,
+                        "find"
+                            | "rfind"
+                            | "contains"
+                            | "matches"
+                            | "starts_with"
+                            | "ends_with"
+                            | "strip_prefix"
+                            | "strip_suffix"
+                            | "trim_start_matches"
+                            | "trim_end_matches"
+                    ) && args.len() == 1
+                        && self.quick_infer_expr_ty(&args[0]) == Some(TY_CHAR)
+                    {
+                        match method {
+                            "find" => "find_char",
+                            "rfind" => "rfind_char",
+                            "contains" => "contains_char",
+                            "matches" => "matches_char",
+                            "starts_with" => "starts_with_char",
+                            "ends_with" => "ends_with_char",
+                            "strip_prefix" => "strip_prefix_char",
+                            "strip_suffix" => "strip_suffix_char",
+                            "trim_start_matches" => "trim_start_matches_char",
+                            "trim_end_matches" => "trim_end_matches_char",
+                            _ => method,
+                        }
+                    } else if method == "splitn"
+                        && args.len() == 2
+                        && self.quick_infer_expr_ty(&args[1]) == Some(TY_CHAR)
+                    {
+                        "splitn_char"
+                    } else if method == "replace"
+                        && args.len() == 2
+                        && self.quick_infer_expr_ty(&args[0]) == Some(TY_CHAR)
+                    {
+                        "replace_char"
+                    } else if method == "replace"
+                        && args.len() == 2
+                        && (expr_is_closure_like(&args[0])
+                            || self.quick_infer_expr_ty(&args[0]).is_some_and(|t| {
+                                self.sema.closures.contains_key(&t)
+                                    || matches!(self.sema.types.get(t), TypeKind::FnPtr(_))
+                            }))
+                    {
+                        "replace_fn"
+                    } else {
+                        method
+                    };
+                    return self
+                        .call_core_helper("str", helper_name, ty_args, recv, args, expected, span)
+                        .map(Some);
+                }
+                "get" | "get_unchecked" if self.sema.types.is_str_ref(rty) && args.len() == 1 => {
+                    if let Some(ranged) = self.try_slice_range_get(
+                        recv.clone(),
+                        TY_U8,
+                        &args[0],
+                        false,
+                        method == "get_unchecked",
+                        span,
+                    )? {
+                        return Ok(Some(ranged));
+                    }
+                }
+                "iter_mut" | "reverse" | "swap" | "copy_from_slice" | "fill" | "sort"
+                | "sort_by" | "sort_unstable" | "sort_unstable_by" | "rotate_left"
+                | "rotate_right" | "first_mut" | "last_mut" | "split_first_mut"
+                | "split_last_mut" | "split_at_mut" | "get_mut" | "get_unchecked_mut"
+                | "chunks_mut" | "chunks_exact_mut" | "rchunks_mut" | "rchunks_exact_mut"
+                    if !self.sema.types.is_str_ref(rty) =>
+                {
+                    let sl = self.sema.types.intern_slice(elem);
+                    let sl_ref = self.sema.types.intern_ref(true, sl);
+                    let sl_expr = self.coerce_expr(recv, sl_ref)?;
+                    if matches!(method, "get_mut" | "get_unchecked_mut")
+                        && args.len() == 1
+                        && let Some(ranged) = self.try_slice_range_get(
+                            sl_expr.clone(),
+                            elem,
+                            &args[0],
+                            true,
+                            method == "get_unchecked_mut",
+                            span,
+                        )?
+                    {
+                        return Ok(Some(ranged));
+                    }
+                    return self
+                        .call_core_helper("slice", method, ty_args, sl_expr, args, expected, span)
+                        .map(Some);
+                }
+                "into_iter" if args.is_empty() && !self.sema.types.is_str_ref(rty) => {
+                    let is_mut = matches!(
+                        self.sema.types.get(rty),
+                        TypeKind::Ref { mutable: true, .. }
+                    );
+                    let sl = self.sema.types.intern_slice(elem);
+                    let sl_ref = self.sema.types.intern_ref(is_mut, sl);
+                    let sl_expr = self.coerce_expr(recv, sl_ref)?;
+                    let helper = if is_mut { "iter_mut" } else { "iter" };
+                    return self
+                        .call_core_helper("slice", helper, ty_args, sl_expr, args, expected, span)
+                        .map(Some);
+                }
+                "try_into" if args.is_empty() && !self.sema.types.is_str_ref(rty) => {
+                    if let Some(exp_ty) = expected
+                        && let Some(res_expr) =
+                            self.try_slice_try_into_array(recv.clone(), elem, exp_ty, span)?
+                    {
+                        return Ok(Some(res_expr));
+                    }
+                }
+                "first"
+                | "last"
+                | "split_first"
+                | "split_last"
+                | "get"
+                | "get_unchecked"
+                | "iter"
+                | "windows"
+                | "chunks"
+                | "chunks_exact"
+                | "rchunks"
+                | "rchunks_exact"
+                | "contains"
+                | "starts_with"
+                | "ends_with"
+                | "split_at"
+                | "binary_search"
+                | "binary_search_by"
+                | "binary_search_by_key"
+                | "first_chunk"
+                | "last_chunk"
+                | "join"
+                    if !self.sema.types.is_str_ref(rty) =>
+                {
+                    let sl = self.sema.types.intern_slice(elem);
+                    let sl_ref = self.sema.types.intern_ref(false, sl);
+                    let sl_expr = self.coerce_expr(recv, sl_ref)?;
+                    if matches!(method, "get" | "get_unchecked")
+                        && args.len() == 1
+                        && let Some(ranged) = self.try_slice_range_get(
+                            sl_expr.clone(),
+                            elem,
+                            &args[0],
+                            false,
+                            method == "get_unchecked",
+                            span,
+                        )?
+                    {
+                        return Ok(Some(ranged));
+                    }
+                    return self
+                        .call_core_helper("slice", method, ty_args, sl_expr, args, expected, span)
+                        .map(Some);
+                }
+                _ => {}
+            }
+        }
+
+        // Raw pointer methods available on BOTH thin and fat raw pointers (`*const [T]`, `*mut [T]`).
+        if let TypeKind::Ptr { mutable, inner } = self.sema.types.get(rty).clone() {
+            match method {
+                "cast" if args.is_empty() => {
+                    let target_inner = if let Some(ga) = ty_args.first() {
+                        Some(self.sema.eval_generic_type_arg(
+                            ga,
+                            self.mod_id,
+                            self.self_ty,
+                            span,
+                        )?)
+                    } else {
+                        expected.and_then(|e| self.sema.types.deref_inner(e))
+                    };
+                    if let Some(ti) = target_inner {
+                        let pt = self.sema.types.intern_ptr(mutable, ti);
+                        return Ok(Some(HirExpr {
+                            kind: HirExprKind::Cast {
+                                expr: Box::new(recv),
+                            },
+                            ty: pt,
+                            span,
+                        }));
+                    }
+                }
+                "cast_const" if args.is_empty() => {
+                    let pt = self.sema.types.intern_ptr(false, inner);
+                    return Ok(Some(HirExpr {
+                        kind: HirExprKind::Cast {
+                            expr: Box::new(recv),
+                        },
+                        ty: pt,
+                        span,
+                    }));
+                }
+                "cast_mut" if args.is_empty() => {
+                    let pt = self.sema.types.intern_ptr(true, inner);
+                    return Ok(Some(HirExpr {
+                        kind: HirExprKind::Cast {
+                            expr: Box::new(recv),
+                        },
+                        ty: pt,
+                        span,
+                    }));
+                }
+                "is_aligned" if args.is_empty() => {
+                    let align = self.sema.types.align_of(inner).max(1) as i128;
+                    let addr = HirExpr {
+                        kind: HirExprKind::Cast {
+                            expr: Box::new(recv),
+                        },
+                        ty: TY_USIZE,
+                        span,
+                    };
+                    let rem = HirExpr {
+                        kind: HirExprKind::Binary {
+                            op: BinOpKind::BitAnd,
+                            lhs: Box::new(addr),
+                            rhs: Box::new(HirExpr {
+                                kind: HirExprKind::IntLit(align - 1),
+                                ty: TY_USIZE,
+                                span,
+                            }),
+                        },
+                        ty: TY_USIZE,
+                        span,
+                    };
+                    return Ok(Some(HirExpr {
+                        kind: HirExprKind::Binary {
+                            op: BinOpKind::Eq,
+                            lhs: Box::new(rem),
+                            rhs: Box::new(HirExpr {
+                                kind: HirExprKind::IntLit(0),
+                                ty: TY_USIZE,
+                                span,
+                            }),
+                        },
+                        ty: TY_BOOL,
+                        span,
+                    }));
+                }
+                "is_aligned_to" if args.len() == 1 => {
+                    let align_e = self.check_expr(&args[0], Some(TY_USIZE))?;
+                    let align_e = self.coerce_expr(align_e, TY_USIZE)?;
+                    let thin = if self.sema.types.is_fat_ptr(rty) {
+                        let u8p = self.sema.types.intern_ptr(false, TY_U8);
+                        HirExpr {
+                            kind: HirExprKind::Cast {
+                                expr: Box::new(recv),
+                            },
+                            ty: u8p,
+                            span,
+                        }
+                    } else {
+                        recv
+                    };
+                    let addr = HirExpr {
+                        kind: HirExprKind::Cast {
+                            expr: Box::new(thin),
+                        },
+                        ty: TY_USIZE,
+                        span,
+                    };
+                    let mask = HirExpr {
+                        kind: HirExprKind::Binary {
+                            op: BinOpKind::Sub,
+                            lhs: Box::new(align_e),
+                            rhs: Box::new(HirExpr {
+                                kind: HirExprKind::IntLit(1),
+                                ty: TY_USIZE,
+                                span,
+                            }),
+                        },
+                        ty: TY_USIZE,
+                        span,
+                    };
+                    let rem = HirExpr {
+                        kind: HirExprKind::Binary {
+                            op: BinOpKind::BitAnd,
+                            lhs: Box::new(addr),
+                            rhs: Box::new(mask),
+                        },
+                        ty: TY_USIZE,
+                        span,
+                    };
+                    return Ok(Some(HirExpr {
+                        kind: HirExprKind::Binary {
+                            op: BinOpKind::Eq,
+                            lhs: Box::new(rem),
+                            rhs: Box::new(HirExpr {
+                                kind: HirExprKind::IntLit(0),
+                                ty: TY_USIZE,
+                                span,
+                            }),
+                        },
+                        ty: TY_BOOL,
+                        span,
+                    }));
+                }
+                "is_null" if args.is_empty() => {
+                    let thin = if self.sema.types.is_fat_ptr(rty) {
+                        let u8p = self.sema.types.intern_ptr(false, TY_U8);
+                        HirExpr {
+                            kind: HirExprKind::Cast {
+                                expr: Box::new(recv),
+                            },
+                            ty: u8p,
+                            span,
+                        }
+                    } else {
+                        recv
+                    };
+                    return Ok(Some(HirExpr {
+                        kind: HirExprKind::Binary {
+                            op: BinOpKind::Eq,
+                            lhs: Box::new(HirExpr {
+                                kind: HirExprKind::Cast {
+                                    expr: Box::new(thin),
+                                },
+                                ty: TY_USIZE,
+                                span,
+                            }),
+                            rhs: Box::new(HirExpr {
+                                kind: HirExprKind::IntLit(0),
+                                ty: TY_USIZE,
+                                span,
+                            }),
+                        },
+                        ty: TY_BOOL,
+                        span,
+                    }));
+                }
+                _ => {}
+            }
+        }
+
+        // Thin raw pointer methods.
+        if let TypeKind::Ptr { mutable, inner } = self.sema.types.get(rty).clone()
+            && !self.sema.types.is_unsized(inner)
+        {
+            match method {
+                "addr" | "expose_provenance" | "expose_addr" if args.is_empty() => {
+                    return Ok(Some(HirExpr {
+                        kind: HirExprKind::Cast {
+                            expr: Box::new(recv),
+                        },
+                        ty: TY_USIZE,
+                        span,
+                    }));
+                }
+                "read" | "read_unaligned" | "read_volatile" if args.is_empty() => {
+                    return Ok(Some(HirExpr {
+                        kind: HirExprKind::Unary {
+                            op: UnaryOp::Deref,
+                            expr: Box::new(recv),
+                        },
+                        ty: inner,
+                        span,
+                    }));
+                }
+                "drop_in_place" if args.is_empty() && mutable => {
+                    if let Some(dfid) = self.sema.get_or_create_drop_glue(inner, span)? {
+                        return Ok(Some(HirExpr {
+                            kind: HirExprKind::CallDirect {
+                                callee: dfid,
+                                args: vec![recv],
+                            },
+                            ty: TY_UNIT,
+                            span,
+                        }));
+                    }
+                    return Ok(Some(HirExpr {
+                        kind: HirExprKind::Block {
+                            label_id: None,
+                            block: HirBlock {
+                                stmts: vec![HirStmt::Expr { expr: recv, span }],
+                                tail: None,
+                                ty: TY_UNIT,
+                                span,
+                            },
+                        },
+                        ty: TY_UNIT,
+                        span,
+                    }));
+                }
+                "write" | "write_unaligned" | "write_volatile" if args.len() == 1 => {
+                    let v = self.check_expr(&args[0], Some(inner))?;
+                    let v = self.coerce_expr(v, inner)?;
+                    return Ok(Some(HirExpr {
+                        kind: HirExprKind::Assign {
+                            lhs: Box::new(HirExpr {
+                                kind: HirExprKind::Unary {
+                                    op: UnaryOp::Deref,
+                                    expr: Box::new(recv),
+                                },
+                                ty: inner,
+                                span,
+                            }),
+                            rhs: Box::new(v),
+                        },
+                        ty: TY_UNIT,
+                        span,
+                    }));
+                }
+                "add"
+                | "sub"
+                | "offset"
+                | "wrapping_add"
+                | "wrapping_sub"
+                | "wrapping_offset"
+                | "byte_add"
+                | "byte_sub"
+                | "byte_offset"
+                | "wrapping_byte_add"
+                | "wrapping_byte_sub"
+                | "wrapping_byte_offset"
+                    if args.len() == 1 =>
+                {
+                    let is_signed_idx = method.ends_with("offset");
+                    let is_byte = method.contains("byte_");
+                    let idx_ty = if is_signed_idx { TY_ISIZE } else { TY_USIZE };
+                    let idx = self.check_expr(&args[0], Some(idx_ty))?;
+                    let idx = self.coerce_expr(idx, idx_ty)?;
+                    let esz = if is_byte {
+                        1i128
+                    } else {
+                        self.sema.types.size_of(inner) as i128
+                    };
+                    let byte_off = HirExpr {
+                        kind: HirExprKind::Binary {
+                            op: BinOpKind::Mul,
+                            lhs: Box::new(HirExpr {
+                                kind: HirExprKind::Cast {
+                                    expr: Box::new(idx),
+                                },
+                                ty: TY_ISIZE,
+                                span,
+                            }),
+                            rhs: Box::new(HirExpr {
+                                kind: HirExprKind::IntLit(esz),
+                                ty: TY_ISIZE,
+                                span,
+                            }),
+                        },
+                        ty: TY_ISIZE,
+                        span,
+                    };
+                    let bin = if method.ends_with("sub") {
+                        BinOpKind::Sub
+                    } else {
+                        BinOpKind::Add
+                    };
+                    let base_int = HirExpr {
+                        kind: HirExprKind::Cast {
+                            expr: Box::new(recv),
+                        },
+                        ty: TY_ISIZE,
+                        span,
+                    };
+                    let next_int = HirExpr {
+                        kind: HirExprKind::Binary {
+                            op: bin,
+                            lhs: Box::new(base_int),
+                            rhs: Box::new(byte_off),
+                        },
+                        ty: TY_ISIZE,
+                        span,
+                    };
+                    return Ok(Some(HirExpr {
+                        kind: HirExprKind::Cast {
+                            expr: Box::new(next_int),
+                        },
+                        ty: rty,
+                        span,
+                    }));
+                }
+                "offset_from" | "sub_ptr" if args.len() == 1 => {
+                    let origin = self.check_expr(&args[0], Some(rty))?;
+                    let a_int = HirExpr {
+                        kind: HirExprKind::Cast {
+                            expr: Box::new(recv),
+                        },
+                        ty: TY_ISIZE,
+                        span,
+                    };
+                    let b_int = HirExpr {
+                        kind: HirExprKind::Cast {
+                            expr: Box::new(origin),
+                        },
+                        ty: TY_ISIZE,
+                        span,
+                    };
+                    let diff = HirExpr {
+                        kind: HirExprKind::Binary {
+                            op: BinOpKind::Sub,
+                            lhs: Box::new(a_int),
+                            rhs: Box::new(b_int),
+                        },
+                        ty: TY_ISIZE,
+                        span,
+                    };
+                    let esz = (self.sema.types.size_of(inner) as i128).max(1);
+                    let scaled = if esz == 1 {
+                        diff
+                    } else {
+                        HirExpr {
+                            kind: HirExprKind::Binary {
+                                op: BinOpKind::Div,
+                                lhs: Box::new(diff),
+                                rhs: Box::new(HirExpr {
+                                    kind: HirExprKind::IntLit(esz),
+                                    ty: TY_ISIZE,
+                                    span,
+                                }),
+                            },
+                            ty: TY_ISIZE,
+                            span,
+                        }
+                    };
+                    if method == "sub_ptr" {
+                        return Ok(Some(HirExpr {
+                            kind: HirExprKind::Cast {
+                                expr: Box::new(scaled),
+                            },
+                            ty: TY_USIZE,
+                            span,
+                        }));
+                    }
+                    return Ok(Some(scaled));
+                }
+                "write_bytes" if mutable && args.len() == 2 => {
+                    return self
+                        .call_core_helper("ptr", "write_bytes", ty_args, recv, args, expected, span)
+                        .map(Some);
+                }
+                "copy_to" | "copy_to_nonoverlapping" if args.len() == 2 => {
+                    let helper = if method == "copy_to_nonoverlapping" {
+                        "copy_nonoverlapping"
+                    } else {
+                        "copy"
+                    };
+                    let const_ptr = if mutable {
+                        let cpt = self.sema.types.intern_ptr(false, inner);
+                        HirExpr {
+                            kind: HirExprKind::Cast {
+                                expr: Box::new(recv),
+                            },
+                            ty: cpt,
+                            span,
+                        }
+                    } else {
+                        recv
+                    };
+                    return self
+                        .call_core_helper("ptr", helper, ty_args, const_ptr, args, expected, span)
+                        .map(Some);
+                }
+                "copy_from" | "copy_from_nonoverlapping" if mutable && args.len() == 2 => {
+                    let helper = if method == "copy_from_nonoverlapping" {
+                        "__copy_from_nonoverlapping"
+                    } else {
+                        "__copy_from"
+                    };
+                    return self
+                        .call_core_helper("ptr", helper, ty_args, recv, args, expected, span)
+                        .map(Some);
+                }
+                "align_offset" if args.len() == 1 => {
+                    let const_ptr = if mutable {
+                        let cpt = self.sema.types.intern_ptr(false, inner);
+                        HirExpr {
+                            kind: HirExprKind::Cast {
+                                expr: Box::new(recv),
+                            },
+                            ty: cpt,
+                            span,
+                        }
+                    } else {
+                        recv
+                    };
+                    return self
+                        .call_core_helper(
+                            "ptr",
+                            "__align_offset",
+                            ty_args,
+                            const_ptr,
+                            args,
+                            expected,
+                            span,
+                        )
+                        .map(Some);
+                }
+                _ => {}
+            }
+        }
+
+        Ok(None)
+    }
+
+    pub(super) fn try_builtin_primitive_method(
+        &mut self,
+        recv: &HirExpr,
+        method: &str,
+        args: &[Expr],
+        expected: Option<TypeId>,
+        span: Span,
+    ) -> Result<Option<HirExpr>, RustError> {
+        let rty = recv.ty;
+        if self.sema.types.is_int(rty) {
+            if method == "into" && args.is_empty() {
+                if let Some(exp) = expected
+                    && self.sema.types.is_int(exp)
+                {
+                    return Ok(Some(if exp == rty {
+                        recv.clone()
+                    } else {
+                        HirExpr {
+                            kind: HirExprKind::Cast {
+                                expr: Box::new(recv.clone()),
+                            },
+                            ty: exp,
+                            span,
+                        }
+                    }));
+                }
+                if expected.is_none() {
+                    return Ok(Some(recv.clone()));
+                }
+                return Ok(None);
+            }
+            if (method == "checked_sub" || method == "checked_add") && args.len() == 1 {
+                return self
+                    .check_checked_int_op(recv, method == "checked_sub", &args[0], span)
+                    .map(Some);
+            }
+            if matches!(method, "to_le_bytes" | "to_be_bytes" | "to_ne_bytes") && args.is_empty() {
+                let nbytes = self.sema.types.size_of(rty) as usize;
+                let arr_ty = self.sema.types.intern_array(TY_U8, nbytes as u64);
+                let lid = self.alloc_local(String::from("__int_b"), rty, false, false, span);
+                let is_be = method == "to_be_bytes";
+                let mut elems = Vec::with_capacity(nbytes);
+                for i in 0..nbytes {
+                    let shift = if is_be { (nbytes - 1 - i) * 8 } else { i * 8 };
+                    let v_expr = HirExpr {
+                        kind: HirExprKind::Local(lid),
+                        ty: rty,
+                        span,
+                    };
+                    let shifted = if shift == 0 {
+                        v_expr
+                    } else {
+                        HirExpr {
+                            kind: HirExprKind::Binary {
+                                op: BinOpKind::Shr,
+                                lhs: Box::new(v_expr),
+                                rhs: Box::new(HirExpr {
+                                    kind: HirExprKind::IntLit(shift as i128),
+                                    ty: TY_U32,
+                                    span,
+                                }),
+                            },
+                            ty: rty,
+                            span,
+                        }
+                    };
+                    elems.push(HirExpr {
+                        kind: HirExprKind::Cast {
+                            expr: Box::new(shifted),
+                        },
+                        ty: TY_U8,
+                        span,
+                    });
+                }
+                return Ok(Some(HirExpr {
+                    kind: HirExprKind::Block {
+                        label_id: None,
+                        block: HirBlock {
+                            stmts: vec![HirStmt::Let {
+                                pat: HirPat {
+                                    kind: HirPatKind::Binding {
+                                        local: lid,
+                                        by_ref: false,
+                                        subpat: None,
+                                    },
+                                    ty: rty,
+                                    span,
+                                },
+                                init: Some(recv.clone()),
+                                span,
+                            }],
+                            tail: Some(Box::new(HirExpr {
+                                kind: HirExprKind::ArrayInit(elems),
+                                ty: arr_ty,
+                                span,
+                            })),
+                            ty: arr_ty,
+                            span,
+                        },
+                    },
+                    ty: arr_ty,
+                    span,
+                }));
+            }
+            let (op, ret_ty, need_arg, arg_ty) = match method {
+                "wrapping_add" => (BuiltinIntOp::WrappingAdd, rty, true, rty),
+                "wrapping_sub" => (BuiltinIntOp::WrappingSub, rty, true, rty),
+                "wrapping_mul" => (BuiltinIntOp::WrappingMul, rty, true, rty),
+                "wrapping_neg" => (BuiltinIntOp::WrappingNeg, rty, false, rty),
+                "saturating_add" => (BuiltinIntOp::SaturatingAdd, rty, true, rty),
+                "saturating_sub" => (BuiltinIntOp::SaturatingSub, rty, true, rty),
+                "abs" => (BuiltinIntOp::Abs, rty, false, rty),
+                "min" => (BuiltinIntOp::Min, rty, true, rty),
+                "max" => (BuiltinIntOp::Max, rty, true, rty),
+                "count_ones" => (BuiltinIntOp::CountOnes, TY_U32, false, rty),
+                "leading_zeros" => (BuiltinIntOp::LeadingZeros, TY_U32, false, rty),
+                "trailing_zeros" => (BuiltinIntOp::TrailingZeros, TY_U32, false, rty),
+                "swap_bytes" => (BuiltinIntOp::SwapBytes, rty, false, rty),
+                "rotate_left" => (BuiltinIntOp::RotateLeft, rty, true, TY_U32),
+                "rotate_right" => (BuiltinIntOp::RotateRight, rty, true, TY_U32),
+                _ => return Ok(None),
+            };
+            let rhs = if need_arg {
+                if args.len() != 1 {
+                    return Err(RustError::new(
+                        Phase::Sema,
+                        span,
+                        format!("method `{method}` expects 1 argument"),
+                    ));
+                }
+                let a = self.check_expr(&args[0], Some(arg_ty))?;
+                Some(Box::new(self.coerce_expr(a, arg_ty)?))
+            } else {
+                if !args.is_empty() {
+                    return Err(RustError::new(
+                        Phase::Sema,
+                        span,
+                        format!("method `{method}` expects 0 arguments"),
+                    ));
+                }
+                None
+            };
+            return Ok(Some(HirExpr {
+                kind: HirExprKind::BuiltinInt {
+                    op,
+                    lhs: Box::new(recv.clone()),
+                    rhs,
+                },
+                ty: ret_ty,
+                span,
+            }));
+        }
+
+        if let Some(fk) = self.sema.types.float_kind(rty) {
+            if method == "is_nan" && args.is_empty() {
+                let lid = self.alloc_local(String::from("__fnan"), rty, false, false, span);
+                return Ok(Some(HirExpr {
+                    kind: HirExprKind::Block {
+                        label_id: None,
+                        block: HirBlock {
+                            stmts: vec![HirStmt::Let {
+                                pat: HirPat {
+                                    kind: HirPatKind::Binding {
+                                        local: lid,
+                                        by_ref: false,
+                                        subpat: None,
+                                    },
+                                    ty: rty,
+                                    span,
+                                },
+                                init: Some(recv.clone()),
+                                span,
+                            }],
+                            tail: Some(Box::new(HirExpr {
+                                kind: HirExprKind::Binary {
+                                    op: BinOpKind::Ne,
+                                    lhs: Box::new(HirExpr {
+                                        kind: HirExprKind::Local(lid),
+                                        ty: rty,
+                                        span,
+                                    }),
+                                    rhs: Box::new(HirExpr {
+                                        kind: HirExprKind::Local(lid),
+                                        ty: rty,
+                                        span,
+                                    }),
+                                },
+                                ty: TY_BOOL,
+                                span,
+                            })),
+                            ty: TY_BOOL,
+                            span,
+                        },
+                    },
+                    ty: TY_BOOL,
+                    span,
+                }));
+            }
+            if method == "classify" && args.is_empty() {
+                let helper = if fk == FloatKind::F32 {
+                    "classify_f32"
+                } else {
+                    "classify_f64"
+                };
+                return self
+                    .call_core_helper("num", helper, &[], recv.clone(), args, None, span)
+                    .map(Some);
+            }
+            if matches!(
+                method,
+                "is_sign_negative" | "is_sign_positive" | "signum" | "is_infinite" | "is_finite"
+            ) && args.is_empty()
+            {
+                let bits_ty = if fk == FloatKind::F32 { TY_U32 } else { TY_U64 };
+                let sign_mask: i128 = if fk == FloatKind::F32 {
+                    0x8000_0000
+                } else {
+                    0x8000_0000_0000_0000u64 as i128
+                };
+                let exp_mask: i128 = if fk == FloatKind::F32 {
+                    0x7f80_0000
+                } else {
+                    0x7ff0_0000_0000_0000u64 as i128
+                };
+                let abs_mask: i128 = if fk == FloatKind::F32 {
+                    0x7fff_ffff
+                } else {
+                    0x7fff_ffff_ffff_ffffu64 as i128
+                };
+                let bits = HirExpr {
+                    kind: HirExprKind::BuiltinFloat {
+                        op: BuiltinFloatOp::ToBits,
+                        lhs: Box::new(recv.clone()),
+                        rhs: None,
+                    },
+                    ty: bits_ty,
+                    span,
+                };
+                if method == "is_sign_negative" || method == "is_sign_positive" {
+                    let masked = HirExpr {
+                        kind: HirExprKind::Binary {
+                            op: BinOpKind::BitAnd,
+                            lhs: Box::new(bits),
+                            rhs: Box::new(HirExpr {
+                                kind: HirExprKind::IntLit(sign_mask),
+                                ty: bits_ty,
+                                span,
+                            }),
+                        },
+                        ty: bits_ty,
+                        span,
+                    };
+                    return Ok(Some(HirExpr {
+                        kind: HirExprKind::Binary {
+                            op: if method == "is_sign_negative" {
+                                BinOpKind::Ne
+                            } else {
+                                BinOpKind::Eq
+                            },
+                            lhs: Box::new(masked),
+                            rhs: Box::new(HirExpr {
+                                kind: HirExprKind::IntLit(0),
+                                ty: bits_ty,
+                                span,
+                            }),
+                        },
+                        ty: TY_BOOL,
+                        span,
+                    }));
+                }
+                if method == "is_infinite" || method == "is_finite" {
+                    let abs_bits = HirExpr {
+                        kind: HirExprKind::Binary {
+                            op: BinOpKind::BitAnd,
+                            lhs: Box::new(bits),
+                            rhs: Box::new(HirExpr {
+                                kind: HirExprKind::IntLit(abs_mask),
+                                ty: bits_ty,
+                                span,
+                            }),
+                        },
+                        ty: bits_ty,
+                        span,
+                    };
+                    return Ok(Some(HirExpr {
+                        kind: HirExprKind::Binary {
+                            op: if method == "is_infinite" {
+                                BinOpKind::Eq
+                            } else {
+                                BinOpKind::Lt
+                            },
+                            lhs: Box::new(abs_bits),
+                            rhs: Box::new(HirExpr {
+                                kind: HirExprKind::IntLit(exp_mask),
+                                ty: bits_ty,
+                                span,
+                            }),
+                        },
+                        ty: TY_BOOL,
+                        span,
+                    }));
+                }
+                let lid = self.alloc_local(String::from("__fsgn"), rty, false, false, span);
+                let lref = HirExpr {
+                    kind: HirExprKind::Local(lid),
+                    ty: rty,
+                    span,
+                };
+                let lbits = HirExpr {
+                    kind: HirExprKind::BuiltinFloat {
+                        op: BuiltinFloatOp::ToBits,
+                        lhs: Box::new(lref.clone()),
+                        rhs: None,
+                    },
+                    ty: bits_ty,
+                    span,
+                };
+                let is_nan = HirExpr {
+                    kind: HirExprKind::Binary {
+                        op: BinOpKind::Ne,
+                        lhs: Box::new(lref.clone()),
+                        rhs: Box::new(lref.clone()),
+                    },
+                    ty: TY_BOOL,
+                    span,
+                };
+                let is_neg = HirExpr {
+                    kind: HirExprKind::Binary {
+                        op: BinOpKind::Ne,
+                        lhs: Box::new(HirExpr {
+                            kind: HirExprKind::Binary {
+                                op: BinOpKind::BitAnd,
+                                lhs: Box::new(lbits),
+                                rhs: Box::new(HirExpr {
+                                    kind: HirExprKind::IntLit(sign_mask),
+                                    ty: bits_ty,
+                                    span,
+                                }),
+                            },
+                            ty: bits_ty,
+                            span,
+                        }),
+                        rhs: Box::new(HirExpr {
+                            kind: HirExprKind::IntLit(0),
+                            ty: bits_ty,
+                            span,
+                        }),
+                    },
+                    ty: TY_BOOL,
+                    span,
+                };
+                let neg_or_pos = HirExpr {
+                    kind: HirExprKind::If {
+                        cond: Box::new(is_neg),
+                        then_blk: HirBlock {
+                            stmts: Vec::new(),
+                            tail: Some(Box::new(HirExpr {
+                                kind: HirExprKind::FloatLit(-1.0),
+                                ty: rty,
+                                span,
+                            })),
+                            ty: rty,
+                            span,
+                        },
+                        else_expr: Some(Box::new(HirExpr {
+                            kind: HirExprKind::FloatLit(1.0),
+                            ty: rty,
+                            span,
+                        })),
+                    },
+                    ty: rty,
+                    span,
+                };
+                return Ok(Some(HirExpr {
+                    kind: HirExprKind::Block {
+                        label_id: None,
+                        block: HirBlock {
+                            stmts: vec![HirStmt::Let {
+                                pat: HirPat {
+                                    kind: HirPatKind::Binding {
+                                        local: lid,
+                                        by_ref: false,
+                                        subpat: None,
+                                    },
+                                    ty: rty,
+                                    span,
+                                },
+                                init: Some(recv.clone()),
+                                span,
+                            }],
+                            tail: Some(Box::new(HirExpr {
+                                kind: HirExprKind::If {
+                                    cond: Box::new(is_nan),
+                                    then_blk: HirBlock {
+                                        stmts: Vec::new(),
+                                        tail: Some(Box::new(lref)),
+                                        ty: rty,
+                                        span,
+                                    },
+                                    else_expr: Some(Box::new(neg_or_pos)),
+                                },
+                                ty: rty,
+                                span,
+                            })),
+                            ty: rty,
+                            span,
+                        },
+                    },
+                    ty: rty,
+                    span,
+                }));
+            }
+            let (op, ret_ty, need_arg) = match method {
+                "abs" => (BuiltinFloatOp::Abs, rty, false),
+                "sqrt" => (BuiltinFloatOp::Sqrt, rty, false),
+                "floor" => (BuiltinFloatOp::Floor, rty, false),
+                "ceil" => (BuiltinFloatOp::Ceil, rty, false),
+                "trunc" => (BuiltinFloatOp::Trunc, rty, false),
+                "min" => (BuiltinFloatOp::Min, rty, true),
+                "max" => (BuiltinFloatOp::Max, rty, true),
+                "to_bits" => (
+                    BuiltinFloatOp::ToBits,
+                    if fk == FloatKind::F32 { TY_U32 } else { TY_U64 },
+                    false,
+                ),
+                _ => return Ok(None),
+            };
+            let rhs = if need_arg {
+                if args.len() != 1 {
+                    return Err(RustError::new(
+                        Phase::Sema,
+                        span,
+                        format!("method `{method}` expects 1 argument"),
+                    ));
+                }
+                let a = self.check_expr(&args[0], Some(rty))?;
+                Some(Box::new(self.coerce_expr(a, rty)?))
+            } else {
+                if !args.is_empty() {
+                    return Err(RustError::new(
+                        Phase::Sema,
+                        span,
+                        format!("method `{method}` expects 0 arguments"),
+                    ));
+                }
+                None
+            };
+            return Ok(Some(HirExpr {
+                kind: HirExprKind::BuiltinFloat {
+                    op,
+                    lhs: Box::new(recv.clone()),
+                    rhs,
+                },
+                ty: ret_ty,
+                span,
+            }));
+        }
+
+        Ok(None)
+    }
+
+    pub(super) fn check_slice_expr(
+        &mut self,
+        base: &Expr,
+        start: Option<&Expr>,
+        end: Option<&Expr>,
+        inclusive: bool,
+        mutable: bool,
+        span: Span,
+    ) -> Result<HirExpr, RustError> {
+        let mut hb_raw = self.check_expr(base, None)?;
+        while let TypeKind::Ref { inner, .. } = self.sema.types.get(hb_raw.ty).clone()
+            && matches!(self.sema.types.get(inner), TypeKind::Ref { .. })
+        {
+            hb_raw = HirExpr {
+                kind: HirExprKind::Unary {
+                    op: UnaryOp::Deref,
+                    expr: Box::new(hb_raw),
+                },
+                ty: inner,
+                span: base.span,
+            };
+        }
+        let hb_orig = hb_raw.clone();
+        let hb = self.unwrap_indexable_container(hb_raw, mutable, span);
+        let is_builtin_sliceable = match self.sema.types.get(hb.ty) {
+            TypeKind::Array { .. } => true,
+            TypeKind::Ref { inner, .. } => matches!(
+                self.sema.types.get(*inner),
+                TypeKind::Array { .. } | TypeKind::Slice(_) | TypeKind::Str
+            ),
+            _ => false,
+        };
+        if !is_builtin_sliceable {
+            let range_ast = Expr {
+                kind: ExprKind::Range {
+                    start: start.cloned().map(Box::new),
+                    end: end.cloned().map(Box::new),
+                    inclusive,
+                },
+                span,
+            };
+            if let Some(indexed) = self.try_call_index_trait(hb_orig, &range_ast, mutable, span)? {
+                if let HirExprKind::Unary {
+                    op: UnaryOp::Deref,
+                    expr: inner_ref,
+                } = indexed.kind
+                {
+                    return Ok(*inner_ref);
+                }
+                let rty = self.sema.types.intern_ref(mutable, indexed.ty);
+                return Ok(HirExpr {
+                    kind: HirExprKind::Unary {
+                        op: if mutable {
+                            UnaryOp::AddrOfMut
+                        } else {
+                            UnaryOp::AddrOf
+                        },
+                        expr: Box::new(indexed),
+                    },
+                    ty: rty,
+                    span,
+                });
+            }
+        }
+        let hs = match start {
+            Some(s) => {
+                let e = self.check_expr(s, Some(TY_USIZE))?;
+                Some(Box::new(self.coerce_expr(e, TY_USIZE)?))
+            }
+            None => None,
+        };
+        let he = match end {
+            Some(e) => {
+                let ex = self.check_expr(e, Some(TY_USIZE))?;
+                Some(Box::new(self.coerce_expr(ex, TY_USIZE)?))
+            }
+            None => None,
+        };
+        let res_ty = match self.sema.types.get(hb.ty) {
+            TypeKind::Array { elem, .. } => {
+                let sl = self.sema.types.intern_slice(*elem);
+                self.sema.types.intern_ref(mutable, sl)
+            }
+            TypeKind::Ref {
+                mutable: base_mut,
+                inner,
+            } => {
+                let bm = *base_mut;
+                match self.sema.types.get(*inner) {
+                    TypeKind::Array { elem, .. } | TypeKind::Slice(elem) => {
+                        let sl = self.sema.types.intern_slice(*elem);
+                        self.sema.types.intern_ref(mutable || bm, sl)
+                    }
+                    TypeKind::Str => TY_STR_REF,
+                    _ => {
+                        return Err(RustError::new(
+                            Phase::Sema,
+                            span,
+                            format!("cannot slice type `{}`", self.sema.types.type_name(hb.ty)),
+                        ));
+                    }
+                }
+            }
+            _ => {
+                return Err(RustError::new(
+                    Phase::Sema,
+                    span,
+                    format!("cannot slice type `{}`", self.sema.types.type_name(hb.ty)),
+                ));
+            }
+        };
+        Ok(HirExpr {
+            kind: HirExprKind::Slice {
+                base: Box::new(hb),
+                start: hs,
+                end: he,
+                inclusive,
+            },
+            ty: res_ty,
+            span,
+        })
+    }
+
+    fn try_slice_range_get(
+        &mut self,
+        sl_expr: HirExpr,
+        elem: TypeId,
+        arg: &Expr,
+        mutable: bool,
+        unchecked: bool,
+        span: Span,
+    ) -> Result<Option<HirExpr>, RustError> {
+        let is_str = self.sema.types.is_str_ref(sl_expr.ty);
+        let (hs, he, inclusive) = if let ExprKind::Range {
+            start,
+            end,
+            inclusive,
+        } = &arg.kind
+        {
+            let hs = match start {
+                Some(s) => {
+                    let e = self.check_expr(s, Some(TY_USIZE))?;
+                    Some(Box::new(self.coerce_expr(e, TY_USIZE)?))
+                }
+                None => None,
+            };
+            let he = match end {
+                Some(e) => {
+                    let ex = self.check_expr(e, Some(TY_USIZE))?;
+                    Some(Box::new(self.coerce_expr(ex, TY_USIZE)?))
+                }
+                None => None,
+            };
+            (hs, he, *inclusive)
+        } else {
+            return Ok(None);
+        };
+        let res_slice_ty = if is_str {
+            TY_STR_REF
+        } else {
+            let sl = self.sema.types.intern_slice(elem);
+            self.sema.types.intern_ref(mutable, sl)
+        };
+        if unchecked {
+            return Ok(Some(HirExpr {
+                kind: HirExprKind::Slice {
+                    base: Box::new(sl_expr),
+                    start: hs,
+                    end: he,
+                    inclusive,
+                },
+                ty: res_slice_ty,
+                span,
+            }));
+        }
+        let Some(opt_gid) = self.sema.core_option_gid() else {
+            return Ok(None);
+        };
+        let opt_ty = self.sema.instantiate_generic_type_mono(
+            opt_gid,
+            vec![MonoArg::Type(res_slice_ty)],
+            span,
+        )?;
+        let (none_idx, none_disc, some_idx, some_disc) = match self.sema.types.get(opt_ty) {
+            TypeKind::Enum(et) => {
+                let (ni, nv) = et
+                    .variants
+                    .iter()
+                    .enumerate()
+                    .find(|(_, v)| v.name == "None")
+                    .unwrap();
+                let (si, sv) = et
+                    .variants
+                    .iter()
+                    .enumerate()
+                    .find(|(_, v)| v.name == "Some")
+                    .unwrap();
+                (ni, nv.discriminant, si, sv.discriminant)
+            }
+            _ => unreachable!(),
+        };
+        let sl_lid = self.alloc_local(String::from("__sg_sl"), sl_expr.ty, false, false, span);
+        let len_lid = self.alloc_local(String::from("__sg_len"), TY_USIZE, false, false, span);
+        let st_lid = self.alloc_local(String::from("__sg_s"), TY_USIZE, false, false, span);
+        let en_lid = self.alloc_local(String::from("__sg_e"), TY_USIZE, false, false, span);
+        let sl_use = |s: Span| HirExpr {
+            kind: HirExprKind::Local(sl_lid),
+            ty: sl_expr.ty,
+            span: s,
+        };
+        let len_use = |s: Span| HirExpr {
+            kind: HirExprKind::Local(len_lid),
+            ty: TY_USIZE,
+            span: s,
+        };
+        let st_use = |s: Span| HirExpr {
+            kind: HirExprKind::Local(st_lid),
+            ty: TY_USIZE,
+            span: s,
+        };
+        let en_use = |s: Span| HirExpr {
+            kind: HirExprKind::Local(en_lid),
+            ty: TY_USIZE,
+            span: s,
+        };
+        let st_init = hs.map(|b| *b).unwrap_or(HirExpr {
+            kind: HirExprKind::IntLit(0),
+            ty: TY_USIZE,
+            span,
+        });
+        let en_init = match he {
+            Some(e) if inclusive => HirExpr {
+                kind: HirExprKind::Binary {
+                    op: BinOpKind::Add,
+                    lhs: e,
+                    rhs: Box::new(HirExpr {
+                        kind: HirExprKind::IntLit(1),
+                        ty: TY_USIZE,
+                        span,
+                    }),
+                },
+                ty: TY_USIZE,
+                span,
+            },
+            Some(e) => *e,
+            None => len_use(span),
+        };
+        let cond = HirExpr {
+            kind: HirExprKind::Binary {
+                op: BinOpKind::LogAnd,
+                lhs: Box::new(HirExpr {
+                    kind: HirExprKind::Binary {
+                        op: BinOpKind::Le,
+                        lhs: Box::new(st_use(span)),
+                        rhs: Box::new(en_use(span)),
+                    },
+                    ty: TY_BOOL,
+                    span,
+                }),
+                rhs: Box::new(HirExpr {
+                    kind: HirExprKind::Binary {
+                        op: BinOpKind::Le,
+                        lhs: Box::new(en_use(span)),
+                        rhs: Box::new(len_use(span)),
+                    },
+                    ty: TY_BOOL,
+                    span,
+                }),
+            },
+            ty: TY_BOOL,
+            span,
+        };
+        let sliced = HirExpr {
+            kind: HirExprKind::Slice {
+                base: Box::new(sl_use(span)),
+                start: Some(Box::new(st_use(span))),
+                end: Some(Box::new(en_use(span))),
+                inclusive: false,
+            },
+            ty: res_slice_ty,
+            span,
+        };
+        let some_val = HirExpr {
+            kind: HirExprKind::EnumInit {
+                variant_idx: some_idx,
+                discriminant: some_disc,
+                fields: vec![(0, sliced)],
+            },
+            ty: opt_ty,
+            span,
+        };
+        let none_val = HirExpr {
+            kind: HirExprKind::EnumInit {
+                variant_idx: none_idx,
+                discriminant: none_disc,
+                fields: Vec::new(),
+            },
+            ty: opt_ty,
+            span,
+        };
+        let bind_stmt = |lid: LocalId, ty: TypeId, init: HirExpr| HirStmt::Let {
+            pat: HirPat {
+                kind: HirPatKind::Binding {
+                    local: lid,
+                    by_ref: false,
+                    subpat: None,
+                },
+                ty,
+                span,
+            },
+            init: Some(init),
+            span,
+        };
+        let sl_ty = sl_expr.ty;
+        let len_init = HirExpr {
+            kind: HirExprKind::SliceLen(Box::new(sl_use(span))),
+            ty: TY_USIZE,
+            span,
+        };
+        Ok(Some(HirExpr {
+            kind: HirExprKind::Block {
+                label_id: None,
+                block: HirBlock {
+                    stmts: vec![
+                        bind_stmt(sl_lid, sl_ty, sl_expr),
+                        bind_stmt(len_lid, TY_USIZE, len_init),
+                        bind_stmt(st_lid, TY_USIZE, st_init),
+                        bind_stmt(en_lid, TY_USIZE, en_init),
+                    ],
+                    tail: Some(Box::new(HirExpr {
+                        kind: HirExprKind::If {
+                            cond: Box::new(cond),
+                            then_blk: HirBlock {
+                                stmts: Vec::new(),
+                                tail: Some(Box::new(some_val)),
+                                ty: opt_ty,
+                                span,
+                            },
+                            else_expr: Some(Box::new(HirExpr {
+                                kind: HirExprKind::Block {
+                                    label_id: None,
+                                    block: HirBlock {
+                                        stmts: Vec::new(),
+                                        tail: Some(Box::new(none_val)),
+                                        ty: opt_ty,
+                                        span,
+                                    },
+                                },
+                                ty: opt_ty,
+                                span,
+                            })),
+                        },
+                        ty: opt_ty,
+                        span,
+                    })),
+                    ty: opt_ty,
+                    span,
+                },
+            },
+            ty: opt_ty,
+            span,
+        }))
+    }
+
+    fn try_slice_try_into_array(
+        &mut self,
+        sl_expr: HirExpr,
+        elem: TypeId,
+        exp_ty: TypeId,
+        span: Span,
+    ) -> Result<Option<HirExpr>, RustError> {
+        let TypeKind::Enum(et) = self.sema.types.get(exp_ty).clone() else {
+            return Ok(None);
+        };
+        let Some((ok_idx, ok_v)) = et
+            .variants
+            .iter()
+            .enumerate()
+            .find(|(_, v)| v.name == "Ok" && v.fields.len() == 1)
+        else {
+            return Ok(None);
+        };
+        let Some((err_idx, err_v)) = et
+            .variants
+            .iter()
+            .enumerate()
+            .find(|(_, v)| v.name == "Err" && v.fields.len() == 1)
+        else {
+            return Ok(None);
+        };
+        let ok_ty = ok_v.fields[0].ty;
+        let err_ty = err_v.fields[0].ty;
+        let (is_ref_arr, arr_ty, arr_len) = match self.sema.types.get(ok_ty).clone() {
+            TypeKind::Array { elem: ae, len } if ae == elem => (false, ok_ty, len),
+            TypeKind::Ref { inner, .. } => match self.sema.types.get(inner).clone() {
+                TypeKind::Array { elem: ae, len } if ae == elem => (true, inner, len),
+                _ => return Ok(None),
+            },
+            _ => return Ok(None),
+        };
+        let err_val = match self.sema.types.get(err_ty).clone() {
+            TypeKind::Struct(st) if st.fields.is_empty() => HirExpr {
+                kind: HirExprKind::StructInit { fields: Vec::new() },
+                ty: err_ty,
+                span,
+            },
+            TypeKind::Unit => HirExpr {
+                kind: HirExprKind::Unit,
+                ty: TY_UNIT,
+                span,
+            },
+            _ => return Ok(None),
+        };
+        let sl_ty = sl_expr.ty;
+        let sl_lid = self.alloc_local(String::from("__sti_sl"), sl_ty, false, false, span);
+        let sl_use = HirExpr {
+            kind: HirExprKind::Local(sl_lid),
+            ty: sl_ty,
+            span,
+        };
+        let ptr_ty = self.sema.types.intern_ptr(false, elem);
+        let arr_ptr_ty = self.sema.types.intern_ptr(false, arr_ty);
+        let raw_ptr = HirExpr {
+            kind: HirExprKind::SlicePtr(Box::new(sl_use.clone())),
+            ty: ptr_ty,
+            span,
+        };
+        let cast_ptr = HirExpr {
+            kind: HirExprKind::Cast {
+                expr: Box::new(raw_ptr),
+            },
+            ty: arr_ptr_ty,
+            span,
+        };
+        let loaded = if is_ref_arr {
+            HirExpr {
+                kind: HirExprKind::Cast {
+                    expr: Box::new(cast_ptr),
+                },
+                ty: ok_ty,
+                span,
+            }
+        } else {
+            HirExpr {
+                kind: HirExprKind::Unary {
+                    op: UnaryOp::Deref,
+                    expr: Box::new(cast_ptr),
+                },
+                ty: arr_ty,
+                span,
+            }
+        };
+        let cond = HirExpr {
+            kind: HirExprKind::Binary {
+                op: BinOpKind::Eq,
+                lhs: Box::new(HirExpr {
+                    kind: HirExprKind::SliceLen(Box::new(sl_use)),
+                    ty: TY_USIZE,
+                    span,
+                }),
+                rhs: Box::new(HirExpr {
+                    kind: HirExprKind::IntLit(arr_len as i128),
+                    ty: TY_USIZE,
+                    span,
+                }),
+            },
+            ty: TY_BOOL,
+            span,
+        };
+        let ok_expr = HirExpr {
+            kind: HirExprKind::EnumInit {
+                variant_idx: ok_idx,
+                discriminant: ok_v.discriminant,
+                fields: vec![(0, loaded)],
+            },
+            ty: exp_ty,
+            span,
+        };
+        let err_expr = HirExpr {
+            kind: HirExprKind::EnumInit {
+                variant_idx: err_idx,
+                discriminant: err_v.discriminant,
+                fields: vec![(0, err_val)],
+            },
+            ty: exp_ty,
+            span,
+        };
+        Ok(Some(HirExpr {
+            kind: HirExprKind::Block {
+                label_id: None,
+                block: HirBlock {
+                    stmts: vec![HirStmt::Let {
+                        pat: HirPat {
+                            kind: HirPatKind::Binding {
+                                local: sl_lid,
+                                by_ref: false,
+                                subpat: None,
+                            },
+                            ty: sl_ty,
+                            span,
+                        },
+                        init: Some(sl_expr),
+                        span,
+                    }],
+                    tail: Some(Box::new(HirExpr {
+                        kind: HirExprKind::If {
+                            cond: Box::new(cond),
+                            then_blk: HirBlock {
+                                stmts: Vec::new(),
+                                tail: Some(Box::new(ok_expr)),
+                                ty: exp_ty,
+                                span,
+                            },
+                            else_expr: Some(Box::new(HirExpr {
+                                kind: HirExprKind::Block {
+                                    label_id: None,
+                                    block: HirBlock {
+                                        stmts: Vec::new(),
+                                        tail: Some(Box::new(err_expr)),
+                                        ty: exp_ty,
+                                        span,
+                                    },
+                                },
+                                ty: exp_ty,
+                                span,
+                            })),
+                        },
+                        ty: exp_ty,
+                        span,
+                    })),
+                    ty: exp_ty,
+                    span,
+                },
+            },
+            ty: exp_ty,
+            span,
+        }))
+    }
+
+    pub(super) fn try_check_slice_by_range_val(
+        &mut self,
+        base: &Expr,
+        hr: &HirExpr,
+        mutable: bool,
+        span: Span,
+    ) -> Result<Option<HirExpr>, RustError> {
+        let range_kind = if let Some((gid, _)) = self.sema.mono_type_origin.get(&hr.ty) {
+            match self.sema.generic_types[gid.0 as usize].name.as_str() {
+                "Range" => Some("Range"),
+                "RangeInclusive" => Some("RangeInclusive"),
+                "RangeFrom" => Some("RangeFrom"),
+                "RangeTo" => Some("RangeTo"),
+                "RangeToInclusive" => Some("RangeToInclusive"),
+                _ => None,
+            }
+        } else if let TypeKind::Struct(st) = self.sema.types.get(hr.ty)
+            && st.name == "RangeFull"
+        {
+            Some("RangeFull")
+        } else {
+            None
+        };
+        let Some(kind_name) = range_kind else {
+            return Ok(None);
+        };
+        let mut hb_raw = self.check_expr(base, None)?;
+        while let TypeKind::Ref { inner, .. } = self.sema.types.get(hb_raw.ty).clone()
+            && matches!(self.sema.types.get(inner), TypeKind::Ref { .. })
+        {
+            hb_raw = HirExpr {
+                kind: HirExprKind::Unary {
+                    op: UnaryOp::Deref,
+                    expr: Box::new(hb_raw),
+                },
+                ty: inner,
+                span: base.span,
+            };
+        }
+        let hb = self.unwrap_indexable_container(hb_raw, mutable, span);
+        let res_ty = match self.sema.types.get(hb.ty) {
+            TypeKind::Array { elem, .. } => {
+                let sl = self.sema.types.intern_slice(*elem);
+                self.sema.types.intern_ref(mutable, sl)
+            }
+            TypeKind::Ref {
+                mutable: base_mut,
+                inner,
+            } => {
+                let bm = *base_mut;
+                match self.sema.types.get(*inner) {
+                    TypeKind::Array { elem, .. } | TypeKind::Slice(elem) => {
+                        let sl = self.sema.types.intern_slice(*elem);
+                        self.sema.types.intern_ref(mutable || bm, sl)
+                    }
+                    TypeKind::Str => TY_STR_REF,
+                    _ => return Ok(None),
+                }
+            }
+            _ => return Ok(None),
+        };
+        if kind_name == "RangeFull" {
+            return Ok(Some(HirExpr {
+                kind: HirExprKind::Slice {
+                    base: Box::new(hb),
+                    start: None,
+                    end: None,
+                    inclusive: false,
+                },
+                ty: res_ty,
+                span,
+            }));
+        }
+        let rng_lid = self.alloc_local(String::from("__slice_rng"), hr.ty, false, false, span);
+        let rng_expr = HirExpr {
+            kind: HirExprKind::Local(rng_lid),
+            ty: hr.ty,
+            span,
+        };
+        let TypeKind::Struct(st) = self.sema.types.get(hr.ty).clone() else {
+            return Ok(None);
+        };
+        let field_usize = |idx: usize| -> Result<Box<HirExpr>, RustError> {
+            let fi = &st.fields[idx];
+            let fe = HirExpr {
+                kind: HirExprKind::Field {
+                    base: Box::new(rng_expr.clone()),
+                    field_idx: idx,
+                    offset: fi.offset,
+                    is_packed: false,
+                },
+                ty: fi.ty,
+                span,
+            };
+            if fi.ty == TY_USIZE {
+                Ok(Box::new(fe))
+            } else {
+                Ok(Box::new(HirExpr {
+                    kind: HirExprKind::Cast { expr: Box::new(fe) },
+                    ty: TY_USIZE,
+                    span,
+                }))
+            }
+        };
+        let (hs, he, inclusive) = match kind_name {
+            "Range" => (Some(field_usize(0)?), Some(field_usize(1)?), false),
+            "RangeInclusive" => (Some(field_usize(0)?), Some(field_usize(1)?), true),
+            "RangeFrom" => (Some(field_usize(0)?), None, false),
+            "RangeTo" => (None, Some(field_usize(0)?), false),
+            "RangeToInclusive" => (None, Some(field_usize(0)?), true),
+            _ => unreachable!(),
+        };
+        let slice_expr = HirExpr {
+            kind: HirExprKind::Slice {
+                base: Box::new(hb),
+                start: hs,
+                end: he,
+                inclusive,
+            },
+            ty: res_ty,
+            span,
+        };
+        Ok(Some(HirExpr {
+            kind: HirExprKind::Block {
+                label_id: None,
+                block: HirBlock {
+                    stmts: vec![HirStmt::Let {
+                        pat: HirPat {
+                            kind: HirPatKind::Binding {
+                                local: rng_lid,
+                                by_ref: false,
+                                subpat: None,
+                            },
+                            ty: hr.ty,
+                            span,
+                        },
+                        init: Some(hr.clone()),
+                        span,
+                    }],
+                    tail: Some(Box::new(slice_expr)),
+                    ty: res_ty,
+                    span,
+                },
+            },
+            ty: res_ty,
+            span,
+        }))
+    }
+
+    fn check_checked_int_op(
+        &mut self,
+        recv: &HirExpr,
+        is_sub: bool,
+        rhs_ast: &Expr,
+        span: Span,
+    ) -> Result<HirExpr, RustError> {
+        let rty = recv.ty;
+        let hrhs = self.check_expr(rhs_ast, Some(rty))?;
+        let hrhs = self.coerce_expr(hrhs, rty)?;
+        let Some(core_mod) = self.sema.core_mod_id else {
+            return Err(RustError::new(
+                Phase::Sema,
+                span,
+                "built-in `Option` unavailable for checked arithmetic",
+            ));
+        };
+        let opt_mod = self.sema.modules[core_mod].submodules["option"];
+        let opt_gid = self.sema.modules[opt_mod].generic_types["Option"];
+        let opt_ty =
+            self.sema
+                .instantiate_generic_type_mono(opt_gid, vec![MonoArg::Type(rty)], span)?;
+        let (none_idx, none_disc, some_idx, some_disc) = match self.sema.types.get(opt_ty) {
+            TypeKind::Enum(et) => {
+                let (ni, nv) = et
+                    .variants
+                    .iter()
+                    .enumerate()
+                    .find(|(_, v)| v.name == "None")
+                    .unwrap();
+                let (si, sv) = et
+                    .variants
+                    .iter()
+                    .enumerate()
+                    .find(|(_, v)| v.name == "Some")
+                    .unwrap();
+                (ni, nv.discriminant, si, sv.discriminant)
+            }
+            _ => unreachable!(),
+        };
+
+        let a_lid = self.alloc_local(String::from("__chk_a"), rty, false, false, span);
+        let b_lid = self.alloc_local(String::from("__chk_b"), rty, false, false, span);
+        let r_lid = self.alloc_local(String::from("__chk_r"), rty, false, false, span);
+        let signed = self.sema.types.is_signed_int(rty);
+        let a_expr = HirExpr {
+            kind: HirExprKind::Local(a_lid),
+            ty: rty,
+            span,
+        };
+        let b_expr = HirExpr {
+            kind: HirExprKind::Local(b_lid),
+            ty: rty,
+            span,
+        };
+        let r_expr = HirExpr {
+            kind: HirExprKind::Local(r_lid),
+            ty: rty,
+            span,
+        };
+        let wrap_res = HirExpr {
+            kind: HirExprKind::BuiltinInt {
+                op: if is_sub {
+                    BuiltinIntOp::WrappingSub
+                } else {
+                    BuiltinIntOp::WrappingAdd
+                },
+                lhs: Box::new(a_expr.clone()),
+                rhs: Some(Box::new(b_expr.clone())),
+            },
+            ty: rty,
+            span,
+        };
+        let overflow_cond = if !signed {
+            if is_sub {
+                HirExpr {
+                    kind: HirExprKind::Binary {
+                        op: BinOpKind::Lt,
+                        lhs: Box::new(a_expr),
+                        rhs: Box::new(b_expr),
+                    },
+                    ty: TY_BOOL,
+                    span,
+                }
+            } else {
+                HirExpr {
+                    kind: HirExprKind::Binary {
+                        op: BinOpKind::Lt,
+                        lhs: Box::new(r_expr.clone()),
+                        rhs: Box::new(a_expr),
+                    },
+                    ty: TY_BOOL,
+                    span,
+                }
+            }
+        } else {
+            let lhs_xor = if is_sub {
+                HirExpr {
+                    kind: HirExprKind::Binary {
+                        op: BinOpKind::BitXor,
+                        lhs: Box::new(a_expr.clone()),
+                        rhs: Box::new(b_expr),
+                    },
+                    ty: rty,
+                    span,
+                }
+            } else {
+                HirExpr {
+                    kind: HirExprKind::Binary {
+                        op: BinOpKind::BitXor,
+                        lhs: Box::new(r_expr.clone()),
+                        rhs: Box::new(b_expr),
+                    },
+                    ty: rty,
+                    span,
+                }
+            };
+            let rhs_xor = HirExpr {
+                kind: HirExprKind::Binary {
+                    op: BinOpKind::BitXor,
+                    lhs: Box::new(a_expr),
+                    rhs: Box::new(r_expr.clone()),
+                },
+                ty: rty,
+                span,
+            };
+            let both = HirExpr {
+                kind: HirExprKind::Binary {
+                    op: BinOpKind::BitAnd,
+                    lhs: Box::new(lhs_xor),
+                    rhs: Box::new(rhs_xor),
+                },
+                ty: rty,
+                span,
+            };
+            HirExpr {
+                kind: HirExprKind::Binary {
+                    op: BinOpKind::Lt,
+                    lhs: Box::new(both),
+                    rhs: Box::new(HirExpr {
+                        kind: HirExprKind::IntLit(0),
+                        ty: rty,
+                        span,
+                    }),
+                },
+                ty: TY_BOOL,
+                span,
+            }
+        };
+
+        let none_expr = HirExpr {
+            kind: HirExprKind::EnumInit {
+                variant_idx: none_idx,
+                discriminant: none_disc,
+                fields: Vec::new(),
+            },
+            ty: opt_ty,
+            span,
+        };
+        let some_expr = HirExpr {
+            kind: HirExprKind::EnumInit {
+                variant_idx: some_idx,
+                discriminant: some_disc,
+                fields: vec![(0, r_expr)],
+            },
+            ty: opt_ty,
+            span,
+        };
+        let if_expr = HirExpr {
+            kind: HirExprKind::If {
+                cond: Box::new(overflow_cond),
+                then_blk: HirBlock {
+                    stmts: Vec::new(),
+                    tail: Some(Box::new(none_expr)),
+                    ty: opt_ty,
+                    span,
+                },
+                else_expr: Some(Box::new(some_expr)),
+            },
+            ty: opt_ty,
+            span,
+        };
+        Ok(HirExpr {
+            kind: HirExprKind::Block {
+                label_id: None,
+                block: HirBlock {
+                    stmts: vec![
+                        HirStmt::Let {
+                            pat: HirPat {
+                                kind: HirPatKind::Binding {
+                                    local: a_lid,
+                                    by_ref: false,
+                                    subpat: None,
+                                },
+                                ty: rty,
+                                span,
+                            },
+                            init: Some(recv.clone()),
+                            span,
+                        },
+                        HirStmt::Let {
+                            pat: HirPat {
+                                kind: HirPatKind::Binding {
+                                    local: b_lid,
+                                    by_ref: false,
+                                    subpat: None,
+                                },
+                                ty: rty,
+                                span,
+                            },
+                            init: Some(hrhs),
+                            span,
+                        },
+                        HirStmt::Let {
+                            pat: HirPat {
+                                kind: HirPatKind::Binding {
+                                    local: r_lid,
+                                    by_ref: false,
+                                    subpat: None,
+                                },
+                                ty: rty,
+                                span,
+                            },
+                            init: Some(wrap_res),
+                            span,
+                        },
+                    ],
+                    tail: Some(Box::new(if_expr)),
+                    ty: opt_ty,
+                    span,
+                },
+            },
+            ty: opt_ty,
+            span,
+        })
+    }
+
+    pub(super) fn check_range_contains(
+        &mut self,
+        start: Option<&Expr>,
+        end: Option<&Expr>,
+        inclusive: bool,
+        arg: &Expr,
+        span: Span,
+    ) -> Result<HirExpr, RustError> {
+        let harg = self.check_expr(arg, None)?;
+        let val = self.auto_deref_all(harg);
+        let vty = val.ty;
+        let vlid = self.alloc_local(String::from("__rng_v"), vty, false, false, span);
+        let vref = HirExpr {
+            kind: HirExprKind::Local(vlid),
+            ty: vty,
+            span,
+        };
+
+        let lo_cmp = if let Some(s) = start {
+            let hs = self.check_expr(s, Some(vty))?;
+            let hs = self.coerce_expr(hs, vty)?;
+            Some(HirExpr {
+                kind: HirExprKind::Binary {
+                    op: BinOpKind::Ge,
+                    lhs: Box::new(vref.clone()),
+                    rhs: Box::new(hs),
+                },
+                ty: TY_BOOL,
+                span,
+            })
+        } else {
+            None
+        };
+        let hi_cmp = if let Some(e) = end {
+            let he = self.check_expr(e, Some(vty))?;
+            let he = self.coerce_expr(he, vty)?;
+            Some(HirExpr {
+                kind: HirExprKind::Binary {
+                    op: if inclusive {
+                        BinOpKind::Le
+                    } else {
+                        BinOpKind::Lt
+                    },
+                    lhs: Box::new(vref),
+                    rhs: Box::new(he),
+                },
+                ty: TY_BOOL,
+                span,
+            })
+        } else {
+            None
+        };
+        let cond = match (lo_cmp, hi_cmp) {
+            (Some(a), Some(b)) => HirExpr {
+                kind: HirExprKind::Binary {
+                    op: BinOpKind::LogAnd,
+                    lhs: Box::new(a),
+                    rhs: Box::new(b),
+                },
+                ty: TY_BOOL,
+                span,
+            },
+            (Some(a), None) | (None, Some(a)) => a,
+            (None, None) => HirExpr {
+                kind: HirExprKind::BoolLit(true),
+                ty: TY_BOOL,
+                span,
+            },
+        };
+        Ok(HirExpr {
+            kind: HirExprKind::Block {
+                label_id: None,
+                block: HirBlock {
+                    stmts: vec![HirStmt::Let {
+                        pat: HirPat {
+                            kind: HirPatKind::Binding {
+                                local: vlid,
+                                by_ref: false,
+                                subpat: None,
+                            },
+                            ty: vty,
+                            span,
+                        },
+                        init: Some(val),
+                        span,
+                    }],
+                    tail: Some(Box::new(cond)),
+                    ty: TY_BOOL,
+                    span,
+                },
+            },
+            ty: TY_BOOL,
+            span,
+        })
+    }
+}

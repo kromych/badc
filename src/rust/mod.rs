@@ -1,21 +1,138 @@
 //! Rust language frontend lowering directly onto `badc`'s SSA middle-end and native backends.
+//!
+//! Pipeline:
+//! `source -> lexer::lex (ra-ap-rustc_lexer) -> parser::parse (+ macro_rules!) -> sema::analyze (+ exhaustiveness) -> irgen::lower_to_program -> badc::Program`
 
 pub mod ast;
 pub mod diag;
+pub mod hir;
 pub mod lexer;
 pub mod macros;
 pub mod parser;
 pub mod sema;
 pub mod span;
 pub mod token;
+pub mod types;
 
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
+use alloc::vec;
 use alloc::vec::Vec;
 
+use crate::c5::codegen::Target;
+
 pub use diag::{Phase, RustError};
+pub use hir::HirProgram;
 pub use macros::MacroDef;
 pub use parser::{CfgContext, ParseEnv, ParseOutput, parse, parse_with_cfg, parse_with_env};
+pub use sema::{SemaConfig, SourceFile, analyze};
 pub use span::{LineCol, LineMap, Span};
+pub use types::FileId;
+
+/// Options for analyzing and compiling Rust sources.
+#[derive(Debug, Clone)]
+pub struct CompileOptions {
+    pub target: Target,
+    pub runtime_checks: bool,
+    pub test_mode: bool,
+    pub debug_assertions: bool,
+    pub cfg_flags: BTreeSet<String>,
+    pub cfg_kvs: BTreeMap<String, Vec<String>>,
+}
+
+impl Default for CompileOptions {
+    fn default() -> Self {
+        Self {
+            target: Target::host(),
+            runtime_checks: true,
+            test_mode: false,
+            debug_assertions: true,
+            cfg_flags: BTreeSet::new(),
+            cfg_kvs: BTreeMap::new(),
+        }
+    }
+}
+
+impl CompileOptions {
+    pub fn with_target(mut self, target: Target) -> Self {
+        self.target = target;
+        self
+    }
+
+    pub fn with_runtime_checks(mut self, enabled: bool) -> Self {
+        self.runtime_checks = enabled;
+        self
+    }
+
+    pub fn with_test_mode(mut self, enabled: bool) -> Self {
+        self.test_mode = enabled;
+        self
+    }
+
+    pub fn with_debug_assertions(mut self, enabled: bool) -> Self {
+        self.debug_assertions = enabled;
+        self
+    }
+
+    pub fn with_cfg_flag(mut self, flag: impl Into<String>) -> Self {
+        self.cfg_flags.insert(flag.into());
+        self
+    }
+
+    pub fn with_cfg_kv(mut self, key: impl Into<String>, val: impl Into<String>) -> Self {
+        self.cfg_kvs.entry(key.into()).or_default().push(val.into());
+        self
+    }
+
+    pub fn cfg_context(&self) -> CfgContext {
+        CfgContext {
+            target: self.target,
+            debug_assertions: self.debug_assertions,
+            test_mode: self.test_mode,
+            flags: self.cfg_flags.clone(),
+            key_values: self.cfg_kvs.clone(),
+        }
+    }
+}
+
+/// A parsed multi-file Rust crate ready for semantic analysis and lowering.
+#[derive(Debug, Clone)]
+pub struct ModuleGraph {
+    pub files: Vec<SourceFile>,
+    pub child_files: BTreeMap<(FileId, String), FileId>,
+    pub extern_crates: BTreeMap<String, FileId>,
+}
+
+/// Build a single-file `ModuleGraph` from `source`.
+pub fn root_graph(source: &str, opts: &CompileOptions) -> Result<ModuleGraph, Vec<RustError>> {
+    let cfg = opts.cfg_context();
+    let ast = parse_with_cfg(source, "<rust>", &cfg)?;
+    let root = SourceFile {
+        name: String::from("crate"),
+        path: String::from("<rust>"),
+        ast,
+        line_map: LineMap::new(source),
+    };
+    Ok(ModuleGraph {
+        files: vec![root],
+        child_files: BTreeMap::new(),
+        extern_crates: BTreeMap::new(),
+    })
+}
+
+/// Analyze a parsed `ModuleGraph` into typed HIR.
+pub fn analyze_graph(
+    graph: ModuleGraph,
+    opts: &CompileOptions,
+) -> Result<HirProgram, Vec<RustError>> {
+    let config = SemaConfig {
+        target: opts.target,
+        test_mode: opts.test_mode,
+        child_files: graph.child_files,
+        extern_crates: graph.extern_crates,
+    };
+    analyze(graph.files, config)
+}
 
 /// Collect external `mod name;` declarations from a parsed crate.
 /// Each entry is `(inline_mod_prefix, external_mod_name, optional_path_attr)`.

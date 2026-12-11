@@ -4041,6 +4041,46 @@ pub fn main() u8 {
     );
 }
 
+/// A container type captures only the values it names: the same
+/// expression is the same type wherever it is evaluated, as a parameter's
+/// type through `@typeInfo` and at a call.
+#[test]
+fn a_container_type_captures_only_the_values_it_names() {
+    run_zig_both(
+        r#"
+const S = struct {
+    fn f(x: u8, p: struct { a: u32, b: u32 }) u32 {
+        return x + p.a + p.b;
+    }
+};
+fn Args(comptime F: type) type {
+    const ps = @typeInfo(F).@"fn".param_types;
+    var types: [ps.len]type = undefined;
+    for (ps, &types) |p, *t| t.* = p.?;
+    return @Tuple(&types);
+}
+fn call(comptime fun: anytype, args: Args(@TypeOf(fun))) u32 {
+    return @call(.auto, fun, args);
+}
+fn Box(comptime n: u32) type {
+    _ = n;
+    return struct { v: u8 };
+}
+fn Sized(comptime n: u32) type {
+    return struct { v: [n]u8 };
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    if (call(S.f, .{ 1, .{ .a = 2, .b = 3 } }) != 6) r |= 1;
+    if (Box(1) != Box(2)) r |= 2;
+    if (Sized(1) == Sized(2) or Sized(3) != Sized(3)) r |= 4;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

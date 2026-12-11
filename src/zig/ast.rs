@@ -204,10 +204,14 @@ impl AstFile {
             ExprKind::FnType(proto) => Self::proto_exprs(proto, out),
             ExprKind::Container {
                 backing_ty,
+                union_tag,
                 members,
                 ..
             } => {
                 out.extend(*backing_ty);
+                if let UnionTag::Explicit(t) = union_tag {
+                    out.push(*t);
+                }
                 for m in members {
                     match m {
                         ContainerMember::Decl(d) => self.decl_exprs(*d, out),

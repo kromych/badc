@@ -2011,8 +2011,17 @@ impl Sema {
         else {
             return TypeId::VOID;
         };
-        // A type captures the values its scope's bindings hold.
+        // A type captures the values of the scope's bindings it names, so
+        // the same expression over the same values is the same type.
+        let mut named = BTreeSet::new();
+        self.files[file.0 as usize].ast.any_expr(expr_id, |k| {
+            if let ExprKind::Ident(n) = k {
+                named.insert(n.clone());
+            }
+            false
+        });
         let captured: BTreeMap<String, TypedComptime> = (env.iter())
+            .filter(|(k, _)| named.contains(*k))
             .map(|(k, v)| match v {
                 LocalSlot::Const(cv) => (k.clone(), cv.clone()),
                 LocalSlot::Var { slot, ty } => {

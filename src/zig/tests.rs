@@ -4313,6 +4313,55 @@ pub fn main() u8 {
     );
 }
 
+/// A run-time `switch` on an integer wider than 64 bits compares all of
+/// its bits against each item and range.
+#[test]
+fn a_switch_on_a_wide_integer_compares_all_its_bits() {
+    run_zig_both(
+        r#"
+fn unsignedWide(x: u128) u8 {
+    return switch (x) {
+        0 => 0,
+        5 => 1,
+        1 << 64 => 2,
+        (1 << 64) + 1...(1 << 100) => 3,
+        else => 4,
+    };
+}
+fn signedWide(x: i100) u8 {
+    return switch (x) {
+        -(1 << 80)...-1 => 1,
+        0 => 0,
+        else => 2,
+    };
+}
+const E = enum(u128) { small = 1, big = 1 << 90 };
+fn tag(e: E) u8 {
+    return switch (e) {
+        .small => 1,
+        .big => 2,
+    };
+}
+pub fn main() u8 {
+    var v: [5]u128 = .{ 0, 5, 1 << 64, 1 << 70, (1 << 100) + 1 };
+    _ = &v;
+    var r: u8 = 0;
+    for (v, 0..) |x, i| {
+        if (unsignedWide(x) != i) r |= 1;
+    }
+    var s: i100 = -(1 << 70);
+    _ = &s;
+    if (signedWide(s) != 1 or signedWide(-s) != 2) r |= 2;
+    var e: E = .big;
+    _ = &e;
+    if (tag(e) != 2) r |= 4;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

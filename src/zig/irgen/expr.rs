@@ -4756,8 +4756,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             }
             return IrVal::Void;
         }
-        let disc = self.as_scalar(cv, disc_ty);
-        let signed = self.types().int_info(disc_ty).is_some_and(|(s, _)| s);
+        let (disc, signed) = self.int_words(cv, disc_ty);
 
         let mut case_bbs = Vec::with_capacity(cases.len());
         for _ in cases {
@@ -4767,21 +4766,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
 
         for (i, c) in cases.iter().enumerate() {
             for &(lo, hi) in &c.ranges {
-                let matched = if lo == hi {
-                    self.b.binop_imm(BinOp::Eq, disc, lo as i64)
-                } else {
-                    let ge = self.b.binop_imm(
-                        if signed { BinOp::Ge } else { BinOp::Uge },
-                        disc,
-                        lo as i64,
-                    );
-                    let le = self.b.binop_imm(
-                        if signed { BinOp::Le } else { BinOp::Ule },
-                        disc,
-                        hi as i64,
-                    );
-                    self.b.binop(BinOp::And, ge, le)
-                };
+                let matched = self.words_match(disc, lo, hi, signed);
                 let bb_next = self.b.new_block();
                 self.b.branch_nonzero(matched, case_bbs[i], bb_next);
                 self.b.switch_to(bb_next);
@@ -4822,7 +4807,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             }
             _ => None,
         };
-        if let (Some(_), Some(e), true) = (else_expr, exhaustive, self.safety) {
+        if let (Some(_), Some(e), true, IntWords::Word(disc)) =
+            (else_expr, exhaustive, self.safety, disc)
+        {
             let named = self.is_named_enum_value(disc, &e);
             let out = self.b.binop_imm(BinOp::Eq, named, 0);
             self.check_or_panic(out, corrupt);

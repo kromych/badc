@@ -2803,6 +2803,36 @@ pub fn main() u8 {
     );
 }
 
+/// `&` takes each operand of a chain of `try`, `catch` and `orelse` by
+/// reference: the pointer is into the payload of the place the chain starts
+/// at.
+#[test]
+fn the_address_of_an_unwrap_chain_points_into_its_operand() {
+    run_zig_both(
+        r#"
+const S = struct { n: u32 };
+const M = struct { a: ?(error{X}!S), b: error{X}!?S };
+fn bump(m: *M) error{X}!void {
+    const p = &((try m.b) orelse return);
+    p.n += 30;
+}
+pub fn main() u8 {
+    var m: M = .{ .a = .{ .n = 1 }, .b = .{ .n = 2 } };
+    blk: {
+        const u = &(m.a orelse break :blk catch break :blk);
+        u.n += 10;
+    }
+    bump(&m) catch return 8;
+    var bad: u8 = 0;
+    if ((m.a.? catch unreachable).n != 11) bad |= 1;
+    if ((m.b catch unreachable).?.n != 32) bad |= 2;
+    return bad;
+}
+"#,
+        0,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

@@ -4006,6 +4006,41 @@ pub fn main() u8 {
     );
 }
 
+/// A comptime write into a part of an aggregate that holds `undefined`
+/// gives it elements the write reaches, as an undefined variable has.
+#[test]
+fn a_comptime_write_into_an_undefined_field_reaches_its_element() {
+    run_zig_both(
+        r#"
+const Hasher = struct {
+    buf: [8]u8,
+    pair: struct { a: u16, b: u16 },
+    len: u8,
+    fn init() Hasher {
+        return .{ .buf = undefined, .pair = undefined, .len = 0 };
+    }
+    fn put(d: *Hasher, b: []const u8) void {
+        @memcpy(d.buf[d.len..][0..b.len], b);
+        d.len += @intCast(b.len);
+    }
+};
+fn run() u64 {
+    var d = Hasher.init();
+    d.put("abc");
+    d.buf[d.len] = 0x80;
+    @memset(d.buf[d.len + 1 ..], 0);
+    d.pair.b = 7;
+    const v: u64 = @bitCast(d.buf);
+    return v + d.pair.b;
+}
+pub fn main() u8 {
+    return if (comptime run() == run()) 0 else 1;
+}
+"#,
+        0,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

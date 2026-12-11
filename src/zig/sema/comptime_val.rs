@@ -618,7 +618,13 @@ impl ComptimeHeap {
         Some(cur.clone())
     }
 
-    pub fn write_path(&mut self, slot: u32, path: &[ComptimePathStep], val: ComptimeVal) -> bool {
+    pub fn write_path(
+        &mut self,
+        types: &TypeTable,
+        slot: u32,
+        path: &[ComptimePathStep],
+        val: ComptimeVal,
+    ) -> bool {
         let Some((path, single)) = resolve_single(path) else {
             return false;
         };
@@ -633,18 +639,37 @@ impl ComptimeHeap {
             return false;
         }
         self.note_write(slot);
-        let Some((_, root)) = self.slots.get_mut(slot as usize) else {
+        let Some((ty, root)) = self.slots.get_mut(slot as usize) else {
             return false;
         };
         if path.is_empty() {
             *root = val;
             return true;
         }
-        write_path_rec(root, path, val)
+        write_path_rec(types, root, *ty, path, val)
     }
 }
 
-fn write_path_rec(cur: &mut ComptimeVal, path: &[ComptimePathStep], val: ComptimeVal) -> bool {
+/// The type of the part of a `ty` value that `step` selects.
+fn step_type(types: &TypeTable, ty: TypeId, step: &ComptimePathStep) -> Option<TypeId> {
+    Some(match (types.get(ty), step) {
+        (TypeKind::Struct(s), ComptimePathStep::Field(i)) => s.fields.get(*i)?.ty,
+        (TypeKind::Union(u), ComptimePathStep::Field(i)) => u.fields.get(*i)?.ty,
+        (TypeKind::Array(a), _) => a.child,
+        (TypeKind::Vector(v), _) => v.child,
+        (TypeKind::Optional(c), ComptimePathStep::Payload) => *c,
+        (TypeKind::ErrorUnion { payload, .. }, ComptimePathStep::Payload) => *payload,
+        _ => return None,
+    })
+}
+
+fn write_path_rec(
+    types: &TypeTable,
+    cur: &mut ComptimeVal,
+    ty: TypeId,
+    path: &[ComptimePathStep],
+    val: ComptimeVal,
+) -> bool {
     let (first, rest) = match path.split_first() {
         Some(x) => x,
         None => {
@@ -652,10 +677,16 @@ fn write_path_rec(cur: &mut ComptimeVal, path: &[ComptimePathStep], val: Comptim
             return true;
         }
     };
+    // An undefined aggregate gets elements that the write can reach, as an
+    // undefined variable does.
+    if matches!(cur, ComptimeVal::Undef) {
+        *cur = default_undef_val(types, ty);
+    }
+    let child = step_type(types, ty, first).unwrap_or(ty);
     match (cur, first) {
         (ComptimeVal::Struct(fields), ComptimePathStep::Field(i)) => {
             if let Some(f) = fields.get_mut(*i) {
-                write_path_rec(f, rest, val)
+                write_path_rec(types, f, child, rest, val)
             } else {
                 false
             }
@@ -663,7 +694,7 @@ fn write_path_rec(cur: &mut ComptimeVal, path: &[ComptimePathStep], val: Comptim
         (ComptimeVal::Array(elems), ComptimePathStep::Index(i))
         | (ComptimeVal::Vector(elems), ComptimePathStep::Index(i)) => {
             if let Some(e) = elems.get_mut(*i) {
-                write_path_rec(e, rest, val)
+                write_path_rec(types, e, child, rest, val)
             } else {
                 false
             }
@@ -679,7 +710,7 @@ fn write_path_rec(cur: &mut ComptimeVal, path: &[ComptimePathStep], val: Comptim
         (ComptimeVal::Union { payload, .. }, ComptimePathStep::Field(_))
         | (ComptimeVal::Optional(Some(payload)), ComptimePathStep::Payload)
         | (ComptimeVal::ErrorUnion(Ok(payload)), ComptimePathStep::Payload) => {
-            write_path_rec(payload, rest, val)
+            write_path_rec(types, payload, child, rest, val)
         }
         (ComptimeVal::Array(elems), ComptimePathStep::Range { start, len }) if rest.is_empty() => {
             let src = match val {

@@ -1298,7 +1298,7 @@ impl Sema {
             for (i, elem) in elems.into_iter().take(len).enumerate() {
                 let mut p = path.clone();
                 p.push(ComptimePathStep::Index(offset + i));
-                self.heap.write_path(slot, &p, elem);
+                self.heap.write_path(&self.types, slot, &p, elem);
             }
         }
     }
@@ -1374,7 +1374,7 @@ impl Sema {
         for i in 0..len {
             let mut p = path.clone();
             p.push(ComptimePathStep::Index(offset + i));
-            self.heap.write_path(slot, &p, val.val.clone());
+            self.heap.write_path(&self.types, slot, &p, val.val.clone());
         }
     }
 

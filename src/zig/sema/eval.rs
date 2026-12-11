@@ -369,7 +369,7 @@ impl Sema {
         };
         let span = self.files[file.0 as usize].ast.expr(lhs).span;
         let c = self.coerce_comptime(file, span, val, dst_ty);
-        self.heap.write_path(slot, &path, c.val);
+        self.heap.write_path(&self.types, slot, &path, c.val);
         true
     }
 
@@ -1822,7 +1822,7 @@ impl Sema {
                     payload: Box::new(payload),
                 };
                 self.heap
-                    .write_path(slot, path, as_field)
+                    .write_path(&self.types, slot, path, as_field)
                     .then_some((i, fty))
             }
             _ => None,
@@ -3956,7 +3956,7 @@ impl Sema {
                                     TypedComptime::new(ety, ev),
                                     dst_ty,
                                 );
-                                self.heap.write_path(slot, &path, c.val);
+                                self.heap.write_path(&self.types, slot, &path, c.val);
                             }
                         }
                     }
@@ -4000,7 +4000,7 @@ impl Sema {
                 else {
                     return EvalFlow::Err;
                 };
-                self.heap.write_path(slot, &path, new_val);
+                self.heap.write_path(&self.types, slot, &path, new_val);
                 EvalFlow::Value(TypedComptime::new(TypeId::VOID, ComptimeVal::Void))
             }
             StmtKind::Comptime(e) => {

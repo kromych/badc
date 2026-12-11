@@ -1309,7 +1309,7 @@ impl TypeTable {
             TypeId::COMPTIME_FLOAT => return String::from("comptime_float"),
             TypeId::NULL => return String::from("@TypeOf(null)"),
             TypeId::UNDEFINED => return String::from("@TypeOf(undefined)"),
-            TypeId::ENUM_LITERAL => return String::from("@TypeOf(.enum_literal)"),
+            TypeId::ENUM_LITERAL => return String::from("@Type(.enum_literal)"),
             TypeId::ANYERROR => return String::from("anyerror"),
             TypeId::ANYOPAQUE => return String::from("anyopaque"),
             TypeId::GENERIC => return String::from("anytype"),

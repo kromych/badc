@@ -1663,6 +1663,144 @@ pub fn main() void {
     );
 }
 
+/// A run-time number coerces only to a type holding all its values, a
+/// comptime-known one only to a type holding it exactly; an `if` branch is
+/// checked against the result type, and enums, optionals and unions coerce
+/// only where Zig has a rule for them.
+#[test]
+fn a_number_coerces_only_to_a_type_holding_its_value() {
+    const SRC: &str = r#"
+const E = enum(u8) { a, b };
+const U = union(enum) { x: u8, z };
+var y: u32 = 3;
+var en: E = .a;
+var o: ?u8 = 3;
+fn ret(x: u32) u8 {
+    return x;
+}
+fn assign() void {
+    var z: u8 = 0;
+    z = y;
+    _ = &z;
+}
+fn take(v: u8) u8 {
+    return v;
+}
+fn arg() void {
+    _ = take(y);
+}
+fn branch(c: bool, x: u32) u8 {
+    return if (c) x else 1;
+}
+fn toFloat(x: u32) f64 {
+    return x;
+}
+fn narrowFloat(x: f64) f32 {
+    return x;
+}
+fn inexactInt() void {
+    const big: u64 = (1 << 53) + 1;
+    const f: f64 = big;
+    _ = f;
+}
+fn inexactLit() void {
+    const f: f32 = 16777217;
+    _ = f;
+}
+fn inexactFloat() void {
+    const d: f64 = 0.1;
+    const f: f32 = d;
+    _ = f;
+}
+fn enumToInt() void {
+    const n: u8 = en;
+    _ = n;
+}
+fn unwrap() void {
+    const m: u8 = o;
+    _ = m;
+}
+fn floatToInt(x: f64) u8 {
+    return x;
+}
+fn fractional() u8 {
+    const x: f64 = 2.5;
+    return x;
+}
+fn outOfRange() u8 {
+    return @intFromFloat(300.5);
+}
+fn widen(x: u8, s: i8, h: f16) i64 {
+    const a: u32 = x;
+    const b: f32 = h;
+    const c: i16 = s;
+    const d: i9 = x;
+    const e: f32 = 16777216;
+    const f: f32 = 0.1;
+    const g: f64 = 0.5;
+    const k: f32 = g;
+    const l: ?E = .b;
+    const m: U = .z;
+    const n: u8 = if (y == 3) 200 else 1;
+    const p: u8 = 2.0;
+    const q: i8 = @intFromFloat(-128.7);
+    _ = .{ b, c, d, e, f, k, l, m, n, p, q };
+    return a;
+}
+pub fn main() void {
+    _ = .{ ret(1), assign(), arg(), branch(true, 1), toFloat(1), narrowFloat(1) };
+    _ = .{ inexactInt(), inexactLit(), inexactFloat(), enumToInt(), unwrap() };
+    _ = .{ floatToInt(1), fractional(), outOfRange(), widen(1, 1, 1) };
+}
+"#;
+    let errs = compile_errors(SRC);
+    let msgs: Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+    let expected = [
+        "expected type `u8`, found `u32`",
+        "expected type `u8`, found `u32`",
+        "expected type `u8`, found `u32`",
+        "expected type `u8`, found `u32`",
+        "expected type `f64`, found `u32`",
+        "expected type `f32`, found `f64`",
+        "type `f64` cannot represent integer value `9007199254740993`",
+        "type `f32` cannot represent integer value `16777217`",
+        "type `f32` cannot represent float value `0.1`",
+        "expected type `u8`, found `root.E`",
+        "expected type `u8`, found `?u8`",
+        "expected type `u8`, found `f64`",
+        "fractional component prevents float value `2.5` from coercion to type `u8`",
+        "float value `300.5` cannot be stored in integer type `u8`",
+    ];
+    assert_eq!(msgs, expected, "{}", format_errors(SRC, &errs));
+}
+
+/// `@floor`, `@ceil`, `@trunc` and `@round` with an integer result type
+/// convert the rounded value, at run time and at comptime.
+#[test]
+fn rounding_to_an_integer_result_type_converts_the_rounded_float() {
+    run_zig_both(
+        r#"
+fn t(k: i32) u8 {
+    const f = @as(f32, @floatFromInt(k));
+    var bad: u8 = 0;
+    if (@as(i32, @round(f)) != k) bad |= 1;
+    if (@as(i32, @floor(f - 0.5)) != k - 1) bad |= 2;
+    if (@as(i32, @ceil(f + 0.5)) != k + 1) bad |= 4;
+    if (@as(i32, @trunc(@floor(f))) != k) bad |= 8;
+    const c: i32 = @round(-2.5);
+    if (c != -3) bad |= 16;
+    const z: u0 = @floor(0.7);
+    _ = z;
+    return bad;
+}
+pub fn main() u8 {
+    return t(-2) + comptime t(-2) * 32;
+}
+"#,
+        0,
+    );
+}
+
 /// `std.meta.eql` and `std.testing.expectEqual` compare vectors element by
 /// element, as Zig's `meta.eql` reduces `a == b` with `.And`.
 #[test]
@@ -4870,7 +5008,7 @@ pub fn main() u8 {
     if (@TypeOf(&arr[0]) != *align(16) u32 or @TypeOf(&arr[1]) != *align(4) u32) r |= 16;
     if (@TypeOf(&s.a) != *u32 or @TypeOf(&s.b) != *align(8) u8) r |= 32;
     arr[1] = r;
-    return x + arr[1] + c;
+    return x + @as(u8, @intCast(arr[1])) + c;
 }
 "#,
         4,
@@ -5707,7 +5845,7 @@ fn f() u8 {
     var a: [4]u16 align(8) = .{ 1, 2, 3, 4 };
     if (@TypeOf(&a[1]) != *align(2) u16) return 3;
     if (@TypeOf(&a[0]) != *align(8) u16) return 4;
-    return val[0] + val[1] + @as(u8, @intCast(a[3])) + 35;
+    return val[0] + @as(u8, @intCast(val[1])) + @as(u8, @intCast(a[3])) + 35;
 }
 pub fn main() u8 {
     const a = comptime f();

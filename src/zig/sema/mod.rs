@@ -1622,16 +1622,22 @@ impl Sema {
         node
     }
 
-    /// The function type of instance `fid`.
-    /// Whether a value of `src` never coerces to `dst` by their kinds: `bool`,
-    /// numbers, pointers other than C pointers and structs other than tuples
-    /// coerce to no other of these kinds, as Zig's `coerceExtra` has no rule
-    /// for them.
+    /// Whether a value of `src` never coerces to `dst` by their kinds, as
+    /// Zig's `coerceExtra` has no rule between them: `bool`, numbers,
+    /// enums, enum literals, optionals, arrays, unions, pointers other than
+    /// C pointers and structs other than tuples. A value coerces to an
+    /// optional of its type, an enum literal to an enum or a union, and an
+    /// enum and a tagged union to each other.
     pub fn kinds_never_coerce(&self, src: TypeId, dst: TypeId) -> bool {
-        #[derive(PartialEq)]
+        #[derive(PartialEq, Clone, Copy)]
         enum Kind {
             Bool,
             Number,
+            Enum,
+            EnumLiteral,
+            Optional,
+            Array,
+            Union,
             Pointer,
             Struct,
             Other,
@@ -1642,12 +1648,40 @@ impl Sema {
             | TypeKind::ComptimeInt
             | TypeKind::Float { .. }
             | TypeKind::ComptimeFloat => Kind::Number,
+            TypeKind::Enum(_) => Kind::Enum,
+            TypeKind::EnumLiteral => Kind::EnumLiteral,
+            TypeKind::Optional(_) => Kind::Optional,
+            TypeKind::Array(_) => Kind::Array,
+            TypeKind::Union(_) => Kind::Union,
             TypeKind::Pointer(p) if p.size != PtrSize::C => Kind::Pointer,
             TypeKind::Struct(s) if !s.is_tuple => Kind::Struct,
             _ => Kind::Other,
         };
-        let (s, d) = (kind(src), kind(dst));
-        s != d && s != Kind::Other && d != Kind::Other
+        match (kind(src), kind(dst)) {
+            (s, d) if s == d => false,
+            (Kind::Other, _) | (_, Kind::Other) | (_, Kind::Optional) => false,
+            (Kind::EnumLiteral, Kind::Enum | Kind::Union) => false,
+            (Kind::Enum, Kind::Union) | (Kind::Union, Kind::Enum) => false,
+            _ => true,
+        }
+    }
+
+    /// Whether a run-time value of the numeric type `src` coerces to `dst`:
+    /// an integer to an integer type holding all its values, a float to a
+    /// float at least as wide, never an integer to a float or back.
+    pub fn runtime_coerces(&self, src: TypeId, dst: TypeId) -> bool {
+        let t = &self.types;
+        match (
+            t.int_info(src),
+            t.int_info(dst),
+            t.float_bits(src),
+            t.float_bits(dst),
+        ) {
+            (Some((ss, sb)), Some((ds, db)), _, _) => (ss == ds && db >= sb) || (ds && db > sb),
+            (Some(_), _, _, Some(_)) | (_, Some(_), Some(_), _) => false,
+            (_, _, Some(sb), Some(db)) => db >= sb,
+            _ => true,
+        }
     }
 
     /// Reports the coercion of a `src` value to `dst` that Zig rejects.
@@ -1713,6 +1747,7 @@ impl Sema {
         })
     }
 
+    /// The function type of instance `fid`.
     pub fn instance_fn_type(&mut self, fid: FnId) -> TypeId {
         // The run-time parameters are those of the template with no bound value.
         let noalias_params = self.fn_origins.get(&fid).map_or(0, |(key, bound)| {
@@ -2487,6 +2522,42 @@ impl Sema {
         false
     }
 
+    /// The float `fv` as a value of integer type `ty`, as Zig's
+    /// `intFromFloat`: reported when `ty` cannot hold its integer part, or,
+    /// when `exact`, when it has a fractional part.
+    pub fn int_from_float(
+        &mut self,
+        file: FileId,
+        span: Span,
+        fv: f64,
+        ty: TypeId,
+        exact: bool,
+    ) -> Option<ComptimeVal> {
+        let name = self.types.type_name(ty);
+        if !fv.is_finite() {
+            let v = if fv.is_nan() { "NaN" } else { "Inf" };
+            self.err(
+                file,
+                span,
+                format!("float value {v} cannot be stored in integer type `{name}`"),
+            );
+            return None;
+        }
+        if exact && fv.fract() != 0.0 {
+            let msg = format!(
+                "fractional component prevents float value `{fv}` from coercion to type `{name}`"
+            );
+            self.err(file, span, msg);
+            return None;
+        }
+        let v = comptime_val::int_of_type(&self.types, &BigInt::from_f64(fv), ty, false);
+        if v.is_none() {
+            let msg = format!("float value `{fv}` cannot be stored in integer type `{name}`");
+            self.err(file, span, msg);
+        }
+        v
+    }
+
     /// Integer literal `v` given integer type `ty`, reported when `ty` cannot
     /// represent it.
     pub fn int_lit(
@@ -2566,7 +2637,7 @@ impl Sema {
 
     pub fn coerce_comptime(
         &mut self,
-        _file: FileId,
+        file: FileId,
         span: Span,
         src: TypedComptime,
         dst_ty: TypeId,
@@ -2576,7 +2647,7 @@ impl Sema {
             return src;
         }
         if self.kinds_never_coerce(src.ty, dst_ty) {
-            self.err_coercion(_file, span, src.ty, dst_ty);
+            self.err_coercion(file, span, src.ty, dst_ty);
             return TypedComptime::new(dst_ty, ComptimeVal::Undef);
         }
         if matches!(src.val, ComptimeVal::Undef) {
@@ -2598,23 +2669,47 @@ impl Sema {
                     let cv = cv.or_else(|| {
                         let name = self.types.type_name(dst_ty);
                         let msg = format!("type `{name}` cannot represent integer value `{v}`");
-                        self.err(_file, span, msg);
+                        self.err(file, span, msg);
                         comptime_val::int_of_type(&self.types, &v, dst_ty, true)
                     });
                     return TypedComptime::new(dst_ty, cv.unwrap_or(ComptimeVal::Undef));
                 }
+                if let ComptimeVal::Float(fv) = src.val {
+                    let v = self.int_from_float(file, span, fv, dst_ty, true);
+                    return TypedComptime::new(dst_ty, v.unwrap_or(ComptimeVal::Undef));
+                }
                 if let Some(iv) = src.val.as_int() {
-                    self.check_int_fits(_file, span, iv, src.ty, dst_ty);
+                    self.check_int_fits(file, span, iv, src.ty, dst_ty);
                     return TypedComptime::new(
                         dst_ty,
                         ComptimeVal::Int(comptime_val::wrap_int(iv, signed, bits)),
                     );
                 }
             }
-            TypeKind::Float { .. } => {
+            TypeKind::Float { bits } => {
                 if let Some(fv) = src.val.as_float() {
-                    let fv = comptime_val::round_float(&self.types, dst_ty, fv);
-                    return TypedComptime::new(dst_ty, ComptimeVal::Float(fv));
+                    let rounded = comptime_val::round_float(&self.types, dst_ty, fv);
+                    // An integer or a typed float coerces only to a float
+                    // holding its value exactly; a `comptime_float` rounds.
+                    let int = comptime_val::int_value(&self.types, &src.val, src.ty);
+                    let inexact = match (int, self.types.float_bits(src.ty)) {
+                        (Some(v), _) => {
+                            (!float_holds_int(&v, bits)).then(|| format!("integer value `{v}`"))
+                        }
+                        (None, Some(sb)) if sb > bits && rounded != fv && !fv.is_nan() => {
+                            Some(format!("float value `{fv}`"))
+                        }
+                        _ => None,
+                    };
+                    if let Some(value) = inexact {
+                        let name = self.types.type_name(dst_ty);
+                        self.err(
+                            file,
+                            span,
+                            format!("type `{name}` cannot represent {value}"),
+                        );
+                    }
+                    return TypedComptime::new(dst_ty, ComptimeVal::Float(rounded));
                 }
             }
             TypeKind::Optional(inner) => {
@@ -2629,7 +2724,7 @@ impl Sema {
                         };
                         alloc::boxed::Box::new(
                             self.coerce_comptime(
-                                _file,
+                                file,
                                 span,
                                 TypedComptime::new(inner_src_ty, *v),
                                 inner,
@@ -2639,7 +2734,7 @@ impl Sema {
                     });
                     return TypedComptime::new(dst_ty, ComptimeVal::Optional(coerced));
                 }
-                let inner_c = self.coerce_comptime(_file, span, src, inner);
+                let inner_c = self.coerce_comptime(file, span, src, inner);
                 return TypedComptime::new(
                     dst_ty,
                     ComptimeVal::Optional(Some(alloc::boxed::Box::new(inner_c.val))),
@@ -2658,7 +2753,7 @@ impl Sema {
                             };
                             Ok(alloc::boxed::Box::new(
                                 self.coerce_comptime(
-                                    _file,
+                                    file,
                                     span,
                                     TypedComptime::new(inner_src_ty, *v),
                                     payload,
@@ -2670,7 +2765,7 @@ impl Sema {
                     };
                     return TypedComptime::new(dst_ty, ComptimeVal::ErrorUnion(out));
                 }
-                let inner_c = self.coerce_comptime(_file, span, src, payload);
+                let inner_c = self.coerce_comptime(file, span, src, payload);
                 return TypedComptime::new(
                     dst_ty,
                     ComptimeVal::ErrorUnion(Ok(alloc::boxed::Box::new(inner_c.val))),
@@ -2744,7 +2839,7 @@ impl Sema {
                 {
                     // Function template / concrete fn -> `*const fn(...) ...`.
                     if let ComptimeVal::FnTemplate(ref key) = src.val {
-                        if let Some(fid) = self.instantiate_concrete(key, CallSite::at(_file, span))
+                        if let Some(fid) = self.instantiate_concrete(key, CallSite::at(file, span))
                         {
                             return TypedComptime::new(
                                 dst_ty,
@@ -2785,7 +2880,7 @@ impl Sema {
                             )
                         {
                             let coerced = self.coerce_comptime(
-                                _file,
+                                file,
                                 span,
                                 TypedComptime::new(ty, *val),
                                 dp.child,
@@ -2858,7 +2953,7 @@ impl Sema {
                         };
                         if let Some((sty, sv)) = matched {
                             let c = self.coerce_comptime(
-                                _file,
+                                file,
                                 span,
                                 TypedComptime::new(sty, sv),
                                 df.ty,
@@ -2891,7 +2986,7 @@ impl Sema {
                                     .unwrap_or(TypeId::COMPTIME_INT),
                                 _ => TypeId::COMPTIME_INT,
                             };
-                            self.coerce_comptime(_file, span, TypedComptime::new(sty, e), a.child)
+                            self.coerce_comptime(file, span, TypedComptime::new(sty, e), a.child)
                                 .val
                         })
                         .collect();
@@ -2921,7 +3016,7 @@ impl Sema {
                                     .unwrap_or(TypeId::COMPTIME_INT),
                                 _ => TypeId::COMPTIME_INT,
                             };
-                            self.coerce_comptime(_file, span, TypedComptime::new(sty, e), v.child)
+                            self.coerce_comptime(file, span, TypedComptime::new(sty, e), v.child)
                                 .val
                         })
                         .collect();
@@ -3211,3 +3306,19 @@ pub fn collect_decl_map(
 
 #[cfg(test)]
 mod tests;
+
+/// Whether a float of `bits` bits holds the integer `v` exactly: its
+/// significant bits fit the significand and its magnitude is below
+/// 2^(emax + 1).
+fn float_holds_int(v: &BigInt, bits: u16) -> bool {
+    let (precision, max_bits) = match bits {
+        16 => (11, 16),
+        32 => (24, 128),
+        64 => (53, 1024),
+        80 => (64, 16384),
+        _ => (113, 16384),
+    };
+    let m = v.abs();
+    let len = m.bit_len();
+    len <= precision || (len <= max_bits && m.shr(len - precision).shl(len - precision) == m)
+}

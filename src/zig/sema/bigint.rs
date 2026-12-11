@@ -209,6 +209,21 @@ impl BigInt {
         }
     }
 
+    /// The integer part of the finite `v`.
+    pub fn from_f64(v: f64) -> Self {
+        let bits = v.to_bits();
+        let exp = ((bits >> 52) & 0x7ff) as i64;
+        if exp < 1023 {
+            return Self::from_i128(0);
+        }
+        let m = Self::from_u128(u128::from(bits & ((1 << 52) - 1) | 1 << 52));
+        let m = match exp - 1075 {
+            e if e >= 0 => m.shl(e as u64),
+            e => m.shr(e.unsigned_abs()),
+        };
+        if v < 0.0 { m.neg() } else { m }
+    }
+
     /// The nearest f64, ties to even.
     pub fn to_f64(&self) -> f64 {
         let len = self.bit_len();

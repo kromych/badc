@@ -373,7 +373,11 @@ impl Sema {
                     return None;
                 }
                 let fv = val.val.as_float()?;
-                Some(TypedComptime::new(dst, ComptimeVal::Int(fv as i128)))
+                if !self.types.is_int(dst) {
+                    return Some(TypedComptime::new(dst, ComptimeVal::Int(fv as i128)));
+                }
+                let v = self.int_from_float(file, span, fv, dst, false)?;
+                Some(TypedComptime::new(dst, v))
             }
             "intFromBool" => {
                 let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
@@ -573,7 +577,11 @@ impl Sema {
             }
             "sqrt" | "sin" | "cos" | "tan" | "exp" | "exp2" | "log" | "log2" | "log10"
             | "floor" | "ceil" | "trunc" | "round" => {
-                let v = self.arg_val(file, cid, frame, *args.first()?, target_ty)?;
+                let int_dst = target_ty
+                    .filter(|&t| self.types.is_int(t))
+                    .filter(|_| matches!(name, "floor" | "ceil" | "trunc" | "round"));
+                let operand_ty = target_ty.filter(|_| int_dst.is_none());
+                let v = self.arg_val(file, cid, frame, *args.first()?, operand_ty)?;
                 let f = v.val.as_float()?;
                 let r = match name {
                     "sqrt" => libm::sqrt(f),
@@ -596,6 +604,10 @@ impl Sema {
                 } else {
                     TypeId::COMPTIME_FLOAT
                 };
+                if let Some(dst) = int_dst {
+                    let v = self.int_from_float(file, span, r, dst, false)?;
+                    return Some(TypedComptime::new(dst, v));
+                }
                 let r = self.round_float(rty, r);
                 Some(TypedComptime::new(rty, ComptimeVal::Float(r)))
             }

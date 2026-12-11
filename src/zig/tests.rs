@@ -616,10 +616,10 @@ fn run(u: *U, raw: u8) i32 {
     return v + step + tag_score;
 }
 pub fn main() u8 {
-    var u1 = U{ .a = 2 };
-    var u2 = U{ .b = 99 };
-    // run(&u1, 0): 12 + 20 + 5 = 37; run(&u2, 3): 7 + 20 + 3 = 30 -> 37 + 30 - 25 = 42
-    return @intCast(run(&u1, 0) + run(&u2, 3) - 25);
+    var ua = U{ .a = 2 };
+    var ub = U{ .b = 99 };
+    // run(&ua, 0): 12 + 20 + 5 = 37; run(&ub, 3): 7 + 20 + 3 = 30 -> 37 + 30 - 25 = 42
+    return @intCast(run(&ua, 0) + run(&ub, 3) - 25);
 }
 "#,
         42,

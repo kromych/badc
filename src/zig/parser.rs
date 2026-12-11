@@ -8,10 +8,11 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use super::ast::*;
-use super::diag::{Phase, ZigError};
+use super::diag::{Phase, ZigError, ZigNote};
 use super::lexer::lex;
 use super::span::Span;
 use super::token::{Token, TokenKind};
+use super::types::is_primitive_name;
 
 const MAX_DEPTH: usize = 256;
 
@@ -110,6 +111,32 @@ impl Parser {
                 String::new()
             }
         }
+    }
+
+    /// A declaration's name, which only `@"..."` may make a primitive's.
+    fn expect_decl_name(&mut self, what: &str) -> String {
+        let span = self.span();
+        let name = self.expect_ident(what);
+        self.check_not_primitive(&name, span);
+        name
+    }
+
+    fn check_not_primitive(&mut self, name: &str, span: Span) {
+        let quoted = (span.end - span.start) as usize != name.len();
+        if quoted || !is_primitive_name(name) {
+            return;
+        }
+        let mut e = ZigError::new(
+            Phase::Parse,
+            span,
+            format!("name shadows primitive '{name}'"),
+        );
+        e.notes.push(ZigNote {
+            span,
+            file: None,
+            message: format!("consider using @\"{name}\" to disambiguate"),
+        });
+        self.errors.push(e);
     }
 
     fn err_here(&mut self, msg: impl Into<String>) {
@@ -446,7 +473,7 @@ impl Parser {
             self.err_here(format!("expected 'const' or 'var', found {}", self.peek()));
             true
         };
-        let name = self.expect_ident("variable name");
+        let name = self.expect_decl_name("variable name");
         let ty = if self.eat(&TokenKind::Colon) {
             Some(self.parse_type_expr())
         } else {
@@ -508,6 +535,7 @@ impl Parser {
         self.expect(&TokenKind::KwFn, "'fn'");
         let name = if allow_name {
             if let TokenKind::Ident(s) = self.peek().clone() {
+                self.check_not_primitive(&s, self.span());
                 self.bump();
                 Some(s)
             } else {
@@ -540,7 +568,10 @@ impl Parser {
             let (pname, pty) = if matches!(self.peek(), TokenKind::Ident(_))
                 && *self.peek_at(1) == TokenKind::Colon
             {
-                let n = self.expect_ident("parameter name");
+                let n = match allow_name {
+                    true => self.expect_decl_name("parameter name"),
+                    false => self.expect_ident("parameter name"),
+                };
                 self.bump(); // ':'
                 let t = if self.eat(&TokenKind::KwAnytype) {
                     ParamType::Anytype
@@ -794,7 +825,7 @@ impl Parser {
         if !is_const {
             self.expect(&TokenKind::KwVar, "'var'");
         }
-        let name = self.expect_ident("variable name");
+        let name = self.expect_decl_name("variable name");
         let ty = if self.eat(&TokenKind::Colon) {
             Some(self.parse_type_expr())
         } else {
@@ -855,7 +886,7 @@ impl Parser {
             if !is_const {
                 self.bump(); // var
             }
-            let name = self.expect_ident("variable name");
+            let name = self.expect_decl_name("variable name");
             let ty = if self.eat(&TokenKind::Colon) {
                 Some(self.parse_type_expr())
             } else {
@@ -1073,7 +1104,7 @@ impl Parser {
                 TokenKind::KwCatch => {
                     self.bump();
                     let capture = if self.eat(&TokenKind::Pipe) {
-                        let name = self.expect_ident("catch capture");
+                        let name = self.expect_decl_name("catch capture");
                         self.expect(&TokenKind::Pipe, "'|' after catch capture");
                         Some(name)
                     } else {
@@ -1880,7 +1911,7 @@ impl Parser {
         }
         let start = self.span();
         let is_ptr = self.eat(&TokenKind::Star);
-        let name = self.expect_ident("capture name");
+        let name = self.expect_decl_name("capture name");
         let end = self.prev_span();
         self.expect(&TokenKind::Pipe, "'|' after capture");
         Some(Capture {
@@ -2086,7 +2117,7 @@ impl Parser {
             while *self.peek() != TokenKind::Pipe && *self.peek() != TokenKind::Eof {
                 let cstart = self.span();
                 let is_ptr = self.eat(&TokenKind::Star);
-                let name = self.expect_ident("for capture");
+                let name = self.expect_decl_name("for capture");
                 captures.push(Capture {
                     name,
                     is_ptr,
@@ -2159,14 +2190,14 @@ impl Parser {
             let (capture, tag_capture) = if self.eat(&TokenKind::Pipe) {
                 let cstart = self.span();
                 let is_ptr = self.eat(&TokenKind::Star);
-                let name = self.expect_ident("switch prong capture");
+                let name = self.expect_decl_name("switch prong capture");
                 let cap = Capture {
                     name,
                     is_ptr,
                     span: cstart.merge(self.prev_span()),
                 };
                 let tcap = if self.eat(&TokenKind::Comma) {
-                    Some(self.expect_ident("switch tag capture"))
+                    Some(self.expect_decl_name("switch tag capture"))
                 } else {
                     None
                 };
@@ -2437,6 +2468,39 @@ mod tests {
             first_error("const x = 1"),
             "expected ';' after declaration, found end of file"
         );
+    }
+
+    /// A declaration, parameter or capture may take a primitive's name only
+    /// as `@"name"`; a field, and a parameter of a function type, may take
+    /// it as is.
+    #[test]
+    fn a_declaration_may_not_shadow_a_primitive() {
+        let shadows = [
+            ("const u100 = 1;", "u100"),
+            ("fn f(c_int: u8) void { _ = c_int; }", "c_int"),
+            ("fn i7() void {}", "i7"),
+            ("fn f() void { var bool = 1; _ = &bool; }", "bool"),
+            ("fn f(x: ?u8) void { if (x) |f16| _ = f16; }", "f16"),
+            ("fn f(x: []u8) void { for (x) |usize| _ = usize; }", "usize"),
+        ];
+        for (src, name) in shadows {
+            let errs = parse(src).unwrap_err();
+            assert_eq!(
+                errs[0].message,
+                alloc::format!("name shadows primitive '{name}'")
+            );
+            let note = alloc::format!("consider using @\"{name}\" to disambiguate");
+            assert_eq!(errs[0].notes[0].message, note, "{src}");
+        }
+        for src in [
+            "const @\"u8\" = 1;",
+            "const S = struct { u8: u8 };",
+            "const T = fn (u8: u8) void;",
+            "const uint = 1;",
+            "const u_8 = 1;",
+        ] {
+            parse(src).expect(src);
+        }
     }
 
     /// Nesting past the parser's depth is an error, not a stack the parser

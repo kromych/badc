@@ -260,6 +260,47 @@ pub struct TypeTable {
     inferred_names: BTreeMap<TypeId, String>,
 }
 
+/// Whether `name` is a primitive's, which a declaration may take only as
+/// `@"name"`: the names `std.zig.primitives` lists, and `i` or `u` followed
+/// by digits.
+pub fn is_primitive_name(name: &str) -> bool {
+    const NAMES: &[&str] = &[
+        "anyerror",
+        "anyframe",
+        "anyopaque",
+        "bool",
+        "c_char",
+        "c_int",
+        "c_long",
+        "c_longdouble",
+        "c_longlong",
+        "c_short",
+        "c_uint",
+        "c_ulong",
+        "c_ulonglong",
+        "c_ushort",
+        "comptime_float",
+        "comptime_int",
+        "f128",
+        "f16",
+        "f32",
+        "f64",
+        "f80",
+        "false",
+        "isize",
+        "noreturn",
+        "null",
+        "true",
+        "type",
+        "undefined",
+        "usize",
+        "void",
+    ];
+    let int = name.strip_prefix(['i', 'u']);
+    int.is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
+        || NAMES.contains(&name)
+}
+
 /// Zig's error for a name of the form of an integer type that names none:
 /// `i0`, a width past 65535, or a width with a leading zero.
 pub fn int_type_name_error(name: &str) -> Option<String> {

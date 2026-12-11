@@ -158,9 +158,7 @@ fn compile_zig_sources(cli: &Cli, zig_sources: &[String], stdin: &StdinSource) -
         let ast = match parse(&src) {
             Ok(a) => a,
             Err(errs) => {
-                for e in &errs {
-                    eprint_diagnostic(e.render_rich(&display_path, &src, &map));
-                }
+                print_zig_errors(&errs, &[(display_path, src, map)]);
                 std::process::exit(1);
             }
         };

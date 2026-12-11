@@ -1664,13 +1664,26 @@ impl Sema {
     }
 
     /// The elements of the sequence `v`; an undefined array or tuple has
-    /// undefined elements.
+    /// undefined elements. A pointer to an array into a longer one holds no
+    /// length of its own: its type gives it.
     pub fn seq_elems(&mut self, v: &TypedComptime) -> Option<Vec<ComptimeVal>> {
         self.ensure_type_laid_out(v.ty);
         let len = match (&v.val, self.types.get(v.ty)) {
             (ComptimeVal::Undef, TypeKind::Array(a)) => usize::try_from(a.len).ok()?,
             (ComptimeVal::Undef, TypeKind::Struct(s)) if s.is_tuple => s.fields.len(),
-            (val, _) => return self.extract_val_list(val),
+            (val, ty) => {
+                let n = match ty {
+                    TypeKind::Pointer(p) if p.size == PtrSize::One => match self.types.get(p.child)
+                    {
+                        TypeKind::Array(a) => usize::try_from(a.len).ok(),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                let mut elems = self.extract_val_list(val)?;
+                elems.truncate(n.unwrap_or(elems.len()));
+                return Some(elems);
+            }
         };
         Some(vec![ComptimeVal::Undef; len])
     }

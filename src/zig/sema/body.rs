@@ -485,7 +485,7 @@ impl<'a> FnAnalyzer<'a> {
             let (ety, sentinel, ptr) = self.sema.seq_shape(ty);
             let elems: Vec<HirExpr> = match &place {
                 Err(cv) => {
-                    let vals = self.sema.extract_val_list(&cv.val).unwrap_or_default();
+                    let vals = self.sema.seq_elems(cv).unwrap_or_default();
                     vals.into_iter()
                         .map(|v| self.comptime_to_hir(TypedComptime::new(ety, v), Some(ety), span))
                         .collect()
@@ -7794,7 +7794,7 @@ impl<'a> FnAnalyzer<'a> {
                         .sema
                         .eval_comptime_expr(self.file, self.cid, &env, *e, None)
                         && !matches!(cv.val, ComptimeVal::RuntimeValue)
-                        && let Some(list) = self.sema.extract_val_list(&cv.val)
+                        && let Some(list) = self.sema.seq_elems(&cv)
                     {
                         if let Some(tcid) = self.sema.types.container_id_of(cv.ty) {
                             self.sema.ensure_container_fields(tcid);

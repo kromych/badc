@@ -4372,7 +4372,7 @@ impl Sema {
                     if let Some(tcid) = self.types.container_id_of(v.ty) {
                         self.ensure_container_fields(tcid);
                     }
-                    let elems = self.extract_val_list(&v.val).unwrap_or_default();
+                    let elems = self.seq_elems(&v).unwrap_or_default();
                     let typed_elems: Vec<(ComptimeVal, TypeId)> = match self.types.get(v.ty).clone()
                     {
                         TypeKind::Struct(s) if s.is_tuple => elems

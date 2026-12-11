@@ -4815,6 +4815,37 @@ pub fn main() u8 {
     );
 }
 
+/// A comptime `for`, and an `inline for`, over a slice with comptime-known
+/// bounds take the slice's length, not the rest of the array it points into.
+#[test]
+fn a_comptime_loop_over_a_bounded_slice_takes_its_length() {
+    run_zig_both(
+        r#"
+const tbl = [8]u8{ 1, 2, 3, 4, 5, 6, 7, 8 };
+fn count() usize {
+    var buf: [8]u8 = .{ 1, 2, 3, 4, 5, 6, 7, 8 };
+    var n: usize = 0;
+    for (buf[2..4]) |_| n += 1;
+    const s = buf[2..4];
+    var sum: usize = 0;
+    for (s) |x| sum += x;
+    const p: [*]align(1) const u32 = @ptrCast(&buf);
+    for (p[0..1]) |_| n += 10;
+    return n * 1000 + sum * 10 + s.*.len;
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    if (comptime count() != 12072) r |= 1;
+    var n: usize = 0;
+    inline for (tbl[5..7]) |x| n += x;
+    if (n != 13) r |= 2;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

@@ -542,6 +542,28 @@ impl Sema {
                 };
                 Some(TypedComptime::new(TypeId::USIZE, ComptimeVal::Int(iv)))
             }
+            "addWithOverflow" | "subWithOverflow" | "mulWithOverflow" | "shlWithOverflow" => {
+                let a = self.arg_val(file, cid, frame, *args.first()?, None)?;
+                let shl = name == "shlWithOverflow";
+                let hint = if shl {
+                    self.types.log2_int_type(a.ty)
+                } else {
+                    Some(a.ty)
+                };
+                let b = self.arg_val(file, cid, frame, *args.get(1)?, hint)?;
+                let ty = if shl {
+                    a.ty
+                } else {
+                    self.peer_type(a.ty, b.ty)
+                };
+                let a = self.coerce_comptime(file, span, a, ty);
+                let b = if shl {
+                    b
+                } else {
+                    self.coerce_comptime(file, span, b, ty)
+                };
+                self.comptime_overflow_op(name, ty, &a.val, &b)
+            }
             "bitCast" => {
                 let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
                 let dst = target_ty.unwrap_or(val.ty);
@@ -1330,6 +1352,51 @@ impl Sema {
 
     /// `best` or `cur`, whichever orders `want` against the other, element by
     /// element for vectors; a scalar operand applies to every element.
+    /// `@addWithOverflow` and its kin on comptime operands of type `ty`: the
+    /// wrapped result and whether it differs from the exact one, per lane
+    /// of a vector.
+    fn comptime_overflow_op(
+        &mut self,
+        name: &str,
+        ty: TypeId,
+        a: &ComptimeVal,
+        b: &TypedComptime,
+    ) -> Option<TypedComptime> {
+        let lane = |t: &TypeTable, ty: TypeId| match t.get(ty) {
+            TypeKind::Vector(v) => v.child,
+            _ => ty,
+        };
+        let (lane_ty, b_lane) = (lane(&self.types, ty), lane(&self.types, b.ty));
+        let (is_vec, ov_ty) = match self.types.get(ty).clone() {
+            TypeKind::Vector(v) => (true, self.types.intern_vector(v.len, TypeId::U1)),
+            _ => (false, TypeId::U1),
+        };
+        let lanes = |v: &ComptimeVal| match v {
+            ComptimeVal::Vector(e) => e.clone(),
+            v => vec![v.clone()],
+        };
+        let (mut vals, mut ovs) = (Vec::new(), Vec::new());
+        for (x, y) in lanes(a).iter().zip(&lanes(&b.val)) {
+            let x = int_value(&self.types, x, lane_ty)?;
+            let y = int_value(&self.types, y, b_lane)?;
+            let r = match name {
+                "addWithOverflow" => x.add(&y),
+                "subWithOverflow" => x.sub(&y),
+                "mulWithOverflow" => x.mul(&y),
+                _ => x.shl(u64::try_from(y.to_i128()?).ok()?),
+            };
+            let ov = (self.types.int_info(lane_ty)).is_some_and(|(s, bits)| !r.fits(s, bits));
+            vals.push(int_of_type(&self.types, &r, lane_ty, true)?);
+            ovs.push(ComptimeVal::Int(i128::from(ov)));
+        }
+        let pack = |mut v: Vec<ComptimeVal>| match is_vec {
+            true => Some(ComptimeVal::Vector(v)),
+            false => v.pop(),
+        };
+        let val = ComptimeVal::Struct(vec![pack(vals)?, pack(ovs)?]);
+        Some(TypedComptime::new(self.tuple_of(&[ty, ov_ty]), val))
+    }
+
     fn pick_min_max(
         &self,
         best: &TypedComptime,

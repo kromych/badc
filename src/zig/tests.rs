@@ -2739,6 +2739,45 @@ pub fn main() u8 {
     );
 }
 
+/// `@addWithOverflow`, `@subWithOverflow`, `@mulWithOverflow` and
+/// `@shlWithOverflow` evaluate at comptime, per lane of a vector, to the
+/// wrapped result and an overflow bit.
+#[test]
+fn overflow_builtins_evaluate_at_comptime() {
+    run_zig_both(
+        r#"
+fn sub(comptime T: type, a: T, b: T) error{Overflow}!T {
+    const ov = @subWithOverflow(a, b);
+    if (ov[1] != 0) return error.Overflow;
+    return ov[0];
+}
+const a = @addWithOverflow(@as(u8, 200), 100);
+const s = @subWithOverflow(@as(i8, -100), 100);
+const m = @mulWithOverflow(@as(u16, 300), 300);
+const l = @shlWithOverflow(@as(i8, 0x30), 2);
+const l2 = @shlWithOverflow(@as(u8, 0x30), 2);
+const v = @addWithOverflow(@Vector(2, u8){ 250, 1 }, @Vector(2, u8){ 10, 1 });
+const c = @addWithOverflow(@as(u64, 5), 7);
+comptime {
+    if (sub(u32, 3, 5) != error.Overflow) unreachable;
+    if ((sub(u32, 5, 3) catch unreachable) != 2) unreachable;
+}
+pub fn main() u8 {
+    var bad: u8 = 0;
+    if (a[0] != 44 or a[1] != 1) bad |= 1;
+    if (s[0] != 56 or s[1] != 1) bad |= 2;
+    if (m[0] != @as(u16, @truncate(90000)) or m[1] != 1) bad |= 4;
+    if (l[0] != -64 or l[1] != 1) bad |= 8;
+    if (l2[0] != 0xc0 or l2[1] != 0) bad |= 16;
+    if (v[0][0] != 4 or v[0][1] != 2 or v[1][0] != 1 or v[1][1] != 0) bad |= 32;
+    if (c[0] != 12 or c[1] != 0 or @TypeOf(c) != struct { u64, u1 }) bad |= 64;
+    return bad;
+}
+"#,
+        0,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

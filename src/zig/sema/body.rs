@@ -8436,11 +8436,15 @@ impl<'a> FnAnalyzer<'a> {
         {
             let scalar = matches!(
                 self.sema.types.get(op.cond_ty),
-                TypeKind::Int { .. } | TypeKind::Enum(_)
+                TypeKind::Int { .. } | TypeKind::Enum(_) | TypeKind::Bool
             );
             match tag {
                 Some(v) if field.is_none() && !cap.is_ptr && scalar => {
-                    let val = TypedComptime::new(op.cond_ty, ComptimeVal::Int(v));
+                    let v = match op.cond_ty {
+                        TypeId::BOOL => ComptimeVal::Bool(v != 0),
+                        _ => ComptimeVal::Int(v),
+                    };
+                    let val = TypedComptime::new(op.cond_ty, v);
                     self.bind_local(cap.name.clone(), LocalEntry::Comptime(val));
                 }
                 _ => {

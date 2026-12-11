@@ -3152,6 +3152,33 @@ pub fn main() u8 {
     }
 }
 
+/// The capture of an `inline` prong over a `bool` is comptime-known, as
+/// over an integer or an enum.
+#[test]
+fn an_inline_prong_capture_over_a_bool_is_comptime_known() {
+    run_zig_both(
+        r#"
+fn size(b: bool) usize {
+    switch (b) {
+        inline true, false => |is_64| {
+            const T = if (is_64) u64 else u32;
+            return @sizeOf(T);
+        },
+    }
+}
+fn both(b: bool) u8 {
+    return switch (b) {
+        inline else => |v| if (v) 10 else 20,
+    };
+}
+pub fn main() u8 {
+    return @intCast(size(true) + size(false) * 10 + both(true) + both(false));
+}
+"#,
+        78,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

@@ -2506,6 +2506,17 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 };
                 IrVal::Scalar(out)
             }
+            HirCastKind::PtrCast | HirCastKind::PtrFromInt => {
+                let from_int = kind == HirCastKind::PtrFromInt;
+                if self.safety && constant.is_none() {
+                    self.check_ptr_cast(ov, src_ty, dst_ty, from_int);
+                }
+                let plain = match from_int {
+                    true => HirCastKind::IntToPtr,
+                    false => HirCastKind::PtrToPtr,
+                };
+                self.cast_val(plain, ov, constant, src_ty, dst_ty)
+            }
             HirCastKind::PtrToPtr if self.types().is_aggregate(src_ty) => {
                 self.cast_slice(ov, src_ty, dst_ty)
             }
@@ -2992,6 +3003,79 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         if self.safety && !bits.is_power_of_two() {
             let out = self.b.binop_imm(BinOp::Uge, amount, i64::from(bits));
             self.check_or_panic(out, "shift amount is greater than the type size");
+        }
+    }
+
+    /// The alignment of the address a pointer, optional pointer or slice of
+    /// the type `ty` holds, whether it may be null, and whether it is a
+    /// slice; `None` for one whose element has no run-time bits.
+    fn ptr_facts(&self, ty: TypeId) -> Option<(u64, bool, bool)> {
+        let t = self.types();
+        let (inner, optional) = match t.get(ty) {
+            TypeKind::Optional(c) => (*c, true),
+            _ => (ty, false),
+        };
+        let TypeKind::Pointer(p) = t.get(inner) else {
+            return None;
+        };
+        let is_fn = matches!(t.get(p.child), TypeKind::Fn(_));
+        if t.is_zero_sized(p.child) && !is_fn {
+            return None;
+        }
+        let align = p.align.map_or_else(|| t.align_of(p.child), u64::from);
+        let may_be_null = optional || p.is_allowzero || p.size == PtrSize::C;
+        Some((align, may_be_null, p.size == PtrSize::Slice))
+    }
+
+    /// The checks of `@ptrCast` and its kin, or with `from_int` of
+    /// `@ptrFromInt`: a null address for a result that cannot be null, and
+    /// an address the result's alignment does not divide; a slice of no
+    /// elements passes both.
+    fn check_ptr_cast(&mut self, ov: IrVal, src_ty: TypeId, dst_ty: TypeId, from_int: bool) {
+        let Some((dst_align, dst_null, _)) = self.ptr_facts(dst_ty) else {
+            return;
+        };
+        let (src_align, src_null, src_slice) = match from_int {
+            true => (1, true, false),
+            false => match self.ptr_facts(src_ty) {
+                Some(f) => f,
+                None => return,
+            },
+        };
+        let (null_check, align_check) = (src_null && !dst_null, dst_align > src_align);
+        if !null_check && !align_check {
+            return;
+        }
+        let (addr, empty) = match src_slice {
+            true => {
+                let at = self.as_addr(ov, src_ty);
+                let len_at = self.b.binop_imm(BinOp::Add, at, 8);
+                let len = self.b.load(len_at, LoadKind::I64);
+                (
+                    self.b.load(at, LoadKind::I64),
+                    Some(self.b.binop_imm(BinOp::Eq, len, 0)),
+                )
+            }
+            false => (self.as_scalar(ov, src_ty), None),
+        };
+        let check = |this: &mut Self, bad: ValueId, msg: &str| {
+            let bad = match empty {
+                Some(e) => {
+                    let nonempty = this.b.binop_imm(BinOp::Eq, e, 0);
+                    this.b.binop(BinOp::And, bad, nonempty)
+                }
+                None => bad,
+            };
+            this.check_or_panic(bad, msg);
+        };
+        if null_check {
+            let null = self.b.binop_imm(BinOp::Eq, addr, 0);
+            check(self, null, "cast causes pointer to be null");
+        }
+        if align_check {
+            let low = self.b.binop_imm(BinOp::And, addr, dst_align as i64 - 1);
+            let misaligned = self.b.binop_imm(BinOp::Ne, low, 0);
+            check(self, misaligned, "incorrect alignment");
         }
     }
 

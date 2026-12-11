@@ -2289,6 +2289,82 @@ fn safe_modes_check_the_active_union_field() {
     }
 }
 
+/// The safe modes panic on a pointer cast or C pointer coercion that gives
+/// a null address to a pointer that cannot be null, and on a cast to an
+/// alignment the address does not have; an empty slice and a pointee with no
+/// bits are not checked. A function takes an instruction's alignment.
+#[test]
+fn safe_modes_check_pointer_casts() {
+    let aborted = if cfg!(windows) { 3 } else { 134 };
+    let program = |body: &str| {
+        format!(
+            "const builtin = @import(\"builtin\");\nvar buf: [16]u8 align(8) = .{{0}} ** 16;\nfn g() u8 {{\n    return 5;\n}}\nfn f(k: usize) u8 {{\n    const c: [*c]u8 = if (k == 1) null else &buf[0];\n    _ = c;\n{body}\n}}\npub fn main() u8 {{\n    return f(1);\n}}\n"
+        )
+    };
+    let cases = [
+        (
+            "    const p: *u32 = @ptrCast(@alignCast(&buf[k]));\n    _ = p;\n    return 1;",
+            aborted,
+        ),
+        (
+            "    const p: *u32 = @ptrCast(@alignCast(&buf[4 * k]));\n    _ = p;\n    return 2;",
+            2,
+        ),
+        (
+            "    const p: *align(1) u32 = @ptrCast(&buf[k]);\n    _ = p;\n    return 3;",
+            3,
+        ),
+        (
+            "    const p: *u8 = @ptrFromInt(k - 1);\n    _ = p;\n    return 4;",
+            aborted,
+        ),
+        (
+            "    const p: ?*u8 = @ptrFromInt(k - 1);\n    _ = p;\n    return 5;",
+            5,
+        ),
+        (
+            "    const p: *u32 = @ptrFromInt(k + 1);\n    _ = p;\n    return 6;",
+            aborted,
+        ),
+        (
+            "    const p: *void = @ptrFromInt(k - 1);\n    _ = p;\n    return 7;",
+            7,
+        ),
+        (
+            "    const s: []u8 = buf[k..k];\n    const t: []u32 = @ptrCast(@alignCast(s));\n    return @intCast(t.len + 8);",
+            8,
+        ),
+        (
+            "    const s: []u8 = buf[k .. k + 4];\n    const t: []u32 = @ptrCast(@alignCast(s));\n    return @intCast(t.len);",
+            aborted,
+        ),
+        ("    const q: *u8 = c;\n    return q.*;", aborted),
+        (
+            "    const q: ?*u8 = c;\n    return if (q == null) 9 else 0;",
+            9,
+        ),
+        (
+            "    const q: *allowzero u8 = c;\n    _ = q;\n    return 10;",
+            10,
+        ),
+        (
+            "    const p: *const fn () u8 = @ptrFromInt(@intFromPtr(&g) + 2 * k);\n    return p();",
+            aborted,
+        ),
+        (
+            "    const want = if (builtin.cpu.arch == .aarch64) 4 else 1;\n    return if (@alignOf(fn () void) == want) 11 else 0;",
+            11,
+        ),
+    ];
+    for (body, want) in cases {
+        assert_eq!(
+            vm_status_in(&program(body), BuildMode::Debug),
+            want,
+            "{body}"
+        );
+    }
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

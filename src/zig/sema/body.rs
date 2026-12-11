@@ -8999,7 +8999,7 @@ impl<'a> FnAnalyzer<'a> {
                 };
                 HirExpr {
                     kind: HirExprKind::Cast {
-                        kind: HirCastKind::PtrToPtr,
+                        kind: HirCastKind::PtrCast,
                         operand: Box::new(v),
                     },
                     ty: dst,
@@ -9024,7 +9024,7 @@ impl<'a> FnAnalyzer<'a> {
                 let v = self.check_expr(args[0], Some(TypeId::USIZE));
                 HirExpr {
                     kind: HirExprKind::Cast {
-                        kind: HirCastKind::IntToPtr,
+                        kind: HirCastKind::PtrFromInt,
                         operand: Box::new(v),
                     },
                     ty: dst,
@@ -9939,11 +9939,21 @@ impl<'a> FnAnalyzer<'a> {
             };
         }
 
-        // `T` -> `?T`
+        // `T` -> `?T`; a C pointer's null is the optional's.
         if let TypeKind::Optional(inner) = self.sema.types.get(dst_ty).clone()
             && !matches!(self.sema.types.get(expr.ty), TypeKind::Optional(_))
         {
-            let c = self.coerce_hir(expr, inner);
+            let c = match self.sema.types.get(expr.ty) {
+                TypeKind::Pointer(p) if p.size == PtrSize::C => HirExpr {
+                    kind: HirExprKind::Cast {
+                        kind: HirCastKind::PtrToPtr,
+                        operand: Box::new(expr),
+                    },
+                    ty: inner,
+                    span,
+                },
+                _ => self.coerce_hir(expr, inner),
+            };
             return HirExpr {
                 kind: HirExprKind::OptionalWrap(Box::new(c)),
                 ty: dst_ty,
@@ -10032,9 +10042,15 @@ impl<'a> FnAnalyzer<'a> {
                 };
             }
             if sp.size != PtrSize::Slice && dp.size != PtrSize::Slice {
+                // The safe modes check a C pointer for null, as Zig's
+                // `coerceCompatiblePtrs`.
+                let kind = match sp.size == PtrSize::C && !dp.is_allowzero {
+                    true => HirCastKind::PtrCast,
+                    false => HirCastKind::PtrToPtr,
+                };
                 return HirExpr {
                     kind: HirExprKind::Cast {
-                        kind: HirCastKind::PtrToPtr,
+                        kind,
                         operand: Box::new(expr),
                     },
                     ty: dst_ty,

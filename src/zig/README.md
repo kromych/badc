@@ -85,8 +85,9 @@ builds each one on its own. `-c -o` does not take C inputs beside Zig ones.
 
 - Debug and ReleaseSafe check `+`, `-`, `*` and negation of integers for
   overflow, check integer division, shifts, indices, slice bounds, `.?`,
-  `@intCast`, `@intFromFloat`, `@enumFromInt`, `for` lengths, `@memcpy`
-  and the active field of a tagged union, and panic at `unreachable`; a
+  `@intCast`, `@intFromFloat`, `@enumFromInt`, pointer casts for null and
+  alignment, `for` lengths, `@memcpy` and the active field of a tagged
+  union, and panic at `unreachable`; a
   bare union has no hidden tag to check, sentinels are not checked, and
   a panic does not reach a `panic` declared in the root file.
 - `f80` and `f128` objects hold their storage formats, and `c_longdouble`

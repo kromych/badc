@@ -1238,8 +1238,12 @@ impl TypeTable {
             | TypeKind::EnumLiteral
             | TypeKind::AnyOpaque
             | TypeKind::Generic
-            | TypeKind::Opaque { .. }
-            | TypeKind::Fn(_) => 1,
+            | TypeKind::Opaque { .. } => 1,
+            // Zig's `minFunctionAlignment`: an instruction's on aarch64.
+            TypeKind::Fn(_) => match self.target.is_aarch64() {
+                true => 4,
+                false => 1,
+            },
             TypeKind::Bool => 1,
             TypeKind::AnyError | TypeKind::ErrorSet(_) => 2,
             TypeKind::Int { bits, .. } => int_byte_size(*bits).clamp(1, 16),

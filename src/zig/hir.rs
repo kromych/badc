@@ -213,6 +213,10 @@ pub enum HirCastKind {
     IntCast,
     /// `@enumFromInt` of an enum: `IntToInt` the safe modes check.
     EnumFromInt,
+    /// `@ptrCast` and its kin: `PtrToPtr` the safe modes check.
+    PtrCast,
+    /// `@ptrFromInt`: `IntToPtr` the safe modes check.
+    PtrFromInt,
     Truncate,
     IntToFloat,
     FloatToInt,

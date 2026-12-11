@@ -551,6 +551,7 @@ impl<'a> Parser<'a> {
                 | TokenKind::Minus
                 | TokenKind::Ident(_)
                 | TokenKind::ColonColon
+                | TokenKind::Kw(Kw::Super | Kw::Crate | Kw::SelfLower | Kw::SelfUpper)
         )
     }
 

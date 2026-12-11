@@ -27,6 +27,7 @@ pub enum AttrArgs {
     EqStr(String),
     EqInt(i64),
     List(Vec<AttrMeta>),
+    Raw(String),
 }
 
 #[derive(Debug, Clone)]
@@ -124,6 +125,8 @@ pub enum GenericArg {
 pub struct FnDecl {
     pub name: String,
     pub generics: Vec<GenericParam>,
+    pub where_assoc_bounds: Vec<(TypeExpr, Vec<String>, String, TypeExpr)>,
+    pub where_trait_bounds: Vec<(TypeExpr, Vec<String>, Vec<GenericArg>)>,
     pub is_unsafe: bool,
     pub is_const: bool,
     pub abi: Option<String>,
@@ -279,6 +282,7 @@ pub enum TypeExprKind {
     Qualified {
         self_ty: Box<TypeExpr>,
         trait_path: Option<Vec<String>>,
+        trait_args: Vec<GenericArg>,
         assoc: String,
         args: Vec<GenericArg>,
     },
@@ -300,7 +304,11 @@ pub enum TypeExprKind {
         is_variadic: bool,
     },
     ImplFn(FnBound),
-    ImplTrait(Vec<Vec<String>>),
+    ImplTrait {
+        bounds: Vec<Vec<String>>,
+        bound_args: Vec<(Vec<String>, Vec<GenericArg>)>,
+        assoc_bounds: Vec<(Vec<String>, String, TypeExpr)>,
+    },
     DynTrait {
         path: Vec<String>,
         args: Vec<GenericArg>,

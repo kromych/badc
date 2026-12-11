@@ -1126,6 +1126,8 @@ impl Sema {
                 let clone_fn = FnDecl {
                     name: String::from("clone"),
                     generics: Vec::new(),
+                    where_assoc_bounds: Vec::new(),
+                    where_trait_bounds: Vec::new(),
                     is_unsafe: false,
                     is_const: false,
                     abi: None,
@@ -1153,6 +1155,8 @@ impl Sema {
             let fmt_fn = FnDecl {
                 name: String::from("fmt"),
                 generics: Vec::new(),
+                where_assoc_bounds: Vec::new(),
+                where_trait_bounds: Vec::new(),
                 is_unsafe: false,
                 is_const: false,
                 abi: None,
@@ -1191,6 +1195,8 @@ impl Sema {
             let clone_fn = FnDecl {
                 name: String::from("clone"),
                 generics: Vec::new(),
+                where_assoc_bounds: Vec::new(),
+                where_trait_bounds: Vec::new(),
                 is_unsafe: false,
                 is_const: false,
                 abi: None,
@@ -1218,6 +1224,8 @@ impl Sema {
             let def_fn = FnDecl {
                 name: String::from("default"),
                 generics: Vec::new(),
+                where_assoc_bounds: Vec::new(),
+                where_trait_bounds: Vec::new(),
                 is_unsafe: false,
                 is_const: false,
                 abi: None,
@@ -1243,6 +1251,8 @@ impl Sema {
             let eq_fn = FnDecl {
                 name: String::from("eq"),
                 generics: Vec::new(),
+                where_assoc_bounds: Vec::new(),
+                where_trait_bounds: Vec::new(),
                 is_unsafe: false,
                 is_const: false,
                 abi: None,
@@ -1272,6 +1282,8 @@ impl Sema {
             let pcmp_fn = FnDecl {
                 name: String::from("partial_cmp"),
                 generics: Vec::new(),
+                where_assoc_bounds: Vec::new(),
+                where_trait_bounds: Vec::new(),
                 is_unsafe: false,
                 is_const: false,
                 abi: None,
@@ -1307,6 +1319,8 @@ impl Sema {
             let cmp_fn = FnDecl {
                 name: String::from("cmp"),
                 generics: Vec::new(),
+                where_assoc_bounds: Vec::new(),
+                where_trait_bounds: Vec::new(),
                 is_unsafe: false,
                 is_const: false,
                 abi: None,
@@ -1344,6 +1358,8 @@ impl Sema {
                     default: None,
                     span: D,
                 }],
+                where_assoc_bounds: Vec::new(),
+                where_trait_bounds: Vec::new(),
                 is_unsafe: false,
                 is_const: false,
                 abi: None,

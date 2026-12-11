@@ -37,9 +37,31 @@ impl<'a> BodyChecker<'a> {
                     | "reverse"
                     | "swap"
                     | "copy_from_slice"
+                    | "clone_from_slice"
+                    | "swap_with_slice"
+                    | "copy_within"
                     | "fill"
+                    | "fill_with"
                     | "sort"
                     | "sort_by"
+                    | "sort_by_key"
+                    | "sort_by_cached_key"
+                    | "sort_unstable"
+                    | "sort_unstable_by"
+                    | "sort_unstable_by_key"
+                    | "rotate_left"
+                    | "rotate_right"
+                    | "get_mut"
+                    | "get_unchecked_mut"
+                    | "first_mut"
+                    | "last_mut"
+                    | "split_first_mut"
+                    | "split_last_mut"
+                    | "split_at_mut"
+                    | "chunks_mut"
+                    | "chunks_exact_mut"
+                    | "rchunks_mut"
+                    | "rchunks_exact_mut"
                     | "as_mut_ptr"
             );
             let rref_ty = self.sema.types.intern_ref(is_mut_method, recv.ty);
@@ -140,11 +162,35 @@ impl<'a> BodyChecker<'a> {
                         span,
                     }));
                 }
-                "iter_mut" | "reverse" | "swap" | "copy_from_slice" | "fill" | "sort"
-                | "sort_by" | "sort_unstable" | "sort_unstable_by" | "rotate_left"
-                | "rotate_right" | "first_mut" | "last_mut" | "split_first_mut"
-                | "split_last_mut" | "split_at_mut" | "get_mut" | "get_unchecked_mut"
-                | "chunks_mut" | "chunks_exact_mut" | "rchunks_mut" | "rchunks_exact_mut" => {
+                "iter_mut"
+                | "reverse"
+                | "swap"
+                | "copy_from_slice"
+                | "copy_within"
+                | "fill"
+                | "sort"
+                | "sort_by"
+                | "sort_by_key"
+                | "sort_by_cached_key"
+                | "sort_unstable"
+                | "sort_unstable_by"
+                | "sort_unstable_by_key"
+                | "rotate_left"
+                | "rotate_right"
+                | "first_mut"
+                | "last_mut"
+                | "split_first_mut"
+                | "split_last_mut"
+                | "split_at_mut"
+                | "split_at_mut_checked"
+                | "split_at_mut_unchecked"
+                | "split_mut"
+                | "get_mut"
+                | "get_unchecked_mut"
+                | "chunks_mut"
+                | "chunks_exact_mut"
+                | "rchunks_mut"
+                | "rchunks_exact_mut" => {
                     let sl = self.sema.types.intern_slice(elem);
                     let sl_ref = self.sema.types.intern_ref(true, sl);
                     let arr_ptr = if is_ref {
@@ -224,12 +270,24 @@ impl<'a> BodyChecker<'a> {
                 | "contains"
                 | "starts_with"
                 | "ends_with"
+                | "strip_prefix"
+                | "strip_suffix"
+                | "eq_ignore_ascii_case"
+                | "as_chunks"
                 | "split_at"
+                | "split_at_checked"
+                | "split_at_unchecked"
+                | "is_ascii"
                 | "binary_search"
                 | "binary_search_by"
                 | "binary_search_by_key"
+                | "is_sorted"
+                | "is_sorted_by"
+                | "is_sorted_by_key"
+                | "partition_point"
                 | "first_chunk"
                 | "last_chunk"
+                | "split_inclusive"
                 | "join" => {
                     let sl = self.sema.types.intern_slice(elem);
                     let sl_ref = self.sema.types.intern_ref(false, sl);
@@ -324,17 +382,30 @@ impl<'a> BodyChecker<'a> {
                         span,
                     }));
                 }
-                "rsplit_once"
+                "split_once"
+                | "rsplit_once"
                 | "trim"
+                | "trim_start"
+                | "trim_end"
+                | "trim_left"
+                | "trim_right"
+                | "trim_matches"
                 | "trim_start_matches"
                 | "trim_end_matches"
+                | "trim_left_matches"
+                | "trim_right_matches"
                 | "starts_with"
                 | "ends_with"
                 | "strip_prefix"
                 | "strip_suffix"
                 | "split"
+                | "rsplit"
                 | "splitn"
                 | "split_at"
+                | "split_at_checked"
+                | "split_at_unchecked"
+                | "split_whitespace"
+                | "split_ascii_whitespace"
                 | "bytes"
                 | "chars"
                 | "char_indices"
@@ -353,48 +424,52 @@ impl<'a> BodyChecker<'a> {
                 | "to_ascii_uppercase"
                 | "to_lowercase"
                 | "to_uppercase"
+                | "escape_debug"
                     if self.sema.types.is_str_ref(rty) =>
                 {
+                    let norm_method = match method {
+                        "trim_left" => "trim_start",
+                        "trim_right" => "trim_end",
+                        "trim_left_matches" => "trim_start_matches",
+                        "trim_right_matches" => "trim_end_matches",
+                        other => other,
+                    };
+                    let arg0_ty = args.first().and_then(|a| self.quick_infer_expr_ty(a));
                     let arg_is_fn = args.len() == 1
                         && (expr_is_closure_like(&args[0])
-                            || self.quick_infer_expr_ty(&args[0]).is_some_and(|t| {
+                            || arg0_ty.is_some_and(|t| {
                                 self.sema.closures.contains_key(&t)
                                     || matches!(self.sema.types.get(t), TypeKind::FnPtr(_))
                             }));
+                    let arg_is_char_arr = args.len() == 1
+                        && arg0_ty.is_some_and(|t| {
+                            matches!(
+                                self.sema.types.get(t),
+                                TypeKind::Array { elem: TY_CHAR, .. }
+                            )
+                        });
+                    let arg_is_char_slice = args.len() == 1
+                        && arg0_ty.is_some_and(|t| {
+                            self.sema.types.deref_inner(t).is_some_and(|inner| {
+                                matches!(
+                                    self.sema.types.get(inner),
+                                    TypeKind::Slice(TY_CHAR)
+                                        | TypeKind::Array { elem: TY_CHAR, .. }
+                                )
+                            })
+                        });
+                    let arg_is_str = args.len() == 1
+                        && arg0_ty.is_some_and(|t| {
+                            self.sema.types.is_str_ref(t)
+                                || self.sema.is_string_ty(t)
+                                || self
+                                    .sema
+                                    .types
+                                    .deref_inner(t)
+                                    .is_some_and(|i| self.sema.is_string_ty(i))
+                        });
                     let helper_name = if matches!(
-                        method,
-                        "find"
-                            | "rfind"
-                            | "contains"
-                            | "matches"
-                            | "starts_with"
-                            | "ends_with"
-                            | "strip_prefix"
-                            | "strip_suffix"
-                    ) && arg_is_fn
-                    {
-                        match method {
-                            "find" => "find_fn",
-                            "rfind" => "rfind_fn",
-                            "contains" => "contains_fn",
-                            "matches" => "matches_fn",
-                            "starts_with" => "starts_with_fn",
-                            "ends_with" => "ends_with_fn",
-                            "strip_prefix" => "strip_prefix_fn",
-                            "strip_suffix" => "strip_suffix_fn",
-                            _ => method,
-                        }
-                    } else if matches!(method, "trim_start_matches" | "trim_end_matches")
-                        && args.len() == 1
-                        && arg_is_fn
-                    {
-                        if method == "trim_start_matches" {
-                            "trim_start_matches_fn"
-                        } else {
-                            "trim_end_matches_fn"
-                        }
-                    } else if matches!(
-                        method,
+                        norm_method,
                         "find"
                             | "rfind"
                             | "contains"
@@ -405,10 +480,84 @@ impl<'a> BodyChecker<'a> {
                             | "strip_suffix"
                             | "trim_start_matches"
                             | "trim_end_matches"
-                    ) && args.len() == 1
-                        && self.quick_infer_expr_ty(&args[0]) == Some(TY_CHAR)
+                            | "trim_matches"
+                            | "split"
+                            | "rsplit"
+                    ) && arg_is_fn
                     {
-                        match method {
+                        match norm_method {
+                            "find" => "find_fn",
+                            "rfind" => "rfind_fn",
+                            "contains" => "contains_fn",
+                            "matches" => "matches_fn",
+                            "starts_with" => "starts_with_fn",
+                            "ends_with" => "ends_with_fn",
+                            "strip_prefix" => "strip_prefix_fn",
+                            "strip_suffix" => "strip_suffix_fn",
+                            "trim_start_matches" => "trim_start_matches_fn",
+                            "trim_end_matches" => "trim_end_matches_fn",
+                            "trim_matches" => "trim_matches_fn",
+                            "split" => "split_fn",
+                            "rsplit" => "rsplit_fn",
+                            _ => norm_method,
+                        }
+                    } else if matches!(
+                        norm_method,
+                        "find"
+                            | "rfind"
+                            | "contains"
+                            | "starts_with"
+                            | "ends_with"
+                            | "strip_prefix"
+                            | "strip_suffix"
+                            | "trim_start_matches"
+                            | "trim_end_matches"
+                            | "trim_matches"
+                            | "split"
+                    ) && (arg_is_char_arr || arg_is_char_slice)
+                    {
+                        match (norm_method, arg_is_char_arr) {
+                            ("find", true) => "find_char_arr",
+                            ("find", false) => "find_char_slice",
+                            ("rfind", true) => "rfind_char_arr",
+                            ("rfind", false) => "rfind_char_slice",
+                            ("contains", true) => "contains_char_arr",
+                            ("contains", false) => "contains_char_slice",
+                            ("starts_with", true) => "starts_with_char_arr",
+                            ("starts_with", false) => "starts_with_char_slice",
+                            ("ends_with", true) => "ends_with_char_arr",
+                            ("ends_with", false) => "ends_with_char_slice",
+                            ("strip_prefix", true) => "strip_prefix_char_arr",
+                            ("strip_prefix", false) => "strip_prefix_char_slice",
+                            ("strip_suffix", true) => "strip_suffix_char_arr",
+                            ("strip_suffix", false) => "strip_suffix_char_slice",
+                            ("trim_start_matches", true) => "trim_start_matches_char_arr",
+                            ("trim_start_matches", false) => "trim_start_matches_char_slice",
+                            ("trim_end_matches", true) => "trim_end_matches_char_arr",
+                            ("trim_end_matches", false) => "trim_end_matches_char_slice",
+                            ("trim_matches", true) => "trim_matches_char_arr",
+                            ("trim_matches", false) => "trim_matches_char_slice",
+                            ("split", true) => "split_char_arr",
+                            ("split", false) => "split_char_slice",
+                            _ => norm_method,
+                        }
+                    } else if matches!(
+                        norm_method,
+                        "find"
+                            | "rfind"
+                            | "contains"
+                            | "matches"
+                            | "starts_with"
+                            | "ends_with"
+                            | "strip_prefix"
+                            | "strip_suffix"
+                            | "trim_start_matches"
+                            | "trim_end_matches"
+                            | "trim_matches"
+                    ) && args.len() == 1
+                        && arg0_ty == Some(TY_CHAR)
+                    {
+                        match norm_method {
                             "find" => "find_char",
                             "rfind" => "rfind_char",
                             "contains" => "contains_char",
@@ -419,29 +568,42 @@ impl<'a> BodyChecker<'a> {
                             "strip_suffix" => "strip_suffix_char",
                             "trim_start_matches" => "trim_start_matches_char",
                             "trim_end_matches" => "trim_end_matches_char",
-                            _ => method,
+                            "trim_matches" => "trim_matches_char",
+                            _ => norm_method,
                         }
-                    } else if method == "splitn"
+                    } else if matches!(
+                        norm_method,
+                        "split" | "rsplit" | "split_once" | "rsplit_once"
+                    ) && arg_is_str
+                    {
+                        match norm_method {
+                            "split" => "split_str",
+                            "rsplit" => "rsplit_str",
+                            "split_once" => "split_once_str",
+                            "rsplit_once" => "rsplit_once_str",
+                            _ => norm_method,
+                        }
+                    } else if norm_method == "splitn"
                         && args.len() == 2
                         && self.quick_infer_expr_ty(&args[1]) == Some(TY_CHAR)
                     {
                         "splitn_char"
-                    } else if method == "replace"
+                    } else if norm_method == "replace"
                         && args.len() == 2
-                        && self.quick_infer_expr_ty(&args[0]) == Some(TY_CHAR)
+                        && arg0_ty == Some(TY_CHAR)
                     {
                         "replace_char"
-                    } else if method == "replace"
+                    } else if norm_method == "replace"
                         && args.len() == 2
                         && (expr_is_closure_like(&args[0])
-                            || self.quick_infer_expr_ty(&args[0]).is_some_and(|t| {
+                            || arg0_ty.is_some_and(|t| {
                                 self.sema.closures.contains_key(&t)
                                     || matches!(self.sema.types.get(t), TypeKind::FnPtr(_))
                             }))
                     {
                         "replace_fn"
                     } else {
-                        method
+                        norm_method
                     };
                     return self
                         .call_core_helper("str", helper_name, ty_args, recv, args, expected, span)
@@ -459,11 +621,35 @@ impl<'a> BodyChecker<'a> {
                         return Ok(Some(ranged));
                     }
                 }
-                "iter_mut" | "reverse" | "swap" | "copy_from_slice" | "fill" | "sort"
-                | "sort_by" | "sort_unstable" | "sort_unstable_by" | "rotate_left"
-                | "rotate_right" | "first_mut" | "last_mut" | "split_first_mut"
-                | "split_last_mut" | "split_at_mut" | "get_mut" | "get_unchecked_mut"
-                | "chunks_mut" | "chunks_exact_mut" | "rchunks_mut" | "rchunks_exact_mut"
+                "iter_mut"
+                | "reverse"
+                | "swap"
+                | "copy_from_slice"
+                | "copy_within"
+                | "fill"
+                | "sort"
+                | "sort_by"
+                | "sort_by_key"
+                | "sort_by_cached_key"
+                | "sort_unstable"
+                | "sort_unstable_by"
+                | "sort_unstable_by_key"
+                | "rotate_left"
+                | "rotate_right"
+                | "first_mut"
+                | "last_mut"
+                | "split_first_mut"
+                | "split_last_mut"
+                | "split_at_mut"
+                | "split_at_mut_checked"
+                | "split_at_mut_unchecked"
+                | "split_mut"
+                | "get_mut"
+                | "get_unchecked_mut"
+                | "chunks_mut"
+                | "chunks_exact_mut"
+                | "rchunks_mut"
+                | "rchunks_exact_mut"
                     if !self.sema.types.is_str_ref(rty) =>
                 {
                     let sl = self.sema.types.intern_slice(elem);
@@ -522,12 +708,26 @@ impl<'a> BodyChecker<'a> {
                 | "contains"
                 | "starts_with"
                 | "ends_with"
+                | "strip_prefix"
+                | "strip_suffix"
+                | "eq_ignore_ascii_case"
+                | "as_chunks"
                 | "split_at"
+                | "split_at_checked"
+                | "split_at_unchecked"
+                | "is_ascii"
                 | "binary_search"
                 | "binary_search_by"
                 | "binary_search_by_key"
+                | "is_sorted"
+                | "is_sorted_by"
+                | "is_sorted_by_key"
+                | "partition_point"
                 | "first_chunk"
                 | "last_chunk"
+                | "split"
+                | "rsplit"
+                | "split_inclusive"
                 | "join"
                     if !self.sema.types.is_str_ref(rty) =>
                 {
@@ -745,6 +945,99 @@ impl<'a> BodyChecker<'a> {
                         span,
                     }));
                 }
+                "with_addr" if args.len() == 1 => {
+                    let addr = self.check_expr(&args[0], Some(TY_USIZE))?;
+                    let addr = self.coerce_expr(addr, TY_USIZE)?;
+                    return Ok(Some(HirExpr {
+                        kind: HirExprKind::Cast {
+                            expr: Box::new(addr),
+                        },
+                        ty: rty,
+                        span,
+                    }));
+                }
+                "map_addr" if args.len() == 1 => {
+                    let addr = HirExpr {
+                        kind: HirExprKind::Cast {
+                            expr: Box::new(recv),
+                        },
+                        ty: TY_USIZE,
+                        span,
+                    };
+                    let f_exp = self.sema.types.intern_fn_ptr(FnPtrType {
+                        params: vec![TY_USIZE],
+                        ret: TY_USIZE,
+                        is_c_abi: false,
+                        is_variadic: false,
+                    });
+                    let saved = self.expected_closure_sig.take();
+                    self.expected_closure_sig = Some((vec![TY_USIZE], Some(TY_USIZE)));
+                    let f_res = self.check_expr(&args[0], Some(f_exp));
+                    self.expected_closure_sig = saved;
+                    let f_hir = f_res?;
+                    let new_addr = if let Some(cinfo) = self.sema.closures.get(&f_hir.ty).cloned() {
+                        HirExpr {
+                            kind: HirExprKind::CallDirect {
+                                callee: cinfo.call_fn,
+                                args: vec![f_hir, addr],
+                            },
+                            ty: TY_USIZE,
+                            span,
+                        }
+                    } else {
+                        HirExpr {
+                            kind: HirExprKind::CallIndirect {
+                                callee: Box::new(f_hir),
+                                args: vec![addr],
+                            },
+                            ty: TY_USIZE,
+                            span,
+                        }
+                    };
+                    return Ok(Some(HirExpr {
+                        kind: HirExprKind::Cast {
+                            expr: Box::new(new_addr),
+                        },
+                        ty: rty,
+                        span,
+                    }));
+                }
+                "as_ref_unchecked" if args.is_empty() => {
+                    let ref_ty = self.sema.types.intern_ref(false, inner);
+                    return Ok(Some(HirExpr {
+                        kind: HirExprKind::Unary {
+                            op: UnaryOp::AddrOf,
+                            expr: Box::new(HirExpr {
+                                kind: HirExprKind::Unary {
+                                    op: UnaryOp::Deref,
+                                    expr: Box::new(recv),
+                                },
+                                ty: inner,
+                                span,
+                            }),
+                        },
+                        ty: ref_ty,
+                        span,
+                    }));
+                }
+                "as_mut_unchecked" if mutable && args.is_empty() => {
+                    let ref_ty = self.sema.types.intern_ref(true, inner);
+                    return Ok(Some(HirExpr {
+                        kind: HirExprKind::Unary {
+                            op: UnaryOp::AddrOfMut,
+                            expr: Box::new(HirExpr {
+                                kind: HirExprKind::Unary {
+                                    op: UnaryOp::Deref,
+                                    expr: Box::new(recv),
+                                },
+                                ty: inner,
+                                span,
+                            }),
+                        },
+                        ty: ref_ty,
+                        span,
+                    }));
+                }
                 "read" | "read_unaligned" | "read_volatile" if args.is_empty() => {
                     return Ok(Some(HirExpr {
                         kind: HirExprKind::Unary {
@@ -781,6 +1074,11 @@ impl<'a> BodyChecker<'a> {
                     }));
                 }
                 "write" | "write_unaligned" | "write_volatile" if args.len() == 1 => {
+                    if self.sema.core_mod_id.is_some() && self.sema.type_needs_drop(inner) {
+                        return self
+                            .call_core_helper("ptr", "write", ty_args, recv, args, expected, span)
+                            .map(Some);
+                    }
                     let v = self.check_expr(&args[0], Some(inner))?;
                     let v = self.coerce_expr(v, inner)?;
                     return Ok(Some(HirExpr {
@@ -798,6 +1096,16 @@ impl<'a> BodyChecker<'a> {
                         ty: TY_UNIT,
                         span,
                     }));
+                }
+                "replace" if mutable && args.len() == 1 => {
+                    return self
+                        .call_core_helper("ptr", "replace", ty_args, recv, args, expected, span)
+                        .map(Some);
+                }
+                "swap" if mutable && args.len() == 1 => {
+                    return self
+                        .call_core_helper("ptr", "swap", ty_args, recv, args, expected, span)
+                        .map(Some);
                 }
                 "add"
                 | "sub"
@@ -998,10 +1306,14 @@ impl<'a> BodyChecker<'a> {
         &mut self,
         recv: &HirExpr,
         method: &str,
+        ty_args: &[GenericArg],
         args: &[Expr],
         expected: Option<TypeId>,
         span: Span,
     ) -> Result<Option<HirExpr>, RustError> {
+        if !ty_args.is_empty() && method != "to_int_unchecked" {
+            return Ok(None);
+        }
         let rty = recv.ty;
         if self.sema.types.is_int(rty) {
             if method == "into" && args.is_empty() {
@@ -1148,6 +1460,26 @@ impl<'a> BodyChecker<'a> {
         }
 
         if let Some(fk) = self.sema.types.float_kind(rty) {
+            if method == "to_int_unchecked" && args.is_empty() {
+                let target_ty = if let Some(GenericArg::Type(te)) = ty_args.first()
+                    && !super::ast_util::type_expr_has_infer(te)
+                {
+                    Some(self.sema.resolve_type(te, self.mod_id, self.self_ty)?)
+                } else {
+                    expected
+                };
+                if let Some(int_ty) = target_ty
+                    && self.sema.types.is_int(int_ty)
+                {
+                    return Ok(Some(HirExpr {
+                        kind: HirExprKind::Cast {
+                            expr: Box::new(recv.clone()),
+                        },
+                        ty: int_ty,
+                        span,
+                    }));
+                }
+            }
             if method == "is_nan" && args.is_empty() {
                 let lid = self.alloc_local(String::from("__fnan"), rty, false, false, span);
                 return Ok(Some(HirExpr {
@@ -1455,6 +1787,7 @@ impl<'a> BodyChecker<'a> {
         Ok(None)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn check_slice_expr(
         &mut self,
         base: &Expr,
@@ -1462,9 +1795,22 @@ impl<'a> BodyChecker<'a> {
         end: Option<&Expr>,
         inclusive: bool,
         mutable: bool,
+        expected: Option<TypeId>,
         span: Span,
     ) -> Result<HirExpr, RustError> {
-        let mut hb_raw = self.check_expr(base, None)?;
+        let base_exp = if let ExprKind::Array(es) = &base.kind
+            && let Some(exp_ty) = expected
+        {
+            let slice_inner = self.sema.types.deref_inner(exp_ty).unwrap_or(exp_ty);
+            if let TypeKind::Slice(elem) = self.sema.types.get(slice_inner).clone() {
+                Some(self.sema.types.intern_array(elem, es.len() as u64))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let mut hb_raw = self.check_expr(base, base_exp)?;
         while let TypeKind::Ref { inner, .. } = self.sema.types.get(hb_raw.ty).clone()
             && matches!(self.sema.types.get(inner), TypeKind::Ref { .. })
         {
@@ -1478,7 +1824,7 @@ impl<'a> BodyChecker<'a> {
             };
         }
         let hb_orig = hb_raw.clone();
-        let hb = self.unwrap_indexable_container(hb_raw, mutable, span);
+        let mut hb = self.unwrap_indexable_container(hb_raw, mutable, span);
         let is_builtin_sliceable = match self.sema.types.get(hb.ty) {
             TypeKind::Array { .. } => true,
             TypeKind::Ref { inner, .. } => matches!(
@@ -1496,7 +1842,9 @@ impl<'a> BodyChecker<'a> {
                 },
                 span,
             };
-            if let Some(indexed) = self.try_call_index_trait(hb_orig, &range_ast, mutable, span)? {
+            if let Some(indexed) =
+                self.try_call_index_trait(hb_orig.clone(), &range_ast, mutable, span)?
+            {
                 if let HirExprKind::Unary {
                     op: UnaryOp::Deref,
                     expr: inner_ref,
@@ -1518,6 +1866,23 @@ impl<'a> BodyChecker<'a> {
                     span,
                 });
             }
+            let deref_recv = if let TypeKind::Ref { inner, .. } = self.sema.types.get(hb.ty).clone()
+                && !self.sema.types.is_unsized(inner)
+            {
+                HirExpr {
+                    kind: HirExprKind::Unary {
+                        op: UnaryOp::Deref,
+                        expr: Box::new(hb.clone()),
+                    },
+                    ty: inner,
+                    span,
+                }
+            } else {
+                hb.clone()
+            };
+            if let Some((dref_call, _)) = self.try_call_deref_trait(deref_recv, mutable, span)? {
+                hb = dref_call;
+            }
         }
         let hs = match start {
             Some(s) => {
@@ -1538,26 +1903,20 @@ impl<'a> BodyChecker<'a> {
                 let sl = self.sema.types.intern_slice(*elem);
                 self.sema.types.intern_ref(mutable, sl)
             }
-            TypeKind::Ref {
-                mutable: base_mut,
-                inner,
-            } => {
-                let bm = *base_mut;
-                match self.sema.types.get(*inner) {
-                    TypeKind::Array { elem, .. } | TypeKind::Slice(elem) => {
-                        let sl = self.sema.types.intern_slice(*elem);
-                        self.sema.types.intern_ref(mutable || bm, sl)
-                    }
-                    TypeKind::Str => TY_STR_REF,
-                    _ => {
-                        return Err(RustError::new(
-                            Phase::Sema,
-                            span,
-                            format!("cannot slice type `{}`", self.sema.types.type_name(hb.ty)),
-                        ));
-                    }
+            TypeKind::Ref { inner, .. } => match self.sema.types.get(*inner) {
+                TypeKind::Array { elem, .. } | TypeKind::Slice(elem) => {
+                    let sl = self.sema.types.intern_slice(*elem);
+                    self.sema.types.intern_ref(mutable, sl)
                 }
-            }
+                TypeKind::Str => TY_STR_REF,
+                _ => {
+                    return Err(RustError::new(
+                        Phase::Sema,
+                        span,
+                        format!("cannot slice type `{}`", self.sema.types.type_name(hb.ty)),
+                    ));
+                }
+            },
             _ => {
                 return Err(RustError::new(
                     Phase::Sema,
@@ -1588,6 +1947,7 @@ impl<'a> BodyChecker<'a> {
         span: Span,
     ) -> Result<Option<HirExpr>, RustError> {
         let is_str = self.sema.types.is_str_ref(sl_expr.ty);
+        let mut prefix_stmts: Vec<HirStmt> = Vec::new();
         let (hs, he, inclusive) = if let ExprKind::Range {
             start,
             end,
@@ -1609,6 +1969,80 @@ impl<'a> BodyChecker<'a> {
                 None => None,
             };
             (hs, he, *inclusive)
+        } else if !super::ast_util::is_untyped_int_expr(arg)
+            && let Some(r_ty_hint) = self.quick_infer_expr_ty(arg)
+            && (self
+                .sema
+                .mono_type_origin
+                .get(&r_ty_hint)
+                .is_some_and(|(gid, _)| {
+                    matches!(
+                        self.sema.generic_types[gid.0 as usize].name.as_str(),
+                        "Range" | "RangeInclusive" | "RangeFrom" | "RangeTo" | "RangeToInclusive"
+                    )
+                })
+                || matches!(
+                    self.sema.types.get(r_ty_hint),
+                    TypeKind::Struct(st) if st.name == "RangeFull"
+                ))
+        {
+            let hr = self.check_expr(arg, None)?;
+            let rty = hr.ty;
+            let rname = self
+                .sema
+                .mono_type_origin
+                .get(&rty)
+                .map(|(gid, _)| self.sema.generic_types[gid.0 as usize].name.clone())
+                .unwrap_or_else(|| match self.sema.types.get(rty) {
+                    TypeKind::Struct(st) => st.name.clone(),
+                    _ => String::new(),
+                });
+            let r_lid = self.alloc_local(String::from("__sg_rng"), rty, false, false, span);
+            prefix_stmts.push(HirStmt::Let {
+                pat: HirPat {
+                    kind: HirPatKind::Binding {
+                        local: r_lid,
+                        by_ref: false,
+                        subpat: None,
+                    },
+                    ty: rty,
+                    span,
+                },
+                init: Some(hr),
+                span,
+            });
+            let field_expr = |this: &Self, fname: &str| -> Option<Box<HirExpr>> {
+                if let TypeKind::Struct(st) = this.sema.types.get(rty)
+                    && let Some((idx, fi)) =
+                        st.fields.iter().enumerate().find(|(_, f)| f.name == fname)
+                {
+                    Some(Box::new(HirExpr {
+                        kind: HirExprKind::Field {
+                            base: Box::new(HirExpr {
+                                kind: HirExprKind::Local(r_lid),
+                                ty: rty,
+                                span,
+                            }),
+                            field_idx: idx,
+                            offset: fi.offset,
+                            is_packed: false,
+                        },
+                        ty: fi.ty,
+                        span,
+                    }))
+                } else {
+                    None
+                }
+            };
+            match rname.as_str() {
+                "Range" => (field_expr(self, "start"), field_expr(self, "end"), false),
+                "RangeInclusive" => (field_expr(self, "start"), field_expr(self, "end"), true),
+                "RangeFrom" => (field_expr(self, "start"), None, false),
+                "RangeTo" => (None, field_expr(self, "end"), false),
+                "RangeToInclusive" => (None, field_expr(self, "end"), true),
+                "RangeFull" => (None, None, false),
+                _ => return Ok(None),
+            }
         } else {
             return Ok(None);
         };
@@ -1619,7 +2053,7 @@ impl<'a> BodyChecker<'a> {
             self.sema.types.intern_ref(mutable, sl)
         };
         if unchecked {
-            return Ok(Some(HirExpr {
+            let sl_out = HirExpr {
                 kind: HirExprKind::Slice {
                     base: Box::new(sl_expr),
                     start: hs,
@@ -1628,7 +2062,24 @@ impl<'a> BodyChecker<'a> {
                 },
                 ty: res_slice_ty,
                 span,
-            }));
+            };
+            return if prefix_stmts.is_empty() {
+                Ok(Some(sl_out))
+            } else {
+                Ok(Some(HirExpr {
+                    kind: HirExprKind::Block {
+                        label_id: None,
+                        block: HirBlock {
+                            stmts: prefix_stmts,
+                            tail: Some(Box::new(sl_out)),
+                            ty: res_slice_ty,
+                            span,
+                        },
+                    },
+                    ty: res_slice_ty,
+                    span,
+                }))
+            };
         }
         let Some(opt_gid) = self.sema.core_option_gid() else {
             return Ok(None);
@@ -1774,16 +2225,16 @@ impl<'a> BodyChecker<'a> {
             ty: TY_USIZE,
             span,
         };
+        let mut block_stmts = prefix_stmts;
+        block_stmts.push(bind_stmt(sl_lid, sl_ty, sl_expr));
+        block_stmts.push(bind_stmt(len_lid, TY_USIZE, len_init));
+        block_stmts.push(bind_stmt(st_lid, TY_USIZE, st_init));
+        block_stmts.push(bind_stmt(en_lid, TY_USIZE, en_init));
         Ok(Some(HirExpr {
             kind: HirExprKind::Block {
                 label_id: None,
                 block: HirBlock {
-                    stmts: vec![
-                        bind_stmt(sl_lid, sl_ty, sl_expr),
-                        bind_stmt(len_lid, TY_USIZE, len_init),
-                        bind_stmt(st_lid, TY_USIZE, st_init),
-                        bind_stmt(en_lid, TY_USIZE, en_init),
-                    ],
+                    stmts: block_stmts,
                     tail: Some(Box::new(HirExpr {
                         kind: HirExprKind::If {
                             cond: Box::new(cond),
@@ -2014,6 +2465,16 @@ impl<'a> BodyChecker<'a> {
             && st.name == "RangeFull"
         {
             Some("RangeFull")
+        } else if let TypeKind::Tuple(tt) = self.sema.types.get(hr.ty)
+            && tt.elems.len() == 2
+            && tt.elems.iter().all(|et| {
+                self.sema
+                    .mono_type_origin
+                    .get(et)
+                    .is_some_and(|(gid, _)| self.sema.generic_types[gid.0 as usize].name == "Bound")
+            })
+        {
+            Some("BoundPair")
         } else {
             None
         };
@@ -2039,20 +2500,14 @@ impl<'a> BodyChecker<'a> {
                 let sl = self.sema.types.intern_slice(*elem);
                 self.sema.types.intern_ref(mutable, sl)
             }
-            TypeKind::Ref {
-                mutable: base_mut,
-                inner,
-            } => {
-                let bm = *base_mut;
-                match self.sema.types.get(*inner) {
-                    TypeKind::Array { elem, .. } | TypeKind::Slice(elem) => {
-                        let sl = self.sema.types.intern_slice(*elem);
-                        self.sema.types.intern_ref(mutable || bm, sl)
-                    }
-                    TypeKind::Str => TY_STR_REF,
-                    _ => return Ok(None),
+            TypeKind::Ref { inner, .. } => match self.sema.types.get(*inner) {
+                TypeKind::Array { elem, .. } | TypeKind::Slice(elem) => {
+                    let sl = self.sema.types.intern_slice(*elem);
+                    self.sema.types.intern_ref(mutable, sl)
                 }
-            }
+                TypeKind::Str => TY_STR_REF,
+                _ => return Ok(None),
+            },
             _ => return Ok(None),
         };
         if kind_name == "RangeFull" {
@@ -2064,6 +2519,49 @@ impl<'a> BodyChecker<'a> {
                     inclusive: false,
                 },
                 ty: res_ty,
+                span,
+            }));
+        }
+        if kind_name == "BoundPair" {
+            let (is_mut_sl, elem_ty) = match self.sema.types.get(res_ty).clone() {
+                TypeKind::Ref { mutable: m, inner } => match self.sema.types.get(inner) {
+                    TypeKind::Slice(e) => (m, *e),
+                    _ => return Ok(None),
+                },
+                _ => return Ok(None),
+            };
+            let sl_hb = self.coerce_expr(hb, res_ty)?;
+            let helper = if is_mut_sl {
+                "__index_bounds_mut"
+            } else {
+                "__index_bounds"
+            };
+            let cm = self.sema.core_mod_id.ok_or_else(|| {
+                RustError::new(Phase::Sema, span, "built-in `core::slice` is unavailable")
+            })?;
+            let sm = self.sema.modules[cm].submodules["slice"];
+            let gfid = self.sema.modules[sm].generic_fns[helper];
+            let tpl = self.sema.generic_fns[gfid.0 as usize].clone();
+            let mut subst = SubstEnv::default();
+            subst.types.insert(String::from("T"), elem_ty);
+            let fid = self.sema.instantiate_mono_fn(
+                MonoFnKey::Free(gfid),
+                vec![MonoArg::Type(elem_ty)],
+                tpl.mod_id,
+                tpl.file,
+                None,
+                &tpl.decl,
+                &tpl.attrs,
+                subst,
+                span,
+            )?;
+            let ret_ty = self.sema.fn_sigs[fid.0 as usize].ret;
+            return Ok(Some(HirExpr {
+                kind: HirExprKind::CallDirect {
+                    callee: fid,
+                    args: vec![sl_hb, hr.clone()],
+                },
+                ty: ret_ty,
                 span,
             }));
         }

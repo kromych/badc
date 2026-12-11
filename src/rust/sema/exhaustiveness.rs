@@ -81,7 +81,8 @@ pub(crate) fn check_match_exhaustive(
         fields: Vec::new(),
         ty: scrutinee_ty,
     }];
-    match find_witness(types, &matrix, &wildcard_row, 0) {
+    let mut steps = 0usize;
+    match find_witness(types, &matrix, &wildcard_row, 0, &mut steps) {
         None => Ok(()),
         Some(mut ws) => {
             let w = ws.pop().unwrap_or(Witness {
@@ -400,6 +401,31 @@ fn deconstruct_all(pat: &HirPat, types: &TypeTable) -> Vec<DeconPat> {
     }
 }
 
+const MAX_WITNESS_STEPS: usize = 100_000;
+
+fn is_potentially_uninhabited(types: &TypeTable, ty: TypeId, depth: usize) -> bool {
+    if depth > 8 {
+        return false;
+    }
+    match types.get(ty) {
+        TypeKind::Never => true,
+        TypeKind::Enum(e) => e.variants.is_empty(),
+        TypeKind::Tuple(t) => t
+            .elems
+            .iter()
+            .any(|&e| is_potentially_uninhabited(types, e, depth + 1)),
+        TypeKind::Struct(s) => s
+            .fields
+            .iter()
+            .any(|f| is_potentially_uninhabited(types, f.ty, depth + 1)),
+        TypeKind::Array { elem, len } if *len > 0 => {
+            is_potentially_uninhabited(types, *elem, depth + 1)
+        }
+        TypeKind::Ref { inner, .. } => is_potentially_uninhabited(types, *inner, depth + 1),
+        _ => false,
+    }
+}
+
 /// Recursive Maranget usefulness check returning a witness row if `vec_q` is
 /// useful (not completely covered by `matrix`).
 fn find_witness(
@@ -407,8 +433,10 @@ fn find_witness(
     matrix: &[Vec<DeconPat>],
     vec_q: &[DeconPat],
     depth: usize,
+    steps: &mut usize,
 ) -> Option<Vec<Witness>> {
-    if depth > 64 {
+    *steps += 1;
+    if depth > 64 || *steps > MAX_WITNESS_STEPS {
         return None;
     }
     if vec_q.is_empty() {
@@ -440,7 +468,7 @@ fn find_witness(
         let spec_m = specialize_matrix(types, matrix, &q_head.ctor, &sub_tys);
         let mut spec_q = q_head.fields.clone();
         spec_q.extend_from_slice(q_tail);
-        let mut w = find_witness(types, &spec_m, &spec_q, depth + 1)?;
+        let mut w = find_witness(types, &spec_m, &spec_q, depth + 1, steps)?;
         let arity = sub_tys.len();
         let tail_w = w.split_off(arity);
         let mut out = vec![Witness {
@@ -452,12 +480,31 @@ fn find_witness(
         return Some(out);
     }
 
+    // If no row tests column 0 (all column-0 entries are wildcards), skip splitting
+    // `ty` unless `ty` might be uninhabited (e.g. empty enum / `!`).
+    if !matrix.is_empty()
+        && !is_potentially_uninhabited(types, ty, 0)
+        && matrix
+            .iter()
+            .all(|row| matches!(row[0].ctor, Ctor::Wildcard))
+    {
+        let def_m = default_matrix(matrix);
+        let w = find_witness(types, &def_m, q_tail, depth + 1, steps)?;
+        let mut out = vec![Witness {
+            ctor: Ctor::Wildcard,
+            fields: Vec::new(),
+            ty,
+        }];
+        out.extend(w);
+        return Some(out);
+    }
+
     // `q_head` is a wildcard: inspect the domain of `ty` and the constructors present in column 0.
     match types.get(ty) {
         TypeKind::Unit => {
             let ctor = Ctor::Product(0);
             let spec_m = specialize_matrix(types, matrix, &ctor, &[]);
-            let mut w = find_witness(types, &spec_m, q_tail, depth + 1)?;
+            let mut w = find_witness(types, &spec_m, q_tail, depth + 1, steps)?;
             let mut out = vec![Witness {
                 ctor,
                 fields: Vec::new(),
@@ -470,7 +517,7 @@ fn find_witness(
             for b in [false, true] {
                 let ctor = Ctor::Bool(b);
                 let spec_m = specialize_matrix(types, matrix, &ctor, &[]);
-                if let Some(w) = find_witness(types, &spec_m, q_tail, depth + 1) {
+                if let Some(w) = find_witness(types, &spec_m, q_tail, depth + 1, steps) {
                     let mut out = vec![Witness {
                         ctor,
                         fields: Vec::new(),
@@ -486,7 +533,30 @@ fn find_witness(
             if e.variants.is_empty() {
                 return None;
             }
+            let mut mentioned = vec![false; e.variants.len()];
+            for row in matrix {
+                if let Ctor::EnumVariant(vi) = row[0].ctor
+                    && vi < mentioned.len()
+                {
+                    mentioned[vi] = true;
+                }
+            }
+            let mut tested_unmentioned = false;
             for (v_idx, variant) in e.variants.iter().enumerate() {
+                if !mentioned[v_idx] {
+                    if tested_unmentioned {
+                        continue;
+                    }
+                    if variant
+                        .fields
+                        .iter()
+                        .any(|f| is_potentially_uninhabited(types, f.ty, 0))
+                    {
+                        // Let uninhabited variants be checked explicitly below.
+                    } else {
+                        tested_unmentioned = true;
+                    }
+                }
                 let ctor = Ctor::EnumVariant(v_idx);
                 let sub_tys: Vec<TypeId> = variant.fields.iter().map(|f| f.ty).collect();
                 let spec_m = specialize_matrix(types, matrix, &ctor, &sub_tys);
@@ -499,7 +569,7 @@ fn find_witness(
                     })
                     .collect();
                 spec_q.extend_from_slice(q_tail);
-                if let Some(mut w) = find_witness(types, &spec_m, &spec_q, depth + 1) {
+                if let Some(mut w) = find_witness(types, &spec_m, &spec_q, depth + 1, steps) {
                     let tail_w = w.split_off(sub_tys.len());
                     let mut out = vec![Witness {
                         ctor,
@@ -525,7 +595,7 @@ fn find_witness(
                 })
                 .collect();
             spec_q.extend_from_slice(q_tail);
-            let mut w = find_witness(types, &spec_m, &spec_q, depth + 1)?;
+            let mut w = find_witness(types, &spec_m, &spec_q, depth + 1, steps)?;
             let tail_w = w.split_off(sub_tys.len());
             let mut out = vec![Witness {
                 ctor,
@@ -548,7 +618,7 @@ fn find_witness(
                 })
                 .collect();
             spec_q.extend_from_slice(q_tail);
-            let mut w = find_witness(types, &spec_m, &spec_q, depth + 1)?;
+            let mut w = find_witness(types, &spec_m, &spec_q, depth + 1, steps)?;
             let tail_w = w.split_off(sub_tys.len());
             let mut out = vec![Witness {
                 ctor,
@@ -571,7 +641,7 @@ fn find_witness(
                 })
                 .collect();
             spec_q.extend_from_slice(q_tail);
-            let mut w = find_witness(types, &spec_m, &spec_q, depth + 1)?;
+            let mut w = find_witness(types, &spec_m, &spec_q, depth + 1, steps)?;
             let tail_w = w.split_off(sub_tys.len());
             let mut out = vec![Witness {
                 ctor,
@@ -594,7 +664,7 @@ fn find_witness(
                 })
                 .collect();
             spec_q.extend_from_slice(q_tail);
-            let mut w = find_witness(types, &spec_m, &spec_q, depth + 1)?;
+            let mut w = find_witness(types, &spec_m, &spec_q, depth + 1, steps)?;
             let tail_w = w.split_off(sub_tys.len());
             let mut out = vec![Witness {
                 ctor,
@@ -625,7 +695,7 @@ fn find_witness(
                 .max();
             let Some(max_len) = max_len.filter(|&n| n <= 16) else {
                 let def_m = default_matrix(matrix);
-                let w = find_witness(types, &def_m, q_tail, depth + 1)?;
+                let w = find_witness(types, &def_m, q_tail, depth + 1, steps)?;
                 let mut out = vec![Witness {
                     ctor: Ctor::Wildcard,
                     fields: Vec::new(),
@@ -650,7 +720,7 @@ fn find_witness(
                     })
                     .collect();
                 spec_q.extend_from_slice(q_tail);
-                if let Some(mut w) = find_witness(types, &spec_m, &spec_q, depth + 1) {
+                if let Some(mut w) = find_witness(types, &spec_m, &spec_q, depth + 1, steps) {
                     let tail_w = w.split_off(len);
                     let mut out = vec![Witness {
                         ctor,
@@ -677,7 +747,7 @@ fn find_witness(
                 })
                 .collect();
             spec_q.extend_from_slice(q_tail);
-            let mut w = find_witness(types, &spec_m, &spec_q, depth + 1)?;
+            let mut w = find_witness(types, &spec_m, &spec_q, depth + 1, steps)?;
             let tail_w = w.split_off(open_len);
             let mut out = vec![Witness {
                 ctor,
@@ -697,7 +767,7 @@ fn find_witness(
                 ty: *inner,
             }];
             spec_q.extend_from_slice(q_tail);
-            let mut w = find_witness(types, &spec_m, &spec_q, depth + 1)?;
+            let mut w = find_witness(types, &spec_m, &spec_q, depth + 1, steps)?;
             let tail_w = w.split_off(1);
             let mut out = vec![Witness {
                 ctor,
@@ -719,7 +789,7 @@ fn find_witness(
             }
             if present_ranges.is_empty() {
                 let def_m = default_matrix(matrix);
-                let w = find_witness(types, &def_m, q_tail, depth + 1)?;
+                let w = find_witness(types, &def_m, q_tail, depth + 1, steps)?;
                 let mut out = vec![Witness {
                     ctor: Ctor::Wildcard,
                     fields: Vec::new(),
@@ -729,10 +799,20 @@ fn find_witness(
                 return Some(out);
             }
             let partitions = partition_domain(&domain, &present_ranges);
+            let mut tested_gap = false;
             for (plo, phi) in partitions {
+                let covered_by_any = present_ranges
+                    .iter()
+                    .any(|&(rlo, rhi)| plo <= rhi && phi >= rlo);
+                if !covered_by_any {
+                    if tested_gap {
+                        continue;
+                    }
+                    tested_gap = true;
+                }
                 let ctor = Ctor::IntRange(plo, phi);
                 let spec_m = specialize_matrix(types, matrix, &ctor, &[]);
-                if let Some(w) = find_witness(types, &spec_m, q_tail, depth + 1) {
+                if let Some(w) = find_witness(types, &spec_m, q_tail, depth + 1, steps) {
                     let mut out = vec![Witness {
                         ctor,
                         fields: Vec::new(),
@@ -748,7 +828,7 @@ fn find_witness(
             // Infinite / opaque domain (float, str, slice, ptr, fnptr, union, huge array):
             // only wildcard rows in column 0 cover all values.
             let def_m = default_matrix(matrix);
-            let w = find_witness(types, &def_m, q_tail, depth + 1)?;
+            let w = find_witness(types, &def_m, q_tail, depth + 1, steps)?;
             let mut out = vec![Witness {
                 ctor: Ctor::Wildcard,
                 fields: Vec::new(),

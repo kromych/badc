@@ -13,7 +13,7 @@ use crate::rust::sema::generics::*;
 use crate::rust::span::Span;
 use crate::rust::types::*;
 
-use super::ast_util::{is_untyped_int_expr, is_untyped_num_lit, is_var_path};
+use super::ast_util::{is_untyped_num_lit, is_var_path};
 use super::{BodyChecker, LoopCtx};
 
 impl<'a> BodyChecker<'a> {
@@ -125,16 +125,45 @@ impl<'a> BodyChecker<'a> {
             )?
         } else if let ExprKind::Array(es) = &iter.kind
             && !es.is_empty()
-            && es.iter().all(is_untyped_int_expr)
-            && let PatKind::Ident {
-                name, subpat: None, ..
-            } = &pat.kind
-            && let Some(ht) = self
-                .infer_local_hint(name, &body.stmts, body.tail.as_deref(), None)
-                .filter(|&t| self.sema.types.is_int(t))
+            && es.iter().any(super::ast_util::expr_needs_inference_hint)
+            && let Some(elem_ty) = {
+                let refs: Vec<&Expr> = es.iter().collect();
+                self.infer_common_array_elem_ty(&refs, iter.span, false)
+                    .or_else(|| {
+                        self.infer_pat_hint_from_block(pat, &body.stmts, body.tail.as_deref())
+                            .and_then(|raw_elem| self.adapt_pat_hint_to_expr(raw_elem, &es[0]))
+                    })
+                    .or_else(|| self.infer_common_array_elem_ty(&refs, iter.span, true))
+            }
         {
-            let arr_ty = self.sema.types.intern_array(ht, es.len() as u64);
-            self.check_expr(iter, Some(arr_ty))?
+            let arr_ty = self.sema.types.intern_array(elem_ty, es.len() as u64);
+            self.check_expr(iter, Some(arr_ty))
+                .or_else(|_| self.check_expr(iter, None))?
+        } else if let ExprKind::Unary {
+            op: op @ (UnaryOp::AddrOf | UnaryOp::AddrOfMut),
+            expr: inner,
+        } = &iter.kind
+            && let ExprKind::Array(es) = &inner.kind
+            && !es.is_empty()
+            && es.iter().any(super::ast_util::expr_needs_inference_hint)
+            && let Some(elem_ty) = {
+                let refs: Vec<&Expr> = es.iter().collect();
+                self.infer_common_array_elem_ty(&refs, inner.span, false)
+                    .or_else(|| {
+                        self.infer_pat_hint_from_block(pat, &body.stmts, body.tail.as_deref())
+                            .and_then(|raw| self.sema.types.deref_inner(raw).or(Some(raw)))
+                            .and_then(|raw_elem| self.adapt_pat_hint_to_expr(raw_elem, &es[0]))
+                    })
+                    .or_else(|| self.infer_common_array_elem_ty(&refs, inner.span, true))
+            }
+        {
+            let arr_ty = self.sema.types.intern_array(elem_ty, es.len() as u64);
+            let ref_ty = self
+                .sema
+                .types
+                .intern_ref(*op == UnaryOp::AddrOfMut, arr_ty);
+            self.check_expr(iter, Some(ref_ty))
+                .or_else(|_| self.check_expr(iter, None))?
         } else if let ExprKind::Block { block: vb, .. } = &iter.kind
             && vb.tail.as_deref().is_some_and(|t| {
                 is_var_path(t, "__v") || is_var_path(t, "__vec_lit") || is_var_path(t, "__vec_buf")
@@ -1328,52 +1357,69 @@ impl<'a> BodyChecker<'a> {
         expected: Option<TypeId>,
         span: Span,
     ) -> Result<HirExpr, RustError> {
-        let inner_exp = expected.and_then(|ok_ty| {
-            let ret_ty = self.ret_ty;
-            if let TypeKind::Enum(ret_et) = self.sema.types.get(ret_ty).clone() {
-                if let Some(err_v) = ret_et
-                    .variants
-                    .iter()
-                    .find(|v| v.name == "Err" && v.fields.len() == 1)
+        let skip_err_hint = matches!(
+            &inner.kind,
+            ExprKind::MethodCall { method, .. }
+                if matches!(method.as_str(), "map_err" | "ok_or" | "ok_or_else")
+        );
+        let prev_try_ok = self.try_ok_hint;
+        let inner_exp = if skip_err_hint {
+            self.try_ok_hint = expected;
+            None
+        } else {
+            expected.and_then(|ok_ty| {
+                let ret_ty = self.ret_ty;
+                if let TypeKind::Enum(ret_et) = self.sema.types.get(ret_ty).clone() {
+                    if let Some(err_v) = ret_et
+                        .variants
+                        .iter()
+                        .find(|v| v.name == "Err" && v.fields.len() == 1)
+                        && let Some(res_gid) = self.sema.core_result_gid()
+                    {
+                        return self
+                            .sema
+                            .instantiate_generic_type_mono(
+                                res_gid,
+                                vec![MonoArg::Type(ok_ty), MonoArg::Type(err_v.fields[0].ty)],
+                                span,
+                            )
+                            .ok();
+                    }
+                    if ret_et
+                        .variants
+                        .iter()
+                        .any(|v| v.name == "Some" && v.fields.len() == 1)
+                        && let Some(opt_gid) = self.sema.core_option_gid()
+                    {
+                        return self
+                            .sema
+                            .instantiate_generic_type_mono(
+                                opt_gid,
+                                vec![MonoArg::Type(ok_ty)],
+                                span,
+                            )
+                            .ok();
+                    }
+                }
+                if self.is_inferring_ret
+                    && self.ret_ty == TY_UNIT
                     && let Some(res_gid) = self.sema.core_result_gid()
                 {
                     return self
                         .sema
                         .instantiate_generic_type_mono(
                             res_gid,
-                            vec![MonoArg::Type(ok_ty), MonoArg::Type(err_v.fields[0].ty)],
+                            vec![MonoArg::Type(ok_ty), MonoArg::Type(TY_UNIT)],
                             span,
                         )
                         .ok();
                 }
-                if ret_et
-                    .variants
-                    .iter()
-                    .any(|v| v.name == "Some" && v.fields.len() == 1)
-                    && let Some(opt_gid) = self.sema.core_option_gid()
-                {
-                    return self
-                        .sema
-                        .instantiate_generic_type_mono(opt_gid, vec![MonoArg::Type(ok_ty)], span)
-                        .ok();
-                }
-            }
-            if self.is_inferring_ret
-                && self.ret_ty == TY_UNIT
-                && let Some(res_gid) = self.sema.core_result_gid()
-            {
-                return self
-                    .sema
-                    .instantiate_generic_type_mono(
-                        res_gid,
-                        vec![MonoArg::Type(ok_ty), MonoArg::Type(TY_UNIT)],
-                        span,
-                    )
-                    .ok();
-            }
-            None
-        });
-        let he = self.check_expr(inner, inner_exp)?;
+                None
+            })
+        };
+        let he_res = self.check_expr(inner, inner_exp);
+        self.try_ok_hint = prev_try_ok;
+        let he = he_res?;
         let ety = he.ty;
         let TypeKind::Enum(et) = self.sema.types.get(ety).clone() else {
             return Err(RustError::new(

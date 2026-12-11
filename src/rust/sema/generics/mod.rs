@@ -55,6 +55,7 @@ pub(crate) enum MonoArg {
 pub(crate) struct SubstEnv {
     pub types: BTreeMap<String, TypeId>,
     pub consts: BTreeMap<String, (i128, TypeId)>,
+    pub trait_bound_args: BTreeMap<String, Vec<(TraitId, Vec<TypeId>)>>,
 }
 
 #[derive(Debug, Clone)]
@@ -284,8 +285,16 @@ impl Sema {
             }
             return None;
         }
-        let target_mod = self.resolve_module_path(&segs[..segs.len() - 1], mod_id)?;
         let last = segs.last()?;
+        if segs.len() == 2
+            && segs[0] == "char"
+            && let Some(cm) = self.core_mod_id
+            && let Some(&cmod) = self.modules[cm].submodules.get("char")
+            && let Some(&gid) = self.modules[cmod].generic_fns.get(last)
+        {
+            return Some(gid);
+        }
+        let target_mod = self.resolve_module_path(&segs[..segs.len() - 1], mod_id)?;
         self.modules[target_mod].generic_fns.get(last).copied()
     }
 
@@ -638,6 +647,9 @@ impl Sema {
                 _ => {}
             }
         }
+        if !generics.is_empty() {
+            self.bind_generic_trait_bound_args(generics, mod_id, None, &mut subst);
+        }
         Ok(subst)
     }
 
@@ -659,7 +671,7 @@ impl Sema {
     /// concrete `TypeId`, populating `inferred_types` and `inferred_consts`.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn unify_type_expr(
-        &self,
+        &mut self,
         pat: &TypeExpr,
         concrete: TypeId,
         generics: &[GenericParam],
@@ -672,11 +684,72 @@ impl Sema {
             return;
         }
         match &pat.kind {
+            TypeExprKind::Qualified {
+                self_ty: qself,
+                assoc,
+                ..
+            } => {
+                // Reverse-unify `<B as ToOwned>::Owned` against concrete owned types
+                // (e.g. `Cow::Owned(String)` -> `B = str`, `Cow::Owned(Vec<T>)` -> `B = [T]`).
+                if assoc == "Owned" {
+                    let borrowed = if self.is_string_ty(concrete) {
+                        Some(TY_STR)
+                    } else if let Some(elem) = self.vec_elem_ty(concrete) {
+                        Some(self.types.intern_slice(elem))
+                    } else if let TypeKind::Struct(st) = self.types.get(concrete) {
+                        match st.name.as_str() {
+                            "OsString" => self.resolve_type_path(
+                                &[
+                                    String::new(),
+                                    String::from("core"),
+                                    String::from("ffi"),
+                                    String::from("OsStr"),
+                                ],
+                                tpl_mod,
+                                None,
+                            ),
+                            "PathBuf" => self.resolve_type_path(
+                                &[
+                                    String::new(),
+                                    String::from("core"),
+                                    String::from("path"),
+                                    String::from("Path"),
+                                ],
+                                tpl_mod,
+                                None,
+                            ),
+                            "CString" => self.resolve_type_path(
+                                &[
+                                    String::new(),
+                                    String::from("core"),
+                                    String::from("ffi"),
+                                    String::from("CStr"),
+                                ],
+                                tpl_mod,
+                                None,
+                            ),
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some(b_ty) = borrowed {
+                        self.unify_type_expr(
+                            qself,
+                            b_ty,
+                            generics,
+                            inferred_types,
+                            inferred_consts,
+                            tpl_mod,
+                            tpl_self,
+                        );
+                    }
+                }
+            }
             TypeExprKind::Infer
             | TypeExprKind::Never
             | TypeExprKind::ImplFn(_)
-            | TypeExprKind::ImplTrait(_)
-            | TypeExprKind::Qualified { .. } => {}
+            | TypeExprKind::ImplTrait { .. } => {}
             TypeExprKind::DynTrait {
                 args,
                 assoc_bindings,
@@ -743,7 +816,11 @@ impl Sema {
             TypeExprKind::Path { segs, args } => {
                 if segs.len() == 1 && args.is_empty() {
                     let pname = &segs[0];
-                    if pname == "Self" {
+                    if pname == "Self"
+                        && !generics
+                            .iter()
+                            .any(|g| matches!(g, GenericParam::Type { name, .. } if name == "Self"))
+                    {
                         return;
                     }
                     if let Some(gp) = generics.iter().find(|g| match g {
@@ -815,6 +892,21 @@ impl Sema {
                                         && cs.len() == 1
                                         && parent_ty_args.is_empty()
                                         && ty_args.is_empty()
+                                    {
+                                        self.bind_const_param(
+                                            &cs[0],
+                                            cv,
+                                            generics,
+                                            inferred_consts,
+                                        );
+                                    }
+                                }
+                                (GenericParam::Const { name, .. }, GenericArg::Type(sub_te)) => {
+                                    if let Some(&(cv, _)) = alias_inf_consts.get(name)
+                                        && let TypeExprKind::Path { segs: cs, args: ca } =
+                                            &sub_te.kind
+                                        && cs.len() == 1
+                                        && ca.is_empty()
                                     {
                                         self.bind_const_param(
                                             &cs[0],
@@ -1042,7 +1134,7 @@ impl Sema {
 
     #[allow(clippy::too_many_arguments)]
     fn unify_fn_bound(
-        &self,
+        &mut self,
         fb: &FnBound,
         concrete: TypeId,
         generics: &[GenericParam],
@@ -1051,10 +1143,29 @@ impl Sema {
         tpl_mod: usize,
         tpl_self: Option<TypeId>,
     ) {
-        let (c_params, c_ret) = if let Some(ci) = self.closures.get(&concrete) {
+        let fn_inner = self
+            .box_inner_ty(concrete)
+            .or_else(|| self.rc_inner_ty(concrete))
+            .or_else(|| self.types.deref_inner(concrete))
+            .unwrap_or(concrete);
+        let (c_params, c_ret) = if let Some(ci) = self
+            .closures
+            .get(&concrete)
+            .or_else(|| self.closures.get(&fn_inner))
+        {
             (ci.params.clone(), ci.ret)
         } else if let TypeKind::FnPtr(fp) = self.types.get(concrete) {
             (fp.params.clone(), fp.ret)
+        } else if let TypeKind::FnPtr(fp) = self.types.get(fn_inner) {
+            (fp.params.clone(), fp.ret)
+        } else if let TypeKind::DynTrait(dt) = self.types.get(concrete)
+            && let Some((ps, r)) = &dt.fn_sig
+        {
+            (ps.clone(), *r)
+        } else if let TypeKind::DynTrait(dt) = self.types.get(fn_inner)
+            && let Some((ps, r)) = &dt.fn_sig
+        {
+            (ps.clone(), *r)
         } else {
             return;
         };
@@ -1199,6 +1310,58 @@ impl Sema {
         )
     }
 
+    /// Deduce remaining type/const params from associated-type bounds such as
+    /// `impl<W: Word, const N: usize, G: Generator<Output = [W; N]>> BlockRng<G>`
+    /// or `impl<T, P: TypedValueParser<Value = T>> AnyValueParser for P`.
+    pub(crate) fn deduce_assoc_bounds(
+        &mut self,
+        impl_generics: &[GenericParam],
+        impl_mod: usize,
+        inf_types: &mut BTreeMap<String, TypeId>,
+        inf_consts: &mut BTreeMap<String, (i128, TypeId)>,
+    ) {
+        for _ in 0..3 {
+            let before = inf_types.len() + inf_consts.len();
+            for gp in impl_generics {
+                let GenericParam::Type {
+                    name, assoc_bounds, ..
+                } = gp
+                else {
+                    continue;
+                };
+                if assoc_bounds.is_empty() {
+                    continue;
+                }
+                let Some(&bound_ty) = inf_types.get(name) else {
+                    continue;
+                };
+                for (tpath, assoc_name, assoc_te) in assoc_bounds {
+                    let req_tid = self.resolve_trait_path(tpath, impl_mod);
+                    if let Some(actual_assoc) = self
+                        .resolve_assoc_type(bound_ty, req_tid, assoc_name)
+                        .or_else(|| {
+                            req_tid
+                                .and_then(|_| self.resolve_assoc_type(bound_ty, None, assoc_name))
+                        })
+                    {
+                        self.unify_type_expr(
+                            assoc_te,
+                            actual_assoc,
+                            impl_generics,
+                            inf_types,
+                            inf_consts,
+                            impl_mod,
+                            None,
+                        );
+                    }
+                }
+            }
+            if inf_types.len() + inf_consts.len() == before {
+                break;
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn match_impl_target_with_trait_args(
         &mut self,
@@ -1234,44 +1397,7 @@ impl Sema {
                 );
             }
         }
-        // Deduce remaining type/const params from associated-type bounds such as
-        // `impl<W: Word, const N: usize, G: Generator<Output = [W; N]>> BlockRng<G>`.
-        for _ in 0..3 {
-            let before = inf_types.len() + inf_consts.len();
-            for gp in impl_generics {
-                let GenericParam::Type {
-                    name, assoc_bounds, ..
-                } = gp
-                else {
-                    continue;
-                };
-                if assoc_bounds.is_empty() {
-                    continue;
-                }
-                let Some(&bound_ty) = inf_types.get(name) else {
-                    continue;
-                };
-                for (tpath, assoc_name, assoc_te) in assoc_bounds {
-                    let req_tid = self.resolve_trait_path(tpath, impl_mod);
-                    if let Some(actual_assoc) =
-                        self.resolve_assoc_type(bound_ty, req_tid, assoc_name)
-                    {
-                        self.unify_type_expr(
-                            assoc_te,
-                            actual_assoc,
-                            impl_generics,
-                            &mut inf_types,
-                            &mut inf_consts,
-                            impl_mod,
-                            None,
-                        );
-                    }
-                }
-            }
-            if inf_types.len() + inf_consts.len() == before {
-                break;
-            }
-        }
+        self.deduce_assoc_bounds(impl_generics, impl_mod, &mut inf_types, &mut inf_consts);
         let mut subst = SubstEnv::default();
         for gp in impl_generics {
             match gp {
@@ -1347,6 +1473,63 @@ impl Sema {
         None
     }
 
+    pub(crate) fn bind_generic_trait_bound_args(
+        &mut self,
+        generics: &[GenericParam],
+        mod_id: usize,
+        self_ty: Option<TypeId>,
+        subst: &mut SubstEnv,
+    ) {
+        let mut to_add: Vec<(String, TraitId, Vec<TypeId>)> = Vec::new();
+        self.push_subst(subst.clone());
+        for gp in generics {
+            let GenericParam::Type {
+                name,
+                trait_bounds,
+                trait_bound_args,
+                ..
+            } = gp
+            else {
+                continue;
+            };
+            for (bpath, gargs) in trait_bound_args {
+                let Some(btid) = self.resolve_trait_path(bpath, mod_id) else {
+                    continue;
+                };
+                let mut arg_tys = Vec::new();
+                let mut ok = true;
+                for ga in gargs {
+                    if let GenericArg::Type(te) = ga {
+                        if let Ok(t) = self.resolve_type(te, mod_id, self_ty) {
+                            arg_tys.push(t);
+                        } else {
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+                if ok {
+                    to_add.push((name.clone(), btid, arg_tys));
+                }
+            }
+            for bpath in trait_bounds {
+                if trait_bound_args.iter().any(|(p, _)| p == bpath) {
+                    continue;
+                }
+                if let Some(btid) = self.resolve_trait_path(bpath, mod_id) {
+                    to_add.push((name.clone(), btid, Vec::new()));
+                }
+            }
+        }
+        self.pop_subst();
+        for (name, btid, arg_tys) in to_add {
+            let entry = subst.trait_bound_args.entry(name).or_default();
+            if !entry.iter().any(|(t, a)| *t == btid && *a == arg_tys) {
+                entry.push((btid, arg_tys));
+            }
+        }
+    }
+
     /// Monomorphize a generic function or generic impl method for concrete `subst` and `mono_args`.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn instantiate_mono_fn(
@@ -1358,7 +1541,7 @@ impl Sema {
         self_ty: Option<TypeId>,
         decl: &FnDecl,
         attrs: &[Attr],
-        subst: SubstEnv,
+        mut subst: SubstEnv,
         span: Span,
     ) -> Result<FnId, RustError> {
         let cache_key = (key, mono_args);
@@ -1371,6 +1554,10 @@ impl Sema {
                 span,
                 "monomorphization recursion limit exceeded for generic functions",
             ));
+        }
+
+        if !decl.generics.is_empty() {
+            self.bind_generic_trait_bound_args(&decl.generics, mod_id, self_ty, &mut subst);
         }
 
         let fid = FnId(self.fn_sigs.len() as u32);

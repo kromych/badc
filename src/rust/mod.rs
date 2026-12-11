@@ -27,7 +27,10 @@ pub use diag::{Phase, RustError};
 pub use hir::HirProgram;
 pub use irgen::{LowerOptions, lower_to_program};
 pub use macros::MacroDef;
-pub use parser::{CfgContext, ParseEnv, ParseOutput, parse, parse_with_cfg, parse_with_env};
+pub use parser::{
+    CfgContext, ParseEnv, ParseOutput, parse, parse_with_cfg, parse_with_env,
+    prescan_exported_macros,
+};
 pub use sema::{SemaConfig, SourceFile, analyze};
 pub use span::{LineCol, LineMap, Span};
 pub use types::FileId;
@@ -160,7 +163,17 @@ pub fn compile_graph(graph: ModuleGraph, opts: &CompileOptions) -> Result<Progra
     Ok(lower_to_program(&hir, opts.target, lower))
 }
 
-/// Collect external `mod name;` declarations from a parsed crate.
+/// Return the embedded source text for virtual `<core>` / `<std>` diagnostic files.
+pub fn builtin_source(name: &str) -> Option<&'static str> {
+    match name {
+        "<core>" => Some(sema::core_prelude::CORE_LIB_SRC),
+        "<std>" => Some(sema::std_prelude::STD_LIB_SRC),
+        _ => None,
+    }
+}
+
+/// Collect external `mod name;` declarations from a parsed crate (including
+/// function-local `#[path = "..."] mod name;` declarations).
 /// Each entry is `(inline_mod_prefix, external_mod_name, optional_path_attr)`.
 pub fn collect_mod_decls(ast: &ast::Crate) -> Vec<(Vec<String>, String, Option<String>)> {
     let mut out = Vec::new();
@@ -175,28 +188,109 @@ fn collect_mod_decls_in_items(
     out: &mut Vec<(Vec<String>, String, Option<String>)>,
 ) {
     for item in items {
-        if let ast::ItemKind::Mod { name, items: sub } = &item.kind {
-            let path_attr = item.attrs.iter().find_map(|a| {
-                if a.path.len() == 1
-                    && a.path[0] == "path"
-                    && let ast::AttrArgs::EqStr(s) = &a.args
-                {
-                    Some(s.clone())
-                } else {
-                    None
-                }
-            });
-            match sub {
-                Some(inner) => {
-                    prefix.push(path_attr.unwrap_or_else(|| name.clone()));
-                    collect_mod_decls_in_items(inner, prefix, out);
-                    prefix.pop();
-                }
-                None => {
-                    out.push((prefix.clone(), name.clone(), path_attr));
+        match &item.kind {
+            ast::ItemKind::Mod { name, items: sub } => {
+                let path_attr = item.attrs.iter().find_map(|a| {
+                    if a.path.len() == 1
+                        && a.path[0] == "path"
+                        && let ast::AttrArgs::EqStr(s) = &a.args
+                    {
+                        Some(s.clone())
+                    } else {
+                        None
+                    }
+                });
+                match sub {
+                    Some(inner) => {
+                        prefix.push(path_attr.unwrap_or_else(|| name.clone()));
+                        collect_mod_decls_in_items(inner, prefix, out);
+                        prefix.pop();
+                    }
+                    None => {
+                        out.push((prefix.clone(), name.clone(), path_attr));
+                    }
                 }
             }
+            ast::ItemKind::Fn(f) => {
+                if let Some(body) = &f.body {
+                    collect_mod_decls_in_block(body, prefix, out);
+                }
+            }
+            ast::ItemKind::Impl(imp) => {
+                collect_mod_decls_in_items(&imp.items, prefix, out);
+            }
+            ast::ItemKind::Const(c) => {
+                collect_mod_decls_in_expr(&c.init, prefix, out);
+            }
+            _ => {}
         }
+    }
+}
+
+fn collect_mod_decls_in_block(
+    block: &ast::Block,
+    prefix: &mut Vec<String>,
+    out: &mut Vec<(Vec<String>, String, Option<String>)>,
+) {
+    for stmt in &block.stmts {
+        match &stmt.kind {
+            ast::StmtKind::Item(item) => {
+                collect_mod_decls_in_items(core::slice::from_ref(item), prefix, out);
+            }
+            ast::StmtKind::Let { init, else_blk, .. } => {
+                if let Some(e) = init {
+                    collect_mod_decls_in_expr(e, prefix, out);
+                }
+                if let Some(eb) = else_blk {
+                    collect_mod_decls_in_block(eb, prefix, out);
+                }
+            }
+            ast::StmtKind::Expr { expr, .. } => collect_mod_decls_in_expr(expr, prefix, out),
+        }
+    }
+    if let Some(tail) = &block.tail {
+        collect_mod_decls_in_expr(tail, prefix, out);
+    }
+}
+
+fn collect_mod_decls_in_expr(
+    expr: &ast::Expr,
+    prefix: &mut Vec<String>,
+    out: &mut Vec<(Vec<String>, String, Option<String>)>,
+) {
+    match &expr.kind {
+        ast::ExprKind::Block { block, .. }
+        | ast::ExprKind::ConstBlock(block)
+        | ast::ExprKind::Loop { body: block, .. } => {
+            collect_mod_decls_in_block(block, prefix, out);
+        }
+        ast::ExprKind::If {
+            cond,
+            then_blk,
+            else_expr,
+        } => {
+            collect_mod_decls_in_expr(cond, prefix, out);
+            collect_mod_decls_in_block(then_blk, prefix, out);
+            if let Some(e) = else_expr {
+                collect_mod_decls_in_expr(e, prefix, out);
+            }
+        }
+        ast::ExprKind::While { cond, body, .. } => {
+            collect_mod_decls_in_expr(cond, prefix, out);
+            collect_mod_decls_in_block(body, prefix, out);
+        }
+        ast::ExprKind::For { iter, body, .. } => {
+            collect_mod_decls_in_expr(iter, prefix, out);
+            collect_mod_decls_in_block(body, prefix, out);
+        }
+        ast::ExprKind::Match { scrutinee, arms } => {
+            collect_mod_decls_in_expr(scrutinee, prefix, out);
+            for arm in arms {
+                collect_mod_decls_in_expr(&arm.body, prefix, out);
+            }
+        }
+        ast::ExprKind::Closure { body, .. } => collect_mod_decls_in_expr(body, prefix, out),
+        _ => {}
     }
 }
 

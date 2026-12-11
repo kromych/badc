@@ -151,8 +151,14 @@ impl<'a> BodyChecker<'a> {
                     span,
                 });
             }
-            // Deref coercion on nested shared/mut references (`&&T` -> `&T`, `&mut &T` -> `&T`, `&&T` -> `&dyn Trait`).
-            if !tm && let TypeKind::Ref { inner: inner2, .. } = self.sema.types.get(si).clone() {
+            // Deref coercion on nested references (`&&T` -> `&T`, `&mut &T` -> `&T`,
+            // `&mut &mut T` -> `&mut T`, `&&T` -> `&dyn Trait`).
+            if let TypeKind::Ref {
+                mutable: m2,
+                inner: inner2,
+            } = self.sema.types.get(si).clone()
+                && (!tm || (sm && m2))
+            {
                 if inner2 == ti {
                     return Ok(HirExpr {
                         kind: HirExprKind::Unary {
@@ -163,18 +169,18 @@ impl<'a> BodyChecker<'a> {
                         span,
                     });
                 }
-                if !self.sema.types.is_unsized(inner2)
-                    && matches!(self.sema.types.get(ti), TypeKind::DynTrait(_))
-                {
+                if !self.sema.types.is_unsized(inner2) {
                     let derefed = HirExpr {
                         kind: HirExprKind::Unary {
                             op: UnaryOp::Deref,
-                            expr: Box::new(expr),
+                            expr: Box::new(expr.clone()),
                         },
                         ty: si,
                         span,
                     };
-                    return self.coerce_expr(derefed, target);
+                    if let Ok(c) = self.coerce_expr(derefed, target) {
+                        return Ok(c);
+                    }
                 }
             }
         }
@@ -182,6 +188,18 @@ impl<'a> BodyChecker<'a> {
         // `Box<Concrete>` -> `Box<dyn Trait>`, `Box<[T; N]>` -> `Box<[T]>`, `Box<dyn Sub>` -> `Box<dyn Super>`.
         if let (Some(si), Some(ti)) = (self.sema.box_inner_ty(src), self.sema.box_inner_ty(target))
             && let Some(coerced) = self.try_coerce_box(expr.clone(), si, target, ti, span)?
+        {
+            return Ok(coerced);
+        }
+
+        // `Arc<Concrete>` -> `Arc<dyn Trait>`, `Rc<Concrete>` -> `Rc<dyn Trait>` (and `[T; N]` -> `[T]`).
+        if let (Some((sgid, _)), Some((tgid, _))) = (
+            self.sema.mono_type_origin.get(&src).cloned(),
+            self.sema.mono_type_origin.get(&target).cloned(),
+        ) && sgid == tgid
+            && self.sema.rc_inner_ty(src).is_some()
+            && self.sema.rc_inner_ty(target).is_some()
+            && let Some(coerced) = self.try_coerce_rc_arc(expr.clone(), target, span)?
         {
             return Ok(coerced);
         }
@@ -454,6 +472,159 @@ impl<'a> BodyChecker<'a> {
                 .sema
                 .box_inner_ty(exp)
                 .is_some_and(|bi| self.sema.types.is_unsized(bi))
+            || self
+                .sema
+                .rc_inner_ty(exp)
+                .is_some_and(|ri| self.sema.types.is_unsized(ri))
+    }
+
+    pub(super) fn try_coerce_rc_arc(
+        &mut self,
+        expr: HirExpr,
+        target_rc: TypeId,
+        span: Span,
+    ) -> Result<Option<HirExpr>, RustError> {
+        let (TypeKind::Struct(src_st), TypeKind::Struct(dst_st)) = (
+            self.sema.types.get(expr.ty).clone(),
+            self.sema.types.get(target_rc).clone(),
+        ) else {
+            return Ok(None);
+        };
+        let (Some(sf0), Some(df0)) = (src_st.fields.first(), dst_st.fields.first()) else {
+            return Ok(None);
+        };
+        let (Some(src_box), Some(dst_box)) = (
+            self.sema.types.deref_inner(sf0.ty),
+            self.sema.types.deref_inner(df0.ty),
+        ) else {
+            return Ok(None);
+        };
+        let (src_leaf, dst_leaf) = self
+            .sema
+            .peel_matching_transparent_wrappers(src_box, dst_box);
+        let b_lid = self.alloc_local(String::from("__rc_unsize"), expr.ty, false, false, span);
+        let b_ptr = HirExpr {
+            kind: HirExprKind::Field {
+                base: Box::new(HirExpr {
+                    kind: HirExprKind::Local(b_lid),
+                    ty: expr.ty,
+                    span,
+                }),
+                field_idx: 0,
+                offset: 0,
+                is_packed: false,
+            },
+            ty: sf0.ty,
+            span,
+        };
+        let converted_ptr = if !self.sema.types.is_unsized(src_leaf)
+            && matches!(self.sema.types.get(dst_leaf), TypeKind::DynTrait(_))
+        {
+            let vtable = self.sema.get_or_create_vtable(src_leaf, dst_leaf, span)?;
+            HirExpr {
+                kind: HirExprKind::UnsizeToDyn {
+                    expr: Box::new(b_ptr),
+                    vtable,
+                },
+                ty: df0.ty,
+                span,
+            }
+        } else if let (TypeKind::Array { elem: se, len }, TypeKind::Slice(te)) = (
+            self.sema.types.get(src_leaf).clone(),
+            self.sema.types.get(dst_leaf).clone(),
+        ) && se == te
+        {
+            HirExpr {
+                kind: HirExprKind::ArrayToSlice {
+                    array_ptr: Box::new(b_ptr),
+                    len,
+                },
+                ty: df0.ty,
+                span,
+            }
+        } else if let (TypeKind::DynTrait(sdt), TypeKind::DynTrait(tdt)) = (
+            self.sema.types.get(src_leaf).clone(),
+            self.sema.types.get(dst_leaf).clone(),
+        ) && sdt.fn_sig.is_none()
+            && tdt.fn_sig.is_none()
+            && self
+                .sema
+                .collect_supertraits(TraitId(sdt.trait_id as u32))
+                .contains(&TraitId(tdt.trait_id as u32))
+        {
+            HirExpr {
+                kind: HirExprKind::Cast {
+                    expr: Box::new(b_ptr),
+                },
+                ty: df0.ty,
+                span,
+            }
+        } else {
+            return Ok(None);
+        };
+        let forget_call = self.emit_core_mem_forget(
+            HirExpr {
+                kind: HirExprKind::Local(b_lid),
+                ty: expr.ty,
+                span,
+            },
+            span,
+        )?;
+        let out_lid = self.alloc_local(String::from("__rc_fat"), target_rc, false, false, span);
+        Ok(Some(HirExpr {
+            kind: HirExprKind::Block {
+                label_id: None,
+                block: HirBlock {
+                    stmts: vec![
+                        HirStmt::Let {
+                            pat: HirPat {
+                                kind: HirPatKind::Binding {
+                                    local: b_lid,
+                                    by_ref: false,
+                                    subpat: None,
+                                },
+                                ty: expr.ty,
+                                span,
+                            },
+                            init: Some(expr),
+                            span,
+                        },
+                        HirStmt::Let {
+                            pat: HirPat {
+                                kind: HirPatKind::Binding {
+                                    local: out_lid,
+                                    by_ref: false,
+                                    subpat: None,
+                                },
+                                ty: target_rc,
+                                span,
+                            },
+                            init: Some(HirExpr {
+                                kind: HirExprKind::StructInit {
+                                    fields: vec![(0, converted_ptr)],
+                                },
+                                ty: target_rc,
+                                span,
+                            }),
+                            span,
+                        },
+                        HirStmt::Expr {
+                            expr: forget_call,
+                            span,
+                        },
+                    ],
+                    tail: Some(Box::new(HirExpr {
+                        kind: HirExprKind::Local(out_lid),
+                        ty: target_rc,
+                        span,
+                    })),
+                    ty: target_rc,
+                    span,
+                },
+            },
+            ty: target_rc,
+            span,
+        }))
     }
 
     pub(super) fn try_coerce_box(
@@ -1911,7 +2082,19 @@ impl<'a> BodyChecker<'a> {
                             &inf_consts,
                         )
                     });
-                let ha = self.check_generic_arg_expr(
+                let csig = self.closure_hint_for_param(
+                    pte,
+                    &tpl.decl.generics,
+                    tpl.mod_id,
+                    None,
+                    None,
+                    &inf_types,
+                    &inf_consts,
+                    tpl.decl.ret.as_ref().zip(expected),
+                );
+                let saved_csig = self.expected_closure_sig.take();
+                self.expected_closure_sig = csig;
+                let ha_res = self.check_generic_arg_expr(
                     a,
                     pte,
                     hint,
@@ -1920,7 +2103,9 @@ impl<'a> BodyChecker<'a> {
                     None,
                     &inf_types,
                     &inf_consts,
-                )?;
+                );
+                self.expected_closure_sig = saved_csig;
+                let ha = ha_res?;
                 self.sema.unify_type_expr(
                     pte,
                     ha.ty,

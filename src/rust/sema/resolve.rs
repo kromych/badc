@@ -109,7 +109,7 @@ impl Sema {
                     is_variadic: *is_variadic,
                 }))
             }
-            TypeExprKind::ImplFn(_) | TypeExprKind::ImplTrait(_) => Err(RustError::new(
+            TypeExprKind::ImplFn(_) | TypeExprKind::ImplTrait { .. } => Err(RustError::new(
                 Phase::Sema,
                 ty.span,
                 "`impl Trait` is only allowed in function parameter or return type positions",
@@ -194,6 +194,7 @@ impl Sema {
             TypeExprKind::Qualified {
                 self_ty: qself,
                 trait_path,
+                trait_args,
                 assoc,
                 args,
             } => {
@@ -201,11 +202,24 @@ impl Sema {
                 let req_trait = trait_path
                     .as_ref()
                     .and_then(|tp| self.resolve_trait_path(tp, mod_id));
-                let resolved = if args.is_empty() {
+                let mut trait_arg_tys = Vec::new();
+                for ga in trait_args {
+                    if let GenericArg::Type(te) = ga {
+                        trait_arg_tys.push(self.resolve_type(te, mod_id, self_ty)?);
+                    }
+                }
+                let resolved = if args.is_empty() && trait_arg_tys.is_empty() {
                     self.resolve_assoc_type(concrete, req_trait, assoc)
                 } else {
                     self.resolve_assoc_type_with_args(
-                        concrete, req_trait, assoc, args, mod_id, self_ty, ty.span,
+                        concrete,
+                        req_trait,
+                        &trait_arg_tys,
+                        assoc,
+                        args,
+                        mod_id,
+                        self_ty,
+                        ty.span,
                     )
                 };
                 if let Some(tid) = resolved {
@@ -234,6 +248,7 @@ impl Sema {
                         && let Some(tid) = self.resolve_assoc_type_with_args(
                             base_ty,
                             None,
+                            &[],
                             segs.last().unwrap(),
                             args,
                             mod_id,
@@ -286,9 +301,37 @@ impl Sema {
         for split in (1..segs.len()).rev() {
             if let Some(mut cur_ty) = self.resolve_type_path(&segs[..split], mod_id, self_ty) {
                 let mut ok = true;
-                for assoc in &segs[split..] {
-                    if let Some(next_ty) = self.resolve_assoc_type(cur_ty, None, assoc) {
-                        cur_ty = next_ty;
+                for (step_idx, assoc) in segs[split..].iter().enumerate() {
+                    let mut next_ty = None;
+                    if step_idx == 0 && split == 1 {
+                        let bound_hints = self
+                            .subst_stack
+                            .last()
+                            .and_then(|s| s.trait_bound_args.get(&segs[0]))
+                            .cloned();
+                        if let Some(hints) = bound_hints {
+                            for (btid, btargs) in hints {
+                                if let Some(t) = self.resolve_assoc_type_with_args(
+                                    cur_ty,
+                                    Some(btid),
+                                    &btargs,
+                                    assoc,
+                                    &[],
+                                    mod_id,
+                                    self_ty,
+                                    Span::DUMMY,
+                                ) {
+                                    next_ty = Some(t);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if next_ty.is_none() {
+                        next_ty = self.resolve_assoc_type(cur_ty, None, assoc);
+                    }
+                    if let Some(t) = next_ty {
+                        cur_ty = t;
                     } else {
                         ok = false;
                         break;
@@ -339,6 +382,19 @@ impl Sema {
                 }
             }
             if let Some(&sub) = self.modules[cur].submodules.get(s) {
+                if idx == 0
+                    && !leading_abs
+                    && segs.len() > 1
+                    && let Some(&em) = self.extern_crates.get(s)
+                    && em != sub
+                {
+                    if let Some(m) = self.resolve_module_path(&segs[1..], sub) {
+                        return Some(m);
+                    }
+                    cur = em;
+                    idx += 1;
+                    continue;
+                }
                 cur = sub;
                 idx += 1;
                 continue;
@@ -817,6 +873,11 @@ pub(super) fn builtin_type_const(
     name: &str,
 ) -> Option<(ConstVal, TypeId)> {
     match types.get(ty) {
+        TypeKind::Char => match name {
+            "MAX" => Some((ConstVal::Char(0x10_FFFF), TY_CHAR)),
+            "REPLACEMENT_CHARACTER" => Some((ConstVal::Char(0xFFFD), TY_CHAR)),
+            _ => None,
+        },
         TypeKind::Int(k) => match name {
             "MIN" => Some((ConstVal::Int(k.min_val()), ty)),
             "MAX" => Some((ConstVal::Int(k.max_val_u128() as i128), ty)),
@@ -855,10 +916,6 @@ pub(super) fn builtin_type_const(
             "MAX_EXP" => Some((ConstVal::Int(i128::from(f64::MAX_EXP)), TY_I32)),
             "MIN_10_EXP" => Some((ConstVal::Int(i128::from(f64::MIN_10_EXP)), TY_I32)),
             "MAX_10_EXP" => Some((ConstVal::Int(i128::from(f64::MAX_10_EXP)), TY_I32)),
-            _ => None,
-        },
-        TypeKind::Char => match name {
-            "MAX" => Some((ConstVal::Char(0x10_FFFF), TY_CHAR)),
             _ => None,
         },
         _ => None,
@@ -1105,7 +1162,7 @@ pub(super) fn extract_link_lib(attrs: &[Attr]) -> Option<String> {
 
 pub(crate) fn type_expr_has_impl_trait(te: &TypeExpr) -> bool {
     match &te.kind {
-        TypeExprKind::ImplFn(_) | TypeExprKind::ImplTrait(_) => true,
+        TypeExprKind::ImplFn(_) | TypeExprKind::ImplTrait { .. } => true,
         TypeExprKind::Ref { inner, .. }
         | TypeExprKind::Ptr { inner, .. }
         | TypeExprKind::Slice(inner)
@@ -1126,7 +1183,7 @@ pub(crate) fn type_expr_has_impl_trait(te: &TypeExpr) -> bool {
 pub(crate) fn strip_impl_trait_to_infer(te: &TypeExpr) -> TypeExpr {
     let span = te.span;
     let kind = match &te.kind {
-        TypeExprKind::ImplFn(_) | TypeExprKind::ImplTrait(_) => TypeExprKind::Infer,
+        TypeExprKind::ImplFn(_) | TypeExprKind::ImplTrait { .. } => TypeExprKind::Infer,
         TypeExprKind::Ref { mutable, inner } => TypeExprKind::Ref {
             mutable: *mutable,
             inner: alloc::boxed::Box::new(strip_impl_trait_to_infer(inner)),

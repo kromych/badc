@@ -1849,6 +1849,97 @@ pub fn main() void {
     assert_eq!(msgs, expected, "{}", format_errors(SRC, &errs));
 }
 
+/// A pointer coerces to another pointer type only when its element type
+/// coerces in memory, its size, sentinel and alignment allow it, or by
+/// one of Zig's pointer rules: `*T` to `*[1]T`, `*[N]T` to a slice or a
+/// many-item pointer, and a non-pointer element to `*anyopaque`.
+#[test]
+fn a_pointer_coerces_only_to_a_pointer_its_element_coerces_to_in_memory() {
+    const SRC: &str = r#"
+var y: u32 = 3;
+var y8: u32 align(8) = 3;
+var arr = [_]u8{ 1, 2 };
+var sz = [_:0]u8{ 1, 2 };
+var s: []u8 = &arr;
+var pp: *u32 = &y;
+var opt: ?*u32 = null;
+fn wider() void {
+    const p: *u64 = &y;
+    _ = p;
+}
+fn signedness() void {
+    const p: *i32 = &y;
+    _ = p;
+}
+fn manyOfOne() void {
+    const p: [*]const u8 = &y;
+    _ = p;
+}
+fn sliceElem() void {
+    const p: []u16 = s;
+    _ = p;
+}
+fn arrayLen() void {
+    const p: *const [3]u8 = &arr;
+    _ = p;
+}
+fn alignment() void {
+    const p: *align(8) u32 = &y;
+    _ = p;
+}
+fn optional() void {
+    const p: ?*u64 = opt;
+    _ = p;
+}
+fn sentinel() void {
+    const p: [*:0]const u8 = &arr;
+    _ = p;
+}
+fn doublePtrToOpaque() void {
+    const p: *const anyopaque = &pp;
+    _ = p;
+}
+fn mutableInner() void {
+    const p: **const u32 = &pp;
+    _ = p;
+}
+fn accepted() void {
+    const a: *align(8) u32 = &y8;
+    const b: *align(2) u32 = &y;
+    const c: *anyopaque = &y;
+    const d: ?*anyopaque = opt;
+    const e: [*]u8 = &arr;
+    const f: *[1]u32 = &y;
+    const g: *const [2]u8 = &sz;
+    const h: [*:0]const u8 = &sz;
+    const i: [*:0]const u8 = "hi";
+    const j: []const u8 = &.{ 1, 2 };
+    const k: *const ?*u32 = &pp;
+    const l: *const *const u32 = &pp;
+    _ = .{ a, b, c, d, e, f, g, h, i, j, k, l };
+}
+pub fn main() void {
+    _ = .{ wider(), signedness(), manyOfOne(), sliceElem(), arrayLen(), alignment() };
+    _ = .{ optional(), sentinel(), doublePtrToOpaque(), mutableInner(), accepted() };
+}
+"#;
+    let errs = compile_errors(SRC);
+    let msgs: Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+    let expected = [
+        "expected type `*u64`, found `*u32`",
+        "expected type `*i32`, found `*u32`",
+        "expected type `[*]const u8`, found `*u32`",
+        "expected type `[]u16`, found `[]u8`",
+        "expected type `*const [3]u8`, found `*[2]u8`",
+        "expected type `*align(8) u32`, found `*u32`",
+        "expected type `?*u64`, found `?*u32`",
+        "expected type `[*:0]const u8`, found `*[2]u8`",
+        "expected type `*const anyopaque`, found `**u32`",
+        "expected type `**const u32`, found `**u32`",
+    ];
+    assert_eq!(msgs, expected, "{}", format_errors(SRC, &errs));
+}
+
 /// `std.meta.eql` and `std.testing.expectEqual` compare vectors element by
 /// element, as Zig's `meta.eql` reduces `a == b` with `.And`.
 #[test]

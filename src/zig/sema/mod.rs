@@ -6,6 +6,7 @@ pub mod body;
 pub mod builtins;
 pub mod comptime_val;
 pub mod eval;
+mod in_memory;
 mod inferred;
 mod reify;
 mod switch_cover;

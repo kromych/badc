@@ -86,9 +86,6 @@ builds each one on its own. `-c -o` does not take C inputs beside Zig ones.
 - No runtime safety check is emitted: integer overflow, an out-of-bounds
   index, unwrapping a null optional and reaching `unreachable` are not
   caught in Debug or ReleaseSafe.
-- Semantic analysis accepts a pointer coerced to a pointer whose element
-  type or alignment Zig's in-memory coercion rejects, such as `*u32` to
-  `*u64` or `[]u8` to `[]u16`.
 - `f80` and `f128` objects hold their storage formats, and `c_longdouble`
   is the target's C `long double`, but arithmetic on them runs in
   binary64, as on C's `long double`: a value that needs more than 53

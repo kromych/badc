@@ -2312,10 +2312,7 @@ impl<'a> FnAnalyzer<'a> {
             }
             let child_ty = self.runtime_type_of(&inner);
             let inner = self.coerce_hir(inner, child_ty);
-            let is_const = ptr_target.is_some_and(
-                |t| matches!(self.sema.types.get(t), TypeKind::Pointer(p) if p.is_const),
-            );
-            let ptr_ty = self.place_ptr_ty(&inner, child_ty, is_const);
+            let ptr_ty = self.place_ptr_ty(&inner, child_ty, false);
             return HirExpr {
                 kind: HirExprKind::AddrOf(Box::new(inner)),
                 ty: ptr_ty,
@@ -9789,6 +9786,13 @@ impl<'a> FnAnalyzer<'a> {
         let target = num_dst;
         while let (TypeKind::Array(a), TypeKind::Array(b)) = (t.get(num_src), t.get(num_dst)) {
             (num_src, num_dst) = (a.child, b.child);
+        }
+        if self.ptr_coercion_notes(value.ty, target).is_empty()
+            && !self.sema.pointer_coercion_ok(value.ty, target)
+        {
+            self.sema
+                .err_coercion(self.file, value.span, value.ty, target);
+            return;
         }
         match value.kind {
             HirExprKind::Float(fv) if self.sema.types.is_int(num_dst) => {

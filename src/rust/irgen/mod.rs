@@ -1,0 +1,1668 @@
+//! Lowering concrete Rust HIR directly onto `badc::c5::program::Program` SSA IR.
+
+pub mod abi;
+mod builtins;
+mod call;
+mod cmp;
+pub mod dwarf;
+pub mod expr;
+pub mod int128;
+mod pat;
+
+use alloc::collections::BTreeMap;
+use alloc::format;
+use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
+
+use crate::c5::CODE_BASE;
+use crate::c5::codegen::ssa::build::SsaBuilder;
+use crate::c5::codegen::{CallConv, Target};
+use crate::c5::compiler::types::UNSIGNED_BIT;
+use crate::c5::ir::{AggDesc, ArgWidths, BinOp, FpMask, FunctionSsa, LoadKind, StoreKind, ValueId};
+use crate::c5::preprocessor::{Binding, DylibSpec};
+use crate::c5::program::{CodeReloc, DataReloc, ExportedFunction, Program, VariableInfo};
+use crate::c5::symbol::{Linkage, Symbol};
+use crate::c5::token::{Token, Ty};
+
+use crate::rust::hir::*;
+use crate::rust::span::LineMap;
+use crate::rust::types::*;
+
+use self::abi::{RustReturnAbi, rust_param_agg_desc, rust_return_abi};
+use self::dwarf::DwarfBuilder;
+
+#[derive(Debug, Clone)]
+pub struct LowerOptions {
+    pub runtime_checks: bool,
+    pub test_mode: bool,
+}
+
+impl Default for LowerOptions {
+    fn default() -> Self {
+        Self {
+            runtime_checks: true,
+            test_mode: false,
+        }
+    }
+}
+
+pub fn lower_to_program(hir: &HirProgram, target: Target, opts: LowerOptions) -> Program {
+    let mut ctx = ModuleIrGen::new(hir, target, opts);
+    ctx.dwarf.populate_struct_fields(&hir.types);
+    ctx.predeclare_fns();
+    ctx.layout_vtables();
+    ctx.layout_globals();
+    ctx.lower_all_fns();
+    ctx.emit_entry_wrapper();
+    ctx.finish()
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct AbiParam {
+    pub is_fp: bool,
+    pub is_f32: bool,
+    pub load: LoadKind,
+    pub store: StoreKind,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct AbiSig {
+    pub params: Vec<AbiParam>,
+    pub param_agg_descs: Vec<Option<AggDesc>>,
+    pub fp_mask: FpMask,
+    pub widths: ArgWidths,
+    pub ret_abi: RustReturnAbi,
+    pub ret_is_fp: bool,
+    pub ret_c5_tag: Option<i64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CLibrary {
+    C,
+    Math,
+}
+
+impl CLibrary {
+    pub(crate) fn name_and_path(self, target: Target) -> (&'static str, &'static str) {
+        match (self, target) {
+            (_, Target::MacOSAarch64) => ("libc", "/usr/lib/libSystem.B.dylib"),
+            (CLibrary::C, Target::LinuxX64 | Target::LinuxAarch64) => ("libc", "libc.so.6"),
+            (CLibrary::Math, Target::LinuxX64 | Target::LinuxAarch64) => ("libm", "libm.so.6"),
+            (CLibrary::C, Target::WindowsX64 | Target::WindowsAarch64) => ("libc", "msvcrt.dll"),
+            (CLibrary::Math, Target::WindowsX64 | Target::WindowsAarch64) => {
+                ("ucrtbase", "ucrtbase.dll")
+            }
+        }
+    }
+}
+
+pub(crate) struct ModuleIrGen<'a> {
+    pub(crate) hir: &'a HirProgram,
+    pub(crate) target: Target,
+    pub(crate) runtime_checks: bool,
+    pub(crate) test_mode: bool,
+    pub(crate) dwarf: DwarfBuilder,
+    pub(crate) line_maps: Vec<LineMap>,
+    pub(crate) data: Vec<u8>,
+    pub(crate) data_object_starts: Vec<i64>,
+    pub(crate) const_data_ranges: Vec<(i64, i64)>,
+    pub(crate) data_pad_ranges: Vec<(i64, i64)>,
+    pub(crate) data_align_marks: Vec<(i64, i64)>,
+    pub(crate) data_align: usize,
+    pub(crate) data_relocs: Vec<DataReloc>,
+    pub(crate) code_relocs: Vec<CodeReloc>,
+    pub(crate) tls_data: Vec<u8>,
+    pub(crate) tls_data_relocs: Vec<DataReloc>,
+    pub(crate) tls_init_size: usize,
+    pub(crate) tls_align: usize,
+    pub(crate) global_offsets: Vec<Option<i64>>,
+    pub(crate) global_is_tls: Vec<bool>,
+    pub(crate) global_sym_indices: Vec<Option<u32>>,
+    pub(crate) vtable_offsets: Vec<i64>,
+    pub(crate) string_cache: BTreeMap<Vec<u8>, i64>,
+    pub(crate) const_blob_cache: BTreeMap<(Vec<u8>, usize), i64>,
+    pub(crate) symbols: Vec<Symbol>,
+    pub(crate) fn_ent_pcs: BTreeMap<FnId, usize>,
+    pub(crate) fn_abis: BTreeMap<FnId, AbiSig>,
+    pub(crate) extern_fn_bindings: BTreeMap<ExternFnId, i64>,
+    pub(crate) extern_fn_pcs: BTreeMap<ExternFnId, usize>,
+    pub(crate) extern_fn_abis: BTreeMap<ExternFnId, AbiSig>,
+    pub(crate) extern_function_imports: Vec<(usize, String)>,
+    pub(crate) next_ent_pc: usize,
+    pub(crate) ssa_funcs: Vec<FunctionSsa>,
+    pub(crate) bindings: Vec<(CLibrary, Binding)>,
+    pub(crate) binding_map: BTreeMap<String, i64>,
+    pub(crate) exports: Vec<ExportedFunction>,
+    pub(crate) exported_objects: Vec<String>,
+    pub(crate) entry_pc: usize,
+    pub(crate) variables: Vec<VariableInfo>,
+    pub(crate) eq_helper_pcs: BTreeMap<TypeId, usize>,
+    pub(crate) pending_eq_helpers: Vec<(TypeId, usize)>,
+    pub(crate) reachable_fns: Vec<bool>,
+    pub(crate) reachable_externs: Vec<bool>,
+}
+
+impl<'a> ModuleIrGen<'a> {
+    fn new(hir: &'a HirProgram, target: Target, opts: LowerOptions) -> Self {
+        let dwarf = DwarfBuilder::from_types(&hir.types);
+        let line_maps: Vec<LineMap> = hir.debug_sources.iter().map(|(_, lm)| lm.clone()).collect();
+        let (reachable_fns, reachable_externs) = compute_reachability(hir, opts.test_mode);
+        Self {
+            hir,
+            target,
+            runtime_checks: opts.runtime_checks,
+            test_mode: opts.test_mode,
+            dwarf,
+            line_maps,
+            data: vec![0u8; crate::c5::layout::DATA_GUARD],
+            data_object_starts: Vec::new(),
+            const_data_ranges: Vec::new(),
+            data_pad_ranges: Vec::new(),
+            data_align_marks: Vec::new(),
+            data_align: 8,
+            data_relocs: Vec::new(),
+            code_relocs: Vec::new(),
+            tls_data: Vec::new(),
+            tls_data_relocs: Vec::new(),
+            tls_init_size: 0,
+            tls_align: 8,
+            global_offsets: vec![None; hir.globals.len()],
+            global_is_tls: vec![false; hir.globals.len()],
+            global_sym_indices: vec![None; hir.globals.len()],
+            vtable_offsets: vec![0; hir.vtables.len()],
+            string_cache: BTreeMap::new(),
+            const_blob_cache: BTreeMap::new(),
+            symbols: Vec::new(),
+            fn_ent_pcs: BTreeMap::new(),
+            fn_abis: BTreeMap::new(),
+            extern_fn_bindings: BTreeMap::new(),
+            extern_fn_pcs: BTreeMap::new(),
+            extern_fn_abis: BTreeMap::new(),
+            extern_function_imports: Vec::new(),
+            next_ent_pc: 1,
+            ssa_funcs: Vec::new(),
+            bindings: Vec::new(),
+            binding_map: BTreeMap::new(),
+            exports: Vec::new(),
+            exported_objects: Vec::new(),
+            entry_pc: 0,
+            variables: Vec::new(),
+            eq_helper_pcs: BTreeMap::new(),
+            pending_eq_helpers: Vec::new(),
+            reachable_fns,
+            reachable_externs,
+        }
+    }
+
+    pub(crate) fn alloc_ent_pc(&mut self) -> usize {
+        let pc = self.next_ent_pc;
+        self.next_ent_pc += 2;
+        pc
+    }
+
+    pub(crate) fn alloc_data(&mut self, bytes: &[u8], align: usize, is_const: bool) -> i64 {
+        let align = align.max(1);
+        let cur = self.data.len();
+        let aligned = cur.next_multiple_of(align);
+        if aligned > cur {
+            self.data_pad_ranges.push((cur as i64, aligned as i64));
+            self.data.resize(aligned, 0);
+        }
+        let start = self.data.len() as i64;
+        self.data_object_starts.push(start);
+        if align > 1 {
+            self.data_align_marks.push((start, align as i64));
+            if align > self.data_align {
+                self.data_align = align;
+            }
+        }
+        self.data.extend_from_slice(bytes);
+        if bytes.is_empty() {
+            self.data.push(0);
+        }
+        let end = self.data.len() as i64;
+        if is_const {
+            self.const_data_ranges.push((start, end));
+        }
+        start
+    }
+
+    pub(crate) fn intern_bytes(&mut self, bytes: &[u8], nul_terminate: bool) -> i64 {
+        let mut key = bytes.to_vec();
+        if nul_terminate {
+            key.push(0);
+        }
+        if let Some(&off) = self.string_cache.get(&key) {
+            return off;
+        }
+        let off = self.alloc_data(&key, 1, true);
+        self.string_cache.insert(key, off);
+        off
+    }
+
+    pub(crate) fn ensure_c_binding(&mut self, name: &str) -> i64 {
+        self.ensure_c_binding_ex(name, false, 0, Vec::new(), None)
+    }
+
+    pub(crate) fn ensure_c_binding_typed(
+        &mut self,
+        name: &str,
+        param_tys: &[TypeId],
+        ret_ty: TypeId,
+        is_variadic: bool,
+    ) -> i64 {
+        let param_tags: Vec<i64> = param_tys
+            .iter()
+            .filter(|&&t| !self.hir.types.is_zero_sized(t))
+            .map(|&t| c5_type_tag(&self.hir.types, t).unwrap_or(Ty::LongLong as i64))
+            .collect();
+        let ret_tag = c5_type_tag(&self.hir.types, ret_ty);
+        self.ensure_c_binding_ex(name, is_variadic, param_tags.len(), param_tags, ret_tag)
+    }
+
+    pub(crate) fn ensure_c_binding_ex(
+        &mut self,
+        name: &str,
+        is_variadic: bool,
+        fixed_args: usize,
+        param_types: Vec<i64>,
+        return_type_tag: Option<i64>,
+    ) -> i64 {
+        if let Some(&idx) = self.binding_map.get(name) {
+            return idx;
+        }
+        let (lib, export_sym) = c_library_binding(self.target, name);
+        let real_symbol = if self.target == Target::MacOSAarch64 {
+            format!("_{export_sym}")
+        } else {
+            String::from(export_sym)
+        };
+        let (is_var, fix) = match name {
+            "printf" => (true, 1),
+            "fprintf" | "sprintf" => (true, 2),
+            "snprintf" => (true, 3),
+            _ => (is_variadic, fixed_args),
+        };
+        let idx = self.bindings.len() as i64;
+        self.bindings.push((
+            lib,
+            Binding {
+                is_variadic: is_var,
+                prototyped: true,
+                fixed_args: fix,
+                return_type_tag,
+                param_types,
+                local_name: String::from(name),
+                real_symbol,
+                is_data: false,
+            },
+        ));
+        self.binding_map.insert(String::from(name), idx);
+        idx
+    }
+
+    pub(crate) fn alloc_const_blob(
+        &mut self,
+        bytes: &[u8],
+        align: usize,
+        relocs: &[HirReloc],
+    ) -> i64 {
+        let is_const = relocs.is_empty();
+        let off = self.alloc_data(bytes, align, is_const);
+        self.apply_hir_relocs(off, relocs);
+        off
+    }
+
+    pub(crate) fn apply_hir_relocs(&mut self, base_off: i64, relocs: &[HirReloc]) {
+        for r in relocs {
+            match r {
+                HirReloc::Global {
+                    offset,
+                    target,
+                    addend,
+                } => {
+                    if let Some(goff) = self.global_offsets[target.0 as usize] {
+                        let slot_off = base_off + (*offset as i64);
+                        let target_off = goff + *addend;
+                        let s = slot_off as usize;
+                        if s + 8 <= self.data.len() {
+                            self.data[s..s + 8].copy_from_slice(&(target_off as u64).to_le_bytes());
+                        }
+                        self.data_relocs.push(DataReloc {
+                            data_offset: slot_off as u64,
+                            target_offset: target_off as u64,
+                            target_anchor: goff as u64,
+                            target_sym: self.global_sym_indices[target.0 as usize],
+                        });
+                    }
+                }
+                HirReloc::Bytes {
+                    offset,
+                    bytes,
+                    align,
+                    addend,
+                    mutable,
+                    sub_relocs,
+                } => {
+                    let blob_off = if !mutable && sub_relocs.is_empty() {
+                        let key = (bytes.clone(), *align);
+                        if let Some(&off) = self.const_blob_cache.get(&key) {
+                            off
+                        } else {
+                            let off = self.alloc_data(bytes, *align, true);
+                            self.const_blob_cache.insert(key, off);
+                            off
+                        }
+                    } else {
+                        let off = self.alloc_data(bytes, *align, !mutable && sub_relocs.is_empty());
+                        self.apply_hir_relocs(off, sub_relocs);
+                        off
+                    };
+                    let slot_off = base_off + (*offset as i64);
+                    let target_off = blob_off + *addend;
+                    let s = slot_off as usize;
+                    if s + 8 <= self.data.len() {
+                        self.data[s..s + 8].copy_from_slice(&(target_off as u64).to_le_bytes());
+                    }
+                    self.data_relocs.push(DataReloc {
+                        data_offset: slot_off as u64,
+                        target_offset: target_off as u64,
+                        target_anchor: blob_off as u64,
+                        target_sym: None,
+                    });
+                }
+                HirReloc::Fn { offset, target } => {
+                    if let Some(&pc) = self.fn_ent_pcs.get(target) {
+                        let slot_off = base_off + (*offset as i64);
+                        let s = slot_off as usize;
+                        if s + 8 <= self.data.len() {
+                            self.data[s..s + 8]
+                                .copy_from_slice(&((CODE_BASE + pc) as u64).to_le_bytes());
+                        }
+                        self.code_relocs.push(CodeReloc {
+                            data_offset: slot_off as u64,
+                            target_ent_pc: pc as u64,
+                            addend: 0,
+                        });
+                    }
+                }
+                HirReloc::ExternFn { offset, target } => {
+                    if let Some(&pc) = self.extern_fn_pcs.get(target) {
+                        let slot_off = base_off + *offset as i64;
+                        self.code_relocs.push(CodeReloc {
+                            data_offset: slot_off as u64,
+                            target_ent_pc: pc as u64,
+                            addend: 0,
+                        });
+                    }
+                }
+                HirReloc::Vtable { offset, target } => {
+                    let vt_off = self.vtable_offsets[target.0 as usize];
+                    let slot_off = base_off + (*offset as i64);
+                    let s = slot_off as usize;
+                    if s + 8 <= self.data.len() {
+                        self.data[s..s + 8].copy_from_slice(&(vt_off as u64).to_le_bytes());
+                    }
+                    self.data_relocs.push(DataReloc {
+                        data_offset: slot_off as u64,
+                        target_offset: vt_off as u64,
+                        target_anchor: vt_off as u64,
+                        target_sym: None,
+                    });
+                }
+            }
+        }
+    }
+
+    fn layout_vtables(&mut self) {
+        let vtables = self.hir.vtables.clone();
+        for vt in &vtables {
+            let word_count = 3 + vt.methods.len();
+            let mut bytes = vec![0u8; word_count * 8];
+            // Header: [drop_fn, size, align]
+            bytes[8..16].copy_from_slice(&vt.size.to_le_bytes());
+            bytes[16..24].copy_from_slice(&vt.align.to_le_bytes());
+            let has_relocs = vt.drop_fn.is_some() || vt.methods.iter().any(Option::is_some);
+            let off = self.alloc_data(&bytes, 8, !has_relocs);
+            self.vtable_offsets[vt.id.0 as usize] = off;
+            let mut relocs = Vec::new();
+            if let Some(dfid) = vt.drop_fn {
+                relocs.push(HirReloc::Fn {
+                    offset: 0,
+                    target: dfid,
+                });
+            }
+            for (i, m) in vt.methods.iter().enumerate() {
+                if let Some(fid) = m {
+                    relocs.push(HirReloc::Fn {
+                        offset: (3 + i) * 8,
+                        target: *fid,
+                    });
+                }
+            }
+            if !relocs.is_empty() {
+                self.apply_hir_relocs(off, &relocs);
+            }
+        }
+    }
+
+    fn predeclare_fns(&mut self) {
+        for f in &self.hir.fns {
+            if !self.reachable_fns[f.id.0 as usize] {
+                continue;
+            }
+            let pc = self.alloc_ent_pc();
+            self.fn_ent_pcs.insert(f.id, pc);
+            let param_tys: Vec<TypeId> = f.params.iter().map(|&(_, t)| t).collect();
+            let abi = compute_abi_sig(&self.hir.types, self.target, &param_tys, f.ret);
+            self.fn_abis.insert(f.id, abi);
+
+            let mut sym = make_symbol(f.link_name.clone(), Token::Id as i64);
+            sym.class = Token::Fun as i64;
+            sym.val = pc as i64;
+            sym.defined_here = true;
+            sym.type_ = self.dwarf.object_type(&self.hir.types, f.ret).tag;
+            sym.linkage = if f.is_exported {
+                Linkage::External
+            } else {
+                Linkage::Internal
+            };
+            self.symbols.push(sym);
+            if f.is_exported {
+                self.exports.push(ExportedFunction {
+                    name: f.link_name.clone(),
+                    ent_pc: pc,
+                });
+            }
+        }
+
+        for ef in &self.hir.extern_fns {
+            if !self.reachable_externs[ef.id.0 as usize] {
+                continue;
+            }
+            let abi = compute_abi_sig(&self.hir.types, self.target, &ef.params, ef.ret);
+            self.extern_fn_abis.insert(ef.id, abi);
+            if is_known_libc_fn(self.target, &ef.link_name) || is_known_libm_fn(&ef.link_name) {
+                let bidx =
+                    self.ensure_c_binding_typed(&ef.link_name, &ef.params, ef.ret, ef.is_variadic);
+                self.extern_fn_bindings.insert(ef.id, bidx);
+            } else {
+                let placeholder_pc = self.alloc_ent_pc();
+                let mut sym = make_symbol(ef.link_name.clone(), Token::Id as i64);
+                sym.class = Token::Fun as i64;
+                sym.val = placeholder_pc as i64;
+                sym.defined_here = false;
+                sym.linkage = Linkage::External;
+                sym.type_ = c5_type_tag(&self.hir.types, ef.ret).unwrap_or(Ty::Int as i64);
+                self.symbols.push(sym);
+                self.extern_fn_pcs.insert(ef.id, placeholder_pc);
+                self.extern_function_imports
+                    .push((placeholder_pc, ef.link_name.clone()));
+            }
+        }
+    }
+
+    fn layout_globals(&mut self) {
+        let mut deferred_relocs: Vec<(i64, Vec<HirReloc>)> = Vec::new();
+        for g in &self.hir.globals {
+            let i = g.id.0 as usize;
+            let sz = self.hir.types.size_of(g.ty).max(1) as usize;
+            let al = self.hir.types.align_of(g.ty).max(1) as usize;
+            if g.is_extern {
+                let sym_idx = self.symbols.len() as u32;
+                let mut sym = make_symbol(g.link_name.clone(), Token::Id as i64);
+                sym.class = Token::Glo as i64;
+                sym.data_byte_size = sz as i64;
+                sym.data_align = al as i64;
+                sym.defined_here = false;
+                sym.linkage = Linkage::External;
+                self.symbols.push(sym);
+                self.global_sym_indices[i] = Some(sym_idx);
+                continue;
+            }
+            let (mut bytes, relocs) = match &g.init {
+                HirGlobalInit::Zero => (vec![0u8; sz], Vec::new()),
+                HirGlobalInit::Bytes { bytes, relocs } => {
+                    let mut b = bytes.clone();
+                    if b.len() < sz {
+                        b.resize(sz, 0);
+                    }
+                    (b, relocs.clone())
+                }
+            };
+            if bytes.is_empty() {
+                bytes.push(0);
+            }
+            if g.is_thread_local {
+                let cur = self.tls_data.len();
+                let aligned = cur.next_multiple_of(al);
+                self.tls_data.resize(aligned, 0);
+                let off = self.tls_data.len() as i64;
+                self.tls_data.extend_from_slice(&bytes);
+                self.tls_init_size = self.tls_data.len();
+                self.tls_align = self.tls_align.max(al);
+                self.global_offsets[i] = Some(off);
+                self.global_is_tls[i] = true;
+            } else {
+                let is_const =
+                    !g.is_mut && relocs.is_empty() && !self.hir.types.has_interior_mutability(g.ty);
+                let off = self.alloc_data(&bytes, al, is_const);
+                self.global_offsets[i] = Some(off);
+                if !relocs.is_empty() {
+                    deferred_relocs.push((off, relocs));
+                }
+            }
+            let off = self.global_offsets[i].unwrap_or(0);
+            let sym_idx = self.symbols.len() as u32;
+            let mut sym = make_symbol(g.name.clone(), Token::Id as i64);
+            sym.asm_name = Some(g.link_name.clone());
+            sym.binding.decl_file = g.file.0;
+            if let Some(lm) = self.line_maps.get(g.file.0 as usize) {
+                sym.binding.decl_line = lm.line_col(g.span.start).line as usize;
+            }
+            sym.class = Token::Glo as i64;
+            sym.val = off;
+            self.dwarf
+                .object_type(&self.hir.types, g.ty)
+                .apply_to_symbol(&mut sym);
+            sym.data_byte_size = sz as i64;
+            sym.data_align = al as i64;
+            sym.defined_here = true;
+            sym.has_initializer = true;
+            sym.is_thread_local = g.is_thread_local;
+            sym.linkage = if g.is_exported {
+                Linkage::External
+            } else {
+                Linkage::Internal
+            };
+            self.symbols.push(sym);
+            self.global_sym_indices[i] = Some(sym_idx);
+            if g.is_exported {
+                self.exported_objects.push(g.link_name.clone());
+            }
+        }
+        for (off, relocs) in deferred_relocs {
+            self.apply_hir_relocs(off, &relocs);
+        }
+    }
+
+    pub(crate) fn get_or_declare_eq_helper(&mut self, ty: TypeId) -> usize {
+        if let Some(&pc) = self.eq_helper_pcs.get(&ty) {
+            return pc;
+        }
+        let pc = self.alloc_ent_pc();
+        let name = format!("__rust_eq_ty_{}", ty.0);
+        let mut sym = make_symbol(name, Token::Id as i64);
+        sym.class = Token::Fun as i64;
+        sym.val = pc as i64;
+        sym.defined_here = true;
+        sym.linkage = Linkage::Internal;
+        self.symbols.push(sym);
+        self.eq_helper_pcs.insert(ty, pc);
+        self.pending_eq_helpers.push((ty, pc));
+        pc
+    }
+
+    fn lower_all_fns(&mut self) {
+        for f in &self.hir.fns {
+            if !self.reachable_fns[f.id.0 as usize] {
+                continue;
+            }
+            let mut ssa = expr::lower_fn(self, f);
+            ssa.is_inline = f.is_inline;
+            ssa.is_always_inline = f.is_always_inline;
+            ssa.is_noinline = f.is_noinline;
+            ssa.is_internal = !f.is_exported;
+            self.ssa_funcs.push(ssa);
+        }
+        while let Some((ty, pc)) = self.pending_eq_helpers.pop() {
+            let mut ssa = cmp::lower_eq_helper(self, ty, pc);
+            ssa.is_internal = true;
+            self.ssa_funcs.push(ssa);
+        }
+    }
+
+    fn emit_entry_wrapper(&mut self) {
+        if self.test_mode {
+            self.emit_test_runner();
+            return;
+        }
+        let Some(entry_fid) = self.hir.entry_fn else {
+            return;
+        };
+        let entry_f = &self.hir.fns[entry_fid.0 as usize];
+        let target_pc = self.fn_ent_pcs[&entry_fid];
+        let abi = self.fn_abis[&entry_fid].clone();
+
+        // If user already exported `main` via `#[no_mangle]`, point directly at it.
+        if entry_f.link_name == "main" {
+            self.entry_pc = target_pc;
+            return;
+        }
+
+        let wrapper_pc = self.alloc_ent_pc();
+        self.entry_pc = wrapper_pc;
+        let mut sym = make_symbol(String::from("main"), Token::Id as i64);
+        sym.class = Token::Fun as i64;
+        sym.val = wrapper_pc as i64;
+        sym.defined_here = true;
+        sym.linkage = Linkage::External;
+        self.symbols.push(sym);
+
+        let mut b = SsaBuilder::new(wrapper_pc, 2, false);
+        b.set_name(String::from("main"));
+        let mut widths = ArgWidths::default();
+        widths.set(0, 4);
+        widths.set(1, 8);
+        b.set_param_widths(widths);
+        b.set_ret_type_tag(Ty::Int as i64, self.target);
+        self.emit_capture_argc_argv(&mut b);
+
+        let mut call_args = Vec::new();
+        let mut call_widths = ArgWidths::default();
+        let mut ret_slot: Option<i64> = None;
+        if abi.ret_abi.is_out_ptr() {
+            let sz = self.hir.types.size_of(entry_f.ret).max(1) as i64;
+            let al = self.hir.types.align_of(entry_f.ret).max(1) as i64;
+            let slot = b.alloc_synthetic_struct(sz, al);
+            call_args.push(b.local_addr(slot));
+            call_widths.set(0, 8);
+            ret_slot = Some(slot);
+        }
+        let fixed_count = call_args.len();
+        let call_v = b.call(
+            target_pc,
+            call_args,
+            fixed_count,
+            abi.ret_is_fp,
+            abi.fp_mask,
+            CallConv::Target,
+        );
+        b.set_call_arg_widths(call_v, call_widths);
+        if let Some(desc) = abi.ret_abi.agg_desc() {
+            let sz = self.hir.types.size_of(entry_f.ret).max(1) as i64;
+            let al = self.hir.types.align_of(entry_f.ret).max(1) as i64;
+            let slot = b.alloc_synthetic_struct(sz, al);
+            let idx = b.intern_agg_desc(desc.clone());
+            b.set_call_ret_agg(call_v, idx, slot);
+            ret_slot = Some(slot);
+        }
+        let exit_code = if self.hir.types.is_int(entry_f.ret) {
+            call_v
+        } else if let TypeKind::Enum(et) = self.hir.types.get(entry_f.ret).clone()
+            && et.variants.len() == 2
+            && et.variants[0].name == "Ok"
+            && et.variants[1].name == "Err"
+        {
+            let tag_val = if !et.has_payload {
+                call_v
+            } else if let Some(slot) = ret_slot {
+                let addr = b.local_addr(slot);
+                b.load(addr, load_kind_for(&self.hir.types, et.tag_ty))
+            } else {
+                call_v
+            };
+            let ok_disc = b.imm(et.variants[0].discriminant as i64);
+            b.binop(BinOp::Ne, tag_val, ok_disc)
+        } else {
+            b.imm(0)
+        };
+        b.return_(exit_code);
+        b.place_region_members();
+        b.set_end_pc(wrapper_pc + 1);
+        self.ssa_funcs.push(b.finish());
+    }
+
+    fn emit_capture_argc_argv(&self, b: &mut SsaBuilder) {
+        let mut argc_off = None;
+        let mut argv_off = None;
+        for (i, g) in self.hir.globals.iter().enumerate() {
+            if g.link_name == "__badc_rs_argc" {
+                argc_off = self.global_offsets[i];
+            } else if g.link_name == "__badc_rs_argv" {
+                argv_off = self.global_offsets[i];
+            }
+        }
+        if let Some(off) = argc_off {
+            let p0 = b.param_ref(0, LoadKind::I32);
+            let addr = b.imm_data(off);
+            b.store(addr, p0, StoreKind::I32);
+        }
+        if let Some(off) = argv_off {
+            let p1 = b.param_ref(1, LoadKind::I64);
+            let addr = b.imm_data(off);
+            b.store(addr, p1, StoreKind::I64);
+        }
+    }
+
+    fn emit_test_runner(&mut self) {
+        let wrapper_pc = self.alloc_ent_pc();
+        self.entry_pc = wrapper_pc;
+        let mut sym = make_symbol(String::from("main"), Token::Id as i64);
+        sym.class = Token::Fun as i64;
+        sym.val = wrapper_pc as i64;
+        sym.defined_here = true;
+        sym.linkage = Linkage::External;
+        self.symbols.push(sym);
+
+        let printf_bind = self.ensure_c_binding("printf");
+        let fflush_bind = self.ensure_c_binding("fflush");
+
+        let tests: Vec<(String, FnId, bool, bool)> = self
+            .hir
+            .tests
+            .iter()
+            .map(|t| (t.name.clone(), t.fn_id, t.should_panic, t.ignored))
+            .collect();
+
+        let use_fork = !self.target.is_windows() && tests.iter().any(|t| t.2 && !t.3);
+        let fork_binds = if use_fork {
+            Some((
+                self.ensure_c_binding("fork"),
+                self.ensure_c_binding("waitpid"),
+                self.ensure_c_binding("_exit"),
+            ))
+        } else {
+            None
+        };
+
+        let mut b = SsaBuilder::new(wrapper_pc, 2, false);
+        b.set_name(String::from("main"));
+        let mut widths = ArgWidths::default();
+        widths.set(0, 4);
+        widths.set(1, 8);
+        b.set_param_widths(widths);
+        b.set_ret_type_tag(Ty::Int as i64, self.target);
+        self.emit_capture_argc_argv(&mut b);
+
+        let ok_fmt = self.intern_bytes(b"test %s ... ok\n", true);
+        let ok_panic_fmt = self.intern_bytes(b"test %s - should panic ... ok\n", true);
+        let ign_fmt = self.intern_bytes(b"test %s ... ignored\n", true);
+        let fail_fmt = self.intern_bytes(b"test %s ... FAILED\n", true);
+        let fail_panic_fmt = self.intern_bytes(b"test %s - should panic ... FAILED\n", true);
+        let sum_fmt = self.intern_bytes(b"test result: ok. %lld passed\n", true);
+
+        let emit_print_and_flush = |b: &mut SsaBuilder, fmt_off: i64, name_off: i64| {
+            let f_ptr = b.imm_data(fmt_off);
+            let n_ptr = b.imm_data(name_off);
+            let mut w = ArgWidths::default();
+            w.set(0, 8);
+            w.set(1, 8);
+            let c = b.call_ext(printf_bind, vec![f_ptr, n_ptr], FpMask::EMPTY, false);
+            b.set_call_arg_widths(c, w);
+            b.set_call_variadic(c, 1);
+            let zero = b.imm(0);
+            let mut fw = ArgWidths::default();
+            fw.set(0, 8);
+            let cf = b.call_ext(fflush_bind, vec![zero], FpMask::EMPTY, false);
+            b.set_call_arg_widths(cf, fw);
+        };
+
+        let mut passed: i64 = 0;
+
+        for (tname, fid, should_panic, ignored) in tests {
+            let name_off = self.intern_bytes(tname.as_bytes(), true);
+            if ignored {
+                emit_print_and_flush(&mut b, ign_fmt, name_off);
+                continue;
+            }
+            passed += 1;
+
+            let tpc = self.fn_ent_pcs[&fid];
+            let abi = self.fn_abis[&fid].clone();
+            let ret_ty = self
+                .hir
+                .fns
+                .iter()
+                .find(|f| f.id == fid)
+                .map(|f| f.ret)
+                .unwrap_or(TY_UNIT);
+            let emit_test_call = |b: &mut SsaBuilder| -> Option<ValueId> {
+                let mut call_args = Vec::new();
+                let mut call_widths = ArgWidths::default();
+                let mut ret_slot: Option<i64> = None;
+                if abi.ret_abi.is_out_ptr() {
+                    let sz = self.hir.types.size_of(ret_ty).max(1) as i64;
+                    let al = self.hir.types.align_of(ret_ty).max(1) as i64;
+                    let slot = b.alloc_synthetic_struct(sz, al);
+                    call_args.push(b.local_addr(slot));
+                    call_widths.set(0, 8);
+                    ret_slot = Some(slot);
+                }
+                let fixed_count = call_args.len();
+                let call_v = b.call(
+                    tpc,
+                    call_args,
+                    fixed_count,
+                    abi.ret_is_fp,
+                    abi.fp_mask,
+                    CallConv::Target,
+                );
+                b.set_call_arg_widths(call_v, call_widths);
+                if let Some(desc) = abi.ret_abi.agg_desc() {
+                    let sz = self.hir.types.size_of(ret_ty).max(1) as i64;
+                    let al = self.hir.types.align_of(ret_ty).max(1) as i64;
+                    let slot = b.alloc_synthetic_struct(sz, al);
+                    let idx = b.intern_agg_desc(desc.clone());
+                    b.set_call_ret_agg(call_v, idx, slot);
+                    ret_slot = Some(slot);
+                }
+                if let TypeKind::Enum(et) = self.hir.types.get(ret_ty).clone()
+                    && et.variants.len() == 2
+                    && et.variants[0].name == "Ok"
+                    && et.variants[1].name == "Err"
+                {
+                    let tag_val = if !et.has_payload {
+                        call_v
+                    } else if let Some(slot) = ret_slot {
+                        let addr = b.local_addr(slot);
+                        b.load(addr, load_kind_for(&self.hir.types, et.tag_ty))
+                    } else {
+                        call_v
+                    };
+                    let ok_disc = b.imm(et.variants[0].discriminant as i64);
+                    Some(b.binop(BinOp::Ne, tag_val, ok_disc))
+                } else {
+                    None
+                }
+            };
+
+            if should_panic && let Some((fork_bind, waitpid_bind, exit_bind)) = fork_binds {
+                let zero = b.imm(0);
+                let mut fw = ArgWidths::default();
+                fw.set(0, 8);
+                let cf = b.call_ext(fflush_bind, vec![zero], FpMask::EMPTY, false);
+                b.set_call_arg_widths(cf, fw);
+
+                let pid = b.call_ext(fork_bind, Vec::new(), FpMask::EMPTY, false);
+                let is_child = b.binop_imm(BinOp::Eq, pid, 0);
+                let bb_child = b.new_block();
+                let bb_parent = b.new_block();
+                let bb_ok = b.new_block();
+                let bb_fail = b.new_block();
+                let bb_next = b.new_block();
+                b.branch_nonzero(is_child, bb_child, bb_parent);
+
+                b.switch_to(bb_child);
+                let _ = emit_test_call(&mut b);
+                let z0 = b.imm(0);
+                let mut ew = ArgWidths::default();
+                ew.set(0, 4);
+                let ce = b.call_ext(exit_bind, vec![z0], FpMask::EMPTY, false);
+                b.set_call_arg_widths(ce, ew);
+                let r0 = b.imm(0);
+                b.return_(r0);
+
+                b.switch_to(bb_parent);
+                let status_slot = b.alloc_synthetic_local();
+                let sz0 = b.imm(0);
+                b.store_local(status_slot, sz0, StoreKind::I32);
+                let st_addr = b.local_addr(status_slot);
+                let opt0 = b.imm(0);
+                let mut ww = ArgWidths::default();
+                ww.set(0, 4);
+                ww.set(1, 8);
+                ww.set(2, 4);
+                let cw = b.call_ext(waitpid_bind, vec![pid, st_addr, opt0], FpMask::EMPTY, false);
+                b.set_call_arg_widths(cw, ww);
+                let status = b.load_local(status_slot, LoadKind::I32);
+                let did_panic = b.binop_imm(BinOp::Ne, status, 0);
+                b.branch_nonzero(did_panic, bb_ok, bb_fail);
+
+                b.switch_to(bb_fail);
+                emit_print_and_flush(&mut b, fail_panic_fmt, name_off);
+                let one = b.imm(1);
+                b.return_(one);
+
+                b.switch_to(bb_ok);
+                emit_print_and_flush(&mut b, ok_panic_fmt, name_off);
+                b.jmp(bb_next);
+
+                b.switch_to(bb_next);
+                continue;
+            }
+
+            if let Some(is_err) = emit_test_call(&mut b) {
+                let bb_fail = b.new_block();
+                let bb_ok = b.new_block();
+                b.branch_nonzero(is_err, bb_fail, bb_ok);
+
+                b.switch_to(bb_fail);
+                emit_print_and_flush(&mut b, fail_fmt, name_off);
+                let one = b.imm(1);
+                b.return_(one);
+
+                b.switch_to(bb_ok);
+            }
+            emit_print_and_flush(&mut b, ok_fmt, name_off);
+        }
+
+        let tot_v = b.imm(passed);
+        let s_ptr = b.imm_data(sum_fmt);
+        let mut sw = ArgWidths::default();
+        sw.set(0, 8);
+        sw.set(1, 8);
+        let cs = b.call_ext(printf_bind, vec![s_ptr, tot_v], FpMask::EMPTY, false);
+        b.set_call_arg_widths(cs, sw);
+        b.set_call_variadic(cs, 1);
+
+        let z = b.imm(0);
+        b.return_(z);
+        b.place_region_members();
+        b.set_end_pc(wrapper_pc + 1);
+        self.ssa_funcs.push(b.finish());
+    }
+
+    fn finish(self) -> Program {
+        let mut dylib_groups: Vec<(&'static str, &'static str, Vec<Binding>)> = Vec::new();
+        for (lib, binding) in self.bindings {
+            let (name, path) = lib.name_and_path(self.target);
+            if let Some(group) = dylib_groups.iter_mut().find(|g| g.1 == path) {
+                group.2.push(binding);
+            } else {
+                dylib_groups.push((name, path, vec![binding]));
+            }
+        }
+        let dylibs: Vec<DylibSpec> = dylib_groups
+            .into_iter()
+            .map(|(name, path, bindings)| DylibSpec {
+                name: String::from(name),
+                path: String::from(path),
+                bindings,
+                own_header: false,
+            })
+            .collect();
+
+        let mut default_libs: Vec<String> = Vec::new();
+        for ef in &self.hir.extern_fns {
+            if !self.reachable_externs[ef.id.0 as usize] {
+                continue;
+            }
+            if let Some(lib) = ef.link_lib.as_deref()
+                && !lib.is_empty()
+                && !lib.eq_ignore_ascii_case("c")
+                && !default_libs.iter().any(|l| l == lib)
+            {
+                default_libs.push(String::from(lib));
+            }
+        }
+
+        let source_files: Vec<String> = if self.hir.debug_sources.is_empty() {
+            vec![String::from("<rust>")]
+        } else {
+            self.hir
+                .debug_sources
+                .iter()
+                .map(|(n, _)| n.clone())
+                .collect()
+        };
+        let source_path = source_files.first().cloned().unwrap_or_default();
+        let entry_name = if self.entry_pc != 0 {
+            Some(String::from("main"))
+        } else {
+            None
+        };
+
+        Program {
+            target: self.target,
+            data: self.data,
+            file_asm: Vec::new(),
+            asm_weak_names: Vec::new(),
+            asm_global_names: Vec::new(),
+            asm_visibility: Vec::new(),
+            variant_pcs: Vec::new(),
+            asm_unit: false,
+            asm_file_names: Vec::new(),
+            asm_idents: Vec::new(),
+            data_align: self.data_align,
+            image_align_error: None,
+            data_ro_len: 0,
+            data_relro_len: 0,
+            zero_fill_len: 0,
+            data_object_starts: self.data_object_starts,
+            const_data_ranges: self.const_data_ranges,
+            data_pad_ranges: self.data_pad_ranges,
+            data_align_marks: self.data_align_marks,
+            entry_pc: self.entry_pc,
+            warnings: Vec::new(),
+            diag_control: Default::default(),
+            notes: Vec::new(),
+            tls_data: self.tls_data,
+            tls_init_size: self.tls_init_size,
+            tls_zero_fill_len: 0,
+            tls_align: self.tls_align,
+            data_relocs: self.data_relocs,
+            extern_data_relocs: Vec::new(),
+            code_relocs: self.code_relocs,
+            sys_trampolines: Vec::new(),
+            bind_trampoline_slots: false,
+            weak_refs_by_name: false,
+            interposable_refs: false,
+            no_plt_calls: false,
+            fp_contract_fast: false,
+            tls_data_relocs: self.tls_data_relocs,
+            tls_extern_data_relocs: Vec::new(),
+            tls_code_relocs: Vec::new(),
+            exports: self.exports,
+            exported_objects: self.exported_objects,
+            dylibs,
+            dllmain_pc: None,
+            source_files,
+            source_path,
+            variables: self.variables,
+            structs: self.dwarf.structs,
+            typedefs: self.dwarf.typedefs,
+            prototypes: Vec::new(),
+            enums: self.dwarf.enums,
+            entry_name,
+            entry_pragma: None,
+            default_libs,
+            linker_directives: Vec::new(),
+            auto_includes: Vec::new(),
+            freestanding: false,
+            x86_features: crate::c5::X86Features::NONE,
+            no_fp_regs: false,
+            strlen_folds: false,
+            subsystem: None,
+            finished_functions: Vec::new(),
+            symbols: self.symbols,
+            synthetic_ssa_funcs: Vec::new(),
+            user_ssa_funcs: self.ssa_funcs,
+            extern_function_imports: self.extern_function_imports,
+            init_funcs: Vec::new(),
+            function_aliases: Vec::new(),
+        }
+    }
+}
+
+fn make_symbol(name: String, token: i64) -> Symbol {
+    Symbol {
+        name,
+        token,
+        ..Symbol::default()
+    }
+}
+
+pub(crate) fn compute_abi_sig(
+    types: &TypeTable,
+    target: Target,
+    param_tys: &[TypeId],
+    ret_ty: TypeId,
+) -> AbiSig {
+    let mut params = Vec::new();
+    let mut param_agg_descs = Vec::new();
+    let mut fp_mask = FpMask::EMPTY;
+    let mut widths = ArgWidths::default();
+
+    let mut push = |is_fp: bool,
+                    is_f32: bool,
+                    load: LoadKind,
+                    store: StoreKind,
+                    bytes: u32,
+                    agg_desc: Option<AggDesc>| {
+        let idx = params.len();
+        if is_fp {
+            fp_mask.set(idx);
+        }
+        widths.set(idx, bytes);
+        params.push(AbiParam {
+            is_fp,
+            is_f32,
+            load,
+            store,
+        });
+        param_agg_descs.push(agg_desc);
+    };
+
+    let ret_abi = rust_return_abi(types, target, ret_ty);
+    if ret_abi.is_out_ptr() {
+        push(false, false, LoadKind::I64, StoreKind::I64, 8, None);
+    }
+    for &pty in param_tys {
+        if types.is_zero_sized(pty) {
+            continue;
+        }
+        if types.is_aggregate(pty) {
+            let desc = rust_param_agg_desc(types, target, pty);
+            push(false, false, LoadKind::I64, StoreKind::I64, 8, desc);
+        } else if let Some(fk) = types.float_kind(pty) {
+            let is_f32 = fk == FloatKind::F32;
+            let load = if is_f32 { LoadKind::F32 } else { LoadKind::F64 };
+            let store = if is_f32 {
+                StoreKind::F32
+            } else {
+                StoreKind::F64
+            };
+            push(true, is_f32, load, store, fk.bytes() as u32, None);
+        } else {
+            let lk = load_kind_for(types, pty);
+            let sk = store_kind_for(types, pty);
+            push(false, false, lk, sk, lk.bytes() as u32, None);
+        }
+    }
+
+    let (ret_is_fp, ret_c5_tag) =
+        if types.is_zero_sized(ret_ty) || !matches!(ret_abi, RustReturnAbi::Scalar) {
+            (false, None)
+        } else if let Some(fk) = types.float_kind(ret_ty) {
+            if fk == FloatKind::F32 {
+                (true, Some(Ty::Float as i64))
+            } else {
+                (true, Some(Ty::Double as i64))
+            }
+        } else {
+            (false, c5_type_tag(types, ret_ty))
+        };
+
+    AbiSig {
+        params,
+        param_agg_descs,
+        fp_mask,
+        widths,
+        ret_abi,
+        ret_is_fp,
+        ret_c5_tag,
+    }
+}
+
+pub(crate) fn load_kind_for(types: &TypeTable, ty: TypeId) -> LoadKind {
+    match types.get(ty) {
+        TypeKind::Bool => LoadKind::U8,
+        TypeKind::Char => LoadKind::U32,
+        TypeKind::Enum(e) => load_kind_for(types, e.tag_ty),
+        TypeKind::Int(k) => match k {
+            IntKind::I8 => LoadKind::I8,
+            IntKind::U8 => LoadKind::U8,
+            IntKind::I16 => LoadKind::I16,
+            IntKind::U16 => LoadKind::U16,
+            IntKind::I32 => LoadKind::I32,
+            IntKind::U32 => LoadKind::U32,
+            _ => LoadKind::I64,
+        },
+        TypeKind::Float(FloatKind::F32) => LoadKind::F32,
+        TypeKind::Float(FloatKind::F64) => LoadKind::F64,
+        _ => LoadKind::I64,
+    }
+}
+
+pub(crate) fn store_kind_for(types: &TypeTable, ty: TypeId) -> StoreKind {
+    match types.get(ty) {
+        TypeKind::Bool => StoreKind::I8,
+        TypeKind::Char => StoreKind::I32,
+        TypeKind::Enum(e) => store_kind_for(types, e.tag_ty),
+        TypeKind::Int(k) => match k.bits() {
+            8 => StoreKind::I8,
+            16 => StoreKind::I16,
+            32 => StoreKind::I32,
+            _ => StoreKind::I64,
+        },
+        TypeKind::Float(FloatKind::F32) => StoreKind::F32,
+        TypeKind::Float(FloatKind::F64) => StoreKind::F64,
+        _ => StoreKind::I64,
+    }
+}
+
+pub(crate) fn c5_type_tag(types: &TypeTable, ty: TypeId) -> Option<i64> {
+    match types.get(ty) {
+        TypeKind::Unit | TypeKind::Never => None,
+        TypeKind::Bool => Some((Ty::Char as i64) | UNSIGNED_BIT),
+        TypeKind::Char => Some((Ty::Int as i64) | UNSIGNED_BIT),
+        TypeKind::Enum(e) if !e.has_payload => c5_type_tag(types, e.tag_ty),
+        TypeKind::Int(k) => match k {
+            IntKind::I8 => Some(Ty::Char as i64),
+            IntKind::U8 => Some((Ty::Char as i64) | UNSIGNED_BIT),
+            IntKind::I16 => Some(Ty::Short as i64),
+            IntKind::U16 => Some((Ty::Short as i64) | UNSIGNED_BIT),
+            IntKind::I32 => Some(Ty::Int as i64),
+            IntKind::U32 => Some((Ty::Int as i64) | UNSIGNED_BIT),
+            IntKind::I64 | IntKind::Isize => Some(Ty::LongLong as i64),
+            IntKind::U64 | IntKind::Usize => Some((Ty::LongLong as i64) | UNSIGNED_BIT),
+            IntKind::I128 | IntKind::U128 => None,
+        },
+        TypeKind::Float(FloatKind::F32) => Some(Ty::Float as i64),
+        TypeKind::Float(FloatKind::F64) => Some(Ty::Double as i64),
+        TypeKind::Ptr { .. } | TypeKind::Ref { .. } | TypeKind::FnPtr(_)
+            if !types.is_fat_ptr(ty) =>
+        {
+            Some((Ty::LongLong as i64) | UNSIGNED_BIT)
+        }
+        _ => None,
+    }
+}
+
+fn c_library_binding(target: Target, name: &str) -> (CLibrary, &str) {
+    if !is_known_libm_fn(name) {
+        return (CLibrary::C, name);
+    }
+    match target {
+        Target::MacOSAarch64 => (CLibrary::C, name),
+        Target::LinuxX64 | Target::LinuxAarch64 => (CLibrary::Math, name),
+        Target::WindowsX64 | Target::WindowsAarch64 => match name {
+            "acos" | "asin" | "atan" | "atan2" | "ceil" | "cos" | "cosh" | "exp" | "fabs"
+            | "floor" | "fmod" | "ldexp" | "log" | "log10" | "modf" | "sin" | "sinh" | "sqrt"
+            | "tan" | "tanh" => (CLibrary::C, name),
+            _ => (CLibrary::Math, name),
+        },
+    }
+}
+
+fn is_known_libm_fn(name: &str) -> bool {
+    matches!(
+        name,
+        "sin"
+            | "cos"
+            | "tan"
+            | "asin"
+            | "acos"
+            | "atan"
+            | "atan2"
+            | "sinh"
+            | "cosh"
+            | "tanh"
+            | "exp"
+            | "exp2"
+            | "log"
+            | "log2"
+            | "log10"
+            | "pow"
+            | "sqrt"
+            | "fabs"
+            | "floor"
+            | "ceil"
+            | "round"
+            | "trunc"
+            | "fmod"
+            | "hypot"
+            | "fma"
+            | "sinf"
+            | "cosf"
+            | "tanf"
+            | "expf"
+            | "logf"
+            | "powf"
+            | "sqrtf"
+            | "fabsf"
+            | "floorf"
+            | "ceilf"
+            | "roundf"
+            | "truncf"
+            | "fmodf"
+    )
+}
+
+fn is_known_libc_fn(target: Target, name: &str) -> bool {
+    let is_c_std = matches!(
+        name,
+        "malloc"
+            | "calloc"
+            | "realloc"
+            | "free"
+            | "memcpy"
+            | "memmove"
+            | "memset"
+            | "memcmp"
+            | "memchr"
+            | "strlen"
+            | "strcmp"
+            | "printf"
+            | "fprintf"
+            | "snprintf"
+            | "sprintf"
+            | "puts"
+            | "putchar"
+            | "fflush"
+            | "fopen"
+            | "fclose"
+            | "fread"
+            | "fwrite"
+            | "fseek"
+            | "ftell"
+            | "exit"
+            | "_exit"
+            | "abort"
+            | "getenv"
+            | "time"
+            | "clock"
+            | "rand"
+            | "srand"
+            | "strtod"
+            | "strtof"
+            | "strtol"
+            | "strtoul"
+            | "remove"
+            | "system"
+    );
+    if is_c_std {
+        return true;
+    }
+    if !target.is_windows() {
+        return matches!(
+            name,
+            "open"
+                | "close"
+                | "read"
+                | "write"
+                | "lseek"
+                | "isatty"
+                | "unlink"
+                | "setenv"
+                | "unsetenv"
+                | "getcwd"
+                | "access"
+                | "mkdir"
+                | "getpid"
+                | "usleep"
+        );
+    }
+    false
+}
+
+fn compute_reachability(hir: &HirProgram, test_mode: bool) -> (Vec<bool>, Vec<bool>) {
+    let mut reach_fn = vec![false; hir.fns.len()];
+    let mut reach_ext = vec![false; hir.extern_fns.len()];
+    let mut reach_glo = vec![false; hir.globals.len()];
+    let mut fn_queue: Vec<FnId> = Vec::new();
+    let mut glo_queue: Vec<GlobalId> = Vec::new();
+
+    let is_builtin_file = |fid: crate::rust::FileId| -> bool {
+        hir.debug_sources
+            .get(fid.0 as usize)
+            .is_some_and(|(name, _)| name == "<core>" || name == "<std>")
+    };
+
+    let mark_fn = |fid: FnId, rf: &mut [bool], q: &mut Vec<FnId>| {
+        let idx = fid.0 as usize;
+        if idx < rf.len() && !rf[idx] {
+            rf[idx] = true;
+            q.push(fid);
+        }
+    };
+    let mark_glo = |gid: GlobalId, rg: &mut [bool], q: &mut Vec<GlobalId>| {
+        let idx = gid.0 as usize;
+        if idx < rg.len() && !rg[idx] {
+            rg[idx] = true;
+            q.push(gid);
+        }
+    };
+
+    if let Some(ef) = hir.entry_fn {
+        mark_fn(ef, &mut reach_fn, &mut fn_queue);
+    }
+    if test_mode {
+        for t in &hir.tests {
+            mark_fn(t.fn_id, &mut reach_fn, &mut fn_queue);
+        }
+    }
+    let is_lib = hir.entry_fn.is_none() && !test_mode;
+    for f in &hir.fns {
+        if f.is_exported || (is_lib && !is_builtin_file(f.file)) {
+            mark_fn(f.id, &mut reach_fn, &mut fn_queue);
+        }
+    }
+    for vt in &hir.vtables {
+        if let Some(df) = vt.drop_fn {
+            mark_fn(df, &mut reach_fn, &mut fn_queue);
+        }
+        for fid in vt.methods.iter().flatten() {
+            mark_fn(*fid, &mut reach_fn, &mut fn_queue);
+        }
+    }
+    for g in &hir.globals {
+        if g.is_exported || !is_builtin_file(g.file) {
+            mark_glo(g.id, &mut reach_glo, &mut glo_queue);
+        }
+    }
+
+    fn visit_relocs(
+        relocs: &[HirReloc],
+        reach_fn: &mut [bool],
+        reach_ext: &mut [bool],
+        reach_glo: &mut [bool],
+        fn_q: &mut Vec<FnId>,
+        glo_q: &mut Vec<GlobalId>,
+    ) {
+        for r in relocs {
+            match r {
+                HirReloc::Fn { target, .. } => {
+                    let i = target.0 as usize;
+                    if i < reach_fn.len() && !reach_fn[i] {
+                        reach_fn[i] = true;
+                        fn_q.push(*target);
+                    }
+                }
+                HirReloc::ExternFn { target, .. } => {
+                    let i = target.0 as usize;
+                    if i < reach_ext.len() {
+                        reach_ext[i] = true;
+                    }
+                }
+                HirReloc::Global { target, .. } => {
+                    let i = target.0 as usize;
+                    if i < reach_glo.len() && !reach_glo[i] {
+                        reach_glo[i] = true;
+                        glo_q.push(*target);
+                    }
+                }
+                HirReloc::Bytes { sub_relocs, .. } => {
+                    visit_relocs(sub_relocs, reach_fn, reach_ext, reach_glo, fn_q, glo_q);
+                }
+                HirReloc::Vtable { .. } => {}
+            }
+        }
+    }
+
+    fn visit_block(
+        blk: &crate::rust::hir::HirBlock,
+        rf: &mut [bool],
+        re: &mut [bool],
+        rg: &mut [bool],
+        fq: &mut Vec<FnId>,
+        gq: &mut Vec<GlobalId>,
+    ) {
+        for st in &blk.stmts {
+            match st {
+                crate::rust::hir::HirStmt::Let { init, .. } => {
+                    if let Some(e) = init {
+                        visit_expr(e, rf, re, rg, fq, gq);
+                    }
+                }
+                crate::rust::hir::HirStmt::Expr { expr, .. } => {
+                    visit_expr(expr, rf, re, rg, fq, gq);
+                }
+            }
+        }
+        if let Some(t) = &blk.tail {
+            visit_expr(t, rf, re, rg, fq, gq);
+        }
+    }
+
+    fn visit_expr(
+        e: &crate::rust::hir::HirExpr,
+        rf: &mut [bool],
+        re: &mut [bool],
+        rg: &mut [bool],
+        fq: &mut Vec<FnId>,
+        gq: &mut Vec<GlobalId>,
+    ) {
+        use crate::rust::hir::HirExprKind;
+        match &e.kind {
+            HirExprKind::FnRef(fid) => {
+                let i = fid.0 as usize;
+                if i < rf.len() && !rf[i] {
+                    rf[i] = true;
+                    fq.push(*fid);
+                }
+            }
+            HirExprKind::ExternFnRef(eid) => {
+                let i = eid.0 as usize;
+                if i < re.len() {
+                    re[i] = true;
+                }
+            }
+            HirExprKind::Global(gid) => {
+                let i = gid.0 as usize;
+                if i < rg.len() && !rg[i] {
+                    rg[i] = true;
+                    gq.push(*gid);
+                }
+            }
+            HirExprKind::ConstBytes { relocs, .. } => {
+                visit_relocs(relocs, rf, re, rg, fq, gq);
+            }
+            HirExprKind::Block { block, .. } | HirExprKind::Loop { body: block, .. } => {
+                visit_block(block, rf, re, rg, fq, gq);
+            }
+            HirExprKind::If {
+                cond,
+                then_blk,
+                else_expr,
+            } => {
+                visit_expr(cond, rf, re, rg, fq, gq);
+                visit_block(then_blk, rf, re, rg, fq, gq);
+                if let Some(ee) = else_expr {
+                    visit_expr(ee, rf, re, rg, fq, gq);
+                }
+            }
+            HirExprKind::Match { scrutinee, arms } => {
+                visit_expr(scrutinee, rf, re, rg, fq, gq);
+                for a in arms {
+                    if let Some(g) = &a.guard {
+                        visit_expr(g, rf, re, rg, fq, gq);
+                    }
+                    visit_expr(&a.body, rf, re, rg, fq, gq);
+                }
+            }
+            HirExprKind::Break { value, .. } | HirExprKind::Return { value } => {
+                if let Some(v) = value {
+                    visit_expr(v, rf, re, rg, fq, gq);
+                }
+            }
+            HirExprKind::Unary { expr, .. }
+            | HirExprKind::Cast { expr }
+            | HirExprKind::UnsizeToDyn { expr, .. }
+            | HirExprKind::Transmute(expr)
+            | HirExprKind::UnionInit { value: expr, .. }
+            | HirExprKind::ArrayRepeat { value: expr, .. }
+            | HirExprKind::Field { base: expr, .. }
+            | HirExprKind::UnionField { base: expr, .. }
+            | HirExprKind::ArrayToSlice {
+                array_ptr: expr, ..
+            }
+            | HirExprKind::DropBoxDyn(expr)
+            | HirExprKind::SliceLen(expr)
+            | HirExprKind::SlicePtr(expr) => visit_expr(expr, rf, re, rg, fq, gq),
+            HirExprKind::Binary { lhs, rhs, .. }
+            | HirExprKind::Assign { lhs, rhs }
+            | HirExprKind::CompoundAssign { lhs, rhs, .. }
+            | HirExprKind::Index {
+                base: lhs,
+                index: rhs,
+            }
+            | HirExprKind::MakeSlice { ptr: lhs, len: rhs }
+            | HirExprKind::AssertEq { lhs, rhs, .. } => {
+                visit_expr(lhs, rf, re, rg, fq, gq);
+                visit_expr(rhs, rf, re, rg, fq, gq);
+            }
+            HirExprKind::CallDirect { callee, args } => {
+                let i = callee.0 as usize;
+                if i < rf.len() && !rf[i] {
+                    rf[i] = true;
+                    fq.push(*callee);
+                }
+                for a in args {
+                    visit_expr(a, rf, re, rg, fq, gq);
+                }
+            }
+            HirExprKind::CallExtern { callee, args } => {
+                let i = callee.0 as usize;
+                if i < re.len() {
+                    re[i] = true;
+                }
+                for a in args {
+                    visit_expr(a, rf, re, rg, fq, gq);
+                }
+            }
+            HirExprKind::CallIndirect { callee, args } => {
+                visit_expr(callee, rf, re, rg, fq, gq);
+                for a in args {
+                    visit_expr(a, rf, re, rg, fq, gq);
+                }
+            }
+            HirExprKind::DynMethodCall { receiver, args, .. } => {
+                visit_expr(receiver, rf, re, rg, fq, gq);
+                for a in args {
+                    visit_expr(a, rf, re, rg, fq, gq);
+                }
+            }
+            HirExprKind::StructInit { fields } | HirExprKind::EnumInit { fields, .. } => {
+                for (_, fe) in fields {
+                    visit_expr(fe, rf, re, rg, fq, gq);
+                }
+            }
+            HirExprKind::TupleInit(es)
+            | HirExprKind::ArrayInit(es)
+            | HirExprKind::FormatPrint { args: es, .. }
+            | HirExprKind::Panic { args: es, .. } => {
+                for x in es {
+                    visit_expr(x, rf, re, rg, fq, gq);
+                }
+            }
+            HirExprKind::Slice {
+                base, start, end, ..
+            } => {
+                visit_expr(base, rf, re, rg, fq, gq);
+                if let Some(s) = start {
+                    visit_expr(s, rf, re, rg, fq, gq);
+                }
+                if let Some(en) = end {
+                    visit_expr(en, rf, re, rg, fq, gq);
+                }
+            }
+            HirExprKind::BuiltinInt { lhs, rhs, .. }
+            | HirExprKind::BuiltinFloat { lhs, rhs, .. } => {
+                visit_expr(lhs, rf, re, rg, fq, gq);
+                if let Some(r) = rhs {
+                    visit_expr(r, rf, re, rg, fq, gq);
+                }
+            }
+            HirExprKind::Unit
+            | HirExprKind::IntLit(_)
+            | HirExprKind::FloatLit(_)
+            | HirExprKind::BoolLit(_)
+            | HirExprKind::CharLit(_)
+            | HirExprKind::StrLit(_)
+            | HirExprKind::ByteStrLit(_)
+            | HirExprKind::CStrLit(_)
+            | HirExprKind::Local(_)
+            | HirExprKind::Continue { .. } => {}
+        }
+    }
+
+    while !fn_queue.is_empty() || !glo_queue.is_empty() {
+        while let Some(fid) = fn_queue.pop() {
+            visit_block(
+                &hir.fns[fid.0 as usize].body,
+                &mut reach_fn,
+                &mut reach_ext,
+                &mut reach_glo,
+                &mut fn_queue,
+                &mut glo_queue,
+            );
+        }
+        while let Some(gid) = glo_queue.pop() {
+            if let HirGlobalInit::Bytes { relocs, .. } = &hir.globals[gid.0 as usize].init {
+                visit_relocs(
+                    relocs,
+                    &mut reach_fn,
+                    &mut reach_ext,
+                    &mut reach_glo,
+                    &mut fn_queue,
+                    &mut glo_queue,
+                );
+            }
+        }
+    }
+
+    (reach_fn, reach_ext)
+}

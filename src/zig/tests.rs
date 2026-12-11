@@ -4277,35 +4277,30 @@ pub fn main() u8 {
     );
 }
 
-/// An enum whose backing integer is wider than 64 bits keeps all of its
-/// bits: through a call, `@intFromEnum`, `@enumFromInt`, `==` and
-/// `@tagName`.
+/// The largest value of `u127` is a value of the type: an `@intCast` to it
+/// is accepted and a switch whose ranges end there covers the type.
 #[test]
-fn an_enum_wider_than_64_bits_keeps_all_its_bits() {
+fn the_largest_u127_value_fits_the_type() {
     run_zig_both(
         r#"
-const E = enum(u128) { small = 1, big = 1 << 90 };
-const S = enum(i100) { neg = -(1 << 80), zero = 0 };
-fn pass(e: E) E {
-    return e;
+const max = (1 << 127) - 1;
+fn classify(x: u127) u8 {
+    return switch (x) {
+        0 => 0,
+        1...max - 1 => 1,
+        max => 2,
+    };
 }
-fn eql(a: []const u8, b: []const u8) bool {
-    if (a.len != b.len) return false;
-    for (a, b) |x, y| if (x != y) return false;
-    return true;
-}
+const E = enum(u127) { a = 0, _ };
 pub fn main() u8 {
     var r: u8 = 0;
-    var e: E = .big;
-    _ = &e;
-    const i = @intFromEnum(pass(e));
-    if (i != 1 << 90) r |= 1;
-    const back: E = @enumFromInt(i);
-    if (back != .big or back == .small) r |= 2;
-    var s: S = .neg;
-    _ = &s;
-    if (!eql(@tagName(s), "neg") or !eql(@tagName(e), "big")) r |= 4;
-    if (@intFromEnum(s) != -(1 << 80)) r |= 8;
+    const b: u127 = @intCast(@as(u128, max));
+    if (b != max) r |= 1;
+    var v: u127 = max;
+    _ = &v;
+    if (classify(v) != 2 or classify(0) != 0) r |= 2;
+    const e: E = @enumFromInt(max);
+    if (@intFromEnum(e) != max) r |= 4;
     return r;
 }
 "#,
@@ -4355,6 +4350,42 @@ pub fn main() u8 {
     var e: E = .big;
     _ = &e;
     if (tag(e) != 2) r |= 4;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+/// An enum whose backing integer is wider than 64 bits keeps all of its
+/// bits: through a call, `@intFromEnum`, `@enumFromInt`, `==` and
+/// `@tagName`.
+#[test]
+fn an_enum_wider_than_64_bits_keeps_all_its_bits() {
+    run_zig_both(
+        r#"
+const E = enum(u128) { small = 1, big = 1 << 90 };
+const S = enum(i100) { neg = -(1 << 80), zero = 0 };
+fn pass(e: E) E {
+    return e;
+}
+fn eql(a: []const u8, b: []const u8) bool {
+    if (a.len != b.len) return false;
+    for (a, b) |x, y| if (x != y) return false;
+    return true;
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    var e: E = .big;
+    _ = &e;
+    const i = @intFromEnum(pass(e));
+    if (i != 1 << 90) r |= 1;
+    const back: E = @enumFromInt(i);
+    if (back != .big or back == .small) r |= 2;
+    var s: S = .neg;
+    _ = &s;
+    if (!eql(@tagName(s), "neg") or !eql(@tagName(e), "big")) r |= 4;
+    if (@intFromEnum(s) != -(1 << 80)) r |= 8;
     return r;
 }
 "#,

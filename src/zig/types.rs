@@ -1009,12 +1009,7 @@ impl TypeTable {
             return None;
         }
         let (signed, bits) = self.int_info(e.backing_ty)?;
-        let bits = u32::from(bits.min(127));
-        let (min, max) = match (signed, bits) {
-            (_, 0) => (0, 0),
-            (true, b) => (-(1i128 << (b - 1)), (1i128 << (b - 1)) - 1),
-            (false, b) => (0, (1i128 << b) - 1),
-        };
+        let (min, max) = int_bounds(signed, bits.min(127))?;
         let mut named: Vec<i128> = e.fields.iter().map(|f| f.value).collect();
         named.sort_unstable();
         named.dedup();
@@ -1606,6 +1601,16 @@ impl TypeTable {
             TypeKind::Int { .. } => Some(id),
             _ => None,
         }
+    }
+}
+
+/// The bounds of an integer type that `i128` holds.
+pub fn int_bounds(signed: bool, bits: u16) -> Option<(i128, i128)> {
+    match (signed, u32::from(bits)) {
+        (_, 0) => Some((0, 0)),
+        (true, b @ 1..=128) => Some((i128::MIN >> (128 - b), i128::MAX >> (128 - b))),
+        (false, b @ 1..=127) => Some((0, i128::MAX >> (127 - b))),
+        _ => None,
     }
 }
 

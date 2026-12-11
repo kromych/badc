@@ -2582,11 +2582,7 @@ impl Sema {
                 if bits >= 128 {
                     return None;
                 }
-                known.unwrap_or(match (signed, bits) {
-                    (_, 0) => (0, 0),
-                    (true, b) => (-(1i128 << (b - 1)), (1i128 << (b - 1)) - 1),
-                    (false, b) => (0, (1i128 << b) - 1),
-                })
+                known.unwrap_or(crate::zig::types::int_bounds(signed, bits)?)
             };
             all_lo = all_lo.min(lo);
             all_hi = all_hi.max(hi);

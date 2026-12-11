@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 
 use crate::zig::ast::{ExprKind, StmtKind, SwitchCase, SwitchProng};
 use crate::zig::span::Span;
-use crate::zig::types::{TypeId, TypeKind};
+use crate::zig::types::{TypeId, TypeKind, int_bounds};
 
 use super::body::FnAnalyzer;
 use super::eval::EvalEnv;
@@ -191,16 +191,6 @@ impl FnAnalyzer<'_> {
 
     fn type_name(&self, ty: TypeId) -> String {
         self.sema.types.type_name(ty)
-    }
-}
-
-/// The bounds of an integer type that `i128` holds.
-fn int_bounds(signed: bool, bits: u16) -> Option<(i128, i128)> {
-    match (signed, u32::from(bits)) {
-        (_, 0) => Some((0, 0)),
-        (true, b @ 1..=128) => Some((i128::MIN >> (128 - b), i128::MAX >> (128 - b))),
-        (false, b @ 1..=127) => Some((0, (1i128 << b) - 1)),
-        _ => None,
     }
 }
 

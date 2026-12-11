@@ -885,8 +885,8 @@ pub fn int_fits(v: i128, signed: bool, bits: u16) -> bool {
         (_, 0) => v == 0,
         (true, 128..) => true,
         (false, 128..) => v >= 0,
-        (true, b) => (-(1i128 << (b - 1))..(1i128 << (b - 1))).contains(&v),
-        (false, b) => (0..(1i128 << b)).contains(&v),
+        _ => crate::zig::types::int_bounds(signed, bits)
+            .is_some_and(|(lo, hi)| (lo..=hi).contains(&v)),
     }
 }
 

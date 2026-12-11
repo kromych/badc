@@ -2724,8 +2724,25 @@ impl Sema {
         dst_ty: TypeId,
     ) -> TypedComptime {
         self.note_error_flow(src.ty, dst_ty);
-        if src.ty == dst_ty || dst_ty == TypeId::COMPTIME_INT || dst_ty == TypeId::COMPTIME_FLOAT {
+        if src.ty == dst_ty {
             return src;
+        }
+        // A comptime-known integer or float takes the comptime type of its kind.
+        if dst_ty == TypeId::COMPTIME_INT {
+            return match comptime_val::int_value(&self.types, &src.val, src.ty) {
+                Some(v) if self.types.is_int(src.ty) => {
+                    TypedComptime::new(dst_ty, ComptimeVal::from_big(v))
+                }
+                _ => src,
+            };
+        }
+        if dst_ty == TypeId::COMPTIME_FLOAT {
+            return match src.val {
+                ComptimeVal::Float(_) if self.types.is_float(src.ty) => {
+                    TypedComptime::new(dst_ty, src.val)
+                }
+                _ => src,
+            };
         }
         if self.kinds_never_coerce(src.ty, dst_ty) {
             self.err_coercion(file, span, src.ty, dst_ty);

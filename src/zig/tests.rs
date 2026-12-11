@@ -2833,6 +2833,36 @@ pub fn main() u8 {
     );
 }
 
+/// A comptime-known integer or float coerced to `comptime_int` or
+/// `comptime_float` takes that type, so a type function's instance does not
+/// depend on the type of its argument.
+#[test]
+fn a_number_coerced_to_a_comptime_type_takes_that_type() {
+    run_zig_both(
+        r#"
+fn G(comptime n: comptime_int, comptime T: type) type {
+    return struct { d: [n]T };
+}
+fn Of(comptime n: comptime_int) type {
+    return @TypeOf(n);
+}
+fn OfF(comptime x: comptime_float) type {
+    return @TypeOf(x);
+}
+pub fn main() u8 {
+    const k: usize = 2;
+    var bad: u8 = 0;
+    if (G(2, f32) != G(k, f32)) bad |= 1;
+    if (G(2, f32) != G(@as(u8, 2), f32)) bad |= 2;
+    if (Of(k) != comptime_int or Of(@as(u128, 1 << 127)) != comptime_int) bad |= 4;
+    if (OfF(@as(f32, 1.5)) != comptime_float) bad |= 8;
+    return bad;
+}
+"#,
+        0,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

@@ -9179,6 +9179,46 @@ impl<'a> FnAnalyzer<'a> {
         Some(ty)
     }
 
+    /// `@unionInit(U, name, payload)`: the union `U` with field `name` holding
+    /// `payload`.
+    fn check_union_init(&mut self, args: &[ExprId], span: Span) -> HirExpr {
+        let env = self.current_comptime_env();
+        let uty = args
+            .first()
+            .and_then(|&a| self.sema.eval_type_expr(self.file, self.cid, &env, a))
+            .unwrap_or(TypeId::VOID);
+        let fname = args
+            .get(1)
+            .and_then(|&a| {
+                self.sema
+                    .eval_comptime_expr(self.file, self.cid, &env, a, None)
+            })
+            .and_then(|cv| cv.val.as_bytes(&self.sema.heap))
+            .and_then(|b| String::from_utf8(b).ok())
+            .unwrap_or_default();
+        if let TypeKind::Union(u) = self.sema.types.get(uty).clone()
+            && let Some((idx, f)) = u.fields.iter().enumerate().find(|(_, f)| f.name == fname)
+        {
+            let pv = if f.ty == TypeId::VOID {
+                None
+            } else {
+                args.get(2).map(|&a| {
+                    let h = self.check_expr(a, Some(f.ty));
+                    Box::new(self.coerce_hir(h, f.ty))
+                })
+            };
+            return HirExpr {
+                kind: HirExprKind::UnionInit {
+                    field_idx: idx,
+                    payload: pv,
+                },
+                ty: uty,
+                span,
+            };
+        }
+        self.void_expr(span)
+    }
+
     fn check_builtin(
         &mut self,
         name: &str,
@@ -9297,43 +9337,7 @@ impl<'a> FnAnalyzer<'a> {
                 }
                 self.void_expr(span)
             }
-            "unionInit" => {
-                let uty = args
-                    .first()
-                    .and_then(|&a| self.sema.eval_type_expr(self.file, self.cid, &env, a))
-                    .unwrap_or(TypeId::VOID);
-                let fname = args
-                    .get(1)
-                    .and_then(|&a| {
-                        self.sema
-                            .eval_comptime_expr(self.file, self.cid, &env, a, None)
-                    })
-                    .and_then(|cv| cv.val.as_bytes(&self.sema.heap))
-                    .and_then(|b| String::from_utf8(b).ok())
-                    .unwrap_or_default();
-                if let TypeKind::Union(u) = self.sema.types.get(uty).clone()
-                    && let Some((idx, f)) =
-                        u.fields.iter().enumerate().find(|(_, f)| f.name == fname)
-                {
-                    let pv = if f.ty == TypeId::VOID {
-                        None
-                    } else {
-                        args.get(2).map(|&a| {
-                            let h = self.check_expr(a, Some(f.ty));
-                            Box::new(self.coerce_hir(h, f.ty))
-                        })
-                    };
-                    return HirExpr {
-                        kind: HirExprKind::UnionInit {
-                            field_idx: idx,
-                            payload: pv,
-                        },
-                        ty: uty,
-                        span,
-                    };
-                }
-                self.void_expr(span)
-            }
+            "unionInit" => self.check_union_init(args, span),
             "intCast" => {
                 let dst = self.cast_dest(target_ty, true, true).unwrap_or(TypeId::I64);
                 let v = self.check_expr(args[0], None);

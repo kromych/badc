@@ -402,6 +402,11 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
     // bodies create more namespaces.
     let main_root = sema.config.main_module.unwrap_or(root_file);
     sema.ensure_file_container(main_root);
+    // `std` is analyzed whether or not the program refers to it, so the
+    // comptime logic of `std.start` decides the entry point.
+    if let Some(&std_root) = sema.config.named_modules.get("std") {
+        sema.ensure_file_container(std_root);
+    }
     let main_files = sema.main_module_files(main_root);
     let mut scanned = 0usize;
     let mut cursor = 0usize;

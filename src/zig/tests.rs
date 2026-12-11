@@ -3749,6 +3749,20 @@ pub fn main() void {
     );
 }
 
+/// The `std` module is analyzed whether or not the program refers to it, as
+/// its comptime logic in `std.start` decides the entry point.
+#[test]
+fn std_is_analyzed_when_the_program_does_not_refer_to_it() {
+    let mut graph = root_graph("pub fn main() u8 {\n    return 0;\n}\n").unwrap();
+    let std_src = "comptime {\n    @compileError(\"std analyzed\");\n}\n";
+    add_module(&mut graph, "std", "<std>", std_src).unwrap();
+    let errs = match compile_graph(graph, &CompileOptions::default()) {
+        Ok(_) => panic!("std was not analyzed"),
+        Err(errs) => errs,
+    };
+    assert!(errs.iter().any(|e| e.message == "std analyzed"), "{errs:?}");
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

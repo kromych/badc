@@ -4075,6 +4075,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     };
                     let r = self.b.intrinsic(intr as i64, vec![args[0]]);
                     if is_f32 { self.b.mark_f32(r) } else { r }
+                } else if self.types().int_info(in_ty).is_some_and(|(s, _)| !s) {
+                    args[0]
                 } else {
                     let neg = self.b.neg(args[0]);
                     let is_neg = self.b.binop_imm(BinOp::Lt, args[0], 0);

@@ -4700,6 +4700,33 @@ pub fn main() u8 {
     );
 }
 
+/// `@abs` of an unsigned integer, scalar or vector, is the integer itself,
+/// including a `u64` with its top bit set.
+#[test]
+fn abs_of_an_unsigned_integer_is_the_integer() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var v: u64 = 0xc590000000000000;
+    var y: u8 = 0xc5;
+    var q: u128 = 1 << 127;
+    var vv: @Vector(2, u64) = .{ 0xc590000000000000, 5 };
+    var s: @Vector(2, i64) = .{ -3, 4 };
+    _ = .{ &v, &y, &q, &vv, &s };
+    var r: u8 = 0;
+    if (@abs(v) != 0xc590000000000000) r |= 1;
+    if (@abs(y) != 0xc5 or @abs(q) != 1 << 127) r |= 2;
+    const a = @abs(vv);
+    if (a[0] != 0xc590000000000000 or a[1] != 5) r |= 4;
+    const b = @abs(s);
+    if (b[0] != 3 or b[1] != 4) r |= 8;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

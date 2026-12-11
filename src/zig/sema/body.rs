@@ -9524,13 +9524,20 @@ impl<'a> FnAnalyzer<'a> {
                 }
             }
             "intFromBool" => {
+                // A vector of `bool` converts lane by lane to a vector of `u1`.
                 let v = self.check_expr(args[0], Some(TypeId::BOOL));
+                let (v, ty) = match self.sema.types.get(v.ty).clone() {
+                    TypeKind::Vector(vt) if vt.child == TypeId::BOOL => {
+                        (v, self.sema.types.intern_vector(vt.len, TypeId::U1))
+                    }
+                    _ => (self.coerce_value(args[0], v, TypeId::BOOL), TypeId::U1),
+                };
                 HirExpr {
                     kind: HirExprKind::Cast {
                         kind: HirCastKind::BoolToInt,
                         operand: Box::new(v),
                     },
-                    ty: TypeId::U1,
+                    ty,
                     span,
                 }
             }

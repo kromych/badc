@@ -381,6 +381,20 @@ impl Sema {
             }
             "intFromBool" => {
                 let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
+                if let TypeKind::Vector(vt) = self.types.get(val.ty).clone() {
+                    let ty = self.types.intern_vector(vt.len, TypeId::U1);
+                    let ComptimeVal::Vector(elems) = &val.val else {
+                        return Some(TypedComptime::new(ty, ComptimeVal::RuntimeValue));
+                    };
+                    let bits = elems.iter().map(|e| match e {
+                        ComptimeVal::Bool(b) => Some(ComptimeVal::Int(i128::from(*b))),
+                        _ => None,
+                    });
+                    return Some(TypedComptime::new(
+                        ty,
+                        ComptimeVal::Vector(bits.collect::<Option<_>>()?),
+                    ));
+                }
                 if matches!(val.val, ComptimeVal::RuntimeValue) {
                     return Some(TypedComptime::new(TypeId::U1, ComptimeVal::RuntimeValue));
                 }

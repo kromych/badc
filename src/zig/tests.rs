@@ -3837,6 +3837,32 @@ pub fn main() u8 {
     assert_eq!(errs.len(), 1, "{errs:?}");
 }
 
+/// `@intFromBool` of a vector of `bool` is the vector of `u1` of its lanes,
+/// at run time and at comptime.
+#[test]
+fn int_from_bool_of_a_vector_converts_each_lane() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var n: @Vector(3, i32) = .{ -2, 0, 5 };
+    _ = &n;
+    const zero: @Vector(3, i32) = @splat(0);
+    const b = @intFromBool(n > zero);
+    var r: u8 = 0;
+    if (@TypeOf(b) != @Vector(3, u1)) r |= 1;
+    const pos: @Vector(3, i32) = @intCast(b);
+    const neg: @Vector(3, i32) = @intCast(@intFromBool(n < zero));
+    const s = pos - neg;
+    if (s[0] != -1 or s[1] != 0 or s[2] != 1) r |= 2;
+    const c = comptime @intFromBool(@Vector(3, bool){ true, false, true });
+    if (@TypeOf(c) != @Vector(3, u1) or c[0] != 1 or c[1] != 0 or c[2] != 1) r |= 4;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

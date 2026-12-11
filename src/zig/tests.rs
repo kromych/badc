@@ -1982,6 +1982,37 @@ pub fn main() u8 {
     );
 }
 
+/// `@mod` of integers takes the sign of the divisor at run time as at
+/// comptime; that of floats adds the divisor to a negative remainder and
+/// takes the remainder of the sum.
+#[test]
+fn mod_follows_the_sign_of_a_negative_divisor() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var a: [4]i32 = .{ 5, -5, -6, 7 };
+    var b: [4]i32 = .{ -3, -3, -3, 3 };
+    var w: [2]i128 = .{ 5, -5 };
+    var v: @Vector(2, i16) = .{ 5, -5 };
+    var f: [2]f64 = .{ 5, -5 };
+    _ = .{ &a, &b, &w, &v, &f };
+    const want = [4]i32{ -1, -2, 0, 1 };
+    var bad: u8 = 0;
+    for (a, b, want) |x, y, z| {
+        if (@mod(x, y) != z) bad |= 1;
+    }
+    if (@mod(w[0], -3) != -1 or @mod(w[1], -3) != -2) bad |= 2;
+    const m = @mod(v, @as(@Vector(2, i16), @splat(-3)));
+    if (m[0] != -1 or m[1] != -2) bad |= 4;
+    if (@mod(f[0], -3) != 2 or @mod(f[1], -3) != -2) bad |= 8;
+    if (@mod(@as(f32, 5), -3) != 2 or @mod(@as(i64, 5), -3) != -1) bad |= 16;
+    return bad;
+}
+"#,
+        0,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

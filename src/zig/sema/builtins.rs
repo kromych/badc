@@ -665,14 +665,12 @@ impl Sema {
                         "divCeil" => libm::ceil(x / y),
                         "divTrunc" | "divExact" => libm::trunc(x / y),
                         "rem" => libm::fmod(x, y),
-                        "mod" => {
-                            let rem = libm::fmod(x, y);
-                            if (rem < 0.0 && y > 0.0) || (rem > 0.0 && y < 0.0) {
-                                rem + y
-                            } else {
-                                rem
-                            }
-                        }
+                        // A negative remainder takes the divisor's remainder of
+                        // its sum with the divisor, as Zig's float `@mod` does.
+                        "mod" => match libm::fmod(x, y) {
+                            rem if rem < 0.0 => libm::fmod(rem + y, y),
+                            rem => rem,
+                        },
                         _ => 0.0,
                     };
                     let r = self.round_float(pty, r);

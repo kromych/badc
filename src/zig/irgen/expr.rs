@@ -2659,6 +2659,15 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         self.emit_panic(ptr, len);
     }
 
+    /// Whether the floored remainder adds the divisor to the truncated one:
+    /// when that is nonzero and its sign, the sign bit of `r_top`, differs
+    /// from the divisor's, the sign bit of `b_top`.
+    fn mod_needs_divisor(&mut self, r_nz: ValueId, r_top: ValueId, b_top: ValueId) -> ValueId {
+        let x = self.b.binop(BinOp::Xor, r_top, b_top);
+        let differs = self.b.binop_imm(BinOp::Lt, x, 0);
+        self.b.binop(BinOp::And, r_nz, differs)
+    }
+
     /// Panics with `msg` when `fail` is nonzero.
     fn check_or_panic(&mut self, fail: ValueId, msg: &str) {
         let (bb_fail, bb_ok) = (self.b.new_block(), self.b.new_block());
@@ -2990,11 +2999,13 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                         udivmod_i128(&mut self.b, a, b, true)
                     } else {
                         let r = sdivmod_i128(&mut self.b, a, b, true);
-                        let r_neg = self.b.binop_imm(BinOp::Lt, r.1, 0);
+                        let r_or = self.b.binop(BinOp::Or, r.0, r.1);
+                        let r_nz = self.b.binop_imm(BinOp::Ne, r_or, 0);
+                        let fix = self.mod_needs_divisor(r_nz, r.1, b.1);
                         let r_plus = add_i128(&mut self.b, r, b);
                         (
-                            self.select_i64(r_neg, r_plus.0, r.0),
-                            self.select_i64(r_neg, r_plus.1, r.1),
+                            self.select_i64(fix, r_plus.0, r.0),
+                            self.select_i64(fix, r_plus.1, r.1),
                         )
                     }
                 }
@@ -3546,6 +3557,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     } else {
                         r_plus
                     };
+                    let r_plus =
+                        self.emit_scalar_binary(HirBinOp::Rem, r_plus, args[1], in_ty, ret_ty);
                     self.emit_select_scalar(r_neg, r_plus, r, ret_ty)
                 } else {
                     let signed = self.types().int_info(in_ty).is_some_and(|(s, _)| s);
@@ -3553,9 +3566,10 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                         return self.b.binop(BinOp::Modu, args[0], args[1]);
                     }
                     let r = self.b.binop(BinOp::Mod, args[0], args[1]);
-                    let r_neg = self.b.binop_imm(BinOp::Lt, r, 0);
+                    let r_nz = self.b.binop_imm(BinOp::Ne, r, 0);
+                    let fix = self.mod_needs_divisor(r_nz, r, args[1]);
                     let r_plus = self.b.binop(BinOp::Add, r, args[1]);
-                    self.emit_select_scalar(r_neg, r_plus, r, ret_ty)
+                    self.emit_select_scalar(fix, r_plus, r, ret_ty)
                 }
             }
             HirBuiltinOp::ShlExact => self.b.binop(BinOp::Shl, args[0], args[1]),

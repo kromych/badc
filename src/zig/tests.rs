@@ -3916,6 +3916,38 @@ pub fn main() u8 {
     );
 }
 
+/// Comptime `@memcpy` and `@memmove` copy as many elements as the
+/// operands hold: a pointer to an array holds its type's length, not the
+/// rest of the array it points into.
+#[test]
+fn comptime_memcpy_copies_the_operands_length() {
+    run_zig_both(
+        r#"
+fn copy() [6]u8 {
+    var buf: [6]u8 = "abcdef".*;
+    var src: [6]u8 = "012345".*;
+    _ = &src;
+    @memcpy(buf[0..2], src[2..4]);
+    return buf;
+}
+fn move() [10]u8 {
+    var buf: [10]u8 = "0123456789".*;
+    @memmove(buf[4..9], buf[2..7]);
+    return buf;
+}
+pub fn main() u8 {
+    const a = comptime copy();
+    const b = comptime move();
+    var r: u8 = 0;
+    if (a[0] != '2' or a[1] != '3' or a[2] != 'c' or a[5] != 'f') r |= 1;
+    if (b[4] != '2' or b[8] != '6' or b[9] != '9') r |= 2;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

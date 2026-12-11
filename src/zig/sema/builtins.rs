@@ -1295,12 +1295,29 @@ impl Sema {
             }
             _ => return,
         };
+        let len = self
+            .copy_operand_len(dst)
+            .or_else(|| self.copy_operand_len(src));
         if let Some(elems) = self.extract_val_list(&src.val) {
-            for (i, elem) in elems.into_iter().enumerate() {
+            let len = len.unwrap_or(elems.len());
+            for (i, elem) in elems.into_iter().take(len).enumerate() {
                 let mut p = path.clone();
                 p.push(ComptimePathStep::Index(offset + i));
                 self.heap.write_path(slot, &p, elem);
             }
+        }
+    }
+
+    /// The element count of a `@memcpy` operand: a slice's length or a
+    /// pointer to an array's; `None` for a many-item pointer.
+    fn copy_operand_len(&self, v: &TypedComptime) -> Option<usize> {
+        match (&v.val, self.types.get(v.ty)) {
+            (ComptimeVal::Slice { len, .. }, _) => Some(*len),
+            (ComptimeVal::Ptr(_), TypeKind::Pointer(p)) => match self.types.get(p.child) {
+                TypeKind::Array(a) => Some(a.len as usize),
+                _ => None,
+            },
+            _ => None,
         }
     }
 

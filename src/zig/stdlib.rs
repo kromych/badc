@@ -389,6 +389,19 @@ pub const Target = struct {
     };
 };
 
+/// Writes `bytes` to the file descriptor `fd` as they are. The C runtime of
+/// Windows writes descriptors 0 to 2 in text mode, turning each `\n` into
+/// `\r\n`; Zig writes through the file's handle with `WriteFile`, as this does.
+fn writeFd(fd: c_int, bytes: []const u8) void {
+    if (_builtin.os.tag == .windows) {
+        var written: u32 = 0;
+        const h = c._get_osfhandle(fd);
+        _ = os.windows.kernel32.WriteFile(h, bytes.ptr, @intCast(bytes.len), &written, null);
+    } else {
+        _ = c.write(fd, @ptrCast(bytes.ptr), bytes.len);
+    }
+}
+
 pub const c = struct {
     pub extern "c" fn malloc(size: usize) ?*anyopaque;
     pub extern "c" fn calloc(nmemb: usize, size: usize) ?*anyopaque;
@@ -407,6 +420,7 @@ pub const c = struct {
     pub extern "c" fn snprintf(buf: [*]u8, size: usize, fmt: [*:0]const u8, ...) c_int;
     pub extern "c" fn time(t: ?*i64) i64;
     pub extern "c" fn write(fd: c_int, buf: *const anyopaque, count: usize) isize;
+    pub extern "c" fn _get_osfhandle(fd: c_int) isize;
     pub extern "c" fn read(fd: c_int, buf: *anyopaque, count: usize) isize;
     pub extern "c" fn fopen(path: [*:0]const u8, mode: [*:0]const u8) ?*anyopaque;
     pub extern "c" fn fclose(stream: *anyopaque) c_int;
@@ -477,7 +491,7 @@ pub const debug = struct {
     pub fn print(comptime format_str: []const u8, args: anytype) void {
         var buf: [4096]u8 = undefined;
         const s = fmt.bufPrint(&buf, format_str, args) catch format_str;
-        _ = c.write(2, @ptrCast(s.ptr), s.len);
+        writeFd(2, s);
     }
 
     pub const Terminal = struct {
@@ -503,7 +517,7 @@ pub const debug = struct {
         _ = w;
         _ = splat;
         if (data.len > 0 and data[0].len > 0) {
-            _ = c.write(2, @ptrCast(data[0].ptr), data[0].len);
+            writeFd(2, data[0]);
             return data[0].len;
         }
         return 0;
@@ -554,6 +568,7 @@ pub const log = struct {
 pub const os = struct {
     pub const windows = struct {
         pub const kernel32 = struct {
+            pub extern "kernel32" fn WriteFile(file: isize, buf: [*]const u8, len: u32, written: ?*u32, overlapped: ?*anyopaque) c_int;
             pub fn SetConsoleOutputCP(cp: u32) c_int {
                 _ = cp;
                 return 1;
@@ -3240,12 +3255,12 @@ pub const Io = struct {
         pub fn print(self: StdWriter, comptime format_str: []const u8, args: anytype) !void {
             var buf: [4096]u8 = undefined;
             const s = fmt.bufPrint(&buf, format_str, args) catch format_str;
-            _ = c.write(self.fd, @ptrCast(s.ptr), s.len);
+            writeFd(self.fd, s);
         }
 
         pub fn writeAll(self: StdWriter, bytes: []const u8) !void {
             if (bytes.len > 0) {
-                _ = c.write(self.fd, @ptrCast(bytes.ptr), bytes.len);
+                writeFd(self.fd, bytes);
             }
         }
     };

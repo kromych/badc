@@ -859,3 +859,32 @@ fn ipsccp_keeps_the_calls_of_a_hooked_entry() {
     assert!(calls.contains(&add), "the hooked call stays");
     assert!(!calls.contains(&mul), "the other folds");
 }
+
+/// An FP-returning callee must still be marked reachable and visited by IPSCCP
+/// so arguments it passes to transitive callees are merged into their parameter
+/// lattice rather than letting another call site specialize the shared callee.
+#[test]
+fn ipsccp_visits_fp_returning_callees_for_transitive_param_uses() {
+    let src = "\
+        extern int ext_sink(int);\n\
+        __attribute__((noinline)) static int shared(int x) {\n\
+            return ext_sink(x) + x;\n\
+        }\n\
+        __attribute__((noinline)) static float via_fp(int y) {\n\
+            return (float)shared(y);\n\
+        }\n\
+        int main(void) {\n\
+            int a = shared(123);\n\
+            float b = via_fp(456);\n\
+            return a + (int)b;\n\
+        }\n";
+    let (_prog, funcs, _touched) = compile_and_ipsccp(src);
+    let shared_fn = funcs.iter().find(|f| f.name == "shared").expect("shared");
+    assert!(
+        shared_fn
+            .insts
+            .iter()
+            .any(|i| matches!(i, crate::c5::ir::Inst::ParamRef { idx: 0, .. })),
+        "shared(x) must keep ParamRef(0) when also called via an FP-returning helper"
+    );
+}

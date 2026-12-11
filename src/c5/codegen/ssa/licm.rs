@@ -2982,6 +2982,10 @@ fn apply_rmw_loop(func: &mut FunctionSsa, plan: &RmwLoopPlan) -> (Vec<ValueId>, 
         debug_assert_eq!(order[0], 0);
         crate::c5::codegen::passes::remap_blocks::permute_blocks(func, &order);
     }
+    // New header phis turn a conditional latch edge (e.g. a single-block loop
+    // ending in Bz/Bnz) into a critical edge; split it before regalloc so
+    // backedge phi-moves cannot clobber values live on the exit edge.
+    crate::c5::codegen::passes::split_crit_edges::run(core::slice::from_mut(func));
 
     let profit: u64 = plan.candidates.iter().map(|c| c.profit).sum();
     (tracked_vals, profit)
@@ -4559,6 +4563,83 @@ mod tests {
                 if movabs { 2 } else { 1 },
                 "{k:#x}"
             );
+        }
+    }
+
+    #[test]
+    fn rmw_loop_splits_critical_latch_edge() {
+        // Single-block loop: b0 (pre) -> b1 (load, add 1, store, cmp, bnz b1 else b2) -> b2.
+        let mut f = func_with(
+            vec![
+                Inst::ParamRef {
+                    idx: 0,
+                    kind: LoadKind::I64,
+                },
+                Inst::Load {
+                    addr: 0,
+                    disp: 0,
+                    kind: LoadKind::I64,
+                    volatile: false,
+                    align: 0,
+                    pc_rel: false,
+                },
+                Inst::BinopI {
+                    op: BinOp::Add,
+                    lhs: 1,
+                    rhs_imm: 1,
+                },
+                Inst::Store {
+                    addr: 0,
+                    disp: 0,
+                    value: 2,
+                    kind: StoreKind::I64,
+                    volatile: false,
+                    align: 0,
+                    pc_rel: false,
+                },
+                Inst::BinopI {
+                    op: BinOp::Lt,
+                    lhs: 2,
+                    rhs_imm: 10,
+                },
+            ],
+            vec![
+                block(0..1, Terminator::Jmp(1)),
+                block(
+                    1..5,
+                    Terminator::Bnz {
+                        cond: 4,
+                        target: 1,
+                        fall_through: 2,
+                    },
+                ),
+                block(5..5, Terminator::Return(Some(2))),
+            ],
+        );
+        f.n_params = 1;
+        let plans = plan_rmw(
+            &f,
+            Target::LinuxAarch64,
+            FixedRegs::default(),
+            &[],
+            None,
+            &Weights::default(),
+            &alloc::collections::BTreeSet::new(),
+        );
+        assert_eq!(plans.len(), 1, "expected single-block RMW loop plan");
+        let (phis, _) = apply_rmw_loop(&mut f, &plans[0]);
+        assert!(!phis.is_empty(), "RMW loop promotion should insert a phi");
+        let preds = super::super::mem2reg::predecessors(&f);
+        for (bi, blk) in f.blocks.iter().enumerate() {
+            let succs = super::super::mem2reg::successors(&blk.terminator, &[], &f.jump_tables);
+            if succs.len() > 1 {
+                for s in succs {
+                    assert!(
+                        preds[s as usize].len() <= 1,
+                        "critical edge b{bi} -> b{s} remained after apply_rmw_loop"
+                    );
+                }
+            }
         }
     }
 }

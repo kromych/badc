@@ -2013,6 +2013,53 @@ pub fn main() u8 {
     );
 }
 
+/// The safe modes panic on a zero divisor, on a quotient of the minimum
+/// by -1, and on an inexact `@divExact`; a remainder by -1 is 0.
+#[test]
+fn safe_modes_check_integer_division() {
+    let aborted = if cfg!(windows) { 3 } else { 134 };
+    let program = |body: &str| {
+        format!(
+            "fn f(a: i64, b: i64, z: i64, w: i128, wz: i128, u: u32) i64 {{\n    _ = .{{ a, b, z, w, wz, u }};\n{body}\n}}\npub fn main() u8 {{\n    return @truncate(@as(u64, @bitCast(f(-0x7fffffffffffffff - 1, -1, 0, -(1 << 126) * 2, 0, 0))));\n}}\n"
+        )
+    };
+    let cases = [
+        ("    return @divTrunc(a, b);", aborted),
+        ("    return @divFloor(a, z);", aborted),
+        ("    return @divExact(7, b - 1);", aborted),
+        ("    return @rem(a, z);", aborted),
+        ("    return @intCast(u / u);", aborted),
+        ("    return @truncate(@divTrunc(w, -1));", aborted),
+        ("    return @truncate(@mod(w, wz));", aborted),
+        ("    return @truncate(@divExact(w + 1, 2));", aborted),
+        (
+            "    const v: @Vector(2, i32) = .{ 6, @intCast(z) };\n    return @divTrunc(@as(@Vector(2, i32), @splat(6)), v)[0];",
+            aborted,
+        ),
+        ("    return @rem(a, b) + @mod(a, b) + 5;", 5),
+        ("    return @truncate(@rem(w, -1) + 6);", 6),
+        ("    return @divExact(a, 4) + 0x2000000000000007;", 7),
+    ];
+    for (body, want) in cases {
+        assert_eq!(
+            vm_status_in(&program(body), BuildMode::Debug),
+            want,
+            "{body}"
+        );
+    }
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var a: i64 = -0x7fffffffffffffff - 1;
+    var b: i64 = -1;
+    _ = .{ &a, &b };
+    return @intCast(@rem(a, b) + @mod(a, b));
+}
+"#,
+        0,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

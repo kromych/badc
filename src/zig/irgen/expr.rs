@@ -1962,6 +1962,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 };
                 return IrVal::Scalar(cmp_i128(&mut self.b, bop, a, c, signed));
             }
+            if matches!(op, HirBinOp::Div | HirBinOp::Rem) {
+                self.check_wide_division(a, c, lhs.ty, op == HirBinOp::Div);
+            }
             let checked = match op {
                 HirBinOp::Add | HirBinOp::AddSat => Some(HirOverflowOp::Add),
                 HirBinOp::Sub | HirBinOp::SubSat => Some(HirOverflowOp::Sub),
@@ -2167,6 +2170,12 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 self.check_or_panic(ov, "integer overflow");
                 return res;
             }
+            let sb = match op {
+                HirBinOp::Div | HirBinOp::Rem if self.types().int_info(op_ty).is_some() => {
+                    self.int_divisor(sa, sb, (signed, bits), op == HirBinOp::Div)
+                }
+                _ => sb,
+            };
             let bop = match op {
                 HirBinOp::Add | HirBinOp::AddWrap => BinOp::Add,
                 HirBinOp::Sub | HirBinOp::SubWrap => BinOp::Sub,
@@ -2668,6 +2677,64 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         self.b.binop(BinOp::And, r_nz, differs)
     }
 
+    /// The divisor of an integer quotient or remainder of `a` by `b` of up
+    /// to 64 bits. The safe modes panic on a zero divisor and on a quotient
+    /// of the minimum by -1. A remainder by -1 is 0 and divides by 1, as
+    /// x86-64 faults on the minimum of 64 bits by -1.
+    fn int_divisor(
+        &mut self,
+        a: ValueId,
+        b: ValueId,
+        (signed, bits): (bool, u16),
+        quotient: bool,
+    ) -> ValueId {
+        if self.safety && bits > 0 {
+            if signed && quotient {
+                let min = i64::MIN >> (64 - bits.min(64));
+                let is_min = self.b.binop_imm(BinOp::Eq, a, min);
+                let by_minus_one = self.b.binop_imm(BinOp::Eq, b, -1);
+                let ov = self.b.binop(BinOp::And, is_min, by_minus_one);
+                self.check_or_panic(ov, "integer overflow");
+            }
+            let zero = self.b.binop_imm(BinOp::Eq, b, 0);
+            self.check_or_panic(zero, "division by zero");
+        }
+        if signed && !quotient && bits >= 64 {
+            let by_minus_one = self.b.binop_imm(BinOp::Eq, b, -1);
+            let one = self.b.imm(1);
+            return self.select_i64(by_minus_one, one, b);
+        }
+        b
+    }
+
+    /// The safe-mode checks of an integer quotient or remainder of `a` by
+    /// `c` of the type `ty`, of 65 to 128 bits.
+    fn check_wide_division(
+        &mut self,
+        a: (ValueId, ValueId),
+        c: (ValueId, ValueId),
+        ty: TypeId,
+        quotient: bool,
+    ) {
+        if !self.safety {
+            return;
+        }
+        let (signed, bits) = self.types().int_info(ty).unwrap_or((false, 128));
+        if signed && quotient {
+            let ones = self.b.imm(-1);
+            let max = normalize_i128(&mut self.b, ones, ones, false, bits - 1);
+            let min = neg_i128(&mut self.b, max);
+            let min = add_i128(&mut self.b, min, (ones, ones));
+            let is_min = cmp_i128(&mut self.b, BinOp::Eq, a, min, false);
+            let by_minus_one = cmp_i128(&mut self.b, BinOp::Eq, c, (ones, ones), false);
+            let ov = self.b.binop(BinOp::And, is_min, by_minus_one);
+            self.check_or_panic(ov, "integer overflow");
+        }
+        let any = self.b.binop(BinOp::Or, c.0, c.1);
+        let zero = self.b.binop_imm(BinOp::Eq, any, 0);
+        self.check_or_panic(zero, "division by zero");
+    }
+
     /// Panics with `msg` when `fail` is nonzero.
     fn check_or_panic(&mut self, fail: ValueId, msg: &str) {
         let (bb_fail, bb_ok) = (self.b.new_block(), self.b.new_block());
@@ -2939,17 +3006,31 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             )
         {
             let a = self.lower_i128_arg(&args[0]);
+            let quotient = !matches!(op, HirBuiltinOp::Rem | HirBuiltinOp::Mod);
+            let divisor = match op {
+                HirBuiltinOp::Abs | HirBuiltinOp::Min | HirBuiltinOp::Max => None,
+                _ => Some(self.lower_i128_arg(&args[1])),
+            };
+            if let Some(c) = divisor {
+                self.check_wide_division(a, c, in_ty, quotient);
+            }
             let res = match op {
                 HirBuiltinOp::DivExact | HirBuiltinOp::DivTrunc => {
-                    let b = self.lower_i128_arg(&args[1]);
-                    if signed {
+                    let b = divisor.unwrap_or(a);
+                    let q = if signed {
                         sdivmod_i128(&mut self.b, a, b, false)
                     } else {
                         udivmod_i128(&mut self.b, a, b, false)
+                    };
+                    if op == HirBuiltinOp::DivExact && self.safety {
+                        let back = mul_i128(&mut self.b, q, b);
+                        let inexact = cmp_i128(&mut self.b, BinOp::Ne, back, a, false);
+                        self.check_or_panic(inexact, "exact division produced remainder");
                     }
+                    q
                 }
                 HirBuiltinOp::Rem => {
-                    let b = self.lower_i128_arg(&args[1]);
+                    let b = divisor.unwrap_or(a);
                     if signed {
                         sdivmod_i128(&mut self.b, a, b, true)
                     } else {
@@ -2957,7 +3038,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     }
                 }
                 HirBuiltinOp::DivFloor => {
-                    let b = self.lower_i128_arg(&args[1]);
+                    let b = divisor.unwrap_or(a);
                     if !signed {
                         udivmod_i128(&mut self.b, a, b, false)
                     } else {
@@ -2973,7 +3054,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     }
                 }
                 HirBuiltinOp::DivCeil => {
-                    let b = self.lower_i128_arg(&args[1]);
+                    let b = divisor.unwrap_or(a);
                     let (q, r) = if signed {
                         let q = sdivmod_i128(&mut self.b, a, b, false);
                         (q, sdivmod_i128(&mut self.b, a, b, true))
@@ -2994,7 +3075,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     add_i128(&mut self.b, q, (adj, z))
                 }
                 HirBuiltinOp::Mod => {
-                    let b = self.lower_i128_arg(&args[1]);
+                    let b = divisor.unwrap_or(a);
                     if !signed {
                         udivmod_i128(&mut self.b, a, b, true)
                     } else {
@@ -3320,6 +3401,22 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
     ) -> ValueId {
         let is_f32 = self.types().float_bits(in_ty) == Some(32);
         let is_float = self.types().is_float(in_ty);
+        let quotient = match op {
+            HirBuiltinOp::DivExact
+            | HirBuiltinOp::DivTrunc
+            | HirBuiltinOp::DivFloor
+            | HirBuiltinOp::DivCeil => Some(true),
+            HirBuiltinOp::Rem | HirBuiltinOp::Mod => Some(false),
+            _ => None,
+        };
+        let divided;
+        let args = match (quotient, self.types().int_info(in_ty)) {
+            (Some(quotient), Some(int)) if !is_float => {
+                divided = [args[0], self.int_divisor(args[0], args[1], int, quotient)];
+                &divided[..]
+            }
+            _ => args,
+        };
         match op {
             HirBuiltinOp::Sqrt | HirBuiltinOp::Floor | HirBuiltinOp::Ceil | HirBuiltinOp::Trunc => {
                 let intr = match (op, is_f32) {
@@ -3477,11 +3574,17 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     self.emit_scalar_builtin(HirBuiltinOp::Trunc, &[q], in_ty, ret_ty)
                 } else {
                     let signed = self.types().int_info(in_ty).is_some_and(|(s, _)| s);
-                    self.b.binop(
+                    let q = self.b.binop(
                         if signed { BinOp::Div } else { BinOp::Divu },
                         args[0],
                         args[1],
-                    )
+                    );
+                    if op == HirBuiltinOp::DivExact && self.safety {
+                        let back = self.b.binop(BinOp::Mul, q, args[1]);
+                        let inexact = self.b.binop(BinOp::Ne, back, args[0]);
+                        self.check_or_panic(inexact, "exact division produced remainder");
+                    }
+                    q
                 }
             }
             HirBuiltinOp::Rem => {

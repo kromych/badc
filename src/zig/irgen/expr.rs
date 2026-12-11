@@ -496,52 +496,107 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         }
     }
 
-    fn store_packed_field(
-        &mut self,
-        base_addr: ValueId,
-        struct_size: u64,
-        bit_offset: u32,
-        bit_width: u32,
-        val: ValueId,
-    ) {
-        if bit_width == 0 || struct_size == 0 {
-            return;
+    /// Bits `[bit, bit + width)` of the host integer of `host` bytes at
+    /// `host_addr`, in the low bits of a 64-bit value; `width` is at most 64.
+    /// A host wider than 8 bytes is read by its 64-bit words.
+    fn extract_bits(&mut self, host_addr: ValueId, host: u64, bit: u32, width: u32) -> ValueId {
+        let (addr, lk, off) = match host {
+            0..=8 => (host_addr, host_load_kind(host).0, bit),
+            _ => (self.word_addr(host_addr, bit), LoadKind::I64, bit % 64),
+        };
+        let raw = self.b.load(addr, lk);
+        let lo = match off {
+            0 => raw,
+            _ => self.b.binop_imm(BinOp::Shru, raw, i64::from(off)),
+        };
+        if host <= 8 || off + width <= 64 {
+            return lo;
         }
-        let (lk, sk) = match struct_size {
-            1 => (LoadKind::U8, StoreKind::I8),
-            2 => (LoadKind::U16, StoreKind::I16),
-            3..=4 => (LoadKind::U32, StoreKind::I32),
-            _ => (LoadKind::I64, StoreKind::I64),
-        };
-        let cur = self.b.load(base_addr, lk);
-        let mask = if bit_width >= 64 {
-            u64::MAX
-        } else {
-            (1u64 << bit_width) - 1
-        };
-        let clear_mask = !(mask << bit_offset) as i64;
-        let cleared = self.b.binop_imm(BinOp::And, cur, clear_mask);
-        let masked_val = self.b.binop_imm(BinOp::And, val, mask as i64);
-        let shifted = if bit_offset > 0 {
-            self.b
-                .binop_imm(BinOp::Shl, masked_val, i64::from(bit_offset))
-        } else {
-            masked_val
-        };
-        let combined = self.b.binop(BinOp::Or, cleared, shifted);
-        self.b.store(base_addr, combined, sk);
+        let next = self.b.binop_imm(BinOp::Add, addr, 8);
+        let hi = self.b.load(next, LoadKind::I64);
+        let hi = self.b.binop_imm(BinOp::Shl, hi, i64::from(64 - off));
+        self.b.binop(BinOp::Or, lo, hi)
     }
 
+    /// Replaces bits `[bit, bit + width)` of the host integer of `host` bytes
+    /// at `host_addr` with the low bits of `val`; `width` is at most 64.
+    fn insert_bits(&mut self, host_addr: ValueId, host: u64, bit: u32, width: u32, val: ValueId) {
+        let (lk, sk) = host_load_kind(host);
+        if host <= 8 {
+            return self.insert_word_bits(host_addr, lk, sk, bit, width, val);
+        }
+        let (addr, off) = (self.word_addr(host_addr, bit), bit % 64);
+        let low = width.min(64 - off);
+        self.insert_word_bits(addr, lk, sk, off, low, val);
+        if low < width {
+            let next = self.b.binop_imm(BinOp::Add, addr, 8);
+            let rest = self.b.binop_imm(BinOp::Shru, val, i64::from(low));
+            self.insert_word_bits(next, lk, sk, 0, width - low, rest);
+        }
+    }
+
+    fn insert_word_bits(
+        &mut self,
+        addr: ValueId,
+        lk: LoadKind,
+        sk: StoreKind,
+        off: u32,
+        width: u32,
+        val: ValueId,
+    ) {
+        let cur = self.b.load(addr, lk);
+        let mask = u64::MAX >> (64 - width);
+        let cleared = self.b.binop_imm(BinOp::And, cur, !(mask << off) as i64);
+        let masked = self.b.binop_imm(BinOp::And, val, mask as i64);
+        let shifted = match off {
+            0 => masked,
+            _ => self.b.binop_imm(BinOp::Shl, masked, i64::from(off)),
+        };
+        let combined = self.b.binop(BinOp::Or, cleared, shifted);
+        self.b.store(addr, combined, sk);
+    }
+
+    /// The address of the 64-bit word of a host that holds bit `bit`.
+    fn word_addr(&mut self, host_addr: ValueId, bit: u32) -> ValueId {
+        match bit / 64 {
+            0 => host_addr,
+            w => self.b.binop_imm(BinOp::Add, host_addr, i64::from(w) * 8),
+        }
+    }
+
+    /// Stores the field value `val`, from `irval_to_packed_bits`, in bits
+    /// `[bit, bit + width)` of the host integer of `host` bytes at `host_addr`.
+    fn store_packed_field(
+        &mut self,
+        host_addr: ValueId,
+        host: u64,
+        bit: u32,
+        width: u32,
+        val: ValueId,
+    ) {
+        if width == 0 || host == 0 {
+            return;
+        }
+        if width <= 64 {
+            return self.insert_bits(host_addr, host, bit, width, val);
+        }
+        for k in 0..width.div_ceil(64) {
+            let src = self.b.binop_imm(BinOp::Add, val, i64::from(k) * 8);
+            let word = self.b.load(src, LoadKind::I64);
+            let w = (width - 64 * k).min(64);
+            self.insert_bits(host_addr, host, bit + 64 * k, w, word);
+        }
+    }
+
+    /// The bits of `v` of type `ty`, or its address when `ty` is wider than 64 bits.
     fn irval_to_packed_bits(&mut self, v: IrVal, ty: TypeId) -> ValueId {
         if self.types().is_aggregate(ty) {
             let addr = self.as_addr(v, ty);
-            let lk = match self.types().size_of(ty) {
-                1 => LoadKind::U8,
-                2 => LoadKind::U16,
-                3..=4 => LoadKind::U32,
-                _ => LoadKind::I64,
-            };
-            return self.b.load(addr, lk);
+            let size = self.types().size_of(ty);
+            if size > 8 {
+                return addr;
+            }
+            return self.b.load(addr, host_load_kind(size).0);
         }
         match self.types().float_bits(ty) {
             Some(32) => {
@@ -559,48 +614,44 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         }
     }
 
+    /// The field of type `field_ty` in bits `[bit, bit + width)` of the host
+    /// integer of `host` bytes at `host_addr`.
     fn load_packed_field(
         &mut self,
-        base_addr: ValueId,
-        struct_size: u64,
-        bit_offset: u32,
-        bit_width: u32,
+        host_addr: ValueId,
+        host: u64,
+        bit: u32,
+        width: u32,
         field_ty: TypeId,
     ) -> IrVal {
-        if bit_width == 0 || struct_size == 0 {
+        if width == 0 || host == 0 {
             return if self.types().is_aggregate(field_ty) {
                 IrVal::Addr(self.alloc_temp_addr(field_ty))
             } else {
                 IrVal::Scalar(self.b.imm(0))
             };
         }
-        let lk = match struct_size {
-            1 => LoadKind::U8,
-            2 => LoadKind::U16,
-            3..=4 => LoadKind::U32,
-            _ => LoadKind::I64,
-        };
-        let raw = self.b.load(base_addr, lk);
-        let shifted = if bit_offset > 0 {
-            self.b.binop_imm(BinOp::Shru, raw, i64::from(bit_offset))
-        } else {
-            raw
-        };
-        let signed = self
-            .types()
-            .int_info(field_ty)
-            .map(|(s, _)| s)
-            .unwrap_or(false);
-        let v = normalize_int(&mut self.b, shifted, signed, bit_width as u16);
+        let signed = (self.types().int_info(field_ty)).is_some_and(|(s, _)| s);
+        let size = self.types().size_of(field_ty);
+        if size > 8 {
+            let dst = self.alloc_temp_addr(field_ty);
+            for k in 0..size.div_ceil(8) as u32 {
+                let w = width.saturating_sub(64 * k).min(64);
+                let word = match w {
+                    0 => self.b.imm(0),
+                    _ => self.extract_bits(host_addr, host, bit + 64 * k, w),
+                };
+                let word = normalize_int(&mut self.b, word, signed, w as u16);
+                let at = self.b.binop_imm(BinOp::Add, dst, i64::from(k) * 8);
+                self.b.store(at, word, StoreKind::I64);
+            }
+            return IrVal::Addr(dst);
+        }
+        let shifted = self.extract_bits(host_addr, host, bit, width);
+        let v = normalize_int(&mut self.b, shifted, signed, width as u16);
         if self.types().is_aggregate(field_ty) {
             let dst = self.alloc_temp_addr(field_ty);
-            let sk = match self.types().size_of(field_ty) {
-                1 => StoreKind::I8,
-                2 => StoreKind::I16,
-                3..=4 => StoreKind::I32,
-                _ => StoreKind::I64,
-            };
-            self.b.store(dst, v, sk);
+            self.b.store(dst, v, host_load_kind(size).1);
             return IrVal::Addr(dst);
         }
         match self.types().float_bits(field_ty) {
@@ -4013,5 +4064,15 @@ fn reads_through_pointer(e: &HirExpr) -> bool {
             reads_through_pointer(base)
         }
         _ => false,
+    }
+}
+
+/// The load and store of a host integer of `bytes` bytes, at most 8.
+fn host_load_kind(bytes: u64) -> (LoadKind, StoreKind) {
+    match bytes {
+        1 => (LoadKind::U8, StoreKind::I8),
+        2 => (LoadKind::U16, StoreKind::I16),
+        3..=4 => (LoadKind::U32, StoreKind::I32),
+        _ => (LoadKind::I64, StoreKind::I64),
     }
 }

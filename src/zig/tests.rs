@@ -6383,3 +6383,26 @@ test f {}
         );
     }
 }
+
+#[test]
+fn a_packed_struct_wider_than_64_bits_keeps_each_field_in_its_bits() {
+    run_zig_both(
+        r#"
+const W = packed struct { lo: u60, mid: u9, hi: u59 };
+const X = packed struct { a: u3, big: u100, s: i20, f: f80 };
+pub fn main() u8 {
+    var w: W = .{ .lo = 1, .mid = 300, .hi = (1 << 58) + 5 };
+    w.mid += 1;
+    w.hi -= 1;
+    var x: X = .{ .a = 5, .big = (1 << 99) | 12345, .s = -7, .f = 2.5 };
+    x.big += 1;
+    x.s -= 1;
+    x.f *= 2;
+    if (w.lo != 1 or w.mid != 301 or w.hi != (1 << 58) + 4) return 1;
+    if (x.a != 5 or x.big != (1 << 99) | 12346 or x.s != -8 or x.f != 5) return 2;
+    return 0;
+}
+"#,
+        0,
+    );
+}

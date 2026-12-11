@@ -1367,7 +1367,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             } => self.lower_asm(template, outputs, inputs, clobbers, *ret_output, *volatile),
             HirExprKind::Unreachable => {
                 match self.safety {
-                    true => self.panic_with("reached unreachable code"),
+                    true => self.raise(PanicFn::ReachedUnreachable),
                     false => self.b.unreachable(),
                 }
                 self.terminated = true;
@@ -1817,7 +1817,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                         let ov_op = HirOverflowOp::Sub;
                         let (res, ov) =
                             self.lower_int_overflow_scalar(ov_op, zero, sv, signed, bits);
-                        self.check_or_panic(ov, "integer overflow");
+                        self.check_or_panic(ov, PanicFn::IntegerOverflow);
                         return res;
                     }
                     let r = self.b.neg(sv);
@@ -2228,7 +2228,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 checked.filter(|_| self.safety && self.types().int_info(op_ty).is_some())
             {
                 let (res, ov) = self.lower_int_overflow_scalar(ov_op, sa, sb, signed, bits);
-                self.check_or_panic(ov, "integer overflow");
+                self.check_or_panic(ov, PanicFn::IntegerOverflow);
                 return res;
             }
             let sb = match op {
@@ -2399,7 +2399,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 match kind {
                     _ if !self.safety || constant.is_some() => {}
                     HirCastKind::IntCast => {
-                        let msg = "integer does not fit in destination type";
+                        let msg = PanicFn::IntegerOutOfBounds;
                         self.check_int_fits(ov, src_ty, dst_ty, msg);
                     }
                     HirCastKind::EnumFromInt => self.check_enum_value(ov, src_ty, dst_ty),
@@ -2581,8 +2581,10 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         if checked {
             let rest = self.b.binop_imm(BinOp::Modu, bytes, de as i64);
             self.check_or_panic_with(rest, |this| {
-                let text = "' does not divide exactly into destination elements";
-                this.panic_fmt("slice length '", len, text, None);
+                if !this.call_panic_handler(PanicFn::SliceCastLenRemainder, &[len], None) {
+                    let text = "' does not divide exactly into destination elements";
+                    this.panic_fmt("slice length '", len, text, None);
+                }
             });
         }
         let new_len = self.b.binop_imm(BinOp::Divu, bytes, de as i64);
@@ -2783,7 +2785,10 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         let tag = self.as_scalar(tv, tag_ty);
         let other = self.b.binop_imm(BinOp::Ne, tag, field.tag_val as i64);
         let text = format!("access of union field '{}' while field '", field.name);
+        let accessed = self.b.imm(field.tag_val as i64);
+        let handler = (PanicFn::InactiveUnionField, &[tag, accessed], Some(tag_ty));
         self.check_or_panic_with(other, |this| match this.m.tag_name_table(union_ty) {
+            _ if this.call_panic_handler(handler.0, handler.1, handler.2) => {}
             Some((off, lo)) => {
                 let idx = this.b.binop_imm(BinOp::Sub, tag, lo as i64);
                 let slot = this.b.binop_imm(BinOp::Mul, idx, 8);
@@ -2807,6 +2812,33 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             CallConv::Target,
         );
         self.b.unreachable();
+    }
+
+    /// Panics as the check `kind` does without operands.
+    fn raise(&mut self, kind: PanicFn) {
+        if !self.call_panic_handler(kind, &[], None) {
+            self.panic_with(kind.message());
+        }
+    }
+
+    /// Calls the function `kind` of the program's panic namespace with
+    /// `args`, the instance for operands of `ty` of a generic one; false
+    /// when the program has none.
+    fn call_panic_handler(&mut self, kind: PanicFn, args: &[ValueId], ty: Option<TypeId>) -> bool {
+        let handlers = &self.m.hir.panic_handlers;
+        let fid = match ty {
+            Some(ty) => handlers.generic.get(&(kind, ty)),
+            None => handlers.fns.get(&kind),
+        };
+        let Some(&fid) = fid else {
+            return false;
+        };
+        let (pc, abi) = (self.m.fn_ent_pcs[&fid], self.m.fn_abis[&fid].clone());
+        let fp = abi.fp_mask.clone();
+        let call = (self.b).call(pc, args.to_vec(), args.len(), false, fp, CallConv::Target);
+        self.b.set_call_arg_widths(call, abi.widths);
+        self.b.unreachable();
+        true
     }
 
     /// Panics with `msg`, a safety check's message.
@@ -2843,10 +2875,10 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 let is_min = self.b.binop_imm(BinOp::Eq, a, min);
                 let by_minus_one = self.b.binop_imm(BinOp::Eq, b, -1);
                 let ov = self.b.binop(BinOp::And, is_min, by_minus_one);
-                self.check_or_panic(ov, "integer overflow");
+                self.check_or_panic(ov, PanicFn::IntegerOverflow);
             }
             let zero = self.b.binop_imm(BinOp::Eq, b, 0);
-            self.check_or_panic(zero, "division by zero");
+            self.check_or_panic(zero, PanicFn::DivideByZero);
         }
         if signed && !quotient && bits >= 64 {
             let by_minus_one = self.b.binop_imm(BinOp::Eq, b, -1);
@@ -2877,11 +2909,11 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             let is_min = cmp_i128(&mut self.b, BinOp::Eq, a, min, false);
             let by_minus_one = cmp_i128(&mut self.b, BinOp::Eq, c, (ones, ones), false);
             let ov = self.b.binop(BinOp::And, is_min, by_minus_one);
-            self.check_or_panic(ov, "integer overflow");
+            self.check_or_panic(ov, PanicFn::IntegerOverflow);
         }
         let any = self.b.binop(BinOp::Or, c.0, c.1);
         let zero = self.b.binop_imm(BinOp::Eq, any, 0);
-        self.check_or_panic(zero, "division by zero");
+        self.check_or_panic(zero, PanicFn::DivideByZero);
     }
 
     /// Whether the optional `ov` of the type `opt_ty` holds a value.
@@ -2904,12 +2936,12 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
     fn check_non_null(&mut self, ov: IrVal, opt_ty: TypeId) {
         let some = self.optional_is_some(ov, opt_ty);
         let null = self.b.binop_imm(BinOp::Eq, some, 0);
-        self.check_or_panic(null, "attempt to use null value");
+        self.check_or_panic(null, PanicFn::UnwrapNull);
     }
 
     /// Panics with `msg` unless the integer `ov` of `src_ty` has a value
     /// `dst_ty` holds.
-    fn check_int_fits(&mut self, ov: IrVal, src_ty: TypeId, dst_ty: TypeId, msg: &str) {
+    fn check_int_fits(&mut self, ov: IrVal, src_ty: TypeId, dst_ty: TypeId, msg: PanicFn) {
         let (Some((ss, sb)), Some((ds, db))) =
             (self.types().int_info(src_ty), self.types().int_info(dst_ty))
         else {
@@ -2978,7 +3010,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         let TypeKind::Enum(e) = self.types().get(enum_ty).clone() else {
             return;
         };
-        let msg = "invalid enum value";
+        let msg = PanicFn::InvalidEnumValue;
         self.check_int_fits(ov, src_ty, e.backing_ty, msg);
         let wide = |t: TypeId| self.types().int_info(t).is_none_or(|(_, b)| b > 64);
         if e.non_exhaustive || wide(src_ty) || wide(e.backing_ty) {
@@ -3029,7 +3061,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         let low = self.b.binop(BinOp::Fle, fv, lo);
         let high = self.b.binop(BinOp::Fge, fv, hi);
         let out = self.b.binop(BinOp::Or, low, high);
-        self.check_or_panic(out, "integer part of floating point value out of bounds");
+        self.check_or_panic(out, PanicFn::IntegerPartOutOfBounds);
     }
 
     /// Panics on a shift amount of `bits` or more, which only a width that
@@ -3037,7 +3069,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
     fn check_shift_amount(&mut self, amount: ValueId, bits: u16) {
         if self.safety && !bits.is_power_of_two() {
             let out = self.b.binop_imm(BinOp::Uge, amount, i64::from(bits));
-            self.check_or_panic(out, "shift amount is greater than the type size");
+            self.check_or_panic(out, PanicFn::ShiftRhsTooBig);
         }
     }
 
@@ -3093,7 +3125,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             }
             false => (self.as_scalar(ov, src_ty), None),
         };
-        let check = |this: &mut Self, bad: ValueId, msg: &str| {
+        let check = |this: &mut Self, bad: ValueId, msg: PanicFn| {
             let bad = match empty {
                 Some(e) => {
                     let nonempty = this.b.binop_imm(BinOp::Eq, e, 0);
@@ -3105,18 +3137,18 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         };
         if null_check {
             let null = self.b.binop_imm(BinOp::Eq, addr, 0);
-            check(self, null, "cast causes pointer to be null");
+            check(self, null, PanicFn::CastToNull);
         }
         if align_check {
             let low = self.b.binop_imm(BinOp::And, addr, dst_align as i64 - 1);
             let misaligned = self.b.binop_imm(BinOp::Ne, low, 0);
-            check(self, misaligned, "incorrect alignment");
+            check(self, misaligned, PanicFn::IncorrectAlignment);
         }
     }
 
     /// Panics with `msg` when `fail` is nonzero.
-    fn check_or_panic(&mut self, fail: ValueId, msg: &str) {
-        self.check_or_panic_with(fail, |this| this.panic_with(msg));
+    fn check_or_panic(&mut self, fail: ValueId, kind: PanicFn) {
+        self.check_or_panic_with(fail, |this| this.raise(kind));
     }
 
     /// Runs `panic`, which panics, when `fail` is nonzero.
@@ -3134,6 +3166,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         let op = if inclusive { BinOp::Ugt } else { BinOp::Uge };
         let out = self.b.binop(op, index, len);
         self.check_or_panic_with(out, |this| {
+            if this.call_panic_handler(PanicFn::OutOfBounds, &[index, len], None) {
+                return;
+            }
             this.panic_fmt("index out of bounds: index ", index, ", len ", Some(len));
         });
     }
@@ -3297,7 +3332,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         let (signed, bits) = self.types().int_info(ty).unwrap_or((false, 128));
         let (res, ov) = overflow_i128(&mut self.b, op, a, c, (signed, bits));
         if !sat {
-            self.check_or_panic(ov, "integer overflow");
+            self.check_or_panic(ov, PanicFn::IntegerOverflow);
             return res;
         }
         let ones = self.b.imm(-1);
@@ -3419,7 +3454,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     if op == HirBuiltinOp::DivExact && self.safety {
                         let back = mul_i128(&mut self.b, q, b);
                         let inexact = cmp_i128(&mut self.b, BinOp::Ne, back, a, false);
-                        self.check_or_panic(inexact, "exact division produced remainder");
+                        self.check_or_panic(inexact, PanicFn::ExactDivisionRemainder);
                     }
                     q
                 }
@@ -3549,7 +3584,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     && self.safety
                 {
                     let differs = self.b.binop(BinOp::Ne, d, s);
-                    let msg = "source and destination arguments have non-equal lengths";
+                    let msg = PanicFn::CopyLenMismatch;
                     self.check_or_panic(differs, msg);
                 }
                 let count = src_len.or(dst_len).unwrap_or_else(|| self.b.imm(0));
@@ -3569,7 +3604,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     let after = self.b.binop(BinOp::Ule, dst_end, src_ptr);
                     let apart = self.b.binop(BinOp::Or, before, after);
                     let alias = self.b.binop_imm(BinOp::Eq, apart, 0);
-                    self.check_or_panic(alias, "@memcpy arguments alias");
+                    self.check_or_panic(alias, PanicFn::MemcpyAlias);
                 }
                 let bidx = self.m.ensure_c_binding(if op == HirBuiltinOp::Memmove {
                     "memmove"
@@ -3643,6 +3678,10 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                         .collect();
                     let late = self.b.binop(BinOp::Ugt, v[0], v[1]);
                     self.check_or_panic_with(late, |this| {
+                        let kind = PanicFn::StartGreaterThanEnd;
+                        if this.call_panic_handler(kind, &[v[0], v[1]], None) {
+                            return;
+                        }
                         let text = " is larger than end index ";
                         this.panic_fmt("start index ", v[0], text, Some(v[1]));
                     });
@@ -3676,7 +3715,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                         ok
                     };
                     let bad = self.b.binop_imm(BinOp::Eq, ok, 0);
-                    self.check_or_panic(bad, "invalid error code");
+                    self.check_or_panic(bad, PanicFn::InvalidErrorCode);
                 }
                 IrVal::Void
             }
@@ -3689,7 +3728,12 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     let signed = self.types().int_info(args[0].ty).is_some_and(|i| i.0);
                     let flags = i64::from(signed) * (SIGNED_OPERAND | SIGNED_OPERAND << 1);
                     let differs = self.b.binop(BinOp::Ne, found, expected);
+                    let ty = Some(args[1].ty);
                     self.check_or_panic_with(differs, |this| {
+                        let kind = PanicFn::SentinelMismatch;
+                        if this.call_panic_handler(kind, &[expected, found], ty) {
+                            return;
+                        }
                         let text = "sentinel mismatch: expected ";
                         this.panic_operands(text, expected, ", found ", Some(found), flags);
                     });
@@ -3704,7 +3748,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                         let v = self.lower_expr(a);
                         let len = self.as_scalar(v, a.ty);
                         let differs = self.b.binop(BinOp::Ne, first, len);
-                        let msg = "for loop over objects with non-equal lengths";
+                        let msg = PanicFn::ForLenMismatch;
                         self.check_or_panic(differs, msg);
                     }
                 }
@@ -3747,7 +3791,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 let code = self.as_scalar(ev, args[0].ty);
                 if !self.safety {
                     self.b.unreachable();
-                } else {
+                } else if !self.call_panic_handler(PanicFn::UnwrapError, &[code], None) {
                     let (toff, count) = self.m.ensure_error_name_table();
                     let known = self.b.binop_imm(BinOp::Ult, code, count as i64);
                     let zero = self.b.imm(0);
@@ -4093,7 +4137,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     if op == HirBuiltinOp::DivExact && self.safety {
                         let back = self.b.binop(BinOp::Mul, q, args[1]);
                         let inexact = self.b.binop(BinOp::Ne, back, args[0]);
-                        self.check_or_panic(inexact, "exact division produced remainder");
+                        self.check_or_panic(inexact, PanicFn::ExactDivisionRemainder);
                     }
                     q
                 }
@@ -4195,7 +4239,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 let ov_op = HirOverflowOp::Shl;
                 let (res, ov) =
                     self.lower_int_overflow_scalar(ov_op, args[0], args[1], signed, bits);
-                self.check_or_panic(ov, "left shift overflowed bits");
+                self.check_or_panic(ov, PanicFn::ShlOverflow);
                 res
             }
             HirBuiltinOp::ShrExact => {
@@ -4208,7 +4252,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 if self.safety {
                     let back = self.b.binop(BinOp::Shl, res, args[1]);
                     let lost = self.b.binop(BinOp::Ne, back, args[0]);
-                    self.check_or_panic(lost, "right shift overflowed bits");
+                    self.check_or_panic(lost, PanicFn::ShrOverflow);
                 }
                 res
             }
@@ -4332,7 +4376,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             return v;
         }
         match indirect && self.safety {
-            true => self.panic_with("'noreturn' function returned"),
+            true => self.raise(PanicFn::NoreturnReturned),
             false => self.b.unreachable(),
         }
         self.terminated = true;
@@ -4687,7 +4731,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         // The safe modes panic on an operand no prong names, as Zig's
         // `corrupt_switch`: one an exhaustive enum does not name, before an
         // `else`, and any, with none.
-        let corrupt = "switch on corrupt value";
+        let corrupt = PanicFn::CorruptSwitch;
         let exhaustive = match self.types().get(disc_ty).clone() {
             TypeKind::Enum(e)
                 if !e.non_exhaustive
@@ -4716,7 +4760,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 any_falls_through = true;
             }
         } else if self.safety {
-            self.panic_with(corrupt);
+            self.raise(corrupt);
         } else {
             self.b.unreachable();
         }

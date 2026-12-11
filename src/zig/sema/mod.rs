@@ -8,6 +8,7 @@ pub mod comptime_val;
 pub mod eval;
 mod in_memory;
 mod inferred;
+mod panic;
 mod reify;
 mod switch_cover;
 mod type_info;
@@ -259,6 +260,9 @@ pub struct Sema {
     pub comptime_stop: Option<(FileId, Span)>,
     /// What each `@compileLog` analyzed printed, at its call.
     pub compile_logs: Vec<(FileId, Span, String)>,
+    /// The root's panic namespace once looked up.
+    panic_ns: Option<Option<ContainerId>>,
+    pub panic_handlers: PanicHandlers,
     /// The name the container expression `(file, expr)` takes when it is
     /// instantiated next: its declaration's, or its function's with arguments.
     pub container_name_hint: Option<(FileId, ExprId, String)>,
@@ -344,6 +348,8 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
         call_stack: Vec::new(),
         comptime_stop: None,
         compile_logs: Vec::new(),
+        panic_ns: None,
+        panic_handlers: PanicHandlers::default(),
         container_name_hint: None,
         comptime_switches: Vec::new(),
         comptime_blocks: Vec::new(),
@@ -375,6 +381,13 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
                 }
             }
         }
+    }
+
+    if matches!(
+        sema.config.build_mode,
+        BuildMode::Debug | BuildMode::ReleaseSafe
+    ) {
+        sema.panic_namespace();
     }
 
     // Scan each namespace once it exists, as Zig does: its comptime blocks
@@ -451,6 +464,7 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
             sema.config.build_mode,
             BuildMode::Debug | BuildMode::ReleaseSafe
         ),
+        panic_handlers: sema.panic_handlers,
     })
 }
 

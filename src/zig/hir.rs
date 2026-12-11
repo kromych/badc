@@ -4,6 +4,7 @@
 //! evaluation, generic instantiation, and `inline` unrolling has completed.
 
 use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -36,6 +37,157 @@ pub struct HirProgram {
     /// Whether run-time safety checks are emitted, as in Debug and
     /// ReleaseSafe; `@setRuntimeSafety` sets it for the rest of a block.
     pub runtime_safety: bool,
+    /// The functions of `std.builtin.panic` when the root file declares
+    /// `panic`; empty, the built-in handler serves.
+    pub panic_handlers: PanicHandlers,
+}
+
+/// The functions of `std.builtin.panic` a program calls: those of fixed
+/// parameters, and the generic ones by the type of their operands.
+#[derive(Debug, Clone, Default)]
+pub struct PanicHandlers {
+    pub fns: BTreeMap<PanicFn, FnId>,
+    pub generic: BTreeMap<(PanicFn, TypeId), FnId>,
+}
+
+/// A function of Zig's panic namespace: `call` serves `@panic`, the rest
+/// the run-time safety check each names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PanicFn {
+    Call,
+    SentinelMismatch,
+    UnwrapError,
+    OutOfBounds,
+    StartGreaterThanEnd,
+    InactiveUnionField,
+    SliceCastLenRemainder,
+    ReachedUnreachable,
+    UnwrapNull,
+    CastToNull,
+    IncorrectAlignment,
+    InvalidErrorCode,
+    IntegerOutOfBounds,
+    IntegerOverflow,
+    ShlOverflow,
+    ShrOverflow,
+    DivideByZero,
+    ExactDivisionRemainder,
+    IntegerPartOutOfBounds,
+    CorruptSwitch,
+    ShiftRhsTooBig,
+    InvalidEnumValue,
+    ForLenMismatch,
+    CopyLenMismatch,
+    MemcpyAlias,
+    NoreturnReturned,
+}
+
+impl PanicFn {
+    pub const ALL: [PanicFn; 26] = {
+        use PanicFn::*;
+        [
+            Call,
+            SentinelMismatch,
+            UnwrapError,
+            OutOfBounds,
+            StartGreaterThanEnd,
+            InactiveUnionField,
+            SliceCastLenRemainder,
+            ReachedUnreachable,
+            UnwrapNull,
+            CastToNull,
+            IncorrectAlignment,
+            InvalidErrorCode,
+            IntegerOutOfBounds,
+            IntegerOverflow,
+            ShlOverflow,
+            ShrOverflow,
+            DivideByZero,
+            ExactDivisionRemainder,
+            IntegerPartOutOfBounds,
+            CorruptSwitch,
+            ShiftRhsTooBig,
+            InvalidEnumValue,
+            ForLenMismatch,
+            CopyLenMismatch,
+            MemcpyAlias,
+            NoreturnReturned,
+        ]
+    };
+
+    /// The function's name in the namespace.
+    pub fn name(self) -> &'static str {
+        use PanicFn::*;
+        match self {
+            Call => "call",
+            SentinelMismatch => "sentinelMismatch",
+            UnwrapError => "unwrapError",
+            OutOfBounds => "outOfBounds",
+            StartGreaterThanEnd => "startGreaterThanEnd",
+            InactiveUnionField => "inactiveUnionField",
+            SliceCastLenRemainder => "sliceCastLenRemainder",
+            ReachedUnreachable => "reachedUnreachable",
+            UnwrapNull => "unwrapNull",
+            CastToNull => "castToNull",
+            IncorrectAlignment => "incorrectAlignment",
+            InvalidErrorCode => "invalidErrorCode",
+            IntegerOutOfBounds => "integerOutOfBounds",
+            IntegerOverflow => "integerOverflow",
+            ShlOverflow => "shlOverflow",
+            ShrOverflow => "shrOverflow",
+            DivideByZero => "divideByZero",
+            ExactDivisionRemainder => "exactDivisionRemainder",
+            IntegerPartOutOfBounds => "integerPartOutOfBounds",
+            CorruptSwitch => "corruptSwitch",
+            ShiftRhsTooBig => "shiftRhsTooBig",
+            InvalidEnumValue => "invalidEnumValue",
+            ForLenMismatch => "forLenMismatch",
+            CopyLenMismatch => "copyLenMismatch",
+            MemcpyAlias => "memcpyAlias",
+            NoreturnReturned => "noreturnReturned",
+        }
+    }
+
+    /// Whether the function takes operands of the checked value's type.
+    pub fn is_generic(self) -> bool {
+        matches!(
+            self,
+            PanicFn::SentinelMismatch | PanicFn::InactiveUnionField
+        )
+    }
+
+    /// The message of Zig's default handler for a check without operands.
+    pub fn message(self) -> &'static str {
+        use PanicFn::*;
+        match self {
+            ReachedUnreachable => "reached unreachable code",
+            UnwrapNull => "attempt to use null value",
+            CastToNull => "cast causes pointer to be null",
+            IncorrectAlignment => "incorrect alignment",
+            InvalidErrorCode => "invalid error code",
+            IntegerOutOfBounds => "integer does not fit in destination type",
+            IntegerOverflow => "integer overflow",
+            ShlOverflow => "left shift overflowed bits",
+            ShrOverflow => "right shift overflowed bits",
+            DivideByZero => "division by zero",
+            ExactDivisionRemainder => "exact division produced remainder",
+            IntegerPartOutOfBounds => "integer part of floating point value out of bounds",
+            CorruptSwitch => "switch on corrupt value",
+            ShiftRhsTooBig => "shift amount is greater than the type size",
+            InvalidEnumValue => "invalid enum value",
+            ForLenMismatch => "for loop over objects with non-equal lengths",
+            CopyLenMismatch => "source and destination arguments have non-equal lengths",
+            MemcpyAlias => "@memcpy arguments alias",
+            NoreturnReturned => "'noreturn' function returned",
+            Call
+            | SentinelMismatch
+            | UnwrapError
+            | OutOfBounds
+            | StartGreaterThanEnd
+            | InactiveUnionField
+            | SliceCastLenRemainder => "",
+        }
+    }
 }
 
 #[derive(Debug, Clone)]

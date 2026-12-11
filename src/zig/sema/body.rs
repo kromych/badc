@@ -4368,6 +4368,9 @@ impl<'a> FnAnalyzer<'a> {
             }
             TypeKind::Union(u) => {
                 if let Some((idx, f)) = u.fields.iter().enumerate().find(|(_, f)| f.name == fname) {
+                    if let Some(tag_ty) = u.tag_ty {
+                        self.sema.generic_panic(PanicFn::InactiveUnionField, tag_ty);
+                    }
                     return HirExpr {
                         kind: HirExprKind::UnionPayload {
                             base: Box::new(base),
@@ -4672,7 +4675,7 @@ impl<'a> FnAnalyzer<'a> {
                 span,
             }),
         ];
-        // TODO(#2459): the sentinels of wider integers and of other types.
+        // TODO(#2578): the sentinels of wider integers and of other types.
         let narrow =
             matches!(self.sema.types.get(elem_ty), TypeKind::Int { bits, .. } if *bits <= 64);
         if let Some(value) = sent.filter(|_| narrow) {
@@ -4697,6 +4700,7 @@ impl<'a> FnAnalyzer<'a> {
                 ty: elem_ty,
                 span,
             };
+            self.sema.generic_panic(PanicFn::SentinelMismatch, elem_ty);
             stmts.push(HirStmt::Expr(HirExpr {
                 kind: HirExprKind::Builtin {
                     op: HirBuiltinOp::CheckSentinel,
@@ -8787,6 +8791,9 @@ impl<'a> FnAnalyzer<'a> {
                 ..
             }) = self.try_eval_comptime(arg, Some(TypeId::BOOL))
         {
+            if on {
+                self.sema.panic_namespace();
+            }
             let on = HirExpr {
                 kind: HirExprKind::Bool(on),
                 ty: TypeId::BOOL,
@@ -9744,6 +9751,21 @@ impl<'a> FnAnalyzer<'a> {
                 let str_ty = self.sema.types.intern_slice(TypeId::U8, true, None);
                 let m0 = self.check_expr(args[0], Some(str_ty));
                 let msg = self.coerce_hir(m0, str_ty);
+                self.sema.panic_namespace();
+                if let Some(&callee) = self.sema.panic_handlers.fns.get(&PanicFn::Call) {
+                    let ty = self.sema.types.intern_optional(TypeId::USIZE);
+                    let null = HirExpr {
+                        kind: HirExprKind::Null,
+                        ty,
+                        span,
+                    };
+                    let args = vec![msg, null];
+                    return HirExpr {
+                        kind: HirExprKind::Call { callee, args },
+                        ty: TypeId::NORETURN,
+                        span,
+                    };
+                }
                 (HirBuiltinOp::Panic, TypeId::NORETURN, vec![msg])
             }
             "trap" | "breakpoint" => (HirBuiltinOp::Trap, TypeId::NORETURN, Vec::new()),

@@ -2646,6 +2646,61 @@ pub fn main() u8 {
     );
 }
 
+/// A root file that declares `panic` receives `@panic` through its `call`
+/// and each safety check through the function of `std.builtin.panic` that
+/// names it: `std.debug.FullPanic` formats the message, and a function of
+/// the deprecated form is wrapped in it.
+#[test]
+fn the_root_panic_handler_receives_every_panic() {
+    let program = |handler: &str, body: &str| {
+        format!(
+            "const std = @import(\"std\");\n{handler}\nconst U = union(enum) {{ a: u8, b: u16 }};\nfn get(k: usize) usize {{\n    return k;\n}}\npub fn main() u8 {{\n{body}\n    return 0;\n}}\n"
+        )
+    };
+    let full = "pub const panic = std.debug.FullPanic(lengthOf);\nfn lengthOf(msg: []const u8, ra: ?usize) noreturn {\n    _ = ra;\n    std.process.exit(@intCast(msg.len));\n}";
+    let cases = [
+        ("    @panic(\"abcd\");", "abcd"),
+        (
+            "    var x: u8 = 200;\n    _ = &x;\n    return x * 2;",
+            "integer overflow",
+        ),
+        (
+            "    const a = [3]u8{ 1, 2, 3 };\n    return a[get(5)];",
+            "index out of bounds: index 5, len 3",
+        ),
+        (
+            "    var u: U = .{ .a = 1 };\n    _ = &u;\n    return @truncate(u.b);",
+            "access of union field 'b' while field 'a' is active",
+        ),
+        (
+            "    var e: anyerror!u8 = error.Boom;\n    _ = &e;\n    return e catch unreachable;",
+            "attempt to unwrap error: Boom",
+        ),
+        (
+            "    const s = [_:0]i8{ 1, -2, 3, 4 };\n    const p: [*]const i8 = &s;\n    return @intCast(p[0..get(1) :4][0]);",
+            "sentinel mismatch: expected 4, found -2",
+        ),
+    ];
+    for (body, msg) in cases {
+        let status = vm_status_in(&program(full, body), BuildMode::Debug);
+        assert_eq!(status, msg.len() as i64, "{msg}");
+    }
+    let fast = vm_status_in(&program(full, cases[0].0), BuildMode::ReleaseFast);
+    assert_eq!(fast, 4);
+    let deprecated = "pub fn panic(msg: []const u8, trace: ?*std.builtin.StackTrace, ra: ?usize) noreturn {\n    _ = trace;\n    _ = ra;\n    std.process.exit(@intCast(msg.len + 100));\n}";
+    let status = vm_status_in(&program(deprecated, cases[2].0), BuildMode::Debug);
+    assert_eq!(status, 135);
+    let partial = program(
+        "pub const panic = struct {\n    pub fn call(_: []const u8, _: ?usize) noreturn {\n        @trap();\n    }\n};",
+        cases[0].0,
+    );
+    let errs = compile_errors(&partial);
+    assert_eq!(
+        errs[0].message,
+        "std.builtin.panic missing sentinelMismatch"
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

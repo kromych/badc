@@ -3691,6 +3691,64 @@ pub fn main() u8 {
     );
 }
 
+/// `p[a..]` of a many-item or C pointer is the pointer `a` elements on, of
+/// the same kind and sentinel; a sentinel it names must be the pointer's.
+#[test]
+fn slicing_a_many_item_pointer_without_an_end_advances_it() {
+    run_zig_both(
+        r#"
+const H = extern struct { a: u32, b: u32, n: u32 };
+fn tail(h: *H) []u8 {
+    const raw: [*]u8 = @ptrCast(h);
+    return raw[@sizeOf(H)..][0..h.n];
+}
+pub fn main() u8 {
+    var buf align(4) = [_]u8{0} ** 12 ++ [_]u8{ 5, 6, 7, 8 };
+    const h: *H = @ptrCast(&buf);
+    h.n = 3;
+    var r: u8 = 0;
+    const p: [*]u8 = &buf;
+    const q = p[2..];
+    if (@TypeOf(q) != [*]u8) r |= 1;
+    if (q[0..3][1] != 0) r |= 2;
+    const t = tail(h);
+    if (t.len != 3 or t[1] != 6) r |= 4;
+    return r | more() << 3;
+}
+fn more() u8 {
+    var buf = [_:0]u8{ 1, 2, 3, 4 };
+    const p: [*:0]u8 = &buf;
+    const q = p[1..];
+    var r: u8 = 0;
+    if (@TypeOf(q) != [*:0]u8) r |= 1;
+    if (q[0] != 2 or q[3] != 0) r |= 2;
+    const c: [*c]const u8 = &buf;
+    const d = c[2..];
+    if (@TypeOf(d) != [*c]const u8 or d[0] != 3) r |= 4;
+    var ints = [_]u32{ 10, 20, 30 };
+    const ip: [*]u32 = &ints;
+    if (ip[2..][0] != 30) r |= 8;
+    return r;
+}
+"#,
+        0,
+    );
+    let errs = compile_errors(
+        r#"
+pub fn main() void {
+    var buf = [_:0]u8{ 1, 2 };
+    const p: [*:0]u8 = &buf;
+    _ = p[1.. :1];
+}
+"#,
+    );
+    assert_eq!(errs.len(), 1, "{errs:?}");
+    assert!(
+        errs[0].message.starts_with("sentinel-terminated slicing"),
+        "{errs:?}"
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

@@ -4645,6 +4645,47 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
+    /// The pointer `index` elements of `elem_ty` past `base`, of type `ty`.
+    fn advance_ptr(
+        &self,
+        base: HirExpr,
+        index: HirExpr,
+        elem_ty: TypeId,
+        ty: TypeId,
+        span: Span,
+    ) -> HirExpr {
+        let usize_expr = |kind| HirExpr {
+            kind,
+            ty: TypeId::USIZE,
+            span,
+        };
+        let elem_sz = usize_expr(HirExprKind::Int(i128::from(
+            self.sema.types.size_of(elem_ty),
+        )));
+        let byte_off = usize_expr(HirExprKind::Binary {
+            op: HirBinOp::MulWrap,
+            lhs: Box::new(index),
+            rhs: Box::new(elem_sz),
+        });
+        let ptr_int = usize_expr(HirExprKind::Cast {
+            kind: HirCastKind::PtrToInt,
+            operand: Box::new(base),
+        });
+        let sum = usize_expr(HirExprKind::Binary {
+            op: HirBinOp::AddWrap,
+            lhs: Box::new(ptr_int),
+            rhs: Box::new(byte_off),
+        });
+        HirExpr {
+            kind: HirExprKind::Cast {
+                kind: HirCastKind::IntToPtr,
+                operand: Box::new(sum),
+            },
+            ty,
+            span,
+        }
+    }
+
     fn check_slice(
         &mut self,
         base_expr: ExprId,
@@ -4784,6 +4825,21 @@ impl<'a> FnAnalyzer<'a> {
                 return self.void_expr(span);
             }
         };
+        // `p[a..]` of a many-item or C pointer is the pointer `a` elements on,
+        // of the same kind and sentinel, as Zig's pointer arithmetic gives it.
+        if end_expr.is_none()
+            && let TypeKind::Pointer(p) = self.sema.types.get(base_ty).clone()
+            && matches!(p.size, PtrSize::Many | PtrSize::C)
+        {
+            if sent.is_some_and(|s| Some(s) != p.sentinel) {
+                let msg =
+                    "sentinel-terminated slicing of many-item pointer must match existing sentinel";
+                self.sema.err(self.file, span, msg);
+            }
+            let attrs = self.sema.types.elem_place(attrs, elem_ty, ct_start);
+            let ty = (self.sema.types).attrs_ptr(p.size, elem_ty, attrs, p.sentinel);
+            return self.advance_ptr(base_ptr, lo, elem_ty, ty, span);
+        }
 
         let ct_end = if end_expr.is_some() {
             ct_end_explicit
@@ -4816,51 +4872,14 @@ impl<'a> FnAnalyzer<'a> {
         };
 
         let lo_local = self.alloc_local(String::from("__slo"), TypeId::USIZE, false, None, span);
-        let elem_sz = self.sema.types.size_of(elem_ty);
-        let byte_off = HirExpr {
-            kind: HirExprKind::Binary {
-                op: HirBinOp::MulWrap,
-                lhs: Box::new(HirExpr {
-                    kind: HirExprKind::Local(lo_local),
-                    ty: TypeId::USIZE,
-                    span,
-                }),
-                rhs: Box::new(HirExpr {
-                    kind: HirExprKind::Int(i128::from(elem_sz)),
-                    ty: TypeId::USIZE,
-                    span,
-                }),
-            },
-            ty: TypeId::USIZE,
-            span,
-        };
-        let ptr_int = HirExpr {
-            kind: HirExprKind::Cast {
-                kind: HirCastKind::PtrToInt,
-                operand: Box::new(base_ptr),
-            },
-            ty: TypeId::USIZE,
-            span,
-        };
-        let new_ptr_int = HirExpr {
-            kind: HirExprKind::Binary {
-                op: HirBinOp::AddWrap,
-                lhs: Box::new(ptr_int),
-                rhs: Box::new(byte_off),
-            },
-            ty: TypeId::USIZE,
-            span,
-        };
         let attrs = self.sema.types.elem_place(attrs, elem_ty, ct_start);
         let mptr_ty = (self.sema.types).attrs_ptr(PtrSize::Many, elem_ty, attrs, sent);
-        let new_ptr = HirExpr {
-            kind: HirExprKind::Cast {
-                kind: HirCastKind::IntToPtr,
-                operand: Box::new(new_ptr_int),
-            },
-            ty: mptr_ty,
+        let lo_ref = HirExpr {
+            kind: HirExprKind::Local(lo_local),
+            ty: TypeId::USIZE,
             span,
         };
+        let new_ptr = self.advance_ptr(base_ptr, lo_ref, elem_ty, mptr_ty, span);
         // The pointer and the end, in locals, precede the safe modes' checks:
         // `start <= end`, then `end <= len`, each end and length counting a
         // sentinel.

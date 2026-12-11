@@ -8607,6 +8607,17 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
+    /// Whether the error union `e` holds no error: a wrapped payload or a
+    /// constant whose error code is 0. A `return` of one runs no errdefer.
+    fn known_non_error(&self, e: &HirExpr) -> bool {
+        matches!(self.sema.types.get(e.ty), TypeKind::ErrorUnion { .. })
+            && match &e.kind {
+                HirExprKind::ErrorUnionOk(_) => true,
+                HirExprKind::ConstAggregate { bytes, .. } => bytes.get(..2) == Some(&[0, 0][..]),
+                _ => false,
+            }
+    }
+
     fn check_return(&mut self, val_expr: Option<ExprId>, span: Span) -> HirExpr {
         let val = val_expr.map(|ve| {
             let raw = self.check_expr(ve, Some(self.ret_ty));
@@ -8652,6 +8663,7 @@ impl<'a> FnAnalyzer<'a> {
         let ret_val = match val {
             Some((raw, may_err)) => {
                 let coerced = self.coerce_hir(raw, self.ret_ty);
+                let may_err = may_err && !self.known_non_error(&coerced);
                 if has_defers || has_errdefers {
                     let rloc =
                         self.alloc_local(String::from("__ret"), self.ret_ty, false, None, span);

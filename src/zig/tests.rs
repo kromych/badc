@@ -3228,6 +3228,35 @@ pub fn main() u8 {
     );
 }
 
+/// A `return` whose operand, coerced to the error union, is a wrapped
+/// payload or a constant holding no error runs no errdefer, which is then
+/// not analyzed; a run-time choice of an error still runs it.
+#[test]
+fn a_return_known_to_hold_no_error_runs_no_errdefer() {
+    run_zig_both(
+        r#"
+const E = error{ Other, Third };
+var n: u8 = 0;
+fn opt(s: []const u8) E!?[]const u8 {
+    errdefer comptime unreachable;
+    if (s.len == 9) return null;
+    return s;
+}
+fn pick(x: bool) E!bool {
+    errdefer n += 10;
+    return if (x) x else error.Other;
+}
+pub fn main() u8 {
+    const v = (opt("abc") catch return 1) orelse return 2;
+    _ = pick(true) catch {};
+    _ = pick(false) catch {};
+    return @intCast(v.len + n);
+}
+"#,
+        13,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

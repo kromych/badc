@@ -447,6 +447,10 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
         entry_fn,
         tests: sema.hir_tests,
         debug_sources,
+        runtime_safety: matches!(
+            sema.config.build_mode,
+            BuildMode::Debug | BuildMode::ReleaseSafe
+        ),
     })
 }
 

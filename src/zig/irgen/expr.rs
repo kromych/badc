@@ -48,6 +48,8 @@ struct FnIrGen<'a, 'b> {
     ret_ty: TypeId,
     targets: BTreeMap<u32, ControlTarget>,
     terminated: bool,
+    /// Whether run-time safety checks are emitted here.
+    safety: bool,
 }
 
 pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
@@ -194,6 +196,7 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
         &mut m.variables,
     );
 
+    let safety = m.hir.runtime_safety;
     let mut ir = FnIrGen {
         m,
         f,
@@ -204,6 +207,7 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
         ret_ty: f.ret,
         targets: BTreeMap::new(),
         terminated: false,
+        safety,
     };
 
     ir.set_src_from_span(f.span);
@@ -348,6 +352,13 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
     }
 
     fn lower_block(&mut self, blk: &HirBlock) -> IrVal {
+        let safety = self.safety;
+        let v = self.lower_block_scope(blk);
+        self.safety = safety;
+        v
+    }
+
+    fn lower_block_scope(&mut self, blk: &HirBlock) -> IrVal {
         let res_slot = if blk.label.is_some() && !self.types().is_zero_sized(blk.ty) {
             Some((self.alloc_temp_slot(blk.ty), blk.ty))
         } else {
@@ -1298,7 +1309,10 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 volatile,
             } => self.lower_asm(template, outputs, inputs, clobbers, *ret_output, *volatile),
             HirExprKind::Unreachable => {
-                self.b.unreachable();
+                match self.safety {
+                    true => self.panic_with("reached unreachable code"),
+                    false => self.b.unreachable(),
+                }
                 self.terminated = true;
                 IrVal::Void
             }
@@ -1736,13 +1750,19 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     } else {
                         r
                     }
-                } else {
-                    let r = self.b.neg(sv);
-                    if let Some((signed, bits)) = self.types().int_info(ty) {
-                        normalize_int(&mut self.b, r, signed, bits)
-                    } else {
-                        r
+                } else if let Some((signed, bits)) = self.types().int_info(ty) {
+                    if op == HirUnaryOp::Neg && self.safety {
+                        let zero = self.b.imm(0);
+                        let ov_op = HirOverflowOp::Sub;
+                        let (res, ov) =
+                            self.lower_int_overflow_scalar(ov_op, zero, sv, signed, bits);
+                        self.check_or_panic(ov, "integer overflow");
+                        return res;
                     }
+                    let r = self.b.neg(sv);
+                    normalize_int(&mut self.b, r, signed, bits)
+                } else {
+                    self.b.neg(sv)
                 }
             }
             HirUnaryOp::BitNot => {
@@ -2110,6 +2130,19 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     self.select_i64(neg_cond, min_v, max_v)
                 };
                 return self.select_i64(ov, sat, res);
+            }
+            let checked = match op {
+                HirBinOp::Add => Some(HirOverflowOp::Add),
+                HirBinOp::Sub => Some(HirOverflowOp::Sub),
+                HirBinOp::Mul => Some(HirOverflowOp::Mul),
+                _ => None,
+            };
+            if let Some(ov_op) =
+                checked.filter(|_| self.safety && self.types().int_info(op_ty).is_some())
+            {
+                let (res, ov) = self.lower_int_overflow_scalar(ov_op, sa, sb, signed, bits);
+                self.check_or_panic(ov, "integer overflow");
+                return res;
             }
             let bop = match op {
                 HirBinOp::Add | HirBinOp::AddWrap => BinOp::Add,
@@ -2567,6 +2600,51 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         self.b.binop(BinOp::Xor, else_v, masked)
     }
 
+    /// Writes `panic: `, the `len` bytes at `ptr` and a newline to standard
+    /// error and aborts, as Zig's default panic handler.
+    fn emit_panic(&mut self, ptr: ValueId, len: ValueId) {
+        let name = if self.m.target.is_windows() {
+            "_write"
+        } else {
+            "write"
+        };
+        let params = [TypeId::I32, TypeId::USIZE, TypeId::USIZE];
+        let write = self
+            .m
+            .ensure_c_binding_typed(name, &params, TypeId::I64, false);
+        let prefix = self.m.intern_bytes(b"panic: ", false);
+        let newline = self.m.intern_bytes(b"\n", false);
+        let parts = [
+            (self.b.imm_data(prefix), self.b.imm(7)),
+            (ptr, len),
+            (self.b.imm_data(newline), self.b.imm(1)),
+        ];
+        for (p, l) in parts {
+            let fd = self.b.imm(2);
+            let _ = self.b.call_ext(write, vec![fd, p, l], FpMask::EMPTY, false);
+        }
+        let abort = self.m.ensure_c_binding("abort");
+        let _ = self.b.call_ext(abort, Vec::new(), FpMask::EMPTY, false);
+        self.b.unreachable();
+    }
+
+    /// Panics with `msg`, a safety check's message.
+    fn panic_with(&mut self, msg: &str) {
+        let off = self.m.intern_bytes(msg.as_bytes(), false);
+        let ptr = self.b.imm_data(off);
+        let len = self.b.imm(msg.len() as i64);
+        self.emit_panic(ptr, len);
+    }
+
+    /// Panics with `msg` when `fail` is nonzero.
+    fn check_or_panic(&mut self, fail: ValueId, msg: &str) {
+        let (bb_fail, bb_ok) = (self.b.new_block(), self.b.new_block());
+        self.b.branch_nonzero(fail, bb_fail, bb_ok);
+        self.b.switch_to(bb_fail);
+        self.panic_with(msg);
+        self.b.switch_to(bb_ok);
+    }
+
     fn lower_int_overflow_scalar(
         &mut self,
         op: HirOverflowOp,
@@ -2934,14 +3012,14 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 let mptr = self.b.load(maddr, LoadKind::I64);
                 let mlen_addr = self.b.binop_imm(BinOp::Add, maddr, 8);
                 let mlen = self.b.load(mlen_addr, LoadKind::I64);
-                let fmt_off = self.m.intern_bytes(b"panic: %.*s\n", true);
-                let fmt = self.b.imm_data(fmt_off);
-                let args = vec![fmt, mlen, mptr];
-                let _ = self.m.call_libc_variadic(&mut self.b, "printf", args, 1);
-                let abind = self.m.ensure_c_binding("abort");
-                let _ = self.b.call_ext(abind, Vec::new(), FpMask::EMPTY, false);
-                self.b.unreachable();
+                self.emit_panic(mptr, mlen);
                 self.terminated = true;
+                IrVal::Void
+            }
+            HirBuiltinOp::SetRuntimeSafety => {
+                if let HirExprKind::Bool(on) = args[0].kind {
+                    self.safety = on;
+                }
                 IrVal::Void
             }
             HirBuiltinOp::Trap => {

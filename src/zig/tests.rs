@@ -1940,6 +1940,64 @@ pub fn main() void {
     assert_eq!(msgs, expected, "{}", format_errors(SRC, &errs));
 }
 
+/// The exit status of `src` built in `mode`, run under the VM.
+fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
+    let opts = CompileOptions::default().with_build_mode(mode);
+    let prog = compile_source_with_options(src, &opts).unwrap_or_else(|errs| {
+        panic!("Zig compile failed:\n{}", format_errors(src, &errs));
+    });
+    Vm::new(prog).run().expect("VM execution failed")
+}
+
+/// Debug and ReleaseSafe panic on integer overflow and at `unreachable`;
+/// ReleaseFast, the wrapping operators and `@setRuntimeSafety(false)` do
+/// not check.
+#[test]
+fn safe_modes_panic_on_overflow_and_unreachable() {
+    let aborted = if cfg!(windows) { 3 } else { 134 };
+    let program = |body: &str| {
+        format!(
+            "fn f(x: u8, y: i8, z: u32) u8 {{\n{body}\n}}\npub fn main() u8 {{\n    return f(255, -128, 1 << 31);\n}}\n"
+        )
+    };
+    let panics = [
+        "    return x + 1;",
+        "    return x * 2;",
+        "    var v = x;\n    v -= 255;\n    v -= 1;\n    return v;",
+        "    return @intCast(-y);",
+        "    return @intCast((z * 2) >> 31);",
+        "    if (x == 255) unreachable;\n    return 0;",
+    ];
+    for body in panics {
+        let src = program(body);
+        assert_eq!(vm_status_in(&src, BuildMode::Debug), aborted, "{body}");
+        assert_eq!(
+            vm_status_in(&src, BuildMode::ReleaseSafe),
+            aborted,
+            "{body}"
+        );
+    }
+    let wraps = [
+        ("    return x +% 1;", 0),
+        ("    return x *% 2;", 254),
+        ("    return @bitCast(-%y);", 128),
+        ("    @setRuntimeSafety(false);\n    return x + 1;", 0),
+    ];
+    for (body, want) in wraps {
+        assert_eq!(
+            vm_status_in(&program(body), BuildMode::Debug),
+            want,
+            "{body}"
+        );
+    }
+    let fast = program("    return x + 2;");
+    assert_eq!(vm_status_in(&fast, BuildMode::ReleaseFast), 1);
+    let scoped = program(
+        "    {\n        @setRuntimeSafety(false);\n        _ = x + 1;\n    }\n    return x + 1;",
+    );
+    assert_eq!(vm_status_in(&scoped, BuildMode::Debug), aborted);
+}
+
 /// `std.meta.eql` and `std.testing.expectEqual` compare vectors element by
 /// element, as Zig's `meta.eql` reduces `a == b` with `.And`.
 #[test]

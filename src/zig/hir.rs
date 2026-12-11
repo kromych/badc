@@ -33,6 +33,9 @@ pub struct HirProgram {
     pub entry_fn: Option<FnId>,
     pub tests: Vec<HirTest>,
     pub debug_sources: Vec<(String, LineMap)>,
+    /// Whether run-time safety checks are emitted, as in Debug and
+    /// ReleaseSafe; `@setRuntimeSafety` sets it for the rest of a block.
+    pub runtime_safety: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -287,6 +290,8 @@ pub enum HirBuiltinOp {
     Memmove,
     Panic,
     Trap,
+    /// `@setRuntimeSafety(b)`, `b` a `Bool` constant.
+    SetRuntimeSafety,
     /// The address the current function returns to.
     ReturnAddress,
     ErrorName,

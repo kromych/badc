@@ -338,6 +338,48 @@ pub fn main() u8 {
     }
 }
 
+/// A Debug build writes Zig's panic message to standard error and
+/// aborts; a ReleaseFast build wraps.
+#[test]
+fn zig_safety_panic_goes_to_stderr() {
+    let dir = TempDir::new("badc-cli-zig-panic");
+    let src = dir.join("overflow.zig");
+    std::fs::write(
+        &src,
+        "pub fn main() u8 {\n    var x: u8 = 255;\n    x += 1;\n    return x;\n}\n",
+    )
+    .unwrap();
+    for (mode, panics) in [("debug", true), ("release-fast", false)] {
+        let bin = exe_path(&dir, &format!("overflow_{mode}"));
+        let out = badc()
+            .arg(format!("--zig-mode={mode}"))
+            .arg(&src)
+            .arg("-o")
+            .arg(&bin)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let run = Command::new(&bin).output().unwrap();
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert_eq!(
+            run.status.success(),
+            !panics,
+            "{mode}: {:?} {stderr}",
+            run.status
+        );
+        let want = if panics {
+            "panic: integer overflow\n"
+        } else {
+            ""
+        };
+        assert_eq!(stderr, want, "{mode}");
+    }
+}
+
 #[test]
 fn zig_mixed_with_c() {
     let dir = TempDir::new("badc-cli-zig-c-mix");

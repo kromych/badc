@@ -4449,7 +4449,7 @@ impl<'a> FnAnalyzer<'a> {
         let elem_sz = self.sema.types.size_of(elem_ty);
         let byte_off = HirExpr {
             kind: HirExprKind::Binary {
-                op: HirBinOp::Mul,
+                op: HirBinOp::MulWrap,
                 lhs: Box::new(HirExpr {
                     kind: HirExprKind::Local(lo_local),
                     ty: TypeId::USIZE,
@@ -4474,7 +4474,7 @@ impl<'a> FnAnalyzer<'a> {
         };
         let new_ptr_int = HirExpr {
             kind: HirExprKind::Binary {
-                op: HirBinOp::Add,
+                op: HirBinOp::AddWrap,
                 lhs: Box::new(ptr_int),
                 rhs: Box::new(byte_off),
             },
@@ -4523,7 +4523,7 @@ impl<'a> FnAnalyzer<'a> {
         }
         let new_len = HirExpr {
             kind: HirExprKind::Binary {
-                op: HirBinOp::Sub,
+                op: HirBinOp::SubWrap,
                 lhs: Box::new(hi),
                 rhs: Box::new(HirExpr {
                     kind: HirExprKind::Local(lo_local),
@@ -6978,7 +6978,7 @@ impl<'a> FnAnalyzer<'a> {
                     },
                     rhs: HirExpr {
                         kind: HirExprKind::Binary {
-                            op: HirBinOp::Add,
+                            op: HirBinOp::AddWrap,
                             lhs: Box::new(HirExpr {
                                 kind: HirExprKind::Local(idx_loc),
                                 ty: TypeId::USIZE,
@@ -7072,7 +7072,7 @@ impl<'a> FnAnalyzer<'a> {
                         span,
                     };
                     let kind = HirExprKind::Binary {
-                        op: HirBinOp::Add,
+                        op: HirBinOp::AddWrap,
                         lhs: Box::new(start),
                         rhs: Box::new(idx_ref),
                     };
@@ -7367,7 +7367,7 @@ impl<'a> FnAnalyzer<'a> {
                             span,
                         };
                         let v = usize_expr(HirExprKind::Binary {
-                            op: HirBinOp::Add,
+                            op: HirBinOp::AddWrap,
                             lhs: Box::new(usize_expr(HirExprKind::Local(*loc))),
                             rhs: Box::new(usize_expr(HirExprKind::Int(i as i128))),
                         });
@@ -8581,6 +8581,27 @@ impl<'a> FnAnalyzer<'a> {
         span: Span,
     ) -> HirExpr {
         let env = self.current_comptime_env();
+        if name == "setRuntimeSafety"
+            && let Some(&arg) = args.first()
+            && let Some(TypedComptime {
+                val: ComptimeVal::Bool(on),
+                ..
+            }) = self.try_eval_comptime(arg, Some(TypeId::BOOL))
+        {
+            let on = HirExpr {
+                kind: HirExprKind::Bool(on),
+                ty: TypeId::BOOL,
+                span,
+            };
+            return HirExpr {
+                kind: HirExprKind::Builtin {
+                    op: HirBuiltinOp::SetRuntimeSafety,
+                    args: vec![on],
+                },
+                ty: TypeId::VOID,
+                span,
+            };
+        }
         // Purely comptime builtins:
         match name {
             _ if (name != "TypeOf" && super::reify::is_reflection_builtin(name))

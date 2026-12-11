@@ -182,8 +182,6 @@ impl ComptimeVal {
         )
     }
 
-    /// Whether the value holds a run-time value, directly or through a
-    /// constant pointer or an aggregate.
     /// Whether this refers to a comptime variable, which Zig's
     /// `canMutateComptimeVarState` asks of a value used at run time.
     pub fn refs_comptime_var(&self) -> bool {
@@ -209,6 +207,8 @@ impl ComptimeVal {
         }
     }
 
+    /// Whether the value holds a run-time value, directly or through a
+    /// constant pointer or an aggregate.
     pub fn holds_runtime(&self) -> bool {
         match self {
             ComptimeVal::RuntimeValue => true,

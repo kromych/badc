@@ -3127,9 +3127,16 @@ impl Sema {
                 }
             }
             TypeKind::Vector(v) => {
+                // A byte array's elements, as a vector holds them.
+                let src_val = match src.val {
+                    ComptimeVal::Bytes(b) => ComptimeVal::Array(
+                        b.iter().map(|&x| ComptimeVal::Int(i128::from(x))).collect(),
+                    ),
+                    val => val,
+                };
                 if let ComptimeVal::Array(elems)
                 | ComptimeVal::Struct(elems)
-                | ComptimeVal::Vector(elems) = src.val
+                | ComptimeVal::Vector(elems) = src_val
                 {
                     let src_kind = self.types.get(src.ty).clone();
                     let coerced: Vec<ComptimeVal> = elems
@@ -3152,6 +3159,7 @@ impl Sema {
                         .collect();
                     return TypedComptime::new(dst_ty, ComptimeVal::Vector(coerced));
                 }
+                return TypedComptime::new(dst_ty, src_val);
             }
             _ => {}
         }

@@ -3345,6 +3345,39 @@ pub fn main() u8 {
     );
 }
 
+/// A byte array coerced to a vector at comptime holds its bytes as lanes,
+/// which element-wise operators then take.
+#[test]
+fn a_byte_array_coerces_to_a_vector_at_comptime() {
+    run_zig_both(
+        r#"
+fn ascii(s: []const u8) bool {
+    const Chunk = @Vector(4, u8);
+    const chunk: Chunk = s[0..4].*;
+    const mask: Chunk = @splat(0x80);
+    return !@reduce(.Or, chunk & mask == mask);
+}
+fn widen(s: []const u8) [4]u16 {
+    const Chunk = @Vector(4, u8);
+    const chunk: Chunk = s[0..4].*;
+    const w: @Vector(4, u16) = chunk;
+    return w;
+}
+pub fn main() u8 {
+    const a = comptime ascii("abcd");
+    const b = comptime ascii("ab\xc3d");
+    const w = comptime widen("abcd");
+    var r: u8 = 0;
+    if (!a) r |= 1;
+    if (b) r |= 2;
+    if (w[3] != 'd') r |= 4;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

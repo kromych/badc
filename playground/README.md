@@ -9,7 +9,7 @@ site is published at <https://badc.dev/playground/>.
 ## What it does
 
 * **Editor:** a project of several files (`#include "local.h"` and `#embed`
-  resolve among them), up to 32 KiB of source, kept in `localStorage`;
+  resolve among them), up to 256 KiB of source across all tabs, kept in `localStorage`;
   projects export and import as `.badc.json` or `.zip`, and a share link
   carries a project in the URL's fragment.
 * **Languages:** a file's extension picks its compiler: C (`.c`), assembly
@@ -49,6 +49,48 @@ site is published at <https://badc.dev/playground/>.
   scrolls. `node playground/check_themes.mjs` checks that each scheme sets
   every color and meets the contrast floors.
 
+* **AI Assistant (opt-in):** click **AI** to connect directly from the browser
+  to local OpenAI-compatible servers (Ollama, LM Studio, llama.cpp) or your own
+  account/API key (OpenRouter OAuth PKCE or key, OpenAI, Anthropic, Gemini).
+  Keys remain in RAM (or opt-in tab-scoped `sessionStorage`), never in share
+  links; with tools enabled, the assistant edits files, runs `badc`, and offers
+  one-click **Undo AI Edits**.
+* **MCP Server (for external AI coding agents):** `playground/mcp_server.mjs`
+  exposes the WebAssembly compiler, multi-file workspace, hierarchical examples,
+  interactive SSA debugger, native binary builder, and `#v1z=` share links over
+  the Model Context Protocol (`stdio` or Streamable HTTP `/mcp`), with optional
+  live bidirectional browser sync.
+
+## MCP Server
+
+External AI agents (Antigravity, Claude Code, Claude Desktop, Cursor, Codex,
+VS Code) can drive the playground directly with zero npm dependencies (Node 22+):
+
+```json
+{
+  "mcpServers": {
+    "badc-playground": {
+      "command": "node",
+      "args": ["/path/to/badc/playground/mcp_server.mjs"]
+    }
+  }
+}
+```
+
+Pass `--serve 8099` to also serve the live playground UI at
+<http://127.0.0.1:8099/> with real-time bidirectional browser sync (plus
+Streamable HTTP MCP at `http://127.0.0.1:8099/mcp`), or `--http 8099` for
+HTTP-only mode.
+
+Tools exposed (31):
+- **Projects:** `playground_list_projects`, `playground_create_project`, `playground_switch_project`, `playground_rename_project`, `playground_delete_project`, `playground_export_project` (`.json`/backup/`.zip`), `playground_import_project`
+- **File tabs, starters & examples:** `playground_get_state`, `playground_list_examples`, `playground_load_example`, `playground_load_starter` (C, Asm, Zig, C3, Hare, Modula-2, drivers, UEFI, freestanding), `playground_read_file`, `playground_edit_file` (surgical search-and-replace), `playground_write_file`, `playground_rename_file`, `playground_delete_file`
+- **CLI, target probing & diagnostics:** `playground_set_config`, `playground_update_cli` (add/remove/replace flags, guest `argv` after `--`, toggle CLI bar, WASM validation), `playground_cli_help` (searchable full `badc` CLI reference + flag validator), `playground_explain_diagnostic` (`--explain <B-code|name>`), `playground_probe_target` (live `-E` predefined ABI/ISA macros + bundled header availability checks)
+- **Code signing & binary forensics:** `playground_configure_signing` (Mach-O CMS & PE32+ Authenticode self-signed RSA-2048 generation or existing RSA/ECDSA PEM import; keys stay in RAM), `playground_inspect_binary` (pure-JS ELF64, Mach-O 64-bit, and PE32+ structural inspector: sections, imports/exports, Windows `.pdata` SEH `RUNTIME_FUNCTION` + `EHANDLER`/`UHANDLER` counts, Authenticode & Mach-O CMS signature verification)
+- **Compile, run, debug, UI & share:** `playground_compile_or_run` (auto-signs built binaries; emits `asm_line_map`/`ssa_line_map` and optional `annotate_lines` `; @ file:line` comments), `playground_quick_run`, `playground_debug_start` (supports `{ file, line }` and `{ function }` breakpoints synced to live browsers), `playground_debug_step` (`continue`/`step_over`/`step_into`/`step_out`/`set_breakpoints`/`frame_vars`/`expand`/`stop`), `playground_debug_get_state`, `playground_set_ui` (live browser theme, scale, font size, AI drawer toggle), `playground_share_url`, `playground_load_share_url`
+
+Resources (8 + 1 template): `playground://state`, `playground://projects`, `playground://cli`, `playground://signing`, `playground://examples`, `playground://capabilities`, `playground://headers`, `playground://benchmarks`, and `playground://file/{name}`. Prompts (5): `debug_current_project`, `port_to_target`, `explain_generated_asm`, `build_signed_binary`, `run_benchmark_task`.
+
 ## Running it locally
 
 ```sh
@@ -76,10 +118,11 @@ clipboard need.
   the requests it sends the module (`protocol.js`), the highlighter, the
   project store, share links, import and export, the starter programs, and
   the Mach-O and PE signers.
-* `examples/` -- one directory per example: `example.json` (its name, mode,
-  `flags`, and `flagsByLang`, the flags of a language's version in place of
-  `flags`) and a directory per language it comes in (`c`, `modula2`, `hare`,
-  `c3`, `zig`, `asm`). `build.py` bundles them into `site/examples.js`.
+* `examples/` -- one directory per example: `example.json` (its name, optional
+  `group` path such as `["Windows", "Drivers"]`, mode, `flags`, and
+  `flagsByLang`, the flags of a language's version in place of `flags`) and a
+  directory per language it comes in (`c`, `modula2`, `hare`, `c3`, `zig`,
+  `asm`). `build.py` bundles them into `site/examples.js`.
 
 The pages workflow builds the module, runs the checks, and publishes `site/`
 at `/playground/`.
@@ -93,12 +136,19 @@ at `/playground/`.
 * `node playground/check_ui.mjs [--shots DIR]` -- the debugger's page in a
   headless Chromium-based browser (`$CHROME`, or one installed in the usual
   place): keyboard operation and focus, the live region, the stop fallback,
-  the editor lock, touch target sizes, forced colors, and the 150% scale.
+  the editor lock, touch target sizes, forced colors, the 150% scale, the
+  hierarchical example picker, and the AI coding assistant.
   Needs Node 22 or later.
+* `node playground/check_mcp.mjs` -- the MCP server over `stdio`, Streamable
+  HTTP (`/mcp`), timeout-killed infinite-loop worker recovery, interactive SSA
+  debugging, PE32+ driver build, share URL round-trip, and live bidirectional
+  browser sync in headless Chromium.
 
 ## Limits
 
-* A request holds at most 32 KiB of source. A program's static storage is
+* A request holds at most 256 KiB of source across all tabs, and the default
+  execution time limit is 20 s (configurable 1..120 s in Settings and via MCP
+  `playground_set_ui` / `timeout_ms`). A program's static storage is
   bounded at 64 MiB and a line's macro expansion at 2^20 tokens, both refused
   past the bound, and the interpreter's memory at 512 MiB, past which an
   allocation returns a null pointer: the module's memory is the tab's.

@@ -402,9 +402,12 @@ pub enum HirExprKind {
         payload: Option<Box<HirExpr>>,
     },
     UnionTag(Box<HirExpr>),
+    /// A union's field; `checked`, for an access the program makes, makes
+    /// the safe modes panic when a tagged union has another field active.
     UnionPayload {
         base: Box<HirExpr>,
         field_idx: usize,
+        checked: bool,
     },
 
     /// Struct / array / vector literals.

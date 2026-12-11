@@ -3883,9 +3883,9 @@ impl<'a> FnAnalyzer<'a> {
                 let b = through(base.ty).unwrap_or_else(|| self.place_attrs(base));
                 t.elem_place(b, e.ty, index)
             }
-            HirExprKind::UnionPayload { base, field_idx } => {
-                t.field_place(self.place_attrs(base), base.ty, *field_idx)
-            }
+            HirExprKind::UnionPayload {
+                base, field_idx, ..
+            } => t.field_place(self.place_attrs(base), base.ty, *field_idx),
             HirExprKind::ErrorUnionPayload(base) | HirExprKind::OptionalUnwrap { base, .. } => {
                 self.place_attrs(base)
             }
@@ -4253,6 +4253,7 @@ impl<'a> FnAnalyzer<'a> {
                         kind: HirExprKind::UnionPayload {
                             base: Box::new(base),
                             field_idx: idx,
+                            checked: true,
                         },
                         ty: f.ty,
                         span,
@@ -8105,6 +8106,7 @@ impl<'a> FnAnalyzer<'a> {
                             kind: HirExprKind::UnionPayload {
                                 base: Box::new(op.cond_ref.clone()),
                                 field_idx,
+                                checked: false,
                             },
                             ty: fty,
                             span: cap.span,

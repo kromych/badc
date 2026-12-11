@@ -122,6 +122,7 @@ pub(crate) struct ModuleIrGen<'a> {
     pub(crate) exported_objects: Vec<String>,
     pub(crate) entry_pc: usize,
     pub(crate) panic_fn: Option<usize>,
+    pub(crate) tag_name_tables: BTreeMap<TypeId, Option<(i64, i128)>>,
     pub(crate) error_name_table: Option<(i64, usize)>,
     pub(crate) variables: Vec<VariableInfo>,
 }
@@ -167,6 +168,7 @@ impl<'a> ModuleIrGen<'a> {
             exported_objects: Vec::new(),
             entry_pc: 0,
             panic_fn: None,
+            tag_name_tables: BTreeMap::new(),
             error_name_table: None,
             variables: Vec::new(),
         }

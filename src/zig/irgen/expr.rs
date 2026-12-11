@@ -23,7 +23,7 @@ use crate::zig::types::*;
 use super::abi::ZigReturnAbi;
 use super::float_image;
 use super::int128::*;
-use super::panic::PANIC_ARGS;
+use super::panic::{PANIC_ARGS, STR_OPERAND};
 use super::{AbiSig, ModuleIrGen, compute_abi_sig, load_kind_for, store_kind_for};
 
 #[derive(Debug, Clone, Copy)]
@@ -827,8 +827,15 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 };
                 self.b.binop(BinOp::Add, ptr, off)
             }
-            HirExprKind::UnionPayload { base, .. } => {
+            HirExprKind::UnionPayload {
+                base,
+                field_idx,
+                checked,
+            } => {
                 let base_addr = self.lower_lvalue(base);
+                if *checked && self.safety {
+                    self.check_union_field(base_addr, base.ty, *field_idx);
+                }
                 let poff = match self.types().get(base.ty) {
                     TypeKind::Union(u) => u.payload_offset as i64,
                     _ => 0,
@@ -1171,13 +1178,24 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 }
                 IrVal::Scalar(self.b.imm(0))
             }
-            HirExprKind::UnionPayload { base, .. } => {
-                if self.types().is_zero_sized(ty) {
+            HirExprKind::UnionPayload {
+                base,
+                field_idx,
+                checked,
+            } => {
+                let check = *checked && self.safety;
+                if self.types().is_zero_sized(ty) && !check {
                     let _ = self.lower_expr(base);
                     return IrVal::Void;
                 }
                 let uv = self.lower_expr(base);
                 let addr = self.as_addr(uv, base.ty);
+                if check {
+                    self.check_union_field(addr, base.ty, *field_idx);
+                    if self.types().is_zero_sized(ty) {
+                        return IrVal::Void;
+                    }
+                }
                 let poff = match self.types().get(base.ty) {
                     TypeKind::Union(u) => u.payload_offset as i64,
                     _ => 0,
@@ -2685,15 +2703,56 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
     /// Panics with `text`, `first`, `between` and `second`, the operands
     /// in decimal as Zig's default handler formats `{d}`.
     fn panic_fmt(&mut self, text: &str, first: ValueId, between: &str, second: Option<ValueId>) {
+        self.panic_operands(text, first, between, second, 0);
+    }
+
+    /// `panic_fmt` with `strings`, `STR_OPERAND` shifted by the position of
+    /// each operand that is the address of a NUL-terminated string.
+    fn panic_operands(
+        &mut self,
+        text: &str,
+        first: ValueId,
+        between: &str,
+        second: Option<ValueId>,
+        strings: i64,
+    ) {
         let text_arg = |this: &mut Self, t: &str| {
             let off = this.m.intern_bytes(t.as_bytes(), false);
             (this.b.imm_data(off), this.b.imm(t.len() as i64))
         };
         let (p0, l0) = text_arg(self, text);
         let (p1, l1) = text_arg(self, between);
-        let n = self.b.imm(1 + i64::from(second.is_some()));
+        let n = self.b.imm((1 + i64::from(second.is_some())) | strings);
         let second = second.unwrap_or(n);
         self.call_panic_fn([p0, l0, first, p1, l1, second, n]);
+    }
+
+    /// Panics unless the tagged union at `addr` of `union_ty` has the field
+    /// `field_idx` active, naming the active field as Zig's default handler
+    /// does.
+    fn check_union_field(&mut self, addr: ValueId, union_ty: TypeId, field_idx: usize) {
+        let TypeKind::Union(u) = self.types().get(union_ty).clone() else {
+            return;
+        };
+        let (Some(tag_ty), Some(field)) = (u.tag_ty, u.fields.get(field_idx)) else {
+            return;
+        };
+        let taddr = self.b.binop_imm(BinOp::Add, addr, u.tag_offset as i64);
+        let tv = self.load_val_from_addr(taddr, tag_ty);
+        let tag = self.as_scalar(tv, tag_ty);
+        let other = self.b.binop_imm(BinOp::Ne, tag, field.tag_val as i64);
+        let text = format!("access of union field '{}' while field '", field.name);
+        self.check_or_panic_with(other, |this| match this.m.tag_name_table(union_ty) {
+            Some((off, lo)) => {
+                let idx = this.b.binop_imm(BinOp::Sub, tag, lo as i64);
+                let slot = this.b.binop_imm(BinOp::Mul, idx, 8);
+                let table = this.b.imm_data(off);
+                let at = this.b.binop(BinOp::Add, table, slot);
+                let name = this.b.load(at, LoadKind::I64);
+                this.panic_operands(&text, name, "' is active", None, STR_OPERAND);
+            }
+            None => this.panic_with("access of inactive union field"),
+        });
     }
 
     fn call_panic_fn(&mut self, args: [ValueId; PANIC_ARGS]) {

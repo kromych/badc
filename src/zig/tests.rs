@@ -2256,6 +2256,39 @@ fn safe_modes_check_enums_for_lengths_and_memcpy() {
     }
 }
 
+/// The safe modes panic on reading or writing a field of a tagged union
+/// while another is active; a switch capture and a whole-union store are
+/// not field accesses.
+#[test]
+fn safe_modes_check_the_active_union_field() {
+    let aborted = if cfg!(windows) { 3 } else { 134 };
+    let program = |body: &str| {
+        format!(
+            "const U = union(enum) {{ alpha: u8, beta: u16, gamma: void }};\nconst E = enum(u8) {{ x = 10, y = 20 }};\nconst V = union(E) {{ x: u8, y: u8 }};\nfn f(u: U, v: *V) u8 {{\n    _ = .{{ u, v }};\n{body}\n}}\npub fn main() u8 {{\n    var v: V = .{{ .y = 4 }};\n    return f(.{{ .beta = 300 }}, &v);\n}}\n"
+        )
+    };
+    let cases = [
+        ("    return u.alpha;", aborted),
+        ("    return @truncate(u.beta);", 44),
+        ("    _ = u.gamma;\n    return 3;", aborted),
+        ("    return v.x;", aborted),
+        ("    return v.y;", 4),
+        ("    v.x = 5;\n    return 6;", aborted),
+        ("    v.* = .{ .x = 5 };\n    return v.x;", 5),
+        (
+            "    switch (u) {\n        .beta => |b| return @truncate(b),\n        else => return 0,\n    }",
+            44,
+        ),
+    ];
+    for (body, want) in cases {
+        assert_eq!(
+            vm_status_in(&program(body), BuildMode::Debug),
+            want,
+            "{body}"
+        );
+    }
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

@@ -11,14 +11,19 @@ use crate::c5::codegen::{ArgPlacement, plan_param_regs_aggs};
 use crate::c5::ir::{ArgWidths, BinOp, FpMask, LoadKind, StoreKind, ValueId};
 use crate::c5::symbol::Linkage;
 use crate::c5::token::Token;
-use crate::zig::types::TypeId;
+use crate::zig::hir::HirReloc;
+use crate::zig::types::{TypeId, TypeKind};
 
 /// The panic function's arguments: the first text's address and length,
 /// the first operand, the second text's address and length, the second
-/// operand, and how many operands the message has. The message is the
-/// first text, then the first operand and the second text, then the
-/// second operand.
+/// operand, and how many operands the message has, plus `STR_OPERAND`
+/// shifted by an operand's position for one that is the address of a
+/// NUL-terminated string rather than a number. The message is the first
+/// text, then the first operand and the second text, then the second
+/// operand.
 pub(crate) const PANIC_ARGS: usize = 7;
+
+pub(crate) const STR_OPERAND: i64 = 4;
 
 const DIGITS: i64 = 20;
 
@@ -34,6 +39,50 @@ impl ModuleIrGen<'_> {
                 pc
             }
         }
+    }
+
+    /// The data offset of a table of the addresses of the names of the
+    /// tags of the tagged union `ty`, indexed by the tag less the least,
+    /// and the least; `None` past 65536 entries.
+    pub(crate) fn tag_name_table(&mut self, ty: TypeId) -> Option<(i64, i128)> {
+        if let Some(&t) = self.tag_name_tables.get(&ty) {
+            return t;
+        }
+        let names: Vec<(i128, String)> = match self.hir.types.get(ty) {
+            TypeKind::Union(u) => u
+                .fields
+                .iter()
+                .map(|f| (f.tag_val, f.name.clone()))
+                .collect(),
+            _ => Vec::new(),
+        };
+        let lo = names.iter().map(|n| n.0).min();
+        let hi = names.iter().map(|n| n.0).max();
+        let table = match (lo, hi) {
+            (Some(lo), Some(hi)) if hi - lo < 1 << 16 => {
+                let n = (hi - lo + 1) as usize;
+                let mut entries = alloc::vec![Vec::from([0u8]); n];
+                for (v, name) in names {
+                    entries[(v - lo) as usize] = [name.as_bytes(), &[0]].concat();
+                }
+                let relocs: Vec<HirReloc> = (entries.into_iter().enumerate())
+                    .map(|(i, bytes)| HirReloc::Bytes {
+                        offset: i * 8,
+                        bytes,
+                        align: 1,
+                        addend: 0,
+                        sub_relocs: Vec::new(),
+                    })
+                    .collect();
+                Some((
+                    self.alloc_const_blob(&alloc::vec![0; n * 8], 8, &relocs),
+                    lo,
+                ))
+            }
+            _ => None,
+        };
+        self.tag_name_tables.insert(ty, table);
+        table
     }
 
     pub(crate) fn emit_panic_fn(&mut self) {
@@ -87,11 +136,34 @@ impl ModuleIrGen<'_> {
         write_bytes(&mut b, ptr, len);
         write_bytes(&mut b, p[0], p[1]);
         let tail = b.new_block();
+        let count = b.binop_imm(BinOp::And, p[6], STR_OPERAND - 1);
         for (k, value) in [p[2], p[5]].into_iter().enumerate() {
-            let more = b.binop_imm(BinOp::Gt, p[6], k as i64);
+            let more = b.binop_imm(BinOp::Gt, count, k as i64);
             let next = b.new_block();
             b.branch_nonzero(more, next, tail);
             b.switch_to(next);
+            let flag = b.binop_imm(BinOp::And, p[6], STR_OPERAND << k);
+            let (string, number, after) = (b.new_block(), b.new_block(), b.new_block());
+            b.branch_nonzero(flag, string, number);
+            // A string's length is that of the bytes before its NUL.
+            b.switch_to(string);
+            let zero = b.imm(0);
+            b.store_local(i_slot, zero, StoreKind::I64);
+            let (scan, found) = (b.new_block(), b.new_block());
+            b.jmp(scan);
+            b.switch_to(scan);
+            let i = b.load_local(i_slot, LoadKind::I64);
+            let at = b.binop(BinOp::Add, value, i);
+            let byte = b.load(at, LoadKind::U8);
+            let i_next = b.binop_imm(BinOp::Add, i, 1);
+            b.store_local(i_slot, i_next, StoreKind::I64);
+            b.branch_nonzero(byte, scan, found);
+            b.switch_to(found);
+            let len = b.load_local(i_slot, LoadKind::I64);
+            let len = b.binop_imm(BinOp::Sub, len, 1);
+            write_bytes(&mut b, value, len);
+            b.jmp(after);
+            b.switch_to(number);
             // The digits of `value`, last first, end at the buffer's end.
             b.store_local(n_slot, value, StoreKind::I64);
             let end = b.imm(DIGITS);
@@ -119,6 +191,8 @@ impl ModuleIrGen<'_> {
             let end = b.imm(DIGITS);
             let len = b.binop(BinOp::Sub, end, i);
             write_bytes(&mut b, at, len);
+            b.jmp(after);
+            b.switch_to(after);
             if k == 0 {
                 write_bytes(&mut b, p[3], p[4]);
             }

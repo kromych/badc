@@ -354,6 +354,11 @@ fn zig_safety_panic_goes_to_stderr() {
             "pub fn main() u8 {\n    var buf: [16]u8 = @splat(0);\n    var i: usize = 7;\n    _ = &i;\n    const s: []u8 = buf[0..5];\n    return s[i];\n}\n",
             "panic: index out of bounds: index 7, len 5\n",
         ),
+        (
+            "union",
+            "const U = union(enum) { alpha: u8, beta: u16 };\nfn f(u: U) u8 {\n    return switch (u) {\n        .alpha => 0,\n        .beta => u.alpha,\n    };\n}\npub fn main() u8 {\n    return f(.{ .alpha = 0 }) + f(.{ .beta = 0 });\n}\n",
+            "panic: access of union field 'alpha' while field 'beta' is active\n",
+        ),
     ];
     for (name, text, message) in programs {
         let src = dir.join(format!("{name}.zig"));

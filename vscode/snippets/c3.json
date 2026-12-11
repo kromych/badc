@@ -1,0 +1,33 @@
+{
+  "C3 Main": {
+    "prefix": "main",
+    "body": [
+      "module ${1:main};",
+      "import std::io;",
+      "",
+      "fn int main() {",
+      "    io::printn(\"${2:Hello, C3!}\");",
+      "    $0",
+      "    return 0;",
+      "}"
+    ],
+    "description": "C3 program entry point"
+  },
+  "C3 Function with Contract": {
+    "prefix": "fn",
+    "body": [
+      "<* ${4:@require true} *>",
+      "fn ${1:int} ${2:name}(${3:int x}) {",
+      "    $0",
+      "}"
+    ],
+    "description": "C3 function with doc contract"
+  },
+  "C3 Fault Definition": {
+    "prefix": "faultdef",
+    "body": [
+      "faultdef ${1:NOT_FOUND};"
+    ],
+    "description": "C3 fault definition"
+  }
+}

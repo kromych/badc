@@ -1,0 +1,41 @@
+{
+  "Hare Main": {
+    "prefix": "main",
+    "body": [
+      "@symbol(\"puts\") fn puts(s: *const u8) int;",
+      "",
+      "export fn main() void = {",
+      "\t$0",
+      "};"
+    ],
+    "description": "Hare entry point"
+  },
+  "Hare Function": {
+    "prefix": "fn",
+    "body": [
+      "fn ${1:name}(${2:x: int}) ${3:int} = {",
+      "\t$0",
+      "};"
+    ],
+    "description": "Hare function definition"
+  },
+  "Hare Symbol Binding": {
+    "prefix": "symbol",
+    "body": [
+      "@symbol(\"${1:c_name}\") fn ${2:${1:c_name}}(${3}) ${4:int};"
+    ],
+    "description": "Hare external C symbol binding"
+  },
+  "Hare Match": {
+    "prefix": "match",
+    "body": [
+      "match (${1:expr}) {",
+      "case let ${2:v}: ${3:int} =>",
+      "\t$0",
+      "case =>",
+      "\tvoid;",
+      "};"
+    ],
+    "description": "Hare tagged union match"
+  }
+}

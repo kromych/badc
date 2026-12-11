@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <rect width="128" height="128" rx="22" fill="#181c24"/>
+  <rect x="8" y="8" width="112" height="112" rx="16" fill="none" stroke="#3b82f6" stroke-width="4"/>
+  <text x="64" y="58" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="34" font-weight="700" fill="#e5e7eb">badc</text>
+  <rect x="24" y="76" width="80" height="4" rx="2" fill="#3b82f6"/>
+  <text x="64" y="102" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="600" fill="#93c5fd">C / M2 / HA / C3</text>
+</svg>

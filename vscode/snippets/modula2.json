@@ -1,0 +1,63 @@
+{
+  "Program Module": {
+    "prefix": "module",
+    "body": [
+      "MODULE ${1:Main};",
+      "",
+      "FROM STextIO IMPORT WriteString, WriteLn;",
+      "",
+      "BEGIN",
+      "  WriteString(\"${2:Hello, Modula-2!}\");",
+      "  WriteLn;",
+      "  $0",
+      "END ${1:Main}."
+    ],
+    "description": "Modula-2 program module"
+  },
+  "Definition Module": {
+    "prefix": "defmodule",
+    "body": [
+      "DEFINITION MODULE ${1:Name};",
+      "",
+      "PROCEDURE ${2:DoWork}(${3:x: INTEGER}): ${4:INTEGER};",
+      "",
+      "END ${1:Name}."
+    ],
+    "description": "Modula-2 definition module"
+  },
+  "Implementation Module": {
+    "prefix": "impmodule",
+    "body": [
+      "IMPLEMENTATION MODULE ${1:Name};",
+      "",
+      "PROCEDURE ${2:DoWork}(${3:x: INTEGER}): ${4:INTEGER};",
+      "BEGIN",
+      "  $0",
+      "END ${2:DoWork};",
+      "",
+      "END ${1:Name}."
+    ],
+    "description": "Modula-2 implementation module"
+  },
+  "Foreign C Definition Module": {
+    "prefix": "defc",
+    "body": [
+      "DEFINITION MODULE FOR \"C\" ${1:CLib};",
+      "",
+      "PROCEDURE ${2:puts}(s: ARRAY OF CHAR): INTEGER;",
+      "",
+      "END ${1:CLib}."
+    ],
+    "description": "Modula-2 C FFI definition module"
+  },
+  "Procedure": {
+    "prefix": "proc",
+    "body": [
+      "PROCEDURE ${1:Name}(${2:x: INTEGER}): ${3:INTEGER};",
+      "BEGIN",
+      "  $0",
+      "END ${1:Name};"
+    ],
+    "description": "Modula-2 procedure"
+  }
+}

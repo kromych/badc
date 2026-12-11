@@ -1,11 +1,11 @@
 //! CLI driver entry point for Rust (`.rs`) translation units.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 use badc::rust::{
-    CompileOptions, FileId, LineMap, MacroDef, ModuleGraph, ParseEnv, RustError, SourceFile,
-    collect_mod_decls, compile_graph, parse_with_env,
+    CfgContext, CompileOptions, FileId, LineMap, MacroDef, ModuleGraph, ParseEnv, RustError,
+    SourceFile, collect_mod_decls, compile_graph, parse_with_env, prescan_exported_macros,
 };
 use badc::{NativeOptions, OnDemandSources, OutputKind, Vm};
 
@@ -123,6 +123,7 @@ fn compile_rust_sources(cli: &Cli, rust_sources: &[String], stdin: &StdinSource)
     let mut file_crates: Vec<Option<String>> = Vec::new();
     let mut file_scope_macros: Vec<BTreeMap<String, MacroDef>> = Vec::new();
     let mut path_to_id: BTreeMap<PathBuf, FileId> = BTreeMap::new();
+    let mut path_to_crate: BTreeMap<PathBuf, String> = BTreeMap::new();
     let mut child_files: BTreeMap<(FileId, String), FileId> = BTreeMap::new();
     let mut extern_crates: BTreeMap<String, FileId> = BTreeMap::new();
     let mut extern_macros: BTreeMap<String, BTreeMap<String, MacroDef>> = BTreeMap::new();
@@ -345,12 +346,12 @@ fn compile_rust_sources(cli: &Cli, rust_sources: &[String], stdin: &StdinSource)
                         dir = dir.join(seg);
                     }
                     let has_explicit_path = path_attr.is_some();
-                    let found = if let Some(ep) = path_attr {
-                        let p1 = dir.join(&ep);
+                    let found = if let Some(ep) = path_attr.as_deref() {
+                        let p1 = dir.join(ep);
                         if p1.is_file() {
                             Some(p1)
                         } else {
-                            let p2 = base_dir.join(&ep);
+                            let p2 = base_dir.join(ep);
                             if p2.is_file() {
                                 Some(p2)
                             } else if let Some(od) = own_dir.as_ref() {
@@ -358,11 +359,11 @@ fn compile_rust_sources(cli: &Cli, rust_sources: &[String], stdin: &StdinSource)
                                 for seg in &inline_prefix {
                                     odir = odir.join(seg);
                                 }
-                                let p3 = odir.join(&ep);
+                                let p3 = odir.join(ep);
                                 if p3.is_file() {
                                     Some(p3)
                                 } else {
-                                    let p4 = od.join(&ep);
+                                    let p4 = od.join(ep);
                                     if p4.is_file() { Some(p4) } else { None }
                                 }
                             } else {
@@ -426,7 +427,10 @@ fn compile_rust_sources(cli: &Cli, rust_sources: &[String], stdin: &StdinSource)
                         } else {
                             format!("{}::{mod_name}", inline_prefix.join("::"))
                         };
-                        child_files.insert((fid, child_key), child_id);
+                        child_files.insert((fid, child_key.clone()), child_id);
+                        if let Some(ep) = path_attr {
+                            child_files.insert((fid, format!("{child_key}#path={ep}")), child_id);
+                        }
                     }
                 }
             }
@@ -438,8 +442,56 @@ fn compile_rust_sources(cli: &Cli, rust_sources: &[String], stdin: &StdinSource)
         let p = Path::new(crate_path);
         let canon = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
         let ext_id = if let Some(&existing) = path_to_id.get(&canon) {
+            if let Some(orig_name) = path_to_crate.get(&canon)
+                && let Some(orig_macros) = extern_macros.get(orig_name).cloned()
+            {
+                extern_macros
+                    .entry(crate_name.clone())
+                    .or_default()
+                    .extend(orig_macros);
+            }
             existing
         } else {
+            if let Some(src_dir) = canon.parent() {
+                let mut ec = badc::rust::CfgContext::for_target(cli.target);
+                ec.debug_assertions = !cli.front.optimize;
+                ec.test_mode = false;
+                for (target_crate, k, v) in &cli.front.rust_extern_cfgs {
+                    if target_crate == crate_name {
+                        match v {
+                            Some(val) => {
+                                ec.key_values
+                                    .entry(k.clone())
+                                    .or_default()
+                                    .push(val.clone());
+                            }
+                            None => {
+                                ec.flags.insert(k.clone());
+                            }
+                        }
+                    }
+                }
+                let mut skip_paths: BTreeSet<PathBuf> = path_to_id.keys().cloned().collect();
+                for (_, other_path) in &cli.front.rust_externs {
+                    let op = Path::new(other_path);
+                    let ocanon = std::fs::canonicalize(op).unwrap_or_else(|_| op.to_path_buf());
+                    if ocanon != canon {
+                        skip_paths.insert(ocanon.clone());
+                        if let Some(odir) = ocanon.parent()
+                            && odir != src_dir
+                        {
+                            skip_paths.insert(odir.to_path_buf());
+                        }
+                    }
+                }
+                prescan_dir_exported_macros(
+                    src_dir,
+                    &ec,
+                    Some(crate_name.as_str()),
+                    &skip_paths,
+                    &mut extern_macros,
+                );
+            }
             let loaded = parse_source_file(
                 crate_path,
                 true,
@@ -455,7 +507,8 @@ fn compile_rust_sources(cli: &Cli, rust_sources: &[String], stdin: &StdinSource)
                     .extend(loaded.exported);
             }
             let fid = FileId(files.len() as u32);
-            path_to_id.insert(canon, fid);
+            path_to_id.insert(canon.clone(), fid);
+            path_to_crate.insert(canon, crate_name.clone());
             files.push(SourceFile {
                 name: crate_name.clone(),
                 path: loaded.display_path,
@@ -487,13 +540,50 @@ fn compile_rust_sources(cli: &Cli, rust_sources: &[String], stdin: &StdinSource)
 
     // 2. Load the primary crate root into slot 0 with all `--extern` macros visible.
     {
+        let mut primary_init_macros: BTreeMap<String, MacroDef> = BTreeMap::new();
+        if root_path != "-" {
+            let p = Path::new(root_path);
+            let canon = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+            if let Some(src_dir) = canon.parent() {
+                let mut skip_paths: BTreeSet<PathBuf> = path_to_id.keys().cloned().collect();
+                for (_, ext_path) in &cli.front.rust_externs {
+                    let ep = Path::new(ext_path);
+                    let ecanon = std::fs::canonicalize(ep).unwrap_or_else(|_| ep.to_path_buf());
+                    skip_paths.insert(ecanon.clone());
+                    if let Some(edir) = ecanon.parent()
+                        && edir != src_dir
+                    {
+                        skip_paths.insert(edir.to_path_buf());
+                    }
+                }
+                if let Some(cname) = cli.front.rust_crate_name.as_deref() {
+                    prescan_dir_exported_macros(
+                        src_dir,
+                        &cfg,
+                        Some(cname),
+                        &skip_paths,
+                        &mut extern_macros,
+                    );
+                } else {
+                    let mut tmp = BTreeMap::new();
+                    prescan_dir_exported_macros(src_dir, &cfg, None, &skip_paths, &mut tmp);
+                    if let Some(m) = tmp.remove("") {
+                        primary_init_macros = m;
+                    }
+                }
+            }
+        }
         let loaded = parse_source_file(
             root_path,
             true,
             cli.front.rust_crate_name.as_deref(),
             false,
             &extern_macros,
-            None,
+            if primary_init_macros.is_empty() {
+                None
+            } else {
+                Some(&primary_init_macros)
+            },
         );
         if root_path != "-" {
             let p = Path::new(root_path);
@@ -526,11 +616,25 @@ fn compile_rust_sources(cli: &Cli, rust_sources: &[String], stdin: &StdinSource)
         );
     }
 
-    let file_meta: Vec<(String, String, LineMap)> = files
+    let mut extra_file_meta: Vec<(String, String, LineMap)> = Vec::new();
+    super::rust_proc_macro::expand_proc_macros(
+        cli,
+        &cfg,
+        &mut files,
+        &file_texts,
+        &file_crates,
+        &file_scope_macros,
+        &extern_crates,
+        &extern_macros,
+        &mut extra_file_meta,
+    );
+
+    let mut file_meta: Vec<(String, String, LineMap)> = files
         .iter()
         .zip(file_texts.iter())
         .map(|(f, t)| (f.path.clone(), t.clone(), f.line_map.clone()))
         .collect();
+    file_meta.extend(extra_file_meta);
 
     let graph = ModuleGraph {
         files,
@@ -549,16 +653,20 @@ fn compile_rust_sources(cli: &Cli, rust_sources: &[String], stdin: &StdinSource)
 
 fn print_rust_errors(errs: &[RustError], files: &[(String, String, LineMap)]) {
     for err in errs {
-        let found = err
-            .file
-            .as_deref()
-            .and_then(|f| files.iter().find(|(p, _, _)| p == f));
-        let (fname, src, map) = match found {
+        if let Some(fname) = err.file.as_deref() {
+            if let Some((p, s, m)) = files.iter().find(|(p, _, _)| p == fname) {
+                eprint_diagnostic(err.render_rich(p, s, m));
+                continue;
+            }
+            if let Some(src) = badc::rust::builtin_source(fname) {
+                let map = LineMap::new(src);
+                eprint_diagnostic(err.render_rich(fname, src, &map));
+                continue;
+            }
+        }
+        let (fname, src, map) = match files.first() {
             Some((p, s, m)) => (p.as_str(), s.as_str(), m),
-            None => match files.first() {
-                Some((p, s, m)) => (p.as_str(), s.as_str(), m),
-                None => ("<rust>", "", &LineMap::default()),
-            },
+            None => ("<rust>", "", &LineMap::default()),
         };
         eprint_diagnostic(err.render_rich(fname, src, map));
     }
@@ -779,4 +887,58 @@ fn link_rust_image(cli: &Cli, rust_sources: &[String], inputs: Inputs, stdin: &S
     };
     obj.source = first.clone();
     super::native_link::link_image_with_prebuilt(cli, inputs, stdin, vec![obj], Some(first));
+}
+
+fn prescan_dir_exported_macros(
+    dir: &Path,
+    cfg: &CfgContext,
+    crate_name: Option<&str>,
+    skip_paths: &BTreeSet<PathBuf>,
+    out: &mut BTreeMap<String, BTreeMap<String, MacroDef>>,
+) {
+    fn walk(
+        dir: &Path,
+        depth: usize,
+        cfg: &CfgContext,
+        crate_name: Option<&str>,
+        skip_paths: &BTreeSet<PathBuf>,
+        target: &mut BTreeMap<String, MacroDef>,
+    ) {
+        if depth > 6 {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+        paths.sort();
+        for p in paths {
+            if skip_paths.contains(&p) {
+                continue;
+            }
+            if p.is_dir() {
+                let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                if matches!(name, "tests" | "benches" | "examples" | "target" | ".git")
+                    || p.join("Cargo.toml").exists()
+                {
+                    continue;
+                }
+                walk(&p, depth + 1, cfg, crate_name, skip_paths, target);
+            } else if p.extension().and_then(|s| s.to_str()) == Some("rs")
+                && let Ok(src) = std::fs::read_to_string(&p)
+                && src.contains("macro_export")
+            {
+                let found = prescan_exported_macros(&src, cfg, crate_name);
+                for (k, v) in found {
+                    target.entry(k).or_insert(v);
+                }
+            }
+        }
+    }
+    let key = crate_name.unwrap_or("").to_string();
+    let mut collected = BTreeMap::new();
+    walk(dir, 0, cfg, crate_name, skip_paths, &mut collected);
+    if !collected.is_empty() {
+        out.entry(key).or_default().extend(collected);
+    }
 }

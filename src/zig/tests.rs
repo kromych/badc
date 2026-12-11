@@ -4452,6 +4452,33 @@ pub fn main() u8 {
     assert_eq!(run_zig_opt(src), 42);
 }
 
+/// The caller widens a `u32` call result: at `-O` the callee leaves the
+/// return register's bits above the value as they fall.
+#[test]
+fn a_sub_word_call_result_is_widened_by_the_caller() {
+    let src = r#"
+fn f(a: ?u32, b: ?u32) u32 {
+    const first: ?u32, const prev: u32 = first: {
+        const x = a orelse break :first .{ null, 0 };
+        break :first .{ x, 1 };
+    };
+    _ = prev;
+    if (first) |v| {
+        if (v == 1) return 5;
+    }
+    const fl = b orelse return 7;
+    return fl;
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    if (f(null, 4) != 4) r |= 2;
+    if (f(1, null) != 5) r |= 4;
+    return r;
+}
+"#;
+    assert_eq!(run_zig_opt(src), 0);
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

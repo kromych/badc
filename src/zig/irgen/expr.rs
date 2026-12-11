@@ -8,7 +8,9 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::c5::codegen::ssa::build::SsaBuilder;
-use crate::c5::codegen::{ArgAgg, ArgPlacement, CallConv, plan_param_regs_aggs};
+use crate::c5::codegen::{
+    ArgAgg, ArgPlacement, CallConv, plan_param_regs_aggs, return_rides_low_word,
+};
 use crate::c5::ir::{
     ArgWidths, AsmBlock, AsmConstraint, AsmOperand, AsmSeg, AtomicRmwOp, BinOp, BitCountOp,
     BlockId, FpCastKind, FpMask, FunctionSsa, InstSrc, LoadKind, MemOrder, StoreKind, ValueId,
@@ -4369,13 +4371,22 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         }
         if self.types().is_zero_sized(ret_ty) {
             IrVal::Void
-        } else {
-            let v = if self.types().float_bits(ret_ty) == Some(32) {
-                self.b.mark_f32(call_v)
-            } else {
-                call_v
+        } else if self.types().float_bits(ret_ty) == Some(32) {
+            IrVal::Scalar(self.b.mark_f32(call_v))
+        } else if abi
+            .ret_c5_tag
+            .is_some_and(|t| return_rides_low_word(t, self.m.target))
+        {
+            // The register's bits above the value's bytes are unspecified.
+            let bits = 8 * self.types().size_of(ret_ty) as u16;
+            let int_ty = match self.types().get(ret_ty) {
+                TypeKind::Enum(e) => e.backing_ty,
+                _ => ret_ty,
             };
-            IrVal::Scalar(v)
+            let signed = self.types().int_info(int_ty).is_some_and(|(s, _)| s);
+            IrVal::Scalar(normalize_int(&mut self.b, call_v, signed, bits))
+        } else {
+            IrVal::Scalar(call_v)
         }
     }
 

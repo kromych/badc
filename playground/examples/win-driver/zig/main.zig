@@ -1,6 +1,12 @@
 // A Windows kernel driver (.sys): the kernel calls DriverEntry with the
 // driver's object and its registry path; the driver names its unload
 // routine and returns STATUS_SUCCESS.
+const std = @import("std");
+
+// A driver has no process to end and no C library: a failed safety check
+// traps.
+pub const panic = std.debug.no_panic;
+
 const DriverUnloadFn = *const fn (*DriverObject) callconv(.c) void;
 
 const DriverObject = extern struct {

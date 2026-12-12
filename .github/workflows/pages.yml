@@ -88,6 +88,13 @@ jobs:
         env:
           CHROME: /usr/bin/google-chrome
         run: node playground/check_ui.mjs
+      # The MCP server over stdio and HTTP, its Host and Origin checks, and
+      # the sync of its state with a page in the runner's Chrome.
+      - name: check the playground's MCP server
+        timeout-minutes: 5
+        env:
+          CHROME: /usr/bin/google-chrome
+        run: node playground/check_mcp.mjs
       - name: stage the documentation
         run: |
           mkdir -p _src

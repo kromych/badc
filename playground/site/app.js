@@ -12,8 +12,8 @@ import { LANGUAGES, highlightCode } from "./highlight.js";
 import {
   MAX_FILENAME_LEN,
   MAX_PROJECT_FILES,
-  MAX_PROJECT_NAME_LEN,
   MAX_PROJECTS,
+  defaultContentForNewFile,
   defaultFilenameForLang,
   isCompilableFilename,
   langForFilename,
@@ -25,6 +25,7 @@ import {
   sanitizeFilename,
   sanitizeProjectName,
   saveProjectStore,
+  uniqueProjectName as uniqueProjectNameInList,
   utf8ByteLength,
 } from "./projects.js";
 import {
@@ -91,6 +92,7 @@ const moreContrastQuery = window.matchMedia?.("(prefers-contrast: more)") ?? nul
 
 const els = {
   versionBadge: document.getElementById("version-badge"),
+  mcpBadge: document.getElementById("mcp-badge"),
   examplePicker: document.getElementById("example-picker"),
   exampleSelect: document.getElementById("example-select"),
   exampleTriggerText: document.getElementById("example-trigger-text"),
@@ -353,6 +355,7 @@ let runWaiters = [];
 let debugEventWaiters = [];
 let debugReplyWaiters = [];
 let aiPanel = null;
+let mcpBridge = null;
 
 function notifyRunWaiters(summary) {
   lastRunSummary = summary;
@@ -2270,6 +2273,7 @@ function toggleBreakpoint(file, line) {
   }
   renderDebugUI();
   syncLiveBreakpoints();
+  mcpBridge?.schedulePush();
 }
 
 function editorCaretLine() {
@@ -2294,6 +2298,7 @@ function clearAllBreakpoints() {
   renderDebugUI();
   if (hadFocus) els.dbgBpList.focus({ preventScroll: true });
   syncLiveBreakpoints();
+  mcpBridge?.schedulePush();
 }
 
 function startDebugSession({ startAction = null } = {}) {
@@ -2932,6 +2937,9 @@ function leaveSharePreview() {
   loadedFromShare = false;
   sharedPreviewProject = null;
   hideSharedRunGate();
+  if (els.statusPill.textContent === "shared \u00b7 review") {
+    setStatus("muted", "ready");
+  }
   if (activeMode === "run" && !lastStdout && !lastStderr && els.runError.classList.contains("hidden")) {
     els.runEmpty.classList.remove("hidden");
   }
@@ -2941,20 +2949,7 @@ function leaveSharePreview() {
 }
 
 function uniqueProjectName(baseName, excludeId = null) {
-  const clean = sanitizeProjectName(baseName, "Untitled");
-  const used = new Set(
-    projectStore.projects
-      .filter((p) => p.id !== excludeId)
-      .map((p) => p.name.toLowerCase())
-  );
-  if (!used.has(clean.toLowerCase())) return clean;
-  for (let n = 2; n <= 99; n++) {
-    const suffix = ` ${n}`;
-    const cand = `${clean.slice(0, MAX_PROJECT_NAME_LEN - suffix.length).trimEnd()}${suffix}`;
-    if (!used.has(cand.toLowerCase())) return cand;
-  }
-  const tail = ` ${Date.now() % 1000}`;
-  return `${clean.slice(0, MAX_PROJECT_NAME_LEN - tail.length).trimEnd()}${tail}`;
+  return uniqueProjectNameInList(projectStore.projects, baseName, excludeId);
 }
 
 function adoptSharedPreviewAsProject(preferredName = "Shared Snippet") {
@@ -3009,6 +3004,7 @@ function saveState() {
   if (!res.ok) {
     flashNotice(`Could not save to localStorage (${res.error})`, true);
   }
+  mcpBridge?.schedulePush();
 }
 
 function scheduleSaveState() {
@@ -3225,39 +3221,6 @@ function switchToFile(filename, persist = true) {
   ) {
     execute("pp", { download: false });
   }
-}
-
-function defaultContentForNewFile(name, existingFiles) {
-  const lower = name.toLowerCase();
-  if (lower.endsWith(".h") || lower.endsWith(".hpp")) {
-    return `#pragma once\n\n`;
-  }
-  if (name.endsWith(".S") || name.endsWith(".sx")) {
-    return `#if defined(__APPLE__)\n#  define SYM(x) _##x\n#else\n#  define SYM(x) x\n#endif\n\n.text\n.globl SYM(helper_asm)\nSYM(helper_asm):\n    ret\n`;
-  }
-  if (lower.endsWith(".s") || lower.endsWith(".asm")) {
-    return `.text\n.globl helper_asm\nhelper_asm:\n    ret\n`;
-  }
-  if (lower.endsWith(".c")) {
-    const firstHeader = existingFiles.find((f) => f.name.toLowerCase().endsWith(".h"));
-    return firstHeader ? `#include "${firstHeader.name}"\n\n` : `/* ${name} */\n`;
-  }
-  if (lower.endsWith(".zig")) {
-    return `// ${name}\n`;
-  }
-  if (lower.endsWith(".c3") || lower.endsWith(".c3i")) {
-    const mod = name.replace(/^.*\//, "").replace(/\.[^.]+$/, "").toLowerCase().replace(/[^a-z0-9_]/g, "_") || "helper";
-    return `module ${mod};\n\n`;
-  }
-  if (lower.endsWith(".ha")) {
-    return `// ${name}\n`;
-  }
-  if (lower.endsWith(".mod") || lower.endsWith(".def") || lower.endsWith(".m2") || lower.endsWith(".mi")) {
-    const mod = name.replace(/^.*\//, "").replace(/\.[^.]+$/, "").replace(/[^A-Za-z0-9_]/g, "") || "Helper";
-    const kind = lower.endsWith(".def") || lower.endsWith(".mi") ? "DEFINITION" : "IMPLEMENTATION";
-    return `${kind} MODULE ${mod};\n\nEND ${mod}.\n`;
-  }
-  return "";
 }
 
 function defaultNewFilenameForLang(lang) {
@@ -3676,6 +3639,7 @@ els.aboutBtn.addEventListener("click", () => els.aboutDialog.showModal());
 els.signSelect.addEventListener("change", async () => {
   signMode = els.signSelect.value;
   updateSigningControls();
+  mcpBridge?.schedulePush();
   if (signMode === "self-signed") {
     await ensureSelfSignedPair(false);
     if (signMode === "self-signed") rebuildIfActive();
@@ -5600,6 +5564,201 @@ function initAiAssistant() {
   });
 }
 
+function initMcpBridge() {
+  if (!document.querySelector('meta[name="badc-mcp-bridge"]')) return;
+  const clientId = `tab_${Math.random().toString(36).slice(2, 10)}`;
+  let applying = false;
+  let lastRev = 0;
+  let pushTimer = null;
+
+  function setBadge(kind, text) {
+    if (!els.mcpBadge) return;
+    els.mcpBadge.className = `badge badge-${kind}`;
+    els.mcpBadge.textContent = text;
+    els.mcpBadge.classList.remove("hidden");
+  }
+
+  function currentPayload() {
+    syncCurrentProjectFromUI();
+    return {
+      cliOpen,
+      activeProjectId: projectStore.activeProjectId,
+      projects: projectStore.projects.map((p) => ({
+        id: p.id,
+        name: p.name,
+        files: p.files.map((f) => ({ name: f.name, content: f.content })),
+        activeFile: p.activeFile,
+        target: p.target,
+        binaryKind: p.binaryKind,
+        mode: p.mode,
+        flags: p.flags,
+        lang: p.lang,
+        updatedAt: p.updatedAt,
+      })),
+      signing: {
+        mode: signMode,
+        cn: els.signCnInput.value.trim() || "badc Playground Code Signing",
+      },
+      breakpoints: collectBreakpointsList(),
+      ui: {
+        theme: settings.theme,
+        uiScale: settings.uiScale,
+        editorFontSize: settings.editorFontSize,
+        runTimeoutSec: settings.runTimeoutSec,
+        aiOpen: Boolean(aiPanel?.isOpen()),
+      },
+    };
+  }
+
+  async function pushNow() {
+    if (applying) return;
+    try {
+      const res = await fetch("/_mcp_state", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ clientId, state: currentPayload() }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (typeof data.rev === "number" && data.rev > lastRev) {
+          lastRev = data.rev;
+        }
+      }
+    } catch {
+      // EventSource reconnects by itself.
+    }
+  }
+
+  function schedulePush() {
+    if (applying) return;
+    clearTimeout(pushTimer);
+    pushTimer = setTimeout(() => {
+      pushTimer = null;
+      pushNow();
+    }, 120);
+  }
+
+  function projectSig(proj) {
+    if (!proj) return "";
+    return JSON.stringify([
+      proj.id,
+      proj.target,
+      proj.binaryKind,
+      proj.flags,
+      normalizeProjectMode(proj.mode),
+      proj.activeFile,
+      proj.files.map((f) => [f.name, f.content]),
+    ]);
+  }
+
+  function applySnapshot(ev) {
+    const snap = ev?.snapshot;
+    if (!snap || !Array.isArray(snap.projects) || !snap.projects.length) return;
+    if (ev.reason === "hello") {
+      if (loadedFromShare) {
+        lastRev = snap.rev;
+        return;
+      }
+      if (snap.rev <= 1) {
+        lastRev = snap.rev;
+        pushNow();
+        return;
+      }
+    }
+    if (typeof snap.rev === "number" && snap.rev <= lastRev) return;
+    lastRev = snap.rev || lastRev + 1;
+
+    applying = true;
+    clearTimeout(pushTimer);
+    pushTimer = null;
+    try {
+      const wasShared = loadedFromShare;
+      if (wasShared) leaveSharePreview();
+      else syncCurrentProjectFromUI();
+      const prevSig = wasShared ? "" : projectSig(currentProject());
+      projectStore.projects = snap.projects.map((p) => makeDefaultProject(p));
+      projectStore.activeProjectId = projectStore.projects.some((p) => p.id === snap.activeProjectId)
+        ? snap.activeProjectId
+        : projectStore.projects[0].id;
+      const nextProj = currentProject();
+      const projectChanged = wasShared || prevSig !== projectSig(nextProj);
+      if (typeof snap.cliOpen === "boolean" && snap.cliOpen !== cliOpen) {
+        setCliOpen(snap.cliOpen);
+      }
+      if (snap.signing && typeof snap.signing === "object") {
+        if (typeof snap.signing.cn === "string" && snap.signing.cn.trim()) {
+          els.signCnInput.value = snap.signing.cn.trim();
+        }
+        if (["off", "self-signed", "existing"].includes(snap.signing.mode)) {
+          signMode = snap.signing.mode;
+          els.signSelect.value = signMode;
+          updateSigningControls();
+        }
+      }
+      if (snap.ui && typeof snap.ui === "object") {
+        const nextSettings = { ...settings };
+        let changedSettings = false;
+        if (typeof snap.ui.theme === "string" && snap.ui.theme !== settings.theme) {
+          nextSettings.theme = snap.ui.theme;
+          changedSettings = true;
+        }
+        if (typeof snap.ui.uiScale === "string" && snap.ui.uiScale !== settings.uiScale) {
+          nextSettings.uiScale = snap.ui.uiScale;
+          changedSettings = true;
+        }
+        if (typeof snap.ui.editorFontSize === "string" && snap.ui.editorFontSize !== settings.editorFontSize) {
+          nextSettings.editorFontSize = snap.ui.editorFontSize;
+          changedSettings = true;
+        }
+        if (
+          typeof snap.ui.runTimeoutSec === "number" &&
+          Number.isFinite(snap.ui.runTimeoutSec) &&
+          snap.ui.runTimeoutSec >= 1 &&
+          snap.ui.runTimeoutSec <= 120 &&
+          snap.ui.runTimeoutSec !== settings.runTimeoutSec
+        ) {
+          nextSettings.runTimeoutSec = Math.round(snap.ui.runTimeoutSec);
+          changedSettings = true;
+        }
+        if (changedSettings) {
+          applySettings(nextSettings);
+          saveSettings();
+        }
+        if (typeof snap.ui.aiOpen === "boolean" && aiPanel && aiPanel.isOpen() !== snap.ui.aiOpen) {
+          aiPanel.setOpen(snap.ui.aiOpen, { persist: true, focus: false });
+        }
+      }
+      if (projectChanged || ev.autoRun) {
+        loadProjectIntoUI(nextProj, { triggerRun: Boolean(ev.autoRun), persist: false });
+      } else {
+        renderProjectSelect();
+      }
+      if (Array.isArray(snap.breakpoints)) {
+        applyBreakpointsFromList(snap.breakpoints, { replace: true });
+        syncLiveBreakpoints();
+      }
+      updateSigningControls();
+      projectStore.cliOpen = cliOpen;
+      saveProjectStore(projectStore);
+    } finally {
+      applying = false;
+    }
+  }
+
+  const es = new EventSource(`/_mcp_events?clientId=${encodeURIComponent(clientId)}`);
+  es.addEventListener("open", () => setBadge("ok", "MCP"));
+  es.addEventListener("error", () => setBadge("warn", "MCP\u2026"));
+  es.addEventListener("state", (e) => {
+    try {
+      applySnapshot(JSON.parse(e.data));
+    } catch {
+      // Ignore malformed SSE payloads.
+    }
+  });
+
+  mcpBridge = { schedulePush, pushNow };
+}
+
 // Boot
 async function boot() {
   initExamples();
@@ -5621,6 +5780,7 @@ async function boot() {
     loadProjectIntoUI(currentProject(), { triggerRun: false, persist: false });
   }
 
+  initMcpBridge();
   spawnWorker({ autoRun: true });
 }
 

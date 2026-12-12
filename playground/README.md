@@ -67,6 +67,38 @@ server beyond the one that serves the files. The site is published at
   assistant reads and edits the project's files, compiles and runs them,
   drives the debugger, and **Undo AI Edits** restores the project.
 
+## MCP server
+
+`mcp_server.mjs` serves the playground's module to Model Context Protocol
+clients; it needs Node 22 or later and `site/badc_playground.wasm`, and no
+packages:
+
+```json
+{
+  "mcpServers": {
+    "badc-playground": {
+      "command": "node",
+      "args": ["/path/to/badc/playground/mcp_server.mjs"]
+    }
+  }
+}
+```
+
+Its tools manage the projects and their files, load examples and starters,
+set the flags and target, check flags and explain diagnostics, compile, run,
+and produce the listings, debug in the SSA interpreter, build, sign and
+inspect binaries, report a target's predefined macros, and make and open
+share links; the resources are the state, the projects, the signing
+identity, the examples, the limits and the project's files. The server reads
+only the module and the site's files and runs no other program; projects and
+signing keys stay in its memory.
+
+`--serve PORT` adds an HTTP server on `127.0.0.1` beside stdio, and
+`--http PORT` serves HTTP alone: MCP at `/mcp`, and the site, whose pages
+show and change the server's state. A request whose `Host` is not a loopback
+name or address, or a browser request from a page the server did not serve,
+is refused.
+
 ## Running it locally
 
 ```sh
@@ -94,7 +126,11 @@ clipboard need.
   module (`worker.js`), the requests it sends the module (`protocol.js`), the
   highlighter, the project store, share links, import and export, the
   starter programs, the Mach-O and PE signers, and the assistant
-  (`ai_client.js`, `ai_ui.js`, `ai_bench.js`, `text_edit.js`).
+  (`ai_client.js`, `ai_ui.js`, `ai_bench.js`, and `text_edit.js`, which the
+  MCP server shares).
+* `mcp_server.mjs`, `mcp_core.mjs`, `mcp_wasm_worker.mjs` -- the MCP server,
+  its tools, and the worker thread that runs the module; `cli_flags.mjs`
+  edits a command line, and `binary_inspect.mjs` reads a built binary.
 * `examples/` -- one directory per example: `example.json` (its name, mode,
   `flags`, `flagsByLang`, the flags of a language's version in place of
   `flags`, and `group`, the path of groups the example menu lists it under,
@@ -117,15 +153,18 @@ at `/playground/`.
   the editor lock, touch target sizes, forced colors, the 150% scale, the
   example menu, and the assistant's panel.
   Needs Node 22 or later.
+* `node playground/check_mcp.mjs` -- the MCP server over stdio and HTTP,
+  the `Host` and `Origin` checks, and the sync with a page in the headless
+  browser.
 
 ## Limits
 
 * A request holds at most 256 KiB of source across all tabs, and a run is
-  stopped after 20 s unless Settings set another limit, from 1 to 120 s. A
-  program's static storage is bounded at 64 MiB and a line's macro expansion
-  at 2^20 tokens, both refused past the bound, and the interpreter's memory
-  at 512 MiB, past which an allocation returns a null pointer: the module's
-  memory is the tab's.
+  stopped after 20 s unless Settings or the MCP server set another limit,
+  from 1 to 120 s. A program's static storage is bounded at 64 MiB and a
+  line's macro expansion at 2^20 tokens, both refused past the bound, and the
+  interpreter's memory at 512 MiB, past which an allocation returns a null
+  pointer: the module's memory is the tab's.
 * Hare's standard library is not bundled: a Hare program calls the C library
   through `@symbol` declarations, and an abort or a failed bounds check is
   reported by the library's runtime fallback. Modula-2, C3 and Zig use their

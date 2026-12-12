@@ -1610,6 +1610,9 @@ macro_rules! impl_uint_ext {
             pub const fn isolate_lowest_one(self) -> $t {
                 self & self.wrapping_neg()
             }
+            pub const fn abs_diff(self, other: $t) -> $t {
+                if self >= other { self - other } else { other - self }
+            }
             pub const fn reverse_bits(self) -> $t {
                 let mut x = self;
                 let mut out: $t = 0;
@@ -1635,6 +1638,13 @@ impl_uint_ext!(u128, i128, 128, 16);
 macro_rules! impl_sint_ext {
     ($t:ty, $u:ty, $bits:expr, $bytes:expr) => {
         impl $t {
+            pub const fn abs_diff(self, other: $t) -> $u {
+                if self >= other {
+                    (self as $u).wrapping_sub(other as $u)
+                } else {
+                    (other as $u).wrapping_sub(self as $u)
+                }
+            }
             pub const fn wrapping_div(self, rhs: $t) -> $t {
                 if self == <$t>::MIN && rhs == -1 { self } else { self / rhs }
             }

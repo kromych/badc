@@ -1544,25 +1544,36 @@ pub mod str {
     }
 
     pub fn rfind_char(s: &str, ch: char) -> Option<usize> {
-        let mut found: Option<usize> = Option::None;
+        let target = ch as u32;
+        if target < 128 {
+            let bs = s.as_bytes();
+            let tb = target as u8;
+            let mut i = bs.len();
+            while i > 0 {
+                i -= 1;
+                if bs[i] == tb {
+                    return Option::Some(i);
+                }
+            }
+            return Option::None;
+        }
         let mut it = char_indices(s);
-        while let Option::Some((idx, c)) = it.next() {
+        while let Option::Some((idx, c)) = it.next_back() {
             if c == ch {
-                found = Option::Some(idx);
+                return Option::Some(idx);
             }
         }
-        found
+        Option::None
     }
 
     pub fn rfind_fn<F: FnMut(char) -> bool>(s: &str, mut f: F) -> Option<usize> {
-        let mut found: Option<usize> = Option::None;
         let mut it = char_indices(s);
-        while let Option::Some((idx, c)) = it.next() {
+        while let Option::Some((idx, c)) = it.next_back() {
             if f(c) {
-                found = Option::Some(idx);
+                return Option::Some(idx);
             }
         }
-        found
+        Option::None
     }
 
     pub fn rsplit_once(s: &str, ch: char) -> Option<(&str, &str)> {
@@ -2190,16 +2201,15 @@ pub mod str {
         find_char_slice(s, &pat[..])
     }
     pub fn rfind_char_slice(s: &str, pat: &[char]) -> Option<usize> {
-        let mut found: Option<usize> = Option::None;
         let mut ci = char_indices(s);
-        while let Option::Some((idx, c)) = ci.next() {
+        while let Option::Some((idx, c)) = ci.next_back() {
             let mut i: usize = 0;
             while i < pat.len() {
-                if pat[i] == c { found = Option::Some(idx); break; }
+                if pat[i] == c { return Option::Some(idx); }
                 i += 1;
             }
         }
-        found
+        Option::None
     }
     pub fn rfind_char_arr<const N: usize>(s: &str, pat: [char; N]) -> Option<usize> {
         rfind_char_slice(s, &pat[..])

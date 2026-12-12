@@ -5908,6 +5908,35 @@ pub fn main() u8 {
     );
 }
 
+/// The address of a `const` local that states an alignment is a pointer
+/// with that alignment, one address however often it is taken, readable
+/// at comptime; Zig's `alloc` keeps the declared alignment.
+#[test]
+fn the_address_of_an_aligned_const_local_has_its_alignment() {
+    run_zig_both(
+        r#"
+fn sum(p: *align(16) const [4]u64) u64 {
+    return p[0] + p[3];
+}
+pub fn main() u8 {
+    const zero: [4]u64 align(16) = @splat(1);
+    if (@TypeOf(&zero) != *align(16) const [4]u64) return 1;
+    if (@intFromPtr(&zero) % 16 != 0) return 2;
+    const k: u32 align(8) = 5;
+    if (@TypeOf(&k) != *align(8) const u32) return 3;
+    const p1 = &zero;
+    const p2 = &zero;
+    if (p1 != p2) return 4;
+    if (comptime (&zero)[2] != 1) return 5;
+    var v: [4]u64 align(16) = @splat(2);
+    _ = &v;
+    return @intCast(sum(&zero) + sum(&v) - 6 + k - 5);
+}
+"#,
+        0,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

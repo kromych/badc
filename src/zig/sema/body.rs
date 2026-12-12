@@ -119,6 +119,8 @@ pub struct FnAnalyzer<'a> {
     /// The span and value of the last comptime field read, which an
     /// assignment to it stores to at comptime.
     comptime_field_read: Option<(Span, TypedComptime)>,
+    /// The constant slots of `const` locals that state an alignment.
+    aligned_const_slots: BTreeMap<u32, u32>,
     /// The next labeled block is under `&`.
     block_by_ref: bool,
     /// The values a destructuring declaration reaches through branches and
@@ -154,6 +156,7 @@ pub fn analyze_body_expr(
         scopes: vec![Scope::new()],
         ref_results: BTreeSet::new(),
         comptime_field_read: None,
+        aligned_const_slots: BTreeMap::new(),
         block_by_ref: false,
         destructure_results: BTreeMap::new(),
         block_destructure: None,
@@ -348,10 +351,12 @@ impl<'a> FnAnalyzer<'a> {
 
     /// The bindings a comptime evaluation sees: each local by name, and as
     /// `&name` the address of each run-time variable and of each constant
-    /// whose value is not comptime-known.
+    /// whose value is not comptime-known. A constant that states an
+    /// alignment is its own constant slot.
     fn current_comptime_slots(&mut self) -> BTreeMap<String, LocalSlot> {
         let mut slots = BTreeMap::new();
         let mut runtime = Vec::new();
+        let mut aligned = Vec::new();
         for scope in &self.scopes {
             for (k, entry) in &scope.bindings {
                 let slot = match entry {
@@ -367,6 +372,8 @@ impl<'a> FnAnalyzer<'a> {
                     } => {
                         if comptime_val.is_none() || self.locals[id.0 as usize].is_var {
                             runtime.push((k.clone(), *id, *ty));
+                        } else if self.locals[id.0 as usize].align.is_some() {
+                            aligned.push((k.clone(), *id, comptime_val.clone()));
                         }
                         let cv = comptime_val.clone();
                         LocalSlot::Const(cv.unwrap_or_else(|| self.runtime_value(*ty)))
@@ -384,6 +391,12 @@ impl<'a> FnAnalyzer<'a> {
             let pty = self.place_ptr_ty(&place, ty, false);
             let addr = TypedComptime::new(pty, ComptimeVal::RuntimeValue);
             slots.insert(format!("&{k}"), LocalSlot::Const(addr));
+        }
+        for (k, id, cv) in aligned {
+            if let Some(slot) = cv.and_then(|cv| self.aligned_const_slot(id, &cv)) {
+                let ty = self.locals[id.0 as usize].ty;
+                slots.insert(k, LocalSlot::Var { slot, ty });
+            }
         }
         slots
     }
@@ -2229,7 +2242,7 @@ impl<'a> FnAnalyzer<'a> {
                             comptime_val: Some(cv),
                             ..
                         } if !self.locals[id.0 as usize].is_var
-                            && let Some(g) = self.const_global_expr(&cv, None, target_ty, span) =>
+                            && let Some(g) = self.local_const_global(id, &cv, target_ty, span) =>
                         {
                             g
                         }
@@ -2871,6 +2884,47 @@ impl<'a> FnAnalyzer<'a> {
             ty: cv.ty,
             span,
         })
+    }
+
+    /// The constant global that holds the comptime-known value of the
+    /// `const` local `id`: the one for its aggregate value, or its own when
+    /// it states an alignment.
+    fn local_const_global(
+        &mut self,
+        id: LocalId,
+        cv: &TypedComptime,
+        target_ty: Option<TypeId>,
+        span: Span,
+    ) -> Option<HirExpr> {
+        if self.locals[id.0 as usize].align.is_none() {
+            return self.const_global_expr(cv, None, target_ty, span);
+        }
+        if target_ty.is_some_and(|t| t != cv.ty) {
+            return None;
+        }
+        let slot = self.aligned_const_slot(id, cv)?;
+        let gid = self.sema.const_slot_global(slot, self.file, span);
+        Some(HirExpr {
+            kind: HirExprKind::Global(gid),
+            ty: cv.ty,
+            span,
+        })
+    }
+
+    /// The constant slot of the `const` local `id` that states an alignment
+    /// and holds the comptime-known `cv`, made on first use.
+    fn aligned_const_slot(&mut self, id: LocalId, cv: &TypedComptime) -> Option<u32> {
+        let align = self.locals[id.0 as usize].align?;
+        if let Some(&slot) = self.aligned_const_slots.get(&id.0) {
+            return Some(slot);
+        }
+        if !self.sema.const_representable(cv) {
+            return None;
+        }
+        let slot = self.sema.heap.alloc_const(cv.ty, cv.val.clone());
+        self.sema.heap.set_align(slot, align);
+        self.aligned_const_slots.insert(id.0, slot);
+        Some(slot)
     }
 
     /// `cv`, a pointer into a constant slot made a pointer into the constant

@@ -12093,3 +12093,43 @@ pub fn main() u8 {
         76,
     );
 }
+
+#[test]
+fn a_loop_with_a_break_continues_past_a_noreturn_else() {
+    run_zig_both(
+        r#"
+var hits: u32 = 0;
+fn f(xs: []const u32) u32 {
+    for (xs) |x| (if (x == 1) break) else unreachable;
+    hits += 1;
+    return 7;
+}
+fn w(xs: []const u32) u32 {
+    var i: usize = 0;
+    while (i < xs.len) : (i += 1) {
+        if (xs[i] == 1) break;
+    } else return 3;
+    return 7;
+}
+fn outer(n: u32) u32 {
+    var i: u32 = 0;
+    o: while (i < 5) : (i += 1) {
+        for (0..5) |j| {
+            if (i * j == n) break :o;
+        }
+    } else return 3;
+    return 7;
+}
+pub fn main() u8 {
+    const xs = [_]u32{ 0, 1, 2 };
+    const ys = [_]u32{ 0, 2 };
+    var r: u32 = 0;
+    if (f(&xs) == 7 and hits == 1) r |= 1;
+    if (w(&xs) == 7 and w(&ys) == 3) r |= 2;
+    if (outer(6) == 7 and outer(100) == 3) r |= 4;
+    return @intCast(r);
+}
+"#,
+        7,
+    );
+}

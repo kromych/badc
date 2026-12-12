@@ -415,6 +415,12 @@
         "command": "badc.debugWithTrackPointers",
         "title": "Debug with Pointer Tracking",
         "category": "badc"
+      },
+      {
+        "command": "badc.buildBinary",
+        "title": "Build Binary",
+        "category": "badc",
+        "icon": "$(package)"
       }
     ],
     "menus": {
@@ -450,6 +456,11 @@
           "command": "badc.showPreprocessed",
           "when": "editorLangId =~ /^(c|badc-(fortran|fortran-fixed|asm))$/",
           "group": "badc@3"
+        },
+        {
+          "command": "badc.buildBinary",
+          "when": "editorLangId =~ /^(c|badc-(modula2|hare|c3|zig|fortran|fortran-fixed|asm))$/",
+          "group": "badc@4"
         }
       ],
       "commandPalette": [
@@ -472,6 +483,10 @@
         {
           "command": "badc.debugWithTrackPointers",
           "when": "editorLangId =~ /^(c|badc-(modula2|hare|c3|zig|fortran|fortran-fixed))$/"
+        },
+        {
+          "command": "badc.buildBinary",
+          "when": "editorLangId =~ /^(c|badc-(modula2|hare|c3|zig|fortran|fortran-fixed|asm))$/"
         }
       ]
     },
@@ -531,6 +546,40 @@
           "default": [],
           "description": "Include directories, absolute or with ${workspaceFolder}; the files a request includes from them are sent with it."
         },
+        "badc.libraryPaths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Library directories (-L) for a build with the CLI backend, absolute or with ${workspaceFolder}; the module reads no host directory."
+        },
+        "badc.libraries": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Libraries a build links (-l<name>). The module resolves them against the target's C library and, on Windows, the system DLLs; the CLI searches badc.libraryPaths too."
+        },
+        "badc.build.backend": {
+          "type": "string",
+          "enum": [
+            "wasm",
+            "cli"
+          ],
+          "default": "wasm",
+          "enumDescriptions": [
+            "The playground's module: no toolchain, the project's unsaved text, no library directories.",
+            "A badc executable: the files on disk, with badc.libraryPaths."
+          ],
+          "description": "What builds a binary."
+        },
+        "badc.cli.path": {
+          "type": "string",
+          "default": "",
+          "description": "The badc executable the CLI backend runs, a name on PATH or a path. Empty: `badc` for a project of C and assembly, `badc-x` (all front ends) for one with another language, as the release names them."
+        },
         "badc.runTimeoutSeconds": {
           "type": "number",
           "default": 20,
@@ -568,7 +617,122 @@
           "description": "Color C with the playground's highlighter too, over the colors a C extension gives it."
         }
       }
-    }
+    },
+    "taskDefinitions": [
+      {
+        "type": "badc",
+        "required": [
+          "binaryKind"
+        ],
+        "properties": {
+          "binaryKind": {
+            "type": "string",
+            "enum": [
+              "exe",
+              "shared",
+              "obj",
+              "win-gui",
+              "win-driver",
+              "win-native",
+              "efi-app",
+              "efi-boot",
+              "efi-runtime",
+              "efi-rom",
+              "freestanding",
+              "macos-bundle"
+            ],
+            "description": "The binary to build; the target's family limits the kinds."
+          },
+          "target": {
+            "type": "string",
+            "enum": [
+              "linux-x64",
+              "linux-aarch64",
+              "macos-aarch64",
+              "windows-x64",
+              "windows-arm64"
+            ],
+            "description": "The target; the status bar's when absent."
+          },
+          "backend": {
+            "type": "string",
+            "enum": [
+              "wasm",
+              "cli"
+            ],
+            "description": "What builds the binary; badc.build.backend when absent."
+          },
+          "program": {
+            "type": "string",
+            "description": "The source file whose project is built; the active file when absent."
+          },
+          "output": {
+            "type": "string",
+            "description": "The file to write; a name from the program's next to it when absent."
+          },
+          "flags": {
+            "type": "string",
+            "description": "badc options in place of badc.flags."
+          },
+          "libraries": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Libraries (-l) in place of badc.libraries."
+          },
+          "libraryPaths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Library directories (-L) in place of badc.libraryPaths; the CLI backend only."
+          },
+          "sign": {
+            "type": "string",
+            "enum": [
+              "none",
+              "selfSigned",
+              "pem"
+            ],
+            "default": "none",
+            "description": "Sign a Mach-O or PE image: with a new self-signed certificate, or with `certificate` and `privateKey`."
+          },
+          "certificate": {
+            "type": "string",
+            "description": "The PEM certificate when `sign` is pem."
+          },
+          "privateKey": {
+            "type": "string",
+            "description": "The PEM private key (RSA, ECDSA P-256 or P-384) when `sign` is pem."
+          },
+          "commonName": {
+            "type": "string",
+            "description": "The self-signed certificate's common name."
+          }
+        }
+      }
+    ],
+    "problemMatchers": [
+      {
+        "name": "badc",
+        "owner": "badc",
+        "source": "badc",
+        "fileLocation": [
+          "autoDetect",
+          "${workspaceFolder}"
+        ],
+        "pattern": {
+          "regexp": "^(.+?):(\\d+)(?::(\\d+))?: (error|warning|note): (.*?)(?: \\[(B\\d{4})\\])?(?: \\[(?:-W)?([\\w-]+)\\])?$",
+          "file": 1,
+          "line": 2,
+          "column": 3,
+          "severity": 4,
+          "message": 5,
+          "code": 6
+        }
+      }
+    ]
   },
   "main": "./src/extension.cjs",
   "activationEvents": [

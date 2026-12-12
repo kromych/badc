@@ -90,6 +90,7 @@ const COMMAND_MODES = {
   "badc.showAsm": "asm",
   "badc.showSsa": "ssa",
   "badc.showPreprocessed": "pp",
+  "badc.buildBinary": "build",
 };
 
 const scopeOf = (grammar, line, text) => scanLine(grammar, line).find(([t]) => t === text)?.[1] || "";

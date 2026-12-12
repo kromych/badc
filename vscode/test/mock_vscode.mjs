@@ -1,6 +1,6 @@
 // The part of the VS Code API the extension uses, recording what it is
 // given: commands, terminals, diagnostics, messages, documents.
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { languageIdForPath } from "../src/languages.mjs";
@@ -67,6 +67,7 @@ export function createMockVscode(workspaceDir, settings = {}) {
 
   function makeDoc(uri, text, languageId) {
     const doc = { uri, fileName: uri.fsPath, languageId, isDirty: false, getText: () => doc.text, lineAt: (i) => ({ text: doc.lines[i] ?? "" }) };
+    doc.save = async () => (writeFileSync(uri.fsPath, doc.text), (doc.isDirty = false), true);
     doc.setText = (t) => Object.assign(doc, { text: t, lines: t.split(/\r?\n/), lineCount: t.split(/\r?\n/).length });
     return doc.setText(text);
   }

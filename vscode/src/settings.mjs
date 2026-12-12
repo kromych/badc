@@ -17,6 +17,10 @@ export function readSettings(vscode) {
     optimize: cfg.get("optimize", true),
     projectScope: cfg.get("projectScope", "directory"),
     includePaths: list("includePaths"),
+    libraryPaths: list("libraryPaths"),
+    libraries: list("libraries"),
+    buildBackend: cfg.get("build.backend", "wasm"),
+    cliPath: String(cfg.get("cli.path", "") || "").trim(),
     runTimeoutSeconds: Math.max(1, Number(cfg.get("runTimeoutSeconds", 20)) || 20),
     codeLens: cfg.get("codeLens.enable", true),
     diagnosticsMode: cfg.get("diagnostics.mode", "onSave"),
@@ -66,12 +70,10 @@ export function workspaceRootForUri(vscode, uri) {
   return folder?.uri?.fsPath || vscode.workspace.workspaceFolders?.[0]?.uri?.fsPath || null;
 }
 
-/**
- * What a request for `doc` sends: the target and optimization the status bar
- * chose, the project, and the flags -- `prefix` (such as --track-pointers),
- * then `-I` for each mounted include directory, then the settings' flags.
- */
-export function prepareRequest(vscode, doc, session, { prefix = [], scope = null } = {}) {
+// What a request for `doc` sends: the status bar's target and -O, the
+// project, and `prefix`, `-I` per mounted directory, then `flags` or the
+// settings' flags.
+export function prepareRequest(vscode, doc, session, { prefix = [], scope = null, flags: own = null } = {}) {
   const settings = readSettings(vscode);
   const language = languageOf(doc);
   const wsRoot = workspaceRootForUri(vscode, doc.uri);
@@ -90,6 +92,6 @@ export function prepareRequest(vscode, doc, session, { prefix = [], scope = null
     maxBytes: HOST_LIMITS.maxSourceBytes,
   });
   const words = [...prefix, ...project.includeDirs.flatMap((d) => ["-I", quoteFlag(d)])];
-  const flags = [...words, composeFlags(settings.flags, session.optimize)].filter(Boolean).join(" ");
+  const flags = [...words, composeFlags(own ?? settings.flags, session.optimize)].filter(Boolean).join(" ");
   return { settings, language, project, includePaths, target: session.target, flags };
 }

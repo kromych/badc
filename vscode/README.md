@@ -101,6 +101,44 @@ readable through the adapter.
 `node vscode/src/dapServer.mjs` serves the same adapter to any DAP client
 on stdin and stdout.
 
+## Binaries
+
+**badc: Build Binary** (the editor's context menu, the Command Palette)
+builds the active file's project for the status bar's target. It asks for
+a binary kind the target has -- an executable, a shared library, a
+relocatable object, a freestanding Linux executable, a macOS bundle, a
+Windows GUI, native or driver image, a UEFI image -- for a signature when
+the image is Mach-O or PE, and for the file to write; diagnostics go to
+the Problems panel. `badc.build.backend` chooses what builds it:
+
+* `wasm`, the default: the playground's module, which needs no toolchain
+  and takes unsaved text. It links the `badc.libraries` (`-l`) the target
+  describes -- its C library and, on Windows, the system DLLs -- and
+  refuses `badc.libraryPaths`, as it reads no host directory.
+* `cli`: a badc executable on the files on disk, the project's unsaved
+  files saved first, with `-I` for `badc.includePaths`, `-L` for
+  `badc.libraryPaths` and `-l` for `badc.libraries`. `badc.cli.path`
+  names it; empty, a project of C and assembly runs `badc` and one with
+  another language `badc-x`, the release's compiler with all front ends.
+  A kind is `--shared`, `-c`, `--freestanding`, `-bundle` or
+  `--subsystem=<kind>`. The CLI takes a driver's, a native image's, a UEFI
+  image's or a freestanding image's entry from `#pragma entrypoint` or
+  `--entry=` in `badc.flags`, where the module looks for `DriverEntry`,
+  `NtProcessStartup`, `efi_main` or `_start`; its `-c` writes one unit's
+  object, where the module merges the project's.
+
+A signature is a new self-signed certificate, or a PEM certificate and
+private key (RSA, ECDSA P-256 or P-384): Authenticode SHA-256 for PE,
+CMS for Mach-O, as the page signs.
+
+The `badc` task type builds the same way from `binaryKind` and,
+optionally, `target`, `backend`, `program`, `output`, `flags`,
+`libraries`, `libraryPaths`, `sign` (`none`, `selfSigned`, or `pem` with
+`certificate` and `privateKey`) and `commonName`; **Tasks: Run Build
+Task** offers one for each kind of the status bar's target. The `$badc`
+problem matcher reads `file:line[:column]: severity: message` with an
+optional `[Bxxxx]` code and `[name]`, a drive letter included.
+
 ## Diagnostics
 
 A check request (as `-fsyntax-only` does: each unit through its front
@@ -173,3 +211,7 @@ stands in for the VS Code API.
 * `diagnostics`: each file's diagnostics, an unsaved buffer's, a bundled
   header's; on save, on type, off, and on a change of target; Explain;
   Run's diagnostics.
+* `build`: the kinds against the page's and the task type's; CLI
+  diagnostics in the C, Fortran and Zig forms and with a drive letter;
+  on POSIX, a stub CLI's arguments and diagnostics; a PE image built and
+  signed; the task's terminal, a failed build, and its refusals.

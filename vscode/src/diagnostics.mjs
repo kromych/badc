@@ -14,13 +14,14 @@ function severity(vscode, word) {
   return { error: S.Error, warning: S.Warning, note: S.Information }[word] ?? S.Warning;
 }
 
-// The text of `line` in the open document at `uri`, from its first
-// character that is not a blank; the whole line when it is not open.
-function lineRange(vscode, uri, line) {
+// The text of `line` in the open document at `uri`, from `column` or its
+// first character that is not a blank; the whole line when it is not open.
+function lineRange(vscode, uri, line, column) {
   const doc = vscode.workspace.textDocuments.find((d) => d.uri.toString() === uri.toString());
-  if (!doc || line >= doc.lineCount) return new vscode.Range(line, 0, line + 1, 0);
+  if (!doc || line >= doc.lineCount) return new vscode.Range(line, Math.max(0, (column || 1) - 1), line + 1, 0);
   const text = doc.lineAt(line).text;
-  return new vscode.Range(line, text.length - text.trimStart().length, line, text.length);
+  const start = column > 0 ? Math.min(column - 1, text.length) : text.length - text.trimStart().length;
+  return new vscode.Range(line, start, line, text.length);
 }
 
 export class Diagnostics {
@@ -89,7 +90,7 @@ export class Diagnostics {
     const { vscode } = this;
     const line = known ? Math.max(0, (Number(d.line) || 1) - 1) : 0;
     const text = known ? d.text || d.rendered : `${d.file}:${d.line}: ${d.text}`;
-    const diag = new vscode.Diagnostic(lineRange(vscode, uri, line), text, severity(vscode, d.severity));
+    const diag = new vscode.Diagnostic(lineRange(vscode, uri, line, known ? d.column : 0), text, severity(vscode, d.severity));
     diag.source = "badc";
     if (d.code || d.name) diag.code = d.code || d.name;
     return diag;

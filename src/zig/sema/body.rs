@@ -829,6 +829,8 @@ impl<'a> FnAnalyzer<'a> {
                     self.expr_references_runtime_local(*value)
                 }
             }),
+            // A comptime-known condition takes one branch, so only a run-time
+            // local in every branch stops the evaluation.
             ExprKind::If {
                 cond,
                 then_expr,
@@ -837,13 +839,13 @@ impl<'a> FnAnalyzer<'a> {
             } => {
                 self.expr_references_runtime_local(*cond)
                     || self.expr_references_runtime_local(*then_expr)
-                    || else_expr.is_some_and(|e| self.expr_references_runtime_local(e))
+                        && else_expr.is_none_or(|e| self.expr_references_runtime_local(e))
             }
             ExprKind::Switch { cond, prongs, .. } => {
                 self.expr_references_runtime_local(*cond)
                     || prongs
                         .iter()
-                        .any(|p| self.expr_references_runtime_local(p.body))
+                        .all(|p| self.expr_references_runtime_local(p.body))
             }
             ExprKind::Block { stmts, .. } => stmts
                 .iter()

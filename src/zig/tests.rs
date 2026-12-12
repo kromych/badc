@@ -5226,6 +5226,40 @@ pub fn main() u8 {
     );
 }
 
+/// An `if` or `switch` on a comptime-known condition is comptime-known
+/// when the branch it takes is, whatever the other branches read.
+#[test]
+fn an_untaken_branch_does_not_keep_a_branch_from_comptime() {
+    run_zig_both(
+        r#"
+fn Fit(comptime v: comptime_int) type {
+    return if (v < 256) u8 else u16;
+}
+fn width(a: anytype, b: anytype) u16 {
+    const N = switch (@TypeOf(a, b)) {
+        comptime_int => Fit(@max(a, b)),
+        else => |T| T,
+    };
+    if (@typeInfo(N) != .int) @compileError("not an integer");
+    return @bitSizeOf(N);
+}
+fn pick(a: anytype) u16 {
+    const N = if (@TypeOf(a) == comptime_int) Fit(a) else @TypeOf(a);
+    return @bitSizeOf(N);
+}
+pub fn main() u8 {
+    var x: u32 = 5;
+    _ = &x;
+    var r: u8 = 0;
+    if (width(x, 7) != 32 or width(3, 300) != 16 or width(3, 4) != 8) r |= 1;
+    if (pick(x) != 32 or pick(1000) != 16) r |= 2;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

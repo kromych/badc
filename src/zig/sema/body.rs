@@ -2958,15 +2958,16 @@ impl<'a> FnAnalyzer<'a> {
 
     /// A `*const T` to the first element of `cv`, the comptime-known sequence
     /// `expr` gives with `elem` its element type, sentinel and length: the
-    /// address `expr` has at run time, which pointers taken into it share.
-    /// With it, the comptime pointer to the sequence when there is one.
+    /// address `expr` has at run time, which pointers taken into it share,
+    /// none for a sequence in a comptime variable. With it, the comptime
+    /// pointer to the sequence when there is one.
     fn inline_seq_base(
         &mut self,
         expr: ExprId,
         cv: TypedComptime,
         elem: (TypeId, Option<i128>, usize),
         span: Span,
-    ) -> (HirExpr, Option<TypedComptime>) {
+    ) -> (Option<HirExpr>, Option<TypedComptime>) {
         let (ety, sent, len) = elem;
         let addr = if matches!(self.sema.types.get(cv.ty), TypeKind::Pointer(_)) {
             Some(cv.clone())
@@ -2978,6 +2979,12 @@ impl<'a> FnAnalyzer<'a> {
             self.sema.end_speculation(cp, a.is_some());
             a.filter(|a| !a.val.refs_comptime_var(&self.sema.heap))
         };
+        if addr
+            .as_ref()
+            .is_some_and(|a| a.val.refs_comptime_var(&self.sema.heap))
+        {
+            return (None, addr);
+        }
         let seq = addr.clone();
         let ptr = match addr {
             Some(a) if self.sema.types.is_slice(a.ty) => {
@@ -3013,7 +3020,7 @@ impl<'a> FnAnalyzer<'a> {
             ty: self.sema.types.intern_one_ptr(ety, true),
             span,
         };
-        (base, seq)
+        (Some(base), seq)
     }
 
     /// A division builtin or exact shift of two constants, folded.
@@ -8230,9 +8237,10 @@ impl<'a> FnAnalyzer<'a> {
             Range(usize),
             List {
                 elems: Vec<(ComptimeVal, TypeId)>,
-                /// For pointer captures: a `*const T` to the first element, and
-                /// the pointer to the sequence when it is comptime-known.
-                base: Option<Box<(HirExpr, Option<TypedComptime>)>>,
+                /// For pointer captures: a `*const T` to the first element at
+                /// run time, and the pointer to the sequence when it is
+                /// comptime-known.
+                base: Option<Box<(Option<HirExpr>, Option<TypedComptime>)>>,
             },
             RuntimeSeq {
                 loc: LocalId,
@@ -8480,8 +8488,15 @@ impl<'a> FnAnalyzer<'a> {
                             .cloned()
                             .unwrap_or((ComptimeVal::Undef, TypeId::VOID));
                         if cap.is_ptr {
-                            let pty = self.sema.types.intern_one_ptr(ety, true);
                             let seq = base.as_ref().and_then(|b| b.1.clone());
+                            let pty =
+                                match seq.as_ref().map(|s| self.sema.types.pointee_place(s.ty)) {
+                                    Some(Some(a)) => {
+                                        let a = self.sema.types.elem_place(a, ety, Some(i as u64));
+                                        self.sema.types.place_ptr(ety, a)
+                                    }
+                                    _ => self.sema.types.intern_one_ptr(ety, true),
+                                };
                             let ct_ptr = seq
                                 .and_then(|s| self.sema.seq_elem_ptr(&s, i, pty))
                                 .unwrap_or_else(|| {
@@ -8491,8 +8506,8 @@ impl<'a> FnAnalyzer<'a> {
                                     };
                                     TypedComptime::new(pty, ComptimeVal::Ptr(ptr))
                                 });
-                            if let Some(b) = base {
-                                let mut base_ptr = b.0.clone();
+                            if let Some(b) = base.as_ref().and_then(|b| b.0.as_ref()) {
+                                let mut base_ptr = b.clone();
                                 base_ptr.ty = pty;
                                 let esz = self.sema.types.size_of(ety) as i64;
                                 let elem_ptr = if i == 0 || esz == 0 {

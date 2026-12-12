@@ -5937,6 +5937,34 @@ pub fn main() u8 {
     );
 }
 
+/// An `inline for` over a pointer into a `comptime var` captures, by
+/// reference, comptime pointers to its elements, typed from the sequence
+/// pointer, which store into the variable.
+#[test]
+fn an_inline_for_over_a_comptime_var_captures_its_elements() {
+    run_zig_both(
+        r#"
+fn Gen(comptime iv: [2]u64) type {
+    return struct {
+        const sum = iv[0] + iv[1];
+    };
+}
+fn f() u64 {
+    comptime var p = [2]u64{ 1, 2 };
+    inline for (&p) |*x| {
+        if (@TypeOf(x) != *u64) @compileError("capture type");
+        x.* ^= 0xf0;
+    }
+    return Gen(p).sum;
+}
+pub fn main() u8 {
+    return @intCast(f() - 0x1e3);
+}
+"#,
+        0,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

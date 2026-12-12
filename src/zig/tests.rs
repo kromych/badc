@@ -12478,3 +12478,36 @@ pub fn main() u8 {
         7,
     );
 }
+
+#[test]
+fn an_element_of_a_comptime_only_array_is_comptime_known() {
+    run_zig_both(
+        r#"
+noinline fn f(v: u64) u64 {
+    return v;
+}
+fn g(comptime T: type, v: T) u64 {
+    return v;
+}
+pub fn main() u8 {
+    const input = [_]comptime_int{ 1, 5, @as(usize, @truncate(0x1234)) };
+    var r: u8 = 0;
+    if (f(input[1]) == 5) r |= 1;
+    if (g(u8, input[0]) == 1) r |= 2;
+    const x: u64 = input[2];
+    if (x == 0x1234) r |= 4;
+    if (input[1] == 5) r |= 8;
+    return r;
+}
+"#,
+        15,
+    );
+    let src = "pub fn main() void { const a = [_]comptime_int{ 1, 2 }; var i: usize = 1; _ = &i; const v: u64 = a[i]; _ = v; }";
+    let errs = compile_errors(src);
+    assert!(
+        errs.iter().any(|e| e
+            .message
+            .contains("must be comptime-known, but index value is runtime-known")),
+        "{errs:?}"
+    );
+}

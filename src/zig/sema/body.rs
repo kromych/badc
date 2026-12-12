@@ -2437,6 +2437,19 @@ impl<'a> FnAnalyzer<'a> {
                         return self.void_expr(span);
                     }
                 };
+                // An element of a comptime-only type is comptime-known, as Zig's
+                // `elemVal`, which rejects a runtime index.
+                if self.sema.comptime_only(elem_ty) {
+                    if let Some(cv) = self.try_eval_comptime(expr_id, None) {
+                        return self.comptime_to_hir(cv, None, span);
+                    }
+                    let tn = self.sema.types.type_name(b.ty);
+                    let msg = format!(
+                        "values of type `{tn}` must be comptime-known, but index value is runtime-known"
+                    );
+                    self.sema.err(self.file, span, msg);
+                    return self.void_expr(span);
+                }
                 HirExpr {
                     kind: HirExprKind::Index {
                         base: Box::new(b),

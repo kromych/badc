@@ -818,3 +818,55 @@ fn skipped_test() {
         "stdout:\n{stdout}"
     );
 }
+
+#[test]
+fn cli_rust_unbounded_stderr_eprint() {
+    let dir = TempDir::new("badc-cli-rust-unbounded-stderr");
+    let src = dir.join("stderr_long.rs");
+    std::fs::write(
+        &src,
+        r#"
+fn main() {
+    let big = "A".repeat(800) + "END_REF";
+    let rbig: &String = &big;
+    eprint!("{rbig}");
+    eprintln!("|FMT:{}|END_FMT", big);
+}
+"#,
+    )
+    .unwrap();
+
+    for (tag, flags) in [("o0", vec!["-O0"]), ("opt", vec!["-O", "--verify-ssa"])] {
+        let bin = exe_path(&dir, &format!("stderr_long_{tag}"));
+        let out = badc()
+            .args(&flags)
+            .arg(&src)
+            .arg("-o")
+            .arg(&bin)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "build ({tag}) failed:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let run = Command::new(&bin).output().unwrap();
+        assert_eq!(run.status.code(), Some(0));
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(
+            stderr.contains("END_REF"),
+            "stderr ({tag}) truncated: len={}",
+            stderr.len()
+        );
+        assert!(
+            stderr.contains("END_FMT"),
+            "stderr ({tag}) truncated: len={}",
+            stderr.len()
+        );
+        assert_eq!(
+            stderr.len(),
+            807 + 5 + 807 + 9,
+            "stderr ({tag}) length mismatch"
+        );
+    }
+}

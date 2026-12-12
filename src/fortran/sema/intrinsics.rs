@@ -1,0 +1,308 @@
+//! Fortran 77/90 intrinsic function and subroutine catalog and signature tables.
+
+use crate::fortran::hir::{IntrinsicFnKind, IntrinsicSubKind};
+use crate::fortran::types::BaseType;
+
+/// Descriptor for a resolved intrinsic function name (generic or specific).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct IntrinsicFnSpec {
+    pub kind: IntrinsicFnKind,
+    /// Fixed result type for specific F77 names (`DSIN -> Real(8)`), or `None` for generic.
+    pub specific_ret: Option<BaseType>,
+    /// Positional keyword names accepted by this intrinsic.
+    pub keywords: &'static [&'static str],
+    /// Whether this intrinsic applies element-wise over array arguments.
+    pub elemental: bool,
+}
+
+/// Look up an intrinsic subroutine by lowercase name.
+pub(crate) fn lookup_intrinsic_sub(
+    name: &str,
+) -> Option<(IntrinsicSubKind, &'static [&'static str])> {
+    let entry = match name {
+        "cpu_time" => (IntrinsicSubKind::CpuTime, &["time"][..]),
+        "system_clock" => (
+            IntrinsicSubKind::SystemClock,
+            &["count", "count_rate", "count_max"][..],
+        ),
+        "date_and_time" => (
+            IntrinsicSubKind::DateAndTime,
+            &["date", "time", "zone", "values"][..],
+        ),
+        "random_number" => (IntrinsicSubKind::RandomNumber, &["harvest"][..]),
+        "random_seed" => (IntrinsicSubKind::RandomSeed, &["size", "put", "get"][..]),
+        "get_command_argument" | "getarg" => (
+            IntrinsicSubKind::GetCommandArgument,
+            &["number", "value", "length", "status"][..],
+        ),
+        "get_environment_variable" | "getenv" => (
+            IntrinsicSubKind::GetEnvironmentVariable,
+            &["name", "value", "length", "status", "trim_name"][..],
+        ),
+        "move_alloc" => (IntrinsicSubKind::MoveAlloc, &["from", "to"][..]),
+        "mvbits" => (
+            IntrinsicSubKind::Mvbits,
+            &["from", "frompos", "len", "to", "topos"][..],
+        ),
+        "c_f_pointer" => (IntrinsicSubKind::CFPointer, &["cptr", "fptr", "shape"][..]),
+        "exit" => (IntrinsicSubKind::Exit, &["status"][..]),
+        "execute_command_line" => (
+            IntrinsicSubKind::ExecuteCommandLine,
+            &["command", "wait", "exitstat", "cmdstat", "cmdmsg"][..],
+        ),
+        _ => return None,
+    };
+    Some(entry)
+}
+
+/// Look up an intrinsic function by lowercase name (generic or F77 specific).
+pub(crate) fn lookup_intrinsic_fn(name: &str) -> Option<IntrinsicFnSpec> {
+    use IntrinsicFnKind::*;
+    const INT4: BaseType = BaseType::INT4;
+    const REAL4: BaseType = BaseType::REAL4;
+    const REAL8: BaseType = BaseType::REAL8;
+    const CMPLX4: BaseType = BaseType::CMPLX4;
+    const CMPLX8: BaseType = BaseType::CMPLX8;
+    const LOGICAL4: BaseType = BaseType::LOGICAL4;
+
+    let spec = |kind, specific_ret, keywords, elemental| {
+        Some(IntrinsicFnSpec {
+            kind,
+            specific_ret,
+            keywords,
+            elemental,
+        })
+    };
+
+    match name {
+        // Conversions
+        "int" => spec(Int, None, &["a", "kind"], true),
+        "ifix" | "idint" => spec(Int, Some(INT4), &["a"], true),
+        "nint" => spec(Nint, None, &["a", "kind"], true),
+        "idnint" => spec(Nint, Some(INT4), &["a"], true),
+        "floor" => spec(Floor, None, &["a", "kind"], true),
+        "ceiling" => spec(Ceiling, None, &["a", "kind"], true),
+        "real" => spec(Real, None, &["a", "kind"], true),
+        "float" | "sngl" => spec(Real, Some(REAL4), &["a"], true),
+        "dble" | "dfloat" | "dreal" => spec(Dble, Some(REAL8), &["a"], true),
+        "cmplx" => spec(Cmplx, None, &["x", "y", "kind"], true),
+        "dcmplx" => spec(Cmplx, Some(CMPLX8), &["x", "y"], true),
+        "aimag" => spec(Aimag, None, &["z"], true),
+        "dimag" => spec(Aimag, Some(REAL8), &["z"], true),
+        "conjg" => spec(Conjg, None, &["z"], true),
+        "dconjg" => spec(Conjg, Some(CMPLX8), &["z"], true),
+        "ichar" | "iachar" => spec(Ichar, Some(INT4), &["c", "kind"], true),
+        "char" | "achar" => spec(Char, None, &["i", "kind"], true),
+        "logical" => spec(Logical, None, &["l", "kind"], true),
+        "transfer" => spec(Transfer, None, &["source", "mold", "size"], false),
+
+        // Math (generic & F77 specific)
+        "abs" => spec(Abs, None, &["a"], true),
+        "iabs" => spec(Abs, Some(INT4), &["a"], true),
+        "dabs" => spec(Abs, Some(REAL8), &["a"], true),
+        "cabs" => spec(Abs, Some(REAL4), &["a"], true),
+        "zabs" | "cdabs" => spec(Abs, Some(REAL8), &["a"], true),
+        "mod" => spec(Mod, None, &["a", "p"], true),
+        "amod" => spec(Mod, Some(REAL4), &["a", "p"], true),
+        "dmod" => spec(Mod, Some(REAL8), &["a", "p"], true),
+        "modulo" => spec(Modulo, None, &["a", "p"], true),
+        "sign" => spec(Sign, None, &["a", "b"], true),
+        "isign" => spec(Sign, Some(INT4), &["a", "b"], true),
+        "dsign" => spec(Sign, Some(REAL8), &["a", "b"], true),
+        "dim" => spec(Dim, None, &["x", "y"], true),
+        "idim" => spec(Dim, Some(INT4), &["x", "y"], true),
+        "ddim" => spec(Dim, Some(REAL8), &["x", "y"], true),
+        "dprod" => spec(Dprod, Some(REAL8), &["x", "y"], true),
+        "max" => spec(Max, None, &[], true),
+        "max0" | "max1" => spec(Max, Some(INT4), &[], true),
+        "amax0" | "amax1" => spec(Max, Some(REAL4), &[], true),
+        "dmax1" => spec(Max, Some(REAL8), &[], true),
+        "min" => spec(Min, None, &[], true),
+        "min0" | "min1" => spec(Min, Some(INT4), &[], true),
+        "amin0" | "amin1" => spec(Min, Some(REAL4), &[], true),
+        "dmin1" => spec(Min, Some(REAL8), &[], true),
+        "sqrt" => spec(Sqrt, None, &["x"], true),
+        "dsqrt" => spec(Sqrt, Some(REAL8), &["x"], true),
+        "csqrt" => spec(Sqrt, Some(CMPLX4), &["x"], true),
+        "zsqrt" | "cdsqrt" => spec(Sqrt, Some(CMPLX8), &["x"], true),
+        "exp" => spec(Exp, None, &["x"], true),
+        "dexp" => spec(Exp, Some(REAL8), &["x"], true),
+        "cexp" => spec(Exp, Some(CMPLX4), &["x"], true),
+        "zexp" | "cdexp" => spec(Exp, Some(CMPLX8), &["x"], true),
+        "log" => spec(Log, None, &["x"], true),
+        "alog" => spec(Log, Some(REAL4), &["x"], true),
+        "dlog" => spec(Log, Some(REAL8), &["x"], true),
+        "clog" => spec(Log, Some(CMPLX4), &["x"], true),
+        "zlog" | "cdlog" => spec(Log, Some(CMPLX8), &["x"], true),
+        "log10" => spec(Log10, None, &["x"], true),
+        "alog10" => spec(Log10, Some(REAL4), &["x"], true),
+        "dlog10" => spec(Log10, Some(REAL8), &["x"], true),
+        "sin" => spec(Sin, None, &["x"], true),
+        "dsin" => spec(Sin, Some(REAL8), &["x"], true),
+        "csin" => spec(Sin, Some(CMPLX4), &["x"], true),
+        "zsin" | "cdsin" => spec(Sin, Some(CMPLX8), &["x"], true),
+        "cos" => spec(Cos, None, &["x"], true),
+        "dcos" => spec(Cos, Some(REAL8), &["x"], true),
+        "ccos" => spec(Cos, Some(CMPLX4), &["x"], true),
+        "zcos" | "cdcos" => spec(Cos, Some(CMPLX8), &["x"], true),
+        "tan" => spec(Tan, None, &["x"], true),
+        "dtan" => spec(Tan, Some(REAL8), &["x"], true),
+        "asin" => spec(Asin, None, &["x"], true),
+        "dasin" => spec(Asin, Some(REAL8), &["x"], true),
+        "acos" => spec(Acos, None, &["x"], true),
+        "dacos" => spec(Acos, Some(REAL8), &["x"], true),
+        "atan" => spec(Atan, None, &["x"], true),
+        "datan" => spec(Atan, Some(REAL8), &["x"], true),
+        "atan2" => spec(Atan2, None, &["y", "x"], true),
+        "datan2" => spec(Atan2, Some(REAL8), &["y", "x"], true),
+        "sinh" => spec(Sinh, None, &["x"], true),
+        "dsinh" => spec(Sinh, Some(REAL8), &["x"], true),
+        "cosh" => spec(Cosh, None, &["x"], true),
+        "dcosh" => spec(Cosh, Some(REAL8), &["x"], true),
+        "tanh" => spec(Tanh, None, &["x"], true),
+        "dtanh" => spec(Tanh, Some(REAL8), &["x"], true),
+        "aint" => spec(Aint, None, &["a", "kind"], true),
+        "dint" => spec(Aint, Some(REAL8), &["a"], true),
+        "anint" => spec(Anint, None, &["a", "kind"], true),
+        "dnint" => spec(Anint, Some(REAL8), &["a"], true),
+        "hypot" => spec(Hypot, None, &["x", "y"], true),
+        "erf" => spec(Erf, None, &["x"], true),
+        "erfc" => spec(Erfc, None, &["x"], true),
+        "gamma" => spec(Gamma, None, &["x"], true),
+        "log_gamma" => spec(LogGamma, None, &["x"], true),
+
+        // Bit manipulation
+        "iand" => spec(Iand, None, &["i", "j"], true),
+        "ior" => spec(Ior, None, &["i", "j"], true),
+        "ieor" => spec(Ieor, None, &["i", "j"], true),
+        "not" => spec(Not, None, &["i"], true),
+        "ishft" => spec(Ishft, None, &["i", "shift"], true),
+        "ishftc" => spec(Ishftc, None, &["i", "shift", "size"], true),
+        "ibits" => spec(Ibits, None, &["i", "pos", "len"], true),
+        "btest" => spec(Btest, Some(LOGICAL4), &["i", "pos"], true),
+        "ibset" => spec(Ibset, None, &["i", "pos"], true),
+        "ibclr" => spec(Ibclr, None, &["i", "pos"], true),
+        "leadz" => spec(Leadz, Some(INT4), &["i"], true),
+        "trailz" => spec(Trailz, Some(INT4), &["i"], true),
+        "popcnt" => spec(Popcnt, Some(INT4), &["i"], true),
+        "shiftl" => spec(Shiftl, None, &["i", "shift"], true),
+        "shiftr" => spec(Shiftr, None, &["i", "shift"], true),
+        "shifta" => spec(Shifta, None, &["i", "shift"], true),
+
+        // Character
+        "len" => spec(Len, Some(INT4), &["string", "kind"], false),
+        "len_trim" => spec(LenTrim, Some(INT4), &["string", "kind"], true),
+        "trim" => spec(Trim, None, &["string"], false),
+        "adjustl" => spec(Adjustl, None, &["string"], true),
+        "adjustr" => spec(Adjustr, None, &["string"], true),
+        "index" => spec(
+            Index,
+            Some(INT4),
+            &["string", "substring", "back", "kind"],
+            true,
+        ),
+        "scan" => spec(Scan, Some(INT4), &["string", "set", "back", "kind"], true),
+        "verify" => spec(Verify, Some(INT4), &["string", "set", "back", "kind"], true),
+        "repeat" => spec(Repeat, None, &["string", "ncopies"], false),
+        "lge" => spec(Lge, Some(LOGICAL4), &["string_a", "string_b"], true),
+        "lgt" => spec(Lgt, Some(LOGICAL4), &["string_a", "string_b"], true),
+        "lle" => spec(Lle, Some(LOGICAL4), &["string_a", "string_b"], true),
+        "llt" => spec(Llt, Some(LOGICAL4), &["string_a", "string_b"], true),
+
+        // Array inquiry & transformational
+        "size" => spec(Size, Some(INT4), &["array", "dim", "kind"], false),
+        "shape" => spec(Shape, Some(INT4), &["source", "kind"], false),
+        "lbound" => spec(Lbound, Some(INT4), &["array", "dim", "kind"], false),
+        "ubound" => spec(Ubound, Some(INT4), &["array", "dim", "kind"], false),
+        "rank" => spec(Rank, Some(INT4), &["a"], false),
+        "storage_size" => spec(StorageSize, Some(INT4), &["a", "kind"], false),
+        "sum" => spec(Sum, None, &["array", "dim", "mask"], false),
+        "product" => spec(Product, None, &["array", "dim", "mask"], false),
+        "maxval" => spec(Maxval, None, &["array", "dim", "mask"], false),
+        "minval" => spec(Minval, None, &["array", "dim", "mask"], false),
+        "maxloc" => spec(
+            Maxloc,
+            Some(INT4),
+            &["array", "dim", "mask", "kind", "back"],
+            false,
+        ),
+        "minloc" => spec(
+            Minloc,
+            Some(INT4),
+            &["array", "dim", "mask", "kind", "back"],
+            false,
+        ),
+        "dot_product" => spec(DotProduct, None, &["vector_a", "vector_b"], false),
+        "matmul" => spec(Matmul, None, &["matrix_a", "matrix_b"], false),
+        "transpose" => spec(Transpose, None, &["matrix"], false),
+        "all" => spec(All, Some(LOGICAL4), &["mask", "dim"], false),
+        "any" => spec(Any, Some(LOGICAL4), &["mask", "dim"], false),
+        "count" => spec(Count, Some(INT4), &["mask", "dim", "kind"], false),
+        "pack" => spec(Pack, None, &["array", "mask", "vector"], false),
+        "unpack" => spec(Unpack, None, &["vector", "mask", "field"], false),
+        "merge" => spec(Merge, None, &["tsource", "fsource", "mask"], true),
+        "spread" => spec(Spread, None, &["source", "dim", "ncopies"], false),
+        "reshape" => spec(Reshape, None, &["source", "shape", "pad", "order"], false),
+        "cshift" => spec(Cshift, None, &["array", "shift", "dim"], false),
+        "eoshift" => spec(Eoshift, None, &["array", "shift", "boundary", "dim"], false),
+        "allocated" => spec(Allocated, Some(LOGICAL4), &["array"], false),
+        "associated" => spec(Associated, Some(LOGICAL4), &["pointer", "target"], false),
+        "present" => spec(Present, Some(LOGICAL4), &["a"], false),
+
+        // Numeric manipulation & IEEE 754 classification
+        "exponent" => spec(Exponent, Some(INT4), &["x"], true),
+        "fraction" => spec(Fraction, None, &["x"], true),
+        "nearest" => spec(Nearest, None, &["x", "s"], true),
+        "rrspacing" => spec(Rrspacing, None, &["x"], true),
+        "scale" => spec(Scale, None, &["x", "i"], true),
+        "set_exponent" => spec(SetExponent, None, &["x", "i"], true),
+        "spacing" => spec(Spacing, None, &["x"], true),
+        "ieee_is_nan" | "isnan" => spec(IeeeIsNan, Some(LOGICAL4), &["x"], true),
+        "ieee_is_finite" => spec(IeeeIsFinite, Some(LOGICAL4), &["x"], true),
+        "ieee_value" => spec(IeeeValue, None, &["x", "class"], true),
+        "ieee_copy_sign" => spec(Sign, None, &["x", "y"], true),
+        "is_iostat_end" => spec(IsIostatEnd, Some(LOGICAL4), &["i"], true),
+        "is_iostat_eor" => spec(IsIostatEor, Some(LOGICAL4), &["i"], true),
+
+        // System / C interop
+        "command_argument_count" | "iargc" => spec(CommandArgumentCount, Some(INT4), &[], false),
+        "etime" => spec(Etime, Some(REAL4), &["tarray"], false),
+        "c_loc" => spec(CLoc, Some(BaseType::CPtr), &["x"], false),
+        "c_associated" => spec(CAssociated, Some(LOGICAL4), &["c_ptr_1", "c_ptr_2"], false),
+        "null" => spec(Null, None, &["mold"], false),
+        _ => None,
+    }
+}
+
+/// Whether `name` is an inquiry intrinsic whose value depends only on compile-time type
+/// properties (handled directly via constant evaluation in sema).
+pub(crate) fn is_compile_time_inquiry(name: &str) -> bool {
+    matches!(
+        name,
+        "kind"
+            | "selected_int_kind"
+            | "selected_real_kind"
+            | "bit_size"
+            | "huge"
+            | "tiny"
+            | "epsilon"
+            | "radix"
+            | "digits"
+            | "minexponent"
+            | "maxexponent"
+            | "precision"
+            | "range"
+            | "new_line"
+            | "compiler_version"
+            | "compiler_options"
+            | "ieee_support_datatype"
+            | "ieee_support_denormal"
+            | "ieee_support_divide"
+            | "ieee_support_inf"
+            | "ieee_support_io"
+            | "ieee_support_nan"
+            | "ieee_support_sqrt"
+            | "ieee_support_standard"
+            | "ieee_support_underflow_control"
+    )
+}

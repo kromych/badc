@@ -1207,24 +1207,13 @@ impl<'a> BodyChecker<'a> {
                     }));
                 }
                 "write" | "write_unaligned" | "write_volatile" if args.len() == 1 => {
-                    if self.sema.core_mod_id.is_some() && self.sema.type_needs_drop(inner) {
-                        return self
-                            .call_core_helper("ptr", "write", ty_args, recv, args, expected, span)
-                            .map(Some);
-                    }
                     let v = self.check_expr(&args[0], Some(inner))?;
                     let v = self.coerce_expr(v, inner)?;
                     return Ok(Some(HirExpr {
-                        kind: HirExprKind::Assign {
-                            lhs: Box::new(HirExpr {
-                                kind: HirExprKind::Unary {
-                                    op: UnaryOp::Deref,
-                                    expr: Box::new(recv),
-                                },
-                                ty: inner,
-                                span,
-                            }),
-                            rhs: Box::new(v),
+                        kind: HirExprKind::PtrWrite {
+                            dst: Box::new(recv),
+                            val: Box::new(v),
+                            unaligned: method == "write_unaligned",
                         },
                         ty: TY_UNIT,
                         span,

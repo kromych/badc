@@ -149,13 +149,15 @@ impl Sema {
                             }
                             let mut bytes = vec![0u8; e.size as usize];
                             let mut relocs = Vec::new();
-                            ConstVal::Int(v.discriminant).encode(
-                                &self.types,
-                                e.tag_ty,
-                                0,
-                                &mut bytes,
-                                &mut relocs,
-                            );
+                            if e.null_ptr_niche.is_none() {
+                                ConstVal::Int(v.discriminant).encode(
+                                    &self.types,
+                                    e.tag_ty,
+                                    0,
+                                    &mut bytes,
+                                    &mut relocs,
+                                );
+                            }
                             return Ok((ConstVal::Aggregate { bytes, relocs }, tid));
                         }
                     }
@@ -179,13 +181,15 @@ impl Sema {
                         }
                         let mut bytes = vec![0u8; e.size as usize];
                         let mut relocs = Vec::new();
-                        ConstVal::Int(v.discriminant).encode(
-                            &self.types,
-                            e.tag_ty,
-                            0,
-                            &mut bytes,
-                            &mut relocs,
-                        );
+                        if e.null_ptr_niche.is_none() {
+                            ConstVal::Int(v.discriminant).encode(
+                                &self.types,
+                                e.tag_ty,
+                                0,
+                                &mut bytes,
+                                &mut relocs,
+                            );
+                        }
                         return Ok((ConstVal::Aggregate { bytes, relocs }, exp));
                     }
                     return Ok((lv, lty));
@@ -233,29 +237,39 @@ impl Sema {
                 if let Some((enum_ty, v_idx)) =
                     self.resolve_enum_variant_path(segs, mod_id, self_ty)
                 {
-                    let (disc, has_payload, size, align, tag_ty) = match self.types.get(enum_ty) {
-                        TypeKind::Enum(e) => {
-                            let v = &e.variants[v_idx];
-                            if !v.fields.is_empty() {
-                                return Err(RustError::new(
-                                    Phase::Sema,
-                                    expr.span,
-                                    format!(
-                                        "enum variant `{}::{}` requires fields",
-                                        e.name, v.name
-                                    ),
-                                ));
+                    let (disc, has_payload, size, align, tag_ty, is_niche) =
+                        match self.types.get(enum_ty) {
+                            TypeKind::Enum(e) => {
+                                let v = &e.variants[v_idx];
+                                if !v.fields.is_empty() {
+                                    return Err(RustError::new(
+                                        Phase::Sema,
+                                        expr.span,
+                                        format!(
+                                            "enum variant `{}::{}` requires fields",
+                                            e.name, v.name
+                                        ),
+                                    ));
+                                }
+                                (
+                                    v.discriminant,
+                                    e.has_payload,
+                                    e.size,
+                                    e.align,
+                                    e.tag_ty,
+                                    e.null_ptr_niche.is_some(),
+                                )
                             }
-                            (v.discriminant, e.has_payload, e.size, e.align, e.tag_ty)
-                        }
-                        _ => unreachable!(),
-                    };
+                            _ => unreachable!(),
+                        };
                     if !has_payload {
                         return Ok((ConstVal::Int(disc), enum_ty));
                     }
                     let mut bytes = vec![0u8; size as usize];
                     let mut relocs = Vec::new();
-                    ConstVal::Int(disc).encode(&self.types, tag_ty, 0, &mut bytes, &mut relocs);
+                    if !is_niche {
+                        ConstVal::Int(disc).encode(&self.types, tag_ty, 0, &mut bytes, &mut relocs);
+                    }
                     let _ = align;
                     return Ok((ConstVal::Aggregate { bytes, relocs }, enum_ty));
                 }
@@ -326,13 +340,15 @@ impl Sema {
                                 }
                                 let mut bytes = vec![0u8; e.size as usize];
                                 let mut relocs = Vec::new();
-                                ConstVal::Int(v.discriminant).encode(
-                                    &self.types,
-                                    e.tag_ty,
-                                    0,
-                                    &mut bytes,
-                                    &mut relocs,
-                                );
+                                if e.null_ptr_niche.is_none() {
+                                    ConstVal::Int(v.discriminant).encode(
+                                        &self.types,
+                                        e.tag_ty,
+                                        0,
+                                        &mut bytes,
+                                        &mut relocs,
+                                    );
+                                }
                                 return Ok((ConstVal::Aggregate { bytes, relocs }, exp));
                             }
                         }
@@ -692,7 +708,7 @@ impl Sema {
                             None
                         });
                     if let Some((enum_ty, v_idx)) = resolved_enum_var {
-                        let (disc, fields, payload_off, size, tag_ty) =
+                        let (disc, fields, payload_off, size, tag_ty, is_niche) =
                             match self.types.get(enum_ty) {
                                 TypeKind::Enum(e) => {
                                     let v = &e.variants[v_idx];
@@ -702,6 +718,7 @@ impl Sema {
                                         e.payload_offset,
                                         e.size,
                                         e.tag_ty,
+                                        e.null_ptr_niche.is_some(),
                                     )
                                 }
                                 _ => unreachable!(),
@@ -719,7 +736,15 @@ impl Sema {
                         }
                         let mut bytes = vec![0u8; size as usize];
                         let mut relocs = Vec::new();
-                        ConstVal::Int(disc).encode(&self.types, tag_ty, 0, &mut bytes, &mut relocs);
+                        if !is_niche {
+                            ConstVal::Int(disc).encode(
+                                &self.types,
+                                tag_ty,
+                                0,
+                                &mut bytes,
+                                &mut relocs,
+                            );
+                        }
                         for (arg, fi) in args.iter().zip(fields.iter()) {
                             let (av, _) =
                                 self.eval_const_expr(arg, Some(fi.ty), mod_id, self_ty)?;
@@ -758,13 +783,15 @@ impl Sema {
                         {
                             let mut bytes = vec![0u8; e.size as usize];
                             let mut relocs = Vec::new();
-                            ConstVal::Int(v.discriminant).encode(
-                                &self.types,
-                                e.tag_ty,
-                                0,
-                                &mut bytes,
-                                &mut relocs,
-                            );
+                            if e.null_ptr_niche.is_none() {
+                                ConstVal::Int(v.discriminant).encode(
+                                    &self.types,
+                                    e.tag_ty,
+                                    0,
+                                    &mut bytes,
+                                    &mut relocs,
+                                );
+                            }
                             let fi = &v.fields[0];
                             let off = (e.payload_offset + fi.offset) as usize;
                             let fsz = self.types.size_of(fi.ty) as usize;
@@ -2324,22 +2351,26 @@ impl Sema {
                             && self.modules[mod_id].enum_variants.contains_key(&path[0])
                             && !self.modules[mod_id].types.contains_key(&path[0])))
                 {
-                    let (disc, vfields, payload_off, size, tag_ty) = match self.types.get(enum_ty) {
-                        TypeKind::Enum(e) => {
-                            let v = &e.variants[v_idx];
-                            (
-                                v.discriminant,
-                                v.fields.clone(),
-                                e.payload_offset,
-                                e.size,
-                                e.tag_ty,
-                            )
-                        }
-                        _ => unreachable!(),
-                    };
+                    let (disc, vfields, payload_off, size, tag_ty, is_niche) =
+                        match self.types.get(enum_ty) {
+                            TypeKind::Enum(e) => {
+                                let v = &e.variants[v_idx];
+                                (
+                                    v.discriminant,
+                                    v.fields.clone(),
+                                    e.payload_offset,
+                                    e.size,
+                                    e.tag_ty,
+                                    e.null_ptr_niche.is_some(),
+                                )
+                            }
+                            _ => unreachable!(),
+                        };
                     let mut bytes = vec![0u8; size as usize];
                     let mut relocs = Vec::new();
-                    ConstVal::Int(disc).encode(&self.types, tag_ty, 0, &mut bytes, &mut relocs);
+                    if !is_niche {
+                        ConstVal::Int(disc).encode(&self.types, tag_ty, 0, &mut bytes, &mut relocs);
+                    }
                     for (fname, fexpr) in fields {
                         let Some(fi) = vfields.iter().find(|f| f.name == *fname) else {
                             return Err(RustError::new(
@@ -2534,22 +2565,26 @@ impl Sema {
                 if let Some((enum_ty, v_idx)) =
                     self.resolve_enum_variant_path(path, mod_id, self_ty)
                 {
-                    let (disc, vfields, payload_off, size, tag_ty) = match self.types.get(enum_ty) {
-                        TypeKind::Enum(e) => {
-                            let v = &e.variants[v_idx];
-                            (
-                                v.discriminant,
-                                v.fields.clone(),
-                                e.payload_offset,
-                                e.size,
-                                e.tag_ty,
-                            )
-                        }
-                        _ => unreachable!(),
-                    };
+                    let (disc, vfields, payload_off, size, tag_ty, is_niche) =
+                        match self.types.get(enum_ty) {
+                            TypeKind::Enum(e) => {
+                                let v = &e.variants[v_idx];
+                                (
+                                    v.discriminant,
+                                    v.fields.clone(),
+                                    e.payload_offset,
+                                    e.size,
+                                    e.tag_ty,
+                                    e.null_ptr_niche.is_some(),
+                                )
+                            }
+                            _ => unreachable!(),
+                        };
                     let mut bytes = vec![0u8; size as usize];
                     let mut relocs = Vec::new();
-                    ConstVal::Int(disc).encode(&self.types, tag_ty, 0, &mut bytes, &mut relocs);
+                    if !is_niche {
+                        ConstVal::Int(disc).encode(&self.types, tag_ty, 0, &mut bytes, &mut relocs);
+                    }
                     for (fname, fexpr) in fields {
                         let Some(fi) = vfields.iter().find(|f| f.name == *fname) else {
                             return Err(RustError::new(

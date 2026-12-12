@@ -448,6 +448,7 @@ impl<'a> BodyChecker<'a> {
                         variants: lay.variants,
                         size: lay.size,
                         align: lay.align,
+                        null_ptr_niche: lay.null_ptr_niche,
                     }));
                     self.sema
                         .local_item_types
@@ -764,7 +765,10 @@ impl<'a> BodyChecker<'a> {
                     is_mut: s.is_mut,
                     is_extern: s.init.is_none(),
                     is_exported: false,
-                    is_thread_local: false,
+                    is_thread_local: crate::rust::sema::resolve::has_attr(
+                        &item.attrs,
+                        "thread_local",
+                    ),
                     init,
                     file: self.file,
                     span: s.span,

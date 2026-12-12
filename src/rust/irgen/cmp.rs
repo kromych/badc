@@ -62,6 +62,9 @@ pub(crate) fn lower_eq_helper(m: &mut ModuleIrGen<'_>, ty: TypeId, ent_pc: usize
         targets: BTreeMap::new(),
         terminated: false,
         eq_stack: vec![ty],
+        scopes: vec![Vec::new()],
+        let_extend_scope: None,
+        addr_slot_origin: hashbrown::HashMap::new(),
     };
     let res = ir.emit_structural_eq_addrs(la, ra, ty);
     ir.b.return_(res);
@@ -431,6 +434,52 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 self.b.load_local(res_slot, LoadKind::U8)
             }
             TypeKind::Enum(et) => {
+                if let Some((some_idx, _none_idx)) = et.null_ptr_niche {
+                    let lptr = self.b.load(la, LoadKind::I64);
+                    let rptr = self.b.load(ra, LoadKind::I64);
+                    let l_some = self.b.binop_imm(BinOp::Ne, lptr, 0);
+                    let r_some = self.b.binop_imm(BinOp::Ne, rptr, 0);
+                    let tag_eq = self.b.binop(BinOp::Eq, l_some, r_some);
+                    let res_slot = self.b.alloc_synthetic_local();
+                    let z = self.b.imm(0);
+                    self.b.store_local(res_slot, z, StoreKind::I8);
+                    let bb_same_tag = self.b.new_block();
+                    let bb_both_some = self.b.new_block();
+                    let bb_both_none = self.b.new_block();
+                    let bb_done = self.b.new_block();
+                    self.b.branch_nonzero(tag_eq, bb_same_tag, bb_done);
+                    self.b.switch_to(bb_same_tag);
+                    self.b.branch_nonzero(l_some, bb_both_some, bb_both_none);
+                    self.b.switch_to(bb_both_none);
+                    let one = self.b.imm(1);
+                    self.b.store_local(res_slot, one, StoreKind::I8);
+                    self.b.jmp(bb_done);
+                    self.b.switch_to(bb_both_some);
+                    if let Some(fi) = et.variants[some_idx]
+                        .fields
+                        .iter()
+                        .find(|f| !self.types().is_zero_sized(f.ty))
+                    {
+                        let lv = if self.types().is_aggregate(fi.ty) {
+                            IrVal::Addr(la)
+                        } else {
+                            IrVal::Scalar(lptr)
+                        };
+                        let rv = if self.types().is_aggregate(fi.ty) {
+                            IrVal::Addr(ra)
+                        } else {
+                            IrVal::Scalar(rptr)
+                        };
+                        let feq = self.emit_structural_eq(lv, rv, fi.ty);
+                        self.b.store_local(res_slot, feq, StoreKind::I8);
+                    } else {
+                        let one2 = self.b.imm(1);
+                        self.b.store_local(res_slot, one2, StoreKind::I8);
+                    }
+                    self.b.jmp(bb_done);
+                    self.b.switch_to(bb_done);
+                    return self.b.load_local(res_slot, LoadKind::U8);
+                }
                 let tag_lk = load_kind_for(self.types(), et.tag_ty);
                 let ltag = self.b.load(la, tag_lk);
                 let rtag = self.b.load(ra, tag_lk);
@@ -857,6 +906,50 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 self.b.load_local(res_slot, LoadKind::I8)
             }
             TypeKind::Enum(et) => {
+                if let Some((some_idx, none_idx)) = et.null_ptr_niche {
+                    let lptr = self.as_scalar(lhs, ty);
+                    let rptr = self.as_scalar(rhs, ty);
+                    let l_some = self.b.binop_imm(BinOp::Ne, lptr, 0);
+                    let r_some = self.b.binop_imm(BinOp::Ne, rptr, 0);
+                    let some_gt_none =
+                        et.variants[some_idx].discriminant > et.variants[none_idx].discriminant;
+                    let t_lt = self.b.binop(BinOp::Ult, l_some, r_some);
+                    let t_gt = self.b.binop(BinOp::Ugt, l_some, r_some);
+                    let t_code = if some_gt_none {
+                        self.b.binop(BinOp::Sub, t_gt, t_lt)
+                    } else {
+                        self.b.binop(BinOp::Sub, t_lt, t_gt)
+                    };
+                    let res_slot = self.b.alloc_synthetic_local();
+                    self.b.store_local(res_slot, t_code, StoreKind::I8);
+                    let t_eq = self.b.binop(BinOp::Eq, l_some, r_some);
+                    let bb_same = self.b.new_block();
+                    let bb_both_some = self.b.new_block();
+                    let bb_done = self.b.new_block();
+                    self.b.branch_nonzero(t_eq, bb_same, bb_done);
+                    self.b.switch_to(bb_same);
+                    self.b.branch_nonzero(l_some, bb_both_some, bb_done);
+                    self.b.switch_to(bb_both_some);
+                    if let Some(fi) = et.variants[some_idx]
+                        .fields
+                        .iter()
+                        .find(|f| !self.types().is_zero_sized(f.ty))
+                    {
+                        let (lv, rv) = if self.types().is_aggregate(fi.ty) {
+                            (
+                                IrVal::Addr(self.materialize_addr(IrVal::Scalar(lptr), ty)),
+                                IrVal::Addr(self.materialize_addr(IrVal::Scalar(rptr), ty)),
+                            )
+                        } else {
+                            (IrVal::Scalar(lptr), IrVal::Scalar(rptr))
+                        };
+                        let fc = self.emit_partial_cmp_code(lv, rv, fi.ty);
+                        self.b.store_local(res_slot, fc, StoreKind::I8);
+                    }
+                    self.b.jmp(bb_done);
+                    self.b.switch_to(bb_done);
+                    return self.b.load_local(res_slot, LoadKind::I8);
+                }
                 let signed = self.types().is_signed_int(et.tag_ty);
                 let lt_op = if signed { BinOp::Lt } else { BinOp::Ult };
                 let gt_op = if signed { BinOp::Gt } else { BinOp::Ugt };

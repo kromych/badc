@@ -29,6 +29,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         ret_ty: TypeId,
         is_variadic: bool,
         conv: CallConv,
+        ret_dst_slot: Option<i64>,
     ) -> IrVal {
         self.emit_call_with_first_ptr(
             target,
@@ -39,6 +40,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             ret_ty,
             is_variadic,
             conv,
+            ret_dst_slot,
         )
     }
 
@@ -53,6 +55,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         ret_ty: TypeId,
         is_variadic: bool,
         conv: CallConv,
+        ret_dst_slot: Option<i64>,
     ) -> IrVal {
         let mut call_args = Vec::new();
         let mut arg_aggs: Vec<Option<u32>> = Vec::new();
@@ -61,13 +64,14 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
 
         let mut ret_slot = None;
         if abi.ret_abi.is_out_ptr() {
-            let slot = self.alloc_temp_slot(ret_ty);
-            call_args.push(self.b.local_addr(slot));
+            let slot = ret_dst_slot.unwrap_or_else(|| self.alloc_temp_slot(ret_ty));
+            call_args.push(self.local_addr_tracked(slot));
             arg_aggs.push(None);
             widths.set(0, 8);
             ret_slot = Some(slot);
         }
 
+        let prev_ext = self.let_extend_scope.take();
         let mut abi_idx = usize::from(abi.ret_abi.is_out_ptr());
         let param_offset = usize::from(first_raw_ptr.is_some());
         if let Some(p0) = first_raw_ptr {
@@ -80,6 +84,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         for (i, arg_expr) in args.iter().enumerate() {
             let val = self.eval_expr(arg_expr);
             if self.terminated {
+                self.let_extend_scope = prev_ext;
                 return IrVal::Void;
             }
             let aty = param_tys
@@ -124,6 +129,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             }
             abi_idx += 1;
         }
+        self.let_extend_scope = prev_ext;
 
         let fixed_count = if is_variadic {
             param_tys
@@ -162,7 +168,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             self.b.set_call_arg_aggs(call_v, arg_aggs);
         }
         if let Some(desc) = abi.ret_abi.agg_desc() {
-            let slot = self.alloc_temp_slot(ret_ty);
+            let slot = ret_dst_slot.unwrap_or_else(|| self.alloc_temp_slot(ret_ty));
             let idx = self.b.intern_agg_desc(desc.clone());
             self.b.set_call_ret_agg(call_v, idx, slot);
             ret_slot = Some(slot);
@@ -171,7 +177,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         if self.types().is_zero_sized(ret_ty) {
             IrVal::Void
         } else if let Some(slot) = ret_slot {
-            IrVal::Addr(self.b.local_addr(slot))
+            IrVal::Addr(self.local_addr_tracked(slot))
         } else {
             let v = if ret_ty == TY_F32 {
                 self.b.mark_f32(call_v)

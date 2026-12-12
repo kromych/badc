@@ -2305,7 +2305,7 @@ fn patch_provisional_try_block(block: &mut HirBlock, ret_ty: TypeId, types: &Typ
             HirStmt::Let { init: Some(e), .. } | HirStmt::Expr { expr: e, .. } => {
                 patch_provisional_try_returns(e, ret_ty, types);
             }
-            HirStmt::Let { init: None, .. } => {}
+            HirStmt::Let { init: None, .. } | HirStmt::StorageDead { .. } => {}
         }
     }
     if let Some(t) = &mut block.tail {
@@ -2401,9 +2401,23 @@ fn patch_provisional_try_returns(expr: &mut HirExpr, ret_ty: TypeId, types: &Typ
             index: rhs,
         }
         | HirExprKind::MakeSlice { ptr: lhs, len: rhs }
+        | HirExprKind::PtrWrite {
+            dst: lhs, val: rhs, ..
+        }
         | HirExprKind::AssertEq { lhs, rhs, .. } => {
             patch_provisional_try_returns(lhs, ret_ty, types);
             patch_provisional_try_returns(rhs, ret_ty, types);
+        }
+        HirExprKind::AtomicOp { ptr, val, val2, .. } => {
+            if let Some(p) = ptr {
+                patch_provisional_try_returns(p, ret_ty, types);
+            }
+            if let Some(v) = val {
+                patch_provisional_try_returns(v, ret_ty, types);
+            }
+            if let Some(v2) = val2 {
+                patch_provisional_try_returns(v2, ret_ty, types);
+            }
         }
         HirExprKind::BuiltinInt { lhs, rhs, .. } | HirExprKind::BuiltinFloat { lhs, rhs, .. } => {
             patch_provisional_try_returns(lhs, ret_ty, types);

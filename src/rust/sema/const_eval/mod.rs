@@ -74,6 +74,7 @@ impl ConstVal {
             ConstVal::Unit => {}
             ConstVal::UntypedNone => {
                 if let TypeKind::Enum(e) = types.get(ty)
+                    && e.null_ptr_niche.is_none()
                     && let Some(v) = e
                         .variants
                         .iter()
@@ -195,6 +196,11 @@ fn read_const_enum_disc(types: &TypeTable, val: &ConstVal, ty: TypeId) -> Option
         ConstVal::Int(n) => Some(*n),
         ConstVal::Aggregate { bytes, relocs } => {
             if let TypeKind::Enum(e) = types.get(ty) {
+                if let Some((some_idx, none_idx)) = e.null_ptr_niche {
+                    let is_null = bytes.iter().all(|&b| b == 0) && relocs.is_empty();
+                    let vidx = if is_null { none_idx } else { some_idx };
+                    return Some(e.variants[vidx].discriminant);
+                }
                 decode_const_val(types, e.tag_ty, 0, bytes, relocs).as_i128()
             } else {
                 None

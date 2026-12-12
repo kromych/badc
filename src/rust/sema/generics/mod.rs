@@ -580,6 +580,7 @@ impl Sema {
                     variants: Vec::new(),
                     size: 4,
                     align: 4,
+                    null_ptr_niche: None,
                 }));
                 self.mono_types.insert(cache_key.clone(), ty_id);
                 self.mono_type_origin.insert(ty_id, (gid, mono_args));
@@ -637,6 +638,7 @@ impl Sema {
                     et.variants = lay.variants;
                     et.size = lay.size;
                     et.align = lay.align;
+                    et.null_ptr_niche = lay.null_ptr_niche;
                 }
                 Ok(ty_id)
             }

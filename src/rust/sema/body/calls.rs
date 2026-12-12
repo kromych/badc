@@ -629,8 +629,198 @@ impl<'a> BodyChecker<'a> {
                         span,
                     });
                 }
+                if last == "spin_loop"
+                    && args.is_empty()
+                    && ty_args.is_empty()
+                    && let Some(core_mod) = self.sema.core_mod_id
+                    && let Some(&hint_mod) = self.sema.modules[core_mod].submodules.get("hint")
+                    && let Some(fid) = self.sema.resolve_fn_path(segs, self.mod_id, self.self_ty)
+                    && self.sema.modules[hint_mod].fns.get("spin_loop") == Some(&fid)
+                {
+                    return Ok(HirExpr {
+                        kind: HirExprKind::AtomicOp {
+                            op: HirAtomicOp::CpuRelax,
+                            order: HirMemOrder::Relaxed,
+                            ptr: None,
+                            val: None,
+                            val2: None,
+                            elem_ty: TY_UNIT,
+                        },
+                        ty: TY_UNIT,
+                        span,
+                    });
+                }
+                if last.starts_with("__atomic_")
+                    && let Some((aop, aord)) = parse_atomic_intrinsic(last)
+                {
+                    match aop {
+                        HirAtomicOp::Fence | HirAtomicOp::CompilerFence if args.is_empty() => {
+                            return Ok(HirExpr {
+                                kind: HirExprKind::AtomicOp {
+                                    op: aop,
+                                    order: aord,
+                                    ptr: None,
+                                    val: None,
+                                    val2: None,
+                                    elem_ty: TY_UNIT,
+                                },
+                                ty: TY_UNIT,
+                                span,
+                            });
+                        }
+                        HirAtomicOp::Load if args.len() == 1 => {
+                            let ph = self.check_expr(&args[0], None)?;
+                            if let TypeKind::Ptr { inner, .. } = *self.sema.types.get(ph.ty) {
+                                return Ok(HirExpr {
+                                    kind: HirExprKind::AtomicOp {
+                                        op: aop,
+                                        order: aord,
+                                        ptr: Some(Box::new(ph)),
+                                        val: None,
+                                        val2: None,
+                                        elem_ty: inner,
+                                    },
+                                    ty: inner,
+                                    span,
+                                });
+                            }
+                        }
+                        HirAtomicOp::Store
+                        | HirAtomicOp::Xchg
+                        | HirAtomicOp::Add
+                        | HirAtomicOp::Sub
+                        | HirAtomicOp::And
+                        | HirAtomicOp::Or
+                        | HirAtomicOp::Xor
+                            if args.len() == 2 =>
+                        {
+                            let ph = self.check_expr(&args[0], None)?;
+                            if let TypeKind::Ptr { inner, .. } = *self.sema.types.get(ph.ty) {
+                                let vh = self.check_expr(&args[1], Some(inner))?;
+                                let vh = self.coerce_expr(vh, inner)?;
+                                let rty = if aop == HirAtomicOp::Store {
+                                    TY_UNIT
+                                } else {
+                                    inner
+                                };
+                                return Ok(HirExpr {
+                                    kind: HirExprKind::AtomicOp {
+                                        op: aop,
+                                        order: aord,
+                                        ptr: Some(Box::new(ph)),
+                                        val: Some(Box::new(vh)),
+                                        val2: None,
+                                        elem_ty: inner,
+                                    },
+                                    ty: rty,
+                                    span,
+                                });
+                            }
+                        }
+                        HirAtomicOp::Cas if args.len() == 3 => {
+                            let ph = self.check_expr(&args[0], None)?;
+                            if let TypeKind::Ptr { inner, .. } = *self.sema.types.get(ph.ty) {
+                                let v1 = self.check_expr(&args[1], Some(inner))?;
+                                let v1 = self.coerce_expr(v1, inner)?;
+                                let v2 = self.check_expr(&args[2], Some(inner))?;
+                                let v2 = self.coerce_expr(v2, inner)?;
+                                return Ok(HirExpr {
+                                    kind: HirExprKind::AtomicOp {
+                                        op: aop,
+                                        order: aord,
+                                        ptr: Some(Box::new(ph)),
+                                        val: Some(Box::new(v1)),
+                                        val2: Some(Box::new(v2)),
+                                        elem_ty: inner,
+                                    },
+                                    ty: inner,
+                                    span,
+                                });
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if (last == "write" || last == "write_unaligned" || last == "write_volatile")
+                    && args.len() == 2
+                    && ty_args.len() <= 1
+                    && let Some(core_mod) = self.sema.core_mod_id
+                    && let Some(&ptr_mod) = self.sema.modules[core_mod].submodules.get("ptr")
+                    && let Some(gid) = self.sema.resolve_generic_fn_path(segs, self.mod_id)
+                    && self.sema.generic_fns[gid.0 as usize].mod_id == ptr_mod
+                {
+                    let unaligned = last == "write_unaligned";
+                    let dst_needs_expected = ty_args.is_empty()
+                        && (matches!(
+                            &args[0].kind,
+                            ExprKind::Cast { ty, .. } if type_expr_has_infer(ty)
+                        ) || matches!(
+                            &args[0].kind,
+                            ExprKind::MethodCall {
+                                method,
+                                ty_args: mta,
+                                ..
+                            } if method == "cast" && mta.is_empty()
+                        ));
+                    if dst_needs_expected {
+                        let val_hir = self.check_expr(&args[1], None)?;
+                        let elem_ty = val_hir.ty;
+                        let exp_ptr = self.sema.types.intern_ptr(true, elem_ty);
+                        let dst_hir = self.check_expr(&args[0], Some(exp_ptr))?;
+                        let dst_hir = self.coerce_expr(dst_hir, exp_ptr)?;
+                        return Ok(HirExpr {
+                            kind: HirExprKind::PtrWrite {
+                                dst: Box::new(dst_hir),
+                                val: Box::new(val_hir),
+                                unaligned,
+                            },
+                            ty: TY_UNIT,
+                            span,
+                        });
+                    }
+                    let exp_dst = if ty_args.len() == 1 {
+                        let elem = self.sema.eval_generic_type_arg(
+                            &ty_args[0],
+                            self.mod_id,
+                            self.self_ty,
+                            span,
+                        )?;
+                        Some((elem, self.sema.types.intern_ptr(true, elem)))
+                    } else {
+                        None
+                    };
+                    let dst_hir = self.check_expr(&args[0], exp_dst.map(|(_, p)| p))?;
+                    let dst_hir = if let Some((_, p)) = exp_dst {
+                        self.coerce_expr(dst_hir, p)?
+                    } else {
+                        dst_hir
+                    };
+                    let elem_ty = if let Some((el, _)) = exp_dst {
+                        Some(el)
+                    } else if let TypeKind::Ptr { inner, .. } = *self.sema.types.get(dst_hir.ty) {
+                        Some(inner)
+                    } else {
+                        None
+                    };
+                    if let Some(el) = elem_ty {
+                        let val_hir = self.check_expr(&args[1], Some(el))?;
+                        let val_hir = self.coerce_expr(val_hir, el)?;
+                        return Ok(HirExpr {
+                            kind: HirExprKind::PtrWrite {
+                                dst: Box::new(dst_hir),
+                                val: Box::new(val_hir),
+                                unaligned,
+                            },
+                            ty: TY_UNIT,
+                            span,
+                        });
+                    }
+                }
                 if is_core_mem_or_ptr_path
-                    && (last == "size_of" || last == "align_of" || last == "needs_drop")
+                    && (last == "size_of"
+                        || last == "align_of"
+                        || last == "needs_drop"
+                        || last == "__is_bitwise_clone")
                     && ty_args.len() == 1
                     && args.is_empty()
                 {
@@ -643,6 +833,13 @@ impl<'a> BodyChecker<'a> {
                     if last == "needs_drop" {
                         return Ok(HirExpr {
                             kind: HirExprKind::BoolLit(self.sema.type_needs_drop(tid)),
+                            ty: TY_BOOL,
+                            span,
+                        });
+                    }
+                    if last == "__is_bitwise_clone" {
+                        return Ok(HirExpr {
+                            kind: HirExprKind::BoolLit(self.sema.type_is_bitwise_clone(tid)),
                             ty: TY_BOOL,
                             span,
                         });
@@ -764,29 +961,87 @@ impl<'a> BodyChecker<'a> {
                     )?;
                     let tag_u64 = match self.sema.types.get(inner_ty).clone() {
                         TypeKind::Enum(et) => {
-                            let tag_ty = et.tag_ty;
-                            let ptr_ty = self.sema.types.intern_ptr(false, tag_ty);
-                            let cast_ptr = HirExpr {
-                                kind: HirExprKind::Cast {
-                                    expr: Box::new(arg0),
-                                },
-                                ty: ptr_ty,
-                                span,
-                            };
-                            let loaded_tag = HirExpr {
-                                kind: HirExprKind::Unary {
-                                    op: UnaryOp::Deref,
-                                    expr: Box::new(cast_ptr),
-                                },
-                                ty: tag_ty,
-                                span,
-                            };
-                            HirExpr {
-                                kind: HirExprKind::Cast {
-                                    expr: Box::new(loaded_tag),
-                                },
-                                ty: TY_U64,
-                                span,
+                            if let Some((some_idx, none_idx)) = et.null_ptr_niche {
+                                let ptr_ty = self.sema.types.intern_ptr(false, TY_U64);
+                                let cast_ptr = HirExpr {
+                                    kind: HirExprKind::Cast {
+                                        expr: Box::new(arg0),
+                                    },
+                                    ty: ptr_ty,
+                                    span,
+                                };
+                                let loaded = HirExpr {
+                                    kind: HirExprKind::Unary {
+                                        op: UnaryOp::Deref,
+                                        expr: Box::new(cast_ptr),
+                                    },
+                                    ty: TY_U64,
+                                    span,
+                                };
+                                let is_zero = HirExpr {
+                                    kind: HirExprKind::Binary {
+                                        op: BinOpKind::Eq,
+                                        lhs: Box::new(loaded),
+                                        rhs: Box::new(HirExpr {
+                                            kind: HirExprKind::IntLit(0),
+                                            ty: TY_U64,
+                                            span,
+                                        }),
+                                    },
+                                    ty: TY_BOOL,
+                                    span,
+                                };
+                                HirExpr {
+                                    kind: HirExprKind::If {
+                                        cond: Box::new(is_zero),
+                                        then_blk: HirBlock {
+                                            stmts: Vec::new(),
+                                            tail: Some(Box::new(HirExpr {
+                                                kind: HirExprKind::IntLit(
+                                                    et.variants[none_idx].discriminant,
+                                                ),
+                                                ty: TY_U64,
+                                                span,
+                                            })),
+                                            ty: TY_U64,
+                                            span,
+                                        },
+                                        else_expr: Some(Box::new(HirExpr {
+                                            kind: HirExprKind::IntLit(
+                                                et.variants[some_idx].discriminant,
+                                            ),
+                                            ty: TY_U64,
+                                            span,
+                                        })),
+                                    },
+                                    ty: TY_U64,
+                                    span,
+                                }
+                            } else {
+                                let tag_ty = et.tag_ty;
+                                let ptr_ty = self.sema.types.intern_ptr(false, tag_ty);
+                                let cast_ptr = HirExpr {
+                                    kind: HirExprKind::Cast {
+                                        expr: Box::new(arg0),
+                                    },
+                                    ty: ptr_ty,
+                                    span,
+                                };
+                                let loaded_tag = HirExpr {
+                                    kind: HirExprKind::Unary {
+                                        op: UnaryOp::Deref,
+                                        expr: Box::new(cast_ptr),
+                                    },
+                                    ty: tag_ty,
+                                    span,
+                                };
+                                HirExpr {
+                                    kind: HirExprKind::Cast {
+                                        expr: Box::new(loaded_tag),
+                                    },
+                                    ty: TY_U64,
+                                    span,
+                                }
                             }
                         }
                         _ => HirExpr {
@@ -2878,4 +3133,34 @@ impl<'a> BodyChecker<'a> {
         }
         None
     }
+}
+
+fn parse_atomic_intrinsic(name: &str) -> Option<(HirAtomicOp, HirMemOrder)> {
+    if name == "__atomic_compiler_fence" {
+        return Some((HirAtomicOp::CompilerFence, HirMemOrder::SeqCst));
+    }
+    let rest = name.strip_prefix("__atomic_")?;
+    let (op_s, ord_s) = rest.rsplit_once('_')?;
+    let ord = match ord_s {
+        "relaxed" => HirMemOrder::Relaxed,
+        "acquire" => HirMemOrder::Acquire,
+        "release" => HirMemOrder::Release,
+        "acqrel" => HirMemOrder::AcqRel,
+        "seqcst" => HirMemOrder::SeqCst,
+        _ => return None,
+    };
+    let op = match op_s {
+        "load" => HirAtomicOp::Load,
+        "store" => HirAtomicOp::Store,
+        "xchg" => HirAtomicOp::Xchg,
+        "add" => HirAtomicOp::Add,
+        "sub" => HirAtomicOp::Sub,
+        "and" => HirAtomicOp::And,
+        "or" => HirAtomicOp::Or,
+        "xor" => HirAtomicOp::Xor,
+        "cas" => HirAtomicOp::Cas,
+        "fence" => HirAtomicOp::Fence,
+        _ => return None,
+    };
+    Some((op, ord))
 }

@@ -83,6 +83,115 @@ impl Sema {
         res
     }
 
+    fn is_core_bitwise_clone_type(&self, ty: TypeId) -> bool {
+        let Some(core_mod) = self.core_mod_id else {
+            return false;
+        };
+        let Some(&(gid, _)) = self.mono_type_origin.get(&ty) else {
+            return false;
+        };
+        let g = &self.generic_types[gid.0 as usize];
+        let gmod = g.mod_id;
+        let opt_mod = self.modules[core_mod].submodules.get("option").copied();
+        let res_mod = self.modules[core_mod].submodules.get("result").copied();
+        let ptr_mod = self.modules[core_mod].submodules.get("ptr").copied();
+        let marker_mod = self.modules[core_mod].submodules.get("marker").copied();
+        (Some(gmod) == opt_mod && g.name == "Option")
+            || (Some(gmod) == res_mod && g.name == "Result")
+            || (Some(gmod) == ptr_mod && g.name == "NonNull")
+            || (Some(gmod) == marker_mod && g.name == "PhantomData")
+    }
+
+    fn has_derived_clone_impl(&mut self, ty: TypeId) -> bool {
+        let Some(clone_tid) = self.core_trait_id("clone", "Clone") else {
+            return false;
+        };
+        if self
+            .local_trait_impl_methods
+            .contains_key(&(ty, clone_tid, String::from("clone")))
+        {
+            return false;
+        }
+        let Some((impl_idx, _, _, _, _, _)) =
+            self.find_trait_impl_method(ty, "clone", Some(clone_tid))
+        else {
+            return false;
+        };
+        self.derived_clone_impls.contains(&impl_idx)
+    }
+
+    pub(crate) fn type_is_bitwise_clone(&mut self, ty: TypeId) -> bool {
+        if let Some(&cached) = self.bitwise_clone_cache.get(&ty) {
+            return cached;
+        }
+        let mut visiting = BTreeSet::new();
+        let mut hit_cycle = false;
+        let res = self.type_is_bitwise_clone_rec(ty, &mut visiting, &mut hit_cycle);
+        if !hit_cycle {
+            self.bitwise_clone_cache.insert(ty, res);
+        }
+        res
+    }
+
+    fn type_is_bitwise_clone_rec(
+        &mut self,
+        ty: TypeId,
+        visiting: &mut BTreeSet<TypeId>,
+        hit_cycle: &mut bool,
+    ) -> bool {
+        if let Some(&cached) = self.bitwise_clone_cache.get(&ty) {
+            return cached;
+        }
+        if !visiting.insert(ty) {
+            *hit_cycle = true;
+            return false;
+        }
+        let res = if self.type_needs_drop(ty) {
+            false
+        } else {
+            match self.types.get(ty).clone() {
+                TypeKind::Unit
+                | TypeKind::Never
+                | TypeKind::Bool
+                | TypeKind::Char
+                | TypeKind::Int(_)
+                | TypeKind::Float(_)
+                | TypeKind::Ptr { .. }
+                | TypeKind::Ref { mutable: false, .. }
+                | TypeKind::FnPtr(_) => true,
+                TypeKind::Str
+                | TypeKind::Slice(_)
+                | TypeKind::Ref { mutable: true, .. }
+                | TypeKind::DynTrait(_)
+                | TypeKind::Union(_) => false,
+                TypeKind::Array { elem, len } => {
+                    len == 0 || self.type_is_bitwise_clone_rec(elem, visiting, hit_cycle)
+                }
+                TypeKind::Tuple(tt) => tt
+                    .elems
+                    .iter()
+                    .all(|&e| self.type_is_bitwise_clone_rec(e, visiting, hit_cycle)),
+                TypeKind::Struct(st) => {
+                    (self.is_core_bitwise_clone_type(ty) || self.has_derived_clone_impl(ty))
+                        && st
+                            .fields
+                            .iter()
+                            .all(|f| self.type_is_bitwise_clone_rec(f.ty, visiting, hit_cycle))
+                }
+                TypeKind::Enum(et) => {
+                    (self.is_core_bitwise_clone_type(ty) || self.has_derived_clone_impl(ty))
+                        && et.variants.iter().all(|v| {
+                            v.fields
+                                .iter()
+                                .all(|f| self.type_is_bitwise_clone_rec(f.ty, visiting, hit_cycle))
+                        })
+                }
+            }
+        };
+        visiting.remove(&ty);
+        res
+    }
+
     fn type_needs_drop_rec(
         &mut self,
         ty: TypeId,
@@ -327,6 +436,7 @@ impl Sema {
                         return true;
                     }
                 }
+                HirStmt::StorageDead { .. } => {}
             }
         }
         blk.tail
@@ -376,6 +486,14 @@ impl Sema {
             | HirExprKind::SlicePtr(e) => self.expr_touches_drop(e),
             HirExprKind::MakeSlice { ptr, len } => {
                 self.expr_touches_drop(ptr) || self.expr_touches_drop(len)
+            }
+            HirExprKind::PtrWrite { dst, val, .. } => {
+                self.expr_touches_drop(dst) || self.expr_touches_drop(val)
+            }
+            HirExprKind::AtomicOp { ptr, val, val2, .. } => {
+                ptr.as_deref().is_some_and(|e| self.expr_touches_drop(e))
+                    || val.as_deref().is_some_and(|e| self.expr_touches_drop(e))
+                    || val2.as_deref().is_some_and(|e| self.expr_touches_drop(e))
             }
             HirExprKind::Binary { lhs, rhs, .. }
             | HirExprKind::Assign { lhs, rhs }

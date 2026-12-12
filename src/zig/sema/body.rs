@@ -10330,6 +10330,20 @@ impl<'a> FnAnalyzer<'a> {
             "floatFromInt" | "intToFloat" => {
                 let dst = self.cast_dest(target_ty, true, true).unwrap_or(TypeId::F64);
                 let v = self.check_expr(args[0], None);
+                // A comptime-known integer converts at compile time, as Zig's
+                // `floatFromIntAdvanced`, to the nearest value.
+                let known = match &v.kind {
+                    HirExprKind::Int(i) => int_value(&self.sema.types, &ComptimeVal::Int(*i), v.ty),
+                    HirExprKind::WideInt(b) => Some(b.clone()),
+                    _ => None,
+                };
+                if let Some(b) = known.filter(|_| self.sema.types.is_float(dst)) {
+                    return HirExpr {
+                        kind: HirExprKind::Float(b.to_f64()),
+                        ty: dst,
+                        span,
+                    };
+                }
                 HirExpr {
                     kind: HirExprKind::Cast {
                         kind: HirCastKind::IntToFloat,

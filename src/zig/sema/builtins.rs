@@ -1280,7 +1280,8 @@ impl Sema {
                 Some(TypedComptime::new(dst, v))
             }
             _ => {
-                let fv = self.round_float(dst, val.val.as_float()?);
+                let exact = int_value(&self.types, &val.val, val.ty).map(|b| b.to_f64());
+                let fv = self.round_float(dst, exact.or_else(|| val.val.as_float())?);
                 Some(TypedComptime::new(dst, ComptimeVal::Float(fv)))
             }
         }

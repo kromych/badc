@@ -13008,3 +13008,31 @@ pub fn main() u8 {
         63,
     );
 }
+
+#[test]
+fn float_from_int_of_a_known_integer_converts_its_exact_value() {
+    run_zig_both(
+        r#"
+noinline fn big(x: f64) bool {
+    return x >= 1.8446744073709551e19 and x <= 1.8446744073709553e19;
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    if (big(@floatFromInt(0x7fff_ffff_ffff_ffff * 2 + 1))) r |= 1;
+    if (big(@floatFromInt(1 << 64))) r |= 2;
+    if (big(@floatFromInt(@as(u64, 0xffff_ffff_ffff_ffff)))) r |= 4;
+    var u: u64 = 0xffff_ffff_ffff_ffff;
+    _ = &u;
+    if (big(@floatFromInt(u))) r |= 8;
+    const w: f64 = @floatFromInt(@as(u128, 1 << 127));
+    if (w == 1.7014118346046923e38) r |= 16;
+    const n: f32 = @floatFromInt(-(1 << 70));
+    if (n == @as(f32, -1.1805916e21)) r |= 32;
+    const h: f64 = @floatFromInt(1 << 200);
+    if (h == 1.6069380442589903e60) r |= 64;
+    return r;
+}
+"#,
+        127,
+    );
+}

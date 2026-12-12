@@ -13101,3 +13101,34 @@ pub fn main() u8 {
         assert_eq!(Vm::new(prog).run().expect("VM failed"), 31, "{target:?}");
     }
 }
+
+#[test]
+fn integers_of_different_types_compare_their_values() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var r: u8 = 0;
+    var a: u128 = 1 << 127;
+    var b: i8 = -1;
+    var c: i128 = -1;
+    var d: u64 = 0xffff_ffff_ffff_ffff;
+    var e: u16 = 300;
+    var f: u8 = 44;
+    _ = .{ &a, &b, &c, &d, &e, &f };
+    if (b < a and a > b and a != b) r |= 1;
+    if (c < a and !(a <= c)) r |= 2;
+    if (c < d and d > c) r |= 4;
+    if (e > f and f < e and @as(u16, f) != e) r |= 8;
+    var g: i16 = -300;
+    _ = &g;
+    if (g < f and !(g >= e)) r |= 16;
+    var h: u32 = 0xffff_ffff;
+    var k: i32 = -1;
+    _ = .{ &h, &k };
+    if (h != k and k < h) r |= 32;
+    return r;
+}
+"#,
+        63,
+    );
+}

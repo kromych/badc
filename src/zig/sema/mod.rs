@@ -2362,6 +2362,25 @@ impl Sema {
         res
     }
 
+    /// The type two integers of different types compare in, as Zig's
+    /// `cmpNumeric`: one that holds both, signed and one bit wider than an
+    /// unsigned operand when either is signed.
+    pub fn int_cmp_type(&mut self, a: TypeId, b: TypeId) -> Option<TypeId> {
+        let (Some((sa, ba)), Some((sb, bb))) = (self.types.int_info(a), self.types.int_info(b))
+        else {
+            return None;
+        };
+        if a == b {
+            return None;
+        }
+        let signed = sa || sb;
+        let bits = |s: bool, n: u16| n + u16::from(!s && signed);
+        Some(
+            self.types
+                .intern_int(signed, bits(sa, ba).max(bits(sb, bb))),
+        )
+    }
+
     pub fn peer_type(&mut self, a: TypeId, b: TypeId) -> TypeId {
         if a == b {
             return a;

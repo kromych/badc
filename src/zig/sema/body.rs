@@ -4033,8 +4033,17 @@ impl<'a> FnAnalyzer<'a> {
             };
         }
 
-        let pty = self.sema.peer_type(l.ty, r.ty);
-        let pty = self.sema.default_runtime_type(pty);
+        let cmp = matches!(
+            hop,
+            HirBinOp::Eq | HirBinOp::Ne | HirBinOp::Lt | HirBinOp::Le | HirBinOp::Gt | HirBinOp::Ge
+        );
+        let pty = match cmp.then(|| self.sema.int_cmp_type(l.ty, r.ty)).flatten() {
+            Some(t) => t,
+            None => {
+                let pty = self.sema.peer_type(l.ty, r.ty);
+                self.sema.default_runtime_type(pty)
+            }
+        };
         let l = self.coerce_hir(l, pty);
         let r = self.coerce_hir(r, pty);
 

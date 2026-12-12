@@ -771,29 +771,29 @@ impl<'a> BodyChecker<'a> {
             && let Some(from_tid) = self.sema.core_trait_id("convert", "From")
         {
             let recv_gid = self.unwrap_generic_type_alias(raw_gid);
-            let n_impls = self.sema.trait_impls.len();
-            for imp_idx in 0..n_impls {
-                if self.sema.trait_impls[imp_idx].trait_id != Some(from_tid) {
-                    continue;
-                }
+            self.sema.sync_trait_impl_index();
+            let from_impls = self
+                .sema
+                .trait_impls_by_trait
+                .get(&from_tid)
+                .cloned()
+                .unwrap_or_default();
+            for imp_idx in from_impls {
                 let imp_mod = self.sema.trait_impls[imp_idx].mod_id;
-                let imp_generics = self.sema.trait_impls[imp_idx].block.generics.clone();
-                let imp_target = self.sema.trait_impls[imp_idx].block.target.clone();
-                let first_targ = self.sema.trait_impls[imp_idx]
-                    .block
+                let block = alloc::rc::Rc::clone(&self.sema.trait_impls[imp_idx].block);
+                let Some(GenericArg::Type(from_te)) = block
                     .trait_path
                     .as_ref()
                     .and_then(|(_, targs)| targs.first())
-                    .cloned();
-                let Some(GenericArg::Type(from_te)) = first_targ else {
+                else {
                     continue;
                 };
                 if let Some(subst) =
                     self.sema
-                        .match_impl_target(&imp_generics, &imp_target, exp_ty, imp_mod)
+                        .match_impl_target(&block.generics, &block.target, exp_ty, imp_mod)
                 {
                     self.sema.push_subst(subst);
-                    let resolved = self.sema.resolve_type(&from_te, imp_mod, Some(exp_ty));
+                    let resolved = self.sema.resolve_type(from_te, imp_mod, Some(exp_ty));
                     self.sema.pop_subst();
                     if let Ok(from_ty) = resolved
                         && self
@@ -816,49 +816,42 @@ impl<'a> BodyChecker<'a> {
             && matches!(&receiver.kind, ExprKind::Array(es) if es.is_empty())
             && let Some(from_tid) = self.sema.core_trait_id("convert", "From")
         {
-            let n_impls = self.sema.trait_impls.len();
-            for imp_idx in 0..n_impls {
-                if self.sema.trait_impls[imp_idx].trait_id != Some(from_tid) {
-                    continue;
-                }
+            self.sema.sync_trait_impl_index();
+            let from_impls = self
+                .sema
+                .trait_impls_by_trait
+                .get(&from_tid)
+                .cloned()
+                .unwrap_or_default();
+            for imp_idx in from_impls {
                 let imp_mod = self.sema.trait_impls[imp_idx].mod_id;
-                let imp_generics = self.sema.trait_impls[imp_idx].block.generics.clone();
-                let imp_target = self.sema.trait_impls[imp_idx].block.target.clone();
-                let first_targ = self.sema.trait_impls[imp_idx]
-                    .block
-                    .trait_path
-                    .as_ref()
-                    .and_then(|(_, targs)| targs.first())
-                    .cloned();
+                let block = alloc::rc::Rc::clone(&self.sema.trait_impls[imp_idx].block);
                 let Some(GenericArg::Type(TypeExpr {
                     kind: TypeExprKind::Array(elem_te, _),
                     ..
-                })) = first_targ
+                })) = block
+                    .trait_path
+                    .as_ref()
+                    .and_then(|(_, targs)| targs.first())
                 else {
                     continue;
                 };
                 let mut inf_t = BTreeMap::new();
                 let mut inf_c = BTreeMap::new();
                 self.sema.unify_type_expr(
-                    &imp_target,
+                    &block.target,
                     exp_ty,
-                    &imp_generics,
+                    &block.generics,
                     &mut inf_t,
                     &mut inf_c,
                     imp_mod,
                     None,
                 );
                 if let Some(resolved_target) =
-                    self.try_resolve_under(&imp_target, imp_mod, None, None, &inf_t, &inf_c)
+                    self.try_resolve_under(&block.target, imp_mod, None, None, &inf_t, &inf_c)
                     && resolved_target == exp_ty
-                    && let Some(elem_ty) = self.try_resolve_under(
-                        &elem_te,
-                        imp_mod,
-                        Some(exp_ty),
-                        None,
-                        &inf_t,
-                        &inf_c,
-                    )
+                    && let Some(elem_ty) =
+                        self.try_resolve_under(elem_te, imp_mod, Some(exp_ty), None, &inf_t, &inf_c)
                 {
                     recv_exp = Some(self.sema.types.intern_array(elem_ty, 0));
                     break;
@@ -1726,12 +1719,16 @@ impl<'a> BodyChecker<'a> {
                 && let Some(fi_tid) = self.sema.core_trait_id("iter", "FromIterator")
             {
                 let mut found_elem = None;
-                for idx in 0..self.sema.trait_impls.len() {
-                    if self.sema.trait_impls[idx].trait_id != Some(fi_tid) {
-                        continue;
-                    }
+                self.sema.sync_trait_impl_index();
+                let fi_impls = self
+                    .sema
+                    .trait_impls_by_trait
+                    .get(&fi_tid)
+                    .cloned()
+                    .unwrap_or_default();
+                for idx in fi_impls {
                     let imp_mod = self.sema.trait_impls[idx].mod_id;
-                    let imp_block = self.sema.trait_impls[idx].block.clone();
+                    let imp_block = alloc::rc::Rc::clone(&self.sema.trait_impls[idx].block);
                     if let Some(subst) = self.sema.match_impl_target(
                         &imp_block.generics,
                         &imp_block.target,
@@ -4213,36 +4210,39 @@ impl<'a> BodyChecker<'a> {
                 let Some(tid) = self.sema.resolve_trait_path(bpath, tpl_mod) else {
                     continue;
                 };
-                let n = self.sema.trait_impls.len();
+                self.sema.sync_trait_impl_index();
+                let Some(t_impls) = self.sema.trait_impls_by_trait.get(&tid).cloned() else {
+                    continue;
+                };
                 let mut cand_tys = vec![bound_ty];
                 if let Some(inner) = self.sema.types.deref_inner(bound_ty) {
                     cand_tys.push(inner);
                 }
                 'cand: for cand_ty in cand_tys {
-                    for idx in 0..n {
+                    for &idx in &t_impls {
                         let imp_ref = &self.sema.trait_impls[idx];
-                        if imp_ref.trait_id != Some(tid) {
-                            continue;
-                        }
                         let Some((_, ref imp_targs)) = imp_ref.block.trait_path else {
                             continue;
                         };
                         if imp_targs.len() != bargs.len() {
                             continue;
                         }
-                        let imp_gens = imp_ref.block.generics.clone();
-                        let imp_target = imp_ref.block.target.clone();
-                        let imp_targs = imp_targs.clone();
                         let imp_mod = imp_ref.mod_id;
-                        let Some(subst) =
-                            self.sema
-                                .match_impl_target(&imp_gens, &imp_target, cand_ty, imp_mod)
-                        else {
+                        let block = alloc::rc::Rc::clone(&imp_ref.block);
+                        let Some((_, ref imp_targs)) = block.trait_path else {
+                            continue;
+                        };
+                        let Some(subst) = self.sema.match_impl_target(
+                            &block.generics,
+                            &block.target,
+                            cand_ty,
+                            imp_mod,
+                        ) else {
                             continue;
                         };
                         self.sema.push_subst(subst);
                         let mut resolved_imp_args = Vec::with_capacity(imp_targs.len());
-                        for ia in &imp_targs {
+                        for ia in imp_targs {
                             if let GenericArg::Type(ite) = ia {
                                 resolved_imp_args
                                     .push(self.sema.resolve_type(ite, imp_mod, Some(cand_ty)).ok());
@@ -4296,8 +4296,14 @@ impl<'a> BodyChecker<'a> {
         if arg_tys.iter().all(Option::is_none) && expected.is_none() {
             return None;
         }
-        let n = self.sema.trait_impls.len();
-        for idx in 0..n {
+        self.sema.sync_trait_impl_index();
+        let (_, generic_idxs, blanket_idxs) = self
+            .sema
+            .trait_impl_method_index
+            .get(method)
+            .cloned()
+            .unwrap_or_default();
+        for idx in generic_idxs.into_iter().chain(blanket_idxs) {
             let imp_ref = &self.sema.trait_impls[idx];
             let Some((_, ref imp_targs)) = imp_ref.block.trait_path else {
                 continue;
@@ -4308,16 +4314,6 @@ impl<'a> BodyChecker<'a> {
             let Some(tid) = imp_ref.trait_id else {
                 continue;
             };
-            let has_method = imp_ref.block.items.iter().any(
-                |it| matches!(&it.kind, ItemKind::Fn(f) if f.name == method && f.body.is_some()),
-            ) || self.sema.traits[tid.0 as usize]
-                .decl
-                .items
-                .iter()
-                .any(|it| matches!(it, TraitItem::Fn(f) if f.name == method && f.body.is_some()));
-            if !has_method {
-                continue;
-            }
             let imp = self.sema.trait_impls[idx].clone();
             let Some((fdecl, _, fn_mod, _)) =
                 self.sema.lookup_trait_impl_or_default_method(&imp, method)

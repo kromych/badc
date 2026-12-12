@@ -46,15 +46,15 @@ impl Sema {
                 "function is not `const fn` and cannot be called in constant context",
             )
         })?;
-        let Some(body) = decl.body.clone() else {
+        let Some(ref body) = decl.body else {
             return Err(RustError::new(
                 Phase::Sema,
                 span,
                 "extern function cannot be called in constant context",
             ));
         };
-        let sig = self.fn_sigs[fid.0 as usize].clone();
-        if sig.params.len() != decl.params.len() {
+        let sig_ret = self.fn_sigs[fid.0 as usize].ret;
+        if self.fn_sigs[fid.0 as usize].params.len() != decl.params.len() {
             return Err(RustError::new(
                 Phase::Sema,
                 span,
@@ -64,7 +64,7 @@ impl Sema {
         let mut frame: BTreeMap<String, (ConstVal, TypeId)> = BTreeMap::new();
         let mut arg_idx = 0usize;
         for (pi, p) in decl.params.iter().enumerate() {
-            let expected_pt = sig.params.get(pi).copied();
+            let expected_pt = self.fn_sigs[fid.0 as usize].params.get(pi).copied();
             match p {
                 FnParam::SelfParam { .. } => {
                     let (rv, rty) = if let Some(r) = recv.clone() {
@@ -123,14 +123,14 @@ impl Sema {
             }
         }
         self.const_env.push(frame);
-        self.const_fn_ret_ty.push(sig.ret);
+        self.const_fn_ret_ty.push(sig_ret);
         let mut steps = 0usize;
-        let res = self.eval_const_block(&body, Some(sig.ret), fn_mod, fn_self, &mut steps);
+        let res = self.eval_const_block(body, Some(sig_ret), fn_mod, fn_self, &mut steps);
         self.const_fn_ret_ty.pop();
         self.pop_const_frame();
         match res? {
             ConstControl::Value(v, t) | ConstControl::Return(v, t) => {
-                let rt = sig.ret;
+                let rt = sig_ret;
                 let v = match v {
                     ConstVal::Int(n) if self.types.is_int(rt) => {
                         ConstVal::Int(mask_int(&self.types, rt, n))
@@ -140,8 +140,8 @@ impl Sema {
                 let _ = t;
                 Ok((v, rt))
             }
-            ConstControl::Break(_, v, _) => Ok((v, sig.ret)),
-            ConstControl::Continue(_) => Ok((ConstVal::Unit, sig.ret)),
+            ConstControl::Break(_, v, _) => Ok((v, sig_ret)),
+            ConstControl::Continue(_) => Ok((ConstVal::Unit, sig_ret)),
         }
     }
 
@@ -327,7 +327,7 @@ impl Sema {
                             .push(crate::rust::sema::generics::TraitTemplate {
                                 mod_id: sub_id,
                                 file,
-                                decl: t.clone(),
+                                decl: alloc::rc::Rc::new(t.clone()),
                             });
                         self.modules[sub_id].traits.insert(t.name.clone(), tid);
                     }
@@ -345,14 +345,14 @@ impl Sema {
                                     file,
                                     trait_id,
                                     resolved_target,
-                                    block: imp.clone(),
+                                    block: alloc::rc::Rc::new(imp.clone()),
                                 });
                         } else if !imp.generics.is_empty() {
                             self.generic_impls.push(
                                 crate::rust::sema::generics::GenericImplTemplate {
                                     mod_id: sub_id,
                                     file,
-                                    block: imp.clone(),
+                                    block: alloc::rc::Rc::new(imp.clone()),
                                 },
                             );
                         } else if let Ok(target_ty) = self.resolve_type(&imp.target, sub_id, None) {
@@ -1270,7 +1270,7 @@ impl Sema {
                 "constant evaluation recursion limit exceeded",
             ));
         }
-        let Some(body) = decl.body.clone() else {
+        let Some(ref body) = decl.body else {
             return Err(RustError::new(
                 Phase::Sema,
                 span,
@@ -1325,7 +1325,7 @@ impl Sema {
             self.const_env.push(frame);
             self.const_fn_ret_ty.push(ret_ty);
             let mut steps = 0usize;
-            let eval = self.eval_const_block(&body, Some(ret_ty), fn_mod, fn_self, &mut steps);
+            let eval = self.eval_const_block(body, Some(ret_ty), fn_mod, fn_self, &mut steps);
             self.const_fn_ret_ty.pop();
             self.pop_const_frame();
             match eval? {
@@ -1570,7 +1570,8 @@ impl Sema {
                             file: core_fid,
                             span: f.span,
                         });
-                        self.const_fns.insert(fid, (active_mod, self_ty, f.clone()));
+                        self.const_fns
+                            .insert(fid, (active_mod, self_ty, alloc::rc::Rc::new(f.clone())));
                         self.modules[active_mod].fns.insert(f.name.clone(), fid);
                     }
                     ItemKind::Struct(s) if s.generics.is_empty() => {
@@ -1615,7 +1616,7 @@ impl Sema {
                             .push(crate::rust::sema::generics::TraitTemplate {
                                 mod_id: active_mod,
                                 file: crate::rust::FileId(0),
-                                decl: t.clone(),
+                                decl: alloc::rc::Rc::new(t.clone()),
                             });
                         self.modules[active_mod].traits.insert(t.name.clone(), tid);
                     }
@@ -1633,14 +1634,14 @@ impl Sema {
                                     file: crate::rust::FileId(0),
                                     trait_id,
                                     resolved_target,
-                                    block: imp.clone(),
+                                    block: alloc::rc::Rc::new(imp.clone()),
                                 });
                         } else if !imp.generics.is_empty() {
                             self.generic_impls.push(
                                 crate::rust::sema::generics::GenericImplTemplate {
                                     mod_id: active_mod,
                                     file: crate::rust::FileId(0),
-                                    block: imp.clone(),
+                                    block: alloc::rc::Rc::new(imp.clone()),
                                 },
                             );
                         }

@@ -1247,7 +1247,7 @@ impl<'a> BodyChecker<'a> {
                     file: self.file,
                     trait_id: Some(clone_tid),
                     resolved_target: Some(env_ty),
-                    block: ImplBlock {
+                    block: alloc::rc::Rc::new(ImplBlock {
                         generics: Vec::new(),
                         trait_path: Some((
                             vec![
@@ -1272,7 +1272,7 @@ impl<'a> BodyChecker<'a> {
                             span: Span::DUMMY,
                         }],
                         span: Span::DUMMY,
-                    },
+                    }),
                 });
         }
 
@@ -1684,6 +1684,114 @@ impl<'a> BodyChecker<'a> {
         let impl_matches_name = |te: &TypeExpr, tname: &str| -> bool {
             matches!(&te.kind, TypeExprKind::Path { segs, .. } if segs.last().is_some_and(|s| s == tname))
         };
+        if self.sema.generic_impl_index_len == self.sema.generic_impls.len()
+            && self.sema.trait_impl_index_len == self.sema.trait_impls.len()
+        {
+            if let Some(tname) = target_name {
+                if let Some(gcands) = self.sema.generic_impl_method_index.get(method) {
+                    for &(idx, item_idx) in gcands {
+                        let imp = &self.sema.generic_impls[idx];
+                        if impl_matches_name(&imp.block.target, tname)
+                            && let ItemKind::Fn(fd) = &imp.block.items[item_idx].kind
+                        {
+                            return matches!(
+                                fd.params.first(),
+                                Some(FnParam::SelfParam { is_ref: false, .. })
+                            );
+                        }
+                    }
+                }
+                if let Some(cidxs) = self
+                    .sema
+                    .trait_impl_concrete_methods
+                    .get(&(ty, String::from(method)))
+                {
+                    for &idx in cidxs {
+                        let imp = &self.sema.trait_impls[idx];
+                        for it in &imp.block.items {
+                            if let ItemKind::Fn(fd) = &it.kind
+                                && fd.name == method
+                            {
+                                return matches!(
+                                    fd.params.first(),
+                                    Some(FnParam::SelfParam { is_ref: false, .. })
+                                );
+                            }
+                        }
+                        if let Some(tid) = imp.trait_id {
+                            for tit in &self.sema.traits[tid.0 as usize].decl.items {
+                                if let TraitItem::Fn(fd) = tit
+                                    && fd.name == method
+                                {
+                                    return matches!(
+                                        fd.params.first(),
+                                        Some(FnParam::SelfParam { is_ref: false, .. })
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some((c0, g1, _)) = self.sema.trait_impl_method_index.get(method) {
+                    for &idx in c0.iter().chain(g1.iter()) {
+                        let imp = &self.sema.trait_impls[idx];
+                        if !impl_matches_name(&imp.block.target, tname) {
+                            continue;
+                        }
+                        for it in &imp.block.items {
+                            if let ItemKind::Fn(fd) = &it.kind
+                                && fd.name == method
+                            {
+                                return matches!(
+                                    fd.params.first(),
+                                    Some(FnParam::SelfParam { is_ref: false, .. })
+                                );
+                            }
+                        }
+                        if let Some(tid) = imp.trait_id {
+                            for tit in &self.sema.traits[tid.0 as usize].decl.items {
+                                if let TraitItem::Fn(fd) = tit
+                                    && fd.name == method
+                                {
+                                    return matches!(
+                                        fd.params.first(),
+                                        Some(FnParam::SelfParam { is_ref: false, .. })
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some((_, _, b2)) = self.sema.trait_impl_method_index.get(method) {
+                for &idx in b2 {
+                    let imp = &self.sema.trait_impls[idx];
+                    for it in &imp.block.items {
+                        if let ItemKind::Fn(fd) = &it.kind
+                            && fd.name == method
+                        {
+                            return matches!(
+                                fd.params.first(),
+                                Some(FnParam::SelfParam { is_ref: false, .. })
+                            );
+                        }
+                    }
+                    if let Some(tid) = imp.trait_id {
+                        for tit in &self.sema.traits[tid.0 as usize].decl.items {
+                            if let TraitItem::Fn(fd) = tit
+                                && fd.name == method
+                            {
+                                return matches!(
+                                    fd.params.first(),
+                                    Some(FnParam::SelfParam { is_ref: false, .. })
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            return false;
+        }
         if let Some(tname) = target_name {
             for imp in &self.sema.generic_impls {
                 if impl_matches_name(&imp.block.target, tname) {

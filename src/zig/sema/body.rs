@@ -10274,7 +10274,15 @@ impl<'a> FnAnalyzer<'a> {
             }
             "errorCast" => self.check_error_cast(args[0], target_ty, span),
             "ptrCast" | "alignCast" | "constCast" | "volatileCast" => {
-                let dst_raw = self.cast_dest(target_ty, true, false);
+                // As AstGen's `ptrCast`, a chain of only `@constCast` and
+                // `@volatileCast` takes no result type: its value has the
+                // operand's type without those qualifiers.
+                let no_dest = matches!(name, "constCast" | "volatileCast")
+                    && !self.sema.ptr_cast_chain_has_dest(self.file, args[0]);
+                let dst_raw = match no_dest {
+                    true => None,
+                    false => self.cast_dest(target_ty, true, false),
+                };
                 let inner_target = if matches!(name, "alignCast" | "constCast" | "volatileCast") {
                     dst_raw
                 } else {

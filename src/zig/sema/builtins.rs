@@ -374,6 +374,20 @@ impl Sema {
 
     /// The comptime conversions, casts and arithmetic; the rest go to
     /// [`Self::eval_comptime_vector_builtin`].
+    /// Whether `e` is a chain of pointer casts that includes `@ptrCast` or
+    /// `@alignCast`, which take a result type.
+    pub(crate) fn ptr_cast_chain_has_dest(&self, file: FileId, mut e: ExprId) -> bool {
+        let ast = &self.files[file.0 as usize].ast;
+        while let ExprKind::BuiltinCall { name, args } = &ast.expr(e).kind {
+            match name.as_str() {
+                "ptrCast" | "alignCast" => return true,
+                "constCast" | "volatileCast" if args.len() == 1 => e = args[0],
+                _ => return false,
+            }
+        }
+        false
+    }
+
     fn eval_comptime_value_builtin(
         &mut self,
         site: EvalSite,
@@ -565,6 +579,17 @@ impl Sema {
                     "volatileCast" => self.types.without_qualifier(val.ty, false),
                     _ => val.ty,
                 };
+                // A chain of only `@constCast` and `@volatileCast` has the
+                // operand's type, then coerces to the result type.
+                if matches!(name, "constCast" | "volatileCast")
+                    && !self.ptr_cast_chain_has_dest(file, args[0])
+                {
+                    let out = TypedComptime::new(own, val.val);
+                    return Some(match target_ty {
+                        Some(tt) => self.coerce_comptime(file, span, out, tt),
+                        None => out,
+                    });
+                }
                 let dst = target_ty.unwrap_or(own);
                 let val = self.element_ptr_as_offset(val, dst);
                 if name == "ptrCast"

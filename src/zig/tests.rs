@@ -12401,3 +12401,47 @@ pub fn main() u8 {
         "{errs:?}"
     );
 }
+
+#[test]
+fn a_const_cast_has_the_operand_type_before_its_result_type() {
+    run_zig_both(
+        r#"
+const R = struct { buf: []u8, n: usize };
+noinline fn len(s: []u8) usize {
+    return s.len;
+}
+noinline fn first(p: *const [4]u8) []u8 {
+    return @constCast(p);
+}
+noinline fn opt(p: *const [3]u8) ?[*]u8 {
+    return @constCast(p);
+}
+noinline fn opt_ptr(p: ?*const u8) ?*u8 {
+    return @constCast(p);
+}
+noinline fn aligned(p: *const anyopaque) *u32 {
+    return @constCast(@alignCast(@ptrCast(p)));
+}
+pub fn main() u8 {
+    const bytes = "GET /hi\r\n" ++ "a: b\r\n";
+    var r: u8 = 0;
+    const direct: []u8 = @constCast(bytes);
+    if (direct.len == 15) r |= 1;
+    const st: R = .{ .buf = @constCast(bytes), .n = 0 };
+    if (st.buf.len == 15 and st.buf[3] == ' ') r |= 2;
+    if (len(@constCast(bytes)) == 15) r |= 4;
+    var four: [4]u8 = .{ 1, 2, 3, 4 };
+    if (first(&four).len == 4) r |= 8;
+    if (opt(four[0..3])) |m| {
+        if (m[2] == 3 and opt_ptr(null) == null and opt_ptr(&four[1]).?.* == 2) r |= 16;
+    }
+    var word: u32 = 0x01020304;
+    if (aligned(&word).* == 0x01020304) r |= 32;
+    const vol: []volatile u8 = @volatileCast(@as([]volatile u8, &four));
+    if (vol.len == 4) r |= 64;
+    return r;
+}
+"#,
+        127,
+    );
+}

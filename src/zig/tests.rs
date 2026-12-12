@@ -14079,3 +14079,31 @@ pub fn main() u8 {
     assert_eq!(run_zig_jit(src), 42);
     assert_eq!(run_zig_opt(src), 42);
 }
+
+/// The operands of a comparison take no result type and resolve as peers:
+/// a pointer compares with an optional pointer as `?*T`, null unequal.
+#[test]
+fn a_pointer_compares_with_an_optional_pointer() {
+    run_zig_both(
+        r#"
+const F = struct {
+    x: u32,
+    const finished: ?*F = @ptrFromInt(@alignOf(F));
+};
+pub fn main() u8 {
+    var f: F = .{ .x = 1 };
+    const p: *F = &f;
+    var none: ?*F = null;
+    _ = &none;
+    var r: u8 = 0;
+    if (p != F.finished) r += 10;
+    if (F.finished != p) r += 10;
+    if (p == none) r += 100;
+    if (p == @as(?*F, p)) r += 20;
+    if (@as(*F, @ptrFromInt(@alignOf(F))) == F.finished) r += 2;
+    return r;
+}
+"#,
+        42,
+    );
+}

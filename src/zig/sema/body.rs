@@ -3775,6 +3775,9 @@ impl<'a> FnAnalyzer<'a> {
                 && is_cmp
             {
                 Some(*err)
+            } else if is_cmp {
+                // Compared operands resolve as peers: `*T` and `?*T` are `?*T`.
+                None
             } else {
                 Some(lv.ty)
             };

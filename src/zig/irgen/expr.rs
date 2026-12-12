@@ -552,19 +552,28 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     }
                 }
             }
+            // As AstGen's `assign`, the place is evaluated before the value.
             HirStmt::Assign { lhs, rhs, .. } => {
                 let ty = lhs.ty;
                 if self.types().is_zero_sized(ty) {
-                    let _ = self.lower_expr(rhs);
+                    if !matches!(lhs.kind, HirExprKind::Local(_) | HirExprKind::Global(_)) {
+                        let _ = self.lower_lvalue(lhs);
+                    }
+                    if !self.terminated {
+                        let _ = self.lower_expr(rhs);
+                    }
                     return;
                 }
                 if let Some((host, bit)) = self.packed_bits(lhs) {
+                    let host_addr = self.lower_lvalue(lhs);
+                    if self.terminated {
+                        return;
+                    }
                     let rv = self.lower_expr(rhs);
                     if self.terminated {
                         return;
                     }
                     let sv = self.irval_to_packed_bits(rv, ty);
-                    let host_addr = self.lower_lvalue(lhs);
                     let width = self.types().bit_size_of(ty) as u32;
                     self.store_packed_field(host_addr, host, bit, width, sv);
                     return;
@@ -583,6 +592,10 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     self.b.store_local(slot, sv, sk);
                     return;
                 }
+                let dst = self.lower_lvalue(lhs);
+                if self.terminated {
+                    return;
+                }
                 let rv = self.lower_expr(rhs);
                 if self.terminated {
                     return;
@@ -597,10 +610,6 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     }
                     other => other,
                 };
-                let dst = self.lower_lvalue(lhs);
-                if self.terminated {
-                    return;
-                }
                 self.copy_val_to_addr(rv, dst, ty);
             }
             HirStmt::Expr(e) => {

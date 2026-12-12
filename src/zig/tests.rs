@@ -12702,3 +12702,43 @@ pub fn main() u8 {
         15,
     );
 }
+
+#[test]
+fn an_assignment_evaluates_its_place_before_its_value() {
+    run_zig_both(
+        r#"
+var log: [4]u8 = .{ 0, 0, 0, 0 };
+var n: usize = 0;
+noinline fn mark(c: u8) usize {
+    log[n] = c;
+    n += 1;
+    return 0;
+}
+noinline fn val(c: u8) u32 {
+    log[n] = c;
+    n += 1;
+    return 7;
+}
+var a: u32 = 1;
+var b: u32 = 2;
+pub fn main() u8 {
+    var r: u8 = 0;
+    var arr = [_]u32{ 0, 0 };
+    arr[mark('p')] = val('v');
+    if (log[0] == 'p' and log[1] == 'v' and arr[0] == 7) r |= 1;
+    var p: *u32 = &a;
+    p.* = blk: {
+        p = &b;
+        break :blk 9;
+    };
+    if (a == 9 and b == 2) r |= 2;
+    var units = [_]void{ {}, {} };
+    n = 0;
+    units[mark('u')] = {};
+    if (n == 1 and log[0] == 'u') r |= 4;
+    return r;
+}
+"#,
+        7,
+    );
+}

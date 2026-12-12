@@ -369,6 +369,16 @@ fn apply_sanitize(san: &mut Sanitize, spec: &str, enable: bool, trap: bool) -> R
     Ok(())
 }
 
+/// The directory of a `-I`, `-iquote` or `-isystem` option: a directory of
+/// the project, `.` for its root, as the module has no host filesystem.
+fn project_include_dir(opt: &str, dir: &str) -> Result<String, String> {
+    if dir.trim() == "." {
+        return Ok(String::from("."));
+    }
+    crate::sanitize_project_path(dir)
+        .map_err(|_| format!("`{opt} {dir}`: an include directory is a directory of the project"))
+}
+
 pub fn parse_cli_flags(
     flags_str: &str,
     default_target: Target,
@@ -427,6 +437,9 @@ pub fn parse_cli_flags(
     let mut aarch64_cpu: Option<String> = None;
     let mut prog_args: Vec<String> = Vec::new();
     let mut libs: Vec<String> = Vec::new();
+    let mut include_paths: Vec<String> = Vec::new();
+    let mut quote_include_paths: Vec<String> = Vec::new();
+    let mut isystem_paths: Vec<String> = Vec::new();
 
     let mut i = 0;
     while i < tokens.len() {
@@ -438,12 +451,31 @@ pub fn parse_cli_flags(
             break;
         }
 
+        if let Some(opt) = ["-I", "-iquote", "-isystem"]
+            .into_iter()
+            .find(|o| arg.starts_with(o))
+        {
+            let dir = if arg.len() > opt.len() {
+                &arg[opt.len()..]
+            } else {
+                i += 1;
+                tokens
+                    .get(i - 1)
+                    .ok_or_else(|| format!("`{opt}` requires a directory"))?
+            };
+            let dir = project_include_dir(opt, dir)?;
+            match opt {
+                "-I" => include_paths.push(dir),
+                "-iquote" => quote_include_paths.push(dir),
+                _ => isystem_paths.push(dir),
+            }
+            continue;
+        }
+
         // Reject host / filesystem / linker flags cleanly.
         if matches!(
             arg,
-            "-I" | "-isystem"
-                | "-iquote"
-                | "-include"
+            "-include"
                 | "-o"
                 | "-L"
                 | "--jit"
@@ -457,8 +489,7 @@ pub fn parse_cli_flags(
                 | "-M"
                 | "-MM"
                 | "-J"
-        ) || arg.starts_with("-I")
-            || arg.starts_with("-J")
+        ) || arg.starts_with("-J")
             || arg.starts_with("-L")
             || arg.starts_with("-o")
             || arg.starts_with("-Wl,")
@@ -887,6 +918,9 @@ pub fn parse_cli_flags(
         .with_x86_features(x86_features)
         .with_aarch64_features(aarch64_features)
         .with_translation_time(Some(epoch_secs))
+        .with_include_paths(include_paths)
+        .with_quote_include_paths(quote_include_paths)
+        .with_isystem_paths(isystem_paths)
         .with_diag(diag.clone());
 
     if gnu_compat {

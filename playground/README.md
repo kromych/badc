@@ -43,7 +43,8 @@ server beyond the one that serves the files. The site is published at
   `--m2-no-checks`, `--c3-no-checks`, `--zig-test`, `--zig-no-stdlib`,
   `--zig-mode=debug|release-safe|release-fast|release-small`, `-ffree-form`,
   `-ffixed-form`, `-fdefault-real-8`, `-fdefault-integer-8`,
-  `-fimplicit-none` and `-cpp`.
+  `-fimplicit-none` and `-cpp`. `-I`, `-iquote` and `-isystem` name a
+  directory of the project, `.` for its root.
 * **Settings:** the color scheme -- dark, light, eleven named schemes and
   two high-contrast ones (WCAG AAA contrast), with *System* following the
   device's appearance and its increased-contrast preference -- the

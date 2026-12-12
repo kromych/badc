@@ -67,6 +67,27 @@ const RETURN_7 = "int main(void) { return 7; }\n";
   console.log("2. project paths with spaces, 256-byte cap: ok");
 }
 
+// 3. -I, -iquote and -isystem name a directory of the project, `.` its root;
+//    a path outside the project is refused.
+{
+  const files = [
+    { name: "main.c", content: '#include "a.h"\n#include <b.h>\n#include "c.h"\nint main(void) { return A + B + C; }\n' },
+    { name: "inc/a.h", content: "#define A 1\n" },
+    { name: "sys dir/b.h", content: "#define B 2\n" },
+    { name: "q/c.h", content: "#define C 4\n" },
+  ];
+  assert.equal(request({ files, flags: '-Iinc -isystem "sys dir" -iquote ./q' }).meta.exit_code, 7);
+  const sub = [
+    { name: "src/main.c", content: '#include "a.h"\nint main(void) { return A; }\n' },
+    { name: "a.h", content: "#define A 3\n" },
+  ];
+  assert.equal(request({ files: sub, flags: "-I." }).meta.exit_code, 3);
+  for (const flags of ["-I /etc", "-I../x", "-iquote C:/x", "-I"]) {
+    assert.equal(request({ files, flags }).meta.ok, false, flags);
+  }
+  console.log("3. include directories in the project: ok");
+}
+
 function startWorker() {
   const thread = startSiteWorker();
   const next = (type) =>
@@ -83,7 +104,7 @@ function startWorker() {
   return { thread, next };
 }
 
-// 3. The worker applies the caps an init message carries.
+// 4. The worker applies the caps an init message carries.
 {
   const { thread, next } = startWorker();
   await next("loaded");
@@ -94,7 +115,7 @@ function startWorker() {
   const result = await next("result");
   assert.equal(result.meta.exit_code, 7, JSON.stringify(result.meta));
   await thread.terminate();
-  console.log("3. worker: init limits: ok");
+  console.log("4. worker: init limits: ok");
 }
 
 console.log("all playground host checks passed");

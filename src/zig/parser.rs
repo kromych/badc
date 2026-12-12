@@ -231,8 +231,7 @@ impl Parser {
             | TokenKind::KwConst
             | TokenKind::KwVar
             | TokenKind::KwFn
-            | TokenKind::KwTest
-            | TokenKind::KwUsingnamespace => true,
+            | TokenKind::KwTest => true,
             TokenKind::KwComptime => *self.peek_at(1) == TokenKind::LBrace,
             _ => false,
         }
@@ -252,21 +251,6 @@ impl Parser {
             return Some(ContainerMember::ComptimeBlock {
                 body,
                 span: start.merge(end),
-            });
-        }
-        // Check for `pub usingnamespace` or `usingnamespace`.
-        if *self.peek() == TokenKind::KwUsingnamespace
-            || (*self.peek() == TokenKind::KwPub && *self.peek_at(1) == TokenKind::KwUsingnamespace)
-        {
-            let start = self.span();
-            let is_pub = self.eat(&TokenKind::KwPub);
-            self.bump(); // usingnamespace
-            let expr = self.parse_expr(true);
-            self.expect(&TokenKind::Semi, "';' after usingnamespace");
-            return Some(ContainerMember::UsingNamespace {
-                is_pub,
-                expr,
-                span: start.merge(self.prev_span()),
             });
         }
         // Check if this is `extern struct`/`extern union` used as a tuple field type in a struct

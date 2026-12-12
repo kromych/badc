@@ -221,7 +221,6 @@ impl AstFile {
                         }
                         ContainerMember::Test(t) => out.push(t.body),
                         ContainerMember::ComptimeBlock { body, .. } => out.push(*body),
-                        ContainerMember::UsingNamespace { expr, .. } => out.push(*expr),
                     }
                 }
             }
@@ -301,15 +300,7 @@ pub enum ContainerMember {
     Decl(DeclId),
     Field(FieldDef),
     Test(TestDecl),
-    ComptimeBlock {
-        body: ExprId,
-        span: Span,
-    },
-    UsingNamespace {
-        is_pub: bool,
-        expr: ExprId,
-        span: Span,
-    },
+    ComptimeBlock { body: ExprId, span: Span },
 }
 
 #[derive(Debug, Clone)]

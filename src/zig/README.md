@@ -24,7 +24,7 @@ It is the opt-in `zig` Cargo feature, part of neither `default` nor `full`
    labeled blocks, loops and switches with captures; `inline for` and
    `inline while`; `comptime` blocks, variables and parameters; `defer` and
    `errdefer`; destructuring assignment; anonymous struct and tuple literals;
-   `usingnamespace`; and `test` declarations. A container that names a
+   and `test` declarations. A container that names a
    member twice is an error.
 3. **Semantic analysis and comptime evaluation (`types.rs`, `hir.rs`,
    `sema/`)**: lazy declaration resolution, container layout including

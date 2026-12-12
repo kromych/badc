@@ -64,7 +64,6 @@ pub enum TokenKind {
     KwTry,
     KwUnion,
     KwUnreachable,
-    KwUsingnamespace,
     KwVar,
     KwVolatile,
     KwWhile,
@@ -142,7 +141,7 @@ pub enum TokenKind {
 }
 
 /// Each keyword as spelled.
-pub static KEYWORDS: [(&str, TokenKind); 47] = [
+pub static KEYWORDS: [(&str, TokenKind); 46] = [
     ("addrspace", TokenKind::KwAddrspace),
     ("align", TokenKind::KwAlign),
     ("allowzero", TokenKind::KwAllowzero),
@@ -186,7 +185,6 @@ pub static KEYWORDS: [(&str, TokenKind); 47] = [
     ("try", TokenKind::KwTry),
     ("union", TokenKind::KwUnion),
     ("unreachable", TokenKind::KwUnreachable),
-    ("usingnamespace", TokenKind::KwUsingnamespace),
     ("var", TokenKind::KwVar),
     ("volatile", TokenKind::KwVolatile),
     ("while", TokenKind::KwWhile),

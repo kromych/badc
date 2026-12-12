@@ -1005,13 +1005,13 @@ function scanAsm(src, emit) {
 }
 
 const ZIG_KEYWORDS = new Set([
-  "addrspace", "align", "allowzero", "and", "asm", "async", "await", "break",
+  "addrspace", "align", "allowzero", "and", "asm", "break",
   "callconv", "catch", "comptime", "const", "continue", "defer", "else", "enum",
   "errdefer", "error", "export", "extern", "false", "fn", "for", "if", "inline",
   "linksection", "noalias", "noinline", "nosuspend", "null", "opaque", "or",
   "orelse", "packed", "pub", "resume", "return", "struct", "suspend", "switch",
   "test", "threadlocal", "true", "try", "undefined", "union", "unreachable",
-  "usingnamespace", "var", "volatile", "while",
+  "var", "volatile", "while",
 ]);
 
 const ZIG_TYPES = new Set([

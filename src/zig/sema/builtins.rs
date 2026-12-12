@@ -2336,8 +2336,6 @@ impl Sema {
             decls_by_name,
             resolved: BTreeMap::new(),
             resolving: BTreeSet::new(),
-            usingnamespaces: Vec::new(),
-            usingnamespaces_resolved: false,
             comptime_blocks_run: false,
             fields_resolved: false,
         });

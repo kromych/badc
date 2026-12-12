@@ -2626,6 +2626,18 @@ fn safe_modes_fill_undefined_with_0xaa() {
     assert_eq!(vm_status_in(src, BuildMode::ReleaseSafe), 31);
 }
 
+/// Zig 0.17.1's tokenizer has no `usingnamespace`: it names a local, and a
+/// container member it would begin does not parse.
+#[test]
+fn usingnamespace_is_an_identifier() {
+    run_zig_both(
+        "pub fn main() u8 {\n    const usingnamespace: u8 = 5;\n    return usingnamespace;\n}\n",
+        5,
+    );
+    let src = "const A = struct {\n    pub const x: u8 = 4;\n};\nusingnamespace A;\npub fn main() u8 {\n    return x;\n}\n";
+    assert!(!compile_errors(src).is_empty());
+}
+
 /// `Allocator` fills with `undefined` what `alloc` returns and what `free`
 /// and a moving `realloc` release, and leaves the new tail of a moved
 /// `realloc` as the backing allocator returned it, as Zig's std does.

@@ -174,8 +174,6 @@ pub struct ContainerData {
     pub decls_by_name: BTreeMap<String, (DeclId, bool)>,
     pub resolved: BTreeMap<String, DeclBinding>,
     pub resolving: BTreeSet<String>,
-    pub usingnamespaces: Vec<TypeId>,
-    pub usingnamespaces_resolved: bool,
     pub comptime_blocks_run: bool,
     pub fields_resolved: bool,
 }
@@ -907,8 +905,6 @@ impl Sema {
             decls_by_name,
             resolved: BTreeMap::new(),
             resolving: BTreeSet::new(),
-            usingnamespaces: Vec::new(),
-            usingnamespaces_resolved: false,
             comptime_blocks_run: false,
             fields_resolved: false,
         });
@@ -1144,24 +1140,6 @@ impl Sema {
         }
     }
 
-    fn ensure_usingnamespaces(&mut self, cid: ContainerId) {
-        if self.containers[cid.0 as usize].usingnamespaces_resolved {
-            return;
-        }
-        self.containers[cid.0 as usize].usingnamespaces_resolved = true;
-        let file = self.containers[cid.0 as usize].file;
-        let members = self.containers[cid.0 as usize].members.clone();
-        let mut ns = Vec::new();
-        for m in members {
-            if let ContainerMember::UsingNamespace { expr, .. } = m
-                && let Some(ty) = self.eval_type_expr(file, cid, &BTreeMap::new(), expr)
-            {
-                ns.push(ty);
-            }
-        }
-        self.containers[cid.0 as usize].usingnamespaces = ns;
-    }
-
     pub fn resolve_container_decl(&mut self, cid: ContainerId, name: &str) -> Option<DeclBinding> {
         if let Some(b) = self.containers[cid.0 as usize].resolved.get(name).cloned() {
             return Some(b);
@@ -1213,16 +1191,6 @@ impl Sema {
             }
             return binding;
         }
-        // Check `usingnamespace` mixins.
-        self.ensure_usingnamespaces(cid);
-        let ns_list = self.containers[cid.0 as usize].usingnamespaces.clone();
-        for nsty in ns_list {
-            if let Some(ncid) = self.types.container_id_of(nsty)
-                && let Some(b) = self.resolve_container_decl(ncid, name)
-            {
-                return Some(b);
-            }
-        }
         None
     }
 
@@ -1236,19 +1204,10 @@ impl Sema {
     }
 
     fn has_decl_in(&mut self, cid: ContainerId, name: &str, public_only: bool) -> bool {
-        if let Some(&(_, is_pub)) = self.containers[cid.0 as usize].decls_by_name.get(name) {
-            return is_pub || !public_only;
+        match self.containers[cid.0 as usize].decls_by_name.get(name) {
+            Some(&(_, is_pub)) => is_pub || !public_only,
+            None => false,
         }
-        self.ensure_usingnamespaces(cid);
-        let ns_list = self.containers[cid.0 as usize].usingnamespaces.clone();
-        for nsty in ns_list {
-            if let Some(ncid) = self.types.container_id_of(nsty)
-                && self.has_decl_in(ncid, name, public_only)
-            {
-                return true;
-            }
-        }
-        false
     }
 
     /// Whether `name` is declared in `cid` or a container enclosing it: a

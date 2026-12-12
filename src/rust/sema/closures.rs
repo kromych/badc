@@ -306,11 +306,19 @@ impl<'a> BodyChecker<'a> {
         }
         let mut raw_captures: Vec<(String, u8)> = Vec::new();
         let mut cap_indices: BTreeMap<String, usize> = BTreeMap::new();
-        self.scan_value_expr_captures(body, &mut bound, &mut raw_captures, &mut cap_indices);
+        let mut field_modes: BTreeMap<(String, String), u8> = BTreeMap::new();
+        self.scan_value_expr_captures(
+            body,
+            &mut bound,
+            &mut raw_captures,
+            &mut cap_indices,
+            &mut field_modes,
+        );
 
         // 4. Synthesize the anonymous closure environment struct type.
-        // RFC 2229 disjoint field captures: if a captured non-Drop struct variable is only
-        // read via direct named field projections (`f.mnemonic`), capture only those fields.
+        // RFC 2229 disjoint field captures: if a captured struct variable (without an explicit
+        // `Drop` impl) is only accessed via direct named field projections (`f.mnemonic`,
+        // `self.dep.file`), capture only those fields with each field's required capture mode.
         let mut whole_uses: BTreeSet<String> = BTreeSet::new();
         let mut field_uses: BTreeMap<String, Vec<String>> = BTreeMap::new();
         {
@@ -338,8 +346,8 @@ impl<'a> BodyChecker<'a> {
 
         for (cname, cap_mode) in &raw_captures {
             let inner_ty = self.capturable_var_ty(cname).unwrap_or(TY_UNIT);
-            if *cap_mode == 0
-                && !whole_uses.contains(cname)
+            if !whole_uses.contains(cname)
+                && !self.sema.has_explicit_drop_impl(inner_ty)
                 && let Some(fnames) = field_uses.get(cname)
                 && !fnames.is_empty()
                 && (!is_move || !self.sema.type_needs_drop(inner_ty))
@@ -361,12 +369,24 @@ impl<'a> BodyChecker<'a> {
                 if all_ok {
                     for (fname, fi_idx, fi_off, fi_ty) in resolved_fields {
                         let env_field = format!("__fcap_{}_{}", field_specs.len(), fname);
+                        let fmode = field_modes
+                            .get(&(cname.clone(), fname.clone()))
+                            .copied()
+                            .unwrap_or(0);
+                        let f_consumed_drop = fmode == 2 && self.sema.type_needs_drop(fi_ty);
+                        if f_consumed_drop {
+                            consumes_env = true;
+                        }
                         let copy_ref = matches!(
                             self.sema.types.get(fi_ty),
                             TypeKind::Ref { mutable: false, .. }
                         );
-                        let (by_ref, ref_mut, field_ty) = if is_move || copy_ref {
+                        let (by_ref, ref_mut, field_ty) = if is_move || f_consumed_drop || copy_ref
+                        {
                             (false, false, fi_ty)
+                        } else if fmode >= 1 {
+                            let rty = self.sema.types.intern_ref(true, fi_ty);
+                            (true, true, rty)
                         } else {
                             let rty = self.sema.types.intern_ref(false, fi_ty);
                             (true, false, rty)
@@ -1522,12 +1542,83 @@ impl<'a> BodyChecker<'a> {
         }
     }
 
-    fn scan_block_captures(
+    fn field_chain_ty(&self, var: &str, fields: &[&str]) -> Option<TypeId> {
+        let mut ty = self.capturable_var_ty(var)?;
+        for &fname in fields {
+            match self.sema.types.get(ty) {
+                TypeKind::Struct(st) => {
+                    let fi = st.fields.iter().find(|f| f.name == fname)?;
+                    ty = fi.ty;
+                }
+                _ => return None,
+            }
+        }
+        Some(ty)
+    }
+
+    fn record_field_mode(
+        bound: &[BTreeSet<String>],
+        var: &str,
+        field: &str,
+        mode: u8,
+        field_modes: &mut BTreeMap<(String, String), u8>,
+    ) {
+        if bound.iter().any(|s| s.contains(var)) {
+            return;
+        }
+        field_modes
+            .entry((String::from(var), String::from(field)))
+            .and_modify(|m| {
+                if mode > *m {
+                    *m = mode;
+                }
+            })
+            .or_insert(mode);
+    }
+
+    fn record_move_expr_capture(
+        &mut self,
+        expr: &Expr,
+        bound: &[BTreeSet<String>],
+        out: &mut Vec<(String, u8)>,
+        indices: &mut BTreeMap<String, usize>,
+        field_modes: &mut BTreeMap<(String, String), u8>,
+    ) {
+        if let Some(vname) = bare_ident_expr(expr) {
+            self.record_capture(vname, 2, bound, out, indices);
+        } else if let Some((vname, chain)) = field_chain_expr(expr)
+            && !bound.iter().any(|s| s.contains(vname))
+            && let Some(leaf_ty) = self.field_chain_ty(vname, &chain)
+            && self.sema.type_needs_drop(leaf_ty)
+        {
+            self.record_capture(vname, 2, bound, out, indices);
+            Self::record_field_mode(bound, vname, chain[0], 2, field_modes);
+        }
+    }
+
+    fn record_mut_place_capture(
         &self,
+        expr: &Expr,
+        bound: &[BTreeSet<String>],
+        out: &mut Vec<(String, u8)>,
+        indices: &mut BTreeMap<String, usize>,
+        field_modes: &mut BTreeMap<(String, String), u8>,
+    ) {
+        if let Some(root) = root_place_ident(expr) {
+            self.record_capture(root, 1, bound, out, indices);
+        }
+        if let Some((vname, first_field)) = root_var_and_first_field(expr) {
+            Self::record_field_mode(bound, vname, first_field, 1, field_modes);
+        }
+    }
+
+    fn scan_block_captures(
+        &mut self,
         blk: &Block,
         bound: &mut Vec<BTreeSet<String>>,
         out: &mut Vec<(String, u8)>,
         indices: &mut BTreeMap<String, usize>,
+        field_modes: &mut BTreeMap<(String, String), u8>,
     ) {
         bound.push(BTreeSet::new());
         for st in &blk.stmts {
@@ -1539,41 +1630,38 @@ impl<'a> BodyChecker<'a> {
                     ..
                 } => {
                     if let Some(ie) = init {
-                        if let Some(vname) = bare_ident_expr(ie)
-                            && pat_moves_value(pat)
-                        {
-                            self.record_capture(vname, 2, bound, out, indices);
+                        if pat_moves_value(pat) {
+                            self.record_move_expr_capture(ie, bound, out, indices, field_modes);
                         }
-                        self.scan_expr_captures(ie, bound, out, indices);
+                        self.scan_expr_captures(ie, bound, out, indices, field_modes);
                     }
                     if let Some(eb) = else_blk {
-                        self.scan_block_captures(eb, bound, out, indices);
+                        self.scan_block_captures(eb, bound, out, indices, field_modes);
                     }
                     collect_pat_bindings(pat, bound.last_mut().unwrap());
                 }
                 StmtKind::Expr { expr, .. } => {
-                    self.scan_expr_captures(expr, bound, out, indices);
+                    self.scan_expr_captures(expr, bound, out, indices, field_modes);
                 }
                 StmtKind::Item(_) => {}
             }
         }
         if let Some(tail) = &blk.tail {
-            self.scan_value_expr_captures(tail, bound, out, indices);
+            self.scan_value_expr_captures(tail, bound, out, indices, field_modes);
         }
         bound.pop();
     }
 
     fn scan_value_expr_captures(
-        &self,
+        &mut self,
         expr: &Expr,
         bound: &mut Vec<BTreeSet<String>>,
         out: &mut Vec<(String, u8)>,
         indices: &mut BTreeMap<String, usize>,
+        field_modes: &mut BTreeMap<(String, String), u8>,
     ) {
-        if let Some(vname) = bare_ident_expr(expr) {
-            self.record_capture(vname, 2, bound, out, indices);
-        }
-        self.scan_expr_captures(expr, bound, out, indices);
+        self.record_move_expr_capture(expr, bound, out, indices, field_modes);
+        self.scan_expr_captures(expr, bound, out, indices, field_modes);
     }
 
     fn method_takes_self_by_val(&self, ty: TypeId, method: &str) -> bool {
@@ -1680,11 +1768,12 @@ impl<'a> BodyChecker<'a> {
     }
 
     fn scan_expr_captures(
-        &self,
+        &mut self,
         expr: &Expr,
         bound: &mut Vec<BTreeSet<String>>,
         out: &mut Vec<(String, u8)>,
         indices: &mut BTreeMap<String, usize>,
+        field_modes: &mut BTreeMap<(String, String), u8>,
     ) {
         match &expr.kind {
             ExprKind::Path {
@@ -1698,7 +1787,7 @@ impl<'a> BodyChecker<'a> {
             }
             ExprKind::QualifiedPath { .. } => {}
             ExprKind::Block { block, .. } | ExprKind::Loop { body: block, .. } => {
-                self.scan_block_captures(block, bound, out, indices);
+                self.scan_block_captures(block, bound, out, indices, field_modes);
             }
             ExprKind::ConstBlock(_) => {}
             ExprKind::If {
@@ -1706,10 +1795,10 @@ impl<'a> BodyChecker<'a> {
                 then_blk,
                 else_expr,
             } => {
-                self.scan_expr_captures(cond, bound, out, indices);
-                self.scan_block_captures(then_blk, bound, out, indices);
+                self.scan_expr_captures(cond, bound, out, indices, field_modes);
+                self.scan_block_captures(then_blk, bound, out, indices, field_modes);
                 if let Some(ee) = else_expr {
-                    self.scan_expr_captures(ee, bound, out, indices);
+                    self.scan_expr_captures(ee, bound, out, indices, field_modes);
                 }
             }
             ExprKind::IfLet {
@@ -1718,34 +1807,30 @@ impl<'a> BodyChecker<'a> {
                 then_blk,
                 else_expr,
             } => {
-                if let Some(vname) = bare_ident_expr(scrutinee)
-                    && pat_moves_value(pat)
-                {
-                    self.record_capture(vname, 2, bound, out, indices);
+                if pat_moves_value(pat) {
+                    self.record_move_expr_capture(scrutinee, bound, out, indices, field_modes);
                 }
-                self.scan_expr_captures(scrutinee, bound, out, indices);
+                self.scan_expr_captures(scrutinee, bound, out, indices, field_modes);
                 bound.push(BTreeSet::new());
                 collect_pat_bindings(pat, bound.last_mut().unwrap());
-                self.scan_block_captures(then_blk, bound, out, indices);
+                self.scan_block_captures(then_blk, bound, out, indices, field_modes);
                 bound.pop();
                 if let Some(ee) = else_expr {
-                    self.scan_expr_captures(ee, bound, out, indices);
+                    self.scan_expr_captures(ee, bound, out, indices, field_modes);
                 }
             }
             ExprKind::Let { pat, scrutinee } => {
-                if let Some(vname) = bare_ident_expr(scrutinee)
-                    && pat_moves_value(pat)
-                {
-                    self.record_capture(vname, 2, bound, out, indices);
+                if pat_moves_value(pat) {
+                    self.record_move_expr_capture(scrutinee, bound, out, indices, field_modes);
                 }
-                self.scan_expr_captures(scrutinee, bound, out, indices);
+                self.scan_expr_captures(scrutinee, bound, out, indices, field_modes);
                 if let Some(top) = bound.last_mut() {
                     collect_pat_bindings(pat, top);
                 }
             }
             ExprKind::While { cond, body, .. } => {
-                self.scan_expr_captures(cond, bound, out, indices);
-                self.scan_block_captures(body, bound, out, indices);
+                self.scan_expr_captures(cond, bound, out, indices, field_modes);
+                self.scan_block_captures(body, bound, out, indices, field_modes);
             }
             ExprKind::WhileLet {
                 pat,
@@ -1753,75 +1838,63 @@ impl<'a> BodyChecker<'a> {
                 body,
                 ..
             } => {
-                self.scan_expr_captures(scrutinee, bound, out, indices);
+                self.scan_expr_captures(scrutinee, bound, out, indices, field_modes);
                 bound.push(BTreeSet::new());
                 collect_pat_bindings(pat, bound.last_mut().unwrap());
-                self.scan_block_captures(body, bound, out, indices);
+                self.scan_block_captures(body, bound, out, indices, field_modes);
                 bound.pop();
             }
             ExprKind::For {
                 pat, iter, body, ..
             } => {
-                if let Some(vname) = bare_ident_expr(iter) {
-                    self.record_capture(vname, 2, bound, out, indices);
-                }
-                self.scan_expr_captures(iter, bound, out, indices);
+                self.record_move_expr_capture(iter, bound, out, indices, field_modes);
+                self.scan_expr_captures(iter, bound, out, indices, field_modes);
                 bound.push(BTreeSet::new());
                 collect_pat_bindings(pat, bound.last_mut().unwrap());
-                self.scan_block_captures(body, bound, out, indices);
+                self.scan_block_captures(body, bound, out, indices, field_modes);
                 bound.pop();
             }
             ExprKind::Match { scrutinee, arms } => {
-                if let Some(vname) = bare_ident_expr(scrutinee)
-                    && arms.iter().any(|a| pat_moves_value(&a.pat))
-                {
-                    self.record_capture(vname, 2, bound, out, indices);
+                if arms.iter().any(|a| pat_moves_value(&a.pat)) {
+                    self.record_move_expr_capture(scrutinee, bound, out, indices, field_modes);
                 }
-                self.scan_expr_captures(scrutinee, bound, out, indices);
+                self.scan_expr_captures(scrutinee, bound, out, indices, field_modes);
                 for arm in arms {
                     bound.push(BTreeSet::new());
                     collect_pat_bindings(&arm.pat, bound.last_mut().unwrap());
                     if let Some(g) = &arm.guard {
-                        self.scan_expr_captures(g, bound, out, indices);
+                        self.scan_expr_captures(g, bound, out, indices, field_modes);
                     }
-                    self.scan_value_expr_captures(&arm.body, bound, out, indices);
+                    self.scan_value_expr_captures(&arm.body, bound, out, indices, field_modes);
                     bound.pop();
                 }
             }
             ExprKind::Break { value, .. } | ExprKind::Return { value } => {
                 if let Some(v) = value {
-                    if let Some(vname) = bare_ident_expr(v) {
-                        self.record_capture(vname, 2, bound, out, indices);
-                    }
-                    self.scan_expr_captures(v, bound, out, indices);
+                    self.record_move_expr_capture(v, bound, out, indices, field_modes);
+                    self.scan_expr_captures(v, bound, out, indices, field_modes);
                 }
             }
             ExprKind::Unary { op, expr: inner } => {
-                if *op == UnaryOp::AddrOfMut
-                    && let Some(root) = root_place_ident(inner)
-                {
-                    self.record_capture(root, 1, bound, out, indices);
+                if *op == UnaryOp::AddrOfMut {
+                    self.record_mut_place_capture(inner, bound, out, indices, field_modes);
                 }
-                self.scan_expr_captures(inner, bound, out, indices);
+                self.scan_expr_captures(inner, bound, out, indices, field_modes);
             }
             ExprKind::Binary { lhs, rhs, .. } => {
-                self.scan_expr_captures(lhs, bound, out, indices);
-                self.scan_expr_captures(rhs, bound, out, indices);
+                self.scan_expr_captures(lhs, bound, out, indices, field_modes);
+                self.scan_expr_captures(rhs, bound, out, indices, field_modes);
             }
             ExprKind::Assign { lhs, rhs } | ExprKind::CompoundAssign { lhs, rhs, .. } => {
-                if let Some(root) = root_place_ident(lhs) {
-                    self.record_capture(root, 1, bound, out, indices);
-                }
-                if let Some(vname) = bare_ident_expr(rhs) {
-                    self.record_capture(vname, 2, bound, out, indices);
-                }
-                self.scan_expr_captures(lhs, bound, out, indices);
-                self.scan_expr_captures(rhs, bound, out, indices);
+                self.record_mut_place_capture(lhs, bound, out, indices, field_modes);
+                self.record_move_expr_capture(rhs, bound, out, indices, field_modes);
+                self.scan_expr_captures(lhs, bound, out, indices, field_modes);
+                self.scan_expr_captures(rhs, bound, out, indices, field_modes);
             }
             ExprKind::Cast { expr: inner, .. }
             | ExprKind::Field { base: inner, .. }
             | ExprKind::Try(inner) => {
-                self.scan_expr_captures(inner, bound, out, indices);
+                self.scan_expr_captures(inner, bound, out, indices, field_modes);
             }
             ExprKind::Call { callee, args } => {
                 if let Some(root) = root_place_ident(callee)
@@ -1831,12 +1904,10 @@ impl<'a> BodyChecker<'a> {
                     let mode = if ci.consumes_env { 2 } else { 1 };
                     self.record_capture(root, mode, bound, out, indices);
                 }
-                self.scan_expr_captures(callee, bound, out, indices);
+                self.scan_expr_captures(callee, bound, out, indices, field_modes);
                 for a in args {
-                    if let Some(vname) = bare_ident_expr(a) {
-                        self.record_capture(vname, 2, bound, out, indices);
-                    }
-                    self.scan_expr_captures(a, bound, out, indices);
+                    self.record_move_expr_capture(a, bound, out, indices, field_modes);
+                    self.scan_expr_captures(a, bound, out, indices, field_modes);
                 }
             }
             ExprKind::MethodCall {
@@ -1850,73 +1921,75 @@ impl<'a> BodyChecker<'a> {
                     && self.method_takes_self_by_val(rty, method)
                 {
                     self.record_capture(vname, 2, bound, out, indices);
+                } else if let Some((vname, chain)) = field_chain_expr(receiver)
+                    && !bound.iter().any(|s| s.contains(vname))
+                    && let Some(rty) = self.field_chain_ty(vname, &chain)
+                    && self.method_takes_self_by_val(rty, method)
+                    && self.sema.type_needs_drop(rty)
+                {
+                    self.record_capture(vname, 2, bound, out, indices);
+                    Self::record_field_mode(bound, vname, chain[0], 2, field_modes);
                 } else if let Some(root) = root_place_ident(receiver)
                     && self.is_capturable_var_mut(root)
                 {
-                    self.record_capture(root, 1, bound, out, indices);
+                    self.record_mut_place_capture(receiver, bound, out, indices, field_modes);
                 }
-                self.scan_expr_captures(receiver, bound, out, indices);
+                self.scan_expr_captures(receiver, bound, out, indices, field_modes);
                 for a in args {
-                    if let Some(vname) = bare_ident_expr(a) {
-                        self.record_capture(vname, 2, bound, out, indices);
-                    }
-                    self.scan_expr_captures(a, bound, out, indices);
+                    self.record_move_expr_capture(a, bound, out, indices, field_modes);
+                    self.scan_expr_captures(a, bound, out, indices, field_modes);
                 }
             }
             ExprKind::Index { base, index } => {
-                self.scan_expr_captures(base, bound, out, indices);
-                self.scan_expr_captures(index, bound, out, indices);
+                self.scan_expr_captures(base, bound, out, indices, field_modes);
+                self.scan_expr_captures(index, bound, out, indices, field_modes);
             }
             ExprKind::Tuple(es) | ExprKind::Array(es) => {
                 for e in es {
-                    if let Some(vname) = bare_ident_expr(e) {
-                        self.record_capture(vname, 2, bound, out, indices);
-                    }
-                    self.scan_expr_captures(e, bound, out, indices);
+                    self.record_move_expr_capture(e, bound, out, indices, field_modes);
+                    self.scan_expr_captures(e, bound, out, indices, field_modes);
                 }
             }
             ExprKind::ArrayRepeat { value, count } => {
-                self.scan_expr_captures(value, bound, out, indices);
-                self.scan_expr_captures(count, bound, out, indices);
+                self.scan_expr_captures(value, bound, out, indices, field_modes);
+                self.scan_expr_captures(count, bound, out, indices, field_modes);
             }
             ExprKind::StructLit { fields, base, .. } => {
                 for (_, fe) in fields {
-                    if let Some(vname) = bare_ident_expr(fe) {
-                        self.record_capture(vname, 2, bound, out, indices);
-                    }
-                    self.scan_expr_captures(fe, bound, out, indices);
+                    self.record_move_expr_capture(fe, bound, out, indices, field_modes);
+                    self.scan_expr_captures(fe, bound, out, indices, field_modes);
                 }
                 if let Some(b) = base {
-                    self.scan_expr_captures(b, bound, out, indices);
+                    self.scan_expr_captures(b, bound, out, indices, field_modes);
                 }
             }
             ExprKind::Range { start, end, .. } => {
                 if let Some(s) = start {
-                    self.scan_expr_captures(s, bound, out, indices);
+                    self.scan_expr_captures(s, bound, out, indices, field_modes);
                 }
                 if let Some(e) = end {
-                    self.scan_expr_captures(e, bound, out, indices);
+                    self.scan_expr_captures(e, bound, out, indices, field_modes);
                 }
             }
             ExprKind::FormatPrint { args, .. } | ExprKind::Panic { args, .. } => {
                 for a in args {
-                    self.scan_expr_captures(a, bound, out, indices);
+                    self.scan_expr_captures(a, bound, out, indices, field_modes);
                 }
             }
             ExprKind::FormatWrite { target, args, .. } => {
                 if let Some(root) = root_place_ident(target)
                     && self.is_capturable_var_mut(root)
                 {
-                    self.record_capture(root, 1, bound, out, indices);
+                    self.record_mut_place_capture(target, bound, out, indices, field_modes);
                 }
-                self.scan_expr_captures(target, bound, out, indices);
+                self.scan_expr_captures(target, bound, out, indices, field_modes);
                 for a in args {
-                    self.scan_expr_captures(a, bound, out, indices);
+                    self.scan_expr_captures(a, bound, out, indices, field_modes);
                 }
             }
             ExprKind::AssertEq { lhs, rhs, .. } => {
-                self.scan_expr_captures(lhs, bound, out, indices);
-                self.scan_expr_captures(rhs, bound, out, indices);
+                self.scan_expr_captures(lhs, bound, out, indices, field_modes);
+                self.scan_expr_captures(rhs, bound, out, indices, field_modes);
             }
             ExprKind::Closure {
                 is_move: inner_move,
@@ -1931,12 +2004,19 @@ impl<'a> BodyChecker<'a> {
                 if *inner_move {
                     let mut inner_out = Vec::new();
                     let mut inner_idx = BTreeMap::new();
-                    self.scan_value_expr_captures(cbody, bound, &mut inner_out, &mut inner_idx);
+                    let mut inner_fmodes = BTreeMap::new();
+                    self.scan_value_expr_captures(
+                        cbody,
+                        bound,
+                        &mut inner_out,
+                        &mut inner_idx,
+                        &mut inner_fmodes,
+                    );
                     for (vname, _) in inner_out {
                         self.record_capture(&vname, 2, bound, out, indices);
                     }
                 } else {
-                    self.scan_value_expr_captures(cbody, bound, out, indices);
+                    self.scan_value_expr_captures(cbody, bound, out, indices, field_modes);
                 }
                 bound.pop();
             }
@@ -1951,6 +2031,46 @@ impl<'a> BodyChecker<'a> {
             | ExprKind::OffsetOf { .. }
             | ExprKind::Continue { .. }
             | ExprKind::NakedAsm(_) => {}
+        }
+    }
+}
+
+fn field_chain_expr(expr: &Expr) -> Option<(&str, Vec<&str>)> {
+    let mut fields = Vec::new();
+    let mut cur = expr;
+    while let ExprKind::Field { base, field } = &cur.kind {
+        let FieldName::Named(fname) = field else {
+            return None;
+        };
+        fields.push(fname.as_str());
+        cur = base;
+    }
+    if fields.is_empty() {
+        return None;
+    }
+    let vname = bare_ident_expr(cur)?;
+    fields.reverse();
+    Some((vname, fields))
+}
+
+fn root_var_and_first_field(expr: &Expr) -> Option<(&str, &str)> {
+    let mut cur = expr;
+    loop {
+        match &cur.kind {
+            ExprKind::Field { base, field } => {
+                if let FieldName::Named(fname) = field
+                    && let Some(vname) = bare_ident_expr(base)
+                {
+                    return Some((vname, fname.as_str()));
+                }
+                cur = base;
+            }
+            ExprKind::Index { base, .. } => cur = base,
+            ExprKind::Unary {
+                op: UnaryOp::Deref,
+                expr: inner,
+            } => cur = inner,
+            _ => return None,
         }
     }
 }

@@ -1190,14 +1190,38 @@ impl<'a> BodyChecker<'a> {
     ) -> Result<HirExpr, RustError> {
         match self.sema.types.get(ty).clone() {
             TypeKind::Struct(st) => {
-                let base_local = if let Some((bspan, hb)) = checked_base {
+                enum BaseSource {
+                    None,
+                    Place(HirExpr),
+                    Temp(LocalId, HirExpr),
+                }
+                fn is_pure_fru_place(e: &HirExpr) -> bool {
+                    match &e.kind {
+                        HirExprKind::Local(_) | HirExprKind::Global(_) => true,
+                        HirExprKind::Field { base, .. } | HirExprKind::UnionField { base, .. } => {
+                            is_pure_fru_place(base)
+                        }
+                        _ => false,
+                    }
+                }
+                let base_source = if let Some((bspan, hb)) = checked_base {
                     let hb = self.coerce_expr(hb, ty)?;
-                    let lid =
-                        self.alloc_local(String::from("__struct_base"), ty, false, false, bspan);
-                    Some((lid, hb))
+                    if is_pure_fru_place(&hb) {
+                        BaseSource::Place(hb)
+                    } else {
+                        let lid = self.alloc_local(
+                            String::from("__struct_base"),
+                            ty,
+                            false,
+                            false,
+                            bspan,
+                        );
+                        BaseSource::Temp(lid, hb)
+                    }
                 } else {
-                    None
+                    BaseSource::None
                 };
+                let has_base = !matches!(base_source, BaseSource::None);
                 let mut seen = alloc::collections::BTreeSet::new();
                 let mut stmts: Vec<HirStmt> = Vec::new();
                 let mut out_fields = Vec::with_capacity(st.fields.len());
@@ -1208,7 +1232,7 @@ impl<'a> BodyChecker<'a> {
                     {
                         seen.insert(idx);
                         let coerced = self.coerce_expr(hf, fi.ty)?;
-                        if base_local.is_some() {
+                        if has_base {
                             let flid = self.alloc_local(
                                 format!("__sf_{idx}"),
                                 fi.ty,
@@ -1247,41 +1271,44 @@ impl<'a> BodyChecker<'a> {
                     if seen.contains(&idx) {
                         continue;
                     }
-                    if let Some((blid, _)) = &base_local {
-                        out_fields.push((
-                            idx,
-                            HirExpr {
-                                kind: HirExprKind::Field {
-                                    base: Box::new(HirExpr {
-                                        kind: HirExprKind::Local(*blid),
-                                        ty,
-                                        span,
-                                    }),
-                                    field_idx: idx,
-                                    offset: fi.offset,
-                                    is_packed: st.repr.packed.is_some(),
-                                },
-                                ty: fi.ty,
-                                span,
-                            },
-                        ));
-                    } else {
-                        return Err(RustError::new(
-                            Phase::Sema,
+                    let base_expr = match &base_source {
+                        BaseSource::Place(hb) => hb.clone(),
+                        BaseSource::Temp(blid, _) => HirExpr {
+                            kind: HirExprKind::Local(*blid),
+                            ty,
                             span,
-                            format!(
-                                "missing field `{}` in initializer of `{}`",
-                                fi.name, st.name
-                            ),
-                        ));
-                    }
+                        },
+                        BaseSource::None => {
+                            return Err(RustError::new(
+                                Phase::Sema,
+                                span,
+                                format!(
+                                    "missing field `{}` in initializer of `{}`",
+                                    fi.name, st.name
+                                ),
+                            ));
+                        }
+                    };
+                    out_fields.push((
+                        idx,
+                        HirExpr {
+                            kind: HirExprKind::Field {
+                                base: Box::new(base_expr),
+                                field_idx: idx,
+                                offset: fi.offset,
+                                is_packed: st.repr.packed.is_some(),
+                            },
+                            ty: fi.ty,
+                            span,
+                        },
+                    ));
                 }
                 let init_expr = HirExpr {
                     kind: HirExprKind::StructInit { fields: out_fields },
                     ty,
                     span,
                 };
-                if let Some((blid, hb)) = base_local {
+                if let BaseSource::Temp(blid, hb) = base_source {
                     stmts.push(HirStmt::Let {
                         pat: HirPat {
                             kind: HirPatKind::Binding {
@@ -1295,6 +1322,8 @@ impl<'a> BodyChecker<'a> {
                         init: Some(hb),
                         span,
                     });
+                }
+                if !stmts.is_empty() {
                     return Ok(HirExpr {
                         kind: HirExprKind::Block {
                             label_id: None,

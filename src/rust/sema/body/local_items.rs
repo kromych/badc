@@ -231,6 +231,12 @@ impl<'a> BodyChecker<'a> {
                         break;
                     }
                 }
+                for _ in 0..8 {
+                    if !self.sema.types.recompute_all_aggregate_layouts() {
+                        break;
+                    }
+                }
+                self.sema.needs_drop_cache.clear();
                 for &(si, tid) in &reserved_structs {
                     let item = flat_items[si];
                     if let ItemKind::Struct(s) = &item.kind {

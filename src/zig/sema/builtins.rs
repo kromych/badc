@@ -959,6 +959,23 @@ impl Sema {
         }
     }
 
+    /// Names the container `expr` creates, if it is a container expression,
+    /// after the local `var` it initializes and what holds `span`.
+    pub(crate) fn name_local_container(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        span: Span,
+        expr: ExprId,
+        var: &str,
+    ) {
+        let ast = &self.files[file.0 as usize].ast;
+        if matches!(ast.expr(expr).kind, ExprKind::Container { .. }) {
+            let scope = self.scope_name(file, cid, span, false);
+            self.container_name_hint = Some((file, expr, format!("{scope}.{var}")));
+        }
+    }
+
     /// `Fn(arg,...)`, the name of a container a call of `name` in `cid` with
     /// `args` returns, when each argument has a printed form.
     pub(crate) fn fn_type_name(

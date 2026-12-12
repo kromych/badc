@@ -9028,6 +9028,10 @@ fn inner() []const u8 {
         const name = @typeName(@This());
     }.name;
 }
+fn local() []const u8 {
+    const S = struct { x: u8 };
+    return @typeName(S);
+}
 pub fn main() u8 {
     const L = union { a: u32 };
     const t = .{ .T = struct {} };
@@ -9042,6 +9046,7 @@ pub fn main() u8 {
     if (!starts(u8, @typeName(t.T), "root.main__struct_")) return 7;
     if (!starts(u8, inner(), "root.inner__struct_")) return 8;
     if (!eql(u8, @typeName(@This()), "root")) return 9;
+    if (!eql(u8, comptime local(), "root.local.S")) return 10;
     return 0;
 }
 "#,

@@ -1684,9 +1684,9 @@ impl<'a> FnAnalyzer<'a> {
                     self.report_comptime_only_var(t, at);
                 }
                 if let Some(ie) = vd.init {
-                    let scope = self.sema.scope_name(self.file, self.cid, span, false);
+                    let (file, cid) = (self.file, self.cid);
                     self.sema
-                        .name_container(self.file, ie, format!("{scope}.{}", vd.name));
+                        .name_local_container(file, cid, span, ie, &vd.name);
                 }
 
                 let comptime_init = vd.is_const

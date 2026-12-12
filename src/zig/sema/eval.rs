@@ -4141,8 +4141,7 @@ impl Sema {
                 let env = frame.env();
                 let explicit_ty = vd.ty.and_then(|e| self.eval_type_expr(file, cid, &env, e));
                 if let Some(ie) = vd.init {
-                    let scope = self.scope_name(file, cid, stmt.span, false);
-                    self.name_container(file, ie, format!("{scope}.{}", vd.name));
+                    self.name_local_container(file, cid, stmt.span, ie, &vd.name);
                 }
                 let val = if let Some(ie) = vd.init {
                     match self.eval_expr_flow(file, cid, frame, ie, explicit_ty) {

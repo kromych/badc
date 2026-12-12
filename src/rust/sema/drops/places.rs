@@ -6,7 +6,10 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec;
 use alloc::vec::Vec;
 
-use super::elaborate::{DropElaborator, DropScope, LocalDropInfo, ScopeKind};
+use super::elaborate::{
+    DropElaborator, DropScope, LocalDropInfo, PathKey, ScopeKind, build_place_expr,
+    path_starts_with,
+};
 use crate::rust::ast::UnaryOp;
 use crate::rust::diag::RustError;
 use crate::rust::hir::*;
@@ -73,7 +76,7 @@ impl<'a> DropElaborator<'a> {
     ) -> Result<HirExpr, RustError> {
         // Place borrow (`&x`, `&x.f`, `&arr[i]`, `&*p`): never moves `x`.
         if self.is_hir_place_expr(&inner) {
-            let pe = self.elaborate_place_subexprs(inner)?;
+            let pe = self.elaborate_place_subexprs_ext(inner, extend_scope)?;
             return Ok(HirExpr {
                 kind: HirExprKind::Unary {
                     op,
@@ -121,6 +124,12 @@ impl<'a> DropElaborator<'a> {
                 ty: TypeId,
                 span: Span,
             },
+            DerefBox {
+                ptr_ty: TypeId,
+                ptr_span: Span,
+                ty: TypeId,
+                span: Span,
+            },
         }
         let mut projs = Vec::new();
         let mut cur = inner;
@@ -153,6 +162,29 @@ impl<'a> DropElaborator<'a> {
                     let eidx = self.elaborate_expr(*index, None)?;
                     projs.push(Proj::Index {
                         index: eidx,
+                        ty: cur.ty,
+                        span: cur.span,
+                    });
+                    cur = *base;
+                }
+                HirExprKind::Unary {
+                    op: UnaryOp::Deref,
+                    expr: box_ptr,
+                } if matches!(
+                    &box_ptr.kind,
+                    HirExprKind::Field { base, field_idx: 0, .. }
+                        if self.sema.box_inner_ty(base.ty) == Some(cur.ty)
+                            && !self.sema.types.is_unsized(cur.ty)
+                ) =>
+                {
+                    let ptr_ty = box_ptr.ty;
+                    let ptr_span = box_ptr.span;
+                    let HirExprKind::Field { base, .. } = box_ptr.kind else {
+                        unreachable!()
+                    };
+                    projs.push(Proj::DerefBox {
+                        ptr_ty,
+                        ptr_span,
                         ty: cur.ty,
                         span: cur.span,
                     });
@@ -227,6 +259,28 @@ impl<'a> DropElaborator<'a> {
                     kind: HirExprKind::Index {
                         base: Box::new(place),
                         index: Box::new(index),
+                    },
+                    ty: pty,
+                    span: pspan,
+                },
+                Proj::DerefBox {
+                    ptr_ty,
+                    ptr_span,
+                    ty: pty,
+                    span: pspan,
+                } => HirExpr {
+                    kind: HirExprKind::Unary {
+                        op: UnaryOp::Deref,
+                        expr: Box::new(HirExpr {
+                            kind: HirExprKind::Field {
+                                base: Box::new(place),
+                                field_idx: 0,
+                                offset: 0,
+                                is_packed: false,
+                            },
+                            ty: ptr_ty,
+                            span: ptr_span,
+                        }),
                     },
                     ty: pty,
                     span: pspan,
@@ -336,8 +390,8 @@ impl<'a> DropElaborator<'a> {
             });
         }
 
-        // Case 2: field assignment `s.f = rhs` or `s.a.b = rhs` on a tracked local `s`.
-        if let Some((slid, path)) = extract_local_field_path(&lhs)
+        // Case 2: field/box-field assignment `s.f = rhs`, `s.a.b = rhs`, or `b.f = rhs` on a tracked local.
+        if let Some((slid, path)) = extract_local_place_path(self.sema, &lhs)
             && let Some(info) = self.drop_info.get(&slid).cloned()
             && let Some(df) = self.sema.get_or_create_drop_glue(lty, span)?
         {
@@ -369,35 +423,39 @@ impl<'a> DropElaborator<'a> {
                         },
                         span,
                     };
-                    stmts.push(emit_guarded_drop(*flag, drop_call, span));
+                    // Leave the whole-local flag untouched because `lhs` is overwritten next.
+                    stmts.push(HirStmt::Expr {
+                        expr: HirExpr {
+                            kind: HirExprKind::If {
+                                cond: Box::new(HirExpr {
+                                    kind: HirExprKind::Local(*flag),
+                                    ty: TY_BOOL,
+                                    span,
+                                }),
+                                then_blk: HirBlock {
+                                    stmts: vec![drop_call],
+                                    tail: None,
+                                    ty: TY_UNIT,
+                                    span,
+                                },
+                                else_expr: None,
+                            },
+                            ty: TY_UNIT,
+                            span,
+                        },
+                        span,
+                    });
                 }
                 LocalDropInfo::Fields {
                     ty: root_ty,
                     fields,
+                    box_frees,
                 } => {
                     for f in fields {
-                        if f.path.len() >= path.len()
-                            && f.path.iter().zip(path.iter()).all(|(s, &p)| s.0 == p)
-                        {
+                        if path_starts_with(&f.path, &path) {
                             let ref_ty = self.sema.types.intern_ref(true, f.ty);
                             let ptr_ty = self.sema.types.intern_ptr(true, f.ty);
-                            let mut sub_place = HirExpr {
-                                kind: HirExprKind::Local(slid),
-                                ty: *root_ty,
-                                span,
-                            };
-                            for &(fidx, foff, fpacked, fty) in &f.path {
-                                sub_place = HirExpr {
-                                    kind: HirExprKind::Field {
-                                        base: Box::new(sub_place),
-                                        field_idx: fidx,
-                                        offset: foff,
-                                        is_packed: fpacked,
-                                    },
-                                    ty: fty,
-                                    span,
-                                };
-                            }
+                            let sub_place = build_place_expr(slid, *root_ty, &f.path, span);
                             let drop_call = HirStmt::Expr {
                                 expr: HirExpr {
                                     kind: HirExprKind::CallDirect {
@@ -423,6 +481,13 @@ impl<'a> DropElaborator<'a> {
                                 span,
                             };
                             stmts.push(emit_guarded_drop(f.flag, drop_call, span));
+                        }
+                    }
+                    for bf in box_frees {
+                        if path_starts_with(&bf.path, &path)
+                            && let Some(st) = self.emit_box_free_stmt(slid, *root_ty, bf, span)
+                        {
+                            stmts.push(st);
                         }
                     }
                 }
@@ -587,6 +652,11 @@ impl<'a> DropElaborator<'a> {
             false
         };
 
+        let is_let_chain_match = self.if_cond_target_scope.is_some()
+            && arms.len() == 2
+            && matches!(arms[0].body.kind, HirExprKind::BoolLit(true))
+            && matches!(arms[1].body.kind, HirExprKind::BoolLit(false));
+
         let match_temp_idx = self.scopes.len();
         self.scopes.push(DropScope {
             kind: ScopeKind::Temp,
@@ -596,16 +666,8 @@ impl<'a> DropElaborator<'a> {
         let mut pre_stmts = Vec::new();
         let (escrut, src_place) = if self.is_hir_place_expr(&scrutinee) {
             let sp = match &scrutinee.kind {
-                HirExprKind::Local(l) => Some((*l, None)),
-                HirExprKind::Field {
-                    base, field_idx, ..
-                } if matches!(base.kind, HirExprKind::Local(_)) => {
-                    let HirExprKind::Local(l) = base.kind else {
-                        unreachable!()
-                    };
-                    Some((l, Some(*field_idx)))
-                }
-                _ => None,
+                HirExprKind::Local(l) => Some((*l, Vec::new())),
+                _ => extract_local_place_path(self.sema, &scrutinee),
             };
             (self.elaborate_place_subexprs(scrutinee)?, sp)
         } else {
@@ -616,6 +678,8 @@ impl<'a> DropElaborator<'a> {
                     .any(|a| !pat_moved_field_indices(&a.pat, &self.drop_info).is_empty());
                 let tmp_scope = if let_else_has_by_ref {
                     outer_block_scope
+                } else if is_let_chain_match && let Some(target_scope) = self.if_cond_target_scope {
+                    target_scope
                 } else {
                     match_temp_idx
                 };
@@ -641,17 +705,12 @@ impl<'a> DropElaborator<'a> {
                         ty: sty,
                         span,
                     },
-                    Some((tmp, None)),
+                    Some((tmp, Vec::new())),
                 )
             } else {
                 (es, None)
             }
         };
-
-        let is_let_chain_match = self.if_cond_target_scope.is_some()
-            && arms.len() == 2
-            && matches!(arms[0].body.kind, HirExprKind::BoolLit(true))
-            && matches!(arms[1].body.kind, HirExprKind::BoolLit(false));
 
         let mut new_arms = Vec::with_capacity(arms.len());
         for arm in arms {
@@ -665,51 +724,11 @@ impl<'a> DropElaborator<'a> {
 
             let eguard = match arm.guard {
                 Some(g) => {
-                    let gtemp = self.scopes.len();
-                    self.scopes.push(DropScope {
-                        kind: ScopeKind::Temp,
-                        locals: Vec::new(),
-                    });
+                    let prev_if_target = self.if_cond_target_scope;
+                    self.if_cond_target_scope = Some(match_temp_idx);
                     let eg = self.elaborate_expr(g, None)?;
-                    let gdrops = self.emit_scope_drops(gtemp, arm.span);
-                    self.scopes.pop();
-                    if gdrops.is_empty() {
-                        Some(eg)
-                    } else {
-                        let glid =
-                            self.alloc_local(String::from("__guard"), TY_BOOL, false, arm.span);
-                        let mut gs = vec![HirStmt::Let {
-                            pat: HirPat {
-                                kind: HirPatKind::Binding {
-                                    local: glid,
-                                    by_ref: false,
-                                    subpat: None,
-                                },
-                                ty: TY_BOOL,
-                                span: arm.span,
-                            },
-                            init: Some(eg),
-                            span: arm.span,
-                        }];
-                        gs.extend(gdrops);
-                        Some(HirExpr {
-                            kind: HirExprKind::Block {
-                                label_id: None,
-                                block: HirBlock {
-                                    stmts: gs,
-                                    tail: Some(Box::new(HirExpr {
-                                        kind: HirExprKind::Local(glid),
-                                        ty: TY_BOOL,
-                                        span: arm.span,
-                                    })),
-                                    ty: TY_BOOL,
-                                    span: arm.span,
-                                },
-                            },
-                            ty: TY_BOOL,
-                            span: arm.span,
-                        })
-                    }
+                    self.if_cond_target_scope = prev_if_target;
+                    Some(eg)
                 }
                 None => None,
             };
@@ -734,20 +753,8 @@ impl<'a> DropElaborator<'a> {
                     self.scopes[bind_scope].locals.push(lid);
                 }
             }
-            if any_drop_by_val && let Some((sl, opt_fidx)) = src_place {
-                match opt_fidx {
-                    Some(fidx) => {
-                        let cs = self.set_field_path_live_stmts(sl, &[fidx], false, arm.span);
-                        if !cs.is_empty() {
-                            arm_pre.extend(cs);
-                        } else {
-                            arm_pre.extend(self.set_local_live_stmts(sl, false, arm.span));
-                        }
-                    }
-                    None => {
-                        self.clear_moved_from_pat(sl, &moved_fields, arm.span, &mut arm_pre);
-                    }
-                }
+            if any_drop_by_val && let Some((sl, base_path)) = &src_place {
+                self.clear_moved_from_pat(*sl, base_path, &moved_fields, arm.span, &mut arm_pre);
             }
 
             let body_temp = self.scopes.len();
@@ -793,7 +800,14 @@ impl<'a> DropElaborator<'a> {
             });
         }
 
-        let match_drops = self.emit_scope_drops(match_temp_idx, span);
+        let match_drops =
+            if is_let_chain_match && let Some(target_scope) = self.if_cond_target_scope {
+                let tlocs = core::mem::take(&mut self.scopes[match_temp_idx].locals);
+                self.scopes[target_scope].locals.extend(tlocs);
+                Vec::new()
+            } else {
+                self.emit_scope_drops(match_temp_idx, span)
+            };
         self.scopes.pop();
 
         let match_expr = HirExpr {
@@ -840,8 +854,20 @@ impl<'a> DropElaborator<'a> {
                 ) || self.is_hir_place_expr(base)
             }
             HirExprKind::Unary {
-                op: UnaryOp::Deref, ..
-            } => true,
+                op: UnaryOp::Deref,
+                expr: inner,
+            } => {
+                if let HirExprKind::Field {
+                    base, field_idx: 0, ..
+                } = &inner.kind
+                    && self.sema.box_inner_ty(base.ty) == Some(e.ty)
+                    && !self.sema.types.is_unsized(e.ty)
+                {
+                    self.is_hir_place_expr(base)
+                } else {
+                    true
+                }
+            }
             _ => false,
         }
     }
@@ -975,13 +1001,33 @@ pub(super) fn pat_moved_field_indices(
     out
 }
 
-pub(super) fn collect_partial_move_locals(sema: &mut Sema, hfn: &HirFn) -> BTreeSet<LocalId> {
-    let mut out = BTreeSet::new();
+pub(super) fn collect_partial_move_locals(
+    sema: &mut Sema,
+    hfn: &HirFn,
+) -> BTreeMap<LocalId, BTreeSet<Vec<PathKey>>> {
+    let mut out = BTreeMap::new();
     scan_block_partial_moves(sema, &hfn.body, &mut out);
     out
 }
 
-fn scan_block_partial_moves(sema: &mut Sema, blk: &HirBlock, out: &mut BTreeSet<LocalId>) {
+fn record_partial_place(
+    out: &mut BTreeMap<LocalId, BTreeSet<Vec<PathKey>>>,
+    lid: LocalId,
+    path: &[PathKey],
+) {
+    let entry = out.entry(lid).or_default();
+    for (i, &step) in path.iter().enumerate() {
+        if step == PathKey::DerefBox {
+            entry.insert(path[..i].to_vec());
+        }
+    }
+}
+
+fn scan_block_partial_moves(
+    sema: &mut Sema,
+    blk: &HirBlock,
+    out: &mut BTreeMap<LocalId, BTreeSet<Vec<PathKey>>>,
+) {
     for st in &blk.stmts {
         match st {
             HirStmt::Let { pat, init, .. } => {
@@ -992,7 +1038,14 @@ fn scan_block_partial_moves(sema: &mut Sema, blk: &HirBlock, out: &mut BTreeSet<
                             HirPatKind::Struct { .. } | HirPatKind::Tuple { .. }
                         )
                     {
-                        out.insert(lid);
+                        out.entry(lid).or_default();
+                    } else if !matches!(
+                        pat.kind,
+                        HirPatKind::Binding { subpat: None, .. } | HirPatKind::Wildcard
+                    ) && let Some((lid, path)) = extract_local_place_path(sema, ie)
+                        && sema.type_needs_drop(ie.ty)
+                    {
+                        record_partial_place(out, lid, &path);
                     }
                     scan_expr_partial_moves(sema, ie, false, out);
                 }
@@ -1005,15 +1058,41 @@ fn scan_block_partial_moves(sema: &mut Sema, blk: &HirBlock, out: &mut BTreeSet<
     }
 }
 
-pub(super) fn extract_local_field_path(expr: &HirExpr) -> Option<(LocalId, Vec<usize>)> {
+pub(super) fn extract_local_place_path(
+    sema: &Sema,
+    expr: &HirExpr,
+) -> Option<(LocalId, Vec<PathKey>)> {
     let mut rev = Vec::new();
     let mut cur = expr;
-    while let HirExprKind::Field {
-        base, field_idx, ..
-    } = &cur.kind
-    {
-        rev.push(*field_idx);
-        cur = base;
+    loop {
+        match &cur.kind {
+            HirExprKind::Field {
+                base, field_idx, ..
+            } => {
+                if sema.box_inner_ty(base.ty).is_some() {
+                    break;
+                }
+                rev.push(PathKey::Field(*field_idx));
+                cur = base;
+            }
+            HirExprKind::Unary {
+                op: UnaryOp::Deref,
+                expr: inner,
+            } => {
+                if let HirExprKind::Field {
+                    base, field_idx: 0, ..
+                } = &inner.kind
+                    && sema.box_inner_ty(base.ty) == Some(cur.ty)
+                    && !sema.types.is_unsized(cur.ty)
+                {
+                    rev.push(PathKey::DerefBox);
+                    cur = base;
+                } else {
+                    break;
+                }
+            }
+            _ => break,
+        }
     }
     if rev.is_empty() {
         return None;
@@ -1030,15 +1109,15 @@ fn scan_expr_partial_moves(
     sema: &mut Sema,
     expr: &HirExpr,
     in_borrow: bool,
-    out: &mut BTreeSet<LocalId>,
+    out: &mut BTreeMap<LocalId, BTreeSet<Vec<PathKey>>>,
 ) {
     match &expr.kind {
         HirExprKind::Field { base, .. } => {
             if !in_borrow
-                && let Some((lid, _)) = extract_local_field_path(expr)
+                && let Some((lid, path)) = extract_local_place_path(sema, expr)
                 && sema.type_needs_drop(expr.ty)
             {
-                out.insert(lid);
+                record_partial_place(out, lid, &path);
             }
             scan_expr_partial_moves(sema, base, in_borrow, out);
         }
@@ -1046,6 +1125,10 @@ fn scan_expr_partial_moves(
             op: UnaryOp::AddrOf | UnaryOp::AddrOfMut,
             expr: inner,
         } => scan_expr_partial_moves(sema, inner, true, out),
+        HirExprKind::Unary {
+            op: UnaryOp::Deref,
+            expr: inner,
+        } => scan_expr_partial_moves(sema, inner, in_borrow, out),
         HirExprKind::Unary { expr: inner, .. }
         | HirExprKind::Cast { expr: inner }
         | HirExprKind::UnsizeToDyn { expr: inner, .. }
@@ -1076,15 +1159,19 @@ fn scan_expr_partial_moves(
             }
         }
         HirExprKind::Match { scrutinee, arms } => {
-            if let HirExprKind::Local(lid) = scrutinee.kind
-                && arms.iter().any(|a| {
+            if let HirExprKind::Local(lid) = scrutinee.kind {
+                if arms.iter().any(|a| {
                     matches!(
                         a.pat.kind,
                         HirPatKind::Struct { .. } | HirPatKind::Tuple { .. }
                     )
-                })
+                }) {
+                    out.entry(lid).or_default();
+                }
+            } else if let Some((lid, path)) = extract_local_place_path(sema, scrutinee)
+                && sema.type_needs_drop(scrutinee.ty)
             {
-                out.insert(lid);
+                record_partial_place(out, lid, &path);
             }
             scan_expr_partial_moves(sema, scrutinee, false, out);
             for a in arms {

@@ -509,20 +509,43 @@ impl<'a> Parser<'a> {
                 let raw_ty = raw_ty?;
                 let end = raw_ty.span;
                 if param_enabled {
-                    let ty = desugar_arg_impl_trait(raw_ty, &mut generics, &mut impl_param_idx);
-                    params.push(FnParam::Typed {
-                        pat: Pat {
-                            kind: PatKind::Ident {
-                                is_mut,
-                                by_ref: false,
-                                name: String::from("self"),
-                                subpat: None,
+                    let is_self_path = |t: &TypeExpr| {
+                        matches!(
+                            &t.kind,
+                            TypeExprKind::Path { segs, args }
+                                if segs.len() == 1 && segs[0] == "Self" && args.is_empty()
+                        )
+                    };
+                    if is_self_path(&raw_ty) {
+                        params.push(FnParam::SelfParam {
+                            is_ref: false,
+                            is_mut,
+                            span: pspan.merge(end),
+                        });
+                    } else if let TypeExprKind::Ref { mutable, inner } = &raw_ty.kind
+                        && is_self_path(inner)
+                    {
+                        params.push(FnParam::SelfParam {
+                            is_ref: true,
+                            is_mut: *mutable,
+                            span: pspan.merge(end),
+                        });
+                    } else {
+                        let ty = desugar_arg_impl_trait(raw_ty, &mut generics, &mut impl_param_idx);
+                        params.push(FnParam::Typed {
+                            pat: Pat {
+                                kind: PatKind::Ident {
+                                    is_mut,
+                                    by_ref: false,
+                                    name: String::from("self"),
+                                    subpat: None,
+                                },
+                                span: pspan.merge(sp),
                             },
-                            span: pspan.merge(sp),
-                        },
-                        ty,
-                        span: pspan.merge(end),
-                    });
+                            ty,
+                            span: pspan.merge(end),
+                        });
+                    }
                 }
             } else {
                 let pat = self.parse_pat();
@@ -1733,8 +1756,98 @@ impl<'a> Parser<'a> {
                     return true;
                 }
                 let local_name = alias.as_deref().unwrap_or(trimmed.last().unwrap().as_str());
+                let orig_name = trimmed.last().unwrap().as_str();
                 if let Some(mut def) = self.lookup_macro_path(&full) {
                     def.name = String::from(local_name);
+                    self.define_macro(def.clone());
+                    if is_pub {
+                        self.exported_macros.insert(def.name.clone(), def);
+                    }
+                    true
+                } else if alias.is_some()
+                    && Self::is_builtin_macro_path(trimmed)
+                    && matches!(
+                        orig_name,
+                        "is_aarch64_feature_detected"
+                            | "is_x86_feature_detected"
+                            | "cfg"
+                            | "concat"
+                            | "stringify"
+                            | "env"
+                            | "option_env"
+                            | "include_str"
+                            | "include_bytes"
+                            | "file"
+                            | "line"
+                            | "column"
+                            | "module_path"
+                            | "compile_error"
+                            | "format_args"
+                            | "format"
+                            | "print"
+                            | "println"
+                            | "eprint"
+                            | "eprintln"
+                            | "write"
+                            | "writeln"
+                            | "panic"
+                            | "assert"
+                            | "assert_eq"
+                            | "assert_ne"
+                            | "debug_assert"
+                            | "debug_assert_eq"
+                            | "debug_assert_ne"
+                            | "unreachable"
+                            | "unimplemented"
+                            | "todo"
+                            | "matches"
+                            | "vec"
+                            | "dbg"
+                            | "cfg_select"
+                    )
+                {
+                    use crate::rust::macros::{
+                        FragSpec, MacroDef, MacroRule, MatcherItem, RepKind, TemplateItem,
+                    };
+                    use crate::rust::token::Token;
+                    let sp = Span::DUMMY;
+                    let def = MacroDef {
+                        name: String::from(local_name),
+                        origin_crate: None,
+                        local_inner_macros: false,
+                        rules: alloc::vec![MacroRule {
+                            matcher: alloc::vec![MatcherItem::Repeat {
+                                items: alloc::vec![MatcherItem::MetaVar {
+                                    name: String::from("__t"),
+                                    frag: FragSpec::Tt,
+                                }],
+                                sep: None,
+                                kind: RepKind::ZeroOrMore,
+                            }],
+                            template: alloc::vec![
+                                TemplateItem::Token(Token::new(
+                                    TokenKind::Ident(String::from(orig_name)),
+                                    sp,
+                                )),
+                                TemplateItem::Token(Token::new(TokenKind::Bang, sp)),
+                                TemplateItem::Group(
+                                    Delim::Paren,
+                                    sp,
+                                    alloc::vec![TemplateItem::Repeat {
+                                        items: alloc::vec![TemplateItem::MetaVar(
+                                            String::from("__t"),
+                                            TokenKind::Ident(String::from("__t")),
+                                            sp,
+                                        )],
+                                        sep: None,
+                                        kind: RepKind::ZeroOrMore,
+                                        span: sp,
+                                    }],
+                                ),
+                            ],
+                        }],
+                        span: sp,
+                    };
                     self.define_macro(def.clone());
                     if is_pub {
                         self.exported_macros.insert(def.name.clone(), def);

@@ -33,6 +33,7 @@ pub(super) struct CapturedEnv {
     pub env_ty: TypeId,
     pub env_by_val: bool,
     pub vars: BTreeMap<String, CapturedVar>,
+    pub field_vars: BTreeMap<(String, String), CapturedVar>,
 }
 
 impl<'a> BodyChecker<'a> {
@@ -130,6 +131,70 @@ impl<'a> BodyChecker<'a> {
         }
     }
 
+    pub(super) fn emit_captured_field_access(
+        &mut self,
+        var: &str,
+        field_name: &str,
+        span: Span,
+    ) -> Option<HirExpr> {
+        let (env_local, env_ty, env_by_val, cv) = {
+            let ce = self.captured_env.as_ref()?;
+            let cv = ce
+                .field_vars
+                .get(&(String::from(var), String::from(field_name)))?
+                .clone();
+            (ce.env_local, ce.env_ty, ce.env_by_val, cv)
+        };
+        let env_base = if env_by_val {
+            HirExpr {
+                kind: HirExprKind::Local(env_local),
+                ty: env_ty,
+                span,
+            }
+        } else {
+            let env_ptr_ty = self.sema.types.intern_ref(true, env_ty);
+            HirExpr {
+                kind: HirExprKind::Unary {
+                    op: UnaryOp::Deref,
+                    expr: Box::new(HirExpr {
+                        kind: HirExprKind::Local(env_local),
+                        ty: env_ptr_ty,
+                        span,
+                    }),
+                },
+                ty: env_ty,
+                span,
+            }
+        };
+        let field_ty = if cv.by_ref {
+            self.sema.types.intern_ref(cv.ref_mut, cv.inner_ty)
+        } else {
+            cv.inner_ty
+        };
+        let field_expr = HirExpr {
+            kind: HirExprKind::Field {
+                base: Box::new(env_base),
+                field_idx: cv.field_idx,
+                offset: cv.field_offset,
+                is_packed: false,
+            },
+            ty: field_ty,
+            span,
+        };
+        if cv.by_ref {
+            Some(HirExpr {
+                kind: HirExprKind::Unary {
+                    op: UnaryOp::Deref,
+                    expr: Box::new(field_expr),
+                },
+                ty: cv.inner_ty,
+                span,
+            })
+        } else {
+            Some(field_expr)
+        }
+    }
+
     /// Type-check and lower a closure literal (`[move] |params| [-> ret] body`).
     pub(super) fn check_closure_expr(
         &mut self,
@@ -160,6 +225,7 @@ impl<'a> BodyChecker<'a> {
 
         // 2. Resolve each closure parameter's concrete type.
         let mut param_tys = Vec::with_capacity(params.len());
+        let param_hint_mark = self.hint_env.len();
         for (i, cp) in params.iter().enumerate() {
             let pty = if let Some(te) = &cp.ty
                 && !matches!(te.kind, TypeExprKind::Infer)
@@ -172,20 +238,55 @@ impl<'a> BodyChecker<'a> {
                     self.sema.resolve_type(te, self.mod_id, self.self_ty)?
                 }
             } else if let Some(&et) = exp_params.get(i) {
-                et
+                if self.expected_closure_sig.is_some()
+                    && (et == TY_I32 || et == TY_F64)
+                    && let PatKind::Ident { name, .. } = &cp.pat.kind
+                    && let Some(body_hint) = self.scan_expr_for_var_hint(name, body)
+                    && ((et == TY_I32 && self.sema.types.is_int(body_hint))
+                        || (et == TY_F64 && self.sema.types.is_float(body_hint)))
+                {
+                    body_hint
+                } else {
+                    et
+                }
             } else if let PatKind::Ident { name, .. } = &cp.pat.kind
                 && let Some(inferred) = self.scan_expr_for_var_hint(name, body)
             {
                 inferred
+            } else if let PatKind::Tuple {
+                elems: pelems,
+                rest_pos: None,
+            } = &cp.pat.kind
+                && !pelems.is_empty()
+                && let Some(tup_ty) = {
+                    let mut etys = Vec::with_capacity(pelems.len());
+                    let mut ok = true;
+                    for ep in pelems {
+                        if let PatKind::Ident { name, .. } = &ep.kind
+                            && let Some(et) = self.scan_expr_for_var_hint(name, body)
+                        {
+                            etys.push(et);
+                        } else {
+                            ok = false;
+                            break;
+                        }
+                    }
+                    ok.then(|| self.sema.types.intern_tuple(etys))
+                }
+            {
+                tup_ty
             } else {
+                self.hint_env.truncate(param_hint_mark);
                 return Err(RustError::new(
                     Phase::Sema,
                     cp.span,
                     "type annotation needed for closure parameter",
                 ));
             };
+            self.push_pat_hint_bindings(&cp.pat, pty, "");
             param_tys.push(pty);
         }
+        self.hint_env.truncate(param_hint_mark);
 
         let explicit_ret = match ret {
             Some(r) if !matches!(r.kind, TypeExprKind::Infer) => {
@@ -208,20 +309,104 @@ impl<'a> BodyChecker<'a> {
         self.scan_value_expr_captures(body, &mut bound, &mut raw_captures, &mut cap_indices);
 
         // 4. Synthesize the anonymous closure environment struct type.
+        // RFC 2229 disjoint field captures: if a captured non-Drop struct variable is only
+        // read via direct named field projections (`f.mnemonic`), capture only those fields.
+        let mut whole_uses: BTreeSet<String> = BTreeSet::new();
+        let mut field_uses: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        {
+            let mut fbound: Vec<BTreeSet<String>> = vec![BTreeSet::new()];
+            for cp in params {
+                collect_pat_bindings(&cp.pat, fbound.last_mut().unwrap());
+            }
+            collect_field_capture_uses(body, &mut fbound, &mut whole_uses, &mut field_uses);
+        }
+
+        struct CapEntry {
+            env_field: String,
+            var_name: String,
+            src_field: Option<(String, usize, u64)>,
+            inner_ty: TypeId,
+            by_ref: bool,
+            ref_mut: bool,
+        }
+
         let closure_num = self.sema.closures.len();
         let env_name = format!("__closure_{closure_num}");
         let mut field_specs: Vec<(String, TypeId)> = Vec::with_capacity(raw_captures.len());
-        let mut capture_entries: Vec<(String, TypeId, bool, bool)> =
-            Vec::with_capacity(raw_captures.len());
+        let mut capture_entries: Vec<CapEntry> = Vec::with_capacity(raw_captures.len());
         let mut consumes_env = false;
 
         for (cname, cap_mode) in &raw_captures {
             let inner_ty = self.capturable_var_ty(cname).unwrap_or(TY_UNIT);
+            if *cap_mode == 0
+                && !whole_uses.contains(cname)
+                && let Some(fnames) = field_uses.get(cname)
+                && !fnames.is_empty()
+                && (!is_move || !self.sema.type_needs_drop(inner_ty))
+                && let TypeKind::Struct(st) = self.sema.types.get(inner_ty).clone()
+                && st.repr.packed.is_none()
+            {
+                let mut resolved_fields = Vec::with_capacity(fnames.len());
+                let mut all_ok = true;
+                for fname in fnames {
+                    if let Some((fi_idx, fi)) =
+                        st.fields.iter().enumerate().find(|(_, f)| f.name == *fname)
+                    {
+                        resolved_fields.push((fname.clone(), fi_idx, fi.offset, fi.ty));
+                    } else {
+                        all_ok = false;
+                        break;
+                    }
+                }
+                if all_ok {
+                    for (fname, fi_idx, fi_off, fi_ty) in resolved_fields {
+                        let env_field = format!("__fcap_{}_{}", field_specs.len(), fname);
+                        let copy_ref = matches!(
+                            self.sema.types.get(fi_ty),
+                            TypeKind::Ref { mutable: false, .. }
+                        );
+                        let (by_ref, ref_mut, field_ty) = if is_move || copy_ref {
+                            (false, false, fi_ty)
+                        } else {
+                            let rty = self.sema.types.intern_ref(false, fi_ty);
+                            (true, false, rty)
+                        };
+                        field_specs.push((env_field.clone(), field_ty));
+                        capture_entries.push(CapEntry {
+                            env_field,
+                            var_name: cname.clone(),
+                            src_field: Some((fname, fi_idx, fi_off)),
+                            inner_ty: fi_ty,
+                            by_ref,
+                            ref_mut,
+                        });
+                    }
+                    continue;
+                }
+            }
             let consumed_drop = *cap_mode == 2 && self.sema.type_needs_drop(inner_ty);
             if consumed_drop {
                 consumes_env = true;
             }
-            let must_move = is_move || consumed_drop;
+            let is_mut_binding = if let Some((lid, _)) = self.lookup_local(cname) {
+                self.locals[lid.0 as usize].is_mut
+            } else if let Some(ref env) = self.captured_env {
+                env.vars
+                    .get(cname)
+                    .is_some_and(|cv| cv.by_ref && cv.ref_mut)
+            } else {
+                false
+            };
+            // Capture immutable `&T` / non-`mut`-binding `&mut T` references by value
+            // (reborrow copy) rather than taking the address of the local reference slot,
+            // preventing dangling stack pointers in escaping closures (e.g. `-> impl Iterator`).
+            let copy_ref = !is_mut_binding
+                && match self.sema.types.get(inner_ty) {
+                    TypeKind::Ref { mutable: false, .. } => *cap_mode == 0,
+                    TypeKind::Ref { mutable: true, .. } => *cap_mode <= 1,
+                    _ => false,
+                };
+            let must_move = is_move || consumed_drop || copy_ref;
             let (by_ref, ref_mut, field_ty) = if must_move {
                 (false, false, inner_ty)
             } else {
@@ -230,7 +415,14 @@ impl<'a> BodyChecker<'a> {
                 (true, rmut, rty)
             };
             field_specs.push((cname.clone(), field_ty));
-            capture_entries.push((cname.clone(), inner_ty, by_ref, ref_mut));
+            capture_entries.push(CapEntry {
+                env_field: cname.clone(),
+                var_name: cname.clone(),
+                src_field: None,
+                inner_ty,
+                by_ref,
+                ref_mut,
+            });
         }
 
         let (sfields, ssize, salign) = self.sema.types.layout_fields(&field_specs, Repr::default());
@@ -247,17 +439,20 @@ impl<'a> BodyChecker<'a> {
         // 5. Build the closure body's `BodyChecker` and type-check the body.
         let is_non_capturing = capture_entries.is_empty();
         let mut cap_map = BTreeMap::new();
-        for (idx, (cname, inner_ty, by_ref, ref_mut)) in capture_entries.iter().enumerate() {
-            cap_map.insert(
-                cname.clone(),
-                CapturedVar {
-                    field_idx: idx,
-                    field_offset: sfields[idx].offset,
-                    inner_ty: *inner_ty,
-                    by_ref: *by_ref,
-                    ref_mut: *ref_mut,
-                },
-            );
+        let mut field_cap_map = BTreeMap::new();
+        for (idx, cap) in capture_entries.iter().enumerate() {
+            let cv = CapturedVar {
+                field_idx: idx,
+                field_offset: sfields[idx].offset,
+                inner_ty: cap.inner_ty,
+                by_ref: cap.by_ref,
+                ref_mut: cap.ref_mut,
+            };
+            if let Some((ref fname, _, _)) = cap.src_field {
+                field_cap_map.insert((cap.var_name.clone(), fname.clone()), cv);
+            } else {
+                cap_map.insert(cap.var_name.clone(), cv);
+            }
         }
 
         let closure_partial_ret = if explicit_ret.is_none()
@@ -281,8 +476,10 @@ impl<'a> BodyChecker<'a> {
             provisional_result_ok: None,
             partial_rpit_ret: closure_partial_ret,
             rpit_sig: None,
+            rpit_iter_item: None,
             expected_closure_sig: None,
             expected_closure_partial_ret: None,
+            expected_partial_ty: None,
             pending_arg0_hint: None,
             try_ok_hint: None,
             param_into_hints: self.param_into_hints.clone(),
@@ -323,6 +520,7 @@ impl<'a> BodyChecker<'a> {
                 env_ty,
                 env_by_val: consumes_env,
                 vars: cap_map,
+                field_vars: field_cap_map,
             });
         }
 
@@ -522,9 +720,41 @@ impl<'a> BodyChecker<'a> {
                         collect_return_exprs(t, out);
                     }
                 }
+                fn collect_tail_leaves<'b>(e: &'b Expr, out: &mut Vec<&'b Expr>) {
+                    match &e.kind {
+                        ExprKind::Block { block, .. } => {
+                            if let Some(t) = block.tail.as_deref() {
+                                collect_tail_leaves(t, out);
+                            }
+                        }
+                        ExprKind::Match { arms, .. } => {
+                            for a in arms {
+                                collect_tail_leaves(&a.body, out);
+                            }
+                        }
+                        ExprKind::If {
+                            then_blk,
+                            else_expr,
+                            ..
+                        }
+                        | ExprKind::IfLet {
+                            then_blk,
+                            else_expr,
+                            ..
+                        } => {
+                            if let Some(t) = then_blk.tail.as_deref() {
+                                collect_tail_leaves(t, out);
+                            }
+                            if let Some(ee) = else_expr.as_deref() {
+                                collect_tail_leaves(ee, out);
+                            }
+                        }
+                        _ => out.push(e),
+                    }
+                }
                 let mut ret_exprs = Vec::new();
                 collect_block_returns(block, &mut ret_exprs);
-                ret_exprs.push(tail);
+                collect_tail_leaves(tail, &mut ret_exprs);
                 let mut ok_ty: Option<TypeId> = None;
                 let mut err_ty: Option<TypeId> = None;
                 for re in &ret_exprs {
@@ -569,7 +799,77 @@ impl<'a> BodyChecker<'a> {
                     if let Some(ot) = ok_ty {
                         inner_bc.provisional_result_ok = Some(ot);
                     }
-                    None
+                    let tup_arity = ret_exprs.iter().find_map(|re| match &re.kind {
+                        ExprKind::Tuple(es) if !es.is_empty() => Some(es.len()),
+                        _ => None,
+                    });
+                    if let Some(k) = tup_arity {
+                        let mut slot_ty: Vec<Option<TypeId>> = vec![None; k];
+                        let mut slot_ok: Vec<Option<TypeId>> = vec![None; k];
+                        let mut slot_err: Vec<Option<TypeId>> = vec![None; k];
+                        for re in &ret_exprs {
+                            let ExprKind::Tuple(es) = &re.kind else {
+                                continue;
+                            };
+                            if es.len() != k {
+                                continue;
+                            }
+                            for (j, ej) in es.iter().enumerate() {
+                                if let ExprKind::Call { callee, args } = &ej.kind
+                                    && args.len() == 1
+                                    && let ExprKind::Path {
+                                        segs,
+                                        parent_ty_args,
+                                        ty_args,
+                                    } = &callee.kind
+                                    && parent_ty_args.is_empty()
+                                    && ty_args.is_empty()
+                                {
+                                    match segs.last().map(String::as_str) {
+                                        Some("Ok") if slot_ok[j].is_none() => {
+                                            slot_ok[j] = inner_bc.quick_infer_expr_ty(&args[0]);
+                                            continue;
+                                        }
+                                        Some("Err") if slot_err[j].is_none() => {
+                                            slot_err[j] = inner_bc.quick_infer_expr_ty(&args[0]);
+                                            continue;
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                                if slot_ty[j].is_none()
+                                    && let Some(t) = inner_bc.quick_infer_expr_ty(ej)
+                                {
+                                    slot_ty[j] = Some(t);
+                                }
+                            }
+                        }
+                        if let Some(res_gid) = inner_bc.sema.core_result_gid() {
+                            for j in 0..k {
+                                if slot_ty[j].is_none()
+                                    && let (Some(ot), Some(et)) = (slot_ok[j], slot_err[j])
+                                    && let Ok(rt) = inner_bc.sema.instantiate_generic_type_mono(
+                                        res_gid,
+                                        vec![
+                                            super::generics::MonoArg::Type(ot),
+                                            super::generics::MonoArg::Type(et),
+                                        ],
+                                        tail.span,
+                                    )
+                                {
+                                    slot_ty[j] = Some(rt);
+                                }
+                            }
+                        }
+                        if slot_ty.iter().all(Option::is_some) {
+                            let elems: Vec<TypeId> = slot_ty.into_iter().flatten().collect();
+                            Some(inner_bc.sema.types.intern_tuple(elems))
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
                 }
             });
             inner_bc.hint_env.truncate(mark);
@@ -827,15 +1127,19 @@ impl<'a> BodyChecker<'a> {
             },
         );
         // Closures without `&mut` captures automatically implement `Clone`.
-        if !capture_entries
-            .iter()
-            .any(|(_, _, by_ref, ref_mut)| *by_ref && *ref_mut)
-            && let Some(core_mod) = self.sema.core_mod_id
+        if !capture_entries.iter().any(|cap| {
+            (cap.by_ref && cap.ref_mut)
+                || matches!(
+                    self.sema.types.get(cap.inner_ty),
+                    TypeKind::Ref { mutable: true, .. }
+                )
+        }) && let Some(core_mod) = self.sema.core_mod_id
             && let Some(clone_tid) = self.sema.core_trait_id("clone", "Clone")
         {
             let clone_fields: Vec<(String, Expr)> = capture_entries
                 .iter()
-                .map(|(cname, _, _, _)| {
+                .map(|cap| {
+                    let cname = &cap.env_field;
                     let field_expr = Expr {
                         kind: ExprKind::Field {
                             base: Box::new(Expr {
@@ -954,15 +1258,29 @@ impl<'a> BodyChecker<'a> {
 
         // 7. Construct the capture environment struct at the closure literal site.
         let mut init_fields = Vec::with_capacity(capture_entries.len());
-        for (idx, (cname, _inner_ty, by_ref, ref_mut)) in capture_entries.iter().enumerate() {
-            let access = self
-                .emit_var_access(cname, span)
+        for (idx, cap) in capture_entries.iter().enumerate() {
+            let base_access = self
+                .emit_var_access(&cap.var_name, span)
                 .expect("captured variable must exist");
-            let val = if *by_ref {
-                let rty = self.sema.types.intern_ref(*ref_mut, access.ty);
+            let access = if let Some((_, fi_idx, fi_off)) = cap.src_field {
+                HirExpr {
+                    kind: HirExprKind::Field {
+                        base: Box::new(base_access),
+                        field_idx: fi_idx,
+                        offset: fi_off,
+                        is_packed: false,
+                    },
+                    ty: cap.inner_ty,
+                    span,
+                }
+            } else {
+                base_access
+            };
+            let val = if cap.by_ref {
+                let rty = self.sema.types.intern_ref(cap.ref_mut, access.ty);
                 HirExpr {
                     kind: HirExprKind::Unary {
-                        op: if *ref_mut {
+                        op: if cap.ref_mut {
                             UnaryOp::AddrOfMut
                         } else {
                             UnaryOp::AddrOf
@@ -1631,7 +1949,8 @@ impl<'a> BodyChecker<'a> {
             | ExprKind::ByteStrLit(_)
             | ExprKind::CStrLit(_)
             | ExprKind::OffsetOf { .. }
-            | ExprKind::Continue { .. } => {}
+            | ExprKind::Continue { .. }
+            | ExprKind::NakedAsm(_) => {}
         }
     }
 }
@@ -1788,16 +2107,23 @@ fn patch_provisional_try_returns(expr: &mut HirExpr, ret_ty: TypeId, types: &Typ
                     *variant_idx = ni;
                     *discriminant = nv.discriminant;
                     v.ty = ret_ty;
-                } else if fields.len() == 1
-                    && let Some((ei, ev)) = ret_et
+                } else if fields.len() == 1 {
+                    let is_ok_orig = matches!(
+                        types.get(v.ty),
+                        TypeKind::Enum(orig_et)
+                            if orig_et.variants.get(*variant_idx).is_some_and(|ov| ov.name == "Ok")
+                    );
+                    let target_vname = if is_ok_orig { "Ok" } else { "Err" };
+                    if let Some((vi, vv)) = ret_et
                         .variants
                         .iter()
                         .enumerate()
-                        .find(|(_, var)| var.name == "Err" && var.fields.len() == 1)
-                {
-                    *variant_idx = ei;
-                    *discriminant = ev.discriminant;
-                    v.ty = ret_ty;
+                        .find(|(_, var)| var.name == target_vname && var.fields.len() == 1)
+                    {
+                        *variant_idx = vi;
+                        *discriminant = vv.discriminant;
+                        v.ty = ret_ty;
+                    }
                 }
             }
         }
@@ -1897,4 +2223,245 @@ fn patch_provisional_try_returns(expr: &mut HirExpr, ret_ty: TypeId, types: &Typ
         }
         _ => {}
     }
+}
+
+fn collect_field_capture_uses(
+    expr: &Expr,
+    bound: &mut Vec<BTreeSet<String>>,
+    whole: &mut BTreeSet<String>,
+    fields: &mut BTreeMap<String, Vec<String>>,
+) {
+    let is_bound = |name: &str, b: &[BTreeSet<String>]| b.iter().any(|s| s.contains(name));
+    match &expr.kind {
+        ExprKind::Path {
+            segs,
+            parent_ty_args,
+            ty_args,
+        } => {
+            if segs.len() == 1
+                && parent_ty_args.is_empty()
+                && ty_args.is_empty()
+                && !is_bound(&segs[0], bound)
+            {
+                whole.insert(segs[0].clone());
+            }
+        }
+        ExprKind::Field { base, field } => {
+            if let FieldName::Named(fname) = field
+                && let ExprKind::Path {
+                    segs,
+                    parent_ty_args,
+                    ty_args,
+                } = &base.kind
+                && segs.len() == 1
+                && parent_ty_args.is_empty()
+                && ty_args.is_empty()
+                && !is_bound(&segs[0], bound)
+            {
+                let entry = fields.entry(segs[0].clone()).or_default();
+                if !entry.contains(fname) {
+                    entry.push(fname.clone());
+                }
+                return;
+            }
+            collect_field_capture_uses(base, bound, whole, fields);
+        }
+        ExprKind::Block { block, .. } | ExprKind::Loop { body: block, .. } => {
+            collect_block_field_capture_uses(block, bound, whole, fields);
+        }
+        ExprKind::If {
+            cond,
+            then_blk,
+            else_expr,
+        } => {
+            collect_field_capture_uses(cond, bound, whole, fields);
+            collect_block_field_capture_uses(then_blk, bound, whole, fields);
+            if let Some(ee) = else_expr {
+                collect_field_capture_uses(ee, bound, whole, fields);
+            }
+        }
+        ExprKind::IfLet {
+            pat,
+            scrutinee,
+            then_blk,
+            else_expr,
+        } => {
+            collect_field_capture_uses(scrutinee, bound, whole, fields);
+            bound.push(BTreeSet::new());
+            collect_pat_bindings(pat, bound.last_mut().unwrap());
+            collect_block_field_capture_uses(then_blk, bound, whole, fields);
+            bound.pop();
+            if let Some(ee) = else_expr {
+                collect_field_capture_uses(ee, bound, whole, fields);
+            }
+        }
+        ExprKind::Let { pat, scrutinee } => {
+            collect_field_capture_uses(scrutinee, bound, whole, fields);
+            if let Some(top) = bound.last_mut() {
+                collect_pat_bindings(pat, top);
+            }
+        }
+        ExprKind::While { cond, body, .. } => {
+            collect_field_capture_uses(cond, bound, whole, fields);
+            collect_block_field_capture_uses(body, bound, whole, fields);
+        }
+        ExprKind::WhileLet {
+            pat,
+            scrutinee,
+            body,
+            ..
+        } => {
+            collect_field_capture_uses(scrutinee, bound, whole, fields);
+            bound.push(BTreeSet::new());
+            collect_pat_bindings(pat, bound.last_mut().unwrap());
+            collect_block_field_capture_uses(body, bound, whole, fields);
+            bound.pop();
+        }
+        ExprKind::For {
+            pat, iter, body, ..
+        } => {
+            collect_field_capture_uses(iter, bound, whole, fields);
+            bound.push(BTreeSet::new());
+            collect_pat_bindings(pat, bound.last_mut().unwrap());
+            collect_block_field_capture_uses(body, bound, whole, fields);
+            bound.pop();
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            collect_field_capture_uses(scrutinee, bound, whole, fields);
+            for arm in arms {
+                bound.push(BTreeSet::new());
+                collect_pat_bindings(&arm.pat, bound.last_mut().unwrap());
+                if let Some(g) = &arm.guard {
+                    collect_field_capture_uses(g, bound, whole, fields);
+                }
+                collect_field_capture_uses(&arm.body, bound, whole, fields);
+                bound.pop();
+            }
+        }
+        ExprKind::Break { value: Some(v), .. } | ExprKind::Return { value: Some(v) } => {
+            collect_field_capture_uses(v, bound, whole, fields);
+        }
+        ExprKind::Unary { expr: inner, .. }
+        | ExprKind::Cast { expr: inner, .. }
+        | ExprKind::Try(inner) => {
+            collect_field_capture_uses(inner, bound, whole, fields);
+        }
+        ExprKind::Binary { lhs, rhs, .. }
+        | ExprKind::Assign { lhs, rhs }
+        | ExprKind::CompoundAssign { lhs, rhs, .. } => {
+            collect_field_capture_uses(lhs, bound, whole, fields);
+            collect_field_capture_uses(rhs, bound, whole, fields);
+        }
+        ExprKind::Call { callee, args } => {
+            collect_field_capture_uses(callee, bound, whole, fields);
+            for a in args {
+                collect_field_capture_uses(a, bound, whole, fields);
+            }
+        }
+        ExprKind::MethodCall { receiver, args, .. } => {
+            collect_field_capture_uses(receiver, bound, whole, fields);
+            for a in args {
+                collect_field_capture_uses(a, bound, whole, fields);
+            }
+        }
+        ExprKind::Index { base, index } => {
+            collect_field_capture_uses(base, bound, whole, fields);
+            collect_field_capture_uses(index, bound, whole, fields);
+        }
+        ExprKind::Tuple(es) | ExprKind::Array(es) => {
+            for e in es {
+                collect_field_capture_uses(e, bound, whole, fields);
+            }
+        }
+        ExprKind::ArrayRepeat { value, count } => {
+            collect_field_capture_uses(value, bound, whole, fields);
+            collect_field_capture_uses(count, bound, whole, fields);
+        }
+        ExprKind::StructLit {
+            fields: sfields,
+            base,
+            ..
+        } => {
+            for (_, fe) in sfields {
+                collect_field_capture_uses(fe, bound, whole, fields);
+            }
+            if let Some(b) = base {
+                collect_field_capture_uses(b, bound, whole, fields);
+            }
+        }
+        ExprKind::Range { start, end, .. } => {
+            if let Some(s) = start {
+                collect_field_capture_uses(s, bound, whole, fields);
+            }
+            if let Some(e) = end {
+                collect_field_capture_uses(e, bound, whole, fields);
+            }
+        }
+        ExprKind::Closure {
+            params, body: sub, ..
+        } => {
+            // Nested closures capture whole vars so outer field-capture doesn't shadow them.
+            let mut sub_fields: BTreeMap<String, Vec<String>> = BTreeMap::new();
+            bound.push(BTreeSet::new());
+            for cp in params {
+                collect_pat_bindings(&cp.pat, bound.last_mut().unwrap());
+            }
+            collect_field_capture_uses(sub, bound, whole, &mut sub_fields);
+            bound.pop();
+            for k in sub_fields.into_keys() {
+                whole.insert(k);
+            }
+        }
+        ExprKind::FormatPrint { args, .. } | ExprKind::Panic { args, .. } => {
+            for a in args {
+                collect_field_capture_uses(a, bound, whole, fields);
+            }
+        }
+        ExprKind::FormatWrite { target, args, .. } => {
+            collect_field_capture_uses(target, bound, whole, fields);
+            for a in args {
+                collect_field_capture_uses(a, bound, whole, fields);
+            }
+        }
+        ExprKind::AssertEq { lhs, rhs, .. } => {
+            collect_field_capture_uses(lhs, bound, whole, fields);
+            collect_field_capture_uses(rhs, bound, whole, fields);
+        }
+        _ => {}
+    }
+}
+
+fn collect_block_field_capture_uses(
+    block: &Block,
+    bound: &mut Vec<BTreeSet<String>>,
+    whole: &mut BTreeSet<String>,
+    fields: &mut BTreeMap<String, Vec<String>>,
+) {
+    bound.push(BTreeSet::new());
+    for st in &block.stmts {
+        match &st.kind {
+            StmtKind::Let {
+                pat,
+                init,
+                else_blk,
+                ..
+            } => {
+                if let Some(ie) = init {
+                    collect_field_capture_uses(ie, bound, whole, fields);
+                }
+                if let Some(eb) = else_blk {
+                    collect_block_field_capture_uses(eb, bound, whole, fields);
+                }
+                collect_pat_bindings(pat, bound.last_mut().unwrap());
+            }
+            StmtKind::Expr { expr, .. } => {
+                collect_field_capture_uses(expr, bound, whole, fields);
+            }
+            StmtKind::Item(_) => {}
+        }
+    }
+    if let Some(t) = &block.tail {
+        collect_field_capture_uses(t, bound, whole, fields);
+    }
+    bound.pop();
 }

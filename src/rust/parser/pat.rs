@@ -217,20 +217,31 @@ impl<'a> Parser<'a> {
             while !self.at(&TokenKind::RBracket) && !self.at_eof() {
                 if self.eat(&TokenKind::DotDot) {
                     rest = Some(None);
-                } else if matches!(self.cur().kind, TokenKind::Ident(_))
-                    && self.peek(1).kind == TokenKind::At
-                    && self.peek(2).kind == TokenKind::DotDot
-                {
-                    let (bname, _) = self.expect_ident()?;
-                    self.bump(); // `@`
-                    self.bump(); // `..`
-                    rest = Some(Some(bname));
                 } else {
-                    let p = self.parse_pat()?;
-                    if rest.is_some() {
-                        suffix.push(p);
+                    let mut off = 0usize;
+                    if self.peek(off).kind == TokenKind::Kw(Kw::Ref) {
+                        off += 1;
+                    }
+                    if self.peek(off).kind == TokenKind::Kw(Kw::Mut) {
+                        off += 1;
+                    }
+                    if matches!(self.peek(off).kind, TokenKind::Ident(_))
+                        && self.peek(off + 1).kind == TokenKind::At
+                        && self.peek(off + 2).kind == TokenKind::DotDot
+                    {
+                        let _ = self.eat_kw(Kw::Ref);
+                        let _ = self.eat_kw(Kw::Mut);
+                        let (bname, _) = self.expect_ident()?;
+                        self.bump(); // `@`
+                        self.bump(); // `..`
+                        rest = Some(Some(bname));
                     } else {
-                        prefix.push(p);
+                        let p = self.parse_pat()?;
+                        if rest.is_some() {
+                            suffix.push(p);
+                        } else {
+                            prefix.push(p);
+                        }
                     }
                 }
                 if !self.eat(&TokenKind::Comma) {

@@ -437,4 +437,5 @@ pub enum HirExprKind {
         rhs: Box<HirExpr>,
         msg: Option<String>,
     },
+    NakedAsm(String),
 }

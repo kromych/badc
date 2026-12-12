@@ -1276,3 +1276,251 @@ fn main() -> i32 {
         42,
     );
 }
+
+#[test]
+fn phase15_self_hosted_cli_suite_regressions() {
+    run_rust_both(
+        r#"
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+static DROPS: AtomicUsize = AtomicUsize::new(0);
+
+struct Tracked(String);
+impl Drop for Tracked {
+    fn drop(&mut self) {
+        DROPS.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+struct Entity {
+    ty: Tracked,
+    line: usize,
+    flag: bool,
+}
+
+fn transform_tracked(mut t: Tracked) -> Tracked {
+    t.0.push_str("_next");
+    t
+}
+
+struct SubArgs {
+    kind: Option<u8>,
+    file: Option<Tracked>,
+    flag: bool,
+}
+
+struct OuterParser {
+    dep: SubArgs,
+    rest: Tracked,
+}
+
+struct OutDeps {
+    kind: u8,
+    file: Option<Tracked>,
+    flag: bool,
+}
+
+impl OuterParser {
+    fn finish(self) -> (Option<OutDeps>, Tracked) {
+        let deps = self.dep.kind.map(|kind| OutDeps {
+            kind,
+            file: self.dep.file,
+            flag: self.dep.flag,
+        });
+        (deps, self.rest)
+    }
+}
+
+struct TableEntry {
+    id: u32,
+    tag: &'static str,
+}
+
+const E0: &TableEntry = &TableEntry { id: 10, tag: "e0" };
+const E1: &TableEntry = &TableEntry { id: 20, tag: "e1" };
+const E2: &TableEntry = &TableEntry { id: 30, tag: "e2" };
+const E3: &TableEntry = &TableEntry { id: 40, tag: "e3" };
+
+const TABLE_2D: [[&TableEntry; 2]; 2] = {
+    let mut t = [[E0; 2]; 2];
+    t[0][1] = E1;
+    t[1][0] = E2;
+    t[1][1] = E3;
+    t
+};
+
+const ABS_CONST: u64 = (-10i64).abs_diff(5i64);
+
+fn test_forward_local_struct() -> usize {
+    enum Slot {
+        Empty,
+        Lazy {
+            members: Vec<Option<Lazy>>,
+        },
+    }
+    struct Lazy {
+        name: String,
+        vals: Vec<String>,
+        id: usize,
+    }
+    assert!(core::mem::size_of::<Option<Lazy>>() > core::mem::size_of::<Lazy>());
+    let mut slot = Slot::Lazy {
+        members: vec![
+            Some(Lazy {
+                name: String::from("a"),
+                vals: vec![String::from("helper")],
+                id: 1,
+            }),
+            Some(Lazy {
+                name: String::from("b"),
+                vals: vec![String::from("other")],
+                id: 2,
+            }),
+        ],
+    };
+    let mut pulled = 0usize;
+    if let Slot::Lazy { ref mut members } = slot {
+        for m in members.iter_mut() {
+            let wanted = m.as_ref().is_some_and(|l| l.vals.iter().any(|s| s == "helper"));
+            if wanted {
+                let item = m.take().unwrap();
+                assert_eq!(item.name.as_str(), "a");
+                assert_eq!(item.id, 1);
+                pulled += 1;
+            }
+        }
+    }
+    pulled
+}
+
+fn main() -> i32 {
+    // 1. FRU `..place` after moving an overridden Drop field must not double-drop.
+    DROPS.store(0, Ordering::SeqCst);
+    {
+        let prior = Entity {
+            ty: Tracked(String::from("fn")),
+            line: 7,
+            flag: true,
+        };
+        let ty = transform_tracked(prior.ty);
+        let updated = Entity { ty, ..prior };
+        assert_eq!(updated.ty.0.as_str(), "fn_next");
+        assert_eq!(updated.line, 7);
+        assert!(updated.flag);
+        assert_eq!(DROPS.load(Ordering::SeqCst), 0);
+    }
+    assert_eq!(DROPS.load(Ordering::SeqCst), 1);
+
+    // 2. RFC 2229 closure capturing a moved Drop sub-field (Some and None paths).
+    DROPS.store(0, Ordering::SeqCst);
+    {
+        let p = OuterParser {
+            dep: SubArgs {
+                kind: Some(1),
+                file: Some(Tracked(String::from("leaf.d"))),
+                flag: true,
+            },
+            rest: Tracked(String::from("rest")),
+        };
+        let (deps, rest) = p.finish();
+        assert_eq!(DROPS.load(Ordering::SeqCst), 0);
+        let d = deps.unwrap();
+        assert_eq!(d.kind, 1);
+        assert_eq!(d.file.as_ref().unwrap().0.as_str(), "leaf.d");
+        assert_eq!(rest.0.as_str(), "rest");
+    }
+    assert_eq!(DROPS.load(Ordering::SeqCst), 2);
+    DROPS.store(0, Ordering::SeqCst);
+    {
+        let p = OuterParser {
+            dep: SubArgs {
+                kind: None,
+                file: Some(Tracked(String::from("unused.d"))),
+                flag: false,
+            },
+            rest: Tracked(String::from("rest2")),
+        };
+        let (deps, rest) = p.finish();
+        assert!(deps.is_none());
+        assert_eq!(DROPS.load(Ordering::SeqCst), 1);
+        assert_eq!(rest.0.as_str(), "rest2");
+    }
+    assert_eq!(DROPS.load(Ordering::SeqCst), 2);
+
+    // 3. Inherent integer `abs_diff` (signed, unsigned, extreme, const).
+    assert_eq!(ABS_CONST, 15);
+    assert_eq!(10u8.abs_diff(3u8), 7u8);
+    assert_eq!(3u8.abs_diff(10u8), 7u8);
+    assert_eq!(i8::MIN.abs_diff(i8::MAX), 255u8);
+    assert_eq!(i64::MIN.abs_diff(i64::MAX), u64::MAX);
+
+    // 4. Backward `str::rfind` (ASCII, UTF-8, predicate, char slice).
+    let s = "alpha\nbeta\ngamma";
+    assert_eq!(s.rfind('\n'), Some(10));
+    assert_eq!(s.rfind(|c: char| c == 'a'), Some(15));
+    assert_eq!(s.rfind(&['b', 'g'][..]), Some(11));
+
+    // 5. Nested `const` 2D table writes with overwritten relocs.
+    assert_eq!(TABLE_2D[0][0].id, 10);
+    assert_eq!(TABLE_2D[0][1].id, 20);
+    assert_eq!(TABLE_2D[1][0].id, 30);
+    assert_eq!(TABLE_2D[1][1].id, 40);
+    assert_eq!(TABLE_2D[1][1].tag, "e3");
+
+    // 6. Dynamic format width/precision, scientific float, and u128 hex.
+    let p = 6usize;
+    assert_eq!(format!("{:.p$}", 0.5f64).as_str(), "0.500000");
+    assert_eq!(format!("{:.*}", 3usize, 3.14159f64).as_str(), "3.142");
+    let prec = 2usize;
+    assert_eq!(format!("{:.prec$e}", 1.0e-5f64).as_str(), "1.00e-5");
+    assert_eq!(format!("{:.prec$E}", 1234.5f64).as_str(), "1.23E3");
+    let exact = format!("{:.100}", 0.5f64);
+    assert_eq!(exact.len(), 102);
+    assert!(exact.starts_with("0.5000"));
+    let digits = 13usize;
+    let frac: u128 = 1;
+    assert_eq!(format!("{:0digits$x}", frac).as_str(), "0000000000001");
+    let wide: u128 = 0x1234_5678_9abc_def0_0123_4567u128;
+    assert_eq!(format!("{:x}", wide).as_str(), "123456789abcdef001234567");
+
+    // 7. `Path::file_name` on `.` and `..`.
+    assert!(Path::new("..").file_name().is_none());
+    assert!(Path::new("../").file_name().is_none());
+    assert!(Path::new("foo/..").file_name().is_none());
+    assert!(Path::new(".").file_name().is_none());
+    assert!(Path::new("/").file_name().is_none());
+    assert_eq!(Path::new("foo/bar/.").file_name().unwrap().to_str(), Some("bar"));
+
+    // 8. Forward-referenced local struct inside local enum.
+    assert_eq!(test_forward_local_struct(), 1);
+
+    // 9. Format alignment, fill, and padding for `String`, `Cow<str>`, ints, floats.
+    assert_eq!(format!("v{:<3} {:<10} -> -", 0u32, String::from("Imm(1)")).as_str(), "v0   Imm(1)     -> -");
+    assert_eq!(format!("v{:<3} {:<10} -> -", 12u32, String::from("Alloca")).as_str(), "v12  Alloca     -> -");
+    assert_eq!(format!("{:>11}", format!("0x{:x}", 0x150u64)).as_str(), "      0x150");
+    assert_eq!(format!("{:^7}", 42u32).as_str(), "  42   ");
+    assert_eq!(format!("{:0<5}", 42u32).as_str(), "42000");
+    assert_eq!(format!("{:#>4}", 7u32).as_bytes(), &[b'#', b'#', b'#', b'7']);
+    assert_eq!(format!("{:5}", -7i32).as_str(), "   -7");
+    assert_eq!(format!("{:05}", -7i32).as_str(), "-0007");
+    assert_eq!(format!("{:<#6x}", 0xau32).as_str(), "0xa   ");
+    assert_eq!(format!("{:>7.2}", 3.5f64).as_str(), "   3.50");
+    let w = 6usize;
+    assert_eq!(format!("{:<w$}", String::from("ok")).as_str(), "ok    ");
+    let cow: std::borrow::Cow<str> = std::borrow::Cow::Owned(String::from("hi"));
+    assert_eq!(format!("{:>5}", cow).as_str(), "   hi");
+
+    // 10. `Debug` escaping for `str`, `String`, and `char`.
+    assert_eq!(format!("{:?}", "a\nb\tc'd\"e\\f\0\x01").as_str(), "\"a\\nb\\tc'd\\\"e\\\\f\\0\\u{1}\"");
+    assert_eq!(format!("{:?}", String::from("x\n\t")).as_str(), "\"x\\n\\t\"");
+    assert_eq!(format!("{:?}", '\n').as_str(), "'\\n'");
+    assert_eq!(format!("{:?}", '\'').as_str(), "'\\''");
+    assert_eq!(format!("{:?}", '"').as_str(), "'\"'");
+
+    77
+}
+"#,
+        77,
+    );
+}

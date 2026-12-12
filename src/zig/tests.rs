@@ -6215,6 +6215,32 @@ pub fn main() u8 {
     );
 }
 
+/// `p + n` and `p - n` of a comptime many-item pointer move it by elements,
+/// within a comptime variable, a global and a string.
+#[test]
+fn comptime_many_pointer_arithmetic_moves_by_elements() {
+    run_zig_both(
+        r#"
+const s = "hello";
+var g = [_]u16{ 10, 20, 30 };
+pub fn main() u8 {
+    const v = comptime blk: {
+        var words = [_]u32{ 1, 2, 3, 4 };
+        const p: [*]u32 = &words;
+        const q = p + 3;
+        (q - 1)[0] = 9;
+        break :blk q[0] + words[2] + @as(u32, @intCast(q - p));
+    };
+    const c = comptime (@as([*]const u8, s) + 1)[0];
+    const gp = comptime @as([*]u16, &g) + 2;
+    if (v != 16 or c != 'e' or gp[0] != 30) return 1;
+    return 0;
+}
+"#,
+        0,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

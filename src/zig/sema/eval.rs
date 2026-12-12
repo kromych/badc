@@ -2467,6 +2467,8 @@ impl Sema {
                 && self.is_non_slice_ptr(rv.ty)
             {
                 TypeId::USIZE
+            } else if matches!(op, BinaryOp::Add | BinaryOp::Sub) && self.is_non_slice_ptr(lv.ty) {
+                lv.ty
             } else {
                 self.peer_type(lv.ty, rv.ty)
             };
@@ -2477,6 +2479,20 @@ impl Sema {
         }
         if op == BinaryOp::Sub && self.is_non_slice_ptr(lv.ty) && self.is_non_slice_ptr(rv.ty) {
             return self.eval_ptr_diff(file, span, &lv, &rv);
+        }
+        if matches!(op, BinaryOp::Add | BinaryOp::Sub)
+            && let TypeKind::Pointer(p) = self.types.get(lv.ty)
+            && matches!(p.size, PtrSize::Many | PtrSize::C)
+        {
+            let n = rv
+                .val
+                .as_int()
+                .map(|n| if op == BinaryOp::Sub { -n } else { n });
+            let elem = p.child;
+            return match n.and_then(|n| self.offset_comptime_ptr(&lv.val, elem, n)) {
+                Some(v) => EvalFlow::Value(TypedComptime::new(lv.ty, v)),
+                None => EvalFlow::Err,
+            };
         }
 
         // Error set merge: `E1 || E2`.
@@ -3205,6 +3221,46 @@ impl Sema {
         };
         self.err(file, span, msg);
         EvalFlow::Err
+    }
+
+    /// The comptime pointer `n` elements of `elem` past `p`, as `p + n` of a
+    /// many-item or C pointer gives it; `None` before its allocation.
+    fn offset_comptime_ptr(&self, p: &ComptimeVal, elem: TypeId, n: i128) -> Option<ComptimeVal> {
+        let size = i128::from(self.types.size_of(elem));
+        let ptr = match p {
+            ComptimeVal::Int(a) => return Some(ComptimeVal::Int(a.checked_add(n * size)?)),
+            ComptimeVal::Ptr(p) => p,
+            _ => return None,
+        };
+        Some(ComptimeVal::Ptr(match ptr.clone() {
+            // A place's offset counts the elements of the array there, or the place.
+            ComptimePtr::Slot { slot, path, offset } => {
+                let (ty, _) = self.slot_place(slot, &path)?;
+                let unit = match self.types.get(ty) {
+                    TypeKind::Array(a) => a.child,
+                    _ => ty,
+                };
+                if i128::from(self.types.size_of(unit)) != size {
+                    return None;
+                }
+                let offset = usize::try_from(offset as i128 + n).ok()?;
+                ComptimePtr::Slot { slot, path, offset }
+            }
+            ComptimePtr::Bytes {
+                bytes,
+                offset,
+                nul_terminated,
+            } => ComptimePtr::Bytes {
+                bytes,
+                offset: usize::try_from(offset as i128 + n * size).ok()?,
+                nul_terminated,
+            },
+            ComptimePtr::Global { id, offset } => ComptimePtr::Global {
+                id,
+                offset: i64::try_from(i128::from(offset) + n * size).ok()?,
+            },
+            _ => return None,
+        }))
     }
 
     fn eval_comptime_index(

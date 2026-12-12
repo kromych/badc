@@ -162,7 +162,7 @@ impl Sema {
 
     /// Zig's `coerceInMemoryAllowed`: whether a value of `src` is one of
     /// `dst` with the same bits. When `dest_is_mut`, it must hold both ways.
-    fn in_memory(&mut self, dst: TypeId, src: TypeId, dest_is_mut: bool) -> bool {
+    pub(super) fn in_memory(&mut self, dst: TypeId, src: TypeId, dest_is_mut: bool) -> bool {
         if dst == src {
             return true;
         }

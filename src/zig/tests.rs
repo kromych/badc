@@ -12248,3 +12248,47 @@ pub fn main() u8 {
         15,
     );
 }
+
+#[test]
+fn an_error_union_is_the_payload_of_an_error_union_of_it() {
+    run_zig_both(
+        r#"
+const E = error{ A, B, Canceled };
+const Stream = struct { fd: i32 };
+fn wrap(x: E!Stream) error{Canceled}!(E!Stream) {
+    return x;
+}
+fn conn(ok: bool) E!Stream {
+    if (ok) return .{ .fd = 7 };
+    return error.B;
+}
+fn enqueue(ok: bool) error{Canceled}!(E!Stream) {
+    const result = conn(ok) catch |err| switch (err) {
+        error.Canceled => |e| return e,
+        else => |e| e,
+    };
+    if (@TypeOf(result) != error{ A, B }!Stream) return error.Canceled;
+    return result;
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    const b = wrap(error.B) catch return 101;
+    if (b) |_| {} else |e| {
+        if (e == error.B) r |= 1;
+    }
+    const a = wrap(.{ .fd = 7 }) catch return 102;
+    if (a) |s| {
+        if (s.fd == 7) r |= 2;
+    } else |_| {}
+    if (enqueue(true) catch return 103) |s| {
+        if (s.fd == 7) r |= 4;
+    } else |_| {}
+    if (enqueue(false) catch return 104) |_| {} else |e| {
+        if (e == error.B) r |= 8;
+    }
+    return r;
+}
+"#,
+        15,
+    );
+}

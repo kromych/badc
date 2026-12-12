@@ -11477,7 +11477,19 @@ impl<'a> FnAnalyzer<'a> {
                     span,
                 };
             }
-            // ErrorUnion -> ErrorUnion with wider error set or same payload: pass through if same layout.
+            // `E1!T1` to `E2!T2` keeps its bits when `T1` is `T2` in memory; an
+            // error union the payload takes is the payload, as Zig's `T` to `E!T`.
+            if let TypeKind::ErrorUnion { payload: sp, .. } = self.sema.types.get(expr.ty).clone()
+                && !self.sema.in_memory(payload, sp, false)
+                && self.sema.in_memory(payload, expr.ty, false)
+            {
+                let c = self.coerce_hir(expr, payload);
+                return HirExpr {
+                    kind: HirExprKind::ErrorUnionOk(Box::new(c)),
+                    ty: dst_ty,
+                    span,
+                };
+            }
             return HirExpr {
                 kind: expr.kind,
                 ty: dst_ty,

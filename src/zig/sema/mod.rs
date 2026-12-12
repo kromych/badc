@@ -148,6 +148,18 @@ impl DeclBinding {
             _ => None,
         }
     }
+
+    /// The extern function a declaration names, with its type.
+    pub fn extern_fn(&self) -> Option<(ExternFnId, TypeId)> {
+        match *self {
+            DeclBinding::ExternFn { id, ty }
+            | DeclBinding::Comptime(TypedComptime {
+                val: ComptimeVal::ExternFn(id),
+                ty,
+            }) => Some((id, ty)),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]

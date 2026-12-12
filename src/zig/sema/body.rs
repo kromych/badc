@@ -5692,6 +5692,17 @@ impl<'a> FnAnalyzer<'a> {
         callee_expr: ExprId,
         target_ty: Option<TypeId>,
     ) -> Option<FnTemplateKey> {
+        self.decl_literal_binding(callee_expr, target_ty)?
+            .fn_template()
+            .cloned()
+    }
+
+    /// The declaration a decl literal callee `.name` names in `target_ty`.
+    fn decl_literal_binding(
+        &mut self,
+        callee_expr: ExprId,
+        target_ty: Option<TypeId>,
+    ) -> Option<DeclBinding> {
         let ExprKind::EnumLiteral(mname) = &self.sema.files[self.file.0 as usize]
             .ast
             .expr(callee_expr)
@@ -5702,7 +5713,7 @@ impl<'a> FnAnalyzer<'a> {
         let mname = mname.clone();
         let scope = self.sema.types.decl_literal_scope(target_ty?);
         let tcid = self.sema.types.container_id_of(scope)?;
-        (self.sema.resolve_container_decl(tcid, &mname)).and_then(|b| b.fn_template().cloned())
+        self.sema.resolve_container_decl(tcid, &mname)
     }
 
     fn check_call(
@@ -5718,8 +5729,12 @@ impl<'a> FnAnalyzer<'a> {
             .clone();
 
         // 1. Decl literal call: `.init(args...)` inferred from `target_ty`
-        if let Some(key) = self.decl_literal_fn(callee_expr, target_ty) {
+        let decl = self.decl_literal_binding(callee_expr, target_ty);
+        if let Some(key) = decl.as_ref().and_then(|b| b.fn_template().cloned()) {
             return self.call_fn_template(&key, None, arg_exprs, target_ty, span);
+        }
+        if let Some((id, ty)) = decl.as_ref().and_then(DeclBinding::extern_fn) {
+            return self.call_extern_fn(id, ty, None, arg_exprs, span);
         }
 
         // 2. Method call (`obj.method(...)`) or namespace call (`Mod.func(...)`).
@@ -5741,7 +5756,7 @@ impl<'a> FnAnalyzer<'a> {
                     | DeclBinding::Comptime(TypedComptime {
                         val: ComptimeVal::ExternFn(id),
                         ty,
-                    }) => self.call_extern_fn(id, ty, arg_exprs, span),
+                    }) => self.call_extern_fn(id, ty, None, arg_exprs, span),
                     _ => {
                         let cal = self.binding_to_hir(binding, None, span);
                         self.call_indirect(cal, arg_exprs, span)
@@ -5756,10 +5771,9 @@ impl<'a> FnAnalyzer<'a> {
                 TypeKind::Pointer(p) if p.size == PtrSize::One => p.child,
                 _ => recv_hir.ty,
             };
-            if let Some(tcid) = self.sema.types.container_id_of(recv_struct_ty)
-                && let Some(key) = (self.sema.resolve_container_decl(tcid, &name))
-                    .and_then(|b| b.fn_template().cloned())
-            {
+            let method = (self.sema.types.container_id_of(recv_struct_ty))
+                .and_then(|tcid| self.sema.resolve_container_decl(tcid, &name));
+            if let Some(key) = method.as_ref().and_then(|b| b.fn_template().cloned()) {
                 return self.call_fn_template(
                     &key,
                     Some((recv_hir, recv_ct)),
@@ -5767,6 +5781,9 @@ impl<'a> FnAnalyzer<'a> {
                     target_ty,
                     span,
                 );
+            }
+            if let Some((id, ty)) = method.as_ref().and_then(DeclBinding::extern_fn) {
+                return self.call_extern_fn(id, ty, Some(recv_hir), arg_exprs, span);
             }
             if let Some(h) = self.call_known_fn(callee_expr, arg_exprs, target_ty, span) {
                 return h;
@@ -5790,7 +5807,7 @@ impl<'a> FnAnalyzer<'a> {
                         | DeclBinding::Comptime(TypedComptime {
                             val: ComptimeVal::ExternFn(id),
                             ty,
-                        }) => self.call_extern_fn(id, ty, arg_exprs, span),
+                        }) => self.call_extern_fn(id, ty, None, arg_exprs, span),
                         _ => {
                             let cal = self.binding_to_hir(binding, None, span);
                             self.call_indirect(cal, arg_exprs, span)
@@ -5802,7 +5819,7 @@ impl<'a> FnAnalyzer<'a> {
                     return self.call_fn_template(&key, None, arg_exprs, target_ty, span);
                 }
                 if let ComptimeVal::ExternFn(id) = cv.val {
-                    return self.call_extern_fn(id, cv.ty, arg_exprs, span);
+                    return self.call_extern_fn(id, cv.ty, None, arg_exprs, span);
                 }
             }
         }
@@ -5831,7 +5848,9 @@ impl<'a> FnAnalyzer<'a> {
             ComptimeVal::FnTemplate(key) => {
                 Some(self.call_fn_template(&key, None, arg_exprs, target_ty, span))
             }
-            ComptimeVal::ExternFn(id) => Some(self.call_extern_fn(id, cv.ty, arg_exprs, span)),
+            ComptimeVal::ExternFn(id) => {
+                Some(self.call_extern_fn(id, cv.ty, None, arg_exprs, span))
+            }
             _ => None,
         }
     }
@@ -5906,28 +5925,7 @@ impl<'a> FnAnalyzer<'a> {
                     continue;
                 }
                 if let Some(et) = p_expected {
-                    // Auto-ref (`val` -> `&val`) or auto-deref (`*T` -> `T`) for method self parameter
-                    if let TypeKind::Pointer(ep) = self.sema.types.get(et).clone() {
-                        if ep.size == PtrSize::One
-                            && !matches!(self.sema.types.get(recv.ty), TypeKind::Pointer(_))
-                        {
-                            recv = HirExpr {
-                                kind: HirExprKind::AddrOf(Box::new(recv)),
-                                ty: et,
-                                span,
-                            };
-                        }
-                    } else if let TypeKind::Pointer(rp) = self.sema.types.get(recv.ty).clone()
-                        && rp.size == PtrSize::One
-                        && rp.child == et
-                    {
-                        recv = HirExpr {
-                            kind: HirExprKind::Deref(Box::new(recv)),
-                            ty: et,
-                            span,
-                        };
-                    }
-                    recv = self.coerce_hir(recv, et);
+                    recv = self.method_receiver(recv, et, span);
                 }
                 ct_env.insert(
                     pname,
@@ -6104,10 +6102,37 @@ impl<'a> FnAnalyzer<'a> {
         h.ty
     }
 
+    /// The receiver of a method call as its first parameter, of type `et`,
+    /// takes it: by address (`val` -> `&val`) or through the pointer
+    /// (`*T` -> `T`) as that parameter needs.
+    fn method_receiver(&mut self, recv: HirExpr, et: TypeId, span: Span) -> HirExpr {
+        let recv = match (self.sema.types.get(et), self.sema.types.get(recv.ty)) {
+            (TypeKind::Pointer(ep), r) if ep.size == PtrSize::One => {
+                match matches!(r, TypeKind::Pointer(_)) {
+                    true => recv,
+                    false => HirExpr {
+                        kind: HirExprKind::AddrOf(Box::new(recv)),
+                        ty: et,
+                        span,
+                    },
+                }
+            }
+            (TypeKind::Pointer(_), _) => recv,
+            (_, TypeKind::Pointer(rp)) if rp.size == PtrSize::One && rp.child == et => HirExpr {
+                kind: HirExprKind::Deref(Box::new(recv)),
+                ty: et,
+                span,
+            },
+            _ => recv,
+        };
+        self.coerce_hir(recv, et)
+    }
+
     fn call_extern_fn(
         &mut self,
         id: ExternFnId,
         fn_ty: TypeId,
+        receiver: Option<HirExpr>,
         arg_exprs: &[ExprId],
         span: Span,
     ) -> HirExpr {
@@ -6115,7 +6140,14 @@ impl<'a> FnAnalyzer<'a> {
             TypeKind::Fn(fi) => (fi.params, fi.ret, fi.is_varargs),
             _ => (Vec::new(), TypeId::VOID, false),
         };
-        let args = self.check_call_args(&param_tys, is_varargs, arg_exprs);
+        let mut args = Vec::with_capacity(arg_exprs.len() + 1);
+        let mut rest = &param_tys[..];
+        if let Some(recv) = receiver {
+            let et = param_tys.first().copied().unwrap_or(recv.ty);
+            args.push(self.method_receiver(recv, et, span));
+            rest = param_tys.get(1..).unwrap_or(&[]);
+        }
+        args.extend(self.check_call_args(rest, is_varargs, arg_exprs));
         HirExpr {
             kind: HirExprKind::CallExtern { callee: id, args },
             ty: ret_ty,

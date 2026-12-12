@@ -14219,3 +14219,31 @@ pub fn main() u8 {
         42,
     );
 }
+
+/// A declaration naming an `extern` function is a method of its container
+/// and a decl literal of its result type, as a Zig function's is.
+#[test]
+fn an_extern_function_is_a_method_and_a_decl_literal() {
+    run_zig_both(
+        r#"
+const Str = opaque {
+    pub const len = len_f;
+    pub const len2 = strlen;
+};
+pub const len_f = strlen;
+extern "c" fn strlen(s: *const Str) usize;
+const Mag = enum(c_int) {
+    _,
+    pub const of = abs;
+};
+extern "c" fn abs(x: c_int) Mag;
+pub fn main() u8 {
+    const s: [*:0]const u8 = "abcdefghijklmnop";
+    const o: *const Str = @ptrCast(s);
+    const m: Mag = .of(-10);
+    return @intCast(o.len() + o.len2() + @as(usize, @intCast(@intFromEnum(m))));
+}
+"#,
+        42,
+    );
+}

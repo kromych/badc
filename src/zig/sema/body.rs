@@ -965,6 +965,12 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
+    /// The literal `v` of the float type `ty`, rounded to its precision.
+    fn float_lit(&self, v: f64, ty: TypeId, span: Span) -> HirExpr {
+        let kind = HirExprKind::Float(self.sema.round_float(ty, v));
+        HirExpr { kind, ty, span }
+    }
+
     fn void_expr(&self, span: Span) -> HirExpr {
         HirExpr {
             kind: HirExprKind::Void,
@@ -1863,11 +1869,7 @@ impl<'a> FnAnalyzer<'a> {
                     Some(t) if self.sema.types.is_float(t) => t,
                     _ => TypeId::COMPTIME_FLOAT,
                 };
-                HirExpr {
-                    kind: HirExprKind::Float(v),
-                    ty,
-                    span,
-                }
+                self.float_lit(v, ty, span)
             }
             ExprKind::CharLit(c) => {
                 let ty = match target_ty {
@@ -2819,11 +2821,7 @@ impl<'a> FnAnalyzer<'a> {
                 self.sema.err(self.file, span, msg);
                 self.void_expr(span)
             }
-            ComptimeVal::Float(f) => HirExpr {
-                kind: HirExprKind::Float(f),
-                ty,
-                span,
-            },
+            ComptimeVal::Float(f) => self.float_lit(f, ty, span),
             ComptimeVal::Error(e) => HirExpr {
                 kind: HirExprKind::ErrorCode(e),
                 ty,
@@ -10996,11 +10994,7 @@ impl<'a> FnAnalyzer<'a> {
         }
         if self.sema.types.is_int(expr.ty) && self.sema.types.is_float(dst_ty) {
             if let HirExprKind::Int(v) = expr.kind {
-                return HirExpr {
-                    kind: HirExprKind::Float(v as f64),
-                    ty: dst_ty,
-                    span,
-                };
+                return self.float_lit(v as f64, dst_ty, span);
             }
             return HirExpr {
                 kind: HirExprKind::Cast {
@@ -11013,11 +11007,7 @@ impl<'a> FnAnalyzer<'a> {
         }
         if self.sema.types.is_float(expr.ty) && self.sema.types.is_float(dst_ty) {
             if let HirExprKind::Float(v) = expr.kind {
-                return HirExpr {
-                    kind: HirExprKind::Float(v),
-                    ty: dst_ty,
-                    span,
-                };
+                return self.float_lit(v, dst_ty, span);
             }
             return HirExpr {
                 kind: HirExprKind::Cast {

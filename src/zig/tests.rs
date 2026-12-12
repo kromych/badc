@@ -5073,6 +5073,37 @@ pub fn main() void {
     );
 }
 
+/// A float literal of type `f32` or `f16` holds a value of that type, so a
+/// coercion to a wider float keeps the rounded value.
+#[test]
+fn a_narrow_float_literal_is_rounded_to_its_type() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var r: u8 = 0;
+    const a: f32 = 0.1;
+    const b: f64 = a;
+    if (b == 0.1) r |= 1;
+    if (@as(f64, @as(f32, 0.1)) == 0.1) r |= 2;
+    if (@as(f64, 0.1) * @as(f32, 0.1) == @as(f64, 0.1) * 0.1) r |= 4;
+    const c: f32 = 1.0 / 3.0;
+    if (@as(f64, c) * 3 == 1.0) r |= 8;
+    const d: f32 = 16777216;
+    if (@as(f64, d) + 1 != 16777217) r |= 16;
+    var e: f32 = 0.1;
+    _ = &e;
+    if (e * @as(f64, 0.1) != @as(f64, 0.1) * @as(f32, 0.1)) r |= 32;
+    var g: f16 = 0.1;
+    _ = &g;
+    const k = @as(f64, 1) * @as(f16, 0.1);
+    if (@as(f64, g) != k or k != 0.0999755859375) r |= 64;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

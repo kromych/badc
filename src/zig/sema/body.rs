@@ -2246,78 +2246,14 @@ impl<'a> FnAnalyzer<'a> {
                 span,
             },
             ExprKind::EnumLiteral(name) => {
-                if let Some(tt) = target_ty {
-                    // Check enum variant, union zero-payload variant, or container decl literal (e.g. `.empty`)
-                    let scope = self.sema.types.decl_literal_scope(tt);
-                    if let Some(tcid) = self.sema.types.container_id_of(scope) {
-                        self.sema.ensure_container_fields(tcid);
-                        if let Some(binding) = self.sema.resolve_container_decl(tcid, &name) {
-                            return self.binding_to_hir(binding, Some(tt), span);
-                        }
-                    }
-                    match self.sema.types.get(tt).clone() {
-                        TypeKind::Enum(e) => {
-                            if let Some(f) = e.fields.iter().find(|f| f.name == name) {
-                                return HirExpr {
-                                    kind: HirExprKind::Int(f.value),
-                                    ty: tt,
-                                    span,
-                                };
-                            }
-                        }
-                        TypeKind::Union(u) => {
-                            if let Some((idx, _)) =
-                                u.fields.iter().enumerate().find(|(_, f)| f.name == name)
-                            {
-                                return HirExpr {
-                                    kind: HirExprKind::UnionInit {
-                                        field_idx: idx,
-                                        payload: None,
-                                    },
-                                    ty: tt,
-                                    span,
-                                };
-                            }
-                        }
-                        TypeKind::Optional(inner) => {
-                            let inner_e = self.check_expr(expr_id, Some(inner));
-                            return HirExpr {
-                                kind: HirExprKind::OptionalWrap(Box::new(inner_e)),
-                                ty: tt,
-                                span,
-                            };
-                        }
-                        TypeKind::ErrorUnion { payload, .. } => {
-                            let inner_e = self.check_expr(expr_id, Some(payload));
-                            return HirExpr {
-                                kind: HirExprKind::ErrorUnionOk(Box::new(inner_e)),
-                                ty: tt,
-                                span,
-                            };
-                        }
-                        _ => {}
-                    }
-                    let kind = match self.sema.types.get(tt) {
-                        TypeKind::Struct(_) => "struct",
-                        TypeKind::Enum(_) => "enum",
-                        TypeKind::Union(_) => "union",
-                        _ => "",
-                    };
-                    if !kind.is_empty() {
-                        let tn = self.sema.types.type_name(tt);
-                        let msg = format!("{kind} `{tn}` has no member named `{name}`");
-                        self.sema.err(self.file, span, msg);
-                        return HirExpr {
-                            kind: HirExprKind::Undef,
-                            ty: tt,
-                            span,
-                        };
-                    }
-                }
-                HirExpr {
-                    kind: HirExprKind::Int(0),
+                let lit = HirExpr {
+                    kind: HirExprKind::EnumLiteral(name),
                     ty: TypeId::ENUM_LITERAL,
                     span,
+                };
+                match target_ty {
+                    Some(tt) => self.coerce_enum_literal(lit, tt),
+                    None => lit,
                 }
             }
             ExprKind::ErrorValue(name) => {
@@ -11191,6 +11127,7 @@ impl<'a> FnAnalyzer<'a> {
             | HirExprKind::Float(_)
             | HirExprKind::Null
             | HirExprKind::ErrorCode(_)
+            | HirExprKind::EnumLiteral(_)
             | HirExprKind::ConstData { .. }
             | HirExprKind::ConstAggregate { .. } => true,
             _ => self.place_attrs(e).is_const,
@@ -11392,6 +11329,65 @@ impl<'a> FnAnalyzer<'a> {
         true
     }
 
+    /// An enum literal under `tt`: a field of an enum, a void field of a
+    /// union, a declaration of a container (a decl literal), or one of
+    /// these wrapped in an optional or error union. Any other `tt` keeps it.
+    fn coerce_enum_literal(&mut self, lit: HirExpr, tt: TypeId) -> HirExpr {
+        let (HirExprKind::EnumLiteral(name), span) = (&lit.kind, lit.span) else {
+            return lit;
+        };
+        let name = name.clone();
+        let scope = self.sema.types.decl_literal_scope(tt);
+        if let Some(tcid) = self.sema.types.container_id_of(scope) {
+            self.sema.ensure_container_fields(tcid);
+            if let Some(binding) = self.sema.resolve_container_decl(tcid, &name) {
+                return self.binding_to_hir(binding, Some(tt), span);
+            }
+        }
+        let (kind, wrap) = match self.sema.types.get(tt).clone() {
+            TypeKind::Enum(e) => match e.fields.iter().find(|f| f.name == name) {
+                Some(f) => {
+                    return HirExpr {
+                        kind: HirExprKind::Int(f.value),
+                        ty: tt,
+                        span,
+                    };
+                }
+                None => ("enum", None),
+            },
+            TypeKind::Union(u) => match u.fields.iter().position(|f| f.name == name) {
+                Some(field_idx) => {
+                    let kind = HirExprKind::UnionInit {
+                        field_idx,
+                        payload: None,
+                    };
+                    return HirExpr { kind, ty: tt, span };
+                }
+                None => ("union", None),
+            },
+            TypeKind::Struct(_) => ("struct", None),
+            TypeKind::Optional(inner) => ("", Some((inner, true))),
+            TypeKind::ErrorUnion { payload, .. } => ("", Some((payload, false))),
+            _ => return lit,
+        };
+        if let Some((inner, optional)) = wrap {
+            let inner = Box::new(self.coerce_enum_literal(lit, inner));
+            let kind = match optional {
+                true => HirExprKind::OptionalWrap(inner),
+                false => HirExprKind::ErrorUnionOk(inner),
+            };
+            return HirExpr { kind, ty: tt, span };
+        }
+        let tn = self.sema.types.type_name(tt);
+        let msg = format!("{kind} `{tn}` has no member named `{name}`");
+        self.sema.err(self.file, span, msg);
+        HirExpr {
+            kind: HirExprKind::Undef,
+            ty: tt,
+            span,
+        }
+    }
+
     fn coerce_hir(&mut self, mut expr: HirExpr, dst_ty: TypeId) -> HirExpr {
         if expr.ty == dst_ty || expr.ty == TypeId::NORETURN || dst_ty == TypeId::VOID {
             return expr;
@@ -11407,6 +11403,13 @@ impl<'a> FnAnalyzer<'a> {
             let msg = format!("expected type `{dst}`, found `{src}`");
             let notes = notes.into_iter().map(|n| (span, n)).collect();
             self.sema.err_with_notes(self.file, span, &msg, notes);
+        }
+        if matches!(expr.kind, HirExprKind::EnumLiteral(_)) {
+            let c = self.coerce_enum_literal(expr, dst_ty);
+            if c.ty == dst_ty {
+                return c;
+            }
+            expr = c;
         }
         if expr.ty == TypeId::UNDEFINED {
             return HirExpr {

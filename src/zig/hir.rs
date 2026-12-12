@@ -515,6 +515,9 @@ pub enum HirExprKind {
     WideInt(BigInt),
     Float(f64),
     ErrorCode(u16),
+    /// An enum literal of type `@Type(.enum_literal)`, resolved by name when
+    /// coerced to an enum, a union, or an optional or error union of one.
+    EnumLiteral(String),
     /// Pointer to static constant bytes (with optional relocs).
     ConstData {
         bytes: Vec<u8>,

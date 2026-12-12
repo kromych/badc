@@ -997,7 +997,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             return self.load_packed_field(host_addr, host, bit, width, ty);
         }
         match &expr.kind {
-            HirExprKind::Void => IrVal::Void,
+            HirExprKind::Void | HirExprKind::EnumLiteral(_) => IrVal::Void,
             HirExprKind::Undef => {
                 if self.types().is_zero_sized(ty) {
                     IrVal::Void

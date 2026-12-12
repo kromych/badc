@@ -12292,3 +12292,70 @@ pub fn main() u8 {
         15,
     );
 }
+
+#[test]
+fn an_enum_literal_resolves_under_the_peer_type_of_its_branch() {
+    run_zig_both(
+        r#"
+const TE = enum { none, chunked, other };
+const U = union(enum) { a: u32, b, c };
+noinline fn orelse_(o: ?TE) u8 {
+    return @intFromEnum(o orelse .chunked);
+}
+noinline fn cmp(o: ?TE) bool {
+    return .other == (o orelse .other);
+}
+noinline fn if_(c: bool, t: TE) u8 {
+    return @intFromEnum(if (c) t else .other);
+}
+noinline fn switch_(n: u8, t: TE) u8 {
+    const v = switch (n) {
+        0 => t,
+        1 => .chunked,
+        else => .other,
+    };
+    return @intFromEnum(v);
+}
+noinline fn block(c: bool, t: TE) u8 {
+    const v = blk: {
+        if (c) break :blk .other;
+        break :blk t;
+    };
+    return @intFromEnum(v);
+}
+fn fails(b: bool) error{X}!TE {
+    if (b) return error.X;
+    return .none;
+}
+noinline fn catch_(b: bool) u8 {
+    return @intFromEnum(fails(b) catch .other);
+}
+noinline fn union_(c: bool, u: U) u8 {
+    const v = if (c) u else .c;
+    return @intFromEnum(@as(@typeInfo(U).@"union".tag_type.?, v));
+}
+noinline fn opt(c: bool, t: ?TE) ?TE {
+    return if (c) t else .chunked;
+}
+pub fn main() u8 {
+    var r: u16 = 0;
+    if (orelse_(null) == 1 and orelse_(.other) == 2) r |= 1;
+    if (cmp(null) and !cmp(.none)) r |= 2;
+    if (if_(false, .none) == 2 and if_(true, .chunked) == 1) r |= 4;
+    if (switch_(0, .none) == 0 and switch_(1, .none) == 1 and switch_(5, .none) == 2) r |= 8;
+    if (block(true, .none) == 2 and block(false, .chunked) == 1) r |= 16;
+    if (catch_(true) == 2 and catch_(false) == 0) r |= 32;
+    if (union_(false, .{ .a = 1 }) == 2 and union_(true, .b) == 1) r |= 64;
+    if (opt(false, null).? == .chunked and opt(true, null) == null) r |= 128;
+    return @intCast(r & 0xff);
+}
+"#,
+        255,
+    );
+    let src = "const TE = enum { a, b }; pub fn main() void { var o: ?TE = null; _ = &o; _ = o orelse .c; }";
+    let errs = compile_errors(src);
+    assert!(
+        errs.iter().any(|e| e.message.contains("has no member named `c`")),
+        "{errs:?}"
+    );
+}

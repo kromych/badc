@@ -5,6 +5,7 @@
 //!
 //! Runs under `no_std + alloc` (`--no-default-features --features zig`) as well as with `full`.
 
+pub mod asm;
 pub mod ast;
 pub mod diag;
 pub mod hir;

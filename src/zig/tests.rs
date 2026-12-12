@@ -13556,3 +13556,93 @@ pub fn main() u8 {
         127,
     );
 }
+
+/// An asm output has a type Zig's `zirAsm` admits, an operand a constraint
+/// and a type its register class holds by the C operand rules, and a
+/// `comptime_int` or `comptime_float` input is a `usize` or an `f64`.
+#[test]
+fn asm_operands_take_the_types_their_classes_hold() {
+    for (body, msg, notes) in [
+        (
+            "var a: u128 = 1;\n    _ = &a;\n    asm volatile (\"\" : : [a] \"r\" (a));",
+            "inline asm: 16-byte operand for constraint `r`",
+            0,
+        ),
+        (
+            "var a: u64 = 1;\n    var b: u128 = 2;\n    _ = &b;\n    \
+             asm volatile (\"\" : [a] \"=r\" (a) : [b] \"0\" (b));",
+            "inline asm: 16-byte operand for constraint `0`",
+            0,
+        ),
+        (
+            "var a: @Vector(4, u32) = @splat(1);\n    _ = &a;\n    \
+             asm volatile (\"\" : : [a] \"{xmm0}\" (a));",
+            "inline asm: unsupported constraint `{xmm0}`",
+            0,
+        ),
+        (
+            "asm volatile (\"\" : : [f] \"X\" (&g));",
+            "inline asm: unsupported constraint `X`",
+            0,
+        ),
+        (
+            "var s: []u8 = undefined;\n    asm volatile (\"\" : [s] \"=r\" (s));",
+            "invalid inline assembly output type `[]u8`",
+            1,
+        ),
+        (
+            "const E = enum { a };\n    _ = asm (\"\" : [e] \"=r\" (-> E));",
+            "invalid inline assembly output type `root.main.E`",
+            2,
+        ),
+        (
+            "const S = struct { a: u8 };\n    _ = asm (\"\" : [s] \"=r\" (-> S));",
+            "invalid inline assembly output type `root.main.S`",
+            1,
+        ),
+        (
+            "_ = asm (\"\" : [a] \"=r\" (-> [2]u8));",
+            "invalid inline assembly output type `[2]u8`",
+            1,
+        ),
+        (
+            "_ = asm (\"\" : [o] \"=r\" (-> ?u32));",
+            "invalid inline assembly output type `?u32`",
+            0,
+        ),
+        (
+            "const c: u64 = 1;\n    asm volatile (\"\" : [c] \"=r\" (c));",
+            "asm cannot output to const `c`",
+            0,
+        ),
+    ] {
+        let src = alloc::format!(
+            "fn g() callconv(.c) void {{}}\npub fn main() void {{\n    {body}\n}}\n"
+        );
+        let errs = compile_errors(&src);
+        assert!(
+            errs[0].message.starts_with(msg),
+            "{src}: {}",
+            errs[0].message
+        );
+        assert_eq!(errs[0].notes.len(), notes, "{src}");
+    }
+    let src = r#"
+pub fn main() u8 {
+    const a = asm ("mov %[i], %[o]" : [o] "=r" (-> u64) : [i] "r" (0x1234));
+    const b = asm ("mov %[i], %[o]" : [o] "=r" (-> u64) : [i] "r" (1.5));
+    const p = asm ("mov %[i], %[o]" : [o] "=r" (-> ?*const u8) : [i] "r" (@as(usize, 0)));
+    const f: u64 = @bitCast(@as(f64, 1.5));
+    return @intCast((a >> 8) + @intFromBool(b == f) + @intFromBool(p == null));
+}
+"#;
+    let prog = compile_source_with_options(
+        src,
+        &CompileOptions {
+            target: Target::LinuxX64,
+            ..CompileOptions::default()
+        },
+    )
+    .expect("asm operand compile");
+    assert_eq!(Vm::new(prog).run().expect("asm operand run"), 20);
+}

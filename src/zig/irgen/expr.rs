@@ -4960,7 +4960,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             names.push(out.name.as_str());
             let is_rw = out.constraint.starts_with('+');
             let early_clobber = crate::c5::asm::asm_early_clobber(&out.constraint);
-            let constraint = parse_zig_asm_constraint(target, &out.constraint, true, idx);
+            let constraint = crate::zig::asm::constraint_class(target, &out.constraint, true, idx)
+                .unwrap_or(AsmConstraint::Reg);
             let fp_limit = crate::c5::asm::asm_fp_limit(target, constraint, &out.constraint);
             let addr = if let Some(tgt) = &out.target {
                 self.lower_lvalue(tgt)
@@ -4993,7 +4994,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         for inp in inputs {
             names.push(inp.name.as_str());
             let constraint =
-                parse_zig_asm_constraint(target, &inp.constraint, false, outputs.len());
+                crate::zig::asm::constraint_class(target, &inp.constraint, false, outputs.len())
+                    .unwrap_or(AsmConstraint::Reg);
             let fp_limit = crate::c5::asm::asm_fp_limit(target, constraint, &inp.constraint);
             let class = crate::c5::asm::asm_constraint_class(&operands, constraint);
             let (width, scalar_fp) = self.asm_operand_width(&inp.constraint, class, inp.expr.ty);
@@ -5058,16 +5060,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
 impl FnIrGen<'_, '_> {
     /// The access width of an asm operand of type `ty` in register class
     /// `class`, and whether it is a floating scalar passed by value, as the
-    /// C operand rules give them.
+    /// C operand rules give them; sema has reported a type `class` refuses.
     fn asm_operand_width(&self, cstr: &str, class: AsmConstraint, ty: TypeId) -> (u8, bool) {
-        let types = self.types();
-        let op_ty = crate::c5::asm::AsmOperandType {
-            size: types.size_of(ty),
-            floating: types.is_float(ty),
-            scalar: !types.is_aggregate(ty),
-            vector: matches!(types.get(ty), TypeKind::Vector(_)),
-        };
-        // TODO(#2670): report the operand a class cannot take.
+        let op_ty = crate::zig::asm::operand_type(self.types(), ty);
         crate::c5::asm::asm_operand_width(self.m.target, cstr, class, op_ty)
             .unwrap_or((op_ty.size.clamp(1, 8) as u8, false))
     }
@@ -5099,30 +5094,6 @@ fn substitute_zig_asm_template(template: &[u8], names: &[&str]) -> Vec<u8> {
         i += 1;
     }
     out
-}
-
-/// The class of an operand constraint: LLVM's `{reg}` names one register,
-/// and the GCC letters take the C operand rules; an unmodeled one is a
-/// general register.
-fn parse_zig_asm_constraint(
-    target: crate::c5::Target,
-    s: &str,
-    is_output: bool,
-    n_outputs: usize,
-) -> AsmConstraint {
-    let body = s.trim().trim_start_matches(['=', '+', '&', '%']);
-    if let Some(reg) = body.strip_prefix('{').and_then(|r| r.strip_suffix('}'))
-        && let Some((gpr, _)) = crate::c5::codegen::clobber_registers(target, reg.trim())
-        && gpr.count_ones() == 1
-    {
-        return AsmConstraint::Fixed(gpr.trailing_zeros() as u8);
-    }
-    // x86 `v`: any SSE register, the EVEX ones included.
-    if body == "v" && !target.is_aarch64() {
-        return AsmConstraint::Fp;
-    }
-    crate::c5::asm::parse_asm_constraint(body, is_output, n_outputs, !target.is_aarch64())
-        .map_or(AsmConstraint::Reg, |(c, _)| c)
 }
 
 fn parse_zig_asm_clobbers(target: crate::c5::Target, clobbers: &[String]) -> (u32, u32, bool) {

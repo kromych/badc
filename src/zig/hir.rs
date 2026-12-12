@@ -211,6 +211,9 @@ pub struct HirGlobal {
     pub is_exported: bool,
     /// Exported with weak binding, by `@export` with `.weak` or `.link_once`.
     pub is_weak: bool,
+    /// An anonymous constant: equal ones share one address, as Zig interns
+    /// comptime values.
+    pub is_anon: bool,
     pub align: Option<u64>,
     pub init: HirGlobalInit,
     pub file: FileId,
@@ -226,7 +229,7 @@ pub enum HirGlobalInit {
     },
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum HirReloc {
     /// Relocate 8-byte pointer at `offset` to `target_global + addend`.
     Global {

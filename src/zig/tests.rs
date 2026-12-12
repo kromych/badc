@@ -11925,3 +11925,37 @@ pub fn main() u8 {
         6,
     );
 }
+
+#[test]
+fn equal_anonymous_constants_share_one_address() {
+    run_zig_both(
+        r#"
+const Pair = struct { s: []const u8, n: u8 };
+const opt: ?[:0]const u8 = "bar";
+fn viaCapture() [:0]const u8 {
+    if (opt) |val| return val;
+    return "";
+}
+fn empty() []const u8 {
+    return &[_]u8{};
+}
+pub fn main() u8 {
+    var arr = [_][]const u8{ "a", "b" };
+    _ = &arr;
+    const exp: []const []const u8 = &.{ "a", "b" };
+    const e: []const u8 = &[_]u8{};
+    const lit: [:0]const u8 = "bar";
+    var r: u8 = 0;
+    if (arr[0].ptr == exp[0].ptr) r += 1;
+    if (arr[1].ptr == exp[1].ptr) r += 2;
+    if (e.ptr == empty().ptr) r += 4;
+    const p: *const Pair = &.{ .s = "a", .n = 1 };
+    const q: *const Pair = &.{ .s = "a", .n = 1 };
+    if (p == q) r += 8;
+    if (viaCapture().ptr == lit.ptr) r += 16;
+    return r;
+}
+"#,
+        31,
+    );
+}

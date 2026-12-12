@@ -109,7 +109,8 @@ pub(crate) struct ModuleIrGen<'a> {
     pub(crate) global_offsets: Vec<Option<i64>>,
     pub(crate) global_is_tls: Vec<bool>,
     pub(crate) global_sym_indices: Vec<Option<u32>>,
-    pub(crate) string_cache: BTreeMap<Vec<u8>, i64>,
+    /// Anonymous constants by (read-only, bytes, alignment, relocations).
+    pub(crate) const_blobs: BTreeMap<(bool, Vec<u8>, usize, Vec<HirReloc>), i64>,
     pub(crate) symbols: Vec<Symbol>,
     pub(crate) fn_ent_pcs: BTreeMap<FnId, usize>,
     pub(crate) fn_abis: BTreeMap<FnId, AbiSig>,
@@ -155,7 +156,7 @@ impl<'a> ModuleIrGen<'a> {
             global_offsets: vec![None; hir.globals.len()],
             global_is_tls: vec![false; hir.globals.len()],
             global_sym_indices: vec![None; hir.globals.len()],
-            string_cache: BTreeMap::new(),
+            const_blobs: BTreeMap::new(),
             symbols: Vec::new(),
             fn_ent_pcs: BTreeMap::new(),
             fn_abis: BTreeMap::new(),
@@ -215,12 +216,7 @@ impl<'a> ModuleIrGen<'a> {
         if nul_terminate {
             key.push(0);
         }
-        if let Some(&off) = self.string_cache.get(&key) {
-            return off;
-        }
-        let off = self.alloc_data(&key, 1, true);
-        self.string_cache.insert(key, off);
-        off
+        self.intern_const_blob(true, &key, 1, &[])
     }
 
     pub(crate) fn ensure_c_binding(&mut self, name: &str) -> i64 {
@@ -325,9 +321,25 @@ impl<'a> ModuleIrGen<'a> {
         align: usize,
         relocs: &[HirReloc],
     ) -> i64 {
-        let is_const = relocs.is_empty();
+        self.intern_const_blob(relocs.is_empty(), bytes, align, relocs)
+    }
+
+    /// An anonymous constant: equal values share one object, as Zig interns
+    /// them, so two `&[_]u8{}` or two `"a"` compare equal as pointers.
+    fn intern_const_blob(
+        &mut self,
+        is_const: bool,
+        bytes: &[u8],
+        align: usize,
+        relocs: &[HirReloc],
+    ) -> i64 {
+        let key = (is_const, bytes.to_vec(), align, relocs.to_vec());
+        if let Some(&off) = self.const_blobs.get(&key) {
+            return off;
+        }
         let off = self.alloc_data(bytes, align, is_const);
         self.apply_hir_relocs(off, relocs);
+        self.const_blobs.insert(key, off);
         off
     }
 
@@ -361,8 +373,7 @@ impl<'a> ModuleIrGen<'a> {
                     addend,
                     sub_relocs,
                 } => {
-                    let blob_off = self.alloc_data(bytes, *align, true);
-                    self.apply_hir_relocs(blob_off, sub_relocs);
+                    let blob_off = self.intern_const_blob(true, bytes, *align, sub_relocs);
                     let slot_off = base_off + (*offset as i64);
                     let target_off = blob_off + *addend;
                     let s = slot_off as usize;
@@ -585,10 +596,21 @@ impl<'a> ModuleIrGen<'a> {
                 self.global_is_tls[i] = true;
             } else {
                 let is_const = g.is_const && relocs.is_empty();
-                let off = self.alloc_data(&bytes, al, is_const);
-                self.global_offsets[i] = Some(off);
-                if !relocs.is_empty() {
-                    deferred_relocs.push((off, relocs));
+                // An anonymous constant shares the object of an equal one; its
+                // relocations are applied once all globals have offsets.
+                let key = (is_const, bytes, al, relocs);
+                match self.const_blobs.get(&key).filter(|_| g.is_anon) {
+                    Some(&off) => self.global_offsets[i] = Some(off),
+                    None => {
+                        let off = self.alloc_data(&key.1, al, is_const);
+                        self.global_offsets[i] = Some(off);
+                        if !key.3.is_empty() {
+                            deferred_relocs.push((off, key.3.clone()));
+                        }
+                        if g.is_anon {
+                            self.const_blobs.insert(key, off);
+                        }
+                    }
                 }
             }
             let off = self.global_offsets[i].unwrap_or(0);

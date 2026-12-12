@@ -887,6 +887,95 @@ fn zig_f16_crosses_a_c_call_in_a_float_register() {
     assert_eq!(run.status.code(), Some(0));
 }
 
+/// A SIMD asm operand holds the whole value of its type: a 16-byte vector
+/// passes its address and an 8-byte vector its bits, and an immediate letter
+/// takes a constant, as the C operand rules give them. An Apple-syntax
+/// template takes the bare registers.
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+#[test]
+fn zig_vector_asm_operands_carry_the_whole_vector() {
+    let dir = TempDir::new("badc-cli-zig-vasm");
+    let src = dir.join("vasm.zig");
+    let body = if cfg!(target_arch = "aarch64") {
+        r#"
+const V = @Vector(4, u32);
+const H = @Vector(2, u32);
+fn add(p: V, q: V) V {
+    return asm ("add %[o].4s, %[p].4s, %[q].4s"
+        : [o] "=w" (-> V),
+        : [p] "w" (p),
+          [q] "w" (q),
+    );
+}
+fn acc(p: V, q: V) V {
+    return asm (
+        \\add.4s %[o], %[o], %[q]
+        : [o] "=&w" (-> V),
+        : [_] "0" (p),
+          [q] "w" (q),
+    );
+}
+fn half(p: H, q: H) H {
+    return asm ("add %[o].2s, %[p].2s, %[q].2s"
+        : [o] "=w" (-> H),
+        : [p] "w" (p),
+          [q] "w" (q),
+    );
+}
+fn three() V {
+    return asm ("movi %[o].4s, %[k]"
+        : [o] "=w" (-> V),
+        : [k] "N" (3),
+    );
+}
+"#
+    } else {
+        r#"
+const V = @Vector(4, u32);
+fn add(p: V, q: V) V {
+    return asm ("paddd %[q], %[o]"
+        : [o] "=x" (-> V),
+        : [_] "0" (p),
+          [q] "x" (q),
+    );
+}
+fn acc(p: V, q: V) V {
+    return add(p, q);
+}
+"#
+    };
+    let main = if cfg!(target_arch = "aarch64") {
+        "    const h = half(.{ a[0], a[1] }, .{ b[0], b[1] });\n    return @intCast(r[0] + r[3] + s[1] + s[2] + h[0] + h[1] + three()[2] - 3);\n"
+    } else {
+        "    return @intCast(r[0] + r[3] + s[1] + s[2] + 14);\n"
+    };
+    std::fs::write(
+        &src,
+        format!(
+            "{body}pub fn main() u8 {{\n    var a: V = .{{ 1, 2, 3, 4 }};\n    var b: V = .{{ 5, 6, 7, 8 }};\n    _ = &a;\n    _ = &b;\n    const r = add(a, b);\n    const s = acc(a, b);\n{main}}}\n"
+        ),
+    )
+    .unwrap();
+    for (tag, extra) in [("o0", vec![]), ("opt", vec!["-O", "--verify-ssa"])] {
+        let bin = exe_path(&dir, &format!("vasm_{tag}"));
+        let out = badc()
+            .args(&extra)
+            .arg(&src)
+            .arg("-o")
+            .arg(&bin)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "badc ({tag}) failed:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let run = Command::new(&bin).output().unwrap();
+        // 6 + 12 + 8 + 10 + 6 + 8
+        assert_eq!(run.status.code(), Some(50), "{tag}");
+    }
+}
+
 /// An emit error reaches stderr with its severity written once.
 #[test]
 fn zig_emit_error_prints_its_severity_once() {

@@ -12887,3 +12887,48 @@ pub fn main() u8 {
         31,
     );
 }
+
+#[test]
+fn an_inline_for_capture_of_a_comptime_tuple_field_is_comptime_known() {
+    run_zig_both(
+        r#"
+var sum: u32 = 0;
+fn take(v: anytype) void {
+    sum += @intCast(v);
+}
+fn walk(val: anytype) void {
+    inline for (val) |item| {
+        take(item);
+    }
+}
+fn walkIdx(val: anytype) void {
+    inline for (0..val.len) |i| {
+        take(val[i]);
+    }
+}
+fn walkField(val: anytype) void {
+    take(val[0]);
+    take(@field(val, "1"));
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    sum = 0;
+    walk(.{ 1, 2 });
+    if (sum == 3) r |= 1;
+    sum = 0;
+    walkIdx(.{ 1, 2 });
+    if (sum == 3) r |= 2;
+    sum = 0;
+    walkField(.{ 1, 2 });
+    if (sum == 3) r |= 4;
+    var x: u8 = 5;
+    _ = &x;
+    sum = 0;
+    walk(.{ x, 2 });
+    if (sum == 7) r |= 8;
+    return r;
+}
+"#,
+        15,
+    );
+}

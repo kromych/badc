@@ -8749,6 +8749,20 @@ impl<'a> FnAnalyzer<'a> {
                         }
                     }
                     InlineSrc::RuntimeSeq { loc, ty: seq_ty } => {
+                        // A comptime field of a tuple is comptime-known.
+                        let tuple = match self.sema.types.get(*seq_ty).clone() {
+                            TypeKind::Pointer(p) => self.sema.types.get(p.child).clone(),
+                            t => t,
+                        };
+                        if let TypeKind::Struct(s) = tuple
+                            && !cap.is_ptr
+                            && let Some(f) = s.fields.get(i).filter(|f| f.is_comptime)
+                            && let Some(ci) = f.comptime_val_idx
+                        {
+                            let v = self.read_comptime_field(ci, span);
+                            self.bind_local(cap.name.clone(), LocalEntry::Comptime(v));
+                            continue;
+                        }
                         let base_expr = HirExpr {
                             kind: HirExprKind::Local(*loc),
                             ty: *seq_ty,

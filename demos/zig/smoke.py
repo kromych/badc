@@ -2,11 +2,14 @@
 """Compile and run the upstream unit test suites of pure-Zig libraries with badc.
 
 Each suite runs from its checkout's root, where `zig build test` runs it.
+The pinned sources are fetched and unpacked by setup.py's `install`; the
+badc binary is `--badc`, else `$BADC`, else the repository's build.
 """
 
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import subprocess
 import sys
@@ -18,6 +21,8 @@ from pathlib import Path
 ZIG_DIR = Path(__file__).resolve().parent
 REPO_ROOT = ZIG_DIR.parents[1]
 SRC_ROOT = ZIG_DIR / "src"
+
+import setup as zig_setup  # noqa: E402  demos/zig/setup.py, beside this script
 
 
 @dataclass(frozen=True)
@@ -49,8 +54,8 @@ SUMMARY_RE = re.compile(r"zig tests:\s+(\d+)/(\d+)\s+passed")
 
 
 def find_badc(explicit: str | None) -> Path:
-    if explicit:
-        return Path(explicit).resolve()
+    if explicit or os.environ.get("BADC"):
+        return Path(explicit or os.environ["BADC"]).resolve()
     for rel in ("target/release/badc", "target/debug/badc"):
         cand = REPO_ROOT / rel
         if cand.is_file():
@@ -74,7 +79,8 @@ def run_lib(
     if not src.is_file():
         return False, f"{spec.name}: missing {src} (run demos/zig/setup.py first)"
 
-    out_bin = work_dir / f"test_{spec.name.replace('-', '_')}"
+    exe = ".exe" if os.name == "nt" else ""
+    out_bin = work_dir / f"test_{spec.name.replace('-', '_')}{exe}"
     extra: list[str] = []
     if spec.needs_zmath_options:
         extra.append(f"--zig-dep=zmath_options={zmath_opts}")
@@ -151,6 +157,11 @@ def main(argv: list[str] | None = None) -> int:
     if not selected:
         print(f"no libraries matched filter {args.filter!r}", file=sys.stderr)
         return 1
+
+    pins = {p.name: p for p in zig_setup.LIBRARIES}
+    SRC_ROOT.mkdir(parents=True, exist_ok=True)
+    for spec in selected:
+        zig_setup.install(pins[spec.name], SRC_ROOT / spec.name, print if args.verbose else lambda _m: None)
 
     ok_all = True
     failed: list[str] = []

@@ -1,0 +1,598 @@
+// The binary128 (TF) arithmetic, comparisons and conversions of libgcc and
+// compiler-rt, and compiler-rt's binary128 rounding and remainder functions,
+// offered on demand like divti3.c. A binary128 value crosses a call as a
+// 16-byte vector, in the register the psABI gives `_Float128`. Every
+// operation rounds to nearest, ties to even, and raises no exception flag.
+
+#if defined(__SIZEOF_INT128__)
+
+typedef unsigned long long __bq_u64;
+typedef long long __bq_s64;
+typedef unsigned __int128 __bq_u128;
+typedef __int128 __bq_s128;
+typedef __bq_u64 __bq_tf __attribute__((vector_size(16)));
+
+// A format: precision with the leading bit, exponent bias and width.
+struct __bq_fmt {
+    int prec, bias, ew;
+};
+
+static const struct __bq_fmt __bq_q = {113, 16383, 15};
+static const struct __bq_fmt __bq_d = {53, 1023, 11};
+static const struct __bq_fmt __bq_s = {24, 127, 8};
+static const struct __bq_fmt __bq_h = {11, 15, 5};
+
+// A value: sign, class, and for a finite nonzero one sig * 2^exp.
+enum { __BQ_ZERO, __BQ_FINITE, __BQ_INF, __BQ_NAN };
+struct __bq_val {
+    int sign, cls, exp;
+    __bq_u128 sig;
+};
+
+static __bq_u128 __bq_bits(__bq_tf v) { return (__bq_u128)v[1] << 64 | v[0]; }
+
+static __bq_tf __bq_vec(__bq_u128 u) {
+    __bq_tf v = {(__bq_u64)u, (__bq_u64)(u >> 64)};
+    return v;
+}
+
+static int __bq_bitlen(__bq_u128 x) {
+    int n = 0;
+    if (x >> 64) {
+        n = 64;
+        x >>= 64;
+    }
+    __bq_u64 w = (__bq_u64)x;
+    while (w) {
+        n++;
+        w >>= 1;
+    }
+    return n;
+}
+
+static struct __bq_val __bq_unpack(__bq_u128 img, struct __bq_fmt f) {
+    int fw = f.prec - 1, emax = (1 << f.ew) - 1;
+    struct __bq_val r;
+    int e = (int)(img >> fw) & emax;
+    __bq_u128 frac = img & (((__bq_u128)1 << fw) - 1);
+    r.sign = (int)(img >> (fw + f.ew)) & 1;
+    r.sig = frac;
+    r.exp = 0;
+    if (e == emax)
+        r.cls = frac ? __BQ_NAN : __BQ_INF;
+    else if (e == 0 && frac == 0)
+        r.cls = __BQ_ZERO;
+    else {
+        r.cls = __BQ_FINITE;
+        if (e)
+            r.sig |= (__bq_u128)1 << fw;
+        r.exp = (e ? e : 1) - f.bias - fw;
+    }
+    return r;
+}
+
+static __bq_u128 __bq_inf(int sign, struct __bq_fmt f) {
+    int fw = f.prec - 1;
+    return (__bq_u128)sign << (fw + f.ew) | (__bq_u128)((1 << f.ew) - 1) << fw;
+}
+
+// A NaN of format `f` keeping `v`'s sign and the leading bits of its
+// payload, quieted.
+static __bq_u128 __bq_nan(struct __bq_val v, struct __bq_fmt from, struct __bq_fmt f) {
+    int shift = from.prec - f.prec;
+    __bq_u128 payload = shift >= 0 ? v.sig >> shift : v.sig << -shift;
+    return __bq_inf(v.sign, f) | (__bq_u128)1 << (f.prec - 2) | payload;
+}
+
+static __bq_u128 __bq_default_nan(struct __bq_fmt f) {
+    return __bq_inf(0, f) | (__bq_u128)1 << (f.prec - 2);
+}
+
+// sig * 2^exp, with `sticky` for nonzero bits below sig, rounded to `f`.
+static __bq_u128 __bq_round(int sign, int exp, __bq_u128 sig, int sticky, struct __bq_fmt f) {
+    int fw = f.prec - 1, emax = (1 << f.ew) - 1;
+    if (sig == 0)
+        return (__bq_u128)sign << (fw + f.ew);
+    int n = __bq_bitlen(sig), keep = f.prec + 2;
+    if (n > keep) {
+        int sh = n - keep;
+        sticky |= (sig & (((__bq_u128)1 << sh) - 1)) != 0;
+        sig >>= sh;
+        exp += sh;
+    } else {
+        sig <<= keep - n;
+        exp -= keep - n;
+    }
+    // The leading bit's biased exponent.
+    int biased = exp + f.prec + 1 + f.bias;
+    if (biased >= emax)
+        return __bq_inf(sign, f);
+    if (biased < 1) {
+        int sh = 1 - biased;
+        if (sh > keep) {
+            sticky |= sig != 0;
+            sig = 0;
+        } else {
+            sticky |= (sig & (((__bq_u128)1 << sh) - 1)) != 0;
+            sig >>= sh;
+        }
+        biased = 0;
+    }
+    __bq_u128 q = sig >> 2;
+    int half = (int)(sig >> 1) & 1, rest = (int)(sig & 1) | sticky;
+    if (half && (rest || (q & 1)))
+        q++;
+    if (biased == 0 && q >> fw)
+        biased = 1;
+    if (q >> f.prec) {
+        q >>= 1;
+        biased++;
+    }
+    if (biased >= emax)
+        return __bq_inf(sign, f);
+    return (__bq_u128)sign << (fw + f.ew) | (__bq_u128)biased << fw | (q & (((__bq_u128)1 << fw) - 1));
+}
+
+// `v` converted to `f`, rounded once.
+static __bq_u128 __bq_convert(struct __bq_val v, struct __bq_fmt from, struct __bq_fmt f) {
+    switch (v.cls) {
+    case __BQ_ZERO:
+        return (__bq_u128)v.sign << (f.prec - 1 + f.ew);
+    case __BQ_INF:
+        return __bq_inf(v.sign, f);
+    case __BQ_NAN:
+        return __bq_nan(v, from, f);
+    }
+    return __bq_round(v.sign, v.exp, v.sig, 0, f);
+}
+
+static struct __bq_val __bq_normalize(struct __bq_val v, int prec) {
+    int n = __bq_bitlen(v.sig);
+    v.sig <<= prec - n;
+    v.exp -= prec - n;
+    return v;
+}
+
+static __bq_u128 __bq_add(__bq_u128 x, __bq_u128 y, int negate_y) {
+    struct __bq_fmt f = __bq_q;
+    struct __bq_val a = __bq_unpack(x, f), b = __bq_unpack(y, f);
+    b.sign ^= negate_y;
+    if (a.cls == __BQ_NAN)
+        return __bq_nan(a, f, f);
+    if (b.cls == __BQ_NAN)
+        return __bq_nan(b, f, f);
+    if (a.cls == __BQ_INF)
+        return b.cls == __BQ_INF && a.sign != b.sign ? __bq_default_nan(f) : __bq_inf(a.sign, f);
+    if (b.cls == __BQ_INF)
+        return __bq_inf(b.sign, f);
+    if (a.cls == __BQ_ZERO && b.cls == __BQ_ZERO)
+        return (__bq_u128)(a.sign & b.sign) << 127;
+    if (a.cls == __BQ_ZERO)
+        return __bq_round(b.sign, b.exp, b.sig, 0, f);
+    if (b.cls == __BQ_ZERO)
+        return __bq_round(a.sign, a.exp, a.sig, 0, f);
+    a = __bq_normalize(a, f.prec);
+    b = __bq_normalize(b, f.prec);
+    if (a.exp < b.exp || (a.exp == b.exp && a.sig < b.sig)) {
+        struct __bq_val t = a;
+        a = b;
+        b = t;
+    }
+    // Three guard bits; the bits shifted past them are sticky in bit 0.
+    __bq_u128 sa = a.sig << 3, sb = b.sig << 3;
+    int d = a.exp - b.exp;
+    if (d > f.prec + 3)
+        sb = 1;
+    else if (d) {
+        int sticky = (sb & (((__bq_u128)1 << d) - 1)) != 0;
+        sb = sb >> d | (__bq_u128)sticky;
+    }
+    __bq_u128 s = a.sign == b.sign ? sa + sb : sa - sb;
+    if (s == 0)
+        return 0;
+    return __bq_round(a.sign, a.exp - 3, s, 0, f);
+}
+
+static __bq_u128 __bq_mul(__bq_u128 x, __bq_u128 y) {
+    struct __bq_fmt f = __bq_q;
+    struct __bq_val a = __bq_unpack(x, f), b = __bq_unpack(y, f);
+    int sign = a.sign ^ b.sign;
+    if (a.cls == __BQ_NAN)
+        return __bq_nan(a, f, f);
+    if (b.cls == __BQ_NAN)
+        return __bq_nan(b, f, f);
+    if (a.cls == __BQ_INF || b.cls == __BQ_INF)
+        return a.cls == __BQ_ZERO || b.cls == __BQ_ZERO ? __bq_default_nan(f) : __bq_inf(sign, f);
+    if (a.cls == __BQ_ZERO || b.cls == __BQ_ZERO)
+        return (__bq_u128)sign << 127;
+    a = __bq_normalize(a, f.prec);
+    b = __bq_normalize(b, f.prec);
+    // The 226-bit product as hi:lo.
+    __bq_u64 a0 = (__bq_u64)a.sig, a1 = (__bq_u64)(a.sig >> 64);
+    __bq_u64 b0 = (__bq_u64)b.sig, b1 = (__bq_u64)(b.sig >> 64);
+    __bq_u128 p00 = (__bq_u128)a0 * b0, p01 = (__bq_u128)a0 * b1;
+    __bq_u128 p10 = (__bq_u128)a1 * b0, p11 = (__bq_u128)a1 * b1;
+    __bq_u128 mid = (p00 >> 64) + (__bq_u64)p01 + (__bq_u64)p10;
+    __bq_u128 lo = (__bq_u64)p00 | mid << 64;
+    __bq_u128 hi = p11 + (p01 >> 64) + (p10 >> 64) + (mid >> 64);
+    // Keep the top 128 bits, the rest sticky.
+    int n = hi ? 128 + __bq_bitlen(hi) : __bq_bitlen(lo);
+    int sh = n > 128 ? n - 128 : 0;
+    __bq_u128 top = sh ? hi << (128 - sh) | lo >> sh : lo;
+    int sticky = sh && (lo & (((__bq_u128)1 << sh) - 1)) != 0;
+    return __bq_round(sign, a.exp + b.exp + sh, top, sticky, f);
+}
+
+static __bq_u128 __bq_div(__bq_u128 x, __bq_u128 y) {
+    struct __bq_fmt f = __bq_q;
+    struct __bq_val a = __bq_unpack(x, f), b = __bq_unpack(y, f);
+    int sign = a.sign ^ b.sign;
+    if (a.cls == __BQ_NAN)
+        return __bq_nan(a, f, f);
+    if (b.cls == __BQ_NAN)
+        return __bq_nan(b, f, f);
+    if (a.cls == __BQ_INF)
+        return b.cls == __BQ_INF ? __bq_default_nan(f) : __bq_inf(sign, f);
+    if (b.cls == __BQ_INF)
+        return (__bq_u128)sign << 127;
+    if (b.cls == __BQ_ZERO)
+        return a.cls == __BQ_ZERO ? __bq_default_nan(f) : __bq_inf(sign, f);
+    if (a.cls == __BQ_ZERO)
+        return (__bq_u128)sign << 127;
+    a = __bq_normalize(a, f.prec);
+    b = __bq_normalize(b, f.prec);
+    int exp = a.exp - b.exp;
+    __bq_u128 r = a.sig, q = 0;
+    if (r < b.sig) {
+        r <<= 1;
+        exp--;
+    }
+    int n = f.prec + 2;
+    for (int i = 0; i < n; i++) {
+        q <<= 1;
+        if (r >= b.sig) {
+            r -= b.sig;
+            q |= 1;
+        }
+        r <<= 1;
+    }
+    return __bq_round(sign, exp - (n - 1), q, r != 0, f);
+}
+
+// -1, 0 or 1 for an ordered pair, 2 when either is a NaN.
+static int __bq_cmp(__bq_u128 x, __bq_u128 y) {
+    struct __bq_fmt f = __bq_q;
+    if (__bq_unpack(x, f).cls == __BQ_NAN || __bq_unpack(y, f).cls == __BQ_NAN)
+        return 2;
+    __bq_u128 mask = ~((__bq_u128)1 << 127);
+    if (((x | y) & mask) == 0)
+        return 0;
+    __bq_s128 kx = x >> 127 ? -(__bq_s128)(x & mask) : (__bq_s128)x;
+    __bq_s128 ky = y >> 127 ? -(__bq_s128)(y & mask) : (__bq_s128)y;
+    return kx < ky ? -1 : kx > ky;
+}
+
+// The integer part of `x` and whether its magnitude fits `bits` bits;
+// a NaN is 0.
+static __bq_u128 __bq_to_int(__bq_u128 x, int bits, int *neg, int *over) {
+    struct __bq_val v = __bq_unpack(x, __bq_q);
+    *neg = v.sign;
+    *over = v.cls == __BQ_INF;
+    if (v.cls != __BQ_FINITE)
+        return 0;
+    if (v.exp >= 0) {
+        if (__bq_bitlen(v.sig) + v.exp > bits) {
+            *over = 1;
+            return 0;
+        }
+        return v.sig << v.exp;
+    }
+    return v.exp <= -113 ? 0 : v.sig >> -v.exp;
+}
+
+static __bq_s128 __bq_to_signed(__bq_u128 x, int bits) {
+    int neg, over;
+    __bq_u128 m = __bq_to_int(x, bits, &neg, &over);
+    __bq_u128 lim = (__bq_u128)1 << (bits - 1);
+    if (over || m > lim || (m == lim && !neg))
+        return neg ? -(__bq_s128)(lim - 1) - 1 : (__bq_s128)(lim - 1);
+    return neg ? -(__bq_s128)m : (__bq_s128)m;
+}
+
+static __bq_u128 __bq_to_unsigned(__bq_u128 x, int bits) {
+    int neg, over;
+    __bq_u128 m = __bq_to_int(x, bits, &neg, &over);
+    if (neg)
+        return 0;
+    if (over)
+        return bits == 128 ? ~(__bq_u128)0 : ((__bq_u128)1 << bits) - 1;
+    return m;
+}
+
+static __bq_u128 __bq_from_int(int sign, __bq_u128 m) { return __bq_round(sign, 0, m, 0, __bq_q); }
+
+// `x` rounded to an integer: toward zero, down, up, or to nearest with
+// ties away from zero.
+enum { __BQ_TRUNC, __BQ_FLOOR, __BQ_CEIL, __BQ_ROUND };
+static __bq_u128 __bq_integral(__bq_u128 x, int mode) {
+    struct __bq_val v = __bq_unpack(x, __bq_q);
+    if (v.cls == __BQ_NAN)
+        return __bq_nan(v, __bq_q, __bq_q);
+    if (v.cls != __BQ_FINITE || v.exp >= 0)
+        return x;
+    int sh = -v.exp;
+    __bq_u128 ip = sh > 113 ? 0 : v.sig >> sh;
+    __bq_u128 frac = sh > 113 ? v.sig : v.sig & (((__bq_u128)1 << sh) - 1);
+    int up = 0;
+    if (frac) {
+        if (mode == __BQ_FLOOR)
+            up = v.sign;
+        else if (mode == __BQ_CEIL)
+            up = !v.sign;
+        else if (mode == __BQ_ROUND)
+            up = sh <= 113 && (frac >> (sh - 1)) & 1;
+    }
+    ip += up;
+    if (ip == 0)
+        return (__bq_u128)v.sign << 127;
+    return __bq_round(v.sign, 0, ip, 0, __bq_q);
+}
+
+__bq_tf __addtf3(__bq_tf a, __bq_tf b) { return __bq_vec(__bq_add(__bq_bits(a), __bq_bits(b), 0)); }
+__bq_tf __subtf3(__bq_tf a, __bq_tf b) { return __bq_vec(__bq_add(__bq_bits(a), __bq_bits(b), 1)); }
+__bq_tf __multf3(__bq_tf a, __bq_tf b) { return __bq_vec(__bq_mul(__bq_bits(a), __bq_bits(b))); }
+__bq_tf __divtf3(__bq_tf a, __bq_tf b) { return __bq_vec(__bq_div(__bq_bits(a), __bq_bits(b))); }
+__bq_tf __negtf2(__bq_tf a) { return __bq_vec(__bq_bits(a) ^ (__bq_u128)1 << 127); }
+
+// libgcc's comparisons: the one whose relation an unordered pair fails
+// returns the value that fails it.
+static int __bq_cmp_or(__bq_tf a, __bq_tf b, int unordered) {
+    int c = __bq_cmp(__bq_bits(a), __bq_bits(b));
+    return c == 2 ? unordered : c;
+}
+int __cmptf2(__bq_tf a, __bq_tf b) { return __bq_cmp_or(a, b, 1); }
+int __eqtf2(__bq_tf a, __bq_tf b) { return __bq_cmp_or(a, b, 1); }
+int __netf2(__bq_tf a, __bq_tf b) { return __bq_cmp_or(a, b, 1); }
+int __lttf2(__bq_tf a, __bq_tf b) { return __bq_cmp_or(a, b, 1); }
+int __letf2(__bq_tf a, __bq_tf b) { return __bq_cmp_or(a, b, 1); }
+int __gttf2(__bq_tf a, __bq_tf b) { return __bq_cmp_or(a, b, -1); }
+int __getf2(__bq_tf a, __bq_tf b) { return __bq_cmp_or(a, b, -1); }
+int __unordtf2(__bq_tf a, __bq_tf b) { return __bq_cmp(__bq_bits(a), __bq_bits(b)) == 2; }
+
+static __bq_tf __bq_widen(__bq_u128 img, struct __bq_fmt from) {
+    return __bq_vec(__bq_convert(__bq_unpack(img, from), from, __bq_q));
+}
+static __bq_u128 __bq_narrow(__bq_tf a, struct __bq_fmt to) {
+    return __bq_convert(__bq_unpack(__bq_bits(a), __bq_q), __bq_q, to);
+}
+
+// A `_Float16` crosses a call in the low 16 bits of a `float`'s register.
+union __bq_f32 {
+    float f;
+    unsigned int u;
+};
+union __bq_f64 {
+    double f;
+    __bq_u64 u;
+};
+
+__bq_tf __extendhftf2(float a) {
+    union __bq_f32 v = {a};
+    return __bq_widen(v.u & 0xffff, __bq_h);
+}
+__bq_tf __extendsftf2(float a) {
+    union __bq_f32 v = {a};
+    return __bq_widen(v.u, __bq_s);
+}
+__bq_tf __extenddftf2(double a) {
+    union __bq_f64 v = {a};
+    return __bq_widen(v.u, __bq_d);
+}
+float __trunctfhf2(__bq_tf a) {
+    union __bq_f32 v;
+    v.u = (unsigned int)__bq_narrow(a, __bq_h);
+    return v.f;
+}
+float __trunctfsf2(__bq_tf a) {
+    union __bq_f32 v;
+    v.u = (unsigned int)__bq_narrow(a, __bq_s);
+    return v.f;
+}
+double __trunctfdf2(__bq_tf a) {
+    union __bq_f64 v;
+    v.u = (__bq_u64)__bq_narrow(a, __bq_d);
+    return v.f;
+}
+
+__bq_tf __floatsitf(int a) { return __bq_vec(__bq_from_int(a < 0, a < 0 ? -(__bq_u128)a : (__bq_u128)a)); }
+__bq_tf __floatditf(__bq_s64 a) { return __bq_vec(__bq_from_int(a < 0, a < 0 ? -(__bq_u128)a : (__bq_u128)a)); }
+__bq_tf __floattitf(__bq_s128 a) { return __bq_vec(__bq_from_int(a < 0, a < 0 ? -(__bq_u128)a : (__bq_u128)a)); }
+__bq_tf __floatunsitf(unsigned int a) { return __bq_vec(__bq_from_int(0, a)); }
+__bq_tf __floatunditf(__bq_u64 a) { return __bq_vec(__bq_from_int(0, a)); }
+__bq_tf __floatuntitf(__bq_u128 a) { return __bq_vec(__bq_from_int(0, a)); }
+
+int __fixtfsi(__bq_tf a) { return (int)__bq_to_signed(__bq_bits(a), 32); }
+__bq_s64 __fixtfdi(__bq_tf a) { return (__bq_s64)__bq_to_signed(__bq_bits(a), 64); }
+__bq_s128 __fixtfti(__bq_tf a) { return __bq_to_signed(__bq_bits(a), 128); }
+unsigned int __fixunstfsi(__bq_tf a) { return (unsigned int)__bq_to_unsigned(__bq_bits(a), 32); }
+__bq_u64 __fixunstfdi(__bq_tf a) { return (__bq_u64)__bq_to_unsigned(__bq_bits(a), 64); }
+__bq_u128 __fixunstfti(__bq_tf a) { return __bq_to_unsigned(__bq_bits(a), 128); }
+
+__bq_tf truncq(__bq_tf a) { return __bq_vec(__bq_integral(__bq_bits(a), __BQ_TRUNC)); }
+__bq_tf floorq(__bq_tf a) { return __bq_vec(__bq_integral(__bq_bits(a), __BQ_FLOOR)); }
+__bq_tf ceilq(__bq_tf a) { return __bq_vec(__bq_integral(__bq_bits(a), __BQ_CEIL)); }
+__bq_tf roundq(__bq_tf a) { return __bq_vec(__bq_integral(__bq_bits(a), __BQ_ROUND)); }
+
+// The square root, digit by digit over the significand scaled to an even
+// exponent, with the remainder as sticky.
+__bq_tf sqrtq(__bq_tf a) {
+    struct __bq_fmt f = __bq_q;
+    __bq_u128 x = __bq_bits(a);
+    struct __bq_val v = __bq_unpack(x, f);
+    if (v.cls == __BQ_NAN)
+        return __bq_vec(__bq_nan(v, f, f));
+    if (v.cls == __BQ_ZERO || (v.cls == __BQ_INF && !v.sign))
+        return a;
+    if (v.sign)
+        return __bq_vec(__bq_default_nan(f));
+    v = __bq_normalize(v, f.prec);
+    // sig in [2^112, 2^113): take 116 result bits from sig * 2^(e2) with
+    // e2 even, so the root has its leading bit at 2^115.
+    int e2 = 118 + ((v.exp + 118) & 1);
+    __bq_u128 root = 0;
+    // The radicand is sig << e2, 231 or 232 bits; consume it two bits at a
+    // time from the top.
+    int total = f.prec + e2;
+    if (total & 1)
+        total++;
+    __bq_u128 rem = 0;
+    for (int i = total - 2; i >= 0; i -= 2) {
+        int pos = i - e2;
+        __bq_u128 pair = pos >= 0 ? (v.sig >> pos) & 3 : pos == -1 ? (v.sig << 1) & 3 : 0;
+        rem = rem << 2 | pair;
+        __bq_u128 t = root << 2 | 1;
+        root <<= 1;
+        if (rem >= t) {
+            rem -= t;
+            root |= 1;
+        }
+    }
+    return __bq_vec(__bq_round(0, (v.exp - e2) / 2, root, rem != 0, f));
+}
+
+// fmod: the exact remainder of x / y with the sign of x.
+__bq_tf fmodq(__bq_tf x, __bq_tf y) {
+    struct __bq_fmt f = __bq_q;
+    struct __bq_val a = __bq_unpack(__bq_bits(x), f), b = __bq_unpack(__bq_bits(y), f);
+    if (a.cls == __BQ_NAN)
+        return __bq_vec(__bq_nan(a, f, f));
+    if (b.cls == __BQ_NAN)
+        return __bq_vec(__bq_nan(b, f, f));
+    if (a.cls == __BQ_INF || b.cls == __BQ_ZERO)
+        return __bq_vec(__bq_default_nan(f));
+    if (a.cls == __BQ_ZERO || b.cls == __BQ_INF)
+        return x;
+    a = __bq_normalize(a, f.prec);
+    b = __bq_normalize(b, f.prec);
+    if (a.exp < b.exp || (a.exp == b.exp && a.sig < b.sig))
+        return x;
+    __bq_u128 r = a.sig >= b.sig ? a.sig - b.sig : a.sig;
+    for (int d = a.exp - b.exp; d > 0; d--) {
+        r <<= 1;
+        if (r >= b.sig)
+            r -= b.sig;
+    }
+    if (r == 0)
+        return __bq_vec((__bq_u128)a.sign << 127);
+    return __bq_vec(__bq_round(a.sign, b.exp, r, 0, f));
+}
+
+// A 256-bit magnitude.
+struct __bq_wide {
+    __bq_u128 hi, lo;
+};
+
+static struct __bq_wide __bq_wshr_jam(struct __bq_wide x, int n) {
+    if (n == 0)
+        return x;
+    if (n >= 256) {
+        x.lo = (x.hi | x.lo) != 0;
+        x.hi = 0;
+        return x;
+    }
+    int sticky;
+    if (n >= 128) {
+        sticky = x.lo != 0 || (n > 128 && (x.hi & (((__bq_u128)1 << (n - 128)) - 1)) != 0);
+        x.lo = (n == 128 ? x.hi : x.hi >> (n - 128)) | (__bq_u128)sticky;
+        x.hi = 0;
+        return x;
+    }
+    sticky = (x.lo & (((__bq_u128)1 << n) - 1)) != 0;
+    x.lo = (x.lo >> n | x.hi << (128 - n)) | (__bq_u128)sticky;
+    x.hi >>= n;
+    return x;
+}
+
+static struct __bq_wide __bq_wshl(struct __bq_wide x, int n) {
+    if (n >= 128) {
+        x.hi = x.lo << (n - 128);
+        x.lo = 0;
+    } else if (n) {
+        x.hi = x.hi << n | x.lo >> (128 - n);
+        x.lo <<= n;
+    }
+    return x;
+}
+
+static int __bq_wlen(struct __bq_wide x) { return x.hi ? 128 + __bq_bitlen(x.hi) : __bq_bitlen(x.lo); }
+
+// The fused multiply-add x * y + z, rounded once.
+__bq_tf fmaq(__bq_tf x, __bq_tf y, __bq_tf z) {
+    struct __bq_fmt f = __bq_q;
+    struct __bq_val a = __bq_unpack(__bq_bits(x), f), b = __bq_unpack(__bq_bits(y), f);
+    struct __bq_val c = __bq_unpack(__bq_bits(z), f);
+    int ps = a.sign ^ b.sign;
+    if (a.cls == __BQ_NAN || b.cls == __BQ_NAN || c.cls == __BQ_NAN) {
+        struct __bq_val n = a.cls == __BQ_NAN ? a : b.cls == __BQ_NAN ? b : c;
+        return __bq_vec(__bq_nan(n, f, f));
+    }
+    if (a.cls == __BQ_INF || b.cls == __BQ_INF) {
+        if (a.cls == __BQ_ZERO || b.cls == __BQ_ZERO || (c.cls == __BQ_INF && c.sign != ps))
+            return __bq_vec(__bq_default_nan(f));
+        return __bq_vec(__bq_inf(ps, f));
+    }
+    if (c.cls == __BQ_INF)
+        return z;
+    if (a.cls == __BQ_ZERO || b.cls == __BQ_ZERO)
+        return c.cls == __BQ_ZERO ? __bq_vec((__bq_u128)(ps & c.sign) << 127) : z;
+    a = __bq_normalize(a, f.prec);
+    b = __bq_normalize(b, f.prec);
+    __bq_u64 a0 = (__bq_u64)a.sig, a1 = (__bq_u64)(a.sig >> 64);
+    __bq_u64 b0 = (__bq_u64)b.sig, b1 = (__bq_u64)(b.sig >> 64);
+    __bq_u128 p00 = (__bq_u128)a0 * b0, p01 = (__bq_u128)a0 * b1;
+    __bq_u128 p10 = (__bq_u128)a1 * b0, p11 = (__bq_u128)a1 * b1;
+    __bq_u128 mid = (p00 >> 64) + (__bq_u64)p01 + (__bq_u64)p10;
+    struct __bq_wide p = {p11 + (p01 >> 64) + (p10 >> 64) + (mid >> 64), (__bq_u64)p00 | mid << 64};
+    int pexp = a.exp + b.exp;
+    if (c.cls == __BQ_ZERO) {
+        int sh = __bq_wlen(p) - 128;
+        struct __bq_wide t = __bq_wshr_jam(p, sh);
+        return __bq_vec(__bq_round(ps, pexp + sh, t.lo, 0, f));
+    }
+    c = __bq_normalize(c, f.prec);
+    struct __bq_wide q = {0, c.sig};
+    // Each operand's leading bit goes to bit 253; the smaller shifts right.
+    int pl = __bq_wlen(p), lead_p = pexp + pl - 1, lead_c = c.exp + f.prec - 1;
+    p = __bq_wshl(p, 254 - pl);
+    q = __bq_wshl(q, 254 - f.prec);
+    int sign = ps, e0;
+    struct __bq_wide big = p, small = q;
+    if (lead_c > lead_p || (lead_c == lead_p && (q.hi > p.hi || (q.hi == p.hi && q.lo > p.lo)))) {
+        big = q;
+        small = p;
+        sign = c.sign;
+        e0 = lead_c - 253;
+        small = __bq_wshr_jam(small, lead_c - lead_p);
+    } else {
+        e0 = lead_p - 253;
+        small = __bq_wshr_jam(small, lead_p - lead_c);
+    }
+    struct __bq_wide r;
+    if (ps == c.sign) {
+        r.lo = big.lo + small.lo;
+        r.hi = big.hi + small.hi + (r.lo < big.lo);
+    } else {
+        r.lo = big.lo - small.lo;
+        r.hi = big.hi - small.hi - (big.lo < small.lo);
+    }
+    if ((r.hi | r.lo) == 0)
+        return __bq_vec(0);
+    int sh = __bq_wlen(r) - 128;
+    if (sh > 0)
+        r = __bq_wshr_jam(r, sh);
+    else
+        sh = 0;
+    return __bq_vec(__bq_round(sign, e0 + sh, r.lo, 0, f));
+}
+
+#endif // __SIZEOF_INT128__

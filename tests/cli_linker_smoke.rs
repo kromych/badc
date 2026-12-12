@@ -12085,6 +12085,76 @@ fn half_precision_conversions_resolve_on_demand() {
     }
 }
 
+// A program calling the binary128 routines of libgcc and compiler-rt through
+// prototypes that carry the value in a 16-byte vector, the register gcc and
+// clang pass `_Float128` in. The expected images are libgcc's.
+const BINARY128_ROUTINES_SRC: &str = "\
+typedef unsigned long long u64;\n\
+typedef u64 tf __attribute__((vector_size(16)));\n\
+extern tf __addtf3(tf, tf);\n\
+extern tf __subtf3(tf, tf);\n\
+extern tf __multf3(tf, tf);\n\
+extern tf __divtf3(tf, tf);\n\
+extern int __lttf2(tf, tf);\n\
+extern int __gttf2(tf, tf);\n\
+extern int __unordtf2(tf, tf);\n\
+extern tf __floatditf(long long);\n\
+extern long long __fixtfdi(tf);\n\
+extern double __trunctfdf2(tf);\n\
+extern tf __extenddftf2(double);\n\
+extern tf sqrtq(tf);\n\
+extern tf floorq(tf);\n\
+extern tf fmaq(tf, tf, tf);\n\
+extern tf fmodq(tf, tf);\n\
+static tf q(u64 hi, u64 lo) { tf v = {lo, hi}; return v; }\n\
+static int is(tf v, u64 hi, u64 lo) { return v[1] == hi && v[0] == lo; }\n\
+int main(void) {\n\
+    tf one = q(0x3fff000000000000ULL, 0), three = q(0x4000800000000000ULL, 0);\n\
+    tf tiny = q(0x3f8f000000000000ULL, 0), nan = q(0x7fff800000000000ULL, 0);\n\
+    if (!is(__addtf3(one, tiny), 0x3fff000000000000ULL, 1)) return 1;\n\
+    if (!is(__subtf3(__addtf3(one, tiny), one), 0x3f8f000000000000ULL, 0)) return 2;\n\
+    tf third = __divtf3(one, three);\n\
+    if (!is(third, 0x3ffd555555555555ULL, 0x5555555555555555ULL)) return 3;\n\
+    if (!is(__multf3(third, three), 0x3fff000000000000ULL, 0)) return 4;\n\
+    if (!is(sqrtq(q(0x4000000000000000ULL, 0)), 0x3fff6a09e667f3bcULL, 0xc908b2fb1366ea95ULL)) return 5;\n\
+    if (__lttf2(one, three) >= 0 || __gttf2(one, nan) > 0 || !__unordtf2(nan, one)) return 6;\n\
+    if (!is(__floatditf(-3), 0xc000800000000000ULL, 0) || __fixtfdi(q(0xc000400000000000ULL, 0)) != -2) return 7;\n\
+    if (__trunctfdf2(third) != 1.0 / 3) return 8;\n\
+    if (!is(__extenddftf2(0.1), 0x3ffb999999999999ULL, 0xa000000000000000ULL)) return 9;\n\
+    if (!is(floorq(q(0xc000400000000000ULL, 0)), 0xc000800000000000ULL, 0)) return 10;\n\
+    if (!is(fmaq(third, three, q(0xbfff000000000000ULL, 0)), 0xbf8d000000000000ULL, 0)) return 11;\n\
+    if (!is(fmodq(q(0x4002400000000000ULL, 0), three), 0x3fff000000000000ULL, 0)) return 12;\n\
+    return 0;\n\
+}\n\
+";
+
+/// The embedded compiler runtime supplies the binary128 arithmetic,
+/// comparisons, conversions and rounding functions on demand, with libgcc's
+/// results: under the VM for every target, natively on the host.
+#[test]
+fn binary128_routines_resolve_on_demand() {
+    let dir = tempdir("binary128-routines");
+    let src = write_source(&dir, "m.c", BINARY128_ROUTINES_SRC);
+    for target in [
+        "linux-x64",
+        "linux-aarch64",
+        "windows-x64",
+        "windows-aarch64",
+        "macos-aarch64",
+    ] {
+        let mut cmd = Command::new(badc());
+        cmd.arg(format!("--target={target}"))
+            .arg("--interp")
+            .arg(&src);
+        run(cmd.current_dir(&dir), "run the binary128 routines");
+    }
+    let exe = dir.join(format!("m{}", std::env::consts::EXE_SUFFIX));
+    let mut cmd = Command::new(badc());
+    cmd.arg("-o").arg(&exe).arg(&src);
+    run(cmd.current_dir(&dir), "link the binary128 routines");
+    run(&mut Command::new(&exe), "run the binary128 routines");
+}
+
 // A program calling libgcc's __int128 shift, multiply, negate, compare and
 // bit-count helpers through their prototypes, as a gcc object does. The
 // expected values are computed apart from badc's own arithmetic.

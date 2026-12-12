@@ -522,27 +522,13 @@ impl Sema {
             }
             "tagName" => {
                 let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
-                let tname = match self.types.get(val.ty) {
-                    TypeKind::Enum(e) => {
-                        let iv = val.val.as_int().unwrap_or(0);
-                        e.fields
-                            .iter()
-                            .find(|f| f.value == iv)
-                            .map(|f| f.name.clone())
-                            .unwrap_or_default()
-                    }
-                    TypeKind::Union(u) => match &val.val {
-                        ComptimeVal::Union { field_idx, .. } => u
-                            .fields
-                            .get(*field_idx)
-                            .map(|f| f.name.clone())
-                            .unwrap_or_default(),
-                        _ => String::new(),
-                    },
-                    _ => match &val.val {
-                        ComptimeVal::EnumLiteral(s) => s.clone(),
-                        _ => String::new(),
-                    },
+                let tname = match (self.types.get(val.ty), &val.val) {
+                    (TypeKind::Union(u), ComptimeVal::Union { field_idx, .. }) => u
+                        .fields
+                        .get(*field_idx)
+                        .map(|f| f.name.clone())
+                        .unwrap_or_default(),
+                    _ => self.enum_tag_name(&val).unwrap_or_default(),
                 };
                 Some(self.string_literal(tname.into_bytes()))
             }

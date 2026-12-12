@@ -684,6 +684,21 @@ impl Sema {
         ty
     }
 
+    /// The name of the tag an enum value or an enum literal names.
+    pub(crate) fn enum_tag_name(&self, v: &TypedComptime) -> Option<String> {
+        match (self.types.get(v.ty), &v.val) {
+            (_, ComptimeVal::EnumLiteral(s)) => Some(s.clone()),
+            (TypeKind::Enum(e), val) => {
+                let iv = val.as_int()?;
+                e.fields
+                    .iter()
+                    .find(|f| f.value == iv)
+                    .map(|f| f.name.clone())
+            }
+            _ => None,
+        }
+    }
+
     pub fn err(&mut self, file: FileId, span: Span, msg: impl Into<String>) {
         self.reports += 1;
         match self.unit_failed {

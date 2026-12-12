@@ -10699,21 +10699,52 @@ impl<'a> FnAnalyzer<'a> {
                 let op_cv = self
                     .sema
                     .eval_comptime_expr(self.file, self.cid, env, args[2], None);
-                let op = match op_cv.as_ref().map(|c| &c.val) {
-                    Some(ComptimeVal::EnumLiteral(s)) => match s.as_str() {
-                        "Xchg" => HirAtomicRmwOp::Xchg,
-                        "Add" => HirAtomicRmwOp::Add,
-                        "Sub" => HirAtomicRmwOp::Sub,
-                        "And" => HirAtomicRmwOp::And,
-                        "Nand" => HirAtomicRmwOp::Nand,
-                        "Or" => HirAtomicRmwOp::Or,
-                        "Xor" => HirAtomicRmwOp::Xor,
-                        "Max" => HirAtomicRmwOp::Max,
-                        "Min" => HirAtomicRmwOp::Min,
-                        _ => HirAtomicRmwOp::Xchg,
-                    },
-                    _ => HirAtomicRmwOp::Xchg,
+                let name = op_cv.as_ref().and_then(|c| self.sema.enum_tag_name(c));
+                let op = match name.as_deref() {
+                    Some("Xchg") => Ok(HirAtomicRmwOp::Xchg),
+                    Some("Add") => Ok(HirAtomicRmwOp::Add),
+                    Some("Sub") => Ok(HirAtomicRmwOp::Sub),
+                    Some("And") => Ok(HirAtomicRmwOp::And),
+                    Some("Nand") => Ok(HirAtomicRmwOp::Nand),
+                    Some("Or") => Ok(HirAtomicRmwOp::Or),
+                    Some("Xor") => Ok(HirAtomicRmwOp::Xor),
+                    Some("Max") => Ok(HirAtomicRmwOp::Max),
+                    Some("Min") => Ok(HirAtomicRmwOp::Min),
+                    Some(n) => Err(format!("enum `lang.AtomicRmwOp` has no member named `{n}`")),
+                    None => Err(String::from("unable to resolve comptime value")),
                 };
+                let op_span = self.sema.files[self.file.0 as usize].ast.expr(args[2]).span;
+                let op = match op {
+                    Ok(op) => op,
+                    Err(msg) => {
+                        self.sema.err(self.file, op_span, msg);
+                        return self.void_expr(span);
+                    }
+                };
+                let only = match self.sema.types.get(ty) {
+                    TypeKind::Enum(_) if op != HirAtomicRmwOp::Xchg => {
+                        Some("enum only allowed with .Xchg")
+                    }
+                    TypeKind::Bool if op != HirAtomicRmwOp::Xchg => {
+                        Some("bool only allowed with .Xchg")
+                    }
+                    TypeKind::Float { .. }
+                        if matches!(
+                            op,
+                            HirAtomicRmwOp::And
+                                | HirAtomicRmwOp::Nand
+                                | HirAtomicRmwOp::Or
+                                | HirAtomicRmwOp::Xor
+                        ) =>
+                    {
+                        Some("float only allowed with .Xchg, .Add, .Sub, .Max, and .Min")
+                    }
+                    _ => None,
+                };
+                if let Some(rule) = only {
+                    self.sema
+                        .err(self.file, op_span, format!("@atomicRmw with {rule}"));
+                }
                 let val = self.check_expr(args[3], Some(ty));
                 let val = self.coerce_hir(val, ty);
                 return HirExpr {

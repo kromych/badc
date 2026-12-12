@@ -11996,3 +11996,67 @@ pub fn main() u8 {
         50,
     );
 }
+
+#[test]
+fn atomic_rmw_takes_every_operation_and_type() {
+    run_zig_both(
+        r#"
+const Op = @import("std").builtin.AtomicRmwOp;
+fn rmw(comptime T: type, p: *T, comptime op: Op, v: T) T {
+    return @atomicRmw(T, p, op, v, .seq_cst);
+}
+var cell: u8 = 0;
+var other: u8 = 0;
+pub fn main() u8 {
+    var r: u32 = 0;
+    var x: usize = 5;
+    if (rmw(usize, &x, .Min, 0) == 5 and x == 0) r |= 1;
+    if (rmw(usize, &x, .Max, 10) == 0 and x == 10) r |= 2;
+    var n: i8 = 0b0110;
+    if (rmw(i8, &n, .Nand, 0b0011) == 0b0110 and n == ~@as(i8, 0b0010)) r |= 4;
+    var p: ?*u8 = &cell;
+    if (@cmpxchgStrong(?*u8, &p, &cell, &other, .seq_cst, .seq_cst) == null and p == &other) r |= 8;
+    if (@cmpxchgStrong(?*u8, &p, &cell, null, .seq_cst, .seq_cst).? == &other) r |= 16;
+    var h: f16 = 1.5;
+    if (@atomicRmw(f16, &h, .Add, 2.0, .seq_cst) == 1.5 and h == 3.5) r |= 32;
+    var g: f32 = 1.5;
+    if (@atomicRmw(f32, &g, .Max, 2.0, .seq_cst) == 1.5 and @atomicLoad(f32, &g, .seq_cst) == 2.0) r |= 64;
+    var d: f64 = 5.0;
+    if (@atomicRmw(f64, &d, .Sub, 1.5, .seq_cst) == 5.0 and d == 3.5) r |= 128;
+    var o: u3 = 7;
+    if (@atomicRmw(u3, &o, .Add, 2, .seq_cst) == 7 and o == 1) r |= 256;
+    var q: i16 = -300;
+    if (@atomicRmw(i16, &q, .Min, -400, .seq_cst) == -300 and @atomicLoad(i16, &q, .seq_cst) == -400) r |= 512;
+    var b: i8 = -1;
+    if (@cmpxchgStrong(i8, &b, -1, 4, .seq_cst, .seq_cst) == null and b == 4) r |= 1024;
+    return if (r == 2047) 42 else 1;
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn atomic_rmw_rejects_an_operation_its_type_does_not_take() {
+    for (body, want) in [
+        (
+            "var e: enum { a, b } = .a; _ = @atomicRmw(@TypeOf(e), &e, .Add, .b, .seq_cst);",
+            "@atomicRmw with enum only allowed with .Xchg",
+        ),
+        (
+            "var t = false; _ = @atomicRmw(bool, &t, .Or, true, .seq_cst);",
+            "@atomicRmw with bool only allowed with .Xchg",
+        ),
+        (
+            "var f: f32 = 0; _ = @atomicRmw(f32, &f, .Nand, 1, .seq_cst);",
+            "@atomicRmw with float only allowed with .Xchg, .Add, .Sub, .Max, and .Min",
+        ),
+        (
+            "var x: u8 = 0; _ = @atomicRmw(u8, &x, .Swap, 1, .seq_cst);",
+            "enum `lang.AtomicRmwOp` has no member named `Swap`",
+        ),
+    ] {
+        let errs = compile_errors(&format!("pub fn main() void {{ {body} }}"));
+        assert!(errs.iter().any(|e| e.message == want), "{body}: {errs:?}");
+    }
+}

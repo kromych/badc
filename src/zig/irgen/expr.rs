@@ -12,8 +12,8 @@ use crate::c5::codegen::{
     ArgAgg, ArgPlacement, CallConv, plan_param_regs_aggs, return_rides_low_word,
 };
 use crate::c5::ir::{
-    ArgWidths, AsmBlock, AsmConstraint, AsmOperand, AsmSeg, AtomicRmwOp, BinOp, BitCountOp,
-    BlockId, FpCastKind, FpMask, FunctionSsa, InstSrc, LoadKind, MemOrder, StoreKind, ValueId,
+    ArgWidths, AsmBlock, AsmConstraint, AsmOperand, AsmSeg, BinOp, BitCountOp, BlockId, FpCastKind,
+    FpMask, FunctionSsa, InstSrc, LoadKind, StoreKind, ValueId,
 };
 use crate::c5::op::Intrinsic;
 
@@ -27,6 +27,8 @@ use super::abi::ZigReturnAbi;
 use super::float_image;
 use super::panic::{PANIC_ARGS, SIGNED_OPERAND, STR_OPERAND};
 use super::wide_int::*;
+
+mod atomic;
 use super::{AbiSig, ModuleIrGen, compute_abi_sig, load_kind_for, store_kind_for};
 
 #[derive(Debug, Clone, Copy)]
@@ -402,26 +404,6 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             }
             v => self.as_scalar(v, ty),
         }
-    }
-
-    /// The store of an atomic operation's value of type `ty`.
-    fn atomic_store_kind(&self, ty: TypeId) -> StoreKind {
-        match self.types().is_aggregate(ty) {
-            true => StoreKind::int_of_width(self.types().size_of(ty).clamp(1, 8) as u8),
-            false => store_kind_for(self.types(), ty),
-        }
-    }
-
-    /// The value `v` an atomic operation yields as type `ty`, stored to a
-    /// temporary for a packed struct or union.
-    fn atomic_result(&mut self, v: ValueId, ty: TypeId) -> IrVal {
-        if !self.types().is_aggregate(ty) {
-            return IrVal::Scalar(v);
-        }
-        let a = self.alloc_temp_addr(ty);
-        let sk = self.atomic_store_kind(ty);
-        self.b.store(a, v, sk);
-        IrVal::Addr(a)
     }
 
     fn as_addr(&mut self, val: IrVal, ty: TypeId) -> ValueId {
@@ -1339,40 +1321,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             HirExprKind::Cast { kind, operand } => self.lower_cast(*kind, operand, ty),
             HirExprKind::OverflowOp { op, lhs, rhs } => self.lower_overflow_op(*op, lhs, rhs, ty),
             HirExprKind::Builtin { op, args } => self.lower_builtin(*op, args, ty),
-            HirExprKind::AtomicLoad { ptr } => {
-                let pv = self.lower_expr(ptr);
-                let addr = self.as_scalar(pv, ptr.ty);
-                let w = self.types().size_of(ty).clamp(1, 8) as u8;
-                let v = self.b.atomic_load(addr, w, MemOrder::SeqCst);
-                self.atomic_result(v, ty)
-            }
-            HirExprKind::AtomicStore { ptr, val } => {
-                let pv = self.lower_expr(ptr);
-                let vv = self.lower_expr(val);
-                let addr = self.as_scalar(pv, ptr.ty);
-                let sv = self.bits_operand(vv, val.ty);
-                let w = self.types().size_of(val.ty).clamp(1, 8) as u8;
-                self.b.atomic_store(addr, sv, w, MemOrder::SeqCst);
-                IrVal::Void
-            }
-            HirExprKind::AtomicRmw { op, ptr, val } => {
-                let pv = self.lower_expr(ptr);
-                let vv = self.lower_expr(val);
-                let addr = self.as_scalar(pv, ptr.ty);
-                let sv = self.bits_operand(vv, val.ty);
-                let w = self.types().size_of(ty).clamp(1, 8) as u8;
-                let aop = match op {
-                    HirAtomicRmwOp::Xchg => AtomicRmwOp::Xchg,
-                    HirAtomicRmwOp::Add => AtomicRmwOp::Add,
-                    HirAtomicRmwOp::Sub => AtomicRmwOp::Sub,
-                    HirAtomicRmwOp::And => AtomicRmwOp::And,
-                    HirAtomicRmwOp::Or => AtomicRmwOp::Or,
-                    HirAtomicRmwOp::Xor => AtomicRmwOp::Xor,
-                    _ => AtomicRmwOp::Xchg,
-                };
-                let v = self.b.atomic_rmw(aop, addr, sv, w, MemOrder::SeqCst);
-                self.atomic_result(v, ty)
-            }
+            HirExprKind::AtomicLoad { ptr } => self.lower_atomic_load(ptr, ty),
+            HirExprKind::AtomicStore { ptr, val } => self.lower_atomic_store(ptr, val),
+            HirExprKind::AtomicRmw { op, ptr, val } => self.lower_atomic_rmw(*op, ptr, val, ty),
             HirExprKind::Cmpxchg {
                 ptr,
                 expected,
@@ -1713,32 +1664,6 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             acc = self.emit_scalar_reduce(op, elem_ty, acc, cur);
         }
         IrVal::Scalar(acc)
-    }
-
-    fn lower_cmpxchg(
-        &mut self,
-        ptr: &HirExpr,
-        expected: &HirExpr,
-        desired: &HirExpr,
-        ty: TypeId,
-    ) -> IrVal {
-        let pv = self.lower_expr(ptr);
-        let ev = self.lower_expr(expected);
-        let dv = self.lower_expr(desired);
-        let addr = self.as_scalar(pv, ptr.ty);
-        let exp = self.bits_operand(ev, expected.ty);
-        let des = self.bits_operand(dv, desired.ty);
-        let w = self.types().size_of(expected.ty).clamp(1, 8) as u8;
-        let prev = self.b.atomic_cas(addr, exp, des, w, MemOrder::SeqCst);
-        let failed = self.b.binop(BinOp::Ne, prev, exp);
-        let dst = self.alloc_temp_addr(ty);
-        let child = expected.ty;
-        let sk = self.atomic_store_kind(child);
-        self.b.store(dst, prev, sk);
-        let foff = self.types().optional_flag_offset(child) as i64;
-        let faddr = self.b.binop_imm(BinOp::Add, dst, foff);
-        self.b.store(faddr, failed, StoreKind::I8);
-        IrVal::Addr(dst)
     }
 
     fn emit_scalar_reduce(

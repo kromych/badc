@@ -5197,6 +5197,35 @@ pub fn main() u8 {
     );
 }
 
+/// The peer type of two arrays of one length and element type keeps a
+/// sentinel only when both have it.
+#[test]
+fn array_peers_keep_only_a_shared_sentinel() {
+    run_zig_both(
+        r#"
+fn same(comptime A: type, comptime B: type) bool {
+    return A == B;
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    var a: [3]u8 = "foo".*;
+    _ = &a;
+    const T = @TypeOf("foo".*, a);
+    if (!same(T, [3]u8)) r |= 1;
+    if (!same(@TypeOf("foo".*, "bar".*), [3:0]u8)) r |= 2;
+    const z: [3:1]u8 = .{ 1, 2, 3 };
+    if (!same(@TypeOf("foo".*, z), [3]u8)) r |= 4;
+    var k = true;
+    _ = &k;
+    const m = if (k) "abc".* else a;
+    if (!same(@TypeOf(m), [3]u8) or m[2] != 'c') r |= 8;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

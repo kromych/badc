@@ -2502,6 +2502,15 @@ impl Sema {
                 });
             }
         }
+        // Arrays of one length and element type keep a sentinel they share.
+        if let (TypeKind::Array(aa), TypeKind::Array(ab)) = (self.types.get(a), self.types.get(b))
+            && aa.len == ab.len
+            && aa.child == ab.child
+        {
+            let (len, child) = (aa.len, aa.child);
+            let sentinel = aa.sentinel.filter(|_| aa.sentinel == ab.sentinel);
+            return self.types.intern_array(len, child, sentinel);
+        }
         // A vector and a vector or array of its length: a vector of the
         // elements' peer type.
         let len_child = |k: &TypeKind| match k {

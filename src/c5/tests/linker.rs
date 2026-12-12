@@ -7109,7 +7109,7 @@ fn cpuid_xgetbv_asm_emit_for_x86_64() {
         // writes and System V makes callee-saved, is pushed by the prologue
         // and popped ahead of the frame teardown.
         use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
-        let program = Compiler::new(
+        let program = Compiler::with_target(
             "static void cpuid(unsigned f, unsigned s, unsigned o[4]) {\n\
              __asm__ __volatile__(\"cpuid\" : \"=a\"(o[0]),\"=b\"(o[1]),\"=c\"(o[2]),\"=d\"(o[3]) : \"a\"(f),\"c\"(s));\n\
              }\n\
@@ -7121,6 +7121,7 @@ fn cpuid_xgetbv_asm_emit_for_x86_64() {
              unsigned long long use_both(unsigned o[4]) { cpuid(1,0,o); return xgetbv(0); }\n\
              int main(void){ unsigned o[4]; return (int)use_both(o); }\n"
                 .to_string(),
+                Target::LinuxX64,
         )
         .compile()
         .expect("compile");
@@ -7162,7 +7163,7 @@ fn cpuid_matching_constraint_x86_64() {
     // The digit constraint resolves to that output's register (eax) and
     // lowers to the same `cpuid` (0F A2) intrinsic.
     use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
-    let program = Compiler::new(
+    let program = Compiler::with_target(
         "void host_cpuid(unsigned function, unsigned count,\n\
          unsigned *eax, unsigned *ebx, unsigned *ecx, unsigned *edx) {\n\
          unsigned vec[4];\n\
@@ -7174,6 +7175,7 @@ fn cpuid_matching_constraint_x86_64() {
          }\n\
          int main(void){ unsigned a,b,c,d; host_cpuid(0,0,&a,&b,&c,&d); return (int)a; }\n"
             .to_string(),
+        Target::LinuxX64,
     )
     .compile()
     .expect("compile");
@@ -7254,7 +7256,7 @@ fn cpuid_uncovered_implicit_output_accepted() {
     // clobber is the user's contract violation, not a parse error, so the
     // generic extended-asm path accepts the statement.
     use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
-    let program = Compiler::new(
+    let program = Compiler::with_target(
         "static unsigned leaf_max(void) {\n\
          unsigned m;\n\
          __asm__ volatile(\"cpuid\" : \"=a\"(m) : \"a\"(0));\n\
@@ -7262,6 +7264,7 @@ fn cpuid_uncovered_implicit_output_accepted() {
          }\n\
          int main(void){ return (int)(leaf_max() & 0); }\n"
             .to_string(),
+        Target::LinuxX64,
     )
     .compile()
     .expect("compile");
@@ -14628,7 +14631,9 @@ fn x86_register_and_memory_replacement_encodes() {
                 \".popsection\\n\" : : : \"memory\");\n\
         }\n\
         int main(void) { unlock(); return (int)hw(0); }\n";
-    let program = Compiler::new(String::from(src)).compile().expect("compile");
+    let program = Compiler::with_target(String::from(src), Target::LinuxX64)
+        .compile()
+        .expect("compile");
     let opts = NativeOptions {
         output_kind: OutputKind::Relocatable,
         ..Default::default()

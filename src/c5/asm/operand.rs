@@ -340,6 +340,36 @@ pub(crate) fn mark_static_operands(func: &mut FunctionSsa) {
     }
 }
 
+/// Settle each `X` operand's class once the function is built, before any
+/// pass reads it: an input that is a constant or a link-time address is an
+/// immediate, any other operand a register.
+pub(crate) fn resolve_any_operands(func: &mut FunctionSsa) {
+    let mut settled = alloc::vec::Vec::new();
+    for (i, inst) in func.insts.iter().enumerate() {
+        let Inst::InlineAsm { asm, args } = inst else {
+            continue;
+        };
+        for (k, (op, &a)) in asm.operands.iter().zip(args).enumerate() {
+            if op.constraint == AsmConstraint::Any {
+                let fixed = matches!(
+                    asm_operand_static(func, a),
+                    Some(StaticOperand::Const(_) | StaticOperand::Addr { .. })
+                );
+                let class = match fixed && !op.is_output {
+                    true => AsmConstraint::Imm,
+                    false => AsmConstraint::Reg,
+                };
+                settled.push((i, k, class));
+            }
+        }
+    }
+    for (i, k, class) in settled {
+        if let Inst::InlineAsm { asm, .. } = &mut func.insts[i] {
+            asm.operands[k].constraint = class;
+        }
+    }
+}
+
 /// The value ids of the `StoreLocal`s a `LoadLocal` of slot `off` (`lw`
 /// bytes wide, at value id `load`) reads: on every path from the load, a
 /// store of that width to the slot precedes any write that may reach the

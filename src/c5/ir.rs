@@ -2021,6 +2021,11 @@ pub(crate) enum AsmConstraint {
     RegOrImm { reg: Option<u8>, imm: char },
     /// Immediate-only (`i`, `n`).
     Imm,
+    /// GCC `X`, any operand. `asm::resolve_any_operands` settles it as the
+    /// SSA builder finishes the function, before any pass reads it: to `Imm`
+    /// for a constant or a link-time address, which prints as `i` prints
+    /// one, and to `Reg` otherwise.
+    Any,
     /// A memory operand (`m`, `=m`, `+m`): the operand argument is the
     /// object's address, and the template `%N` is a memory reference
     /// through it (not a register). Assigned a register to hold the

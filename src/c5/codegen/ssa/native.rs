@@ -128,7 +128,7 @@ pub(crate) fn compile_function_to_bytes(
                     &mut macho_tlv_fixups,
                     &mut macho_tlv_descriptors,
                     &alloc::collections::BTreeMap::new(),
-                    &alloc::collections::BTreeMap::new(),
+                    &Default::default(),
                     &[],
                     &mut asm_text_labels,
                     &mut asm_section_text_refs,

@@ -4519,7 +4519,10 @@ fn inline_asm_x64_align_padding_opaque() {
 fn inline_asm_x64_port_dx_parses() {
     // The `(%dx)` port spelling parses to the same operand as bare `%dx`;
     // the guarded port accesses stay unexecuted.
-    assert_eq!(run_fixture("inline_asm_x64_port_dx.c"), 42);
+    assert_eq!(
+        run_fixture_for("inline_asm_x64_port_dx.c", crate::Target::LinuxX64),
+        42
+    );
 }
 
 #[test]

@@ -582,8 +582,8 @@ struct AsmSymbols<'a> {
     name2entpc: &'a alloc::collections::BTreeMap<alloc::string::String, usize>,
     /// `Inst::ImmData` value-id -> cross-TU data symbol name.
     extern_data_names: &'a alloc::collections::BTreeMap<u32, alloc::string::String>,
-    /// Internal-linkage data object name -> unified data offset.
-    data_sym_offsets: &'a alloc::collections::BTreeMap<alloc::string::String, i64>,
+    /// The unit's named data objects.
+    data_syms: &'a super::encode::DataSyms,
     /// The object format, whose spelling the template's symbols take.
     format: crate::c5::codegen::BinaryFormat,
 }
@@ -636,6 +636,43 @@ impl<'a> AsmOperands<'a> {
 
     fn constraint(&self, idx: u8) -> Option<super::super::ir::AsmConstraint> {
         self.asm.operands.get(idx as usize).map(|o| o.constraint)
+    }
+
+    /// The symbol, with its offset, that a `%N` / `%cN` reference to an
+    /// immediate operand holding a link-time address prints, spelled as the
+    /// object format's assembly spells it; a branch, `adrp` or data
+    /// directive then takes it as a symbol, as GCC and clang print one.
+    fn address_symbol(
+        &self,
+        modifier: Option<u8>,
+        idx: u8,
+        syms: &AsmSymbols,
+    ) -> Option<alloc::string::String> {
+        use crate::c5::asm::StaticOperand;
+        if !matches!(modifier, None | Some(b'c'))
+            || self.constraint(idx)? != super::super::ir::AsmConstraint::Imm
+        {
+            return None;
+        }
+        let arg = *self.args.get(idx as usize)?;
+        let Some(StaticOperand::Addr { base, off }) =
+            crate::c5::asm::asm_operand_static(self.func, arg)
+        else {
+            return None;
+        };
+        let name = match self.func.insts.get(base as usize)? {
+            Inst::ImmCode(pc) => syms.name2entpc.iter().find(|e| e.1 == pc)?.0,
+            Inst::ImmData(at) => match syms.extern_data_names.get(&base) {
+                Some(name) => name,
+                None => syms.data_syms.names.get(at)?,
+            },
+            _ => return None,
+        };
+        let name = crate::c5::asm::asm_symbol_spelling(syms.format, name);
+        Some(match off {
+            0 => name.into_owned(),
+            off => alloc::format!("{name}{off:+}"),
+        })
     }
 
     /// The assembler macro pass substitutes each operand reference with its
@@ -2228,7 +2265,7 @@ fn encode_sym_operand(
         ));
     }
     let name = crate::c5::asm::asm_symbol_name(syms.format, &name).into_owned();
-    let target = match syms.data_sym_offsets.get(name.as_str()) {
+    let target = match syms.data_syms.internal.get(name.as_str()) {
         Some(&off) if !kind.names_own_symbol() => {
             crate::c5::asm::AsmSectionTarget::Data(off as u64)
         }
@@ -2497,7 +2534,7 @@ pub(super) fn emit_inline_asm_aarch64(
     fixups: &mut Vec<super::encode::Fixup>,
     name2entpc: &alloc::collections::BTreeMap<alloc::string::String, usize>,
     extern_data_names: &alloc::collections::BTreeMap<u32, alloc::string::String>,
-    data_sym_offsets: &alloc::collections::BTreeMap<alloc::string::String, i64>,
+    data_syms: &super::encode::DataSyms,
     format: crate::c5::codegen::BinaryFormat,
     asm_sections: &mut crate::c5::asm::AsmSectionSink,
     asm_extern_call_sites: &mut Vec<super::UserExternCallSite>,
@@ -2545,7 +2582,7 @@ pub(super) fn emit_inline_asm_aarch64(
     let syms = AsmSymbols {
         name2entpc,
         extern_data_names,
-        data_sym_offsets,
+        data_syms,
         format,
     };
     match lower_inline_asm(
@@ -2600,6 +2637,10 @@ fn lower_inline_asm(
         },
         outs,
     };
+    let addresses = (!asm.basic)
+        .then(|| crate::c5::asm::print_operand_refs(&text, &|m, i| ops.address_symbol(m, i, &syms)))
+        .flatten();
+    let text = addresses.unwrap_or(text);
     let subst = |tok: &str| ops.macro_subst(tok);
     let subst: Option<crate::c5::asm::OperandSubst<'_>> = (!asm.basic).then_some(&subst);
     let quoted = subst.and_then(|s| crate::c5::asm::subst_quoted_operands(&text, s));

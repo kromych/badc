@@ -220,6 +220,16 @@ pub(crate) fn parse_asm_constraint(
     if is_x86 && body == "A" {
         return Some((AsmConstraint::Fixed(0), is_rw));
     }
+    // `X` admits any operand; its class is settled once the function is
+    // built (`resolve_any_operands`).
+    if body == "X" {
+        return Some((AsmConstraint::Any, is_rw));
+    }
+    // AArch64 `S`: an absolute symbolic address, an input that prints as
+    // its symbol.
+    if !is_x86 && body == "S" {
+        return (!is_output).then_some((AsmConstraint::Imm, is_rw));
+    }
     // A matching constraint ties an input to an earlier output.
     if let Some(idx) = matching_index(body) {
         return (idx < n_outputs)
@@ -227,8 +237,11 @@ pub(crate) fn parse_asm_constraint(
             .flatten()
             .map(|idx| (AsmConstraint::Match(idx), is_rw));
     }
-    // Fixed-register class letters.
+    // The x86 fixed-register class letters; AArch64 has none.
     let fixed = |c: char| -> Option<u8> {
+        if !is_x86 {
+            return None;
+        }
         Some(match c {
             'a' => 0,
             'b' => 3,

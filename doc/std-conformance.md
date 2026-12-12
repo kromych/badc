@@ -642,9 +642,10 @@ seq_cst.
 
 **Inline assembly.** `asm` and `__asm__` (C99 J.5.10) on both architectures:
 the basic form, the extended form `asm(template : outputs : inputs : clobbers)`
-with register, memory, and immediate constraints, an operand bound to one
-register by a block-scope register variable (a general register, or a SIMD
-one: `xmm0`-`xmm15`, AArch64 `vN`) or by x86 `Yz` (`xmm0`), `asm goto`,
+with register, memory, and immediate constraints, `X` (any operand), an
+operand bound to one register by a block-scope register variable (a general
+register, or a SIMD one: `xmm0`-`xmm15`, AArch64 `vN`) or by x86 `Yz`
+(`xmm0`), `asm goto`,
 `__attribute__((naked))` function bodies, and file-scope `asm(...)`. The same
 assembler builds `.s` and `.S` files (`badc -c foo.S -o foo.o`). It implements
 a subset of GNU as; [linux-kernel.md](linux-kernel.md) has coverage figures.
@@ -657,6 +658,9 @@ bare name as memory but as a branch target, MASM's `0FFh`, and AVX-512
 decorations. Both syntaxes take the AVX-512 rounding controls (`{rn-sae}` ..
 `{rz-sae}`, `{sae}`) and the gathers' and scatters' vector-indexed addresses.
 The `ptr` width sizes an instruction no general register sizes.
+An immediate operand holding a link-time address (`i`, `X`, AArch64 `S`)
+prints as its symbol and offset, which a branch, an `adrp` or a RIP-relative
+operand takes.
 On the Windows targets it takes GNU as's `.seh_*` unwind directives, which
 give the function its PE unwind row: x64's `.seh_pushreg`, `.seh_stackalloc`,
 `.seh_setframe` (rbp) and `.seh_savexmm`, and arm64's save, allocation,

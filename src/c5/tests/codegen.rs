@@ -8088,7 +8088,7 @@ fn operandless_privileged_inline_asm_x64() {
     // The operandless privileged instructions are reached through
     // bare `asm("sti")` / `asm("cli")` / etc. The general x86_64 asm path
     // encodes each from its mnemonic with no operands.
-    let program = super::compile_str_bare(
+    let program = super::compile_str_bare_for(
         "void e_sti(void){ __asm__ __volatile__(\"sti\":::\"memory\"); }\n\
          void e_cli(void){ __asm__ __volatile__(\"cli\":::\"memory\"); }\n\
          void e_wbinvd(void){ __asm__ __volatile__(\"wbinvd\":::\"memory\"); }\n\
@@ -8103,6 +8103,7 @@ fn operandless_privileged_inline_asm_x64() {
          void e_mwait(unsigned int e,unsigned int h){\
            __asm__ __volatile__(\"mwait\"::\"a\"(e),\"c\"(h)); }\n\
          int main(){ return 0; }",
+        Target::LinuxX64,
     );
     let bytes = emit_native_with_options(&program, Target::LinuxX64, NativeOptions::default())
         .expect("emit LinuxX64");
@@ -8180,7 +8181,7 @@ fn control_debug_segment_mov_inline_asm_x64() {
     // register named in the template. The x86_64 emit selects:
     //   read  cr/dr -> gpr : 0F 20 / 0F 21 ; write gpr -> cr/dr : 0F 22 / 0F 23
     //   read  seg   -> gpr : 8C.
-    let program = super::compile_str_bare(
+    let program = super::compile_str_bare_for(
         "typedef unsigned long long UN;\n\
          UN rcr0(void){ UN d; __asm__ __volatile__(\"mov  %%cr0,%0\":\"=r\"(d)); return d; }\n\
          UN rcr3(void){ UN d; __asm__ __volatile__(\"mov  %%cr3,  %0\":\"=r\"(d)); return d; }\n\
@@ -8193,6 +8194,7 @@ fn control_debug_segment_mov_inline_asm_x64() {
          unsigned short rcs(void){ unsigned short d;\
            __asm__ __volatile__(\"mov   %%cs, %0\":\"=a\"(d)); return d; }\n\
          int main(){ return 0; }",
+        Target::LinuxX64,
     );
     let bytes = emit_native_with_options(&program, Target::LinuxX64, NativeOptions::default())
         .expect("emit LinuxX64");
@@ -8227,7 +8229,7 @@ fn interlocked_and_halt_inline_asm_x64() {
     // inc/dec = FF /0,/1, hlt = F4. The `"+m"` destinations are memory
     // references (`(%reg)`, ModRM mod != 11); a `lock` prefix on a register
     // destination is an invalid encoding that faults at runtime (#UD).
-    let program = super::compile_str_bare(
+    let program = super::compile_str_bare_for(
         "typedef unsigned int U32;\n\
          void sleep(void){ __asm__ __volatile__(\"hlt\":::\"memory\"); }\n\
          U32 inc(U32 *v){ U32 r; __asm__ __volatile__(\
@@ -8240,6 +8242,7 @@ fn interlocked_and_halt_inline_asm_x64() {
            \"lock \\n\\t\" \"cmpxchgl %2, %1 \\n\\t\"\
            : \"=a\"(r),\"+m\"(*v) : \"q\"(x),\"0\"(c) : \"memory\",\"cc\"); return r; }\n\
          int main(){ return 0; }",
+        Target::LinuxX64,
     );
     let bytes = emit_native_with_options(&program, Target::LinuxX64, NativeOptions::default())
         .expect("emit LinuxX64");

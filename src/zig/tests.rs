@@ -13581,11 +13581,6 @@ fn asm_operands_take_the_types_their_classes_hold() {
             0,
         ),
         (
-            "asm volatile (\"\" : : [f] \"X\" (&g));",
-            "inline asm: unsupported constraint `X`",
-            0,
-        ),
-        (
             "var s: []u8 = undefined;\n    asm volatile (\"\" : [s] \"=r\" (s));",
             "invalid inline assembly output type `[]u8`",
             1,
@@ -13896,4 +13891,36 @@ pub fn main() u8 {
 "#;
     assert_eq!(run_zig_jit(src), 55);
     assert_eq!(run_zig_opt(src), 55);
+}
+
+/// An `X` operand holding a function's address prints as its symbol, which
+/// the template calls: `%[f:P]` on x86-64, `%[f]` on AArch64.
+#[test]
+fn an_x_operand_holding_a_function_address_is_its_symbol() {
+    let src = r#"
+const builtin = @import("builtin");
+var hit: u8 = 0;
+fn landing() callconv(.c) void {
+    hit += 42;
+}
+pub fn main() u8 {
+    switch (builtin.cpu.arch) {
+        .x86_64 => asm volatile ("call %[f:P]"
+            :
+            : [f] "X" (&landing),
+            : .{ .rax = true, .rcx = true, .rdx = true, .rsi = true, .rdi = true, .r8 = true,
+                 .r9 = true, .r10 = true, .r11 = true, .memory = true }),
+        else => asm volatile ("bl %[f]"
+            :
+            : [f] "X" (&landing),
+            : .{ .x0 = true, .x1 = true, .x2 = true, .x3 = true, .x4 = true, .x5 = true,
+                 .x6 = true, .x7 = true, .x8 = true, .x9 = true, .x10 = true, .x11 = true,
+                 .x12 = true, .x13 = true, .x14 = true, .x15 = true, .x16 = true, .x17 = true,
+                 .x30 = true, .memory = true }),
+    }
+    return hit;
+}
+"#;
+    assert_eq!(run_zig_jit(src), 42);
+    assert_eq!(run_zig_opt(src), 42);
 }

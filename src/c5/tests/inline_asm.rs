@@ -111,6 +111,33 @@ fn inp(cstr: &str) -> Option<(AsmConstraint, bool)> {
     crate::c5::asm::parse_asm_constraint(cstr, false, 1, true)
 }
 
+/// `X` is any operand, settled once the function is built; AArch64's `S` is
+/// a symbolic address, an input only, and the x86 class letters name no
+/// AArch64 register.
+#[test]
+fn x_and_aarch64_s_constraints_classify() {
+    use crate::c5::asm::parse_asm_constraint;
+    for x86 in [true, false] {
+        assert_eq!(
+            parse_asm_constraint("X", false, 0, x86),
+            Some((AsmConstraint::Any, false))
+        );
+    }
+    assert_eq!(
+        parse_asm_constraint("S", false, 0, false),
+        Some((AsmConstraint::Imm, false))
+    );
+    assert_eq!(parse_asm_constraint("=S", true, 0, false), None);
+    assert_eq!(inp("S"), Some((AsmConstraint::Fixed(6), false)));
+    for letter in ["a", "b", "c", "d", "D"] {
+        assert_eq!(
+            parse_asm_constraint(letter, false, 0, false),
+            None,
+            "{letter}"
+        );
+    }
+}
+
 #[test]
 fn register_alternative_wins_over_memory() {
     // A constraint offering both a register and memory takes the

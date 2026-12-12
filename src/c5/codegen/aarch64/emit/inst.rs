@@ -26,7 +26,7 @@ pub(super) struct FnCtx<'a> {
     pub(super) name2entpc: &'a alloc::collections::BTreeMap<alloc::string::String, usize>,
     /// Internal-linkage data object name -> unified data offset, for a
     /// function-body inline-asm symbol operand naming a static.
-    pub(super) data_sym_offsets: &'a alloc::collections::BTreeMap<alloc::string::String, i64>,
+    pub(super) data_syms: &'a super::encode::DataSyms,
     /// Per value: an `ImmData` that holds its page alone ([`page_only_data`]).
     pub(super) page_only: &'a [bool],
     /// Per value: a call after which nothing runs
@@ -214,7 +214,7 @@ pub(super) fn emit_inst(
         extern_data_names,
         param_plan,
         name2entpc,
-        data_sym_offsets,
+        data_syms,
         ..
     } = *fcx;
     let code = &mut *cx.code;
@@ -610,7 +610,7 @@ pub(super) fn emit_inst(
             fixups,
             name2entpc,
             extern_data_names,
-            data_sym_offsets,
+            data_syms,
             target.binary_format(),
             cx.asm_sections,
             cx.asm_extern_call_sites,

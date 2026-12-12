@@ -2303,6 +2303,7 @@ impl SsaBuilder {
             });
         }
         self.func.blocks = blocks.into();
+        crate::c5::asm::resolve_any_operands(&mut self.func);
         if self.func.seh_scopes.is_empty() {
             self.func.block_seh.clear();
         } else {

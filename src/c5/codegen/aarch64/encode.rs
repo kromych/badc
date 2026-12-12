@@ -4095,13 +4095,9 @@ struct Aarch64Lower {
     fixups: Vec<Fixup>,
     macho_tlv_fixups: Vec<super::MachoTlvFixup>,
     macho_tlv_descriptors: Vec<super::MachoTlvDescriptor>,
-    /// Internal-linkage data object name -> unified data offset, so a
-    /// function-body inline-asm symbol operand naming a static resolves to
-    /// its storage; an external-linkage name stays symbolic and keeps its
-    /// own symbol's binding. First record wins, matching the writer's
-    /// local-symbol dedup for a block-scope static sharing a file-scope
-    /// name.
-    data_sym_offsets: alloc::collections::BTreeMap<alloc::string::String, i64>,
+    /// The unit's named data objects, which function-body inline asm
+    /// resolves names against.
+    data_syms: DataSyms,
     /// [`crate::c5::layout::data_start_aligns`] over the unit's data.
     data_aligns: Vec<(i64, i64)>,
     /// The mapping state spans the section: a body ending in data leaves the
@@ -4111,28 +4107,42 @@ struct Aarch64Lower {
     ret_tags: alloc::collections::BTreeMap<usize, i64>,
 }
 
+/// The unit's named data objects. `internal` maps an internal-linkage name
+/// to its unified data offset, so an inline-asm symbol operand naming a
+/// static resolves to its storage, while an external-linkage name stays
+/// symbolic and keeps its own symbol's binding; `names` maps an offset to
+/// the name of the object there, of either linkage. First record wins,
+/// matching the writer's local-symbol dedup for a block-scope static
+/// sharing a file-scope name.
+#[derive(Default)]
+pub(crate) struct DataSyms {
+    pub(crate) internal: alloc::collections::BTreeMap<alloc::string::String, i64>,
+    pub(crate) names: alloc::collections::BTreeMap<i64, alloc::string::String>,
+}
+
 impl Aarch64Lower {
     fn new(program: &Program) -> Self {
         use crate::c5::symbol::Linkage;
         use crate::c5::token::Token;
-        let mut data_sym_offsets = alloc::collections::BTreeMap::new();
+        let mut data_syms = DataSyms::default();
         for s in program.symbols.iter().filter(|s| {
             s.class == Token::Glo as i64
                 && s.defined_here
                 && !s.is_thread_local
                 && !s.is_alias
                 && !s.name.is_empty()
-                && s.linkage == Linkage::Internal
         }) {
-            data_sym_offsets
-                .entry(alloc::string::String::from(s.link_name()))
-                .or_insert(s.val);
+            let name = alloc::string::String::from(s.link_name());
+            if s.linkage == Linkage::Internal {
+                data_syms.internal.entry(name.clone()).or_insert(s.val);
+            }
+            data_syms.names.entry(s.val).or_insert(name);
         }
         Self {
             fixups: Vec::new(),
             macho_tlv_fixups: Vec::new(),
             macho_tlv_descriptors: Vec::new(),
-            data_sym_offsets,
+            data_syms,
             data_aligns: crate::c5::layout::data_start_aligns(program, i64::MAX),
             text_map_state: None,
             ret_tags: alloc::collections::BTreeMap::new(),
@@ -4265,7 +4275,7 @@ impl super::ssa::emit_common::LowerTarget for Aarch64Lower {
             &mut self.macho_tlv_fixups,
             &mut self.macho_tlv_descriptors,
             inputs.name2entpc,
-            &self.data_sym_offsets,
+            &self.data_syms,
             &self.data_aligns,
             fe.asm_text_labels,
             fe.asm_section_text_refs,

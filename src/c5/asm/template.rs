@@ -222,6 +222,40 @@ pub(crate) fn expand_glued_const_refs(
     printed.then_some(out)
 }
 
+/// Print each operand reference `%N` / `%<modifier>N` for which `print`,
+/// given the modifier and N, yields text; `%%` and every other reference
+/// stay. Returns `None` when nothing was printed.
+pub(crate) fn print_operand_refs(
+    text: &str,
+    print: &dyn Fn(Option<u8>, u8) -> Option<alloc::string::String>,
+) -> Option<alloc::string::String> {
+    let mut out = alloc::string::String::with_capacity(text.len());
+    let mut rest = text;
+    let mut printed = false;
+    while let Some(p) = rest.find('%') {
+        out.push_str(&rest[..p]);
+        let after = &rest[p + 1..];
+        if let Some(r) = after.strip_prefix('%') {
+            out.push_str("%%");
+            rest = r;
+            continue;
+        }
+        match split_operand_ref(after).and_then(|(m, idx, tail)| Some((print(m, idx)?, tail))) {
+            Some((s, tail)) => {
+                out.push_str(&s);
+                printed = true;
+                rest = tail;
+            }
+            None => {
+                out.push('%');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    printed.then_some(out)
+}
+
 // Numbering behind the `%=` template escape and the two asm-label
 // uniquifiers. `reset_asm_instance` restarts it at the head of every
 // lowering, so the names an object carries are a function of the program

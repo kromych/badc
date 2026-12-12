@@ -12660,3 +12660,45 @@ pub fn main() u8 {
         127,
     );
 }
+
+#[test]
+fn an_index_of_a_zero_bit_element_evaluates_its_operands() {
+    run_zig_both(
+        r#"
+var hits: u8 = 0;
+noinline fn eff() usize {
+    hits += 1;
+    return 0;
+}
+noinline fn idx(b: bool) ?usize {
+    hits += 1;
+    return if (b) 1 else null;
+}
+const vs = [_]void{ {}, {} };
+noinline fn get(vals: [*]const void, b: bool) ?void {
+    return vals[idx(b) orelse return null];
+}
+noinline fn get0(vals: []const u0, b: bool) ?u0 {
+    return vals[idx(b) orelse return null];
+}
+noinline fn wrapIdx() ?void {
+    return vs[eff()];
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    if (get(&vs, false) == null) r |= 1;
+    if (get(&vs, true) != null) r |= 2;
+    const zs = [_]u0{ 0, 0 };
+    if (get0(&zs, false) == null) r |= 4;
+    hits = 0;
+    _ = wrapIdx();
+    const v = vs[eff()];
+    _ = v;
+    _ = vs[eff()];
+    if (hits == 3) r |= 8;
+    return r;
+}
+"#,
+        15,
+    );
+}

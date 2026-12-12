@@ -1138,10 +1138,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     IrVal::Scalar(self.b.binop_imm(BinOp::Add, ptr, *byte_offset))
                 }
             }
+            // An element of a zero-bit type still evaluates and checks its
+            // base and index.
             HirExprKind::Index { .. } => {
-                if self.types().is_zero_sized(ty) {
-                    return IrVal::Void;
-                }
                 let addr = self.lower_lvalue(expr);
                 if self.terminated {
                     return IrVal::Void;

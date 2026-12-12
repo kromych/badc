@@ -1238,6 +1238,57 @@ impl<'a> FnAnalyzer<'a> {
         matches!(self.sema.types.get(ty), TypeKind::Struct(s) if s.fields.iter().any(|f| f.is_comptime))
     }
 
+    /// `&x` of a local constant whose value is comptime-known: the value in
+    /// constant data, which outlives the frame, as Zig places a comptime
+    /// value whose address is taken.
+    fn known_const_addr(&mut self, operand: ExprId, span: Span) -> Option<HirExpr> {
+        let ExprKind::Ident(name) = &self.sema.files[self.file.0 as usize].ast.expr(operand).kind
+        else {
+            return None;
+        };
+        let (ty, cv, align, ptr_ty) = match self.lookup_local(name)? {
+            LocalEntry::Runtime {
+                id,
+                ty,
+                comptime_val: Some(cv),
+            } => {
+                let local = &self.locals[id.0 as usize];
+                if local.is_var || local.is_param {
+                    return None;
+                }
+                let align = local.align.unwrap_or(1);
+                let place = HirExpr {
+                    kind: HirExprKind::Local(id),
+                    ty,
+                    span,
+                };
+                (ty, cv, align, self.place_ptr_ty(&place, ty, true))
+            }
+            LocalEntry::Comptime(cv)
+                if !self.sema.comptime_only(cv.ty)
+                    && !cv.val.refs_comptime_var(&self.sema.heap) =>
+            {
+                let ptr_ty = self.sema.types.intern_one_ptr(cv.ty, true);
+                (cv.ty, cv, 1, ptr_ty)
+            }
+            _ => return None,
+        };
+        if matches!(cv.val, ComptimeVal::RuntimeValue) {
+            return None;
+        }
+        let align = self.sema.types.align_of(ty).max(align) as usize;
+        let (bytes, relocs) = self.sema.serialize_value(ty, &cv.val, self.file, span);
+        Some(HirExpr {
+            kind: HirExprKind::ConstData {
+                bytes,
+                align,
+                relocs,
+            },
+            ty: ptr_ty,
+            span,
+        })
+    }
+
     fn lvalue_root_is_runtime_local(&self, expr_id: ExprId) -> bool {
         match &self.sema.files[self.file.0 as usize].ast.expr(expr_id).kind {
             // A comptime-known constant is at a comptime-known address.
@@ -2804,6 +2855,9 @@ impl<'a> FnAnalyzer<'a> {
                 };
             }
             if let Some(h) = self.check_addr_of_unwrap(operand, span) {
+                return h;
+            }
+            if let Some(h) = self.known_const_addr(operand, span) {
                 return h;
             }
             // The address of a part of a `comptime var` is comptime-known.

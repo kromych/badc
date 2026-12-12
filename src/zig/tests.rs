@@ -13132,3 +13132,49 @@ pub fn main() u8 {
         63,
     );
 }
+
+#[test]
+fn the_address_of_a_known_constant_outlives_its_frame() {
+    run_zig_both(
+        r#"
+fn make(comptime n: u8) []const u8 {
+    const result = comptime blk: {
+        var a: [3]u8 = undefined;
+        a[0] = n;
+        a[1] = n + 1;
+        a[2] = n + 2;
+        break :blk a;
+    };
+    return &result;
+}
+fn one() *const u32 {
+    const x: u32 = 1234567;
+    return &x;
+}
+fn pair() *const [2]u16 {
+    const v: [2]u16 = comptime .{ 7, 8 };
+    return &v;
+}
+noinline fn clobber(x: u64) u64 {
+    var buf: [64]u64 = undefined;
+    for (&buf, 0..) |*b, i| b.* = x +% i;
+    var s: u64 = 0;
+    for (buf) |b| s +%= b;
+    return s;
+}
+pub fn main() u8 {
+    const a = make(10);
+    const p = one();
+    const b = pair();
+    _ = clobber(0xdeadbeef);
+    var r: u8 = 0;
+    if (a[0] == 10 and a[1] == 11 and a[2] == 12) r |= 1;
+    if (p.* == 1234567) r |= 2;
+    if (b[0] == 7 and b[1] == 8) r |= 4;
+    if (make(10).ptr == a.ptr) r |= 8;
+    return r;
+}
+"#,
+        15,
+    );
+}

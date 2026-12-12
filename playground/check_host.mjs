@@ -1,10 +1,12 @@
 // Checks of what a host other than the page uses: the module's exports and
-// requests called directly, and site/worker.js in a worker thread.
+// requests called directly, the highlighter's tokens, and site/worker.js in
+// a worker thread.
 //   node playground/check_host.mjs
 // Needs site/badc_playground.wasm (built by `python3 playground/build.py`).
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { callExport, decodeRunReply, encodeRunRequest } from "./site/protocol.js";
+import * as hl from "./site/highlight.js";
 import { startSiteWorker } from "./worker_thread.mjs";
 
 const SITE = new URL("./site/", import.meta.url);
@@ -120,6 +122,47 @@ const RETURN_7 = "int main(void) { return 7; }\n";
   console.log("4. check requests: ok");
 }
 
+// 5. tokenizeCode: the tokens highlightCode renders, as offsets into the source.
+{
+  const samples = {
+    c: ['// c\nint x = 0x1F; char *s = "a\\n";\n',
+      [["cmt", "// c"], ["type", "int"], ["op", "="], ["num", "0x1F"], ["type", "char"], ["op", "*"], ["op", "="],
+        ["str", '"a'], ["esc", "\\n"], ["str", '"']]],
+    modula2: ["(* c *) VAR x: INTEGER; BEGIN x := 0FFH; WriteString('a') END M.\n",
+      [["cmt", "(* c *)"], ["kw", "VAR"], ["op", ":"], ["type", "INTEGER"], ["kw", "BEGIN"], ["op", ":="],
+        ["num", "0FFH"], ["fn", "WriteString"], ["str", "'a'"], ["kw", "END"]]],
+    hare: ['// c\nlet s: str = "a\\tb"; let n = 1_000u32;\n',
+      [["cmt", "// c"], ["kw", "let"], ["op", ":"], ["type", "str"], ["op", "="], ["str", '"a'], ["esc", "\\t"],
+        ["str", 'b"'], ["kw", "let"], ["op", "="], ["num", "1_000u32"]]],
+    c3: ['/* c */ fn int main() { String s = "a\\x41"; return 0x10; }\n',
+      [["cmt", "/* c */"], ["kw", "fn"], ["type", "int"], ["fn", "main"], ["type", "String"], ["op", "="],
+        ["str", '"a'], ["esc", "\\x41"], ["str", '"'], ["kw", "return"], ["num", "0x10"]]],
+    zig: ["// c\nconst x: u8 = 'a'; const s = \"a\\u{41}\";\n",
+      [["cmt", "// c"], ["kw", "const"], ["op", ":"], ["type", "u8"], ["op", "="], ["str", "'a'"], ["kw", "const"],
+        ["op", "="], ["str", '"a'], ["esc", "\\u{41}"], ["str", '"']]],
+    fortran: ["! c\nprogram p\n  real :: x = 1.5d0\n  print *, 'it''s', x .gt. 1.0\nend program\n",
+      [["cmt", "! c"], ["kw", "program"], ["type", "real"], ["op", "::"], ["op", "="], ["num", "1.5d0"],
+        ["kw", "print"], ["op", "*"], ["str", "'it''s'"], ["op", ".gt."], ["num", "1.0"], ["kw", "end"],
+        ["kw", "program"]]],
+    asm: ['# c\n  movq $7, %rax\n  .ascii "a\\n"\n1: b 1b\n',
+      [["cmt", "# c"], ["kw", "movq"], ["num", "$7"], ["type", "%rax"], ["pp", ".ascii"], ["str", '"a'],
+        ["esc", "\\n"], ["str", '"'], ["fn", "1:"], ["kw", "b"], ["num", "1b"]]],
+  };
+  assert.deepEqual(Object.keys(samples).sort(), Object.keys(hl.LANGUAGES).sort());
+  for (const [lang, [src, want]] of Object.entries(samples)) {
+    const tokens = hl.tokenizeCode(src, lang);
+    let prev = 0;
+    for (const t of tokens) {
+      assert.ok(hl.TOKEN_KINDS.includes(t.kind) && prev <= t.start && t.start < t.end, `${lang}: ${JSON.stringify(t)}`);
+      prev = t.end;
+    }
+    assert.deepEqual(tokens.map((t) => [t.kind, src.slice(t.start, t.end)]), want, lang);
+  }
+  assert.deepEqual(hl.tokenizeCode("int x;", "none"), hl.tokenizeCode("int x;", "c"));
+  assert.ok(Object.isFrozen(hl.TOKEN_KINDS));
+  console.log("5. tokenizeCode in each language: ok");
+}
+
 function startWorker() {
   const thread = startSiteWorker();
   const next = (type) =>
@@ -136,7 +179,7 @@ function startWorker() {
   return { thread, next };
 }
 
-// 5. The worker applies the caps an init message carries.
+// 6. The worker applies the caps an init message carries.
 {
   const { thread, next } = startWorker();
   await next("loaded");
@@ -147,7 +190,7 @@ function startWorker() {
   const result = await next("result");
   assert.equal(result.meta.exit_code, 7, JSON.stringify(result.meta));
   await thread.terminate();
-  console.log("5. worker: init limits: ok");
+  console.log("6. worker: init limits: ok");
 }
 
 console.log("all playground host checks passed");

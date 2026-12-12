@@ -182,6 +182,9 @@ itself, and uses what the page does and also:
 * The debug command `breakable_lines` answers the lines of each file a
   breakpoint verifies on (`{ ok, lines: { file: [line, ...] } }`), from the
   session's start; a host offers them as breakpoint locations.
+* `tokenizeCode(src, lang)` in `site/highlight.js` returns the tokens
+  `highlightCode` renders, as `{ kind, start, end }` offsets into `src`, with
+  `kind` one of `TOKEN_KINDS`; an editor colors them as semantic tokens.
 
 ## Limits
 

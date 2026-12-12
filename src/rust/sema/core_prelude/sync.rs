@@ -12,56 +12,175 @@ pub mod sync {
             SeqCst,
         }
 
-        pub fn fence(_order: Ordering) {}
-        pub fn compiler_fence(_order: Ordering) {}
+        #[inline(always)]
+        unsafe fn __atomic_fence_acquire() {}
+        #[inline(always)]
+        unsafe fn __atomic_fence_release() {}
+        #[inline(always)]
+        unsafe fn __atomic_fence_acqrel() {}
+        #[inline(always)]
+        unsafe fn __atomic_fence_seqcst() {}
+        #[inline(always)]
+        unsafe fn __atomic_compiler_fence() {}
+
+        #[inline(always)]
+        unsafe fn __atomic_load_relaxed<T>(p: *const T) -> T { unsafe { *p } }
+        #[inline(always)]
+        unsafe fn __atomic_load_acquire<T>(p: *const T) -> T { unsafe { *p } }
+        #[inline(always)]
+        unsafe fn __atomic_load_seqcst<T>(p: *const T) -> T { unsafe { *p } }
+
+        #[inline(always)]
+        unsafe fn __atomic_store_relaxed<T>(p: *mut T, v: T) { unsafe { *p = v; } }
+        #[inline(always)]
+        unsafe fn __atomic_store_release<T>(p: *mut T, v: T) { unsafe { *p = v; } }
+        #[inline(always)]
+        unsafe fn __atomic_store_seqcst<T>(p: *mut T, v: T) { unsafe { *p = v; } }
+
+        macro_rules! decl_atomic_rmw_stubs {
+            ($($op:ident),*) => {
+                $(
+                    #[inline(always)]
+                    unsafe fn $op<T>(p: *mut T, v: T) -> T {
+                        unsafe { let old = *p; *p = v; old }
+                    }
+                )*
+            };
+        }
+        decl_atomic_rmw_stubs!(
+            __atomic_xchg_relaxed, __atomic_xchg_acquire, __atomic_xchg_release, __atomic_xchg_acqrel, __atomic_xchg_seqcst,
+            __atomic_add_relaxed, __atomic_add_acquire, __atomic_add_release, __atomic_add_acqrel, __atomic_add_seqcst,
+            __atomic_sub_relaxed, __atomic_sub_acquire, __atomic_sub_release, __atomic_sub_acqrel, __atomic_sub_seqcst,
+            __atomic_and_relaxed, __atomic_and_acquire, __atomic_and_release, __atomic_and_acqrel, __atomic_and_seqcst,
+            __atomic_or_relaxed, __atomic_or_acquire, __atomic_or_release, __atomic_or_acqrel, __atomic_or_seqcst,
+            __atomic_xor_relaxed, __atomic_xor_acquire, __atomic_xor_release, __atomic_xor_acqrel, __atomic_xor_seqcst
+        );
+
+        macro_rules! decl_atomic_cas_stubs {
+            ($($op:ident),*) => {
+                $(
+                    #[inline(always)]
+                    unsafe fn $op<T>(p: *mut T, _cur: T, new: T) -> T {
+                        unsafe { let old = *p; *p = new; old }
+                    }
+                )*
+            };
+        }
+        decl_atomic_cas_stubs!(
+            __atomic_cas_relaxed, __atomic_cas_acquire, __atomic_cas_release, __atomic_cas_acqrel, __atomic_cas_seqcst
+        );
+
+        #[inline]
+        pub fn fence(order: Ordering) {
+            unsafe {
+                match order {
+                    Ordering::Relaxed => {}
+                    Ordering::Acquire => __atomic_fence_acquire(),
+                    Ordering::Release => __atomic_fence_release(),
+                    Ordering::AcqRel => __atomic_fence_acqrel(),
+                    Ordering::SeqCst => __atomic_fence_seqcst(),
+                }
+            }
+        }
+        #[inline]
+        pub fn compiler_fence(_order: Ordering) {
+            unsafe { __atomic_compiler_fence(); }
+        }
+
+        #[inline]
+        fn __combine_cas_order(success: Ordering, failure: Ordering) -> Ordering {
+            match (success, failure) {
+                (Ordering::SeqCst, _) | (_, Ordering::SeqCst) => Ordering::SeqCst,
+                (Ordering::AcqRel, _) => Ordering::AcqRel,
+                (Ordering::Release, Ordering::Acquire) => Ordering::AcqRel,
+                (Ordering::Release, _) => Ordering::Release,
+                (Ordering::Acquire, _) | (_, Ordering::Acquire) => Ordering::Acquire,
+                _ => Ordering::Relaxed,
+            }
+        }
 
         pub struct AtomicBool {
             v: UnsafeCell<bool>,
         }
         impl AtomicBool {
+            #[inline]
             pub const fn new(v: bool) -> AtomicBool {
                 AtomicBool { v: UnsafeCell::new(v) }
             }
-            pub fn load(&self, _order: Ordering) -> bool {
-                unsafe { *self.v.get() }
-            }
-            pub fn store(&self, val: bool, _order: Ordering) {
-                unsafe { *self.v.get() = val; }
-            }
-            pub fn swap(&self, val: bool, _order: Ordering) -> bool {
+            #[inline]
+            pub fn load(&self, order: Ordering) -> bool {
+                let p = self.v.get() as *const bool;
                 unsafe {
-                    let p = self.v.get();
-                    let old = *p;
-                    *p = val;
-                    old
-                }
-            }
-            pub fn compare_exchange(&self, current: bool, new: bool, _s: Ordering, _f: Ordering) -> Result<bool, bool> {
-                unsafe {
-                    let p = self.v.get();
-                    let cur = *p;
-                    if cur == current {
-                        *p = new;
-                        Result::Ok(cur)
-                    } else {
-                        Result::Err(cur)
+                    match order {
+                        Ordering::Relaxed => __atomic_load_relaxed(p),
+                        Ordering::Acquire => __atomic_load_acquire(p),
+                        _ => __atomic_load_seqcst(p),
                     }
                 }
             }
+            #[inline]
+            pub fn store(&self, val: bool, order: Ordering) {
+                let p = self.v.get();
+                unsafe {
+                    match order {
+                        Ordering::Relaxed => __atomic_store_relaxed(p, val),
+                        Ordering::Release => __atomic_store_release(p, val),
+                        _ => __atomic_store_seqcst(p, val),
+                    }
+                }
+            }
+            #[inline]
+            pub fn swap(&self, val: bool, order: Ordering) -> bool {
+                let p = self.v.get();
+                unsafe {
+                    match order {
+                        Ordering::Relaxed => __atomic_xchg_relaxed(p, val),
+                        Ordering::Acquire => __atomic_xchg_acquire(p, val),
+                        Ordering::Release => __atomic_xchg_release(p, val),
+                        Ordering::AcqRel => __atomic_xchg_acqrel(p, val),
+                        Ordering::SeqCst => __atomic_xchg_seqcst(p, val),
+                    }
+                }
+            }
+            #[inline]
+            pub fn compare_exchange(&self, current: bool, new: bool, s: Ordering, f: Ordering) -> Result<bool, bool> {
+                let p = self.v.get();
+                let ord = __combine_cas_order(s, f);
+                let prev = unsafe {
+                    match ord {
+                        Ordering::Relaxed => __atomic_cas_relaxed(p, current, new),
+                        Ordering::Acquire => __atomic_cas_acquire(p, current, new),
+                        Ordering::Release => __atomic_cas_release(p, current, new),
+                        Ordering::AcqRel => __atomic_cas_acqrel(p, current, new),
+                        Ordering::SeqCst => __atomic_cas_seqcst(p, current, new),
+                    }
+                };
+                if prev == current {
+                    Result::Ok(prev)
+                } else {
+                    Result::Err(prev)
+                }
+            }
+            #[inline]
+            pub fn compare_exchange_weak(&self, current: bool, new: bool, s: Ordering, f: Ordering) -> Result<bool, bool> {
+                self.compare_exchange(current, new, s, f)
+            }
             pub fn fetch_update<F: FnMut(bool) -> crate::option::Option<bool>>(
                 &self,
-                _set_order: Ordering,
-                _fetch_order: Ordering,
+                set_order: Ordering,
+                fetch_order: Ordering,
                 mut f: F,
             ) -> Result<bool, bool> {
-                unsafe {
-                    let prev = *self.v.get();
+                let mut prev = self.load(fetch_order);
+                loop {
                     match f(prev) {
                         crate::option::Option::Some(next) => {
-                            *self.v.get() = next;
-                            Result::Ok(prev)
+                            match self.compare_exchange_weak(prev, next, set_order, fetch_order) {
+                                Result::Ok(v) => return Result::Ok(v),
+                                Result::Err(cur) => prev = cur,
+                            }
                         }
-                        crate::option::Option::None => Result::Err(prev),
+                        crate::option::Option::None => return Result::Err(prev),
                     }
                 }
             }
@@ -73,9 +192,11 @@ pub mod sync {
             ) -> Result<bool, bool> {
                 self.fetch_update(set_order, fetch_order, f)
             }
+            #[inline]
             pub fn into_inner(self) -> bool {
                 self.v.into_inner()
             }
+            #[inline]
             pub fn get_mut(&mut self) -> &mut bool {
                 self.v.get_mut()
             }
@@ -87,108 +208,171 @@ pub mod sync {
                     v: UnsafeCell<$ty>,
                 }
                 impl $name {
+                    #[inline]
                     pub const fn new(v: $ty) -> $name {
                         $name { v: UnsafeCell::new(v) }
                     }
-                    pub fn load(&self, _order: Ordering) -> $ty {
-                        unsafe { *self.v.get() }
-                    }
-                    pub fn store(&self, val: $ty, _order: Ordering) {
-                        unsafe { *self.v.get() = val; }
-                    }
-                    pub fn swap(&self, val: $ty, _order: Ordering) -> $ty {
+                    #[inline]
+                    pub fn load(&self, order: Ordering) -> $ty {
+                        let p = self.v.get() as *const $ty;
                         unsafe {
-                            let p = self.v.get();
-                            let old = *p;
-                            *p = val;
-                            old
-                        }
-                    }
-                    pub fn fetch_add(&self, val: $ty, _order: Ordering) -> $ty {
-                        unsafe {
-                            let p = self.v.get();
-                            let old = *p;
-                            *p = old.wrapping_add(val);
-                            old
-                        }
-                    }
-                    pub fn fetch_sub(&self, val: $ty, _order: Ordering) -> $ty {
-                        unsafe {
-                            let p = self.v.get();
-                            let old = *p;
-                            *p = old.wrapping_sub(val);
-                            old
-                        }
-                    }
-                    pub fn fetch_and(&self, val: $ty, _order: Ordering) -> $ty {
-                        unsafe {
-                            let p = self.v.get();
-                            let old = *p;
-                            *p = old & val;
-                            old
-                        }
-                    }
-                    pub fn fetch_or(&self, val: $ty, _order: Ordering) -> $ty {
-                        unsafe {
-                            let p = self.v.get();
-                            let old = *p;
-                            *p = old | val;
-                            old
-                        }
-                    }
-                    pub fn fetch_xor(&self, val: $ty, _order: Ordering) -> $ty {
-                        unsafe {
-                            let p = self.v.get();
-                            let old = *p;
-                            *p = old ^ val;
-                            old
-                        }
-                    }
-                    pub fn fetch_max(&self, val: $ty, _order: Ordering) -> $ty {
-                        unsafe {
-                            let p = self.v.get();
-                            let old = *p;
-                            if val > old { *p = val; }
-                            old
-                        }
-                    }
-                    pub fn fetch_min(&self, val: $ty, _order: Ordering) -> $ty {
-                        unsafe {
-                            let p = self.v.get();
-                            let old = *p;
-                            if val < old { *p = val; }
-                            old
-                        }
-                    }
-                    pub fn compare_exchange(&self, current: $ty, new: $ty, _s: Ordering, _f: Ordering) -> Result<$ty, $ty> {
-                        unsafe {
-                            let p = self.v.get();
-                            let cur = *p;
-                            if cur == current {
-                                *p = new;
-                                Result::Ok(cur)
-                            } else {
-                                Result::Err(cur)
+                            match order {
+                                Ordering::Relaxed => __atomic_load_relaxed(p),
+                                Ordering::Acquire => __atomic_load_acquire(p),
+                                _ => __atomic_load_seqcst(p),
                             }
                         }
                     }
+                    #[inline]
+                    pub fn store(&self, val: $ty, order: Ordering) {
+                        let p = self.v.get();
+                        unsafe {
+                            match order {
+                                Ordering::Relaxed => __atomic_store_relaxed(p, val),
+                                Ordering::Release => __atomic_store_release(p, val),
+                                _ => __atomic_store_seqcst(p, val),
+                            }
+                        }
+                    }
+                    #[inline]
+                    pub fn swap(&self, val: $ty, order: Ordering) -> $ty {
+                        let p = self.v.get();
+                        unsafe {
+                            match order {
+                                Ordering::Relaxed => __atomic_xchg_relaxed(p, val),
+                                Ordering::Acquire => __atomic_xchg_acquire(p, val),
+                                Ordering::Release => __atomic_xchg_release(p, val),
+                                Ordering::AcqRel => __atomic_xchg_acqrel(p, val),
+                                Ordering::SeqCst => __atomic_xchg_seqcst(p, val),
+                            }
+                        }
+                    }
+                    #[inline]
+                    pub fn fetch_add(&self, val: $ty, order: Ordering) -> $ty {
+                        let p = self.v.get();
+                        unsafe {
+                            match order {
+                                Ordering::Relaxed => __atomic_add_relaxed(p, val),
+                                Ordering::Acquire => __atomic_add_acquire(p, val),
+                                Ordering::Release => __atomic_add_release(p, val),
+                                Ordering::AcqRel => __atomic_add_acqrel(p, val),
+                                Ordering::SeqCst => __atomic_add_seqcst(p, val),
+                            }
+                        }
+                    }
+                    #[inline]
+                    pub fn fetch_sub(&self, val: $ty, order: Ordering) -> $ty {
+                        let p = self.v.get();
+                        unsafe {
+                            match order {
+                                Ordering::Relaxed => __atomic_sub_relaxed(p, val),
+                                Ordering::Acquire => __atomic_sub_acquire(p, val),
+                                Ordering::Release => __atomic_sub_release(p, val),
+                                Ordering::AcqRel => __atomic_sub_acqrel(p, val),
+                                Ordering::SeqCst => __atomic_sub_seqcst(p, val),
+                            }
+                        }
+                    }
+                    #[inline]
+                    pub fn fetch_and(&self, val: $ty, order: Ordering) -> $ty {
+                        let p = self.v.get();
+                        unsafe {
+                            match order {
+                                Ordering::Relaxed => __atomic_and_relaxed(p, val),
+                                Ordering::Acquire => __atomic_and_acquire(p, val),
+                                Ordering::Release => __atomic_and_release(p, val),
+                                Ordering::AcqRel => __atomic_and_acqrel(p, val),
+                                Ordering::SeqCst => __atomic_and_seqcst(p, val),
+                            }
+                        }
+                    }
+                    #[inline]
+                    pub fn fetch_or(&self, val: $ty, order: Ordering) -> $ty {
+                        let p = self.v.get();
+                        unsafe {
+                            match order {
+                                Ordering::Relaxed => __atomic_or_relaxed(p, val),
+                                Ordering::Acquire => __atomic_or_acquire(p, val),
+                                Ordering::Release => __atomic_or_release(p, val),
+                                Ordering::AcqRel => __atomic_or_acqrel(p, val),
+                                Ordering::SeqCst => __atomic_or_seqcst(p, val),
+                            }
+                        }
+                    }
+                    #[inline]
+                    pub fn fetch_xor(&self, val: $ty, order: Ordering) -> $ty {
+                        let p = self.v.get();
+                        unsafe {
+                            match order {
+                                Ordering::Relaxed => __atomic_xor_relaxed(p, val),
+                                Ordering::Acquire => __atomic_xor_acquire(p, val),
+                                Ordering::Release => __atomic_xor_release(p, val),
+                                Ordering::AcqRel => __atomic_xor_acqrel(p, val),
+                                Ordering::SeqCst => __atomic_xor_seqcst(p, val),
+                            }
+                        }
+                    }
+                    #[inline]
+                    pub fn fetch_max(&self, val: $ty, order: Ordering) -> $ty {
+                        let mut cur = self.load(Ordering::Relaxed);
+                        loop {
+                            let next = if val > cur { val } else { cur };
+                            match self.compare_exchange_weak(cur, next, order, Ordering::Relaxed) {
+                                Result::Ok(prev) => return prev,
+                                Result::Err(observed) => cur = observed,
+                            }
+                        }
+                    }
+                    #[inline]
+                    pub fn fetch_min(&self, val: $ty, order: Ordering) -> $ty {
+                        let mut cur = self.load(Ordering::Relaxed);
+                        loop {
+                            let next = if val < cur { val } else { cur };
+                            match self.compare_exchange_weak(cur, next, order, Ordering::Relaxed) {
+                                Result::Ok(prev) => return prev,
+                                Result::Err(observed) => cur = observed,
+                            }
+                        }
+                    }
+                    #[inline]
+                    pub fn compare_exchange(&self, current: $ty, new: $ty, s: Ordering, f: Ordering) -> Result<$ty, $ty> {
+                        let p = self.v.get();
+                        let ord = __combine_cas_order(s, f);
+                        let prev = unsafe {
+                            match ord {
+                                Ordering::Relaxed => __atomic_cas_relaxed(p, current, new),
+                                Ordering::Acquire => __atomic_cas_acquire(p, current, new),
+                                Ordering::Release => __atomic_cas_release(p, current, new),
+                                Ordering::AcqRel => __atomic_cas_acqrel(p, current, new),
+                                Ordering::SeqCst => __atomic_cas_seqcst(p, current, new),
+                            }
+                        };
+                        if prev == current {
+                            Result::Ok(prev)
+                        } else {
+                            Result::Err(prev)
+                        }
+                    }
+                    #[inline]
                     pub fn compare_exchange_weak(&self, current: $ty, new: $ty, s: Ordering, f: Ordering) -> Result<$ty, $ty> {
                         self.compare_exchange(current, new, s, f)
                     }
                     pub fn fetch_update<F: FnMut($ty) -> crate::option::Option<$ty>>(
                         &self,
-                        _set_order: Ordering,
-                        _fetch_order: Ordering,
+                        set_order: Ordering,
+                        fetch_order: Ordering,
                         mut f: F,
                     ) -> Result<$ty, $ty> {
-                        unsafe {
-                            let prev = *self.v.get();
+                        let mut prev = self.load(fetch_order);
+                        loop {
                             match f(prev) {
                                 crate::option::Option::Some(next) => {
-                                    *self.v.get() = next;
-                                    Result::Ok(prev)
+                                    match self.compare_exchange_weak(prev, next, set_order, fetch_order) {
+                                        Result::Ok(v) => return Result::Ok(v),
+                                        Result::Err(cur) => prev = cur,
+                                    }
                                 }
-                                crate::option::Option::None => Result::Err(prev),
+                                crate::option::Option::None => return Result::Err(prev),
                             }
                         }
                     }
@@ -200,25 +384,31 @@ pub mod sync {
                     ) -> Result<$ty, $ty> {
                         self.fetch_update(set_order, fetch_order, f)
                     }
+                    #[inline]
                     pub fn into_inner(self) -> $ty {
                         self.v.into_inner()
                     }
+                    #[inline]
                     pub fn get_mut(&mut self) -> &mut $ty {
                         self.v.get_mut()
                     }
+                    #[inline]
                     pub const fn as_ptr(&self) -> *mut $ty {
                         self.v.get()
                     }
+                    #[inline]
                     pub unsafe fn from_ptr(ptr: *mut $ty) -> &$name {
                         unsafe { &*(ptr as *const $name) }
                     }
                 }
                 impl crate::default::Default for $name {
+                    #[inline]
                     fn default() -> $name {
                         $name::new(0)
                     }
                 }
                 impl crate::convert::From<$ty> for $name {
+                    #[inline]
                     fn from(v: $ty) -> $name {
                         $name::new(v)
                     }
@@ -246,51 +436,93 @@ pub mod sync {
             p: UnsafeCell<*mut T>,
         }
         impl<T> AtomicPtr<T> {
+            #[inline]
             pub const fn new(p: *mut T) -> AtomicPtr<T> {
                 AtomicPtr { p: UnsafeCell::new(p) }
             }
+            #[inline]
             pub const fn as_ptr(&self) -> *mut *mut T {
                 self.p.get()
             }
+            #[inline]
             pub fn get_mut(&mut self) -> &mut *mut T {
                 self.p.get_mut()
             }
+            #[inline]
             pub fn into_inner(self) -> *mut T {
                 self.p.into_inner()
             }
+            #[inline]
             pub unsafe fn from_ptr(ptr: *mut *mut T) -> &AtomicPtr<T> {
                 unsafe { &*(ptr as *const AtomicPtr<T>) }
             }
-            pub fn load(&self, _order: Ordering) -> *mut T {
-                unsafe { *self.p.get() }
+            #[inline]
+            pub fn load(&self, order: Ordering) -> *mut T {
+                let p = self.p.get() as *const usize;
+                let v = unsafe {
+                    match order {
+                        Ordering::Relaxed => __atomic_load_relaxed(p),
+                        Ordering::Acquire => __atomic_load_acquire(p),
+                        _ => __atomic_load_seqcst(p),
+                    }
+                };
+                v as *mut T
             }
-            pub fn store(&self, ptr: *mut T, _order: Ordering) {
-                unsafe { *self.p.get() = ptr; }
-            }
-            pub fn swap(&self, ptr: *mut T, _order: Ordering) -> *mut T {
+            #[inline]
+            pub fn store(&self, ptr: *mut T, order: Ordering) {
+                let p = self.p.get() as *mut usize;
+                let val = ptr as usize;
                 unsafe {
-                    let old = *self.p.get();
-                    *self.p.get() = ptr;
-                    old
+                    match order {
+                        Ordering::Relaxed => __atomic_store_relaxed(p, val),
+                        Ordering::Release => __atomic_store_release(p, val),
+                        _ => __atomic_store_seqcst(p, val),
+                    }
                 }
             }
+            #[inline]
+            pub fn swap(&self, ptr: *mut T, order: Ordering) -> *mut T {
+                let p = self.p.get() as *mut usize;
+                let val = ptr as usize;
+                let old = unsafe {
+                    match order {
+                        Ordering::Relaxed => __atomic_xchg_relaxed(p, val),
+                        Ordering::Acquire => __atomic_xchg_acquire(p, val),
+                        Ordering::Release => __atomic_xchg_release(p, val),
+                        Ordering::AcqRel => __atomic_xchg_acqrel(p, val),
+                        Ordering::SeqCst => __atomic_xchg_seqcst(p, val),
+                    }
+                };
+                old as *mut T
+            }
+            #[inline]
             pub fn compare_exchange(
                 &self,
                 current: *mut T,
                 new: *mut T,
-                _success: Ordering,
-                _failure: Ordering,
+                success: Ordering,
+                failure: Ordering,
             ) -> crate::result::Result<*mut T, *mut T> {
-                unsafe {
-                    let old = *self.p.get();
-                    if (old as usize) == (current as usize) {
-                        *self.p.get() = new;
-                        crate::result::Result::Ok(old)
-                    } else {
-                        crate::result::Result::Err(old)
+                let p = self.p.get() as *mut usize;
+                let cur_u = current as usize;
+                let new_u = new as usize;
+                let ord = __combine_cas_order(success, failure);
+                let prev = unsafe {
+                    match ord {
+                        Ordering::Relaxed => __atomic_cas_relaxed(p, cur_u, new_u),
+                        Ordering::Acquire => __atomic_cas_acquire(p, cur_u, new_u),
+                        Ordering::Release => __atomic_cas_release(p, cur_u, new_u),
+                        Ordering::AcqRel => __atomic_cas_acqrel(p, cur_u, new_u),
+                        Ordering::SeqCst => __atomic_cas_seqcst(p, cur_u, new_u),
                     }
+                };
+                if prev == cur_u {
+                    crate::result::Result::Ok(prev as *mut T)
+                } else {
+                    crate::result::Result::Err(prev as *mut T)
                 }
             }
+            #[inline]
             pub fn compare_exchange_weak(
                 &self,
                 current: *mut T,
@@ -302,61 +534,100 @@ pub mod sync {
             }
             pub fn fetch_update<F: FnMut(*mut T) -> crate::option::Option<*mut T>>(
                 &self,
-                _set_order: Ordering,
-                _fetch_order: Ordering,
+                set_order: Ordering,
+                fetch_order: Ordering,
                 mut f: F,
             ) -> crate::result::Result<*mut T, *mut T> {
-                unsafe {
-                    let prev = *self.p.get();
+                let mut prev = self.load(fetch_order);
+                loop {
                     match f(prev) {
                         crate::option::Option::Some(next) => {
-                            *self.p.get() = next;
-                            crate::result::Result::Ok(prev)
+                            match self.compare_exchange_weak(prev, next, set_order, fetch_order) {
+                                crate::result::Result::Ok(v) => return crate::result::Result::Ok(v),
+                                crate::result::Result::Err(cur) => prev = cur,
+                            }
                         }
-                        crate::option::Option::None => crate::result::Result::Err(prev),
+                        crate::option::Option::None => return crate::result::Result::Err(prev),
                     }
                 }
             }
-            pub fn fetch_byte_add(&self, val: usize, _order: Ordering) -> *mut T {
-                unsafe {
-                    let old = *self.p.get();
-                    *self.p.get() = (old as usize).wrapping_add(val) as *mut T;
-                    old
-                }
+            #[inline]
+            pub fn fetch_byte_add(&self, val: usize, order: Ordering) -> *mut T {
+                let p = self.p.get() as *mut usize;
+                let old = unsafe {
+                    match order {
+                        Ordering::Relaxed => __atomic_add_relaxed(p, val),
+                        Ordering::Acquire => __atomic_add_acquire(p, val),
+                        Ordering::Release => __atomic_add_release(p, val),
+                        Ordering::AcqRel => __atomic_add_acqrel(p, val),
+                        Ordering::SeqCst => __atomic_add_seqcst(p, val),
+                    }
+                };
+                old as *mut T
             }
-            pub fn fetch_byte_sub(&self, val: usize, _order: Ordering) -> *mut T {
-                unsafe {
-                    let old = *self.p.get();
-                    *self.p.get() = (old as usize).wrapping_sub(val) as *mut T;
-                    old
-                }
+            #[inline]
+            pub fn fetch_byte_sub(&self, val: usize, order: Ordering) -> *mut T {
+                let p = self.p.get() as *mut usize;
+                let old = unsafe {
+                    match order {
+                        Ordering::Relaxed => __atomic_sub_relaxed(p, val),
+                        Ordering::Acquire => __atomic_sub_acquire(p, val),
+                        Ordering::Release => __atomic_sub_release(p, val),
+                        Ordering::AcqRel => __atomic_sub_acqrel(p, val),
+                        Ordering::SeqCst => __atomic_sub_seqcst(p, val),
+                    }
+                };
+                old as *mut T
             }
-            pub fn fetch_ptr_add(&self, val: usize, _order: Ordering) -> *mut T {
-                self.fetch_byte_add(val.wrapping_mul(crate::mem::size_of::<T>()), _order)
+            #[inline]
+            pub fn fetch_ptr_add(&self, val: usize, order: Ordering) -> *mut T {
+                self.fetch_byte_add(val.wrapping_mul(crate::mem::size_of::<T>()), order)
             }
-            pub fn fetch_ptr_sub(&self, val: usize, _order: Ordering) -> *mut T {
-                self.fetch_byte_sub(val.wrapping_mul(crate::mem::size_of::<T>()), _order)
+            #[inline]
+            pub fn fetch_ptr_sub(&self, val: usize, order: Ordering) -> *mut T {
+                self.fetch_byte_sub(val.wrapping_mul(crate::mem::size_of::<T>()), order)
             }
-            pub fn fetch_and(&self, val: usize, _order: Ordering) -> *mut T {
-                unsafe {
-                    let old = *self.p.get();
-                    *self.p.get() = ((old as usize) & val) as *mut T;
-                    old
-                }
+            #[inline]
+            pub fn fetch_and(&self, val: usize, order: Ordering) -> *mut T {
+                let p = self.p.get() as *mut usize;
+                let old = unsafe {
+                    match order {
+                        Ordering::Relaxed => __atomic_and_relaxed(p, val),
+                        Ordering::Acquire => __atomic_and_acquire(p, val),
+                        Ordering::Release => __atomic_and_release(p, val),
+                        Ordering::AcqRel => __atomic_and_acqrel(p, val),
+                        Ordering::SeqCst => __atomic_and_seqcst(p, val),
+                    }
+                };
+                old as *mut T
             }
-            pub fn fetch_or(&self, val: usize, _order: Ordering) -> *mut T {
-                unsafe {
-                    let old = *self.p.get();
-                    *self.p.get() = ((old as usize) | val) as *mut T;
-                    old
-                }
+            #[inline]
+            pub fn fetch_or(&self, val: usize, order: Ordering) -> *mut T {
+                let p = self.p.get() as *mut usize;
+                let old = unsafe {
+                    match order {
+                        Ordering::Relaxed => __atomic_or_relaxed(p, val),
+                        Ordering::Acquire => __atomic_or_acquire(p, val),
+                        Ordering::Release => __atomic_or_release(p, val),
+                        Ordering::AcqRel => __atomic_or_acqrel(p, val),
+                        Ordering::SeqCst => __atomic_or_seqcst(p, val),
+                    }
+                };
+                old as *mut T
             }
-            pub fn fetch_xor(&self, val: usize, _order: Ordering) -> *mut T {
-                unsafe {
-                    let old = *self.p.get();
-                    *self.p.get() = ((old as usize) ^ val) as *mut T;
-                    old
-                }
+            #[inline]
+            pub fn fetch_xor(&self, val: usize, order: Ordering) -> *mut T {
+                let p = self.p.get() as *mut usize;
+                let old = unsafe {
+                    match order {
+                        Ordering::Relaxed => __atomic_xor_relaxed(p, val),
+                        Ordering::Acquire => __atomic_xor_acquire(p, val),
+                        Ordering::Release => __atomic_xor_release(p, val),
+                        Ordering::AcqRel => __atomic_xor_acqrel(p, val),
+                        Ordering::SeqCst => __atomic_xor_seqcst(p, val),
+                    }
+                };
+                old as *mut T
             }
             pub fn try_update<F: FnMut(*mut T) -> crate::option::Option<*mut T>>(
                 &self,
@@ -397,9 +668,78 @@ pub mod sync {
         pub const ATOMIC_U8_INIT: AtomicU8 = AtomicU8::new(0);
     }
 
+    #[cfg(not(target_os = "windows"))]
+    extern "C" {
+        fn sched_yield() -> i32;
+        fn usleep(usec: u32) -> i32;
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn __spin_wait(iters: u32) {
+        if iters < 32 {
+            crate::hint::spin_loop();
+        } else if iters < 256 {
+            #[cfg(not(target_os = "windows"))]
+            unsafe { let _ = sched_yield(); }
+            #[cfg(target_os = "windows")]
+            crate::hint::spin_loop();
+        } else {
+            #[cfg(not(target_os = "windows"))]
+            unsafe { let _ = usleep(50); }
+            #[cfg(target_os = "windows")]
+            crate::hint::spin_loop();
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn __lock_u32_contended(lock: &atomic::AtomicU32) {
+        let mut iters: u32 = 0;
+        loop {
+            if lock.load(atomic::Ordering::Relaxed) == 0 {
+                if lock
+                    .compare_exchange_weak(
+                        0,
+                        1,
+                        atomic::Ordering::Acquire,
+                        atomic::Ordering::Relaxed,
+                    )
+                    .is_ok()
+                {
+                    return;
+                }
+            }
+            __spin_wait(iters);
+            if iters < 1000 {
+                iters += 1;
+            }
+        }
+    }
+
+    #[inline]
+    fn __lock_u32(lock: &atomic::AtomicU32) {
+        if lock
+            .compare_exchange(
+                0,
+                1,
+                atomic::Ordering::Acquire,
+                atomic::Ordering::Relaxed,
+            )
+            .is_err()
+        {
+            __lock_u32_contended(lock);
+        }
+    }
+
+    #[inline]
+    fn __unlock_u32(lock: &atomic::AtomicU32) {
+        lock.store(0, atomic::Ordering::Release);
+    }
+
     #[repr(C)]
     pub struct ArcInner<T: ?Sized> {
-        pub strong: usize,
+        pub strong: atomic::AtomicUsize,
         pub value: T,
     }
 
@@ -412,7 +752,7 @@ pub mod sync {
             let sz = crate::mem::size_of::<ArcInner<T>>();
             let raw = unsafe { crate::alloc::malloc(if sz == 0 { 1 } else { sz }) } as *mut ArcInner<T>;
             unsafe {
-                crate::ptr::write(raw, ArcInner { strong: 1, value });
+                crate::ptr::write(raw, ArcInner { strong: atomic::AtomicUsize::new(1), value });
             }
             Arc { __arc_ptr: raw }
         }
@@ -434,14 +774,14 @@ pub mod sync {
             let a = crate::mem::align_of::<T>();
             let off = if a > 8 { a } else { 8 };
             let raw = ((ptr as usize) - off) as *mut ArcInner<T>;
-            unsafe { (*raw).strong += 1; }
+            unsafe { (*raw).strong.fetch_add(1, atomic::Ordering::Relaxed); }
         }
         pub unsafe fn decrement_strong_count(ptr: *const T) {
             let _ = unsafe { Arc::from_raw(ptr) };
         }
         pub fn make_mut(this: &mut Arc<T>) -> &mut T where T: crate::clone::Clone {
             unsafe {
-                if (*this.__arc_ptr).strong > 1 {
+                if (*this.__arc_ptr).strong.load(atomic::Ordering::Acquire) > 1 {
                     let cloned = crate::clone::Clone::clone(&(*this.__arc_ptr).value);
                     *this = Arc::new(cloned);
                 }
@@ -450,7 +790,16 @@ pub mod sync {
         }
         pub fn try_unwrap(this: Arc<T>) -> crate::result::Result<T, Arc<T>> {
             unsafe {
-                if (*this.__arc_ptr).strong == 1 {
+                if (*this.__arc_ptr)
+                    .strong
+                    .compare_exchange(
+                        1,
+                        0,
+                        atomic::Ordering::Acquire,
+                        atomic::Ordering::Relaxed,
+                    )
+                    .is_ok()
+                {
                     let p = this.__arc_ptr;
                     let val = crate::ptr::read(&(*p).value as *const T);
                     crate::alloc::free(p as *mut u8);
@@ -464,21 +813,24 @@ pub mod sync {
     }
 
     impl<T: ?Sized> Arc<T> {
+        #[inline]
         pub fn strong_count(this: &Arc<T>) -> usize {
-            unsafe { (*this.__arc_ptr).strong }
+            unsafe { (*this.__arc_ptr).strong.load(atomic::Ordering::Acquire) }
         }
+        #[inline]
         pub fn ptr_eq(this: &Arc<T>, other: &Arc<T>) -> bool {
             (this.__arc_ptr as *const u8 as usize) == (other.__arc_ptr as *const u8 as usize)
         }
+        #[inline]
         pub fn clone(this: &Arc<T>) -> Arc<T> {
             unsafe {
-                (*this.__arc_ptr).strong += 1;
+                (*this.__arc_ptr).strong.fetch_add(1, atomic::Ordering::Relaxed);
             }
             Arc { __arc_ptr: this.__arc_ptr }
         }
         pub fn get_mut(this: &mut Arc<T>) -> crate::option::Option<&mut T> {
             unsafe {
-                if (*this.__arc_ptr).strong == 1 {
+                if (*this.__arc_ptr).strong.load(atomic::Ordering::Acquire) == 1 {
                     crate::option::Option::Some(&mut (*this.__arc_ptr).value)
                 } else {
                     crate::option::Option::None
@@ -495,6 +847,7 @@ pub mod sync {
 
     impl<T: ?Sized> crate::ops::Deref for Arc<T> {
         type Target = T;
+        #[inline]
         fn deref(&self) -> &T {
             unsafe { &(*self.__arc_ptr).value }
         }
@@ -590,7 +943,7 @@ pub mod sync {
                 if len > 0 && elem_size > 0 {
                     crate::alloc::memcpy(dst as *mut u8, v.as_ptr() as *const u8, len * elem_size);
                 }
-                v.len = 0;
+                v.__len = 0;
                 let fat = crate::ptr::slice_from_raw_parts(raw as *const T, len);
                 Arc { __arc_ptr: crate::mem::transmute::<*const [T], *mut ArcInner<[T]>>(fat) }
             }
@@ -621,8 +974,8 @@ pub mod sync {
     impl<T: ?Sized> crate::ops::Drop for Arc<T> {
         fn drop(&mut self) {
             unsafe {
-                (*self.__arc_ptr).strong -= 1;
-                if (*self.__arc_ptr).strong == 0 {
+                if (*self.__arc_ptr).strong.fetch_sub(1, atomic::Ordering::Release) == 1 {
+                    atomic::fence(atomic::Ordering::Acquire);
                     crate::ptr::drop_in_place(&mut (*self.__arc_ptr).value as *mut T);
                     crate::alloc::free(self.__arc_ptr as *mut u8);
                 }
@@ -645,13 +998,24 @@ pub mod sync {
                 return crate::option::Option::None;
             }
             unsafe {
-                if (*self.__arc_ptr).strong == 0 {
-                    crate::option::Option::None
-                } else {
-                    (*self.__arc_ptr).strong += 1;
-                    crate::option::Option::Some(Arc {
-                        __arc_ptr: self.__arc_ptr,
-                    })
+                let mut cur = (*self.__arc_ptr).strong.load(atomic::Ordering::Relaxed);
+                loop {
+                    if cur == 0 {
+                        return crate::option::Option::None;
+                    }
+                    match (*self.__arc_ptr).strong.compare_exchange_weak(
+                        cur,
+                        cur + 1,
+                        atomic::Ordering::Acquire,
+                        atomic::Ordering::Relaxed,
+                    ) {
+                        crate::result::Result::Ok(_) => {
+                            return crate::option::Option::Some(Arc {
+                                __arc_ptr: self.__arc_ptr,
+                            });
+                        }
+                        crate::result::Result::Err(obs) => cur = obs,
+                    }
                 }
             }
         }
@@ -659,7 +1023,7 @@ pub mod sync {
             if (self.__arc_ptr as usize) == 0 {
                 0
             } else {
-                unsafe { (*self.__arc_ptr).strong }
+                unsafe { (*self.__arc_ptr).strong.load(atomic::Ordering::Acquire) }
             }
         }
     }
@@ -714,15 +1078,24 @@ pub mod sync {
     pub type TryLockResult<Guard> = crate::result::Result<Guard, TryLockError<Guard>>;
 
     pub struct MutexGuard<T> {
+        __lock: *const atomic::AtomicU32,
         __ptr: *mut T,
+    }
+    impl<T> crate::ops::Drop for MutexGuard<T> {
+        #[inline]
+        fn drop(&mut self) {
+            unsafe { __unlock_u32(&*self.__lock); }
+        }
     }
     impl<T> crate::ops::Deref for MutexGuard<T> {
         type Target = T;
+        #[inline]
         fn deref(&self) -> &T {
             unsafe { &*self.__ptr }
         }
     }
     impl<T> crate::ops::DerefMut for MutexGuard<T> {
+        #[inline]
         fn deref_mut(&mut self) -> &mut T {
             unsafe { &mut *self.__ptr }
         }
@@ -739,23 +1112,44 @@ pub mod sync {
     }
 
     pub struct Mutex<T> {
+        state: atomic::AtomicU32,
         data: crate::cell::UnsafeCell<T>,
     }
     impl<T> Mutex<T> {
+        #[inline]
         pub const fn new(t: T) -> Mutex<T> {
             Mutex {
+                state: atomic::AtomicU32::new(0),
                 data: crate::cell::UnsafeCell::new(t),
             }
         }
+        #[inline]
         pub fn lock(&self) -> LockResult<MutexGuard<T>> {
+            __lock_u32(&self.state);
             crate::result::Result::Ok(MutexGuard {
+                __lock: &self.state as *const atomic::AtomicU32,
                 __ptr: self.data.get(),
             })
         }
+        #[inline]
         pub fn try_lock(&self) -> TryLockResult<MutexGuard<T>> {
-            crate::result::Result::Ok(MutexGuard {
-                __ptr: self.data.get(),
-            })
+            if self
+                .state
+                .compare_exchange(
+                    0,
+                    1,
+                    atomic::Ordering::Acquire,
+                    atomic::Ordering::Relaxed,
+                )
+                .is_ok()
+            {
+                crate::result::Result::Ok(MutexGuard {
+                    __lock: &self.state as *const atomic::AtomicU32,
+                    __ptr: self.data.get(),
+                })
+            } else {
+                crate::result::Result::Err(TryLockError::WouldBlock)
+            }
         }
         pub fn is_poisoned(&self) -> bool {
             false
@@ -780,16 +1174,31 @@ pub mod sync {
     impl<T: crate::fmt::Debug> crate::fmt::Debug for Mutex<T> {
         fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
             let mut d = f.debug_struct("Mutex");
-            d.field("data", unsafe { &*self.data.get() });
+            match self.try_lock() {
+                crate::result::Result::Ok(g) => {
+                    d.field("data", &*g);
+                }
+                crate::result::Result::Err(_) => {
+                    d.field("data", &"<locked>");
+                }
+            }
             d.finish()
         }
     }
 
     pub struct RwLockReadGuard<T> {
+        __state: *const atomic::AtomicUsize,
         __ptr: *const T,
+    }
+    impl<T> crate::ops::Drop for RwLockReadGuard<T> {
+        #[inline]
+        fn drop(&mut self) {
+            unsafe { (*self.__state).fetch_sub(1, atomic::Ordering::Release); }
+        }
     }
     impl<T> crate::ops::Deref for RwLockReadGuard<T> {
         type Target = T;
+        #[inline]
         fn deref(&self) -> &T {
             unsafe { &*self.__ptr }
         }
@@ -801,15 +1210,24 @@ pub mod sync {
     }
 
     pub struct RwLockWriteGuard<T> {
+        __state: *const atomic::AtomicUsize,
         __ptr: *mut T,
+    }
+    impl<T> crate::ops::Drop for RwLockWriteGuard<T> {
+        #[inline]
+        fn drop(&mut self) {
+            unsafe { (*self.__state).store(0, atomic::Ordering::Release); }
+        }
     }
     impl<T> crate::ops::Deref for RwLockWriteGuard<T> {
         type Target = T;
+        #[inline]
         fn deref(&self) -> &T {
             unsafe { &*self.__ptr }
         }
     }
     impl<T> crate::ops::DerefMut for RwLockWriteGuard<T> {
+        #[inline]
         fn deref_mut(&mut self) -> &mut T {
             unsafe { &mut *self.__ptr }
         }
@@ -821,33 +1239,107 @@ pub mod sync {
     }
 
     pub struct RwLock<T> {
+        state: atomic::AtomicUsize,
         data: crate::cell::UnsafeCell<T>,
     }
     impl<T> RwLock<T> {
+        #[inline]
         pub const fn new(t: T) -> RwLock<T> {
             RwLock {
+                state: atomic::AtomicUsize::new(0),
                 data: crate::cell::UnsafeCell::new(t),
             }
         }
         pub fn read(&self) -> LockResult<RwLockReadGuard<T>> {
-            crate::result::Result::Ok(RwLockReadGuard {
-                __ptr: self.data.get() as *const T,
-            })
+            let mut iters: u32 = 0;
+            loop {
+                let cur = self.state.load(atomic::Ordering::Relaxed);
+                if cur != usize::MAX {
+                    if self
+                        .state
+                        .compare_exchange_weak(
+                            cur,
+                            cur + 1,
+                            atomic::Ordering::Acquire,
+                            atomic::Ordering::Relaxed,
+                        )
+                        .is_ok()
+                    {
+                        return crate::result::Result::Ok(RwLockReadGuard {
+                            __state: &self.state as *const atomic::AtomicUsize,
+                            __ptr: self.data.get() as *const T,
+                        });
+                    }
+                } else {
+                    __spin_wait(iters);
+                    if iters < 1000 { iters += 1; }
+                }
+            }
         }
         pub fn try_read(&self) -> TryLockResult<RwLockReadGuard<T>> {
-            crate::result::Result::Ok(RwLockReadGuard {
-                __ptr: self.data.get() as *const T,
-            })
+            let mut cur = self.state.load(atomic::Ordering::Relaxed);
+            loop {
+                if cur == usize::MAX {
+                    return crate::result::Result::Err(TryLockError::WouldBlock);
+                }
+                match self.state.compare_exchange_weak(
+                    cur,
+                    cur + 1,
+                    atomic::Ordering::Acquire,
+                    atomic::Ordering::Relaxed,
+                ) {
+                    crate::result::Result::Ok(_) => {
+                        return crate::result::Result::Ok(RwLockReadGuard {
+                            __state: &self.state as *const atomic::AtomicUsize,
+                            __ptr: self.data.get() as *const T,
+                        });
+                    }
+                    crate::result::Result::Err(obs) => cur = obs,
+                }
+            }
         }
         pub fn write(&self) -> LockResult<RwLockWriteGuard<T>> {
-            crate::result::Result::Ok(RwLockWriteGuard {
-                __ptr: self.data.get(),
-            })
+            let mut iters: u32 = 0;
+            loop {
+                if self.state.load(atomic::Ordering::Relaxed) == 0 {
+                    if self
+                        .state
+                        .compare_exchange_weak(
+                            0,
+                            usize::MAX,
+                            atomic::Ordering::Acquire,
+                            atomic::Ordering::Relaxed,
+                        )
+                        .is_ok()
+                    {
+                        return crate::result::Result::Ok(RwLockWriteGuard {
+                            __state: &self.state as *const atomic::AtomicUsize,
+                            __ptr: self.data.get(),
+                        });
+                    }
+                }
+                __spin_wait(iters);
+                if iters < 1000 { iters += 1; }
+            }
         }
         pub fn try_write(&self) -> TryLockResult<RwLockWriteGuard<T>> {
-            crate::result::Result::Ok(RwLockWriteGuard {
-                __ptr: self.data.get(),
-            })
+            if self
+                .state
+                .compare_exchange(
+                    0,
+                    usize::MAX,
+                    atomic::Ordering::Acquire,
+                    atomic::Ordering::Relaxed,
+                )
+                .is_ok()
+            {
+                crate::result::Result::Ok(RwLockWriteGuard {
+                    __state: &self.state as *const atomic::AtomicUsize,
+                    __ptr: self.data.get(),
+                })
+            } else {
+                crate::result::Result::Err(TryLockError::WouldBlock)
+            }
         }
         pub fn is_poisoned(&self) -> bool {
             false
@@ -872,64 +1364,178 @@ pub mod sync {
     impl<T: crate::fmt::Debug> crate::fmt::Debug for RwLock<T> {
         fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
             let mut d = f.debug_struct("RwLock");
-            d.field("data", unsafe { &*self.data.get() });
+            match self.try_read() {
+                crate::result::Result::Ok(g) => { d.field("data", &*g); }
+                crate::result::Result::Err(_) => { d.field("data", &"<locked>"); }
+            }
             d.finish()
         }
     }
 
     pub struct Once {
-        done: crate::sync::atomic::AtomicBool,
+        state: atomic::AtomicU8,
     }
     impl Once {
         pub const fn new() -> Once {
             Once {
-                done: crate::sync::atomic::AtomicBool::new(false),
+                state: atomic::AtomicU8::new(0),
             }
         }
         pub fn call_once<F: FnOnce()>(&self, f: F) {
-            if !self.done.swap(true, crate::sync::atomic::Ordering::SeqCst) {
+            if self.state.load(atomic::Ordering::Acquire) == 2 {
+                return;
+            }
+            if self
+                .state
+                .compare_exchange(0, 1, atomic::Ordering::AcqRel, atomic::Ordering::Acquire)
+                .is_ok()
+            {
                 f();
+                self.state.store(2, atomic::Ordering::Release);
+            } else {
+                let mut iters: u32 = 0;
+                while self.state.load(atomic::Ordering::Acquire) != 2 {
+                    __spin_wait(iters);
+                    if iters < 1000 { iters += 1; }
+                }
             }
         }
         pub fn is_completed(&self) -> bool {
-            self.done.load(crate::sync::atomic::Ordering::SeqCst)
+            self.state.load(atomic::Ordering::Acquire) == 2
         }
     }
 
     pub const ONCE_INIT: Once = Once::new();
 
     pub struct OnceLock<T> {
-        cell: crate::cell::OnceCell<T>,
+        state: atomic::AtomicU8,
+        val: crate::cell::UnsafeCell<crate::option::Option<T>>,
     }
     impl<T> OnceLock<T> {
+        #[inline]
         pub const fn new() -> OnceLock<T> {
             OnceLock {
-                cell: crate::cell::OnceCell::new(),
+                state: atomic::AtomicU8::new(0),
+                val: crate::cell::UnsafeCell::new(crate::option::Option::None),
             }
         }
+        #[inline]
         pub fn get(&self) -> crate::option::Option<&T> {
-            self.cell.get()
+            if self.state.load(atomic::Ordering::Acquire) == 2 {
+                unsafe { (*self.val.get()).as_ref() }
+            } else {
+                crate::option::Option::None
+            }
         }
+        #[inline]
         pub fn get_mut(&mut self) -> crate::option::Option<&mut T> {
-            self.cell.get_mut()
+            if *self.state.get_mut() == 2 {
+                self.val.get_mut().as_mut()
+            } else {
+                crate::option::Option::None
+            }
         }
         pub fn set(&self, value: T) -> crate::result::Result<(), T> {
-            self.cell.set(value)
+            if self
+                .state
+                .compare_exchange(0, 1, atomic::Ordering::AcqRel, atomic::Ordering::Acquire)
+                .is_ok()
+            {
+                unsafe { *self.val.get() = crate::option::Option::Some(value); }
+                self.state.store(2, atomic::Ordering::Release);
+                crate::result::Result::Ok(())
+            } else {
+                let mut iters: u32 = 0;
+                while self.state.load(atomic::Ordering::Acquire) == 1 {
+                    __spin_wait(iters);
+                    if iters < 1000 { iters += 1; }
+                }
+                crate::result::Result::Err(value)
+            }
         }
+        #[cold]
+        #[inline(never)]
+        fn init_cold<F: FnOnce() -> T>(&self, f: F) -> &T {
+            if self
+                .state
+                .compare_exchange(0, 1, atomic::Ordering::AcqRel, atomic::Ordering::Acquire)
+                .is_ok()
+            {
+                unsafe { *self.val.get() = crate::option::Option::Some(f()); }
+                self.state.store(2, atomic::Ordering::Release);
+            } else {
+                let mut iters: u32 = 0;
+                while self.state.load(atomic::Ordering::Acquire) != 2 {
+                    __spin_wait(iters);
+                    if iters < 1000 { iters += 1; }
+                }
+            }
+            unsafe {
+                match &*self.val.get() {
+                    crate::option::Option::Some(v) => v,
+                    crate::option::Option::None => unreachable!(),
+                }
+            }
+        }
+        #[inline]
         pub fn get_or_init<F: FnOnce() -> T>(&self, f: F) -> &T {
-            self.cell.get_or_init(f)
+            if self.state.load(atomic::Ordering::Acquire) == 2 {
+                unsafe {
+                    if let crate::option::Option::Some(v) = &*self.val.get() {
+                        return v;
+                    }
+                }
+            }
+            self.init_cold(f)
         }
         pub fn get_or_try_init<F: FnOnce() -> crate::result::Result<T, E>, E>(
             &self,
             f: F,
         ) -> crate::result::Result<&T, E> {
-            self.cell.get_or_try_init(f)
+            let mut iters: u32 = 0;
+            loop {
+                let st = self.state.load(atomic::Ordering::Acquire);
+                if st == 2 {
+                    unsafe {
+                        match &*self.val.get() {
+                            crate::option::Option::Some(v) => return crate::result::Result::Ok(v),
+                            crate::option::Option::None => unreachable!(),
+                        }
+                    }
+                }
+                if st == 0
+                    && self
+                        .state
+                        .compare_exchange(0, 1, atomic::Ordering::AcqRel, atomic::Ordering::Acquire)
+                        .is_ok()
+                {
+                    match f() {
+                        crate::result::Result::Ok(v) => {
+                            unsafe { *self.val.get() = crate::option::Option::Some(v); }
+                            self.state.store(2, atomic::Ordering::Release);
+                            unsafe {
+                                match &*self.val.get() {
+                                    crate::option::Option::Some(r) => return crate::result::Result::Ok(r),
+                                    crate::option::Option::None => unreachable!(),
+                                }
+                            }
+                        }
+                        crate::result::Result::Err(e) => {
+                            self.state.store(0, atomic::Ordering::Release);
+                            return crate::result::Result::Err(e);
+                        }
+                    }
+                }
+                __spin_wait(iters);
+                if iters < 1000 { iters += 1; }
+            }
         }
         pub fn into_inner(self) -> crate::option::Option<T> {
-            self.cell.into_inner()
+            self.val.into_inner()
         }
         pub fn take(&mut self) -> crate::option::Option<T> {
-            self.cell.take()
+            *self.state.get_mut() = 0;
+            self.val.get_mut().take()
         }
     }
     impl<T> crate::default::Default for OnceLock<T> {
@@ -939,9 +1545,11 @@ pub mod sync {
     }
     impl<T: crate::clone::Clone> crate::clone::Clone for OnceLock<T> {
         fn clone(&self) -> OnceLock<T> {
-            OnceLock {
-                cell: self.cell.clone(),
+            let out = OnceLock::new();
+            if let crate::option::Option::Some(v) = self.get() {
+                let _ = out.set(v.clone());
             }
+            out
         }
     }
     impl<T: crate::cmp::PartialEq> crate::cmp::PartialEq for OnceLock<T> {
@@ -961,34 +1569,62 @@ pub mod sync {
     }
 
     pub struct LazyLock<T, F = fn() -> T> {
+        state: atomic::AtomicU8,
         val: crate::cell::UnsafeCell<crate::option::Option<T>>,
         init: crate::cell::UnsafeCell<crate::option::Option<F>>,
     }
     impl<T, F> LazyLock<T, F> {
         pub const fn new(f: F) -> LazyLock<T, F> {
             LazyLock {
+                state: atomic::AtomicU8::new(0),
                 val: crate::cell::UnsafeCell::new(crate::option::Option::None),
                 init: crate::cell::UnsafeCell::new(crate::option::Option::Some(f)),
             }
         }
     }
     impl<T, F: FnOnce() -> T> LazyLock<T, F> {
-        pub fn force(this: &LazyLock<T, F>) -> &T {
-            unsafe {
-                let slot = &mut *this.val.get();
-                if slot.is_none() {
+        #[cold]
+        #[inline(never)]
+        fn force_cold(this: &LazyLock<T, F>) -> &T {
+            if this
+                .state
+                .compare_exchange(0, 1, atomic::Ordering::AcqRel, atomic::Ordering::Acquire)
+                .is_ok()
+            {
+                unsafe {
                     let f = (*this.init.get()).take().unwrap();
-                    *slot = crate::option::Option::Some(f());
+                    *this.val.get() = crate::option::Option::Some(f());
                 }
-                match slot {
+                this.state.store(2, atomic::Ordering::Release);
+            } else {
+                let mut iters: u32 = 0;
+                while this.state.load(atomic::Ordering::Acquire) != 2 {
+                    __spin_wait(iters);
+                    if iters < 1000 { iters += 1; }
+                }
+            }
+            unsafe {
+                match &*this.val.get() {
                     crate::option::Option::Some(v) => v,
                     crate::option::Option::None => unreachable!(),
                 }
             }
         }
+        #[inline]
+        pub fn force(this: &LazyLock<T, F>) -> &T {
+            if this.state.load(atomic::Ordering::Acquire) == 2 {
+                unsafe {
+                    if let crate::option::Option::Some(v) = &*this.val.get() {
+                        return v;
+                    }
+                }
+            }
+            LazyLock::force_cold(this)
+        }
     }
     impl<T, F: FnOnce() -> T> crate::ops::Deref for LazyLock<T, F> {
         type Target = T;
+        #[inline]
         fn deref(&self) -> &T {
             LazyLock::force(self)
         }
@@ -999,11 +1635,33 @@ pub mod sync {
         pub fn is_leader(&self) -> bool { self.0 }
     }
     pub struct Barrier {
-        _n: usize,
+        n: usize,
+        count: atomic::AtomicUsize,
+        gen: atomic::AtomicUsize,
     }
     impl Barrier {
-        pub const fn new(n: usize) -> Barrier { Barrier { _n: n } }
-        pub fn wait(&self) -> BarrierWaitResult { BarrierWaitResult(true) }
+        pub const fn new(n: usize) -> Barrier {
+            Barrier {
+                n: if n == 0 { 1 } else { n },
+                count: atomic::AtomicUsize::new(0),
+                gen: atomic::AtomicUsize::new(0),
+            }
+        }
+        pub fn wait(&self) -> BarrierWaitResult {
+            let g = self.gen.load(atomic::Ordering::Acquire);
+            if self.count.fetch_add(1, atomic::Ordering::AcqRel) + 1 == self.n {
+                self.count.store(0, atomic::Ordering::Relaxed);
+                self.gen.fetch_add(1, atomic::Ordering::Release);
+                BarrierWaitResult(true)
+            } else {
+                let mut iters: u32 = 0;
+                while self.gen.load(atomic::Ordering::Acquire) == g {
+                    __spin_wait(iters);
+                    if iters < 1000 { iters += 1; }
+                }
+                BarrierWaitResult(false)
+            }
+        }
     }
 
     #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -1012,13 +1670,32 @@ pub mod sync {
         pub fn timed_out(&self) -> bool { self.0 }
     }
 
-    pub struct Condvar;
+    pub struct Condvar {
+        seq: atomic::AtomicU32,
+    }
     impl Condvar {
-        pub const fn new() -> Condvar { Condvar }
-        pub fn notify_one(&self) {}
-        pub fn notify_all(&self) {}
+        pub const fn new() -> Condvar {
+            Condvar { seq: atomic::AtomicU32::new(0) }
+        }
+        pub fn notify_one(&self) {
+            let _ = self.seq.fetch_add(1, atomic::Ordering::Release);
+        }
+        pub fn notify_all(&self) {
+            let _ = self.seq.fetch_add(1, atomic::Ordering::Release);
+        }
         pub fn wait<T>(&self, guard: MutexGuard<T>) -> LockResult<MutexGuard<T>> {
-            crate::result::Result::Ok(guard)
+            let s = self.seq.load(atomic::Ordering::Acquire);
+            let lock = guard.__lock;
+            let ptr = guard.__ptr;
+            crate::mem::forget(guard);
+            unsafe { __unlock_u32(&*lock); }
+            let mut iters: u32 = 0;
+            while self.seq.load(atomic::Ordering::Acquire) == s {
+                __spin_wait(iters);
+                if iters < 1000 { iters += 1; }
+            }
+            unsafe { __lock_u32(&*lock); }
+            crate::result::Result::Ok(MutexGuard { __lock: lock, __ptr: ptr })
         }
         pub fn wait_while<T, F: FnMut(&mut T) -> bool>(
             &self,
@@ -1026,16 +1703,39 @@ pub mod sync {
             mut condition: F,
         ) -> LockResult<MutexGuard<T>> {
             while condition(&mut *guard) {
-                break;
+                guard = match self.wait(guard) {
+                    crate::result::Result::Ok(g) => g,
+                    crate::result::Result::Err(e) => return crate::result::Result::Err(e),
+                };
             }
             crate::result::Result::Ok(guard)
         }
         pub fn wait_timeout<T>(
             &self,
             guard: MutexGuard<T>,
-            _dur: crate::time::Duration,
+            dur: crate::time::Duration,
         ) -> LockResult<(MutexGuard<T>, WaitTimeoutResult)> {
-            crate::result::Result::Ok((guard, WaitTimeoutResult(true)))
+            let s = self.seq.load(atomic::Ordering::Acquire);
+            let lock = guard.__lock;
+            let ptr = guard.__ptr;
+            crate::mem::forget(guard);
+            unsafe { __unlock_u32(&*lock); }
+            let start = crate::time::Instant::now();
+            let mut iters: u32 = 0;
+            let mut timed_out = false;
+            while self.seq.load(atomic::Ordering::Acquire) == s {
+                if start.elapsed() >= dur {
+                    timed_out = true;
+                    break;
+                }
+                __spin_wait(iters);
+                if iters < 1000 { iters += 1; }
+            }
+            unsafe { __lock_u32(&*lock); }
+            crate::result::Result::Ok((
+                MutexGuard { __lock: lock, __ptr: ptr },
+                WaitTimeoutResult(timed_out),
+            ))
         }
     }
 
@@ -1062,6 +1762,7 @@ pub mod sync {
         }
 
         pub struct ChannelInner<T> {
+            pub lock: super::atomic::AtomicU32,
             pub buf: crate::vec::Vec<T>,
             pub head: usize,
             pub senders: usize,
@@ -1083,6 +1784,7 @@ pub mod sync {
 
         pub fn channel<T>() -> (Sender<T>, Receiver<T>) {
             let inner = crate::sync::Arc::new(crate::cell::UnsafeCell::new(ChannelInner {
+                lock: super::atomic::AtomicU32::new(0),
                 buf: crate::vec::Vec::<T>::new(),
                 head: 0,
                 senders: 1,
@@ -1094,6 +1796,7 @@ pub mod sync {
 
         pub fn sync_channel<T>(bound: usize) -> (SyncSender<T>, Receiver<T>) {
             let inner = crate::sync::Arc::new(crate::cell::UnsafeCell::new(ChannelInner {
+                lock: super::atomic::AtomicU32::new(0),
                 buf: crate::vec::Vec::<T>::new(),
                 head: 0,
                 senders: 1,
@@ -1107,10 +1810,13 @@ pub mod sync {
             pub fn send(&self, t: T) -> Result<(), SendError<T>> {
                 unsafe {
                     let ch = &mut *(*self.inner).get();
+                    super::__lock_u32(&ch.lock);
                     if !ch.rx_alive {
+                        super::__unlock_u32(&ch.lock);
                         return Result::Err(SendError(t));
                     }
                     ch.buf.push(t);
+                    super::__unlock_u32(&ch.lock);
                     Result::Ok(())
                 }
             }
@@ -1118,7 +1824,10 @@ pub mod sync {
         impl<T> crate::clone::Clone for Sender<T> {
             fn clone(&self) -> Sender<T> {
                 unsafe {
-                    (*(*self.inner).get()).senders += 1;
+                    let ch = &mut *(*self.inner).get();
+                    super::__lock_u32(&ch.lock);
+                    ch.senders += 1;
+                    super::__unlock_u32(&ch.lock);
                 }
                 Sender {
                     inner: crate::sync::Arc::clone(&self.inner),
@@ -1129,34 +1838,44 @@ pub mod sync {
             fn drop(&mut self) {
                 unsafe {
                     let ch = &mut *(*self.inner).get();
+                    super::__lock_u32(&ch.lock);
                     if ch.senders > 0 {
                         ch.senders -= 1;
                     }
+                    super::__unlock_u32(&ch.lock);
                 }
             }
         }
 
         impl<T> SyncSender<T> {
-            pub fn send(&self, t: T) -> Result<(), SendError<T>> {
-                unsafe {
-                    let ch = &mut *(*self.inner).get();
-                    if !ch.rx_alive {
-                        return Result::Err(SendError(t));
+            pub fn send(&self, mut t: T) -> Result<(), SendError<T>> {
+                let mut iters: u32 = 0;
+                loop {
+                    match self.try_send(t) {
+                        Result::Ok(()) => return Result::Ok(()),
+                        Result::Err(TrySendError::Disconnected(v)) => return Result::Err(SendError(v)),
+                        Result::Err(TrySendError::Full(v)) => {
+                            t = v;
+                            super::__spin_wait(iters);
+                            if iters < 1000 { iters += 1; }
+                        }
                     }
-                    ch.buf.push(t);
-                    Result::Ok(())
                 }
             }
             pub fn try_send(&self, t: T) -> Result<(), TrySendError<T>> {
                 unsafe {
                     let ch = &mut *(*self.inner).get();
+                    super::__lock_u32(&ch.lock);
                     if !ch.rx_alive {
+                        super::__unlock_u32(&ch.lock);
                         return Result::Err(TrySendError::Disconnected(t));
                     }
                     if self.bound > 0 && ch.buf.len() - ch.head >= self.bound {
+                        super::__unlock_u32(&ch.lock);
                         return Result::Err(TrySendError::Full(t));
                     }
                     ch.buf.push(t);
+                    super::__unlock_u32(&ch.lock);
                     Result::Ok(())
                 }
             }
@@ -1164,7 +1883,10 @@ pub mod sync {
         impl<T> crate::clone::Clone for SyncSender<T> {
             fn clone(&self) -> SyncSender<T> {
                 unsafe {
-                    (*(*self.inner).get()).senders += 1;
+                    let ch = &mut *(*self.inner).get();
+                    super::__lock_u32(&ch.lock);
+                    ch.senders += 1;
+                    super::__unlock_u32(&ch.lock);
                 }
                 SyncSender {
                     inner: crate::sync::Arc::clone(&self.inner),
@@ -1176,9 +1898,11 @@ pub mod sync {
             fn drop(&mut self) {
                 unsafe {
                     let ch = &mut *(*self.inner).get();
+                    super::__lock_u32(&ch.lock);
                     if ch.senders > 0 {
                         ch.senders -= 1;
                     }
+                    super::__unlock_u32(&ch.lock);
                 }
             }
         }
@@ -1187,6 +1911,7 @@ pub mod sync {
             pub fn try_recv(&self) -> Result<T, TryRecvError> {
                 unsafe {
                     let ch = &mut *(*self.inner).get();
+                    super::__lock_u32(&ch.lock);
                     if ch.head < ch.buf.len() {
                         let idx = ch.head;
                         ch.head += 1;
@@ -1197,18 +1922,28 @@ pub mod sync {
                             ch.buf.__len = 0;
                             ch.head = 0;
                         }
+                        super::__unlock_u32(&ch.lock);
                         Result::Ok(val)
                     } else if ch.senders == 0 {
+                        super::__unlock_u32(&ch.lock);
                         Result::Err(TryRecvError::Disconnected)
                     } else {
+                        super::__unlock_u32(&ch.lock);
                         Result::Err(TryRecvError::Empty)
                     }
                 }
             }
             pub fn recv(&self) -> Result<T, RecvError> {
-                match self.try_recv() {
-                    Result::Ok(v) => Result::Ok(v),
-                    Result::Err(_) => Result::Err(RecvError),
+                let mut iters: u32 = 0;
+                loop {
+                    match self.try_recv() {
+                        Result::Ok(v) => return Result::Ok(v),
+                        Result::Err(TryRecvError::Disconnected) => return Result::Err(RecvError),
+                        Result::Err(TryRecvError::Empty) => {
+                            super::__spin_wait(iters);
+                            if iters < 1000 { iters += 1; }
+                        }
+                    }
                 }
             }
             pub fn iter(&self) -> Iter<T> {
@@ -1222,15 +1957,19 @@ pub mod sync {
             fn drop(&mut self) {
                 unsafe {
                     let ch = &mut *(*self.inner).get();
+                    super::__lock_u32(&ch.lock);
                     ch.rx_alive = false;
-                    while ch.head < ch.buf.len() {
-                        let elem_sz = crate::mem::size_of::<T>();
-                        let p = ((ch.buf.__ptr as usize) + ch.head * elem_sz) as *mut T;
-                        crate::ptr::drop_in_place(p);
-                        ch.head += 1;
+                    if crate::mem::needs_drop::<T>() {
+                        while ch.head < ch.buf.len() {
+                            let elem_sz = crate::mem::size_of::<T>();
+                            let p = ((ch.buf.__ptr as usize) + ch.head * elem_sz) as *mut T;
+                            crate::ptr::drop_in_place(p);
+                            ch.head += 1;
+                        }
                     }
                     ch.buf.__len = 0;
                     ch.head = 0;
+                    super::__unlock_u32(&ch.lock);
                 }
             }
         }

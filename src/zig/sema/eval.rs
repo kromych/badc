@@ -177,7 +177,7 @@ impl Sema {
         env: &EvalEnv,
         expr: ExprId,
     ) -> Option<TypeId> {
-        let cv = self.comptime_scope(true, |s| {
+        let cv = self.full_comptime_scope(|s| {
             s.eval_comptime_expr(file, cid, env, expr, Some(TypeId::TYPE))
         })?;
         cv.val.as_type()
@@ -190,7 +190,7 @@ impl Sema {
         env: &EvalEnv,
         expr: ExprId,
     ) -> Option<i128> {
-        let cv = self.comptime_scope(true, |s| s.eval_comptime_expr(file, cid, env, expr, None))?;
+        let cv = self.full_comptime_scope(|s| s.eval_comptime_expr(file, cid, env, expr, None))?;
         cv.val.as_int()
     }
 
@@ -204,9 +204,8 @@ impl Sema {
         expr: ExprId,
         elem: TypeId,
     ) -> Option<i128> {
-        let cv = self.comptime_scope(true, |s| {
-            s.eval_comptime_expr(file, cid, env, expr, Some(elem))
-        })?;
+        let cv =
+            self.full_comptime_scope(|s| s.eval_comptime_expr(file, cid, env, expr, Some(elem)))?;
         let span = self.files[file.0 as usize].ast.expr(expr).span;
         self.coerce_comptime(file, span, cv, elem).val.as_int()
     }
@@ -778,9 +777,9 @@ impl Sema {
                     None => EvalFlow::Err,
                 }
             }
-            ExprKind::Comptime(inner) => self.comptime_scope(true, |s| {
-                s.eval_expr_flow(file, cid, frame, inner, target_ty)
-            }),
+            ExprKind::Comptime(inner) => {
+                self.full_comptime_scope(|s| s.eval_expr_flow(file, cid, frame, inner, target_ty))
+            }
             ExprKind::NoSuspend(inner) => self.eval_expr_flow(file, cid, frame, inner, target_ty),
             ExprKind::Try(inner) => {
                 // Only a decl literal callee, `try .f(...)`, sees the result type.
@@ -4223,7 +4222,7 @@ impl Sema {
                 EvalFlow::Value(TypedComptime::new(TypeId::VOID, ComptimeVal::Void))
             }
             StmtKind::Comptime(e) => {
-                self.comptime_scope(true, |s| s.eval_expr_flow(file, cid, frame, *e, None))
+                self.full_comptime_scope(|s| s.eval_expr_flow(file, cid, frame, *e, None))
             }
             StmtKind::Expr(e) | StmtKind::NoSuspend(e) => {
                 self.eval_expr_flow(file, cid, frame, *e, None)

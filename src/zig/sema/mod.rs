@@ -2290,6 +2290,15 @@ impl Sema {
         r
     }
 
+    /// A comptime scope that is evaluated in full even within an `@TypeOf`
+    /// operand: a type, a comptime-known value, a `comptime` expression.
+    pub fn full_comptime_scope<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        let typeof_operand = core::mem::take(&mut self.typeof_operand);
+        let r = self.comptime_scope(true, f);
+        self.typeof_operand = typeof_operand;
+        r
+    }
+
     fn analyze_fn_body_in(&mut self, pending: PendingFnBody) {
         let decl = self.files[pending.key.file.0 as usize]
             .ast

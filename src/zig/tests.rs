@@ -12742,3 +12742,42 @@ pub fn main() u8 {
         7,
     );
 }
+
+#[test]
+fn a_typeof_operand_evaluates_the_comptime_parts_of_a_call() {
+    run_zig_both(
+        r#"
+var bumps: u8 = 0;
+fn bump() u8 {
+    bumps += 1;
+    return bumps;
+}
+inline fn three(comptime n: usize) usize {
+    return n + 2;
+}
+inline fn arr(comptime n: usize) *const [three(n):0]u8 {
+    comptime {
+        var buf: [three(n):0]u8 = undefined;
+        for (&buf) |*b| b.* = 'a';
+        buf[buf.len] = 0;
+        const final = buf;
+        return &final;
+    }
+}
+fn sized(comptime n: usize) [three(n)]u16 {
+    return [_]u16{7} ** three(n);
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    if (@TypeOf(arr(1)) == *const [3:0]u8) r |= 1;
+    if (@TypeOf(arr(4)) == *const [6:0]u8) r |= 2;
+    if (@TypeOf(sized(4)) == [6]u16) r |= 4;
+    if (@TypeOf(comptime three(5)) == usize and comptime three(5) == 7) r |= 8;
+    const T = @TypeOf(bump());
+    if (T == u8 and bumps == 0) r |= 16;
+    return r;
+}
+"#,
+        31,
+    );
+}

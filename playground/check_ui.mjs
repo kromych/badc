@@ -520,7 +520,16 @@ async function run(cdp, origin) {
     drivers: [...document.querySelectorAll('.example-group[data-group-path="Windows/Drivers"] .example-item-row')].map((e) => e.dataset.exampleId),
   }))()`);
   assert.deepEqual(winTree.winDirect, ["win-gui"]);
-  assert.deepEqual(winTree.drivers, ["win-driver"]);
+  assert.deepEqual(winTree.drivers, [
+    "win-driver",
+    "win-driver-pnp",
+    "win-driver-minifilter",
+    "win-driver-ioctl",
+    "win-driver-ioctl-ctl",
+    "win-driver-registry",
+    "win-driver-process",
+    "win-driver-wfp",
+  ]);
   await cdp.shot("example-hierarchy");
 
   // Coarse pointer: trigger and rows inside the open menu meet 44px height.
@@ -529,7 +538,7 @@ async function run(cdp, origin) {
   const pickerTouch = await cdp.eval(`(() => {
     const t = document.getElementById("example-select").getBoundingClientRect();
     const g = document.querySelector('.example-group-row[data-group-path="Windows/Drivers"]').getBoundingClientRect();
-    const i = document.querySelector('.example-item-row[data-example-id="win-driver"]').getBoundingClientRect();
+    const i = document.querySelector('.example-item-row[data-example-id="win-driver-minifilter"]').getBoundingClientRect();
     return { t: Math.round(t.height), g: Math.round(g.height), i: Math.round(i.height) };
   })()`);
   assert.ok(pickerTouch.t >= 44 && pickerTouch.g >= 44 && pickerTouch.i >= 44, `picker touch heights: ${JSON.stringify(pickerTouch)}`);
@@ -537,24 +546,33 @@ async function run(cdp, origin) {
   await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: false });
 
   // Select a nested driver example via keyboard Enter; menu closes and loads it.
-  await cdp.eval(`document.querySelector('.example-item-row[data-example-id="win-driver"]').focus()`);
+  await cdp.eval(`document.querySelector('.example-item-row[data-example-id="win-driver-ioctl"]').focus()`);
   // ArrowLeft from a depth-2 leaf moves focus up to its parent group (Windows/Drivers).
   await cdp.key("ArrowLeft", "ArrowLeft", 37);
   assert.equal(await cdp.eval(`document.activeElement?.dataset?.groupPath`), "Windows/Drivers");
-  await cdp.eval(`document.querySelector('.example-item-row[data-example-id="win-driver"]').focus()`);
+  // Type-ahead: repeated letter cycles matching items ('p' -> PnP -> Process).
+  await cdp.key("p", "KeyP", 80, "p");
+  assert.equal(await cdp.eval(`document.activeElement?.dataset?.exampleId`), "win-driver-pnp");
+  await cdp.key("p", "KeyP", 80, "p");
+  assert.equal(await cdp.eval(`document.activeElement?.dataset?.exampleId`), "win-driver-process");
+  await cdp.eval(`document.querySelector('.example-item-row[data-example-id="win-driver-ioctl"]').focus()`);
   await cdp.enter();
   await cdp.waitFor(`document.getElementById("example-menu").classList.contains("hidden")`, "example menu closed");
-  assert.equal(await cdp.eval(`document.getElementById("example-trigger-text").textContent`), "Windows Kernel Driver (.sys)");
+  assert.equal(await cdp.eval(`document.getElementById("example-trigger-text").textContent`), "IOCTL Device Driver (.sys)");
   assert.equal(await cdp.eval(`document.getElementById("target-select").value`), "windows-x64");
   assert.equal(await cdp.eval(`document.getElementById("binary-select").value`), "win-driver");
-  await cdp.waitFor(`document.getElementById("status-pill").textContent.startsWith("built")`, "driver built");
+  await cdp.waitFor(`document.getElementById("status-pill").textContent.startsWith("built")`, "IOCTL driver built");
+  const sehTokens = await cdp.eval(`[...document.querySelectorAll("#code-highlight .tok-kw")].map((e) => e.textContent)`);
+  for (const kw of ["__try", "__except", "__finally", "__leave"]) {
+    assert.ok(sehTokens.includes(kw), `SEH keyword ${kw} highlighted as tok-kw`);
+  }
 
   // Reopening auto-expands ancestors and focuses the selected example; forced-colors
   // renders the selected row with distinct foreground/background; Escape closes even
   // after focus leaves a row and returns focus to the trigger.
   await cdp.eval(`document.getElementById("example-select").click()`);
   await cdp.waitFor(`!document.getElementById("example-menu").classList.contains("hidden")`, "example menu reopened");
-  assert.equal(await cdp.eval(`document.activeElement?.dataset?.exampleId`), "win-driver");
+  assert.equal(await cdp.eval(`document.activeElement?.dataset?.exampleId`), "win-driver-ioctl");
   await cdp.send("Emulation.setEmulatedMedia", { features: [{ name: "forced-colors", value: "active" }] });
   const forcedPicker = await cdp.eval(`(() => {
     const row = document.querySelector('.example-item-row.is-selected');

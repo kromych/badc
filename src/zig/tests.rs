@@ -12355,7 +12355,49 @@ pub fn main() u8 {
     let src = "const TE = enum { a, b }; pub fn main() void { var o: ?TE = null; _ = &o; _ = o orelse .c; }";
     let errs = compile_errors(src);
     assert!(
-        errs.iter().any(|e| e.message.contains("has no member named `c`")),
+        errs.iter()
+            .any(|e| e.message.contains("has no member named `c`")),
+        "{errs:?}"
+    );
+}
+
+#[test]
+fn an_array_and_a_vector_coerce_element_by_element() {
+    run_zig_both(
+        r#"
+noinline fn digits(text: *const [2]u8) u16 {
+    const V = @Vector(2, u16);
+    const bytes: V = text.*;
+    const d = bytes -% @as(V, @splat('0'));
+    if (@reduce(.Or, d > @as(V, @splat(9)))) return 1000;
+    return @reduce(.Add, d *% V{ 10, 1 });
+}
+noinline fn to_array(v: @Vector(3, i8)) [3]i32 {
+    return v;
+}
+noinline fn to_float(a: [2]f32) @Vector(2, f64) {
+    return a;
+}
+noinline fn same(a: [4]u8) @Vector(4, u8) {
+    return a;
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    if (digits("42") == 42 and digits("Di") == 1000) r |= 1;
+    const a = to_array(.{ -1, 2, -128 });
+    if (a[0] == -1 and a[1] == 2 and a[2] == -128) r |= 2;
+    const f = to_float(.{ 1.5, -0.25 });
+    if (f[0] == 1.5 and f[1] == -0.25) r |= 4;
+    if (@reduce(.Add, @as(@Vector(4, u32), same(.{ 1, 2, 3, 4 }))) == 10) r |= 8;
+    return r;
+}
+"#,
+        15,
+    );
+    let src = "pub fn main() void { var a: [3]u8 = .{ 1, 2, 3 }; _ = &a; const v: @Vector(2, u8) = a; _ = v; }";
+    let errs = compile_errors(src);
+    assert!(
+        errs.iter().any(|e| e.message.contains("expected type")),
         "{errs:?}"
     );
 }

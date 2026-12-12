@@ -11612,29 +11612,42 @@ impl<'a> FnAnalyzer<'a> {
             }
         }
 
-        // `[N]T` <-> `@Vector(N, T)`
-        if matches!(self.sema.types.get(expr.ty), TypeKind::Array(_))
-            && matches!(self.sema.types.get(dst_ty), TypeKind::Vector(_))
+        // `[N]A` <-> `@Vector(N, B)`, as Zig's `coerceArrayLike`: the lengths
+        // match, and an element that is not `B` in memory is coerced.
+        let array_like = |t: &TypeKind| match t {
+            TypeKind::Array(a) => Some((a.len, a.child, false)),
+            TypeKind::Vector(v) => Some((u64::from(v.len), v.child, true)),
+            _ => None,
+        };
+        if let (Some((sl, sc, sv)), Some((dl, dc, dv))) = (
+            array_like(self.sema.types.get(expr.ty)),
+            array_like(self.sema.types.get(dst_ty)),
+        ) && sv != dv
         {
-            return HirExpr {
+            if sl != dl {
+                self.sema.err_coercion(self.file, span, expr.ty, dst_ty);
+            }
+            let bitcast = |e: HirExpr, ty| HirExpr {
                 kind: HirExprKind::Cast {
                     kind: HirCastKind::BitCast,
-                    operand: Box::new(expr),
+                    operand: Box::new(e),
                 },
-                ty: dst_ty,
+                ty,
                 span,
             };
-        }
-        if matches!(self.sema.types.get(expr.ty), TypeKind::Vector(_))
-            && matches!(self.sema.types.get(dst_ty), TypeKind::Array(_))
-        {
-            return HirExpr {
-                kind: HirExprKind::Cast {
-                    kind: HirCastKind::BitCast,
-                    operand: Box::new(expr),
-                },
-                ty: dst_ty,
-                span,
+            if self.sema.in_memory(dc, sc, false) {
+                return bitcast(expr, dst_ty);
+            }
+            let array = self.sema.types.intern_array(sl, dc, None);
+            return match dv {
+                true => {
+                    let elems = self.coerce_array_elems(expr, array, sl, dc);
+                    bitcast(elems, dst_ty)
+                }
+                false => {
+                    let src = self.sema.types.intern_array(sl, sc, None);
+                    self.coerce_array_elems(bitcast(expr, src), dst_ty, sl, dc)
+                }
             };
         }
 

@@ -165,9 +165,9 @@ pub(super) fn expr_needs_inference_hint(e: &Expr) -> bool {
             op: UnaryOp::AddrOf | UnaryOp::AddrOfMut | UnaryOp::Neg | UnaryOp::Not,
             expr,
         } => expr_needs_inference_hint(expr),
-        ExprKind::Array(es) | ExprKind::Tuple(es) => {
-            es.is_empty() || es.iter().any(expr_needs_inference_hint)
-        }
+        ExprKind::Closure { body, .. } => expr_needs_inference_hint(body),
+        ExprKind::Array(es) => es.is_empty() || es.iter().any(expr_needs_inference_hint),
+        ExprKind::Tuple(es) => es.iter().any(expr_needs_inference_hint),
         ExprKind::ArrayRepeat { value, .. } => expr_needs_inference_hint(value),
         ExprKind::If {
             then_blk,
@@ -208,7 +208,7 @@ pub(super) fn expr_needs_inference_hint(e: &Expr) -> bool {
             ..
         } if (matches!(
             method.as_str(),
-            "into" | "collect" | "try_into" | "parse" | "cast" | "as_chunks"
+            "into" | "collect" | "try_into" | "parse" | "cast" | "as_chunks" | "sum" | "product"
         ) && ty_args.is_empty()
             && args.is_empty())
             || (method == "collect"
@@ -251,6 +251,43 @@ pub(super) fn expr_needs_inference_hint(e: &Expr) -> bool {
             ) && (expr_needs_inference_hint(receiver)
                 || args.iter().any(expr_needs_inference_hint)))
             || (ty_args.is_empty()
+                && !matches!(
+                    method.as_str(),
+                    "get"
+                        | "get_mut"
+                        | "get_unchecked"
+                        | "get_unchecked_mut"
+                        | "nth"
+                        | "skip"
+                        | "take"
+                        | "step_by"
+                        | "split_at"
+                        | "split_at_mut"
+                        | "chunks"
+                        | "chunks_mut"
+                        | "chunks_exact"
+                        | "chunks_exact_mut"
+                        | "windows"
+                        | "rotate_left"
+                        | "rotate_right"
+                        | "truncate"
+                        | "reserve"
+                        | "reserve_exact"
+                        | "shrink_to"
+                        | "split_off"
+                        | "remove"
+                        | "swap_remove"
+                        | "checked_add"
+                        | "checked_sub"
+                        | "checked_mul"
+                        | "checked_div"
+                        | "saturating_add"
+                        | "saturating_sub"
+                        | "wrapping_add"
+                        | "wrapping_sub"
+                        | "div_ceil"
+                        | "next_multiple_of"
+                )
                 && !(method == "unwrap_or"
                     && args.len() == 1
                     && is_bare_none_path(&args[0])
@@ -262,7 +299,6 @@ pub(super) fn expr_needs_inference_hint(e: &Expr) -> bool {
         ExprKind::Index { base, .. } | ExprKind::Field { base, .. } => {
             expr_needs_inference_hint(base)
         }
-        ExprKind::Closure { body, .. } => expr_needs_inference_hint(body),
         ExprKind::Try(inner) => expr_needs_inference_hint(inner),
         ExprKind::Cast { ty, .. } => type_expr_has_infer(ty),
         ExprKind::Call { callee, args } => {
@@ -350,6 +386,19 @@ pub(super) fn expr_needs_inference_hint(e: &Expr) -> bool {
             start.as_deref().is_some_and(expr_needs_inference_hint)
                 || end.as_deref().is_some_and(expr_needs_inference_hint)
         }
+        ExprKind::Binary {
+            op:
+                BinOpKind::Add
+                | BinOpKind::Sub
+                | BinOpKind::Mul
+                | BinOpKind::Div
+                | BinOpKind::Rem
+                | BinOpKind::BitAnd
+                | BinOpKind::BitOr
+                | BinOpKind::BitXor,
+            lhs,
+            rhs,
+        } => expr_needs_inference_hint(lhs) && expr_needs_inference_hint(rhs),
         _ => false,
     }
 }

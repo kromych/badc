@@ -482,14 +482,22 @@ impl TypeTable {
                 TypeKind::Enum(et) if et.has_payload && !et.variants.is_empty() => {
                     let tag_size = self.size_of(et.tag_ty);
                     let tag_align = self.align_of(et.tag_ty).max(1);
+                    let compact_rust = !et.repr.is_c
+                        && !et.repr.is_transparent
+                        && et.repr.packed.is_none()
+                        && et.repr.int_tag.is_none();
                     let mut variants = Vec::with_capacity(et.variants.len());
-                    let mut max_p_size = 0u64;
+                    let mut max_p_size = if compact_rust { tag_size } else { 0u64 };
                     let mut max_p_align = 1u64;
                     let mut field_changed = false;
                     for v in &et.variants {
                         let flist: Vec<(String, TypeId)> =
                             v.fields.iter().map(|f| (f.name.clone(), f.ty)).collect();
-                        let (fields, psize, palign) = self.layout_fields(&flist, Repr::default());
+                        let (fields, psize, palign) = if compact_rust {
+                            self.layout_fields_after_prefix(&flist, tag_size)
+                        } else {
+                            self.layout_fields(&flist, Repr::default())
+                        };
                         if psize != v.payload_size
                             || palign != v.payload_align
                             || v.fields
@@ -513,8 +521,12 @@ impl TypeTable {
                     let al = tag_align
                         .max(max_p_align)
                         .max(u64::from(et.repr.align.unwrap_or(1)));
-                    let poff = align_up(tag_size, max_p_align);
-                    let size = align_up(poff.saturating_add(max_p_size), al);
+                    let (poff, size) = if compact_rust {
+                        (0, align_up(max_p_size, al))
+                    } else {
+                        let poff = align_up(tag_size, max_p_align);
+                        (poff, align_up(poff.saturating_add(max_p_size), al))
+                    };
                     if let TypeKind::Enum(em) = &mut self.kinds[i]
                         && (em.size != size
                             || em.align != al
@@ -781,21 +793,44 @@ impl TypeTable {
         fields: &[(String, TypeId)],
         repr: Repr,
     ) -> (Vec<StructFieldInfo>, u64, u64) {
-        let mut out = Vec::with_capacity(fields.len());
+        let mut out: Vec<StructFieldInfo> = fields
+            .iter()
+            .map(|(name, ty)| StructFieldInfo {
+                name: name.clone(),
+                ty: *ty,
+                offset: 0,
+            })
+            .collect();
+        let has_unsized_tail = fields.last().is_some_and(|(_, ty)| self.is_unsized(*ty));
+        let can_reorder = !repr.is_c
+            && !repr.is_transparent
+            && repr.packed.is_none()
+            && repr.int_tag.is_none()
+            && fields.len() > 1;
+        let mut order: Vec<usize> = (0..fields.len()).collect();
+        if can_reorder {
+            let sort_len = if has_unsized_tail {
+                fields.len() - 1
+            } else {
+                fields.len()
+            };
+            order[..sort_len].sort_by(|&a, &b| {
+                let aa = self.align_of(fields[a].1).max(1);
+                let ab = self.align_of(fields[b].1).max(1);
+                ab.cmp(&aa)
+            });
+        }
         let mut off = 0u64;
         let mut max_align = 1u64;
-        for (name, ty) in fields {
-            let mut fa = self.align_of(*ty).max(1);
+        for idx in order {
+            let ty = fields[idx].1;
+            let mut fa = self.align_of(ty).max(1);
             if let Some(p) = repr.packed {
                 fa = fa.min(u64::from(p.max(1)));
             }
-            let fs = self.size_of(*ty);
+            let fs = self.size_of(ty);
             off = align_up(off, fa);
-            out.push(StructFieldInfo {
-                name: name.clone(),
-                ty: *ty,
-                offset: off,
-            });
+            out[idx].offset = off;
             off = off.saturating_add(fs);
             max_align = max_align.max(fa);
         }
@@ -804,6 +839,64 @@ impl TypeTable {
         }
         let size = align_up(off, max_align);
         (out, size, max_align)
+    }
+
+    /// Lay out a default-repr enum variant's fields directly after the tag
+    /// (`[0..prefix_size)`), packing smaller-aligned fields into the alignment
+    /// gap before larger-aligned fields to match Rust's compact enum layout.
+    pub fn layout_fields_after_prefix(
+        &self,
+        fields: &[(String, TypeId)],
+        prefix_size: u64,
+    ) -> (Vec<StructFieldInfo>, u64, u64) {
+        let mut out: Vec<StructFieldInfo> = fields
+            .iter()
+            .map(|(name, ty)| StructFieldInfo {
+                name: name.clone(),
+                ty: *ty,
+                offset: 0,
+            })
+            .collect();
+        let mut remaining: Vec<usize> = (0..fields.len()).collect();
+        let mut off = prefix_size;
+        let mut max_align = 1u64;
+        while !remaining.is_empty() {
+            // Prefer the largest-aligned field that fits at `off` without padding;
+            // otherwise pick the smallest-aligned remaining field to fill the gap.
+            let pick_pos = remaining
+                .iter()
+                .enumerate()
+                .filter(|&(_, &idx)| {
+                    let fa = self.align_of(fields[idx].1).max(1);
+                    off.is_multiple_of(fa)
+                })
+                .max_by_key(|&(pos, &idx)| {
+                    let fa = self.align_of(fields[idx].1).max(1);
+                    let fs = self.size_of(fields[idx].1);
+                    (fa, fs, usize::MAX - pos)
+                })
+                .map(|(pos, _)| pos)
+                .unwrap_or_else(|| {
+                    remaining
+                        .iter()
+                        .enumerate()
+                        .min_by_key(|&(pos, &idx)| {
+                            let fa = self.align_of(fields[idx].1).max(1);
+                            let fs = self.size_of(fields[idx].1);
+                            (fa, fs, pos)
+                        })
+                        .map_or(0, |(pos, _)| pos)
+                });
+            let idx = remaining.remove(pick_pos);
+            let ty = fields[idx].1;
+            let fa = self.align_of(ty).max(1);
+            let fs = self.size_of(ty);
+            off = align_up(off, fa);
+            out[idx].offset = off;
+            off = off.saturating_add(fs);
+            max_align = max_align.max(fa);
+        }
+        (out, off, max_align)
     }
 
     /// Compute layout for a union (all fields at offset 0).

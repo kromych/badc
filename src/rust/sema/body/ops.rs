@@ -119,6 +119,11 @@ impl<'a> BodyChecker<'a> {
                 None
             } else if op == BinOpKind::Add && self.sema.is_string_ty(hl.ty) {
                 Some(TY_STR_REF)
+            } else if is_cmp
+                && matches!(rhs.kind, ExprKind::Array(_) | ExprKind::ArrayRepeat { .. })
+                && !super::ast_util::expr_needs_inference_hint(rhs)
+            {
+                None
             } else if !is_cmp
                 && rhs_is_ref
                 && (self.sema.types.is_numeric(hl.ty) || hl.ty == TY_BOOL)
@@ -781,13 +786,77 @@ impl<'a> BodyChecker<'a> {
         Ok((hl, hr))
     }
 
+    pub(super) fn hir_place_is_mutable(&self, expr: &HirExpr) -> bool {
+        match &expr.kind {
+            HirExprKind::Field { base, .. }
+            | HirExprKind::UnionField { base, .. }
+            | HirExprKind::Index { base, .. } => self.hir_place_is_mutable(base),
+            HirExprKind::Unary {
+                op: UnaryOp::Deref,
+                expr: inner,
+            } => {
+                if let HirExprKind::CallDirect { callee, args } = &inner.kind
+                    && let Some(arg0) = args.first()
+                    && self.sema.fn_sigs.get(callee.0 as usize).is_some_and(|sig| {
+                        matches!(sig.name.as_str(), "deref" | "index" | "as_slice" | "as_str")
+                    })
+                {
+                    return match &arg0.kind {
+                        HirExprKind::Unary {
+                            op: UnaryOp::AddrOf | UnaryOp::AddrOfMut,
+                            expr: recv,
+                        } => self.hir_place_is_mutable(recv),
+                        _ => self.hir_place_is_mutable(arg0),
+                    };
+                }
+                match self.sema.types.get(inner.ty) {
+                    TypeKind::Ref { mutable, .. } | TypeKind::Ptr { mutable, .. } => *mutable,
+                    _ => self.hir_place_is_mutable(inner),
+                }
+            }
+            HirExprKind::CallDirect { callee, args } => {
+                if let Some(arg0) = args.first()
+                    && self.sema.fn_sigs.get(callee.0 as usize).is_some_and(|sig| {
+                        matches!(sig.name.as_str(), "deref" | "index" | "as_slice" | "as_str")
+                    })
+                {
+                    return match &arg0.kind {
+                        HirExprKind::Unary {
+                            op: UnaryOp::AddrOf | UnaryOp::AddrOfMut,
+                            expr: recv,
+                        } => self.hir_place_is_mutable(recv),
+                        _ => self.hir_place_is_mutable(arg0),
+                    };
+                }
+                true
+            }
+            _ => true,
+        }
+    }
+
     pub(super) fn check_mut_place_expr(&mut self, lhs: &Expr) -> Result<HirExpr, RustError> {
+        if let ExprKind::Field { base, field } = &lhs.kind {
+            let hb = self.check_mut_place_expr(base)?;
+            return self.check_field_on_hir(hb, base.span, field, true, lhs.span);
+        }
         if let ExprKind::Unary {
             op: UnaryOp::Deref,
             expr: sub,
         } = &lhs.kind
         {
-            let hsub = self.check_expr(sub, None)?;
+            let hsub = if matches!(
+                sub.kind,
+                ExprKind::Index { .. }
+                    | ExprKind::Field { .. }
+                    | ExprKind::Unary {
+                        op: UnaryOp::Deref,
+                        ..
+                    }
+            ) {
+                self.check_mut_place_expr(sub)?
+            } else {
+                self.check_expr(sub, None)?
+            };
             if self.sema.box_inner_ty(hsub.ty).is_none()
                 && self.sema.rc_inner_ty(hsub.ty).is_none()
                 && self.sema.types.deref_inner(hsub.ty).is_none()
@@ -803,28 +872,124 @@ impl<'a> BodyChecker<'a> {
                     span: lhs.span,
                 });
             }
+            if let Some(box_in) = self.sema.box_inner_ty(hsub.ty) {
+                let ptr_ty = self.sema.types.intern_ptr(true, box_in);
+                let ptr_expr = HirExpr {
+                    kind: HirExprKind::Field {
+                        base: Box::new(hsub),
+                        field_idx: 0,
+                        offset: 0,
+                        is_packed: false,
+                    },
+                    ty: ptr_ty,
+                    span: lhs.span,
+                };
+                return Ok(HirExpr {
+                    kind: HirExprKind::Unary {
+                        op: UnaryOp::Deref,
+                        expr: Box::new(ptr_expr),
+                    },
+                    ty: box_in,
+                    span: lhs.span,
+                });
+            }
+            if let Some(pointee) = self.sema.types.deref_inner(hsub.ty) {
+                return Ok(HirExpr {
+                    kind: HirExprKind::Unary {
+                        op: UnaryOp::Deref,
+                        expr: Box::new(hsub),
+                    },
+                    ty: pointee,
+                    span: lhs.span,
+                });
+            }
         }
         if let ExprKind::Index { base, index } = &lhs.kind
             && !matches!(index.kind, ExprKind::Range { .. })
         {
-            let hb = self.check_expr(base, None)?;
-            let hb_unw = self.unwrap_indexable_container(hb.clone(), true, lhs.span);
-            let is_builtin = match self.sema.types.get(hb_unw.ty) {
-                TypeKind::Array { .. } => true,
-                TypeKind::Ref { inner, .. } | TypeKind::Ptr { inner, .. } => matches!(
-                    self.sema.types.get(*inner),
-                    TypeKind::Slice(_) | TypeKind::Array { .. } | TypeKind::Str
-                ),
-                _ => false,
+            let hb = self.check_mut_place_expr(base)?;
+            let allow_mut = self.hir_place_is_mutable(&hb);
+            let hb_unw = self.unwrap_indexable_container(hb.clone(), allow_mut, lhs.span);
+            let elem_ty = match self.sema.types.get(hb_unw.ty) {
+                TypeKind::Array { elem, .. } => Some(*elem),
+                TypeKind::Ref { inner, .. } | TypeKind::Ptr { inner, .. } => {
+                    match self.sema.types.get(*inner) {
+                        TypeKind::Slice(e) => Some(*e),
+                        TypeKind::Array { elem, .. } => Some(*elem),
+                        TypeKind::Str => Some(TY_U8),
+                        _ => None,
+                    }
+                }
+                _ => None,
             };
-            let custom_idx = !is_builtin
+            let custom_idx = elem_ty.is_none()
                 || self
                     .quick_infer_expr_ty(index)
                     .is_some_and(|it| !self.sema.types.is_int(it));
             if custom_idx
-                && let Some(indexed) = self.try_call_index_trait(hb, index, true, lhs.span)?
+                && let Some(indexed) =
+                    self.try_call_index_trait(hb.clone(), index, allow_mut, lhs.span)?
             {
                 return Ok(indexed);
+            }
+            if let Some(elem_ty) = elem_ty {
+                let hi = self.check_expr(index, Some(TY_USIZE))?;
+                if let Some(sliced) =
+                    self.try_check_slice_by_range_val(base, &hi, allow_mut, lhs.span)?
+                {
+                    return Ok(sliced);
+                }
+                if !self.sema.types.is_int(hi.ty)
+                    && let Some(indexed) =
+                        self.try_call_index_trait(hb.clone(), index, allow_mut, lhs.span)?
+                {
+                    return Ok(indexed);
+                }
+                let hi = self.coerce_expr(hi, TY_USIZE)?;
+                return Ok(HirExpr {
+                    kind: HirExprKind::Index {
+                        base: Box::new(hb_unw),
+                        index: Box::new(hi),
+                    },
+                    ty: elem_ty,
+                    span: lhs.span,
+                });
+            }
+            let deref_recv = if let TypeKind::Ref { inner, .. } = self.sema.types.get(hb.ty).clone()
+                && !self.sema.types.is_unsized(inner)
+            {
+                HirExpr {
+                    kind: HirExprKind::Unary {
+                        op: UnaryOp::Deref,
+                        expr: Box::new(hb.clone()),
+                    },
+                    ty: inner,
+                    span: lhs.span,
+                }
+            } else {
+                hb.clone()
+            };
+            if let Some((dref_call, target_ty)) =
+                self.try_call_deref_trait(deref_recv, allow_mut, lhs.span)?
+            {
+                let d_elem = match self.sema.types.get(target_ty) {
+                    TypeKind::Slice(e) => Some(*e),
+                    TypeKind::Array { elem, .. } => Some(*elem),
+                    TypeKind::Str => Some(TY_U8),
+                    _ => None,
+                };
+                if let Some(de) = d_elem {
+                    let hi = self.check_expr(index, Some(TY_USIZE))?;
+                    let hi = self.coerce_expr(hi, TY_USIZE)?;
+                    return Ok(HirExpr {
+                        kind: HirExprKind::Index {
+                            base: Box::new(dref_call),
+                            index: Box::new(hi),
+                        },
+                        ty: de,
+                        span: lhs.span,
+                    });
+                }
             }
         }
         self.check_expr(lhs, None)
@@ -836,72 +1001,139 @@ impl<'a> BodyChecker<'a> {
         mutable: bool,
         span: Span,
     ) -> HirExpr {
-        if matches!(
-            self.sema.types.get(hb.ty),
-            TypeKind::Slice(_) | TypeKind::Str
-        ) {
-            let ref_ty = self.sema.types.intern_ref(mutable, hb.ty);
-            return HirExpr {
-                kind: HirExprKind::Unary {
-                    op: if mutable {
-                        UnaryOp::AddrOfMut
-                    } else {
-                        UnaryOp::AddrOf
+        for _ in 0..8 {
+            if matches!(
+                self.sema.types.get(hb.ty),
+                TypeKind::Slice(_) | TypeKind::Str
+            ) {
+                let ref_ty = self.sema.types.intern_ref(mutable, hb.ty);
+                return HirExpr {
+                    kind: HirExprKind::Unary {
+                        op: if mutable {
+                            UnaryOp::AddrOfMut
+                        } else {
+                            UnaryOp::AddrOf
+                        },
+                        expr: Box::new(hb),
                     },
-                    expr: Box::new(hb),
-                },
-                ty: ref_ty,
-                span,
-            };
-        }
-        let mut inner_expr = hb.clone();
-        while let TypeKind::Ref { inner, .. } = self.sema.types.get(inner_expr.ty).clone() {
-            if self.sema.types.is_unsized(inner) {
-                return hb;
+                    ty: ref_ty,
+                    span,
+                };
             }
-            if self.sema.vec_elem_ty(inner).is_some()
-                || self.sema.is_string_ty(inner)
-                || self.sema.box_inner_ty(inner).is_some()
+            match self.sema.types.get(hb.ty) {
+                TypeKind::Array { .. } => return hb,
+                TypeKind::Ref { inner, .. } | TypeKind::Ptr { inner, .. }
+                    if matches!(
+                        self.sema.types.get(*inner),
+                        TypeKind::Slice(_) | TypeKind::Array { .. } | TypeKind::Str
+                    ) =>
+                {
+                    return hb;
+                }
+                _ => {}
+            }
+            if let TypeKind::Ref {
+                mutable: rmut,
+                inner,
+            } = self.sema.types.get(hb.ty).clone()
+                && !self.sema.types.is_unsized(inner)
             {
-                inner_expr = HirExpr {
+                let deref_hb = HirExpr {
                     kind: HirExprKind::Unary {
                         op: UnaryOp::Deref,
-                        expr: Box::new(inner_expr),
+                        expr: Box::new(hb.clone()),
                     },
                     ty: inner,
                     span,
                 };
-                hb = inner_expr.clone();
-            } else {
+                if self.sema.vec_elem_ty(inner).is_some()
+                    || self.sema.is_string_ty(inner)
+                    || self.sema.box_inner_ty(inner).is_some()
+                    || self.sema.rc_inner_ty(inner).is_some()
+                    || matches!(self.sema.types.get(inner), TypeKind::Ref { .. })
+                {
+                    hb = deref_hb;
+                    continue;
+                }
+                if let Ok(Some((dref_call, _))) =
+                    self.try_call_deref_trait(deref_hb, mutable && rmut, span)
+                {
+                    hb = dref_call;
+                    continue;
+                }
                 break;
             }
-        }
-        if let Some(elem) = self.sema.vec_elem_ty(hb.ty) {
-            return self.make_vec_slice_expr(hb, elem, mutable, span);
-        }
-        if self.sema.is_string_ty(hb.ty) {
-            return self.make_string_str_expr(hb, span);
-        }
-        if let Some(box_in) = self.sema.box_inner_ty(hb.ty) {
-            let ptr_ty = self.sema.types.intern_ptr(true, box_in);
-            let pexpr = HirExpr {
-                kind: HirExprKind::Field {
-                    base: Box::new(hb),
-                    field_idx: 0,
-                    offset: 0,
-                    is_packed: false,
-                },
-                ty: ptr_ty,
-                span,
-            };
-            let ref_ty = self.sema.types.intern_ref(mutable, box_in);
-            return HirExpr {
-                kind: HirExprKind::Cast {
-                    expr: Box::new(pexpr),
-                },
-                ty: ref_ty,
-                span,
-            };
+            if let Some(elem) = self.sema.vec_elem_ty(hb.ty) {
+                return self.make_vec_slice_expr(hb, elem, mutable, span);
+            }
+            if self.sema.is_string_ty(hb.ty) {
+                return self.make_string_str_expr(hb, span);
+            }
+            if let Some(box_in) = self.sema.box_inner_ty(hb.ty) {
+                let ptr_ty = self.sema.types.intern_ptr(true, box_in);
+                let pexpr = HirExpr {
+                    kind: HirExprKind::Field {
+                        base: Box::new(hb),
+                        field_idx: 0,
+                        offset: 0,
+                        is_packed: false,
+                    },
+                    ty: ptr_ty,
+                    span,
+                };
+                let ref_ty = self.sema.types.intern_ref(mutable, box_in);
+                hb = HirExpr {
+                    kind: HirExprKind::Cast {
+                        expr: Box::new(pexpr),
+                    },
+                    ty: ref_ty,
+                    span,
+                };
+                continue;
+            }
+            if let Some(rc_in) = self.sema.rc_inner_ty(hb.ty) {
+                if let Some(dtid) = self.sema.core_trait_id("ops", "Deref")
+                    && let Some((impl_idx, impl_subst, fdecl, fattrs, fn_mod, fn_file)) =
+                        self.sema.find_trait_impl_method(hb.ty, "deref", Some(dtid))
+                {
+                    let impl_generics = self.sema.trait_impls[impl_idx].block.generics.clone();
+                    if let Ok(call) = self.call_generic_fn_or_method(
+                        MonoFnKey::TraitMethod {
+                            impl_idx,
+                            method_name: String::from("deref"),
+                        },
+                        fn_mod,
+                        fn_file,
+                        Some(hb.ty),
+                        &impl_generics,
+                        Some(&impl_subst),
+                        &fdecl,
+                        &fattrs,
+                        &[],
+                        Some((hb.clone(), span)),
+                        &[],
+                        None,
+                        span,
+                    ) {
+                        hb = call;
+                        continue;
+                    }
+                }
+                let _ = rc_in;
+            }
+            let allow_mut = mutable && self.hir_place_is_mutable(&hb);
+            if let Ok(Some((dref_call, _))) = self.try_call_deref_trait(hb.clone(), allow_mut, span)
+            {
+                hb = dref_call;
+                continue;
+            }
+            if allow_mut
+                && let Ok(Some((dref_call, _))) = self.try_call_deref_trait(hb.clone(), false, span)
+            {
+                hb = dref_call;
+                continue;
+            }
+            break;
         }
         hb
     }
@@ -941,7 +1173,43 @@ impl<'a> BodyChecker<'a> {
         };
         let mut prechecked_idx: Option<HirExpr> = None;
         let mut found = None;
-        if let Ok(ih) = self.check_expr(idx_expr, None) {
+        let map_key_ty: Option<TypeId> =
+            self.sema
+                .mono_type_origin
+                .get(&target_ty)
+                .and_then(|(gid, margs)| {
+                    let gname = self.sema.generic_types[gid.0 as usize].name.as_str();
+                    if matches!(gname, "BTreeMap" | "HashMap")
+                        && let Some(MonoArg::Type(kt)) = margs.first()
+                    {
+                        Some(*kt)
+                    } else {
+                        None
+                    }
+                });
+        let idx_hint = map_key_ty
+            .filter(|_| super::ast_util::expr_needs_inference_hint(idx_expr))
+            .map(|kt| self.sema.types.intern_ref(false, kt));
+        if let Ok(mut ih) = self
+            .check_expr(idx_expr, idx_hint)
+            .or_else(|_| self.check_expr(idx_expr, None))
+        {
+            if let Some(kt) = map_key_ty {
+                let want_ref = self.sema.types.intern_ref(false, kt);
+                while ih.ty != want_ref
+                    && let TypeKind::Ref { inner, .. } = self.sema.types.get(ih.ty).clone()
+                    && matches!(self.sema.types.get(inner), TypeKind::Ref { .. })
+                {
+                    ih = HirExpr {
+                        kind: HirExprKind::Unary {
+                            op: UnaryOp::Deref,
+                            expr: Box::new(ih),
+                        },
+                        ty: inner,
+                        span,
+                    };
+                }
+            }
             let it = ih.ty;
             let mut m = self.sema.find_trait_impl_method_with_trait_args(
                 target_ty,
@@ -1127,6 +1395,7 @@ impl<'a> BodyChecker<'a> {
         span: Span,
     ) -> Result<Option<(HirExpr, TypeId)>, RustError> {
         let ty = recv.ty;
+        let place_mut = self.hir_place_is_mutable(&recv);
         let (target_ty, allow_mut) = match self.sema.types.get(ty).clone() {
             TypeKind::Ref {
                 mutable: rmut,
@@ -1137,7 +1406,7 @@ impl<'a> BodyChecker<'a> {
                     TypeKind::Str | TypeKind::Slice(_) | TypeKind::DynTrait(_)
                 ) =>
             {
-                (inner, mutable && rmut)
+                (inner, mutable && rmut && place_mut)
             }
             _ => {
                 if self.sema.types.deref_inner(ty).is_some()
@@ -1148,7 +1417,7 @@ impl<'a> BodyChecker<'a> {
                 {
                     return Ok(None);
                 }
-                (ty, mutable)
+                (ty, mutable && place_mut)
             }
         };
         if allow_mut

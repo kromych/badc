@@ -280,14 +280,40 @@ impl<'a> BodyChecker<'a> {
                     return Ok(res);
                 }
             }
-            if let Some((impl_idx, impl_subst, fdecl, fattrs, fn_mod, fn_file)) =
-                self.sema.find_trait_impl_method_with_trait_args(
+            let mut found_qtrait = None;
+            if resolved_trait_args.is_empty() && !call_args.is_empty() {
+                let mut arg_tys = Vec::with_capacity(call_args.len());
+                let mut all_ok = true;
+                for a in call_args {
+                    if let Some(at) = self.quick_infer_expr_ty(a) {
+                        arg_tys.push(at);
+                    } else if let Ok(ha) = self.check_expr(a, None) {
+                        arg_tys.push(ha.ty);
+                    } else {
+                        all_ok = false;
+                        break;
+                    }
+                }
+                if all_ok {
+                    found_qtrait = self
+                        .sema
+                        .find_trait_impl_method_with_trait_args(concrete, item, req_trait, &arg_tys)
+                        .or_else(|| {
+                            self.find_assoc_trait_method_by_args(
+                                concrete, item, &arg_tys, req_trait,
+                            )
+                        });
+                }
+            }
+            if found_qtrait.is_none() {
+                found_qtrait = self.sema.find_trait_impl_method_with_trait_args(
                     concrete,
                     item,
                     req_trait,
                     &resolved_trait_args,
-                )
-            {
+                );
+            }
+            if let Some((impl_idx, impl_subst, fdecl, fattrs, fn_mod, fn_file)) = found_qtrait {
                 let impl_generics = self.sema.trait_impls[impl_idx].block.generics.clone();
                 return self.call_generic_fn_or_method(
                     MonoFnKey::TraitMethod {
@@ -347,7 +373,7 @@ impl<'a> BodyChecker<'a> {
                         }
                     };
                     if !self.sema.type_needs_drop(concrete) {
-                        return Ok(derefed);
+                        return Ok(self.materialize_copy_clone(derefed, span));
                     }
                     return self.emit_structural_clone(harg, derefed, span);
                 }
@@ -2101,7 +2127,7 @@ impl<'a> BodyChecker<'a> {
         let prev_csig = self.expected_closure_sig.clone();
         if let ExprKind::Closure { params, .. } = &callee.kind
             && params.len() == args.len()
-            && params.iter().any(|p| p.ty.is_none())
+            && (params.iter().any(|p| p.ty.is_none()) || expected.is_some())
         {
             let mut inferred = Vec::with_capacity(args.len());
             let mut ok = true;

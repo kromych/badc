@@ -751,6 +751,14 @@ impl Sema {
                 return Some(cv);
             }
         }
+        if segs.len() == 2
+            && segs[0] == "char"
+            && let Some(cm) = self.core_mod_id
+            && let Some(&cmod) = self.modules[cm].submodules.get("char")
+            && let Some(cv) = self.modules[cmod].consts.get(last)
+        {
+            return Some(cv.clone());
+        }
         let target_mod = self.resolve_module_path(&segs[..segs.len() - 1], mod_id)?;
         self.modules[target_mod].consts.get(last).cloned()
     }
@@ -767,8 +775,8 @@ impl Sema {
             let name = &segs[0];
             let mut cur = Some(mod_id);
             while let Some(m) = cur {
-                if let Some(&st) = self.modules[m].statics.get(name) {
-                    return Some(st);
+                if let Some(&(gid, _)) = self.modules[m].statics.get(name) {
+                    return Some((gid, self.globals[gid.0 as usize].ty));
                 }
                 cur = self.modules[m].parent;
             }
@@ -776,7 +784,10 @@ impl Sema {
         }
         let target_mod = self.resolve_module_path(&segs[..segs.len() - 1], mod_id)?;
         let last = segs.last()?;
-        self.modules[target_mod].statics.get(last).copied()
+        self.modules[target_mod]
+            .statics
+            .get(last)
+            .map(|&(gid, _)| (gid, self.globals[gid.0 as usize].ty))
     }
 
     pub(crate) fn resolve_fn_path(
@@ -794,6 +805,9 @@ impl Sema {
             while let Some(m) = cur {
                 if let Some(&fid) = self.modules[m].fns.get(name) {
                     return Some(fid);
+                }
+                if self.modules[m].generic_fns.contains_key(name) {
+                    return None;
                 }
                 cur = self.modules[m].parent;
             }
@@ -939,11 +953,20 @@ impl Sema {
         let tag_size = self.types.size_of(tag_ty);
         let tag_align = self.types.align_of(tag_ty);
 
+        let compact_rust = has_payload
+            && !repr.is_c
+            && !repr.is_transparent
+            && repr.packed.is_none()
+            && repr.int_tag.is_none();
         let mut variants = Vec::with_capacity(vlist.len());
-        let mut max_p_size = 0u64;
+        let mut max_p_size = if compact_rust { tag_size } else { 0u64 };
         let mut max_p_align = 1u64;
         for (vname, disc, is_tuple, flist) in vlist {
-            let (fields, psize, palign) = self.types.layout_fields(flist, Repr::default());
+            let (fields, psize, palign) = if compact_rust {
+                self.types.layout_fields_after_prefix(flist, tag_size)
+            } else {
+                self.types.layout_fields(flist, Repr::default())
+            };
             max_p_size = max_p_size.max(psize);
             max_p_align = max_p_align.max(palign);
             variants.push(EnumVariantInfo {
@@ -963,6 +986,11 @@ impl Sema {
                 .align
                 .map_or(tag_align, |a| tag_align.max(u64::from(a)));
             (0, align_up(tag_size, al), al)
+        } else if compact_rust {
+            let al = tag_align
+                .max(max_p_align)
+                .max(u64::from(repr.align.unwrap_or(1)));
+            (0, align_up(max_p_size, al), al)
         } else {
             let al = tag_align
                 .max(max_p_align)

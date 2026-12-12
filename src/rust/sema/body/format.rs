@@ -56,6 +56,177 @@ impl<'a> BodyChecker<'a> {
         })
     }
 
+    pub(super) fn check_format_print(
+        &mut self,
+        stderr: bool,
+        newline: bool,
+        fmt: &str,
+        args: &[Expr],
+        span: Span,
+    ) -> Result<HirExpr, RustError> {
+        let mut hargs = Vec::with_capacity(args.len());
+        for a in args {
+            hargs.push(self.check_expr(a, None)?);
+        }
+        fn is_direct_printf_ty(types: &TypeTable, ty: TypeId) -> bool {
+            match types.get(ty) {
+                TypeKind::Bool | TypeKind::Char | TypeKind::Int(_) | TypeKind::Float(_) => true,
+                TypeKind::Ref { inner: TY_STR, .. } => true,
+                TypeKind::Ref { inner, .. } if !types.is_fat_ptr(ty) => {
+                    is_direct_printf_ty(types, *inner)
+                }
+                TypeKind::Ptr { .. } if !types.is_fat_ptr(ty) => true,
+                TypeKind::Struct(st) if st.name == "String" && st.size == 24 => true,
+                TypeKind::Struct(st)
+                    if st.name.starts_with("Box<")
+                        && st.fields.len() == 1
+                        && st.fields[0].name == "__ptr"
+                        && !types.is_fat_ptr(st.fields[0].ty) =>
+                {
+                    types
+                        .deref_inner(st.fields[0].ty)
+                        .is_some_and(|i| is_direct_printf_ty(types, i))
+                }
+                TypeKind::Enum(e) if !e.has_payload => true,
+                _ => false,
+            }
+        }
+        fn fmt_has_complex_spec(fmt: &str) -> bool {
+            let bs = fmt.as_bytes();
+            let mut i = 0;
+            while i < bs.len() {
+                if bs[i] == b'{' {
+                    if i + 1 < bs.len() && bs[i + 1] == b'{' {
+                        i += 2;
+                        continue;
+                    }
+                    let start = i + 1;
+                    while i < bs.len() && bs[i] != b'}' {
+                        i += 1;
+                    }
+                    let spec = &fmt[start..i.min(bs.len())];
+                    if !matches!(spec, "" | ":x" | ":X" | ":p") {
+                        return true;
+                    }
+                    if i < bs.len() {
+                        i += 1;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            false
+        }
+        let all_direct = hargs
+            .iter()
+            .all(|h| is_direct_printf_ty(&self.sema.types, h.ty));
+        if hargs.is_empty() || (all_direct && !fmt_has_complex_spec(fmt)) {
+            return Ok(HirExpr {
+                kind: HirExprKind::FormatPrint {
+                    stderr,
+                    newline,
+                    fmt: String::from(fmt),
+                    args: hargs,
+                },
+                ty: TY_UNIT,
+                span,
+            });
+        }
+        if let Some(core_mod) = self.sema.core_mod_id
+            && let Some(&str_mod) = self.sema.modules[core_mod].submodules.get("string")
+            && let Some(&str_ty) = self.sema.modules[str_mod].types.get("String")
+            && let Some(&str_new_fid) = self
+                .sema
+                .inherent_methods
+                .get(&(str_ty, String::from("new")))
+        {
+            let buf_lid =
+                self.alloc_local(String::from("__print_fmt_buf"), str_ty, true, false, span);
+            let buf_ref_mut = self.sema.types.intern_ref(true, str_ty);
+            let fmt_call = self.check_format_write_hir(
+                HirExpr {
+                    kind: HirExprKind::Unary {
+                        op: UnaryOp::AddrOfMut,
+                        expr: Box::new(HirExpr {
+                            kind: HirExprKind::Local(buf_lid),
+                            ty: str_ty,
+                            span,
+                        }),
+                    },
+                    ty: buf_ref_mut,
+                    span,
+                },
+                span,
+                newline,
+                fmt,
+                hargs,
+                span,
+            )?;
+            let print_call = HirExpr {
+                kind: HirExprKind::FormatPrint {
+                    stderr,
+                    newline: false,
+                    fmt: String::from("{}"),
+                    args: vec![HirExpr {
+                        kind: HirExprKind::Local(buf_lid),
+                        ty: str_ty,
+                        span,
+                    }],
+                },
+                ty: TY_UNIT,
+                span,
+            };
+            return Ok(HirExpr {
+                kind: HirExprKind::Block {
+                    label_id: None,
+                    block: HirBlock {
+                        stmts: vec![
+                            HirStmt::Let {
+                                pat: HirPat {
+                                    kind: HirPatKind::Binding {
+                                        local: buf_lid,
+                                        by_ref: false,
+                                        subpat: None,
+                                    },
+                                    ty: str_ty,
+                                    span,
+                                },
+                                init: Some(HirExpr {
+                                    kind: HirExprKind::CallDirect {
+                                        callee: str_new_fid,
+                                        args: Vec::new(),
+                                    },
+                                    ty: str_ty,
+                                    span,
+                                }),
+                                span,
+                            },
+                            HirStmt::Expr {
+                                expr: fmt_call,
+                                span,
+                            },
+                        ],
+                        tail: Some(Box::new(print_call)),
+                        ty: TY_UNIT,
+                        span,
+                    },
+                },
+                ty: TY_UNIT,
+                span,
+            });
+        }
+        Ok(HirExpr {
+            kind: HirExprKind::FormatPrint {
+                stderr,
+                newline,
+                fmt: String::from(fmt),
+                args: hargs,
+            },
+            ty: TY_UNIT,
+            span,
+        })
+    }
+
     pub(super) fn check_format_write(
         &mut self,
         target: &Expr,
@@ -65,7 +236,11 @@ impl<'a> BodyChecker<'a> {
         span: Span,
     ) -> Result<HirExpr, RustError> {
         let htarget = self.check_expr(target, None)?;
-        self.check_format_write_hir(htarget, target.span, newline, fmt, args, span)
+        let mut hargs = Vec::with_capacity(args.len());
+        for a in args {
+            hargs.push(self.check_expr(a, None)?);
+        }
+        self.check_format_write_hir(htarget, target.span, newline, fmt, hargs, span)
     }
 
     fn check_format_write_hir(
@@ -74,7 +249,7 @@ impl<'a> BodyChecker<'a> {
         target_span: Span,
         newline: bool,
         fmt: &str,
-        args: &[Expr],
+        mut checked_args: Vec<HirExpr>,
         span: Span,
     ) -> Result<HirExpr, RustError> {
         let Some(core_mod) = self.sema.core_mod_id else {
@@ -232,7 +407,7 @@ impl<'a> BodyChecker<'a> {
                     target_span,
                     newline,
                     fmt,
-                    args,
+                    checked_args,
                     span,
                 )?;
                 let as_bytes_call = HirExpr {
@@ -422,7 +597,7 @@ impl<'a> BodyChecker<'a> {
             full_fmt.push('\n');
         }
         let segments = parse_fmt_segments(&full_fmt);
-        let mut arg_idx = 0usize;
+        let mut checked_iter = checked_args.drain(..);
 
         for seg in segments {
             match seg {
@@ -451,15 +626,14 @@ impl<'a> BodyChecker<'a> {
                     }
                 }
                 FmtSeg::Placeholder(spec) => {
-                    let Some(arg_ast) = args.get(arg_idx) else {
+                    let Some(raw_ha) = checked_iter.next() else {
                         return Err(RustError::new(
                             Phase::Sema,
                             span,
                             "not enough arguments for format string in `write!`",
                         ));
                     };
-                    arg_idx += 1;
-                    let raw_ha = self.check_expr(arg_ast, None)?;
+                    let arg_span = raw_ha.span;
                     let ha = self.auto_deref_all(raw_ha);
                     let arg_ty = ha.ty;
                     let w_local = HirExpr {
@@ -863,7 +1037,7 @@ impl<'a> BodyChecker<'a> {
                         } else {
                             return Err(RustError::new(
                                 Phase::Sema,
-                                arg_ast.span,
+                                arg_span,
                                 format!(
                                     "type `{}` does not implement `core::fmt::Debug`",
                                     self.sema.types.type_name(arg_ty)
@@ -1151,7 +1325,7 @@ impl<'a> BodyChecker<'a> {
                     } else {
                         return Err(RustError::new(
                             Phase::Sema,
-                            arg_ast.span,
+                            arg_span,
                             format!(
                                 "type `{}` does not implement `core::fmt::Display`",
                                 self.sema.types.type_name(arg_ty)

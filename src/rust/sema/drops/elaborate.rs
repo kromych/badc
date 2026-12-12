@@ -1,13 +1,13 @@
 //! Dynamic drop-flag tracking and HIR block/statement/expression drop elaboration.
 
 use alloc::boxed::Box;
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
 use super::places::{
-    collect_partial_move_locals, collect_pat_bindings, emit_guarded_drop, extract_local_field_path,
+    collect_partial_move_locals, collect_pat_bindings, emit_guarded_drop, extract_local_place_path,
     pat_moved_field_indices,
 };
 use crate::rust::ast::UnaryOp;
@@ -17,12 +17,49 @@ use crate::rust::sema::Sema;
 use crate::rust::span::Span;
 use crate::rust::types::*;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum PlaceStep {
+    Field {
+        field_idx: usize,
+        offset: u64,
+        is_packed: bool,
+        ty: TypeId,
+    },
+    DerefBox {
+        ptr_ty: TypeId,
+        inner_ty: TypeId,
+    },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum PathKey {
+    Field(usize),
+    DerefBox,
+}
+
+impl PlaceStep {
+    pub(super) fn key(self) -> PathKey {
+        match self {
+            Self::Field { field_idx, .. } => PathKey::Field(field_idx),
+            Self::DerefBox { .. } => PathKey::DerefBox,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct FieldDropSlot {
-    pub(super) path: Vec<(usize, u64, bool, TypeId)>,
+    pub(super) path: Vec<PlaceStep>,
     pub(super) ty: TypeId,
     pub(super) flag: LocalId,
     pub(super) drop_fn: FnId,
+}
+
+#[derive(Clone)]
+pub(super) struct BoxFreeSlot {
+    pub(super) path: Vec<PlaceStep>,
+    pub(super) ptr_ty: TypeId,
+    pub(super) inner_ty: TypeId,
+    pub(super) flag: LocalId,
 }
 
 #[derive(Clone)]
@@ -35,7 +72,65 @@ pub(super) enum LocalDropInfo {
     Fields {
         ty: TypeId,
         fields: Vec<FieldDropSlot>,
+        box_frees: Vec<BoxFreeSlot>,
     },
+}
+
+pub(super) fn path_starts_with(steps: &[PlaceStep], prefix: &[PathKey]) -> bool {
+    steps.len() >= prefix.len() && steps.iter().zip(prefix.iter()).all(|(s, &p)| s.key() == p)
+}
+
+pub(super) fn build_place_expr(
+    lid: LocalId,
+    root_ty: TypeId,
+    path: &[PlaceStep],
+    span: Span,
+) -> HirExpr {
+    let mut place = HirExpr {
+        kind: HirExprKind::Local(lid),
+        ty: root_ty,
+        span,
+    };
+    for &step in path {
+        place = match step {
+            PlaceStep::Field {
+                field_idx,
+                offset,
+                is_packed,
+                ty,
+            } => HirExpr {
+                kind: HirExprKind::Field {
+                    base: Box::new(place),
+                    field_idx,
+                    offset,
+                    is_packed,
+                },
+                ty,
+                span,
+            },
+            PlaceStep::DerefBox { ptr_ty, inner_ty } => {
+                let ptr_expr = HirExpr {
+                    kind: HirExprKind::Field {
+                        base: Box::new(place),
+                        field_idx: 0,
+                        offset: 0,
+                        is_packed: false,
+                    },
+                    ty: ptr_ty,
+                    span,
+                };
+                HirExpr {
+                    kind: HirExprKind::Unary {
+                        op: UnaryOp::Deref,
+                        expr: Box::new(ptr_expr),
+                    },
+                    ty: inner_ty,
+                    span,
+                }
+            }
+        };
+    }
+    place
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -77,8 +172,9 @@ impl<'a> DropElaborator<'a> {
                 continue;
             }
             let init_live = l.is_param;
-            if partial_locals.contains(&l.id)
-                && let Some(info) = elab.alloc_field_drop_info(l.ty, init_live, l.span)?
+            if let Some(deref_boxes) = partial_locals.get(&l.id)
+                && let Some(info) =
+                    elab.alloc_field_drop_info(l.ty, init_live, deref_boxes, l.span)?
             {
                 elab.drop_info.insert(l.id, info);
                 continue;
@@ -123,14 +219,68 @@ impl<'a> DropElaborator<'a> {
         id
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn collect_leaf_field_slots(
         &mut self,
         ty: TypeId,
-        prefix: &mut Vec<(usize, u64, bool, TypeId)>,
+        prefix: &mut Vec<PlaceStep>,
         init_live: bool,
+        deref_boxes: &BTreeSet<Vec<PathKey>>,
         span: Span,
         out: &mut Vec<FieldDropSlot>,
+        box_frees: &mut Vec<BoxFreeSlot>,
     ) -> Result<(), RustError> {
+        let prefix_keys: Vec<PathKey> = prefix.iter().map(|s| s.key()).collect();
+        if let Some(inner_ty) = self.sema.box_inner_ty(ty)
+            && !self.sema.types.is_unsized(inner_ty)
+            && deref_boxes.contains(&prefix_keys)
+            && let TypeKind::Struct(st) = self.sema.types.get(ty).clone()
+            && !st.fields.is_empty()
+        {
+            let ptr_ty = st.fields[0].ty;
+            let box_path = prefix.clone();
+            prefix.push(PlaceStep::DerefBox { ptr_ty, inner_ty });
+            let inner_keys: Vec<PathKey> = prefix.iter().map(|s| s.key()).collect();
+            let split_inner = (self.sema.box_inner_ty(inner_ty).is_some()
+                && deref_boxes.contains(&inner_keys))
+                || (!self.sema.has_explicit_drop_impl(inner_ty)
+                    && !self.sema.is_no_drop_wrapper(inner_ty)
+                    && matches!(
+                        self.sema.types.get(inner_ty),
+                        TypeKind::Struct(_) | TypeKind::Tuple(_)
+                    ));
+            if split_inner {
+                self.collect_leaf_field_slots(
+                    inner_ty,
+                    prefix,
+                    init_live,
+                    deref_boxes,
+                    span,
+                    out,
+                    box_frees,
+                )?;
+            } else if self.sema.type_needs_drop(inner_ty)
+                && let Some(df) = self.sema.get_or_create_drop_glue(inner_ty, span)?
+            {
+                let flag = self.alloc_flag(init_live, span);
+                out.push(FieldDropSlot {
+                    path: prefix.clone(),
+                    ty: inner_ty,
+                    flag,
+                    drop_fn: df,
+                });
+            }
+            prefix.pop();
+            let flag = self.alloc_flag(init_live, span);
+            box_frees.push(BoxFreeSlot {
+                path: box_path,
+                ptr_ty,
+                inner_ty,
+                flag,
+            });
+            return Ok(());
+        }
+
         let field_specs: Vec<(usize, u64, bool, TypeId)> = match self.sema.types.get(ty).clone() {
             TypeKind::Struct(st) => st
                 .fields
@@ -150,15 +300,32 @@ impl<'a> DropElaborator<'a> {
             if !self.sema.type_needs_drop(fty) {
                 continue;
             }
-            prefix.push((idx, off, packed, fty));
-            if !self.sema.has_explicit_drop_impl(fty)
-                && !self.sema.is_no_drop_wrapper(fty)
-                && matches!(
-                    self.sema.types.get(fty),
-                    TypeKind::Struct(_) | TypeKind::Tuple(_)
-                )
+            prefix.push(PlaceStep::Field {
+                field_idx: idx,
+                offset: off,
+                is_packed: packed,
+                ty: fty,
+            });
+            let cur_keys: Vec<PathKey> = prefix.iter().map(|s| s.key()).collect();
+            let split_box =
+                self.sema.box_inner_ty(fty).is_some() && deref_boxes.contains(&cur_keys);
+            if split_box
+                || (!self.sema.has_explicit_drop_impl(fty)
+                    && !self.sema.is_no_drop_wrapper(fty)
+                    && matches!(
+                        self.sema.types.get(fty),
+                        TypeKind::Struct(_) | TypeKind::Tuple(_)
+                    ))
             {
-                self.collect_leaf_field_slots(fty, prefix, init_live, span, out)?;
+                self.collect_leaf_field_slots(
+                    fty,
+                    prefix,
+                    init_live,
+                    deref_boxes,
+                    span,
+                    out,
+                    box_frees,
+                )?;
             } else if let Some(df) = self.sema.get_or_create_drop_glue(fty, span)? {
                 let flag = self.alloc_flag(init_live, span);
                 out.push(FieldDropSlot {
@@ -177,24 +344,43 @@ impl<'a> DropElaborator<'a> {
         &mut self,
         ty: TypeId,
         init_live: bool,
+        deref_boxes: &BTreeSet<Vec<PathKey>>,
         span: Span,
     ) -> Result<Option<LocalDropInfo>, RustError> {
-        if self.sema.has_explicit_drop_impl(ty) || self.sema.is_no_drop_wrapper(ty) {
-            return Ok(None);
-        }
-        if !matches!(
-            self.sema.types.get(ty),
-            TypeKind::Struct(_) | TypeKind::Tuple(_)
-        ) {
-            return Ok(None);
+        let is_deref_box = self.sema.box_inner_ty(ty).is_some_and(|inner| {
+            !self.sema.types.is_unsized(inner) && deref_boxes.contains(&Vec::new())
+        });
+        if !is_deref_box {
+            if self.sema.has_explicit_drop_impl(ty) || self.sema.is_no_drop_wrapper(ty) {
+                return Ok(None);
+            }
+            if !matches!(
+                self.sema.types.get(ty),
+                TypeKind::Struct(_) | TypeKind::Tuple(_)
+            ) {
+                return Ok(None);
+            }
         }
         let mut slots = Vec::new();
+        let mut box_frees = Vec::new();
         let mut prefix = Vec::new();
-        self.collect_leaf_field_slots(ty, &mut prefix, init_live, span, &mut slots)?;
-        if slots.is_empty() {
+        self.collect_leaf_field_slots(
+            ty,
+            &mut prefix,
+            init_live,
+            deref_boxes,
+            span,
+            &mut slots,
+            &mut box_frees,
+        )?;
+        if slots.is_empty() && box_frees.is_empty() {
             return Ok(None);
         }
-        Ok(Some(LocalDropInfo::Fields { ty, fields: slots }))
+        Ok(Some(LocalDropInfo::Fields {
+            ty,
+            fields: slots,
+            box_frees,
+        }))
     }
 
     pub(super) fn register_temp_local(
@@ -205,7 +391,8 @@ impl<'a> DropElaborator<'a> {
         span: Span,
     ) -> Result<LocalId, RustError> {
         let lid = self.alloc_local(String::from("__dtmp"), ty, true, span);
-        if per_field && let Some(info) = self.alloc_field_drop_info(ty, false, span)? {
+        let empty = BTreeSet::new();
+        if per_field && let Some(info) = self.alloc_field_drop_info(ty, false, &empty, span)? {
             self.drop_info.insert(lid, info);
             self.scopes[scope_idx].locals.push(lid);
             return Ok(lid);
@@ -328,53 +515,103 @@ impl<'a> DropElaborator<'a> {
         };
         match info {
             LocalDropInfo::Whole { flag, .. } => vec![assign_flag(*flag)],
-            LocalDropInfo::Fields { fields, .. } => {
-                fields.iter().map(|f| assign_flag(f.flag)).collect()
-            }
+            LocalDropInfo::Fields {
+                fields, box_frees, ..
+            } => fields
+                .iter()
+                .map(|f| assign_flag(f.flag))
+                .chain(box_frees.iter().map(|bf| assign_flag(bf.flag)))
+                .collect(),
         }
     }
 
     pub(super) fn set_field_path_live_stmts(
         &self,
         lid: LocalId,
-        path: &[usize],
+        path: &[PathKey],
         live: bool,
         span: Span,
     ) -> Vec<HirStmt> {
-        let Some(LocalDropInfo::Fields { fields, .. }) = self.drop_info.get(&lid) else {
+        let Some(LocalDropInfo::Fields {
+            fields, box_frees, ..
+        }) = self.drop_info.get(&lid)
+        else {
             return Vec::new();
+        };
+        let assign_flag = |flid: LocalId| HirStmt::Expr {
+            expr: HirExpr {
+                kind: HirExprKind::Assign {
+                    lhs: Box::new(HirExpr {
+                        kind: HirExprKind::Local(flid),
+                        ty: TY_BOOL,
+                        span,
+                    }),
+                    rhs: Box::new(HirExpr {
+                        kind: HirExprKind::BoolLit(live),
+                        ty: TY_BOOL,
+                        span,
+                    }),
+                },
+                ty: TY_UNIT,
+                span,
+            },
+            span,
         };
         let mut out = Vec::new();
         for slot in fields {
-            if slot.path.len() >= path.len()
-                && slot
-                    .path
-                    .iter()
-                    .zip(path.iter())
-                    .all(|(step, &p)| step.0 == p)
-            {
-                out.push(HirStmt::Expr {
-                    expr: HirExpr {
-                        kind: HirExprKind::Assign {
-                            lhs: Box::new(HirExpr {
-                                kind: HirExprKind::Local(slot.flag),
-                                ty: TY_BOOL,
-                                span,
-                            }),
-                            rhs: Box::new(HirExpr {
-                                kind: HirExprKind::BoolLit(live),
-                                ty: TY_BOOL,
-                                span,
-                            }),
-                        },
-                        ty: TY_UNIT,
-                        span,
-                    },
-                    span,
-                });
+            if path_starts_with(&slot.path, path) {
+                out.push(assign_flag(slot.flag));
+            }
+        }
+        for bf in box_frees {
+            if path_starts_with(&bf.path, path) {
+                out.push(assign_flag(bf.flag));
             }
         }
         out
+    }
+
+    pub(super) fn emit_box_free_stmt(
+        &mut self,
+        lid: LocalId,
+        root_ty: TypeId,
+        bf: &BoxFreeSlot,
+        span: Span,
+    ) -> Option<HirStmt> {
+        if self.sema.types.size_of(bf.inner_ty) == 0 {
+            return None;
+        }
+        let free_eid = self.sema.resolve_core_alloc_free()?;
+        let u8_ptr = self.sema.types.intern_ptr(true, crate::rust::types::TY_U8);
+        let box_place = build_place_expr(lid, root_ty, &bf.path, span);
+        let ptr_field = HirExpr {
+            kind: HirExprKind::Field {
+                base: Box::new(box_place),
+                field_idx: 0,
+                offset: 0,
+                is_packed: false,
+            },
+            ty: bf.ptr_ty,
+            span,
+        };
+        let call = HirStmt::Expr {
+            expr: HirExpr {
+                kind: HirExprKind::CallExtern {
+                    callee: free_eid,
+                    args: vec![HirExpr {
+                        kind: HirExprKind::Cast {
+                            expr: Box::new(ptr_field),
+                        },
+                        ty: u8_ptr,
+                        span,
+                    }],
+                },
+                ty: TY_UNIT,
+                span,
+            },
+            span,
+        };
+        Some(emit_guarded_drop(bf.flag, call, span))
     }
 
     pub(super) fn emit_local_drop_stmts(&mut self, lid: LocalId, span: Span) -> Vec<HirStmt> {
@@ -415,28 +652,16 @@ impl<'a> DropElaborator<'a> {
                 };
                 vec![emit_guarded_drop(flag, call, span)]
             }
-            LocalDropInfo::Fields { ty, fields } => {
-                let mut out = Vec::with_capacity(fields.len());
+            LocalDropInfo::Fields {
+                ty,
+                fields,
+                box_frees,
+            } => {
+                let mut out = Vec::with_capacity(fields.len() + box_frees.len());
                 for f in fields {
                     let ref_ty = self.sema.types.intern_ref(true, f.ty);
                     let ptr_ty = self.sema.types.intern_ptr(true, f.ty);
-                    let mut fplace = HirExpr {
-                        kind: HirExprKind::Local(lid),
-                        ty,
-                        span,
-                    };
-                    for &(fidx, foff, fpacked, fty) in &f.path {
-                        fplace = HirExpr {
-                            kind: HirExprKind::Field {
-                                base: Box::new(fplace),
-                                field_idx: fidx,
-                                offset: foff,
-                                is_packed: fpacked,
-                            },
-                            ty: fty,
-                            span,
-                        };
-                    }
+                    let fplace = build_place_expr(lid, ty, &f.path, span);
                     let call = HirStmt::Expr {
                         expr: HirExpr {
                             kind: HirExprKind::CallDirect {
@@ -462,6 +687,11 @@ impl<'a> DropElaborator<'a> {
                         span,
                     };
                     out.push(emit_guarded_drop(f.flag, call, span));
+                }
+                for bf in &box_frees {
+                    if let Some(st) = self.emit_box_free_stmt(lid, ty, bf, span) {
+                        out.push(st);
+                    }
                 }
                 out
             }
@@ -680,6 +910,17 @@ impl<'a> DropElaborator<'a> {
                     return Ok(());
                 };
 
+                let is_for_scrutinee = matches!(
+                    &pat.kind,
+                    HirPatKind::Binding {
+                        local,
+                        by_ref: false,
+                        subpat: None,
+                    } if matches!(
+                        self.hfn.locals[local.0 as usize].name.as_str(),
+                        "__for_iter" | "__for_sl" | "__for_arr" | "__for_vec" | "__for_rng"
+                    )
+                );
                 let temp_idx = self.scopes.len();
                 self.scopes.push(DropScope {
                     kind: ScopeKind::Temp,
@@ -699,6 +940,10 @@ impl<'a> DropElaborator<'a> {
                             init: Some(einit),
                             span,
                         });
+                        if is_for_scrutinee {
+                            let tlocs = core::mem::take(&mut self.scopes[temp_idx].locals);
+                            self.scopes[block_scope_idx].locals.extend(tlocs);
+                        }
                         if self.drop_info.contains_key(&lid) {
                             out.extend(self.set_local_live_stmts(lid, true, span));
                             self.scopes[block_scope_idx].locals.push(lid);
@@ -747,16 +992,8 @@ impl<'a> DropElaborator<'a> {
                             .any(|(l, _)| self.drop_info.contains_key(l));
                         if self.is_hir_place_expr(&init_expr) {
                             let src_place = match &init_expr.kind {
-                                HirExprKind::Local(l) => Some((*l, None)),
-                                HirExprKind::Field {
-                                    base, field_idx, ..
-                                } if matches!(base.kind, HirExprKind::Local(_)) => {
-                                    let HirExprKind::Local(l) = base.kind else {
-                                        unreachable!()
-                                    };
-                                    Some((l, Some(*field_idx)))
-                                }
-                                _ => None,
+                                HirExprKind::Local(l) => Some((*l, Vec::new())),
+                                _ => extract_local_place_path(self.sema, &init_expr),
                             };
                             let pe = self.elaborate_place_subexprs(init_expr)?;
                             let moved_fields = pat_moved_field_indices(&pat, &self.drop_info);
@@ -771,25 +1008,8 @@ impl<'a> DropElaborator<'a> {
                                     self.scopes[block_scope_idx].locals.push(lid);
                                 }
                             }
-                            if any_drop_by_val && let Some((sl, opt_fidx)) = src_place {
-                                match opt_fidx {
-                                    Some(fidx) => {
-                                        let cs = self.set_field_path_live_stmts(
-                                            sl,
-                                            &[fidx],
-                                            false,
-                                            span,
-                                        );
-                                        if !cs.is_empty() {
-                                            out.extend(cs);
-                                        } else {
-                                            out.extend(self.set_local_live_stmts(sl, false, span));
-                                        }
-                                    }
-                                    None => {
-                                        self.clear_moved_from_pat(sl, &moved_fields, span, out);
-                                    }
-                                }
+                            if any_drop_by_val && let Some((sl, base_path)) = src_place {
+                                self.clear_moved_from_pat(sl, &base_path, &moved_fields, span, out);
                             }
                         } else {
                             let einit = self.elaborate_expr(init_expr, Some(block_scope_idx))?;
@@ -838,7 +1058,7 @@ impl<'a> DropElaborator<'a> {
                                     }
                                 }
                                 if any_drop_by_val {
-                                    self.clear_moved_from_pat(tmp, &moved_fields, span, out);
+                                    self.clear_moved_from_pat(tmp, &[], &moved_fields, span, out);
                                 }
                             } else {
                                 out.push(HirStmt::Let {
@@ -868,14 +1088,43 @@ impl<'a> DropElaborator<'a> {
     pub(super) fn clear_moved_from_pat(
         &self,
         src: LocalId,
+        base_path: &[PathKey],
         moved_fields: &[usize],
         span: Span,
         out: &mut Vec<HirStmt>,
     ) {
         match self.drop_info.get(&src) {
-            Some(LocalDropInfo::Fields { .. }) if !moved_fields.is_empty() => {
-                for &fidx in moved_fields {
-                    out.extend(self.set_field_path_live_stmts(src, &[fidx], false, span));
+            Some(LocalDropInfo::Fields { .. }) => {
+                if !moved_fields.is_empty() {
+                    let mut any = false;
+                    for &fidx in moved_fields {
+                        let mut full = base_path.to_vec();
+                        full.push(PathKey::Field(fidx));
+                        let cs = self.set_field_path_live_stmts(src, &full, false, span);
+                        if !cs.is_empty() {
+                            any = true;
+                            out.extend(cs);
+                        }
+                    }
+                    if !any {
+                        if !base_path.is_empty() {
+                            let cs = self.set_field_path_live_stmts(src, base_path, false, span);
+                            if !cs.is_empty() {
+                                out.extend(cs);
+                                return;
+                            }
+                        }
+                        out.extend(self.set_local_live_stmts(src, false, span));
+                    }
+                } else if !base_path.is_empty() {
+                    let cs = self.set_field_path_live_stmts(src, base_path, false, span);
+                    if !cs.is_empty() {
+                        out.extend(cs);
+                    } else {
+                        out.extend(self.set_local_live_stmts(src, false, span));
+                    }
+                } else {
+                    out.extend(self.set_local_live_stmts(src, false, span));
                 }
             }
             Some(_) => {
@@ -886,6 +1135,14 @@ impl<'a> DropElaborator<'a> {
     }
 
     pub(super) fn elaborate_place_subexprs(&mut self, expr: HirExpr) -> Result<HirExpr, RustError> {
+        self.elaborate_place_subexprs_ext(expr, None)
+    }
+
+    pub(super) fn elaborate_place_subexprs_ext(
+        &mut self,
+        expr: HirExpr,
+        extend_scope: Option<usize>,
+    ) -> Result<HirExpr, RustError> {
         let ty = expr.ty;
         let span = expr.span;
         match expr.kind {
@@ -896,7 +1153,7 @@ impl<'a> DropElaborator<'a> {
                 is_packed,
             } => Ok(HirExpr {
                 kind: HirExprKind::Field {
-                    base: Box::new(self.elaborate_place_subexprs(*base)?),
+                    base: Box::new(self.elaborate_place_subexprs_ext(*base, extend_scope)?),
                     field_idx,
                     offset,
                     is_packed,
@@ -906,7 +1163,7 @@ impl<'a> DropElaborator<'a> {
             }),
             HirExprKind::UnionField { base, field_idx } => Ok(HirExpr {
                 kind: HirExprKind::UnionField {
-                    base: Box::new(self.elaborate_place_subexprs(*base)?),
+                    base: Box::new(self.elaborate_place_subexprs_ext(*base, extend_scope)?),
                     field_idx,
                 },
                 ty,
@@ -914,9 +1171,9 @@ impl<'a> DropElaborator<'a> {
             }),
             HirExprKind::Index { base, index } => {
                 let ebase = if self.is_hir_place_expr(&base) {
-                    self.elaborate_place_subexprs(*base)?
+                    self.elaborate_place_subexprs_ext(*base, extend_scope)?
                 } else {
-                    self.elaborate_expr(*base, None)?
+                    self.elaborate_expr(*base, extend_scope)?
                 };
                 Ok(HirExpr {
                     kind: HirExprKind::Index {
@@ -933,7 +1190,7 @@ impl<'a> DropElaborator<'a> {
             } => Ok(HirExpr {
                 kind: HirExprKind::Unary {
                     op: UnaryOp::Deref,
-                    expr: Box::new(self.elaborate_expr(*inner, None)?),
+                    expr: Box::new(self.elaborate_expr(*inner, extend_scope)?),
                 },
                 ty,
                 span,
@@ -1019,7 +1276,7 @@ impl<'a> DropElaborator<'a> {
                     HirExprKind::Field { base, field_idx: 0, .. }
                         if self.sema.box_inner_ty(base.ty) == Some(ty)
                             && (matches!(base.kind, HirExprKind::Local(l) if self.drop_info.contains_key(&l))
-                                || extract_local_field_path(base)
+                                || extract_local_place_path(self.sema, base)
                                     .is_some_and(|(l, _)| self.drop_info.contains_key(&l)))
                 ) =>
             {
@@ -1028,7 +1285,7 @@ impl<'a> DropElaborator<'a> {
                 };
                 let (blid, bpath) = match base.kind {
                     HirExprKind::Local(l) => (l, Vec::new()),
-                    _ => extract_local_field_path(base).unwrap(),
+                    _ => extract_local_place_path(self.sema, base).unwrap(),
                 };
                 let mv = self.alloc_local(String::from("__box_mv"), ty, false, span);
                 let mut stmts = vec![HirStmt::Let {
@@ -1238,7 +1495,7 @@ impl<'a> DropElaborator<'a> {
                         ty,
                         span,
                     };
-                    if let Some((lid, path)) = extract_local_field_path(&fexpr)
+                    if let Some((lid, path)) = extract_local_place_path(self.sema, &fexpr)
                         && self.sema.type_needs_drop(ty)
                     {
                         let clear_stmts = self.set_field_path_live_stmts(lid, &path, false, span);
@@ -1348,7 +1605,12 @@ impl<'a> DropElaborator<'a> {
                         span,
                     });
                     if field_needs_drop {
-                        let cs = self.set_field_path_live_stmts(tmp, &[field_idx], false, span);
+                        let cs = self.set_field_path_live_stmts(
+                            tmp,
+                            &[PathKey::Field(field_idx)],
+                            false,
+                            span,
+                        );
                         if !cs.is_empty() {
                             stmts.extend(cs);
                         } else {
@@ -1475,9 +1737,9 @@ impl<'a> DropElaborator<'a> {
                 inclusive,
             } => {
                 let ebase = if self.is_hir_place_expr(&base) {
-                    self.elaborate_place_subexprs(*base)?
+                    self.elaborate_place_subexprs_ext(*base, extend_scope)?
                 } else {
-                    let b = self.elaborate_expr(*base, None)?;
+                    let b = self.elaborate_expr(*base, extend_scope)?;
                     if self.sema.type_needs_drop(b.ty) {
                         let target = extend_scope.unwrap_or_else(|| self.current_temp_scope());
                         let tmp = self.register_temp_local(b.ty, false, target, span)?;
@@ -1896,9 +2158,35 @@ impl<'a> DropElaborator<'a> {
             }),
 
             HirExprKind::CallDirect { callee, args } => {
+                let extend_recv = extend_scope.filter(|_| {
+                    matches!(self.sema.types.get(ty), TypeKind::Ref { .. })
+                        && self.sema.fn_sigs.get(callee.0 as usize).is_some_and(|sig| {
+                            matches!(
+                                sig.name.as_str(),
+                                "deref"
+                                    | "deref_mut"
+                                    | "index"
+                                    | "index_mut"
+                                    | "as_str"
+                                    | "as_mut_str"
+                                    | "as_slice"
+                                    | "as_mut_slice"
+                            )
+                        })
+                        && args.first().is_some_and(|a| {
+                            matches!(
+                                a.kind,
+                                HirExprKind::Unary {
+                                    op: UnaryOp::AddrOf | UnaryOp::AddrOfMut,
+                                    ..
+                                }
+                            )
+                        })
+                });
                 let mut eargs = Vec::with_capacity(args.len());
-                for a in args {
-                    eargs.push(self.elaborate_expr(a, None)?);
+                for (i, a) in args.into_iter().enumerate() {
+                    let aext = if i == 0 { extend_recv } else { None };
+                    eargs.push(self.elaborate_expr(a, aext)?);
                 }
                 Ok(HirExpr {
                     kind: HirExprKind::CallDirect {
@@ -2062,6 +2350,12 @@ impl<'a> DropElaborator<'a> {
                         None => None,
                     },
                 },
+                ty,
+                span,
+            }),
+
+            HirExprKind::NakedAsm(s) => Ok(HirExpr {
+                kind: HirExprKind::NakedAsm(s),
                 ty,
                 span,
             }),

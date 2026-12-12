@@ -8,8 +8,8 @@ use alloc::vec::Vec;
 use crate::c5::codegen::ssa::build::SsaBuilder;
 use crate::c5::codegen::{ArgAgg, ArgPlacement, CallConv, plan_param_regs_aggs};
 use crate::c5::ir::{
-    ArgWidths, BinOp, BlockId, FpCastKind, FpMask, FunctionSsa, InstSrc, LoadKind, StoreKind,
-    ValueId,
+    ArgWidths, AsmBlock, BinOp, BlockId, FpCastKind, FpMask, FunctionSsa, InstSrc, LoadKind,
+    StoreKind, ValueId,
 };
 use crate::c5::op::Intrinsic;
 
@@ -49,9 +49,59 @@ pub(super) struct FnIrGen<'a, 'b> {
     pub(super) eq_stack: Vec<TypeId>,
 }
 
+fn extract_naked_asm_block(block: &HirBlock) -> Option<&str> {
+    if block.stmts.is_empty()
+        && let Some(t) = &block.tail
+    {
+        return extract_naked_asm(t);
+    }
+    if block.tail.is_none()
+        && block.stmts.len() == 1
+        && let HirStmt::Expr { expr, .. } = &block.stmts[0]
+    {
+        return extract_naked_asm(expr);
+    }
+    None
+}
+
+fn extract_naked_asm(expr: &HirExpr) -> Option<&str> {
+    match &expr.kind {
+        HirExprKind::NakedAsm(s) => Some(s.as_str()),
+        HirExprKind::Block { block, .. } => extract_naked_asm_block(block),
+        _ => None,
+    }
+}
+
 pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
     let ent_pc = m.fn_ent_pcs[&f.id];
     let abi = m.fn_abis[&f.id].clone();
+
+    if let Some(asm_text) = extract_naked_asm_block(&f.body) {
+        let mut b = SsaBuilder::new(ent_pc, abi.params.len(), false);
+        b.set_name(f.link_name.clone());
+        let mut template = String::new();
+        if m.target.is_x86_64() {
+            template.push_str(".intel_syntax noprefix\n");
+        }
+        template.push_str(asm_text);
+        let _ = b.inline_asm(
+            alloc::boxed::Box::new(AsmBlock {
+                template: template.into_bytes(),
+                operands: Vec::new(),
+                clobber_regs: 0,
+                clobber_fp_regs: 0,
+                clobber_memory: true,
+                basic: true,
+                volatile: true,
+            }),
+            Vec::new(),
+        );
+        b.return_none();
+        b.set_end_pc(ent_pc + 1);
+        let mut ssa = b.finish();
+        ssa.is_naked = true;
+        return ssa;
+    }
 
     let mut b = SsaBuilder::new(ent_pc, abi.params.len(), false);
     b.set_name(f.link_name.clone());
@@ -1516,6 +1566,21 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             }
             HirExprKind::BuiltinFloat { op, lhs, rhs } => {
                 self.eval_builtin_float(*op, lhs, rhs.as_deref(), ty)
+            }
+            HirExprKind::NakedAsm(asm_text) => {
+                let _ = self.b.inline_asm(
+                    alloc::boxed::Box::new(AsmBlock {
+                        template: asm_text.as_bytes().to_vec(),
+                        operands: Vec::new(),
+                        clobber_regs: 0,
+                        clobber_fp_regs: 0,
+                        clobber_memory: true,
+                        basic: true,
+                        volatile: true,
+                    }),
+                    Vec::new(),
+                );
+                IrVal::Void
             }
             HirExprKind::FormatPrint {
                 stderr,

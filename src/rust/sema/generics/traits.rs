@@ -40,7 +40,7 @@ impl Sema {
         trait_arg_tys: &[TypeId],
         depth: usize,
     ) -> bool {
-        if depth > 8 {
+        if depth > 24 {
             return false;
         }
         if let TypeKind::DynTrait(dt) = self.types.get(concrete_ty).clone()
@@ -50,11 +50,11 @@ impl Sema {
                 .collect_supertraits(TraitId(dt.trait_id as u32))
                 .contains(&trait_id);
         }
-        let n = self.trait_impls.len();
-        for idx in 0..n {
-            if self.trait_impls[idx].trait_id != Some(trait_id) {
-                continue;
-            }
+        self.sync_trait_impl_index();
+        let Some(idxs) = self.trait_impls_by_trait.get(&trait_id).cloned() else {
+            return false;
+        };
+        for idx in idxs {
             if let Some(rt) = self.trait_impls[idx].resolved_target {
                 if rt == concrete_ty {
                     if trait_arg_tys.is_empty() {
@@ -385,6 +385,57 @@ impl Sema {
         self.find_trait_impl_method_ex(target_ty, method, required_trait, trait_arg_tys, false)
     }
 
+    pub(crate) fn sync_trait_impl_index(&mut self) {
+        let cur_len = self.trait_impls.len();
+        if self.trait_impl_index_len == cur_len {
+            return;
+        }
+        if self.trait_impl_index_len > cur_len {
+            self.trait_impl_method_index.clear();
+            self.trait_impls_by_trait.clear();
+            self.trait_impl_index_len = 0;
+        }
+        for idx in self.trait_impl_index_len..cur_len {
+            let imp = &self.trait_impls[idx];
+            if let Some(tid) = imp.trait_id {
+                self.trait_impls_by_trait.entry(tid).or_default().push(idx);
+            }
+            let bucket: u8 = if imp.resolved_target.is_some() || imp.block.generics.is_empty() {
+                0
+            } else if blanket_target_param(&imp.block.generics, &imp.block.target).is_some() {
+                2
+            } else {
+                1
+            };
+            let mut mnames: Vec<String> = Vec::new();
+            for it in &imp.block.items {
+                if let ItemKind::Fn(f) = &it.kind
+                    && !mnames.contains(&f.name)
+                {
+                    mnames.push(f.name.clone());
+                }
+            }
+            if let Some(tid) = imp.trait_id {
+                for it in &self.traits[tid.0 as usize].decl.items {
+                    if let TraitItem::Fn(f) = it
+                        && !mnames.contains(&f.name)
+                    {
+                        mnames.push(f.name.clone());
+                    }
+                }
+            }
+            for mname in mnames {
+                let entry = self.trait_impl_method_index.entry(mname).or_default();
+                match bucket {
+                    0 => entry.0.push(idx),
+                    1 => entry.1.push(idx),
+                    _ => entry.2.push(idx),
+                }
+            }
+        }
+        self.trait_impl_index_len = cur_len;
+    }
+
     pub(crate) fn find_trait_impl_method_ex(
         &mut self,
         target_ty: TypeId,
@@ -393,22 +444,19 @@ impl Sema {
         trait_arg_tys: &[TypeId],
         require_self: bool,
     ) -> Option<(usize, SubstEnv, FnDecl, Vec<Attr>, usize, FileId)> {
-        let n = self.trait_impls.len();
+        self.sync_trait_impl_index();
+        let (concrete_idxs, generic_idxs, blanket_idxs) =
+            self.trait_impl_method_index.get(method)?.clone();
         type TraitMethodMatch = (usize, SubstEnv, FnDecl, Vec<Attr>, usize, FileId);
         // Pass 1a: concrete non-generic trait impls (including resolved local derives).
         // Pass 1b: generic non-blanket trait impls (e.g. `impl<T> Debug for &T`).
-        for concrete_only in [true, false] {
+        for (concrete_only, idxs) in [(true, &concrete_idxs), (false, &generic_idxs)] {
             let mut best_generic: Option<(usize, TraitMethodMatch)> = None;
-            for idx in 0..n {
+            for &idx in idxs {
                 let imp_ref = &self.trait_impls[idx];
                 if let Some(rt) = required_trait
                     && imp_ref.trait_id != Some(rt)
                 {
-                    continue;
-                }
-                let is_concrete =
-                    imp_ref.resolved_target.is_some() || imp_ref.block.generics.is_empty();
-                if is_concrete != concrete_only {
                     continue;
                 }
                 if let Some(rt) = imp_ref.resolved_target {
@@ -429,15 +477,6 @@ impl Sema {
                     }
                 }
                 let imp_ref = &self.trait_impls[idx];
-                if imp_ref.resolved_target.is_none()
-                    && blanket_target_param(&imp_ref.block.generics, &imp_ref.block.target)
-                        .is_some()
-                {
-                    continue;
-                }
-                if !self.trait_impl_has_method(imp_ref, method) {
-                    continue;
-                }
                 let imp_resolved = imp_ref.resolved_target;
                 let imp_trait_id = imp_ref.trait_id;
                 let imp_mod = imp_ref.mod_id;
@@ -528,19 +567,11 @@ impl Sema {
             }
         }
         // Pass 2: blanket trait impls (`impl<O: Bound> Trait for O { ... }`).
-        for idx in 0..n {
+        for &idx in &blanket_idxs {
             let imp_ref = &self.trait_impls[idx];
             if let Some(rt) = required_trait
                 && imp_ref.trait_id != Some(rt)
             {
-                continue;
-            }
-            if imp_ref.resolved_target.is_some()
-                || blanket_target_param(&imp_ref.block.generics, &imp_ref.block.target).is_none()
-            {
-                continue;
-            }
-            if !self.trait_impl_has_method(imp_ref, method) {
                 continue;
             }
             let imp_trait_id = imp_ref.trait_id;
@@ -1359,11 +1390,20 @@ impl Sema {
                 }
             }
         };
+        self.sync_trait_impl_index();
+        let cand_idxs: Option<Vec<usize>> = required_trait.map(|rt| {
+            self.trait_impls_by_trait
+                .get(&rt)
+                .cloned()
+                .unwrap_or_default()
+        });
         let n = self.trait_impls.len();
         // Pass 1: specific / generic non-blanket trait impls (preferring concrete,
         // then highest AST target specificity so `&mut [MaybeUninit<T>]` beats `&mut [T]`).
         let mut best_assoc: Option<(usize, TypeId)> = None;
-        for idx in 0..n {
+        let pass1_len = cand_idxs.as_ref().map_or(n, Vec::len);
+        for pos in 0..pass1_len {
+            let idx = cand_idxs.as_ref().map_or(pos, |v| v[pos]);
             if self
                 .assoc_type_active
                 .iter()

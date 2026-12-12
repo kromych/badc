@@ -16,6 +16,62 @@ use crate::rust::types::*;
 use super::BodyChecker;
 use super::ast_util::expr_is_closure_like;
 
+pub(super) fn is_mut_slice_or_str_method(method: &str) -> bool {
+    matches!(
+        method,
+        "iter_mut"
+            | "reverse"
+            | "swap"
+            | "copy_from_slice"
+            | "clone_from_slice"
+            | "swap_with_slice"
+            | "copy_within"
+            | "fill"
+            | "fill_with"
+            | "sort"
+            | "sort_by"
+            | "sort_by_key"
+            | "sort_by_cached_key"
+            | "sort_unstable"
+            | "sort_unstable_by"
+            | "sort_unstable_by_key"
+            | "select_nth_unstable"
+            | "select_nth_unstable_by"
+            | "select_nth_unstable_by_key"
+            | "partition_in_place"
+            | "rotate_left"
+            | "rotate_right"
+            | "get_mut"
+            | "get_unchecked_mut"
+            | "first_mut"
+            | "last_mut"
+            | "split_first_mut"
+            | "split_last_mut"
+            | "split_at_mut"
+            | "split_at_mut_checked"
+            | "split_at_mut_unchecked"
+            | "split_off_mut"
+            | "split_off_first_mut"
+            | "split_off_last_mut"
+            | "split_mut"
+            | "splitn_mut"
+            | "rsplit_mut"
+            | "rsplitn_mut"
+            | "split_inclusive_mut"
+            | "chunks_mut"
+            | "chunks_exact_mut"
+            | "rchunks_mut"
+            | "rchunks_exact_mut"
+            | "chunk_by_mut"
+            | "as_chunks_mut"
+            | "as_mut_ptr"
+            | "as_mut_slice"
+            | "as_bytes_mut"
+            | "make_ascii_lowercase"
+            | "make_ascii_uppercase"
+    )
+}
+
 impl<'a> BodyChecker<'a> {
     pub(super) fn try_builtin_slice_or_array_method(
         &mut self,
@@ -31,39 +87,7 @@ impl<'a> BodyChecker<'a> {
             self.sema.types.get(recv.ty),
             TypeKind::Slice(_) | TypeKind::Str
         ) {
-            let is_mut_method = matches!(
-                method,
-                "iter_mut"
-                    | "reverse"
-                    | "swap"
-                    | "copy_from_slice"
-                    | "clone_from_slice"
-                    | "swap_with_slice"
-                    | "copy_within"
-                    | "fill"
-                    | "fill_with"
-                    | "sort"
-                    | "sort_by"
-                    | "sort_by_key"
-                    | "sort_by_cached_key"
-                    | "sort_unstable"
-                    | "sort_unstable_by"
-                    | "sort_unstable_by_key"
-                    | "rotate_left"
-                    | "rotate_right"
-                    | "get_mut"
-                    | "get_unchecked_mut"
-                    | "first_mut"
-                    | "last_mut"
-                    | "split_first_mut"
-                    | "split_last_mut"
-                    | "split_at_mut"
-                    | "chunks_mut"
-                    | "chunks_exact_mut"
-                    | "rchunks_mut"
-                    | "rchunks_exact_mut"
-                    | "as_mut_ptr"
-            );
+            let is_mut_method = is_mut_slice_or_str_method(method);
             let rref_ty = self.sema.types.intern_ref(is_mut_method, recv.ty);
             recv = HirExpr {
                 kind: HirExprKind::Unary {
@@ -166,6 +190,7 @@ impl<'a> BodyChecker<'a> {
                 | "reverse"
                 | "swap"
                 | "copy_from_slice"
+                | "clone_from_slice"
                 | "copy_within"
                 | "fill"
                 | "sort"
@@ -190,7 +215,8 @@ impl<'a> BodyChecker<'a> {
                 | "chunks_mut"
                 | "chunks_exact_mut"
                 | "rchunks_mut"
-                | "rchunks_exact_mut" => {
+                | "rchunks_exact_mut"
+                | "as_chunks_mut" => {
                     let sl = self.sema.types.intern_slice(elem);
                     let sl_ref = self.sema.types.intern_ref(true, sl);
                     let arr_ptr = if is_ref {
@@ -274,6 +300,9 @@ impl<'a> BodyChecker<'a> {
                 | "strip_suffix"
                 | "eq_ignore_ascii_case"
                 | "as_chunks"
+                | "trim_ascii"
+                | "trim_ascii_start"
+                | "trim_ascii_end"
                 | "split_at"
                 | "split_at_checked"
                 | "split_at_unchecked"
@@ -288,6 +317,10 @@ impl<'a> BodyChecker<'a> {
                 | "first_chunk"
                 | "last_chunk"
                 | "split_inclusive"
+                | "chunk_by"
+                | "concat"
+                | "repeat"
+                | "to_vec"
                 | "join" => {
                     let sl = self.sema.types.intern_slice(elem);
                     let sl_ref = self.sema.types.intern_ref(false, sl);
@@ -332,6 +365,61 @@ impl<'a> BodyChecker<'a> {
                 _ => {}
             }
         }
+
+        // Auto-ref bare unsized `[T]` / `str` receivers (e.g. `preds[b].to_vec()`).
+        let (recv, rty) = match self.sema.types.get(rty).clone() {
+            TypeKind::Slice(_) | TypeKind::Str => {
+                let want_mut = matches!(
+                    method,
+                    "iter_mut"
+                        | "reverse"
+                        | "swap"
+                        | "copy_from_slice"
+                        | "clone_from_slice"
+                        | "copy_within"
+                        | "fill"
+                        | "sort"
+                        | "sort_by"
+                        | "sort_by_key"
+                        | "sort_by_cached_key"
+                        | "sort_unstable"
+                        | "sort_unstable_by"
+                        | "sort_unstable_by_key"
+                        | "rotate_left"
+                        | "rotate_right"
+                        | "first_mut"
+                        | "last_mut"
+                        | "split_first_mut"
+                        | "split_last_mut"
+                        | "split_at_mut"
+                        | "split_at_mut_checked"
+                        | "split_at_mut_unchecked"
+                        | "split_mut"
+                        | "get_mut"
+                        | "get_unchecked_mut"
+                        | "chunks_mut"
+                        | "chunks_exact_mut"
+                        | "rchunks_mut"
+                        | "rchunks_exact_mut"
+                        | "as_chunks_mut"
+                );
+                let ref_ty = self.sema.types.intern_ref(want_mut, rty);
+                let r = HirExpr {
+                    kind: HirExprKind::Unary {
+                        op: if want_mut {
+                            UnaryOp::AddrOfMut
+                        } else {
+                            UnaryOp::AddrOf
+                        },
+                        expr: Box::new(recv),
+                    },
+                    ty: ref_ty,
+                    span,
+                };
+                (r, ref_ty)
+            }
+            _ => (recv, rty),
+        };
 
         // Fat pointer `&[T]`, `&mut [T]`, `&str`.
         if let Some(elem) = self.sema.types.fat_ptr_elem(rty) {
@@ -384,6 +472,8 @@ impl<'a> BodyChecker<'a> {
                 }
                 "split_once"
                 | "rsplit_once"
+                | "split_inclusive"
+                | "match_indices"
                 | "trim"
                 | "trim_start"
                 | "trim_end"
@@ -483,6 +573,10 @@ impl<'a> BodyChecker<'a> {
                             | "trim_matches"
                             | "split"
                             | "rsplit"
+                            | "split_inclusive"
+                            | "match_indices"
+                            | "split_once"
+                            | "rsplit_once"
                     ) && arg_is_fn
                     {
                         match norm_method {
@@ -490,6 +584,7 @@ impl<'a> BodyChecker<'a> {
                             "rfind" => "rfind_fn",
                             "contains" => "contains_fn",
                             "matches" => "matches_fn",
+                            "match_indices" => "match_indices_fn",
                             "starts_with" => "starts_with_fn",
                             "ends_with" => "ends_with_fn",
                             "strip_prefix" => "strip_prefix_fn",
@@ -499,6 +594,9 @@ impl<'a> BodyChecker<'a> {
                             "trim_matches" => "trim_matches_fn",
                             "split" => "split_fn",
                             "rsplit" => "rsplit_fn",
+                            "split_inclusive" => "split_inclusive_fn",
+                            "split_once" => "split_once_fn",
+                            "rsplit_once" => "rsplit_once_fn",
                             _ => norm_method,
                         }
                     } else if matches!(
@@ -514,6 +612,10 @@ impl<'a> BodyChecker<'a> {
                             | "trim_end_matches"
                             | "trim_matches"
                             | "split"
+                            | "rsplit"
+                            | "split_inclusive"
+                            | "split_once"
+                            | "rsplit_once"
                     ) && (arg_is_char_arr || arg_is_char_slice)
                     {
                         match (norm_method, arg_is_char_arr) {
@@ -539,6 +641,14 @@ impl<'a> BodyChecker<'a> {
                             ("trim_matches", false) => "trim_matches_char_slice",
                             ("split", true) => "split_char_arr",
                             ("split", false) => "split_char_slice",
+                            ("rsplit", true) => "rsplit_char_arr",
+                            ("rsplit", false) => "rsplit_char_slice",
+                            ("split_inclusive", true) => "split_inclusive_char_arr",
+                            ("split_inclusive", false) => "split_inclusive_char_slice",
+                            ("split_once", true) => "split_once_char_arr",
+                            ("split_once", false) => "split_once_char_slice",
+                            ("rsplit_once", true) => "rsplit_once_char_arr",
+                            ("rsplit_once", false) => "rsplit_once_char_slice",
                             _ => norm_method,
                         }
                     } else if matches!(
@@ -547,6 +657,7 @@ impl<'a> BodyChecker<'a> {
                             | "rfind"
                             | "contains"
                             | "matches"
+                            | "match_indices"
                             | "starts_with"
                             | "ends_with"
                             | "strip_prefix"
@@ -554,6 +665,7 @@ impl<'a> BodyChecker<'a> {
                             | "trim_start_matches"
                             | "trim_end_matches"
                             | "trim_matches"
+                            | "split_inclusive"
                     ) && args.len() == 1
                         && arg0_ty == Some(TY_CHAR)
                     {
@@ -562,6 +674,7 @@ impl<'a> BodyChecker<'a> {
                             "rfind" => "rfind_char",
                             "contains" => "contains_char",
                             "matches" => "matches_char",
+                            "match_indices" => "match_indices_char",
                             "starts_with" => "starts_with_char",
                             "ends_with" => "ends_with_char",
                             "strip_prefix" => "strip_prefix_char",
@@ -569,25 +682,36 @@ impl<'a> BodyChecker<'a> {
                             "trim_start_matches" => "trim_start_matches_char",
                             "trim_end_matches" => "trim_end_matches_char",
                             "trim_matches" => "trim_matches_char",
+                            "split_inclusive" => "split_inclusive_char",
                             _ => norm_method,
                         }
                     } else if matches!(
                         norm_method,
-                        "split" | "rsplit" | "split_once" | "rsplit_once"
+                        "split" | "rsplit" | "split_inclusive" | "split_once" | "rsplit_once"
                     ) && arg_is_str
                     {
                         match norm_method {
                             "split" => "split_str",
                             "rsplit" => "rsplit_str",
+                            "split_inclusive" => "split_inclusive_str",
                             "split_once" => "split_once_str",
                             "rsplit_once" => "rsplit_once_str",
                             _ => norm_method,
                         }
-                    } else if norm_method == "splitn"
-                        && args.len() == 2
-                        && self.quick_infer_expr_ty(&args[1]) == Some(TY_CHAR)
-                    {
-                        "splitn_char"
+                    } else if norm_method == "splitn" && args.len() == 2 {
+                        let a1_ty = self.quick_infer_expr_ty(&args[1]);
+                        if expr_is_closure_like(&args[1])
+                            || a1_ty.is_some_and(|t| {
+                                self.sema.closures.contains_key(&t)
+                                    || matches!(self.sema.types.get(t), TypeKind::FnPtr(_))
+                            })
+                        {
+                            "splitn_fn"
+                        } else if a1_ty == Some(TY_CHAR) {
+                            "splitn_char"
+                        } else {
+                            norm_method
+                        }
                     } else if norm_method == "replace"
                         && args.len() == 2
                         && arg0_ty == Some(TY_CHAR)
@@ -625,6 +749,7 @@ impl<'a> BodyChecker<'a> {
                 | "reverse"
                 | "swap"
                 | "copy_from_slice"
+                | "clone_from_slice"
                 | "copy_within"
                 | "fill"
                 | "sort"
@@ -650,6 +775,7 @@ impl<'a> BodyChecker<'a> {
                 | "chunks_exact_mut"
                 | "rchunks_mut"
                 | "rchunks_exact_mut"
+                | "as_chunks_mut"
                     if !self.sema.types.is_str_ref(rty) =>
                 {
                     let sl = self.sema.types.intern_slice(elem);
@@ -712,6 +838,9 @@ impl<'a> BodyChecker<'a> {
                 | "strip_suffix"
                 | "eq_ignore_ascii_case"
                 | "as_chunks"
+                | "trim_ascii"
+                | "trim_ascii_start"
+                | "trim_ascii_end"
                 | "split_at"
                 | "split_at_checked"
                 | "split_at_unchecked"
@@ -728,6 +857,10 @@ impl<'a> BodyChecker<'a> {
                 | "split"
                 | "rsplit"
                 | "split_inclusive"
+                | "chunk_by"
+                | "concat"
+                | "repeat"
+                | "to_vec"
                 | "join"
                     if !self.sema.types.is_str_ref(rty) =>
                 {
@@ -1798,19 +1931,27 @@ impl<'a> BodyChecker<'a> {
         expected: Option<TypeId>,
         span: Span,
     ) -> Result<HirExpr, RustError> {
-        let base_exp = if let ExprKind::Array(es) = &base.kind
-            && let Some(exp_ty) = expected
-        {
+        let base_exp = if let Some(exp_ty) = expected {
             let slice_inner = self.sema.types.deref_inner(exp_ty).unwrap_or(exp_ty);
             if let TypeKind::Slice(elem) = self.sema.types.get(slice_inner).clone() {
-                Some(self.sema.types.intern_array(elem, es.len() as u64))
+                match &base.kind {
+                    ExprKind::Array(es) => {
+                        Some(self.sema.types.intern_array(elem, es.len() as u64))
+                    }
+                    ExprKind::ArrayRepeat { .. } => Some(slice_inner),
+                    _ => None,
+                }
             } else {
                 None
             }
         } else {
             None
         };
-        let mut hb_raw = self.check_expr(base, base_exp)?;
+        let mut hb_raw = if mutable && base_exp.is_none() {
+            self.check_mut_place_expr(base)?
+        } else {
+            self.check_expr(base, base_exp)?
+        };
         while let TypeKind::Ref { inner, .. } = self.sema.types.get(hb_raw.ty).clone()
             && matches!(self.sema.types.get(inner), TypeKind::Ref { .. })
         {
@@ -1937,7 +2078,7 @@ impl<'a> BodyChecker<'a> {
         })
     }
 
-    fn try_slice_range_get(
+    pub(super) fn try_slice_range_get(
         &mut self,
         sl_expr: HirExpr,
         elem: TypeId,

@@ -183,6 +183,13 @@ impl<'a> BodyChecker<'a> {
         };
         let iter_ty = hiter.ty;
         if let Some((gid, margs)) = self.sema.mono_type_origin.get(&iter_ty).cloned()
+            && margs.len() == 1
+            && self
+                .sema
+                .core_mod_id
+                .and_then(|cm| self.sema.modules[cm].submodules.get("ops"))
+                .copied()
+                == Some(self.sema.generic_types[gid.0 as usize].mod_id)
             && let gname = self.sema.generic_types[gid.0 as usize].name.as_str()
             && (gname == "Range" || gname == "RangeInclusive" || gname == "RangeFrom")
             && let Some(MonoArg::Type(ity)) = margs.first().cloned()
@@ -1446,10 +1453,22 @@ impl<'a> BodyChecker<'a> {
             let err_ty = err_info.fields[0].ty;
             let ret_ty =
                 if self.is_inferring_ret && self.inferred_ret.is_none() && self.ret_ty == TY_UNIT {
-                    self.provisional_try_ret.get_or_insert(ety);
-                    ety
+                    if let Some(ok_t) = self.provisional_result_ok
+                        && let Some(rgid) = self.sema.core_result_gid()
+                        && let Ok(comb) = self.sema.instantiate_generic_type_mono(
+                            rgid,
+                            vec![MonoArg::Type(ok_t), MonoArg::Type(err_ty)],
+                            span,
+                        )
+                    {
+                        self.provisional_try_ret = Some(comb);
+                        comb
+                    } else {
+                        self.provisional_try_ret.get_or_insert(ety);
+                        ety
+                    }
                 } else {
-                    self.ret_ty
+                    self.inferred_ret.unwrap_or(self.ret_ty)
                 };
             let TypeKind::Enum(ret_et) = self.sema.types.get(ret_ty).clone() else {
                 return Err(RustError::new(
@@ -1590,7 +1609,7 @@ impl<'a> BodyChecker<'a> {
                     self.provisional_try_ret.get_or_insert(ety);
                     ety
                 } else {
-                    self.ret_ty
+                    self.inferred_ret.unwrap_or(self.ret_ty)
                 };
             let TypeKind::Enum(ret_et) = self.sema.types.get(ret_ty).clone() else {
                 return Err(RustError::new(

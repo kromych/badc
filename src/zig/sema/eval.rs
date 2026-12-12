@@ -16,6 +16,7 @@ use crate::zig::types::*;
 use super::comptime_val::*;
 use super::{CallSite, ComptimePlace, ComptimeSwitch, DeclBinding, EvalSite, Sema};
 use crate::c5::bigint::BigInt;
+use crate::c5::softfloat::{F128, Format};
 
 /// A comptime place: its slot, the path to it there, its type and the
 /// qualifiers of a pointer to it.
@@ -2715,22 +2716,22 @@ impl Sema {
         // Arithmetic & bitwise on ints/floats.
         let pty = self.peer_type(lv.ty, rv.ty);
         if self.types.is_float(pty) {
-            let (Some(x), Some(y)) = (lv.val.as_float(), rv.val.as_float()) else {
+            let (Some(x), Some(y)) = (self.float_value(&lv, pty), self.float_value(&rv, pty))
+            else {
                 return EvalFlow::Err;
             };
-            let (x, y) = (self.round_float(pty, x), self.round_float(pty, y));
+            let fmt = float_format(&self.types, pty);
             let r = match op {
-                BinaryOp::Add => x + y,
-                BinaryOp::Sub => x - y,
-                BinaryOp::Mul => x * y,
-                BinaryOp::Div => x / y,
-                BinaryOp::Rem => libm::fmod(x, y),
+                BinaryOp::Add => x.add(y, fmt),
+                BinaryOp::Sub => x.sub(y, fmt),
+                BinaryOp::Mul => x.mul(y, fmt),
+                BinaryOp::Div => x.div(y, fmt),
+                BinaryOp::Rem => x % y,
                 _ => {
                     self.err(file, span, "invalid float operator at comptime");
                     return EvalFlow::Err;
                 }
             };
-            let r = self.round_float(pty, r);
             return EvalFlow::Value(TypedComptime::new(pty, ComptimeVal::Float(r)));
         }
         if let Some(flow) = self.eval_big_int_binary(file, span, op, &mut lv, &mut rv, pty) {
@@ -2993,7 +2994,7 @@ impl Sema {
                 let lanes = elems.into_iter().map(|e| lane(self, e));
                 ComptimeVal::Vector(lanes.collect::<Option<_>>()?)
             }
-            (_, ComptimeVal::Float(f)) => ComptimeVal::Float(libm::fabs(f)),
+            (_, ComptimeVal::Float(f)) => ComptimeVal::Float(f.abs()),
             (_, val) => {
                 let n = int_value(&self.types, &val, v.ty)?.abs();
                 int_of_type(&self.types, &n, ty, false)?
@@ -3034,39 +3035,50 @@ impl Sema {
             let ty = int_dst.unwrap_or(if float { v.ty } else { TypeId::COMPTIME_FLOAT });
             return Some(TypedComptime::new(ty, ComptimeVal::RuntimeValue));
         }
-        let f = v.val.as_float()?;
-        let r = match name {
-            "sqrt" => libm::sqrt(f),
-            "sin" => libm::sin(f),
-            "cos" => libm::cos(f),
-            "tan" => libm::tan(f),
-            "exp" => libm::exp(f),
-            "exp2" => libm::exp2(f),
-            "log" => libm::log(f),
-            "log2" => libm::log2(f),
-            "log10" => libm::log10(f),
-            "floor" => libm::floor(f),
-            "ceil" => libm::ceil(f),
-            "trunc" => libm::trunc(f),
-            "round" => libm::round(f),
-            _ => f,
-        };
         let rty = if self.types.is_float(v.ty) {
             v.ty
         } else {
             TypeId::COMPTIME_FLOAT
         };
+        let fmt = float_format(&self.types, rty);
+        let f = self.float_value(&v, rty)?;
+        // TODO(#2732): the transcendental functions compute in binary64.
+        let via_f64 = |op: fn(f64) -> f64| F128::from_f64(op(f.to_f64())).to_format(fmt);
+        let r = match name {
+            "sqrt" => f.sqrt(fmt),
+            "sin" => via_f64(libm::sin),
+            "cos" => via_f64(libm::cos),
+            "tan" => via_f64(libm::tan),
+            "exp" => via_f64(libm::exp),
+            "exp2" => via_f64(libm::exp2),
+            "log" => via_f64(libm::log),
+            "log2" => via_f64(libm::log2),
+            "log10" => via_f64(libm::log10),
+            "floor" => f.floor(),
+            "ceil" => f.ceil(),
+            "trunc" => f.trunc(),
+            "round" => f.round(),
+            _ => f,
+        };
         if let Some(dst) = int_dst {
             let v = self.int_from_float(file, span, r, dst, false)?;
             return Some(TypedComptime::new(dst, v));
         }
-        let r = self.round_float(rty, r);
         Some(TypedComptime::new(rty, ComptimeVal::Float(r)))
     }
 
     /// `v` rounded to the float type `ty`, as each comptime float operation is.
-    pub(crate) fn round_float(&self, ty: TypeId, v: f64) -> f64 {
+    pub(crate) fn round_float(&self, ty: TypeId, v: F128) -> F128 {
         super::comptime_val::round_float(&self.types, ty, v)
+    }
+
+    /// The float or integer `v` rounded to the float type `ty`.
+    pub(crate) fn float_value(&self, v: &TypedComptime, ty: TypeId) -> Option<F128> {
+        let fmt = float_format(&self.types, ty);
+        match &v.val {
+            ComptimeVal::Float(f) => Some(f.to_format(fmt)),
+            val => Some(F128::from_big(&int_value(&self.types, val, v.ty)?, fmt)),
+        }
     }
 
     pub fn comptime_eq(&self, a: &TypedComptime, b: &TypedComptime) -> bool {
@@ -3075,14 +3087,21 @@ impl Sema {
             | (ComptimeVal::Int(_), ComptimeVal::BigInt(_)) => {
                 int_value(&self.types, &a.val, a.ty) == int_value(&self.types, &b.val, b.ty)
             }
-            (ComptimeVal::BigInt(x), ComptimeVal::Float(y))
-            | (ComptimeVal::Float(y), ComptimeVal::BigInt(x)) => x.to_f64() == *y,
+            // An integer compares as its value rounded to binary128, as Zig's `order`.
+            (ComptimeVal::Float(x), ComptimeVal::Float(y)) => x.eq_value(*y),
+            (ComptimeVal::Float(x), ComptimeVal::Int(_) | ComptimeVal::BigInt(_))
+            | (ComptimeVal::Int(_) | ComptimeVal::BigInt(_), ComptimeVal::Float(x)) => {
+                let (iv, ity) = if matches!(a.val, ComptimeVal::Float(_)) {
+                    (&b.val, b.ty)
+                } else {
+                    (&a.val, a.ty)
+                };
+                int_value(&self.types, iv, ity)
+                    .is_some_and(|v| F128::from_big(&v, Format::F128).eq_value(*x))
+            }
             (ComptimeVal::Type(ta), ComptimeVal::Type(tb)) => ta == tb,
             (ComptimeVal::Bool(x), ComptimeVal::Bool(y)) => x == y,
             (ComptimeVal::Int(x), ComptimeVal::Int(y)) => x == y,
-            (ComptimeVal::Float(x), ComptimeVal::Float(y)) => x == y,
-            (ComptimeVal::Int(x), ComptimeVal::Float(y)) => (*x as f64) == *y,
-            (ComptimeVal::Float(x), ComptimeVal::Int(y)) => *x == (*y as f64),
             (ComptimeVal::Error(x), ComptimeVal::Error(y)) => x == y,
             (ComptimeVal::Error(x), ComptimeVal::ErrorUnion(r))
             | (ComptimeVal::ErrorUnion(r), ComptimeVal::Error(x)) => r.as_ref().err() == Some(x),

@@ -17,6 +17,7 @@ use super::comptime_val::*;
 use super::eval::{DeferItem, EvalEnv, LocalSlot, const_env};
 use super::{CALL_ARGS, DeclBinding, EvalSite, Sema};
 use crate::c5::bigint::BigInt;
+use crate::c5::softfloat::F128;
 use core::cmp::Ordering;
 
 mod asm;
@@ -1319,7 +1320,7 @@ impl<'a> FnAnalyzer<'a> {
     }
 
     /// The literal `v` of the float type `ty`, rounded to its precision.
-    fn float_lit(&self, v: f64, ty: TypeId, span: Span) -> HirExpr {
+    fn float_lit(&self, v: F128, ty: TypeId, span: Span) -> HirExpr {
         let kind = HirExprKind::Float(self.sema.round_float(ty, v));
         HirExpr { kind, ty, span }
     }
@@ -10397,11 +10398,8 @@ impl<'a> FnAnalyzer<'a> {
                     _ => None,
                 };
                 if let Some(b) = known.filter(|_| self.sema.types.is_float(dst)) {
-                    return HirExpr {
-                        kind: HirExprKind::Float(b.to_f64()),
-                        ty: dst,
-                        span,
-                    };
+                    let fmt = float_format(&self.sema.types, dst);
+                    return self.float_lit(F128::from_big(&b, fmt), dst, span);
                 }
                 HirExpr {
                     kind: HirExprKind::Cast {
@@ -11970,8 +11968,11 @@ impl<'a> FnAnalyzer<'a> {
             };
         }
         if self.sema.types.is_int(expr.ty) && self.sema.types.is_float(dst_ty) {
-            if let HirExprKind::Int(v) = expr.kind {
-                return self.float_lit(v as f64, dst_ty, span);
+            if let HirExprKind::Int(v) = expr.kind
+                && let Some(b) = int_value(&self.sema.types, &ComptimeVal::Int(v), expr.ty)
+            {
+                let fmt = float_format(&self.sema.types, dst_ty);
+                return self.float_lit(F128::from_big(&b, fmt), dst_ty, span);
             }
             return HirExpr {
                 kind: HirExprKind::Cast {

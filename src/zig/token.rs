@@ -4,6 +4,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::span::Span;
+use crate::c5::softfloat::F128;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum TokenKind {
@@ -13,7 +14,8 @@ pub enum TokenKind {
     IntLit(u128),
     /// An integer literal wider than 128 bits: 64-bit limbs, least significant first.
     BigIntLit(Vec<u64>),
-    FloatLit(f64),
+    /// A float literal's value as binary128, the representation of `comptime_float`.
+    FloatLit(F128),
     CharLit(u32),
     StringLit(Vec<u8>),
     MultilineStringLine(Vec<u8>),

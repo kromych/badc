@@ -18,9 +18,10 @@ use crate::c5::ir::{
 use crate::c5::op::Intrinsic;
 
 use crate::c5::bigint::BigInt;
+use crate::c5::softfloat::Format;
 use crate::zig::ast::{ContainerLayout, PtrSize};
 use crate::zig::hir::*;
-use crate::zig::sema::comptime_val::{ComptimeVal, f64_to_f16_bits, f64_to_f32, int_value};
+use crate::zig::sema::comptime_val::{ComptimeVal, int_value};
 use crate::zig::types::*;
 
 use super::abi::ZigReturnAbi;
@@ -1101,10 +1102,11 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 }
             }
             HirExprKind::WideInt(v) => self.store_big_int(v, ty),
+            // An `f80` or `f128` scalar is held as an `f64`.
             HirExprKind::Float(v) => match self.types().float_bits(ty) {
-                Some(16) => IrVal::Scalar(self.b.imm(i64::from(f64_to_f16_bits(*v)))),
-                Some(32) => IrVal::Scalar(self.emit_f32_imm(f64_to_f32(*v))),
-                _ => IrVal::Scalar(self.emit_f64_imm(*v)),
+                Some(16) => IrVal::Scalar(self.b.imm(v.image(Format::F16) as i64)),
+                Some(32) => IrVal::Scalar(self.b.imm_f32(v.image(Format::F32) as u32)),
+                _ => IrVal::Scalar(self.emit_f64_imm(v.to_f64())),
             },
             HirExprKind::ErrorCode(code) => IrVal::Scalar(self.b.imm(i64::from(*code))),
             HirExprKind::ConstData {

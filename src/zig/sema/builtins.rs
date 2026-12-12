@@ -15,6 +15,7 @@ use super::comptime_val::*;
 use super::eval::{EvalEnv, EvalFrame, LocalSlot, const_env};
 use super::{ContainerData, DeclBinding, EvalSite, Sema, collect_decl_map};
 use crate::c5::bigint::BigInt;
+use crate::c5::softfloat::{F128, Format};
 
 impl Sema {
     /// Lazily construct and cache the `std.builtin.Type` tagged union and helper structs
@@ -680,26 +681,12 @@ impl Sema {
             }
             "mulAdd" => {
                 let ty = self.arg_type(file, cid, frame, *args.first()?)?;
-                let a = self
-                    .arg_val(file, cid, frame, *args.get(1)?, Some(ty))?
-                    .val
-                    .as_float()?;
-                let b = self
-                    .arg_val(file, cid, frame, *args.get(2)?, Some(ty))?
-                    .val
-                    .as_float()?;
-                let c = self
-                    .arg_val(file, cid, frame, *args.get(3)?, Some(ty))?
-                    .val
-                    .as_float()?;
-                // An `f64` fma rounded to `f32` rounds twice; `fmaf` rounds once.
-                let r = match self.types.get(ty) {
-                    TypeKind::Float { bits: 16 | 32 } => {
-                        f64::from(libm::fmaf(a as f32, b as f32, c as f32))
-                    }
-                    _ => libm::fma(a, b, c),
-                };
-                let r = self.round_float(ty, r);
+                let mut ops = [F128::ZERO; 3];
+                for (op, &arg) in ops.iter_mut().zip(args.get(1..4)?) {
+                    let v = self.arg_val(file, cid, frame, arg, Some(ty))?;
+                    *op = self.float_value(&v, ty)?;
+                }
+                let r = ops[0].mul_add(ops[1], ops[2], float_format(&self.types, ty));
                 Some(TypedComptime::new(ty, ComptimeVal::Float(r)))
             }
             "divExact" | "divTrunc" | "divFloor" | "divCeil" | "mod" | "rem" => {
@@ -845,10 +832,10 @@ impl Sema {
                 for e in &elems[1..] {
                     acc = match (op, &acc, e) {
                         ("Add", ComptimeVal::Float(x), ComptimeVal::Float(y)) => {
-                            ComptimeVal::Float(self.round_float(elem_ty, x + y))
+                            ComptimeVal::Float(x.add(*y, float_format(&self.types, elem_ty)))
                         }
                         ("Mul", ComptimeVal::Float(x), ComptimeVal::Float(y)) => {
-                            ComptimeVal::Float(self.round_float(elem_ty, x * y))
+                            ComptimeVal::Float(x.mul(*y, float_format(&self.types, elem_ty)))
                         }
                         ("Min", ComptimeVal::Float(x), ComptimeVal::Float(y)) => {
                             ComptimeVal::Float(x.min(*y))
@@ -1289,16 +1276,17 @@ impl Sema {
                 if !self.check_float_operand(file, span, val.ty) {
                     return None;
                 }
-                let fv = val.val.as_float()?;
+                let fv = self.float_value(&val, val.ty)?;
                 if !self.types.is_int(dst) {
-                    return Some(TypedComptime::new(dst, ComptimeVal::Int(fv as i128)));
+                    let int = fv.to_big().unwrap_or_else(|| BigInt::from_i128(0));
+                    return Some(TypedComptime::new(dst, ComptimeVal::from_big(int)));
                 }
                 let v = self.int_from_float(file, span, fv, dst, false)?;
                 Some(TypedComptime::new(dst, v))
             }
+            // `@floatCast` and `@floatFromInt` round once to `dst`.
             _ => {
-                let exact = int_value(&self.types, &val.val, val.ty).map(|b| b.to_f64());
-                let fv = self.round_float(dst, exact.or_else(|| val.val.as_float())?);
+                let fv = self.float_value(&val, dst)?;
                 Some(TypedComptime::new(dst, ComptimeVal::Float(fv)))
             }
         }
@@ -1571,21 +1559,20 @@ impl Sema {
             };
             return Some(TypedComptime::new(pty, v));
         }
-        if let (Some(x), Some(y)) = (a.val.as_float(), b.val.as_float()) {
+        if let (Some(x), Some(y)) = (self.float_value(&a, pty), self.float_value(&b, pty)) {
+            let fmt = float_format(&self.types, pty);
+            let negative = x.compare(F128::ZERO) == Some(core::cmp::Ordering::Less);
             let r = match name {
-                "divFloor" => libm::floor(x / y),
-                "divCeil" => libm::ceil(x / y),
-                "divTrunc" | "divExact" => libm::trunc(x / y),
-                "rem" => libm::fmod(x, y),
-                // A negative remainder takes the divisor's remainder of
-                // its sum with the divisor, as Zig's float `@mod` does.
-                "mod" => match libm::fmod(x, y) {
-                    rem if rem < 0.0 => libm::fmod(rem + y, y),
-                    rem => rem,
-                },
-                _ => 0.0,
+                "divFloor" => x.div(y, fmt).floor(),
+                "divCeil" => x.div(y, fmt).ceil(),
+                "divTrunc" | "divExact" => x.div(y, fmt).trunc(),
+                "rem" => x % y,
+                // A negative dividend takes the remainder of the sum of its
+                // remainder and the divisor, as Zig lowers the float `@mod`.
+                "mod" if negative => (x % y).add(y, fmt) % y,
+                "mod" => x % y,
+                _ => F128::ZERO,
             };
-            let r = self.round_float(pty, r);
             return Some(TypedComptime::new(pty, ComptimeVal::Float(r)));
         }
         None
@@ -1905,21 +1892,15 @@ impl Sema {
             return TypedComptime::new(dst, v);
         }
         match (self.types.get(val.ty), self.types.get(dst)) {
-            (TypeKind::Float { bits: 32 }, TypeKind::Int { signed, bits: 32 }) => {
-                let b = f64_to_f32(val.val.as_float().unwrap_or(0.0)).to_bits();
-                TypedComptime::new(dst, ComptimeVal::Int(wrap_int(i128::from(b), *signed, 32)))
+            (TypeKind::Float { bits: fb }, TypeKind::Int { signed, bits }) if fb == bits => {
+                let fmt = Format::of_bits(*fb).unwrap_or(Format::F128);
+                let img = val.val.to_float(fmt).unwrap_or(F128::ZERO).image(fmt);
+                TypedComptime::new(dst, ComptimeVal::Int(wrap_int(img as i128, *signed, *bits)))
             }
-            (TypeKind::Int { bits: 32, .. }, TypeKind::Float { bits: 32 }) => {
-                let b = val.val.as_int().unwrap_or(0) as u32;
-                TypedComptime::new(dst, ComptimeVal::Float(f32_to_f64(f32::from_bits(b))))
-            }
-            (TypeKind::Float { bits: 64 }, TypeKind::Int { signed, bits: 64 }) => {
-                let b = val.val.as_float().unwrap_or(0.0).to_bits();
-                TypedComptime::new(dst, ComptimeVal::Int(wrap_int(b as i128, *signed, 64)))
-            }
-            (TypeKind::Int { bits: 64, .. }, TypeKind::Float { bits: 64 }) => {
-                let b = val.val.as_int().unwrap_or(0) as u64;
-                TypedComptime::new(dst, ComptimeVal::Float(f64::from_bits(b)))
+            (TypeKind::Int { bits, .. }, TypeKind::Float { bits: fb }) if fb == bits => {
+                let fmt = Format::of_bits(*fb).unwrap_or(Format::F128);
+                let img = val.val.as_int().unwrap_or(0) as u128;
+                TypedComptime::new(dst, ComptimeVal::Float(F128::from_image(img, fmt)))
             }
             (TypeKind::Int { .. }, TypeKind::Int { signed, bits }) => {
                 let iv = val.val.as_int().unwrap_or(0);

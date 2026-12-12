@@ -223,35 +223,6 @@ impl BigInt {
         }
     }
 
-    /// The integer part of the finite `v`.
-    pub fn from_f64(v: f64) -> Self {
-        let bits = v.to_bits();
-        let exp = ((bits >> 52) & 0x7ff) as i64;
-        if exp < 1023 {
-            return Self::from_i128(0);
-        }
-        let m = Self::from_u128(u128::from(bits & ((1 << 52) - 1) | 1 << 52));
-        let m = match exp - 1075 {
-            e if e >= 0 => m.shl(e as u64),
-            e => m.shr(e.unsigned_abs()),
-        };
-        if v < 0.0 { m.neg() } else { m }
-    }
-
-    /// The nearest f64, ties to even.
-    pub fn to_f64(&self) -> f64 {
-        let len = self.bit_len();
-        let m = if len <= 128 {
-            self.low_mag() as f64
-        } else {
-            let shift = len - 128;
-            let top = self.abs().shr(shift);
-            let sticky = top.shl(shift) != self.abs();
-            libm::ldexp((top.low_mag() | u128::from(sticky)) as f64, shift as i32)
-        };
-        if self.neg { -m } else { m }
-    }
-
     pub fn abs(&self) -> Self {
         Self::new(false, self.mag.clone())
     }
@@ -539,10 +510,5 @@ mod tests {
         );
         assert_eq!(y.bitwise(&BigInt::from_i128(0), |a, b| a | b), y);
         assert!(BigInt::from_i128(-128).fits(true, 8) && !BigInt::from_i128(-129).fits(true, 8));
-        assert_eq!(BigInt::from_i128(1).shl(1100).to_f64(), f64::INFINITY);
-        assert_eq!(
-            BigInt::from_i128(1).shl(200).to_f64(),
-            libm::ldexp(1.0, 200)
-        );
     }
 }

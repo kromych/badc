@@ -6,6 +6,7 @@ use alloc::vec::Vec;
 
 use super::diag::ZigError;
 use super::span::Span;
+use crate::c5::softfloat::F128;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ExprId(pub u32);
@@ -634,7 +635,7 @@ pub enum ExprKind {
     IntLit(u128),
     /// 64-bit limbs, least significant first.
     BigIntLit(Vec<u64>),
-    FloatLit(f64),
+    FloatLit(F128),
     CharLit(u32),
     StringLit(Vec<u8>),
     Ident(String),

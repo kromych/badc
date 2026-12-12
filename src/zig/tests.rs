@@ -13079,6 +13079,85 @@ pub fn main() u8 {
     );
 }
 
+/// `comptime_float` is binary128: a literal and each operation on it round
+/// to binary128, and the result rounds once more to the type it coerces to.
+#[test]
+fn comptime_float_arithmetic_rounds_to_binary128() {
+    run_zig_both(
+        r#"
+fn bits(x: f64) u64 {
+    return @bitCast(x);
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    if (bits(0.1 + 0.2) == 0x3fd3333333333333) r |= 1;
+    const a: f64 = 0.1;
+    const b: f64 = 0.2;
+    if (bits(a + b) == 0x3fd3333333333334) r |= 2;
+    if (bits((1.0 + 1e-17) - 1.0) == 0x3c670ef54646d496) r |= 4;
+    if (bits(1e300 * 1e10 / 1e10) == 0x7e37e43c8800759c) r |= 8;
+    if (18446744073709551617.0 > 18446744073709551616) r |= 16;
+    if ((1e20 + 1.0) % 3.0 == 2.0 and @rem(@as(f128, 1e20 + 1.0), 3.0) == 2.0) r |= 32;
+    if (@mod(-1e20 - 1.0, 3.0) == 1.0) r |= 64;
+    return r;
+}
+"#,
+        127,
+    );
+}
+
+/// A float literal rounds once to its type, from all its digits.
+#[test]
+fn a_float_literal_rounds_once_to_its_type() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var r: u8 = 0;
+    const y: f32 = 7.038531e-26;
+    if (@as(u32, @bitCast(y)) == 0x15ae43fd) r |= 1;
+    const h: f16 = 1.00048828125000000001;
+    if (@as(u16, @bitCast(h)) == 0x3c01) r |= 2;
+    const q: f128 = 0x1.5555555555555555555555555555p-2;
+    if (@as(u128, @bitCast(q)) == 0x3ffd5555555555555555555555555555) r |= 4;
+    return r;
+}
+"#,
+        7,
+    );
+}
+
+/// A comptime-known `f80` or `f128` holds its exact value, and its
+/// conversions from and to integers are exact or round once.
+#[test]
+fn f80_and_f128_constants_hold_their_exact_values() {
+    run_zig_both(
+        r#"
+fn bits128(x: f128) u128 {
+    return @bitCast(x);
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    if (comptime bits128(1.0 / 3.0) == 0x3ffd5555555555555555555555555555) r |= 1;
+    if (@as(u80, @bitCast(@as(f80, 1.0 / 3.0))) == 0x3ffdaaaaaaaaaaaaaaab) r |= 2;
+    const one: f80 = 1.0;
+    if (@as(u80, @bitCast(one + 0x1p-63)) == 0x3fff8000000000000001) r |= 4;
+    const w: f128 = @floatFromInt((1 << 64) + 1);
+    if (comptime bits128(w) == 0x403f0000000000000001000000000000) r |= 8;
+    const t: f128 = @floatFromInt((1 << 113) + 1);
+    const u: f128 = @floatFromInt((1 << 113) + 3);
+    if (comptime bits128(t) == 0x40700000000000000000000000000000 and
+        bits128(u) == 0x40700000000000000000000000000002) r |= 16;
+    const v: u128 = @intFromFloat(@as(f128, 18446744073709551617.0));
+    if (v == (1 << 64) + 1) r |= 32;
+    const f: f32 = @floatFromInt((1 << 60) + (1 << 36) + 1);
+    if (@as(u32, @bitCast(f)) == 0x5d800001) r |= 64;
+    return r;
+}
+"#,
+        127,
+    );
+}
+
 /// A binding's index is its position across the program's libraries: on
 /// Windows `sin`, `cos` and `tan` bind into the C runtime and `log2` and
 /// `exp2` into the math library, in alternation.

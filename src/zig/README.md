@@ -88,9 +88,12 @@ builds each one on its own. `-c -o` does not take C inputs beside Zig ones.
   which has none here, nor a sentinel other than an integer of up to 64
   bits.
 - `f80` and `f128` objects hold their storage formats, and `c_longdouble`
-  is the target's C `long double`, but arithmetic on them runs in
-  binary64, as on C's `long double`: a value that needs more than 53
-  significand bits does not survive an operation.
+  is the target's C `long double`, but run-time arithmetic on them runs
+  in binary64, as on C's `long double`: a value that needs more than 53
+  significand bits does not survive an operation. Comptime arithmetic
+  rounds once to the operation's type, `comptime_float` being binary128,
+  except `@sin`, `@cos`, `@tan`, `@exp`, `@exp2`, `@log`, `@log2` and
+  `@log10`, which compute in binary64.
 - Comptime calls nest at most 1000 deep.
 - The bundled `std` is a subset of Zig's; its `std.math` calls the C
   library, so results follow the platform's libm.

@@ -11,6 +11,7 @@ use alloc::vec::Vec;
 use super::span::{LineMap, Span};
 use super::types::{CallConvKind, FileId, TypeId, TypeTable};
 use crate::c5::bigint::BigInt;
+use crate::c5::softfloat::F128;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct FnId(pub u32);
@@ -515,7 +516,8 @@ pub enum HirExprKind {
     /// An integer outside the `i128` range: a `comptime_int`, or a value of
     /// an integer type wider than 128 bits.
     WideInt(BigInt),
-    Float(f64),
+    /// A float of the expression's type, exactly.
+    Float(F128),
     ErrorCode(u16),
     /// An enum literal of type `@Type(.enum_literal)`, resolved by name when
     /// coerced to an enum, a union, or an optional or error union of one.

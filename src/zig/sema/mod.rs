@@ -33,6 +33,7 @@ use self::comptime_val::{
 };
 use self::eval::{EvalEnv, const_env};
 use crate::c5::bigint::BigInt;
+use crate::c5::softfloat::F128;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BuildMode {
@@ -2756,12 +2757,12 @@ impl Sema {
         &mut self,
         file: FileId,
         span: Span,
-        fv: f64,
+        fv: F128,
         ty: TypeId,
         exact: bool,
     ) -> Option<ComptimeVal> {
         let name = self.types.type_name(ty);
-        if !fv.is_finite() {
+        let Some(int) = fv.to_big() else {
             let v = if fv.is_nan() { "NaN" } else { "Inf" };
             self.err(
                 file,
@@ -2769,15 +2770,15 @@ impl Sema {
                 format!("float value {v} cannot be stored in integer type `{name}`"),
             );
             return None;
-        }
-        if exact && fv.fract() != 0.0 {
+        };
+        if exact && !fv.is_integral() {
             let msg = format!(
                 "fractional component prevents float value `{fv}` from coercion to type `{name}`"
             );
             self.err(file, span, msg);
             return None;
         }
-        let v = comptime_val::int_of_type(&self.types, &BigInt::from_f64(fv), ty, false);
+        let v = comptime_val::int_of_type(&self.types, &int, ty, false);
         if v.is_none() {
             let msg = format!("float value `{fv}` cannot be stored in integer type `{name}`");
             self.err(file, span, msg);
@@ -2934,21 +2935,26 @@ impl Sema {
                     );
                 }
             }
-            TypeKind::Float { bits } => {
-                if let Some(fv) = src.val.as_float() {
-                    let rounded = comptime_val::round_float(&self.types, dst_ty, fv);
-                    // An integer or a typed float coerces only to a float
-                    // holding its value exactly; a `comptime_float` rounds.
-                    let int = comptime_val::int_value(&self.types, &src.val, src.ty);
-                    let inexact = match (int, self.types.float_bits(src.ty)) {
-                        (Some(v), _) => {
-                            (!float_holds_int(&v, bits)).then(|| format!("integer value `{v}`"))
-                        }
-                        (None, Some(sb)) if sb > bits && rounded != fv && !fv.is_nan() => {
-                            Some(format!("float value `{fv}`"))
-                        }
-                        _ => None,
-                    };
+            TypeKind::Float { .. } => {
+                let fmt = comptime_val::float_format(&self.types, dst_ty);
+                // An integer or a typed float coerces only to a float holding
+                // its value exactly; a `comptime_float` rounds.
+                let int = comptime_val::int_value(&self.types, &src.val, src.ty);
+                let typed = self.types.float_bits(src.ty).is_some();
+                let converted = match (&src.val, int) {
+                    (ComptimeVal::Float(fv), _) => {
+                        let r = fv.to_format(fmt);
+                        let lost = typed && r != *fv && !fv.is_nan();
+                        Some((r, lost.then(|| format!("float value `{fv}`"))))
+                    }
+                    (_, Some(v)) => {
+                        let r = F128::from_big(&v, fmt);
+                        let lost = r.to_big().as_ref() != Some(&v);
+                        Some((r, lost.then(|| format!("integer value `{v}`"))))
+                    }
+                    _ => None,
+                };
+                if let Some((rounded, inexact)) = converted {
                     if let Some(value) = inexact {
                         let name = self.types.type_name(dst_ty);
                         self.err(
@@ -3621,19 +3627,3 @@ pub fn collect_decl_map(
 
 #[cfg(test)]
 mod tests;
-
-/// Whether a float of `bits` bits holds the integer `v` exactly: its
-/// significant bits fit the significand and its magnitude is below
-/// 2^(emax + 1).
-fn float_holds_int(v: &BigInt, bits: u16) -> bool {
-    let (precision, max_bits) = match bits {
-        16 => (11, 16),
-        32 => (24, 128),
-        64 => (53, 1024),
-        80 => (64, 16384),
-        _ => (113, 16384),
-    };
-    let m = v.abs();
-    let len = m.bit_len();
-    len <= precision || (len <= max_bits && m.shr(len - precision).shl(len - precision) == m)
-}

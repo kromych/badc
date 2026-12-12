@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 use core::cmp::Ordering;
 
 use crate::c5::bigint::BigInt;
-use crate::c5::softfp;
+use crate::c5::softfloat::{F128, Format};
 use crate::zig::ast::{ContainerLayout, DeclId, PtrSize};
 use crate::zig::hir::{ExternFnId, FnId, GlobalId, HirReloc};
 use crate::zig::types::{ContainerId, FileId, TypeId, TypeKind, TypeTable};
@@ -107,7 +107,9 @@ pub enum ComptimeVal {
     Int(i128),
     /// A `comptime_int` outside the i128 range.
     BigInt(Box<BigInt>),
-    Float(f64),
+    /// A float's value; `comptime_float` is binary128, which holds the value of
+    /// every float type exactly.
+    Float(F128),
     Type(TypeId),
     EnumLiteral(String),
     Error(u16),
@@ -146,7 +148,7 @@ pub enum ComptimeKey {
     Bool(bool),
     Int(i128),
     BigInt(BigInt),
-    FloatBits(u64),
+    FloatBits(u128),
     Type(TypeId),
     EnumLiteral(String),
     Error(u16),
@@ -324,11 +326,12 @@ impl ComptimeVal {
         }
     }
 
-    pub fn as_float(&self) -> Option<f64> {
+    /// The value of a float, or of an integer, rounded to `fmt`.
+    pub fn to_float(&self, fmt: Format) -> Option<F128> {
         match self {
-            ComptimeVal::Float(f) => Some(*f),
-            ComptimeVal::Int(i) => Some(*i as f64),
-            ComptimeVal::BigInt(b) => Some(b.to_f64()),
+            ComptimeVal::Float(f) => Some(f.to_format(fmt)),
+            ComptimeVal::Int(i) => Some(F128::from_i128(*i, fmt)),
+            ComptimeVal::BigInt(b) => Some(F128::from_big(b, fmt)),
             _ => None,
         }
     }
@@ -1029,8 +1032,6 @@ pub fn cmp_comptime(
         | (ComptimeVal::Int(_), ComptimeVal::BigInt(_)) => {
             Some(int_value(types, a, a_ty)?.cmp(&int_value(types, b, b_ty)?))
         }
-        (ComptimeVal::BigInt(x), ComptimeVal::Float(y)) => x.to_f64().partial_cmp(y),
-        (ComptimeVal::Float(x), ComptimeVal::BigInt(y)) => x.partial_cmp(&y.to_f64()),
         (ComptimeVal::Int(x), ComptimeVal::Int(y)) => {
             Some(match (high(*x, a_ty), high(*y, b_ty)) {
                 (true, true) => (*x as u128).cmp(&(*y as u128)),
@@ -1039,9 +1040,14 @@ pub fn cmp_comptime(
                 (false, false) => x.cmp(y),
             })
         }
-        (ComptimeVal::Float(x), ComptimeVal::Float(y)) => x.partial_cmp(y),
-        (ComptimeVal::Int(x), ComptimeVal::Float(y)) => (*x as f64).partial_cmp(y),
-        (ComptimeVal::Float(x), ComptimeVal::Int(y)) => x.partial_cmp(&(*y as f64)),
+        // An integer compares as its value rounded to binary128, as Zig's `order`.
+        (ComptimeVal::Float(x), ComptimeVal::Float(y)) => x.compare(*y),
+        (ComptimeVal::Float(x), _) => {
+            x.compare(F128::from_big(&int_value(types, b, b_ty)?, Format::F128))
+        }
+        (_, ComptimeVal::Float(y)) => {
+            F128::from_big(&int_value(types, a, a_ty)?, Format::F128).compare(*y)
+        }
         _ => None,
     }
 }
@@ -1253,7 +1259,7 @@ fn write_comptime_at(
         }
         TypeKind::Float { bits } => {
             let n = usize::from(bits / 8);
-            let image = float_image(val.as_float().unwrap_or(0.0), bits).to_le_bytes();
+            let image = float_image(val, bits).to_le_bytes();
             out[off..off + n].copy_from_slice(&image[..n]);
         }
         TypeKind::AnyError | TypeKind::ErrorSet(_) => {
@@ -1715,7 +1721,7 @@ fn pack_field_bits(types: &TypeTable, ty: TypeId, val: &ComptimeVal) -> u128 {
     match types.get(ty) {
         TypeKind::Bool => u128::from(val.as_bool().unwrap_or(false)),
         TypeKind::Int { .. } | TypeKind::Enum(_) => val.as_int().unwrap_or(0) as u128,
-        TypeKind::Float { bits } => float_image(val.as_float().unwrap_or(0.0), *bits),
+        TypeKind::Float { bits } => float_image(val, *bits),
         TypeKind::Struct(s) if s.layout == ContainerLayout::Packed => {
             if let ComptimeVal::Struct(vals) = val {
                 let mut acc: u128 = 0;
@@ -1817,133 +1823,33 @@ pub fn deserialize_comptime(types: &TypeTable, ty: TypeId, bytes: &[u8]) -> Opti
     }
 }
 
-/// `v` rounded to the float type `ty`, or to the element type of a vector
-/// `ty`; a wider float or `comptime_float` keeps the `f64` value.
-pub fn round_float(types: &TypeTable, ty: TypeId, v: f64) -> f64 {
+/// The format of the float type `ty`, of the element type of a vector `ty`,
+/// or binary128 for `comptime_float`.
+pub fn float_format(types: &TypeTable, ty: TypeId) -> Format {
     match types.get(ty) {
-        TypeKind::Vector(vt) => round_float(types, vt.child, v),
-        TypeKind::Float {
-            bits: bits @ (16 | 32),
-        } => float_from_image(float_image(v, *bits), *bits),
-        _ => v,
+        TypeKind::Vector(vt) => float_format(types, vt.child),
+        TypeKind::Float { bits } => Format::of_bits(*bits).unwrap_or(Format::F128),
+        _ => Format::F128,
     }
 }
 
-/// The storage image of `v` as a float of `bits` bits, in the low bits:
-/// IEEE binary16, 32, 64 or 128, or the x87 extended format for 80.
-fn float_image(v: f64, bits: u16) -> u128 {
-    match bits {
-        16 => u128::from(f64_to_f16_bits(v)),
-        32 => u128::from(f64_to_f32(v).to_bits()),
-        80 => {
-            let (frac, sign_exp) = softfp::f64_to_f80(v.to_bits());
-            u128::from(sign_exp) << 64 | u128::from(frac)
-        }
-        128 => {
-            let (lo, hi) = softfp::f64_to_f128(v.to_bits());
-            u128::from(hi) << 64 | u128::from(lo)
-        }
-        _ => u128::from(v.to_bits()),
-    }
+/// `v` rounded to the float type `ty`, or to the element type of a vector `ty`.
+pub fn round_float(types: &TypeTable, ty: TypeId, v: F128) -> F128 {
+    v.to_format(float_format(types, ty))
 }
 
-/// The value whose storage image as a float of `bits` bits is `image`,
-/// the inverse of [`float_image`], rounded to `f64`.
-fn float_from_image(image: u128, bits: u16) -> f64 {
-    let lo = image as u64;
-    let hi = (image >> 64) as u64;
-    match bits {
-        16 => f16_bits_to_f64(image as u16),
-        32 => f32_to_f64(f32::from_bits(image as u32)),
-        80 => f64::from_bits(softfp::f80_to_f64(lo, hi as u16)),
-        128 => f64::from_bits(softfp::f128_to_f64(lo, hi)),
-        _ => f64::from_bits(lo),
-    }
+/// The storage image of the float or integer `val` as a float of `bits`
+/// bits, in the low bits: IEEE binary16, 32, 64 or 128, or the x87 extended
+/// format for 80.
+fn float_image(val: &ComptimeVal, bits: u16) -> u128 {
+    let fmt = Format::of_bits(bits).unwrap_or(Format::F128);
+    val.to_float(fmt).unwrap_or(F128::ZERO).image(fmt)
 }
 
-/// `x` as `f64`; a NaN keeps its sign and payload, signaling or quiet.
-pub fn f32_to_f64(x: f32) -> f64 {
-    if !x.is_nan() {
-        return f64::from(x);
-    }
-    let b = x.to_bits();
-    f64::from_bits(u64::from(b >> 31) << 63 | 0x7FF << 52 | u64::from(b & 0x7F_FFFF) << 29)
-}
-
-/// `x` rounded to `f32`; a NaN keeps its sign and the high bits of its payload.
-pub fn f64_to_f32(x: f64) -> f32 {
-    if !x.is_nan() {
-        return x as f32;
-    }
-    let b = x.to_bits();
-    let frac = ((b >> 29) & 0x7F_FFFF) as u32;
-    f32::from_bits(((b >> 63) as u32) << 31 | 0xFF << 23 | frac.max(1))
-}
-
-/// IEEE 754 binary16 (`f16`) bits of `v`, rounded to nearest, ties to even.
-pub fn f64_to_f16_bits(v: f64) -> u16 {
-    let bits = v.to_bits();
-    let sign = ((bits >> 48) & 0x8000) as u16;
-    let exp = ((bits >> 52) & 0x7FF) as i32;
-    let frac = bits & ((1u64 << 52) - 1);
-    if exp == 0x7FF {
-        let nan = if frac != 0 {
-            ((frac >> 42) as u16 & 0x03FF).max(1)
-        } else {
-            0
-        };
-        return sign | 0x7C00 | nan;
-    }
-    let e = exp - 1023;
-    if exp == 0 || e < -25 {
-        return sign;
-    }
-    if e > 15 {
-        return sign | 0x7C00;
-    }
-    // Below 2^-14 the result is subnormal, in units of 2^-24.
-    let (shift, biased) = match e {
-        ..-14 => ((28 - e) as u32, 0),
-        _ => (42, (e + 15) as u32),
-    };
-    let mant = frac | (1u64 << 52);
-    let (kept, rem, half) = (
-        mant >> shift,
-        mant & ((1u64 << shift) - 1),
-        1u64 << (shift - 1),
-    );
-    let rounded = kept + u64::from(rem > half || (rem == half && kept & 1 == 1));
-    let h = match biased {
-        0 => rounded as u32,
-        b => (b << 10) + rounded as u32 - (1 << 10),
-    };
-    sign | h.min(0x7C00) as u16
-}
-
-/// Convert IEEE 754 binary16 (`f16`) bits to `f64`.
-pub fn f16_bits_to_f64(h: u16) -> f64 {
-    let sign = u32::from(h & 0x8000) << 16;
-    let exp = u32::from((h >> 10) & 0x1F);
-    let frac = u32::from(h & 0x03FF);
-    let f32_bits = if exp == 0 {
-        if frac == 0 {
-            sign
-        } else {
-            let mut m = frac;
-            let mut e = 127 - 14;
-            while (m & 0x0400) == 0 {
-                m <<= 1;
-                e -= 1;
-            }
-            m &= 0x03FF;
-            sign | (e << 23) | (m << 13)
-        }
-    } else if exp == 31 {
-        sign | (0xFF << 23) | (frac << 13)
-    } else {
-        sign | ((exp + 127 - 15) << 23) | (frac << 13)
-    };
-    f32_to_f64(f32::from_bits(f32_bits))
+/// The value whose storage image as a float of `bits` bits is `image`, the
+/// inverse of [`float_image`].
+fn float_from_image(image: u128, bits: u16) -> F128 {
+    F128::from_image(image, Format::of_bits(bits).unwrap_or(Format::F128))
 }
 
 /// Create a default zero/undef comptime value for any runtime type.
@@ -1952,7 +1858,7 @@ pub fn default_undef_val(types: &TypeTable, ty: TypeId) -> ComptimeVal {
         TypeKind::Void => ComptimeVal::Void,
         TypeKind::Bool => ComptimeVal::Bool(false),
         TypeKind::Int { .. } | TypeKind::Enum(_) => ComptimeVal::Int(0),
-        TypeKind::Float { .. } => ComptimeVal::Float(0.0),
+        TypeKind::Float { .. } => ComptimeVal::Float(F128::ZERO),
         TypeKind::AnyError | TypeKind::ErrorSet(_) => ComptimeVal::Error(0),
         TypeKind::Optional(_) => ComptimeVal::Optional(None),
         TypeKind::ErrorUnion { payload, .. } => {

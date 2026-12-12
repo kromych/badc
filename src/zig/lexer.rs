@@ -7,6 +7,7 @@ use alloc::vec::Vec;
 use super::diag::{Phase, ZigError};
 use super::span::Span;
 use super::token::{KEYWORDS, PUNCTUATION, Token, TokenKind};
+use crate::c5::softfloat::{F128, Format};
 
 pub fn lex(source: &str) -> Result<Vec<Token>, Vec<ZigError>> {
     let mut l = Lexer::new(source);
@@ -391,9 +392,9 @@ impl<'a> Lexer<'a> {
         let raw = core::str::from_utf8(&self.src[start..self.pos]).unwrap_or("");
         let clean: String = raw.chars().filter(|&c| c != '_').collect();
         if is_float {
-            let val = clean.parse::<f64>().unwrap_or_else(|_| {
+            let val = F128::from_decimal(&clean, Format::F128).unwrap_or_else(|| {
                 self.err(start, self.pos, format!("invalid float literal `{raw}`"));
-                0.0
+                F128::ZERO
             });
             Token::new(TokenKind::FloatLit(val), Span::new(start, self.pos))
         } else {
@@ -505,7 +506,7 @@ impl<'a> Lexer<'a> {
         }
         let int = &self.src[digits_start..int_end];
         let frac = &self.src[frac_start..frac_end];
-        let val = crate::c5::softfp::hex_float(int, frac, exp_val, false);
+        let val = F128::from_hex(int, frac, exp_val, Format::F128);
         Token::new(TokenKind::FloatLit(val), Span::new(start, self.pos))
     }
 

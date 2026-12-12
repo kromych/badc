@@ -109,6 +109,36 @@ impl<'a> BodyChecker<'a> {
                     span,
                 });
             }
+            // Reborrow nested `&dyn Trait` references (`&&dyn Trait` -> `&dyn Trait`,
+            // `&mut &dyn Trait` -> `&dyn Trait`, `&mut &mut dyn Trait` -> `&mut dyn Trait`)
+            // BEFORE attempting to create a new vtable for `&dyn Trait`.
+            if let TypeKind::Ref {
+                mutable: m2,
+                inner: inner2,
+            } = self.sema.types.get(si).clone()
+                && inner2 == ti
+                && matches!(self.sema.types.get(ti), TypeKind::DynTrait(_))
+                && (!tm || (sm && m2))
+            {
+                let deref_expr = HirExpr {
+                    kind: HirExprKind::Unary {
+                        op: UnaryOp::Deref,
+                        expr: Box::new(expr),
+                    },
+                    ty: si,
+                    span,
+                };
+                if si == target {
+                    return Ok(deref_expr);
+                }
+                return Ok(HirExpr {
+                    kind: HirExprKind::Cast {
+                        expr: Box::new(deref_expr),
+                    },
+                    ty: target,
+                    span,
+                });
+            }
             // Unsized coercion: `&T` / `&mut T` -> `&dyn Trait` / `&mut dyn Trait` (including DST wrappers).
             if !self.sema.types.is_unsized(src_leaf)
                 && matches!(self.sema.types.get(dst_leaf), TypeKind::DynTrait(_))
@@ -452,6 +482,64 @@ impl<'a> BodyChecker<'a> {
                 });
             }
             _ => {}
+        }
+
+        // Element-wise tuple coercion (e.g. `(&[u8; 64], &[u8; 64])` -> `(&[u8], &[u8])`,
+        // `(&Vec<T>, &U)` -> `(&[T], &U)`).
+        if let (TypeKind::Tuple(st), TypeKind::Tuple(tt)) = (
+            self.sema.types.get(src).clone(),
+            self.sema.types.get(target).clone(),
+        ) && st.elems.len() == tt.elems.len()
+        {
+            if let HirExprKind::TupleInit(es) = expr.kind.clone() {
+                let mut coerced = Vec::with_capacity(es.len());
+                let mut ok = true;
+                for (e, &dt) in es.into_iter().zip(tt.elems.iter()) {
+                    match self.coerce_expr(e, dt) {
+                        Ok(ce) => coerced.push(ce),
+                        Err(_) => {
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+                if ok {
+                    return Ok(HirExpr {
+                        kind: HirExprKind::TupleInit(coerced),
+                        ty: target,
+                        span,
+                    });
+                }
+            } else if is_cheap_hir_place(&expr) {
+                let mut coerced = Vec::with_capacity(st.elems.len());
+                let mut ok = true;
+                for (i, (&se, &te)) in st.elems.iter().zip(tt.elems.iter()).enumerate() {
+                    let fe = HirExpr {
+                        kind: HirExprKind::Field {
+                            base: Box::new(expr.clone()),
+                            field_idx: i,
+                            offset: st.offsets[i],
+                            is_packed: false,
+                        },
+                        ty: se,
+                        span,
+                    };
+                    match self.coerce_expr(fe, te) {
+                        Ok(ce) => coerced.push(ce),
+                        Err(_) => {
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+                if ok {
+                    return Ok(HirExpr {
+                        kind: HirExprKind::TupleInit(coerced),
+                        ty: target,
+                        span,
+                    });
+                }
+            }
         }
 
         Err(RustError::new(
@@ -1395,7 +1483,7 @@ impl<'a> BodyChecker<'a> {
         Some(gid)
     }
 
-    fn eval_hir_const(&self, e: &HirExpr) -> Option<ConstVal> {
+    fn eval_hir_const(&mut self, e: &HirExpr) -> Option<ConstVal> {
         match &e.kind {
             HirExprKind::Unit => Some(ConstVal::Unit),
             HirExprKind::BoolLit(b) => Some(ConstVal::Bool(*b)),
@@ -1526,6 +1614,106 @@ impl<'a> BodyChecker<'a> {
                     }
                 }
                 Some(ConstVal::Aggregate { bytes, relocs })
+            }
+            HirExprKind::EnumInit {
+                variant_idx,
+                discriminant,
+                fields,
+            } => {
+                let TypeKind::Enum(et) = self.sema.types.get(e.ty).clone() else {
+                    return None;
+                };
+                if !et.has_payload {
+                    return Some(ConstVal::Int(*discriminant));
+                }
+                let v = et.variants.get(*variant_idx)?;
+                let mut bytes = vec![0u8; et.size as usize];
+                let mut relocs = Vec::new();
+                let tag_sz = self.sema.types.size_of(et.tag_ty) as usize;
+                if tag_sz <= bytes.len() {
+                    ConstVal::Int(*discriminant).encode(
+                        &self.sema.types,
+                        et.tag_ty,
+                        0,
+                        &mut bytes[..tag_sz],
+                        &mut relocs,
+                    );
+                }
+                for (fidx, fe) in fields {
+                    let cv = self.eval_hir_const(fe)?;
+                    let fi = v.fields.get(*fidx)?;
+                    let off = (et.payload_offset + fi.offset) as usize;
+                    let fsz = self.sema.types.size_of(fi.ty) as usize;
+                    if off + fsz <= bytes.len() {
+                        cv.encode(
+                            &self.sema.types,
+                            fi.ty,
+                            off,
+                            &mut bytes[off..off + fsz],
+                            &mut relocs,
+                        );
+                    }
+                }
+                Some(ConstVal::Aggregate { bytes, relocs })
+            }
+            HirExprKind::Unary {
+                op: UnaryOp::AddrOf,
+                expr: inner,
+            } => {
+                if let HirExprKind::Global(gid) = inner.kind {
+                    return Some(ConstVal::GlobalRef(gid));
+                }
+                if self.sema.types.is_unsized(inner.ty)
+                    || self.sema.type_needs_drop(inner.ty)
+                    || self.sema.types.has_interior_mutability(inner.ty)
+                {
+                    return None;
+                }
+                let cv = self.eval_hir_const(inner)?;
+                let isz = self.sema.types.size_of(inner.ty) as usize;
+                let align = self.sema.types.align_of(inner.ty).max(1) as usize;
+                let mut sub_bytes = vec![0u8; isz.max(1)];
+                let mut sub_relocs = Vec::new();
+                cv.encode(
+                    &self.sema.types,
+                    inner.ty,
+                    0,
+                    &mut sub_bytes[..isz],
+                    &mut sub_relocs,
+                );
+                Some(ConstVal::Aggregate {
+                    bytes: vec![0u8; 8],
+                    relocs: vec![HirReloc::Bytes {
+                        offset: 0,
+                        bytes: sub_bytes,
+                        align,
+                        addend: 0,
+                        mutable: false,
+                        sub_relocs,
+                    }],
+                })
+            }
+            HirExprKind::ArrayToSlice { array_ptr, len } => {
+                let ptr_cv = self.eval_hir_const(array_ptr)?;
+                let mut bytes = vec![0u8; 16];
+                let mut relocs = Vec::new();
+                ptr_cv.encode(
+                    &self.sema.types,
+                    array_ptr.ty,
+                    0,
+                    &mut bytes[..8],
+                    &mut relocs,
+                );
+                bytes[8..16].copy_from_slice(&(*len).to_le_bytes());
+                Some(ConstVal::Aggregate { bytes, relocs })
+            }
+            HirExprKind::Cast { expr: inner } => {
+                if self.sema.types.is_int(e.ty)
+                    && let Some(ConstVal::Int(v)) = self.eval_hir_const(inner)
+                {
+                    return Some(ConstVal::Int(v));
+                }
+                None
             }
             HirExprKind::Unary {
                 op: UnaryOp::Neg,
@@ -2072,6 +2260,18 @@ impl<'a> BodyChecker<'a> {
                     .try_resolve_under(pte, tpl.mod_id, None, None, &inf_types, &inf_consts)
                     .or_else(|| {
                         self.infer_empty_vec_from_into_iter_bound(
+                            a,
+                            pte,
+                            &tpl.decl.generics,
+                            tpl.mod_id,
+                            None,
+                            None,
+                            &inf_types,
+                            &inf_consts,
+                        )
+                    })
+                    .or_else(|| {
+                        self.infer_range_from_range_bounds_bound(
                             a,
                             pte,
                             &tpl.decl.generics,

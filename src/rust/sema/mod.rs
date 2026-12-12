@@ -188,6 +188,7 @@ pub(super) struct PendingUse {
     tree: UseTree,
 }
 
+pub(crate) type TraitImplMethodBuckets = (Vec<usize>, Vec<usize>, Vec<usize>);
 pub(crate) type AssocTypeKey = (TypeId, Option<TraitId>, Vec<TypeId>, String);
 pub(crate) type AssocTypeCache = (usize, BTreeMap<AssocTypeKey, Option<TypeId>>);
 
@@ -210,6 +211,9 @@ pub(crate) struct Sema {
     pub(crate) extern_crates: BTreeMap<String, usize>,
     pub(crate) traits: Vec<TraitTemplate>,
     pub(crate) trait_impls: Vec<TraitImplTemplate>,
+    pub(crate) trait_impl_method_index: BTreeMap<String, TraitImplMethodBuckets>,
+    pub(crate) trait_impls_by_trait: BTreeMap<TraitId, Vec<usize>>,
+    pub(crate) trait_impl_index_len: usize,
     pub(crate) assoc_type_active: Vec<(TypeId, usize, String)>,
     pub(crate) assoc_type_cache: AssocTypeCache,
     pub(crate) assoc_const_cache: BTreeMap<(TypeId, usize, String), (ConstVal, TypeId)>,
@@ -286,6 +290,9 @@ impl Sema {
             extern_crates: BTreeMap::new(),
             traits: Vec::new(),
             trait_impls: Vec::new(),
+            trait_impl_method_index: BTreeMap::new(),
+            trait_impls_by_trait: BTreeMap::new(),
+            trait_impl_index_len: 0,
             assoc_type_active: Vec::new(),
             assoc_type_cache: (0, BTreeMap::new()),
             assoc_const_cache: BTreeMap::new(),
@@ -471,7 +478,8 @@ impl Sema {
             while let Some(pf) = self.mono_worklist.pop_front() {
                 let fpath = self.files[pf.file.0 as usize].path.clone();
                 let subst = pf.subst.clone();
-                let res = if let Some(s) = subst {
+                let fn_name_for_err = pf.decl.name.clone();
+                let res = if let Some(s) = subst.clone() {
                     self.push_subst(s);
                     let r = self.check_fn_body(pf);
                     self.pop_subst();
@@ -483,8 +491,9 @@ impl Sema {
                     Ok(hf) => self.completed_hir_fns.push(hf),
                     Err(mut e) => {
                         if e.file.is_none() {
-                            e.file = Some(fpath);
+                            e.file = Some(fpath.clone());
                         }
+                        self.attach_mono_err_ctx(&mut e, &fpath, &fn_name_for_err, subst.as_ref());
                         self.errors.push(e);
                     }
                 }
@@ -553,6 +562,45 @@ impl Sema {
         })
     }
 
+    pub(super) fn attach_mono_err_ctx(
+        &self,
+        e: &mut RustError,
+        fpath: &str,
+        fn_name: &str,
+        subst: Option<&SubstEnv>,
+    ) {
+        if (fpath == "<core>" || fpath == "<std>")
+            && let Some(s) = subst
+        {
+            let mut ctx = String::new();
+            for &ty in s.types.values() {
+                if let Some(cinfo) = self.closures.get(&ty)
+                    && let Some(hf) = self
+                        .completed_hir_fns
+                        .iter()
+                        .find(|h| h.id == cinfo.call_fn)
+                {
+                    let sf = &self.files[hf.file.0 as usize];
+                    let lc = sf.line_map.line_col(hf.span.start);
+                    ctx = format!(" (in `{fn_name}` via {}:{})", sf.path, lc.line);
+                    break;
+                }
+            }
+            if ctx.is_empty() {
+                let mut parts = Vec::new();
+                for (k, &ty) in &s.types {
+                    parts.push(format!("{k}={}", self.types.type_name(ty)));
+                }
+                if !parts.is_empty() {
+                    ctx = format!(" (in `{fn_name}`<{}>)", parts.join(", "));
+                }
+            }
+            if !ctx.is_empty() {
+                e.message.push_str(&ctx);
+            }
+        }
+    }
+
     fn load_builtin_core(&mut self) {
         let src = core_prelude::CORE_LIB_SRC;
         let cfg = crate::rust::parser::CfgContext::for_target(self.config.target);
@@ -577,16 +625,21 @@ impl Sema {
         self.core_mod_id = Some(core_mod);
         self.collect_module_items(core_mod, core_file, &items);
         let std_src = std_prelude::STD_LIB_SRC;
-        if let Ok(std_ast) = crate::rust::parser::parse_with_cfg(std_src, "<std>", &cfg) {
-            let std_file = FileId(self.files.len() as u32);
-            let std_items = std_ast.items.clone();
-            self.files.push(SourceFile {
-                name: String::from("std"),
-                path: String::from("<std>"),
-                ast: std_ast,
-                line_map: LineMap::new(std_src),
-            });
-            self.collect_module_items(core_mod, std_file, &std_items);
+        match crate::rust::parser::parse_with_cfg(std_src, "<std>", &cfg) {
+            Ok(std_ast) => {
+                let std_file = FileId(self.files.len() as u32);
+                let std_items = std_ast.items.clone();
+                self.files.push(SourceFile {
+                    name: String::from("std"),
+                    path: String::from("<std>"),
+                    ast: std_ast,
+                    line_map: LineMap::new(std_src),
+                });
+                self.collect_module_items(core_mod, std_file, &std_items);
+            }
+            Err(e) => {
+                self.errors.extend(e);
+            }
         }
         self.prelude_mod_id = self.modules[core_mod].submodules.get("prelude").copied();
         if !self.extern_crates.contains_key("proc_macro")

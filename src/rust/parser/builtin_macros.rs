@@ -185,6 +185,35 @@ impl<'a> Parser<'a> {
                     span,
                 }))
             }
+            "naked_asm" => {
+                let mut sub = self.sub_parser(arg_tokens, self.macro_depth + 1);
+                let mut lines: Vec<String> = Vec::new();
+                while !sub.at_eof() {
+                    if matches!(&sub.cur().kind, TokenKind::Ident(id) if id == "options")
+                        && sub.peek(1).kind == TokenKind::LParen
+                    {
+                        sub.bump();
+                        let _ = sub.parse_delim_group()?;
+                    } else if let TokenKind::StrLit(s) | TokenKind::RawStrLit(s, _) =
+                        &sub.cur().kind
+                    {
+                        lines.push(s.clone());
+                        sub.bump();
+                    } else {
+                        let e = sub.parse_expr()?;
+                        if let ExprKind::StrLit(s) = e.kind {
+                            lines.push(s);
+                        }
+                    }
+                    if !sub.eat(&TokenKind::Comma) {
+                        break;
+                    }
+                }
+                Ok(Some(Expr {
+                    kind: ExprKind::NakedAsm(lines.join("\n")),
+                    span,
+                }))
+            }
             "asm" => {
                 // Support optimization-barrier `asm!("/*{0}*/", ...)` / empty template `asm!("")`.
                 let is_noop_asm = arg_tokens.first().is_some_and(|t| match &t.kind {

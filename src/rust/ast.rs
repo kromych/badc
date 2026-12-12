@@ -653,4 +653,5 @@ pub enum ExprKind {
         ty: Box<TypeExpr>,
         fields: Vec<FieldName>,
     },
+    NakedAsm(String),
 }

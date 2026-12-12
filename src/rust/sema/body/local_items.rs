@@ -860,6 +860,82 @@ impl<'a> BodyChecker<'a> {
                 }
                 self.sema.apply_use_tree(self.mod_id, &[], tree);
             }
+            ItemKind::ExternBlock(eb) => {
+                if let Some(slot) = self.local_mod_restores.last_mut()
+                    && slot.is_none()
+                {
+                    *slot = Some(self.sema.modules[self.mod_id].clone());
+                }
+                for eitem in &eb.items {
+                    match &eitem.kind {
+                        ItemKind::Fn(ef) => {
+                            let link_name =
+                                crate::rust::sema::resolve::attr_str(&eitem.attrs, "link_name")
+                                    .unwrap_or_else(|| ef.name.clone());
+                            let link_lib = crate::rust::sema::resolve::extract_link_lib(
+                                &item.attrs,
+                            )
+                            .or_else(|| crate::rust::sema::resolve::extract_link_lib(&eitem.attrs));
+                            let mut params = Vec::with_capacity(ef.params.len());
+                            for p in &ef.params {
+                                if let FnParam::Typed { ty, .. } = p {
+                                    params.push(self.sema.resolve_type(
+                                        ty,
+                                        self.mod_id,
+                                        self.self_ty,
+                                    )?);
+                                }
+                            }
+                            let ret = match &ef.ret {
+                                Some(rt) => {
+                                    self.sema.resolve_type(rt, self.mod_id, self.self_ty)?
+                                }
+                                None => TY_UNIT,
+                            };
+                            let eid = ExternFnId(self.sema.extern_fns.len() as u32);
+                            self.sema.extern_fns.push(crate::rust::sema::ExternFnSig {
+                                id: eid,
+                                name: ef.name.clone(),
+                                link_name,
+                                params,
+                                ret,
+                                is_variadic: ef.is_variadic,
+                                link_lib,
+                            });
+                            self.sema.modules[self.mod_id]
+                                .extern_fns
+                                .insert(ef.name.clone(), eid);
+                        }
+                        ItemKind::Static(es) => {
+                            let ty = self.sema.resolve_type(&es.ty, self.mod_id, self.self_ty)?;
+                            let link_name =
+                                crate::rust::sema::resolve::attr_str(&eitem.attrs, "link_name")
+                                    .unwrap_or_else(|| es.name.clone());
+                            let gid = GlobalId(self.sema.globals.len() as u32);
+                            self.sema.globals.push(HirGlobal {
+                                id: gid,
+                                name: es.name.clone(),
+                                link_name,
+                                ty,
+                                is_mut: es.is_mut,
+                                is_extern: true,
+                                is_exported: false,
+                                is_thread_local: crate::rust::sema::resolve::has_attr(
+                                    &eitem.attrs,
+                                    "thread_local",
+                                ),
+                                init: HirGlobalInit::Zero,
+                                file: self.file,
+                                span: es.span,
+                            });
+                            self.sema.modules[self.mod_id]
+                                .statics
+                                .insert(es.name.clone(), (gid, ty));
+                        }
+                        _ => {}
+                    }
+                }
+            }
             _ => {}
         }
         Ok(())

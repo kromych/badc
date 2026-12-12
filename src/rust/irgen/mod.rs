@@ -1635,7 +1635,8 @@ fn compute_reachability(hir: &HirProgram, test_mode: bool) -> (Vec<bool>, Vec<bo
             | HirExprKind::ByteStrLit(_)
             | HirExprKind::CStrLit(_)
             | HirExprKind::Local(_)
-            | HirExprKind::Continue { .. } => {}
+            | HirExprKind::Continue { .. }
+            | HirExprKind::NakedAsm(_) => {}
         }
     }
 

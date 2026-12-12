@@ -120,7 +120,8 @@ pub(crate) struct RpitFnSig {
     pub ret: TypeId,
 }
 
-const MAX_MONO_INSTANCES: usize = 32768;
+const MAX_MONO_INSTANCES: usize = 524_288;
+const MAX_MONO_DEPTH: usize = 128;
 
 impl Sema {
     pub(crate) fn push_subst(&mut self, env: SubstEnv) {
@@ -275,6 +276,9 @@ impl Sema {
             while let Some(m) = cur {
                 if let Some(&gid) = self.modules[m].generic_fns.get(name) {
                     return Some(gid);
+                }
+                if self.modules[m].fns.contains_key(name) {
+                    return None;
                 }
                 cur = self.modules[m].parent;
             }
@@ -462,7 +466,7 @@ impl Sema {
         if let Some(&existing) = self.mono_types.get(&cache_key) {
             return Ok(existing);
         }
-        if self.mono_types.len() >= MAX_MONO_INSTANCES {
+        if self.mono_types.len() >= MAX_MONO_INSTANCES || self.subst_stack.len() >= MAX_MONO_DEPTH {
             return Err(RustError::new(
                 Phase::Sema,
                 span,
@@ -492,7 +496,7 @@ impl Sema {
                     size: 0,
                     align: 1,
                 }));
-                self.mono_types.insert(cache_key, ty_id);
+                self.mono_types.insert(cache_key.clone(), ty_id);
                 self.mono_type_origin.insert(ty_id, (gid, mono_args));
 
                 self.push_subst(subst);
@@ -516,7 +520,11 @@ impl Sema {
                     Ok(())
                 })();
                 self.pop_subst();
-                res?;
+                if let Err(e) = res {
+                    self.mono_types.remove(&cache_key);
+                    self.mono_type_origin.remove(&ty_id);
+                    return Err(e);
+                }
 
                 let (fields, size, align) = self.types.layout_fields(&flist, tpl.repr);
                 if let TypeKind::Struct(st) = self.types.get_mut(ty_id) {
@@ -534,7 +542,7 @@ impl Sema {
                     size: 0,
                     align: 1,
                 }));
-                self.mono_types.insert(cache_key, ty_id);
+                self.mono_types.insert(cache_key.clone(), ty_id);
                 self.mono_type_origin.insert(ty_id, (gid, mono_args));
 
                 self.push_subst(subst);
@@ -547,7 +555,11 @@ impl Sema {
                     Ok(())
                 })();
                 self.pop_subst();
-                res?;
+                if let Err(e) = res {
+                    self.mono_types.remove(&cache_key);
+                    self.mono_type_origin.remove(&ty_id);
+                    return Err(e);
+                }
 
                 let (fields, size, align) = self.types.layout_union(&flist, tpl.repr);
                 if let TypeKind::Union(ut) = self.types.get_mut(ty_id) {
@@ -568,7 +580,7 @@ impl Sema {
                     size: 4,
                     align: 4,
                 }));
-                self.mono_types.insert(cache_key, ty_id);
+                self.mono_types.insert(cache_key.clone(), ty_id);
                 self.mono_type_origin.insert(ty_id, (gid, mono_args));
 
                 self.push_subst(subst);
@@ -610,7 +622,11 @@ impl Sema {
                     Ok(())
                 })();
                 self.pop_subst();
-                res?;
+                if let Err(e) = res {
+                    self.mono_types.remove(&cache_key);
+                    self.mono_type_origin.remove(&ty_id);
+                    return Err(e);
+                }
 
                 let lay = self.layout_enum(tpl.repr, &vlist);
                 if let TypeKind::Enum(et) = self.types.get_mut(ty_id) {
@@ -1548,7 +1564,7 @@ impl Sema {
         if let Some(&fid) = self.mono_fns.get(&cache_key) {
             return Ok(fid);
         }
-        if self.mono_fns.len() >= MAX_MONO_INSTANCES {
+        if self.mono_fns.len() >= MAX_MONO_INSTANCES || self.subst_stack.len() >= MAX_MONO_DEPTH {
             return Err(RustError::new(
                 Phase::Sema,
                 span,

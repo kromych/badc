@@ -13036,3 +13036,32 @@ pub fn main() u8 {
         127,
     );
 }
+
+#[test]
+fn a_comptime_float_compared_with_a_float_takes_its_type() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var r: u8 = 0;
+    const a: f32 = 16777216.0;
+    if (a == 16777217.0) r |= 1;
+    var b: f32 = 16777216.0;
+    _ = &b;
+    if (b == 16777217.0) r |= 2;
+    const c: f32 = 0.1;
+    if (c == 0.1) r |= 4;
+    var d: f32 = 0.1;
+    _ = &d;
+    if (d == 0.1) r |= 8;
+    const e: f32 = -(1 << 70);
+    if (e == -1.1805916e21 and !(e < -1.1805916e21)) r |= 16;
+    const f: f64 = 0.1;
+    const g: f32 = 0.1;
+    if (f != g) r |= 32;
+    if (c >= 0.1 and c <= 0.1) r |= 64;
+    return r;
+}
+"#,
+        127,
+    );
+}

@@ -2607,6 +2607,24 @@ impl Sema {
             return EvalFlow::Err;
         }
 
+        // A `comptime_float` compared with a fixed-width float coerces to
+        // its type, as Zig's `cmpNumeric`; other operands compare exactly.
+        let cmp = matches!(
+            op,
+            BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge
+        );
+        let fixed = |t: TypeId| matches!(self.types.get(t), TypeKind::Float { .. });
+        let (lt, rt) = (lv.ty, rv.ty);
+        for (v, other) in [(&mut lv, rt), (&mut rv, lt)] {
+            if cmp
+                && v.ty == TypeId::COMPTIME_FLOAT
+                && fixed(other)
+                && let ComptimeVal::Float(x) = v.val
+            {
+                *v = TypedComptime::new(other, ComptimeVal::Float(self.round_float(other, x)));
+            }
+        }
+
         // Equality / inequality (handles types, enums, tagged unions vs enum literals, optionals, ints, floats, bools, errors).
         if matches!(op, BinaryOp::Eq | BinaryOp::Ne) {
             let eq = self.comptime_eq(&lv, &rv);

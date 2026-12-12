@@ -50,14 +50,14 @@ Disassembly of section .text:
                	b.eq	<addr>
                	mov	x0, #0x9a               // =154
                	b	<addr>
-               	ldr	s1, [sp, #0x58]
-               	ldr	s2, [sp, #0x60]
-               	str	d1, [sp, #0x10]
-               	str	d2, [sp, #0x18]
-               	ldr	d1, [sp, #0x10]
-               	ldr	d2, [sp, #0x18]
-               	fadd	s0, s1, s2
-               	fcmp	s0, s3
+               	ldr	s2, [sp, #0x58]
+               	ldr	s0, [sp, #0x60]
+               	str	d2, [sp, #0x10]
+               	str	d0, [sp, #0x18]
+               	ldr	d2, [sp, #0x10]
+               	ldr	d0, [sp, #0x18]
+               	fadd	s1, s2, s0
+               	fcmp	s1, s3
                	b.eq	<addr>
                	mov	x0, #0x9c               // =156
                	b	<addr>

@@ -969,3 +969,310 @@ fn main() -> i32 {
         42,
     );
 }
+
+#[test]
+fn phase15_self_hosting_fixed_point_regressions() {
+    run_rust_both(
+        r#"
+use core::cell::Cell;
+use core::ffi::CStr;
+use core::fmt::Write as _;
+use core::ops::{Deref, DerefMut};
+use core::time::Duration;
+use std::format as my_format;
+use std::io::Read;
+
+// 1. Compact Rust enum layout.
+enum CompactEnum {
+    A(u8),
+    B(u16),
+    C(u8, u8),
+}
+
+// 2. Const struct `..base` update syntax with `fn` pointers.
+struct PassCfg {
+    tag: u32,
+    run: fn(u32) -> u32,
+}
+fn add_one(x: u32) -> u32 { x + 1 }
+fn add_ten(x: u32) -> u32 { x + 10 }
+const BASE_CFG: PassCfg = PassCfg { tag: 1, run: add_one };
+const DERIVED_CFG: PassCfg = PassCfg { tag: 2, ..BASE_CFG };
+const OVERRIDE_CFG: PassCfg = PassCfg { run: add_ten, ..BASE_CFG };
+
+// 3. Const-eval untyped-int tuple/array coercion and wide untyped left-shifts.
+#[derive(Clone, Copy)]
+enum MiniOp {
+    Reg(u8),
+    Fpr(u8),
+}
+impl MiniOp {
+    const fn key(self) -> [u8; 4] {
+        let (tag, a, b, c) = match self {
+            MiniOp::Reg(n) => (10, n, 0, 0),
+            MiniOp::Fpr(n) => (24, n, 0, 0),
+        };
+        [tag, a, b, c]
+    }
+}
+const FPR_KEY: [u8; 4] = MiniOp::Fpr(3).key();
+const fn wide_mask(exp_bits: u32, sig_bits: u32) -> u64 {
+    let inf = ((1 << exp_bits) - 1) << sig_bits;
+    let sign = 1 << (exp_bits + sig_bits);
+    (inf | sign) as u64
+}
+const F64_SIGN_INF: u64 = wide_mask(11, 52);
+
+// 4. `Box<T>` partial-move & pattern-move drop elaboration.
+struct DropSpy<'a> {
+    id: u32,
+    drops: &'a Cell<u32>,
+}
+impl<'a> Drop for DropSpy<'a> {
+    fn drop(&mut self) {
+        self.drops.set(self.drops.get() + 1);
+    }
+}
+enum NodeKind<'a> {
+    Leaf(DropSpy<'a>),
+    Pair { left: DropSpy<'a>, right: DropSpy<'a> },
+}
+struct Node<'a> {
+    kind: NodeKind<'a>,
+    meta: DropSpy<'a>,
+}
+fn extract_left<'a>(n: Box<Node<'a>>) -> DropSpy<'a> {
+    let NodeKind::Pair { left, right: _right } = n.kind else {
+        panic!("expected Pair");
+    };
+    left
+}
+fn extract_left_rest(n: Box<(NodeKind<'_>, String)>) -> u32 {
+    let NodeKind::Pair { left, .. } = n.0 else {
+        panic!("expected Pair");
+    };
+    left.id
+}
+fn make_node_box<'a>(drops: &'a Cell<u32>) -> Box<Node<'a>> {
+    Box::new(Node {
+        kind: NodeKind::Leaf(DropSpy { id: 77, drops }),
+        meta: DropSpy { id: 88, drops },
+    })
+}
+
+// 5. `Stamped<T>` (`Deref` vs `DerefMut` & `Index`/`IndexMut` place mutability).
+struct Stamped<T> {
+    items: Vec<T>,
+    stamp: Cell<u64>,
+    next_id: Cell<u64>,
+}
+impl<T> Stamped<T> {
+    fn new(items: Vec<T>) -> Self {
+        Self { items, stamp: Cell::new(0), next_id: Cell::new(1) }
+    }
+    fn stamp(&self) -> u64 {
+        let s = self.stamp.get();
+        if s == 0 {
+            let id = self.next_id.get();
+            self.next_id.set(id + 1);
+            self.stamp.set(id);
+            id
+        } else {
+            s
+        }
+    }
+}
+impl<T> Deref for Stamped<T> {
+    type Target = Vec<T>;
+    fn deref(&self) -> &Vec<T> { &self.items }
+}
+impl<T> DerefMut for Stamped<T> {
+    fn deref_mut(&mut self) -> &mut Vec<T> {
+        *self.stamp.get_mut() = 0;
+        &mut self.items
+    }
+}
+struct CellBox { v: u32 }
+impl CellBox {
+    fn get(&self) -> u32 { self.v }
+    fn bump(&mut self, d: u32) { self.v += d; }
+}
+struct Wrap { c: CellBox }
+struct Holder { list: Stamped<Wrap> }
+fn inspect_holder(h: &Holder) -> u32 {
+    let mut sum = h.list.len() as u32;
+    for w in h.list.iter() {
+        sum += w.c.get();
+    }
+    sum + h.list[0].c.get()
+}
+
+// 6. RFC 2229 ref closure capture in escaping `-> impl Iterator`.
+fn ref_capture_iter<'a>(xs: &'a [i32], bias: &'a i32) -> impl Iterator<Item = i32> + 'a {
+    xs.iter().map(move |x| *x + *bias)
+}
+
+// 7. Static promotion of `EnumInit` / `ArrayToSlice` const expressions.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tag { X(u8), Y }
+static STATIC_TAGS: &[Tag] = &[Tag::X(4), Tag::Y];
+
+fn main() -> i32 {
+    // 1. Compact enum size.
+    assert!(core::mem::size_of::<CompactEnum>() <= 4);
+
+    // 2. Aliased builtin macro + `Option::as_slice` + `Read::take` + `Lines::rev` + `Duration::as_secs_f64` + `CStr`.
+    let formatted = my_format!("v={}", 9);
+    assert_eq!(formatted, "v=9");
+    let mut sbuf = String::new();
+    let _ = core::write!(&mut sbuf, "ok");
+    assert_eq!(sbuf, "ok");
+    assert_eq!(Some(7u32).as_slice(), &[7u32]);
+    assert_eq!(None::<u32>.as_slice().len(), 0);
+    let mut rdr = (&b"abcdef"[..]).take(3);
+    let mut dst = [0u8; 4];
+    let nread = rdr.read(&mut dst).unwrap();
+    assert_eq!(nread, 3);
+    assert_eq!(&dst[..3], b"abc");
+    let rev_lines: Vec<&str> = "one\ntwo\nthree".lines().rev().collect();
+    assert_eq!(rev_lines, vec!["three", "two", "one"]);
+    let dur = Duration::from_millis(1500);
+    assert!((dur.as_secs_f64() - 1.5).abs() < 1e-9);
+    let cs = CStr::from_bytes_with_nul(b"hi\0").unwrap();
+    assert_eq!(cs.to_string_lossy().as_ref(), "hi");
+    assert_eq!(u128::from_str_radix("340282366920938463463374607431768211455", 10).unwrap(), u128::MAX);
+    assert_eq!(i128::from_str_radix("-170141183460469231731687303715884105728", 10).unwrap(), i128::MIN);
+    assert_eq!(i128::from_str_radix("170141183460469231731687303715884105727", 10).unwrap(), i128::MAX);
+
+    // 3. Const `..base` update + untyped-int const-eval coercion & wide shifts.
+    assert_eq!(DERIVED_CFG.tag, 2);
+    assert_eq!((DERIVED_CFG.run)(5), 6);
+    assert_eq!(OVERRIDE_CFG.tag, 1);
+    assert_eq!((OVERRIDE_CFG.run)(5), 15);
+    assert_eq!(FPR_KEY, [24, 3, 0, 0]);
+    assert_eq!(F64_SIGN_INF, 0xfff0_0000_0000_0000u64);
+
+    // 4. `Box<T>` partial-move, field overwrite, and `&(*make_box()).field` drop safety.
+    let drops = Cell::new(0u32);
+    {
+        let b = Box::new(Node {
+            kind: NodeKind::Pair {
+                left: DropSpy { id: 1, drops: &drops },
+                right: DropSpy { id: 2, drops: &drops },
+            },
+            meta: DropSpy { id: 3, drops: &drops },
+        });
+        let kept = extract_left(b);
+        assert_eq!(kept.id, 1);
+        assert_eq!(drops.get(), 2);
+    }
+    assert_eq!(drops.get(), 3);
+    {
+        let mut n = Node {
+            kind: NodeKind::Leaf(DropSpy { id: 10, drops: &drops }),
+            meta: DropSpy { id: 11, drops: &drops },
+        };
+        n.meta = DropSpy { id: 12, drops: &drops };
+        assert_eq!(drops.get(), 4);
+    }
+    assert_eq!(drops.get(), 6);
+    {
+        let mid = (&(*make_node_box(&drops)).meta).id;
+        assert_eq!(mid, 88);
+    }
+    assert_eq!(drops.get(), 8);
+    let rest_id = extract_left_rest(Box::new((
+        NodeKind::Pair {
+            left: DropSpy { id: 99, drops: &drops },
+            right: DropSpy { id: 100, drops: &drops },
+        },
+        String::from("rest_meta"),
+    )));
+    assert_eq!(rest_id, 99);
+
+    // 5. Temporary lifetime extension across `Slice` / `as_str` / `for`-loop scrutinee.
+    let orig = String::from("STR_OP");
+    let lower = &orig.to_ascii_lowercase()[..];
+    let _churn1 = String::from("XXXXXXXXXXXX");
+    let _churn2 = String::from("YYYYYYYYYYYY");
+    assert_eq!(lower, "str_op");
+    let base_v = vec![10i32, 20, 30];
+    let mut fsum = 0;
+    for x in &base_v.clone() {
+        fsum += *x;
+    }
+    assert_eq!(fsum, 60);
+
+    // 6. No-drop `.clone()` copy materialization on `Range` and `Chain`.
+    let r = 0usize..4;
+    assert!(r.clone().all(|x| x < 10));
+    assert_eq!(r.collect::<Vec<_>>(), vec![0, 1, 2, 3]);
+    let a = [1i32, 2];
+    let b = [3i32, 4];
+    let ch = a.iter().chain(b.iter());
+    assert!(ch.clone().all(|&x| x > 0));
+    assert_eq!(ch.copied().collect::<Vec<_>>(), vec![1, 2, 3, 4]);
+
+    // 7. `Stamped<T>` `Deref` vs `DerefMut` & `Index`/`IndexMut` place mutability.
+    let mut h = Holder {
+        list: Stamped::new(vec![Wrap { c: CellBox { v: 10 } }, Wrap { c: CellBox { v: 20 } }]),
+    };
+    let s0 = h.list.stamp();
+    assert_eq!(inspect_holder(&h), 42);
+    assert_eq!(h.list.len(), 2);
+    assert_eq!(h.list[0].c.get(), 10);
+    assert_eq!(h.list.stamp(), s0);
+    h.list[0] = Wrap { c: CellBox { v: 11 } };
+    let s1 = h.list.stamp();
+    assert_ne!(s1, s0);
+    h.list[0].c.v = 12;
+    let s2 = h.list.stamp();
+    assert_ne!(s2, s1);
+    {
+        let p = &mut h.list[0].c.v;
+        *p = 13;
+    }
+    let s3 = h.list.stamp();
+    assert_ne!(s3, s2);
+    h.list[0].c.bump(2);
+    let s4 = h.list.stamp();
+    assert_ne!(s4, s3);
+    assert_eq!(h.list[0].c.get(), 15);
+    assert_eq!(h.list.stamp(), s4);
+    h.list.push(Wrap { c: CellBox { v: 30 } });
+    let s5 = h.list.stamp();
+    assert_ne!(s5, s4);
+    for w in h.list.iter_mut() {
+        w.c.v += 1;
+    }
+    let s6 = h.list.stamp();
+    assert_ne!(s6, s5);
+
+    // 8. RFC 2229 ref capture + static promotion + match-guard let-chain with Drop.
+    let bias = 5;
+    let out: Vec<i32> = ref_capture_iter(&[1, 2, 3], &bias).collect();
+    assert_eq!(out, vec![6, 7, 8]);
+    assert!(STATIC_TAGS[0] == Tag::X(4) && STATIC_TAGS[1] == Tag::Y);
+    let opt = Some(String::from("guard"));
+    let matched = match opt {
+        Some(ref s) if let Some(first) = s.bytes().next() && first == b'g' => 1,
+        _ => 0,
+    };
+    assert_eq!(matched, 1);
+
+    // 9. Exact IEEE 754 `f64::from_str` / `f32::from_str` (0 ULP error).
+    let f1: f64 = "170141183460469231731687303715884105728.0".parse().unwrap();
+    let f2: f64 = "340282366920938463463374607431768211456.0".parse().unwrap();
+    assert_eq!(f1.to_bits(), 0x47e0_0000_0000_0000u64);
+    assert_eq!(f2.to_bits(), 0x47f0_0000_0000_0000u64);
+    assert_eq!("0.1".parse::<f64>().unwrap().to_bits(), 0x3fb9_9999_9999_999au64);
+    assert_eq!("3.1415927".parse::<f32>().unwrap().to_bits(), 0x4049_0fdbu32);
+    assert!(" 1.0".parse::<f64>().is_err());
+    assert!("0x1p0".parse::<f64>().is_err());
+
+    42
+}
+"#,
+        42,
+    );
+}

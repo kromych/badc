@@ -22,8 +22,8 @@ class EventEmitter {
 }
 
 class Uri {
-  constructor(scheme, fsPath, raw) {
-    Object.assign(this, { scheme, fsPath, raw });
+  constructor(scheme, fsPath, raw, query = "") {
+    Object.assign(this, { scheme, fsPath, path: fsPath, query, raw });
   }
   toString() {
     return this.raw;
@@ -32,8 +32,8 @@ class Uri {
     return new Uri("file", path.resolve(p), `file://${path.resolve(p)}`);
   }
   static parse(s) {
-    const i = s.indexOf(":");
-    return new Uri(s.slice(0, i), s.slice(i + 1), s);
+    const [rest, query = ""] = s.slice(s.indexOf(":") + 1).split("?");
+    return new Uri(s.slice(0, s.indexOf(":")), rest, s, query);
   }
 }
 

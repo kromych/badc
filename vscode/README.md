@@ -51,7 +51,8 @@ interpreter, as `badc --interp` does, and writes its output and exit status
 to the *badc Run* terminal. Ctrl+C there, or **badc: Stop Run**, stops it;
 `badc.runTimeoutSeconds` (20) stops it too. **badc: Run with Pointer
 Tracking** adds `--track-pointers`. Assembly does not run in the
-interpreter.
+interpreter. Runs have a worker thread of their own, so other requests
+do not wait for a program to end.
 
 Entry points: C's `main`, a Modula-2 program module, Hare's `export fn
 main`, C3's `fn ... main`, Zig's `fn main`, and a Fortran `PROGRAM`. A
@@ -63,6 +64,21 @@ AArch64, macOS AArch64, Windows x64 and ARM64) and `-O` or `-O0`
 request carries `badc.flags` (`-Wall`). Options that need the host
 filesystem are refused, except `-I`, `-iquote` and `-isystem` with a
 directory of the project.
+
+## Diagnostics
+
+A check request (as `-fsyntax-only` does: each unit through its front
+end, nothing emitted or run) reports the diagnostics of the active file's
+project in the Problems panel, each in its file. `badc.diagnostics.mode`
+says when: `onSave` (the default) when a file is opened or saved, also
+`onType` as the text changes, or `off`. A change of target or `-O`
+checks again, and a run's diagnostics are shown too. A diagnostic in a
+file outside the project, such as a bundled header, is shown on the
+first line of the active file, naming its file and line.
+
+The **Explain** quick fix on a badc diagnostic, and **badc: Explain
+Diagnostic** with a code or name, open its catalog entry as
+`badc --explain` prints it.
 
 ## Building
 
@@ -93,3 +109,6 @@ stands in for the VS Code API.
 * `project`: the files a request sends, entry points, `-O` handling.
 * `run`: requests in order with streamed output, the host's caps, timeouts
   and stops, and the Run command in the mock.
+* `diagnostics`: each file's diagnostics, an unsaved buffer's, a bundled
+  header's; on save, on type, off, and on a change of target; Explain;
+  Run's diagnostics.

@@ -1,13 +1,14 @@
 // Activation: the state the features share -- the module client, the
 // page's modules, and the target and optimization the status bar chooses
 // -- and each feature's registration.
+import * as diagnostics from "./diagnostics.mjs";
 import { isSupportedDocument } from "./languages.mjs";
 import * as runner from "./runner.mjs";
 import { loadSiteModules } from "./runtime.mjs";
 import { readSettings } from "./settings.mjs";
 import { BadcWasmClient } from "./wasmClient.mjs";
 
-const FEATURES = [runner];
+const FEATURES = [runner, diagnostics];
 
 function registerStatusBar(ctx) {
   const { vscode, session, site } = ctx;

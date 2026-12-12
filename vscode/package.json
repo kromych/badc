@@ -237,6 +237,11 @@
         "command": "badc.toggleOptimize",
         "title": "Toggle Optimization",
         "category": "badc"
+      },
+      {
+        "command": "badc.explainDiagnostic",
+        "title": "Explain Diagnostic",
+        "category": "badc"
       }
     ],
     "menus": {
@@ -319,6 +324,21 @@
           "type": "boolean",
           "default": true,
           "description": "Show lenses above each entry point."
+        },
+        "badc.diagnostics.mode": {
+          "type": "string",
+          "enum": [
+            "onSave",
+            "onType",
+            "off"
+          ],
+          "default": "onSave",
+          "enumDescriptions": [
+            "When a file is opened or saved.",
+            "Also as the text changes.",
+            "Never; a run's diagnostics are not shown either."
+          ],
+          "description": "When check requests report the project's diagnostics in the Problems panel."
         }
       }
     }

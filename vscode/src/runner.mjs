@@ -1,9 +1,11 @@
 // Run: the active file's project runs in the playground's interpreter, its
 // output in the "badc Run" terminal; CodeLens offers it above each entry
-// point.
+// point. Runs have a worker of their own, so a stop ends the program and
+// other requests do not wait for it.
 import path from "node:path";
 import { DOCUMENT_SELECTOR, findEntryPoints, isSupportedDocument, languageOf, supports } from "./languages.mjs";
 import { prepareRequest, readSettings } from "./settings.mjs";
+import { BadcWasmClient } from "./wasmClient.mjs";
 
 const ANSI = { reset: "\x1b[0m", bold: "\x1b[1m", dim: "\x1b[2m", red: "\x1b[31m", green: "\x1b[32m", yellow: "\x1b[33m", cyan: "\x1b[36m" };
 
@@ -69,6 +71,7 @@ export class BadcRunner {
     this.ctx = ctx;
     this.vscode = ctx.vscode;
     this.running = false;
+    this.client = new BadcWasmClient({ extensionRoot: ctx.context.extensionPath });
     this.terminal = new RunTerminal(ctx.vscode, () => this.stop("interrupted"));
   }
 
@@ -96,7 +99,7 @@ export class BadcRunner {
     await vscode.commands.executeCommand("setContext", "badc.isRunning", true);
     let atLineStart = true;
     try {
-      const { meta } = await this.ctx.client.run({
+      const { meta } = await this.client.run({
         mode: "run",
         target: req.target,
         flags: req.flags,
@@ -135,11 +138,12 @@ export class BadcRunner {
   }
 
   stop(reason = "stopped") {
-    return this.ctx.client.cancelActive(reason);
+    return this.client.cancelActive(reason);
   }
 
   dispose() {
     this.terminal.dispose();
+    return this.client.dispose();
   }
 }
 

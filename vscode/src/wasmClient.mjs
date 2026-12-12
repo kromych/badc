@@ -1,13 +1,25 @@
 // The playground's worker.js in Node worker threads: one thread serves
 // requests in order; a request's timeout or a stop ends the thread, and
-// the next request starts another from the compiled module.
+// the next request starts another from the compiled module, which the
+// clients share.
 import { readFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import { importRuntime, sitePath } from "./runtime.mjs";
 import { HOST_LIMITS } from "./settings.mjs";
 
+const compiled = new Map();
+
+export function compiledModule(extRoot) {
+  const file = sitePath("badc_playground.wasm", extRoot);
+  if (!compiled.has(file)) {
+    const pending = readFile(file).then((b) => WebAssembly.compile(b));
+    compiled.set(file, pending.catch((err) => (compiled.delete(file), Promise.reject(err))));
+  }
+  return compiled.get(file);
+}
+
 // A worker thread that has loaded the module: resolves to { thread, version }.
-export async function spawnWorker(extRoot, compiledModule) {
+export async function spawnWorker(extRoot, module) {
   const { startSiteWorker } = await importRuntime("worker_thread.mjs", extRoot);
   const thread = startSiteWorker(pathToFileURL(sitePath("worker.js", extRoot)).href);
   return await new Promise((resolve, reject) => {
@@ -18,7 +30,7 @@ export async function spawnWorker(extRoot, compiledModule) {
     const onExit = (code) => fail(new Error(`the worker exited during its start (code ${code})`));
     const onMessage = (msg) => {
       if (msg?.type === "loaded") {
-        thread.postMessage({ type: "init", module: compiledModule, limits: HOST_LIMITS });
+        thread.postMessage({ type: "init", module, limits: HOST_LIMITS });
       } else if (msg?.type === "ready") {
         thread.off("message", onMessage).off("error", fail).off("exit", onExit);
         resolve({ thread, version: msg.version });
@@ -33,7 +45,6 @@ export async function spawnWorker(extRoot, compiledModule) {
 export class BadcWasmClient {
   constructor({ extensionRoot }) {
     this.extensionRoot = extensionRoot;
-    this.modulePromise = null;
     this.worker = null;
     this.workerPromise = null;
     this.version = null;
@@ -43,13 +54,6 @@ export class BadcWasmClient {
     this.disposed = false;
     // Advanced by a cancel and a dispose: a thread started before is ended.
     this.generation = 0;
-  }
-
-  compiledModule() {
-    this.modulePromise ??= readFile(sitePath("badc_playground.wasm", this.extensionRoot)).then((b) =>
-      WebAssembly.compile(b)
-    );
-    return this.modulePromise;
   }
 
   #runWorker() {
@@ -65,7 +69,7 @@ export class BadcWasmClient {
   }
 
   async #startWorker(generation) {
-    const { thread, version } = await spawnWorker(this.extensionRoot, await this.compiledModule());
+    const { thread, version } = await spawnWorker(this.extensionRoot, await compiledModule(this.extensionRoot));
     if (generation !== this.generation) {
       await thread.terminate().catch(() => {});
       throw new Error(this.disposed ? "the badc client is disposed" : "stopped");

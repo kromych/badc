@@ -13525,3 +13525,34 @@ fn a_c_calling_convention_takes_only_extern_types() {
         7,
     );
 }
+
+/// The bundled std's `meta.eql` compares slices by pointer and length and
+/// error unions by payload or error, `expectEqualDeep` compares what they
+/// hold, and `parseUnsigned` takes no sign, as Zig's std does.
+#[test]
+fn the_bundled_std_compares_and_parses_as_zig_does() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+const E = error{ A, B };
+pub fn main() u8 {
+    const s: []const u8 = "ab";
+    var buf = [_]u8{ 'a', 'b' };
+    const t: []const u8 = &buf;
+    var n: u8 = 0;
+    if (std.meta.eql(s, s) and !std.meta.eql(s, t)) n |= 1;
+    const x: E!u8 = error.A;
+    if (std.meta.eql(x, @as(E!u8, error.A)) and !std.meta.eql(x, @as(E!u8, error.B))) n |= 2;
+    if (std.testing.expectEqualDeep(s, t)) |_| n |= 4 else |_| {}
+    if (std.fmt.parseUnsigned(u8, "-10", 10)) |_| {} else |e| {
+        if (e == error.InvalidCharacter) n |= 8;
+    }
+    if (std.fmt.parseInt(u8, "-0", 10) catch 1 == 0) n |= 16;
+    if (std.fmt.parseInt(i200, "-803469022129495137770981046170581301261101496891396417650688", 10) catch 0 == -(1 << 199)) n |= 32;
+    if (std.fmt.parseInt(u8, "_1", 10)) |_| {} else |_| n |= 64;
+    return n;
+}
+"#,
+        127,
+    );
+}

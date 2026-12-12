@@ -2569,39 +2569,48 @@ pub const meta = struct {
         const T = @TypeOf(a);
         switch (@typeInfo(T)) {
             .@"struct" => |info| {
+                if (info.layout == .@"packed") return a == b;
                 inline for (info.field_names) |name| {
                     if (!eql(@field(a, name), @field(b, name))) return false;
                 }
                 return true;
             },
-            .array => |info| {
-                var i: usize = 0;
-                while (i < info.len) : (i += 1) {
-                    if (!eql(a[i], b[i])) return false;
+            .error_union => {
+                if (a) |a_p| {
+                    if (b) |b_p| return eql(a_p, b_p) else |_| return false;
+                } else |a_e| {
+                    if (b) |_| return false else |b_e| return a_e == b_e;
+                }
+            },
+            .@"union" => |info| {
+                if (info.layout == .@"packed") return a == b;
+                const UnionTag = info.tag_type orelse
+                    @compileError("cannot compare untagged union type " ++ @typeName(T));
+                const tag_a: UnionTag = a;
+                const tag_b: UnionTag = b;
+                if (tag_a != tag_b) return false;
+                return switch (a) {
+                    inline else => |val, tag| return eql(val, @field(b, @tagName(tag))),
+                };
+            },
+            .array => {
+                for (a, b) |x, y| {
+                    if (!eql(x, y)) return false;
                 }
                 return true;
             },
-            .optional => {
-                if (a == null and b == null) return true;
-                if (a == null or b == null) return false;
-                return eql(a.?, b.?);
-            },
-            .@"union" => |info| {
-                if (info.tag_type) |_| {
-                    const ta = activeTag(a);
-                    const tb = activeTag(b);
-                    if (ta != tb) return false;
-                    inline for (info.field_names, info.field_types) |name, FT| {
-                        if (ta == @field(Tag(T), name)) {
-                            if (FT == void) return true;
-                            return eql(@field(a, name), @field(b, name));
-                        }
-                    }
-                    return true;
-                }
-                return false;
-            },
             .vector => return @reduce(.And, a == b),
+            .pointer => |info| {
+                return switch (info.size) {
+                    .one, .many, .c => a == b,
+                    .slice => a.ptr == b.ptr and a.len == b.len,
+                };
+            },
+            .optional => {
+                const some_a = a orelse return b == null;
+                const some_b = b orelse return false;
+                return eql(some_a, some_b);
+            },
             else => return a == b,
         }
     }
@@ -2641,70 +2650,64 @@ pub const fmt = struct {
         return v;
     }
 
-    pub fn parseInt(comptime T: type, buf: []const u8, base_in: u8) ParseIntError!T {
+    pub fn parseInt(comptime T: type, buf: []const u8, base: u8) ParseIntError!T {
         if (buf.len == 0) return error.InvalidCharacter;
-        var i: usize = 0;
-        var neg = false;
-        if (buf[0] == '-') {
-            neg = true;
-            i = 1;
-        } else if (buf[0] == '+') {
-            i = 1;
-        }
-        if (i >= buf.len) return error.InvalidCharacter;
-        var base: u8 = base_in;
+        if (buf[0] == '+') return parseIntWithSign(T, buf[1..], base, .pos);
+        if (buf[0] == '-') return parseIntWithSign(T, buf[1..], base, .neg);
+        return parseIntWithSign(T, buf, base, .pos);
+    }
+
+    fn parseIntWithSign(comptime Result: type, buf: []const u8, base: u8, comptime sign: enum { pos, neg }) ParseIntError!Result {
+        if (buf.len == 0) return error.InvalidCharacter;
+        var buf_base = base;
+        var buf_start = buf;
         if (base == 0) {
-            base = 10;
-            if (i + 2 <= buf.len and buf[i] == '0') {
-                if (buf[i + 1] == 'x' or buf[i + 1] == 'X') {
-                    base = 16;
-                    i += 2;
-                } else if (buf[i + 1] == 'b' or buf[i + 1] == 'B') {
-                    base = 2;
-                    i += 2;
-                } else if (buf[i + 1] == 'o' or buf[i + 1] == 'O') {
-                    base = 8;
-                    i += 2;
+            buf_base = 10;
+            if (buf.len > 2 and buf[0] == '0') {
+                switch (ascii.toLower(buf[1])) {
+                    'b' => {
+                        buf_base = 2;
+                        buf_start = buf[2..];
+                    },
+                    'o' => {
+                        buf_base = 8;
+                        buf_start = buf[2..];
+                    },
+                    'x' => {
+                        buf_base = 16;
+                        buf_start = buf[2..];
+                    },
+                    else => {},
                 }
             }
         }
-        if (i >= buf.len) return error.InvalidCharacter;
-        var acc: u128 = 0;
-        var any = false;
-        const info = @typeInfo(T).int;
-        const max_pos: u128 = if (info.signedness == .signed)
-            (@as(u128, 1) << @intCast(info.bits - 1)) - 1
-        else if (info.bits == 128)
-            0xffffffffffffffffffffffffffffffff
-        else
-            (@as(u128, 1) << @intCast(info.bits)) - 1;
-        const max_neg: u128 = if (info.signedness == .signed)
-            @as(u128, 1) << @intCast(info.bits - 1)
-        else
-            0;
-        const limit: u128 = if (neg) max_neg else max_pos;
-        if (neg and info.signedness == .unsigned) return error.Overflow;
-        while (i < buf.len) : (i += 1) {
-            if (buf[i] == '_') continue;
-            const d = try charToDigit(buf[i], base);
-            any = true;
-            const next = acc * @as(u128, base) + @as(u128, d);
-            if (next < acc or next > limit) return error.Overflow;
-            acc = next;
-        }
-        if (!any) return error.InvalidCharacter;
-        if (neg) {
-            if (info.bits == 128) {
-                if (acc == max_neg) return @bitCast(acc);
+        const add = switch (sign) {
+            .pos => math.add,
+            .neg => math.sub,
+        };
+        const info = @typeInfo(Result);
+        const Accumulate = @Int(info.int.signedness, @max(8, info.int.bits));
+        var accumulate: Accumulate = 0;
+        if (buf_start[0] == '_' or buf_start[buf_start.len - 1] == '_') return error.InvalidCharacter;
+        for (buf_start) |ch| {
+            if (ch == '_') continue;
+            const digit = try charToDigit(ch, buf_base);
+            if (accumulate != 0) {
+                accumulate = try math.mul(Accumulate, accumulate, math.cast(Accumulate, buf_base) orelse return error.Overflow);
+            } else if (sign == .neg) {
+                accumulate = math.cast(Accumulate, -@as(i8, @intCast(digit))) orelse return error.Overflow;
+                continue;
             }
-            const signed_val: i128 = -@as(i128, @intCast(acc));
-            return @intCast(signed_val);
+            accumulate = try add(Accumulate, accumulate, math.cast(Accumulate, digit) orelse return error.Overflow);
         }
-        return @intCast(acc);
+        return if (Result == Accumulate)
+            accumulate
+        else
+            math.cast(Result, accumulate) orelse return error.Overflow;
     }
 
     pub fn parseUnsigned(comptime T: type, buf: []const u8, base: u8) ParseIntError!T {
-        return parseInt(T, buf, base);
+        return parseIntWithSign(T, buf, base, .pos);
     }
 
     pub fn parseFloat(comptime T: type, s: []const u8) ParseFloatError!T {
@@ -3248,8 +3251,55 @@ pub const testing = struct {
         if (!meta.eql(exp, act)) return error.TestExpectedEqual;
     }
 
-    pub inline fn expectEqualDeep(expected: anytype, actual: anytype) !void {
-        return expectEqual(expected, actual);
+    pub inline fn expectEqualDeep(expected: anytype, actual: anytype) error{TestExpectedEqual}!void {
+        const T = @TypeOf(expected, actual);
+        return expectEqualDeepInner(T, expected, actual);
+    }
+
+    fn expectEqualDeepInner(comptime T: type, expected: T, actual: T) error{TestExpectedEqual}!void {
+        switch (@typeInfo(T)) {
+            .noreturn, .@"opaque", .frame, .@"anyframe" => @compileError("value of type " ++ @typeName(T) ++ " encountered"),
+            .undefined, .null, .void => return,
+            .pointer => |pointer| switch (pointer.size) {
+                .c, .many => if (actual != expected) return error.TestExpectedEqual,
+                .one => switch (@typeInfo(pointer.child)) {
+                    .@"fn", .@"opaque" => if (actual != expected) return error.TestExpectedEqual,
+                    else => try expectEqualDeep(expected.*, actual.*),
+                },
+                .slice => {
+                    if (expected.len != actual.len) return error.TestExpectedEqual;
+                    for (expected, actual) |e, a| try expectEqualDeep(e, a);
+                },
+            },
+            .array => for (expected, actual) |e, a| try expectEqualDeep(e, a),
+            .vector => |info| inline for (0..info.len) |i| try expectEqualDeep(expected[i], actual[i]),
+            .@"struct" => |info| inline for (info.field_names) |name| {
+                try expectEqualDeep(@field(expected, name), @field(actual, name));
+            },
+            .@"union" => |info| {
+                if (info.tag_type == null) {
+                    @compileError("Unable to compare untagged union values for type " ++ @typeName(T));
+                }
+                const Tag = meta.Tag(T);
+                try expectEqual(@as(Tag, expected), @as(Tag, actual));
+                switch (expected) {
+                    inline else => |val, tag| try expectEqualDeep(val, @field(actual, @tagName(tag))),
+                }
+            },
+            .optional => {
+                if (expected) |e| {
+                    if (actual) |a| try expectEqualDeep(e, a) else return error.TestExpectedEqual;
+                } else if (actual != null) return error.TestExpectedEqual;
+            },
+            .error_union => {
+                if (expected) |e| {
+                    if (actual) |a| try expectEqualDeep(e, a) else |_| return error.TestExpectedEqual;
+                } else |e| {
+                    if (actual) |_| return error.TestExpectedEqual else |a| try expectEqualDeep(e, a);
+                }
+            },
+            else => if (actual != expected) return error.TestExpectedEqual,
+        }
     }
 
     pub fn expectEqualSlices(comptime T: type, expected: []const T, actual: []const T) !void {

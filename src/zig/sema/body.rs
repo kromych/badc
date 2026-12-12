@@ -9752,8 +9752,22 @@ impl<'a> FnAnalyzer<'a> {
             self.scopes[sidx].break_ty = Some(bty);
             Box::new(self.coerce_hir(h, bty))
         });
+        let mut defers = Vec::new();
+        self.emit_defers_from(sidx, &mut defers);
         let mut stmts = Vec::new();
-        self.emit_defers_from(sidx, &mut stmts);
+        // The operand is evaluated before the defers the `break` runs.
+        let val = match val {
+            Some(v)
+                if !defers.is_empty()
+                    && constant_of(&v).is_none()
+                    && !self.sema.comptime_only(v.ty) =>
+            {
+                let by_ref = self.scopes[sidx].break_ref;
+                Some(Box::new(self.evaluate_first(*v, by_ref, &mut stmts)))
+            }
+            v => v,
+        };
+        stmts.append(&mut defers);
         let brk = HirExpr {
             kind: HirExprKind::Break {
                 label: lid,
@@ -9777,6 +9791,43 @@ impl<'a> FnAnalyzer<'a> {
                 ty: TypeId::NORETURN,
                 span,
             }
+        }
+    }
+
+    /// `e` evaluated into a temporary ahead of `out`: the temporary, or the
+    /// place it points to when `by_ref`.
+    fn evaluate_first(&mut self, e: HirExpr, by_ref: bool, out: &mut Vec<HirStmt>) -> HirExpr {
+        let (ty, span) = (e.ty, e.span);
+        let (init, held_ty) = match by_ref {
+            true => {
+                let pty = self.sema.types.intern_one_ptr(ty, false);
+                let addr = HirExpr {
+                    kind: HirExprKind::AddrOf(Box::new(e)),
+                    ty: pty,
+                    span,
+                };
+                (addr, pty)
+            }
+            false => (e, ty),
+        };
+        let local = self.alloc_local(String::from("__break"), held_ty, false, None, span);
+        out.push(HirStmt::InitLocal {
+            local,
+            value: Some(init),
+            span,
+        });
+        let held = HirExpr {
+            kind: HirExprKind::Local(local),
+            ty: held_ty,
+            span,
+        };
+        match by_ref {
+            true => HirExpr {
+                kind: HirExprKind::Deref(Box::new(held)),
+                ty,
+                span,
+            },
+            false => held,
         }
     }
 

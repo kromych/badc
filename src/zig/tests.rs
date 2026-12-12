@@ -12189,3 +12189,62 @@ fn equality_rejects_a_type_that_is_not_self_comparable() {
         assert!(errs.iter().any(|e| hit(&e.message)), "{decl}: {errs:?}");
     }
 }
+
+#[test]
+fn a_break_operand_is_evaluated_before_the_defers_it_runs() {
+    run_zig_both(
+        r#"
+var open: bool = false;
+var log: u32 = 0;
+fn stat() !u32 {
+    if (!open) return error.BadFd;
+    return 5;
+}
+fn note(d: u32) void {
+    log = log * 10 + d;
+}
+fn closes() !u32 {
+    const v = blk: {
+        open = true;
+        defer open = false;
+        break :blk try stat();
+    };
+    return v;
+}
+fn reads() u32 {
+    var x: u32 = 4;
+    const v = blk: {
+        defer x += 1;
+        break :blk x;
+    };
+    return v * 10 + x;
+}
+fn nested(n: u32) u32 {
+    var hold: u32 = 0;
+    const v = outer: {
+        defer hold += 100;
+        {
+            hold = 7;
+            defer hold = 0;
+            if (n > 0) break :outer hold + n;
+        }
+        break :outer 0;
+    };
+    return v + hold;
+}
+pub fn main() u8 {
+    var r: u32 = 0;
+    if ((closes() catch 0) == 5) r |= 1;
+    if (reads() == 45) r |= 2;
+    blk: {
+        defer note(2);
+        break :blk note(1);
+    }
+    if (log == 12) r |= 4;
+    if (nested(3) == 110) r |= 8;
+    return @intCast(r);
+}
+"#,
+        15,
+    );
+}

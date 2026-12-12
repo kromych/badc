@@ -75,6 +75,32 @@ request carries `badc.flags` (`-Wall`). Options that need the host
 filesystem are refused, except `-I`, `-iquote` and `-isystem` with a
 directory of the project.
 
+## Debug
+
+The `badc` debugger runs the project in badc's interpreter under the
+playground's debugger, in a worker thread of its own. F5 needs no
+`launch.json`: it debugs the active file's project for the status bar's
+target and `-O`, as does **badc: Debug** (the editor's context menu, the
+lens above an entry point); **badc: Debug with Pointer Tracking** adds
+`--track-pointers`, which stops the program at a heap access out of
+bounds or after a free, or a bad `free`, its stack intact. An unsaved buffer is debugged as
+it is.
+
+A `launch.json` entry of type `badc` takes `program` (`${file}`), `files`,
+`cwd`, `target`, `flags`, `args`, `stopOnEntry`, `trackPointers`,
+`projectScope` and `includePaths`; what it leaves out comes from the
+settings. Breakpoints go on the lines the debugger can stop on (VS Code
+shows them); one on a line without code moves to the next line with
+code. Stepping, the stack, parameters, locals and globals with structs,
+arrays and pointers expanded on demand, and the program's output in the
+Debug Console are as the page has them. Hover and watch expressions are
+a name (`x`, a module's `M.x` or `m::x`) followed by members, elements
+and `*` and `&`: `p->next->val`, `arr[1]`, `*p`, `&x`. Memory is not
+readable through the adapter.
+
+`node vscode/src/dapServer.mjs` serves the same adapter to any DAP client
+on stdin and stdout.
+
 ## Diagnostics
 
 A check request (as `-fsyntax-only` does: each unit through its front
@@ -138,6 +164,12 @@ stands in for the VS Code API.
 * `views`: line maps; highlighting from source to assembly and back
   across two files; refresh on edit, save and target; the preprocessed
   view's language and the languages that have one.
+* `debug`: through the stdio framing: C breakpoints, the stack,
+  variables, evaluation and stepping; stepping across files; a use after
+  free under `--track-pointers`; Modula-2, C3, Zig, Fortran and Hare
+  sessions; pausing a loop; program arguments; a compile error; the
+  server as a process; and F5, the commands, the lens and the inline
+  adapter on an unsaved buffer in the mock.
 * `diagnostics`: each file's diagnostics, an unsaved buffer's, a bundled
   header's; on save, on type, off, and on a change of target; Explain;
   Run's diagnostics.

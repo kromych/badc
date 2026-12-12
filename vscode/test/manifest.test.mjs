@@ -83,7 +83,14 @@ function scanLine(grammar, line) {
 }
 
 // The request each command that a menu or key offers per language sends.
-const COMMAND_MODES = { "badc.runFile": "run", "badc.showAsm": "asm", "badc.showSsa": "ssa", "badc.showPreprocessed": "pp" };
+const COMMAND_MODES = {
+  "badc.runFile": "run",
+  "badc.debugFile": "debug",
+  "badc.debugWithTrackPointers": "debug",
+  "badc.showAsm": "asm",
+  "badc.showSsa": "ssa",
+  "badc.showPreprocessed": "pp",
+};
 
 const scopeOf = (grammar, line, text) => scanLine(grammar, line).find(([t]) => t === text)?.[1] || "";
 

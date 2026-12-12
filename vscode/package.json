@@ -225,6 +225,136 @@
         }
       }
     ],
+    "breakpoints": [
+      {
+        "language": "c"
+      },
+      {
+        "language": "badc-modula2"
+      },
+      {
+        "language": "badc-hare"
+      },
+      {
+        "language": "badc-c3"
+      },
+      {
+        "language": "badc-zig"
+      },
+      {
+        "language": "badc-fortran"
+      },
+      {
+        "language": "badc-fortran-fixed"
+      }
+    ],
+    "debuggers": [
+      {
+        "type": "badc",
+        "label": "badc",
+        "languages": [
+          "c",
+          "badc-modula2",
+          "badc-hare",
+          "badc-c3",
+          "badc-zig",
+          "badc-fortran",
+          "badc-fortran-fixed"
+        ],
+        "configurationAttributes": {
+          "launch": {
+            "properties": {
+              "program": {
+                "type": "string",
+                "description": "The source file whose project runs; its directory's sources come with it.",
+                "default": "${file}"
+              },
+              "files": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "The files to compile with the program, relative to its directory, in place of its directory's sources."
+              },
+              "cwd": {
+                "type": "string",
+                "description": "The workspace directory: ${workspaceFolder} and the workspace project scope are relative to it.",
+                "default": "${workspaceFolder}"
+              },
+              "target": {
+                "type": "string",
+                "enum": [
+                  "linux-x64",
+                  "linux-aarch64",
+                  "macos-aarch64",
+                  "windows-x64",
+                  "windows-arm64"
+                ],
+                "description": "The target the program is compiled for; the status bar's when absent."
+              },
+              "flags": {
+                "type": "string",
+                "description": "badc options, as on the command line; badc.flags and the status bar's -O or -O0 when absent."
+              },
+              "args": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "default": [],
+                "description": "The program's arguments."
+              },
+              "stopOnEntry": {
+                "type": "boolean",
+                "default": false,
+                "description": "Stop on the first line of the program."
+              },
+              "trackPointers": {
+                "type": "boolean",
+                "default": false,
+                "description": "Run with --track-pointers: a use after free or an access out of bounds stops the program."
+              },
+              "projectScope": {
+                "type": "string",
+                "enum": [
+                  "directory",
+                  "singleFile",
+                  "workspace"
+                ],
+                "description": "The files sent with the program, as badc.projectScope; badc.projectScope when absent."
+              },
+              "includePaths": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Include directories, as badc.includePaths; badc.includePaths when absent."
+              }
+            }
+          }
+        },
+        "initialConfigurations": [
+          {
+            "type": "badc",
+            "request": "launch",
+            "name": "badc: Debug",
+            "program": "${file}"
+          }
+        ],
+        "configurationSnippets": [
+          {
+            "label": "badc: Debug",
+            "description": "Debug the active file's project in badc's interpreter.",
+            "body": {
+              "type": "badc",
+              "request": "launch",
+              "name": "badc: Debug",
+              "program": "^\"\\${file}\""
+            }
+          }
+        ]
+      }
+    ],
     "commands": [
       {
         "command": "badc.runFile",
@@ -274,6 +404,17 @@
         "command": "badc.showPreprocessed",
         "title": "Show Preprocessed",
         "category": "badc"
+      },
+      {
+        "command": "badc.debugFile",
+        "title": "Debug",
+        "category": "badc",
+        "icon": "$(debug-alt)"
+      },
+      {
+        "command": "badc.debugWithTrackPointers",
+        "title": "Debug with Pointer Tracking",
+        "category": "badc"
       }
     ],
     "menus": {
@@ -290,6 +431,11 @@
         }
       ],
       "editor/context": [
+        {
+          "command": "badc.debugFile",
+          "when": "editorLangId =~ /^(c|badc-(modula2|hare|c3|zig|fortran|fortran-fixed))$/",
+          "group": "badc@0"
+        },
         {
           "command": "badc.showAsm",
           "when": "editorLangId =~ /^(c|badc-(modula2|hare|c3|zig|fortran|fortran-fixed|asm))$/",
@@ -318,6 +464,14 @@
         {
           "command": "badc.showPreprocessed",
           "when": "editorLangId =~ /^(c|badc-(fortran|fortran-fixed|asm))$/"
+        },
+        {
+          "command": "badc.debugFile",
+          "when": "editorLangId =~ /^(c|badc-(modula2|hare|c3|zig|fortran|fortran-fixed))$/"
+        },
+        {
+          "command": "badc.debugWithTrackPointers",
+          "when": "editorLangId =~ /^(c|badc-(modula2|hare|c3|zig|fortran|fortran-fixed))$/"
         }
       ]
     },
@@ -425,6 +579,7 @@
     "onLanguage:badc-zig",
     "onLanguage:badc-fortran",
     "onLanguage:badc-fortran-fixed",
-    "onLanguage:badc-asm"
+    "onLanguage:badc-asm",
+    "onDebugResolve:badc"
   ]
 }

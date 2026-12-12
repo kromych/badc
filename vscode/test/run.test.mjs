@@ -138,7 +138,7 @@ await client.dispose();`
       assert.match(mock.messages.at(-1), /assembly does not run/);
       const doc = await mock.vscode.workspace.openTextDocument(mock.vscode.Uri.file(path.join(dir, "prog.f")));
       const lenses = mock.providers.get("codeLens").provideCodeLenses(doc);
-      assert.deepEqual(lenses.map((l) => [l.range.start.line, l.command.command]), [[1, "badc.runFile"]]);
+      assert.deepEqual(lenses.map((l) => [l.range.start.line, l.command.command]), [[1, "badc.runFile"], [1, "badc.debugFile"]]);
       mock.values["codeLens.enable"] = false;
       assert.deepEqual(mock.providers.get("codeLens").provideCodeLenses(doc), []);
     },

@@ -1,7 +1,7 @@
-// The playground's worker.js in Node worker threads: one thread serves
-// requests in order; a request's timeout or a stop ends the thread, and
-// the next request starts another from the compiled module, which the
-// clients share.
+// The playground's worker.js in Node worker threads, all started from one
+// compiled module. A client's thread serves requests in order; a request's
+// timeout or a stop ends the thread, and the next request starts another.
+// A debug session has a thread of its own.
 import { readFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import { importRuntime, sitePath } from "./runtime.mjs";
@@ -166,5 +166,81 @@ export class BadcWasmClient {
     this.queue = [];
     await this.worker?.terminate().catch(() => {});
     this.worker = null;
+  }
+}
+
+// A debug session's worker thread: `compile` answers with the module's
+// `ready` (or failure), `send` an operation whose answer is an event,
+// `request` one whose answer is a reply; output goes to `onStream`, the
+// events of a running program to `onEvent`.
+export class DebugWorker {
+  static async start(extRoot) {
+    const { thread } = await spawnWorker(extRoot, await compiledModule(extRoot));
+    return new DebugWorker(thread);
+  }
+
+  constructor(thread) {
+    this.thread = thread;
+    this.replies = new Map();
+    this.seq = 1;
+    this.waiting = null;
+    this.onEvent = null;
+    this.onStream = null;
+    this.disposed = false;
+    thread.on("message", (msg) => this.#message(msg));
+    thread.on("error", (err) => this.#fail(err));
+    thread.on("exit", (code) => this.#fail(new Error(`the debug worker exited (code ${code})`)));
+  }
+
+  #message(msg) {
+    if (msg?.type === "debug_stream") {
+      this.onStream?.(msg.fd, msg.text);
+    } else if (msg?.type === "debug_reply") {
+      this.replies.get(msg.meta?.seq)?.resolve(msg.data);
+      this.replies.delete(msg.meta?.seq);
+    } else if (msg?.type === "debug_event") {
+      const waiting = this.waiting;
+      this.waiting = null;
+      if (waiting) waiting(msg.data);
+      else this.onEvent?.(msg.data);
+    }
+  }
+
+  #fail(err) {
+    if (this.disposed) return;
+    this.disposed = true;
+    for (const r of this.replies.values()) r.reject(err);
+    this.replies.clear();
+    const event = { ok: false, status: "error", error: err.message };
+    if (this.waiting) this.waiting(event);
+    else this.onEvent?.(event);
+  }
+
+  compile({ target, flags, files }) {
+    return new Promise((resolve) => {
+      this.waiting = resolve;
+      this.thread.postMessage({ type: "debug_start", sessionId: 1, target, flags, files });
+    });
+  }
+
+  send(op, extra = {}) {
+    if (!this.disposed) this.thread.postMessage({ type: "debug_cmd", sessionId: 1, op, ...extra });
+  }
+
+  request(op, extra = {}) {
+    if (this.disposed) return Promise.reject(new Error("the debug session ended"));
+    return new Promise((resolve, reject) => {
+      const seq = this.seq++;
+      this.replies.set(seq, { resolve, reject });
+      this.thread.postMessage({ type: "debug_cmd", sessionId: 1, op, meta: { seq }, ...extra });
+    });
+  }
+
+  async dispose() {
+    if (this.disposed) return;
+    this.disposed = true;
+    for (const r of this.replies.values()) r.reject(new Error("the debug session ended"));
+    this.replies.clear();
+    await this.thread.terminate().catch(() => {});
   }
 }

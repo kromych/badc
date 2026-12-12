@@ -14,9 +14,11 @@ mod resolve;
 pub(crate) mod std_prelude;
 
 use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
+use hashbrown::HashMap;
 
 use crate::c5::codegen::Target;
 
@@ -191,6 +193,16 @@ pub(super) struct PendingUse {
 pub(crate) type TraitImplMethodBuckets = (Vec<usize>, Vec<usize>, Vec<usize>);
 pub(crate) type AssocTypeKey = (TypeId, Option<TraitId>, Vec<TypeId>, String);
 pub(crate) type AssocTypeCache = (usize, BTreeMap<AssocTypeKey, Option<TypeId>>);
+pub(crate) type GenericMethodCache = (
+    usize,
+    HashMap<(TypeId, String), Option<(usize, SubstEnv, usize)>>,
+);
+pub(crate) type TraitMethodCacheKey = (TypeId, String, Option<TraitId>, Vec<TypeId>, bool);
+pub(crate) type TraitMethodCache = (
+    usize,
+    HashMap<TraitMethodCacheKey, Option<(usize, SubstEnv)>>,
+);
+pub(crate) type TypeImplsTraitCache = (usize, HashMap<(TypeId, TraitId, Vec<TypeId>), bool>);
 
 pub(crate) struct Sema {
     pub(crate) files: Vec<SourceFile>,
@@ -212,12 +224,17 @@ pub(crate) struct Sema {
     pub(crate) traits: Vec<TraitTemplate>,
     pub(crate) trait_impls: Vec<TraitImplTemplate>,
     pub(crate) trait_impl_method_index: BTreeMap<String, TraitImplMethodBuckets>,
+    pub(crate) trait_impl_concrete_methods: HashMap<(TypeId, String), Vec<usize>>,
+    pub(crate) trait_impl_const_index: BTreeMap<String, (Vec<usize>, Vec<usize>)>,
+    pub(crate) trait_impl_assoc_type_index: BTreeMap<String, (Vec<usize>, Vec<usize>)>,
     pub(crate) trait_impls_by_trait: BTreeMap<TraitId, Vec<usize>>,
     pub(crate) trait_impl_index_len: usize,
+    pub(crate) trait_impl_method_cache: TraitMethodCache,
+    pub(crate) type_impls_trait_cache: TypeImplsTraitCache,
     pub(crate) assoc_type_active: Vec<(TypeId, usize, String)>,
     pub(crate) assoc_type_cache: AssocTypeCache,
     pub(crate) assoc_const_cache: BTreeMap<(TypeId, usize, String), (ConstVal, TypeId)>,
-    pub(crate) const_fns: BTreeMap<FnId, (usize, Option<TypeId>, FnDecl)>,
+    pub(crate) const_fns: BTreeMap<FnId, (usize, Option<TypeId>, Rc<FnDecl>)>,
     pub(crate) const_env: Vec<BTreeMap<String, (ConstVal, TypeId)>>,
     pub(crate) const_untyped_arrays: BTreeSet<(usize, String)>,
     pub(crate) const_fn_ret_ty: Vec<TypeId>,
@@ -229,6 +246,10 @@ pub(crate) struct Sema {
     pub(crate) generic_types: Vec<GenericTypeTemplate>,
     pub(crate) generic_fns: Vec<GenericFnTemplate>,
     pub(crate) generic_impls: Vec<GenericImplTemplate>,
+    pub(crate) generic_impl_method_index: BTreeMap<String, Vec<(usize, usize)>>,
+    pub(crate) generic_impl_const_index: BTreeMap<String, Vec<(usize, usize)>>,
+    pub(crate) generic_impl_index_len: usize,
+    pub(crate) generic_impl_method_cache: GenericMethodCache,
     pub(crate) mono_types: BTreeMap<(GenericTypeId, Vec<MonoArg>), TypeId>,
     pub(crate) mono_type_origin: BTreeMap<TypeId, (GenericTypeId, Vec<MonoArg>)>,
     pub(crate) mono_fns: BTreeMap<(MonoFnKey, Vec<MonoArg>), FnId>,
@@ -291,8 +312,13 @@ impl Sema {
             traits: Vec::new(),
             trait_impls: Vec::new(),
             trait_impl_method_index: BTreeMap::new(),
+            trait_impl_concrete_methods: HashMap::new(),
+            trait_impl_const_index: BTreeMap::new(),
+            trait_impl_assoc_type_index: BTreeMap::new(),
             trait_impls_by_trait: BTreeMap::new(),
             trait_impl_index_len: 0,
+            trait_impl_method_cache: (0, HashMap::new()),
+            type_impls_trait_cache: (0, HashMap::new()),
             assoc_type_active: Vec::new(),
             assoc_type_cache: (0, BTreeMap::new()),
             assoc_const_cache: BTreeMap::new(),
@@ -307,6 +333,10 @@ impl Sema {
             generic_types: Vec::new(),
             generic_fns: Vec::new(),
             generic_impls: Vec::new(),
+            generic_impl_method_index: BTreeMap::new(),
+            generic_impl_const_index: BTreeMap::new(),
+            generic_impl_index_len: 0,
+            generic_impl_method_cache: (0, HashMap::new()),
             mono_types: BTreeMap::new(),
             mono_type_origin: BTreeMap::new(),
             mono_fns: BTreeMap::new(),
@@ -432,6 +462,7 @@ impl Sema {
 
         // Pass 4: resolve `impl` targets and register inherent & trait methods/consts.
         self.resolve_impl_headers();
+        self.resolve_concrete_trait_impl_targets();
 
         // Pass 4b: preliminarily evaluate inherent associated consts (e.g.
         // `Group::WIDTH = size_of::<Self>()`) before Pass 5 resolves fn signatures.
@@ -551,7 +582,7 @@ impl Sema {
             .collect();
 
         Ok(HirProgram {
-            types: self.types.clone(),
+            types: core::mem::take(&mut self.types),
             fns: hir_fns,
             extern_fns,
             globals: core::mem::take(&mut self.globals),

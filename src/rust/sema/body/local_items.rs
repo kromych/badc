@@ -115,7 +115,7 @@ impl<'a> BodyChecker<'a> {
                                 file: self.file,
                                 trait_id,
                                 resolved_target,
-                                block: imp.clone(),
+                                block: alloc::rc::Rc::new(imp.clone()),
                             },
                         );
                         pre_reg_trait_impls[si] = true;
@@ -643,7 +643,7 @@ impl<'a> BodyChecker<'a> {
                     .push(crate::rust::sema::generics::GenericImplTemplate {
                         mod_id: self.mod_id,
                         file: self.file,
-                        block: imp.clone(),
+                        block: alloc::rc::Rc::new(imp.clone()),
                     });
             }
             ItemKind::Impl(imp) if imp.trait_path.is_none() && imp.generics.is_empty() => {
@@ -681,7 +681,7 @@ impl<'a> BodyChecker<'a> {
                     .push(crate::rust::sema::generics::TraitTemplate {
                         mod_id: self.mod_id,
                         file: self.file,
-                        decl: t.clone(),
+                        decl: alloc::rc::Rc::new(t.clone()),
                     });
                 self.sema.modules[self.mod_id]
                     .traits
@@ -704,7 +704,7 @@ impl<'a> BodyChecker<'a> {
                         file: self.file,
                         trait_id,
                         resolved_target,
-                        block: imp.clone(),
+                        block: alloc::rc::Rc::new(imp.clone()),
                     });
                 if let Some(target_ty) = resolved_target {
                     for sub in &imp.items {

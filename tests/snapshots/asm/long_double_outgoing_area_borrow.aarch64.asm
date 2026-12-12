@@ -22,20 +22,17 @@ Disassembly of section .text:
                	add	x0, x0, x3, lsl #2
                	add	x1, x4, x4, lsl #2
                	add	x0, x0, x1
-               	mov	x17, #0x6               // =6
-               	mul	x1, x5, x17
-               	add	x0, x0, x1
-               	mov	x17, #0x7               // =7
-               	mul	x1, x6, x17
-               	add	x0, x0, x1
+               	mov	x1, #0x6                // =6
+               	madd	x0, x5, x1, x0
+               	mov	x1, #0x7                // =7
+               	madd	x0, x6, x1, x0
                	add	x0, x0, x7, lsl #3
                	ldr	x1, [x29, #0x10]
                	add	x1, x1, x1, lsl #3
                	add	x0, x0, x1
                	ldr	x1, [x29, #0x18]
-               	mov	x17, #0xa               // =10
-               	mul	x1, x1, x17
-               	add	x0, x0, x1
+               	mov	x2, #0xa                // =10
+               	madd	x0, x1, x2, x0
                	ldp	x29, x30, [sp], #0x10
                	ret
 
@@ -72,30 +69,23 @@ Disassembly of section .text:
                	add	x20, x20, x3, lsl #2
                	add	x21, x4, x4, lsl #2
                	add	x20, x20, x21
-               	mov	x17, #0x6               // =6
-               	mul	x21, x5, x17
-               	add	x20, x20, x21
-               	mov	x17, #0x7               // =7
-               	mul	x21, x6, x17
-               	add	x20, x20, x21
+               	mov	x21, #0x6               // =6
+               	madd	x20, x5, x21, x20
+               	mov	x21, #0x7               // =7
+               	madd	x20, x6, x21, x20
                	add	x20, x20, x9, lsl #3
                	add	x21, x10, x10, lsl #3
                	add	x20, x20, x21
-               	mov	x17, #0xa               // =10
-               	mul	x21, x11, x17
-               	add	x20, x20, x21
-               	mov	x17, #0xb               // =11
-               	mul	x21, x12, x17
-               	add	x20, x20, x21
-               	mov	x17, #0xc               // =12
-               	mul	x21, x13, x17
-               	add	x20, x20, x21
-               	mov	x17, #0xd               // =13
-               	mul	x21, x0, x17
-               	add	x20, x20, x21
-               	mov	x17, #0xe               // =14
-               	mul	x21, x14, x17
-               	add	x20, x20, x21
+               	mov	x21, #0xa               // =10
+               	madd	x20, x11, x21, x20
+               	mov	x21, #0xb               // =11
+               	madd	x20, x12, x21, x20
+               	mov	x21, #0xc               // =12
+               	madd	x20, x13, x21, x20
+               	mov	x21, #0xd               // =13
+               	madd	x20, x0, x21, x20
+               	mov	x21, #0xe               // =14
+               	madd	x20, x14, x21, x20
                	fmov	d0, #2.00000000
                	fmul	d0, d8, d0
                	add	x16, x15, #0x10
@@ -282,30 +272,25 @@ Disassembly of section .text:
                	add	x20, x20, x4, lsl #2
                	add	x13, x13, x13, lsl #2
                	add	x20, x20, x13
-               	mov	x17, #0x6               // =6
-               	mul	x14, x14, x17
+               	add	x14, x14, x14, lsl #1
+               	lsl	x14, x14, #1
                	add	x20, x20, x14
-               	mov	x17, #0x7               // =7
-               	mul	x15, x15, x17
+               	lsl	x17, x15, #3
+               	sub	x15, x17, x15
                	add	x20, x20, x15
                	add	x20, x20, x5, lsl #3
                	add	x21, x6, x6, lsl #3
                	add	x20, x20, x21
-               	mov	x17, #0xa               // =10
-               	mul	x21, x7, x17
-               	add	x20, x20, x21
-               	mov	x17, #0xb               // =11
-               	mul	x21, x8, x17
-               	add	x20, x20, x21
-               	mov	x17, #0xc               // =12
-               	mul	x21, x9, x17
-               	add	x20, x20, x21
-               	mov	x17, #0xd               // =13
-               	mul	x21, x10, x17
-               	add	x20, x20, x21
-               	mov	x17, #0xe               // =14
-               	mul	x21, x11, x17
-               	add	x20, x20, x21
+               	mov	x21, #0xa               // =10
+               	madd	x20, x7, x21, x20
+               	mov	x21, #0xb               // =11
+               	madd	x20, x8, x21, x20
+               	mov	x21, #0xc               // =12
+               	madd	x20, x9, x21, x20
+               	mov	x21, #0xd               // =13
+               	madd	x20, x10, x21, x20
+               	mov	x21, #0xe               // =14
+               	madd	x20, x11, x21, x20
                	sub	x10, x11, x10
                	add	x9, x10, x9
                	sub	x8, x9, x8
@@ -321,9 +306,8 @@ Disassembly of section .text:
                	add	x2, x2, x20, lsl #3
                	add	x3, x5, x5, lsl #3
                	add	x2, x2, x3
-               	mov	x17, #0xa               // =10
-               	mul	x3, x1, x17
-               	add	x2, x2, x3
+               	mov	x3, #0xa                // =10
+               	madd	x2, x1, x3, x2
                	add	x2, x2, x20
                	add	x20, x2, #0x7
                	bl	<addr>

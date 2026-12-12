@@ -34,8 +34,7 @@ Disassembly of section .text:
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
                	blr	x2
-               	cmp	w0, #0x0
-               	b.lt	<addr>
+               	tbnz	w0, #0x1f, <addr>
                	mov	x0, #0x2                // =2
                	ldp	x29, x30, [sp], #0x10
                	ret

@@ -262,6 +262,31 @@ def cross_lint(root: Path) -> int:
     return 0
 
 
+# The `feature combos` job's playground step: the playground links the
+# library for wasm32-unknown-unknown, which no other build compiles, and the
+# boxes have no wasm32 standard library.
+PLAYGROUND_TARGET = "wasm32-unknown-unknown"
+
+
+def playground_lint(root: Path) -> int:
+    if PLAYGROUND_TARGET not in installed_targets():
+        print(
+            f"[pre-push] the playground needs {PLAYGROUND_TARGET}: "
+            f"rustup target add {PLAYGROUND_TARGET}",
+            file=sys.stderr,
+        )
+        return 1
+    wasm = root / "playground" / "wasm"
+    rc = run("playground: cargo fmt --check", ["cargo", "fmt", "--check"], wasm)
+    if rc != 0:
+        return rc
+    return run(
+        f"playground: cargo clippy --target {PLAYGROUND_TARGET} -- -D warnings",
+        ["cargo", "clippy", "--locked", "--target", PLAYGROUND_TARGET, "--", "-D", "warnings"],
+        wasm,
+    )
+
+
 def main() -> int:
     out = subprocess.run(
         ["git", "rev-parse", "--show-toplevel"],
@@ -324,6 +349,9 @@ def main() -> int:
     if rc != 0:
         return rc
     rc = cross_lint(root)
+    if rc != 0:
+        return rc
+    rc = playground_lint(root)
     if rc != 0:
         return rc
     # The `fmt + clippy` job's `cargo doc` step: every documentation link

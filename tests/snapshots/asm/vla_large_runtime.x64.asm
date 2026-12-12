@@ -63,11 +63,11 @@ Disassembly of section .text:
                	addq	$0x20, %rdx
                	cmpq	%rdi, %rdx
                	jne	<addr>
+               	vzeroupper
                	cmpq	%rcx, %rax
                	jge	<addr>
                	movl	$0x1, (%rsi,%rax,4)
                	incq	%rax
-               	vzeroupper
                	cmpq	%rcx, %rax
                	jl	<addr>
                	xorl	%eax, %eax

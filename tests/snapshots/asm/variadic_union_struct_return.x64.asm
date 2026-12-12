@@ -81,7 +81,7 @@ Disassembly of section .text:
                	testq	%rax, %rax
                	je	<addr>
                	movsbq	(%rax), %rax
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	movl	%eax, %eax
                	movl	$0x7, %edx
                	leave

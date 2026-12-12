@@ -2287,14 +2287,11 @@ Disassembly of section .text:
                	movq	%r10, -0x10(%rbp)
                	movq	0x2340(%rbp), %r10
                	movq	%r10, -0x8(%rbp)
-               	leaq	-0x2338(%rbp), %rax
-               	movq	-0x2338(%rbp), %rcx
-               	movq	-0x8(%rbp), %rdx
-               	addq	%rdx, %rcx
-               	movsbq	-0x2330(%rbp), %rdx
-               	addq	%rdx, %rcx
-               	addq	$0x232f, %rax           # imm = 0x232F
-               	movsbq	(%rax), %rax
+               	movq	-0x2338(%rbp), %rax
+               	addq	-0x8(%rbp), %rax
+               	movsbq	-0x2330(%rbp), %rcx
+               	addq	%rcx, %rax
+               	movsbq	-0x9(%rbp), %rcx
                	addq	%rcx, %rax
                	leave
                	retq
@@ -2311,8 +2308,7 @@ Disassembly of section .text:
                	movq	$0x4, -0x2338(%rbp)
                	movq	$0x5, -0x8(%rbp)
                	movb	$0x6, -0x2330(%rbp)
-               	leaq	0x232f(%r9), %rax
-               	movb	$0x7, (%rax)
+               	movb	$0x7, -0x9(%rbp)
                	subq	$0x1000, %rsp           # imm = 0x1000
                	movq	$0x0, (%rsp)
                	subq	$0x1000, %rsp           # imm = 0x1000

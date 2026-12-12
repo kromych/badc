@@ -48,6 +48,6 @@ Disassembly of section .text:
                	callq	<addr>
                	movq	%rax, %rbx
                	callq	<addr>
-               	addq	%rbx, %rax
+               	addl	%ebx, %eax
                	popq	%rbx
                	retq

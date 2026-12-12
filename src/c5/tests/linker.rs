@@ -5111,6 +5111,28 @@ fn macho_tlv_descriptors_round_trip_through_et_rel() {
     assert_eq!(merged.macho_tlv_fixups.len(), nf);
 }
 
+/// A TLV fixup's note record carries the instruction half it patches;
+/// a record from before the half was recorded reads as the whole pair.
+#[test]
+fn a_tlv_fixup_note_record_carries_the_patched_half() {
+    use crate::c5::codegen::MachoTlvFixup;
+    use crate::c5::codegen::aarch64::patch::AddrPart;
+    for part in [AddrPart::Whole, AddrPart::Page, AddrPart::InPage] {
+        let fx = MachoTlvFixup {
+            offset: 0x40,
+            descriptor_index: 3,
+            part,
+        };
+        assert_eq!(MachoTlvFixup::from_note_words(fx.note_words()), Some(fx));
+    }
+    let old = MachoTlvFixup::from_note_words([0x40, 3]).expect("a whole pair");
+    assert_eq!(
+        (old.offset, old.descriptor_index, old.part),
+        (0x40, 3, AddrPart::Whole)
+    );
+    assert_eq!(MachoTlvFixup::from_note_words([0x40, 3 | 7 << 56]), None);
+}
+
 #[test]
 fn win64_tls_index_fixups_round_trip_through_et_rel() {
     // A Windows `_Thread_local` access lowers to a `_tls_index` TEB
@@ -14673,6 +14695,43 @@ fn x86_file_scope_asm_section_near_return_encodes() {
     );
 }
 
+/// A named label has one definition, so a branch in a `.subsection`
+/// replacement binds it on either side: `cbz` skips the barrier that follows.
+#[test]
+fn aarch64_subsection_replacement_binds_a_forward_named_label() {
+    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    let src = "\
+        unsigned long f(unsigned long x) {\n\
+            __asm__(\"661:\\n\\tnop\\n\\tnop\\n662:\\n\"\n\
+                \".subsection 1\\n663:\\n\\tcbz %0, skip\\n\\tdmb osh\\nskip:\\n664:\\n\"\n\
+                \".org . - (664b-663b) + (662b-661b)\\n\"\n\
+                \".org . - (662b-661b) + (664b-663b)\\n\"\n\
+                \".previous\\n\" : \"+r\" (x));\n\
+            return x;\n\
+        }\n\
+        int main(void) { return (int)f(0); }\n";
+    let program = Compiler::with_target(String::from(src), Target::LinuxAarch64)
+        .compile()
+        .expect("compile");
+    let opts = NativeOptions {
+        output_kind: OutputKind::Relocatable,
+        ..Default::default()
+    };
+    let bytes = emit_native_with_options(&program, Target::LinuxAarch64, opts).expect("emit");
+    let text = elf_sections(&bytes)
+        .into_iter()
+        .find(|(n, _, _, _)| n == ".text")
+        .expect(".text missing")
+        .3;
+    // CBZ Xt, #+8: imm19 = 2.
+    let cbz = text
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .any(|&w| u32::from_le_bytes(w) & 0xFFFF_FFE0 == 0xB400_0040);
+    assert!(cbz, "no `cbz` over the barrier in {text:02x?}");
+}
+
 #[test]
 fn aarch64_subsection_replacement_defers_and_relocates() {
     // An AArch64 patch site places its replacement in a `.subsection`, laid
@@ -17005,6 +17064,7 @@ fn x86_kernel_model_extern_addresses_are_sign_extended_abs32() {
     use crate::c5::linker::parse_native_elf;
     use crate::c5::{CodeModel, NativeOptions, OutputKind, Target, emit_native_with_options};
 
+    const R_X86_64_PC32: u32 = 2;
     const R_X86_64_GOTPCREL: u32 = 9;
     const R_X86_64_32S: u32 = 11;
     const R_X86_64_REX_GOTPCRELX: u32 = 42;
@@ -17030,6 +17090,8 @@ fn x86_kernel_model_extern_addresses_are_sign_extended_abs32() {
             .any(|r| r.rtype == R_X86_64_REX_GOTPCRELX || r.rtype == R_X86_64_GOTPCREL),
         "the kernel model must not address anything through the GOT"
     );
+    let mut saw_abs32 = false;
+    let mut saw_pcrel = false;
     for name in X86_CODE_MODEL_EXTERN_SYMS {
         let relocs: alloc::vec::Vec<_> = obj
             .text_relocs
@@ -17038,15 +17100,134 @@ fn x86_kernel_model_extern_addresses_are_sign_extended_abs32() {
             .collect();
         assert!(!relocs.is_empty(), "no text reloc against `{name}`");
         for r in relocs {
-            assert_eq!(r.rtype, R_X86_64_32S, "`{name}` reloc type");
-            assert_eq!(r.addend, 0, "`{name}` addend");
-            // The imm32 follows `REX.W c7 /0` with mod=11: REX is
-            // 0x48/0x49 (B extends the destination), modrm reg field 0.
-            let i = r.offset as usize - 3;
-            assert_eq!(obj.text[i] & 0xfe, 0x48, "`{name}` REX prefix");
-            assert_eq!(obj.text[i + 1], 0xc7, "`{name}` opcode");
-            assert_eq!(obj.text[i + 2] & 0xf8, 0xc0, "`{name}` modrm");
+            if r.rtype == R_X86_64_PC32 {
+                assert_eq!(r.addend, -4, "`{name}` pc-rel addend");
+                saw_pcrel = true;
+            } else {
+                assert_eq!(r.rtype, R_X86_64_32S, "`{name}` reloc type");
+                assert_eq!(r.addend, 0, "`{name}` addend");
+                // The imm32 follows `REX.W c7 /0` with mod=11: REX is
+                // 0x48/0x49 (B extends the destination), modrm reg field 0.
+                let i = r.offset as usize - 3;
+                assert_eq!(obj.text[i] & 0xfe, 0x48, "`{name}` REX prefix");
+                assert_eq!(obj.text[i + 1], 0xc7, "`{name}` opcode");
+                assert_eq!(obj.text[i + 2] & 0xf8, 0xc0, "`{name}` modrm");
+                saw_abs32 = true;
+            }
         }
+    }
+    assert!(
+        saw_abs32,
+        "expected abs32 relocs for address-of/indexed forms"
+    );
+    assert!(saw_pcrel, "expected pc32 relocs for direct scalar loads");
+}
+
+#[test]
+fn x86_kernel_model_seg_access_uses_pc_rel() {
+    use crate::c5::compiler::CompileOptions;
+    use crate::c5::linker::parse_native_elf;
+    use crate::c5::{CodeModel, NativeOptions, OutputKind, Target, emit_native_with_options};
+
+    const R_X86_64_PC32: u32 = 2;
+
+    let src = "\
+        struct per_slot { long a; long b; long cur; };\n\
+        extern struct per_slot slot0;\n\
+        long read_cur(void) {\n\
+            return *(long __seg_gs *)&slot0.cur;\n\
+        }\n\
+        void inc_a(void) {\n\
+            __asm__ volatile(\"incq %0\" : \"+m\"(*(long __seg_gs *)&slot0.a));\n\
+        }\n";
+    let opts = NativeOptions {
+        output_kind: OutputKind::Relocatable,
+        code_model: CodeModel::Kernel,
+        ..Default::default()
+    };
+    let program = Compiler::with_options(
+        src.to_string(),
+        Target::LinuxX64,
+        CompileOptions::default().with_no_entry_point(true),
+    )
+    .compile()
+    .expect("compile");
+    let bytes = emit_native_with_options(&program, Target::LinuxX64, opts).expect("emit");
+    let obj = parse_native_elf(&bytes).expect("parse");
+
+    let relocs: alloc::vec::Vec<_> = obj
+        .text_relocs
+        .iter()
+        .filter(|r| obj.symbols[r.sym_idx].name == "slot0")
+        .collect();
+    assert_eq!(
+        relocs.len(),
+        2,
+        "expected 2 relocs against slot0: {relocs:?}"
+    );
+    for r in &relocs {
+        assert_eq!(r.rtype, R_X86_64_PC32, "expected R_X86_64_PC32: {r:?}");
+    }
+    assert!(
+        relocs.iter().any(|r| r.addend == 12),
+        "expected slot0.cur (offset 16 - 4 = 12): {relocs:?}"
+    );
+    assert!(
+        relocs.iter().any(|r| r.addend == -4),
+        "expected slot0.a (offset 0 - 4 = -4): {relocs:?}"
+    );
+    assert!(
+        obj.text.iter().filter(|&&b| b == 0x65).count() >= 2,
+        "expected %gs: (0x65) prefix on both instructions"
+    );
+}
+
+#[test]
+fn x86_kernel_model_struct_array_folds_base_offset_into_abs32_addend() {
+    use crate::c5::compiler::CompileOptions;
+    use crate::c5::linker::parse_native_elf;
+    use crate::c5::{CodeModel, NativeOptions, OutputKind, Target, emit_native_with_options};
+
+    const R_X86_64_32S: u32 = 11;
+
+    let src = "\
+        struct tbl { long lock; void *slots[64]; };\n\
+        extern struct tbl cache0;\n\
+        void *lookup(unsigned long h) {\n\
+            return cache0.slots[h];\n\
+        }\n\
+        void bump(unsigned long h) {\n\
+            *(long *)&cache0.slots[h] += 1;\n\
+        }\n";
+    let opts = NativeOptions {
+        output_kind: OutputKind::Relocatable,
+        code_model: CodeModel::Kernel,
+        optimize: true,
+        ..Default::default()
+    };
+    let program = Compiler::with_options(
+        src.to_string(),
+        Target::LinuxX64,
+        CompileOptions::default().with_no_entry_point(true),
+    )
+    .compile()
+    .expect("compile");
+    let bytes = emit_native_with_options(&program, Target::LinuxX64, opts).expect("emit");
+    let obj = parse_native_elf(&bytes).expect("parse");
+
+    let relocs: alloc::vec::Vec<_> = obj
+        .text_relocs
+        .iter()
+        .filter(|r| obj.symbols[r.sym_idx].name == "cache0")
+        .collect();
+    assert_eq!(
+        relocs.len(),
+        2,
+        "expected 2 R_X86_64_32S relocs against cache0: {relocs:?}"
+    );
+    for r in &relocs {
+        assert_eq!(r.rtype, R_X86_64_32S, "expected R_X86_64_32S: {r:?}");
+        assert_eq!(r.addend, 8, "expected struct field addend +8: {r:?}");
     }
 }
 
@@ -19860,4 +20041,65 @@ fn both_link_readers_reject_the_same_damaged_object() {
             assert!(err.contains(expect), "{path}: {err}");
         }
     }
+}
+
+/// One linux-aarch64 unit whose `main` calls `far_fn` across 129 MiB of
+/// code, beyond the 128 MiB a `bl` reaches.
+fn far_call_unit() -> crate::c5::linker::NativeObject {
+    use crate::c5::linker::parse_native_elf;
+    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+
+    let src = "int far_fn(int);\n\
+               int main(void) { return far_fn(41); }\n\
+               void filler(void) { __asm__ volatile(\".space 0x8100000\"); }\n\
+               int far_fn(int x) { return x + 1; }\n";
+    let copts = crate::c5::compiler::CompileOptions::default();
+    let prog = Compiler::with_options(src.to_string(), Target::LinuxAarch64, copts)
+        .compile()
+        .expect("compile");
+    let opts = NativeOptions {
+        output_kind: OutputKind::Relocatable,
+        ..Default::default()
+    };
+    let bytes = emit_native_with_options(&prog, Target::LinuxAarch64, opts).expect("emit");
+    parse_native_elf(&bytes).expect("parse")
+}
+
+#[test]
+fn a_call_beyond_branch_reach_is_left_a_relocation() {
+    use crate::c5::object::elf_reloc_types::R_AARCH64_CALL26;
+    let obj = far_call_unit();
+    let value = |name: &str| {
+        obj.symbols
+            .iter()
+            .find(|s| s.name == name)
+            .expect(name)
+            .value
+    };
+    let (main, far) = (value("main"), value("far_fn"));
+    assert!(
+        (obj.text_relocs.iter()).any(|r| r.rtype == R_AARCH64_CALL26
+            && (main..main + 64).contains(&r.offset)
+            && r.addend == far as i64),
+        "the call beyond reach is a relocation against `far_fn`: {:?}",
+        obj.text_relocs,
+    );
+}
+
+#[test]
+fn a_call_beyond_branch_reach_links_through_a_thunk() {
+    let merged = crate::c5::linker::link_native_objects(&[far_call_unit()])
+        .expect("the link reaches `far_fn` through a thunk");
+    let at = |name: &str| merged.defined[name].value as usize;
+    let word = |o: usize| u32::from_le_bytes(merged.text[o..o + 4].try_into().unwrap());
+    let call = (at("main")..at("main") + 64)
+        .step_by(4)
+        .find(|&o| word(o) >> 26 == 0x25)
+        .expect("`main` calls");
+    let thunk = (call as i64 + (((word(call) << 6) as i32 >> 6) as i64) * 4) as usize;
+    assert_ne!(thunk, at("far_fn"), "a `bl` cannot reach `far_fn` directly");
+    assert_eq!(
+        crate::c5::linker::thunks::tests::thunk_target(&merged.text, thunk),
+        at("far_fn") as i64
+    );
 }

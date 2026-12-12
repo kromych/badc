@@ -26,8 +26,8 @@ Disassembly of section .text:
                	int3
 
 <leaf>:
-               	shlq	%rdi
-               	leaq	(%rdi,%rsi), %rax
+               	shll	%edi
+               	leal	(%rdi,%rsi), %eax
                	retq
 
 <main>:

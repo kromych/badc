@@ -4,6 +4,18 @@
 
 use super::*;
 
+/// Whether `c` may continue a symbol name: an ASCII letter or digit, `_`,
+/// `.`, `$`, or a byte above 0x7f, which GNU as reads as part of a multibyte
+/// character (a C17 extended identifier spelled in UTF-8).
+pub(crate) const fn is_symbol_byte(c: u8) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'$') || c >= 0x80
+}
+
+/// [`is_symbol_byte`] over characters.
+pub(crate) const fn is_symbol_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '$') || !c.is_ascii()
+}
+
 /// Peel the labels leading a statement from the rest of it. Any number of
 /// labels may share a statement with the directive or instruction that
 /// follows (`1: .irp num,...`), so the first token is not always the
@@ -21,7 +33,7 @@ pub(crate) fn split_leading_labels(s: &str) -> (alloc::vec::Vec<&str>, &str) {
                 None => break,
             }
         } else {
-            rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '$'))
+            rest.find(|c: char| !is_symbol_char(c))
                 .unwrap_or(rest.len())
         };
         if name == 0 || !rest[name..].starts_with(':') {
@@ -43,6 +55,24 @@ pub(crate) fn split_leading_labels(s: &str) -> (alloc::vec::Vec<&str>, &str) {
 /// (`name:` definitions); below it, numeric local labels (`1:`).
 pub(crate) const NAMED_LABEL_BASE: u32 = 1 << 31;
 
+/// The definition of label `num` a reference at `site` binds: a named label's
+/// only one, a numeric label's next after `site` if `forward`, else its last.
+pub(crate) fn bind_label(
+    defs: &[(u32, usize)],
+    num: u32,
+    forward: bool,
+    site: usize,
+) -> Option<usize> {
+    let mut defs = defs.iter().filter(|&&(n, _)| n == num).map(|&(_, at)| at);
+    if num >= NAMED_LABEL_BASE {
+        defs.next()
+    } else if forward {
+        defs.filter(|&at| at > site).min()
+    } else {
+        defs.filter(|&at| at <= site).max()
+    }
+}
+
 /// Peel one leading label definition off a statement, returning the label
 /// name and the remainder. A name is a symbol name; an all-digit name is a
 /// numeric local.
@@ -52,8 +82,7 @@ pub(crate) fn split_label_def(piece: &str) -> Option<(&str, &str)> {
         return None;
     }
     let name = &piece.as_bytes()[..colon];
-    let ident = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'$');
-    let named = !name[0].is_ascii_digit() && ident(name[0]) && name.iter().all(|&c| ident(c));
+    let named = !name[0].is_ascii_digit() && name.iter().all(|&c| is_symbol_byte(c));
     if named || name.iter().all(u8::is_ascii_digit) {
         Some((&piece[..colon], &piece[colon + 1..]))
     } else {
@@ -107,7 +136,7 @@ pub(crate) fn number_local_labels_apart(text: &str) -> Option<alloc::string::Str
     if defs.is_empty() {
         return None;
     }
-    let ident = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'$');
+    let ident = is_symbol_byte;
     let b = text.as_bytes();
     // A reference may name a number no definition carries; stay above it too.
     let mut i = 0;
@@ -300,11 +329,7 @@ pub(crate) fn peel_leading_label(stmt: &str) -> Option<(&str, &str)> {
 /// An assembler symbol name: identifier characters, not starting with a
 /// digit (which would be a local numeric label, not a symbol definition).
 pub(crate) fn is_asm_symbol_name(name: &str) -> bool {
-    !name.is_empty()
-        && !name.as_bytes()[0].is_ascii_digit()
-        && name
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'$'))
+    !name.is_empty() && !name.as_bytes()[0].is_ascii_digit() && name.bytes().all(is_symbol_byte)
 }
 
 /// A symbol name in double quotes at the start of `s`, a quote in it spelled
@@ -548,7 +573,7 @@ fn scan_local_label_tokens(text: &str) -> alloc::vec::Vec<LocalLabelTok<'_>> {
         }
         let boundary = i == 0 || {
             let p = b[i - 1];
-            !(p.is_ascii_alphanumeric() || matches!(p, b'_' | b'.'))
+            !is_symbol_byte(p) || p == b'$'
         };
         let ds = i;
         while i < n && b[i].is_ascii_digit() {
@@ -729,16 +754,18 @@ pub(crate) fn strip_asm_comments(text: &str, syntax: AsmComments) -> Option<allo
             at_stmt_start = true;
         } else if !c.is_ascii_whitespace() {
             at_stmt_start = false;
-            in_label_prefix &= c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'$');
+            in_label_prefix &= is_symbol_byte(c);
         }
-        out.push(char::from(c));
+        // A multibyte character is copied whole.
+        let len = text[i..].chars().next().map_or(1, char::len_utf8);
+        out.push_str(&text[i..i + len]);
         if c == b'\n' {
             out.extend(core::iter::repeat_n(
                 '\n',
                 core::mem::take(&mut held_newlines),
             ));
         }
-        i += 1;
+        i += len;
     }
     Some(out)
 }
@@ -805,21 +832,10 @@ pub(crate) fn template_label_offset(
     label_defs: &[(u32, usize)],
     names: &[&str],
 ) -> Option<i64> {
-    let nearest = |num: u32, forward: bool| -> Option<i64> {
-        let defs = label_defs.iter().filter(|&&(n, _)| n == num);
-        if forward {
-            defs.filter(|&&(_, off)| off > at).map(|&(_, o)| o).min()
-        } else {
-            defs.filter(|&&(_, off)| off <= at).map(|&(_, o)| o).max()
-        }
-        .map(|o| o as i64)
-    };
+    let nearest =
+        |num: u32, forward: bool| bind_label(label_defs, num, forward, at).map(|o| o as i64);
     if let Some(idx) = names.iter().position(|&n| n == name) {
-        let num = NAMED_LABEL_BASE + idx as u32;
-        return label_defs
-            .iter()
-            .find(|&&(n, _)| n == num)
-            .map(|&(_, o)| o as i64);
+        return nearest(NAMED_LABEL_BASE + idx as u32, false);
     }
     let digits = numeric_label_digits(name)?;
     if digits.len() == name.len() {
@@ -848,7 +864,7 @@ pub(crate) fn subst_asm_idents_text(
     resolve: &dyn Fn(&str) -> Option<alloc::string::String>,
 ) -> alloc::string::String {
     let b = text.as_bytes();
-    let ident = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'$');
+    let ident = is_symbol_byte;
     let ident_start = |c: u8| ident(c) && c != b'$';
     let mut out = alloc::string::String::with_capacity(text.len());
     let mut i = 0;
@@ -1011,6 +1027,7 @@ mod asm_noop_tests {
             clobber_fp_regs: 0,
             clobber_memory: true,
             basic: false,
+            volatile: true,
         }
     }
 

@@ -47,23 +47,18 @@ Disassembly of section .text:
                	movq	%rax, 0x28(%rsp)
                	leaq	0x18(%rsp), %rdi
                	callq	<addr>
-               	movl	(%rax), %ecx
-               	cmpl	$0x3, %ecx
+               	cmpl	$0x3, (%rax)
                	je	<addr>
                	movl	$0x1, %eax
                	addq	$0x38, %rsp
                	retq
-               	movsbq	0x4(%rax), %rcx
-               	cmpl	$0x68, %ecx
+               	cmpb	$0x68, 0x4(%rax)
                	jne	<addr>
-               	movsbq	0x5(%rax), %rcx
-               	cmpl	$0x6f, %ecx
+               	cmpb	$0x6f, 0x5(%rax)
                	jne	<addr>
-               	movsbq	0x6(%rax), %rcx
-               	cmpl	$0x6c, %ecx
+               	cmpb	$0x6c, 0x6(%rax)
                	jne	<addr>
-               	movsbq	0x7(%rax), %rcx
-               	cmpl	$0x61, %ecx
+               	cmpb	$0x61, 0x7(%rax)
                	je	<addr>
                	movl	$0x2, %eax
                	addq	$0x38, %rsp
@@ -89,24 +84,19 @@ Disassembly of section .text:
                	movl	$0x5, 0x10(%rsp)
                	leaq	0x8(%rsp), %rdi
                	callq	<addr>
-               	movl	(%rax), %ecx
-               	cmpl	$0x3, %ecx
+               	cmpl	$0x3, (%rax)
                	jne	<addr>
-               	movl	0x4(%rax), %ecx
-               	cmpl	$0x7, %ecx
+               	cmpl	$0x7, 0x4(%rax)
                	jne	<addr>
-               	movl	0x8(%rax), %eax
-               	cmpl	$0x5, %eax
+               	cmpl	$0x5, 0x8(%rax)
                	je	<addr>
                	movl	$0x5, %eax
                	addq	$0x38, %rsp
                	retq
                	movq	<rip>, %rax # <addr>
-               	movsbq	(%rax), %rcx
-               	cmpl	$0x6f, %ecx
+               	cmpb	$0x6f, (%rax)
                	jne	<addr>
-               	movsbq	0x1(%rax), %rax
-               	cmpl	$0x6b, %eax
+               	cmpb	$0x6b, 0x1(%rax)
                	je	<addr>
                	movl	$0x6, %eax
                	addq	$0x38, %rsp

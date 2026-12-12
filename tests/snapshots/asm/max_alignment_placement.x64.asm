@@ -51,29 +51,27 @@ Disassembly of section .text:
                	je	<addr>
                	movl	$0x5, %eax
                	retq
-               	addq	$0x10000, %rcx          # imm = 0x10000
+               	addl	$0x10000, %ecx          # imm = 0x10000
                	testl	$0xffff, %ecx           # imm = 0xFFFF
                	je	<addr>
                	movl	$0x6, %eax
                	retq
-               	leaq	0x1(%rax), %rdx
-               	testl	$0xffff, %edx           # imm = 0xFFFF
+               	leal	0x1(%rax), %ecx
+               	testl	$0xffff, %ecx           # imm = 0xFFFF
                	jne	<addr>
                	movl	$0x14, %eax
                	retq
-               	addq	$0x8000, %rax           # imm = 0x8000
+               	addl	$0x8000, %eax           # imm = 0x8000
                	testl	$0xffff, %eax           # imm = 0xFFFF
                	jne	<addr>
                	movl	$0x15, %eax
                	retq
                	movq	$0xb, <rip> # <addr>
                	movq	$0x16, <rip> # <addr>
-               	movq	$0x21, (%rcx)
-               	movq	<rip>, %rax # <addr>
-               	cmpq	$0xb, %rax
+               	movq	$0x21, <rip> # <addr>
+               	cmpq	$0xb, <rip> # <addr>
                	jne	<addr>
-               	movq	<rip>, %rax # <addr>
-               	cmpq	$0x16, %rax
+               	cmpq	$0x16, <rip> # <addr>
                	jne	<addr>
                	xorl	%eax, %eax
                	retq

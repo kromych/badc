@@ -35,15 +35,15 @@ Disassembly of section .text:
                	andq	$0x1f, %rcx
                	shlq	$0x8, %rcx
                	orq	%rcx, %rax
-               	movq	%rax, %r8
-               	andq	$0xf, %r8
-               	xorq	%rdi, %r8
+               	movl	%eax, %r8d
+               	andl	$0xf, %r8d
+               	xorl	%edi, %r8d
                	xorl	%ecx, %ecx
                	testl	%r8d, %r8d
                	jne	<addr>
                	movq	%rax, %rdi
                	sarq	$0x4, %rdi
-               	andq	$0xf, %rdi
+               	andl	$0xf, %edi
                	cmpl	%esi, %edi
                	sete	%sil
                	movzbq	%sil, %rsi
@@ -75,8 +75,8 @@ Disassembly of section .text:
                	movq	%rdx, %rcx
                	shlq	$0x13, %rcx
                	orq	%rcx, %rax
-               	movq	%rax, %rcx
-               	andq	$0xffff, %rcx           # imm = 0xFFFF
+               	movl	%eax, %ecx
+               	andl	$0xffff, %ecx           # imm = 0xFFFF
                	cmpl	%edi, %ecx
                	sete	%dil
                	movzbq	%dil, %rdi
@@ -85,7 +85,7 @@ Disassembly of section .text:
                	je	<addr>
                	movq	%rax, %rdi
                	sarq	$0x10, %rdi
-               	andq	$0x7, %rdi
+               	andl	$0x7, %edi
                	cmpl	%esi, %edi
                	sete	%sil
                	movzbq	%sil, %rsi

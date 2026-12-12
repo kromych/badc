@@ -26,7 +26,7 @@ Disassembly of section .text:
                	int3
 
 <sub>:
-               	subq	%rsi, %rdi
+               	subl	%esi, %edi
                	movq	%rdi, %rax
                	retq
 

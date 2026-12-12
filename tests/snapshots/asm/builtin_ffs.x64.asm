@@ -32,10 +32,10 @@ Disassembly of section .text:
                	movl	$0x20, %r11d
                	bsfl	%eax, %eax
                	cmovel	%r11d, %eax
-               	leaq	0x1(%rax), %rcx
+               	leal	0x1(%rax), %ecx
                	shrq	$0x5, %rax
-               	decq	%rax
-               	andq	%rax, %rcx
+               	decl	%eax
+               	andl	%eax, %ecx
                	cmpl	$0x11, %ecx
                	je	<addr>
                	movl	$0xe, %eax
@@ -47,10 +47,10 @@ Disassembly of section .text:
                	movl	$0x20, %r11d
                	bsfl	%ecx, %ecx
                	cmovel	%r11d, %ecx
-               	leaq	0x1(%rcx), %rdx
+               	leal	0x1(%rcx), %edx
                	shrq	$0x5, %rcx
-               	decq	%rcx
-               	andq	%rcx, %rdx
+               	decl	%ecx
+               	andl	%ecx, %edx
                	testl	%edx, %edx
                	je	<addr>
                	movl	$0xf, %eax

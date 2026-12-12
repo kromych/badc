@@ -60,7 +60,7 @@ Disassembly of section .text:
 
 <low_words>:
                	shrq	$0x1f, %rdi
-               	andq	$0x7, %rsi
+               	andl	$0x7, %esi
                	movabsq	$0x100000000, %rcx      # imm = 0x100000000
                	addq	%rsi, %rcx
                	movl	%edi, %eax
@@ -81,8 +81,8 @@ Disassembly of section .text:
                	shrq	$0x3d, %rax
                	addq	%rdi, %rax
                	sarq	$0x3, %rax
-               	shlq	$0x3, %rax
-               	subq	%rax, %rdi
+               	shll	$0x3, %eax
+               	subl	%eax, %edi
                	movq	%rdi, %rax
                	retq
 
@@ -91,14 +91,14 @@ Disassembly of section .text:
                	cltd
                	idivl	%esi
                	movslq	%eax, %rcx
-               	imulq	%rsi, %rax
-               	movq	%rdi, %rdx
-               	subq	%rax, %rdx
+               	imull	%esi, %eax
+               	movl	%edi, %edx
+               	subl	%eax, %edx
                	movslq	%edx, %rax
                	imulq	$0x3e8, %rcx, %rdx      # imm = 0x3E8
                	addq	%rax, %rdx
-               	imulq	%rsi, %rcx
-               	addq	%rcx, %rax
+               	imull	%esi, %ecx
+               	addl	%ecx, %eax
                	cmpl	%edi, %eax
                	sete	%al
                	movzbq	%al, %rax
@@ -106,7 +106,7 @@ Disassembly of section .text:
                	retq
 
 <two_widths>:
-               	leaq	(%rdi,%rsi), %rax
+               	leal	(%rdi,%rsi), %eax
                	movslq	%eax, %rcx
                	movabsq	$-0x5555555555555555, %rsi # imm = 0xAAAAAAAAAAAAAAAB
                	movq	%rcx, %rax
@@ -192,9 +192,9 @@ Disassembly of section .text:
                	addq	$0x20, %rsp
                	retq
                	movl	<rip>, %edi # <addr>
-               	shlq	%rdi
+               	shll	%edi
                	movl	<rip>, %eax # <addr>
-               	leaq	-0xa(%rax), %rsi
+               	leal	-0xa(%rax), %esi
                	movl	$0x3, %edx
                	callq	<addr>
                	movabsq	$0x55555555fffffff5, %r11 # imm = 0x55555555FFFFFFF5

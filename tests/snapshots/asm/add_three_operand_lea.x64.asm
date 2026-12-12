@@ -65,7 +65,7 @@ Disassembly of section .text:
                	movl	$0x77359400, 0x8(%rsp)  # imm = 0x77359400
                	movl	0x10(%rsp), %eax
                	movl	0x8(%rsp), %esi
-               	addq	%rsi, %rax
+               	addl	%esi, %eax
                	cmpl	$0xee6b2800, %eax       # imm = 0xEE6B2800
                	je	<addr>
                	movq	%rcx, %rax

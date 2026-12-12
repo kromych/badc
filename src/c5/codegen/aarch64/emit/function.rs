@@ -121,8 +121,8 @@ struct FunctionEmitter<'a, 'b> {
     early_exit: Option<super::ssa::early_exit::EarlyExit>,
     /// The entry's test branches to that return through a `B`.
     early_far: bool,
-    /// The test's branch to patch, and where the frame path starts.
-    early_site: (usize, usize),
+    /// The test's branches to patch, and where the frame path starts.
+    early_site: (EarlySites, usize),
     /// Per block, the call it ends in as a tail call, and the one of the
     /// block being emitted.
     tail_calls: Vec<Option<super::TailCall<'a>>>,
@@ -136,6 +136,8 @@ struct FunctionEmitter<'a, 'b> {
     lane_mem: Vec<bool>,
     /// Pointer steps and the accesses performing them ([`post_indexed`]).
     post_index: Vec<Option<PostIndex>>,
+    /// Adjacent loads or stores combined into `ldp` / `ldpsw` / `stp`.
+    mem_pairs: Vec<Option<super::mem::MemPair>>,
     /// Steps whose flags a branch reads, and the comparisons they answer
     /// ([`flag_steps`]).
     flag_steps: Vec<Option<FlagStep>>,
@@ -308,8 +310,8 @@ pub(crate) fn emit_function(
     // more temporaries than it has.
     let early_exit = if repeat_tests && !is_full_leaf(frame, alloc) {
         super::ssa::early_exit::early_exit(func, &param_plan).filter(|exit| {
-            emit_early_test(&mut CodeBuf::default(), exit, false, frame.fixed_regs).is_some()
-                && emit_early_return(&mut CodeBuf::default(), exit, frame.fixed_regs)
+            emit_early_test(&mut CodeBuf::default(), exit, false, frame.fixed_regs, None).is_some()
+                && emit_early_return(&mut CodeBuf::default(), exit, frame.fixed_regs, None)
         })
     } else {
         None
@@ -341,6 +343,10 @@ pub(crate) fn emit_function(
     };
     let page_only = super::mem::page_only_data(func, alloc, extern_data_names, data_aligns);
     let ends_path = super::ssa::emit_common::calls_ending_paths(func);
+    let lane_mem = lane_memory(func, alloc);
+    let post_index = post_indexed(func, alloc);
+    let mem_pairs =
+        super::mem::memory_pairs(func, alloc, frame, abi, &plan, &lane_mem, &post_index);
     let mut em = FunctionEmitter {
         cx,
         fixups,
@@ -372,14 +378,15 @@ pub(crate) fn emit_function(
         entry,
         early_exit,
         early_far: false,
-        early_site: (0, 0),
+        early_site: (EarlySites::default(), 0),
         tail_calls,
         tail_call: None,
         snapshot,
         plan,
         prebatched: Vec::new(),
-        lane_mem: lane_memory(func, alloc),
-        post_index: post_indexed(func, alloc),
+        lane_mem,
+        post_index,
+        mem_pairs,
         flag_steps: flag_steps(func, alloc),
         block_offsets: alloc::vec![0; func.blocks.len()],
         branch_fixups: Vec::new(),
@@ -389,7 +396,7 @@ pub(crate) fn emit_function(
         jump_table_fixups: Vec::new(),
         fp_literals: Vec::new(),
         deferred_regions: Vec::new(),
-        binary128_calls: (!func.is_naked && !is_full_leaf(frame, alloc)).then(Vec::new),
+        binary128_calls: (!func.is_naked && saves_lr(frame, alloc)).then(Vec::new),
         seh_placed: Vec::new(),
         seh_body_end: 0,
         unwind: Vec::new(),
@@ -479,7 +486,7 @@ impl FunctionEmitter<'_, '_> {
         };
         let exit_at = self.cx.code.len();
         let begin = self.snapshot.code;
-        let (site, frame) = self.early_site;
+        let (ref sites, frame) = self.early_site;
         if exit.predicted {
             self.cx.early_returns.push(super::EarlyReturn {
                 begin: begin as u32,
@@ -494,10 +501,22 @@ impl FunctionEmitter<'_, '_> {
             exit_at,
             self.cx.ssa_line_rows,
         );
-        let emitted = emit_early_return(self.cx.code, exit, self.fcx.frame.fixed_regs);
+        let mut relocs = EarlyRelocs {
+            extern_data_names: self.fcx.extern_data_names,
+            data_fixups: self.cx.data_fixups,
+            user_extern_data_refs: self.cx.user_extern_data_refs,
+        };
+        let emitted = emit_early_return(
+            self.cx.code,
+            exit,
+            self.fcx.frame.fixed_regs,
+            Some(&mut relocs),
+        );
         debug_assert!(emitted, "the return fit its temporaries at planning");
-        if !patch_early_branch(self.cx.code, site, exit_at, self.early_far) {
-            return false;
+        for &site in &sites.to_exit {
+            if !patch_early_branch(self.cx.code, site, exit_at, self.early_far) {
+                return false;
+            }
         }
         self.cx.early_returns.push(super::EarlyReturn {
             begin: begin as u32,
@@ -720,14 +739,20 @@ impl FunctionEmitter<'_, '_> {
                 self.cx.code.len(),
                 self.cx.ssa_line_rows,
             );
-            let site = emit_early_test(
+            let mut relocs = EarlyRelocs {
+                extern_data_names: self.fcx.extern_data_names,
+                data_fixups: self.cx.data_fixups,
+                user_extern_data_refs: self.cx.user_extern_data_refs,
+            };
+            let sites = emit_early_test(
                 self.cx.code,
                 exit,
                 self.early_far,
                 self.fcx.frame.fixed_regs,
+                Some(&mut relocs),
             );
-            debug_assert!(site.is_some(), "the test fit its temporaries at planning");
-            let site = site.unwrap_or(0);
+            debug_assert!(sites.is_some(), "the test fit its temporaries at planning");
+            let sites = sites.unwrap_or_default();
             if exit.predicted {
                 super::ssa::emit_common::record_block_src(
                     self.fcx.func,
@@ -735,13 +760,20 @@ impl FunctionEmitter<'_, '_> {
                     self.cx.code.len(),
                     self.cx.ssa_line_rows,
                 );
-                let emitted = emit_early_return(self.cx.code, exit, self.fcx.frame.fixed_regs);
+                let emitted = emit_early_return(
+                    self.cx.code,
+                    exit,
+                    self.fcx.frame.fixed_regs,
+                    Some(&mut relocs),
+                );
                 debug_assert!(emitted, "the return fit its temporaries at planning");
-                let frame_at = self.cx.code.len();
-                let reached = patch_early_branch(self.cx.code, site, frame_at, false);
-                debug_assert!(reached, "the frame path follows the return");
             }
-            self.early_site = (site, self.cx.code.len());
+            let frame_at = self.cx.code.len();
+            for &site in &sites.to_frame {
+                let reached = patch_early_branch(self.cx.code, site, frame_at, false);
+                debug_assert!(reached, "the frame path follows the early test");
+            }
+            self.early_site = (sites, frame_at);
             // The record covers the frame path, which starts here.
             self.unwind.clear();
             from = self.cx.code.len();
@@ -769,6 +801,7 @@ impl FunctionEmitter<'_, '_> {
             self.cx.prologue_native,
             self.cx.code.len(),
         );
+        self.cx.code.clear_reg_copies();
         // A frameless function's record states no prologue; otherwise one
         // step describes each instruction up to where the frame is set.
         match described {
@@ -944,6 +977,7 @@ impl FunctionEmitter<'_, '_> {
         } else {
             alloc::collections::BTreeSet::new()
         };
+        let entry_has_preds = super::ssa::emit_common::entry_has_predecessor(func);
         for (block_idx, block) in func.blocks.iter().enumerate() {
             if self.plan.is_skipped(block_idx) {
                 #[cfg(debug_assertions)]
@@ -958,7 +992,9 @@ impl FunctionEmitter<'_, '_> {
                 self.align_stream();
             }
             self.block_offsets[block_idx] = self.cx.code.len();
-            self.cx.code.begin_block();
+            if !(block_idx == 0 && !entry_has_preds && !bti && !func.has_seh()) {
+                self.cx.code.begin_block();
+            }
             self.cx.code.label_block(block_idx as u32);
             if func.has_seh() {
                 self.seh_placed
@@ -1132,6 +1168,7 @@ impl FunctionEmitter<'_, '_> {
         }
         let fused = emit_lane_memory(self.cx.code, inst, &self.lane_mem, place, &self.fcx)
             .or_else(|| emit_post_indexed(self.cx.code, v, &self.post_index, &self.fcx))
+            .or_else(|| super::mem::emit_memory_pair(self.cx.code, v, &self.mem_pairs))
             .or_else(|| emit_flag_step(self.cx.code, v, &self.flag_steps, &self.fcx));
         let lowered = fused.unwrap_or_else(|| {
             emit_inst(
@@ -1406,28 +1443,30 @@ impl FunctionEmitter<'_, '_> {
                 } => (taken, other, negate),
             };
         let owner_block = &func.blocks[owner];
-        if let Some(bcc) = flag_step_cond(&self.flag_steps, owner_block, cond, negate)
-            .or_else(|| fused_branch_cond(func, alloc, cond, negate))
-        {
+        if let Some(bcc) = flag_step_cond(&self.flag_steps, owner_block, cond, negate) {
+            self.emit_cond(block_idx, target, LocalBranchKind::Bcc(bcc));
+            return self.branch_unless_next(block_idx, fall_through);
+        }
+        if let Some((value, bit, invert)) = fused_bit_test(alloc, cond) {
+            let place = place_of(alloc, value);
+            let Some(rt) = materialize_int(self.cx.code, place, scratch.primary, frame) else {
+                return self.rollback(bail("Bz/Bnz: tested value Place not int", value, place));
+            };
+            let kind = if negate ^ invert {
+                LocalBranchKind::Tbz(rt, bit)
+            } else {
+                LocalBranchKind::Tbnz(rt, bit)
+            };
+            self.emit_cond(block_idx, target, kind);
+            return self.branch_unless_next(block_idx, fall_through);
+        }
+        if let Some(bcc) = fused_branch_cond(func, alloc, cond, negate) {
             self.emit_cond(block_idx, target, LocalBranchKind::Bcc(bcc));
             return self.branch_unless_next(block_idx, fall_through);
         }
         if let Some((first, second)) = fused_branch_cond_pair(func, alloc, cond, negate) {
             self.emit_cond(block_idx, target, LocalBranchKind::Bcc(first));
             self.emit_cond(block_idx, target, LocalBranchKind::Bcc(second));
-            return self.branch_unless_next(block_idx, fall_through);
-        }
-        if let Some((value, bit)) = fused_bit_test(func, alloc, cond) {
-            let place = place_of(alloc, value);
-            let Some(rt) = materialize_int(self.cx.code, place, scratch.primary, frame) else {
-                return self.rollback(bail("Bz/Bnz: tested value Place not int", value, place));
-            };
-            let kind = if negate {
-                LocalBranchKind::Tbz(rt, bit)
-            } else {
-                LocalBranchKind::Tbnz(rt, bit)
-            };
-            self.emit_cond(block_idx, target, kind);
             return self.branch_unless_next(block_idx, fall_through);
         }
         let cond_place = place_of(alloc, cond);
@@ -1730,7 +1769,7 @@ pub(super) fn emit_stack_alloc(code: &mut CodeBuf, bytes: u32, scratch: Option<R
     match scratch {
         Some(counter) if steps > STACK_PROBE_UNROLL_MAX => {
             super::encode::load_imm64(code, counter, steps as u64);
-            let loop_start = code.len();
+            let loop_start = code.loop_head();
             emit(code, page_step);
             emit_stack_probe(code);
             emit(code, super::encode::enc_subs_imm(counter, counter, 1));
@@ -1973,7 +2012,7 @@ fn emit_struct_param_scatter(
                     for (load, store) in [8, 4, 2, 1].map(int_unit_ops) {
                         while o + load.size() <= run {
                             let at = src + i64::from(pos + o);
-                            emit_mem(code, load, 17, Reg(29), at, Reg(17));
+                            emit_frame_mem(code, load, 17, FrameLoc::at_fp(frame, at), Reg(17));
                             emit(
                                 code,
                                 super::encode::enc_mem(store, 17, Reg(16), store.scaled(o)),
@@ -2015,7 +2054,17 @@ fn emit_prologue_saved_regs(
         pre == 0 || !plan.is_empty(),
         "a pre-index with no callee save"
     );
+    let base_at = code.len();
     let (sbase, shift) = save_base(code, alloc, frame, pre);
+    if let SaveRecord::Steps(uw) = &mut rec {
+        let n = (code.len() - base_at) / 4;
+        uw.extend(core::iter::repeat_n(super::A64Step::Nop, n));
+    }
+    let sp_shift = if frame.saves_top != 0 {
+        0
+    } else {
+        frame.outgoing_bytes
+    };
     for (i, s) in plan.into_iter().enumerate() {
         let off = s.off + shift;
         let neg = -(pre as i32);
@@ -2037,7 +2086,7 @@ fn emit_prologue_saved_regs(
                 reg: s.r,
                 reg2: s.r2,
                 pre: first,
-                bytes: if first { pre } else { off },
+                bytes: if first { pre } else { s.off + sp_shift },
             }),
             // sp is `x29 - frame_bytes`, and the slot `out + s.off` above it.
             SaveRecord::Bottom(saves) => saves.push(super::A64Save {
@@ -2065,7 +2114,9 @@ enum SaveRecord<'a> {
 fn save_base(code: &mut CodeBuf, alloc: &Allocation, frame: Frame, pre: u32) -> (Reg, u32) {
     let out = frame.outgoing_bytes;
     let saved_fpr_bytes = super::ssa::emit_common::slots16(alloc.fp_used.len() as u32);
-    let saved_gpr_bytes = super::ssa::emit_common::slots16(alloc.gpr_used.len() as u32);
+    let saved_gpr_bytes = super::ssa::emit_common::slots16(
+        (alloc.gpr_used.len() + usize::from(frame.omit_fp && frame.keeps_record)) as u32,
+    );
     if frame.saves_top != 0 {
         (Reg(31), 0)
     } else if pre == 0 && out + saved_fpr_bytes + saved_gpr_bytes > 512 {
@@ -2139,9 +2190,12 @@ fn emit_canary_store(
         return;
     }
     emit_load_stack_guard(code, CANARY_SCRATCH, abi, extern_data_refs);
-    emit(
+    super::mem::emit_frame_mem(
         code,
-        super::encode::enc_stur(CANARY_SCRATCH, Reg(29), frame.canary_slot_off()),
+        super::encode::STR_X,
+        CANARY_SCRATCH.0,
+        super::mem::FrameLoc::at_fp(frame, frame.canary_slot_off().into()),
+        CANARY_SCRATCH2,
     );
     emit(code, enc_movz(CANARY_SCRATCH, 0, 0));
 }
@@ -2160,9 +2214,12 @@ fn emit_canary_check(
         return;
     }
     emit_load_stack_guard(code, CANARY_SCRATCH, abi, extern_data_refs);
-    emit(
+    super::mem::emit_frame_mem(
         code,
-        super::encode::enc_ldur(CANARY_SCRATCH2, Reg(29), frame.canary_slot_off()),
+        super::encode::LDR_X,
+        CANARY_SCRATCH2.0,
+        super::mem::FrameLoc::at_fp(frame, frame.canary_slot_off().into()),
+        CANARY_SCRATCH2,
     );
     emit(
         code,
@@ -2202,7 +2259,10 @@ fn restore_dynamic_sp(code: &mut CodeBuf, frame: Frame) {
 
 /// Whether the epilogue restores a callee-saved register.
 fn restores_regs(alloc: &Allocation, frame: Frame) -> bool {
-    frame.uses_x19 || !alloc.gpr_used.is_empty() || !alloc.fp_used.is_empty()
+    frame.uses_x19
+        || !alloc.gpr_used.is_empty()
+        || !alloc.fp_used.is_empty()
+        || (frame.omit_fp && frame.keeps_record)
 }
 
 /// Restore what `emit_prologue_saved_regs` saved, in mirror order so the
@@ -2220,10 +2280,20 @@ fn emit_epilogue_restore_regs(
     // The locals base holds the frame bottom; else the mirror of the
     // prologue's base selection, x16 being free here (the canary check
     // clears it, the dynamic-sp restore last used it).
+    let base_at = code.len();
     let (sbase, shift) = if post == 0 && frame.local_base {
         (Reg(19), frame.outgoing_bytes)
     } else {
         save_base(code, alloc, frame, post)
+    };
+    if let Some(uw) = uw.as_deref_mut() {
+        let n = (code.len() - base_at) / 4;
+        uw.extend(core::iter::repeat_n(super::A64Step::Nop, n));
+    }
+    let sp_shift = if frame.saves_top != 0 {
+        0
+    } else {
+        frame.outgoing_bytes
     };
     let plan = save_plan(alloc, frame);
     let mut x19_off = None;
@@ -2241,7 +2311,7 @@ fn emit_epilogue_restore_regs(
                 reg: s.r,
                 reg2: s.r2,
                 pre: last,
-                bytes: if last { post } else { off },
+                bytes: if last { post } else { s.off + sp_shift },
             });
         }
         let word = match (s.fp, s.r2, last) {
@@ -2280,7 +2350,12 @@ pub(super) fn frame_fold_bytes(alloc: &Allocation, frame: Frame) -> u32 {
         return 0;
     };
     debug_assert!(frame.frame_bytes >= 16, "saves imply a non-empty frame");
-    let limit = if first.r2.is_some() { 480 } else { 224 };
+    let limit = match (frame.omit_fp, first.r2.is_some()) {
+        (true, true) => 496,
+        (true, false) => 240,
+        (false, true) => 480,
+        (false, false) => 224,
+    };
     if frame.frame_bytes <= limit {
         frame.frame_bytes
     } else {
@@ -2302,6 +2377,31 @@ fn emit_frame_and_saves(
     uw: &mut Vec<super::A64Step>,
     saves: &mut Vec<super::A64Save>,
 ) -> usize {
+    if frame.omit_fp {
+        let fold = frame_fold_bytes(alloc, frame);
+        if fold != 0 {
+            emit_prologue_saved_regs(code, alloc, frame, fold, SaveRecord::Steps(uw));
+            return code.len();
+        }
+        if frame.frame_bytes > 0 {
+            let mut left = frame.frame_bytes;
+            let probe = left > MAX_UNPROBED_STACK_STEP;
+            while left > 0 {
+                let step = left.min(STACK_PROBE_PAGE);
+                emit_sub_sp_imm(code, step);
+                uw.push(super::A64Step::Alloc(step));
+                if probe && (step == STACK_PROBE_PAGE || step > MAX_UNPROBED_STACK_STEP) {
+                    emit_stack_probe(code);
+                    uw.push(super::A64Step::Nop);
+                }
+                left -= step;
+            }
+        }
+        if restores_regs(alloc, frame) {
+            emit_prologue_saved_regs(code, alloc, frame, 0, SaveRecord::Steps(uw));
+        }
+        return code.len();
+    }
     let block = frame_fold_bytes(alloc, frame).max(frame.saves_top);
     if block != 0 {
         emit_prologue_saved_regs(code, alloc, frame, block + 16, SaveRecord::Steps(uw));
@@ -2381,29 +2481,12 @@ fn fused_branch_cond_pair(
     }
 }
 
-/// The value and bit a branch-fused one-bit mask tests (`tbz` / `tbnz`).
+/// The value, bit, and polarity a branch-fused bit test checks (`tbz` / `tbnz`).
 fn fused_bit_test(
-    func: &super::super::ir::FunctionSsa,
     alloc: &Allocation,
     cond: super::super::ir::ValueId,
-) -> Option<(super::super::ir::ValueId, u8)> {
-    if !alloc
-        .selection
-        .branch_fused
-        .get(cond as usize)
-        .copied()
-        .unwrap_or(false)
-    {
-        return None;
-    }
-    match func.insts.get(cond as usize)? {
-        Inst::BinopI {
-            op: BinOp::And,
-            lhs,
-            rhs_imm,
-        } => Some((*lhs, (*rhs_imm as u64).trailing_zeros() as u8)),
-        _ => None,
-    }
+) -> Option<(super::super::ir::ValueId, u8, bool)> {
+    alloc.selection.a64_bit_test.get(&cond).copied()
 }
 
 /// Push `steps` to `uw`.
@@ -2487,6 +2570,7 @@ pub(super) fn emit_frame_exit(
     mut uw: Option<&mut Vec<super::A64Step>>,
 ) -> usize {
     use super::A64Step as S;
+    code.clear_reg_copies();
     let signs = signs_return_address(func, frame, alloc, abi);
     // A full leaf saved nothing, and moved no sp its signing read.
     if is_full_leaf(frame, alloc) {
@@ -2503,6 +2587,41 @@ pub(super) fn emit_frame_exit(
     // The folded shape restores fp/lr first (the lr load feeds `ret`) and
     // tears the frame down with the last restore's post-index.
     let fold = frame_fold_bytes(alloc, frame);
+    if frame.omit_fp {
+        if fold != 0 {
+            emit_epilogue_restore_regs(code, alloc, frame, fold, uw.as_deref_mut());
+        } else {
+            if restores_regs(alloc, frame) {
+                emit_epilogue_restore_regs(code, alloc, frame, 0, uw.as_deref_mut());
+            }
+            if frame.frame_bytes > 0 {
+                if super::encode::add_sub_imm24_in_range(frame.frame_bytes) {
+                    let high = frame.frame_bytes & !0xfff;
+                    let low = frame.frame_bytes & 0xfff;
+                    if high != 0 {
+                        emit(
+                            code,
+                            super::encode::enc_add_imm_lsl12(Reg::SP, Reg::SP, high >> 12),
+                        );
+                        push_steps(&mut uw, &[S::Alloc(high)]);
+                    }
+                    if low != 0 {
+                        emit(code, enc_add_imm(Reg::SP, Reg::SP, low));
+                        push_steps(&mut uw, &[S::Alloc(low)]);
+                    }
+                } else {
+                    let at = code.len();
+                    super::encode::emit_add_sp_imm_scratch(code, frame.frame_bytes, Reg(16));
+                    push_sp_from_fp(&mut uw, code, at, S::Alloc(frame.frame_bytes));
+                }
+            }
+        }
+        if signs {
+            emit(code, super::encode::pac_pair(abi.hardening).1);
+            push_steps(&mut uw, &[S::PacSignLr]);
+        }
+        return start;
+    }
     if frame.saves_top != 0 {
         // sp from fp in every frame, as the unwind codes recover it.
         let top = frame.saves_top;

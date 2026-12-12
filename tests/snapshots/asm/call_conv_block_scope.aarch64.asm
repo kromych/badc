@@ -28,14 +28,13 @@ Disassembly of section .text:
                	ret
 
 <ms_ext>:
-               	mov	x17, #0x7               // =7
-               	mul	x0, x0, x17
-               	add	x0, x0, x1
+               	mov	x2, #0x7                // =7
+               	madd	x0, x0, x2, x1
                	ret
 
 <sv_ext>:
-               	mov	x17, #0x7               // =7
-               	mul	x0, x0, x17
+               	lsl	x17, x0, #3
+               	sub	x0, x17, x0
                	sub	x0, x0, x1
                	ret
 
@@ -71,12 +70,12 @@ Disassembly of section .text:
                	mov	x0, x20
                	mov	x1, x21
                	blr	x2
-               	mov	x17, #0x64              // =100
-               	mul	x23, x0, x17
+               	mov	x23, x0
                	mov	x0, x20
                	mov	x1, x21
                	blr	x22
-               	add	x0, x23, x0
+               	mov	x1, #0x64               // =100
+               	madd	x0, x23, x1, x0
                	ldp	x29, x30, [sp, #0x20]
                	ldp	x22, x23, [sp, #0x10]
                	ldp	x20, x21, [sp], #0x30
@@ -96,12 +95,12 @@ Disassembly of section .text:
                	mov	x0, x20
                	mov	x1, x21
                	blr	x2
-               	mov	x17, #0x64              // =100
-               	mul	x23, x0, x17
+               	mov	x23, x0
                	mov	x0, x20
                	mov	x1, x21
                	blr	x22
-               	add	x0, x23, x0
+               	mov	x1, #0x64               // =100
+               	madd	x0, x23, x1, x0
                	ldp	x29, x30, [sp, #0x20]
                	ldp	x22, x23, [sp, #0x10]
                	ldp	x20, x21, [sp], #0x30
@@ -114,18 +113,18 @@ Disassembly of section .text:
                	adrp	x2, <page>
                	ldr	x2, [x2, <lo12>]
                	str	x2, [x3, #0x40]
-               	blr	x2
+               	mov	x9, x2
                	ldp	x29, x30, [sp], #0x10
-               	ret
+               	br	x9
 
 <via_list>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	adrp	x2, <page>
                	ldr	x2, [x2, <lo12>]
-               	blr	x2
+               	mov	x9, x2
                	ldp	x29, x30, [sp], #0x10
-               	ret
+               	br	x9
 
 <after_declarator>:
                	stp	x20, x21, [sp, #-0x40]!
@@ -143,14 +142,14 @@ Disassembly of section .text:
                	mov	x0, x20
                	mov	x1, x21
                	blr	x2
-               	mov	x17, #0x2710            // =10000
-               	mul	x24, x0, x17
+               	mov	x24, x0
                	mov	x0, x20
                	mov	x1, x21
                	blr	x22
                	mov	x17, #0x64              // =100
                	mul	x0, x0, x17
-               	add	x22, x24, x0
+               	mov	x1, #0x2710             // =10000
+               	madd	x22, x24, x1, x0
                	mov	x0, x20
                	mov	x1, x21
                	blr	x23
@@ -175,33 +174,31 @@ Disassembly of section .text:
                	mov	x0, x20
                	mov	x1, x21
                	blr	x2
-               	mov	x17, #0x64              // =100
-               	mul	x23, x0, x17
+               	mov	x23, x0
                	mov	x0, x20
                	mov	x1, x21
                	blr	x22
-               	add	x22, x23, x0
+               	mov	x1, #0x64               // =100
+               	madd	x22, x23, x1, x0
                	adrp	x0, <page>
                	ldr	x2, [x0, #0x10]
                	mov	x0, x20
                	mov	x1, x21
                	blr	x2
-               	mov	x17, #0x2710            // =10000
-               	mul	x0, x0, x17
-               	add	x0, x0, x22
+               	mov	x1, #0x2710             // =10000
+               	madd	x0, x0, x1, x22
                	ldp	x29, x30, [sp, #0x20]
                	ldp	x22, x23, [sp, #0x10]
                	ldp	x20, x21, [sp], #0x30
                	ret
 
 <leading_and_trailing>:
-               	mov	x17, #0x7               // =7
-               	mul	x0, x0, x17
+               	lsl	x17, x0, #3
+               	sub	x0, x17, x0
                	add	x2, x0, x1
-               	mov	x17, #0x64              // =100
-               	mul	x2, x2, x17
+               	mov	x3, #0x64               // =100
                	sub	x0, x0, x1
-               	add	x0, x2, x0
+               	madd	x0, x2, x3, x0
                	ret
 
 <with_extern>:
@@ -209,13 +206,12 @@ Disassembly of section .text:
                	ret
 
 <through_function_typedef>:
-               	mov	x17, #0x7               // =7
-               	mul	x0, x0, x17
+               	lsl	x17, x0, #3
+               	sub	x0, x17, x0
                	add	x2, x0, x1
-               	mov	x17, #0x64              // =100
-               	mul	x2, x2, x17
+               	mov	x3, #0x64               // =100
                	sub	x0, x0, x1
-               	add	x0, x2, x0
+               	madd	x0, x2, x3, x0
                	ret
 
 <after_asm_label>:
@@ -228,12 +224,12 @@ Disassembly of section .text:
                	mov	x0, x20
                	mov	x1, x21
                	bl	<addr>
-               	mov	x17, #0x64              // =100
-               	mul	x22, x0, x17
+               	mov	x22, x0
                	mov	x0, x20
                	mov	x1, x21
                	bl	<addr>
-               	add	x0, x22, x0
+               	mov	x1, #0x64               // =100
+               	madd	x0, x22, x1, x0
                	ldp	x29, x30, [sp, #0x20]
                	ldr	x22, [sp, #0x10]
                	ldp	x20, x21, [sp], #0x30
@@ -250,12 +246,11 @@ Disassembly of section .text:
                	mov	x0, x20
                	mov	x1, x21
                	blr	x2
-               	mov	x17, #0x64              // =100
-               	mul	x0, x0, x17
-               	mov	x17, #0x7               // =7
-               	mul	x1, x20, x17
-               	sub	x1, x1, x21
-               	add	x0, x0, x1
+               	mov	x1, #0x64               // =100
+               	lsl	x17, x20, #3
+               	sub	x2, x17, x20
+               	sub	x2, x2, x21
+               	madd	x0, x0, x1, x2
                	ldp	x29, x30, [sp, #0x10]
                	ldp	x20, x21, [sp], #0x20
                	ret

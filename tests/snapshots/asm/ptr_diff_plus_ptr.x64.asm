@@ -38,32 +38,25 @@ Disassembly of section .text:
                	leaq	0x20(%rax), %rdx
                	movq	%rdx, %rcx
                	subq	%rax, %rcx
-               	movq	%rcx, %rsi
-               	sarq	$0x3f, %rsi
-               	shrq	$0x3c, %rsi
-               	addq	%rsi, %rcx
                	sarq	$0x4, %rcx
-               	movq	%rcx, %rsi
-               	shlq	$0x4, %rsi
-               	addq	%rax, %rsi
+               	shlq	$0x4, %rcx
+               	leaq	(%rcx,%rax), %rsi
                	cmpq	%rdx, %rsi
                	je	<addr>
                	movl	$0x1, %eax
                	addq	$0x38, %rsp
                	retq
-               	shlq	$0x4, %rcx
-               	leaq	0x10(%rax), %rdx
-               	addq	%rcx, %rdx
-               	leaq	(%rsp), %rcx
-               	leaq	0x30(%rcx), %rsi
-               	cmpq	%rsi, %rdx
+               	addq	$0x10, %rax
+               	addq	%rax, %rcx
+               	leaq	(%rsp), %rax
+               	leaq	0x30(%rax), %rsi
+               	cmpq	%rsi, %rcx
                	je	<addr>
                	movl	$0x2, %eax
                	addq	$0x38, %rsp
                	retq
                	addq	$0x20, %rax
-               	addq	$0x20, %rcx
-               	cmpq	%rcx, %rax
+               	cmpq	%rax, %rdx
                	je	<addr>
                	movl	$0x3, %eax
                	addq	$0x38, %rsp

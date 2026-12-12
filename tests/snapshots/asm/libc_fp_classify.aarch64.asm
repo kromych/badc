@@ -19,8 +19,8 @@ Disassembly of section .text:
                	sub	sp, sp, #0x10
                	mov	x16, #0x7f800000        // =2139095040
                	fmov	s0, w16
-               	stur	s0, [x29, #-0x8]
-               	ldur	w0, [x29, #-0x8]
+               	str	s0, [sp, #0x8]
+               	ldr	w0, [sp, #0x8]
                	ubfx	x1, x0, #23, #8
                	and	x0, x0, #0x7fffff
                	cbnz	w1, <addr>
@@ -36,8 +36,8 @@ Disassembly of section .text:
                	ret
                	mov	x16, #0x7fc00000        // =2143289344
                	fmov	s0, w16
-               	stur	s0, [x29, #-0x8]
-               	ldur	w0, [x29, #-0x8]
+               	str	s0, [sp, #0x8]
+               	ldr	w0, [sp, #0x8]
                	ubfx	x1, x0, #23, #8
                	and	x0, x0, #0x7fffff
                	cbnz	w1, <addr>

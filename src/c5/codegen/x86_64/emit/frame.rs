@@ -221,7 +221,21 @@ pub(crate) fn frame_pointer_free(
         .max();
     out.unwrap_or(0) <= super::ssa::emit_common::MAX_UNPROBED_STACK_STEP
         && func.insts.iter().all(|inst| match inst {
-            Inst::InlineAsm { .. } => false,
+            Inst::InlineAsm { asm, .. } => {
+                use super::super::ir::AsmConstraint;
+                !asm.may_move_sp(target)
+                    && !asm.references_sp()
+                    && !asm.references_bp()
+                    && asm.clobber_regs & (1 << 5) == 0
+                    && !asm.operands.iter().any(|o| {
+                        matches!(
+                            o.constraint,
+                            AsmConstraint::Fixed(5)
+                                | AsmConstraint::Bound(4)
+                                | AsmConstraint::Bound(5)
+                        )
+                    })
+            }
             Inst::Intrinsic { kind, .. } => {
                 I::from_i64(*kind).is_some_and(|i| !intrinsic_keeps_frame(i, abi) && i != I::VaArg)
             }
@@ -546,7 +560,7 @@ pub(super) fn asm_operand_regs(
     fixed: super::FixedRegs,
     target: Target,
 ) -> Result<alloc::vec::Vec<Option<u8>>, alloc::string::String> {
-    use super::super::ir::{AsmConstraint, AsmSeg};
+    use super::super::ir::AsmConstraint;
     super::asm::assign_operand_regs(
         &asm.operands,
         asm.clobber_regs | fixed.kept_gpr(),
@@ -554,7 +568,6 @@ pub(super) fn asm_operand_regs(
         &|i| asm_operand_const_at(func, args, i),
         &|i| {
             matches!(asm.operands[i].constraint, AsmConstraint::Mem)
-                && matches!(asm.operands[i].seg, AsmSeg::None)
                 && args.get(i).is_some_and(|&a| {
                     matches!(
                         crate::c5::asm::asm_operand_static(func, a),

@@ -28,44 +28,37 @@ Disassembly of section .text:
 <main>:
                	xorl	%eax, %eax
                	leaq	<rip>, %rcx # <addr>
-               	movsbq	(%rcx), %rdx
-               	cmpl	$0x50, %edx
+               	cmpb	$0x50, (%rcx)
                	je	<addr>
-               	incq	%rax
+               	incl	%eax
                	retq
                	movl	$0x1, %edx
-               	movsbq	0x1(%rcx), %rsi
-               	cmpl	$0x41, %esi
+               	cmpb	$0x41, 0x1(%rcx)
                	je	<addr>
                	movq	%rdx, %rax
                	jmp	<addr>
                	movl	$0x2, %edx
-               	movsbq	0x2(%rcx), %rsi
-               	cmpl	$0x59, %esi
+               	cmpb	$0x59, 0x2(%rcx)
                	je	<addr>
                	movq	%rdx, %rax
                	jmp	<addr>
                	movl	$0x3, %edx
-               	movsbq	0x3(%rcx), %rsi
-               	cmpl	$0x4c, %esi
+               	cmpb	$0x4c, 0x3(%rcx)
                	je	<addr>
                	movq	%rdx, %rax
                	jmp	<addr>
                	movl	$0x4, %edx
-               	movsbq	0x4(%rcx), %rsi
-               	cmpl	$0x4f, %esi
+               	cmpb	$0x4f, 0x4(%rcx)
                	je	<addr>
                	movq	%rdx, %rax
                	jmp	<addr>
                	movl	$0x5, %edx
-               	movsbq	0x5(%rcx), %rsi
-               	cmpl	$0x41, %esi
+               	cmpb	$0x41, 0x5(%rcx)
                	je	<addr>
                	movq	%rdx, %rax
                	jmp	<addr>
                	movl	$0x6, %edx
-               	movsbq	0x6(%rcx), %rsi
-               	cmpl	$0x44, %esi
+               	cmpb	$0x44, 0x6(%rcx)
                	je	<addr>
                	movq	%rdx, %rax
                	jmp	<addr>
@@ -79,11 +72,9 @@ Disassembly of section .text:
                	subq	%rdx, %rcx
                	cmpq	$0x2, %rcx
                	jne	<addr>
-               	movsbq	(%rdx), %rcx
-               	cmpl	$0x30, %ecx
+               	cmpb	$0x30, (%rdx)
                	jne	<addr>
-               	movsbq	0x1(%rdx), %rcx
-               	cmpl	$0x31, %ecx
+               	cmpb	$0x31, 0x1(%rdx)
                	je	<addr>
                	movl	$0xb, %eax
                	retq

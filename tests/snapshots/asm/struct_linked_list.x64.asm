@@ -27,7 +27,7 @@ Disassembly of section .text:
 
 <main>:
                	pushq	%rax
-               	pushq	%r12
+               	pushq	%rbp
                	pushq	%rbx
                	movl	$0x10, %edi
                	callq	<addr>
@@ -36,33 +36,32 @@ Disassembly of section .text:
                	movq	$0x0, 0x8(%rbx)
                	movl	$0x10, %edi
                	callq	<addr>
-               	movq	%rax, %r12
-               	movl	$0x1, (%r12)
-               	movq	%rbx, 0x8(%r12)
+               	movq	%rax, %rbp
+               	movl	$0x1, (%rbp)
+               	movq	%rbx, 0x8(%rbp)
                	movl	$0x10, %edi
                	callq	<addr>
                	movq	%rax, %rbx
                	movl	$0x2, (%rbx)
-               	movq	%r12, 0x8(%rbx)
+               	movq	%rbp, 0x8(%rbx)
                	movl	$0x10, %edi
                	callq	<addr>
-               	movq	%rax, %r12
-               	movl	$0x3, (%r12)
-               	movq	%rbx, 0x8(%r12)
+               	movq	%rax, %rbp
+               	movl	$0x3, (%rbp)
+               	movq	%rbx, 0x8(%rbp)
                	movl	$0x10, %edi
                	callq	<addr>
                	movl	$0x4, (%rax)
-               	movq	%r12, 0x8(%rax)
+               	movq	%rbp, 0x8(%rax)
                	xorl	%ecx, %ecx
                	testq	%rax, %rax
                	je	<addr>
-               	movl	(%rax), %edx
-               	addq	%rdx, %rcx
+               	addl	(%rax), %ecx
                	movq	0x8(%rax), %rax
                	testq	%rax, %rax
                	jne	<addr>
                	movq	%rcx, %rax
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	popq	%r11
                	retq

@@ -32,10 +32,9 @@ Disassembly of section .text:
                	movq	%rax, %rsi
                	shlq	$0x4, %rsi
                	addq	%rdx, %rsi
-               	movl	0xc(%rsi), %esi
-               	addq	%rsi, %rcx
+               	addl	0xc(%rsi), %ecx
                	incq	%rax
-               	nop
+               	nopl	(%rax)
                	cmpl	$0x3, %eax
                	jl	<addr>
                	cmpl	$0x18, %ecx

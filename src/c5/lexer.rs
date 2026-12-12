@@ -1020,30 +1020,16 @@ impl Lexer {
     /// digits, the mandatory `p`/`P`, optionally signed, decimal exponent, and an
     /// optional `f`/`F`/`l`/`L` suffix, returning the value as f64.
     fn lex_hex_float(&mut self, mant_start: usize) -> Result<f64, C5Error> {
-        let hex_val = |b: u8| -> Option<u32> {
-            match b {
-                b'0'..=b'9' => Some((b - b'0') as u32),
-                b'a'..=b'f' => Some((b - b'a' + 10) as u32),
-                b'A'..=b'F' => Some((b - b'A' + 10) as u32),
-                _ => None,
-            }
-        };
-        let mut mant: f64 = 0.0;
-        for &b in &self.src[mant_start..self.pos] {
-            mant = mant * 16.0 + hex_val(b).unwrap_or(0) as f64;
-        }
+        let int_end = self.pos;
+        let mut frac_start = self.pos;
         if self.pos < self.src.len() && self.src[self.pos] == b'.' {
             self.pos += 1;
-            let mut scale = 1.0_f64 / 16.0;
-            while self.pos < self.src.len() {
-                let Some(d) = hex_val(self.src[self.pos]) else {
-                    break;
-                };
-                mant += d as f64 * scale;
-                scale /= 16.0;
+            frac_start = self.pos;
+            while self.pos < self.src.len() && self.src[self.pos].is_ascii_hexdigit() {
                 self.pos += 1;
             }
         }
+        let frac_end = self.pos;
         if self.pos >= self.src.len() || (self.src[self.pos] != b'p' && self.src[self.pos] != b'P')
         {
             return Err(C5Error::at(
@@ -1064,11 +1050,11 @@ impl Lexer {
             false
         };
         let exp_start = self.pos;
-        let mut exp: i32 = 0;
+        let mut exp: i64 = 0;
         while self.pos < self.src.len() && self.src[self.pos].is_ascii_digit() {
             exp = exp
                 .saturating_mul(10)
-                .saturating_add((self.src[self.pos] - b'0') as i32);
+                .saturating_add(i64::from(self.src[self.pos] - b'0'));
             self.pos += 1;
         }
         if self.pos == exp_start {
@@ -1079,7 +1065,7 @@ impl Lexer {
                 "binary exponent has no digits",
             ));
         }
-        let mut exp = if exp_neg { -exp } else { exp };
+        let exp = if exp_neg { -exp } else { exp };
         // C99 6.4.4.2p4: `f`/`F` types the constant `float`, `l`/`L`
         // `long double`. A float value is rounded to single precision
         // below.
@@ -1088,22 +1074,16 @@ impl Lexer {
             self.float_suffix_long = !self.float_suffix_f32;
             self.pos += 1;
         }
-        // Scale by 2^exp through exact doubling / halving so the
-        // result needs no std-only float intrinsics.
-        while exp > 0 {
-            mant *= 2.0;
-            exp -= 1;
-        }
-        while exp < 0 {
-            mant *= 0.5;
-            exp += 1;
-        }
         // An `f`-suffixed constant is a value of type float (C99
-        // 6.4.4.2p4-5): round to single precision, kept as f64 bits.
-        if self.float_suffix_f32 {
-            mant = mant as f32 as f64;
-        }
-        Ok(mant)
+        // 6.4.4.2p4-5), rounded to single precision once.
+        let int = &self.src[mant_start..int_end];
+        let frac = &self.src[frac_start..frac_end];
+        Ok(super::softfp::hex_float(
+            int,
+            frac,
+            exp,
+            self.float_suffix_f32,
+        ))
     }
 
     /// Element width in bytes of a literal carrying `prefix`

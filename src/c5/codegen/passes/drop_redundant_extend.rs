@@ -75,10 +75,37 @@ pub(crate) fn run(funcs: &mut [FunctionSsa]) {
         super::narrow::mark_narrow_divs(func);
         let mut assumed = super::value_range::iv::assumptions(func);
         run_one(func);
+        let after_one = func.body_key();
         let ranges = normalize_loop_entries(func, &mut assumed);
         drop_fitting(func, &assumed, ranges);
+        if func.body_key() == after_one {
+            func.settled
+                .note("drop_redundant_extend_late", after_one, &[]);
+        }
     }
     drop_call_arg_reextends(funcs);
+}
+
+/// Lightweight late cleanup of redundant extends and 32-bit masks introduced
+/// by post-extend passes (store forwarding, constant divmod, CSE, if-convert).
+pub(crate) fn run_late_one(func: &mut FunctionSsa) {
+    let has_cand = func.insts.iter().any(|i| {
+        matches!(
+            i,
+            Inst::Extend { .. }
+                | Inst::BinopI {
+                    op: BinOp::And,
+                    rhs_imm: 0xffff_ffff,
+                    ..
+                }
+        )
+    });
+    if !has_cand {
+        return;
+    }
+    super::narrow::mark_compares(func, true);
+    super::narrow::mark_narrow_divs(func);
+    run_one(func);
 }
 
 /// Mark `v`'s upper bits as observed and enqueue it for propagation.
@@ -2290,6 +2317,7 @@ mod tests {
                     call: CallOperands {
                         args: alloc::vec![3],
                         fixed_args: 1,
+                        callee_variadic: false,
                         fp_return: false,
                         fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
                         low_word_args: 0,
@@ -2362,6 +2390,7 @@ mod tests {
                         call: CallOperands {
                             args: Vec::new(),
                             fixed_args: 0,
+                            callee_variadic: false,
                             fp_return: false,
                             fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
                             low_word_args: 0,
@@ -2487,6 +2516,7 @@ mod tests {
                     call: CallOperands {
                         args: alloc::vec![2],
                         fixed_args: 1,
+                        callee_variadic: false,
                         fp_return: false,
                         fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
                         low_word_args: 0,

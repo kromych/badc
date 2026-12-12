@@ -28,16 +28,15 @@ Disassembly of section .text:
 <main>:
                	xorl	%eax, %eax
                	movq	%rax, %rcx
-               	movq	%rax, %rdx
-               	shlq	%rdx
-               	incq	%rdx
-               	addq	%rdx, %rcx
-               	leaq	0x7(%rax), %rdx
-               	addq	%rdx, %rcx
-               	incq	%rax
-               	nopl	(%rax,%rax)
+               	movl	%eax, %edx
+               	shll	%edx
+               	incl	%edx
+               	addl	%edx, %ecx
+               	leal	0x7(%rax), %edx
+               	addl	%edx, %ecx
+               	incl	%eax
                	cmpl	$0x3, %eax
                	jl	<addr>
-               	movq	%rcx, %rax
-               	andq	$0x7f, %rax
+               	movl	%ecx, %eax
+               	andl	$0x7f, %eax
                	retq

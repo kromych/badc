@@ -31,18 +31,16 @@ Disassembly of section .text:
                	subq	$0x10, %rsp
                	movq	%rsp, %rax
                	movq	%rax, -0x10(%rbp)
-               	movq	-0x10(%rbp), %rax
-               	testq	%rax, %rax
+               	cmpq	$0x0, -0x10(%rbp)
                	setne	%al
                	movzbq	%al, %rax
-               	leaq	0xa(%rax), %rcx
+               	leal	0xa(%rax), %ecx
                	movq	%rsp, %rax
                	movq	%rax, -0x8(%rbp)
-               	movq	-0x8(%rbp), %rax
-               	testq	%rax, %rax
+               	cmpq	$0x0, -0x8(%rbp)
                	setne	%al
                	movzbq	%al, %rax
-               	leaq	0x14(%rax), %rdx
+               	leal	0x14(%rax), %edx
                	cmpl	$0xb, %ecx
                	jne	<addr>
                	cmpl	$0x15, %edx

@@ -60,8 +60,7 @@ Disassembly of section .text:
                	mov	x5, #0x14               // =20
                	mov	x6, #0x64               // =100
                	mov	x0, x4
-               	mul	x1, x0, x5
-               	add	x1, x3, x1
+               	madd	x1, x0, x5, x3
                	ldrsw	x7, [x1]
                	mul	x2, x0, x6
                	cmp	w7, w2
@@ -91,8 +90,7 @@ Disassembly of section .text:
                	mov	x5, #0x14               // =20
                	mov	x6, #0x64               // =100
                	mov	x0, x4
-               	mul	x1, x0, x5
-               	add	x1, x3, x1
+               	madd	x1, x0, x5, x3
                	ldrsw	x7, [x1]
                	mul	x2, x0, x6
                	cmp	w7, w2
@@ -222,8 +220,8 @@ Disassembly of section .text:
                	mov	x0, #0x0                // =0
                	ret
                	mov	x5, x6
-               	mov	x17, #0xc               // =12
-               	mul	x1, x8, x17
+               	add	x1, x8, x8, lsl #1
+               	lsl	x1, x1, #2
                	add	x1, x1, #0x6e
                	add	x0, x1, x0, lsl #2
                	add	x0, x0, x5
@@ -233,8 +231,8 @@ Disassembly of section .text:
                	mov	x5, x11
                	b	<addr>
                	mov	x5, x6
-               	mov	x17, #0xc               // =12
-               	mul	x1, x8, x17
+               	add	x1, x8, x8, lsl #1
+               	lsl	x1, x1, #2
                	add	x1, x1, #0x50
                	add	x0, x1, x0, lsl #2
                	add	x0, x0, x5

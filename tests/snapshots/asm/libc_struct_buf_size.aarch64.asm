@@ -19,7 +19,7 @@ Disassembly of section .text:
                	sub	sp, sp, #0x80
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
-               	sub	x1, x29, #0x80
+               	mov	x1, sp
                	bl	<addr>
                	mov	x1, x0
                	cbz	w1, <addr>

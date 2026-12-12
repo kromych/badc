@@ -16,15 +16,13 @@ Disassembly of section .text:
 <tail>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
-               	mov	x17, #0x3e8             // =1000
-               	mul	x0, x6, x17
+               	mov	x0, #0x3e8              // =1000
                	mov	x17, #0x64              // =100
                	mul	x1, x7, x17
-               	add	x0, x0, x1
+               	madd	x0, x6, x0, x1
                	ldr	x1, [x29, #0x10]
-               	mov	x17, #0xa               // =10
-               	mul	x1, x1, x17
-               	add	x0, x0, x1
+               	mov	x2, #0xa                // =10
+               	madd	x0, x1, x2, x0
                	ldr	x1, [x29, #0x18]
                	add	x0, x0, x1
                	ldp	x29, x30, [sp], #0x10
@@ -45,14 +43,11 @@ Disassembly of section .text:
                	sxtw	x20, w0
                	neg	x0, x20
                	sxtw	x6, w0
-               	mov	x17, #-0x2              // =-2
-               	mul	x0, x20, x17
+               	neg	x0, x20, lsl #1
                	sxtw	x7, w0
-               	mov	x17, #-0x3              // =-3
-               	mul	x0, x20, x17
+               	sub	x0, x20, x20, lsl #2
                	sxtw	x0, w0
-               	mov	x17, #-0x4              // =-4
-               	mul	x1, x20, x17
+               	neg	x1, x20, lsl #2
                	sxtw	x1, w1
                	str	x0, [sp]
                	str	x1, [sp, #0x8]

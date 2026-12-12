@@ -13,8 +13,14 @@
 //! names ([`crate::c5::mach_o_name::name`]), which the writer spells
 //! back.
 
+use crate::c5::codegen::MachoTlvFixup;
+use crate::c5::codegen::aarch64::patch::AddrPart;
 use crate::c5::object::elf_abi::{
-    STB_GLOBAL, STB_LOCAL, STB_WEAK, STT_FUNC, STT_NOTYPE, STT_OBJECT, STV_DEFAULT, STV_HIDDEN,
+    STB_GLOBAL, STB_LOCAL, STB_WEAK, STT_FUNC, STT_NOTYPE, STT_OBJECT, STT_TLS, STV_DEFAULT,
+    STV_HIDDEN,
+};
+use crate::c5::object::mach_o::{
+    S_THREAD_LOCAL_REGULAR, S_THREAD_LOCAL_VARIABLES, S_THREAD_LOCAL_ZEROFILL, TLV_DESCRIPTOR_SIZE,
 };
 
 use alloc::collections::BTreeMap;
@@ -25,7 +31,8 @@ use alloc::vec::Vec;
 use crate::c5::error::C5Error;
 use crate::c5::object::elf_reloc_types::{
     R_AARCH64_ABS32, R_AARCH64_ABS64, R_AARCH64_ADR_GOT_PAGE, R_AARCH64_ADR_PREL_PG_HI21,
-    R_AARCH64_CALL26, R_AARCH64_LD64_GOT_LO12_NC, R_AARCH64_PREL32, R_AARCH64_PREL64,
+    R_AARCH64_CALL26, R_AARCH64_GOTPCREL32, R_AARCH64_LD64_GOT_LO12_NC, R_AARCH64_PREL32,
+    R_AARCH64_PREL64,
 };
 use crate::c5::object::unwind_info::{UNWIND_ARM64_MODE_DWARF, UNWIND_ARM64_MODE_MASK};
 
@@ -56,9 +63,8 @@ const S_ZEROFILL: u32 = 0x1;
 const S_MOD_INIT_FUNC_POINTERS: u32 = 0x9;
 const S_MOD_TERM_FUNC_POINTERS: u32 = 0xA;
 const S_GB_ZEROFILL: u32 = 0xC;
-/// `S_THREAD_LOCAL_*` occupy 0x11..=0x15.
-const S_THREAD_LOCAL_FIRST: u32 = 0x11;
-const S_THREAD_LOCAL_LAST: u32 = 0x15;
+const S_THREAD_LOCAL_VARIABLE_POINTERS: u32 = 0x14;
+const S_THREAD_LOCAL_INIT_FUNCTION_POINTERS: u32 = 0x15;
 const S_ATTR_PURE_INSTRUCTIONS: u32 = 0x8000_0000;
 const S_ATTR_DEBUG: u32 = 0x0200_0000;
 
@@ -81,6 +87,8 @@ const ARM64_RELOC_PAGE21: u8 = 3;
 const ARM64_RELOC_PAGEOFF12: u8 = 4;
 const ARM64_RELOC_GOT_LOAD_PAGE21: u8 = 5;
 const ARM64_RELOC_GOT_LOAD_PAGEOFF12: u8 = 6;
+const ARM64_RELOC_TLVP_LOAD_PAGE21: u8 = 8;
+const ARM64_RELOC_TLVP_LOAD_PAGEOFF12: u8 = 9;
 const ARM64_RELOC_ADDEND: u8 = 10;
 
 const R_SCATTERED: u32 = 0x8000_0000;
@@ -313,7 +321,10 @@ impl Sect {
     }
 
     fn content<'a>(&self, bytes: &'a [u8]) -> Result<&'a [u8], C5Error> {
-        if self.kind() == S_ZEROFILL || self.kind() == S_GB_ZEROFILL {
+        if matches!(
+            self.kind(),
+            S_ZEROFILL | S_GB_ZEROFILL | S_THREAD_LOCAL_ZEROFILL
+        ) {
             return Ok(&[]);
         }
         let off = self.offset as usize;
@@ -350,21 +361,29 @@ fn classify(sect: &Sect, has_relocs: bool) -> Result<SectionFamily, C5Error> {
     {
         return Ok(SectionFamily::Discard);
     }
-    if (S_THREAD_LOCAL_FIRST..=S_THREAD_LOCAL_LAST).contains(&kind) {
+    let unmodeled = match kind {
+        S_THREAD_LOCAL_VARIABLE_POINTERS => Some("variable pointers, an x86-64 form"),
+        S_THREAD_LOCAL_INIT_FUNCTION_POINTERS => Some("initializer functions"),
+        _ => None,
+    };
+    if let Some(what) = unmodeled {
         return Err(link_err(
             Code::UNSUPPORTED,
             MODULE,
             &format!(
-                "section `{}` holds thread-local storage (section type {kind:#x}); \
-             the Mach-O reader does not model TLS",
+                "section `{}` holds thread-local {what}, which the Mach-O reader does not model",
                 sect.label(),
             ),
         ));
     }
     match kind {
         S_ZEROFILL | S_GB_ZEROFILL => return Ok(SectionFamily::Bss),
-        // Consumed as init / fini entries, not as merged bytes.
-        S_MOD_INIT_FUNC_POINTERS | S_MOD_TERM_FUNC_POINTERS => return Ok(SectionFamily::Discard),
+        S_THREAD_LOCAL_REGULAR => return Ok(SectionFamily::Tdata),
+        S_THREAD_LOCAL_ZEROFILL => return Ok(SectionFamily::Tbss),
+        // Consumed as init / fini entries and TLV descriptors, not as merged bytes.
+        S_MOD_INIT_FUNC_POINTERS | S_MOD_TERM_FUNC_POINTERS | S_THREAD_LOCAL_VARIABLES => {
+            return Ok(SectionFamily::Discard);
+        }
         _ => {}
     }
     let family = if sect.flags & S_ATTR_PURE_INSTRUCTIONS != 0 {
@@ -515,9 +534,17 @@ pub fn parse_native_mach_o(bytes: &[u8]) -> Result<NativeObject, C5Error> {
             ));
         }
     }
-    let blobs = concat_families(bytes, &mut sects)?;
-    let (symbols, sect_sym_base) = decode_symbols(bytes, &sects, symtab)?;
-    let mut relocs = translate_relocs(bytes, &sects, &symbols, sect_sym_base)?;
+    let mut blobs = concat_families(bytes, &mut sects)?;
+    let (mut symbols, sect_sym_base, labels) = decode_symbols(bytes, &sects, symtab)?;
+    let mut tv = thread_variables(bytes, &sects, &mut symbols, &labels, sect_sym_base)?;
+    let mut relocs = translate_relocs(
+        bytes,
+        &sects,
+        &symbols,
+        sect_sym_base,
+        &mut blobs.text,
+        &mut tv,
+    )?;
     let compact_unwind = compact_unwind_entries(bytes, &sects, &symbols, sect_sym_base)?;
     let eh_frame = eh_frame_input(bytes, &sects, symtab, sect_sym_base)?;
     // Every family blob is patched in place, so relocations must be
@@ -525,6 +552,7 @@ pub fn parse_native_mach_o(bytes: &[u8]) -> Result<NativeObject, C5Error> {
     relocs.text.sort_by_key(|r: &NativeReloc| r.offset);
     relocs.relro.sort_by_key(|r: &NativeReloc| r.offset);
     relocs.data.sort_by_key(|r: &NativeReloc| r.offset);
+    relocs.tls.sort_by_key(|r: &NativeReloc| r.offset);
 
     Ok(NativeObject {
         unique: Default::default(),
@@ -543,11 +571,10 @@ pub fn parse_native_mach_o(bytes: &[u8]) -> Result<NativeObject, C5Error> {
         data_align: blobs.data_align,
         bss_size: blobs.bss_size,
         bss_align: blobs.bss_align,
-        tls_data: Vec::new(),
-        // The Mach-O reader rejects any TLS section.
-        tls_relocs: Vec::new(),
-        tls_bss_size: 0,
-        tls_align: 1,
+        tls_data: blobs.tls_data,
+        tls_relocs: relocs.tls,
+        tls_bss_size: blobs.tls_bss_size,
+        tls_align: blobs.tls_align,
         symbols,
         text_relocs: relocs.text,
         relro_relocs: relocs.relro,
@@ -557,10 +584,11 @@ pub fn parse_native_mach_o(bytes: &[u8]) -> Result<NativeObject, C5Error> {
         import_dylib_map: Vec::new(),
         exports: Vec::new(),
         tls_index_fixups: Vec::new(),
-        macho_tlv_descriptors: Vec::new(),
-        macho_tlv_fixups: Vec::new(),
+        macho_tlv_descriptors: tv.descriptors,
+        macho_tlv_fixups: tv.fixups,
+        // The symbol table states each thread-local definition.
         tls_symbols: Vec::new(),
-        macho_tlv_descriptor_syms: Vec::new(),
+        macho_tlv_descriptor_syms: tv.by_name,
         elf_tpoff_fixups: Vec::new(),
         copy_relocs: Vec::new(),
         prologue_ends: Vec::new(),
@@ -593,6 +621,49 @@ pub fn parse_native_mach_o(bytes: &[u8]) -> Result<NativeObject, C5Error> {
 }
 
 const ARM64_RELOC_POINTER_TO_GOT: u8 = 7;
+
+/// The symbol an extern relocation's `r_symbolnum` names: Mach-O symbol
+/// `num` is entry `num + 1` of the native table, before the section symbols.
+fn extern_sym(num: u32, sect_sym_base: usize, site: &str) -> Result<usize, C5Error> {
+    let idx = num as usize + 1;
+    (idx < sect_sym_base).then_some(idx).ok_or_else(|| {
+        link_err(
+            Code::MALFORMED_INPUT,
+            MODULE,
+            &format!("{site}: relocation names symbol {num} past the symbol table"),
+        )
+    })
+}
+
+/// The section symbol and addend of a non-extern relocation, whose field
+/// holds the target's address in this object: `stored` less the address
+/// of section `num` (1-based).
+fn section_target(
+    sects: &[Sect],
+    sect_sym_base: usize,
+    num: u32,
+    stored: i64,
+    site: &str,
+) -> Result<(usize, i64), C5Error> {
+    let bad = |what: String| link_err(Code::MALFORMED_INPUT, MODULE, &format!("{site}: {what}"));
+    let tgt = (num as usize)
+        .checked_sub(1)
+        .and_then(|k| sects.get(k))
+        .ok_or_else(|| {
+            bad(format!(
+                "relocation names section {num}, which does not exist"
+            ))
+        })?;
+    let addend = i64::try_from(tgt.addr)
+        .ok()
+        .and_then(|addr| stored.checked_sub(addr))
+        .ok_or_else(|| {
+            bad(format!(
+                "stored address {stored:#x} lies outside section {num}"
+            ))
+        })?;
+    Ok((sect_sym_base + num as usize - 1, addend))
+}
 
 /// `__LD,__compact_unwind`: 32-byte entries, each the relocated addresses
 /// of a function, its personality routine and its LSDA around its length
@@ -697,25 +768,14 @@ fn eh_frame_input(
             sub = Some(r);
             continue;
         }
-        let symbol = |num: u32| {
-            let idx = num as usize + 1;
-            (idx < sect_sym_base)
-                .then_some(idx)
-                .ok_or_else(|| bad("relocation names a symbol past the symbol table"))
-        };
+        let symbol = |num: u32| extern_sym(num, sect_sym_base, &site);
         let field = match (r.rtype, sub.take()) {
             (ARM64_RELOC_UNSIGNED, Some(b)) if b.extern_ && b.address == r.address => {
                 let stored = stored_addend(content, r.address as usize, r.length, &site)?;
                 let (sym_idx, addend) = if r.extern_ {
                     (symbol(r.symbolnum)?, stored)
                 } else {
-                    let tgt = sects
-                        .get((r.symbolnum as usize).wrapping_sub(1))
-                        .ok_or_else(|| bad("relocation names a section that does not exist"))?;
-                    (
-                        sect_sym_base + r.symbolnum as usize - 1,
-                        stored - tgt.addr as i64,
-                    )
+                    section_target(sects, sect_sym_base, r.symbolnum, stored, &site)?
                 };
                 let label = nlist_value(bytes, symtab, b.symbolnum)?;
                 if !(sect.addr..=sect.addr + sect.size).contains(&label) {
@@ -945,12 +1005,15 @@ struct FamilyBlobs {
     rodata: Vec<u8>,
     relro: Vec<u8>,
     data: Vec<u8>,
+    tls_data: Vec<u8>,
     text_align: usize,
     rodata_align: usize,
     relro_align: usize,
     data_align: usize,
+    tls_align: usize,
     bss_size: usize,
     bss_align: usize,
+    tls_bss_size: usize,
     sections: Vec<InputSection>,
     discarded: Vec<(String, u64)>,
 }
@@ -961,35 +1024,62 @@ fn concat_families(bytes: &[u8], sects: &mut [Sect]) -> Result<FamilyBlobs, C5Er
         rodata: Vec::new(),
         relro: Vec::new(),
         data: Vec::new(),
+        tls_data: Vec::new(),
         text_align: 16,
         rodata_align: 1,
         relro_align: 1,
         data_align: 1,
+        tls_align: 1,
         bss_size: 0,
         bss_align: 1,
+        tls_bss_size: 0,
         sections: Vec::new(),
         discarded: Vec::new(),
     };
-    for s in sects.iter_mut() {
-        let align = 1usize << s.align;
+    // The thread-local block is the initialized template, then the zero-fill.
+    let mut order: Vec<usize> = (0..sects.len()).collect();
+    order.sort_by_key(|&i| sects[i].family == SectionFamily::Tbss);
+    for i in order {
+        let s = &mut sects[i];
         let family = s.family;
+        if family == SectionFamily::Discard {
+            blobs.discarded.push((s.label(), s.size));
+            continue;
+        }
+        // Validated against the page size for every kept section.
+        let align = 1usize << s.align;
         let base = match family {
-            SectionFamily::Discard => {
-                blobs.discarded.push((s.label(), s.size));
-                continue;
-            }
-            SectionFamily::Bss => {
-                blobs.bss_align = blobs.bss_align.max(align);
-                blobs.bss_size = blobs.bss_size.next_multiple_of(align);
-                let b = blobs.bss_size as u64;
-                blobs.bss_size += s.size as usize;
-                b
+            SectionFamily::Bss | SectionFamily::Tbss => {
+                let (filled, size, fill_align) = match family {
+                    SectionFamily::Bss => (0, &mut blobs.bss_size, &mut blobs.bss_align),
+                    _ => (
+                        blobs.tls_data.len(),
+                        &mut blobs.tls_bss_size,
+                        &mut blobs.tls_align,
+                    ),
+                };
+                *fill_align = (*fill_align).max(align);
+                let start = (filled + *size).checked_next_multiple_of(align);
+                let end = start.zip(usize::try_from(s.size).ok());
+                let end = end.and_then(|(a, n)| a.checked_add(n)).ok_or_else(|| {
+                    link_err(
+                        Code::LIMIT,
+                        MODULE,
+                        &format!(
+                            "zero-fill section `{}` ends past the address space",
+                            s.label()
+                        ),
+                    )
+                })?;
+                *size = end - filled;
+                end as u64 - s.size
             }
             _ => {
                 let (blob, blob_align) = match family {
                     SectionFamily::Text => (&mut blobs.text, &mut blobs.text_align),
                     SectionFamily::RoData => (&mut blobs.rodata, &mut blobs.rodata_align),
                     SectionFamily::RelRo => (&mut blobs.relro, &mut blobs.relro_align),
+                    SectionFamily::Tdata => (&mut blobs.tls_data, &mut blobs.tls_align),
                     _ => (&mut blobs.data, &mut blobs.data_align),
                 };
                 *blob_align = (*blob_align).max(align);
@@ -1051,11 +1141,15 @@ fn place_symbol(
         SectionFamily::RelRo => NativeSymSection::RelRo,
         SectionFamily::Data => NativeSymSection::Data,
         SectionFamily::Bss => NativeSymSection::Bss,
+        SectionFamily::Tdata | SectionFamily::Tbss => NativeSymSection::Tls,
         // A discarded section contributes no image bytes, so a label
         // inside it names no address. Assemblers put local ones there
         // (`__LD,__compact_unwind`, `__DWARF`); an external definition
-        // would be a reference the merge cannot honor.
-        _ if !ext => return Ok((NativeSymSection::Abs, 0, None)),
+        // would be a reference the merge cannot honor. A `__thread_vars`
+        // label is placed by `thread_variables`.
+        _ if !ext || s.kind() == S_THREAD_LOCAL_VARIABLES => {
+            return Ok((NativeSymSection::Abs, 0, None));
+        }
         _ => {
             return Err(link_err(
                 Code::UNSUPPORTED,
@@ -1074,13 +1168,13 @@ fn place_symbol(
 /// symbol, so Mach-O symbol `i` lands at `i + 1`; a section symbol per
 /// section follows, at the section's merged base, so a relocation with
 /// `r_extern == 0` resolves through the same path an ELF section
-/// symbol does. Returns the symbols and the index of the first section
-/// symbol.
+/// symbol does. Returns the symbols, the index of the first section
+/// symbol, and the labels of `__thread_vars` entries.
 fn decode_symbols(
     bytes: &[u8],
     sects: &[Sect],
     (symoff, nsyms, stroff, strsize): SymtabCommand,
-) -> Result<(Vec<NativeSymbol>, usize), C5Error> {
+) -> Result<(Vec<NativeSymbol>, usize, Vec<TlvLabel>), C5Error> {
     let strtab = bytes
         .get(stroff as usize..(stroff as usize).saturating_add(strsize as usize))
         .ok_or_else(|| {
@@ -1112,6 +1206,7 @@ fn decode_symbols(
         visibility: STV_DEFAULT,
         input_section: None,
     }];
+    let mut labels = Vec::new();
     for i in 0..nsyms as usize {
         let p = symbase + i * NLIST_64_SIZE;
         let n_strx = need_u32(bytes, p, "symbol")? as usize;
@@ -1142,6 +1237,14 @@ fn decode_symbols(
             N_ABS => (NativeSymSection::Abs, n_value, 0),
             N_SECT => {
                 let (s, v, record) = place_symbol(sects, n_sect, n_value, ext)?;
+                let sect = n_sect as usize - 1;
+                if sects[sect].kind() == S_THREAD_LOCAL_VARIABLES {
+                    labels.push(TlvLabel {
+                        sym: symbols.len(),
+                        sect,
+                        offset: n_value.wrapping_sub(sects[sect].addr),
+                    });
+                }
                 input_section = record;
                 (s, v, 0)
             }
@@ -1173,6 +1276,7 @@ fn decode_symbols(
             },
             kind: match section {
                 NativeSymSection::Text => STT_FUNC,
+                NativeSymSection::Tls => STT_TLS,
                 NativeSymSection::Undef | NativeSymSection::Abs => STT_NOTYPE,
                 _ => STT_OBJECT,
             },
@@ -1194,6 +1298,7 @@ fn decode_symbols(
             SectionFamily::RelRo => (NativeSymSection::RelRo, s.base),
             SectionFamily::Data => (NativeSymSection::Data, s.base),
             SectionFamily::Bss => (NativeSymSection::Bss, s.base),
+            SectionFamily::Tdata | SectionFamily::Tbss => (NativeSymSection::Tls, s.base),
             _ => (NativeSymSection::Undef, 0),
         };
         symbols.push(NativeSymbol {
@@ -1207,7 +1312,214 @@ fn decode_symbols(
             input_section: s.record,
         });
     }
-    Ok((symbols, sect_sym_base))
+    Ok((symbols, sect_sym_base, labels))
+}
+
+/// A symbol defined in a `__thread_vars` section, at `offset` in it.
+struct TlvLabel {
+    sym: usize,
+    sect: usize,
+    offset: u64,
+}
+
+/// An object's thread-local variables as the link models them: a
+/// descriptor per variable holding its offset in the unit's block, those
+/// resolved by name, and the code fixups that load a descriptor's address.
+#[derive(Default)]
+struct ThreadVars {
+    descriptors: Vec<u64>,
+    by_name: Vec<(usize, String)>,
+    fixups: Vec<MachoTlvFixup>,
+    /// The descriptor a symbol's accesses take.
+    of_symbol: BTreeMap<usize, usize>,
+}
+
+/// The `__thread_vars` entries: the bootstrap routine at offset 0, which
+/// the writer supplies, and the variable's initial value at 16, whose
+/// offset in the block is the entry's descriptor. The label of an entry
+/// is its variable and takes that offset.
+fn thread_variables(
+    bytes: &[u8],
+    sects: &[Sect],
+    symbols: &mut [NativeSymbol],
+    labels: &[TlvLabel],
+    sect_sym_base: usize,
+) -> Result<ThreadVars, C5Error> {
+    let mut tv = ThreadVars::default();
+    let mut first: BTreeMap<usize, usize> = BTreeMap::new();
+    for (k, s) in sects.iter().enumerate() {
+        if s.kind() != S_THREAD_LOCAL_VARIABLES {
+            continue;
+        }
+        let bad = |what: String| link_err(Code::MALFORMED_INPUT, MODULE, &what);
+        let content = s.content(bytes)?;
+        if content.len() as u64 != s.size || !s.size.is_multiple_of(TLV_DESCRIPTOR_SIZE) {
+            return Err(bad(format!(
+                "section `{}` is {} bytes, not a run of {TLV_DESCRIPTOR_SIZE}-byte TLV descriptors",
+                s.label(),
+                s.size,
+            )));
+        }
+        let base = tv.descriptors.len();
+        let count = (s.size / TLV_DESCRIPTOR_SIZE) as usize;
+        first.insert(k, base);
+        tv.descriptors.resize(base + count, 0);
+        let mut set = alloc::vec![false; count];
+        let mut walk = RelocWalk {
+            sect: s,
+            content,
+            pending_addend: None,
+            pending_sub: None,
+        };
+        for r in &read_relocs(bytes, s)? {
+            let site = format!("section `{}` offset {:#x}", s.label(), r.address);
+            let (entry, field) = (
+                u64::from(r.address) / TLV_DESCRIPTOR_SIZE,
+                u64::from(r.address) % TLV_DESCRIPTOR_SIZE,
+            );
+            if r.rtype != ARM64_RELOC_UNSIGNED
+                || r.pcrel
+                || r.length != 3
+                || !matches!(field, 0 | 16)
+                || entry >= count as u64
+            {
+                return Err(bad(format!(
+                    "{site}: a TLV descriptor is relocated by 64-bit addresses at 0 and 16"
+                )));
+            }
+            if field == 0 {
+                continue;
+            }
+            let Some((sym, _, addend)) =
+                translate_reloc(r, &mut walk, sects, symbols, sect_sym_base)?
+            else {
+                return Err(bad(format!(
+                    "{site}: a TLV descriptor field names no symbol"
+                )));
+            };
+            let target = &symbols[sym];
+            let at = (target.section == NativeSymSection::Tls)
+                .then(|| target.value.checked_add_signed(addend))
+                .flatten()
+                .ok_or_else(|| {
+                    bad(format!(
+                        "{site}: the initial value `{}` is not in a thread-local section",
+                        target.name
+                    ))
+                })?;
+            tv.descriptors[base + entry as usize] = at;
+            set[entry as usize] = true;
+        }
+        if let Some(entry) = set.iter().position(|&s| !s) {
+            return Err(bad(format!(
+                "section `{}` entry {entry} names no initial value",
+                s.label()
+            )));
+        }
+    }
+    for l in labels {
+        let entry = (l.offset.is_multiple_of(TLV_DESCRIPTOR_SIZE))
+            .then(|| {
+                first
+                    .get(&l.sect)
+                    .map(|b| b + (l.offset / TLV_DESCRIPTOR_SIZE) as usize)
+            })
+            .flatten()
+            .filter(|&d| l.offset < sects[l.sect].size && d < tv.descriptors.len());
+        let sym = &mut symbols[l.sym];
+        let Some(d) = entry else {
+            return Err(link_err(
+                Code::MALFORMED_INPUT,
+                MODULE,
+                &format!(
+                    "`{}` at offset {:#x} of `{}` labels no TLV descriptor",
+                    sym.name,
+                    l.offset,
+                    sects[l.sect].label(),
+                ),
+            ));
+        };
+        sym.section = NativeSymSection::Tls;
+        sym.value = tv.descriptors[d];
+        sym.kind = STT_TLS;
+        // A weak definition resolves by name, as a strong one elsewhere
+        // outranks it.
+        if sym.binding != STB_WEAK {
+            tv.of_symbol.insert(l.sym, d);
+        }
+    }
+    Ok(tv)
+}
+
+/// `ARM64_RELOC_TLVP_LOAD_PAGE21` / `_PAGEOFF12`: the `adrp` and the
+/// `ldr` that load a variable's descriptor address from a slot. The
+/// descriptor is in the image, so the `ldr` becomes the `add` that
+/// computes the address, as ld64 rewrites it, and each half is fixed up
+/// on its own.
+fn tlvp_fixup(
+    r: &Reloc,
+    walk: &mut RelocWalk<'_>,
+    symbols: &[NativeSymbol],
+    sect_sym_base: usize,
+    text: &mut [u8],
+    tv: &mut ThreadVars,
+) -> Result<(), C5Error> {
+    let sect = walk.sect;
+    let site = format!("section `{}` offset {:#x}", sect.label(), r.address);
+    let bad = |what: &str| link_err(Code::MALFORMED_INPUT, MODULE, &format!("{site}: {what}"));
+    let page = r.rtype == ARM64_RELOC_TLVP_LOAD_PAGE21;
+    if sect.family != SectionFamily::Text || !r.extern_ || r.length != 2 || r.pcrel != page {
+        return Err(bad(
+            "a TLVP relocation is a symbol's 32-bit instruction field, pc-relative in the `adrp`",
+        ));
+    }
+    if walk.pending_sub.take().is_some() || walk.pending_addend.take().is_some_and(|a| a != 0) {
+        return Err(bad("a TLVP relocation takes no addend"));
+    }
+    let sym = extern_sym(r.symbolnum, sect_sym_base, &site)?;
+    let descriptor = match tv.of_symbol.get(&sym) {
+        Some(&d) => d,
+        None => {
+            let s = &symbols[sym];
+            let weak_tls = s.section == NativeSymSection::Tls && s.binding == STB_WEAK;
+            if s.name.is_empty() || !(s.section == NativeSymSection::Undef || weak_tls) {
+                return Err(bad(&format!(
+                    "a TLVP relocation names `{}`, which is no thread-local variable",
+                    s.name
+                )));
+            }
+            let d = tv.descriptors.len();
+            tv.descriptors.push(0);
+            tv.by_name.push((d, s.name.clone()));
+            tv.of_symbol.insert(sym, d);
+            d
+        }
+    };
+    let at = (sect.base + u64::from(r.address)) as usize;
+    let word = u32le(text, at).ok_or_else(|| bad("the instruction runs past the section"))?;
+    let fits = match page {
+        true => super::erratum::is_adrp(word),
+        false => {
+            super::got_relax::a64_ldr_to_add(text, at)
+                || (word >> 31 == 1 && crate::c5::codegen::aarch64::patch::is_add_imm(word))
+        }
+    };
+    if !fits {
+        return Err(bad(match page {
+            true => "ARM64_RELOC_TLVP_LOAD_PAGE21 patches no `adrp`",
+            false => "ARM64_RELOC_TLVP_LOAD_PAGEOFF12 patches no 64-bit `ldr` or `add`",
+        }));
+    }
+    tv.fixups.push(MachoTlvFixup {
+        offset: at,
+        descriptor_index: descriptor,
+        part: if page {
+            AddrPart::Page
+        } else {
+            AddrPart::InPage
+        },
+    });
+    Ok(())
 }
 
 /// The translated relocations of each patchable family, and the init /
@@ -1217,6 +1529,7 @@ struct FamilyRelocs {
     text: Vec<NativeReloc>,
     relro: Vec<NativeReloc>,
     data: Vec<NativeReloc>,
+    tls: Vec<NativeReloc>,
     init_funcs: Vec<NativeInitFunc>,
 }
 
@@ -1235,6 +1548,8 @@ fn translate_relocs(
     sects: &[Sect],
     symbols: &[NativeSymbol],
     sect_sym_base: usize,
+    text: &mut [u8],
+    tv: &mut ThreadVars,
 ) -> Result<FamilyRelocs, C5Error> {
     let mut out = FamilyRelocs::default();
     for sect in sects {
@@ -1252,6 +1567,13 @@ fn translate_relocs(
         };
         let mut init_entries: Vec<(u32, u64)> = Vec::new();
         for r in &relocs {
+            if matches!(
+                r.rtype,
+                ARM64_RELOC_TLVP_LOAD_PAGE21 | ARM64_RELOC_TLVP_LOAD_PAGEOFF12
+            ) {
+                tlvp_fixup(r, &mut walk, symbols, sect_sym_base, text, tv)?;
+                continue;
+            }
             let Some((sym_idx, rtype, addend)) =
                 translate_reloc(r, &mut walk, sects, symbols, sect_sym_base)?
             else {
@@ -1282,6 +1604,7 @@ fn translate_relocs(
                 SectionFamily::Text => &mut out.text,
                 SectionFamily::RelRo => &mut out.relro,
                 SectionFamily::Data => &mut out.data,
+                SectionFamily::Tdata => &mut out.tls,
                 _ => {
                     return Err(link_err(
                         Code::UNSUPPORTED,
@@ -1365,37 +1688,10 @@ fn translate_reloc(
     // non-extern one a section whose stored field holds the target's
     // address inside this object.
     let (sym_idx, mut addend) = if r.extern_ {
-        let idx = r.symbolnum as usize + 1;
-        if idx >= sect_sym_base {
-            return Err(link_err(
-                Code::MALFORMED_INPUT,
-                MODULE,
-                &format!(
-                    "{site}: relocation names symbol {} past the symbol table",
-                    r.symbolnum,
-                ),
-            ));
-        }
-        (idx, 0i64)
+        (extern_sym(r.symbolnum, sect_sym_base, &site)?, 0i64)
     } else {
-        let tgt = sects
-            .get((r.symbolnum as usize).wrapping_sub(1))
-            .filter(|_| r.symbolnum >= 1)
-            .ok_or_else(|| {
-                link_err(
-                    Code::MALFORMED_INPUT,
-                    MODULE,
-                    &format!(
-                        "{site}: relocation names section {}, which does not exist",
-                        r.symbolnum
-                    ),
-                )
-            })?;
         let stored = stored_addend(content, at, r.length, &site)?;
-        (
-            sect_sym_base + r.symbolnum as usize - 1,
-            stored - tgt.addr as i64,
-        )
+        section_target(sects, sect_sym_base, r.symbolnum, stored, &site)?
     };
 
     let rtype = match r.rtype {
@@ -1499,6 +1795,17 @@ fn translate_reloc(
                 ARM64_RELOC_GOT_LOAD_PAGEOFF12 => R_AARCH64_LD64_GOT_LO12_NC,
                 _ => pageoff12_rtype(insn, &site)?,
             }
+        }
+        // `sym@GOT - .`, the distance to the symbol's slot: ld64 ignores
+        // what the field holds, as `__eh_frame` above does.
+        ARM64_RELOC_POINTER_TO_GOT
+            if r.pcrel
+                && r.length == 2
+                && r.extern_
+                && walk.pending_sub.is_none()
+                && sect.family != SectionFamily::Text =>
+        {
+            R_AARCH64_GOTPCREL32
         }
         other => {
             return Err(link_err(
@@ -1605,13 +1912,14 @@ mod tests {
         let mut addrs = Vec::new();
         let mut addr = 0u64;
         for s in secs {
-            let a = 1usize << s.align;
+            let a = 1usize.checked_shl(s.align).unwrap_or(1);
             content_off = content_off.next_multiple_of(a);
-            addr = (addr as usize).next_multiple_of(a) as u64;
+            // A crafted size may carry the addresses past `u64::MAX`.
+            addr = addr.checked_next_multiple_of(a as u64).unwrap_or(0);
             offs.push(content_off);
             addrs.push(addr);
             content_off += s.content.len();
-            addr += s.size_override.unwrap_or(s.content.len() as u64);
+            addr = addr.wrapping_add(s.size_override.unwrap_or(s.content.len() as u64));
         }
         let mut reloffs = Vec::new();
         for s in secs {
@@ -1851,6 +2159,219 @@ mod tests {
         assert_eq!(o.symbols[r.sym_idx].value, 0);
     }
 
+    /// Fields of a crafted object whose arithmetic leaves the address space
+    /// are malformed input: a section-relative pointer below its section, a
+    /// zero-fill run past `usize`, and the alignment of a dropped section.
+    #[test]
+    fn out_of_range_fields_are_refused_without_overflow() {
+        let text = || Sec::new("__TEXT", "__text", PURE_INSTRUCTIONS, insns(&[0xd503_201f]));
+        let mut slot = Sec::new("__DATA", "__data", 0, i64::MIN.to_le_bytes().to_vec());
+        slot.align = 3;
+        let data = slot.reloc(0, ARM64_RELOC_UNSIGNED, false, 3, false, 2);
+        let err = parse_native_mach_o(&build(CPU_TYPE_ARM64, MH_OBJECT, &[text(), data], &[]))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("outside section 2"), "{err}");
+        let zerofill = |name, size, align| {
+            let mut s = Sec::new("__DATA", name, S_ZEROFILL, Vec::new());
+            (s.size_override, s.align) = (Some(size), align);
+            s
+        };
+        // The second run's 32-byte alignment pads the first past `u64::MAX`.
+        let secs = [
+            text(),
+            zerofill("__bss", u64::MAX - 20, 0),
+            zerofill("__common", 1, 5),
+        ];
+        let err = parse_native_mach_o(&build(CPU_TYPE_ARM64, MH_OBJECT, &secs, &[]))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("past the address space"), "{err}");
+        let mut debug = Sec::new("__DWARF", "__debug_info", S_ATTR_DEBUG, vec![0; 4]);
+        debug.align = 64;
+        parse_native_mach_o(&build(CPU_TYPE_ARM64, MH_OBJECT, &[text(), debug], &[]))
+            .expect("a dropped section's alignment is not used");
+    }
+
+    /// A `__thread_vars` entry, its label and its initial value: the
+    /// bootstrap pointer at 0 and the value `init` (symbol 0) at 16.
+    fn thread_vars(entries: usize) -> Sec {
+        let mut s = Sec::new(
+            "__DATA",
+            "__thread_vars",
+            S_THREAD_LOCAL_VARIABLES,
+            alloc::vec![0u8; 24 * entries],
+        );
+        s.align = 3;
+        s
+    }
+
+    fn thread_bss(size: u64, align: u32) -> Sec {
+        let mut s = Sec::new(
+            "__DATA",
+            "__thread_bss",
+            S_THREAD_LOCAL_ZEROFILL,
+            Vec::new(),
+        );
+        (s.size_override, s.align) = (Some(size), align);
+        s
+    }
+
+    /// A variable's `__thread_vars` label takes its offset in the block, and
+    /// the `adrp` and `ldr` that load its descriptor, apart from each other,
+    /// take a fixup each; the `ldr` becomes an `add`.
+    #[test]
+    fn thread_local_variables_and_tlvp_relocs_lower_to_tlv() {
+        // adrp x0, 0; nop; ldr x0, [x0]
+        let text = Sec::new(
+            "__TEXT",
+            "__text",
+            PURE_INSTRUCTIONS,
+            insns(&[0x9000_0000, 0xD503_201F, 0xF940_0000]),
+        )
+        .reloc(8, ARM64_RELOC_TLVP_LOAD_PAGEOFF12, false, 2, true, 1)
+        .reloc(0, ARM64_RELOC_TLVP_LOAD_PAGE21, true, 2, true, 1);
+        let tvars = thread_vars(1)
+            .reloc(16, ARM64_RELOC_UNSIGNED, false, 3, true, 0)
+            .reloc(0, ARM64_RELOC_UNSIGNED, false, 3, true, 2);
+        // __text at 0, __thread_bss at 16, __thread_vars at 32.
+        let bytes = build(
+            CPU_TYPE_ARM64,
+            MH_OBJECT,
+            &[text, thread_bss(16, 3), tvars],
+            &[
+                ("_var$tlv$init", N_SECT, 2, 0, 16 + 8),
+                ("_var", N_SECT | N_EXT, 3, 0, 32),
+                ("__tlv_bootstrap", N_UNDF | N_EXT, 0, 0, 0),
+            ],
+        );
+        let obj = parse_native_mach_o(&bytes).expect("parse");
+        assert_eq!((obj.tls_bss_size, obj.tls_align), (16, 8));
+        assert_eq!(obj.macho_tlv_descriptors, [8]);
+        let fixup = |offset, part| MachoTlvFixup {
+            offset,
+            descriptor_index: 0,
+            part,
+        };
+        assert_eq!(
+            obj.macho_tlv_fixups,
+            [fixup(8, AddrPart::InPage), fixup(0, AddrPart::Page)]
+        );
+        let var = obj.symbols.iter().find(|s| s.name == "var").expect("var");
+        assert_eq!(
+            (var.section, var.binding, var.kind, var.value),
+            (NativeSymSection::Tls, STB_GLOBAL, STT_TLS, 8)
+        );
+        assert_eq!(u32le(&obj.text, 4), Some(0xD503_201F));
+        assert_eq!(u32le(&obj.text, 8), Some(0x9100_0000));
+    }
+
+    /// The zero-fill follows the initialized template whatever the section
+    /// order, aligned past it, and the template keeps its relocations.
+    #[test]
+    fn thread_data_and_bss_preserve_alignment_and_tdata_relocs() {
+        let mut tdata = Sec::new(
+            "__DATA",
+            "__thread_data",
+            S_THREAD_LOCAL_REGULAR,
+            alloc::vec![0u8; 8],
+        )
+        .reloc(0, ARM64_RELOC_UNSIGNED, false, 3, true, 0);
+        tdata.align = 3;
+        let data = Sec::new("__DATA", "__data", 0, alloc::vec![1, 2, 3, 4]);
+        let bytes = build(
+            CPU_TYPE_ARM64,
+            MH_OBJECT,
+            &[thread_bss(16, 4), tdata, data],
+            &[("_target", N_SECT | N_EXT, 3, 0, 24)],
+        );
+        let obj = parse_native_mach_o(&bytes).expect("parse");
+        assert_eq!((obj.tls_data.len(), obj.tls_align), (8, 16));
+        // 8 bytes of padding to 16, then 16 of zero-fill.
+        assert_eq!(obj.tls_bss_size, 24);
+        let [r] = obj.tls_relocs[..] else {
+            panic!("{:?}", obj.tls_relocs);
+        };
+        assert_eq!((r.offset, r.rtype), (0, R_AARCH64_ABS64));
+    }
+
+    /// Crafted thread-local inputs are malformed input, not a panic or an
+    /// allocation of the size they state.
+    #[test]
+    fn malformed_tls_inputs_are_refused() {
+        let refused = |secs: &[Sec], syms: &[Sym]| {
+            parse_native_mach_o(&build(CPU_TYPE_ARM64, MH_OBJECT, secs, syms))
+                .unwrap_err()
+                .to_string()
+        };
+        assert!(refused(&[thread_bss(8, 64)], &[]).contains("align"));
+        let mut huge = thread_vars(0);
+        huge.size_override = Some(24 * 1_000_000);
+        assert!(refused(&[huge], &[]).contains("past end of file"));
+        let err = refused(&[thread_vars(1)], &[]);
+        assert!(err.contains("entry 0 names no initial value"), "{err}");
+        let adrp = || Sec::new("__TEXT", "__text", PURE_INSTRUCTIONS, insns(&[0x9000_0000]));
+        let past = adrp().reloc(0, ARM64_RELOC_TLVP_LOAD_PAGE21, true, 2, true, 0);
+        assert!(refused(&[past], &[]).contains("past the symbol table"));
+        let ext = [("_ext_tls", N_UNDF | N_EXT, 0, 0, 0)];
+        let unrelative = adrp().reloc(0, ARM64_RELOC_TLVP_LOAD_PAGE21, false, 2, true, 0);
+        assert!(refused(&[unrelative], &ext).contains("pc-relative"));
+        // A `nop`, and an `add` shifted by 12.
+        for word in [0xD503_201F, 0x9140_0000] {
+            let text = Sec::new("__TEXT", "__text", PURE_INSTRUCTIONS, insns(&[word])).reloc(
+                0,
+                ARM64_RELOC_TLVP_LOAD_PAGEOFF12,
+                false,
+                2,
+                true,
+                0,
+            );
+            assert!(refused(&[text], &ext).contains("no 64-bit `ldr` or `add`"));
+        }
+        let func = adrp().reloc(0, ARM64_RELOC_TLVP_LOAD_PAGE21, true, 2, true, 0);
+        let err = refused(&[func], &[("_fn_sym", N_SECT | N_EXT, 1, 0, 0)]);
+        assert!(err.contains("no thread-local variable"), "{err}");
+    }
+
+    /// A weak definition sharing an entry with a strong one resolves by
+    /// name, where a strong definition elsewhere outranks it; the strong
+    /// one's accesses keep the unit's descriptor.
+    #[test]
+    fn a_weak_tlv_alias_resolves_by_name() {
+        let pair = [0x9000_0000, 0xF940_0000];
+        let text = Sec::new(
+            "__TEXT",
+            "__text",
+            PURE_INSTRUCTIONS,
+            insns(&[pair, pair].concat()),
+        )
+        .reloc(12, ARM64_RELOC_TLVP_LOAD_PAGEOFF12, false, 2, true, 2)
+        .reloc(8, ARM64_RELOC_TLVP_LOAD_PAGE21, true, 2, true, 2)
+        .reloc(4, ARM64_RELOC_TLVP_LOAD_PAGEOFF12, false, 2, true, 1)
+        .reloc(0, ARM64_RELOC_TLVP_LOAD_PAGE21, true, 2, true, 1);
+        let tvars = thread_vars(1)
+            .reloc(16, ARM64_RELOC_UNSIGNED, false, 3, true, 0)
+            .reloc(0, ARM64_RELOC_UNSIGNED, false, 3, true, 3);
+        let bytes = build(
+            CPU_TYPE_ARM64,
+            MH_OBJECT,
+            &[text, thread_bss(8, 3), tvars],
+            &[
+                ("_strong$tlv$init", N_SECT, 2, 0, 16),
+                ("_strong", N_SECT | N_EXT, 3, 0, 24),
+                ("_weak_alias", N_SECT | N_EXT, 3, N_WEAK_DEF, 24),
+                ("__tlv_bootstrap", N_UNDF | N_EXT, 0, 0, 0),
+            ],
+        );
+        let obj = parse_native_mach_o(&bytes).expect("parse");
+        assert_eq!(obj.macho_tlv_descriptors, [0, 0]);
+        assert_eq!(obj.macho_tlv_descriptor_syms, [(1, "weak_alias".into())]);
+        let taken: Vec<_> = (obj.macho_tlv_fixups.iter())
+            .map(|f| (f.offset, f.descriptor_index))
+            .collect();
+        assert_eq!(taken, [(12, 1), (8, 1), (4, 0), (0, 0)]);
+    }
+
     #[test]
     fn subtractor_pair_lowers_to_a_pc_relative_relocation() {
         let text = Sec::new("__TEXT", "__text", PURE_INSTRUCTIONS, insns(&[0xd503_201f]));
@@ -1899,6 +2420,48 @@ mod tests {
         let m = alloc::format!("{e}");
         assert!(m.contains("SUBTRACTOR"), "{m}");
         assert!(m.contains("elsewhere"), "{m}");
+    }
+
+    /// `sym@GOT - .` in a data section is the distance to the symbol's
+    /// slot, whatever the field holds (clang stores 0x40000004 for
+    /// `_x@GOT - . + 8`, and ld64 resolves it as `_x@GOT - .`); in code it
+    /// is no relocation Mach-O defines.
+    #[test]
+    fn pointer_to_got_in_data_is_the_distance_to_the_slot() {
+        let text = |relocated: bool| {
+            let t = Sec::new("__TEXT", "__text", PURE_INSTRUCTIONS, insns(&[0xd503_201f]));
+            if relocated {
+                t.reloc(0, ARM64_RELOC_POINTER_TO_GOT, true, 2, true, 0)
+            } else {
+                t
+            }
+        };
+        let data = Sec::new(
+            "__DATA",
+            "__const",
+            0,
+            0x4000_0004u32.to_le_bytes().to_vec(),
+        )
+        .reloc(0, ARM64_RELOC_POINTER_TO_GOT, true, 2, true, 0);
+        let undef = [("_x", N_UNDF | N_EXT, 0, 0, 0)];
+        let o = parse_native_mach_o(&build(
+            CPU_TYPE_ARM64,
+            MH_OBJECT,
+            &[text(false), data],
+            &undef,
+        ))
+        .expect("parse");
+        let [r] = o.relro_relocs[..] else {
+            panic!("one relocation: {:?}", o.relro_relocs);
+        };
+        assert_eq!(
+            (r.offset, r.sym_idx, r.rtype, r.addend),
+            (0, 1, R_AARCH64_GOTPCREL32, 0)
+        );
+        let err = parse_native_mach_o(&build(CPU_TYPE_ARM64, MH_OBJECT, &[text(true)], &undef))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("relocation type 7"), "{err}");
     }
 
     #[test]
@@ -2194,8 +2757,8 @@ mod tests {
 
         let tls = Sec::new(
             "__DATA",
-            "__thread_data",
-            S_THREAD_LOCAL_FIRST,
+            "__thread_init",
+            S_THREAD_LOCAL_INIT_FUNCTION_POINTERS,
             alloc::vec![0u8; 8],
         );
         let m = alloc::format!("{}", parse_native_mach_o(&base(tls)).expect_err("tls"));

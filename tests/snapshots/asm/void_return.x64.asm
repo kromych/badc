@@ -40,7 +40,7 @@ Disassembly of section .text:
                	jge	<addr>
                	movl	$0x0, (%rdi)
                	retq
-               	incq	%rax
+               	incl	%eax
                	movl	%eax, (%rdi)
                	retq
 
@@ -72,7 +72,7 @@ Disassembly of section .text:
                	testl	%edi, %edi
                	je	<addr>
                	addl	%edi, (%rsi)
-               	decq	%rdi
+               	decl	%edi
                	testl	%edi, %edi
                	jne	<addr>
                	retq

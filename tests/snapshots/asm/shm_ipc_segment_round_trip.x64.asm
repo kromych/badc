@@ -72,14 +72,13 @@ Disassembly of section .text:
                	addq	$0x98, %rsp
                	retq
                	xorl	%ecx, %ecx
-               	movq	0x78(%rsp), %rax
-               	cmpq	$0x1, %rax
+               	cmpq	$0x1, 0x78(%rsp)
                	je	<addr>
                	cmpl	$0x3e8, %ecx            # imm = 0x3E8
                	jge	<addr>
                	movq	%rcx, 0x8(%rsp)
                	movl	$0x3e8, %edi            # imm = 0x3E8
-               	nop
+               	nopl	(%rax)
                	callq	<addr>
                	movslq	%eax, %rax
                	movq	0x8(%rsp), %rcx
@@ -95,18 +94,15 @@ Disassembly of section .text:
                	nopw	(%rax,%rax)
                	testq	%rax, %rax
                	jne	<addr>
-               	incq	%rcx
-               	movq	0x78(%rsp), %rax
-               	cmpq	$0x1, %rax
+               	incl	%ecx
+               	cmpq	$0x1, 0x78(%rsp)
                	jne	<addr>
-               	movq	0x50(%rsp), %rax
-               	cmpq	$0x1000, %rax           # imm = 0x1000
+               	cmpq	$0x1000, 0x50(%rsp)     # imm = 0x1000
                	jne	<addr>
-               	movq	0x78(%rsp), %rax
-               	cmpq	$0x1, %rax
+               	cmpq	$0x1, 0x78(%rsp)
                	jne	<addr>
                	movl	0x34(%rsp), %eax
-               	andq	$0x1ff, %rax            # imm = 0x1FF
+               	andl	$0x1ff, %eax            # imm = 0x1FF
                	cmpl	$0x180, %eax            # imm = 0x180
                	je	<addr>
                	movl	$0x6, %eax
@@ -145,9 +141,9 @@ Disassembly of section .text:
                	movq	%rax, %rcx
                	sarq	$0x3f, %rcx
                	shrq	$0x34, %rcx
-               	addq	%rcx, %rax
-               	andq	$0xfff, %rax            # imm = 0xFFF
-               	subq	%rcx, %rax
+               	addl	%ecx, %eax
+               	andl	$0xfff, %eax            # imm = 0xFFF
+               	subl	%ecx, %eax
                	testl	%eax, %eax
                	je	<addr>
                	movl	$0x9, %eax

@@ -33,8 +33,8 @@ Disassembly of section .text:
                	movq	%rax, <rip> # <addr>
                	movq	$-0x1, %rax
                	retq
-               	andq	$0xf, %rdi
-               	xorq	$0x5, %rdi
+               	andl	$0xf, %edi
+               	xorl	$0x5, %edi
                	testl	%edi, %edi
                	jne	<addr>
                	testb	$0x1, %sil
@@ -44,7 +44,7 @@ Disassembly of section .text:
                	jne	<addr>
                	testb	$0x2, %sil
                	je	<addr>
-               	addq	$0x2, %rax
+               	addl	$0x2, %eax
                	retq
 
 <main>:

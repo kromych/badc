@@ -21,6 +21,8 @@ Disassembly of section .text:
                	ret
 
 <sum>:
+               	cmp	w1, #0x0
+               	b.le	<addr>
                	str	d8, [sp, #-0x40]!
                	stp	x20, x21, [sp, #0x10]
                	str	x22, [sp, #0x20]
@@ -63,6 +65,8 @@ Disassembly of section .text:
                	ldp	x20, x21, [sp, #0x10]
                	ldr	d8, [sp], #0x40
                	ret
+               	movi	d0, #0000000000000000
+               	ret
 
 <fsum>:
                	mov	x2, #0x0                // =0
@@ -98,7 +102,7 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	sub	sp, sp, #0xc0
-               	sub	x0, x29, #0xa0
+               	add	x0, sp, #0x20
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
                	ldp	x16, x17, [x1]
@@ -131,7 +135,7 @@ Disassembly of section .text:
                	add	sp, sp, #0xc0
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	sub	x0, x29, #0xa0
+               	add	x0, sp, #0x20
                	add	x0, x0, #0x60
                	ldrsw	x1, [x0]
                	cmp	w1, #0x1
@@ -145,7 +149,7 @@ Disassembly of section .text:
                	add	sp, sp, #0xc0
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	sub	x0, x29, #0xa0
+               	add	x0, sp, #0x20
                	add	x0, x0, #0x80
                	ldrsw	x1, [x0]
                	cmp	w1, #0x1
@@ -157,7 +161,7 @@ Disassembly of section .text:
                	add	sp, sp, #0xc0
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	sub	x0, x29, #0xa0
+               	add	x0, sp, #0x20
                	mov	x1, #0x5                // =5
                	bl	<addr>
                	mov	x16, #0x41740000        // =1098121216
@@ -168,7 +172,7 @@ Disassembly of section .text:
                	add	sp, sp, #0xc0
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	sub	x0, x29, #0xc0
+               	mov	x0, sp
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
                	ldp	x16, x17, [x1]

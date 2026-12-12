@@ -22,15 +22,15 @@ Disassembly of section .text:
                	mov	x29, sp
                	sub	sp, sp, #0x10
                	mov	x0, #0x3                // =3
-               	stur	w0, [x29, #-0x8]
+               	str	w0, [sp, #0x8]
                	adrp	x0, <page>
                	ldrsw	x0, [x0, #0xc]
                	and	x0, x0, #0x1ff
-               	stur	w0, [x29, #-0x8]
-               	ldursw	x0, [x29, #-0x8]
+               	str	w0, [sp, #0x8]
+               	ldrsw	x0, [sp, #0x8]
                	cmp	w0, #0x0
                	cset	x0, ge
-               	ldursw	x1, [x29, #-0x8]
+               	ldrsw	x1, [sp, #0x8]
                	cmp	w1, #0x1ff
                	cset	x1, le
                	add	x0, x0, x1, lsl #1
@@ -95,11 +95,11 @@ Disassembly of section .text:
                	csel	x20, x3, x1, ne
                	ldrsw	x0, [x0, #0xc]
                	and	x0, x0, #0x1ff
-               	stur	w0, [x29, #-0x8]
-               	sub	x0, x29, #0x8
+               	str	w0, [sp, #0x18]
+               	add	x0, sp, #0x18
                	mov	x1, #-0x7               // =-7
                	bl	<addr>
-               	ldursw	x0, [x29, #-0x8]
+               	ldrsw	x0, [sp, #0x18]
                	cmp	w0, #0x0
                	cset	x1, lt
                	cmn	w0, #0x7
@@ -109,16 +109,16 @@ Disassembly of section .text:
                	cmp	w0, #0x3
                	csel	x20, x1, x20, ne
                	adrp	x0, <page>
-               	sub	x1, x29, #0x8
+               	add	x1, sp, #0x18
                	str	x1, [x0, #0x20]
                	adrp	x1, <page>
                	ldrsw	x1, [x1, #0xc]
                	and	x1, x1, #0x1ff
-               	stur	w1, [x29, #-0x8]
+               	str	w1, [sp, #0x18]
                	ldr	x0, [x0, #0x20]
                	mov	x1, #-0x3               // =-3
                	bl	<addr>
-               	ldursw	x0, [x29, #-0x8]
+               	ldrsw	x0, [sp, #0x18]
                	cmp	w0, #0x0
                	cset	x1, lt
                	cmn	w0, #0x3

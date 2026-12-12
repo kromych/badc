@@ -26,14 +26,13 @@ Disassembly of section .text:
                	int3
 
 <export_me>:
-               	leaq	0x2(%rdi), %rax
+               	leal	0x2(%rdi), %eax
                	retq
 
 <main>:
                	pushq	%rbp
                	movq	%rsp, %rbp
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x3, %eax
+               	cmpl	$0x3, <rip> # <addr>
                	je	<addr>
                	movl	$0x1, %eax
                	popq	%rbp

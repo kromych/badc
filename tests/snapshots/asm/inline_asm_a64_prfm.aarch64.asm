@@ -17,16 +17,16 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	sub	sp, sp, #0x40
-               	sub	x0, x29, #0x40
+               	mov	x0, sp
                	stp	xzr, xzr, [x0]
                	stp	xzr, xzr, [x0, #0x10]
                	stp	xzr, xzr, [x0, #0x20]
                	stp	xzr, xzr, [x0, #0x30]
-               	sub	x16, x29, #0x40
+               	mov	x16, sp
                	prfm	pldl1keep, [x16]
-               	sub	x16, x29, #0x40
+               	mov	x16, sp
                	prfm	pstl1strm, [x16, #0x10]
-               	sub	x16, x29, #0x40
+               	mov	x16, sp
                	mov	x17, #0x8               // =8
                	prfm	pldl2keep, [x16, x17]
                	mov	x0, #0x2a               // =42

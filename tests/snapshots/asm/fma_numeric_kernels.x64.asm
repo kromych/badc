@@ -58,13 +58,12 @@ Disassembly of section .text:
                	movl	$0x3, %eax
                	vfmadd213sd	0x68(%rsp,%rax,8), %xmm0, %xmm1 # xmm1 = (xmm0 * xmm1) + mem
                	decq	%rax
-               	nopl	(%rax,%rax)
                	testl	%eax, %eax
                	jge	<addr>
                	movsd	<rip>, %xmm0
                	subsd	%xmm0, %xmm1
-               	xorl	%edx, %edx
-               	movq	%rdx, %xmm14
+               	xorl	%ecx, %ecx
+               	movq	%rcx, %xmm14
                	comisd	%xmm1, %xmm14
                	jbe	<addr>
                	vxorpd	<rip>, %xmm1, %xmm1
@@ -75,92 +74,90 @@ Disassembly of section .text:
                	addq	$0x98, %rsp
                	retq
                	xorl	%eax, %eax
-               	imulq	$0x18, %rdx, %rcx
-               	leaq	(%rdx,%rdx,2), %rsi
+               	imulq	$0x18, %rcx, %rdi
+               	leaq	(%rsp), %rdx
+               	addq	%rdi, %rdx
+               	leaq	(%rcx,%rcx,2), %rsi
+               	leaq	0x48(%rsp), %r8
+               	addq	%r8, %rdi
                	jmp	<addr>
                	movsd	%xmm0, (%rdi,%rax,8)
                	incq	%rax
-               	nopl	(%rax)
                	cmpl	$0x3, %eax
                	jge	<addr>
-               	leaq	(%rsp), %rdi
-               	addq	%rcx, %rdi
                	leaq	(%rsi,%rax), %r8
                	incq	%r8
                	xorps	%xmm0, %xmm0
                	cvtsi2sd	%r8, %xmm0
-               	movsd	%xmm0, (%rdi,%rax,8)
-               	leaq	0x48(%rsp), %rdi
-               	addq	%rcx, %rdi
-               	cmpl	%eax, %edx
+               	movsd	%xmm0, (%rdx,%rax,8)
+               	nopl	(%rax)
+               	cmpl	%eax, %ecx
                	jne	<addr>
                	movabsq	$0x3ff0000000000000, %r11 # imm = 0x3FF0000000000000
                	movq	%r11, %xmm0
-               	nopl	(%rax,%rax)
                	jmp	<addr>
                	xorps	%xmm0, %xmm0
                	jmp	<addr>
-               	incq	%rdx
-               	cmpl	$0x3, %edx
+               	incq	%rcx
+               	nopl	(%rax)
+               	cmpl	$0x3, %ecx
                	jl	<addr>
                	xorl	%esi, %esi
-               	movsd	0x48(%rsp), %xmm2
-               	movsd	0x60(%rsp), %xmm3
-               	movsd	0x78(%rsp), %xmm4
-               	movsd	0x50(%rsp), %xmm5
-               	movsd	0x68(%rsp), %xmm6
-               	movsd	0x80(%rsp), %xmm7
-               	movsd	0x58(%rsp), %xmm8
-               	movsd	0x70(%rsp), %xmm9
-               	movsd	0x88(%rsp), %xmm10
+               	movsd	<rip>, %xmm1
+               	movsd	0x48(%rsp), %xmm3
+               	movsd	0x60(%rsp), %xmm4
+               	movsd	0x78(%rsp), %xmm5
+               	movsd	0x50(%rsp), %xmm6
+               	movsd	0x68(%rsp), %xmm7
+               	movsd	0x80(%rsp), %xmm8
+               	movsd	0x58(%rsp), %xmm9
+               	movsd	0x70(%rsp), %xmm10
+               	movsd	0x88(%rsp), %xmm11
                	movq	%rsi, %rax
                	leaq	(%rsp), %rcx
                	imulq	$0x18, %rax, %rdx
                	addq	%rdx, %rcx
                	movq	%rsi, %xmm0
-               	vfmadd231sd	(%rcx), %xmm2, %xmm0 # xmm0 = (xmm2 * mem) + xmm0
-               	vfmadd231sd	0x8(%rcx), %xmm3, %xmm0 # xmm0 = (xmm3 * mem) + xmm0
-               	vfmadd231sd	0x10(%rcx), %xmm4, %xmm0 # xmm0 = (xmm4 * mem) + xmm0
+               	vfmadd231sd	(%rcx), %xmm3, %xmm0 # xmm0 = (xmm3 * mem) + xmm0
+               	vfmadd231sd	0x8(%rcx), %xmm4, %xmm0 # xmm0 = (xmm4 * mem) + xmm0
+               	vfmadd231sd	0x10(%rcx), %xmm5, %xmm0 # xmm0 = (xmm5 * mem) + xmm0
                	leaq	(%rsp), %rdi
                	leaq	(%rdi,%rdx), %rcx
                	vsubsd	(%rcx), %xmm0, %xmm0
-               	xorps	%xmm1, %xmm1
-               	comisd	%xmm0, %xmm1
+               	xorps	%xmm2, %xmm2
+               	comisd	%xmm0, %xmm2
                	jbe	<addr>
                	vxorpd	<rip>, %xmm0, %xmm0
-               	movsd	<rip>, %xmm11
-               	comisd	%xmm0, %xmm11
+               	comisd	%xmm0, %xmm1
                	jbe	<addr>
-               	movapd	%xmm5, %xmm0
-               	vfmadd132sd	(%rcx), %xmm1, %xmm0 # xmm0 = (xmm0 * mem) + xmm1
-               	vfmadd231sd	0x8(%rcx), %xmm6, %xmm0 # xmm0 = (xmm6 * mem) + xmm0
+               	movapd	%xmm6, %xmm0
+               	vfmadd132sd	(%rcx), %xmm2, %xmm0 # xmm0 = (xmm0 * mem) + xmm2
+               	vfmadd231sd	0x8(%rcx), %xmm7, %xmm0 # xmm0 = (xmm7 * mem) + xmm0
                	imulq	$0x18, %rax, %rdx
                	leaq	(%rdi,%rdx), %rcx
-               	vfmadd231sd	0x10(%rcx), %xmm7, %xmm0 # xmm0 = (xmm7 * mem) + xmm0
+               	vfmadd231sd	0x10(%rcx), %xmm8, %xmm0 # xmm0 = (xmm8 * mem) + xmm0
                	leaq	(%rsp), %rcx
                	addq	%rdx, %rcx
                	vsubsd	0x8(%rcx), %xmm0, %xmm0
-               	xorps	%xmm1, %xmm1
+               	xorps	%xmm2, %xmm2
+               	comisd	%xmm0, %xmm2
+               	jbe	<addr>
+               	vxorpd	<rip>, %xmm0, %xmm0
                	nopl	(%rax,%rax)
                	comisd	%xmm0, %xmm1
                	jbe	<addr>
-               	vxorpd	<rip>, %xmm0, %xmm0
-               	movsd	<rip>, %xmm11
-               	nopw	(%rax,%rax)
-               	comisd	%xmm0, %xmm11
-               	jbe	<addr>
-               	movapd	%xmm8, %xmm0
-               	vfmadd132sd	(%rcx), %xmm1, %xmm0 # xmm0 = (xmm0 * mem) + xmm1
-               	vfmadd231sd	0x8(%rcx), %xmm9, %xmm0 # xmm0 = (xmm9 * mem) + xmm0
-               	vfmadd231sd	0x10(%rcx), %xmm10, %xmm0 # xmm0 = (xmm10 * mem) + xmm0
+               	movapd	%xmm9, %xmm0
+               	vfmadd132sd	(%rcx), %xmm2, %xmm0 # xmm0 = (xmm0 * mem) + xmm2
+               	vfmadd231sd	0x8(%rcx), %xmm10, %xmm0 # xmm0 = (xmm10 * mem) + xmm0
+               	vfmadd231sd	0x10(%rcx), %xmm11, %xmm0 # xmm0 = (xmm11 * mem) + xmm0
                	leaq	(%rsp), %rcx
                	addq	%rdx, %rcx
                	vsubsd	0x10(%rcx), %xmm0, %xmm0
-               	xorps	%xmm1, %xmm1
-               	comisd	%xmm0, %xmm1
+               	xorps	%xmm2, %xmm2
+               	comisd	%xmm0, %xmm2
                	jbe	<addr>
                	vxorpd	<rip>, %xmm0, %xmm0
-               	movsd	<rip>, %xmm1
+               	nopl	(%rax)
                	comisd	%xmm0, %xmm1
                	jbe	<addr>
                	incq	%rax

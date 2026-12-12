@@ -2016,8 +2016,55 @@ fn live_inst_mask(func: &FunctionSsa) -> Vec<bool> {
 /// Code the emit issues for `func`: the values of [`live_inst_mask`]
 /// plus one control transfer per block. The arena holds no branches, so
 /// counting values alone under-measures a branchy body by its blocks.
-fn emitted_inst_count(func: &FunctionSsa) -> usize {
+pub(crate) fn emitted_inst_count(func: &FunctionSsa) -> usize {
     emitted_over(func, &live_inst_mask(func))
+}
+
+/// Whether folding shrank a direct callee into its [`body_cap`] or brought an
+/// over-budget direct caller back inside [`CALLER_INST_BUDGET`].
+pub(crate) fn direct_call_participant_shrank(
+    funcs: &[FunctionSsa],
+    prev_sizes: &BTreeMap<usize, usize>,
+    baseline: &BTreeMap<usize, usize>,
+    cap: u32,
+) -> bool {
+    let mut callees: BTreeSet<usize> = BTreeSet::new();
+    let mut callers: BTreeSet<usize> = BTreeSet::new();
+    for f in funcs {
+        let mut calls = false;
+        for b in &f.blocks {
+            for pc in b.inst_range.clone() {
+                if let Inst::Call { target_pc, .. } = f.insts[pc as usize] {
+                    callees.insert(target_pc);
+                    calls = true;
+                }
+            }
+        }
+        if calls {
+            callers.insert(f.ent_pc);
+        }
+    }
+    if callees.is_empty() {
+        return false;
+    }
+    funcs.iter().any(|f| {
+        let Some(&prev) = prev_sizes.get(&f.ent_pc) else {
+            return false;
+        };
+        let callee_crossed = callees.contains(&f.ent_pc) && {
+            let bound = body_cap(f, cap);
+            prev > bound && emitted_inst_count(f) <= bound
+        };
+        let caller_crossed = callers.contains(&f.ent_pc) && {
+            let limit = baseline
+                .get(&f.ent_pc)
+                .copied()
+                .unwrap_or(prev)
+                .saturating_add(CALLER_INST_BUDGET);
+            prev > limit && emitted_inst_count(f) <= limit
+        };
+        callee_crossed || caller_crossed
+    })
 }
 
 /// [`emitted_inst_count`] over `func`'s [`live_inst_mask`].
@@ -5093,9 +5140,10 @@ pub(crate) fn devirtualize(
     funcs: &mut [FunctionSsa],
     code_syms: &BTreeMap<u32, usize>,
     extern_fns: &BTreeMap<usize, ExternFnTarget>,
-) {
+) -> bool {
     let sp_tainted = crate::c5::ir::sp_asm_reachers(funcs);
-    devirtualize_indirect_calls(funcs, &sp_tainted, &BTreeMap::new(), code_syms, extern_fns);
+    !devirtualize_indirect_calls(funcs, &sp_tainted, &BTreeMap::new(), code_syms, extern_fns)
+        .is_empty()
 }
 
 /// Which inline request a report covers: `always_inline` /
@@ -5189,6 +5237,7 @@ mod tests {
             call: CallOperands {
                 args: Vec::new(),
                 fixed_args: 0,
+                callee_variadic: false,
                 fp_return: false,
                 fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
                 low_word_args: 0,
@@ -5232,6 +5281,7 @@ mod tests {
                     clobber_fp_regs: 0,
                     clobber_memory: false,
                     basic: false,
+                    volatile: true,
                 }),
                 args: alloc::vec![0],
             },
@@ -5518,6 +5568,7 @@ mod tests {
                     args: alloc::vec![],
                     callee_conv: crate::c5::codegen::CallConv::Target,
                     fixed_args: 0,
+                    callee_variadic: false,
                     fp_return: false,
                     fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
                     low_word_args: 0,
@@ -6038,6 +6089,7 @@ mod tests {
             clobber_fp_regs: 0,
             clobber_memory: false,
             basic: false,
+            volatile: true,
         };
         for t in [
             b"mov %%rsp, 24(%%rdx)".as_slice(),
@@ -6087,6 +6139,7 @@ mod tests {
             call: CallOperands {
                 args: Vec::new(),
                 fixed_args: 0,
+                callee_variadic: false,
                 fp_return: false,
                 fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
                 low_word_args: 0,
@@ -6805,6 +6858,7 @@ mod tests {
             clobber_fp_regs: 0,
             clobber_memory: false,
             basic: false,
+            volatile: true,
         };
         // Spill (params only): v0 ParamRef, v1 StoreLocal; then v2
         // LocalAddr(slot); v3 asm writes the output through v2; v4 reads
@@ -6894,6 +6948,7 @@ mod tests {
                         clobber_fp_regs: 0,
                         clobber_memory: true,
                         basic: false,
+                        volatile: true,
                     }),
                     args: alloc::vec![0],
                 },
@@ -6949,6 +7004,7 @@ mod tests {
                     kind: LoadKind::I64,
                     volatile: false,
                     seg: AsmSeg::Gs,
+                    pc_rel: false,
                 },
             ]
             .into(),
@@ -6995,6 +7051,7 @@ mod tests {
                     kind: StoreKind::I64,
                     volatile: false,
                     seg: AsmSeg::Fs,
+                    pc_rel: false,
                 },
             ]
             .into(),
@@ -7045,6 +7102,7 @@ mod tests {
             clobber_fp_regs: 0,
             clobber_memory: false,
             basic: false,
+            volatile: true,
         };
         let f = FunctionSsa {
             is_naked: true,
@@ -7137,6 +7195,7 @@ mod tests {
                 call: CallOperands {
                     args: Vec::new(),
                     fixed_args: 0,
+                    callee_variadic: false,
                     fp_return: false,
                     fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
                     low_word_args: 0,
@@ -7232,6 +7291,7 @@ mod tests {
             call: CallOperands {
                 args: Vec::new(),
                 fixed_args: 0,
+                callee_variadic: false,
                 fp_return: false,
                 fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
                 low_word_args: 0,
@@ -7529,6 +7589,7 @@ mod tests {
             call: CallOperands {
                 args: alloc::vec![arg],
                 fixed_args: 1,
+                callee_variadic: false,
                 fp_return: false,
                 fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
                 low_word_args: 0,
@@ -7768,6 +7829,7 @@ mod tests {
                 call: CallOperands {
                     args: alloc::vec![],
                     fixed_args: 0,
+                    callee_variadic: false,
                     fp_return: false,
                     fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
                     low_word_args: 0,

@@ -38,11 +38,11 @@ Disassembly of section .text:
                	movl	$0x3e8, %r10d           # imm = 0x3E8
                	cmpb	$0x0, 0x1(%r9)
                	cmoveq	%rcx, %r10
-               	addq	%r10, %r8
-               	addq	%r8, %rsi
+               	addl	%r10d, %r8d
+               	addl	%r8d, %esi
                	addq	$0x10, %rax
-               	incq	%rdx
-               	nop
+               	incl	%edx
+               	nopl	(%rax)
                	cmpq	%rdi, %rax
                	jb	<addr>
                	cmpl	$0x3, %edx
@@ -55,10 +55,6 @@ Disassembly of section .text:
                	leaq	<rip>, %rax # <addr>
                	movq	%rcx, %rdx
                	subq	%rax, %rdx
-               	movq	%rdx, %rsi
-               	sarq	$0x3f, %rsi
-               	shrq	$0x3e, %rsi
-               	addq	%rsi, %rdx
                	sarq	$0x2, %rdx
                	cmpq	$0x2, %rdx
                	je	<addr>
@@ -76,16 +72,13 @@ Disassembly of section .text:
                	jae	<addr>
                	cmpl	$0x0, <rip> # <addr>
                	jne	<addr>
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x1, %eax
+               	cmpl	$0x1, <rip> # <addr>
                	je	<addr>
                	movl	$0x3, %eax
                	retq
                	movl	<rip>, %eax # <addr>
-               	movl	<rip>, %ecx # <addr>
-               	addq	%rcx, %rax
-               	movl	<rip>, %ecx # <addr>
-               	addq	%rcx, %rax
+               	addl	<rip>, %eax # <addr>
+               	addl	<rip>, %eax # <addr>
                	xorl	%ecx, %ecx
                	movl	$0x4, %edx
                	cmpl	$0x3, %eax

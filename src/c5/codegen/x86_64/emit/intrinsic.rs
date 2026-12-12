@@ -831,19 +831,6 @@ pub(super) fn emit_intrinsic(
         // Vol.3 8.2.3), so the weaker thread fences and the signal fence
         // need no instruction; the intrinsic is the compiler barrier.
         I::AtomicAcquireFence | I::AtomicReleaseFence | I::AtomicSignalFence => Ok(()),
-        I::X87StoreControlWord
-        | I::X87LoadControlWord
-        | I::X86FxSave
-        | I::X86FxRestore
-        | I::X86Sgdt
-        | I::X86Sidt
-        | I::X86Sldt
-        | I::X86Str
-        | I::X86Lgdt
-        | I::X86Lidt
-        | I::X86Lldt
-        | I::X86Clflush => emit_mem_operand_insn(code, intrinsic, args, alloc, frame),
-        I::Divq128 => emit_divq128(code, args, alloc, frame),
         I::Sqrt
         | I::Sqrtf
         | I::Fabs
@@ -905,20 +892,6 @@ pub(super) fn emit_intrinsic(
             // Lowered to `Inst::BitCount` / `Inst::Bswap` in the walker.
             fail("intrinsic: bit builtin reached codegen")
         }
-        I::AArch64ReadCacheType
-        | I::AArch64DcCvau
-        | I::AArch64IcIvau
-        | I::AArch64DsbIsh
-        | I::AArch64Isb => fail("aarch64 cache / barrier intrinsic is aarch64-only"),
-        I::Atomic128CmpXchg
-        | I::Atomic128Xchg
-        | I::Atomic128FetchAnd
-        | I::Atomic128FetchOr
-        | I::Atomic128Load
-        | I::Atomic128Store
-        | I::Atomic128LoadEx
-        | I::Atomic128StoreEx
-        | I::Atomic128StoreInsert => fail("128-bit atomic asm shape is aarch64-only"),
         I::PlatformRegister => fail("the platform register is aarch64-only"),
     }
 }
@@ -958,7 +931,6 @@ pub(super) fn intrinsic_keeps_frame(intrinsic: crate::c5::op::Intrinsic, abi: su
         I::Alloca | I::AllocaSave | I::AllocaRestore | I::CoroInit | I::CoroSwitch => true,
         // A pool register is borrowed around a push / pop.
         I::VaCopy => abi.sysv_host_variadic(),
-        I::Divq128 => true,
         I::VaArg
         | I::VaEnd
         | I::Trap
@@ -967,18 +939,6 @@ pub(super) fn intrinsic_keeps_frame(intrinsic: crate::c5::op::Intrinsic, abi: su
         | I::AtomicAcquireFence
         | I::AtomicReleaseFence
         | I::AtomicSignalFence
-        | I::X87StoreControlWord
-        | I::X87LoadControlWord
-        | I::X86FxSave
-        | I::X86FxRestore
-        | I::X86Sgdt
-        | I::X86Sidt
-        | I::X86Sldt
-        | I::X86Str
-        | I::X86Lgdt
-        | I::X86Lidt
-        | I::X86Lldt
-        | I::X86Clflush
         | I::Sqrt
         | I::Sqrtf
         | I::Fabs
@@ -1013,21 +973,7 @@ pub(super) fn intrinsic_keeps_frame(intrinsic: crate::c5::op::Intrinsic, abi: su
         | I::Ffsll
         | I::Bswap16
         | I::Bswap32
-        | I::Bswap64
-        | I::AArch64ReadCacheType
-        | I::AArch64DcCvau
-        | I::AArch64IcIvau
-        | I::AArch64DsbIsh
-        | I::AArch64Isb
-        | I::Atomic128CmpXchg
-        | I::Atomic128Xchg
-        | I::Atomic128FetchAnd
-        | I::Atomic128FetchOr
-        | I::Atomic128Load
-        | I::Atomic128Store
-        | I::Atomic128LoadEx
-        | I::Atomic128StoreEx
-        | I::Atomic128StoreInsert => true,
+        | I::Bswap64 => true,
     }
 }
 
@@ -1272,19 +1218,20 @@ fn emit_alloca(
     // The size is 16-aligned, so the amount the settling `mov` covers past
     // the last probe is at most MAX_UNPROBED_STACK_STEP.
     super::encode::emit_shift_ri(code, Mnem::Shr, 8, size_reg, 12);
-    super::encode::emit_rr(code, Mnem::Test, 8, size_reg, size_reg);
-    super::encode::emit_jcc_rel32(code, Cc::E, 0);
-    let skip_at = code.len() - 4;
-    let loop_start = code.len();
+    let skip = jump_group(code, |c| {
+        super::encode::emit_rr(c, Mnem::Test, 8, size_reg, size_reg);
+        super::encode::emit_jcc_rel32(c, Cc::E, 0);
+    });
+    let loop_start = code.loop_head();
     emit_sub_rsp(code, STACK_PROBE_PAGE);
     emit_stack_probe(code);
-    super::encode::emit_ri(code, Mnem::Sub, 8, size_reg, 1);
-    super::encode::emit_jcc_rel32(code, Cc::Ne, 0);
-    let back_at = code.len() - 4;
-    let back = (loop_start as i64 - code.len() as i64) as i32;
-    code[back_at..back_at + 4].copy_from_slice(&back.to_le_bytes());
-    let skip = (code.len() as i64 - (skip_at + 4) as i64) as i32;
-    code[skip_at..skip_at + 4].copy_from_slice(&skip.to_le_bytes());
+    let back = jump_group(code, |c| {
+        super::encode::emit_ri(c, Mnem::Sub, 8, size_reg, 1);
+        super::encode::emit_jcc_rel32(c, Cc::Ne, 0);
+    });
+    patch_jump(code, back, 4, loop_start);
+    let past = code.len();
+    patch_jump(code, skip, 4, past);
     emit_mov_rr(code, Reg::RSP, rd_phys);
     spill_dst_to_slot(code, dst, rd_phys, frame);
     Ok(())
@@ -1323,152 +1270,6 @@ fn emit_alloca_restore(code: &mut CodeBuf, args: &[u32], alloc: &Allocation, fra
         return fail("AllocaRestore: arg not int reg / spill / fp");
     };
     emit_mov_rr(code, Reg::RSP, v);
-    Ok(())
-}
-
-/// The single-memory-operand x87 / system forms: the operand address is
-/// forced into scratch 0, addressed `[s0]`. Opcode and ModRM.reg per form:
-///   fnstcw/fldcw = D9 /7,/5 ; fxsave/fxrstor = 0F AE /0,/1 ;
-///   sgdt/sidt = 0F 01 /0,/1 ; lgdt/lidt = 0F 01 /2,/3 ;
-///   sldt/str  = 0F 00 /0,/1 ; lldt = 0F 00 /2 ; clflush = 0F AE /7.
-fn emit_mem_operand_insn(
-    code: &mut CodeBuf,
-    intrinsic: crate::c5::op::Intrinsic,
-    args: &[u32],
-    alloc: &Allocation,
-    frame: Frame,
-) -> Emit {
-    let s0 = scratch(code, S0);
-    if args.len() != 1 {
-        return fail("single-memory-operand intrinsic expects 1 arg");
-    }
-    let place = arg_place(
-        alloc,
-        args,
-        0,
-        "single-memory-operand intrinsic: arg place missing",
-    )?;
-    let Some(addr) = materialize_int(code, place, S0, frame) else {
-        return fail("single-memory-operand intrinsic: arg not an int register");
-    };
-    if addr.0 != s0.0 {
-        super::encode::emit_mov_rr(code, s0, addr);
-    }
-    let Some((name, size)) = mem_operand_form(intrinsic as i64) else {
-        return fail("single-memory-operand intrinsic: not a memory-operand form");
-    };
-    let mem = super::asm::Concrete::Mem {
-        base: s0.0,
-        index: None,
-        scale: 1,
-        disp: 0,
-        size,
-    };
-    let m = super::asm::mnemonic_by_name(name).unwrap_or(super::asm::Mnemonic::Table(name));
-    encode_named(code, name, false, m, &[mem]).or_else(fail)
-}
-
-/// The mnemonic and operand size of a single-memory-operand form; the
-/// descriptor-table selectors are words in memory.
-pub(super) fn mem_operand_form(kind: i64) -> Option<(&'static str, crate::c5::ir::AsmRegSize)> {
-    use crate::c5::ir::AsmRegSize::{Quad, Word};
-    use crate::c5::op::Intrinsic as I;
-    Some(match I::from_i64(kind)? {
-        I::X87StoreControlWord => ("fnstcw", Quad),
-        I::X87LoadControlWord => ("fldcw", Quad),
-        I::X86FxSave => ("fxsave", Quad),
-        I::X86FxRestore => ("fxrstor", Quad),
-        I::X86Sgdt => ("sgdt", Quad),
-        I::X86Sidt => ("sidt", Quad),
-        I::X86Lgdt => ("lgdt", Quad),
-        I::X86Lidt => ("lidt", Quad),
-        I::X86Sldt => ("sldt", Word),
-        I::X86Str => ("str", Word),
-        I::X86Lldt => ("lldt", Word),
-        I::X86Clflush => ("clflush", Quad),
-        _ => return None,
-    })
-}
-
-/// A single-memory-operand form whose object is the static object at data
-/// offset `off`: `disp32(%rip)`, recorded as an [`AddrPart::Disp32`] data
-/// fixup.
-pub(super) fn emit_mem_operand_insn_rip(
-    code: &mut CodeBuf,
-    data_fixups: &mut Vec<crate::c5::codegen::DataFixup>,
-    kind: i64,
-    off: i64,
-) -> Emit {
-    let Some((name, size)) = mem_operand_form(kind) else {
-        return fail("single-memory-operand intrinsic: not a memory-operand form");
-    };
-    let m = super::asm::mnemonic_by_name(name).unwrap_or(super::asm::Mnemonic::Table(name));
-    let mem = super::asm::Concrete::RipRel { disp: 0, size };
-    encode_named(code, name, false, m, &[mem]).or_else(fail)?;
-    data_fixups.push(crate::c5::codegen::DataFixup {
-        instr_offset: code.len() - 4,
-        data_offset: off as u64,
-        addend: 0,
-        part: crate::c5::codegen::AddrPart::Disp32,
-    });
-    Ok(())
-}
-
-/// Unsigned 128/64 division (`udiv_qrnnd`): `div` reads rdx:rax = n1:n0
-/// and leaves the quotient in rax and the remainder in rdx. args:
-/// `[q_addr, rem_addr, n0, n1, d]`. rax / rdx are preserved and the output
-/// addresses pushed (remainder popped first); each operand is read through
-/// the rsp shift the pushes produced.
-fn emit_divq128(code: &mut CodeBuf, args: &[u32], alloc: &Allocation, frame: Frame) -> Emit {
-    const RAX: Reg = Reg(0);
-    const RDX: Reg = Reg(2);
-    if args.len() != 5 {
-        return fail("divq: wrong operand count");
-    }
-    let (s0, s1) = (scratch(code, S0), scratch(code, S1));
-    // Force args[idx] into `scratch`; `pushed` counts the 8-byte pushes
-    // emitted so far.
-    let materialize_at =
-        |code: &mut CodeBuf, idx: usize, scratch: Reg, pushed: u32| -> Option<Reg> {
-            let place = alloc.places.get(args[idx] as usize).copied()?;
-            let r = materialize_int_shifted(code, place, scratch, frame, 8 * pushed)?;
-            if r.0 != scratch.0 {
-                super::encode::emit_mov_rr(code, scratch, r);
-            }
-            Some(scratch)
-        };
-    super::encode::emit_push_r(code, RAX);
-    super::encode::emit_push_r(code, RDX);
-    if materialize_at(code, 0, s0, 2).is_none() {
-        return fail("divq: quotient output not an address");
-    }
-    super::encode::emit_push_r(code, s0);
-    if materialize_at(code, 1, s0, 3).is_none() {
-        return fail("divq: remainder output not an address");
-    }
-    super::encode::emit_push_r(code, s0);
-    // Divisor -> scratch 0, dividend high -> scratch 1, then rax last so an
-    // input the allocator placed in rax / rdx is read first.
-    if materialize_at(code, 4, s0, 4).is_none() {
-        return fail("divq: divisor operand missing");
-    }
-    if materialize_at(code, 3, s1, 4).is_none() {
-        return fail("divq: dividend-high operand missing");
-    }
-    if materialize_at(code, 2, RAX, 4).is_none() {
-        return fail("divq: dividend-low operand missing");
-    }
-    super::encode::emit_mov_rr(code, RDX, s1);
-    // div s0 (REX.W, REX.B for r8-r15; F7 /6).
-    let at = code.len();
-    code.extend_from_slice(&[0x48 | (s0.0 >> 3), 0xF7, 0xF0 | (s0.0 & 7)]);
-    code.describe(at, || alloc::format!("divq {}", t::gpr(s0.0, 8)));
-    super::encode::emit_pop_r(code, s1);
-    super::encode::emit_mov_mem_r(code, s1, 0, RDX);
-    super::encode::emit_pop_r(code, s1);
-    super::encode::emit_mov_mem_r(code, s1, 0, RAX);
-    super::encode::emit_pop_r(code, RDX);
-    super::encode::emit_pop_r(code, RAX);
     Ok(())
 }
 
@@ -1613,7 +1414,7 @@ pub(super) fn emit_mzero(
             emit_rr(code, Mnem::Add, 8, end, cursor);
         }
     }
-    let top = code.len();
+    let top = code.loop_head();
     if xmm.is_none() && step == 16 {
         store(code, 8, cursor, 0);
         store(code, 8, cursor, 8);
@@ -1621,10 +1422,11 @@ pub(super) fn emit_mzero(
         store(code, step, cursor, 0);
     }
     emit_ri(code, Mnem::Add, 8, cursor, step as i32);
-    emit_rr(code, Mnem::Cmp, 8, cursor, end);
-    let back = top as i64 - (code.len() as i64 + 2);
-    debug_assert!(back >= -128, "Mzero: loop body of {} bytes", -back);
-    emit_jcc_rel8(code, Cc::B, back as i8);
+    let back = jump_group(code, |c| {
+        emit_rr(c, Mnem::Cmp, 8, cursor, end);
+        emit_jcc_rel8(c, Cc::B, 0);
+    });
+    patch_jump(code, back, 1, top);
     let mut off = 0u32;
     while off < tail {
         let w = width(tail - off);
@@ -1783,14 +1585,15 @@ pub(super) fn emit_mcpy(
                 emit_rr(code, Mnem::Add, 8, e, s);
             }
         }
-        let top = code.len();
+        let top = code.loop_head();
         access(code, step, temp, s, d, 0);
         emit_ri(code, Mnem::Add, 8, s, step as i32);
         emit_ri(code, Mnem::Add, 8, d, step as i32);
-        emit_rr(code, Mnem::Cmp, 8, s, e);
-        let back = top as i64 - (code.len() as i64 + 2);
-        debug_assert!(back >= -128, "Mcpy: loop body of {} bytes", -back);
-        emit_jcc_rel8(code, Cc::Ne, back as i8);
+        let back = jump_group(code, |c| {
+            emit_rr(c, Mnem::Cmp, 8, s, e);
+            emit_jcc_rel8(c, Cc::Ne, 0);
+        });
+        patch_jump(code, back, 1, top);
         let mut off = 0u32;
         while off < bytes - looped {
             let w = width(bytes - looped - off);
@@ -2066,14 +1869,13 @@ pub(super) fn emit_atomic_rmw(
         return fail("AtomicRmw: no register for the retry");
     };
     emit_mov_r_mem_width(code, Reg::RAX, a, width);
-    let retry = code.len();
+    let retry = code.loop_head();
     emit_mov_rr(code, t, Reg::RAX);
     emit_rr(code, mnem, 8, t, x);
     emit_lock_cmpxchg_mem_r(code, a, 0, t, width);
-    // Back while the object changed under the retry (ZF clear); the rel8
-    // counts from the byte past the 2-byte Jcc.
-    let rel = (retry as i64) - (code.len() as i64 + 2);
-    emit_jcc_rel8(code, Cc::Ne, rel as i8);
+    // Back while the object changed under the retry (ZF clear).
+    let back = jump_group(code, |c| emit_jcc_rel8(c, Cc::Ne, 0));
+    patch_jump(code, back, 1, retry);
     finish_atomic(code, &[&acc, &temps], dst, (Reg::RAX, s0), frame);
     Ok(())
 }
@@ -2138,11 +1940,11 @@ pub(super) fn emit_atomic_cas16(
     emit_mov_r_mem(code, Reg::RDX, s0, 8);
     emit_lock_cmpxchg16b_mem(code, s1, 0);
     // A match skips the write-back; the stores keep ZF.
-    let skip = code.len();
-    emit_jcc_rel8(code, Cc::E, 0);
+    let skip = jump_group(code, |c| emit_jcc_rel8(c, Cc::E, 0));
     emit_mov_mem_r(code, s0, 0, Reg::RAX);
     emit_mov_mem_r(code, s0, 8, Reg::RDX);
-    code[skip + 1] = (code.len() - skip - 2) as u8;
+    let past = code.len();
+    patch_jump(code, skip, 1, past);
     super::encode::emit_setcc_r8(code, Cc::E, Reg::RCX);
     emit_movzx_r_r8(code, s0, Reg::RCX);
     acc.restore(code);
@@ -2246,7 +2048,7 @@ fn encode_masked(
     let decor = super::simd::Decor {
         mask: 1,
         zeroing,
-        bcast: 0,
+        ..super::simd::Decor::default()
     };
     let m = super::asm::Mnemonic::Avx512 { name, decor, width };
     let at = code.len();
@@ -3387,8 +3189,8 @@ fn emit_coro_init(
     }
     // A new context starts with the creator's floating-point control state,
     // and on Win64 with its workspace as the stack the TEB describes.
-    super::encode::emit_fp_control(code, "stmxcsr", t1, 240);
-    super::encode::emit_fp_control(code, "fnstcw", t1, 244);
+    super::encode::emit_fp_mem(code, "stmxcsr", t1, 240);
+    super::encode::emit_fp_mem(code, "fnstcw", t1, 244);
     if abi.teb_stack_bounds() {
         let Some(work_r) = materialize_int(code, place_of(alloc, args[2]), S0, frame) else {
             return fail("CoroInit: workspace not int reg / spill");
@@ -3462,8 +3264,8 @@ fn emit_coro_switch(
     for &(r, off) in &gprs {
         emit_mov_mem_r(code, t0, off, r);
     }
-    super::encode::emit_fp_control(code, "stmxcsr", t0, 240);
-    super::encode::emit_fp_control(code, "fnstcw", t0, 244);
+    super::encode::emit_fp_mem(code, "stmxcsr", t0, 240);
+    super::encode::emit_fp_mem(code, "fnstcw", t0, 244);
     if is_win64 {
         emit_mov_mem_r(code, t0, 64, Reg::RDI);
         emit_mov_mem_r(code, t0, 72, Reg::RSI);
@@ -3486,8 +3288,8 @@ fn emit_coro_switch(
     for &(r, off) in &gprs {
         emit_mov_r_mem(code, r, t1, off);
     }
-    super::encode::emit_fp_control(code, "ldmxcsr", t1, 240);
-    super::encode::emit_fp_control(code, "fldcw", t1, 244);
+    super::encode::emit_fp_mem(code, "ldmxcsr", t1, 240);
+    super::encode::emit_fp_mem(code, "fldcw", t1, 244);
     if is_win64 {
         emit_mov_r_mem(code, Reg::RDI, t1, 64);
         emit_mov_r_mem(code, Reg::RSI, t1, 72);

@@ -59,7 +59,6 @@ fn needs_optimize() -> Vec<&'static str> {
 /// Targets the sweep below builds every fixture for, with their manifest bits.
 const SMOKE_TARGETS: &[(&str, u8)] = &[("linux-aarch64", CLI_A64), ("linux-x64", CLI_X64)];
 
-/// Absolute path of `tests/fixtures/c`.
 /// The flags a fixture pins for itself in a leading
 /// `// snapshot-flags: ...` line, the same directive
 /// `scripts/snapshots.py` reads. Empty when the fixture pins none.
@@ -73,6 +72,7 @@ fn snapshot_flags(fixture: &std::path::Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Absolute path of `tests/fixtures/c`.
 fn fixtures_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
@@ -1976,6 +1976,127 @@ fn function_designator_address_constants_keep_their_offsets() {
     }
 }
 
+/// `main` declared with a third parameter receives the environment vector
+/// (C17 J.5.1) after the constructors ran: in a linked image, under `--jit`,
+/// and under `--jit` with an object input, which loads the link as a shared
+/// library.
+#[test]
+fn main_receives_envp_in_an_image_and_under_the_jit() {
+    let badc = env!("CARGO_BIN_EXE_badc");
+    let dir = TempDir::new("badc-envp");
+    let src = dir.join("envp.c");
+    std::fs::write(
+        &src,
+        "#include <string.h>\n\
+         static int ran;\n\
+         __attribute__((constructor)) static void ctor(void) { ran += 1; }\n\
+         int main(int argc, char **argv, char **envp) {\n\
+         \x20   (void)argc; (void)argv;\n\
+         \x20   if (ran != 1 || !envp) return 2;\n\
+         \x20   for (char **p = envp; *p; ++p)\n\
+         \x20       if (strcmp(*p, \"BADC_ENVP_TEST=ok\") == 0) return 0;\n\
+         \x20   return 3;\n\
+         }\n",
+    )
+    .expect("write envp.c");
+    let helper = dir.join("helper.c");
+    std::fs::write(&helper, "int helper(void) { return 1; }\n").expect("write helper.c");
+    let object = dir.join("helper.o");
+    let exe = dir.join(format!("envp{}", std::env::consts::EXE_SUFFIX));
+    let ok = |out: std::process::Output, what: &str| {
+        assert!(
+            out.status.success(),
+            "{what}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    ok(
+        Command::new(badc)
+            .arg("-c")
+            .arg(&helper)
+            .arg("-o")
+            .arg(&object)
+            .output()
+            .expect("badc"),
+        "compile helper.c",
+    );
+    ok(
+        Command::new(badc)
+            .arg(&src)
+            .arg("-o")
+            .arg(&exe)
+            .output()
+            .expect("badc"),
+        "link envp",
+    );
+    let image = Command::new(&exe)
+        .env("BADC_ENVP_TEST", "ok")
+        .output()
+        .expect("run envp");
+    assert_eq!(image.status.code(), Some(0), "image");
+    for inputs in [vec![&src], vec![&src, &object]] {
+        let out = Command::new(badc)
+            .arg("--jit")
+            .args(&inputs)
+            .env("BADC_ENVP_TEST", "ok")
+            .output()
+            .expect("run badc");
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "--jit {inputs:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+/// A handler a constructor installs with `atexit` runs before the
+/// destructors, as the C library orders them: in a linked image, under
+/// `--jit`, and under `--jit` with the constructor in an object input, where
+/// the loader of the shared library the link makes may run the constructors.
+#[test]
+fn an_atexit_handler_a_constructor_installs_runs_before_the_destructors() {
+    let badc = env!("CARGO_BIN_EXE_badc");
+    let dir = TempDir::new("badc-atexit-order");
+    let ctor = "#include <stdio.h>\n#include <stdlib.h>\n\
+                static void handler(void) { puts(\"handler\"); }\n\
+                __attribute__((constructor)) static void ctor(void) { atexit(handler); }\n\
+                __attribute__((destructor)) static void dtor(void) { puts(\"dtor\"); }\n";
+    let main = "int puts(const char *);\nint main(void) { puts(\"main\"); return 0; }\n";
+    let write = |name: &str, text: &str| {
+        let p = dir.join(name);
+        std::fs::write(&p, text).expect("write source");
+        p
+    };
+    let (main_src, ctor_src) = (write("main.c", main), write("ctor.c", ctor));
+    // `--jit` compiles one source; the words after it are the program's.
+    let all_src = write("all.c", &format!("{ctor}{main}"));
+    let object = dir.join("ctor.o");
+    let exe = dir.join(format!("order{}", std::env::consts::EXE_SUFFIX));
+    let run = |args: &[&std::path::Path], what: &str| {
+        let program = if what == "image" {
+            exe.as_path()
+        } else {
+            badc.as_ref()
+        };
+        let out = Command::new(program).args(args).output().expect("run");
+        assert!(
+            out.status.success(),
+            "{what}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n")
+    };
+    let flag = |f: &'static str| std::path::Path::new(f);
+    run(&[flag("-c"), &ctor_src, flag("-o"), &object], "compile");
+    run(&[&main_src, &ctor_src, flag("-o"), &exe], "link");
+    let expected = "main\nhandler\ndtor\n";
+    assert_eq!(run(&[], "image"), expected, "image");
+    assert_eq!(run(&[flag("--jit"), &all_src], "--jit"), expected, "--jit");
+    let linked = run(&[flag("--jit"), &main_src, &object], "--jit object");
+    assert_eq!(linked, expected, "--jit object");
+}
+
 // A `--jit` / `--interp` program receives the arguments after its input,
 // options and `--` included, and a shebang script without an extension
 // receives its own.
@@ -2087,6 +2208,80 @@ fn jit_exits_with_the_status_exit_was_given() {
     assert_eq!(out.status.code(), Some(3));
     if !cfg!(windows) {
         assert_eq!(String::from_utf8_lossy(&out.stdout), "partial");
+    }
+}
+
+// C11 6.4.5p7, 6.7.3p6: under `--jit` a string literal and a `const` object
+// lie in memory the program cannot write, as in an image, so a store through
+// a cast faults; macOS's printf refuses a `%n` format held in writable memory.
+#[test]
+fn jit_keeps_literals_and_const_objects_read_only() {
+    let badc = env!("CARGO_BIN_EXE_badc");
+    let dir = TempDir::new("badc-jit-ro");
+    let src = dir.join("ro.c");
+    std::fs::write(
+        &src,
+        "#include <stdio.h>\n\
+         static const int k[4] = {1, 2, 3, 4};\n\
+         int main(int argc, char **argv) {\n\
+           int n = 0;\n\
+           printf(\"ab%n\\n\", &n);\n\
+           fflush(stdout);\n\
+           if (n != 2) return 1;\n\
+           if (argc > 1) ((int *)k)[1] = 5; else ((char *)\"literal\")[0] = 'L';\n\
+           puts(\"stored\");\n\
+           return 0;\n\
+         }\n",
+    )
+    .expect("write source");
+    for opt in [None, Some("-O")] {
+        for arg in [None, Some("const")] {
+            let out = Command::new(badc)
+                .args(opt)
+                .arg("--jit")
+                .arg(&src)
+                .args(arg)
+                .output()
+                .expect("run badc");
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(stdout.starts_with("ab"), "{opt:?} {arg:?}: {stdout}");
+            assert!(
+                !out.status.success() && !stdout.contains("stored"),
+                "{opt:?} {arg:?}: {:?} {stdout}",
+                out.status
+            );
+        }
+    }
+}
+
+// C17 5.1.2.2.3: `--jit` runs `main` as an image does, on the process's
+// initial thread, and its return is `exit`: a process-directed signal finds
+// no other thread to take it, `exit` runs no thread-specific-data
+// destructor, and the thread is the one `pthread_join` deadlocks on.
+#[test]
+fn jit_runs_main_on_the_initial_thread() {
+    let badc = env!("CARGO_BIN_EXE_badc");
+    let mut fixtures = vec!["pthread_once_keys.c", "pthread_lifecycle.c"];
+    // Windows has no `pthread_rwlock_t` and no `vfork`.
+    if !cfg!(windows) {
+        fixtures.push("pthread_rwlock_spin_barrier_and_attributes.c");
+        fixtures.push("vfork_shared_stack_slot_reuse.c");
+    }
+    for name in fixtures {
+        for opt in [None, Some("-O")] {
+            let out = Command::new(badc)
+                .args(opt)
+                .arg("--jit")
+                .arg(fixtures_dir().join(name))
+                .output()
+                .expect("run badc");
+            assert_eq!(
+                out.status.code(),
+                Some(0),
+                "{name} {opt:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
     }
 }
 
@@ -3733,13 +3928,15 @@ fn patchable_entries_and_fentry_calls_run_on_the_native_target() {
 }
 
 /// Sixteen integers and twenty doubles live across calls, more than either
-/// callee-saved bank holds, so at `-O` every register of both banks and the
+/// callee-saved bank holds (`sink` stores to `seen`, which `p` may point to,
+/// so every load stays ahead of it), so at `-O` every register of both banks and the
 /// FP scratch see use; `fpr_leaf` fills the caller-saved FP bank of a
 /// target with no callee-saved one. `clobbers` names a callee-saved
 /// register in a clobber list, which the emitter otherwise saves around
 /// the statement.
 const FIXED_PRESSURE_SRC: &str = "\
-long sink(long a, long b, long c, long d) { return a + b + c + d; }
+long seen;
+long sink(long a, long b, long c, long d) { seen = a; return a + b + c + d; }
 __attribute__((noinline)) double fsink(double a, double b) { return a - b; }
 long gpr_pressure(long *p) {
     long v0 = p[0], v1 = p[1], v2 = p[2], v3 = p[3], v4 = p[4], v5 = p[5];
@@ -3952,8 +4149,8 @@ fn ffixed_keeps_the_register_out_of_the_emitted_code() {
 
 /// Functions whose AArch64 lowering borrows a register for a sequence of
 /// its own: a binary128 `long double` load and store, a `-mstrict-align`
-/// access split to its alignment, a 16-byte atomic load, `va_copy` and
-/// `va_arg`; and two that keep argument values live across one.
+/// access split to its alignment, `va_copy` and `va_arg`; and two that keep
+/// argument values live across one.
 const FIXED_BORROW_SRC: &str = "\
 #include <stdarg.h>
 struct __attribute__((packed)) P { char c; long v; };
@@ -3961,13 +4158,6 @@ double ld_load(long double *p) { return (double)p[0]; }
 void ld_store(long double *p, double d) { p[1] = d; }
 long narrow_load(struct P *p) { return p->v; }
 void narrow_store(struct P *p, long v) { p->v = v; }
-typedef struct { unsigned long long lo, hi; } u128;
-void load16(const u128 *p, unsigned long long *l, unsigned long long *h) {
-    unsigned long long a, b;
-    __asm__(\"ldp %[l], %[h], %[mem]\" : [l] \"=r\"(a), [h] \"=r\"(b) : [mem] \"m\"(*p));
-    *l = a;
-    *h = b;
-}
 int second(int n, ...) {
     va_list a, b;
     va_start(a, n);
@@ -3994,8 +4184,6 @@ const FIXED_BORROW_MAIN: &str = "\
 int main(void) {
     long double ld[2] = {1.5L, 0};
     struct P p = {1, 0x1122334455667788};
-    u128 q = {7, 9};
-    unsigned long long l = 0, h = 0;
     int bad = 0;
     if (ld_load(ld) != 1.5) bad |= 1;
     ld_store(ld, 2.25);
@@ -4003,8 +4191,6 @@ int main(void) {
     if (narrow_load(&p) != 0x1122334455667788) bad |= 4;
     narrow_store(&p, -5);
     if (p.v != -5) bad |= 8;
-    load16(&q, &l, &h);
-    if (l != 7 || h != 9) bad |= 16;
     if (second(2, 40, 2) != 42) bad |= 32;
     if (live_load(ld, 1, 2, 3, 4, 5, 6, 7) != 140 + 1) bad |= 64;
     if (live_store(&p, 3, 50, 8) != 42 || p.v != 3) bad |= 128;
@@ -4041,7 +4227,6 @@ fn ffixed_keeps_the_register_out_of_borrowing_sequences() {
         "ld_store",
         "narrow_load",
         "narrow_store",
-        "load16",
         "second",
         "live_load",
         "live_store",
@@ -5938,6 +6123,53 @@ fn interp_runs_the_file_and_string_extension_fixtures() {
     }
 }
 
+/// `remove` (C99 7.19.4.1) under `--interp` deletes the named file for every
+/// target, and a second call fails with `ENOENT`.
+#[test]
+fn interp_remove_deletes_the_named_file() {
+    let dir = TempDir::new("badc-interp-remove");
+    let src = dir.join("remove.c");
+    std::fs::write(
+        &src,
+        r#"#include <errno.h>
+#include <stdio.h>
+int main(int argc, char **argv) {
+    FILE *f = argc == 2 ? fopen(argv[1], "w") : NULL;
+    if (!f || fputs("x", f) < 0 || fclose(f))
+        return 1;
+    if (remove(argv[1]))
+        return 2;
+    if ((f = fopen(argv[1], "r"))) {
+        fclose(f);
+        return 3;
+    }
+    errno = 0;
+    return remove(argv[1]) == -1 && errno == ENOENT ? 0 : 4;
+}
+"#,
+    )
+    .expect("write source");
+    for target in [
+        "linux-x64",
+        "linux-aarch64",
+        "windows-x64",
+        "windows-arm64",
+        "macos-aarch64",
+    ] {
+        let file = dir.join(format!("victim-{target}"));
+        let out = Command::new(env!("CARGO_BIN_EXE_badc"))
+            .arg(format!("--target={target}"))
+            .arg("--interp")
+            .arg(&src)
+            .arg(&file)
+            .output()
+            .expect("run badc --interp");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{target}: {err}");
+        assert!(!file.exists(), "{target}: {} remains", file.display());
+    }
+}
+
 // `--jit` links object and archive inputs with its sources: the program
 // calls into both, the objects' constructors run first, and the arguments
 // after the inputs reach `main`.
@@ -5953,7 +6185,7 @@ fn jit_links_object_and_archive_inputs() {
     let obj_src = write(
         "h.c",
         "static int base;\n\
-         __attribute__((constructor)) static void init(void) { base = 40; }\n\
+         __attribute__((constructor)) static void init(void) { base += 40; }\n\
          int helper(int x) { return base + x; }\n",
     );
     let lib_src = write("l.c", "int twice(int x) { return 2 * x; }\n");

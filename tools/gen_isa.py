@@ -439,6 +439,11 @@ def simd_pattern(raw, lx, wy):
         return f'M({mem[a]})'
     if a == 'imm8':
         return 'Imm8'
+    # A VSIB address: an index vector of x / y / z width, elements 32 or 64
+    # bits wide.
+    mv = re.fullmatch(r'vm(?:32|64)([xyz])', a)
+    if mv and not b:
+        return f'Vsib({ {"x": 16, "y": 32, "z": 64}[mv.group(1)] })'
     return None
 
 
@@ -670,7 +675,7 @@ def evex_row(sig, enc, tt):
         for w in ws:
             lx = l or 16
             wy = w if w in (4, 8) else 4
-            pats, masking, bcast = [], 0, 0
+            pats, masking, bcast, rc = [], 0, 0, 0
             for o in written:
                 raw = o['raw']
                 deco = re.findall(r'\{([^}]*)\}', raw)
@@ -680,6 +685,10 @@ def evex_row(sig, enc, tt):
                         # `k_zeroing` on a mask destination zeroes under
                         # the mask with EVEX.z clear: merge-masking only.
                         masking = 2 if 'z' in dd.split('|') else 1
+                    # Embedded rounding (`{er}`) or exception suppression
+                    # (`{sae}`): on a scalar row, or a packed one at 512 bits.
+                    elif dd in ('er', 'sae') and l in (0, 64):
+                        rc = 2 if dd == 'er' else 1
                 mb = re.search(r'/b(16|32|64)$', raw)
                 if mb:
                     bcast = int(mb.group(1)) // 8
@@ -714,12 +723,15 @@ def evex_row(sig, enc, tt):
             n = mems[0] if mems else 1
             if tt == 't1s' and mems and n == lx and l:
                 n = {'b': 1, 'w': 2}.get(mnem[-1], 8 if w in (True, 8) else 4) if mnem.startswith(('vpcompress', 'vpexpand')) else (8 if w in (True, 8) else 4)
+            # A gather or scatter scales disp8 by the element it moves.
+            if any(p.startswith('Vsib') for p in pats):
+                n = 8 if w in (True, 8) else 4
             out.append({
                 'mnem': mnem, 'ops': ', '.join(pats), 'pp': pp, 'map': mp,
                 'opcode': f'0x{opcode:02X}', 'l': {0: 0, 16: 0, 32: 1, 64: 2}[l],
                 'w': str(w in (True, 8)).lower(), 'reg': reg or 'NONE', 'rm': rm or 'NONE',
                 'vvvv': vvvv or 'NONE', 'masking': masking, 'n': n, 'bcast': bcast,
-                'src': f'{sig.strip()}  {enc.strip()}'})
+                'rc': rc, 'src': f'{sig.strip()}  {enc.strip()}'})
     return out
 
 
@@ -740,7 +752,7 @@ def emit_evex(forms, out):
             f'    EForm {{ mnemonic: "{f["mnem"]}", ops: &[{f["ops"]}], pp: {f["pp"]}, '
             f'map: {f["map"]}, opcode: {f["opcode"]}, l: {f["l"]}, w: {f["w"]}, '
             f'reg: {f["reg"]}, rm: {f["rm"]}, vvvv: {f["vvvv"]}, masking: {f["masking"]}, '
-            f'n: {f["n"]}, bcast: {f["bcast"]} }},  // {f["src"]}')
+            f'n: {f["n"]}, bcast: {f["bcast"]}, rc: {f["rc"]} }},  // {f["src"]}')
     lines += ['];', '']
     open(out, 'w').write('\n'.join(lines))
     print(f'wrote {len(forms)} forms to {out}', file=sys.stderr)

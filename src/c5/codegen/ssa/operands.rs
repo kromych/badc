@@ -236,8 +236,13 @@ pub(crate) fn for_each_operand(inst: &Inst, mut f: impl FnMut(ValueId)) {
             f(*index);
             f(*value);
         }
-        Inst::Load { pc_rel: true, .. } => {}
+        Inst::Load { pc_rel: true, .. } | Inst::SegLoad { pc_rel: true, .. } => {}
         Inst::Store {
+            value,
+            pc_rel: true,
+            ..
+        }
+        | Inst::SegStore {
             value,
             pc_rel: true,
             ..

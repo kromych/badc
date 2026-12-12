@@ -26,7 +26,7 @@ Disassembly of section .text:
                	int3
 
 <divs>:
-               	pushq	%r12
+               	pushq	%rbp
                	pushq	%rbx
                	movq	%rcx, %r10
                	leaq	(%rdi,%rdi,2), %rax
@@ -69,8 +69,8 @@ Disassembly of section .text:
                	movq	-0x20(%rsp), %rdx
                	movq	-0x18(%rsp), %rax
                	imulq	$0x10001, %rax, %r9     # imm = 0x10001
-               	imulq	$0x3001, %rcx, %r12     # imm = 0x3001
-               	imulq	%r12, %r9
+               	imulq	$0x3001, %rcx, %rbp     # imm = 0x3001
+               	imulq	%rbp, %r9
                	shrq	$0x7, %r9
                	addq	%rbx, %rdx
                	addq	%r10, %rdx
@@ -83,7 +83,7 @@ Disassembly of section .text:
                	addq	%rsi, %rax
                	addq	%r8, %rax
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	retq
 
 <shifts>:
@@ -98,7 +98,7 @@ Disassembly of section .text:
                	movq	%rcx, %rdi
                	andq	$0x3f, %rdi
                	shrxq	%rdi, %r9, %rdi
-               	addq	%rcx, %rdx
+               	addl	%ecx, %edx
                	andq	$0x3f, %rdx
                	shlxq	%rdx, %r10, %rdx
                	movabsq	$-0x8000000000000000, %r11 # imm = 0x8000000000000000
@@ -115,48 +115,46 @@ Disassembly of section .text:
                	retq
 
 <divq>:
-               	movq	%rdx, %rcx
-               	xorl	%r8d, %r8d
-               	orq	%rsi, %r8
+               	movq	%rdx, %r8
+               	xorl	%r9d, %r9d
+               	orq	%rsi, %r9
                	testq	%rdi, %rdi
                	je	<addr>
-               	cmpq	%rcx, %rdi
+               	cmpq	%r8, %rdi
                	jb	<addr>
                	movq	%rdi, %rax
                	xorl	%edx, %edx
-               	divq	%rcx
-               	movq	%rdx, %rax
-               	movq	%rax, %rdx
-               	movq	%r8, %rax
-               	divq	%rcx
-               	movq	%rax, %rsi
+               	divq	%r8
+               	movq	%r9, %rax
+               	divq	%r8
+               	movq	%rax, %rcx
                	testq	%rdi, %rdi
                	je	<addr>
-               	cmpq	%rcx, %rdi
+               	cmpq	%r8, %rdi
                	jb	<addr>
                	movq	%rdi, %rax
                	xorl	%edx, %edx
-               	divq	%rcx
+               	divq	%r8
                	movq	%rdx, %rdi
                	movq	%rdi, %rdx
-               	movq	%r8, %rax
-               	divq	%rcx
-               	imulq	%rcx, %rax
-               	movq	%r8, %rdx
+               	movq	%r9, %rax
+               	divq	%r8
+               	imulq	%r8, %rax
+               	movq	%r9, %rdx
                	subq	%rax, %rdx
-               	xorq	%rsi, %rdx
-               	movq	%rdx, %rax
+               	xorq	%rdx, %rcx
+               	movq	%rcx, %rax
                	retq
-               	movq	%r8, %rax
+               	movq	%r9, %rax
                	xorl	%edx, %edx
-               	divq	%rcx
+               	divq	%r8
                	jmp	<addr>
-               	movq	%rdi, %rax
+               	movq	%rdi, %rdx
                	jmp	<addr>
-               	movq	%r8, %rax
+               	movq	%r9, %rax
                	xorl	%edx, %edx
-               	divq	%rcx
-               	movq	%rax, %rsi
+               	divq	%r8
+               	movq	%rax, %rcx
                	jmp	<addr>
 
 <add6>:
@@ -188,40 +186,39 @@ Disassembly of section .text:
                	pushq	%r12
                	pushq	%rbp
                	pushq	%rbx
-               	movq	%rsi, %r13
+               	movq	%rsi, %r14
                	movq	%r9, 0x38(%rsp)
-               	movq	%r8, %rbp
-               	movq	%rcx, %r15
-               	movq	%rdx, %r14
+               	movq	%r8, %r12
+               	movq	%rcx, %r13
+               	movq	%rdx, %r15
                	movq	%rdi, 0x40(%rsp)
                	xorl	%ebx, %ebx
-               	movq	%rbx, %r12
+               	movq	%rbx, %rbp
                	movq	0x40(%rsp), %rcx
                	movq	%rbx, %rax
                	andq	$0x1, %rax
                	shlq	$0x3, %rax
                	addq	%rcx, %rax
                	movq	(%rax), %rax
-               	leaq	(%r13,%rbx), %rdi
-               	movq	%r14, %rsi
+               	leaq	(%r14,%rbx), %rdi
+               	movq	%r15, %rsi
                	imulq	%rbx, %rsi
-               	movq	%r15, %rdx
+               	movq	%r13, %rdx
                	subq	%rbx, %rdx
-               	leaq	(%rbp,%r12), %rcx
+               	leaq	(%r12,%rbp), %rcx
                	movq	0x38(%rsp), %r8
                	xorq	%rbx, %r8
                	movq	0x60(%rsp), %r9
                	shlq	%r9
                	callq	*%rax
-               	movq	%r13, %rcx
-               	imulq	%r14, %rcx
+               	movq	%r14, %rcx
+               	imulq	%r15, %rcx
                	addq	%rcx, %rax
-               	addq	%rax, %r12
+               	addq	%rax, %rbp
                	incq	%rbx
-               	nopl	(%rax,%rax)
                	cmpl	$0x4, %ebx
                	jl	<addr>
-               	movq	%r12, %rax
+               	movq	%rbp, %rax
                	popq	%rbx
                	popq	%rbp
                	popq	%r12
@@ -234,8 +231,7 @@ Disassembly of section .text:
 <atomics>:
                	subq	$0x20, %rsp
                	pushq	%rbx
-               	movq	%rdx, %rbx
-               	leaq	(%rsi,%rbx), %r11
+               	leaq	(%rsi,%rdx), %r11
                	leaq	(%rcx,%r8), %r10
                	imulq	%rsi, %r8
                	xorl	%ecx, %ecx
@@ -245,41 +241,40 @@ Disassembly of section .text:
                	xaddq	%rax, (%rdi)
                	addq	%rax, %r11
                	movl	$0x1, %eax
-               	shlxq	%rcx, %rax, %rdx
-               	movq	(%rdi), %rax
-               	movq	%rax, %r9
-               	orq	%rdx, %r9
-               	lock
-               	cmpxchgq	%r9, (%rdi)
-               	jne	<addr>
+               	shlxq	%rcx, %rax, %r9
                	movq	0x10(%rsp), %r10
+               	movq	%r10, 0x18(%rsp)
+               	movq	%r11, 0x10(%rsp)
+               	movq	%r10, -0x58(%rsp)
+               	movq	(%rdi), %rax
+               	movq	%rax, %r10
+               	orq	%r9, %r10
+               	lock
+               	cmpxchgq	%r10, (%rdi)
+               	jne	<addr>
+               	movq	-0x58(%rsp), %r10
+               	movq	0x18(%rsp), %r10
                	xorq	%rax, %r10
                	movq	(%rdi), %r9
                	movq	%r9, %rax
                	shlq	%rax
-               	leaq	(%rax,%rbx), %rdx
+               	addq	%rdx, %rax
                	movq	%r10, 0x18(%rsp)
-               	movq	%r11, 0x10(%rsp)
+               	movq	%rax, %r10
                	movq	%r9, %rax
                	lock
-               	cmpxchgq	%rdx, (%rdi)
+               	cmpxchgq	%r10, (%rdi)
+               	leaq	(%r8,%r9), %rbx
                	cmpq	%r9, %rax
-               	sete	%dl
-               	movzbq	%dl, %rdx
-               	testq	%rdx, %rdx
-               	cmovneq	%r9, %rax
+               	cmoveq	%rbx, %r8
                	movq	0x18(%rsp), %r10
                	movq	0x10(%rsp), %r11
-               	addq	%r8, %rax
-               	testq	%rdx, %rdx
-               	cmovneq	%rax, %r8
                	incq	%rcx
                	cmpl	$0x5, %ecx
                	jl	<addr>
                	leaq	(%r11,%r10), %rax
                	addq	%r8, %rax
-               	movq	(%rdi), %rcx
-               	addq	%rcx, %rax
+               	addq	(%rdi), %rax
                	popq	%rbx
                	addq	$0x20, %rsp
                	retq
@@ -291,12 +286,12 @@ Disassembly of section .text:
                	leaq	(%rcx,%r8), %rax
                	addq	%r9, %rax
                	xorl	%r10d, %r10d
-               	leaq	-0x1(%rdx), %rbx
+               	leal	-0x1(%rdx), %ebx
                	imulq	%r9, %r8
                	imulq	$0x28, %r10, %r9
                	addq	%rdi, %r9
-               	movq	%rbx, %r11
-               	subq	%r10, %r11
+               	movl	%ebx, %r11d
+               	subl	%r10d, %r11d
                	movslq	%r11d, %r11
                	imulq	$0x28, %r11, %r11
                	addq	%rsi, %r11
@@ -318,6 +313,7 @@ Disassembly of section .text:
                	addq	%r8, %r9
                	addq	%r9, %rax
                	incq	%r10
+               	nopl	(%rax,%rax)
                	cmpl	%edx, %r10d
                	jl	<addr>
                	popq	%rbx
@@ -390,8 +386,7 @@ Disassembly of section .text:
                	addq	%rcx, %rax
                	imulq	$0x6, %r9, %rcx
                	addq	%rcx, %rax
-               	movq	0x8(%rsp), %rcx
-               	imulq	$0x7, %rcx, %rcx
+               	imulq	$0x7, 0x8(%rsp), %rcx
                	addq	%rax, %rcx
                	movq	0x10(%rsp), %rax
                	shlq	$0x3, %rax
@@ -418,7 +413,7 @@ Disassembly of section .text:
                	movq	(%rsp,%rdx,8), %r8
                	movq	0x48(%rsp), %rdi
                	imulq	%rdi, %r8
-               	leaq	0x1(%rsi), %rcx
+               	leal	0x1(%rsi), %ecx
                	movslq	%ecx, %rdx
                	imulq	$0x2aaaaaab, %rdx, %rcx # imm = 0x2AAAAAAB
                	sarq	$0x20, %rcx
@@ -432,7 +427,7 @@ Disassembly of section .text:
                	imulq	%rdx, %rcx
                	addq	%rcx, %r8
                	movq	0x40(%rsp), %rsi
-               	leaq	0x2(%rsi), %rcx
+               	leal	0x2(%rsi), %ecx
                	movslq	%ecx, %rdx
                	imulq	$0x2aaaaaab, %rdx, %rcx # imm = 0x2AAAAAAB
                	sarq	$0x20, %rcx
@@ -446,7 +441,7 @@ Disassembly of section .text:
                	leaq	0x2(%rdi), %rdx
                	imulq	%rdx, %rcx
                	addq	%rcx, %r8
-               	leaq	0x3(%rsi), %rcx
+               	leal	0x3(%rsi), %ecx
                	movslq	%ecx, %rdx
                	imulq	$0x2aaaaaab, %rdx, %rcx # imm = 0x2AAAAAAB
                	sarq	$0x20, %rcx
@@ -460,7 +455,7 @@ Disassembly of section .text:
                	imulq	%rdx, %rcx
                	addq	%rcx, %r8
                	movq	0x40(%rsp), %rsi
-               	leaq	0x4(%rsi), %rcx
+               	leal	0x4(%rsi), %ecx
                	movslq	%ecx, %rdx
                	imulq	$0x2aaaaaab, %rdx, %rcx # imm = 0x2AAAAAAB
                	sarq	$0x20, %rcx
@@ -474,7 +469,7 @@ Disassembly of section .text:
                	leaq	0x4(%rdi), %rdx
                	imulq	%rdx, %rcx
                	addq	%rcx, %r8
-               	leaq	0x5(%rsi), %rcx
+               	leal	0x5(%rsi), %ecx
                	movslq	%ecx, %rdx
                	imulq	$0x2aaaaaab, %rdx, %rcx # imm = 0x2AAAAAAB
                	sarq	$0x20, %rcx
@@ -492,28 +487,28 @@ Disassembly of section .text:
 
 <tail>:
                	pushq	%rax
-               	pushq	%r12
+               	pushq	%rbp
                	pushq	%rbx
                	movq	%rdi, %rbx
-               	movq	%rsi, %r12
+               	movq	%rsi, %rbp
                	leaq	0x1(%rbx), %rdx
-               	leaq	0x1(%r12), %rcx
+               	leaq	0x1(%rbp), %rcx
                	leaq	0x2(%rbx), %r8
-               	leaq	0x2(%r12), %r9
+               	leaq	0x2(%rbp), %r9
                	movq	%rbx, %rdi
-               	movq	%r12, %rsi
+               	movq	%rbp, %rsi
                	callq	<addr>
                	leaq	(%rax,%rbx), %rcx
-               	leaq	(%rax,%r12), %rdx
+               	leaq	(%rax,%rbp), %rdx
                	movq	%rbx, %rsi
-               	imulq	%r12, %rsi
+               	imulq	%rbp, %rsi
                	subq	%rbx, %rax
-               	addq	%r12, %rax
+               	addq	%rbp, %rax
                	subq	%rcx, %rax
                	addq	%rdx, %rax
                	subq	%rsi, %rax
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	popq	%r11
                	retq
 
@@ -535,29 +530,29 @@ Disassembly of section .text:
                	pushq	%rbp
                	pushq	%rbx
                	movq	%rdi, %rbx
-               	movq	%r9, %rbp
-               	movq	%r8, %r15
-               	movq	%rcx, %r14
-               	movq	%rdx, %r13
-               	movq	%rsi, %r12
-               	movq	%rbp, %rdi
+               	movq	%r9, %r12
+               	movq	%r8, %r13
+               	movq	%rcx, %r15
+               	movq	%rdx, %r14
+               	movq	%rsi, %rbp
+               	movq	%r12, %rdi
                	movq	%rbx, %r9
-               	movq	%r12, %r8
-               	movq	%r13, %rcx
-               	movq	%r14, %rdx
-               	movq	%r15, %rsi
+               	movq	%rbp, %r8
+               	movq	%r14, %rcx
+               	movq	%r15, %rdx
+               	movq	%r13, %rsi
                	callq	<addr>
                	leaq	(%rbx,%rbx,2), %rcx
                	addq	%rcx, %rax
-               	leaq	(%r12,%r12,4), %rcx
+               	leaq	(%rbp,%rbp,4), %rcx
                	addq	%rcx, %rax
-               	imulq	$0x7, %r13, %rcx
+               	imulq	$0x7, %r14, %rcx
                	addq	%rcx, %rax
-               	imulq	$0xb, %r14, %rcx
+               	imulq	$0xb, %r15, %rcx
                	addq	%rcx, %rax
-               	imulq	$0xd, %r15, %rcx
+               	imulq	$0xd, %r13, %rcx
                	addq	%rcx, %rax
-               	imulq	$0x11, %rbp, %rcx
+               	imulq	$0x11, %r12, %rcx
                	addq	%rcx, %rax
                	popq	%rbx
                	popq	%rbp
@@ -577,34 +572,34 @@ Disassembly of section .text:
                	pushq	%rbp
                	pushq	%rbx
                	movq	%rdi, %rbx
-               	movq	%r9, %rbp
-               	movq	%r8, %r15
-               	movq	%rcx, %r14
-               	movq	%rdx, %r13
-               	movq	%rsi, %r12
+               	movq	%r9, %r12
+               	movq	%r8, %r13
+               	movq	%rcx, %r15
+               	movq	%rdx, %r14
+               	movq	%rsi, %rbp
                	leaq	0x1(%rbx), %rdi
-               	leaq	0x1(%r12), %rsi
-               	leaq	0x1(%r13), %rdx
-               	leaq	0x1(%r14), %rcx
-               	leaq	0x1(%r15), %r8
-               	leaq	0x1(%rbp), %r9
+               	leaq	0x1(%rbp), %rsi
+               	leaq	0x1(%r14), %rdx
+               	leaq	0x1(%r15), %rcx
+               	leaq	0x1(%r13), %r8
+               	leaq	0x1(%r12), %r9
                	callq	<addr>
                	movq	%rax, 0x38(%rsp)
-               	movq	%r12, %rdi
+               	movq	%rbp, %rdi
                	movq	%rbx, %r9
-               	movq	%rbp, %r8
-               	movq	%r15, %rcx
-               	movq	%r14, %rdx
-               	movq	%r13, %rsi
+               	movq	%r12, %r8
+               	movq	%r13, %rcx
+               	movq	%r15, %rdx
+               	movq	%r14, %rsi
                	callq	<addr>
                	movq	0x38(%rsp), %rcx
                	subq	%rax, %rcx
-               	imulq	%r12, %rbx
+               	imulq	%rbp, %rbx
                	leaq	(%rcx,%rbx), %rax
-               	imulq	%r14, %r13
+               	imulq	%r15, %r14
+               	addq	%r14, %rax
+               	imulq	%r12, %r13
                	addq	%r13, %rax
-               	imulq	%rbp, %r15
-               	addq	%r15, %rax
                	popq	%rbx
                	popq	%rbp
                	popq	%r12
@@ -616,11 +611,11 @@ Disassembly of section .text:
 
 <main>:
                	subq	$0x38, %rsp
-               	pushq	%r12
+               	pushq	%rbp
                	pushq	%rbx
                	subq	$0x10, %rsp
                	movq	<rip>, %rbx # <addr>
-               	movq	<rip>, %r12 # <addr>
+               	movq	<rip>, %rbp # <addr>
                	movq	<rip>, %rdx # <addr>
                	movq	<rip>, %rcx # <addr>
                	movq	<rip>, %r8 # <addr>
@@ -634,20 +629,20 @@ Disassembly of section .text:
                	movq	%r8, 0x38(%rsp)
                	movq	%r9, 0x30(%rsp)
                	movq	%rbx, %rdi
-               	movq	%r12, %rsi
+               	movq	%rbp, %rsi
                	callq	<addr>
                	cmpq	$0x192e7, %rax          # imm = 0x192E7
                	je	<addr>
                	movl	$0x1, %eax
                	addq	$0x10, %rsp
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	addq	$0x38, %rsp
                	retq
                	movabsq	$0x123456789, %rdi      # imm = 0x123456789
                	imulq	%rbx, %rdi
                	movabsq	$0x987654321, %rsi      # imm = 0x987654321
-               	imulq	%r12, %rsi
+               	imulq	%rbp, %rsi
                	movq	0x48(%rsp), %rdx
                	movq	0x40(%rsp), %rcx
                	callq	<addr>
@@ -657,11 +652,11 @@ Disassembly of section .text:
                	movl	$0x2, %eax
                	addq	$0x10, %rsp
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	addq	$0x38, %rsp
                	retq
                	movabsq	$0x1111111111111111, %rsi # imm = 0x1111111111111111
-               	imulq	%r12, %rsi
+               	imulq	%rbp, %rsi
                	movq	%rbx, %rdi
                	movabsq	$-0x123456789abcdef, %rdx # imm = 0xFEDCBA9876543211
                	callq	<addr>
@@ -671,13 +666,13 @@ Disassembly of section .text:
                	movl	$0x3, %eax
                	addq	$0x10, %rsp
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	addq	$0x38, %rsp
                	retq
                	movq	0x30(%rsp), %r10
                	movq	%r10, (%rsp)
                	movq	%rbx, %rsi
-               	movq	%r12, %rdx
+               	movq	%rbp, %rdx
                	leaq	<rip>, %rdi # <addr>
                	movq	0x48(%rsp), %rcx
                	movq	0x40(%rsp), %r8
@@ -688,11 +683,11 @@ Disassembly of section .text:
                	movl	$0x4, %eax
                	addq	$0x10, %rsp
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	addq	$0x38, %rsp
                	retq
                	movq	%rbx, %rsi
-               	movq	%r12, %rdx
+               	movq	%rbp, %rdx
                	leaq	<rip>, %rdi # <addr>
                	movq	0x48(%rsp), %rcx
                	movq	0x40(%rsp), %r8
@@ -702,11 +697,11 @@ Disassembly of section .text:
                	movl	$0x5, %eax
                	addq	$0x10, %rsp
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	addq	$0x38, %rsp
                	retq
                	movq	%rbx, %rcx
-               	movq	%r12, %r8
+               	movq	%rbp, %r8
                	leaq	<rip>, %rdi # <addr>
                	leaq	<rip>, %rsi # <addr>
                	movl	$0x3, %edx
@@ -714,20 +709,18 @@ Disassembly of section .text:
                	callq	<addr>
                	cmpq	$0x13b, %rax            # imm = 0x13B
                	jne	<addr>
-               	movq	<rip>, %rax # <addr>
-               	cmpq	$0xf, %rax
+               	cmpq	$0xf, <rip> # <addr>
                	jne	<addr>
-               	movq	<rip>, %rax # <addr>
-               	cmpq	$0x1, %rax
+               	cmpq	$0x1, <rip> # <addr>
                	je	<addr>
                	movl	$0x6, %eax
                	addq	$0x10, %rsp
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	addq	$0x38, %rsp
                	retq
                	movq	%rbx, %rsi
-               	movq	%r12, %rdx
+               	movq	%rbp, %rdx
                	leaq	<rip>, %rdi # <addr>
                	callq	<addr>
                	cmpq	$0x3c, %rax
@@ -735,7 +728,7 @@ Disassembly of section .text:
                	movl	$0x7, %eax
                	addq	$0x10, %rsp
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	addq	$0x38, %rsp
                	retq
                	movq	0x28(%rsp), %r10
@@ -743,7 +736,7 @@ Disassembly of section .text:
                	movq	0x20(%rsp), %r10
                	movq	%r10, 0x8(%rsp)
                	movq	%rbx, %rdi
-               	movq	%r12, %rsi
+               	movq	%rbp, %rsi
                	movq	0x48(%rsp), %rdx
                	movq	0x40(%rsp), %rcx
                	movq	0x38(%rsp), %r8
@@ -754,7 +747,7 @@ Disassembly of section .text:
                	movl	$0x8, %eax
                	addq	$0x10, %rsp
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	addq	$0x38, %rsp
                	retq
                	movq	0x28(%rsp), %r10
@@ -762,7 +755,7 @@ Disassembly of section .text:
                	movq	0x20(%rsp), %r10
                	movq	%r10, 0x8(%rsp)
                	movq	%rbx, %rdi
-               	movq	%r12, %rsi
+               	movq	%rbp, %rsi
                	movq	0x48(%rsp), %rdx
                	movq	0x40(%rsp), %rcx
                	movq	0x38(%rsp), %r8
@@ -773,22 +766,22 @@ Disassembly of section .text:
                	movl	$0x9, %eax
                	addq	$0x10, %rsp
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	addq	$0x38, %rsp
                	retq
                	movq	%rbx, %rdi
-               	movq	%r12, %rsi
+               	movq	%rbp, %rsi
                	callq	<addr>
                	cmpq	$0x9a96, %rax           # imm = 0x9A96
                	je	<addr>
                	movl	$0xa, %eax
                	addq	$0x10, %rsp
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	addq	$0x38, %rsp
                	retq
                	movq	%rbx, %rdi
-               	movq	%r12, %rsi
+               	movq	%rbp, %rsi
                	movq	0x48(%rsp), %rdx
                	movq	0x40(%rsp), %rcx
                	movq	0x38(%rsp), %r8
@@ -799,12 +792,12 @@ Disassembly of section .text:
                	movl	$0xb, %eax
                	addq	$0x10, %rsp
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	addq	$0x38, %rsp
                	retq
                	xorl	%eax, %eax
                	addq	$0x10, %rsp
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	addq	$0x38, %rsp
                	retq

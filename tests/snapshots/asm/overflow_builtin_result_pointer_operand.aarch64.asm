@@ -34,8 +34,7 @@ Disassembly of section .text:
                	mov	x17, #0x29              // =41
                	eor	x3, x0, x17
                	and	x1, x1, x3
-               	cmp	x1, #0x0
-               	b.lt	<addr>
+               	tbnz	x1, #0x3f, <addr>
                	cmp	x0, #0x2a
                	b.eq	<addr>
                	mov	x0, #0x1                // =1
@@ -50,8 +49,7 @@ Disassembly of section .text:
                	eor	x3, x0, #0x1
                	eor	x0, x0, x1
                	and	x0, x3, x0
-               	cmp	x0, #0x0
-               	b.lt	<addr>
+               	tbnz	x0, #0x3f, <addr>
                	cbz	x1, <addr>
                	mov	x0, #0x2                // =2
                	ldp	x29, x30, [sp], #0x10

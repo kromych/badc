@@ -483,7 +483,9 @@ bundled header that declares it; `-Wall` reports both.
   - Mach-O: each variable has a `__DATA,__thread_vars` descriptor whose getter
     dyld binds to libSystem's `__tlv_bootstrap`. The per-thread image is
     `__thread_data`, or `__thread_bss` when no variable has an initializer.
-    libSystem is linked when nothing else pulls it in.
+    libSystem is linked when nothing else pulls it in. An arm64 object
+    another compiler writes links in with its thread-local variables, and
+    each unit reaches the other's by name.
 - C11 7.17 atomics through `<stdatomic.h>`. The generic functions are macros:
   the `_explicit` forms and the fences map to the `__atomic_*` builtins, and
   the other forms to the `_explicit` ones with seq_cst order, so they work
@@ -650,7 +652,9 @@ the destination first, registers and immediates bare, memory as
 `size ptr seg:[base + index*scale + disp]` or `sym[index]`, `offset sym` for an
 address, a name `.set` or `.equ` gives a value as an immediate and any other
 bare name as memory but as a branch target, MASM's `0FFh`, and AVX-512
-decorations. The `ptr` width sizes an instruction no general register sizes.
+decorations. Both syntaxes take the AVX-512 rounding controls (`{rn-sae}` ..
+`{rz-sae}`, `{sae}`) and the gathers' and scatters' vector-indexed addresses.
+The `ptr` width sizes an instruction no general register sizes.
 On the Windows targets it takes GNU as's `.seh_*` unwind directives, which
 give the function its PE unwind row: x64's `.seh_pushreg`, `.seh_stackalloc`,
 `.seh_setframe` (rbp) and `.seh_savexmm`, and arm64's save, allocation,
@@ -936,9 +940,12 @@ partial, `__ARM_FEATURE_SVE` stays undefined and `-march=` / `-mcpu=` refuse
   `#pragma`, also when the `#x` stringize produces the operand
   (`_Pragma(#x)`).
 - `--interp` runs the program in the SSA interpreter with pointer tracking,
-  `--jit` lowers it in-process and calls `main`, and `--dump-ssa` prints the
-  SSA. The interpreter implements a subset of the library; a call it has no
-  implementation for is reported when the call is reached.
+  `--jit` lowers it in-process and runs it as an image runs: `main` on the
+  process's initial thread, `exit`, `atexit` and their family the C
+  library's, and `main`'s return ending the process through `exit` (C17
+  5.1.2.2.3). `--dump-ssa` prints the SSA. The interpreter implements a
+  subset of the library; a call it has no implementation for is reported
+  when the call is reached.
 - `-H` and `--show-includes` print the include trace on stderr: one line per
   include, with leading dots for depth and the path the include resolved to.
   A header from the compiler's own in-binary set has no path and prints its

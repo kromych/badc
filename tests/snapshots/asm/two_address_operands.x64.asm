@@ -39,7 +39,6 @@ Disassembly of section .text:
 <rsub_call>:
                	pushq	%rbx
                	movq	%rdi, %rbx
-               	movq	%rbx, %rdi
                	callq	*%rsi
                	negq	%rax
                	addq	%rbx, %rax
@@ -64,7 +63,7 @@ Disassembly of section .text:
 <ones>:
                	movslq	%esi, %rsi
                	xorl	%eax, %eax
-               	cmpq	$0x8, %rsi
+               	cmpl	$0x8, %esi
                	jl	<addr>
                	movq	%rsi, %rdx
                	andq	$-0x4, %rdx
@@ -104,14 +103,13 @@ Disassembly of section .text:
                	vpaddq	%xmm1, %xmm0, %xmm0
                	vmovq	%xmm0, %rcx
                	movq	%rdx, %rax
+               	vzeroupper
                	cmpl	%esi, %eax
                	jge	<addr>
                	shrxq	%rax, %rdi, %rdx
                	andq	$0x1, %rdx
                	addq	%rdx, %rcx
                	incq	%rax
-               	vzeroupper
-               	nopl	(%rax)
                	cmpl	%esi, %eax
                	jl	<addr>
                	movq	%rcx, %rax
@@ -151,7 +149,7 @@ Disassembly of section .text:
                	andq	$0x3f, %rax
                	shrxq	%rax, %rdi, %rax
                	movl	$0x40, %ecx
-               	subq	%rsi, %rcx
+               	subl	%esi, %ecx
                	andq	$0x3f, %rcx
                	shlxq	%rcx, %rdi, %rcx
                	orq	%rcx, %rax

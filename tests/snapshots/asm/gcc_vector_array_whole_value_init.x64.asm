@@ -26,8 +26,7 @@ Disassembly of section .text:
                	int3
 
 <main>:
-               	movzbq	<rip>, %rax # <addr>
-               	cmpl	$0x9, %eax
+               	cmpb	$0x9, <rip> # <addr>
                	jne	<addr>
                	cmpb	$0x0, <rip> # <addr>
                	je	<addr>

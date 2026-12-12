@@ -28,9 +28,7 @@ Disassembly of section .text:
 <main>:
                	xorl	%eax, %eax
                	movq	%rax, %rcx
-               	movq	<rip>, %rdx # <addr>
-               	addq	%rax, %rdx
-               	movq	%rdx, <rip> # <addr>
+               	addq	%rax, <rip> # <addr>
                	incq	%rcx
                	movl	$0x1, %edx
                	movl	$0x2, %esi
@@ -43,19 +41,18 @@ Disassembly of section .text:
                	je	<addr>
                	movl	$0x1, %eax
                	retq
-               	movq	<rip>, %rax # <addr>
-               	cmpq	$0x1, %rax
+               	cmpq	$0x1, <rip> # <addr>
                	je	<addr>
                	movl	$0x2, %eax
                	retq
                	movl	$0x1, <rip> # <addr>
                	movl	<rip>, %eax # <addr>
-               	andq	$0x1, %rax
+               	andl	$0x1, %eax
                	cmpl	$0x1, %eax
                	jb	<addr>
                	movl	$0x2, <rip> # <addr>
                	movl	<rip>, %eax # <addr>
-               	andq	$0x1, %rax
+               	andl	$0x1, %eax
                	cmpl	$0x1, %eax
                	jb	<addr>
                	movl	$0x4, %eax

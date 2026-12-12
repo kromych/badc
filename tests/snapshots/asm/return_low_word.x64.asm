@@ -26,7 +26,7 @@ Disassembly of section .text:
                	int3
 
 <square>:
-               	imulq	%rdi, %rdi
+               	imull	%edi, %edi
                	movq	%rdi, %rax
                	retq
 

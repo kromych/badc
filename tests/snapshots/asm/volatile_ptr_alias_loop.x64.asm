@@ -31,10 +31,9 @@ Disassembly of section .text:
                	movl	%eax, 0x8(%rsp)
                	jmp	<addr>
                	movl	0x8(%rsp), %ecx
-               	incq	%rcx
+               	incl	%ecx
                	movl	%ecx, 0x8(%rsp)
-               	incq	%rax
-               	nopw	(%rax,%rax)
+               	incl	%eax
                	cmpl	$0xa, %eax
                	jg	<addr>
                	movl	0x8(%rsp), %ecx

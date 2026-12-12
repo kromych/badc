@@ -379,6 +379,9 @@ mod print {
             Opnd::QReg(n) => {
                 let _ = write!(out, "q{n}");
             }
+            Opnd::VBare(n) => {
+                let _ = write!(out, "v{n}");
+            }
             Opnd::VScalar { num, size } => {
                 let _ = write!(out, "{}{num}", lane(size));
             }

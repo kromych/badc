@@ -20,7 +20,6 @@ Disassembly of section .text:
                	add	x29, sp, #0x20
                	mov	x20, x0
                	mov	x21, x2
-               	mov	x0, x20
                	blr	x1
                	add	x22, x20, x0
                	mov	x0, x20
@@ -35,10 +34,10 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	mov	x2, x0
+               	mov	x9, x2
                	mov	x0, x1
-               	blr	x2
                	ldp	x29, x30, [sp], #0x10
-               	ret
+               	br	x9
 
 <inc>:
                	add	x0, x0, #0x1

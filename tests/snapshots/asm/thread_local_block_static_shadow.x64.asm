@@ -29,17 +29,16 @@ Disassembly of section .text:
                	movq	%fs:0x0, %rcx
                	addq	$-0x14, %rcx
                	movl	(%rcx), %eax
-               	leaq	0x1(%rax), %rdx
+               	leal	0x1(%rax), %edx
                	movl	%edx, (%rcx)
                	retq
 
 <bump_y>:
-               	movq	%fs:0x0, %rax
-               	addq	$-0x10, %rax
-               	movl	(%rax), %ecx
-               	addq	$0x2, %rcx
-               	movl	%ecx, (%rax)
-               	movq	%rcx, %rax
+               	movq	%fs:0x0, %rcx
+               	addq	$-0x10, %rcx
+               	movl	(%rcx), %eax
+               	addl	$0x2, %eax
+               	movl	%eax, (%rcx)
                	retq
 
 <main>:
@@ -58,8 +57,7 @@ Disassembly of section .text:
                	retq
                	movq	%fs:0x0, %rax
                	addq	$-0x18, %rax
-               	movl	(%rax), %eax
-               	cmpl	$0x7, %eax
+               	cmpl	$0x7, (%rax)
                	je	<addr>
                	movl	$0x3, %eax
                	popq	%r11

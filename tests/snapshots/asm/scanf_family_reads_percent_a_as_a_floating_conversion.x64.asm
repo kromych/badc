@@ -124,8 +124,7 @@ Disassembly of section .text:
                	ucomiss	<rip>, %xmm0
                	jp	<addr>
                	jne	<addr>
-               	movl	0x38(%rsp), %eax
-               	cmpl	$0x7, %eax
+               	cmpl	$0x7, 0x38(%rsp)
                	je	<addr>
                	movl	$0x1, %eax
                	addq	$0x48, %rsp

@@ -28,9 +28,7 @@ Disassembly of section .text:
 <die>:
                	pushq	%rax
                	movq	%rdi, %rsi
-               	movl	<rip>, %eax # <addr>
-               	incq	%rax
-               	movl	%eax, <rip> # <addr>
+               	addl	$0x1, <rip> # <addr>
                	leaq	<rip>, %rdi # <addr>
                	callq	<addr>
                	ud2
@@ -38,7 +36,7 @@ Disassembly of section .text:
 <via_return>:
                	pushq	%rax
                	movl	<rip>, %eax # <addr>
-               	leaq	0x4(%rax), %rdi
+               	leal	0x4(%rax), %edi
                	callq	<addr>
                	ud2
 
@@ -51,8 +49,7 @@ Disassembly of section .text:
                	je	<addr>
                	cmpl	$0x4, %eax
                	jne	<addr>
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x1, %eax
+               	cmpl	$0x1, <rip> # <addr>
                	jne	<addr>
                	xorl	%eax, %eax
                	popq	%rbp

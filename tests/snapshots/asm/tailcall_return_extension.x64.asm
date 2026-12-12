@@ -31,12 +31,12 @@ Disassembly of section .text:
                	cmpl	$0x4, %esi
                	jge	<addr>
                	movzbq	(%rdi,%rsi), %rcx
-               	movq	%rsi, %rdx
-               	shlq	$0x3, %rdx
+               	movl	%esi, %edx
+               	shll	$0x3, %edx
                	movslq	%edx, %rdx
                	shlxq	%rdx, %rcx, %rcx
                	incq	%rsi
-               	orq	%rcx, %rax
+               	orl	%ecx, %eax
                	cmpl	$0x4, %esi
                	jl	<addr>
                	retq

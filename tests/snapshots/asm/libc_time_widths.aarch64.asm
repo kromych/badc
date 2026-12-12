@@ -34,8 +34,8 @@ Disassembly of section .text:
                	mov	x0, #0x0                // =0
                	bl	<addr>
                	mov	x20, x0
-               	stur	xzr, [x29, #-0x8]
-               	sub	x0, x29, #0x8
+               	str	xzr, [sp, #0x18]
+               	add	x0, sp, #0x18
                	bl	<addr>
                	mov	x17, #0xcd00            // =52480
                	movk	x17, #0x63b0, lsl #16
@@ -45,7 +45,7 @@ Disassembly of section .text:
                	ldp	x29, x30, [sp, #0x20]
                	ldr	x20, [sp], #0x30
                	ret
-               	ldur	x0, [x29, #-0x8]
+               	ldr	x0, [sp, #0x18]
                	cmp	x0, x20
                	b.lt	<addr>
                	sub	x0, x0, x20

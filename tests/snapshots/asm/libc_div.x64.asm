@@ -58,8 +58,8 @@ Disassembly of section .text:
                	cltd
                	idivl	%ecx
                	movq	%rax, %rsi
-               	imulq	%rsi, %rcx
-               	subq	%rcx, %rbx
+               	imull	%esi, %ecx
+               	subl	%ecx, %ebx
                	cmpl	$0x3, %esi
                	jne	<addr>
                	cmpl	$0x2, %ebx
@@ -77,8 +77,8 @@ Disassembly of section .text:
                	cltd
                	idivl	%ecx
                	movq	%rax, %rsi
-               	imulq	%rsi, %rcx
-               	subq	%rcx, %rbx
+               	imull	%esi, %ecx
+               	subl	%ecx, %ebx
                	cmpl	$-0x3, %esi
                	jne	<addr>
                	cmpl	$-0x2, %ebx

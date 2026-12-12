@@ -45,20 +45,16 @@ Disassembly of section .text:
                	movl	$0x3, %eax
                	popq	%r11
                	retq
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x2c, %eax
+               	cmpl	$0x2c, <rip> # <addr>
                	je	<addr>
                	movl	$0x5, %eax
                	popq	%r11
                	retq
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x1, %eax
+               	cmpl	$0x1, <rip> # <addr>
                	jne	<addr>
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x2, %eax
+               	cmpl	$0x2, <rip> # <addr>
                	jne	<addr>
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x3, %eax
+               	cmpl	$0x3, <rip> # <addr>
                	je	<addr>
                	movl	$0x6, %eax
                	popq	%r11
@@ -69,14 +65,13 @@ Disassembly of section .text:
                	popq	%r11
                	retq
                	movq	<rip>, %rax # <addr>
-               	movl	(%rax), %eax
-               	cmpl	$0x2c, %eax
+               	cmpl	$0x2c, (%rax)
                	je	<addr>
                	movl	$0x9, %eax
                	popq	%r11
                	retq
                	movl	<rip>, %eax # <addr>
-               	addq	$0xb, %rax
+               	addl	$0xb, %eax
                	cmpl	$0x4d, %eax
                	je	<addr>
                	movl	$0xb, %eax

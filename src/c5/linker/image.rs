@@ -422,8 +422,9 @@ fn write_phdr(
 /// `stub_text_offset` within the merged text and reaches the
 /// user entry symbol at `entry_text_offset`. Linux argc /
 /// argv conventions: `argc` is at `[rsp]`, `argv` at
-/// `[rsp + 8]`. The stub picks up both, calls the entry, and
-/// invokes `exit_group(rax)` via syscall.
+/// `[rsp + 8]` and the environment vector past argv's null. The
+/// stub passes the three, calls the entry, and invokes
+/// `exit_group(rax)` via syscall.
 fn start_stub_bytes(
     machine: NativeMachine,
     stub_text_offset: usize,
@@ -448,6 +449,7 @@ fn x86_64_start_stub(
     // xor    ebp, ebp                                ; clear frame ptr
     // mov    rdi, [rsp]                              ; argc
     // lea    rsi, [rsp + 8]                          ; argv
+    // lea    rdx, [rsi + rdi * 8 + 8]                ; envp
     // call   <entry>                                 ; rel32
     // mov    rdi, rax                                ; exit code
     // -- if `__c5_exit` is in the merged image --
@@ -466,10 +468,11 @@ fn x86_64_start_stub(
     // contract any SSE-aligned spill inside main's libc calls
     // (movaps / movdqa / ...) faults on real Intel hardware
     // (some emulators tolerate the misalignment).
-    let mut buf: Vec<u8> = Vec::with_capacity(28);
+    let mut buf: Vec<u8> = Vec::with_capacity(33);
     buf.extend_from_slice(&[0x31, 0xed]); // xor ebp, ebp
     buf.extend_from_slice(&[0x48, 0x8b, 0x3c, 0x24]); // mov rdi, [rsp]
     buf.extend_from_slice(&[0x48, 0x8d, 0x74, 0x24, 0x08]); // lea rsi, [rsp + 8]
+    buf.extend_from_slice(&[0x48, 0x8d, 0x54, 0xfe, 0x08]); // lea rdx, [rsi + rdi * 8 + 8]
     let call_entry_start = stub_text_offset + buf.len();
     let call_entry_end = call_entry_start + 5;
     let rel_entry = (entry_text_offset as i64) - (call_entry_end as i64);
@@ -497,6 +500,8 @@ fn aarch64_start_stub(
 ) -> Vec<u8> {
     // ldr    x0, [sp]                                ; argc
     // add    x1, sp, #8                              ; argv
+    // add    x2, x1, x0, lsl #3                      ; envp - 8
+    // add    x2, x2, #8                              ; envp
     // bl     <entry>                                 ; imm26
     // -- if `__c5_exit` is in the merged image --
     //   bl    <__c5_exit>                            ; libc exit via lib helper
@@ -504,11 +509,13 @@ fn aarch64_start_stub(
     // -- otherwise (static path, no libc) --
     //   mov   x8, #94                                ; sys_exit_group
     //   svc   #0
-    let mut buf: Vec<u8> = Vec::with_capacity(24);
+    let mut buf: Vec<u8> = Vec::with_capacity(32);
     let ldr_x0_sp: u32 = 0xF9400000 | (31 << 5);
     buf.extend_from_slice(&ldr_x0_sp.to_le_bytes());
     let add_x1_sp_8: u32 = 0x91000000 | (8 << 10) | (31 << 5) | 1;
     buf.extend_from_slice(&add_x1_sp_8.to_le_bytes());
+    buf.extend_from_slice(&0x8B00_0C22u32.to_le_bytes()); // add x2, x1, x0, lsl #3
+    buf.extend_from_slice(&0x9100_2042u32.to_le_bytes()); // add x2, x2, #8
     let bl_entry_offset = stub_text_offset + buf.len();
     let bl_entry_imm = (entry_text_offset as i64 - bl_entry_offset as i64) / 4;
     let bl_entry_word: u32 = 0x94000000 | ((bl_entry_imm as u32) & 0x03ff_ffff);
@@ -1338,6 +1345,7 @@ mod tests {
         );
         MergedNative {
             applied_text_relocs: Vec::new(),
+            thunk_islands: Default::default(),
             named_sections: Vec::new(),
             named_code_sections: Vec::new(),
             export_forms: Vec::new(),
@@ -1475,21 +1483,23 @@ mod tests {
         assert_eq!(&stub[2..6], &[0x48, 0x8b, 0x3c, 0x24]);
         // lea rsi, [rsp + 8]
         assert_eq!(&stub[6..11], &[0x48, 0x8d, 0x74, 0x24, 0x08]);
+        // lea rdx, [rsi + rdi * 8 + 8]: the environment vector
+        assert_eq!(&stub[11..16], &[0x48, 0x8d, 0x54, 0xfe, 0x08]);
         // Stub must not push, pop, or sub rsp between the kernel
         // entry and `call entry`; any of those would unbalance the
         // call-site alignment contract.
         assert!(
-            !stub[..11].contains(&0x5f), // pop rdi
+            !stub[..16].contains(&0x5f), // pop rdi
             "stub adjusts rsp before `call entry`; breaks SysV 3.4.1"
         );
         assert!(
-            !stub[..11]
+            !stub[..16]
                 .windows(3)
                 .any(|w| w == [0x48, 0x81, 0xec] || w == [0x48, 0x83, 0xec]),
             "stub `sub rsp` before `call entry`; breaks SysV 3.4.1"
         );
         // call entry rel32 follows immediately.
-        assert_eq!(stub[11], 0xe8);
+        assert_eq!(stub[16], 0xe8);
     }
 
     #[test]

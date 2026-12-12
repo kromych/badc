@@ -827,4 +827,71 @@ macro_rules! c3_usage {
     };
 }
 
-pub(crate) const USAGE: &str = concat!(base_usage!(), m2_usage!(), c3_usage!());
+#[cfg(feature = "zig")]
+macro_rules! zig_usage {
+    () => {
+        "
+
+Zig options (the `zig` feature; `.zig` inputs are Zig sources):
+  -x zig                   Take the inputs after it as Zig sources.
+  --zig-no-stdlib          Load no bundled Zig `std` module.
+  --zig-std=<dir>          Load Zig `std` from <dir> instead of the bundled
+                           standard library.
+  --zig-dep=<name>=<path>  Bind `@import(\"<name>\")` to a Zig root file.
+  --zig-test               Synthesize a `main` that runs every `test` block.
+  --zig-test-filter=<pat>  Run only `test` blocks whose fully qualified name
+                           (`<file>.test.<name>`) contains <pat>.
+  --zig-test-runner=<path> The root module of a --zig-test build, which runs
+                           the tests through `builtin.test_functions`; with
+                           --zig-std, Zig's `compiler/test_runner.zig` is the
+                           default.
+  --zig-mode=<mode>        Build mode (`debug`, `release-safe`, `release-fast`,
+                           `release-small`) exposed via `@import(\"builtin\")`."
+    };
+}
+
+#[cfg(not(feature = "zig"))]
+macro_rules! zig_usage {
+    () => {
+        ""
+    };
+}
+
+#[cfg(feature = "fortran")]
+macro_rules! fortran_usage {
+    () => {
+        "
+
+Fortran options (the `fortran` feature):
+  .f90 / .f95 / .f03 / .f08  Free-form Fortran source (.F90 / .F95 / .F03 / .F08
+                             preprocess with the C preprocessor first).
+  .f / .for / .f77 / .ftn    Fixed-form Fortran source (.F / .FOR / .F77 / .FTN
+                             preprocess with the C preprocessor first).
+  -x fortran | f90 | f95 | f03 | f08 | f77 | f90-cpp-input | f77-cpp-input
+                             Take the inputs after it as Fortran sources.
+  -ffree-form, -ffixed-form  Override free-form or fixed-form source layout.
+  -ffixed-line-length-none, -ffixed-line-length-<N>
+                             Override the fixed-form right column margin (default 72).
+  -fdefault-real-8           Promote default REAL to 8-byte double precision.
+  -fdefault-double-8         Keep DOUBLE PRECISION at 8 bytes (no-op).
+  -fdefault-integer-8        Promote default INTEGER to 8-byte integer.
+  -fimplicit-none            Require explicit declarations in every program unit.
+  -cpp, -nocpp               Enable or disable C preprocessing for Fortran inputs.
+  -J <dir>                   Directory for emitted and searched `.mod` files."
+    };
+}
+
+#[cfg(not(feature = "fortran"))]
+macro_rules! fortran_usage {
+    () => {
+        ""
+    };
+}
+
+pub(crate) const USAGE: &str = concat!(
+    base_usage!(),
+    m2_usage!(),
+    c3_usage!(),
+    zig_usage!(),
+    fortran_usage!()
+);

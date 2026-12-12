@@ -89,17 +89,55 @@ fn scaled_store_width(kind: StoreKind) -> Option<u8> {
     }
 }
 
-/// Fold a constant offset on the index of an x86-64 `LoadIndexed` /
-/// `StoreIndexed` (`base + (i +/- c) * scale`) into the SIB displacement
-/// (`disp + (+/-c) * scale`).
+/// Fold constant offsets on the base or index of an x86-64 `LoadIndexed` /
+/// `StoreIndexed` (`(base +/- b) + (i +/- c) * scale`) into the SIB
+/// displacement (`disp + (+/-b) + (+/-c) * scale`).
 pub(crate) fn fold_indexed_disp(func: &mut FunctionSsa) {
-    let rewrites: Vec<(usize, ValueId, i32)> = func
-        .insts
-        .iter()
-        .enumerate()
-        .filter_map(|(i, inst)| {
-            let (index, scale, disp) = match *inst {
+    let const_off = |insts: &[Inst], v: ValueId| -> Option<(ValueId, i64)> {
+        match insts.get(v as usize)? {
+            Inst::BinopI {
+                op: BinOp::Add,
+                lhs,
+                rhs_imm,
+            } if *rhs_imm != 0 => Some((*lhs, *rhs_imm)),
+            Inst::BinopI {
+                op: BinOp::Sub,
+                lhs,
+                rhs_imm,
+            } if *rhs_imm != 0 => rhs_imm.checked_neg().map(|c| (*lhs, c)),
+            _ => None,
+        }
+    };
+    for _ in 0..4 {
+        let counts = use_counts(func);
+        let mut base_uses: alloc::collections::BTreeMap<ValueId, u32> =
+            alloc::collections::BTreeMap::new();
+        for (i, inst) in func.insts.iter().enumerate() {
+            if dead(func, &counts, inst, i) {
+                continue;
+            }
+            if let Inst::LoadIndexed {
+                base,
+                index_ext: IndexExt::None,
+                abs_base: false,
+                ..
+            }
+            | Inst::StoreIndexed {
+                base,
+                index_ext: IndexExt::None,
+                abs_base: false,
+                ..
+            } = *inst
+                && const_off(&func.insts, base).is_some()
+            {
+                *base_uses.entry(base).or_default() += 1;
+            }
+        }
+        let mut rewrites: Vec<(usize, ValueId, ValueId, i32)> = Vec::new();
+        for (i, inst) in func.insts.iter().enumerate() {
+            let (base, index, scale, disp) = match *inst {
                 Inst::LoadIndexed {
+                    base,
                     index,
                     index_ext: IndexExt::None,
                     scale,
@@ -108,43 +146,63 @@ pub(crate) fn fold_indexed_disp(func: &mut FunctionSsa) {
                     ..
                 }
                 | Inst::StoreIndexed {
+                    base,
                     index,
                     index_ext: IndexExt::None,
                     scale,
                     disp,
                     abs_base: false,
                     ..
-                } => (index, scale, disp),
-                _ => return None,
+                } => (base, index, scale, disp),
+                _ => continue,
             };
-            let (lhs, offset) = match func.insts.get(index as usize)? {
-                Inst::BinopI {
-                    op: BinOp::Add,
-                    lhs,
-                    rhs_imm,
-                } => (*lhs, *rhs_imm),
-                Inst::BinopI {
-                    op: BinOp::Sub,
-                    lhs,
-                    rhs_imm,
-                } => (*lhs, rhs_imm.checked_neg()?),
-                _ => return None,
-            };
-            let delta = offset.checked_mul(i64::from(scale))?;
-            let new_disp = i64::from(disp).checked_add(delta)?;
-            if new_disp.abs() > 0x0FFF_FFFF {
-                return None;
+            let mut new_base = base;
+            let mut new_index = index;
+            let mut new_disp = i64::from(disp);
+            if let Some((orig_base, offset)) = const_off(&func.insts, base) {
+                let free_base = matches!(
+                    func.insts.get(orig_base as usize),
+                    Some(Inst::ImmData(_) | Inst::LocalAddr(_))
+                );
+                let total = counts.get(base as usize).copied().unwrap_or(0);
+                let all_indexed = base_uses.get(&base).copied().unwrap_or(0) == total;
+                if (free_base || all_indexed)
+                    && let Some(cand) = new_disp.checked_add(offset)
+                    && cand.abs() <= 0x0FFF_FFFF
+                {
+                    new_base = orig_base;
+                    new_disp = cand;
+                }
             }
-            Some((i, lhs, new_disp as i32))
-        })
-        .collect();
-    for (i, new_index, new_disp) in rewrites {
-        match &mut func.insts[i] {
-            Inst::LoadIndexed { index, disp, .. } | Inst::StoreIndexed { index, disp, .. } => {
-                *index = new_index;
-                *disp = new_disp;
+            if let Some((lhs, offset)) = const_off(&func.insts, index)
+                && let Some(delta) = offset.checked_mul(i64::from(scale))
+                && let Some(cand) = new_disp.checked_add(delta)
+                && cand.abs() <= 0x0FFF_FFFF
+            {
+                new_index = lhs;
+                new_disp = cand;
             }
-            _ => {}
+            if new_base != base || new_index != index {
+                rewrites.push((i, new_base, new_index, new_disp as i32));
+            }
+        }
+        if rewrites.is_empty() {
+            break;
+        }
+        for (i, new_base, new_index, new_disp) in rewrites {
+            match &mut func.insts[i] {
+                Inst::LoadIndexed {
+                    base, index, disp, ..
+                }
+                | Inst::StoreIndexed {
+                    base, index, disp, ..
+                } => {
+                    *base = new_base;
+                    *index = new_index;
+                    *disp = new_disp;
+                }
+                _ => {}
+            }
         }
     }
 }
@@ -198,23 +256,61 @@ pub(crate) fn mark_abs_bases(func: &mut FunctionSsa, extern_bases: bool) {
     }
 }
 
+/// Resolve `v` plus `disp` through copies and constant offsets to an
+/// `Inst::ImmData` value and a total signed 32-bit displacement.
+pub(crate) fn pc_rel_data(
+    func: &FunctionSsa,
+    mut v: ValueId,
+    mut disp: i64,
+) -> Option<(ValueId, i32)> {
+    for _ in 0..func.insts.len().min(16) {
+        match func.insts.get(v as usize)? {
+            Inst::ImmData(_) => return i32::try_from(disp).ok().map(|d| (v, d)),
+            Inst::Copy { value, .. } => v = *value,
+            Inst::BinopI {
+                op: BinOp::Add,
+                lhs,
+                rhs_imm,
+            } => {
+                disp = disp.checked_add(*rhs_imm)?;
+                v = *lhs;
+            }
+            Inst::BinopI {
+                op: BinOp::Sub,
+                lhs,
+                rhs_imm,
+            } => {
+                disp = disp.checked_sub(*rhs_imm)?;
+                v = *lhs;
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
 /// Mark the loads and stores of an x86-64 function whose address is a data
-/// address the unit itself places to form it PC-relative (`pc_rel`). A
-/// wider float, a vector and, under `strict_align`, an access of proven
-/// lower alignment, which is split into pieces, keep the address in a
-/// register.
-pub(crate) fn mark_pc_rel_accesses(func: &mut FunctionSsa, strict_align: bool) {
+/// address the unit places (or, under `extern_abs`, an external data symbol
+/// within PC-relative range) to form it PC-relative (`pc_rel`). A wider float,
+/// a vector and, under `strict_align`, an access of proven lower alignment,
+/// which is split into pieces, keep the address in a register.
+pub(crate) fn mark_pc_rel_accesses(func: &mut FunctionSsa, strict_align: bool, extern_abs: bool) {
     let foreign: alloc::collections::BTreeSet<ValueId> =
         func.extern_imm_data_refs.iter().map(|&(v, _)| v).collect();
-    let data = |a: ValueId| {
-        matches!(func.insts.get(a as usize), Some(Inst::ImmData(_))) && !foreign.contains(&a)
+    let data = |a: ValueId, disp: i32| {
+        pc_rel_data(func, a, i64::from(disp))
+            .is_some_and(|(d, _)| extern_abs || !foreign.contains(&d))
     };
     let marks: Vec<usize> = (func.insts.iter().enumerate())
         .filter(|(_, inst)| match inst {
             Inst::Load {
-                addr, kind, align, ..
+                addr,
+                disp,
+                kind,
+                align,
+                ..
             } => {
-                data(*addr)
+                data(*addr, *disp)
                     && (*align == 0 || !strict_align)
                     && !matches!(
                         kind,
@@ -226,10 +322,36 @@ pub(crate) fn mark_pc_rel_accesses(func: &mut FunctionSsa, strict_align: bool) {
                     )
             }
             Inst::Store {
-                addr, kind, align, ..
+                addr,
+                disp,
+                kind,
+                align,
+                ..
             } => {
-                data(*addr)
+                data(*addr, *disp)
                     && (*align == 0 || !strict_align)
+                    && !matches!(
+                        kind,
+                        StoreKind::F80
+                            | StoreKind::F128
+                            | StoreKind::V128
+                            | StoreKind::V256
+                            | StoreKind::V512
+                    )
+            }
+            Inst::SegLoad { addr, kind, .. } => {
+                data(*addr, 0)
+                    && !matches!(
+                        kind,
+                        LoadKind::F80
+                            | LoadKind::F128
+                            | LoadKind::V128
+                            | LoadKind::V256
+                            | LoadKind::V512
+                    )
+            }
+            Inst::SegStore { addr, kind, .. } => {
+                data(*addr, 0)
                     && !matches!(
                         kind,
                         StoreKind::F80
@@ -244,7 +366,11 @@ pub(crate) fn mark_pc_rel_accesses(func: &mut FunctionSsa, strict_align: bool) {
         .map(|(i, _)| i)
         .collect();
     for i in marks {
-        if let Inst::Load { pc_rel, .. } | Inst::Store { pc_rel, .. } = &mut func.insts[i] {
+        if let Inst::Load { pc_rel, .. }
+        | Inst::Store { pc_rel, .. }
+        | Inst::SegLoad { pc_rel, .. }
+        | Inst::SegStore { pc_rel, .. } = &mut func.insts[i]
+        {
             *pc_rel = true;
         }
     }
@@ -413,6 +539,7 @@ fn foldable_scaled_addresses(
 fn foldable_displaced_addresses(
     func: &FunctionSsa,
     counts: &[u32],
+    wide_disp: bool,
 ) -> alloc::collections::BTreeMap<ValueId, (ValueId, i64)> {
     let mut cand: alloc::collections::BTreeMap<ValueId, (ValueId, i64)> =
         alloc::collections::BTreeMap::new();
@@ -472,7 +599,8 @@ fn foldable_displaced_addresses(
             uses.get(p).is_some_and(|u| {
                 u.len() == total as usize
                     && u.iter().all(|&(w, d, bounded)| {
-                        displacement_reaches(c + d, w, bounded) && i32::try_from(c + d).is_ok()
+                        displacement_reaches(c + d, w, bounded, wide_disp)
+                            && i32::try_from(c + d).is_ok()
                     })
             })
         })
@@ -480,11 +608,14 @@ fn foldable_displaced_addresses(
 }
 
 /// Whether a `w`-byte access reaches byte offset `off` through its
-/// displacement on both targets. A negative offset takes AArch64's
-/// unscaled form, whose 9-bit field reaches -256 at every width; an access
-/// with a proven alignment may be split into byte units, whose scaled
-/// immediate reaches only 4095.
-fn displacement_reaches(off: i64, w: u8, bounded: bool) -> bool {
+/// displacement. Under `wide_disp` (x86-64 `disp32`), any signed offset up to
+/// 1 GiB (leaving headroom for frame offsets and split widths) fits.
+/// Otherwise AArch64's unsigned 12-bit scaled / signed 9-bit unscaled limits
+/// apply.
+fn displacement_reaches(off: i64, w: u8, bounded: bool, wide_disp: bool) -> bool {
+    if wide_disp {
+        return off.abs() <= 0x3FFF_FFFF && (off + i64::from(w)).abs() <= 0x3FFF_FFFF;
+    }
     if off < 0 {
         off >= -256 && off + (w as i64) <= 256
     } else if bounded {
@@ -628,12 +759,20 @@ fn narrow_store_values(func: &mut FunctionSsa) {
 }
 
 pub(crate) fn run(funcs: &mut [FunctionSsa]) {
+    run_with_wide_disp(funcs, false);
+}
+
+pub(crate) fn run_for_target(funcs: &mut [FunctionSsa], target: crate::c5::codegen::Target) {
+    run_with_wide_disp(funcs, target.is_x86_64());
+}
+
+fn run_with_wide_disp(funcs: &mut [FunctionSsa], wide_disp: bool) {
     for func in funcs.iter_mut() {
         narrow_store_values(func);
         // An offset folded into its accesses leaves the address it was
         // added to read by accesses alone, which the next round folds.
         for _ in 0..4 {
-            if !fold_round(func) {
+            if !fold_round(func, wide_disp) {
                 break;
             }
         }
@@ -646,7 +785,14 @@ pub(crate) fn run(funcs: &mut [FunctionSsa]) {
 /// then share a register, where a pointer stepped in a loop (`*p++`) took a
 /// copy on the back edge. A value set again rather than kept live is not
 /// rebased, nor onto a step nothing else reads.
-pub(crate) fn rebase_on_steps(func: &mut FunctionSsa) {
+pub(crate) fn rebase_on_steps_for_target(
+    func: &mut FunctionSsa,
+    target: crate::c5::codegen::Target,
+) {
+    rebase_on_steps_with_wide_disp(func, target.is_x86_64());
+}
+
+fn rebase_on_steps_with_wide_disp(func: &mut FunctionSsa, wide_disp: bool) {
     use crate::c5::codegen::ssa::liveness::{self, AT_END};
     use crate::c5::codegen::ssa::mem2reg::{predecessors, successors};
     use crate::c5::ir::BlockId;
@@ -731,7 +877,8 @@ pub(crate) fn rebase_on_steps(func: &mut FunctionSsa) {
             };
             access.is_some_and(|(disp, w, align)| {
                 let off = i64::from(disp) - k;
-                let ok = displacement_reaches(off, w, align != 0) && i32::try_from(off).is_ok();
+                let ok = displacement_reaches(off, w, align != 0, wide_disp)
+                    && i32::try_from(off).is_ok();
                 if ok {
                     moved.push((at as usize, q, off as i32));
                 }
@@ -760,11 +907,11 @@ pub(crate) fn rebase_on_steps(func: &mut FunctionSsa) {
 
 /// One round of the scaled-index and displacement folds; whether any
 /// access was rewritten.
-fn fold_round(func: &mut FunctionSsa) -> bool {
+fn fold_round(func: &mut FunctionSsa, wide_disp: bool) -> bool {
     {
         let counts = use_counts(func);
         let scaled = foldable_scaled_addresses(func, &counts);
-        let displaced = foldable_displaced_addresses(func, &counts);
+        let displaced = foldable_displaced_addresses(func, &counts, wide_disp);
         let mut rewrites: Vec<(usize, Inst)> = Vec::new();
         for (idx, inst) in func.insts.iter().enumerate() {
             match inst {

@@ -75,8 +75,7 @@ Disassembly of section .text:
                	je	<addr>
                	addq	$0x68, %rsp
                	retq
-               	movsbq	<rip>, %rax # <addr>
-               	cmpl	$0x5, %eax
+               	cmpb	$0x5, <rip> # <addr>
                	jne	<addr>
                	cmpl	$0x0, <rip> # <addr>
                	je	<addr>
@@ -84,20 +83,15 @@ Disassembly of section .text:
                	jmp	<addr>
                	xorl	%eax, %eax
                	jmp	<addr>
-               	movsbq	0xa(%rsp), %rax
-               	cmpl	$0x7a, %eax
+               	cmpb	$0x7a, 0xa(%rsp)
                	jne	<addr>
-               	movsbq	0x12(%rsp), %rax
-               	cmpl	$0x7a, %eax
+               	cmpb	$0x7a, 0x12(%rsp)
                	jne	<addr>
-               	movsbq	0x18(%rsp), %rax
-               	cmpl	$0x62, %eax
+               	cmpb	$0x62, 0x18(%rsp)
                	jne	<addr>
-               	movsbq	0x21(%rsp), %rax
-               	cmpl	$0x63, %eax
+               	cmpb	$0x63, 0x21(%rsp)
                	jne	<addr>
-               	movsbq	0x2d(%rsp), %rax
-               	cmpl	$0x64, %eax
+               	cmpb	$0x64, 0x2d(%rsp)
                	je	<addr>
                	movl	$0x3, %eax
                	jmp	<addr>

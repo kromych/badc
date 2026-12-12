@@ -27,21 +27,13 @@ Disassembly of section .text:
                	ret
 
 <main>:
-               	stp	x29, x30, [sp, #-0x10]!
-               	mov	x29, sp
-               	bl	<addr>
-               	cmp	w0, #0x0
-               	b.ge	<addr>
-               	mov	x0, #0x2                // =2
-               	ldp	x29, x30, [sp], #0x10
-               	ret
                	adrp	x0, <page>
-               	ldr	w0, [x0, #0x10]
-               	cmp	w0, #0x9
-               	b.eq	<addr>
-               	mov	x0, #0x3                // =3
-               	ldp	x29, x30, [sp], #0x10
-               	ret
+               	ldr	w1, [x0, #0x10]
+               	mov	x2, #0x9                // =9
+               	str	w2, [x0, #0x10]
+               	cmn	w1, #0x1
+               	b.lt	<addr>
                	mov	x0, #0x0                // =0
-               	ldp	x29, x30, [sp], #0x10
+               	ret
+               	mov	x0, #0x2                // =2
                	ret

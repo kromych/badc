@@ -20,18 +20,17 @@ Disassembly of section .text:
                	mov	x21, #0x0               // =0
                	mov	x20, x21
                	mov	x1, x21
-               	sub	x0, x29, #0x10
+               	add	x0, sp, #0x10
                	bl	<addr>
                	sxtw	x0, w0
                	cbnz	x0, <addr>
-               	ldur	x0, [x29, #-0x8]
-               	cmp	x0, #0x0
-               	b.lt	<addr>
+               	ldr	x0, [sp, #0x18]
+               	tbnz	x0, #0x3f, <addr>
                	mov	x17, #0x4240            // =16960
                	movk	x17, #0xf, lsl #16
                	cmp	x0, x17
                	b.ge	<addr>
-               	ldur	x0, [x29, #-0x10]
+               	ldr	x0, [sp, #0x10]
                	cmp	x0, #0x0
                	b.le	<addr>
                	add	x20, x20, #0x1

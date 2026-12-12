@@ -24,6 +24,8 @@ pub(crate) enum VPat {
     K,
     KM(u8),
     Imm8,
+    /// A VSIB address: a base register and an index vector of this width.
+    Vsib(u8),
 }
 
 /// The operand index of a field the form does not encode.
@@ -163,6 +165,7 @@ fn forms_text(m: SMnem) -> String {
         VPat::K => String::from("k"),
         VPat::KM(m) => format!("k/m{}", bits(m)),
         VPat::Imm8 => String::from("imm8"),
+        VPat::Vsib(r) => format!("vsib({})", vec(r)),
     };
     let mut seen: Vec<String> = Vec::new();
     for f in m.forms() {
@@ -193,7 +196,27 @@ fn reg_of(p: VPat, o: &Concrete) -> Option<u8> {
             _ => None,
         },
         VPat::K | VPat::KM(_) => in_bank(o, MASK_BASE, 8),
-        VPat::M(_) | VPat::Imm8 => None,
+        VPat::M(_) | VPat::Imm8 | VPat::Vsib(_) => None,
+    }
+}
+
+/// The addressing of a VSIB operand whose index is one of the first `count`
+/// registers of the vector bank `w` names.
+fn vsib(w: u8, o: &Concrete, count: u8) -> Option<MemRm> {
+    let bank = match w {
+        16 => XMM_BASE,
+        32 => YMM_BASE,
+        _ => ZMM_BASE,
+    };
+    MemRm::vsib(o, bank, count)
+}
+
+/// The memory addressing of `o` in the slot `p`: a VSIB slot takes only a
+/// VSIB address, any other slot only an ordinary one.
+fn mem_rm(p: VPat, o: &Concrete, count: u8) -> Option<MemRm> {
+    match p {
+        VPat::Vsib(w) => vsib(w, o, count),
+        _ => MemRm::of(o),
     }
 }
 
@@ -204,6 +227,7 @@ fn matches(p: VPat, o: &Concrete) -> bool {
             reg_of(p, o).is_some() || MemRm::of(o).is_some()
         }
         VPat::M(_) => MemRm::of(o).is_some(),
+        VPat::Vsib(w) => vsib(w, o, 16).is_some(),
         VPat::Imm8 => matches!(*o, Concrete::Imm(v) if (-0x80..=0xff).contains(&v)),
     }
 }
@@ -320,7 +344,7 @@ fn encode_form(
         i => reg_at(i).unwrap_or(0),
     };
     let rm = (f.rm != NONE).then(|| &ops[f.rm as usize]);
-    let mem = rm.and_then(MemRm::of);
+    let mem = rm.and_then(|o| mem_rm(f.ops[f.rm as usize], o, 16));
     let rm_reg = match (rm, mem) {
         (Some(_), None) => reg_at(f.rm).unwrap_or(0),
         _ => 0,
@@ -385,15 +409,46 @@ pub(crate) struct EForm {
     pub masking: u8,
     pub n: u8,
     pub bcast: u8,
+    /// The register form takes embedded rounding ([`RC_ER`]) or exception
+    /// suppression alone ([`RC_SAE`]); 0 for neither.
+    pub rc: u8,
 }
 
-/// The EVEX decorators: the opmask register (0: none), `{z}`, and the
-/// element count a `{1toN}` broadcast names (0: none).
+/// [`EForm::rc`]: `{sae}` only.
+pub(crate) const RC_SAE: u8 = 1;
+/// [`EForm::rc`]: a `{rn-sae}` .. `{rz-sae}` rounding mode.
+pub(crate) const RC_ER: u8 = 2;
+
+/// An EVEX rounding control: a static rounding mode (0..=3 for `{rn-sae}`,
+/// `{rd-sae}`, `{ru-sae}`, `{rz-sae}`, EVEX.L'L's coding) or `{sae}`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Rc {
+    Round(u8),
+    Sae,
+}
+
+/// The EVEX decorators: the opmask register (0: none), `{z}`, the element
+/// count a `{1toN}` broadcast names (0: none), and a rounding control.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Decor {
     pub mask: u8,
     pub zeroing: bool,
     pub bcast: u8,
+    pub rc: Option<Rc>,
+}
+
+/// The AT&T name of `name`, which only AVX-512 has, stating its memory
+/// operand's width of `bytes`, as [`evex_mnemonic`] reads it back.
+pub(crate) fn evex_width_named(name: &str, bytes: u32) -> Option<String> {
+    let letter = match bytes {
+        16 => 'x',
+        32 => 'y',
+        64 => 'z',
+        _ => return None,
+    };
+    let named = format!("{name}{letter}");
+    let evex_only = by_name(name).is_none() && !evex_forms(name).is_empty();
+    (evex_only && evex_forms(&named).is_empty()).then_some(named)
 }
 
 /// The AVX-512 catalog's spelling of `name`, and the memory width an AT&T
@@ -441,9 +496,20 @@ fn evex_fits(f: &EForm, ops: &[Concrete], d: Decor, width: Option<u8>) -> bool {
                 evex_reg_of(p, o).is_some() || MemRm::of(o).is_some()
             }
             VPat::M(_) => MemRm::of(o).is_some(),
+            VPat::Vsib(w) => vsib(w, o, 32).is_some(),
             VPat::Imm8 => matches(p, o),
             _ => evex_reg_of(p, o).is_some(),
         });
+    // A gather or scatter writes its mask back, so it names one and cannot
+    // zero. A rounding control needs a form that admits it, over registers.
+    let vsib_form = f.ops.iter().any(|p| matches!(p, VPat::Vsib(_)));
+    let rc_fits = match d.rc {
+        None => true,
+        Some(rc) => {
+            let wanted = if matches!(rc, Rc::Sae) { RC_SAE } else { RC_ER };
+            f.rc == wanted && !ops.iter().any(|o| MemRm::of(o).is_some())
+        }
+    };
     // A broadcast repeats one element over the memory operand's width.
     let mem = f
         .ops
@@ -457,6 +523,8 @@ fn evex_fits(f: &EForm, ops: &[Concrete], d: Decor, width: Option<u8>) -> bool {
             .all(|(&p, o)| MemRm::of(o).is_none() || mem_width(p) == Some(w))
     });
     fits && stated
+        && rc_fits
+        && (!vsib_form || (d.mask != 0 && !d.zeroing))
         && (d.mask == 0 || f.masking >= 1)
         && (!d.zeroing || (d.mask != 0 && f.masking == 2))
         && (d.bcast == 0 || (f.bcast != 0 && mem.is_some_and(|m| m / f.bcast == d.bcast)))
@@ -507,7 +575,7 @@ pub(crate) fn encode_evex(
         i => reg_at(i).unwrap_or(0),
     };
     let rm = (f.rm != NONE).then(|| &ops[f.rm as usize]);
-    let mem = rm.and_then(MemRm::of);
+    let mem = rm.and_then(|o| mem_rm(f.ops[f.rm as usize], o, 32));
     let rm_reg = if mem.is_none() {
         reg_at(f.rm).unwrap_or(0)
     } else {
@@ -518,7 +586,14 @@ pub(crate) fn encode_evex(
     let x = mem.map_or(rm_reg & 16 != 0, MemRm::rex_x);
     let b = mem.map_or(rm_reg & 8 != 0, MemRm::rex_b);
     let vvvv = reg_at(f.vvvv).unwrap_or(0);
-    let bc = d.bcast != 0;
+    // EVEX.V' extends VEX.vvvv, or a VSIB index register.
+    let v_hi = vvvv & 16 != 0 || mem.is_some_and(MemRm::index_hi);
+    // EVEX.b with a rounding control, whose mode takes EVEX.L'L.
+    let (bc, ll) = match d.rc {
+        Some(Rc::Round(mode)) => (true, mode),
+        Some(Rc::Sae) => (true, 0),
+        None => (d.bcast != 0, f.l),
+    };
     if mode != Mode::Bits64 && (r || r2 || x || b || vvvv >= 8) {
         return Err(format!(
             "inline asm: `{name}` names a register past the eighth, which only 64-bit mode has"
@@ -533,14 +608,18 @@ pub(crate) fn encode_evex(
             | f.map,
         (u8::from(f.w) << 7) | ((!vvvv & 0xF) << 3) | 0x04 | f.pp,
         (u8::from(d.zeroing) << 7)
-            | (f.l << 5)
+            | (ll << 5)
             | (u8::from(bc) << 4)
-            | (u8::from(vvvv & 16 == 0) << 3)
+            | (u8::from(!v_hi) << 3)
             | d.mask,
         f.opcode,
     ]);
     match mem {
-        Some(m) => m.emit_scaled(code, reg, i32::from(if bc { f.bcast } else { f.n })),
+        Some(m) => m.emit_scaled(
+            code,
+            reg,
+            i32::from(if d.bcast != 0 { f.bcast } else { f.n }),
+        ),
         None => code.push(modrm_reg(reg, rm_reg)),
     }
     if let Some(i) = f.ops.iter().position(|&p| p == VPat::Imm8)

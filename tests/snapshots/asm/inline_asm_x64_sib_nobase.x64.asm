@@ -72,8 +72,8 @@ Disassembly of section .text:
                	shrq	$0x3, %rax
                	movl	$0xbeef, %r10d          # imm = 0xBEEF
                	movq	%r10, 0x18(,%rax,8)
-               	movq	<rip>, %rax # <addr>
-               	cmpq	$0xbeef, %rax           # imm = 0xBEEF
+               	cmpq	$0xbeef, <rip> # imm = 0xBEEF
+                                                # <addr>
                	je	<addr>
                	movl	$0x5, %eax
                	retq

@@ -22,7 +22,7 @@ Disassembly of section .text:
                	cmp	w0, #0x0
                	b.le	<addr>
                	mov	x2, #0x1000             // =4096
-               	cmp	x0, x2
+               	cmp	w0, w2
                	csel	x2, x0, x2, lo
                	add	x1, x1, x2
                	sub	x0, x0, x2
@@ -41,7 +41,7 @@ Disassembly of section .text:
                	cmp	w0, #0x0
                	b.le	<addr>
                	mov	x2, #0x1000             // =4096
-               	cmp	x0, x2
+               	cmp	w0, w2
                	csel	x2, x0, x2, lo
                	add	x1, x1, x2
                	sub	x0, x0, x2
@@ -58,7 +58,7 @@ Disassembly of section .text:
                	cmp	w0, #0x0
                	b.le	<addr>
                	mov	x2, #0x1000             // =4096
-               	cmp	x0, x2
+               	cmp	w0, w2
                	csel	x2, x0, x2, lo
                	add	x1, x1, x2
                	sub	x0, x0, x2

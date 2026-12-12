@@ -78,8 +78,8 @@ Disassembly of section .text:
                	movslq	0x48(%rsp), %rax
                	movq	%rax, %rcx
                	sarq	$0x1f, %rcx
-               	xorq	%rcx, %rax
-               	subq	%rcx, %rax
+               	xorl	%ecx, %eax
+               	subl	%ecx, %eax
                	cmpl	$0x7, %eax
                	jne	<addr>
                	movq	0x50(%rsp), %rax
@@ -107,12 +107,12 @@ Disassembly of section .text:
                	cmpq	$0x9, %rax
                	jne	<addr>
                	movl	0x48(%rsp), %eax
-               	negq	%rax
+               	negl	%eax
                	movslq	%eax, %rax
                	movq	%rax, %rcx
                	sarq	$0x1f, %rcx
-               	xorq	%rcx, %rax
-               	subq	%rcx, %rax
+               	xorl	%ecx, %eax
+               	subl	%ecx, %eax
                	cmpl	$0x7, %eax
                	je	<addr>
                	movl	$0x2, %eax

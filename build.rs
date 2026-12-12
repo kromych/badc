@@ -50,6 +50,7 @@ fn recorded_provenance() -> BTreeMap<String, String> {
 fn main() {
     emit_binding_to_header_index();
     emit_elf_symbol_versions();
+    reserve_initial_stack();
 
     // A tree copied without its `.git` -- rsync to a build box, an
     // exported archive -- still came from a commit, and a binary that
@@ -140,6 +141,21 @@ fn main() {
     println!("cargo:rerun-if-changed=libc/include");
     println!("cargo:rerun-if-changed=libc/compiler/include");
     println!("cargo:rerun-if-changed=libc/versions");
+}
+
+/// `badc --jit` runs the program's `main` on the initial thread, whose
+/// stack a Windows image reserves in its header: 8 MiB, as the PE writer
+/// reserves for an image badc links, where link.exe's default is 1 MiB.
+/// Linux and macOS size it from `RLIMIT_STACK`, as for any image.
+fn reserve_initial_stack() {
+    const RESERVE: u32 = 8 << 20;
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
+    }
+    match std::env::var("CARGO_CFG_TARGET_ENV").as_deref() {
+        Ok("msvc") => println!("cargo:rustc-link-arg-bins=/STACK:{RESERVE}"),
+        _ => println!("cargo:rustc-link-arg-bins=-Wl,--stack,{RESERVE}"),
+    }
 }
 
 /// Turn `libc/versions/elf-<arch>.txt` into

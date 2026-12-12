@@ -607,6 +607,14 @@ function defaultEditorNotice() {
   return "Ctrl/Cmd+Enter to execute \u00b7 32 KiB max";
 }
 
+function clearNotice() {
+  if (!noticeTimer) return;
+  clearTimeout(noticeTimer);
+  noticeTimer = null;
+  els.editorNotice.textContent = defaultEditorNotice();
+  els.editorNotice.classList.remove("notice-err");
+}
+
 function flashNotice(text, isErr = false) {
   clearTimeout(noticeTimer);
   els.editorNotice.textContent = text;
@@ -1343,7 +1351,10 @@ function renderResult(meta, binary, shouldDownload, resultRev = editorRev) {
     if (meta.ok) {
       lastPpText = meta.pp || "";
       if (lastPpText.length <= 131072) {
-        els.ppPre.innerHTML = highlightCode(lastPpText, activeLang === "asm" ? "asm" : "c");
+        els.ppPre.innerHTML = highlightCode(
+          lastPpText,
+          activeLang === "asm" ? "asm" : activeLang === "fortran" ? "fortran" : "c"
+        );
       } else {
         els.ppPre.textContent = lastPpText;
       }
@@ -2945,7 +2956,8 @@ function renderFileTabs() {
         if (file.name !== currentProject().activeFile) switchToFile(file.name, true);
       }
     });
-    nameSpan.addEventListener("dblclick", (e) => {
+    tab.addEventListener("dblclick", (e) => {
+      if (e.target.closest(".file-tab-close") || e.target.closest(".file-tab-rename")) return;
       e.stopPropagation();
       if (isDebugActive()) {
         notifyReadonlyEditor();
@@ -3109,7 +3121,39 @@ function defaultContentForNewFile(name, existingFiles) {
     const firstHeader = existingFiles.find((f) => f.name.toLowerCase().endsWith(".h"));
     return firstHeader ? `#include "${firstHeader.name}"\n\n` : `/* ${name} */\n`;
   }
+  if (lower.endsWith(".zig")) {
+    return `// ${name}\n`;
+  }
+  if (lower.endsWith(".c3") || lower.endsWith(".c3i")) {
+    const mod = name.replace(/^.*\//, "").replace(/\.[^.]+$/, "").toLowerCase().replace(/[^a-z0-9_]/g, "_") || "helper";
+    return `module ${mod};\n\n`;
+  }
+  if (lower.endsWith(".ha")) {
+    return `// ${name}\n`;
+  }
+  if (lower.endsWith(".mod") || lower.endsWith(".def") || lower.endsWith(".m2") || lower.endsWith(".mi")) {
+    const mod = name.replace(/^.*\//, "").replace(/\.[^.]+$/, "").replace(/[^A-Za-z0-9_]/g, "") || "Helper";
+    const kind = lower.endsWith(".def") || lower.endsWith(".mi") ? "DEFINITION" : "IMPLEMENTATION";
+    return `${kind} MODULE ${mod};\n\nEND ${mod}.\n`;
+  }
   return "";
+}
+
+function defaultNewFilenameForLang(lang) {
+  switch (lang) {
+    case "zig":
+      return "helper.zig";
+    case "c3":
+      return "helper.c3";
+    case "hare":
+      return "helper.ha";
+    case "modula2":
+      return "Helper.mod";
+    case "asm":
+      return "helper.s";
+    default:
+      return "helper.c";
+  }
 }
 
 function addFileToProject(rawName) {
@@ -3193,6 +3237,7 @@ function removeFileFromProject(filename) {
 }
 
 function loadProjectIntoUI(proj, { triggerRun = false, persist = false } = {}) {
+  clearNotice();
   closeProjectNameForm();
   closeNewFileForm();
   hideSharedRunGate();
@@ -3259,6 +3304,7 @@ function initExamples() {
 // Load the example in `lang`, or in the first language it comes in when it
 // has no version in `lang`.
 function loadExample(id, autoRun = true, lang = activeLang) {
+  clearNotice();
   const ex = EXAMPLES.find((e) => e.id === id) || EXAMPLES[0];
   const target = ex.target || "linux-x64";
   let variant = exampleVariant(ex, lang, target);
@@ -3949,7 +3995,7 @@ function openNewFileForm() {
     return;
   }
   const proj = currentProject();
-  els.newFileInput.value = nextAvailableFilename(proj.files, "helper.c");
+  els.newFileInput.value = nextAvailableFilename(proj.files, defaultNewFilenameForLang(activeLang));
   els.newFileForm.classList.remove("hidden");
   els.addFileBtn.classList.add("hidden");
   els.newFileInput.focus();
@@ -4009,8 +4055,15 @@ for (const radio of els.langRadios) {
     markUserChange();
     const proj = currentProject();
     const singleFile = proj.files.length === 1;
+    const prevLang = activeLang;
     const prevWasStarter = singleFile && isStarterSource(els.codeEditor.value);
+    const leavingAsmStarter = prevWasStarter && prevLang === "asm" && nextLang !== "asm";
     setLang(nextLang);
+    if (leavingAsmStarter && els.binarySelect.value === "obj") {
+      stripBinaryKindFlagsFromInput();
+      els.binarySelect.value = "exe";
+      syncControlsFromFlags();
+    }
     if (prevWasStarter) {
       const nextName =
         activeLang === "c" ? "main.c" : defaultFilenameForLang(activeLang);
@@ -4066,6 +4119,9 @@ for (const radio of els.langRadios) {
         return;
       }
       if (wasmReady) execute(activeMode, { download: false });
+    } else if (leavingAsmStarter && activeMode === "build") {
+      selectMode("run", true);
+      return;
     } else if (wasmReady && isCompilableLang()) {
       execute(activeMode, { download: false });
     }

@@ -17,7 +17,7 @@ Disassembly of section .text:
                	mov	x3, x0
                	sxtw	x1, w1
                	mov	x0, #0x0                // =0
-               	cmp	x1, #0x4
+               	cmp	w1, #0x4
                	b.lt	<addr>
                	and	x0, x1, #0xfffffffffffffffe
                	lsl	x4, x0, #3
@@ -57,7 +57,7 @@ Disassembly of section .text:
                	b.lt	<addr>
                	cmp	w1, #0x4
                	b.lt	<addr>
-               	sub	x1, x29, #0x200
+               	mov	x1, sp
                	cmp	w0, w2
                	b.ge	<addr>
                	add	x3, x0, x0, lsl #1
@@ -68,12 +68,12 @@ Disassembly of section .text:
                	cmp	w0, w2
                	b.lt	<addr>
                	mov	x1, x2
-               	sub	x0, x29, #0x200
+               	mov	x0, sp
                	bl	<addr>
                	add	sp, sp, #0x200
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	sub	x4, x29, #0x200
+               	mov	x4, sp
                	mov	x1, x0
                	cmp	w1, w2
                	b.ge	<addr>
@@ -83,7 +83,7 @@ Disassembly of section .text:
                	cmp	w1, w2
                	b.lt	<addr>
                	mov	x1, #0x0                // =0
-               	sub	x3, x29, #0x200
+               	mov	x3, sp
                	cmp	w1, w2
                	b.ge	<addr>
                	ldr	x4, [x3, x1, lsl #3]
@@ -92,7 +92,7 @@ Disassembly of section .text:
                	cmp	w1, w2
                	b.lt	<addr>
                	b	<addr>
-               	sub	x4, x29, #0x200
+               	mov	x4, sp
                	mov	x1, x0
                	cmp	w1, w2
                	b.ge	<addr>
@@ -102,7 +102,7 @@ Disassembly of section .text:
                	cmp	w1, w2
                	b.lt	<addr>
                	mov	x1, #0x0                // =0
-               	sub	x3, x29, #0x200
+               	mov	x3, sp
                	cmp	w1, w2
                	b.ge	<addr>
                	ldr	x4, [x3, x1, lsl #3]
@@ -113,7 +113,7 @@ Disassembly of section .text:
                	b	<addr>
                	cmp	w1, #0x1
                	b.lt	<addr>
-               	sub	x4, x29, #0x200
+               	mov	x4, sp
                	mov	x1, x0
                	cmp	w1, w2
                	b.ge	<addr>
@@ -123,7 +123,7 @@ Disassembly of section .text:
                	cmp	w1, w2
                	b.lt	<addr>
                	mov	x1, #0x0                // =0
-               	sub	x3, x29, #0x200
+               	mov	x3, sp
                	cmp	w1, w2
                	b.ge	<addr>
                	ldr	x4, [x3, x1, lsl #3]
@@ -132,7 +132,7 @@ Disassembly of section .text:
                	cmp	w1, w2
                	b.lt	<addr>
                	b	<addr>
-               	sub	x3, x29, #0x200
+               	mov	x3, sp
                	mov	x1, x0
                	cmp	w1, w2
                	b.ge	<addr>
@@ -142,7 +142,7 @@ Disassembly of section .text:
                	cmp	w1, w2
                	b.lt	<addr>
                	mov	x1, #0x0                // =0
-               	sub	x3, x29, #0x200
+               	mov	x3, sp
                	cmp	w1, w2
                	b.ge	<addr>
                	ldr	x4, [x3, x1, lsl #3]

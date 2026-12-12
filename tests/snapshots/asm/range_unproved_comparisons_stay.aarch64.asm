@@ -48,14 +48,14 @@ Disassembly of section .text:
                	ldp	x29, x30, [sp], #0x10
                	ret
                	mov	x1, #0x5                // =5
-               	stur	x1, [x29, #-0x8]
-               	sub	x5, x29, #0x8
+               	str	x1, [sp, #0x8]
+               	add	x5, sp, #0x8
                	str	x5, [x4, #0x30]
-               	ldur	x4, [x29, #-0x8]
+               	ldr	x4, [sp, #0x8]
                	cmp	x4, #0x64
                	b.ge	<addr>
                	str	x2, [x5]
-               	ldur	x2, [x29, #-0x8]
+               	ldr	x2, [sp, #0x8]
                	cmp	x2, #0x64
                	b.ge	<addr>
                	mov	x2, #0x3                // =3
@@ -78,8 +78,7 @@ Disassembly of section .text:
                	ldr	x0, [x3, #0x28]
                	cbz	x0, <addr>
                	lsl	x0, x0, #55
-               	cmp	x0, #0x0
-               	b.lt	<addr>
+               	tbnz	x0, #0x3f, <addr>
                	cbz	w1, <addr>
                	mov	x0, x1
                	add	sp, sp, #0x10

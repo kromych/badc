@@ -26,37 +26,29 @@ Disassembly of section .text:
                	int3
 
 <main>:
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x3, %eax
+               	cmpl	$0x3, <rip> # <addr>
                	je	<addr>
                	movl	$0x1, %eax
                	retq
-               	movzbq	<rip>, %rax # <addr>
-               	cmpl	$0x7, %eax
+               	cmpb	$0x7, <rip> # <addr>
                	jne	<addr>
-               	movzbq	<rip>, %rax # <addr>
-               	cmpl	$0xc, %eax
+               	cmpb	$0xc, <rip> # <addr>
                	je	<addr>
                	movl	$0x2, %eax
                	retq
-               	movzbq	<rip>, %rax # <addr>
-               	cmpl	$0x1, %eax
+               	cmpb	$0x1, <rip> # <addr>
                	jne	<addr>
-               	movzbq	<rip>, %rax # <addr>
-               	cmpl	$0x16, %eax
+               	cmpb	$0x16, <rip> # <addr>
                	je	<addr>
                	movl	$0x3, %eax
                	retq
-               	movzbq	<rip>, %rax # <addr>
-               	cmpl	$0x1, %eax
+               	cmpb	$0x1, <rip> # <addr>
                	jne	<addr>
-               	movzbq	<rip>, %rax # <addr>
-               	cmpl	$0x5, %eax
+               	cmpb	$0x5, <rip> # <addr>
                	je	<addr>
                	movl	$0x4, %eax
                	retq
-               	movzbq	<rip>, %rax # <addr>
-               	cmpl	$0xa, %eax
+               	cmpb	$0xa, <rip> # <addr>
                	je	<addr>
                	movl	$0x5, %eax
                	retq

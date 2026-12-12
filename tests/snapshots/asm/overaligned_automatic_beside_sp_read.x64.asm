@@ -28,7 +28,7 @@ Disassembly of section .text:
 <touch>:
                	movb	$0xa, (%rdi)
                	movl	<rip>, %eax # <addr>
-               	addq	$0xa, %rax
+               	addl	$0xa, %eax
                	movl	%eax, <rip> # <addr>
                	retq
 
@@ -59,17 +59,16 @@ Disassembly of section .text:
                	callq	<addr>
                	leaq	(%rsp), %rax
                	movq	-0x8(%rbp), %rdx
-               	movq	%rax, %rcx
-               	andq	$0x3f, %rcx
+               	movl	%eax, %ecx
+               	andl	$0x3f, %ecx
                	testl	%ecx, %ecx
                	setne	%cl
                	movzbq	%cl, %rcx
-               	movsbq	0x3f(%rsp), %rsi
-               	cmpl	$0x3, %esi
+               	cmpb	$0x3, 0x3f(%rsp)
                	setne	%sil
                	movzbq	%sil, %rsi
-               	shlq	%rsi
-               	orq	%rsi, %rcx
+               	shll	%esi
+               	orl	%esi, %ecx
                	movl	$0x1, %esi
                	movq	%rax, %rdi
                	subq	%rdx, %rdi
@@ -79,8 +78,8 @@ Disassembly of section .text:
                	cmpq	%rdx, %rax
                	movq	%rdi, %rax
                	cmovbq	%rsi, %rax
-               	shlq	$0x2, %rax
-               	orq	%rax, %rcx
+               	shll	$0x2, %eax
+               	orl	%eax, %ecx
                	movq	%rcx, %rax
                	leaq	-0x40(%rbp), %rsp
                	popq	%rbx
@@ -118,17 +117,16 @@ Disassembly of section .text:
                	movl	$0xa, %esi
                	callq	<addr>
                	leaq	(%rsp), %rax
-               	movq	%rax, %rcx
-               	andq	$0x3f, %rcx
+               	movl	%eax, %ecx
+               	andl	$0x3f, %ecx
                	testl	%ecx, %ecx
                	setne	%cl
                	movzbq	%cl, %rcx
-               	movsbq	0x3f(%rsp), %rdx
-               	cmpl	$0x3, %edx
+               	cmpb	$0x3, 0x3f(%rsp)
                	setne	%dl
                	movzbq	%dl, %rdx
-               	shlq	%rdx
-               	orq	%rdx, %rcx
+               	shll	%edx
+               	orl	%edx, %ecx
                	movl	$0x1, %edx
                	movq	%rax, %rsi
                	subq	%rbx, %rsi
@@ -138,8 +136,8 @@ Disassembly of section .text:
                	cmpq	%rbx, %rax
                	movq	%rsi, %rax
                	cmovbq	%rdx, %rax
-               	shlq	$0x2, %rax
-               	orq	%rax, %rcx
+               	shll	$0x2, %eax
+               	orl	%eax, %ecx
                	movq	%rcx, %rax
                	leaq	-0x40(%rbp), %rsp
                	popq	%rbx

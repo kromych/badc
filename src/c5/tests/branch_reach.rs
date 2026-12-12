@@ -364,7 +364,13 @@ fn generated_loop_body_over_the_reach_compiles() {
     use core::fmt::Write;
     let mut src = String::from("int big(int *a, int n) {\n  int s = 0;\n  while (n-- > 0) {\n");
     for k in 0..20_000 {
-        writeln!(src, "    s += a[{}] ^ {k};", k % 64).unwrap();
+        writeln!(
+            src,
+            "    s += (a[{}] ^ (0x12345678 + {k})) + (a[{}] ^ (0x76543210 - {k}));",
+            k % 64,
+            (k + 1) % 64
+        )
+        .unwrap();
     }
     src.push_str("  }\n  return s;\n}\n");
     let ws = words(&src, "big", false);

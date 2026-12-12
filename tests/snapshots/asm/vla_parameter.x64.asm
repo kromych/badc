@@ -47,8 +47,7 @@ Disassembly of section .text:
                	nopl	(%rax)
                	cmpl	%edi, %eax
                	jge	<addr>
-               	movl	(%rdx,%rax,4), %r8d
-               	addq	%r8, %rcx
+               	addl	(%rdx,%rax,4), %ecx
                	incq	%rax
                	cmpl	%edi, %eax
                	jl	<addr>
@@ -60,8 +59,8 @@ Disassembly of section .text:
                	shrq	$0x3e, %rdx
                	addq	%rdx, %rax
                	sarq	$0x2, %rax
-               	imulq	$0x3e8, %rax, %rax      # imm = 0x3E8
-               	addq	%rcx, %rax
+               	imull	$0x3e8, %eax, %eax      # imm = 0x3E8
+               	addl	%ecx, %eax
                	retq
 
 <main>:
@@ -102,44 +101,41 @@ Disassembly of section .text:
                	testl	%eax, %eax
                	sete	%al
                	movzbq	%al, %rax
-               	shlq	%rax
-               	orq	%rax, %r9
+               	shll	%eax
+               	orl	%eax, %r9d
                	xorl	%edi, %edi
                	movq	%rdi, %rcx
                	imulq	$0xc, %rdi, %rax
                	leaq	(%r8,%rax), %rdx
                	xorl	%eax, %eax
-               	movl	(%rdx,%rax,4), %esi
-               	addq	%rsi, %rcx
+               	addl	(%rdx,%rax,4), %ecx
                	incq	%rax
-               	nopl	(%rax)
                	cmpl	$0x3, %eax
                	jl	<addr>
                	incq	%rdi
                	cmpl	$0x2, %edi
                	jl	<addr>
-               	leaq	0xbb8(%rcx), %rax
+               	leal	0xbb8(%rcx), %eax
                	cmpl	$0xbcd, %eax            # imm = 0xBCD
                	setne	%al
                	movzbq	%al, %rax
-               	shlq	$0x2, %rax
-               	orq	%r9, %rax
+               	shll	$0x2, %eax
+               	orl	%r9d, %eax
                	leaq	0x18(%rsp), %rsi
                	xorl	%ecx, %ecx
                	movq	%rcx, %rdx
                	imulq	$0x18, %rcx, %rdi
                	addq	%rsi, %rdi
-               	movq	(%rdi,%rcx,8), %rdi
-               	addq	%rdi, %rdx
+               	addl	(%rdi,%rcx,8), %edx
                	incq	%rcx
                	cmpl	$0x3, %ecx
                	jl	<addr>
-               	leaq	0xc8(%rdx), %rcx
-               	addq	$0x7530, %rcx           # imm = 0x7530
+               	leal	0xc8(%rdx), %ecx
+               	addl	$0x7530, %ecx           # imm = 0x7530
                	cmpl	$0x75fe, %ecx           # imm = 0x75FE
                	setne	%cl
                	movzbq	%cl, %rcx
-               	shlq	$0x3, %rcx
-               	orq	%rcx, %rax
+               	shll	$0x3, %ecx
+               	orl	%ecx, %eax
                	addq	$0x68, %rsp
                	retq

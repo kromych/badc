@@ -364,6 +364,31 @@ pub(crate) fn moves_stage(moves: &[super::ssa::emit_common::PlaceMove]) -> bool 
     })
 }
 
+/// The moves at the end of block `b`: whether one of them stages through
+/// scratch ([`moves_stage`]), as a constant feeding a floating-point phi
+/// does, and the phis they feed with their incomes. The edge's scratch plan
+/// and the allocator's test for a starved edge both read it.
+pub(crate) fn edge_moves_of(
+    func: &FunctionSsa,
+    alloc: &Allocation,
+    b: super::ir::BlockId,
+) -> (bool, alloc::vec::Vec<super::ir::ValueId>) {
+    let block = &func.blocks[b as usize];
+    let succs = super::ssa::mem2reg::successors(
+        &block.terminator,
+        &func.computed_goto_targets,
+        &func.jump_tables,
+    );
+    let (mut staged, mut moved) = (false, alloc::vec::Vec::new());
+    for s in succs {
+        let m = super::ssa::emit_common::edge_moves(func, alloc, b, s);
+        staged |= moves_stage(&m.int) || !m.fp_const.is_empty() || !m.pred.is_empty();
+        let phis = super::ssa::emit_common::edge_phis(func, alloc, b, s);
+        moved.extend(phis.flat_map(|(id, src, _)| [id, src]));
+    }
+    (staged, moved)
+}
+
 /// Where a helper puts a value it loads: a given register, or a scratch of
 /// the site, taken only when the value is loaded.
 #[derive(Clone, Copy)]

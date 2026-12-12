@@ -38,12 +38,12 @@ Disassembly of section .text:
                	ldp	x29, x30, [sp], #0x10
                	ret
                	mov	x0, #-0x2               // =-2
-               	sturh	w0, [x29, #-0x8]
+               	strh	w0, [sp, #0x8]
                	mov	x0, #0x0                // =0
                	fmov	d0, x0
                	mov	x16, #0x3e8             // =1000
                	mov	v0.s[3], w16
-               	sub	x16, x29, #0x8
+               	add	x16, sp, #0x8
                	ld1	{ v0.h }[4], [x16]
                	mov	w0, v0.s[3]
                	smov	x1, v0.s[2]

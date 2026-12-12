@@ -223,14 +223,22 @@ pub(crate) enum AsmOpnd {
     /// as a literal (`%%gs:0x28`, `movl %eax, 0x1234`) or as a symbol
     /// expression (`btsl $0, tr_lock`). `sym` names the instruction's
     /// displacement expression by index; otherwise `disp` is the whole
-    /// address.
-    AbsMem { disp: i32, sym: Option<u8> },
+    /// address, narrowed to the mode's field by [`abs_operand`].
+    AbsMem { disp: i64, sym: Option<u8> },
     /// `%cN` / `%PN` as a bare instruction operand (`%%gs:%c1`, `movq %c1, %0`):
     /// a memory reference whose displacement is the substituted operand -- AT&T
     /// marks an immediate with `$`. The emitter resolves a compile-time constant
     /// to the absolute disp32 form and a link-time address to a RIP-relative
     /// relocation.
     AbsMemRef { idx: u8, symbolic: bool },
+    /// `disp(%%base, %%vreg, scale)`: a VSIB address, whose index is a
+    /// vector register (its number in [`reg_by_name`]'s banks).
+    Vsib {
+        base: AsmMemBase,
+        index: u8,
+        scale: u8,
+        disp: i32,
+    },
     /// `disp(,%%index,scale)`: a scaled-index memory reference with no base
     /// register (SIB base=101, mod=00, disp32). `sym` names the instruction's
     /// displacement expression by index, taken as an absolute reference;
@@ -337,6 +345,9 @@ pub(crate) struct AsmInsn {
     /// encoding: the section engine's parse of it, laid down by the emitter.
     /// The piece carries no mnemonic.
     pub layout: Option<AsmSectionItem>,
+    /// The `{disp32}` pseudo-prefix: a direct `jmp` / `jcc` keeps its rel32
+    /// form and a memory operand its 32-bit displacement (GNU as).
+    pub disp32: bool,
 }
 
 /// A resolved operand: a concrete register (with its access size) or an
@@ -368,6 +379,20 @@ pub(crate) enum Concrete {
     AbsMem {
         disp: i32,
         size: AsmRegSize,
+    },
+    /// The 64-bit absolute address of long mode's `mov` between the
+    /// accumulator and memory, the `A0`..`A3` moffs forms.
+    Moffs {
+        addr: i64,
+        size: AsmRegSize,
+    },
+    /// A VSIB address of the gathers and scatters: `index` is a vector
+    /// register, numbered in its bank as [`reg_by_name`] numbers it.
+    Vsib {
+        base: u8,
+        index: u8,
+        scale: u8,
+        disp: i32,
     },
     /// A scaled-index memory reference with no base register
     /// (`disp(,%index,scale)`): SIB base=101, mod=00, disp32. `disp` is a
@@ -1610,7 +1635,6 @@ fn parse_mem_operand(prefix: &str, inner: &str, labels: &[&str]) -> Option<AsmOp
         } else {
             i32::try_from(parse_int(prefix)?).ok()?
         };
-        let index = parse_mem_base(parts[1])?;
         let scale = match parts.get(2) {
             Some(s) => match parse_int(s)? {
                 v @ (1 | 2 | 4 | 8) => v as u8,
@@ -1618,6 +1642,20 @@ fn parse_mem_operand(prefix: &str, inner: &str, labels: &[&str]) -> Option<AsmOp
             },
             None => 1,
         };
+        // A vector index register makes a VSIB address.
+        if let Some(index) = strip_reg_sigil(parts[1])
+            .and_then(|r| reg_by_name(&fold_reg_case(r)))
+            .map(|(num, _)| num)
+            .filter(|&n| (XMM_BASE..ST_BASE).contains(&n) || (ZMM_BASE..MASK_BASE).contains(&n))
+        {
+            return Some(AsmOpnd::Vsib {
+                base: parse_mem_base(parts[0])?,
+                index,
+                scale,
+                disp,
+            });
+        }
+        let index = parse_mem_base(parts[1])?;
         // An empty base field (`disp(,%index,scale)`) is the no-base
         // scaled-index form: SIB base=101, mod=00, disp32.
         if parts[0].trim().is_empty() {
@@ -1937,6 +1975,7 @@ fn parse_template_in(tmpl: &[u8], file_scope: bool) -> Result<Vec<AsmInsn>, Stri
                 sym_exprs: Vec::new(),
                 label_def: Some(num),
                 layout: None,
+                disp32: false,
             });
             piece = rest.trim();
         }
@@ -1986,6 +2025,7 @@ fn parse_template_in(tmpl: &[u8], file_scope: bool) -> Result<Vec<AsmInsn>, Stri
                 sym_exprs,
                 label_def: None,
                 layout: None,
+                disp32: false,
             });
             continue;
         }
@@ -2003,6 +2043,7 @@ fn parse_template_in(tmpl: &[u8], file_scope: bool) -> Result<Vec<AsmInsn>, Stri
                 sym_exprs: Vec::new(),
                 label_def: None,
                 layout: None,
+                disp32: false,
             });
             continue;
         }
@@ -2027,6 +2068,7 @@ fn parse_template_in(tmpl: &[u8], file_scope: bool) -> Result<Vec<AsmInsn>, Stri
                 sym_exprs: alloc::vec![String::from(count_expr)],
                 label_def: None,
                 layout: None,
+                disp32: false,
             });
             continue;
         }
@@ -2048,6 +2090,7 @@ fn parse_template_in(tmpl: &[u8], file_scope: bool) -> Result<Vec<AsmInsn>, Stri
                 sym_exprs: Vec::new(),
                 label_def: None,
                 layout: Some(parse_align_directive(dir_tok, dir_rest)?),
+                disp32: false,
             });
             continue;
         }
@@ -2066,8 +2109,15 @@ fn parse_template_in(tmpl: &[u8], file_scope: bool) -> Result<Vec<AsmInsn>, Stri
         // deposits a byte.
         // The `{vex}` pseudo-prefix asks for the VEX form of an instruction
         // otherwise encoded with EVEX: AVX-IFMA's, which takes only this way.
-        let force_vex = mnem_tok == "{vex}" && !rest.is_empty();
-        if force_vex {
+        // `{disp32}` asks for the 32-bit displacement and is a no-op on an
+        // instruction that has none.
+        let (mut force_vex, mut disp32) = (false, false);
+        while !rest.is_empty() {
+            match mnem_tok {
+                "{vex}" => force_vex = true,
+                "{disp32}" => disp32 = true,
+                _ => break,
+            }
             (mnem_tok, rest) = match rest.find(char::is_whitespace) {
                 Some(p) => (&rest[..p], rest[p..].trim()),
                 None => (rest, ""),
@@ -2091,6 +2141,7 @@ fn parse_template_in(tmpl: &[u8], file_scope: bool) -> Result<Vec<AsmInsn>, Stri
                     sym_exprs: Vec::new(),
                     label_def: None,
                     layout: None,
+                    disp32: false,
                 });
             }
             (mnem_tok, rest) = match rest.find(char::is_whitespace) {
@@ -2141,6 +2192,7 @@ fn parse_template_in(tmpl: &[u8], file_scope: bool) -> Result<Vec<AsmInsn>, Stri
                 sym_exprs: alloc::vec![alloc::string::String::from(rest)],
                 label_def: None,
                 layout: None,
+                disp32,
             });
             continue;
         }
@@ -2149,12 +2201,25 @@ fn parse_template_in(tmpl: &[u8], file_scope: bool) -> Result<Vec<AsmInsn>, Stri
         let mut segs: Vec<(usize, u8)> = Vec::new();
         // Displacement and immediate expressions the operands name by index.
         let mut sym_exprs: Vec<String> = Vec::new();
-        // `{%kN}` / `{z}` / `{1toN}` decorate an operand but encode as EVEX
-        // prefix fields, so they are collected per instruction.
-        let mut decor = EvexDecor::default();
+        // `{%kN}` / `{z}` / `{1toN}` decorate an operand and a rounding
+        // control stands alone, but each encodes as EVEX prefix fields, so
+        // they are collected per instruction.
+        let mut decor = super::simd::Decor::default();
         if !rest.is_empty() {
             for op in split_asm_operands(rest) {
                 let op = strip_evex_decorators(op, &mut decor)?;
+                if op.is_empty() {
+                    continue;
+                }
+                // AT&T's indirect-branch marker `*` selects no encoding of
+                // its own -- the operand kind does -- so it is stripped
+                // before the operand forms are matched. It does decide how
+                // a bare address reads: `jmp 0x1234` branches there,
+                // `jmp *0x1234` through the word stored there.
+                let (op, indirect) = match op.strip_prefix('*') {
+                    Some(rest) => (rest, true),
+                    None => (op, false),
+                };
                 // A `%%fs:` / `%%gs:` segment override rides the instruction
                 // (one memory operand per instruction); the remainder is the
                 // memory reference, a bare integer being an absolute
@@ -2162,24 +2227,13 @@ fn parse_template_in(tmpl: &[u8], file_scope: bool) -> Result<Vec<AsmInsn>, Stri
                 let tok = match split_seg_prefix(op) {
                     Some((byte, rem)) => {
                         segs.push((operands.len(), byte));
-                        if let Some(v) = parse_int(rem) {
-                            let disp = i32::try_from(v)
-                                .map_err(|_| format!("inline asm: bad displacement `{op}`"))?;
+                        if let Some(disp) = parse_int(rem) {
                             operands.push(AsmOpnd::AbsMem { disp, sym: None });
                             continue;
                         }
                         rem
                     }
                     None => op,
-                };
-                // AT&T's indirect-branch marker `*` selects no encoding of
-                // its own -- the operand kind does -- so it is stripped
-                // before the operand forms are matched. It does decide how
-                // a bare address reads: `jmp 0x1234` branches there,
-                // `jmp *0x1234` through the word stored there.
-                let (tok, indirect) = match tok.strip_prefix('*') {
-                    Some(rest) => (rest, true),
-                    None => (tok, false),
                 };
                 let next = u8::try_from(sym_exprs.len())
                     .map_err(|_| String::from("inline asm: too many symbol operands"))?;
@@ -2207,9 +2261,7 @@ fn parse_template_in(tmpl: &[u8], file_scope: bool) -> Result<Vec<AsmInsn>, Stri
                 // carries. The literal form is the whole address; a symbol
                 // form takes a relocation in the displacement field.
                 if (indirect || !is_branch(mnem_tok)) && !tok.starts_with(['%', '$']) {
-                    if let Some(v) = parse_int(tok)
-                        && let Ok(disp) = i32::try_from(v)
-                    {
+                    if let Some(disp) = parse_int(tok) {
                         operands.push(AsmOpnd::AbsMem { disp, sym: None });
                         continue;
                     }
@@ -2234,7 +2286,7 @@ fn parse_template_in(tmpl: &[u8], file_scope: bool) -> Result<Vec<AsmInsn>, Stri
         }
         let mnemonic = match force_vex {
             // Any operand the VEX form cannot take is the encoder's refusal.
-            true if !decor.any() => mnemonic,
+            true if decor == super::simd::Decor::default() => mnemonic,
             true => {
                 return Err(format!(
                     "inline asm: `{{vex}} {mnem_tok}` takes no EVEX decorator"
@@ -2254,38 +2306,49 @@ fn parse_template_in(tmpl: &[u8], file_scope: bool) -> Result<Vec<AsmInsn>, Stri
             sym_exprs,
             label_def: None,
             layout: None,
+            disp32,
         });
     }
     Ok(insns)
 }
 
-/// The EVEX decorators an instruction's operands spell.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct EvexDecor {
-    /// Opmask register 1..8 from `{%kN}` (0 = none).
-    mask: u8,
-    /// `{z}` zeroing.
-    zeroing: bool,
-    /// `{1toN}` element count (0 = none).
-    bcast: u8,
-}
-
-impl EvexDecor {
-    fn any(self) -> bool {
-        self != EvexDecor::default()
-    }
+/// The rounding control a stand-alone `{...}` operand names.
+fn rounding_control(group: &str) -> Option<super::simd::Rc> {
+    use super::simd::Rc;
+    Some(match group {
+        "rn-sae" => Rc::Round(0),
+        "rd-sae" => Rc::Round(1),
+        "ru-sae" => Rc::Round(2),
+        "rz-sae" => Rc::Round(3),
+        "sae" => Rc::Sae,
+        _ => return None,
+    })
 }
 
 /// Strip the `{...}` decorator groups from an operand token, recording them in
-/// `decor`. A group standing alone is a rounding-mode or SAE control, which
-/// this encoder does not implement.
-fn strip_evex_decorators<'a>(op: &'a str, decor: &mut EvexDecor) -> Result<&'a str, String> {
+/// `decor`. A rounding control stands alone as an operand of its own, which
+/// leaves the token empty.
+fn strip_evex_decorators<'a>(
+    op: &'a str,
+    decor: &mut super::simd::Decor,
+) -> Result<&'a str, String> {
     let mut tok = op.trim_end();
     while let Some(body) = tok.strip_suffix('}') {
         let Some(at) = body.rfind('{') else {
             return Err(format!("inline asm: unbalanced `{{` in operand `{op}`"));
         };
         let (head, group) = (body[..at].trim_end(), &body[at + 1..]);
+        if let Some(rc) = rounding_control(group) {
+            if !head.is_empty() {
+                return Err(format!(
+                    "inline asm: `{{{group}}}` is an operand of its own, not a decorator"
+                ));
+            }
+            if decor.rc.replace(rc).is_some() {
+                return Err(String::from("inline asm: more than one rounding control"));
+            }
+            return Ok(head);
+        }
         match group {
             "z" => decor.zeroing = true,
             // `{%kN}` or, in extended asm, the escaped `{%%kN}`.
@@ -2306,16 +2369,11 @@ fn strip_evex_decorators<'a>(op: &'a str, decor: &mut EvexDecor) -> Result<&'a s
                 decor.bcast = n;
             }
             _ => {
-                return Err(format!(
-                    "inline asm: `{{{group}}}` (EVEX rounding / SAE control) is not supported"
-                ));
+                return Err(format!("inline asm: unknown decorator `{{{group}}}`"));
             }
         }
         if head.is_empty() {
-            return Err(format!(
-                "inline asm: `{{{group}}}` decorates no operand; EVEX rounding / SAE controls \
-                 are not supported"
-            ));
+            return Err(format!("inline asm: `{{{group}}}` decorates no operand"));
         }
         tok = head;
     }
@@ -2331,7 +2389,7 @@ fn resolve_evex(
     mnemonic: Mnemonic,
     name: &str,
     operands: &[AsmOpnd],
-    decor: EvexDecor,
+    d: super::simd::Decor,
 ) -> Result<Mnemonic, String> {
     // An opmask operand of a vector instruction (a compare or test
     // destination, a mask <-> vector move) has only an EVEX form; the `k*`
@@ -2350,6 +2408,7 @@ fn resolve_evex(
                 | AsmOpnd::AbsMem { .. }
                 | AsmOpnd::IndexMem { .. }
                 | AsmOpnd::SymMem { .. }
+                | AsmOpnd::Vsib { .. }
         )
     };
     // Operands no VEX or legacy form takes, which AVX-512 added: a memory
@@ -2370,11 +2429,6 @@ fn resolve_evex(
         }
         _ => false,
     };
-    let d = super::simd::Decor {
-        mask: decor.mask,
-        zeroing: decor.zeroing,
-        bcast: decor.bcast,
-    };
     match mnemonic {
         // A name only AVX-512 has; the catalog picks its row from the operands.
         Mnemonic::Avx512 { name, width, .. } => Ok(Mnemonic::Avx512 {
@@ -2382,7 +2436,7 @@ fn resolve_evex(
             decor: d,
             width,
         }),
-        _ if evex_reg || evex_only_operand || decor.any() => {
+        _ if evex_reg || evex_only_operand || d != super::simd::Decor::default() => {
             let (name, width) = super::simd::evex_mnemonic(name).ok_or_else(|| {
                 format!("inline asm: `{name}` has no EVEX (AVX-512) form these operands can take")
             })?;
@@ -2550,9 +2604,33 @@ impl MemRm {
         self.base.is_some_and(|b| b >= 8)
     }
 
-    /// REX.X, set by a high index register.
+    /// The addressing of a VSIB operand whose index is one of the `count`
+    /// registers from `bank`.
+    pub(super) fn vsib(c: &Concrete, bank: u8, count: u8) -> Option<MemRm> {
+        match *c {
+            Concrete::Vsib {
+                base,
+                index,
+                scale,
+                disp,
+            } if (bank..bank + count).contains(&index) => Some(MemRm {
+                base: Some(base),
+                index: Some((index - bank, scale)),
+                disp,
+                riprel: false,
+            }),
+            _ => None,
+        }
+    }
+
+    /// REX.X, set by bit 3 of the index register.
     pub(super) fn rex_x(self) -> bool {
-        self.index.is_some_and(|(i, _)| i >= 8)
+        self.index.is_some_and(|(i, _)| i & 8 != 0)
+    }
+
+    /// Bit 4 of a VSIB index register, which EVEX.V' carries.
+    pub(super) fn index_hi(self) -> bool {
+        self.index.is_some_and(|(i, _)| i & 16 != 0)
     }
 
     /// Emit the ModR/M (plus SIB / displacement) with ModRM.reg = `reg` at
@@ -2735,15 +2813,15 @@ pub(crate) fn to_table(
         // An operand selects the multi-byte NOP, 0F 1F /0.
         M::Nop => match ops {
             [] => Vec::new(),
-            [rm] => alloc::vec![cvt(rm)],
+            [rm] => alloc::vec![cvt(rm)?],
             _ => return None,
         },
         M::Bswap | M::Inc | M::Dec | M::Int => match ops {
-            [rm] => alloc::vec![cvt(rm)],
+            [rm] => alloc::vec![cvt(rm)?],
             _ => return None,
         },
         M::Shl | M::Shr | M::Sar => match ops {
-            [dst] => alloc::vec![cvt(dst), Opnd::Imm(1)],
+            [dst] => alloc::vec![cvt(dst)?, Opnd::Imm(1)],
             [count, dst] => {
                 let c = match *count {
                     Concrete::Imm(v) => Opnd::Imm(v),
@@ -2751,13 +2829,13 @@ pub(crate) fn to_table(
                     Concrete::Reg { reg: 1, .. } => Opnd::Reg { num: 1, width: 1 },
                     _ => return None,
                 };
-                alloc::vec![cvt(dst), c]
+                alloc::vec![cvt(dst)?, c]
             }
             _ => return None,
         },
         // ALU / mov / xadd / cmpxchg: AT&T `op src, dst` -> Intel `op dst, src`.
         _ => match ops {
-            [src, dst] => alloc::vec![cvt(dst), cvt(src)],
+            [src, dst] => alloc::vec![cvt(dst)?, cvt(src)?],
             _ => return None,
         },
     };
@@ -2789,8 +2867,8 @@ fn to_table_generic(
     );
     let tops = match ops {
         [] => Vec::new(),
-        [rm] if shift_like => alloc::vec![table_opnd(rm), Opnd::Imm(1)],
-        [rm] => alloc::vec![table_opnd(rm)],
+        [rm] if shift_like => alloc::vec![table_opnd(rm)?, Opnd::Imm(1)],
+        [rm] => alloc::vec![table_opnd(rm)?],
         [count, dst] if shift_like => {
             let c = match *count {
                 Concrete::Imm(v) => Opnd::Imm(v),
@@ -2798,29 +2876,30 @@ fn to_table_generic(
                 Concrete::Reg { reg: 1, .. } => Opnd::Reg { num: 1, width: 1 },
                 _ => return None,
             };
-            alloc::vec![table_opnd(dst), c]
+            alloc::vec![table_opnd(dst)?, c]
         }
         // `imul $imm, %reg` is the three-operand form with the destination
         // repeated as the source; only the two-operand spelling reaches here,
         // since the catalog has no immediate row of arity two.
         [Concrete::Imm(v), dst] if name == "imul" => {
-            alloc::vec![table_opnd(dst), table_opnd(dst), Opnd::Imm(*v)]
+            alloc::vec![table_opnd(dst)?, table_opnd(dst)?, Opnd::Imm(*v)]
         }
         // AT&T syntax keeps a pair of immediates (`enter`) and `bound`'s
         // operands in Intel order.
-        [a @ Concrete::Imm(_), b @ Concrete::Imm(_)] => alloc::vec![table_opnd(a), table_opnd(b)],
-        [a, b] if name == "bound" => alloc::vec![table_opnd(a), table_opnd(b)],
-        [src, dst] => alloc::vec![table_opnd(dst), table_opnd(src)],
-        [src, rm, dst] => alloc::vec![table_opnd(dst), table_opnd(rm), table_opnd(src)],
+        [a @ Concrete::Imm(_), b @ Concrete::Imm(_)] => alloc::vec![table_opnd(a)?, table_opnd(b)?],
+        [a, b] if name == "bound" => alloc::vec![table_opnd(a)?, table_opnd(b)?],
+        [src, dst] => alloc::vec![table_opnd(dst)?, table_opnd(src)?],
+        [src, rm, dst] => alloc::vec![table_opnd(dst)?, table_opnd(rm)?, table_opnd(src)?],
         _ => return None,
     };
     Some((name, suffix.map(|s| s.bytes()), tops))
 }
 
-/// Convert a resolved operand to the table encoder's operand form.
-fn table_opnd(c: &Concrete) -> super::table::Opnd {
+/// Convert a resolved operand to the table encoder's operand form; `None` for
+/// the moffs address, which no catalog form takes.
+fn table_opnd(c: &Concrete) -> Option<super::table::Opnd> {
     use super::table::Opnd;
-    match *c {
+    Some(match *c {
         Concrete::Reg { reg, size } => Opnd::Reg {
             num: reg,
             width: size.bytes(),
@@ -2859,7 +2938,8 @@ fn table_opnd(c: &Concrete) -> super::table::Opnd {
             width: size.bytes(),
         },
         Concrete::Imm(v) => Opnd::Imm(v),
-    }
+        Concrete::Moffs { .. } | Concrete::Vsib { .. } => return None,
+    })
 }
 
 /// Bytes an encoding places after its immediate field. x86 puts the immediate
@@ -2942,6 +3022,7 @@ pub(crate) fn addr_size(insn: &AsmInsn, mode: super::table::Mode) -> u8 {
                 of(base).or_else(|| index.and_then(of))
             }
             AsmOpnd::IndexMem { index, .. } => of(index),
+            AsmOpnd::Vsib { base, .. } => of(base),
             _ => None,
         })
         .unwrap_or_else(|| mode.addrsize())
@@ -2968,11 +3049,39 @@ pub(crate) fn encode(
     )
 }
 
+/// A literal absolute address as `mnemonic` addresses it in `mode`. Long mode
+/// takes the 64-bit moffs operand for `movabs` and for an address a
+/// sign-extended disp32 cannot hold, as GNU as selects; elsewhere the address
+/// is a ModRM displacement, outside long mode the address truncated to 32 bits.
+pub(crate) fn abs_operand(
+    mode: super::table::Mode,
+    mnemonic: Mnemonic,
+    disp: i64,
+    size: AsmRegSize,
+) -> Result<Concrete, String> {
+    if mode == super::table::Mode::Bits64 {
+        return Ok(match i32::try_from(disp) {
+            Ok(disp) if mnemonic != Mnemonic::Table("movabs") => Concrete::AbsMem { disp, size },
+            _ => Concrete::Moffs { addr: disp, size },
+        });
+    }
+    let field = u32::try_from(disp).or_else(|_| i32::try_from(disp).map(|v| v as u32));
+    match field {
+        Ok(v) => Ok(Concrete::AbsMem {
+            disp: v as i32,
+            size,
+        }),
+        Err(_) => Err(format!(
+            "inline asm: absolute address {disp:#x} is wider than 32 bits"
+        )),
+    }
+}
+
 /// `mov` between the accumulator and an absolute address: the `A0`..`A3`
-/// moffs forms, one byte shorter than the ModRM ones, selected outside long
-/// mode. In long mode the moffs address is 64 bits, a
-/// width only the `movabs` spelling reaches, so a plain `mov` there keeps the
-/// ModRM form. Returns whether the instruction was encoded.
+/// moffs forms. Outside long mode they are one byte shorter than the ModRM
+/// forms and are taken for a plain `mov`; in long mode the address is 64 bits
+/// and [`abs_operand`] has already chosen them. Returns whether the
+/// instruction was encoded.
 fn mov_moffs(
     code: &mut Vec<u8>,
     mode: super::table::Mode,
@@ -2981,7 +3090,8 @@ fn mov_moffs(
     suffix: Option<AsmRegSize>,
     ops: &[Concrete],
 ) -> bool {
-    if mode == super::table::Mode::Bits64 || !matches!(mnemonic, Mnemonic::Mov) {
+    let long = mode == super::table::Mode::Bits64;
+    if !matches!(mnemonic, Mnemonic::Mov | Mnemonic::Table("movabs")) {
         return false;
     }
     let acc = |c: &Concrete| match *c {
@@ -2989,7 +3099,8 @@ fn mov_moffs(
         _ => None,
     };
     let abs = |c: &Concrete| match *c {
-        Concrete::AbsMem { disp, size } => Some((disp, size)),
+        Concrete::AbsMem { disp, size } if !long => Some((i64::from(disp as u32), size)),
+        Concrete::Moffs { addr, size } if long => Some((addr, size)),
         _ => None,
     };
     let (store, (disp, msize), rsize) = match ops {
@@ -3000,9 +3111,10 @@ fn mov_moffs(
         },
         _ => return false,
     };
-    // The accumulator and the memory operand must agree on the width, and it
-    // must be one the mode encodes without REX.
-    if msize != rsize || suffix.is_some_and(|s| s != rsize) || rsize == AsmRegSize::Quad {
+    // The accumulator and the memory operand must agree on the width; a
+    // quadword needs REX.W, which only long mode has.
+    if msize != rsize || suffix.is_some_and(|s| s != rsize) || (rsize == AsmRegSize::Quad && !long)
+    {
         return false;
     }
     let byte = rsize == AsmRegSize::Byte;
@@ -3012,13 +3124,16 @@ fn mov_moffs(
     if addr != mode.addrsize() {
         code.push(0x67);
     }
+    if rsize == AsmRegSize::Quad {
+        code.push(0x48);
+    }
     code.push(match (byte, store) {
         (true, false) => 0xA0,
         (false, false) => 0xA1,
         (true, true) => 0xA2,
         (false, true) => 0xA3,
     });
-    code.extend_from_slice(&(disp as u32).to_le_bytes()[..addr as usize]);
+    code.extend_from_slice(&disp.to_le_bytes()[..addr as usize]);
     true
 }
 
@@ -3035,6 +3150,12 @@ pub(crate) fn encode_in(
     if mov_moffs(code, mode, addr, mnemonic, suffix, ops) {
         return Ok(());
     }
+    if ops.iter().any(|o| matches!(o, Concrete::Moffs { .. })) {
+        return Err(String::from(
+            "inline asm: a 64-bit absolute address is an operand only of `mov` and `movabs` \
+             with the accumulator",
+        ));
+    }
     // An AT&T extending move: the spelled source width lands on the r/m
     // operand (AT&T first), then the catalog encodes the Intel form.
     if let Mnemonic::ExtMov { name, src } = mnemonic {
@@ -3046,7 +3167,10 @@ pub(crate) fn encode_in(
                 | Concrete::AbsMem { size, .. }
                 | Concrete::IndexMem { size, .. }
                 | Concrete::RipRel { size, .. } => *size = src,
-                Concrete::HighReg(_) | Concrete::Imm(_) => {}
+                Concrete::HighReg(_)
+                | Concrete::Imm(_)
+                | Concrete::Moffs { .. }
+                | Concrete::Vsib { .. } => {}
             }
         }
         return encode_in(code, mode, addr, Mnemonic::Table(name), suffix, &ops);
@@ -3106,6 +3230,53 @@ pub(crate) fn encode_in(
     Ok(())
 }
 
+/// Encode x87 `op` at `width` on `ops`, in AT&T order.
+pub(crate) fn encode_x87(
+    code: &mut Vec<u8>,
+    mode: super::table::Mode,
+    addr: u8,
+    op: &super::x87::X87,
+    width: Option<u8>,
+    ops: &[Concrete],
+) -> Result<(), String> {
+    use super::x87::{Encoding, Operand};
+    let mut operands = Vec::with_capacity(ops.len());
+    for o in ops {
+        operands.push(match *o {
+            Concrete::Reg { reg, .. } if (ST_BASE..ST_BASE + 8).contains(&reg) => {
+                Operand::St(reg - ST_BASE)
+            }
+            Concrete::Reg {
+                reg: 0,
+                size: AsmRegSize::Word,
+            } => Operand::Ax,
+            _ if MemRm::of(o).is_some() => Operand::Memory,
+            _ => {
+                return Err(format!(
+                    "inline asm: `{}` does not take these operands",
+                    op.name
+                ));
+            }
+        });
+    }
+    match super::x87::encode(op, width, &operands)? {
+        Encoding::Bytes(bytes) => code.extend_from_slice(&bytes),
+        Encoding::Memory(opcode, reg) => {
+            let mr = ops.iter().find_map(MemRm::of).expect("a memory operand");
+            // A `wait` ahead of the opcode is an instruction of its
+            // own; REX belongs to the opcode.
+            let (wait, opcode) = opcode.split_at(opcode.len() - 1);
+            code.extend_from_slice(wait);
+            if mr.rex_x() || mr.rex_b() {
+                code.push(rex(false, false, mr.rex_x(), mr.rex_b()));
+            }
+            code.push(opcode[0]);
+            mr.emit(code, mode, addr, reg)?;
+        }
+    }
+    Ok(())
+}
+
 /// The forms the catalog does not carry: the double-precision shifts, the
 /// port I/O and privileged prefix forms, the MMX and control / debug / segment
 /// register moves, and the interrupt / stack ops.
@@ -3156,44 +3327,7 @@ fn encode_bespoke(
         Mnemonic::Crc32 => Err(String::from(
             "inline asm: `crc32` not routed through the catalog",
         )),
-        Mnemonic::X87 { op, width } => {
-            use super::x87::{Encoding, Operand};
-            let mut operands = Vec::with_capacity(ops.len());
-            for o in ops {
-                operands.push(match *o {
-                    Concrete::Reg { reg, .. } if (ST_BASE..ST_BASE + 8).contains(&reg) => {
-                        Operand::St(reg - ST_BASE)
-                    }
-                    Concrete::Reg {
-                        reg: 0,
-                        size: AsmRegSize::Word,
-                    } => Operand::Ax,
-                    _ if MemRm::of(o).is_some() => Operand::Memory,
-                    _ => {
-                        return Err(format!(
-                            "inline asm: `{}` does not take these operands",
-                            op.name
-                        ));
-                    }
-                });
-            }
-            match super::x87::encode(op, width, &operands)? {
-                Encoding::Bytes(bytes) => code.extend_from_slice(&bytes),
-                Encoding::Memory(opcode, reg) => {
-                    let mr = ops.iter().find_map(MemRm::of).expect("a memory operand");
-                    // A `wait` ahead of the opcode is an instruction of its
-                    // own; REX belongs to the opcode.
-                    let (wait, opcode) = opcode.split_at(opcode.len() - 1);
-                    code.extend_from_slice(wait);
-                    if mr.rex_x() || mr.rex_b() {
-                        code.push(rex(false, false, mr.rex_x(), mr.rex_b()));
-                    }
-                    code.push(opcode[0]);
-                    mr.emit(code, mode, addr, reg)?;
-                }
-            }
-            Ok(())
-        }
+        Mnemonic::X87 { op, width } => encode_x87(code, mode, addr, op, width, ops),
         Mnemonic::StringOp { opcode, opw, quad } => {
             // The size letter fixes the operand width; unsuffixed, the
             // accumulator operand does, else `l`.
@@ -3387,7 +3521,8 @@ fn encode_bespoke(
                 Some(&Concrete::Imm(v)) if !(0..=0xFF).contains(&v) => {
                     return Err(format!("inline asm: I/O port {v:#x} is not a byte"));
                 }
-                Some(p) => table_opnd(p),
+                Some(p) => table_opnd(p)
+                    .ok_or_else(|| String::from("inline asm: the port is not a byte or %dx"))?,
                 None => return Err(String::from("inline asm: port I/O needs a port")),
             };
             let acc = match (acc, suffix) {
@@ -3396,7 +3531,8 @@ fn encode_bespoke(
                         "inline asm: the size suffix disagrees with the accumulator",
                     ));
                 }
-                (Some(a), _) => table_opnd(a),
+                (Some(a), _) => table_opnd(a)
+                    .ok_or_else(|| String::from("inline asm: port I/O needs an accumulator"))?,
                 (None, Some(s)) => Opnd::Reg {
                     num: 0,
                     width: s.bytes(),
@@ -3639,6 +3775,8 @@ fn as_reg(op: Concrete) -> Result<(u8, AsmRegSize), String> {
         )),
         Concrete::Mem { .. }
         | Concrete::AbsMem { .. }
+        | Concrete::Moffs { .. }
+        | Concrete::Vsib { .. }
         | Concrete::RipRel { .. }
         | Concrete::IndexMem { .. } => Err(String::from("inline asm: unexpected memory operand")),
         Concrete::Imm(_) => Err(String::from("inline asm: register operand expected")),
@@ -3710,27 +3848,26 @@ mod tests {
                 .operands
                 .iter()
                 .map(|o| match *o {
-                    AsmOpnd::Reg { reg, size } => Concrete::Reg { reg, size },
-                    AsmOpnd::Imm(v) => Concrete::Imm(v),
+                    AsmOpnd::Reg { reg, size } => Ok(Concrete::Reg { reg, size }),
+                    AsmOpnd::Imm(v) => Ok(Concrete::Imm(v)),
                     AsmOpnd::Mem {
                         base,
                         index,
                         scale,
                         disp,
-                    } => Concrete::Mem {
+                    } => Ok(Concrete::Mem {
                         base: reg_of(base),
                         index: index.map(reg_of),
                         scale,
                         disp,
                         size: mem_size.unwrap_or(default_size),
-                    },
-                    AsmOpnd::AbsMem { disp, .. } => Concrete::AbsMem {
-                        disp,
-                        size: mem_size.unwrap_or(default_size),
-                    },
+                    }),
+                    AsmOpnd::AbsMem { disp, .. } => {
+                        abs_operand(mode, insn.mnemonic, disp, mem_size.unwrap_or(default_size))
+                    }
                     other => panic!("unexpected operand {other:?}"),
                 })
-                .collect();
+                .collect::<Result<_, _>>()?;
             let at = out.len();
             if let Some(seg) = insn.seg {
                 out.push(seg);
@@ -5198,9 +5335,9 @@ mod tests {
         }
     }
 
-    /// The narrowing converts take their source's width as VEX.L: a
-    /// register's own, a memory operand's from the AT&T `x` / `y` suffix,
-    /// which an unsuffixed memory source lacks.
+    /// The narrowing converts take their source's width as VEX.L or
+    /// EVEX.L'L: a register's own, a memory operand's from the AT&T `x` /
+    /// `y` / `z` suffix, which an unsuffixed memory source lacks.
     #[test]
     fn narrowing_converts_take_the_sources_width() {
         #[rustfmt::skip]
@@ -5216,6 +5353,12 @@ mod tests {
             (b"vcvtpd2dq %%ymm2, %%xmm1", &[0xC5, 0xFF, 0xE6, 0xCA]),
             (b"vcvtpd2dqy 16(%%r9,%%r10,4), %%xmm11", &[0xC4, 0x01, 0x7F, 0xE6, 0x5C, 0x91, 0x10]),
             (b"vcvttpd2dq %%ymm12, %%xmm9", &[0xC4, 0x41, 0x7D, 0xE6, 0xCC]),
+            (b"vcvtqq2psx (%%rax), %%xmm0", &[0x62, 0xF1, 0xFC, 0x08, 0x5B, 0x00]),
+            (b"vcvtqq2psy (%%rax), %%xmm0", &[0x62, 0xF1, 0xFC, 0x28, 0x5B, 0x00]),
+            (b"vcvtpd2udqx (%%rax), %%xmm0", &[0x62, 0xF1, 0xFC, 0x08, 0x79, 0x00]),
+            (b"vcvtuqq2psy (%%rax), %%xmm0", &[0x62, 0xF1, 0xFF, 0x28, 0x7A, 0x00]),
+            (b"vcvtpd2phz (%%rax), %%xmm0", &[0x62, 0xF5, 0xFD, 0x48, 0x5A, 0x00]),
+            (b"vcvtneps2bf16x (%%rax), %%xmm0", &[0x62, 0xF2, 0x7E, 0x08, 0x72, 0x00]),
         ];
         for (tmpl, want) in cases {
             assert_eq!(
@@ -5228,6 +5371,7 @@ mod tests {
         let bits64 = super::super::table::Mode::Bits64;
         for (tmpl, why) in [
             (&b"vcvtpd2ps (%%rax), %%xmm0"[..], "needs its vector length"),
+            (b"vcvtqq2ps (%%rax), %%xmm0", "needs its vector length"),
             (b"vcvtpd2psx %%ymm1, %%xmm0", "`vcvtpd2psx` takes ("),
             (b"vcvtpd2ps %%ymm1, %%ymm0", "`vcvtpd2ps` takes ("),
         ] {

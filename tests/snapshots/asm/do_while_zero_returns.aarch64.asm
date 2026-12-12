@@ -14,8 +14,7 @@ Disassembly of section .text:
                	brk	#0x1
 
 <from_value>:
-               	cmp	w0, #0x0
-               	b.ge	<addr>
+               	tbz	w0, #0x1f, <addr>
                	neg	x0, x0
                	ret
                	add	x0, x0, #0x1

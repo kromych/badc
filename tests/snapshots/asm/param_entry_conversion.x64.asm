@@ -37,34 +37,32 @@ Disassembly of section .text:
                	pushq	%r12
                	pushq	%rbp
                	pushq	%rbx
-               	movsbq	%dil, %rbx
-               	movq	%r9, %rbp
-               	movq	%r8, %r15
-               	movq	%rcx, %r14
-               	movslq	%edx, %r13
-               	movswq	%si, %r12
-               	movq	%rbx, %rdi
+               	movsbq	%dil, %rbp
+               	movq	%r9, %r12
+               	movq	%r8, 0x38(%rsp)
+               	movq	%rcx, %r13
+               	movslq	%edx, %r15
+               	movswq	%si, %r14
+               	movq	%rbp, %rdi
                	callq	<addr>
-               	movq	%rax, 0x38(%rsp)
-               	movq	%r12, %rdi
+               	movq	%rax, %rbx
+               	movq	%r14, %rdi
                	callq	<addr>
-               	movq	0x38(%rsp), %r10
-               	addq	%rax, %r10
-               	movq	%r10, 0x38(%rsp)
-               	movq	%r13, %rdi
+               	addq	%rax, %rbx
+               	movq	%r15, %rdi
                	callq	<addr>
-               	movq	%rax, %r10
-               	movq	0x38(%rsp), %rax
-               	addq	%r10, %rax
-               	shlq	%rax
                	addq	%rbx, %rax
-               	addq	%r12, %rax
-               	addq	%r13, %rax
-               	andq	$0xff, %r14
+               	shlq	%rax
+               	addq	%rbp, %rax
                	addq	%r14, %rax
                	addq	%r15, %rax
-               	andq	$0xffff, %rbp           # imm = 0xFFFF
-               	addq	%rbp, %rax
+               	movq	%r13, %rcx
+               	andq	$0xff, %rcx
+               	addq	%rcx, %rax
+               	addq	0x38(%rsp), %rax
+               	movq	%r12, %r9
+               	andq	$0xffff, %r9            # imm = 0xFFFF
+               	addq	%r9, %rax
                	popq	%rbx
                	popq	%rbp
                	popq	%r12
@@ -97,34 +95,34 @@ Disassembly of section .text:
 
 <permute>:
                	pushq	%rax
+               	pushq	%r15
                	pushq	%r14
-               	pushq	%r13
-               	pushq	%r12
+               	pushq	%rbp
                	pushq	%rbx
                	movslq	%edi, %rbx
-               	movsbq	%dl, %r13
-               	movswq	%si, %r12
-               	movq	%r13, %rdi
-               	movq	%r12, %rdx
+               	movsbq	%dl, %r14
+               	movswq	%si, %rbp
+               	movq	%r14, %rdi
+               	movq	%rbp, %rdx
                	movq	%rbx, %rsi
                	callq	<addr>
-               	movq	%rax, %r14
-               	movq	%r12, %rdi
+               	movq	%rax, %r15
+               	movq	%rbp, %rdi
                	movq	%rbx, %rdx
-               	movq	%r13, %rsi
+               	movq	%r14, %rsi
                	callq	<addr>
                	negq	%rax
-               	addq	%r14, %rax
+               	addq	%r15, %rax
                	popq	%rbx
-               	popq	%r12
-               	popq	%r13
+               	popq	%rbp
                	popq	%r14
+               	popq	%r15
                	popq	%r11
                	retq
 
 <low>:
-               	imulq	%rsi, %rdi
-               	leaq	0x1(%rdi), %rax
+               	imull	%esi, %edi
+               	leal	0x1(%rdi), %eax
                	retq
 
 <main>:

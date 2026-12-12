@@ -212,62 +212,54 @@ Disassembly of section .text:
                	mov	x17, #0x7865            // =30821
                	movk	x17, #0x6170, lsl #16
                	add	x15, x15, x17
-               	stur	w15, [x29, #-0x40]
                	mov	x17, #0x646e            // =25710
                	movk	x17, #0x3320, lsl #16
                	add	x14, x14, x17
-               	stur	w14, [x29, #-0x3c]
+               	stp	w15, w14, [sp, #0x10]
                	mov	x17, #0x2d32            // =11570
                	movk	x17, #0x7962, lsl #16
                	add	x13, x13, x17
-               	stur	w13, [x29, #-0x38]
                	mov	x17, #0x6574            // =25972
                	movk	x17, #0x6b20, lsl #16
                	add	x12, x12, x17
-               	stur	w12, [x29, #-0x34]
+               	stp	w13, w12, [sp, #0x18]
                	mov	x17, #0x100             // =256
                	movk	x17, #0x302, lsl #16
                	add	x11, x11, x17
-               	stur	w11, [x29, #-0x30]
                	mov	x17, #0x504             // =1284
                	movk	x17, #0x706, lsl #16
                	add	x10, x10, x17
-               	stur	w10, [x29, #-0x2c]
+               	stp	w11, w10, [sp, #0x20]
                	mov	x17, #0x908             // =2312
                	movk	x17, #0xb0a, lsl #16
                	add	x9, x9, x17
-               	stur	w9, [x29, #-0x28]
                	mov	x17, #0xd0c             // =3340
                	movk	x17, #0xf0e, lsl #16
                	add	x8, x8, x17
-               	stur	w8, [x29, #-0x24]
+               	stp	w9, w8, [sp, #0x28]
                	mov	x17, #0x1110            // =4368
                	movk	x17, #0x1312, lsl #16
                	add	x7, x7, x17
-               	stur	w7, [x29, #-0x20]
                	mov	x17, #0x1514            // =5396
                	movk	x17, #0x1716, lsl #16
                	add	x6, x6, x17
-               	stur	w6, [x29, #-0x1c]
+               	stp	w7, w6, [sp, #0x30]
                	mov	x17, #0x1918            // =6424
                	movk	x17, #0x1b1a, lsl #16
                	add	x5, x5, x17
-               	stur	w5, [x29, #-0x18]
                	mov	x17, #0x1d1c            // =7452
                	movk	x17, #0x1f1e, lsl #16
                	add	x4, x4, x17
-               	stur	w4, [x29, #-0x14]
+               	stp	w5, w4, [sp, #0x38]
                	add	x3, x3, #0x1
-               	stur	w3, [x29, #-0x10]
                	mov	x17, #0x9000000         // =150994944
                	add	x2, x2, x17
-               	stur	w2, [x29, #-0xc]
+               	stp	w3, w2, [sp, #0x40]
                	mov	x17, #0x4a000000        // =1241513984
                	add	x1, x1, x17
-               	stur	w1, [x29, #-0x8]
-               	stur	w0, [x29, #-0x4]
+               	stp	w1, w0, [sp, #0x48]
                	mov	x0, #0x0                // =0
-               	ldur	w1, [x29, #-0x40]
+               	ldr	w1, [sp, #0x10]
                	mov	x17, #0xf110            // =61712
                	movk	x17, #0xe4e7, lsl #16
                	cmp	w1, w17
@@ -277,91 +269,91 @@ Disassembly of section .text:
                	ldp	x20, x21, [sp], #0x60
                	ret
                	mov	x0, #0x1                // =1
-               	ldur	w1, [x29, #-0x3c]
+               	ldr	w1, [sp, #0x14]
                	mov	x17, #0x3bd1            // =15313
                	movk	x17, #0x1559, lsl #16
                	cmp	w1, w17
                	b.ne	<addr>
                	mov	x0, #0x2                // =2
-               	ldur	w1, [x29, #-0x38]
+               	ldr	w1, [sp, #0x18]
                	mov	x17, #0xf50             // =3920
                	movk	x17, #0x1fdd, lsl #16
                	cmp	w1, w17
                	b.ne	<addr>
                	mov	x0, #0x3                // =3
-               	ldur	w1, [x29, #-0x34]
+               	ldr	w1, [sp, #0x1c]
                	mov	x17, #0x20a3            // =8355
                	movk	x17, #0xc471, lsl #16
                	cmp	w1, w17
                	b.ne	<addr>
                	mov	x0, #0x4                // =4
-               	ldur	w1, [x29, #-0x30]
+               	ldr	w1, [sp, #0x20]
                	mov	x17, #0xd1c7            // =53703
                	movk	x17, #0xc7f4, lsl #16
                	cmp	w1, w17
                	b.ne	<addr>
                	mov	x0, #0x5                // =5
-               	ldur	w1, [x29, #-0x2c]
+               	ldr	w1, [sp, #0x24]
                	mov	x17, #0xc033            // =49203
                	movk	x17, #0x368, lsl #16
                	cmp	w1, w17
                	b.ne	<addr>
                	mov	x0, #0x6                // =6
-               	ldur	w1, [x29, #-0x28]
+               	ldr	w1, [sp, #0x28]
                	mov	x17, #0x2204            // =8708
                	movk	x17, #0x9aaa, lsl #16
                	cmp	w1, w17
                	b.ne	<addr>
                	mov	x0, #0x7                // =7
-               	ldur	w1, [x29, #-0x24]
+               	ldr	w1, [sp, #0x2c]
                	mov	x17, #0xd4c3            // =54467
                	movk	x17, #0x4e6c, lsl #16
                	cmp	w1, w17
                	b.ne	<addr>
                	mov	x0, #0x8                // =8
-               	ldur	w1, [x29, #-0x20]
+               	ldr	w1, [sp, #0x30]
                	mov	x17, #0x82d2            // =33490
                	movk	x17, #0x4664, lsl #16
                	cmp	w1, w17
                	b.ne	<addr>
                	mov	x0, #0x9                // =9
-               	ldur	w1, [x29, #-0x1c]
+               	ldr	w1, [sp, #0x34]
                	mov	x17, #0x9f07            // =40711
                	movk	x17, #0x9aa, lsl #16
                	cmp	w1, w17
                	b.ne	<addr>
                	mov	x0, #0xa                // =10
-               	ldur	w1, [x29, #-0x18]
+               	ldr	w1, [sp, #0x38]
                	mov	x17, #0xc214            // =49684
                	movk	x17, #0x5d7, lsl #16
                	cmp	w1, w17
                	b.ne	<addr>
                	mov	x0, #0xb                // =11
-               	ldur	w1, [x29, #-0x14]
+               	ldr	w1, [sp, #0x3c]
                	mov	x17, #0x8bd9            // =35801
                	movk	x17, #0xa202, lsl #16
                	cmp	w1, w17
                	b.ne	<addr>
                	mov	x0, #0xc                // =12
-               	ldur	w1, [x29, #-0x10]
+               	ldr	w1, [sp, #0x40]
                	mov	x17, #0x12b5            // =4789
                	movk	x17, #0xd19c, lsl #16
                	cmp	w1, w17
                	b.ne	<addr>
                	mov	x0, #0xd                // =13
-               	ldur	w1, [x29, #-0xc]
+               	ldr	w1, [sp, #0x44]
                	mov	x17, #0x16de            // =5854
                	movk	x17, #0xb94e, lsl #16
                	cmp	w1, w17
                	b.ne	<addr>
                	mov	x0, #0xe                // =14
-               	ldur	w1, [x29, #-0x8]
+               	ldr	w1, [sp, #0x48]
                	mov	x17, #0xd0cb            // =53451
                	movk	x17, #0xe883, lsl #16
                	cmp	w1, w17
                	b.ne	<addr>
                	mov	x0, #0xf                // =15
-               	ldur	w1, [x29, #-0x4]
+               	ldr	w1, [sp, #0x4c]
                	mov	x17, #0x50a2            // =20642
                	movk	x17, #0x4e3c, lsl #16
                	cmp	w1, w17

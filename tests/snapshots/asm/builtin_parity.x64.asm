@@ -30,7 +30,7 @@ Disassembly of section .text:
                	movl	$0x1234, 0x8(%rsp)      # imm = 0x1234
                	movl	0x8(%rsp), %eax
                	popcntl	%eax, %eax
-               	andq	$0x1, %rax
+               	andl	$0x1, %eax
                	cmpl	$0x1, %eax
                	je	<addr>
                	movl	$0xb, %eax

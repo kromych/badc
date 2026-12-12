@@ -431,6 +431,92 @@ fn a_displaced_comdat_group_takes_its_relocations_and_constructor_with_it() {
     assert_eq!(size, Some(8), "one constructor entry");
 }
 
+/// A displaced group's sections take no bytes in the image: its code, its
+/// read-only, writable and thread-local data, and its zero fill, while the
+/// sections the unit holds past them keep their contents and alignment.
+#[test]
+fn a_displaced_comdat_groups_bytes_stay_out_of_the_image() {
+    let dir = tempdir("displaced-bytes");
+    let group = |b: u8, zero_fill: usize| {
+        format!(
+            "\t.section .text.f,\"axG\",@progbits,f,comdat\n\
+             \t.globl f\nf:\tmovl ${:#x}, %eax\n\tret\n\
+             \t.section .rodata.f,\"aG\",@progbits,f,comdat\n\t.quad {:#x}\n\
+             \t.section .data.f,\"awG\",@progbits,f,comdat\n\t.quad {:#x}\n\
+             \t.section .tdata.f,\"awTG\",@progbits,f,comdat\n\t.long {:#x}\n\
+             \t.section .tbss.f,\"awTG\",@nobits,f,comdat\n\t.zero {zero_fill}\n",
+            u32::from_ne_bytes([b; 4]),
+            u64::from_ne_bytes([b + 1; 8]),
+            u64::from_ne_bytes([b + 2; 8]),
+            u32::from_ne_bytes([b + 3; 4]),
+        )
+    };
+    let kept = group(0x11, 8)
+        + "\t.text\n\t.globl main\nmain:\tcall f\n\tcmpl $0x11111111, %eax\n\tjne 1f\n\
+           \tcall h\n\tcmpl $0x66666666, %eax\n\tjne 1f\n\
+           \tmovabsq $0x7777777777777777, %rcx\n\tcmpq k(%rip), %rcx\n\tjne 1f\n\
+           \tmovabsq $0x7878787878787878, %rcx\n\tcmpq m(%rip), %rcx\n\tjne 1f\n\
+           \tcmpl $5, %fs:w@tpoff\n\tjne 1f\n\
+           \tmovl $3, %fs:z@tpoff\n\tcmpl $3, %fs:z@tpoff\n\tjne 1f\n\
+           \txorl %eax, %eax\n\tret\n1:\tmovl $1, %eax\n\tret\n";
+    let lost = "\t.text\n\t.globl g\ng:\tret\n".to_string()
+        + &group(0x22, 64)
+        + "\t.section .text.h,\"ax\",@progbits\n\t.p2align 4\n\t.globl h\n\
+           h:\tmovl $0x66666666, %eax\n\tret\n\
+           \t.section .rodata.k,\"a\",@progbits\n\t.p2align 3\n\t.globl k\n\
+           k:\t.quad 0x7777777777777777\n\
+           \t.section .data.m,\"aw\",@progbits\n\t.p2align 3\n\t.globl m\n\
+           m:\t.quad 0x7878787878787878\n\
+           \t.section .tdata.w,\"awT\",@progbits\n\t.p2align 2\n\t.globl w\nw:\t.long 5\n\
+           \t.section .tbss.z,\"awT\",@nobits\n\t.p2align 2\n\t.globl z\nz:\t.zero 4\n";
+    let mut objects = Vec::new();
+    for (name, text) in [("kept.s", kept), ("lost.s", lost)] {
+        let src = write_source(&dir, name, &text);
+        let obj = src.with_extension("o");
+        run(
+            Command::new(badc())
+                .args(["-q", "--target=linux-x64", "-c"])
+                .arg(&src)
+                .arg("-o")
+                .arg(&obj),
+            "assemble a unit",
+        );
+        objects.push(obj);
+    }
+    let image = dir.join("prog");
+    run(
+        Command::new(badc())
+            .args(["-q", "--target=linux-x64"])
+            .args(&objects)
+            .arg("-o")
+            .arg(&image),
+        "link the kept and the displaced group",
+    );
+    let bytes = std::fs::read(&image).expect("read the image");
+    let holds = |b: u8, n: usize| bytes.windows(n).any(|w| w.iter().all(|&x| x == b));
+    for b in [0x11, 0x12, 0x13, 0x14] {
+        assert!(holds(b, 4), "the kept group's {b:#x} bytes");
+    }
+    for b in [0x22, 0x23, 0x24, 0x25] {
+        assert!(!holds(b, 4), "the displaced group's {b:#x} bytes");
+    }
+    let rd = |o: usize, n: usize| {
+        (bytes[o..o + n].iter().rev()).fold(0u64, |v, &b| v << 8 | u64::from(b)) as usize
+    };
+    let tls = (0..rd(0x38, 2))
+        .map(|i| rd(0x20, 8) + i * rd(0x36, 2))
+        .find(|&ph| rd(ph, 4) == 7)
+        .expect("a PT_TLS segment");
+    assert!(
+        rd(tls + 0x28, 8) < 64,
+        "the displaced zero fill takes no room"
+    );
+    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        let out = Command::new(&image).output().expect("run the image");
+        assert_eq!(out.status.code(), Some(0));
+    }
+}
+
 /// A header's `selectany` object and, on Windows, its inline function with a
 /// non-`inline` prototype (C99 6.7.4p7) link to one definition from two units;
 /// elsewhere the link reports the function twice defined.
@@ -7156,6 +7242,8 @@ fn a_pe_link_that_supplies_the_ucrt_starts_through_it() {
         "__p___argc",
         "__p___argv",
         "__p___wargv",
+        "__p__environ",
+        "__p__wenviron",
     ];
     for (target, machine) in [("windows-x64", 0x8664), ("windows-arm64", 0xaa64)] {
         let dir = tempdir(&format!("pe-ucrt-startup-{target}"));
@@ -7173,9 +7261,9 @@ fn a_pe_link_that_supplies_the_ucrt_starts_through_it() {
         let members: Vec<(u16, &str, Option<u16>)> =
             names.iter().map(|&n| (machine, n, None)).collect();
         std::fs::write(dir.join("ucrt.lib"), short_import_library(UCRT, &members)).unwrap();
-        for (src, width, wanted) in [
-            ("narrow.c", "narrow", "_crt_atexit"),
-            ("wide.c", "wide", "_configure_wide_argv"),
+        for (src, width, wanted, environ) in [
+            ("narrow.c", "narrow", "_crt_atexit", "__p__environ"),
+            ("wide.c", "wide", "_configure_wide_argv", "__p__wenviron"),
         ] {
             run(
                 Command::new(badc())
@@ -7185,7 +7273,7 @@ fn a_pe_link_that_supplies_the_ucrt_starts_through_it() {
                 &format!("{target} {src}"),
             );
             let imports = pe_imports(&std::fs::read(dir.join("a.exe")).expect("read image"));
-            for name in ["exit", "_set_app_type", wanted] {
+            for name in ["exit", "_set_app_type", wanted, environ] {
                 assert!(
                     imports.contains(&(UCRT.into(), name.into())),
                     "{target} {src}: {imports:?}"
@@ -11842,6 +11930,57 @@ int main(void) {\n\
     if ((u128)sr != W(0xffffffffffffffffULL, 0x4b17e4b17e49e548ULL)) return 7;\n\
     return 0;\n\
 }\n";
+
+// A program calling the half-precision conversions of libgcc and
+// compiler-rt through prototypes that carry a `_Float16` in the low bits of
+// a `float`, the register gcc and clang pass it in on x86-64.
+const HALF_CONVERSION_SRC: &str = "\
+typedef unsigned int u32;\n\
+extern float __extendhfsf2(float);\n\
+extern double __extendhfdf2(float);\n\
+extern float __truncsfhf2(float);\n\
+extern float __truncdfhf2(double);\n\
+static float half(u32 bits) { union { u32 u; float f; } v = {bits}; return v.f; }\n\
+static u32 bits(float f) { union { float f; u32 u; } v = {f}; return v.u & 0xffff; }\n\
+int main(void) {\n\
+    if (__extendhfsf2(half(0x3e00)) != 1.5f) return 1;\n\
+    if (__extendhfsf2(half(0x0001)) != 0x1p-24f) return 2;\n\
+    if (__extendhfdf2(half(0xfbff)) != -65504.0) return 3;\n\
+    if (bits(__truncsfhf2(1.5f)) != 0x3e00) return 4;\n\
+    if (bits(__truncsfhf2(65520.0f)) != 0x7c00) return 5;\n\
+    if (bits(__truncsfhf2(0x1p-25f)) != 0) return 6;\n\
+    if (bits(__truncsfhf2(0x1.8p-25f)) != 1) return 7;\n\
+    if (bits(__truncdfhf2(1.0 + 0x1p-11 + 0x1p-40)) != 0x3c01) return 8;\n\
+    if (bits(__truncdfhf2(-0.0)) != 0x8000) return 9;\n\
+    if ((bits(__truncsfhf2(__extendhfsf2(half(0x7d01)))) & 0x7e00) != 0x7e00) return 10;\n\
+    return 0;\n\
+}\n";
+
+/// The embedded compiler runtime supplies them for x86-64 on demand: under
+/// the VM for both x86-64 targets on every host, natively on an x86-64 one.
+#[test]
+fn half_precision_conversions_resolve_on_demand() {
+    let dir = tempdir("half-conversions");
+    let src = write_source(&dir, "m.c", HALF_CONVERSION_SRC);
+    for target in ["linux-x64", "windows-x64"] {
+        let mut cmd = Command::new(badc());
+        cmd.arg(format!("--target={target}"))
+            .arg("--interp")
+            .arg(&src);
+        run(cmd.current_dir(&dir), "run the half-precision conversions");
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        let exe = dir.join(format!("m{}", std::env::consts::EXE_SUFFIX));
+        let mut cmd = Command::new(badc());
+        cmd.arg("-o").arg(&exe).arg(&src);
+        run(cmd.current_dir(&dir), "link the half-precision conversions");
+        run(
+            &mut Command::new(&exe),
+            "run the half-precision conversions",
+        );
+    }
+}
 
 // A program calling libgcc's __int128 shift, multiply, negate, compare and
 // bit-count helpers through their prototypes, as a gcc object does. The
@@ -20379,6 +20518,47 @@ int main(void) {
     }
 }
 
+/// A C reference to an Objective-C class through an asm label links
+/// against the SDK's libobjc: TAPI lists the class under `objc-classes`,
+/// and the image exports `_OBJC_CLASS_$_` and `_OBJC_METACLASS_$_` names.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn an_objc_class_named_in_a_tbd_resolves_a_c_reference() {
+    let test = "an_objc_class_named_in_a_tbd_resolves_a_c_reference";
+    let sdk = Command::new("xcrun").arg("--show-sdk-path").output();
+    let Some(sdk) = sdk.ok().filter(|o| o.status.success()) else {
+        eprintln!("skipping {test}: no SDK");
+        return;
+    };
+    let sdk = String::from_utf8_lossy(&sdk.stdout).trim().to_string();
+    let dir = tempdir(test);
+    write_source(
+        &dir,
+        "cls.c",
+        r#"extern char cls __asm__("_OBJC_CLASS_$_NSObject");
+extern char meta __asm__("_OBJC_METACLASS_$_NSObject");
+void *objc_getClass(const char *);
+void *object_getClass(void *);
+int main(void) {
+    void *c = objc_getClass("NSObject");
+    return c == (void *)&cls && object_getClass(c) == (void *)&meta ? 0 : 1;
+}
+"#,
+    );
+    run(
+        Command::new(badc())
+            .args(["-q", "cls.c"])
+            .arg(format!("-L{sdk}/usr/lib"))
+            .args(["-lobjc", "-o", "cls"])
+            .current_dir(&dir),
+        "link the image",
+    );
+    let out = Command::new(dir.join("cls"))
+        .output()
+        .expect("run the image");
+    assert!(out.status.success(), "{out:?}");
+}
+
 /// A C++ exception thrown in clang++-built code runs a cleanup and lands
 /// in a catch-all of a badc-linked image: the personality routine and
 /// the LSDA reach `__unwind_info`, the routine through its import's slot.
@@ -25648,4 +25828,187 @@ fn a_script_link_pulls_members_for_strong_and_command_line_references_only() {
             "{kind}: -u u"
         );
     }
+}
+
+/// A shared library's constructors run when the loader maps it, before
+/// `dlopen` returns: the ELF loader runs its `DT_INIT_ARRAY`, and dyld the
+/// functions a Mach-O image names in `__init_offsets`.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_shared_library_runs_its_constructors_when_it_is_loaded() {
+    let dir = tempdir("shared-library-constructors");
+    write_source(
+        &dir,
+        "lib.c",
+        "static int value;\n\
+         __attribute__((constructor)) static void init(void) { value += 40; }\n\
+         __attribute__((constructor)) static void more(void) { value += 2; }\n\
+         int lib_value(void) { return value; }\n",
+    );
+    write_source(
+        &dir,
+        "main.c",
+        "#include <dlfcn.h>\n\
+         int main(int argc, char **argv) {\n\
+         \x20   void *h = argc > 1 ? dlopen(argv[1], RTLD_NOW) : 0;\n\
+         \x20   int (*f)(void) = h ? (int (*)(void))dlsym(h, \"lib_value\") : 0;\n\
+         \x20   return f ? f() : 1;\n\
+         }\n",
+    );
+    let lib = dir.join(if cfg!(target_os = "macos") {
+        "libctor.dylib"
+    } else {
+        "libctor.so"
+    });
+    run(
+        Command::new(badc())
+            .args(["-shared", "-fPIC", "lib.c", "-o"])
+            .arg(&lib)
+            .current_dir(&dir),
+        "link the library",
+    );
+    run(
+        Command::new(badc())
+            .args(["main.c", "-o", "main"])
+            .current_dir(&dir),
+        "link the program",
+    );
+    let out = Command::new(dir.join("main"))
+        .arg(&lib)
+        .output()
+        .expect("run the program");
+    assert_eq!(out.status.code(), Some(42), "{out:?}");
+}
+
+/// A 32-bit data field holding the distance to a symbol's GOT slot
+/// (`.long x@GOTPCREL`) reads the slot the link gives the symbol.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn a_gotpcrel_data_field_reads_the_symbols_slot() {
+    let dir = tempdir("gotpcrel-data");
+    write_source(&dir, "ref.s", ".data\n.globl ref\nref: .long x@GOTPCREL\n");
+    write_source(
+        &dir,
+        "main.c",
+        "int x = 42;\n\
+         extern int ref;\n\
+         int main(void) {\n\
+         \x20   int **slot = (int **)((char *)&ref + ref);\n\
+         \x20   return *slot == &x ? **slot : 1;\n\
+         }\n",
+    );
+    run(
+        Command::new(badc())
+            .args(["main.c", "ref.s", "-o", "main"])
+            .current_dir(&dir),
+        "link",
+    );
+    let out = Command::new(dir.join("main")).output().expect("run");
+    assert_eq!(out.status.code(), Some(42), "{out:?}");
+}
+
+/// `sym@GOT - .` in a data section of a host-assembled object reads the
+/// slot the link gives the symbol, for a symbol the link defines and for
+/// an import.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn a_pointer_to_got_field_reads_the_symbols_slot() {
+    let Some(cc) = host_cc() else {
+        eprintln!("skipping: no host C compiler");
+        return;
+    };
+    let dir = tempdir("pointer-to-got");
+    write_source(
+        &dir,
+        "ref.s",
+        ".section __DATA,__const\n.p2align 2\n.globl _ref, _ref_import\n\
+         _ref: .long _x@GOT - .\n_ref_import: .long _puts@GOT - .\n",
+    );
+    run(
+        Command::new(&cc)
+            .args(["-c", "ref.s", "-o", "ref.o"])
+            .current_dir(&dir),
+        "assemble",
+    );
+    write_source(
+        &dir,
+        "main.c",
+        "#include <stdio.h>\n\
+         int x = 42;\n\
+         extern int ref, ref_import;\n\
+         static void *slot(int *f) { return *(void **)((char *)f + *f); }\n\
+         int main(void) {\n\
+         \x20   return slot(&ref) == &x && slot(&ref_import) == (void *)puts ? x : 1;\n\
+         }\n",
+    );
+    run(
+        Command::new(badc())
+            .args(["main.c", "ref.o", "-o", "main"])
+            .current_dir(&dir),
+        "link",
+    );
+    let out = Command::new(dir.join("main")).output().expect("run");
+    assert_eq!(out.status.code(), Some(42), "{out:?}");
+}
+
+/// A host-compiled object's thread-local variables -- initialized,
+/// zero-filled, static, and one another unit defines -- link with a badc
+/// unit that reads one of them, and each thread sees its own copies.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn a_host_objects_thread_local_variables_link_per_thread() {
+    let Some(cc) = host_cc() else {
+        eprintln!("skipping: no host C compiler");
+        return;
+    };
+    let dir = tempdir("mach-o-tlv");
+    write_source(
+        &dir,
+        "tls.c",
+        "_Thread_local int counter = 5;\n\
+         _Thread_local int zeroed;\n\
+         extern _Thread_local int from_main;\n\
+         static _Thread_local long hidden[4] = {1, 2, 3, 4};\n\
+         int bump(void) {\n\
+         \x20   zeroed += 2;\n\
+         \x20   hidden[3] += 1;\n\
+         \x20   return ++counter + zeroed + from_main + (int)hidden[3];\n\
+         }\n",
+    );
+    run(
+        Command::new(&cc)
+            .args(["-c", "tls.c", "-o", "tls.o"])
+            .current_dir(&dir),
+        "compile",
+    );
+    write_source(
+        &dir,
+        "main.c",
+        "#include <pthread.h>\n\
+         #include <stdio.h>\n\
+         extern _Thread_local int counter;\n\
+         _Thread_local int from_main = 100;\n\
+         int bump(void);\n\
+         static void *worker(void *p) { *(int *)p = bump(); return 0; }\n\
+         int main(void) {\n\
+         \x20   int a = bump(), b = bump(), t = 0;\n\
+         \x20   pthread_t th;\n\
+         \x20   pthread_create(&th, 0, worker, &t);\n\
+         \x20   pthread_join(th, 0);\n\
+         \x20   printf(\"%d %d %d %d\\n\", a, b, t, counter);\n\
+         \x20   return 0;\n\
+         }\n",
+    );
+    run(
+        Command::new(badc())
+            .args(["main.c", "tls.o", "-o", "main"])
+            .current_dir(&dir),
+        "link",
+    );
+    let out = Command::new(dir.join("main")).output().expect("run");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "113 117 113 7\n",
+        "{out:?}"
+    );
 }

@@ -29,28 +29,25 @@ Disassembly of section .text:
                	pushq	%rax
                	movq	%rdi, %rax
                	movq	%rsi, %rdi
-               	callq	*%rax
                	popq	%r11
-               	retq
+               	jmpq	*%rax
 
 <apply_bare>:
                	pushq	%rax
                	movq	%rdi, %rax
                	movq	%rsi, %rdi
-               	callq	*%rax
                	popq	%r11
-               	retq
+               	jmpq	*%rax
 
 <passthrough>:
                	pushq	%rax
                	movq	%rdi, %rax
                	movq	%rsi, %rdi
-               	callq	*%rax
                	popq	%r11
-               	retq
+               	jmpq	*%rax
 
 <doubler>:
-               	shlq	%rdi
+               	shll	%edi
                	movq	%rdi, %rax
                	retq
 
@@ -62,7 +59,7 @@ Disassembly of section .text:
                	retq
 
 <plain_func>:
-               	leaq	0x1(%rdi), %rax
+               	leal	0x1(%rdi), %eax
                	retq
 
 <main>:

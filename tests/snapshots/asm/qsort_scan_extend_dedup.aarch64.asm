@@ -74,7 +74,7 @@ Disassembly of section .text:
                	mov	x0, #0x0                // =0
                	mov	x2, #0x4e6d             // =20077
                	movk	x2, #0x41c6, lsl #16
-               	sub	x3, x29, #0x100
+               	add	x3, sp, #0x10
                	mov	x4, x1
                	mul	x4, x4, x2
                	add	x4, x4, x1
@@ -106,7 +106,7 @@ Disassembly of section .text:
                	add	x0, x0, #0x4
                	cmp	w0, #0x40
                	b.lt	<addr>
-               	sub	x20, x29, #0x100
+               	add	x20, sp, #0x10
                	mov	x0, x20
                	mov	x1, #0x0                // =0
                	mov	x2, #0x3f               // =63

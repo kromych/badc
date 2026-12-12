@@ -28,8 +28,7 @@ Disassembly of section .text:
                	ldrsw	x4, [x1, #0x20]
                	cmp	w4, #0x2
                	b.ne	<addr>
-               	ldr	x4, [x1, #0x10]
-               	ldr	x1, [x1, #0x18]
+               	ldp	x4, x1, [x1, #0x10]
                	eor	x4, x4, x2
                	eor	x1, x1, x3
                	orr	x1, x4, x1
@@ -38,8 +37,7 @@ Disassembly of section .text:
                	ret
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
-               	ldr	x4, [x1]
-               	ldr	x1, [x1, #0x8]
+               	ldp	x4, x1, [x1]
                	eor	x4, x4, x2
                	eor	x1, x1, x3
                	orr	x1, x4, x1
@@ -48,8 +46,7 @@ Disassembly of section .text:
                	ret
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
-               	ldr	x4, [x1]
-               	ldr	x1, [x1, #0x8]
+               	ldp	x4, x1, [x1]
                	eor	x5, x1, #0x1000000000
                	orr	x4, x4, x5
                	cbnz	x4, <addr>

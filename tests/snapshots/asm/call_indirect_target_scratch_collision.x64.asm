@@ -28,7 +28,7 @@ Disassembly of section .text:
 <sink_op>:
                	xorl	%eax, %eax
                	movsbq	(%rsi), %rdx
-               	addq	%rdx, %rcx
+               	addl	%edx, %ecx
                	movl	%ecx, (%r8)
                	retq
 
@@ -52,8 +52,7 @@ Disassembly of section .text:
                	callq	<addr>
                	testl	%ebx, %ebx
                	jne	<addr>
-               	movl	0x18(%rsp), %eax
-               	cmpl	$0x10040, %eax          # imm = 0x10040
+               	cmpl	$0x10040, 0x18(%rsp)    # imm = 0x10040
                	jne	<addr>
                	xorl	%eax, %eax
                	popq	%rbx

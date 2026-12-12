@@ -38,14 +38,11 @@ Disassembly of section .text:
                	jne	<addr>
                	cmpl	$0x7, %esi
                	jne	<addr>
-               	movq	%rdi, %rcx
-               	cmpl	$0x5, %ecx
+               	cmpl	$0x5, %edi
                	jne	<addr>
-               	movq	%r8, %rcx
-               	cmpl	$0x6, %ecx
+               	cmpl	$0x6, %r8d
                	jne	<addr>
-               	movq	%r9, %rcx
-               	cmpl	$0x9, %ecx
+               	cmpl	$0x9, %r9d
                	jne	<addr>
                	cmpw	$0x0, <rip> # <addr>
                	jne	<addr>
@@ -67,14 +64,11 @@ Disassembly of section .text:
                	jne	<addr>
                	cmpl	$0x9, %r9d
                	jne	<addr>
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x4, %eax
+               	cmpl	$0x4, <rip> # <addr>
                	jne	<addr>
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x3, %eax
+               	cmpl	$0x3, <rip> # <addr>
                	jne	<addr>
-               	movzwq	<rip>, %rax # <addr>
-               	cmpl	$0x8, %eax
+               	cmpw	$0x8, <rip> # <addr>
                	jne	<addr>
                	cmpl	$0x0, <rip> # <addr>
                	je	<addr>

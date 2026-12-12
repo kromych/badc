@@ -60,12 +60,12 @@ Disassembly of section .text:
                	movb	$0x0, %al
                	callq	<addr>
                	xorl	%ebx, %ebx
-               	movl	-0xc8(%rbp), %eax
-               	cmpl	%eax, %ebx
+               	cmpl	-0xc8(%rbp), %ebx
                	jge	<addr>
                	leaq	-0x18(%rbp), %rax
                	movq	%rax, %r11
                	movl	(%r11), %r10d
+               	nopw	(%rax,%rax)
                	cmpq	$0x30, %r10
                	jae	<addr>
                	addq	0x10(%r11), %r10
@@ -79,10 +79,9 @@ Disassembly of section .text:
                	leaq	<rip>, %rdi
                	movb	$0x0, %al
                	callq	<addr>
-               	incq	%rbx
-               	movl	-0xc8(%rbp), %eax
-               	nop
-               	cmpl	%eax, %ebx
+               	incl	%ebx
+               	nopl	(%rax,%rax)
+               	cmpl	-0xc8(%rbp), %ebx
                	jl	<addr>
                	leaq	-0x18(%rbp), %rax
                	leaq	<rip>, %rdi

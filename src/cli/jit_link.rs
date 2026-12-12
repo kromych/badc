@@ -11,9 +11,12 @@ use super::diag::{eprint_diagnostic, eprint_error};
 use super::inputs::{Inputs, StdinSource};
 use super::options::Mode;
 
-/// The entry of a Mach-O or PE image: the host loader does not run the
-/// arrays the badc link places, so the entry runs the `.init_array`,
-/// registers the `.fini_array` to run at exit, and calls `main`.
+/// The entry of a Mach-O or PE image. Its constructor, of an implementation
+/// priority, registers the `.fini_array` with `atexit` before any other
+/// constructor runs, so a handler a constructor or `main` installs runs
+/// before the destructors, as the C library orders them. dyld runs the
+/// `.init_array` when it loads a Mach-O image; the PE loader does not, so
+/// the entry runs it when that constructor has not run.
 const INIT_ENTRY_SRC: &str = "\
 typedef void (*__badc_fn)(void);\n\
 extern __badc_fn __init_array_start[];\n\
@@ -21,24 +24,25 @@ extern __badc_fn __init_array_end[];\n\
 extern __badc_fn __fini_array_start[];\n\
 extern __badc_fn __fini_array_end[];\n\
 extern int atexit(void (*)(void));\n\
-extern int main(int argc, char **argv);\n\
-static int __badc_fini_ran = 0;\n\
+extern int main(int argc, char **argv, char **envp);\n\
+static int __badc_init_ran = 0;\n\
 static void __badc_run_fini(void) {\n\
-    if (__badc_fini_ran) return;\n\
-    __badc_fini_ran = 1;\n\
     for (__badc_fn *p = __fini_array_end; p > __fini_array_start; ) {\n\
         --p;\n\
         if (*p) (*p)();\n\
     }\n\
 }\n\
-int __badc_jit_entry(int argc, char **argv) {\n\
+__attribute__((constructor(100))) static void __badc_register_fini(void) {\n\
+    __badc_init_ran = 1;\n\
     atexit(__badc_run_fini);\n\
-    for (__badc_fn *p = __init_array_start; p < __init_array_end; ++p) {\n\
-        if (*p) (*p)();\n\
+}\n\
+int __badc_jit_entry(int argc, char **argv, char **envp) {\n\
+    if (!__badc_init_ran) {\n\
+        for (__badc_fn *p = __init_array_start; p < __init_array_end; ++p) {\n\
+            if (*p) (*p)();\n\
+        }\n\
     }\n\
-    int rc = main(argc, argv);\n\
-    __badc_run_fini();\n\
-    return rc;\n\
+    return main(argc, argv, envp);\n\
 }\n";
 
 /// `program` as a position-independent relocatable object named `name`.
@@ -65,8 +69,8 @@ pub(crate) fn emit_object(cli: &Cli, program: &badc::Program, name: &str) -> Nat
 }
 
 /// Link the sources and link inputs of `inputs`, with `prebuilt` objects
-/// ahead of them, into a temporary host shared library, load it, and exit
-/// with the status of its `main`. `argv` is the program's argument vector.
+/// ahead of them, into a temporary host shared library and load it, for
+/// the initial thread to run its `main` with `argv` and exit with its status.
 pub(crate) fn run_jit_linked(
     mut cli: Cli,
     mut inputs: Inputs,
@@ -74,7 +78,7 @@ pub(crate) fn run_jit_linked(
     mut prebuilt: Vec<NativeObject>,
     default_stem: Option<&str>,
     argv: &[String],
-) -> ! {
+) -> super::Exec {
     let format = cli.target.binary_format();
     if !cli.freestanding && format != BinaryFormat::Elf {
         inputs.target_libc = Some(badc::TargetCLibrary::new(cli.target));
@@ -127,7 +131,7 @@ pub(crate) fn run_jit_linked(
 /// `--jit` of the C sources with object or archive inputs: all of them
 /// link, the first source is `argv[0]` and the inputs after the last link
 /// input are the rest of `argv`.
-pub(crate) fn run_sources_linked(mut cli: Cli, inputs: Inputs, stdin: &StdinSource) -> ! {
+pub(crate) fn run_sources_linked(mut cli: Cli, inputs: Inputs, stdin: &StdinSource) -> super::Exec {
     let mut argv: Vec<String> = inputs.sources.first().cloned().into_iter().collect();
     argv.extend(cli.positional.iter().skip(inputs.prog_args_start).cloned());
     let defines = &mut cli.front.defines;
@@ -166,6 +170,13 @@ fn private_dir() -> Result<PathBuf, std::io::Error> {
     ))
 }
 
+/// The initial thread's run of the loaded `main` at `sym`.
+#[cfg(any(unix, windows))]
+fn run_main(sym: *mut std::ffi::c_void, argv: &[String]) -> super::Exec {
+    let (sym, argv) = (sym as usize, argv.to_vec());
+    Box::new(move || std::process::exit(invoke_main(sym as *mut std::ffi::c_void, &argv)))
+}
+
 #[cfg(any(unix, windows))]
 fn invoke_main(sym: *mut std::ffi::c_void, argv: &[String]) -> i32 {
     use std::ffi::{c_char, c_int, c_void};
@@ -184,9 +195,13 @@ fn invoke_main(sym: *mut std::ffi::c_void, argv: &[String]) -> i32 {
         .map(|b| b.as_mut_ptr() as *mut c_char)
         .collect();
     ptrs.push(std::ptr::null_mut());
-    type MainFn = extern "C" fn(c_int, *mut *mut c_char) -> c_int;
+    type MainFn = extern "C" fn(c_int, *mut *mut c_char, *const *const c_char) -> c_int;
     let main_fn: MainFn = unsafe { core::mem::transmute::<*mut c_void, MainFn>(sym) };
-    let rc = main_fn(bufs.len() as c_int, ptrs.as_mut_ptr());
+    let rc = main_fn(
+        bufs.len() as c_int,
+        ptrs.as_mut_ptr(),
+        badc::host_environment(),
+    );
     let _ = std::io::stdout().flush();
     let _ = std::io::stderr().flush();
     rc
@@ -199,7 +214,7 @@ fn exec_image(
     _preload_dlls: &[PathBuf],
     entry_sym: &std::ffi::CStr,
     argv: &[String],
-) -> ! {
+) -> super::Exec {
     use std::ffi::{CStr, CString, c_char, c_int, c_void};
 
     const RTLD_NOW: c_int = 2;
@@ -236,7 +251,7 @@ fn exec_image(
     }
     // The image stays mapped through exit, for `atexit` handlers and
     // `.fini_array` entries.
-    std::process::exit(invoke_main(sym, argv));
+    run_main(sym, argv)
 }
 
 #[cfg(windows)]
@@ -246,7 +261,7 @@ fn exec_image(
     preload_dlls: &[PathBuf],
     entry_sym: &std::ffi::CStr,
     argv: &[String],
-) -> ! {
+) -> super::Exec {
     use std::ffi::{c_char, c_void};
     use std::os::windows::ffi::OsStrExt;
 
@@ -275,7 +290,7 @@ fn exec_image(
         eprint_diagnostic("badc: error: no main() entry point defined across inputs");
         std::process::exit(1);
     }
-    std::process::exit(invoke_main(sym, argv));
+    run_main(sym, argv)
 }
 
 #[cfg(not(any(unix, windows)))]
@@ -285,7 +300,7 @@ fn exec_image(
     _preload_dlls: &[PathBuf],
     _entry_sym: &std::ffi::CStr,
     _argv: &[String],
-) -> ! {
+) -> super::Exec {
     let _ = std::fs::remove_dir_all(tmp_dir);
     eprint_diagnostic(
         "badc: error: --jit with object or archive inputs is unsupported on this host",

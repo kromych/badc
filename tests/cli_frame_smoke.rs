@@ -523,8 +523,8 @@ long many(long a, long b, long c, long d, long e, long f) {
 /// whose address the emit materialized in x16 / x17 names that register;
 /// the `sub` / `add` that built it from x29 is the instruction before it,
 /// so `staged` resolves the store to the key a direct `stur` produces. A
-/// store relative to sp -- the frame record, the callee-saved area -- is
-/// no parameter home and is left out.
+/// store relative to sp is a home only when it writes argument registers:
+/// the frame record and the callee-saved area are left out.
 fn frame_stores(insts: &[(String, String)]) -> Vec<String> {
     let mut staged: Option<(&str, String)> = None;
     let mut out: Vec<String> = Vec::new();
@@ -553,7 +553,7 @@ fn frame_stores(insts: &[(String, String)]) -> Vec<String> {
             && let Some(close) = o[open..].find(']')
         {
             let inner = &o[open + 1..open + close];
-            if inner.starts_with("x29") {
+            if inner.starts_with("x29") || (inner.starts_with("sp") && stores_arguments(o)) {
                 out.push(inner.to_string());
             } else if let Some((reg, addr)) = address
                 && reg == inner
@@ -563,6 +563,20 @@ fn frame_stores(insts: &[(String, String)]) -> Vec<String> {
         }
     }
     out
+}
+
+/// Whether every register an aarch64 store names before its address is an
+/// argument register (`x0`..`x7`, `v0`..`v7` at any width).
+fn stores_arguments(operands: &str) -> bool {
+    let regs = operands.split('[').next().unwrap_or("");
+    regs.split(',')
+        .map(str::trim)
+        .filter(|r| !r.is_empty())
+        .all(|r| {
+            let mut c = r.chars();
+            matches!(c.next(), Some('x' | 'w' | 'b' | 'h' | 's' | 'd' | 'q'))
+                && matches!(c.as_str(), "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7")
+        })
 }
 
 #[test]

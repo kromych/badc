@@ -456,6 +456,10 @@ impl<'a> ModuleIrGen<'a> {
                 self.symbols.push(sym);
                 self.global_sym_indices[i] = Some(sym_idx);
                 self.global_is_tls[i] = g.is_tlocal;
+                if self.target.names_std_stream(&g.link_name) {
+                    let name = g.link_name.clone();
+                    self.ensure_libc_data_binding(&name);
+                }
                 continue;
             }
             if g.is_tlocal {
@@ -753,6 +757,32 @@ impl<'a> ModuleIrGen<'a> {
             is_noreturn: matches!(name, "exit" | "abort"),
         };
         self.ensure_libc_binding(&info)
+    }
+
+    /// A binding of the C library's data object `name`: the VM resolves a
+    /// reference to it as the program's link does.
+    fn ensure_libc_data_binding(&mut self, name: &str) {
+        if self.binding_map.contains_key(name) {
+            return;
+        }
+        let real_symbol = if self.target == Target::MacOSAarch64 {
+            format!("_{name}")
+        } else {
+            String::from(name)
+        };
+        let binding = Binding {
+            is_variadic: false,
+            prototyped: false,
+            fixed_args: 0,
+            return_type_tag: None,
+            param_types: Vec::new(),
+            local_name: String::from(name),
+            real_symbol,
+            is_data: true,
+        };
+        self.binding_map
+            .insert(String::from(name), self.bindings.len() as i64);
+        self.bindings.push((CLibrary::C, binding));
     }
 
     pub(crate) fn ensure_libc_binding(&mut self, ef: &ExternFnInfo) -> i64 {
@@ -1974,6 +2004,9 @@ pub(crate) fn c5_type_tag(types: &TypeTable, ty: TypeId) -> Option<i64> {
 }
 
 pub(crate) fn is_known_libc_fn(target: Target, name: &str) -> bool {
+    if target.libc_defines(name) {
+        return false;
+    }
     // The GNU C library exports no `atexit`: libc_nonshared.a defines it over
     // `__cxa_atexit`, and so does the runtime badc links, as for C.
     if name == "atexit" && matches!(target, Target::LinuxX64 | Target::LinuxAarch64) {
@@ -2326,7 +2359,7 @@ pub(crate) fn is_known_libc_fn(target: Target, name: &str) -> bool {
                 | "proc_pidpath"
         );
     }
-    false
+    target.names_std_stream(name)
 }
 
 /// The library a C library function binds to.

@@ -1393,7 +1393,7 @@ fn variadic_prologue_no_fp_regs_omits_xmm_save() {
         "default object lacks the XMM spill"
     );
     assert!(
-        contains(&default_obj, &[0x84, 0xc0, 0x0f, 0x84]),
+        contains(&default_obj, &[0x84, 0xc0, 0x74]),
         "default object lacks the al gate"
     );
     let no_fp_regs_obj = emit(true);

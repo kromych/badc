@@ -16,8 +16,7 @@ Disassembly of section .text:
 <main>:
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
-               	ldr	w1, [x0]
-               	ldr	w3, [x0, #0x4]
+               	ldp	w1, w3, [x0]
                	ldr	w2, [x0, #0x10]
                	cmp	w1, #0x1
                	b.ne	<addr>

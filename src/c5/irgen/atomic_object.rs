@@ -2,7 +2,6 @@
 //! 6.5.16.2p3), through the access its layout ([`atomic_layout`]) gives.
 
 use super::access::{load_kind_for, store_kind_for};
-use super::atomic::{int_load_kind, int_store_kind};
 use super::types::{is_bool_scalar, is_floating_scalar, type_size_bytes};
 use super::*;
 use crate::c5::ast::expr_ty;
@@ -233,7 +232,7 @@ impl<'a> Walker<'a> {
                     return Ok(self.atomic_value_from_bits(b, bits, value_ty));
                 }
                 let at = self.atomic_temp(b, layout.size, layout.align);
-                b.store(at, bits, int_store_kind(width));
+                b.store(at, bits, StoreKind::int_of_width(width));
                 Ok(at)
             }
             AtomicAccess::LockWord(lock_off) => {
@@ -272,13 +271,13 @@ impl<'a> Walker<'a> {
                 let bits = if !is_struct_value_ty(value_ty) {
                     self.atomic_bits_of(b, value, value_ty)
                 } else if size == width as usize {
-                    b.load(value, int_load_kind(width))
+                    b.load(value, LoadKind::int_of_width(width))
                 } else {
                     let at = self.atomic_temp(b, width as usize, width as usize);
                     let zero = b.imm(0);
-                    b.store(at, zero, int_store_kind(width));
+                    b.store(at, zero, StoreKind::int_of_width(width));
                     b.mcpy(at, value, size as i64, align as u32);
-                    b.load(at, int_load_kind(width))
+                    b.load(at, LoadKind::int_of_width(width))
                 };
                 b.atomic_store(addr, bits, width, SEQ_CST);
             }
@@ -492,7 +491,7 @@ impl<'a> Walker<'a> {
                 let bits = self.widened_bits(b, src, size, align, width);
                 let old = b.atomic_rmw(AtomicRmwOp::Xchg, addr, bits, width, SEQ_CST);
                 let at = self.atomic_temp(b, layout.size, layout.align);
-                b.store(at, old, int_store_kind(width));
+                b.store(at, old, StoreKind::int_of_width(width));
                 Ok(self.value_at(b, at, value_ty))
             }
             AtomicAccess::LockWord(lock_off) => {
@@ -539,7 +538,7 @@ impl<'a> Walker<'a> {
                 b.branch_zero(ok, write_back, done);
                 b.switch_to(write_back);
                 let at = self.atomic_temp(b, layout.size, layout.align);
-                b.store(at, prior, int_store_kind(width));
+                b.store(at, prior, StoreKind::int_of_width(width));
                 b.mcpy(expected, at, size as i64, align as u32);
                 b.jmp(done);
                 b.switch_to(done);
@@ -580,13 +579,13 @@ impl<'a> Walker<'a> {
         width: u8,
     ) -> ValueId {
         if size == width as usize {
-            return b.load(src, int_load_kind(width));
+            return b.load(src, LoadKind::int_of_width(width));
         }
         let at = self.atomic_temp(b, width as usize, width as usize);
         let zero = b.imm(0);
-        b.store(at, zero, int_store_kind(width));
+        b.store(at, zero, StoreKind::int_of_width(width));
         b.mcpy(at, src, size as i64, align as u32);
-        b.load(at, int_load_kind(width))
+        b.load(at, LoadKind::int_of_width(width))
     }
 
     fn bytes_differ(
@@ -607,7 +606,7 @@ impl<'a> Walker<'a> {
             };
             let at = |b: &mut SsaBuilder, base: ValueId| {
                 let p = b.binop_imm(BinOp::Add, base, off as i64);
-                b.load(p, int_load_kind(width))
+                b.load(p, LoadKind::int_of_width(width))
             };
             let x = at(b, a);
             let y = at(b, b_addr);

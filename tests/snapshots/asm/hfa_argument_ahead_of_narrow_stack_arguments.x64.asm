@@ -36,17 +36,13 @@ Disassembly of section .text:
                	movl	$0x1, %eax
                	addq	$0x18, %rsp
                	retq
-               	movl	(%rax), %eax
-               	cmpl	$0x2a, %eax
+               	cmpl	$0x2a, (%rax)
                	jne	<addr>
-               	movl	0x38(%rsp), %eax
-               	cmpl	$-0x7, %eax
+               	cmpl	$-0x7, 0x38(%rsp)
                	jne	<addr>
-               	movl	0x40(%rsp), %eax
-               	cmpl	$0x9, %eax
+               	cmpl	$0x9, 0x40(%rsp)
                	jne	<addr>
-               	movl	0x48(%rsp), %eax
-               	cmpl	$-0xb, %eax
+               	cmpl	$-0xb, 0x48(%rsp)
                	je	<addr>
                	movl	$0x2, %eax
                	addq	$0x18, %rsp
@@ -65,10 +61,8 @@ Disassembly of section .text:
                	addq	%rcx, %rax
                	addq	%r8, %rax
                	addq	%r9, %rax
-               	movq	0x20(%rsp), %rcx
-               	addq	%rcx, %rax
-               	movq	0x28(%rsp), %rcx
-               	addq	%rcx, %rax
+               	addq	0x20(%rsp), %rax
+               	addq	0x28(%rsp), %rax
                	xorl	%ecx, %ecx
                	movl	$0x3, %edx
                	cmpq	$0x42, %rax
@@ -79,7 +73,7 @@ Disassembly of section .text:
 
 <main>:
                	subq	$0x28, %rsp
-               	pushq	%r12
+               	pushq	%rbp
                	pushq	%rbx
                	subq	$0x30, %rsp
                	movl	$0x3f800000, 0x58(%rsp) # imm = 0x3F800000
@@ -105,10 +99,10 @@ Disassembly of section .text:
                	leaq	(%rdi,%rdi,4), %r8
                	imulq	$0x6, %rdi, %r9
                	imulq	$0x7, %rdi, %rbx
-               	movq	%rdi, %r12
-               	shlq	$0x3, %r12
+               	movq	%rdi, %rbp
+               	shlq	$0x3, %rbp
                	movq	%rbx, (%rsp)
-               	movq	%r12, 0x8(%rsp)
+               	movq	%rbp, 0x8(%rsp)
                	leaq	<rip>, %r10 # <addr>
                	movq	%r10, 0x10(%rsp)
                	movq	$-0x7, 0x18(%rsp)
@@ -120,6 +114,6 @@ Disassembly of section .text:
                	callq	<addr>
                	addq	$0x30, %rsp
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	addq	$0x28, %rsp
                	retq

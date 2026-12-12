@@ -808,6 +808,14 @@ pub(crate) static FORMS: &[VForm] = &[
     VForm { mnemonic: "vfnmsubsd", ops: &[V(16), V(16), VM(16, 8), V(16)], vex: true, pp: 1, map: 3, opcode: 0x7F, l: 0, w: false, reg: 0, rm: 2, vvvv: 1, is4: 3, xmm0: false },  // vfnmsubsd W:xmm@64, xmm@64, xmm@64/m64, xmm@64  VEX.128.66.0F3A.W0 7F /r /is4
     VForm { mnemonic: "vfnmsubss", ops: &[V(16), V(16), V(16), VM(16, 4)], vex: true, pp: 1, map: 3, opcode: 0x7E, l: 0, w: true, reg: 0, rm: 3, vvvv: 1, is4: 2, xmm0: false },  // vfnmsubss W:xmm@32, xmm@32, xmm@32, xmm@32/m32  VEX.128.66.0F3A.W1 7E /r /is4
     VForm { mnemonic: "vfnmsubss", ops: &[V(16), V(16), VM(16, 4), V(16)], vex: true, pp: 1, map: 3, opcode: 0x7E, l: 0, w: false, reg: 0, rm: 2, vvvv: 1, is4: 3, xmm0: false },  // vfnmsubss W:xmm@32, xmm@32, xmm@32/m32, xmm@32  VEX.128.66.0F3A.W0 7E /r /is4
+    VForm { mnemonic: "vgatherdpd", ops: &[V(16), Vsib(16), V(16)], vex: true, pp: 1, map: 2, opcode: 0x92, l: 0, w: true, reg: 0, rm: 1, vvvv: 2, is4: NONE, xmm0: false },  // vgatherdpd X:xmm, vm32x, X:xmm  VEX.128.66.0F38.W1 92 /r
+    VForm { mnemonic: "vgatherdpd", ops: &[V(32), Vsib(16), V(32)], vex: true, pp: 1, map: 2, opcode: 0x92, l: 1, w: true, reg: 0, rm: 1, vvvv: 2, is4: NONE, xmm0: false },  // vgatherdpd X:ymm, vm32x, X:ymm  VEX.256.66.0F38.W1 92 /r
+    VForm { mnemonic: "vgatherdps", ops: &[V(16), Vsib(16), V(16)], vex: true, pp: 1, map: 2, opcode: 0x92, l: 0, w: false, reg: 0, rm: 1, vvvv: 2, is4: NONE, xmm0: false },  // vgatherdps X:xmm, vm32x, X:xmm  VEX.128.66.0F38.W0 92 /r
+    VForm { mnemonic: "vgatherdps", ops: &[V(32), Vsib(32), V(32)], vex: true, pp: 1, map: 2, opcode: 0x92, l: 1, w: false, reg: 0, rm: 1, vvvv: 2, is4: NONE, xmm0: false },  // vgatherdps X:ymm, vm32y, X:ymm  VEX.256.66.0F38.W0 92 /r
+    VForm { mnemonic: "vgatherqpd", ops: &[V(16), Vsib(16), V(16)], vex: true, pp: 1, map: 2, opcode: 0x93, l: 0, w: true, reg: 0, rm: 1, vvvv: 2, is4: NONE, xmm0: false },  // vgatherqpd X:xmm, vm64x, X:xmm  VEX.128.66.0F38.W1 93 /r
+    VForm { mnemonic: "vgatherqpd", ops: &[V(32), Vsib(32), V(32)], vex: true, pp: 1, map: 2, opcode: 0x93, l: 1, w: true, reg: 0, rm: 1, vvvv: 2, is4: NONE, xmm0: false },  // vgatherqpd X:ymm, vm64y, X:ymm  VEX.256.66.0F38.W1 93 /r
+    VForm { mnemonic: "vgatherqps", ops: &[V(16), Vsib(16), V(16)], vex: true, pp: 1, map: 2, opcode: 0x93, l: 0, w: false, reg: 0, rm: 1, vvvv: 2, is4: NONE, xmm0: false },  // vgatherqps X:xmm, vm64x, X:xmm  VEX.128.66.0F38.W0 93 /r
+    VForm { mnemonic: "vgatherqps", ops: &[V(16), Vsib(32), V(16)], vex: true, pp: 1, map: 2, opcode: 0x93, l: 1, w: false, reg: 0, rm: 1, vvvv: 2, is4: NONE, xmm0: false },  // vgatherqps X:xmm, vm64y, X:xmm  VEX.256.66.0F38.W0 93 /r
     VForm { mnemonic: "vgf2p8affineinvqb", ops: &[V(16), V(16), VM(16, 16), Imm8], vex: true, pp: 1, map: 3, opcode: 0xCF, l: 0, w: true, reg: 0, rm: 2, vvvv: 1, is4: NONE, xmm0: false },  // vgf2p8affineinvqb W:xy, R:xy, R:xy/mxy, imm8  VEX.Lxy.66.0F3A.W1 CF /r ib
     VForm { mnemonic: "vgf2p8affineinvqb", ops: &[V(32), V(32), VM(32, 32), Imm8], vex: true, pp: 1, map: 3, opcode: 0xCF, l: 1, w: true, reg: 0, rm: 2, vvvv: 1, is4: NONE, xmm0: false },  // vgf2p8affineinvqb W:xy, R:xy, R:xy/mxy, imm8  VEX.Lxy.66.0F3A.W1 CF /r ib
     VForm { mnemonic: "vgf2p8affineqb", ops: &[V(16), V(16), VM(16, 16), Imm8], vex: true, pp: 1, map: 3, opcode: 0xCE, l: 0, w: true, reg: 0, rm: 2, vvvv: 1, is4: NONE, xmm0: false },  // vgf2p8affineqb W:xy, R:xy, R:xy/mxy, imm8  VEX.Lxy.66.0F3A.W1 CE /r ib
@@ -1056,6 +1064,14 @@ pub(crate) static FORMS: &[VForm] = &[
     VForm { mnemonic: "vpextrq", ops: &[RM(8, 8), V(16), Imm8], vex: true, pp: 1, map: 3, opcode: 0x16, l: 0, w: true, reg: 1, rm: 0, vvvv: NONE, is4: NONE, xmm0: false },  // vpextrq W:r64/m64, xmm, imm8  VEX.128.66.0F3A.W1 16 /r ib
     VForm { mnemonic: "vpextrw", ops: &[R(4), V(16), Imm8], vex: true, pp: 1, map: 1, opcode: 0xC5, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE, xmm0: false },  // vpextrw W:r32@16, xmm, imm8  VEX.128.66.0F.W0 C5 /r ib
     VForm { mnemonic: "vpextrw", ops: &[RM(4, 2), V(16), Imm8], vex: true, pp: 1, map: 3, opcode: 0x15, l: 0, w: false, reg: 1, rm: 0, vvvv: NONE, is4: NONE, xmm0: false },  // vpextrw W:r32@16/m16, xmm, imm8  VEX.128.66.0F3A.W0 15 /r ib
+    VForm { mnemonic: "vpgatherdd", ops: &[V(16), Vsib(16), V(16)], vex: true, pp: 1, map: 2, opcode: 0x90, l: 0, w: false, reg: 0, rm: 1, vvvv: 2, is4: NONE, xmm0: false },  // vpgatherdd X:xmm, vm32x, X:xmm  VEX.128.66.0F38.W0 90 /r
+    VForm { mnemonic: "vpgatherdd", ops: &[V(32), Vsib(32), V(32)], vex: true, pp: 1, map: 2, opcode: 0x90, l: 1, w: false, reg: 0, rm: 1, vvvv: 2, is4: NONE, xmm0: false },  // vpgatherdd X:ymm, vm32y, X:ymm  VEX.256.66.0F38.W0 90 /r
+    VForm { mnemonic: "vpgatherdq", ops: &[V(16), Vsib(16), V(16)], vex: true, pp: 1, map: 2, opcode: 0x90, l: 0, w: true, reg: 0, rm: 1, vvvv: 2, is4: NONE, xmm0: false },  // vpgatherdq X:xmm, vm32x, X:xmm  VEX.128.66.0F38.W1 90 /r
+    VForm { mnemonic: "vpgatherdq", ops: &[V(32), Vsib(16), V(32)], vex: true, pp: 1, map: 2, opcode: 0x90, l: 1, w: true, reg: 0, rm: 1, vvvv: 2, is4: NONE, xmm0: false },  // vpgatherdq X:ymm, vm32x, X:ymm  VEX.256.66.0F38.W1 90 /r
+    VForm { mnemonic: "vpgatherqd", ops: &[V(16), Vsib(16), V(16)], vex: true, pp: 1, map: 2, opcode: 0x91, l: 0, w: false, reg: 0, rm: 1, vvvv: 2, is4: NONE, xmm0: false },  // vpgatherqd X:xmm, vm64x, X:xmm  VEX.128.66.0F38.W0 91 /r
+    VForm { mnemonic: "vpgatherqd", ops: &[V(16), Vsib(32), V(16)], vex: true, pp: 1, map: 2, opcode: 0x91, l: 1, w: false, reg: 0, rm: 1, vvvv: 2, is4: NONE, xmm0: false },  // vpgatherqd X:xmm, vm64y, X:xmm  VEX.256.66.0F38.W0 91 /r
+    VForm { mnemonic: "vpgatherqq", ops: &[V(16), Vsib(16), V(16)], vex: true, pp: 1, map: 2, opcode: 0x91, l: 0, w: true, reg: 0, rm: 1, vvvv: 2, is4: NONE, xmm0: false },  // vpgatherqq X:xmm, vm64x, X:xmm  VEX.128.66.0F38.W1 91 /r
+    VForm { mnemonic: "vpgatherqq", ops: &[V(32), Vsib(32), V(32)], vex: true, pp: 1, map: 2, opcode: 0x91, l: 1, w: true, reg: 0, rm: 1, vvvv: 2, is4: NONE, xmm0: false },  // vpgatherqq X:ymm, vm64y, X:ymm  VEX.256.66.0F38.W1 91 /r
     VForm { mnemonic: "vphaddd", ops: &[V(16), V(16), VM(16, 16)], vex: true, pp: 1, map: 2, opcode: 0x02, l: 0, w: false, reg: 0, rm: 2, vvvv: 1, is4: NONE, xmm0: false },  // vphaddd W:xmm, ~xmm, ~xmm/m128  VEX.128.66.0F38.WIG 02 /r
     VForm { mnemonic: "vphaddd", ops: &[V(32), V(32), VM(32, 32)], vex: true, pp: 1, map: 2, opcode: 0x02, l: 1, w: false, reg: 0, rm: 2, vvvv: 1, is4: NONE, xmm0: false },  // vphaddd W:ymm, ~ymm, ~ymm/m256  VEX.256.66.0F38.WIG 02 /r
     VForm { mnemonic: "vphaddsw", ops: &[V(16), V(16), VM(16, 16)], vex: true, pp: 1, map: 2, opcode: 0x03, l: 0, w: false, reg: 0, rm: 2, vvvv: 1, is4: NONE, xmm0: false },  // vphaddsw W:xmm, ~xmm, ~xmm/m128  VEX.128.66.0F38.WIG 03 /r
@@ -1826,6 +1842,10 @@ pub(crate) enum SMnem {
     Vfnmsubps,
     Vfnmsubsd,
     Vfnmsubss,
+    Vgatherdpd,
+    Vgatherdps,
+    Vgatherqpd,
+    Vgatherqps,
     Vgf2p8affineinvqb,
     Vgf2p8affineqb,
     Vgf2p8mulb,
@@ -1949,6 +1969,10 @@ pub(crate) enum SMnem {
     Vpextrd,
     Vpextrq,
     Vpextrw,
+    Vpgatherdd,
+    Vpgatherdq,
+    Vpgatherqd,
+    Vpgatherqq,
     Vphaddd,
     Vphaddsw,
     Vphaddw,
@@ -2593,6 +2617,10 @@ pub(crate) static SMNEMS: &[SMnem] = &[
     SMnem::Vfnmsubps,
     SMnem::Vfnmsubsd,
     SMnem::Vfnmsubss,
+    SMnem::Vgatherdpd,
+    SMnem::Vgatherdps,
+    SMnem::Vgatherqpd,
+    SMnem::Vgatherqps,
     SMnem::Vgf2p8affineinvqb,
     SMnem::Vgf2p8affineqb,
     SMnem::Vgf2p8mulb,
@@ -2716,6 +2744,10 @@ pub(crate) static SMNEMS: &[SMnem] = &[
     SMnem::Vpextrd,
     SMnem::Vpextrq,
     SMnem::Vpextrw,
+    SMnem::Vpgatherdd,
+    SMnem::Vpgatherdq,
+    SMnem::Vpgatherqd,
+    SMnem::Vpgatherqq,
     SMnem::Vphaddd,
     SMnem::Vphaddsw,
     SMnem::Vphaddw,
@@ -2885,22 +2917,23 @@ pub(crate) static START: &[u16] = &[
     711, 713, 715, 717, 719, 721, 725, 729, 733, 737, 739, 741, 743, 745, 746, 747,
     749, 751, 752, 753, 755, 757, 758, 759, 763, 767, 769, 771, 773, 775, 776, 777,
     779, 781, 782, 783, 785, 787, 788, 789, 793, 797, 799, 801, 803, 805, 807, 809,
-    811, 813, 815, 816, 817, 818, 820, 821, 822, 826, 830, 832, 834, 835, 836, 838,
-    840, 841, 842, 846, 850, 854, 856, 860, 864, 865, 867, 869, 870, 872, 874, 876,
-    878, 880, 882, 884, 886, 890, 894, 896, 898, 902, 906, 910, 912, 914, 916, 917,
-    918, 920, 922, 924, 926, 928, 930, 932, 934, 936, 938, 940, 942, 944, 946, 948,
+    811, 813, 815, 817, 819, 821, 823, 824, 825, 826, 828, 829, 830, 834, 838, 840,
+    842, 843, 844, 846, 848, 849, 850, 854, 858, 862, 864, 868, 872, 873, 875, 877,
+    878, 880, 882, 884, 886, 888, 890, 892, 894, 898, 902, 904, 906, 910, 914, 918,
+    920, 922, 924, 925, 926, 928, 930, 932, 934, 936, 938, 940, 942, 944, 946, 948,
     950, 952, 954, 956, 958, 960, 962, 964, 966, 968, 970, 972, 974, 976, 978, 980,
-    982, 984, 986, 987, 988, 990, 992, 994, 996, 997, 998, 1000, 1002, 1004, 1006, 1008,
-    1010, 1012, 1014, 1016, 1018, 1020, 1022, 1024, 1026, 1028, 1030, 1031, 1032, 1033, 1037, 1041,
-    1042, 1043, 1044, 1045, 1046, 1047, 1049, 1051, 1053, 1055, 1056, 1058, 1060, 1062, 1063, 1064,
-    1065, 1066, 1068, 1070, 1072, 1074, 1078, 1082, 1084, 1086, 1088, 1090, 1092, 1094, 1096, 1098,
+    982, 984, 986, 988, 990, 992, 994, 995, 996, 998, 1000, 1002, 1004, 1005, 1006, 1008,
+    1010, 1012, 1014, 1016, 1018, 1020, 1022, 1024, 1026, 1028, 1030, 1032, 1034, 1036, 1038, 1039,
+    1040, 1041, 1045, 1049, 1050, 1051, 1052, 1053, 1054, 1055, 1057, 1059, 1061, 1063, 1065, 1067,
+    1069, 1071, 1072, 1074, 1076, 1078, 1079, 1080, 1081, 1082, 1084, 1086, 1088, 1090, 1094, 1098,
     1100, 1102, 1104, 1106, 1108, 1110, 1112, 1114, 1116, 1118, 1120, 1122, 1124, 1126, 1128, 1130,
     1132, 1134, 1136, 1138, 1140, 1142, 1144, 1146, 1148, 1150, 1152, 1154, 1156, 1158, 1160, 1162,
-    1164, 1168, 1170, 1174, 1176, 1178, 1182, 1186, 1188, 1192, 1196, 1198, 1202, 1204, 1206, 1210,
-    1212, 1214, 1216, 1218, 1220, 1222, 1224, 1226, 1228, 1230, 1232, 1234, 1236, 1238, 1240, 1242,
-    1244, 1246, 1248, 1249, 1251, 1253, 1254, 1255, 1257, 1258, 1259, 1260, 1261, 1263, 1265, 1266,
-    1267, 1268, 1270, 1272, 1274, 1276, 1277, 1278, 1279, 1281, 1283, 1284, 1285, 1287, 1289, 1290,
-    1291, 1293, 1295, 1297, 1299, 1301, 1303, 1304, 1305, 1306, 1307,
+    1164, 1166, 1168, 1170, 1172, 1174, 1176, 1178, 1180, 1184, 1186, 1190, 1192, 1194, 1198, 1202,
+    1204, 1208, 1212, 1214, 1218, 1220, 1222, 1226, 1228, 1230, 1232, 1234, 1236, 1238, 1240, 1242,
+    1244, 1246, 1248, 1250, 1252, 1254, 1256, 1258, 1260, 1262, 1264, 1265, 1267, 1269, 1270, 1271,
+    1273, 1274, 1275, 1276, 1277, 1279, 1281, 1282, 1283, 1284, 1286, 1288, 1290, 1292, 1293, 1294,
+    1295, 1297, 1299, 1300, 1301, 1303, 1305, 1306, 1307, 1309, 1311, 1313, 1315, 1317, 1319, 1320,
+    1321, 1322, 1323,
 ];
 
 /// VEX forms the bare name does not select; `{vex}` does.

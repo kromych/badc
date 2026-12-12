@@ -10,7 +10,8 @@
 //! -- zero -- goes back to the register form and the hardware divide.
 //!
 //! The IR operation divides the 64-bit register, and the sequence is
-//! chosen from the dividend's `value_range::def_ranges` bound:
+//! chosen from the dividend's bound at the division, the branch guards
+//! in force there included (`value_range::Ranges::at`):
 //!
 //!   * below the divisor in magnitude, the quotient is 0 and the
 //!     remainder is the dividend;
@@ -224,13 +225,7 @@ fn run_one(func: &mut FunctionSsa, params: &[Range]) -> bool {
         return false;
     }
     debug_assert!((func.insts.len() as u64) < STEP as u64);
-    let ranges = value_range::def_ranges(func, params);
-    let range = |v: ValueId| {
-        ranges
-            .get(v as usize)
-            .copied()
-            .unwrap_or(value_range::UNIVERSE)
-    };
+    let ranges = value_range::Ranges::compute(func, params);
     let mut steps = Steps::default();
     let mut expansions: Vec<Expansion> = Vec::new();
     let mut block = usize::MAX;
@@ -242,7 +237,8 @@ fn run_one(func: &mut FunctionSsa, params: &[Range]) -> bool {
         let first = steps.insts.len();
         // A 32-bit division reads its dividend's low word: a register
         // holding more is re-extended first.
-        let mut n = range(site.n);
+        let b = site.block as crate::c5::ir::BlockId;
+        let mut n = ranges.at(b, site.n);
         let mut cleaned = *site;
         if super::narrow::is_div32(&func.div32, site.at) {
             let signed = is_signed(site.op);

@@ -31,18 +31,15 @@ Disassembly of section .text:
                	add	x0, x0, x3, lsl #2
                	add	x1, x4, x4, lsl #2
                	add	x0, x0, x1
-               	mov	x17, #0x6               // =6
-               	mul	x1, x5, x17
-               	add	x0, x0, x1
-               	mov	x17, #0x7               // =7
-               	mul	x1, x6, x17
-               	add	x0, x0, x1
+               	mov	x1, #0x6                // =6
+               	madd	x0, x5, x1, x0
+               	mov	x1, #0x7                // =7
+               	madd	x0, x6, x1, x0
                	add	x0, x0, x7, lsl #3
                	add	x1, x8, x8, lsl #3
                	add	x0, x0, x1
-               	mov	x17, #0xa               // =10
-               	mul	x1, x9, x17
-               	add	x0, x0, x1
+               	mov	x1, #0xa                // =10
+               	madd	x0, x9, x1, x0
                	cmp	x0, #0x181
                	b.eq	<addr>
                	mov	x0, #0x1                // =1

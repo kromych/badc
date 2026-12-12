@@ -75,6 +75,10 @@ impl Range {
         }
     }
 
+    pub(crate) fn from_bounds(lo: i128, hi: i128) -> Self {
+        Range { lo, hi }
+    }
+
     pub(crate) fn meet(self, other: Range) -> Range {
         Range {
             lo: self.lo.max(other.lo),
@@ -142,7 +146,7 @@ impl Range {
         self.non_negative() && (k as i128) & low_mask_above(self.hi) == low_mask_above(self.hi)
     }
 
-    fn contains(self, other: Range) -> bool {
+    pub(crate) fn contains(self, other: Range) -> bool {
         self.lo <= other.lo && other.hi <= self.hi
     }
 
@@ -451,7 +455,7 @@ fn is_pure_int(op: BinOp) -> bool {
 
 /// Integer comparison operators, with whether they read their operands
 /// as unsigned.
-fn comparison(op: BinOp) -> Option<bool> {
+pub(crate) fn comparison(op: BinOp) -> Option<bool> {
     Some(match op {
         BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge => false,
         BinOp::Ult | BinOp::Ugt | BinOp::Ule | BinOp::Uge => true,
@@ -592,7 +596,7 @@ impl Facts {
 
 /// Answer a comparison from its operand ranges, or `None` when the
 /// ranges overlap enough to leave it open.
-fn decide(op: BinOp, a: Range, b: Range) -> Option<bool> {
+pub(crate) fn decide(op: BinOp, a: Range, b: Range) -> Option<bool> {
     let unsigned = comparison(op)?;
     if unsigned && !(a.non_negative() && b.non_negative()) {
         return None;
@@ -762,7 +766,7 @@ fn bitwise(a: Range, b: Range, or: bool) -> Range {
 
 /// Bounds a shift by a constant. A shift count outside `0 ..= 63` is not
 /// defined by C99 6.5.7p3, so it carries no bounds.
-fn shift(a: Range, by: i64, op: BinOp) -> Range {
+pub(crate) fn shift(a: Range, by: i64, op: BinOp) -> Range {
     if !(0..64).contains(&by) {
         return UNIVERSE;
     }
@@ -896,6 +900,22 @@ fn divmod(op: BinOp, a: Range, d: Range) -> Range {
         BinOp::Mod => remainder(a, d, false),
         _ => remainder(a, d, true),
     }
+}
+
+/// Bounds of the register-operand integer operation `op` over `a` and `b`,
+/// including constant-count shifts.
+pub(crate) fn range_binop(op: BinOp, a: Range, b: Range) -> Range {
+    match op {
+        BinOp::Shl | BinOp::Shr | BinOp::Shru if b.lo == b.hi => {
+            i64::try_from(b.lo).map_or(UNIVERSE, |by| shift(a, by, op))
+        }
+        _ => binop(op, a, b),
+    }
+}
+
+/// Bounds of two's-complement negation over `a`.
+pub(crate) fn range_neg(a: Range) -> Range {
+    arith(Range::exact(0), a, true)
 }
 
 /// Bounds of the register-operand integer operation `op` over `a` and `b`.
@@ -1118,6 +1138,39 @@ impl Bound {
             _ => r,
         }
     }
+
+    /// Whether this bound excludes zero in its own comparison width.
+    fn excludes_zero(self) -> bool {
+        let eff = if self.holds {
+            self.op
+        } else {
+            match self.op {
+                BinOp::Eq => BinOp::Ne,
+                BinOp::Ne => BinOp::Eq,
+                BinOp::Lt => BinOp::Ge,
+                BinOp::Le => BinOp::Gt,
+                BinOp::Gt => BinOp::Le,
+                BinOp::Ge => BinOp::Lt,
+                BinOp::Ult => BinOp::Uge,
+                BinOp::Ule => BinOp::Ugt,
+                BinOp::Ugt => BinOp::Ule,
+                BinOp::Uge => BinOp::Ult,
+                _ => return false,
+            }
+        };
+        let (lo, hi) = self.k.bounds();
+        match eff {
+            BinOp::Eq => lo > 0 || hi < 0,
+            BinOp::Ne => lo == 0 && hi == 0,
+            BinOp::Gt => lo >= 0,
+            BinOp::Ge => lo >= 1,
+            BinOp::Lt => hi <= 0,
+            BinOp::Le => hi <= -1,
+            BinOp::Ugt => true,
+            BinOp::Uge => lo >= 1 || hi < 0,
+            _ => false,
+        }
+    }
 }
 
 /// The range a comparison reads for an operand of range `r`.
@@ -1141,13 +1194,14 @@ fn edge_bounds(
     params: &[Range],
     cond: ValueId,
     holds: bool,
+    low_word: bool,
     mut emit: impl FnMut(ValueId, Bound),
 ) {
     let zero_test = Bound {
         op: BinOp::Ne,
         k: Range::exact(0),
         holds,
-        width: Width::Full,
+        width: if low_word { Width::Zext32 } else { Width::Full },
     };
     emit(numbers.of(cond), zero_test);
     let shape = |v: ValueId| match func.insts.get(v as usize) {
@@ -1290,7 +1344,12 @@ impl Guards {
             let Some((cond, holds)) = edge_condition(func, p, b) else {
                 continue;
             };
-            edge_bounds(func, numbers, params, cond, holds, |v, bound| {
+            let low_word = func
+                .low_word_tests
+                .get(p as usize)
+                .copied()
+                .unwrap_or(false);
+            edge_bounds(func, numbers, params, cond, holds, low_word, |v, bound| {
                 let list = on.entry(v).or_default();
                 if list.len() < MAX_GUARDS {
                     list.push((b, bound));
@@ -1316,6 +1375,27 @@ impl Guards {
             }
         }
         r
+    }
+
+    /// Whether a dominating guard proves canonical value `c` is non-zero at
+    /// `width` bytes (4 = low 32 bits, 8 = full 64 bits).
+    fn proves_nonzero(&self, b: BlockId, c: ValueId, width: u8, def_range: Range) -> bool {
+        let Some(list) = self.on.get(&c) else {
+            return false;
+        };
+        let (Some(&at), Some(&until)) = (self.tin.get(b as usize), self.tout.get(b as usize))
+        else {
+            return false;
+        };
+        list.iter().any(|&(from, bound)| {
+            self.tin[from as usize] <= at
+                && until <= self.tout[from as usize]
+                && bound.excludes_zero()
+                && (width == 8
+                    || bound.width != Width::Full
+                    || def_range.fits(LoadKind::I32)
+                    || def_range.high_word_clear())
+        })
     }
 }
 
@@ -1482,14 +1562,47 @@ pub(crate) fn counts_over_nonzero(func: &FunctionSsa) -> Vec<bool> {
                 return true;
             }
             let (lo, hi) = ranges.at(b, *value).bounds();
-            if *width == 8 {
+            let by_range = if *width == 8 {
                 // Every value in the range is non-zero.
                 lo > 0 || hi < 0
             } else {
                 // The count reads the low word, so the range must also
                 // exclude the multiples of 2^32 whose low word is zero.
                 (lo >= 1 && hi <= 0xffff_ffff) || (hi <= -1 && lo >= -(1i128 << 31))
+            };
+            if by_range
+                || ranges.guards.proves_nonzero(
+                    b,
+                    ranges.numbers.of(*value),
+                    *width,
+                    ranges.def(*value),
+                )
+            {
+                return true;
             }
+            if *width == 4 {
+                let inner = match func.insts.get(*value as usize) {
+                    Some(Inst::Extend {
+                        value: src,
+                        kind: LoadKind::I32 | LoadKind::U32,
+                        ..
+                    }) => Some(*src),
+                    Some(Inst::BinopI {
+                        op: BinOp::And,
+                        lhs,
+                        rhs_imm: 0xffff_ffff,
+                    }) => Some(*lhs),
+                    _ => None,
+                };
+                if let Some(src) = inner
+                    && ranges
+                        .guards
+                        .proves_nonzero(b, ranges.numbers.of(src), 4, ranges.def(src))
+                {
+                    return true;
+                }
+            }
+            false
         })
         .collect()
 }
@@ -1618,12 +1731,19 @@ impl Rules<'_> {
                     let mut r = seen(pred, s)?;
                     if let Some((cond, holds)) = edge_condition(self.func, pred, b) {
                         let c = self.numbers.of(s);
+                        let low_word = self
+                            .func
+                            .low_word_tests
+                            .get(pred as usize)
+                            .copied()
+                            .unwrap_or(false);
                         edge_bounds(
                             self.func,
                             self.numbers,
                             self.params,
                             cond,
                             holds,
+                            low_word,
                             |on, bound| {
                                 if on == c {
                                     r = bound.narrow(r);
@@ -1884,7 +2004,12 @@ fn apply_edge(
     // `c` is an expression's first instance on the tape, whose definition
     // range can carry a guard of its own block; each reader meets the
     // fact with its own instance's range instead.
-    edge_bounds(func, numbers, params, cond, holds, |c, bound| {
+    let low_word = func
+        .low_word_tests
+        .get(pred as usize)
+        .copied()
+        .unwrap_or(false);
+    edge_bounds(func, numbers, params, cond, holds, low_word, |c, bound| {
         let key = key_of(func, canon, c);
         let r = bound.narrow(facts.get(key));
         facts.set(key, r);

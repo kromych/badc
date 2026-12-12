@@ -40,8 +40,7 @@ Disassembly of section .text:
                	str	w6, [x0, #0x1c]
                	add	x5, x1, #0x1
                	str	w1, [x0, #0x20]
-               	mul	x0, x2, x4
-               	add	x0, x3, x0
+               	madd	x0, x2, x4, x3
                	add	x1, x5, #0x1
                	str	w5, [x0, #0x24]
                	add	x5, x1, #0x1

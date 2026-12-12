@@ -730,6 +730,7 @@ mod tests {
             call: CallOperands {
                 args: alloc::vec::Vec::new(),
                 fixed_args: 0,
+                callee_variadic: false,
                 fp_return: false,
                 fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
                 low_word_args: 0,
@@ -765,6 +766,7 @@ mod tests {
                 clobber_fp_regs: 0,
                 clobber_memory: false,
                 basic: false,
+                volatile: true,
             }),
             args: alloc::vec![arg],
         }
@@ -1025,6 +1027,7 @@ mod tests {
                 clobber_fp_regs: 0,
                 clobber_memory: false,
                 basic: false,
+                volatile: true,
             }),
             args: alloc::vec![0, 1, 2, 3, 4, 3],
         };

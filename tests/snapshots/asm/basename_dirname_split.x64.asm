@@ -44,8 +44,8 @@ Disassembly of section .text:
                	testq	%rax, %rax
                	je	<addr>
                	xorl	%eax, %eax
-               	shlq	%rax
-               	incq	%rax
+               	shll	%eax
+               	incl	%eax
                	addq	$0x58, %rsp
                	retq
                	leaq	0x10(%rsp), %rdi
@@ -63,8 +63,8 @@ Disassembly of section .text:
                	testq	%rax, %rax
                	je	<addr>
                	xorl	%eax, %eax
-               	shlq	%rax
-               	addq	$0x2, %rax
+               	shll	%eax
+               	addl	$0x2, %eax
                	addq	$0x58, %rsp
                	retq
                	leaq	0x10(%rsp), %rdi

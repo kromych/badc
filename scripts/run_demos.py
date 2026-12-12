@@ -110,6 +110,7 @@ DEMO_ENV = {
     "demos/modula2/smoke.py": FRONTENDS,
     "demos/hare/smoke.py": FRONTENDS,
     "demos/c3/frontend_smoke.py": FRONTENDS,
+    "demos/fortran/smoke.py": FRONTENDS,
     "demos/qemu/smoke.py": {**QEMU_BOOT, "BADC_QEMU_OPT": "0", "BADC_QEMU_VERIFY_SSA": "0"},
     "demos/qemu/smoke.py@O": {**QEMU_BOOT, "BADC_QEMU_OPT": "1", "BADC_QEMU_VERIFY_SSA": "1"},
     "demos/tcl/smoke.py@untimed": {"BADC_TCL_TESTS": "untimed"},

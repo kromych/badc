@@ -98,21 +98,12 @@ const PROCESS_WIDE: &str = "a vectored handler is the process's, so it sees the 
 const THREADS: &str = "the JIT unmaps a program once its main returns, while a detached \
     thread may still run its code, and runs main on a thread whose exit runs the \
     destructors main's keys leave set";
-/// TODO(#2334): the JIT runs `main` on a thread of its own.
+/// `badc --jit` runs these as the process's own (`cli_fixture_smoke`).
 #[cfg(not(windows))]
-const MAIN_THREAD: &str = "the JIT runs main on a thread of its own in a process with others";
+const MAIN_THREAD: &str =
+    "an in-process run calls main on a thread of its own in a process with others";
 #[cfg(target_os = "macos")]
-const HOST_GAPS: &[(&str, &str)] = &[
-    (
-        "printf_family_formats_c99_conversions.c",
-        "TODO(#2333): its `%n` format sits in the writable MAP_JIT region, which printf refuses",
-    ),
-    (
-        "printf_sharp_flag_on_infinity_and_nan_keeps_width_sign_and_counts.c",
-        "TODO(#2333): its `%n` format sits in the writable MAP_JIT region, which printf refuses",
-    ),
-    ("pthread_lifecycle.c", MAIN_THREAD),
-];
+const HOST_GAPS: &[(&str, &str)] = &[("pthread_lifecycle.c", MAIN_THREAD)];
 #[cfg(target_os = "linux")]
 const HOST_GAPS: &[(&str, &str)] = &[
     ("pthread_rwlock_spin_barrier_and_attributes.c", MAIN_THREAD),
@@ -1239,6 +1230,27 @@ fn const_scalar_load_folds_to_its_initializer() {
         }
     ";
     assert_eq!(jit_exit_native_optimized(src, &["jit-const-scalar"]), 8);
+}
+
+/// A vector built lane by lane from loads and read back lane by lane leaves
+/// its inserts unread: each load is still performed for the scalar reader,
+/// not left to a lane insert that emits nothing.
+#[test]
+fn a_lane_load_whose_insert_is_unread_is_performed() {
+    let src = "typedef float f4 __attribute__((vector_size(16)));\n\
+        static const float in[4] = {1.5f, -2.25f, 3.125f, 0.5f};\n\
+        __attribute__((noinline)) static int lanes(const float *p) {\n\
+            f4 v;\n\
+            v[0] = p[0]; v[1] = p[1]; v[2] = p[2]; v[3] = p[3];\n\
+            return (v[0] == 1.5f) | (v[1] == -2.25f) << 1 | (v[2] == 3.125f) << 2\n\
+                | (v[3] == 0.5f) << 3;\n\
+        }\n\
+        int main(void) { return lanes(in); }\n";
+    assert_eq!(jit_exit(src, &["jit-unread-lane-insert"]), 15);
+    assert_eq!(
+        jit_exit_native_optimized(src, &["jit-unread-lane-insert-O"]),
+        15
+    );
 }
 
 #[test]

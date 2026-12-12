@@ -24,23 +24,22 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	sub	sp, sp, #0x10
-               	sub	x16, x29, #0x10
+               	mov	x16, sp
                	ldr	x17, [x29, #0x10]
                	str	x17, [x16]
-               	sub	x16, x29, #0x8
+               	add	x16, sp, #0x8
                	ldr	x17, [x29, #0x20]
                	str	x17, [x16]
                	ldrsw	x0, [x29, #0x18]
                	add	x0, x0, #0x24
-               	ldur	x1, [x29, #-0x10]
+               	ldr	x1, [sp]
                	add	x1, x1, x1, lsl #2
                	add	x0, x0, x1
                	fcvtzu	x1, d0
                	add	x0, x0, x1
-               	ldur	x1, [x29, #-0x8]
-               	mov	x17, #0x7               // =7
-               	mul	x1, x1, x17
-               	add	x0, x0, x1
+               	ldr	x1, [sp, #0x8]
+               	mov	x2, #0x7                // =7
+               	madd	x0, x1, x2, x0
                	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret
@@ -49,10 +48,10 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	sub	sp, sp, #0x10
-               	sub	x16, x29, #0x10
+               	mov	x16, sp
                	ldr	x17, [x29, #0x10]
                	str	x17, [x16]
-               	sub	x16, x29, #0x8
+               	add	x16, sp, #0x8
                	ldr	x17, [x29, #0x18]
                	str	x17, [x16]
                	fadd	d0, d0, d1
@@ -62,10 +61,10 @@ Disassembly of section .text:
                	fadd	d0, d0, d5
                	fadd	d0, d0, d6
                	fadd	d0, d0, d7
-               	ldur	d1, [x29, #-0x10]
+               	ldr	d1, [sp]
                	fmov	d2, #10.00000000
                	fmadd	d0, d1, d2, d0
-               	ldur	d1, [x29, #-0x8]
+               	ldr	d1, [sp, #0x8]
                	mov	x16, #0x4059000000000000 // =4636737291354636288
                	fmov	d2, x16
                	fmadd	d0, d1, d2, d0
@@ -82,8 +81,7 @@ Disassembly of section .text:
                	str	d8, [sp, #0x20]
                	stp	x20, x21, [sp, #0x30]
                	str	x22, [sp, #0x40]
-               	ldr	x21, [x0]
-               	ldr	x20, [x0, #0x8]
+               	ldp	x21, x20, [x0]
                	ldr	d8, [x1]
                	fmov	d0, d8
                	mov	x0, x21
@@ -137,12 +135,12 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	sub	sp, sp, #0x20
-               	sub	x0, x29, #0x10
+               	add	x0, sp, #0x10
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
                	ldp	x16, x17, [x1]
                	stp	x16, x17, [x0]
-               	sub	x1, x29, #0x18
+               	add	x1, sp, #0x8
                	adrp	x2, <page>
                	add	x2, x2, <lo12>
                	ldr	x16, [x2]

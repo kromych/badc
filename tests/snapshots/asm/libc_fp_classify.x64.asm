@@ -31,8 +31,8 @@ Disassembly of section .text:
                	movl	0x8(%rsp), %eax
                	movq	%rax, %rcx
                	shrq	$0x17, %rcx
-               	andq	$0xff, %rcx
-               	andq	$0x7fffff, %rax         # imm = 0x7FFFFF
+               	andl	$0xff, %ecx
+               	andl	$0x7fffff, %eax         # imm = 0x7FFFFF
                	testl	%ecx, %ecx
                	jne	<addr>
                	movl	$0x2, %ecx
@@ -49,8 +49,8 @@ Disassembly of section .text:
                	movl	0x8(%rsp), %eax
                	movq	%rax, %rcx
                	shrq	$0x17, %rcx
-               	andq	$0xff, %rcx
-               	andq	$0x7fffff, %rax         # imm = 0x7FFFFF
+               	andl	$0xff, %ecx
+               	andl	$0x7fffff, %eax         # imm = 0x7FFFFF
                	testl	%ecx, %ecx
                	jne	<addr>
                	movl	$0x2, %ecx

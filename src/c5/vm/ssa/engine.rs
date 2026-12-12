@@ -15,7 +15,7 @@ use super::sort::{self, Sort};
 use super::{
     CODE_POSITION_FIELD, CallLink, Flow, Frame, IMPORT_ADDR_TAG, Memory, Program, branch,
     collect_call_args, ctfe_track_addr, dispatch_callext, enter_frame, eval_phis,
-    finish_agg_return, function_at, pass_sve_args, run_inst, slot_addr, stage_argv,
+    finish_agg_return, function_at, pass_sve_args, run_inst, slot_addr, stage_main_args,
 };
 use crate::c5::error::C5Error;
 use crate::c5::host::Host;
@@ -1059,7 +1059,7 @@ impl Phase {
         &self,
         prog: &Program<'_>,
         launch: &Launch,
-        argv: &'r [i64; 2],
+        argv: &'r [i64; 3],
     ) -> Option<Result<(usize, &'r [i64]), C5Error>> {
         let (pc, what) = match self {
             Phase::Init(i) => (launch.init_pcs[*i], "constructor"),
@@ -1072,23 +1072,24 @@ impl Phase {
                 "vm_ssa: no {what} at ent_pc {pc}"
             ))));
         };
-        let args: &[i64] = if *self == Phase::Entry && prog.funcs[idx].n_params != 0 {
-            argv
-        } else {
-            &[]
+        let args: &[i64] = match self {
+            Phase::Entry => &argv[..prog.funcs[idx].n_params.min(argv.len())],
+            _ => &[],
         };
         Some(Ok((idx, args)))
     }
 }
 
-/// The memory a run of `prog` starts with and `main`'s `argc` and `argv`:
-/// the data image with the arguments staged past it, the stack and the heap.
+/// The memory a run of `prog` starts with and `main`'s `argc`, `argv` and
+/// `envp`: the data image with the arguments staged past it, the stack and
+/// the heap.
 pub(in crate::c5::vm) fn load(
     prog: &Program<'_>,
     launch: &Launch,
     options: &RunOptions,
+    env: &[String],
     target: crate::c5::codegen::Target,
-) -> Result<(Memory, [i64; 2]), C5Error> {
+) -> Result<(Memory, [i64; 3]), C5Error> {
     let too_large = prog.funcs.len() >= CODE_POSITION_FIELD
         || prog.funcs.iter().any(|f| {
             f.blocks.len() >= CODE_POSITION_FIELD
@@ -1101,7 +1102,7 @@ pub(in crate::c5::vm) fn load(
                 .to_string(),
         ));
     }
-    let (data, argc, argv) = stage_argv(&launch.data, &options.args);
+    let (data, main_args) = stage_main_args(&launch.data, &options.args, env);
     let mut mem = Memory::try_new(
         &data,
         data.len(),
@@ -1111,7 +1112,7 @@ pub(in crate::c5::vm) fn load(
     )?
     .with_track_pointers(options.track_pointers);
     mem.sve_vl_bytes = options.sve_vl_bytes;
-    Ok((mem, [argc, argv]))
+    Ok((mem, main_args))
 }
 
 /// Run every phase of the program to its exit status.
@@ -1120,7 +1121,7 @@ pub(in crate::c5::vm) fn run_to_exit<H: Host>(
     mem: &mut Memory,
     host: &mut H,
     launch: &Launch,
-    argv: [i64; 2],
+    argv: [i64; 3],
     trace: bool,
 ) -> Result<i64, C5Error> {
     if trace {
@@ -1135,7 +1136,7 @@ fn run_phases<H: Host, M: Monitor>(
     mem: &mut Memory,
     host: &mut H,
     launch: &Launch,
-    argv: [i64; 2],
+    argv: [i64; 3],
     monitor: &mut M,
 ) -> Result<i64, C5Error> {
     let mut active = Stack::root();

@@ -21,6 +21,9 @@ fn main() {
     if let Err(e) = driver.join() {
         std::panic::resume_unwind(e);
     }
+    if let Some(exec) = cli::handed_off() {
+        exec();
+    }
     cli::stats::report_allocations();
 }
 

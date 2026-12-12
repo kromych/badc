@@ -47,7 +47,11 @@ pub(crate) fn run() {
     // Hare frontend dispatch: as `harec` (argv[0]), `--hare`, or direct `.ha` inputs.
     #[cfg(feature = "hare")]
     if let Some(skip) = super::hare::detect(&raw) {
-        std::process::exit(super::hare::run(&raw[skip..]));
+        let status = super::hare::run(&raw[skip..]);
+        if !super::exec_pending() {
+            std::process::exit(status);
+        }
+        return;
     }
 
     let mut cli = match parse_args(raw) {
@@ -291,6 +295,24 @@ fn dispatch(cli: Cli) {
         let stdin = StdinSource::default();
         return super::c3::run_c3(cli, inputs, &stdin);
     }
+    #[cfg(feature = "zig")]
+    if inputs
+        .sources
+        .iter()
+        .any(|s| cli.front.source_kind(s).is_zig())
+    {
+        let stdin = StdinSource::default();
+        return super::zig::run_zig(cli, inputs, &stdin);
+    }
+    #[cfg(feature = "fortran")]
+    if inputs
+        .sources
+        .iter()
+        .any(|s| cli.front.source_kind(s).is_fortran())
+    {
+        let stdin = StdinSource::default();
+        return super::fortran::run_fortran(cli, inputs, &stdin);
+    }
     // The VM has no assembler: it walks SSA and never sees an assembled
     // section, so an asm unit would run as an empty program. Refuse it
     // rather than run nothing.
@@ -406,10 +428,10 @@ fn dispatch(cli: Cli) {
     let links =
         !(inputs.objects.is_empty() && inputs.archives.is_empty() && inputs.shared_libs.is_empty());
     if cli.mode == Mode::Jit && links {
-        super::jit_link::run_sources_linked(cli, inputs, &stdin);
+        return super::hand_off(super::jit_link::run_sources_linked(cli, inputs, &stdin));
     }
     if matches!(cli.mode, Mode::Jit | Mode::Interp) {
-        run_in_process(&cli, &inputs, &stdin);
+        return super::hand_off(run_in_process(&cli, &inputs, &stdin));
     }
     if cli.mode == Mode::DumpPp {
         return preprocess(&cli, &inputs, &stdin);

@@ -98,11 +98,10 @@ Disassembly of section .text:
                	mov	x1, x16
                	cmp	w3, #0x1
                	b.lt	<addr>
-               	mov	x17, #0x64              // =100
-               	mul	x2, x4, x17
-               	mov	x17, #0xa               // =10
-               	mul	x0, x0, x17
-               	add	x0, x2, x0
+               	mov	x2, #0x64               // =100
+               	add	x0, x0, x0, lsl #2
+               	lsl	x0, x0, #1
+               	madd	x0, x4, x2, x0
                	add	x0, x0, x1
                	cmp	w0, #0xe7
                	b.eq	<addr>
@@ -129,11 +128,10 @@ Disassembly of section .text:
                	mov	x3, x1
                	mov	x1, x16
                	b	<addr>
-               	mov	x17, #0x64              // =100
-               	mul	x0, x1, x17
-               	mov	x17, #0xa               // =10
-               	mul	x1, x2, x17
-               	add	x0, x0, x1
+               	mov	x0, #0x64               // =100
+               	add	x2, x2, x2, lsl #2
+               	lsl	x2, x2, #1
+               	madd	x0, x1, x0, x2
                	add	x0, x0, x3
                	cmp	w0, #0x138
                	b.eq	<addr>
@@ -161,11 +159,10 @@ Disassembly of section .text:
                	mov	x2, x3
                	mov	x3, x16
                	b	<addr>
-               	mov	x17, #0x64              // =100
-               	mul	x0, x3, x17
-               	mov	x17, #0xa               // =10
-               	mul	x1, x1, x17
-               	add	x0, x0, x1
+               	mov	x0, #0x64               // =100
+               	add	x1, x1, x1, lsl #2
+               	lsl	x1, x1, #1
+               	madd	x0, x3, x0, x1
                	add	x0, x0, x2
                	cmp	w0, #0x7b
                	b.eq	<addr>

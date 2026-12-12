@@ -34,8 +34,7 @@ Disassembly of section .text:
                	movups	%xmm14, (%rax)
                	movq	0x10(%rcx), %r10
                	movq	%r10, 0x10(%rax)
-               	movq	0x8(%rsp,%rdi,8), %rax
-               	jmpq	*%rax
+               	jmpq	*0x8(%rsp,%rdi,8)
                	movl	$0xa, %eax
                	addq	$0x28, %rsp
                	retq
@@ -47,8 +46,7 @@ Disassembly of section .text:
 <run_static>:
                	movslq	%edi, %rdi
                	leaq	<rip>, %rax # <addr>
-               	movq	(%rax,%rdi,8), %rax
-               	jmpq	*%rax
+               	jmpq	*(%rax,%rdi,8)
                	movl	$0x1, %eax
                	retq
                	movl	$0x2, %eax
@@ -59,8 +57,7 @@ Disassembly of section .text:
 <run_static_const>:
                	movslq	%edi, %rdi
                	leaq	<rip>, %rax # <addr>
-               	movq	(%rax,%rdi,8), %rax
-               	jmpq	*%rax
+               	jmpq	*(%rax,%rdi,8)
                	movl	$0x64, %eax
                	retq
                	movl	$0xc8, %eax

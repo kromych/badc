@@ -163,6 +163,7 @@ impl Sema {
             clobber_fp_regs: clobbers.fp_regs,
             clobber_memory: clobbers.memory,
             basic: asm.basic,
+            volatile: true,
         };
         Some(TypedStmtKind::Asm {
             code: AsmCode(Box::new(block)),

@@ -30,8 +30,6 @@ Disassembly of section .text:
                	je	<addr>
                	movabsq	$0x3ff8000000000000, %r11 # imm = 0x3FF8000000000000
                	movq	%r11, %xmm0
-               	testl	%edi, %edi
-               	je	<addr>
                	retq
                	movabsq	$0x4004000000000000, %r11 # imm = 0x4004000000000000
                	movq	%r11, %xmm0
@@ -42,8 +40,6 @@ Disassembly of section .text:
                	je	<addr>
                	movl	$0x3e800000, %r11d      # imm = 0x3E800000
                	movq	%r11, %xmm0
-               	testl	%edi, %edi
-               	je	<addr>
                	retq
                	movl	$0x3f000000, %r11d      # imm = 0x3F000000
                	movq	%r11, %xmm0
@@ -56,8 +52,9 @@ Disassembly of section .text:
                	testl	%ecx, %ecx
                	je	<addr>
                	movl	$0x14, %eax
-               	subq	%rcx, %rax
-               	andq	$0xffff, %rax           # imm = 0xFFFF
+               	subl	%ecx, %eax
+               	andl	$0xffff, %eax           # imm = 0xFFFF
+               	nop
                	cmpl	%esi, %eax
                	ja	<addr>
                	andq	$0xf, %rcx
@@ -78,7 +75,7 @@ Disassembly of section .text:
                	pushq	%rax
                	movl	$0x14, %edi
                	callq	<addr>
-               	incq	%rax
+               	incl	%eax
                	popq	%r11
                	retq
 

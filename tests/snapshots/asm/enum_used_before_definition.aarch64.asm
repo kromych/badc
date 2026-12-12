@@ -42,14 +42,12 @@ Disassembly of section .text:
 <main>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
-               	sub	sp, sp, #0x10
                	mov	x0, #0x80000000         // =2147483648
                	adrp	x1, <page>
                	ldr	w1, [x1, #0xc]
                	cmp	w1, w0
                	b.eq	<addr>
                	mov	x0, #0x2                // =2
-               	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret
                	adrp	x1, <page>
@@ -82,38 +80,23 @@ Disassembly of section .text:
                	b.eq	<addr>
                	mov	x0, #0x6                // =6
                	b	<addr>
-               	mov	x1, #0x80000000         // =2147483648
-               	str	x1, [x0, #0x68]
-               	adrp	x0, <page>
-               	ldr	x1, [x0, #0x18]
-               	ldr	w0, [x1]
                	mov	x2, #0x80000000         // =2147483648
-               	cmp	w0, w2
+               	str	x2, [x0, #0x68]
+               	adrp	x1, <page>
+               	ldr	x1, [x1, <lo12>]
+               	ldr	w3, [x1]
+               	mov	x4, #0x80000000         // =2147483648
+               	cmp	w3, w4
                	b.eq	<addr>
                	mov	x0, #0x9                // =9
                	b	<addr>
-               	str	x1, [sp, #0x8]
-               	bl	<addr>
-               	ldr	x1, [sp, #0x8]
-               	mov	x2, #0x80000000         // =2147483648
-               	cmp	w0, w2
-               	b.ne	<addr>
-               	ldr	w0, [x1]
-               	cmp	w0, w2
+               	ldr	w1, [x1]
+               	mov	x3, #0x80000000         // =2147483648
+               	cmp	w1, w3
                	b.eq	<addr>
                	mov	x0, #0xa                // =10
                	b	<addr>
-               	adrp	x0, <page>
-               	str	xzr, [x0, #0x68]
-               	mov	x0, #0x80000000         // =2147483648
-               	bl	<addr>
-               	adrp	x0, <page>
-               	ldr	x0, [x0, <lo12>]
-               	mov	x1, #0x80000000         // =2147483648
-               	cmp	x0, x1
-               	b.eq	<addr>
-               	mov	x0, #0xb                // =11
-               	b	<addr>
+               	str	x2, [x0, #0x68]
                	adrp	x0, <page>
                	adrp	x1, <page>
                	add	x1, x1, <lo12>

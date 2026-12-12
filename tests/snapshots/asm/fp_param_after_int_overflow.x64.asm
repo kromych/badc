@@ -26,17 +26,14 @@ Disassembly of section .text:
                	int3
 
 <tail_double>:
-               	leaq	(%rdi,%rsi), %rax
-               	addq	%rdx, %rax
-               	addq	%rcx, %rax
-               	addq	%r8, %rax
-               	addq	%r9, %rax
-               	movl	0x8(%rsp), %ecx
-               	addq	%rcx, %rax
-               	movl	0x10(%rsp), %ecx
-               	addq	%rcx, %rax
-               	movl	0x18(%rsp), %ecx
-               	addq	%rcx, %rax
+               	leal	(%rdi,%rsi), %eax
+               	addl	%edx, %eax
+               	addl	%ecx, %eax
+               	addl	%r8d, %eax
+               	addl	%r9d, %eax
+               	addl	0x8(%rsp), %eax
+               	addl	0x10(%rsp), %eax
+               	addl	0x18(%rsp), %eax
                	movslq	%eax, %rax
                	xorps	%xmm1, %xmm1
                	cvtsi2sd	%rax, %xmm1

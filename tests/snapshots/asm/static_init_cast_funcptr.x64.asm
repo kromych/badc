@@ -26,59 +26,53 @@ Disassembly of section .text:
                	int3
 
 <real_double>:
-               	shlq	%rdi
+               	shll	%edi
                	movq	%rdi, %rax
                	retq
 
 <real_negate>:
-               	movq	%rdi, %rax
-               	negq	%rax
+               	movl	%edi, %eax
+               	negl	%eax
                	retq
 
 <main>:
                	pushq	%rax
-               	movq	<rip>, %rax # <addr>
                	movl	$0x15, %edi
-               	callq	*%rax
+               	callq	*<rip> # <addr>
                	cmpl	$0x2a, %eax
                	je	<addr>
                	movl	$0x1, %eax
                	popq	%r11
                	retq
-               	movq	<rip>, %rax # <addr>
                	movl	$0x7, %edi
-               	callq	*%rax
+               	callq	*<rip> # <addr>
                	cmpl	$-0x7, %eax
                	je	<addr>
                	movl	$0x2, %eax
                	popq	%r11
                	retq
-               	movq	<rip>, %rax # <addr>
                	leaq	<rip>, %rdi
-               	callq	*%rax
+               	callq	*<rip> # <addr>
                	cmpl	$0x64, %eax
                	je	<addr>
                	movl	$0x3, %eax
                	popq	%r11
                	retq
-               	movq	<rip>, %rax # <addr>
                	leaq	<rip>, %rdi
-               	callq	*%rax
+               	callq	*<rip> # <addr>
                	cmpl	$-0x11, %eax
                	je	<addr>
                	movl	$0x4, %eax
                	popq	%r11
                	retq
                	movq	<rip>, %rax # <addr>
-               	movsbq	(%rax), %rax
-               	cmpl	$0x64, %eax
+               	cmpb	$0x64, (%rax)
                	je	<addr>
                	movl	$0x5, %eax
                	popq	%r11
                	retq
                	movq	<rip>, %rax # <addr>
-               	movsbq	(%rax), %rax
-               	cmpl	$0x6e, %eax
+               	cmpb	$0x6e, (%rax)
                	je	<addr>
                	movl	$0x6, %eax
                	popq	%r11

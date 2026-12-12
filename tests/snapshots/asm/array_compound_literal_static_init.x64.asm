@@ -27,47 +27,39 @@ Disassembly of section .text:
 
 <main>:
                	movq	<rip>, %rax # <addr>
-               	movl	0x8(%rax), %ecx
-               	cmpl	$0x1, %ecx
+               	cmpl	$0x1, 0x8(%rax)
                	je	<addr>
                	movl	$0x1, %eax
                	retq
                	movq	(%rax), %rax
-               	movsbq	(%rax), %rax
-               	cmpl	$0x61, %eax
+               	cmpb	$0x61, (%rax)
                	je	<addr>
                	movl	$0x2, %eax
                	retq
                	movq	<rip>, %rax # <addr>
-               	movl	0x8(%rax), %ecx
-               	cmpl	$0x2aa, %ecx            # imm = 0x2AA
+               	cmpl	$0x2aa, 0x8(%rax)       # imm = 0x2AA
                	je	<addr>
                	movl	$0x3, %eax
                	retq
                	movq	(%rax), %rcx
-               	movsbq	(%rcx), %rcx
-               	cmpl	$0x69, %ecx
+               	cmpb	$0x69, (%rcx)
                	jne	<addr>
                	movq	(%rax), %rcx
-               	movsbq	0x1(%rcx), %rcx
-               	cmpl	$0x66, %ecx
+               	cmpb	$0x66, 0x1(%rcx)
                	je	<addr>
                	movl	$0x4, %eax
                	retq
-               	movl	0x18(%rax), %ecx
-               	cmpl	$0x28b, %ecx            # imm = 0x28B
+               	cmpl	$0x28b, 0x18(%rax)      # imm = 0x28B
                	je	<addr>
                	movl	$0x5, %eax
                	retq
                	movq	0x10(%rax), %rax
-               	movsbq	0x1(%rax), %rax
-               	cmpl	$0x6e, %eax
+               	cmpb	$0x6e, 0x1(%rax)
                	je	<addr>
                	movl	$0x6, %eax
                	retq
                	movq	<rip>, %rax # <addr>
-               	movl	0x28(%rax), %ecx
-               	cmpl	$-0x1, %ecx
+               	cmpl	$-0x1, 0x28(%rax)
                	je	<addr>
                	movl	$0x7, %eax
                	retq
@@ -76,8 +68,7 @@ Disassembly of section .text:
                	movl	$0x8, %eax
                	retq
                	movq	<rip>, %rax # <addr>
-               	movl	0x8(%rax), %eax
-               	cmpl	$0x7, %eax
+               	cmpl	$0x7, 0x8(%rax)
                	je	<addr>
                	movl	$0x9, %eax
                	retq

@@ -356,6 +356,7 @@ pub(super) fn emit_inst(
         } => emit_shift_op(
             code, dst, *op, *lhs, *rhs, *shift, *amount, alloc, frame, scratch,
         ),
+        Inst::BitField { .. } if alloc.selection.a64_bit_test.contains_key(&v) => Ok(()),
         Inst::BitField {
             value,
             lsb,
@@ -540,6 +541,7 @@ pub(super) fn emit_inst(
                 Inst::Imm(0) => Some(false),
                 _ => None,
             },
+            upper_half_clear(func, alloc, *value),
             (dst, alloc, frame, scratch),
         ),
         Inst::VecSplat { value, kind, bytes } => {
@@ -901,15 +903,16 @@ fn lane_bytes(kind: StoreKind) -> Option<u8> {
 /// that reads it: a non-volatile access through its address alone, of the
 /// lane's width and naturally aligned, with nothing emitted between the
 /// two, so `ld1` / `st1` of the lane performs both and the address and
-/// vector registers still hold their values there.
+/// vector registers still hold their values there. The use counts omit the
+/// reads of unread pure instructions, so the insert must itself be emitted
+/// for its read to be the one the count holds.
 pub(super) fn lane_memory(func: &FunctionSsa, alloc: &Allocation) -> Vec<bool> {
     let mut fused = alloc::vec![false; func.insts.len()];
     let single = |v: super::super::ir::ValueId| alloc.use_counts.get(v as usize) == Some(&1);
-    let quiet = |from: super::super::ir::ValueId, to: usize| {
-        (from as usize + 1..to).all(|u| {
-            super::ssa::emit_common::inst_emits_nothing(func, u as super::super::ir::ValueId, alloc)
-        })
+    let silent = |u: usize| {
+        super::ssa::emit_common::inst_emits_nothing(func, u as super::super::ir::ValueId, alloc)
     };
+    let quiet = |from: super::super::ir::ValueId, to: usize| (from as usize + 1..to).all(silent);
     let aligned = |align: u8, w: u8| align == 0 || align >= w;
     for block in &func.blocks {
         for v in block.inst_range.clone() {
@@ -936,6 +939,7 @@ pub(super) fn lane_memory(func: &FunctionSsa, alloc: &Allocation) -> Vec<bool> {
             let Some(w) = w else { continue };
             if !block.inst_range.contains(&value)
                 || value >= v
+                || silent(i)
                 || !single(value)
                 || !quiet(value, i)
             {
@@ -1281,9 +1285,39 @@ pub(super) fn emit_lane_memory(
     Some(Ok(()))
 }
 
+/// Whether `value`'s FP register holds zero in bits 127:64: its producer
+/// wrote a D register or a 64-bit arrangement. A low-lane extract that stays
+/// in the vector's register (see [`emit_vec_extract`]) keeps the high lane.
+fn upper_half_clear(
+    func: &FunctionSsa,
+    alloc: &Allocation,
+    value: super::super::ir::ValueId,
+) -> bool {
+    match func.insts[value as usize] {
+        Inst::SimdVal { op, .. } => {
+            !crate::c5::simd::sve_row(op)
+                && super::simd::clears_upper_half(crate::c5::simd::get(op))
+        }
+        Inst::VecExtract {
+            vec,
+            off,
+            kind: LoadKind::F64,
+            ..
+        } => {
+            off != 0
+                || !matches!(
+                    (place_of(alloc, value), place_of(alloc, vec)),
+                    (Place::FpReg(d), Place::FpReg(n)) if d == n
+                )
+        }
+        _ => false,
+    }
+}
+
 /// `Inst::VecInsert`: `ins` of the value into the lane of a copy of the
 /// vector, from a general register or from the low element of an FP one.
-/// `blank` is `Some(undefined)` for a vector of no value or of zero.
+/// `blank` is `Some(undefined)` for a vector of no value or of zero;
+/// `upper_clear` says the value's register is zero above its low 64 bits.
 fn emit_vec_insert(
     code: &mut CodeBuf,
     (vec, value, off, kind, bytes): (
@@ -1294,6 +1328,7 @@ fn emit_vec_insert(
         u8,
     ),
     blank: Option<bool>,
+    upper_clear: bool,
     (dst, alloc, frame, scratch): (Place, &Allocation, Frame, &ScratchPool),
 ) -> Emit {
     use super::encode::{enc_ins_elem, enc_ins_gen};
@@ -1358,8 +1393,8 @@ fn emit_vec_insert(
         _ => frame.fp_scratch[0],
     };
     // The low lane over a zero or undefined vector: a scalar `fmov` clears
-    // the bits above it, and over an undefined one the value's register
-    // already is the result.
+    // the bits above it. The value's register already is the result over an
+    // undefined vector, and over a zero one when its producer cleared them.
     if let Some(undefined) = blank
         && off == 0
         && esize >= 4
@@ -1368,7 +1403,7 @@ fn emit_vec_insert(
             Place::FpReg(r) => r,
             _ => frame.fp_scratch[0],
         };
-        if !(undefined && float && qd == src) {
+        if !(float && qd == src && (undefined || (esize == 8 && upper_clear))) {
             emit(
                 code,
                 match (float, esize) {
@@ -1859,7 +1894,9 @@ impl super::ssa::emit_common::EmitBackend for super::ssa::emit_common::Aarch64Ba
     }
     fn fp_spill_store(&self, code: &mut CodeBuf, frame: Frame, slot: u32, src: u8) {
         // FP phi moves hold no integer value, so x16 is free for the base.
-        emit_spill_str_d_auto(code, frame, src, spill_off(frame, slot));
+        let (start, off) = (code.len(), spill_off(frame, slot));
+        emit_spill_str_d_auto(code, frame, src, off);
+        note_spill_store(code, start, frame, off, src, super::SpillWidth::Scalar);
     }
     fn fp_spill_load(&self, code: &mut CodeBuf, frame: Frame, slot: u32, dst: u8) {
         emit_spill_ldr_d_auto(code, frame, dst, spill_off(frame, slot));
@@ -1916,7 +1953,9 @@ impl super::ssa::emit_common::EmitBackend for super::ssa::emit_common::Aarch64Ba
         false
     }
     fn int_spill_store(&self, code: &mut CodeBuf, frame: Frame, slot: u32, src: u8, base: u8) {
-        emit_spill_str_x(code, frame, Reg(src), spill_off(frame, slot), Reg(base));
+        let (start, off) = (code.len(), spill_off(frame, slot));
+        emit_spill_str_x(code, frame, Reg(src), off, Reg(base));
+        note_spill_store(code, start, frame, off, src, super::SpillWidth::Int);
     }
     fn int_spill_load(&self, code: &mut CodeBuf, frame: Frame, slot: u32, dst: u8) {
         emit_spill_ldr_x(code, frame, Reg(dst), spill_off(frame, slot));
@@ -1929,10 +1968,14 @@ impl super::ssa::emit_common::EmitBackend for super::ssa::emit_common::Aarch64Ba
         stage: u8,
         hold: u8,
     ) {
-        emit_spill_str_x_borrow(code, frame, Reg(stage), spill_off(frame, slot), Reg(hold));
+        let (start, off) = (code.len(), spill_off(frame, slot));
+        emit_spill_str_x_borrow(code, frame, Reg(stage), off, Reg(hold));
+        note_spill_store(code, start, frame, off, stage, super::SpillWidth::Int);
     }
     fn int_spill_store_auto(&self, code: &mut CodeBuf, frame: Frame, slot: u32, src: u8) {
-        emit_spill_str_x_auto(code, frame, Reg(src), spill_off(frame, slot));
+        let (start, off) = (code.len(), spill_off(frame, slot));
+        emit_spill_str_x_auto(code, frame, Reg(src), off);
+        note_spill_store(code, start, frame, off, src, super::SpillWidth::Int);
     }
     fn int_reg_load_imm(&self, code: &mut CodeBuf, dst: u8, bits: i64) {
         super::encode::load_imm64(code, Reg(dst), bits as u64);

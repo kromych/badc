@@ -34,8 +34,7 @@ Disassembly of section .text:
                	ldur	x2, [x29, #-0x10]
                	asr	x3, x2, #63
                	sub	x4, x29, #0x20
-               	stur	x2, [x29, #-0x20]
-               	stur	x3, [x29, #-0x18]
+               	stp	x2, x3, [x29, #-0x20]
                	and	x2, x4, #0xf
                	cbz	x2, <addr>
                	adrp	x2, <page>
@@ -45,14 +44,12 @@ Disassembly of section .text:
                	str	w0, [x1]
                	mov	x0, #0x6                // =6
                	str	w0, [x1, #0x8]
-               	ldur	x1, [x29, #-0x20]
-               	ldur	x2, [x29, #-0x18]
+               	ldp	x1, x2, [x29, #-0x20]
                	add	x0, x1, #0x9
                	cmp	x0, x1
                	cset	x1, lo
                	add	x1, x2, x1
-               	stur	x0, [x29, #-0x20]
-               	stur	x1, [x29, #-0x18]
+               	stp	x0, x1, [x29, #-0x20]
                	mov	sp, x29
                	ldp	x29, x30, [sp], #0x10
                	ret

@@ -116,15 +116,15 @@ Disassembly of section .text:
                	leaq	-0x18(%rbp), %r8
                	movl	-0xd0(%rbp), %r8d
                	movsbq	%al, %rax
-               	addq	%r8, %rax
+               	addl	%r8d, %eax
                	movsbq	%cl, %rcx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	movswq	%dx, %rcx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	movsbq	%sil, %rcx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	movsbq	%dil, %rcx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	leave
                	retq
 
@@ -177,7 +177,7 @@ Disassembly of section .text:
                	movl	%r10d, 0x8(%rbx)
                	movsbq	-0x3(%rax), %rdx
                	movsbq	-0x1(%rax), %rcx
-               	addq	%rcx, %rdx
+               	addl	%ecx, %edx
                	cmpl	$0x16, %edx
                	je	<addr>
                	movl	$0x2, %eax
@@ -186,7 +186,7 @@ Disassembly of section .text:
                	addq	$0x40, %rsp
                	retq
                	movsbq	-0x5(%rax), %rdx
-               	addq	%rcx, %rdx
+               	addl	%ecx, %edx
                	cmpl	$0x14, %edx
                	je	<addr>
                	movl	$0x3, %eax
@@ -196,7 +196,7 @@ Disassembly of section .text:
                	retq
                	movswq	-0x6(%rax), %rdx
                	movswq	-0x2(%rax), %rsi
-               	addq	%rsi, %rdx
+               	addl	%esi, %edx
                	cmpl	$0x1412, %edx           # imm = 0x1412
                	je	<addr>
                	movl	$0x4, %eax
@@ -205,7 +205,7 @@ Disassembly of section .text:
                	addq	$0x40, %rsp
                	retq
                	movsbq	-0x7(%rax), %rdx
-               	addq	%rdx, %rcx
+               	addl	%edx, %ecx
                	cmpl	$0x12, %ecx
                	je	<addr>
                	movl	$0x5, %eax
@@ -215,7 +215,7 @@ Disassembly of section .text:
                	retq
                	movsbq	(%r9), %rcx
                	movsbq	0xa(%r9), %rdx
-               	addq	%rdx, %rcx
+               	addl	%edx, %ecx
                	cmpl	$0xe, %ecx
                	je	<addr>
                	movl	$0x6, %eax

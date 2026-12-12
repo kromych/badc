@@ -22,40 +22,32 @@ Disassembly of section .text:
                	add	x0, x0, x3, lsl #2
                	add	x1, x4, x4, lsl #2
                	add	x0, x0, x1
-               	mov	x17, #0x6               // =6
-               	mul	x1, x5, x17
-               	add	x0, x0, x1
-               	mov	x17, #0x7               // =7
-               	mul	x1, x6, x17
-               	add	x0, x0, x1
+               	mov	x1, #0x6                // =6
+               	madd	x0, x5, x1, x0
+               	mov	x1, #0x7                // =7
+               	madd	x0, x6, x1, x0
                	add	x0, x0, x7, lsl #3
                	ldr	x1, [x29, #0x10]
                	add	x1, x1, x1, lsl #3
                	add	x0, x0, x1
                	ldr	x1, [x29, #0x18]
-               	mov	x17, #0xa               // =10
-               	mul	x1, x1, x17
-               	add	x0, x0, x1
+               	mov	x2, #0xa                // =10
+               	madd	x0, x1, x2, x0
                	ldr	x1, [x29, #0x20]
-               	mov	x17, #0xb               // =11
-               	mul	x1, x1, x17
-               	add	x0, x0, x1
+               	mov	x2, #0xb                // =11
+               	madd	x0, x1, x2, x0
                	ldr	x1, [x29, #0x28]
-               	mov	x17, #0xc               // =12
-               	mul	x1, x1, x17
-               	add	x0, x0, x1
+               	mov	x2, #0xc                // =12
+               	madd	x0, x1, x2, x0
                	ldr	x1, [x29, #0x30]
-               	mov	x17, #0xd               // =13
-               	mul	x1, x1, x17
-               	add	x0, x0, x1
+               	mov	x2, #0xd                // =13
+               	madd	x0, x1, x2, x0
                	ldr	x1, [x29, #0x38]
-               	mov	x17, #0xe               // =14
-               	mul	x1, x1, x17
-               	add	x0, x0, x1
+               	mov	x2, #0xe                // =14
+               	madd	x0, x1, x2, x0
                	ldr	x1, [x29, #0x40]
-               	mov	x17, #0xf               // =15
-               	mul	x1, x1, x17
-               	add	x0, x0, x1
+               	mov	x2, #0xf                // =15
+               	madd	x0, x1, x2, x0
                	ldr	x1, [x29, #0x48]
                	add	x0, x0, x1, lsl #4
                	ldr	x1, [x29, #0x50]

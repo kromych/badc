@@ -45,8 +45,7 @@ Disassembly of section .text:
                	pushq	%rax
                	movq	%fs:0x0, %rax
                	addq	$-0x50, %rax
-               	movq	(%rax), %rax
-               	callq	*%rax
+               	callq	*(%rax)
                	cmpq	$0x64, %rax
                	sete	%cl
                	movzbq	%cl, %rcx
@@ -55,8 +54,7 @@ Disassembly of section .text:
                	je	<addr>
                	movq	%fs:0x0, %rax
                	addq	$-0x48, %rax
-               	movq	(%rax), %rax
-               	callq	*%rax
+               	callq	*(%rax)
                	cmpq	$0xc8, %rax
                	sete	%al
                	movzbq	%al, %rax
@@ -65,8 +63,7 @@ Disassembly of section .text:
                	je	<addr>
                	movq	%fs:0x0, %rax
                	addq	$-0x40, %rax
-               	movq	(%rax), %rax
-               	callq	*%rax
+               	callq	*(%rax)
                	cmpq	$0x12c, %rax            # imm = 0x12C
                	sete	%cl
                	movzbq	%cl, %rcx
@@ -75,8 +72,7 @@ Disassembly of section .text:
                	je	<addr>
                	movq	%fs:0x0, %rax
                	addq	$-0x40, %rax
-               	movq	0x8(%rax), %rax
-               	callq	*%rax
+               	callq	*0x8(%rax)
                	cmpq	$0x64, %rax
                	sete	%al
                	movzbq	%al, %rax
@@ -85,16 +81,14 @@ Disassembly of section .text:
                	je	<addr>
                	movq	%fs:0x0, %rax
                	addq	$-0x30, %rax
-               	movl	(%rax), %eax
-               	cmpl	$0x7, %eax
+               	cmpl	$0x7, (%rax)
                	sete	%al
                	movzbq	%al, %rax
                	testq	%rax, %rax
                	je	<addr>
                	movq	%fs:0x0, %rax
                	addq	$-0x30, %rax
-               	movq	0x8(%rax), %rax
-               	callq	*%rax
+               	callq	*0x8(%rax)
                	cmpq	$0x12c, %rax            # imm = 0x12C
                	sete	%cl
                	movzbq	%cl, %rcx

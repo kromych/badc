@@ -28,7 +28,7 @@ Disassembly of section .text:
 <sum_pair>:
                	movq	%rdi, %rax
                	shrq	$0x20, %rax
-               	addq	%rdi, %rax
+               	addl	%edi, %eax
                	retq
 
 <main>:

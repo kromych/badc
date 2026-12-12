@@ -1,0 +1,127 @@
+//! Semantic checks of input/output statements.
+
+use super::*;
+
+#[test]
+fn io_control_specifiers_rejected() {
+    assert_rejected(&[
+        (
+            "unit_logical",
+            "program p\n  write(unit=.true., *) 1\nend program\n",
+        ),
+        (
+            "unit_real",
+            "program p\n  write(unit=1.5, *) 1\nend program\n",
+        ),
+        (
+            "unit_integer_array",
+            "program p\n  integer :: a(2) = [1, 2]\n  write(unit=a, *) 1\nend program\n",
+        ),
+        (
+            "rec_character",
+            "program p\n  write(10, rec='abc') 1\nend program\n",
+        ),
+        (
+            "print_format_real",
+            "program p\n  print 1.5, 42\nend program\n",
+        ),
+        (
+            "format_logical",
+            "program p\n  write(*, .true.) 42\nend program\n",
+        ),
+        (
+            "internal_write_vector_subscript",
+            "program p\n  character(len=8) :: c(3)\n  integer :: idx(2) = [3, 1]\n  write(c(idx), *) 42\nend program\n",
+        ),
+        (
+            "internal_read_vector_subscript",
+            "program p\n  character(len=8) :: c(3) = '1'\n  integer :: idx(2) = [3, 1], x\n  read(c(idx), *) x\nend program\n",
+        ),
+    ]);
+}
+
+#[test]
+fn procedures_and_c_pointers_rejected_in_io_lists() {
+    assert_rejected(&[
+        (
+            "io_read_proc_ptr",
+            "program p\n  implicit none\n  procedure(), pointer :: fp => null()\n  read *, fp\nend program\n",
+        ),
+        (
+            "io_print_proc_ptr",
+            "program p\n  implicit none\n  procedure(), pointer :: fp => null()\n  print *, fp\nend program\n",
+        ),
+        (
+            "io_print_cptr",
+            "program p\n  use iso_c_binding\n  implicit none\n  type(c_ptr) :: cp = c_null_ptr\n  print *, cp\nend program\n",
+        ),
+        (
+            "io_read_cptr",
+            "program p\n  use iso_c_binding\n  implicit none\n  type(c_ptr) :: cp = c_null_ptr\n  read *, cp\nend program\n",
+        ),
+        (
+            "io_print_derived_cptr",
+            "program p\n  use iso_c_binding\n  type :: box\n    type(c_ptr) :: cp = c_null_ptr\n  end type\n  type(box) :: b\n  print *, b\nend program\n",
+        ),
+        (
+            "io_read_derived_cptr",
+            "program p\n  use iso_c_binding\n  type :: box\n    type(c_ptr) :: cp = c_null_ptr\n  end type\n  type(box) :: b\n  read *, b\nend program\n",
+        ),
+        (
+            "io_print_nested_derived_cptr",
+            "program p\n  use iso_c_binding\n  type :: inner\n    type(c_ptr) :: cp = c_null_ptr\n  end type\n  type :: outer\n    type(inner) :: in\n  end type\n  type(outer) :: o\n  print *, o\nend program\n",
+        ),
+    ]);
+}
+
+#[test]
+fn io_units_items_and_specifiers_rejected() {
+    for (label, src) in [
+        (
+            "read_into_constant_array_element",
+            "program p\n  integer, parameter :: a(2) = [1, 2]\n  read *, a(1)\nend program p\n",
+        ),
+        (
+            "read_into_literal",
+            "program p\n  read *, 42\nend program p\n",
+        ),
+        (
+            "iostat_constant_array_element",
+            "program p\n  integer, parameter :: a(2) = [1, 2]\n  open(10, file='/tmp/x', iostat=a(1))\nend program p\n",
+        ),
+        (
+            "internal_write_to_constant",
+            "program p\n  character(len=8), parameter :: s = '12345678'\n  write(s, *) 42\nend program p\n",
+        ),
+        (
+            "internal_write_to_literal",
+            "program p\n  write('12345678', *) 42\nend program p\n",
+        ),
+        (
+            "iostat_of_character",
+            "program p\n  character(len=1) :: c\n  write(*, *, iostat=c) 1\nend program\n",
+        ),
+        (
+            "inquire_exist_of_integer",
+            "program p\n  integer :: x\n  inquire(file='a', exist=x)\nend program\n",
+        ),
+        (
+            "open_unit_and_file_null_mold",
+            "program p\n  integer, pointer :: q\n  open(unit=null(q), file=null(q))\nend program\n",
+        ),
+        (
+            "open_unit_of_character",
+            "program p\n  open(unit='abc', file='x.dat')\nend program\n",
+        ),
+        (
+            "open_file_of_integer",
+            "program p\n  open(unit=10, file=123)\nend program\n",
+        ),
+    ] {
+        let errs = analyze(src).expect_err(label);
+        assert!(
+            errs.iter().any(|e| e.phase == Phase::Sema),
+            "{label}: {errs:?}"
+        );
+    }
+}

@@ -92,7 +92,7 @@ pub(super) fn emit_select(
     frame: Frame,
 ) -> Emit {
     use super::encode::{emit_cmovcc_rr, emit_movq_r_xmm, emit_movq_xmm_r};
-    use super::inst::{FusedBranch, fused_branch_cc, invert_cc};
+    use super::inst::{FusedBranch, fused_branch_cc};
     let fused = alloc
         .selection
         .branch_fused
@@ -120,12 +120,7 @@ pub(super) fn emit_select(
     let (cc, parity, a_first) = match shape {
         FusedBranch::Jcc(cc) => (cc, false, true),
         FusedBranch::JpOr(cc) => (cc, true, true),
-        FusedBranch::JnpAnd(cc) => {
-            let Some(inv) = invert_cc(cc) else {
-                return fail("Select: condition has no inverse");
-            };
-            (inv, true, false)
-        }
+        FusedBranch::JnpAnd(cc) => (cc.flip(), true, false),
     };
     if matches!(kind, LoadKind::F32 | LoadKind::F64) {
         let fp = frame.fp_scratch[0];
@@ -168,9 +163,7 @@ pub(super) fn emit_select(
     } else {
         // `rd` holds `x` and takes `y` when neither `cc` nor, under
         // `parity`, PF holds: a scratch copy of `y` takes `x` on PF first.
-        let Some(inv) = invert_cc(cc) else {
-            return fail("Select: condition has no inverse");
-        };
+        let inv = cc.flip();
         let y = if parity {
             let t = if y == scratch_reg(code, S0) || y == scratch_reg(code, S1) {
                 y
@@ -352,11 +345,12 @@ pub(super) fn emit_copy(
     Ok(())
 }
 
-/// `Inst::Neg { value }` -- `negq dst`, after moving the operand into
-/// `dst` when it is not already there.
+/// `Inst::Neg { value }` -- `negq` / `negl` of `dst`, after moving the operand
+/// into `dst` when it is not already there.
 pub(super) fn emit_neg(
     code: &mut CodeBuf,
     dst: Place,
+    v: super::super::ir::ValueId,
     value: u32,
     alloc: &Allocation,
     frame: Frame,
@@ -368,10 +362,15 @@ pub(super) fn emit_neg(
     let Some(rn) = materialize_int(code, src_place, rd, frame) else {
         return fail("Neg: value not int reg / spill");
     };
+    let w = if alloc.high_dead(v) { 4 } else { 8 };
     if rd != rn {
-        emit_mov_rr(code, rd, rn);
+        if w == 4 {
+            super::encode::emit_mov_r32_r32(code, rd, rn);
+        } else {
+            emit_mov_rr(code, rd, rn);
+        }
     }
-    emit_unary_r(code, Mnem::Neg, 8, rd);
+    emit_unary_r(code, Mnem::Neg, w, rd);
     spill_dst_to_slot(code, dst, rd, frame);
     Ok(())
 }
@@ -671,10 +670,11 @@ pub(super) fn emit_mul_add(
         }
         (t, pb)
     };
+    let w = if alloc.high_dead(v) { 4 } else { 8 };
     let Some(rm) = materialize_int(code, other, S0, frame) else {
         return fail("MulAdd: multiplicand not int reg / spill");
     };
-    emit_rr(code, Mnem::Imul, 8, rp, rm);
+    emit_rr(code, Mnem::Imul, w, rp, rm);
     // With the product in the destination the addend joins it there,
     // and a spilled addend reloads into the scratch that path left
     // free; otherwise the destination takes the addend first. Either
@@ -684,15 +684,19 @@ pub(super) fn emit_mul_add(
         return fail("MulAdd: c not int reg / spill");
     };
     if rp.0 == rd.0 {
-        emit_rr(code, Mnem::Add, 8, rd, rc);
+        emit_rr(code, Mnem::Add, w, rd, rc);
     } else {
         if rc.0 != rd.0 {
-            emit_mov_rr(code, rd, rc);
+            if w == 4 {
+                super::encode::emit_mov_r32_r32(code, rd, rc);
+            } else {
+                emit_mov_rr(code, rd, rc);
+            }
         }
         emit_rr(
             code,
             if neg_product { Mnem::Sub } else { Mnem::Add },
-            8,
+            w,
             rd,
             rp,
         );
@@ -850,18 +854,18 @@ pub(super) fn emit_fp_cast(
             // covers both branch targets since it precedes the test.
             emit_xorps(code, dd, dd);
             emit_mov_rr(code, rn, src);
-            emit_rr(code, Mnem::Test, 8, rn, rn);
-            emit_jcc_rel8(code, Cc::S, 0);
-            let js_fixup = code.len() - 1;
+            let to_big = jump_group(code, |c| {
+                emit_rr(c, Mnem::Test, 8, rn, rn);
+                emit_jcc_rel8(c, Cc::S, 0);
+            });
             if res_f32 {
                 emit_cvtsi2ss(code, dd, rn);
             } else {
                 emit_cvtsi2sd(code, dd, rn);
             }
-            emit_jmp_rel8(code, 0);
-            let jmp_fixup = code.len() - 1;
+            let to_done = jump_group(code, |c| emit_jmp_rel8(c, 0));
             let big = code.len();
-            code[js_fixup] = (big - js_fixup - 1) as i8 as u8;
+            patch_jump(code, to_big, 1, big);
             emit_mov_rr(code, t, rn);
             emit_shift_ri(code, Mnem::Shr, 8, t, 1);
             emit_ri(code, Mnem::And, 8, rn, 1);
@@ -874,7 +878,7 @@ pub(super) fn emit_fp_cast(
                 emit_addsd(code, dd, dd);
             }
             let done = code.len();
-            code[jmp_fixup] = (done - jmp_fixup - 1) as i8 as u8;
+            patch_jump(code, to_done, 1, done);
             fp_spill_dst_to_slot(code, dst, dd, frame);
             Ok(())
         }
@@ -915,19 +919,17 @@ pub(super) fn emit_fp_cast(
             emit_mov_r_imm64(code, t, 0x43E0000000000000u64 as i64);
             emit_movq_xmm_r(code, two63, t);
             emit_ucomisd(code, dn, two63);
-            emit_jcc_rel8(code, Cc::Ae, 0);
-            let jae_fixup = code.len() - 1;
+            let to_big = jump_group(code, |c| emit_jcc_rel8(c, Cc::Ae, 0));
             emit_cvttsd2si(code, rd, dn);
-            emit_jmp_rel8(code, 0);
-            let jmp_fixup = code.len() - 1;
+            let to_done = jump_group(code, |c| emit_jmp_rel8(c, 0));
             let big = code.len();
-            code[jae_fixup] = (big - jae_fixup - 1) as i8 as u8;
+            patch_jump(code, to_big, 1, big);
             emit_subsd(code, dn, two63);
             emit_cvttsd2si(code, rd, dn);
             emit_mov_r_imm64(code, t, 0x8000000000000000u64 as i64);
             emit_rr(code, Mnem::Or, 8, rd, t);
             let done = code.len();
-            code[jmp_fixup] = (done - jmp_fixup - 1) as i8 as u8;
+            patch_jump(code, to_done, 1, done);
             spill_dst_to_slot(code, dst, rd, frame);
             Ok(())
         }
@@ -1058,6 +1060,27 @@ pub(super) fn emit_binop(
     let Some(rd) = int_or_spill_dst(code, dst) else {
         return fail("Binop: dst not int reg / spill");
     };
+    if let Some(&(other, inv)) = alloc.selection.bit_not.get(&v) {
+        let Place::IntReg(ri) = place_of(alloc, inv) else {
+            return fail("Binop andn: inv not int reg");
+        };
+        let w64 = !alloc.high_dead(v);
+        match place_of(alloc, other) {
+            Place::IntReg(ro) => super::encode::emit_andn(code, w64, rd, Reg(ri), Reg(ro)),
+            Place::Spill(slot) => {
+                let (base, off) = spill_slot_addr(frame, slot);
+                match code.holding(base.0, off, SpillWidth::Int) {
+                    Some(ro) => super::encode::emit_andn(code, w64, rd, Reg(ri), Reg(ro)),
+                    None => {
+                        super::encode::emit_andn_mem(code, w64, rd, Reg(ri), Mem::at(base, off));
+                    }
+                }
+            }
+            _ => return fail("Binop andn: other not int reg / spill"),
+        }
+        spill_dst_to_slot(code, dst, rd, frame);
+        return Ok(());
+    }
     // The walker's sign-narrow pair `Binop(Shl, X, Imm(K)); Binop(Shr, _,
     // Imm(K))`: the allocator marked this Shr and stashed K (32 / 48 / 56),
     // so one movsxd / movsx replaces the two shifts.
@@ -1317,21 +1340,242 @@ fn emit_binop_spilled_rhs(
             return Some(Ok(()));
         }
     } else {
+        let w = if alloc.high_dead(v) { 4 } else { 8 };
         if rd.0 != rn.0 {
-            emit_mov_rr(code, rd, rn);
+            if w == 4 {
+                super::encode::emit_mov_r32_r32(code, rd, rn);
+            } else {
+                emit_mov_rr(code, rd, rn);
+            }
         }
         match op {
-            BinOp::Add => emit_rm(code, Mnem::Add, 8, rd, rhs_base, rhs_off),
-            BinOp::Sub => emit_rm(code, Mnem::Sub, 8, rd, rhs_base, rhs_off),
-            BinOp::Mul => emit_imul_r_mem(code, rd, rhs_base, rhs_off),
-            BinOp::And => emit_rm(code, Mnem::And, 8, rd, rhs_base, rhs_off),
-            BinOp::Or => emit_rm(code, Mnem::Or, 8, rd, rhs_base, rhs_off),
-            BinOp::Xor => emit_rm(code, Mnem::Xor, 8, rd, rhs_base, rhs_off),
+            BinOp::Add => emit_rm(code, Mnem::Add, w, rd, rhs_base, rhs_off),
+            BinOp::Sub => emit_rm(code, Mnem::Sub, w, rd, rhs_base, rhs_off),
+            BinOp::Mul => emit_imul_r_mem(code, w, rd, rhs_base, rhs_off),
+            BinOp::And => emit_rm(code, Mnem::And, w, rd, rhs_base, rhs_off),
+            BinOp::Or => emit_rm(code, Mnem::Or, w, rd, rhs_base, rhs_off),
+            BinOp::Xor => emit_rm(code, Mnem::Xor, w, rd, rhs_base, rhs_off),
             _ => unreachable!(),
         }
     }
     spill_dst_to_slot(code, dst, rd, frame);
     Some(Ok(()))
+}
+
+/// Integer `Binop` with one operand folded from memory (`Allocation::int_mem_operand`).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn emit_int_binop_mem(
+    out: &mut Out,
+    op: BinOp,
+    v: super::super::ir::ValueId,
+    dst: Place,
+    lhs: u32,
+    rhs: u32,
+    fcx: &FnCtx,
+) -> Emit {
+    let FnCtx {
+        func, alloc, frame, ..
+    } = *fcx;
+    if let Some(&(other, inv)) = alloc.selection.bit_not.get(&v)
+        && alloc.int_mem_operand(other)
+    {
+        let Place::IntReg(ri) = place_of(alloc, inv) else {
+            return fail("Binop mem andn: inv not int reg");
+        };
+        let Some((mem, _)) = super::inst::folded_int_operand(out.cx.code, other, fcx, S0, S1)
+        else {
+            return fail("Binop mem andn: folded load address invalid");
+        };
+        let Some(rd) = int_or_spill_dst(out.cx.code, dst) else {
+            return fail("Binop mem andn: dst not int reg / spill");
+        };
+        let w64 = !alloc.high_dead(v);
+        let field = if matches!(mem, Mem::Index { .. }) {
+            let tmp = scratch(out.cx.code, S0);
+            let f = super::encode::emit_rm_mem(
+                out.cx.code,
+                Mnem::Mov,
+                if w64 { 8 } else { 4 },
+                tmp,
+                mem,
+            );
+            super::encode::emit_andn(out.cx.code, w64, rd, Reg(ri), tmp);
+            f
+        } else {
+            super::encode::emit_andn_mem(out.cx.code, w64, rd, Reg(ri), mem)
+        };
+        super::inst::record_folded_pc_rel(out, field, other, fcx);
+        spill_dst_to_slot(out.cx.code, dst, rd, frame);
+        return Ok(());
+    }
+    let mem_is_lhs = alloc.int_mem_operand(lhs);
+    let (folded, held) = if mem_is_lhs { (lhs, rhs) } else { (rhs, lhs) };
+    let held_place = place_of(alloc, held);
+    if let Some(cc) = int_cmp_cc(op) {
+        let (held_r, mem) = match held_place {
+            Place::IntReg(r) => {
+                let Some((mem, _)) =
+                    super::inst::folded_int_operand(out.cx.code, folded, fcx, S0, S1)
+                else {
+                    return fail("Binop mem cmp: folded load address invalid");
+                };
+                (Reg(r), mem)
+            }
+            Place::Spill(_) => {
+                let Some(hr) = materialize_int(out.cx.code, held_place, S0, frame) else {
+                    return fail("Binop mem cmp: held operand not int reg / spill");
+                };
+                let Some((mem, _)) =
+                    super::inst::folded_int_operand(out.cx.code, folded, fcx, S1, S1)
+                else {
+                    return fail("Binop mem cmp: folded load address invalid");
+                };
+                (hr, mem)
+            }
+            _ => return fail("Binop mem cmp: held operand not int reg / spill"),
+        };
+        let w = cmp_width(func, v);
+        let field = if mem_is_lhs {
+            super::encode::emit_mr_mem(out.cx.code, Mnem::Cmp, w, mem, held_r)
+        } else {
+            super::encode::emit_rm_mem(out.cx.code, Mnem::Cmp, w, held_r, mem)
+        };
+        super::inst::record_folded_pc_rel(out, field, folded, fcx);
+        if alloc
+            .selection
+            .branch_fused
+            .get(v as usize)
+            .copied()
+            .unwrap_or(false)
+        {
+            return Ok(());
+        }
+        let Some(rd) = int_or_spill_dst(out.cx.code, dst) else {
+            return fail("Binop mem cmp: dst not int reg / spill");
+        };
+        emit_setcc_r8(out.cx.code, cc, rd);
+        emit_movzx_r_r8(out.cx.code, rd, rd);
+        spill_dst_to_slot(out.cx.code, dst, rd, frame);
+        return Ok(());
+    }
+    let Some(mnem) = alu_mnem(op) else {
+        return fail("Binop mem: unsupported op");
+    };
+    let w = if alloc.high_dead(v) { 4 } else { 8 };
+    let stage_into = |code: &mut CodeBuf, dst_r: Reg| -> Emit {
+        let Some(rn) = int_operand_into_rd(code, held_place, dst_r, frame) else {
+            return fail("Binop mem: held operand not int reg / spill");
+        };
+        if dst_r.0 != rn.0 {
+            if w == 4 {
+                super::encode::emit_mov_r32_r32(code, dst_r, rn);
+            } else {
+                emit_mov_rr(code, dst_r, rn);
+            }
+        }
+        Ok(())
+    };
+    let (rd, mem) = match dst {
+        Place::IntReg(r) => {
+            let rd = Reg(r);
+            stage_into(out.cx.code, rd)?;
+            let Some((mem, _)) = super::inst::folded_int_operand(out.cx.code, folded, fcx, S0, S1)
+            else {
+                return fail("Binop mem: folded load address invalid");
+            };
+            (rd, mem)
+        }
+        Place::Spill(_) => {
+            let Some((mem, _)) = super::inst::folded_int_operand(out.cx.code, folded, fcx, S0, S0)
+            else {
+                return fail("Binop mem: folded load address invalid");
+            };
+            let rd = scratch(out.cx.code, S1);
+            stage_into(out.cx.code, rd)?;
+            (rd, mem)
+        }
+        _ => return fail("Binop mem: dst not int reg / spill"),
+    };
+    let field = super::encode::emit_rm_mem(out.cx.code, mnem, w, rd, mem);
+    super::inst::record_folded_pc_rel(out, field, folded, fcx);
+    spill_dst_to_slot(out.cx.code, dst, rd, frame);
+    Ok(())
+}
+
+/// Integer `BinopI` with its operand folded from memory (`Allocation::int_mem_operand`).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn emit_int_binop_imm_mem(
+    out: &mut Out,
+    op: BinOp,
+    v: super::super::ir::ValueId,
+    dst: Place,
+    lhs: u32,
+    rhs_imm: i64,
+    fcx: &FnCtx,
+) -> Emit {
+    let FnCtx {
+        func, alloc, frame, ..
+    } = *fcx;
+    let Some((mem, kind)) = super::inst::folded_int_operand(out.cx.code, lhs, fcx, S0, S1) else {
+        return fail("BinopI mem: folded load address invalid");
+    };
+    if let Some(cc) = int_cmp_cc(op) {
+        let cmp32 = crate::c5::codegen::passes::narrow::is_cmp32(&func.cmp32, v);
+        let Some((w, imm)) = super::ssa::reg_alloc::x86_cmp_mem_imm(kind, op, rhs_imm, cmp32)
+        else {
+            return fail("BinopI mem cmp: immediate out of range");
+        };
+        let field = super::encode::emit_mi_mem(out.cx.code, Mnem::Cmp, w, mem, imm);
+        super::inst::record_folded_pc_rel(out, field, lhs, fcx);
+        if alloc
+            .selection
+            .branch_fused
+            .get(v as usize)
+            .copied()
+            .unwrap_or(false)
+        {
+            return Ok(());
+        }
+        let Some(rd) = int_or_spill_dst(out.cx.code, dst) else {
+            return fail("BinopI mem cmp: dst not int reg / spill");
+        };
+        emit_setcc_r8(out.cx.code, cc, rd);
+        emit_movzx_r_r8(out.cx.code, rd, rd);
+        spill_dst_to_slot(out.cx.code, dst, rd, frame);
+        return Ok(());
+    }
+    if op == BinOp::And
+        && alloc
+            .selection
+            .branch_fused
+            .get(v as usize)
+            .copied()
+            .unwrap_or(false)
+    {
+        let Some((w, imm)) = super::ssa::reg_alloc::x86_test_mem_imm(kind, rhs_imm) else {
+            return fail("BinopI mem test: mask out of range");
+        };
+        let field = super::encode::emit_mi_mem(out.cx.code, Mnem::Test, w, mem, imm);
+        super::inst::record_folded_pc_rel(out, field, lhs, fcx);
+        return Ok(());
+    }
+    if op == BinOp::Mul {
+        let narrow = alloc.high_dead(v);
+        let w: u8 = if narrow { 4 } else { 8 };
+        let imm = if narrow {
+            i64::from(rhs_imm as i32)
+        } else {
+            rhs_imm
+        };
+        let Some(rd) = int_or_spill_dst(out.cx.code, dst) else {
+            return fail("BinopI mem mul: dst not int reg / spill");
+        };
+        let field = super::encode::emit_imul_r_mem_imm(out.cx.code, w, rd, mem, imm);
+        super::inst::record_folded_pc_rel(out, field, lhs, fcx);
+        spill_dst_to_slot(out.cx.code, dst, rd, frame);
+        return Ok(());
+    }
+    fail("BinopI mem: unsupported op")
 }
 
 /// The two-operand integer path: stage lhs into rd, then `OP rd, rm`.
@@ -1410,9 +1654,10 @@ fn emit_int_binop(
     );
     // `rd = rn - rd` negates the subtrahend in place and adds, with no
     // scratch; nothing reads the flags a `sub` leaves.
+    let w = if alloc.high_dead(v) { 4 } else { 8 };
     if op == BinOp::Sub && rhs_aliases_rd && !rhs_preserved_in_scratch && rn.0 != rd.0 {
-        emit_unary_r(code, Mnem::Neg, 8, rd);
-        emit_rr(code, Mnem::Add, 8, rd, rn);
+        emit_unary_r(code, Mnem::Neg, w, rd);
+        emit_rr(code, Mnem::Add, w, rd, rn);
         return Ok(());
     }
     if rhs_aliases_rd && commutative {
@@ -1424,7 +1669,7 @@ fn emit_int_binop(
         } else {
             rn
         };
-        emit_rr(code, alu_mnem(op).unwrap(), 8, rd, other);
+        emit_rr(code, alu_mnem(op).unwrap(), w, rd, other);
         return Ok(());
     }
     // A compare reads both operands and writes dst only through setcc, and
@@ -1449,7 +1694,7 @@ fn emit_int_binop(
     // lands in another register: it reads both operands before writing rd
     // and sets no flags, which no add consumer reads.
     if matches!(op, BinOp::Add) && rd.0 != rn.0 {
-        super::encode::emit_lea_r_sib(code, rd, rn, rm, 1);
+        super::encode::emit_lea_r_sib_w(code, w, rd, rn, rm, 1);
         spill_dst_to_slot(code, dst, rd, frame);
         return Ok(());
     }
@@ -1458,10 +1703,14 @@ fn emit_int_binop(
     // result is `lhs OP rhs`). Cmp ops skip this -- they read
     // rn / rm directly and write dst via setcc+movzx.
     if !is_cmp && !is_shift && rd.0 != rn.0 {
-        emit_mov_rr(code, rd, rn);
+        if w == 4 {
+            super::encode::emit_mov_r32_r32(code, rd, rn);
+        } else {
+            emit_mov_rr(code, rd, rn);
+        }
     }
     if let Some(m) = alu_mnem(op) {
-        emit_rr(code, m, 8, rd, rm);
+        emit_rr(code, m, w, rd, rm);
     } else if let Some(cc) = int_cmp_cc(op) {
         // Write setcc into rd's own low byte rather than cl, so a live SSA
         // value parked in rcx survives.
@@ -1776,20 +2025,28 @@ fn emit_shift_by_count_reg(
     Ok(())
 }
 
+/// Whether `imm` fits as a 32-bit operand-width immediate: signed 32-bit for
+/// 64-bit ops, or either signed or unsigned 32-bit when the upper 32 bits of
+/// the result are unobserved (`high_dead`).
+fn fits_imm_for_width(imm: i64, high_dead: bool) -> bool {
+    i32::try_from(imm).is_ok() || (high_dead && u32::try_from(imm).is_ok())
+}
+
 /// Whether `Inst::BinopI { op, rhs_imm: imm }` materializes the immediate
 /// into a register, so the loop-invariant hoist can lift it into a
 /// preheader; false when it rides the instruction's own field. Mirrors
 /// the arm order in `emit_binop_imm`.
-pub(crate) fn binop_imm_materializes(op: BinOp, imm: i64) -> bool {
+pub(crate) fn binop_imm_materializes(op: BinOp, imm: i64, high_dead: bool) -> bool {
+    let fits_w = fits_imm_for_width(imm, high_dead);
     let fits_i32 = i32::try_from(imm).is_ok();
     match op {
         // imm8 form in range, and the cl path for a count C99 6.5.7p3
         // leaves undefined; neither materializes the immediate.
         BinOp::Shl | BinOp::Shr | BinOp::Shru | BinOp::Ror | BinOp::Ror32 => false,
         BinOp::Mod | BinOp::Modu => false,
-        BinOp::Mul => !(fits_i32 || (imm > 0 && (imm as u64).is_power_of_two())),
-        BinOp::Add | BinOp::Sub | BinOp::Or | BinOp::Xor => !fits_i32,
-        BinOp::And => !(fits_i32 || imm as u64 == 0xffff_ffff),
+        BinOp::Mul => !(fits_w || (imm > 0 && (imm as u64).is_power_of_two())),
+        BinOp::Add | BinOp::Sub | BinOp::Or | BinOp::Xor => !fits_w,
+        BinOp::And => !(fits_w || imm as u64 == 0xffff_ffff),
         _ if int_cmp_cc(op).is_some() => !fits_i32,
         // Mulh / Mulhu / Div / Divu reach the scratch path below.
         _ => true,
@@ -1811,13 +2068,15 @@ pub(super) fn emit_binop_imm(
     let Some(rd) = int_or_spill_dst(code, dst) else {
         return fail("BinopI: dst not int reg / spill");
     };
+    let narrow = alloc.high_dead(v);
+    let w: u8 = if narrow { 4 } else { 8 };
     let lhs_place = place_of(alloc, lhs);
     // A slot both the operand and the result live in is updated in place,
     // unless a register still holds what was just stored there.
     if let (Place::Spill(slot), true) = (dst, dst == lhs_place)
         && let (base, disp) = spill_slot_addr(frame, slot)
         && code.holding(base.0, disp, SpillWidth::Int).is_none()
-        && let Ok(imm) = i32::try_from(rhs_imm)
+        && fits_imm_for_width(rhs_imm, narrow)
         && matches!(
             op,
             BinOp::Add | BinOp::Sub | BinOp::And | BinOp::Or | BinOp::Xor
@@ -1830,7 +2089,7 @@ pub(super) fn emit_binop_imm(
                 .copied()
                 .unwrap_or(false))
     {
-        super::encode::emit_mi(code, alu_mnem(op).unwrap(), 8, base, disp, imm);
+        super::encode::emit_mi(code, alu_mnem(op).unwrap(), w, base, disp, rhs_imm as i32);
         return Ok(());
     }
     let Some(rn) = int_operand_into_rd(code, lhs_place, rd, frame) else {
@@ -1881,38 +2140,44 @@ pub(super) fn emit_binop_imm(
     }
     // Forms that avoid the 10-byte `mov scratch, imm64` of the scratch path
     // below: a multiply by a power of two is a shift, by 3 / 5 / 9 one
-    // `lea`, by any other i32 `imul rd, rn, imm32`; a shift by 0..63 takes
-    // the imm8 form; an add / sub of an i32 into another register is one
-    // `lea`, a step of one `inc` / `dec` (the flags differ only in the
-    // carry, which no consumer of a `BinopI` reads); `x & 0xffffffff` is a
-    // 32-bit `mov`, since `and r64, imm32` sign-extends the immediate; the
-    // other ALU ops take their imm32 form.
+    // `lea`, by any other in-range immediate `imul rd, rn, imm`; a shift by
+    // 0..63 takes the imm8 form; an add / sub of an in-range immediate into
+    // another register is one `lea`, a step of one `inc` / `dec` (the flags
+    // differ only in the carry, which no consumer of a `BinopI` reads);
+    // `x & 0xffffffff` is a 32-bit `mov` (or elided when `lhs` already
+    // zero-extended); the other ALU ops take their imm32 form at width `w`.
     let imm_fits_i32 = i32::try_from(rhs_imm).is_ok();
+    let imm_fits_w = fits_imm_for_width(rhs_imm, narrow);
     let imm_is_pow2 = rhs_imm > 0 && (rhs_imm as u64).is_power_of_two();
     let shift_amount = if (0..64).contains(&rhs_imm) {
         Some(rhs_imm as u8)
     } else {
         None
     };
+    let stage = |code: &mut CodeBuf, dst_r: Reg, src_r: Reg, width: u8| {
+        if dst_r.0 != src_r.0 {
+            if width == 4 {
+                super::encode::emit_mov_r32_r32(code, dst_r, src_r);
+            } else {
+                emit_mov_rr(code, dst_r, src_r);
+            }
+        }
+    };
     let used_peephole = match op {
         BinOp::Mul if imm_is_pow2 => {
-            stage_lhs(code, rd, rn);
-            emit_shift_ri(
-                code,
-                Mnem::Shl,
-                8,
-                rd,
-                (rhs_imm as u64).trailing_zeros() as u8,
-            );
+            let amt = (rhs_imm as u64).trailing_zeros() as u8;
+            let sw = if narrow && amt < 32 { 4 } else { 8 };
+            stage(code, rd, rn, sw);
+            emit_shift_ri(code, Mnem::Shl, sw, rd, amt);
             true
         }
         // The base and index are both `rn`, so the result may reuse `rn`.
         BinOp::Mul if matches!(rhs_imm, 3 | 5 | 9) => {
-            super::encode::emit_lea_r_sib(code, rd, rn, rn, (rhs_imm - 1) as u8);
+            super::encode::emit_lea_r_sib_w(code, w, rd, rn, rn, (rhs_imm - 1) as u8);
             true
         }
-        BinOp::Mul if imm_fits_i32 => {
-            super::encode::emit_imul_r_r_imm32(code, rd, rn, rhs_imm as i32);
+        BinOp::Mul if imm_fits_w => {
+            super::encode::emit_imul_r_r_imm32(code, w, rd, rn, rhs_imm as i32);
             true
         }
         // A rotate into another register is one `rorx` (BMI2, x86-64-v3).
@@ -1925,38 +2190,48 @@ pub(super) fn emit_binop_imm(
         BinOp::Shl | BinOp::Shr | BinOp::Shru | BinOp::Ror | BinOp::Ror32
             if shift_amount.is_some() =>
         {
-            stage_lhs(code, rd, rn);
-            emit_shift_ri(
-                code,
-                shift_mnem(op),
-                shift_size(op),
-                rd,
-                shift_amount.unwrap(),
-            );
+            let amt = shift_amount.unwrap();
+            let sw = if op == BinOp::Shl && narrow && amt < 32 {
+                4
+            } else {
+                shift_size(op)
+            };
+            stage(code, rd, rn, sw);
+            emit_shift_ri(code, shift_mnem(op), sw, rd, amt);
             true
         }
-        BinOp::Add if rd.0 != rn.0 && imm_fits_i32 => {
-            super::encode::emit_lea_r_mem(code, rd, rn, rhs_imm as i32);
+        BinOp::Add if rd.0 != rn.0 && imm_fits_w => {
+            super::encode::emit_lea_r_mem_w(code, w, rd, rn, rhs_imm as i32);
             true
         }
-        BinOp::Sub if rd.0 != rn.0 && imm_fits_i32 && rhs_imm != i64::from(i32::MIN) => {
-            super::encode::emit_lea_r_mem(code, rd, rn, -(rhs_imm as i32));
+        BinOp::Sub if rd.0 != rn.0 && imm_fits_w && (narrow || rhs_imm != i64::from(i32::MIN)) => {
+            let disp = if narrow {
+                0u32.wrapping_sub(rhs_imm as u32) as i32
+            } else {
+                -(rhs_imm as i32)
+            };
+            super::encode::emit_lea_r_mem_w(code, w, rd, rn, disp);
             true
         }
         BinOp::Add | BinOp::Sub if rhs_imm == 1 || rhs_imm == -1 => {
-            stage_lhs(code, rd, rn);
+            stage(code, rd, rn, w);
             let up = (rhs_imm == 1) == matches!(op, BinOp::Add);
             let mnem = if up { Mnem::Inc } else { Mnem::Dec };
-            super::encode::emit_unary_r(code, mnem, 8, rd);
+            super::encode::emit_unary_r(code, mnem, w, rd);
             true
         }
         BinOp::And if rhs_imm == 0xffff_ffff => {
             super::encode::emit_mov_r32_r32(code, rd, rn);
             true
         }
-        BinOp::Add | BinOp::Sub | BinOp::And | BinOp::Or | BinOp::Xor if imm_fits_i32 => {
-            stage_lhs(code, rd, rn);
-            super::encode::emit_ri(code, alu_mnem(op).unwrap(), 8, rd, rhs_imm as i32);
+        BinOp::Xor if rhs_imm == -1 || (narrow && rhs_imm as u64 == 0xffff_ffff) => {
+            stage(code, rd, rn, w);
+            super::encode::emit_unary_r(code, Mnem::Not, w, rd);
+            true
+        }
+        BinOp::Add | BinOp::Sub | BinOp::And | BinOp::Or | BinOp::Xor if imm_fits_w => {
+            stage(code, rd, rn, w);
+            super::encode::emit_ri(code, alu_mnem(op).unwrap(), w, rd, rhs_imm as i32);
             true
         }
         _ => false,
@@ -2133,14 +2408,25 @@ pub(super) enum MemDest {
 }
 
 /// The bytes a plain store writes or a plain load reads: through a pointer
-/// value, or in a frame slot.
+/// value, in a frame slot, through a SIB-indexed address, or PC-relative.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Location {
     Ptr(super::super::ir::ValueId, i32),
     Slot(i64, i32),
+    Indexed {
+        base: super::super::ir::ValueId,
+        index: super::super::ir::ValueId,
+        scale: u8,
+        disp: i32,
+        abs_base: bool,
+    },
+    PcRel(super::super::ir::ValueId, i32, crate::c5::ir::AsmSeg),
 }
 
-fn stored_at(inst: &Inst) -> Option<(Location, super::super::ir::ValueId, StoreKind)> {
+fn stored_at(
+    func: &FunctionSsa,
+    inst: &Inst,
+) -> Option<(Location, super::super::ir::ValueId, StoreKind)> {
     match *inst {
         Inst::Store {
             addr,
@@ -2151,6 +2437,34 @@ fn stored_at(inst: &Inst) -> Option<(Location, super::super::ir::ValueId, StoreK
             align: 0,
             pc_rel: false,
         } => Some((Location::Ptr(addr, disp), value, kind)),
+        Inst::Store {
+            addr,
+            disp,
+            value,
+            kind,
+            volatile: false,
+            align: 0,
+            pc_rel: true,
+        } => {
+            let (d, total_disp) =
+                super::super::passes::index_fold::pc_rel_data(func, addr, i64::from(disp))?;
+            Some((
+                Location::PcRel(d, total_disp, crate::c5::ir::AsmSeg::None),
+                value,
+                kind,
+            ))
+        }
+        Inst::SegStore {
+            addr,
+            value,
+            kind,
+            seg,
+            volatile: false,
+            pc_rel: true,
+        } => {
+            let (d, total_disp) = super::super::passes::index_fold::pc_rel_data(func, addr, 0)?;
+            Some((Location::PcRel(d, total_disp, seg), value, kind))
+        }
         Inst::StoreLocal {
             off,
             disp,
@@ -2159,11 +2473,31 @@ fn stored_at(inst: &Inst) -> Option<(Location, super::super::ir::ValueId, StoreK
             volatile: false,
             ..
         } => Some((Location::Slot(off, disp), value, kind)),
+        Inst::StoreIndexed {
+            base,
+            index,
+            index_ext: crate::c5::ir::IndexExt::None,
+            scale,
+            disp,
+            value,
+            kind,
+            abs_base,
+        } => Some((
+            Location::Indexed {
+                base,
+                index,
+                scale,
+                disp,
+                abs_base,
+            },
+            value,
+            kind,
+        )),
         _ => None,
     }
 }
 
-fn loaded_at(inst: &Inst) -> Option<(Location, LoadKind)> {
+fn loaded_at(func: &FunctionSsa, inst: &Inst) -> Option<(Location, LoadKind)> {
     match *inst {
         Inst::Load {
             addr,
@@ -2173,12 +2507,55 @@ fn loaded_at(inst: &Inst) -> Option<(Location, LoadKind)> {
             pc_rel: false,
             align: 0,
         } => Some((Location::Ptr(addr, disp), kind)),
+        Inst::Load {
+            addr,
+            disp,
+            kind,
+            volatile: false,
+            pc_rel: true,
+            align: 0,
+        } => {
+            let (d, total_disp) =
+                super::super::passes::index_fold::pc_rel_data(func, addr, i64::from(disp))?;
+            Some((
+                Location::PcRel(d, total_disp, crate::c5::ir::AsmSeg::None),
+                kind,
+            ))
+        }
+        Inst::SegLoad {
+            addr,
+            kind,
+            seg,
+            volatile: false,
+            pc_rel: true,
+        } => {
+            let (d, total_disp) = super::super::passes::index_fold::pc_rel_data(func, addr, 0)?;
+            Some((Location::PcRel(d, total_disp, seg), kind))
+        }
         Inst::LoadLocal {
             off,
             disp,
             kind,
             volatile: false,
         } => Some((Location::Slot(off, disp), kind)),
+        Inst::LoadIndexed {
+            base,
+            index,
+            index_ext: crate::c5::ir::IndexExt::None,
+            scale,
+            disp,
+            kind,
+            abs_base,
+        } => Some((
+            Location::Indexed {
+                base,
+                index,
+                scale,
+                disp,
+                abs_base,
+            },
+            kind,
+        )),
         _ => None,
     }
 }
@@ -2189,11 +2566,12 @@ fn loaded_at(inst: &Inst) -> Option<(Location, LoadKind)> {
 /// operation each read only by the next, nothing emitted between them, and
 /// no flags another instruction set read past the store. The operation may
 /// also be the [`flag_steps`] step the block's branch tests for zero at the
-/// store's width, whose flags the memory form sets alike. The bytes are a
-/// pointer's, held in a register, or a frame slot's.
+/// store's width, whose flags the memory form sets alike.
 pub(super) fn memory_destinations(
     func: &FunctionSsa,
     alloc: &Allocation,
+    frame: Frame,
+    abi: super::Abi,
     steps: &[Option<FlagStep>],
 ) -> Vec<Option<MemDest>> {
     use super::super::ir::ValueId;
@@ -2215,7 +2593,7 @@ pub(super) fn memory_destinations(
         for s in range.clone() {
             let setters_ahead = setters;
             setters += usize::from(sets_flags(s));
-            let Some((at, o, kind)) = stored_at(&func.insts[s as usize]) else {
+            let Some((at, o, kind)) = stored_at(func, &func.insts[s as usize]) else {
                 continue;
             };
             let width: u8 = match kind {
@@ -2228,6 +2606,33 @@ pub(super) fn memory_destinations(
             let addressable = match at {
                 Location::Ptr(addr, _) => in_reg(addr).is_some(),
                 Location::Slot(..) => true,
+                Location::Indexed {
+                    base,
+                    index,
+                    scale,
+                    abs_base: true,
+                    ..
+                } => {
+                    scale == width
+                        && super::mem::abs_base_data(func, base).is_some()
+                        && in_reg(index).is_some()
+                }
+                Location::Indexed {
+                    base,
+                    index,
+                    scale,
+                    disp,
+                    abs_base: false,
+                } => {
+                    scale == width
+                        && in_reg(index).is_some()
+                        && (super::inst::frame_object_base(func, base, frame, abi)
+                            .is_some_and(|(_, fb)| fb.checked_add(disp).is_some())
+                            || in_reg(base).is_some())
+                }
+                Location::PcRel(d, ..) => {
+                    matches!(func.insts.get(d as usize), Some(Inst::ImmData(_)))
+                }
             };
             let tested = matches!(block.terminator,
                 Terminator::Bz { cond, .. } | Terminator::Bnz { cond, .. } if cond == o)
@@ -2246,7 +2651,7 @@ pub(super) fn memory_destinations(
                 continue;
             }
             let loaded = |l: ValueId| {
-                loaded_at(&func.insts[l as usize])
+                loaded_at(func, &func.insts[l as usize])
                     .is_some_and(|(a, kind)| a == at && kind.bytes() == width)
             };
             // The immediate's low bytes at the store's width, which alone
@@ -2281,6 +2686,10 @@ pub(super) fn memory_destinations(
             let Some(mnem) = alu_mnem(op).filter(|&m| m != Mnem::Imul) else {
                 continue;
             };
+            // `andn`, which takes the complement, has no memory destination.
+            if alloc.selection.bit_not.contains_key(&o) {
+                continue;
+            }
             if !range.contains(&l) || l >= o || !single(l) || !loaded(l) || !(l + 1..o).all(silent)
             {
                 continue;
@@ -2300,7 +2709,7 @@ pub(super) fn memory_destinations(
 
 /// The instruction [`memory_destinations`] marked; `None` for any other.
 pub(super) fn emit_memory_destination(
-    code: &mut CodeBuf,
+    out: &mut Out,
     v: super::super::ir::ValueId,
     marks: &[Option<MemDest>],
     fcx: &FnCtx,
@@ -2314,22 +2723,123 @@ pub(super) fn emit_memory_destination(
             reg,
         } => (mnem, width, imm, reg),
     };
-    let (base, disp) = match stored_at(&fcx.func.insts[v as usize])?.0 {
-        Location::Ptr(addr, disp) => match place_of(fcx.alloc, addr) {
-            Place::IntReg(base) => (Reg(base), disp),
-            _ => return Some(fail("memory destination: address not in a register")),
-        },
-        Location::Slot(off, disp) => {
-            let (base, bytes) = super::mem::local_slot_base_disp(off, fcx.func, fcx.frame, fcx.abi);
-            match i32::try_from(bytes + i64::from(disp)) {
-                Ok(disp) => (base, disp),
-                Err(_) => return Some(fail("memory destination: slot offset past disp32")),
+    let code = &mut *out.cx.code;
+    match stored_at(fcx.func, &fcx.func.insts[v as usize])?.0 {
+        Location::Ptr(addr, disp) => {
+            let Place::IntReg(base) = place_of(fcx.alloc, addr) else {
+                return Some(fail("memory destination: address not in a register"));
+            };
+            match imm {
+                Some(k) => super::encode::emit_mi(code, mnem, width, Reg(base), disp, k),
+                None => super::encode::emit_mr(code, mnem, width, Reg(base), disp, Reg(reg)),
             }
         }
-    };
-    match imm {
-        Some(k) => super::encode::emit_mi(code, mnem, width, base, disp, k),
-        None => super::encode::emit_mr(code, mnem, width, base, disp, Reg(reg)),
+        Location::Slot(off, disp) => {
+            let (base, bytes) = super::mem::local_slot_base_disp(off, fcx.func, fcx.frame, fcx.abi);
+            let Ok(disp) = i32::try_from(bytes + i64::from(disp)) else {
+                return Some(fail("memory destination: slot offset past disp32"));
+            };
+            match imm {
+                Some(k) => super::encode::emit_mi(code, mnem, width, base, disp, k),
+                None => super::encode::emit_mr(code, mnem, width, base, disp, Reg(reg)),
+            }
+        }
+        Location::Indexed {
+            base,
+            index,
+            scale,
+            disp,
+            abs_base: true,
+        } => {
+            let Place::IntReg(ri) = place_of(fcx.alloc, index) else {
+                return Some(fail("memory destination: index not in a register"));
+            };
+            let Some(target) = super::mem::abs_base_target(fcx.func, base, fcx.extern_data_names)
+            else {
+                return Some(fail("memory destination: abs base not a data address"));
+            };
+            let mem = super::encode::Disp32Mem::Index(Reg(ri), scale);
+            let field = match imm {
+                Some(k) => super::encode::emit_mi_disp32(code, mnem, width, mem, k),
+                None => super::encode::emit_mr_disp32(code, mnem, width, mem, Reg(reg)),
+            };
+            out.abs_addr_refs.push(super::AbsAddrRef {
+                field_offset: field,
+                target,
+                addend: i64::from(disp),
+                pc_rel: false,
+            });
+        }
+        Location::Indexed {
+            base,
+            index,
+            scale,
+            disp,
+            abs_base: false,
+        } => {
+            let Place::IntReg(ri) = place_of(fcx.alloc, index) else {
+                return Some(fail("memory destination: index not in a register"));
+            };
+            let (rbase, total_disp) =
+                match super::inst::frame_object_base(fcx.func, base, fcx.frame, fcx.abi) {
+                    Some((fb, fb_disp)) => match fb_disp.checked_add(disp) {
+                        Some(d) => (fb, d),
+                        None => {
+                            return Some(fail("memory destination: frame disp overflow"));
+                        }
+                    },
+                    None => match place_of(fcx.alloc, base) {
+                        Place::IntReg(rb) => (Reg(rb), disp),
+                        _ => return Some(fail("memory destination: base not in a register")),
+                    },
+                };
+            match imm {
+                Some(k) => super::encode::emit_mi_sib(
+                    code,
+                    mnem,
+                    width,
+                    (rbase, Reg(ri), scale, total_disp),
+                    k,
+                ),
+                None => super::encode::emit_mr_sib(
+                    code,
+                    mnem,
+                    width,
+                    (rbase, Reg(ri), scale, total_disp),
+                    Reg(reg),
+                ),
+            }
+        }
+        Location::PcRel(d, total_disp, seg) => {
+            if let Some(p) = super::mem::seg_prefix(seg) {
+                emit_seg(code, p);
+            }
+            let field = match imm {
+                Some(k) => super::encode::emit_mi_disp32(
+                    code,
+                    mnem,
+                    width,
+                    super::encode::Disp32Mem::Rip,
+                    k,
+                ),
+                None => super::encode::emit_mr_disp32(
+                    code,
+                    mnem,
+                    width,
+                    super::encode::Disp32Mem::Rip,
+                    Reg(reg),
+                ),
+            };
+            super::mem::record_pc_rel_fixup(
+                code,
+                out.cx.data_fixups,
+                out.abs_addr_refs,
+                field,
+                d,
+                total_disp,
+                fcx,
+            );
+        }
     }
     Some(Ok(()))
 }

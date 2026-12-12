@@ -27,8 +27,8 @@ Disassembly of section .text:
                	mov	x29, sp
                	sub	sp, sp, #0x10
                	mov	x0, #0x1                // =1
-               	stur	w0, [x29, #-0x8]
-               	ldursw	x1, [x29, #-0x8]
+               	str	w0, [sp, #0x8]
+               	ldrsw	x1, [sp, #0x8]
                	mov	x0, #0x5                // =5
                	bl	<addr>
                	cmp	w0, #0x19

@@ -26,21 +26,18 @@ Disassembly of section .text:
                	int3
 
 <make>:
-               	movl	<rip>, %eax # <addr>
-               	incq	%rax
-               	movl	%eax, <rip> # <addr>
+               	addl	$0x1, <rip> # <addr>
                	cmpl	$0x3e8, %r8d            # imm = 0x3E8
                	jle	<addr>
-               	decq	%r8
-               	nopl	(%rax,%rax)
+               	decl	%r8d
                	jmp	<addr>
+               	nopl	(%rax,%rax)
                	cmpl	$0x40001, %edi          # imm = 0x40001
                	jne	<addr>
                	cmpl	$0x2, %esi
                	jne	<addr>
                	testq	%rdx, %rdx
                	jne	<addr>
-               	nopw	(%rax,%rax)
                	cmpq	$0x7, %rcx
                	jne	<addr>
                	cmpl	$0x3, %r8d
@@ -52,7 +49,7 @@ Disassembly of section .text:
 
 <wrap>:
                	pushq	%rax
-               	orq	$0x40000, %rdi          # imm = 0x40000
+               	orl	$0x40000, %edi          # imm = 0x40000
                	callq	<addr>
                	testq	%rax, %rax
                	je	<addr>
@@ -79,8 +76,7 @@ Disassembly of section .text:
                	movl	$0x7, %ecx
                	movl	$0x3, %r8d
                	callq	*%rax
-               	movl	<rip>, %ecx # <addr>
-               	cmpl	$0x1, %ecx
+               	cmpl	$0x1, <rip> # <addr>
                	je	<addr>
                	movl	$0x1, %eax
                	popq	%r11

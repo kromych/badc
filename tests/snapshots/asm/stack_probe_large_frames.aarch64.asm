@@ -48,8 +48,8 @@ Disassembly of section .text:
                	add	x0, x1, x17
                	mov	x2, #0x7                // =7
                	strb	w2, [x0]
-               	sub	x0, x29, #0x2, lsl #12  // =0x2000
-               	sub	x0, x0, #0x338
+               	add	x0, sp, #0x2, lsl #12   // =0x2000
+               	add	x0, x0, #0x338
                	mov	x16, x0
                	mov	x17, #0x2330            // =9008
                	add	x17, x1, x17

@@ -31,14 +31,12 @@ Disassembly of section .text:
 
 <main>:
                	leaq	-<rip>, %rax # <addr>
-               	movq	<rip>, %rcx # <addr>
                	movq	%rax, %rdx
-               	subq	%rcx, %rdx
+               	subq	<rip>, %rdx # <addr>
                	cmpq	$0x186a0, %rdx          # imm = 0x186A0
                	jne	<addr>
-               	movq	<rip>, %rcx # <addr>
                	movq	%rax, %rdx
-               	subq	%rcx, %rdx
+               	subq	<rip>, %rdx # <addr>
                	cmpq	$0x1, %rdx
                	je	<addr>
                	movl	$0x1, %eax

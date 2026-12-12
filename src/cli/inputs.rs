@@ -538,6 +538,10 @@ impl Inputs {
                 _ if super::m2::is_modula2_path(a) => InputKind::Source,
                 #[cfg(feature = "c3")]
                 "c3" | "c3i" => InputKind::Source,
+                #[cfg(feature = "zig")]
+                "zig" => InputKind::Source,
+                #[cfg(feature = "fortran")]
+                ext if super::fortran::is_fortran_ext(ext) => InputKind::Source,
                 // link.exe takes rc.exe's compiled resources and module-definition
                 // files among the objects.
                 "o" | "obj" | "res" | "def" => InputKind::Object,

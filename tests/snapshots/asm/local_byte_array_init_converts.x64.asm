@@ -48,6 +48,6 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	addq	$0x18, %rsp
                	retq
-               	incq	%rax
+               	incl	%eax
                	addq	$0x18, %rsp
                	retq

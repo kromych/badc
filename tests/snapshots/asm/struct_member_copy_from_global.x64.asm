@@ -32,24 +32,16 @@ Disassembly of section .text:
                	movq	$-0x64, %rdx
                	cmpl	$-0x1, %eax
                	cmovlq	%rdx, %rcx
-               	leaq	0x1(%rcx), %rax
-               	incq	%rax
+               	leal	0x1(%rcx), %eax
+               	incl	%eax
                	retq
 
 <main>:
-               	pushq	%rax
-               	callq	<addr>
-               	testl	%eax, %eax
-               	jge	<addr>
-               	movl	$0x2, %eax
-               	popq	%r11
-               	retq
                	movl	<rip>, %eax # <addr>
-               	cmpl	$0x9, %eax
-               	je	<addr>
-               	movl	$0x3, %eax
-               	popq	%r11
-               	retq
+               	movl	$0x9, <rip> # <addr>
+               	cmpl	$-0x1, %eax
+               	jl	<addr>
                	xorl	%eax, %eax
-               	popq	%r11
+               	retq
+               	movl	$0x2, %eax
                	retq

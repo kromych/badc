@@ -18,9 +18,8 @@ Disassembly of section .text:
                	add	x6, x6, x1
                	add	x7, x2, x2, lsl #2
                	add	x7, x7, x3
-               	mov	x17, #0x7               // =7
-               	mul	x8, x4, x17
-               	add	x8, x8, x5
+               	mov	x8, #0x7                // =7
+               	madd	x8, x4, x8, x5
                	eor	x9, x0, x2
                	eor	x0, x1, x3
                	eor	x3, x4, x5
@@ -245,9 +244,9 @@ Disassembly of section .text:
                	scvtf	d0, x0
                	fmov	d1, #0.50000000
                	fadd	d0, d0, d1
-               	sub	x0, x29, #0x10
+               	add	x0, sp, #0x30
                	bl	<addr>
-               	sub	x0, x29, #0x10
+               	add	x0, sp, #0x30
                	bl	<addr>
                	fmov	d1, #11.50000000
                	fcmp	d0, d1

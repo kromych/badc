@@ -179,10 +179,12 @@ fn fmt_inst(inst: &Inst) -> String {
             kind,
             volatile,
             seg,
+            pc_rel,
         } => format!(
-            "SegLoad {{ addr=v{addr}, kind={}, seg={seg:?}{} }}",
+            "SegLoad {{ addr=v{addr}, kind={}, seg={seg:?}{}{} }}",
             fmt_load_kind(*kind),
             fmt_volatile(*volatile),
+            fmt_pc_rel(*pc_rel),
         ),
         SegStore {
             addr,
@@ -190,10 +192,12 @@ fn fmt_inst(inst: &Inst) -> String {
             kind,
             volatile,
             seg,
+            pc_rel,
         } => format!(
-            "SegStore {{ addr=v{addr}, value=v{value}, kind={}, seg={seg:?}{} }}",
+            "SegStore {{ addr=v{addr}, value=v{value}, kind={}, seg={seg:?}{}{} }}",
             fmt_store_kind(*kind),
             fmt_volatile(*volatile),
+            fmt_pc_rel(*pc_rel),
         ),
         LoadLocal {
             off,

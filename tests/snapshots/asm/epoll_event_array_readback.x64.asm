@@ -112,19 +112,20 @@ Disassembly of section .text:
                	imulq	$0xc, %rax, %rcx
                	addq	%rcx, %rdx
                	movl	(%rdx), %esi
+               	nopl	(%rax)
                	cmpl	$0x1, %esi
                	jne	<addr>
                	movq	0x4(%rdx), %rdx
                	cmpq	0x18(%rsp), %rdx
                	jne	<addr>
-               	orq	$0x1, %rbx
+               	orl	$0x1, %ebx
                	jmp	<addr>
                	leaq	0x58(%rsp), %rdx
                	addq	%rdx, %rcx
                	movq	0x4(%rcx), %rcx
                	cmpq	0x20(%rsp), %rcx
                	jne	<addr>
-               	orq	$0x2, %rbx
+               	orl	$0x2, %ebx
                	jmp	<addr>
                	movl	$0x8, %eax
                	jmp	<addr>

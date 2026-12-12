@@ -45,8 +45,8 @@ Disassembly of section .text:
                	cmpl	$0x80, %eax
                	jl	<addr>
                	movzbq	(%rsp), %rax
-               	orq	$0x1, %rax
-               	orq	$0x80, %rax
+               	orl	$0x1, %eax
+               	orl	$0x80, %eax
                	movb	%al, (%rsp)
                	orb	$0x1, 0x1(%rsp)
                	orb	$0x10, 0xc(%rsp)
@@ -62,8 +62,7 @@ Disassembly of section .text:
                	addq	$0x88, %rsp
                	retq
                	leaq	(%rsp), %rdx
-               	movzbq	0x6(%rsp), %rcx
-               	testb	$0x4, %cl
+               	testb	$0x4, 0x6(%rsp)
                	je	<addr>
                	movl	$0x7, %eax
                	addq	$0x88, %rsp
@@ -79,13 +78,12 @@ Disassembly of section .text:
                	movl	$0xc, %eax
                	addq	$0x88, %rsp
                	retq
-               	movzbq	0xc(%rsp), %rsi
-               	cmpl	$0x10, %esi
+               	cmpb	$0x10, 0xc(%rsp)
                	je	<addr>
                	movl	$0xd, %eax
                	addq	$0x88, %rsp
                	retq
-               	andq	$-0x81, %rax
+               	andl	$0xffffff7f, %eax       # imm = 0xFFFFFF7F
                	movb	%al, (%rsp)
                	testb	$-0x80, %al
                	je	<addr>
@@ -102,7 +100,7 @@ Disassembly of section .text:
                	movl	$0x17, %eax
                	addq	$0x88, %rsp
                	retq
-               	orq	$0x1, %rax
+               	orl	$0x1, %eax
                	movb	%al, (%rsp)
                	movl	$0x80, %ecx
                	xorl	%eax, %eax
@@ -113,14 +111,12 @@ Disassembly of section .text:
                	cmpq	%rcx, %rax
                	jne	<addr>
                	vzeroupper
-               	movzbq	(%rsp), %rax
-               	testb	$0x1, %al
+               	testb	$0x1, (%rsp)
                	je	<addr>
                	movl	$0x19, %eax
                	addq	$0x88, %rsp
                	retq
-               	movzbq	0xc(%rsp), %rax
-               	testb	$0x10, %al
+               	testb	$0x10, 0xc(%rsp)
                	je	<addr>
                	movl	$0x1a, %eax
                	addq	$0x88, %rsp

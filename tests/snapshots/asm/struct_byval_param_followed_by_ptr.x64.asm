@@ -28,8 +28,7 @@ Disassembly of section .text:
 <main>:
                	subq	$0x18, %rsp
                	xorl	%eax, %eax
-               	movl	<rip>, %ecx # <addr>
-               	cmpl	$0x2a, %ecx
+               	cmpl	$0x2a, <rip> # <addr>
                	je	<addr>
                	movl	$0x1e, %edx
                	testl	%edx, %edx

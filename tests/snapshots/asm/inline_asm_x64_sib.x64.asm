@@ -26,9 +26,6 @@ Disassembly of section .text:
                	int3
 
 <main>:
-               	pushq	%rbp
-               	movq	%rsp, %rbp
-               	subq	$0x8, %rsp
                	pushq	%rbx
                	movl	$0x200, %ecx            # imm = 0x200
                	leaq	<rip>, %rdx # <addr>
@@ -67,7 +64,6 @@ Disassembly of section .text:
                	je	<addr>
                	movl	$0x1, %eax
                	popq	%rbx
-               	leave
                	retq
                	leaq	<rip>, %r10 # <addr>
                	movl	$0x5, %r11d
@@ -76,7 +72,6 @@ Disassembly of section .text:
                	je	<addr>
                	movl	$0x2, %eax
                	popq	%rbx
-               	leave
                	retq
                	leaq	<rip>, %r10 # <addr>
                	movl	$0x18, %r11d
@@ -85,7 +80,6 @@ Disassembly of section .text:
                	je	<addr>
                	movl	$0x3, %eax
                	popq	%rbx
-               	leave
                	retq
                	leaq	<rip>, %r10 # <addr>
                	movl	$0x2, %r11d
@@ -94,18 +88,16 @@ Disassembly of section .text:
                	je	<addr>
                	movl	$0x4, %eax
                	popq	%rbx
-               	leave
                	retq
                	leaq	<rip>, %rax # <addr>
                	movl	$0x4, %ebx
                	movl	$0xf00d, %ecx           # imm = 0xF00D
                	movq	%rcx, 0x8(%rax,%rbx,2)
-               	movq	<rip>, %rax # <addr>
-               	cmpq	$0xf00d, %rax           # imm = 0xF00D
+               	cmpq	$0xf00d, <rip> # imm = 0xF00D
+                                                # <addr>
                	je	<addr>
                	movl	$0x5, %eax
                	popq	%rbx
-               	leave
                	retq
                	leaq	<rip>, %rax # <addr>
                	leaq	<rip>, %r10 # <addr>
@@ -116,9 +108,7 @@ Disassembly of section .text:
                	je	<addr>
                	movl	$0x6, %eax
                	popq	%rbx
-               	leave
                	retq
                	movl	$0x2a, %eax
                	popq	%rbx
-               	leave
                	retq

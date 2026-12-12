@@ -20,12 +20,12 @@ Disassembly of section .text:
                	adrp	x0, <page>
                	ldrsw	x1, [x0, #0xc]
                	mov	x1, #0x7                // =7
-               	stur	w1, [x29, #-0x8]
-               	ldursw	x1, [x29, #-0x8]
+               	str	w1, [sp, #0x8]
+               	ldrsw	x1, [sp, #0x8]
                	ldrsw	x0, [x0, #0xc]
                	cmp	w0, #0x5
                	b.ne	<addr>
-               	ldursw	x0, [x29, #-0x8]
+               	ldrsw	x0, [sp, #0x8]
                	cmp	w0, #0x7
                	b.ne	<addr>
                	mov	x0, #0x0                // =0

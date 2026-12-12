@@ -1,5 +1,6 @@
 //! Cortex-A53 erratum 843419 veneers: reservation and the fix pass.
 
+use crate::c5::codegen::aarch64::encode::{Reg, enc_adr, enc_b};
 use crate::c5::linker::erratum;
 use alloc::collections::BTreeMap;
 use alloc::format;
@@ -141,7 +142,7 @@ impl<'a> LdsLinker<'a> {
             let d = to.wrapping_sub(from) as i64;
             (-(1i64 << 27)..(1i64 << 27))
                 .contains(&d)
-                .then_some(0x1400_0000u32 | (((d >> 2) as u32) & 0x03ff_ffff))
+                .then(|| enc_b((d >> 2) as i32).word)
         };
         for oi in 0..self.outs.len() {
             let area = self.outs[oi]
@@ -184,7 +185,7 @@ impl<'a> LdsLinker<'a> {
                     wr32(
                         buf,
                         adrp_off as usize,
-                        erratum::encode_adr(insn & 0x1f, imm),
+                        enc_adr(Reg((insn & 0x1f) as u8), imm as i32).word,
                     );
                     continue;
                 }

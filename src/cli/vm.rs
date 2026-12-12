@@ -1,6 +1,6 @@
 use std::io::IsTerminal;
 
-use badc::{Compiler, NativeOptions, OnDemandSources, Vm, jit_run_with_sources};
+use badc::{Compiler, NativeOptions, OnDemandSources, Vm};
 
 use super::args::Cli;
 use super::diag::{colorize_diagnostic, eprint_diagnostic, eprint_error, rendered};
@@ -21,8 +21,9 @@ fn with_run_macro(cli: &Cli, opts: badc::CompileOptions) -> badc::CompileOptions
 
 /// `--jit` / `--interp` run one translation unit in-process: the first
 /// `.c` is the unit and must define `main`; both join the on-demand
-/// sources to it. Either exits with the program's status.
-pub(crate) fn run_in_process(cli: &Cli, inputs: &Inputs, stdin: &StdinSource) -> ! {
+/// sources to it. `--interp` exits with the program's status; `--jit`
+/// returns the program for the initial thread to run.
+pub(crate) fn run_in_process(cli: &Cli, inputs: &Inputs, stdin: &StdinSource) -> super::Exec {
     let Inputs {
         sources,
         objects,
@@ -107,13 +108,7 @@ pub(crate) fn run_in_process(cli: &Cli, inputs: &Inputs, stdin: &StdinSource) ->
         );
         let sources = OnDemandSources::new(badc::Target::host(), front)
             .with_required(cli.link.required.clone());
-        match jit_run_with_sources(&program, &c_args, jit_opts, &sources, &mut report) {
-            Ok(code) => std::process::exit(code),
-            Err(e) => {
-                eprint_diagnostic(e);
-                std::process::exit(1);
-            }
-        }
+        return super::jit_exec(&program, &c_args, jit_opts, &sources, &mut report);
     }
     let front = with_run_macro(
         cli,

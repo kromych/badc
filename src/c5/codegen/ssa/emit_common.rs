@@ -733,7 +733,18 @@ pub(crate) fn body_keeps_frame_record(
         Inst::Call { .. } | Inst::CallExt { .. } => !tail_calls.contains(&pc),
         Inst::CallIndirect { .. } => true,
         Inst::TlsAddr(_) => super::reg_alloc::tls_addr_is_call(target, func),
-        Inst::InlineAsm { asm, .. } => asm.clobbers_sp(target),
+        Inst::InlineAsm { asm, .. } => {
+            asm.clobbers_sp(target)
+                || (target.is_aarch64()
+                    && (asm.clobber_regs & (1 << 30) != 0
+                        || asm.operands.iter().any(|o| {
+                            matches!(
+                                o.constraint,
+                                super::super::ir::AsmConstraint::Fixed(30)
+                                    | super::super::ir::AsmConstraint::Bound(30)
+                            )
+                        })))
+        }
         // An unknown discriminant has no lowering; the emit refuses it.
         Inst::Intrinsic { kind, .. } => {
             crate::c5::op::Intrinsic::from_i64(*kind).is_none_or(&intrinsic_keeps_frame)
@@ -1115,6 +1126,33 @@ pub(crate) fn emit_parts_return<B: EmitBackend>(
         b.fp_reg_from_int_reg(code, d, s, true);
     }
     schedule_place_moves(b, code, &mut int_moves, frame, hold, stage)
+}
+
+/// Whether block 0 can be entered by any CFG edge, computed goto, or SEH handler.
+pub(crate) fn entry_has_predecessor(func: &FunctionSsa) -> bool {
+    use crate::c5::ir::Terminator;
+    if func.is_seh_target(0) || func.computed_goto_targets.contains(&0) {
+        return true;
+    }
+    for table in &func.jump_tables {
+        if table.contains(&0) {
+            return true;
+        }
+    }
+    func.blocks.iter().any(|b| match b.terminator {
+        Terminator::Jmp(t) => t == 0,
+        Terminator::Bz {
+            target,
+            fall_through,
+            ..
+        }
+        | Terminator::Bnz {
+            target,
+            fall_through,
+            ..
+        } => target == 0 || fall_through == 0,
+        _ => false,
+    })
 }
 
 /// Sequentialize parallel integer location-to-location moves with distinct
@@ -2873,6 +2911,10 @@ pub(crate) trait LowerTarget {
     fn fixup_target_ent_pc(f: &Self::Fixup) -> usize;
     /// The placeholder is a tail branch rather than a call.
     fn fixup_is_tail(f: &Self::Fixup) -> bool;
+    /// Whether a placeholder branch at code offset `from` reaches `to`.
+    fn fixup_reaches(_from: usize, _to: usize) -> bool {
+        true
+    }
 
     /// Patch every placeholder branch with its resolved displacement.
     fn apply_fixups(
@@ -3017,14 +3059,24 @@ fn reported(sink: &mut Sink) -> Result<alloc::vec::Vec<Diagnostic>, crate::c5::e
 
 /// The branch fixups of a lowered unit: a call to a function another unit
 /// defines, or one the linker resolves by name, becomes a call site to
-/// relocate by name, and the rest are patched in place.
+/// relocate by name; one beyond the branch's reach becomes a far site in a
+/// relocatable unit and an error otherwise; the rest are patched in place.
+#[allow(clippy::type_complexity)]
 fn resolve_call_fixups<B: LowerTarget>(
     b: &mut B,
     st: &mut LowerState,
     extern_pc_lookup: &alloc::collections::BTreeMap<usize, &str>,
     reloc_ctx: &super::RelocCalleeCtx,
     pc_extent: usize,
-) -> Result<alloc::vec::Vec<super::UserExternCallSite>, crate::c5::error::C5Error> {
+    relocatable: bool,
+) -> Result<
+    (
+        alloc::vec::Vec<super::UserExternCallSite>,
+        alloc::vec::Vec<super::FarBranchSite>,
+    ),
+    crate::c5::error::C5Error,
+> {
+    let mut far_branch_sites = alloc::vec::Vec::new();
     // Seeded with the inline-asm branch sites whose target this unit does
     // not define; they take the same by-name relocation.
     let mut user_extern_call_sites = core::mem::take(&mut st.asm_extern_call_sites);
@@ -3047,6 +3099,17 @@ fn resolve_call_fixups<B: LowerTarget>(
                     symbol_name: name.into(),
                     is_tail,
                 });
+            } else if let Some(&target) = (st.pc_to_native.get(target_ent_pc))
+                .filter(|&&t| t != usize::MAX && !B::fixup_reaches(instr_offset, t))
+            {
+                if !relocatable {
+                    return Err(super::branch_beyond_reach(instr_offset, target));
+                }
+                far_branch_sites.push(super::FarBranchSite {
+                    instr_offset,
+                    target,
+                    is_tail,
+                });
             } else {
                 out.push(f);
             }
@@ -3054,7 +3117,7 @@ fn resolve_call_fixups<B: LowerTarget>(
         out
     };
     B::apply_fixups(&mut st.code, &resolved_fixups, &st.pc_to_native, pc_extent)?;
-    Ok(user_extern_call_sites)
+    Ok((user_extern_call_sites, far_branch_sites))
 }
 
 /// The fixups of the function addresses a unit takes: the callee's body,
@@ -3327,6 +3390,102 @@ fn report_function_diagnostics(
     }
 }
 
+/// The rewrites and marks `f` takes once every mid-end fold has run: the
+/// branch-condition forms, the static asm operands, the indexed, absolute and
+/// PC-relative addressing forms, and the general-registers-only and TLS-model
+/// settings.
+fn prepare_for_allocation(
+    f: &mut FunctionSsa,
+    target: super::Target,
+    native: &super::NativeOptions,
+    (abs32, extern_abs): (bool, bool),
+) -> Result<(), crate::c5::error::C5Error> {
+    super::super::passes::constfold_branch::strip_zero_test_conds(f);
+    super::super::passes::constfold_branch::low_word_xor_to_compare(f, target.is_x86_64());
+    if native.optimizes() {
+        super::super::passes::constfold_branch::test_decrements(f);
+    }
+    crate::c5::asm::mark_static_operands(f);
+    if target.is_x86_64() && native.optimizes() {
+        super::super::passes::index_fold::fold_indexed_disp(f);
+    }
+    if abs32 {
+        super::super::passes::index_fold::mark_abs_bases(f, extern_abs);
+    }
+    if target.is_x86_64() {
+        super::super::passes::index_fold::mark_pc_rel_accesses(f, native.strict_align, extern_abs);
+    }
+    f.general_regs_only = native.no_fp_regs;
+    if native.no_fp_regs && super::super::passes::general_regs::run(f).is_err() {
+        return Err(crate::c5::error::C5Error::hard(
+            Code::GENERAL_REGS_ONLY,
+            alloc::format!(
+                "function `{}` computes a floating-point value, which needs the \
+                 floating-point registers -mno-sse / -mgeneral-regs-only withhold",
+                f.name
+            ),
+        ));
+    }
+    f.tls_dynamic = native.pic
+        && !native.pie
+        && matches!(
+            target,
+            super::Target::LinuxX64 | super::Target::LinuxAarch64
+        );
+    Ok(())
+}
+
+/// Allocates every function of the unit. At -O the operand-free values are
+/// set again past the calls they would otherwise cross, then each function is
+/// allocated and reallocated with its loop-invariant materializations hoisted
+/// and with the spilled values' call-free reuse runs split out; a retry is
+/// kept only when it lowers the function's loop-weighted cost.
+fn allocate_unit(
+    pipeline: super::pipeline::Pipeline,
+    ssa_funcs: &mut alloc::vec::Vec<FunctionSsa>,
+    program: &super::super::program::Program,
+    target: super::Target,
+    native: &super::NativeOptions,
+    objects: &[(i64, i64)],
+) -> alloc::vec::Vec<Allocation> {
+    let data_len = program.data.len() + program.zero_fill_len;
+    let call_summaries = if native.optimizes() {
+        super::alias::CallSummaries::compute(ssa_funcs, program, objects)
+    } else {
+        super::alias::CallSummaries::empty()
+    };
+    pipeline.run("ssa::reg_alloc::allocate", ssa_funcs, |funcs| {
+        funcs
+            .iter_mut()
+            .map(|f| {
+                if target.is_x86_64() {
+                    super::vector_slots::fp_lane_loads(f);
+                    f.frees_rbp = super::super::x86_64::emit::frame_pointer_free(f, target, native);
+                } else if target == super::super::Target::LinuxAarch64 {
+                    f.frees_rbp =
+                        super::super::aarch64::emit::frame_pointer_free(f, target, native);
+                }
+                super::mem2reg::zero_read_undefs(f);
+                if native.optimizes() && !f.has_seh() {
+                    let capacity = super::reg_alloc::bank_capacity(target, native.fixed_regs);
+                    super::pressure_order::lower_peaks(f, capacity);
+                    super::remat::split_across_calls(f, target);
+                    super::licm::allocate_hoisted_with_summaries(
+                        f,
+                        target,
+                        native.fixed_regs,
+                        data_len,
+                        objects,
+                        &call_summaries,
+                    )
+                } else {
+                    super::reg_alloc::allocate(f, target, native.fixed_regs)
+                }
+            })
+            .collect()
+    })
+}
+
 /// Lower one translation unit: SSA production, the optimizer pipeline,
 /// register allocation, the per-function walk, and the post-walk fixup and
 /// trampoline passes.
@@ -3512,73 +3671,9 @@ pub(crate) fn lower_unit<B: LowerTarget>(
     let abs32 = native.abs32_addrs(target);
     let extern_abs = abs32 && native.code_model == super::super::CodeModel::Kernel;
     for f in ssa_funcs.iter_mut() {
-        super::super::passes::constfold_branch::strip_zero_test_conds(f);
-        super::super::passes::constfold_branch::low_word_xor_to_compare(f, target.is_x86_64());
-        if native.optimizes() {
-            super::super::passes::constfold_branch::test_decrements(f);
-        }
-        crate::c5::asm::mark_static_operands(f);
-        if abs32 {
-            super::super::passes::index_fold::mark_abs_bases(f, extern_abs);
-        }
-        if target.is_x86_64() {
-            super::super::passes::index_fold::mark_pc_rel_accesses(f, native.strict_align);
-            if native.optimizes() {
-                super::super::passes::index_fold::fold_indexed_disp(f);
-            }
-        }
-        f.general_regs_only = native.no_fp_regs;
-        if native.no_fp_regs && super::super::passes::general_regs::run(f).is_err() {
-            return Err(C5Error::hard(
-                Code::GENERAL_REGS_ONLY,
-                alloc::format!(
-                    "function `{}` computes a floating-point value, which needs the \
-                     floating-point registers -mno-sse / -mgeneral-regs-only withhold",
-                    f.name
-                ),
-            ));
-        }
-        f.tls_dynamic = native.pic
-            && !native.pie
-            && matches!(
-                target,
-                super::Target::LinuxX64 | super::Target::LinuxAarch64
-            );
+        prepare_for_allocation(f, target, &native, (abs32, extern_abs))?;
     }
-    // At -O the operand-free values are set again past the calls they
-    // would otherwise cross, then each function is allocated and
-    // reallocated with its loop-invariant materializations hoisted and
-    // with the spilled values' call-free reuse runs split out; a retry
-    // is kept only when it lowers the function's loop-weighted cost.
-    let data_len = program.data.len() + program.zero_fill_len;
-    let ssa_allocs: alloc::vec::Vec<super::reg_alloc::Allocation> =
-        pipeline.run("ssa::reg_alloc::allocate", &mut ssa_funcs, |funcs| {
-            funcs
-                .iter_mut()
-                .map(|f| {
-                    if target.is_x86_64() {
-                        super::vector_slots::fp_lane_loads(f);
-                        f.frees_rbp =
-                            super::super::x86_64::emit::frame_pointer_free(f, target, &native);
-                    }
-                    super::mem2reg::zero_read_undefs(f);
-                    if native.optimizes() && !f.has_seh() {
-                        let capacity = super::reg_alloc::bank_capacity(target, native.fixed_regs);
-                        super::pressure_order::lower_peaks(f, capacity);
-                        super::remat::split_across_calls(f, target);
-                        super::licm::allocate_hoisted(
-                            f,
-                            target,
-                            native.fixed_regs,
-                            data_len,
-                            &objects,
-                        )
-                    } else {
-                        super::reg_alloc::allocate(f, target, native.fixed_regs)
-                    }
-                })
-                .collect()
-        });
+    let ssa_allocs = allocate_unit(pipeline, &mut ssa_funcs, program, target, &native, &objects);
     #[cfg(feature = "std")]
     if super::dump::enabled(&native) {
         b.dump_unit(program, &ssa_funcs, &ssa_allocs, &mut ssa_dump);
@@ -3659,8 +3754,15 @@ pub(crate) fn lower_unit<B: LowerTarget>(
     // may override -- likewise becomes a by-name call relocation.
     let reloc_ctx =
         super::reloc_callee_ctx(program, &ssa_funcs, &st.pc_to_native, native.output_kind);
-    let user_extern_call_sites =
-        resolve_call_fixups(b, &mut st, &extern_pc_lookup, &reloc_ctx, pc_extent)?;
+    let relocatable = native.output_kind == super::OutputKind::Relocatable;
+    let (user_extern_call_sites, far_branch_sites) = resolve_call_fixups(
+        b,
+        &mut st,
+        &extern_pc_lookup,
+        &reloc_ctx,
+        pc_extent,
+        relocatable,
+    )?;
 
     // Capture the import call sites before the PLT pass rewrites their
     // displacement fields. The `OutputKind::Relocatable` writer reads these
@@ -3790,6 +3892,7 @@ pub(crate) fn lower_unit<B: LowerTarget>(
         },
         reloc_call_sites,
         user_extern_call_sites,
+        far_branch_sites,
         user_extern_data_refs: st.user_extern_data_refs,
         ssa_line_rows: st.ssa_line_rows,
         // `imports` is set by `lower_for` after this returns; the

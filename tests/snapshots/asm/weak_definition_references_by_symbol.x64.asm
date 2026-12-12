@@ -19,8 +19,7 @@ Disassembly of section .text:
                	movq	(%rax), %rax
                	movq	(%rip), %rcx            # <addr>
 		R_X86_64_PC32	.data+0x1c
-               	movq	(%rcx), %rcx
-               	addq	%rcx, %rax
+               	addq	(%rcx), %rax
                	cmpq	$0xa, %rax
                	je	<addr>
                	movl	$0x1, %eax
@@ -28,15 +27,13 @@ Disassembly of section .text:
                	retq
                	movq	(%rip), %rax            # <addr>
 		R_X86_64_REX_GOTPCRELX	ws-0x4
-               	movq	0x8(%rax), %rax
-               	cmpq	$0x2, %rax
+               	cmpq	$0x2, 0x8(%rax)
                	je	<addr>
                	movl	$0x2, %eax
                	addq	$0x18, %rsp
                	retq
-               	movq	(%rip), %rax            # <addr>
+               	callq	*(%rip)                 # <addr>
 		R_X86_64_PC32	.data+0x24
-               	callq	*%rax
                	movq	%rax, 0x8(%rsp)
                	callq	<addr>
 		R_X86_64_PLT32	wf-0x4

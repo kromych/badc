@@ -1,0 +1,1025 @@
+//! Formatted, list-directed, namelist, internal, and external I/O.
+
+use super::*;
+
+#[test]
+#[cfg(feature = "std")]
+fn value_arrays_character_extrema_and_open_status() {
+    let src = r#"
+module m_bounds
+  implicit none
+  integer :: gx(6) = [1, 2, 3, 4, 5, 6]
+  integer, target :: g_arr(-3:0) = [10, 20, 30, 40]
+contains
+  subroutine check_null_ptr(a, b, ok)
+    integer, pointer, intent(in) :: a(:), b(:, :)
+    integer, intent(out) :: ok
+    integer, pointer :: ca(:), cb(:, :)
+    ca => a
+    cb => b
+    if (.not. associated(ca) .and. .not. associated(cb)) then
+      ok = 1
+    else
+      ok = 0
+    end if
+  end subroutine check_null_ptr
+
+  subroutine val_no_copyout(a)
+    integer, value :: a(3)
+    a(1) = 99
+    gx(1) = 777
+  end subroutine val_no_copyout
+
+  subroutine opt_val_no_copyout(a)
+    integer, value, optional :: a(3)
+    if (present(a)) then
+      a(1) = 88
+      gx(3) = 888
+    end if
+  end subroutine opt_val_no_copyout
+
+  function fn_static_bounds() result(r)
+    integer :: r(0:3)
+    r = [10, 20, 30, 40]
+  end function fn_static_bounds
+
+  function fn_alloc_bounds() result(r)
+    integer, allocatable :: r(:)
+    allocate(r(-2:2))
+    r = [1, 2, 3, 4, 5]
+  end function fn_alloc_bounds
+
+  function fn_ptr_bounds() result(r)
+    integer, pointer :: r(:)
+    r => g_arr
+  end function fn_ptr_bounds
+
+  subroutine param_depends_on_auto(n, x, out_sz, out_sum)
+    integer, intent(in) :: n
+    integer :: work(n)
+    integer, value :: x(size(work))
+    integer, intent(out) :: out_sz, out_sum
+    work = 0
+    out_sz = size(x)
+    out_sum = sum(x)
+    x(1) = -999
+  end subroutine param_depends_on_auto
+end module m_bounds
+
+program open_status
+  use m_bounds
+  implicit none
+  integer :: ok, sz, s_out, lbl, i, io_s
+  integer :: a4(4), wa(3), wr(3), wr2(3)
+  integer, allocatable :: aa(:), ab(:), ac(:)
+  integer, pointer :: pq(:)
+  character(len=4) :: cmax, cmin
+  character(len=3) :: ca(3), cmat(2, 2), cdim(2), cemp(0), c_emx, c_emn
+  character(len=3) :: ca_e(2)
+  complex(8) :: z1, z2, z3
+  character(len=12) :: tbuf, tbuf2
+  integer :: fval
+
+  call check_null_ptr(null(), null(), ok)
+  if (ok /= 1) stop 1
+
+  call val_no_copyout(gx(1:6:2))
+  if (gx(1) /= 777) stop 2
+  call opt_val_no_copyout(gx(1:6:2))
+  if (gx(3) /= 888) stop 3
+
+  cmax = max('cat', 'dog ', 'ant')
+  cmin = min('cat', 'ant', 'dog')
+  if (len(max('ab', 'xyz')) /= 3 .or. cmax /= 'dog ' .or. cmin /= 'ant ') stop 4
+  ca_e = max(['aa', 'zz'], ['bbb', 'cc '])
+  if (ca_e(1) /= 'bbb' .or. ca_e(2) /= 'zz ') stop 5
+  ca = ['cat', 'ant', 'dog']
+  if (maxval(ca) /= 'dog' .or. minval(ca) /= 'ant') stop 6
+  if (maxloc(ca, 1) /= 3 .or. minloc(ca, 1) /= 2) stop 7
+  ca = ['dog', 'ant', 'dog']
+  if (maxloc(ca, 1) /= 1 .or. maxloc(ca, 1, back=.true.) /= 3) stop 8
+  cmat = reshape(['cat', 'dog', 'ant', 'bee'], [2, 2])
+  cdim = maxval(cmat, 1)
+  if (cdim(1) /= 'dog' .or. cdim(2) /= 'bee') stop 9
+  if (any(maxloc(cmat, 1) /= [2, 2])) stop 10
+  c_emx = maxval(cemp)
+  c_emn = minval(cemp)
+  if (iachar(c_emx(1:1)) /= 0 .or. iachar(c_emn(1:1)) /= 255) stop 11
+
+  z1 = (0.0d0, 0.0d0) ** 2.0d0
+  z2 = (0.0d0, 0.0d0) ** (0.0d0, 0.0d0)
+  z3 = (2.0d0, 0.0d0) ** (3.0d0, 0.0d0)
+  if (abs(z1) > 1.0d-12 .or. abs(z2 - (1.0d0, 0.0d0)) > 1.0d-12 .or. abs(z3 - (8.0d0, 0.0d0)) > 1.0d-12) stop 12
+
+  if (lbound(fn_static_bounds(), 1) /= 1 .or. ubound(fn_static_bounds(), 1) /= 4) stop 13
+  if (lbound(fn_alloc_bounds(), 1) /= 1 .or. ubound(fn_alloc_bounds(), 1) /= 5) stop 14
+  if (lbound(fn_ptr_bounds(), 1) /= 1 .or. ubound(fn_ptr_bounds(), 1) /= 4) stop 15
+  pq => fn_ptr_bounds()
+  if (lbound(pq, 1) /= -3 .or. ubound(pq, 1) /= 0) stop 16
+  aa = fn_static_bounds()
+  ab = fn_alloc_bounds()
+  ac = fn_ptr_bounds()
+  if (lbound(aa, 1) /= 1 .or. lbound(ab, 1) /= 1 .or. lbound(ac, 1) /= 1) stop 17
+
+  a4 = [1, 2, 3, 4]
+  call param_depends_on_auto(4, a4, sz, s_out)
+  if (sz /= 4 .or. s_out /= 10 .or. a4(1) /= 1) stop 18
+
+  wa = [0, 2, 5]
+  wr = 0
+  where (wa == 0)
+    wr = -1
+  elsewhere (10 / wa > 2)
+    wr = 1
+  end where
+  if (any(wr /= [-1, 1, 0])) stop 19
+  wr2 = 0
+  where (wa /= 0)
+    where (10 / wa > 2)
+      wr2 = 9
+    end where
+  end where
+  if (any(wr2 /= [0, 9, 0])) stop 20
+
+  assign 20 to lbl
+  i = 0
+  go to lbl
+  i = 99
+20 if (i /= 0) stop 21
+
+  write(tbuf, '(A, T6, A)') 'hi', 'x'
+  if (tbuf /= 'hi   x      ') stop 22
+  write(tbuf2, '(A, T2, A)') 'hello', 'Z'
+  if (tbuf2 /= 'hZllo       ') stop 23
+
+  open(unit=41, file='@status.txt@', status='replace')
+  write(41, '(A, T6, A, /, A, T2, A)') 'hi', 'x', 'hello', 'Z'
+  close(41)
+  open(unit=41, file='@status.txt@')
+  read(41, '(A)') tbuf
+  read(41, '(A)') tbuf2
+  close(41)
+  if (tbuf /= 'hi   x      ' .or. tbuf2 /= 'hZllo       ') stop 24
+  open(unit=42, file='@status.txt@', status='new', iostat=io_s)
+  if (io_s == 0) stop 25
+  open(unit=42, file='@missing.txt@', status='old', action='write', iostat=io_s)
+  if (io_s == 0) stop 26
+  open(unit=41, file='@status.txt@', status='old')
+  close(41, status='delete')
+
+  stop 94
+end program open_status
+"#;
+    let dir = ScratchDir::new("value_arrays_character_extrema_and_open_status");
+    let src = src
+        .replace("@status.txt@", &dir.path("status.txt"))
+        .replace("@missing.txt@", &dir.path("missing.txt"));
+    assert_eq!(run_all(&src), 94);
+}
+
+#[test]
+#[cfg(feature = "std")]
+fn internal_file_arrays_tab_edits_backspace_and_inquire_size() {
+    let src = r#"
+module m_wrap
+  implicit none
+  type :: pt
+    integer :: x
+    integer :: y
+  end type pt
+
+  type :: leaf_box
+    integer, allocatable :: v(:)
+    character(len=:), allocatable :: tag
+  end type leaf_box
+
+  type :: wrap_box
+    type(leaf_box) :: inner
+    integer :: id
+  end type wrap_box
+
+  type :: box_int
+    integer :: v
+  end type box_int
+
+  interface assignment(=)
+    module procedure assign_box_int
+  end interface
+
+  integer, target :: g_neg(-3:0) = [10, 20, 30, 40]
+  integer :: elem_eval_count = 0
+contains
+  elemental integer function safe_div(a, b)
+    integer, intent(in) :: a, b
+    safe_div = a / b
+  end function safe_div
+
+  elemental subroutine assign_box_int(lhs, rhs)
+    type(box_int), intent(out) :: lhs
+    integer, intent(in) :: rhs
+    lhs%v = 100 / rhs
+  end subroutine assign_box_int
+
+  function fn_ptr_neg() result(r)
+    integer, pointer :: r(:)
+    r => g_neg
+  end function fn_ptr_neg
+
+  function make_wrap(id_in, a, b, s) result(w)
+    integer, intent(in) :: id_in, a, b
+    character(len=*), intent(in) :: s
+    type(wrap_box) :: w
+    w%id = id_in
+    w%inner%v = [a, b]
+    w%inner%tag = s
+  end function make_wrap
+
+  subroutine check_entry_char_len(n, ok)
+    integer, intent(inout) :: n
+    integer, intent(out) :: ok
+    character(len=n), allocatable :: ca
+    character(len=n), pointer :: cp
+    character(len=4), target :: tgt
+    integer :: m_len
+    n = 1
+    allocate(ca)
+    ca = 'abcd'
+    tgt = 'wxyz'
+    cp => tgt
+    ok = 0
+    if (len(ca) == 4 .and. ca == 'abcd' .and. len(cp) == 4 .and. cp == 'wxyz') then
+      m_len = 5
+      block
+        character(len=m_len), allocatable :: ba
+        m_len = 2
+        allocate(ba)
+        ba = 'hello'
+        if (len(ba) == 5 .and. ba == 'hello') ok = 1
+      end block
+    end if
+  end subroutine check_entry_char_len
+
+  subroutine alloc_and_drop(k)
+    integer, intent(in) :: k
+    type(wrap_box) :: local_w
+    local_w = make_wrap(k, k, k + 1, 'tmp')
+    if (local_w%inner%v(1) /= k) stop 91
+  end subroutine alloc_and_drop
+
+  subroutine read_g_assumed(buf, s)
+    character(len=*), intent(in) :: buf
+    character(len=*), intent(out) :: s
+    read(buf, '(G6.0)') s
+  end subroutine read_g_assumed
+end module m_wrap
+
+program internal_files
+  use m_wrap
+  implicit none
+  integer :: n, ok, i, j, k, ios, sz1, sz2
+  integer :: src_mv(3), dst_mv(3)
+  integer, allocatable :: dst_al(:), aa(:), ab(:), ac(:)
+  type(wrap_box) :: w1, w2, wa(2), wb(2)
+  type(wrap_box), allocatable :: wp
+  type(pt) :: pts(-2:0)
+  integer :: xw(4), yw(4), tri(3, 3), fm(2, 3)
+  type(box_int) :: bw(4)
+  integer, target :: tarr(5)
+  integer, pointer :: pq(:)
+  character(len=4), target :: cs
+  character(len=:), pointer :: cp
+  character(len=16) :: lines(3), grid(2, 2)
+  character(len=12) :: tb1, tb2, tb3, tb4
+  character(len=4) :: s4, s4b
+  character(len=2) :: s2
+  character(len=6) :: del_st
+  integer :: r1, r2, r3, n1, n2, n3, n4
+  logical :: ex1, ex2, op1
+  character(len=8) :: dt_d
+  character(len=10) :: dt_t
+  character(len=5) :: dt_z
+  integer :: dt_v(8)
+
+  ! 1. CHARACTER(LEN=n), ALLOCATABLE / POINTER keep the entry length after n changes.
+  n = 4
+  call check_entry_char_len(n, ok)
+  if (ok /= 1 .or. n /= 1) stop 1
+
+  ! 2. Elemental array MVBITS on explicit and allocatable arrays.
+  src_mv = [15, 7, 3]
+  dst_mv = [0, 0, 0]
+  call mvbits(src_mv, 0, 2, dst_mv, 2)
+  if (any(dst_mv /= [12, 12, 12])) stop 2
+  allocate(dst_al(3))
+  dst_al = 0
+  call mvbits(src_mv, [0, 1, 0], [3, 2, 1], dst_al, [1, 2, 3])
+  if (any(dst_al /= [14, 12, 8])) stop 3
+
+  ! 3. Deep copy, self-assign, overwrite, array-of-derived, DEALLOCATE, and scope cleanup.
+  w1 = make_wrap(1, 10, 20, 'alpha')
+  w2 = w1
+  w1%inner%v(1) = 999
+  w1%inner%tag = 'mut'
+  if (w2%inner%v(1) /= 10 .or. w2%inner%v(2) /= 20 .or. w2%inner%tag /= 'alpha') stop 4
+  w2 = w2
+  if (w2%inner%v(1) /= 10 .or. w2%inner%tag /= 'alpha') stop 5
+  w2 = make_wrap(2, 30, 40, 'beta')
+  if (w2%id /= 2 .or. w2%inner%v(2) /= 40 .or. w2%inner%tag /= 'beta') stop 6
+  wa(1) = make_wrap(11, 1, 2, 'one')
+  wa(2) = make_wrap(22, 3, 4, 'two')
+  wb = wa
+  wa(1)%inner%v(1) = -1
+  if (wb(1)%inner%v(1) /= 1 .or. wb(2)%inner%tag /= 'two') stop 7
+  allocate(wp)
+  wp = make_wrap(3, 5, 6, 'heap')
+  if (wp%inner%v(2) /= 6) stop 8
+  deallocate(wp)
+  do k = 1, 5
+    call alloc_and_drop(k)
+  end do
+
+  ! 4. 1-based bounds on derived array component section and ALLOCATE SOURCE/MOLD=func().
+  pts(-2) = pt(1, 10)
+  pts(-1) = pt(2, 20)
+  pts(0) = pt(3, 30)
+  if (lbound(pts%x, 1) /= 1 .or. ubound(pts%x, 1) /= 3) stop 9
+  aa = pts%x
+  if (lbound(aa, 1) /= 1 .or. any(aa /= [1, 2, 3])) stop 10
+  allocate(ab, source=fn_ptr_neg())
+  allocate(ac, mold=fn_ptr_neg())
+  if (lbound(ab, 1) /= 1 .or. ubound(ab, 1) /= 4 .or. any(ab /= [10, 20, 30, 40])) stop 11
+  if (lbound(ac, 1) /= 1 .or. ubound(ac, 1) /= 4) stop 12
+
+  ! 5. WHERE with lazy elemental function and elemental defined assignment.
+  xw = [0, 2, 0, 5]
+  yw = -1
+  where (xw /= 0)
+    yw = safe_div(10, xw)
+  end where
+  if (any(yw /= [-1, 5, -1, 2])) stop 13
+  bw = box_int(-1)
+  where (xw > 0)
+    bw = xw
+  end where
+  if (bw(1)%v /= -1 .or. bw(2)%v /= 50 .or. bw(3)%v /= -1 .or. bw(4)%v /= 20) stop 14
+
+  ! 6. Nested rectangular & triangular FORALL and WHERE inside FORALL.
+  tri = 0
+  forall (i = 1:3)
+    forall (j = 1:i)
+      tri(i, j) = i * 10 + j
+    end forall
+  end forall
+  if (tri(1, 1) /= 11 .or. tri(1, 2) /= 0 .or. tri(3, 2) /= 32 .or. tri(3, 3) /= 33) stop 15
+  fm = reshape([1, -2, 3, -4, 5, 6], [2, 3])
+  forall (i = 1:2)
+    where (fm(i, :) > 0)
+      fm(i, :) = fm(i, :) * 10
+    end where
+  end forall
+  if (any(fm(1, :) /= [10, 30, 50]) .or. any(fm(2, :) /= [-2, -4, 60])) stop 16
+
+  ! 7. ASSOCIATED(ptr, target) for array pointers and scalar CHARACTER pointers.
+  tarr = [1, 2, 3, 4, 5]
+  pq => tarr
+  if (.not. associated(pq, tarr)) stop 17
+  pq => tarr(1:2)
+  if (associated(pq, tarr)) stop 18
+  pq => tarr(1:5:2)
+  if (associated(pq, tarr)) stop 19
+  pq => tarr(1:0)
+  if (associated(pq, tarr)) stop 20
+  cs = 'ABCD'
+  cp => cs
+  if (.not. associated(cp, cs)) stop 21
+  cp => cs(1:2)
+  if (associated(cp, cs)) stop 21
+  cp => cs(2:4)
+  if (associated(cp, cs)) stop 21
+  cp => cs(2:1)
+  if (associated(cp, cs)) stop 22
+
+  ! 8. Internal file CHARACTER arrays (1D, strided, 2D) WRITE & READ + EOF.
+  lines = 'XXXXXXXXXXXXXXXX'
+  write(lines, '(I2/I2)') 11, 22
+  if (lines(1)(1:2) /= '11' .or. lines(2)(1:2) /= '22' .or. lines(3) /= 'XXXXXXXXXXXXXXXX') stop 23
+  r1 = 0; r2 = 0; r3 = 99
+  read(lines, '(I2)') r1, r2
+  if (r1 /= 11 .or. r2 /= 22) stop 24
+  r1 = 0; r2 = 0
+  read(lines(1:2), *) r1, r2
+  if (r1 /= 11 .or. r2 /= 22) stop 25
+  read(lines(1:2), '(I2)', iostat=ios) r1, r2, r3
+  if (ios >= 0 .or. r3 /= 99) stop 26
+  grid = '----------------'
+  write(grid, '(I2)') 1, 2, 3, 4
+  read(grid, '(I2)') n1, n2, n3, n4
+  if (n1 /= 1 .or. n2 /= 2 .or. n3 /= 3 .or. n4 /= 4) stop 27
+
+  ! 9. TLn, TRn, nX non-overwriting positioning + Gw.d on CHARACTER WRITE & READ.
+  write(tb1, '(A, TL2, A)') 'ABCD', 'XY'
+  write(tb2, '(A, T2, 2X, A)') 'ABCDEF', 'Z'
+  write(tb3, '(A, T2, TR2, A)') 'ABCDEF', 'W'
+  write(tb4, '(G6.0)') 'AB'
+  if (tb1 /= 'ABXY        ' .or. tb2 /= 'ABCZEF      ') stop 28
+  if (tb3 /= 'ABCWEF      ' .or. tb4 /= '    AB      ') stop 29
+  read('ABCD', '(A4, TL2, A2)') s4, s2
+  if (s4 /= 'ABCD' .or. s2 /= 'CD') stop 30
+  read('  PQRS', '(G6.0)') s4
+  call read_g_assumed('  WXYZ', s4b)
+  if (s4 /= 'PQRS' .or. s4b /= 'WXYZ') stop 31
+
+  ! 10. List-directed READ null values.
+  n1 = 10; n2 = 20; n3 = 30
+  read('1, , 3', *) n1, n2, n3
+  if (n1 /= 1 .or. n2 /= 20 .or. n3 /= 3) stop 32
+  n1 = 10; n2 = 20; n3 = 30
+  read(', 22, /', *) n1, n2, n3
+  if (n1 /= 10 .or. n2 /= 22 .or. n3 /= 30) stop 33
+
+  ! 11. BACKSPACE, INQUIRE(SIZE=), and CLOSE(STATUS='DELETE') (const & dynamic).
+  open(unit=43, file='@io.txt@', status='replace')
+  write(43, '(A, TL2, A)') 'ABCD', 'XY'
+  write(43, '(A, T2, 2X, A)') 'ABCDEF', 'Z'
+  rewind(43)
+  read(43, '(A)') tb1
+  read(43, '(A)') tb2
+  backspace(43)
+  read(43, '(A)') tb3
+  backspace(43)
+  backspace(43)
+  read(43, '(A)') tb4
+  if (tb1 /= 'ABXY        ' .or. tb2 /= 'ABCZEF      ') stop 34
+  if (tb3 /= 'ABCZEF      ' .or. tb4 /= 'ABXY        ') stop 35
+  inquire(unit=43, opened=op1, size=sz1)
+  inquire(file='@io.txt@', exist=ex1, size=sz2)
+  if (.not. op1 .or. .not. ex1 .or. sz1 /= 12 .or. sz2 /= 12) stop 36
+  del_st = 'delete'
+  close(43, status=del_st)
+  inquire(file='@io.txt@', exist=ex2)
+  if (ex2) stop 37
+
+  ! 12. DATE_AND_TIME intrinsic.
+  call date_and_time(date=dt_d, time=dt_t, zone=dt_z, values=dt_v)
+  if (len_trim(dt_d) /= 8 .or. len_trim(dt_t) /= 10 .or. len_trim(dt_z) /= 5) stop 38
+  if (dt_v(1) < 1970 .or. dt_v(2) < 1 .or. dt_v(2) > 12 .or. dt_v(3) < 1 .or. dt_v(3) > 31) stop 39
+  if (dt_v(5) < 0 .or. dt_v(5) > 23 .or. dt_v(6) < 0 .or. dt_v(6) > 59 .or. dt_v(7) < 0 .or. dt_v(7) > 59) stop 40
+
+  stop 103
+end program internal_files
+"#;
+    let dir = ScratchDir::new("internal_file_arrays_tab_edits_backspace_and_inquire_size");
+    let src = src.replace("@io.txt@", &dir.path("io.txt"));
+    assert_eq!(run_all(&src), 103);
+}
+
+#[test]
+#[cfg(feature = "std")]
+fn array_constructors_newunit_and_inquire_by_file() {
+    let dir = ScratchDir::new("array_constructors_newunit_and_inquire_by_file");
+    let src = r#"
+module m_ctor_io
+  implicit none
+  type :: alloc_item
+    integer :: id
+    integer, allocatable :: v(:)
+  end type alloc_item
+
+  integer :: g_bump = 1
+  integer :: g_bump_calls = 0
+  integer :: g_grow_k = 0
+  integer :: g_grow_calls = 0
+  integer :: g_str_calls = 0
+  integer :: g_log(8) = 0
+  integer :: g_log_n = 0
+contains
+  integer function bump()
+    g_bump_calls = g_bump_calls + 1
+    bump = g_bump
+    g_bump = g_bump + 100
+  end function bump
+
+  function grow() result(r)
+    integer, allocatable :: r(:)
+    g_grow_calls = g_grow_calls + 1
+    g_grow_k = g_grow_k + 1
+    allocate(r(g_grow_k))
+    r = g_grow_k
+  end function grow
+
+  integer function record_call(v)
+    integer, intent(in) :: v
+    g_log_n = g_log_n + 1
+    g_log(g_log_n) = v
+    record_call = v * 10
+  end function record_call
+
+  function make_str(idx, n) result(s)
+    integer, intent(in) :: idx, n
+    character(len=n) :: s
+    g_str_calls = g_str_calls + 1
+    write(s, '(A1,I3.3)') 's', idx
+  end function make_str
+
+  function make_item(idx) result(it)
+    integer, intent(in) :: idx
+    type(alloc_item) :: it
+    it%id = idx
+    it%v = [idx, idx * 2]
+  end function make_item
+end module m_ctor_io
+
+program ctor_io
+  use m_ctor_io
+  implicit none
+  integer, allocatable :: a(:), emp(:)
+  character(len=:), allocatable :: sa(:)
+  character(len=0) :: zstr
+  character(len=0), allocatable :: za(:)
+  type(alloc_item), allocatable :: da(:)
+  integer :: i, u1, u2, u3, x, y, ios
+  logical :: op_u2, op_f, ex_after, op_after, op_u15
+  character(len=1) :: v1
+  character(len=256) :: v256
+  integer :: n0, n0b, st0, st0b, ne, ne2, ste, ste2
+  character(len=16) :: line
+
+  ! 1. Implied-DO array constructors: bounds evaluated once, items of varying size, left-to-right order,
+  !    dynamic CHARACTERs, derived types with allocatables, empty & zero-length constructors.
+  g_bump = 1
+  g_bump_calls = 0
+  a = [(i, i = 1, bump())]
+  if (g_bump_calls /= 1 .or. size(a) /= 1 .or. a(1) /= 1) stop 1
+
+  g_grow_k = 0
+  g_grow_calls = 0
+  a = [(grow(), i = 1, 5)]
+  if (g_grow_calls /= 5 .or. size(a) /= 15) stop 2
+  if (any(a /= [1, 2, 2, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 5])) stop 3
+
+  g_log = 0
+  g_log_n = 0
+  a = [(record_call(i), i = 1, 3), record_call(99)]
+  if (g_log_n /= 4 .or. any(g_log(1:4) /= [1, 2, 3, 99])) stop 4
+  if (any(a /= [10, 20, 30, 990])) stop 5
+
+  g_str_calls = 0
+  sa = [(make_str(i, 4), i = 1, 10)]
+  if (g_str_calls /= 10 .or. size(sa) /= 10 .or. len(sa) /= 4) stop 6
+  if (sa(1) /= 's001' .or. sa(10) /= 's010') stop 7
+
+  da = [(make_item(i), i = 1, 12)]
+  if (size(da) /= 12 .or. da(1)%id /= 1 .or. da(1)%v(2) /= 2) stop 8
+  if (da(12)%id /= 12 .or. da(12)%v(1) /= 12 .or. da(12)%v(2) /= 24) stop 9
+
+  emp = [(i, i = 1, 0)]
+  if (size(emp) /= 0) stop 10
+  zstr = ''
+  za = [(zstr, i = 1, 4)]
+  if (size(za) /= 4 .or. len(za) /= 0) stop 11
+
+  ! 2. NEWUNIT assigns negative unit <= -2, disjoint from user unit 100, and rejects negative UNIT=.
+  open(newunit=u1, status='scratch')
+  if (u1 > -2) stop 12
+  write(u1, *) 42
+  open(unit=100, status='scratch')
+  write(100, *) 99
+  rewind(u1)
+  read(u1, *) x
+  rewind(100)
+  read(100, *) y
+  if (x /= 42 .or. y /= 99) stop 13
+  open(unit=-10, status='scratch', iostat=ios)
+  if (ios == 0) stop 14
+
+  ! 3. INQUIRE(FILE=..., OPENED=...) across user units and NEWUNIT, plus CLOSE(STATUS='DELETE').
+  open(newunit=u2, file='{newunit}', status='replace')
+  if (u2 > -2 .or. u2 == u1) stop 15
+  write(u2, '(A)') 'hello-unit'
+  rewind(u2)
+  read(u2, '(A)') line
+  if (trim(line) /= 'hello-unit') stop 16
+  inquire(unit=u2, opened=op_u2)
+  inquire(file='{newunit}', opened=op_f)
+  if (.not. op_u2 .or. .not. op_f) stop 17
+  close(u2, status='delete')
+  inquire(file='{newunit}', exist=ex_after, opened=op_after)
+  if (ex_after .or. op_after) stop 18
+
+  open(unit=15, file='{unit15}', status='replace')
+  inquire(file='{unit15}', opened=op_u15)
+  if (.not. op_u15) stop 19
+  close(15, status='delete')
+  inquire(file='{unit15}', opened=op_u15)
+  if (op_u15) stop 20
+
+  close(u1)
+  close(100)
+  open(newunit=u3, status='scratch')
+  if (u3 /= u1) stop 21
+  close(u3)
+
+  ! 4. GET_COMMAND_ARGUMENT & GET_ENVIRONMENT_VARIABLE truncation STATUS = -1.
+  call get_command_argument(0, value=v1, length=n0, status=st0)
+  call get_command_argument(0, value=v256, length=n0b, status=st0b)
+  if (n0 > 1 .and. st0 /= -1) stop 22
+  if (n0 > 0 .and. n0 <= 256 .and. (st0b /= 0 .or. n0b /= n0)) stop 23
+
+  call get_environment_variable('PATH', value=v1, length=ne, status=ste)
+  if (ne > 1 .and. ste /= -1) stop 24
+  call get_environment_variable('PATH', length=ne2, status=ste2)
+  if (ne > 0 .and. (ste2 /= 0 .or. ne2 /= ne)) stop 25
+
+  stop 152
+end program ctor_io
+"#
+        .replace("{newunit}", &dir.path("newunit.txt"))
+        .replace("{unit15}", &dir.path("unit15.txt"));
+    assert_eq!(run_all(&src), 152);
+}
+
+#[test]
+#[cfg(feature = "std")]
+fn append_position_update_streams_and_short_records() {
+    let dir = ScratchDir::new("append_position_update_streams_and_short_records");
+    let src = r#"
+module m_ops
+  implicit none
+  type :: vec_t
+    integer :: x
+  end type vec_t
+  type :: abox_t
+    integer, allocatable :: v(:)
+    character(len=:), allocatable :: s
+  end type abox_t
+  interface operator(+)
+    module procedure pos_vec
+  end interface operator(+)
+  interface operator(==)
+    module procedure eq_vec_arr
+  end interface operator(==)
+contains
+  type(vec_t) function pos_vec(a)
+    type(vec_t), intent(in) :: a
+    pos_vec%x = a%x + 100
+  end function pos_vec
+
+  logical function eq_vec_arr(a, b)
+    type(vec_t), intent(in) :: a(:), b(:)
+    eq_vec_arr = (size(a) == size(b) .and. size(a) > 0)
+  end function eq_vec_arr
+end module m_ops
+
+module m_k
+  implicit none
+  type :: k
+    integer :: a
+    integer :: b
+  end type k
+end module m_k
+
+subroutine imp_arr_param(ka, lc, c1, c2, s)
+  implicit double precision (a-h)
+  implicit character(len=5) (c)
+  dimension a(3), c(2)
+  parameter (a = [1, 2, 3])
+  parameter (c = ['ab', 'cd'])
+  integer, intent(out) :: ka, lc
+  character(len=5), intent(out) :: c1, c2
+  double precision, intent(out) :: s
+  ka = kind(a)
+  lc = len(c)
+  c1 = c(1)
+  c2 = c(2)
+  s = sum(a)
+end subroutine imp_arr_param
+
+subroutine host_use_shadow(res_a, res_b)
+  implicit none
+  integer, parameter :: k(2) = [10, 20]
+  integer, intent(out) :: res_a, res_b
+  call run_inner()
+contains
+  function mk_k() result(r)
+    use m_k, only: k
+    type(k) :: r
+    r%a = 31
+    r%b = 42
+  end function mk_k
+
+  subroutine run_inner()
+    use m_k, only: k
+    type(k) :: v
+    v = mk_k()
+    res_a = v%a
+    res_b = v%b
+  end subroutine run_inner
+end subroutine host_use_shadow
+
+program append_io
+  use m_ops
+  use ieee_arithmetic
+  implicit none
+  complex(4), parameter :: ez4(0) = (/ complex(4) :: /)
+  complex(8), parameter :: ez8(0) = (/ complex(8) :: /)
+  integer, parameter :: a0(0:2) = [10, 20, 30]
+  integer, parameter :: b0(3) = a0 + 1
+  integer, parameter :: c0(3) = -a0
+  complex, parameter :: z0(3) = cmplx(a0, a0 + 1)
+  integer, parameter :: m0(3) = merge(a0, a0 * 2, [.true., .false., .true.])
+  character(len=4), parameter :: rp(2) = reshape(['abcd'], [2], pad=['x'])
+  integer(1), parameter :: i1_min = -127_1 - 1_1
+  integer(1), parameter :: i1_abs = abs(i1_min)
+  real(4), parameter :: ca4 = abs((1.0_4, 2.0_4))
+  type(vec_t), parameter :: v0 = vec_t(1)
+  type(vec_t), parameter :: ev(0) = reshape([vec_t(1)], [0])
+  type(vec_t) :: v1
+  integer :: ka, lc, ra, rb, u, ios, v1i, v2i, v3i
+  double precision :: ssum
+  character(len=5) :: ic1, ic2
+  character(len=16) :: l1, l2, l3
+  character(len=3) :: aw1, aw2
+  character(len=4) :: ib4
+  character(len=1) :: ib1
+  real(4) :: cs4
+  real(8) :: cs8
+  logical :: ex
+
+  ! 1. Empty COMPLEX(4)/(8) array math preserves Complex kind.
+  if (kind(sqrt(ez4)) /= 4 .or. kind(aimag(sqrt(ez4))) /= 4 .or. kind(exp(ez4)) /= 4) stop 1
+  if (kind(log(ez4)) /= 4 .or. kind(sin(ez4)) /= 4 .or. kind(cos(ez4)) /= 4) stop 2
+  if (kind(sqrt(ez8)) /= 8 .or. kind(aimag(sqrt(ez8))) /= 8) stop 3
+
+  ! 2. Unary + and OPERATOR(==) on empty arrays resolve to user interfaces for PARAMETER derived types.
+  v1 = +v0
+  if (v1%x /= 101) stop 4
+  if (ev == ev) stop 5
+
+  ! 3. BLOCK local derived variable with ALLOCATABLE components initialized by a structure constructor.
+  block
+    type(abox_t) :: bx = abox_t([10, 20, 30], 'hello')
+    if (.not. allocated(bx%v) .or. size(bx%v) /= 3 .or. bx%v(2) /= 20) stop 6
+    if (.not. allocated(bx%s) .or. len(bx%s) /= 5 .or. bx%s /= 'hello') stop 7
+  end block
+
+  ! 4. Implicit F77 PARAMETER arrays preserve implicit element type and CHAR len.
+  call imp_arr_param(ka, lc, ic1, ic2, ssum)
+  if (ka /= 8 .or. lc /= 5 .or. ic1 /= 'ab   ' .or. ic2 /= 'cd   ' .or. abs(ssum - 6.0d0) > 1.0d-12) stop 8
+
+  ! 5. Lower bound 1 of constant array operations, RESHAPE PAD conversion, ABS of INTEGER(1) and COMPLEX(4).
+  if (lbound(a0 + 1, 1) /= 1 .or. lbound(-a0, 1) /= 1) stop 9
+  if (lbound(cmplx(a0, a0 + 1), 1) /= 1 .or. lbound(merge(a0, a0, [.true., .false., .true.]), 1) /= 1) stop 10
+  if (b0(1) /= 11 .or. c0(3) /= -30 .or. abs(aimag(z0(2)) - 21.0) > 1.0e-5 .or. m0(2) /= 40) stop 11
+  if (len(rp(2)) /= 4 .or. rp(2) /= 'x   ') stop 12
+  if (kind(i1_abs) /= 1 .or. i1_abs /= -128_1) stop 13
+  if (abs(ca4 - abs(cmplx(1.0_4, 2.0_4, 4))) > 1.0e-6_4) stop 14
+
+  ! 6. IEEE_COPY_SIGN result kind matches X (first argument), not Y.
+  cs4 = ieee_copy_sign(2.0_4, -3.0_8)
+  cs8 = ieee_copy_sign(2.0_8, -3.0_4)
+  if (kind(ieee_copy_sign(2.0_4, -3.0_8)) /= 4 .or. abs(cs4 + 2.0_4) > 1.0e-6_4) stop 15
+  if (kind(ieee_copy_sign(2.0_8, -3.0_4)) /= 8 .or. abs(cs8 + 2.0_8) > 1.0e-12_8) stop 16
+
+  ! 7. Internal procedures whose USE of a type hides a host PARAMETER agree on the function result type.
+  call host_use_shadow(ra, rb)
+  if (ra /= 31 .or. rb /= 42) stop 17
+
+  ! 8. OPEN(..., POSITION='APPEND'): BACKSPACE, REWIND+WRITE overwrite, ACTION='READ' missing & EOF.
+  open(newunit=u, file='{append}', status='replace')
+  write(u, '(A)') 'first'
+  write(u, '(A)') 'second'
+  close(u)
+
+  open(newunit=u, file='{append}', status='old', position='append', iostat=ios)
+  if (ios /= 0) stop 18
+  backspace(u)
+  read(u, '(A)') l1
+  if (trim(l1) /= 'second') stop 19
+  write(u, '(A)') 'third'
+  rewind(u)
+  write(u, '(A)') 'HEAD!'
+  rewind(u)
+  read(u, '(A)') l1
+  read(u, '(A)') l2
+  read(u, '(A)') l3
+  close(u)
+  if (trim(l1) /= 'HEAD!' .or. trim(l2) /= 'second' .or. trim(l3) /= 'third') stop 20
+
+  open(newunit=u, file='{missing}', action='read', position='append', iostat=ios)
+  if (ios == 0) stop 21
+  inquire(file='{missing}', exist=ex)
+  if (ex) stop 22
+
+  open(newunit=u, file='{append}', status='old', action='read', position='append', iostat=ios)
+  if (ios /= 0) stop 23
+  read(u, '(A)', iostat=ios) l1
+  if (ios >= 0) stop 24
+  backspace(u)
+  read(u, '(A)', iostat=ios) l1
+  close(u, status='delete')
+  if (ios /= 0 .or. trim(l1) /= 'third') stop 25
+
+  ! 9. Direct READ <-> WRITE switching on update streams (formatted and unformatted).
+  open(newunit=u, status='scratch')
+  write(u, '(A)') 'line1'
+  write(u, '(A)') 'line2'
+  write(u, '(A)') 'line3'
+  rewind(u)
+  read(u, '(A)') l1
+  if (trim(l1) /= 'line1') stop 26
+  write(u, '(A)') 'MOD2!'
+  read(u, '(A)') l3
+  if (trim(l3) /= 'line3') stop 27
+  rewind(u)
+  read(u, '(A)') l1
+  read(u, '(A)') l2
+  read(u, '(A)') l3
+  close(u)
+  if (trim(l1) /= 'line1' .or. trim(l2) /= 'MOD2!' .or. trim(l3) /= 'line3') stop 28
+
+  open(newunit=u, status='scratch', form='unformatted')
+  write(u) 11, 22, 33
+  rewind(u)
+  read(u) v1i
+  if (v1i /= 11) stop 29
+  write(u) 99
+  read(u) v3i
+  if (v3i /= 33) stop 30
+  rewind(u)
+  read(u) v1i, v2i, v3i
+  close(u)
+  if (v1i /= 11 .or. v2i /= 99 .or. v3i /= 33) stop 31
+
+  ! 10. Aw wider than the item pads a short record before taking the rightmost characters (external and internal).
+  open(newunit=u, status='scratch')
+  write(u, '(A)') 'ABCD'
+  write(u, '(A)') 'A'
+  rewind(u)
+  read(u, '(A5)') aw1
+  read(u, '(A5)') aw2
+  close(u)
+  if (aw1 /= 'CD ' .or. aw2 /= '   ') stop 32
+  ib4 = 'ABCD'
+  ib1 = 'A'
+  read(ib4, '(A5)') aw1
+  read(ib1, '(A5)') aw2
+  if (aw1 /= 'CD ' .or. aw2 /= '   ') stop 33
+
+  stop 181
+end program append_io
+"#
+        .replace("{append}", &dir.path("append.txt"))
+        .replace("{missing}", &dir.path("missing.txt"));
+    assert_eq!(run_all(&src), 181);
+}
+
+/// INQUIRE(SIZE=), FLUSH, and BACKSPACE after a READ that left input buffered keep the
+/// unit at the record after the one read; none of them calls `fflush` on input.
+#[test]
+#[cfg(feature = "std")]
+fn size_inquiry_flush_and_backspace_after_input_keep_the_position() {
+    let src = r#"
+program after_input
+  implicit none
+  integer :: u, sz
+  character(len=8) :: ln
+  open(newunit=u, status='scratch')
+  write(u, '(A)') 'line1'
+  write(u, '(A)') 'line2'
+  write(u, '(A)') 'line3'
+  write(u, '(A)') 'line4'
+  rewind(u)
+  read(u, '(A)') ln
+  inquire(unit=u, size=sz)
+  if (sz /= 24) stop 1
+  read(u, '(A)') ln
+  if (ln /= 'line2') stop 2
+  flush(u)
+  read(u, '(A)') ln
+  if (ln /= 'line3') stop 3
+  backspace(u)
+  backspace(u)
+  read(u, '(A)') ln
+  if (ln /= 'line2') stop 4
+  backspace(u)
+  backspace(u)
+  read(u, '(A)') ln
+  if (ln /= 'line1') stop 5
+  close(u)
+  stop 60
+end program after_input
+"#;
+    assert_eq!(run_all(src), 60);
+}
+
+/// The end of a program -- its last statement, STOP, and the EXIT intrinsic -- closes
+/// the units it connected, and FLUSH of a unit with no file flushes `stdout`, while the
+/// process holds the lock of a stream the program does not own. The C library's other
+/// streams are not walked: `fflush(NULL)` waits on that lock.
+#[test]
+#[cfg(all(unix, feature = "std", feature = "optimizer"))]
+fn program_end_closes_its_units_and_leaves_other_streams() {
+    use core::ffi::c_void;
+    unsafe extern "C" {
+        fn tmpfile() -> *mut c_void;
+        fn flockfile(f: *mut c_void);
+        fn funlockfile(f: *mut c_void);
+        fn fclose(f: *mut c_void) -> i32;
+    }
+    let dir = ScratchDir::new("program_end_closes_its_units_and_leaves_other_streams");
+    let src = r#"
+module m_end
+  implicit none
+contains
+  subroutine finish(u, how)
+    integer, intent(in) :: u, how
+    write(u, '(A)') 'kept'
+    flush(6)
+    if (how == 1) stop 7
+    if (how == 2) call exit(3)
+  end subroutine
+end module
+
+program p
+  use m_end
+  implicit none
+  integer :: u
+  open(newunit=u, file='@out@', status='replace')
+  call finish(u, @how@)
+end program
+"#;
+    for (how, want) in [(0, 0), (1, 7), (2, 3)] {
+        let out = dir.path(&format!("out{how}.txt"));
+        let src = src
+            .replace("@out@", &out)
+            .replace("@how@", &how.to_string());
+        let prog = compile_source(&src).expect("compile");
+        let held = unsafe { tmpfile() };
+        assert!(!held.is_null(), "tmpfile");
+        unsafe { flockfile(held) };
+        let (done, ended) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut ignore_diag = |_: &crate::diag::Diagnostic| {};
+            let status = crate::jit_run_with_options(
+                &prog,
+                &[String::from("p")],
+                crate::NativeOptions::new(),
+                &mut ignore_diag,
+            );
+            let _ = done.send(status.map_err(|e| format!("{e}")));
+        });
+        let status = ended.recv_timeout(std::time::Duration::from_secs(20));
+        unsafe {
+            funlockfile(held);
+            fclose(held);
+        }
+        let status = status.expect("the program's end waited on a stream it does not own");
+        assert_eq!(status.expect("JIT"), want, "variant {how}");
+        let text = std::fs::read_to_string(&out).expect("unit file");
+        assert_eq!(text, "kept\n", "variant {how}");
+    }
+}
+
+/// BACKSPACE and INQUIRE(SIZE=) on Windows import `ftell` from msvcrt.dll, not `_ftelli64`.
+#[test]
+fn windows_backspace_and_inquire_size_import_msvcrt_ftell() {
+    let src = concat!(
+        "program win_ftell\n",
+        "  integer :: u, sz1, sz2\n",
+        "  open(newunit=u, file='t.tmp', status='replace')\n",
+        "  write(u, '(A)') 'abc'\n",
+        "  backspace(u)\n",
+        "  inquire(unit=u, size=sz1)\n",
+        "  inquire(file='t.tmp', size=sz2)\n",
+        "  close(u, status='delete')\n",
+        "  if (sz1 /= sz2) stop 1\n",
+        "end program win_ftell\n",
+    );
+    let (hir, _) = analyze_source_with_options(src, &CompileOptions::default()).expect("analysis");
+    for tgt in [Target::WindowsX64, Target::WindowsAarch64] {
+        let prog = lower_to_program(&hir, tgt, LowerOptions::default());
+        let mut saw_ftell = false;
+        for d in &prog.dylibs {
+            for b in &d.bindings {
+                assert_ne!(b.real_symbol, "_ftelli64", "{tgt:?} imports _ftelli64");
+                if b.local_name == "ftell" {
+                    assert_eq!(d.path, "msvcrt.dll");
+                    assert_eq!(b.real_symbol, "ftell");
+                    assert_eq!(b.return_type_tag, Some(crate::c5::token::Ty::Int as i64));
+                    saw_ftell = true;
+                }
+            }
+        }
+        assert!(saw_ftell, "expected ftell binding for {tgt:?}");
+    }
+}
+
+/// Formatted OPEN on Windows opens the file in binary mode, "w+b", not "w+".
+#[test]
+fn windows_formatted_open_uses_binary_mode() {
+    let src = "program p\n  integer :: u\n  open(newunit=u, file='t.tmp', status='replace')\n  close(u, status='delete')\nend program p\n";
+    let (hir, _) = analyze_source_with_options(src, &CompileOptions::default()).expect("analysis");
+    let prog = lower_to_program(&hir, Target::WindowsX64, LowerOptions::default());
+    assert!(prog.data.windows(4).any(|w| w == b"w+b\0"), "no w+b mode");
+    assert!(!prog.data.windows(3).any(|w| w == b"w+\0"), "w+ mode");
+}

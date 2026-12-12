@@ -15,25 +15,22 @@ Disassembly of section .text:
 
 <f1>:
                	sub	x1, x0, x0, lsl #1
-               	mov	x17, #0x64              // =100
-               	mul	x1, x1, x17
-               	add	x0, x1, x0
+               	mov	x2, #0x64               // =100
+               	madd	x0, x1, x2, x0
                	ret
 
 <f2>:
                	add	x1, x0, #0x1
                	add	x0, x1, x0, lsl #1
-               	mov	x17, #0x64              // =100
-               	mul	x0, x0, x17
-               	add	x0, x0, x1
+               	mov	x2, #0x64               // =100
+               	madd	x0, x0, x2, x1
                	ret
 
 <f3>:
                	add	x0, x0, #0x1
                	lsl	x1, x0, #1
-               	mov	x17, #0x64              // =100
-               	mul	x1, x1, x17
-               	add	x0, x1, x0
+               	mov	x2, #0x64               // =100
+               	madd	x0, x1, x2, x0
                	ret
 
 <main>:
@@ -44,72 +41,48 @@ Disassembly of section .text:
                	movk	x2, #0xf, lsl #16
                	lsl	x4, x0, #1
                	sub	x5, x0, x4
-               	mul	x3, x3, x2
-               	mul	x5, x5, x1
-               	add	x5, x5, x0
-               	add	x6, x3, x5
+               	madd	x5, x5, x1, x0
+               	madd	x6, x3, x2, x5
                	add	x3, x0, #0x1
                	sub	x5, x0, #0x1
                	sub	x7, x3, x5
-               	mul	x6, x6, x2
-               	mul	x7, x7, x1
-               	add	x7, x7, x3
-               	add	x6, x6, x7
+               	madd	x7, x7, x1, x3
+               	madd	x6, x6, x2, x7
                	sub	x7, x4, x0
-               	mul	x6, x6, x2
-               	mul	x7, x7, x1
-               	add	x4, x7, x4
-               	add	x4, x6, x4
+               	madd	x4, x7, x1, x4
+               	madd	x4, x6, x2, x4
                	sub	x6, x5, x3
-               	mul	x4, x4, x2
-               	mul	x6, x6, x1
-               	add	x5, x6, x5
-               	add	x4, x4, x5
+               	madd	x5, x6, x1, x5
+               	madd	x4, x4, x2, x5
                	add	x3, x0, x3
-               	mul	x4, x4, x2
-               	mul	x3, x3, x1
-               	add	x3, x3, x0
-               	add	x5, x4, x3
+               	madd	x3, x3, x1, x0
+               	madd	x5, x4, x2, x3
                	add	x4, x0, #0x1
                	lsl	x3, x0, #1
                	add	x6, x4, x3
-               	mul	x5, x5, x2
-               	mul	x6, x6, x1
-               	add	x4, x6, x4
-               	add	x5, x5, x4
+               	madd	x4, x6, x1, x4
+               	madd	x5, x5, x2, x4
                	sub	x4, x0, #0x1
                	add	x6, x3, x4
-               	mul	x5, x5, x2
-               	mul	x6, x6, x1
-               	add	x6, x6, x3
-               	add	x5, x5, x6
+               	madd	x6, x6, x1, x3
+               	madd	x5, x5, x2, x6
                	add	x6, x4, x0
-               	mul	x5, x5, x2
-               	mul	x6, x6, x1
-               	add	x4, x6, x4
-               	add	x4, x5, x4
-               	mul	x4, x4, x2
-               	mul	x3, x3, x1
-               	add	x3, x3, x0
-               	add	x3, x4, x3
+               	madd	x4, x6, x1, x4
+               	madd	x4, x5, x2, x4
+               	madd	x3, x3, x1, x0
+               	madd	x3, x4, x2, x3
                	add	x4, x0, #0x1
                	lsl	x5, x4, #1
-               	mul	x3, x3, x2
-               	mul	x5, x5, x1
-               	add	x5, x5, x4
-               	add	x5, x3, x5
+               	madd	x5, x5, x1, x4
+               	madd	x5, x3, x2, x5
                	lsl	x3, x0, #1
                	lsl	x6, x3, #1
-               	mul	x5, x5, x2
-               	mul	x6, x6, x1
-               	add	x3, x6, x3
-               	add	x3, x5, x3
+               	madd	x3, x6, x1, x3
+               	madd	x3, x5, x2, x3
                	sub	x0, x0, #0x1
                	lsl	x5, x0, #1
-               	mul	x3, x3, x2
-               	mul	x5, x5, x1
-               	add	x0, x5, x0
-               	add	x3, x3, x0
+               	madd	x0, x5, x1, x0
+               	madd	x3, x3, x2, x0
                	mov	x0, x4
                	cmp	w0, #0x4
                	b.le	<addr>

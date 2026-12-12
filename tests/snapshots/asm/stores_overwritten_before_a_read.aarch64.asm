@@ -77,77 +77,77 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	sub	sp, sp, #0x20
-               	stur	wzr, [x29, #-0x20]
-               	sub	x0, x29, #0x20
-               	sub	x1, x29, #0x20
+               	str	wzr, [sp]
+               	mov	x0, sp
+               	mov	x1, sp
                	bl	<addr>
                	cmp	w0, #0x1
                	b.ne	<addr>
-               	ldursw	x0, [x29, #-0x20]
+               	ldrsw	x0, [sp]
                	cmp	w0, #0x2
                	b.eq	<addr>
                	mov	x0, #0x1                // =1
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	sub	x0, x29, #0x20
+               	mov	x0, sp
                	bl	<addr>
                	adrp	x0, <page>
                	ldrsw	x0, [x0, #0x20]
                	cmp	w0, #0x3
                	b.ne	<addr>
-               	ldursw	x0, [x29, #-0x20]
+               	ldrsw	x0, [sp]
                	cmp	w0, #0x4
                	b.eq	<addr>
                	mov	x0, #0x2                // =2
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	sub	x0, x29, #0x20
+               	mov	x0, sp
                	bl	<addr>
                	cmp	w0, #0x5
                	b.ne	<addr>
-               	ldursw	x0, [x29, #-0x20]
+               	ldrsw	x0, [sp]
                	cmp	w0, #0x6
                	b.eq	<addr>
                	mov	x0, #0x3                // =3
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	sub	x0, x29, #0x18
+               	add	x0, sp, #0x8
                	bl	<addr>
-               	ldur	w0, [x29, #-0x18]
+               	ldr	w0, [sp, #0x8]
                	mov	x17, #0xffffffff        // =4294967295
                	cmp	w0, w17
                	b.ne	<addr>
-               	ldur	w0, [x29, #-0x14]
+               	ldr	w0, [sp, #0xc]
                	cbz	w0, <addr>
                	mov	x0, #0x4                // =4
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	sub	x0, x29, #0x20
+               	mov	x0, sp
                	mov	x1, #0x28               // =40
                	bl	<addr>
-               	ldursw	x0, [x29, #-0x20]
+               	ldrsw	x0, [sp]
                	cmp	w0, #0x2a
                	b.eq	<addr>
                	mov	x0, #0x5                // =5
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	sub	x0, x29, #0x10
+               	add	x0, sp, #0x10
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
                	ldp	x16, x17, [x1]
                	stp	x16, x17, [x0]
                	mov	x1, #0xff00             // =65280
                	bl	<addr>
-               	ldur	x0, [x29, #-0x8]
+               	ldr	x0, [sp, #0x18]
                	mov	x17, #0xf105            // =61701
                	cmp	x0, x17
                	b.ne	<addr>
-               	ldursw	x0, [x29, #-0x10]
+               	ldrsw	x0, [sp, #0x10]
                	cmp	w0, #0x3
                	b.eq	<addr>
                	mov	x0, #0x6                // =6

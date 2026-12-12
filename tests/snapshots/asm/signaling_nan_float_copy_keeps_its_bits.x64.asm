@@ -69,8 +69,7 @@ Disassembly of section .text:
                	movss	%xmm0, 0x18(%rsp)
                	movss	0x18(%rsp), %xmm0
                	movss	%xmm0, (%rsp)
-               	movl	(%rsp), %eax
-               	cmpl	$0x7fc00001, %eax       # imm = 0x7FC00001
+               	cmpl	$0x7fc00001, (%rsp)     # imm = 0x7FC00001
                	jne	<addr>
                	movl	$0x1, %edi
                	callq	<addr>

@@ -64,12 +64,12 @@ jobs:
       - name: cargo test
         run: python scripts/cargo_test.py --locked --features full --verbose
 
-      # The Modula-2, Hare and C3 frontends `badc-x` adds, tested as the
-      # gate's frontends step tests them.
+      # The Modula-2, Hare, C3, Zig and Fortran frontends `badc-x` adds,
+      # tested as the gate's frontends step tests them.
       - name: cargo test (frontends)
         run: |
-          python scripts/cargo_test.py --locked --target-dir target/x --features "full modula2 hare c3" --lib -- m2:: hare:: c3::
-          python scripts/cargo_test.py --locked --target-dir target/x --features "full modula2 hare c3" --test cli_modula2 --test cli_hare_smoke --test cli_c3
+          python scripts/cargo_test.py --locked --target-dir target/x --features "full modula2 hare c3 zig fortran" --lib -- m2:: hare:: c3:: zig:: fortran::
+          python scripts/cargo_test.py --locked --target-dir target/x --features "full modula2 hare c3 zig fortran" --test cli_modula2 --test cli_hare_smoke --test cli_c3 --test cli_zig --test cli_fortran
 
       # `--features full` is required: the `badc` binary declares
       # `required-features = ["std", "full"]`, so without it the bin
@@ -81,11 +81,11 @@ jobs:
       - name: cargo build --profile dist
         run: cargo build --locked --profile dist --features full --target ${{ matrix.target }} --verbose
 
-      # `badc-x`: the same compiler with the optional Modula-2, Hare and C3
-      # frontends. Features are crate-wide, so it is a second build of the
+      # `badc-x`: the same compiler with the optional Modula-2, Hare, C3, Zig
+      # and Fortran frontends. Features are crate-wide, so it is a second build of the
       # `badc` binary, into its own target directory, shipped renamed.
       - name: cargo build --profile dist (badc-x)
-        run: cargo build --locked --profile dist --features "full modula2 hare c3" --target ${{ matrix.target }} --target-dir target/x --verbose
+        run: cargo build --locked --profile dist --features "full modula2 hare c3 zig fortran" --target ${{ matrix.target }} --target-dir target/x --verbose
 
       # Stage the binary + README + LICENSE under a target-named dir so
       # the archive unpacks cleanly into one folder.

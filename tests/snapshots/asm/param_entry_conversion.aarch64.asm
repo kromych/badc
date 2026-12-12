@@ -58,25 +58,23 @@ Disassembly of section .text:
                	sxtw	x3, w3
                	sxtw	x2, w2
                	sxth	x1, w1
-               	mov	x17, #0x1000            // =4096
-               	movk	x17, #0xd4a5, lsl #16
-               	movk	x17, #0xe8, lsl #32
-               	mul	x0, x0, x17
+               	mov	x4, #0x1000             // =4096
+               	movk	x4, #0xd4a5, lsl #16
+               	movk	x4, #0xe8, lsl #32
                	mov	x17, #0x4240            // =16960
                	movk	x17, #0xf, lsl #16
                	mul	x1, x1, x17
-               	add	x0, x0, x1
+               	madd	x0, x0, x4, x1
                	add	x1, x2, x2, lsl #1
                	add	x0, x0, x1
                	add	x0, x0, x3
                	ret
 
 <order>:
-               	mov	x17, #0x2710            // =10000
-               	mul	x0, x0, x17
+               	mov	x3, #0x2710             // =10000
                	mov	x17, #0x64              // =100
                	mul	x1, x1, x17
-               	add	x0, x0, x1
+               	madd	x0, x0, x3, x1
                	add	x0, x0, x2
                	ret
 
@@ -114,17 +112,17 @@ Disassembly of section .text:
                	sub	sp, sp, #0x20
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
-               	stur	x0, [x29, #-0x20]
+               	str	x0, [sp]
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
-               	stur	x0, [x29, #-0x18]
+               	str	x0, [sp, #0x8]
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
-               	stur	x0, [x29, #-0x10]
+               	str	x0, [sp, #0x10]
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
-               	stur	x0, [x29, #-0x8]
-               	ldur	x6, [x29, #-0x20]
+               	str	x0, [sp, #0x18]
+               	ldr	x6, [sp]
                	mov	x0, #0x5afb             // =23291
                	movk	x0, #0x5a5a, lsl #16
                	movk	x0, #0x5a5a, lsl #32
@@ -153,7 +151,7 @@ Disassembly of section .text:
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	ldur	x4, [x29, #-0x18]
+               	ldr	x4, [sp, #0x8]
                	mov	x0, #0xa564             // =42340
                	movk	x0, #0xa5a5, lsl #16
                	movk	x0, #0xa5a5, lsl #32
@@ -179,7 +177,7 @@ Disassembly of section .text:
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	ldur	x3, [x29, #-0x10]
+               	ldr	x3, [sp, #0x10]
                	mov	x0, #-0x9c40            // =-40000
                	movk	x0, #0xa5a5, lsl #32
                	movk	x0, #0xa5a5, lsl #48
@@ -200,7 +198,7 @@ Disassembly of section .text:
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	ldur	x2, [x29, #-0x8]
+               	ldr	x2, [sp, #0x18]
                	mov	x0, #0x3                // =3
                	movk	x0, #0x5a5a, lsl #32
                	movk	x0, #0x5a5a, lsl #48

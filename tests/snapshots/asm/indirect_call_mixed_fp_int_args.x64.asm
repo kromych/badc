@@ -28,14 +28,14 @@ Disassembly of section .text:
 <main>:
                	movl	<rip>, %eax # <addr>
                	movsd	<rip>, %xmm0 # <addr>
-               	leaq	0x2(%rax), %rcx
+               	leal	0x2(%rax), %ecx
                	vmulsd	<rip>, %xmm0, %xmm0
                	cvttsd2si	%xmm0, %rdx
-               	addq	%rdx, %rax
-               	addq	%rcx, %rax
-               	addq	$0x19, %rax
-               	addq	$0x3, %rax
-               	addq	$0x7, %rax
+               	addl	%edx, %eax
+               	addl	%ecx, %eax
+               	addl	$0x19, %eax
+               	addl	$0x3, %eax
+               	addl	$0x7, %eax
                	cmpl	$0x40, %eax
                	je	<addr>
                	movl	$0x1, %eax

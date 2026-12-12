@@ -145,7 +145,7 @@ void __c5_run_init_array(void) {
 // process-startup layout puts argc at sp[0] and argv at sp+1. main's
 // result goes through __c5_exit so libc's atexit chain + stdio flush
 // run before the kernel reaps the process.
-extern int __BADC_ENTRY__(int argc, char **argv);
+extern int __BADC_ENTRY__(int argc, char **argv, char **envp);
 
 void __c5_entry(void *sp, long image_off) {
     (void)image_off;
@@ -154,11 +154,12 @@ void __c5_entry(void *sp, long image_off) {
     char **argv = (char **)(frame + 1);
     // The kernel lays the environment vector right after argv's NULL
     // terminator, so envp is `&argv[argc + 1]`. crt startup publishes it
-    // through `environ` (POSIX 8.3); without this the global stays NULL
-    // and an `environ[i]` read faults.
-    environ = argv + argc + 1;
+    // through `environ` (POSIX 8.3) and passes it as main's third
+    // argument (C17 J.5.1).
+    char **envp = argv + argc + 1;
+    environ = envp;
     __c5_run_init_array();
-    __c5_exit(__BADC_ENTRY__(argc, argv));
+    __c5_exit(__BADC_ENTRY__(argc, argv, envp));
 }
 #endif
 
@@ -171,11 +172,11 @@ void __c5_entry(void *sp, long image_off) {
 // (see mach_o::write); a bare single-TU image with no runtime keeps
 // `LC_MAIN` on `main`. `environ` is a libSystem GOT import here, so it
 // needs no startup assignment.
-extern int __BADC_ENTRY__(int argc, char **argv);
+extern int __BADC_ENTRY__(int argc, char **argv, char **envp, char **apple);
 
-int __c5_entry(int argc, char **argv) {
+int __c5_entry(int argc, char **argv, char **envp, char **apple) {
     __c5_run_init_array();
-    return __BADC_ENTRY__(argc, argv);
+    return __BADC_ENTRY__(argc, argv, envp, apple);
 }
 #endif
 
@@ -344,20 +345,24 @@ void __c5_entry(void *sp, long image_off) {
 extern int *__p___argc(void);
 extern char ***__p___argv(void);
 extern unsigned short ***__p___wargv(void);
+extern char ***__p__environ(void);
+extern unsigned short ***__p__wenviron(void);
 
-void __c5_getmainargs(int *argc, char ***argv) {
+void __c5_getmainargs(int *argc, char ***argv, char ***envp) {
     *argc = *__p___argc();
     *argv = *__p___argv();
+    *envp = *__p__environ();
 }
 
-void __c5_wgetmainargs(int *argc, unsigned short ***argv) {
+void __c5_wgetmainargs(int *argc, unsigned short ***argv, unsigned short ***envp) {
     *argc = *__p___argc();
     *argv = *__p___wargv();
+    *envp = *__p__wenviron();
 }
 #else
 // `__getmainargs` / `__wgetmainargs` populate argc/argv through
 // out-pointers. The fifth argument is a `_startupinfo` (`int
-// newmode`); zero requests the default. envp is filled but unused.
+// newmode`); zero requests the default.
 #pragma binding(libc::__getmainargs, "__getmainargs")
 #pragma binding(libc::__wgetmainargs, "__wgetmainargs")
 
@@ -367,44 +372,44 @@ extern int __wgetmainargs(int *argc, unsigned short ***argv,
                           unsigned short ***envp, int do_wildcard,
                           void *startup_info);
 
-void __c5_getmainargs(int *argc, char ***argv) {
-    char **envp;
+void __c5_getmainargs(int *argc, char ***argv, char ***envp) {
     int startup_info = 0;
-    __getmainargs(argc, argv, &envp, 0, &startup_info);
+    __getmainargs(argc, argv, envp, 0, &startup_info);
 }
 
-void __c5_wgetmainargs(int *argc, unsigned short ***argv) {
-    unsigned short **envp;
+void __c5_wgetmainargs(int *argc, unsigned short ***argv, unsigned short ***envp) {
     int startup_info = 0;
-    __wgetmainargs(argc, argv, &envp, 0, &startup_info);
+    __wgetmainargs(argc, argv, envp, 0, &startup_info);
 }
 #endif
 
 #ifdef __BADC_WIN_WIDE__
-extern int __BADC_ENTRY__(int argc, unsigned short **argv);
+extern int __BADC_ENTRY__(int argc, unsigned short **argv, unsigned short **envp);
 
 void __c5_entry(void *sp, long image_off) {
     (void)sp;
     (void)image_off;
     int argc;
     unsigned short **argv;
+    unsigned short **envp;
     __c5_crt_startup();
-    __c5_wgetmainargs(&argc, &argv);
+    __c5_wgetmainargs(&argc, &argv, &envp);
     __c5_run_init_array();
-    __c5_exit(__BADC_ENTRY__(argc, argv));
+    __c5_exit(__BADC_ENTRY__(argc, argv, envp));
 }
 #else
-extern int __BADC_ENTRY__(int argc, char **argv);
+extern int __BADC_ENTRY__(int argc, char **argv, char **envp);
 
 void __c5_entry(void *sp, long image_off) {
     (void)sp;
     (void)image_off;
     int argc;
     char **argv;
+    char **envp;
     __c5_crt_startup();
-    __c5_getmainargs(&argc, &argv);
+    __c5_getmainargs(&argc, &argv, &envp);
     __c5_run_init_array();
-    __c5_exit(__BADC_ENTRY__(argc, argv));
+    __c5_exit(__BADC_ENTRY__(argc, argv, envp));
 }
 #endif
 

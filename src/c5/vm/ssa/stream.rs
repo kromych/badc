@@ -16,6 +16,7 @@ pub(super) const NAMES: &[&str] = &[
     "fopen",
     "tmpfile",
     "fclose",
+    "remove",
     "fgetc",
     "getc",
     "getc_unlocked",
@@ -218,6 +219,15 @@ fn run<H: Host>(name: &str, args: &[i64], mem: &mut Memory, host: &mut H) -> Res
             let s = take(mem, file)?;
             if s.fd > 2 {
                 host.close(s.fd);
+            }
+            Ok(0)
+        }
+        "remove" => {
+            let path = mem.c_string(super::host_index(arg(name, args, 0)?))?;
+            let rc = host.remove(&alloc::string::String::from_utf8_lossy(&path));
+            if rc < 0 {
+                mem.set_errno(-rc as i32);
+                return Ok(-1);
             }
             Ok(0)
         }

@@ -287,6 +287,7 @@ mod tests {
                 clobber_fp_regs: 0,
                 clobber_memory: false,
                 basic: false,
+                volatile: true,
             }),
             args,
         }

@@ -26,9 +26,7 @@ Disassembly of section .text:
                	int3
 
 <slowpath_handler>:
-               	movl	<rip>, %eax # <addr>
-               	incq	%rax
-               	movl	%eax, <rip> # <addr>
+               	addl	$0x1, <rip> # <addr>
                	movl	$0x0, (%rdi)
                	retq
 
@@ -49,8 +47,7 @@ Disassembly of section .text:
                	callq	<addr>
                	cmpl	$0x0, <rip> # <addr>
                	jne	<addr>
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x1, %eax
+               	cmpl	$0x1, <rip> # <addr>
                	je	<addr>
                	movl	$0x2, %eax
                	popq	%r11
@@ -58,6 +55,7 @@ Disassembly of section .text:
                	movl	$0x2a, %eax
                	popq	%r11
                	retq
+               	addb	%al, (%rax)
                	addb	%dl, -0x48(%rdx)
 
 <pv_unlock>:

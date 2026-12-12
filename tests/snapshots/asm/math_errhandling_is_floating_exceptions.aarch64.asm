@@ -18,12 +18,12 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #0x20]
                	add	x29, sp, #0x20
                	fmov	d0, #-1.00000000
-               	stur	d0, [x29, #-0x8]
+               	str	d0, [sp, #0x18]
                	bl	<addr>
                	str	wzr, [x0]
                	mov	x0, #0x1f               // =31
                	bl	<addr>
-               	ldur	d0, [x29, #-0x8]
+               	ldr	d0, [sp, #0x18]
                	fsqrt	d8, d0
                	mov	x0, #0x1                // =1
                	bl	<addr>

@@ -34,9 +34,9 @@ Disassembly of section .text:
                	movq	$0x1f4, 0x28(%rsp)      # imm = 0x1F4
                	xorl	%eax, %eax
                	movq	%rax, %rcx
-               	movq	0x8(%rsp,%rax,8), %rsi
-               	addq	%rsi, %rcx
+               	addq	0x8(%rsp,%rax,8), %rcx
                	incq	%rax
+               	nop
                	cmpl	$0x5, %eax
                	jl	<addr>
                	xorl	%eax, %eax

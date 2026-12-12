@@ -37,11 +37,10 @@ Disassembly of section .text:
                	movq	%fs:0x0, %rax
                	addq	$-0x8, %rax
                	movl	(%rax), %ecx
-               	incq	%rcx
-               	addq	$0x3, %rcx
+               	incl	%ecx
+               	addl	$0x3, %ecx
                	movl	%ecx, (%rax)
-               	movq	%rcx, %rax
-               	cmpl	$0xb, %eax
+               	cmpl	$0xb, %ecx
                	jne	<addr>
                	xorl	%eax, %eax
                	popq	%r11

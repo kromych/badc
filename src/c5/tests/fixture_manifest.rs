@@ -538,6 +538,9 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("counted_loops_close_on_their_step.c", 0),
     row("a_step_read_by_a_later_branch.c", 0),
     row("a_step_tested_again_after_compares.c", 0),
+    row("an_and_assign_of_a_complement_clears_the_bits.c", 0),
+    row("main_takes_the_environment_as_its_third_parameter.c", 0),
+    row("a_pointer_member_of_a_struct_argument_reaches_the_callers_object.c", 0),
     row("memory_operands_updated_in_place.c", 0),
     row("local_address_through_phi.c", 0),
     row("stores_overwritten_before_a_read.c", 0),
@@ -838,6 +841,9 @@ pub(crate) const FIXTURES: &[Fixture] = &[
         
         .skip(X64 | CLI_X64, A64_ASM)
         .skip(PE_ARM64, "a COFF object has no relocation for its `:got:` operands; clang refuses them too"),
+    row("inline_asm_a64_tls_operators.c", 42)
+        .skip(JIT, JIT_TLS)
+        .skip(ELF, "a single-file image applies no relocation operator; the link does"),
     row("inline_asm_a64_ccmp.c", 42),
     row("inline_asm_a64_bitfield.c", 42),
     row("inline_asm_a64_prfm.c", 42),
@@ -928,6 +934,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("inline_asm_high_byte_clobber.c", 42),
     row("inline_asm_a64_fp_modifier.c", 42),
     row("inline_asm_a64_dp.c", 42).skip(X64 | CLI_X64, A64_ASM),
+    row("inline_asm_a64_flags_branches.c", 0).skip(X64 | CLI_X64, A64_ASM),
     row("inline_asm_a64_sp_operand.c", 42).skip(X64 | CLI_X64, A64_ASM),
     row("inline_asm_a64_labels.c", 42).skip(X64 | CLI_X64, A64_ASM),
     row("inline_asm_a64_label_directive.c", 42).skip(X64 | CLI_X64, A64_ASM),
@@ -1283,13 +1290,14 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("quick_exit_runs_its_handlers.c", 5),
     row("popen_reads_command_output.c", 0),
     row("pthread_lifecycle.c", 0),
-    // pthread_lifecycle.c and pthread_once_keys.c run only as executables:
-    // the JIT unmaps a program once its main returns, while a detached
-    // thread may still run the program's code, and runs main on a thread
-    // whose exit runs the destructors main's keys leave set.
+    // pthread_lifecycle.c and pthread_once_keys.c run as executables and
+    // under `badc --jit`, not in process: an in-process run unmaps a
+    // program once its main returns, while a detached thread may still run
+    // the program's code, and calls main on a thread whose exit runs the
+    // destructors main's keys leave set.
     row("pthread_mutex_cond.c", 0),
     row("pthread_once_keys.c", 0)
-        .skip(JIT, "TODO(#2334): the JIT runs main on a thread whose exit runs the key destructors main left"),
+        .skip(JIT, "an in-process run calls main on a thread whose exit runs the key destructors main left"),
     row("setenv_then_get.c", 'Z' as i32),
     // POSIX setenv overwrite semantics, from the program's own setenv over
     // msvcrt's 2-parameter _putenv_s: the headers declare none.

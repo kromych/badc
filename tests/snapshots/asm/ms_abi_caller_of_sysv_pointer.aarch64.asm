@@ -49,15 +49,12 @@ Disassembly of section .text:
                	bl	<addr>
                	cmp	x0, #0xa
                	b.ne	<addr>
-               	mov	x17, #0xa               // =10
-               	mul	x0, x21, x17
-               	add	x0, x20, x0
-               	mov	x17, #0x64              // =100
-               	mul	x1, x22, x17
-               	add	x0, x0, x1
-               	mov	x17, #0x3e8             // =1000
-               	mul	x1, x23, x17
-               	add	x0, x0, x1
+               	mov	x0, #0xa                // =10
+               	madd	x0, x21, x0, x20
+               	mov	x1, #0x64               // =100
+               	madd	x0, x22, x1, x0
+               	mov	x1, #0x3e8              // =1000
+               	madd	x0, x23, x1, x0
                	mov	x17, #0x10e1            // =4321
                	cmp	x0, x17
                	b.ne	<addr>

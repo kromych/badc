@@ -139,10 +139,14 @@ pub const OUTPUT_MARKER: &str = version_line!();
 #[cfg(feature = "c3")]
 pub mod c3;
 pub mod c5;
+#[cfg(feature = "fortran")]
+pub mod fortran;
 #[cfg(feature = "hare")]
 pub mod hare;
 #[cfg(feature = "modula2")]
 pub mod m2;
+#[cfg(feature = "zig")]
+pub mod zig;
 
 pub use c5::diag;
 
@@ -153,14 +157,15 @@ pub use c5::{
     DEFAULT_SSP_BUFFER_SIZE, DWARF_FORMAT_BITS, DWARF_VERSION, DebugStop, DebugVar, ElfClass,
     ElfImageOptions, ExecForm, ExpandRef, FixedReg, FixedRegs, FpContract, FrameVariables,
     GuardSeg, GuardSymbol, Hardening, Host, IncludeOrigin, IncludeRecord, IncludeStatus,
-    IndirectBranch, InlineStringOps, JitModule, LaxVectors, MachOImageOptions, NativeOptions,
-    OutputKind, Overwrite, PatchableEntry, PeImageOptions, PredefinedKind, PredefinedSymbol,
-    Preprocessed, Profiling, Program, ResolvedBreakpoint, SYSV_TLS_GUARD_OFFSET, Sanitize,
-    SanitizerCheck, SourceLoc, StackFrameInfo, StackGuard, StackProtect, StackProtector, StepMode,
-    StopReason, StructDef, SymVisibility, Target, TargetSet, Trace, VariableInfo, Vm, VmDebugger,
-    X86ExtOption, X86Features, allocation_stats, dep_escape, dep_prerequisites, dep_render,
-    embedded_headers, fit_expr_depth_to_stack, fixed_register, jit_load, jit_run,
-    jit_run_with_options, mach_o_symbol_name, predefined_symbols, stack_guard_sysreg,
+    IndirectBranch, InlineStringOps, JitModule, JitProcess, LaxVectors, MachOImageOptions,
+    NativeOptions, OutputKind, Overwrite, PatchableEntry, PeImageOptions, PredefinedKind,
+    PredefinedSymbol, Preprocessed, Profiling, Program, ResolvedBreakpoint, SYSV_TLS_GUARD_OFFSET,
+    Sanitize, SanitizerCheck, SourceLoc, StackFrameInfo, StackGuard, StackProtect, StackProtector,
+    StepMode, StopReason, StructDef, SymVisibility, Target, TargetSet, Trace, VariableInfo, Vm,
+    VmDebugger, X86ExtOption, X86Features, allocation_stats, dep_escape, dep_prerequisites,
+    dep_render, embedded_headers, fit_expr_depth_to_stack, fixed_register, host_environment,
+    jit_load, jit_run, jit_run_with_options, mach_o_symbol_name, predefined_symbols,
+    stack_guard_sysreg,
 };
 #[cfg(feature = "native-emit")]
 pub use c5::{
@@ -177,7 +182,8 @@ pub use c5::is_resource_file;
 pub use c5::{
     ArchiveMember, Binding, DylibSpec, IndexedArchive, Linkage, Subsystem, elf_archive_symbols,
     embedded_compiler_rt, embedded_libc, embedded_runtime, embedded_source_label,
-    is_arm64x_archive, jit_run_with_sources, read_archive, rescan_members, write_archive,
+    is_arm64x_archive, jit_load_process, jit_run_with_sources, read_archive, rescan_members,
+    write_archive,
 };
 
 #[cfg(all(feature = "linker", feature = "std"))]

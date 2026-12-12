@@ -3023,6 +3023,23 @@ fn section_arguments_carry_the_group() {
         .map_err(alloc::string::String::from)
         .unwrap_err();
     assert!(err.contains("bad section argument `unique`"), "{err}");
+    for bad in [",unique,x", ",unique,-1", ",unique,1,2"] {
+        let text = alloc::format!(".section .x,\"a\",@progbits{bad}\n");
+        assert!(
+            extract_file_scope_asm_sections(&text, false).is_err(),
+            "{bad}"
+        );
+    }
+    let unique = extract_file_scope_asm_sections(
+        ".section .u,\"axG\",@progbits,g,comdat,unique,7\n.byte 0\n",
+        false,
+    )
+    .unwrap();
+    let b = unique.iter().find(|b| b.name == ".u").expect(".u");
+    assert_eq!(
+        (b.group.as_ref().map(|g| g.comdat), b.unique),
+        (Some(true), Some(7))
+    );
     let mut sink = AsmSectionSink::default();
     materialize_asm_sections(
         &blocks,

@@ -415,11 +415,38 @@ fn int128_arithmetic() {
 
 #[test]
 fn divq_udiv_qrnnd() {
-    // The x86-64 `divq` inline-asm shape (a common `udiv_qrnnd` 128/64
-    // divide) as Intrinsic::Divq128: unsigned 128/64 division. Run under
-    // the VM, which computes it in 128-bit host arithmetic (the native
-    // x86-64 backend emits `div r/m64`; other native targets gate it out).
-    assert_eq!(run_fixture("divq_udiv_qrnnd.c"), 0);
+    // x86 `div` and `idiv` under the interpreter, from any host.
+    assert_eq!(
+        run_fixture_for("divq_udiv_qrnnd.c", crate::Target::LinuxX64),
+        0
+    );
+}
+
+/// A descriptor-table instruction is refused under the interpreter, and a
+/// `div` whose quotient does not fit stops the program with a divide error.
+#[test]
+fn the_interpreter_refuses_descriptor_tables_and_stops_at_a_divide_error() {
+    for (body, err) in [
+        (
+            "struct { unsigned short l; unsigned long b; } __attribute__((packed)) g; \
+             __asm__ volatile(\"sgdt %0\" : \"=m\"(g)); return 0;",
+            "inline asm: `sgdt` is not supported under --interp",
+        ),
+        (
+            "unsigned long q, r; \
+             __asm__(\"divq %4\" : \"=a\"(q), \"=d\"(r) : \"0\"(0UL), \"1\"(1UL), \"r\"(1UL)); \
+             return (int)q;",
+            "inline asm: `div` raises a divide error",
+        ),
+    ] {
+        let src = format!("int main(void) {{ {body} }}");
+        let program =
+            crate::Compiler::with_options(src.clone(), crate::Target::LinuxX64, Default::default())
+                .compile()
+                .expect(&src);
+        let got = super::Vm::new(program).run().expect_err(&src).to_string();
+        assert!(got.contains(err), "{src}: {got}");
+    }
 }
 
 #[test]
@@ -517,17 +544,25 @@ fn the_interpreter_runs_inline_asm_in_the_targets_syntax() {
     }
 }
 
+/// The interpreter runs an AArch64 template's flags, its branches to its own
+/// labels and its exclusive accesses as the native build does.
+#[test]
+fn the_interpreter_runs_aarch64_flags_branches_and_exclusive_accesses() {
+    let target = crate::Target::LinuxAarch64;
+    assert_eq!(
+        run_fixture_for("inline_asm_a64_flags_branches.c", target),
+        0
+    );
+}
+
 /// An AArch64 template the interpreter does not model is refused with a
 /// diagnostic naming what it met, never evaluated as another architecture's.
 #[test]
 fn the_interpreter_refuses_an_unmodelled_aarch64_template() {
     use crate::{Compiler, Target};
     for (template, what) in [
-        (
-            "cmp %1, #0\n\tcset %w0, eq",
-            "`cmp`, which uses the condition flags,",
-        ),
-        ("ldxr %0, [%1]", "`ldxr`"),
+        ("ldaddal %0, %0, [%1]", "`ldaddal`"),
+        ("dc zva, %1\n\tmov %0, %1", "this `dc` operation"),
         ("mrs %0, midr_el1", "`mrs`"),
         ("mov %0, sp", "the stack pointer"),
         ("dup v0.16b, %w1\n\tmov %0, %1", "`dup`"),
@@ -545,7 +580,18 @@ fn the_interpreter_refuses_an_unmodelled_aarch64_template() {
             ".word 0x8b010000\n\tmov %0, %1",
             "an instruction word other than a hint or a barrier",
         ),
-        ("b 1f\n1:\tmov %0, %1", "`b`"),
+        (
+            "b abort\n\tmov %0, %1",
+            "`b` to a target outside the template",
+        ),
+        (
+            "bl abort\n\tmov %0, %1",
+            "`bl` to a target outside the template",
+        ),
+        (
+            "b .+16\n\tmov %0, %1",
+            "`b` to a target outside the template",
+        ),
         ("fmov v0.4s, #1.0\n\tmov %0, %1", "this `fmov` form"),
     ] {
         let src = format!(
@@ -706,22 +752,24 @@ fn the_interpreter_refuses_floating_point_inline_asm() {
 
 #[test]
 fn cacheflush_asm() {
-    // AArch64 `mrs ctr_el0` / `dc cvau` / `ic ivau` / `dsb ish` / `isb`
-    // (a common cache-flush sequence) as fixed-encoding intrinsics. Run
-    // under the VM (native aarch64 emits the real instructions, which
-    // need EL0 cache-op permission; x86-64 gates them out).
-    assert_eq!(run_fixture("cacheflush_asm.c"), 0);
+    // The AArch64 cache-flush sequence under the VM's asm model.
+    assert_eq!(
+        run_fixture_for("cacheflush_asm.c", crate::Target::LinuxAarch64),
+        0
+    );
 }
 
 #[test]
 fn atomic128_ldaxp_stlxp() {
     // AArch64 128-bit atomic RMW via the ldaxp/stlxp exclusive pair: the
     // compare-exchange (match + mismatch), exchange, fetch-and and fetch-or
-    // shapes. Under the VM the sequence runs as an ordinary load / modify /
-    // store; native aarch64 emits the exclusive-pair loop (x86-64 gates the
-    // shape out). The fixture returns 0 only when every prior value and
+    // shapes, run by the VM's asm model, whose store-exclusive always
+    // succeeds. The fixture returns 0 only when every prior value and
     // stored result is correct.
-    assert_eq!(run_fixture("atomic128_ldaxp_stlxp.c"), 0);
+    assert_eq!(
+        run_fixture_for("atomic128_ldaxp_stlxp.c", crate::Target::LinuxAarch64),
+        0
+    );
 }
 
 #[test]
@@ -729,10 +777,12 @@ fn atomic128_ldst() {
     // AArch64 128-bit atomic load / store via the ldp/stp and ldxp/stxp
     // idioms: the plain and exclusive forms, cross-checked so a value stored
     // by one form reads back through the other, plus a plain load from a
-    // read-only object. Under the VM each runs as an ordinary load / store;
-    // native aarch64 emits the real sequence (x86-64 gates the shape out).
-    // The fixture returns 0 only when every round-trip is correct.
-    assert_eq!(run_fixture("atomic128_ldst.c"), 0);
+    // read-only object, run by the VM's asm model. The fixture returns 0
+    // only when every round-trip is correct.
+    assert_eq!(
+        run_fixture_for("atomic128_ldst.c", crate::Target::LinuxAarch64),
+        0
+    );
 }
 
 #[test]
@@ -1188,6 +1238,7 @@ fn a_narrower_live_set_never_grows_the_packed_image() {
             &sets.func_pcs,
             crate::c5::codegen::ssa::shadow::ZeroFill::All,
             false,
+            1,
             None,
         );
         (out, bss)
@@ -2088,7 +2139,7 @@ fn msvc_interlocked_intrinsics_encode_atomic_instructions() {
         ("", "long", 4),
         ("64", "long long", 8),
     ];
-    // Whether `lock`, then 0x66 / REX prefixes saying the width, then the
+    // Whether `lock` and 0x66 / REX prefixes saying the width, then the
     // opcode (0x0f-escaped but for xchg) occur in `code`.
     let x64_has = |code: &[u8], lock: bool, width: u32, op: u8| {
         let opcode: &[u8] = if op & 0xfe == 0x86 {
@@ -2098,22 +2149,20 @@ fn msvc_interlocked_intrinsics_encode_atomic_instructions() {
         };
         (0..code.len()).any(|i| {
             let mut at = i;
-            if lock {
-                if code[at] != 0xf0 {
-                    return false;
-                }
-                at += 1;
-            }
-            let (mut opsize, mut rex_w) = (false, false);
+            let (mut locked, mut opsize, mut rex_w) = (false, false, false);
             while let Some(&b) = code.get(at) {
                 match b {
+                    0xf0 => locked = true,
                     0x66 => opsize = true,
                     0x40..=0x4f => rex_w |= b & 8 != 0,
                     _ => break,
                 }
                 at += 1;
             }
-            code[at..].starts_with(opcode) && opsize == (width == 2) && rex_w == (width == 8)
+            code[at..].starts_with(opcode)
+                && locked == lock
+                && opsize == (width == 2)
+                && rex_w == (width == 8)
         })
     };
     for (family, operands, op_byte, op_wide, lock, arm64_op) in families {
@@ -9651,6 +9700,69 @@ fn a_read_of_zero_bytes_returns_at_once_under_the_interpreter() {
         .run()
         .expect("run");
     assert_eq!(rc, 0);
+}
+
+/// A host whose environment holds `A=1` and `B=two`.
+struct FixedEnv;
+
+impl crate::Host for FixedEnv {
+    fn open(&mut self, _: &str) -> i64 {
+        -1
+    }
+    fn close(&mut self, _: i64) -> i64 {
+        0
+    }
+    fn read(&mut self, _: i64, _: &mut [u8]) -> i64 {
+        -1
+    }
+    fn write(&mut self, _: i64, buf: &[u8]) -> i64 {
+        buf.len() as i64
+    }
+    fn getenv(&mut self, name: &str) -> Option<alloc::string::String> {
+        let v = match name {
+            "A" => "1",
+            "B" => "two",
+            _ => return None,
+        };
+        Some(v.into())
+    }
+    fn setenv(&mut self, _: &str, _: &str, _: crate::Overwrite) {}
+    fn environment(&mut self) -> Vec<alloc::string::String> {
+        vec!["A=1".into(), "B=two".into()]
+    }
+    fn dlopen(&mut self, _: Option<&str>, _: i64) -> i64 {
+        0
+    }
+    fn dlsym(&mut self, _: i64, _: &str) -> i64 {
+        0
+    }
+    fn dlclose(&mut self, _: i64) -> i64 {
+        0
+    }
+    fn dlerror(&mut self) -> Option<alloc::string::String> {
+        None
+    }
+}
+
+/// C17 J.5.1: `main`'s third parameter is the null-terminated array of the
+/// environment's strings, and `argv[argc]` is a null pointer (5.1.2.2.1).
+#[test]
+fn main_receives_the_environment_under_the_interpreter() {
+    let src = "#include <string.h>\n\
+               int main(int argc, char **argv, char **envp) {\n\
+               \x20   int r = 0;\n\
+               \x20   if (argc != 2 || strcmp(argv[1], \"x\") || argv[2]) r |= 1;\n\
+               \x20   if (strcmp(envp[0], \"A=1\") || strcmp(envp[1], \"B=two\")) r |= 2;\n\
+               \x20   if (envp[2]) r |= 4;\n\
+               \x20   return r;\n\
+               }\n";
+    let vm = super::Vm::with_host(super::compile_str(src), FixedEnv);
+    assert_eq!(vm.with_args(["prog", "x"]).run().expect("run"), 0);
+    let src = "int main(int argc, char **argv, char **envp) {\n\
+               \x20   return argc != 0 || argv[0] || !envp[0] || envp[2];\n\
+               }\n";
+    let vm = super::Vm::with_host(super::compile_str(src), FixedEnv);
+    assert_eq!(vm.run().expect("run"), 0);
 }
 
 /// The interpreter runs the Microsoft C runtime's `_write`, `_read` and

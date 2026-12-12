@@ -26,26 +26,24 @@ Disassembly of section .text:
                	int3
 
 <main>:
-               	pushq	%rbp
-               	movq	%rsp, %rbp
-               	subq	$0x10, %rsp
+               	subq	$0x18, %rsp
                	xorl	%edi, %edi
-               	movl	$0x5, -0x8(%rbp)
-               	leaq	-0x8(%rbp), %r10
+               	movl	$0x5, 0x8(%rsp)
+               	leaq	0x8(%rsp), %r10
                	clflushopt	(%r10)
-               	leaq	-0x8(%rbp), %r10
+               	leaq	0x8(%rsp), %r10
                	prefetchw	(%r10)
-               	movl	-0x8(%rbp), %eax
+               	movl	0x8(%rsp), %eax
                	movl	$0x1, %ecx
                	cmpl	$0x5, %eax
                	cmovneq	%rcx, %rdi
-               	leaq	<rip>, %rdx # <addr>
                	fxsave	<rip> # <addr>
                	xorl	%ecx, %ecx
+               	leaq	<rip>, %rdx # <addr>
                	movl	$0x1, %eax
-               	shlq	$0x8, %rcx
+               	shll	$0x8, %ecx
                	movzbq	(%rdx,%rax), %rsi
-               	orq	%rsi, %rcx
+               	orl	%esi, %ecx
                	decq	%rax
                	testl	%eax, %eax
                	jge	<addr>
@@ -54,38 +52,36 @@ Disassembly of section .text:
                	xorl	%ecx, %ecx
                	leaq	<rip>, %rdx # <addr>
                	movl	$0x3, %eax
-               	shlq	$0x8, %rcx
+               	shll	$0x8, %ecx
                	movzbq	0x18(%rdx,%rax), %rsi
-               	orq	%rsi, %rcx
+               	orl	%esi, %ecx
                	decq	%rax
-               	nop
                	testl	%eax, %eax
                	jge	<addr>
-               	andq	$0xffc0, %rcx           # imm = 0xFFC0
+               	andl	$0xffc0, %ecx           # imm = 0xFFC0
                	cmpl	$0x1f80, %ecx           # imm = 0x1F80
                	jne	<addr>
                	xorl	%ecx, %ecx
                	leaq	<rip>, %rdx # <addr>
                	movl	$0x3, %eax
-               	shlq	$0x8, %rcx
+               	shll	$0x8, %ecx
                	movzbq	0x1c(%rdx,%rax), %rsi
-               	orq	%rsi, %rcx
+               	orl	%esi, %ecx
                	decq	%rax
                	testl	%eax, %eax
                	jge	<addr>
                	testl	%ecx, %ecx
                	jne	<addr>
                	orq	$0x2, %rdi
-               	leaq	<rip>, %rax # <addr>
                	fxrstor	<rip> # <addr>
-               	leaq	-0x10(%rbp), %rax
+               	leaq	(%rsp), %rax
                	stmxcsr	(%rax)
-               	movl	-0x10(%rbp), %eax
-               	andq	$0xffc0, %rax           # imm = 0xFFC0
+               	movl	(%rsp), %eax
+               	andl	$0xffc0, %eax           # imm = 0xFFC0
                	movq	%rdi, %rcx
                	orq	$0x4, %rcx
                	cmpl	$0x1f80, %eax           # imm = 0x1F80
                	movq	%rdi, %rax
                	cmovneq	%rcx, %rax
-               	leave
+               	addq	$0x18, %rsp
                	retq

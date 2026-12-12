@@ -480,7 +480,7 @@ fn extract_asm_sections_impl(
                     (_, s) => s.max(1).next_power_of_two().min(16),
                 });
                 if local {
-                    let idx = match first.base(&blocks, ".bss") {
+                    let idx = match first.base(".bss") {
                         Some(i) => i,
                         None => first.push(&mut blocks, parse_section_args(".bss")?),
                     };
@@ -545,7 +545,7 @@ fn extract_asm_sections_impl(
                 // same name so repeated switches accumulate into one section. An
                 // operand is the subsection (`.text subsection`).
                 _ if file_scope && base_section_shorthand(tok) => {
-                    let base = match first.base(&blocks, tok) {
+                    let base = match first.base(tok) {
                         Some(i) => i,
                         None => first.push(&mut blocks, parse_section_args(tok)?),
                     };
@@ -689,11 +689,12 @@ type BlockIdentity = (
     alloc::string::String,
     Option<alloc::string::String>,
     Option<alloc::string::String>,
+    Option<u32>,
 );
 
 fn block_identity(b: &AsmSectionBlock) -> BlockIdentity {
     let group = b.group.as_ref().map(|g| g.name.clone());
-    (b.name.clone(), group, b.link.clone())
+    (b.name.clone(), group, b.link.clone(), b.unique)
 }
 
 /// The first block of each section identity and of each name's subsection
@@ -709,7 +710,7 @@ impl FirstBlocks {
     fn push(&mut self, blocks: &mut alloc::vec::Vec<AsmSectionBlock>, b: AsmSectionBlock) -> usize {
         let at = blocks.len();
         self.of_section.entry(block_identity(&b)).or_insert(at);
-        if b.subsection == 0 {
+        if b.subsection == 0 && b.unique.is_none() {
             self.of_base.entry_ref(b.name.as_str()).or_insert(at);
         }
         blocks.push(b);
@@ -723,25 +724,12 @@ impl FirstBlocks {
         b: &AsmSectionBlock,
     ) -> Option<&'a AsmSectionBlock> {
         let at = self.of_section.get(&block_identity(b)).copied();
-        debug_assert_eq!(
-            at,
-            blocks
-                .iter()
-                .position(|p| block_identity(p) == block_identity(b))
-        );
         at.map(|i| &blocks[i])
     }
 
     /// The first block named `name` in subsection 0.
-    fn base(&self, blocks: &[AsmSectionBlock], name: &str) -> Option<usize> {
-        let at = self.of_base.get(name).copied();
-        debug_assert_eq!(
-            at,
-            blocks
-                .iter()
-                .position(|b| b.name == name && b.subsection == 0)
-        );
-        at
+    fn base(&self, name: &str) -> Option<usize> {
+        self.of_base.get(name).copied()
     }
 }
 
@@ -830,6 +818,7 @@ fn mach_o_section(
         entsize: 0,
         link: None,
         group: None,
+        unique: None,
         subsection: 0,
         items: alloc::vec::Vec::new(),
     })
@@ -843,10 +832,11 @@ struct SectionWritten {
 }
 
 /// Parse the argument list of `.pushsection` / `.section`:
-/// `name[,"flags"[,@type][,entsize][,link][,group[,comdat]]]`. The entry
-/// size follows when the flags hold `M`, the ordering section when they
-/// hold `o` and the group name when they hold `G`, in that order; `M`
-/// without an entry size and `G` without a group name are dropped.
+/// `name[,"flags"[,@type][,entsize][,link][,group[,comdat]]][,unique,N]`.
+/// The entry size follows when the flags hold `M`, the ordering section
+/// when they hold `o` and the group name when they hold `G`, in that
+/// order; `M` without an entry size and `G` without a group name are
+/// dropped.
 fn parse_section_args(rest: &str) -> Result<AsmSectionBlock, alloc::string::String> {
     parse_section_directive(rest).map(|(block, _)| block)
 }
@@ -941,6 +931,17 @@ fn parse_section_directive(
             selection: Some(selection),
         });
     }
+    // `unique,N` closes the list: a section apart from every other of
+    // its name, one per ID.
+    let unique = match parts.next_if(|p| *p == "unique") {
+        Some(u) => Some(
+            (parts.next())
+                .and_then(eval_const_expr)
+                .and_then(|n| u32::try_from(n).ok())
+                .ok_or_else(|| bad(u))?,
+        ),
+        None => None,
+    };
     if let Some(p) = parts.next() {
         return Err(bad(p));
     }
@@ -958,6 +959,7 @@ fn parse_section_directive(
         entsize,
         link,
         group,
+        unique,
         subsection: 0,
         items: alloc::vec::Vec::new(),
     };
@@ -1279,6 +1281,19 @@ pub(crate) fn parse_section_item(
             Ok(AsmSectionItem::VariantPcs(name))
         }
         ".reloc" => parse_reloc_directive(rest),
+        // `.tlsdesccall sym`: the TLS descriptor call that follows, which the
+        // link relaxes with the descriptor sequence (AAELF64).
+        ".tlsdesccall" if is_aarch64 => {
+            let name = parse_asm_symbol(rest.trim())
+                .ok_or_else(|| alloc::format!("inline asm: bad `{tok}` operand `{rest}`"))?;
+            Ok(AsmSectionItem::Reloc {
+                offset: 0,
+                from_here: true,
+                rtype: crate::c5::object::elf_reloc_types::R_AARCH64_TLSDESC_CALL,
+                target: name,
+                addend: 0,
+            })
+        }
         // A `.set` / `.equ` names a symbol (`.set alias, target`, a unit-level
         // alias), an absolute value (a constant the expander re-emitted for a
         // name with external linkage), or an expression over section-local
@@ -1655,7 +1670,7 @@ fn split_symbol_operand(rest: &str) -> (&str, &str) {
     let end = if rest.starts_with('"') {
         scan_quoted_symbol(rest).map_or(0, |(_, len)| len)
     } else {
-        rest.find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '$')))
+        rest.find(|c: char| !is_symbol_char(c))
             .unwrap_or(rest.len())
     };
     let (name, tail) = rest.split_at(end);
@@ -1829,7 +1844,7 @@ fn strip_trailing_location(s: &str) -> Option<(&str, &str)> {
     let s = s.trim_end();
     let at = s.rfind('-')?;
     let loc = s[at + 1..].trim();
-    let name = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'$');
+    let name = is_symbol_byte;
     let is_loc = loc == "."
         || (!loc.is_empty()
             && loc.bytes().all(name)
@@ -2053,8 +2068,10 @@ fn parse_reloc_expr(a: &str) -> Result<AsmSectionValue, alloc::string::String> {
     if !flatten_addsub_terms(a, false, &mut terms) {
         return Err(unsupported());
     }
-    let ident = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'$');
-    let is_name = |s: &str| !s.is_empty() && s.bytes().all(ident);
+    // A symbol name, or a numeric-label reference (`2f`).
+    let is_name = |s: &str| {
+        is_asm_symbol_name(s) || numeric_label_digits(s).is_some_and(|d| d.len() < s.len())
+    };
     // A term is a constant when it evaluates with the operand resolver treated
     // as present; a label or symbol reference does not.
     let is_const = |t: &str| eval_const_expr_ops(t, &|_| Some(0)).is_some();

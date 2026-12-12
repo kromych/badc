@@ -26,22 +26,9 @@ Disassembly of section .text:
                	int3
 
 <used_setup>:
-               	leaq	(%rdi,%rdi,2), %rax
-               	retq
-
-<live_setup>:
-               	leaq	0x7(%rdi), %rax
+               	leal	(%rdi,%rdi,2), %eax
                	retq
 
 <main>:
-               	pushq	%rax
-               	movl	$0x5, %edi
-               	callq	<addr>
-               	cmpl	$0xc, %eax
-               	je	<addr>
-               	movl	$0x1, %eax
-               	popq	%r11
-               	retq
                	xorl	%eax, %eax
-               	popq	%r11
                	retq

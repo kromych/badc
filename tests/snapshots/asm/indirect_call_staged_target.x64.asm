@@ -36,8 +36,7 @@ Disassembly of section .text:
                	addq	%rcx, %rax
                	imulq	$0x6, %r9, %rcx
                	addq	%rcx, %rax
-               	movq	0x8(%rsp), %rcx
-               	imulq	$0x7, %rcx, %rcx
+               	imulq	$0x7, 0x8(%rsp), %rcx
                	addq	%rax, %rcx
                	movq	0x10(%rsp), %rax
                	shlq	$0x3, %rax
@@ -45,29 +44,22 @@ Disassembly of section .text:
                	movq	0x18(%rsp), %rcx
                	leaq	(%rcx,%rcx,8), %rcx
                	addq	%rcx, %rax
-               	movq	0x20(%rsp), %rcx
-               	imulq	$0xa, %rcx, %rcx
+               	imulq	$0xa, 0x20(%rsp), %rcx
                	addq	%rcx, %rax
-               	movq	0x28(%rsp), %rcx
-               	imulq	$0xb, %rcx, %rcx
+               	imulq	$0xb, 0x28(%rsp), %rcx
                	addq	%rcx, %rax
-               	movq	0x30(%rsp), %rcx
-               	imulq	$0xc, %rcx, %rcx
+               	imulq	$0xc, 0x30(%rsp), %rcx
                	addq	%rcx, %rax
-               	movq	0x38(%rsp), %rcx
-               	imulq	$0xd, %rcx, %rcx
+               	imulq	$0xd, 0x38(%rsp), %rcx
                	addq	%rcx, %rax
-               	movq	0x40(%rsp), %rcx
-               	imulq	$0xe, %rcx, %rcx
+               	imulq	$0xe, 0x40(%rsp), %rcx
                	addq	%rcx, %rax
-               	movq	0x48(%rsp), %rcx
-               	imulq	$0xf, %rcx, %rcx
+               	imulq	$0xf, 0x48(%rsp), %rcx
                	addq	%rax, %rcx
                	movq	0x50(%rsp), %rax
                	shlq	$0x4, %rax
                	addq	%rcx, %rax
-               	movq	0x58(%rsp), %rcx
-               	imulq	$0x11, %rcx, %rcx
+               	imulq	$0x11, 0x58(%rsp), %rcx
                	addq	%rcx, %rax
                	retq
 
@@ -88,11 +80,11 @@ Disassembly of section .text:
                	imulq	%rdx, %r8
                	leaq	0x1(%rsi), %r9
                	leaq	0x1(%rdx), %rbx
-               	leaq	0x2(%rsi), %r12
-               	leaq	0x2(%rdx), %r13
-               	leaq	0x3(%rsi), %r14
-               	leaq	0x3(%rdx), %r15
-               	leaq	0x4(%rsi), %rbp
+               	leaq	0x2(%rsi), %rbp
+               	leaq	0x2(%rdx), %r14
+               	leaq	0x3(%rsi), %r15
+               	leaq	0x3(%rdx), %r13
+               	leaq	0x4(%rsi), %r12
                	leaq	0x4(%rdx), %r10
                	movq	%r10, 0xb8(%rsp)
                	leaq	0x5(%rsi), %r10
@@ -104,11 +96,11 @@ Disassembly of section .text:
                	leaq	0x6(%rdx), %r10
                	movq	%r10, 0x98(%rsp)
                	movq	%rbx, (%rsp)
-               	movq	%r12, 0x8(%rsp)
-               	movq	%r13, 0x10(%rsp)
-               	movq	%r14, 0x18(%rsp)
-               	movq	%r15, 0x20(%rsp)
-               	movq	%rbp, 0x28(%rsp)
+               	movq	%rbp, 0x8(%rsp)
+               	movq	%r14, 0x10(%rsp)
+               	movq	%r15, 0x18(%rsp)
+               	movq	%r13, 0x20(%rsp)
+               	movq	%r12, 0x28(%rsp)
                	movq	0xb8(%rsp), %r10
                	movq	%r10, 0x30(%rsp)
                	movq	0xb0(%rsp), %r10

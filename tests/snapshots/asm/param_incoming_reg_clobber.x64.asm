@@ -35,108 +35,92 @@ Disassembly of section .text:
                	movw	$0x807, 0x6(%rsp)       # imm = 0x807
                	leaq	0x8(%rsp), %rax
                	addq	$0x7, %rax
-               	leaq	-0x1(%rdx), %rsi
+               	leal	-0x1(%rdx), %esi
                	decq	%rax
                	incq	%rcx
                	movsbq	-0x1(%rcx), %rdx
                	movb	%dl, 0x1(%rax)
                	movq	%rsi, %rdx
-               	leaq	-0x1(%rdx), %rsi
+               	leal	-0x1(%rdx), %esi
                	testl	%edx, %edx
                	jne	<addr>
                	xorl	%eax, %eax
                	leaq	0x8(%rsp), %rdx
-               	movsbq	0x8(%rsp), %rcx
-               	cmpl	$0x8, %ecx
+               	cmpb	$0x8, 0x8(%rsp)
                	je	<addr>
-               	addq	$0xa, %rax
+               	addl	$0xa, %eax
                	addq	$0x18, %rsp
                	retq
                	movl	$0x1, %eax
-               	movsbq	0x9(%rsp), %rcx
-               	cmpl	$0x7, %ecx
+               	cmpb	$0x7, 0x9(%rsp)
                	jne	<addr>
                	movl	$0x2, %eax
-               	movsbq	0xa(%rsp), %rcx
-               	cmpl	$0x6, %ecx
+               	cmpb	$0x6, 0xa(%rsp)
                	jne	<addr>
                	movl	$0x3, %eax
-               	movsbq	0xb(%rsp), %rcx
-               	cmpl	$0x5, %ecx
+               	cmpb	$0x5, 0xb(%rsp)
                	jne	<addr>
                	movl	$0x4, %eax
-               	movsbq	0xc(%rsp), %rcx
-               	cmpl	$0x4, %ecx
+               	cmpb	$0x4, 0xc(%rsp)
                	jne	<addr>
                	movl	$0x5, %eax
-               	movsbq	0xd(%rsp), %rcx
-               	cmpl	$0x3, %ecx
+               	cmpb	$0x3, 0xd(%rsp)
                	jne	<addr>
                	movl	$0x6, %eax
-               	movsbq	0xe(%rsp), %rcx
-               	cmpl	$0x2, %ecx
+               	cmpb	$0x2, 0xe(%rsp)
                	jne	<addr>
                	movl	$0x7, %eax
-               	movsbq	0xf(%rsp), %rcx
-               	cmpl	$0x1, %ecx
+               	cmpb	$0x1, 0xf(%rsp)
                	jne	<addr>
                	leaq	(%rsp), %rax
                	movl	$0x8, %ecx
-               	leaq	-0x1(%rcx), %rsi
+               	leal	-0x1(%rcx), %esi
                	incq	%rdx
                	incq	%rax
                	movsbq	-0x1(%rax), %rcx
                	movb	%cl, -0x1(%rdx)
                	movq	%rsi, %rcx
-               	leaq	-0x1(%rcx), %rsi
+               	leal	-0x1(%rcx), %esi
                	testl	%ecx, %ecx
                	jne	<addr>
                	xorl	%eax, %eax
-               	movsbq	0x8(%rsp), %rcx
-               	cmpl	$0x1, %ecx
+               	cmpb	$0x1, 0x8(%rsp)
                	je	<addr>
-               	addq	$0x14, %rax
+               	addl	$0x14, %eax
                	addq	$0x18, %rsp
                	retq
                	movl	$0x1, %ecx
-               	movsbq	0x9(%rsp), %rdx
-               	cmpl	$0x2, %edx
+               	cmpb	$0x2, 0x9(%rsp)
                	je	<addr>
                	movq	%rcx, %rax
                	jmp	<addr>
                	movl	$0x2, %ecx
-               	movsbq	0xa(%rsp), %rdx
-               	cmpl	$0x3, %edx
+               	cmpb	$0x3, 0xa(%rsp)
                	je	<addr>
                	movq	%rcx, %rax
                	jmp	<addr>
                	movl	$0x3, %ecx
-               	movsbq	0xb(%rsp), %rdx
-               	cmpl	$0x4, %edx
+               	cmpb	$0x4, 0xb(%rsp)
                	je	<addr>
                	movq	%rcx, %rax
                	jmp	<addr>
                	movl	$0x4, %ecx
-               	movsbq	0xc(%rsp), %rdx
-               	cmpl	$0x5, %edx
+               	cmpb	$0x5, 0xc(%rsp)
                	je	<addr>
                	movq	%rcx, %rax
                	jmp	<addr>
                	movl	$0x5, %ecx
-               	movsbq	0xd(%rsp), %rdx
-               	cmpl	$0x6, %edx
+               	cmpb	$0x6, 0xd(%rsp)
                	je	<addr>
                	movq	%rcx, %rax
                	jmp	<addr>
                	movl	$0x6, %ecx
-               	movsbq	0xe(%rsp), %rdx
-               	cmpl	$0x7, %edx
+               	cmpb	$0x7, 0xe(%rsp)
                	je	<addr>
                	movq	%rcx, %rax
                	jmp	<addr>
                	movl	$0x7, %ecx
-               	movsbq	0xf(%rsp), %rdx
-               	cmpl	$0x8, %edx
+               	cmpb	$0x8, 0xf(%rsp)
                	je	<addr>
                	movq	%rcx, %rax
                	jmp	<addr>

@@ -26,13 +26,11 @@ Disassembly of section .text:
                	int3
 
 <main>:
-               	pushq	%rbp
-               	movq	%rsp, %rbp
-               	subq	$0x10, %rsp
-               	movl	$0x2a, -0x8(%rbp)
-               	leaq	-0x8(%rbp), %rax
+               	subq	$0x18, %rsp
+               	movl	$0x2a, 0x8(%rsp)
+               	leaq	0x8(%rsp), %rax
                	prefetcht0	(%rax)
                	clflush	(%rax)
-               	movl	-0x8(%rbp), %eax
-               	leave
+               	movl	0x8(%rsp), %eax
+               	addq	$0x18, %rsp
                	retq

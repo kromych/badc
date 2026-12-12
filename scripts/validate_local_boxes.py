@@ -551,7 +551,7 @@ STEP_FN = (
 )
 
 
-FRONTEND_FEATURES = "full modula2 hare c3"
+FRONTEND_FEATURES = "full modula2 hare c3 zig fortran"
 
 
 def frontend_commands(python: str) -> list[str]:
@@ -563,8 +563,8 @@ def frontend_commands(python: str) -> list[str]:
     cargo = f'--release --locked --target-dir {run_demos.FRONTENDS_TARGET} --features "{FRONTEND_FEATURES}"'
     return [
         f"cargo build {cargo}",
-        f"{python} scripts/cargo_test.py {cargo} --lib -- m2:: hare:: c3::",
-        f"{python} scripts/cargo_test.py {cargo} --test cli_modula2 --test cli_hare_smoke --test cli_c3",
+        f"{python} scripts/cargo_test.py {cargo} --lib -- m2:: hare:: c3:: zig:: fortran::",
+        f"{python} scripts/cargo_test.py {cargo} --test cli_modula2 --test cli_hare_smoke --test cli_c3 --test cli_zig --test cli_fortran",
     ]
 
 
@@ -660,14 +660,16 @@ def posix_steps(
         # `cfg(target_os = "linux")` is not compiled on the macOS host the
         # hook runs on, so clippy cannot see it there at all -- a lint in a
         # Linux-gated path passes every local check and fails in CI. Debug
-        # profile, matching the `fmt + clippy` job.
-        steps.append("step cargo clippy --all-targets --features full -- -D warnings")
-        # The same job's documentation links: Linux-gated items are
-        # documented only here.
-        steps.append(
-            'step env "RUSTDOCFLAGS=-D warnings -A rustdoc::private_intra_doc_links" '
-            "cargo doc --no-deps --features full --document-private-items"
-        )
+        # profile, matching the `fmt + clippy` job. The same job's
+        # documentation links: Linux-gated items are documented only here.
+        # CI's `frontends` job lints and documents the opt-in frontends,
+        # which `full` leaves out, on Linux as well.
+        for features in ("full", FRONTEND_FEATURES):
+            steps.append(f'step cargo clippy --all-targets --features "{features}" -- -D warnings')
+            steps.append(
+                'step env "RUSTDOCFLAGS=-D warnings -A rustdoc::private_intra_doc_links" '
+                f'cargo doc --no-deps --features "{features}" --document-private-items'
+            )
         # The harness self-checks of the same CI job.
         steps.append("step python3 scripts/harness_self_tests.py")
         # CI's `feature combos` job: every other build here is `full`, where

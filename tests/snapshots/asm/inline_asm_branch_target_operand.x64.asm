@@ -42,25 +42,20 @@ Disassembly of section .text:
                	retq
 
 <main>:
-               	pushq	%rbp
-               	movq	%rsp, %rbp
-               	subq	$0x8, %rsp
                	pushq	%rbx
                	callq	<addr>
                	movq	%rax, %rbx
                	callq	<addr>
-               	addq	%rax, %rbx
+               	addl	%eax, %ebx
                	callq	<addr>
-               	addq	%rax, %rbx
+               	addl	%eax, %ebx
                	callq	<addr>
-               	addq	%rbx, %rax
+               	addl	%ebx, %eax
                	cmpl	$0xf, %eax
                	je	<addr>
                	movl	$0x2, %eax
                	popq	%rbx
-               	leave
                	retq
                	movl	$0x2a, %eax
                	popq	%rbx
-               	leave
                	retq

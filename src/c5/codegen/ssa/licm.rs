@@ -66,9 +66,10 @@ use alloc::vec::Vec;
 use hashbrown::HashMap;
 
 use super::super::ir::{
-    BinOp, BlockId, FpCastKind, FunctionSsa, Inst, LoadKind, NO_VALUE, ValueId,
+    BinOp, Block, BlockId, FpCastKind, FunctionSsa, Inst, LoadKind, NO_VALUE, StoreKind,
+    Terminator, ValueId,
 };
-use super::alias::{Access, Alias, Effect};
+use super::alias::{Access, Alias, CallSummaries, Effect};
 use super::mem2reg::{Preds, SuccGraph, dominators};
 use super::reg_alloc::{Allocation, Place};
 use super::tape::{At, Insertion, Undo};
@@ -153,12 +154,18 @@ struct Hoist {
     /// No call in the loops the copy is live across, so it never takes a
     /// callee-saved register.
     call_free: bool,
+    /// The copy is a constant every reader takes in an FP register.
+    fp: bool,
 }
 
-/// Native instructions the target spends materializing `k`.
+/// Native instructions the target spends materializing `k`. On x86-64 a
+/// constant that takes the 10-byte `movabs` cannot fold into an ALU
+/// immediate either, so it weighs above a single-word constant.
 fn imm_cost(target: Target, k: i64) -> u32 {
     if target.is_aarch64() {
         crate::c5::codegen::aarch64::encode::imm64_insts(k as u64)
+    } else if crate::c5::codegen::x86_64::encode::imm_needs_movabs(k) {
+        2
     } else {
         1
     }
@@ -183,7 +190,7 @@ pub(super) fn binop_imm_materializes(target: Target, op: BinOp, imm: i64, high_d
     if target.is_aarch64() {
         crate::c5::codegen::aarch64::emit::binop_imm_materializes(op, imm, high_dead)
     } else {
-        crate::c5::codegen::x86_64::emit::binop_imm_materializes(op, imm)
+        crate::c5::codegen::x86_64::emit::binop_imm_materializes(op, imm, high_dead)
     }
 }
 
@@ -227,19 +234,39 @@ fn may_precede(func: &FunctionSsa, b: BlockId, at: ValueId) -> bool {
     })
 }
 
-/// Destination block per block: where a materialization in it hoists
-/// to, or [`NO_BLOCK`] when it is on no cycle or no destination exists.
-fn destinations(func: &FunctionSsa) -> Vec<BlockId> {
-    let n = func.blocks.len();
-    let mut dest = vec![NO_BLOCK; n];
-    if n < 2 {
-        return dest;
+/// Shared CFG, dominator, natural-loop, and hoist-destination tables for one
+/// function while its block graph is unchanged across the LICM phases.
+struct CfgInfo {
+    graph: alloc::sync::Arc<SuccGraph>,
+    idom: alloc::sync::Arc<Vec<BlockId>>,
+    preds: Preds,
+    loops: Vec<crate::c5::codegen::passes::layout::NaturalLoop>,
+    nests: Vec<Vec<usize>>,
+    dest: Vec<BlockId>,
+}
+
+impl CfgInfo {
+    fn build(func: &FunctionSsa, cyclic: &[bool]) -> Self {
+        let graph = SuccGraph::current(func);
+        let idom = dominators(func);
+        let preds = graph.preds();
+        let rpo = rpo_numbers(func);
+        let loops = natural_loops(func, &idom, &preds, &rpo);
+        let nests = loop_nests(&loops, func.blocks.len());
+        let dest = destinations_from(func, cyclic, &idom);
+        CfgInfo {
+            graph,
+            idom,
+            preds,
+            loops,
+            nests,
+            dest,
+        }
     }
-    let cyclic = on_cycles(func);
-    if !cyclic.contains(&true) {
-        return dest;
-    }
-    let idom = dominators(func);
+}
+
+fn destinations_from(func: &FunctionSsa, cyclic: &[bool], idom: &[BlockId]) -> Vec<BlockId> {
+    let mut dest = vec![NO_BLOCK; func.blocks.len()];
     for (b, slot) in dest.iter_mut().enumerate() {
         let mut t = b as BlockId;
         while cyclic[t as usize] {
@@ -256,10 +283,26 @@ fn destinations(func: &FunctionSsa) -> Vec<BlockId> {
     debug_assert!(
         dest.iter()
             .enumerate()
-            .all(|(b, &d)| d == NO_BLOCK || dominates(&idom, d, b as BlockId)),
+            .all(|(b, &d)| d == NO_BLOCK || dominates(idom, d, b as BlockId)),
         "hoist destination does not dominate the site"
     );
     dest
+}
+
+/// Destination block per block: where a materialization in it hoists
+/// to, or [`NO_BLOCK`] when it is on no cycle or no destination exists.
+#[cfg(test)]
+fn destinations(func: &FunctionSsa) -> Vec<BlockId> {
+    let n = func.blocks.len();
+    if n < 2 {
+        return vec![NO_BLOCK; n];
+    }
+    let cyclic = on_cycles(func);
+    if !cyclic.contains(&true) {
+        return vec![NO_BLOCK; n];
+    }
+    let idom = dominators(func);
+    destinations_from(func, &cyclic, &idom)
 }
 
 /// Whether `a` dominates `b`, by walking `b` up the dominator tree.
@@ -295,19 +338,23 @@ fn weights_of<'w>(func: &FunctionSsa, weights: &'w Weights) -> &'w [u64] {
 }
 
 /// Materializations worth hoisting, one entry per destination and key.
+#[cfg(test)]
 fn plan(func: &FunctionSsa, target: Target, fixed: FixedRegs, weights: &Weights) -> Vec<Hoist> {
-    plan_of(func, target, fixed, false, weights)
+    let dest = destinations(func);
+    plan_of(func, target, fixed, false, &dest, weights)
 }
 
-/// [`plan`] over the materializations it leaves out (`frame`), or over the
-/// rest: on AArch64 a frame address, which takes an instruction at each
-/// site where x86-64 folds it into the address that reads it, and a
-/// one-instruction constant the allocation places in the FP file.
+/// Materializations worth hoisting, one entry per destination and key:
+/// with `frame`, only the following, and otherwise all others: on AArch64
+/// a frame address, which takes an instruction at each site where x86-64
+/// folds it into the address that reads it, and a one-instruction constant
+/// the allocation places in the FP file.
 fn plan_of(
     func: &FunctionSsa,
     target: Target,
     fixed: FixedRegs,
     frame: bool,
+    dest: &[BlockId],
     weights: &Weights,
 ) -> Vec<Hoist> {
     // A longjmp restores the callee-saved registers and the stack
@@ -319,18 +366,30 @@ fn plan_of(
     if func.has_returns_twice_call {
         return Vec::new();
     }
-    let dest = destinations(func);
     if dest.iter().all(|&d| d == NO_BLOCK) {
         return Vec::new();
     }
     let weights = weights_of(func, weights);
     let uses = super::operands::compute_use_counts(func);
-    let fp_imm = if frame {
-        let reads = super::operands::operands_read(func, &uses);
-        super::reg_alloc::fp_constants(func, target, &reads)
+    let fp_imm =
+        super::reg_alloc::fp_constants(func, target, &super::operands::operands_read(func, &uses));
+    let fp_literal = if !frame && target.is_x86_64() {
+        super::reg_alloc::fp_literal_operands(func, &uses)
     } else {
-        Vec::new()
+        alloc::collections::BTreeSet::new()
     };
+    let mut mul_add_imm = vec![false; func.insts.len()];
+    if !frame && target.is_aarch64() {
+        for inst in &func.insts {
+            if let Inst::MulAdd { a, b, .. } = *inst {
+                for op in [a, b] {
+                    if let Some(Inst::Imm(_)) = func.insts.get(op as usize) {
+                        mul_add_imm[op as usize] = true;
+                    }
+                }
+            }
+        }
+    }
     let data_sym = sym_of(&func.extern_imm_data_refs);
     let code_sym = sym_of(&func.extern_imm_code_refs);
     let tls_sym = sym_of(&func.extern_tls_refs);
@@ -344,7 +403,8 @@ fn plan_of(
             return true;
         }
         let observed = high.get_or_insert_with(|| compute_high_observed(func))[v as usize];
-        let operand_clear = (imm as u64) >> 32 == 0
+        let operand_clear = target.is_aarch64()
+            && (imm as u64) >> 32 == 0
             && match func.insts[v as usize] {
                 Inst::BinopI { lhs, .. } => clear
                     .get_or_insert_with(|| compute_high_clear(func))
@@ -399,9 +459,20 @@ fn plan_of(
                 Inst::ImmCode(t) => (Key::Code(t, sym(&code_sym)), addr_cost(target), false),
                 Inst::ImmExtCode(import) => (Key::ExtCode(import), addr_cost(target), false),
                 Inst::TlsAddr(o) => (Key::Tls(o, sym(&tls_sym)), addr_cost(target), false),
+                // An x86-64 floating constant other than +0.0 is a load from
+                // its RIP-relative literal at each site where a reader holds
+                // it in a register; one every reader takes as its memory
+                // operand costs no instruction of its own.
+                Inst::Imm(k) if target.is_x86_64() && fp_imm.get(v as usize) == Some(&true) => {
+                    if k == 0 || fp_literal.contains(&v) {
+                        continue;
+                    }
+                    (Key::Imm(k, f32()), 1, false)
+                }
                 // A one-instruction integer constant costs no more at the
-                // site than the register it would occupy across the loop.
-                Inst::Imm(k) if imm_cost(target, k) > 1 => {
+                // site than the register it would occupy across the loop,
+                // except a `MulAdd` multiplier contracted from `BinopI(Mul)`.
+                Inst::Imm(k) if imm_cost(target, k) > 1 || mul_add_imm[v as usize] => {
                     (Key::Imm(k, f32()), imm_cost(target, k), false)
                 }
                 Inst::BinopI { op, rhs_imm, .. } if materializes(v, op, rhs_imm) => {
@@ -409,6 +480,7 @@ fn plan_of(
                 }
                 _ => continue,
             };
+            let fp = matches!(key, Key::Imm(..)) && fp_imm.get(v as usize) == Some(&true);
             let slot = *slot_of.entry((to, key)).or_insert_with(|| {
                 out.push(Hoist {
                     key,
@@ -417,9 +489,11 @@ fn plan_of(
                     redirect: Vec::new(),
                     unfold: Vec::new(),
                     call_free: !calls[to as usize],
+                    fp,
                 });
                 out.len() - 1
             });
+            out[slot].fp &= fp;
             out[slot].profit = out[slot]
                 .profit
                 .saturating_add(wb.saturating_mul(cost as u64));
@@ -473,7 +547,7 @@ fn plain_key(
 }
 
 /// Keep the most profitable hoists per destination, bounded by a share
-/// of the register file. Every hoist adds a value live across the whole
+/// of each register bank. Every hoist adds a value live across the whole
 /// loop; past that bound the allocation retry would reject the plan
 /// wholesale and the profitable entries would go with it.
 fn cap_per_destination(
@@ -482,7 +556,8 @@ fn cap_per_destination(
     fixed: FixedRegs,
     mut hoists: Vec<Hoist>,
 ) -> Vec<Hoist> {
-    let cap = register_share(target, fixed);
+    let fp_regs = super::reg_alloc::bank_capacity(target, fixed).total[1] as usize;
+    let caps = [register_share(target, fixed), (fp_regs / 2).max(1)];
     // Destination block per hoist, read back off the insertion point.
     let block_of = block_of(func);
     hoists.sort_by(|a, b| {
@@ -490,10 +565,10 @@ fn cap_per_destination(
             .cmp(&a.profit)
             .then((a.at, a.key).cmp(&(b.at, b.key)))
     });
-    let mut taken: HashMap<BlockId, usize> = HashMap::new();
+    let mut taken: HashMap<(BlockId, bool), usize> = HashMap::new();
     hoists.retain(|h| {
-        let slot = taken.entry(block_of[h.at as usize]).or_insert(0);
-        if *slot >= cap {
+        let slot = taken.entry((block_of[h.at as usize], h.fp)).or_insert(0);
+        if *slot >= caps[usize::from(h.fp)] {
             return false;
         }
         *slot += 1;
@@ -545,6 +620,110 @@ struct LoadHoist {
 /// the loaded bytes ([`Alias`]), and the copy reads where the loop's reads
 /// would: past the destination's last write, with no write on a way from
 /// there into the loop that does not run the copy again.
+fn non_trapping_prefix_inst(func: &FunctionSsa, v: ValueId) -> bool {
+    match func.insts[v as usize] {
+        Inst::Phi { .. }
+        | Inst::Imm(_)
+        | Inst::Undef
+        | Inst::ImmData(_)
+        | Inst::ImmCode(_)
+        | Inst::ImmExtCode(_)
+        | Inst::BlockAddr(_)
+        | Inst::LocalAddr(_)
+        | Inst::TlsAddr(_)
+        | Inst::Copy { .. }
+        | Inst::Extend { .. }
+        | Inst::Neg(_)
+        | Inst::Fneg(_)
+        | Inst::ShiftOp { .. }
+        | Inst::BitField { .. }
+        | Inst::Bswap { .. }
+        | Inst::BitCount { .. }
+        | Inst::Select { .. }
+        | Inst::FpCast { .. }
+        | Inst::LoadLocal {
+            volatile: false, ..
+        }
+        | Inst::ParamRef { .. }
+        | Inst::ParamPart { .. }
+        | Inst::RetPart { .. } => true,
+        Inst::Binop { op, .. } | Inst::BinopI { op, .. } => {
+            !matches!(op, BinOp::Div | BinOp::Mod | BinOp::Divu | BinOp::Modu)
+                && (!func.fenv_access || !crate::c5::ir::is_fp_arith_op(op))
+        }
+        _ => false,
+    }
+}
+
+/// True when hoisting `v` (an invariant pointer `Inst::Load` in block `b` of
+/// natural loop `lp`) into `dest` at `pos` cannot introduce a fault that did
+/// not already occur on entry to `lp`.
+fn fault_safe_ptr_load(
+    func: &FunctionSsa,
+    lp: &crate::c5::codegen::passes::layout::NaturalLoop,
+    dest: BlockId,
+    pos: ValueId,
+    b: BlockId,
+    v: ValueId,
+) -> bool {
+    let Inst::Load {
+        addr,
+        disp,
+        kind,
+        volatile: false,
+        pc_rel,
+        ..
+    } = func.insts[v as usize]
+    else {
+        return false;
+    };
+    let dest_range = func.blocks[dest as usize].inst_range.clone();
+    // 1. Non-speculative: `dest` unconditionally jumps to `lp.header`, no
+    // instruction after `pos` in `dest` can trap, and `v` executes in
+    // `lp.header` before any trapping or side-effecting instruction.
+    if b == lp.header
+        && matches!(func.blocks[dest as usize].terminator, Terminator::Jmp(t) if t == lp.header)
+        && (pos..dest_range.end).all(|u| non_trapping_prefix_inst(func, u))
+        && (func.blocks[b as usize].inst_range.start..v).all(|u| non_trapping_prefix_inst(func, u))
+    {
+        return true;
+    }
+    // 2. Already dereferenced at the same `(addr, disp)` in `dest` before `pos`
+    // with no intervening call or inline asm that could unmap/free it.
+    let width = kind.bytes();
+    for u in (dest_range.start..pos.min(dest_range.end)).rev() {
+        match func.insts[u as usize] {
+            Inst::Call { .. }
+            | Inst::CallExt { .. }
+            | Inst::CallIndirect { .. }
+            | Inst::InlineAsm { .. } => break,
+            Inst::Load {
+                addr: a2,
+                disp: d2,
+                kind: k2,
+                volatile: false,
+                pc_rel: p2,
+                ..
+            } if a2 == addr && d2 == disp && p2 == pc_rel && k2.bytes() >= width => {
+                return true;
+            }
+            Inst::Store {
+                addr: a2,
+                disp: d2,
+                kind: k2,
+                volatile: false,
+                pc_rel: p2,
+                ..
+            } if a2 == addr && d2 == disp && p2 == pc_rel && k2.bytes() >= width => {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+#[cfg(test)]
 fn plan_loads(
     func: &FunctionSsa,
     data_len: usize,
@@ -554,31 +733,53 @@ fn plan_loads(
     if func.has_returns_twice_call || func.blocks.len() < 2 {
         return Vec::new();
     }
-    let graph = SuccGraph::current(func);
-    let idom = dominators(func);
-    let preds = graph.preds();
-    let rpo = rpo_numbers(func);
-    let loops = natural_loops(func, &idom, &preds, &rpo);
-    if loops.is_empty() {
+    let cyclic = on_cycles(func);
+    if !cyclic.contains(&true) {
         return Vec::new();
     }
+    let cfg = CfgInfo::build(func, &cyclic);
+    plan_loads_with(
+        func,
+        data_len,
+        objects,
+        &CallSummaries::empty(),
+        &cfg,
+        weights,
+    )
+}
+
+fn plan_loads_with(
+    func: &FunctionSsa,
+    data_len: usize,
+    objects: &[(i64, i64)],
+    summaries: &CallSummaries,
+    cfg: &CfgInfo,
+    weights: &Weights,
+) -> Vec<LoadHoist> {
+    if func.has_returns_twice_call || cfg.loops.is_empty() {
+        return Vec::new();
+    }
+    let succ = &cfg.graph;
+    let idom = &cfg.idom;
+    let preds = &cfg.preds;
+    let loops = &cfg.loops;
     let mut block_of = vec![NO_BLOCK; func.insts.len()];
     for (b, block) in func.blocks.iter().enumerate() {
         for v in block.inst_range.clone() {
             block_of[v as usize] = b as BlockId;
         }
     }
-    let mut alias = Alias::new(func, objects);
-    // Per loop, the writes its body makes, or `None` when one is unknown or
-    // there are more than a load is checked against.
-    let writes: Vec<Option<Vec<Access>>> = (loops.iter())
+    let mut alias = Alias::with_summaries(func, objects, summaries);
+    // Per loop, the writes/calls its body makes, or `None` when one is unknown
+    // or there are more than a load is checked against.
+    let writes: Vec<Option<Vec<Effect>>> = (loops.iter())
         .map(|l| {
             let mut out = Vec::new();
             for &b in &l.body {
                 for v in func.blocks[b as usize].inst_range.clone() {
                     match alias.effect(func, v, b) {
                         Effect::None => {}
-                        Effect::Write(a) => out.push(a),
+                        eff @ (Effect::Write(_) | Effect::Call(..)) => out.push(eff),
                         Effect::Unknown => return None,
                     }
                 }
@@ -589,10 +790,9 @@ fn plan_loads(
     let bound = sym_of(&func.extern_imm_data_refs);
     let weights = weights_of(func, weights);
     let uses = super::operands::compute_use_counts(func);
-    let succ = &graph;
     let block_writes = |b: BlockId| {
         (func.blocks[b as usize].inst_range.clone())
-            .any(|v| func.insts[v as usize].may_write_memory())
+            .any(|v| !matches!(alias.effect(func, v, b), Effect::None))
     };
     // Per loop, where a copy before it goes, or `None` when a write reaches
     // the loop past every place in its destination.
@@ -606,14 +806,14 @@ fn plan_loads(
             let range = func.blocks[dest as usize].inst_range.clone();
             let at = match (at..range.end)
                 .rev()
-                .find(|&v| func.insts[v as usize].may_write_memory())
+                .find(|&v| !matches!(alias.effect(func, v, dest), Effect::None))
             {
                 Some(w) if w + 1 == range.end => At::After(w),
                 Some(w) => At::Before(w + 1),
                 None => At::Before(at),
             };
             // The loop's own writes are each checked against the load.
-            let between = blocks_between(succ, &preds, dest, l.header);
+            let between = blocks_between(succ, preds, dest, l.header);
             (!between
                 .into_iter()
                 .any(|b| !l.contains(b) && block_writes(b)))
@@ -621,7 +821,7 @@ fn plan_loads(
         })
         .collect();
     let mut out: Vec<LoadHoist> = Vec::new();
-    let nests = loop_nests(&loops, func.blocks.len());
+    let nests = &cfg.nests;
     for (b, block) in func.blocks.iter().enumerate() {
         let b = b as BlockId;
         let nest = &nests[b as usize];
@@ -665,20 +865,34 @@ fn plan_loads(
             };
             // The outermost loop the address is invariant in and no write
             // of which reaches the bytes; an address value must also keep
-            // the copy inside its object wherever the copy runs.
+            // the copy inside its object or be non-speculative/pre-dereferenced.
             let Some(&l) = nest.iter().find(|&&l| {
                 let dest = idom[loops[l].header as usize];
                 let Some(ws) = writes[l].as_ref().filter(|_| dest != NO_BLOCK) else {
                     return false;
                 };
-                let access = access.clone().at(dest);
-                if let Some(ops) = addr
-                    && (ops.iter().any(|&a| loops[l].contains(block_of[a as usize]))
-                        || !alias.in_object(func, &access))
-                {
+                let Some(at) = entries[l] else {
                     return false;
+                };
+                let pos = match at {
+                    At::Before(p) => p,
+                    _ => func.blocks[dest as usize].inst_range.end,
+                };
+                let access = access.clone().at(dest);
+                if let Some(ops) = addr {
+                    if ops.iter().any(|&a| {
+                        loops[l].contains(block_of[a as usize])
+                            || (block_of[a as usize] == dest && a >= pos)
+                    }) {
+                        return false;
+                    }
+                    if !alias.in_object(func, &access)
+                        && !fault_safe_ptr_load(func, &loops[l], dest, pos, b, v)
+                    {
+                        return false;
+                    }
                 }
-                ws.iter().all(|w| alias.disjoint(func, &access, w))
+                ws.iter().all(|w| alias.effect_disjoint(func, &access, w))
             }) else {
                 continue;
             };
@@ -690,12 +904,6 @@ fn plan_loads(
                 At::Before(p) => p,
                 _ => func.blocks[dest as usize].inst_range.end,
             };
-            if addr.is_some_and(|ops| {
-                ops.iter()
-                    .any(|&a| block_of[a as usize] == dest && a >= pos)
-            }) {
-                continue;
-            }
             // The address is reused where it precedes the copy outside the
             // loop, and rematerialized beside the copy otherwise.
             let remat = data.and_then(|(a, k)| {
@@ -866,31 +1074,82 @@ fn invariant_op(func: &FunctionSsa, v: ValueId) -> bool {
                     && rhs_imm != 0
                     && rhs_imm != -1)
         }
-        Inst::Extend { .. } | Inst::Neg(_) | Inst::VecSplat { .. } | Inst::VecConst { .. } => true,
+        Inst::Extend { .. }
+        | Inst::Neg(_)
+        | Inst::Fneg(_)
+        | Inst::MulAdd { .. }
+        | Inst::ShiftOp { .. }
+        | Inst::BitField { .. }
+        | Inst::Bswap { .. }
+        | Inst::BitCount { .. }
+        | Inst::VecSplat { .. }
+        | Inst::VecConst { .. } => true,
+        Inst::Fma { .. } if !func.fenv_access => true,
         Inst::FpCast {
             kind: FpCastKind::FpBits | FpCastKind::BitsFp,
             ..
         } => true,
         Inst::FpCast { .. } if !func.fenv_access => true,
+        Inst::InlineAsm { ref asm, .. }
+            if asm.is_pure_value()
+                && !asm
+                    .operands
+                    .iter()
+                    .any(|o| matches!(o.constraint, crate::c5::ir::AsmConstraint::Flags(_))) =>
+        {
+            true
+        }
         _ => false,
     }
 }
 
 /// The instructions of [`invariant_op`] whose operands are defined outside
 /// a loop holding them, each with the destination before the outermost
-/// such loop, in an order where a moved operand precedes its readers.
+/// such loop, in an order where a moved operand precedes its readers, as
+/// linux-x64 plans them.
+#[cfg(test)]
 fn plan_pure(func: &FunctionSsa, weights: &Weights) -> Vec<PureHoist> {
     if func.has_returns_twice_call || func.blocks.len() < 2 {
         return Vec::new();
     }
-    let graph = SuccGraph::current(func);
-    let idom = dominators(func);
-    let preds = graph.preds();
-    let rpo = rpo_numbers(func);
-    let loops = natural_loops(func, &idom, &preds, &rpo);
-    if loops.is_empty() {
+    let cyclic = on_cycles(func);
+    if !cyclic.contains(&true) {
         return Vec::new();
     }
+    let cfg = CfgInfo::build(func, &cyclic);
+    plan_pure_with(func, Target::LinuxX64, &cfg, weights)
+}
+
+fn plan_pure_with(
+    func: &FunctionSsa,
+    target: Target,
+    cfg: &CfgInfo,
+    weights: &Weights,
+) -> Vec<PureHoist> {
+    if func.has_returns_twice_call || cfg.loops.is_empty() {
+        return Vec::new();
+    }
+    let idom = &cfg.idom;
+    let loops = &cfg.loops;
+    let loop_has_impure_asm: Vec<bool> = loops
+        .iter()
+        .map(|l| {
+            l.body.iter().any(|&b| {
+                func.blocks[b as usize].inst_range.clone().any(|v| {
+                    matches!(&func.insts[v as usize], Inst::InlineAsm { asm, .. } if !asm.is_pure_value())
+                })
+            })
+        })
+        .collect();
+    let tls_call = super::reg_alloc::tls_addr_is_call(target, func);
+    let loop_calls: Vec<bool> = (loops.iter())
+        .map(|l| {
+            (l.body.iter()).any(|&b| {
+                (func.blocks[b as usize].inst_range.clone())
+                    .any(|v| super::reg_alloc::is_call_site(&func.insts[v as usize], tls_call))
+            })
+        })
+        .collect();
     let block_of = block_of(func);
     let weights = weights_of(func, weights);
     let uses = super::operands::compute_use_counts(func);
@@ -907,7 +1166,7 @@ fn plan_pure(func: &FunctionSsa, weights: &Weights) -> Vec<PureHoist> {
     let inputs = crate::c5::codegen::passes::cse::KeyInputs::new(func);
     let mut group: HashMap<(ValueId, crate::c5::codegen::passes::cse::Key), usize> = HashMap::new();
     let mut out: Vec<PureHoist> = Vec::new();
-    let nests = loop_nests(&loops, func.blocks.len());
+    let nests = &cfg.nests;
     loop {
         let mut grew = false;
         for (b, block) in func.blocks.iter().enumerate() {
@@ -924,9 +1183,14 @@ fn plan_pure(func: &FunctionSsa, weights: &Weights) -> Vec<PureHoist> {
                 {
                     continue;
                 }
+                let is_pure_asm = matches!(inst, Inst::InlineAsm { .. });
+                let reloaded = reloaded_across_calls(func, target, inst);
                 let mut ops: Vec<ValueId> = Vec::new();
                 inst.for_each_operand(|o| ops.push(o));
                 let placed = nest.iter().find_map(|&l| {
+                    if (is_pure_asm && loop_has_impure_asm[l]) || (reloaded && loop_calls[l]) {
+                        return None;
+                    }
                     let dest = idom[loops[l].header as usize];
                     if dest == NO_BLOCK || dest == loops[l].header {
                         return None;
@@ -934,16 +1198,16 @@ fn plan_pure(func: &FunctionSsa, weights: &Weights) -> Vec<PureHoist> {
                     let at = insert_point(func, dest)?;
                     // An operand is available ahead of the copy: in a block
                     // dominating the destination, in the destination before
-                    // the insertion point, or an operand-free `Inst::Imm`
-                    // (which `apply_pure` clones ahead of the hoisted copy).
+                    // the insertion point, or an operand-free materialization
+                    // (`apply_pure` clones it ahead of the hoisted copy).
                     let ready = ops.iter().all(|&o| {
                         let (ob, oat) = home[o as usize];
                         let dom_ready = ob != NO_BLOCK
                             && !loops[l].contains(ob)
-                            && dominates(&idom, ob, dest)
+                            && dominates(idom, ob, dest)
                             && (ob != dest || oat < at || (oat == at && moved[o as usize]))
                             && (!moved[o as usize] || oat <= at);
-                        dom_ready || matches!(func.insts[o as usize], Inst::Imm(_))
+                        dom_ready || cloneable_pure_operand(&func.insts[o as usize])
                     });
                     ready.then_some((dest, at))
                 });
@@ -984,17 +1248,54 @@ fn plan_pure(func: &FunctionSsa, weights: &Weights) -> Vec<PureHoist> {
     out
 }
 
+/// Whether `inst` sets a vector from encodings alone that no callee-saved
+/// register keeps across a call: moved out of a loop that makes a call, it
+/// is reloaded after each call, which costs as much as setting it.
+fn reloaded_across_calls(func: &FunctionSsa, target: Target, inst: &Inst) -> bool {
+    let bytes = match *inst {
+        Inst::VecConst { bytes, .. } => bytes,
+        Inst::VecSplat { value, bytes, .. }
+            if cloneable_pure_operand(&func.insts[value as usize]) =>
+        {
+            bytes
+        }
+        _ => return false,
+    };
+    let width = super::reg_alloc::VecWidth::of_bytes(bytes);
+    !super::reg_alloc::callee_saved_keeps(target, width)
+}
+
+/// Whether an operand of a hoisted pure instruction is operand-free and
+/// can be cloned ahead of the hoisted copy when its own definition does not
+/// dominate the destination.
+fn cloneable_pure_operand(inst: &Inst) -> bool {
+    matches!(inst, Inst::Imm(_) | Inst::LocalAddr(_) | Inst::ImmData(_))
+}
+
 /// Place each pure instruction's copy, reading the copies of moved
 /// operands, and point its readers at it. Returns the copies' ids.
+#[cfg(test)]
 fn apply_pure(func: &mut FunctionSsa, hoists: &[PureHoist]) -> (Undo, Vec<ValueId>) {
-    let n_old = func.insts.len() as ValueId;
     let idom = dominators(func);
+    apply_pure_with(func, hoists, &idom)
+}
+
+fn apply_pure_with(
+    func: &mut FunctionSsa,
+    hoists: &[PureHoist],
+    idom: &[BlockId],
+) -> (Undo, Vec<ValueId>) {
+    let n_old = func.insts.len() as ValueId;
     let bof = block_of(func);
+    let data_sym = sym_of(&func.extern_imm_data_refs);
     let mut copy_of = vec![NO_VALUE; func.insts.len()];
     let mut ins: Vec<Insertion> = Vec::with_capacity(hoists.len());
     let mut hoist_ins_idx: Vec<usize> = Vec::with_capacity(hoists.len());
-    // Emit each hoisted instruction; if an operand is a loop-local `Inst::Imm`
-    // that does not already dominate `h.at`, clone it immediately ahead of `h`.
+    let mut cloned_mat: HashMap<(ValueId, ValueId), ValueId> = HashMap::new();
+    let mut cloned_data_syms: Vec<(usize, u32)> = Vec::new();
+    // Emit each hoisted instruction; if an operand is a loop-local
+    // operand-free materialization that does not already dominate `h.at`,
+    // clone it immediately ahead of `h`.
     for h in hoists {
         let site = h.sites[0];
         let dest_blk = bof[h.at as usize];
@@ -1006,20 +1307,28 @@ fn apply_pure(func: &mut FunctionSsa, hoists: &[PureHoist]) -> (Undo, Vec<ValueI
         inst.for_each_operand_mut(|o| {
             if copy_of[*o as usize] != NO_VALUE {
                 *o = copy_of[*o as usize];
-            } else if let Inst::Imm(k) = func.insts[*o as usize] {
+            } else if cloneable_pure_operand(&func.insts[*o as usize]) {
                 let ob = bof[*o as usize];
                 let dom_ready = ob != NO_BLOCK
-                    && dominates(&idom, ob, dest_blk)
+                    && dominates(idom, ob, dest_blk)
                     && (ob != dest_blk || *o < h.at);
                 if !dom_ready {
-                    let imm_id = n_old + ins.len() as ValueId;
-                    ins.push(Insertion {
-                        at: At::Before(h.at),
-                        inst: Inst::Imm(k),
-                        is_f32: func.is_f32(*o),
-                        copy_of: Some(*o),
+                    let mat_id = *cloned_mat.entry((h.at, *o)).or_insert_with(|| {
+                        let ins_idx = ins.len();
+                        if matches!(func.insts[*o as usize], Inst::ImmData(_))
+                            && let Some(&sym) = data_sym.get(o)
+                        {
+                            cloned_data_syms.push((ins_idx, sym));
+                        }
+                        ins.push(Insertion {
+                            at: At::Before(h.at),
+                            inst: func.insts[*o as usize].clone(),
+                            is_f32: func.is_f32(*o),
+                            copy_of: Some(*o),
+                        });
+                        n_old + ins_idx as ValueId
                     });
-                    *o = imm_id;
+                    *o = mat_id;
                 }
             }
         });
@@ -1037,13 +1346,20 @@ fn apply_pure(func: &mut FunctionSsa, hoists: &[PureHoist]) -> (Undo, Vec<ValueI
         });
     }
     let (rewrite, undo) = super::tape::insert_undoable(func, &ins);
+    for (idx, sym) in cloned_data_syms {
+        func.extern_imm_data_refs.push((rewrite.ids[idx], sym));
+    }
     let mut redirect: Vec<ValueId> = vec![NO_VALUE; func.insts.len()];
     let mut hoist_ids: Vec<ValueId> = Vec::with_capacity(hoists.len());
     for (k, h) in hoists.iter().enumerate() {
         let id = rewrite.ids[hoist_ins_idx[k]];
         hoist_ids.push(id);
         for &s in &h.sites {
-            redirect[rewrite.remap[s as usize] as usize] = id;
+            let remapped = rewrite.remap[s as usize] as usize;
+            redirect[remapped] = id;
+            if matches!(func.insts[remapped], Inst::InlineAsm { .. }) {
+                func.insts[remapped] = Inst::Undef;
+            }
         }
     }
     // The copies read each other by their new ids already; only the sites'
@@ -1052,7 +1368,7 @@ fn apply_pure(func: &mut FunctionSsa, hoists: &[PureHoist]) -> (Undo, Vec<ValueI
     (undo, hoist_ids)
 }
 
-/// Move the pure instructions of [`plan_pure`] when the spill traffic the
+/// Move the pure instructions of [`plan_pure_with`] when the spill traffic the
 /// longer ranges add stays below the instructions removed, as a reload
 /// costs no less than the instruction it replaces; `alloc` is `func`'s
 /// allocation as it stands. A destination takes the most profitable
@@ -1063,17 +1379,23 @@ fn hoist_pure(
     target: Target,
     fixed: FixedRegs,
     alloc: Allocation,
+    cfg: &CfgInfo,
+    preplanned: Option<Vec<PureHoist>>,
     weights: &Weights,
 ) -> Allocation {
-    let hoists = plan_pure(func, weights);
+    let hoists = preplanned.unwrap_or_else(|| plan_pure_with(func, target, cfg, weights));
     if hoists.is_empty() {
         return alloc;
     }
     let mut hoists = within_share(func, hoists, register_share(target, fixed));
     let cost = placement_cost(func, &alloc, target);
-    while !hoists.is_empty() {
+    let max_rounds = if func.insts.len() >= 8000 { 2 } else { 6 };
+    for _ in 0..max_rounds {
+        if hoists.is_empty() {
+            break;
+        }
         let removed: u64 = hoists.iter().map(|h| h.profit).sum();
-        let (undo, copies) = apply_pure(func, &hoists);
+        let (undo, copies) = apply_pure_with(func, &hoists, &cfg.idom);
         let alt = super::reg_alloc::allocate(func, target, fixed);
         let losing = losing_copies(func, &alt, &hoists, &copies);
         if !losing.contains(&true) {
@@ -1187,17 +1509,23 @@ fn hoist_loads(
     mut loads: Vec<LoadHoist>,
     held: &[u64],
     base_cost: u64,
+    bodies: &[crate::c5::codegen::passes::layout::NaturalLoop],
 ) -> Option<(Undo, Allocation, bool)> {
     if loads.is_empty() {
         return None;
     }
-    let bodies = loop_bodies(func);
-    let removed = |l: &[LoadHoist]| (l.iter()).fold(0u64, |s, h| s.saturating_add(h.profit));
+    let removed = |l: &[LoadHoist], c: &[ValueId], a: &Allocation| {
+        l.iter()
+            .zip(c)
+            .filter(|&(_, &v)| !matches!(a.places[v as usize], Place::Spill(_)))
+            .fold(0u64, |s, (h, _)| s.saturating_add(h.profit))
+    };
     let (mut undo, mut copies) = apply_loads(func, &loads);
     let mut alt = super::reg_alloc::allocate(func, target, fixed);
     let mut cost = placement_cost(func, &alt, target);
-    loop {
-        let losing = losing_loads(func, &alt, &loads, &copies, held, &bodies);
+    let max_rounds = if func.insts.len() >= 8000 { 2 } else { 6 };
+    for _ in 0..max_rounds {
+        let losing = losing_loads(func, &alt, &loads, &copies, held, bodies);
         let kept: Vec<LoadHoist> = (loads.iter().zip(&losing))
             .filter(|&(_, &lose)| !lose)
             .map(|(h, _)| h.clone())
@@ -1209,14 +1537,17 @@ fn hoist_loads(
         let (fewer, fewer_copies) = apply_loads(func, &kept);
         let fewer_alt = super::reg_alloc::allocate(func, target, fixed);
         let fewer_cost = placement_cost(func, &fewer_alt, target);
-        if fewer_cost.saturating_add(removed(&loads)) > cost.saturating_add(removed(&kept)) {
+        if fewer_cost.saturating_add(removed(&loads, &copies, &alt))
+            > cost.saturating_add(removed(&kept, &fewer_copies, &fewer_alt))
+        {
             fewer.restore(func);
             undo = apply_loads(func, &loads).0;
             break;
         }
         (loads, undo, copies, alt, cost) = (kept, fewer, fewer_copies, fewer_alt, fewer_cost);
     }
-    Some((undo, alt, cost <= base_cost.saturating_add(removed(&loads))))
+    let keep = cost <= base_cost.saturating_add(removed(&loads, &copies, &alt));
+    Some((undo, alt, keep))
 }
 
 /// Per hoist of `loads`, whether it loses under `alloc` by the rules of
@@ -1249,15 +1580,6 @@ fn losing_loads(
     (loads.iter().zip(copies))
         .map(|(h, &c)| matches!(alloc.places[c as usize], Place::Spill(_)) || losing_loop(h.header))
         .collect()
-}
-
-/// The natural loops of `func`.
-fn loop_bodies(func: &FunctionSsa) -> Vec<crate::c5::codegen::passes::layout::NaturalLoop> {
-    let graph = SuccGraph::current(func);
-    let idom = dominators(func);
-    let preds = graph.preds();
-    let rpo = rpo_numbers(func);
-    natural_loops(func, &idom, &preds, &rpo)
 }
 
 /// Place each load's copy and point its sites at it. Returns the copies'
@@ -1386,14 +1708,19 @@ fn try_hoist_materials(
     fixed: FixedRegs,
     hoists: &[Hoist],
     base_cost: u64,
-) -> Option<(Undo, Allocation, u64)> {
+    base_traffic: u64,
+    base_saved: usize,
+) -> (Option<(Undo, Allocation, u64)>, bool) {
     if hoists.is_empty() {
-        return None;
+        return (None, false);
     }
     let mut active: Vec<Hoist> = hoists.to_vec();
-    for _ in 0..8 {
+    let mut tried_call_free = active.iter().all(|h| h.call_free);
+    let mut spilled_wide: hashbrown::HashSet<(ValueId, Key)> = hashbrown::HashSet::new();
+    let max_rounds = if func.insts.len() >= 8000 { 3 } else { 6 };
+    for round in 0..max_rounds {
         if active.is_empty() {
-            return None;
+            break;
         }
         let (undo, copy_ids) = apply_with_ids(func, &active);
         let alt = super::reg_alloc::allocate(func, target, fixed);
@@ -1404,31 +1731,80 @@ fn try_hoist_materials(
         let any_spilled = spilled.iter().any(|&s| s);
         let cost = placement_cost(func, &alt, target);
         if !any_spilled && cost <= base_cost {
-            return Some((undo, alt, cost));
+            return (Some((undo, alt, cost)), tried_call_free);
         }
+        let alt_saved = alt.gpr_used.len() + alt.fp_used.len();
         undo.restore(func);
         if any_spilled {
+            if round == 0 {
+                for (h, &s) in active.iter().zip(&spilled) {
+                    if s && h.call_free && !h.unfold.is_empty() {
+                        spilled_wide.insert((h.at, h.key));
+                    }
+                }
+            }
             active = active
                 .into_iter()
                 .zip(spilled)
                 .filter_map(|(h, s)| (!s).then_some(h))
                 .collect();
+        } else if alt_saved > base_saved && active.iter().any(|h| !h.call_free) {
+            active.retain(|h| h.call_free);
+            tried_call_free = true;
+        } else if active.len() <= 1 {
+            break;
         } else {
             active.sort_by(|a, b| {
                 b.profit
                     .cmp(&a.profit)
                     .then((a.at, a.key).cmp(&(b.at, b.key)))
             });
-            let next_len = if active.len() > 4 {
-                active.len() / 2
-            } else {
-                active.len() - 1
-            };
-            active.truncate(next_len);
+            active.truncate(active.len() / 2);
             active.sort_by_key(|h| (h.at, h.key));
         }
     }
-    None
+    // Fall back to hoisting call-free unfolded wide immediates (e.g. a 10-byte
+    // `movabs` inside a hot loop) when doing so adds zero spill traffic and its
+    // loop profit outweighs the one-time prologue save / restore cost.
+    let mut wide: Vec<Hoist> = hoists
+        .iter()
+        .filter(|h| {
+            h.call_free
+                && !h.unfold.is_empty()
+                && !spilled_wide.contains(&(h.at, h.key))
+                && matches!(h.key, Key::Imm(k, false) if imm_cost(target, k) >= 2)
+        })
+        .cloned()
+        .collect();
+    if wide.is_empty() {
+        return (None, tried_call_free);
+    }
+    wide.sort_by(|a, b| {
+        b.profit
+            .cmp(&a.profit)
+            .then((a.at, a.key).cmp(&(b.at, b.key)))
+    });
+    wide.truncate(2);
+    wide.sort_by_key(|h| (h.at, h.key));
+    for _ in 0..2 {
+        if wide.is_empty() {
+            return (None, tried_call_free);
+        }
+        let (undo, copy_ids) = apply_with_ids(func, &wide);
+        let alt = super::reg_alloc::allocate(func, target, fixed);
+        let any_spilled = copy_ids
+            .iter()
+            .any(|&c| matches!(alt.places[c as usize], Place::Spill(_)));
+        let alt_traffic = super::split_ranges::spill_traffic(func, &alt);
+        let cost = placement_cost(func, &alt, target);
+        let profit: u64 = wide.iter().map(|h| h.profit).sum();
+        if !any_spilled && alt_traffic <= base_traffic && cost < base_cost.saturating_add(profit) {
+            return (Some((undo, alt, cost)), tried_call_free);
+        }
+        undo.restore(func);
+        wide.pop();
+    }
+    (None, tried_call_free)
 }
 
 /// Loop-weighted spill traffic plus the prologue's saves and the
@@ -1461,6 +1837,7 @@ fn placement_cost(func: &FunctionSsa, alloc: &Allocation, target: Target) -> u64
 /// allocation carries the lower [`placement_cost`], leaving `func`
 /// matching the returned allocation, and finishes through the
 /// live-range split so both retries share one baseline allocation.
+#[cfg(test)]
 pub(crate) fn allocate_hoisted(
     func: &mut FunctionSsa,
     target: Target,
@@ -1468,43 +1845,95 @@ pub(crate) fn allocate_hoisted(
     data_len: usize,
     objects: &[(i64, i64)],
 ) -> Allocation {
+    allocate_hoisted_with_summaries(
+        func,
+        target,
+        fixed,
+        data_len,
+        objects,
+        &CallSummaries::empty(),
+    )
+}
+
+pub(crate) fn allocate_hoisted_with_summaries(
+    func: &mut FunctionSsa,
+    target: Target,
+    fixed: FixedRegs,
+    data_len: usize,
+    objects: &[(i64, i64)],
+    summaries: &CallSummaries,
+) -> Allocation {
+    if func.has_returns_twice_call || func.blocks.len() < 2 {
+        return super::split_ranges::allocate_split(func, target, fixed);
+    }
+    let cyclic = on_cycles(func);
+    if !cyclic.contains(&true) {
+        return super::split_ranges::allocate_split(func, target, fixed);
+    }
+    let cfg = CfgInfo::build(func, &cyclic);
     let weights = Weights::new();
-    let hoists = plan(func, target, fixed, &weights);
+    let hoists = plan_of(func, target, fixed, false, &cfg.dest, &weights);
     // The loads are planned past the materializations, whose copies are
     // what makes an address invariant.
     let early = if hoists.is_empty() {
-        plan_loads(func, data_len, objects, &weights)
+        plan_loads_with(func, data_len, objects, summaries, &cfg, &weights)
     } else {
         Vec::new()
     };
     if hoists.is_empty() && early.is_empty() {
-        let frame = target.is_aarch64() && !plan_of(func, target, fixed, true, &weights).is_empty();
-        if !frame && plan_pure(func, &weights).is_empty() {
+        let frame_hoists = if target.is_aarch64() {
+            plan_of(func, target, fixed, true, &cfg.dest, &weights)
+        } else {
+            Vec::new()
+        };
+        let pure_hoists = plan_pure_with(func, target, &cfg, &weights);
+        let has_rmw = !cfg.loops.is_empty() && has_rmw_candidate(func);
+        if frame_hoists.is_empty() && pure_hoists.is_empty() && !has_rmw {
             return super::split_ranges::allocate_split(func, target, fixed);
         }
         let base = super::reg_alloc::allocate(func, target, fixed);
-        let picked = hoist_frame_values(func, target, fixed, base, &weights);
-        let picked = hoist_pure(func, target, fixed, picked, &weights);
+        let (picked, frame_changed) = hoist_frame_values(
+            func,
+            target,
+            fixed,
+            base,
+            &cfg,
+            Some(frame_hoists),
+            &weights,
+        );
+        let pre_pure = (!frame_changed).then_some(pure_hoists);
+        let picked = hoist_pure(func, target, fixed, picked, &cfg, pre_pure, &weights);
+        let picked = promote_rmw(func, target, fixed, picked, objects, &cfg, &weights);
         return super::split_ranges::allocate_split_with(func, target, fixed, picked);
     }
     let base = super::reg_alloc::allocate(func, target, fixed);
+    let base_traffic = super::split_ranges::spill_traffic(func, &base);
     let base_cost = placement_cost(func, &base, target);
+    let base_saved = base.gpr_used.len() + base.fp_used.len();
     // A hoisted materialization removes work from the loop
     // unconditionally; the only way it can lose is by taking a register
     // the function had another use for, which shows up as extra traffic
     // or an extra save. The loads it makes invariant are judged with it:
     // a moved load stops one load per iteration, and a reload the longer
     // ranges add costs one.
-    let mat = try_hoist_materials(func, target, fixed, &hoists, base_cost);
+    let (mat, tried_call_free) = try_hoist_materials(
+        func,
+        target,
+        fixed,
+        &hoists,
+        base_cost,
+        base_traffic,
+        base_saved,
+    );
     let loads = if hoists.is_empty() {
         early
     } else {
-        plan_loads(func, data_len, objects, &weights)
+        plan_loads_with(func, data_len, objects, summaries, &cfg, &weights)
     };
     let both = (!loads.is_empty()).then(|| {
         let now = mat.as_ref().map_or(&base, |(_, alt, _)| alt);
         let held = super::split_ranges::spill_traffic_by_block(func, now);
-        hoist_loads(func, target, fixed, loads, &held, base_cost)
+        hoist_loads(func, target, fixed, loads, &held, base_cost, &cfg.loops)
     });
     let both = both.flatten();
     let picked = match (mat, both) {
@@ -1515,13 +1944,1128 @@ pub(crate) fn allocate_hoisted(
             }
             match mat {
                 Some((_, alt, _)) => alt,
-                None => call_free_only(func, target, fixed, &hoists, base_cost).unwrap_or(base),
+                None if !tried_call_free => {
+                    call_free_only(func, target, fixed, &hoists, base_cost).unwrap_or(base)
+                }
+                None => base,
             }
         }
     };
-    let picked = hoist_frame_values(func, target, fixed, picked, &weights);
-    let picked = hoist_pure(func, target, fixed, picked, &weights);
+    let (picked, _) = hoist_frame_values(func, target, fixed, picked, &cfg, None, &weights);
+    let picked = hoist_pure(func, target, fixed, picked, &cfg, None, &weights);
+    let picked = promote_rmw(func, target, fixed, picked, objects, &cfg, &weights);
     super::split_ranges::allocate_split_with(func, target, fixed, picked)
+}
+
+/// Fast check: could `func` have any loop-invariant RMW worth inspecting?
+fn has_rmw_candidate(func: &FunctionSsa) -> bool {
+    if func.has_returns_twice_call
+        || func.has_seh()
+        || func.blocks.len() < 2
+        || !func.computed_goto_targets.is_empty()
+    {
+        return false;
+    }
+    func.insts.iter().any(|i| {
+        matches!(
+            i,
+            Inst::Store {
+                volatile: false,
+                align: 0,
+                ..
+            } | Inst::StoreLocal {
+                volatile: false,
+                ..
+            }
+        )
+    })
+}
+
+/// Canonical invariant memory location promoted across a loop.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum PromoLoc {
+    Ptr {
+        addr: ValueId,
+        disp: i32,
+        pc_rel: bool,
+    },
+    Local {
+        off: i64,
+        disp: i32,
+    },
+}
+
+/// One invariant scalar location promoted in a natural loop (either RMW with
+/// writeback, or read-only when a guarded preheader enables hoisting through a
+/// pointer parameter that `plan_loads` could not speculate).
+#[derive(Clone)]
+struct RmwCandidate {
+    loc: PromoLoc,
+    load_kind: LoadKind,
+    store_kind: StoreKind,
+    is_f32: bool,
+    has_store: bool,
+    /// Ordered `(inst_id, is_store)` accesses to `loc` inside `u_blk`.
+    accesses: Vec<(ValueId, bool)>,
+    profit: u64,
+}
+
+/// All promotable invariant locations for one natural loop.
+#[derive(Clone)]
+struct RmwLoopPlan {
+    header: BlockId,
+    pre_pred: BlockId,
+    latch: BlockId,
+    u_blk: BlockId,
+    exits: Vec<(BlockId, BlockId)>,
+    /// For top-tested loops whose sole exit leaves `header`, `(body_entry, exit_blk)`
+    /// describes the header test to peel into `pre_pred` so `b_pre` and `b_wb`
+    /// only execute when the loop runs at least one iteration.
+    rotate_top: Option<(BlockId, BlockId)>,
+    candidates: Vec<RmwCandidate>,
+}
+
+fn promo_access(func: &FunctionSsa, v: ValueId) -> Option<(PromoLoc, bool, LoadKind, StoreKind)> {
+    match func.insts[v as usize] {
+        Inst::Load {
+            addr,
+            disp,
+            kind,
+            volatile: false,
+            align: 0,
+            pc_rel,
+        } => {
+            let sk = match kind {
+                LoadKind::I64 => StoreKind::I64,
+                LoadKind::F64 => StoreKind::F64,
+                LoadKind::F32 if func.is_f32(v) => StoreKind::F32,
+                LoadKind::I32 | LoadKind::U32 => StoreKind::I32,
+                _ => return None,
+            };
+            Some((PromoLoc::Ptr { addr, disp, pc_rel }, false, kind, sk))
+        }
+        Inst::Store {
+            addr,
+            disp,
+            kind,
+            volatile: false,
+            align: 0,
+            pc_rel,
+            ..
+        } => {
+            let lk = match kind {
+                StoreKind::I64 => LoadKind::I64,
+                StoreKind::F64 => LoadKind::F64,
+                StoreKind::F32 => LoadKind::F32,
+                StoreKind::I32 => LoadKind::I32,
+                _ => return None,
+            };
+            Some((PromoLoc::Ptr { addr, disp, pc_rel }, true, lk, kind))
+        }
+        Inst::LoadLocal {
+            off,
+            disp,
+            kind,
+            volatile: false,
+        } => {
+            let sk = match kind {
+                LoadKind::I64 => StoreKind::I64,
+                LoadKind::F64 => StoreKind::F64,
+                LoadKind::F32 if func.is_f32(v) => StoreKind::F32,
+                LoadKind::I32 | LoadKind::U32 => StoreKind::I32,
+                _ => return None,
+            };
+            Some((PromoLoc::Local { off, disp }, false, kind, sk))
+        }
+        Inst::StoreLocal {
+            off,
+            disp,
+            kind,
+            volatile: false,
+            ..
+        } => {
+            let lk = match kind {
+                StoreKind::I64 => LoadKind::I64,
+                StoreKind::F64 => LoadKind::F64,
+                StoreKind::F32 => LoadKind::F32,
+                StoreKind::I32 => LoadKind::I32,
+                _ => return None,
+            };
+            Some((PromoLoc::Local { off, disp }, true, lk, kind))
+        }
+        _ => None,
+    }
+}
+
+/// Whether `val` is already bit-exact for `load_kind` when forwarded across
+/// loop iterations without a round-trip through memory.
+fn value_matches_kind(func: &FunctionSsa, val: ValueId, kind: LoadKind) -> bool {
+    match kind {
+        LoadKind::I64 | LoadKind::F64 => true,
+        LoadKind::F32 => func.is_f32(val),
+        LoadKind::I32 => matches!(
+            func.insts.get(val as usize),
+            Some(Inst::Extend {
+                kind: LoadKind::I32,
+                ..
+            }) | Some(Inst::Load {
+                kind: LoadKind::I32,
+                ..
+            }) | Some(Inst::LoadLocal {
+                kind: LoadKind::I32,
+                ..
+            })
+        ),
+        LoadKind::U32 => matches!(
+            func.insts.get(val as usize),
+            Some(Inst::BinopI {
+                op: BinOp::And,
+                rhs_imm: 0xffff_ffff,
+                ..
+            }) | Some(Inst::Load {
+                kind: LoadKind::U32,
+                ..
+            }) | Some(Inst::LoadLocal {
+                kind: LoadKind::U32,
+                ..
+            })
+        ),
+        _ => false,
+    }
+}
+
+/// Find single-entry natural loops with alias-proven loop-invariant RMW
+/// scalars, ordered innermost-first.
+fn plan_rmw(
+    func: &FunctionSsa,
+    target: Target,
+    fixed: FixedRegs,
+    objects: &[(i64, i64)],
+    cfg: Option<&CfgInfo>,
+    weights: &Weights,
+    skip_headers: &alloc::collections::BTreeSet<BlockId>,
+) -> Vec<RmwLoopPlan> {
+    if !has_rmw_candidate(func) || func.insts.iter().any(|i| matches!(i, Inst::BlockAddr(_))) {
+        return Vec::new();
+    }
+    let owned_cfg;
+    let cfg = match cfg {
+        Some(c) => c,
+        None => {
+            let cyclic = on_cycles(func);
+            if !cyclic.contains(&true) {
+                return Vec::new();
+            }
+            owned_cfg = CfgInfo::build(func, &cyclic);
+            &owned_cfg
+        }
+    };
+    let graph = &cfg.graph;
+    let idom = &cfg.idom;
+    let preds = &cfg.preds;
+    let loops = &cfg.loops;
+    if loops.is_empty() {
+        return Vec::new();
+    }
+    let bof = block_of(func);
+    let nests = &cfg.nests;
+    let w = weights_of(func, weights);
+    let mut alias = Alias::new(func, objects);
+    let cap = register_share(target, fixed).min(6);
+
+    let mut order: Vec<usize> = (0..loops.len()).collect();
+    order.sort_by_key(|&i| (core::cmp::Reverse(nests[loops[i].header as usize].len()), i));
+
+    let simple_branch = |t: &Terminator| match *t {
+        Terminator::Jmp(_) => true,
+        Terminator::Bz {
+            target,
+            fall_through,
+            ..
+        }
+        | Terminator::Bnz {
+            target,
+            fall_through,
+            ..
+        } => target != fall_through,
+        _ => false,
+    };
+
+    let mut plans = Vec::new();
+    for li in order {
+        let l = &loops[li];
+        let h = l.header;
+        if h == 0 || skip_headers.contains(&h) {
+            continue;
+        }
+        let mut ext_preds = Vec::new();
+        let mut back_preds = Vec::new();
+        for &p in &preds[h as usize] {
+            if l.contains(p) {
+                back_preds.push(p);
+            } else {
+                ext_preds.push(p);
+            }
+        }
+        if ext_preds.len() != 1 || back_preds.len() != 1 {
+            continue;
+        }
+        let pre_pred = ext_preds[0];
+        let latch = back_preds[0];
+        if !simple_branch(&func.blocks[pre_pred as usize].terminator) {
+            continue;
+        }
+
+        // Collect exits and verify every block in the loop has only simple
+        // CFG edges and bounded memory effects.
+        let mut exits: Vec<(BlockId, BlockId)> = Vec::new();
+        let mut ok = true;
+        let mut all_accesses: Vec<(BlockId, ValueId, Access)> = Vec::new();
+        for &b in &l.body {
+            if !simple_branch(&func.blocks[b as usize].terminator) {
+                ok = false;
+                break;
+            }
+            for &s in graph.of(b) {
+                if !l.contains(s) {
+                    exits.push((b, s));
+                }
+            }
+            for v in func.blocks[b as usize].inst_range.clone() {
+                if matches!(
+                    func.insts[v as usize],
+                    Inst::Call { .. }
+                        | Inst::CallExt { .. }
+                        | Inst::CallIndirect { .. }
+                        | Inst::Load { volatile: true, .. }
+                        | Inst::LoadLocal { volatile: true, .. }
+                        | Inst::SegLoad { .. }
+                        | Inst::SegStore { .. }
+                ) {
+                    ok = false;
+                    break;
+                }
+                match alias.effect(func, v, b) {
+                    Effect::Call(..) | Effect::Unknown => {
+                        ok = false;
+                        break;
+                    }
+                    Effect::None | Effect::Write(_) => {}
+                }
+                if let Some(acc) = alias.access(func, v, b) {
+                    all_accesses.push((b, v, acc));
+                }
+            }
+            if !ok {
+                break;
+            }
+        }
+        if !ok || exits.is_empty() || all_accesses.len() > MAX_LOOP_WRITES * 2 {
+            continue;
+        }
+
+        // Check whether a top-tested header (`pre_pred -> header -> (exit | body)`)
+        // can be rotated so the entry guard peels into `pre_pred`.
+        let rotate_top = if exits.len() == 1
+            && exits[0].0 == h
+            && matches!(
+                func.blocks[pre_pred as usize].terminator,
+                Terminator::Jmp(t) if t == h
+            )
+            && !matches!(func.blocks[h as usize].terminator, Terminator::Jmp(_))
+        {
+            let exit_blk = exits[0].1;
+            let body_entry = graph
+                .of(h)
+                .iter()
+                .copied()
+                .find(|&s| s != exit_blk && l.contains(s));
+            body_entry.and_then(|be| {
+                can_rotate_top_header(func, l, h, pre_pred, latch, be, exit_blk, preds)
+                    .then_some((be, exit_blk))
+            })
+        } else {
+            None
+        };
+
+        // Group candidate accesses by canonical invariant location.
+        type PromoAccessEntry = (BlockId, ValueId, bool, LoadKind, StoreKind);
+        let mut groups: alloc::collections::BTreeMap<PromoLoc, Vec<PromoAccessEntry>> =
+            alloc::collections::BTreeMap::new();
+        for &(b, v, _) in &all_accesses {
+            let Some((loc, is_store, lk, sk)) = promo_access(func, v) else {
+                continue;
+            };
+            if let PromoLoc::Ptr { addr, .. } = loc {
+                let ab = bof[addr as usize];
+                if ab == NO_BLOCK || l.contains(ab) || !dominates(idom, ab, h) {
+                    continue;
+                }
+            }
+            groups
+                .entry(loc)
+                .or_default()
+                .push((b, v, is_store, lk, sk));
+        }
+
+        let mut cands: Vec<RmwCandidate> = Vec::new();
+        let mut chosen_u_blk: Option<BlockId> = None;
+        for (loc, mut list) in groups {
+            let has_store = list.iter().any(|e| e.2);
+            let has_load = list.iter().any(|e| !e.2);
+            if !has_load {
+                continue;
+            }
+            let u_blk = list[0].0;
+            if list.iter().any(|e| e.0 != u_blk) {
+                continue;
+            }
+            if nests[u_blk as usize].len() != nests[h as usize].len() {
+                continue;
+            }
+            let exec_ok = if let Some((be, _)) = rotate_top {
+                u_blk != h && dominates(idom, be, u_blk) && dominates(idom, u_blk, latch)
+            } else {
+                dominates(idom, u_blk, latch)
+                    && exits.iter().all(|&(x, _)| dominates(idom, u_blk, x))
+            };
+            if !exec_ok {
+                continue;
+            }
+            // Consistent load & store kinds across all accesses of `loc`.
+            let load_kind = list.iter().find(|e| !e.2).unwrap().3;
+            let store_kind = list.iter().find(|e| e.2).map_or(list[0].4, |e| e.4);
+            let kinds_ok = list.iter().all(|&(_, v, is_store, lk, sk)| {
+                if is_store {
+                    let val = match func.insts[v as usize] {
+                        Inst::Store { value, .. } | Inst::StoreLocal { value, .. } => value,
+                        _ => return false,
+                    };
+                    sk == store_kind && value_matches_kind(func, val, load_kind)
+                } else {
+                    lk == load_kind && sk == store_kind
+                }
+            });
+            if !kinds_ok {
+                continue;
+            }
+            // Every other memory access in the loop must be proven disjoint
+            // (for read-only candidates, only other writes matter).
+            let anchor = list[0].1;
+            let Some(cand_acc) = alias.access(func, anchor, u_blk) else {
+                continue;
+            };
+            let my_ids: alloc::collections::BTreeSet<ValueId> = list.iter().map(|e| e.1).collect();
+            let disjoint = all_accesses.iter().all(|(ob, ov, oacc)| {
+                if my_ids.contains(ov) {
+                    return true;
+                }
+                if !has_store && matches!(alias.effect(func, *ov, *ob), Effect::None) {
+                    return true;
+                }
+                alias.disjoint(func, &cand_acc.clone().at(*ob), oacc)
+            });
+            if !disjoint {
+                continue;
+            }
+            list.sort_by_key(|e| e.1);
+            let wb_weight: u64 = if has_store {
+                exits
+                    .iter()
+                    .map(|&(_, e)| w[e as usize].min(w[pre_pred as usize]))
+                    .sum()
+            } else {
+                0
+            };
+            let saved = w[u_blk as usize].saturating_mul(list.len() as u64);
+            let overhead = w[pre_pred as usize].saturating_add(wb_weight);
+            if saved <= overhead {
+                continue;
+            }
+            if let Some(prev_u) = chosen_u_blk
+                && prev_u != u_blk
+            {
+                continue;
+            }
+            chosen_u_blk = Some(u_blk);
+            cands.push(RmwCandidate {
+                loc,
+                load_kind,
+                store_kind,
+                is_f32: load_kind == LoadKind::F32,
+                has_store,
+                accesses: list.into_iter().map(|e| (e.1, e.2)).collect(),
+                profit: saved - overhead,
+            });
+        }
+        // Only run when at least one RMW (or guarded pointer load) qualifies.
+        if cands.is_empty() || !cands.iter().any(|c| c.has_store) {
+            continue;
+        }
+        cands.sort_by(|a, b| {
+            b.has_store
+                .cmp(&a.has_store)
+                .then(b.profit.cmp(&a.profit))
+                .then(a.loc.cmp(&b.loc))
+        });
+        cands.truncate(cap);
+        plans.push(RmwLoopPlan {
+            header: h,
+            pre_pred,
+            latch,
+            u_blk: chosen_u_blk.unwrap(),
+            exits,
+            rotate_top,
+            candidates: cands,
+        });
+    }
+    plans
+}
+
+/// Whether top-tested header `h` has a pure loop test that can be peeled into
+/// `pre_pred` without affecting values live outside the loop. Rotated, `h`
+/// runs after the body, so no other block may read a value `h` computes and
+/// no phi of `h` may take its back value from `h`.
+#[allow(clippy::too_many_arguments)]
+fn can_rotate_top_header(
+    func: &FunctionSsa,
+    l: &crate::c5::codegen::passes::layout::NaturalLoop,
+    h: BlockId,
+    pre_pred: BlockId,
+    latch: BlockId,
+    body_entry: BlockId,
+    exit_blk: BlockId,
+    preds: &Preds,
+) -> bool {
+    if preds[body_entry as usize].len() != 1 || body_entry == h {
+        return false;
+    }
+    // Keep exit phis untouched.
+    for v in func.blocks[exit_blk as usize].inst_range.clone() {
+        if let Inst::Phi { incoming, .. } = &func.insts[v as usize]
+            && incoming.iter().any(|&(p, _)| p == h)
+        {
+            return false;
+        }
+    }
+    let h_range = func.blocks[h as usize].inst_range.clone();
+    let mut h_phis: alloc::collections::BTreeSet<ValueId> = alloc::collections::BTreeSet::new();
+    for v in h_range.clone() {
+        match &func.insts[v as usize] {
+            Inst::Phi { incoming, .. } => {
+                if incoming.len() != 2
+                    || !incoming.iter().any(|&(p, _)| p == pre_pred)
+                    || !incoming.iter().any(|&(p, _)| p == latch)
+                {
+                    return false;
+                }
+                h_phis.insert(v);
+            }
+            Inst::Imm(_) | Inst::Undef | Inst::Extend { .. } | Inst::Neg(_) | Inst::Copy { .. } => {
+            }
+            Inst::Binop { op, .. } | Inst::BinopI { op, .. }
+                if !matches!(op, BinOp::Div | BinOp::Mod | BinOp::Divu | BinOp::Modu)
+                    && (!func.fenv_access || !crate::c5::ir::is_fp_arith_op(*op)) => {}
+            _ => return false,
+        }
+    }
+    for &p in &h_phis {
+        if let Inst::Phi { incoming, .. } = &func.insts[p as usize]
+            && let Some(&(_, back_v)) = incoming.iter().find(|&&(pr, _)| pr == latch)
+            && h_range.contains(&back_v)
+        {
+            return false;
+        }
+    }
+    // A loop block other than `h` reads `h`'s phis, which move to
+    // `body_entry`, and nothing else of `h`; a block outside the loop reads
+    // nothing of `h`.
+    for (b, blk) in func.blocks.iter().enumerate() {
+        if b as BlockId == h {
+            continue;
+        }
+        let inside = l.contains(b as BlockId);
+        let mut bad_read = false;
+        let mut check = |o: ValueId| {
+            bad_read |= h_range.contains(&o) && !(inside && h_phis.contains(&o));
+        };
+        for v in blk.inst_range.clone() {
+            func.insts[v as usize].for_each_operand(&mut check);
+        }
+        blk.terminator.for_each_operand(&mut check);
+        if bad_read {
+            return false;
+        }
+    }
+    true
+}
+
+fn retarget_edge(term: &mut Terminator, from: BlockId, to: BlockId) {
+    match term {
+        Terminator::Jmp(t) if *t == from => *t = to,
+        Terminator::Bz {
+            target,
+            fall_through,
+            ..
+        }
+        | Terminator::Bnz {
+            target,
+            fall_through,
+            ..
+        } => {
+            if *target == from {
+                *target = to;
+            }
+            if *fall_through == from {
+                *fall_through = to;
+            }
+        }
+        _ => {}
+    }
+}
+
+fn retarget_phi_pred(func: &mut FunctionSsa, blk: BlockId, old_pred: BlockId, new_pred: BlockId) {
+    let range = func.blocks[blk as usize].inst_range.clone();
+    for v in range {
+        if let Inst::Phi { incoming, .. } = &mut func.insts[v as usize] {
+            for (p, _) in incoming.iter_mut() {
+                if *p == old_pred {
+                    *p = new_pred;
+                }
+            }
+        }
+    }
+}
+
+/// Apply one loop's RMW promotions, returning `(phi_ids, total_profit)`.
+fn apply_rmw_loop(func: &mut FunctionSsa, plan: &RmwLoopPlan) -> (Vec<ValueId>, u64) {
+    let old_n = func.blocks.len();
+    let mut id_map: Vec<ValueId> = (0..func.insts.len() as ValueId).collect();
+    let apply_remap = |id_map: &mut [ValueId], remap: &[ValueId]| {
+        for slot in id_map.iter_mut() {
+            if *slot != NO_VALUE {
+                *slot = remap[*slot as usize];
+            }
+        }
+    };
+
+    // 1. Preheader & exit blocks (plus top-test rotation when `rotate_top` is set).
+    let (rot_header, rot_latch, pre_blk, new_pre, wb_targets, new_wbs) =
+        if let Some((body_entry, exit_blk)) = plan.rotate_top {
+            let h = plan.header;
+            let b_pre = func.blocks.len() as BlockId;
+            let end = func.insts.len() as u32;
+            func.push_block_in_scope_of(
+                Block {
+                    start_pc: 0,
+                    inst_range: end..end,
+                    terminator: Terminator::Jmp(body_entry),
+                    term_src: Default::default(),
+                },
+                plan.pre_pred,
+            );
+            let b_wb = func.blocks.len() as BlockId;
+            func.push_block_in_scope_of(
+                Block {
+                    start_pc: 0,
+                    inst_range: end..end,
+                    terminator: Terminator::Jmp(exit_blk),
+                    term_src: Default::default(),
+                },
+                h,
+            );
+
+            // Collect `h`'s phis and non-phi test instructions.
+            let h_range = func.blocks[h as usize].inst_range.clone();
+            let mut h_phis: Vec<(ValueId, ValueId, ValueId, LoadKind, bool)> = Vec::new();
+            let mut h_non_phis: Vec<ValueId> = Vec::new();
+            for v in h_range.clone() {
+                if let Inst::Phi { incoming, kind } = &func.insts[v as usize] {
+                    let init_v = incoming
+                        .iter()
+                        .find(|&&(p, _)| p == plan.pre_pred)
+                        .unwrap()
+                        .1;
+                    let back_v = incoming.iter().find(|&&(p, _)| p == plan.latch).unwrap().1;
+                    h_phis.push((v, init_v, back_v, *kind, func.is_f32(v)));
+                } else {
+                    h_non_phis.push(v);
+                }
+            }
+
+            // Clone `h`'s non-phi test into `pre_pred`, substituting each `h` phi
+            // with its `pre_pred` incoming value.
+            let mut sub_pre: HashMap<ValueId, ValueId> =
+                h_phis.iter().map(|&(p, init_v, ..)| (p, init_v)).collect();
+            let pre_pred_at = {
+                let r = &func.blocks[plan.pre_pred as usize].inst_range;
+                if r.is_empty() {
+                    At::Empty(plan.pre_pred)
+                } else {
+                    At::After(r.end - 1)
+                }
+            };
+            let n_before = func.insts.len() as ValueId;
+            let mut guard_ins: Vec<Insertion> = Vec::with_capacity(h_non_phis.len());
+            for &v in &h_non_phis {
+                let mut inst = func.insts[v as usize].clone();
+                inst.for_each_operand_mut(|o| {
+                    if let Some(&r) = sub_pre.get(o) {
+                        *o = r;
+                    }
+                });
+                let new_prov = n_before + guard_ins.len() as ValueId;
+                sub_pre.insert(v, new_prov);
+                guard_ins.push(Insertion {
+                    at: pre_pred_at,
+                    inst,
+                    is_f32: func.is_f32(v),
+                    copy_of: Some(v),
+                });
+            }
+            let orig_h_term = func.blocks[h as usize].terminator;
+            let rw_guard = super::tape::insert(func, &guard_ins);
+            apply_remap(&mut id_map, &rw_guard.remap);
+            let mut guard_term = orig_h_term;
+            // Remap guard terminator condition to the cloned instruction in `pre_pred`.
+            let resolve_guard = |old_v: ValueId| -> ValueId {
+                if let Some(&mapped) = sub_pre.get(&old_v) {
+                    if mapped >= n_before {
+                        rw_guard.ids[(mapped - n_before) as usize]
+                    } else {
+                        rw_guard.remap[mapped as usize]
+                    }
+                } else {
+                    rw_guard.remap[old_v as usize]
+                }
+            };
+            match &mut guard_term {
+                Terminator::Bz {
+                    cond,
+                    target,
+                    fall_through,
+                }
+                | Terminator::Bnz {
+                    cond,
+                    target,
+                    fall_through,
+                } => {
+                    *cond = resolve_guard(*cond);
+                    if *target == body_entry {
+                        *target = b_pre;
+                    }
+                    if *fall_through == body_entry {
+                        *fall_through = b_pre;
+                    }
+                }
+                _ => unreachable!(),
+            }
+            func.blocks[plan.pre_pred as usize].terminator = guard_term;
+            retarget_edge(&mut func.blocks[h as usize].terminator, exit_blk, b_wb);
+
+            // Move `h`'s phis into `body_entry` as `Phi [b_pre: init, h: back]`,
+            // redirect `h`'s own test to `back`, and retire the old phis in `h`.
+            let be_at = {
+                let r = &func.blocks[body_entry as usize].inst_range;
+                if r.is_empty() {
+                    At::Empty(body_entry)
+                } else {
+                    At::Before(r.start)
+                }
+            };
+            let move_ins: Vec<Insertion> = h_phis
+                .iter()
+                .map(|&(_, init_v, back_v, kind, is_f32)| Insertion {
+                    at: be_at,
+                    inst: Inst::Phi {
+                        incoming: alloc::vec![
+                            (b_pre, id_map[init_v as usize]),
+                            (h, id_map[back_v as usize]),
+                        ],
+                        kind,
+                    },
+                    is_f32,
+                    copy_of: None,
+                })
+                .collect();
+            let rw_move = super::tape::insert(func, &move_ins);
+            apply_remap(&mut id_map, &rw_move.remap);
+
+            // Inside `h`, old phis resolve to `back_v`; elsewhere they resolve to `new_be_phi`.
+            let h_now = func.blocks[h as usize].inst_range.clone();
+            let mut h_sub: HashMap<ValueId, ValueId> = HashMap::new();
+            let mut body_redirect = vec![NO_VALUE; func.insts.len()];
+            for (k, &(old_p, _, back_v, ..)) in h_phis.iter().enumerate() {
+                let cur_p = id_map[old_p as usize];
+                let cur_back = id_map[back_v as usize];
+                h_sub.insert(cur_p, cur_back);
+                body_redirect[cur_p as usize] = rw_move.ids[k];
+            }
+            for v in h_now.clone() {
+                func.insts[v as usize].for_each_operand_mut(|o| {
+                    if let Some(&b) = h_sub.get(o) {
+                        *o = b;
+                    }
+                });
+            }
+            func.blocks[h as usize]
+                .terminator
+                .for_each_operand_mut(|o| {
+                    if let Some(&b) = h_sub.get(o) {
+                        *o = b;
+                    }
+                });
+            redirect_uses(func, &body_redirect);
+            for &(old_p, ..) in &h_phis {
+                func.insts[id_map[old_p as usize] as usize] = Inst::Undef;
+            }
+
+            (
+                body_entry,
+                h,
+                b_pre,
+                Some((body_entry, b_pre)),
+                alloc::vec![b_wb],
+                alloc::vec![(h, b_wb)],
+            )
+        } else {
+            let graph = SuccGraph::current(func);
+            let preds = graph.preds();
+            let (pre_blk, new_pre) = if matches!(
+                func.blocks[plan.pre_pred as usize].terminator,
+                Terminator::Jmp(t) if t == plan.header
+            ) {
+                (plan.pre_pred, None)
+            } else {
+                let b_pre = func.blocks.len() as BlockId;
+                let end = func.insts.len() as u32;
+                func.push_block_in_scope_of(
+                    Block {
+                        start_pc: 0,
+                        inst_range: end..end,
+                        terminator: Terminator::Jmp(plan.header),
+                        term_src: Default::default(),
+                    },
+                    plan.pre_pred,
+                );
+                retarget_edge(
+                    &mut func.blocks[plan.pre_pred as usize].terminator,
+                    plan.header,
+                    b_pre,
+                );
+                retarget_phi_pred(func, plan.header, plan.pre_pred, b_pre);
+                (b_pre, Some((plan.header, b_pre)))
+            };
+            let mut wb_targets: Vec<BlockId> = Vec::with_capacity(plan.exits.len());
+            let mut new_wbs: Vec<(BlockId, BlockId)> = Vec::new();
+            for &(x, e) in &plan.exits {
+                if preds[e as usize].len() == 1 {
+                    wb_targets.push(e);
+                } else {
+                    let b_wb = func.blocks.len() as BlockId;
+                    let end = func.insts.len() as u32;
+                    func.push_block_in_scope_of(
+                        Block {
+                            start_pc: 0,
+                            inst_range: end..end,
+                            terminator: Terminator::Jmp(e),
+                            term_src: Default::default(),
+                        },
+                        x,
+                    );
+                    retarget_edge(&mut func.blocks[x as usize].terminator, e, b_wb);
+                    retarget_phi_pred(func, e, x, b_wb);
+                    wb_targets.push(b_wb);
+                    new_wbs.push((x, b_wb));
+                }
+            }
+            (
+                plan.header,
+                plan.latch,
+                pre_blk,
+                new_pre,
+                wb_targets,
+                new_wbs,
+            )
+        };
+
+    // 2. Insert initial loads in `pre_blk`.
+    let pre_at = {
+        let r = &func.blocks[pre_blk as usize].inst_range;
+        if r.is_empty() {
+            At::Empty(pre_blk)
+        } else {
+            At::After(r.end - 1)
+        }
+    };
+    let pre_ins: Vec<Insertion> = plan
+        .candidates
+        .iter()
+        .map(|c| {
+            let needs_init = !c.accesses[0].1;
+            let inst = if !needs_init {
+                Inst::Imm(0)
+            } else {
+                match c.loc {
+                    PromoLoc::Ptr { addr, disp, pc_rel } => Inst::Load {
+                        addr: id_map[addr as usize],
+                        disp,
+                        kind: c.load_kind,
+                        volatile: false,
+                        align: 0,
+                        pc_rel,
+                    },
+                    PromoLoc::Local { off, disp } => Inst::LoadLocal {
+                        off,
+                        disp,
+                        kind: c.load_kind,
+                        volatile: false,
+                    },
+                }
+            };
+            Insertion {
+                at: pre_at,
+                inst,
+                is_f32: c.is_f32,
+                copy_of: None,
+            }
+        })
+        .collect();
+    let rw_pre = super::tape::insert(func, &pre_ins);
+    apply_remap(&mut id_map, &rw_pre.remap);
+
+    // 3. Insert header `Phi`s at the top of `rot_header` for RMW candidates.
+    let phi_at = {
+        let r = &func.blocks[rot_header as usize].inst_range;
+        if r.is_empty() {
+            At::Empty(rot_header)
+        } else {
+            At::Before(r.start)
+        }
+    };
+    let mut rmw_phi_pos: Vec<Option<usize>> = Vec::with_capacity(plan.candidates.len());
+    let mut phi_ins: Vec<Insertion> = Vec::new();
+    for (k, c) in plan.candidates.iter().enumerate() {
+        if c.has_store {
+            rmw_phi_pos.push(Some(phi_ins.len()));
+            phi_ins.push(Insertion {
+                at: phi_at,
+                inst: Inst::Phi {
+                    incoming: alloc::vec![(pre_blk, rw_pre.ids[k]), (rot_latch, NO_VALUE)],
+                    kind: c.load_kind,
+                },
+                is_f32: c.is_f32,
+                copy_of: None,
+            });
+        } else {
+            rmw_phi_pos.push(None);
+        }
+    }
+    let rw_phi = super::tape::insert(func, &phi_ins);
+    apply_remap(&mut id_map, &rw_phi.remap);
+
+    // 4. Walk `u_blk` accesses in tape order: forward loads to current value,
+    // update current value on stores, and retire the original memory ops.
+    let mut cur: Vec<ValueId> = (0..plan.candidates.len())
+        .map(|k| match rmw_phi_pos[k] {
+            Some(pos) => rw_phi.ids[pos],
+            None => rw_phi.remap[rw_pre.ids[k] as usize],
+        })
+        .collect();
+    let mut access_map: HashMap<ValueId, (usize, bool)> = HashMap::new();
+    for (k, c) in plan.candidates.iter().enumerate() {
+        for &(old_v, is_store) in &c.accesses {
+            access_map.insert(id_map[old_v as usize], (k, is_store));
+        }
+    }
+    let mut redirect = vec![NO_VALUE; func.insts.len()];
+    let mut to_undef: Vec<ValueId> = Vec::new();
+    let u_range = func.blocks[plan.u_blk as usize].inst_range.clone();
+    for v in u_range {
+        let Some(&(k, is_store)) = access_map.get(&v) else {
+            continue;
+        };
+        if !is_store {
+            redirect[v as usize] = cur[k];
+            to_undef.push(v);
+        } else {
+            let mut val = match func.insts[v as usize] {
+                Inst::Store { value, .. } | Inst::StoreLocal { value, .. } => value,
+                _ => unreachable!(),
+            };
+            while redirect[val as usize] != NO_VALUE {
+                val = redirect[val as usize];
+            }
+            redirect[v as usize] = val;
+            cur[k] = val;
+            to_undef.push(v);
+        }
+    }
+    for (k, pos) in rmw_phi_pos.iter().enumerate() {
+        if let Some(pos) = *pos
+            && let Inst::Phi { incoming, .. } = &mut func.insts[rw_phi.ids[pos] as usize]
+        {
+            incoming[1].1 = cur[k];
+        }
+    }
+    redirect_uses(func, &redirect);
+    for v in to_undef {
+        func.insts[v as usize] = Inst::Undef;
+    }
+
+    // 5. Emit writeback stores on every exit edge for RMW candidates.
+    let mut wb_ins: Vec<Insertion> = Vec::new();
+    for &wb in &wb_targets {
+        let r = func.blocks[wb as usize].inst_range.clone();
+        let at = if r.is_empty() {
+            At::Empty(wb)
+        } else {
+            match r
+                .clone()
+                .find(|&v| !matches!(func.insts[v as usize], Inst::Phi { .. }))
+            {
+                Some(first) => At::Before(first),
+                None => At::After(r.end - 1),
+            }
+        };
+        for (k, c) in plan.candidates.iter().enumerate() {
+            if !c.has_store {
+                continue;
+            }
+            let inst = match c.loc {
+                PromoLoc::Ptr { addr, disp, pc_rel } => Inst::Store {
+                    addr: id_map[addr as usize],
+                    disp,
+                    value: cur[k],
+                    kind: c.store_kind,
+                    volatile: false,
+                    align: 0,
+                    pc_rel,
+                },
+                PromoLoc::Local { off, disp } => Inst::StoreLocal {
+                    off,
+                    disp,
+                    value: cur[k],
+                    kind: c.store_kind,
+                    volatile: false,
+                    nsw: false,
+                },
+            };
+            wb_ins.push(Insertion {
+                at,
+                inst,
+                is_f32: c.is_f32,
+                copy_of: None,
+            });
+        }
+    }
+    wb_ins.sort_by_key(|i| i.at.order(&func.blocks));
+    let rw_wb = super::tape::insert(func, &wb_ins);
+    let tracked_vals: Vec<ValueId> = (0..plan.candidates.len())
+        .map(|k| {
+            let v = match rmw_phi_pos[k] {
+                Some(pos) => rw_phi.ids[pos],
+                None => rw_phi.remap[rw_pre.ids[k] as usize],
+            };
+            rw_wb.remap[v as usize]
+        })
+        .collect();
+
+    // 6. Splice newly created edge blocks next to `rot_header` / exit blocks so
+    // fallthrough chains stay branch-free.
+    if new_pre.is_some() || !new_wbs.is_empty() {
+        let mut order: Vec<BlockId> = Vec::with_capacity(func.blocks.len());
+        for b in 0..old_n as BlockId {
+            if let Some((h, b_pre)) = new_pre
+                && b == h
+            {
+                order.push(b_pre);
+            }
+            order.push(b);
+            for &(x, b_wb) in &new_wbs {
+                if b == x {
+                    order.push(b_wb);
+                }
+            }
+        }
+        debug_assert_eq!(order.len(), func.blocks.len());
+        debug_assert_eq!(order[0], 0);
+        crate::c5::codegen::passes::remap_blocks::permute_blocks(func, &order);
+    }
+
+    let profit: u64 = plan.candidates.iter().map(|c| c.profit).sum();
+    (tracked_vals, profit)
+}
+
+/// Promote alias-proven loop-invariant RMW scalars into header `Phi`s with
+/// guarded preheader loads and exit-edge writebacks, gated on allocation cost.
+fn promote_rmw(
+    func: &mut FunctionSsa,
+    target: Target,
+    fixed: FixedRegs,
+    mut alloc: Allocation,
+    objects: &[(i64, i64)],
+    initial_cfg: &CfgInfo,
+    weights: &Weights,
+) -> Allocation {
+    if initial_cfg.loops.is_empty() || !has_rmw_candidate(func) {
+        return alloc;
+    }
+    let mut skip_headers = alloc::collections::BTreeSet::new();
+    // An accepted plan adds blocks, after which neither the caller's CFG
+    // analysis nor its block weights describe the function.
+    let mut rebuilt: Option<Weights> = None;
+    'outer: for _ in 0..8 {
+        let plans = plan_rmw(
+            func,
+            target,
+            fixed,
+            objects,
+            rebuilt.is_none().then_some(initial_cfg),
+            rebuilt.as_ref().unwrap_or(weights),
+            &skip_headers,
+        );
+        if plans.is_empty() {
+            break;
+        }
+        for mut plan in plans {
+            let cur_cost = placement_cost(func, &alloc, target);
+            let mut accepted = false;
+            for _ in 0..3 {
+                if plan.candidates.is_empty() {
+                    break;
+                }
+                let saved = func.clone();
+                let (phi_ids, profit) = apply_rmw_loop(func, &plan);
+                let alt = super::reg_alloc::allocate(func, target, fixed);
+                let spilled: Vec<bool> = phi_ids
+                    .iter()
+                    .map(|&p| matches!(alt.places[p as usize], Place::Spill(_)))
+                    .collect();
+                if !spilled.contains(&true)
+                    && placement_cost(func, &alt, target) < cur_cost.saturating_add(profit)
+                {
+                    alloc = alt;
+                    accepted = true;
+                    rebuilt = Some(Weights::new());
+                    break;
+                }
+                *func = saved;
+                if spilled.contains(&true) && spilled.contains(&false) {
+                    let mut keep = spilled.into_iter();
+                    plan.candidates.retain(|_| !keep.next().unwrap_or(true));
+                } else {
+                    break;
+                }
+            }
+            if accepted {
+                continue 'outer;
+            }
+            skip_headers.insert(plan.header);
+        }
+        break;
+    }
+    alloc
 }
 
 /// On AArch64, the copies [`plan_of`] places for frame addresses and
@@ -1534,17 +3078,25 @@ fn hoist_frame_values(
     target: Target,
     fixed: FixedRegs,
     alloc: Allocation,
+    cfg: &CfgInfo,
+    preplanned: Option<Vec<Hoist>>,
     weights: &Weights,
-) -> Allocation {
+) -> (Allocation, bool) {
     if !target.is_aarch64() {
-        return alloc;
+        return (alloc, false);
     }
-    let hoists = plan_of(func, target, fixed, true, weights);
+    let hoists =
+        preplanned.unwrap_or_else(|| plan_of(func, target, fixed, true, &cfg.dest, weights));
     if hoists.is_empty() {
-        return alloc;
+        return (alloc, false);
     }
+    let traffic = super::split_ranges::spill_traffic(func, &alloc);
     let cost = placement_cost(func, &alloc, target);
-    try_hoist_materials(func, target, fixed, &hoists, cost).map_or(alloc, |(_, alt, _)| alt)
+    let saved = alloc.gpr_used.len() + alloc.fp_used.len();
+    match try_hoist_materials(func, target, fixed, &hoists, cost, traffic, saved).0 {
+        Some((_, alt, _)) => (alt, true),
+        None => (alloc, false),
+    }
 }
 
 /// With the whole plan rejected, the copies for loops without a call: a
@@ -1608,6 +3160,69 @@ mod tests {
             inst_range: range,
             terminator,
         }
+    }
+
+    /// `pre: n0; h: n = phi(n0, back); ...; br c body exit; body: ...; jmp h`
+    /// with `h_insts` after the phi and `body_insts` in the body, which is
+    /// the latch: whether the loop's top test rotates into `pre`.
+    fn rotates(back: ValueId, h_insts: Vec<Inst>, body_insts: Vec<Inst>) -> bool {
+        let h_end = 2 + h_insts.len() as u32;
+        let body_end = h_end + body_insts.len() as u32;
+        let mut insts = vec![
+            Inst::Imm(5),
+            Inst::Phi {
+                incoming: vec![(0, 0), (2, back)],
+                kind: LoadKind::I64,
+            },
+        ];
+        insts.extend(h_insts);
+        insts.extend(body_insts);
+        let func = func_with(
+            insts,
+            vec![
+                block(0..1, Terminator::Jmp(1)),
+                block(
+                    1..h_end,
+                    Terminator::Bnz {
+                        cond: h_end - 1,
+                        target: 2,
+                        fall_through: 3,
+                    },
+                ),
+                block(h_end..body_end, Terminator::Jmp(1)),
+                block(body_end..body_end, Terminator::Return(None)),
+            ],
+        );
+        let idom = dominators(&func);
+        let preds = SuccGraph::current(&func).preds();
+        let loops = crate::c5::codegen::passes::layout::natural_loops(
+            &func,
+            &idom,
+            &preds,
+            &crate::c5::codegen::passes::layout::rpo_numbers(&func),
+        );
+        can_rotate_top_header(&func, &loops[0], 1, 0, 2, 2, 3, &preds)
+    }
+
+    /// A rotated header runs after the body, so its test peels into the
+    /// preheader only when the phi's back value comes from the body and the
+    /// body reads none of the header's other values: `while (n-- > 0)`
+    /// computes the back value `n - 1` in the header itself.
+    #[test]
+    fn a_top_test_rotates_only_when_the_body_computes_what_the_header_reads() {
+        let addi = |lhs, rhs_imm| Inst::BinopI {
+            op: BinOp::Add,
+            lhs,
+            rhs_imm,
+        };
+        let gt0 = |lhs| Inst::BinopI {
+            op: BinOp::Gt,
+            lhs,
+            rhs_imm: 0,
+        };
+        assert!(rotates(3, vec![gt0(1)], vec![addi(1, -1)]));
+        assert!(!rotates(2, vec![addi(1, -1), gt0(1)], vec![]));
+        assert!(!rotates(4, vec![addi(1, 1), gt0(2)], vec![addi(2, -2)]));
     }
 
     fn local(off: i64) -> Inst {
@@ -2282,6 +3897,104 @@ mod tests {
         );
     }
 
+    /// `x * 1.5 + 2.25` over a double loaded in the loop.
+    fn fma_of_two_constants() -> FunctionSsa {
+        loop_func(vec![
+            Inst::LoadLocal {
+                disp: 0,
+                off: 5,
+                kind: LoadKind::F64,
+                volatile: false,
+            },
+            Inst::Imm(1.5f64.to_bits() as i64),
+            Inst::Imm(2.25f64.to_bits() as i64),
+            Inst::Fma {
+                a: BODY,
+                b: BODY + 1,
+                c: BODY + 2,
+                neg_product: false,
+                neg_addend: false,
+            },
+            sink(BODY + 3),
+        ])
+    }
+
+    /// An x86-64 fused multiply-add takes one memory operand, so of two
+    /// constant operands both are held in registers, each a RIP-relative
+    /// load per iteration until they move to the preheader.
+    #[test]
+    fn x86_64_floating_constants_a_reader_holds_move_out_of_the_loop() {
+        let mut f = fma_of_two_constants();
+        super::super::reg_alloc::with_default_registers(|| {
+            allocate_hoisted(&mut f, Target::LinuxX64)
+        });
+        let in_preheader = |k: f64| {
+            (f.blocks[0].inst_range.clone())
+                .any(|v| matches!(f.insts[v as usize], Inst::Imm(b) if b == k.to_bits() as i64))
+        };
+        assert!(in_preheader(1.5) && in_preheader(2.25));
+    }
+
+    /// A constant every reader takes as its memory operand stays: it costs
+    /// no instruction of its own in the loop.
+    #[test]
+    fn an_x86_64_floating_constant_every_reader_folds_stays() {
+        let f = loop_func(vec![
+            Inst::LoadLocal {
+                disp: 0,
+                off: 5,
+                kind: LoadKind::F64,
+                volatile: false,
+            },
+            Inst::Imm(1.5f64.to_bits() as i64),
+            Inst::Binop {
+                op: BinOp::Fmul,
+                lhs: BODY,
+                rhs: BODY + 1,
+            },
+            sink(BODY + 2),
+        ]);
+        super::super::reg_alloc::with_default_registers(|| {
+            assert!(plan(&f, Target::LinuxX64).is_empty());
+            assert_eq!(plan(&fma_of_two_constants(), Target::LinuxX64).len(), 2);
+        });
+    }
+
+    /// Constants held in FP registers count against the FP bank's share,
+    /// so they displace none of the addresses the integer bank keeps.
+    #[test]
+    fn floating_constants_take_the_fp_banks_share() {
+        // The share is the default register file's.
+        super::super::reg_alloc::with_default_registers(|| {
+            let target = Target::LinuxX64;
+            let cap = register_share(target, FixedRegs::NONE);
+            let mut body = fma_of_two_constants().insts[BODY as usize..].to_vec();
+            body.truncate(5);
+            let (mut idx, mut acc) = (BODY + 5, NO_VALUE);
+            for i in 0..cap {
+                body.push(Inst::ImmData(0x100 + i as i64 * 8));
+                body.push(load(idx));
+                let loaded = idx + 1;
+                idx += 2;
+                acc = if acc == NO_VALUE {
+                    loaded
+                } else {
+                    body.push(Inst::Binop {
+                        op: BinOp::Add,
+                        lhs: acc,
+                        rhs: loaded,
+                    });
+                    idx += 1;
+                    idx - 1
+                };
+            }
+            body.push(sink(acc));
+            let hoists = plan(&loop_func(body), target);
+            assert_eq!(hoists.iter().filter(|h| h.fp).count(), 2);
+            assert_eq!(hoists.len(), cap + 2);
+        });
+    }
+
     #[test]
     fn the_placement_gate_leaves_a_consistent_function() {
         let mut f = loop_func(vec![Inst::ImmData(0x38), load(BODY), sink(BODY + 1)]);
@@ -2879,5 +4592,81 @@ mod tests {
                 Inst::BinopI { op: BinOp::Xor, .. }
             )));
         });
+    }
+
+    #[test]
+    fn invariant_mul_add_with_loop_local_imm_hoists() {
+        let mut f = nested_loops(
+            vec![local(2), local(3), local(4)],
+            vec![
+                Inst::Imm(0x68),
+                Inst::MulAdd {
+                    a: 0,
+                    b: 5,
+                    c: 1,
+                    neg_product: false,
+                },
+                sink(6),
+            ],
+        );
+        let hoists = plan_pure(&f, &Weights::default());
+        assert_eq!(hoists.len(), 1);
+        allocate_hoisted(&mut f, Target::LinuxAarch64);
+        let in_pre = (f.blocks[0].inst_range.clone())
+            .any(|v| matches!(f.insts[v as usize], Inst::MulAdd { .. }));
+        assert!(in_pre, "loop-invariant MulAdd should hoist into preheader");
+    }
+
+    #[test]
+    fn invariant_mul_add_with_loop_local_imm_data_hoists() {
+        let mut f = nested_loops(
+            vec![local(2), local(3), local(4)],
+            vec![
+                Inst::ImmData(0x20),
+                Inst::Imm(0x68),
+                Inst::MulAdd {
+                    a: 0,
+                    b: 6,
+                    c: 5,
+                    neg_product: false,
+                },
+                sink(7),
+            ],
+        );
+        f.extern_imm_data_refs.push((5, 42));
+        let hoists = plan_pure(&f, &Weights::default());
+        assert_eq!(hoists.len(), 1);
+        allocate_hoisted(&mut f, Target::LinuxAarch64);
+        let pre_ma = (f.blocks[0].inst_range.clone())
+            .find(|&v| matches!(f.insts[v as usize], Inst::MulAdd { .. }))
+            .expect("MulAdd over loop-local ImmData should hoist into preheader");
+        let Inst::MulAdd { c, .. } = f.insts[pre_ma as usize] else {
+            unreachable!()
+        };
+        assert!(matches!(f.insts[c as usize], Inst::ImmData(0x20)));
+        assert!(f.extern_imm_data_refs.contains(&(c, 42)));
+    }
+
+    #[test]
+    fn x64_imm_cost_charges_exactly_the_movabs_constants() {
+        use crate::c5::codegen::x86_64::encode::{Reg, emit_mov_r_imm64};
+        for k in [
+            1,
+            -1,
+            i64::from(i32::MIN),
+            0x8000_0001,
+            i64::from(u32::MAX),
+            1 << 32,
+            i64::MIN,
+        ] {
+            let mut code = super::super::code_buf::CodeBuf::default();
+            emit_mov_r_imm64(&mut code, Reg::RAX, k);
+            let movabs = code.len() == 10;
+            assert_eq!(
+                imm_cost(Target::LinuxX64, k),
+                if movabs { 2 } else { 1 },
+                "{k:#x}"
+            );
+        }
     }
 }

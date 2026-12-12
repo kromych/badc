@@ -34,13 +34,13 @@ Disassembly of section .text:
                	shrq	$0x8, %rax
                	movq	%rdi, %rcx
                	shrq	$0x10, %rcx
-               	andq	$0xff, %rdi
-               	andq	$0xff, %rax
-               	shlq	$0x8, %rax
-               	orq	%rax, %rdi
-               	andq	$0xff, %rcx
-               	shlq	$0x10, %rcx
-               	orq	%rcx, %rdi
+               	andl	$0xff, %edi
+               	andl	$0xff, %eax
+               	shll	$0x8, %eax
+               	orl	%eax, %edi
+               	andl	$0xff, %ecx
+               	shll	$0x10, %ecx
+               	orl	%ecx, %edi
                	movq	%rdi, %rax
                	retq
 

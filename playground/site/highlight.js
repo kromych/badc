@@ -1,4 +1,5 @@
-// Zero-dependency single-pass syntax highlighters for C, Hare, Modula-2, C3, and Asm.
+// Zero-dependency single-pass syntax highlighters for C, Hare, Modula-2, C3, Zig, Fortran,
+// and Asm.
 // Every highlighter is strictly O(n) and preserves all characters and newlines
 // verbatim so an overlaid <pre> aligns pixel-for-pixel with a <textarea>.
 
@@ -7,6 +8,8 @@ export const LANGUAGES = {
   hare: { label: "Hare", filename: "playground.ha" },
   modula2: { label: "Modula-2", filename: "playground.mod" },
   c3: { label: "C3", filename: "playground.c3" },
+  zig: { label: "Zig", filename: "playground.zig" },
+  fortran: { label: "Fortran", filename: "playground.f90" },
   asm: { label: "Asm", filename: "playground.s" },
 };
 
@@ -20,8 +23,12 @@ export function langForFilename(filename, fallback = "c") {
     return "asm";
   }
   if (lower.endsWith(".ha")) return "hare";
-  if (lower.endsWith(".mod") || lower.endsWith(".def")) return "modula2";
+  if (lower.endsWith(".mod") || lower.endsWith(".def") || lower.endsWith(".m2") || lower.endsWith(".mi")) {
+    return "modula2";
+  }
   if (lower.endsWith(".c3") || lower.endsWith(".c3i")) return "c3";
+  if (lower.endsWith(".zig")) return "zig";
+  if (/\.(?:f90|f95|f03|f08|f|for|f77|ftn)$/.test(lower)) return "fortran";
   return Object.hasOwn(LANGUAGES, fallback) ? fallback : "c";
 }
 
@@ -118,6 +125,50 @@ const C3_TYPES = new Set([
   "float16", "float128", "ichar", "int", "int128", "iptr", "isz", "long",
   "short", "String", "typeid", "uint", "uint128", "ulong", "uptr", "ushort",
   "usz", "void", "WString", "ZString",
+]);
+
+const FORTRAN_KEYWORDS = new Set([
+  "abstract", "allocatable", "allocate", "assign", "associate", "asynchronous",
+  "backspace", "bind", "block", "call", "case", "close", "common", "concurrent",
+  "contains", "contiguous", "continue", "cycle", "data", "deallocate", "default",
+  "dimension", "do", "elemental", "else", "elseif", "elsewhere", "end", "enddo",
+  "endfile", "endif", "entry", "enum", "enumerator", "equivalence", "error",
+  "exit", "external", "flush", "forall", "format", "function", "generic", "go",
+  "goto", "if", "implicit", "import", "in", "include", "inout", "inquire",
+  "intent", "interface", "intrinsic", "is", "kind", "len", "module", "namelist",
+  "none", "nullify", "only", "open", "operator", "optional", "out", "parameter",
+  "pause", "pointer", "print", "private", "procedure", "program", "protected",
+  "public", "pure", "read", "recursive", "result", "return", "rewind", "save",
+  "select", "sequence", "stop", "submodule", "subroutine", "target", "then",
+  "to", "use", "value", "volatile", "where", "while", "write",
+]);
+
+const FORTRAN_TYPES = new Set([
+  "character", "class", "complex", "double", "integer", "logical", "precision",
+  "real", "type", "c_int", "c_long", "c_long_long", "c_int32_t", "c_int64_t",
+  "c_size_t", "c_float", "c_double", "c_bool", "c_char", "c_ptr", "c_funptr",
+  "int8", "int16", "int32", "int64", "real32", "real64",
+]);
+
+const FORTRAN_INTRINSICS = new Set([
+  "abs", "achar", "acos", "adjustl", "adjustr", "aimag", "aint", "all",
+  "allocated", "anint", "any", "asin", "associated", "atan", "atan2", "bit_size",
+  "btest", "ceiling", "char", "cmplx", "command_argument_count", "conjg", "cos",
+  "cosh", "count", "cpu_time", "cshift", "date_and_time", "dble", "digits", "dim",
+  "dot_product", "eoshift", "epsilon", "erf", "erfc", "exp", "exponent", "floor",
+  "fraction", "gamma", "get_command", "get_command_argument",
+  "get_environment_variable", "huge", "hypot", "iachar", "iand", "ibclr", "ibits",
+  "ibset", "ichar", "ieor", "index", "int", "ior", "ishft", "ishftc", "isnan",
+  "lbound", "leadz", "len_trim", "lge", "lgt", "lle", "llt", "log", "log10",
+  "log_gamma", "logical", "matmul", "max", "maxloc", "maxval", "merge", "min",
+  "minloc", "minval", "mod", "modulo", "move_alloc", "mvbits", "nearest",
+  "new_line", "nint", "norm2", "not", "null", "pack", "popcnt", "poppar",
+  "present", "product", "radix", "random_number", "random_seed", "range", "real",
+  "repeat", "reshape", "rrspacing", "scale", "scan", "selected_int_kind",
+  "selected_real_kind", "set_exponent", "shape", "shifta", "shiftl", "shiftr",
+  "sign", "sin", "sinh", "size", "spacing", "spread", "sqrt", "storage_size",
+  "sum", "system_clock", "tan", "tanh", "tiny", "trailz", "transfer", "transpose",
+  "trim", "ubound", "unpack", "verify",
 ]);
 
 function escapeHtml(s) {
@@ -275,6 +326,12 @@ function highlightStringWithEscapes(src, start, end) {
           } else {
             break;
           }
+        }
+      } else if (next === 117 /* u */ && escEnd < end && src.charCodeAt(escEnd) === 123 /* { */) {
+        let j = escEnd + 1;
+        while (j < end && isHexDigit(src.charCodeAt(j))) j++;
+        if (j > escEnd + 1 && j < end && src.charCodeAt(j) === 125 /* } */) {
+          escEnd = j + 1;
         }
       } else if (next === 117 /* u */ || next === 85 /* U */) {
         const want = next === 117 ? 4 : 8;
@@ -1064,6 +1121,314 @@ export function highlightAsm(src) {
   return finalizeHtml(src, out);
 }
 
+const ZIG_KEYWORDS = new Set([
+  "addrspace", "align", "allowzero", "and", "asm", "async", "await", "break",
+  "callconv", "catch", "comptime", "const", "continue", "defer", "else", "enum",
+  "errdefer", "error", "export", "extern", "false", "fn", "for", "if", "inline",
+  "linksection", "noalias", "noinline", "nosuspend", "null", "opaque", "or",
+  "orelse", "packed", "pub", "resume", "return", "struct", "suspend", "switch",
+  "test", "threadlocal", "true", "try", "undefined", "union", "unreachable",
+  "usingnamespace", "var", "volatile", "while",
+]);
+
+const ZIG_TYPES = new Set([
+  "void", "bool", "noreturn", "type", "anytype", "anyerror", "anyopaque", "anyframe",
+  "comptime_int", "comptime_float", "isize", "usize",
+  "c_char", "c_short", "c_ushort", "c_int", "c_uint", "c_long", "c_ulong",
+  "c_longlong", "c_ulonglong", "c_longdouble",
+  "f16", "f32", "f64", "f80", "f128",
+]);
+
+function isZigIntType(word) {
+  if (word.length < 2) return false;
+  const first = word.charCodeAt(0);
+  if (first !== 105 /* i */ && first !== 117 /* u */) return false;
+  if (word.length > 6) return false;
+  if (word.length > 2 && word.charCodeAt(1) === 48 /* 0 */) return false;
+  let bits = 0;
+  for (let k = 1; k < word.length; k++) {
+    const c = word.charCodeAt(k);
+    if (c < 48 || c > 57) return false;
+    bits = bits * 10 + (c - 48);
+  }
+  return bits <= 65535;
+}
+
+export function highlightZig(src) {
+  const n = src.length;
+  let out = "";
+  let i = 0;
+
+  while (i < n) {
+    const ch = src.charCodeAt(i);
+
+    if (ch === 10) {
+      out += "\n";
+      i++;
+      continue;
+    }
+
+    if (ch === 32 || ch === 9 || ch === 13 || ch === 12) {
+      const end = scanSpaces(src, i);
+      out += src.slice(i, end);
+      i = end;
+      continue;
+    }
+
+    // Line / doc comment // ...
+    if (ch === 47 && i + 1 < n && src.charCodeAt(i + 1) === 47) {
+      const end = scanLineComment(src, i, false);
+      out += span("tok-cmt", src.slice(i, end));
+      i = end;
+      continue;
+    }
+
+    // Multiline string literal \\ ...
+    if (ch === 92 && i + 1 < n && src.charCodeAt(i + 1) === 92) {
+      const start = i;
+      while (i < n && src.charCodeAt(i) !== 10) i++;
+      out += span("tok-str", src.slice(start, i));
+      continue;
+    }
+
+    // Builtins (@import, @intCast, @Vector, ...) and @"quoted ident"
+    if (ch === 64 /* @ */ && i + 1 < n) {
+      const next = src.charCodeAt(i + 1);
+      if (isIdentStart(next, false)) {
+        const start = i;
+        i += 2;
+        while (i < n && isIdentPart(src.charCodeAt(i), false)) i++;
+        out += span("tok-pp", src.slice(start, i));
+        continue;
+      }
+      if (next === 34) {
+        const end = scanQuotedEscaped(src, i + 2, 34, false);
+        out += span("tok-str", src.slice(i, end));
+        i = end;
+        continue;
+      }
+    }
+
+    // Strings and char literals
+    if (ch === 34 || ch === 39) {
+      const end = scanQuotedEscaped(src, i + 1, ch, false);
+      out += highlightStringWithEscapes(src, i, end);
+      i = end;
+      continue;
+    }
+
+    // Numbers (0x, 0o, 0b, _ separators, floats)
+    if (isDigit(ch)) {
+      const end = scanCommonNumber(src, i, 95 /* _ */, true);
+      out += span("tok-num", src.slice(i, end));
+      i = end;
+      continue;
+    }
+
+    if (isIdentStart(ch, false)) {
+      const start = i;
+      i++;
+      while (i < n && isIdentPart(src.charCodeAt(i), false)) i++;
+      const word = src.slice(start, i);
+
+      if (ZIG_KEYWORDS.has(word)) {
+        out += span("tok-kw", word);
+      } else if (ZIG_TYPES.has(word) || isZigIntType(word)) {
+        out += span("tok-type", word);
+      } else if (isFollowedByParen(src, i)) {
+        out += span("tok-fn", word);
+      } else if (isAllCaps(word)) {
+        out += span("tok-macro", word);
+      } else if (isPascalType(word)) {
+        out += span("tok-type", word);
+      } else {
+        out += escapeHtml(word);
+      }
+      continue;
+    }
+
+    if (ch === 46 && i + 1 < n && src.charCodeAt(i + 1) === 46) {
+      const start = i;
+      while (i < n && src.charCodeAt(i) === 46) i++;
+      out += span("tok-op", src.slice(start, i));
+      continue;
+    }
+
+    if ("+-*/%&|^~!=<>?:".includes(src[i])) {
+      const start = i;
+      i++;
+      while (i < n && "+-*/%&|^~!=<>?:".includes(src[i])) {
+        if (src.charCodeAt(i) === 47 && i + 1 < n && src.charCodeAt(i + 1) === 47) break;
+        i++;
+      }
+      out += span("tok-op", src.slice(start, i));
+      continue;
+    }
+
+    out += escapeHtml(src[i]);
+    i++;
+  }
+
+  return finalizeHtml(src, out);
+}
+
+export function highlightFortran(src) {
+  const n = src.length;
+  let out = "";
+  let i = 0;
+  let atLineStart = true;
+
+  while (i < n) {
+    const ch = src.charCodeAt(i);
+
+    if (ch === 10) {
+      out += "\n";
+      i++;
+      atLineStart = true;
+      continue;
+    }
+
+    if (ch === 32 || ch === 9 || ch === 13 || ch === 12) {
+      const end = scanSpaces(src, i);
+      out += src.slice(i, end);
+      i = end;
+      continue;
+    }
+
+    // Preprocessor directive (#define, #ifdef, #include, ...)
+    if (ch === 35 /* # */ && atLineStart) {
+      const start = i;
+      while (i < n && src.charCodeAt(i) !== 10) i++;
+      out += span("tok-pp", src.slice(start, i));
+      atLineStart = false;
+      continue;
+    }
+
+    atLineStart = false;
+
+    // Fortran line comment ! ...
+    if (ch === 33 /* ! */) {
+      const start = i;
+      while (i < n && src.charCodeAt(i) !== 10) i++;
+      out += span("tok-cmt", src.slice(start, i));
+      continue;
+    }
+
+    // Character literal '...' or "..." (doubled quote escapes literal quote)
+    if (ch === 34 || ch === 39) {
+      const start = i;
+      i++;
+      while (i < n && src.charCodeAt(i) !== 10) {
+        if (src.charCodeAt(i) === ch) {
+          i++;
+          if (i < n && src.charCodeAt(i) === ch) {
+            i++;
+            continue;
+          }
+          break;
+        }
+        i++;
+      }
+      out += span("tok-str", src.slice(start, i));
+      continue;
+    }
+
+    // Dot logical literals (.true., .false.) and dot operators (.and., .eq., ...)
+    if (ch === 46 /* . */ && i + 1 < n && isAlpha(src.charCodeAt(i + 1))) {
+      let j = i + 1;
+      while (j < n && isAlpha(src.charCodeAt(j))) j++;
+      if (j < n && src.charCodeAt(j) === 46) {
+        const raw = src.slice(i, j + 1);
+        const lo = raw.toLowerCase();
+        const cls = lo === ".true." || lo === ".false." ? "tok-kw" : "tok-op";
+        out += span(cls, raw);
+        i = j + 1;
+        continue;
+      }
+    }
+
+    // Numeric literals (integers, reals with e/d exponent, optional _kind suffix)
+    if (isDigit(ch) || (ch === 46 && i + 1 < n && isDigit(src.charCodeAt(i + 1)))) {
+      const start = i;
+      while (i < n && isDigit(src.charCodeAt(i))) i++;
+      if (i < n && src.charCodeAt(i) === 46) {
+        // Do not consume the dot of a dot-operator like `1.eq.2`.
+        let k = i + 1;
+        while (k < n && isAlpha(src.charCodeAt(k))) k++;
+        const isDotOp = k > i + 1 && k < n && src.charCodeAt(k) === 46;
+        if (!isDotOp) {
+          i++;
+          while (i < n && isDigit(src.charCodeAt(i))) i++;
+        }
+      }
+      if (i < n) {
+        const ec = src.charCodeAt(i);
+        if (ec === 101 || ec === 69 || ec === 100 || ec === 68) {
+          let e = i + 1;
+          if (e < n && (src.charCodeAt(e) === 43 || src.charCodeAt(e) === 45)) e++;
+          if (e < n && isDigit(src.charCodeAt(e))) {
+            i = e + 1;
+            while (i < n && isDigit(src.charCodeAt(i))) i++;
+          }
+        }
+      }
+      if (i < n && src.charCodeAt(i) === 95 /* _ */ && i + 1 < n && isIdentPart(src.charCodeAt(i + 1))) {
+        i++;
+        while (i < n && isIdentPart(src.charCodeAt(i))) i++;
+      }
+      out += span("tok-num", src.slice(start, i));
+      continue;
+    }
+
+    // Identifiers, case-insensitive keywords, types, and intrinsics
+    if (isIdentStart(ch, false)) {
+      const start = i;
+      i++;
+      while (i < n && isIdentPart(src.charCodeAt(i), false)) i++;
+      const word = src.slice(start, i);
+      const lo = word.toLowerCase();
+
+      if (FORTRAN_KEYWORDS.has(lo)) {
+        out += span("tok-kw", word);
+      } else if (FORTRAN_TYPES.has(lo)) {
+        out += span("tok-type", word);
+      } else if (FORTRAN_INTRINSICS.has(lo) && isFollowedByParen(src, i)) {
+        out += span("tok-fn", word);
+      } else if (isAllCaps(word)) {
+        out += span("tok-macro", word);
+      } else {
+        out += escapeHtml(word);
+      }
+      continue;
+    }
+
+    // Multi-character and single-character operators
+    if ("+-*/=<>:%".includes(src[i])) {
+      const start = i;
+      const c = src[i];
+      const nxt = i + 1 < n ? src[i + 1] : "";
+      if (
+        (c === ":" && nxt === ":") ||
+        (c === "=" && (nxt === "=" || nxt === ">")) ||
+        (c === "/" && (nxt === "=" || nxt === "/")) ||
+        (c === "*" && nxt === "*") ||
+        ((c === "<" || c === ">") && nxt === "=")
+      ) {
+        i += 2;
+      } else {
+        i++;
+      }
+      out += span("tok-op", src.slice(start, i));
+      continue;
+    }
+
+    out += escapeHtml(src[i]);
+    i++;
+  }
+
+  return finalizeHtml(src, out);
+}
+
 export function highlightCode(src, lang = "c") {
   switch (lang) {
     case "asm":
@@ -1074,6 +1439,10 @@ export function highlightCode(src, lang = "c") {
       return highlightHare(src);
     case "c3":
       return highlightC3(src);
+    case "zig":
+      return highlightZig(src);
+    case "fortran":
+      return highlightFortran(src);
     default:
       return highlightC(src);
   }

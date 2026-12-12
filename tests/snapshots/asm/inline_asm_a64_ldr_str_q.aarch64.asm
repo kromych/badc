@@ -18,7 +18,7 @@ Disassembly of section .text:
                	mov	x29, sp
                	sub	sp, sp, #0x10
                	mov	x16, #0x2a              // =42
-               	sub	x17, x29, #0x10
+               	mov	x17, sp
                	dup	v0.4s, w16
                	str	q0, [x17]
                	ldr	q1, [x17]

@@ -25,53 +25,6 @@ Disassembly of section .text:
                	int3
                	int3
 
-<do_add>:
-               	leaq	(%rdi,%rsi), %rax
-               	retq
-
-<do_sub>:
-               	subq	%rsi, %rdi
-               	movq	%rdi, %rax
-               	retq
-
-<do_cmp>:
-               	cmpl	%esi, %edi
-               	jge	<addr>
-               	movq	$-0x1, %rax
-               	retq
-               	cmpl	%esi, %edi
-               	jle	<addr>
-               	movl	$0x1, %eax
-               	retq
-               	xorl	%eax, %eax
-               	retq
-
 <main>:
-               	pushq	%rax
-               	movl	$0x2, %edi
-               	movl	$0x3, %esi
-               	callq	<addr>
-               	cmpl	$0x5, %eax
-               	je	<addr>
-               	movl	$0x4, %eax
-               	popq	%r11
-               	retq
-               	movl	$0xa, %edi
-               	movl	$0x4, %esi
-               	callq	<addr>
-               	cmpl	$0x6, %eax
-               	je	<addr>
-               	movl	$0x5, %eax
-               	popq	%r11
-               	retq
-               	movl	$0x1, %edi
-               	movl	$0x2, %esi
-               	callq	<addr>
-               	cmpl	$-0x1, %eax
-               	je	<addr>
-               	movl	$0x6, %eax
-               	popq	%r11
-               	retq
                	xorl	%eax, %eax
-               	popq	%r11
                	retq

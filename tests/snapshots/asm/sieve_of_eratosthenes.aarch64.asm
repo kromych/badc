@@ -38,10 +38,10 @@ Disassembly of section .text:
                	mov	x0, #0x2                // =2
                	mov	x2, #0x86a0             // =34464
                	movk	x2, #0x1, lsl #16
-               	cmp	x0, x2
+               	cmp	w0, w2
                	cset	x4, lt
                	sub	x3, x2, x0
-               	cmp	x3, #0x20
+               	cmp	w3, #0x20
                	cset	x6, hs
                	adrp	x5, <page>
                	add	x5, x5, <lo12>

@@ -47,18 +47,16 @@ Disassembly of section .text:
                	movl	$0xa, %esi
                	callq	<addr>
                	movq	-0x1020(%rbp), %rax
-               	movq	-0x1018(%rbp), %rcx
-               	addq	%rcx, %rax
-               	movq	-0x1010(%rbp), %rcx
-               	addq	%rcx, %rax
-               	movq	-0x1008(%rbp), %rcx
-               	addq	%rax, %rcx
+               	addl	-0x1018(%rbp), %eax
+               	addl	-0x1010(%rbp), %eax
+               	movl	%eax, %ecx
+               	addl	-0x1008(%rbp), %ecx
                	movsbq	-0x1000(%rbp), %rax
                	cmpl	$0x1, %eax
                	je	<addr>
                	movl	$0x1, %eax
                	leave
                	retq
-               	leaq	-0x32(%rcx), %rax
+               	leal	-0x32(%rcx), %eax
                	leave
                	retq

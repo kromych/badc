@@ -1,9 +1,11 @@
 //! If-conversion: a branch around one short arm, or between two, whose
 //! join only merges values becomes straight-line code choosing them with
-//! `Inst::Select`. An arm holds at most [`ARM_INSTS`] live integer
-//! instructions that read no memory and cannot trap; the join merges the
-//! two edges through at most [`JOIN_PHIS`] phis, none floating on x86-64,
-//! which has no floating conditional move.
+//! `Inst::Select`. An arm is a block the branch alone reaches and the
+//! blocks it jumps through, each the only predecessor of the next; it
+//! holds at most [`ARM_INSTS`] live integer instructions that read no
+//! memory and cannot trap; the join merges the two edges through at most
+//! [`JOIN_PHIS`] phis, none floating on x86-64, which has no floating
+//! conditional move.
 
 use alloc::vec::Vec;
 
@@ -60,31 +62,53 @@ fn live_values(func: &FunctionSsa, uses: &[u32], b: BlockId) -> Vec<ValueId> {
         .collect()
 }
 
-/// The join arm block `b` jumps to, when `head` alone reaches it and its
-/// work may run unconditionally.
-fn arm_join(
+/// An arm's blocks in order and the join its last one jumps to.
+struct Arm {
+    blocks: Vec<BlockId>,
+    join: BlockId,
+}
+
+/// The arm entered at `b`, when `head` alone reaches `b`, each later
+/// block has the one before as its only predecessor, and the arm's work
+/// may run unconditionally. Such a block's phis have one incoming value.
+fn arm(
     func: &FunctionSsa,
     preds: &Preds,
     uses: &[u32],
     head: BlockId,
     b: BlockId,
     converted: &[bool],
-) -> Option<BlockId> {
-    let block = &func.blocks[b as usize];
-    let Terminator::Jmp(join) = block.terminator else {
-        return None;
-    };
-    // A converted head's insertions are still pending, so its code is not
-    // all on the tape.
-    if converted[b as usize] {
-        return None;
+) -> Option<Arm> {
+    let (mut blocks, mut from, mut at, mut live_insts) = (Vec::new(), head, b, 0);
+    loop {
+        let block = &func.blocks[at as usize];
+        let Terminator::Jmp(next) = block.terminator else {
+            return None;
+        };
+        // A converted head's insertions are still pending, so its code is
+        // not all on the tape.
+        if preds[at as usize] != [from] || converted[at as usize] || at == head {
+            return None;
+        }
+        let live = live_values(func, uses, at);
+        let pure = (block.inst_range.clone()).all(|v| {
+            let inst = &func.insts[v as usize];
+            matches!(inst, Inst::Phi { .. })
+                || speculable(inst)
+                || (func.is_pure(inst) && !live.contains(&v))
+        });
+        live_insts += (live.iter())
+            .filter(|&&v| !matches!(func.insts[v as usize], Inst::Phi { .. }))
+            .count();
+        if !pure || live_insts > ARM_INSTS || blocks.len() == func.blocks.len() {
+            return None;
+        }
+        blocks.push(at);
+        if preds[next as usize] != [at] {
+            return Some(Arm { blocks, join: next });
+        }
+        (from, at) = (at, next);
     }
-    let live = live_values(func, uses, b);
-    let pure = (block.inst_range.clone()).all(|v| {
-        let inst = &func.insts[v as usize];
-        speculable(inst) || (func.is_pure(inst) && !live.contains(&v))
-    });
-    (preds[b as usize] == [head] && live.len() <= ARM_INSTS && pure).then_some(join)
 }
 
 /// One conversion: the branch block, its condition, the arms' live values
@@ -156,12 +180,16 @@ fn qualify(
         return None;
     }
     // Both successors arms of one join, or one an arm of the other.
-    let t_join = arm_join(func, preds, uses, head, on_true, converted);
-    let f_join = arm_join(func, preds, uses, head, on_false, converted);
-    let (arms, join, from_true, from_false) = match (t_join, f_join) {
-        (Some(j), Some(k)) if j == k => (alloc::vec![on_true, on_false], j, on_true, on_false),
-        (Some(j), _) if j == on_false => (alloc::vec![on_true], j, on_true, head),
-        (_, Some(k)) if k == on_true => (alloc::vec![on_false], k, head, on_false),
+    let t_arm = arm(func, preds, uses, head, on_true, converted);
+    let f_arm = arm(func, preds, uses, head, on_false, converted);
+    let last = |a: &Arm| a.blocks[a.blocks.len() - 1];
+    let (arms, join, from_true, from_false) = match (t_arm, f_arm) {
+        (Some(t), Some(f)) if t.join == f.join => {
+            let (from_true, from_false) = (last(&t), last(&f));
+            ([t.blocks, f.blocks].concat(), t.join, from_true, from_false)
+        }
+        (Some(t), _) if t.join == on_false => (t.blocks.clone(), t.join, last(&t), head),
+        (_, Some(f)) if f.join == on_true => (f.blocks.clone(), f.join, head, last(&f)),
         _ => return None,
     };
     if !only_preds(&preds[join as usize], from_true, from_false) || join == head {
@@ -269,6 +297,13 @@ fn apply(func: &mut FunctionSsa, plan: &[Conversion]) {
         // A copied value's readers name its copy, an insertion past the tape.
         let mut copies: Vec<(ValueId, ValueId)> = Vec::new();
         for &v in c.arm_values.iter().chain(&c.tail) {
+            // An arm block's phi has one incoming value: its readers read that.
+            if let Inst::Phi { incoming, .. } = &func.insts[v as usize] {
+                let value = incoming[0].1;
+                let mapped = copies.iter().find(|e| e.0 == value).map_or(value, |e| e.1);
+                copies.push((v, mapped));
+                continue;
+            }
             let mut inst = func.insts[v as usize].clone();
             inst.for_each_operand_mut(|o| {
                 if let Some(&(_, k)) = copies.iter().find(|e| e.0 == *o) {
@@ -416,5 +451,75 @@ mod tests {
         assert_eq!(crate::c5::codegen::ssa::verify::check(&f), Ok(()));
         let selects = f.insts.iter().filter(|i| matches!(i, Inst::Select { .. }));
         assert_eq!(selects.count(), 1);
+    }
+
+    /// An arm that jumps through a block only it reaches is one arm: the
+    /// second block's phi reads the first's value, and the add reading the
+    /// phi is copied to the head reading that value.
+    #[test]
+    fn an_arm_runs_through_a_block_only_it_reaches() {
+        let insts = alloc::vec![
+            Inst::ParamRef {
+                idx: 0,
+                kind: LoadKind::I64,
+            },
+            Inst::BinopI {
+                op: BinOp::Gt,
+                lhs: 0,
+                rhs_imm: 16,
+            },
+            Inst::Imm(16),
+            Inst::Phi {
+                incoming: alloc::vec![(1, 2)],
+                kind: LoadKind::I64,
+            },
+            Inst::BinopI {
+                op: BinOp::Add,
+                lhs: 3,
+                rhs_imm: 1,
+            },
+            Inst::Phi {
+                incoming: alloc::vec![(2, 4), (3, 0)],
+                kind: LoadKind::I64,
+            },
+        ];
+        let n = insts.len();
+        let mut f = FunctionSsa {
+            inst_src: alloc::vec![InstSrc::default(); n],
+            f32_values: alloc::vec![false; n].into(),
+            insts: insts.into(),
+            blocks: alloc::vec![
+                block(
+                    0..2,
+                    Terminator::Bz {
+                        cond: 1,
+                        target: 3,
+                        fall_through: 1,
+                    },
+                ),
+                block(2..3, Terminator::Jmp(2)),
+                block(3..5, Terminator::Jmp(4)),
+                block(5..5, Terminator::Jmp(4)),
+                block(5..6, Terminator::Return(Some(5))),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        run(core::slice::from_mut(&mut f), Target::LinuxX64);
+        assert_eq!(crate::c5::codegen::ssa::verify::check(&f), Ok(()));
+        let branches = (f.blocks.iter())
+            .filter(|b| matches!(b.terminator, Terminator::Bz { .. } | Terminator::Bnz { .. }));
+        assert_eq!(branches.count(), 0);
+        let select = (f.insts.iter())
+            .find_map(|i| match *i {
+                Inst::Select { a, b, .. } => Some((a, b)),
+                _ => None,
+            })
+            .expect("one select");
+        let Inst::BinopI { lhs, .. } = f.insts[select.0 as usize] else {
+            panic!("the select takes the arm's add");
+        };
+        assert!(matches!(f.insts[lhs as usize], Inst::Imm(16)));
+        assert_eq!(select.1, 0);
     }
 }

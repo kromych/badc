@@ -824,6 +824,25 @@ impl SsaBuilder {
         }
     }
 
+    pub(crate) fn set_call_variadic(&mut self, v: ValueId, fixed: usize) {
+        match &mut self.func.insts[v as usize] {
+            Inst::Call { call, .. } | Inst::CallExt { call, .. } => {
+                call.callee_variadic = true;
+                call.fixed_args = fixed;
+            }
+            Inst::CallIndirect {
+                callee_variadic,
+                call,
+                ..
+            } => {
+                *callee_variadic = true;
+                call.callee_variadic = true;
+                call.fixed_args = fixed;
+            }
+            _ => {}
+        }
+    }
+
     /// True when value `v` was previously marked single-precision.
     pub(crate) fn is_f32(&self, v: ValueId) -> bool {
         self.func.is_f32(v)
@@ -1172,6 +1191,7 @@ impl SsaBuilder {
             kind,
             volatile,
             seg,
+            pc_rel: false,
         });
         if matches!(kind, LoadKind::F32) {
             self.mark_f32(v);
@@ -1197,6 +1217,7 @@ impl SsaBuilder {
             kind,
             volatile,
             seg,
+            pc_rel: false,
         })
     }
 
@@ -1440,6 +1461,16 @@ impl SsaBuilder {
             && let Some(folded) = fold_int_binop_imm(op, k1, rhs_imm)
         {
             return self.imm(folded);
+        }
+        // The emitters take a division or remainder in the register form
+        // only: a constant divisor is strength-reduced here, unless
+        // `passes::divmod_const` expands it later (`set_defer_divmod`).
+        if matches!(op, BinOp::Div | BinOp::Divu | BinOp::Mod | BinOp::Modu) && !self.defer_divmod {
+            if let Some(v) = super::super::magic::lower_divmod(self, op, lhs, rhs_imm, 64) {
+                return v;
+            }
+            let rhs = self.imm(rhs_imm);
+            return self.binop(op, lhs, rhs);
         }
         let identity = match op {
             BinOp::Add | BinOp::Sub | BinOp::Or | BinOp::Xor => rhs_imm == 0,
@@ -1772,6 +1803,7 @@ impl SsaBuilder {
             call: CallOperands {
                 args,
                 fixed_args,
+                callee_variadic: false,
                 fp_return,
                 fp_arg_mask,
                 low_word_args: 0,
@@ -1805,6 +1837,7 @@ impl SsaBuilder {
             call: CallOperands {
                 args,
                 fixed_args,
+                callee_variadic: false,
                 fp_return,
                 fp_arg_mask,
                 low_word_args: 0,
@@ -1840,6 +1873,7 @@ impl SsaBuilder {
             call: CallOperands {
                 args,
                 fixed_args,
+                callee_variadic,
                 fp_return,
                 fp_arg_mask,
                 low_word_args: 0,
@@ -2186,6 +2220,10 @@ impl SsaBuilder {
         self.current.is_some()
     }
 
+    pub(crate) fn current_block(&self) -> Option<BlockId> {
+        self.current
+    }
+
     /// Close every block that's still open with a synthetic
     /// `return 0` terminator. Called by the AST walker at
     /// function-end to absorb dead blocks left behind by
@@ -2325,6 +2363,42 @@ impl super::super::magic::DivSink for SsaBuilder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The `BinopI` divisions and remainders of `func`.
+    fn divmod_imms(func: &FunctionSsa) -> usize {
+        let divmod = |op| matches!(op, BinOp::Div | BinOp::Divu | BinOp::Mod | BinOp::Modu);
+        (func.insts.iter())
+            .filter(|i| matches!(i, Inst::BinopI { op, .. } if divmod(*op)))
+            .count()
+    }
+
+    /// A division or remainder by a constant is strength-reduced, or by
+    /// zero left to the hardware divide: the emitters lower neither in the
+    /// `BinopI` form, which only `passes::divmod_const` expands.
+    #[test]
+    fn binop_imm_divisions_take_a_form_the_emitters_lower() {
+        let ops = [
+            (BinOp::Divu, 2),
+            (BinOp::Divu, 3),
+            (BinOp::Div, -7),
+            (BinOp::Mod, 8),
+            (BinOp::Modu, 10),
+            (BinOp::Divu, 0),
+        ];
+        for defer in [false, true] {
+            let mut b = SsaBuilder::new(0, 1, false);
+            b.set_defer_divmod(defer);
+            let n = b.load_local(2, LoadKind::I64);
+            let mut acc = n;
+            for (op, d) in ops {
+                let v = b.binop_imm(op, n, d);
+                acc = b.binop(BinOp::Add, acc, v);
+            }
+            b.return_(acc);
+            let deferred = if defer { ops.len() } else { 0 };
+            assert_eq!(divmod_imms(&b.finish()), deferred, "defer {defer}");
+        }
+    }
 
     /// Hand-build the SSA shape for:
     ///

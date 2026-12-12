@@ -47,9 +47,7 @@ Disassembly of section .text:
                	movq	%rdi, %rbx
                	leaq	<rip>, %rdi # <addr>
                	callq	<addr>
-               	movl	<rip>, %eax # <addr>
-               	incq	%rax
-               	movl	%eax, <rip> # <addr>
+               	addl	$0x1, <rip> # <addr>
                	leaq	<rip>, %rdi # <addr>
                	callq	<addr>
                	leaq	<rip>, %rdi # <addr>
@@ -64,16 +62,15 @@ Disassembly of section .text:
                	movb	%dil, 0x7ff(%rsp)
                	testl	%edi, %edi
                	je	<addr>
-               	decq	%rdi
+               	decl	%edi
                	callq	<addr>
                	movsbq	(%rsp), %rcx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	movsbq	0x7ff(%rsp), %rcx
-               	subq	%rcx, %rax
+               	subl	%ecx, %eax
                	addq	$0x808, %rsp            # imm = 0x808
                	retq
                	xorl	%eax, %eax
-               	nopl	(%rax)
                	jmp	<addr>
 
 <uses_stack>:
@@ -212,7 +209,7 @@ Disassembly of section .text:
                	nopw	(%rax,%rax)
                	testq	%rax, %rax
                	jne	<addr>
-               	incq	%rcx
+               	incl	%ecx
                	cmpl	$0x4, %ecx
                	jl	<addr>
                	leaq	0x58(%rsp), %rdi
@@ -244,15 +241,13 @@ Disassembly of section .text:
                	retq
                	leaq	<rip>, %rdi # <addr>
                	callq	<addr>
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x5, %eax
+               	cmpl	$0x5, <rip> # <addr>
                	jge	<addr>
                	leaq	<rip>, %rdi # <addr>
                	leaq	<rip>, %rsi # <addr>
-               	nop
+               	nopl	(%rax,%rax)
                	callq	<addr>
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x5, %eax
+               	cmpl	$0x5, <rip> # <addr>
                	jl	<addr>
                	leaq	<rip>, %rdi # <addr>
                	callq	<addr>
@@ -283,8 +278,7 @@ Disassembly of section .text:
                	movl	$0x5c, %eax
                	addq	$0x98, %rsp
                	retq
-               	movq	0x48(%rsp), %rax
-               	cmpq	$0x1000000, %rax        # imm = 0x1000000
+               	cmpq	$0x1000000, 0x48(%rsp)  # imm = 0x1000000
                	je	<addr>
                	movl	$0x5d, %eax
                	addq	$0x98, %rsp
@@ -298,8 +292,7 @@ Disassembly of section .text:
                	movl	$0x5e, %eax
                	addq	$0x98, %rsp
                	retq
-               	movq	0x48(%rsp), %rax
-               	testq	%rax, %rax
+               	cmpq	$0x0, 0x48(%rsp)
                	ja	<addr>
                	movl	$0x5f, %eax
                	addq	$0x98, %rsp
@@ -324,8 +317,7 @@ Disassembly of section .text:
                	movl	$0x61, %eax
                	addq	$0x98, %rsp
                	retq
-               	movq	0x38(%rsp), %rax
-               	cmpq	$0x1, %rax
+               	cmpq	$0x1, 0x38(%rsp)
                	je	<addr>
                	movl	$0x62, %eax
                	addq	$0x98, %rsp
@@ -396,7 +388,7 @@ Disassembly of section .text:
                	addq	$0x98, %rsp
                	retq
                	movq	0x18(%rsp), %rax
-               	addq	0x10(%rsp), %rax
+               	addl	0x10(%rsp), %eax
                	movslq	%eax, %rax
                	movq	%rax, %rcx
                	shrq	$0x3f, %rcx
@@ -413,7 +405,7 @@ Disassembly of section .text:
                	addq	$0x98, %rsp
                	retq
                	movq	0x18(%rsp), %rax
-               	decq	%rax
+               	decl	%eax
                	movl	%eax, 0x30(%rsp)
                	leaq	0x58(%rsp), %rdi
                	leaq	0x30(%rsp), %rsi
@@ -426,7 +418,7 @@ Disassembly of section .text:
                	retq
                	movl	0x30(%rsp), %ecx
                	movq	0x18(%rsp), %rax
-               	addq	0x10(%rsp), %rax
+               	addl	0x10(%rsp), %eax
                	movslq	%eax, %rax
                	movq	%rax, %rdx
                	shrq	$0x3f, %rdx

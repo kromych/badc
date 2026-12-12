@@ -286,6 +286,30 @@ fn constructor_runs_before_main() {
     assert_eq!(code, 42, "constructor must run before main");
 }
 
+/// ld64 names the image's Mach-O header `___dso_handle`, the address a C++
+/// unit passes `__cxa_atexit` for its static destructors, and
+/// `__mh_execute_header` in an executable; a pointer to it in data is
+/// rebased with the image.
+#[test]
+fn dso_handle_names_the_mach_o_header_a_destructor_registers_under() {
+    let (code, stdout) = link_run_capture(
+        "#include <stdio.h>\n\
+         extern void *__dso_handle;\n\
+         extern const char _mh_execute_header[];\n\
+         int __cxa_atexit(void (*)(void *), void *, void *);\n\
+         #pragma binding(libc::__cxa_atexit, \"___cxa_atexit\")\n\
+         static void bye(void *p) { puts(p); }\n\
+         void *slot = &__dso_handle;\n\
+         int main(void) {\n\
+             if ((const char *)slot != _mh_execute_header) return 1;\n\
+             if (*(const unsigned *)_mh_execute_header != 0xfeedfacf) return 2;\n\
+             return __cxa_atexit(bye, \"bye\", &__dso_handle);\n\
+         }\n",
+        "mac-dso-handle",
+    );
+    assert_eq!((code, stdout.as_str()), (0, "bye\n"));
+}
+
 #[test]
 fn constructors_run_beside_writable_named_sections() {
     let src = super::init_fini_beside_named_sections_source();

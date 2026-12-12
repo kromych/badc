@@ -139,8 +139,7 @@ Disassembly of section .text:
                	ucomisd	<rip>, %xmm0
                	jp	<addr>
                	jne	<addr>
-               	movl	0xb8(%rsp), %eax
-               	cmpl	$0x3, %eax
+               	cmpl	$0x3, 0xb8(%rsp)
                	je	<addr>
                	movl	$0x4, %eax
                	addq	$0x30, %rsp

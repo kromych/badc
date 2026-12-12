@@ -235,15 +235,10 @@ pub fn adrp_page_delta(i: u32) -> i64 {
 pub const ADR_MIN: i64 = -(1 << 20);
 pub const ADR_MAX: i64 = (1 << 20) - 1;
 
-/// ADR reaching `imm` bytes from its own address, into register `rd`.
-pub fn encode_adr(rd: u32, imm: i64) -> u32 {
-    let imm = imm as u32 & 0x1f_ffff;
-    0x1000_0000 | ((imm & 3) << 29) | (((imm >> 2) & 0x7ffff) << 5) | (rd & 0x1f)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::c5::codegen::aarch64::encode::{Reg, enc_adr};
     use alloc::vec::Vec;
 
     const ADRP_X0: u32 = 0x9000_0000;
@@ -331,7 +326,7 @@ mod tests {
         // adrp x0, -1 page.
         let neg = ADRP_X0 | (0x7ffff << 5) | (3 << 29);
         assert_eq!(adrp_page_delta(neg), -0x1000);
-        assert_eq!(encode_adr(0, 8), 0x1000_0040);
-        assert_eq!(encode_adr(3, -4), 0x10ff_ffe3);
+        assert_eq!(enc_adr(Reg(0), 8).word, 0x1000_0040);
+        assert_eq!(enc_adr(Reg(3), -4).word, 0x10ff_ffe3);
     }
 }

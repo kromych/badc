@@ -106,8 +106,7 @@ Disassembly of section .text:
                	ucomiss	<rip>, %xmm0
                	jp	<addr>
                	jne	<addr>
-               	movl	0x8(%rsp), %eax
-               	cmpl	$0x4, %eax
+               	cmpl	$0x4, 0x8(%rsp)
                	je	<addr>
                	movl	$0x3, %eax
                	addq	$0x48, %rsp
@@ -168,11 +167,9 @@ Disassembly of section .text:
                	callq	<addr>
                	cmpl	$0x2, %eax
                	jne	<addr>
-               	movl	0x18(%rsp), %eax
-               	cmpl	$0xc, %eax
+               	cmpl	$0xc, 0x18(%rsp)
                	jne	<addr>
-               	movl	0x20(%rsp), %eax
-               	cmpl	$0x22, %eax
+               	cmpl	$0x22, 0x20(%rsp)
                	je	<addr>
                	movl	$0x8, %eax
                	addq	$0x48, %rsp

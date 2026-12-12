@@ -17,7 +17,7 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	sub	sp, sp, #0xc0
-               	sub	x0, x29, #0x40
+               	add	x0, sp, #0x80
                	bl	<addr>
                	sxtw	x0, w0
                	cbz	x0, <addr>
@@ -25,7 +25,7 @@ Disassembly of section .text:
                	add	sp, sp, #0xc0
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	sub	x0, x29, #0x40
+               	add	x0, sp, #0x80
                	mov	x1, #0x0                // =0
                	bl	<addr>
                	sxtw	x0, w0
@@ -34,7 +34,7 @@ Disassembly of section .text:
                	add	sp, sp, #0xc0
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	sub	x0, x29, #0x40
+               	add	x0, sp, #0x80
                	bl	<addr>
                	sxtw	x0, w0
                	cbz	x0, <addr>
@@ -42,27 +42,26 @@ Disassembly of section .text:
                	add	sp, sp, #0xc0
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	sub	x0, x29, #0xa0
+               	add	x0, sp, #0x20
                	mov	x1, #0x0                // =0
                	bl	<addr>
-               	sub	x0, x29, #0x70
+               	add	x0, sp, #0x50
                	mov	x1, #0x0                // =0
                	bl	<addr>
-               	sub	x0, x29, #0xa0
+               	add	x0, sp, #0x20
                	bl	<addr>
                	mov	x0, #0x1                // =1
-               	stur	x0, [x29, #-0xb0]
-               	stur	xzr, [x29, #-0xa8]
-               	sub	x0, x29, #0x70
-               	sub	x1, x29, #0xa0
-               	sub	x2, x29, #0xb0
+               	stp	x0, xzr, [sp, #0x10]
+               	add	x0, sp, #0x50
+               	add	x1, sp, #0x20
+               	add	x2, sp, #0x10
                	bl	<addr>
                	str	x0, [sp, #0x8]
-               	sub	x0, x29, #0xa0
+               	add	x0, sp, #0x20
                	bl	<addr>
-               	sub	x0, x29, #0x70
+               	add	x0, sp, #0x50
                	bl	<addr>
-               	sub	x0, x29, #0xa0
+               	add	x0, sp, #0x20
                	bl	<addr>
                	ldr	x16, [sp, #0x8]
                	cmp	w16, #0x0

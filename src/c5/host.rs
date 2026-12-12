@@ -29,6 +29,7 @@ pub(crate) const STD_HAS_CLOCK: bool = !cfg!(all(target_family = "wasm", target_
 pub(crate) const STD_HAS_THREADS: bool = !cfg!(all(target_family = "wasm", target_os = "unknown"));
 
 use alloc::string::String;
+use alloc::vec::Vec;
 
 /// Whether [`Host::setenv`] should replace an existing value.
 ///
@@ -69,6 +70,11 @@ pub trait Host {
     /// Set `name` to `value`, honoring `overwrite`.
     fn setenv(&mut self, name: &str, value: &str, overwrite: Overwrite);
 
+    /// The environment as `NAME=value` strings, what `getenv` reads.
+    fn environment(&mut self) -> Vec<String> {
+        Vec::new()
+    }
+
     /// `dlopen` -- load a shared library at runtime. `path = None`
     /// is POSIX `dlopen(NULL, ...)` (the global symbol table). Return
     /// value is an opaque handle the host gets to interpret -- 0
@@ -100,6 +106,12 @@ pub trait Host {
             let fd = self.open(name);
             return if fd >= 0 { fd } else { -ENOENT };
         }
+        -EROFS
+    }
+
+    /// Remove the file named `name` (C99 7.19.4.1). Returns 0 on success or
+    /// minus an `errno` value on failure; the default refuses writes.
+    fn remove(&mut self, _name: &str) -> i64 {
         -EROFS
     }
 
@@ -262,6 +274,13 @@ mod std_host {
             }
         }
 
+        fn remove(&mut self, name: &str) -> i64 {
+            match std::fs::remove_file(name) {
+                Ok(()) => 0,
+                Err(e) => -errno_of(&e),
+            }
+        }
+
         fn tmpfile(&mut self) -> i64 {
             let dir = std::env::temp_dir();
             for k in 0..64 {
@@ -355,6 +374,17 @@ mod std_host {
             if overwrite == Overwrite::Force || self.getenv(name).is_none() {
                 self.env.insert(String::from(name), String::from(value));
             }
+        }
+
+        fn environment(&mut self) -> Vec<String> {
+            let host = std::env::vars_os()
+                .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)));
+            let host: Vec<(String, String)> =
+                host.filter(|(k, _)| !self.env.contains_key(k)).collect();
+            let set = self.env.iter().map(|(k, v)| (k.clone(), v.clone()));
+            (host.into_iter().chain(set))
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect()
         }
 
         // ---- libdl bridge. POSIX has `dlopen` / `dlsym` /

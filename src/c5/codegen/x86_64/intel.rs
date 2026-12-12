@@ -171,6 +171,9 @@ fn instruction(stmt: &str, consts: &BTreeSet<&str>) -> Result<String, String> {
         (m, _, Some(s @ (16 | 32))) if super::simd::length_suffixed(m) => {
             mnem = format!("{m}{}", if s == 16 { 'x' } else { 'y' });
         }
+        (m, _, Some(s)) if let Some(named) = super::simd::evex_width_named(m, s) => {
+            mnem = named;
+        }
         (m, _, Some(s)) if !branch && takes_size_letter(m, &ops, s) => {
             if let Some(letter) = suffix(s) {
                 let sized = format!("{mnem}{letter}");

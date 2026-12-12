@@ -36,8 +36,7 @@ Disassembly of section .text:
                	movl	$0x1, %eax
                	addq	$0x78, %rsp
                	retq
-               	movq	0x20(%rsp), %rax
-               	cmpq	$0x6553f100, %rax       # imm = 0x6553F100
+               	cmpq	$0x6553f100, 0x20(%rsp) # imm = 0x6553F100
                	jge	<addr>
                	movl	$0x2, %eax
                	addq	$0x78, %rsp
@@ -71,8 +70,7 @@ Disassembly of section .text:
                	movl	$0x5, %eax
                	addq	$0x78, %rsp
                	retq
-               	movswq	0x16(%rsp), %rax
-               	testb	$0x1, %al
+               	testb	$0x1, 0x16(%rsp)
                	jne	<addr>
                	movl	$0x6, %eax
                	addq	$0x78, %rsp

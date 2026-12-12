@@ -17,26 +17,26 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	sub	sp, sp, #0x60
-               	mov	x0, #0x0                // =0
-               	mov	x1, #0x1                // =1
-               	mov	x2, #0x2                // =2
-               	mov	x3, #0x3                // =3
-               	mov	x4, #0x4                // =4
-               	mov	x5, #0x5                // =5
-               	mov	x6, #0x6                // =6
-               	mov	x7, #0x7                // =7
-               	mov	x8, #0x8                // =8
-               	mov	x9, #0x9                // =9
-               	str	x0, [sp]
-               	str	x1, [sp, #0x8]
-               	str	x2, [sp, #0x10]
-               	str	x3, [sp, #0x18]
-               	str	x4, [sp, #0x20]
-               	str	x5, [sp, #0x28]
-               	str	x6, [sp, #0x30]
-               	str	x7, [sp, #0x38]
-               	str	x8, [sp, #0x40]
-               	str	x9, [sp, #0x48]
+               	mov	x11, #0x0               // =0
+               	mov	x12, #0x1               // =1
+               	mov	x0, #0x2                // =2
+               	mov	x1, #0x3                // =3
+               	mov	x2, #0x4                // =4
+               	mov	x3, #0x5                // =5
+               	mov	x4, #0x6                // =6
+               	mov	x5, #0x7                // =7
+               	mov	x6, #0x8                // =8
+               	mov	x7, #0x9                // =9
+               	str	x11, [sp]
+               	str	x12, [sp, #0x8]
+               	str	x0, [sp, #0x10]
+               	str	x1, [sp, #0x18]
+               	str	x2, [sp, #0x20]
+               	str	x3, [sp, #0x28]
+               	str	x4, [sp, #0x30]
+               	str	x5, [sp, #0x38]
+               	str	x6, [sp, #0x40]
+               	str	x7, [sp, #0x48]
                	mov	x16, #0x2a              // =42
                	str	x16, [sp, #0x50]
                	ldr	x0, [sp]
@@ -56,9 +56,9 @@ Disassembly of section .text:
                	b.ne	<addr>
                	cmp	x9, #0x9
                	b.ne	<addr>
-               	mov	x0, #0x0                // =0
+               	mov	x0, x11
                	add	sp, sp, #0x60
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	mov	x0, #0x1                // =1
+               	mov	x11, x12
                	b	<addr>

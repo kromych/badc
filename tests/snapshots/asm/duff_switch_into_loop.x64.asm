@@ -27,7 +27,7 @@ Disassembly of section .text:
 
 <send>:
                	movslq	%edx, %rdx
-               	leaq	0x7(%rdx), %rax
+               	leal	0x7(%rdx), %eax
                	movslq	%eax, %rax
                	movq	%rax, %rcx
                	shrq	$0x3d, %rcx
@@ -35,14 +35,13 @@ Disassembly of section .text:
                	sarq	$0x3, %rax
                	movq	%rdx, %r8
                	shrq	$0x3d, %r8
-               	leaq	(%rdx,%r8), %rcx
+               	leal	(%rdx,%r8), %ecx
                	andq	$0x7, %rcx
                	subq	%r8, %rcx
                	cmpq	$0x8, %rcx
                	jae	<addr>
                	leaq	<rip>, %r11
-               	movq	(%r11,%rcx,8), %r10
-               	jmpq	*%r10
+               	jmpq	*(%r11,%rcx,8)
                	incq	%rdi
                	incq	%rsi
                	movsbq	-0x1(%rsi), %rcx
@@ -75,8 +74,7 @@ Disassembly of section .text:
                	incq	%rsi
                	movsbq	-0x1(%rsi), %rcx
                	movb	%cl, -0x1(%rdi)
-               	decq	%rax
-               	nopl	(%rax)
+               	decl	%eax
                	testl	%eax, %eax
                	jg	<addr>
                	xorl	%eax, %eax
@@ -87,7 +85,7 @@ Disassembly of section .text:
                	pushq	%rbx
                	xorl	%edx, %edx
                	movl	$0x27, %eax
-               	cmpq	$0x20, %rax
+               	cmpl	$0x20, %eax
                	jl	<addr>
                	andq	$-0x10, %rax
                	leaq	0x10(%rsp), %rsi

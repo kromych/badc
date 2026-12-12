@@ -1,0 +1,291 @@
+use alloc::collections::BTreeMap;
+use alloc::vec;
+use alloc::vec::Vec;
+
+use crate::c5::codegen::Target;
+use crate::zig::hir::HirProgram;
+use crate::zig::{BuildMode, FileId, LineMap, SemaConfig, SourceFile, ZigError, analyze, parse};
+
+extern crate std;
+
+fn analyze_source(src: &str) -> Result<HirProgram, Vec<ZigError>> {
+    let file = SourceFile {
+        name: "main".into(),
+        path: "main.zig".into(),
+        sub_path: "main.zig".into(),
+        ast: parse(src)?,
+        line_map: LineMap::new(src),
+    };
+    analyze(vec![file], config())
+}
+
+fn config() -> SemaConfig {
+    SemaConfig {
+        target: Target::host(),
+        test_mode: false,
+        test_filter: None,
+        build_mode: BuildMode::Debug,
+        named_modules: BTreeMap::new(),
+        relative_imports: BTreeMap::new(),
+        embedded_files: BTreeMap::new(),
+        embed_loader: None,
+        main_module: None,
+    }
+}
+
+/// A program analyzes into its functions: an exported one under its own
+/// name, an internal one under a name of the unit's own.
+#[test]
+fn a_program_analyzes_into_its_functions() {
+    let hir = analyze_source(
+        "fn add(a: u32, b: u32) u32 { return a + b; }\n\
+         export fn g() u32 { return add(1, 2); }",
+    )
+    .expect("analyze");
+    let fns: Vec<_> = (hir.fns.iter())
+        .map(|f| (f.name.as_str(), f.link_name == f.name, f.is_exported))
+        .collect();
+    assert_eq!(fns, [("g", true, true), ("add", false, false)]);
+}
+
+/// Inputs that once overflowed the stack or panicked end in a diagnostic:
+/// a prototype with no body, a function whose type names itself, and
+/// comptime recursion with no base case or past the nesting bound.
+#[test]
+fn inputs_that_ended_the_compiler_are_diagnosed() {
+    let cases = [
+        (
+            "fn f(x: u32) u32;\nexport fn g() u32 { return f(1); }",
+            "non-extern function has no body",
+        ),
+        (
+            "fn bar(x: u16) bar { _ = x; return undefined; }\nexport fn g() void { _ = bar(1); }",
+            "dependency loop: the type of `bar` names `bar`",
+        ),
+        (
+            "fn Foo(comptime T: type) Foo(T) { return struct { x: T }; }\n\
+             export fn g() void { const t = Foo(u32){ .x = 1 }; _ = t; }",
+            "comptime calls nest deeper than 1000 levels",
+        ),
+        (
+            "fn F(comptime n: usize) usize { return if (n == 0) 0 else 1 + F(n - 1); }\n\
+             export fn g() usize { @setEvalBranchQuota(2000000); return comptime F(100000); }",
+            "comptime calls nest deeper than 1000 levels",
+        ),
+        (
+            "export fn g() void { asm (\"nop\"); }",
+            "assembly expression with no output must be marked volatile",
+        ),
+        (
+            "fn spin(x: u32) u32 { return s: switch (x) { else => |v| continue :s v + 1 }; }\n\
+             export fn g() u32 { return comptime spin(0); }",
+            "comptime evaluation exceeded branch quota",
+        ),
+    ];
+    // The driver's reservation: a debug build's comptime frames are past the
+    // 64 MiB a release build needs at the nesting bound.
+    let run = move || {
+        for (src, want) in cases {
+            let errs = analyze_source(src).expect_err(src);
+            assert!(
+                errs.iter().any(|e| e.message.contains(want)),
+                "{src}: {errs:?}"
+            );
+        }
+    };
+    let thread = std::thread::Builder::new().stack_size(1 << 30).spawn(run);
+    thread
+        .expect("spawn")
+        .join()
+        .expect("no case ends the compiler");
+}
+
+/// `@embedFile` reads the contents the graph holds for the embedding file
+/// and the path written there; a path it holds none for is an error.
+#[test]
+fn an_embedded_file_is_found_by_its_embedding_file() {
+    let src = "const data = @embedFile(\"data.bin\");\n\
+               comptime { if (data.len != 3 or data[2] != 'c') @compileError(\"contents\"); }";
+    let analyze_with = |embedded: BTreeMap<(FileId, String), Vec<u8>>| {
+        let file = SourceFile {
+            name: "main".into(),
+            path: "main.zig".into(),
+            sub_path: "main.zig".into(),
+            ast: parse(src).expect("parse"),
+            line_map: LineMap::new(src),
+        };
+        let mut config = config();
+        config.embedded_files = embedded;
+        analyze(vec![file], config)
+    };
+    let mut embedded = BTreeMap::new();
+    embedded.insert((FileId(0), "data.bin".into()), b"abc".to_vec());
+    analyze_with(embedded).expect("embedded");
+    let mut elsewhere = BTreeMap::new();
+    elsewhere.insert((FileId(1), "data.bin".into()), b"abc".to_vec());
+    let errs = analyze_with(elsewhere).expect_err("not embedded from this file");
+    assert_eq!(errs[0].message, "cannot embed `data.bin`: no such file");
+}
+
+/// A file raises the errors AstGen finds in it once analysis imports it,
+/// as Zig generates a file's code then.
+#[test]
+fn a_file_raises_its_astgen_errors_once_imported() {
+    let file = |name: &str, src: &str| SourceFile {
+        name: name.into(),
+        path: name.into(),
+        sub_path: name.into(),
+        ast: parse(src).expect("parse"),
+        line_map: LineMap::new(src),
+    };
+    let analyze_root = |root: &str| {
+        let other = file("other.zig", "const u100 = 1;\npub const x = 2;\n");
+        let mut config = config();
+        (config.relative_imports).insert((FileId(0), "other.zig".into()), FileId(1));
+        analyze(vec![file("main.zig", root), other], config)
+    };
+    analyze_root("export fn f() u32 { return 1; }").expect("not imported");
+    let uses = "const o = @import(\"other.zig\");\nexport fn f() u32 { return o.x; }";
+    let errs = analyze_root(uses).expect_err("imported");
+    assert_eq!(errs[0].message, "name shadows primitive 'u100'");
+    assert_eq!(errs[0].file.as_deref(), Some("other.zig"));
+}
+
+/// An integer value outside its type is an error wherever it is known: in
+/// a coercion, in comptime arithmetic and in a comptime shift.
+#[test]
+fn integer_values_outside_their_type_are_diagnosed() {
+    let cases = [
+        (
+            "export fn f() u32 { const a: u8 = 300; return a; }",
+            "type `u8` cannot represent integer value `300`",
+        ),
+        (
+            "const c: u4 = 16; export fn f() u8 { return c; }",
+            "type `u4` cannot represent integer value `16`",
+        ),
+        (
+            "export fn f(x: u8) u8 { return x + 256; }",
+            "type `u8` cannot represent integer value `256`",
+        ),
+        (
+            "const a: u8 = 200; export fn f() u8 { return comptime a + a; }",
+            "overflow of integer type `u8`",
+        ),
+        (
+            "const b: i8 = -100; export fn f() i8 { return comptime b - 100; }",
+            "overflow of integer type `i8`",
+        ),
+        (
+            "const m: i8 = -128; export fn f() i8 { return comptime m / -1; }",
+            "overflow of integer type `i8`",
+        ),
+        (
+            "const a: u8 = 200; export fn f() u8 { return comptime a << 8; }",
+            "type `u3` cannot represent integer value `8`",
+        ),
+    ];
+    for (src, want) in cases {
+        let errs = analyze_source(src).expect_err(src);
+        assert!(
+            errs.iter().any(|e| e.message.contains(want)),
+            "{src}: {errs:?}"
+        );
+    }
+    for ok in [
+        "export fn f() i8 { const m: i8 = -128; return m; }",
+        "const a: u8 = 200; export fn f() u8 { return comptime a +% a; }",
+        "export fn f() u128 { return 0xffee_0000_0000_0000_0000_0000_0000_0001; }",
+    ] {
+        analyze_source(ok).unwrap_or_else(|e| panic!("{ok}: {e:?}"));
+    }
+}
+
+/// Each namespace is scanned once it exists: its comptime blocks run, its
+/// exported functions are analyzed, and in test mode its tests join the suite.
+#[test]
+fn every_namespace_runs_its_comptime_blocks_exports_and_tests() {
+    let src = "const S = struct {\n\
+                   export fn inner() u32 { return 1; }\n\
+                   test \"nested\" {}\n\
+                   const T = struct { comptime { if (false) @compileError(\"x\"); } test \"deeper\" {} };\n\
+                   comptime { _ = T; }\n\
+               };\n\
+               comptime { _ = S; }\n\
+               test \"top\" {}";
+    let hir = analyze_source(src).expect("analyze");
+    assert!(hir.fns.iter().any(|f| f.name == "inner" && f.is_exported));
+    let file = SourceFile {
+        name: "main".into(),
+        path: "main.zig".into(),
+        sub_path: "main.zig".into(),
+        ast: parse(src).expect("parse"),
+        line_map: LineMap::new(src),
+    };
+    let mut config = config();
+    config.test_mode = true;
+    let hir = analyze(vec![file], config).expect("analyze tests");
+    let mut names: Vec<_> = hir.tests.iter().map(|t| t.name.as_str()).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["deeper", "nested", "top"]);
+    let errs = analyze_source(
+        "const S = struct { comptime { @compileError(\"ran\"); } };\ncomptime { _ = S; }",
+    )
+    .expect_err("nested comptime block");
+    assert_eq!(errs[0].message, "ran");
+}
+
+/// Each analysis unit has its own branch quota: two declarations whose
+/// evaluations together take more steps than one may are both analyzed.
+#[test]
+fn each_declaration_evaluates_under_its_own_branch_quota() {
+    let src = "fn spin(n: u32) u32 { var i: u32 = 0; while (i < n) : (i += 1) {} return i; }\n\
+               const a = spin(300_000);\n\
+               const b = spin(300_001);\n\
+               export fn g() u32 { return a + b; }";
+    analyze_source(src).unwrap_or_else(|e| panic!("{e:?}"));
+}
+
+/// `@export` gives a function or a variable its name in the object, with
+/// weak binding for `.weak` and `.link_once`; `.internal` exports nothing.
+#[test]
+fn export_names_a_function_or_variable_with_its_linkage() {
+    let hir = analyze_source(
+        "fn f() callconv(.c) u32 { return 1; }\n\
+         fn g() callconv(.c) u32 { return 2; }\n\
+         fn h() callconv(.c) u32 { return 3; }\n\
+         var v: u32 = 4;\n\
+         comptime {\n\
+             @export(&f, .{ .name = \"f_strong\" });\n\
+             @export(&g, .{ .name = \"g_weak\", .linkage = .weak });\n\
+             @export(&h, .{ .name = \"h_internal\", .linkage = .internal });\n\
+             @export(&v, .{ .name = \"v_once\", .linkage = .link_once });\n\
+         }",
+    )
+    .expect("analyze");
+    let fns: Vec<_> = (hir.fns.iter())
+        .map(|f| {
+            (
+                f.name.as_str(),
+                f.link_name.ends_with("_h"),
+                f.is_exported,
+                f.is_weak,
+            )
+        })
+        .collect();
+    assert_eq!(
+        fns,
+        [
+            ("f", false, true, false),
+            ("g", false, true, true),
+            ("h", true, false, false)
+        ]
+    );
+    assert_eq!(hir.fns[0].link_name, "f_strong");
+    assert_eq!(hir.fns[1].link_name, "g_weak");
+    let g = hir.globals.iter().find(|g| g.name == "v").expect("v");
+    assert_eq!(
+        (g.link_name.as_str(), g.is_exported, g.is_weak),
+        ("v_once", true, true)
+    );
+}

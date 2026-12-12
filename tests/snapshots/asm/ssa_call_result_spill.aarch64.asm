@@ -15,8 +15,7 @@ Disassembly of section .text:
 
 <ch>:
                	and	x1, x0, x1
-               	mvn	x0, x0
-               	and	x0, x0, x2
+               	bic	x0, x2, x0
                	eor	x0, x1, x0
                	ret
 

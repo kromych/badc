@@ -7,7 +7,7 @@ use badc::c3::{
     C3Error, CompileOptions, LineMap, SourceUnit, collect_unit_embeds, collect_unit_imports,
     compile_units, is_stdlib_module, parse,
 };
-use badc::{NativeOptions, OnDemandSources, OutputKind, Vm, jit_run_with_sources};
+use badc::{NativeOptions, OnDemandSources, OutputKind, Vm};
 
 use super::args::Cli;
 use super::c3_project::{
@@ -96,7 +96,8 @@ pub(crate) fn run_c3(mut cli: Cli, mut inputs: Inputs, stdin: &StdinSource) {
     }
 
     if matches!(cli.mode, Mode::Jit | Mode::Interp) {
-        run_c3_in_process(&cli, &c3_sources, &bundle.search_dirs, &inputs, stdin);
+        let exec = run_c3_in_process(&cli, &c3_sources, &bundle.search_dirs, &inputs, stdin);
+        return super::hand_off(exec);
     }
 
     if cli.compile_only {
@@ -757,7 +758,7 @@ fn run_c3_in_process(
     extra_search_dirs: &[PathBuf],
     inputs: &Inputs,
     stdin: &StdinSource,
-) -> ! {
+) -> super::Exec {
     if !inputs.sources.is_empty() || !inputs.objects.is_empty() || !inputs.archives.is_empty() {
         eprint_diagnostic(format!(
             "badc: error: {} runs C3 sources directly and does not mix C/object/archive inputs",
@@ -788,13 +789,7 @@ fn run_c3_in_process(
         };
         let sources = OnDemandSources::new(badc::Target::host(), front)
             .with_required(cli.link.required.clone());
-        match jit_run_with_sources(&program, &prog_args, jit_opts, &sources, &mut report) {
-            Ok(code) => std::process::exit(code),
-            Err(e) => {
-                eprint_diagnostic(e);
-                std::process::exit(1);
-            }
-        }
+        return super::jit_exec(&program, &prog_args, jit_opts, &sources, &mut report);
     }
     let sources =
         OnDemandSources::new(program.target, front).with_required(cli.link.required.clone());
@@ -844,7 +839,7 @@ fn emit_c3_reloc_bytes(
             (bytes, emitted.ssa_dump)
         }
         Err(e) => {
-            eprint_diagnostic(format!("badc: error: {e}"));
+            super::diag::eprint_error("badc: ", &e);
             std::process::exit(1);
         }
     }

@@ -4069,6 +4069,41 @@ fn dense_switch_lowers_to_jump_table_sparse_keeps_tree() {
     assert!(table_of("sparse8").is_none(), "sparse set keeps the tree");
 }
 
+/// Stacked case labels, and a label whose statement is an empty compound,
+/// take the block of the label before them: the table names one block per arm.
+#[test]
+fn stacked_case_labels_share_one_jump_table_target() {
+    use crate::Target;
+    use crate::c5::ir::Terminator;
+    let program = super::compile_str_bare(
+        "int arms(int x) { switch (x) { \
+             case 0: case 1: return 1; \
+             case 2: case 3: return 2; \
+             case 4: case 5: return 3; \
+             case 6: {} case 7: return 4; \
+             default: return 0; } } \
+         int main(void) { return arms(3); }",
+    );
+    let funcs =
+        crate::c5::codegen::ssa::shadow::produce_ssa_funcs(&program, Target::host(), false, true)
+            .expect("produce_ssa_funcs");
+    let f = funcs.iter().find(|f| f.name == "arms").unwrap();
+    let table = f
+        .blocks
+        .iter()
+        .find_map(|blk| match blk.terminator {
+            Terminator::JumpTable { table, .. } => Some(table),
+            _ => None,
+        })
+        .expect("arms uses a jump table");
+    let entries = &f.jump_tables[table as usize];
+    let mut targets = entries.clone();
+    targets.sort_unstable();
+    targets.dedup();
+    assert_eq!(entries.len(), 8);
+    assert_eq!(targets.len(), 4, "one target per arm: {entries:?}");
+}
+
 /// C99 6.3.1.8 + 6.5p5: the post-binop sign-narrow that renormalizes an
 /// `int` result is built as `Inst::Extend { kind: I32 }`, which the
 /// aarch64 emit lowers to `SXTW Xd, Wn` (`SBFM Xd, Xn, #0, #31`) and the
@@ -4999,9 +5034,8 @@ fn atomic128_emits_ldaxp_stlxp_aarch64() {
 /// The 128-bit atomic load / store shapes lower to plain LDP / STP and
 /// exclusive-pair LDXP / STXP. LDXP / STXP are matched by their fixed bits
 /// (bit 15, the acquire/release `o0`, is 0, distinguishing them from
-/// LDAXP / STLXP); the plain LDP / STP are matched by the exact
-/// register-specific words the lowering emits (x10/x11 or x12/x13 over
-/// base x9), which the frame-save LDP/STP pairs (base x31/sp) never alias.
+/// LDAXP / STLXP); the plain LDP / STP by the zero-offset form over a base
+/// other than sp, which the frame-save pairs (base sp) never use.
 #[test]
 fn atomic128_emits_ldp_stp_ldxp_stxp_aarch64() {
     use crate::{NativeOptions, Target, emit_native_with_options};
@@ -5041,9 +5075,9 @@ fn atomic128_emits_ldp_stp_ldxp_stxp_aarch64() {
     };
     let any_ldxp = words().any(|w| (w & 0xFFFF_8000) == 0xC87F_0000);
     let any_stxp = words().any(|w| (w & 0xFFE0_8000) == 0xC820_0000);
-    // enc_ldp_off(x10,x11,x9,0).word and enc_stp_off(x12,x13,x9,0).word.
-    let any_ldp = words().any(|w| w == 0xA940_2D2A);
-    let any_stp = words().any(|w| w == 0xA900_352C);
+    let off0 = |w: u32, op: u32| (w & 0xFFFF_8000) == op && (w >> 5) & 31 != 31;
+    let any_ldp = words().any(|w| off0(w, 0xA940_0000));
+    let any_stp = words().any(|w| off0(w, 0xA900_0000));
     assert!(
         any_ldxp,
         "expected an LDXP opcode word in the aarch64 image"
@@ -5079,11 +5113,11 @@ fn atomic128_positional_ldp_load_pair_aarch64() {
     );
     let bytes = emit_native_with_options(&program, Target::MacOSAarch64, NativeOptions::default())
         .expect("emit MacOSAarch64");
-    // enc_ldp_off(x10, x11, x9, 0).word.
+    // LDP Xt1, Xt2, [Xn] at offset 0 over a base other than sp.
     let any_ldp = bytes
         .windows(4)
         .map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]]))
-        .any(|w| w == 0xA940_2D2A);
+        .any(|w| (w & 0xFFFF_8000) == 0xA940_0000 && (w >> 5) & 31 != 31);
     assert!(
         any_ldp,
         "positional ldp load-extract must lower to the plain LDP register pair"
@@ -5097,7 +5131,7 @@ fn atomic128_store_insert_aarch64() {
     // `[h]`, `[f]` operands are asm scratch (no C output), and the value /
     // mask halves are inputs.
     use crate::{NativeOptions, Target, emit_native_with_options};
-    let program = super::compile_str_bare(
+    let program = super::compile_str_bare_for(
         "typedef struct { unsigned long long lo, hi; } u128;\n\
          void si(u128 *ps, unsigned long long vl, unsigned long long vh,\n\
                  unsigned long long ml, unsigned long long mh){\n\
@@ -5112,6 +5146,7 @@ fn atomic128_store_insert_aarch64() {
                    : [mem]\"+Q\"(*ps), [f]\"=&r\"(f), [l]\"=&r\"(tl), [h]\"=&r\"(th)\n\
                    : [vl]\"r\"(vl), [vh]\"r\"(vh), [ml]\"r\"(ml), [mh]\"r\"(mh)); }\n\
          int main(){ return 0; }",
+        Target::MacOSAarch64,
     );
     let bytes = emit_native_with_options(&program, Target::MacOSAarch64, NativeOptions::default())
         .expect("emit MacOSAarch64");
@@ -7740,6 +7775,94 @@ fn undefined_references_stay_untyped() {
     }
 }
 
+/// A thread-local relocation in assembly names the variable's own
+/// `STT_TLS` symbol: a defined one, internal linkage included, and an
+/// import only assembly reaches, which GNU as types `STT_TLS` and GNU ld
+/// requires of a reference to a thread-local definition.
+#[test]
+fn asm_thread_local_relocations_name_tls_symbols() {
+    use crate::c5::object::elf_abi::{STB_GLOBAL, STB_LOCAL, STT_TLS};
+    use crate::{Compiler, NativeOptions, OutputKind, Target, emit_native_with_options};
+    let decls = "extern _Thread_local int ext_tls;\n\
+                 __attribute__((used)) static _Thread_local int loc_tls = 1;\n\
+                 _Thread_local int glob_tls;\n";
+    let x64 = "__asm__(\".text\\n.globl xf\\nxf:\\n\
+               movq ext_tls@GOTTPOFF(%rip), %rax\\n\
+               movl %fs:loc_tls@TPOFF, %eax\\n\
+               movl %fs:glob_tls@TPOFF, %eax\\nret\\n\");\n";
+    let a64 = "__asm__(\".text\\n.globl xf\\nxf:\\n\
+               adrp x0, :gottprel:ext_tls\\n\
+               ldr x0, [x0, :gottprel_lo12:ext_tls]\\n\
+               add x0, x0, :tprel_lo12_nc:loc_tls\\n\
+               add x0, x0, :tprel_hi12:glob_tls\\nret\\n\");\n";
+    for (target, asm) in [(Target::LinuxX64, x64), (Target::LinuxAarch64, a64)] {
+        let src = alloc::format!("{decls}{asm}int main(void) {{ return glob_tls; }}\n");
+        let program = Compiler::with_target(src, target)
+            .compile()
+            .expect("compile");
+        let obj = emit_native_with_options(
+            &program,
+            target,
+            NativeOptions {
+                output_kind: OutputKind::Relocatable,
+                ..NativeOptions::new()
+            },
+        )
+        .expect("emit relocatable");
+        let records = elf64_symbol_records(&obj);
+        for (name, bind, defined) in [
+            ("ext_tls", STB_GLOBAL, false),
+            ("loc_tls", STB_LOCAL, true),
+            ("glob_tls", STB_GLOBAL, true),
+        ] {
+            let hits: alloc::vec::Vec<_> = records.iter().filter(|(n, ..)| n == name).collect();
+            assert_eq!(
+                hits.len(),
+                1,
+                "{target:?}: one `.symtab` entry for `{name}`"
+            );
+            let (_, st_info, st_shndx, _, _) = hits[0];
+            assert_eq!(*st_shndx != 0, defined, "{target:?}: `{name}` definition");
+            assert_eq!(st_info & 0xf, STT_TLS, "{target:?}: `{name}` symbol type");
+            assert_eq!(st_info >> 4, bind, "{target:?}: `{name}` binding");
+        }
+    }
+}
+
+/// `.section name,...,unique,N` is a section apart from every other of its
+/// name, one per ID, which keeps the bytes clang writes there (a string
+/// literal beside an array placed in the section by attribute) out of the
+/// section without the ID.
+#[test]
+fn asm_unique_sections_stay_apart() {
+    use crate::{Compiler, NativeOptions, OutputKind, Target, emit_native_with_options};
+    let src = "__asm__(\".section .t.prel,\\\"aw\\\",@progbits\\n.byte 1\\n\
+               .section .t.prel,\\\"aMS\\\",@progbits,1,unique,1\\n.asciz \\\"s\\\"\\n\
+               .section .t.prel,\\\"aw\\\",@progbits,unique,2\\n.byte 2\\n\
+               .section .t.prel,\\\"aw\\\",@progbits\\n.byte 3\\n\
+               .section .t.prel,\\\"aw\\\",@progbits,unique,2\\n.byte 4\\n.text\\n\");\n\
+               int main(void) { return 0; }\n";
+    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+        let program = Compiler::with_target(src.to_string(), target)
+            .compile()
+            .expect("compile");
+        let obj = emit_native_with_options(
+            &program,
+            target,
+            NativeOptions {
+                output_kind: OutputKind::Relocatable,
+                ..NativeOptions::new()
+            },
+        )
+        .expect("emit relocatable");
+        let bodies: alloc::vec::Vec<&[u8]> = (elf64_section_headers(&obj).into_iter())
+            .filter(|(n, ..)| n == ".t.prel")
+            .map(|(_, _, off, size, _)| &obj[off as usize..(off + size) as usize])
+            .collect();
+        assert_eq!(bodies, [&[1u8, 3][..], b"s\0", &[2, 4]], "{target:?}");
+    }
+}
+
 /// A `_Bool` returned by a callee defined in another unit is only
 /// defined in the low byte per the psABI; a caller's test of it (`!f()`
 /// / `if (f())`) must read the low byte only, or garbage high bits (e.g.
@@ -8005,16 +8128,17 @@ fn descriptor_table_inline_asm_x64() {
     crate::c5::codegen::ssa::reg_alloc::with_default_registers(|| {
         use crate::{NativeOptions, Target, emit_native_with_options};
         // The descriptor-table registers are read and written, and cache lines
-        // flushed, through single-memory-operand asm. The x86_64 emit forces
-        // the operand address into r10 and selects the form by opcode + ModRM.reg:
+        // flushed, through single-operand asm, encoded by opcode + ModRM.reg:
         //   sgdt/sidt = 0F 01 /0,/1 ; lgdt/lidt = 0F 01 /2,/3 ;
-        //   sldt/str  = 0F 00 /0,/1 ; clflush   = 0F AE /7.
+        //   sldt/str/lldt = 0F 00 /0,/1,/2 ; clflush = 0F AE /7.
         let program = super::compile_str_bare(
             "typedef struct { unsigned short limit; unsigned long base; } DESC;\n\
+             static DESC gd;\n\
              void sgdt(DESC*g){ __asm__ __volatile__(\"sgdt %0\":\"=m\"(*g)); }\n\
              void lgdt(DESC*g){ __asm__ __volatile__(\"lgdt %0\"::\"m\"(*g)); }\n\
              void sidt(DESC*g){ __asm__ __volatile__(\"sidt  %0\":\"=m\"(*g)); }\n\
              void lidt(DESC*g){ __asm__ __volatile__(\"lidt %0\"::\"m\"(*g)); }\n\
+             void sgdt_static(void){ __asm__ __volatile__(\"sgdt %0\":\"=m\"(gd)); }\n\
              unsigned short str_(void){ unsigned short d;\
                __asm__ __volatile__(\"str  %0\":\"=r\"(d)); return d; }\n\
              unsigned short sldt(void){ unsigned short d;\
@@ -8026,21 +8150,25 @@ fn descriptor_table_inline_asm_x64() {
         );
         let bytes = emit_native_with_options(&program, Target::LinuxX64, NativeOptions::default())
             .expect("emit LinuxX64");
-        // REX.B(0x41) 0F <op2> ModRM(reg=field, rm=010): a memory operand in r10.
-        let modrm = |field: u8| (field << 3) | 0x02;
-        let has = |op2: u8, field: u8| {
-            bytes
-                .windows(4)
-                .any(|w| w[0] == 0x41 && w[1] == 0x0F && w[2] == op2 && w[3] == modrm(field))
+        // `0F op2 ModRM` with ModRM.reg = `field`, and a memory operand when `mem`.
+        let has = |op2: u8, field: u8, mem: bool| {
+            bytes.windows(3).any(|w| {
+                w[0] == 0x0F && w[1] == op2 && (w[2] >> 3) & 7 == field && (!mem || w[2] >> 6 != 3)
+            })
         };
-        assert!(has(0x01, 0), "expected `sgdt m` (0F 01 /0)");
-        assert!(has(0x01, 2), "expected `lgdt m` (0F 01 /2)");
-        assert!(has(0x01, 1), "expected `sidt m` (0F 01 /1)");
-        assert!(has(0x01, 3), "expected `lidt m` (0F 01 /3)");
-        assert!(has(0x00, 1), "expected `str m` (0F 00 /1)");
-        assert!(has(0x00, 0), "expected `sldt m` (0F 00 /0)");
-        assert!(has(0x00, 2), "expected `lldt m` (0F 00 /2)");
-        assert!(has(0xAE, 7), "expected `clflush m` (0F AE /7)");
+        assert!(has(0x01, 0, true), "expected `sgdt m` (0F 01 /0)");
+        assert!(has(0x01, 2, true), "expected `lgdt m` (0F 01 /2)");
+        assert!(has(0x01, 1, true), "expected `sidt m` (0F 01 /1)");
+        assert!(has(0x01, 3, true), "expected `lidt m` (0F 01 /3)");
+        assert!(has(0x00, 1, false), "expected `str` (0F 00 /1)");
+        assert!(has(0x00, 0, false), "expected `sldt` (0F 00 /0)");
+        assert!(has(0x00, 2, false), "expected `lldt` (0F 00 /2)");
+        assert!(has(0xAE, 7, true), "expected `clflush m` (0F AE /7)");
+        // A static object is `disp32(%rip)`: ModRM mod=00, rm=101.
+        assert!(
+            bytes.windows(3).any(|w| w == [0x0F, 0x01, 0x05]),
+            "expected `sgdt disp32(%rip)`"
+        );
     })
 }
 
@@ -11931,9 +12059,10 @@ fn static_link_switch_dispatch_indexes_the_table_by_its_address() {
             indexes_by_address(&text, at),
             "{code_model:?}: operand form"
         );
-        // REX.W 8b /r at scale 8.
-        assert_eq!(text[at - 4] & 0xf8, 0x48, "{code_model:?}: REX.W");
-        assert_eq!(text[at - 3], 0x8b, "{code_model:?}: mov opcode");
+        // `jmp *table(,%idx,8)` (FF /4 at scale 8) or `mov table(,%idx,8), r64` (REX.W 8b /r).
+        let is_jmp = text[at - 3] == 0xff && (text[at - 2] & 0x38) == 0x20;
+        let is_mov = text[at - 4] & 0xf8 == 0x48 && text[at - 3] == 0x8b;
+        assert!(is_jmp || is_mov, "{code_model:?}: jmp or mov opcode");
         assert_eq!(text[at - 1] >> 6, 3, "{code_model:?}: scale 8");
     }
 }
@@ -12663,9 +12792,8 @@ fn wide_member_keeps_its_object_in_memory() {
         int wide(int i, long double v) {\n\
             struct ld s;\n\
             s.a = i;\n\
-            if (i > 2) s.b = 5;\n\
-            s.x = v;\n\
-            return get_b(&s) + s.a;\n\
+            if (i > 2) { s.b = 5; s.x = v; }\n\
+            return get_b(&s) + s.a + (int)s.x;\n\
         }\n";
     let wide = |i: &str| i.contains("kind=F80") || i.contains("kind=F128");
     for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
@@ -15444,13 +15572,12 @@ const HARDENING_SRC: &str = "\
       b: return 2;\n\
     }\n";
 
-/// Every `FF /2` (indirect call) and `FF /4` (indirect jump) in ModRM
-/// register mode: `0xFF` followed by `D0..D7` or `E0..E7`.
-fn x64_register_indirect_forms(text: &[u8]) -> usize {
-    text.windows(2)
-        .filter(|w| {
-            w[0] == 0xFF && ((0xD0..=0xD7).contains(&w[1]) || (0xE0..=0xE7).contains(&w[1]))
-        })
+/// Every `FF /2` (indirect call) and `FF /4` (indirect jump) instruction,
+/// whether register- or memory-indirect.
+fn x64_indirect_forms(text: &[u8]) -> usize {
+    super::perf_codegen::x64_insns(text)
+        .iter()
+        .filter(|i| i.op == 0xFF && i.modrm.is_some_and(|m| matches!((m >> 3) & 7, 2 | 4)))
         .count()
 }
 
@@ -15523,13 +15650,13 @@ fn x64_indirect_branch_thunk_covers_call_switch_and_computed_goto() {
         "call, switch dispatch and computed goto all thunked, got {names:?}"
     );
     assert!(
-        x64_register_indirect_forms(&elf_text(&plain)) > 0,
-        "the unhardened object branches through registers"
+        x64_indirect_forms(&elf_text(&plain)) >= 3,
+        "the unhardened object has indirect transfers"
     );
     assert_eq!(
-        x64_register_indirect_forms(&elf_text(&hardened)),
+        x64_indirect_forms(&elf_text(&hardened)),
         0,
-        "no register-indirect transfer survives"
+        "no indirect transfer survives"
     );
 }
 
@@ -15573,8 +15700,9 @@ fn guard_cf_checks_an_indirect_call_through_the_guard_pointer() {
     let obj = emit_hardened(HARDENING_SRC, crate::Target::WindowsX64, guard);
     let text = elf_text(&obj);
     let calls = |t: &[u8]| {
-        t.windows(2)
-            .filter(|w| w[0] == 0xFF && w[1] & 0xF8 == 0xD0)
+        super::perf_codegen::x64_insns(t)
+            .iter()
+            .filter(|i| i.op == 0xFF && i.modrm.is_some_and(|m| (m >> 3) & 7 == 2 && m != 0x15))
             .count()
     };
     let relocs = elf_text_relocs(&obj);
@@ -15586,7 +15714,7 @@ fn guard_cf_checks_an_indirect_call_through_the_guard_pointer() {
     // R_X86_64_PC32 on the disp32 of `rex.w call [rip + disp32]`.
     assert_eq!((rtype, addend), (2, -4));
     assert_eq!(&text[at - 3..at + 4], [0x48, 0xFF, 0x15, 0, 0, 0, 0]);
-    assert_eq!(calls(&text), 0, "no register-indirect call survives");
+    assert_eq!(calls(&text), 0, "no unguarded indirect call survives");
     let plain = emit_hardened(
         HARDENING_SRC,
         crate::Target::WindowsX64,
@@ -15594,9 +15722,9 @@ fn guard_cf_checks_an_indirect_call_through_the_guard_pointer() {
     );
     assert_eq!(calls(&elf_text(&plain)), 1);
     assert_eq!(
-        x64_register_indirect_forms(&text),
-        x64_register_indirect_forms(&elf_text(&plain)) - 1,
-        "the jumps keep their form"
+        x64_indirect_forms(&text),
+        x64_indirect_forms(&elf_text(&plain)),
+        "the guard call replaces the indirect call and the jumps keep their form"
     );
 
     let obj = emit_hardened(HARDENING_SRC, crate::Target::WindowsAarch64, guard);
@@ -15653,9 +15781,9 @@ fn x64_indirect_branch_thunk_inline_embeds_the_retpoline() {
         "jump form enters the capture directly"
     );
     assert_eq!(
-        x64_register_indirect_forms(&text),
+        x64_indirect_forms(&text),
         0,
-        "no register-indirect transfer survives"
+        "no indirect transfer survives"
     );
 }
 
@@ -15883,10 +16011,11 @@ fn x64_harden_sls_traps_after_ret_and_indirect_jmp() {
         plain.len() + 1,
         "`indirect-jmp` traps the jump and neither return"
     );
+    let trapped_insns = super::perf_codegen::x64_insns(&trapped);
     assert!(
-        trapped
-            .windows(3)
-            .any(|w| w[0] == 0xFF && (0xE0..=0xE7).contains(&w[1]) && w[2] == 0xCC),
+        trapped_insns.windows(2).any(|w| {
+            w[0].op == 0xFF && w[0].modrm.is_some_and(|m| (m >> 3) & 7 == 4) && w[1].op == 0xCC
+        }),
         "the trap follows the indirect jump"
     );
 }
@@ -17033,16 +17162,26 @@ fn stack_protector_canary_sits_between_the_locals_and_the_return_address() {
             .any(|w| w[0] == 0x8D && w[1] & 0xC7 == 0x45 && (w[2] as i8) > -16),
         "no `lea` names a frame byte inside the canary region"
     );
-    // aarch64: `stur x16, [x29, #-8]` -- the unscaled signed form with
-    // imm9 = -8, Rn = x29, Rt = x16.
+    // aarch64: `stur x16, [x29, #-8]` or `str x16, [sp, #(frame - 8)]`, both
+    // addressing the slot directly below the saved fp/lr record.
     let a64 = elf_text(&emit_ssp(src, Target::LinuxAarch64, ssp));
+    let a64_words: alloc::vec::Vec<u32> = a64
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|w| u32::from_le_bytes(*w))
+        .collect();
+    let frame_size = a64_words
+        .iter()
+        .find_map(|&w| ((w >> 22) == 0x344 && (w & 0x3FF) == 0x3FF).then_some((w >> 10) & 0xFFF))
+        .expect("sub sp, sp, #frame");
     let stur_canary = 0xF800_0000u32 | ((-8i32 as u32 & 0x1FF) << 12) | (29 << 5) | 16;
+    let str_sp_canary = 0xF900_0000u32 | (((frame_size - 8) / 8) << 10) | (31 << 5) | 16;
     assert!(
-        a64.as_chunks::<4>()
-            .0
+        a64_words
             .iter()
-            .any(|w| u32::from_le_bytes(*w) == stur_canary),
-        "the canary store addresses [x29, #-8]"
+            .any(|&w| w == stur_canary || w == str_sp_canary),
+        "the canary store addresses [fp - 8]"
     );
 }
 
@@ -17056,16 +17195,36 @@ fn rbp_lea_disps(code: &[u8]) -> alloc::vec::Vec<i32> {
         .collect()
 }
 
-/// aarch64 `sub xD, x29, #imm` immediates: SUB (immediate), 64-bit, no
-/// shift, base x29. The counterpart of [`rbp_lea_disps`].
+/// aarch64 fp-relative frame address displacements materialized by the body,
+/// whether as `sub xD, x29, #imm` (`-imm`) or `add xD, sp, #imm` (`imm - frame`).
 #[cfg(feature = "linker")]
-fn fp_sub_imms(code: &[u8]) -> alloc::vec::Vec<i32> {
-    code.as_chunks::<4>()
+fn a64_frame_addr_disps(code: &[u8]) -> alloc::vec::Vec<i32> {
+    let words: alloc::vec::Vec<u32> = code
+        .as_chunks::<4>()
         .0
         .iter()
         .map(|w| u32::from_le_bytes(*w))
-        .filter(|w| w >> 22 == 0x344 && (w >> 5) & 0x1F == 29)
-        .map(|w| ((w >> 10) & 0xFFF) as i32)
+        .collect();
+    let frame = words
+        .iter()
+        .find_map(|&w| {
+            ((w >> 22) == 0x344 && (w & 0x3FF) == 0x3FF).then_some(((w >> 10) & 0xFFF) as i32)
+        })
+        .unwrap_or(0);
+    words
+        .into_iter()
+        .filter_map(|w| {
+            let rd = w & 0x1F;
+            let rn = (w >> 5) & 0x1F;
+            let imm = ((w >> 10) & 0xFFF) as i32;
+            if w >> 22 == 0x344 && rn == 29 {
+                Some(-imm)
+            } else if w >> 22 == 0x244 && rn == 31 && rd != 29 && rd != 31 {
+                Some(imm - frame)
+            } else {
+                None
+            }
+        })
         .collect()
 }
 
@@ -17103,9 +17262,9 @@ fn stack_protector_orders_arrays_above_the_other_locals() {
         "x86-64: unprotected, another local keeps the top of the frame"
     );
     let a64_base = |ssp| {
-        -*fp_sub_imms(&elf_text(&emit_ssp(src, Target::LinuxAarch64, ssp)))
+        *a64_frame_addr_disps(&elf_text(&emit_ssp(src, Target::LinuxAarch64, ssp)))
             .iter()
-            .min()
+            .max()
             .expect("a frame address")
     };
     assert_eq!(
@@ -19046,25 +19205,52 @@ fn a64_page_multiple_add_takes_the_shifted_immediate() {
     }
 }
 
-/// A `double` slot below fp is stored and read without a built address.
+/// A `double` slot in the frame is stored and read in one instruction
+/// without a built address: scaled `str`/`ldr` off `sp` in a static frame,
+/// and `stur`/`ldur` off `x29` when sp moves dynamically.
 #[test]
 fn a64_fp_slot_below_the_frame_pointer_takes_one_instruction() {
-    const SRC: &str = "double keep(double x) { volatile double y = x; return y + 1.0; }\n";
-    let words = a64_opt_function_words(SRC, "keep");
-    // STUR / LDUR D at [x29, #-imm]: opc 00 / 01, the imm9 sign bit set.
-    let slot = |w: u32, opc: u32| {
+    const STATIC_SRC: &str = "double keep(double x) { volatile double y = x; return y + 1.0; }\n";
+    let words = a64_opt_function_words(STATIC_SRC, "keep");
+    // STR / LDR D at [sp, #imm] (unsigned scaled offset) or STUR / LDUR D at [x29, #-imm].
+    let sp_slot = |w: u32, opc: u32| (w & 0xFFC0_03E0) == (0xFD00_03E0 | (opc << 22));
+    let fp_slot = |w: u32, opc: u32| {
         (w & 0xFFE0_0FE0) == (0xFC00_03A0 | (opc << 22)) && ((w >> 12) & 0x1FF) >= 0x100
     };
-    assert!(words.iter().any(|&w| slot(w, 0)), "stur d: {words:08x?}");
-    assert!(words.iter().any(|&w| slot(w, 1)), "ldur d: {words:08x?}");
-    for pair in words.windows(2) {
-        let sub_fp = (pair[0] & 0xFF80_03E0) == 0xD100_03A0;
-        let simd_via =
-            (pair[1] & 0x3F00_0000) == 0x3D00_0000 && ((pair[1] >> 5) & 31) == (pair[0] & 31);
-        assert!(
-            !(sub_fp && simd_via),
-            "an FP slot access through a built address: {words:08x?}"
-        );
+    assert!(
+        words.iter().any(|&w| sp_slot(w, 0) || fp_slot(w, 0)),
+        "str/stur d: {words:08x?}"
+    );
+    assert!(
+        words.iter().any(|&w| sp_slot(w, 1) || fp_slot(w, 1)),
+        "ldr/ldur d: {words:08x?}"
+    );
+    const DYN_SRC: &str = "void use(void *);\n\
+        double keep_dyn(double x, int n) {\n\
+            volatile double y = x;\n\
+            char buf[n];\n\
+            use(buf);\n\
+            return y + 1.0;\n\
+        }\n";
+    let dyn_words = a64_opt_function_words(DYN_SRC, "keep_dyn");
+    assert!(
+        dyn_words.iter().any(|&w| fp_slot(w, 0)),
+        "dynamic stur d: {dyn_words:08x?}"
+    );
+    assert!(
+        dyn_words.iter().any(|&w| fp_slot(w, 1)),
+        "dynamic ldur d: {dyn_words:08x?}"
+    );
+    for ws in [&words, &dyn_words] {
+        for pair in ws.windows(2) {
+            let sub_fp = (pair[0] & 0xFF80_03E0) == 0xD100_03A0;
+            let simd_via =
+                (pair[1] & 0x3F00_0000) == 0x3D00_0000 && ((pair[1] >> 5) & 31) == (pair[0] & 31);
+            assert!(
+                !(sub_fp && simd_via),
+                "an FP slot access through a built address: {ws:08x?}"
+            );
+        }
     }
 }
 
@@ -19609,12 +19795,22 @@ fn attribute_aligned_aggregate_is_placed_per_arm64_platform() {
         } else {
             0
         };
-        let caller = [
+        let pair_load =
+            crate::c5::codegen::aarch64::encode::enc_ldp_off(x(pair), x(pair + 1), x(base), 0).word;
+        let single_loads = [
             enc_ldr_imm(x(pair + 1), x(base), 8).word,
             enc_ldr_imm(x(pair), x(base), 0).word,
-            enc_movz(x(pair + 2), 3, 0).word,
         ];
-        expect_words(&call_reg, &caller, &what("call_reg"));
+        assert!(
+            call_reg.contains(&pair_load) || single_loads.iter().all(|w| call_reg.contains(w)),
+            "{}: neither paired nor single loads for struct halves: {call_reg:08x?}",
+            what("call_reg")
+        );
+        expect_words(
+            &call_reg,
+            &[enc_movz(x(pair + 2), 3, 0).word],
+            &what("call_reg"),
+        );
         let stack = function_words(&obj, "call_stack");
         let copy = [
             enc_str_imm(x(17), sp, slot).word,

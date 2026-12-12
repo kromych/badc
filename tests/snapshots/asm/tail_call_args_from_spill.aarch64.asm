@@ -101,8 +101,8 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #0x20]
                	add	x29, sp, #0x20
                	mov	x0, #0xa                // =10
-               	stur	w0, [x29, #-0x8]
-               	ldursw	x0, [x29, #-0x8]
+               	str	w0, [sp, #0x18]
+               	ldrsw	x0, [sp, #0x18]
                	bl	<addr>
                	mov	x20, x0
                	mov	x1, x20

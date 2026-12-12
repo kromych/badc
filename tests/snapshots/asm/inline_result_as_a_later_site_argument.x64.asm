@@ -27,17 +27,17 @@ Disassembly of section .text:
 
 <share>:
                	subq	$0x18, %rsp
-               	pushq	%r12
+               	pushq	%rbp
                	pushq	%rbx
                	movq	%rsi, %rbx
-               	movq	%rdx, %r12
+               	movq	%rdx, %rbp
                	cmpl	$0x3, %edi
                	jb	<addr>
                	cmpl	$0x3, %edi
                	je	<addr>
                	movq	$-0x1, %rax
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	addq	$0x18, %rsp
                	retq
                	movq	%rbx, %rdi
@@ -53,24 +53,24 @@ Disassembly of section .text:
                	testq	%rcx, %rcx
                	je	<addr>
                	addl	$0x1, (%rcx)
-               	movq	%r12, %rdi
+               	movq	%rbp, %rdi
                	movq	%rcx, %rsi
                	callq	<addr>
                	xorl	%eax, %eax
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	addq	$0x18, %rsp
                	retq
                	cmpl	$0x1, %edi
                	jne	<addr>
-               	movq	%r12, %rdi
+               	movq	%rbp, %rdi
                	callq	<addr>
-               	movq	0x8(%r12), %rcx
+               	movq	0x8(%rbp), %rcx
                	testq	%rcx, %rcx
                	je	<addr>
                	addl	$0x1, (%rcx)
                	movq	%rcx, 0x18(%rsp)
-               	movq	%r12, %rdi
+               	movq	%rbp, %rdi
                	callq	<addr>
                	movq	0x18(%rsp), %rcx
                	testq	%rcx, %rcx
@@ -81,7 +81,7 @@ Disassembly of section .text:
                	callq	<addr>
                	xorl	%eax, %eax
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	addq	$0x18, %rsp
                	retq
 
@@ -142,8 +142,7 @@ Disassembly of section .text:
                	popq	%rbx
                	addq	$0x40, %rsp
                	retq
-               	movl	0x18(%rsp), %eax
-               	cmpl	$0x3, %eax
+               	cmpl	$0x3, 0x18(%rsp)
                	jne	<addr>
                	cmpl	$0x0, 0x20(%rsp)
                	jne	<addr>

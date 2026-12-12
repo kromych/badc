@@ -17,19 +17,19 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	sub	sp, sp, #0x60
-               	sub	x3, x29, #0x60
+               	mov	x3, sp
                	mov	x0, #0x1                // =1
-               	stur	x0, [x29, #-0x60]
+               	str	x0, [sp]
                	mov	x0, #0x2                // =2
-               	stur	x0, [x29, #-0x48]
+               	str	x0, [sp, #0x18]
                	mov	x0, #0xb                // =11
-               	stur	x0, [x29, #-0x40]
+               	str	x0, [sp, #0x20]
                	mov	x0, #0xc                // =12
-               	stur	x0, [x29, #-0x28]
+               	str	x0, [sp, #0x38]
                	mov	x0, #0x15               // =21
-               	stur	x0, [x29, #-0x20]
+               	str	x0, [sp, #0x40]
                	mov	x0, #0x16               // =22
-               	stur	x0, [x29, #-0x8]
+               	str	x0, [sp, #0x58]
                	mov	x0, #0x0                // =0
                	mov	x1, x0
                	add	x2, x3, x0, lsl #5
@@ -46,7 +46,7 @@ Disassembly of section .text:
                	add	sp, sp, #0x60
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	sub	x1, x29, #0x60
+               	mov	x1, sp
                	add	x0, x1, #0x20
                	sub	x0, x0, x1
                	cmp	x0, #0x20
@@ -56,12 +56,12 @@ Disassembly of section .text:
                	ldp	x29, x30, [sp], #0x10
                	ret
                	mov	x0, #0x0                // =0
-               	stur	x0, [x29, #-0x40]
-               	stur	x0, [x29, #-0x28]
-               	ldur	x2, [x29, #-0x60]
+               	str	x0, [sp, #0x20]
+               	str	x0, [sp, #0x38]
+               	ldr	x2, [sp]
                	cmp	x2, #0x1
                	b.ne	<addr>
-               	ldur	x2, [x29, #-0x8]
+               	ldr	x2, [sp, #0x58]
                	cmp	x2, #0x16
                	b.eq	<addr>
                	mov	x0, #0x4                // =4

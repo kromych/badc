@@ -26,9 +26,6 @@ Disassembly of section .text:
                	int3
 
 <main>:
-               	pushq	%rbp
-               	movq	%rsp, %rbp
-               	subq	$0x8, %rsp
                	pushq	%rbx
                	xorl	%eax, %eax
                	cpuid
@@ -42,5 +39,4 @@ Disassembly of section .text:
                	movq	%rdx, %rax
                	cmoveq	%rcx, %rax
                	popq	%rbx
-               	leave
                	retq

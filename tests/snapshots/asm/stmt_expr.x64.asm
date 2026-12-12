@@ -27,15 +27,14 @@ Disassembly of section .text:
 
 <bump>:
                	movl	<rip>, %eax # <addr>
-               	incq	%rax
+               	incl	%eax
                	movl	%eax, <rip> # <addr>
                	retq
 
 <main>:
                	movl	$0x3, <rip> # <addr>
                	movl	$0x2, <rip> # <addr>
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x2, %eax
+               	cmpl	$0x2, <rip> # <addr>
                	je	<addr>
                	movl	$0x4, %eax
                	retq
@@ -43,7 +42,7 @@ Disassembly of section .text:
                	movl	$0x3, <rip> # <addr>
                	movl	$0x1, <rip> # <addr>
                	movl	<rip>, %ecx # <addr>
-               	incq	%rcx
+               	incl	%ecx
                	movl	%ecx, <rip> # <addr>
                	cmpl	$0x2, %ecx
                	je	<addr>

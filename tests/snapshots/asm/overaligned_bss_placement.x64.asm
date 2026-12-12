@@ -48,10 +48,10 @@ Disassembly of section .text:
                	movl	%eax, <rip> # <addr>
                	movzbq	<rip>, %rcx # <addr>
                	movzbq	<rip>, %rdx # <addr>
-               	addq	%rdx, %rcx
+               	addl	%edx, %ecx
                	movzbq	<rip>, %rdx # <addr>
-               	addq	%rdx, %rcx
-               	addq	$0x4, %rcx
+               	addl	%edx, %ecx
+               	addl	$0x4, %ecx
                	xorl	%edx, %edx
                	cmpl	$0xa, %ecx
                	cmoveq	%rdx, %rax

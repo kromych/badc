@@ -43,6 +43,19 @@ pub(crate) fn run(func: &mut FunctionSsa) -> Vec<i64> {
     if addressed {
         return Vec::new();
     }
+    // Over-aligned objects live in the aligned region and are keyed by single
+    // negative slot IDs outside the normal frame cells (`slot_coalesce`); track
+    // their region byte intervals separately so adjacent keys do not alias.
+    let over_of = |off: i64| func.over_aligned.iter().find(|m| m.slot == off).copied();
+    let mut read_over: Vec<(i64, i64)> = Vec::new();
+    let mut mark_over = |lo: i64, hi: i64| {
+        if !read_over.contains(&(lo, hi)) {
+            read_over.push((lo, hi));
+        }
+    };
+    let over_read = |read_over: &[(i64, i64)], lo: i64, hi: i64| {
+        read_over.iter().any(|&(rlo, rhi)| lo < rhi && rlo < hi)
+    };
     // Object of a cell: the first cell and count of its multi-cell object.
     let object = |cell: i64| {
         (func.multi_cell_slots.iter())
@@ -69,11 +82,22 @@ pub(crate) fn run(func: &mut FunctionSsa) -> Vec<i64> {
                 kind,
                 volatile,
             } if volatile || uses[v] > 0 || ends[v] => {
-                for cell in cells_of(off, disp, kind.bytes() as i64) {
-                    mark(object(cell));
+                if let Some(m) = over_of(off) {
+                    let lo = m.off + i64::from(disp);
+                    mark_over(lo, lo + i64::from(kind.bytes()).max(1));
+                } else {
+                    for cell in cells_of(off, disp, kind.bytes() as i64) {
+                        mark(object(cell));
+                    }
                 }
             }
-            Inst::AllocaInit(off) => mark(object(off)),
+            Inst::AllocaInit(off) => {
+                if let Some(m) = over_of(off) {
+                    mark_over(m.off, m.off + m.size.max(1));
+                } else {
+                    mark(object(off));
+                }
+            }
             _ => {}
         }
     }
@@ -85,6 +109,7 @@ pub(crate) fn run(func: &mut FunctionSsa) -> Vec<i64> {
             || func.over_aligned.iter().any(|m| m.slot == object(cell).0)
     };
     let mut freed: Vec<i64> = Vec::new();
+    let mut dropped_over = false;
     for (v, &used) in uses.iter().enumerate() {
         let Inst::StoreLocal {
             off,
@@ -96,6 +121,15 @@ pub(crate) fn run(func: &mut FunctionSsa) -> Vec<i64> {
         else {
             continue;
         };
+        if let Some(m) = over_of(off) {
+            let lo = m.off + i64::from(disp);
+            let hi = lo + i64::from(kind.object_bytes()).max(1);
+            if used == 0 && !over_read(&read_over, lo, hi) {
+                func.insts[v] = Inst::Imm(0);
+                dropped_over = true;
+            }
+            continue;
+        }
         let cells = cells_of(off, disp, i64::from(kind.object_bytes()));
         if used == 0 && !cells.clone().any(kept) {
             func.insts[v] = Inst::Imm(0);
@@ -144,6 +178,15 @@ pub(crate) fn run(func: &mut FunctionSsa) -> Vec<i64> {
         let Ok(disp) = i32::try_from(disp + at) else {
             continue;
         };
+        if let Some(m) = over_of(off) {
+            let lo = m.off + i64::from(disp);
+            let hi = lo + width.max(1);
+            if uses[v] == 0 && !over_read(&read_over, lo, hi) {
+                dead.push(v);
+                dropped_over = true;
+            }
+            continue;
+        }
         let cells = cells_of(off, disp, width);
         if uses[v] == 0 && off < 0 && !cells.clone().any(kept) {
             dead.push(v);
@@ -156,6 +199,63 @@ pub(crate) fn run(func: &mut FunctionSsa) -> Vec<i64> {
     }
     for v in dead {
         func.insts[v] = Inst::Imm(0);
+    }
+    // Compact unreferenced over-aligned members whose dead stores were dropped
+    // so the realigned stack region does not reserve space for them.
+    if dropped_over && !func.over_aligned.is_empty() {
+        let mut live_over: alloc::collections::BTreeSet<i64> = alloc::collections::BTreeSet::new();
+        for s in func
+            .param_local_slots
+            .iter()
+            .copied()
+            .chain(func.funclet_slots.iter().copied())
+            .chain(func.owned_params.iter().map(|p| p.base))
+            .chain(core::iter::once(func.indirect_result_slot))
+        {
+            if s < 0 {
+                live_over.insert(s);
+            }
+        }
+        let post_uses = compute_use_counts(func);
+        for (v, inst) in func.insts.iter().enumerate() {
+            match *inst {
+                Inst::LocalAddr(off) if post_uses[v] > 0 => {
+                    live_over.insert(off);
+                }
+                Inst::LoadLocal { off, volatile, .. } if volatile || post_uses[v] > 0 => {
+                    live_over.insert(off);
+                }
+                Inst::StoreLocal { off, .. } | Inst::AllocaInit(off) => {
+                    live_over.insert(off);
+                }
+                _ => {}
+            }
+        }
+        if func
+            .over_aligned
+            .iter()
+            .any(|m| !live_over.contains(&m.slot))
+        {
+            let mut by_off: alloc::collections::BTreeMap<i64, Vec<crate::c5::ir::RegionMember>> =
+                alloc::collections::BTreeMap::new();
+            for &m in &func.over_aligned {
+                if live_over.contains(&m.slot) {
+                    by_off.entry(m.off).or_default().push(m);
+                } else if !func.array_slots.contains(&m.slot) && !freed.contains(&m.slot) {
+                    freed.push(m.slot);
+                }
+            }
+            let blocks: Vec<Vec<crate::c5::ir::RegionMember>> = by_off.into_values().collect();
+            (
+                func.over_aligned,
+                func.frame_align,
+                func.realign_region_bytes,
+            ) = if blocks.is_empty() {
+                (Vec::new(), 0, 0)
+            } else {
+                crate::c5::ir::place_region(blocks)
+            };
+        }
     }
     freed
 }

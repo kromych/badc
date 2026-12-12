@@ -31,14 +31,10 @@ Disassembly of section .text:
                	addq	%rcx, %rax
                	addq	%r8, %rax
                	addq	%r9, %rax
-               	movq	0x8(%rsp), %rcx
-               	addq	%rcx, %rax
-               	movq	0x10(%rsp), %rcx
-               	addq	%rcx, %rax
-               	movq	0x18(%rsp), %rcx
-               	addq	%rcx, %rax
-               	movq	0x20(%rsp), %rcx
-               	addq	%rcx, %rax
+               	addq	0x8(%rsp), %rax
+               	addq	0x10(%rsp), %rax
+               	addq	0x18(%rsp), %rax
+               	addq	0x20(%rsp), %rax
                	retq
 
 <sum11>:
@@ -47,16 +43,11 @@ Disassembly of section .text:
                	addq	%rcx, %rax
                	addq	%r8, %rax
                	addq	%r9, %rax
-               	movq	0x8(%rsp), %rcx
-               	addq	%rcx, %rax
-               	movq	0x10(%rsp), %rcx
-               	addq	%rcx, %rax
-               	movq	0x18(%rsp), %rcx
-               	addq	%rcx, %rax
-               	movq	0x20(%rsp), %rcx
-               	addq	%rcx, %rax
-               	movq	0x28(%rsp), %rcx
-               	addq	%rcx, %rax
+               	addq	0x8(%rsp), %rax
+               	addq	0x10(%rsp), %rax
+               	addq	0x18(%rsp), %rax
+               	addq	0x20(%rsp), %rax
+               	addq	0x28(%rsp), %rax
                	retq
 
 <main>:
@@ -89,8 +80,8 @@ Disassembly of section .text:
                	movl	$0x6, %r8d
                	movl	$0x5, %r9d
                	callq	*%rax
-               	addq	%rbx, %rax
-               	subq	$0x6e, %rax
+               	addl	%ebx, %eax
+               	subl	$0x6e, %eax
                	addq	$0x30, %rsp
                	popq	%rbx
                	addq	$0x10, %rsp

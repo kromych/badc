@@ -1,0 +1,3620 @@
+//! Semantic analyzer, lazy declaration resolver, comptime evaluator, and
+//! monomorphizing HIR builder for Zig.
+
+pub mod bigint;
+pub mod body;
+pub mod builtins;
+pub mod comptime_val;
+pub mod eval;
+mod in_memory;
+mod inferred;
+mod panic;
+mod reify;
+mod switch_cover;
+mod type_info;
+
+use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::format;
+use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
+
+use crate::c5::codegen::Target;
+
+use super::ast::*;
+use super::diag::{Phase, ZigError, ZigNote};
+use super::hir::*;
+use super::span::{LineMap, Span};
+use super::types::*;
+
+use self::bigint::BigInt;
+use self::comptime_val::{
+    ComptimeHeap, ComptimeKey, ComptimePtr, ComptimeVal, FnTemplateKey, TypedComptime,
+    serialize_comptime,
+};
+use self::eval::{EvalEnv, const_env};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BuildMode {
+    Debug,
+    ReleaseSafe,
+    ReleaseFast,
+    ReleaseSmall,
+}
+
+impl BuildMode {
+    pub fn as_enum_name(self) -> &'static str {
+        match self {
+            BuildMode::Debug => "Debug",
+            BuildMode::ReleaseSafe => "ReleaseSafe",
+            BuildMode::ReleaseFast => "ReleaseFast",
+            BuildMode::ReleaseSmall => "ReleaseSmall",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct SourceFile {
+    pub name: String,
+    pub path: String,
+    /// The path from its module's root directory, which `@src().file` gives
+    /// and the file's type name is formed from.
+    pub sub_path: String,
+    pub ast: AstFile,
+    pub line_map: LineMap,
+}
+
+/// An untyped struct literal's file, span, and field names, types and
+/// comptime values.
+type AnonStructKey = (u32, u32, u32, Vec<(String, TypeId, Option<ComptimeKey>)>);
+
+#[derive(Debug, Clone)]
+pub struct SemaConfig {
+    pub target: Target,
+    pub test_mode: bool,
+    pub test_filter: Option<String>,
+    pub build_mode: BuildMode,
+    pub named_modules: BTreeMap<String, FileId>,
+    pub relative_imports: BTreeMap<(FileId, String), FileId>,
+    /// The contents `@embedFile` names, by the embedding file and the path
+    /// as written there.
+    pub embedded_files: BTreeMap<(FileId, String), Vec<u8>>,
+    /// Reads an embedded file `embedded_files` does not hold.
+    pub embed_loader: Option<super::EmbedLoader>,
+    /// The root file of the module whose tests a test runner `root` runs.
+    pub main_module: Option<FileId>,
+}
+
+/// Where a call is written: the caller's file and the call's span. A root
+/// site instantiates an entry point or an export, which nothing calls.
+#[derive(Clone, Copy, Debug)]
+pub struct CallSite {
+    pub file: FileId,
+    pub span: Span,
+    pub is_call: bool,
+}
+
+impl CallSite {
+    pub fn at(file: FileId, span: Span) -> Self {
+        Self {
+            file,
+            span,
+            is_call: true,
+        }
+    }
+
+    pub fn root(file: FileId, span: Span) -> Self {
+        Self {
+            file,
+            span,
+            is_call: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct EvalSite {
+    pub file: FileId,
+    pub cid: ContainerId,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub enum DeclBinding {
+    Comptime(TypedComptime),
+    Global {
+        id: GlobalId,
+        ty: TypeId,
+        is_const: bool,
+    },
+    FnTemplate(FnTemplateKey),
+    ExternFn {
+        id: ExternFnId,
+        ty: TypeId,
+    },
+}
+
+impl DeclBinding {
+    /// The function a declaration names: a function declaration, or a
+    /// constant whose value is a function (`pub const f = other.f;`).
+    pub fn fn_template(&self) -> Option<&FnTemplateKey> {
+        match self {
+            DeclBinding::FnTemplate(key)
+            | DeclBinding::Comptime(TypedComptime {
+                val: ComptimeVal::FnTemplate(key),
+                ..
+            }) => Some(key),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ContainerData {
+    pub id: ContainerId,
+    pub file: FileId,
+    pub ty: TypeId,
+    pub parent: Option<ContainerId>,
+    pub captured: BTreeMap<String, TypedComptime>,
+    pub members: Vec<ContainerMember>,
+    pub decls_by_name: BTreeMap<String, (DeclId, bool)>,
+    pub resolved: BTreeMap<String, DeclBinding>,
+    pub resolving: BTreeSet<String>,
+    pub usingnamespaces: Vec<TypeId>,
+    pub usingnamespaces_resolved: bool,
+    pub comptime_blocks_run: bool,
+    pub fields_resolved: bool,
+}
+
+/// A labeled `switch` the evaluator is in: its label, its operand's type,
+/// and the place of the operand a `continue` to it gave, where one did.
+pub struct ComptimeSwitch {
+    pub label: String,
+    pub operand_ty: TypeId,
+    pub place: Option<ComptimePlace>,
+}
+
+/// A comptime variable's slot, a path to a place in its value, and the
+/// qualifiers of a pointer to that place.
+pub type ComptimePlace = (u32, Vec<comptime_val::ComptimePathStep>, PlaceAttrs);
+
+/// Cached `std.builtin.Type` layout built once on demand by `@typeInfo`.
+pub type ContainerMemoKey = (
+    FileId,
+    ContainerId,
+    ExprId,
+    Vec<(String, TypeId, ComptimeKey)>,
+);
+pub type FnMemoKey = (FnTemplateKey, Vec<(TypeId, Option<ComptimeKey>)>);
+
+/// The name a `@call` argument tuple that is not a literal is bound to; no
+/// identifier spells it.
+pub const CALL_ARGS: &str = "@call args";
+
+pub struct Sema {
+    pub files: Vec<SourceFile>,
+    pub config: SemaConfig,
+    pub types: TypeTable,
+    pub containers: Vec<ContainerData>,
+    pub file_containers: BTreeMap<FileId, ContainerId>,
+    pub container_memo: BTreeMap<ContainerMemoKey, TypeId>,
+    pub fn_memo: BTreeMap<FnMemoKey, FnId>,
+    /// The template each instance came from, with the value of each of its
+    /// comptime parameters, so a comptime call through a function pointer
+    /// evaluates the template.
+    pub fn_origins: BTreeMap<FnId, (FnTemplateKey, Vec<Option<TypedComptime>>)>,
+    /// The call each `@call` site stands for: by file, modifier expression,
+    /// argument count, and whether the tuple is read through `CALL_ARGS`.
+    call_nodes: BTreeMap<(FileId, ExprId, usize, bool), ExprId>,
+    pub comptime_fn_memo: BTreeMap<(FnTemplateKey, Vec<(TypeId, ComptimeKey)>), TypedComptime>,
+    pub fn_pending_bodies: Vec<PendingFnBody>,
+    /// Each instance's place in `fn_pending_bodies`, and the instances whose
+    /// body has been analyzed or is under way.
+    body_queue_index: BTreeMap<FnId, usize>,
+    bodies_done: BTreeSet<FnId>,
+    /// The inferred error sets, by type and by the instance they belong to,
+    /// and the one the body under analysis adds to.
+    inferred_sets: BTreeMap<TypeId, inferred::InferredSet>,
+    inferred_by_key: BTreeMap<FnMemoKey, TypeId>,
+    open_inferred: Option<TypeId>,
+    pub heap: ComptimeHeap,
+    pub comptime_defaults: Vec<TypedComptime>,
+    /// Tuple types by their field types and comptime field values.
+    tuple_types: BTreeMap<Vec<(TypeId, Option<ComptimeKey>)>, TypeId>,
+    anon_struct_types: BTreeMap<AnonStructKey, TypeId>,
+    pub errors_map: BTreeMap<String, u16>,
+    pub errors_list: Vec<String>,
+    pub hir_globals: Vec<HirGlobal>,
+    pub hir_extern_fns: Vec<HirExternFn>,
+    pub hir_fns: Vec<HirFn>,
+    pub hir_tests: Vec<HirTest>,
+    pub extern_fn_by_link: BTreeMap<String, ExternFnId>,
+    pub const_slice_globals: BTreeMap<(TypeId, ComptimeKey), GlobalId>,
+    /// The constant slot of each container-level constant whose address is taken.
+    decl_const_slots: BTreeMap<(ContainerId, String), u32>,
+    pub diagnostics: Vec<ZigError>,
+    /// Errors raised, including those a failed analysis unit does not report.
+    pub reports: usize,
+    /// Outside an analysis unit `None`, else whether it failed: as in Zig, a
+    /// unit reports its first error only.
+    unit_failed: Option<bool>,
+    /// The declarations whose analysis failed.
+    failed_decls: Vec<(ContainerId, String)>,
+    /// The analysis units begun so far, and the one under way (0 outside any).
+    units_begun: u32,
+    unit: u32,
+    /// The unit each of `diagnostics` and of `compile_logs` was made in.
+    diag_units: Vec<u32>,
+    log_units: Vec<u32>,
+    /// Functions whose type is being resolved, and those of them whose
+    /// prototype names the function again.
+    pub fn_types_resolving: BTreeSet<FnTemplateKey>,
+    pub fn_type_loops: BTreeSet<FnTemplateKey>,
+    /// Comptime calls and instantiations in progress, bounded by
+    /// [`MAX_COMPTIME_DEPTH`].
+    pub comptime_depth: usize,
+    pub eval_steps: usize,
+    pub eval_quota: usize,
+    /// Set while runtime analysis folds an expression, which is no comptime
+    /// scope: `@inComptime()` is false there.
+    pub folding_runtime: bool,
+    /// Set while the operand of `@TypeOf` is evaluated, which has no run-time
+    /// effects: a call on a run-time value yields its return type unrun.
+    pub typeof_operand: bool,
+    /// The comptime calls and instantiations under way, outermost first.
+    call_stack: Vec<CallSite>,
+    /// The innermost expression whose comptime evaluation failed, kept
+    /// while the evaluations enclosing it fail too.
+    pub comptime_stop: Option<(FileId, Span)>,
+    /// What each `@compileLog` analyzed printed, at its call.
+    pub compile_logs: Vec<(FileId, Span, String)>,
+    /// The root's panic namespace once looked up.
+    panic_ns: Option<Option<ContainerId>>,
+    pub panic_handlers: PanicHandlers,
+    /// The name the container expression `(file, expr)` takes when it is
+    /// instantiated next: its declaration's, or its function's with arguments.
+    pub container_name_hint: Option<(FileId, ExprId, String)>,
+    /// The labeled switches under comptime evaluation, innermost last, with
+    /// their operand types: the result type of a `continue` operand.
+    pub comptime_switches: Vec<ComptimeSwitch>,
+    /// The labeled blocks being evaluated, with the result type their
+    /// `break`s' operands take.
+    pub comptime_blocks: Vec<(String, Option<TypeId>)>,
+    /// `std.lang.Type`, once `@typeInfo` has looked it up.
+    pub type_info_ty: Option<TypeId>,
+    pub next_label_id: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct PendingFnBody {
+    pub fn_id: FnId,
+    pub key: FnTemplateKey,
+    pub runtime_params: Vec<(String, TypeId)>,
+    pub comptime_bindings: BTreeMap<String, TypedComptime>,
+    pub ret_ty: TypeId,
+    /// The calls under way when the body was instantiated.
+    pub callers: Vec<CallSite>,
+}
+
+/// Nested comptime calls and instantiations; each takes about 15 KB of the
+/// driver's stack, which is 64 MiB at the least.
+pub const MAX_COMPTIME_DEPTH: usize = 1000;
+
+/// The comptime steps an analysis unit may take before
+/// `@setEvalBranchQuota` raises the bound.
+const DEFAULT_EVAL_QUOTA: usize = 500_000;
+
+/// The most callers an error lists before summarizing the rest.
+const MAX_CALL_NOTES: usize = 6;
+
+pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram, Vec<ZigError>> {
+    let target = config.target;
+    let mut sema = Sema {
+        files,
+        config,
+        types: TypeTable::new(target),
+        containers: Vec::new(),
+        file_containers: BTreeMap::new(),
+        container_memo: BTreeMap::new(),
+        fn_memo: BTreeMap::new(),
+        fn_origins: BTreeMap::new(),
+        call_nodes: BTreeMap::new(),
+        comptime_fn_memo: BTreeMap::new(),
+        fn_pending_bodies: Vec::new(),
+        body_queue_index: BTreeMap::new(),
+        bodies_done: BTreeSet::new(),
+        inferred_sets: BTreeMap::new(),
+        inferred_by_key: BTreeMap::new(),
+        open_inferred: None,
+        heap: ComptimeHeap::default(),
+        comptime_defaults: Vec::new(),
+        tuple_types: BTreeMap::new(),
+        anon_struct_types: BTreeMap::new(),
+        errors_map: BTreeMap::new(),
+        errors_list: Vec::new(),
+        hir_globals: Vec::new(),
+        hir_extern_fns: Vec::new(),
+        hir_fns: Vec::new(),
+        hir_tests: Vec::new(),
+        extern_fn_by_link: BTreeMap::new(),
+        const_slice_globals: BTreeMap::new(),
+        decl_const_slots: BTreeMap::new(),
+        diagnostics: Vec::new(),
+        reports: 0,
+        unit_failed: None,
+        failed_decls: Vec::new(),
+        units_begun: 0,
+        unit: 0,
+        diag_units: Vec::new(),
+        log_units: Vec::new(),
+        fn_types_resolving: BTreeSet::new(),
+        fn_type_loops: BTreeSet::new(),
+        comptime_depth: 0,
+        eval_steps: 0,
+        eval_quota: DEFAULT_EVAL_QUOTA,
+        folding_runtime: false,
+        typeof_operand: false,
+        call_stack: Vec::new(),
+        comptime_stop: None,
+        compile_logs: Vec::new(),
+        panic_ns: None,
+        panic_handlers: PanicHandlers::default(),
+        container_name_hint: None,
+        comptime_switches: Vec::new(),
+        comptime_blocks: Vec::new(),
+        type_info_ty: None,
+        next_label_id: 1,
+    };
+
+    let root_file = sema
+        .config
+        .named_modules
+        .get("root")
+        .copied()
+        .unwrap_or(FileId(0));
+    let root_cid = sema.ensure_file_container(root_file);
+
+    let mut entry_fn = None;
+    if !sema.config.test_mode || sema.config.main_module.is_some() {
+        // Resolve `main` if present in root container.
+        if let Some(binding) = sema.resolve_container_decl(root_cid, "main") {
+            match binding {
+                DeclBinding::FnTemplate(key) => {
+                    let site = CallSite::root(key.file, Span::DUMMY);
+                    if let Some(fid) = sema.instantiate_fn(&key, &[], site) {
+                        entry_fn = Some(fid);
+                    }
+                }
+                _ => {
+                    sema.err(root_file, Span::DUMMY, "`main` must be a function");
+                }
+            }
+        }
+    }
+
+    if matches!(
+        sema.config.build_mode,
+        BuildMode::Debug | BuildMode::ReleaseSafe
+    ) {
+        sema.panic_namespace();
+    }
+
+    // Scan each namespace once it exists, as Zig does: its comptime blocks
+    // run, its exported declarations are analyzed, and in test mode the tests
+    // of the main module's namespaces join the suite. Scanning and function
+    // bodies create more namespaces.
+    let main_root = sema.config.main_module.unwrap_or(root_file);
+    sema.ensure_file_container(main_root);
+    // `std` is analyzed whether or not the program refers to it, so the
+    // comptime logic of `std.start` decides the entry point.
+    if let Some(&std_root) = sema.config.named_modules.get("std") {
+        sema.ensure_file_container(std_root);
+    }
+    let main_files = sema.main_module_files(main_root);
+    let mut scanned = 0usize;
+    let mut cursor = 0usize;
+    loop {
+        if scanned < sema.containers.len() {
+            let cid = ContainerId(scanned as u32);
+            scanned += 1;
+            sema.run_container_comptime_blocks(cid);
+            sema.analyze_container_exports(cid);
+            if sema.config.test_mode && main_files.contains(&sema.containers[cid.0 as usize].file) {
+                sema.analyze_container_tests(cid);
+            }
+        } else if cursor < sema.fn_pending_bodies.len() {
+            let pending = sema.fn_pending_bodies[cursor].clone();
+            cursor += 1;
+            if sema.bodies_done.insert(pending.fn_id) {
+                sema.analyze_fn_body(pending);
+            }
+        } else {
+            break;
+        }
+    }
+
+    sema.fill_test_functions();
+
+    // Finalize layouts for every instantiated container before lowering to HIR/IR.
+    let mut cidx = 0usize;
+    while cidx < sema.containers.len() {
+        sema.ensure_container_fields(ContainerId(cidx as u32));
+        cidx += 1;
+    }
+
+    // Zig fails a build that analyzed a `@compileLog`, at the first one,
+    // with what each printed.
+    if let Some(&(file, span, _)) = sema.compile_logs.first() {
+        let out: Vec<String> = (sema.compile_logs.iter())
+            .map(|(_, _, l)| l.clone())
+            .collect();
+        let msg = format!(
+            "found compile log statement\n\nCompile Log Output:\n{}",
+            out.join("\n")
+        );
+        sema.diagnostics.truncate(31);
+        sema.err(file, span, msg);
+    }
+    if !sema.diagnostics.is_empty() {
+        return Err(sema.diagnostics);
+    }
+
+    let debug_sources = sema
+        .files
+        .iter()
+        .map(|f| (f.path.clone(), f.line_map.clone()))
+        .collect();
+
+    Ok(HirProgram {
+        types: sema.types,
+        errors: sema.errors_list,
+        globals: sema.hir_globals,
+        extern_fns: sema.hir_extern_fns,
+        fns: sema.hir_fns,
+        entry_fn,
+        tests: sema.hir_tests,
+        debug_sources,
+        runtime_safety: matches!(
+            sema.config.build_mode,
+            BuildMode::Debug | BuildMode::ReleaseSafe
+        ),
+        panic_handlers: sema.panic_handlers,
+    })
+}
+
+/// Drops the entries of `items` from `from` on, and their `tags`, except those
+/// whose tag `keep` accepts.
+fn retain_tail<T>(
+    items: &mut Vec<T>,
+    tags: &mut Vec<u32>,
+    from: usize,
+    keep: impl Fn(&u32) -> bool,
+) {
+    let mut i = from;
+    while i < items.len() {
+        if keep(&tags[i]) {
+            i += 1;
+        } else {
+            items.remove(i);
+            tags.remove(i);
+        }
+    }
+}
+
+/// The reports made so far, which a speculative analysis that fails takes
+/// back, except those of the units it began: their results are kept.
+#[derive(Debug, Clone, Copy)]
+pub struct Checkpoint {
+    diags: usize,
+    logs: usize,
+    reports: usize,
+    unit_failed: Option<bool>,
+    units_begun: u32,
+}
+
+/// The comptime parameter values, the run-time parameters and the memo key
+/// of a function instance.
+pub(crate) type InstanceParams = (
+    BTreeMap<String, TypedComptime>,
+    Vec<(String, TypeId)>,
+    FnMemoKey,
+);
+
+impl Sema {
+    pub fn checkpoint(&self) -> Checkpoint {
+        Checkpoint {
+            diags: self.diagnostics.len(),
+            logs: self.compile_logs.len(),
+            reports: self.reports,
+            unit_failed: self.unit_failed,
+            units_begun: self.units_begun,
+        }
+    }
+
+    /// A checkpoint that also begins a speculative evaluation of comptime
+    /// state, ended by [`Self::end_speculation`].
+    pub fn begin_speculation(&mut self) -> Checkpoint {
+        self.heap.begin_speculation();
+        self.checkpoint()
+    }
+
+    /// Ends the speculation begun at `cp`: kept, or rolled back with the
+    /// writes it made to comptime variables.
+    pub fn end_speculation(&mut self, cp: Checkpoint, keep: bool) {
+        self.heap.end_speculation(keep);
+        if !keep {
+            self.rollback(cp);
+        }
+    }
+
+    /// Whether an error was reported after `cp`.
+    pub fn reported_since(&self, cp: Checkpoint) -> bool {
+        self.reports > cp.reports
+    }
+
+    pub fn rollback(&mut self, cp: Checkpoint) {
+        let begun_since = |u: &u32| *u > cp.units_begun;
+        retain_tail(
+            &mut self.diagnostics,
+            &mut self.diag_units,
+            cp.diags,
+            begun_since,
+        );
+        retain_tail(
+            &mut self.compile_logs,
+            &mut self.log_units,
+            cp.logs,
+            begun_since,
+        );
+        (self.reports, self.unit_failed) = (cp.reports, cp.unit_failed);
+    }
+
+    pub fn push_compile_log(&mut self, file: FileId, span: Span, text: String) {
+        self.compile_logs.push((file, span, text));
+        self.log_units.push(self.unit);
+    }
+
+    /// Fails the current analysis unit with no report, for its use of a
+    /// declaration whose analysis failed, as Zig's transitive failure does.
+    fn fail_transitively(&mut self) {
+        self.reports += 1;
+        if let Some(f) = &mut self.unit_failed {
+            *f = true;
+        }
+    }
+
+    /// The tuple of runtime fields of the types `tys`.
+    pub fn tuple_of(&mut self, tys: &[TypeId]) -> TypeId {
+        let field = |(i, &ty): (usize, &TypeId)| StructFieldInfo {
+            name: format!("{i}"),
+            ty,
+            is_comptime: false,
+            offset: 0,
+            bit_offset: 0,
+            bit_width: 0,
+            align: 0,
+            default_expr: None,
+            comptime_val_idx: None,
+        };
+        let fields = tys.iter().enumerate().map(field).collect();
+        self.intern_tuple(fields)
+    }
+
+    /// The tuple type with `fields`: equal to every tuple with the same field
+    /// types and comptime field values, as Zig's InternPool keys tuple types.
+    pub fn intern_tuple(&mut self, fields: Vec<StructFieldInfo>) -> TypeId {
+        let key: Vec<_> = (fields.iter())
+            .map(|f| {
+                let ct = f.comptime_val_idx.filter(|_| f.is_comptime);
+                (f.ty, ct.map(|i| self.comptime_defaults[i].val.to_key()))
+            })
+            .collect();
+        if let Some(&ty) = self.tuple_types.get(&key) {
+            return ty;
+        }
+        let names: Vec<String> = (fields.iter())
+            .map(|f| match f.is_comptime {
+                true => format!("comptime {}", self.types.type_name(f.ty)),
+                false => self.types.type_name(f.ty),
+            })
+            .collect();
+        let mut sinfo = StructInfo {
+            name: match names.is_empty() {
+                true => String::from("struct {}"),
+                false => format!("struct {{ {} }}", names.join(", ")),
+            },
+            layout: ContainerLayout::Auto,
+            backing_ty: None,
+            is_tuple: true,
+            fields,
+            size: 0,
+            align: 1,
+            container_id: None,
+        };
+        self.types.layout_struct(&mut sinfo);
+        let ty = self.types.alloc_struct(sinfo);
+        self.tuple_types.insert(key, ty);
+        ty
+    }
+
+    /// The type of the untyped struct literal at `span` of `file`, with
+    /// `fields`: the same for each evaluation of the literal that gives the
+    /// fields the same types and comptime values, as Zig keys the type by
+    /// the literal and those.
+    pub(crate) fn intern_anon_struct(
+        &mut self,
+        site: EvalSite,
+        fields: Vec<StructFieldInfo>,
+    ) -> TypeId {
+        let EvalSite { file, cid, span } = site;
+        let field_key = |f: &StructFieldInfo| {
+            let ct = f.comptime_val_idx.filter(|_| f.is_comptime);
+            (
+                f.name.clone(),
+                f.ty,
+                ct.map(|i| self.comptime_defaults[i].val.to_key()),
+            )
+        };
+        let key = (
+            file.0,
+            span.start,
+            span.end,
+            fields.iter().map(field_key).collect(),
+        );
+        if let Some(&ty) = self.anon_struct_types.get(&key) {
+            return ty;
+        }
+        let name = format!(
+            "{}__struct_{}",
+            self.scope_name(file, cid, span, true),
+            self.types.len()
+        );
+        let mut sinfo = StructInfo {
+            name,
+            layout: ContainerLayout::Auto,
+            backing_ty: None,
+            is_tuple: false,
+            fields,
+            size: 0,
+            align: 1,
+            container_id: None,
+        };
+        self.types.layout_struct(&mut sinfo);
+        let ty = self.types.alloc_struct(sinfo);
+        self.anon_struct_types.insert(key, ty);
+        ty
+    }
+
+    /// The name of the tag an enum value or an enum literal names.
+    pub(crate) fn enum_tag_name(&self, v: &TypedComptime) -> Option<String> {
+        match (self.types.get(v.ty), &v.val) {
+            (_, ComptimeVal::EnumLiteral(s)) => Some(s.clone()),
+            (TypeKind::Enum(e), val) => {
+                let iv = val.as_int()?;
+                e.fields
+                    .iter()
+                    .find(|f| f.value == iv)
+                    .map(|f| f.name.clone())
+            }
+            _ => None,
+        }
+    }
+
+    pub fn err(&mut self, file: FileId, span: Span, msg: impl Into<String>) {
+        self.reports += 1;
+        match self.unit_failed {
+            Some(true) => return,
+            Some(false) => self.unit_failed = Some(true),
+            None => {}
+        }
+        if self.diagnostics.len() < 32 {
+            let mut e = ZigError::new(Phase::Sema, span, msg);
+            if let Some(f) = self.files.get(file.0 as usize) {
+                e = e.with_file(f.path.clone());
+            }
+            let path = |s: &Self, f: FileId| s.files.get(f.0 as usize).map(|f| f.path.clone());
+            let calls: Vec<CallSite> = (self.call_stack.iter().rev())
+                .filter(|s| s.is_call)
+                .copied()
+                .collect();
+            for site in calls.iter().take(MAX_CALL_NOTES) {
+                e.notes.push(ZigNote {
+                    span: site.span,
+                    file: path(self, site.file),
+                    message: String::from("called from here"),
+                });
+            }
+            if calls.len() > MAX_CALL_NOTES {
+                let more = calls.len() - MAX_CALL_NOTES;
+                let outer = calls[MAX_CALL_NOTES];
+                e.notes.push(ZigNote {
+                    span: outer.span,
+                    file: path(self, outer.file),
+                    message: format!("{more} more calls lead here, the next from here"),
+                });
+            }
+            self.diagnostics.push(e);
+            self.diag_units.push(self.unit);
+        }
+    }
+
+    /// Reports `e`, an error of `file` found by AstGen, which no rollback
+    /// takes back as the file is analyzed once.
+    fn err_astgen(&mut self, file: FileId, e: ZigError) {
+        self.reports += 1;
+        if self.diagnostics.len() < 32 {
+            let path = self.files[file.0 as usize].path.clone();
+            let mut e = e.with_file(path.clone());
+            for n in &mut e.notes {
+                n.file.get_or_insert_with(|| path.clone());
+            }
+            self.diagnostics.push(e);
+            self.diag_units.push(u32::MAX);
+        }
+    }
+
+    /// Reports `msg` with `notes`, each a span in `file` and its message.
+    /// Reports the fields an initializer of a struct leaves out with no
+    /// default value, by index and name, as Zig's `finishStructInit`: the
+    /// first one, the others in notes.
+    pub fn report_missing_fields(
+        &mut self,
+        file: FileId,
+        span: Span,
+        is_tuple: bool,
+        missing: &[(usize, String)],
+    ) {
+        let msg = |(i, name): &(usize, String)| match is_tuple {
+            true => format!("missing tuple field with index {i}"),
+            false => format!("missing struct field: {name}"),
+        };
+        let Some((first, rest)) = missing.split_first() else {
+            return;
+        };
+        let notes = rest.iter().map(|m| (span, msg(m))).collect();
+        self.err_with_notes(file, span, &msg(first), notes);
+    }
+
+    pub fn err_with_notes(
+        &mut self,
+        file: FileId,
+        span: Span,
+        msg: &str,
+        notes: Vec<(Span, String)>,
+    ) {
+        let n = self.diagnostics.len();
+        self.err(file, span, msg);
+        let path = self.files.get(file.0 as usize).map(|f| f.path.clone());
+        if let Some(e) = self.diagnostics.get_mut(n) {
+            for (i, (span, message)) in notes.into_iter().enumerate() {
+                let file = path.clone();
+                e.notes.insert(
+                    i,
+                    ZigNote {
+                        span,
+                        file,
+                        message,
+                    },
+                );
+            }
+        }
+    }
+
+    /// Reports `msg` for a comptime evaluation that failed with no
+    /// diagnostic of its own, with a note at the expression it stopped at.
+    pub fn err_comptime_failed(&mut self, file: FileId, span: Span, msg: &str) {
+        let stop = self.comptime_stop.take();
+        let n = self.diagnostics.len();
+        self.err(file, span, msg);
+        let (Some((sf, ss)), Some(e)) = (stop, self.diagnostics.get_mut(n)) else {
+            return;
+        };
+        if (sf, ss) != (file, span) {
+            let path = self.files.get(sf.0 as usize).map(|f| f.path.clone());
+            e.notes.insert(
+                0,
+                ZigNote {
+                    span: ss,
+                    file: path,
+                    message: String::from("evaluation stopped here"),
+                },
+            );
+        }
+    }
+
+    /// Reports a `@bitCast` from `src` to `dst` that changes the bit size.
+    pub fn check_bitcast_size(&mut self, file: FileId, span: Span, src: TypeId, dst: TypeId) {
+        let comptime_num = matches!(
+            self.types.get(src),
+            TypeKind::ComptimeInt | TypeKind::ComptimeFloat
+        );
+        if src == dst || comptime_num {
+            return;
+        }
+        for t in [src, dst] {
+            if let Some(c) = self.types.container_id_of(t) {
+                self.ensure_container_fields(c);
+            }
+        }
+        let (s, d) = (self.types.bit_size_of(src), self.types.bit_size_of(dst));
+        if s != d {
+            let (sn, dn) = (self.types.type_name(src), self.types.type_name(dst));
+            let msg = format!(
+                "@bitCast size mismatch: destination type `{dn}` has {d} bits but source type `{sn}` has {s} bits"
+            );
+            self.err(file, span, msg);
+        }
+    }
+
+    pub fn fresh_label(&mut self) -> u32 {
+        let id = self.next_label_id;
+        self.next_label_id += 1;
+        id
+    }
+
+    pub fn intern_error(&mut self, name: &str) -> u16 {
+        if let Some(&code) = self.errors_map.get(name) {
+            return code;
+        }
+        let code = (self.errors_list.len() + 1) as u16;
+        self.errors_list.push(String::from(name));
+        self.errors_map.insert(String::from(name), code);
+        code
+    }
+
+    pub fn ensure_file_container(&mut self, file: FileId) -> ContainerId {
+        if let Some(&cid) = self.file_containers.get(&file) {
+            return cid;
+        }
+        let cid = ContainerId(self.containers.len() as u32);
+        let name = self.file_namespace_name(file);
+        let members = self.files[file.0 as usize].ast.root_members.clone();
+        let ty = self.types.alloc_struct(StructInfo {
+            name,
+            layout: ContainerLayout::Auto,
+            backing_ty: None,
+            is_tuple: false,
+            fields: Vec::new(),
+            size: 0,
+            align: 1,
+            container_id: Some(cid),
+        });
+        let decls_by_name = collect_decl_map(&self.files[file.0 as usize].ast, &members);
+        for e in self.files[file.0 as usize].ast.astgen_errors.clone() {
+            self.err_astgen(file, e);
+        }
+        self.containers.push(ContainerData {
+            id: cid,
+            file,
+            ty,
+            parent: None,
+            captured: BTreeMap::new(),
+            members,
+            decls_by_name,
+            resolved: BTreeMap::new(),
+            resolving: BTreeSet::new(),
+            usingnamespaces: Vec::new(),
+            usingnamespaces_resolved: false,
+            comptime_blocks_run: false,
+            fields_resolved: false,
+        });
+        self.file_containers.insert(file, cid);
+        cid
+    }
+
+    pub fn ensure_type_laid_out(&mut self, ty: TypeId) {
+        match self.types.get(ty).clone() {
+            TypeKind::Struct(s) => {
+                if let Some(c) = s.container_id {
+                    self.ensure_container_fields(c);
+                }
+            }
+            TypeKind::Union(u) => {
+                if let Some(c) = u.container_id {
+                    self.ensure_container_fields(c);
+                }
+            }
+            TypeKind::Enum(e) => {
+                if let Some(c) = e.container_id {
+                    self.ensure_container_fields(c);
+                }
+            }
+            TypeKind::Array(a) => self.ensure_type_laid_out(a.child),
+            TypeKind::Vector(v) => self.ensure_type_laid_out(v.child),
+            TypeKind::Optional(c) => self.ensure_type_laid_out(c),
+            TypeKind::ErrorUnion { payload, .. } => self.ensure_type_laid_out(payload),
+            _ => {}
+        }
+    }
+
+    pub fn ensure_container_fields(&mut self, cid: ContainerId) {
+        if self.containers[cid.0 as usize].fields_resolved {
+            return;
+        }
+        self.containers[cid.0 as usize].fields_resolved = true;
+        let file = self.containers[cid.0 as usize].file;
+        let ty = self.containers[cid.0 as usize].ty;
+        let members = self.containers[cid.0 as usize].members.clone();
+
+        match self.types.get(ty).clone() {
+            TypeKind::Struct(mut sinfo) => {
+                let mut fields = Vec::new();
+                let mut is_tuple = false;
+                let mut idx = 0usize;
+                for m in &members {
+                    if let ContainerMember::Field(f) = m {
+                        if f.name.is_none() {
+                            is_tuple = true;
+                        }
+                        let fname = f.name.clone().unwrap_or_else(|| format!("{idx}"));
+                        let fty = if let Some(texpr) = f.ty {
+                            self.eval_type_expr(file, cid, &BTreeMap::new(), texpr)
+                                .unwrap_or(TypeId::VOID)
+                        } else {
+                            TypeId::VOID
+                        };
+                        self.ensure_type_laid_out(fty);
+                        let falign = if let Some(aexpr) = f.align {
+                            self.eval_comptime_usize(file, cid, &BTreeMap::new(), aexpr)
+                                .unwrap_or(0)
+                        } else {
+                            0
+                        };
+                        let comptime_val_idx = if let Some(dexpr) = f.default {
+                            if let Some(v) = self.eval_comptime_with_target(
+                                file,
+                                cid,
+                                &BTreeMap::new(),
+                                dexpr,
+                                Some(fty),
+                            ) {
+                                let v = self.coerce_comptime(file, f.span, v, fty);
+                                let cidx = self.comptime_defaults.len();
+                                self.comptime_defaults.push(v);
+                                Some(cidx)
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        };
+                        fields.push(StructFieldInfo {
+                            name: fname,
+                            ty: fty,
+                            is_comptime: f.is_comptime,
+                            offset: 0,
+                            bit_offset: 0,
+                            bit_width: 0,
+                            align: falign,
+                            default_expr: f.default.map(|d| (file, d)),
+                            comptime_val_idx,
+                        });
+                        idx += 1;
+                    }
+                }
+                sinfo.is_tuple = is_tuple;
+                sinfo.fields = fields;
+                self.types.layout_struct(&mut sinfo);
+                *self.types.get_mut(ty) = TypeKind::Struct(sinfo);
+            }
+            TypeKind::Enum(mut einfo) => {
+                let mut fields = Vec::new();
+                let mut next_val: i128 = 0;
+                for m in &members {
+                    if let ContainerMember::Field(f) = m {
+                        let fname = f.name.clone().unwrap_or_default();
+                        let val = if let Some(dexpr) = f.default {
+                            self.eval_comptime_int(file, cid, &BTreeMap::new(), dexpr)
+                                .unwrap_or(next_val)
+                        } else {
+                            next_val
+                        };
+                        next_val = val + 1;
+                        fields.push(EnumFieldInfo {
+                            name: fname,
+                            value: val,
+                        });
+                    }
+                }
+                if einfo.backing_ty == TypeId::VOID {
+                    einfo.backing_ty = self.types.enum_backing_for_count(fields.len());
+                }
+                einfo.fields = fields;
+                *self.types.get_mut(ty) = TypeKind::Enum(einfo);
+            }
+            TypeKind::Union(mut uinfo) => {
+                if let Some(tt) = uinfo.tag_ty {
+                    self.ensure_type_laid_out(tt);
+                }
+                let mut fields = Vec::new();
+                // If explicit tag_ty is an enum, look up its field values.
+                let tag_enum_fields: Option<Vec<EnumFieldInfo>> = uinfo.tag_ty.and_then(|tt| {
+                    if let TypeKind::Enum(e) = self.types.get(tt) {
+                        Some(e.fields.clone())
+                    } else {
+                        None
+                    }
+                });
+                let mut auto_enum_fields = Vec::new();
+                let mut next_tag: i128 = 0;
+                for (i, m) in members.iter().enumerate() {
+                    if let ContainerMember::Field(f) = m {
+                        let fname = f.name.clone().unwrap_or_default();
+                        let fty = if let Some(texpr) = f.ty {
+                            self.eval_type_expr(file, cid, &BTreeMap::new(), texpr)
+                                .unwrap_or(TypeId::VOID)
+                        } else {
+                            TypeId::VOID
+                        };
+                        self.ensure_type_laid_out(fty);
+                        let falign = if let Some(aexpr) = f.align {
+                            self.eval_comptime_usize(file, cid, &BTreeMap::new(), aexpr)
+                                .unwrap_or(0)
+                        } else {
+                            0
+                        };
+                        let tag_val = if let Some(ref efs) = tag_enum_fields {
+                            efs.iter()
+                                .find(|ef| ef.name == fname)
+                                .map(|ef| ef.value)
+                                .unwrap_or(i as i128)
+                        } else {
+                            let value = match f.default {
+                                Some(vexpr) => self
+                                    .eval_comptime_int(file, cid, &BTreeMap::new(), vexpr)
+                                    .unwrap_or(next_tag),
+                                None => next_tag,
+                            };
+                            next_tag = value + 1;
+                            auto_enum_fields.push(EnumFieldInfo {
+                                name: fname.clone(),
+                                value,
+                            });
+                            value
+                        };
+                        fields.push(UnionFieldInfo {
+                            name: fname,
+                            ty: fty,
+                            align: falign,
+                            tag_val,
+                        });
+                    }
+                }
+                // Synthesize auto enum if `union(enum)` placeholder (TypeId::ENUM_LITERAL sentinel).
+                if uinfo.tag_ty == Some(TypeId::ENUM_LITERAL) {
+                    let backing = self.types.enum_backing_for_count(auto_enum_fields.len());
+                    let tag_enum_ty = self.types.alloc_enum(EnumInfo {
+                        name: format!("{}.Tag", uinfo.name),
+                        backing_ty: backing,
+                        fields: auto_enum_fields,
+                        non_exhaustive: false,
+                        container_id: None,
+                    });
+                    uinfo.tag_ty = Some(tag_enum_ty);
+                } else if let Some(tt) = uinfo.tag_ty {
+                    // `union(enum(BackingInt))` sentinel: tag_ty was an int type, wrap in enum.
+                    if matches!(self.types.get(tt), TypeKind::Int { .. }) {
+                        let tag_enum_ty = self.types.alloc_enum(EnumInfo {
+                            name: format!("{}.Tag", uinfo.name),
+                            backing_ty: tt,
+                            fields: auto_enum_fields,
+                            non_exhaustive: false,
+                            container_id: None,
+                        });
+                        uinfo.tag_ty = Some(tag_enum_ty);
+                    }
+                }
+                uinfo.fields = fields;
+                self.types.layout_union(&mut uinfo);
+                *self.types.get_mut(ty) = TypeKind::Union(uinfo);
+            }
+            _ => {}
+        }
+    }
+
+    pub fn run_container_comptime_blocks(&mut self, cid: ContainerId) {
+        if self.containers[cid.0 as usize].comptime_blocks_run {
+            return;
+        }
+        self.containers[cid.0 as usize].comptime_blocks_run = true;
+        let file = self.containers[cid.0 as usize].file;
+        let members = self.containers[cid.0 as usize].members.clone();
+        for m in members {
+            if let ContainerMember::ComptimeBlock { body, .. } = m {
+                self.branch_scope(|s| {
+                    let _ = s.eval_comptime_expr(file, cid, &BTreeMap::new(), body, None);
+                });
+            }
+        }
+    }
+
+    fn ensure_usingnamespaces(&mut self, cid: ContainerId) {
+        if self.containers[cid.0 as usize].usingnamespaces_resolved {
+            return;
+        }
+        self.containers[cid.0 as usize].usingnamespaces_resolved = true;
+        let file = self.containers[cid.0 as usize].file;
+        let members = self.containers[cid.0 as usize].members.clone();
+        let mut ns = Vec::new();
+        for m in members {
+            if let ContainerMember::UsingNamespace { expr, .. } = m
+                && let Some(ty) = self.eval_type_expr(file, cid, &BTreeMap::new(), expr)
+            {
+                ns.push(ty);
+            }
+        }
+        self.containers[cid.0 as usize].usingnamespaces = ns;
+    }
+
+    pub fn resolve_container_decl(&mut self, cid: ContainerId, name: &str) -> Option<DeclBinding> {
+        if let Some(b) = self.containers[cid.0 as usize].resolved.get(name).cloned() {
+            return Some(b);
+        }
+        if let Some(&(decl_id, _is_pub)) = self.containers[cid.0 as usize].decls_by_name.get(name) {
+            if self
+                .failed_decls
+                .iter()
+                .any(|(c, n)| *c == cid && n == name)
+            {
+                self.fail_transitively();
+                return None;
+            }
+            if !self.containers[cid.0 as usize]
+                .resolving
+                .insert(String::from(name))
+            {
+                // The use may be in another file: the report is at the
+                // declaration.
+                let file = self.containers[cid.0 as usize].file;
+                let span = self.files[file.0 as usize].ast.decl(decl_id).span;
+                self.err(
+                    file,
+                    span,
+                    format!("cyclic dependency while resolving `{name}`"),
+                );
+                return None;
+            }
+            let binding = self.branch_scope(|s| {
+                let b = s.analyze_container_decl(cid, decl_id);
+                if b.is_none() {
+                    let file = s.containers[cid.0 as usize].file;
+                    let span = s.files[file.0 as usize].ast.decl(decl_id).span;
+                    let msg = format!("unable to evaluate the value of `{name}`");
+                    s.err_comptime_failed(file, span, &msg);
+                }
+                b
+            });
+            self.containers[cid.0 as usize].resolving.remove(name);
+            match binding {
+                Some(ref b) => {
+                    let resolved = &mut self.containers[cid.0 as usize].resolved;
+                    resolved.insert(String::from(name), b.clone());
+                }
+                None => {
+                    self.failed_decls.push((cid, String::from(name)));
+                    self.fail_transitively();
+                }
+            }
+            return binding;
+        }
+        // Check `usingnamespace` mixins.
+        self.ensure_usingnamespaces(cid);
+        let ns_list = self.containers[cid.0 as usize].usingnamespaces.clone();
+        for nsty in ns_list {
+            if let Some(ncid) = self.types.container_id_of(nsty)
+                && let Some(b) = self.resolve_container_decl(ncid, name)
+            {
+                return Some(b);
+            }
+        }
+        None
+    }
+
+    pub fn container_has_decl(&mut self, cid: ContainerId, name: &str) -> bool {
+        self.has_decl_in(cid, name, false)
+    }
+
+    /// Whether `name` is a public declaration of `cid`, as `@hasDecl` sees it.
+    pub fn container_has_pub_decl(&mut self, cid: ContainerId, name: &str) -> bool {
+        self.has_decl_in(cid, name, true)
+    }
+
+    fn has_decl_in(&mut self, cid: ContainerId, name: &str, public_only: bool) -> bool {
+        if let Some(&(_, is_pub)) = self.containers[cid.0 as usize].decls_by_name.get(name) {
+            return is_pub || !public_only;
+        }
+        self.ensure_usingnamespaces(cid);
+        let ns_list = self.containers[cid.0 as usize].usingnamespaces.clone();
+        for nsty in ns_list {
+            if let Some(ncid) = self.types.container_id_of(nsty)
+                && self.has_decl_in(ncid, name, public_only)
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Whether `name` is declared in `cid` or a container enclosing it: a
+    /// lookup that fails then failed in its declaration, which reported it.
+    pub fn declared_lexically(&mut self, cid: ContainerId, name: &str) -> bool {
+        let mut cur = Some(cid);
+        while let Some(c) = cur {
+            if self.container_has_decl(c, name) {
+                return true;
+            }
+            cur = self.containers[c.0 as usize].parent;
+        }
+        false
+    }
+
+    /// Look up a lexical identifier walking captured bindings -> enclosing containers -> primitives.
+    /// The container whose declaration binds `name` as seen from `cid`;
+    /// None when a captured comptime value or a built-in binds it.
+    pub fn declaring_container(&mut self, cid: ContainerId, name: &str) -> Option<ContainerId> {
+        let mut cur = Some(cid);
+        while let Some(c) = cur {
+            if self.resolve_container_decl(c, name).is_some() {
+                return Some(c);
+            }
+            if self.containers[c.0 as usize].captured.contains_key(name) {
+                return None;
+            }
+            cur = self.containers[c.0 as usize].parent;
+        }
+        None
+    }
+
+    pub fn lookup_lexical(&mut self, cid: ContainerId, name: &str) -> Option<DeclBinding> {
+        // Walk container chain: check decls in `cur`, then captured comptime env of `cur`, then parent container.
+        let mut cur = Some(cid);
+        while let Some(c) = cur {
+            if let Some(b) = self.resolve_container_decl(c, name) {
+                return Some(b);
+            }
+            if let Some(cv) = self.containers[c.0 as usize].captured.get(name).cloned() {
+                return Some(DeclBinding::Comptime(cv));
+            }
+            cur = self.containers[c.0 as usize].parent;
+        }
+        // Universe-scope built-in identifiers.
+        match name {
+            "true" => {
+                return Some(DeclBinding::Comptime(TypedComptime::new(
+                    TypeId::BOOL,
+                    ComptimeVal::Bool(true),
+                )));
+            }
+            "false" => {
+                return Some(DeclBinding::Comptime(TypedComptime::new(
+                    TypeId::BOOL,
+                    ComptimeVal::Bool(false),
+                )));
+            }
+            "null" => {
+                return Some(DeclBinding::Comptime(TypedComptime::new(
+                    TypeId::NULL,
+                    ComptimeVal::Null,
+                )));
+            }
+            "undefined" => {
+                return Some(DeclBinding::Comptime(TypedComptime::new(
+                    TypeId::UNDEFINED,
+                    ComptimeVal::Undef,
+                )));
+            }
+            _ => {}
+        }
+        if let Some(prim) = self.types.parse_primitive_name(name) {
+            return Some(DeclBinding::Comptime(TypedComptime::new(
+                TypeId::TYPE,
+                ComptimeVal::Type(prim),
+            )));
+        }
+        None
+    }
+
+    fn analyze_container_decl(&mut self, cid: ContainerId, decl_id: DeclId) -> Option<DeclBinding> {
+        let file = self.containers[cid.0 as usize].file;
+        let decl = self.files[file.0 as usize].ast.decl(decl_id).clone();
+        match decl.kind {
+            DeclKind::Fn(fdecl) => {
+                if fdecl.proto.linkage != LinkageKind::Extern && fdecl.body.is_none() {
+                    self.err(file, fdecl.span, "non-extern function has no body");
+                    return None;
+                }
+                if fdecl.proto.linkage == LinkageKind::Extern && fdecl.body.is_none() {
+                    let fname = fdecl.proto.name.clone().unwrap_or_default();
+                    let fn_ty = self.resolve_fn_proto_type(
+                        file,
+                        cid,
+                        &BTreeMap::new(),
+                        &fdecl.proto,
+                        None,
+                    )?;
+                    let (params, ret, is_varargs, callconv) = match self.types.get(fn_ty).clone() {
+                        TypeKind::Fn(fi) => (fi.params, fi.ret, fi.is_varargs, fi.callconv),
+                        _ => return None,
+                    };
+                    let id = if let Some(&existing) = self.extern_fn_by_link.get(&fname) {
+                        existing
+                    } else {
+                        let id = ExternFnId(self.hir_extern_fns.len() as u32);
+                        self.hir_extern_fns.push(HirExternFn {
+                            id,
+                            name: fname.clone(),
+                            link_name: fname.clone(),
+                            extern_lib: fdecl.proto.extern_lib.clone(),
+                            params,
+                            ret,
+                            is_varargs,
+                            callconv,
+                        });
+                        self.extern_fn_by_link.insert(fname, id);
+                        id
+                    };
+                    Some(DeclBinding::ExternFn { id, ty: fn_ty })
+                } else {
+                    Some(DeclBinding::FnTemplate(FnTemplateKey {
+                        file,
+                        container: cid,
+                        decl: decl_id,
+                    }))
+                }
+            }
+            DeclKind::Var(vdecl) => {
+                let explicit_ty = vdecl
+                    .ty
+                    .and_then(|e| self.eval_type_expr(file, cid, &BTreeMap::new(), e));
+                let align = vdecl
+                    .align
+                    .and_then(|e| self.eval_comptime_usize(file, cid, &BTreeMap::new(), e));
+
+                if vdecl.linkage == LinkageKind::Extern {
+                    let ty = explicit_ty.unwrap_or(TypeId::U8);
+                    let id = GlobalId(self.hir_globals.len() as u32);
+                    self.hir_globals.push(HirGlobal {
+                        id,
+                        name: vdecl.name.clone(),
+                        link_name: vdecl.name.clone(),
+                        ty,
+                        is_const: vdecl.is_const,
+                        is_threadlocal: vdecl.is_threadlocal,
+                        is_extern: true,
+                        extern_lib: vdecl.extern_lib.clone(),
+                        is_exported: false,
+                        is_weak: false,
+                        is_anon: false,
+                        align,
+                        init: HirGlobalInit::Zero,
+                        file,
+                        span: vdecl.span,
+                    });
+                    return Some(DeclBinding::Global {
+                        id,
+                        ty,
+                        is_const: vdecl.is_const,
+                    });
+                }
+
+                if vdecl.is_const && vdecl.linkage != LinkageKind::Export && !vdecl.is_threadlocal {
+                    // Container-level `const`: evaluate at comptime
+                    if let Some(init_expr) = vdecl.init {
+                        let parent = self.types.type_name(self.containers[cid.0 as usize].ty);
+                        self.name_container(file, init_expr, format!("{parent}.{}", vdecl.name));
+                        let cv = self.eval_comptime_with_target(
+                            file,
+                            cid,
+                            &BTreeMap::new(),
+                            init_expr,
+                            explicit_ty,
+                        )?;
+                        let final_ty = explicit_ty.unwrap_or(cv.ty);
+                        let coerced = self.coerce_comptime(file, vdecl.span, cv, final_ty);
+                        return Some(DeclBinding::Comptime(coerced));
+                    }
+                }
+
+                // Runtime global (`var`, `threadlocal var`, or `export const`).
+                let (ty, init) = if let Some(init_expr) = vdecl.init {
+                    let cp = self.checkpoint();
+                    self.comptime_stop = None;
+                    let cv = self.eval_comptime_with_target(
+                        file,
+                        cid,
+                        &BTreeMap::new(),
+                        init_expr,
+                        explicit_ty,
+                    );
+                    // A global's initializer is comptime-known (Zig's "global
+                    // variable initializer must be comptime-known").
+                    if cv.is_none() && !self.reported_since(cp) {
+                        let at = self.files[file.0 as usize].ast.expr(init_expr).span;
+                        self.err_comptime_failed(
+                            file,
+                            at,
+                            "unable to evaluate comptime expression",
+                        );
+                    }
+                    // No global stands for a failed initializer, so a later
+                    // resolution reports the failure again.
+                    let cv = cv?;
+                    let ty = explicit_ty.unwrap_or_else(|| self.default_runtime_type(cv.ty));
+                    let coerced = self.coerce_comptime(file, vdecl.span, cv, ty);
+                    let (bytes, relocs) = self.serialize_value(ty, &coerced.val, file, vdecl.span);
+                    (ty, HirGlobalInit::Bytes { bytes, relocs })
+                } else {
+                    (explicit_ty.unwrap_or(TypeId::I64), HirGlobalInit::Zero)
+                };
+                let id = GlobalId(self.hir_globals.len() as u32);
+                let link_name = if vdecl.linkage == LinkageKind::Export {
+                    vdecl.name.clone()
+                } else {
+                    format!("__zig_g{}_{}", id.0, vdecl.name)
+                };
+                self.hir_globals.push(HirGlobal {
+                    id,
+                    name: vdecl.name.clone(),
+                    link_name,
+                    ty,
+                    is_const: vdecl.is_const,
+                    is_threadlocal: vdecl.is_threadlocal,
+                    is_extern: false,
+                    extern_lib: None,
+                    is_exported: vdecl.linkage == LinkageKind::Export,
+                    is_weak: false,
+                    is_anon: false,
+                    align,
+                    init,
+                    file,
+                    span: vdecl.span,
+                });
+                Some(DeclBinding::Global {
+                    id,
+                    ty,
+                    is_const: vdecl.is_const,
+                })
+            }
+        }
+    }
+
+    fn analyze_container_exports(&mut self, cid: ContainerId) {
+        let file = self.containers[cid.0 as usize].file;
+        let members = self.containers[cid.0 as usize].members.clone();
+        for m in members {
+            if let ContainerMember::Decl(did) = m {
+                let decl = self.files[file.0 as usize].ast.decl(did).clone();
+                match decl.kind {
+                    DeclKind::Fn(f) if f.proto.linkage == LinkageKind::Export => {
+                        let key = FnTemplateKey {
+                            file,
+                            container: cid,
+                            decl: did,
+                        };
+                        let _ = self.instantiate_fn(&key, &[], CallSite::root(file, f.span));
+                    }
+                    DeclKind::Var(v) if v.linkage == LinkageKind::Export => {
+                        let _ = self.resolve_container_decl(cid, &v.name);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    /// The files of the root's module: the root and the files it reaches
+    /// through relative imports, which name no other module.
+    fn main_module_files(&self, root: FileId) -> BTreeSet<FileId> {
+        let mut files = BTreeSet::from([root]);
+        let mut queue = vec![root];
+        while let Some(f) = queue.pop() {
+            for (&(from, _), &to) in &self.config.relative_imports {
+                if from == f && files.insert(to) {
+                    queue.push(to);
+                }
+            }
+        }
+        files
+    }
+
+    /// Each test of `cid` joins the suite under its fully qualified name, as
+    /// Zig names it: `<namespace>.test.<name>`, `<namespace>.decltest.<name>`
+    /// or `<namespace>.test_<i>` for the i-th unnamed one, which a filter
+    /// does not select.
+    fn analyze_container_tests(&mut self, cid: ContainerId) {
+        let file = self.containers[cid.0 as usize].file;
+        let ns = self.types.type_name(self.containers[cid.0 as usize].ty);
+        let members = self.containers[cid.0 as usize].members.clone();
+        let mut unnamed = 0;
+        for m in &members {
+            if let ContainerMember::Test(td) = m {
+                let fqn = match &td.name {
+                    Some(n) if td.is_decltest => format!("{ns}.decltest.{n}"),
+                    Some(n) => format!("{ns}.test.{n}"),
+                    None => {
+                        unnamed += 1;
+                        format!("{ns}.test_{}", unnamed - 1)
+                    }
+                };
+                if let Some(ref flt) = self.config.test_filter
+                    && td.name.is_some()
+                    && !fqn.contains(flt.as_str())
+                {
+                    continue;
+                }
+                let tname = td
+                    .name
+                    .clone()
+                    .unwrap_or_else(|| format!("test_{}", unnamed - 1));
+                self.branch_scope(|s| s.analyze_test_decl(file, cid, tname, fqn, td.body, td.span));
+            }
+        }
+    }
+
+    /// With a test runner as `root`, `builtin.test_functions` lists the
+    /// suite, as Zig's compiler sets it once every test is analyzed.
+    fn fill_test_functions(&mut self) {
+        if self.config.main_module.is_none() {
+            return;
+        }
+        let Some(&builtin) = self.config.named_modules.get("builtin") else {
+            return;
+        };
+        let Some(gi) =
+            (self.hir_globals.iter()).position(|g| g.file == builtin && g.name == "test_functions")
+        else {
+            return;
+        };
+        let (file, span, slice_ty) = {
+            let g = &self.hir_globals[gi];
+            (g.file, g.span, g.ty)
+        };
+        let test_fn_ty = match self.types.get(slice_ty) {
+            TypeKind::Pointer(p) if p.size == PtrSize::Slice => p.child,
+            _ => return,
+        };
+        let TypeKind::Struct(info) = self.types.get(test_fn_ty).clone() else {
+            return;
+        };
+        let mut vals = Vec::new();
+        for t in self.hir_tests.clone() {
+            let mut fields = Vec::new();
+            for f in &info.fields {
+                let v = match f.name.as_str() {
+                    "name" => {
+                        let lit = self.string_literal(t.fqn.clone().into_bytes());
+                        self.coerce_comptime(file, span, lit, f.ty).val
+                    }
+                    "func" => ComptimeVal::Ptr(ComptimePtr::Fn(t.fn_id)),
+                    _ => ComptimeVal::Undef,
+                };
+                fields.push(v);
+            }
+            vals.push(ComptimeVal::Struct(fields));
+        }
+        let arr_ty = self.types.intern_array(vals.len() as u64, test_fn_ty, None);
+        let val = ComptimeVal::Slice {
+            len: vals.len(),
+            ptr: ComptimePtr::Const {
+                val: Box::new(ComptimeVal::Array(vals)),
+                ty: arr_ty,
+            },
+        };
+        let (bytes, relocs) = self.serialize_value(slice_ty, &val, file, span);
+        self.hir_globals[gi].init = HirGlobalInit::Bytes { bytes, relocs };
+    }
+
+    fn analyze_test_decl(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        name: String,
+        fqn: String,
+        body_expr: ExprId,
+        span: Span,
+    ) {
+        let fn_id = FnId(self.hir_fns.len() as u32);
+        let ret_ty = self
+            .types
+            .intern_error_union(TypeId::ANYERROR, TypeId::VOID);
+        let link_name = format!("__zig_test_{}", fn_id.0);
+        self.hir_fns.push(HirFn {
+            id: fn_id,
+            name: name.clone(),
+            link_name,
+            is_exported: false,
+            is_weak: false,
+            align: None,
+            is_noinline: false,
+            callconv: CallConvKind::Auto,
+            params: Vec::new(),
+            ret: ret_ty,
+            locals: Vec::new(),
+            body: HirBlock {
+                label: None,
+                stmts: Vec::new(),
+                result: None,
+                ty: TypeId::VOID,
+                span,
+            },
+            file,
+            span,
+        });
+        let hir_fn = body::analyze_body_expr(
+            self,
+            fn_id,
+            file,
+            cid,
+            &[],
+            &BTreeMap::new(),
+            ret_ty,
+            body_expr,
+            span,
+        );
+        self.hir_fns[fn_id.0 as usize] = hir_fn;
+        self.hir_tests.push(HirTest { name, fqn, fn_id });
+    }
+
+    /// The type of a function with prototype `proto`. A parameter declared
+    /// `anytype` or whose type names an earlier parameter, and a return type
+    /// that names a parameter, are [`TypeId::GENERIC`], as Zig decides them
+    /// from the declaration alone. `!T` takes the inferred error set of the
+    /// function `key`, unless it is generic.
+    pub(crate) fn resolve_fn_proto_type(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        env: &EvalEnv,
+        proto: &FnProto,
+        key: Option<&FnTemplateKey>,
+    ) -> Option<TypeId> {
+        let names: Vec<String> = (proto.params.iter())
+            .map(|p| p.name.clone().unwrap_or_default())
+            .collect();
+        let mut params = Vec::new();
+        let mut comptime_params = 0u32;
+        let mut noalias_params = 0u32;
+        for (i, p) in proto.params.iter().enumerate() {
+            let prior: Vec<&str> = names[..i].iter().map(String::as_str).collect();
+            let pt = match p.ty {
+                ParamType::Expr(e) if self.files[file.0 as usize].ast.mentions(e, &prior) => {
+                    TypeId::GENERIC
+                }
+                ParamType::Expr(e) => self.eval_type_expr(file, cid, env, e)?,
+                ParamType::Anytype => TypeId::GENERIC,
+            };
+            if i < 32 && (p.is_comptime || pt != TypeId::GENERIC && self.comptime_only(pt)) {
+                comptime_params |= 1 << i;
+            }
+            if i < 32 && p.is_noalias {
+                noalias_params |= 1 << i;
+            }
+            params.push(pt);
+        }
+        let all: Vec<&str> = names.iter().map(String::as_str).collect();
+        let generic = comptime_params != 0 || params.contains(&TypeId::GENERIC);
+        let inferred = match key {
+            Some(k) if !generic && self.infers_error_set(file, proto.ret_ty) => {
+                let args: Vec<_> = params.iter().map(|&t| (t, None)).collect();
+                let memo = (k.clone(), params.iter().map(|&t| (t, None)).collect());
+                Some(self.inferred_error_set(&memo, &args))
+            }
+            _ => None,
+        };
+        let ret = if self.files[file.0 as usize].ast.mentions(proto.ret_ty, &all)
+            || generic && inferred.is_none() && self.infers_error_set(file, proto.ret_ty)
+        {
+            TypeId::GENERIC
+        } else {
+            self.eval_return_type(file, cid, env, proto.ret_ty, inferred)?
+        };
+        let cc = self.eval_callconv(file, cid, env, proto.callconv, proto.linkage);
+        Some(self.types.intern_fn(FnTypeInfo {
+            params,
+            ret,
+            is_varargs: proto.is_varargs,
+            callconv: cc,
+            comptime_params,
+            noalias_params,
+        }))
+    }
+
+    /// The fields of a tuple literal `.{ a, b }`.
+    pub fn tuple_literal_elems(&self, file: FileId, tuple: ExprId) -> Option<Vec<ExprId>> {
+        let ExprKind::Init { ty: None, fields } = &self.files[file.0 as usize].ast.expr(tuple).kind
+        else {
+            return None;
+        };
+        (fields.iter())
+            .map(|f| match f {
+                InitField::Positional(e) => Some(*e),
+                InitField::Named { .. } => None,
+            })
+            .collect()
+    }
+
+    /// The call `@call(modifier, callee, tuple)` stands for: `callee` applied
+    /// to a tuple literal's fields, or to the `len` fields of `tuple` or, with
+    /// `bound`, of the tuple named `CALL_ARGS`; a `comptime` call under
+    /// `.compile_time`. The other modifiers do not change what a call means.
+    pub fn call_builtin_node(
+        &mut self,
+        file: FileId,
+        args: [ExprId; 3],
+        len: usize,
+        bound: bool,
+    ) -> ExprId {
+        let [modifier, callee, tuple] = args;
+        let key = (file, modifier, len, bound);
+        if let Some(&node) = self.call_nodes.get(&key) {
+            return node;
+        }
+        let literal = self.tuple_literal_elems(file, tuple);
+        let ast = &mut self.files[file.0 as usize].ast;
+        let span = ast.expr(modifier).span;
+        let compile_time = matches!(&ast.expr(modifier).kind,
+            ExprKind::EnumLiteral(n) | ExprKind::Field { name: n, .. } if n == "compile_time");
+        let mut alloc = |kind| ast.alloc_expr(Expr { kind, span });
+        let elems = literal.unwrap_or_else(|| {
+            let base = if bound {
+                alloc(ExprKind::Ident(String::from(CALL_ARGS)))
+            } else {
+                tuple
+            };
+            (0..len)
+                .map(|i| {
+                    let index = alloc(ExprKind::IntLit(i as u128));
+                    alloc(ExprKind::Index { base, index })
+                })
+                .collect()
+        });
+        let mut node = alloc(ExprKind::Call {
+            callee,
+            args: elems,
+        });
+        if compile_time {
+            node = alloc(ExprKind::Comptime(node));
+        }
+        self.call_nodes.insert(key, node);
+        node
+    }
+
+    /// Whether a value of `src` never coerces to `dst` by their kinds, as
+    /// Zig's `coerceExtra` has no rule between them: `bool`, numbers,
+    /// enums, enum literals, optionals, arrays, unions, pointers other than
+    /// C pointers and structs other than tuples. A value coerces to an
+    /// optional of its type, an enum literal to an enum or a union, and an
+    /// enum and a tagged union to each other.
+    pub fn kinds_never_coerce(&self, src: TypeId, dst: TypeId) -> bool {
+        #[derive(PartialEq, Clone, Copy)]
+        enum Kind {
+            Bool,
+            Number,
+            Enum,
+            EnumLiteral,
+            Optional,
+            Array,
+            Union,
+            Pointer,
+            Struct,
+            Other,
+        }
+        let kind = |t: TypeId| match self.types.get(t) {
+            TypeKind::Bool => Kind::Bool,
+            TypeKind::Int { .. }
+            | TypeKind::ComptimeInt
+            | TypeKind::Float { .. }
+            | TypeKind::ComptimeFloat => Kind::Number,
+            TypeKind::Enum(_) => Kind::Enum,
+            TypeKind::EnumLiteral => Kind::EnumLiteral,
+            TypeKind::Optional(_) => Kind::Optional,
+            TypeKind::Array(_) => Kind::Array,
+            TypeKind::Union(_) => Kind::Union,
+            TypeKind::Pointer(p) if p.size != PtrSize::C => Kind::Pointer,
+            TypeKind::Struct(s) if !s.is_tuple => Kind::Struct,
+            _ => Kind::Other,
+        };
+        match (kind(src), kind(dst)) {
+            (Kind::Struct, Kind::Struct) => src != dst,
+            (s, d) if s == d => false,
+            (Kind::Other, _) | (_, Kind::Other) | (_, Kind::Optional) => false,
+            (Kind::EnumLiteral, Kind::Enum | Kind::Union) => false,
+            (Kind::Enum, Kind::Union) | (Kind::Union, Kind::Enum) => false,
+            _ => true,
+        }
+    }
+
+    /// Whether a run-time value of the numeric type `src` coerces to `dst`:
+    /// an integer to an integer type holding all its values, a float to a
+    /// float at least as wide, never an integer to a float or back.
+    pub fn runtime_coerces(&self, src: TypeId, dst: TypeId) -> bool {
+        let t = &self.types;
+        match (
+            t.int_info(src),
+            t.int_info(dst),
+            t.float_bits(src),
+            t.float_bits(dst),
+        ) {
+            (Some((ss, sb)), Some((ds, db)), _, _) => (ss == ds && db >= sb) || (ds && db > sb),
+            (Some(_), _, _, Some(_)) | (_, Some(_), Some(_), _) => false,
+            (_, _, Some(sb), Some(db)) => db >= sb,
+            _ => true,
+        }
+    }
+
+    /// Reports the coercion of a `src` value to `dst` that Zig rejects.
+    pub fn err_coercion(&mut self, file: FileId, span: Span, src: TypeId, dst: TypeId) {
+        let (d, s) = (self.types.type_name(dst), self.types.type_name(src));
+        self.err(file, span, format!("expected type `{d}`, found `{s}`"));
+    }
+
+    pub fn is_non_slice_ptr(&self, t: TypeId) -> bool {
+        matches!(self.types.get(t), TypeKind::Pointer(p) if p.size != PtrSize::Slice)
+    }
+
+    /// The element size `lhs - rhs` of two pointers counts in: that of the
+    /// child, or of the array a single pointer points to; `None` once an
+    /// error is reported, as Zig's `analyzeArithmetic` rejects the operands.
+    pub fn ptr_diff_elem_size(
+        &mut self,
+        file: FileId,
+        span: Span,
+        lhs: TypeId,
+        rhs: TypeId,
+    ) -> Option<u64> {
+        let elem = |s: &Self, t: TypeId| match s.types.get(t) {
+            TypeKind::Pointer(p) => match s.types.get(p.child) {
+                TypeKind::Array(a) if p.size == PtrSize::One => a.child,
+                _ => p.child,
+            },
+            _ => t,
+        };
+        let (le, re) = (elem(self, lhs), elem(self, rhs));
+        if le != re {
+            let (l, r) = (self.types.type_name(lhs), self.types.type_name(rhs));
+            self.err(
+                file,
+                span,
+                format!("incompatible pointer arithmetic operands `{l}` and `{r}`"),
+            );
+            return None;
+        }
+        let size = self.types.size_of(le);
+        if size == 0 {
+            let name = self.types.type_name(le);
+            let msg =
+                format!("pointer subtraction requires element type `{name}` to have runtime bits");
+            self.err(file, span, msg);
+            return None;
+        }
+        Some(size)
+    }
+
+    /// The type of `&f`: `*const fn ...`, aligned as `f` declares.
+    pub fn fn_ptr_type(&mut self, fid: FnId) -> TypeId {
+        let child = self.instance_fn_type(fid);
+        self.types.intern_ptr(PtrTypeInfo {
+            size: PtrSize::One,
+            is_const: true,
+            is_volatile: false,
+            is_allowzero: false,
+            align: self.hir_fns[fid.0 as usize].align.map(|a| a as u32),
+            sentinel: None,
+            child,
+            packed: None,
+        })
+    }
+
+    /// The function type of instance `fid`.
+    pub fn instance_fn_type(&mut self, fid: FnId) -> TypeId {
+        // The run-time parameters are those of the template with no bound value.
+        let noalias_params = self.fn_origins.get(&fid).map_or(0, |(key, bound)| {
+            let DeclKind::Fn(d) = &self.files[key.file.0 as usize].ast.decl(key.decl).kind else {
+                return 0;
+            };
+            (d.proto.params.iter().zip(bound))
+                .filter(|(_, b)| b.is_none())
+                .enumerate()
+                .filter(|(i, (p, _))| *i < 32 && p.is_noalias)
+                .fold(0, |m, (i, _)| m | 1 << i)
+        });
+        let f = &self.hir_fns[fid.0 as usize];
+        let info = FnTypeInfo {
+            params: f.params.iter().map(|&(_, t)| t).collect(),
+            ret: f.ret,
+            is_varargs: false,
+            callconv: f.callconv,
+            comptime_params: 0,
+            noalias_params,
+        };
+        self.types.intern_fn(info)
+    }
+
+    pub(crate) fn eval_callconv(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        env: &EvalEnv,
+        cc_expr: Option<ExprId>,
+        linkage: LinkageKind,
+    ) -> CallConvKind {
+        if let Some(e) = cc_expr
+            && let Some(cv) = self.eval_comptime_expr(file, cid, env, e, None)
+            && let Some(name) = self.tag_name(&cv)
+        {
+            return reify::callconv_kind(&name);
+        }
+        if matches!(linkage, LinkageKind::Extern | LinkageKind::Export) {
+            CallConvKind::C
+        } else {
+            CallConvKind::Auto
+        }
+    }
+
+    /// The return type `ret_expr` names; `!T` takes the error set `inferred`.
+    pub(crate) fn eval_return_type(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        env: &EvalEnv,
+        ret_expr: ExprId,
+        inferred: Option<TypeId>,
+    ) -> Option<TypeId> {
+        if let ExprKind::InferredErrorUnion(inner) =
+            self.files[file.0 as usize].ast.expr(ret_expr).kind
+        {
+            let payload = self.eval_type_expr(file, cid, env, inner)?;
+            let err = inferred.unwrap_or(TypeId::ANYERROR);
+            return Some(self.types.intern_error_union(err, payload));
+        }
+        self.eval_type_expr(file, cid, env, ret_expr)
+    }
+
+    pub(crate) fn infers_error_set(&self, file: FileId, ret_expr: ExprId) -> bool {
+        let kind = &self.files[file.0 as usize].ast.expr(ret_expr).kind;
+        matches!(kind, ExprKind::InferredErrorUnion(_))
+    }
+
+    /// Instantiate (or reuse memoized) concrete runtime `FnId` for a function template.
+    /// `arg_specs` carries `(arg_type, Option<comptime_val>)` for each call argument.
+    pub fn instantiate_fn(
+        &mut self,
+        key: &FnTemplateKey,
+        arg_specs: &[(TypeId, Option<TypedComptime>)],
+        site: CallSite,
+    ) -> Option<FnId> {
+        self.nested(site, |s| s.instantiate_fn_at(key, arg_specs, site))
+    }
+
+    /// The runtime function a template names when it takes no compile-time
+    /// parameters and returns a run-time type, as Zig's `fnHasRuntimeBits`
+    /// has it; a generic one names no runtime function.
+    pub fn instantiate_concrete(&mut self, key: &FnTemplateKey, site: CallSite) -> Option<FnId> {
+        let DeclKind::Fn(fdecl) = &self.files[key.file.0 as usize].ast.decl(key.decl).kind else {
+            return None;
+        };
+        let params: Vec<_> = fdecl
+            .proto
+            .params
+            .iter()
+            .map(|p| (p.is_comptime, p.ty.clone()))
+            .collect();
+        let ret_ty = fdecl.proto.ret_ty;
+        let env = BTreeMap::new();
+        for (is_comptime, ty) in params {
+            let ParamType::Expr(te) = ty else {
+                return None;
+            };
+            let cp = self.checkpoint();
+            let pty = self.eval_type_expr(key.file, key.container, &const_env(&env), te);
+            self.rollback(cp);
+            if is_comptime || pty.is_none_or(|t| self.comptime_only(t)) {
+                return None;
+            }
+        }
+        let cp = self.checkpoint();
+        let ret = self.eval_type_expr(key.file, key.container, &const_env(&env), ret_ty);
+        self.rollback(cp);
+        if ret.is_some_and(|t| self.comptime_only(t)) {
+            return None;
+        }
+        self.instantiate_fn(key, &[], site)
+    }
+
+    /// Runs `f`, a comptime call or an instantiation, one level deeper;
+    /// past [`MAX_COMPTIME_DEPTH`] levels it is an error, not a stack the
+    /// compiler runs out of.
+    pub fn nested<T>(
+        &mut self,
+        site: CallSite,
+        f: impl FnOnce(&mut Self) -> Option<T>,
+    ) -> Option<T> {
+        if self.comptime_depth >= MAX_COMPTIME_DEPTH {
+            let msg = format!("comptime calls nest deeper than {MAX_COMPTIME_DEPTH} levels");
+            self.err(site.file, site.span, msg);
+            return None;
+        }
+        self.comptime_depth += 1;
+        self.call_stack.push(site);
+        let r = f(self);
+        self.call_stack.pop();
+        self.comptime_depth -= 1;
+        r
+    }
+
+    /// The comptime bindings, the run-time parameters and the memo key of the
+    /// instance of `key` that a call with `arg_specs` names.
+    pub(crate) fn instance_params(
+        &mut self,
+        key: &FnTemplateKey,
+        proto: &FnProto,
+        arg_specs: &[(TypeId, Option<TypedComptime>)],
+        site: CallSite,
+    ) -> Option<InstanceParams> {
+        let mut env: BTreeMap<String, TypedComptime> = BTreeMap::new();
+        let mut runtime_params: Vec<(String, TypeId)> = Vec::new();
+        let mut memo_key_args: Vec<(TypeId, Option<ComptimeKey>)> = Vec::new();
+
+        for (i, p) in proto.params.iter().enumerate() {
+            let pname = p.name.clone().unwrap_or_else(|| format!("__p{i}"));
+            let spec = arg_specs.get(i);
+            let p_is_type_param = match p.ty {
+                ParamType::Expr(te) => {
+                    if let Some(pty) =
+                        self.eval_type_expr(key.file, key.container, &const_env(&env), te)
+                    {
+                        self.comptime_only(pty)
+                    } else {
+                        false
+                    }
+                }
+                ParamType::Anytype => false,
+            };
+            if p.is_comptime || p_is_type_param {
+                let expected = match p.ty {
+                    ParamType::Expr(te) => {
+                        self.eval_type_expr(key.file, key.container, &const_env(&env), te)
+                    }
+                    ParamType::Anytype => None,
+                };
+                let cv = match spec.and_then(|(_, c)| c.clone()) {
+                    Some(c) => {
+                        if let Some(et) = expected {
+                            self.coerce_comptime(site.file, site.span, c, et)
+                        } else {
+                            c
+                        }
+                    }
+                    None => {
+                        self.err(
+                            site.file,
+                            site.span,
+                            format!("comptime parameter `{pname}` requires a compile-time known argument"),
+                        );
+                        return None;
+                    }
+                };
+                memo_key_args.push((cv.ty, Some(cv.val.to_key())));
+                env.insert(pname, cv);
+            } else {
+                // An inline call keeps its comptime-known arguments comptime-known.
+                if proto.is_inline
+                    && let Some(cv) = spec.and_then(|(_, c)| c.clone())
+                {
+                    memo_key_args.push((cv.ty, Some(cv.val.to_key())));
+                    env.insert(pname, cv);
+                    continue;
+                }
+                let pty = match p.ty {
+                    ParamType::Anytype => {
+                        let raw = spec.map(|(t, _)| *t).unwrap_or(TypeId::VOID);
+                        if self.comptime_only(raw)
+                            && let Some(cv) = spec.and_then(|(_, c)| c.clone())
+                        {
+                            memo_key_args.push((cv.ty, Some(cv.val.to_key())));
+                            env.insert(pname, cv);
+                            continue;
+                        }
+                        self.default_runtime_type(raw)
+                    }
+                    ParamType::Expr(te) => self
+                        .eval_type_expr(key.file, key.container, &const_env(&env), te)
+                        .unwrap_or(TypeId::VOID),
+                };
+                memo_key_args.push((pty, None));
+                env.insert(
+                    pname.clone(),
+                    TypedComptime::new(pty, ComptimeVal::RuntimeValue),
+                );
+                runtime_params.push((pname, pty));
+            }
+        }
+
+        Some((env, runtime_params, (key.clone(), memo_key_args)))
+    }
+
+    fn instantiate_fn_at(
+        &mut self,
+        key: &FnTemplateKey,
+        arg_specs: &[(TypeId, Option<TypedComptime>)],
+        site: CallSite,
+    ) -> Option<FnId> {
+        let decl = self.files[key.file.0 as usize].ast.decl(key.decl).clone();
+        let DeclKind::Fn(fdecl) = decl.kind else {
+            return None;
+        };
+        let proto = &fdecl.proto;
+        let (env, runtime_params, memo_key) = self.instance_params(key, proto, arg_specs, site)?;
+        if let Some(&existing) = self.fn_memo.get(&memo_key) {
+            return Some(existing);
+        }
+
+        let inferred = self.infers_error_set(key.file, proto.ret_ty);
+        let inferred = inferred.then(|| self.inferred_error_set(&memo_key, arg_specs));
+        let ret_ty = self
+            .eval_return_type(
+                key.file,
+                key.container,
+                &const_env(&env),
+                proto.ret_ty,
+                inferred,
+            )
+            .unwrap_or(TypeId::VOID);
+
+        let fn_align = proto.align.and_then(|e| {
+            let a = self.eval_comptime_usize(key.file, key.container, &const_env(&env), e)?;
+            if !a.is_power_of_two() {
+                let span = self.files[key.file.0 as usize].ast.expr(e).span;
+                self.err(
+                    key.file,
+                    span,
+                    format!("alignment value '{a}' is not a power of two"),
+                );
+                return None;
+            }
+            Some(a)
+        });
+        let fn_id = FnId(self.hir_fns.len() as u32);
+        let raw_name = proto
+            .name
+            .clone()
+            .unwrap_or_else(|| format!("anon_{}", fn_id.0));
+        let is_exported = proto.linkage == LinkageKind::Export;
+        let callconv = self.eval_callconv(
+            key.file,
+            key.container,
+            &const_env(&env),
+            proto.callconv,
+            proto.linkage,
+        );
+        let link_name = if is_exported {
+            raw_name.clone()
+        } else {
+            format!("__zig_f{}_{}", fn_id.0, raw_name)
+        };
+
+        self.fn_memo.insert(memo_key, fn_id);
+        let bound = (proto.params.iter().enumerate())
+            .map(|(i, p)| {
+                let pname = p.name.clone().unwrap_or_else(|| format!("__p{i}"));
+                env.get(&pname)
+                    .filter(|cv| !matches!(cv.val, ComptimeVal::RuntimeValue))
+                    .cloned()
+            })
+            .collect();
+        self.fn_origins.insert(fn_id, (key.clone(), bound));
+        self.hir_fns.push(HirFn {
+            id: fn_id,
+            name: raw_name,
+            link_name,
+            is_exported,
+            is_weak: false,
+            align: fn_align,
+            is_noinline: proto.is_noinline,
+            callconv,
+            params: runtime_params
+                .iter()
+                .enumerate()
+                .map(|(i, (_, t))| (LocalId(i as u32), *t))
+                .collect(),
+            ret: ret_ty,
+            locals: Vec::new(),
+            body: HirBlock {
+                label: None,
+                stmts: Vec::new(),
+                result: None,
+                ty: ret_ty,
+                span: fdecl.span,
+            },
+            file: key.file,
+            span: fdecl.span,
+        });
+
+        self.fn_pending_bodies.push(PendingFnBody {
+            fn_id,
+            key: key.clone(),
+            runtime_params,
+            comptime_bindings: env,
+            ret_ty,
+            callers: self.call_stack.clone(),
+        });
+        self.body_queue_index
+            .insert(fn_id, self.fn_pending_bodies.len() - 1);
+        if let Some(set) = inferred.and_then(|t| self.inferred_sets.get_mut(&t)) {
+            set.fn_id = Some(fn_id);
+        }
+        // As in Zig's `analyzeCall`, the parameter and return types are laid out.
+        let sig: Vec<TypeId> = self.hir_fns[fn_id.0 as usize]
+            .params
+            .iter()
+            .map(|&(_, t)| t)
+            .collect();
+        for ty in sig.into_iter().chain([ret_ty]) {
+            self.ensure_type_laid_out(ty);
+        }
+        Some(fn_id)
+    }
+
+    /// Analyze a queued body under the calls that instantiated it, which an
+    /// error inside it lists.
+    fn analyze_fn_body(&mut self, pending: PendingFnBody) {
+        let outer = core::mem::replace(&mut self.call_stack, pending.callers.clone());
+        let stop = self.comptime_stop.take();
+        let switches = core::mem::take(&mut self.comptime_switches);
+        let blocks = core::mem::take(&mut self.comptime_blocks);
+        let hint = self.container_name_hint.take();
+        let inferred = self.open_inferred_set(pending.fn_id, pending.ret_ty);
+        self.branch_scope(|s| s.analyze_fn_body_in(pending));
+        self.close_inferred_set(inferred);
+        self.comptime_stop = stop;
+        (self.comptime_switches, self.comptime_blocks) = (switches, blocks);
+        self.container_name_hint = hint;
+        self.call_stack = outer;
+    }
+
+    /// Analyzes the body of `fn_id` now, ahead of its place in the queue,
+    /// unless it has been.
+    pub(crate) fn ensure_body_analyzed(&mut self, fn_id: FnId) {
+        if let Some(&i) = self.body_queue_index.get(&fn_id)
+            && self.bodies_done.insert(fn_id)
+        {
+            let pending = self.fn_pending_bodies[i].clone();
+            self.analyze_fn_body(pending);
+        }
+    }
+
+    /// Run `f` as an analysis unit with its own branch quota, as each of Zig's
+    /// analyses of a declaration, a function body, a test or a comptime block has.
+    fn branch_scope<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        let outer = (
+            self.eval_steps,
+            self.eval_quota,
+            self.unit_failed,
+            self.unit,
+        );
+        (self.eval_steps, self.eval_quota) = (0, DEFAULT_EVAL_QUOTA);
+        self.units_begun += 1;
+        (self.unit_failed, self.unit) = (Some(false), self.units_begun);
+        let r = self.full_comptime_scope(f);
+        (
+            self.eval_steps,
+            self.eval_quota,
+            self.unit_failed,
+            self.unit,
+        ) = outer;
+        r
+    }
+
+    /// Run `f` in a comptime scope when `comptime`, else as runtime folding.
+    pub fn comptime_scope<T>(&mut self, comptime: bool, f: impl FnOnce(&mut Self) -> T) -> T {
+        let outer = core::mem::replace(&mut self.folding_runtime, !comptime);
+        let r = f(self);
+        self.folding_runtime = outer;
+        r
+    }
+
+    /// A comptime scope that is evaluated in full even within an `@TypeOf`
+    /// operand: a type, a comptime-known value, a `comptime` expression.
+    pub fn full_comptime_scope<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        let typeof_operand = core::mem::take(&mut self.typeof_operand);
+        let r = self.comptime_scope(true, f);
+        self.typeof_operand = typeof_operand;
+        r
+    }
+
+    fn analyze_fn_body_in(&mut self, pending: PendingFnBody) {
+        let decl = self.files[pending.key.file.0 as usize]
+            .ast
+            .decl(pending.key.decl)
+            .clone();
+        let DeclKind::Fn(fdecl) = decl.kind else {
+            return;
+        };
+        let Some(body_expr) = fdecl.body else {
+            return;
+        };
+        let hir_fn = body::analyze_body_expr(
+            self,
+            pending.fn_id,
+            pending.key.file,
+            pending.key.container,
+            &pending.runtime_params,
+            &pending.comptime_bindings,
+            pending.ret_ty,
+            body_expr,
+            fdecl.span,
+        );
+        self.hir_fns[pending.fn_id.0 as usize] = hir_fn;
+    }
+
+    /// Default concrete runtime type for an unconstrained comptime type (`comptime_int` -> `i64`, etc.).
+    pub fn default_runtime_type(&self, ty: TypeId) -> TypeId {
+        match ty {
+            TypeId::COMPTIME_INT => TypeId::I64,
+            TypeId::COMPTIME_FLOAT => TypeId::F64,
+            _ => ty,
+        }
+    }
+
+    /// Compute Zig peer type resolution over two types.
+    /// Reports `ty` unless it is a float, `comptime_float` or a vector of
+    /// floats, the operand `@intFromFloat` takes.
+    pub fn check_float_operand(&mut self, file: FileId, span: Span, ty: TypeId) -> bool {
+        let float = |k: &TypeKind| matches!(k, TypeKind::Float { .. } | TypeKind::ComptimeFloat);
+        let ok = match self.types.get(ty) {
+            TypeKind::Vector(v) => float(self.types.get(v.child)),
+            k => float(k),
+        };
+        if !ok {
+            let msg = format!("expected float type, found `{}`", self.types.type_name(ty));
+            self.err(file, span, msg);
+        }
+        ok
+    }
+
+    /// The peer type of `tys`, whatever their order. Zig resolves all peers
+    /// at once, so a many-item or C pointer joins pointers to arrays of any
+    /// lengths; it is taken first, before two such pointers meet as a slice.
+    pub fn peer_types(&mut self, tys: &[TypeId]) -> TypeId {
+        let many = |s: &Self, t: TypeId| matches!(s.types.get(t), TypeKind::Pointer(p) if matches!(p.size, PtrSize::Many | PtrSize::C));
+        let (first, rest): (Vec<TypeId>, Vec<TypeId>) = tys.iter().partition(|&&t| many(self, t));
+        let mut res = TypeId::NORETURN;
+        for t in first.into_iter().chain(rest) {
+            res = self.peer_type(res, t);
+        }
+        res
+    }
+
+    /// The type two integers of different types compare in, as Zig's
+    /// `cmpNumeric`: one that holds both, signed and one bit wider than an
+    /// unsigned operand when either is signed.
+    pub fn int_cmp_type(&mut self, a: TypeId, b: TypeId) -> Option<TypeId> {
+        let (Some((sa, ba)), Some((sb, bb))) = (self.types.int_info(a), self.types.int_info(b))
+        else {
+            return None;
+        };
+        if a == b {
+            return None;
+        }
+        let signed = sa || sb;
+        let bits = |s: bool, n: u16| n + u16::from(!s && signed);
+        Some(
+            self.types
+                .intern_int(signed, bits(sa, ba).max(bits(sb, bb))),
+        )
+    }
+
+    pub fn peer_type(&mut self, a: TypeId, b: TypeId) -> TypeId {
+        if a == b {
+            return a;
+        }
+        if a == TypeId::NORETURN || a == TypeId::UNDEFINED {
+            return b;
+        }
+        if b == TypeId::NORETURN || b == TypeId::UNDEFINED {
+            return a;
+        }
+        if a == TypeId::COMPTIME_INT && (self.types.is_int(b) || self.types.is_float(b)) {
+            return b;
+        }
+        if b == TypeId::COMPTIME_INT && (self.types.is_int(a) || self.types.is_float(a)) {
+            return a;
+        }
+        if a == TypeId::COMPTIME_FLOAT && self.types.is_float(b) {
+            return b;
+        }
+        if b == TypeId::COMPTIME_FLOAT && self.types.is_float(a) {
+            return a;
+        }
+        if a == TypeId::ENUM_LITERAL
+            && matches!(self.types.get(b), TypeKind::Enum(_) | TypeKind::Union(_))
+        {
+            return b;
+        }
+        if b == TypeId::ENUM_LITERAL
+            && matches!(self.types.get(a), TypeKind::Enum(_) | TypeKind::Union(_))
+        {
+            return a;
+        }
+        // Error sets merge; an error set and a payload make an error union,
+        // which holds any optional, as `E!?T`.
+        let (ka, kb) = (self.types.get(a).clone(), self.types.get(b).clone());
+        let is_set = |k: &TypeKind| matches!(k, TypeKind::ErrorSet(_) | TypeKind::AnyError);
+        match (ka, kb) {
+            (ka, kb) if is_set(&ka) && is_set(&kb) => return self.merge_error_sets(a, b),
+            (ka, TypeKind::ErrorUnion { err, payload }) if is_set(&ka) => {
+                let e = self.merge_error_sets(a, err);
+                return self.types.intern_error_union(e, payload);
+            }
+            (TypeKind::ErrorUnion { err, payload }, kb) if is_set(&kb) => {
+                let e = self.merge_error_sets(err, b);
+                return self.types.intern_error_union(e, payload);
+            }
+            (ka, _) if is_set(&ka) => return self.types.intern_error_union(a, b),
+            (_, kb) if is_set(&kb) => return self.types.intern_error_union(b, a),
+            (TypeKind::ErrorUnion { err, payload }, kb) => {
+                let (e, p) = match kb {
+                    TypeKind::ErrorUnion {
+                        err: eb,
+                        payload: pb,
+                    } => (self.merge_error_sets(err, eb), self.peer_type(payload, pb)),
+                    _ => (err, self.peer_type(payload, b)),
+                };
+                return self.types.intern_error_union(e, p);
+            }
+            (_, TypeKind::ErrorUnion { err, payload }) => {
+                let p = self.peer_type(a, payload);
+                return self.types.intern_error_union(err, p);
+            }
+            _ => {}
+        }
+        // `null` + `T` -> `?T` (or if `T` is already `?U`, `?U`).
+        if a == TypeId::NULL {
+            return if matches!(self.types.get(b), TypeKind::Optional(_)) {
+                b
+            } else {
+                self.types.intern_optional(b)
+            };
+        }
+        if b == TypeId::NULL {
+            return if matches!(self.types.get(a), TypeKind::Optional(_)) {
+                a
+            } else {
+                self.types.intern_optional(a)
+            };
+        }
+        // `?T` + `U` or `?U` -> `?peer(T, U)`
+        if let TypeKind::Optional(inner) = self.types.get(a).clone() {
+            let b_inner = match self.types.get(b) {
+                TypeKind::Optional(c) => *c,
+                _ => b,
+            };
+            let p = self.peer_type(inner, b_inner);
+            return self.types.intern_optional(p);
+        }
+        if let TypeKind::Optional(inner) = self.types.get(b).clone() {
+            let p = self.peer_type(a, inner);
+            return self.types.intern_optional(p);
+        }
+        // Integer widening: two ints -> larger bit width (preferring signed if mixed).
+        if let (Some((sa, ba)), Some((sb, bb))) = (self.types.int_info(a), self.types.int_info(b)) {
+            if sa == sb {
+                return if ba >= bb { a } else { b };
+            }
+            let bits = ba.max(bb);
+            return self.types.intern_int(true, bits);
+        }
+        if let (Some(fa), Some(fb)) = (self.types.float_bits(a), self.types.float_bits(b)) {
+            return if fa >= fb { a } else { b };
+        }
+        // `*const [N:0]u8` + `*const [M:0]u8` or `[]const u8` -> `[]const u8`
+        if let (TypeKind::Pointer(pa), TypeKind::Pointer(pb)) =
+            (self.types.get(a).clone(), self.types.get(b).clone())
+        {
+            // Two single pointers to arrays of same element type (e.g. string literals of different lengths).
+            if pa.size == PtrSize::One
+                && pb.size == PtrSize::One
+                && let (TypeKind::Array(aa), TypeKind::Array(ab)) = (
+                    self.types.get(pa.child).clone(),
+                    self.types.get(pb.child).clone(),
+                )
+                && aa.child == ab.child
+            {
+                let sent = aa.sentinel.filter(|_| aa.sentinel == ab.sentinel);
+                return self.types.peer_slice(aa.child, &pa, &pb, sent);
+            }
+            // Slice + pointer to array -> slice.
+            if pa.size == PtrSize::Slice {
+                if pb.size == PtrSize::One {
+                    if let TypeKind::Array(ab) = self.types.get(pb.child).clone()
+                        && ab.child == pa.child
+                    {
+                        let sent = pa.sentinel.filter(|_| pa.sentinel == ab.sentinel);
+                        return self.types.peer_slice(pa.child, &pa, &pb, sent);
+                    }
+                } else if pb.size == PtrSize::Slice && pa.child == pb.child {
+                    let sent = pa.sentinel.filter(|_| pa.sentinel == pb.sentinel);
+                    return self.types.peer_slice(pa.child, &pa, &pb, sent);
+                }
+            }
+            if pb.size == PtrSize::Slice
+                && pa.size == PtrSize::One
+                && let TypeKind::Array(aa) = self.types.get(pa.child).clone()
+                && aa.child == pb.child
+            {
+                let sent = pb.sentinel.filter(|_| pb.sentinel == aa.sentinel);
+                return self.types.peer_slice(pb.child, &pb, &pa, sent);
+            }
+            // A many-item pointer and a pointer to an array of its element.
+            for (m, o) in [(&pa, &pb), (&pb, &pa)] {
+                if m.size == PtrSize::Many
+                    && o.size == PtrSize::One
+                    && let TypeKind::Array(arr) = self.types.get(o.child)
+                    && arr.child == m.child
+                {
+                    let sentinel = m.sentinel.filter(|_| m.sentinel == arr.sentinel);
+                    let align = self.types.peer_ptr_align(m, o);
+                    return self.types.intern_ptr(PtrTypeInfo {
+                        is_const: m.is_const || o.is_const,
+                        is_volatile: m.is_volatile || o.is_volatile,
+                        align,
+                        sentinel,
+                        ..*m
+                    });
+                }
+            }
+            // Const widening on pointers of same child, size, and bit range.
+            if pa.size == pb.size && pa.child == pb.child && pa.packed == pb.packed {
+                let align = self.types.peer_ptr_align(&pa, &pb);
+                return self.types.intern_ptr(PtrTypeInfo {
+                    align,
+                    is_const: pa.is_const || pb.is_const,
+                    is_volatile: pa.is_volatile || pb.is_volatile,
+                    is_allowzero: pa.is_allowzero || pb.is_allowzero,
+                    sentinel: if pa.sentinel == pb.sentinel {
+                        pa.sentinel
+                    } else {
+                        None
+                    },
+                    ..pa
+                });
+            }
+        }
+        // Arrays of one length and element type keep a sentinel they share.
+        if let (TypeKind::Array(aa), TypeKind::Array(ab)) = (self.types.get(a), self.types.get(b))
+            && aa.len == ab.len
+            && aa.child == ab.child
+        {
+            let (len, child) = (aa.len, aa.child);
+            let sentinel = aa.sentinel.filter(|_| aa.sentinel == ab.sentinel);
+            return self.types.intern_array(len, child, sentinel);
+        }
+        // A vector and a vector or array of its length: a vector of the
+        // elements' peer type.
+        let len_child = |k: &TypeKind| match k {
+            TypeKind::Vector(v) => Some((true, u64::from(v.len), v.child)),
+            TypeKind::Array(a) => Some((false, a.len, a.child)),
+            _ => None,
+        };
+        if let (Some((va, la, ca)), Some((vb, lb, cb))) =
+            (len_child(self.types.get(a)), len_child(self.types.get(b)))
+            && (va || vb)
+            && la == lb
+            && let Ok(len) = u32::try_from(la)
+        {
+            let child = self.peer_type(ca, cb);
+            return self.types.intern_vector(len, child);
+        }
+        // Tuples of as many fields, field by field; a field stays comptime
+        // where both peers hold the same comptime value.
+        if let (TypeKind::Struct(sa), TypeKind::Struct(sb)) =
+            (self.types.get(a).clone(), self.types.get(b).clone())
+            && sa.is_tuple
+            && sb.is_tuple
+            && sa.fields.len() == sb.fields.len()
+        {
+            let mut fields = Vec::with_capacity(sa.fields.len());
+            for (fa, fb) in sa.fields.iter().zip(&sb.fields) {
+                let same = fa.ty == fb.ty
+                    && fa.is_comptime == fb.is_comptime
+                    && fa
+                        .comptime_val_idx
+                        .map(|i| self.comptime_defaults[i].val.to_key())
+                        == fb
+                            .comptime_val_idx
+                            .map(|i| self.comptime_defaults[i].val.to_key());
+                let mut f = fa.clone();
+                if !same {
+                    (f.ty, f.is_comptime, f.comptime_val_idx) =
+                        (self.peer_type(fa.ty, fb.ty), false, None);
+                }
+                fields.push(f);
+            }
+            return self.intern_tuple(fields);
+        }
+        a
+    }
+
+    /// Coerce a `TypedComptime` value to target type `dst_ty` (handles `comptime_int`,
+    /// `null` -> `?T`, `T` -> `?T`, `T` -> `E!T`, `E` -> `E!T`, `.lit` -> Enum/Union,
+    /// `*[N]T` -> `[]T`, `*const [N:0]u8` -> `[]const u8`, array -> vector, etc.).
+    /// The result and operation types of `@min` (`@max` when `is_max`) over
+    /// operands of the given types and comptime values, as Zig refines them:
+    /// the result type fits every value the result can take, the operation
+    /// type every operand. `None` leaves floats and 128-bit integers to peer
+    /// type resolution.
+    pub fn min_max_types(
+        &mut self,
+        ops: &[(TypeId, Option<&ComptimeVal>)],
+        is_max: bool,
+    ) -> Option<(TypeId, TypeId)> {
+        let mut len = None;
+        let (mut all_lo, mut all_hi) = (i128::MAX, i128::MIN);
+        let mut res: Option<(i128, i128)> = None;
+        let mut all_comptime_int = true;
+        for &(ty, val) in ops {
+            let elem = match self.types.get(ty) {
+                TypeKind::Vector(v) => {
+                    len = Some(v.len);
+                    v.child
+                }
+                _ => ty,
+            };
+            let known = match val {
+                Some(ComptimeVal::Int(v)) => Some((*v, *v)),
+                Some(ComptimeVal::Vector(es)) => {
+                    let vs: Option<Vec<i128>> = es.iter().map(|e| e.as_int()).collect();
+                    vs.and_then(|vs| Some((*vs.iter().min()?, *vs.iter().max()?)))
+                }
+                _ => None,
+            };
+            let (lo, hi) = if elem == TypeId::COMPTIME_INT {
+                known?
+            } else {
+                all_comptime_int = false;
+                let (signed, bits) = self.types.int_info(elem)?;
+                if bits >= 128 {
+                    return None;
+                }
+                known.unwrap_or(crate::zig::types::int_bounds(signed, bits)?)
+            };
+            all_lo = all_lo.min(lo);
+            all_hi = all_hi.max(hi);
+            res = Some(match res {
+                None => (lo, hi),
+                Some((rl, rh)) if is_max => (rl.max(lo), rh.max(hi)),
+                Some((rl, rh)) => (rl.min(lo), rh.min(hi)),
+            });
+        }
+        if all_comptime_int {
+            return Some((TypeId::COMPTIME_INT, TypeId::COMPTIME_INT));
+        }
+        let (rl, rh) = res?;
+        let mut fit = |lo, hi| {
+            let (signed, bits) = comptime_val::int_fitting_range(lo, hi);
+            let t = self.types.intern_int(signed, bits);
+            len.map_or(t, |n| self.types.intern_vector(n, t))
+        };
+        Some((fit(rl, rh), fit(all_lo, all_hi)))
+    }
+
+    /// Whether integer `v` of type `src_ty` is a value of `dst_ty`.
+    pub fn int_value_fits(&self, v: i128, src_ty: TypeId, dst_ty: TypeId) -> bool {
+        let Some((signed, bits)) = self.types.int_info(dst_ty) else {
+            return true;
+        };
+        if v < 0 && self.types.int_info(src_ty) == Some((false, 128)) {
+            return !signed && bits >= 128;
+        }
+        comptime_val::int_fits(v, signed, bits)
+    }
+
+    /// Reports `v` of type `src_ty` unless it is a value of `dst_ty`.
+    pub fn check_int_fits(
+        &mut self,
+        file: FileId,
+        span: Span,
+        v: i128,
+        src_ty: TypeId,
+        dst_ty: TypeId,
+    ) -> bool {
+        if self.int_value_fits(v, src_ty, dst_ty) {
+            return true;
+        }
+        let name = self.types.type_name(dst_ty);
+        self.err(
+            file,
+            span,
+            format!("type `{name}` cannot represent integer value `{v}`"),
+        );
+        false
+    }
+
+    /// The float `fv` as a value of integer type `ty`, as Zig's
+    /// `intFromFloat`: reported when `ty` cannot hold its integer part, or,
+    /// when `exact`, when it has a fractional part.
+    pub fn int_from_float(
+        &mut self,
+        file: FileId,
+        span: Span,
+        fv: f64,
+        ty: TypeId,
+        exact: bool,
+    ) -> Option<ComptimeVal> {
+        let name = self.types.type_name(ty);
+        if !fv.is_finite() {
+            let v = if fv.is_nan() { "NaN" } else { "Inf" };
+            self.err(
+                file,
+                span,
+                format!("float value {v} cannot be stored in integer type `{name}`"),
+            );
+            return None;
+        }
+        if exact && fv.fract() != 0.0 {
+            let msg = format!(
+                "fractional component prevents float value `{fv}` from coercion to type `{name}`"
+            );
+            self.err(file, span, msg);
+            return None;
+        }
+        let v = comptime_val::int_of_type(&self.types, &BigInt::from_f64(fv), ty, false);
+        if v.is_none() {
+            let msg = format!("float value `{fv}` cannot be stored in integer type `{name}`");
+            self.err(file, span, msg);
+        }
+        v
+    }
+
+    /// Integer literal `v` given integer type `ty`, reported when `ty` cannot
+    /// represent it.
+    pub fn int_lit(
+        &mut self,
+        file: FileId,
+        span: Span,
+        v: u128,
+        ty: TypeId,
+    ) -> Option<TypedComptime> {
+        self.exact_int(file, span, BigInt::from_u128(v), ty)
+    }
+
+    /// The exact integer `v` as a value of integer type `ty`, reported when
+    /// `ty` cannot represent it.
+    pub fn exact_int(
+        &mut self,
+        file: FileId,
+        span: Span,
+        v: BigInt,
+        ty: TypeId,
+    ) -> Option<TypedComptime> {
+        if let Some(cv) = comptime_val::int_of_type(&self.types, &v, ty, false) {
+            return Some(TypedComptime::new(ty, cv));
+        }
+        let name = self.types.type_name(ty);
+        let msg = format!("type `{name}` cannot represent integer value `{v}`");
+        self.err(file, span, msg);
+        None
+    }
+
+    /// `-v`, or `-%v` when `wrap`, for integer `v` of type `ty`; `None` once
+    /// an overflow is reported.
+    pub fn negate_int(
+        &mut self,
+        file: FileId,
+        span: Span,
+        v: i128,
+        ty: TypeId,
+        wrap: bool,
+    ) -> Option<i128> {
+        let exact = match self.types.int_info(ty) {
+            Some((false, _)) if !wrap => (v == 0).then_some(0),
+            Some((signed, bits)) if wrap => {
+                Some(comptime_val::wrap_int(v.wrapping_neg(), signed, bits))
+            }
+            Some((_, bits)) => v
+                .checked_neg()
+                .filter(|&r| comptime_val::int_fits(r, true, bits)),
+            None => v.checked_neg(),
+        };
+        if exact.is_none() {
+            let msg = format!("overflow of integer type `{}`", self.types.type_name(ty));
+            self.err(file, span, msg);
+        }
+        exact
+    }
+
+    /// The negative integer literal `-v` given result type `target`.
+    pub fn neg_int_lit(
+        &mut self,
+        file: FileId,
+        span: Span,
+        v: BigInt,
+        target: Option<TypeId>,
+    ) -> Option<TypedComptime> {
+        let ty = match target {
+            Some(t) if self.types.int_info(t).is_some() => t,
+            _ => TypeId::COMPTIME_INT,
+        };
+        self.exact_int(file, span, v.neg(), ty)
+    }
+
+    /// The value of the integer literal `expr`, of any width.
+    pub fn int_lit_value(&self, file: FileId, expr: ExprId) -> Option<BigInt> {
+        match &self.files[file.0 as usize].ast.expr(expr).kind {
+            ExprKind::IntLit(v) => Some(BigInt::from_u128(*v)),
+            ExprKind::BigIntLit(limbs) => Some(BigInt::from_limbs(limbs)),
+            _ => None,
+        }
+    }
+
+    pub fn coerce_comptime(
+        &mut self,
+        file: FileId,
+        span: Span,
+        src: TypedComptime,
+        dst_ty: TypeId,
+    ) -> TypedComptime {
+        self.note_error_flow(src.ty, dst_ty);
+        if src.ty == dst_ty {
+            return src;
+        }
+        // A comptime-known integer or float takes the comptime type of its kind.
+        if dst_ty == TypeId::COMPTIME_INT {
+            return match comptime_val::int_value(&self.types, &src.val, src.ty) {
+                Some(v) if self.types.is_int(src.ty) => {
+                    TypedComptime::new(dst_ty, ComptimeVal::from_big(v))
+                }
+                _ => src,
+            };
+        }
+        if dst_ty == TypeId::COMPTIME_FLOAT {
+            return match src.val {
+                ComptimeVal::Float(_) if self.types.is_float(src.ty) => {
+                    TypedComptime::new(dst_ty, src.val)
+                }
+                _ => src,
+            };
+        }
+        if self.kinds_never_coerce(src.ty, dst_ty) {
+            self.err_coercion(file, span, src.ty, dst_ty);
+            return TypedComptime::new(dst_ty, ComptimeVal::Undef);
+        }
+        if matches!(src.val, ComptimeVal::Undef) {
+            return TypedComptime::new(dst_ty, ComptimeVal::Undef);
+        }
+        if matches!(src.val, ComptimeVal::RuntimeValue) {
+            return TypedComptime::new(dst_ty, ComptimeVal::RuntimeValue);
+        }
+        if let Some(c) = self.types.container_id_of(dst_ty) {
+            self.ensure_container_fields(c);
+        }
+        match self.types.get(dst_ty).clone() {
+            TypeKind::Int { signed, bits } => {
+                if (bits > 128 || matches!(src.val, ComptimeVal::BigInt(_)))
+                    && let Some(v) = comptime_val::int_value(&self.types, &src.val, src.ty)
+                {
+                    let types = &self.types;
+                    let cv = comptime_val::int_of_type(types, &v, dst_ty, false);
+                    let cv = cv.or_else(|| {
+                        let name = self.types.type_name(dst_ty);
+                        let msg = format!("type `{name}` cannot represent integer value `{v}`");
+                        self.err(file, span, msg);
+                        comptime_val::int_of_type(&self.types, &v, dst_ty, true)
+                    });
+                    return TypedComptime::new(dst_ty, cv.unwrap_or(ComptimeVal::Undef));
+                }
+                if let ComptimeVal::Float(fv) = src.val {
+                    let v = self.int_from_float(file, span, fv, dst_ty, true);
+                    return TypedComptime::new(dst_ty, v.unwrap_or(ComptimeVal::Undef));
+                }
+                if let Some(iv) = src.val.as_int() {
+                    self.check_int_fits(file, span, iv, src.ty, dst_ty);
+                    return TypedComptime::new(
+                        dst_ty,
+                        ComptimeVal::Int(comptime_val::wrap_int(iv, signed, bits)),
+                    );
+                }
+            }
+            TypeKind::Float { bits } => {
+                if let Some(fv) = src.val.as_float() {
+                    let rounded = comptime_val::round_float(&self.types, dst_ty, fv);
+                    // An integer or a typed float coerces only to a float
+                    // holding its value exactly; a `comptime_float` rounds.
+                    let int = comptime_val::int_value(&self.types, &src.val, src.ty);
+                    let inexact = match (int, self.types.float_bits(src.ty)) {
+                        (Some(v), _) => {
+                            (!float_holds_int(&v, bits)).then(|| format!("integer value `{v}`"))
+                        }
+                        (None, Some(sb)) if sb > bits && rounded != fv && !fv.is_nan() => {
+                            Some(format!("float value `{fv}`"))
+                        }
+                        _ => None,
+                    };
+                    if let Some(value) = inexact {
+                        let name = self.types.type_name(dst_ty);
+                        self.err(
+                            file,
+                            span,
+                            format!("type `{name}` cannot represent {value}"),
+                        );
+                    }
+                    return TypedComptime::new(dst_ty, ComptimeVal::Float(rounded));
+                }
+            }
+            TypeKind::Optional(inner) => {
+                if self.optional_wraps_optional(dst_ty, src.ty) {
+                    let inner_c = self.coerce_comptime(file, span, src, inner);
+                    let some = ComptimeVal::Optional(Some(alloc::boxed::Box::new(inner_c.val)));
+                    return TypedComptime::new(dst_ty, some);
+                }
+                if matches!(src.val, ComptimeVal::Null) {
+                    return TypedComptime::new(dst_ty, ComptimeVal::Optional(None));
+                }
+                if let ComptimeVal::Optional(opt) = src.val {
+                    let coerced = opt.map(|v| {
+                        let inner_src_ty = match self.types.get(src.ty) {
+                            TypeKind::Optional(c) => *c,
+                            _ => src.ty,
+                        };
+                        alloc::boxed::Box::new(
+                            self.coerce_comptime(
+                                file,
+                                span,
+                                TypedComptime::new(inner_src_ty, *v),
+                                inner,
+                            )
+                            .val,
+                        )
+                    });
+                    return TypedComptime::new(dst_ty, ComptimeVal::Optional(coerced));
+                }
+                let inner_c = self.coerce_comptime(file, span, src, inner);
+                return TypedComptime::new(
+                    dst_ty,
+                    ComptimeVal::Optional(Some(alloc::boxed::Box::new(inner_c.val))),
+                );
+            }
+            TypeKind::ErrorUnion { payload, .. } => {
+                if let ComptimeVal::Error(code) = src.val {
+                    return TypedComptime::new(dst_ty, ComptimeVal::ErrorUnion(Err(code)));
+                }
+                if let ComptimeVal::ErrorUnion(res) = src.val {
+                    let out = match res {
+                        Ok(v) => {
+                            let inner_src_ty = match self.types.get(src.ty) {
+                                TypeKind::ErrorUnion { payload: p, .. } => *p,
+                                _ => src.ty,
+                            };
+                            Ok(alloc::boxed::Box::new(
+                                self.coerce_comptime(
+                                    file,
+                                    span,
+                                    TypedComptime::new(inner_src_ty, *v),
+                                    payload,
+                                )
+                                .val,
+                            ))
+                        }
+                        Err(e) => Err(e),
+                    };
+                    return TypedComptime::new(dst_ty, ComptimeVal::ErrorUnion(out));
+                }
+                let inner_c = self.coerce_comptime(file, span, src, payload);
+                return TypedComptime::new(
+                    dst_ty,
+                    ComptimeVal::ErrorUnion(Ok(alloc::boxed::Box::new(inner_c.val))),
+                );
+            }
+            TypeKind::Enum(e) => {
+                if let ComptimeVal::EnumLiteral(ref lit) = src.val
+                    && let Some(f) = e.fields.iter().find(|f| &f.name == lit)
+                {
+                    return TypedComptime::new(dst_ty, ComptimeVal::Int(f.value));
+                }
+                if let ComptimeVal::Union { tag_val, .. } = src.val {
+                    return TypedComptime::new(dst_ty, ComptimeVal::Int(tag_val));
+                }
+            }
+            TypeKind::Union(u) => {
+                if let ComptimeVal::EnumLiteral(ref lit) = src.val
+                    && let Some((idx, f)) =
+                        u.fields.iter().enumerate().find(|(_, f)| &f.name == lit)
+                {
+                    return TypedComptime::new(
+                        dst_ty,
+                        ComptimeVal::Union {
+                            field_idx: idx,
+                            tag_val: f.tag_val,
+                            payload: alloc::boxed::Box::new(ComptimeVal::Void),
+                        },
+                    );
+                }
+            }
+            TypeKind::Pointer(dp) => {
+                if dp.size == PtrSize::Slice {
+                    // Coerce `*[N]T` or `*const [N:0]u8` or `Bytes` to `[]T`.
+                    match &src.val {
+                        ComptimeVal::Bytes(b) => {
+                            return TypedComptime::new(
+                                dst_ty,
+                                ComptimeVal::Slice {
+                                    ptr: ComptimePtr::Bytes {
+                                        bytes: b.clone(),
+                                        offset: 0,
+                                        nul_terminated: true,
+                                        within: None,
+                                    },
+                                    len: b.len(),
+                                },
+                            );
+                        }
+                        ComptimeVal::Ptr(p) => {
+                            if let Some(s) = self.tuple_ptr_to_slice(file, span, src.ty, p, dst_ty)
+                            {
+                                return s;
+                            }
+                            let len = self.array_ptr_len(src.ty, p);
+                            return TypedComptime::new(
+                                dst_ty,
+                                ComptimeVal::Slice {
+                                    ptr: p.clone(),
+                                    len,
+                                },
+                            );
+                        }
+                        ComptimeVal::Slice { ptr, len } => {
+                            return TypedComptime::new(
+                                dst_ty,
+                                ComptimeVal::Slice {
+                                    ptr: ptr.clone(),
+                                    len: *len,
+                                },
+                            );
+                        }
+                        _ => {}
+                    }
+                } else if dp.size == PtrSize::One
+                    && matches!(self.types.get(dp.child), TypeKind::Fn(_))
+                {
+                    // Function template / concrete fn -> `*const fn(...) ...`.
+                    if let ComptimeVal::FnTemplate(ref key) = src.val {
+                        if let Some(fid) = self.instantiate_concrete(key, CallSite::at(file, span))
+                        {
+                            return TypedComptime::new(
+                                dst_ty,
+                                ComptimeVal::Ptr(ComptimePtr::Fn(fid)),
+                            );
+                        }
+                    } else if let ComptimeVal::FnConcrete(fid) = src.val {
+                        return TypedComptime::new(dst_ty, ComptimeVal::Ptr(ComptimePtr::Fn(fid)));
+                    } else if let ComptimeVal::ExternFn(eid) = src.val {
+                        return TypedComptime::new(
+                            dst_ty,
+                            ComptimeVal::Ptr(ComptimePtr::ExternFn(eid)),
+                        );
+                    }
+                } else if matches!(src.val, ComptimeVal::Ptr(_)) {
+                    // Single-item pointer `*T` -> `*[1]T` or anonymous struct pointee coercion.
+                    if dp.size == PtrSize::One
+                        && let ComptimeVal::Ptr(ComptimePtr::Const { val, ty }) = src.val
+                    {
+                        if let TypeKind::Array(a) = self.types.get(dp.child).clone()
+                            && a.len == 1
+                            && ty == a.child
+                        {
+                            return TypedComptime::new(
+                                dst_ty,
+                                ComptimeVal::Ptr(ComptimePtr::Const {
+                                    val: alloc::boxed::Box::new(ComptimeVal::Array(alloc::vec![
+                                        *val
+                                    ])),
+                                    ty: dp.child,
+                                }),
+                            );
+                        }
+                        if ty != dp.child
+                            && matches!(
+                                self.types.get(dp.child),
+                                TypeKind::Struct(_) | TypeKind::Union(_)
+                            )
+                        {
+                            let coerced = self.coerce_comptime(
+                                file,
+                                span,
+                                TypedComptime::new(ty, *val),
+                                dp.child,
+                            );
+                            return TypedComptime::new(
+                                dst_ty,
+                                ComptimeVal::Ptr(ComptimePtr::Const {
+                                    val: alloc::boxed::Box::new(coerced.val),
+                                    ty: dp.child,
+                                }),
+                            );
+                        }
+                        return TypedComptime::new(
+                            dst_ty,
+                            ComptimeVal::Ptr(ComptimePtr::Const { val, ty }),
+                        );
+                    }
+                    if let ComptimeVal::Ptr(ComptimePtr::Slot { slot, path, offset }) = &src.val
+                        && let TypeKind::Pointer(sp) = self.types.get(src.ty)
+                        && sp.size == PtrSize::One
+                        && !matches!(self.types.get(sp.child), TypeKind::Array(_))
+                        && let TypeKind::Array(a) = self.types.get(dp.child)
+                        && (a.len, a.child) == (1, sp.child)
+                    {
+                        let mut path = path.clone();
+                        path.push(comptime_val::ComptimePathStep::Single);
+                        let ptr = ComptimePtr::Slot {
+                            slot: *slot,
+                            path,
+                            offset: *offset,
+                        };
+                        return TypedComptime::new(dst_ty, ComptimeVal::Ptr(ptr));
+                    }
+                    return TypedComptime::new(dst_ty, src.val);
+                }
+            }
+            TypeKind::Struct(dst_s) => {
+                if let ComptimeVal::Struct(src_vals) = src.val {
+                    if let Some(tcid) = dst_s.container_id {
+                        self.ensure_container_fields(tcid);
+                    }
+                    let dst_s = match self.types.get(dst_ty).clone() {
+                        TypeKind::Struct(s) => s,
+                        _ => return TypedComptime::new(dst_ty, ComptimeVal::Struct(src_vals)),
+                    };
+                    let src_s = match self.types.get(src.ty).clone() {
+                        TypeKind::Struct(s) => Some(s),
+                        _ => None,
+                    };
+                    let mut out_vals = Vec::with_capacity(dst_s.fields.len());
+                    for (di, df) in dst_s.fields.iter().enumerate() {
+                        let matched = if let Some(ref ss) = src_s {
+                            if let Some((si, sf)) = ss
+                                .fields
+                                .iter()
+                                .enumerate()
+                                .find(|(_, f)| f.name == df.name)
+                            {
+                                src_vals.get(si).map(|v| (sf.ty, v.clone()))
+                            } else if ss.is_tuple || dst_s.is_tuple {
+                                src_vals.get(di).map(|v| {
+                                    let sty = ss.fields.get(di).map(|f| f.ty).unwrap_or(df.ty);
+                                    (sty, v.clone())
+                                })
+                            } else {
+                                None
+                            }
+                        } else {
+                            src_vals.get(di).map(|v| (df.ty, v.clone()))
+                        };
+                        if let Some((sty, sv)) = matched {
+                            let c = self.coerce_comptime(
+                                file,
+                                span,
+                                TypedComptime::new(sty, sv),
+                                df.ty,
+                            );
+                            out_vals.push(c.val);
+                        } else if let Some(ci) = df.comptime_val_idx {
+                            out_vals.push(self.comptime_defaults[ci].val.clone());
+                        } else {
+                            self.ensure_type_fields_deep(df.ty);
+                            out_vals.push(comptime_val::default_undef_val(&self.types, df.ty));
+                        }
+                    }
+                    return TypedComptime::new(dst_ty, ComptimeVal::Struct(out_vals));
+                }
+            }
+            TypeKind::Array(a) => {
+                if let ComptimeVal::Array(elems) | ComptimeVal::Struct(elems) = src.val {
+                    let src_kind = self.types.get(src.ty).clone();
+                    let coerced: Vec<ComptimeVal> = elems
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, e)| {
+                            let sty = match &src_kind {
+                                TypeKind::Array(sa) => sa.child,
+                                TypeKind::Vector(sv) => sv.child,
+                                TypeKind::Struct(ss) => ss
+                                    .fields
+                                    .get(i)
+                                    .map(|f| f.ty)
+                                    .unwrap_or(TypeId::COMPTIME_INT),
+                                _ => TypeId::COMPTIME_INT,
+                            };
+                            self.coerce_comptime(file, span, TypedComptime::new(sty, e), a.child)
+                                .val
+                        })
+                        .collect();
+                    return TypedComptime::new(dst_ty, ComptimeVal::Array(coerced));
+                }
+                if let ComptimeVal::Vector(elems) = src.val {
+                    return TypedComptime::new(dst_ty, ComptimeVal::Array(elems));
+                }
+            }
+            TypeKind::Vector(v) => {
+                // A byte array's elements, as a vector holds them.
+                let src_val = match src.val {
+                    ComptimeVal::Bytes(b) => ComptimeVal::Array(
+                        b.iter().map(|&x| ComptimeVal::Int(i128::from(x))).collect(),
+                    ),
+                    val => val,
+                };
+                if let ComptimeVal::Array(elems)
+                | ComptimeVal::Struct(elems)
+                | ComptimeVal::Vector(elems) = src_val
+                {
+                    let src_kind = self.types.get(src.ty).clone();
+                    let coerced: Vec<ComptimeVal> = elems
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, e)| {
+                            let sty = match &src_kind {
+                                TypeKind::Array(sa) => sa.child,
+                                TypeKind::Vector(sv) => sv.child,
+                                TypeKind::Struct(ss) => ss
+                                    .fields
+                                    .get(i)
+                                    .map(|f| f.ty)
+                                    .unwrap_or(TypeId::COMPTIME_INT),
+                                _ => TypeId::COMPTIME_INT,
+                            };
+                            self.coerce_comptime(file, span, TypedComptime::new(sty, e), v.child)
+                                .val
+                        })
+                        .collect();
+                    return TypedComptime::new(dst_ty, ComptimeVal::Vector(coerced));
+                }
+                return TypedComptime::new(dst_ty, src_val);
+            }
+            _ => {}
+        }
+        TypedComptime::new(dst_ty, src.val)
+    }
+
+    /// The slice `dst_ty` of a pointer to a tuple: Zig coerces the tuple to
+    /// an array of the slice's element type and points to that.
+    fn tuple_ptr_to_slice(
+        &mut self,
+        file: FileId,
+        span: Span,
+        ptr_ty: TypeId,
+        ptr: &ComptimePtr,
+        dst_ty: TypeId,
+    ) -> Option<TypedComptime> {
+        let (TypeKind::Pointer(sp), TypeKind::Pointer(dp)) = (
+            self.types.get(ptr_ty).clone(),
+            self.types.get(dst_ty).clone(),
+        ) else {
+            return None;
+        };
+        if !matches!(self.types.get(sp.child), TypeKind::Struct(s) if s.is_tuple) {
+            return None;
+        }
+        let val = match ptr {
+            ComptimePtr::Const { val, .. } => (**val).clone(),
+            ComptimePtr::Slot {
+                slot,
+                path,
+                offset: 0,
+            } => self.heap.read_path(&self.types, *slot, path)?,
+            _ => return None,
+        };
+        let ComptimeVal::Struct(fields) = &val else {
+            return None;
+        };
+        let len = fields.len();
+        let arr_ty = self.types.intern_array(len as u64, dp.child, None);
+        let arr = self.coerce_comptime(file, span, TypedComptime::new(sp.child, val), arr_ty);
+        let ptr = ComptimePtr::Const {
+            val: alloc::boxed::Box::new(arr.val),
+            ty: arr_ty,
+        };
+        Some(TypedComptime::new(dst_ty, ComptimeVal::Slice { ptr, len }))
+    }
+
+    fn array_ptr_len(&self, ptr_ty: TypeId, ptr: &ComptimePtr) -> usize {
+        if let TypeKind::Pointer(p) = self.types.get(ptr_ty)
+            && let TypeKind::Array(a) = self.types.get(p.child)
+        {
+            return a.len as usize;
+        }
+        match ptr {
+            ComptimePtr::Bytes { bytes, offset, .. } => bytes.len().saturating_sub(*offset),
+            ComptimePtr::Const { val, .. } => match val.as_ref() {
+                ComptimeVal::Bytes(b) => b.len(),
+                ComptimeVal::Array(a) => a.len(),
+                _ => 0,
+            },
+            ComptimePtr::Slot { slot, path, offset } => {
+                match self.heap.read_path(&self.types, *slot, path) {
+                    Some(ComptimeVal::Bytes(b)) => b.len().saturating_sub(*offset),
+                    Some(ComptimeVal::Array(a)) => a.len().saturating_sub(*offset),
+                    _ => 0,
+                }
+            }
+            _ => 0,
+        }
+    }
+
+    /// The constant slot that `&` of the constant `v` points into: one per
+    /// type and value, as Zig interns an anonymous declaration. None for a
+    /// value with no run-time representation.
+    pub fn const_slot(&mut self, v: &TypedComptime) -> Option<u32> {
+        let val = v.val.clone();
+        self.const_representable(v)
+            .then(|| self.heap.intern_const(v.ty, val))
+    }
+
+    /// The constant slot of the container-level constant `name` of `cid`:
+    /// one per declaration, as each declaration has its own address.
+    pub fn decl_const_slot(
+        &mut self,
+        cid: ContainerId,
+        name: &str,
+        v: &TypedComptime,
+    ) -> Option<u32> {
+        let key = (cid, String::from(name));
+        if let Some(&slot) = self.decl_const_slots.get(&key) {
+            return Some(slot);
+        }
+        let slot = self
+            .const_representable(v)
+            .then(|| self.heap.alloc_const(v.ty, v.val.clone()))?;
+        self.decl_const_slots.insert(key, slot);
+        Some(slot)
+    }
+
+    fn const_representable(&mut self, v: &TypedComptime) -> bool {
+        self.types.size_of(v.ty) > 0
+            && !self.comptime_only(v.ty)
+            && !v.val.holds_runtime()
+            && !v.val.refs_comptime_var(&self.heap)
+    }
+
+    /// The constant global that the constant slot `slot` lowers to.
+    pub fn const_slot_global(&mut self, slot: u32, file: FileId, span: Span) -> GlobalId {
+        if let Some(gid) = self.heap.const_global(slot) {
+            return gid;
+        }
+        let ty = self.heap.slot_ty(slot).unwrap_or(TypeId::U8);
+        let val = self
+            .heap
+            .read_slot(slot)
+            .cloned()
+            .unwrap_or(ComptimeVal::Undef);
+        let (bytes, relocs) = self.serialize_value(ty, &val, file, span);
+        let gid = GlobalId(self.hir_globals.len() as u32);
+        let name = format!("__zig_const_{}", gid.0);
+        // A declaration is its own object; any other constant may share one.
+        let is_anon = !self.decl_const_slots.values().any(|&s| s == slot);
+        self.hir_globals.push(HirGlobal {
+            id: gid,
+            link_name: name.clone(),
+            name,
+            ty,
+            is_const: true,
+            is_threadlocal: false,
+            is_extern: false,
+            extern_lib: None,
+            is_exported: false,
+            is_weak: false,
+            is_anon,
+            align: self.heap.slot_align(slot),
+            init: HirGlobalInit::Bytes { bytes, relocs },
+            file,
+            span,
+        });
+        self.heap.set_const_global(slot, gid);
+        gid
+    }
+
+    /// `val` of type `ty` as bytes and relocations, each constant it points
+    /// into lowered to its global first.
+    pub fn serialize_value(
+        &mut self,
+        ty: TypeId,
+        val: &ComptimeVal,
+        file: FileId,
+        span: Span,
+    ) -> (Vec<u8>, Vec<HirReloc>) {
+        self.lower_const_slots(val, file, span);
+        let (mut bytes, mut relocs) = (Vec::new(), Vec::new());
+        serialize_comptime(&self.types, &self.heap, ty, val, &mut bytes, &mut relocs);
+        (bytes, relocs)
+    }
+
+    fn lower_const_slots(&mut self, val: &ComptimeVal, file: FileId, span: Span) {
+        match val {
+            ComptimeVal::Ptr(ComptimePtr::Slot { slot, .. })
+            | ComptimeVal::Slice {
+                ptr: ComptimePtr::Slot { slot, .. },
+                ..
+            } if self.heap.is_const(*slot) => {
+                self.const_slot_global(*slot, file, span);
+            }
+            ComptimeVal::Ptr(ComptimePtr::Const { val, .. })
+            | ComptimeVal::Slice {
+                ptr: ComptimePtr::Const { val, .. },
+                ..
+            } => self.lower_const_slots(val, file, span),
+            ComptimeVal::Array(vs) | ComptimeVal::Vector(vs) | ComptimeVal::Struct(vs) => {
+                for v in vs {
+                    self.lower_const_slots(v, file, span);
+                }
+            }
+            ComptimeVal::Optional(Some(v))
+            | ComptimeVal::ErrorUnion(Ok(v))
+            | ComptimeVal::Union { payload: v, .. } => self.lower_const_slots(v, file, span),
+            _ => {}
+        }
+    }
+
+    /// Intern a canonical read-only global for a comptime sequence so pointer identity
+    /// holds across slice uses and `inline for (slice) |*elem|` captures.
+    pub fn intern_const_seq_global(
+        &mut self,
+        elem_ty: TypeId,
+        sentinel: Option<i128>,
+        val: &ComptimeVal,
+        len: usize,
+        file: FileId,
+        span: Span,
+    ) -> GlobalId {
+        let arr_ty = self.types.intern_array(len as u64, elem_ty, sentinel);
+        let key = (arr_ty, val.to_key());
+        if let Some(&gid) = self.const_slice_globals.get(&key) {
+            return gid;
+        }
+        let elems = self.extract_val_list(val).unwrap_or_default();
+        let arr_val = ComptimeVal::Array(elems);
+        let (bytes, relocs) = self.serialize_value(arr_ty, &arr_val, file, span);
+        let gid = GlobalId(self.hir_globals.len() as u32);
+        let align = self.types.align_of(elem_ty).max(1);
+        self.hir_globals.push(HirGlobal {
+            id: gid,
+            name: format!("__zig_cseq_{}", gid.0),
+            link_name: format!("__zig_cseq_{}", gid.0),
+            ty: arr_ty,
+            is_const: true,
+            is_threadlocal: false,
+            is_extern: false,
+            extern_lib: None,
+            is_exported: false,
+            is_weak: false,
+            is_anon: true,
+            align: Some(align),
+            init: HirGlobalInit::Bytes { bytes, relocs },
+            file,
+            span,
+        });
+        self.const_slice_globals.insert(key, gid);
+        gid
+    }
+
+    /// Whether values of `ty` exist only at comptime, with the fields of the
+    /// containers it reaches resolved first.
+    pub fn comptime_only(&mut self, ty: TypeId) -> bool {
+        let mut seen = Vec::new();
+        let mut work = vec![ty];
+        while let Some(t) = work.pop() {
+            if seen.contains(&t) {
+                continue;
+            }
+            seen.push(t);
+            if let Some(cid) = self.types.container_id_of(t) {
+                self.ensure_container_fields(cid);
+            }
+            match self.types.get(t) {
+                TypeKind::Struct(s) => {
+                    work.extend(s.fields.iter().filter(|f| !f.is_comptime).map(|f| f.ty));
+                }
+                TypeKind::Union(u) => work.extend(u.fields.iter().map(|f| f.ty)),
+                TypeKind::Pointer(p) => work.push(p.child),
+                TypeKind::Array(a) => work.push(a.child),
+                TypeKind::Vector(v) => work.push(v.child),
+                TypeKind::Optional(c) => work.push(*c),
+                TypeKind::ErrorUnion { payload, .. } => work.push(*payload),
+                _ => {}
+            }
+        }
+        self.types.is_comptime_only(ty)
+    }
+
+    pub fn ensure_type_fields_deep(&mut self, ty: TypeId) {
+        match self.types.get(ty).clone() {
+            TypeKind::Struct(s) => {
+                if let Some(cid) = s.container_id {
+                    self.ensure_container_fields(cid);
+                }
+                if let TypeKind::Struct(s2) = self.types.get(ty).clone() {
+                    for f in s2.fields {
+                        if f.ty != ty {
+                            self.ensure_type_fields_deep(f.ty);
+                        }
+                    }
+                }
+            }
+            TypeKind::Union(u) => {
+                if let Some(cid) = u.container_id {
+                    self.ensure_container_fields(cid);
+                }
+            }
+            TypeKind::Enum(e) => {
+                if let Some(cid) = e.container_id {
+                    self.ensure_container_fields(cid);
+                }
+            }
+            TypeKind::Array(a) => self.ensure_type_fields_deep(a.child),
+            TypeKind::Optional(c) => self.ensure_type_fields_deep(c),
+            TypeKind::ErrorUnion { payload, .. } => self.ensure_type_fields_deep(payload),
+            _ => {}
+        }
+    }
+
+    /// Resolve `@import("target")` from `from_file` to a `FileId`.
+    pub fn resolve_import(&self, from_file: FileId, target: &str) -> Option<FileId> {
+        if let Some(&fid) = self
+            .config
+            .relative_imports
+            .get(&(from_file, String::from(target)))
+        {
+            return Some(fid);
+        }
+        if let Some(&fid) = self.config.named_modules.get(target) {
+            return Some(fid);
+        }
+        // Normalize leading `./`.
+        let stripped = target.strip_prefix("./").unwrap_or(target);
+        if let Some(&fid) = self
+            .config
+            .relative_imports
+            .get(&(from_file, String::from(stripped)))
+        {
+            return Some(fid);
+        }
+        None
+    }
+}
+
+pub fn collect_decl_map(
+    ast: &AstFile,
+    members: &[ContainerMember],
+) -> BTreeMap<String, (DeclId, bool)> {
+    let mut map = BTreeMap::new();
+    for m in members {
+        if let ContainerMember::Decl(did) = m {
+            let d = ast.decl(*did);
+            let name = match &d.kind {
+                DeclKind::Var(v) => Some(v.name.clone()),
+                DeclKind::Fn(f) => f.proto.name.clone(),
+            };
+            if let Some(n) = name {
+                map.insert(n, (*did, d.is_pub));
+            }
+        }
+    }
+    map
+}
+
+#[cfg(test)]
+mod tests;
+
+/// Whether a float of `bits` bits holds the integer `v` exactly: its
+/// significant bits fit the significand and its magnitude is below
+/// 2^(emax + 1).
+fn float_holds_int(v: &BigInt, bits: u16) -> bool {
+    let (precision, max_bits) = match bits {
+        16 => (11, 16),
+        32 => (24, 128),
+        64 => (53, 1024),
+        80 => (64, 16384),
+        _ => (113, 16384),
+    };
+    let m = v.abs();
+    let len = m.bit_len();
+    len <= precision || (len <= max_bits && m.shr(len - precision).shl(len - precision) == m)
+}

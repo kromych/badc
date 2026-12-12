@@ -32,7 +32,7 @@ Disassembly of section .text:
                	andq	$0x7, %rdi
                	movsbq	0x8(%rsp,%rdi), %rax
                	movsbq	0xf(%rsp), %rcx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	addq	$0x18, %rsp
                	retq
 

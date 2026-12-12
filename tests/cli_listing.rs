@@ -57,6 +57,9 @@ fn listing_for(target: &str, dir: &Path, name: &str, src: &str, flags: &[&str]) 
 struct Row {
     bytes: Vec<u8>,
     text: String,
+    /// The directives a listing writes ahead of the row to mark it
+    /// (`.tlsdesccall sym`).
+    marks: String,
 }
 
 /// A listing's rows by (section, offset), and its labels by offset.
@@ -107,17 +110,21 @@ fn parse_listing(text: &str) -> (Rows, BTreeMap<u64, String>) {
     let mut rows = Rows::new();
     let mut labels = BTreeMap::new();
     let mut pending = Vec::new();
+    let mut marks = String::new();
     let mut section = String::from(".text");
     for line in text.lines() {
         if let Some(name) = line.strip_prefix("\t.section\t") {
             section = name.trim().to_string();
+        } else if let Some(mark) = line.strip_prefix("\t.tlsdesccall\t") {
+            marks = mark.trim().to_string();
         } else if let Some((off, rest)) = row_offset(line) {
             let (bytes, text) = split_bytes(rest);
             for l in pending.drain(..) {
                 labels.insert(off, l);
             }
             let text = text.to_string();
-            rows.insert((section.clone(), off), Row { bytes, text });
+            let marks = core::mem::take(&mut marks);
+            rows.insert((section.clone(), off), Row { bytes, text, marks });
         } else if let Some(l) = line.strip_suffix(':').filter(|l| !l.contains(' ')) {
             pending.push(l.to_string());
         }
@@ -125,8 +132,9 @@ fn parse_listing(text: &str) -> (Rows, BTreeMap<u64, String>) {
     (rows, labels)
 }
 
-const PREFIXES: [&str; 13] = [
-    "lock", "rep", "repne", "repe", "data16", "addr32", "rex64", "cs", "ds", "es", "fs", "gs", "ss",
+const PREFIXES: [&str; 14] = [
+    "lock", "rep", "repne", "repe", "data16", "addr32", "rex64", "rex.W", "cs", "ds", "es", "fs",
+    "gs", "ss",
 ];
 
 /// The relocations llvm-objdump lists after each row, by the row's
@@ -195,10 +203,12 @@ fn parse_objdump(text: &str, a64: bool) -> (Rows, Relocs) {
             rows.insert(k, row);
         }
         if PREFIXES.contains(&text.as_str()) {
-            held = Some((key, Row { bytes, text }));
+            let marks = String::new();
+            held = Some((key, Row { bytes, text, marks }));
             continue;
         }
-        rows.insert(key, Row { bytes, text });
+        let marks = String::new();
+        rows.insert(key, Row { bytes, text, marks });
     }
     (rows, relocs)
 }
@@ -206,7 +216,8 @@ fn parse_objdump(text: &str, a64: bool) -> (Rows, Relocs) {
 /// The mnemonic, the prefixes ahead of it included, and the operands, split
 /// at the commas outside parentheses.
 fn split_insn(text: &str) -> (String, Vec<String>) {
-    let mut words = text.split_whitespace().peekable();
+    // `{disp32}` names the encoding's form and adds no byte.
+    let mut words = text.split_whitespace().filter(|&w| w != "{disp32}");
     let mut mnemonic = Vec::new();
     for w in words.by_ref() {
         mnemonic.push(w);
@@ -433,7 +444,12 @@ fn reloc_names(sym: &str, syms: &Symbols) -> Vec<String> {
 
 /// Spellings of an instruction that llvm-objdump names otherwise:
 /// a template's mnemonic without the suffix its operands imply, a string
-/// or port operation without its implicit operands.
+/// or port operation without its implicit operands, a register exchange in
+/// GNU as's operand order, the ModRM `reg` operand first, and a segment
+/// override on an instruction with no memory operand or a REX.W on one
+/// whose operand is 64 bits wide already (a Win64 epilogue's indirect
+/// jump), which llvm-objdump leaves out and GNU objdump writes ahead of the
+/// mnemonic.
 fn alias(lm: &str, lops: &[String], om: &str, oops: &[String]) -> bool {
     let base = |m: &str| m.rsplit(' ').next().unwrap_or(m).to_string();
     let (lb, ob) = (base(lm), base(om));
@@ -448,6 +464,19 @@ fn alias(lm: &str, lops: &[String], om: &str, oops: &[String]) -> bool {
         "pushf" | "popf" => ob == format!("{lb}q") && lops == oops,
         "crc32" => ob.len() == 6 && ob.starts_with("crc32") && lops == oops,
         "invlpga" => ob == "invlpga",
+        _ if lm.split_once(' ').is_some_and(|(p, m)| {
+            ["cs", "ds", "es", "fs", "gs", "ss", "rex.W"].contains(&p) && m == om
+        }) =>
+        {
+            lops == oops
+        }
+        "xchgq" | "xchgl" | "xchgw" | "xchgb" => {
+            lm == om
+                && lops.len() == 2
+                && oops.len() == 2
+                && lops[0] == oops[1]
+                && lops[1] == oops[0]
+        }
         _ => string_op && lm == om && lops.is_empty(),
     }
 }
@@ -506,7 +535,7 @@ fn compare(listing: &str, objdump: &str, a64: bool) -> Vec<String> {
             };
             // An x86-64 operator such as `@tpoff` follows the symbol, ahead
             // of an addend.
-            let text = without_operators(&row.text);
+            let text = format!("{} {}", without_operators(&row.text), row.marks);
             if !reloc_names(&sym, &syms)
                 .iter()
                 .any(|n| text.contains(n.as_str()))
@@ -515,6 +544,15 @@ fn compare(listing: &str, objdump: &str, a64: bool) -> Vec<String> {
             }
         }
         if a64 {
+            // A relocated move-wide names its shift through the operator's
+            // group (`:tprel_g1:`), where llvm-objdump writes `lsl #16`.
+            let mut oops = oops;
+            if rel.is_some()
+                && matches!(om.as_str(), "movz" | "movk")
+                && oops.last().is_some_and(|o| o.starts_with("lsl"))
+            {
+                oops.pop();
+            }
             let same = lm == om
                 && lops.len() == oops.len()
                 && (lops.iter().zip(&oops)).all(|(l, o)| same_operand_a64(l, o, rel.is_some()));
@@ -1033,6 +1071,20 @@ fn a_tab_starts_the_operands() {
     }
 }
 
+/// A Win64 tail call through a pointer ends in `REX.W JMP r64`, the form
+/// the unwinder reads as the epilogue's transfer; its row spells the REX.W
+/// as a prefix of `jmpq`, ahead of the tab, which reassembles to its bytes.
+#[test]
+fn a_win64_indirect_tail_jump_lists_its_rex_w_as_a_prefix() {
+    let dir = TempDir::new("badc-listing-rex-w");
+    let src = "int g(int (*h)(int), int x) { return h(x); }\n";
+    let l = listing_for("windows-x64", &dir, "rexw", src, &["-O"]);
+    assert!(
+        l.contains("48 ff e0") && l.contains("rex.W jmpq\t*%rax"),
+        "{l}"
+    );
+}
+
 /// A field relocated against a section's own symbol names the object the
 /// object file places there: a static array and a thread-local on A64.
 /// What a Windows TLS access reads, which badc records in a note of its
@@ -1091,6 +1143,224 @@ fn x86_thread_local_offsets_and_asm_rip_operands_name_their_symbols() {
     for text in ["\tt@secrel32(%r", "\ts@secrel32(%r", "\tk(%rip), %xmm"] {
         assert!(l.contains(text), "{text}\n{l}");
     }
+}
+
+/// The `.text` bytes of an ELF64 relocatable object with the fields its
+/// relocations fill zeroed, and those relocations as `(offset, type)`.
+fn text_and_relocs(obj: &[u8]) -> (Vec<u8>, Vec<(usize, u32)>) {
+    let x86 = u16::from_le_bytes([obj[0x12], obj[0x13]]) == 62;
+    let rd32 = |o: usize| u32::from_le_bytes(obj[o..o + 4].try_into().unwrap());
+    let rd64 = |o: usize| u64::from_le_bytes(obj[o..o + 8].try_into().unwrap()) as usize;
+    let rd16 = |o: usize| usize::from(u16::from_le_bytes([obj[o], obj[o + 1]]));
+    let sh = |i: usize| rd64(0x28) + i * rd16(0x3a);
+    let names = rd64(sh(rd16(0x3e)) + 0x18);
+    let name = |i: usize| {
+        let n = &obj[names + rd32(sh(i)) as usize..];
+        &n[..n.iter().position(|&b| b == 0).unwrap()]
+    };
+    let text = (0..rd16(0x3c)).find(|&i| name(i) == b".text").unwrap();
+    let (at, len) = (rd64(sh(text) + 0x18), rd64(sh(text) + 0x20));
+    let mut bytes = obj[at..at + len].to_vec();
+    let mut relocs = Vec::new();
+    for i in
+        (0..rd16(0x3c)).filter(|&i| rd32(sh(i) + 4) == 4 && rd32(sh(i) + 0x2c) as usize == text)
+    {
+        let (at, len) = (rd64(sh(i) + 0x18), rd64(sh(i) + 0x20));
+        for e in (at..at + len).step_by(24) {
+            let (off, kind) = (rd64(e), rd32(e + 8));
+            // R_X86_64_64, DTPMOD64, DTPOFF64, TPOFF64 and PC64, and
+            // R_AARCH64_ABS64 and PREL64, fill 8 bytes; an AArch64 field
+            // lies within its 4-byte word.
+            let width = match x86 {
+                true if matches!(kind, 1 | 16 | 17 | 18 | 24) => 8,
+                false if matches!(kind, 257 | 260) => 8,
+                _ => 4,
+            };
+            bytes[off..off + width].fill(0);
+            relocs.push((off, kind));
+        }
+    }
+    relocs.sort_unstable();
+    (bytes, relocs)
+}
+
+/// The listing, its offset and byte columns dropped, assembles to the code
+/// and relocations `-c` writes: the code generator and the assembler encode
+/// each instruction in the same form -- a REX prefix only where an operand
+/// needs one, the shortest immediate, and the operand-size prefix ahead of
+/// `lock`.
+#[test]
+fn a_listing_reassembles_to_the_code_the_object_holds() {
+    let dir = TempDir::new("badc-listing-reassembles");
+    let src = "static _Thread_local long tl;\n\
+        int less(int a, int b) { return a < b; }\n\
+        void put(char *p, char c) { *p = c; }\n\
+        long scale(long x) { return x * 6; }\n\
+        long *tls(void) { return &tl; }\n\
+        short add16(short *p) { return __atomic_fetch_add(p, 1, 5); }\n\
+        void or16(short *p, short v) { __atomic_fetch_or(p, v, 5); }\n\
+        char xadd8(char *p, char v) { return __atomic_fetch_add(p, v, 5); }\n\
+        char swap8(char *p, char v) { return __atomic_exchange_n(p, v, 5); }\n\
+        long big(void) { return 0x123456789L; }\n\
+        long quot(long a, long b) { return a / b; }\n\
+        int ind(int (*f)(void)) { return f(); }\n\
+        void relax(void) { __builtin_ia32_pause(); __atomic_thread_fence(5); }\n\
+        int first(int n, ...) {\n\
+            __builtin_va_list ap; __builtin_va_start(ap, n);\n\
+            int v = __builtin_va_arg(ap, int); __builtin_va_end(ap); return v;\n\
+        }\n";
+    assert_reassembles("linux-x64", &dir, src, &[]);
+}
+
+/// The AArch64 listing reassembles likewise: the code generator's
+/// encoders take their forms from the catalog the assembler reads.
+#[test]
+fn an_aarch64_listing_reassembles_to_the_code_the_object_holds() {
+    let dir = TempDir::new("badc-listing-reassembles-a64");
+    let src = "long ops(long a, long b) {\n\
+            return a * b + a / b - a % b + (long)((unsigned long)a >> b) + (a << 3) - (a >> 2);\n\
+        }\n\
+        int ops32(int a, int b) { return a / b + (int)((unsigned)a / (unsigned)b) + a * b; }\n\
+        long bits(unsigned long x) {\n\
+            return __builtin_clzl(x) + __builtin_ctzl(x) + __builtin_bswap64(x)\n\
+                + __builtin_bswap32((unsigned)x) + __builtin_clz((unsigned)x);\n\
+        }\n\
+        unsigned long rot(unsigned long x, int n) { return (x >> n) | (x << (64 - n)); }\n\
+        long negs(long x) { return -x + ~x; }\n\
+        long big(void) { return 0x123456789abcL; }\n\
+        long idx(long *p, int i) { return p[i]; }\n\
+        unsigned long hi(unsigned long a, unsigned long b) {\n\
+            return (unsigned long)(((unsigned __int128)a * b) >> 64);\n\
+        }\n\
+        void frame(void) { volatile char buf[5000]; buf[0] = 1; }\n\
+        long sel(long a, long b) { return a < b ? a : b; }\n\
+        int same(long a, long b) { return a == b; }\n\
+        int both(long a, long b) { return a > 0 && b > 7; }\n\
+        long mask(long x) { return (x & 0xff00) | 0x10; }\n\
+        unsigned long field(unsigned long x) { return (x >> 5) & 0x3f; }\n\
+        long widen(int x, short y, signed char z) { return (long)x + y + z; }\n\
+        unsigned rotw(unsigned x) { return (x >> 3) | (x << 29); }\n\
+        unsigned long rotx(unsigned long x) { return (x >> 3) | (x << 61); }\n\
+        unsigned long shifts(unsigned long x, long y) { return (x << 7) + (x >> 9) + (y >> 11); }\n\
+        long ld(long *p, int *q, short *r, signed char *s, unsigned short *u, unsigned char *b) { return p[3] + q[5] + r[7] + s[9] + u[2] + b[4]; }\n\
+        void st(long *p, int *q, short *r, char *s, long v) { p[1] = v; q[2] = v; r[3] = v; s[4] = v; }\n\
+        long idx6(long *p, int *q, short *r, signed char *s, unsigned short *u, unsigned char *b, long i) { return p[i] + q[i] + r[i] + s[i] + u[i] + b[i]; }\n\
+        void sti(long *p, int *q, short *r, char *s, long i, long v) { p[i] = v; q[i] = v; r[i] = v; s[i] = v; }\n\
+        double fl(double *d, float *f, long i) { return d[i] + f[i] + d[3] + f[5]; }\n\
+        void fs(double *d, float *f, long i, double v) { d[i] = v; f[i] = (float)v; d[2] = v; f[3] = (float)v; }\n\
+        long far(long *p) { return p[-3] + p[600]; }\n\
+        struct pair { long a, b; };\n\
+        void cp(struct pair *d, const struct pair *s) { *d = *s; }\n\
+        long ext(long a);\n\
+        long keep(long a, long b, long c, long d) { long x = ext(a); long y = ext(b); return x + y + ext(c + x) + ext(d + y) + a + b + c + d; }\n\
+        double fext(double);\n\
+        double fkeep(double a, double b) { double x = fext(a); return x + fext(b) + a + b; }\n\
+        double fd(double a, double b) { return (a + b) * (a - b) / b; }\n\
+        float ff(float a, float b) { return (a + b) * (a - b) / b; }\n\
+        double un(double a) { return __builtin_sqrt(a) + __builtin_fabs(a) - (-a) + __builtin_floor(a) + __builtin_ceil(a) + __builtin_trunc(a); }\n\
+        float unf(float a) { return __builtin_sqrtf(a) + __builtin_fabsf(a) - (-a) + __builtin_floorf(a) + __builtin_ceilf(a) + __builtin_truncf(a); }\n\
+        double cv(float f, long l, unsigned long u) { return (double)f + (double)l + (double)u + (float)l + (float)u; }\n\
+        long tl(double d, float f) { return (long)d + (long)f + (long)(unsigned long)d + (long)(unsigned long)f; }\n\
+        float nar(double d) { return (float)d; }\n\
+        double imm(double a) { return a * 2.5 + 0.0 + 1.0e300; }\n\
+        float immf(float a) { return a * 0.5f + 3.0f; }\n\
+        double fm(double a, double b, double c) { return __builtin_fma(a, b, c) + __builtin_fma(-a, b, c) + __builtin_fma(a, b, -c) + __builtin_fma(-a, b, -c); }\n\
+        float fmf(float a, float b, float c) { return __builtin_fmaf(a, b, c); }\n\
+        int lt(double a, double b) { return a < b; }\n\
+        int eqf(float a, float b) { return a == b; }\n\
+        double pick(double a, double b) { return a < b ? a : b; }\n\
+        float pickf(float a, float b) { return a > b ? a : b; }\n\
+        long dbits(double d) { union { double d; long l; } u = { d }; return u.l; }\n\
+        int fbits(float f) { union { float f; int i; } u = { f }; return u.i; }\n\
+        double ms(double a, double b, double c) { return c - a * b; }\n\
+        double nms(double a, double b, double c) { return a * b - c; }\n\
+        long aadd(long *p, long v) { return __atomic_fetch_add(p, v, __ATOMIC_SEQ_CST); }\n\
+        int aand(int *p, int v) { return __atomic_fetch_and(p, v, __ATOMIC_ACQUIRE); }\n\
+        short aor(short *p, short v) { return __atomic_fetch_or(p, v, __ATOMIC_RELEASE); }\n\
+        char axor(char *p, char v) { return __atomic_fetch_xor(p, v, __ATOMIC_RELAXED); }\n\
+        long axchg(long *p, long v) { return __atomic_exchange_n(p, v, __ATOMIC_ACQ_REL); }\n\
+        void ainc(int *p) { __atomic_fetch_add(p, 1, __ATOMIC_RELAXED); }\n\
+        long aload(long *p) { return __atomic_load_n(p, __ATOMIC_ACQUIRE); }\n\
+        int aloads(int *p) { return __atomic_load_n(p, __ATOMIC_SEQ_CST); }\n\
+        void astore(long *p, long v) { __atomic_store_n(p, v, __ATOMIC_RELEASE); }\n\
+        void astoreb(char *p, char v) { __atomic_store_n(p, v, __ATOMIC_SEQ_CST); }\n\
+        int acas(long *p, long e, long d) { return __atomic_compare_exchange_n(p, &e, d, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); }\n\
+        int acash(short *p, short e, short d) { return __atomic_compare_exchange_n(p, &e, d, 0, __ATOMIC_ACQUIRE, __ATOMIC_ACQUIRE); }\n\
+        int acas16(__int128 *p, __int128 e, __int128 d) { return __atomic_compare_exchange_n(p, &e, d, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); }\n\
+        __int128 aload16(__int128 *p) { return __atomic_load_n(p, __ATOMIC_SEQ_CST); }\n\
+        void copyn(char *d, const char *s, unsigned long n) { __builtin_memcpy(d, s, 37); }\n\
+        struct big { long a[9]; };\n\
+        struct big pass(struct big b) { b.a[1] += 1; return b; }\n\
+        typedef int v4i __attribute__((vector_size(16)));\n\
+        typedef short v4h __attribute__((vector_size(8)));\n\
+        typedef unsigned char v16b __attribute__((vector_size(16)));\n\
+        typedef float v4f __attribute__((vector_size(16)));\n\
+        typedef float v2f __attribute__((vector_size(8)));\n\
+        typedef double v2d __attribute__((vector_size(16)));\n\
+        typedef long v2l __attribute__((vector_size(16)));\n\
+        v4i vi(v4i a, v4i b) { return (a + b) * (a - b) ^ (a & b) | b; }\n\
+        v4h vh(v4h a, v4h b) { return a * b + a; }\n\
+        v4f vf(v4f a, v4f b) { return (a + b) * (a - b) / b; }\n\
+        v2f vf2(v2f a, v2f b) { return a * b - a; }\n\
+        v2d vd(v2d a, v2d b) { return (a + b) / (a * b - b); }\n\
+        int lane2(v4i a) { return a[2]; }\n\
+        long lanel(v2l a) { return a[1]; }\n\
+        short laneh(v4h a) { return a[3]; }\n\
+        unsigned char laneb(v16b a) { return a[5]; }\n\
+        v4i ins(v4i a, int x) { a[1] = x; return a; }\n\
+        v4i splat(int x) { return (v4i){x, x, x, x}; }\n\
+        v2l mk(long a, long b) { return (v2l){a, b}; }\n\
+        v4f splatf(float x) { return (v4f){x, x, x, x}; }\n\
+        int pop(unsigned long x) { return __builtin_popcountl(x); }\n\
+        v4i cpy(v4i a, v4i b) { a[0] = b[3]; return a; }\n\
+        float lanef(v4f a) { return a[2]; }\n\
+        v4i vld(const int *p, v4i a) { a[2] = *p; return a; }\n\
+        void vst(int *p, v4i a) { *p = a[3]; }\n\
+        void *ra(void) { return __builtin_return_address(0); }\n\
+        void callp(void (*f)(void)) { f(); }\n\
+        void trap(void) { __builtin_trap(); }\n\
+        _Thread_local int tlv;\n\
+        int gettlv(void) { return tlv; }\n";
+    let protect = ["-mbranch-protection=standard"];
+    for flags in [&[][..], &["-O"], &protect, &["-mbranch-protection=bti"]] {
+        assert_reassembles("linux-aarch64", &dir, src, flags);
+    }
+}
+
+/// The listing of `src` for `target` under `flags`, its offset and byte
+/// columns dropped, assembles to the code and relocations `-c` writes.
+fn assert_reassembles(target: &str, dir: &Path, src: &str, flags: &[&str]) {
+    let l = listing_for(target, dir, "forms", src, flags);
+    let asm: String = l
+        .lines()
+        .map(|line| match row_offset(line) {
+            Some((_, rest)) => format!("\t{}\n", split_bytes(rest).1),
+            None => format!("{line}\n"),
+        })
+        .collect();
+    let object = |src: &Path, obj: &Path| {
+        let out = badc()
+            .arg(format!("--target={target}"))
+            .args(["-q", "-c"])
+            .args(flags)
+            .arg(src)
+            .arg("-o")
+            .arg(obj)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        text_and_relocs(&std::fs::read(obj).unwrap())
+    };
+    let s = dir.join("listing.s");
+    std::fs::write(&s, &asm).unwrap();
+    let direct = object(&dir.join("forms.c"), &dir.join("forms.o"));
+    let reassembled = object(&s, &dir.join("listing.o"));
+    assert_eq!(direct.1, reassembled.1, "{flags:?}\n{asm}");
+    assert!(direct.0 == reassembled.0, "{flags:?}\n{asm}");
 }
 
 /// A call or an address names the symbol the object binds, which a header

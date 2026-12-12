@@ -45,8 +45,7 @@ Disassembly of section .text:
                	ret
                	mov	x1, #0xa                // =10
                	mov	x2, #0xe                // =14
-               	str	x1, [x0]
-               	str	x2, [x0, #0x8]
+               	stp	x1, x2, [x0]
                	adrp	x0, <addr>
                	add	x0, x0, <lo12>
                	ldr	x0, [x0, #0x10]

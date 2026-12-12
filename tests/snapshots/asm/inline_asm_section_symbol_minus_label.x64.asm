@@ -33,11 +33,9 @@ Disassembly of section .text:
                	pushq	%rax
                	callq	<addr>
                	leaq	<rip>, %rcx # <addr>
-               	movzwq	0x8(%rcx), %rdx
-               	cmpl	$0x4d2, %edx            # imm = 0x4D2
+               	cmpw	$0x4d2, 0x8(%rcx)       # imm = 0x4D2
                	jne	<addr>
-               	movzwq	0xa(%rcx), %rdx
-               	cmpl	$0x7, %edx
+               	cmpw	$0x7, 0xa(%rcx)
                	je	<addr>
                	movl	$0x1, %eax
                	popq	%r11

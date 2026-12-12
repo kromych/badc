@@ -28,63 +28,65 @@ Disassembly of section .text:
 <f>:
                	subq	$0x28, %rsp
                	movq	%rdx, 0x18(%rsp)
-               	movq	%rcx, 0x10(%rsp)
-               	movl	$0x64, %r10d
-               	leaq	<rip>, %r11 # <addr>
-               	movl	$0x5, %eax
-               	movq	%r9, 0x8(%rsp)
-               	movq	%r8, (%rsp)
-               	movq	%rax, %r9
-               	movq	%r10, %rax
+               	movq	%rcx, %rdx
+               	movl	$0x64, %r11d
+               	leaq	<rip>, %rcx # <addr>
+               	movl	$0x5, %r10d
+               	movq	%r9, 0x10(%rsp)
+               	movq	%r8, 0x8(%rsp)
+               	movq	%r11, %rax
                	lock
-               	cmpxchgq	%r9, (%r11)
+               	cmpxchgq	%r10, (%rcx)
                	cmpq	$0x64, %rax
-               	sete	%cl
-               	movzbq	%cl, %rcx
-               	testq	%rcx, %rcx
-               	cmoveq	%rax, %r10
-               	movq	0x8(%rsp), %r9
-               	movq	(%rsp), %r8
-               	leaq	(%rdi,%rsi), %rax
-               	movq	%r10, 0x8(%rsp)
-               	movq	%r9, (%rsp)
-               	movq	%rax, %rdx
+               	sete	%r10b
+               	movzbq	%r10b, %r10
+               	testq	%r10, %r10
+               	cmovneq	%r11, %rax
+               	movq	0x10(%rsp), %r9
+               	movq	0x8(%rsp), %r8
+               	leaq	(%rdi,%rsi), %r11
+               	movq	%r10, 0x10(%rsp)
+               	movq	%r9, 0x8(%rsp)
+               	movq	%r11, %r10
                	lock
-               	xaddq	%rdx, (%r11)
-               	movq	0x8(%rsp), %r10
-               	movq	(%rsp), %r9
-               	testq	%rcx, %rcx
+               	xaddq	%r10, (%rcx)
+               	movq	%r10, %rcx
+               	movq	0x10(%rsp), %r10
+               	movq	0x8(%rsp), %r9
+               	testq	%r10, %r10
                	je	<addr>
                	movl	$0x1, %eax
                	addq	$0x28, %rsp
                	retq
-               	cmpq	$0x9, %r10
+               	cmpq	$0x9, %rax
                	je	<addr>
                	movl	$0x2, %eax
                	addq	$0x28, %rsp
                	retq
-               	cmpq	$0x9, %rdx
+               	cmpq	$0x9, %rcx
                	je	<addr>
                	movl	$0x3, %eax
                	addq	$0x28, %rsp
                	retq
-               	leaq	<rip>, %r10 # <addr>
-               	movq	(%r10), %r10
-               	addq	$0x9, %rdi
-               	addq	%rdi, %rsi
-               	cmpq	%rsi, %r10
+               	leaq	<rip>, %rax # <addr>
+               	movq	%r11, 0x10(%rsp)
+               	movq	(%rax), %r10
+               	leaq	0x9(%rdi), %rax
+               	addq	%rsi, %rax
+               	cmpq	%rax, %r10
+               	movq	0x10(%rsp), %r11
                	je	<addr>
                	movl	$0x4, %eax
                	addq	$0x28, %rsp
                	retq
+               	movq	%r11, %rax
                	addq	0x18(%rsp), %rax
-               	addq	0x10(%rsp), %rax
+               	addq	%rdx, %rax
                	addq	%r8, %rax
-               	addq	%r9, %rax
-               	movq	0x30(%rsp), %rcx
-               	addq	%rcx, %rax
-               	movq	0x38(%rsp), %rcx
-               	addq	%rcx, %rax
+               	leaq	(%rax,%r9), %rcx
+               	addq	0x30(%rsp), %rcx
+               	movq	%rcx, %rax
+               	addq	0x38(%rsp), %rax
                	addq	$0x28, %rsp
                	retq
 

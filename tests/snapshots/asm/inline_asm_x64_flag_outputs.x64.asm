@@ -42,7 +42,7 @@ Disassembly of section .text:
                	addq	%rdx, %rax
                	setb	%cl
                	movzbq	%cl, %rcx
-               	addq	$0xc, %rcx
+               	addl	$0xc, %ecx
                	testq	%rax, %rax
                	jne	<addr>
                	cmpl	$0xd, %ecx
@@ -57,10 +57,7 @@ Disassembly of section .text:
                	jne	<addr>
                	movl	$0x9, %ecx
                	testq	%rcx, %rcx
-               	sete	%al
-               	movzbq	%al, %rax
-               	testl	%eax, %eax
-               	je	<addr>
+               	jne	<addr>
                	movl	$0x3, %eax
                	retq
                	movq	$-0x1, %rcx
@@ -71,10 +68,7 @@ Disassembly of section .text:
                	jne	<addr>
                	movl	$0x1, %ecx
                	testq	%rcx, %rcx
-               	sets	%al
-               	movzbq	%al, %rax
-               	testl	%eax, %eax
-               	je	<addr>
+               	jns	<addr>
                	movl	$0x4, %eax
                	retq
                	movabsq	$0x7fffffffffffffff, %rax # imm = 0x7FFFFFFFFFFFFFFF
@@ -87,10 +81,7 @@ Disassembly of section .text:
                	movl	$0x1, %eax
                	movl	$0x1, %edx
                	addq	%rdx, %rax
-               	seto	%cl
-               	movzbq	%cl, %rcx
-               	testl	%ecx, %ecx
-               	je	<addr>
+               	jno	<addr>
                	movl	$0x5, %eax
                	retq
                	movl	$0x4, %ecx
@@ -103,9 +94,6 @@ Disassembly of section .text:
                	movl	$0x7, %ecx
                	movl	$0x7, %edx
                	cmpq	%rdx, %rcx
-               	setne	%al
-               	movzbq	%al, %rax
-               	testl	%eax, %eax
                	je	<addr>
                	movl	$0x6, %eax
                	retq

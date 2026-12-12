@@ -42,9 +42,9 @@ Disassembly of section .text:
 <mid>:
                	subq	$0x28, %rsp
                	cvttsd2si	%xmm0, %rax
-               	imulq	$0xa, %rax, %rax
-               	addq	$0x4b0, %rax            # imm = 0x4B0
-               	addq	$0x4, %rax
+               	imull	$0xa, %eax, %eax
+               	addl	$0x4b0, %eax            # imm = 0x4B0
+               	addl	$0x4, %eax
                	addq	$0x28, %rsp
                	retq
 
@@ -104,7 +104,6 @@ Disassembly of section .text:
                	movl	(%rax), %eax
                	leaq	-0x18(%rbp), %rcx
                	movq	%rcx, %r11
-               	movq	%r11, %rcx
                	leaq	-0x18(%rbp), %rcx
                	movq	%rcx, %r11
                	movl	(%r11), %r10d
@@ -119,7 +118,6 @@ Disassembly of section .text:
                	movl	(%rcx), %ecx
                	leaq	-0x18(%rbp), %rdx
                	movq	%rdx, %r11
-               	movq	%r11, %rdx
                	leaq	-0x18(%rbp), %rdx
                	movq	%rdx, %r11
                	movl	0x4(%r11), %r10d
@@ -134,13 +132,13 @@ Disassembly of section .text:
                	movsd	(%rdx), %xmm0
                	leaq	-0x18(%rbp), %rdx
                	movl	-0xd0(%rbp), %edx
-               	imulq	$0xa, %rax, %rax
-               	addq	%rdx, %rax
-               	imulq	$0x64, %rcx, %rcx
-               	addq	%rcx, %rax
+               	imull	$0xa, %eax, %eax
+               	addl	%edx, %eax
+               	imull	$0x64, %ecx, %ecx
+               	addl	%ecx, %eax
                	cvttsd2si	%xmm0, %rcx
-               	imulq	$0x3e8, %rcx, %rcx      # imm = 0x3E8
-               	addq	%rcx, %rax
+               	imull	$0x3e8, %ecx, %ecx      # imm = 0x3E8
+               	addl	%ecx, %eax
                	leave
                	retq
 
@@ -150,8 +148,7 @@ Disassembly of section .text:
                	movl	$0x7, %edi
                	leaq	0x20(%rsp), %rsi
                	callq	<addr>
-               	movl	0x20(%rsp), %eax
-               	cmpl	$0x7, %eax
+               	cmpl	$0x7, 0x20(%rsp)
                	je	<addr>
                	movl	$0x1, %eax
                	addq	$0x38, %rsp

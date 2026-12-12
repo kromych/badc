@@ -27,38 +27,29 @@ Disassembly of section .text:
 
 <main>:
                	leaq	<rip>, %rcx # <addr>
-               	movq	<rip>, %rax # <addr>
-               	cmpq	$0xb, %rax
+               	cmpq	$0xb, <rip> # <addr>
                	jne	<addr>
                	leaq	<rip>, %rdx # <addr>
-               	movq	<rip>, %rax # <addr>
-               	cmpq	$0x16, %rax
+               	cmpq	$0x16, <rip> # <addr>
                	jne	<addr>
                	leaq	<rip>, %rax # <addr>
-               	movq	<rip>, %rsi # <addr>
-               	cmpq	$0x21, %rsi
+               	cmpq	$0x21, <rip> # <addr>
                	je	<addr>
                	movl	$0x2, %eax
                	retq
-               	movq	<rip>, %rsi # <addr>
-               	cmpq	%rcx, %rsi
+               	cmpq	%rcx, <rip> # <addr>
                	jne	<addr>
-               	movq	<rip>, %rsi # <addr>
-               	cmpq	%rdx, %rsi
+               	cmpq	%rdx, <rip> # <addr>
                	jne	<addr>
-               	movq	<rip>, %rsi # <addr>
-               	cmpq	%rax, %rsi
+               	cmpq	%rax, <rip> # <addr>
                	je	<addr>
                	movl	$0x3, %eax
                	retq
-               	movq	<rip>, %rsi # <addr>
-               	cmpq	%rcx, %rsi
+               	cmpq	%rcx, <rip> # <addr>
                	jne	<addr>
-               	movq	<rip>, %rsi # <addr>
-               	cmpq	%rdx, %rsi
+               	cmpq	%rdx, <rip> # <addr>
                	jne	<addr>
-               	movq	<rip>, %rdx # <addr>
-               	cmpq	%rax, %rdx
+               	cmpq	%rax, <rip> # <addr>
                	je	<addr>
                	movl	$0x4, %eax
                	retq
@@ -73,7 +64,6 @@ Disassembly of section .text:
                	incq	%rax
                	incq	%rcx
                	movsbq	(%rax), %rdx
-               	nopl	(%rax)
                	testq	%rdx, %rdx
                	jne	<addr>
                	movsbq	(%rax), %rax
@@ -183,7 +173,6 @@ Disassembly of section .text:
                	incq	%rax
                	incq	%rcx
                	movsbq	(%rax), %rdx
-               	nopw	(%rax,%rax)
                	testq	%rdx, %rdx
                	jne	<addr>
                	movsbq	(%rax), %rax
@@ -220,7 +209,6 @@ Disassembly of section .text:
                	incq	%rax
                	incq	%rcx
                	movsbq	(%rax), %rdx
-               	nopw	(%rax,%rax)
                	testq	%rdx, %rdx
                	jne	<addr>
                	movsbq	(%rax), %rax

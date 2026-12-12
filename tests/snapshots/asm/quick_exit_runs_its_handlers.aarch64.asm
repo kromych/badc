@@ -16,8 +16,8 @@ Disassembly of section .text:
 <first>:
                	adrp	x0, <page>
                	ldrsw	x1, [x0, #0x20]
-               	mov	x17, #0xa               // =10
-               	mul	x1, x1, x17
+               	add	x1, x1, x1, lsl #2
+               	lsl	x1, x1, #1
                	add	x1, x1, #0x1
                	str	w1, [x0, #0x20]
                	ret
@@ -25,8 +25,8 @@ Disassembly of section .text:
 <second>:
                	adrp	x0, <page>
                	ldrsw	x1, [x0, #0x20]
-               	mov	x17, #0xa               // =10
-               	mul	x1, x1, x17
+               	add	x1, x1, x1, lsl #2
+               	lsl	x1, x1, #1
                	add	x1, x1, #0x2
                	str	w1, [x0, #0x20]
                	ret

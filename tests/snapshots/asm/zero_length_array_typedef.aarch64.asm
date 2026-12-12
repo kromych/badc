@@ -17,14 +17,14 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	sub	sp, sp, #0x10
-               	sub	x0, x29, #0x10
+               	mov	x0, sp
                	mov	x1, #0x7788             // =30600
                	movk	x1, #0x5566, lsl #16
                	movk	x1, #0x3344, lsl #32
                	movk	x1, #0x1122, lsl #48
-               	stur	x1, [x29, #-0x10]
+               	str	x1, [sp]
                	mov	x1, #0x9                // =9
-               	stur	x1, [x29, #-0x8]
+               	str	x1, [sp, #0x8]
                	add	x1, x0, #0x8
                	sub	x0, x1, x0
                	cmp	x0, #0x8

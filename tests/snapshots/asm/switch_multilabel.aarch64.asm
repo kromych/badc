@@ -14,41 +14,27 @@ Disassembly of section .text:
                	brk	#0x1
 
 <classify>:
-               	cmp	w0, #0x42
-               	b.lt	<addr>
-               	cmp	w0, #0x62
-               	b.lt	<addr>
-               	cmp	w0, #0x63
-               	b.lt	<addr>
-               	cmp	w0, #0x64
-               	b.lt	<addr>
-               	cmp	w0, #0x64
-               	b.eq	<addr>
+               	sxtw	x0, w0
+               	sub	x0, x0, #0x30
+               	cmp	x0, #0x35
+               	b.hs	<addr>
+               	mov	x1, #0xf                // =15
+               	lsr	x1, x1, x0
+               	tbnz	w1, #0x0, <addr>
+               	mov	x1, #0x1e000000000000   // =8444249301319680
+               	lsr	x1, x1, x0
+               	tbnz	w1, #0x0, <addr>
+               	mov	x1, #0x60000            // =393216
+               	lsr	x0, x1, x0
+               	tbnz	w0, #0x0, <addr>
                	mov	x0, #0x0                // =0
+               	ret
+               	mov	x0, #0x2                // =2
                	ret
                	mov	x0, #0x1                // =1
                	ret
-               	cmp	w0, #0x61
-               	b.ge	<addr>
-               	cmp	w0, #0x42
-               	b.ne	<addr>
-               	mov	x0, #0x2                // =2
-               	ret
-               	cmp	w0, #0x32
-               	b.lt	<addr>
-               	cmp	w0, #0x33
-               	b.lt	<addr>
-               	cmp	w0, #0x41
-               	b.ge	<addr>
-               	cmp	w0, #0x33
-               	b.ne	<addr>
                	mov	x0, #0x3                // =3
                	ret
-               	cmp	w0, #0x31
-               	b.ge	<addr>
-               	cmp	w0, #0x30
-               	b.eq	<addr>
-               	b	<addr>
 
 <main>:
                	mov	x0, #0x0                // =0

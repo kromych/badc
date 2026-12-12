@@ -176,21 +176,21 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	sub	sp, sp, #0xa0
-               	sub	x0, x29, #0xa0
+               	mov	x0, sp
                	adrp	x1, <page>
                	str	x0, [x1, #0x20]
                	mov	x2, #0x1                // =1
-               	sturh	w2, [x29, #-0xa0]
+               	strh	w2, [sp]
                	mov	x3, #0x2                // =2
-               	sturh	w3, [x29, #-0x22]
+               	strh	w3, [sp, #0x7e]
                	and	x0, x0, #0xf
                	cbnz	w0, <addr>
-               	sub	x0, x29, #0x20
+               	add	x0, sp, #0x80
                	str	x0, [x1, #0x20]
                	mov	x1, #0x7                // =7
-               	stur	x1, [x29, #-0x20]
+               	str	x1, [sp, #0x80]
                	mov	x1, #0x8                // =8
-               	stur	x1, [x29, #-0x8]
+               	str	x1, [sp, #0x98]
                	and	x0, x0, #0xf
                	cbnz	w0, <addr>
                	bl	<addr>

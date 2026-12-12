@@ -1,0 +1,5069 @@
+//! Compile-time expression, statement, and function evaluator for Zig.
+
+use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
+use alloc::format;
+use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
+use core::cmp::Ordering;
+
+use crate::zig::ast::*;
+use crate::zig::hir::GlobalId;
+use crate::zig::span::Span;
+use crate::zig::types::*;
+
+use super::bigint::BigInt;
+use super::comptime_val::*;
+use super::{CallSite, ComptimePlace, ComptimeSwitch, DeclBinding, EvalSite, Sema};
+
+/// A comptime place: its slot, the path to it there, its type and the
+/// qualifiers of a pointer to it.
+type SlotPlace = (u32, Vec<ComptimePathStep>, TypeId, PlaceAttrs);
+
+/// The allocation a comptime pointer points into.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ComptimeAlloc {
+    Slot(u32),
+    Global(GlobalId),
+    Bytes(Vec<u8>),
+    /// A pointer given by its address, as `@ptrFromInt` gives one.
+    Address,
+}
+
+/// The end of a slicing: the sequence's length, or an explicit end, which
+/// may not be comptime-known.
+#[derive(Clone, Copy)]
+enum SliceEnd {
+    Len,
+    Explicit(Option<usize>),
+}
+
+/// Control-flow transfer during comptime execution.
+#[derive(Debug, Clone)]
+pub enum EvalFlow {
+    Value(TypedComptime),
+    Return(TypedComptime),
+    Break {
+        label: Option<String>,
+        value: TypedComptime,
+    },
+    Continue {
+        label: Option<String>,
+        value: Option<TypedComptime>,
+    },
+    Err,
+}
+
+/// The sentinel of `a ++ b`: the right operand's, unless the left one has a
+/// different one.
+pub(crate) fn cat_sentinel(lhs: Option<i128>, rhs: Option<i128>) -> Option<i128> {
+    if lhs.is_none() || lhs == rhs {
+        rhs
+    } else {
+        None
+    }
+}
+
+/// The flow out of a loop labeled `label`: a `break` to it from the loop's
+/// `else` branch gives the loop's value.
+fn loop_flow(flow: EvalFlow, label: Option<&str>) -> EvalFlow {
+    match flow {
+        EvalFlow::Break {
+            label: Some(l),
+            value,
+        } if label == Some(l.as_str()) => EvalFlow::Value(value),
+        other => other,
+    }
+}
+
+/// Comptime local variable binding (either immutable value or mutable heap slot).
+#[derive(Debug, Clone)]
+pub(crate) enum LocalSlot {
+    Const(TypedComptime),
+    Var { slot: u32, ty: TypeId },
+}
+
+/// The bindings a comptime evaluation starts from; a comptime variable is
+/// its slot, which the evaluation reads and writes in place.
+pub(crate) type EvalEnv = BTreeMap<String, LocalSlot>;
+
+/// `values` as an environment of constants.
+pub(crate) fn const_env(values: &BTreeMap<String, TypedComptime>) -> EvalEnv {
+    (values.iter())
+        .map(|(k, v)| (k.clone(), LocalSlot::Const(v.clone())))
+        .collect()
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum DeferItem {
+    Defer(ExprId),
+    ErrDefer {
+        capture: Option<String>,
+        body: ExprId,
+    },
+}
+
+pub(crate) struct EvalFrame {
+    locals: Vec<BTreeMap<String, LocalSlot>>,
+    cleanups: Vec<Vec<DeferItem>>,
+    ret_ty: Option<TypeId>,
+    /// A `return`, `break` or `continue` reached inside a builtin's argument.
+    arg_flow: Option<EvalFlow>,
+    /// The name of a container the call returns: `Fn(args)`.
+    type_name: Option<String>,
+}
+
+impl EvalFrame {
+    pub(crate) fn new(initial: &EvalEnv) -> Self {
+        Self::from_slots(initial.clone())
+    }
+
+    fn from_slots(root: BTreeMap<String, LocalSlot>) -> Self {
+        Self {
+            locals: vec![root],
+            cleanups: vec![Vec::new()],
+            ret_ty: None,
+            arg_flow: None,
+            type_name: None,
+        }
+    }
+
+    fn push_scope(&mut self) {
+        self.locals.push(BTreeMap::new());
+        self.cleanups.push(Vec::new());
+    }
+
+    fn pop_scope(&mut self) -> Vec<DeferItem> {
+        self.locals.pop();
+        self.cleanups.pop().unwrap_or_default()
+    }
+
+    /// The innermost scope's deferred items, leaving its locals in scope for them.
+    fn take_cleanups(&mut self) -> Vec<DeferItem> {
+        self.cleanups
+            .last_mut()
+            .map(core::mem::take)
+            .unwrap_or_default()
+    }
+
+    fn lookup(&self, name: &str) -> Option<LocalSlot> {
+        for scope in self.locals.iter().rev() {
+            if let Some(v) = scope.get(name) {
+                return Some(v.clone());
+            }
+        }
+        None
+    }
+
+    fn insert(&mut self, name: String, slot: LocalSlot) {
+        if let Some(scope) = self.locals.last_mut() {
+            scope.insert(name, slot);
+        }
+    }
+
+    /// The bindings in scope, the innermost of each name.
+    fn env(&self) -> EvalEnv {
+        let mut out = BTreeMap::new();
+        for scope in &self.locals {
+            out.extend(scope.iter().map(|(k, v)| (k.clone(), v.clone())));
+        }
+        out
+    }
+}
+
+impl Sema {
+    /// A type, and a length, alignment or sentinel in one, is comptime anywhere.
+    pub(crate) fn eval_type_expr(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        env: &EvalEnv,
+        expr: ExprId,
+    ) -> Option<TypeId> {
+        let cv = self.full_comptime_scope(|s| {
+            s.eval_comptime_expr(file, cid, env, expr, Some(TypeId::TYPE))
+        })?;
+        cv.val.as_type()
+    }
+
+    pub(crate) fn eval_comptime_int(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        env: &EvalEnv,
+        expr: ExprId,
+    ) -> Option<i128> {
+        let cv = self.full_comptime_scope(|s| s.eval_comptime_expr(file, cid, env, expr, None))?;
+        cv.val.as_int()
+    }
+
+    /// The sentinel `expr` of a sequence of `elem`, as the integer that
+    /// represents it: an enum literal is its tag's value.
+    pub(crate) fn eval_sentinel(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        env: &EvalEnv,
+        expr: ExprId,
+        elem: TypeId,
+    ) -> Option<i128> {
+        let cv =
+            self.full_comptime_scope(|s| s.eval_comptime_expr(file, cid, env, expr, Some(elem)))?;
+        let span = self.files[file.0 as usize].ast.expr(expr).span;
+        self.coerce_comptime(file, span, cv, elem).val.as_int()
+    }
+
+    pub(crate) fn eval_comptime_usize(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        env: &EvalEnv,
+        expr: ExprId,
+    ) -> Option<u64> {
+        let v = self.eval_comptime_int(file, cid, env, expr)?;
+        if v < 0 { None } else { Some(v as u64) }
+    }
+
+    pub(crate) fn eval_comptime_with_target(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        env: &EvalEnv,
+        expr: ExprId,
+        target_ty: Option<TypeId>,
+    ) -> Option<TypedComptime> {
+        self.eval_comptime_expr(file, cid, env, expr, target_ty)
+    }
+
+    pub(crate) fn eval_comptime_expr(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        env: &EvalEnv,
+        expr: ExprId,
+        target_ty: Option<TypeId>,
+    ) -> Option<TypedComptime> {
+        let mut frame = EvalFrame::new(env);
+        match self.eval_expr_flow(file, cid, &mut frame, expr, target_ty) {
+            EvalFlow::Value(v) | EvalFlow::Return(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    /// The address of the place `operand` names, as `&operand` evaluates.
+    pub(crate) fn eval_comptime_addr_of(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        slots: EvalEnv,
+        operand: ExprId,
+    ) -> Option<TypedComptime> {
+        let mut frame = EvalFrame::from_slots(slots);
+        match self.eval_addr_of(file, cid, &mut frame, operand, None) {
+            EvalFlow::Value(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    /// The value of `expr`, and whether a `return` it ran produced it.
+    pub(crate) fn eval_comptime_with_slots(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        slots: BTreeMap<String, LocalSlot>,
+        expr: ExprId,
+        tys: (Option<TypeId>, Option<TypeId>),
+    ) -> Option<(TypedComptime, bool)> {
+        let (target_ty, ret_ty) = tys;
+        let mut frame = EvalFrame::from_slots(slots);
+        frame.ret_ty = ret_ty;
+        match self.eval_expr_flow(file, cid, &mut frame, expr, target_ty) {
+            EvalFlow::Value(v) => Some((v, false)),
+            EvalFlow::Return(v) => Some((v, true)),
+            _ => None,
+        }
+    }
+
+    /// The value of the comptime condition `cv`; reports one that is not a known `bool`.
+    pub(crate) fn comptime_cond(
+        &mut self,
+        file: FileId,
+        span: Span,
+        cv: &TypedComptime,
+    ) -> Option<bool> {
+        if let Some(b) = cv.val.as_bool() {
+            return Some(b);
+        }
+        let msg = match cv.val {
+            ComptimeVal::RuntimeValue => String::from("unable to resolve comptime value"),
+            ComptimeVal::Undef => {
+                String::from("use of undefined value here causes illegal behavior")
+            }
+            _ => format!(
+                "expected type `bool`, found `{}`",
+                self.types.type_name(cv.ty)
+            ),
+        };
+        self.err(file, span, msg);
+        None
+    }
+
+    /// The result of `++` or `**`: the array, or a constant pointer to it when an
+    /// operand is a pointer.
+    fn array_result(
+        &mut self,
+        arr_ty: TypeId,
+        elems: Vec<ComptimeVal>,
+        by_ptr: bool,
+    ) -> TypedComptime {
+        let val = ComptimeVal::Array(elems);
+        if !by_ptr {
+            return TypedComptime::new(arr_ty, val);
+        }
+        let ptr_ty = self.types.intern_one_ptr(arr_ty, true);
+        let ptr = ComptimePtr::Const {
+            val: Box::new(val),
+            ty: arr_ty,
+        };
+        TypedComptime::new(ptr_ty, ComptimeVal::Ptr(ptr))
+    }
+
+    /// The element type, sentinel and pointer-ness of a `++` or `**` operand.
+    pub(crate) fn seq_shape(&self, ty: TypeId) -> (TypeId, Option<i128>, bool) {
+        match self.types.get(ty) {
+            TypeKind::Array(a) => (a.child, a.sentinel, false),
+            TypeKind::Pointer(p) => match self.types.get(p.child) {
+                TypeKind::Array(a) => (a.child, a.sentinel, true),
+                _ => (p.child, p.sentinel, true),
+            },
+            _ => (TypeId::COMPTIME_INT, None, false),
+        }
+    }
+
+    /// Execute `stmt` at comptime over the variables `slots`; false when it fails.
+    pub(crate) fn exec_comptime_stmt(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        slots: BTreeMap<String, LocalSlot>,
+        stmt: &Stmt,
+    ) -> bool {
+        let mut frame = EvalFrame::from_slots(slots);
+        matches!(
+            self.eval_comptime_stmt(file, cid, &mut frame, stmt),
+            EvalFlow::Value(_)
+        )
+    }
+
+    /// Store `val` through the comptime lvalue `lhs`, whose variables are `slots`.
+    pub(crate) fn store_comptime_lvalue(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        slots: BTreeMap<String, LocalSlot>,
+        lhs: ExprId,
+        val: TypedComptime,
+    ) -> bool {
+        let mut frame = EvalFrame::from_slots(slots);
+        let Some((slot, path, dst_ty)) = self.resolve_comptime_lvalue(file, cid, &mut frame, lhs)
+        else {
+            return false;
+        };
+        let span = self.files[file.0 as usize].ast.expr(lhs).span;
+        let c = self.coerce_comptime(file, span, val, dst_ty);
+        self.heap.write_path(&self.types, slot, &path, c.val);
+        true
+    }
+
+    /// Execute a Zig function template at compile time with concrete comptime arguments.
+    pub fn call_comptime_fn(
+        &mut self,
+        key: &FnTemplateKey,
+        args: &[TypedComptime],
+        site: CallSite,
+    ) -> Option<TypedComptime> {
+        self.nested(site, |s| s.call_comptime_fn_at(key, args, site))
+    }
+
+    fn call_comptime_fn_at(
+        &mut self,
+        key: &FnTemplateKey,
+        args: &[TypedComptime],
+        site: CallSite,
+    ) -> Option<TypedComptime> {
+        self.eval_steps += 1;
+        if self.eval_steps > self.eval_quota {
+            self.err(
+                site.file,
+                site.span,
+                "comptime evaluation exceeded branch quota",
+            );
+            return None;
+        }
+        let decl = self.files[key.file.0 as usize].ast.decl(key.decl).clone();
+        let DeclKind::Fn(fdecl) = decl.kind else {
+            return None;
+        };
+        let body_expr = fdecl.body?;
+
+        // The call is memoized by its arguments coerced to the parameter
+        // types, unless one reaches a `comptime var`, which can change between
+        // calls; a constant's slot cannot.
+        let mut env = BTreeMap::new();
+        let (mut memo_args, mut has_slot_arg) = (Vec::with_capacity(args.len()), false);
+        for (i, p) in fdecl.proto.params.iter().enumerate() {
+            let Some(arg) = args.get(i).cloned() else {
+                break;
+            };
+            let coerced = match p.ty {
+                ParamType::Expr(te) => {
+                    if let Some(pty) = self.eval_type_expr(key.file, key.container, &env, te) {
+                        self.coerce_comptime(site.file, site.span, arg, pty)
+                    } else {
+                        arg
+                    }
+                }
+                ParamType::Anytype => arg,
+            };
+            has_slot_arg |= coerced.val.refs_comptime_var(&self.heap);
+            memo_args.push((coerced.ty, coerced.val.to_key()));
+            if let Some(ref pname) = p.name {
+                env.insert(pname.clone(), LocalSlot::Const(coerced));
+            }
+        }
+        let memo_key = (key.clone(), memo_args);
+        if !has_slot_arg && let Some(cached) = self.comptime_fn_memo.get(&memo_key).cloned() {
+            return Some(cached);
+        }
+        let diags = self.reports;
+        let inferred = self
+            .infers_error_set(key.file, fdecl.proto.ret_ty)
+            .then(|| {
+                let specs: Vec<_> = (args.iter())
+                    .map(|a| (a.ty, (!a.val.holds_runtime()).then(|| a.clone())))
+                    .collect();
+                let (_, _, memo) = self.instance_params(key, &fdecl.proto, &specs, site)?;
+                Some(self.inferred_error_set(&memo, &specs))
+            });
+        let ret_ty = self.eval_return_type(
+            key.file,
+            key.container,
+            &env,
+            fdecl.proto.ret_ty,
+            inferred.flatten(),
+        );
+        if self.reports > diags {
+            return None;
+        }
+        // The fields of the result type are resolved to tell.
+        let ret_comptime_only = ret_ty.is_some_and(|t| self.comptime_only(t));
+        // An @TypeOf operand is analyzed, not evaluated: only a call whose
+        // result has no run-time representation runs.
+        if self.typeof_operand
+            && let Some(rt) = ret_ty
+            && (!ret_comptime_only || args.iter().any(|a| a.val.holds_runtime()))
+        {
+            return Some(TypedComptime::new(rt, ComptimeVal::RuntimeValue));
+        }
+        // In a run-time context a call to a function that is not `inline` is a
+        // run-time call unless its result type is comptime-only.
+        if self.folding_runtime && !fdecl.proto.is_inline && ret_ty.is_some() && !ret_comptime_only
+        {
+            return None;
+        }
+        let mut frame = EvalFrame::new(&env);
+        frame.ret_ty = ret_ty;
+        let fn_name = fdecl.proto.name.as_deref().unwrap_or_default();
+        frame.type_name = self.fn_type_name(key.container, fn_name, args);
+        // A call returning a comptime-only type is comptime wherever it is made.
+        let comptime = !self.folding_runtime || ret_comptime_only;
+        let flow = self.comptime_scope(comptime, |s| {
+            s.eval_expr_flow(key.file, key.container, &mut frame, body_expr, ret_ty)
+        });
+        let result = match flow {
+            EvalFlow::Return(v) | EvalFlow::Value(v) => {
+                let v = if let Some(rt) = ret_ty {
+                    self.coerce_comptime(site.file, site.span, v, rt)
+                } else {
+                    v
+                };
+                Some(v)
+            }
+            _ => None,
+        };
+        // Cache pure type-returning or non-mutating results (especially `fn(...) type`).
+        if !has_slot_arg
+            && self.reports == diags
+            && let Some(ref res) = result
+            && (ret_ty == Some(TypeId::TYPE) || res.ty == TypeId::TYPE)
+        {
+            self.comptime_fn_memo.insert(memo_key, res.clone());
+        }
+        result
+    }
+
+    /// The type a type constructor expression `kind` names.
+    fn eval_type_ctor(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        env: &EvalEnv,
+        expr_id: ExprId,
+        kind: ExprKind,
+    ) -> Option<TypeId> {
+        Some(match kind {
+            ExprKind::ErrorSet(names) => {
+                for n in &names {
+                    self.intern_error(n);
+                }
+                self.types.intern_error_set(names)
+            }
+            ExprKind::OptionalType(inner) => {
+                let child = self.eval_type_expr(file, cid, env, inner)?;
+                self.types.intern_optional(child)
+            }
+            ExprKind::PtrType(pt) => {
+                let child = self.eval_type_expr(file, cid, env, pt.child)?;
+                let align = pt
+                    .align
+                    .and_then(|e| self.eval_comptime_usize(file, cid, env, e))
+                    .map(|a| a as u32);
+                let sentinel = pt
+                    .sentinel
+                    .and_then(|e| self.eval_sentinel(file, cid, env, e, child));
+                let packed = match pt.align_bit_range {
+                    Some((b, h)) => Some(PackedOffset {
+                        bit_offset: self.eval_comptime_usize(file, cid, env, b)? as u16,
+                        host_size: self.eval_comptime_usize(file, cid, env, h)? as u16,
+                    }),
+                    None => None,
+                };
+                if align.is_some() {
+                    self.ensure_type_laid_out(child);
+                }
+                self.types.intern_ptr(PtrTypeInfo {
+                    size: pt.size,
+                    is_const: pt.is_const,
+                    is_volatile: pt.is_volatile,
+                    is_allowzero: pt.is_allowzero,
+                    align,
+                    sentinel,
+                    child,
+                    packed,
+                })
+            }
+            ExprKind::ArrayType {
+                len,
+                sentinel,
+                child,
+            } => {
+                let child_ty = self.eval_type_expr(file, cid, env, child)?;
+                let len_val = len.map_or(0, |le| {
+                    self.eval_comptime_usize(file, cid, env, le).unwrap_or(0)
+                });
+                let sent = sentinel.and_then(|e| self.eval_sentinel(file, cid, env, e, child_ty));
+                self.types.intern_array(len_val, child_ty, sent)
+            }
+            ExprKind::ErrorUnion { err, payload } => {
+                let e_ty = self.eval_type_expr(file, cid, env, err)?;
+                let p_ty = self.eval_type_expr(file, cid, env, payload)?;
+                self.types.intern_error_union(e_ty, p_ty)
+            }
+            ExprKind::InferredErrorUnion(payload) => {
+                let p_ty = self.eval_type_expr(file, cid, env, payload)?;
+                self.types.intern_error_union(TypeId::ANYERROR, p_ty)
+            }
+            ExprKind::FnType(proto) => self.resolve_fn_proto_type(file, cid, env, &proto, None)?,
+            ExprKind::AnyFrameType(_) => TypeId::USIZE,
+            ExprKind::Container { .. } => self.instantiate_container(file, cid, env, expr_id),
+            _ => return None,
+        })
+    }
+
+    fn eval_expr_flow(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        frame: &mut EvalFrame,
+        expr_id: ExprId,
+        target_ty: Option<TypeId>,
+    ) -> EvalFlow {
+        let outer = self.comptime_stop.take();
+        let flow = self.eval_expr_kind(file, cid, frame, expr_id, target_ty);
+        match flow {
+            EvalFlow::Err if self.comptime_stop.is_none() => {
+                let span = self.files[file.0 as usize].ast.expr(expr_id).span;
+                self.comptime_stop = Some((file, span));
+            }
+            EvalFlow::Err => {}
+            _ => self.comptime_stop = outer,
+        }
+        flow
+    }
+
+    fn eval_expr_kind(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        frame: &mut EvalFrame,
+        expr_id: ExprId,
+        target_ty: Option<TypeId>,
+    ) -> EvalFlow {
+        let expr = self.files[file.0 as usize].ast.expr(expr_id).clone();
+        let span = expr.span;
+
+        match expr.kind {
+            ExprKind::IntLit(v) => {
+                let lit_ty = match target_ty {
+                    Some(tt) if self.types.is_int(tt) => tt,
+                    _ => TypeId::COMPTIME_INT,
+                };
+                let Some(cv) = self.int_lit(file, span, v, lit_ty) else {
+                    return EvalFlow::Err;
+                };
+                EvalFlow::Value(match target_ty {
+                    Some(tt) if tt != cv.ty => self.coerce_comptime(file, span, cv, tt),
+                    _ => cv,
+                })
+            }
+            ExprKind::BigIntLit(limbs) => {
+                let v = ComptimeVal::from_big(BigInt::from_limbs(&limbs));
+                let cv = TypedComptime::new(TypeId::COMPTIME_INT, v);
+                EvalFlow::Value(match target_ty {
+                    Some(tt) => self.coerce_comptime(file, span, cv, tt),
+                    None => cv,
+                })
+            }
+            ExprKind::FloatLit(v) => {
+                let cv = TypedComptime::new(TypeId::COMPTIME_FLOAT, ComptimeVal::Float(v));
+                let out = if let Some(tt) = target_ty {
+                    self.coerce_comptime(file, span, cv, tt)
+                } else {
+                    cv
+                };
+                EvalFlow::Value(out)
+            }
+            ExprKind::CharLit(c) => {
+                let cv = TypedComptime::new(TypeId::COMPTIME_INT, ComptimeVal::Int(i128::from(c)));
+                let out = if let Some(tt) = target_ty {
+                    self.coerce_comptime(file, span, cv, tt)
+                } else {
+                    cv
+                };
+                EvalFlow::Value(out)
+            }
+            ExprKind::StringLit(bytes) => {
+                let arr_ty = self
+                    .types
+                    .intern_array(bytes.len() as u64, TypeId::U8, Some(0));
+                let ptr_ty = self.types.intern_one_ptr(arr_ty, true);
+                let cv = TypedComptime::new(
+                    ptr_ty,
+                    ComptimeVal::Ptr(ComptimePtr::Bytes {
+                        bytes,
+                        offset: 0,
+                        nul_terminated: true,
+                        within: None,
+                    }),
+                );
+                let out = if let Some(tt) = target_ty {
+                    self.coerce_comptime(file, span, cv, tt)
+                } else {
+                    cv
+                };
+                EvalFlow::Value(out)
+            }
+            ExprKind::EnumLiteral(name) => {
+                let cv = TypedComptime::new(
+                    TypeId::ENUM_LITERAL,
+                    ComptimeVal::EnumLiteral(name.clone()),
+                );
+                if let Some(tt) = target_ty {
+                    // Support Zig 0.14+ decl literals like `var list: std.ArrayList(T) = .empty;`.
+                    if let Some(tcid) = self
+                        .types
+                        .container_id_of(self.types.decl_literal_scope(tt))
+                        && let Some(DeclBinding::Comptime(dv)) =
+                            self.resolve_container_decl(tcid, &name)
+                    {
+                        return EvalFlow::Value(self.coerce_comptime(file, span, dv, tt));
+                    }
+                    // A struct has no tags: `.name` is one of its declarations.
+                    if matches!(self.types.get(tt), TypeKind::Struct(_)) {
+                        let tn = self.types.type_name(tt);
+                        self.err(
+                            file,
+                            span,
+                            format!("struct `{tn}` has no member named `{name}`"),
+                        );
+                        return EvalFlow::Err;
+                    }
+                    return EvalFlow::Value(self.coerce_comptime(file, span, cv, tt));
+                }
+                EvalFlow::Value(cv)
+            }
+            ExprKind::Unreachable => {
+                self.err(
+                    file,
+                    span,
+                    "reached `unreachable` during comptime evaluation",
+                );
+                EvalFlow::Err
+            }
+            ExprKind::Ident(name) => {
+                if let Some(local) = frame.lookup(&name) {
+                    let cv = match local {
+                        LocalSlot::Const(v) => v,
+                        LocalSlot::Var { slot, ty } => {
+                            let val = self
+                                .heap
+                                .read_slot(slot)
+                                .cloned()
+                                .unwrap_or(ComptimeVal::Undef);
+                            TypedComptime::new(ty, val)
+                        }
+                    };
+                    return EvalFlow::Value(cv);
+                }
+                if let Some(binding) = self.lookup_lexical(cid, &name) {
+                    let cv = match binding {
+                        DeclBinding::Comptime(v) => v,
+                        DeclBinding::FnTemplate(key) => self.fn_template_value(key),
+                        DeclBinding::ExternFn { id, ty } => {
+                            TypedComptime::new(ty, ComptimeVal::ExternFn(id))
+                        }
+                        DeclBinding::Global { ty, .. } => {
+                            TypedComptime::new(ty, ComptimeVal::RuntimeValue)
+                        }
+                    };
+                    return EvalFlow::Value(cv);
+                }
+                if !self.declared_lexically(cid, &name) {
+                    let msg = int_type_name_error(&name)
+                        .unwrap_or_else(|| format!("undeclared identifier `{name}`"));
+                    self.err(file, span, msg);
+                }
+                EvalFlow::Err
+            }
+            ExprKind::ErrorValue(name) => {
+                let code = self.intern_error(&name);
+                let es = self.types.intern_error_set(vec![name]);
+                let cv = TypedComptime::new(es, ComptimeVal::Error(code));
+                // An error coerces only to an error type; a consumer reports any other.
+                let to_error = |k: &TypeKind| {
+                    matches!(
+                        k,
+                        TypeKind::ErrorSet(_) | TypeKind::AnyError | TypeKind::ErrorUnion { .. }
+                    )
+                };
+                EvalFlow::Value(match target_ty {
+                    Some(tt) if to_error(self.types.get(tt)) => {
+                        self.coerce_comptime(file, span, cv, tt)
+                    }
+                    _ => cv,
+                })
+            }
+            kind @ (ExprKind::ErrorSet(_)
+            | ExprKind::OptionalType(_)
+            | ExprKind::PtrType(_)
+            | ExprKind::ArrayType { .. }
+            | ExprKind::ErrorUnion { .. }
+            | ExprKind::InferredErrorUnion(_)
+            | ExprKind::FnType(_)
+            | ExprKind::AnyFrameType(_)
+            | ExprKind::Container { .. }) => {
+                let env = frame.env();
+                match self.eval_type_ctor(file, cid, &env, expr_id, kind) {
+                    Some(ty) => {
+                        EvalFlow::Value(TypedComptime::new(TypeId::TYPE, ComptimeVal::Type(ty)))
+                    }
+                    None => EvalFlow::Err,
+                }
+            }
+            ExprKind::Comptime(inner) => {
+                self.full_comptime_scope(|s| s.eval_expr_flow(file, cid, frame, inner, target_ty))
+            }
+            ExprKind::NoSuspend(inner) => self.eval_expr_flow(file, cid, frame, inner, target_ty),
+            ExprKind::Try(inner) => {
+                // Only a decl literal callee, `try .f(...)`, sees the result type.
+                let decl_call = matches!(&self.files[file.0 as usize].ast.expr(inner).kind,
+                    ExprKind::Call { callee, .. }
+                        if matches!(self.files[file.0 as usize].ast.expr(*callee).kind, ExprKind::EnumLiteral(_)));
+                let inner_ty = target_ty.filter(|_| decl_call);
+                let val = match self.eval_expr_flow(file, cid, frame, inner, inner_ty) {
+                    EvalFlow::Value(v) => v,
+                    other => return other,
+                };
+                match val.val {
+                    ComptimeVal::ErrorUnion(Ok(v)) => {
+                        let pty = match self.types.get(val.ty) {
+                            TypeKind::ErrorUnion { payload, .. } => *payload,
+                            _ => val.ty,
+                        };
+                        EvalFlow::Value(TypedComptime::new(pty, *v))
+                    }
+                    ComptimeVal::ErrorUnion(Err(code)) | ComptimeVal::Error(code) => {
+                        EvalFlow::Return(TypedComptime::new(
+                            TypeId::ANYERROR,
+                            ComptimeVal::Error(code),
+                        ))
+                    }
+                    ComptimeVal::RuntimeValue => {
+                        let pty = match self.types.get(val.ty) {
+                            TypeKind::ErrorUnion { payload, .. } => *payload,
+                            _ => val.ty,
+                        };
+                        EvalFlow::Value(TypedComptime::new(pty, ComptimeVal::RuntimeValue))
+                    }
+                    _ => EvalFlow::Value(val),
+                }
+            }
+            ExprKind::Catch { lhs, capture, rhs } => self.eval_catch(
+                EvalSite { file, cid, span },
+                frame,
+                lhs,
+                capture,
+                rhs,
+                target_ty,
+            ),
+            ExprKind::Unary { op, operand } => {
+                if op == UnaryOp::AddrOf {
+                    return self.eval_addr_of(file, cid, frame, operand, target_ty);
+                }
+                if matches!(op, UnaryOp::Neg | UnaryOp::NegWrap)
+                    && let Some(v) = self.int_lit_value(file, operand)
+                {
+                    return match (self.neg_int_lit(file, span, v, target_ty), target_ty) {
+                        (Some(cv), Some(t)) if t != cv.ty => {
+                            EvalFlow::Value(self.coerce_comptime(file, span, cv, t))
+                        }
+                        (Some(cv), _) => EvalFlow::Value(cv),
+                        (None, _) => EvalFlow::Err,
+                    };
+                }
+                let val = match self.eval_expr_flow(file, cid, frame, operand, target_ty) {
+                    EvalFlow::Value(v) => v,
+                    other => return other,
+                };
+                self.eval_unary_val(file, span, op, val)
+            }
+            ExprKind::Binary { op, lhs, rhs } => {
+                self.eval_binary_expr(EvalSite { file, cid, span }, frame, op, lhs, rhs, target_ty)
+            }
+            ExprKind::Field { base, name } => {
+                let base_val = match self.eval_expr_flow(file, cid, frame, base, None) {
+                    EvalFlow::Value(v) => v,
+                    other => return other,
+                };
+                match self.eval_comptime_field_access(file, cid, base_val, &name, span) {
+                    Some(v) => EvalFlow::Value(v),
+                    None => EvalFlow::Err,
+                }
+            }
+            ExprKind::Deref(base) => self.eval_deref(file, cid, frame, base),
+            ExprKind::UnwrapOptional(base) => {
+                let base_val = match self.eval_expr_flow(file, cid, frame, base, None) {
+                    EvalFlow::Value(v) => v,
+                    other => return other,
+                };
+                let child_ty = match self.types.get(base_val.ty) {
+                    TypeKind::Optional(c) => *c,
+                    _ => base_val.ty,
+                };
+                match base_val.val {
+                    ComptimeVal::Optional(Some(inner)) => {
+                        EvalFlow::Value(TypedComptime::new(child_ty, *inner))
+                    }
+                    ComptimeVal::Optional(None) | ComptimeVal::Null => {
+                        self.err(file, span, "unwrapped null optional at comptime");
+                        EvalFlow::Err
+                    }
+                    ComptimeVal::RuntimeValue => {
+                        EvalFlow::Value(TypedComptime::new(child_ty, ComptimeVal::RuntimeValue))
+                    }
+                    _ => EvalFlow::Value(base_val),
+                }
+            }
+            ExprKind::Index { base, index } => {
+                let base_val = match self.eval_expr_flow(file, cid, frame, base, None) {
+                    EvalFlow::Value(v) => v,
+                    other => return other,
+                };
+                let idx_val = match self.eval_expr_flow(file, cid, frame, index, None) {
+                    EvalFlow::Value(v) => v,
+                    other => return other,
+                };
+                // A run-time index selects an element known only at run time.
+                if matches!(idx_val.val, ComptimeVal::RuntimeValue) {
+                    let unknown = TypedComptime::new(base_val.ty, ComptimeVal::RuntimeValue);
+                    return match self.eval_comptime_index(file, span, unknown, 0) {
+                        EvalFlow::Value(v) => {
+                            EvalFlow::Value(TypedComptime::new(v.ty, ComptimeVal::RuntimeValue))
+                        }
+                        other => other,
+                    };
+                }
+                let Some(idx) = idx_val.val.as_int() else {
+                    return EvalFlow::Err;
+                };
+                self.eval_comptime_index(file, span, base_val, idx as usize)
+            }
+            ExprKind::Slice {
+                base,
+                start,
+                end,
+                sentinel,
+            } => {
+                let site = EvalSite { file, cid, span };
+                self.eval_slice_expr(site, frame, base, start, end, sentinel)
+            }
+            ExprKind::BuiltinCall { name, args } => {
+                self.eval_builtin_call(EvalSite { file, cid, span }, frame, &name, &args, target_ty)
+            }
+            ExprKind::Call { callee, args } => self.eval_comptime_call(
+                EvalSite { file, cid, span },
+                frame,
+                callee,
+                &args,
+                target_ty,
+            ),
+            ExprKind::Init { ty, fields } => {
+                self.eval_comptime_init(EvalSite { file, cid, span }, frame, ty, &fields, target_ty)
+            }
+            ExprKind::Block {
+                label: Some(label),
+                stmts,
+            } => {
+                self.comptime_blocks.push((label.clone(), target_ty));
+                let flow = self.eval_comptime_block(file, cid, frame, Some(&label), &stmts);
+                self.comptime_blocks.pop();
+                flow
+            }
+            ExprKind::Block { label: None, stmts } => {
+                self.eval_comptime_block(file, cid, frame, None, &stmts)
+            }
+            ExprKind::If {
+                cond,
+                capture,
+                then_expr,
+                else_capture,
+                else_expr,
+            } => self.eval_comptime_if(
+                file,
+                cid,
+                frame,
+                cond,
+                capture.as_ref(),
+                then_expr,
+                else_capture.as_ref(),
+                else_expr,
+                target_ty,
+            ),
+            ExprKind::While {
+                label,
+                cond,
+                capture,
+                cont,
+                body,
+                else_capture,
+                else_expr,
+                ..
+            } => {
+                let flow = self.eval_comptime_while(
+                    file,
+                    cid,
+                    frame,
+                    label.as_deref(),
+                    cond,
+                    capture.as_ref(),
+                    cont,
+                    body,
+                    else_capture.as_ref(),
+                    else_expr,
+                    target_ty,
+                );
+                loop_flow(flow, label.as_deref())
+            }
+            ExprKind::For {
+                label,
+                inputs,
+                captures,
+                body,
+                else_expr,
+                ..
+            } => {
+                let flow = self.eval_comptime_for(
+                    file,
+                    cid,
+                    frame,
+                    label.as_deref(),
+                    &inputs,
+                    &captures,
+                    body,
+                    else_expr,
+                    target_ty,
+                );
+                loop_flow(flow, label.as_deref())
+            }
+            ExprKind::Switch {
+                label,
+                cond,
+                prongs,
+            } => self.eval_comptime_switch(
+                file,
+                cid,
+                frame,
+                label.as_deref(),
+                cond,
+                &prongs,
+                target_ty,
+            ),
+            ExprKind::Return(val_expr) => {
+                let ret_target = frame.ret_ty;
+                if let (Some(e), Some(name)) = (val_expr, frame.type_name.clone()) {
+                    self.name_container(file, e, name);
+                }
+                let v = match val_expr {
+                    Some(e) => match self.eval_expr_flow(file, cid, frame, e, ret_target) {
+                        EvalFlow::Value(v) => v,
+                        other => return other,
+                    },
+                    None => TypedComptime::new(TypeId::VOID, ComptimeVal::Void),
+                };
+                EvalFlow::Return(v)
+            }
+            ExprKind::Break { label, value } => {
+                let block = (self.comptime_blocks.iter())
+                    .rfind(|(l, _)| label.as_deref() == Some(l.as_str()));
+                let result_ty = block.and_then(|&(_, t)| t);
+                let v = match value {
+                    Some(e) => match self.eval_expr_flow(file, cid, frame, e, result_ty) {
+                        EvalFlow::Value(v) => v,
+                        other => return other,
+                    },
+                    None => TypedComptime::new(TypeId::VOID, ComptimeVal::Void),
+                };
+                EvalFlow::Break { label, value: v }
+            }
+            ExprKind::Continue { label, value } => {
+                let at = (self.comptime_switches.iter())
+                    .rposition(|sw| label.as_deref() == Some(sw.label.as_str()));
+                let operand_ty = at.map(|i| self.comptime_switches[i].operand_ty);
+                let v = match value {
+                    Some(e) => match self.eval_expr_flow(file, cid, frame, e, operand_ty) {
+                        EvalFlow::Value(v) => Some(v),
+                        other => return other,
+                    },
+                    None => None,
+                };
+                if let (Some(i), Some(e)) = (at, value) {
+                    let place = self.operand_place(file, cid, frame, e);
+                    self.comptime_switches[i].place = place;
+                }
+                EvalFlow::Continue { label, value: v }
+            }
+            // These run only at run time: an `@TypeOf` operand has their type.
+            ExprKind::Asm(asm) if self.typeof_operand => {
+                let env = frame.env();
+                let out = asm.outputs.iter().find_map(|o| o.ret_ty);
+                let ty = out.map_or(Some(TypeId::VOID), |t| {
+                    self.eval_type_expr(file, cid, &env, t)
+                });
+                let Some(ty) = ty else {
+                    return EvalFlow::Err;
+                };
+                EvalFlow::Value(TypedComptime::new(ty, ComptimeVal::RuntimeValue))
+            }
+            ExprKind::Suspend(_) | ExprKind::Resume(_) if self.typeof_operand => {
+                EvalFlow::Value(TypedComptime::new(TypeId::VOID, ComptimeVal::RuntimeValue))
+            }
+            ExprKind::Asm(_) | ExprKind::Suspend(_) | ExprKind::Resume(_) => EvalFlow::Err,
+        }
+    }
+
+    /// `base[start..end :sentinel]`, sliced through the place `base` names when it
+    /// is an array.
+    fn eval_slice_expr(
+        &mut self,
+        site: EvalSite,
+        frame: &mut EvalFrame,
+        base: ExprId,
+        start: ExprId,
+        end: Option<ExprId>,
+        sentinel: Option<ExprId>,
+    ) -> EvalFlow {
+        let EvalSite { file, cid, .. } = site;
+        let lo_known = match self.eval_expr_flow(file, cid, frame, start, None) {
+            EvalFlow::Value(v) => v.val.as_int().map(|i| i as usize),
+            other => return other,
+        };
+        let hi = match end {
+            Some(e) => match self.eval_expr_flow(file, cid, frame, e, None) {
+                EvalFlow::Value(v) => SliceEnd::Explicit(v.val.as_int().map(|i| i as usize)),
+                other => return other,
+            },
+            None => SliceEnd::Len,
+        };
+        let sent = sentinel.and_then(|s| match self.eval_expr_flow(file, cid, frame, s, None) {
+            EvalFlow::Value(v) => v.val.as_int(),
+            _ => None,
+        });
+        if let Some((slot, path, bty, attrs)) = self.resolve_place(file, cid, frame, base, true)
+            && matches!(self.types.get(bty), TypeKind::Array(_))
+        {
+            let ptr_ty = self.types.place_ptr(bty, attrs);
+            let ptr = ComptimePtr::Slot {
+                slot,
+                path,
+                offset: 0,
+            };
+            let at = TypedComptime::new(ptr_ty, ComptimeVal::Ptr(ptr));
+            return self.eval_comptime_slice(at, lo_known, hi, sent, None);
+        }
+        // A global array is sliced through its address, which is comptime-known.
+        if let Some((id, offset, gty, attrs)) =
+            self.resolve_comptime_global_lvalue(file, cid, frame, base)
+            && matches!(self.types.get(gty), TypeKind::Array(_))
+        {
+            let ptr_ty = self.types.place_ptr(gty, attrs);
+            let at =
+                TypedComptime::new(ptr_ty, ComptimeVal::Ptr(ComptimePtr::Global { id, offset }));
+            return self.eval_comptime_slice(at, lo_known, hi, sent, None);
+        }
+        let base_val = match self.eval_expr_flow(file, cid, frame, base, None) {
+            EvalFlow::Value(v) => v,
+            other => return other,
+        };
+        let place = (self.in_runtime_local(file, frame, base))
+            .then(|| self.runtime_place_attrs(file, cid, frame, base));
+        self.eval_comptime_slice(base_val, lo_known, hi, sent, place)
+    }
+
+    fn eval_catch(
+        &mut self,
+        site: EvalSite,
+        frame: &mut EvalFrame,
+        lhs: ExprId,
+        capture: Option<String>,
+        rhs: ExprId,
+        target_ty: Option<TypeId>,
+    ) -> EvalFlow {
+        let EvalSite { file, cid, span } = site;
+        let val = match self.eval_expr_flow(file, cid, frame, lhs, None) {
+            EvalFlow::Value(v) => v,
+            other => return other,
+        };
+        match val.val {
+            ComptimeVal::ErrorUnion(Ok(v)) => {
+                let pty = match self.types.get(val.ty) {
+                    TypeKind::ErrorUnion { payload, .. } => *payload,
+                    _ => val.ty,
+                };
+                EvalFlow::Value(TypedComptime::new(pty, *v))
+            }
+            // The handler of a comptime-known error is the value, with its
+            // own type: Zig analyzes only the branch the operand takes.
+            ComptimeVal::ErrorUnion(Err(code)) | ComptimeVal::Error(code) => {
+                let err_ty = match self.types.get(val.ty) {
+                    TypeKind::ErrorUnion { err, .. } => *err,
+                    _ => val.ty,
+                };
+                frame.push_scope();
+                if let Some(cname) = capture {
+                    let e = TypedComptime::new(err_ty, ComptimeVal::Error(code));
+                    frame.insert(cname, LocalSlot::Const(e));
+                }
+                let res = self.eval_expr_flow(file, cid, frame, rhs, target_ty);
+                frame.pop_scope();
+                match (res, target_ty) {
+                    (EvalFlow::Value(rv), Some(t)) => {
+                        EvalFlow::Value(self.coerce_comptime(file, span, rv, t))
+                    }
+                    (other, _) => other,
+                }
+            }
+            ComptimeVal::RuntimeValue => {
+                let pty = match self.types.get(val.ty) {
+                    TypeKind::ErrorUnion { payload, .. } => *payload,
+                    _ => val.ty,
+                };
+                EvalFlow::Value(TypedComptime::new(pty, ComptimeVal::RuntimeValue))
+            }
+            _ => EvalFlow::Value(val),
+        }
+    }
+
+    fn eval_deref(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        frame: &mut EvalFrame,
+        base: ExprId,
+    ) -> EvalFlow {
+        let base_val = match self.eval_expr_flow(file, cid, frame, base, None) {
+            EvalFlow::Value(v) => v,
+            other => return other,
+        };
+        if let ComptimeVal::Slice { len, .. } = base_val.val {
+            // A `*[N]T` may hold its elements as a slice does.
+            let arr_ty = match self.types.get(base_val.ty).clone() {
+                TypeKind::Pointer(p)
+                    if p.size != PtrSize::Slice
+                        && matches!(self.types.get(p.child), TypeKind::Array(_)) =>
+                {
+                    p.child
+                }
+                TypeKind::Pointer(p) => self.types.intern_array(len as u64, p.child, p.sentinel),
+                _ => self.types.intern_array(len as u64, TypeId::U8, None),
+            };
+            let elem_ty = match self.types.get(arr_ty) {
+                TypeKind::Array(a) => a.child,
+                _ => TypeId::U8,
+            };
+            if elem_ty == TypeId::U8
+                && let Some(bytes) = base_val.val.as_bytes(&self.heap, &self.types)
+            {
+                return EvalFlow::Value(TypedComptime::new(arr_ty, ComptimeVal::Bytes(bytes)));
+            }
+            if let Some(elems) = self.extract_val_list(&base_val.val) {
+                return EvalFlow::Value(TypedComptime::new(arr_ty, ComptimeVal::Array(elems)));
+            }
+            return EvalFlow::Err;
+        }
+        let child_ty = match self.types.get(base_val.ty) {
+            TypeKind::Pointer(p) => p.child,
+            _ => base_val.ty,
+        };
+        if matches!(base_val.val, ComptimeVal::RuntimeValue) || base_val.val.targets_global() {
+            return EvalFlow::Value(TypedComptime::new(child_ty, ComptimeVal::RuntimeValue));
+        }
+        if let Some(v) = self.read_comptime_ptr(&base_val.val, child_ty) {
+            EvalFlow::Value(TypedComptime::new(child_ty, v))
+        } else {
+            EvalFlow::Err
+        }
+    }
+
+    /// `@call` at comptime: the call it stands for, over the argument tuple's value.
+    fn eval_call_builtin(
+        &mut self,
+        site: EvalSite,
+        frame: &mut EvalFrame,
+        args: [ExprId; 3],
+        target_ty: Option<TypeId>,
+    ) -> EvalFlow {
+        let EvalSite { file, cid, span } = site;
+        if self.tuple_literal_elems(file, args[2]).is_some() {
+            let node = self.call_builtin_node(file, args, 0, false);
+            return self.eval_expr_flow(file, cid, frame, node, target_ty);
+        }
+        let tv = match self.eval_expr_flow(file, cid, frame, args[2], None) {
+            EvalFlow::Value(v) => v,
+            other => return other,
+        };
+        let len = match self.types.get(tv.ty) {
+            TypeKind::Struct(s) if s.is_tuple => s.fields.len(),
+            _ => {
+                let name = self.types.type_name(tv.ty);
+                self.err(
+                    file,
+                    span,
+                    format!("`@call` takes an argument tuple, not `{name}`"),
+                );
+                return EvalFlow::Err;
+            }
+        };
+        frame.push_scope();
+        frame.insert(String::from(super::CALL_ARGS), LocalSlot::Const(tv));
+        let node = self.call_builtin_node(file, args, len, true);
+        let flow = self.eval_expr_flow(file, cid, frame, node, target_ty);
+        frame.pop_scope();
+        flow
+    }
+
+    fn eval_builtin_call(
+        &mut self,
+        site: EvalSite,
+        frame: &mut EvalFrame,
+        name: &str,
+        args: &[ExprId],
+        target_ty: Option<TypeId>,
+    ) -> EvalFlow {
+        let EvalSite { file, cid, span } = site;
+        if name == "call"
+            && let &[modifier, callee, tuple] = args
+        {
+            return self.eval_call_builtin(site, frame, [modifier, callee, tuple], target_ty);
+        }
+        if matches!(name, "memcpy" | "memmove") && args.len() >= 2 {
+            let dst = match self.eval_expr_flow(file, cid, frame, args[0], None) {
+                EvalFlow::Value(v) => v,
+                other => return other,
+            };
+            let src = match self.eval_expr_flow(file, cid, frame, args[1], None) {
+                EvalFlow::Value(v) => v,
+                other => return other,
+            };
+            self.exec_comptime_memcpy(&dst, &src);
+            return EvalFlow::Value(TypedComptime::new(TypeId::VOID, ComptimeVal::Void));
+        }
+        if name == "memset" && args.len() >= 2 {
+            let dst = match self.eval_expr_flow(file, cid, frame, args[0], None) {
+                EvalFlow::Value(v) => v,
+                other => return other,
+            };
+            let val = match self.eval_expr_flow(file, cid, frame, args[1], None) {
+                EvalFlow::Value(v) => v,
+                other => return other,
+            };
+            self.exec_comptime_memset(&dst, &val);
+            return EvalFlow::Value(TypedComptime::new(TypeId::VOID, ComptimeVal::Void));
+        }
+        let res =
+            self.eval_comptime_builtin(EvalSite { file, cid, span }, frame, name, args, target_ty);
+        match (frame.arg_flow.take(), res) {
+            (Some(flow), _) => flow,
+            (None, Some(v)) => EvalFlow::Value(v),
+            (None, None) => EvalFlow::Err,
+        }
+    }
+
+    /// A builtin's argument: a value, or `None` with any control transfer
+    /// it performed left in `frame` for the builtin's caller.
+    pub(crate) fn arg_val(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        frame: &mut EvalFrame,
+        expr: ExprId,
+        target_ty: Option<TypeId>,
+    ) -> Option<TypedComptime> {
+        match self.eval_expr_flow(file, cid, frame, expr, target_ty) {
+            EvalFlow::Value(v) => Some(v),
+            EvalFlow::Err => None,
+            flow => {
+                frame.arg_flow.get_or_insert(flow);
+                None
+            }
+        }
+    }
+
+    pub(crate) fn arg_type(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        frame: &mut EvalFrame,
+        expr: ExprId,
+    ) -> Option<TypeId> {
+        self.arg_val(file, cid, frame, expr, Some(TypeId::TYPE))?
+            .val
+            .as_type()
+    }
+
+    pub(crate) fn arg_int(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        frame: &mut EvalFrame,
+        expr: ExprId,
+    ) -> Option<i128> {
+        self.arg_val(file, cid, frame, expr, None)?.val.as_int()
+    }
+
+    pub(crate) fn arg_usize(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        frame: &mut EvalFrame,
+        expr: ExprId,
+    ) -> Option<u64> {
+        u64::try_from(self.arg_int(file, cid, frame, expr)?).ok()
+    }
+
+    /// `&base[i]` with `base` a pointer into constant bytes: a pointer into
+    /// the same bytes, which keeps its distance to the others into them.
+    fn eval_addr_of_byte(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        frame: &mut EvalFrame,
+        operand: ExprId,
+    ) -> Option<EvalFlow> {
+        let ExprKind::Index { base, index } = self.files[file.0 as usize].ast.expr(operand).kind
+        else {
+            return None;
+        };
+        let EvalFlow::Value(b) = self.eval_expr_flow(file, cid, frame, base, None) else {
+            return None;
+        };
+        let ComptimeVal::Ptr(ComptimePtr::Bytes {
+            bytes,
+            offset,
+            nul_terminated,
+            within,
+        }) = b.val
+        else {
+            return None;
+        };
+        let TypeKind::Pointer(p) = self.types.get(b.ty).clone() else {
+            return None;
+        };
+        let EvalFlow::Value(i) = self.eval_expr_flow(file, cid, frame, index, Some(TypeId::USIZE))
+        else {
+            return None;
+        };
+        let i = usize::try_from(i.val.as_int()?).ok()?;
+        let elem = match self.types.get(p.child) {
+            TypeKind::Array(a) => a.child,
+            _ => p.child,
+        };
+        let ty = self.types.intern_one_ptr(elem, true);
+        let ptr = ComptimePtr::Bytes {
+            bytes,
+            offset: offset + i,
+            nul_terminated,
+            within,
+        };
+        Some(EvalFlow::Value(TypedComptime::new(
+            ty,
+            ComptimeVal::Ptr(ptr),
+        )))
+    }
+
+    /// `&(place catch |e| rhs)` or `&(place orelse rhs)` with `place` in a
+    /// comptime variable: a pointer to the payload there while it holds one,
+    /// else to the handler's value, as Zig takes the operand by reference.
+    fn eval_addr_of_unwrap(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        frame: &mut EvalFrame,
+        operand: ExprId,
+    ) -> Option<EvalFlow> {
+        let (lhs, capture, rhs) = match self.files[file.0 as usize].ast.expr(operand).kind.clone() {
+            ExprKind::Catch { lhs, capture, rhs } => (lhs, capture, rhs),
+            ExprKind::Binary {
+                op: BinaryOp::Orelse,
+                lhs,
+                rhs,
+            } => (lhs, None, rhs),
+            _ => return None,
+        };
+        let (slot, path, holder) = self.resolve_comptime_lvalue(file, cid, frame, lhs)?;
+        let held = self.heap.read_path(&self.types, slot, &path)?;
+        let (payload_ty, err_ty) = match self.types.get(holder) {
+            TypeKind::ErrorUnion { payload, err } => (*payload, *err),
+            TypeKind::Optional(c) => (*c, TypeId::ANYERROR),
+            _ => return None,
+        };
+        let code = match held {
+            ComptimeVal::ErrorUnion(Ok(_)) | ComptimeVal::Optional(Some(_)) => {
+                let mut path = path;
+                path.push(ComptimePathStep::Payload);
+                let ptr = ComptimePtr::Slot {
+                    slot,
+                    path,
+                    offset: 0,
+                };
+                let ty = self.types.intern_one_ptr(payload_ty, false);
+                return Some(EvalFlow::Value(TypedComptime::new(
+                    ty,
+                    ComptimeVal::Ptr(ptr),
+                )));
+            }
+            ComptimeVal::ErrorUnion(Err(code)) => Some(code),
+            ComptimeVal::Optional(None) => None,
+            _ => return None,
+        };
+        frame.push_scope();
+        if let (Some(name), Some(code)) = (capture, code) {
+            let e = TypedComptime::new(err_ty, ComptimeVal::Error(code));
+            frame.insert(name, LocalSlot::Const(e));
+        }
+        let flow = self.eval_expr_flow(file, cid, frame, rhs, None);
+        frame.pop_scope();
+        Some(match flow {
+            EvalFlow::Value(v) => {
+                let ty = self.types.intern_one_ptr(v.ty, true);
+                let ptr = ComptimePtr::Const {
+                    val: Box::new(v.val),
+                    ty: v.ty,
+                };
+                EvalFlow::Value(TypedComptime::new(ty, ComptimeVal::Ptr(ptr)))
+            }
+            other => other,
+        })
+    }
+
+    fn eval_addr_of(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        frame: &mut EvalFrame,
+        operand: ExprId,
+        target_ty: Option<TypeId>,
+    ) -> EvalFlow {
+        if let Some(flow) = self.eval_addr_of_unwrap(file, cid, frame, operand) {
+            return flow;
+        }
+        if let Some(flow) = self.eval_addr_of_byte(file, cid, frame, operand) {
+            return flow;
+        }
+        if let Some((slot, path, elem_ty, attrs)) =
+            self.resolve_place(file, cid, frame, operand, true)
+        {
+            let ptr_ty = self.types.place_ptr(elem_ty, attrs);
+            return EvalFlow::Value(TypedComptime::new(
+                ptr_ty,
+                ComptimeVal::Ptr(ComptimePtr::Slot {
+                    slot,
+                    path,
+                    offset: 0,
+                }),
+            ));
+        }
+        if let Some((id, offset, ty, attrs)) =
+            self.resolve_comptime_global_lvalue(file, cid, frame, operand)
+        {
+            let gptr_ty = self.types.place_ptr(ty, attrs);
+            return EvalFlow::Value(TypedComptime::new(
+                gptr_ty,
+                ComptimeVal::Ptr(ComptimePtr::Global { id, offset }),
+            ));
+        }
+        // Unwrap Optional / ErrorUnion on target_ty to find pointee target type for `&.{ ... }`.
+        let ptr_target = target_ty.map(|mut t| {
+            loop {
+                match self.types.get(t) {
+                    TypeKind::Optional(c) => t = *c,
+                    TypeKind::ErrorUnion { payload, .. } => t = *payload,
+                    _ => break t,
+                }
+            }
+        });
+        let inner_target = ptr_target.and_then(|t| match self.types.get(t).clone() {
+            TypeKind::Pointer(p) if p.size == PtrSize::One => Some(p.child),
+            TypeKind::Pointer(p) if p.size != PtrSize::One => {
+                if let ExprKind::Init {
+                    ty: None,
+                    ref fields,
+                } = self.files[file.0 as usize].ast.expr(operand).kind
+                    && fields.iter().all(|f| matches!(f, InitField::Positional(_)))
+                {
+                    return Some(
+                        self.types
+                            .intern_array(fields.len() as u64, p.child, p.sentinel),
+                    );
+                }
+                None
+            }
+            _ => None,
+        });
+        // Immutable value address: `&const_expr`.
+        let val = match self.eval_expr_flow(file, cid, frame, operand, inner_target) {
+            EvalFlow::Value(v) => v,
+            other => return other,
+        };
+        // A place in a run-time local is at a run-time address, whatever is
+        // known of its value.
+        if self.in_runtime_local(file, frame, operand) {
+            let attrs = self.runtime_place_attrs(file, cid, frame, operand);
+            let ptr_ty = self.types.place_ptr(val.ty, attrs);
+            return EvalFlow::Value(TypedComptime::new(ptr_ty, ComptimeVal::RuntimeValue));
+        }
+        if let ComptimeVal::FnTemplate(ref key) = val.val {
+            let span = self.files[file.0 as usize].ast.expr(operand).span;
+            if let Some(fid) = self.instantiate_concrete(key, CallSite::at(file, span)) {
+                let ptr_ty = self.fn_ptr_type(fid);
+                return EvalFlow::Value(TypedComptime::new(
+                    ptr_ty,
+                    ComptimeVal::Ptr(ComptimePtr::Fn(fid)),
+                ));
+            }
+        }
+        let span = self.files[file.0 as usize].ast.expr(operand).span;
+        let val = if let Some(it) = inner_target {
+            if !matches!(val.val, ComptimeVal::RuntimeValue)
+                && !matches!(self.types.get(it), TypeKind::AnyOpaque)
+            {
+                self.coerce_comptime(file, span, val, it)
+            } else {
+                val
+            }
+        } else {
+            val
+        };
+        if matches!(val.val, ComptimeVal::RuntimeValue) {
+            let attrs = self.runtime_place_attrs(file, cid, frame, operand);
+            let ptr_ty = self.types.place_ptr(val.ty, attrs);
+            return EvalFlow::Value(TypedComptime::new(ptr_ty, ComptimeVal::RuntimeValue));
+        }
+        let attrs = self.runtime_place_attrs(file, cid, frame, operand);
+        let ptr_ty = (self.types).place_ptr(
+            val.ty,
+            PlaceAttrs {
+                is_const: true,
+                ..attrs
+            },
+        );
+        EvalFlow::Value(TypedComptime::new(
+            ptr_ty,
+            ComptimeVal::Ptr(ComptimePtr::Const {
+                val: Box::new(val.val),
+                ty: val.ty,
+            }),
+        ))
+    }
+
+    /// Whether the place `e` is a run-time local or a field, element or
+    /// payload of one: a local the env binds `&name` for.
+    fn in_runtime_local(&self, file: FileId, frame: &EvalFrame, mut e: ExprId) -> bool {
+        loop {
+            match &self.files[file.0 as usize].ast.expr(e).kind {
+                ExprKind::Field { base, .. }
+                | ExprKind::Index { base, .. }
+                | ExprKind::UnwrapOptional(base)
+                | ExprKind::Try(base) => e = *base,
+                ExprKind::Ident(n) => return frame.lookup(&format!("&{n}")).is_some(),
+                _ => return false,
+            }
+        }
+    }
+
+    /// What `&place` takes from the run-time place `e`: a run-time local
+    /// `x` from the type the env binds to `&x`, anything else as the
+    /// checker's `place_attrs` does. A temporary gives a constant.
+    fn runtime_place_attrs(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        frame: &mut EvalFrame,
+        e: ExprId,
+    ) -> PlaceAttrs {
+        let temp = PlaceAttrs {
+            is_const: true,
+            ..Default::default()
+        };
+        let ty_of = |s: &mut Self, frame: &mut EvalFrame, x: ExprId| match s
+            .eval_expr_flow(file, cid, frame, x, None)
+        {
+            EvalFlow::Value(v) => Some(v.ty),
+            _ => None,
+        };
+        match self.files[file.0 as usize].ast.expr(e).kind.clone() {
+            ExprKind::Ident(n) => match frame.lookup(&format!("&{n}")) {
+                Some(LocalSlot::Const(p)) => self.types.pointee_place(p.ty).unwrap_or(temp),
+                _ => temp,
+            },
+            ExprKind::Deref(p) => (ty_of(self, frame, p))
+                .and_then(|t| self.types.pointee_place(t))
+                .unwrap_or_default(),
+            ExprKind::Field { base, name } => {
+                let Some(bt) = ty_of(self, frame, base) else {
+                    return temp;
+                };
+                let (holder, b) = match self.types.get(bt) {
+                    TypeKind::Pointer(p) if p.size == PtrSize::One => {
+                        (p.child, self.types.pointee_place(bt).unwrap_or_default())
+                    }
+                    _ => (bt, self.runtime_place_attrs(file, cid, frame, base)),
+                };
+                if let Some(c) = self.types.container_id_of(holder) {
+                    self.ensure_container_fields(c);
+                }
+                let idx = match self.types.get(holder) {
+                    TypeKind::Struct(s) => s.fields.iter().position(|f| f.name == name),
+                    TypeKind::Union(u) => u.fields.iter().position(|f| f.name == name),
+                    _ => None,
+                };
+                idx.map_or(b, |i| self.types.field_place(b, holder, i))
+            }
+            ExprKind::Index { base, index } => {
+                let Some(bt) = ty_of(self, frame, base) else {
+                    return temp;
+                };
+                // A tuple's index names a field, through a pointer to it too.
+                let holder = match self.types.get(bt) {
+                    TypeKind::Pointer(p) if p.size == PtrSize::One => p.child,
+                    _ => bt,
+                };
+                if matches!(self.types.get(holder), TypeKind::Struct(s) if s.is_tuple) {
+                    let b = match self.types.pointee_place(bt) {
+                        Some(b) => b,
+                        None => self.runtime_place_attrs(file, cid, frame, base),
+                    };
+                    let i = match self.eval_expr_flow(file, cid, frame, index, None) {
+                        EvalFlow::Value(v) => v.val.as_int().and_then(|i| usize::try_from(i).ok()),
+                        _ => None,
+                    };
+                    return i.map_or(b, |i| self.types.field_place(b, holder, i));
+                }
+                let elem = match self.types.get(bt).clone() {
+                    TypeKind::Array(a) => a.child,
+                    TypeKind::Vector(v) => v.child,
+                    TypeKind::Pointer(p) => match self.types.get(p.child) {
+                        TypeKind::Array(a) if p.size == PtrSize::One => a.child,
+                        _ => p.child,
+                    },
+                    _ => return temp,
+                };
+                let index = match self.eval_expr_flow(file, cid, frame, index, None) {
+                    EvalFlow::Value(v) => v.val.as_int().and_then(|i| u64::try_from(i).ok()),
+                    _ => None,
+                };
+                let b = match self.types.pointee_place(bt) {
+                    Some(b) => b,
+                    None => self.runtime_place_attrs(file, cid, frame, base),
+                };
+                self.types.elem_place(b, elem, index)
+            }
+            ExprKind::UnwrapOptional(b) | ExprKind::Try(b) => {
+                self.runtime_place_attrs(file, cid, frame, b)
+            }
+            _ => temp,
+        }
+    }
+
+    fn resolve_comptime_global_lvalue(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        frame: &mut EvalFrame,
+        expr_id: ExprId,
+    ) -> Option<(GlobalId, i64, TypeId, PlaceAttrs)> {
+        let expr = self.files[file.0 as usize].ast.expr(expr_id).clone();
+        let global = |s: &Self, id: GlobalId, is_const| PlaceAttrs {
+            is_const,
+            align: s.hir_globals.get(id.0 as usize).and_then(|g| g.align),
+            ..Default::default()
+        };
+        match expr.kind {
+            ExprKind::Ident(name) => {
+                if frame.lookup(&name).is_some() {
+                    return None;
+                }
+                if let Some(DeclBinding::Global { id, ty, is_const }) =
+                    self.lookup_lexical(cid, &name)
+                {
+                    return Some((id, 0, ty, global(self, id, is_const)));
+                }
+                None
+            }
+            ExprKind::Field { base, name } => {
+                if let Some((id, off, base_ty, attrs)) =
+                    self.resolve_comptime_global_lvalue(file, cid, frame, base)
+                {
+                    if let TypeKind::Struct(s) = self.types.get(base_ty).clone()
+                        && let Some(i) = s.fields.iter().position(|f| f.name == name)
+                    {
+                        let (f_off, f_ty) = (s.fields[i].offset, s.fields[i].ty);
+                        let attrs = self.types.field_place(attrs, base_ty, i);
+                        return Some((id, off + f_off as i64, f_ty, attrs));
+                    }
+                    return None;
+                }
+                if let EvalFlow::Value(bv) = self.eval_expr_flow(file, cid, frame, base, None)
+                    && bv.ty == TypeId::TYPE
+                    && let Some(target_t) = bv.val.as_type()
+                    && let Some(tcid) = self.types.container_id_of(target_t)
+                {
+                    self.ensure_container_fields(tcid);
+                    if let Some(DeclBinding::Global { id, ty, is_const }) =
+                        self.resolve_container_decl(tcid, &name)
+                    {
+                        return Some((id, 0, ty, global(self, id, is_const)));
+                    }
+                }
+                None
+            }
+            ExprKind::Index { base, index } => {
+                let (id, off, base_ty, attrs) =
+                    self.resolve_comptime_global_lvalue(file, cid, frame, base)?;
+                let elem_ty = match self.types.get(base_ty) {
+                    TypeKind::Array(a) => a.child,
+                    _ => return None,
+                };
+                let EvalFlow::Value(iv) = self.eval_expr_flow(file, cid, frame, index, None) else {
+                    return None;
+                };
+                let idx = iv.val.as_int()? as i64;
+                let stride = self.types.size_of(elem_ty) as i64;
+                let attrs = self
+                    .types
+                    .elem_place(attrs, elem_ty, u64::try_from(idx).ok());
+                Some((id, off + idx * stride, elem_ty, attrs))
+            }
+            _ => None,
+        }
+    }
+
+    /// Field `name` of the `ty` held at `slot`/`path`: its index and type. A
+    /// union's field is a place only while it is the active one.
+    fn field_step(
+        &mut self,
+        ty: TypeId,
+        name: &str,
+        slot: u32,
+        path: &[ComptimePathStep],
+    ) -> Option<(usize, TypeId)> {
+        if let Some(c) = self.types.container_id_of(ty) {
+            self.ensure_container_fields(c);
+        }
+        match self.types.get(ty) {
+            TypeKind::Struct(s) => s
+                .fields
+                .iter()
+                .position(|f| f.name == name)
+                .map(|i| (i, s.fields[i].ty)),
+            // A slice's `ptr` and `len` are its fields 0 and 1.
+            TypeKind::Pointer(p) if p.size == PtrSize::Slice => match name {
+                "ptr" => {
+                    let many = PtrTypeInfo {
+                        size: PtrSize::Many,
+                        ..p.clone()
+                    };
+                    Some((0, self.types.intern_ptr(many)))
+                }
+                "len" => Some((1, TypeId::USIZE)),
+                _ => None,
+            },
+            TypeKind::Union(u) => {
+                let i = u.fields.iter().position(|f| f.name == name)?;
+                let (fty, tag_val, layout) = (u.fields[i].ty, u.fields[i].tag_val, u.layout);
+                let cur = self.heap.read_path(&self.types, slot, path)?;
+                let ComptimeVal::Union { field_idx, .. } = cur else {
+                    return None;
+                };
+                if field_idx == i {
+                    return Some((i, fty));
+                }
+                // A store through an inactive field of a packed or extern
+                // union as wide as the union writes all of its bits.
+                let full = match layout {
+                    ContainerLayout::Packed => {
+                        self.types.bit_size_of(fty) == self.types.bit_size_of(ty)
+                    }
+                    ContainerLayout::Extern => self.types.size_of(fty) == self.types.size_of(ty),
+                    ContainerLayout::Auto => false,
+                };
+                let payload = self.reinterpret_union_field(ty, &cur, i).filter(|_| full)?;
+                let as_field = ComptimeVal::Union {
+                    field_idx: i,
+                    tag_val,
+                    payload: Box::new(payload),
+                };
+                self.heap
+                    .write_path(&self.types, slot, path, as_field)
+                    .then_some((i, fty))
+            }
+            _ => None,
+        }
+    }
+
+    /// The type of field `idx` of `ty` when `ty` is a tuple and the field
+    /// has storage.
+    fn tuple_field_place(&mut self, ty: TypeId, idx: usize) -> Option<TypeId> {
+        self.ensure_type_laid_out(ty);
+        match self.types.get(ty) {
+            TypeKind::Struct(s) if s.is_tuple => {
+                let f = s.fields.get(idx)?;
+                (!f.is_comptime).then_some(f.ty)
+            }
+            _ => None,
+        }
+    }
+
+    /// Element `idx` of what the pointer `p` at `slot`/`path`/`offset`
+    /// points to: a field of a tuple it points to, else an element.
+    fn elem_of_slot_ptr(
+        &mut self,
+        p: &PtrTypeInfo,
+        slot: u32,
+        mut path: Vec<ComptimePathStep>,
+        offset: usize,
+        idx: usize,
+    ) -> Option<SlotPlace> {
+        if p.size == PtrSize::One
+            && let Some(fty) = self.tuple_field_place(p.child, idx)
+        {
+            if offset > 0 {
+                path.push(ComptimePathStep::Index(offset));
+            }
+            path.push(ComptimePathStep::Field(idx));
+            let attrs = self.types.field_place(p.pointee(), p.child, idx);
+            return Some((slot, path, fty, attrs));
+        }
+        let child = match self.types.get(p.child) {
+            TypeKind::Array(a) if p.size == PtrSize::One => a.child,
+            _ => p.child,
+        };
+        path.push(ComptimePathStep::Index(offset + idx));
+        let attrs = self.types.elem_place(p.pointee(), child, Some(idx as u64));
+        Some((slot, path, child, attrs))
+    }
+
+    /// The value of `&seq[idx]` for `seq`, a comptime pointer or slice into a
+    /// slot or a global, typed `ptr_ty`.
+    pub(crate) fn seq_elem_ptr(
+        &mut self,
+        seq: &TypedComptime,
+        idx: usize,
+        ptr_ty: TypeId,
+    ) -> Option<TypedComptime> {
+        let TypeKind::Pointer(p) = self.types.get(seq.ty).clone() else {
+            return None;
+        };
+        let ptr = match &seq.val {
+            ComptimeVal::Ptr(ptr) | ComptimeVal::Slice { ptr, .. } => ptr,
+            _ => return None,
+        };
+        let val = match ptr {
+            ComptimePtr::Slot { slot, path, offset } => {
+                let (slot, path, ..) =
+                    self.elem_of_slot_ptr(&p, *slot, path.clone(), *offset, idx)?;
+                ComptimePtr::Slot {
+                    slot,
+                    path,
+                    offset: 0,
+                }
+            }
+            ComptimePtr::Global { id, offset } => {
+                let elem = match self.types.get(p.child) {
+                    TypeKind::Array(a) if p.size == PtrSize::One => a.child,
+                    _ => p.child,
+                };
+                let at = offset + (idx as i64) * self.types.size_of(elem) as i64;
+                ComptimePtr::Global {
+                    id: *id,
+                    offset: at,
+                }
+            }
+            _ => return None,
+        };
+        Some(TypedComptime::new(ptr_ty, ComptimeVal::Ptr(val)))
+    }
+
+    /// The comptime variable place `expr_id` names that a store may write: a
+    /// slot, a path in it and the place's type.
+    fn resolve_comptime_lvalue(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        frame: &mut EvalFrame,
+        expr_id: ExprId,
+    ) -> Option<(u32, Vec<ComptimePathStep>, TypeId)> {
+        let (slot, path, ty, attrs) = self.resolve_var_place(file, cid, frame, expr_id)?;
+        (!attrs.is_const).then_some((slot, path, ty))
+    }
+
+    /// The place `expr_id` names in a comptime variable, whatever the
+    /// qualifiers the pointers it is reached through give it.
+    fn resolve_var_place(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        frame: &mut EvalFrame,
+        expr_id: ExprId,
+    ) -> Option<SlotPlace> {
+        let place = self.resolve_place(file, cid, frame, expr_id, false)?;
+        (!self.heap.is_const(place.0)).then_some(place)
+    }
+
+    /// The place a store to `lhs` writes, or the error that it has none: a
+    /// constant, or a place in no comptime variable.
+    fn comptime_store_place(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        frame: &mut EvalFrame,
+        lhs: ExprId,
+    ) -> Option<(u32, Vec<ComptimePathStep>, TypeId)> {
+        if let Some(place) = self.resolve_comptime_lvalue(file, cid, frame, lhs) {
+            return Some(place);
+        }
+        let span = self.files[file.0 as usize].ast.expr(lhs).span;
+        let msg = match self.resolve_place(file, cid, frame, lhs, true) {
+            Some((.., attrs)) if attrs.is_const => "cannot assign to constant",
+            _ => "unable to evaluate comptime expression: store to a runtime value",
+        };
+        self.err(file, span, msg);
+        None
+    }
+
+    /// The place of the container-level constant `name` of `owner`.
+    fn decl_const_place(&mut self, owner: ContainerId, name: &str) -> Option<SlotPlace> {
+        match self.resolve_container_decl(owner, name)? {
+            DeclBinding::Comptime(v) => {
+                let slot = self.decl_const_slot(owner, name, &v)?;
+                Some((slot, Vec::new(), v.ty, self.slot_attrs(slot)))
+            }
+            _ => None,
+        }
+    }
+
+    /// The comptime place of the field `name` of the place or pointer `base`.
+    fn field_place(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        frame: &mut EvalFrame,
+        base: ExprId,
+        name: &str,
+        consts: bool,
+    ) -> Option<SlotPlace> {
+        if let Some((slot, mut path, mut bty, attrs)) =
+            self.resolve_place(file, cid, frame, base, consts)
+        {
+            if let TypeKind::Pointer(p) = self.types.get(bty).clone()
+                && p.size == PtrSize::One
+            {
+                if let Some(ComptimeVal::Ptr(ComptimePtr::Slot {
+                    slot: pslot,
+                    path: mut npath,
+                    offset,
+                })) = self.heap.read_path(&self.types, slot, &path)
+                {
+                    if offset > 0 {
+                        npath.push(ComptimePathStep::Index(offset));
+                    }
+                    bty = p.child;
+                    let (idx, fty) = self.field_step(bty, name, pslot, &npath)?;
+                    npath.push(ComptimePathStep::Field(idx));
+                    let attrs = self.types.field_place(p.pointee(), bty, idx);
+                    return Some((pslot, npath, fty, attrs));
+                }
+                return None;
+            }
+            let (idx, fty) = self.field_step(bty, name, slot, &path)?;
+            path.push(ComptimePathStep::Field(idx));
+            let attrs = self.types.field_place(attrs, bty, idx);
+            return Some((slot, path, fty, attrs));
+        }
+        // Field write through a const pointer pointing to a mutable slot (e.g. `self: *Self`).
+        let base_v = match self.eval_expr_flow(file, cid, frame, base, None) {
+            EvalFlow::Value(v) => v,
+            _ => return None,
+        };
+        if consts
+            && let Some(t) = base_v.val.as_type()
+            && let Some(owner) = self.types.container_id_of(t)
+        {
+            return self.decl_const_place(owner, name);
+        }
+        if let TypeKind::Pointer(p) = self.types.get(base_v.ty).clone()
+            && p.size == PtrSize::One
+            && let ComptimeVal::Ptr(ComptimePtr::Slot {
+                slot: pslot,
+                path: mut npath,
+                offset,
+            }) = base_v.val
+        {
+            if offset > 0 {
+                npath.push(ComptimePathStep::Index(offset));
+            }
+            let (idx, fty) = self.field_step(p.child, name, pslot, &npath)?;
+            npath.push(ComptimePathStep::Field(idx));
+            let attrs = self.types.field_place(p.pointee(), p.child, idx);
+            return Some((pslot, npath, fty, attrs));
+        }
+        None
+    }
+
+    /// The comptime place `expr_id` names, in a comptime variable or, with
+    /// `consts`, in a constant, whose slot holds it for its address.
+    fn resolve_place(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        frame: &mut EvalFrame,
+        expr_id: ExprId,
+        consts: bool,
+    ) -> Option<SlotPlace> {
+        let expr = self.files[file.0 as usize].ast.expr(expr_id).clone();
+        let root =
+            |s: &Self, slot: u32, ty: TypeId| Some((slot, Vec::new(), ty, s.slot_attrs(slot)));
+        match expr.kind {
+            ExprKind::Ident(name) => match frame.lookup(&name) {
+                Some(LocalSlot::Var { slot, ty }) => root(self, slot, ty),
+                _ if !consts => None,
+                // A run-time local's address is a run-time value.
+                Some(LocalSlot::Const(_)) if frame.lookup(&format!("&{name}")).is_some() => None,
+                Some(LocalSlot::Const(v)) => {
+                    let slot = self.const_slot(&v)?;
+                    root(self, slot, v.ty)
+                }
+                None => match self.declaring_container(cid, &name) {
+                    Some(owner) => self.decl_const_place(owner, &name),
+                    None => match self.lookup_lexical(cid, &name)? {
+                        DeclBinding::Comptime(v) => {
+                            let slot = self.const_slot(&v)?;
+                            root(self, slot, v.ty)
+                        }
+                        _ => None,
+                    },
+                },
+            },
+            ExprKind::Deref(inner) => {
+                let v = match self.eval_expr_flow(file, cid, frame, inner, None) {
+                    EvalFlow::Value(v) => v,
+                    _ => return None,
+                };
+                let child = match self.types.get(v.ty).clone() {
+                    TypeKind::Pointer(p) if p.size == PtrSize::Slice => match &v.val {
+                        ComptimeVal::Slice { len, .. } => {
+                            self.types.intern_array(*len as u64, p.child, None)
+                        }
+                        _ => return None,
+                    },
+                    TypeKind::Pointer(p) => p.child,
+                    _ => return None,
+                };
+                match v.val {
+                    ComptimeVal::Ptr(ComptimePtr::Slot { slot, path, offset })
+                    | ComptimeVal::Slice {
+                        ptr: ComptimePtr::Slot { slot, path, offset },
+                        ..
+                    } => {
+                        let mut path = path;
+                        // A pointer to an array within a larger array names a range of it.
+                        let held = self.heap.read_path(&self.types, slot, &path);
+                        let held_len = held.as_ref().and_then(|h| match h {
+                            ComptimeVal::Array(v) => Some(v.len()),
+                            ComptimeVal::Bytes(b) => Some(b.len()),
+                            _ => None,
+                        });
+                        match self.types.get(child) {
+                            TypeKind::Array(a)
+                                if offset > 0 || held_len != Some(a.len as usize) =>
+                            {
+                                let len = a.len as usize;
+                                path.push(ComptimePathStep::Range { start: offset, len });
+                            }
+                            _ if offset > 0 => path.push(ComptimePathStep::Index(offset)),
+                            _ => {}
+                        }
+                        Some((slot, path, child, self.types.pointee_place(v.ty)?))
+                    }
+                    _ => None,
+                }
+            }
+            ExprKind::Try(inner) | ExprKind::UnwrapOptional(inner) => {
+                let (slot, mut path, ty, attrs) =
+                    self.resolve_place(file, cid, frame, inner, consts)?;
+                let payload = match self.types.get(ty) {
+                    TypeKind::Optional(c) => *c,
+                    TypeKind::ErrorUnion { payload, .. } => *payload,
+                    _ => return None,
+                };
+                match self.heap.read_path(&self.types, slot, &path)? {
+                    ComptimeVal::Optional(Some(_)) | ComptimeVal::ErrorUnion(Ok(_)) => {}
+                    _ => return None,
+                }
+                path.push(ComptimePathStep::Payload);
+                let attrs = PlaceAttrs {
+                    align: None,
+                    ..attrs
+                };
+                Some((slot, path, payload, attrs))
+            }
+            ExprKind::Field { base, name } => {
+                self.field_place(file, cid, frame, base, &name, consts)
+            }
+            ExprKind::BuiltinCall { name, args } if name == "field" && args.len() == 2 => {
+                let fname = self.arg_val(file, cid, frame, args[1], None)?;
+                let fname = String::from_utf8(fname.val.as_bytes(&self.heap, &self.types)?).ok()?;
+                self.field_place(file, cid, frame, args[0], &fname, consts)
+            }
+            ExprKind::Index { base, index } => {
+                let idx_val = match self.eval_expr_flow(file, cid, frame, index, None) {
+                    EvalFlow::Value(v) => v.val.as_int()? as usize,
+                    _ => return None,
+                };
+                if let Some((slot, mut path, bty, attrs)) =
+                    self.resolve_place(file, cid, frame, base, consts)
+                {
+                    if let Some(fty) = self.tuple_field_place(bty, idx_val) {
+                        path.push(ComptimePathStep::Field(idx_val));
+                        let attrs = self.types.field_place(attrs, bty, idx_val);
+                        return Some((slot, path, fty, attrs));
+                    }
+                    match self.types.get(bty).clone() {
+                        TypeKind::Array(a) => {
+                            // An element of a range is an element of the array holding it.
+                            let idx = match path.last() {
+                                Some(&ComptimePathStep::Range { start, .. }) => {
+                                    path.pop();
+                                    start + idx_val
+                                }
+                                _ => idx_val,
+                            };
+                            path.push(ComptimePathStep::Index(idx));
+                            let attrs =
+                                (self.types).elem_place(attrs, a.child, Some(idx_val as u64));
+                            return Some((slot, path, a.child, attrs));
+                        }
+                        TypeKind::Vector(v) => {
+                            path.push(ComptimePathStep::Index(idx_val));
+                            let attrs =
+                                (self.types).elem_place(attrs, v.child, Some(idx_val as u64));
+                            return Some((slot, path, v.child, attrs));
+                        }
+                        TypeKind::Pointer(p) => {
+                            let held = self.heap.read_path(&self.types, slot, &path);
+                            if let Some((pslot, ppath, offset)) =
+                                held.and_then(|v| self.pointee_slot(&v))
+                            {
+                                return self.elem_of_slot_ptr(&p, pslot, ppath, offset, idx_val);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                // Indexing through a const slice/pointer pointing to a mutable slot (e.g. `slice_param[i] = x`).
+                let base_v = match self.eval_expr_flow(file, cid, frame, base, None) {
+                    EvalFlow::Value(v) => v,
+                    _ => return None,
+                };
+                if let TypeKind::Pointer(p) = self.types.get(base_v.ty).clone()
+                    && let Some((slot, path, offset)) = self.pointee_slot(&base_v.val)
+                {
+                    return self.elem_of_slot_ptr(&p, slot, path, offset, idx_val);
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
+    /// The slot place the pointer or slice `v` points to. A constant it
+    /// points to is in the slot interned for that value, the one object it
+    /// has, as Zig interns an anonymous value.
+    fn pointee_slot(&mut self, v: &ComptimeVal) -> Option<(u32, Vec<ComptimePathStep>, usize)> {
+        let (ComptimeVal::Ptr(ptr) | ComptimeVal::Slice { ptr, .. }) = v else {
+            return None;
+        };
+        match ptr {
+            ComptimePtr::Slot { slot, path, offset } => Some((*slot, path.clone(), *offset)),
+            ComptimePtr::Const { val, ty } => {
+                let held = TypedComptime::new(*ty, (**val).clone());
+                Some((self.const_slot(&held)?, Vec::new(), 0))
+            }
+            _ => None,
+        }
+    }
+
+    fn eval_unary_val(
+        &mut self,
+        file: FileId,
+        span: Span,
+        op: UnaryOp,
+        val: TypedComptime,
+    ) -> EvalFlow {
+        let is_vector = matches!(self.types.get(val.ty), TypeKind::Vector(_));
+        if matches!(val.val, ComptimeVal::RuntimeValue) {
+            let res_ty = if op == UnaryOp::Not && !is_vector {
+                TypeId::BOOL
+            } else {
+                val.ty
+            };
+            return EvalFlow::Value(TypedComptime::new(res_ty, ComptimeVal::RuntimeValue));
+        }
+        if let (TypeKind::Vector(vt), ComptimeVal::Vector(elems)) =
+            (self.types.get(val.ty), &val.val)
+            && op != UnaryOp::AddrOf
+        {
+            return self.eval_unary_lanes(file, span, op, (vt.len, vt.child), elems.clone());
+        }
+        match op {
+            UnaryOp::Not => match val.val.as_bool() {
+                Some(b) => EvalFlow::Value(TypedComptime::new(TypeId::BOOL, ComptimeVal::Bool(!b))),
+                None => EvalFlow::Err,
+            },
+            UnaryOp::Neg | UnaryOp::NegWrap => match val.val {
+                ComptimeVal::Int(i)
+                    if self
+                        .types
+                        .int_info(val.ty)
+                        .map_or(i != i128::MIN, |t| t.1 <= 128) =>
+                {
+                    match self.negate_int(file, span, i, val.ty, op == UnaryOp::NegWrap) {
+                        Some(r) => EvalFlow::Value(TypedComptime::new(val.ty, ComptimeVal::Int(r))),
+                        None => EvalFlow::Err,
+                    }
+                }
+                ComptimeVal::Int(_) | ComptimeVal::BigInt(_) => {
+                    let Some(v) = int_value(&self.types, &val.val, val.ty) else {
+                        return EvalFlow::Err;
+                    };
+                    match int_of_type(&self.types, &v.neg(), val.ty, op == UnaryOp::NegWrap) {
+                        Some(r) => EvalFlow::Value(TypedComptime::new(val.ty, r)),
+                        None => {
+                            let name = self.types.type_name(val.ty);
+                            self.err(file, span, format!("overflow of integer type `{name}`"));
+                            EvalFlow::Err
+                        }
+                    }
+                }
+                ComptimeVal::Float(f) => {
+                    EvalFlow::Value(TypedComptime::new(val.ty, ComptimeVal::Float(-f)))
+                }
+                _ => EvalFlow::Err,
+            },
+            UnaryOp::BitNot => match val.val {
+                ComptimeVal::Int(i) if self.types.int_info(val.ty).is_none_or(|t| t.1 <= 128) => {
+                    let r = if let Some((signed, bits)) = self.types.int_info(val.ty) {
+                        wrap_int(!i, signed, bits)
+                    } else {
+                        !i
+                    };
+                    EvalFlow::Value(TypedComptime::new(val.ty, ComptimeVal::Int(r)))
+                }
+                ComptimeVal::Int(_) | ComptimeVal::BigInt(_) => {
+                    let v = int_value(&self.types, &val.val, val.ty);
+                    match v.and_then(|v| int_of_type(&self.types, &v.not(), val.ty, true)) {
+                        Some(r) => EvalFlow::Value(TypedComptime::new(val.ty, r)),
+                        None => EvalFlow::Err,
+                    }
+                }
+                _ => EvalFlow::Err,
+            },
+            UnaryOp::AddrOf => EvalFlow::Err,
+        }
+    }
+
+    /// `op` of the vector `elems` of `len` lanes of `child`, each lane by the
+    /// scalar rule; an undefined lane stays undefined, as in Zig's `zirBitNot`
+    /// and `zirNegate`.
+    fn eval_unary_lanes(
+        &mut self,
+        file: FileId,
+        span: Span,
+        op: UnaryOp,
+        (len, child): (u32, TypeId),
+        elems: Vec<ComptimeVal>,
+    ) -> EvalFlow {
+        let mut elem_ty = if op == UnaryOp::Not {
+            TypeId::BOOL
+        } else {
+            child
+        };
+        let mut out = Vec::with_capacity(elems.len());
+        for e in elems {
+            if matches!(e, ComptimeVal::Undef) {
+                out.push(e);
+                continue;
+            }
+            match self.eval_unary_val(file, span, op, TypedComptime::new(child, e)) {
+                EvalFlow::Value(v) => {
+                    elem_ty = v.ty;
+                    out.push(v.val);
+                }
+                other => return other,
+            }
+        }
+        let ty = self.types.intern_vector(len, elem_ty);
+        EvalFlow::Value(TypedComptime::new(ty, ComptimeVal::Vector(out)))
+    }
+
+    /// Reports `x op y` for `+`, `-`, `*` or `/` when its value is not one
+    /// of `ty`, Zig's comptime overflow rule.
+    fn check_int_arith(
+        &mut self,
+        file: FileId,
+        span: Span,
+        op: BinaryOp,
+        x: i128,
+        y: i128,
+        ty: TypeId,
+    ) -> bool {
+        let unsigned128 = self.types.int_info(ty) == Some((false, 128));
+        let exact = if unsigned128 {
+            let (a, b) = (x as u128, y as u128);
+            let r = match op {
+                BinaryOp::Add => a.checked_add(b),
+                BinaryOp::Sub => a.checked_sub(b),
+                BinaryOp::Div => a.checked_div(b),
+                _ => a.checked_mul(b),
+            };
+            r.map(|v| v as i128)
+        } else {
+            let r = match op {
+                BinaryOp::Add => x.checked_add(y),
+                BinaryOp::Sub => x.checked_sub(y),
+                BinaryOp::Div => x.checked_div(y),
+                _ => x.checked_mul(y),
+            };
+            r.filter(|&v| self.int_value_fits(v, TypeId::COMPTIME_INT, ty))
+        };
+        if exact.is_some() {
+            return true;
+        }
+        let name = self.types.type_name(ty);
+        self.err(file, span, format!("overflow of integer type `{name}`"));
+        false
+    }
+
+    /// Reports a shift Zig rejects at comptime: a negative amount, or an
+    /// amount at or above the width of a sized operand.
+    fn check_shift(&mut self, file: FileId, span: Span, y: i128, ty: TypeId) -> bool {
+        let msg = if y < 0 {
+            format!("shift by negative amount `{y}`")
+        } else if let Some((_, bits)) = self.types.int_info(ty) {
+            if y < i128::from(bits) {
+                return true;
+            }
+            let name = self.types.type_name(ty);
+            format!("shift amount `{y}` is too large for operand type `{name}`")
+        } else {
+            return true;
+        };
+        self.err(file, span, msg);
+        false
+    }
+
+    fn eval_binary_expr(
+        &mut self,
+        site: EvalSite,
+        frame: &mut EvalFrame,
+        op: BinaryOp,
+        lhs_expr: ExprId,
+        rhs_expr: ExprId,
+        target_ty: Option<TypeId>,
+    ) -> EvalFlow {
+        let EvalSite { file, cid, span } = site;
+        // Short-circuit operators first.
+        match op {
+            BinaryOp::And | BinaryOp::Or => {
+                // The value that decides the result: `false` for `and`, `true` for `or`.
+                let decides = op == BinaryOp::Or;
+                let bool_val = |v| EvalFlow::Value(TypedComptime::new(TypeId::BOOL, v));
+                let lv = match self.eval_expr_flow(file, cid, frame, lhs_expr, Some(TypeId::BOOL)) {
+                    EvalFlow::Value(v) => v,
+                    other => return other,
+                };
+                if matches!(lv.val, ComptimeVal::RuntimeValue) {
+                    // A comptime-known right operand that decides the result
+                    // makes it comptime-known, as Zig's `zirBoolBr` does.
+                    let cp = self.begin_speculation();
+                    let rv = self.eval_expr_flow(file, cid, frame, rhs_expr, Some(TypeId::BOOL));
+                    let known = match rv {
+                        EvalFlow::Value(v) => v.val.as_bool().filter(|&b| b == decides),
+                        _ => None,
+                    }
+                    .filter(|_| !self.reported_since(cp) && !self.heap.speculation_wrote());
+                    self.end_speculation(cp, known.is_some());
+                    return bool_val(known.map_or(ComptimeVal::RuntimeValue, ComptimeVal::Bool));
+                }
+                let lspan = self.files[file.0 as usize].ast.expr(lhs_expr).span;
+                let Some(lb) = self.comptime_cond(file, lspan, &lv) else {
+                    return EvalFlow::Err;
+                };
+                if lb == decides {
+                    return bool_val(ComptimeVal::Bool(lb));
+                }
+                let rv = match self.eval_expr_flow(file, cid, frame, rhs_expr, Some(TypeId::BOOL)) {
+                    EvalFlow::Value(v) => v,
+                    other => return other,
+                };
+                if matches!(rv.val, ComptimeVal::RuntimeValue) {
+                    return bool_val(ComptimeVal::RuntimeValue);
+                }
+                let rspan = self.files[file.0 as usize].ast.expr(rhs_expr).span;
+                return match self.comptime_cond(file, rspan, &rv) {
+                    Some(b) => bool_val(ComptimeVal::Bool(b)),
+                    None => EvalFlow::Err,
+                };
+            }
+            BinaryOp::Orelse => {
+                let lv = match self.eval_expr_flow(file, cid, frame, lhs_expr, None) {
+                    EvalFlow::Value(v) => v,
+                    other => return other,
+                };
+                let inner_ty = match self.types.get(lv.ty) {
+                    TypeKind::Optional(c) => Some(*c),
+                    TypeKind::Null => None,
+                    _ => Some(lv.ty),
+                };
+                return match lv.val {
+                    ComptimeVal::Optional(Some(inner)) => {
+                        EvalFlow::Value(TypedComptime::new(inner_ty.unwrap_or(lv.ty), *inner))
+                    }
+                    // The handler of a comptime-known null keeps its own type.
+                    ComptimeVal::Optional(None) | ComptimeVal::Null => {
+                        self.eval_expr_flow(file, cid, frame, rhs_expr, target_ty)
+                    }
+                    ComptimeVal::RuntimeValue => EvalFlow::Value(TypedComptime::new(
+                        inner_ty.unwrap_or(lv.ty),
+                        ComptimeVal::RuntimeValue,
+                    )),
+                    _ => EvalFlow::Value(lv),
+                };
+            }
+            _ => {}
+        }
+
+        let lv = match self.eval_expr_flow(file, cid, frame, lhs_expr, None) {
+            EvalFlow::Value(v) => v,
+            other => return other,
+        };
+        // The amount of `<<` and `>>` has the result type `Log2Int(@TypeOf(lhs))`.
+        let shift = matches!(op, BinaryOp::Shl | BinaryOp::Shr);
+        let amount_ty = shift.then(|| self.types.log2_int_type(lv.ty)).flatten();
+        let rv = match self.eval_expr_flow(file, cid, frame, rhs_expr, amount_ty) {
+            EvalFlow::Value(v) => v,
+            other => return other,
+        };
+        self.eval_binary_values(file, span, op, lv, rv)
+    }
+
+    /// `lv op rv` over comptime values, for every operator but the
+    /// short-circuiting ones and `orelse`.
+    pub(crate) fn eval_binary_values(
+        &mut self,
+        file: FileId,
+        span: Span,
+        op: BinaryOp,
+        mut lv: TypedComptime,
+        mut rv: TypedComptime,
+    ) -> EvalFlow {
+        if matches!(lv.val, ComptimeVal::RuntimeValue)
+            || matches!(rv.val, ComptimeVal::RuntimeValue)
+        {
+            let res_ty = if matches!(
+                op,
+                BinaryOp::Eq
+                    | BinaryOp::Ne
+                    | BinaryOp::Lt
+                    | BinaryOp::Le
+                    | BinaryOp::Gt
+                    | BinaryOp::Ge
+            ) {
+                match self.types.get(lv.ty) {
+                    TypeKind::Vector(v) => {
+                        let len = v.len;
+                        self.types.intern_vector(len, TypeId::BOOL)
+                    }
+                    _ => TypeId::BOOL,
+                }
+            } else if matches!(op, BinaryOp::Shl | BinaryOp::ShlSat | BinaryOp::Shr) {
+                lv.ty
+            } else if op == BinaryOp::Sub
+                && self.is_non_slice_ptr(lv.ty)
+                && self.is_non_slice_ptr(rv.ty)
+            {
+                TypeId::USIZE
+            } else if matches!(op, BinaryOp::Add | BinaryOp::Sub) && self.is_non_slice_ptr(lv.ty) {
+                lv.ty
+            } else {
+                self.peer_type(lv.ty, rv.ty)
+            };
+            return EvalFlow::Value(TypedComptime::new(res_ty, ComptimeVal::RuntimeValue));
+        }
+        if let Some(flow) = self.eval_vector_binary(file, span, op, &lv, &rv) {
+            return flow;
+        }
+        if op == BinaryOp::Sub && self.is_non_slice_ptr(lv.ty) && self.is_non_slice_ptr(rv.ty) {
+            return self.eval_ptr_diff(file, span, &lv, &rv);
+        }
+        if matches!(op, BinaryOp::Add | BinaryOp::Sub)
+            && let TypeKind::Pointer(p) = self.types.get(lv.ty)
+            && matches!(p.size, PtrSize::Many | PtrSize::C)
+        {
+            let n = rv
+                .val
+                .as_int()
+                .map(|n| if op == BinaryOp::Sub { -n } else { n });
+            let elem = p.child;
+            return match n.and_then(|n| self.offset_comptime_ptr(&lv.val, elem, n)) {
+                Some(v) => EvalFlow::Value(TypedComptime::new(lv.ty, v)),
+                None => EvalFlow::Err,
+            };
+        }
+
+        // Error set merge: `E1 || E2`.
+        if op == BinaryOp::ErrorMerge {
+            let (Some(ta), Some(tb)) = (lv.val.as_type(), rv.val.as_type()) else {
+                return EvalFlow::Err;
+            };
+            let merged = match (self.error_set_members(ta), self.error_set_members(tb)) {
+                (Some(na), Some(nb)) => self.types.intern_error_set([na, nb].concat()),
+                _ => TypeId::ANYERROR,
+            };
+            return EvalFlow::Value(TypedComptime::new(TypeId::TYPE, ComptimeVal::Type(merged)));
+        }
+
+        // Array concatenation `++` and repetition `**`: an array, or a constant
+        // pointer to one when an operand (`**`: the left one) is a pointer, with
+        // the sentinel both operands (`**`: the left one) have.
+        if matches!(op, BinaryOp::ArrayCat | BinaryOp::ArrayMul)
+            && let Some(flow) = self.eval_tuple_cat(op, &lv, &rv)
+        {
+            return flow;
+        }
+        if matches!(op, BinaryOp::ArrayCat | BinaryOp::ArrayMul) {
+            let (le, ls, lp) = self.seq_shape(lv.ty);
+            let (elem_ty, sentinel, by_ptr) = if op == BinaryOp::ArrayCat {
+                let (re, rs, rp) = self.seq_shape(rv.ty);
+                let elem = if le == TypeId::COMPTIME_INT { re } else { le };
+                (elem, cat_sentinel(ls, rs), lp || rp)
+            } else {
+                (le, ls, lp)
+            };
+            let count =
+                (op == BinaryOp::ArrayMul).then(|| rv.val.as_int().unwrap_or(0).max(0) as usize);
+            let bytes = match count {
+                _ if elem_ty != TypeId::U8 => None,
+                Some(k) => lv
+                    .val
+                    .as_bytes(&self.heap, &self.types)
+                    .map(|ba| ba.repeat(k)),
+                None => (lv.val.as_bytes(&self.heap, &self.types))
+                    .zip(rv.val.as_bytes(&self.heap, &self.types))
+                    .map(|(ba, bb)| [ba, bb].concat()),
+            };
+            if let Some(ba) = bytes {
+                let arr_ty = self
+                    .types
+                    .intern_array(ba.len() as u64, TypeId::U8, sentinel);
+                return EvalFlow::Value(if !by_ptr {
+                    TypedComptime::new(arr_ty, ComptimeVal::Bytes(ba))
+                } else if matches!(sentinel, None | Some(0)) {
+                    let ptr_ty = self.types.intern_one_ptr(arr_ty, true);
+                    let bytes = ComptimePtr::Bytes {
+                        bytes: ba,
+                        offset: 0,
+                        nul_terminated: sentinel.is_some(),
+                        within: None,
+                    };
+                    TypedComptime::new(ptr_ty, ComptimeVal::Ptr(bytes))
+                } else {
+                    let elems = ba
+                        .iter()
+                        .map(|&x| ComptimeVal::Int(i128::from(x)))
+                        .collect();
+                    self.array_result(arr_ty, elems, true)
+                });
+            }
+            let elems = match count {
+                Some(k) => (self.seq_elems(&lv))
+                    .map(|la| (0..k).flat_map(|_| la.iter().cloned()).collect::<Vec<_>>()),
+                None => (self.seq_elems(&lv))
+                    .zip(self.seq_elems(&rv))
+                    .map(|(la, lb)| [la, lb].concat()),
+            };
+            if let Some(la) = elems {
+                let arr_ty = self.types.intern_array(la.len() as u64, elem_ty, sentinel);
+                return EvalFlow::Value(self.array_result(arr_ty, la, by_ptr));
+            }
+            let bad = match op == BinaryOp::ArrayCat && self.seq_elems(&lv).is_some() {
+                true => rv.ty,
+                false => lv.ty,
+            };
+            let name = self.types.type_name(bad);
+            self.err(file, span, format!("expected indexable; found `{name}`"));
+            return EvalFlow::Err;
+        }
+
+        // A `comptime_float` compared with a fixed-width float coerces to
+        // its type, as Zig's `cmpNumeric`; other operands compare exactly.
+        let cmp = matches!(
+            op,
+            BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge
+        );
+        let fixed = |t: TypeId| matches!(self.types.get(t), TypeKind::Float { .. });
+        let (lt, rt) = (lv.ty, rv.ty);
+        for (v, other) in [(&mut lv, rt), (&mut rv, lt)] {
+            if cmp
+                && v.ty == TypeId::COMPTIME_FLOAT
+                && fixed(other)
+                && let ComptimeVal::Float(x) = v.val
+            {
+                *v = TypedComptime::new(other, ComptimeVal::Float(self.round_float(other, x)));
+            }
+        }
+
+        // Equality / inequality (handles types, enums, tagged unions vs enum literals, optionals, ints, floats, bools, errors).
+        if matches!(op, BinaryOp::Eq | BinaryOp::Ne) {
+            let eq = self.comptime_eq(&lv, &rv);
+            let res = if op == BinaryOp::Eq { eq } else { !eq };
+            return EvalFlow::Value(TypedComptime::new(TypeId::BOOL, ComptimeVal::Bool(res)));
+        }
+
+        // Ordering comparisons.
+        if matches!(
+            op,
+            BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge
+        ) {
+            if let Some(ord) = cmp_comptime(&self.types, &lv.val, lv.ty, &rv.val, rv.ty) {
+                let res = match op {
+                    BinaryOp::Lt => ord == Ordering::Less,
+                    BinaryOp::Le => ord != Ordering::Greater,
+                    BinaryOp::Gt => ord == Ordering::Greater,
+                    BinaryOp::Ge => ord != Ordering::Less,
+                    _ => false,
+                };
+                return EvalFlow::Value(TypedComptime::new(TypeId::BOOL, ComptimeVal::Bool(res)));
+            }
+            return EvalFlow::Err;
+        }
+
+        // Arithmetic & bitwise on ints/floats.
+        let pty = self.peer_type(lv.ty, rv.ty);
+        if self.types.is_float(pty) {
+            let (Some(x), Some(y)) = (lv.val.as_float(), rv.val.as_float()) else {
+                return EvalFlow::Err;
+            };
+            let (x, y) = (self.round_float(pty, x), self.round_float(pty, y));
+            let r = match op {
+                BinaryOp::Add => x + y,
+                BinaryOp::Sub => x - y,
+                BinaryOp::Mul => x * y,
+                BinaryOp::Div => x / y,
+                BinaryOp::Rem => libm::fmod(x, y),
+                _ => {
+                    self.err(file, span, "invalid float operator at comptime");
+                    return EvalFlow::Err;
+                }
+            };
+            let r = self.round_float(pty, r);
+            return EvalFlow::Value(TypedComptime::new(pty, ComptimeVal::Float(r)));
+        }
+        if let Some(flow) = self.eval_big_int_binary(file, span, op, &mut lv, &mut rv, pty) {
+            return flow;
+        }
+        if let (Some(x), Some(y)) = (lv.val.as_int(), rv.val.as_int()) {
+            let out_ty = if matches!(op, BinaryOp::Shl | BinaryOp::ShlSat | BinaryOp::Shr) {
+                lv.ty
+            } else {
+                pty
+            };
+            if matches!(op, BinaryOp::Shl | BinaryOp::Shr)
+                && !self.check_shift(file, span, y, out_ty)
+            {
+                return EvalFlow::Err;
+            }
+            let is_sat = matches!(
+                op,
+                BinaryOp::AddSat | BinaryOp::SubSat | BinaryOp::MulSat | BinaryOp::ShlSat
+            );
+            let r = match op {
+                BinaryOp::Add | BinaryOp::AddWrap => x.wrapping_add(y),
+                BinaryOp::AddSat => x.saturating_add(y),
+                BinaryOp::Sub | BinaryOp::SubWrap => x.wrapping_sub(y),
+                BinaryOp::SubSat => x.saturating_sub(y),
+                BinaryOp::Mul | BinaryOp::MulWrap => x.wrapping_mul(y),
+                BinaryOp::MulSat => x.saturating_mul(y),
+                BinaryOp::Div => {
+                    if y == 0 {
+                        self.err(file, span, "division by zero at comptime");
+                        return EvalFlow::Err;
+                    }
+                    if self.types.int_info(out_ty) == Some((false, 128)) {
+                        ((x as u128) / (y as u128)) as i128
+                    } else {
+                        x.wrapping_div(y)
+                    }
+                }
+                BinaryOp::Rem => {
+                    if y == 0 {
+                        self.err(file, span, "remainder by zero at comptime");
+                        return EvalFlow::Err;
+                    }
+                    if self.types.int_info(out_ty) == Some((false, 128)) {
+                        ((x as u128) % (y as u128)) as i128
+                    } else {
+                        x.wrapping_rem(y)
+                    }
+                }
+                BinaryOp::BitAnd => x & y,
+                BinaryOp::BitOr => x | y,
+                BinaryOp::BitXor => x ^ y,
+                BinaryOp::Shl => x.wrapping_shl(y as u32),
+                BinaryOp::Shr if self.types.int_info(out_ty) == Some((false, 128)) => {
+                    ((x as u128) >> y) as i128
+                }
+                BinaryOp::Shr => x >> y.min(127),
+                BinaryOp::ShlSat => {
+                    if !(0..127).contains(&y) {
+                        if x > 0 {
+                            i128::MAX
+                        } else if x < 0 {
+                            i128::MIN
+                        } else {
+                            0
+                        }
+                    } else {
+                        x.saturating_mul(1i128 << (y as u32))
+                    }
+                }
+                _ => 0,
+            };
+            if matches!(
+                op,
+                BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div
+            ) && !self.check_int_arith(file, span, op, x, y, out_ty)
+            {
+                return EvalFlow::Err;
+            }
+            let r = if let Some((signed, bits)) = self.types.int_info(out_ty) {
+                if is_sat {
+                    saturate_int(r, signed, bits)
+                } else {
+                    wrap_int(r, signed, bits)
+                }
+            } else {
+                r
+            };
+            return EvalFlow::Value(TypedComptime::new(out_ty, ComptimeVal::Int(r)));
+        }
+
+        EvalFlow::Err
+    }
+
+    /// `lv op rv` lane by lane when an operand is a vector, a scalar operand
+    /// splatted: each lane follows the scalar rules, and a comparison gives
+    /// a vector of `bool`.
+    fn eval_vector_binary(
+        &mut self,
+        file: FileId,
+        span: Span,
+        op: BinaryOp,
+        lv: &TypedComptime,
+        rv: &TypedComptime,
+    ) -> Option<EvalFlow> {
+        let shape = |s: &Self, t: TypeId| match s.types.get(t) {
+            TypeKind::Vector(v) => Some((v.len, v.child)),
+            _ => None,
+        };
+        let (len, child) = shape(self, lv.ty).or_else(|| shape(self, rv.ty))?;
+        let lanes = |v: &TypedComptime, s: &Self| match (&v.val, shape(s, v.ty)) {
+            (ComptimeVal::Vector(es), Some((_, c))) => Some(
+                es.iter()
+                    .map(|e| TypedComptime::new(c, e.clone()))
+                    .collect::<Vec<_>>(),
+            ),
+            (_, None) => Some(vec![v.clone(); len as usize]),
+            _ => None,
+        };
+        let (a, b) = (lanes(lv, self)?, lanes(rv, self)?);
+        let compare = matches!(
+            op,
+            BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge
+        );
+        let mut elem_ty = if compare { TypeId::BOOL } else { child };
+        let mut out = Vec::with_capacity(len as usize);
+        for (x, y) in a.into_iter().zip(b) {
+            match self.eval_binary_values(file, span, op, x, y) {
+                EvalFlow::Value(v) => {
+                    elem_ty = v.ty;
+                    out.push(v.val);
+                }
+                other => return Some(other),
+            }
+        }
+        let ty = self.types.intern_vector(len, elem_ty);
+        Some(EvalFlow::Value(TypedComptime::new(
+            ty,
+            ComptimeVal::Vector(out),
+        )))
+    }
+
+    /// `lv op rv` on integers where the i128 arithmetic cannot give it: a
+    /// `comptime_int` operand or result outside the i128 range, or a type
+    /// wider than 128 bits. An operand outside the i128 range of a narrower
+    /// operation is first coerced to that operation's type.
+    fn eval_big_int_binary(
+        &mut self,
+        file: FileId,
+        span: Span,
+        op: BinaryOp,
+        lv: &mut TypedComptime,
+        rv: &mut TypedComptime,
+        pty: TypeId,
+    ) -> Option<EvalFlow> {
+        use BinaryOp::*;
+        let shift = matches!(op, Shl | ShlSat | Shr);
+        let out_ty = if shift { lv.ty } else { pty };
+        let info = self.types.int_info(out_ty);
+        let wide = info.map_or(out_ty == TypeId::COMPTIME_INT, |(_, bits)| bits > 128);
+        let name = self.types.type_name(out_ty);
+        if !wide {
+            if shift && let ComptimeVal::BigInt(y) = &rv.val {
+                let msg = format!("shift amount `{y}` is too large for operand type `{name}`");
+                self.err(file, span, msg);
+                return Some(EvalFlow::Err);
+            }
+            for v in [lv, rv] {
+                if matches!(v.val, ComptimeVal::BigInt(_)) && info.is_some() {
+                    *v = self.coerce_comptime(file, span, v.clone(), out_ty);
+                }
+            }
+            return None;
+        }
+        let x = int_value(&self.types, &lv.val, lv.ty)?;
+        let y = int_value(&self.types, &rv.val, rv.ty)?;
+        if info.is_none()
+            && let (Some(a), Some(b)) = (x.to_i128(), y.to_i128())
+        {
+            let exact = match op {
+                Add | AddWrap | AddSat => a.checked_add(b).is_some(),
+                Sub | SubWrap | SubSat => a.checked_sub(b).is_some(),
+                Mul | MulWrap | MulSat => a.checked_mul(b).is_some(),
+                Div => b == 0 || a.checked_div(b).is_some(),
+                Rem => b == 0 || a.checked_rem(b).is_some(),
+                Shl | ShlSat => b < 0 || a == 0 || (b < 127 && (a << b) >> b == a),
+                _ => true,
+            };
+            if exact {
+                return None;
+            }
+        }
+        let r = match op {
+            Add | AddWrap | AddSat => x.add(&y),
+            Sub | SubWrap | SubSat => x.sub(&y),
+            Mul | MulWrap | MulSat => x.mul(&y),
+            Div | Rem => {
+                let Some((q, r)) = x.div_rem(&y) else {
+                    let what = if op == Div { "division" } else { "remainder" };
+                    self.err(file, span, format!("{what} by zero at comptime"));
+                    return Some(EvalFlow::Err);
+                };
+                if op == Div { q } else { r }
+            }
+            BitAnd => x.bitwise(&y, |a, b| a & b),
+            BitOr => x.bitwise(&y, |a, b| a | b),
+            BitXor => x.bitwise(&y, |a, b| a ^ b),
+            Shl | ShlSat | Shr => {
+                // No integer type is wider than 65535 bits.
+                let limit = info.map_or(i128::from(u16::MAX), |(_, bits)| i128::from(bits) - 1);
+                let n = match y.to_i128() {
+                    Some(n) if (0..=limit).contains(&n) => n as u64,
+                    _ if y.is_neg() => {
+                        self.err(file, span, format!("shift by negative amount `{y}`"));
+                        return Some(EvalFlow::Err);
+                    }
+                    _ => {
+                        let msg =
+                            format!("shift amount `{y}` is too large for operand type `{name}`");
+                        self.err(file, span, msg);
+                        return Some(EvalFlow::Err);
+                    }
+                };
+                if op == Shr { x.shr(n) } else { x.shl(n) }
+            }
+            _ => return None,
+        };
+        let wraps = !matches!(
+            op,
+            Add | Sub | Mul | Div | AddSat | SubSat | MulSat | ShlSat
+        );
+        let r = match info {
+            Some((signed, bits)) if !wraps && !r.fits(signed, bits) => {
+                if !matches!(op, AddSat | SubSat | MulSat | ShlSat) {
+                    self.err(file, span, format!("overflow of integer type `{name}`"));
+                    return Some(EvalFlow::Err);
+                }
+                let max = BigInt::from_i128(1).shl(u64::from(bits - u16::from(signed)));
+                match r.is_neg() {
+                    true if signed => max.neg(),
+                    true => BigInt::from_i128(0),
+                    false => max.sub(&BigInt::from_i128(1)),
+                }
+            }
+            _ => r,
+        };
+        let v = int_of_type(&self.types, &r, out_ty, true)?;
+        Some(EvalFlow::Value(TypedComptime::new(out_ty, v)))
+    }
+
+    /// `@abs(v)`: the magnitude of an integer, of the unsigned type of its
+    /// width, or of a float; element by element for a vector.
+    pub(crate) fn comptime_abs(&mut self, v: TypedComptime) -> Option<TypedComptime> {
+        let ty = self.abs_type(v.ty);
+        let val = match (self.types.get(v.ty).clone(), v.val) {
+            (_, ComptimeVal::RuntimeValue) => ComptimeVal::RuntimeValue,
+            (TypeKind::Vector(vt), ComptimeVal::Vector(elems)) => {
+                let lane =
+                    |s: &mut Self, e| Some(s.comptime_abs(TypedComptime::new(vt.child, e))?.val);
+                let lanes = elems.into_iter().map(|e| lane(self, e));
+                ComptimeVal::Vector(lanes.collect::<Option<_>>()?)
+            }
+            (_, ComptimeVal::Float(f)) => ComptimeVal::Float(libm::fabs(f)),
+            (_, val) => {
+                let n = int_value(&self.types, &val, v.ty)?.abs();
+                int_of_type(&self.types, &n, ty, false)?
+            }
+        };
+        Some(TypedComptime::new(ty, val))
+    }
+
+    /// The type of `@abs` of an operand of type `ty`: the unsigned integer of
+    /// a signed one's width, element by element for a vector.
+    pub(crate) fn abs_type(&mut self, ty: TypeId) -> TypeId {
+        match self.types.get(ty) {
+            TypeKind::Vector(vt) => {
+                let (len, child) = (vt.len, vt.child);
+                let child = self.abs_type(child);
+                self.types.intern_vector(len, child)
+            }
+            _ => match self.types.int_info(ty) {
+                Some((true, bits)) => self.types.intern_int(false, bits),
+                _ => ty,
+            },
+        }
+    }
+
+    /// `@name(v)` of a float math builtin, converted to the integer type
+    /// `int_dst` for a rounding builtin with an integer result type.
+    pub(crate) fn unary_math_value(
+        &mut self,
+        file: FileId,
+        span: Span,
+        name: &str,
+        v: TypedComptime,
+        int_dst: Option<TypeId>,
+    ) -> Option<TypedComptime> {
+        if matches!(v.val, ComptimeVal::RuntimeValue) {
+            let float =
+                self.types.is_float(v.ty) || matches!(self.types.get(v.ty), TypeKind::Vector(_));
+            let ty = int_dst.unwrap_or(if float { v.ty } else { TypeId::COMPTIME_FLOAT });
+            return Some(TypedComptime::new(ty, ComptimeVal::RuntimeValue));
+        }
+        let f = v.val.as_float()?;
+        let r = match name {
+            "sqrt" => libm::sqrt(f),
+            "sin" => libm::sin(f),
+            "cos" => libm::cos(f),
+            "tan" => libm::tan(f),
+            "exp" => libm::exp(f),
+            "exp2" => libm::exp2(f),
+            "log" => libm::log(f),
+            "log2" => libm::log2(f),
+            "log10" => libm::log10(f),
+            "floor" => libm::floor(f),
+            "ceil" => libm::ceil(f),
+            "trunc" => libm::trunc(f),
+            "round" => libm::round(f),
+            _ => f,
+        };
+        let rty = if self.types.is_float(v.ty) {
+            v.ty
+        } else {
+            TypeId::COMPTIME_FLOAT
+        };
+        if let Some(dst) = int_dst {
+            let v = self.int_from_float(file, span, r, dst, false)?;
+            return Some(TypedComptime::new(dst, v));
+        }
+        let r = self.round_float(rty, r);
+        Some(TypedComptime::new(rty, ComptimeVal::Float(r)))
+    }
+
+    /// `v` rounded to the float type `ty`, as each comptime float operation is.
+    pub(crate) fn round_float(&self, ty: TypeId, v: f64) -> f64 {
+        super::comptime_val::round_float(&self.types, ty, v)
+    }
+
+    pub fn comptime_eq(&self, a: &TypedComptime, b: &TypedComptime) -> bool {
+        match (&a.val, &b.val) {
+            (ComptimeVal::BigInt(_), ComptimeVal::Int(_) | ComptimeVal::BigInt(_))
+            | (ComptimeVal::Int(_), ComptimeVal::BigInt(_)) => {
+                int_value(&self.types, &a.val, a.ty) == int_value(&self.types, &b.val, b.ty)
+            }
+            (ComptimeVal::BigInt(x), ComptimeVal::Float(y))
+            | (ComptimeVal::Float(y), ComptimeVal::BigInt(x)) => x.to_f64() == *y,
+            (ComptimeVal::Type(ta), ComptimeVal::Type(tb)) => ta == tb,
+            (ComptimeVal::Bool(x), ComptimeVal::Bool(y)) => x == y,
+            (ComptimeVal::Int(x), ComptimeVal::Int(y)) => x == y,
+            (ComptimeVal::Float(x), ComptimeVal::Float(y)) => x == y,
+            (ComptimeVal::Int(x), ComptimeVal::Float(y)) => (*x as f64) == *y,
+            (ComptimeVal::Float(x), ComptimeVal::Int(y)) => *x == (*y as f64),
+            (ComptimeVal::Error(x), ComptimeVal::Error(y)) => x == y,
+            (ComptimeVal::Error(x), ComptimeVal::ErrorUnion(r))
+            | (ComptimeVal::ErrorUnion(r), ComptimeVal::Error(x)) => r.as_ref().err() == Some(x),
+            (ComptimeVal::Null, ComptimeVal::Null) => true,
+            (ComptimeVal::Optional(None), ComptimeVal::Null)
+            | (ComptimeVal::Null, ComptimeVal::Optional(None)) => true,
+            (ComptimeVal::Optional(Some(_)), ComptimeVal::Null)
+            | (ComptimeVal::Null, ComptimeVal::Optional(Some(_))) => false,
+            // An optional equals a value of its child type when it holds an equal one.
+            (ComptimeVal::Optional(x), ComptimeVal::Optional(y)) => match (x, y) {
+                (Some(x), Some(y)) => {
+                    self.comptime_eq(&self.optional_payload(a, x), &self.optional_payload(b, y))
+                }
+                _ => x.is_none() && y.is_none(),
+            },
+            (ComptimeVal::Optional(x), _) => x
+                .as_ref()
+                .is_some_and(|x| self.comptime_eq(&self.optional_payload(a, x), b)),
+            (_, ComptimeVal::Optional(y)) => y
+                .as_ref()
+                .is_some_and(|y| self.comptime_eq(a, &self.optional_payload(b, y))),
+            (ComptimeVal::EnumLiteral(sa), ComptimeVal::EnumLiteral(sb)) => sa == sb,
+            // Enum / tagged union compared with `.enum_lit`
+            (ComptimeVal::Int(iv), ComptimeVal::EnumLiteral(lit)) => {
+                self.enum_val_matches_lit(a.ty, *iv, lit)
+            }
+            (ComptimeVal::EnumLiteral(lit), ComptimeVal::Int(iv)) => {
+                self.enum_val_matches_lit(b.ty, *iv, lit)
+            }
+            (ComptimeVal::Union { field_idx, .. }, ComptimeVal::EnumLiteral(lit)) => {
+                if let TypeKind::Union(u) = self.types.get(a.ty) {
+                    u.fields.get(*field_idx).is_some_and(|f| &f.name == lit)
+                } else {
+                    false
+                }
+            }
+            (ComptimeVal::EnumLiteral(lit), ComptimeVal::Union { field_idx, .. }) => {
+                if let TypeKind::Union(u) = self.types.get(b.ty) {
+                    u.fields.get(*field_idx).is_some_and(|f| &f.name == lit)
+                } else {
+                    false
+                }
+            }
+            (ComptimeVal::Union { tag_val, .. }, ComptimeVal::Int(iv))
+            | (ComptimeVal::Int(iv), ComptimeVal::Union { tag_val, .. }) => tag_val == iv,
+            _ => a.val.to_key() == b.val.to_key(),
+        }
+    }
+
+    fn optional_payload(&self, opt: &TypedComptime, payload: &ComptimeVal) -> TypedComptime {
+        let ty = match self.types.get(opt.ty) {
+            TypeKind::Optional(c) => *c,
+            _ => opt.ty,
+        };
+        TypedComptime::new(ty, payload.clone())
+    }
+
+    fn enum_val_matches_lit(&self, ty: TypeId, iv: i128, lit: &str) -> bool {
+        if let TypeKind::Enum(e) = self.types.get(ty) {
+            e.fields.iter().any(|f| f.name == lit && f.value == iv)
+        } else {
+            false
+        }
+    }
+
+    /// The sentinel of the array a comptime pointer `p` reaches, which
+    /// follows its elements in memory whatever the pointer's own type.
+    fn pointee_sentinel(&self, p: &ComptimeVal) -> Option<i128> {
+        let ComptimeVal::Ptr(ComptimePtr::Slot { slot, path, .. }) = p else {
+            return None;
+        };
+        match self.types.get(self.slot_place(*slot, path)?.0) {
+            TypeKind::Array(a) => a.sentinel,
+            _ => None,
+        }
+    }
+
+    /// The type of the place `path` reaches in comptime variable `slot`, and
+    /// its byte offset there; a packed struct's field is at its host's.
+    fn slot_place(&self, slot: u32, path: &[ComptimePathStep]) -> Option<(TypeId, u64)> {
+        let (mut ty, mut off) = (self.heap.slot_ty(slot)?, 0);
+        for step in path {
+            let t = &self.types;
+            (ty, off) = match (step, t.get(ty)) {
+                (ComptimePathStep::Field(i), TypeKind::Struct(s)) => {
+                    let f = s.fields.get(*i)?;
+                    let packed = s.layout == ContainerLayout::Packed;
+                    (f.ty, off + if packed { 0 } else { f.offset })
+                }
+                (ComptimePathStep::Field(i), TypeKind::Union(u)) => {
+                    (u.fields.get(*i)?.ty, off + u.payload_offset)
+                }
+                (ComptimePathStep::Index(i), TypeKind::Array(ArrayTypeInfo { child, .. }))
+                | (ComptimePathStep::Index(i), TypeKind::Vector(VectorTypeInfo { child, .. })) => {
+                    (*child, off + *i as u64 * t.size_of(*child))
+                }
+                (ComptimePathStep::Range { start, .. }, TypeKind::Array(a)) => {
+                    (ty, off + *start as u64 * t.size_of(a.child))
+                }
+                (ComptimePathStep::Payload, TypeKind::Optional(c)) => (*c, off),
+                (ComptimePathStep::Payload, TypeKind::ErrorUnion { payload, .. }) => {
+                    (*payload, off + t.error_union_payload_offset(*payload))
+                }
+                (ComptimePathStep::Single | ComptimePathStep::Index(0), _) => (ty, off),
+                _ => return None,
+            };
+        }
+        Some((ty, off))
+    }
+
+    /// The place of slot `slot` as a whole.
+    fn slot_attrs(&self, slot: u32) -> PlaceAttrs {
+        PlaceAttrs {
+            is_const: self.heap.is_const(slot),
+            align: self.heap.slot_align(slot),
+            ..Default::default()
+        }
+    }
+
+    /// The allocation a comptime pointer `p` points into and its byte offset
+    /// there.
+    fn comptime_addr(&self, p: &ComptimeVal) -> Option<(ComptimeAlloc, u64)> {
+        let p = match p {
+            ComptimeVal::Ptr(p) => p,
+            ComptimeVal::Int(a) => return Some((ComptimeAlloc::Address, u64::try_from(*a).ok()?)),
+            _ => return None,
+        };
+        match p {
+            ComptimePtr::Slot { slot, path, offset } => {
+                let (ty, off) = self.slot_place(*slot, path)?;
+                let elem = match self.types.get(ty) {
+                    TypeKind::Array(a) => a.child,
+                    _ => ty,
+                };
+                let off = off + *offset as u64 * self.types.size_of(elem);
+                Some((ComptimeAlloc::Slot(*slot), off))
+            }
+            ComptimePtr::Global { id, offset } => {
+                Some((ComptimeAlloc::Global(*id), u64::try_from(*offset).ok()?))
+            }
+            ComptimePtr::Bytes { bytes, offset, .. } => {
+                Some((ComptimeAlloc::Bytes(bytes.clone()), *offset as u64))
+            }
+            _ => None,
+        }
+    }
+
+    /// `a ++ b` of two tuples, or `a ** n` of a tuple: the tuple of their
+    /// fields, comptime ones kept, as Zig's `analyzeTupleCat` and
+    /// `analyzeTupleMul` give it.
+    fn eval_tuple_cat(
+        &mut self,
+        op: BinaryOp,
+        lv: &TypedComptime,
+        rv: &TypedComptime,
+    ) -> Option<EvalFlow> {
+        let fields_of = |s: &mut Self, v: &TypedComptime| {
+            s.ensure_type_laid_out(v.ty);
+            let TypeKind::Struct(st) = s.types.get(v.ty).clone() else {
+                return None;
+            };
+            let vals = match &v.val {
+                ComptimeVal::Undef => vec![ComptimeVal::Undef; st.fields.len()],
+                other => s.extract_val_list(other)?,
+            };
+            (st.is_tuple && vals.len() == st.fields.len()).then_some((st.fields, vals))
+        };
+        let (lf, lvals) = fields_of(self, lv)?;
+        let (fields, vals) = if op == BinaryOp::ArrayCat {
+            let (rf, rvals) = fields_of(self, rv)?;
+            ([lf, rf].concat(), [lvals, rvals].concat())
+        } else {
+            let n = usize::try_from(rv.val.as_int()?).ok()?;
+            let fields = (0..n).flat_map(|_| lf.iter().cloned()).collect();
+            (fields, (0..n).flat_map(|_| lvals.iter().cloned()).collect())
+        };
+        let fields = (fields.into_iter().enumerate())
+            .map(|(i, f)| StructFieldInfo {
+                name: format!("{i}"),
+                ..f
+            })
+            .collect();
+        let ty = self.intern_tuple(fields);
+        Some(EvalFlow::Value(TypedComptime::new(
+            ty,
+            ComptimeVal::Struct(vals),
+        )))
+    }
+
+    /// `a - b` of two comptime pointers into one allocation: their distance
+    /// in elements of `a`'s pointee, which must divide it.
+    fn eval_ptr_diff(
+        &mut self,
+        file: FileId,
+        span: Span,
+        a: &TypedComptime,
+        b: &TypedComptime,
+    ) -> EvalFlow {
+        let Some(size) = self.ptr_diff_elem_size(file, span, a.ty, b.ty) else {
+            return EvalFlow::Err;
+        };
+        let size = i128::from(size);
+        let (Some((ka, xa)), Some((kb, xb))) =
+            (self.comptime_addr(&a.val), self.comptime_addr(&b.val))
+        else {
+            return EvalFlow::Err;
+        };
+        let d = i128::from(xa) - i128::from(xb);
+        let msg = if ka != kb {
+            "pointers into different comptime allocations cannot be subtracted"
+        } else if d < 0 {
+            "operation results in overflow"
+        } else {
+            return EvalFlow::Value(TypedComptime::new(
+                TypeId::USIZE,
+                ComptimeVal::Int(d / size),
+            ));
+        };
+        self.err(file, span, msg);
+        EvalFlow::Err
+    }
+
+    /// The comptime pointer `n` elements of `elem` past `p`, as `p + n` of a
+    /// many-item or C pointer gives it; `None` before its allocation.
+    fn offset_comptime_ptr(&self, p: &ComptimeVal, elem: TypeId, n: i128) -> Option<ComptimeVal> {
+        let size = i128::from(self.types.size_of(elem));
+        let ptr = match p {
+            ComptimeVal::Int(a) => return Some(ComptimeVal::Int(a.checked_add(n * size)?)),
+            ComptimeVal::Ptr(p) => p,
+            _ => return None,
+        };
+        Some(ComptimeVal::Ptr(match ptr.clone() {
+            // A place's offset counts the elements of the array there, or the place.
+            ComptimePtr::Slot { slot, path, offset } => {
+                let (ty, _) = self.slot_place(slot, &path)?;
+                let unit = match self.types.get(ty) {
+                    TypeKind::Array(a) => a.child,
+                    _ => ty,
+                };
+                if i128::from(self.types.size_of(unit)) != size {
+                    return None;
+                }
+                let offset = usize::try_from(offset as i128 + n).ok()?;
+                ComptimePtr::Slot { slot, path, offset }
+            }
+            ComptimePtr::Bytes {
+                bytes,
+                offset,
+                nul_terminated,
+                within,
+            } => ComptimePtr::Bytes {
+                bytes,
+                offset: usize::try_from(offset as i128 + n * size).ok()?,
+                nul_terminated,
+                within,
+            },
+            ComptimePtr::Global { id, offset } => ComptimePtr::Global {
+                id,
+                offset: i64::try_from(i128::from(offset) + n * size).ok()?,
+            },
+            _ => return None,
+        }))
+    }
+
+    fn eval_comptime_index(
+        &mut self,
+        file: FileId,
+        span: Span,
+        mut base: TypedComptime,
+        idx: usize,
+    ) -> EvalFlow {
+        if base.val.targets_global() {
+            base.val = ComptimeVal::RuntimeValue;
+        }
+        // A single-item pointer to a tuple indexes the tuple.
+        if let TypeKind::Pointer(p) = self.types.get(base.ty).clone()
+            && p.size == PtrSize::One
+        {
+            self.ensure_type_laid_out(p.child);
+            if matches!(self.types.get(p.child), TypeKind::Struct(s) if s.is_tuple) {
+                let val = match base.val {
+                    ComptimeVal::RuntimeValue => ComptimeVal::RuntimeValue,
+                    ref v => match self.read_comptime_ptr(v, p.child) {
+                        Some(v) => v,
+                        None => return EvalFlow::Err,
+                    },
+                };
+                let tuple = TypedComptime::new(p.child, val);
+                return self.eval_comptime_index(file, span, tuple, idx);
+            }
+        }
+        let elem_ty = match self.types.get(base.ty) {
+            TypeKind::Array(a) => a.child,
+            TypeKind::Vector(v) => v.child,
+            TypeKind::Pointer(p) => match self.types.get(p.child) {
+                TypeKind::Array(a) if p.size == PtrSize::One => a.child,
+                _ => p.child,
+            },
+            TypeKind::Struct(s) if s.is_tuple => {
+                if let Some(f) = s.fields.get(idx) {
+                    if let Some(ci) = f.comptime_val_idx.filter(|_| f.is_comptime) {
+                        return EvalFlow::Value(self.comptime_defaults[ci].clone());
+                    }
+                    if matches!(base.val, ComptimeVal::RuntimeValue) {
+                        return EvalFlow::Value(TypedComptime::new(
+                            f.ty,
+                            ComptimeVal::RuntimeValue,
+                        ));
+                    }
+                    if let ComptimeVal::Struct(ref vals) = base.val
+                        && let Some(v) = vals.get(idx)
+                    {
+                        return EvalFlow::Value(TypedComptime::new(f.ty, v.clone()));
+                    }
+                }
+                return EvalFlow::Err;
+            }
+            _ => TypeId::U8,
+        };
+        if matches!(base.val, ComptimeVal::RuntimeValue) {
+            return EvalFlow::Value(TypedComptime::new(elem_ty, ComptimeVal::RuntimeValue));
+        }
+        if let Some(elems) = self.extract_val_list(&base.val) {
+            if let Some(v) = elems.get(idx) {
+                return EvalFlow::Value(TypedComptime::new(elem_ty, v.clone()));
+            }
+            // Sentinel access at index == len.
+            if idx == elems.len() {
+                let sent = match self.types.get(base.ty) {
+                    TypeKind::Array(a) => a.sentinel,
+                    TypeKind::Pointer(p) => p.sentinel.or_else(|| match self.types.get(p.child) {
+                        TypeKind::Array(a) => a.sentinel,
+                        _ => None,
+                    }),
+                    _ => None,
+                };
+                if let Some(s) = sent.or_else(|| self.pointee_sentinel(&base.val)) {
+                    return EvalFlow::Value(TypedComptime::new(elem_ty, ComptimeVal::Int(s)));
+                }
+            }
+            self.err(
+                file,
+                span,
+                format!("comptime index {idx} out of bounds (len {})", elems.len()),
+            );
+            return EvalFlow::Err;
+        }
+        EvalFlow::Err
+    }
+
+    /// `base[lo..hi]`, `lo` `None` where only known at run time; `place` is
+    /// the array place a run-time array `base` is in.
+    fn eval_comptime_slice(
+        &mut self,
+        base: TypedComptime,
+        lo_known: Option<usize>,
+        hi: SliceEnd,
+        sentinel: Option<i128>,
+        place: Option<PlaceAttrs>,
+    ) -> EvalFlow {
+        let lo = lo_known.unwrap_or(0);
+        let (elem_ty, is_const, type_len) = match self.types.get(base.ty).clone() {
+            TypeKind::Array(a) => (a.child, true, Some(a.len as usize)),
+            TypeKind::Pointer(p) => match self.types.get(p.child).clone() {
+                TypeKind::Array(a) if p.size == PtrSize::One => {
+                    (a.child, p.is_const, Some(a.len as usize))
+                }
+                _ => (p.child, p.is_const, None),
+            },
+            _ => (TypeId::U8, true, None),
+        };
+        // A comptime-known slice has a comptime-known length, as in Zig.
+        let base_len = type_len.or(match &base.val {
+            ComptimeVal::Slice { len, .. } => Some(*len),
+            ComptimeVal::Bytes(b) => Some(b.len()),
+            _ => None,
+        });
+        let end = match hi {
+            SliceEnd::Len => base_len,
+            SliceEnd::Explicit(e) => e,
+        };
+        let new_len = end.unwrap_or(0).saturating_sub(lo);
+        let attrs = (self.types.pointee_place(base.ty).or(place)).unwrap_or(PlaceAttrs {
+            is_const,
+            ..Default::default()
+        });
+        let ends_at_len = matches!(hi, SliceEnd::Len) || (end.is_some() && end == base_len);
+        let seq_sentinel = self.types.seq_sentinel(base.ty);
+        let result_ty = self.types.slice_result_ty(
+            elem_ty,
+            attrs,
+            lo_known.map(|l| l as u64),
+            end.map(|e| e as u64),
+            ends_at_len,
+            seq_sentinel,
+            sentinel,
+        );
+        let to_array =
+            matches!(self.types.get(result_ty), TypeKind::Pointer(p) if p.size == PtrSize::One);
+        let value = |ptr: ComptimePtr| match to_array {
+            true => ComptimeVal::Ptr(ptr),
+            false => ComptimeVal::Slice { ptr, len: new_len },
+        };
+        if matches!(base.val, ComptimeVal::RuntimeValue) || lo_known.is_none() || end.is_none() {
+            return EvalFlow::Value(TypedComptime::new(result_ty, ComptimeVal::RuntimeValue));
+        }
+        match base.val {
+            ComptimeVal::Slice {
+                ptr: ComptimePtr::Slot { slot, path, offset },
+                ..
+            }
+            | ComptimeVal::Ptr(ComptimePtr::Slot { slot, path, offset }) => {
+                let ptr = ComptimePtr::Slot {
+                    slot,
+                    path,
+                    offset: offset + lo,
+                };
+                return EvalFlow::Value(TypedComptime::new(result_ty, value(ptr)));
+            }
+            _ => {}
+        }
+        let sub_sentinel = match self.types.get(result_ty) {
+            TypeKind::Pointer(p) => p.sentinel.or_else(|| match self.types.get(p.child) {
+                TypeKind::Array(a) => a.sentinel,
+                _ => None,
+            }),
+            _ => None,
+        };
+        if elem_ty == TypeId::U8
+            && let Some(bytes) = base.val.as_bytes(&self.heap, &self.types)
+        {
+            let stop = end.unwrap_or(bytes.len()).min(bytes.len());
+            // A slice of a pointer's bytes is into the string they are part of.
+            let within = match &base.val {
+                ComptimeVal::Ptr(ComptimePtr::Bytes {
+                    bytes,
+                    offset,
+                    nul_terminated,
+                    within,
+                })
+                | ComptimeVal::Slice {
+                    ptr:
+                        ComptimePtr::Bytes {
+                            bytes,
+                            offset,
+                            nul_terminated,
+                            within,
+                        },
+                    ..
+                } => Some(Box::new(match within.as_deref() {
+                    Some(w) => BytesWithin {
+                        start: w.start + offset + lo,
+                        ..w.clone()
+                    },
+                    None => BytesWithin {
+                        bytes: bytes.clone(),
+                        start: offset + lo,
+                        nul_terminated: *nul_terminated,
+                    },
+                })),
+                _ => None,
+            };
+            let ptr = ComptimePtr::Bytes {
+                bytes: bytes.get(lo..stop).unwrap_or(&[]).to_vec(),
+                offset: 0,
+                nul_terminated: sub_sentinel == Some(0),
+                within,
+            };
+            return EvalFlow::Value(TypedComptime::new(result_ty, value(ptr)));
+        }
+        if let Some(elems) = self.extract_val_list(&base.val) {
+            let stop = end.unwrap_or(elems.len()).min(elems.len());
+            let sub = elems.get(lo..stop).unwrap_or(&[]).to_vec();
+            let arr_ty = self
+                .types
+                .intern_array(sub.len() as u64, elem_ty, sub_sentinel);
+            let ptr = ComptimePtr::Const {
+                val: Box::new(ComptimeVal::Array(sub)),
+                ty: arr_ty,
+            };
+            return EvalFlow::Value(TypedComptime::new(result_ty, value(ptr)));
+        }
+        if let ComptimeVal::Ptr(ComptimePtr::Global { id, offset })
+        | ComptimeVal::Slice {
+            ptr: ComptimePtr::Global { id, offset },
+            ..
+        } = base.val
+        {
+            let offset = offset + (lo as u64 * self.types.size_of(elem_ty)) as i64;
+            let ptr = ComptimePtr::Global { id, offset };
+            return EvalFlow::Value(TypedComptime::new(result_ty, value(ptr)));
+        }
+        EvalFlow::Err
+    }
+
+    fn eval_comptime_call(
+        &mut self,
+        site: EvalSite,
+        frame: &mut EvalFrame,
+        callee_expr: ExprId,
+        arg_exprs: &[ExprId],
+        target_ty: Option<TypeId>,
+    ) -> EvalFlow {
+        let EvalSite { file, cid, span } = site;
+        // Check for method call `obj.method(args...)` or decl-literal call `.method(args...)`.
+        let ce = self.files[file.0 as usize].ast.expr(callee_expr).clone();
+        if let ExprKind::EnumLiteral(ref mname) = ce.kind
+            && let Some(tt) = target_ty
+            && let Some(tcid) = self
+                .types
+                .container_id_of(self.types.decl_literal_scope(tt))
+            && let Some(key) = self
+                .resolve_container_decl(tcid, mname)
+                .and_then(|b| b.fn_template().cloned())
+        {
+            let vals = match self.eval_call_args(file, cid, frame, Some(&key), vec![], arg_exprs) {
+                Ok(vals) => vals,
+                Err(flow) => return flow,
+            };
+            return match self.call_comptime_fn(&key, &vals, CallSite::at(file, span)) {
+                Some(v) => EvalFlow::Value(v),
+                None => EvalFlow::Err,
+            };
+        }
+        if let ExprKind::Field { base, name } = ce.kind {
+            let base_val = match self.eval_expr_flow(file, cid, frame, base, None) {
+                EvalFlow::Value(v) => v,
+                other => return other,
+            };
+            // Namespace call: `Mod.func(...)` (base is `Type`).
+            if base_val.ty == TypeId::TYPE {
+                let target_t = match base_val.val.as_type() {
+                    Some(t) => t,
+                    None => return EvalFlow::Err,
+                };
+                if let Some(tcid) = self.types.container_id_of(target_t)
+                    && let Some(key) = self
+                        .resolve_container_decl(tcid, &name)
+                        .and_then(|b| b.fn_template().cloned())
+                {
+                    let vals = match self.eval_call_args(
+                        file,
+                        cid,
+                        frame,
+                        Some(&key),
+                        vec![],
+                        arg_exprs,
+                    ) {
+                        Ok(vals) => vals,
+                        Err(flow) => return flow,
+                    };
+                    return match self.call_comptime_fn(&key, &vals, CallSite::at(file, span)) {
+                        Some(v) => EvalFlow::Value(v),
+                        None => EvalFlow::Err,
+                    };
+                }
+            } else {
+                // Method call: `val.method(args...)` where `val` is a struct/enum/union (or pointer to one).
+                let recv_struct_ty = match self.types.get(base_val.ty) {
+                    TypeKind::Pointer(p) if p.size == PtrSize::One => p.child,
+                    _ => base_val.ty,
+                };
+                if let Some(tcid) = self.types.container_id_of(recv_struct_ty)
+                    && let Some(key) = self
+                        .resolve_container_decl(tcid, &name)
+                        .and_then(|b| b.fn_template().cloned())
+                {
+                    // Determine if first param expects pointer to self.
+                    let needs_ptr = self.first_param_is_ptr(&key);
+                    let self_arg = if needs_ptr
+                        && !matches!(self.types.get(base_val.ty), TypeKind::Pointer(_))
+                    {
+                        if let Some((slot, path, elem_ty, attrs)) =
+                            self.resolve_var_place(file, cid, frame, base)
+                        {
+                            let pty = self.types.place_ptr(elem_ty, attrs);
+                            TypedComptime::new(
+                                pty,
+                                ComptimeVal::Ptr(ComptimePtr::Slot {
+                                    slot,
+                                    path,
+                                    offset: 0,
+                                }),
+                            )
+                        } else if let Some((id, offset, ty, attrs)) =
+                            self.resolve_comptime_global_lvalue(file, cid, frame, base)
+                        {
+                            // A global receiver is its own place, not a copy.
+                            let pty = self.types.place_ptr(ty, attrs);
+                            TypedComptime::new(
+                                pty,
+                                ComptimeVal::Ptr(ComptimePtr::Global { id, offset }),
+                            )
+                        } else {
+                            let pty = self.types.intern_one_ptr(base_val.ty, true);
+                            TypedComptime::new(
+                                pty,
+                                ComptimeVal::Ptr(ComptimePtr::Const {
+                                    val: Box::new(base_val.val),
+                                    ty: base_val.ty,
+                                }),
+                            )
+                        }
+                    } else if !needs_ptr
+                        && matches!(self.types.get(base_val.ty), TypeKind::Pointer(_))
+                    {
+                        let deref = self
+                            .read_comptime_ptr(&base_val.val, recv_struct_ty)
+                            .unwrap_or(base_val.val);
+                        TypedComptime::new(recv_struct_ty, deref)
+                    } else {
+                        base_val
+                    };
+                    let vals = match self.eval_call_args(
+                        file,
+                        cid,
+                        frame,
+                        Some(&key),
+                        vec![self_arg],
+                        arg_exprs,
+                    ) {
+                        Ok(vals) => vals,
+                        Err(flow) => return flow,
+                    };
+                    return match self.call_comptime_fn(&key, &vals, CallSite::at(file, span)) {
+                        Some(v) => EvalFlow::Value(v),
+                        None => EvalFlow::Err,
+                    };
+                }
+            }
+        }
+
+        let callee_val = match self.eval_expr_flow(file, cid, frame, callee_expr, None) {
+            EvalFlow::Value(v) => v,
+            other => return other,
+        };
+        let key = match callee_val.val {
+            ComptimeVal::FnTemplate(ref key) => Some(key.clone()),
+            _ => None,
+        };
+        let vals = match self.eval_call_args(file, cid, frame, key.as_ref(), vec![], arg_exprs) {
+            Ok(vals) => vals,
+            Err(flow) => return flow,
+        };
+        match callee_val.val {
+            ComptimeVal::FnTemplate(key) => {
+                match self.call_comptime_fn(&key, &vals, CallSite::at(file, span)) {
+                    Some(v) => EvalFlow::Value(v),
+                    None => EvalFlow::Err,
+                }
+            }
+            ComptimeVal::FnConcrete(fid) | ComptimeVal::Ptr(ComptimePtr::Fn(fid))
+                if let Some((key, bound)) = self.fn_origins.get(&fid).cloned() =>
+            {
+                let mut runtime = vals.into_iter();
+                let args: Vec<_> = (bound.into_iter())
+                    .map_while(|b| b.or_else(|| runtime.next()))
+                    .collect();
+                match self.call_comptime_fn(&key, &args, CallSite::at(file, span)) {
+                    Some(v) => EvalFlow::Value(v),
+                    None => EvalFlow::Err,
+                }
+            }
+            _ => {
+                self.err(file, span, "expression is not callable at comptime");
+                EvalFlow::Err
+            }
+        }
+    }
+
+    /// Appends the values of `arg_exprs` to `vals`, each evaluated with its
+    /// parameter's type in `key` as the result type when that type resolves.
+    fn eval_call_args(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        frame: &mut EvalFrame,
+        key: Option<&FnTemplateKey>,
+        mut vals: Vec<TypedComptime>,
+        arg_exprs: &[ExprId],
+    ) -> Result<Vec<TypedComptime>, EvalFlow> {
+        for &ae in arg_exprs {
+            let target = key.and_then(|k| self.param_result_type(k, vals.len(), &vals));
+            match self.eval_expr_flow(file, cid, frame, ae, target) {
+                EvalFlow::Value(v) => vals.push(v),
+                other => return Err(other),
+            }
+        }
+        Ok(vals)
+    }
+
+    /// The type of parameter `idx` of `key` over the arguments `prior` before
+    /// it, or `None` for `anytype` and a type that does not resolve.
+    fn param_result_type(
+        &mut self,
+        key: &FnTemplateKey,
+        idx: usize,
+        prior: &[TypedComptime],
+    ) -> Option<TypeId> {
+        let DeclKind::Fn(fdecl) = &self.files[key.file.0 as usize].ast.decl(key.decl).kind else {
+            return None;
+        };
+        let ParamType::Expr(te) = fdecl.proto.params.get(idx)?.ty else {
+            return None;
+        };
+        let names: Vec<_> = fdecl.proto.params[..idx]
+            .iter()
+            .map(|p| p.name.clone())
+            .collect();
+        let env: BTreeMap<_, _> = (names.into_iter().zip(prior))
+            .filter_map(|(n, v)| Some((n?, v.clone())))
+            .collect();
+        let (cp, stop) = (self.checkpoint(), self.comptime_stop);
+        let ty = self.eval_type_expr(key.file, key.container, &const_env(&env), te);
+        if self.reported_since(cp) {
+            self.rollback(cp);
+            self.comptime_stop = stop;
+            return None;
+        }
+        ty.filter(|&t| t != TypeId::GENERIC)
+    }
+
+    pub fn first_param_is_ptr(&self, key: &FnTemplateKey) -> bool {
+        let decl = self.files[key.file.0 as usize].ast.decl(key.decl);
+        let DeclKind::Fn(fdecl) = &decl.kind else {
+            return false;
+        };
+        let Some(p) = fdecl.proto.params.first() else {
+            return false;
+        };
+        let ParamType::Expr(te) = p.ty else {
+            return false;
+        };
+        matches!(
+            self.files[key.file.0 as usize].ast.expr(te).kind,
+            ExprKind::PtrType(_)
+        )
+    }
+
+    fn eval_comptime_init(
+        &mut self,
+        site: EvalSite,
+        frame: &mut EvalFrame,
+        ty_expr: Option<ExprId>,
+        fields: &[InitField],
+        target_ty: Option<TypeId>,
+    ) -> EvalFlow {
+        let EvalSite { file, cid, span } = site;
+        // Handle inferred-length array literal `[_]T{ ... }`.
+        if let Some(te) = ty_expr
+            && let ExprKind::ArrayType {
+                len: None,
+                sentinel,
+                child,
+            } = self.files[file.0 as usize].ast.expr(te).kind.clone()
+        {
+            let env = frame.env();
+            let Some(child_ty) = self.eval_type_expr(file, cid, &env, child) else {
+                return EvalFlow::Err;
+            };
+            let sent = sentinel.and_then(|s| self.eval_sentinel(file, cid, &env, s, child_ty));
+            let arr_ty = self.types.intern_array(fields.len() as u64, child_ty, sent);
+            let mut elems = Vec::with_capacity(fields.len());
+            for f in fields {
+                let InitField::Positional(ve) = f else {
+                    continue;
+                };
+                let v = match self.eval_expr_flow(file, cid, frame, *ve, Some(child_ty)) {
+                    EvalFlow::Value(v) => self.coerce_comptime(file, span, v, child_ty).val,
+                    other => return other,
+                };
+                elems.push(v);
+            }
+            return EvalFlow::Value(TypedComptime::new(arr_ty, ComptimeVal::Array(elems)));
+        }
+
+        let explicit_ty = if let Some(te) = ty_expr {
+            let env = frame.env();
+            self.eval_type_expr(file, cid, &env, te)
+        } else {
+            target_ty.map(|t| self.types.init_result_type(t))
+        };
+
+        if let Some(ty) = explicit_ty {
+            if let Some(tcid) = self.types.container_id_of(ty) {
+                self.ensure_container_fields(tcid);
+            }
+            match self.types.get(ty).clone() {
+                TypeKind::Struct(s) => {
+                    let mut vals = Vec::with_capacity(s.fields.len());
+                    let mut missing = Vec::new();
+                    let is_named = fields.iter().any(|f| matches!(f, InitField::Named { .. }));
+                    if is_named || fields.is_empty() {
+                        for (i, f) in s.fields.iter().enumerate() {
+                            if let Some(InitField::Named { value, .. }) = fields.iter().find(
+                                |fi| matches!(fi, InitField::Named { name, .. } if name == &f.name),
+                            ) {
+                                let v =
+                                    match self.eval_expr_flow(file, cid, frame, *value, Some(f.ty))
+                                    {
+                                        EvalFlow::Value(v) => {
+                                            self.coerce_comptime(file, span, v, f.ty).val
+                                        }
+                                        other => return other,
+                                    };
+                                vals.push(v);
+                            } else if let Some(ci) = f.comptime_val_idx {
+                                vals.push(self.comptime_defaults[ci].val.clone());
+                            } else {
+                                if f.default_expr.is_none() {
+                                    missing.push((i, f.name.clone()));
+                                }
+                                vals.push(default_undef_val(&self.types, f.ty));
+                            }
+                        }
+                    } else {
+                        for (i, f) in s.fields.iter().enumerate() {
+                            if let Some(InitField::Positional(ve)) = fields.get(i) {
+                                let v = match self.eval_expr_flow(file, cid, frame, *ve, Some(f.ty))
+                                {
+                                    EvalFlow::Value(v) => {
+                                        self.coerce_comptime(file, span, v, f.ty).val
+                                    }
+                                    other => return other,
+                                };
+                                vals.push(v);
+                            } else if let Some(ci) = f.comptime_val_idx {
+                                vals.push(self.comptime_defaults[ci].val.clone());
+                            } else {
+                                if f.default_expr.is_none() {
+                                    missing.push((i, f.name.clone()));
+                                }
+                                vals.push(default_undef_val(&self.types, f.ty));
+                            }
+                        }
+                    }
+                    if !missing.is_empty() {
+                        self.report_missing_fields(file, span, s.is_tuple, &missing);
+                        return EvalFlow::Err;
+                    }
+                    return EvalFlow::Value(TypedComptime::new(ty, ComptimeVal::Struct(vals)));
+                }
+                TypeKind::Union(u) => {
+                    if let Some(InitField::Named { name, value, .. }) = fields.first()
+                        && let Some((idx, f)) =
+                            u.fields.iter().enumerate().find(|(_, f)| &f.name == name)
+                    {
+                        let pv = match self.eval_expr_flow(file, cid, frame, *value, Some(f.ty)) {
+                            EvalFlow::Value(v) => self.coerce_comptime(file, span, v, f.ty).val,
+                            other => return other,
+                        };
+                        return EvalFlow::Value(TypedComptime::new(
+                            ty,
+                            ComptimeVal::Union {
+                                field_idx: idx,
+                                tag_val: f.tag_val,
+                                payload: Box::new(pv),
+                            },
+                        ));
+                    }
+                    return EvalFlow::Err;
+                }
+                TypeKind::Array(a) => {
+                    let mut elems = Vec::with_capacity(fields.len());
+                    for f in fields {
+                        if let InitField::Positional(ve) = f {
+                            let v = match self.eval_expr_flow(file, cid, frame, *ve, Some(a.child))
+                            {
+                                EvalFlow::Value(v) => {
+                                    self.coerce_comptime(file, span, v, a.child).val
+                                }
+                                other => return other,
+                            };
+                            elems.push(v);
+                        }
+                    }
+                    return EvalFlow::Value(TypedComptime::new(ty, ComptimeVal::Array(elems)));
+                }
+                TypeKind::Vector(vinfo) => {
+                    let mut elems = Vec::with_capacity(fields.len());
+                    for f in fields {
+                        if let InitField::Positional(ve) = f {
+                            let v =
+                                match self.eval_expr_flow(file, cid, frame, *ve, Some(vinfo.child))
+                                {
+                                    EvalFlow::Value(v) => {
+                                        self.coerce_comptime(file, span, v, vinfo.child).val
+                                    }
+                                    other => return other,
+                                };
+                            elems.push(v);
+                        }
+                    }
+                    return EvalFlow::Value(TypedComptime::new(ty, ComptimeVal::Vector(elems)));
+                }
+                TypeKind::Pointer(p) if p.size == PtrSize::Slice => {
+                    // Coerce `.{ e0, e1 }` to slice `[]const T` if targeted directly
+                    let mut elems = Vec::with_capacity(fields.len());
+                    for f in fields {
+                        if let InitField::Positional(ve) = f {
+                            let v = match self.eval_expr_flow(file, cid, frame, *ve, Some(p.child))
+                            {
+                                EvalFlow::Value(v) => {
+                                    self.coerce_comptime(file, span, v, p.child).val
+                                }
+                                other => return other,
+                            };
+                            elems.push(v);
+                        }
+                    }
+                    let len = elems.len();
+                    let arr_ty = self.types.intern_array(len as u64, p.child, p.sentinel);
+                    return EvalFlow::Value(TypedComptime::new(
+                        ty,
+                        ComptimeVal::Slice {
+                            ptr: ComptimePtr::Const {
+                                val: Box::new(ComptimeVal::Array(elems)),
+                                ty: arr_ty,
+                            },
+                            len,
+                        },
+                    ));
+                }
+                _ => {}
+            }
+        }
+
+        // Anonymous struct / tuple literal `.{ ... }` with no target type: synthesize a tuple/anon struct type
+        let mut sfields = Vec::with_capacity(fields.len());
+        let mut vals = Vec::with_capacity(fields.len());
+        let is_tuple = !fields.iter().any(|f| matches!(f, InitField::Named { .. }));
+        for (i, f) in fields.iter().enumerate() {
+            let (fname, ve) = match f {
+                InitField::Named { name, value, .. } => (name.clone(), *value),
+                InitField::Positional(value) => (format!("{i}"), *value),
+            };
+            let v = match self.eval_expr_flow(file, cid, frame, ve, None) {
+                EvalFlow::Value(v) => v,
+                other => return other,
+            };
+            // A comptime-known element is a `comptime` field, as the checker
+            // makes it, but for a pointer into a comptime variable.
+            let into_var = matches!(v.val, ComptimeVal::Ptr(ComptimePtr::Slot { .. }));
+            let is_comptime = self.comptime_only(v.ty)
+                || !(into_var || v.val.holds_runtime() || matches!(v.val, ComptimeVal::Undef));
+            let comptime_val_idx = is_comptime.then(|| {
+                self.comptime_defaults.push(v.clone());
+                self.comptime_defaults.len() - 1
+            });
+            sfields.push(StructFieldInfo {
+                name: fname,
+                ty: v.ty,
+                is_comptime,
+                offset: 0,
+                bit_offset: 0,
+                bit_width: 0,
+                align: 0,
+                default_expr: None,
+                comptime_val_idx,
+            });
+            vals.push(v.val);
+        }
+        let sty = if is_tuple {
+            self.intern_tuple(sfields)
+        } else {
+            self.intern_anon_struct(site, sfields)
+        };
+        EvalFlow::Value(TypedComptime::new(sty, ComptimeVal::Struct(vals)))
+    }
+
+    fn eval_comptime_block(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        frame: &mut EvalFrame,
+        label: Option<&str>,
+        stmts: &[StmtId],
+    ) -> EvalFlow {
+        frame.push_scope();
+        let mut flow = EvalFlow::Value(TypedComptime::new(TypeId::VOID, ComptimeVal::Void));
+        for &sid in stmts {
+            let stmt = self.files[file.0 as usize].ast.stmt(sid).clone();
+            flow = self.eval_comptime_stmt(file, cid, frame, &stmt);
+            match &flow {
+                EvalFlow::Value(_) => {}
+                EvalFlow::Break {
+                    label: bl,
+                    value: bv,
+                } => {
+                    if label.is_some() && bl.as_deref() == label {
+                        flow = EvalFlow::Value(bv.clone());
+                    }
+                    break;
+                }
+                _ => break,
+            }
+        }
+        let cleanups = frame.take_cleanups();
+        let mut failed = false;
+        let ret_err_code = match &flow {
+            EvalFlow::Return(v) => match &v.val {
+                ComptimeVal::Error(c) | ComptimeVal::ErrorUnion(Err(c)) => Some(*c),
+                _ => None,
+            },
+            _ => None,
+        };
+        for item in cleanups.into_iter().rev() {
+            match item {
+                DeferItem::Defer(d) => {
+                    if matches!(
+                        self.eval_expr_flow(file, cid, frame, d, None),
+                        EvalFlow::Err
+                    ) {
+                        failed = true;
+                        break;
+                    }
+                }
+                DeferItem::ErrDefer { capture, body } => {
+                    if let Some(code) = ret_err_code {
+                        frame.push_scope();
+                        if let Some(cname) = capture {
+                            frame.insert(
+                                cname,
+                                LocalSlot::Const(TypedComptime::new(
+                                    TypeId::ANYERROR,
+                                    ComptimeVal::Error(code),
+                                )),
+                            );
+                        }
+                        let r = self.eval_expr_flow(file, cid, frame, body, None);
+                        frame.pop_scope();
+                        if matches!(r, EvalFlow::Err) {
+                            failed = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        frame.pop_scope();
+        if failed {
+            return EvalFlow::Err;
+        }
+        flow
+    }
+
+    fn eval_comptime_stmt(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        frame: &mut EvalFrame,
+        stmt: &Stmt,
+    ) -> EvalFlow {
+        match &stmt.kind {
+            StmtKind::VarDecl(vd) => {
+                let env = frame.env();
+                let explicit_ty = vd.ty.and_then(|e| self.eval_type_expr(file, cid, &env, e));
+                if let Some(ie) = vd.init {
+                    let scope = self.scope_name(file, cid, stmt.span, false);
+                    self.name_container(file, ie, format!("{scope}.{}", vd.name));
+                }
+                let val = if let Some(ie) = vd.init {
+                    match self.eval_expr_flow(file, cid, frame, ie, explicit_ty) {
+                        EvalFlow::Value(v) => v,
+                        other => return other,
+                    }
+                } else {
+                    TypedComptime::new(explicit_ty.unwrap_or(TypeId::VOID), ComptimeVal::Undef)
+                };
+                let ty = explicit_ty.unwrap_or(val.ty);
+                let coerced = self.coerce_comptime(file, stmt.span, val, ty);
+                let init_val = if matches!(coerced.val, ComptimeVal::Undef) && !vd.is_const {
+                    self.ensure_type_fields_deep(ty);
+                    default_undef_val(&self.types, ty)
+                } else {
+                    coerced.val
+                };
+                if vd.is_const {
+                    frame.insert(
+                        vd.name.clone(),
+                        LocalSlot::Const(TypedComptime::new(ty, init_val)),
+                    );
+                } else {
+                    let slot = self.heap.alloc(ty, init_val);
+                    if let Some(ae) = vd.align {
+                        match self.eval_expr_flow(file, cid, frame, ae, Some(TypeId::USIZE)) {
+                            EvalFlow::Value(a) => match a.val.as_int() {
+                                Some(a) if a > 0 => self.heap.set_align(slot, a as u64),
+                                _ => {}
+                            },
+                            other => return other,
+                        }
+                    }
+                    frame.insert(vd.name.clone(), LocalSlot::Var { slot, ty });
+                }
+                EvalFlow::Value(TypedComptime::new(TypeId::VOID, ComptimeVal::Void))
+            }
+            StmtKind::Destructure { targets, value, .. } => {
+                let rhs = match self.eval_expr_flow(file, cid, frame, *value, None) {
+                    EvalFlow::Value(v) => v,
+                    other => return other,
+                };
+                if let Some(tcid) = self.types.container_id_of(rhs.ty) {
+                    self.ensure_container_fields(tcid);
+                }
+                let elems = self.extract_val_list(&rhs.val).unwrap_or_default();
+                for (i, t) in targets.iter().enumerate() {
+                    let ev = elems.get(i).cloned().unwrap_or(ComptimeVal::Undef);
+                    let ety = match self.types.get(rhs.ty) {
+                        TypeKind::Struct(s) => s
+                            .fields
+                            .get(i)
+                            .map(|f| f.ty)
+                            .unwrap_or(TypeId::COMPTIME_INT),
+                        TypeKind::Array(a) => a.child,
+                        TypeKind::Vector(v) => v.child,
+                        _ => TypeId::COMPTIME_INT,
+                    };
+                    match t {
+                        DestructureTarget::VarDecl {
+                            is_const, name, ty, ..
+                        } => {
+                            let env = frame.env();
+                            let dst_ty = ty
+                                .and_then(|e| self.eval_type_expr(file, cid, &env, e))
+                                .unwrap_or(ety);
+                            let c = self.coerce_comptime(
+                                file,
+                                stmt.span,
+                                TypedComptime::new(ety, ev),
+                                dst_ty,
+                            );
+                            if *is_const {
+                                frame.insert(name.clone(), LocalSlot::Const(c));
+                            } else {
+                                let slot = self.heap.alloc(dst_ty, c.val);
+                                frame.insert(name.clone(), LocalSlot::Var { slot, ty: dst_ty });
+                            }
+                        }
+                        DestructureTarget::Expr(le) => {
+                            if matches!(
+                                &self.files[file.0 as usize].ast.expr(*le).kind,
+                                ExprKind::Ident(n) if n == "_"
+                            ) {
+                                continue;
+                            }
+                            let Some((slot, path, dst_ty)) =
+                                self.comptime_store_place(file, cid, frame, *le)
+                            else {
+                                return EvalFlow::Err;
+                            };
+                            let c = self.coerce_comptime(
+                                file,
+                                stmt.span,
+                                TypedComptime::new(ety, ev),
+                                dst_ty,
+                            );
+                            self.heap.write_path(&self.types, slot, &path, c.val);
+                        }
+                    }
+                }
+                EvalFlow::Value(TypedComptime::new(TypeId::VOID, ComptimeVal::Void))
+            }
+            StmtKind::Assign { lhs, op, rhs } => {
+                // Discard `_ = rhs;`
+                if matches!(
+                    &self.files[file.0 as usize].ast.expr(*lhs).kind,
+                    ExprKind::Ident(n) if n == "_"
+                ) {
+                    return match self.eval_expr_flow(file, cid, frame, *rhs, None) {
+                        EvalFlow::Value(_) => {
+                            EvalFlow::Value(TypedComptime::new(TypeId::VOID, ComptimeVal::Void))
+                        }
+                        other => other,
+                    };
+                }
+                let Some((slot, path, dst_ty)) = self.comptime_store_place(file, cid, frame, *lhs)
+                else {
+                    return EvalFlow::Err;
+                };
+                let rhs_val = match self.eval_expr_flow(file, cid, frame, *rhs, Some(dst_ty)) {
+                    EvalFlow::Value(v) => v,
+                    other => return other,
+                };
+                let cur = self
+                    .heap
+                    .read_path(&self.types, slot, &path)
+                    .unwrap_or(ComptimeVal::Undef);
+                let Some(new_val) =
+                    self.apply_comptime_compound_op(file, stmt.span, *op, dst_ty, cur, rhs_val)
+                else {
+                    return EvalFlow::Err;
+                };
+                self.heap.write_path(&self.types, slot, &path, new_val);
+                EvalFlow::Value(TypedComptime::new(TypeId::VOID, ComptimeVal::Void))
+            }
+            StmtKind::Comptime(e) => {
+                self.full_comptime_scope(|s| s.eval_expr_flow(file, cid, frame, *e, None))
+            }
+            StmtKind::Expr(e) | StmtKind::NoSuspend(e) => {
+                self.eval_expr_flow(file, cid, frame, *e, None)
+            }
+            StmtKind::Defer { body } => {
+                if let Some(c) = frame.cleanups.last_mut() {
+                    c.push(DeferItem::Defer(*body));
+                }
+                EvalFlow::Value(TypedComptime::new(TypeId::VOID, ComptimeVal::Void))
+            }
+            StmtKind::ErrDefer { capture, body } => {
+                if let Some(c) = frame.cleanups.last_mut() {
+                    c.push(DeferItem::ErrDefer {
+                        capture: capture.clone(),
+                        body: *body,
+                    });
+                }
+                EvalFlow::Value(TypedComptime::new(TypeId::VOID, ComptimeVal::Void))
+            }
+        }
+    }
+
+    /// `cur op= rhs` for a destination of type `ty`.
+    pub(crate) fn apply_comptime_compound_op(
+        &mut self,
+        file: FileId,
+        span: Span,
+        op: AssignOp,
+        ty: TypeId,
+        cur: ComptimeVal,
+        rhs: TypedComptime,
+    ) -> Option<ComptimeVal> {
+        let bop = match op {
+            AssignOp::Assign => return Some(self.coerce_comptime(file, span, rhs, ty).val),
+            AssignOp::Add => BinaryOp::Add,
+            AssignOp::AddWrap => BinaryOp::AddWrap,
+            AssignOp::AddSat => BinaryOp::AddSat,
+            AssignOp::Sub => BinaryOp::Sub,
+            AssignOp::SubWrap => BinaryOp::SubWrap,
+            AssignOp::SubSat => BinaryOp::SubSat,
+            AssignOp::Mul => BinaryOp::Mul,
+            AssignOp::MulWrap => BinaryOp::MulWrap,
+            AssignOp::MulSat => BinaryOp::MulSat,
+            AssignOp::Div => BinaryOp::Div,
+            AssignOp::Rem => BinaryOp::Rem,
+            AssignOp::BitAnd => BinaryOp::BitAnd,
+            AssignOp::BitOr => BinaryOp::BitOr,
+            AssignOp::BitXor => BinaryOp::BitXor,
+            AssignOp::Shl => BinaryOp::Shl,
+            AssignOp::ShlSat => BinaryOp::ShlSat,
+            AssignOp::Shr => BinaryOp::Shr,
+        };
+        match self.eval_binary_values(file, span, bop, TypedComptime::new(ty, cur), rhs) {
+            EvalFlow::Value(v) => Some(self.coerce_comptime(file, span, v, ty).val),
+            _ => None,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn eval_comptime_if(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        frame: &mut EvalFrame,
+        cond: ExprId,
+        capture: Option<&Capture>,
+        then_expr: ExprId,
+        else_capture: Option<&Capture>,
+        else_expr: Option<ExprId>,
+        target_ty: Option<TypeId>,
+    ) -> EvalFlow {
+        let cv = match self.eval_expr_flow(file, cid, frame, cond, None) {
+            EvalFlow::Value(v) => v,
+            other => return other,
+        };
+        if self.typeof_operand && matches!(cv.val, ComptimeVal::RuntimeValue) {
+            let branches = [(Some(then_expr), capture), (else_expr, else_capture)];
+            return self.typeof_branches(file, cid, frame, cv.ty, &branches, target_ty);
+        }
+        match self.types.get(cv.ty).clone() {
+            // `null` holds no payload.
+            TypeKind::Null if capture.is_some() => match else_expr {
+                Some(ee) => self.eval_expr_flow(file, cid, frame, ee, target_ty),
+                None => EvalFlow::Value(TypedComptime::new(TypeId::VOID, ComptimeVal::Void)),
+            },
+            TypeKind::Optional(inner_ty) => match cv.val {
+                ComptimeVal::Optional(Some(inner)) => {
+                    frame.push_scope();
+                    if let Some(cap) = capture {
+                        let step = (cv.ty, Some(ComptimePathStep::Payload));
+                        let place = (cap.is_ptr)
+                            .then(|| self.operand_place(file, cid, frame, cond))
+                            .flatten();
+                        let bound = self.bind_payload(cap.is_ptr, place, step, inner_ty, *inner);
+                        frame.insert(cap.name.clone(), LocalSlot::Const(bound));
+                    }
+                    let r = self.eval_expr_flow(file, cid, frame, then_expr, target_ty);
+                    frame.pop_scope();
+                    r
+                }
+                _ => {
+                    if let Some(ee) = else_expr {
+                        self.eval_expr_flow(file, cid, frame, ee, target_ty)
+                    } else {
+                        EvalFlow::Value(TypedComptime::new(TypeId::VOID, ComptimeVal::Void))
+                    }
+                }
+            },
+            TypeKind::ErrorUnion { payload, .. } => match cv.val {
+                ComptimeVal::ErrorUnion(Ok(inner)) => {
+                    frame.push_scope();
+                    if let Some(cap) = capture {
+                        let step = (cv.ty, Some(ComptimePathStep::Payload));
+                        let place = (cap.is_ptr)
+                            .then(|| self.operand_place(file, cid, frame, cond))
+                            .flatten();
+                        let bound = self.bind_payload(cap.is_ptr, place, step, payload, *inner);
+                        frame.insert(cap.name.clone(), LocalSlot::Const(bound));
+                    }
+                    let r = self.eval_expr_flow(file, cid, frame, then_expr, target_ty);
+                    frame.pop_scope();
+                    r
+                }
+                ComptimeVal::ErrorUnion(Err(code)) => {
+                    if let Some(ee) = else_expr {
+                        frame.push_scope();
+                        if let Some(ec) = else_capture {
+                            frame.insert(
+                                ec.name.clone(),
+                                LocalSlot::Const(TypedComptime::new(
+                                    TypeId::ANYERROR,
+                                    ComptimeVal::Error(code),
+                                )),
+                            );
+                        }
+                        let r = self.eval_expr_flow(file, cid, frame, ee, target_ty);
+                        frame.pop_scope();
+                        r
+                    } else {
+                        EvalFlow::Value(TypedComptime::new(TypeId::VOID, ComptimeVal::Void))
+                    }
+                }
+                _ => EvalFlow::Err,
+            },
+            _ => {
+                let cspan = self.files[file.0 as usize].ast.expr(cond).span;
+                let Some(taken) = self.comptime_cond(file, cspan, &cv) else {
+                    return EvalFlow::Err;
+                };
+                if taken {
+                    self.eval_expr_flow(file, cid, frame, then_expr, target_ty)
+                } else if let Some(ee) = else_expr {
+                    self.eval_expr_flow(file, cid, frame, ee, target_ty)
+                } else {
+                    EvalFlow::Value(TypedComptime::new(TypeId::VOID, ComptimeVal::Void))
+                }
+            }
+        }
+    }
+
+    /// The type of an @TypeOf operand `if` on a run-time condition: the peer
+    /// type of its branches, each analyzed with its capture bound to a run-time
+    /// value of the payload or error type.
+    fn typeof_branches(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        frame: &mut EvalFrame,
+        cond_ty: TypeId,
+        branches: &[(Option<ExprId>, Option<&Capture>); 2],
+        target_ty: Option<TypeId>,
+    ) -> EvalFlow {
+        let (then_ty, else_ty) = match self.types.get(cond_ty) {
+            TypeKind::Optional(inner) => (*inner, TypeId::VOID),
+            TypeKind::ErrorUnion { err, payload } => (*payload, *err),
+            _ => (TypeId::VOID, TypeId::VOID),
+        };
+        let mut res = TypeId::NORETURN;
+        for (&(body, cap), cap_ty) in branches.iter().zip([then_ty, else_ty]) {
+            frame.push_scope();
+            if let Some(cap) = cap {
+                let ty = if cap.is_ptr {
+                    self.types.intern_one_ptr(cap_ty, false)
+                } else {
+                    cap_ty
+                };
+                let v = TypedComptime::new(ty, ComptimeVal::RuntimeValue);
+                frame.insert(cap.name.clone(), LocalSlot::Const(v));
+            }
+            let flow = match body {
+                Some(body) => self.eval_expr_flow(file, cid, frame, body, target_ty),
+                None => EvalFlow::Value(TypedComptime::new(TypeId::VOID, ComptimeVal::Void)),
+            };
+            frame.pop_scope();
+            match flow {
+                EvalFlow::Value(v) if res == TypeId::NORETURN => res = v.ty,
+                EvalFlow::Value(v) => res = self.peer_type(res, v.ty),
+                EvalFlow::Err => return EvalFlow::Err,
+                _ => {}
+            }
+        }
+        EvalFlow::Value(TypedComptime::new(res, ComptimeVal::RuntimeValue))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn eval_comptime_while(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        frame: &mut EvalFrame,
+        label: Option<&str>,
+        cond: ExprId,
+        capture: Option<&Capture>,
+        cont: Option<ExprId>,
+        body: ExprId,
+        else_capture: Option<&Capture>,
+        else_expr: Option<ExprId>,
+        target_ty: Option<TypeId>,
+    ) -> EvalFlow {
+        loop {
+            self.eval_steps += 1;
+            if self.eval_steps > self.eval_quota {
+                let span = self.files[file.0 as usize].ast.expr(cond).span;
+                self.err(file, span, "comptime evaluation exceeded branch quota");
+                return EvalFlow::Err;
+            }
+            let cv = match self.eval_expr_flow(file, cid, frame, cond, None) {
+                EvalFlow::Value(v) => v,
+                other => return other,
+            };
+            let (keep_going, cap_val, err_code) = match self.types.get(cv.ty).clone() {
+                TypeKind::Optional(inner_ty) => match cv.val {
+                    ComptimeVal::Optional(Some(v)) => {
+                        (true, Some(TypedComptime::new(inner_ty, *v)), None)
+                    }
+                    _ => (false, None, None),
+                },
+                TypeKind::ErrorUnion { payload, .. } => match cv.val {
+                    ComptimeVal::ErrorUnion(Ok(v)) => {
+                        (true, Some(TypedComptime::new(payload, *v)), None)
+                    }
+                    ComptimeVal::ErrorUnion(Err(c)) => (false, None, Some(c)),
+                    _ => (false, None, None),
+                },
+                _ => {
+                    let cspan = self.files[file.0 as usize].ast.expr(cond).span;
+                    match self.comptime_cond(file, cspan, &cv) {
+                        Some(b) => (b, None, None),
+                        None => return EvalFlow::Err,
+                    }
+                }
+            };
+            if !keep_going {
+                if let Some(ee) = else_expr {
+                    frame.push_scope();
+                    if let (Some(ec), Some(code)) = (else_capture, err_code) {
+                        frame.insert(
+                            ec.name.clone(),
+                            LocalSlot::Const(TypedComptime::new(
+                                TypeId::ANYERROR,
+                                ComptimeVal::Error(code),
+                            )),
+                        );
+                    }
+                    let r = self.eval_expr_flow(file, cid, frame, ee, target_ty);
+                    frame.pop_scope();
+                    return r;
+                }
+                return EvalFlow::Value(TypedComptime::new(TypeId::VOID, ComptimeVal::Void));
+            }
+            frame.push_scope();
+            if let (Some(cap), Some(val)) = (capture, cap_val) {
+                frame.insert(cap.name.clone(), LocalSlot::Const(val));
+            }
+            let bf = self.eval_expr_flow(file, cid, frame, body, None);
+            frame.pop_scope();
+            match bf {
+                EvalFlow::Value(_) => {}
+                EvalFlow::Continue { label: cl, .. } => {
+                    if cl.is_some() && cl.as_deref() != label {
+                        return EvalFlow::Continue {
+                            label: cl,
+                            value: None,
+                        };
+                    }
+                }
+                EvalFlow::Break { label: bl, value } => {
+                    if bl.is_none() || bl.as_deref() == label {
+                        return EvalFlow::Value(value);
+                    }
+                    return EvalFlow::Break { label: bl, value };
+                }
+                other => return other,
+            }
+            if let Some(ce) = cont {
+                match self.eval_expr_flow(file, cid, frame, ce, None) {
+                    EvalFlow::Value(_) => {}
+                    other => return other,
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn eval_comptime_for(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        frame: &mut EvalFrame,
+        label: Option<&str>,
+        inputs: &[ForInput],
+        captures: &[Capture],
+        body: ExprId,
+        else_expr: Option<ExprId>,
+        target_ty: Option<TypeId>,
+    ) -> EvalFlow {
+        enum IterSrc {
+            List {
+                elems: Vec<(ComptimeVal, TypeId)>,
+                slot_base: Option<(u32, Vec<ComptimePathStep>, usize)>,
+            },
+            Range {
+                start: usize,
+            },
+        }
+        let mut sources = Vec::with_capacity(inputs.len());
+        let mut len: Option<usize> = None;
+        for inp in inputs {
+            match inp {
+                ForInput::Range { start, end } => {
+                    let s = match self.eval_expr_flow(file, cid, frame, *start, None) {
+                        EvalFlow::Value(v) => v.val.as_int().unwrap_or(0) as usize,
+                        other => return other,
+                    };
+                    let e = match end {
+                        Some(ee) => match self.eval_expr_flow(file, cid, frame, *ee, None) {
+                            EvalFlow::Value(v) => Some(v.val.as_int().unwrap_or(0) as usize),
+                            other => return other,
+                        },
+                        None => None,
+                    };
+                    if let Some(ev) = e {
+                        len =
+                            Some(len.map_or(ev.saturating_sub(s), |l| l.min(ev.saturating_sub(s))));
+                    }
+                    sources.push(IterSrc::Range { start: s });
+                }
+                ForInput::Expr(e) => {
+                    let v = match self.eval_expr_flow(file, cid, frame, *e, None) {
+                        EvalFlow::Value(v) => v,
+                        other => return other,
+                    };
+                    if let Some(tcid) = self.types.container_id_of(v.ty) {
+                        self.ensure_container_fields(tcid);
+                    }
+                    let elems = self.seq_elems(&v).unwrap_or_default();
+                    let typed_elems: Vec<(ComptimeVal, TypeId)> = match self.types.get(v.ty).clone()
+                    {
+                        TypeKind::Struct(s) if s.is_tuple => elems
+                            .into_iter()
+                            .enumerate()
+                            .map(|(i, ev)| {
+                                let ft = s.fields.get(i).map(|f| f.ty).unwrap_or(TypeId::U8);
+                                (ev, ft)
+                            })
+                            .collect(),
+                        other => {
+                            let elem_ty = match other {
+                                TypeKind::Array(a) => a.child,
+                                TypeKind::Vector(vi) => vi.child,
+                                TypeKind::Pointer(p) => match self.types.get(p.child) {
+                                    TypeKind::Array(a) if p.size == PtrSize::One => a.child,
+                                    _ => p.child,
+                                },
+                                _ => TypeId::U8,
+                            };
+                            elems.into_iter().map(|ev| (ev, elem_ty)).collect()
+                        }
+                    };
+                    let slot_base = match &v.val {
+                        ComptimeVal::Ptr(ComptimePtr::Slot { slot, path, offset })
+                        | ComptimeVal::Slice {
+                            ptr: ComptimePtr::Slot { slot, path, offset },
+                            ..
+                        } => Some((*slot, path.clone(), *offset)),
+                        _ => None,
+                    };
+                    len = Some(len.map_or(typed_elems.len(), |l| l.min(typed_elems.len())));
+                    sources.push(IterSrc::List {
+                        elems: typed_elems,
+                        slot_base,
+                    });
+                }
+            }
+        }
+        let count = len.unwrap_or(0);
+        for i in 0..count {
+            self.eval_steps += 1;
+            if self.eval_steps > self.eval_quota {
+                let span = self.files[file.0 as usize].ast.expr(body).span;
+                self.err(file, span, "comptime evaluation exceeded branch quota");
+                return EvalFlow::Err;
+            }
+            frame.push_scope();
+            for (src, cap) in sources.iter().zip(captures.iter()) {
+                if cap.name == "_" {
+                    continue;
+                }
+                let val = match src {
+                    IterSrc::Range { start, .. } => {
+                        TypedComptime::new(TypeId::USIZE, ComptimeVal::Int((start + i) as i128))
+                    }
+                    IterSrc::List { elems, slot_base } => {
+                        let (ev, elem_ty) = elems
+                            .get(i)
+                            .cloned()
+                            .unwrap_or((ComptimeVal::Undef, TypeId::VOID));
+                        if let Some((slot, base_path, base_off)) = slot_base {
+                            let mut p = base_path.clone();
+                            p.push(ComptimePathStep::Index(base_off + i));
+                            if cap.is_ptr {
+                                let pty = self.types.intern_one_ptr(elem_ty, false);
+                                TypedComptime::new(
+                                    pty,
+                                    ComptimeVal::Ptr(ComptimePtr::Slot {
+                                        slot: *slot,
+                                        path: p,
+                                        offset: 0,
+                                    }),
+                                )
+                            } else {
+                                let live =
+                                    self.heap.read_path(&self.types, *slot, &p).unwrap_or(ev);
+                                TypedComptime::new(elem_ty, live)
+                            }
+                        } else if cap.is_ptr {
+                            let pty = self.types.intern_one_ptr(elem_ty, true);
+                            TypedComptime::new(
+                                pty,
+                                ComptimeVal::Ptr(ComptimePtr::Const {
+                                    val: Box::new(ev),
+                                    ty: elem_ty,
+                                }),
+                            )
+                        } else {
+                            TypedComptime::new(elem_ty, ev)
+                        }
+                    }
+                };
+                frame.insert(cap.name.clone(), LocalSlot::Const(val));
+            }
+            let bf = self.eval_expr_flow(file, cid, frame, body, None);
+            frame.pop_scope();
+            match bf {
+                EvalFlow::Value(_) => {}
+                EvalFlow::Continue { label: cl, .. } => {
+                    if cl.is_some() && cl.as_deref() != label {
+                        return EvalFlow::Continue {
+                            label: cl,
+                            value: None,
+                        };
+                    }
+                }
+                EvalFlow::Break { label: bl, value } => {
+                    if bl.is_none() || bl.as_deref() == label {
+                        return EvalFlow::Value(value);
+                    }
+                    return EvalFlow::Break { label: bl, value };
+                }
+                other => return other,
+            }
+        }
+        if let Some(ee) = else_expr {
+            self.eval_expr_flow(file, cid, frame, ee, target_ty)
+        } else {
+            EvalFlow::Value(TypedComptime::new(TypeId::VOID, ComptimeVal::Void))
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn eval_comptime_switch(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        frame: &mut EvalFrame,
+        label: Option<&str>,
+        cond_expr: ExprId,
+        prongs: &[SwitchProng],
+        target_ty: Option<TypeId>,
+    ) -> EvalFlow {
+        let mut cur_cond = match self.eval_expr_flow(file, cid, frame, cond_expr, None) {
+            EvalFlow::Value(v) => v,
+            other => return other,
+        };
+        let mut place = self.operand_place(file, cid, frame, cond_expr);
+        let Some(label) = label else {
+            return self.eval_switch_prongs(
+                file,
+                cid,
+                frame,
+                (cond_expr, place.clone()),
+                prongs,
+                cur_cond,
+                target_ty,
+            );
+        };
+        let operand_ty = cur_cond.ty;
+        self.comptime_switches.push(ComptimeSwitch {
+            label: String::from(label),
+            operand_ty,
+            place: None,
+        });
+        let res = loop {
+            let flow = self.eval_switch_prongs(
+                file,
+                cid,
+                frame,
+                (cond_expr, place.clone()),
+                prongs,
+                cur_cond,
+                target_ty,
+            );
+            place = self
+                .comptime_switches
+                .last_mut()
+                .and_then(|sw| sw.place.take());
+            match flow {
+                EvalFlow::Continue {
+                    label: cl,
+                    value: Some(next_val),
+                } if cl.as_deref() == Some(label) => {
+                    self.eval_steps += 1;
+                    if self.eval_steps > self.eval_quota {
+                        let span = self.files[file.0 as usize].ast.expr(cond_expr).span;
+                        self.err(file, span, "comptime evaluation exceeded branch quota");
+                        break EvalFlow::Err;
+                    }
+                    let span = self.files[file.0 as usize].ast.expr(cond_expr).span;
+                    cur_cond = self.coerce_comptime(file, span, next_val, operand_ty);
+                }
+                EvalFlow::Break { label: bl, value } if bl.as_deref() == Some(label) => {
+                    break EvalFlow::Value(value);
+                }
+                other => break other,
+            }
+        };
+        self.comptime_switches.pop();
+        res
+    }
+
+    /// The type of the `|*x|` capture of a union prong with several cases:
+    /// the peer type of a pointer to each case's field, `const` as `one`,
+    /// the capture's pointer for the case taken, is.
+    fn prong_capture_ptr(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        frame: &mut EvalFrame,
+        prong: &SwitchProng,
+        union_ty: TypeId,
+        one: TypeId,
+    ) -> TypeId {
+        let TypeKind::Union(u) = self.types.get(union_ty).clone() else {
+            return one;
+        };
+        let is_const = matches!(self.types.get(one), TypeKind::Pointer(p) if p.is_const);
+        let mut res = one;
+        for case in &prong.cases {
+            let SwitchCase::Single(ce) = case else {
+                continue;
+            };
+            let EvalFlow::Value(tag) = self.eval_expr_flow(file, cid, frame, *ce, u.tag_ty) else {
+                continue;
+            };
+            let Some(i) = (u.fields.iter()).position(|f| Some(f.tag_val) == tag.val.as_int())
+            else {
+                continue;
+            };
+            let base = PlaceAttrs {
+                is_const,
+                ..Default::default()
+            };
+            let attrs = self.types.field_place(base, union_ty, i);
+            let fptr = self.types.place_ptr(u.fields[i].ty, attrs);
+            res = self.peer_type(res, fptr);
+        }
+        res
+    }
+
+    /// The comptime variable and the path in it that the operand `e` of a
+    /// capturing `if`, `switch` or `continue` names, when `e` is a place with
+    /// no call in it.
+    fn operand_place(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        frame: &mut EvalFrame,
+        e: ExprId,
+    ) -> Option<ComptimePlace> {
+        if !self.is_plain_place(file, e) {
+            return None;
+        }
+        let (slot, path, _, attrs) = self.resolve_var_place(file, cid, frame, e)?;
+        Some((slot, path, attrs))
+    }
+
+    /// What a capture binds to `val`, of type `ty`, which `step` reaches in
+    /// an operand of type `holder` at `place`: the value, or for a `|*x|`
+    /// capture (`by_ptr`) a pointer to it there, else to a constant copy.
+    fn bind_payload(
+        &mut self,
+        by_ptr: bool,
+        place: Option<ComptimePlace>,
+        (holder, step): (TypeId, Option<ComptimePathStep>),
+        ty: TypeId,
+        val: ComptimeVal,
+    ) -> TypedComptime {
+        if !by_ptr {
+            return TypedComptime::new(ty, val);
+        }
+        let attrs = PlaceAttrs {
+            is_const: place.as_ref().is_none_or(|p| p.2.is_const),
+            ..Default::default()
+        };
+        let attrs = match (step.clone(), self.types.get(holder)) {
+            (Some(ComptimePathStep::Field(i)), TypeKind::Union(_)) => {
+                self.types.field_place(attrs, holder, i)
+            }
+            _ => attrs,
+        };
+        let pty = self.types.place_ptr(ty, attrs);
+        let ptr = match place {
+            Some((slot, mut path, _)) => {
+                path.extend(step);
+                ComptimePtr::Slot {
+                    slot,
+                    path,
+                    offset: 0,
+                }
+            }
+            None => ComptimePtr::Const {
+                val: Box::new(val),
+                ty,
+            },
+        };
+        TypedComptime::new(pty, ComptimeVal::Ptr(ptr))
+    }
+
+    /// Whether `e` names a place with no call in it, so that resolving it
+    /// again evaluates nothing twice.
+    fn is_plain_place(&self, file: FileId, mut e: ExprId) -> bool {
+        loop {
+            match &self.files[file.0 as usize].ast.expr(e).kind {
+                ExprKind::Ident(_) => return true,
+                ExprKind::Field { base, .. }
+                | ExprKind::Deref(base)
+                | ExprKind::UnwrapOptional(base)
+                | ExprKind::Try(base) => e = *base,
+                ExprKind::Index { base, index } => {
+                    let ast = &self.files[file.0 as usize].ast;
+                    if !matches!(
+                        ast.expr(*index).kind,
+                        ExprKind::Ident(_) | ExprKind::IntLit(_)
+                    ) {
+                        return false;
+                    }
+                    e = *base;
+                }
+                _ => return false,
+            }
+        }
+    }
+
+    /// Evaluates the prong of `prongs` that `cur_cond` selects, the value of
+    /// the operand `cond.0`, at `cond.1` where it is a comptime variable's.
+    #[allow(clippy::too_many_arguments)]
+    fn eval_switch_prongs(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        frame: &mut EvalFrame,
+        (cond_expr, place): (ExprId, Option<ComptimePlace>),
+        prongs: &[SwitchProng],
+        cur_cond: TypedComptime,
+        target_ty: Option<TypeId>,
+    ) -> EvalFlow {
+        let case_target = match self.types.get(cur_cond.ty) {
+            TypeKind::Union(u) => u.tag_ty,
+            _ => Some(cur_cond.ty),
+        };
+        let mut matched: Option<&SwitchProng> = None;
+        let mut else_prong: Option<&SwitchProng> = None;
+        for p in prongs {
+            if p.is_else {
+                else_prong = Some(p);
+                continue;
+            }
+            for case in &p.cases {
+                match case {
+                    SwitchCase::Single(ce) => {
+                        if let EvalFlow::Value(cv) =
+                            self.eval_expr_flow(file, cid, frame, *ce, case_target)
+                            && self.comptime_eq(&cur_cond, &cv)
+                        {
+                            matched = Some(p);
+                            break;
+                        }
+                    }
+                    SwitchCase::Range(lo_e, hi_e) => {
+                        if let (EvalFlow::Value(lo), EvalFlow::Value(hi)) = (
+                            self.eval_expr_flow(file, cid, frame, *lo_e, None),
+                            self.eval_expr_flow(file, cid, frame, *hi_e, None),
+                        ) && let (Some(v), Some(a), Some(b)) = (
+                            switch_value(&self.types, &cur_cond.val, cur_cond.ty),
+                            switch_value(&self.types, &lo.val, lo.ty),
+                            switch_value(&self.types, &hi.val, hi.ty),
+                        ) && a <= v
+                            && v <= b
+                        {
+                            matched = Some(p);
+                            break;
+                        }
+                    }
+                    SwitchCase::Unnamed => {
+                        if cur_cond
+                            .val
+                            .as_int()
+                            .is_some_and(|v| self.types.is_unnamed_enum_value(cur_cond.ty, v))
+                        {
+                            matched = Some(p);
+                            break;
+                        }
+                    }
+                }
+            }
+            if matched.is_some() {
+                break;
+            }
+        }
+        let Some(prong) = matched.or(else_prong) else {
+            let span = self.files[file.0 as usize].ast.expr(cond_expr).span;
+            self.err(file, span, "no matching switch prong at comptime");
+            return EvalFlow::Err;
+        };
+        frame.push_scope();
+        if let Some(ref cap) = prong.capture
+            && cap.name != "_"
+        {
+            let (step, ty, val) = match (&cur_cond.val, self.types.get(cur_cond.ty).clone()) {
+                (
+                    ComptimeVal::Union {
+                        field_idx, payload, ..
+                    },
+                    TypeKind::Union(u),
+                ) => {
+                    let fty = u
+                        .fields
+                        .get(*field_idx)
+                        .map(|f| f.ty)
+                        .unwrap_or(TypeId::VOID);
+                    let step = Some(ComptimePathStep::Field(*field_idx));
+                    (step, fty, (**payload).clone())
+                }
+                _ => (None, cur_cond.ty, cur_cond.val.clone()),
+            };
+            let holder = (cur_cond.ty, step);
+            let mut cap_val = self.bind_payload(cap.is_ptr, place.clone(), holder, ty, val);
+            if cap.is_ptr && prong.cases.len() > 1 {
+                let union_ty = cur_cond.ty;
+                cap_val.ty = self.prong_capture_ptr(file, cid, frame, prong, union_ty, cap_val.ty);
+            }
+            frame.insert(cap.name.clone(), LocalSlot::Const(cap_val));
+        }
+        if let Some(ref tcap) = prong.tag_capture
+            && tcap != "_"
+        {
+            let tag_val = match (&cur_cond.val, self.types.get(cur_cond.ty).clone()) {
+                (ComptimeVal::Union { tag_val, .. }, TypeKind::Union(u)) => {
+                    let tty = u.tag_ty.unwrap_or(TypeId::COMPTIME_INT);
+                    TypedComptime::new(tty, ComptimeVal::Int(*tag_val))
+                }
+                _ => cur_cond.clone(),
+            };
+            frame.insert(tcap.clone(), LocalSlot::Const(tag_val));
+        }
+        let res = self.eval_expr_flow(file, cid, frame, prong.body, target_ty);
+        frame.pop_scope();
+        res
+    }
+}

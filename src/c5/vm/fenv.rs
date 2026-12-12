@@ -790,11 +790,11 @@ impl FpEnv {
     /// rounding direction apart from that word's.
     pub(super) fn set_mxcsr(&mut self, v: u32) -> Result<(), &'static str> {
         if v & !0x603f != 0x1f80 {
-            return Err("unmasks an exception or sets DAZ or FZ");
+            return Err("MXCSR unmasks an exception or sets DAZ or FZ");
         }
         let round = [Round::Nearest, Round::Down, Round::Up, Round::Zero][(v >> 13 & 3) as usize];
         if self.target == Target::LinuxX64 && round != self.round {
-            return Err("sets a rounding direction apart from the x87 control word's");
+            return Err("MXCSR rounds apart from the x87 control word");
         }
         const BITS: [u32; 5] = [0x01, 0x04, 0x08, 0x10, 0x20];
         self.flags = (0..5)

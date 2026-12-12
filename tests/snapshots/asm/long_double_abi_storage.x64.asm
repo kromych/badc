@@ -68,13 +68,12 @@ Disassembly of section .text:
                	addq	$0x18, %rsp
                	retq
                	leaq	<rip>, %rax # <addr>
-               	addq	$0x8340, %rax           # imm = 0x8340
                	movabsq	$0x4008000000000000, %rcx # imm = 0x4008000000000000
                	movq	%rcx, %xmm14
                	movsd	%xmm14, -0x8(%rsp)
                	fldl	-0x8(%rsp)
-               	fstpt	(%rax)
-               	fldt	(%rax)
+               	fstpt	0x8340(%rax)
+               	fldt	0x8340(%rax)
                	fstpl	-0x8(%rsp)
                	movsd	-0x8(%rsp), %xmm0
                	movq	%rcx, %xmm15
@@ -104,6 +103,6 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	addq	$0x18, %rsp
                	retq
-               	addq	$0xa, %rax
+               	addl	$0xa, %eax
                	addq	$0x18, %rsp
                	retq

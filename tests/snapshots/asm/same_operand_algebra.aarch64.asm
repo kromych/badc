@@ -53,8 +53,8 @@ Disassembly of section .text:
                	mov	x29, sp
                	sub	sp, sp, #0x10
                	mov	x0, #0x1234             // =4660
-               	stur	w0, [x29, #-0x8]
-               	ldursw	x0, [x29, #-0x8]
+               	str	w0, [sp, #0x8]
+               	ldrsw	x0, [sp, #0x8]
                	orr	x0, x0, #0xf0
                	and	x0, x0, #0x1f0
                	cmp	w0, #0xf0

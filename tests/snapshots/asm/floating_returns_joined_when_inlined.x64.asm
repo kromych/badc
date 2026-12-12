@@ -33,24 +33,26 @@ Disassembly of section .text:
                	retq
 
 <sum>:
+               	testl	%esi, %esi
+               	jle	<addr>
                	subq	$0x20, %rsp
-               	pushq	%r13
-               	pushq	%r12
+               	pushq	%r14
+               	pushq	%rbp
                	pushq	%rbx
-               	movq	%rdi, %r12
-               	movq	%rsi, %r13
+               	movq	%rdi, %rbp
+               	movq	%rsi, %r14
                	xorl	%ebx, %ebx
                	xorps	%xmm1, %xmm1
                	jmp	<addr>
                	addsd	%xmm0, %xmm1
                	incq	%rbx
-               	nopl	(%rax)
-               	cmpl	%r13d, %ebx
+               	cmpl	%r14d, %ebx
                	jge	<addr>
                	movq	%rbx, %rax
                	shlq	$0x5, %rax
-               	leaq	(%r12,%rax), %rdi
+               	leaq	(%rbp,%rax), %rdi
                	movl	(%rdi), %eax
+               	nopl	(%rax,%rax)
                	cmpl	$0x1, %eax
                	jne	<addr>
                	movsd	0x10(%rdi), %xmm0
@@ -61,24 +63,29 @@ Disassembly of section .text:
                	xorps	%xmm0, %xmm0
                	cvtsi2sd	%rax, %xmm0
                	jmp	<addr>
+               	nop
                	cmpl	$0x3, %eax
                	jne	<addr>
                	movsd	%xmm1, 0x28(%rsp)
                	callq	<addr>
                	movsd	0x28(%rsp), %xmm1
                	jmp	<addr>
+               	nopl	(%rax,%rax)
                	cmpl	$0x4, %eax
                	jne	<addr>
                	movabsq	$-0x8000000000000000, %r11 # imm = 0x8000000000000000
                	movq	%r11, %xmm0
                	jmp	<addr>
                	xorps	%xmm0, %xmm0
+               	nopl	(%rax)
                	jmp	<addr>
                	movapd	%xmm1, %xmm0
                	popq	%rbx
-               	popq	%r12
-               	popq	%r13
+               	popq	%rbp
+               	popq	%r14
                	addq	$0x20, %rsp
+               	retq
+               	xorps	%xmm0, %xmm0
                	retq
 
 <fsum>:

@@ -28,8 +28,7 @@ Disassembly of section .text:
 <visit>:
                	subq	$0x18, %rsp
                	movl	<rip>, %eax # <addr>
-               	movl	<rip>, %ecx # <addr>
-               	addq	%rcx, %rax
+               	addl	<rip>, %eax # <addr>
                	testl	%eax, %eax
                	jne	<addr>
                	cmpl	$0x1, %edx
@@ -49,19 +48,15 @@ Disassembly of section .text:
                	movl	%eax, <rip> # <addr>
                	cmpl	$0x1, %edx
                	jne	<addr>
-               	movl	<rip>, %eax # <addr>
-               	incq	%rax
-               	movl	%eax, <rip> # <addr>
+               	addl	$0x1, <rip> # <addr>
                	xorl	%eax, %eax
                	addq	$0x18, %rsp
                	retq
                	testl	%edx, %edx
                	jne	<addr>
-               	movl	<rip>, %eax # <addr>
-               	incq	%rax
-               	movl	%eax, <rip> # <addr>
+               	addl	$0x1, <rip> # <addr>
                	jmp	<addr>
-               	leaq	0x64(%rdx), %rax
+               	leal	0x64(%rdx), %eax
                	addq	$0x18, %rsp
                	retq
 
@@ -184,11 +179,9 @@ Disassembly of section .text:
                	movslq	%eax, %rax
                	testq	%rax, %rax
                	jne	<addr>
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x2, %eax
+               	cmpl	$0x2, <rip> # <addr>
                	jne	<addr>
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x4, %eax
+               	cmpl	$0x4, <rip> # <addr>
                	jne	<addr>
                	cmpl	$0x0, <rip> # <addr>
                	jne	<addr>

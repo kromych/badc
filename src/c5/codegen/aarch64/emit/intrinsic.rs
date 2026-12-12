@@ -107,42 +107,6 @@ pub(super) fn emit_intrinsic(
         }
         // A signal fence (C11 7.17.4.2) needs no instruction.
         I::AtomicSignalFence => Ok(()),
-        // The x86-only forms; the source gates each on the target.
-        I::X87StoreControlWord | I::X87LoadControlWord => {
-            fail("x87 control word intrinsic is x86-only")
-        }
-        I::X86FxSave | I::X86FxRestore => fail("fxsave / fxrstor intrinsic is x86-only"),
-        I::X86Sgdt
-        | I::X86Sidt
-        | I::X86Sldt
-        | I::X86Str
-        | I::X86Lgdt
-        | I::X86Lidt
-        | I::X86Lldt
-        | I::X86Clflush => fail("descriptor-table intrinsic is x86-only"),
-        I::Divq128 => fail("divq intrinsic is x86-64 only"),
-        // `dsb ish`: data synchronization barrier over the inner shareable
-        // domain.
-        I::AArch64DsbIsh => {
-            emit(code, insn!(0xD503_3B9F, "dsb", [text::lit("ish")]));
-            Ok(())
-        }
-        // `isb`: instruction synchronization barrier.
-        I::AArch64Isb => {
-            emit(code, insn!(0xD503_3FDF, "isb", []));
-            Ok(())
-        }
-        I::AArch64DcCvau | I::AArch64IcIvau => {
-            emit_cache_op(code, intrinsic, args, alloc, frame, scratch)
-        }
-        I::AArch64ReadCacheType => emit_read_cache_type(code, args, alloc, frame, scratch),
-        I::Atomic128CmpXchg | I::Atomic128Xchg | I::Atomic128FetchAnd | I::Atomic128FetchOr => {
-            emit_atomic128(code, intrinsic, args, alloc, frame, scratch)
-        }
-        I::Atomic128Load | I::Atomic128Store | I::Atomic128LoadEx | I::Atomic128StoreEx => {
-            emit_atomic128_ldst(code, intrinsic, args, alloc, frame, scratch)
-        }
-        I::Atomic128StoreInsert => emit_atomic128_store_insert(code, args, alloc, frame, scratch),
         I::Sqrt
         | I::Sqrtf
         | I::Fabs
@@ -251,16 +215,6 @@ pub(super) fn intrinsic_keeps_frame(intrinsic: crate::c5::op::Intrinsic, abi: su
         // The AAPCS64 `va_list` forms borrow a register around a push / pop;
         // the cursor forms are loads and stores.
         I::VaArg | I::VaCopy => abi.aarch64_host_variadic(),
-        // The working registers are pushed around the exclusive loop.
-        I::Atomic128CmpXchg
-        | I::Atomic128Xchg
-        | I::Atomic128FetchAnd
-        | I::Atomic128FetchOr
-        | I::Atomic128Load
-        | I::Atomic128Store
-        | I::Atomic128LoadEx
-        | I::Atomic128StoreEx
-        | I::Atomic128StoreInsert => true,
         I::VaEnd
         | I::Trap
         | I::CpuRelax
@@ -268,11 +222,6 @@ pub(super) fn intrinsic_keeps_frame(intrinsic: crate::c5::op::Intrinsic, abi: su
         | I::AtomicAcquireFence
         | I::AtomicReleaseFence
         | I::AtomicSignalFence
-        | I::AArch64DsbIsh
-        | I::AArch64Isb
-        | I::AArch64DcCvau
-        | I::AArch64IcIvau
-        | I::AArch64ReadCacheType
         | I::PlatformRegister
         | I::Sqrt
         | I::Sqrtf
@@ -305,20 +254,7 @@ pub(super) fn intrinsic_keeps_frame(intrinsic: crate::c5::op::Intrinsic, abi: su
         | I::Ffsll
         | I::Bswap16
         | I::Bswap32
-        | I::Bswap64
-        | I::X87StoreControlWord
-        | I::X87LoadControlWord
-        | I::X86FxSave
-        | I::X86FxRestore
-        | I::X86Sgdt
-        | I::X86Sidt
-        | I::X86Sldt
-        | I::X86Str
-        | I::X86Lgdt
-        | I::X86Lidt
-        | I::X86Lldt
-        | I::X86Clflush
-        | I::Divq128 => true,
+        | I::Bswap64 => true,
     }
 }
 
@@ -647,60 +583,6 @@ fn emit_coro_switch(
         super::encode::enc_adr(tmp0, (end_at - adr_at) as i32),
     );
     code.note_branch();
-    Ok(())
-}
-
-/// `dc cvau, Xt` / `ic ivau, Xt`: clean the data cache / invalidate the
-/// instruction cache to the point of unification for the address in Xt.
-fn emit_cache_op(
-    code: &mut CodeBuf,
-    intrinsic: crate::c5::op::Intrinsic,
-    args: &[u32],
-    alloc: &Allocation,
-    frame: Frame,
-    scratch: &ScratchPool,
-) -> Emit {
-    if args.len() != 1 {
-        return fail("dc/ic cache op: expected 1 arg");
-    }
-    let Some(rt) = materialize_int(code, place_of(alloc, args[0]), scratch.primary, frame) else {
-        return fail("dc/ic cache op: address not int reg / spill");
-    };
-    let (base, mnem, op) = if matches!(intrinsic, crate::c5::op::Intrinsic::AArch64DcCvau) {
-        (0xD50B_7B20u32, "dc", "cvau")
-    } else {
-        (0xD50B_7520u32, "ic", "ivau")
-    };
-    emit(
-        code,
-        insn!(base | (rt.0 as u32), mnem, [text::lit(op), text::x(rt)]),
-    );
-    Ok(())
-}
-
-/// `mrs Xt, ctr_el0` reads the cache type register; store it to the output
-/// operand's address (arg 0).
-fn emit_read_cache_type(
-    code: &mut CodeBuf,
-    args: &[u32],
-    alloc: &Allocation,
-    frame: Frame,
-    scratch: &ScratchPool,
-) -> Emit {
-    if args.len() != 1 {
-        return fail("mrs ctr_el0: expected 1 arg");
-    }
-    let Some(addr) = materialize_int(code, place_of(alloc, args[0]), scratch.primary, frame) else {
-        return fail("mrs ctr_el0: address not int reg / spill");
-    };
-    let tmp = if addr.0 == scratch.secondary.0 {
-        scratch.primary
-    } else {
-        scratch.secondary
-    };
-    // CTR_EL0: op0 3, op1 3, CRn 0, CRm 0, op2 1.
-    emit(code, super::encode::enc_mrs(tmp, 0xD801));
-    emit(code, enc_str_imm(tmp, addr, 0));
     Ok(())
 }
 
@@ -1393,207 +1275,4 @@ fn atomic128_operand_into(
         }
         None => false,
     }
-}
-
-/// 128-bit read-modify-write: an LDAXP / STLXP retry loop (ARM ARM
-/// B2.9), the shape aarch64 code uses for `Int128` atomics. `args` is
-/// `[ptr, &oldl, &oldh, in...]` with `(cmpl, cmph, newl, newh)` for
-/// `CmpXchg` and `(newl, newh)` otherwise; the prior value is written
-/// back through `&oldl` / `&oldh` and there is no register result.
-fn emit_atomic128(
-    code: &mut CodeBuf,
-    kind: super::super::op::Intrinsic,
-    args: &[u32],
-    alloc: &Allocation,
-    frame: Frame,
-    scratch: &ScratchPool,
-) -> Emit {
-    use super::super::op::Intrinsic as I;
-    use super::encode::{Cond, enc_ccmp, enc_ldaxp, enc_orr_reg, enc_stlxp};
-    let n_in = if matches!(kind, I::Atomic128CmpXchg) {
-        4
-    } else {
-        2
-    };
-    if args.len() != 3 + n_in {
-        return fail("atomic128: wrong operand count");
-    }
-    let status = scratch.secondary; // x17
-    let w = atomic128_save_working(code, frame)?;
-    let (ptr, oldl, oldh, input) = (w[0], w[1], w[2], &w[3..]);
-    if !atomic128_operand_into(code, args[0], ptr, &w, frame, alloc) {
-        return fail("atomic128: ptr operand not int reg / spill");
-    }
-    // Inputs land in the last four in declaration order.
-    for (&a, &r) in args[3..].iter().zip(input) {
-        if !atomic128_operand_into(code, a, r, &w, frame, alloc) {
-            return fail("atomic128: input operand not int reg / spill");
-        }
-    }
-    let loop_start = code.len();
-    emit(code, enc_ldaxp(oldl, oldh, ptr));
-    let (src_l, src_h, to_done) = match kind {
-        I::Atomic128CmpXchg => {
-            // Two-word equality: compare low, then high only when low matched.
-            emit(code, enc_cmp_reg(oldl, input[0]));
-            emit(code, enc_ccmp(oldh, input[1], 0, Cond::Eq));
-            emit(code, enc_b_cond(Cond::Ne, 0));
-            (input[2], input[3], Some(code.len() - 4))
-        }
-        I::Atomic128Xchg => (input[0], input[1], None),
-        I::Atomic128FetchAnd => {
-            emit(code, enc_and_reg(input[2], oldl, input[0]));
-            emit(code, enc_and_reg(input[3], oldh, input[1]));
-            (input[2], input[3], None)
-        }
-        I::Atomic128FetchOr => {
-            emit(code, enc_orr_reg(input[2], oldl, input[0]));
-            emit(code, enc_orr_reg(input[3], oldh, input[1]));
-            (input[2], input[3], None)
-        }
-        _ => {
-            return fail("atomic128: unexpected kind");
-        }
-    };
-    emit(code, enc_stlxp(status, src_l, src_h, ptr));
-    let back = ((loop_start as i64) - (code.len() as i64)) / 4;
-    emit(code, enc_cbnz(status, back as i32));
-    // CmpXchg's mismatch branch lands here, past the store/retry.
-    if let Some(to_done) = to_done {
-        let delta = ((code.len() - to_done) / 4) as i32;
-        patch(code, to_done, enc_b_cond(Cond::Ne, delta));
-    }
-    // Write the prior value back through &oldl / &oldh.
-    atomic128_writeback(code, args[1], oldl, &w, frame, alloc, scratch.primary)?;
-    atomic128_writeback(code, args[2], oldh, &w, frame, alloc, scratch.primary)?;
-    atomic128_restore_working(code, &w);
-    Ok(())
-}
-
-/// Store `src` (a loaded old half) through the output address operand
-/// `addr_val`, materialized into `addr_tmp`.
-fn atomic128_writeback(
-    code: &mut CodeBuf,
-    addr_val: super::super::ir::ValueId,
-    src: Reg,
-    work: &Work,
-    frame: Frame,
-    alloc: &Allocation,
-    addr_tmp: Reg,
-) -> Emit {
-    if !atomic128_operand_into(code, addr_val, addr_tmp, work, frame, alloc) {
-        return fail("atomic128: output address not int reg / spill");
-    }
-    emit(code, enc_str_imm(src, addr_tmp, 0));
-    Ok(())
-}
-
-/// 128-bit atomic load / store without LSE2: `Load` / `Store` are plain
-/// `LDP` / `STP`, `LoadEx` / `StoreEx` an `LDXP` / `STXP` retry loop (ARM
-/// ARM B2.9). `args` is `[ptr, &l, &h]` for the loads (the value is
-/// written back through `&l` / `&h`) and `[ptr, l, h]` for the stores;
-/// no register result.
-fn emit_atomic128_ldst(
-    code: &mut CodeBuf,
-    kind: super::super::op::Intrinsic,
-    args: &[u32],
-    alloc: &Allocation,
-    frame: Frame,
-    scratch: &ScratchPool,
-) -> Emit {
-    use super::super::op::Intrinsic as I;
-    use super::encode::{enc_ldxp, enc_stxp};
-    if args.len() != 3 {
-        return fail("atomic128 ldst: wrong operand count");
-    }
-    let status = scratch.secondary; // x17
-    let w = atomic128_save_working(code, frame)?;
-    let (ptr, lo, hi, vl, vh) = (w[0], w[1], w[2], w[3], w[4]);
-    if !atomic128_operand_into(code, args[0], ptr, &w, frame, alloc) {
-        return fail("atomic128 ldst: ptr operand not int reg / spill");
-    }
-    let is_load = matches!(kind, I::Atomic128Load | I::Atomic128LoadEx);
-    match kind {
-        // A plain load never faults on a read-only mapping.
-        I::Atomic128Load => emit(code, enc_ldp_off(lo, hi, ptr, 0)),
-        // The loop stores the value it read back unchanged.
-        I::Atomic128LoadEx => {
-            let loop_start = code.len();
-            emit(code, enc_ldxp(lo, hi, ptr));
-            emit(code, enc_stxp(status, lo, hi, ptr));
-            let back = ((loop_start as i64) - (code.len() as i64)) / 4;
-            emit(code, enc_cbnz(status, back as i32));
-        }
-        // Plain STP: materialize the two halves and store the pair.
-        I::Atomic128Store => {
-            if !atomic128_operand_into(code, args[1], vl, &w, frame, alloc)
-                || !atomic128_operand_into(code, args[2], vh, &w, frame, alloc)
-            {
-                return fail("atomic128 ldst: store value not int reg / spill");
-            }
-            emit(code, enc_stp_off(vl, vh, ptr, 0));
-        }
-        // The new value sits apart from the LDXP destinations.
-        I::Atomic128StoreEx => {
-            if !atomic128_operand_into(code, args[1], vl, &w, frame, alloc)
-                || !atomic128_operand_into(code, args[2], vh, &w, frame, alloc)
-            {
-                return fail("atomic128 ldst: store value not int reg / spill");
-            }
-            let loop_start = code.len();
-            emit(code, enc_ldxp(lo, hi, ptr));
-            emit(code, enc_stxp(status, vl, vh, ptr));
-            let back = ((loop_start as i64) - (code.len() as i64)) / 4;
-            emit(code, enc_cbnz(status, back as i32));
-        }
-        _ => {
-            return fail("atomic128 ldst: unexpected kind");
-        }
-    }
-    // Loads publish the read value through &l / &h.
-    if is_load {
-        atomic128_writeback(code, args[1], lo, &w, frame, alloc, scratch.primary)?;
-        atomic128_writeback(code, args[2], hi, &w, frame, alloc, scratch.primary)?;
-    }
-    atomic128_restore_working(code, &w);
-    Ok(())
-}
-
-/// 128-bit masked store-insert `*mem = (*mem & ~msk) | val` as an
-/// `LDXP` / `BIC` / `ORR` / `STXP` retry loop. `args` is
-/// `[ptr, vl, vh, ml, mh]`; no register result.
-fn emit_atomic128_store_insert(
-    code: &mut CodeBuf,
-    args: &[u32],
-    alloc: &Allocation,
-    frame: Frame,
-    scratch: &ScratchPool,
-) -> Emit {
-    use super::encode::{enc_bic_reg, enc_ldxp, enc_orr_reg, enc_stxp};
-    if args.len() != 5 {
-        return fail("atomic128 store-insert: wrong operand count");
-    }
-    let status = scratch.secondary; // x17
-    let w = atomic128_save_working(code, frame)?;
-    let (ptr, lo, hi) = (w[0], w[1], w[2]);
-    let (vl, vh, ml, mh) = (w[3], w[4], w[5], w[6]);
-    if !atomic128_operand_into(code, args[0], ptr, &w, frame, alloc) {
-        return fail("atomic128 store-insert: ptr operand not int reg / spill");
-    }
-    for (r, &a) in [vl, vh, ml, mh].iter().zip(&args[1..]) {
-        if !atomic128_operand_into(code, a, *r, &w, frame, alloc) {
-            return fail("atomic128 store-insert: input operand not int reg / spill");
-        }
-    }
-    let loop_start = code.len();
-    emit(code, enc_ldxp(lo, hi, ptr));
-    emit(code, enc_bic_reg(lo, lo, ml)); // lo &= ~ml
-    emit(code, enc_bic_reg(hi, hi, mh)); // hi &= ~mh
-    emit(code, enc_orr_reg(lo, lo, vl)); // lo |= vl
-    emit(code, enc_orr_reg(hi, hi, vh)); // hi |= vh
-    emit(code, enc_stxp(status, lo, hi, ptr));
-    let back = ((loop_start as i64) - (code.len() as i64)) / 4;
-    emit(code, enc_cbnz(status, back as i32));
-    atomic128_restore_working(code, &w);
-    Ok(())
 }

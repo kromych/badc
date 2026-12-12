@@ -26,11 +26,11 @@ Disassembly of section .text:
                	int3
 
 <run>:
-               	imulq	$0x64, %rdi, %rax
-               	addq	%rsi, %rax
-               	leaq	(%rdi,%rdi), %rcx
-               	addq	%rcx, %rax
-               	addq	%rsi, %rax
+               	imull	$0x64, %edi, %eax
+               	addl	%esi, %eax
+               	leal	(%rdi,%rdi), %ecx
+               	addl	%ecx, %eax
+               	addl	%esi, %eax
                	retq
 
 <main>:

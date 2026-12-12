@@ -19,14 +19,14 @@ Disassembly of section .text:
                	sub	sp, sp, #0x20
                	mov	x0, #0x1                // =1
                	movk	x0, #0x7f80, lsl #16
-               	stur	w0, [x29, #-0x20]
+               	str	w0, [sp]
                	mov	x0, #0x1f               // =31
                	bl	<addr>
-               	ldur	s0, [x29, #-0x20]
-               	stur	s0, [x29, #-0x18]
-               	ldur	s0, [x29, #-0x18]
-               	stur	s0, [x29, #-0x20]
-               	ldur	w0, [x29, #-0x20]
+               	ldr	s0, [sp]
+               	str	s0, [sp, #0x8]
+               	ldr	s0, [sp, #0x8]
+               	str	s0, [sp]
+               	ldr	w0, [sp]
                	mov	x1, #0x1                // =1
                	movk	x1, #0x7f80, lsl #16
                	cmp	w0, w1
@@ -39,10 +39,10 @@ Disassembly of section .text:
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	ldur	s0, [x29, #-0x20]
+               	ldr	s0, [sp]
                	fcvt	d0, s0
-               	stur	d0, [x29, #-0x10]
-               	ldur	d0, [x29, #-0x10]
+               	str	d0, [sp, #0x10]
+               	ldr	d0, [sp, #0x10]
                	fmov	x0, d0
                	mov	x17, #0x20000000        // =536870912
                	movk	x17, #0x7ff8, lsl #48
@@ -58,13 +58,13 @@ Disassembly of section .text:
                	ret
                	mov	x0, #0x1f               // =31
                	bl	<addr>
-               	ldur	s0, [x29, #-0x20]
+               	ldr	s0, [sp]
                	fmov	s1, #1.00000000
                	fadd	s0, s0, s1
-               	stur	s0, [x29, #-0x8]
-               	ldur	s0, [x29, #-0x8]
-               	stur	s0, [x29, #-0x20]
-               	ldur	w0, [x29, #-0x20]
+               	str	s0, [sp, #0x18]
+               	ldr	s0, [sp, #0x18]
+               	str	s0, [sp]
+               	ldr	w0, [sp]
                	mov	x17, #0x1               // =1
                	movk	x17, #0x7fc0, lsl #16
                	cmp	w0, w17

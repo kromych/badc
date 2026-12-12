@@ -26,9 +26,6 @@ Disassembly of section .text:
                	int3
 
 <clobber_heavy>:
-               	pushq	%rbp
-               	movq	%rsp, %rbp
-               	subq	$0x8, %rsp
                	pushq	%r15
                	pushq	%r14
                	pushq	%r13
@@ -58,13 +55,9 @@ Disassembly of section .text:
                	popq	%r13
                	popq	%r14
                	popq	%r15
-               	leave
                	retq
 
 <main>:
-               	pushq	%rbp
-               	movq	%rsp, %rbp
-               	subq	$0x8, %rsp
                	pushq	%r15
                	pushq	%r14
                	pushq	%r13
@@ -97,7 +90,6 @@ Disassembly of section .text:
                	popq	%r13
                	popq	%r14
                	popq	%r15
-               	leave
                	retq
                	movq	$0x65, %rbx
                	movq	$0x67, %r12
@@ -124,7 +116,6 @@ Disassembly of section .text:
                	popq	%r13
                	popq	%r14
                	popq	%r15
-               	leave
                	retq
                	xorl	%eax, %eax
                	popq	%rbx
@@ -132,5 +123,4 @@ Disassembly of section .text:
                	popq	%r13
                	popq	%r14
                	popq	%r15
-               	leave
                	retq

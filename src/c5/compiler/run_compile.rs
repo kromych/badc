@@ -205,7 +205,7 @@ impl Compiler {
     /// TODO: top-level instruction emission.
     fn parse_file_scope_asm(&mut self) -> Result<(), C5Error> {
         let line = self.lex.line;
-        let (template, tstart, is_goto) = self.parse_asm_head()?;
+        let (template, tstart, is_goto, _) = self.parse_asm_head()?;
         self.truncate_data(tstart);
         if is_goto {
             return Err(self.compile_err(
@@ -609,7 +609,9 @@ impl Compiler {
         };
         let single_declarator = core::mem::take(&mut self.pending.auto_type_single_declarator);
         let mut declarator_count = 0usize;
-        while self.lex.tk != ';' && self.lex.tk != '}' {
+        // C17 6.7p1 and 6.9.1p1: a declaration ends at `;`, a function
+        // definition at its body's `}`.
+        while self.lex.tk != ';' {
             if single_declarator && declarator_count > 0 {
                 return Err(self.compile_err(
                     Code::SYNTAX,
@@ -617,7 +619,9 @@ impl Compiler {
                 ));
             }
             declarator_count += 1;
-            self.parse_file_scope_declarator(&decl)?;
+            if self.parse_file_scope_declarator(&decl)? {
+                break;
+            }
             self.accept_declarator_separator()?;
         }
         self.next()?;
@@ -625,8 +629,9 @@ impl Compiler {
     }
 
     /// One declarator of a file-scope declaration: the declarator itself,
-    /// then the typedef, function or object binding it names.
-    fn parse_file_scope_declarator(&mut self, decl: &FileScopeDecl) -> Result<(), C5Error> {
+    /// then the typedef, function or object binding it names. True for a
+    /// function definition, which leaves its body's `}` current.
+    fn parse_file_scope_declarator(&mut self, decl: &FileScopeDecl) -> Result<bool, C5Error> {
         let &FileScopeDecl {
             bt,
             is_typedef,
@@ -677,7 +682,7 @@ impl Compiler {
         }
         if let Some(reg) = reg {
             self.bind_file_scope_register(id_idx, ty, reg)?;
-            return Ok(());
+            return Ok(false);
         }
         // `__declspec(dllexport)` on the declarator exports the name,
         // the equivalent of `#pragma export(name)`. resolve_exports
@@ -816,7 +821,8 @@ impl Compiler {
         };
         if is_typedef {
             self.dllimport_on_type(false);
-            return self.bind_file_scope_typedef(decl, &b, preconsumed_params, decl_fn);
+            return (self.bind_file_scope_typedef(decl, &b, preconsumed_params, decl_fn))
+                .map(|()| false);
         }
 
         // C99 6.9.1: an identifier declared with a bare function type (a
@@ -837,7 +843,7 @@ impl Compiler {
         if self.lex.tk == '(' || preconsumed_params.is_some() {
             self.define_file_scope_function(decl, &b, preconsumed_params, prior)
         } else {
-            self.define_file_scope_object(decl, &b, prior.was_tentative_glo)
+            (self.define_file_scope_object(decl, &b, prior.was_tentative_glo)).map(|()| false)
         }
     }
 
@@ -1065,7 +1071,7 @@ impl Compiler {
         b: &DeclaratorBinding,
         preconsumed_params: Option<super::function::ParsedParams>,
         prior: PriorDecl,
-    ) -> Result<(), C5Error> {
+    ) -> Result<bool, C5Error> {
         let &FileScopeDecl {
             static_seen,
             extern_seen,
@@ -1219,7 +1225,7 @@ impl Compiler {
         }
 
         if self.lex.tk == ';' || self.lex.tk == ',' {
-            return self.finish_function_prototype(id_idx);
+            return self.finish_function_prototype(id_idx).map(|()| false);
         }
         if was_sys {
             // A body for a name a bundled header binds to the C library:
@@ -1253,6 +1259,7 @@ impl Compiler {
             },
         };
         self.parse_function_definition(id_idx, params, def)
+            .map(|()| true)
     }
 
     /// Record one file-scope declaration of a function name: its class and

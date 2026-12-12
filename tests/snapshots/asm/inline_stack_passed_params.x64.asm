@@ -28,7 +28,7 @@ Disassembly of section .text:
 <relay_out_of_line>:
                	subq	$0x38, %rsp
                	movswq	%r8w, %r8
-               	andq	$0xff, %r9
+               	andl	$0xff, %r9d
                	movsbq	0x40(%rsp), %r11
                	movq	0x48(%rsp), %r10
                	movq	%r10, 0x10(%rsp)
@@ -80,7 +80,7 @@ Disassembly of section .text:
                	je	<addr>
                	movl	$0x7, %eax
                	jmp	<addr>
-               	andq	$0xffff, %r10           # imm = 0xFFFF
+               	andl	$0xffff, %r10d          # imm = 0xFFFF
                	movzwq	<rip>, %rax # <addr>
                	cmpl	%eax, %r10d
                	je	<addr>

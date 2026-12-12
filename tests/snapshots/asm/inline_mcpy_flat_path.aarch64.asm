@@ -33,29 +33,26 @@ Disassembly of section .text:
 <use_widen>:
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
-               	ldr	x1, [x0]
-               	ldr	x2, [x0, #0x8]
+               	ldp	x1, x2, [x0]
                	ldr	x0, [x0, #0x20]
                	add	x1, x1, #0x1
-               	mov	x17, #0xa               // =10
-               	mul	x2, x2, x17
-               	add	x1, x1, x2
-               	mov	x17, #0x64              // =100
-               	mul	x0, x0, x17
-               	add	x0, x1, x0
+               	mov	x3, #0xa                // =10
+               	madd	x1, x2, x3, x1
+               	mov	x2, #0x64               // =100
+               	madd	x0, x0, x2, x1
                	ret
 
 <main>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	sub	sp, sp, #0x10
-               	sturh	wzr, [x29, #-0x8]
+               	strh	wzr, [sp, #0x8]
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
                	mov	x1, #-0x8000000000000000 // =-9223372036854775808
                	str	x1, [x0]
                	str	wzr, [x0, #0x8]
-               	sub	x0, x29, #0x8
+               	add	x0, sp, #0x8
                	bl	<addr>
                	cmp	w0, #0x1e
                	b.eq	<addr>
@@ -63,7 +60,7 @@ Disassembly of section .text:
                	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	ldurh	w0, [x29, #-0x8]
+               	ldrh	w0, [sp, #0x8]
                	mov	x17, #0x3333            // =13107
                	cmp	w0, w17
                	b.eq	<addr>

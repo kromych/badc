@@ -30,7 +30,7 @@ Disassembly of section .text:
                	movl	%eax, <rip> # <addr>
                	movl	$0x2, <rip> # <addr>
                	movl	<rip>, %ecx # <addr>
-               	addq	$0x2, %rcx
+               	addl	$0x2, %ecx
                	cmpl	$0x3, %ecx
                	je	<addr>
                	retq

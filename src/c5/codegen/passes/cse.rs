@@ -84,6 +84,7 @@ pub(crate) enum Key {
     // constant's lane bits.
     VecSplat(ValueId, u8, u8),
     VecConst(u64, u8, u8),
+    PureAsm(u32, [ValueId; 4], u8, Marks),
 }
 
 /// What a function's keys read besides each instruction and its marks.
@@ -93,6 +94,8 @@ pub(crate) struct KeyInputs {
     /// Per value, the source a renormalization keeps the low word of and
     /// whether it zero-extends: a 32-bit division keys on either.
     bare: Vec<(ValueId, bool)>,
+    /// Interned pure-inline-asm descriptor id for eligible `Inst::InlineAsm`.
+    pure_asm: HashMap<ValueId, u32>,
 }
 
 impl KeyInputs {
@@ -103,6 +106,22 @@ impl KeyInputs {
             .copied()
             .collect();
         let zext = |k: i64| k == u32::MAX as i64;
+        let mut pure_asm: HashMap<ValueId, u32> = HashMap::new();
+        let mut asm_specs: HashMap<&crate::c5::ir::AsmBlock, u32> = HashMap::new();
+        for (i, inst) in func.insts.iter().enumerate() {
+            if let Inst::InlineAsm { asm, args } = inst
+                && asm.is_pure_value()
+                && args.len() <= 4
+                && !asm
+                    .operands
+                    .iter()
+                    .any(|o| matches!(o.constraint, crate::c5::ir::AsmConstraint::Flags(_)))
+            {
+                let next = asm_specs.len() as u32;
+                let id = *asm_specs.entry(asm.as_ref()).or_insert(next);
+                pure_asm.insert(i as ValueId, id);
+            }
+        }
         let bare = (func.insts.iter().enumerate())
             .map(|(i, inst)| {
                 let strip = match inst {
@@ -130,7 +149,11 @@ impl KeyInputs {
                 strip.unwrap_or((i as ValueId, false))
             })
             .collect();
-        KeyInputs { bound, bare }
+        KeyInputs {
+            bound,
+            bare,
+            pure_asm,
+        }
     }
 
     /// The key of `v` over `leaders`, which names for each value the one it
@@ -138,6 +161,23 @@ impl KeyInputs {
     pub(crate) fn key(&self, func: &FunctionSsa, v: ValueId, leaders: &[ValueId]) -> Option<Key> {
         let sym = self.bound.get(&v).copied().unwrap_or(u32::MAX);
         let inst = func.insts.get(v as usize)?;
+        if let Inst::InlineAsm { args, .. } = inst {
+            let spec = *self.pure_asm.get(&v)?;
+            let mut resolved = [NO_VALUE; 4];
+            for (slot, &a) in resolved.iter_mut().zip(args.iter()) {
+                *slot = if a == NO_VALUE {
+                    NO_VALUE
+                } else {
+                    resolve_vn(leaders, a)
+                };
+            }
+            return Some(Key::PureAsm(
+                spec,
+                resolved,
+                args.len() as u8,
+                func.marks(v),
+            ));
+        }
         key_of(inst, leaders, func.marks(v), sym, &self.bare)
     }
 }
@@ -160,14 +200,17 @@ fn commutative_int(op: BinOp) -> bool {
 }
 
 fn is_call(inst: &Inst) -> bool {
-    matches!(
-        inst,
+    match inst {
         Inst::Call { .. }
-            | Inst::CallExt { .. }
-            | Inst::CallIndirect { .. }
-            | Inst::Intrinsic { .. }
-            | Inst::InlineAsm { .. }
-    )
+        | Inst::CallExt { .. }
+        | Inst::CallIndirect { .. }
+        | Inst::Intrinsic { .. } => true,
+        Inst::InlineAsm { asm, .. } => {
+            let reg_free = asm.clobber_regs == 0 && asm.clobber_fp_regs == 0;
+            !(reg_free && (asm.template.is_empty() || asm.is_pure_value()))
+        }
+        _ => false,
+    }
 }
 
 fn remat_cost(inst: &Inst) -> u32 {
@@ -188,6 +231,7 @@ fn remat_cost(inst: &Inst) -> u32 {
         },
         Inst::Fma { .. } | Inst::MulAdd { .. } | Inst::FpCast { .. } | Inst::BitCount { .. } => 3,
         Inst::Udiv128 { .. } => 12,
+        Inst::InlineAsm { .. } => 4,
         _ => 1,
     }
 }
@@ -860,6 +904,11 @@ fn run_one(func: &mut FunctionSsa, caps: BankCapacity) {
         return;
     }
     func.map_operands(|v| resolve(&redirect, v));
+    for (i, r) in redirect.iter().enumerate() {
+        if r.is_some() && matches!(func.insts[i], Inst::InlineAsm { .. }) {
+            func.insts[i] = Inst::Undef;
+        }
+    }
 }
 
 #[cfg(test)]

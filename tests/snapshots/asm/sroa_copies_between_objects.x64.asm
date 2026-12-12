@@ -34,7 +34,7 @@ Disassembly of section .text:
                	jge	<addr>
                	addq	%rcx, %rax
                	incq	%rcx
-               	xchgq	%rax, %rdx
+               	xchgq	%rdx, %rax
                	cmpq	%rdi, %rcx
                	jl	<addr>
                	subq	%rdx, %rax
@@ -96,15 +96,14 @@ Disassembly of section .text:
                	jge	<addr>
                	movq	%rax, %rdx
                	shrq	$0x20, %rdx
-               	leaq	(%rdx,%rcx), %r8
-               	movq	%rax, %rdx
-               	andq	%rsi, %rdx
-               	orq	%r8, %rdx
+               	leal	(%rdx,%rcx), %r8d
+               	movl	%eax, %edx
+               	andl	%esi, %edx
+               	orl	%r8d, %edx
                	movl	%edx, %edx
                	shlq	$0x20, %rax
                	orq	%rdx, %rax
                	incq	%rcx
-               	nopl	(%rax,%rax)
                	cmpq	%rdi, %rcx
                	jl	<addr>
                	retq

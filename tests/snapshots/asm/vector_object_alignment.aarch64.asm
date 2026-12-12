@@ -35,31 +35,31 @@ Disassembly of section .text:
                	add	sp, sp, #0xa0
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	sub	x2, x29, #0x8
+               	add	x2, sp, #0x98
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
                	ldr	x16, [x0]
                	str	x16, [x2]
-               	sub	x3, x29, #0x20
+               	add	x3, sp, #0x80
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
                	ldp	x16, x17, [x0]
                	stp	x16, x17, [x3]
-               	sub	x4, x29, #0x60
+               	add	x4, sp, #0x40
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
                	ldp	x16, x17, [x0]
                	stp	x16, x17, [x4]
                	ldp	x16, x17, [x0, #0x10]
                	stp	x16, x17, [x4, #0x10]
-               	sub	x0, x29, #0x40
+               	add	x0, sp, #0x60
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
                	ldp	x16, x17, [x1]
                	stp	x16, x17, [x0]
                	ldp	x16, x17, [x1, #0x10]
                	stp	x16, x17, [x0, #0x10]
-               	sub	x1, x29, #0x90
+               	add	x1, sp, #0x10
                	adrp	x5, <page>
                	add	x5, x5, <lo12>
                	ldp	x16, x17, [x5]
@@ -68,7 +68,7 @@ Disassembly of section .text:
                	stp	x16, x17, [x1, #0x10]
                	ldp	x16, x17, [x5, #0x20]
                	stp	x16, x17, [x1, #0x20]
-               	sub	x5, x29, #0xa0
+               	mov	x5, sp
                	adrp	x6, <page>
                	add	x6, x6, <lo12>
                	ldp	x16, x17, [x6]
@@ -80,31 +80,31 @@ Disassembly of section .text:
                	add	sp, sp, #0xa0
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	sub	x1, x29, #0xa0
+               	mov	x1, sp
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
                	ldp	x16, x17, [x0]
                	stp	x16, x17, [x1]
-               	sub	x0, x29, #0x90
+               	add	x0, sp, #0x10
                	adrp	x2, <page>
                	add	x2, x2, <lo12>
                	ldp	x16, x17, [x2]
                	stp	x16, x17, [x0]
                	ldp	x16, x17, [x2, #0x10]
                	stp	x16, x17, [x0, #0x10]
-               	sub	x2, x29, #0x60
+               	add	x2, sp, #0x40
                	adrp	x3, <page>
                	add	x3, x3, <lo12>
                	ldp	x16, x17, [x3]
                	stp	x16, x17, [x2]
                	ldp	x16, x17, [x3, #0x10]
                	stp	x16, x17, [x2, #0x10]
-               	sub	x3, x29, #0x40
+               	add	x3, sp, #0x60
                	ldp	x16, x17, [x0]
                	stp	x16, x17, [x3]
                	ldp	x16, x17, [x0, #0x10]
                	stp	x16, x17, [x3, #0x10]
-               	sub	x0, x29, #0x90
+               	add	x0, sp, #0x10
                	ldp	x16, x17, [x2]
                	stp	x16, x17, [x0]
                	ldp	x16, x17, [x2, #0x10]

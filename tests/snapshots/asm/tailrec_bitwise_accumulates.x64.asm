@@ -33,8 +33,8 @@ Disassembly of section .text:
                	shlq	$0x3, %rsi
                	shlxq	%rsi, %rdx, %rdx
                	incq	%rax
-               	orq	%rdx, %rcx
-               	nopl	(%rax)
+               	orl	%edx, %ecx
+               	nopl	(%rax,%rax)
                	cmpl	$0x4, %eax
                	jl	<addr>
                	movq	%rcx, %rax
@@ -46,23 +46,19 @@ Disassembly of section .text:
                	leaq	<rip>, %rax
                	movl	(%rax), %r10d
                	movl	%r10d, (%rdi)
-               	xorl	%esi, %esi
                	vzeroupper
+               	xorl	%esi, %esi
                	callq	<addr>
                	cmpl	$0x12345678, %eax       # imm = 0x12345678
                	je	<addr>
-               	vzeroupper
                	movl	$0x1, %eax
                	addq	$0x18, %rsp
                	retq
-               	vzeroupper
                	movl	$0x5a5a5a5a, %ecx       # imm = 0x5A5A5A5A
                	movl	$0x1, %eax
-               	movl	$0x9e3779b9, %edx       # imm = 0x9E3779B9
-               	movq	%rax, %rsi
-               	imulq	%rdx, %rsi
-               	xorq	%rsi, %rcx
-               	incq	%rax
+               	imull	$0x9e3779b9, %eax, %edx # imm = 0x9E3779B9
+               	xorl	%edx, %ecx
+               	incl	%eax
                	cmpl	$0x64, %eax
                	jbe	<addr>
                	cmpl	$0x290b6a3e, %ecx       # imm = 0x290B6A3E
@@ -111,17 +107,16 @@ Disassembly of section .text:
                	vpand	%ymm7, %ymm1, %ymm1
                	vpaddq	%ymm3, %ymm0, %ymm0
                	addq	$0x4, %rax
-               	nopl	(%rax,%rax)
                	cmpq	%rcx, %rax
                	jne	<addr>
                	vmovdqa	%xmm1, %xmm0
                	vextracti128	$0x1, %ymm1, %xmm1
+               	vzeroupper
                	vpand	%xmm1, %xmm0, %xmm0
                	vpsrldq	$0x8, %xmm0, %xmm1      # xmm1 = xmm0[8,9,10,11,12,13,14,15],zero,zero,zero,zero,zero,zero,zero,zero
                	vpand	%xmm1, %xmm0, %xmm0
                	vmovq	%xmm0, %rax
-               	andq	%rsi, %rax
-               	vzeroupper
+               	andl	%esi, %eax
                	testl	%eax, %eax
                	je	<addr>
                	movl	$0x3, %eax

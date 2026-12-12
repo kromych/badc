@@ -17,7 +17,7 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	sub	sp, sp, #0x140
-               	sub	x0, x29, #0x138
+               	add	x0, sp, #0x8
                	bl	<addr>
                	add	sp, sp, #0x140
                	ldp	x29, x30, [sp], #0x10

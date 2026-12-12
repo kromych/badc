@@ -73,26 +73,20 @@ Disassembly of section .text:
                	cmpq	$0x0, <rip> # <addr>
                	jne	<addr>
                	movl	<rip>, %eax # <addr>
-               	movl	<rip>, %ecx # <addr>
-               	addq	%rcx, %rax
-               	movl	<rip>, %ecx # <addr>
-               	addq	%rcx, %rax
-               	movl	<rip>, %ecx # <addr>
-               	addq	%rcx, %rax
+               	addl	<rip>, %eax # <addr>
+               	addl	<rip>, %eax # <addr>
+               	addl	<rip>, %eax # <addr>
                	cmpl	$0x6, %eax
                	je	<addr>
                	movl	$0x7, %eax
                	retq
                	movq	$0x9, <rip> # <addr>
                	movq	$0x1, <rip> # <addr>
-               	leaq	<rip>, %rax # <addr>
-               	addq	$0x3fff, %rax           # imm = 0x3FFF
-               	movb	$0x7, (%rax)
+               	movb	$0x7, <rip> # <addr>
                	movq	$0x5, <rip> # <addr>
-               	movq	<rip>, %rcx # <addr>
-               	movq	<rip>, %rdx # <addr>
-               	addq	%rdx, %rcx
-               	movsbq	(%rax), %rax
+               	movq	<rip>, %rax # <addr>
+               	addq	<rip>, %rax # <addr>
+               	movsbq	<rip>, %rcx # <addr>
                	addq	%rcx, %rax
                	addq	$0x5, %rax
                	cmpq	$0x16, %rax

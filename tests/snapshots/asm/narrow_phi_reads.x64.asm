@@ -26,8 +26,8 @@ Disassembly of section .text:
                	int3
 
 <mix>:
-               	leaq	(%rdi,%rdi,2), %rax
-               	incq	%rax
+               	leal	(%rdi,%rdi,2), %eax
+               	incl	%eax
                	retq
 
 <join_masked>:
@@ -44,24 +44,24 @@ Disassembly of section .text:
 <loop_masked>:
                	testl	%edi, %edi
                	jle	<addr>
-               	pushq	%r13
-               	pushq	%r12
+               	pushq	%r14
+               	pushq	%rbp
                	pushq	%rbx
-               	movq	%rdi, %r13
+               	movq	%rdi, %r14
                	xorl	%ebx, %ebx
-               	movq	%rbx, %r12
+               	movq	%rbx, %rbp
                	movq	%rbx, %rdi
                	callq	<addr>
-               	addq	%rax, %r12
-               	andq	$0xff, %r12
-               	incq	%rbx
-               	cmpl	%r13d, %ebx
+               	addl	%eax, %ebp
+               	andl	$0xff, %ebp
+               	incl	%ebx
+               	cmpl	%r14d, %ebx
                	jl	<addr>
-               	xorq	$0x2a, %r12
-               	movq	%r12, %rax
+               	xorl	$0x2a, %ebp
+               	movq	%rbp, %rax
                	popq	%rbx
-               	popq	%r12
-               	popq	%r13
+               	popq	%rbp
+               	popq	%r14
                	retq
                	movl	$0x2a, %eax
                	retq
@@ -71,9 +71,9 @@ Disassembly of section .text:
                	movq	%rax, %rcx
                	cmpl	%edi, %eax
                	jge	<addr>
-               	incq	%rcx
-               	andq	$0xff, %rcx
-               	incq	%rax
+               	incl	%ecx
+               	andl	$0xff, %ecx
+               	incl	%eax
                	cmpl	%edi, %eax
                	jl	<addr>
                	movq	%rcx, %rax
@@ -84,9 +84,9 @@ Disassembly of section .text:
                	movq	%rax, %rcx
                	cmpl	%edi, %eax
                	jge	<addr>
-               	addq	$0x3, %rcx
+               	addl	$0x3, %ecx
                	movsbq	%cl, %rcx
-               	incq	%rax
+               	incl	%eax
                	cmpl	%edi, %eax
                	jl	<addr>
                	movq	%rcx, %rax
@@ -98,7 +98,7 @@ Disassembly of section .text:
                	andq	$0xffff, %rcx           # imm = 0xFFFF
                	cmpl	$0x3e8, %edi            # imm = 0x3E8
                	cmovgq	%rcx, %rax
-               	incq	%rax
+               	incl	%eax
                	retq
 
 <join_unmasked>:
@@ -106,7 +106,7 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	testl	%edi, %edi
                	cmovgq	%rsi, %rax
-               	andq	$0xff, %rax
+               	andl	$0xff, %eax
                	retq
 
 <join_byte_as_signed>:

@@ -26,20 +26,13 @@ Disassembly of section .text:
                	int3
 
 <through_r12>:
-               	pushq	%rbp
-               	movq	%rsp, %rbp
-               	subq	$0x8, %rsp
                	pushq	%r12
                	movq	%rdi, %r12
                	movq	%r12, %rax
                	popq	%r12
-               	leave
                	retq
 
 <main>:
-               	pushq	%rbp
-               	movq	%rsp, %rbp
-               	subq	$0x8, %rsp
                	pushq	%r12
                	movl	$0x2a, %r12d
                	movq	%r12, %rax
@@ -47,7 +40,6 @@ Disassembly of section .text:
                	je	<addr>
                	movl	$0x1, %eax
                	popq	%r12
-               	leave
                	retq
                	movq	$-0x7, %r12
                	movq	%r12, %rax
@@ -55,9 +47,7 @@ Disassembly of section .text:
                	je	<addr>
                	movl	$0x2, %eax
                	popq	%r12
-               	leave
                	retq
                	xorl	%eax, %eax
                	popq	%r12
-               	leave
                	retq

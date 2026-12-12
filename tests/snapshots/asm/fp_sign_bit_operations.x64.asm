@@ -78,9 +78,9 @@ Disassembly of section .text:
 
 <main>:
                	subq	$0x218, %rsp            # imm = 0x218
-               	pushq	%r12
+               	pushq	%rbp
                	pushq	%rbx
-               	movabsq	$-0x8000000000000000, %r12 # imm = 0x8000000000000000
+               	movabsq	$-0x8000000000000000, %rbp # imm = 0x8000000000000000
                	xorl	%ebx, %ebx
                	leaq	<rip>, %rax # <addr>
                	movq	(%rax,%rbx,8), %rax
@@ -99,7 +99,7 @@ Disassembly of section .text:
                	leaq	<rip>, %rax # <addr>
                	movq	(%rax,%rbx,8), %rax
                	movq	%rax, %rdx
-               	xorq	%r12, %rdx
+               	xorq	%rbp, %rdx
                	cmpq	%rdx, %rcx
                	jne	<addr>
                	movq	%rax, %xmm0
@@ -108,7 +108,7 @@ Disassembly of section .text:
                	movq	%xmm0, %rcx
                	leaq	<rip>, %rax # <addr>
                	movq	(%rax,%rbx,8), %rax
-               	orq	%r12, %rax
+               	orq	%rbp, %rax
                	nopl	(%rax,%rax)
                	cmpq	%rax, %rcx
                	jne	<addr>
@@ -123,8 +123,8 @@ Disassembly of section .text:
                	callq	<addr>
                	leaq	<rip>, %rcx # <addr>
                	movl	(%rcx,%rbx,4), %edi
-               	movq	%rdi, %rcx
-               	andq	$0x7fffffff, %rcx       # imm = 0x7FFFFFFF
+               	movl	%edi, %ecx
+               	andl	$0x7fffffff, %ecx       # imm = 0x7FFFFFFF
                	cmpl	%ecx, %eax
                	jne	<addr>
                	callq	<addr>
@@ -132,12 +132,10 @@ Disassembly of section .text:
                	callq	<addr>
                	leaq	<rip>, %rcx # <addr>
                	movl	(%rcx,%rbx,4), %ecx
-               	movl	$0x80000000, %r11d      # imm = 0x80000000
-               	xorq	%r11, %rcx
+               	xorl	$0x80000000, %ecx       # imm = 0x80000000
                	cmpl	%ecx, %eax
                	jne	<addr>
                	incq	%rbx
-               	nopl	(%rax)
                	cmpl	$0x8, %ebx
                	jb	<addr>
                	xorl	%eax, %eax
@@ -154,7 +152,6 @@ Disassembly of section .text:
                	je	<addr>
                	movabsq	$-0x4020000000000000, %r11 # imm = 0xBFE0000000000000
                	movq	%r11, %xmm0
-               	nop
                	jmp	<addr>
                	movabsq	$0x3fd0000000000000, %r11 # imm = 0x3FD0000000000000
                	movq	%r11, %xmm0
@@ -171,7 +168,6 @@ Disassembly of section .text:
                	jge	<addr>
                	movq	%rax, %rcx
                	andq	$0x1, %rcx
-               	nopw	(%rax,%rax)
                	testq	%rcx, %rcx
                	je	<addr>
                	xorps	%xmm0, %xmm0
@@ -199,36 +195,36 @@ Disassembly of section .text:
                	je	<addr>
                	movl	$0x6, %eax
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	addq	$0x218, %rsp            # imm = 0x218
                	retq
                	xorl	%eax, %eax
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	addq	$0x218, %rsp            # imm = 0x218
                	retq
                	movl	$0x5, %eax
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	addq	$0x218, %rsp            # imm = 0x218
                	retq
                	movl	$0x4, %eax
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	addq	$0x218, %rsp            # imm = 0x218
                	retq
                	movl	$0x3, %eax
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	addq	$0x218, %rsp            # imm = 0x218
                	retq
                	movl	$0x2, %eax
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	addq	$0x218, %rsp            # imm = 0x218
                	retq
                	movl	$0x1, %eax
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	addq	$0x218, %rsp            # imm = 0x218
                	retq

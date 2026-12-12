@@ -112,8 +112,8 @@ pub(crate) fn adrp_word(word: u32, pages: i32) -> Result<u32, PairError> {
 /// Second word of an `adrp` pair carrying `in_page`. Accepts
 /// `add rd, rn, #imm12` and the unsigned-offset load/store forms, whose
 /// immediate is scaled by the access size. Only the immediate field is
-/// rewritten, so operand width, shift, and opcode survive -- a foreign
-/// object's 32-bit `add` keeps its width.
+/// rewritten, so operand width and opcode survive -- a foreign object's
+/// 32-bit `add` keeps its width.
 pub(crate) fn lo12_word(word: u32, in_page: u32) -> Result<u32, PairError> {
     let imm12 = if is_add_imm(word) {
         in_page
@@ -135,8 +135,8 @@ pub(crate) fn lo12_access_size(word: u32) -> Option<u8> {
 }
 
 /// `add rd, rn, #imm12` with no `lsl #12`.
-fn is_add_imm(word: u32) -> bool {
-    word & 0x7F80_0000 == 0x1100_0000
+pub(crate) fn is_add_imm(word: u32) -> bool {
+    word & 0x7FC0_0000 == 0x1100_0000
 }
 
 /// Load/store with an unsigned, size-scaled 12-bit immediate offset.
@@ -217,15 +217,20 @@ pub(crate) fn movw_fits(value: i64, bits: u32, signed: bool) -> bool {
 
 /// `movz` / `movk` word carrying group `group` of `value` in the 16-bit
 /// immediate at bits 20:5. A signed group holding a negative value takes the
-/// complement's group and turns `movz` into `movn` (opcode bit 30), which is
-/// what sets the groups the sequence does not write; `movk` has no `movn`
-/// form, so a signed group is only encodable on `movz`.
+/// complement's group and is `movn` (opcode bit 30 clear), which is what
+/// sets the groups the sequence does not write, and any other value is
+/// `movz`, whichever of the two the object holds (clang writes `movn`);
+/// `movk` has no `movn` form, so a signed group is only encodable on `movz`.
 pub(crate) fn movw_word(word: u32, group: u8, signed: bool, value: i64) -> u32 {
     let negate = signed && value < 0;
     let src = if negate { !value } else { value };
     let imm = ((src as u64) >> (16 * group as u32)) & 0xffff;
     let word = (word & !(0xffff << 5)) | ((imm as u32) << 5);
-    if negate { word & !(1 << 30) } else { word }
+    match (signed, negate) {
+        (false, _) => word,
+        (true, true) => word & !(1 << 30),
+        (true, false) => word | 1 << 30,
+    }
 }
 
 /// `movw_word` over a value that folded to a constant, under the range
@@ -466,6 +471,13 @@ mod tests {
     fn wrong_shapes_are_refused() {
         assert_eq!(adrp_word(0, 0), Err(PairError::NotAdrp(0)));
         assert_eq!(lo12_word(0, 0), Err(PairError::NotLo12(0)));
+        // `add x0, x0, #0, lsl #12`: a page offset fills an unshifted imm12.
+        assert_eq!(
+            lo12_word(0x9140_0000, 0x10),
+            Err(PairError::NotLo12(0x9140_0000))
+        );
+        assert_eq!(lo12_word(0x9100_0000, 0x10), Ok(0x9100_4000));
+        assert_eq!(lo12_word(0x1100_0000, 0x10), Ok(0x1100_4000));
         let mut pair = [0u8; 8];
         assert_eq!(
             patch_slot_load(&mut pair, 0, 0, 0, SlotWidth::W64),
@@ -587,6 +599,11 @@ mod tests {
         // `movk` keeps its opcode whatever the value, having no `movn`.
         let movk = 0xf280_0005u32;
         assert_eq!(movw_word(movk, 0, false, -1), 0xf29f_ffe5);
+        // A signed group over a `movn` word, as clang writes `:tprel_g1:`,
+        // is `movz` for a non-negative value.
+        let movn = 0x92a0_0000u32;
+        assert_eq!(movw_word(movn, 1, true, 0x10_0010), 0xd2a0_0200);
+        assert_eq!(movw_word(movn, 1, true, -0x10_0010), 0x92a0_0200);
     }
 
     /// The link ranges: the ABI checks group `n` over

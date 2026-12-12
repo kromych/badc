@@ -26,23 +26,23 @@ Disassembly of section .text:
                	int3
 
 <main>:
-               	pushq	%r13
-               	pushq	%r12
+               	pushq	%r14
+               	pushq	%rbp
                	pushq	%rbx
                	leaq	<rip>, %rdi
                	callq	<addr>
-               	movq	%rax, %r13
-               	testq	%r13, %r13
+               	movq	%rax, %r14
+               	testq	%r14, %r14
                	jne	<addr>
                	movl	$0x1, %eax
                	popq	%rbx
-               	popq	%r12
-               	popq	%r13
+               	popq	%rbp
+               	popq	%r14
                	retq
                	xorl	%ebx, %ebx
-               	movq	%rbx, %r12
+               	movq	%rbx, %rbp
                	jmp	<addr>
-               	incq	%r12
+               	incl	%ebp
                	leaq	0x13(%rax), %rdi
                	leaq	<rip>, %rsi
                	callq	<addr>
@@ -50,20 +50,20 @@ Disassembly of section .text:
                	movl	$0x1, %ecx
                	testq	%rax, %rax
                	cmoveq	%rcx, %rbx
-               	movq	%r13, %rdi
+               	movq	%r14, %rdi
                	callq	<addr>
                	testq	%rax, %rax
                	jne	<addr>
-               	movq	%r13, %rdi
+               	movq	%r14, %rdi
                	callq	<addr>
-               	cmpl	$0x2, %r12d
+               	cmpl	$0x2, %ebp
                	jle	<addr>
                	testq	%rbx, %rbx
                	je	<addr>
                	xorl	%eax, %eax
                	popq	%rbx
-               	popq	%r12
-               	popq	%r13
+               	popq	%rbp
+               	popq	%r14
                	retq
                	movl	$0x2, %eax
                	jmp	<addr>

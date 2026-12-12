@@ -28,30 +28,29 @@ Disassembly of section .text:
 <deep>:
                	pushq	%rax
                	movl	<rip>, %eax # <addr>
-               	incq	%rax
+               	incl	%eax
                	movl	%eax, <rip> # <addr>
                	testl	%edi, %edi
                	jle	<addr>
-               	leaq	-0x1(%rdi), %rax
+               	leal	-0x1(%rdi), %eax
                	movl	<rip>, %ecx # <addr>
-               	incq	%rcx
+               	incl	%ecx
                	movl	%ecx, <rip> # <addr>
                	testl	%eax, %eax
                	jle	<addr>
-               	decq	%rax
+               	decl	%eax
                	movl	<rip>, %ecx # <addr>
-               	incq	%rcx
-               	movl	%ecx, <rip> # <addr>
-               	nopl	(%rax)
-               	testl	%eax, %eax
-               	jle	<addr>
-               	decq	%rax
-               	movl	<rip>, %ecx # <addr>
-               	incq	%rcx
+               	incl	%ecx
                	movl	%ecx, <rip> # <addr>
                	testl	%eax, %eax
                	jle	<addr>
-               	leaq	-0x1(%rax), %rdi
+               	decl	%eax
+               	movl	<rip>, %ecx # <addr>
+               	incl	%ecx
+               	movl	%ecx, <rip> # <addr>
+               	testl	%eax, %eax
+               	jle	<addr>
+               	leal	-0x1(%rax), %edi
                	movl	$0x2a, %esi
                	popq	%r11
                	jmp	<addr>
@@ -61,11 +60,11 @@ Disassembly of section .text:
                	ud2
                	leaq	<rip>, %rdi # <addr>
                	movl	$0x2a, %esi
+               	nop
                	callq	<addr>
                	ud2
                	leaq	<rip>, %rdi # <addr>
                	movl	$0x2a, %esi
-               	nopl	(%rax)
                	callq	<addr>
                	ud2
                	leaq	<rip>, %rdi # <addr>

@@ -31,24 +31,19 @@ Disassembly of section .text:
                	movq	<rip>, %rdx # <addr>
                	cmpq	%rax, %rdx
                	jne	<addr>
-               	movq	<rip>, %rsi # <addr>
-               	cmpq	%rax, %rsi
+               	cmpq	%rax, <rip> # <addr>
                	jne	<addr>
                	movq	<rip>, %rsi # <addr>
-               	movq	0x8(%rsi), %rdi
-               	cmpq	%rax, %rdi
+               	cmpq	%rax, 0x8(%rsi)
                	jne	<addr>
-               	movq	(%rsi), %rax
-               	cmpq	%rcx, %rax
+               	cmpq	%rcx, (%rsi)
                	je	<addr>
                	movl	$0x1, %eax
                	retq
-               	movl	0x8(%rdx), %eax
-               	cmpl	$0x6, %eax
+               	cmpl	$0x6, 0x8(%rdx)
                	jne	<addr>
                	movq	(%rsi), %rax
-               	movl	0x4(%rax), %eax
-               	cmpl	$0x2, %eax
+               	cmpl	$0x2, 0x4(%rax)
                	je	<addr>
                	movl	$0x2, %eax
                	retq

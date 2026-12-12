@@ -83,6 +83,9 @@ pub(crate) enum AsmOpndA64 {
     /// The 128-bit `q5` view of a SIMD register, used by the vector load/store
     /// forms (`ldr`/`str qN`).
     QReg(u8),
+    /// A SIMD register `v5` without an arrangement, as the Apple syntax writes
+    /// one after an arranged mnemonic.
+    VBare(u8),
     /// A byte/half scalar-SIMD view `b5`/`h5` (`size` 0 or 1); `s`/`d` views are
     /// `VReg`. These name the scalar destination of the across-lane reductions.
     VScalar { num: u8, size: u8 },
@@ -164,12 +167,13 @@ pub(crate) enum AsmOpndA64 {
     Sym { expr: String, spec: SymSpec },
     /// `[base, :lo12:sym]`: a load/store whose scaled immediate is the low
     /// 12 bits of a symbol expression. The base is an operand reference or
-    /// an explicit register, as for [`AsmOpndA64::Mem`]. `got` marks
-    /// `:got_lo12:`, the offset of the symbol's GOT slot in its page.
+    /// an explicit register, as for [`AsmOpndA64::Mem`]. `spec` is
+    /// [`SymSpec::Lo12`], [`SymSpec::Got`] for `:got_lo12:`, the offset of
+    /// the symbol's GOT slot in its page, or a thread-local operator.
     MemSymLo12 {
         base: MemBase,
         expr: String,
-        got: bool,
+        spec: SymSpec,
     },
     /// An immediate written as an expression over labels (`#(1b - vs + 4)`):
     /// absolute, but only the section layout knows the value, and on A64 the
@@ -242,6 +246,178 @@ pub(crate) enum SymSpec {
         signed: bool,
         check: Option<u32>,
     },
+    /// A thread-local operator (`:tprel_hi12:`, `:gottprel:`, ...), which
+    /// the link resolves.
+    Tls(TlsOp),
+}
+
+/// An AArch64 ELF thread-local relocation operator (AAELF64, "Assembler
+/// language operators"): the part of a thread-local variable's location an
+/// operand takes, by access model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TlsOp {
+    /// `:tlsgd:`, `:tlsgd_lo12:`: the page and offset of the GOT pair
+    /// `__tls_get_addr` takes.
+    Gd { lo12: bool },
+    /// `:tlsdesc:`, `:tlsdesc_lo12:`: those of the TLS descriptor.
+    Desc { lo12: bool },
+    /// `:gottprel:`, `:gottprel_lo12:`: those of the GOT slot holding the
+    /// thread-pointer offset.
+    GotTprel { lo12: bool },
+    /// `:tprel_<part>:`: part of the offset from the thread pointer.
+    Tprel(TlsPart),
+    /// `:dtprel_<part>:`: part of the offset in the module's block.
+    Dtprel(TlsPart),
+}
+
+/// The part of an offset a `tprel` / `dtprel` operator names: the high or
+/// low 12 bits of an `add` (`_nc`: unchecked), or a 16-bit `movz` / `movk`
+/// group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TlsPart {
+    Hi12,
+    Lo12 { check: bool },
+    Group { group: u8, check: bool },
+}
+
+/// The instruction a thread-local operator sits in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TlsSite {
+    Adrp,
+    Add,
+    /// A load or store of the access size in bytes.
+    Ldst(u8),
+    Movz,
+    Movk,
+}
+
+impl TlsOp {
+    /// The operator `name` spells, without its colons.
+    fn parse(name: &str) -> Option<Self> {
+        let part = |p: &str| {
+            Some(match p {
+                "hi12" => TlsPart::Hi12,
+                "lo12" => TlsPart::Lo12 { check: true },
+                "lo12_nc" => TlsPart::Lo12 { check: false },
+                "g2" => TlsPart::Group {
+                    group: 2,
+                    check: true,
+                },
+                "g1" => TlsPart::Group {
+                    group: 1,
+                    check: true,
+                },
+                "g1_nc" => TlsPart::Group {
+                    group: 1,
+                    check: false,
+                },
+                "g0" => TlsPart::Group {
+                    group: 0,
+                    check: true,
+                },
+                "g0_nc" => TlsPart::Group {
+                    group: 0,
+                    check: false,
+                },
+                _ => return None,
+            })
+        };
+        Some(match name {
+            "tlsgd" => TlsOp::Gd { lo12: false },
+            "tlsgd_lo12" => TlsOp::Gd { lo12: true },
+            "tlsdesc" => TlsOp::Desc { lo12: false },
+            "tlsdesc_lo12" => TlsOp::Desc { lo12: true },
+            "gottprel" => TlsOp::GotTprel { lo12: false },
+            "gottprel_lo12" => TlsOp::GotTprel { lo12: true },
+            _ => match name.split_once('_')? {
+                ("tprel", p) => TlsOp::Tprel(part(p)?),
+                ("dtprel", p) => TlsOp::Dtprel(part(p)?),
+                _ => return None,
+            },
+        })
+    }
+
+    /// The ELF relocation the operator takes at `site`, or `None` where the
+    /// ABI defines none or the link applies none (the checked `tprel` and
+    /// the `dtprel` load / store offsets).
+    pub(crate) fn rtype(self, site: TlsSite) -> Option<u32> {
+        use crate::c5::object::elf_reloc_types as rt;
+        let tprel_ldst = |bytes: u8| match bytes {
+            1 => rt::R_AARCH64_TLSLE_LDST8_TPREL_LO12_NC,
+            2 => rt::R_AARCH64_TLSLE_LDST16_TPREL_LO12_NC,
+            4 => rt::R_AARCH64_TLSLE_LDST32_TPREL_LO12_NC,
+            8 => rt::R_AARCH64_TLSLE_LDST64_TPREL_LO12_NC,
+            _ => rt::R_AARCH64_TLSLE_LDST128_TPREL_LO12_NC,
+        };
+        Some(match (self, site) {
+            (TlsOp::Gd { lo12: false }, TlsSite::Adrp) => rt::R_AARCH64_TLSGD_ADR_PAGE21,
+            (TlsOp::Gd { lo12: true }, TlsSite::Add) => rt::R_AARCH64_TLSGD_ADD_LO12_NC,
+            (TlsOp::Desc { lo12: false }, TlsSite::Adrp) => rt::R_AARCH64_TLSDESC_ADR_PAGE21,
+            (TlsOp::Desc { lo12: true }, TlsSite::Ldst(8)) => rt::R_AARCH64_TLSDESC_LD64_LO12,
+            (TlsOp::Desc { lo12: true }, TlsSite::Add) => rt::R_AARCH64_TLSDESC_ADD_LO12,
+            (TlsOp::GotTprel { lo12: false }, TlsSite::Adrp) => {
+                rt::R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21
+            }
+            (TlsOp::GotTprel { lo12: true }, TlsSite::Ldst(8)) => {
+                rt::R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC
+            }
+            (TlsOp::Tprel(TlsPart::Hi12), TlsSite::Add) => rt::R_AARCH64_TLSLE_ADD_TPREL_HI12,
+            (TlsOp::Tprel(TlsPart::Lo12 { check: true }), TlsSite::Add) => {
+                rt::R_AARCH64_TLSLE_ADD_TPREL_LO12
+            }
+            (TlsOp::Tprel(TlsPart::Lo12 { check: false }), TlsSite::Add) => {
+                rt::R_AARCH64_TLSLE_ADD_TPREL_LO12_NC
+            }
+            (TlsOp::Tprel(TlsPart::Lo12 { check: false }), TlsSite::Ldst(n)) => tprel_ldst(n),
+            (TlsOp::Dtprel(TlsPart::Hi12), TlsSite::Add) => rt::R_AARCH64_TLSLD_ADD_DTPREL_HI12,
+            (TlsOp::Dtprel(TlsPart::Lo12 { check: true }), TlsSite::Add) => {
+                rt::R_AARCH64_TLSLD_ADD_DTPREL_LO12
+            }
+            (TlsOp::Dtprel(TlsPart::Lo12 { check: false }), TlsSite::Add) => {
+                rt::R_AARCH64_TLSLD_ADD_DTPREL_LO12_NC
+            }
+            (TlsOp::Tprel(TlsPart::Group { group, check }), TlsSite::Movz | TlsSite::Movk) => {
+                match (group, check, site == TlsSite::Movz) {
+                    (2, true, true) => rt::R_AARCH64_TLSLE_MOVW_TPREL_G2,
+                    (1, true, true) => rt::R_AARCH64_TLSLE_MOVW_TPREL_G1,
+                    (0, true, true) => rt::R_AARCH64_TLSLE_MOVW_TPREL_G0,
+                    (1, false, _) => rt::R_AARCH64_TLSLE_MOVW_TPREL_G1_NC,
+                    (0, false, _) => rt::R_AARCH64_TLSLE_MOVW_TPREL_G0_NC,
+                    _ => return None,
+                }
+            }
+            (TlsOp::Dtprel(TlsPart::Group { group, check }), TlsSite::Movz | TlsSite::Movk) => {
+                match (group, check, site == TlsSite::Movz) {
+                    (2, true, true) => rt::R_AARCH64_TLSLD_MOVW_DTPREL_G2,
+                    (1, true, true) => rt::R_AARCH64_TLSLD_MOVW_DTPREL_G1,
+                    (0, true, true) => rt::R_AARCH64_TLSLD_MOVW_DTPREL_G0,
+                    (1, false, _) => rt::R_AARCH64_TLSLD_MOVW_DTPREL_G1_NC,
+                    (0, false, _) => rt::R_AARCH64_TLSLD_MOVW_DTPREL_G0_NC,
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        })
+    }
+
+    /// The `movz` / `movk` group the operator names, which the instruction
+    /// carries as its shift.
+    pub(crate) fn group(self) -> u8 {
+        match self {
+            TlsOp::Tprel(TlsPart::Group { group, .. })
+            | TlsOp::Dtprel(TlsPart::Group { group, .. }) => group,
+            _ => 0,
+        }
+    }
+
+    /// Whether the operator takes the high 12 bits, which the `add` carries
+    /// as its `lsl #12`.
+    pub(crate) fn hi12(self) -> bool {
+        matches!(
+            self,
+            TlsOp::Tprel(TlsPart::Hi12) | TlsOp::Dtprel(TlsPart::Hi12)
+        )
+    }
 }
 
 /// The base register of a memory operand.
@@ -303,7 +479,7 @@ fn pstate_field(name: &str) -> Option<(u16, u16)> {
 /// The base word of a `dc` / `ic` / `at` / `tlbi` system operation
 /// (`0xD5080000 | op1<<16 | CRn<<12 | CRm<<8 | op2<<5`, no Rt), or None if the
 /// mnemonic/op pair is not a known one.
-pub(super) fn sysop_base(mnem: &str, op: &str) -> Option<u32> {
+pub(crate) fn sysop_base(mnem: &str, op: &str) -> Option<u32> {
     use super::sysreg_a64_table::{AT_OPS, DC_OPS, IC_OPS, TLBI_OPS};
     let table = match mnem {
         "dc" => DC_OPS,
@@ -458,8 +634,9 @@ pub(crate) struct AsmInsnA64 {
     /// pass as a compiler-emitted call. `None` for every other instruction.
     pub sym_target: Option<String>,
     /// A layout directive (`.balign`, `.skip`, `.org`, ...), which moves the
-    /// location counter rather than depositing an encoding. Carried in the
-    /// section engine's form so both paths lay it down the same way.
+    /// location counter rather than depositing an encoding, or a `.reloc` /
+    /// `.tlsdesccall`. Carried in the section engine's form so both paths
+    /// lay it down the same way.
     pub layout: Option<crate::c5::asm::AsmSectionItem>,
 }
 
@@ -504,6 +681,11 @@ pub(crate) fn cond_code(name: &str) -> Option<u8> {
         "nv" => 15,
         _ => return None,
     })
+}
+
+/// The condition of a conditional branch, spelled `b.<cond>` or `b<cond>`.
+pub(crate) fn branch_cond(mnem: &str) -> Option<u8> {
+    (mnem.strip_prefix("b.").or_else(|| mnem.strip_prefix('b'))).and_then(cond_code)
 }
 
 /// A general register token: `(number, is64, written as sp)`.
@@ -1069,43 +1251,60 @@ fn parse_mem(inner: &str, pre: bool) -> Result<AsmOpndA64, String> {
         return Ok(AsmOpndA64::MemSymLo12 {
             base,
             expr,
-            got: false,
+            spec: SymSpec::Lo12,
         });
     }
     // `[base, :lo12:sym]`: the symbol's low 12 bits as the scaled immediate;
-    // `[base, :got_lo12:sym]`, those of its GOT slot.
+    // `[base, :got_lo12:sym]`, those of its GOT slot; `[base,
+    // :tprel_lo12_nc:sym]`, a thread-local operator's.
     let field = parts.get(1).map(|p| p.strip_prefix('#').unwrap_or(p));
     let lo12 = field.and_then(|f| {
-        (f.strip_prefix(":lo12:").map(|s| (s, false)))
-            .or_else(|| f.strip_prefix(":got_lo12:").map(|s| (s, true)))
+        let (name, rest) = f.strip_prefix(':')?.split_once(':')?;
+        let spec = match name {
+            "lo12" => SymSpec::Lo12,
+            "got_lo12" => SymSpec::Got,
+            _ => SymSpec::Tls(TlsOp::parse(name)?),
+        };
+        Some((name, rest, spec))
     });
     if parts.len() == 2
-        && let Some((spec, got)) = lo12
+        && let Some((op, rest, spec)) = lo12
     {
-        let op = if got { ":got_lo12:" } else { ":lo12:" };
         if pre {
-            return Err(format!("inline asm: `{op}` has no writeback `[{inner}]`"));
+            return Err(format!("inline asm: `:{op}:` has no writeback `[{inner}]`"));
         }
-        let expr = split_sym_addend(spec)
-            .ok_or_else(|| format!("inline asm: bad `{op}` symbol `[{inner}]`"))?;
+        let expr = split_sym_addend(rest)
+            .ok_or_else(|| format!("inline asm: bad `:{op}:` symbol `[{inner}]`"))?;
         return Ok(AsmOpndA64::MemSymLo12 {
             base,
             expr: String::from(expr),
-            got,
+            spec,
         });
     }
-    // A second part that is not an immediate is a register index: the
-    // register-offset form `[base, Rm{, <extend> #s}]`. The `#` on an
-    // offset is optional, so a bare integer (`[x4, -16]`) is an offset, not
-    // an index.
-    let bare_int_off = |t: &str| !t.starts_with('#') && parse_int(t).is_some();
-    if parts.len() >= 2 && !parts[1].starts_with('#') && !bare_int_off(parts[1]) {
+    // A second part that is a register or an operand reference is an index:
+    // the register-offset form `[base, Rm{, <extend> #s}]`. The `#` on an
+    // offset is optional, so a bare integer (`[x4, -16]`) or label
+    // difference (`[sp, .L1 - .L0]`) is an offset, not an index.
+    let index = match parts.get(1).filter(|p| !p.starts_with('#')) {
+        Some(p) => match parse_operand(p) {
+            Ok(o @ (AsmOpndA64::Reg { .. } | AsmOpndA64::Ref { .. })) => Some(o),
+            _ if crate::c5::asm::eval_const_expr_ops(p, &|_| None).is_some()
+                || is_layout_expr(p) =>
+            {
+                None
+            }
+            Ok(_) => return Err(format!("inline asm: bad index register `{p}`")),
+            Err(e) => return Err(e),
+        },
+        None => None,
+    };
+    if let Some(index) = index {
         if pre {
             return Err(format!(
                 "inline asm: register offset has no writeback `[{inner}]`"
             ));
         }
-        let (index, idx_is64) = match parse_operand(parts[1])? {
+        let (index, idx_is64) = match index {
             // The index field reads 31 as the zero register, never as SP.
             AsmOpndA64::Reg { sp: true, .. } => {
                 return Err(format!(
@@ -1548,6 +1747,12 @@ fn parse_operand(tok: &str) -> Result<AsmOpndA64, String> {
     if let Some(num) = parse_qreg(tok) {
         return Ok(AsmOpndA64::QReg(num));
     }
+    if let Some(num) = tok.strip_prefix('v').and_then(|n| n.parse::<u8>().ok()) {
+        return match num {
+            0..=31 => Ok(AsmOpndA64::VBare(num)),
+            _ => Err(format!("inline asm: no register `{tok}`")),
+        };
+    }
     if let Some((num, size)) = parse_vscalar(tok) {
         return Ok(AsmOpndA64::VScalar { num, size });
     }
@@ -1642,6 +1847,17 @@ fn parse_operand(tok: &str) -> Result<AsmOpndA64, String> {
             });
         }
     }
+    // A thread-local operator (`:tprel_hi12:sym`, with an optional `#`).
+    if let Some((name, rest)) = bare.strip_prefix(':').and_then(|t| t.split_once(':'))
+        && let Some(op) = TlsOp::parse(name)
+    {
+        let expr = split_sym_addend(rest)
+            .ok_or_else(|| format!("inline asm: bad `:{name}:` symbol `{tok}`"))?;
+        return Ok(AsmOpndA64::Sym {
+            expr: String::from(expr),
+            spec: SymSpec::Tls(op),
+        });
+    }
     if let Some((expr, spec)) = apple_page_operand(bare) {
         return Ok(AsmOpndA64::Sym { expr, spec });
     }
@@ -1731,15 +1947,17 @@ fn strip_outer_parens(s: &str) -> &str {
 /// A symbol reference with an optional addend (`sym`, `sym + 24`,
 /// `sym + (2f - 1f)`), returned as written: the section engine evaluates it
 /// once the layout is known, folding a same-section label difference and
-/// relocating what is left. `None` when the head is not a symbol name or the
-/// tail is not `+`/`-` an expression the assembler's grammar accepts.
+/// relocating what is left. `None` when the head is not a symbol name, the
+/// tail is not `+`/`-` an expression the assembler's grammar accepts, or
+/// the tail names one symbol more than it subtracts or the reverse, which
+/// makes the whole a difference (`.L1 - .L0`) or no value at all.
 pub(super) fn split_sym_addend(s: &str) -> Option<&str> {
     let s = strip_outer_parens(s);
     let end = if s.starts_with('"') {
         crate::c5::asm::scan_quoted_symbol(s)?.1
     } else {
         let e = s
-            .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '$')))
+            .find(|c: char| !crate::c5::asm::is_symbol_char(c))
             .unwrap_or(s.len());
         if e == 0 || s.as_bytes()[0].is_ascii_digit() {
             return None;
@@ -1753,13 +1971,22 @@ pub(super) fn split_sym_addend(s: &str) -> Option<&str> {
     if !rest.starts_with(['+', '-']) {
         return None;
     }
+    // Each name stands for a location of its own, so only a difference in
+    // the tail leaves it a constant.
     let ctx = crate::c5::asm::AsmExprCtx {
-        resolve: &|_| Some(crate::c5::asm::AsmExprLeaf::Abs(0)),
+        resolve: &|n| {
+            Some(crate::c5::asm::AsmExprLeaf::Loc(
+                crate::c5::asm::AsmExprTerm {
+                    space: None,
+                    target: crate::c5::asm::AsmSectionTarget::Symbol(String::from(n)),
+                },
+            ))
+        },
         const_of: &|_| None,
         lax_div: true,
     };
-    crate::c5::asm::eval_asm_value(s, &ctx).ok()?;
-    Some(s)
+    let tail = crate::c5::asm::eval_asm_value(&format!("0{rest}"), &ctx).ok()?;
+    (tail.pos.is_some() == tail.neg.is_some()).then_some(s)
 }
 
 /// The template's text with its comments stripped and each `%=` expanded
@@ -1778,14 +2005,19 @@ fn template_text(tmpl: &[u8]) -> Result<String, String> {
 /// a raw-byte instruction.
 pub(crate) fn parse_template(tmpl: &[u8]) -> Result<Vec<AsmInsnA64>, String> {
     let text = template_text(tmpl)?;
-    let text = text.as_str();
     // Pre-scan the label definitions so an operand naming one resolves to a
     // template label rather than a symbol; named labels intern in definition
     // order.
-    let names = crate::c5::asm::scan_label_names(text);
-    if let Some(dup) = crate::c5::asm::duplicate_label_name(text) {
+    if let Some(dup) = crate::c5::asm::duplicate_label_name(&text) {
         return Err(format!("inline asm: symbol `{dup}` is already defined"));
     }
+    parse_template_piece(&text, &crate::c5::asm::scan_label_names(&text))
+}
+
+/// Parse a piece of a text whose named labels, in all its pieces, are `names`.
+pub(crate) fn parse_template_piece(text: &str, names: &[&str]) -> Result<Vec<AsmInsnA64>, String> {
+    let text = template_text(text.as_bytes())?;
+    let text = text.as_str();
     let label_num = |name: &str| -> Option<u32> {
         names
             .iter()
@@ -1837,6 +2069,15 @@ pub(crate) fn parse_template(tmpl: &[u8]) -> Result<Vec<AsmInsnA64>, String> {
             insns.push(AsmInsnA64 {
                 mnemonic: String::from(dir_tok),
                 layout: Some(item?),
+                ..AsmInsnA64::default()
+            });
+            continue;
+        }
+        // `.reloc` and `.tlsdesccall` name a relocation and deposit nothing.
+        if matches!(dir_tok, ".reloc" | ".tlsdesccall") {
+            insns.push(AsmInsnA64 {
+                mnemonic: String::from(dir_tok),
+                layout: Some(crate::c5::asm::parse_section_item(dir_tok, dir_rest, true)?),
                 ..AsmInsnA64::default()
             });
             continue;
@@ -2223,15 +2464,11 @@ fn parse_own_grammar(mnem: &str, rest: &str) -> Result<Option<AsmInsnA64>, Strin
 /// The operand of `mnem` that is a label (Arm ARM C6.2). No register goes
 /// there, so a name in it is a symbol whatever it spells.
 fn label_operand(mnem: &str) -> Option<usize> {
-    let conditional = |m: &str| {
-        let cond = m.strip_prefix("b.").or_else(|| m.strip_prefix('b'));
-        cond.and_then(cond_code).is_some()
-    };
     Some(match mnem {
         "b" | "bl" => 0,
         "cbz" | "cbnz" | "adr" | "adrp" | "ldr" | "ldrsw" | "prfm" => 1,
         "tbz" | "tbnz" => 2,
-        m if conditional(m) => 0,
+        m if branch_cond(m).is_some() => 0,
         _ => return None,
     })
 }
@@ -2301,23 +2538,31 @@ pub(crate) fn assign_operand_regs(
             assigned[i] = Some(r);
         }
     }
-    // SIMD/FP register pool for `w` operands (d0..d7). The GP and FP files are
-    // independent, so a number here does not clash with a GP assignment; the
-    // emitter tells them apart by the operand's constraint.
+    // SIMD/FP pool: v0..v7, then the callee-saved v8..v15, which the prologue
+    // saves once a statement writes one; v16 up hold the emitter's scratch.
+    // `y` takes v0..v7 and `x` v0..v15, so the narrower classes choose first.
+    // The GP and FP files are independent; the emitter tells them apart by
+    // the operand's constraint.
     let mut fp_used = [false; 32];
     for r in 0..32u8 {
         if clobber_fp_regs & (1 << r) != 0 {
             fp_used[r as usize] = true;
         }
     }
-    for (i, op) in operands.iter().enumerate() {
-        if matches!(op.constraint, C::Fp) {
-            let r = (0u8..8)
-                .find(|&r| !fp_used[r as usize])
-                .ok_or_else(|| String::from("inline asm: out of FP registers for operands"))?;
-            fp_used[r as usize] = true;
-            assigned[i] = Some(r);
-        }
+    let limit = |i: usize| match operands[i].fp_limit {
+        0 => 16,
+        n => n,
+    };
+    let mut fp_ops: Vec<usize> = (0..operands.len())
+        .filter(|&i| matches!(operands[i].constraint, C::Fp))
+        .collect();
+    fp_ops.sort_by_key(|&i| limit(i));
+    for i in fp_ops {
+        let r = (0..limit(i))
+            .find(|&r| !fp_used[r as usize])
+            .ok_or_else(|| String::from("inline asm: out of FP registers for operands"))?;
+        fp_used[r as usize] = true;
+        assigned[i] = Some(r);
     }
     for i in 0..operands.len() {
         if let C::Match(n) = operands[i].constraint {
@@ -3908,5 +4153,34 @@ mod tests {
         // x16/x17 (emit scratch) and beyond are rejected.
         let hi = [op(AsmConstraint::Fixed(16), false)];
         assert!(assign_operand_regs(&hi, 0, 0, &|_| None).is_err());
+    }
+
+    /// SIMD operands take v0..v15, `y` within v0..v7 and `x` within v0..v15,
+    /// the narrower classes first; a clobbered register is skipped.
+    #[test]
+    fn assign_simd_operands_honor_their_class() {
+        use crate::c5::ir::{AsmConstraint, AsmOperand};
+        let op = |fp_limit| AsmOperand {
+            constraint: AsmConstraint::Fp,
+            is_output: false,
+            is_rw: false,
+            width: 16,
+            seg: crate::c5::ir::AsmSeg::None,
+            static_arg: false,
+            value: false,
+            volatile_object: false,
+            early_clobber: false,
+            fp_limit,
+        };
+        let nine = [op(16); 9];
+        let got = assign_operand_regs(&nine, 0, 0, &|_| None).unwrap();
+        assert_eq!(got, (0..9).map(Some).collect::<Vec<_>>());
+        let mut mixed = [op(0); 9];
+        mixed[8] = op(8);
+        let got = assign_operand_regs(&mixed, 0, 0xfe, &|_| None).unwrap();
+        assert_eq!(got[8], Some(0));
+        assert_eq!(got[0], Some(8));
+        assert!(assign_operand_regs(&[op(0); 17], 0, 0, &|_| None).is_err());
+        assert!(assign_operand_regs(&[op(8); 9], 0, 0, &|_| None).is_err());
     }
 }

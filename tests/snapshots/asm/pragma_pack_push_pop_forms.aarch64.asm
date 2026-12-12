@@ -45,12 +45,12 @@ Disassembly of section .text:
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	stur	xzr, [x29, #-0x18]
-               	stur	xzr, [x29, #-0x10]
-               	stur	xzr, [x29, #-0x8]
+               	str	xzr, [sp, #0x8]
+               	str	xzr, [sp, #0x10]
+               	str	xzr, [sp, #0x18]
                	mov	x1, #0x38               // =56
-               	sturb	w1, [x29, #-0x10]
-               	sub	x1, x29, #0x18
+               	strb	w1, [sp, #0x10]
+               	add	x1, sp, #0x8
                	mov	x2, #0x18               // =24
                	bl	<addr>
                	sxtw	x0, w0

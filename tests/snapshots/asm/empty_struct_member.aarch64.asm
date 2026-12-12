@@ -18,9 +18,9 @@ Disassembly of section .text:
                	mov	x29, sp
                	sub	sp, sp, #0x30
                	mov	x0, #0x1111             // =4369
-               	stur	x0, [x29, #-0x28]
+               	str	x0, [sp, #0x8]
                	mov	x0, #0x2222             // =8738
-               	stur	x0, [x29, #-0x20]
+               	str	x0, [sp, #0x10]
                	mov	x0, #0x0                // =0
                	add	sp, sp, #0x30
                	ldp	x29, x30, [sp], #0x10

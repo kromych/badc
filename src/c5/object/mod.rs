@@ -38,7 +38,8 @@ pub(crate) mod elf_abi;
 pub(crate) mod elf_class;
 #[cfg(feature = "native-emit")]
 pub(crate) mod elf_reloc;
-#[cfg(feature = "native-emit")]
+// The assembler names relocation types in every configuration.
+#[cfg_attr(not(feature = "native-emit"), allow(dead_code))]
 pub(crate) mod elf_reloc_types;
 #[cfg(feature = "native-emit")]
 pub(crate) mod image;
@@ -288,6 +289,19 @@ fn resolve_single_image_asm_sym_fixups(
                     Loc::Import(name.clone())
                 }
                 None if weak_names.contains(name.as_str()) => Loc::WeakUndef,
+                // A relocation operator (`:tprel_hi12:`, `:tlsdesc:`, ...)
+                // names its own symbol, which may be thread-local, and only
+                // the link applies it.
+                None if matches!(r.kind, AsmRelocKind::Explicit(_)) => {
+                    return Err(err(
+                        Code::OBJECT_FORMAT,
+                        alloc::format!(
+                            "inline asm: the relocation operator on `{name}` is applied by \
+                             the link and cannot be resolved in a single-file image; compile \
+                             with `-c` and link"
+                        ),
+                    ));
+                }
                 None => {
                     return Err(err(
                         Code::UNDEFINED_SYMBOL,
@@ -461,7 +475,7 @@ fn resolve_single_tu_extern_refs(
     }
     build.user_extern_data_refs = kept_data;
 
-    bind_label_calls(build, asm_labels, defs, machine == Machine::Aarch64);
+    bind_label_calls(build, asm_labels, defs, machine == Machine::Aarch64)?;
     for site in core::mem::take(&mut build.user_extern_call_sites) {
         if !weak_names.contains(site.symbol_name.as_str()) {
             return Err(undefined(&site.symbol_name));
@@ -705,7 +719,7 @@ fn compact_and_lower(
     if program.finished_functions.is_empty() || shadow::data_dce_disabled() {
         let sets = shadow::LiveSets::everything(&program);
         let (laid, bss_size, _map) =
-            shadow::apply_data_liveness(program, &sets, &sets.func_pcs, segregate, image, None);
+            shadow::apply_data_liveness(program, &sets, &sets.func_pcs, segregate, image, 1, None);
         let build = crate::c5::codegen::lower_for_with_prebuilt(
             &laid,
             target,
@@ -745,6 +759,7 @@ fn compact_and_lower(
         &report.sets.func_pcs,
         segregate,
         image,
+        1,
         Some((&mut report.ssa.funcs, &identity)),
     );
     let mut build = crate::c5::codegen::lower_for_with_prebuilt(
@@ -1047,6 +1062,7 @@ pub(crate) mod test_support {
             a64_unwind: Vec::new(),
             reloc_call_sites: Vec::new(),
             user_extern_call_sites: Vec::new(),
+            far_branch_sites: Vec::new(),
             user_extern_data_refs: Vec::new(),
             ssa_line_rows: Vec::new(),
             imports: ResolvedImports::default(),

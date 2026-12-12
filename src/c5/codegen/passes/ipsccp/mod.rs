@@ -9,18 +9,21 @@ use alloc::vec::Vec;
 
 use super::const_global_fold::{AddrConst, ConstData, ConstValue};
 use super::ipa_const_param::escaping_functions;
-use super::value_range::{Range, UNIVERSE};
+use super::narrow::is_cmp32;
+use super::value_range::{Range, UNIVERSE, extend_range, range_neg, shift};
 use crate::c5::codegen::Target;
 use crate::c5::codegen::ssa::reg_alloc::produces_fp_result;
 use crate::c5::codegen::ssa::tape::{self, At, Insertion};
 use crate::c5::ir::{
-    BinOp, BlockId, FunctionSsa, IndexExt, Inst, LoadKind, NO_VALUE, Terminator, ValueId,
+    AsmConstraint, BinOp, BlockId, FunctionSsa, IndexExt, Inst, LoadKind, NO_VALUE, Terminator,
+    ValueId, is_fp_op,
 };
+use crate::c5::op::Intrinsic;
 use crate::c5::program::Program;
 use crate::c5::vm::{self, CtfeConfig, eval};
 
 mod lattice;
-use lattice::{KnownBits, LatVal, eval_known_bits_binop, eval_range_compare};
+use lattice::{KnownBits, LatVal, eval_binop, eval_known_bits_shift};
 
 /// Per-call SSA step cap for opportunistic `-O` CTFE.
 const CTFE_PER_CALL_STEPS: u64 = 16_384;
@@ -42,17 +45,33 @@ fn narrow_to_kind(k: i64, kind: LoadKind) -> Option<i64> {
     }
 }
 
-fn range_fits_kind(r: Range, kind: LoadKind) -> bool {
-    let (lo, hi) = r.bounds();
-    match kind {
-        LoadKind::I64 => true,
-        LoadKind::I32 => lo >= i32::MIN as i128 && hi <= i32::MAX as i128,
-        LoadKind::U32 => lo >= 0 && hi <= u32::MAX as i128,
-        LoadKind::I16 => lo >= i16::MIN as i128 && hi <= i16::MAX as i128,
-        LoadKind::U16 => lo >= 0 && hi <= u16::MAX as i128,
-        LoadKind::I8 => lo >= i8::MIN as i128 && hi <= i8::MAX as i128,
-        LoadKind::U8 => lo >= 0 && hi <= u8::MAX as i128,
-        _ => false,
+fn kind_lat(kind: LoadKind) -> LatVal {
+    let r = extend_range(kind).unwrap_or(UNIVERSE);
+    let kb = KnownBits::UNKNOWN.extend_kind(kind);
+    LatVal::from_product(r, kb)
+}
+
+fn extend_lat(v: LatVal, kind: LoadKind) -> LatVal {
+    let w = extend_range(kind).unwrap_or(UNIVERSE);
+    match v {
+        LatVal::Top => LatVal::Top,
+        LatVal::Int(k) => narrow_to_kind(k, kind).map_or(LatVal::Bottom, LatVal::Int),
+        LatVal::Bounded(r, kb) => {
+            let nr = if w.contains(r) { r } else { w };
+            LatVal::from_product(nr, kb.extend_kind(kind))
+        }
+        LatVal::Bottom => LatVal::from_product(w, KnownBits::UNKNOWN.extend_kind(kind)),
+        LatVal::Addr(_) if kind == LoadKind::I64 => v,
+        LatVal::Addr(_) => LatVal::from_product(w, KnownBits::UNKNOWN.extend_kind(kind)),
+    }
+}
+
+fn atomic_kind(width: u8) -> LoadKind {
+    match width {
+        1 => LoadKind::U8,
+        2 => LoadKind::U16,
+        4 => LoadKind::U32,
+        _ => LoadKind::I64,
     }
 }
 
@@ -569,25 +588,26 @@ impl<'a> Solver<'a> {
                 addr,
                 disp,
                 kind,
-                volatile: false,
+                volatile,
                 ..
             } => {
                 let av = self.states[fi].values[*addr as usize];
-                match (av, int_load_width(*kind)) {
-                    (LatVal::Top, _) => LatVal::Top,
-                    (LatVal::Addr(AddrConst::Data { base, disp: d }), Some(w)) => {
+                match (av, *volatile, int_load_width(*kind)) {
+                    (LatVal::Top, _, _) => LatVal::Top,
+                    (LatVal::Addr(AddrConst::Data { base, disp: d }), false, Some(w)) => {
                         let off = base.wrapping_add(d).wrapping_add(i64::from(*disp));
                         match self.const_data.read(off, w) {
                             Some(ConstValue::Bytes(raw)) => {
                                 LatVal::Int(extend_const_bytes(raw, *kind))
                             }
                             Some(ConstValue::Addr(a)) => LatVal::Addr(a),
-                            None => LatVal::Bottom,
+                            None => kind_lat(*kind),
                         }
                     }
-                    _ => LatVal::Bottom,
+                    _ => kind_lat(*kind),
                 }
             }
+            Inst::LoadLocal { kind, .. } => kind_lat(*kind),
             Inst::LoadIndexed {
                 base,
                 index,
@@ -617,22 +637,23 @@ impl<'a> Solver<'a> {
                                 LatVal::Int(extend_const_bytes(raw, *kind))
                             }
                             Some(ConstValue::Addr(a)) => LatVal::Addr(a),
-                            None => LatVal::Bottom,
+                            None => kind_lat(*kind),
                         }
                     }
-                    _ => LatVal::Bottom,
+                    _ => kind_lat(*kind),
                 }
             }
+            Inst::AtomicLoad { width, .. } | Inst::AtomicCas { width, .. } => {
+                kind_lat(atomic_kind(*width))
+            }
+            Inst::AtomicCas16 { .. } => kind_lat(LoadKind::U8),
             Inst::ParamRef { idx, kind } => {
                 let p = self.states[fi]
                     .param_vals
                     .get(*idx as usize)
                     .copied()
                     .unwrap_or(LatVal::Bottom);
-                match p {
-                    LatVal::Int(k) => narrow_to_kind(k, *kind).map_or(LatVal::Bottom, LatVal::Int),
-                    other => other,
-                }
+                extend_lat(p, *kind)
             }
             Inst::Copy {
                 value,
@@ -641,24 +662,12 @@ impl<'a> Solver<'a> {
             Inst::Neg(x) => match self.states[fi].values[*x as usize] {
                 LatVal::Top => LatVal::Top,
                 LatVal::Int(k) => LatVal::Int(k.wrapping_neg()),
+                LatVal::Bounded(r, _) => LatVal::from_product(range_neg(r), KnownBits::UNKNOWN),
                 _ => LatVal::Bottom,
             },
-            Inst::Extend { value, kind, .. } => match self.states[fi].values[*value as usize] {
-                LatVal::Top => LatVal::Top,
-                LatVal::Int(k) => narrow_to_kind(k, *kind).map_or(LatVal::Bottom, LatVal::Int),
-                LatVal::Bounded(r, kb) => {
-                    let nr = if range_fits_kind(r, *kind) {
-                        r
-                    } else {
-                        UNIVERSE
-                    };
-                    LatVal::from_product(nr, kb.extend_kind(*kind))
-                }
-                LatVal::Bottom => {
-                    LatVal::from_product(UNIVERSE, KnownBits::UNKNOWN.extend_kind(*kind))
-                }
-                LatVal::Addr(_) => LatVal::Bottom,
-            },
+            Inst::Extend { value, kind, .. } => {
+                extend_lat(self.states[fi].values[*value as usize], *kind)
+            }
             Inst::Bswap { value, width } => match self.states[fi].values[*value as usize] {
                 LatVal::Top => LatVal::Top,
                 LatVal::Int(k) => {
@@ -670,13 +679,85 @@ impl<'a> Solver<'a> {
                     };
                     LatVal::Int(r)
                 }
-                _ => LatVal::Bottom,
+                _ => match *width {
+                    2 => kind_lat(LoadKind::U16),
+                    4 => kind_lat(LoadKind::U32),
+                    _ => LatVal::Bottom,
+                },
             },
             Inst::BitCount { op, value, width } => match self.states[fi].values[*value as usize] {
                 LatVal::Top => LatVal::Top,
                 LatVal::Int(k) => LatVal::Int(eval::eval_bit_count(*op, k, *width)),
+                _ => LatVal::from_product(
+                    Range::from_bounds(0, 8 * i128::from(*width)),
+                    KnownBits::UNKNOWN,
+                ),
+            },
+            Inst::BitField {
+                value,
+                width,
+                signed,
+                ..
+            } => match self.states[fi].values[*value as usize] {
+                LatVal::Top => LatVal::Top,
+                _ if *width > 0 && *width < 64 => {
+                    let span = 1i128 << *width;
+                    let r = if *signed {
+                        Range::from_bounds(-(span / 2), span / 2 - 1)
+                    } else {
+                        Range::from_bounds(0, span - 1)
+                    };
+                    LatVal::from_product(r, KnownBits::UNKNOWN)
+                }
                 _ => LatVal::Bottom,
             },
+            Inst::ShiftOp {
+                op,
+                lhs,
+                rhs,
+                shift: sh,
+                amount,
+            } => {
+                let lv = self.states[fi].values[*lhs as usize];
+                let rv = self.states[fi].values[*rhs as usize];
+                match (lv, rv) {
+                    (LatVal::Top, _) | (_, LatVal::Top) => LatVal::Top,
+                    _ if !is_fp_op(*op) => {
+                        let by = i64::from(*amount);
+                        let shifted = LatVal::from_product(
+                            shift(rv.range(), by, *sh),
+                            eval_known_bits_shift(*sh, rv.known_bits(), by),
+                        );
+                        eval_binop(*op, lv, shifted, false)
+                    }
+                    _ => LatVal::Bottom,
+                }
+            }
+            Inst::AsmOut { kind, .. } => kind_lat(*kind),
+            Inst::InlineAsm { asm, .. } => {
+                match asm.operands.iter().find(|o| o.value && o.is_output) {
+                    Some(o) if matches!(o.constraint, AsmConstraint::Flags(_)) => {
+                        LatVal::from_product(Range::from_bounds(0, 1), KnownBits::UNKNOWN)
+                    }
+                    _ => LatVal::Bottom,
+                }
+            }
+            Inst::Intrinsic { kind, args }
+                if *kind == Intrinsic::ConstantP as i64 && args.len() == 1 =>
+            {
+                match self.states[fi].values[args[0] as usize] {
+                    LatVal::Top => LatVal::Top,
+                    LatVal::Int(_) => LatVal::Int(1),
+                    _ => LatVal::Bottom,
+                }
+            }
+            Inst::Intrinsic { kind, args }
+                if (*kind == Intrinsic::SubobjectBound as i64
+                    || *kind == Intrinsic::BuiltinArg as i64)
+                    && !args.is_empty() =>
+            {
+                self.states[fi].values[args[0] as usize]
+            }
             Inst::Binop { op, lhs, rhs } => {
                 let lv = self.states[fi].values[*lhs as usize];
                 let rv = self.states[fi].values[*rhs as usize];
@@ -708,9 +789,8 @@ impl<'a> Solver<'a> {
                     {
                         LatVal::Int(1)
                     }
-                    _ => eval_range_compare(*op, lv, rv)
-                        .or_else(|| eval_known_bits_binop(*op, lv, rv))
-                        .unwrap_or(LatVal::Bottom),
+                    _ if !is_fp_op(*op) => eval_binop(*op, lv, rv, is_cmp32(&func.cmp32, v)),
+                    _ => LatVal::Bottom,
                 }
             }
             Inst::BinopI { op, lhs, rhs_imm } => {
@@ -726,9 +806,10 @@ impl<'a> Solver<'a> {
                     }
                     LatVal::Addr(_) if *op == BinOp::Eq && *rhs_imm == 0 => LatVal::Int(0),
                     LatVal::Addr(_) if *op == BinOp::Ne && *rhs_imm == 0 => LatVal::Int(1),
-                    _ => eval_range_compare(*op, lv, LatVal::Int(*rhs_imm))
-                        .or_else(|| eval_known_bits_binop(*op, lv, LatVal::Int(*rhs_imm)))
-                        .unwrap_or(LatVal::Bottom),
+                    _ if !is_fp_op(*op) => {
+                        eval_binop(*op, lv, LatVal::Int(*rhs_imm), is_cmp32(&func.cmp32, v))
+                    }
+                    _ => LatVal::Bottom,
                 }
             }
             Inst::Select { cond, a, b, .. } => match self.states[fi].values[*cond as usize] {
@@ -858,7 +939,8 @@ impl<'a> Solver<'a> {
 /// Result of running IPSCCP + opportunistic CTFE to a fixed point.
 pub(crate) struct IpsccpResult {
     pub param_ranges: BTreeMap<usize, Vec<Range>>,
-    pub rewrites: usize,
+    /// Entry PCs of functions `materialize_func` modified.
+    pub touched: BTreeSet<usize>,
 }
 
 fn materialize_func(func: &mut FunctionSsa, st: &FuncState) -> usize {
@@ -904,12 +986,14 @@ fn materialize_func(func: &mut FunctionSsa, st: &FuncState) -> usize {
                 | Inst::LoadIndexed { .. }
                 | Inst::Binop { .. }
                 | Inst::BinopI { .. }
+                | Inst::ShiftOp { .. }
                 | Inst::Neg(_)
                 | Inst::Extend { .. }
                 | Inst::Bswap { .. }
                 | Inst::BitCount { .. }
                 | Inst::Select { .. }
                 | Inst::Copy { is_fp: false, .. } => true,
+                Inst::Intrinsic { kind, .. } if *kind == Intrinsic::ConstantP as i64 => true,
                 _ => false,
             };
             if can_replace {
@@ -1008,8 +1092,8 @@ pub(crate) fn run(
         solver.states
     };
 
-    let mut rewrites = 0usize;
     let mut param_ranges: BTreeMap<usize, Vec<Range>> = BTreeMap::new();
+    let mut touched: BTreeSet<usize> = BTreeSet::new();
 
     for (fi, func) in funcs.iter_mut().enumerate() {
         let st = &states[fi];
@@ -1023,11 +1107,13 @@ pub(crate) fn run(
                 param_ranges.insert(func.ent_pc, ranges);
             }
         }
-        rewrites += materialize_func(func, st);
+        if materialize_func(func, st) > 0 {
+            touched.insert(func.ent_pc);
+        }
     }
 
     IpsccpResult {
         param_ranges,
-        rewrites,
+        touched,
     }
 }

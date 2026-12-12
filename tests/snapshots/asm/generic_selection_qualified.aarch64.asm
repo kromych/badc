@@ -30,12 +30,10 @@ Disassembly of section .text:
                	mov	x29, sp
                	sub	sp, sp, #0x10
                	mov	x0, #0x0                // =0
-               	stur	w0, [x29, #-0x8]
-               	sub	x1, x29, #0x8
+               	str	w0, [sp, #0x8]
+               	add	x1, sp, #0x8
                	add	x2, x1, #0x4
                	sub	x1, x2, x1
-               	asr	x2, x1, #63
-               	add	x1, x1, x2, lsr #62
                	asr	x1, x1, #2
                	cmp	x1, #0x1
                	b.eq	<addr>

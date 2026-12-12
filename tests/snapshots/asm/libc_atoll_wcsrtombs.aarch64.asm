@@ -31,15 +31,15 @@ Disassembly of section .text:
                	ret
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
-               	stur	x0, [x29, #-0x10]
-               	sub	x0, x29, #0x8
-               	sub	x1, x29, #0x10
+               	str	x0, [sp]
+               	add	x0, sp, #0x8
+               	mov	x1, sp
                	mov	x2, #0x8                // =8
                	mov	x3, #0x0                // =0
                	bl	<addr>
                	cmp	x0, #0x2
                	b.ne	<addr>
-               	sub	x0, x29, #0x8
+               	add	x0, sp, #0x8
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
                	bl	<addr>

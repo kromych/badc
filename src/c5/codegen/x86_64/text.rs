@@ -5,7 +5,6 @@
 use alloc::format;
 use alloc::string::String;
 
-use super::encode::Cc;
 use super::table::{Mnem, Opnd};
 pub(crate) use crate::c5::codegen::listing::{Operand, Text};
 
@@ -77,28 +76,6 @@ pub(crate) fn suffix(width: u8) -> char {
     }
 }
 
-/// The condition-code part of a `jcc` / `setcc` / `cmovcc` mnemonic.
-pub(crate) fn cc(cc: Cc) -> &'static str {
-    match cc {
-        Cc::O => "o",
-        Cc::No => "no",
-        Cc::B => "b",
-        Cc::Ae => "ae",
-        Cc::E => "e",
-        Cc::Ne => "ne",
-        Cc::Be => "be",
-        Cc::A => "a",
-        Cc::S => "s",
-        Cc::Ns => "ns",
-        Cc::P => "p",
-        Cc::Np => "np",
-        Cc::L => "l",
-        Cc::Ge => "ge",
-        Cc::Le => "le",
-        Cc::G => "g",
-    }
-}
-
 /// An assembler operand: a register by its range of the assembler's
 /// numbering, memory, or an immediate.
 pub(crate) fn concrete(c: super::asm::Concrete) -> String {
@@ -136,6 +113,24 @@ pub(crate) fn concrete(c: super::asm::Concrete) -> String {
             ..
         } => mem(Some(base), index, scale, disp),
         Concrete::AbsMem { disp, .. } => hex(i64::from(disp)),
+        Concrete::Moffs { addr, .. } => hex(addr),
+        Concrete::Vsib {
+            base,
+            index,
+            scale,
+            disp,
+        } => {
+            let d = if disp != 0 {
+                hex(i64::from(disp))
+            } else {
+                String::new()
+            };
+            let reg = Concrete::Reg {
+                reg: index,
+                size: AsmRegSize::Quad,
+            };
+            format!("{d}({},{},{scale})", gpr(base, 8), concrete(reg))
+        }
         Concrete::IndexMem {
             index, scale, disp, ..
         } => mem(None, Some(index), scale, disp),
@@ -221,14 +216,9 @@ pub(crate) fn prefix_name(b: u8) -> &'static str {
     }
 }
 
-/// A `lock` prefix ahead of the instruction.
-pub(crate) fn lock(text: &mut Text, _: u8) {
-    text.insert(0, "lock ");
-}
-
 /// Segment override `prefix` (`64` fs, `65` gs, ...) on the instruction's
 /// memory operand: the first operand with a base, an index or no `$` and
-/// no `%`.
+/// no `%`. With no memory operand it reads ahead of the mnemonic (`cs nop`).
 pub(crate) fn segment(text: &mut Text, prefix: u8) {
     let seg = match prefix {
         0x26 => "%es:",
@@ -239,7 +229,7 @@ pub(crate) fn segment(text: &mut Text, prefix: u8) {
         _ => "%gs:",
     };
     let Some(ops) = text.text.find(' ').map(|i| i + 1) else {
-        return;
+        return text.insert(0, &format!("{} ", prefix_name(prefix)));
     };
     let mut at = ops;
     let mut depth = 0;
@@ -260,6 +250,7 @@ pub(crate) fn segment(text: &mut Text, prefix: u8) {
             _ => {}
         }
     }
+    text.insert(0, &format!("{} ", prefix_name(prefix)));
 }
 
 /// `disp(%base,%index,scale)`; a zero displacement and a unit scale are
@@ -290,9 +281,19 @@ pub(crate) fn mem_at(base: u8, disp: i32) -> String {
     mem(Some(base), None, 1, disp)
 }
 
-/// A catalog operand. A RIP-relative or base-less indexed memory operand's
-/// displacement is the operand slot, returned with its text split around it.
-fn opnd(o: Opnd, slotted: bool) -> (String, Option<String>) {
+/// The relocated field of a catalog instruction the listing names: its offset
+/// in the instruction, and whether it is the displacement of a RIP-relative or
+/// base-less indexed memory operand or the immediate.
+#[derive(Clone, Copy)]
+pub(crate) enum Slot {
+    Disp(u8),
+    Imm(u8),
+}
+
+/// A catalog operand. The `slot` field is returned as the text split around
+/// it.
+fn opnd(o: Opnd, slot: Option<Slot>) -> (String, Option<String>) {
+    let slotted = matches!(slot, Some(Slot::Disp(_)));
     match o {
         Opnd::Reg { num, width } => (gpr(num, width), None),
         Opnd::HighByteReg(n) => (
@@ -320,23 +321,23 @@ fn opnd(o: Opnd, slotted: bool) -> (String, Option<String>) {
             };
             (String::new(), Some(tail))
         }
+        Opnd::Imm(_) if matches!(slot, Some(Slot::Imm(_))) => {
+            (String::from("$"), Some(String::new()))
+        }
         Opnd::Imm(v) => (imm(v), None),
     }
 }
 
-/// The text of catalog instruction `mnem` with Intel-order operands `ops`,
-/// `width` its operation width. `field` is the offset of the displacement a
-/// RIP-relative or base-less memory operand ends in, which the operand slot
-/// names.
-pub(crate) fn catalog(mnem: Mnem, width: Option<u8>, ops: &[Opnd], field: Option<u8>) -> Text {
-    let name = mnem.name();
+/// The AT&T mnemonic of catalog instruction `mnem` with Intel-order operands
+/// `ops` and operation width `width`: its size suffix where AT&T takes one.
+pub(crate) fn att_mnemonic(mnem: Mnem, width: Option<u8>, ops: &[Opnd]) -> String {
     let reg_width = |o: &Opnd| match *o {
         Opnd::Reg { width, .. } => Some(width),
         Opnd::HighByteReg(_) => Some(1),
         _ => None,
     };
     let opw = width.or_else(|| ops.iter().find_map(reg_width));
-    let canon = canonical(name);
+    let canon = canonical(mnem.name());
     let name = canon.as_str();
     let mut mnemonic = String::from(name);
     match name {
@@ -364,45 +365,47 @@ pub(crate) fn catalog(mnem: Mnem, width: Option<u8>, ops: &[Opnd], field: Option
             }
         }
     }
+    mnemonic
+}
+
+/// The text of catalog instruction `mnem` with Intel-order operands `ops`,
+/// `width` its operation width, and `slot` the field the operand slot names.
+pub(crate) fn catalog(mnem: Mnem, width: Option<u8>, ops: &[Opnd], slot: Option<Slot>) -> Text {
+    let mnemonic = att_mnemonic(mnem, width, ops);
+    let canon = canonical(mnem.name());
+    let name = canon.as_str();
     // A shift or rotate by one is the `D1` form, whose count is implied.
     let shift_by_one = matches!(
         name,
         "shl" | "sal" | "shr" | "sar" | "rol" | "ror" | "rcl" | "rcr"
     ) && matches!(ops.get(1), Some(Opnd::Imm(1)));
     let ops = if shift_by_one { &ops[..1] } else { ops };
-    // An indirect branch's operand takes AT&T's `*`; an exchange reads in
-    // the order LLVM prints, the register operand last.
+    // An indirect branch's operand takes AT&T's `*`.
     let indirect = matches!(name, "call" | "jmp");
     let mut head = mnemonic;
-    let mut slot = None;
-    let order: alloc::vec::Vec<&Opnd> = match name {
-        "xchg" if ops.iter().all(|o| matches!(o, Opnd::Reg { .. })) => ops.iter().collect(),
-        _ => ops.iter().rev().collect(),
-    };
+    let mut at = None;
+    let order: alloc::vec::Vec<&Opnd> = ops.iter().rev().collect();
     for (k, o) in order.into_iter().enumerate() {
         head.push_str(if k == 0 { " " } else { ", " });
         if indirect && !matches!(o, Opnd::Imm(_)) {
             head.push('*');
         }
-        let (text, tail) = opnd(*o, field.is_some());
+        let (text, tail) = opnd(*o, slot);
         head.push_str(&text);
         if let Some(tail) = tail {
-            slot = Some(head.len());
+            at = Some(head.len());
             head.push_str(&tail);
         }
     }
     let rip = ops.iter().any(|o| matches!(o, Opnd::RipRel { .. }));
-    match (slot, field) {
-        (Some(at), Some(field)) => Text {
+    match (at, slot) {
+        (Some(at), Some(Slot::Disp(field))) if rip => Text {
             text: head,
-            operand: Some((
-                at,
-                if rip {
-                    Operand::PcRel { field, width: 4 }
-                } else {
-                    Operand::Field { field, width: 4 }
-                },
-            )),
+            operand: Some((at, Operand::PcRel { field, width: 4 })),
+        },
+        (Some(at), Some(Slot::Disp(field) | Slot::Imm(field))) => Text {
+            text: head,
+            operand: Some((at, Operand::Field { field, width: 4 })),
         },
         _ => Text::from(head),
     }
@@ -463,7 +466,7 @@ pub(crate) fn asm_text(
         .iter()
         .find(|o| matches!(o, super::asm::Concrete::RipRel { .. }));
     match (catalog_form, rip.zip(field)) {
-        (Some((mnem, w, ops)), _) => catalog(mnem, w, &ops, field),
+        (Some((mnem, w, ops)), _) => catalog(mnem, w, &ops, field.map(Slot::Disp)),
         // The RIP-relative displacement reads as the field the relocation
         // or the layout fills.
         (None, Some((&rip, field))) => {

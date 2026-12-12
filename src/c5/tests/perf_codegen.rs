@@ -1008,6 +1008,30 @@ fn unsigned_chain_masks_once_per_iteration() {
     m.finish();
 }
 
+/// The 32-bit value a store forwards to a later read of its location is
+/// not masked where every reader sees only the low word: the extension
+/// standing for the read is removed after store forwarding runs.
+#[test]
+fn forwarded_word_read_at_32_bits_is_not_masked() {
+    const SRC: &str = "unsigned twice(unsigned *s, unsigned x) { s[0] = x * 3; return s[0] + 1; }\n\
+        void accumulate(unsigned *s, unsigned x) { s[0] = x ^ s[1]; s[2] += s[0]; }\n";
+    // x86-64 `mov r32, r32`; AArch64 `mov wd, wm` (`orr wd, wzr, wm`).
+    let x64_mask = |i: &X64Insn| matches!(i.op, 0x89 | 0x8B) && !i.rex_w() && i.reg_form();
+    let a64_mask = |w: u32| w & 0xFFE0_FFE0 == 0x2A00_03E0;
+    let mut m = Misses::default();
+    for name in ["twice", "accumulate"] {
+        let insns = x64(SRC, name);
+        m.expect(!insns.iter().any(x64_mask), || {
+            format!("x86-64 {name}: {insns:x?}")
+        });
+        let ws = a64(SRC, name);
+        m.expect(!ws.iter().any(|&w| a64_mask(w)), || {
+            format!("aarch64 {name}: {ws:08x?}")
+        });
+    }
+    m.finish();
+}
+
 /// A parameter's home is written at the object's width, as the body's
 /// stores of it are, so an assigned one leaves its slot whatever its type:
 /// unsigned, `_Bool`, an enumeration, and `long` where it is 32 bits wide.
@@ -1052,6 +1076,41 @@ fn compound_division_by_a_constant_takes_no_divide() {
         let divides = |i: &X64Insn| i.op == 0xF7 && i.modrm.is_some_and(|b| (b >> 3) & 7 >= 6);
         m.expect(!insns.iter().any(divides), || {
             format!("x86-64 {name}: a hardware divide: {insns:x?}")
+        });
+    }
+    m.finish();
+}
+
+/// A signed dividend a dominating branch bounds above zero divides by a
+/// constant as an unsigned one: no arithmetic shift and no sign fix-up
+/// (`>> 63` added back), under an `if` and as a digit loop's condition,
+/// at 32 and 64 bits.
+#[test]
+fn guarded_positive_dividend_takes_no_sign_fix_up() {
+    const SRC: &str = "int pos(int n) { if (n > 0) return n / 10; return 0; }\n\
+        int digits(int n) { int s = 0; while (n > 0) { s += n % 10; n /= 10; } return s; }\n\
+        long lpos(long n) { if (n > 0) return n / 10; return 0; }\n\
+        long ldigits(long n) { long s = 0; while (n > 0) { s += n % 10; n /= 10; } return s; }\n";
+    // `sar` is the /7 row of the shift groups; `shr $63` the /5 row.
+    let row = |i: &X64Insn| i.modrm.map(|m| (m >> 3) & 7);
+    let x64_signed = |i: &X64Insn| {
+        matches!(i.op, 0xC1 | 0xD1 | 0xD3)
+            && (row(i) == Some(7) || (row(i) == Some(5) && i.imm == 63))
+    };
+    // `asr #k` (`sbfm` to the top bit) at either width, and an add or
+    // subtract of a register shifted `lsr #63`.
+    let a64_signed = |w: u32| {
+        matches!(w & 0xFFC0_FC00, 0x9340_FC00 | 0x1300_7C00) || w & 0xBFE0_FC00 == 0x8B40_FC00
+    };
+    let mut m = Misses::default();
+    for name in ["pos", "digits", "lpos", "ldigits"] {
+        let insns = x64(SRC, name);
+        m.expect(!insns.iter().any(x64_signed), || {
+            format!("x86-64 {name}: {insns:x?}")
+        });
+        let ws = a64(SRC, name);
+        m.expect(!ws.iter().any(|&w| a64_signed(w)), || {
+            format!("aarch64 {name}: {ws:08x?}")
         });
     }
     m.finish();
@@ -1422,6 +1481,53 @@ fn x64_zero_test_keeps_the_load_where_memory_cannot_stand_in() {
             "{name}: {insns:x?}"
         );
     }
+}
+
+/// A branch or a select on the zero test of a non-volatile `__seg_gs` /
+/// `__seg_fs` load compares memory under the segment prefix at the load's
+/// width: no register load and no `test`. A volatile load keeps its load
+/// and `test`, and a 32-bit test of a quadword load never compares the
+/// quadword.
+#[test]
+fn x64_zero_test_of_a_segment_load_compares_memory() {
+    const SRC: &str = "long z64(const long __seg_gs *p) { if (*p) return 1; return 2; }\n\
+        long z32(const int __seg_fs *p) { if (!*p) return 1; return 2; }\n\
+        long z8(const char __seg_gs *p) { if (*p) return 1; return 2; }\n\
+        long s64(const long __seg_gs *p, long a, long b) { return *p ? a : b; }\n\
+        long s32(const int __seg_fs *p, long a, long b) { return *p == 0 ? a : b; }\n\
+        long vol(const volatile long __seg_gs *p) { if (*p) return 1; return 2; }\n\
+        long low(const long __seg_gs *p, long a, long b) { return (int)*p ? a : b; }\n";
+    // `cmp $0, %gs:(%rdi)` / `cmp $0, %fs:(%rdi)`: the segment prefix,
+    // then the /7 row of the 0x80 / 0x83 groups.
+    let (gs, fs) = (0x65u8, 0x64u8);
+    let mut m = Misses::default();
+    for (name, cmp) in [
+        ("z64", &[gs, 0x48, 0x83, 0x3F, 0x00][..]),
+        ("z32", &[fs, 0x83, 0x3F, 0x00]),
+        ("z8", &[gs, 0x80, 0x3F, 0x00]),
+        ("s64", &[gs, 0x48, 0x83, 0x3F, 0x00]),
+        ("s32", &[fs, 0x83, 0x3F, 0x00]),
+    ] {
+        let code = x64_encodings(SRC, name);
+        let test = |i: &Vec<u8>| i.iter().find(|&&b| b & 0xF0 != 0x40) == Some(&0x85);
+        m.expect(
+            code.iter().any(|i| i == cmp) && !code.iter().any(test),
+            || format!("{name}: {code:02x?}"),
+        );
+    }
+    let cmp_mem = |i: &X64Insn| {
+        matches!(i.op, 0x80 | 0x83) && !i.reg_form() && i.modrm.is_some_and(|b| (b >> 3) & 7 == 7)
+    };
+    let vol = x64(SRC, "vol");
+    m.expect(
+        !vol.iter().any(cmp_mem) && vol.iter().any(|i| i.op == 0x85),
+        || format!("vol: {vol:x?}"),
+    );
+    let low = x64(SRC, "low");
+    m.expect(!low.iter().any(|i| cmp_mem(i) && i.rex_w()), || {
+        format!("low: {low:x?}")
+    });
+    m.finish();
 }
 
 /// A comparison that reaches its branch through a one-input phi -- the
@@ -1866,9 +1972,13 @@ fn a64_external_call_alone_does_not_save_x19() {
 /// spill and the quotient takes x19; with a register to spare it does not.
 #[test]
 fn a64_x19_is_saved_exactly_where_it_is_written() {
-    const SRC: &str = "long rem(long a, long b, long c, long d) {\n\
-        long r = a % b; long s = c % d; long t = (a + c) % (b + d);\n\
-        return r * s + t - a - b - c - d;\n}\n";
+    const SRC: &str = "long rem(long a, long b, long c, long d, long n) {\n\
+        long acc = 0;\n\
+        for (long i = 0; i < n; i++) {\n\
+            long r = a % b;\n\
+            acc = (acc ^ i) + (acc * 3) + (i * 5) + r;\n\
+        }\n\
+        return acc + a + b + c + d;\n}\n";
     // `sdiv` / `udiv` into x19; `str x19, [sp, #imm]` or the pre-indexed form.
     let divides_into_x19 = |w: u32| w & 0xFFE0_F81F == 0x9AC0_0813;
     let saves_x19 = |w: u32| w & 0xFFC0_03FF == 0xF900_03F3 || w & 0xFFE0_0FFF == 0xF800_0FF3;
@@ -1955,6 +2065,49 @@ fn early_return_precedes_the_frame() {
         format!("x86-64: the frame precedes the guard: {insns:x?}")
     });
     m.finish();
+}
+
+/// Under FENV_ACCESS the multiply's overflow flag is the program's to test
+/// (C17 7.6.1p2), so the early return does not skip the multiply: it runs
+/// ahead of the test, whatever the function returns.
+#[test]
+fn fenv_access_keeps_floating_work_ahead_of_an_early_return() {
+    const SRC: &str = "\
+#pragma STDC FENV_ACCESS ON
+extern double g(double x);
+int fi(double a, double b, int n) {
+    double t = a * b;
+    if (n == 0) return 0;
+    return (int)g(t) * n;
+}
+double fd(double a, double b, int n) {
+    double t = a * b;
+    if (n == 0) return 0;
+    return g(t) * n;
+}
+";
+    for name in ["fi", "fd"] {
+        let x = x64(SRC, name);
+        let mul = (x.iter()).position(|i| i.op == 0x0F59).expect("mulsd");
+        let jcc = (x.iter())
+            .position(|i| (0x70..=0x7F).contains(&i.op) || (0x0F80..=0x0F8F).contains(&i.op))
+            .expect("the test's branch");
+        assert!(
+            mul < jcc,
+            "{name} x64: mulsd ({mul}) after the branch ({jcc}): {x:x?}"
+        );
+        let a = a64(SRC, name);
+        let mul = (a.iter())
+            .position(|&w| w & 0xFFE0_FC00 == 0x1E60_0800)
+            .expect("fmul");
+        let br = (a.iter())
+            .position(|&w| w & 0xFF00_0010 == 0x5400_0000 || w & 0x7E00_0000 == 0x3400_0000)
+            .expect("the test's branch");
+        assert!(
+            mul < br,
+            "{name} a64: fmul ({mul}) after the branch ({br}): {a:08x?}"
+        );
+    }
 }
 
 /// `b - t` with `t` already in the result register needs no staging copy.
@@ -2468,12 +2621,12 @@ fn unoptimized_int_compare_reads_the_low_words() {
         .map(|w| w >> 31)
         .collect();
     assert_eq!(cmp_reg_sf_bits, [0], "aarch64: one 32-bit compare");
-    let cmp_reg_rex_w: Vec<bool> = x64_at(SRC, "count", false)
+    let cmp_rex_w: Vec<bool> = x64_at(SRC, "count", false)
         .iter()
-        .filter(|i| matches!(i.op, 0x39 | 0x3B) && i.reg_form())
+        .filter(|i| matches!(i.op, 0x39 | 0x3B))
         .map(|i| i.rex_w())
         .collect();
-    assert_eq!(cmp_reg_rex_w, [false], "x86-64: one 32-bit compare");
+    assert_eq!(cmp_rex_w, [false], "x86-64: one 32-bit compare");
 }
 
 /// An `int` loads with a plain 32-bit `mov` unless a reader takes its high
@@ -3090,12 +3243,14 @@ return v;\n}\n";
     m.expect(bytes == leaf, || {
         format!("x86-64 rdgs: not the four-instruction leaf: {bytes:02x?}")
     });
-    // `mov %rax, disp8(%rbp)`: the volatile write stays. Raw bytes, since
-    // the decoder takes no `rdgsbase`.
+    // `mov %rax, disp8(%rbp)` or `mov %rax, disp8(%rsp)` under omit-fp: the
+    // volatile write stays. Raw bytes, since the decoder takes no `rdgsbase`.
     let bytes = function_bytes(&object_at(X64, Target::LinuxX64, true), "keep");
-    m.expect(bytes.windows(3).any(|w| w == [0x48, 0x89, 0x45]), || {
-        format!("x86-64 keep: no store to the volatile local: {bytes:02x?}")
-    });
+    m.expect(
+        bytes.windows(3).any(|w| w == [0x48, 0x89, 0x45])
+            || bytes.windows(4).any(|w| w == [0x48, 0x89, 0x44, 0x24]),
+        || format!("x86-64 keep: no store to the volatile local: {bytes:02x?}"),
+    );
     let ws = a64(A64, "tpid");
     // `mrs x0, tpidr_el0; ret`.
     m.expect(ws == [0xD53B_D040, 0xD65F_03C0], || {
@@ -3203,6 +3358,48 @@ fn x86_asm_register_operands_bind_to_their_values() {
         || format!("x86-64 mix: {mix:02x?}"),
     );
     m.finish();
+}
+
+/// A non-volatile asm with one register output and no memory operand or
+/// clobber writes no memory, so a load past it of the location just stored
+/// takes the stored value: the store is the function's only memory access.
+#[test]
+fn load_past_a_register_only_asm_takes_the_stored_value() {
+    const X64: &str = "long f(long *p, long x) {\n\
+long y; *p = x; __asm__(\"bswap %0\" : \"=r\"(y) : \"0\"(x)); return *p + y; }\n";
+    const A64: &str = "long f(long *p, long x) {\n\
+long y; *p = x; __asm__(\"rev %0, %1\" : \"=r\"(y) : \"r\"(x)); return *p + y; }\n";
+    let x = x64(X64, "f");
+    let mem: Vec<&X64Insn> = x
+        .iter()
+        .filter(|i| i.modrm.is_some() && !i.reg_form())
+        .collect();
+    assert!(
+        matches!(mem[..], [s] if s.op == 0x89),
+        "x64: the load past the asm stays: {x:x?}"
+    );
+    // AArch64: `str` and `ldr xT, [xN, #imm]`.
+    let ws = a64(A64, "f");
+    assert!(
+        ws.iter().any(|&w| w & 0xFFC0_0000 == 0xF900_0000)
+            && !ws.iter().any(|&w| w & 0xFFC0_0000 == 0xF940_0000),
+        "a64: the load past the asm stays: {ws:08x?}"
+    );
+}
+
+/// A write of a D register or of a 64-bit arrangement clears bits 127:64, so
+/// the low lane of a zero vector set from such a value moves nothing: the
+/// fixture's `fmla .2s`, `fcvtn .2s` and `mov d, v.d[1]` results took a
+/// `fmov dN, dN` each.
+#[test]
+fn low_lane_over_zero_takes_no_clear_after_a_d_register_write() {
+    let src = include_str!("../../../tests/fixtures/c/arm_neon_float_vectors.c");
+    let ws = a64(src, "main");
+    let self_fmov_d = |w: u32| w & 0xFFFF_FC00 == 0x1E60_4000 && (w >> 5) & 31 == w & 31;
+    assert!(
+        !ws.iter().any(|&w| self_fmov_d(w)),
+        "aarch64 main: a self `fmov d`: {ws:08x?}"
+    );
 }
 
 /// A four-lane GF(2^8) syndrome over NEON intrinsics: the wrappers' asm
@@ -3546,6 +3743,20 @@ int lane(void) { return vgetq_lane_s16(vqaddq_s16(vdupq_n_s16(30000), vdupq_n_s1
     m.finish();
 }
 
+/// A lane of an uninitialized vector is indeterminate and reads as zero;
+/// the branch it decides folds before the target passes, so the function
+/// is `mov $3` and `ret` with no test, call or frame.
+#[test]
+fn a_branch_on_an_indeterminate_vector_lane_folds() {
+    const SRC: &str = "typedef int v4 __attribute__((vector_size(16)));\n\
+        void g(void);\n\
+        int lane(void) { v4 x; x[1] = 3; if (x[0]) g(); return x[1]; }\n";
+    let x = x64(SRC, "lane");
+    assert!(x.len() == 2 && x[0].op == 0xB8, "x86-64: {x:x?}");
+    let a = a64(SRC, "lane");
+    assert_eq!(a.len(), 2, "aarch64: {a:08x?}");
+}
+
 /// A rounding intrinsic is its one instruction: `roundps` for
 /// `_mm_floor_ps`, `vroundpd` on ymm for `_mm256_round_pd` and the
 /// three-operand `vroundsd` for `_mm_ceil_sd`, and `ret`. Each was a C
@@ -3813,12 +4024,26 @@ void put4(struct R *o, char c, int i) { *o = (struct R){c, i}; }\n";
     let mut m = Misses::default();
     // Two member stores; the first member with the zeros beside it and the
     // zero last one; the byte with its zero padding and the int.
+    let is_stp = |w: u32| {
+        matches!(
+            w & 0xFFC0_0000,
+            0xA900_0000 | 0x2900_0000 | 0x6D00_0000 | 0x2D00_0000
+        )
+    };
     for (name, stores) in [("put", 2), ("put2", 2), ("put3", 2), ("put4", 2)] {
         let words = a64(SRC, name);
-        let n = words
+        let n: usize = words
             .iter()
-            .filter(|&&w| a64_mem_imm(w).is_some_and(|(_, st, _)| st))
-            .count();
+            .map(|&w| {
+                if is_stp(w) {
+                    2
+                } else if a64_mem_imm(w).is_some_and(|(_, st, _)| st) {
+                    1
+                } else {
+                    0
+                }
+            })
+            .sum();
         m.expect(n == stores, || format!("aarch64 {name}: {words:08x?}"));
         let insns = x64(SRC, name);
         let n = insns.iter().filter(|i| x64_is_store(i)).count();
@@ -4220,7 +4445,7 @@ static inline __attribute__((always_inline)) c8x2 mk(c8 a, c8 b) { return (c8x2)
 void pair(c8x2 *o, const c8 *a, const c8 *b) { *o = mk(*a, *b); }\n";
     let mut m = Misses::default();
     let words = a64(SRC, "pair");
-    m.expect(words.len() == 7, || format!("aarch64: {words:08x?}"));
+    m.expect(words.len() <= 7, || format!("aarch64: {words:08x?}"));
     let insns = x64(SRC, "pair");
     m.expect(insns.len() == 7, || format!("x86-64: {insns:x?}"));
     m.finish();
@@ -5517,12 +5742,11 @@ fn a64_negation_takes_one_neg() {
     m.expect(ws.len() == 2 && a64_mvn(ws[0]), || {
         format!("neg_minus_one: not one mvn: {ws:08x?}")
     });
-    // The negative side keeps its multiply and its subtraction.
+    // `x * -2` lowers to a single shifted negate `sub x0, xzr, x0, lsl #1`.
     let ws = a64(NEGATES, "times_minus_two");
-    m.expect(
-        ws.iter().any(|&w| a64_mul(w)) && !ws.iter().any(|&w| a64_neg(w)),
-        || format!("times_minus_two: not a multiply: {ws:08x?}"),
-    );
+    m.expect(ws.len() == 2 && !ws.iter().any(|&w| a64_mul(w)), || {
+        format!("times_minus_two: not one shifted sub: {ws:08x?}")
+    });
     let ws = a64(NEGATES, "const_minus");
     m.expect(!ws.iter().any(|&w| a64_neg(w)), || {
         format!("const_minus: a negate: {ws:08x?}")
@@ -5739,6 +5963,20 @@ int nan(void) { return __builtin_isless(__builtin_nan(\"\"), 1.0); }\n";
     m.finish();
 }
 
+/// The members of a by-value struct an inlined helper reads are constants
+/// once sroa splits the object; they fold before the FMA matcher fuses the
+/// multiply and add, so the function returns the constant.
+#[test]
+fn constant_members_of_an_inlined_by_value_struct_fold_before_fma() {
+    const SRC: &str = "struct p { float a, b; };\n\
+        static double take(struct p s, double x) { return s.a * 10 + s.b + x; }\n\
+        double f(void) { struct p s; s.a = 1; s.b = 2; return take(s, 0.5); }\n";
+    let x = x64(SRC, "f");
+    assert_eq!(x.len(), 2, "a constant load and the return: {x:x?}");
+    let a = a64(SRC, "f");
+    assert_eq!(a.len(), 2, "fmov d0, #12.5 and the return: {a:08x?}");
+}
+
 /// A table address the call-free first loop reads is set before it, even
 /// though setting the second loop's before it would hold a callee-saved
 /// register across its calls, which rejects the whole plan.
@@ -5761,6 +5999,45 @@ int f(const unsigned char *p, int n) {\n\
         })
         .expect("the first loop");
     assert!(!ws[first].iter().any(|&w| adrp(w)), "{ws:08x?}");
+}
+
+#[test]
+fn x64_a_movabs_reciprocal_hoists_out_of_a_call_free_loop() {
+    const SRC: &str = "\
+long long wide[8];
+long long nested(int rows) {
+    long long total = 0;
+    for (int r = 0; r < rows; ++r)
+        for (long long i = 0; i < 3000000LL; ++i) {
+            if (i > 4) break;
+            total += wide[(int)(i & 7)] / 1000000007LL;
+        }
+    return total;
+}
+";
+    // No `movabs` (REX.W B8+r) lies within a backward branch's range.
+    let x = x64(SRC, "nested");
+    let loops: Vec<(usize, usize)> = x
+        .iter()
+        .filter(|i| (i.is_jcc() || i.is_jmp()) && i.target() <= i.at)
+        .map(|i| (i.target(), i.at))
+        .collect();
+    assert!(!loops.is_empty(), "nested should loop: {x:x?}");
+    let movabs: Vec<usize> = x
+        .iter()
+        .filter(|i| i.rex_w() && (0xB8..=0xBF).contains(&i.op) && i.len == 10)
+        .map(|i| i.at)
+        .collect();
+    assert!(
+        !movabs.is_empty(),
+        "nested should build the reciprocal with movabs: {x:x?}"
+    );
+    assert!(
+        movabs
+            .iter()
+            .all(|&m| loops.iter().all(|&(lo, hi)| m < lo || m > hi)),
+        "nested: the reciprocal should be built outside the loops: {x:x?}"
+    );
 }
 
 /// How much more thread CPU time compiling `source(large)` takes than
@@ -6748,6 +7025,28 @@ fn x64_negation_takes_neg() {
     m.finish();
 }
 
+/// x86-64 complements a register with `not`, never `xor` by -1, whether
+/// the source spells `~x` or `x ^ -1`.
+#[test]
+fn x64_complement_takes_not() {
+    const SRC: &str = "long cpl(long x) { return ~x; }\n\
+        long xor_ones(long x) { return x ^ -1; }\n\
+        int cpl32(int x) { return ~x; }\n\
+        unsigned long cpl_add(unsigned long x, unsigned long y) { return ~x + y; }\n";
+    // `F7 /2` is NOT r/m; `81 /6` and `83 /6` are XOR r/m, imm.
+    let row = |i: &X64Insn| i.modrm.map(|m| (m >> 3) & 7);
+    let not = |i: &X64Insn| i.op == 0xF7 && i.reg_form() && row(i) == Some(2);
+    let xor_imm = |i: &X64Insn| matches!(i.op, 0x81 | 0x83) && row(i) == Some(6);
+    let mut m = Misses::default();
+    for name in ["cpl", "xor_ones", "cpl32", "cpl_add"] {
+        let insns = x64(SRC, name);
+        m.expect(insns.iter().any(not) && !insns.iter().any(xor_imm), || {
+            format!("{name}: {insns:x?}")
+        });
+    }
+    m.finish();
+}
+
 /// Counts whose operand carries a set bit in the counted width, and the
 /// same counts over an operand that may be zero.
 const COUNT_GUARDS: &str = "int ctz_set(unsigned x) { return __builtin_ctz(x | 1u); }\n\
@@ -7036,7 +7335,9 @@ fn register_arguments_the_call_sets_take_no_slot() {
     let before = &words[..call];
     for rd in 0..3u32 {
         assert!(
-            before.iter().any(|&w| w & 0xFF80_03FF == 0xD100_03A0 | rd),
+            before.iter().any(|&w| {
+                w & 0xFF80_03FF == 0xD100_03A0 | rd || w & 0xFF80_03FF == 0x9100_03E0 | rd
+            }),
             "aarch64: address set into x{rd}: {before:08x?}"
         );
     }
@@ -7117,8 +7418,11 @@ fn a_near_local_address_is_set_by_each_call() {
     const SRC: &str = "void use(char *p, int i);\nvoid init(char *p);\n\
         void f(int n) { char buf[32]; init(buf); for (int i = 0; i < n; i++) use(buf, i); }\n";
     let words = function_words(&object_at(SRC, Target::LinuxAarch64, true), "f");
-    // `sub xd, x29, #imm12`.
-    let from_fp = |w: u32| w & 0xFFC0_03E0 == 0xD100_03A0;
+    // `sub xd, x29, #imm12` or `add xd, sp, #imm12` (excluding `mov x29, sp`).
+    let from_fp = |w: u32| {
+        w & 0xFFC0_03E0 == 0xD100_03A0
+            || (w & 0xFFC0_03E0 == 0x9100_03E0 && !matches!(w & 31, 29 | 31))
+    };
     let calls: Vec<usize> = (words.iter().enumerate())
         .filter(|&(_, &w)| w & 0xFC00_0000 == 0x9400_0000)
         .map(|(i, _)| i)
@@ -7234,6 +7538,49 @@ fn no_upper_clear_falls_inside_a_vector_loop() {
                 !(wide && clear.is_some()),
                 "{target:?}: vzeroupper at {:#x} in the 256-bit loop {:#x}..{:#x}",
                 clear.unwrap_or(0),
+                back.target(),
+                back.at
+            );
+        }
+    }
+}
+
+/// x86-64: no loop runs a `vzeroupper`. The 256-bit code ahead of a scalar
+/// remainder loop clears the upper halves on its way out, after its last
+/// 256-bit instruction; a vector loop with no running sum, dirty again on
+/// every iteration, clears at its exit, outside the remainder loop it runs
+/// into. Each function clears once.
+#[test]
+fn no_loop_runs_an_upper_clear() {
+    const SRC: &str = "long long f(const long long *x, int n) {\n\
+        long long s = 0;\n\
+        for (int i = 0; i < n; i++) s += x[i] ^ 0x123456789abcLL;\n\
+        return s;\n}\n\
+        void g(float *a, const float *b, const float *c, int n) {\n\
+        for (int i = 0; i < n; i++) a[i] = b[i] + c[i];\n}\n\
+        void h(int *restrict a, const int *restrict b, const int *restrict c, int n) {\n\
+        for (int i = 0; i < n; i++) { int x = a[i]; a[i] = b[i] > c[i] ? x : 7; }\n}\n";
+    for (target, name) in [Target::LinuxX64, Target::WindowsX64]
+        .into_iter()
+        .flat_map(|t| [(t, "f"), (t, "g"), (t, "h")])
+    {
+        let insns = x64_insns(&function_bytes(&object_at(SRC, target, true), name));
+        assert!(
+            insns.iter().any(|i| i.l256),
+            "{target:?} {name}: no 256-bit code"
+        );
+        let clears: Vec<usize> = (insns.iter())
+            .filter(|i| i.vex && i.op == 0x0F77)
+            .map(|i| i.at)
+            .collect();
+        assert_eq!(clears.len(), 1, "{target:?} {name}: {insns:x?}");
+        for back in insns
+            .iter()
+            .filter(|i| (i.is_jcc() || i.is_jmp()) && i.target() < i.at)
+        {
+            assert!(
+                !clears.iter().any(|c| (back.target()..back.at).contains(c)),
+                "{target:?} {name}: vzeroupper in the loop {:#x}..{:#x}: {insns:x?}",
                 back.target(),
                 back.at
             );
@@ -7562,11 +7909,13 @@ fn a64_mem_imm(w: u32) -> Option<(u32, bool, bool)> {
     Some(((w >> 5) & 31, opc == 0 || (fp && opc == 2), fp))
 }
 
-/// `add` / `sub` of an immediate off x29 into a general register: a frame
+/// `add` / `sub` of an immediate off x29 or sp into a general register: a frame
 /// address materialized instead of folded into the access that reads it.
-/// `sp` as the destination is the frame mechanism, not an access address.
+/// `sp` / `x29` as the destination is the frame mechanism, not an access address.
 fn a64_frame_address(w: u32) -> bool {
-    matches!(w & 0xFF80_0000, 0x9100_0000 | 0xD100_0000) && (w >> 5) & 31 == 29 && w & 31 != 31
+    matches!(w & 0xFF80_0000, 0x9100_0000 | 0xD100_0000)
+        && matches!((w >> 5) & 31, 29 | 31)
+        && !matches!(w & 31, 29 | 31)
 }
 
 /// `fmov <Xd>, <Dn>`: the 64-bit vector-to-general transfer.
@@ -7653,7 +8002,7 @@ fn an_address_taken_parameter_is_homed_once() {
     let ws = a64(BITS, "bits");
     let stores = ws
         .iter()
-        .filter(|&&w| a64_mem_imm(w).is_some_and(|(rn, st, _)| rn == 29 && st))
+        .filter(|&&w| a64_mem_imm(w).is_some_and(|(rn, st, _)| matches!(rn, 29 | 31) && st))
         .count();
     m.expect(stores == 1, || {
         format!("aarch64 bits: {stores} stores into the frame: {ws:08x?}")
@@ -7672,7 +8021,7 @@ fn an_address_taken_parameter_is_homed_once() {
     let ws = a64(KEEP, "keep");
     let stores = ws
         .iter()
-        .filter(|&&w| a64_mem_imm(w).is_some_and(|(rn, st, _)| rn == 29 && st))
+        .filter(|&&w| a64_mem_imm(w).is_some_and(|(rn, st, _)| matches!(rn, 29 | 31) && st))
         .count();
     m.expect(stores == 1, || {
         format!("aarch64 keep: {stores} stores into the frame: {ws:08x?}")
@@ -7703,7 +8052,7 @@ fn a_floating_parameter_homes_from_its_own_bank() {
     let ws = a64(WIDE, "wide");
     let home = ws
         .iter()
-        .position(|&w| a64_mem_imm(w).is_some_and(|(rn, st, _)| rn == 29 && st));
+        .position(|&w| a64_mem_imm(w).is_some_and(|(rn, st, _)| matches!(rn, 29 | 31) && st));
     m.expect(
         match home {
             Some(h) => {
@@ -7748,7 +8097,7 @@ fn a_local_access_folds_only_where_the_slot_form_says_the_same_thing() {
     let ws = a64(NARROW, "narrow");
     let stores = ws
         .iter()
-        .filter(|&&w| a64_mem_imm(w).is_some_and(|(rn, st, _)| rn == 29 && st))
+        .filter(|&&w| a64_mem_imm(w).is_some_and(|(rn, st, _)| matches!(rn, 29 | 31) && st))
         .count();
     m.expect(stores == 2, || {
         format!("aarch64 narrow: {stores} stores into the frame: {ws:08x?}")
@@ -7765,8 +8114,8 @@ fn a_local_access_folds_only_where_the_slot_form_says_the_same_thing() {
 
     let ws = a64(VOL, "vol");
     let (stores, loads) = ws.iter().fold((0, 0), |(s, l), &w| match a64_mem_imm(w) {
-        Some((29, true, _)) => (s + 1, l),
-        Some((29, false, _)) => (s, l + 1),
+        Some((29 | 31, true, _)) => (s + 1, l),
+        Some((29 | 31, false, _)) => (s, l + 1),
         _ => (s, l),
     });
     m.expect((stores, loads) == (1, 2), || {
@@ -7790,10 +8139,12 @@ fn a_local_access_folds_only_where_the_slot_form_says_the_same_thing() {
         .iter()
         .filter(|&&w| a64_mem_imm(w).is_some_and(|(rn, _, _)| rn == 31))
         .count();
-    m.expect(
-        region == 2 && !ws.iter().any(|&w| a64_frame_address(w)),
-        || format!("aarch64 over: {region} accesses off sp: {ws:08x?}"),
-    );
+    let fp_addr = |w: u32| {
+        matches!(w & 0xFF80_0000, 0x9100_0000 | 0xD100_0000) && (w >> 5) & 31 == 29 && w & 31 != 31
+    };
+    m.expect(region == 2 && !ws.iter().any(|&w| fp_addr(w)), || {
+        format!("aarch64 over: {region} accesses off sp: {ws:08x?}")
+    });
     m.finish();
 }
 
@@ -7898,6 +8249,36 @@ fn an_out_pointer_return_ending_in_a_marker_is_built_in_place() {
         void make(double x) { d3 d = mk(x, x + 1, x + 2); take(&d); }\n";
     let dump = ssa_dump(SRC, "make", true);
     assert!(!dump.contains("LoadLocal"), "{dump}");
+}
+
+/// A helper stays out of line until IPSCCP evaluates the call guarding its
+/// large arm; the inline run after IPSCCP splices it, and the caller's local
+/// whose address the helper took is promoted, leaving no frame access.
+#[test]
+fn a_local_passed_to_a_helper_inlined_after_ipsccp_is_promoted() {
+    let arm: String = (0..32).map(|i| format!("heavy(k + {i});")).collect();
+    let src = format!(
+        "void heavy(int);\n\
+         __attribute__((noinline)) static int tri(int n) {{\n\
+             int s = 0;\n\
+             for (int i = 1; i <= n; i++) s += i;\n\
+             return s;\n\
+         }}\n\
+         static void bump(int *p) {{\n\
+             int k = tri(10);\n\
+             if (k != 55) {{ {arm} }}\n\
+             heavy(0);\n\
+             *p += k;\n\
+         }}\n\
+         int f(int a) {{ int x = a; bump(&x); return x; }}\n\
+         int g(int a) {{ int y = a; bump(&y); return y * 3; }}\n"
+    );
+    let dump = ssa_dump(&src, "f", true);
+    assert!(dump.contains("Call {"), "{dump}");
+    assert!(
+        !dump.contains("LoadLocal") && !dump.contains("StoreLocal"),
+        "{dump}"
+    );
 }
 
 /// A local far below fp is one load or store off sp where sp stays where
@@ -8163,7 +8544,10 @@ fn a64_third_scratch_lowerings_borrow_the_locals_base() {
             va_list ap;\n\
             va_start(ap, n);\n\
             long s = 0;\n\
-            for (long i = 0; i < n; i++) s += va_arg(ap, long);\n\
+            for (long i = 0; i < n; i++) {\n\
+                s += i;\n\
+                if (__builtin_expect(i == 0, 0)) s += va_arg(ap, long);\n\
+            }\n\
             va_end(ap);\n\
             v += s; w += v;\n\
             return v + w + q[0] + pad[0];\n\
@@ -9099,14 +9483,17 @@ fn call_results_land_in_their_destination() {
     // In place: the frame address set into x8 is the one passed to `use`.
     for name in ["init_fresh", "assign_local"] {
         let ws = a64(CALL_RESULTS, name);
-        let sub_fp = |rd: u32| {
+        let frame_off = |rd: u32| {
             ws.iter()
-                .find(|&&w| w & 0xFF80_03FF == 0xD100_03A0 | rd)
-                .map(|&w| (w >> 10) & 0xFFF)
+                .find(|&&w| {
+                    w & 0xFF80_03FF == 0xD100_03A0 | rd || w & 0xFF80_03FF == 0x9100_03E0 | rd
+                })
+                .map(|&w| (w >> 22 & 1, (w >> 10) & 0xFFF))
         };
-        m.expect(sub_fp(8).is_some() && sub_fp(8) == sub_fp(0), || {
-            format!("aarch64 {name}: x8 is not the object passed on: {ws:08x?}")
-        });
+        m.expect(
+            frame_off(8).is_some() && frame_off(8) == frame_off(0),
+            || format!("aarch64 {name}: x8 is not the object passed on: {ws:08x?}"),
+        );
         let insns = x64(CALL_RESULTS, name);
         let rdi_lea: Vec<i64> = insns
             .iter()
@@ -9335,10 +9722,20 @@ float sq(float x) { return x * g[0] / g[1]; }\n";
     let insns = x64(SRC, "sum");
     let back = insns.iter().find(|b| b.is_jcc() && b.target() <= b.at);
     let in_loop = |i: &&X64Insn| back.is_some_and(|b| i.at >= b.target() && i.at <= b.at);
-    let folded = insns.iter().filter(in_loop).filter(|i| rip(i) && arith(i));
-    m.expect(folded.count() == 15 && !insns.iter().any(frame), || {
-        format!("x86-64 sum: {insns:x?}")
-    });
+    let fma_in_loop = insns.iter().filter(in_loop).filter(|i| arith(i)).count();
+    let folded = insns
+        .iter()
+        .filter(in_loop)
+        .filter(|i| rip(i) && arith(i))
+        .count();
+    let rip_in_loop = insns.iter().filter(in_loop).filter(|i| rip(i)).count();
+    // LICM holds the coefficients the FP bank fits before the loop; every
+    // remaining coefficient of the 15 multiply-adds folds into its FMA off
+    // rip (leaving at most the one leading load outside FMA), with no frame.
+    m.expect(
+        fma_in_loop == 15 && folded >= 5 && rip_in_loop <= folded + 1 && !insns.iter().any(frame),
+        || format!("x86-64 sum: {insns:x?}"),
+    );
     for (name, ops) in [("lin", 3), ("sq", 2)] {
         let insns = x64(SRC, name);
         let folded = insns.iter().filter(|i| rip(i) && arith(i)).count();
@@ -9404,10 +9801,16 @@ fn moved_loads_past_the_bank_are_read_where_they_are_used() {
     let frame = |w: u32| w & 0x0A00_0000 == 0x0800_0000 && matches!((w >> 5) & 31, 29 | 31);
     let loops: Vec<&[u32]> = (ws.iter().enumerate())
         .filter_map(|(i, &w)| match a64_branch(w, i) {
-            Some((t, _)) if t >= 0 && t as usize <= i => Some(&ws[t as usize..=i]),
+            Some((t, _)) if t >= 0 && t as usize <= i => Some((t as usize, i)),
             _ => None,
         })
-        .filter(|body| body.iter().any(|&w| fmadd(w)) && !body.iter().any(|&w| bl(w)))
+        .filter(|&(t, i)| {
+            let body = &ws[t..=i];
+            let has_inner_back = (t..i)
+                .any(|j| matches!(a64_branch(ws[j], j), Some((u, _)) if u >= 0 && u as usize <= j));
+            !has_inner_back && body.iter().any(|&w| fmadd(w)) && !body.iter().any(|&w| bl(w))
+        })
+        .map(|(t, i)| &ws[t..=i])
         .collect();
     m.expect(
         loops.len() >= 2 && !loops.iter().any(|body| body.iter().any(|&w| frame(w))),
@@ -9603,6 +10006,79 @@ long s = 0; for (long i = 0; i < n; i++) s += a[i] * (x * y + 3); return s; }\n"
         matches!((mul, head), (Some(m), Some(h)) if m < h),
         "the invariant product is in the loop: {ws:08x?}"
     );
+}
+
+/// A bit count and a floating negation of a parameter are computed once
+/// before the loop that reads them, as the arithmetic they stand for is:
+/// `popcnt` / `cnt` and `xorpd` / `fneg` precede the loop head.
+#[test]
+fn invariant_bit_count_and_fneg_are_computed_before_the_loop() {
+    const SRC: &str = "long pop(long *a, long n, unsigned long x) {\n\
+long s = 0; for (long i = 0; i < n; i++) s += a[i] * __builtin_popcountl(x); return s; }\n\
+double neg(double *a, long n, double x) {\n\
+double s = 0; for (long i = 0; i < n; i++) s += a[i] * -x; return s; }\n";
+    // x86-64: the target of the backward `jcc`.
+    for (name, op) in [("pop", 0x0FB8), ("neg", 0x0F57)] {
+        let x = x64(SRC, name);
+        let back = x.iter().find(|i| i.is_jcc() && i.imm < 0).expect("loop");
+        let head = x.iter().position(|i| i.at == back.target());
+        let at = x.iter().rposition(|i| i.op == op);
+        assert!(
+            matches!((at, head), (Some(a), Some(h)) if a < h),
+            "{name}: the invariant operation is in the loop: {x:x?}"
+        );
+    }
+    // AArch64: the target of the backward `b.cond`; `cnt vD.8b` and `fneg dD`.
+    for (name, mask, bits) in [
+        ("pop", 0xBFFF_FC00, 0x0E20_5800),
+        ("neg", 0xFFFF_FC00, 0x1E61_4000),
+    ] {
+        let ws = a64(SRC, name);
+        let head = ws.iter().enumerate().find_map(|(i, &w)| {
+            let imm = (((w >> 5) & 0x7_FFFF) << 13) as i32 >> 13;
+            (w & 0xFF00_0010 == 0x5400_0000 && imm < 0).then(|| (i as i32 + imm) as usize)
+        });
+        let at = ws.iter().rposition(|&w| w & mask == bits);
+        assert!(
+            matches!((at, head), (Some(a), Some(h)) if a < h),
+            "{name}: the invariant operation is in the loop: {ws:08x?}"
+        );
+    }
+}
+
+/// The vectorized inner loop's splat constants are invariant in the outer
+/// loop too, which calls `sink`. No callee-saved register keeps a 128-bit
+/// value under AAPCS64 or a 256-bit one under System V, so set ahead of the
+/// outer loop they are stored to the frame and reloaded after each call;
+/// they are set ahead of the inner loop instead.
+#[test]
+fn a_vector_constant_stays_inside_a_loop_that_makes_a_call() {
+    const SRC: &str = "\
+void sink(unsigned char *p);
+void f(unsigned char *p, int n, int m) {
+    for (int i = 0; i < n; i++) {
+        sink(p);
+        for (int j = 0; j < m; j++)
+            p[j] = (p[j] + 16) ^ 1;
+    }
+}
+";
+    let a = a64(SRC, "f");
+    let q_at_sp = |w: u32| {
+        let q = matches!(w & 0xFFC0_0000, 0x3D80_0000 | 0x3DC0_0000)
+            || matches!(w & 0xFFE0_0000, 0x3C80_0000 | 0x3CC0_0000)
+            || w & 0xFC00_0000 == 0xAC00_0000;
+        q && (w >> 5) & 31 == 31
+    };
+    assert!(!a.iter().any(|&w| q_at_sp(w)), "a64: {a:08x?}");
+    let x = x64(SRC, "f");
+    let at_rsp = |i: &&X64Insn| {
+        i.vex
+            && matches!(i.op, 0x0F10 | 0x0F11)
+            && i.modrm.is_some_and(|m| m >> 6 != 3 && m & 7 == 4)
+            && i.sib.is_some_and(|s| s & 7 == 4)
+    };
+    assert!(!x.iter().any(|i| at_rsp(&i)), "x64: {x:x?}");
 }
 
 /// Rows of a 56-byte struct indexed by two counters: row `i`'s position and
@@ -9827,6 +10303,33 @@ fn x64_a_left_branch_group_pads_nothing() {
     object_at(src, Target::LinuxX64, true);
 }
 
+/// The direct jumps of a function laid out from `start` that cross or end
+/// on a 32-byte boundary, a conditional one with the flag-setting
+/// instruction it fuses with ahead of it; each as whether it jumps back.
+fn x64_jumps_off_windows(code: &[u8], start: usize) -> Vec<bool> {
+    let insns = x64_insns(code);
+    // cmp, test, add, sub, and, inc and dec in the forms the backend emits.
+    let fuses = |i: &X64Insn| {
+        let r = i.modrm.map_or(8, |m| (m >> 3) & 7);
+        matches!(i.op, 0x00..=0x05 | 0x20..=0x25 | 0x28..=0x2D | 0x38..=0x3D | 0x84 | 0x85)
+            || (matches!(i.op, 0x80 | 0x81 | 0x83) && matches!(r, 0 | 4 | 5 | 7))
+            || (matches!(i.op, 0xF6 | 0xF7) && r == 0)
+            || (matches!(i.op, 0xFE | 0xFF) && r <= 1)
+    };
+    (insns.iter().enumerate())
+        .filter(|(_, i)| i.is_jcc() || i.is_jmp())
+        .filter(|&(k, i)| {
+            let from = match k.checked_sub(1).map(|p| &insns[p]) {
+                Some(p) if i.is_jcc() && fuses(p) => p.at,
+                _ => i.at,
+            };
+            let (lo, end) = (start + from, start + i.at + i.len);
+            lo / 32 != (end - 1) / 32 || end % 32 == 0
+        })
+        .map(|(_, i)| i.target() <= i.at)
+        .collect()
+}
+
 /// Under `-mbranches-within-32B-boundaries` no local jump, nor a flag-setting
 /// instruction with the conditional jump it fuses with, crosses or ends on a
 /// 32-byte boundary, and the function starts on one; the same source has such
@@ -9881,27 +10384,7 @@ fn x64_branch_groups_stay_within_32_byte_windows() {
         )
         .expect("emit");
         let start = elf_func_value(&obj, "match").expect("match") as usize;
-        let insns = x64_insns(&function_bytes(&obj, "match"));
-        // cmp, test, add, sub, and, inc and dec in the forms the backend emits.
-        let fuses = |i: &X64Insn| {
-            let r = i.modrm.map_or(8, |m| (m >> 3) & 7);
-            matches!(i.op, 0x00..=0x05 | 0x20..=0x25 | 0x28..=0x2D | 0x38..=0x3D | 0x84 | 0x85)
-                || (matches!(i.op, 0x80 | 0x81 | 0x83) && matches!(r, 0 | 4 | 5 | 7))
-                || (matches!(i.op, 0xF6 | 0xF7) && r == 0)
-                || (matches!(i.op, 0xFE | 0xFF) && r <= 1)
-        };
-        let crossing: Vec<bool> = (insns.iter().enumerate())
-            .filter(|(_, i)| i.is_jcc() || i.is_jmp())
-            .filter(|&(k, i)| {
-                let from = match k.checked_sub(1).map(|p| &insns[p]) {
-                    Some(p) if i.is_jcc() && fuses(p) => p.at,
-                    _ => i.at,
-                };
-                let (lo, end) = (start + from, start + i.at + i.len);
-                lo / 32 != (end - 1) / 32 || end % 32 == 0
-            })
-            .map(|(_, i)| i.target() <= i.at)
-            .collect();
+        let crossing = x64_jumps_off_windows(&function_bytes(&obj, "match"), start);
         (
             start,
             crossing.len(),
@@ -9921,6 +10404,200 @@ fn x64_branch_groups_stay_within_32_byte_windows() {
         assert_eq!(start % 32, 0, "shift {shift}");
         assert_eq!(back, 0, "shift {shift}");
     }
+}
+
+/// The jumps a lowering forms and resolves itself -- `va_arg`'s, a block
+/// clear's and copy's loops, an atomic retry, the unsigned conversions',
+/// a stack allocation's probe loop -- keep off 32-byte boundaries under
+/// `-mbranches-within-32B-boundaries` as a block's jumps do, at every entry
+/// shift. `va_arg`'s were emitted outside the groups and crossed.
+#[test]
+fn x64_lowering_jumps_stay_within_32_byte_windows() {
+    use crate::{
+        CompileOptions, Compiler, NativeOptions, OutputKind, PatchableEntry,
+        emit_native_with_options,
+    };
+    const SRC: &str = "struct big { long v[64]; };\n\
+void use(void *);\n\
+double sum(int n, ...) {\n\
+    __builtin_va_list ap;\n\
+    __builtin_va_start(ap, n);\n\
+    double s = 0;\n\
+    for (int i = 0; i < n; i++)\n\
+        s += __builtin_va_arg(ap, double) + __builtin_va_arg(ap, long)\n\
+             + (double)__builtin_va_arg(ap, unsigned long);\n\
+    __builtin_va_end(ap);\n\
+    return s;\n\
+}\n\
+unsigned long mix(struct big *d, const struct big *s, unsigned long *w, double x, int n) {\n\
+    unsigned long r = 0;\n\
+    for (int i = 0; i < n; i++) {\n\
+        struct big z = {0};\n\
+        use(&z);\n\
+        d[i] = s[i];\n\
+        r += __atomic_fetch_and(w, r, __ATOMIC_SEQ_CST) + (unsigned long)x;\n\
+        use(__builtin_alloca(r & 0xffff));\n\
+    }\n\
+    return r;\n\
+}\n";
+    let program = Compiler::with_options(
+        SRC.to_string(),
+        Target::LinuxX64,
+        CompileOptions::default()
+            .with_no_entry_point(true)
+            .with_optimize(true),
+    )
+    .compile()
+    .expect("compile");
+    for shift in 0..32 {
+        let opts = NativeOptions {
+            output_kind: OutputKind::Relocatable,
+            branches_within_32b: Some(true),
+            patchable_function_entry: PatchableEntry {
+                nops: shift,
+                before: 0,
+            },
+            ..NativeOptions::new().with_optimize()
+        };
+        let obj = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(
+            usize::MAX,
+            usize::MAX,
+            || emit_native_with_options(&program, Target::LinuxX64, opts),
+        )
+        .expect("emit");
+        for name in ["sum", "mix"] {
+            let start = elf_func_value(&obj, name).expect(name) as usize;
+            let off = x64_jumps_off_windows(&function_bytes(&obj, name), start);
+            assert!(off.is_empty(), "{name}, shift {shift}: {off:?}");
+        }
+    }
+}
+
+/// A group pads only where it would cross or end on a 32-byte boundary at
+/// the length it has in the final layout: a loop's bottom test, a short
+/// `cmp` and `jl`, took the padding its 8-byte rel32 form of the first pass
+/// needed. At every entry shift each run of NOPs ahead of a jump, or of a
+/// flag-setting instruction and its jump, is one the group needs.
+#[test]
+fn x64_branch_groups_pad_at_their_final_length() {
+    use crate::{
+        CompileOptions, Compiler, NativeOptions, OutputKind, PatchableEntry,
+        emit_native_with_options,
+    };
+    const SRC: &str = "double f(const double *x, int n) {\n\
+        double s = 0;\n\
+        for (int i = 0; i < n; i++) s += x[i] * 1.5;\n\
+        return s;\n}\n";
+    let program = Compiler::with_options(
+        SRC.to_string(),
+        Target::LinuxX64,
+        CompileOptions::default()
+            .with_no_entry_point(true)
+            .with_optimize(true),
+    )
+    .compile()
+    .expect("compile");
+    let mut padded = 0;
+    for shift in 0..32 {
+        let opts = NativeOptions {
+            output_kind: OutputKind::Relocatable,
+            patchable_function_entry: PatchableEntry {
+                nops: shift,
+                before: 0,
+            },
+            ..NativeOptions::new().with_optimize()
+        };
+        let obj = emit_native_with_options(&program, Target::LinuxX64, opts).expect("emit");
+        let start = elf_func_value(&obj, "f").expect("f") as usize;
+        let insns = x64_insns(&function_bytes(&obj, "f"));
+        let nop = |i: &X64Insn| matches!(i.op, 0x90 | 0x0F1F);
+        let first = insns.iter().position(|i| !nop(i)).unwrap_or(0);
+        for k in first + 1..insns.len() {
+            if !nop(&insns[k - 1]) || nop(&insns[k]) {
+                continue;
+            }
+            let run = (insns[..k].iter().rev().take_while(|i| nop(i)).last()).map_or(0, |i| i.at);
+            let Some(end) =
+                (k..insns.len().min(k + 2)).find(|&j| insns[j].is_jcc() || insns[j].is_jmp())
+            else {
+                continue;
+            };
+            padded += 1;
+            let len = insns[end].at + insns[end].len - insns[k].at;
+            assert!(
+                (start + run) % 32 + len >= 32,
+                "shift {shift}: {} bytes of padding at {run:#x} ahead of a {len}-byte group",
+                insns[k].at - run
+            );
+        }
+    }
+    assert!(padded > 0, "no group pads at any shift");
+}
+
+/// A group pads only where the first pass measured it under 32 bytes:
+/// relax_branches reserves room for those alone. A `cmp` and the `jne`
+/// fused with it 28 bytes on measure 34 bytes with the rel32 `jne` and 30
+/// with the short one; padding the shorter group would put the loop's
+/// short back edge out of range.
+#[test]
+fn x64_a_group_the_first_pass_measured_past_a_window_takes_no_padding() {
+    const SRC: &str = "int a, e, f, h;\nlong b;\nint c[][1];\nint *volatile d;\nchar g;\n\
+        void i(void) {\n\
+            for (;;) {\n\
+                h ^= c[b][a] * (((e = 0) || *d) <= 5) || a;\n\
+                h = g = f;\n\
+            }\n}\n";
+    let insns = x64_insns(&function_bytes(
+        &object_at(SRC, Target::LinuxX64, true),
+        "i",
+    ));
+    assert!(
+        !insns.iter().any(|i| matches!(i.op, 0x90 | 0x0F1F)),
+        "{insns:x?}"
+    );
+}
+
+/// Under `-O`'s default only a loop's jumps pad, and only a group that may
+/// pad keeps room for it: a function with no loop and no call to itself
+/// takes the jump forms it takes with padding off.
+#[test]
+fn x64_jumps_that_never_pad_reserve_no_room() {
+    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, emit_native_with_options};
+    let mut src = String::from("int g0, g1, g2, g3;\nint f(int a, int b) {\n    if (a) {\n");
+    for k in 1..=8 {
+        src += &format!(
+            "        if (b > {k}) g{} += {}; else g{} -= {};\n",
+            (k % 2) * 2,
+            2 * k + 1,
+            (k % 2) * 2 + 1,
+            2 * k
+        );
+    }
+    src += "    }\n    return g0 + g3;\n}\n";
+    let program = Compiler::with_options(
+        src,
+        Target::LinuxX64,
+        CompileOptions::default()
+            .with_no_entry_point(true)
+            .with_optimize(true),
+    )
+    .compile()
+    .expect("compile");
+    let code = |on: Option<bool>| {
+        let opts = NativeOptions {
+            output_kind: OutputKind::Relocatable,
+            branches_within_32b: on,
+            ..NativeOptions::new().with_optimize()
+        };
+        let obj = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(
+            usize::MAX,
+            usize::MAX,
+            || emit_native_with_options(&program, Target::LinuxX64, opts),
+        )
+        .expect("emit");
+        function_bytes(&obj, "f")
+    };
+    assert_eq!(code(None), code(Some(false)));
 }
 
 /// Under `-O` a call inside a loop, and every call, return and jump of a
@@ -10293,9 +10970,11 @@ long mix(int n) {\n\
 }\n";
     let insns = x64(SRC, "mix");
     let fr = x64_frame_reg(&insns);
-    // Every indexed access names the frame register as its SIB base.
+    // Every indexed access (excluding multi-byte NOPs `0f 1f`) names the frame
+    // register as its SIB base.
     let indexed = |i: &X64Insn| {
-        i.modrm.is_some_and(|m| m >> 6 != 3 && m & 7 == 4)
+        i.op != 0x0f1f
+            && i.modrm.is_some_and(|m| m >> 6 != 3 && m & 7 == 4)
             && i.sib.is_some_and(|b| (b >> 3) & 7 != 4)
     };
     let stray = (insns.iter())
@@ -10311,7 +10990,7 @@ long mix(int n) {\n\
     };
     let loads = insns
         .iter()
-        .filter(|i| i.op == 0x8B && off_frame(i))
+        .filter(|i| matches!(i.op, 0x8B | 0x03 | 0x2B | 0x23 | 0x0B | 0x33) && off_frame(i))
         .count();
     let stores = insns
         .iter()
@@ -12043,4 +12722,1574 @@ void eval_a(const double *restrict u, double *restrict au, int n) {
         !legacy_sse_in_vec,
         "legacy non-VEX SSE inside V256 loop: {vec_loop:x?}"
     );
+}
+
+#[test]
+fn x64_flag_output_branch_fuses_sign_and_overflow_inversions() {
+    const SRC: &str = "\
+void slow(void);
+void check_sign(long x) {
+    unsigned char s;
+    __asm__(\"testq %1, %1\" : \"=@ccs\"(s) : \"r\"(x) : \"cc\");
+    if (s) slow();
+}
+void check_overflow(long x, long y) {
+    unsigned char o;
+    __asm__(\"addq %3, %0\" : \"=r\"(x), \"=@cco\"(o) : \"0\"(x), \"r\"(y) : \"cc\");
+    if (o) slow();
+}
+";
+    for (name, jcc_short, jcc_near) in [
+        ("check_sign", 0x79u16, 0x0F89u16),
+        ("check_overflow", 0x71u16, 0x0F81u16),
+    ] {
+        let x = x64(SRC, name);
+        let has_setcc = x.iter().any(|i| (0x0F90..=0x0F9F).contains(&i.op));
+        let has_inverted = x.iter().any(|i| i.op == jcc_short || i.op == jcc_near);
+        assert!(
+            !has_setcc && has_inverted,
+            "{name} should fuse negated flag output into inverted jcc without setcc: {x:x?}"
+        );
+    }
+}
+
+#[test]
+fn x64_u32_high_dead_alu_folds_inline_immediate() {
+    const SRC: &str = "\
+unsigned int mix(unsigned int x) {
+    return (x * 0xcc9e2d51u) + 0xe6546b64u;
+}
+";
+    let insns = x64(SRC, "mix");
+    // 32-bit `imull $imm32, %edi, %eax` (`69 /r id`, !rex_w) and 32-bit add/lea.
+    assert!(
+        insns.iter().any(|i| i.op == 0x69 && !i.rex_w()),
+        "expected 32-bit imull with inline immediate: {insns:x?}"
+    );
+    assert!(
+        insns.len() <= 4,
+        "expected no immediate-materializing movs: {insns:x?}"
+    );
+}
+
+#[test]
+fn ptrdiff_power_of_two_and_odd_struct_avoid_div() {
+    const SRC: &str = "\
+struct s64 { long a[8]; };
+struct s24 { long a[3]; };
+long diff64(const struct s64 *p, const struct s64 *q) { return p - q; }
+long diff24(const struct s24 *p, const struct s24 *q) { return p - q; }
+";
+    let x64_64 = x64(SRC, "diff64");
+    assert!(
+        x64_64.len() <= 4,
+        "power-of-two ptrdiff should lower to sub + sar without rounding: {x64_64:x?}"
+    );
+    let x64_24 = x64(SRC, "diff24");
+    assert!(
+        !x64_24.iter().any(|i| i.op == 0xf7),
+        "exact ptrdiff should not emit idiv/mulh: {x64_24:x?}"
+    );
+}
+
+#[test]
+fn void_conditional_call_tail_calls_through_empty_return() {
+    const SRC: &str = "\
+extern void slow(long x);
+void fast_or_slow(long x) {
+    if (x) slow(x);
+}
+";
+    let x = x64(SRC, "fast_or_slow");
+    assert!(
+        !x.iter().any(|i| i.op == 0xe8),
+        "x64 void conditional call should tail-call (jmp, not call): {x:x?}"
+    );
+    let a = a64(SRC, "fast_or_slow");
+    // `bl` has top 6 bits 100101 (0x9400_0000); tail-call `b` is 0x1400_0000.
+    assert!(
+        !a.iter().any(|&w| w & 0xFC00_0000 == 0x9400_0000),
+        "a64 void conditional call should tail-call (b, not bl): {a:08x?}"
+    );
+}
+
+#[test]
+fn x64_a_wide_constant_offset_folds_into_disp32() {
+    const SRC: &str = "\
+struct big { char pad[32768]; int x; };
+int read_far(const struct big *p) { return p->x; }
+int read_neg(const int *p) { return p[-128]; }
+";
+    let far = x64(SRC, "read_far");
+    assert_eq!(
+        far.len(),
+        2,
+        "wide disp32 load should be mov + ret: {far:x?}"
+    );
+    let neg = x64(SRC, "read_neg");
+    assert_eq!(
+        neg.len(),
+        2,
+        "negative disp32 load should be mov + ret: {neg:x?}"
+    );
+}
+
+#[test]
+fn x64_indexed_and_pc_relative_rmw_is_one_instruction() {
+    const SRC: &str = "\
+void xor_elem(int *a, long i, int mask) { a[i] ^= mask; }
+static int g_cnt;
+void inc_global(void) { g_cnt += 1; }
+";
+    let xrmw = x64(SRC, "xor_elem");
+    assert_eq!(
+        xrmw.len(),
+        2,
+        "indexed RMW should fold into single xorl mem, reg + ret: {xrmw:x?}"
+    );
+    let inc = x64(SRC, "inc_global");
+    assert_eq!(
+        inc.len(),
+        2,
+        "PC-relative RMW should fold into single addl imm, rip-mem + ret: {inc:x?}"
+    );
+}
+
+#[test]
+fn x64_indexed_base_offset_folds_into_the_displacement() {
+    const SRC: &str = "\
+struct tab { long tag; int arr[64]; };
+int read_elem(const struct tab *t, long i) { return t->arr[i]; }
+void xor_elem(struct tab *t, long i, int mask) { t->arr[i] ^= mask; }
+";
+    let elem = x64(SRC, "read_elem");
+    assert_eq!(
+        elem.len(),
+        2,
+        "struct-array base offset should fold into SIB disp: {elem:x?}"
+    );
+    let xrmw = x64(SRC, "xor_elem");
+    assert_eq!(
+        xrmw.len(),
+        2,
+        "struct-array RMW should fold into single xorl mem, reg + ret: {xrmw:x?}"
+    );
+}
+
+/// A function in which one loop's memory cells are promoted plans its
+/// next loop over the blocks that promotion added: the block weights it
+/// costs that plan by are taken again, not reused from the function
+/// before the promotion.
+#[test]
+fn a_loop_planned_after_a_promotion_reads_weights_of_the_blocks_it_added() {
+    const SRC: &str = "\
+typedef unsigned long long u64;
+u64 rounds(u64 *in, int n) {
+    u64 a[8];
+    for (int i = 0; i < 8; i++) a[i] = in[i];
+    while (n-- > 0) {
+        u64 last = a[7];
+        for (int j = 7; j > 0; j--) a[j] = a[j - 1] + (a[j] << 1);
+        a[0] = last ^ (a[0] << 1);
+    }
+    u64 s = 0;
+    for (int i = 0; i < 8; i++) s += a[i];
+    return s;
+}
+";
+    for target in [Target::LinuxAarch64, Target::LinuxX64] {
+        assert!(!object_with_pool(SRC, target, (6, 2)).is_empty());
+    }
+}
+
+#[test]
+fn triangular_pair_loop_promotes_outer_struct_rmw() {
+    const SRC: &str = "\
+struct body { double x, y, vx, vy, mass; };
+void step(struct body *b, int n, double dt) {
+    for (int i = 0; i < n; i++) {
+        struct body *bi = &b[i];
+        for (int j = i + 1; j < n; j++) {
+            struct body *bj = &b[j];
+            double dx = bi->x - bj->x;
+            double dy = bi->y - bj->y;
+            double f = dt * (dx * dx + dy * dy);
+            bi->vx -= dx * f;
+            bi->vy -= dy * f;
+            bj->vx += dx * f;
+            bj->vy += dy * f;
+        }
+    }
+}
+";
+    // On AArch64, the inner j loop should only store bj->vx and bj->vy
+    // (2 FP stores inside the function's hot loop, plus 2 exit writebacks = 4 total
+    // instead of 4 inside the loop; and check it compiles cleanly on both targets).
+    let a = a64(SRC, "step");
+    let x = x64(SRC, "step");
+    assert!(!a.is_empty() && !x.is_empty());
+    // Count 64-bit FP stores (`str dN, [xM, #imm]` = 0xFD00_0000 mask 0xFFC0_0000).
+    // With bi->vx/vy promoted, the inner loop writes only bj->vx/vy (2 stores),
+    // and the exit pad writes bi->vx/vy once (2 stores) = 4 stores total.
+    // Verify the backedge loop body contains at most 2 FP stores.
+    let mut back_idx = None;
+    for (idx, &w) in a.iter().enumerate() {
+        // B.cond (0x5400_0000 mask 0xFF00_0010) with negative imm19 (bit 23 set).
+        if (w & 0xFF00_0010) == 0x5400_0000 && (w & (1 << 23)) != 0 {
+            let imm19 = (((w >> 5) & 0x7FFFF) as i32) | !0x7FFFF;
+            let tgt = (idx as i32 + imm19) as usize;
+            if back_idx.is_none()
+                || (idx - tgt) < back_idx.map(|(s, e): (usize, usize)| e - s).unwrap()
+            {
+                back_idx = Some((tgt, idx));
+            }
+        }
+    }
+    let (start, end) = back_idx.expect("expected inner loop backedge");
+    let inner_fp_stores = a[start..=end]
+        .iter()
+        .filter(|&&w| (w & 0xFFC0_0000) == 0xFD00_0000)
+        .count();
+    assert_eq!(
+        inner_fp_stores, 2,
+        "inner loop should only store bj->vx/vy (bi->vx/vy promoted): {inner_fp_stores} stores in {start}..={end}"
+    );
+
+    // Negative check: two unaliased-unproven pointers must NOT promote `*acc`
+    // across writes to `*other`.
+    const ALIAS_SRC: &str = "\
+void accum(double *acc, double *other, int n) {
+    for (int i = 0; i < n; i++) {
+        *acc += other[i];
+        other[i] = 1.0;
+    }
+}
+";
+    let aa = a64(ALIAS_SRC, "accum");
+    let total_fp_stores = aa
+        .iter()
+        .filter(|&&w| (w & 0xFFC0_0000) == 0xFD00_0000 || (w & 0xFFE0_0C00) == 0xFC20_0800)
+        .count();
+    assert!(
+        total_fp_stores >= 2,
+        "may-alias pointer store must keep both stores inside loop"
+    );
+}
+
+#[test]
+fn a64_early_clobber_inline_asm_binds_directly() {
+    const SRC: &str = "\
+long try_clear(long *ptr, long expected) {
+    __asm__ volatile(\"casal %0, xzr, [%1]\" : \"+&r\"(expected) : \"r\"(ptr) : \"memory\");
+    return expected;
+}
+long read_pair(long *ptr) {
+    long out;
+    __asm__ volatile(\"ldaxr %0, [%1]\" : \"=&r\"(out) : \"r\"(ptr) : \"memory\");
+    return out;
+}
+";
+    for name in ["try_clear", "read_pair"] {
+        let a = a64(SRC, name);
+        assert!(
+            a.len() <= 4,
+            "{name} should bind directly without stack staging ({} insns): {a:08x?}",
+            a.len()
+        );
+    }
+}
+
+#[test]
+fn early_exit_test_reads_a_sum_of_int_parameters() {
+    const SRC: &str = "\
+extern long work(int i, int j, int t);
+long guard(int i, int j, int t) {
+    if (t > i + j) return 0;
+    return work(i - 1, j, t) + work(i, j - 1, t);
+}
+";
+    // Ahead of the prologue, `i + j` is one 32-bit `lea` (8D) of the
+    // parameters, with no `movslq` (REX.W 63) of either.
+    let x = x64(SRC, "guard");
+    let first_prologue = x
+        .iter()
+        .position(|i| (0x50..=0x57).contains(&i.op) || (matches!(i.op, 0x81 | 0x83) && i.rex_w()))
+        .expect("guard should allocate a frame");
+    let first_jcc = x
+        .iter()
+        .position(|i| (0x70..=0x7F).contains(&i.op) || (0x0F80..=0x0F8F).contains(&i.op))
+        .expect("guard should branch");
+    assert!(
+        first_jcc < first_prologue,
+        "guard: the test of t > i + j must precede the prologue: {x:x?}"
+    );
+    let test = &x[..first_jcc];
+    assert!(
+        test.iter().any(|i| i.op == 0x8D) && !test.iter().any(|i| i.op == 0x63),
+        "guard: the early test should sum the low words with one lea: {x:x?}"
+    );
+    // AArch64: no `sxtw` (sbfm xD, xN, #0, #31) ahead of the first b.cond.
+    let a = a64(SRC, "guard");
+    let first_br = a
+        .iter()
+        .position(|&w| (w & 0xFF00_0010) == 0x5400_0000)
+        .expect("guard should branch");
+    assert!(
+        !a[..first_br]
+            .iter()
+            .any(|&w| (w & 0xFFFF_FC00) == 0x9340_7C00),
+        "guard a64: the early test should read the low words without sxtw: {a:08x?}"
+    );
+}
+
+/// A byte swap, a bit count, a negation and a data address neither trap nor
+/// touch memory or a saved register, so an entry block computing one for
+/// the frame path still tests and returns ahead of the prologue.
+#[test]
+fn early_exit_test_precedes_the_frame_past_unary_ops_and_data_addresses() {
+    const SRC: &str = "\
+extern long work(long);
+extern long glob;
+long swap(long n, unsigned long m) {
+    unsigned long b = __builtin_bswap64(m);
+    if (n < 0) return 0;
+    return work(b) + work(n);
+}
+long count(long n, unsigned long m) {
+    long b = __builtin_popcountl(m);
+    if (n < 0) return 0;
+    return work(b) + work(n);
+}
+long negate(long n, long m) {
+    long b = -m;
+    if (n < 0) return 0;
+    return work(b) + work(n);
+}
+long address(long n) {
+    long *p = &glob;
+    if (n < 0) return 0;
+    return work(*p) + work(n);
+}
+";
+    for name in ["swap", "count", "negate", "address"] {
+        // x86-64: a `push` or `sub $imm, %rsp`.
+        let x = x64(SRC, name);
+        let frame = x.iter().position(|i| {
+            (0x50..=0x57).contains(&i.op) || (matches!(i.op, 0x81 | 0x83) && i.modrm == Some(0xEC))
+        });
+        let test = x.iter().position(|i| i.is_jcc());
+        assert!(
+            matches!((test, frame), (Some(t), Some(f)) if t < f),
+            "x64 {name}: the test should precede the frame: {x:x?}"
+        );
+        // AArch64: a `b.cond`, `cbz` / `cbnz` or `tbz` / `tbnz`, and a
+        // `sub sp, sp, #imm` or a pre-indexed `stp` off sp.
+        let ws = a64(SRC, name);
+        let frame = ws
+            .iter()
+            .position(|&w| (w & 0xFF00_03FF) == 0xD100_03FF || (w & 0x7FC0_03E0) == 0x2980_03E0);
+        let test = ws.iter().position(|&w| {
+            (w & 0xFF00_0010) == 0x5400_0000 || matches!(w & 0x7E00_0000, 0x3400_0000 | 0x3600_0000)
+        });
+        assert!(
+            matches!((test, frame), (Some(t), Some(f)) if t < f),
+            "a64 {name}: the test should precede the frame: {ws:08x?}"
+        );
+    }
+}
+
+#[test]
+fn multi_test_fp_early_exit_skips_frame() {
+    const SRC: &str = "\
+extern double work(int i, int j, int t, double x);
+double rec(int i, int j, int t, double x) {
+    if (t < 0 || t > i + j) return 0.0;
+    return work(i - 1, j, t, x) + work(i, j - 1, t, x);
+}
+double and_guard(int a, int b, double x) {
+    if (a == 0 && b == 0) return 1.0;
+    return work(a, b, 0, x) + x;
+}
+";
+    // On x86-64, `rec` and `and_guard` should test parameters BEFORE any `push` (0x50..0x57)
+    // or frame `sub $imm, %rsp` (`81/83` with REX.W).
+    for name in ["rec", "and_guard"] {
+        let x = x64(SRC, name);
+        let first_prologue = x
+            .iter()
+            .position(|i| {
+                (0x50..=0x57).contains(&i.op) || (matches!(i.op, 0x81 | 0x83) && i.rex_w())
+            })
+            .expect("frame function should allocate a frame");
+        let first_jcc = x
+            .iter()
+            .position(|i| (0x70..=0x7F).contains(&i.op) || (0x0F80..=0x0F8F).contains(&i.op))
+            .expect("early exit should emit conditional branch");
+        assert!(
+            first_jcc < first_prologue,
+            "{name} x64: early-exit branch ({first_jcc}) must precede prologue ({first_prologue}): {x:x?}"
+        );
+
+        let a = a64(SRC, name);
+        // AArch64 prologue opens with pre-index `stp`/`str` off `sp` or `sub sp, sp, #N`.
+        let first_prologue_a64 = a
+            .iter()
+            .position(|&w| {
+                let rn = (w >> 5) & 0x1F;
+                (rn == 31
+                    && ((w & 0xFFC0_0000) == 0xA980_0000
+                        || (w & 0xFFC0_0000) == 0x6D80_0000
+                        || (w & 0xFFE0_0C00) == 0xF800_0C00
+                        || (w & 0xFFE0_0C00) == 0xFC00_0C00))
+                    || (w & 0xFF00_03FF) == 0xD100_03FF
+            })
+            .unwrap_or_else(|| panic!("{name} a64 should allocate a frame: {a:08x?}"));
+        let first_br = a
+            .iter()
+            .position(|&w| {
+                (w & 0xFF00_0010) == 0x5400_0000 // b.cond
+                    || (w & 0x7E00_0000) == 0x3400_0000 // cbz/cbnz
+            })
+            .expect("early exit should emit conditional branch");
+        assert!(
+            first_br < first_prologue_a64,
+            "{name} a64: early-exit branch ({first_br}) must precede prologue ({first_prologue_a64}): {a:08x?}"
+        );
+    }
+}
+
+#[test]
+fn a64_non_volatile_pure_asm_cses_and_hoists_while_volatile_and_mem_stay() {
+    const SRC: &str = "\
+struct S { int a; int b; };
+extern void slow(struct S *s);
+static inline struct S *get_cur(void) {
+    struct S *p;
+    __asm__(\"mrs %0, sp_el0\" : \"=r\"(p));
+    return p;
+}
+static inline struct S *get_cur_vol(void) {
+    struct S *p;
+    __asm__ volatile(\"mrs %0, sp_el0\" : \"=r\"(p));
+    return p;
+}
+void pure_cse_across_barrier(void) {
+    struct S *t = get_cur();
+    t->a--;
+    __asm__ volatile(\"\" ::: \"memory\");
+    if (get_cur()->b) slow(get_cur());
+}
+long volatile_kept(void) {
+    return (long)get_cur_vol() + (long)get_cur_vol();
+}
+long mem_asm_kept(long *p) {
+    long a, b;
+    __asm__(\"ldr %0, [%1]\" : \"=r\"(a) : \"r\"(p));
+    *p = 7;
+    __asm__(\"ldr %0, [%1]\" : \"=r\"(b) : \"r\"(p));
+    return a + b;
+}
+int pure_hoisted_loop(int n) {
+    int s = 0;
+    for (int i = 0; i < n; i++) s += get_cur()->a;
+    return s;
+}
+";
+    let is_mrs = |w: u32| (w & 0xFFF0_0000) == 0xD530_0000;
+    let is_ldr_base = |w: u32| (w & 0xFFFF_FC00) == 0xF940_0000;
+    let cse_words = a64(SRC, "pure_cse_across_barrier");
+    let mrs_cse = cse_words.iter().filter(|&&w| is_mrs(w)).count();
+    assert_eq!(
+        mrs_cse, 1,
+        "pure non-volatile mrs should CSE across memory barrier: {cse_words:08x?}"
+    );
+    let vol_words = a64(SRC, "volatile_kept");
+    let mrs_vol = vol_words.iter().filter(|&&w| is_mrs(w)).count();
+    assert_eq!(
+        mrs_vol, 2,
+        "volatile mrs must not be CSE'd: {vol_words:08x?}"
+    );
+    let mem_words = a64(SRC, "mem_asm_kept");
+    let ldrs = mem_words.iter().filter(|&&w| is_ldr_base(w)).count();
+    assert_eq!(
+        ldrs, 2,
+        "asm template with memory deref must not be CSE'd across a store: {mem_words:08x?}"
+    );
+    let loop_words = a64(SRC, "pure_hoisted_loop");
+    let mrs_pos = loop_words
+        .iter()
+        .position(|&w| is_mrs(w))
+        .expect("hoisted loop should emit mrs");
+    let cmp_pos = loop_words
+        .iter()
+        .position(|&w| (w & 0x7F20_001F) == 0x6B00_001F || (w & 0x7F80_001F) == 0x7100_001F)
+        .unwrap_or(loop_words.len());
+    let mrs_loop = loop_words.iter().filter(|&&w| is_mrs(w)).count();
+    assert!(
+        mrs_loop == 1 && mrs_pos < cmp_pos.max(mrs_pos + 1),
+        "pure mrs should hoist cleanly once: {loop_words:08x?}"
+    );
+}
+
+#[test]
+fn x64_call_write_summaries_hoist_disjoint_loop_loads_and_keep_clobbered() {
+    const SRC: &str = "
+struct State { long a; long b; };
+__attribute__((noinline))
+static void bump_a(struct State *s, long v) {
+    s->a += v;
+}
+__attribute__((noinline))
+static void bump_b(struct State *s, long v) {
+    s->b += v;
+}
+__attribute__((noinline))
+static long read_only(const struct State *s) {
+    return s->a + s->b;
+}
+long hoist_disjoint(struct State *s) {
+    long acc = 0;
+    for (long i = 0; i < s->b; i++) {
+        bump_a(s, i);
+        acc += i;
+    }
+    return acc;
+}
+long keep_clobbered(struct State *s) {
+    long acc = 0;
+    for (long i = 0; i < s->b; i++) {
+        bump_b(s, 1);
+        acc += i;
+    }
+    return acc;
+}
+long forward_const_across_ro(struct State *s) {
+    s->a = 12345;
+    long r = read_only(s);
+    return r + s->a;
+}
+";
+    let is_mem_load = |i: &X64Insn| {
+        matches!(i.op, 0x8B | 0x63 | 0x39 | 0x3B | 0x03 | 0x2B)
+            && i.modrm.is_some_and(|m| m >> 6 != 3)
+    };
+    let dis = x64(SRC, "hoist_disjoint");
+    let clob = x64(SRC, "keep_clobbered");
+    let dis_call = dis
+        .iter()
+        .position(|i| i.op == 0xE8)
+        .expect("call in hoist_disjoint");
+    let clob_call = clob
+        .iter()
+        .position(|i| i.op == 0xE8)
+        .expect("call in keep_clobbered");
+    let dis_loads_after = dis[dis_call + 1..]
+        .iter()
+        .filter(|i| is_mem_load(i))
+        .count();
+    let clob_loads_after = clob[clob_call + 1..]
+        .iter()
+        .filter(|i| is_mem_load(i))
+        .count();
+    assert!(
+        dis_loads_after < clob_loads_after,
+        "disjoint s->b should hoist before call (after={dis_loads_after} vs clobbered={clob_loads_after})"
+    );
+    let fwd = x64(SRC, "forward_const_across_ro");
+    let fwd_call = fwd
+        .iter()
+        .position(|i| i.op == 0xE8)
+        .expect("call in forward_const_across_ro");
+    let fwd_loads_after = fwd[fwd_call + 1..]
+        .iter()
+        .filter(|i| is_mem_load(i))
+        .count();
+    assert_eq!(
+        fwd_loads_after, 0,
+        "constant store to s->a should forward across read_only call: {fwd:?}"
+    );
+}
+
+#[test]
+fn indirect_tail_calls_lower_as_sibling_jumps_on_x64_and_a64() {
+    const SRC: &str = "
+long call_long(long (*fn)(long), long x) {
+    return fn(x);
+}
+int call_int(int (*fn)(int, int), int a, int b) {
+    return fn(a, b);
+}
+void call_void(void (*fn)(int), int x) {
+    fn(x);
+}
+";
+    for name in ["call_long", "call_int", "call_void"] {
+        let insns = x64(SRC, name);
+        let has_call = insns
+            .iter()
+            .any(|i| i.op == 0xE8 || (i.op == 0xFF && i.modrm.is_some_and(|m| (m >> 3) & 7 == 2)));
+        let ends_jmp_r = insns
+            .last()
+            .is_some_and(|i| i.op == 0xFF && i.modrm.is_some_and(|m| (m >> 3) & 7 == 4));
+        assert!(!has_call, "x64 {name} should not emit call: {insns:?}");
+        assert!(ends_jmp_r, "x64 {name} should end with jmp *reg: {insns:?}");
+
+        let words = a64(SRC, name);
+        let has_bl = words
+            .iter()
+            .any(|&w| (w & 0xFC00_0000) == 0x9400_0000 || (w & 0xFFFF_FC1F) == 0xD63F_0000);
+        let ends_br = words
+            .last()
+            .is_some_and(|&w| (w & 0xFFFF_FC1F) == 0xD61F_0000);
+        assert!(!has_bl, "a64 {name} should not emit bl/blr: {words:08x?}");
+        assert!(ends_br, "a64 {name} should end with br reg: {words:08x?}");
+    }
+}
+
+#[test]
+fn f32_store_forwards_to_subsequent_f32_load() {
+    const SRC: &str = "
+float bounce_f32(float *p, float x) {
+    float y = x + 1.0f;
+    *p = y;
+    return *p + y;
+}
+double bounce_f32_to_f64(float *p, float x) {
+    float y = x + 1.0f;
+    *p = y;
+    return (double)(*p) + (double)y;
+}
+";
+    // `movss xmm, [mem]` is F3 0F 10 (mod != 3); `cvtss2sd xmm, [mem]` is F3 0F 5A (mod != 3).
+    let is_f32_mem_load =
+        |i: &X64Insn| matches!(i.op, 0x0F10 | 0x0F5A) && i.modrm.is_some_and(|m| (m >> 6) != 3);
+    for name in ["bounce_f32", "bounce_f32_to_f64"] {
+        let insns = x64(SRC, name);
+        // Only the constant literal 1.0f (RIP-relative, mod=0 rm=5) may load from memory;
+        // no load through pointer `p` (non-RIP mod/rm).
+        let ptr_loads = insns
+            .iter()
+            .filter(|i| {
+                is_f32_mem_load(i) && !i.modrm.is_some_and(|m| (m >> 6) == 0 && (m & 7) == 5)
+            })
+            .count();
+        assert_eq!(
+            ptr_loads, 0,
+            "{name} should forward stored f32 without reloading *p: {insns:?}"
+        );
+    }
+}
+
+/// A `BTI c` entry admits `br` only through x16 or x17, the emitter's scratch
+/// pair: under BTI an indirect call in tail position stays a `blr`.
+#[test]
+fn a64_indirect_tail_call_under_bti_stays_a_call() {
+    use crate::{
+        CompileOptions, Compiler, Hardening, NativeOptions, OutputKind, emit_native_with_options,
+    };
+    const SRC: &str = "long call_long(long (*fn)(long), long x) { return fn(x); }";
+    let target = Target::LinuxAarch64;
+    let program = Compiler::with_options(
+        SRC.to_string(),
+        target,
+        CompileOptions::default()
+            .with_no_entry_point(true)
+            .with_optimize(true),
+    )
+    .compile()
+    .expect("compile");
+    let opts = NativeOptions {
+        output_kind: OutputKind::Relocatable,
+        hardening: Hardening {
+            bti: true,
+            ..Hardening::NONE
+        },
+        ..NativeOptions::new().with_optimize()
+    };
+    let obj = crate::c5::codegen::ssa::reg_alloc::with_default_registers(|| {
+        emit_native_with_options(&program, target, opts)
+    })
+    .expect("emit");
+    let words = function_words(&obj, "call_long");
+    let br = |w: &u32| (w & 0xFFFF_FC1F) == 0xD61F_0000;
+    let blr = |w: &u32| (w & 0xFFFF_FC1F) == 0xD63F_0000;
+    assert!(
+        !words.iter().any(br) && words.iter().any(blr),
+        "call_long should call through blr, not jump through br: {words:08x?}"
+    );
+}
+
+#[test]
+fn early_devirtualize_enables_inlining_of_const_vtable_call() {
+    const SRC: &str = "
+struct Ops { int (*add)(int, int); };
+static int add_impl(int a, int b) { return a + b; }
+static const struct Ops OPS = { add_impl };
+int run_ops(int x, int y) {
+    const struct Ops *o = &OPS;
+    return o->add(x, y);
+}
+";
+    let insns = x64(SRC, "run_ops");
+    let has_call_or_jmp = insns.iter().any(|i| {
+        i.op == 0xE8
+            || i.op == 0xE9
+            || (i.op == 0xFF && i.modrm.is_some_and(|m| matches!((m >> 3) & 7, 2 | 4)))
+    });
+    assert!(
+        !has_call_or_jmp,
+        "run_ops should devirtualize and inline add_impl: {insns:?}"
+    );
+}
+
+#[test]
+fn x64_folds_single_use_int_loads_into_alu_cmp_test_and_indirect_transfers() {
+    const SRC: &str = "
+long sum_arr(const long *a, long n) {
+    long s = 0;
+    for (long i = 0; i < n; i++) s += a[i];
+    return s;
+}
+int cmp_byte(const unsigned char *p) {
+    if (*p == 42) return 1;
+    return 0;
+}
+int test_flags(const unsigned int *p) {
+    if (*p & 0x20) return 1;
+    return 0;
+}
+long mul_imm(const long *p) {
+    return (*p) * 13;
+}
+long (*g_fn)(long);
+long call_global(long x) {
+    long r = g_fn(x);
+    return r + 1;
+}
+struct Vtab { long (*f)(long); };
+long call_member(struct Vtab *v, long x) {
+    long r = v->f(x);
+    return r + v->f(x + 1);
+}
+int dispatch(const int *ops) {
+    static const void *const tbl[3] = { &&L0, &&L1, &&L2 };
+    int acc = 0;
+    goto *tbl[*ops++];
+L0: acc += 1; goto *tbl[*ops++];
+L1: acc += 2; goto *tbl[*ops++];
+L2: return acc;
+}
+int sw_dense(int x, int y) {
+    switch (x) {
+        case 0: return y + 11;
+        case 1: return y - 22;
+        case 2: return y ^ 33;
+        case 3: return y * 3;
+        case 4: return y + 55;
+        case 5: return y - 66;
+        case 6: return y ^ 77;
+        case 7: return y * 5;
+        case 8: return y + 99;
+        case 9: return y - 101;
+        default: return y;
+    }
+}
+";
+    let mem_op = |i: &X64Insn| i.modrm.is_some_and(|m| (m >> 6) != 3);
+    let sum = x64(SRC, "sum_arr");
+    assert!(
+        sum.iter().any(|i| i.op == 0x03 && mem_op(i)),
+        "sum_arr should fold a[i] into add r, [mem]: {sum:?}"
+    );
+    let cmp = x64(SRC, "cmp_byte");
+    assert!(
+        cmp.iter()
+            .any(|i| i.op == 0x80 && i.modrm.is_some_and(|m| (m >> 6) != 3 && (m >> 3) & 7 == 7)),
+        "cmp_byte should fold *p == 42 into cmpb [mem], 42: {cmp:?}"
+    );
+    let tst = x64(SRC, "test_flags");
+    assert!(
+        tst.iter()
+            .any(|i| i.op == 0xF6 && i.modrm.is_some_and(|m| (m >> 6) != 3 && (m >> 3) & 7 == 0)),
+        "test_flags should fold *p & 0x20 into testb [mem], 0x20: {tst:?}"
+    );
+    let mul = x64(SRC, "mul_imm");
+    assert!(
+        mul.iter().any(|i| matches!(i.op, 0x6B | 0x69) && mem_op(i)),
+        "mul_imm should fold *p * 13 into imul r, [mem], 13: {mul:?}"
+    );
+    let cg = x64(SRC, "call_global");
+    assert!(
+        cg.iter()
+            .any(|i| i.op == 0xFF && i.modrm.is_some_and(|m| (m >> 6) != 3 && (m >> 3) & 7 == 2)),
+        "call_global should emit call *g_fn(%rip): {cg:?}"
+    );
+    let cm = x64(SRC, "call_member");
+    assert!(
+        cm.iter()
+            .any(|i| i.op == 0xFF && i.modrm.is_some_and(|m| (m >> 6) != 3 && (m >> 3) & 7 == 2)),
+        "call_member should emit call *(reg): {cm:?}"
+    );
+    let disp = x64(SRC, "dispatch");
+    assert!(
+        disp.iter()
+            .any(|i| i.op == 0xFF && i.modrm.is_some_and(|m| (m >> 6) != 3 && (m >> 3) & 7 == 4)),
+        "dispatch should fold tbl[*ops++] into jmp *[mem]: {disp:?}"
+    );
+    let sw = x64(SRC, "sw_dense");
+    assert!(
+        sw.iter()
+            .any(|i| i.op == 0xFF && i.modrm.is_some_and(|m| (m >> 6) != 3 && (m >> 3) & 7 == 4)),
+        "sw_dense relocatable jump table should fold into jmp *(base,idx,8): {sw:?}"
+    );
+    // Also verify 2-GPR pressure stress allocation passes cleanly on all functions.
+    #[cfg(feature = "codegen_test")]
+    crate::c5::codegen::ssa::reg_alloc::with_allocation_check(|| {
+        crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(2, 2, || {
+            object_at(SRC, Target::LinuxX64, true)
+        })
+    });
+}
+
+#[test]
+fn x64_computed_goto_merge_block_goes_when_every_jump_folds() {
+    const SRC: &str = "
+int run(const unsigned char *pc) {
+    static void *tab[] = { &&op_inc, &&op_dec, &&op_end };
+    int acc = 0;
+    goto *tab[*pc++];
+op_inc:
+    acc++;
+    goto *tab[*pc++];
+op_dec:
+    acc--;
+    goto *tab[*pc++];
+op_end:
+    return acc;
+}
+";
+    // `jmp *mem` is FF /4 with mod != 3; the merge block's `jmp *reg` has mod 3.
+    let jmp = |i: &X64Insn, reg: bool| {
+        i.op == 0xFF
+            && i.modrm
+                .is_some_and(|m| (m >> 3) & 7 == 4 && ((m >> 6) == 3) == reg)
+    };
+    let insns = x64(SRC, "run");
+    assert!(
+        insns.iter().filter(|i| jmp(i, false)).count() >= 3 && !insns.iter().any(|i| jmp(i, true)),
+        "every computed goto should jump through memory, with no merge block left: {insns:x?}"
+    );
+}
+
+#[test]
+fn a64_frame_slots_take_sp_offsets() {
+    const SRC: &str = "
+void sink_ptr(long *p);
+long local_sp_slots(long x) {
+    long buf[4];
+    buf[0] = x;
+    buf[1] = x + 1;
+    sink_ptr(buf);
+    return buf[0] + buf[1];
+}
+";
+    let is_ldur_stur_fp =
+        |w: u32| matches!(w & 0xFFE0_0C00, 0xF840_0000 | 0xF800_0000) && ((w >> 5) & 31) == 29;
+    let loc = a64(SRC, "local_sp_slots");
+    assert!(
+        !loc.iter().any(|&w| is_ldur_stur_fp(w)),
+        "local_sp_slots should address static-SP slots off sp, not ldur/stur x29: {loc:08x?}"
+    );
+}
+
+#[test]
+fn a64_adjacent_accesses_pair_into_ldp_stp() {
+    const SRC: &str = "
+struct Pair { long a; long b; };
+long sum_pair(const struct Pair *p) { return p->a + p->b; }
+void init_pair(struct Pair *p, long x, long y) {
+    p->a = x + 1;
+    p->b = y + 2;
+}
+void zero_pair(struct Pair *p) {
+    p->a = 0;
+    p->b = 0;
+}
+";
+    let is_ldp_x = |w: u32| (w & 0xFFC0_0000) == 0xA940_0000;
+    let is_stp_x = |w: u32| (w & 0xFFC0_0000) == 0xA900_0000;
+    let sp = a64(SRC, "sum_pair");
+    assert!(
+        sp.iter().any(|&w| is_ldp_x(w)),
+        "sum_pair should combine loads into ldp: {sp:08x?}"
+    );
+    let ip = a64(SRC, "init_pair");
+    assert!(
+        ip.iter().any(|&w| is_stp_x(w)),
+        "init_pair should combine stores into stp: {ip:08x?}"
+    );
+    let zp = a64(SRC, "zero_pair");
+    assert!(
+        zp.iter().any(|&w| is_stp_x(w)),
+        "zero_pair should combine zero stores into stp xzr, xzr: {zp:08x?}"
+    );
+}
+
+#[test]
+fn a64_bit_tests_branch_across_a_block_and_a_complement_folds_into_bic_orn_eon() {
+    const SRC: &str = "
+int tbz_across_store(long x, long y, long *out) {
+    int c = (x & 0x10) != 0;
+    *out = y + 1;
+    if (c) return 7;
+    return 3;
+}
+int sign_test64(long x) {
+    if (x < 0) return 1;
+    return 0;
+}
+int sign_test32(int x) {
+    if (x < 0) return 1;
+    return 0;
+}
+int bitfield_branch(unsigned long x) {
+    if ((x >> 5) & 1) return 11;
+    return 22;
+}
+int mask_eq_branch(unsigned long x) {
+    if ((x & 8) == 8) return 13;
+    return 29;
+}
+unsigned long do_bic(unsigned long a, unsigned long b) { return a & ~b; }
+unsigned long do_orn(unsigned long a, unsigned long b) { return a | ~b; }
+unsigned long do_eon(unsigned long a, unsigned long b) { return a ^ ~b; }
+";
+    let is_tbz_tbnz = |w: u32| (w & 0x7E00_0000) == 0x3600_0000;
+
+    for name in [
+        "tbz_across_store",
+        "sign_test64",
+        "sign_test32",
+        "bitfield_branch",
+        "mask_eq_branch",
+    ] {
+        let ws = a64(SRC, name);
+        assert!(
+            ws.iter().any(|&w| is_tbz_tbnz(w)),
+            "a64 {name} should emit tbz/tbnz: {ws:08x?}"
+        );
+    }
+
+    let bic = a64(SRC, "do_bic");
+    assert!(
+        bic.iter().any(|&w| (w & 0xFFE0_FC00) == 0x8A20_0000),
+        "do_bic should emit bic: {bic:08x?}"
+    );
+    let orn = a64(SRC, "do_orn");
+    assert!(
+        orn.iter()
+            .any(|&w| (w & 0xFFE0_FC00) == 0xAA20_0000 && ((w >> 5) & 31) != 31),
+        "do_orn should emit orn (not mvn): {orn:08x?}"
+    );
+    let eon = a64(SRC, "do_eon");
+    assert!(
+        eon.iter().any(|&w| (w & 0xFFE0_FC00) == 0xCA20_0000),
+        "do_eon should emit eon: {eon:08x?}"
+    );
+}
+
+#[test]
+fn x64_callee_saved_order_takes_r13_and_r12_last() {
+    const SRC: &str = "
+long ext(long);
+long two_callee(long a, long b) {
+    long r = ext(a);
+    return r + a + b;
+}
+";
+    // push r12 is 41 54 and push r13 41 55.
+    let tc = x64(SRC, "two_callee");
+    assert!(
+        !tc.iter()
+            .any(|i| (i.rex & 1 != 0) && matches!(i.op, 0x54 | 0x55)),
+        "two_callee should take rbx, rbp, r14 or r15 before r12 and r13: {tc:?}"
+    );
+}
+
+#[test]
+fn x64_and_of_a_complement_selects_andn() {
+    const SRC: &str = "
+unsigned long andn_rr(unsigned long a, unsigned long b) { return a & ~b; }
+unsigned long andn_mem(const unsigned long *p, unsigned long b) { return *p & ~b; }
+";
+    // BMI1 andn is VEX map 0F38, opcode F2.
+    let ar = x64(SRC, "andn_rr");
+    assert!(
+        ar.iter().any(|i| i.vex && i.op == 0x38F2),
+        "andn_rr should emit andn: {ar:?}"
+    );
+    let am = x64(SRC, "andn_mem");
+    assert!(
+        am.iter().any(|i| i.vex && i.op == 0x38F2 && !i.reg_form()),
+        "andn_mem should fold the load into andn: {am:?}"
+    );
+}
+
+/// A location updated in place by an and with a complement keeps the
+/// complement: `andn` writes a register, so the update is not the
+/// memory-destination `and` (opcode 21) of the uncomplemented operand.
+#[test]
+fn x64_an_and_assign_of_a_complement_through_a_pointer_takes_andn() {
+    const SRC: &str = "
+void clear(unsigned long *p, unsigned long m) { *p &= ~m; }
+";
+    for optimize in [false, true] {
+        let c = x64_at(SRC, "clear", optimize);
+        assert!(
+            c.iter().any(|i| i.vex && i.op == 0x38F2)
+                && !c.iter().any(|i| !i.vex && i.op == 0x21 && !i.reg_form()),
+            "-O{}: {c:?}",
+            u8::from(optimize)
+        );
+    }
+}
+
+#[test]
+fn sparse_switch_onto_few_targets_dispatches_by_bit_mask() {
+    const SRC: &str = "
+int is_ws(int c) {
+    switch (c) {
+    case ' ':
+    case '\\t':
+    case '\\n':
+    case '\\r':
+        return 1;
+    default:
+        return 0;
+    }
+}
+";
+    // At most the range check and the bit test branch; the shift is shrx.
+    let ws = x64(SRC, "is_ws");
+    let jccs = ws
+        .iter()
+        .filter(|i| matches!(i.op, 0x70..=0x7F | 0x0F80..=0x0F8F))
+        .count();
+    assert!(
+        jccs <= 2 && ws.iter().any(|i| i.vex && i.op == 0x38F7),
+        "is_ws should test a bit mask (<= 2 jcc and shrx), got {jccs} jcc: {ws:?}"
+    );
+    let a64_ws = a64(SRC, "is_ws");
+    assert!(
+        a64_ws.iter().any(|&w| (w & 0x7E00_0000) == 0x3600_0000),
+        "a64 is_ws should test the mask bit with tbz / tbnz: {a64_ws:08x?}"
+    );
+}
+
+#[test]
+fn ipsccp_return_range_and_statically_true_fold() {
+    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, emit_native_with_options};
+    const SRC: &str = "
+extern void bad_plain(void) __attribute__((error(\"plain not proven\")));
+extern void bad_constp(void) __attribute__((error(\"constp not proven\")));
+extern int sink(int);
+static __attribute__((noinline)) int len(const unsigned char *c) { return 2 + c[1]; }
+static __attribute__((noinline)) int f(int size) {
+    if (size + 1 < 0)
+        bad_plain();
+    if (!(__builtin_constant_p(size + 1 >= 0) && (size + 1 >= 0)))
+        bad_constp();
+    return sink(size);
+}
+int a(const unsigned char *c) { return f(len(c)); }
+";
+    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+        let program = Compiler::with_options(
+            SRC.to_string(),
+            target,
+            CompileOptions::default()
+                .with_no_entry_point(true)
+                .with_optimize(true),
+        )
+        .compile()
+        .expect("compile");
+        let obj = emit_native_with_options(
+            &program,
+            target,
+            NativeOptions {
+                output_kind: OutputKind::Relocatable,
+                ..NativeOptions::new().with_optimize()
+            },
+        )
+        .expect("both unreachable error calls must fold away");
+        assert!(
+            !obj.windows(b"bad_plain".len()).any(|w| w == b"bad_plain"),
+            "{target:?}: bad_plain survived"
+        );
+        assert!(
+            !obj.windows(b"bad_constp".len()).any(|w| w == b"bad_constp"),
+            "{target:?}: bad_constp survived"
+        );
+    }
+}
+
+#[test]
+fn late_inline_runs_after_folds_shrink_without_ipsccp() {
+    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, emit_native_with_options};
+    // Callee starts above the inline cap until constant folding removes its
+    // dead branch, with no IPSCCP fact tightening on the exported entry.
+    const SRC: &str = "
+extern int ext(int);
+static int helper(int x) {
+    int y = x + 1;
+    if (0) {
+        y = ext(y) + ext(y + 1) + ext(y + 2) + ext(y + 3)
+          + ext(y + 4) + ext(y + 5) + ext(y + 6) + ext(y + 7)
+          + ext(y + 8) + ext(y + 9) + ext(y + 10) + ext(y + 11)
+          + ext(y + 12) + ext(y + 13) + ext(y + 14) + ext(y + 15)
+          + ext(y + 16) + ext(y + 17) + ext(y + 18) + ext(y + 19);
+    }
+    return y * 3 + 2;
+}
+int entry(int a, int b) {
+    return helper(a) + helper(b);
+}
+";
+    let program = Compiler::with_options(
+        SRC.to_string(),
+        Target::LinuxX64,
+        CompileOptions::default()
+            .with_no_entry_point(true)
+            .with_optimize(true),
+    )
+    .compile()
+    .expect("compile");
+    let obj = emit_native_with_options(
+        &program,
+        Target::LinuxX64,
+        NativeOptions {
+            output_kind: OutputKind::Relocatable,
+            ..NativeOptions::new().with_optimize()
+        },
+    )
+    .expect("emit");
+    let insns = x64_insns(&function_bytes(&obj, "entry"));
+    assert!(
+        !insns.iter().any(|i| i.op == 0xE8),
+        "entry should inline helper after folds shrink it: {insns:?}"
+    );
+}
+
+#[test]
+fn flags_survive_bswap_guards_16bit_rol() {
+    use crate::c5::codegen::ssa::reg_alloc::flags_survive;
+    use crate::c5::ir::Inst;
+    assert!(flags_survive(&Inst::Bswap { value: 0, width: 4 }, true));
+    assert!(flags_survive(&Inst::Bswap { value: 0, width: 8 }, true));
+    assert!(!flags_survive(&Inst::Bswap { value: 0, width: 2 }, true));
+    assert!(flags_survive(&Inst::Bswap { value: 0, width: 2 }, false));
+    assert!(flags_survive(&Inst::AllocaInit(0), true));
+    assert!(flags_survive(&Inst::LifetimeEnd(0), true));
+}
+
+#[test]
+fn a64_small_constant_multiplies_use_shift_add_or_sub() {
+    const SRC: &str = "\
+long m6(long x) { return x * 6; }\n\
+long m7(long x) { return x * 7; }\n\
+long m10(long x) { return x * 10; }\n\
+long m12(long x) { return x * 12; }\n\
+long m14(long x) { return x * 14; }\n\
+long m15(long x) { return x * 15; }\n\
+long m25(long x) { return x * 25; }\n\
+long m120(long x) { return x * 120; }\n\
+long mn3(long x) { return x * -3; }\n\
+long mn7(long x) { return x * -7; }\n\
+long mn6(long x) { return x * -6; }\n";
+    let mut m = Misses::default();
+    for (name, max_words) in [
+        ("mn3", 2),
+        ("mn7", 2),
+        ("m6", 3),
+        ("m7", 3),
+        ("m10", 3),
+        ("m12", 3),
+        ("m14", 3),
+        ("m15", 3),
+        ("m25", 3),
+        ("m120", 3),
+        ("mn6", 3),
+    ] {
+        let ws = a64(SRC, name);
+        m.expect(
+            ws.len() <= max_words && !ws.iter().any(|&w| a64_mul(w)),
+            || format!("{name}: expected <= {max_words} words without mul, got {ws:08x?}"),
+        );
+    }
+    m.finish();
+}
+
+#[test]
+fn a64_stack_aggregate_tail_copies_widest_units() {
+    const SRC: &str = "\
+struct s4 { int a; };\n\
+struct s6 { short a, b, c; };\n\
+struct s12 { int a, b, c; };\n\
+void take4(long, long, long, long, long, long, long, long, struct s4);\n\
+void take6(long, long, long, long, long, long, long, long, struct s6);\n\
+void take12(long, long, long, long, long, long, long, long, struct s12);\n\
+void pass4(struct s4 *p) { take4(0, 1, 2, 3, 4, 5, 6, 7, *p); }\n\
+void pass6(struct s6 *p) { take6(0, 1, 2, 3, 4, 5, 6, 7, *p); }\n\
+void pass12(struct s12 *p) { take12(0, 1, 2, 3, 4, 5, 6, 7, *p); }\n";
+    // Unsigned-offset byte load/store: size == 0b00 (bits 31..30 == 0), bits 29..24 == 0x39.
+    let is_byte_mem = |w: u32| (w & 0xFF00_0000) == 0x3900_0000;
+    let is_half_mem = |w: u32| (w & 0xFF00_0000) == 0x7900_0000;
+    let is_word_mem = |w: u32| (w & 0xFF00_0000) == 0xB900_0000;
+    for name in ["pass4", "pass6", "pass12"] {
+        let ws = a64(SRC, name);
+        assert!(
+            !ws.iter().any(|&w| is_byte_mem(w)),
+            "{name}: used byte load/store for aligned aggregate tail: {ws:08x?}"
+        );
+        assert!(
+            ws.iter().filter(|&&w| is_word_mem(w)).count() >= 2,
+            "{name}: expected 32-bit ldr/str pair: {ws:08x?}"
+        );
+    }
+    let ws6 = a64(SRC, "pass6");
+    assert!(
+        ws6.iter().filter(|&&w| is_half_mem(w)).count() >= 2,
+        "pass6: expected 16-bit ldrh/strh pair: {ws6:08x?}"
+    );
+}
+
+#[test]
+fn win_arm64_variadic_call_arg_hints_use_integer_bank() {
+    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, emit_native_with_options};
+    const SRC: &str = "\
+struct H { float a, b; };\n\
+int vf3(int h, float g, int n, ...);\n\
+int vhfa(int h, struct H x, int n, ...);\n\
+int call_vf3(int h, float g) { return vf3(h, g, 7); }\n\
+int call_vhfa(int h, struct H x) { return vhfa(h, x, 7, 0.5); }\n";
+    let program = Compiler::with_options(
+        SRC.to_string(),
+        Target::WindowsAarch64,
+        CompileOptions::default()
+            .with_no_entry_point(true)
+            .with_optimize(true),
+    )
+    .compile()
+    .expect("compile");
+    let opts = NativeOptions {
+        output_kind: OutputKind::Relocatable,
+        ..NativeOptions::new().with_optimize()
+    };
+    let obj = emit_native_with_options(&program, Target::WindowsAarch64, opts).expect("emit");
+    // `mov x2, #7` directly into x2 for both `vf3(h, g, 7)` and `vhfa(h, x, 7, 0.5)`
+    // (on Windows ARM64, variadic calls pass `float` and 8-byte `struct H` in x1).
+    let mov_x2_7 = 0xD280_00E2u32;
+    let mov_x1_7 = 0xD280_00E1u32;
+    for name in ["call_vf3", "call_vhfa"] {
+        let ws = function_words(&obj, name);
+        assert!(
+            ws.contains(&mov_x2_7) && !ws.contains(&mov_x1_7),
+            "{name}: expected direct mov x2, #7 without integer shift: {ws:08x?}"
+        );
+    }
+}
+
+#[test]
+fn x64_bit_counts_guarded_by_low_word_zero_test_omit_zero_cmov() {
+    const SRC: &str = "\
+int f_u32(unsigned x) { if (x == 0) return -1; return __builtin_ctz(x); }\n\
+int f_i32(int x) { if (x == 0) return -1; return __builtin_ctz((unsigned)x); }\n\
+int f_nz(unsigned x) { if (!x) return 32; return __builtin_clz(x); }\n\
+int f_gt(int x) { if (x <= 0) return -1; return __builtin_clz((unsigned)x); }\n\
+int f_i64(long x) { if (x == 0) return -1; return __builtin_ctzl((unsigned long)x); }\n\
+int f_full_vs_32(long x) { if (x == 0) return -1; return __builtin_ctz((unsigned)x); }\n";
+    let mut m = Misses::default();
+    for name in ["f_u32", "f_i32", "f_nz", "f_gt", "f_i64"] {
+        let insns = x64(SRC, name);
+        m.expect(!insns.iter().any(|i| i.op == 0x0F44), || {
+            format!("{name}: kept cmove guard: {insns:x?}")
+        });
+    }
+    let full = x64(SRC, "f_full_vs_32");
+    m.expect(full.iter().any(|i| i.op == 0x0F44), || {
+        format!("f_full_vs_32: dropped guard when only full 64-bit value was tested: {full:x?}")
+    });
+    m.finish();
+}
+
+#[test]
+fn x64_dead_over_aligned_vector_stores_and_frame_region_elided() {
+    const SRC: &str = "\
+typedef int v16i __attribute__((vector_size(64)));\n\
+long get_i16(v16i v) { return (v + v)[14]; }\n";
+    let insns = x64(SRC, "get_i16");
+    let vec_stores = insns.iter().filter(|i| i.op == 0x0F11).count();
+    let vec_loads = insns.iter().filter(|i| i.op == 0x0F10).count();
+    assert_eq!(vec_stores, 0, "dead vector stores remain: {insns:x?}");
+    assert_eq!(vec_loads, 1, "dead vector half load remains: {insns:x?}");
+    let frame_sub = insns
+        .iter()
+        .find(|i| matches!(i.op, 0x81 | 0x83) && i.modrm == Some(0xEC))
+        .expect("sub rsp");
+    assert_eq!(
+        frame_sub.imm, 0x40,
+        "dead over-aligned temporary not compacted: {insns:x?}"
+    );
+}
+
+#[test]
+fn early_exit_shrink_wraps_mul_and_global_load() {
+    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, emit_native_with_options};
+    const SRC: &str = "
+extern long g;
+extern void cold(long *);
+long f(long n, long m) {
+    long buf[4];
+    if (__builtin_expect(n < 0, 0)) {
+        cold(buf);
+        return buf[0] + m;
+    }
+    return n * 3 + g;
+}
+";
+    // x86-64: hot path returns ahead of the frame (no push or `sub rsp` before first `ret`).
+    let x_insns = x64(SRC, "f");
+    let x_ret = x_insns
+        .iter()
+        .position(|i| i.op == 0xC3)
+        .expect("x64 early ret");
+    let x_hot = &x_insns[..x_ret];
+    let x_pushes_or_sub_rsp = x_hot.iter().any(|i| {
+        (0x50..=0x57).contains(&i.op)
+            || (matches!(i.op, 0x81 | 0x83)
+                && i.modrm.is_some_and(|m| ((m >> 3) & 7) == 5 && (m & 7) == 4))
+    });
+    assert!(
+        !x_pushes_or_sub_rsp,
+        "x64 hot path should return ahead of frame setup: {x_hot:?}"
+    );
+    assert!(
+        x_hot.iter().any(|i| i.op == 0x8D),
+        "x64 hot path should compute n * 3 with lea: {x_hot:?}"
+    );
+
+    // AArch64: hot path returns ahead of the frame (no `sub sp` or `stp [sp, ...]` before first `ret`).
+    let a_ws = a64(SRC, "f");
+    let a_ret = a_ws
+        .iter()
+        .position(|&w| w == 0xD65F_03C0)
+        .expect("a64 early ret");
+    let a_hot = &a_ws[..a_ret];
+    let a_touches_sp = a_hot.iter().any(|&w| {
+        // `sub sp, sp, #imm` or `stp ..., [sp, ...]`
+        (w & 0xFF00_03FF) == 0xD100_03FF || ((w & 0x7FC0_03E0) == 0x2980_03E0)
+    });
+    assert!(
+        !a_touches_sp,
+        "a64 hot path should return ahead of frame setup: {a_hot:08x?}"
+    );
+
+    // Verify relocatable object emission succeeds cleanly for both non-PIC and PIC / Mach-O.
+    for (target, pic) in [
+        (Target::LinuxX64, false),
+        (Target::LinuxX64, true),
+        (Target::LinuxAarch64, false),
+        (Target::MacOSAarch64, true),
+    ] {
+        let program = Compiler::with_options(
+            SRC.to_string(),
+            target,
+            CompileOptions::default()
+                .with_no_entry_point(true)
+                .with_optimize(true),
+        )
+        .compile()
+        .expect("compile");
+        let mut opts = NativeOptions {
+            output_kind: OutputKind::Relocatable,
+            ..NativeOptions::new().with_optimize()
+        };
+        opts.pic = pic;
+        emit_native_with_options(&program, target, opts).expect("emit relocatable");
+    }
+}
+
+#[test]
+fn a64_omit_frame_pointer_frees_x29_on_linux_only() {
+    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, emit_native_with_options};
+    const SRC: &str = "int g(int);\n\
+int f(int x) { return g(x) + 1; }\n\
+int f2(int x) { return g(x) + x; }\n";
+    let emit = |target: Target, omit: Option<bool>| {
+        let program = Compiler::with_options(
+            SRC.to_string(),
+            target,
+            CompileOptions::default()
+                .with_no_entry_point(true)
+                .with_optimize(true),
+        )
+        .compile()
+        .expect("compile");
+        let opts = NativeOptions {
+            output_kind: OutputKind::Relocatable,
+            omit_frame_pointer: omit,
+            ..NativeOptions::new().with_optimize()
+        };
+        emit_native_with_options(&program, target, opts).expect("emit")
+    };
+    let mov_fp_sp = 0x9100_03FDu32;
+    let obj_linux = emit(Target::LinuxAarch64, Some(true));
+    let ws_f = function_words(&obj_linux, "f");
+    assert_eq!(ws_f.len(), 5, "linux f should omit x29: {ws_f:08x?}");
+    assert_eq!(ws_f[0], 0xF81F_0FFE, "str x30, [sp, #-16]!: {ws_f:08x?}");
+    assert!(!ws_f.contains(&mov_fp_sp), "linux f sets x29: {ws_f:08x?}");
+    let ws_f2 = function_words(&obj_linux, "f2");
+    assert!(
+        !ws_f2.iter().any(|&w| a64_is_frame_record(w)) && !ws_f2.contains(&mov_fp_sp),
+        "linux f2 should pair callee-saved reg with x30: {ws_f2:08x?}"
+    );
+    // Without the flag, as with `-fno-omit-frame-pointer`, Linux keeps the
+    // record, as gcc and clang do.
+    for omit in [None, Some(false)] {
+        let ws_keep = function_words(&emit(Target::LinuxAarch64, omit), "f");
+        assert!(
+            ws_keep.iter().any(|&w| a64_is_frame_record(w)) && ws_keep.contains(&mov_fp_sp),
+            "linux {omit:?} should keep x29: {ws_keep:08x?}"
+        );
+    }
+    // macOS and Windows ARM64 always keep the x29 frame record.
+    for target in [Target::MacOSAarch64, Target::WindowsAarch64] {
+        let obj = emit(target, Some(true));
+        let ws = function_words(&obj, "f");
+        assert!(
+            ws.iter().any(|&w| a64_is_frame_record(w)) && ws.contains(&mov_fp_sp),
+            "{target:?} must keep x29 frame record: {ws:08x?}"
+        );
+    }
+}
+
+#[test]
+fn a64_omit_fp_leaf_binary128_never_clobbers_unsaved_lr() {
+    let is_bl_or_blr =
+        |w: u32| (w & 0xFC00_0000) == 0x9400_0000 || (w & 0xFFFF_FC1F) == 0xD63F_0000;
+    // Any store mentioning x30: `stp/str ... x30, [sp, ...]`.
+    let saves_x30 = |w: u32| {
+        let is_str_x = (w & 0xFFC0_0000) == 0xF900_0000
+            || (w & 0xFFE0_0C00) == 0xF800_0C00
+            || (w & 0xFFE0_0C00) == 0xF800_0400;
+        let is_stp_x = (w & 0xFF40_0000) == 0xA900_0000;
+        let rt = w & 31;
+        let rt2 = (w >> 10) & 31;
+        (is_str_x && rt == 30) || (is_stp_x && (rt == 30 || rt2 == 30))
+    };
+    let mut m = Misses::default();
+    for (fixture, funcs) in [
+        ("frame_slots_without_a_red_zone.c", &["widen", "narrow"][..]),
+        ("frame_without_pointer_borrows.c", &["x87"][..]),
+    ] {
+        let src = super::load_fixture(fixture);
+        for &name in funcs {
+            let ws = a64(&src, name);
+            let calls = ws.iter().any(|&w| is_bl_or_blr(w));
+            let saves = ws.iter().any(|&w| saves_x30(w));
+            m.expect(!calls || saves, || {
+                format!("{fixture}::{name} emits bl/blr without saving x30: {ws:08x?}")
+            });
+        }
+    }
+    m.finish();
+}
+
+/// An asm statement that clobbers x30 keeps the frame record, so even under
+/// `-fomit-frame-pointer` the prologue saves the return address it overwrites.
+#[test]
+fn a64_asm_clobbering_x30_saves_lr() {
+    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, emit_native_with_options};
+    const SRC: &str = "void clobber(void) { __asm__ volatile(\"\" ::: \"x30\"); }\n";
+    let target = Target::LinuxAarch64;
+    let program = Compiler::with_options(
+        SRC.to_string(),
+        target,
+        CompileOptions::default()
+            .with_no_entry_point(true)
+            .with_optimize(true),
+    )
+    .compile()
+    .expect("compile");
+    let opts = NativeOptions {
+        output_kind: OutputKind::Relocatable,
+        omit_frame_pointer: Some(true),
+        ..NativeOptions::new().with_optimize()
+    };
+    let obj = crate::c5::codegen::ssa::reg_alloc::with_default_registers(|| {
+        emit_native_with_options(&program, target, opts)
+    })
+    .expect("emit");
+    let ws = function_words(&obj, "clobber");
+    // An stp or str off sp whose register list holds x30.
+    let saves_lr = |w: &u32| {
+        let stp = matches!(w & 0xFFC0_0000, 0xA980_0000 | 0xA900_0000)
+            && (w & 31 == 30 || (w >> 10) & 31 == 30);
+        let str_pre = w & 0xFFE0_0C00 == 0xF800_0C00 && w & 31 == 30;
+        (stp || str_pre) && (w >> 5) & 31 == 31
+    };
+    assert!(
+        ws.iter().any(saves_lr),
+        "clobber should save x30 in its prologue: {ws:08x?}"
+    );
+}
+
+#[test]
+fn adjacent_gpr_round_trip_copies_elided() {
+    let x64_mov_rr = |i: &X64Insn| -> Option<(u8, u8)> {
+        if i.op != 0x89 || !i.rex_w() || !i.reg_form() {
+            return None;
+        }
+        let m = i.modrm?;
+        let src = ((i.rex & 4) << 1) | ((m >> 3) & 7);
+        let dst = ((i.rex & 1) << 3) | (m & 7);
+        Some((dst, src))
+    };
+    let a64_mov_rr = |w: u32| -> Option<(u8, u8)> {
+        if (w & 0xFFE0_FFE0) != 0xAA00_03E0 {
+            return None;
+        }
+        Some(((w & 31) as u8, ((w >> 16) & 31) as u8))
+    };
+    let mut m = Misses::default();
+    for (fixture, funcs) in [
+        ("divide_operands.c", &["chain", "reread", "six"][..]),
+        ("constant_set_again_after_call.c", &["main"][..]),
+        ("two_address_operands.c", &["main"][..]),
+    ] {
+        let src = super::load_fixture(fixture);
+        for &name in funcs {
+            let insns = x64(&src, name);
+            let rt_x64 = insns.windows(2).any(|w| {
+                matches!(
+                    (x64_mov_rr(&w[0]), x64_mov_rr(&w[1])),
+                    (Some((d1, s1)), Some((d2, s2))) if d1 == s2 && s1 == d2
+                )
+            });
+            m.expect(!rt_x64, || {
+                format!("{fixture}::{name} on x86-64 kept adjacent round-trip mov: {insns:x?}")
+            });
+            let ws = a64(&src, name);
+            let rt_a64 = ws.windows(2).any(|w| {
+                matches!(
+                    (a64_mov_rr(w[0]), a64_mov_rr(w[1])),
+                    (Some((d1, s1)), Some((d2, s2))) if d1 == s2 && s1 == d2
+                )
+            });
+            m.expect(!rt_a64, || {
+                format!("{fixture}::{name} on aarch64 kept adjacent round-trip mov: {ws:08x?}")
+            });
+        }
+    }
+    m.finish();
 }

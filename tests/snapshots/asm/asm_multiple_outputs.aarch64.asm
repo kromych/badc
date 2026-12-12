@@ -33,14 +33,12 @@ Disassembly of section .text:
                	add	w1, w9, #0x1
                	add	w2, w9, #0x2
                	add	w3, w9, #0x3
-               	mov	x17, #0x3e8             // =1000
-               	mul	x0, x0, x17
+               	mov	x4, #0x3e8              // =1000
                	mov	x17, #0x64              // =100
                	mul	x1, x1, x17
-               	add	x0, x0, x1
-               	mov	x17, #0xa               // =10
-               	mul	x1, x2, x17
-               	add	x0, x0, x1
+               	madd	x0, x0, x4, x1
+               	mov	x1, #0xa                // =10
+               	madd	x0, x2, x1, x0
                	add	x0, x0, x3
                	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
@@ -96,9 +94,8 @@ Disassembly of section .text:
                	sub	x10, x0, x1
                	mov	x0, x9
                	mov	x1, x10
-               	mov	x17, #0x64              // =100
-               	mul	x0, x0, x17
-               	add	x0, x0, x1
+               	mov	x2, #0x64               // =100
+               	madd	x0, x0, x2, x1
                	ret
 
 <sink>:
@@ -198,14 +195,13 @@ Disassembly of section .text:
                	ldp	x20, x21, [sp], #0x40
                	ret
                	mov	x0, #0x5                // =5
-               	stur	x0, [x29, #-0x10]
-               	stur	x0, [x29, #-0x8]
-               	sub	x0, x29, #0x10
-               	sub	x1, x29, #0x8
+               	stp	x0, x0, [sp, #0x20]
+               	add	x0, sp, #0x20
+               	add	x1, sp, #0x28
                	mov	x2, #0x9                // =9
                	bl	<addr>
                	cbz	w0, <addr>
-               	ldur	x0, [x29, #-0x10]
+               	ldr	x0, [sp, #0x20]
                	cmp	x0, #0x9
                	b.eq	<addr>
                	mov	x0, #0x4                // =4
@@ -214,16 +210,16 @@ Disassembly of section .text:
                	ldp	x20, x21, [sp], #0x40
                	ret
                	mov	x0, #0x5                // =5
-               	stur	x0, [x29, #-0x8]
-               	sub	x0, x29, #0x10
-               	sub	x1, x29, #0x8
+               	str	x0, [sp, #0x28]
+               	add	x0, sp, #0x20
+               	add	x1, sp, #0x28
                	mov	x2, #0xb                // =11
                	bl	<addr>
                	cbnz	w0, <addr>
-               	ldur	x0, [x29, #-0x10]
+               	ldr	x0, [sp, #0x20]
                	cmp	x0, #0x9
                	b.ne	<addr>
-               	ldur	x0, [x29, #-0x8]
+               	ldr	x0, [sp, #0x28]
                	cmp	x0, #0x9
                	b.eq	<addr>
                	mov	x0, #0x5                // =5

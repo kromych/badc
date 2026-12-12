@@ -18,15 +18,15 @@ Disassembly of section .text:
                	mov	x29, sp
                	sub	sp, sp, #0x10
                	mov	x0, #0x0                // =0
-               	stur	w0, [x29, #-0x8]
+               	str	w0, [sp, #0x8]
                	b	<addr>
-               	ldursw	x1, [x29, #-0x8]
+               	ldrsw	x1, [sp, #0x8]
                	add	x1, x1, #0x1
-               	stur	w1, [x29, #-0x8]
+               	str	w1, [sp, #0x8]
                	add	x0, x0, #0x1
                	cmp	w0, #0xa
                	b.gt	<addr>
-               	ldursw	x1, [x29, #-0x8]
+               	ldrsw	x1, [sp, #0x8]
                	cmp	w1, #0x3
                	b.lt	<addr>
                	cmp	w0, #0x3

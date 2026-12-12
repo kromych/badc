@@ -30,18 +30,17 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	leaq	(%rsp), %rcx
                	addq	%rax, %rcx
-               	leaq	(%rdi,%rax), %rdx
+               	leal	(%rdi,%rax), %edx
                	movb	%dl, (%rcx)
                	incq	%rax
-               	nopw	(%rax,%rax)
                	cmpl	$0x100, %eax            # imm = 0x100
                	jl	<addr>
+               	nop
                	testl	%edi, %edi
                	jle	<addr>
-               	decq	%rdi
+               	decl	%edi
                	callq	<addr>
                	movsbq	(%rsp), %rax
-               	nop
                	addq	$0x108, %rsp            # imm = 0x108
                	retq
 
@@ -87,8 +86,7 @@ Disassembly of section .text:
                	movl	$0x2, %eax
                	leave
                	retq
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x1, %eax
+               	cmpl	$0x1, <rip> # <addr>
                	je	<addr>
                	movl	$0x3, %eax
                	leave

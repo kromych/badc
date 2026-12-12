@@ -55,8 +55,7 @@ Disassembly of section .text:
                	leaq	-0xd0(%rbp), %r10
                	movq	%r10, 0x10(%rcx)
                	movq	%rax, %rcx
-               	movl	-0xd0(%rbp), %edx
-               	cmpl	%edx, %eax
+               	cmpl	-0xd0(%rbp), %eax
                	jge	<addr>
                	leaq	-0x18(%rbp), %rdx
                	movq	%rdx, %r11
@@ -65,6 +64,7 @@ Disassembly of section .text:
                	jae	<addr>
                	addq	0x10(%r11), %r10
                	addl	$0x10, 0x4(%r11)
+               	nopl	(%rax)
                	jmp	<addr>
                	movq	0x8(%r11), %r10
                	addq	$0xf, %r10
@@ -75,12 +75,10 @@ Disassembly of section .text:
                	movups	(%rdx), %xmm0
                	vpextrb	$0x0, %xmm0, %edx
                	vpextrb	$0xf, %xmm0, %esi
-               	addq	%rsi, %rdx
-               	addq	%rdx, %rcx
-               	incq	%rax
-               	movl	-0xd0(%rbp), %edx
-               	nopl	(%rax)
-               	cmpl	%edx, %eax
+               	addl	%esi, %edx
+               	addl	%edx, %ecx
+               	incl	%eax
+               	cmpl	-0xd0(%rbp), %eax
                	jl	<addr>
                	leaq	-0x18(%rbp), %rax
                	movq	%rcx, %rax
@@ -117,8 +115,7 @@ Disassembly of section .text:
                	leaq	-0xd0(%rbp), %r10
                	movq	%r10, 0x10(%rcx)
                	movq	%rax, %rcx
-               	movl	-0xd0(%rbp), %edx
-               	cmpl	%edx, %eax
+               	cmpl	-0xd0(%rbp), %eax
                	jge	<addr>
                	leaq	-0x18(%rbp), %rdx
                	movq	%rdx, %r11
@@ -134,11 +131,11 @@ Disassembly of section .text:
                	movsd	(%rdx), %xmm0
                	vpextrb	$0x0, %xmm0, %edx
                	vpextrb	$0x7, %xmm0, %esi
-               	addq	%rsi, %rdx
-               	addq	%rdx, %rcx
-               	incq	%rax
-               	movl	-0xd0(%rbp), %edx
-               	cmpl	%edx, %eax
+               	addl	%esi, %edx
+               	addl	%edx, %ecx
+               	incl	%eax
+               	nop
+               	cmpl	-0xd0(%rbp), %eax
                	jl	<addr>
                	leaq	-0x18(%rbp), %rax
                	movq	%rcx, %rax
@@ -175,8 +172,7 @@ Disassembly of section .text:
                	leaq	-0xd0(%rbp), %r10
                	movq	%r10, 0x10(%rcx)
                	xorps	%xmm0, %xmm0
-               	movl	-0xd0(%rbp), %ecx
-               	cmpl	%ecx, %eax
+               	cmpl	-0xd0(%rbp), %eax
                	jge	<addr>
                	leaq	-0x18(%rbp), %rcx
                	movq	%rcx, %r11
@@ -193,6 +189,7 @@ Disassembly of section .text:
                	leaq	-0x18(%rbp), %rdx
                	movq	%rdx, %r11
                	movl	0x4(%r11), %r10d
+               	nopw	%cs:(%rax,%rax)
                	cmpq	$0xb0, %r10
                	jae	<addr>
                	addq	0x10(%r11), %r10
@@ -205,6 +202,7 @@ Disassembly of section .text:
                	leaq	-0x18(%rbp), %rdx
                	movq	%rdx, %r11
                	movl	0x4(%r11), %r10d
+               	nopw	%cs:(%rax,%rax)
                	cmpq	$0xb0, %r10
                	jae	<addr>
                	addq	0x10(%r11), %r10
@@ -225,9 +223,9 @@ Disassembly of section .text:
                	cvtsi2sd	%rcx, %xmm2
                	addsd	%xmm2, %xmm1
                	addsd	%xmm1, %xmm0
-               	incq	%rax
-               	movl	-0xd0(%rbp), %ecx
-               	cmpl	%ecx, %eax
+               	incl	%eax
+               	nopw	(%rax,%rax)
+               	cmpl	-0xd0(%rbp), %eax
                	jl	<addr>
                	leaq	-0x18(%rbp), %rax
                	leave
@@ -263,8 +261,7 @@ Disassembly of section .text:
                	leaq	-0xd0(%rbp), %r10
                	movq	%r10, 0x10(%rcx)
                	xorps	%xmm0, %xmm0
-               	movl	-0xd0(%rbp), %ecx
-               	cmpl	%ecx, %eax
+               	cmpl	-0xd0(%rbp), %eax
                	jge	<addr>
                	leaq	-0x18(%rbp), %rcx
                	movq	%rcx, %r11
@@ -273,6 +270,7 @@ Disassembly of section .text:
                	jae	<addr>
                	addq	0x10(%r11), %r10
                	addl	$0x10, 0x4(%r11)
+               	nopl	(%rax)
                	jmp	<addr>
                	movq	0x8(%r11), %r10
                	addq	$0x8, 0x8(%r11)
@@ -292,70 +290,68 @@ Disassembly of section .text:
                	movsd	(%rcx), %xmm1
                	vpextrb	$0x0, %xmm1, %ecx
                	vpextrb	$0x7, %xmm1, %edx
-               	addq	%rdx, %rcx
+               	addl	%edx, %ecx
                	movslq	%ecx, %rcx
                	xorps	%xmm1, %xmm1
                	cvtsi2sd	%rcx, %xmm1
                	vaddsd	%xmm1, %xmm2, %xmm1
                	addsd	%xmm1, %xmm0
-               	incq	%rax
-               	movl	-0xd0(%rbp), %ecx
-               	nopl	(%rax,%rax)
-               	cmpl	%ecx, %eax
+               	incl	%eax
+               	cmpl	-0xd0(%rbp), %eax
                	jl	<addr>
                	leaq	-0x18(%rbp), %rax
                	leave
                	retq
 
 <ramp>:
-               	movq	%rdi, %rax
-               	andq	$0xff, %rax
+               	movl	%edi, %eax
+               	andl	$0xff, %eax
                	vpinsrb	$0x0, %eax, %xmm0, %xmm0
-               	leaq	0x1(%rax), %rcx
-               	andq	$0xff, %rcx
+               	leal	0x1(%rax), %ecx
+               	andl	$0xff, %ecx
                	vpinsrb	$0x1, %ecx, %xmm0, %xmm0
-               	leaq	0x2(%rax), %rcx
-               	andq	$0xff, %rcx
+               	leal	0x2(%rax), %ecx
+               	andl	$0xff, %ecx
                	vpinsrb	$0x2, %ecx, %xmm0, %xmm0
-               	leaq	0x3(%rax), %rcx
-               	andq	$0xff, %rcx
+               	leal	0x3(%rax), %ecx
+               	andl	$0xff, %ecx
                	vpinsrb	$0x3, %ecx, %xmm0, %xmm0
-               	leaq	0x4(%rax), %rcx
-               	andq	$0xff, %rcx
+               	leal	0x4(%rax), %ecx
+               	andl	$0xff, %ecx
                	vpinsrb	$0x4, %ecx, %xmm0, %xmm0
-               	leaq	0x5(%rax), %rcx
-               	andq	$0xff, %rcx
+               	leal	0x5(%rax), %ecx
+               	andl	$0xff, %ecx
                	vpinsrb	$0x5, %ecx, %xmm0, %xmm0
-               	leaq	0x6(%rax), %rcx
-               	andq	$0xff, %rcx
+               	leal	0x6(%rax), %ecx
+               	andl	$0xff, %ecx
                	vpinsrb	$0x6, %ecx, %xmm0, %xmm0
-               	leaq	0x7(%rax), %rcx
-               	andq	$0xff, %rcx
+               	leal	0x7(%rax), %ecx
+               	andl	$0xff, %ecx
                	vpinsrb	$0x7, %ecx, %xmm0, %xmm0
-               	leaq	0x8(%rax), %rcx
-               	andq	$0xff, %rcx
+               	leal	0x8(%rax), %ecx
+               	andl	$0xff, %ecx
                	vpinsrb	$0x8, %ecx, %xmm0, %xmm0
-               	addq	$0x9, %rax
-               	andq	$0xff, %rax
+               	addl	$0x9, %eax
+               	andl	$0xff, %eax
                	vpinsrb	$0x9, %eax, %xmm0, %xmm0
-               	andq	$0xff, %rdi
-               	leaq	0xa(%rdi), %rax
-               	andq	$0xff, %rax
+               	andl	$0xff, %edi
+               	leal	0xa(%rdi), %eax
+               	andl	$0xff, %eax
                	vpinsrb	$0xa, %eax, %xmm0, %xmm0
-               	leaq	0xb(%rdi), %rax
-               	andq	$0xff, %rax
+               	leal	0xb(%rdi), %eax
+               	andl	$0xff, %eax
                	vpinsrb	$0xb, %eax, %xmm0, %xmm0
-               	leaq	0xc(%rdi), %rax
-               	andq	$0xff, %rax
+               	leal	0xc(%rdi), %eax
+               	andl	$0xff, %eax
                	vpinsrb	$0xc, %eax, %xmm0, %xmm0
-               	leaq	0xd(%rdi), %rax
-               	andq	$0xff, %rax
+               	leal	0xd(%rdi), %eax
+               	andl	$0xff, %eax
                	vpinsrb	$0xd, %eax, %xmm0, %xmm0
-               	leaq	0xe(%rdi), %rax
-               	andq	$0xff, %rax
+               	leal	0xe(%rdi), %eax
+               	andl	$0xff, %eax
                	vpinsrb	$0xe, %eax, %xmm0, %xmm0
-               	leaq	0xf(%rdi), %rax
-               	andq	$0xff, %rax
+               	leal	0xf(%rdi), %eax
+               	andl	$0xff, %eax
                	vpinsrb	$0xf, %eax, %xmm0, %xmm0
                	retq
 

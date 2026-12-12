@@ -59,12 +59,12 @@ Disassembly of section .text:
                	incq	%rax
                	cmpl	%esi, %eax
                	jge	<addr>
-               	imulq	$0xa, %rax, %rcx
+               	imull	$0xa, %eax, %ecx
                	movslq	%ecx, %rcx
-               	nopl	(%rax,%rax)
                	testb	$0x1, %al
                	jne	<addr>
                	movq	(%rdi,%rax,8), %rcx
+               	nop
                	jmp	<addr>
                	movq	%rdx, %rax
                	retq
@@ -85,7 +85,7 @@ Disassembly of section .text:
                	movsbq	<rip>, %rax # <addr>
                	cmpl	$0x1, %eax
                	jg	<addr>
-               	incq	%rax
+               	incl	%eax
                	movb	%al, <rip> # <addr>
                	movsbq	<rip>, %rax # <addr>
                	cmpl	$0x1, %eax

@@ -27,30 +27,24 @@ Disassembly of section .text:
 
 <main>:
                	xorl	%eax, %eax
-               	movl	<rip>, %ecx # <addr>
-               	cmpl	$0x14, %ecx
+               	cmpl	$0x14, <rip> # <addr>
                	jne	<addr>
-               	movq	<rip>, %rcx # <addr>
-               	cmpq	$0x30ae, %rcx           # imm = 0x30AE
+               	cmpq	$0x30ae, <rip> # imm = 0x30AE
+                                                # <addr>
                	je	<addr>
                	movl	$0x2, %eax
-               	movl	<rip>, %ecx # <addr>
-               	cmpl	$0x4, %ecx
+               	cmpl	$0x4, <rip> # <addr>
                	jne	<addr>
                	movq	<rip>, %rcx # <addr>
-               	movl	0x8(%rcx), %ecx
-               	cmpl	$0x6, %ecx
+               	cmpl	$0x6, 0x8(%rcx)
                	jne	<addr>
                	movq	<rip>, %rcx # <addr>
-               	movl	(%rcx), %ecx
-               	cmpl	$0x1e, %ecx
+               	cmpl	$0x1e, (%rcx)
                	je	<addr>
                	orq	$0x4, %rax
-               	movl	<rip>, %ecx # <addr>
-               	cmpl	$0xc8, %ecx
+               	cmpl	$0xc8, <rip> # <addr>
                	jne	<addr>
-               	movl	<rip>, %ecx # <addr>
-               	cmpl	$-0x5, %ecx
+               	cmpl	$-0x5, <rip> # <addr>
                	je	<addr>
                	orq	$0x8, %rax
                	movq	%rax, %rcx
@@ -59,16 +53,14 @@ Disassembly of section .text:
                	ucomisd	<rip>, %xmm0 # <addr>
                	cmovneq	%rcx, %rax
                	cmovpq	%rcx, %rax
-               	movl	<rip>, %ecx # <addr>
-               	cmpl	$0x1020304, %ecx        # imm = 0x1020304
+               	cmpl	$0x1020304, <rip> # imm = 0x1020304
+                                                # <addr>
                	jne	<addr>
-               	movl	<rip>, %ecx # <addr>
-               	cmpl	$0x6, %ecx
+               	cmpl	$0x6, <rip> # <addr>
                	je	<addr>
                	orq	$0x20, %rax
                	movq	%rax, %rcx
                	orq	$0x40, %rcx
-               	movl	<rip>, %edx # <addr>
-               	cmpl	$0x1e, %edx
+               	cmpl	$0x1e, <rip> # <addr>
                	cmovneq	%rcx, %rax
                	retq

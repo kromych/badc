@@ -374,15 +374,15 @@ Disassembly of section .text:
                	csel	x4, xzr, x17, eq
                	b	<addr>
                	mov	w1, w9
-               	mov	x17, #0x7               // =7
-               	mul	x1, x1, x17
+               	lsl	x17, x1, #3
+               	sub	x1, x17, x1
                	cmp	x0, x1
                	mov	x17, #0x1a              // =26
                	csel	x4, xzr, x17, eq
                	b	<addr>
                	sxtw	x1, w9
-               	mov	x17, #0x7               // =7
-               	mul	x1, x1, x17
+               	lsl	x17, x1, #3
+               	sub	x1, x17, x1
                	cmp	x0, x1
                	mov	x17, #0x19              // =25
                	csel	x4, xzr, x17, eq
@@ -448,20 +448,17 @@ Disassembly of section .text:
                	mov	x17, #0xd               // =13
                	csel	x4, xzr, x17, eq
                	b	<addr>
-               	mvn	x2, x6
-               	eor	x2, x5, x2
+               	eon	x2, x5, x6
                	cmp	x0, x2
                	mov	x17, #0xc               // =12
                	csel	x4, xzr, x17, eq
                	b	<addr>
-               	mvn	x2, x6
-               	orr	x2, x5, x2
+               	orn	x2, x5, x6
                	cmp	x0, x2
                	mov	x17, #0xb               // =11
                	csel	x4, xzr, x17, eq
                	b	<addr>
-               	mvn	x2, x6
-               	and	x2, x5, x2
+               	bic	x2, x5, x6
                	cmp	x0, x2
                	mov	x17, #0xa               // =10
                	csel	x4, xzr, x17, eq

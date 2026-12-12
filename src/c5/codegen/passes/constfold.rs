@@ -1317,6 +1317,22 @@ pub(crate) fn fold_addr_compares(func: &mut FunctionSsa, facts: &AddrFacts) -> b
     changed
 }
 
+/// Whether `func` still holds any deferred query intrinsic that
+/// [`resolve_constant_p`] resolves.
+pub(crate) fn has_deferred_queries(func: &FunctionSsa) -> bool {
+    use crate::c5::op::Intrinsic;
+    func.insts.iter().any(|inst| {
+        matches!(
+            inst,
+            Inst::Intrinsic { kind, .. }
+                if *kind == Intrinsic::ConstantP as i64
+                    || *kind == Intrinsic::ObjectSize as i64
+                    || *kind == Intrinsic::SubobjectBound as i64
+                    || *kind == Intrinsic::BuiltinArg as i64
+        )
+    })
+}
+
 /// Resolve every remaining deferred `__builtin_constant_p` to 0 and
 /// `__builtin_object_size` to its type's fallback. Called once the
 /// branch-fold fixed point stalls: no later pass discovers new constants or

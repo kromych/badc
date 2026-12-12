@@ -67,12 +67,11 @@ Disassembly of section .text:
                	movq	%rax, %r10
                	movq	%r10, 0x20(%rsp)
                	movw	$0x1, 0x30(%rsp)
-               	movq	<rip>, %rcx # <addr>
                	movq	%rbx, %rdi
                	movl	$0x6, %esi
                	leaq	0x30(%rsp), %rdx
                	movb	$0x0, %al
-               	callq	*%rcx
+               	callq	*<rip> # <addr>
                	movq	%rax, 0x18(%rsp)
                	movq	%rbx, %rdi
                	callq	<addr>

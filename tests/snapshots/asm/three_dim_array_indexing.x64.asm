@@ -29,11 +29,11 @@ Disassembly of section .text:
                	pushq	%rax
                	movzbq	<rip>, %rax # <addr>
                	movzbq	<rip>, %rcx # <addr>
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	movzbq	<rip>, %rcx # <addr>
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	movzbq	<rip>, %rcx # <addr>
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	cmpl	$0xa, %eax
                	je	<addr>
                	movl	$0x1, %eax
@@ -41,11 +41,11 @@ Disassembly of section .text:
                	retq
                	movzbq	<rip>, %rax # <addr>
                	movzbq	<rip>, %rcx # <addr>
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	movzbq	<rip>, %rcx # <addr>
-               	addq	%rax, %rcx
+               	addl	%eax, %ecx
                	movzbq	<rip>, %rax # <addr>
-               	addq	%rax, %rcx
+               	addl	%eax, %ecx
                	cmpl	$0x2a, %ecx
                	je	<addr>
                	movl	$0x2, %eax
@@ -53,11 +53,11 @@ Disassembly of section .text:
                	retq
                	movzbq	<rip>, %rcx # <addr>
                	movzbq	<rip>, %rdx # <addr>
-               	addq	%rdx, %rcx
+               	addl	%edx, %ecx
                	movzbq	<rip>, %rdx # <addr>
-               	addq	%rdx, %rcx
+               	addl	%edx, %ecx
                	movzbq	<rip>, %rdx # <addr>
-               	addq	%rdx, %rcx
+               	addl	%edx, %ecx
                	cmpl	$0x4a, %ecx
                	je	<addr>
                	movl	$0x3, %eax
@@ -74,21 +74,20 @@ Disassembly of section .text:
                	movl	$0x5, %eax
                	popq	%r11
                	retq
-               	movzbq	<rip>, %rax # <addr>
-               	cmpl	$0x18, %eax
+               	cmpb	$0x18, <rip> # <addr>
                	je	<addr>
                	movl	$0x6, %eax
                	popq	%r11
                	retq
                	movzbq	<rip>, %rax # <addr>
-               	subq	%rcx, %rax
+               	subl	%ecx, %eax
                	cmpl	$0xc, %eax
                	je	<addr>
                	movl	$0x7, %eax
                	popq	%r11
                	retq
                	movzbq	<rip>, %rax # <addr>
-               	subq	%rcx, %rax
+               	subl	%ecx, %eax
                	cmpl	$0x4, %eax
                	je	<addr>
                	movl	$0x8, %eax

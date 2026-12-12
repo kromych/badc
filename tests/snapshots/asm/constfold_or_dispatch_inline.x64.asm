@@ -26,26 +26,26 @@ Disassembly of section .text:
                	int3
 
 <c0>:
-               	leaq	0x1(%rdi), %rax
-               	shlq	%rax
+               	leal	0x1(%rdi), %eax
+               	shll	%eax
                	retq
 
 <c1>:
-               	leaq	0x2(%rdi), %rax
-               	shlq	%rax
-               	incq	%rax
+               	leal	0x2(%rdi), %eax
+               	shll	%eax
+               	incl	%eax
                	retq
 
 <c2>:
-               	leaq	0x1(%rdi), %rax
-               	shlq	%rax
-               	addq	$0x2, %rax
+               	leal	0x1(%rdi), %eax
+               	shll	%eax
+               	addl	$0x2, %eax
                	retq
 
 <c3>:
-               	leaq	0x4(%rdi), %rax
-               	shlq	%rax
-               	addq	$0x3, %rax
+               	leal	0x4(%rdi), %eax
+               	shll	%eax
+               	addl	$0x3, %eax
                	retq
 
 <main>:

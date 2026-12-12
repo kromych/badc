@@ -65,34 +65,34 @@ Disassembly of section .text:
                	retq
 
 <via_scale>:
-               	orq	$0x1, %rdi
+               	orl	$0x1, %edi
                	jmp	<addr>
 
 <via_widen>:
-               	incq	%rdi
+               	incl	%edi
                	jmp	<addr>
 
 <via_halve>:
-               	xorq	$0x2, %rdi
+               	xorl	$0x2, %edi
                	jmp	<addr>
 
 <via_sum>:
-               	decq	%rsi
+               	decl	%esi
                	jmp	<addr>
 
 <via_pick>:
-               	subq	$0x5, %rsi
+               	subl	$0x5, %esi
                	jmp	<addr>
 
 <via_pick_u>:
-               	incq	%rsi
+               	incl	%esi
                	jmp	<addr>
 
 <via_byte>:
                	jmp	<addr>
 
 <via_half>:
-               	andq	$0xffff, %rdi           # imm = 0xFFFF
+               	andl	$0xffff, %edi           # imm = 0xFFFF
                	jmp	<addr>
 
 <main>:

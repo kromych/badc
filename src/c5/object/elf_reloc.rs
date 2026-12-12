@@ -6,9 +6,9 @@
 use crate::c5::object::elf_abi::{
     ELFOSABI_GNU, EM_386, EM_AARCH64, EM_X86_64, ET_REL, GRP_COMDAT, NT_GNU_PROPERTY_TYPE_0,
     SHF_ALLOC, SHF_EXECINSTR, SHF_GROUP, SHF_INFO_LINK, SHF_LINK_ORDER, SHF_MERGE, SHF_STRINGS,
-    SHF_TLS, SHF_WRITE, SHN_ABS, SHN_COMMON, SHN_LORESERVE, SHN_UNDEF, SHT_FINI_ARRAY, SHT_GROUP,
-    SHT_INIT_ARRAY, SHT_LLVM_DEPENDENT_LIBRARIES, SHT_NOBITS, SHT_NOTE, SHT_PREINIT_ARRAY,
-    SHT_PROGBITS, SHT_REL, SHT_RELA, SHT_STRTAB, SHT_SYMTAB, STB_GLOBAL, STB_GNU_UNIQUE, STB_LOCAL,
+    SHF_TLS, SHF_WRITE, SHN_LORESERVE, SHN_XINDEX, SHT_FINI_ARRAY, SHT_GROUP, SHT_INIT_ARRAY,
+    SHT_LLVM_DEPENDENT_LIBRARIES, SHT_NOBITS, SHT_NOTE, SHT_PREINIT_ARRAY, SHT_PROGBITS, SHT_REL,
+    SHT_RELA, SHT_STRTAB, SHT_SYMTAB, SHT_SYMTAB_SHNDX, STB_GLOBAL, STB_GNU_UNIQUE, STB_LOCAL,
     STB_WEAK, STT_FILE, STT_FUNC, STT_NOTYPE, STT_OBJECT, STT_SECTION, STT_TLS, STV_DEFAULT,
 };
 
@@ -25,7 +25,8 @@ use super::super::program::{Program, SymVisibility};
 use super::Machine;
 use super::dwarf_reloc::{self, DwarfReloc, DwarfRelocTarget};
 use super::elf_class::{
-    Elf64Ehdr, Elf64Rela, Elf64Shdr, Elf64Sym, ElfClass, write_ehdr, write_shdr, write_sym,
+    Elf64Ehdr, Elf64Rela, Elf64Shdr, Elf64Sym, ElfClass, SymSection, e_shnum_field,
+    e_shstrndx_field, write_ehdr, write_shdr, write_sym,
 };
 use super::strtab::build_string_table;
 use super::{AddrPart, Build};
@@ -334,7 +335,7 @@ struct TailSection {
     flags: u64,
     align: u64,
     entsize: u64,
-    link: u16,
+    link: u32,
     count: usize,
     rela: Vec<u8>,
 }
@@ -415,9 +416,9 @@ fn text_slot_rela(
     text_off: usize,
     carve: &CarvePlan,
     text_sym_idx: u64,
-    text_shndx: u16,
+    text_shndx: u32,
     rtype_abs64: u32,
-) -> (Elf64Rela, u16) {
+) -> (Elf64Rela, u32) {
     let (sym, addend, shndx) = match carve.map_text(text_off as u64) {
         Some((e, new_off)) => (carve.sym_idx[e], new_off as i64, carve.shndx[e]),
         None => (text_sym_idx, text_off as i64, text_shndx),
@@ -441,7 +442,7 @@ fn build_patchable_entry_sections(
     build: &Build,
     carve: &CarvePlan,
     text_sym_idx: u64,
-    text_shndx: u16,
+    text_shndx: u32,
     rtype_abs64: u32,
 ) -> Vec<TailSection> {
     build
@@ -472,7 +473,7 @@ fn build_mcount_loc_section(
     build: &Build,
     carve: &CarvePlan,
     text_sym_idx: u64,
-    text_shndx: u16,
+    text_shndx: u32,
     rtype_abs64: u32,
 ) -> Option<TailSection> {
     if build.mcount_sites.is_empty() {
@@ -515,7 +516,7 @@ struct CarvePlan {
     text_ranges: Vec<CarveRange>,
     /// `.text` prefix length that stays in place.
     text_keep_len: usize,
-    shndx: Vec<u16>,
+    shndx: Vec<u32>,
     sym_idx: Vec<u64>,
 }
 
@@ -918,30 +919,30 @@ fn plan_data_layout(
     })
 }
 
-const SHIDX_TEXT: u16 = 1;
-const SHIDX_RELA_TEXT: u16 = 2;
-const SHIDX_DATA: u16 = 3;
-const SHIDX_BSS: u16 = 4;
-const SHIDX_SYMTAB: u16 = 5;
-const SHIDX_STRTAB: u16 = 6;
-const SHIDX_SHSTRTAB: u16 = 7;
-const SHIDX_RELA_DATA: u16 = 8;
-const SHIDX_NOTE_BADC: u16 = 9;
-const SHIDX_DEBUG_INFO: u16 = 10;
-const SHIDX_RELA_DEBUG_INFO: u16 = 11;
-const SHIDX_DEBUG_ABBREV: u16 = 12;
-const SHIDX_DEBUG_LINE: u16 = 13;
-const SHIDX_RELA_DEBUG_LINE: u16 = 14;
-const SHIDX_DEBUG_STR: u16 = 15;
-const SHIDX_TDATA: u16 = 16;
-const SHIDX_TBSS: u16 = 17;
-const SHIDX_RELA_TDATA: u16 = 18;
+const SHIDX_TEXT: u32 = 1;
+const SHIDX_RELA_TEXT: u32 = 2;
+const SHIDX_DATA: u32 = 3;
+const SHIDX_BSS: u32 = 4;
+const SHIDX_SYMTAB: u32 = 5;
+const SHIDX_STRTAB: u32 = 6;
+const SHIDX_SHSTRTAB: u32 = 7;
+const SHIDX_RELA_DATA: u32 = 8;
+const SHIDX_NOTE_BADC: u32 = 9;
+const SHIDX_DEBUG_INFO: u32 = 10;
+const SHIDX_RELA_DEBUG_INFO: u32 = 11;
+const SHIDX_DEBUG_ABBREV: u32 = 12;
+const SHIDX_DEBUG_LINE: u32 = 13;
+const SHIDX_RELA_DEBUG_LINE: u32 = 14;
+const SHIDX_DEBUG_STR: u32 = 15;
+const SHIDX_TDATA: u32 = 16;
+const SHIDX_TBSS: u32 = 17;
+const SHIDX_RELA_TDATA: u32 = 18;
 const FIXED_SECTION_COUNT: usize = 16;
 
 /// A label defined inside an inline-asm named section.
 struct AsmLabelSym<'a> {
     name: &'a str,
-    shndx: u16,
+    shndx: SymSection,
     sec_sym: u64,
     value: u64,
     global: bool,
@@ -1065,11 +1066,23 @@ struct Names<'a> {
     at: NameStarts,
 }
 
+/// A symbol as the writer builds it: its section stays a 32-bit index
+/// until `.symtab` encodes it.
+#[derive(Debug, Clone, Copy, Default)]
+struct Sym {
+    st_name: u32,
+    st_info: u8,
+    st_other: u8,
+    st_shndx: SymSection,
+    st_value: u64,
+    st_size: u64,
+}
+
 /// The symbol table under construction, with the indices the relocation
 /// channels resolve against.
 #[derive(Default)]
 struct Symtab<'a> {
-    symbols: Vec<Elf64Sym>,
+    symbols: Vec<Sym>,
     text_sym_idx: u64,
     data_sym_idx: u64,
     bss_sym_idx: u64,
@@ -1093,7 +1106,7 @@ struct Symtab<'a> {
     seh_rows: Vec<[u64; 5]>,
     /// Each function's entry and prologue unwind steps.
     unwind: Vec<(u64, crate::c5::codegen::UnwindSteps)>,
-    alias_syms: Vec<Option<(u8, Elf64Sym)>>,
+    alias_syms: Vec<Option<(u8, Sym)>>,
     defined_data_local_symidx: BTreeMap<&'a str, u64>,
     defined_tls_symidx: BTreeMap<&'a str, u64>,
     import_sym_indices: Vec<usize>,
@@ -1107,7 +1120,7 @@ struct Symtab<'a> {
 }
 
 impl Symtab<'_> {
-    fn push(&mut self, sym: Elf64Sym) -> u64 {
+    fn push(&mut self, sym: Sym) -> u64 {
         let idx = self.symbols.len() as u64;
         self.symbols.push(sym);
         idx
@@ -1126,18 +1139,14 @@ struct RelocTables {
     debug_line: Vec<u8>,
 }
 
-/// A section index is below `SHN_LORESERVE` (ELF gABI, "Sections").
-/// TODO: write the extended count and `SHT_SYMTAB_SHNDX` past it.
+/// A section index fits the 32-bit `SHT_SYMTAB_SHNDX` word.
 fn check_section_count(n: usize) -> Result<(), C5Error> {
-    if n < SHN_LORESERVE as usize {
+    if u32::try_from(n).is_ok() {
         return Ok(());
     }
     Err(C5Error::hard(
         Code::LIMIT,
-        format!(
-            "the unit needs {n} sections; an object written without the extended section \
-             index table holds fewer than {SHN_LORESERVE}"
-        ),
+        format!("the unit needs {n} sections; an ELF section index is 32 bits wide"),
     ))
 }
 
@@ -1146,21 +1155,21 @@ fn check_section_count(n: usize) -> Result<(), C5Error> {
 /// the named and tail groups after the fixed set shift by the total.
 #[derive(Clone, Copy, Default)]
 struct ShndxMap {
-    fixed_dropped: [(u16, bool); 13],
-    base_sections: u16,
-    dropped_sections: u16,
+    fixed_dropped: [(u32, bool); 13],
+    base_sections: u32,
+    dropped_sections: u32,
 }
 
 impl ShndxMap {
-    fn dropped_below(&self, n: u16) -> u16 {
+    fn dropped_below(&self, n: u32) -> u32 {
         self.fixed_dropped
             .iter()
             .filter(|&&(idx, dropped)| dropped && idx < n)
-            .count() as u16
+            .count() as u32
     }
 
-    fn map(&self, n: u16) -> u16 {
-        if n == 0 || n >= SHN_LORESERVE {
+    fn map(&self, n: u32) -> u32 {
+        if n == 0 {
             n
         } else if n >= self.base_sections {
             n - self.dropped_sections
@@ -1169,7 +1178,7 @@ impl ShndxMap {
         }
     }
 
-    fn is_dropped(&self, nominal: u16) -> bool {
+    fn is_dropped(&self, nominal: u32) -> bool {
         self.fixed_dropped
             .iter()
             .any(|&(idx, dropped)| dropped && idx == nominal)
@@ -1192,6 +1201,9 @@ struct Output {
     named_rela_pos: Vec<usize>,
     tail_name_idx: Vec<(usize, usize)>,
     comment_name_idx: usize,
+    /// The `SHT_SYMTAB_SHNDX` body once a section index reaches
+    /// `SHN_LORESERVE`; placed last, so no other index moves.
+    symtab_shndx: Option<Vec<u8>>,
     bytes: Vec<u8>,
     sh: Vec<Elf64Shdr>,
 }
@@ -1337,6 +1349,7 @@ pub(super) fn write_relocatable_listed(
     w.emit_named_sections()?;
     w.emit_tail_sections();
     w.emit_comment_section();
+    w.emit_symtab_shndx_section();
     w.finish()
 }
 
@@ -1686,7 +1699,7 @@ impl<'a> RelocWriter<'a> {
                 .layout
                 .carve
                 .table
-                .get_or_insert_in(&s.name, s.group.as_ref(), sh_type, flags, align)
+                .get_or_insert_in(&s.name, s.group.as_ref(), s.unique, sh_type, flags, align)
                 .map_err(|_| {
                     // Two assembler statements that name the section with
                     // different types, an error within one source.
@@ -1835,7 +1848,7 @@ impl<'a> RelocWriter<'a> {
         let named_base = self.base_sections + layout.groups.len();
         check_section_count(named_base + layout.carve.table.entries.len())?;
         for k in 0..layout.carve.table.entries.len() {
-            layout.carve.shndx.push((named_base + k) as u16);
+            layout.carve.shndx.push((named_base + k) as u32);
             layout.carve.sym_idx.push(0);
         }
         let shadowed = |name: &str, empty: bool| -> bool {
@@ -1863,12 +1876,12 @@ impl<'a> RelocWriter<'a> {
             alloc::vec![file_basename]
         };
         let syms = &mut self.syms;
-        syms.push(Elf64Sym::default());
+        syms.push(Sym::default());
         for _ in &self.names.file_names {
-            syms.push(Elf64Sym {
+            syms.push(Sym {
                 st_name: 0,
                 st_info: pack_sym_info(STB_LOCAL, STT_FILE),
-                st_shndx: SHN_ABS,
+                st_shndx: SymSection::Abs,
                 ..Default::default()
             });
         }
@@ -1887,17 +1900,17 @@ impl<'a> RelocWriter<'a> {
         syms.fixed_section_syms =
             syms.text_sym_idx..syms.text_sym_idx + fixed_section_shndx.len() as u64;
         for shndx in fixed_section_shndx {
-            syms.push(Elf64Sym {
+            syms.push(Sym {
                 st_info: pack_sym_info(STB_LOCAL, STT_SECTION),
-                st_shndx: shndx,
+                st_shndx: SymSection::Sec(shndx),
                 ..Default::default()
             });
         }
         if self.has_tls {
             for shndx in [SHIDX_TDATA, SHIDX_TBSS] {
-                let idx = syms.push(Elf64Sym {
+                let idx = syms.push(Sym {
                     st_info: pack_sym_info(STB_LOCAL, STT_TLS),
-                    st_shndx: shndx,
+                    st_shndx: SymSection::Sec(shndx),
                     ..Default::default()
                 });
                 if shndx == SHIDX_TDATA {
@@ -1923,12 +1936,12 @@ impl<'a> RelocWriter<'a> {
             .map(|(_, _, sym)| sym);
             if let Some(sym) = inherited {
                 carve.sym_idx[k] = sym;
-                syms.symbols[sym as usize].st_shndx = carve.shndx[k];
+                syms.symbols[sym as usize].st_shndx = SymSection::Sec(carve.shndx[k]);
                 continue;
             }
-            carve.sym_idx[k] = syms.push(Elf64Sym {
+            carve.sym_idx[k] = syms.push(Sym {
                 st_info: pack_sym_info(STB_LOCAL, STT_SECTION),
-                st_shndx: carve.shndx[k],
+                st_shndx: SymSection::Sec(carve.shndx[k]),
                 ..Default::default()
             });
         }
@@ -2269,10 +2282,48 @@ impl<'a> RelocWriter<'a> {
         !names.defined_fn_names.contains(n)
             && !self.program.function_aliases.iter().any(|a| a.name == n)
             && self.defined_data_by_name(n).is_none()
+            && !self.reaches_tls(n)
             && !names.asm_defined_labels.contains(n)
             && !names.user_extern_names.contains(&n)
             && !names.user_extern_data_names.contains(&n)
             && !names.asm_extern_names.contains(&n)
+    }
+
+    /// Whether `n` is a thread-local the unit defines or imports, which
+    /// keeps an `STT_TLS` symbol of its own.
+    fn reaches_tls(&self, n: &str) -> bool {
+        let names = &self.names;
+        self.elf_tls_interop
+            && (names.extern_tls_names.contains(&n)
+                || (names.defined_tls_globals.iter())
+                    .chain(&names.defined_tls_locals)
+                    .any(|&(d, _, _)| d == n))
+    }
+
+    /// Whether an asm relocation is a thread-local one, which types the
+    /// symbol it names `STT_TLS`, an undefined one included, as GNU as does.
+    fn asm_reloc_is_tls(&self, kind: crate::c5::asm::AsmRelocKind) -> bool {
+        use crate::c5::asm::{AsmRelocKind as K, AsmRelocOp as O};
+        use crate::c5::object::elf_reloc_types::{aarch64_is_tls, x86_64_is_tls};
+        match kind {
+            K::Op { op, .. } => {
+                matches!(op, O::TpOff | O::GotTpOff | O::TlsGd | O::TlsLd | O::DtpOff)
+            }
+            K::Explicit(t) => match self.machine {
+                Machine::Aarch64 => aarch64_is_tls(t),
+                Machine::X86_64 => self.class == ElfClass::Elf64 && x86_64_is_tls(t),
+            },
+            _ => false,
+        }
+    }
+
+    /// The symbol of a thread-local the unit defines or imports.
+    fn tls_symidx(&self, n: &str) -> Option<u64> {
+        if let Some(&i) = self.syms.defined_tls_symidx.get(n) {
+            return Some(i);
+        }
+        let pos = self.names.extern_tls_names.iter().position(|e| *e == n)?;
+        Some(self.syms.extern_tls_sym_idx[pos] as u64)
     }
 
     /// Cross-TU data names (code references, absolute address fields and
@@ -2282,6 +2333,22 @@ impl<'a> RelocWriter<'a> {
     fn collect_undefined_names(&mut self) {
         use crate::c5::asm::AsmSectionTarget;
         let (program, build) = (self.program, self.build);
+        if self.elf_tls_interop {
+            for f in &build.elf_tpoff_fixups {
+                let name = match &f.target {
+                    super::ElfTpoffTarget::Extern(name)
+                    | super::ElfTpoffTarget::InitialExec(name)
+                    | super::ElfTpoffTarget::Descriptor(name) => name.as_str(),
+                    super::ElfTpoffTarget::ModuleDescriptor(_) => TLS_MODULE_BASE,
+                    super::ElfTpoffTarget::Local(_) => continue,
+                };
+                if !self.names.extern_tls_names.contains(&name)
+                    && !(self.names.defined_tls_globals.iter()).any(|(n, _, _)| *n == name)
+                {
+                    self.names.extern_tls_names.push(name);
+                }
+            }
+        }
         for r in &build.user_extern_data_refs {
             let s = r.symbol_name.as_str();
             if !self.names.asm_defined_labels.contains(s)
@@ -2316,14 +2383,25 @@ impl<'a> RelocWriter<'a> {
         // `.set` target's undefined entry included.
         let section_syms = (self.asm_sections.iter())
             .flat_map(|s| &s.relocs)
-            .map(|r| &r.target);
-        let operand_syms = build.asm_sym_fixups.iter().map(|r| &r.target);
-        let referenced: Vec<&'a str> = section_syms
+            .map(|r| (&r.target, r.kind));
+        let operand_syms = build.asm_sym_fixups.iter().map(|r| (&r.target, r.kind));
+        let named: Vec<(&'a str, bool)> = section_syms
             .chain(operand_syms)
-            .filter_map(|t| match t {
-                AsmSectionTarget::Symbol(name) => Some(name.as_str()),
+            .filter_map(|(t, kind)| match t {
+                AsmSectionTarget::Symbol(name) => {
+                    Some((name.as_str(), self.asm_reloc_is_tls(kind)))
+                }
                 _ => None,
             })
+            .collect();
+        // A name a thread-local relocation reaches first is a thread-local
+        // import.
+        for &(n, _) in named.iter().filter(|&&(_, tls)| tls) {
+            if self.elf_tls_interop && self.is_unreached(n) {
+                self.names.extern_tls_names.push(n);
+            }
+        }
+        let referenced: Vec<&'a str> = (named.iter().map(|&(n, _)| n))
             .chain(self.names.undef_alias_end.values().map(|&(n, _)| n))
             .collect();
         for name in referenced {
@@ -2371,26 +2449,6 @@ impl<'a> RelocWriter<'a> {
     fn collect_asm_symbols(&mut self) {
         use crate::c5::asm::{AsmSymBind, AsmSymType};
         let build = self.build;
-        if self.elf_tls_interop {
-            for f in &build.elf_tpoff_fixups {
-                let name = match &f.target {
-                    super::ElfTpoffTarget::Extern(name)
-                    | super::ElfTpoffTarget::InitialExec(name)
-                    | super::ElfTpoffTarget::Descriptor(name) => name.as_str(),
-                    super::ElfTpoffTarget::ModuleDescriptor(_) => TLS_MODULE_BASE,
-                    super::ElfTpoffTarget::Local(_) => continue,
-                };
-                if !self.names.extern_tls_names.contains(&name)
-                    && !self
-                        .names
-                        .defined_tls_globals
-                        .iter()
-                        .any(|(n, _, _)| *n == name)
-                {
-                    self.names.extern_tls_names.push(name);
-                }
-            }
-        }
         let this: &RelocWriter<'a> = self;
         let carve = &this.layout.carve;
         let weak_names = &this.names.weak_names;
@@ -2413,7 +2471,11 @@ impl<'a> RelocWriter<'a> {
                     let unique = ty == AsmSymType::GnuUniqueObject;
                     AsmLabelSym {
                         name: l.name.as_str(),
-                        shndx: if l.absolute.is_some() { SHN_ABS } else { shndx },
+                        shndx: if l.absolute.is_some() {
+                            SymSection::Abs
+                        } else {
+                            SymSection::Sec(shndx)
+                        },
                         sec_sym,
                         value: match l.absolute {
                             Some(v) => v as u64,
@@ -2560,7 +2622,7 @@ impl<'a> RelocWriter<'a> {
 
     /// Where a `.text` offset ends up: the named section's index and
     /// rebased offset for a carved range, `.text` itself otherwise.
-    fn text_place(&self, off: u64) -> (u16, u64) {
+    fn text_place(&self, off: u64) -> (u32, u64) {
         let carve = &self.layout.carve;
         match carve.map_text(off) {
             Some((e, new_off)) => (carve.shndx[e], new_off),
@@ -2582,7 +2644,7 @@ impl<'a> RelocWriter<'a> {
         self.program.tls_init_size.min(self.program.tls_data.len()) as i64
     }
 
-    fn tls_home(&self, off: i64) -> (u16, i64) {
+    fn tls_home(&self, off: i64) -> (u32, i64) {
         let init = self.tls_init_len();
         if off >= init {
             (SHIDX_TBSS, off - init)
@@ -2592,7 +2654,7 @@ impl<'a> RelocWriter<'a> {
     }
 
     /// Section index and section-relative value of a unified data offset.
-    fn data_place(&self, val: i64) -> (u16, u64) {
+    fn data_place(&self, val: i64) -> (u32, u64) {
         match self.layout.plan.map(val.max(0) as u64) {
             DataHome::Data(o) => (SHIDX_DATA, o),
             DataHome::Bss(o) => (SHIDX_BSS, o),
@@ -2602,37 +2664,38 @@ impl<'a> RelocWriter<'a> {
 
     /// Where a name this unit defines lands: section index, value, symbol
     /// type and size.
-    fn defined_place(&self, t: &str) -> Result<Option<(u16, u64, u8, u64)>, C5Error> {
+    fn defined_place(&self, t: &str) -> Result<Option<(SymSection, u64, u8, u64)>, C5Error> {
         let names = &self.names;
         if let Some(l) = names.asm_labels.iter().find(|l| l.name == t) {
             return Ok(Some((l.shndx, l.value, l.st_type, l.st_size)));
         }
         if let Some(s) = names.asm_text_label_syms.iter().find(|s| s.name == t) {
             let (shndx, value) = self.text_place(s.offset as u64);
-            return Ok(Some((shndx, value, s.st_type, s.st_size)));
+            return Ok(Some((SymSection::Sec(shndx), value, s.st_type, s.st_size)));
         }
         if let Some(i) = names.func_strs.iter().position(|n| n == t) {
             let (lo, hi) = self.func_extent(i)?;
             let (shndx, value) = self.text_place(lo as u64);
-            return Ok(Some((shndx, value, STT_FUNC, hi.saturating_sub(lo) as u64)));
+            let size = hi.saturating_sub(lo) as u64;
+            return Ok(Some((SymSection::Sec(shndx), value, STT_FUNC, size)));
         }
         let Some(&(val, size, tls)) = names.defined_obj_by_name.get(t) else {
             return Ok(None);
         };
         if tls {
             let (shndx, value) = self.tls_home(val);
-            return Ok(Some((shndx, value as u64, STT_TLS, size)));
+            return Ok(Some((SymSection::Sec(shndx), value as u64, STT_TLS, size)));
         }
         let (shndx, value) = self.data_place(val);
-        Ok(Some((shndx, value, STT_OBJECT, size)))
+        Ok(Some((SymSection::Sec(shndx), value, STT_OBJECT, size)))
     }
 
     /// Where an assignment's value lands: a constant is SHN_ABS, an
     /// assignment to another name takes that name's placement, which the
     /// chain resolution narrowed to a definition of this unit.
-    fn set_place(&self, v: &AsmSymValue) -> Result<(u16, u64, u8, u64), C5Error> {
+    fn set_place(&self, v: &AsmSymValue) -> Result<(SymSection, u64, u8, u64), C5Error> {
         let (t, off) = match v {
-            AsmSymValue::Abs(n) => return Ok((SHN_ABS, *n as u64, STT_NOTYPE, 0)),
+            AsmSymValue::Abs(n) => return Ok((SymSection::Abs, *n as u64, STT_NOTYPE, 0)),
             AsmSymValue::Sym(t, k) => (t.as_str(), *k),
         };
         let (shndx, value, st_type, st_size) = self.defined_place(t)?.ok_or_else(|| {
@@ -2732,10 +2795,10 @@ impl<'a> RelocWriter<'a> {
             let i = self.names.local_func_idxs[k];
             let (lo, hi) = self.func_extent(i)?;
             let (shndx, value) = self.text_place(lo as u64);
-            let sym = Elf64Sym {
+            let sym = Sym {
                 st_name: self.names.name_offs[self.names.at.funcs + i],
                 st_info: pack_sym_info(STB_LOCAL, STT_FUNC),
-                st_shndx: shndx,
+                st_shndx: SymSection::Sec(shndx),
                 st_value: value,
                 st_size: hi.saturating_sub(lo) as u64,
                 ..Default::default()
@@ -2822,7 +2885,7 @@ impl<'a> RelocWriter<'a> {
             if self.asm_local_temp(l) && !keep {
                 continue;
             }
-            let sym = Elf64Sym {
+            let sym = Sym {
                 st_name: self.names.name_offs[self.names.at.asm_labels + j],
                 st_info: pack_sym_info(STB_LOCAL, l.st_type),
                 st_other: self.vis_for(l.name),
@@ -2840,10 +2903,10 @@ impl<'a> RelocWriter<'a> {
                 continue;
             }
             let (shndx, value) = self.text_place(l.offset as u64);
-            let sym = Elf64Sym {
+            let sym = Sym {
                 st_name: self.names.name_offs[self.names.at.asm_text_labels + j],
                 st_info: pack_sym_info(STB_LOCAL, l.st_type),
-                st_shndx: shndx,
+                st_shndx: SymSection::Sec(shndx),
                 st_value: value,
                 st_size: l.st_size,
                 ..Default::default()
@@ -2858,7 +2921,7 @@ impl<'a> RelocWriter<'a> {
                 continue;
             }
             let (shndx, value, st_type, st_size) = self.set_place(v)?;
-            let sym = Elf64Sym {
+            let sym = Sym {
                 st_name: self.names.name_offs[self.names.at.asm_decl_set + i],
                 st_info: pack_sym_info(STB_LOCAL, st_type),
                 st_other: self.vis_for(n),
@@ -2878,7 +2941,7 @@ impl<'a> RelocWriter<'a> {
     fn resolve_alias_symbols(&mut self) -> Result<(), C5Error> {
         use crate::c5::asm::AsmSymType;
         let program = self.program;
-        let mut alias_syms: Vec<Option<(u8, Elf64Sym)>> =
+        let mut alias_syms: Vec<Option<(u8, Sym)>> =
             Vec::with_capacity(program.function_aliases.len());
         for (i, a) in program.function_aliases.iter().enumerate() {
             if self.names.undef_alias_end.contains_key(a.name.as_str())
@@ -2905,7 +2968,7 @@ impl<'a> RelocWriter<'a> {
             };
             alias_syms.push(Some((
                 bind,
-                Elf64Sym {
+                Sym {
                     st_name: self.names.name_offs[self.names.at.aliases + i],
                     st_info: pack_sym_info(bind, st_type),
                     st_other: self.vis_for(&a.name),
@@ -2943,11 +3006,11 @@ impl<'a> RelocWriter<'a> {
         for i in 0..self.names.defined_data_locals.len() {
             let (name, val, size) = self.names.defined_data_locals[i];
             let (shndx, value) = self.data_place(val);
-            let sym = Elf64Sym {
+            let sym = Sym {
                 st_name: self.names.name_offs[self.names.at.data_locals + i],
                 st_info: pack_sym_info(STB_LOCAL, STT_OBJECT),
                 st_other: STV_DEFAULT,
-                st_shndx: shndx,
+                st_shndx: SymSection::Sec(shndx),
                 st_value: value,
                 st_size: size,
             };
@@ -2960,10 +3023,10 @@ impl<'a> RelocWriter<'a> {
         for i in 0..self.names.defined_tls_locals.len() {
             let (name, off, size) = self.names.defined_tls_locals[i];
             let (shndx, value) = self.tls_home(off);
-            let sym = Elf64Sym {
+            let sym = Sym {
                 st_name: self.names.name_offs[self.names.at.tls_locals + i],
                 st_info: pack_sym_info(STB_LOCAL, STT_TLS),
-                st_shndx: shndx,
+                st_shndx: SymSection::Sec(shndx),
                 st_value: value as u64,
                 st_size: size,
                 ..Default::default()
@@ -2981,8 +3044,8 @@ impl<'a> RelocWriter<'a> {
         let build = self.build;
         let layout = &self.layout;
         let carve = &layout.carve;
-        let mut marks: Vec<(u16, MapMark)> = Vec::new();
-        let mut sec_shape: BTreeMap<u16, (u64, bool)> = BTreeMap::new();
+        let mut marks: Vec<(u32, MapMark)> = Vec::new();
+        let mut sec_shape: BTreeMap<u32, (u64, bool)> = BTreeMap::new();
         sec_shape.insert(SHIDX_TEXT, (carve.text_keep_len as u64, true));
         sec_shape.insert(SHIDX_DATA, (layout.plan.data_len, false));
         sec_shape.insert(SHIDX_BSS, (layout.plan.bss_len, false));
@@ -3020,7 +3083,7 @@ impl<'a> RelocWriter<'a> {
                 lo = end;
             }
         }
-        let mut data_start = |shndx: u16, at: u64, len: u64| {
+        let mut data_start = |shndx: u32, at: u64, len: u64| {
             if len > 0 {
                 marks.push((
                     shndx,
@@ -3065,11 +3128,11 @@ impl<'a> RelocWriter<'a> {
             let mut group: Vec<MapMark> = marks[i..j].iter().map(|&(_, m)| m).collect();
             let (len, exec) = sec_shape.get(&shndx).copied().unwrap_or((0, false));
             for (at, class) in map_syms::fold(&mut group, len as usize, exec) {
-                self.syms.push(Elf64Sym {
+                self.syms.push(Sym {
                     st_name: self.names.name_offs
                         [self.names.at.map + usize::from(class == MapClass::Data)],
                     st_info: pack_sym_info(STB_LOCAL, STT_NOTYPE),
-                    st_shndx: shndx,
+                    st_shndx: SymSection::Sec(shndx),
                     st_value: u64::from(at),
                     ..Default::default()
                 });
@@ -3092,7 +3155,7 @@ impl<'a> RelocWriter<'a> {
                 (_, true) => STB_WEAK,
                 _ => STB_GLOBAL,
             };
-            let sym = Elf64Sym {
+            let sym = Sym {
                 st_name: self.names.name_offs[self.names.at.asm_labels + j],
                 st_info: pack_sym_info(bind, l.st_type),
                 st_other: self.vis_for(l.name),
@@ -3110,10 +3173,10 @@ impl<'a> RelocWriter<'a> {
                 continue;
             }
             let (shndx, value) = self.text_place(l.offset as u64);
-            let sym = Elf64Sym {
+            let sym = Sym {
                 st_name: self.names.name_offs[self.names.at.asm_text_labels + j],
                 st_info: pack_sym_info(l.bind, l.st_type),
-                st_shndx: shndx,
+                st_shndx: SymSection::Sec(shndx),
                 st_value: value,
                 st_size: l.st_size,
                 ..Default::default()
@@ -3129,7 +3192,7 @@ impl<'a> RelocWriter<'a> {
                 continue;
             }
             let (shndx, value, st_type, st_size) = self.set_place(v)?;
-            let sym = Elf64Sym {
+            let sym = Sym {
                 st_name: self.names.name_offs[self.names.at.asm_decl_set + i],
                 st_info: pack_sym_info(bind, st_type),
                 st_other: self.vis_for(n),
@@ -3152,11 +3215,11 @@ impl<'a> RelocWriter<'a> {
             let (lo, hi) = self.func_extent(i)?;
             let (shndx, value) = self.text_place(lo as u64);
             let name = &self.names.func_strs[i];
-            let sym = Elf64Sym {
+            let sym = Sym {
                 st_name: self.names.name_offs[self.names.at.funcs + i],
                 st_info: pack_sym_info(self.bind_for(name), STT_FUNC),
                 st_other: self.vis_for(name),
-                st_shndx: shndx,
+                st_shndx: SymSection::Sec(shndx),
                 st_value: value,
                 st_size: hi.saturating_sub(lo) as u64,
             };
@@ -3174,10 +3237,10 @@ impl<'a> RelocWriter<'a> {
         let build = self.build;
         for i in 0..build.imports.imports.len() {
             let name = build.imports.imports[i].real_symbol.as_str();
-            let sym = Elf64Sym {
+            let sym = Sym {
                 st_name: self.names.name_offs[self.names.at.imports + i],
                 st_info: pack_sym_info(self.bind_for(name), STT_NOTYPE),
-                st_shndx: SHN_UNDEF,
+                st_shndx: SymSection::Undef,
                 ..Default::default()
             };
             let idx = self.syms.push(sym);
@@ -3185,11 +3248,11 @@ impl<'a> RelocWriter<'a> {
         }
         for i in 0..self.names.user_extern_names.len() {
             let name = self.names.user_extern_names[i];
-            let sym = Elf64Sym {
+            let sym = Sym {
                 st_name: self.names.name_offs[self.names.at.user_extern + i],
                 st_info: pack_sym_info(self.bind_for(name), STT_NOTYPE),
                 st_other: self.vis_for(name),
-                st_shndx: SHN_UNDEF,
+                st_shndx: SymSection::Undef,
                 ..Default::default()
             };
             let idx = self.syms.push(sym);
@@ -3203,7 +3266,7 @@ impl<'a> RelocWriter<'a> {
     fn build_asm_label_refs(&mut self) {
         let mut secref: BTreeMap<&'a str, (u64, i64)> = BTreeMap::new();
         for l in &self.names.asm_labels {
-            if l.global || l.weak || l.shndx == SHN_ABS || l.merge {
+            if l.global || l.weak || l.shndx == SymSection::Abs || l.merge {
                 continue;
             }
             if l.st_type != STT_NOTYPE && !self.asm_local_temp(l) {
@@ -3227,11 +3290,11 @@ impl<'a> RelocWriter<'a> {
         for i in 0..self.names.defined_data_globals.len() {
             let (name, val, size) = self.names.defined_data_globals[i];
             let (shndx, value) = self.data_place(val);
-            let sym = Elf64Sym {
+            let sym = Sym {
                 st_name: self.names.name_offs[self.names.at.data_globals + i],
                 st_info: pack_sym_info(self.bind_for(name), STT_OBJECT),
                 st_other: self.vis_for(name),
-                st_shndx: shndx,
+                st_shndx: SymSection::Sec(shndx),
                 st_value: value,
                 st_size: size,
             };
@@ -3246,11 +3309,11 @@ impl<'a> RelocWriter<'a> {
                 self.syms.user_extern_data_sym_idx.push(idx);
                 continue;
             }
-            let sym = Elf64Sym {
+            let sym = Sym {
                 st_name: self.names.name_offs[self.names.at.user_extern_data + i],
                 st_info: pack_sym_info(self.bind_for(name), STT_NOTYPE),
                 st_other: self.vis_for(name),
-                st_shndx: SHN_UNDEF,
+                st_shndx: SymSection::Undef,
                 ..Default::default()
             };
             let idx = self.syms.push(sym);
@@ -3266,11 +3329,11 @@ impl<'a> RelocWriter<'a> {
     fn emit_undefined_symbols(&mut self) {
         for i in 0..self.names.asm_extern_names.len() {
             let name = self.names.asm_extern_names[i];
-            let sym = Elf64Sym {
+            let sym = Sym {
                 st_name: self.names.name_offs[self.names.at.asm_extern + i],
                 st_info: pack_sym_info(self.bind_for(name), STT_NOTYPE),
                 st_other: self.vis_for(name),
-                st_shndx: SHN_UNDEF,
+                st_shndx: SymSection::Undef,
                 ..Default::default()
             };
             let idx = self.syms.push(sym);
@@ -3279,14 +3342,14 @@ impl<'a> RelocWriter<'a> {
         for i in 0..self.names.asm_global_undef.len() {
             let name = self.names.asm_global_undef[i];
             let d = self.sym_decl(name);
-            let sym = Elf64Sym {
+            let sym = Sym {
                 st_name: self.names.name_offs[self.names.at.asm_global_undef + i],
                 st_info: pack_sym_info(
                     STB_GLOBAL,
                     st_type_of(d.map_or_else(Default::default, |d| d.sym_type)),
                 ),
                 st_other: self.vis_for(name),
-                st_shndx: SHN_UNDEF,
+                st_shndx: SymSection::Undef,
                 st_size: d.and_then(|d| d.size).unwrap_or(0),
                 ..Default::default()
             };
@@ -3294,10 +3357,10 @@ impl<'a> RelocWriter<'a> {
         }
         for i in 0..self.names.asm_decl_undef.len() {
             let d = self.names.asm_decl_undef[i];
-            let sym = Elf64Sym {
+            let sym = Sym {
                 st_name: self.names.name_offs[self.names.at.asm_decl_undef + i],
                 st_info: pack_sym_info(self.bind_for(&d.name), st_type_of(d.sym_type)),
-                st_shndx: SHN_UNDEF,
+                st_shndx: SymSection::Undef,
                 st_size: d.size.unwrap_or(0),
                 ..Default::default()
             };
@@ -3306,11 +3369,11 @@ impl<'a> RelocWriter<'a> {
         for i in 0..self.names.asm_commons.len() {
             let d = self.names.asm_commons[i];
             let (size, align) = d.common.unwrap_or_default();
-            let sym = Elf64Sym {
+            let sym = Sym {
                 st_name: self.names.name_offs[self.names.at.asm_commons + i],
                 st_info: pack_sym_info(STB_GLOBAL, STT_OBJECT),
                 st_other: self.vis_for(&d.name),
-                st_shndx: SHN_COMMON,
+                st_shndx: SymSection::Common,
                 st_value: align,
                 st_size: size,
             };
@@ -3322,10 +3385,10 @@ impl<'a> RelocWriter<'a> {
         for i in 0..self.names.defined_tls_globals.len() {
             let (name, off, size) = self.names.defined_tls_globals[i];
             let (shndx, value) = self.tls_home(off);
-            let sym = Elf64Sym {
+            let sym = Sym {
                 st_name: self.names.name_offs[self.names.at.tls_globals + i],
                 st_info: pack_sym_info(self.bind_for(name), STT_TLS),
-                st_shndx: shndx,
+                st_shndx: SymSection::Sec(shndx),
                 st_value: value as u64,
                 st_size: size,
                 ..Default::default()
@@ -3334,10 +3397,10 @@ impl<'a> RelocWriter<'a> {
             self.syms.defined_tls_symidx.insert(name, idx);
         }
         for i in 0..self.names.extern_tls_names.len() {
-            let sym = Elf64Sym {
+            let sym = Sym {
                 st_name: self.names.name_offs[self.names.at.extern_tls + i],
                 st_info: pack_sym_info(STB_GLOBAL, STT_TLS),
-                st_shndx: SHN_UNDEF,
+                st_shndx: SymSection::Undef,
                 ..Default::default()
             };
             let idx = self.syms.push(sym);
@@ -3442,6 +3505,14 @@ impl<'a> RelocWriter<'a> {
                 Machine::Aarch64 => (R_AARCH64_CALL26, site.instr_offset as u64, 0),
             };
             Self::push_rela(&mut table, r_offset, sym_idx, rtype, r_addend);
+        }
+        for site in &build.far_branch_sites {
+            let rtype = match site.is_tail {
+                true => R_AARCH64_JUMP26,
+                false => R_AARCH64_CALL26,
+            };
+            let (at, sym) = (site.instr_offset as u64, self.syms.text_sym_idx);
+            Self::push_rela(&mut table, at, sym, rtype, site.target as i64);
         }
         if self.elf_tls_interop {
             let tls_init_len = self.tls_init_len();
@@ -3755,7 +3826,18 @@ impl<'a> RelocWriter<'a> {
                 AbsAddrTarget::Extern(name) => self.extern_data_ref(name),
                 AbsAddrTarget::Rodata(off) => self.rodata_ref(*off)?,
             };
-            Self::push_rela(&mut table, r.field_offset as u64, sym, R_X86_64_32S, addend);
+            let rtype = if r.pc_rel {
+                R_X86_64_PC32
+            } else {
+                R_X86_64_32S
+            };
+            Self::push_rela(
+                &mut table,
+                r.field_offset as u64,
+                sym,
+                rtype,
+                addend + r.addend,
+            );
         }
         self.relocs.text = table;
         Ok(())
@@ -3801,6 +3883,8 @@ impl<'a> RelocWriter<'a> {
             (idx, 0)
         } else if let Some(val) = self.defined_data_by_name(name) {
             self.data_section_ref(val)
+        } else if let Some(idx) = self.tls_symidx(name) {
+            (idx, 0)
         } else if let Some(&idx) = self.syms.extern_symidx_by_name.get(name) {
             (idx as u64, 0)
         } else {
@@ -4364,7 +4448,7 @@ impl<'a> RelocWriter<'a> {
             }
         }
         let mut remap: Vec<u64> = Vec::with_capacity(syms.symbols.len());
-        let mut kept: Vec<Elf64Sym> = Vec::with_capacity(syms.symbols.len());
+        let mut kept: Vec<Sym> = Vec::with_capacity(syms.symbols.len());
         for (i, s) in syms.symbols.iter().enumerate() {
             remap.push(kept.len() as u64);
             if s.st_info & 0xf != STT_SECTION || used[i] {
@@ -4431,7 +4515,7 @@ impl<'a> RelocWriter<'a> {
             .collect();
         let added = found.iter().filter(|f| f.is_none()).count() as u32;
         let first_global = syms.first_global;
-        let mut locals: Vec<Elf64Sym> = Vec::new();
+        let mut locals: Vec<Sym> = Vec::new();
         for (gi, (g, f)) in self.layout.groups.iter_mut().zip(found).enumerate() {
             g.sym = match f {
                 Some(i) if i >= first_global => i + added,
@@ -4440,10 +4524,10 @@ impl<'a> RelocWriter<'a> {
                     let st_name = names.strtab.len() as u32;
                     names.strtab.extend_from_slice(g.name.as_bytes());
                     names.strtab.push(0);
-                    locals.push(Elf64Sym {
+                    locals.push(Sym {
                         st_name,
                         st_info: pack_sym_info(STB_LOCAL, STT_NOTYPE),
-                        st_shndx: (self.base_sections + gi) as u16,
+                        st_shndx: SymSection::Sec((self.base_sections + gi) as u32),
                         ..Default::default()
                     });
                     first_global + locals.len() as u32 - 1
@@ -4542,12 +4626,14 @@ impl<'a> RelocWriter<'a> {
                 (SHIDX_DEBUG_STR, no_dwarf),
                 (SHIDX_RELA_TDATA, relocs.tdata.is_empty()),
             ],
-            base_sections: self.base_sections as u16,
+            base_sections: self.base_sections as u32,
             dropped_sections: 0,
         };
-        shndx.dropped_sections = shndx.dropped_below(self.base_sections as u16);
+        shndx.dropped_sections = shndx.dropped_below(self.base_sections as u32);
         for s in &mut self.syms.symbols {
-            s.st_shndx = shndx.map(s.st_shndx);
+            if let SymSection::Sec(n) = s.st_shndx {
+                s.st_shndx = SymSection::Sec(shndx.map(n));
+            }
         }
         for x in &mut self.layout.carve.shndx {
             *x = shndx.map(*x);
@@ -4580,6 +4666,10 @@ impl<'a> RelocWriter<'a> {
             + named_rela_count
             + 2 * self.relocs.tail_sections.len()
             + usize::from(comment.is_some());
+        if out.count > usize::from(SHN_LORESERVE) {
+            out.symtab_shndx = Some(Vec::new());
+            out.count += 1;
+        }
         out.note = note;
         out.shndx = shndx;
         out.comment = comment;
@@ -4612,7 +4702,7 @@ impl<'a> RelocWriter<'a> {
         let out = &mut self.out;
         let mut names: Vec<String> = Vec::with_capacity(out.count);
         for (i, name) in fixed_names.iter().enumerate() {
-            if !out.shndx.is_dropped(i as u16 + 1) {
+            if !out.shndx.is_dropped(i as u32 + 1) {
                 names.push(name.clone());
             }
         }
@@ -4653,6 +4743,9 @@ impl<'a> RelocWriter<'a> {
         if out.comment.is_some() {
             names.push(".comment".to_string());
         }
+        if out.symtab_shndx.is_some() {
+            names.push(".symtab_shndx".to_string());
+        }
         let refs: Vec<&str> = names.iter().map(|n| n.as_str()).collect();
         let (bytes, offs) = build_string_table(&refs);
         out.shstrtab = bytes;
@@ -4668,7 +4761,7 @@ impl<'a> RelocWriter<'a> {
         use crate::c5::codegen::x86_64::text::gpr;
         // An internal-linkage thread-local the object writes no symbol for
         // (a Windows target's) still reads by its name.
-        let tls_locals: Vec<(u16, (u64, u64, String))> = (self.names.defined_tls_locals.iter())
+        let tls_locals: Vec<(u32, (u64, u64, String))> = (self.names.defined_tls_locals.iter())
             .filter(|_| !self.elf_tls_interop)
             .map(|&(name, off, size)| {
                 let (shndx, value) = self.tls_home(off);
@@ -4688,7 +4781,7 @@ impl<'a> RelocWriter<'a> {
             for &at in got_sites {
                 if let Some(&[rex, _, modrm]) = text.get(at..at + 3) {
                     let reg = gpr((((rex >> 2) & 1) << 3) | ((modrm >> 3) & 7), 8);
-                    listing.retext(at, format!("movq @GOTPCREL(%rip), {reg}"), Some(5));
+                    listing.retext(at, format!("movq (%rip), {reg}"), Some(5));
                 }
             }
             for &at in abs_sites {
@@ -4739,7 +4832,10 @@ impl<'a> RelocWriter<'a> {
             if s.st_name != 0 {
                 return c_str(strtab, s.st_name as usize);
             }
-            let n = usize::from(s.st_shndx);
+            let n = match s.st_shndx {
+                SymSection::Sec(n) => n as usize,
+                _ => 0,
+            };
             match n.checked_sub(1).and_then(|k| shstrtab_offs.get(k)) {
                 Some(&off) => c_str(shstrtab, off as usize),
                 None => format!("<section {n}>"),
@@ -4785,8 +4881,8 @@ impl<'a> RelocWriter<'a> {
         }
         // The objects and functions each section holds, which name a field
         // relocated against the section's own symbol.
-        let section_of = |n: u16| {
-            let off = usize::from(n)
+        let section_of = |n: u32| {
+            let off = (n as usize)
                 .checked_sub(1)
                 .and_then(|k| shstrtab_offs.get(k))?;
             Some(c_str(shstrtab, *off as usize))
@@ -4794,13 +4890,13 @@ impl<'a> RelocWriter<'a> {
         let mut objects: BTreeMap<String, Vec<(u64, u64, String)>> = BTreeMap::new();
         for s in syms {
             let kind = s.st_info & 0xf;
-            if !matches!(kind, STT_OBJECT | STT_FUNC | STT_TLS)
-                || s.st_name == 0
-                || s.st_shndx >= SHN_LORESERVE
-            {
+            let SymSection::Sec(n) = s.st_shndx else {
+                continue;
+            };
+            if !matches!(kind, STT_OBJECT | STT_FUNC | STT_TLS) || s.st_name == 0 {
                 continue;
             }
-            if let Some(section) = section_of(s.st_shndx) {
+            if let Some(section) = section_of(n) {
                 let entry = (s.st_value, s.st_size, c_str(strtab, s.st_name as usize));
                 objects.entry(section).or_default().push(entry);
             }
@@ -4895,7 +4991,7 @@ impl<'a> RelocWriter<'a> {
         }
         if !self.relocs.text.is_empty() {
             let name = self.out.fixed_name(SHIDX_RELA_TEXT);
-            let info = self.out.shndx.map(SHIDX_TEXT) as u32;
+            let info = self.out.shndx.map(SHIDX_TEXT);
             self.out
                 .place_rela(self.class, name, &self.relocs.text, info);
         }
@@ -5012,15 +5108,27 @@ impl<'a> RelocWriter<'a> {
         let class = self.class;
         let mut symtab: Vec<u8> =
             Vec::with_capacity(self.syms.symbols.len() * class.sym_size() as usize);
-        for s in &self.syms.symbols {
-            write_sym(class, s, &mut symtab);
-        }
         let out = &mut self.out;
+        for s in &self.syms.symbols {
+            let (st_shndx, ext) = s.st_shndx.encode();
+            let sym = Elf64Sym {
+                st_name: s.st_name,
+                st_info: s.st_info,
+                st_other: s.st_other,
+                st_shndx,
+                st_value: s.st_value,
+                st_size: s.st_size,
+            };
+            write_sym(class, &sym, &mut symtab);
+            if let Some(words) = &mut out.symtab_shndx {
+                words.extend_from_slice(&ext.to_le_bytes());
+            }
+        }
         out.place(
             Elf64Shdr {
                 sh_name: out.fixed_name(SHIDX_SYMTAB),
                 sh_type: SHT_SYMTAB,
-                sh_link: out.shndx.map(SHIDX_STRTAB) as u32,
+                sh_link: out.shndx.map(SHIDX_STRTAB),
                 sh_info: self.syms.first_global,
                 sh_addralign: 8,
                 sh_entsize: class.sym_size(),
@@ -5049,7 +5157,7 @@ impl<'a> RelocWriter<'a> {
         );
         if !self.relocs.data.is_empty() {
             let name = out.fixed_name(SHIDX_RELA_DATA);
-            let info = out.shndx.map(SHIDX_DATA) as u32;
+            let info = out.shndx.map(SHIDX_DATA);
             out.place_rela(class, name, &self.relocs.data, info);
         }
     }
@@ -5088,7 +5196,7 @@ impl<'a> RelocWriter<'a> {
         }
         if !self.relocs.debug_info.is_empty() {
             let name = out.fixed_name(SHIDX_RELA_DEBUG_INFO);
-            let info = out.shndx.map(SHIDX_DEBUG_INFO) as u32;
+            let info = out.shndx.map(SHIDX_DEBUG_INFO);
             out.place_rela(class, name, &self.relocs.debug_info, info);
         }
         if emit_dwarf {
@@ -5103,7 +5211,7 @@ impl<'a> RelocWriter<'a> {
         }
         if !self.relocs.debug_line.is_empty() {
             let name = out.fixed_name(SHIDX_RELA_DEBUG_LINE);
-            let info = out.shndx.map(SHIDX_DEBUG_LINE) as u32;
+            let info = out.shndx.map(SHIDX_DEBUG_LINE);
             out.place_rela(class, name, &self.relocs.debug_line, info);
         }
         if emit_dwarf {
@@ -5154,7 +5262,7 @@ impl<'a> RelocWriter<'a> {
         }
         if !self.relocs.tdata.is_empty() {
             let name = out.fixed_name(SHIDX_RELA_TDATA);
-            let info = out.shndx.map(SHIDX_TDATA) as u32;
+            let info = out.shndx.map(SHIDX_TDATA);
             out.place_rela(class, name, &self.relocs.tdata, info);
         }
     }
@@ -5174,12 +5282,11 @@ impl<'a> RelocWriter<'a> {
             e.bytes = bytes;
         }
         let carve = &self.layout.carve;
-        let [text, data, bss] =
-            [SHIDX_TEXT, SHIDX_DATA, SHIDX_BSS].map(|n| self.out.shndx.map(n) as u32);
+        let [text, data, bss] = [SHIDX_TEXT, SHIDX_DATA, SHIDX_BSS].map(|n| self.out.shndx.map(n));
         let out = &mut self.out;
         let section_index_by_name = |name: &str| -> Option<u32> {
             if let Some(k) = carve.table.entries.iter().position(|e| e.name == name) {
-                return Some(carve.shndx[k] as u32);
+                return Some(carve.shndx[k]);
             }
             match name {
                 ".text" => Some(text),
@@ -5188,12 +5295,12 @@ impl<'a> RelocWriter<'a> {
                 _ => None,
             }
         };
-        let rela_base = carve.shndx.first().map_or(0, |&s| s as u32) + carve.shndx.len() as u32;
+        let rela_base = carve.shndx.first().map_or(0, |&s| s) + carve.shndx.len() as u32;
         for (gi, g) in self.layout.groups.iter().enumerate() {
             let flags = if g.comdat { GRP_COMDAT } else { 0 };
             let mut body: Vec<u8> = flags.to_le_bytes().to_vec();
             for &k in &g.members {
-                body.extend_from_slice(&(carve.shndx[k] as u32).to_le_bytes());
+                body.extend_from_slice(&carve.shndx[k].to_le_bytes());
                 if !carve.table.entries[k].relas.is_empty() {
                     let rela = rela_base + out.named_rela_pos[k] as u32;
                     body.extend_from_slice(&rela.to_le_bytes());
@@ -5203,7 +5310,7 @@ impl<'a> RelocWriter<'a> {
                 Elf64Shdr {
                     sh_name: out.shstrtab_offs[out.group_names_start + gi],
                     sh_type: SHT_GROUP,
-                    sh_link: out.shndx.map(SHIDX_SYMTAB) as u32,
+                    sh_link: out.shndx.map(SHIDX_SYMTAB),
                     sh_info: g.sym,
                     sh_addralign: 4,
                     sh_entsize: 4,
@@ -5247,7 +5354,7 @@ impl<'a> RelocWriter<'a> {
                 Self::push_rela(&mut table, r.offset, r.sym, r.rtype, r.addend);
             }
             let name = out.shstrtab_offs[out.named_rela_names_start + out.named_rela_pos[k]];
-            out.place_rela(class, name, &table, carve.shndx[k] as u32);
+            out.place_rela(class, name, &table, carve.shndx[k]);
             if e.group.is_some() {
                 out.sh.last_mut().expect("placed").sh_flags |= SHF_GROUP;
             }
@@ -5265,7 +5372,7 @@ impl<'a> RelocWriter<'a> {
             let sh_link = if s.link == 0 {
                 0
             } else {
-                out.shndx.map(s.link) as u32
+                out.shndx.map(s.link)
             };
             out.place(
                 Elf64Shdr {
@@ -5304,6 +5411,26 @@ impl<'a> RelocWriter<'a> {
         }
     }
 
+    /// `.symtab_shndx`: one word per symbol, linked to `.symtab`.
+    fn emit_symtab_shndx_section(&mut self) {
+        let out = &mut self.out;
+        if let Some(words) = out.symtab_shndx.take() {
+            let sh_name = *out.shstrtab_offs.last().expect("named last");
+            let sh_link = out.shndx.map(SHIDX_SYMTAB);
+            out.place(
+                Elf64Shdr {
+                    sh_name,
+                    sh_type: SHT_SYMTAB_SHNDX,
+                    sh_link,
+                    sh_addralign: 4,
+                    sh_entsize: 4,
+                    ..Default::default()
+                },
+                &words,
+            );
+        }
+    }
+
     /// The section header table at the tail, then the file header over the
     /// placeholder reserved for it.
     fn finish(self) -> Result<Vec<u8>, C5Error> {
@@ -5312,10 +5439,19 @@ impl<'a> RelocWriter<'a> {
             shndx,
             count,
             mut bytes,
-            sh,
+            mut sh,
             ..
         } = self.out;
         debug_assert_eq!(sh.len(), count);
+        // Past the 16-bit fields, section 0 holds the count and the
+        // `.shstrtab` index (ELF gABI, "ELF Header").
+        let shstrndx = shndx.map(SHIDX_SHSTRTAB);
+        if e_shstrndx_field(shstrndx) == SHN_XINDEX {
+            sh[0].sh_link = shstrndx;
+        }
+        if e_shnum_field(count) == 0 {
+            sh[0].sh_size = count as u64;
+        }
         let shoff = round_up(bytes.len() as u64, class.addr_size());
         bytes.resize(shoff as usize, 0);
         for entry in &sh {
@@ -5348,8 +5484,8 @@ impl<'a> RelocWriter<'a> {
             e_phentsize: 0,
             e_phnum: 0,
             e_shentsize: class.shdr_size() as u16,
-            e_shnum: count as u16,
-            e_shstrndx: shndx.map(SHIDX_SHSTRTAB),
+            e_shnum: e_shnum_field(count),
+            e_shstrndx: e_shstrndx_field(shstrndx),
         };
         let mut hdr_bytes: Vec<u8> = Vec::with_capacity(class.ehdr_size() as usize);
         write_ehdr(class, &ehdr, &mut hdr_bytes);
@@ -5360,7 +5496,7 @@ impl<'a> RelocWriter<'a> {
 
 impl Output {
     /// Name offset of a fixed section, addressed by its nominal index.
-    fn fixed_name(&self, nominal: u16) -> u32 {
+    fn fixed_name(&self, nominal: u32) -> u32 {
         self.shstrtab_offs[self.shndx.map(nominal) as usize - 1]
     }
 
@@ -5387,7 +5523,7 @@ impl Output {
     /// it patches.
     fn place_rela(&mut self, class: ElfClass, sh_name: u32, table: &[u8], sh_info: u32) {
         let table = encode_reloc_table(class, table);
-        let sh_link = self.shndx.map(SHIDX_SYMTAB) as u32;
+        let sh_link = self.shndx.map(SHIDX_SYMTAB);
         self.place(
             Elf64Shdr {
                 sh_name,
@@ -5563,9 +5699,8 @@ fn build_badc_note(
 
     if !macho_tlv_fixups.is_empty() {
         let mut desc: Vec<u8> = Vec::new();
-        for f in macho_tlv_fixups {
-            desc.extend_from_slice(&(f.adrp_offset as u64).to_le_bytes());
-            desc.extend_from_slice(&(f.descriptor_index as u64).to_le_bytes());
+        for word in macho_tlv_fixups.iter().flat_map(|f| f.note_words()) {
+            desc.extend_from_slice(&word.to_le_bytes());
         }
         push_note_record(&mut out, NT_BADC_MACHO_TLV_FIXUP, &desc);
     }
@@ -5996,10 +6131,31 @@ fn x86_reloc_suffix(rtype: u32) -> &'static str {
 }
 
 /// The operator written ahead of the symbol of an AArch64 relocation of an
-/// instruction field.
+/// instruction field, or the directive that marks the instruction.
 #[cfg(feature = "listing")]
 fn a64_reloc_spec(rtype: u32) -> &'static str {
+    use super::elf_reloc_types as rt;
     match rtype {
+        rt::R_AARCH64_TLSLE_ADD_TPREL_LO12 => ":tprel_lo12:",
+        rt::R_AARCH64_TLSLE_LDST8_TPREL_LO12_NC
+        | rt::R_AARCH64_TLSLE_LDST16_TPREL_LO12_NC
+        | rt::R_AARCH64_TLSLE_LDST32_TPREL_LO12_NC
+        | rt::R_AARCH64_TLSLE_LDST64_TPREL_LO12_NC
+        | rt::R_AARCH64_TLSLE_LDST128_TPREL_LO12_NC => ":tprel_lo12_nc:",
+        rt::R_AARCH64_TLSLE_MOVW_TPREL_G2 => ":tprel_g2:",
+        rt::R_AARCH64_TLSLE_MOVW_TPREL_G1 => ":tprel_g1:",
+        rt::R_AARCH64_TLSLE_MOVW_TPREL_G1_NC => ":tprel_g1_nc:",
+        rt::R_AARCH64_TLSLE_MOVW_TPREL_G0 => ":tprel_g0:",
+        rt::R_AARCH64_TLSLE_MOVW_TPREL_G0_NC => ":tprel_g0_nc:",
+        rt::R_AARCH64_TLSLD_ADD_DTPREL_LO12 => ":dtprel_lo12:",
+        rt::R_AARCH64_TLSLD_MOVW_DTPREL_G2 => ":dtprel_g2:",
+        rt::R_AARCH64_TLSLD_MOVW_DTPREL_G1 => ":dtprel_g1:",
+        rt::R_AARCH64_TLSLD_MOVW_DTPREL_G1_NC => ":dtprel_g1_nc:",
+        rt::R_AARCH64_TLSLD_MOVW_DTPREL_G0 => ":dtprel_g0:",
+        rt::R_AARCH64_TLSLD_MOVW_DTPREL_G0_NC => ":dtprel_g0_nc:",
+        rt::R_AARCH64_TLSGD_ADR_PAGE21 => ":tlsgd:",
+        rt::R_AARCH64_TLSGD_ADD_LO12_NC => ":tlsgd_lo12:",
+        rt::R_AARCH64_TLSDESC_CALL => ".tlsdesccall",
         R_AARCH64_ADD_ABS_LO12_NC
         | R_AARCH64_LDST8_ABS_LO12_NC
         | R_AARCH64_LDST16_ABS_LO12_NC
@@ -6090,19 +6246,16 @@ fn rewrite_extern_addr_loads_to_abs32(body: &mut [u8], instr_offsets: &[usize]) 
 mod tests {
     use super::*;
 
-    /// `e_shnum` and `st_shndx` are 16 bits and the indices from
-    /// `SHN_LORESERVE` up are reserved (ELF gABI, "Sections"): a unit with
-    /// more sections is refused, where its count was written modulo 2^16.
+    /// A section index past 32 bits has no `SHT_SYMTAB_SHNDX` word to hold it.
     #[test]
     fn a_section_count_past_the_index_range_is_refused() {
-        check_section_count(SHN_LORESERVE as usize - 1).expect("the last index");
-        for n in [SHN_LORESERVE as usize, 66_017] {
-            let err = check_section_count(n).unwrap_err().to_string();
-            assert!(
-                err.contains(&format!("the unit needs {n} sections")) && err.contains("[B4002]"),
-                "{err}"
-            );
-        }
+        check_section_count(u32::MAX as usize).expect("the last index");
+        let n = u32::MAX as usize + 1;
+        let err = check_section_count(n).unwrap_err().to_string();
+        assert!(
+            err.contains(&format!("the unit needs {n} sections")) && err.contains("[B4002]"),
+            "{err}"
+        );
     }
 
     fn empty_program(path: &str) -> Program {

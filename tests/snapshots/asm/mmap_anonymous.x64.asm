@@ -41,12 +41,9 @@ Disassembly of section .text:
                	popq	%r11
                	retq
                	movb	$0x1, (%rdi)
-               	leaq	0x1000(%rdi), %rax
-               	movb	$0x2, (%rax)
-               	leaq	0x2000(%rdi), %rax
-               	movb	$0x3, (%rax)
-               	leaq	0x3000(%rdi), %rax
-               	movb	$0x4, (%rax)
+               	movb	$0x2, 0x1000(%rdi)
+               	movb	$0x3, 0x2000(%rdi)
+               	movb	$0x4, 0x3000(%rdi)
                	movl	$0x4000, %esi           # imm = 0x4000
                	callq	<addr>
                	movslq	%eax, %rax

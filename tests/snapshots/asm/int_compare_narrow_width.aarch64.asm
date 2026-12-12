@@ -22,8 +22,7 @@ Disassembly of section .text:
                	sxtw	x0, w0
                	ldr	x4, [x2, #0x10]
                	ldr	x5, [x3, #0x18]
-               	cmp	w1, #0x0
-               	b.lt	<addr>
+               	tbnz	w1, #0x1f, <addr>
                	mov	x0, #0x1                // =1
                	ret
                	cmp	w1, w0
@@ -98,9 +97,8 @@ Disassembly of section .text:
                	mul	x2, x1, x17
                	asr	x2, x2, #34
                	add	x2, x2, x2, lsr #63
-               	mov	x17, #0x7               // =7
-               	mul	x2, x2, x17
-               	sub	x2, x1, x2
+               	mov	x3, #0x7                // =7
+               	msub	x2, x2, x3, x1
                	cmn	w2, #0x1
                	b.eq	<addr>
                	mov	x0, #0x1a               // =26
@@ -112,8 +110,7 @@ Disassembly of section .text:
                	and	x4, x4, #0xff
                	ldr	x2, [x2, #0x20]
                	sxth	x2, w2
-               	cmp	w3, #0x0
-               	b.ge	<addr>
+               	tbz	w3, #0x1f, <addr>
                	cmn	w3, #0x6e
                	b.eq	<addr>
                	mov	x0, #0x1d               // =29

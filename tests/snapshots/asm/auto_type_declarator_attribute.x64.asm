@@ -41,9 +41,7 @@ Disassembly of section .text:
                	cmpl	$0x2a, %eax
                	je	<addr>
                	movl	$0x3, %eax
-               	movl	<rip>, %ecx # <addr>
-               	incq	%rcx
-               	movl	%ecx, <rip> # <addr>
+               	addl	$0x1, <rip> # <addr>
                	popq	%r11
                	retq
                	movl	<rip>, %eax # <addr>
@@ -51,45 +49,43 @@ Disassembly of section .text:
                	je	<addr>
                	movl	$0x4, %eax
                	jmp	<addr>
-               	incq	%rax
+               	incl	%eax
                	movl	%eax, <rip> # <addr>
                	cmpl	$0x1, %eax
                	je	<addr>
                	movl	$0x5, %eax
                	popq	%r11
                	retq
-               	movl	<rip>, %ecx # <addr>
-               	cmpl	$0x2a, %ecx
+               	cmpl	$0x2a, <rip> # <addr>
                	je	<addr>
-               	incq	%rax
+               	incl	%eax
                	movl	%eax, <rip> # <addr>
                	movl	$0x6, %eax
                	popq	%r11
                	retq
-               	incq	%rax
+               	incl	%eax
                	movl	%eax, <rip> # <addr>
                	cmpl	$0x2, %eax
                	je	<addr>
                	movl	$0x7, %eax
                	popq	%r11
                	retq
-               	movl	<rip>, %ecx # <addr>
-               	cmpl	$0x2a, %ecx
+               	cmpl	$0x2a, <rip> # <addr>
                	je	<addr>
-               	incq	%rax
+               	incl	%eax
                	movl	%eax, <rip> # <addr>
                	movl	$0x8, %eax
                	popq	%r11
                	retq
                	movl	<rip>, %eax # <addr>
-               	incq	%rax
+               	incl	%eax
                	movl	%eax, <rip> # <addr>
                	cmpl	$0x3, %eax
                	je	<addr>
                	movl	$0x9, %eax
                	popq	%r11
                	retq
-               	incq	%rax
+               	incl	%eax
                	movl	%eax, <rip> # <addr>
                	cmpl	$0x4, %eax
                	je	<addr>

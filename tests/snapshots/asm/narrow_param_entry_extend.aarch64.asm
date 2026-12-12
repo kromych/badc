@@ -22,20 +22,19 @@ Disassembly of section .text:
                	sxtb	x3, w2
                	sxth	x4, w2
                	mov	x0, #0x0                // =0
-               	stur	w0, [x29, #-0x10]
-               	ldursw	x1, [x29, #-0x10]
+               	str	w0, [sp]
+               	ldrsw	x1, [sp]
                	add	x1, x1, x0
-               	stur	w1, [x29, #-0x10]
+               	str	w1, [sp]
                	add	x0, x0, #0x1
                	cmp	w0, #0x3
                	b.lt	<addr>
-               	ldursw	x0, [x29, #-0x10]
-               	mov	x17, #0x86a0            // =34464
-               	movk	x17, #0x1, lsl #16
-               	mul	x0, x3, x17
-               	mov	x17, #0xa               // =10
-               	mul	x1, x4, x17
-               	add	x0, x0, x1
+               	ldrsw	x0, [sp]
+               	mov	x0, #0x86a0             // =34464
+               	movk	x0, #0x1, lsl #16
+               	add	x1, x4, x4, lsl #2
+               	lsl	x1, x1, #1
+               	madd	x0, x3, x0, x1
                	add	x0, x0, x2
                	mov	x17, #0xcd17            // =52503
                	movk	x17, #0x6b, lsl #16
@@ -46,20 +45,19 @@ Disassembly of section .text:
                	ldp	x29, x30, [sp], #0x10
                	ret
                	mov	x0, #0x0                // =0
-               	stur	w0, [x29, #-0x8]
-               	ldursw	x1, [x29, #-0x8]
+               	str	w0, [sp, #0x8]
+               	ldrsw	x1, [sp, #0x8]
                	add	x1, x1, x0
-               	stur	w1, [x29, #-0x8]
+               	str	w1, [sp, #0x8]
                	add	x0, x0, #0x1
                	cmp	w0, #0x3
                	b.lt	<addr>
-               	ldursw	x0, [x29, #-0x8]
+               	ldrsw	x0, [sp, #0x8]
                	and	x0, x2, #0xff
-               	mov	x17, #0x86a0            // =34464
-               	movk	x17, #0x1, lsl #16
-               	mul	x0, x0, x17
-               	and	x1, x2, #0xffff
-               	add	x0, x0, x1
+               	mov	x1, #0x86a0             // =34464
+               	movk	x1, #0x1, lsl #16
+               	and	x2, x2, #0xffff
+               	madd	x0, x0, x1, x2
                	mov	x17, #0x6c65            // =27749
                	movk	x17, #0x69, lsl #16
                	cmp	w0, w17

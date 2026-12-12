@@ -30,7 +30,7 @@ Disassembly of section .text:
                	retq
 
 <twice>:
-               	shlq	%rdi
+               	shll	%edi
                	movq	%rdi, %rax
                	retq
 
@@ -44,14 +44,12 @@ Disassembly of section .text:
 
 <main>:
                	pushq	%rax
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x8, %eax
+               	cmpl	$0x8, <rip> # <addr>
                	je	<addr>
                	movl	$0x1, %eax
                	popq	%r11
                	retq
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x6, %eax
+               	cmpl	$0x6, <rip> # <addr>
                	jne	<addr>
                	movq	<rip>, %rax # <addr>
                	movsd	<rip>, %xmm0
@@ -63,30 +61,19 @@ Disassembly of section .text:
                	popq	%r11
                	retq
                	movq	<rip>, %rax # <addr>
-               	movl	(%rax), %eax
-               	cmpl	$0x5, %eax
+               	cmpl	$0x5, (%rax)
                	je	<addr>
                	movl	$0x6, %eax
                	popq	%r11
                	retq
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x5, %eax
+               	cmpl	$0x5, <rip> # <addr>
                	je	<addr>
                	movl	$0x7, %eax
                	popq	%r11
                	retq
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x9, %eax
+               	cmpl	$0x9, <rip> # <addr>
                	jne	<addr>
-               	movl	$0x4, %edi
-               	callq	<addr>
-               	cmpl	$0x8, %eax
-               	je	<addr>
-               	movl	$0x9, %eax
-               	popq	%r11
-               	retq
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x7, %eax
+               	cmpl	$0x7, <rip> # <addr>
                	jne	<addr>
                	xorl	%eax, %eax
                	popq	%r11

@@ -26,24 +26,23 @@ Disassembly of section .text:
                	cmp	w20, w17
                	b.ge	<addr>
                	ldrsh	x0, [x0]
-               	cmp	w0, #0x0
-               	b.lt	<addr>
+               	tbnz	w0, #0x1f, <addr>
                	cmp	w0, #0x9
                	b.gt	<addr>
                	add	x20, x20, #0x1
                	bl	<addr>
                	cbnz	x0, <addr>
                	bl	<addr>
-               	sub	x0, x29, #0x190
+               	add	x0, sp, #0x10
                	mov	x1, #0x0                // =0
                	mov	x2, #0x190              // =400
                	bl	<addr>
-               	sub	x0, x29, #0x190
+               	add	x0, sp, #0x10
                	add	x0, x0, #0x8
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
                	bl	<addr>
-               	sub	x0, x29, #0x190
+               	add	x0, sp, #0x10
                	bl	<addr>
                	cbz	x0, <addr>
                	mov	x0, #0x6                // =6

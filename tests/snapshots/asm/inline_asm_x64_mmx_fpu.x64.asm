@@ -26,16 +26,14 @@ Disassembly of section .text:
                	int3
 
 <main>:
-               	pushq	%rbp
-               	movq	%rsp, %rbp
-               	subq	$0x10, %rsp
-               	movq	$0x0, -0x8(%rbp)
+               	subq	$0x18, %rsp
+               	movq	$0x0, 0x8(%rsp)
                	movslq	<rip>, %rax # <addr>
                	testq	%rax, %rax
                	je	<addr>
-               	leaq	-0x8(%rbp), %rax
+               	leaq	0x8(%rsp), %rax
                	movq	%mm0, (%rax)
-               	leaq	-0x8(%rbp), %rax
+               	leaq	0x8(%rsp), %rax
                	movq	(%rax), %mm1
                	movq	%mm2, %mm3
                	movq	%mm4, %rax
@@ -43,6 +41,6 @@ Disassembly of section .text:
                	fninit
                	wait
                	emms
-               	movq	-0x8(%rbp), %rax
-               	leave
+               	movq	0x8(%rsp), %rax
+               	addq	$0x18, %rsp
                	retq

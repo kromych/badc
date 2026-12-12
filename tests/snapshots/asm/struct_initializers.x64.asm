@@ -26,113 +26,99 @@ Disassembly of section .text:
                	int3
 
 <do_add>:
-               	leaq	(%rdi,%rsi), %rax
+               	leal	(%rdi,%rsi), %eax
                	retq
 
 <do_sub>:
-               	subq	%rsi, %rdi
+               	subl	%esi, %edi
                	movq	%rdi, %rax
                	retq
 
 <main>:
                	pushq	%rax
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x1, %eax
+               	cmpl	$0x1, <rip> # <addr>
                	je	<addr>
                	movl	$0x1, %eax
                	popq	%r11
                	retq
-               	movq	<rip>, %rax # <addr>
                	movl	$0x2, %edi
                	movl	$0x3, %esi
-               	callq	*%rax
+               	callq	*<rip> # <addr>
                	cmpl	$0x5, %eax
                	je	<addr>
                	movl	$0x2, %eax
                	popq	%r11
                	retq
-               	movq	<rip>, %rax # <addr>
                	movl	$0xa, %edi
                	movl	$0x4, %esi
-               	callq	*%rax
+               	callq	*<rip> # <addr>
                	cmpl	$0x6, %eax
                	je	<addr>
                	movl	$0x3, %eax
                	popq	%r11
                	retq
                	movq	<rip>, %rax # <addr>
-               	movsbq	(%rax), %rax
-               	cmpl	$0x64, %eax
+               	cmpb	$0x64, (%rax)
                	je	<addr>
                	movl	$0x4, %eax
                	popq	%r11
                	retq
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x2, %eax
+               	cmpl	$0x2, <rip> # <addr>
                	je	<addr>
                	movl	$0x5, %eax
                	popq	%r11
                	retq
-               	movq	<rip>, %rax # <addr>
                	movl	$0x7, %edi
                	movl	$0x8, %esi
-               	callq	*%rax
+               	callq	*<rip> # <addr>
                	cmpl	$0xf, %eax
                	je	<addr>
                	movl	$0x6, %eax
                	popq	%r11
                	retq
                	movq	<rip>, %rax # <addr>
-               	movsbq	(%rax), %rax
-               	cmpl	$0x61, %eax
+               	cmpb	$0x61, (%rax)
                	je	<addr>
                	movl	$0x7, %eax
                	popq	%r11
                	retq
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x3, %eax
+               	cmpl	$0x3, <rip> # <addr>
                	je	<addr>
                	movl	$0x8, %eax
                	popq	%r11
                	retq
-               	movq	<rip>, %rax # <addr>
                	movl	$0x1, %edi
                	movl	$0x1, %esi
-               	callq	*%rax
+               	callq	*<rip> # <addr>
                	cmpl	$0x2, %eax
                	je	<addr>
                	movl	$0x9, %eax
                	popq	%r11
                	retq
-               	movq	<rip>, %rax # <addr>
                	movl	$0x5, %edi
                	movl	$0x1, %esi
-               	callq	*%rax
+               	callq	*<rip> # <addr>
                	cmpl	$0x4, %eax
                	je	<addr>
                	movl	$0xa, %eax
                	popq	%r11
                	retq
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0xa, %eax
+               	cmpl	$0xa, <rip> # <addr>
                	je	<addr>
                	movl	$0xb, %eax
                	popq	%r11
                	retq
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x14, %eax
+               	cmpl	$0x14, <rip> # <addr>
                	je	<addr>
                	movl	$0xc, %eax
                	popq	%r11
                	retq
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x1, %eax
+               	cmpl	$0x1, <rip> # <addr>
                	je	<addr>
                	movl	$0xd, %eax
                	popq	%r11
                	retq
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x2, %eax
+               	cmpl	$0x2, <rip> # <addr>
                	je	<addr>
                	movl	$0xe, %eax
                	popq	%r11

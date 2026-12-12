@@ -1,0 +1,13448 @@
+//! End-to-end tests of the Zig frontend: programs compiled to a `Program`,
+//! run under the VM and the JIT, and emitted as objects.
+
+use crate::{NativeOptions, OutputKind, Target, Vm, emit_native_with_options, jit_run};
+
+use super::*;
+
+fn run_zig_vm(src: &str) -> i64 {
+    let prog = compile_source(src).unwrap_or_else(|errs| {
+        panic!("Zig compile failed:\n{}", format_errors(src, &errs));
+    });
+    Vm::new(prog).run().expect("VM execution failed")
+}
+
+fn run_zig_jit(src: &str) -> i64 {
+    let prog = compile_source(src).unwrap_or_else(|errs| {
+        panic!("Zig compile failed:\n{}", format_errors(src, &errs));
+    });
+    i64::from(jit_run(&prog, &[]).expect("JIT execution failed"))
+}
+
+fn run_zig_both(src: &str, expected: i64) {
+    let prog = compile_source(src).unwrap_or_else(|errs| {
+        panic!("Zig compile failed:\n{}", format_errors(src, &errs));
+    });
+    let vm_res = Vm::new(prog.clone()).run().expect("VM failed");
+    assert_eq!(vm_res, expected, "VM mismatch");
+    let jit_res = i64::from(jit_run(&prog, &[]).expect("JIT failed"));
+    assert_eq!(jit_res, expected, "JIT mismatch");
+    assert_eq!(run_zig_opt(src), expected, "JIT -O mismatch");
+}
+
+/// The exit status of `src` run under the JIT at `-O`, its SSA verified.
+fn run_zig_opt(src: &str) -> i64 {
+    let prog = compile_source(src).unwrap_or_else(|errs| {
+        panic!("Zig compile failed:\n{}", format_errors(src, &errs));
+    });
+    let opts = NativeOptions::new().with_optimize().with_verify_ssa();
+    let res = crate::jit_run_with_options(&prog, &[], opts, &mut |_| {});
+    i64::from(res.expect("JIT -O failed"))
+}
+
+fn format_errors(src: &str, errs: &[ZigError]) -> alloc::string::String {
+    let map = LineMap::new(src);
+    let mut out = alloc::string::String::new();
+    for e in errs {
+        out.push_str(&e.render_rich("<test>", src, &map));
+    }
+    out
+}
+
+#[test]
+fn basic_arithmetic_and_loops() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var sum: u32 = 0;
+    var i: u32 = 1;
+    while (i <= 10) : (i += 1) {
+        sum += i;
+    }
+    return @intCast(sum);
+}
+"#,
+        55,
+    );
+}
+
+#[test]
+fn structs_methods_and_generics() {
+    run_zig_both(
+        r#"
+fn Pair(comptime T: type) type {
+    return struct {
+        a: T,
+        b: T,
+
+        const Self = @This();
+
+        pub fn init(a: T, b: T) Self {
+            return .{ .a = a, .b = b };
+        }
+
+        pub fn sum(self: Self) T {
+            return self.a + self.b;
+        }
+
+        pub fn addToA(self: *Self, delta: T) void {
+            self.a += delta;
+        }
+    };
+}
+
+pub fn main() u8 {
+    var p = Pair(u32).init(10, 20);
+    p.addToA(12);
+    return @intCast(p.sum());
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn optionals_and_error_unions() {
+    run_zig_both(
+        r#"
+const CalcError = error{ DivByZero };
+
+fn safeDiv(a: i32, b: i32) CalcError!i32 {
+    if (b == 0) return error.DivByZero;
+    return @divTrunc(a, b);
+}
+
+fn findEven(slice: []const i32) ?i32 {
+    for (slice) |x| {
+        if (@mod(x, 2) == 0) return x;
+    }
+    return null;
+}
+
+pub fn main() u8 {
+    const arr = [_]i32{ 3, 5, 14, 9 };
+    const even = findEven(&arr) orelse 0;
+    const q = safeDiv(even, 2) catch 99;
+    const fail = safeDiv(10, 0) catch 35;
+    return @intCast(q + fail);
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn tagged_union_and_switch() {
+    run_zig_both(
+        r#"
+const Expr = union(enum) {
+    num: i32,
+    pair: struct { a: i32, b: i32 },
+    none: void,
+
+    fn eval(self: Expr) i32 {
+        return switch (self) {
+            .num => |n| n,
+            .pair => |p| p.a + p.b,
+            .none => 0,
+        };
+    }
+};
+
+pub fn main() u8 {
+    const e1 = Expr{ .num = 12 };
+    const e2 = Expr{ .pair = .{ .a = 13, .b = 17 } };
+    const e3: Expr = .none;
+    return @intCast(e1.eval() + e2.eval() + e3.eval());
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn int128_and_arbitrary_width() {
+    run_zig_both(
+        r#"
+fn swap48(v: u48) u48 {
+    return ((v >> 40) & 0xff) | ((v << 40) & 0xff0000000000);
+}
+
+pub fn main() u8 {
+    const a: u128 = (@as(u128, 1) << 80) | 42;
+    const lo: u8 = @intCast(a & 0xff);
+    const hi: u8 = @intCast((a >> 80) & 0xff);
+    const s = swap48(0x010000000002);
+    const low_byte: u8 = @intCast(s & 0xff);
+    return lo + hi - low_byte;
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn vectors_splat_shuffle_select_reduce() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    const a: @Vector(4, i32) = .{ 1, 2, 3, 4 };
+    const b: @Vector(4, i32) = @splat(10);
+    const c = a + b;
+    const rev = @shuffle(i32, c, undefined, [4]i32{ 3, 2, 1, 0 });
+    const sum = @reduce(.Add, rev);
+    // (11 + 12 + 13 + 14) = 50; minus rev[3] (11) = 39; plus 3 = 42
+    return @intCast(sum - rev[3] + 3);
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn defer_and_errdefer() {
+    run_zig_both(
+        r#"
+fn work(fail: bool, acc: *u32) !void {
+    defer acc.* += 10;
+    errdefer acc.* += 5;
+    if (fail) return error.Boom;
+    acc.* += 1;
+}
+
+pub fn main() u8 {
+    var acc: u32 = 0;
+    work(false, &acc) catch {};
+    work(true, &acc) catch {};
+    // false: +1 +10 = 11; true: +5 +10 = 15; total = 26
+    return @intCast(acc);
+}
+"#,
+        26,
+    );
+}
+
+#[test]
+fn comptime_type_info_and_inline_for() {
+    run_zig_both(
+        r#"
+const S = struct {
+    a: u32,
+    b: u32,
+    c: u32,
+};
+
+fn sumFields(s: anytype) u32 {
+    var total: u32 = 0;
+    inline for (@typeInfo(@TypeOf(s)).@"struct".field_names) |name| {
+        total += @field(s, name);
+    }
+    return total;
+}
+
+pub fn main() u8 {
+    const s = S{ .a = 10, .b = 12, .c = 20 };
+    return @intCast(sumFields(s));
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn packed_struct_bitfields() {
+    run_zig_both(
+        r#"
+const Flags = packed struct(u8) {
+    lo: u4,
+    hi: u4,
+};
+
+pub fn main() u8 {
+    var f = Flags{ .lo = 10, .hi = 2 };
+    const raw: u8 = @bitCast(f);
+    // 2 << 4 | 10 = 32 + 10 = 42
+    _ = &f;
+    return raw;
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn std_arraylist_and_mem() {
+    let res = run_zig_jit(
+        r#"
+const std = @import("std");
+
+pub fn main() !u8 {
+    var list: std.ArrayList(u32) = .empty;
+    defer list.deinit(std.testing.allocator);
+    try list.append(std.testing.allocator, 10);
+    try list.append(std.testing.allocator, 12);
+    try list.append(std.testing.allocator, 20);
+    var total: u32 = 0;
+    for (list.items) |x| {
+        total += x;
+    }
+    return @intCast(total);
+}
+"#,
+    );
+    assert_eq!(res, 42);
+}
+
+#[test]
+fn test_runner_mode() {
+    let src = r#"
+const std = @import("std");
+
+test "addition" {
+    try std.testing.expectEqual(@as(u32, 42), 20 + 22);
+}
+
+test "strings" {
+    try std.testing.expectEqualStrings("hello", "hello");
+}
+"#;
+    let opts = CompileOptions::default().with_test_mode(true);
+    let prog = compile_source_with_options(src, &opts).unwrap_or_else(|e| {
+        panic!("test compile failed:\n{}", format_errors(src, &e));
+    });
+    let rc = jit_run(&prog, &[]).expect("JIT test runner failed");
+    assert_eq!(rc, 0);
+}
+
+#[test]
+fn cross_target_relocatable_emit() {
+    let src = r#"
+export fn zig_add(a: i32, b: i32) i32 {
+    return a + b;
+}
+"#;
+    for target in [
+        Target::MacOSAarch64,
+        Target::LinuxX64,
+        Target::LinuxAarch64,
+        Target::WindowsX64,
+        Target::WindowsAarch64,
+    ] {
+        let opts = CompileOptions::default().with_target(target);
+        let prog = compile_source_with_options(src, &opts).expect("compile failed");
+        let nopts = NativeOptions {
+            output_kind: OutputKind::Relocatable,
+            optimize: true,
+            verify_ssa: true,
+            ..NativeOptions::default()
+        };
+        let bytes = emit_native_with_options(&prog, target, nopts).expect("emit failed");
+        assert!(!bytes.is_empty());
+    }
+}
+
+#[test]
+fn vm_only_check_std_math_and_sha1() {
+    let res = run_zig_vm(
+        r#"
+const std = @import("std");
+
+pub fn main() u8 {
+    var digest: [20]u8 = undefined;
+    std.crypto.hash.Sha1.hash("abc", &digest, .{});
+    // SHA-1("abc") starts with 0xa9
+    return if (digest[0] == 0xa9) 42 else 1;
+}
+"#,
+    );
+    assert_eq!(res, 42);
+}
+
+fn run_zig_opt_verified(src: &str, expected: i64) {
+    let prog = compile_source(src).unwrap_or_else(|errs| {
+        panic!("Zig compile failed:\n{}", format_errors(src, &errs));
+    });
+    let vm_res = Vm::new(prog.clone()).run().expect("VM failed");
+    assert_eq!(vm_res, expected, "VM mismatch");
+    let nopts = NativeOptions {
+        output_kind: OutputKind::Relocatable,
+        optimize: true,
+        verify_ssa: true,
+        ..NativeOptions::default()
+    };
+    let bytes = emit_native_with_options(&prog, Target::host(), nopts)
+        .expect("optimized native emit failed");
+    assert!(!bytes.is_empty());
+    let jit_res = i64::from(jit_run(&prog, &[]).expect("JIT failed"));
+    assert_eq!(jit_res, expected, "JIT mismatch");
+}
+
+#[test]
+fn overflow_wrapping_and_saturating_ops() {
+    run_zig_opt_verified(
+        r#"
+pub fn main() u8 {
+    const m1 = @mulWithOverflow(@as(u16, 1024), @as(u16, 1024));
+    const m2 = @mulWithOverflow(@as(i8, 16), @as(i8, 8));
+    const m3 = @mulWithOverflow(@as(i32, 100), @as(i32, 200));
+    const a1 = @addWithOverflow(@as(u8, 250), @as(u8, 10));
+    const s1 = @subWithOverflow(@as(u8, 5), @as(u8, 10));
+    const sat: u8 = @as(u8, 250) +| @as(u8, 20);
+    const wrap: u8 = @as(u8, 250) +% @as(u8, 10);
+    var score: u8 = 0;
+    if (m1[1] == 1 and m1[0] == 0) score += 10;
+    if (m2[1] == 1) score += 10;
+    if (m3[1] == 0 and m3[0] == 20000) score += 10;
+    if (a1[1] == 1 and a1[0] == 4) score += 5;
+    if (s1[1] == 1) score += 5;
+    if (sat == 255 and wrap == 4) score += 2;
+    return score;
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn large_aggregate_vector_return_and_sroa_wrapper() {
+    run_zig_opt_verified(
+        r#"
+const F32x16 = @Vector(16, f32);
+
+fn makePair(x: f32) [2]F32x16 {
+    return .{ @splat(x), @splat(x + 1.0) };
+}
+
+const State = struct {
+    acc: u32,
+};
+
+const Handle = struct {
+    ctx: *State,
+
+    fn add(self: Handle, v: u32) void {
+        self.ctx.acc += v;
+    }
+};
+
+pub fn main() u8 {
+    const pair = makePair(2.0);
+    var st = State{ .acc = 0 };
+    const h = Handle{ .ctx = &st };
+    h.add(20);
+    h.add(17);
+    const vf: i32 = @intFromFloat(pair[0][0] + pair[1][15]);
+    return @intCast(st.acc + @as(u32, @intCast(vf)));
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn comptime_mutable_slice_print_and_struct_reification() {
+    run_zig_opt_verified(
+        r#"
+const std = @import("std");
+
+fn fillBuf(out: []u8) usize {
+    var pos: usize = 0;
+    const sub = out[pos..];
+    @memcpy(sub[0..3], "abc");
+    pos += 3;
+    @memset(out[pos .. pos + 2], 'z');
+    pos += 2;
+    return pos;
+}
+
+fn MakeRecord(comptime n: usize) type {
+    var names: [2][]const u8 = undefined;
+    var types: [2]type = undefined;
+    var attrs: [2]std.builtin.Type.Struct.FieldAttributes = undefined;
+    const d0: u32 = @intCast(n);
+    const d1: u32 = 12;
+    names[0] = "alpha";
+    types[0] = u32;
+    attrs[0] = .{ .@"comptime" = false, .@"align" = @alignOf(u32), .default_value_ptr = @ptrCast(&d0) };
+    names[1] = "beta";
+    types[1] = u32;
+    attrs[1] = .{ .@"comptime" = false, .@"align" = @alignOf(u32), .default_value_ptr = @ptrCast(&d1) };
+    return @Struct(.auto, null, &names, &types, &attrs);
+}
+
+pub fn main() u8 {
+    const made = comptime blk: {
+        var buf: [16]u8 = undefined;
+        const n = fillBuf(&buf);
+        break :blk buf[0..n].*;
+    };
+    const printed = comptime std.fmt.comptimePrint("{s}-{}", .{ &made, 7 });
+    const R = MakeRecord(23);
+    const r = R{};
+    // r.alpha(23) + r.beta(12) + printed.len("abczz-7" == 7) = 42
+    return @intCast(r.alpha + r.beta + printed.len);
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn destructuring_inline_for_continue_and_peer_block_breaks() {
+    run_zig_opt_verified(
+        r#"
+fn splitPair(x: u32) struct { u32, u32 } {
+    return .{ x / 2, x - x / 2 };
+}
+
+fn pickSlice(flag: bool, ch: *const u8) []const u8 {
+    return blk: {
+        if (flag) break :blk @as(*const [1]u8, ch);
+        break :blk "hello";
+    };
+}
+
+pub fn main() u8 {
+    const a, const b = splitPair(21);
+    const items = [_]u32{ 1, 2, 3, 4, 5, 6 };
+    var sum: u32 = 0;
+    inline for (items) |v| {
+        if (v % 2 == 1) continue;
+        sum += v;
+    }
+    // sum of evens = 2 + 4 + 6 = 12
+    const c: u8 = 'X';
+    var s = pickSlice(false, &c);
+    s.len -= 1; // "hell" -> len 4
+    const s2 = pickSlice(true, &c); // "X" -> len 1
+    // a(10) + b(11) + sum(12) + s.len(4) + s2.len(1) + 4 = 42
+    return @intCast(a + b + sum + s.len + s2.len + 4);
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn explicit_union_tag_and_vtable_field_parent_ptr() {
+    run_zig_opt_verified(
+        r#"
+const Tag = enum(u8) { a = 1, b = 2 };
+const Val = union(Tag) { a: u32, b: u32 };
+
+const Iface = struct {
+    vtable: *const VTable,
+    const VTable = struct {
+        read: *const fn (*Iface) u32,
+    };
+};
+
+const Impl = struct {
+    value: u32,
+    iface: Iface = .{
+        .vtable = &.{ .read = readImpl },
+    },
+
+    fn readImpl(p: *Iface) u32 {
+        const self: *Impl = @alignCast(@fieldParentPtr("iface", p));
+        return self.value;
+    }
+};
+
+pub fn main() u8 {
+    var imp = Impl{ .value = 30 };
+    const got = imp.iface.vtable.read(&imp.iface);
+    const u = Val{ .b = 10 };
+    const t: u8 = @intFromEnum(u);
+    return @intCast(got + u.b + t);
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn malformed_inputs_never_panic() {
+    let bad_cases = [
+        "",
+        "pub fn",
+        "pub fn main( {}",
+        "const x = @unknownBuiltin(1, 2);",
+        "const S = struct { a: UndefinedType }; pub fn main() void { var s: S = undefined; _ = s.a; }",
+        "pub fn main() u8 { return 1 + ; }",
+        "const a = \"unterminated",
+        "comptime { var i: usize = 0; while (true) : (i += 1) {} }",
+        "const U = union(enum) { a: u32 }; pub fn main() u8 { const u = U{ .missing = 1 }; return 0; }",
+    ];
+    for src in bad_cases {
+        let _ = parse(src);
+        let _ = compile_source(src);
+    }
+}
+
+/// Each ended the compiler -- a panic in lowering, a stack overflow in
+/// sema -- and is a diagnostic. The driver's stack holds the deepest nesting.
+#[test]
+fn i128_div_rem_floor_mod_and_comptime_int_rhs() {
+    run_zig_opt_verified(
+        r#"
+fn calc(x: i128, y: i128) i32 {
+    const q = @divTrunc(x, y);
+    const r = @rem(x, y);
+    const f = @divFloor(x, 1_000);
+    const m = @mod(-7, @as(i128, 5));
+    return @intCast(q + r + f + m);
+}
+pub fn main() u8 {
+    // x=-10050, y=300: q=-33, r=-150, f=-11, m=3 -> -191; add 233 = 42
+    return @intCast(calc(-10_050, 300) + 233);
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn switch_ptr_captures_labeled_continue_and_non_exhaustive_enum() {
+    run_zig_opt_verified(
+        r#"
+const U = union(enum) { a: i32, b: i32 };
+const Tag = enum(u8) { zero = 0, _ };
+fn run(u: *U, raw: u8) i32 {
+    switch (u.*) {
+        .a => |*p| p.* += 10,
+        else => |*whole| whole.* = .{ .a = 7 },
+    }
+    var state: i32 = 0;
+    const step: i32 = loop: switch (state) {
+        0 => { state = 1; continue :loop 1; },
+        1 => 20,
+        else => 0,
+    };
+    const tag_score: i32 = switch (@as(Tag, @enumFromInt(raw))) {
+        .zero => 5,
+        _ => @intFromEnum(@as(Tag, @enumFromInt(raw))),
+    };
+    const v: i32 = switch (u.*) { .a => |x| x, .b => |x| x };
+    return v + step + tag_score;
+}
+pub fn main() u8 {
+    var ua = U{ .a = 2 };
+    var ub = U{ .b = 99 };
+    // run(&ua, 0): 12 + 20 + 5 = 37; run(&ub, 3): 7 + 20 + 3 = 30 -> 37 + 30 - 25 = 42
+    return @intCast(run(&ua, 0) + run(&ub, 3) - 25);
+}
+"#,
+        42,
+    );
+}
+
+/// A labeled switch's `continue` replaces the operand its prongs capture:
+/// by value in `else` and in a named prong, as a whole tagged union, and
+/// by reference when a prong captures a pointer.
+#[test]
+fn labeled_switch_continue_rebinds_the_captured_operand() {
+    run_zig_opt_verified(
+        r#"
+const U = union(enum) { a: u32, b: u32, c: u32 };
+fn halve(start: u32) u32 {
+    return s: switch (start) {
+        0...3 => |y| y,
+        else => |x| continue :s x / 2,
+    };
+}
+fn halveNamed(start: u32) u32 {
+    return s: switch (start) {
+        0...3 => |y| y,
+        4...100 => |x| continue :s x / 2,
+        else => 99,
+    };
+}
+fn bump(start: U) u32 {
+    return s: switch (start) {
+        .a => |x| continue :s .{ .b = x + 1 },
+        .b => |y| if (y < 9) continue :s .{ .a = y * 2 } else y,
+        .c => 0,
+    };
+}
+fn byRef() u32 {
+    var a: U = .{ .a = 100 };
+    var b: U = .{ .b = 200 };
+    var c: U = .{ .c = 300 };
+    inc: switch (a) {
+        .a => |*x| {
+            x.* += 1;
+            continue :inc b;
+        },
+        .b => |*x| {
+            x.* += 10;
+            continue :inc c;
+        },
+        .c => |*x| x.* += 50,
+    }
+    return (a.a - 100) + (b.b - 200) + (c.c - 300);
+}
+pub fn main() u8 {
+    var n: u32 = undefined;
+    n = 32;
+    var u: U = undefined;
+    u = .{ .a = 1 };
+    // 2 + 2 * 4 + 11 * 8 = 98, and 1 + 10 + 50 when each capture wrote its own operand
+    return @intCast(halve(n) + halveNamed(n) * 4 + bump(u) * 8 + byRef() - 61);
+}
+"#,
+        98,
+    );
+}
+
+/// A `_` prong takes a non-exhaustive enum's unnamed values and `else`
+/// its named tags, at runtime, at comptime and in a switch loop.
+#[test]
+fn underscore_prong_takes_unnamed_values_and_else_named_tags() {
+    run_zig_opt_verified(
+        r#"
+const E = enum(u8) { a, b, c, _ };
+fn score(e: E) u8 {
+    return switch (e) {
+        .a => 1,
+        .b, .c => 2,
+        _ => 100,
+    };
+}
+fn score2(e: E) u8 {
+    return switch (e) {
+        .a => 1,
+        else => 2,
+        _ => 100,
+    };
+}
+fn score3(e: E) u8 {
+    return switch (e) {
+        .a => 1,
+        .b, _ => 50,
+        .c => 3,
+    };
+}
+fn loop(start: E) u8 {
+    return s: switch (start) {
+        .a => continue :s .c,
+        else => continue :s @enumFromInt(123),
+        .b, _ => |x| @intFromEnum(x),
+    };
+}
+comptime {
+    if (score2(@enumFromInt(7)) != 100) @compileError("unnamed");
+    if (score2(.c) != 2) @compileError("named");
+    if (loop(.a) != 123) @compileError("loop");
+}
+pub fn main() u8 {
+    var x: u8 = undefined;
+    x = 7;
+    var e: E = undefined;
+    e = .a;
+    // 100 + 100 + 2 + 50 + 3 + 123 = 378
+    const total: u32 = @as(u32, score(@enumFromInt(x))) + score2(@enumFromInt(x)) + score2(.c) +
+        score3(@enumFromInt(x)) + score3(.c) + loop(e);
+    return @intCast(total - 300);
+}
+"#,
+        78,
+    );
+}
+
+/// A tag capture is comptime-known in a one-case prong and in each arm an
+/// `inline else` expands to, and reads the operand's tag in a prong with
+/// several cases.
+#[test]
+fn tag_captures_in_single_multi_and_inline_prongs() {
+    run_zig_opt_verified(
+        r#"
+const U = union(enum) { a, b: i32, c: u8, d: i32 };
+fn tagOf(u: U) u32 {
+    return switch (u) {
+        .a => |_, tag| if (comptime tag == .a) 1 else 0,
+        .b, .d => |_, tag| @as(u32, @intFromEnum(tag)) * 10,
+        inline else => |payload, tag| @as(u32, payload) + @as(u32, @intFromEnum(tag)) * 100,
+    };
+}
+pub fn main() u8 {
+    var u: U = undefined;
+    u = .a;
+    var total = tagOf(u);
+    u = .{ .b = 5 };
+    total += tagOf(u);
+    u = .{ .d = 5 };
+    total += tagOf(u);
+    u = .{ .c = 7 };
+    total += tagOf(u);
+    // 1 + 10 + 30 + 207 = 248
+    return @intCast(total);
+}
+"#,
+        248,
+    );
+}
+
+#[test]
+fn defer_errdefer_lifo_and_while_err_union_opt_ptr() {
+    run_zig_opt_verified(
+        r#"
+const E = error{ Done, Beta };
+var log_val: i32 = 0;
+fn work(fail: bool) E!i32 {
+    errdefer |err| {
+        log_val = if (err == E.Beta) 20 else 1;
+    }
+    defer log_val += 2;
+    if (fail) return E.Beta;
+    return 10;
+}
+const Iter = struct {
+    n: i32,
+    fn next(self: *Iter) E!i32 {
+        if (self.n >= 3) return E.Done;
+        const v = self.n;
+        self.n += 1;
+        return v;
+    }
+};
+pub fn main() u8 {
+    const a = work(false) catch 0;
+    const b = work(true) catch 2;
+    var it = Iter{ .n = 1 };
+    var sum: i32 = 0;
+    while (it.next()) |v| {
+        sum += v;
+    } else |err| {
+        if (err == E.Done) sum += 3;
+    }
+    var opt: ?i32 = 2;
+    while (opt) |*p| {
+        p.* += 2;
+        sum += p.*;
+        if (p.* >= 4) opt = null;
+    }
+    // a=10, b=2, log_val=20 (defer +2 then errdefer =20), sum=(1+2+3)+4=10 -> 42
+    return @intCast(a + b + log_val + sum);
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn comptime_live_mut_for_inline_while_and_pointer_arith() {
+    run_zig_opt_verified(
+        r#"
+const Item = struct { a: i32, b: i32 };
+fn run(skip: usize, items: []Item) i32 {
+    comptime var arr = [3]i32{ 1, 2, 3 };
+    comptime {
+        for (&arr) |*item| item.* *= 2;
+    }
+    comptime var i: usize = 0;
+    var acc: i32 = 0;
+    const tail = inline while (i < 5) : (i += 1) {
+        if (i == skip) continue;
+        acc += @intCast(i);
+    } else @as(i32, 3);
+    var p: [*]Item = items.ptr;
+    p += 2;
+    const v2 = p[0].a + p[0].b;
+    p -= 1;
+    const v1 = p[0].a + p[0].b;
+    // arr sum=12; acc=(0+1+3+4)=8, tail=3; v1=9, v2=10 -> 12+8+3+9+10 = 42
+    return arr[0] + arr[1] + arr[2] + acc + tail + v1 + v2;
+}
+pub fn main() u8 {
+    var arr = [_]Item{ .{ .a = 1, .b = 1 }, .{ .a = 4, .b = 5 }, .{ .a = 3, .b = 7 } };
+    return @intCast(run(2, &arr));
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn f16_runtime_ops_nested_packed_structs_and_bitops() {
+    run_zig_opt_verified(
+        r#"
+const Inner = packed struct(u8) { lo: u3, hi: i5 };
+const Outer = packed struct(u16) { a: Inner, b: u4, c: i4 };
+fn calc(n: i32, o: Outer) i32 {
+    const h: f16 = @floatFromInt(n);
+    const v: @Vector(2, f16) = .{ h, -h + @as(f16, 12.0) };
+    const fv: i32 = @intFromFloat(@as(f64, @floatCast(@reduce(.Add, v))));
+    const raw: u16 = @bitCast(o);
+    const back: Outer = @bitCast(raw);
+    const lz: i32 = @intCast(@clz(@as(u16, 0x00ff)));
+    const tz: i32 = @intCast(@ctz(@as(u16, 0x0100)));
+    // fv=12, lz=8, tz=8, lo=5, hi=-3, b=11, c=-4 -> 12+8+8+5-3+11-4 = 37; + 5 = 42
+    return fv + lz + tz + @as(i32, back.a.lo) + @as(i32, back.a.hi) + @as(i32, back.b) + @as(i32, back.c) + 5;
+}
+pub fn main() u8 {
+    const o = Outer{ .a = .{ .lo = 5, .hi = -3 }, .b = 11, .c = -4 };
+    return @intCast(calc(5, o));
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn struct_init_if_else_does_not_swallow_next_field() {
+    run_zig_opt_verified(
+        r#"
+const Box = struct { a: i32, b: i32, c: i32 };
+fn make(flag: bool, x: i32, y: i32) Box {
+    return .{
+        .a = if (flag) x else 0,
+        .b = y,
+        .c = if (!flag) x else y,
+    };
+}
+pub fn main() u8 {
+    const b1 = make(true, 10, 15);
+    const b2 = make(false, 2, 0);
+    // b1 = {10, 15, 15} (sum 40), b2 = {0, 0, 2} (sum 2) -> 42
+    return @intCast(b1.a + b1.b + b1.c + b2.a + b2.b + b2.c);
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn runtime_global_branch_and_comptime_global_addr() {
+    run_zig_opt_verified(
+        r#"
+var counter: i32 = 0;
+const counter_ptr: *i32 = &counter;
+
+fn bump() i32 {
+    if (counter == 0) {
+        counter_ptr.* = 1;
+    }
+    if (counter == 1) {
+        counter += 41;
+    }
+    return counter;
+}
+
+pub fn main() u8 {
+    return @intCast(bump());
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn inline_asm_and_source_line_tracking() {
+    let src = r#"
+extern "user32" fn dummy_win_api(x: i32) callconv(.c) i32;
+
+fn add_asm(a: u64, b: u64) u64 {
+    return asm ("add %[b], %[a]"
+        : [ret] "=r" (-> u64),
+        : [a] "0" (a),
+          [b] "r" (b),
+    );
+}
+
+pub fn main() u8 {
+    _ = &dummy_win_api;
+    return @intCast(add_asm(19, 23));
+}
+"#;
+    let prog = compile_source_with_options(
+        src,
+        &CompileOptions {
+            target: Target::LinuxX64,
+            ..CompileOptions::default()
+        },
+    )
+    .expect("inline asm zig compile");
+    assert!(
+        prog.default_libs.iter().any(|l| l == "user32"),
+        "expected user32 in default_libs: {:?}",
+        prog.default_libs
+    );
+    assert!(
+        prog.user_ssa_funcs
+            .iter()
+            .any(|f| f.inst_src.iter().any(|s| s.line > 0)),
+        "expected non-zero source lines in Zig SSA functions"
+    );
+    let vm_src = r#"
+fn add_asm(a: u64, b: u64) u64 {
+    return asm ("add %[b], %[a]"
+        : [ret] "=r" (-> u64),
+        : [a] "0" (a),
+          [b] "r" (b),
+    );
+}
+pub fn main() u8 {
+    return @intCast(add_asm(19, 23));
+}
+"#;
+    let vm_prog = compile_source_with_options(
+        vm_src,
+        &CompileOptions {
+            target: Target::LinuxX64,
+            ..CompileOptions::default()
+        },
+    )
+    .expect("inline asm vm compile");
+    assert_eq!(Vm::new(vm_prog).run().expect("inline asm vm run"), 42);
+}
+
+#[test]
+fn type_builtins_construct_the_types_their_arguments_name() {
+    run_zig_opt_verified(
+        r#"
+const E = @Enum(u8, .exhaustive, &.{ "x", "y" }, &.{ 4, 9 });
+const N = @Enum(u4, .nonexhaustive, &.{"z"}, &.{1});
+const U = @Union(.auto, E, &.{ "x", "y" }, &.{ u32, void }, &.{ .{}, .{} });
+const P = @Pointer(.many, .{ .@"const" = true }, u16, null);
+const F = @Fn(&.{ u8, u8 }, &.{ .{}, .{} }, u8, .{});
+fn add(a: u8, b: u8) u8 {
+    return a + b;
+}
+comptime {
+    if (@Int(.unsigned, 8) != u8) @compileError("unsigned");
+    if (@Int(.signed, 3) != i3) @compileError("signed");
+    if (P != [*]const u16) @compileError("pointer");
+    if (F != fn (u8, u8) u8) @compileError("fn");
+    if (@EnumLiteral() != @TypeOf(.foo)) @compileError("enum literal");
+}
+pub fn main() u8 {
+    const f: *const F = &add;
+    var u: U = .{ .x = 30 };
+    _ = &u;
+    const n: N = @enumFromInt(5);
+    const payload: u8 = switch (u) {
+        .x => |v| @intCast(v),
+        .y => 0,
+    };
+    return @intFromEnum(E.y) + @intFromEnum(n) + payload + f(1, 2);
+}
+"#,
+        47,
+    );
+}
+
+#[test]
+fn div_floor_and_div_ceil_round_toward_their_infinities() {
+    run_zig_opt_verified(
+        r#"
+comptime {
+    if (@divFloor(7, -2) != -4) @compileError("floor 7 -2");
+    if (@divFloor(-7, -2) != 3) @compileError("floor -7 -2");
+    if (@divCeil(7, 2) != 4) @compileError("ceil 7 2");
+    if (@divCeil(-7, 2) != -3) @compileError("ceil -7 2");
+    if (@divCeil(7, -2) != -3) @compileError("ceil 7 -2");
+    if (@divCeil(-7, -2) != 4) @compileError("ceil -7 -2");
+    if (@divCeil(6, 3) != 2) @compileError("ceil exact");
+}
+pub fn main() u8 {
+    var a: i32 = -7;
+    var b: i32 = 2;
+    var u: u32 = 7;
+    var v: u32 = 2;
+    var w: i128 = -7;
+    var x: i128 = -2;
+    var y: u128 = 9;
+    var z: u128 = 4;
+    var f: f64 = 7.5;
+    _ = .{ &a, &b, &u, &v, &w, &x, &y, &z, &f };
+    const s: i64 = @as(i64, @divCeil(a, b)) + @as(i64, @divCeil(u, v)) +
+        @as(i64, @intCast(@divCeil(w, x))) + @as(i64, @intCast(@divCeil(y, z))) +
+        @as(i64, @divFloor(a, b));
+    return @intCast(s + 40 + @as(i64, @intFromFloat(@divCeil(f, 2.0))));
+}
+"#,
+        48,
+    );
+}
+
+#[test]
+fn union_fields_take_explicit_tag_values() {
+    run_zig_opt_verified(
+        r#"
+const T = union(enum(u8)) { a: u8 = 5, b: u16, c = 9 };
+const Tag = @typeInfo(T).@"union".tag_type.?;
+pub fn main() u8 {
+    var t: T = .{ .b = 2 };
+    _ = &t;
+    return @intFromEnum(Tag.a) + @intFromEnum(Tag.b) + @intFromEnum(Tag.c) + @intFromEnum(@as(Tag, t));
+}
+"#,
+        26,
+    );
+}
+
+#[test]
+fn return_and_break_take_no_operand_before_a_token_that_starts_none() {
+    run_zig_opt_verified(
+        r#"
+fn early(c: bool, out: *u8) void {
+    out.* = if (c) return else 7;
+}
+fn probe(o: ?(anyerror!u8)) u8 {
+    var r: u8 = 50;
+    done: {
+        const v = (o orelse break :done catch break :done);
+        r = v;
+    }
+    return r;
+}
+pub fn main() u8 {
+    var a: u8 = 1;
+    var b: u8 = 1;
+    early(true, &a);
+    early(false, &b);
+    return a + b + probe(null) + probe(error.Fail) + probe(7);
+}
+"#,
+        115,
+    );
+}
+
+#[test]
+fn orelse_and_catch_bind_tighter_than_comparisons() {
+    run_zig_both(
+        r#"
+var o: ?u8 = null;
+var e: anyerror!u8 = error.X;
+pub fn main() u8 {
+    var r: u8 = 0;
+    if (o orelse 3 == 3) r += 1;
+    if ((e catch 4 + 1) == 5) r += 2;
+    if (o orelse 2 < 3 and true) r += 4;
+    return r;
+}
+"#,
+        7,
+    );
+}
+
+#[test]
+fn integer_types_reach_65535_bits_with_zig_layout() {
+    run_zig_opt_verified(
+        r#"
+comptime {
+    if (@sizeOf(u256) != 32) @compileError("u256");
+    if (@sizeOf(u129) != 32) @compileError("u129");
+    if (@alignOf(u384) != 16) @compileError("align");
+    if (@bitSizeOf(u384) != 384) @compileError("bits");
+    if (@sizeOf(u65535) != 8192) @compileError("u65535");
+}
+pub fn main() u8 {
+    return @intCast(@typeInfo(u4000).int.bits % 256);
+}
+"#,
+        160,
+    );
+}
+
+fn compile_errors(src: &str) -> alloc::vec::Vec<ZigError> {
+    match compile_source(src) {
+        Ok(_) => panic!("expected a compile error:\n{src}"),
+        Err(errs) => errs,
+    }
+}
+
+#[test]
+fn comptime_nosuspend_and_resume_take_a_whole_expression() {
+    run_zig_both(
+        r#"
+const a: u8 = 20;
+pub fn main() u8 {
+    const x = comptime a + a + 1;
+    return nosuspend x + 1;
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn std_meta_reads_fields_tags_and_declarations() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+const S = struct { a: u8 = 3, b: u16, pub const k = 1; pub fn m() void {} };
+const E = enum(u8) { x = 4, y = 9 };
+pub fn main() u8 {
+    const fe = std.meta.FieldEnum(S);
+    const de = std.meta.DeclEnum(S);
+    const fi = comptime std.meta.fieldInfo(S, .b);
+    const ei = comptime std.meta.fieldInfo(E, .y);
+    const t = comptime std.meta.tags(E);
+    var r: u8 = 0;
+    if (@typeInfo(fe).@"enum".field_names.len == 2) r += 1;
+    if (@intFromEnum(de.m) == 1) r += 2;
+    if (@bitSizeOf(fi.type) == 16) r += 4;
+    if (ei.value == 9) r += 8;
+    if (t[0] == .x) r += 16;
+    return r;
+}
+"#,
+        31,
+    );
+}
+
+#[test]
+fn reified_structs_take_arguments_of_their_declared_types() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+pub fn main() u8 {
+    comptime {
+        var names: []const []const u8 = &.{};
+        var it = std.mem.tokenizeScalar(u8, "f1\nf2\nf3", '\n');
+        while (it.next()) |name| names = names ++ @as([]const []const u8, &.{name});
+        const T = @Struct(.auto, null, names, &@splat(usize), &@splat(.{}));
+        const got = @typeInfo(T).@"struct".field_names;
+        if (got.len != 3 or !std.mem.eql(u8, got[1], "f2")) @compileError("fields");
+    }
+    return 0;
+}
+"#,
+        0,
+    );
+}
+
+#[test]
+fn a_reference_to_a_generic_function_instantiates_nothing() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+const Api = struct {
+    pub fn generic(comptime T: type, x: T) T { return x; }
+    pub fn plain() u8 { return 5; }
+};
+pub fn main() u8 {
+    inline for (comptime std.meta.declarations(Api)) |name| {
+        _ = &@field(Api, name);
+    }
+    return Api.plain();
+}
+"#,
+        5,
+    );
+}
+
+#[test]
+fn return_inside_a_builtin_argument_leaves_the_comptime_call() {
+    run_zig_both(
+        r#"
+fn get(sp: ?*const anyopaque) ?u8 {
+    const q: *const u8 = @ptrCast(@alignCast(sp orelse return null));
+    return q.*;
+}
+pub fn main() u8 {
+    const v = comptime get(null);
+    return if (v) |x| x else 7;
+}
+"#,
+        7,
+    );
+}
+
+#[test]
+fn comptime_errors_name_the_calls_that_led_to_them() {
+    let errs = compile_errors(
+        r#"
+fn check(comptime n: u32) void {
+    if (n > 2) @compileError("too big");
+}
+fn outer(comptime n: u32) void {
+    check(n);
+}
+pub fn main() void {
+    outer(3);
+}
+"#,
+    );
+    let e = errs.iter().find(|e| e.message == "too big").expect("error");
+    let lines: alloc::vec::Vec<_> = (e.notes.iter())
+        .filter(|n| n.message == "called from here")
+        .map(|n| n.span.start)
+        .collect();
+    assert_eq!(lines.len(), 2, "{errs:?}");
+}
+
+#[test]
+fn comptime_evaluation_failures_note_where_evaluation_stopped() {
+    let src = r#"
+fn inner() u32 {
+    const p: *u8 = @ptrFromInt(0x1000);
+    return p.*;
+}
+fn outer() u32 {
+    return inner() + 1;
+}
+pub fn main() u8 {
+    const v = comptime outer();
+    return @intCast(v);
+}
+"#;
+    let errs = compile_errors(src);
+    let e = (errs.iter())
+        .find(|e| e.message == "unable to evaluate comptime expression")
+        .expect("error");
+    let stop = (e.notes.iter())
+        .find(|n| n.message == "evaluation stopped here")
+        .expect("note");
+    assert_eq!(
+        stop.span.start as usize,
+        src.find("p.*").unwrap(),
+        "{errs:?}"
+    );
+}
+
+#[test]
+fn a_failed_comptime_declaration_is_reported_once() {
+    let errs = compile_errors(
+        r#"
+fn inner() u32 {
+    var x: u32 = 0;
+    _ = @atomicRmw(u32, &x, .Add, 1, .seq_cst);
+    return x;
+}
+fn a() u32 {
+    const v = comptime inner();
+    return v;
+}
+fn b() u32 {
+    comptime var w = inner();
+    _ = &w;
+    return 0;
+}
+pub fn main() u8 {
+    return @intCast(a() + b());
+}
+"#,
+    );
+    let n = errs
+        .iter()
+        .filter(|e| e.message.contains("@atomicRmw"))
+        .count();
+    assert_eq!(n, 2, "{errs:?}");
+}
+
+/// A declaration first analyzed while a speculative comptime evaluation runs
+/// keeps what it reported when the evaluation is taken back: its result is
+/// kept too.
+#[test]
+fn a_unit_begun_in_a_failed_speculation_keeps_its_reports() {
+    let errs = compile_errors(
+        r#"
+const v = blk: {
+    @compileLog("seen");
+    break :blk 1;
+};
+var g: u8 = 2;
+fn rt() u8 {
+    return g;
+}
+pub fn main() u8 {
+    const t = .{ v, rt() };
+    return t[0] + t[1];
+}
+"#,
+    );
+    assert!(
+        errs[0].message.starts_with("found compile log statement"),
+        "{errs:?}"
+    );
+}
+
+/// As in Zig, an analysis unit reports its first error, and a unit that uses
+/// a declaration whose analysis failed fails with no report of its own.
+#[test]
+fn a_failed_unit_reports_once_and_its_users_fail_silently() {
+    let msgs = |src: &str| -> Vec<String> {
+        let errs = compile_errors(src);
+        errs.iter().map(|e| e.message.clone()).collect()
+    };
+    let import = msgs(
+        r#"
+const m = @import("missing.zig");
+const d = m.value;
+fn helper() u8 {
+    return d + m.other;
+}
+pub fn main() u8 {
+    m.f();
+    const n = m.g("x");
+    return @intCast(n) + helper();
+}
+"#,
+    );
+    assert_eq!(import, ["cannot find `@import(\"missing.zig\")`"]);
+    let undeclared = msgs(
+        r#"
+pub fn main() u8 {
+    foo.bar(1);
+    const x: u8 = foo.baz;
+    return x + foo.q.r;
+}
+"#,
+    );
+    assert_eq!(undeclared, ["undeclared identifier `foo`"]);
+}
+
+/// A name of the form of an integer type past Zig's widths is reported as
+/// Zig reports it, not as an undeclared identifier.
+#[test]
+fn an_integer_type_name_zig_rejects_is_reported_as_such() {
+    let errs = compile_errors(
+        r#"
+fn a() void {
+    _ = u65536;
+}
+fn b() void {
+    _ = i0;
+}
+fn c() void {
+    _ = u08;
+}
+pub fn main() void {
+    a();
+    b();
+    c();
+    _ = u65535;
+}
+"#,
+    );
+    let msgs: Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+    assert_eq!(
+        msgs,
+        [
+            "primitive integer type `u65536` exceeds maximum bit width of 65535",
+            "signed integer cannot have bit width 0",
+            "primitive integer type `u08` has leading zero"
+        ]
+    );
+}
+
+#[test]
+fn inline_calls_keep_comptime_known_arguments_comptime_known() {
+    run_zig_both(
+        r#"
+inline fn twice(args: anytype) u32 {
+    return comptime blk: {
+        break :blk args[0] * 2;
+    };
+}
+pub fn main() u8 {
+    comptime var n = 0;
+    inline for (.{ 1, 2, 3 }) |v| n += v;
+    return @intCast(twice(.{n}) + twice(.{@as(u32, 15)}));
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn inline_loops_unroll_no_further_than_a_comptime_break() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var k: u32 = 0;
+    comptime var lhs: u2 = 0;
+    inline while (true) : (lhs += 1) {
+        k += 1;
+        if (lhs == 3) break;
+    }
+    var j: u32 = 0;
+    inline for (.{ 1, 2, 3, 4 }) |v| {
+        if (v == 3) break;
+        j += v;
+    }
+    return @intCast(k * 10 + j);
+}
+"#,
+        43,
+    );
+}
+
+#[test]
+fn vector_casts_and_coercions_convert_each_element() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var x: @Vector(2, u32) = .{ 30, 67 };
+    var a: @Vector(2, u16) = .{ 140, 40 };
+    _ = .{ &x, &a };
+    const y: @Vector(2, u8) = @intCast(x);
+    const w: @Vector(2, u32) = a;
+    return y[0] + y[1] + @as(u8, @intCast(w[0] - w[1]));
+}
+"#,
+        197,
+    );
+}
+
+#[test]
+fn bit_builtins_apply_to_each_vector_element() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var r: u8 = 0;
+    const v: @Vector(4, u16) = .{ 1, 0xff00, 3, 0x8000 };
+    const pc = comptime @popCount(v);
+    if (pc[1] == 8 and @TypeOf(pc) == @Vector(4, u5)) r += 1;
+    const br = comptime @bitReverse(v);
+    if (br[0] == 0x8000 and br[3] == 1) r += 2;
+    if ((comptime @byteSwap(v))[1] == 0x00ff) r += 4;
+    if (comptime @shlExact(@as(u8, 3), 6) == 192) r += 8;
+    if (comptime @shrExact(@as(i8, -64), 3) == -8) r += 16;
+    if (comptime @clz(@as(u0, 0)) == 0) r += 32;
+    return r;
+}
+"#,
+        63,
+    );
+}
+
+#[test]
+fn comparisons_with_out_of_range_constants_fold() {
+    run_zig_both(
+        r#"
+var x: u8 = 100;
+var y: i8 = -5;
+pub fn main() u8 {
+    var r: u8 = 0;
+    if (x < 300) r += 1;
+    if (300 > x) r += 2;
+    if (x != 356) r += 4;
+    if (y > -200) r += 8;
+    if (x >= -1) r += 16;
+    return r;
+}
+"#,
+        31,
+    );
+}
+
+#[test]
+fn comptime_u128_values_above_i128_max_divide_and_order() {
+    run_zig_both(
+        r#"
+const c: u128 = @as(u128, 1) << 127;
+var rt: u128 = @as(u128, 1) << 127;
+pub fn main() u8 {
+    const k = comptime c + (c - 1);
+    const d = comptime k / 3;
+    var r: u8 = 0;
+    if (k == 0xffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff) r += 1;
+    if (d == 0x5555_5555_5555_5555_5555_5555_5555_5555) r += 2;
+    if (comptime (1 << 100) >> 99 == 2) r += 4;
+    if (comptime @as(u8, 200) << 1 == 144) r += 8;
+    if (comptime c > 1 and c >= c - 1) r += 16;
+    if (rt > 1 and comptime @max(c, 1) == c and comptime c % 10 == 8) r += 32;
+    return r;
+}
+"#,
+        63,
+    );
+}
+
+#[test]
+fn arithmetic_operands_do_not_take_the_result_type() {
+    run_zig_both(
+        r#"
+const S = struct { n: u16 };
+const s: S = .{ .n = 4000 };
+pub fn main() u8 {
+    return s.n / 100 + @typeInfo(u4000).int.bits / 100;
+}
+"#,
+        80,
+    );
+}
+
+#[test]
+fn min_and_max_narrow_their_result_to_the_values_it_can_take() {
+    run_zig_both(
+        r#"
+var ra: i32 = -5;
+var rb: u32 = 7;
+var rc: u8 = 200;
+pub fn main() u8 {
+    var r: u8 = 0;
+    if (@TypeOf(@min(ra, rb)) == i32 and @min(ra, rb) == -5) r += 1;
+    if (@TypeOf(@max(ra, rb)) == u32 and @max(ra, rb) == 7) r += 2;
+    if (@TypeOf(@min(rc, 5)) == u3 and @min(rc, 5) == 5) r += 4;
+    var x: @Vector(2, u16) = .{ 140, 40 };
+    var y: @Vector(2, u32) = .{ 20, 500 };
+    var z: @Vector(2, u8) = .{ 60, 15 };
+    _ = .{ &x, &y, &z };
+    const min = @min(x, y, z);
+    const max = @max(x, y, z);
+    if (@TypeOf(min) == @Vector(2, u8) and min[0] == 20 and min[1] == 15) r += 8;
+    if (@TypeOf(max) == @Vector(2, u32) and max[0] == 140 and max[1] == 500) r += 16;
+    const a: @Vector(2, i32) = .{ -2147483648, 2147483647 };
+    const b: @Vector(2, u32) = .{ 4294967295, 0 };
+    const cm = comptime @max(a, b);
+    if (cm[0] == 4294967295 and cm[1] == 2147483647) r += 32;
+    if (@TypeOf(@max(3, 9)) == comptime_int) r += 64;
+    return r;
+}
+"#,
+        127,
+    );
+}
+
+#[test]
+fn address_of_try_points_into_the_error_union() {
+    run_zig_both(
+        r#"
+fn bump(p: *align(1) (anyerror!u32)) !void {
+    const q = &(try p.*);
+    q.* += 1;
+}
+pub fn main() u8 {
+    var e: anyerror!u32 = 10;
+    bump(&e) catch return 99;
+    return @intCast(e catch 0);
+}
+"#,
+        11,
+    );
+}
+
+/// `bool`, numbers, pointers other than C pointers and structs other than
+/// tuples coerce to no other of these kinds, at run time or at comptime.
+#[test]
+fn a_coercion_between_kinds_zig_never_coerces_is_an_error() {
+    let errs = compile_errors(
+        r#"
+const S = struct { a: u32 };
+const k: bool = 1;
+fn a() u32 {
+    return true;
+}
+fn b() u32 {
+    const s = S{ .a = 1 };
+    return s;
+}
+fn c() bool {
+    return 5;
+}
+fn d() *u32 {
+    return 5;
+}
+fn e(x: u32) S {
+    return x;
+}
+fn f() []const u8 {
+    return 5;
+}
+fn g() ?u8 {
+    const x: u8 = true;
+    return x;
+}
+fn h(p: *u32) usize {
+    return p;
+}
+pub fn main() void {
+    _ = .{ a(), b(), c(), d(), e(1), f(), g(), h(undefined), k };
+}
+"#,
+    );
+    let msgs: Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+    assert_eq!(
+        msgs,
+        [
+            "expected type `bool`, found `comptime_int`",
+            "expected type `u32`, found `bool`",
+            "expected type `u32`, found `root.S`",
+            "expected type `bool`, found `comptime_int`",
+            "expected type `*u32`, found `comptime_int`",
+            "expected type `root.S`, found `u32`",
+            "expected type `[]const u8`, found `comptime_int`",
+            "expected type `u8`, found `bool`",
+            "expected type `usize`, found `*u32`"
+        ],
+        "{errs:?}"
+    );
+}
+
+/// A run-time number coerces only to a type holding all its values, a
+/// comptime-known one only to a type holding it exactly; an `if` branch is
+/// checked against the result type, and enums, optionals and unions coerce
+/// only where Zig has a rule for them.
+#[test]
+fn a_number_coerces_only_to_a_type_holding_its_value() {
+    const SRC: &str = r#"
+const E = enum(u8) { a, b };
+const U = union(enum) { x: u8, z };
+var y: u32 = 3;
+var en: E = .a;
+var o: ?u8 = 3;
+fn ret(x: u32) u8 {
+    return x;
+}
+fn assign() void {
+    var z: u8 = 0;
+    z = y;
+    _ = &z;
+}
+fn take(v: u8) u8 {
+    return v;
+}
+fn arg() void {
+    _ = take(y);
+}
+fn branch(c: bool, x: u32) u8 {
+    return if (c) x else 1;
+}
+fn toFloat(x: u32) f64 {
+    return x;
+}
+fn narrowFloat(x: f64) f32 {
+    return x;
+}
+fn inexactInt() void {
+    const big: u64 = (1 << 53) + 1;
+    const f: f64 = big;
+    _ = f;
+}
+fn inexactLit() void {
+    const f: f32 = 16777217;
+    _ = f;
+}
+fn inexactFloat() void {
+    const d: f64 = 0.1;
+    const f: f32 = d;
+    _ = f;
+}
+fn enumToInt() void {
+    const n: u8 = en;
+    _ = n;
+}
+fn unwrap() void {
+    const m: u8 = o;
+    _ = m;
+}
+fn floatToInt(x: f64) u8 {
+    return x;
+}
+fn fractional() u8 {
+    const x: f64 = 2.5;
+    return x;
+}
+fn outOfRange() u8 {
+    return @intFromFloat(300.5);
+}
+fn widen(x: u8, s: i8, h: f16) i64 {
+    const a: u32 = x;
+    const b: f32 = h;
+    const c: i16 = s;
+    const d: i9 = x;
+    const e: f32 = 16777216;
+    const f: f32 = 0.1;
+    const g: f64 = 0.5;
+    const k: f32 = g;
+    const l: ?E = .b;
+    const m: U = .z;
+    const n: u8 = if (y == 3) 200 else 1;
+    const p: u8 = 2.0;
+    const q: i8 = @intFromFloat(-128.7);
+    _ = .{ b, c, d, e, f, k, l, m, n, p, q };
+    return a;
+}
+pub fn main() void {
+    _ = .{ ret(1), assign(), arg(), branch(true, 1), toFloat(1), narrowFloat(1) };
+    _ = .{ inexactInt(), inexactLit(), inexactFloat(), enumToInt(), unwrap() };
+    _ = .{ floatToInt(1), fractional(), outOfRange(), widen(1, 1, 1) };
+}
+"#;
+    let errs = compile_errors(SRC);
+    let msgs: Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+    let expected = [
+        "expected type `u8`, found `u32`",
+        "expected type `u8`, found `u32`",
+        "expected type `u8`, found `u32`",
+        "expected type `u8`, found `u32`",
+        "expected type `f64`, found `u32`",
+        "expected type `f32`, found `f64`",
+        "type `f64` cannot represent integer value `9007199254740993`",
+        "type `f32` cannot represent integer value `16777217`",
+        "type `f32` cannot represent float value `0.1`",
+        "expected type `u8`, found `root.E`",
+        "expected type `u8`, found `?u8`",
+        "expected type `u8`, found `f64`",
+        "fractional component prevents float value `2.5` from coercion to type `u8`",
+        "float value `300.5` cannot be stored in integer type `u8`",
+    ];
+    assert_eq!(msgs, expected, "{}", format_errors(SRC, &errs));
+}
+
+/// `@floor`, `@ceil`, `@trunc` and `@round` with an integer result type
+/// convert the rounded value, at run time and at comptime.
+#[test]
+fn rounding_to_an_integer_result_type_converts_the_rounded_float() {
+    run_zig_both(
+        r#"
+fn t(k: i32) u8 {
+    const f = @as(f32, @floatFromInt(k));
+    var bad: u8 = 0;
+    if (@as(i32, @round(f)) != k) bad |= 1;
+    if (@as(i32, @floor(f - 0.5)) != k - 1) bad |= 2;
+    if (@as(i32, @ceil(f + 0.5)) != k + 1) bad |= 4;
+    if (@as(i32, @trunc(@floor(f))) != k) bad |= 8;
+    const c: i32 = @round(-2.5);
+    if (c != -3) bad |= 16;
+    const z: u0 = @floor(0.7);
+    _ = z;
+    return bad;
+}
+pub fn main() u8 {
+    return t(-2) + comptime t(-2) * 32;
+}
+"#,
+        0,
+    );
+}
+
+/// An array coerces to an array of the same length by coercing each
+/// element; a different length, or a sentinel the source lacks, is an error.
+#[test]
+fn an_array_coerces_element_by_element() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var arr = [_]u8{ 1, 2 };
+    var neg = [_]i8{ -3, 4 };
+    _ = .{ &arr, &neg };
+    const w: [2]u16 = arr;
+    const v: [2]i32 = neg;
+    const f: [2]f32 = .{ 1.5, 2.5 };
+    const g: [2]f64 = f;
+    return @intCast(w[1] * 10 + w[0] + @as(i32, @intCast(v[0] + v[1])) * 30 + @as(u16, @intFromFloat(g[0] + g[1])));
+}
+"#,
+        55,
+    );
+    const SRC: &str = r#"
+var arr = [_]u8{ 1, 2 };
+var wide = [_]u32{ 1, 2 };
+fn length() void {
+    const z: [3]u8 = arr;
+    _ = z;
+}
+fn sentinel() void {
+    const z: [2:0]u8 = arr;
+    _ = z;
+}
+fn narrow() void {
+    const z: [2]u8 = wide;
+    _ = z;
+}
+pub fn main() void {
+    _ = .{ length(), sentinel(), narrow() };
+}
+"#;
+    let errs = compile_errors(SRC);
+    let msgs: Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+    let expected = [
+        "expected type `[3]u8`, found `[2]u8`",
+        "expected type `[2:0]u8`, found `[2]u8`",
+        "expected type `[2]u8`, found `[2]u32`",
+    ];
+    assert_eq!(msgs, expected, "{}", format_errors(SRC, &errs));
+}
+
+/// A pointer coerces to another pointer type only when its element type
+/// coerces in memory, its size, sentinel and alignment allow it, or by
+/// one of Zig's pointer rules: `*T` to `*[1]T`, `*[N]T` to a slice or a
+/// many-item pointer, and a non-pointer element to `*anyopaque`; a
+/// function returning `noreturn` coerces to one of any return type.
+#[test]
+fn a_pointer_coerces_only_to_a_pointer_its_element_coerces_to_in_memory() {
+    const SRC: &str = r#"
+var y: u32 = 3;
+var y8: u32 align(8) = 3;
+var arr = [_]u8{ 1, 2 };
+var sz = [_:0]u8{ 1, 2 };
+var s: []u8 = &arr;
+var pp: *u32 = &y;
+var opt: ?*u32 = null;
+fn wider() void {
+    const p: *u64 = &y;
+    _ = p;
+}
+fn signedness() void {
+    const p: *i32 = &y;
+    _ = p;
+}
+fn manyOfOne() void {
+    const p: [*]const u8 = &y;
+    _ = p;
+}
+fn sliceElem() void {
+    const p: []u16 = s;
+    _ = p;
+}
+fn arrayLen() void {
+    const p: *const [3]u8 = &arr;
+    _ = p;
+}
+fn alignment() void {
+    const p: *align(8) u32 = &y;
+    _ = p;
+}
+fn optional() void {
+    const p: ?*u64 = opt;
+    _ = p;
+}
+fn sentinel() void {
+    const p: [*:0]const u8 = &arr;
+    _ = p;
+}
+fn doublePtrToOpaque() void {
+    const p: *const anyopaque = &pp;
+    _ = p;
+}
+fn mutableInner() void {
+    const p: **const u32 = &pp;
+    _ = p;
+}
+fn give() u8 {
+    return 1;
+}
+fn stop() noreturn {
+    while (true) {}
+}
+fn otherReturn() void {
+    const p: *const fn () u16 = &give;
+    _ = p;
+}
+fn accepted() void {
+    const a: *align(8) u32 = &y8;
+    const b: *align(2) u32 = &y;
+    const c: *anyopaque = &y;
+    const d: ?*anyopaque = opt;
+    const e: [*]u8 = &arr;
+    const f: *[1]u32 = &y;
+    const g: *const [2]u8 = &sz;
+    const h: [*:0]const u8 = &sz;
+    const i: [*:0]const u8 = "hi";
+    const j: []const u8 = &.{ 1, 2 };
+    const k: *const ?*u32 = &pp;
+    const l: *const *const u32 = &pp;
+    const m: *const fn () void = &stop;
+    _ = .{ a, b, c, d, e, f, g, h, i, j, k, l, m };
+}
+pub fn main() void {
+    _ = .{ wider(), signedness(), manyOfOne(), sliceElem(), arrayLen(), alignment() };
+    _ = .{ optional(), sentinel(), doublePtrToOpaque(), mutableInner(), otherReturn() };
+    accepted();
+}
+"#;
+    let errs = compile_errors(SRC);
+    let msgs: Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+    let expected = [
+        "expected type `*u64`, found `*u32`",
+        "expected type `*i32`, found `*u32`",
+        "expected type `[*]const u8`, found `*u32`",
+        "expected type `[]u16`, found `[]u8`",
+        "expected type `*const [3]u8`, found `*[2]u8`",
+        "expected type `*align(8) u32`, found `*u32`",
+        "expected type `?*u64`, found `?*u32`",
+        "expected type `[*:0]const u8`, found `*[2]u8`",
+        "expected type `*const anyopaque`, found `**u32`",
+        "expected type `**const u32`, found `**u32`",
+        "expected type `*const fn () u16`, found `*const fn () u8`",
+    ];
+    assert_eq!(msgs, expected, "{}", format_errors(SRC, &errs));
+}
+
+/// `@addWithOverflow` and its kin compute on every bit of an integer
+/// wider than 64 bits and on every lane of a vector, and the saturating
+/// operators saturate such integers.
+#[test]
+fn overflow_builtins_cover_wide_integers_and_vectors() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var a: u128 = (1 << 100) + 5;
+    var b: u128 = 1 << 100;
+    var m: u128 = ~@as(u128, 0);
+    var s: i128 = -(1 << 120);
+    var w: u100 = 1 << 99;
+    var smax: i128 = (1 << 126) + ((1 << 126) - 1);
+    var va: @Vector(4, u8) = .{ 250, 1, 128, 0 };
+    var vb: @Vector(4, u8) = .{ 10, 2, 128, 0 };
+    _ = .{ &a, &b, &m, &s, &w, &smax, &va, &vb };
+    var bad: u16 = 0;
+    const r1 = @addWithOverflow(a, b);
+    if (r1[0] != (1 << 101) + 5 or r1[1] != 0) bad |= 1;
+    const r2 = @addWithOverflow(m, 1);
+    if (r2[0] != 0 or r2[1] != 1) bad |= 2;
+    if (@subWithOverflow(b, a)[1] != 1) bad |= 4;
+    const r4 = @mulWithOverflow(a, 4);
+    if (r4[0] != (1 << 102) + 20 or r4[1] != 0) bad |= 8;
+    if (@mulWithOverflow(b, b)[1] != 1) bad |= 16;
+    if (@addWithOverflow(s, s)[0] != -(1 << 121)) bad |= 32;
+    if (@shlWithOverflow(b, 30)[1] != 1) bad |= 64;
+    if (m +| 1 != m or b -| a != 0 or smax +| 1 != smax) bad |= 128;
+    if (-smax -| 2 != -smax - 1 or m *| 2 != m) bad |= 256;
+    if (w *| 2 != ~@as(u100, 0) or w <<| 1 != ~@as(u100, 0)) bad |= 512;
+    const rv = @addWithOverflow(va, vb);
+    const sum: @Vector(4, u8) = .{ 4, 3, 0, 0 };
+    const ov: @Vector(4, u1) = .{ 1, 0, 1, 0 };
+    if (!@reduce(.And, rv[0] == sum) or !@reduce(.And, rv[1] == ov)) bad |= 1024;
+    return @intCast(@popCount(bad));
+}
+"#,
+        0,
+    );
+}
+
+/// `@mod` of integers takes the sign of the divisor at run time as at
+/// comptime; that of floats adds the divisor to a negative remainder and
+/// takes the remainder of the sum.
+#[test]
+fn mod_follows_the_sign_of_a_negative_divisor() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var a: [4]i32 = .{ 5, -5, -6, 7 };
+    var b: [4]i32 = .{ -3, -3, -3, 3 };
+    var w: [2]i128 = .{ 5, -5 };
+    var v: @Vector(2, i16) = .{ 5, -5 };
+    var f: [2]f64 = .{ 5, -5 };
+    _ = .{ &a, &b, &w, &v, &f };
+    const want = [4]i32{ -1, -2, 0, 1 };
+    var bad: u8 = 0;
+    for (a, b, want) |x, y, z| {
+        if (@mod(x, y) != z) bad |= 1;
+    }
+    if (@mod(w[0], -3) != -1 or @mod(w[1], -3) != -2) bad |= 2;
+    const m = @mod(v, @as(@Vector(2, i16), @splat(-3)));
+    if (m[0] != -1 or m[1] != -2) bad |= 4;
+    if (@mod(f[0], -3) != 2 or @mod(f[1], -3) != -2) bad |= 8;
+    if (@mod(@as(f32, 5), -3) != 2 or @mod(@as(i64, 5), -3) != -1) bad |= 16;
+    return bad;
+}
+"#,
+        0,
+    );
+}
+
+/// The safe modes panic on a zero divisor, on a quotient of the minimum
+/// by -1, and on an inexact `@divExact`; a remainder by -1 is 0.
+#[test]
+fn safe_modes_check_integer_division() {
+    let aborted = if cfg!(windows) { 3 } else { 134 };
+    let program = |body: &str| {
+        format!(
+            "fn f(a: i64, b: i64, z: i64, w: i128, wz: i128, u: u32) i64 {{\n    _ = .{{ a, b, z, w, wz, u }};\n{body}\n}}\npub fn main() u8 {{\n    return @truncate(@as(u64, @bitCast(f(-0x7fffffffffffffff - 1, -1, 0, -(1 << 126) * 2, 0, 0))));\n}}\n"
+        )
+    };
+    let cases = [
+        ("    return @divTrunc(a, b);", aborted),
+        ("    return @divFloor(a, z);", aborted),
+        ("    return @divExact(7, b - 1);", aborted),
+        ("    return @rem(a, z);", aborted),
+        ("    return @intCast(u / u);", aborted),
+        ("    return @truncate(@divTrunc(w, -1));", aborted),
+        ("    return @truncate(@mod(w, wz));", aborted),
+        ("    return @truncate(@divExact(w + 1, 2));", aborted),
+        (
+            "    const v: @Vector(2, i32) = .{ 6, @intCast(z) };\n    return @divTrunc(@as(@Vector(2, i32), @splat(6)), v)[0];",
+            aborted,
+        ),
+        ("    return @rem(a, b) + @mod(a, b) + 5;", 5),
+        ("    return @truncate(@rem(w, -1) + 6);", 6),
+        ("    return @divExact(a, 4) + 0x2000000000000007;", 7),
+    ];
+    for (body, want) in cases {
+        assert_eq!(
+            vm_status_in(&program(body), BuildMode::Debug),
+            want,
+            "{body}"
+        );
+    }
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var a: i64 = -0x7fffffffffffffff - 1;
+    var b: i64 = -1;
+    _ = .{ &a, &b };
+    return @intCast(@rem(a, b) + @mod(a, b));
+}
+"#,
+        0,
+    );
+}
+
+/// The safe modes check an index against the length, one past it with a
+/// sentinel, and a slice's start against its end and its end against the
+/// length.
+#[test]
+fn safe_modes_check_bounds() {
+    let aborted = if cfg!(windows) { 3 } else { 134 };
+    let program = |body: &str| {
+        format!(
+            "fn f(s: []u8, z: [:0]const u8, i: usize, j: usize) u8 {{\n    var a: [4]u8 = .{{ 1, 2, 3, 4 }};\n    var st: [3:0]u8 = .{{ 7, 8, 9 }};\n    _ = .{{ &a, &st, s, z, i, j }};\n{body}\n}}\npub fn main() u8 {{\n    var buf: [5]u8 = .{{ 10, 11, 12, 13, 14 }};\n    return f(&buf, \"hey\", 5, 2);\n}}\n"
+        )
+    };
+    let cases = [
+        ("    return a[i];", aborted),
+        ("    return s[i];", aborted),
+        ("    return s[i - 1];", 14),
+        ("    return z[i - 2];", 0),
+        ("    return z[i - 1];", aborted),
+        ("    return st[i - 2];", 0),
+        ("    return s[i..j][0];", aborted),
+        ("    return s[j..i + 1][0];", aborted),
+        ("    return s[j..i - 1][0];", 12),
+        ("    return @intCast(z[0..i :0].len);", aborted),
+        ("    return @intCast(a[j..i].len);", aborted),
+        (
+            "    const p: [*]u8 = s.ptr;\n    return p[i..j][0];",
+            aborted,
+        ),
+        ("    return s[1..6][1];", aborted),
+        (
+            "    var v: @Vector(4, u8) = .{ 1, 2, 3, 4 };\n    _ = &v;\n    return v[i];",
+            aborted,
+        ),
+        ("    @setRuntimeSafety(false);\n    return s[1..3][1];", 12),
+    ];
+    for (body, want) in cases {
+        assert_eq!(
+            vm_status_in(&program(body), BuildMode::Debug),
+            want,
+            "{body}"
+        );
+    }
+}
+
+/// The safe modes panic on `.?` of null, on an `@intCast` operand its
+/// result type does not hold, and on an `@intFromFloat` operand whose
+/// integer part that type does not hold.
+#[test]
+fn safe_modes_check_null_and_casts() {
+    let aborted = if cfg!(windows) { 3 } else { 134 };
+    let program = |body: &str| {
+        format!(
+            "fn f(o: ?u8, p: ?*u8, x: i64, y: u64, w: i128, fl: f64, h: f32) u8 {{\n    _ = .{{ o, p, x, y, w, fl, h }};\n{body}\n}}\npub fn main() u8 {{\n    return f(null, null, -1, 0xffffffffffffffff, -(1 << 100), 255.5, -0.75);\n}}\n"
+        )
+    };
+    let cases = [
+        ("    return o.?;", aborted),
+        ("    return p.?.*;", aborted),
+        ("    var q = o;\n    q.? = 3;\n    return 1;", aborted),
+        ("    if (o) |v| return v;\n    return 7;", 7),
+        ("    return @intCast(x);", aborted),
+        (
+            "    const z: i64 = @intCast(y);\n    return @truncate(@as(u64, @bitCast(z)));",
+            aborted,
+        ),
+        (
+            "    const z: i8 = @intCast(x);\n    return @bitCast(z);",
+            255,
+        ),
+        (
+            "    const z: u64 = @intCast(w);\n    return @truncate(z);",
+            aborted,
+        ),
+        (
+            "    const z: i100 = @intCast(w >> 20);\n    return @truncate(@as(u100, @bitCast(z)));",
+            0,
+        ),
+        (
+            "    const z: i128 = @intCast(y);\n    return @truncate(@as(u128, @bitCast(z)));",
+            255,
+        ),
+        (
+            "    const v: @Vector(2, i64) = .{ 1, x };\n    const u: @Vector(2, u8) = @intCast(v);\n    return u[0];",
+            aborted,
+        ),
+        ("    return @intFromFloat(fl);", 255),
+        ("    return @intFromFloat(fl + 0.5);", aborted),
+        ("    return @intFromFloat(h);", 0),
+        ("    return @intFromFloat(h - 0.25);", aborted),
+        (
+            "    const z: i64 = @intFromFloat(fl * 1e30);\n    return @truncate(@as(u64, @bitCast(z)));",
+            aborted,
+        ),
+        ("    const z: u8 = @floor(fl + 1);\n    return z;", aborted),
+    ];
+    for (body, want) in cases {
+        assert_eq!(
+            vm_status_in(&program(body), BuildMode::Debug),
+            want,
+            "{body}"
+        );
+    }
+}
+
+/// The safe modes panic on a shift amount of the operand's width or more,
+/// which only a width that is not a power of two admits, and on bits that
+/// `@shlExact` or `@shrExact` shifts out.
+#[test]
+fn safe_modes_check_shifts() {
+    let aborted = if cfg!(windows) { 3 } else { 134 };
+    let program = |body: &str| {
+        format!(
+            "fn f(a: u7, k: u3, b: u8, m: u3, w: u100, wk: u7) u8 {{\n    _ = .{{ a, k, b, m, w, wk }};\n{body}\n}}\npub fn main() u8 {{\n    return f(3, 7, 0x81, 1, 1, 100);\n}}\n"
+        )
+    };
+    let cases = [
+        ("    return a << k;", aborted),
+        ("    return a >> k;", aborted),
+        ("    return a << (k - 1);", 64),
+        ("    return a <<| k;", 127),
+        ("    return @shlExact(b, m);", aborted),
+        ("    return @shlExact(b >> 1, m);", 128),
+        ("    return @shrExact(b, m);", aborted),
+        ("    return @shrExact(b - 1, m);", 64),
+        ("    return @truncate(w << wk);", aborted),
+        ("    return @truncate(w << (wk - 1));", 0),
+        (
+            "    const v: @Vector(2, u7) = .{ 1, a };\n    const s: @Vector(2, u3) = .{ 0, k };\n    return (v << s)[0];",
+            aborted,
+        ),
+    ];
+    for (body, want) in cases {
+        assert_eq!(
+            vm_status_in(&program(body), BuildMode::Debug),
+            want,
+            "{body}"
+        );
+    }
+}
+
+/// The safe modes panic on an `@enumFromInt` operand that is not a value
+/// of the enum, on `for` operands of unequal lengths, and on `@memcpy`
+/// arguments of unequal lengths or that overlap.
+#[test]
+fn safe_modes_check_enums_for_lengths_and_memcpy() {
+    let aborted = if cfg!(windows) { 3 } else { 134 };
+    let program = |body: &str| {
+        format!(
+            "const E = enum(u8) {{ a, b, c }};\nconst S = enum(i8) {{ x = -5, y = 7, z = 100 }};\nconst N = enum(u4) {{ p, q, _ }};\nfn f(a: []u8, b: []u8, n: usize, i: u8, j: i32, k: u16) u8 {{\n    _ = .{{ a, b, n, i, j, k }};\n{body}\n}}\npub fn main() u8 {{\n    var x: [4]u8 = .{{ 1, 2, 3, 4 }};\n    var y: [3]u8 = .{{ 5, 6, 7 }};\n    return f(&x, &y, 3, 2, -5, 300);\n}}\n"
+        )
+    };
+    let cases = [
+        ("    return @intFromEnum(@as(E, @enumFromInt(i)));", 2),
+        (
+            "    return @intFromEnum(@as(E, @enumFromInt(i + 1)));",
+            aborted,
+        ),
+        (
+            "    return @bitCast(@intFromEnum(@as(S, @enumFromInt(j))));",
+            251,
+        ),
+        (
+            "    return @bitCast(@intFromEnum(@as(S, @enumFromInt(j + 1))));",
+            aborted,
+        ),
+        ("    return @intFromEnum(@as(N, @enumFromInt(i + 10)));", 12),
+        ("    return @intFromEnum(@as(N, @enumFromInt(k)));", aborted),
+        (
+            "    var s: u8 = 0;\n    for (a, b) |p, q| s += p + q;\n    return s;",
+            aborted,
+        ),
+        (
+            "    var s: u8 = 0;\n    for (a[0..3], b) |p, q| s += p + q;\n    return s;",
+            24,
+        ),
+        (
+            "    var s: usize = 0;\n    for (a, 0..n) |_, q| s += q;\n    return @intCast(s);",
+            aborted,
+        ),
+        ("    @memcpy(a, b);\n    return a[0];", aborted),
+        ("    @memcpy(a[0..3], b);\n    return a[0];", 5),
+        ("    @memcpy(a[1..4], a[0..3]);\n    return a[3];", aborted),
+        ("    @memmove(a[1..4], a[0..3]);\n    return a[3];", 3),
+        (
+            "    var v: [3]void = @splat({});\n    const sv: []void = &v;\n    @memcpy(sv, sv);\n    return 4;",
+            4,
+        ),
+    ];
+    for (body, want) in cases {
+        assert_eq!(
+            vm_status_in(&program(body), BuildMode::Debug),
+            want,
+            "{body}"
+        );
+    }
+}
+
+/// The safe modes panic on reading or writing a field of a tagged union
+/// while another is active; a switch capture and a whole-union store are
+/// not field accesses.
+#[test]
+fn safe_modes_check_the_active_union_field() {
+    let aborted = if cfg!(windows) { 3 } else { 134 };
+    let program = |body: &str| {
+        format!(
+            "const U = union(enum) {{ alpha: u8, beta: u16, gamma: void }};\nconst E = enum(u8) {{ x = 10, y = 20 }};\nconst V = union(E) {{ x: u8, y: u8 }};\nfn f(u: U, v: *V) u8 {{\n    _ = .{{ u, v }};\n{body}\n}}\npub fn main() u8 {{\n    var v: V = .{{ .y = 4 }};\n    return f(.{{ .beta = 300 }}, &v);\n}}\n"
+        )
+    };
+    let cases = [
+        ("    return u.alpha;", aborted),
+        ("    return @truncate(u.beta);", 44),
+        ("    _ = u.gamma;\n    return 3;", aborted),
+        ("    return v.x;", aborted),
+        ("    return v.y;", 4),
+        ("    v.x = 5;\n    return 6;", aborted),
+        ("    v.* = .{ .x = 5 };\n    return v.x;", 5),
+        (
+            "    switch (u) {\n        .beta => |b| return @truncate(b),\n        else => return 0,\n    }",
+            44,
+        ),
+    ];
+    for (body, want) in cases {
+        assert_eq!(
+            vm_status_in(&program(body), BuildMode::Debug),
+            want,
+            "{body}"
+        );
+    }
+}
+
+/// The safe modes panic on a pointer cast or C pointer coercion that gives
+/// a null address to a pointer that cannot be null, on a cast to an
+/// alignment the address does not have, and on a slice cast whose bytes do
+/// not divide into whole elements; an empty slice and a pointee with no
+/// bits are not checked. A function takes an instruction's alignment.
+#[test]
+fn safe_modes_check_pointer_casts() {
+    let aborted = if cfg!(windows) { 3 } else { 134 };
+    let program = |body: &str| {
+        format!(
+            "const builtin = @import(\"builtin\");\nvar buf: [16]u8 align(8) = .{{0}} ** 16;\nfn g() u8 {{\n    return 5;\n}}\nfn f(k: usize) u8 {{\n    const c: [*c]u8 = if (k == 1) null else &buf[0];\n    _ = c;\n{body}\n}}\npub fn main() u8 {{\n    return f(1);\n}}\n"
+        )
+    };
+    let cases = [
+        (
+            "    const p: *u32 = @ptrCast(@alignCast(&buf[k]));\n    _ = p;\n    return 1;",
+            aborted,
+        ),
+        (
+            "    const p: *u32 = @ptrCast(@alignCast(&buf[4 * k]));\n    _ = p;\n    return 2;",
+            2,
+        ),
+        (
+            "    const p: *align(1) u32 = @ptrCast(&buf[k]);\n    _ = p;\n    return 3;",
+            3,
+        ),
+        (
+            "    const p: *u8 = @ptrFromInt(k - 1);\n    _ = p;\n    return 4;",
+            aborted,
+        ),
+        (
+            "    const p: ?*u8 = @ptrFromInt(k - 1);\n    _ = p;\n    return 5;",
+            5,
+        ),
+        (
+            "    const p: *u32 = @ptrFromInt(k + 1);\n    _ = p;\n    return 6;",
+            aborted,
+        ),
+        (
+            "    const p: *void = @ptrFromInt(k - 1);\n    _ = p;\n    return 7;",
+            7,
+        ),
+        (
+            "    const s: []u8 = buf[k..k];\n    const t: []u32 = @ptrCast(@alignCast(s));\n    return @intCast(t.len + 8);",
+            8,
+        ),
+        (
+            "    const s: []u8 = buf[k .. k + 4];\n    const t: []u32 = @ptrCast(@alignCast(s));\n    return @intCast(t.len);",
+            aborted,
+        ),
+        ("    const q: *u8 = c;\n    return q.*;", aborted),
+        (
+            "    const q: ?*u8 = c;\n    return if (q == null) 9 else 0;",
+            9,
+        ),
+        (
+            "    const q: *allowzero u8 = c;\n    _ = q;\n    return 10;",
+            10,
+        ),
+        (
+            "    const p: *const fn () u8 = @ptrFromInt(@intFromPtr(&g) + 2 * k);\n    return p();",
+            aborted,
+        ),
+        (
+            "    const s: []u8 = buf[0 .. 4 * k + 1];\n    const t: []u32 = @ptrCast(@alignCast(s));\n    return @intCast(t.len);",
+            aborted,
+        ),
+        (
+            "    const s: []u8 = buf[0 .. 4 * k + 4];\n    const t: []u32 = @ptrCast(@alignCast(s));\n    return @intCast(t.len + 12);",
+            14,
+        ),
+        (
+            "    const s: [][3]u8 = @ptrCast(buf[0 .. 3 * k]);\n    const t: [][2]u8 = @ptrCast(s);\n    return @intCast(t.len);",
+            aborted,
+        ),
+        (
+            "    const s: [][3]u8 = @ptrCast(buf[0 .. 6 * k]);\n    const t: [][2]u8 = @ptrCast(s);\n    return @intCast(t.len + 12);",
+            15,
+        ),
+        (
+            "    const want = if (builtin.cpu.arch == .aarch64) 4 else 1;\n    return if (@alignOf(fn () void) == want) 11 else 0;",
+            11,
+        ),
+    ];
+    for (body, want) in cases {
+        assert_eq!(
+            vm_status_in(&program(body), BuildMode::Debug),
+            want,
+            "{body}"
+        );
+    }
+}
+
+/// A Windows program's panic writes through kernel32's `WriteFile`, which
+/// the interpreter supplies on every host.
+#[test]
+fn a_windows_panic_runs_under_the_interpreter() {
+    let opts = CompileOptions::default()
+        .with_build_mode(BuildMode::Debug)
+        .with_target(Target::WindowsX64);
+    let src = "fn f(x: u8) u8 {\n    return x + 255;\n}\npub fn main() u8 {\n    return f(1);\n}\n";
+    let prog = compile_source_with_options(src, &opts).expect("compile");
+    let names = |lib: &str| {
+        let d = prog.dylibs.iter().find(|d| d.path == lib);
+        d.map(|d| {
+            d.bindings
+                .iter()
+                .map(|b| b.local_name.clone())
+                .collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(
+        names("kernel32.dll").unwrap(),
+        ["GetStdHandle", "WriteFile"]
+    );
+    assert_eq!(Vm::new(prog).run().expect("run"), 3);
+}
+
+/// `x catch unreachable` reaching its handler panics in the safe modes,
+/// as at any `unreachable`; ReleaseFast takes it as unreachable.
+#[test]
+fn catch_unreachable_follows_the_build_mode() {
+    let aborted = if cfg!(windows) { 3 } else { 134 };
+    let program = |body: &str| {
+        format!(
+            "fn g(k: u8) error{{Boom}}!u8 {{\n    return if (k == 1) error.Boom else k;\n}}\nfn f(k: u8) u8 {{\n{body}\n}}\npub fn main() u8 {{\n    return f(1);\n}}\n"
+        )
+    };
+    let cases = [
+        ("    return g(k) catch unreachable;", aborted),
+        ("    return g(k + 1) catch unreachable;", 2),
+        ("    return g(k) catch (unreachable);", aborted),
+        (
+            "    return g(k) catch {\n        unreachable;\n    };",
+            aborted,
+        ),
+    ];
+    for (body, want) in cases {
+        assert_eq!(
+            vm_status_in(&program(body), BuildMode::Debug),
+            want,
+            "{body}"
+        );
+    }
+    let safe = "    @setRuntimeSafety(false);\n    return g(k + 1) catch unreachable;";
+    assert_eq!(vm_status_in(&program(safe), BuildMode::Debug), 2);
+}
+
+/// The safe modes panic when a slice that names a sentinel ends at an
+/// element other than it, after checking its bounds.
+#[test]
+fn safe_modes_check_sentinels() {
+    let aborted = if cfg!(windows) { 3 } else { 134 };
+    let program = |body: &str| {
+        format!(
+            "var buf: [8]u8 = .{{ 1, 2, 0, 4, 5, 0, 7, 0 }};\nvar ibuf: [4]i8 = .{{ 3, -1, -5, 0 }};\nfn f(k: usize) u8 {{\n{body}\n}}\npub fn main() u8 {{\n    return f(1);\n}}\n"
+        )
+    };
+    let cases = [
+        (
+            "    const s: [:0]u8 = buf[0 .. k + 1 :0];\n    return @intCast(s.len);",
+            2,
+        ),
+        (
+            "    const s: [:0]u8 = buf[0 .. k + 2 :0];\n    return @intCast(s.len);",
+            aborted,
+        ),
+        (
+            "    const s: [:4]u8 = buf[0 .. k + 2 :4];\n    return @intCast(s.len);",
+            3,
+        ),
+        (
+            "    const s: [:-1]i8 = ibuf[0..k :-1];\n    return @intCast(s.len);",
+            1,
+        ),
+        (
+            "    const s: [:-1]i8 = ibuf[0 .. k + 1 :-1];\n    return @intCast(s.len);",
+            aborted,
+        ),
+        (
+            "    const p: [*]u8 = &buf;\n    const s: [:0]u8 = p[0 .. k + 2 :0];\n    return @intCast(s.len);",
+            aborted,
+        ),
+    ];
+    for (body, want) in cases {
+        assert_eq!(
+            vm_status_in(&program(body), BuildMode::Debug),
+            want,
+            "{body}"
+        );
+    }
+}
+
+/// The safe modes panic on `@errorCast` of an error outside the result's
+/// set, and on `@errorFromInt` of a code that names no error.
+#[test]
+fn safe_modes_check_error_codes() {
+    let aborted = if cfg!(windows) { 3 } else { 134 };
+    let program = |body: &str| {
+        format!(
+            "const A = error{{ X, Y }};\nconst B = error{{ Y, Z }};\nfn f(k: u8) u8 {{\n{body}\n}}\npub fn main() u8 {{\n    return f(1);\n}}\n"
+        )
+    };
+    let cases = [
+        (
+            "    const e: A = if (k == 1) error.X else error.Y;\n    const b: B = @errorCast(e);\n    return if (b == error.Y) 3 else 4;",
+            aborted,
+        ),
+        (
+            "    const e: A = if (k == 1) error.Y else error.X;\n    const b: B = @errorCast(e);\n    return if (b == error.Y) 3 else 4;",
+            3,
+        ),
+        (
+            "    const r: A!u8 = if (k == 1) error.X else 5;\n    const s: B!u8 = @errorCast(r);\n    return s catch 6;",
+            aborted,
+        ),
+        (
+            "    const r: A!u8 = if (k == 1) 5 else error.X;\n    const s: B!u8 = @errorCast(r);\n    return s catch 6;",
+            5,
+        ),
+        (
+            "    const e: A = if (k == 1) error.X else error.Y;\n    const w: anyerror = @errorCast(e);\n    return if (w == error.X) 7 else 0;",
+            7,
+        ),
+        (
+            "    const c = @intFromError(error.Y) * k;\n    return if (@errorFromInt(c) == error.Y) 8 else 0;",
+            8,
+        ),
+        (
+            "    const c: u16 = k - 1;\n    return if (@errorFromInt(c) == error.Y) 8 else 0;",
+            aborted,
+        ),
+        (
+            "    const c = @intFromError(error.Y) + 1000 * @as(u16, k);\n    return if (@errorFromInt(c) == error.Y) 8 else 0;",
+            aborted,
+        ),
+    ];
+    for (body, want) in cases {
+        assert_eq!(
+            vm_status_in(&program(body), BuildMode::Debug),
+            want,
+            "{body}"
+        );
+    }
+}
+
+/// The safe modes panic on a switch operand no prong names: with no
+/// `else`, and before the `else` of a switch on an exhaustive enum.
+#[test]
+fn safe_modes_check_switch_operands() {
+    let aborted = if cfg!(windows) { 3 } else { 134 };
+    let program = |body: &str| {
+        format!(
+            "const E = enum(u8) {{ a, b, c }};\nconst N = enum(u8) {{ a, b, _ }};\nfn corrupt(k: u8) E {{\n    @setRuntimeSafety(false);\n    return @enumFromInt(k);\n}}\nfn f(k: u8) u8 {{\n{body}\n}}\npub fn main() u8 {{\n    return f(7);\n}}\n"
+        )
+    };
+    let cases = [
+        (
+            "    return switch (corrupt(k)) {\n        .a => 1,\n        .b => 2,\n        .c => 3,\n    };",
+            aborted,
+        ),
+        (
+            "    return switch (corrupt(k)) {\n        .a => 1,\n        else => 4,\n    };",
+            aborted,
+        ),
+        (
+            "    return switch (corrupt(k - 6)) {\n        .a => 1,\n        .b => 2,\n        .c => 3,\n    };",
+            2,
+        ),
+        (
+            "    return switch (corrupt(k - 5)) {\n        .a => 1,\n        else => 4,\n    };",
+            4,
+        ),
+        (
+            "    const n: N = @enumFromInt(k);\n    return switch (n) {\n        .a => 1,\n        else => 5,\n    };",
+            5,
+        ),
+        (
+            "    const x: u2 = @intCast(k - 5);\n    return switch (x) {\n        0 => 1,\n        1 => 2,\n        2 => 7,\n        3 => 3,\n    };",
+            7,
+        ),
+    ];
+    for (body, want) in cases {
+        assert_eq!(
+            vm_status_in(&program(body), BuildMode::Debug),
+            want,
+            "{body}"
+        );
+    }
+}
+
+/// A call through a pointer to a `noreturn` function that returns panics
+/// in the safe modes; a direct call of an extern `noreturn` function ends
+/// the program as the function does.
+#[test]
+fn a_noreturn_call_does_not_continue() {
+    let aborted = if cfg!(windows) { 3 } else { 134 };
+    let through_pointer = "var hits: u8 = 0;\nfn back() callconv(.c) void {\n    hits += 1;\n}\nfn f(k: u8) u8 {\n    const p: *const fn () callconv(.c) noreturn = @ptrCast(&back);\n    if (k == 1) p();\n    return 3;\n}\npub fn main() u8 {\n    return f(1) + hits * 10;\n}\n";
+    assert_eq!(vm_status_in(through_pointer, BuildMode::Debug), aborted);
+    let exits = "extern fn exit(c: c_int) noreturn;\nfn f(k: u8) u8 {\n    if (k == 2) exit(9);\n    return 3;\n}\npub fn main() u8 {\n    return f(2) + f(1);\n}\n";
+    assert_eq!(vm_status_in(exits, BuildMode::Debug), 9);
+}
+
+/// The safe modes store and return `undefined` as 0xaa bytes: a local's
+/// initializer, an assignment, and a returned scalar or aggregate.
+#[test]
+fn safe_modes_fill_undefined_with_0xaa() {
+    let src = "const R = struct {\n    x: f32,\n    fn s() @This() {\n        return undefined;\n    }\n    fn i() u32 {\n        return undefined;\n    }\n};\npub fn main() u8 {\n    var a: u16 = undefined;\n    _ = &a;\n    var arr: [100]u8 = undefined;\n    _ = &arr;\n    var ok: u8 = 0;\n    if (@as(u32, @bitCast(R.s().x)) == 0xAAAAAAAA) ok += 1;\n    if (R.i() == 0xAAAAAAAA) ok += 2;\n    if (a == 0xAAAA) ok += 4;\n    if (arr[99] == 0xaa and arr[0] == 0xaa) ok += 8;\n    var b: u64 = 5;\n    b = undefined;\n    if (b == 0xAAAAAAAAAAAAAAAA) ok += 16;\n    return ok;\n}\n";
+    assert_eq!(vm_status_in(src, BuildMode::Debug), 31);
+    assert_eq!(vm_status_in(src, BuildMode::ReleaseSafe), 31);
+}
+
+/// A labeled block with no result type resolves the peer type of its
+/// `break` operands, a tuple's field by field, before it is destructured;
+/// typed targets give the elements of the destructured value their types.
+#[test]
+fn a_labeled_block_resolves_the_peer_type_of_its_breaks() {
+    run_zig_both(
+        r#"
+fn f(a: []align(16) const u8, b: []const u8, k: bool) usize {
+    const x, const y = blk: {
+        if (k) break :blk .{ a, a };
+        break :blk .{ a, b };
+    };
+    const t = blk: {
+        if (!k) break :blk .{ b, a };
+        break :blk .{ a, a };
+    };
+    const p: u32, const q: u8 = blk: {
+        if (k) break :blk .{ 1, 2 };
+        break :blk .{ 4, 5 };
+    };
+    return x.len * 100 + y.len * 10 + t[0].len + p + q;
+}
+var buf: [4]u8 align(16) = .{ 1, 2, 3, 4 };
+pub fn main() u8 {
+    return @intCast(f(&buf, buf[1..], false) - 400);
+}
+"#,
+        42,
+    );
+}
+
+/// A root file that declares `panic` receives `@panic` through its `call`
+/// and each safety check through the function of `std.builtin.panic` that
+/// names it: `std.debug.FullPanic` formats the message, and a function of
+/// the deprecated form is wrapped in it.
+#[test]
+fn the_root_panic_handler_receives_every_panic() {
+    let program = |handler: &str, body: &str| {
+        format!(
+            "const std = @import(\"std\");\n{handler}\nconst U = union(enum) {{ a: u8, b: u16 }};\nfn get(k: usize) usize {{\n    return k;\n}}\npub fn main() u8 {{\n{body}\n    return 0;\n}}\n"
+        )
+    };
+    let full = "pub const panic = std.debug.FullPanic(lengthOf);\nfn lengthOf(msg: []const u8, ra: ?usize) noreturn {\n    _ = ra;\n    std.process.exit(@intCast(msg.len));\n}";
+    let cases = [
+        ("    @panic(\"abcd\");", "abcd"),
+        (
+            "    var x: u8 = 200;\n    _ = &x;\n    return x * 2;",
+            "integer overflow",
+        ),
+        (
+            "    const a = [3]u8{ 1, 2, 3 };\n    return a[get(5)];",
+            "index out of bounds: index 5, len 3",
+        ),
+        (
+            "    var u: U = .{ .a = 1 };\n    _ = &u;\n    return @truncate(u.b);",
+            "access of union field 'b' while field 'a' is active",
+        ),
+        (
+            "    var e: anyerror!u8 = error.Boom;\n    _ = &e;\n    return e catch unreachable;",
+            "attempt to unwrap error: Boom",
+        ),
+        (
+            "    const s = [_:0]i8{ 1, -2, 3, 4 };\n    const p: [*]const i8 = &s;\n    return @intCast(p[0..get(1) :4][0]);",
+            "sentinel mismatch: expected 4, found -2",
+        ),
+    ];
+    for (body, msg) in cases {
+        let status = vm_status_in(&program(full, body), BuildMode::Debug);
+        assert_eq!(status, msg.len() as i64, "{msg}");
+    }
+    let fast = vm_status_in(&program(full, cases[0].0), BuildMode::ReleaseFast);
+    assert_eq!(fast, 4);
+    let deprecated = "pub fn panic(msg: []const u8, trace: ?*std.builtin.StackTrace, ra: ?usize) noreturn {\n    _ = trace;\n    _ = ra;\n    std.process.exit(@intCast(msg.len + 100));\n}";
+    let status = vm_status_in(&program(deprecated, cases[2].0), BuildMode::Debug);
+    assert_eq!(status, 135);
+    let partial = program(
+        "pub const panic = struct {\n    pub fn call(_: []const u8, _: ?usize) noreturn {\n        @trap();\n    }\n};",
+        cases[0].0,
+    );
+    let errs = compile_errors(&partial);
+    assert_eq!(
+        errs[0].message,
+        "std.builtin.panic missing sentinelMismatch"
+    );
+}
+
+/// `packed union(T)` declares the union's backing integer, which gives its
+/// size, alignment and bit size and is what `@backingInt` reads, at run
+/// time and at comptime; `@typeInfo` reports a packed container's backing
+/// integer, declared or inferred.
+#[test]
+fn a_packed_union_takes_its_declared_backing_integer() {
+    run_zig_both(
+        r#"
+const U1 = packed union(u8) { a: u8, b: i8 };
+const U2 = packed union(i20) { a: u20, b: enum(i20) { x, y, z } };
+const U3 = packed union(i32) {
+    a: packed struct(u32) { x: u18, y: i14 },
+    b: packed union(u32) { x: i32, y: enum(u32) { u, v } },
+};
+const S = packed struct { a: u3, b: u5 };
+fn get(k: i8) i8 {
+    return k;
+}
+pub fn main() u8 {
+    var bad: u8 = 0;
+    const v1: U1 = .{ .b = get(-123) };
+    if (@backingInt(v1) != @as(u8, @bitCast(@as(i8, -123)))) bad |= 1;
+    const v2: U2 = .{ .b = .z };
+    if (@backingInt(v2) != 2) bad |= 2;
+    var v3: U3 = .{ .b = .{ .y = .v } };
+    _ = &v3;
+    if (@backingInt(v3) != 1) bad |= 4;
+    if (@typeInfo(U2).@"union".backing_integer.? != i20) bad |= 8;
+    if (@typeInfo(S).@"struct".backing_integer.? != u8) bad |= 16;
+    if (@sizeOf(U3) != 4 or @sizeOf(U2) != 4 or @bitSizeOf(U2) != 20) bad |= 32;
+    if (@sizeOf(U1) != 1 or @alignOf(U3) != 4) bad |= 64;
+    return bad;
+}
+"#,
+        0,
+    );
+}
+
+/// `@addWithOverflow`, `@subWithOverflow`, `@mulWithOverflow` and
+/// `@shlWithOverflow` evaluate at comptime, per lane of a vector, to the
+/// wrapped result and an overflow bit.
+#[test]
+fn overflow_builtins_evaluate_at_comptime() {
+    run_zig_both(
+        r#"
+fn sub(comptime T: type, a: T, b: T) error{Overflow}!T {
+    const ov = @subWithOverflow(a, b);
+    if (ov[1] != 0) return error.Overflow;
+    return ov[0];
+}
+const a = @addWithOverflow(@as(u8, 200), 100);
+const s = @subWithOverflow(@as(i8, -100), 100);
+const m = @mulWithOverflow(@as(u16, 300), 300);
+const l = @shlWithOverflow(@as(i8, 0x30), 2);
+const l2 = @shlWithOverflow(@as(u8, 0x30), 2);
+const v = @addWithOverflow(@Vector(2, u8){ 250, 1 }, @Vector(2, u8){ 10, 1 });
+const c = @addWithOverflow(@as(u64, 5), 7);
+comptime {
+    if (sub(u32, 3, 5) != error.Overflow) unreachable;
+    if ((sub(u32, 5, 3) catch unreachable) != 2) unreachable;
+}
+pub fn main() u8 {
+    var bad: u8 = 0;
+    if (a[0] != 44 or a[1] != 1) bad |= 1;
+    if (s[0] != 56 or s[1] != 1) bad |= 2;
+    if (m[0] != @as(u16, @truncate(90000)) or m[1] != 1) bad |= 4;
+    if (l[0] != -64 or l[1] != 1) bad |= 8;
+    if (l2[0] != 0xc0 or l2[1] != 0) bad |= 16;
+    if (v[0][0] != 4 or v[0][1] != 2 or v[1][0] != 1 or v[1][1] != 0) bad |= 32;
+    if (c[0] != 12 or c[1] != 0 or @TypeOf(c) != struct { u64, u1 }) bad |= 64;
+    return bad;
+}
+"#,
+        0,
+    );
+}
+
+/// An untyped initializer builds the type under every optional and error
+/// union of its result type, as Zig's `optEuBaseType`.
+#[test]
+fn an_untyped_initializer_takes_the_type_under_every_wrapper() {
+    run_zig_both(
+        r#"
+const S = struct { n: u32 };
+pub fn main() u8 {
+    var a: ?(error{X}!S) = .{ .n = 1 };
+    _ = &a;
+    var b: error{X}!?S = .{ .n = 2 };
+    _ = &b;
+    var c: ??S = .{ .n = 3 };
+    _ = &c;
+    var bad: u8 = 0;
+    if ((a.? catch unreachable).n != 1) bad |= 1;
+    if ((b catch unreachable).?.n != 2) bad |= 2;
+    if (c.?.?.n != 3) bad |= 4;
+    return bad;
+}
+"#,
+        0,
+    );
+}
+
+/// `&` takes each operand of a chain of `try`, `catch` and `orelse` by
+/// reference: the pointer is into the payload of the place the chain starts
+/// at.
+#[test]
+fn the_address_of_an_unwrap_chain_points_into_its_operand() {
+    run_zig_both(
+        r#"
+const S = struct { n: u32 };
+const M = struct { a: ?(error{X}!S), b: error{X}!?S };
+fn bump(m: *M) error{X}!void {
+    const p = &((try m.b) orelse return);
+    p.n += 30;
+}
+pub fn main() u8 {
+    var m: M = .{ .a = .{ .n = 1 }, .b = .{ .n = 2 } };
+    blk: {
+        const u = &(m.a orelse break :blk catch break :blk);
+        u.n += 10;
+    }
+    bump(&m) catch return 8;
+    var bad: u8 = 0;
+    if ((m.a.? catch unreachable).n != 11) bad |= 1;
+    if ((m.b catch unreachable).?.n != 32) bad |= 2;
+    return bad;
+}
+"#,
+        0,
+    );
+}
+
+/// A comptime-known integer or float coerced to `comptime_int` or
+/// `comptime_float` takes that type, so a type function's instance does not
+/// depend on the type of its argument.
+#[test]
+fn a_number_coerced_to_a_comptime_type_takes_that_type() {
+    run_zig_both(
+        r#"
+fn G(comptime n: comptime_int, comptime T: type) type {
+    return struct { d: [n]T };
+}
+fn Of(comptime n: comptime_int) type {
+    return @TypeOf(n);
+}
+fn OfF(comptime x: comptime_float) type {
+    return @TypeOf(x);
+}
+pub fn main() u8 {
+    const k: usize = 2;
+    var bad: u8 = 0;
+    if (G(2, f32) != G(k, f32)) bad |= 1;
+    if (G(2, f32) != G(@as(u8, 2), f32)) bad |= 2;
+    if (Of(k) != comptime_int or Of(@as(u128, 1 << 127)) != comptime_int) bad |= 4;
+    if (OfF(@as(f32, 1.5)) != comptime_float) bad |= 8;
+    return bad;
+}
+"#,
+        0,
+    );
+}
+
+/// A comptime call is memoized by its arguments coerced to the parameter
+/// types, a pointer to a constant included: only an argument that reaches a
+/// `comptime var` is evaluated anew.
+#[test]
+fn a_comptime_call_is_memoized_by_its_coerced_arguments() {
+    run_zig_both(
+        r#"
+const P = struct { name: [:0]const u8 };
+fn Args(comptime params: []const P) type {
+    var names: [params.len][:0]const u8 = undefined;
+    var types: [params.len]type = undefined;
+    for (params, 0..) |p, i| {
+        names[i] = p.name;
+        types[i] = u32;
+    }
+    return @Struct(.auto, null, &names, &types, &@splat(.{}));
+}
+fn Count(comptime p: *const u32) type {
+    return [p.*]u8;
+}
+const ps = [_]P{ .{ .name = "x" }, .{ .name = "y" } };
+pub fn main() u8 {
+    var bad: u8 = 0;
+    if (Args(&ps) != Args(&ps)) bad |= 1;
+    const sl: []const P = &ps;
+    if (Args(sl) != Args(&ps)) bad |= 2;
+    const a: Args(&ps) = .{ .x = 1, .y = 2 };
+    if (a.x + a.y != 3) bad |= 4;
+    comptime var n: u32 = 1;
+    const A = Count(&n);
+    n = 2;
+    if (A == Count(&n) or @sizeOf(Count(&n)) != 2) bad |= 8;
+    return bad;
+}
+"#,
+        0,
+    );
+}
+
+/// Zig coerces one struct type to another only tuple to tuple: a named or
+/// untyped struct value of another type does not coerce, at run time or at
+/// comptime. An untyped struct literal has one type for each evaluation that
+/// gives its fields the same types and comptime values, named for its scope.
+#[test]
+fn a_struct_does_not_coerce_to_another_struct_type() {
+    let errs = compile_errors(
+        r#"
+const S = struct { n: u32 };
+const T = struct { n: u32 };
+const g = .{ .n = 1 };
+const k: S = g;
+fn a() S {
+    const t = .{ .n = 1 };
+    return t;
+}
+fn b() ?S {
+    const t: T = .{ .n = 1 };
+    return t;
+}
+fn c(x: u32) error{X}!S {
+    const t = .{ .n = x };
+    return t;
+}
+pub fn main() void {
+    _ = .{ a(), b(), c(1), k };
+}
+"#,
+    );
+    let msgs: Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+    assert_eq!(msgs.len(), 4, "{msgs:?}");
+    for (m, from) in msgs.iter().zip([
+        "root.g__struct_",
+        "root.a__struct_",
+        "root.T",
+        "root.c__struct_",
+    ]) {
+        assert!(
+            m.starts_with(&format!("expected type `root.S`, found `{from}")),
+            "{msgs:?}"
+        );
+    }
+    run_zig_both(
+        r#"
+const std = @import("std");
+fn get() u32 {
+    return 7;
+}
+fn same(comptime x: comptime_int) type {
+    return @TypeOf(.{ .n = x });
+}
+pub fn main() u8 {
+    const t = .{ .n = 1 };
+    const r = .{ .n = get() };
+    var bad: u8 = 0;
+    if (!std.mem.startsWith(u8, @typeName(@TypeOf(t)), "root.main__struct_")) bad |= 1;
+    if (t.n != 1 or r.n != 7) bad |= 2;
+    if (same(1) != same(1) or same(1) == same(2)) bad |= 4;
+    return bad;
+}
+"#,
+        0,
+    );
+}
+
+/// `.?` is a place: `&(x.? catch ...)` points into the optional's payload.
+#[test]
+fn the_address_of_an_unwrap_of_an_optional_payload_points_into_it() {
+    run_zig_both(
+        r#"
+const S = struct { buf: [2]u32, len: usize };
+const M = struct { u: ?(error{X}!S) };
+fn get(m: *M) error{X}![]u32 {
+    const us = &(m.u.? catch |err| return err);
+    return us.buf[0..us.len];
+}
+pub fn main() u8 {
+    var m: M = .{ .u = .{ .buf = .{ 1, 2 }, .len = 2 } };
+    const s = get(&m) catch return 9;
+    s[1] = 7;
+    return @intCast((m.u.? catch unreachable).buf[1]);
+}
+"#,
+        7,
+    );
+}
+
+/// A prong's capture over an error set holds the prong's errors, and an
+/// `else` capture the errors no other prong lists, so neither adds the
+/// handled errors to an inferred error set.
+#[test]
+fn an_error_switch_capture_holds_only_its_prong_errors() {
+    run_zig_both(
+        r#"
+const E = error{ A, B, C };
+fn f(x: u8) E!void {
+    return switch (x) {
+        0 => error.A,
+        1 => error.B,
+        2 => error.C,
+        else => {},
+    };
+}
+fn g(x: u8) !void {
+    f(x) catch |err| switch (err) {
+        error.A => {},
+        else => |e| return e,
+    };
+}
+fn k(x: u8) !void {
+    f(x) catch |err| switch (err) {
+        error.A, error.B => |e| return e,
+        error.C => {},
+    };
+}
+fn h(x: u8) u8 {
+    g(x) catch |err| switch (err) {
+        error.B => return 1,
+        error.C => return 2,
+    };
+    k(x) catch |err| switch (err) {
+        error.A => return 3,
+        error.B => return 4,
+    };
+    return 0;
+}
+pub fn main() u8 {
+    return h(0) + h(1) * 10 + h(2) * 100;
+}
+"#,
+        213,
+    );
+}
+
+/// A tuple coerces to another tuple type field by field, as Zig's
+/// `coerceTupleToTuple`; a comptime field takes only its own value, a
+/// missing field must be one, and a longer tuple does not coerce.
+#[test]
+fn a_tuple_coerces_to_another_tuple_type_field_by_field() {
+    run_zig_both(
+        r#"
+fn get(v: u8) u8 {
+    return v;
+}
+pub fn main() u8 {
+    const p = .{ get(1), get(2) };
+    var q: struct { u64, u8 } = p;
+    _ = &q;
+    const c = .{ 7, get(3) };
+    var r: struct { u32, u16 } = c;
+    _ = &r;
+    var bad: u8 = 0;
+    if (q[0] != 1 or q[1] != 2) bad |= 1;
+    if (r[0] != 7 or r[1] != 3) bad |= 2;
+    return bad;
+}
+"#,
+        0,
+    );
+    let errs = compile_errors(
+        r#"
+fn get(v: u8) u8 {
+    return v;
+}
+fn a() struct { u8, u8 } {
+    const t = .{ get(1), get(2), get(3) };
+    return t;
+}
+fn b() struct { u8, u8 } {
+    const u = .{get(1)};
+    return u;
+}
+fn c() struct { comptime u8 = 2, u8 } {
+    const v = .{ 1, get(2) };
+    return v;
+}
+pub fn main() void {
+    _ = .{ a(), b(), c() };
+}
+"#,
+    );
+    let msgs: Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+    assert_eq!(msgs.len(), 3, "{msgs:?}");
+    assert!(
+        msgs[0].starts_with("expected type `struct { u8, u8 }`"),
+        "{msgs:?}"
+    );
+    assert_eq!(msgs[1], "missing tuple field: 1");
+    assert_eq!(
+        msgs[2],
+        "value stored in comptime field does not match the default value of the field"
+    );
+}
+
+/// A destructured `const` whose one store is comptime-known, with no
+/// run-time control flow before it, is comptime-known: through a labeled
+/// block's one `break` and the prong a comptime-known operand selects.
+#[test]
+fn a_destructured_const_from_a_comptime_known_store_is_comptime_known() {
+    run_zig_both(
+        r#"
+const Sg = enum { signed, unsigned };
+fn f(comptime s: Sg, x: u8) u8 {
+    const a: u7, var fits: bool = switch (s) {
+        .unsigned => blk: {
+            const ok = x < 100;
+            break :blk .{ 0, ok };
+        },
+        .signed => .{ @truncate(x), false },
+    };
+    switch (s) {
+        .unsigned => comptime if (a != 0) unreachable,
+        .signed => {},
+    }
+    const b: u8, const c: bool = .{ 5, x > 3 };
+    comptime if (b != 5) unreachable;
+    const d: u8, const e: bool = blk: {
+        break :blk .{ 6, x > 3 };
+    };
+    comptime if (d != 6) unreachable;
+    if (x == 7) fits = false;
+    return @as(u8, a) + @intFromBool(fits) + @intFromBool(c) + d + @intFromBool(e);
+}
+pub fn main() u8 {
+    return f(.unsigned, 7) + f(.signed, 9) * 10;
+}
+"#,
+        178,
+    );
+}
+
+/// An `extern "c"` function is imported from the target's C library, by
+/// any name the bundled libc does not define.
+#[test]
+fn an_extern_c_function_is_a_c_library_import() {
+    let src = r#"
+extern "c" fn getppid() c_int;
+pub fn main() u8 {
+    return @intFromBool(getppid() < 0);
+}
+"#;
+    for target in [Target::LinuxX64, Target::LinuxAarch64, Target::MacOSAarch64] {
+        let opts = CompileOptions::default().with_target(target);
+        let prog = compile_source_with_options(src, &opts).expect("compile failed");
+        let imported =
+            (prog.dylibs.iter()).any(|d| d.bindings.iter().any(|b| b.local_name == "getppid"));
+        assert!(imported, "{target:?}");
+    }
+}
+
+/// The capture of an `inline` prong over a `bool` is comptime-known, as
+/// over an integer or an enum.
+#[test]
+fn an_inline_prong_capture_over_a_bool_is_comptime_known() {
+    run_zig_both(
+        r#"
+fn size(b: bool) usize {
+    switch (b) {
+        inline true, false => |is_64| {
+            const T = if (is_64) u64 else u32;
+            return @sizeOf(T);
+        },
+    }
+}
+fn both(b: bool) u8 {
+    return switch (b) {
+        inline else => |v| if (v) 10 else 20,
+    };
+}
+pub fn main() u8 {
+    return @intCast(size(true) + size(false) * 10 + both(true) + both(false));
+}
+"#,
+        78,
+    );
+}
+
+/// A run-time `if` or `switch` that merges two or more results of a
+/// comptime-only type is an error, as in Zig; a result type, or one result
+/// with the other branches `noreturn`, leaves a run-time value.
+#[test]
+fn a_comptime_only_value_does_not_depend_on_runtime_control_flow() {
+    let errs = compile_errors(
+        r#"
+fn a(b: bool) usize {
+    const T = if (b) u64 else u32;
+    return @sizeOf(T);
+}
+fn c(b: bool) u8 {
+    const x = if (b) 1 else 2;
+    return x;
+}
+fn d(k: u8) usize {
+    const T = switch (k) {
+        0 => u8,
+        else => u16,
+    };
+    return @sizeOf(T);
+}
+fn e(b: bool, x: u8) u8 {
+    return x + if (b) 10 else 20;
+}
+pub fn main() void {
+    _ = .{ a(true), c(true), d(0), e(true, 1) };
+}
+"#,
+    );
+    let msgs: Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+    let ct =
+        |t: &str| format!("value with comptime-only type `{t}` depends on runtime control flow");
+    assert_eq!(
+        msgs,
+        [
+            ct("type"),
+            ct("comptime_int"),
+            ct("type"),
+            ct("comptime_int")
+        ]
+    );
+    run_zig_both(
+        r#"
+fn f(b: bool) u8 {
+    const x: u8 = if (b) 1 else 2;
+    const y = switch (b) {
+        true => @as(u8, 3),
+        false => 4,
+    };
+    return x + y + @as(u8, if (b) 10 else 20);
+}
+pub fn main() u8 {
+    return f(true) + f(false);
+}
+"#,
+        40,
+    );
+}
+
+/// A `return` whose operand, coerced to the error union, is a wrapped
+/// payload or a constant holding no error runs no errdefer, which is then
+/// not analyzed; a run-time choice of an error still runs it.
+#[test]
+fn a_return_known_to_hold_no_error_runs_no_errdefer() {
+    run_zig_both(
+        r#"
+const E = error{ Other, Third };
+var n: u8 = 0;
+fn opt(s: []const u8) E!?[]const u8 {
+    errdefer comptime unreachable;
+    if (s.len == 9) return null;
+    return s;
+}
+fn pick(x: bool) E!bool {
+    errdefer n += 10;
+    return if (x) x else error.Other;
+}
+pub fn main() u8 {
+    const v = (opt("abc") catch return 1) orelse return 2;
+    _ = pick(true) catch {};
+    _ = pick(false) catch {};
+    return @intCast(v.len + n);
+}
+"#,
+        13,
+    );
+}
+
+/// Peer pointers resolve to their lower alignment, stated when either
+/// states one, a slice or a pointer to an array included, and with each
+/// qualifier either has.
+#[test]
+fn peer_slices_keep_their_common_alignment_and_qualifiers() {
+    run_zig_both(
+        r#"
+var buf: [64]u8 align(16) = undefined;
+fn get(n: usize) []align(16) u8 {
+    return buf[0..n];
+}
+fn f(n: usize) usize {
+    const m: []align(16) const u8 = blk: {
+        break :blk get(n);
+    };
+    return m.len;
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    const a: []align(16) u8 = get(3);
+    const b: []align(16) const u8 = get(4);
+    const c: []u8 = buf[1..2];
+    if (@TypeOf(a, b) != []align(16) const u8) r |= 1;
+    if (@TypeOf(a, c) != []align(1) u8) r |= 2;
+    if (@TypeOf(a, &buf) != []align(16) u8) r |= 4;
+    if (@TypeOf(b, @as(*align(16) volatile [64]u8, &buf)) != []align(16) const volatile u8) r |= 8;
+    return r + @as(u8, @intCast(f(5)));
+}
+"#,
+        5,
+    );
+}
+
+/// `&f` of an `extern` function is the function's address, also when a
+/// run-time choice selects it.
+#[test]
+fn the_address_of_an_extern_function_is_the_function() {
+    run_zig_both(
+        r#"
+extern "c" fn strlen(s: [*:0]const u8) usize;
+extern "c" fn abs(x: c_int) c_int;
+fn pick(k: u8) *const fn ([*:0]const u8) callconv(.c) usize {
+    return switch (k) {
+        0 => &strlen,
+        else => &strlen,
+    };
+}
+pub fn main() u8 {
+    const f = &strlen;
+    const g = &abs;
+    return @intCast(f("abcd") + pick(1)("xy") + @as(usize, @intCast(g(-3))));
+}
+"#,
+        9,
+    );
+}
+
+/// The peer type of two optionals is the optional of their children's
+/// peer type.
+#[test]
+fn two_optionals_resolve_to_the_optional_of_their_peer() {
+    run_zig_both(
+        r#"
+var zbuf = [_:0]u16{ 1, 2 };
+fn o1(b: bool) ?[]const u16 {
+    return if (b) &.{ 5, 6 } else null;
+}
+fn o2(b: bool) ?[:0]u16 {
+    return if (b) zbuf[0..2 :0] else null;
+}
+pub fn main() u8 {
+    var b = false;
+    _ = &b;
+    const x = if (b) o1(b) else o2(true);
+    const t = if (b) .{o1(b)} else .{o2(true)};
+    const n: ??u8 = 4;
+    const y = if (b) n else @as(?u8, 5);
+    var r: u8 = 0;
+    if (@TypeOf(x) != ?[]const u16 or @TypeOf(t[0]) != ?[]const u16) r |= 1;
+    if (@TypeOf(y) != ??u8) r |= 2;
+    if (x.?.len != 2 or t[0].?[1] != 2) r |= 4;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+/// A byte array coerced to a vector at comptime holds its bytes as lanes,
+/// which element-wise operators then take.
+#[test]
+fn a_byte_array_coerces_to_a_vector_at_comptime() {
+    run_zig_both(
+        r#"
+fn ascii(s: []const u8) bool {
+    const Chunk = @Vector(4, u8);
+    const chunk: Chunk = s[0..4].*;
+    const mask: Chunk = @splat(0x80);
+    return !@reduce(.Or, chunk & mask == mask);
+}
+fn widen(s: []const u8) [4]u16 {
+    const Chunk = @Vector(4, u8);
+    const chunk: Chunk = s[0..4].*;
+    const w: @Vector(4, u16) = chunk;
+    return w;
+}
+pub fn main() u8 {
+    const a = comptime ascii("abcd");
+    const b = comptime ascii("ab\xc3d");
+    const w = comptime widen("abcd");
+    var r: u8 = 0;
+    if (!a) r |= 1;
+    if (b) r |= 2;
+    if (w[3] != 'd') r |= 4;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+/// The length of an array place reached through fields, elements or a
+/// pointer from a run-time local is comptime-known.
+#[test]
+fn the_length_of_an_array_place_is_comptime_known() {
+    run_zig_both(
+        r#"
+const Space = struct { len: usize, data: [40:0]u16 };
+fn f(x: u32) u32 {
+    return x;
+}
+pub fn main() u8 {
+    var s: Space = undefined;
+    s.len = 0;
+    var a: [10]u16 = undefined;
+    _ = &a;
+    const p = &s;
+    return @intCast(f(a.len * 2) + f(s.data.len * 2) + f(p.data.len) - 100);
+}
+"#,
+        40,
+    );
+}
+
+/// `catch` of an error set takes its handler, as Zig's `is_non_err`
+/// decides at compile time; a capture of the error is rejected.
+#[test]
+fn catch_of_an_error_set_takes_its_handler() {
+    run_zig_both(
+        r#"
+const E = error{Unexpected};
+var hits: u8 = 0;
+fn unexpected(code: u32) E {
+    hits += @intCast(code);
+    return error.Unexpected;
+}
+pub fn main() u8 {
+    switch (@as(u32, 3)) {
+        0 => {},
+        else => |c| unexpected(c) catch {},
+    }
+    const v: u8 = unexpected(4) catch 30;
+    return hits + v;
+}
+"#,
+        37,
+    );
+    let errs = compile_errors(
+        r#"
+fn unexpected() error{Unexpected} {
+    return error.Unexpected;
+}
+pub fn main() void {
+    unexpected() catch |e| {
+        _ = e;
+    };
+}
+"#,
+    );
+    assert_eq!(errs.len(), 1, "{errs:?}");
+    assert!(
+        errs[0].message.starts_with("expected error union type"),
+        "{errs:?}"
+    );
+}
+
+/// The right operand of `catch` or `orelse` takes the expression's result
+/// type, not the payload's, and the two are peers: `null` makes an optional.
+#[test]
+fn catch_and_orelse_resolve_their_operands_as_peers() {
+    run_zig_both(
+        r#"
+var words = [_]u32{ 1, 2, 3 };
+fn take(i: usize) error{End}!*align(1) u32 {
+    if (i >= words.len) return error.End;
+    return &words[i];
+}
+pub fn main() u8 {
+    var i: usize = 0;
+    var sum: u32 = 0;
+    while (take(i) catch null) |p| : (i += 1) sum += p.*;
+    const q = take(9) catch null;
+    if (q != null) sum += 100;
+    return @intCast(sum);
+}
+"#,
+        6,
+    );
+    run_zig_both(
+        r#"
+const Color = enum { red, green };
+const P = struct {
+    x: u8 = 1,
+    y: u8 = 2,
+    fn origin() P {
+        return .{ .x = 0, .y = 0 };
+    }
+};
+fn c(ok: bool) error{No}!Color {
+    return if (ok) .green else error.No;
+}
+fn o(ok: bool) ?P {
+    return if (ok) P{ .x = 5, .y = 6 } else null;
+}
+fn n(ok: bool) error{No}!u8 {
+    return if (ok) 200 else error.No;
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    const a = c(false) catch .red;
+    if (a != .red or @TypeOf(a) != Color) r |= 1;
+    const b: P = o(false) orelse .{};
+    if (b.x != 1) r |= 2;
+    const e: P = o(false) orelse .origin();
+    if (e.y != 0) r |= 4;
+    const f = n(false) catch 7;
+    if (f != 7 or @TypeOf(f) != u8) r |= 8;
+    const g = o(true) orelse P{};
+    if (g.x != 5) r |= 16;
+    const h = n(false) catch |err| switch (err) {
+        error.No => 9,
+    };
+    if (h != 9) r |= 32;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+/// A run-time `switch` whose one value is a number literal, every other
+/// prong `noreturn`, has that comptime-known value, as Zig's block with one
+/// result: a `catch` handler of that form takes the payload's type.
+#[test]
+fn a_switch_with_one_literal_value_has_that_value() {
+    run_zig_both(
+        r#"
+const E = error{ Missing, Bad };
+fn addr(k: u8) E!u64 {
+    return switch (k) {
+        0 => error.Missing,
+        1 => error.Bad,
+        else => 1 << 40,
+    };
+}
+fn base(k: u8) E!u64 {
+    const b = addr(k) catch |err| switch (err) {
+        error.Missing => 0,
+        else => return err,
+    };
+    if (@TypeOf(b) != u64) @compileError("type");
+    return b;
+}
+fn shifted(k: u8) u64 {
+    const v = switch (k) {
+        0 => 7,
+        else => unreachable,
+    };
+    if (@TypeOf(v) != comptime_int) @compileError("type");
+    return v << 61;
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    if (shifted(0) != 7 << 61) r |= 8;
+    if ((base(0) catch 9) != 0) r |= 1;
+    if ((base(1) catch 9) != 9) r |= 2;
+    if ((base(2) catch 9) != 1 << 40) r |= 4;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+/// A labeled block or `switch` that a `break` with no operand leaves
+/// completes with `{}`, also when its body ends in a `noreturn` statement:
+/// the code after it runs.
+#[test]
+fn a_labeled_block_left_by_a_valueless_break_completes() {
+    run_zig_both(
+        r#"
+var trace: u32 = 0;
+fn endResize() void {
+    trace += 100;
+}
+fn f(a: ?u32, b: ?u32, c: bool) u32 {
+    var iters: u32 = 0;
+    retry: while (true) {
+        iters += 1;
+        if (iters > 5) return 99;
+        const first: ?u32, const prev: u32 = first: {
+            const x = a orelse break :first .{ null, 0 };
+            break :first .{ x, 1 };
+        };
+        _ = prev;
+        resize: {
+            const v = first orelse break :resize;
+            defer endResize();
+            if (v == 1) continue :retry;
+        }
+        from_free: {
+            const fl = b orelse break :from_free;
+            switch (c) {
+                true => return fl,
+                false => continue :retry,
+            }
+        }
+        return 7;
+    }
+}
+fn main0() u8 {
+    var r: u8 = 0;
+    if (f(null, null, true) != 7) r |= 1;
+    if (f(null, 4, true) != 4) r |= 2;
+    if (f(2, null, true) != 7) r |= 4;
+    if (f(null, 4, false) != 99) r |= 8;
+    return r;
+}
+fn sw(b: ?u32, c: u8) u32 {
+    s: switch (c) {
+        0 => {
+            const x = b orelse break :s;
+            return x;
+        },
+        else => return 5,
+    }
+    return 7;
+}
+fn lp(b: ?u32) u32 {
+    l: while (true) {
+        const x = b orelse break :l;
+        return x;
+    }
+    return 7;
+}
+fn fr(b: ?u32) u32 {
+    var i: u32 = 0;
+    l: for (0..3) |_| {
+        i += 1;
+        const x = b orelse break :l;
+        return x;
+    }
+    return 7 + i;
+}
+fn nested(b: ?u32, c: ?u32) u32 {
+    outer: {
+        inner: {
+            const x = b orelse break :inner;
+            const y = c orelse break :outer;
+            return x + y;
+        }
+        return 3;
+    }
+    return 7;
+}
+fn main1() u8 {
+    var r: u8 = 0;
+    if (sw(null, 0) != 7 or sw(4, 0) != 4 or sw(null, 1) != 5) r |= 1;
+    if (lp(null) != 7 or lp(4) != 4) r |= 2;
+    if (fr(null) != 8 or fr(4) != 4) r |= 4;
+    if (nested(null, 1) != 3 or nested(1, null) != 7 or nested(1, 2) != 3) r |= 8;
+    return r;
+}
+pub fn main() u8 {
+    return main0() | main1() << 4;
+}
+"#,
+        0,
+    );
+}
+
+/// `@atomicStore`, `@atomicRmw`, `@atomicLoad` and `@cmpxchgStrong` take a
+/// packed struct by the integer its bits form, of the struct's width.
+#[test]
+fn atomic_operations_take_a_packed_struct_by_its_bits() {
+    run_zig_both(
+        r#"
+const Size = packed struct(usize) {
+    resizing: bool,
+    _: @Int(.unsigned, @bitSizeOf(usize) - 1) = 0,
+    fn toInt(size: Size) usize {
+        var int = size;
+        int.resizing = false;
+        return @bitCast(int);
+    }
+};
+const P32 = packed struct(u32) { lo: u8, hi: u24 };
+const Pair = extern struct { p: P32, guard: u32 };
+pub fn main() u8 {
+    var r: u8 = 0;
+    var s: Size = @bitCast(@as(usize, 96));
+    const old = @atomicRmw(Size, &s, .Or, .{ .resizing = true }, .acquire);
+    if (old.resizing or old.toInt() != 96) r |= 1;
+    if (!s.resizing or s.toInt() != 96) r |= 2;
+    @atomicStore(Size, &s, @bitCast(@as(usize, 200)), .release);
+    if (s.resizing or s.toInt() != 200) r |= 4;
+    var pair: Pair = .{ .p = @bitCast(@as(u32, 0)), .guard = 0x5a5a5a5a };
+    @atomicStore(P32, &pair.p, .{ .lo = 1, .hi = 2 }, .seq_cst);
+    if (@as(u32, @bitCast(pair.p)) != 0x201 or pair.guard != 0x5a5a5a5a) r |= 8;
+    const l = @atomicLoad(P32, &pair.p, .seq_cst);
+    if (l.lo != 1 or l.hi != 2) r |= 16;
+    const want: P32 = .{ .lo = 1, .hi = 2 };
+    if (@cmpxchgStrong(P32, &pair.p, want, .{ .lo = 3, .hi = 4 }, .seq_cst, .seq_cst) != null) r |= 32;
+    if (pair.p.lo != 3 or pair.p.hi != 4 or pair.guard != 0x5a5a5a5a) r |= 64;
+    if (@cmpxchgStrong(P32, &pair.p, want, want, .seq_cst, .seq_cst)) |o| {
+        if (o.lo != 3) r |= 128;
+    } else r |= 128;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+/// `p[a..]` of a many-item or C pointer is the pointer `a` elements on, of
+/// the same kind and sentinel; a sentinel it names must be the pointer's.
+#[test]
+fn slicing_a_many_item_pointer_without_an_end_advances_it() {
+    run_zig_both(
+        r#"
+const H = extern struct { a: u32, b: u32, n: u32 };
+fn tail(h: *H) []u8 {
+    const raw: [*]u8 = @ptrCast(h);
+    return raw[@sizeOf(H)..][0..h.n];
+}
+pub fn main() u8 {
+    var buf align(4) = [_]u8{0} ** 12 ++ [_]u8{ 5, 6, 7, 8 };
+    const h: *H = @ptrCast(&buf);
+    h.n = 3;
+    var r: u8 = 0;
+    const p: [*]u8 = &buf;
+    const q = p[2..];
+    if (@TypeOf(q) != [*]u8) r |= 1;
+    if (q[0..3][1] != 0) r |= 2;
+    const t = tail(h);
+    if (t.len != 3 or t[1] != 6) r |= 4;
+    return r | more() << 3;
+}
+fn more() u8 {
+    var buf = [_:0]u8{ 1, 2, 3, 4 };
+    const p: [*:0]u8 = &buf;
+    const q = p[1..];
+    var r: u8 = 0;
+    if (@TypeOf(q) != [*:0]u8) r |= 1;
+    if (q[0] != 2 or q[3] != 0) r |= 2;
+    const c: [*c]const u8 = &buf;
+    const d = c[2..];
+    if (@TypeOf(d) != [*c]const u8 or d[0] != 3) r |= 4;
+    var ints = [_]u32{ 10, 20, 30 };
+    const ip: [*]u32 = &ints;
+    if (ip[2..][0] != 30) r |= 8;
+    return r;
+}
+"#,
+        0,
+    );
+    let errs = compile_errors(
+        r#"
+pub fn main() void {
+    var buf = [_:0]u8{ 1, 2 };
+    const p: [*:0]u8 = &buf;
+    _ = p[1.. :1];
+}
+"#,
+    );
+    assert_eq!(errs.len(), 1, "{errs:?}");
+    assert!(
+        errs[0].message.starts_with("sentinel-terminated slicing"),
+        "{errs:?}"
+    );
+}
+
+/// The `std` module is analyzed whether or not the program refers to it, as
+/// its comptime logic in `std.start` decides the entry point.
+#[test]
+fn std_is_analyzed_when_the_program_does_not_refer_to_it() {
+    let mut graph = root_graph("pub fn main() u8 {\n    return 0;\n}\n").unwrap();
+    let std_src = "comptime {\n    @compileError(\"std analyzed\");\n}\n";
+    add_module(&mut graph, "std", "<std>", std_src).unwrap();
+    let errs = match compile_graph(graph, &CompileOptions::default()) {
+        Ok(_) => panic!("std was not analyzed"),
+        Err(errs) => errs,
+    };
+    assert!(errs.iter().any(|e| e.message == "std analyzed"), "{errs:?}");
+}
+
+/// `@ptrCast` of a single-item pointer to a slice has the length the
+/// pointee's bytes hold, exactly: `*T` is one `T`, `*[N]E` is `N` `E`s.
+#[test]
+fn ptr_cast_of_a_single_item_pointer_to_a_slice_takes_its_length() {
+    run_zig_both(
+        r#"
+const P = extern struct { a: u64, b: u64, c: u64 };
+pub fn main() u8 {
+    var p: P = .{ .a = 1, .b = 2, .c = 3 };
+    var r: u8 = 0;
+    const bytes: []u8 = @ptrCast(&p);
+    if (bytes.len != 24) r |= 1;
+    const words: []const u64 = @ptrCast(&p);
+    if (words.len != 3 or words[2] != 3) r |= 2;
+    var arr = [_]u16{ 1, 2, 3, 4 };
+    const halves: []u32 = @ptrCast(&arr);
+    if (halves.len != 2) r |= 4;
+    const one: []u8 = @ptrCast(&arr[1]);
+    if (one.len != 2) r |= 8;
+    return r;
+}
+"#,
+        0,
+    );
+    for (src, msg) in [
+        (
+            "pub fn main() void {\n    var a = [_]u8{ 1, 2, 3 };\n    const p: [*]u8 = &a;\n    const s: []u8 = @ptrCast(p);\n    _ = s;\n}\n",
+            "cannot infer length of slice from many-item pointer",
+        ),
+        (
+            "pub fn main() void {\n    var a = [_]u8{ 1, 2, 3 };\n    const s: []u16 = @ptrCast(&a);\n    _ = s;\n}\n",
+            "type '[3]u8' does not divide exactly into destination elements",
+        ),
+    ] {
+        let errs = compile_errors(src);
+        assert_eq!(errs.len(), 1, "{errs:?}");
+        assert_eq!(errs[0].message, msg, "{errs:?}");
+    }
+}
+
+/// A slice with a sentinel coerces to the many-item pointer with that
+/// sentinel and, when it is 0, to a C pointer: the slice's pointer, at a
+/// call's argument as at a declaration.
+#[test]
+fn a_sentinel_slice_coerces_to_a_many_item_pointer() {
+    run_zig_both(
+        r#"
+fn first(p: [*:0]const u8) u8 {
+    return p[0];
+}
+fn second(p: [*c]const u8) u8 {
+    return p[1];
+}
+pub fn main() u8 {
+    var buf = [_:0]u8{ 'a', 'b', 'c' };
+    const s: [:0]u8 = buf[1..];
+    var r: u8 = 0;
+    const p: [*:0]const u8 = s;
+    if (p[0] != 'b') r |= 1;
+    if (first(s) != 'b') r |= 2;
+    if (second(s) != 'c') r |= 4;
+    const f = first;
+    if (f(s) != 'b') r |= 8;
+    return r;
+}
+"#,
+        0,
+    );
+    let errs = compile_errors(
+        "fn f(p: [*]const u8) u8 {\n    return p[0];\n}\npub fn main() u8 {\n    var a = [_]u8{ 1, 2 };\n    const s: []u8 = &a;\n    return f(s);\n}\n",
+    );
+    assert_eq!(errs.len(), 1, "{errs:?}");
+}
+
+/// `@intFromBool` of a vector of `bool` is the vector of `u1` of its lanes,
+/// at run time and at comptime.
+#[test]
+fn int_from_bool_of_a_vector_converts_each_lane() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var n: @Vector(3, i32) = .{ -2, 0, 5 };
+    _ = &n;
+    const zero: @Vector(3, i32) = @splat(0);
+    const b = @intFromBool(n > zero);
+    var r: u8 = 0;
+    if (@TypeOf(b) != @Vector(3, u1)) r |= 1;
+    const pos: @Vector(3, i32) = @intCast(b);
+    const neg: @Vector(3, i32) = @intCast(@intFromBool(n < zero));
+    const s = pos - neg;
+    if (s[0] != -1 or s[1] != 0 or s[2] != 1) r |= 2;
+    const c = comptime @intFromBool(@Vector(3, bool){ true, false, true });
+    if (@TypeOf(c) != @Vector(3, u1) or c[0] != 1 or c[1] != 0 or c[2] != 1) r |= 4;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+/// A unary operator's operand has no result type: `-x` of a comptime
+/// integer negates it before the result coerces.
+#[test]
+fn a_unary_operand_takes_no_result_type() {
+    run_zig_both(
+        r#"
+inline fn minInt(comptime T: type) comptime_int {
+    return -(1 << (@bitSizeOf(T) - 1));
+}
+fn k() comptime_int {
+    return -5;
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    const a = @as(u32, -minInt(i32));
+    if (a != 2147483648) r |= 1;
+    const m = minInt(i8);
+    const b: u8 = -m;
+    if (b != 128) r |= 2;
+    const c: u8 = -k();
+    if (c != 5) r |= 4;
+    const d: u8 = ~@as(u8, 0x0f);
+    if (d != 0xf0) r |= 8;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+/// `@memmove` evaluates at comptime, overlapping ranges included.
+#[test]
+fn memmove_evaluates_at_comptime() {
+    run_zig_both(
+        r#"
+fn shift() [5]u8 {
+    var parts = [_]u8{ 1, 2, 3, 0, 0 };
+    @memmove(parts[2..5], parts[0..3]);
+    return parts;
+}
+pub fn main() u8 {
+    const a = comptime shift();
+    const b = shift();
+    var r: u8 = 0;
+    if (a[2] != 1 or a[3] != 2 or a[4] != 3) r |= 1;
+    if (b[2] != 1 or b[3] != 2 or b[4] != 3) r |= 2;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+/// A call whose result type is comptime-only runs at comptime, so a `const`
+/// bound to it is comptime-known, whether or not the result type's fields
+/// were resolved before the call.
+#[test]
+fn a_call_returning_a_comptime_only_struct_is_comptime_known() {
+    run_zig_both(
+        r#"
+const Info = struct { name: [:0]const u8, type: type };
+fn info(comptime T: type) Info {
+    return .{ .name = "a", .type = T };
+}
+const Bare = struct { type: type };
+fn bare(comptime T: type) Bare {
+    return .{ .type = T };
+}
+pub fn main() u8 {
+    const sf = info(u8);
+    const b = bare(u16);
+    var r: u8 = 0;
+    if (comptime sf.type != u8) r |= 1;
+    if (comptime b.type != u16) r |= 2;
+    if (sf.name[0] != 'a') r |= 4;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+/// Comptime `@memcpy` and `@memmove` copy as many elements as the
+/// operands hold: a pointer to an array holds its type's length, not the
+/// rest of the array it points into.
+#[test]
+fn comptime_memcpy_copies_the_operands_length() {
+    run_zig_both(
+        r#"
+fn copy() [6]u8 {
+    var buf: [6]u8 = "abcdef".*;
+    var src: [6]u8 = "012345".*;
+    _ = &src;
+    @memcpy(buf[0..2], src[2..4]);
+    return buf;
+}
+fn move() [10]u8 {
+    var buf: [10]u8 = "0123456789".*;
+    @memmove(buf[4..9], buf[2..7]);
+    return buf;
+}
+pub fn main() u8 {
+    const a = comptime copy();
+    const b = comptime move();
+    var r: u8 = 0;
+    if (a[0] != '2' or a[1] != '3' or a[2] != 'c' or a[5] != 'f') r |= 1;
+    if (b[4] != '2' or b[8] != '6' or b[9] != '9') r |= 2;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+/// The numeric cast builtins convert a vector lane by lane at comptime, as
+/// they do at run time.
+#[test]
+fn comptime_numeric_casts_convert_each_lane_of_a_vector() {
+    run_zig_both(
+        r#"
+fn casts() u8 {
+    const a: @Vector(3, i32) = .{ -2, 0, 300 };
+    const b: @Vector(3, i64) = @intCast(a);
+    const c: @Vector(3, u8) = @truncate(@as(@Vector(3, u32), @bitCast(a)));
+    const d: @Vector(3, f32) = @floatFromInt(a);
+    const e: @Vector(3, i16) = @intFromFloat(d);
+    const f: @Vector(3, f64) = @floatCast(d);
+    var r: u8 = 0;
+    if (b[0] != -2 or b[2] != 300) r |= 1;
+    if (c[0] != 0xfe or c[2] != 44) r |= 2;
+    if (d[0] != -2.0 or d[2] != 300.0) r |= 4;
+    if (e[0] != -2 or e[2] != 300) r |= 8;
+    if (f[2] != 300.0) r |= 16;
+    return r;
+}
+pub fn main() u8 {
+    return casts() | comptime casts();
+}
+"#,
+        0,
+    );
+}
+
+/// A comptime write into a part of an aggregate that holds `undefined`
+/// gives it elements the write reaches, as an undefined variable has.
+#[test]
+fn a_comptime_write_into_an_undefined_field_reaches_its_element() {
+    run_zig_both(
+        r#"
+const Hasher = struct {
+    buf: [8]u8,
+    pair: struct { a: u16, b: u16 },
+    len: u8,
+    fn init() Hasher {
+        return .{ .buf = undefined, .pair = undefined, .len = 0 };
+    }
+    fn put(d: *Hasher, b: []const u8) void {
+        @memcpy(d.buf[d.len..][0..b.len], b);
+        d.len += @intCast(b.len);
+    }
+};
+fn run() u64 {
+    var d = Hasher.init();
+    d.put("abc");
+    d.buf[d.len] = 0x80;
+    @memset(d.buf[d.len + 1 ..], 0);
+    d.pair.b = 7;
+    const v: u64 = @bitCast(d.buf);
+    return v + d.pair.b;
+}
+pub fn main() u8 {
+    return if (comptime run() == run()) 0 else 1;
+}
+"#,
+        0,
+    );
+}
+
+/// A container type captures only the values it names: the same
+/// expression is the same type wherever it is evaluated, as a parameter's
+/// type through `@typeInfo` and at a call.
+#[test]
+fn a_container_type_captures_only_the_values_it_names() {
+    run_zig_both(
+        r#"
+const S = struct {
+    fn f(x: u8, p: struct { a: u32, b: u32 }) u32 {
+        return x + p.a + p.b;
+    }
+};
+fn Args(comptime F: type) type {
+    const ps = @typeInfo(F).@"fn".param_types;
+    var types: [ps.len]type = undefined;
+    for (ps, &types) |p, *t| t.* = p.?;
+    return @Tuple(&types);
+}
+fn call(comptime fun: anytype, args: Args(@TypeOf(fun))) u32 {
+    return @call(.auto, fun, args);
+}
+fn Box(comptime n: u32) type {
+    _ = n;
+    return struct { v: u8 };
+}
+fn Sized(comptime n: u32) type {
+    return struct { v: [n]u8 };
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    if (call(S.f, .{ 1, .{ .a = 2, .b = 3 } }) != 6) r |= 1;
+    if (Box(1) != Box(2)) r |= 2;
+    if (Sized(1) == Sized(2) or Sized(3) != Sized(3)) r |= 4;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+/// The operands of the type-constructing builtins are comptime
+/// expressions: a call among them runs at comptime, and a run-time value
+/// there is an error.
+#[test]
+fn type_constructor_operands_are_comptime() {
+    run_zig_both(
+        r#"
+fn h(x: u16) !u16 {
+    if (x > 100) return error.Big;
+    return x * 2;
+}
+fn twice(x: u32) u32 {
+    return x * 2;
+}
+fn a() !u8 {
+    const N = @Int(.unsigned, try h(4));
+    return @bitSizeOf(N);
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    if ((a() catch 0) != 8) r |= 1;
+    const M = @Int(.signed, h(8) catch unreachable);
+    if (@bitSizeOf(M) != 16) r |= 2;
+    const V = @Vector(twice(2), u8);
+    if (@typeInfo(V).vector.len != 4) r |= 4;
+    return r;
+}
+"#,
+        0,
+    );
+    let errs = compile_errors(
+        "fn h(x: u16) u16 {\n    return x * 2;\n}\npub fn main() u8 {\n    const n = h(4);\n    return @bitSizeOf(@Int(.unsigned, n));\n}\n",
+    );
+    assert_eq!(errs.len(), 1, "{errs:?}");
+    assert_eq!(
+        errs[0].message, "unable to resolve comptime value",
+        "{errs:?}"
+    );
+}
+
+/// A comptime pointer cast to another element type views the same bytes:
+/// reads take them from the value it points into, and writes change it.
+#[test]
+fn a_comptime_pointer_cast_views_the_same_bytes() {
+    run_zig_both(
+        r#"
+const Foo = packed struct { a: u4, b: u4 };
+fn packedWrite() u8 {
+    var foo: Foo = .{ .a = 0, .b = 0 };
+    const p: [*]u8 = @ptrCast(@as(*[1]Foo, &foo));
+    p[0] = 0x13;
+    return @as(u8, foo.a) * 16 + foo.b;
+}
+fn wordsAsBytes() u32 {
+    var h = [_]u32{ 0x04030201, 0x08070605 };
+    const b = @as(*[8]u8, @ptrCast(&h)).*;
+    return @as(u32, b[0]) + b[7];
+}
+fn sliceView() u8 {
+    const w = [_]u16{ 0x0201, 0x0403 };
+    const s: []const u16 = &w;
+    const bytes: []const u8 = @ptrCast(s);
+    return @as(u8, @intCast(bytes.len)) * 10 + bytes[1] + bytes[3];
+}
+fn aliasing() u32 {
+    var x: u32 = 0;
+    const b: *[4]u8 = @ptrCast(&x);
+    b[1] = 2;
+    x += 1;
+    return @as(u32, b[0]) * 1000 + x;
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    if (comptime packedWrite() != 0x31 or packedWrite() != 0x31) r |= 1;
+    if (comptime wordsAsBytes() != 9 or wordsAsBytes() != 9) r |= 2;
+    if (comptime sliceView() != 46 or sliceView() != 46) r |= 4;
+    if (comptime aliasing() != 1513 or aliasing() != 1513) r |= 8;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+/// `@fromBackingInt` gives its operand the destination's backing integer
+/// as its result type.
+#[test]
+fn from_backing_int_operand_takes_the_backing_type() {
+    run_zig_both(
+        r#"
+const E = enum(usize) { zero = 0, _ };
+const P = packed struct(u16) { lo: u8, hi: u8 };
+fn maxOf(comptime T: type) comptime_int {
+    return (1 << @typeInfo(T).int.bits) - 1;
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    const e: E = @fromBackingInt(@intCast(maxOf(usize)));
+    if (@intFromEnum(e) != maxOf(usize)) r |= 1;
+    var w: u32 = 0x1234;
+    _ = &w;
+    const p: P = @fromBackingInt(@intCast(w));
+    if (p.lo != 0x34 or p.hi != 0x12) r |= 2;
+    const c: P = comptime @fromBackingInt(@intCast(0xabcd));
+    if (c.hi != 0xab) r |= 4;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+/// A comptime `@bitCast` to a type with one possible value gives that
+/// value, even from an undefined operand.
+#[test]
+fn bitcast_to_a_one_value_type_gives_its_value() {
+    run_zig_both(
+        r#"
+fn readZero() u0 {
+    var bytes: [0]u8 = undefined;
+    _ = &bytes;
+    const x: u0 = @bitCast(bytes);
+    const y: u0 = @truncate(x);
+    return y;
+}
+const Unit = struct { a: u0, b: void };
+fn unit() Unit {
+    const v: [0]u8 = undefined;
+    return @bitCast(v);
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    if (comptime readZero() != 0 or readZero() != 0) r |= 1;
+    if (comptime unit().a != 0) r |= 2;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+/// A comptime `@bitCast` between types of equal bit size converts even
+/// when their ABI sizes differ.
+#[test]
+fn comptime_bitcast_matches_bit_sizes() {
+    run_zig_both(
+        r#"
+fn toInt(v: u8) u40 {
+    var b: [5]u8 = undefined;
+    for (&b, 0..) |*x, i| x.* = v + @as(u8, @intCast(i));
+    return @bitCast(b);
+}
+fn toBytes(x: u40) [5]u8 {
+    return @bitCast(x);
+}
+fn signed() i33 {
+    const u: u33 = 0x1ffffffff;
+    return @bitCast(u);
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    if (comptime toInt(1) != 0x0504030201 or toInt(1) != 0x0504030201) r |= 1;
+    if ((comptime toBytes(0x0a04030201))[4] != 10) r |= 2;
+    if (comptime signed() != -1 or signed() != -1) r |= 4;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+/// Slicing a comptime constant array of integers wider than a byte keeps
+/// its elements.
+#[test]
+fn slicing_a_comptime_constant_keeps_wide_elements() {
+    run_zig_both(
+        r#"
+const E = enum(i4) { a = -2, c = 6, b = 4 };
+fn values() [3]comptime_int {
+    var v = @typeInfo(E).@"enum".field_values[0..3].*;
+    _ = &v;
+    return v;
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    const v = comptime values();
+    if (v[0] != -2 or v[1] != 6 or v[2] != 4) r |= 1;
+    const s = comptime @typeInfo(E).@"enum".field_values[1..];
+    if (s.len != 2 or s[0] != 6) r |= 2;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+/// The largest value of `u127` is a value of the type: an `@intCast` to it
+/// is accepted and a switch whose ranges end there covers the type.
+#[test]
+fn the_largest_u127_value_fits_the_type() {
+    run_zig_both(
+        r#"
+const max = (1 << 127) - 1;
+fn classify(x: u127) u8 {
+    return switch (x) {
+        0 => 0,
+        1...max - 1 => 1,
+        max => 2,
+    };
+}
+const E = enum(u127) { a = 0, _ };
+pub fn main() u8 {
+    var r: u8 = 0;
+    const b: u127 = @intCast(@as(u128, max));
+    if (b != max) r |= 1;
+    var v: u127 = max;
+    _ = &v;
+    if (classify(v) != 2 or classify(0) != 0) r |= 2;
+    const e: E = @enumFromInt(max);
+    if (@intFromEnum(e) != max) r |= 4;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+/// A run-time `switch` on an integer wider than 64 bits compares all of
+/// its bits against each item and range.
+#[test]
+fn a_switch_on_a_wide_integer_compares_all_its_bits() {
+    run_zig_both(
+        r#"
+fn unsignedWide(x: u128) u8 {
+    return switch (x) {
+        0 => 0,
+        5 => 1,
+        1 << 64 => 2,
+        (1 << 64) + 1...(1 << 100) => 3,
+        else => 4,
+    };
+}
+fn signedWide(x: i100) u8 {
+    return switch (x) {
+        -(1 << 80)...-1 => 1,
+        0 => 0,
+        else => 2,
+    };
+}
+const E = enum(u128) { small = 1, big = 1 << 90 };
+fn tag(e: E) u8 {
+    return switch (e) {
+        .small => 1,
+        .big => 2,
+    };
+}
+pub fn main() u8 {
+    var v: [5]u128 = .{ 0, 5, 1 << 64, 1 << 70, (1 << 100) + 1 };
+    _ = &v;
+    var r: u8 = 0;
+    for (v, 0..) |x, i| {
+        if (unsignedWide(x) != i) r |= 1;
+    }
+    var s: i100 = -(1 << 70);
+    _ = &s;
+    if (signedWide(s) != 1 or signedWide(-s) != 2) r |= 2;
+    var e: E = .big;
+    _ = &e;
+    if (tag(e) != 2) r |= 4;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+/// An enum whose backing integer is wider than 64 bits keeps all of its
+/// bits: through a call, `@intFromEnum`, `@enumFromInt`, `==` and
+/// `@tagName`.
+#[test]
+fn an_enum_wider_than_64_bits_keeps_all_its_bits() {
+    run_zig_both(
+        r#"
+const E = enum(u128) { small = 1, big = 1 << 90 };
+const S = enum(i100) { neg = -(1 << 80), zero = 0 };
+fn pass(e: E) E {
+    return e;
+}
+fn eql(a: []const u8, b: []const u8) bool {
+    if (a.len != b.len) return false;
+    for (a, b) |x, y| if (x != y) return false;
+    return true;
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    var e: E = .big;
+    _ = &e;
+    const i = @intFromEnum(pass(e));
+    if (i != 1 << 90) r |= 1;
+    const back: E = @enumFromInt(i);
+    if (back != .big or back == .small) r |= 2;
+    var s: S = .neg;
+    _ = &s;
+    if (!eql(@tagName(s), "neg") or !eql(@tagName(e), "big")) r |= 4;
+    if (@intFromEnum(s) != -(1 << 80)) r |= 8;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+/// A comptime `@bitCast` of an integer wider than 128 bits keeps all of
+/// its bytes, in both directions and for negative values.
+#[test]
+fn comptime_bitcast_of_a_wide_integer_keeps_its_bytes() {
+    run_zig_both(
+        r#"
+const x: u256 = 48439561293906451759052585252797914202762949526041747995844080717082404635286;
+fn toBytes(v: u256) [32]u8 {
+    return @bitCast(v);
+}
+fn fromBytes(b: [32]u8) u256 {
+    return @bitCast(b);
+}
+fn negative() [25]u8 {
+    const v: i200 = -2;
+    return @bitCast(v);
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    const b = comptime toBytes(x);
+    if (b[0] != 0x96 or b[31] != 0x6b) r |= 1;
+    if (comptime fromBytes(toBytes(x)) != x) r |= 2;
+    if ((comptime toBytes(1 << 200))[25] != 1) r |= 4;
+    const n = comptime negative();
+    if (n[0] != 0xfe or n[24] != 0xff) r |= 8;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+/// A `noinline` function stays out of line at `-O`: `@returnAddress()` in
+/// it is its own call site's.
+#[test]
+fn a_noinline_function_stays_out_of_line() {
+    let src = r#"
+noinline fn ra() usize {
+    return @returnAddress();
+}
+pub fn main() u8 {
+    const a = ra();
+    const b = ra();
+    return if (a != 0 and b != 0 and a != b) 42 else 1;
+}
+"#;
+    assert_eq!(run_zig_opt(src), 42);
+}
+
+/// The caller widens a `u32` call result: at `-O` the callee leaves the
+/// return register's bits above the value as they fall.
+#[test]
+fn a_sub_word_call_result_is_widened_by_the_caller() {
+    let src = r#"
+fn f(a: ?u32, b: ?u32) u32 {
+    const first: ?u32, const prev: u32 = first: {
+        const x = a orelse break :first .{ null, 0 };
+        break :first .{ x, 1 };
+    };
+    _ = prev;
+    if (first) |v| {
+        if (v == 1) return 5;
+    }
+    const fl = b orelse return 7;
+    return fl;
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    if (f(null, 4) != 4) r |= 2;
+    if (f(1, null) != 5) r |= 4;
+    return r;
+}
+"#;
+    assert_eq!(run_zig_opt(src), 0);
+}
+
+/// A `packed struct` of 24 bytes returned from a call the inliner splices
+/// keeps every byte.
+#[test]
+fn a_packed_struct_wider_than_16_bytes_returns_whole() {
+    let src = r#"
+const P = packed struct { a: u64, b: u64, c: u64 };
+fn mk(x: u64) P {
+    return .{ .a = x, .b = x + 1, .c = x + 2 };
+}
+pub fn main() u8 {
+    var x: u64 = 5;
+    _ = &x;
+    const p = mk(x);
+    return @intCast(p.c);
+}
+"#;
+    assert_eq!(run_zig_opt(src), 7);
+}
+
+/// Comptime integer division builtins are exact on a `u128` at or above
+/// 2^127 and on operands outside the `i128` range.
+#[test]
+fn comptime_integer_division_is_exact_past_the_i128_encoding() {
+    run_zig_both(
+        r#"
+const s: i256 = -0x1_0000_0000_0000_0000_0000_0000_0000_0005;
+const t: i256 = 0x1234_5678_9abc;
+pub fn main() u8 {
+    var r: u8 = 0;
+    if (comptime @divTrunc(@as(u128, 1 << 127), 3) != 56713727820156410577229101238628035242) r |= 1;
+    if (comptime @rem(@as(u128, 1 << 127) + 1, 3) != 0) r |= 2;
+    if (comptime @divFloor(s, t) != -17000519338331462644531201) r |= 4;
+    if (comptime @rem(s, t) != -644513529861) r |= 8;
+    if (comptime @mod(s, t) != 19371484814007) r |= 16;
+    if (comptime @divCeil(s, t) != -17000519338331462644531200) r |= 32;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+/// Comptime `~` and the bit builtins cover integers wider than 128 bits.
+#[test]
+fn comptime_bit_operations_cover_integers_wider_than_128_bits() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var r: u8 = 0;
+    if (comptime ~@as(u256, 5) != (1 << 256) - 6) r |= 1;
+    if (comptime @bitReverse(@as(u256, 1)) != 1 << 255) r |= 2;
+    if (comptime @byteSwap(@as(u256, 0xab)) != 0xab << 248) r |= 4;
+    if (comptime @clz(@as(u256, 1) << 200) != 55) r |= 8;
+    if (comptime @ctz(@as(u256, 1) << 200) != 200) r |= 16;
+    if (comptime @popCount(~@as(u256, 0)) != 256) r |= 32;
+    if (comptime @bitReverse(@as(u130, 1)) != 1 << 129) r |= 64;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+/// Run-time arithmetic, bitwise, shift, comparison, division and bit
+/// builtins on integers wider than 128 bits agree with comptime.
+#[test]
+fn run_time_integers_wider_than_128_bits_compute_as_at_comptime() {
+    run_zig_both(
+        r#"
+const P = struct { a: u256, b: i256 };
+fn ops(x: u256, y: u256, s: i256, t: i256) [24]u256 {
+    return .{
+        x + y,            x -% y,          x *% y,          x / y,
+        x % y,            x << 7,          x >> 70,         x & y,
+        x | y,            x ^ y,           ~x,              @intFromBool(x < y),
+        @bitCast(@divFloor(s, t)), @bitCast(@mod(s, t)), @bitCast(@divTrunc(s, t)), @bitCast(@rem(s, t)),
+        @clz(x),          @ctz(y),          @popCount(x),    @byteSwap(x),
+        @bitReverse(y),   @bitCast(s >> 100), @as(u256, @intCast(@as(u64, @truncate(x)))), @bitCast(-%s),
+    };
+}
+fn pass(p: P) P {
+    return .{ .a = p.a *% 3, .b = p.b - 1 };
+}
+pub fn main() u8 {
+    const x: u256 = 0x1234_5678_9abc_def0_0fed_cba9_8765_4321_1111_2222_3333_4444_5555_6666_7777_8888;
+    const y: u256 = 0x0000_0000_0000_0001_ffff_ffff_ffff_ffff_0000_0000_0000_0003;
+    const s: i256 = -0x1_0000_0000_0000_0000_0000_0000_0000_0005;
+    const t: i256 = 0x1234_5678_9abc;
+    const want = comptime ops(x, y, s, t);
+    var vx = x;
+    var vy = y;
+    var vs = s;
+    var vt = t;
+    _ = .{ &vx, &vy, &vs, &vt };
+    const got = ops(vx, vy, vs, vt);
+    var r: u8 = 0;
+    for (want, got) |w, g| {
+        if (w != g) r |= 1;
+    }
+    var p: P = .{ .a = vx, .b = vs };
+    p = pass(p);
+    if (p.a != x *% 3 or p.b != s - 1) r |= 2;
+    const ov = @addWithOverflow(vx, ~@as(u256, 0));
+    if (ov[1] != 1 or ov[0] != x - 1) r |= 4;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+/// A `comptime_int` outside the `i128` range, or a `u128`-range one,
+/// coerces to a run-time integer type wider than 128 bits exactly.
+#[test]
+fn a_wide_comptime_int_coerces_to_a_run_time_type() {
+    run_zig_both(
+        r#"
+const n = 115792089237316195423570985008687907852837564279074904382605163141518161494337;
+fn id(comptime T: type, x: T) T {
+    return x;
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    const xs = [_]u256{ 1, n - 1, (1 << 128) - 1 };
+    var i: usize = 1;
+    _ = &i;
+    if (xs[i] != n - 1) r |= 1;
+    if (id(i333, -(1 << 332)) != -(1 << 332)) r |= 2;
+    if (id(u256, ~@as(u256, 0)) != (1 << 256) - 1) r |= 4;
+    var w: i256 = -(1 << 200);
+    _ = &w;
+    if (-w != 1 << 200) r |= 8;
+    i = 2;
+    if (xs[i] >> 127 != 1 or xs[i] >> 128 != 0) r |= 16;
+    if (id(u256, 340282366920938463463374607431768211455) >> 128 != 0) r |= 32;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+/// Integers of widths that are not a multiple of 64 wrap, extend and shift
+/// within their own width, and `@truncate` takes the low bits.
+#[test]
+fn wide_integers_of_odd_widths_keep_their_width() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var r: u8 = 0;
+    var a: u129 = (1 << 129) - 1;
+    _ = &a;
+    a +%= 1;
+    if (a != 0) r |= 1;
+    var s: i64 = -3;
+    _ = &s;
+    const w: i200 = s;
+    if (w >> 150 != -1 or @as(u200, @bitCast(w)) != (1 << 200) - 3) r |= 2;
+    var x: u200 = 1;
+    _ = &x;
+    if (x << 199 != 1 << 199 or (x << 199) >> 198 != 2) r |= 4;
+    var k: u256 = 1 << 200;
+    _ = &k;
+    const t: u8 = @truncate(k + 0xab);
+    if (t != 0xab) r |= 8;
+    var m: i256 = -1;
+    _ = &m;
+    if (@as(i256, @intCast(@as(i8, -1))) != m or m > 0 or !(m < 1 << 200)) r |= 16;
+    const ov = @shlWithOverflow(x, 200);
+    if (ov[1] != 1 or ov[0] != 0) r |= 32;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+/// `@floatFromInt` of an integer wider than 64 bits rounds to the nearest
+/// `f64` or `f32`, ties to even, and `@intFromFloat` to one truncates.
+#[test]
+fn float_conversions_of_wide_integers_round_and_truncate() {
+    run_zig_both(
+        r#"
+fn f64of(x: anytype) f64 {
+    return @floatFromInt(x);
+}
+fn f32of(x: anytype) f32 {
+    return @floatFromInt(x);
+}
+pub fn main() u8 {
+    var r: u16 = 0;
+    var a: u128 = ((1 << 53) + 1) << 20;
+    var b: u128 = (((1 << 53) + 1) << 20) + 1;
+    var c: u256 = (1 << 200) + (1 << 147) + 1;
+    var d: i128 = -(1 << 90);
+    var e: u256 = ((1 << 24) + 1) << 40;
+    var f: u256 = (1 << 256) - 1;
+    _ = .{ &a, &b, &c, &d, &e, &f };
+    if (f64of(a) != 0x1p73) r |= 1;
+    if (f64of(b) != 0x1.0000000000001p73) r |= 2;
+    if (f64of(c) != 0x1.0000000000001p200) r |= 4;
+    if (f64of(d) != -0x1p90) r |= 8;
+    if (f32of(e) != 0x1p64) r |= 16;
+    if (f64of(f) != 0x1p256) r |= 32;
+    var g: f64 = 0x1.fffffffffffffp+127;
+    var h: f64 = -0x1.8p+200;
+    var k: f32 = 0x1.fffffep+100;
+    var m: f64 = -2.75;
+    _ = .{ &g, &h, &k, &m };
+    if (@as(u128, @intFromFloat(g)) != 0xfffffffffffff8 << 72) r |= 64;
+    if (@as(i256, @intFromFloat(h)) != -(3 << 199)) r |= 128;
+    if (@as(u200, @intFromFloat(k)) != 0xffffff << 77) r |= 256;
+    if (@as(i130, @intFromFloat(m)) != -2) r |= 512;
+    return @intCast(@popCount(r));
+}
+"#,
+        0,
+    );
+}
+
+/// `@abs` of an unsigned integer, scalar or vector, is the integer itself,
+/// including a `u64` with its top bit set.
+#[test]
+fn abs_of_an_unsigned_integer_is_the_integer() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var v: u64 = 0xc590000000000000;
+    var y: u8 = 0xc5;
+    var q: u128 = 1 << 127;
+    var vv: @Vector(2, u64) = .{ 0xc590000000000000, 5 };
+    var s: @Vector(2, i64) = .{ -3, 4 };
+    _ = .{ &v, &y, &q, &vv, &s };
+    var r: u8 = 0;
+    if (@abs(v) != 0xc590000000000000) r |= 1;
+    if (@abs(y) != 0xc5 or @abs(q) != 1 << 127) r |= 2;
+    const a = @abs(vv);
+    if (a[0] != 0xc590000000000000 or a[1] != 5) r |= 4;
+    const b = @abs(s);
+    if (b[0] != 3 or b[1] != 4) r |= 8;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+/// A declaration reached through a single-item pointer to a type is the
+/// type's own, at run time and at comptime.
+#[test]
+fn a_declaration_is_reached_through_a_pointer_to_a_type() {
+    run_zig_both(
+        r#"
+const A = struct {
+    const K = 3;
+    fn get() u8 {
+        return 4;
+    }
+};
+const B = struct {
+    const K = 5;
+    fn get() u8 {
+        return 6;
+    }
+};
+fn use(comptime t: anytype) u8 {
+    return t.K + t.get();
+}
+fn k(comptime t: anytype) comptime_int {
+    return t.K * 2;
+}
+const x = k(&A);
+pub fn main() u8 {
+    const p = &A;
+    const direct: u8 = p.K;
+    var r: u8 = 0;
+    if (use(&A) != 7 or use(&B) != 11) r |= 1;
+    if (direct != 3) r |= 2;
+    if (x != 6 or comptime k(&B) != 10) r |= 4;
+    const tables = if (direct == 3) &A else &B;
+    if (tables.K != 3) r |= 8;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+/// A comparison that every value of the integer operand's type decides is
+/// comptime-known: the branch it rules out is not analyzed, and the operands
+/// are still evaluated.
+#[test]
+fn a_comparison_the_operand_type_decides_is_comptime_known() {
+    run_zig_both(
+        r#"
+var g: u8 = 0;
+fn f() u8 {
+    g += 1;
+    return g;
+}
+fn pick(comptime T: type, x: T) T {
+    if (x == -1) return -1;
+    return x;
+}
+fn nonneg(x: u8) u8 {
+    if (x < 0) @compileError("unsigned");
+    return x;
+}
+fn one(comptime T: type, x: T) ?u8 {
+    if (x == 0) return null;
+    const y = x - 1;
+    _ = y;
+    return 1;
+}
+pub fn main() u8 {
+    var v: u8 = 3;
+    var z: u0 = 0;
+    var s: i8 = -5;
+    _ = .{ &v, &z, &s };
+    var r: u8 = 0;
+    if (pick(u8, v) != 3 or pick(i8, s) != -5 or nonneg(v) != 3) r |= 1;
+    if (one(u0, z) != null) r |= 2;
+    if (f() == 300) r |= 4;
+    if (f() != 300 and g == 2) {} else r |= 8;
+    if (v >= 0 and v <= 255) {} else r |= 16;
+    if (s < -128 or s > 127) r |= 32;
+    const k = f() > 255 or f() == 4;
+    if (!k or g != 4) r |= 64;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+/// A comptime `for`, and an `inline for`, over a slice with comptime-known
+/// bounds take the slice's length, not the rest of the array it points into.
+#[test]
+fn a_comptime_loop_over_a_bounded_slice_takes_its_length() {
+    run_zig_both(
+        r#"
+const tbl = [8]u8{ 1, 2, 3, 4, 5, 6, 7, 8 };
+fn count() usize {
+    var buf: [8]u8 = .{ 1, 2, 3, 4, 5, 6, 7, 8 };
+    var n: usize = 0;
+    for (buf[2..4]) |_| n += 1;
+    const s = buf[2..4];
+    var sum: usize = 0;
+    for (s) |x| sum += x;
+    const p: [*]align(1) const u32 = @ptrCast(&buf);
+    for (p[0..1]) |_| n += 10;
+    return n * 1000 + sum * 10 + s.*.len;
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    if (comptime count() != 12072) r |= 1;
+    var n: usize = 0;
+    inline for (tbl[5..7]) |x| n += x;
+    if (n != 13) r |= 2;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+/// A comptime `@ptrCast` of a pointer to an array element, to a many-item
+/// pointer or a pointer to an array, reaches the elements that follow it.
+#[test]
+fn a_comptime_cast_element_pointer_reaches_the_following_elements() {
+    run_zig_both(
+        r#"
+inline fn offsetPtr(ptr: [*]const u8, offset: usize) [*]const u8 {
+    return @as([*]const u8, @ptrCast(&ptr[offset]));
+}
+fn fetch32(ptr: [*]const u8, offset: usize) u32 {
+    return @bitCast(offsetPtr(ptr, offset)[0..4].*);
+}
+fn probe(k: u8) u32 {
+    var buf: [8]u8 = undefined;
+    for (0..8) |i| buf[i] = @intCast(i + 1);
+    const str: []const u8 = buf[0..6];
+    const m: [*]const u8 = @ptrCast(&str[1]);
+    return switch (k) {
+        0 => m[0],
+        1 => m[2],
+        2 => m[0..4].*[3],
+        3 => fetch32(str.ptr, 0),
+        4 => fetch32(str.ptr, 2),
+        else => @as(*const [4]u8, @ptrCast(&str[2])).*[0],
+    };
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    const want = [_]u32{ 2, 4, 5, 0x04030201, 0x06050403, 3 };
+    inline for (want, 0..) |w, k| {
+        if (comptime probe(k) != w) r |= 1 << k;
+        if (probe(k) != w) r |= 64;
+    }
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+/// A labeled block's one `break` of a constant gives the block the constant,
+/// of its comptime-only type; merged `break`s take a run-time type.
+#[test]
+fn a_labeled_block_yields_the_constant_of_its_one_break() {
+    run_zig_both(
+        r#"
+fn get(c: bool) ?u8 {
+    return if (c) 3 else null;
+}
+fn id(x: u8) u8 {
+    return x;
+}
+fn width(args: anytype) usize {
+    comptime var cnt: usize = 0;
+    const w = blk: {
+        cnt += 1;
+        break :blk @field(args, "1");
+    };
+    const o: ?usize = w;
+    return (o orelse 0) + cnt;
+}
+fn one(c: bool) u8 {
+    const v = blk: {
+        if (c) break :blk 5;
+        return 1;
+    };
+    return v + 1;
+}
+fn two(c: bool) i64 {
+    const v = blk: {
+        if (c) break :blk 7;
+        break :blk 9;
+    };
+    return v;
+}
+fn merged(c: bool) u16 {
+    const v = blk: {
+        _ = id(get(c) orelse break :blk @as(u8, 1));
+        break :blk @as(u16, 300);
+    };
+    return v;
+}
+pub fn main() u8 {
+    var a: usize = 5;
+    var c = true;
+    _ = .{ &a, &c };
+    var r: u8 = 0;
+    if (width(.{ a, 16 }) != 17) r |= 1;
+    if (one(c) != 6 or one(!c) != 1) r |= 2;
+    if (two(c) != 7 or two(!c) != 9) r |= 4;
+    if (merged(c) != 300 or merged(!c) != 1) r |= 8;
+    const f = blk: {
+        var t: u8 = 0;
+        t += 1;
+        break :blk 2.5;
+    };
+    if (@TypeOf(f) != comptime_float or f != 2.5) r |= 16;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+/// A run-time `if`, `switch` or labeled block whose one result is a comptime
+/// number yields that number after its control flow, as Zig's block with
+/// one merge does, at any depth.
+#[test]
+fn a_branch_with_one_constant_result_yields_the_constant() {
+    run_zig_both(
+        r#"
+const E = error{ EndOfStream, ReadFailed };
+fn rd(k: u8) E!usize {
+    return switch (k) {
+        0 => error.EndOfStream,
+        1 => error.ReadFailed,
+        else => k,
+    };
+}
+fn read(n: usize, k: u8) E!usize {
+    return n + (rd(k) catch |err| switch (err) {
+        error.EndOfStream => if (n == 0) return error.EndOfStream else 0,
+        error.ReadFailed => |e| return e,
+    });
+}
+fn prong(n: usize, k: u8) usize {
+    return n + switch (k) {
+        0 => if (n == 0) return 1 else 0,
+        else => return 2,
+    };
+}
+fn local(n: usize, k: u8) u8 {
+    const v = if (k == 0) return 1 else 4;
+    const w = switch (k) {
+        1 => return 2,
+        else => blk: {
+            if (n == 0) return 3;
+            break :blk if (n == 1) return 4 else 5;
+        },
+    };
+    return v + w;
+}
+fn index(comptime K: type, p: [*]const K, q: [*]const K) usize {
+    const idx = if (@sizeOf(K) > 0) p - q else 0;
+    return idx;
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    if ((read(5, 0) catch 99) != 5 or (read(5, 7) catch 99) != 12) r |= 1;
+    if (read(0, 0) != error.EndOfStream or read(5, 1) != error.ReadFailed) r |= 2;
+    if (prong(5, 0) != 5 or prong(0, 0) != 1 or prong(5, 3) != 2) r |= 4;
+    if (local(5, 0) != 1 or local(5, 1) != 2 or local(0, 2) != 3) r |= 8;
+    if (local(1, 2) != 4 or local(5, 2) != 9) r |= 16;
+    const a = [_]u16{ 1, 2, 3 };
+    const z = [_]void{ {}, {} };
+    if (index(u16, a[2..].ptr, &a) != 2 or index(void, z[1..].ptr, &z) != 0) r |= 32;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+/// The operands of an arithmetic operator have no result type: they
+/// resolve as peers, and a `comptime_int` shifted by a comptime-known amount
+/// stays comptime-known.
+#[test]
+fn arithmetic_operands_resolve_as_peers() {
+    run_zig_both(
+        r#"
+const N: usize = 256;
+const D: u32 = 13;
+fn size(comptime g: u8) usize {
+    return ((g + 1) * N) / 8;
+}
+fn round(a: u32) u32 {
+    var a0 = a & ((1 << D) - 1);
+    a0 +%= @as(u32, @bitCast(@as(i32, @bitCast(a0)) >> 31)) & (1 << D);
+    return a0;
+}
+fn mix(x: f32, y: f64) f64 {
+    return x * y;
+}
+fn wide(x: u8, y: u16) u16 {
+    return x + y;
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    if (size(17) != 576) r |= 1;
+    var x: u32 = 0x12345;
+    _ = &x;
+    if (round(x) != 0x345) r |= 2;
+    if (mix(1.5, 0.1) != @as(f64, 1.5) * 0.1) r |= 4;
+    if (wide(200, 300) != 500) r |= 8;
+    return r;
+}
+"#,
+        0,
+    );
+    let errs = compile_errors(
+        r#"
+fn sh(n: u5) u32 {
+    return 1 << n;
+}
+pub fn main() void {
+    _ = sh(3);
+}
+"#,
+    );
+    let msgs: Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+    assert_eq!(
+        msgs,
+        ["LHS of shift must be a fixed-width integer type, or RHS must be comptime-known"]
+    );
+}
+
+/// A float literal of type `f32` or `f16` holds a value of that type, so a
+/// coercion to a wider float keeps the rounded value.
+#[test]
+fn a_narrow_float_literal_is_rounded_to_its_type() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var r: u8 = 0;
+    const a: f32 = 0.1;
+    const b: f64 = a;
+    if (b == 0.1) r |= 1;
+    if (@as(f64, @as(f32, 0.1)) == 0.1) r |= 2;
+    if (@as(f64, 0.1) * @as(f32, 0.1) == @as(f64, 0.1) * 0.1) r |= 4;
+    const c: f32 = 1.0 / 3.0;
+    if (@as(f64, c) * 3 == 1.0) r |= 8;
+    const d: f32 = 16777216;
+    if (@as(f64, d) + 1 != 16777217) r |= 16;
+    var e: f32 = 0.1;
+    _ = &e;
+    if (e * @as(f64, 0.1) != @as(f64, 0.1) * @as(f32, 0.1)) r |= 32;
+    var g: f16 = 0.1;
+    _ = &g;
+    const k = @as(f64, 1) * @as(f16, 0.1);
+    if (@as(f64, g) != k or k != 0.0999755859375) r |= 64;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+/// Vector operands of different element types resolve as peers element by
+/// element; a scalar beside a vector is an error, as in Zig.
+#[test]
+fn vector_operands_resolve_as_peers() {
+    run_zig_both(
+        r#"
+const order = [_]u8{ 3, 0, 1, 2 };
+fn f(a: @Vector(4, bool)) u16 {
+    const m: @Vector(4, u16) = comptime blk: {
+        var x: [4]u16 = undefined;
+        for (order, 0..) |i, n| {
+            x[i] = n + 299;
+        }
+        break :blk x;
+    };
+    return @reduce(.Max, @intFromBool(a) * m);
+}
+fn g(a: @Vector(2, f32), b: @Vector(2, f64)) f64 {
+    return @reduce(.Add, a * b);
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    if (f(.{ true, false, true, false }) != 302) r |= 1;
+    if (f(.{ false, true, false, false }) != 301) r |= 2;
+    if (g(.{ 1.5, 0.1 }, .{ 2, 0.1 }) != 3 + @as(f64, 0.1) * @as(f32, 0.1)) r |= 4;
+    return r;
+}
+"#,
+        0,
+    );
+    let errs = compile_errors(
+        r#"
+fn all_two(v: @Vector(2, u8)) bool {
+    return @reduce(.And, v == 2);
+}
+pub fn main() u8 {
+    var v: @Vector(2, u8) = .{ 1, 2 };
+    _ = &v;
+    const w = v * 3;
+    return w[1] + @intFromBool(all_two(v));
+}
+"#,
+    );
+    let msgs: Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+    let mixed = "mixed scalar and vector operands: `@Vector(2, u8)` and `comptime_int`";
+    assert_eq!(msgs, [mixed, mixed]);
+}
+
+/// A `catch`, `orelse`, `switch` or labeled block with a run-time result
+/// type coerces each result to it instead of resolving them as peers.
+#[test]
+fn a_merge_takes_its_result_type() {
+    run_zig_both(
+        r#"
+var b = [_]bool{ true, false };
+fn get(f: bool) error{A}![]bool {
+    return if (f) error.A else &b;
+}
+fn opt(f: bool) ?[]bool {
+    return if (f) null else &b;
+}
+fn small(f: bool) ?u8 {
+    return if (f) null else 200;
+}
+pub fn main() u8 {
+    var k = true;
+    _ = &k;
+    var r: u8 = 0;
+    const s1: []bool = get(k) catch &.{};
+    const s2: []bool = opt(k) orelse &.{};
+    const s3: []bool = switch (k) {
+        true => &.{},
+        false => &b,
+    };
+    const s4: []bool = blk: {
+        if (k) break :blk &.{};
+        break :blk &b;
+    };
+    if (s1.len + s2.len + s3.len + s4.len != 0) r |= 1;
+    const t1: []bool = get(!k) catch &.{};
+    const t2: []bool = opt(!k) orelse &.{};
+    t1[1] = true;
+    if (!t2[1] or t1.len != 2) r |= 2;
+    const w: u16 = small(!k) orelse 1000;
+    const x: u16 = small(k) orelse 1000;
+    if (w != 200 or x != 1000) r |= 4;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+/// The peer type of two arrays of one length and element type keeps a
+/// sentinel only when both have it.
+#[test]
+fn array_peers_keep_only_a_shared_sentinel() {
+    run_zig_both(
+        r#"
+fn same(comptime A: type, comptime B: type) bool {
+    return A == B;
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    var a: [3]u8 = "foo".*;
+    _ = &a;
+    const T = @TypeOf("foo".*, a);
+    if (!same(T, [3]u8)) r |= 1;
+    if (!same(@TypeOf("foo".*, "bar".*), [3:0]u8)) r |= 2;
+    const z: [3:1]u8 = .{ 1, 2, 3 };
+    if (!same(@TypeOf("foo".*, z), [3]u8)) r |= 4;
+    var k = true;
+    _ = &k;
+    const m = if (k) "abc".* else a;
+    if (!same(@TypeOf(m), [3]u8) or m[2] != 'c') r |= 8;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+/// An `if` or `switch` on a comptime-known condition is comptime-known
+/// when the branch it takes is, whatever the other branches read.
+#[test]
+fn an_untaken_branch_does_not_keep_a_branch_from_comptime() {
+    run_zig_both(
+        r#"
+fn Fit(comptime v: comptime_int) type {
+    return if (v < 256) u8 else u16;
+}
+fn width(a: anytype, b: anytype) u16 {
+    const N = switch (@TypeOf(a, b)) {
+        comptime_int => Fit(@max(a, b)),
+        else => |T| T,
+    };
+    if (@typeInfo(N) != .int) @compileError("not an integer");
+    return @bitSizeOf(N);
+}
+fn pick(a: anytype) u16 {
+    const N = if (@TypeOf(a) == comptime_int) Fit(a) else @TypeOf(a);
+    return @bitSizeOf(N);
+}
+pub fn main() u8 {
+    var x: u32 = 5;
+    _ = &x;
+    var r: u8 = 0;
+    if (width(x, 7) != 32 or width(3, 300) != 16 or width(3, 4) != 8) r |= 1;
+    if (pick(x) != 32 or pick(1000) != 16) r |= 2;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+/// `@abs`, and a float math builtin, of a comptime-known operand is
+/// comptime-known at any width; `@abs` gives its operand no result type.
+#[test]
+fn abs_of_a_comptime_known_operand_is_comptime_known() {
+    run_zig_both(
+        r#"
+fn limbs(comptime scalar: comptime_int) usize {
+    const w_value = @abs(scalar);
+    var n: usize = 0;
+    comptime var v = w_value;
+    inline while (v != 0) : (v >>= 64) n += 1;
+    return n;
+}
+fn same(comptime A: type, comptime B: type) bool {
+    return A == B;
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    if (limbs(-(1 << 200)) != 4 or limbs(1 << 64) != 2 or limbs(-5) != 1) r |= 1;
+    const m = @abs(@as(i8, -128));
+    if (!same(@TypeOf(m), u8) or m != 128) r |= 2;
+    const x: u8 = @abs(-5);
+    var y: i16 = -300;
+    _ = &y;
+    if (x != 5 or @abs(y) != 300 or !same(@TypeOf(@abs(y)), u16)) r |= 4;
+    const v = @abs(@Vector(2, i8){ -3, 4 });
+    if (!same(@TypeOf(v), @Vector(2, u8)) or v[0] != 3 or v[1] != 4) r |= 8;
+    if (!same(@TypeOf(@sqrt(4.0)), comptime_float) or @sqrt(4.0) != 2) r |= 16;
+    if (@abs(-(1 << 130)) != 1 << 130) r |= 32;
+    var vi: @Vector(2, i8) = .{ -128, 4 };
+    _ = &vi;
+    const va = @abs(vi);
+    if (!same(@TypeOf(va), @Vector(2, u8)) or va[0] != 128 or va[1] != 4) r |= 64;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+/// A destructuring declaration's element types reach the tuple literals in
+/// the branches of an `if` or `switch` and in `break` operands, as Zig's
+/// `destructure` result location does.
+#[test]
+fn destructuring_element_types_reach_branch_tuples() {
+    run_zig_both(
+        r#"
+const E = enum { a, b, c };
+fn count(k: bool, n: u8) u8 {
+    const fields, const skipped: [3]bool = if (k) b: {
+        break :b .{ @as(u8, 3), @splat(false) };
+    } else b: {
+        var fields: u8 = 3;
+        var skipped: [3]bool = @splat(false);
+        for (&skipped, 0..) |*s, i| {
+            if (i < n) {
+                s.* = true;
+                fields -= 1;
+            }
+        }
+        break :b .{ fields, skipped };
+    };
+    return fields + @as(u8, @intFromBool(skipped[2])) * 10;
+}
+fn pick(e: E) u8 {
+    const x, const y: [2]u8 = switch (e) {
+        .a => .{ @as(u8, 1), @splat(7) },
+        .b => .{ @as(u8, 2), .{ 3, 4 } },
+        .c => if (@intFromEnum(e) > 0) .{ @as(u8, 5), @splat(1) } else .{ @as(u8, 6), @splat(2) },
+    };
+    return x + y[0] + y[1];
+}
+fn label(e: E, m: []const u8) u8 {
+    const len, const tag: E = done: switch (e) {
+        .a => {
+            if (m.len == 0) break :done .{ 0, .a };
+            break :done .{ m.len - 1, @enumFromInt(m[m.len - 1]) };
+        },
+        else => break :done .{ m.len, e },
+    };
+    return @as(u8, @intCast(len)) * 10 + @intFromEnum(tag);
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    if (count(true, 2) != 3 or count(false, 2) != 1 or count(false, 3) != 10) r |= 1;
+    if (pick(.a) != 15 or pick(.b) != 9 or pick(.c) != 7) r |= 2;
+    if (label(.a, &.{ 7, 2 }) != 12 or label(.a, "") != 0 or label(.c, "xyz") != 32) r |= 4;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+/// The overflow and division builtins resolve their operands as peers; an
+/// exact shift's operand has no result type and its amount a `Log2Int`.
+#[test]
+fn arithmetic_builtin_operands_resolve_as_peers() {
+    run_zig_both(
+        r#"
+fn same(comptime A: type, comptime B: type) bool {
+    return A == B;
+}
+fn rotl(x: u64, r: anytype) u64 {
+    const ar: u6 = @intCast(@mod(r, @typeInfo(u64).int.bits));
+    return x << ar | x >> 1 +% ~ar;
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    var x: u8 = 1;
+    _ = &x;
+    // Overflow arithmetic resolves its operands as peers.
+    const s = @addWithOverflow(255, x);
+    if (!same(@TypeOf(s[0]), u8) or s[0] != 0 or s[1] != 1) r |= 1;
+    var w: u16 = 300;
+    _ = &w;
+    const t = @subWithOverflow(x, w);
+    if (!same(@TypeOf(t[0]), u16) or t[0] != 65237 or t[1] != 1) r |= 2;
+    const u = @shlWithOverflow(x, 7);
+    if (!same(@TypeOf(u[0]), u8) or u[0] != 128 or u[1] != 0) r |= 4;
+    // Division builtins resolve their operands as peers.
+    var k: u6 = 1;
+    _ = &k;
+    if (rotl(0x8000_0000_0000_0000, k) != 1) r |= 8;
+    if (!same(@TypeOf(@mod(k, @as(u16, 64))), u16)) r |= 16;
+    const m: u8 = @mod(300, 7);
+    const q: u8 = @divFloor(-600, -3);
+    if (m != 6 or q != 200) r |= 32;
+    if (@divTrunc(1 << 100, 1 << 98) != 4 or !same(@TypeOf(@rem(7, 3)), comptime_int)) r |= 64;
+    // The operand of an exact shift has no result type.
+    const h: u8 = @shrExact(256, 1);
+    if (h != 128 or @shlExact(1 << 70, 2) != 1 << 72) r |= 128;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+/// A pointer to a tuple coerced to a slice at comptime points to the
+/// tuple's elements as an array of the slice's element type.
+#[test]
+fn a_tuple_pointer_coerces_to_a_slice_of_its_elements() {
+    run_zig_both(
+        r#"
+fn sumLen(comptime kvs: anytype) usize {
+    var keys: [kvs.len][]const u8 = undefined;
+    for (kvs, 0..) |kv, i| keys[i] = kv.@"0";
+    var n: usize = 0;
+    for (keys) |k| n += k.len;
+    return n;
+}
+fn keyByte(comptime kv: anytype, i: usize) u8 {
+    const k: []const u8 = kv.@"0";
+    return k[i];
+}
+fn varTupleSlice() usize {
+    var t = .{ 4, 5, 6 };
+    _ = &t;
+    const s: []const u16 = &t;
+    return s.len * 1000 + s[2];
+}
+const kvs = .{
+    .{ &.{ 0x2A, 0x86, 0x48 }, 1 },
+    .{ &.{ 0x2B, 0x65, 0x70, 0x71, 0x72 }, 2 },
+    .{ &.{0x2B}, 3 },
+};
+pub fn main() u8 {
+    var r: u8 = 0;
+    if (comptime sumLen(kvs) != 9) r |= 1;
+    if (comptime keyByte(kvs[0], 1) != 0x86) r |= 2;
+    if (comptime keyByte(kvs[1], 4) != 0x72) r |= 4;
+    if (comptime varTupleSlice() != 3 * 1000 + 6) r |= 8;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+/// A branch a comptime-known condition or operand takes that reads a
+/// run-time element is analyzed at run time, not read at index 0.
+#[test]
+fn a_taken_branch_that_reads_a_run_time_value_is_not_folded() {
+    run_zig_both(
+        r#"
+fn pick(i: usize) u8 {
+    const params = [_]u8{ 5, 7 };
+    var r: u8 = 0;
+    if (if (true) params[i] == 5 else false) r |= 1;
+    if (switch (2) {
+        2 => params[i] == 5,
+        else => false,
+    }) r |= 2;
+    const v = if (true) params[i] else 0;
+    if (v != 7) r |= 4;
+    const w = switch (@as(u8, 1)) {
+        0 => 0,
+        else => params[i],
+    };
+    if (w != 7) r |= 8;
+    return r;
+}
+pub fn main() u8 {
+    var i: usize = 1;
+    _ = &i;
+    return pick(i);
+}
+"#,
+        0,
+    );
+}
+
+/// `and` and `or` decided by a comptime-known right operand are
+/// comptime-known, as Zig's `zirBoolBr` makes them; the left operand runs.
+#[test]
+fn a_deciding_comptime_operand_makes_and_or_comptime_known() {
+    run_zig_both(
+        r#"
+fn pick(init: bool, p: *const u8, q: *u8) u8 {
+    const new = b: {
+        if (init and !@typeInfo(@TypeOf(p)).pointer.attrs.@"const") break :b p;
+        break :b q;
+    };
+    new.* += 1;
+    return new.*;
+}
+fn width(init: bool) u8 {
+    const T = if (init or true) u16 else u8;
+    return @sizeOf(T);
+}
+var calls: u8 = 0;
+fn tick(v: bool) bool {
+    calls += 1;
+    return v;
+}
+fn effects(init: bool) u8 {
+    const c = tick(init) or true;
+    const d = tick(init) and false;
+    return @as(u8, @intFromBool(c)) + @as(u8, @intFromBool(d)) * 2 + calls * 4;
+}
+fn widths(init: bool) u8 {
+    const c = init or true;
+    const T = if (c) u16 else u8;
+    const U = if (true or init) u32 else u8;
+    const V = if (init and false) u16 else u8;
+    return @sizeOf(T) + @sizeOf(U) + @sizeOf(V);
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    var init = true;
+    _ = &init;
+    var a: u8 = 1;
+    var b: u8 = 10;
+    _ = &a;
+    if (pick(init, &a, &b) != 11) r |= 1;
+    if (width(init) != 2) r |= 2;
+    if (effects(init) != 1 + 8) r |= 4;
+    if (widths(init) != 2 + 4 + 1) r |= 8;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+/// A store to a comptime field is checked at comptime: the field's own
+/// value is accepted and changes nothing.
+#[test]
+fn a_store_of_its_value_to_a_comptime_field_is_accepted() {
+    run_zig_both(
+        r#"
+const Vec2 = struct { x: f32, comptime y: f32 = 1.5 };
+const Pair = struct { u8, comptime u8 = 7 };
+fn fill(out: anytype) void {
+    @field(out, "x") = 2.5;
+    @field(out, "y") = 1.5;
+}
+fn fillTuple(out: anytype) void {
+    out.*[0] = 3;
+    @field(out.*, "1") = 7;
+    out[1] = 7;
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    var v: Vec2 = undefined;
+    fill(&v);
+    v.y = 1.5;
+    if (v.x != 2.5 or v.y != 1.5) r |= 1;
+    var p: Pair = undefined;
+    fillTuple(&p);
+    if (p[0] != 3 or p[1] != 7) r |= 2;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+/// A store to a comptime field of another value, or of a run-time one, is
+/// an error.
+#[test]
+fn a_store_of_another_value_to_a_comptime_field_is_an_error() {
+    let errs = compile_errors(
+        r#"
+const Vec2 = struct { x: f32, comptime y: f32 = 1.5 };
+fn other(v: *Vec2, k: f32) void {
+    v.y = k;
+}
+pub fn main() u8 {
+    var w: Vec2 = undefined;
+    w.y = 2.5;
+    var k: f32 = 1.5;
+    _ = &k;
+    other(&w, k);
+    return 0;
+}
+"#,
+    );
+    let msgs: Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+    assert_eq!(
+        msgs,
+        [
+            "value stored in comptime field does not match the default value of the field",
+            "unable to resolve comptime value",
+        ]
+    );
+}
+
+/// A loop with an `else` takes the peer type of its `break` operands and the
+/// `else` value: a literal operand takes the `else` value's type. An inline
+/// loop that ends at a `break` leaves its `else` unanalyzed.
+#[test]
+fn a_literal_break_of_a_loop_with_else_takes_the_else_type() {
+    run_zig_both(
+        r#"
+fn useSize(n: usize) usize {
+    return n * 2;
+}
+fn f(xs: []const usize, lim: usize) usize {
+    var i: usize = 0;
+    var l = lim;
+    const v = while (i < xs.len) {
+        if (xs[i] > l) break 1;
+        l -= xs[i];
+        i += 1;
+    } else blk: {
+        const q = l / 2;
+        break :blk q;
+    };
+    if (@TypeOf(v) != usize) return 1000;
+    return useSize(v);
+}
+fn g(xs: []const usize, k: usize) usize {
+    const v = for (xs) |x| {
+        if (x == k) break 1;
+    } else k * 3;
+    if (@TypeOf(v) != usize) return 1000;
+    return useSize(v);
+}
+fn h(comptime xs: []const u8, k: u8) u8 {
+    const v = inline for (xs) |x| {
+        if (x == k) break 2;
+    } else k;
+    if (@TypeOf(v) != u8) return 200;
+    return v;
+}
+fn hw(k: u8) u8 {
+    comptime var i = 0;
+    const v = inline while (i < 3) : (i += 1) {
+        if (i == k) break 4;
+    } else k;
+    if (@TypeOf(v) != u8) return 200;
+    return v;
+}
+fn ia(k: u8) u8 {
+    comptime var i = 0;
+    const v: u8 = inline while (i < 3) : (i += 1) {
+        if (i == 1) break 4;
+        if (i == k) break 6;
+    } else 9;
+    return v;
+}
+fn ib() i32 {
+    var v: i32 = inline for (.{ 1, 2, 3 }) |x| {
+        if (x == 2) break x * 10;
+    } else 0;
+    _ = &v;
+    return v;
+}
+fn ic() u8 {
+    const v = inline for (.{ 1, 2, 3 }) |x| {
+        if (x == 2) break x * 10;
+    } else 0;
+    return @intCast(v + 1);
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    if (f(&.{ 1, 2 }, 2) != 2) r |= 1;
+    if (f(&.{ 1, 2 }, 9) != 6) r |= 2;
+    if (g(&.{ 1, 2 }, 2) != 2 or g(&.{ 1, 2 }, 5) != 30) r |= 4;
+    if (h(&.{ 1, 2 }, 2) != 2 or h(&.{ 1, 2 }, 9) != 9) r |= 8;
+    if (hw(1) != 4 or hw(7) != 7) r |= 16;
+    if (ia(0) != 6 or ia(2) != 4 or ib() != 20 or ic() != 21) r |= 32;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+/// A run-time `continue` in an unrolled iteration that ends in a jump out of
+/// the loop reaches the next iteration, which is unrolled.
+#[test]
+fn a_run_time_continue_reaches_the_next_unrolled_iteration() {
+    run_zig_both(
+        r#"
+fn f(k: u8) u8 {
+    var n: u8 = 0;
+    inline for (.{ 1, 2, 3 }) |x| {
+        n += 1;
+        if (x == k) continue;
+        return n * 10 + x;
+    }
+    return 99;
+}
+fn g(k: u8) u8 {
+    var n: u8 = 0;
+    comptime var i = 0;
+    inline while (i < 3) : (i += 1) {
+        n += 1;
+        if (i == k) continue;
+        return n * 10 + i;
+    }
+    return 99;
+}
+fn h(k: u8) u8 {
+    var n: u8 = 0;
+    outer: inline for (.{ 1, 2, 3 }) |x| {
+        inline for (.{ 10, 20 }) |y| {
+            n += 1;
+            if (x + y == k) continue :outer;
+        }
+        return n * 10 + x;
+    }
+    return 99;
+}
+fn v(k: u8) u8 {
+    const res = inline for (.{ 1, 2, 3 }) |x| {
+        if (x == k) continue;
+        break @as(u8, x) * 10;
+    } else 0;
+    return res;
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    if (f(5) != 11) r |= 1;
+    if (f(1) != 22) r |= 2;
+    if (g(0) != 21) r |= 4;
+    if (g(9) != 10) r |= 8;
+    if (h(11) != 32 or h(0) != 21) r |= 16;
+    if (v(1) != 20 or v(2) != 10) r |= 32;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+/// An inline loop that a `break` with a comptime number operand ends, its
+/// one merge, has that operand as its comptime-known value.
+#[test]
+fn a_break_that_ends_an_inline_loop_gives_its_comptime_value() {
+    run_zig_both(
+        r#"
+fn take(x: u8) u8 {
+    return x;
+}
+fn a(k: u8) u8 {
+    comptime var i = 0;
+    const v = inline while (i < 4) : (i += 1) {
+        if (i == 2) break i * 3;
+    } else 0;
+    const arr: [v]u8 = @splat(k);
+    return take(v) + arr[v - 1];
+}
+fn b(c: bool) u8 {
+    const v = inline for (.{ 1, 2 }) |x| {
+        if (x == 2) {
+            if (c) break 5;
+            return 1;
+        }
+    } else 0;
+    return take(v);
+}
+fn wa() u8 {
+    comptime var i = 0;
+    const v = inline while (i < 3) : (i += 1) {
+        if (i == 1) break 4;
+    } else 9;
+    return take(v);
+}
+fn wb() u8 {
+    const v = inline for (.{ 1, 2, 3 }) |x| {
+        if (x == 2) break x * 10;
+    } else 0;
+    return take(v);
+}
+fn c(xs: []const u8, k: u8) u8 {
+    const v = for (xs) |x| {
+        if (x == k) break x;
+    } else unreachable;
+    return v;
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    if (a(7) != 13) r |= 1;
+    if (b(true) != 5 or b(false) != 1) r |= 2;
+    if (wa() != 4 or wb() != 20) r |= 4;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+/// A block's or loop's one `break` whose operand is a known number or
+/// `bool` gives a comptime-known value, as Zig yields a comptime-known
+/// sole merge after its block.
+#[test]
+fn a_known_value_that_is_a_blocks_one_merge_is_comptime_known() {
+    run_zig_both(
+        r#"
+fn e(c: bool) u8 {
+    const idx = blk: {
+        if (c) break :blk @as(usize, 1);
+        return 9;
+    };
+    return idx;
+}
+fn d(comptime T: type) u8 {
+    const idx = inline for (.{ u8, u16, T }, 0..) |U, i| {
+        if (U == T) break i;
+    } else @compileError("absent");
+    return idx;
+}
+fn w(c: bool) u8 {
+    var n: u8 = 0;
+    const v = while (true) {
+        n += 1;
+        if (c or n == 3) break 5;
+    };
+    const arr: [v]u8 = @splat(n);
+    return arr[4] * 10 + v;
+}
+fn t(c: bool) u8 {
+    var n: u8 = 1;
+    const ok = blk: {
+        n += 1;
+        if (c) break :blk true;
+        return n;
+    };
+    if (!ok) @compileError("ok is comptime-known true");
+    return n;
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    if (e(true) != 1 or e(false) != 9) r |= 1;
+    if (d(u16) != 1 or d(u32) != 2) r |= 2;
+    if (w(true) != 15 or w(false) != 35) r |= 4;
+    if (t(true) != 2 or t(false) != 2) r |= 8;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+/// `++` of a tuple and an indexable operand is an array of that operand's
+/// element type, a tuple's `comptime` fields included; two tuples give a
+/// tuple.
+#[test]
+fn a_tuple_concatenated_with_an_array_is_an_array() {
+    run_zig_both(
+        r#"
+fn int(comptime T: type, x: T) [@sizeOf(T)]u8 {
+    var b: [@sizeOf(T)]u8 = undefined;
+    var i: usize = 0;
+    while (i < @sizeOf(T)) : (i += 1) b[i] = @truncate(x >> @intCast(8 * (@sizeOf(T) - 1 - i)));
+    return b;
+}
+pub fn main() u8 {
+    var n: u16 = 0x0102;
+    _ = &n;
+    const buf = .{@as(u8, 7)} ++ int(u16, n) ++ [_]u8{ 9, 10 };
+    if (@TypeOf(buf) != [5]u8) return 100;
+    const s = buf[0 .. buf.len - 1];
+    const t = [_]u8{ 1, 2 } ++ .{ 3, 4 };
+    if (@TypeOf(t) != [4]u8) return 101;
+    var x: u8 = 5;
+    _ = &x;
+    const rt = .{ x, 3 };
+    const u = rt ++ [_]u8{4};
+    if (@TypeOf(u) != [3]u8 or u[0] != 5 or u[1] != 3 or u[2] != 4) return 102;
+    const v = rt ++ .{ x, true };
+    if (@typeInfo(@TypeOf(v)) != .@"struct" or v.len != 4 or v[2] != 5 or !v[3]) return 103;
+    var a: [2:0]u8 = .{ 'a', 'b' };
+    _ = &a;
+    const z = a ++ .{x};
+    if (@TypeOf(z) != [3:0]u8 or z[2] != 5 or z[3] != 0) return 104;
+    const m = rt ** 2;
+    if (@typeInfo(@TypeOf(m)) != .@"struct" or m.len != 4 or m[2] != 5 or m[3] != 3) return 105;
+    return s[0] + s[1] + s[2] + s[3] - 19 + t[3] - 4;
+}
+"#,
+        0,
+    );
+}
+
+/// A pointer type whose alignment is its child's is the pointer type
+/// without one, and `@typeInfo` gives it no alignment.
+#[test]
+fn a_pointer_aligned_as_its_child_is_the_unaligned_pointer() {
+    run_zig_both(
+        r#"
+fn Aligned(comptime T: type, comptime a: ?usize) type {
+    return *align(if (a) |x| x else @alignOf(T)) T;
+}
+const S = struct { a: u64, b: u8 };
+pub fn main() u8 {
+    if (*align(1) [3]u8 != *[3]u8) return 1;
+    if (*align(4) u32 != *u32) return 2;
+    if (*align(2) u32 == *u32) return 3;
+    if (Aligned(S, null) != *S or Aligned([3]u8, null) != *[3]u8) return 4;
+    if (Aligned(S, 16) == *S) return 5;
+    if (@typeInfo(*align(1) u8).pointer.attrs.@"align" != null) return 6;
+    if (@typeInfo(*align(2) u8).pointer.attrs.@"align".? != 2) return 7;
+    if ([]align(1) u8 != []u8 or [*]align(8) u64 != [*]u64) return 8;
+    var x: [3]u8 = .{ 1, 2, 3 };
+    const p: Aligned([3]u8, null) = &x;
+    if (@TypeOf(p) != *[3]u8) return 9;
+    return p[2] - 3;
+}
+"#,
+        0,
+    );
+}
+
+/// The address of a `const` local that states an alignment is a pointer
+/// with that alignment, one address however often it is taken, readable
+/// at comptime; Zig's `alloc` keeps the declared alignment.
+#[test]
+fn the_address_of_an_aligned_const_local_has_its_alignment() {
+    run_zig_both(
+        r#"
+fn sum(p: *align(16) const [4]u64) u64 {
+    return p[0] + p[3];
+}
+pub fn main() u8 {
+    const zero: [4]u64 align(16) = @splat(1);
+    if (@TypeOf(&zero) != *align(16) const [4]u64) return 1;
+    if (@intFromPtr(&zero) % 16 != 0) return 2;
+    const k: u32 align(8) = 5;
+    if (@TypeOf(&k) != *align(8) const u32) return 3;
+    const p1 = &zero;
+    const p2 = &zero;
+    if (p1 != p2) return 4;
+    if (comptime (&zero)[2] != 1) return 5;
+    var v: [4]u64 align(16) = @splat(2);
+    _ = &v;
+    return @intCast(sum(&zero) + sum(&v) - 6 + k - 5);
+}
+"#,
+        0,
+    );
+}
+
+/// An `inline for` over a pointer into a `comptime var` captures, by
+/// reference, comptime pointers to its elements, typed from the sequence
+/// pointer, which store into the variable.
+#[test]
+fn an_inline_for_over_a_comptime_var_captures_its_elements() {
+    run_zig_both(
+        r#"
+fn Gen(comptime iv: [2]u64) type {
+    return struct {
+        const sum = iv[0] + iv[1];
+    };
+}
+fn f() u64 {
+    comptime var p = [2]u64{ 1, 2 };
+    inline for (&p) |*x| {
+        if (@TypeOf(x) != *u64) @compileError("capture type");
+        x.* ^= 0xf0;
+    }
+    return Gen(p).sum;
+}
+pub fn main() u8 {
+    return @intCast(f() - 0x1e3);
+}
+"#,
+        0,
+    );
+}
+
+/// A by-reference capture takes a pointer operand, in a run-time and in an
+/// inline loop.
+#[test]
+fn a_pointer_capture_of_a_value_operand_is_an_error() {
+    let errs = compile_errors(
+        r#"
+fn tuple() void {
+    const t = .{ 1, 2 };
+    inline for (t) |*y| {
+        _ = y;
+    }
+}
+pub fn main() u8 {
+    var a = [3]u8{ 1, 2, 3 };
+    for (&a) |*x| {
+        x.* += 1;
+    }
+    tuple();
+    for (a) |*x| {
+        x.* += 1;
+    }
+    return a[0];
+}
+"#,
+    );
+    let msgs: Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+    assert_eq!(
+        msgs,
+        [
+            "pointer capture of non pointer type `[3]u8`",
+            "pointer capture of non pointer type `struct { comptime comptime_int, comptime comptime_int }`",
+        ]
+    );
+}
+
+/// A type-building builtin reads a list given as a pointer to an array into
+/// a longer one, a slice of a comptime variable, to the length its type
+/// gives.
+#[test]
+fn a_reified_type_reads_a_sub_slice_of_a_comptime_variable() {
+    run_zig_both(
+        r#"
+fn E1() type {
+    var names: [3][]const u8 = undefined;
+    var vals: [3]u2 = undefined;
+    var n = 0;
+    for ([_][]const u8{ "a", "b" }) |name| {
+        names[n] = name;
+        vals[n] = n;
+        n += 1;
+    }
+    return @Enum(u2, .exhaustive, names[0..n], vals[0..n]);
+}
+fn T() type {
+    var tys: [3]type = undefined;
+    tys[0] = u8;
+    tys[1] = u16;
+    return @Tuple(tys[0..2]);
+}
+pub fn main() u8 {
+    if (@typeInfo(E1()).@"enum".field_names.len != 2) return 1;
+    if (@intFromEnum(E1().b) != 1) return 2;
+    return @intCast(@sizeOf(T()) - 4);
+}
+"#,
+        0,
+    );
+}
+
+/// A function that returns a comptime-only type has no run-time body: a
+/// reference to it analyzes none, as Zig's `fnHasRuntimeBits` has it, and
+/// only its comptime calls run it.
+#[test]
+fn a_reference_to_a_function_returning_a_type_analyzes_no_run_time_body() {
+    run_zig_both(
+        r#"
+fn E1() type {
+    var vals: [3]u2 = undefined;
+    var n = 0;
+    vals[n] = n;
+    return [vals[0] + 1]u8;
+}
+pub fn main() u8 {
+    _ = E1;
+    return @sizeOf(E1()) - 1;
+}
+"#,
+        0,
+    );
+}
+
+/// A `var` in a run-time block has a run-time type: an inferred or stated
+/// comptime-only type is an error, a `comptime var` is not.
+#[test]
+fn a_run_time_var_of_a_comptime_only_type_is_an_error() {
+    let errs = compile_errors(
+        r#"
+fn typed() void {
+    var T: type = u8;
+    _ = &T;
+}
+pub fn main() u8 {
+    comptime var k = 0;
+    k += 1;
+    typed();
+    var n = 0;
+    n += k;
+    return @intCast(n - 1);
+}
+"#,
+    );
+    let msgs: Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+    assert_eq!(
+        msgs,
+        [
+            "variable of type `comptime_int` must be const or comptime",
+            "variable of type `type` must be const or comptime",
+        ]
+    );
+}
+
+/// The division builtins of comptime-known vectors work lane by lane, each
+/// lane by the scalar rule.
+#[test]
+fn a_comptime_division_builtin_of_vectors_works_lane_by_lane() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    const V = @Vector(4, i32);
+    const a = V{ -3, 5, 7, -8 };
+    const b: V = @splat(2);
+    const f = comptime @divFloor(a, b);
+    const t = comptime @divTrunc(a, b);
+    const m = comptime @mod(a, b);
+    const r = comptime @rem(a, b);
+    const c = comptime @divCeil(a, b);
+    const e = comptime @divExact(V{ 4, -6, 8, 0 }, b);
+    if (f[0] != -2 or f[3] != -4 or t[0] != -1 or m[0] != 1 or r[0] != -1) return 1;
+    if (c[0] != -1 or c[1] != 3 or e[1] != -3) return 2;
+    const fl = comptime @divFloor(@Vector(2, f32){ -3.0, 5.0 }, @as(@Vector(2, f32), @splat(2.0)));
+    if (fl[0] != -2.0 or fl[1] != 2.0) return 3;
+    return 0;
+}
+"#,
+        0,
+    );
+}
+
+/// A unary operator on a comptime-known vector applies the scalar rule to
+/// each lane: `-%` wraps in the lane's type, `~` complements it.
+#[test]
+fn a_comptime_unary_operator_of_a_vector_applies_the_scalar_rule_per_lane() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    const a = comptime ~@Vector(2, i32){ 1, 2 };
+    if (a[1] != -3) return 1;
+    const b = comptime -%@Vector(2, u8){ 1, 2 };
+    if (b[1] != 254) return 2;
+    const w: u16 = b[0];
+    if (w != 255) return 3;
+    const c = comptime -@Vector(2, i8){ 5, -2 };
+    if (c[0] != -5 or c[1] != 2) return 4;
+    const d = comptime !@Vector(2, bool){ true, false };
+    if (d[0] or !d[1]) return 5;
+    const e = comptime ~@Vector(2, u4){ 0, 5 };
+    if (e[0] != 15 or e[1] != 10) return 6;
+    return 0;
+}
+"#,
+        0,
+    );
+}
+
+/// A lane that overflows a comptime negation is an error.
+#[test]
+fn a_comptime_negation_that_overflows_a_vector_lane_is_an_error() {
+    let errs = compile_errors(
+        r#"
+pub fn main() u8 {
+    const v = comptime -@Vector(2, i8){ -128, 2 };
+    return @intCast(v[1] + 2);
+}
+"#,
+    );
+    let msgs: Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+    assert_eq!(msgs, ["overflow of integer type `i8`"]);
+}
+
+/// A comptime pointer cast to a struct that is not laid out yet reads and
+/// writes the struct's fields in the bytes it views.
+#[test]
+fn a_comptime_pointer_cast_to_a_struct_views_its_fields() {
+    run_zig_both(
+        r#"
+const B = extern struct { a: u32, b: u32 };
+pub fn main() u8 {
+    const v = comptime blk: {
+        var bytes: [8]u8 = .{ 1, 0, 0, 0, 2, 0, 0, 0 };
+        const p: *B = @ptrCast(&bytes);
+        p.a = 7;
+        break :blk p.b * 10 + bytes[0];
+    };
+    return @intCast(v - 27);
+}
+"#,
+        0,
+    );
+}
+
+/// A comptime pointer cast of an element pointer to a larger type reads on
+/// into the array that holds the element.
+#[test]
+fn a_comptime_pointer_cast_past_its_element_reads_the_holding_array() {
+    run_zig_both(
+        r#"
+const B = extern struct { raw: [16]u8 };
+pub fn main() u8 {
+    const v = comptime blk: {
+        var bytes: [32]u8 = undefined;
+        for (&bytes, 0..) |*b, i| b.* = @intCast(i);
+        const words: []const u64 = @ptrCast(&bytes);
+        const p: *const B = @ptrCast(&words[2]);
+        break :blk p.raw[1];
+    };
+    return v - 17;
+}
+"#,
+        0,
+    );
+}
+
+/// The amount of a comptime `<<` or `>>` has the result type
+/// `Log2Int(@TypeOf(lhs))`, which a `@splat` takes its type from.
+#[test]
+fn a_comptime_shift_amount_has_the_log2_int_result_type() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    const V = @Vector(2, u64);
+    const v = comptime @as(V, .{ 0x100000005, 7 }) >> @splat(32);
+    const w = comptime @as(V, .{ 1, 3 }) << @splat(4);
+    if (v[0] != 1 or v[1] != 0 or w[1] != 48) return 1;
+    return 0;
+}
+"#,
+        0,
+    );
+}
+
+/// `p + n` and `p - n` of a comptime many-item pointer move it by elements,
+/// within a comptime variable, a global and a string.
+#[test]
+fn comptime_many_pointer_arithmetic_moves_by_elements() {
+    run_zig_both(
+        r#"
+const s = "hello";
+var g = [_]u16{ 10, 20, 30 };
+pub fn main() u8 {
+    const v = comptime blk: {
+        var words = [_]u32{ 1, 2, 3, 4 };
+        const p: [*]u32 = &words;
+        const q = p + 3;
+        (q - 1)[0] = 9;
+        break :blk q[0] + words[2] + @as(u32, @intCast(q - p));
+    };
+    const c = comptime (@as([*]const u8, s) + 1)[0];
+    const gp = comptime @as([*]u16, &g) + 2;
+    if (v != 16 or c != 'e' or gp[0] != 30) return 1;
+    return 0;
+}
+"#,
+        0,
+    );
+}
+
+/// A comptime store to a slice's `ptr` or `len` changes that field of the
+/// slice in place, an undefined slice's included.
+#[test]
+fn a_comptime_store_to_a_slice_field_changes_the_slice() {
+    run_zig_both(
+        r#"
+const L = struct { items: []u8 };
+fn grow(l: *L, m: []u8) void {
+    l.items.ptr = m.ptr;
+    l.items.len += 1;
+}
+pub fn main() u8 {
+    const v = comptime blk: {
+        var a: [4]u8 = .{ 1, 2, 3, 4 };
+        var b: [4]u8 = .{ 5, 6, 7, 8 };
+        var l = L{ .items = a[0..2] };
+        grow(&l, &b);
+        var sl: []u8 = undefined;
+        sl.ptr = &a;
+        sl.len = 4;
+        break :blk l.items[2] + sl[3] + @as(u8, @intCast(l.items.len));
+    };
+    return v - 14;
+}
+"#,
+        0,
+    );
+}
+
+/// `@field(x, name)` names the field place of a comptime variable, or of
+/// the value a pointer to one points to, for a store.
+#[test]
+fn a_comptime_store_through_at_field_writes_the_field() {
+    run_zig_both(
+        r#"
+const P = struct { x: u8 = 0, y: u8 = 0 };
+fn set(p: *P, comptime name: []const u8, v: u8) void {
+    @field(p, name) = v;
+}
+pub fn main() u8 {
+    const r = comptime blk: {
+        var p = P{};
+        @field(p, "x") = 3;
+        set(&p, "y", 4);
+        inline for (.{ "x", "y" }) |n| @field(p, n) += 1;
+        break :blk p.x * 10 + p.y;
+    };
+    return r - 45;
+}
+"#,
+        0,
+    );
+}
+
+/// The float builtins give the same values at every width: an `f16` held
+/// as its bits and an `f80` or `f128` held as an `f64` included.
+#[test]
+fn float_builtins_agree_across_widths() {
+    run_zig_both(
+        r#"
+fn check(comptime T: type) u8 {
+    var a: T = 2.25;
+    _ = &a;
+    const got = [_]T{
+        @sqrt(a),           @floor(a),          @sin(a),
+        @log2(a),           @mulAdd(T, a, 0.5, 0.25),
+        @abs(-a),           @mod(-a, 1.0),      @rem(-a, 1.0),
+        @divFloor(-a, 1.0), @min(a, 0.5),
+    };
+    const want = [_]f32{ 1.5, 2.0, 0.7781, 1.1699, 1.375, 2.25, 0.75, -0.25, -3.0, 0.5 };
+    for (got, want, 0..) |g, w, i| {
+        if (@abs(@as(f32, @floatCast(g)) - w) > 0.002) return @intCast(i + 1);
+    }
+    return 0;
+}
+pub fn main() u8 {
+    const r = [_]u8{ check(f16), check(f32), check(f64), check(f80), check(f128) };
+    for (r, 0..) |x, k| {
+        if (x != 0) return @intCast(k * 16 + x);
+    }
+    return 0;
+}
+"#,
+        0,
+    );
+}
+
+/// The exit status of `src` built in `mode`, run under the VM.
+fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
+    let opts = CompileOptions::default().with_build_mode(mode);
+    let prog = compile_source_with_options(src, &opts).unwrap_or_else(|errs| {
+        panic!("Zig compile failed:\n{}", format_errors(src, &errs));
+    });
+    Vm::new(prog).run().expect("VM execution failed")
+}
+
+/// Debug and ReleaseSafe panic on integer overflow and at `unreachable`;
+/// ReleaseFast, the wrapping operators and `@setRuntimeSafety(false)` do
+/// not check.
+#[test]
+fn safe_modes_panic_on_overflow_and_unreachable() {
+    let aborted = if cfg!(windows) { 3 } else { 134 };
+    let program = |body: &str| {
+        format!(
+            "fn f(x: u8, y: i8, z: u32) u8 {{\n{body}\n}}\npub fn main() u8 {{\n    return f(255, -128, 1 << 31);\n}}\n"
+        )
+    };
+    let panics = [
+        "    return x + 1;",
+        "    return x * 2;",
+        "    var v = x;\n    v -= 255;\n    v -= 1;\n    return v;",
+        "    return @intCast(-y);",
+        "    return @intCast((z * 2) >> 31);",
+        "    if (x == 255) unreachable;\n    return 0;",
+    ];
+    for body in panics {
+        let src = program(body);
+        assert_eq!(vm_status_in(&src, BuildMode::Debug), aborted, "{body}");
+        assert_eq!(
+            vm_status_in(&src, BuildMode::ReleaseSafe),
+            aborted,
+            "{body}"
+        );
+    }
+    let wraps = [
+        ("    return x +% 1;", 0),
+        ("    return x *% 2;", 254),
+        ("    return @bitCast(-%y);", 128),
+        ("    @setRuntimeSafety(false);\n    return x + 1;", 0),
+    ];
+    for (body, want) in wraps {
+        assert_eq!(
+            vm_status_in(&program(body), BuildMode::Debug),
+            want,
+            "{body}"
+        );
+    }
+    let fast = program("    return x + 2;");
+    assert_eq!(vm_status_in(&fast, BuildMode::ReleaseFast), 1);
+    let scoped = program(
+        "    {\n        @setRuntimeSafety(false);\n        _ = x + 1;\n    }\n    return x + 1;",
+    );
+    assert_eq!(vm_status_in(&scoped, BuildMode::Debug), aborted);
+}
+
+/// The overflow checks of the safe modes cover integers of 65 to 128 bits.
+#[test]
+fn safe_modes_check_overflow_of_wide_integers() {
+    let aborted = if cfg!(windows) { 3 } else { 134 };
+    let program = |body: &str| {
+        format!(
+            "fn f(m: u128, s: i128, w: u100) u128 {{\n{body}\n}}\npub fn main() u8 {{\n    return @truncate(f(~@as(u128, 0), -(1 << 126) * 2, 1 << 99));\n}}\n"
+        )
+    };
+    let cases = [
+        ("    return m + 1;", aborted),
+        ("    return m * 2;", aborted),
+        ("    return w + w;", aborted),
+        ("    _ = s - 1;\n    return 5;", aborted),
+        ("    _ = -s;\n    return 5;", aborted),
+        ("    return (m - 1) * 1;", 254),
+        ("    return w *| 2;", 255),
+        ("    return m +% 1;", 0),
+        ("    _ = -%s;\n    return 6;", 6),
+    ];
+    for (body, want) in cases {
+        assert_eq!(
+            vm_status_in(&program(body), BuildMode::Debug),
+            want,
+            "{body}"
+        );
+    }
+}
+
+/// `std.meta.eql` and `std.testing.expectEqual` compare vectors element by
+/// element, as Zig's `meta.eql` reduces `a == b` with `.And`.
+#[test]
+fn std_eql_compares_every_element_of_a_vector() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+pub fn main() u8 {
+    var a: @Vector(3, u32) = .{ 1, 2, 3 };
+    _ = &a;
+    const b: @Vector(3, u32) = .{ 1, 2, 3 };
+    const c: @Vector(3, u32) = .{ 1, 5, 3 };
+    if (!std.meta.eql(a, b)) return 1;
+    if (std.meta.eql(a, c)) return 2;
+    std.testing.expectEqual(b, a) catch return 3;
+    return 0;
+}
+"#,
+        0,
+    );
+}
+
+/// `!v` of a vector of `bool` negates each element and keeps the vector type.
+#[test]
+fn not_of_a_bool_vector_is_a_bool_vector() {
+    run_zig_both(
+        r#"
+const c: @Vector(2, bool) = .{ true, false };
+const d = !c;
+pub fn main() u8 {
+    var x: @Vector(4, bool) = .{ true, false, true, false };
+    _ = &x;
+    const y = !x;
+    if (@TypeOf(y) != @Vector(4, bool) or @TypeOf(d) != @Vector(2, bool)) return 1;
+    const a: [4]bool = y;
+    if (a[0] or !a[1] or a[2] or !a[3]) return 2;
+    if (d[0] or !d[1]) return 3;
+    return 0;
+}
+"#,
+        0,
+    );
+}
+
+/// `p - q` of two pointers is the `usize` count of elements between them, of
+/// the child type or of the array a single pointer points to.
+#[test]
+fn pointer_subtraction_counts_elements_as_usize() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    {
+        const a: *u8 = @ptrFromInt(100);
+        const b: *u8 = @ptrFromInt(50);
+        if (a - b != 50) return 1;
+    }
+    {
+        var ptr: [*]const u8 = "abc";
+        _ = &ptr;
+        if (&ptr[1] - &ptr[0] != 1 or &ptr[2] - &ptr[0] != 2) return 2;
+    }
+    {
+        const a: *[100]u16 = @ptrFromInt(100);
+        const b: *[100]u16 = @ptrFromInt(50);
+        if (comptime a - b != 25) return 3;
+    }
+    var x: struct { a: u32, b: u32 } = undefined;
+    _ = &x;
+    const a = &x.a;
+    const b = &x.b;
+    if (a - a != 0 or b - b != 0 or b - a != 1) return 4;
+    if (@TypeOf(b - a) != usize) return 5;
+    var arr: [8]u64 = undefined;
+    var i: usize = 5;
+    _ = &i;
+    const p: [*]u64 = &arr;
+    if (&p[i] - p != 5) return 6;
+    return 0;
+}
+"#,
+        0,
+    );
+    let errs = compile_errors(
+        r#"
+var w: u16 = 0;
+var v: void = {};
+fn mixed(a: *u8) usize {
+    return a - &w;
+}
+fn empty(a: *void) usize {
+    return a - &v;
+}
+pub fn main() void {
+    var b: u8 = 0;
+    _ = mixed(&b);
+    _ = empty(&v);
+}
+"#,
+    );
+    let msgs: Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+    assert_eq!(
+        msgs,
+        [
+            "incompatible pointer arithmetic operands `*u8` and `*u16`",
+            "pointer subtraction requires element type `void` to have runtime bits"
+        ]
+    );
+}
+
+/// Slicing with comptime-known bounds gives a pointer to an array, at
+/// comptime as at run time, with the place's alignment and qualifiers, and
+/// the sequence's sentinel when the slice ends at its length.
+#[test]
+fn slicing_with_comptime_known_bounds_gives_a_pointer_to_an_array() {
+    run_zig_both(
+        r#"
+var g: [4]u32 align(16) = .{ 1, 2, 3, 4 };
+var z: [3:0]u8 = .{ 1, 2, 3 };
+fn sum(s: []const u32) u32 {
+    var t: u32 = 0;
+    for (s) |x| t += x;
+    return t;
+}
+pub fn main() u8 {
+    const c = [_]u8{ 5, 6, 7 };
+    const v: *volatile [4]u32 = &g;
+    const s: []const u8 = "hello";
+    if (@TypeOf(g[0..2]) != *align(16) [2]u32) return 1;
+    if (@TypeOf(g[1..]) != *align(4) [3]u32) return 2;
+    if (@TypeOf(c[0..]) != *const [3]u8) return 3;
+    if (@TypeOf(v[1..3]) != *volatile [2]u32) return 4;
+    if (@TypeOf(z[0..]) != *[3:0]u8 or @TypeOf(z[1..2]) != *[1]u8) return 5;
+    if (@TypeOf("abc"[1..]) != *const [2:0]u8) return 6;
+    if (@TypeOf(s[1..3]) != *const [2]u8) return 7;
+    const a = g[1..3];
+    const b = c[1..];
+    if (@TypeOf(a) != @TypeOf(g[1..3]) or @TypeOf(b) != @TypeOf(c[1..])) return 8;
+    g[1] = 10;
+    if (a[0] != 10 or sum(a) != 13 or sum(g[1..]) != 17) return 9;
+    const k = comptime c[1..];
+    if (k.len != 2 or k.*[1] != 7 or b[0] != 6) return 10;
+    const w: []const u8 = comptime "hello"[1..4];
+    if (w.len != 3 or w[2] != 'l') return 11;
+    const p = comptime g[2..];
+    if (@intFromPtr(p) != @intFromPtr(&g[2])) return 12;
+    return 0;
+}
+"#,
+        0,
+    );
+    run_zig_both(
+        r#"
+fn fill() [6]u8 {
+    comptime var a: [6]u8 = .{ 1, 2, 3, 4, 5, 6 };
+    const p = a[1..4];
+    if (@TypeOf(p) != *[3]u8) @compileError("type");
+    p[0] = 20;
+    p.*[2] = 40;
+    const q = p[1..];
+    if (@TypeOf(q) != *[2]u8 or q.len != 2) @compileError("q");
+    q[0] = 30;
+    const r: []u8 = a[4..];
+    r[1] = 60;
+    var i: usize = 0;
+    _ = &i;
+    return a;
+}
+pub fn main() u8 {
+    const a = comptime fill();
+    if (a[0] != 1 or a[1] != 20 or a[2] != 30 or a[3] != 40 or a[4] != 5 or a[5] != 60) return 1;
+    const t = comptime blk: {
+        var b = [_]u16{ 7, 8, 9 };
+        const s = b[0..2];
+        break :blk s.*;
+    };
+    if (@TypeOf(t) != [2]u16 or t[1] != 8) return 2;
+    const o = comptime blk: {
+        var a1: [3]usize = .{ 0, 1, 2 };
+        a1[1..3].* = a1[0..2].*;
+        break :blk a1;
+    };
+    if (o[0] != 0 or o[1] != 0 or o[2] != 1) return 3;
+    return 0;
+}
+"#,
+        0,
+    );
+}
+
+/// A `comptime` declaration whose value is known only at run time is an
+/// error; the address of a global is comptime-known.
+#[test]
+fn a_comptime_declaration_of_a_run_time_value_is_an_error() {
+    let errs = compile_errors(
+        r#"
+var h: u32 = 7;
+var g: [4]u32 = .{ 1, 2, 3, 4 };
+fn a() u32 {
+    const y = comptime h;
+    return y;
+}
+fn b() u32 {
+    comptime var z = g[1..3][0];
+    _ = &z;
+    return z;
+}
+fn c() *[2]u32 {
+    const p = comptime g[1..3];
+    return p;
+}
+pub fn main() void {
+    _ = a();
+    _ = b();
+    _ = c();
+}
+"#,
+    );
+    let msgs: Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+    assert_eq!(msgs, ["unable to resolve comptime value"; 2]);
+}
+
+/// A comptime evaluation in a function body sees its `comptime var`s in
+/// place: `&v` is a mutable pointer, and a speculative evaluation does not
+/// repeat a store that the analysis performs.
+#[test]
+fn a_comptime_evaluation_sees_comptime_variables_in_place() {
+    run_zig_both(
+        r#"
+fn id(x: u32) u32 {
+    return x;
+}
+var r: u32 = 0;
+pub fn main() u8 {
+    comptime var buf: [3:0]u8 = @splat(0);
+    if (@TypeOf(&buf) != *[3:0]u8 or @TypeOf(&buf[1]) != *u8) return 1;
+    comptime var n: u32 = 0;
+    const a = id(comptime blk: {
+        n += 1;
+        break :blk n;
+    });
+    const b = r + comptime blk: {
+        n += 10;
+        break :blk n;
+    };
+    if (a != 1 or b != 11 or n != 11) return 2;
+    return 0;
+}
+"#,
+        0,
+    );
+}
+
+/// A pointer to a `comptime var` is comptime-known: a store or a load
+/// through it happens at comptime, and using it at run time is an error.
+#[test]
+fn a_pointer_to_a_comptime_var_is_comptime_known() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    comptime var buf: [3:0]u8 = @splat(0);
+    const p = &buf;
+    p[1] = 'b';
+    comptime {
+        p[2] = 'c';
+    }
+    _ = &buf;
+    if (buf[1] != 'b' or buf[2] != 'c' or p[1] != 'b' or p.*[2] != 'c') return 1;
+    return 0;
+}
+"#,
+        0,
+    );
+    let errs = compile_errors(
+        r#"
+fn set(p: *[3:0]u8) void {
+    p[0] = 'x';
+}
+fn direct() void {
+    comptime var buf: [3:0]u8 = @splat(0);
+    set(&buf);
+}
+fn through_const() void {
+    comptime var buf: [3:0]u8 = @splat(0);
+    const q = &buf;
+    set(q);
+}
+pub fn main() void {
+    direct();
+    through_const();
+}
+"#,
+    );
+    let msgs: Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+    assert_eq!(
+        msgs,
+        ["runtime value contains reference to comptime var"; 2]
+    );
+}
+
+/// The bundled `std.fmt.comptimePrint` gives a pointer to a constant
+/// zero-terminated array, as Zig's does, holding no reference to the
+/// `comptime var` it prints into.
+#[test]
+fn comptime_print_gives_a_pointer_to_a_constant_array() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+pub fn main() u8 {
+    const a = std.fmt.comptimePrint("{}", .{100});
+    if (@TypeOf(a) != *const [3:0]u8) return 1;
+    if (!std.mem.eql(u8, a, "100")) return 2;
+    comptime var m = 0;
+    m += 7;
+    const f = std.fmt.comptimePrint("--{{s: <{}}}  {{s}}", .{m});
+    var buf: [64]u8 = undefined;
+    const out = std.fmt.bufPrint(&buf, f, .{ "ab", "c" }) catch return 3;
+    if (!std.mem.eql(u8, out, "--ab       c")) return 4;
+    return 0;
+}
+"#,
+        0,
+    );
+}
+
+/// `align(N)` on a function places its code at a multiple of N, and `&f`
+/// has the type `*align(N) const fn ...`.
+#[test]
+fn a_function_alignment_places_its_code_and_types_its_address() {
+    let src = r#"
+fn overaligned_fn() align(0x1000) i32 {
+    return 42;
+}
+const S = struct {
+    fn alignExpr() align(@sizeOf(usize) * 2) i32 {
+        return 1234;
+    }
+};
+pub fn main() u8 {
+    if (@TypeOf(&S.alignExpr) != *align(@sizeOf(usize) * 2) const fn () i32) return 1;
+    if (@TypeOf(&overaligned_fn) == *const fn () i32) return 2;
+    const f: *const fn () i32 = &S.alignExpr;
+    if (overaligned_fn() != 42 or f() != 1234) return 3;
+    return 0;
+}
+"#;
+    run_zig_both(src, 0);
+    // TODO(#2555): the VM's code addresses do not carry the alignment.
+    let addr = r#"
+fn overaligned_fn() align(0x1000) i32 {
+    return 42;
+}
+fn other() i32 {
+    return 1;
+}
+pub fn main() u8 {
+    if (other() + overaligned_fn() != 43) return 2;
+    return @intFromBool(@intFromPtr(&overaligned_fn) & (0x1000 - 1) != 0);
+}
+"#;
+    assert_eq!(run_zig_jit(addr), 0);
+}
+
+/// `if (eu) |*v|` binds `v` to a pointer into the error union's payload.
+#[test]
+fn an_error_union_pointer_capture_points_into_the_operand() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var a: anyerror!usize = 3;
+    _ = &a;
+    const p = if (a) |*v| v else |_| return 1;
+    comptime @import("std").debug.assert(@TypeOf(p) == *usize);
+    p.* += 1;
+    if (a) |*v| v.* *= 10 else |_| return 2;
+    return @intCast(a catch 0);
+}
+"#,
+        40,
+    );
+}
+
+/// Under `&`, each branch of an `if`, each prong of a `switch` and each
+/// `break` operand of a labeled block yields a pointer to its own place.
+#[test]
+fn address_of_a_branching_expression_reaches_each_branch_place() {
+    run_zig_both(
+        r#"
+const assert = @import("std").debug.assert;
+fn run(sel: u8) !u8 {
+    var a: anyerror!usize = 0;
+    _ = &a;
+    const ptr = &(if (a) |*v| v.* else |e| switch (e) {
+        else => return e,
+    });
+    comptime assert(@TypeOf(ptr) == *usize);
+    ptr.* += 1;
+    var x: u8 = 10;
+    var y: u8 = 20;
+    const p = &(switch (sel) {
+        0 => x,
+        else => y,
+    });
+    comptime assert(@TypeOf(p) == *u8);
+    p.* += 1;
+    const q = &(blk: {
+        if (sel == 0) break :blk y;
+        break :blk x;
+    });
+    comptime assert(@TypeOf(q) == *u8);
+    q.* += 2;
+    const r = &(if (sel == 0) x else y);
+    r.* += 4;
+    return x + y + @as(u8, @intCast(a catch 0));
+}
+pub fn main() u8 {
+    return run(0) catch 255;
+}
+"#,
+        38,
+    );
+}
+
+#[test]
+fn overlapping_array_assignment_reads_the_source_first() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var a: [3]u8 = .{ 1, 2, 3 };
+    a[1..3].* = a[0..2].*;
+    var b: [3]u8 = .{ 1, 2, 3 };
+    b[0..2].* = b[1..3].*;
+    return a[0] * 100 + a[1] * 10 + a[2] + b[0] + b[1] + b[2];
+}
+"#,
+        120,
+    );
+}
+
+#[test]
+fn tuple_literals_hold_comptime_known_elements_as_comptime_fields() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var runtime: u32 = 42;
+    _ = &runtime;
+    const a, const b, const c, const d = .{ 123, runtime, 456, runtime };
+    var r: u8 = 0;
+    if (@TypeOf(a) == comptime_int and @TypeOf(c) == comptime_int) r += 1;
+    if (@TypeOf(b) == u32) r += 2;
+    if (b == 42 and d == 42) r += 4;
+    if (comptime a == 123) r += 8;
+    const t = .{ 7, runtime };
+    if (t[0] == 7 and t[1] == 42) r += 16;
+    return r;
+}
+"#,
+        31,
+    );
+}
+
+#[test]
+fn values_of_one_possible_value_types_are_comptime_known() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var v: @Vector(4, u0) = @splat(0);
+    var e: enum { only } = .only;
+    _ = .{ &v, &e };
+    comptime if (v[2] != 0 or e != .only) unreachable;
+    return 3;
+}
+"#,
+        3,
+    );
+}
+
+#[test]
+fn comptime_destructures_and_statements_run_at_comptime() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+const assert = std.debug.assert;
+pub fn main() u8 {
+    comptime var x: f32 = undefined;
+    comptime x, const y, var z, const w: u32 = .{ 0.5, 123, 456, 789 };
+    _ = &z;
+    comptime assert(@TypeOf(y) == comptime_int and @TypeOf(z) == comptime_int);
+    comptime assert(@TypeOf(w) == u32 and x == 0.5 and w == 789);
+    comptime var p, var q = .{ 1, 2 };
+    comptime p, q = .{ q, p };
+    comptime assert(p == 2 and q == 1);
+    return 0;
+}
+"#,
+        0,
+    );
+}
+
+#[test]
+fn concatenating_through_a_pointer_yields_a_pointer() {
+    run_zig_both(
+        r#"
+const names: []const []const u8 = &.{ "ab", "c" };
+pub fn main() u8 {
+    const more = names ++ names;
+    const arr = [_]u8{ 1, 2 } ** 2;
+    comptime {
+        if (@TypeOf(more) != *const [4][]const u8) @compileError("type");
+        if (more[2].len != 2 or more[3][0] != 'c') @compileError("value");
+        if (@TypeOf(arr) != [4]u8) @compileError("array");
+        if (@TypeOf("ab" ++ "c") != *const [3:0]u8) @compileError("both sentinels");
+        if (@TypeOf("ab" ++ [_]u8{1}) != *const [3]u8) @compileError("one sentinel");
+        if (@TypeOf([_]u8{1} ++ [_]u8{2}) != [2]u8) @compileError("arrays");
+        if (@TypeOf("ab" ** 2) != *const [4:0]u8) @compileError("repeat");
+    }
+    return @intCast(more.len + arr[3]);
+}
+"#,
+        6,
+    );
+}
+
+#[test]
+fn stores_into_comptime_vars_run_at_comptime() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    const in: [4]type = .{ u8, u16, u32, u64 };
+    comptime var out: [4]type = undefined;
+    @memcpy(&out, &in);
+    comptime var one: [2]type = undefined;
+    one[1] = i8;
+    comptime var s: []const []const u8 = &.{};
+    s = s ++ @as([]const []const u8, &.{"x"});
+    s = s ++ @as([]const []const u8, &.{"y"});
+    if (comptime out[3] != u64 or one[1] != i8 or s.len != 2) @compileError("stores");
+    return 0;
+}
+"#,
+        0,
+    );
+}
+
+#[test]
+fn deferred_comptime_stores_see_their_block() {
+    run_zig_both(
+        r#"
+const v = switch (block: {
+    var x = 0;
+    defer x = 1;
+    break :block x;
+}) {
+    else => |i| i,
+};
+pub fn main() u8 {
+    return v + 4;
+}
+"#,
+        4,
+    );
+}
+
+#[test]
+fn comptime_conditions_that_are_not_known_are_errors() {
+    for src in [
+        "var rt: u8 = 3;\ncomptime { if (rt == 3) @compileError(\"read\"); }\npub fn main() void {}",
+        "const std = @import(\"std\");\nvar rt: u8 = 3;\npub fn main() void { _ = comptime std.debug.assert(rt == 3); }",
+    ] {
+        let errs = compile_errors(src);
+        assert!(
+            errs.iter()
+                .any(|e| e.message == "unable to resolve comptime value"),
+            "{src}: {errs:?}"
+        );
+    }
+}
+
+#[test]
+fn comptime_method_calls_reach_functions_through_constant_declarations() {
+    run_zig_both(
+        r#"
+const m = @This();
+pub fn P(comptime T: type) type {
+    return struct {
+        parse: *const fn (u8) T,
+        pub const twice = m.twice;
+        pub const plus = m.plus;
+    };
+}
+fn id(x: u8) u8 {
+    return x;
+}
+pub const base: P(u8) = .{ .parse = id };
+pub fn twice(comptime parser: anytype) P(u16) {
+    return .{ .parse = struct {
+        fn parse(x: u8) u16 {
+            return @as(u16, parser.parse(x)) * 2;
+        }
+    }.parse };
+}
+pub fn plus(comptime parser: anytype, comptime n: u8) u8 {
+    return parser.parse(n) + 1;
+}
+pub fn main() u8 {
+    const p = comptime base.twice();
+    return @intCast(p.parse(20) + comptime base.plus(1));
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn generic_functions_have_function_types_with_generic_slots() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+fn d(_: anytype) void {}
+fn g(comptime T: type, x: T) T {
+    return x;
+}
+fn h(comptime n: u8, x: anytype) [n]u8 {
+    _ = x;
+    return undefined;
+}
+fn ReturnType(comptime F: type) type {
+    return @typeInfo(F).@"fn".return_type.?;
+}
+pub fn main() u8 {
+    const fd = @typeInfo(@TypeOf(d)).@"fn";
+    const fg = @typeInfo(@TypeOf(g)).@"fn";
+    const fh = @typeInfo(@TypeOf(h)).@"fn";
+    var ok = fd.is_generic and fd.param_types[0] == null and ReturnType(@TypeOf(d)) == void;
+    ok = ok and fg.is_generic and fg.return_type == null and fg.param_types[0].? == type and fg.param_types[1] == null;
+    ok = ok and fh.is_generic and fh.param_types[0].? == u8 and !@typeInfo(@TypeOf(main)).@"fn".is_generic;
+    ok = ok and std.mem.eql(u8, @typeName(@TypeOf(g)), "fn (comptime type, anytype) anytype");
+    ok = ok and std.mem.eql(u8, @typeName(@TypeOf(h)), "fn (comptime u8, anytype) anytype");
+    ok = ok and std.mem.eql(u8, @typeName(fn (u8, ...) callconv(.c) void), "fn (u8, ...) callconv(.c) void");
+    return if (ok) 42 else 1;
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn reading_an_inactive_field_of_a_comptime_known_union_is_diagnosed() {
+    let want = "access of union field `fn` while field `pointer` is active";
+    for src in [
+        "pub fn main() u8 { return if (@typeInfo(*u8).@\"fn\".is_generic) 1 else 2; }",
+        "pub fn main() u8 { return if (comptime @typeInfo(*u8).@\"fn\".is_generic) 1 else 2; }",
+        "const U = union(enum) { pointer: u8, @\"fn\": u8 };\n\
+         pub fn main() u8 { const u: U = .{ .pointer = 3 }; return comptime u.@\"fn\"; }",
+    ] {
+        let errs = compile_errors(src);
+        assert!(
+            errs.iter().any(|e| e.message.contains(want)),
+            "{src}: {errs:?}"
+        );
+    }
+}
+
+#[test]
+fn in_comptime_is_true_only_in_a_comptime_scope() {
+    run_zig_both(
+        r#"
+fn where() u8 {
+    if (@inComptime()) {
+        return 1;
+    } else {
+        return 2;
+    }
+}
+fn guarded() u8 {
+    if (@inComptime()) @compileError("reached at runtime");
+    return 4;
+}
+const at_decl = where();
+pub fn main() u8 {
+    const folded = where();
+    const forced = comptime where();
+    return at_decl * 100 + forced * 10 + folded + guarded();
+}
+"#,
+        116,
+    );
+}
+
+#[test]
+fn decl_literals_resolve_through_try_optionals_and_pointers() {
+    run_zig_both(
+        r#"
+const S = struct {
+    v: u8,
+    var shared: S = .{ .v = 7 };
+    fn start() error{Busy}!S {
+        return .{ .v = 30 };
+    }
+    fn of(n: u8) S {
+        return .{ .v = n };
+    }
+    fn get() *S {
+        return &shared;
+    }
+};
+fn run() !u8 {
+    const a: S = try .start();
+    const b: ?S = .of(4);
+    const c: *S = .get();
+    const d = comptime blk: {
+        const x: S = try .start();
+        break :blk x.v;
+    };
+    return a.v + b.?.v + c.v + d - 29;
+}
+pub fn main() u8 {
+    return run() catch 0;
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn a_condition_decided_by_its_comptime_left_operand_selects_one_branch() {
+    run_zig_both(
+        r#"
+const O = struct { a: u8 };
+fn flags(rt: bool) u8 {
+    var o: O = .{ .a = 1 };
+    if (@hasField(O, "missing") and rt) o.missing = 5;
+    if (!(@hasField(O, "a") or rt)) o.missing = 6;
+    return o.a;
+}
+pub fn main() u8 {
+    var rt = true;
+    _ = &rt;
+    return flags(rt) + 41;
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn a_while_continue_expression_sees_the_payload_capture() {
+    run_zig_both(
+        r#"
+fn next(s: []const u8, from: usize) ?usize {
+    var k = from;
+    while (k < s.len) : (k += 1) {
+        if (s[k] == ',') return k - from;
+    }
+    return null;
+}
+pub fn main() u8 {
+    const s = "ab,cde,f,";
+    var i: usize = 0;
+    var n: u8 = 0;
+    while (next(s, i)) |len| : (i += len + 1) {
+        n = n * 10 + @as(u8, @intCast(len));
+    }
+    var m: u8 = 0;
+    comptime var it: ?u8 = 0;
+    inline while (it) |v| : (it = if (v < 2) v + 1 else null) m += 10;
+    return n - 231 + m + 12;
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn return_address_is_the_callers_at_runtime_and_zero_at_comptime() {
+    run_zig_both(
+        r#"
+noinline fn ra() usize {
+    return @returnAddress();
+}
+pub fn main() u8 {
+    const a = ra();
+    const b = ra();
+    const z = comptime @returnAddress();
+    return if (a != 0 and b != 0 and a != b and z == 0) 42 else 1;
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn analysis_stops_after_a_loop_that_never_completes() {
+    run_zig_both(
+        r#"
+const on = true;
+fn f(x: u8) u8 {
+    if (on or x == 0) {
+        while (true) {
+            if (x > 1) return 40;
+            return 2;
+        }
+    }
+    comptime unreachable;
+}
+fn g(x: u8) u8 {
+    while (true) {
+        if (x > 100) break;
+        return 2;
+    }
+    return 7;
+}
+pub fn main() u8 {
+    var x: u8 = 5;
+    _ = &x;
+    return f(x) + g(x);
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn an_errdefer_is_analyzed_only_on_returns_that_can_be_errors() {
+    run_zig_both(
+        r#"
+fn make(fail: bool) !*const u8 {
+    if (fail) return error.Nope;
+    const p: *const u8 = &@as(u8, 40);
+    errdefer comptime unreachable;
+    return p;
+}
+fn count(fail: bool, n: *u8) !u8 {
+    errdefer n.* += 1;
+    if (fail) return error.Nope;
+    return n.*;
+}
+pub fn main() u8 {
+    var n: u8 = 1;
+    _ = count(true, &n) catch {};
+    const v = count(false, &n) catch 0;
+    const p = make(false) catch return 1;
+    return p.* + v;
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn a_comptime_known_function_value_is_called_directly() {
+    run_zig_both(
+        r#"
+var total: u8 = 0;
+fn defaultLog(comptime level: u8, comptime fmt: []const u8, args: anytype) void {
+    _ = fmt;
+    total += level + @as(u8, args.len);
+}
+fn twice(x: u8) u8 {
+    return x * 2;
+}
+fn inc(x: u8) u8 {
+    return x + 1;
+}
+const Options = struct {
+    level: u8 = 2,
+    logFn: fn (comptime level: u8, comptime fmt: []const u8, args: anytype) void = defaultLog,
+    mapFn: fn (u8) u8 = twice,
+};
+const options: Options = .{};
+const table = [_]fn (u8) u8{ twice, inc };
+pub fn main() u8 {
+    var x: u8 = 3;
+    _ = &x;
+    options.logFn(24, "x", .{});
+    options.logFn(options.level, "y", .{ 1, 2 });
+    total += options.mapFn(x) + table[1](x);
+    return total + (if (options.level == 2) inc else twice)(x);
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn a_switch_on_a_comptime_operand_selects_a_generic_function() {
+    run_zig_both(
+        r#"
+fn addT(comptime T: type, a: T, b: T) error{Overflow}!T {
+    return a + b;
+}
+fn subT(comptime T: type, a: T, b: T) error{Overflow}!T {
+    return a - b;
+}
+fn acc(comptime sign: enum { pos, neg }, x: u8) !u8 {
+    const op = switch (sign) {
+        .pos => addT,
+        .neg => subT,
+    };
+    return try op(u8, x, 2);
+}
+pub fn main() u8 {
+    var x: u8 = 21;
+    _ = &x;
+    return (acc(.pos, x) catch 0) + (acc(.neg, x) catch 0);
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn a_switch_prong_on_a_noreturn_union_field_is_not_analyzed() {
+    run_zig_both(
+        r#"
+const Never = if (false) struct { x: u8 } else noreturn;
+const Mode = union(enum) {
+    plain: u8,
+    fancy: Never,
+    other: Never,
+};
+fn get(m: Mode) u8 {
+    switch (m) {
+        .plain => |v| return v,
+        .fancy => |f| return f.x,
+        inline .other => |o| return o.x,
+    }
+}
+fn get2(m: Mode) u8 {
+    return switch (m) {
+        .plain => |v| v + 2,
+        else => |f| f.x,
+    };
+}
+pub fn main() u8 {
+    var m: Mode = .{ .plain = 20 };
+    _ = &m;
+    return get(m) + get2(m);
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn a_switch_on_a_call_result_captures_the_payload_type() {
+    run_zig_both(
+        r#"
+const Instruction = union(enum) {
+    nop,
+    register: struct {
+        index: u8,
+        rule: union(enum) {
+            restore,
+            offset: i64,
+        },
+    },
+};
+fn make(b: u8) !Instruction {
+    if (b == 0) return error.Bad;
+    return .{ .register = .{ .index = b, .rule = .{ .offset = 2 } } };
+}
+fn step(b: u8) !u8 {
+    switch (try make(b)) {
+        .nop => return 0,
+        .register => |reg| return reg.index + switch (reg.rule) {
+            .restore => 0,
+            .offset => |o| @as(u8, @intCast(o)),
+        },
+    }
+}
+pub fn main() u8 {
+    var b: u8 = 40;
+    _ = &b;
+    return step(b) catch 99;
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn a_labeled_switch_without_continue_selects_one_prong_of_a_comptime_operand() {
+    run_zig_both(
+        r#"
+fn shl(comptime T: type, a: T, shift_amt: anytype) T {
+    const casted: u8 = casted: switch (@typeInfo(T)) {
+        .int => |info| {
+            if (shift_amt < info.bits) break :casted @intCast(shift_amt);
+            return 0;
+        },
+        .vector => |info| {
+            const child_info = @typeInfo(info.child).int;
+            if (shift_amt < child_info.bits) break :casted 1;
+            return 0;
+        },
+        else => @compileError("unsupported type"),
+    };
+    return a << @intCast(casted);
+}
+fn pick(comptime n: u8) u8 {
+    return sw: switch (n) {
+        0 => 1,
+        1 => break :sw 30,
+        else => @compileError("unreachable prong"),
+    };
+}
+pub fn main() u8 {
+    var a: usize = 5;
+    _ = &a;
+    return @as(u8, @intCast(shl(usize, a, @as(usize, 2)))) + pick(1) + pick(0) - 9;
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn a_comptime_expression_that_writes_a_comptime_var_runs_once() {
+    run_zig_both(
+        r#"
+const ArgState = struct {
+    next_arg: usize = 0,
+    fn nextArg(self: *@This(), pos: ?usize) ?usize {
+        return pos orelse blk: {
+            const a = self.next_arg;
+            self.next_arg += 1;
+            break :blk a;
+        };
+    }
+};
+fn pick(comptime n: usize, args: anytype) u8 {
+    comptime var st: ArgState = .{};
+    comptime var next: usize = 0;
+    var sum: u8 = 0;
+    comptime var k = 0;
+    inline while (k < n) : (k += 1) {
+        const idx = comptime st.nextArg(null) orelse @compileError("too few");
+        const same = comptime blk: {
+            const x = next;
+            next += 1;
+            break :blk x;
+        };
+        if (idx != same) return 0;
+        sum = sum * 10 + args[idx];
+    }
+    return sum;
+}
+pub fn main() u8 {
+    var a: u8 = 4;
+    _ = &a;
+    return pick(2, .{ a, @as(u8, 2) });
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn a_tuple_index_is_a_comptime_known_field_number() {
+    for (src, msg) in [
+        (
+            "fn get(args: anytype, i: usize) u8 { return args[i]; }\npub fn main() u8 { var i: usize = 1; _ = &i; return get(.{ @as(u8, 4), @as(u8, 2) }, i); }",
+            "a tuple index must be a comptime-known integer",
+        ),
+        (
+            "pub fn main() u8 { const t = .{ @as(u8, 4), @as(u8, 2) }; return t[2]; }",
+            "index 2 outside tuple of length 2",
+        ),
+        (
+            "const S = struct { a: u8 };\npub fn main() u8 { var s: S = .{ .a = 1 }; _ = &s; return s[0]; }",
+            "` does not support indexing",
+        ),
+    ] {
+        let errs = compile_errors(src);
+        assert!(
+            errs.iter().any(|e| e.message.ends_with(msg)),
+            "{src}: {errs:?}"
+        );
+    }
+}
+
+#[test]
+fn a_comptime_tuple_field_is_known_through_a_runtime_tuple() {
+    run_zig_both(
+        r#"
+fn scale(comptime k: u8, x: u8) u8 {
+    return k * x;
+}
+fn spread(args: anytype) u8 {
+    return scale(args[0], args[1]);
+}
+pub fn main() u8 {
+    var x: u8 = 3;
+    _ = &x;
+    return spread(.{ 14, x });
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn comptime_slice_of_a_global_var_refers_to_the_global() {
+    run_zig_both(
+        r#"
+const S = struct {
+    var array: [2]u8 = .{ 1, 7 };
+    const slice: []u8 = &array;
+    const ptr: *[2]u8 = &array;
+};
+pub fn main() u8 {
+    const same_slice: u8 = @intFromBool(@intFromPtr(S.slice.ptr) == @intFromPtr(&S.array));
+    const same_ptr: u8 = @intFromBool(@intFromPtr(S.ptr) == @intFromPtr(&S.array));
+    S.ptr[1] = 9;
+    S.slice[0] = 4;
+    return same_slice * 20 + same_ptr * 10 + S.array[0] + S.array[1] - 1;
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn memset_through_an_array_pointer_fills_elements_of_the_array() {
+    run_zig_both(
+        r#"
+const S = struct { x: bool };
+pub fn main() u8 {
+    var bytes: [20]u8 = undefined;
+    @memset(&bytes, 'A');
+    var words: [20]u32 = undefined;
+    @memset(&words, 1234);
+    var structs: [5]S = undefined;
+    @memset(&structs, .{ .x = true });
+    var arrays: [5][1]u8 = undefined;
+    @memset(&arrays, .{9});
+    var guard: [3]u8 = .{ 1, 2, 3 };
+    _ = &guard;
+    if (bytes[0] != 'A' or bytes[19] != 'A') return 1;
+    if (words[0] != 1234 or words[19] != 1234) return 2;
+    if (!structs[2].x or !structs[4].x) return 3;
+    if (arrays[0][0] != 9 or arrays[4][0] != 9) return 4;
+    return guard[0] + guard[1] + guard[2] + 36;
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn builtin_call_applies_a_function_to_an_argument_tuple() {
+    run_zig_both(
+        r#"
+var calls: u8 = 0;
+fn add(a: u8, b: u8) u8 {
+    return a + b;
+}
+fn scale(comptime k: u8, x: u8) u8 {
+    return k * x;
+}
+fn makeArgs(x: u8) struct { u8, u8 } {
+    calls += 1;
+    return .{ x, 1 };
+}
+fn spread(f: anytype, args: anytype) u8 {
+    return @call(.auto, f, args);
+}
+pub fn main() u8 {
+    var x: u8 = 3;
+    _ = &x;
+    const a = @call(.auto, add, .{ x, 4 });
+    const b = spread(scale, .{ 2, x });
+    const c = @call(.never_inline, add, makeArgs(x));
+    const d = @call(.compile_time, scale, .{ 3, 5 });
+    return a + b + c + d + calls * 8 + 2;
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn comptime_bitcast_reinterprets_the_bytes_of_the_source() {
+    run_zig_both(
+        r#"
+const P = extern struct { a: u16, b: u16 };
+pub fn main() u8 {
+    const w = comptime @as(u32, @bitCast(P{ .a = 0x1234, .b = 0x5678 }));
+    const arr = comptime @as([4]u8, @bitCast(@as(u32, 0x04030201)));
+    const back = comptime @as(P, @bitCast(@as(u32, 0x00020001)));
+    const v = comptime @as(@Vector(2, u16), @bitCast(@as(u32, 0x00090008)));
+    const f = comptime @as(f32, @bitCast([4]u8{ 0, 0, 0x80, 0x3f }));
+    if (w != 0x56781234) return 1;
+    if (arr[0] != 1 or arr[3] != 4) return 2;
+    if (back.a != 1 or back.b != 2) return 3;
+    if (v[0] != 8 or v[1] != 9) return 4;
+    if (f != 1.0) return 5;
+    return 42;
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn f16_constants_round_to_nearest_even() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var d: f64 = 0.3;
+    _ = &d;
+    const h: f16 = 0.3;
+    const from_d: f16 = @floatCast(d);
+    if (@as(u16, @bitCast(h)) != 0x34cd or h != from_d) return 1;
+    if (@as(u16, @bitCast(@as(f16, 65519.0))) != 0x7bff) return 2;
+    if (@as(u16, @bitCast(@as(f16, 65520.0))) != 0x7c00) return 3;
+    if (@as(u16, @bitCast(@as(f16, 2.98023223876953125e-8))) != 0) return 4;
+    if (@as(u16, @bitCast(@as(f16, 2.99e-8))) != 1) return 5;
+    if (@as(u16, @bitCast(@as(f16, 6.1e-5))) != 0x03ff) return 6;
+    return 42;
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn std_math_float_constants_cover_f16() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+pub fn main() u8 {
+    if (@as(u16, @bitCast(std.math.inf(f16))) != 0x7c00) return 1;
+    if (@as(u16, @bitCast(std.math.floatMax(f16))) != 0x7bff) return 2;
+    if (@as(u16, @bitCast(std.math.floatEps(f16))) != 0x1400) return 3;
+    if (@as(u16, @bitCast(std.math.floatMin(f16))) != 0x0400) return 4;
+    if (@as(u16, @bitCast(std.math.floatTrueMin(f16))) != 0x0001) return 5;
+    if (@as(u32, @bitCast(std.math.floatTrueMin(f32))) != 1) return 6;
+    if (@as(u64, @bitCast(std.math.floatTrueMin(f64))) != 1) return 7;
+    if (!std.math.isNan(std.math.nan(f16))) return 8;
+    return 42;
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn float_min_max_and_reduce_return_the_operand_that_is_not_nan() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+pub fn main() u8 {
+    var nan = std.math.nan(f32);
+    var one: f32 = 1.0;
+    var h: f16 = 2.0;
+    var g: f16 = -1.0;
+    var hn = std.math.nan(f16);
+    var v: @Vector(4, f64) = .{ std.math.nan(f64), 3.0, -1.0, std.math.nan(f64) };
+    _ = .{ &nan, &one, &h, &g, &hn, &v };
+    if (@min(nan, one) != 1.0 or @min(one, nan) != 1.0) return 1;
+    if (@max(one, nan) != 1.0 or @max(nan, one) != 1.0) return 2;
+    if (@min(h, hn) != 2.0 or @max(hn, h) != 2.0) return 3;
+    if (@min(h, g) != -1.0 or @max(h, g) != 2.0) return 4;
+    if (@reduce(.Min, v) != -1.0 or @reduce(.Max, v) != 3.0) return 5;
+    if (comptime @min(std.math.nan(f64), 2.0) != 2.0) return 6;
+    if (comptime @max(2.0, std.math.nan(f64)) != 2.0) return 7;
+    return 42;
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn bit_size_of_an_array_counts_whole_elements_before_the_last() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    if (@bitSizeOf([3]u7) != 23) return 1;
+    if (@bitSizeOf([2:0]u8) != 24) return 2;
+    if (@bitSizeOf([0]u32) != 0) return 3;
+    if (@bitSizeOf([2]u0) != 0) return 4;
+    return 42;
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn bitcast_between_different_bit_sizes_is_an_error() {
+    for src in [
+        "pub fn main() u8 { var x: u16 = 1; _ = &x; const y: u32 = @bitCast(x); return @truncate(y); }",
+        "pub fn main() u8 { const y = comptime @as(u32, @bitCast(@as(u16, 1))); return @truncate(y); }",
+        "pub fn main() u8 { var a: [3]u8 = .{ 1, 2, 3 }; _ = &a; const y: u32 = @bitCast(a); return @truncate(y); }",
+    ] {
+        let errs = compile_errors(src);
+        assert!(
+            errs.iter()
+                .any(|e| e.message.contains("@bitCast size mismatch")),
+            "{errs:?}"
+        );
+    }
+}
+
+#[test]
+fn parameters_of_comptime_only_aggregate_types_are_comptime() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+const U = union(enum) { t: type, n: u32 };
+fn size(u: U) usize {
+    return switch (u) {
+        .t => |t| @sizeOf(t),
+        .n => |n| n,
+    };
+}
+fn second(us: [2]U) usize {
+    return size(us[1]);
+}
+fn payload(e: error{X}!U) usize {
+    return size(e catch return 0);
+}
+fn childIsStruct(t: std.builtin.Type) bool {
+    return t == .pointer and @typeInfo(t.pointer.child) == .@"struct";
+}
+const S = struct { a: u32 };
+pub fn main() u8 {
+    if (size(.{ .t = u64 }) != 8 or size(.{ .n = 5 }) != 5) return 1;
+    if (second(.{ .{ .n = 1 }, .{ .t = u16 } }) != 2) return 2;
+    if (payload(U{ .t = u32 }) != 4) return 3;
+    if (!childIsStruct(@typeInfo(*S)) or childIsStruct(@typeInfo(*u8))) return 4;
+    return 42;
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn comptime_call_arguments_take_the_parameter_type_as_result_type() {
+    run_zig_both(
+        r#"
+const U = union(enum) { t: type, n: u32 };
+fn opt(o: ?U) usize {
+    const u = o orelse return 100;
+    return switch (u) {
+        .t => |t| @sizeOf(t),
+        .n => |n| n,
+    };
+}
+fn eu(e: error{X}!U) usize {
+    const u = e catch return 100;
+    return switch (u) {
+        .t => |t| @sizeOf(t),
+        .n => |n| n,
+    };
+}
+pub fn main() u8 {
+    if (comptime opt(.{ .t = u16 }) != 2) return 1;
+    if (opt(.{ .t = u32 }) != 4 or opt(null) != 100) return 2;
+    if (comptime eu(.{ .n = 7 }) != 7) return 3;
+    return 42;
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn slice_len_and_ptr_reach_through_a_pointer() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var arr = [_]u8{ 1, 2, 3 };
+    var s: []u8 = &arr;
+    const p = &s;
+    const pp = &p;
+    if (p.len != 3) return 1;
+    if (p.ptr[1] != 2) return 2;
+    if (pp.*.len != 3) return 3;
+    return 42;
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn typeof_does_not_run_a_call_on_a_run_time_value() {
+    run_zig_both(
+        r#"
+const It = struct {
+    items: []u32,
+    i: usize = 0,
+    fn next(self: *It) ?*u32 {
+        if (self.i >= self.items.len) return null;
+        self.i += 1;
+        return &self.items[self.i - 1];
+    }
+};
+pub fn main() u8 {
+    var data = [_]u32{ 7, 8 };
+    var it = It{ .items = &data };
+    const info = @typeInfo(@TypeOf(it.next().?.*));
+    if (info != .int or info.int.bits != 32) return 1;
+    if (@sizeOf(@TypeOf(it.next().?.*)) != 4) return 2;
+    if (it.i != 0) return 3;
+    return 42;
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn std_fmt_formats_floats() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+pub fn main() u8 {
+    var x: f32 = 0.1;
+    var y: f64 = -1234.5e10;
+    var w: f64 = 1.5e-7;
+    var h: f16 = 0.3;
+    _ = .{ &x, &y, &w, &h };
+    var buf: [128]u8 = undefined;
+    const s = std.fmt.bufPrint(&buf, "{d} {d} {d} {d} {d:.2} {e} {d} {d}", .{ x, y, w, h, @as(f64, 2.719), y, @as(f64, 100.0), std.math.inf(f64) }) catch return 1;
+    if (!std.mem.eql(u8, s, "0.1 -12345000000000 0.00000015 0.3 2.72 -1.2345e13 100 inf")) return 2;
+    return 42;
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn std_fmt_takes_a_leading_zero_in_the_width_as_the_fill() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+pub fn main() u8 {
+    var buf: [64]u8 = undefined;
+    const s = std.fmt.bufPrint(&buf, "{d:02}:{d:03}|{d:>3}|{d:0<3}", .{ @as(u8, 5), @as(u32, 7), @as(u8, 1), @as(u8, 9) }) catch return 1;
+    if (!std.mem.eql(u8, s, "05:007|  1|900")) return 2;
+    return 42;
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn std_hash_map_iterators_sort_unstable_and_math_cast() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+fn lt(_: void, a: u32, b: u32) bool {
+    return a < b;
+}
+pub fn main() u8 {
+    var m = std.StringHashMap(u32).init(std.heap.page_allocator);
+    defer m.deinit();
+    m.put("x", 1) catch return 1;
+    m.put("y", 2) catch return 1;
+    var sum: u32 = 0;
+    var ki = m.keyIterator();
+    while (ki.next()) |k| sum += k.*[0];
+    var vi = m.valueIterator();
+    while (vi.next()) |v| sum += v.*;
+    if (sum != 'x' + 'y' + 3) return 2;
+    const kv = m.fetchRemove("x") orelse return 3;
+    if (kv.value != 1 or m.count() != 1 or m.fetchRemove("x") != null) return 4;
+    var xs = [_]u32{ 3, 1, 2 };
+    std.mem.sortUnstable(u32, &xs, {}, lt);
+    if (xs[0] != 1 or xs[2] != 3) return 5;
+    if (std.math.cast(u8, @as(u32, 300)) != null) return 6;
+    if (std.math.cast(u8, @as(i32, -1)) != null) return 7;
+    if (std.math.cast(u8, @as(u32, 200)).? != 200) return 8;
+    return 42;
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn std_io_file_reads_through_a_reader_and_send_file_all() {
+    let src = r#"
+const std = @import("std");
+pub fn main() !u8 {
+    var threaded: std.Io.Threaded = .init_single_threaded;
+    const io = threaded.io();
+    const file = std.Io.Dir.cwd().openFile(io, "/nonexistent/badc-test", .{}) catch return 42;
+    defer file.close(io);
+    var rbuf: [16]u8 = undefined;
+    var reader = file.reader(io, &rbuf);
+    var obuf: [64]u8 = undefined;
+    var w = std.Io.Writer.fixed(&obuf);
+    _ = try w.sendFileAll(&reader, .unlimited);
+    return 1;
+}
+"#;
+    if let Err(errs) = compile_source(src) {
+        panic!("Zig compile failed:\n{}", format_errors(src, &errs));
+    }
+}
+
+#[test]
+fn std_fmt_formats_u128_above_the_i128_range() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+pub fn main() u8 {
+    var c: u128 = 0xffffffffffffffffffffffffffffffff;
+    var d: i128 = -170141183460469231731687303715884105728;
+    _ = .{ &c, &d };
+    var buf: [128]u8 = undefined;
+    const s = std.fmt.bufPrint(&buf, "{} {x} {}", .{ c, c >> 64, d }) catch return 1;
+    if (!std.mem.eql(u8, s, "340282366920938463463374607431768211455 ffffffffffffffff -170141183460469231731687303715884105728")) return 2;
+    return 42;
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn a_comptime_int_outside_the_i64_range_takes_i128_at_run_time() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+pub fn main() u8 {
+    const k = -170141183460469231731687303715884105728;
+    const m = 0x7fff_ffff_ffff_ffff_ffff;
+    var buf: [96]u8 = undefined;
+    const s = std.fmt.bufPrint(&buf, "{} {x}", .{ k, m }) catch return 1;
+    if (!std.mem.eql(u8, s, "-170141183460469231731687303715884105728 7fffffffffffffffffff")) return 2;
+    return 42;
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn comptime_integers_beyond_i128_are_exact() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+const wide: u256 = (1 << 255) | 7;
+const low: u8 = @truncate(wide);
+const big = 0b1_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000;
+pub fn main() u8 {
+    const shifted: u8 = (1 << 200) >> 195;
+    const back: u128 = std.math.maxInt(u128) * 3 / 3;
+    const top: u64 = @truncate((1 << 128) >> 64);
+    if (low != 7 or shifted != 32 or top != 0 or !(big > 0)) return 1;
+    if (-(1 << 130) + (1 << 130) - 1 != -1) return 2;
+    if (back != std.math.maxInt(u128) or (1 << 127) != @as(u128, 1) << 127) return 3;
+    if (@as(f64, 1 << 128) != 3.402823669209385e38) return 4;
+    const k = std.math.minInt(i128);
+    var buf: [128]u8 = undefined;
+    const s = std.fmt.bufPrint(&buf, "{} {}", .{ std.math.maxInt(u128), k }) catch return 5;
+    if (!std.mem.eql(u8, s, "340282366920938463463374607431768211455 -170141183460469231731687303715884105728")) return 6;
+    return 42;
+}
+"#,
+        42,
+    );
+    for (src, want) in [
+        (
+            "pub fn main() u8 { const x: u128 = 1 << 128; _ = x; return 0; }",
+            "type `u128` cannot represent integer value `340282366920938463463374607431768211456`",
+        ),
+        (
+            "pub fn main() u8 { const x: u8 = @intCast((1 << 140) >> 132); return x; }",
+            "type `u8` cannot represent integer value `256`",
+        ),
+        (
+            "pub fn main() u8 { const x = (1 << 200) << 70000; _ = x; return 0; }",
+            "shift amount `70000` is too large",
+        ),
+    ] {
+        let errs = compile_errors(src);
+        assert!(
+            errs.iter().any(|e| e.message.contains(want)),
+            "{src}: {errs:?}"
+        );
+    }
+}
+
+#[test]
+fn a_container_constant_that_cannot_be_evaluated_is_reported_at_its_declaration() {
+    let errs = compile_errors(
+        r#"
+const low: u8 = @truncate(@as(f32, 1.0));
+pub fn main() u8 {
+    return low;
+}
+"#,
+    );
+    assert!(
+        errs.iter()
+            .any(|e| e.message.contains("unable to evaluate the value of `low`")),
+        "{errs:?}"
+    );
+    assert!(
+        !errs.iter().any(|e| e.message.contains("undeclared")),
+        "{errs:?}"
+    );
+}
+
+#[test]
+fn comptime_vector_operations_follow_the_scalar_rules_in_each_lane() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    const a: @Vector(3, u32) = .{ 3, 40, 7 };
+    const b: @Vector(3, u32) = .{ 1, 3, 7 };
+    const s = comptime a << @as(@Vector(3, u5), .{ 2, 1, 0 });
+    const q = comptime a / b;
+    const r = comptime a % b;
+    const m = comptime a * @as(@Vector(3, u32), @splat(2));
+    const eq = comptime a == b;
+    if (@TypeOf(eq) != @Vector(3, bool)) return 1;
+    if (comptime @reduce(.And, a == a) != true) return 2;
+    if (comptime @reduce(.Or, a < b) != false) return 3;
+    if (!eq[2] or eq[0]) return 4;
+    return @intCast(s[0] + s[1] + s[2] + q[1] + r[1] + m[2] - 60);
+}
+"#,
+        12 + 80 + 7 + 13 + 1 + 14 - 60,
+    );
+}
+
+#[test]
+fn a_break_from_a_loops_else_branch_leaves_the_loop() {
+    run_zig_both(
+        r#"
+fn find(arr: []const u32, x: u32) bool {
+    return label: for (arr) |y| {
+        if (y == x) break :label false;
+    } else {
+        break :label true;
+    };
+}
+fn count(n: u32) u32 {
+    var i: u32 = 0;
+    return w: while (i < n) : (i += 1) {
+        if (i == 100) break :w 0;
+    } else {
+        break :w i + 1;
+    };
+}
+pub fn main() u8 {
+    const arr: []const u32 = &.{ 1, 3, 10 };
+    if (!find(arr, 5) or find(arr, 3)) return 1;
+    if (comptime !find(&.{ 1, 3, 10 }, 5)) return 2;
+    if (count(4) != 5 or comptime count(4) != 5) return 3;
+    return 42;
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn comptime_break_leaves_a_run_time_block() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var c = true;
+    _ = &c;
+    var reached = false;
+    blk: {
+        if (c) {
+            comptime break :blk;
+        }
+        reached = true;
+    }
+    if (reached) return 1;
+    const v: u8 = b: {
+        if (c) comptime break :b 40 + 2;
+        break :b 0;
+    };
+    return v;
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn std_math_rotates_integers_of_any_width() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+const math = std.math;
+pub fn main() u8 {
+    if (math.Log2Int(u1) != u0 or math.Log2Int(u8) != u3 or math.Log2Int(u9) != u4) return 1;
+    if (math.Log2Int(u128) != u7 or math.Log2Int(u256) != u8) return 2;
+    var x: u128 = 0x40000000000000000000000000000000;
+    _ = &x;
+    if (math.rotl(u128, x, @as(u8, 1)) != 0x80000000000000000000000000000000) return 3;
+    if (math.rotl(u128, x, @as(u8, 2)) != 1) return 4;
+    if (math.rotr(u7, 0b0000011, @as(u8, 1)) != 0b1000001) return 5;
+    if (math.rotl(u8, 0x81, @as(u8, 9)) != 0x03) return 6;
+    return 42;
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn a_field_of_a_tagged_union_type_is_its_tag_value() {
+    run_zig_both(
+        r#"
+const U = union(enum) { One: void, Two: bool, Three: u32 };
+fn pick(u: U) u32 {
+    return switch (u) {
+        U.One => 1,
+        U.Two => |x| if (x) 2 else 0,
+        U.Three => |n| n,
+    };
+}
+pub fn main() u8 {
+    if (pick(.{ .One = {} }) != 1 or pick(.{ .Two = true }) != 2 or pick(.{ .Three = 30 }) != 30) return 1;
+    if (@field(U, "Two") != U.Two or U.Three != .Three) return 2;
+    const t: @typeInfo(U).@"union".tag_type.? = U.Three;
+    if (t != .Three) return 3;
+    return 42;
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn a_containers_backing_and_tag_types_see_its_declarations() {
+    run_zig_both(
+        r#"
+const U = union(Tag) {
+    pub const Tag = enum { a, b };
+    a: u8,
+    b: u16,
+};
+const E = enum(Int) {
+    pub const Int = u8;
+    x,
+    y,
+};
+const P = packed struct(Backing) {
+    pub const Backing = u16;
+    lo: u8,
+    hi: u8,
+};
+pub fn main() u8 {
+    var u = U{ .b = 7 };
+    _ = &u;
+    switch (u) {
+        .a => return 1,
+        .b => |v| if (v != 7) return 2,
+    }
+    if (@sizeOf(E) != 1 or @bitSizeOf(P) != 16 or @typeInfo(P).@"struct".backing_integer.? != u16) return 3;
+    return 42;
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn std_meta_args_tuple_and_mem_order_z() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+fn add(a: u8, b: u16) u32 {
+    return a + b;
+}
+pub fn main() u8 {
+    const Args = std.meta.ArgsTuple(@TypeOf(add));
+    if (@typeInfo(Args).@"struct".field_types[1] != u16) return 1;
+    const args: Args = .{ 30, 12 };
+    const r = @call(.auto, add, args);
+    if (std.mem.orderZ(u8, "abc", "abd") != .lt or std.mem.orderZ(u8, "ab", "ab") != .eq) return 2;
+    if (std.mem.orderZ(u8, "abc", "ab") != .gt) return 3;
+    return @intCast(r);
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn a_copy_of_a_one_possible_value_local_is_comptime_known() {
+    run_zig_both(
+        r#"
+const assert = @import("std").debug.assert;
+pub fn main() u8 {
+    var x: u0 = 0;
+    _ = &x;
+    const y = @as(u8, x);
+    const z = @as(u8, @truncate(x));
+    comptime assert(y == 0 and z == 0);
+    return 42;
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn typeof_analyzes_its_operand_without_evaluating_it() {
+    run_zig_both(
+        r#"
+const assert = @import("std").debug.assert;
+var calls: u8 = 0;
+fn bump() anyerror!i32 {
+    calls += 1;
+    return 5;
+}
+pub fn main() u8 {
+    var c: u8 = 1;
+    _ = &c;
+    const T = @TypeOf(bump() catch undefined);
+    comptime assert(T == i32);
+    const U = @TypeOf(if (c == 0) @as(u16, 1) else undefined);
+    comptime assert(U == u16);
+    const V = @TypeOf(if (c == 0) @as(u8, 1) else @as(u32, 2));
+    comptime assert(V == u32);
+    var o: ?u64 = 3;
+    _ = &o;
+    comptime assert(@TypeOf(if (o) |v| v else 0) == u64);
+    return if (calls == 0) 42 else 1;
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn comparisons_of_types_are_comptime_known_as_arguments() {
+    run_zig_both(
+        r#"
+fn f(b: bool) u8 {
+    return if (b) 1 else 0;
+}
+pub fn main() u8 {
+    const T = struct { u32 };
+    var k: u8 = 38;
+    _ = &k;
+    return k + f(u8 != u16) + f(!(u8 == u16)) + f(T == T) + f(u8 == u16) + f(.a != .b);
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn dereferencing_a_slice_or_a_non_pointer_is_an_error() {
+    for (src, want) in [
+        (
+            "pub fn main() u8 { var n: usize = 2; _ = &n; const s: []const u8 = \"abc\"[0..n]; return s.*; }",
+            "index syntax required for slice type `[]const u8`",
+        ),
+        (
+            "pub fn main() u8 { const p: [*]const u8 = \"abc\"; return p.*; }",
+            "index syntax required for unknown-length pointer type `[*]const u8`",
+        ),
+        (
+            "pub fn main() u8 { var x: u8 = 1; _ = &x; return x.*; }",
+            "cannot dereference non-pointer type `u8`",
+        ),
+    ] {
+        let errs = compile_errors(src);
+        assert!(
+            errs.iter().any(|e| e.message.contains(want)),
+            "{src}: {errs:?}"
+        );
+    }
+}
+
+#[test]
+fn the_length_of_a_runtime_array_is_comptime_known() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var s = "abc";
+    _ = &s;
+    const with_sentinel = s[0 .. s.len + 1].*;
+    comptime if (@TypeOf(with_sentinel) != [4]u8) unreachable;
+    return with_sentinel[3] + 42;
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn runtime_operands_concatenate_by_their_comptime_lengths() {
+    run_zig_both(
+        r#"
+const assert = @import("std").debug.assert;
+fn side(n: *u8) [2]u8 {
+    n.* += 1;
+    return .{ n.*, 9 };
+}
+pub fn main() u8 {
+    var a: [2]u3 = .{ 1, 7 };
+    var b: [3:69]u8 = .{ 200, 225, 255 };
+    _ = .{ &a, &b };
+    const c = a ++ b;
+    comptime assert(@TypeOf(c) == [5:69]u8);
+    if (c[1] != 7 or c[4] != 255 or @as([*]const u8, &c)[5] != 69) return 1;
+    var n: u8 = 0;
+    const d = side(&n) ++ side(&n);
+    if (n != 2 or d[0] != 1 or d[2] != 2) return 2;
+    const p = &a ++ "xy".*;
+    comptime assert(@TypeOf(p) == *const [4:0]u8);
+    if (p[3] != 'y') return 3;
+    var t: struct { u32, []const u8 } = .{ 1, "foo" };
+    _ = &t;
+    const tt = t ++ .{ @as(u8, 5), true };
+    if (tt.len != 4 or tt[0] != 1 or tt[2] != 5 or !tt[3] or tt[1][2] != 'o') return 4;
+    return 42;
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn string_literal_types_keep_their_sentinels() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+const E = enum { first };
+pub fn main() u8 {
+    const tag = @tagName(E.first);
+    const err = @errorName(error.Bad);
+    const s = "something";
+    comptime std.debug.assert(@TypeOf(tag) == *const [5:0]u8 and @TypeOf(err) == *const [3:0]u8);
+    comptime std.debug.assert(@TypeOf(s.ptr) == [*:0]const u8);
+    if (!std.mem.eql(u8, @typeName([*:0]const u8), "[*:0]const u8")) return 1;
+    if (!std.mem.eql(u8, @typeName(*align(4) volatile u8), "*align(4) volatile u8")) return 2;
+    if (!std.mem.eql(u8, @typeName([3:0]u8), "[3:0]u8")) return 3;
+    if (s.ptr[9] != 0 or tag[4] != 't') return 4;
+    return 42;
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn src_names_the_module_and_the_enclosing_function() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+const S = struct {
+    fn inner() std.builtin.SourceLocation {
+        return @src();
+    }
+};
+fn outer() std.builtin.SourceLocation {
+    const loc = @src();
+    return loc;
+}
+pub fn main() u8 {
+    const a = S.inner();
+    const b = outer();
+    comptime std.debug.assert(@TypeOf(a.fn_name) == [:0]const u8);
+    if (!std.mem.eql(u8, a.fn_name, "inner") or !std.mem.eql(u8, b.fn_name, "outer")) return 1;
+    if (!std.mem.eql(u8, a.module, "root") or a.line != 5 or b.line != 9 or a.fn_name[5] != 0) return 2;
+    return 42;
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn the_address_of_a_field_of_a_constant_is_inside_the_constant() {
+    run_zig_both(
+        r#"
+const S = struct { a: u8, b: u8 };
+pub fn main() u8 {
+    const c = S{ .a = 1, .b = 2 };
+    const pb = &c.b;
+    if (pb != &c.b) return 1;
+    if (@intFromPtr(pb) - @intFromPtr(&c) != @offsetOf(S, "b")) return 2;
+    const pc: *const S = @fieldParentPtr("b", pb);
+    if (pc != &c or pb.* != 2) return 3;
+    return 42;
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn field_parent_ptr_of_a_union_field_is_the_union() {
+    run_zig_both(
+        r#"
+const C = union(enum) { a: bool, b: f32, c: struct { u8 }, d: i32 };
+pub fn main() u8 {
+    var c: C = .{ .d = 7 };
+    _ = &c;
+    const pc: *C = @alignCast(@fieldParentPtr("d", &c.d));
+    if (pc != &c) return 1;
+    const k: C = .{ .a = true };
+    const pk: *const C = @alignCast(@fieldParentPtr("a", &k.a));
+    return if (pk == &k) 42 else 2;
+}
+"#,
+        42,
+    );
+    let errs = compile_errors(
+        "const S = struct { a: u8 };\npub fn main() u8 { var s = S{ .a = 1 }; const p: *S = @fieldParentPtr(\"b\", &s.a); return p.a; }",
+    );
+    assert!(
+        errs.iter().any(|e| e.message.contains("has no field `b`")),
+        "{errs:?}"
+    );
+}
+
+#[test]
+fn an_aggregate_with_a_runtime_element_is_built_at_run_time() {
+    run_zig_both(
+        r#"
+const S = struct {
+    var n: u8 = 1;
+    var a: [1]u8 = .{1};
+};
+pub fn main() u8 {
+    S.n = 5;
+    const p = &[1]u8{S.n + 1};
+    @memcpy(&S.a, &[1]u8{S.a[0] + 2});
+    const t = .{ S.n, @as(u8, 30) };
+    return p[0] + S.a[0] + t[0] + t[1] - 2;
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn orelse_takes_its_right_operand_for_null_and_a_null_c_pointer() {
+    run_zig_both(
+        r#"
+var g: u8 = 7;
+fn get(n: bool) [*c]u8 {
+    return if (n) null else &g;
+}
+pub fn main() u8 {
+    const x: i32 = null orelse 1;
+    const y = (null orelse @as(i32, 2)) + 3;
+    var fallback: u8 = 30;
+    _ = &fallback;
+    const a: [*c]u8 = get(true) orelse &fallback;
+    const b: [*c]u8 = get(false) orelse &fallback;
+    return @intCast(x + y + a[0] + b[0] - 1);
+}
+"#,
+        42,
+    );
+    let errs = compile_errors("pub fn main() u8 { var v: u8 = 5; _ = &v; return v orelse 1; }");
+    assert!(
+        errs.iter()
+            .any(|e| e.message.contains("expected optional type, found `u8`")),
+        "{errs:?}"
+    );
+}
+
+#[test]
+fn has_decl_sees_public_declarations_only() {
+    run_zig_both(
+        r#"
+const Bar = struct {
+    nope: i32,
+    const hi = 1;
+    pub var blah = "xxx";
+    pub fn f() void {}
+};
+pub fn main() u8 {
+    if (@hasDecl(Bar, "hi") or @hasDecl(Bar, "nope") or @hasDecl(Bar, "none")) return 1;
+    if (!@hasDecl(Bar, "blah") or !@hasDecl(Bar, "f")) return 2;
+    return 42;
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn signaling_nans_keep_their_bits_in_f16_and_f32() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+const math = std.math;
+const mem = std.mem;
+const qnan_u16: u16 = 0x7E00;
+const snan_u16: u16 = 0x7D00;
+const qnan_u32: u32 = 0x7FC00000;
+const snan_u32: u32 = 0x7FA00000;
+const qnan_u64: u64 = 0x7FF8000000000000;
+const snan_u64: u64 = 0x7FF4000000000000;
+const qnan_f16: f16 = math.nan(f16);
+const snan_f16: f16 = math.snan(f16);
+const qnan_f32: f32 = math.nan(f32);
+const snan_f32: f32 = math.snan(f32);
+const qnan_f64: f64 = math.nan(f64);
+const snan_f64: f64 = math.snan(f64);
+pub fn main() u8 {
+    var r: u8 = 0;
+    if (!mem.eql(u8, mem.asBytes(&snan_u16), mem.asBytes(&snan_f16))) r |= 1;
+    if (!mem.eql(u8, mem.asBytes(&snan_u32), mem.asBytes(&snan_f32))) r |= 2;
+    if (!mem.eql(u8, mem.asBytes(&snan_u64), mem.asBytes(&snan_f64))) r |= 4;
+    if (!mem.eql(u8, mem.asBytes(&qnan_u16), mem.asBytes(&qnan_f16))) r |= 8;
+    if (!mem.eql(u8, mem.asBytes(&qnan_u32), mem.asBytes(&qnan_f32))) r |= 16;
+    if (!mem.eql(u8, mem.asBytes(&qnan_u64), mem.asBytes(&qnan_f64))) r |= 32;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+/// `f80` and `f128` objects hold the x87 extended and the binary128 image,
+/// and their values compute in binary64.
+#[test]
+fn f80_and_f128_compute_in_binary64_over_their_storage_images() {
+    run_zig_opt_verified(
+        r#"
+fn half(x: f128) f128 {
+    return x / 2;
+}
+fn twice(x: f80) f80 {
+    return x * 2;
+}
+const S = struct { x: f80, y: f128 };
+pub fn main() u8 {
+    var a: f128 = 3.0;
+    var c: f80 = 1.5;
+    _ = &a;
+    _ = &c;
+    if (@as(u128, @bitCast(a)) != 0x4000_8000_0000_0000_0000_0000_0000_0000) return 1;
+    if (@as(u80, @bitCast(c)) != 0x3fff_c000_0000_0000_0000) return 2;
+    if (@sizeOf(f80) != 16 or @alignOf(f80) != 16 or @bitSizeOf(f80) != 80) return 3;
+    const h = half(a);
+    const t = twice(c);
+    if (h != 1.5 or t != 3.0) return 4;
+    if (@as(f64, @floatCast(h + t)) != 4.5) return 5;
+    var arr: [3]f128 = .{ 1, 2, 3 };
+    _ = &arr;
+    if (arr[0] + arr[1] + arr[2] != 6) return 6;
+    var st = S{ .x = -2.5, .y = 0.25 };
+    st.x -= 1;
+    if (st.x != -3.5 or st.y * 4 != 1) return 7;
+    if (@as(i64, @intFromFloat(-a)) != -3) return 8;
+    if (@as(f128, @floatFromInt(@as(i32, 7))) != 7) return 9;
+    return 42;
+}
+"#,
+        42,
+    );
+}
+
+/// A widening store and a narrowing load of `f80` and `f128` agree with
+/// `softfp` bit for bit, through the backend's conversion of the target's
+/// `long double` format and through the integer sequences for the other.
+#[test]
+fn f80_and_f128_images_convert_as_softfp_on_every_target() {
+    use crate::c5::softfp;
+    let widen_in: [u64; 17] = [
+        0,
+        1 << 63,
+        1.0f64.to_bits(),
+        1.5f64.to_bits(),
+        (-core::f64::consts::E).to_bits(),
+        f64::MAX.to_bits(),
+        f64::MIN_POSITIVE.to_bits(),
+        1,
+        0x000f_ffff_ffff_ffff,
+        0x8008_0000_0000_0001,
+        f64::INFINITY.to_bits(),
+        f64::NEG_INFINITY.to_bits(),
+        0x7ff8_0000_0000_0000,
+        0x7ff0_0000_0000_0001,
+        0xfff4_0000_0000_dead,
+        1e300f64.to_bits(),
+        1e-310f64.to_bits(),
+    ];
+    let f128_img = |(lo, hi): (u64, u64)| u128::from(hi) << 64 | u128::from(lo);
+    let f80_img = |(frac, se): (u64, u16)| u128::from(se) << 64 | u128::from(frac);
+    let mut narrow_128: Vec<u128> = widen_in
+        .iter()
+        .map(|&b| f128_img(softfp::f64_to_f128(b)))
+        .collect();
+    narrow_128.extend([
+        0x3fff_0000_0000_0000_0800_0000_0000_0000,
+        0x3fff_0000_0000_0000_0800_0000_0000_0001,
+        0x3fff_0000_0000_0000_1800_0000_0000_0000,
+        0x7ffe_ffff_ffff_ffff_ffff_ffff_ffff_ffff,
+        0x43fe_ffff_ffff_ffff_ffff_ffff_ffff_ffff,
+        0x3bf6_8000_0000_0001_8000_0000_0000_0000,
+        0x3bcc_0000_0000_0000_0000_0000_0000_0000,
+        0x3bcc_0000_0000_0000_0000_0000_0000_0001,
+        0x3bcb_ffff_ffff_ffff_ffff_ffff_ffff_ffff,
+        0x0000_0000_0000_0001_0000_0000_0000_0000,
+        0x7fff_0000_0000_0000_0000_0000_0000_0001,
+    ]);
+    let mut narrow_80: Vec<u128> = widen_in
+        .iter()
+        .map(|&b| f80_img(softfp::f64_to_f80(b)))
+        .collect();
+    narrow_80.extend([
+        0x3fff_4000_0000_0000_0000,
+        0x7fff_0000_0000_0000_0000,
+        0xffff_4000_0000_0000_0001,
+        0x0000_0000_0000_0000_0001,
+        0x0000_8000_0000_0000_0000,
+        0x3fff_8000_0000_0000_0400,
+        0x3fff_8000_0000_0000_0401,
+        0x3fff_8000_0000_0000_0c00,
+        0x43fe_ffff_ffff_ffff_ffff,
+        0x3bf6_c000_0000_0000_0801,
+        0xffff_c000_0000_0000_0800,
+    ]);
+    let list = |xs: &mut dyn Iterator<Item = u128>| {
+        xs.map(|x| format!("0x{x:x}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let src = format!(
+        r#"
+const widen_in = [_]u64{{ {} }};
+const widen_128 = [_]u128{{ {} }};
+const widen_80 = [_]u80{{ {} }};
+const narrow_128_in = [_]u128{{ {} }};
+const narrow_128 = [_]u64{{ {} }};
+const narrow_80_in = [_]u80{{ {} }};
+const narrow_80 = [_]u64{{ {} }};
+pub fn main() u8 {{
+    for (widen_in, 0..) |bits, i| {{
+        var x: f64 = @bitCast(bits);
+        _ = &x;
+        const q: f128 = x;
+        if (@as(u128, @bitCast(q)) != widen_128[i]) return @intCast(1 + i);
+        const e: f80 = x;
+        if (@as(u80, @bitCast(e)) != widen_80[i]) return @intCast(64 + i);
+    }}
+    for (narrow_128_in, 0..) |img, i| {{
+        var v = img;
+        _ = &v;
+        const d: f64 = @floatCast(@as(f128, @bitCast(v)));
+        if (@as(u64, @bitCast(d)) != narrow_128[i]) return @intCast(128 + i);
+    }}
+    for (narrow_80_in, 0..) |img, i| {{
+        var v = img;
+        _ = &v;
+        const d: f64 = @floatCast(@as(f80, @bitCast(v)));
+        if (@as(u64, @bitCast(d)) != narrow_80[i]) return @intCast(192 + i);
+    }}
+    return 0;
+}}
+"#,
+        list(&mut widen_in.iter().map(|&b| u128::from(b))),
+        list(&mut widen_in.iter().map(|&b| f128_img(softfp::f64_to_f128(b)))),
+        list(&mut widen_in.iter().map(|&b| f80_img(softfp::f64_to_f80(b)))),
+        list(&mut narrow_128.iter().copied()),
+        list(
+            &mut narrow_128
+                .iter()
+                .map(|&x| u128::from(softfp::f128_to_f64(x as u64, (x >> 64) as u64)))
+        ),
+        list(&mut narrow_80.iter().copied()),
+        list(
+            &mut narrow_80
+                .iter()
+                .map(|&x| u128::from(softfp::f80_to_f64(x as u64, (x >> 64) as u16)))
+        ),
+    );
+    for target in [Target::LinuxX64, Target::LinuxAarch64, Target::MacOSAarch64] {
+        let opts = CompileOptions {
+            target,
+            ..CompileOptions::default()
+        };
+        let prog = compile_source_with_options(&src, &opts)
+            .unwrap_or_else(|errs| panic!("{}", format_errors(&src, &errs)));
+        assert_eq!(Vm::new(prog).run().expect("VM failed"), 0, "{target:?}");
+    }
+    run_zig_opt_verified(&src, 0);
+}
+
+/// `c_longdouble` is a type of its own with the width of the target's C
+/// `long double`.
+#[test]
+fn c_longdouble_is_the_targets_long_double() {
+    for (target, bits, size) in [
+        (Target::LinuxX64, 80, 16),
+        (Target::LinuxAarch64, 128, 16),
+        (Target::MacOSAarch64, 64, 8),
+    ] {
+        let src = format!(
+            r#"
+const std = @import("std");
+pub fn main() u8 {{
+    if (c_longdouble == f64 or c_longdouble == f80 or c_longdouble == f128) return 1;
+    if (@typeInfo(c_longdouble).float.bits != {bits} or @sizeOf(c_longdouble) != {size}) return 2;
+    if (!std.mem.eql(u8, @typeName(c_longdouble), "c_longdouble")) return 3;
+    var x: c_longdouble = 2.5;
+    _ = &x;
+    if (@as(f64, @floatCast(x * 2)) != 5) return 4;
+    return 0;
+}}
+"#
+        );
+        let opts = CompileOptions {
+            target,
+            ..CompileOptions::default()
+        };
+        let prog = compile_source_with_options(&src, &opts)
+            .unwrap_or_else(|errs| panic!("{}", format_errors(&src, &errs)));
+        assert_eq!(Vm::new(prog).run().expect("VM failed"), 0, "{target:?}");
+    }
+}
+
+#[test]
+fn bit_operations_take_the_width_of_their_operand() {
+    run_zig_both(
+        r#"
+fn t(comptime I: type, comptime op: u8, x: I, want: I) u8 {
+    const got = switch (op) {
+        's' => @byteSwap(x),
+        else => @bitReverse(x),
+    };
+    return @intFromBool(got != want);
+}
+fn c(comptime I: type, x: I) [3]u8 {
+    return .{ @popCount(x), @clz(x), @ctz(x) };
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    r += t(u8, 's', 0x12, 0x12);
+    r += t(i8, 's', -50, -50);
+    r += t(u24, 's', 0x123456, 0x563412);
+    r += t(i24, 's', @bitCast(@as(u24, 0xf23456)), 0x5634f2);
+    r += t(u40, 's', 0x123456789a, 0x9a78563412);
+    r += t(u128, 's', 0x123456789abcdef11121314151617181, 0x8171615141312111f1debc9a78563412);
+    r += t(i96, 's', 0x123456789abcdef111213141, 0x41312111f1debc9a78563412);
+    r += t(u5, 'r', 0x12, 0x9);
+    r += t(i24, 'r', @bitCast(@as(u24, 0x12345f)), @bitCast(@as(u24, 0xfa2c48)));
+    r += t(u97, 'r', 0x1123456789abcdef111213141, 0x1051909111ef67ab23cd45891);
+    r += t(u128, 'r', 0x123456789abcdef11121314151617181, 0x818e868a828c84888f7b3d591e6a2c48);
+    const a = c(u128, 0x123456789abcdef11121314151617181);
+    if (a[0] != 54 or a[1] != 3 or a[2] != 0) r += 1;
+    const b = c(i128, -2);
+    if (b[0] != 127 or b[1] != 0 or b[2] != 1) r += 1;
+    const e = c(u65, 0x1_0000_0000_0000_0000);
+    if (e[0] != 1 or e[1] != 0 or e[2] != 64) r += 1;
+    const z = c(u100, 0);
+    if (z[0] != 0 or z[1] != 100 or z[2] != 100) r += 1;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+#[test]
+fn bit_counts_of_a_vector_are_a_vector() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var x: @Vector(4, u32) = .{ 0xffffffff, 1, 0, 0x80000000 };
+    var y: @Vector(4, i16) = .{ -1, 1, 3, 7 };
+    _ = .{ &x, &y };
+    const p: [4]u6 = @popCount(x);
+    const l: [4]u6 = @clz(x);
+    const q: [4]u5 = @popCount(y);
+    var r: u8 = 0;
+    if (p[0] != 32 or p[1] != 1 or p[2] != 0 or p[3] != 1) r |= 1;
+    if (l[0] != 0 or l[1] != 31 or l[2] != 32 or l[3] != 0) r |= 2;
+    if (q[0] != 16 or q[1] != 1 or q[2] != 2 or q[3] != 3) r |= 4;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+#[test]
+fn a_65_to_127_bit_integer_is_extended_from_its_width_when_read() {
+    run_zig_both(
+        r#"
+fn same(a: i96, b: i96) bool {
+    return a == b;
+}
+pub fn main() u8 {
+    var u: u96 = 0x828c84888f7b3d591e6a2c48;
+    _ = &u;
+    const s: i96 = @bitCast(u);
+    var r: u8 = 0;
+    if (!same(s, -0x7d737b777084c2a6e195d3b8)) r |= 1;
+    if (@as(i128, s) != -0x7d737b777084c2a6e195d3b8) r |= 2;
+    if (s >= 0) r |= 4;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+#[test]
+fn a_tuple_built_at_comptime_keeps_its_comptime_field_values() {
+    run_zig_both(
+        r#"
+fn first(t: anytype) i64 {
+    return @field(t, "0");
+}
+fn viaConst(args: anytype) i64 {
+    const v = @field(args, "1");
+    return first(v);
+}
+fn viaIndex(args: anytype) i64 {
+    const v = args[1];
+    return v[0];
+}
+pub fn main() u8 {
+    var b = true;
+    _ = &b;
+    var r: u8 = 0;
+    if (viaConst(.{ b, .{ 5, true } }) != 5) r |= 1;
+    if (viaIndex(.{ b, .{ 6, true } }) != 6) r |= 2;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+#[test]
+fn a_comptime_field_of_a_run_time_tuple_is_comptime_known() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+fn size(args: anytype) usize {
+    const T = @field(args, "0");
+    return @sizeOf(T);
+}
+fn name(buf: []u8, args: anytype) []const u8 {
+    _ = buf;
+    return @typeName(args[0]);
+}
+pub fn main() u8 {
+    var buf: [4]u8 = undefined;
+    var r: u8 = @intCast(size(.{u16}) + size(.{u32}) * 10);
+    if (!std.mem.eql(u8, name(&buf, .{u32}), "u32")) r += 100;
+    return r;
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn std_fmt_formats_every_kind_of_value() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+const E = enum { a, b };
+const U = union(enum) { i: i32, f: bool };
+const P = struct { x: i32, y: ?u8, e: E };
+const F = struct {
+    v: u8,
+    pub fn format(self: F, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        try w.print("F<{d}>", .{self.v});
+    }
+};
+fn check(comptime f: []const u8, args: anytype, want: []const u8) u8 {
+    var buf: [256]u8 = undefined;
+    const s = std.fmt.bufPrint(&buf, f, args) catch return 1;
+    return @intFromBool(!std.mem.eql(u8, s, want));
+}
+pub fn main() u8 {
+    var v: @Vector(3, u8) = .{ 1, 2, 3 };
+    _ = &v;
+    const s: []const u16 = &.{ 7, 8 };
+    const o: ?i32 = null;
+    const eu: anyerror!u8 = error.Bad;
+    var r: u8 = 0;
+    r += check("{any} {any}", .{ v, s }, "{ 1, 2, 3 } { 7, 8 }");
+    r += check("{any} {?} {any}", .{ o, @as(?i32, 4), eu }, "null 4 error.Bad");
+    r += check("{} {t} {d}", .{ E.a, E.b, E.b }, ".a b 1");
+    r += check("{any}", .{P{ .x = -1, .y = 5, .e = .b }}, ".{ .x = -1, .y = 5, .e = .b }");
+    r += check("{any} {f} {any}", .{ U{ .i = 3 }, F{ .v = 9 }, .{ 1, true } }, ".{ .i = 3 } F<9> .{ 1, true }");
+    r += check("{} {d:.2} {e} {}", .{ 1.5, 2.0, 1.5, 1e-7 }, "1.5 2.00 1.5e0 0.0000001");
+    r += check("{d:^5}|{x}|{any:2}", .{ 7, "hi", [2]u8{ 1, 2 } }, "  7  |6869|{  1,  2 }");
+    r += check("{} {} {any}", .{ u8, {}, error.Oops }, "u8 void error.Oops");
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+#[test]
+fn min_and_max_narrow_by_a_comptime_known_vector_operand() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var x: @Vector(2, u16) = .{ 140, 40 };
+    const y: @Vector(2, u64) = .{ 5, 100 };
+    var z: @Vector(2, u32) = .{ 10, 300 };
+    _ = .{ &x, &z };
+    const min = @min(x, y, z);
+    const max = @max(x, y, z);
+    var r: u8 = 0;
+    if (@TypeOf(min) != @Vector(2, u7)) r |= 1;
+    if (@TypeOf(max) != @Vector(2, u32)) r |= 2;
+    if (min[0] != 5 or min[1] != 40 or max[0] != 140 or max[1] != 300) r |= 4;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+#[test]
+fn a_comptime_known_optional_equals_an_equal_payload_value() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    const c: ?u32 = 1;
+    const n: ?u32 = null;
+    const k: u32 = 1;
+    const cc: ??u32 = @as(?u32, 1);
+    var r: u8 = 0;
+    if (!(c == 1)) r |= 1;
+    if (c != 1) r |= 2;
+    if (n == 1) r |= 4;
+    if (!(c == k)) r |= 8;
+    if (!(k == c)) r |= 16;
+    if (c == 2) r |= 32;
+    if (!(cc == 1)) r |= 64;
+    comptime {
+        if (c != 1 or n == 1 or !(cc == c)) @compileError("ct");
+    }
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+#[test]
+fn type_info_reports_only_a_declared_field_alignment() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    const T = struct { comptime u32 = 1, []const u8 };
+    const S = struct { a: u8, b: u8 align(4) };
+    const U = union { a: u8, b: u16 align(8) };
+    const t = @typeInfo(T).@"struct";
+    const s = @typeInfo(S).@"struct";
+    const u = @typeInfo(U).@"union";
+    var r: u8 = 0;
+    if (t.field_attrs[0].@"align" != null or t.field_attrs[1].@"align" != null) r |= 1;
+    if (s.field_attrs[0].@"align" != null or s.field_attrs[1].@"align" != 4) r |= 2;
+    if (u.field_attrs[0].@"align" != null or u.field_attrs[1].@"align" != 8) r |= 4;
+    if (@offsetOf(S, "b") != 4 or @alignOf(U) != 8) r |= 8;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+#[test]
+fn containers_take_the_names_of_what_declares_them() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+const A = struct {};
+const B = struct {
+    const C = enum { a };
+};
+fn F(comptime T: type, comptime n: u32) type {
+    return struct {
+        t: T,
+        const k = n;
+    };
+}
+fn Named() type {
+    return union { a: u8 };
+}
+fn inner() []const u8 {
+    return struct {
+        const name = @typeName(@This());
+    }.name;
+}
+pub fn main() u8 {
+    const L = union { a: u32 };
+    const t = .{ .T = struct {} };
+    const eql = std.mem.eql;
+    const starts = std.mem.startsWith;
+    if (!eql(u8, @typeName(A), "root.A")) return 1;
+    if (!eql(u8, @typeName(B.C), "root.B.C")) return 2;
+    if (!eql(u8, @typeName(F(u8, 3)), "root.F(u8,3)")) return 3;
+    if (!eql(u8, @typeName(F(A, 1)), "root.F(root.A,1)")) return 4;
+    if (!eql(u8, @typeName(Named()), "root.Named()")) return 5;
+    if (!eql(u8, @typeName(L), "root.main.L")) return 6;
+    if (!starts(u8, @typeName(t.T), "root.main__struct_")) return 7;
+    if (!starts(u8, inner(), "root.inner__struct_")) return 8;
+    if (!eql(u8, @typeName(@This()), "root")) return 9;
+    return 0;
+}
+"#,
+        0,
+    );
+}
+
+#[test]
+fn a_function_type_keeps_its_noalias_parameters() {
+    run_zig_both(
+        r#"
+fn g(a: u8, noalias p: []u8) void {
+    p[0] = a;
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    if (@TypeOf(g) != fn (u8, noalias []u8) void) r |= 1;
+    const f: *const fn (u8, noalias []u8) void = &g;
+    var buf = [_]u8{0};
+    f(7, &buf);
+    if (buf[0] != 7) r |= 2;
+    const pa = @typeInfo(@TypeOf(g)).@"fn".param_attrs;
+    if (pa[0].@"noalias" or !pa[1].@"noalias") r |= 4;
+    const R = @Fn(&.{ u8, []u8 }, &.{ .{}, .{ .@"noalias" = true } }, void, .{});
+    if (R != @TypeOf(g)) r |= 8;
+    const std = @import("std");
+    if (!std.mem.eql(u8, @typeName(R), "fn (u8, noalias []u8) void")) r |= 16;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+#[test]
+fn if_and_while_take_the_payload_of_a_c_pointer() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var x: u8 = 5;
+    var p: [*c]u8 = &x;
+    _ = &p;
+    var r: u8 = 0;
+    if (p) |q| { if (q.* != 5) r |= 1; } else r |= 2;
+    var n: [*c]u8 = null;
+    _ = &n;
+    if (n) |_| { r |= 4; }
+    while (p) |q| : (p = null) { q.* += 1; }
+    if (x != 6) r |= 8;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+#[test]
+fn a_payload_capture_needs_an_optional_or_error_union_condition() {
+    let errs = compile_errors(
+        r#"
+var x: u32 = 1;
+fn optional() void {
+    if (x) |v| {
+        _ = v;
+    }
+}
+fn loop() void {
+    while (x) |v| {
+        _ = v;
+    }
+}
+fn error_union() void {
+    if (x) |v| {
+        _ = v;
+    } else |e| {
+        _ = e;
+    }
+}
+pub fn main() void {
+    optional();
+    loop();
+    error_union();
+}
+"#,
+    );
+    let msgs: alloc::vec::Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+    let opt = "expected optional type, found `u32`";
+    let eu = "expected error union type, found `u32`";
+    assert_eq!(msgs, [opt, opt, eu], "{errs:?}");
+}
+
+#[test]
+fn splat_needs_an_array_or_vector_result_type() {
+    let errs = compile_errors(
+        r#"
+fn untyped() void {
+    var v = @splat(1);
+    _ = &v;
+}
+fn scalar() u32 {
+    return @splat(1);
+}
+pub fn main() void {
+    untyped();
+    _ = scalar();
+}
+"#,
+    );
+    let msgs: alloc::vec::Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+    assert_eq!(
+        msgs,
+        [
+            "@splat must have a known result type",
+            "expected array or vector type, found `u32`"
+        ],
+        "{errs:?}"
+    );
+}
+
+#[test]
+fn a_scalar_local_takes_its_declared_alignment() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var a: u8 align(16) = 1;
+    var b: u16 align(32) = 2;
+    var c: u32 align(64) = 3;
+    _ = .{ &a, &b, &c };
+    var r: u8 = 0;
+    if (@intFromPtr(&a) % 16 != 0) r |= 1;
+    if (@intFromPtr(&b) % 32 != 0) r |= 2;
+    if (@intFromPtr(&c) % 64 != 0) r |= 4;
+    a += 1;
+    c += b;
+    if (a + b + c != 2 + 2 + 5) r |= 16;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+#[test]
+fn a_destructuring_target_takes_align() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var a: u8 align(16), var b: u16 align(8), const c: u8 align(64) = .{ 1, 2, 3 };
+    var y: u64 align(128), _ = .{ 5, 6 };
+    _ = .{ &a, &b, &y };
+    var r: u8 = 0;
+    if (@intFromPtr(&a) % 16 != 0 or @intFromPtr(&b) % 8 != 0) r |= 1;
+    if (@intFromPtr(&y) % 128 != 0) r |= 2;
+    if (a + b + c + y != 11) r |= 4;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+#[test]
+fn a_local_takes_no_address_space_or_section() {
+    let errs = compile_errors(
+        r#"
+pub fn main() void {
+    var x: u8 linksection(".a") = 0;
+    var y: u8 addrspace(.generic), var z: u8 = .{ 1, 2 };
+    _ = .{ &x, &y, &z };
+}
+"#,
+    );
+    let msgs: alloc::vec::Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+    assert_eq!(
+        msgs,
+        [
+            "cannot set section of local variable `x`",
+            "cannot set address space of local variable `y`"
+        ],
+        "{errs:?}"
+    );
+}
+
+#[test]
+fn destructured_literal_elements_take_their_targets_types() {
+    run_zig_both(
+        r#"
+const E = enum { a, b };
+pub fn main() u8 {
+    var arr: [3]u8, const e: E, var w: u16 = .{ @splat(7), .b, @intCast(300) };
+    _ = .{ &arr, &w };
+    var r: u8 = 0;
+    if (arr[0] + arr[2] != 14) r |= 1;
+    if (e != .b) r |= 2;
+    if (w != 300) r |= 4;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+#[test]
+fn the_builtin_target_lists_zigs_architectures_and_systems() {
+    run_zig_both(
+        r#"
+const builtin = @import("builtin");
+const std = @import("std");
+pub fn main() u8 {
+    const a = builtin.cpu.arch;
+    var r: u8 = 0;
+    if (a.isAarch64() != (a == .aarch64) or a.isAARCH64() != a.isAarch64()) r |= 1;
+    if (a.isX86() != (a == .x86_64)) r |= 2;
+    if (a.isWasm() or a.isMIPS() or a.isRISCV() or a.isPowerPC64() or a.isSpirV() or a.isArm()) r |= 4;
+    if (a.endian() != .little or std.Target.Cpu.Arch.mips.endian() != .big) r |= 8;
+    if (builtin.os.tag.isDarwin() != (builtin.os.tag == .macos)) r |= 16;
+    if (builtin.os.tag == .haiku or !std.Target.Os.Tag.freebsd.isBSD()) r |= 32;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+#[test]
+fn a_loop_with_else_takes_the_peer_type_of_its_breaks_and_else() {
+    run_zig_both(
+        r#"
+fn find(slice: []const u8, x: u8) ?u8 {
+    if (for (slice) |item| {
+        if (item == x) break item;
+    } else null) |v| return v;
+    return null;
+}
+fn findWhile(slice: []const u8, x: u8) ?u8 {
+    var i: usize = 0;
+    return while (i < slice.len) : (i += 1) {
+        if (slice[i] == x) break slice[i];
+    } else null;
+}
+pub fn main() u8 {
+    const s = [_]u8{ 1, 2, 10 };
+    var r: u8 = 0;
+    if (find(&s, 10) != 10 or find(&s, 3) != null) r |= 1;
+    if (findWhile(&s, 2) != 2 or findWhile(&s, 3) != null) r |= 2;
+    if (comptime find(&s, 3) != null) r |= 4;
+    var i: usize = 0;
+    _ = &i;
+    const t = for (s[i..]) |item| {
+        if (item == 7) break item;
+    } else null;
+    if (@TypeOf(t) != ?u8 or t != null) r |= 8;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+#[test]
+fn a_for_loop_takes_pointers_vectors_and_comptime_lengths() {
+    run_zig_both(
+        r#"
+fn sum(comptime a: u8, b: usize) usize {
+    return a + b;
+}
+pub fn main() u8 {
+    var buf: [10]u8 = undefined;
+    const slice: []const u8 = "blah";
+    const ptr: [*]u8 = buf[0..4];
+    var r: u8 = 0;
+    for (ptr, slice) |*a, b| a.* = b;
+    if (buf[0] != 'b' or buf[3] != 'h') r |= 1;
+    for (ptr, 0..4) |*a, i| a.* = @intCast('A' + i);
+    if (buf[0] != 'A' or buf[3] != 'D') r |= 2;
+    const v: @Vector(3, u8) = .{ 1, 2, 3 };
+    var n: usize = 0;
+    for (v) |x| n += x;
+    if (n != 6) r |= 4;
+    for (slice) |*c| {
+        if (@TypeOf(c) != *const u8) r |= 8;
+    }
+    const empty: []const u8 = &.{};
+    for (empty, 0..empty.len) |_, _| comptime unreachable;
+    var start: usize = 3;
+    _ = &start;
+    n = 0;
+    inline for ("hello"[3..5], start..5) |a, b| n += sum(a, b);
+    if (n != 'l' + 'o' + 7) r |= 16;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+#[test]
+fn a_for_loop_rejects_operands_without_a_matching_length() {
+    let errs = compile_errors(
+        r#"
+const a = [_]u8{ 1, 2, 3 };
+fn int() void {
+    const x: u32 = 5;
+    for (x) |c| _ = c;
+}
+fn many() void {
+    var p: [*]const u8 = "ab";
+    _ = &p;
+    for (p) |c| _ = c;
+}
+fn arrays() void {
+    const b = [_]u8{ 1, 2 };
+    for (a, b) |c, d| _ = c + d;
+}
+fn range() void {
+    inline for (a, 0..2) |c, i| _ = c + i;
+}
+pub fn main() void {
+    int();
+    many();
+    arrays();
+    range();
+}
+"#,
+    );
+    let msgs: alloc::vec::Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+    assert_eq!(
+        msgs,
+        [
+            "type `u32` is not indexable and not a range",
+            "unbounded for loop",
+            "non-matching for loop lengths",
+            "non-matching for loop lengths"
+        ],
+        "{errs:?}"
+    );
+    let notes: alloc::vec::Vec<&str> = errs[2].notes.iter().map(|n| n.message.as_str()).collect();
+    assert_eq!(
+        notes,
+        ["length 3 here", "length 2 here", "called from here"]
+    );
+}
+
+#[test]
+fn an_assignment_needs_a_variable_and_a_coercion_keeps_const() {
+    let errs = compile_errors(
+        r#"
+var g: u8 = 1;
+const k: u8 = 2;
+const s: []const u8 = "abc";
+fn local() void {
+    const x: u8 = 1;
+    x = 2;
+}
+fn global() void {
+    k = 3;
+}
+fn element() void {
+    s[0] = 1;
+}
+fn capture() void {
+    for (s) |*c| c.* = 'z';
+}
+fn coerce(c: *const u8) void {
+    const q: *u8 = c;
+    q.* = 1;
+}
+fn param(n: u8) void {
+    n = 3;
+}
+pub fn main() void {
+    local();
+    global();
+    element();
+    capture();
+    coerce(&g);
+    param(1);
+}
+"#,
+    );
+    let msgs: alloc::vec::Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+    assert_eq!(
+        msgs,
+        [
+            "cannot assign to constant",
+            "cannot assign to constant",
+            "cannot assign to constant",
+            "cannot assign to constant",
+            "expected type `*u8`, found `*const u8`",
+            "cannot assign to constant"
+        ],
+        "{errs:?}"
+    );
+    assert_eq!(errs[4].notes[0].message, "cast discards const qualifier");
+}
+
+#[test]
+fn variables_and_mutable_pointers_take_assignments() {
+    run_zig_both(
+        r#"
+var g: u8 = 1;
+const S = struct { a: u8, b: [2]u8 };
+fn set(p: *S, v: u8) void {
+    p.a = v;
+    p.b[1] = v;
+}
+pub fn main() u8 {
+    var s: S = .{ .a = 0, .b = .{ 0, 0 } };
+    set(&s, 4);
+    var empty: []u8 = &[_]u8{};
+    empty = &.{};
+    var buf = [_]u8{ 1, 2 };
+    const m: []u8 = &buf;
+    m[0] = 7;
+    const c: *const u8 = &g;
+    @constCast(c).* = 9;
+    var a: u8, var b: u8 = .{ 1, 2 };
+    a, b = .{ b, a };
+    return s.a + s.b[1] + @as(u8, @intCast(empty.len)) + buf[0] + g + a - b;
+}
+"#,
+        4 + 4 + 7 + 9 + 1,
+    );
+}
+
+#[test]
+fn a_while_loop_with_a_comptime_false_condition_skips_its_body() {
+    run_zig_both(
+        r#"
+fn f(v: *const u8) u8 {
+    while (@typeInfo(@TypeOf(v)) == .int) : (@compileError("continue")) {
+        @compileError("body");
+    }
+    return while (false) {} else v.*;
+}
+pub fn main() u8 {
+    const x: u8 = 5;
+    return f(&x);
+}
+"#,
+        5,
+    );
+}
+
+#[test]
+fn as_bytes_keeps_the_pointer_attributes() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+const U = struct { a: u32, b: u16 };
+pub fn main() u8 {
+    var x: U = .{ .a = 0, .b = 0 };
+    const c: U = .{ .a = 1, .b = 2 };
+    const s = std.mem.asBytes(&x);
+    var r: u8 = 0;
+    if (@TypeOf(s) != *align(4) [8]u8) r |= 1;
+    if (@TypeOf(std.mem.asBytes(&c)) != *align(4) const [8]u8) r |= 2;
+    const b: []u8 = s;
+    b[0] = 7;
+    if (x.a != 7) r |= 4;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+#[test]
+fn const_and_volatile_casts_drop_their_qualifier() {
+    run_zig_both(
+        r#"
+var g: u8 = 1;
+pub fn main() u8 {
+    const c: *const u8 = &g;
+    const v: ?*volatile u8 = &g;
+    var r: u8 = 0;
+    if (@TypeOf(@constCast(c)) != *u8) r |= 1;
+    if (@TypeOf(@volatileCast(v)) != ?*u8) r |= 2;
+    @constCast(c).* = 9;
+    if (g != 9) r |= 4;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+#[test]
+fn a_many_item_pointer_and_an_array_pointer_have_a_peer_type() {
+    run_zig_both(
+        r#"
+const E = error{Foo};
+pub fn main() u8 {
+    var a: E = error.Foo;
+    var b: *const [5:0]u8 = "hello";
+    var c: ?[*:0]u8 = null;
+    var x: u8 = 2;
+    _ = .{ &a, &b, &c, &x };
+    var r: u8 = 0;
+    if (@TypeOf(a, b, c) != E!?[*:0]const u8) r |= 1;
+    if (@TypeOf(c.?, b) != [*:0]const u8) r |= 2;
+    const s = switch (x) {
+        0 => a,
+        1 => c,
+        else => b,
+    } catch unreachable;
+    if (s.?[4] != 'o') r |= 4;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+#[test]
+fn a_comptime_var_takes_a_store_through_its_payload() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    comptime var m: ?u8 = null;
+    inline for ("ab") |_| {
+        m = 0;
+        m.? += 5;
+    }
+    return comptime m.?;
+}
+"#,
+        5,
+    );
+}
+
+#[test]
+fn try_and_catch_need_an_error_union() {
+    let errs = compile_errors(
+        r#"
+var o: ?u8 = 1;
+fn c() u8 {
+    return o catch 2;
+}
+fn t() !u8 {
+    return try o;
+}
+fn f() !u8 {
+    return c() + try t();
+}
+pub fn main() u8 {
+    return f() catch 0;
+}
+"#,
+    );
+    let msgs: alloc::vec::Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+    assert_eq!(
+        msgs,
+        [
+            "expected error union type, found `?u8`",
+            "expected error union type, found `?u8`"
+        ],
+        "{errs:?}"
+    );
+}
+
+#[test]
+fn the_address_of_a_place_takes_its_constness_and_alignment() {
+    run_zig_both(
+        r#"
+const E = extern struct { a: u32, b: u16, c: u16 };
+const S = struct { a: u32, b: u8 align(8) };
+var g: u32 align(16) = 0;
+var ge: E align(16) = .{ .a = 0, .b = 0, .c = 0 };
+fn id(p: anytype) @TypeOf(p) {
+    return p;
+}
+pub fn main() u8 {
+    var x: u8 = 0;
+    const p: @TypeOf(&x) = &x;
+    p.* = 3;
+    const c: u8 = 1;
+    var arr: [4]u32 align(16) = .{ 0, 0, 0, 0 };
+    var s: S align(16) = .{ .a = 0, .b = 0 };
+    _ = &s;
+    var r: u8 = 0;
+    if (@TypeOf(&c) != *const u8) r |= 1;
+    if (@TypeOf(id(&x)) != *u8) r |= 2;
+    if (@TypeOf(&g) != *align(16) u32) r |= 4;
+    if (@TypeOf(&ge.b) != *align(4) u16 or @TypeOf(&ge.c) != *align(2) u16) r |= 8;
+    if (@TypeOf(&arr[0]) != *align(16) u32 or @TypeOf(&arr[1]) != *align(4) u32) r |= 16;
+    if (@TypeOf(&s.a) != *u32 or @TypeOf(&s.b) != *align(8) u8) r |= 32;
+    arr[1] = r;
+    return x + @as(u8, @intCast(arr[1])) + c;
+}
+"#,
+        4,
+    );
+}
+
+#[test]
+fn a_slice_keeps_the_alignment_and_qualifiers_of_what_it_slices() {
+    run_zig_both(
+        r#"
+var g: [4]u32 align(16) = .{ 1, 2, 3, 4 };
+pub fn main() u8 {
+    var smaller align(2) = [_]u32{ 1, 2, 3, 4 };
+    var zero: usize = 0;
+    _ = &zero;
+    const c = [_]u8{ 5, 6 };
+    const v: *volatile [4]u32 = &g;
+    var r: u8 = 0;
+    const g02 = g[0..2];
+    const g1 = g[1..];
+    const c0 = c[0..];
+    const v13 = v[1..3];
+    if (@TypeOf(g02) != *align(16) [2]u32) r |= 1;
+    if (@TypeOf(g1) != *align(4) [3]u32) r |= 2;
+    if (@TypeOf(smaller[zero..]) != []align(2) u32) r |= 4;
+    if (@TypeOf(smaller[zero..].ptr) != [*]align(2) u32) r |= 8;
+    if (@TypeOf(c0) != *const [2]u8) r |= 16;
+    if (@TypeOf(v13) != *volatile [2]u32 or @TypeOf(v[zero..]) != []volatile u32) r |= 32;
+    const s = smaller[zero..];
+    return r + @as(u8, @intCast(s[3])) + c[1];
+}
+"#,
+        10,
+    );
+}
+
+#[test]
+fn pointer_casts_of_slices_keep_both_words() {
+    run_zig_both(
+        r#"
+fn f(slice: []align(1) u32) usize {
+    const s: []align(4) u32 = @alignCast(slice);
+    return s.len * 10 + s[1];
+}
+pub fn main() u8 {
+    var array align(4) = [_]u32{ 1, 7 };
+    var bytes = [_]u8{ 1, 0, 2, 0, 3, 0 };
+    const b: []u8 = &bytes;
+    const h: []align(1) u16 = @ptrCast(b);
+    const c: []const u32 = &array;
+    const m: []u32 = @constCast(c);
+    m[0] = 4;
+    const o: ?[]align(1) u32 = &array;
+    const oa: ?[]align(4) u32 = @alignCast(o);
+    return @intCast(f(&array) + h.len * 10 + h[2] + oa.?[0]);
+}
+"#,
+        27 + 30 + 3 + 4,
+    );
+}
+
+#[test]
+fn zero_size_fields_and_locals_take_their_alignment() {
+    run_zig_both(
+        r#"
+const S = extern struct { x: u8, a: [0]u16 = .{}, y: u8 };
+const T = struct { arr: [0]usize = .{} };
+pub fn main() u8 {
+    var v32: void align(32) = {};
+    var t32: T align(32) = .{};
+    _ = &v32;
+    _ = &t32;
+    var r: u8 = 0;
+    if (@alignOf(S) != 2 or @sizeOf(S) != 4) r |= 1;
+    if (@offsetOf(S, "a") != 2 or @offsetOf(S, "y") != 2) r |= 2;
+    if (@alignOf(T) != @alignOf(usize)) r |= 4;
+    if (@intFromPtr(&v32) % 32 != 0 or @intFromPtr(&t32.arr) % 32 != 0) r |= 8;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+/// The C99 printf family is badc's libc's on Windows, as for C: msvcrt.dll
+/// exports no `snprintf`, so a Windows program takes it from the link, and
+/// the other targets import it from their C library.
+#[test]
+fn snprintf_is_a_c_library_import_except_on_windows() {
+    let src = r#"
+extern "c" fn snprintf(buf: [*]u8, size: usize, fmt: [*:0]const u8, ...) c_int;
+pub fn main() u8 {
+    var buf: [8]u8 = undefined;
+    return @intCast(snprintf(&buf, buf.len, "%d", @as(c_int, 7)));
+}
+"#;
+    for target in [
+        Target::LinuxX64,
+        Target::LinuxAarch64,
+        Target::MacOSAarch64,
+        Target::WindowsX64,
+        Target::WindowsAarch64,
+    ] {
+        let opts = CompileOptions::default().with_target(target);
+        let prog = compile_source_with_options(src, &opts).expect("compile failed");
+        let imported =
+            (prog.dylibs.iter()).any(|d| d.bindings.iter().any(|b| b.local_name == "snprintf"));
+        assert_eq!(imported, !target.is_windows(), "{target:?}");
+    }
+}
+
+/// A variadic argument passes as Zig's `coerceVarArgParam` takes it: a
+/// float narrower than `f64` as `f64`, an integer as `c_int` or `c_uint`
+/// when one holds it; a literal needs a fixed-size type.
+#[test]
+fn variadic_arguments_widen_to_double_and_c_int() {
+    run_zig_both(
+        r#"
+extern "c" fn snprintf(buf: [*]u8, size: usize, fmt: [*:0]const u8, ...) c_int;
+extern "c" fn strcmp(a: [*:0]const u8, b: [*:0]const u8) c_int;
+pub fn main() u8 {
+    var buf: [64]u8 = undefined;
+    var h: f16 = 0.5;
+    var f: f32 = 1.5;
+    var b: u8 = 200;
+    var s: i16 = -3;
+    var w: u64 = 1 << 40;
+    _ = .{ &h, &f, &b, &s, &w };
+    const n = snprintf(&buf, buf.len, "%.1f %.1f %u %d %llu", h, f, b, s, w);
+    if (n != 28) return 1;
+    if (strcmp(@ptrCast(&buf), "0.5 1.5 200 -3 1099511627776") != 0) return 2;
+    return 42;
+}
+"#,
+        42,
+    );
+    // Under SysV and AAPCS64 a variadic double travels in a vector register,
+    // which the host's own convention may not show.
+    let src = r#"
+extern "c" fn snprintf(buf: [*]u8, size: usize, fmt: [*:0]const u8, ...) c_int;
+pub fn main() u8 {
+    var buf: [64]u8 = undefined;
+    var f: f32 = 1.5;
+    var b: u8 = 200;
+    _ = .{ &f, &b };
+    return @intCast(snprintf(&buf, buf.len, "%.1f %u %f", f, b, @as(f64, 2.5)));
+}
+"#;
+    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+        let opts = CompileOptions::default().with_target(target);
+        let prog = compile_source_with_options(src, &opts).expect("compile failed");
+        let funcs = crate::c5::codegen::ssa::shadow::produce_ssa_funcs(&prog, target, false, true)
+            .expect("ssa");
+        let mask = (funcs.iter().flat_map(|f| f.insts.iter()))
+            .find_map(|i| match i {
+                crate::c5::ir::Inst::Call { call, .. }
+                | crate::c5::ir::Inst::CallExt { call, .. }
+                    if call.args.len() == 6 =>
+                {
+                    Some(call.fp_arg_mask.clone())
+                }
+                _ => None,
+            })
+            .expect("the snprintf call");
+        let fp: Vec<usize> = (0..6).filter(|&i| mask.has(i)).collect();
+        assert_eq!(fp, [3, 5], "{target:?}");
+    }
+    let Err(errs) = compile_source(
+        r#"
+extern "c" fn printf(fmt: [*:0]const u8, ...) c_int;
+fn int() void {
+    _ = printf("%d", 5);
+}
+fn float() void {
+    _ = printf("%f", 1.5);
+}
+pub fn main() void {
+    int();
+    float();
+}
+"#,
+    ) else {
+        panic!("a literal passed to a variadic function compiled");
+    };
+    let msgs: Vec<String> = errs.iter().map(|e| e.message.clone()).collect();
+    assert_eq!(msgs.len(), 2, "{msgs:?}");
+    assert!(
+        msgs.iter()
+            .all(|m| m.contains("must be casted to a fixed-size number type"))
+    );
+}
+
+/// A `|*x|` capture at comptime points into the comptime variable switched
+/// or branched on, and `continue :s v` of a labeled switch makes `v` the
+/// place its next prong captures. A pointer capture of a prong with several
+/// cases has the peer type of their field pointers, whose alignment is the
+/// lowest of theirs.
+#[test]
+fn comptime_pointer_captures_point_into_the_operand() {
+    run_zig_both(
+        r#"
+const U = union(enum) { a: u32, b: u32, c: u8 };
+const V = union(enum) { a: u8 align(8), b: u8 align(4), c: u8 };
+fn bump() [4]u32 {
+    var u: U = .{ .a = 1 };
+    switch (u) {
+        .a => |*x| x.* += 10,
+        else => {},
+    }
+    var o: ?u32 = 5;
+    if (o) |*x| x.* *= 3;
+    var e: anyerror!u32 = 7;
+    if (e) |*x| x.* += 1 else |_| {}
+    var p: U = .{ .a = 100 };
+    var q: U = .{ .b = 200 };
+    s: switch (p) {
+        .a => |*x| {
+            x.* += 1;
+            continue :s q;
+        },
+        .b => |*x| x.* += 2,
+        .c => {},
+    }
+    const v = V{ .a = 1 };
+    const ok = switch (v) {
+        .a, .b => |*ptr| @TypeOf(ptr) == *align(4) const u8,
+        .c => false,
+    };
+    return .{ u.a, o.?, (e catch 0) + @intFromBool(ok), p.a * 1000 + q.b };
+}
+pub fn main() u8 {
+    const r = comptime bump();
+    if (r[0] != 11) return 1;
+    if (r[1] != 15) return 2;
+    if (r[2] != 9) return 3;
+    if (r[3] != 101 * 1000 + 202) return 4;
+    var x: u32 align(8) = 1;
+    var y: u32 align(2) = 2;
+    var flag = true;
+    _ = .{ &x, &y, &flag };
+    const pa: *align(8) u32 = &x;
+    const pb: *align(2) u32 = &y;
+    if (@TypeOf(if (flag) pa else pb) != *align(2) u32) return 5;
+    return 42;
+}
+"#,
+        42,
+    );
+}
+
+/// A block or a labeled switch whose result comes from comptime-known
+/// values is comptime-known, as Zig analyzes it; a run-time `var` it
+/// declares makes it run-time.
+#[test]
+fn blocks_and_labeled_switches_of_comptime_values_are_comptime_known() {
+    run_zig_both(
+        r#"
+fn check(comptime ok: bool) void {
+    if (!ok) @compileError("not ok");
+}
+pub fn main() u8 {
+    const a = blk: {
+        const t = 3;
+        break :blk t == 3;
+    };
+    check(a);
+    const b = s: switch (@as(u32, 6)) {
+        0...4 => break :s false,
+        6 => continue :s 7,
+        7 => break :s true,
+        else => break :s false,
+    };
+    check(b);
+    const c = switch (@as(u8, 1)) {
+        1 => blk: {
+            break :blk true;
+        },
+        else => false,
+    };
+    check(c);
+    return 42;
+}
+"#,
+        42,
+    );
+    let errs = compile_errors(
+        r#"
+fn check(comptime ok: bool) void {
+    _ = ok;
+}
+pub fn main() void {
+    const x = blk: {
+        var t: u32 = 0;
+        t += 1;
+        break :blk t == 1;
+    };
+    check(x);
+}
+"#,
+    );
+    assert_eq!(errs.len(), 1, "{errs:?}");
+    assert_eq!(errs[0].message, "unable to resolve comptime value");
+}
+
+/// A run-time argument to a `comptime` parameter is an error at the
+/// argument, as Zig reports it, not inside the callee.
+#[test]
+fn a_comptime_parameter_needs_a_comptime_known_argument() {
+    let errs = compile_errors(
+        r#"
+fn check(comptime ok: bool) u8 {
+    return if (ok) 1 else 0;
+}
+pub fn main() u8 {
+    var v = true;
+    _ = &v;
+    return check(v);
+}
+"#,
+    );
+    assert_eq!(errs.len(), 1, "{errs:?}");
+    assert_eq!(errs[0].message, "unable to resolve comptime value");
+    let notes: Vec<&str> = errs[0].notes.iter().map(|n| n.message.as_str()).collect();
+    assert_eq!(
+        notes,
+        ["argument to comptime parameter must be comptime-known"]
+    );
+}
+
+/// `catch` and `orelse` on a comptime-known operand analyze only the branch
+/// it takes: the payload, or the handler with its own type, whose prongs
+/// the other branch would not reach go unanalyzed.
+#[test]
+fn catch_and_orelse_on_comptime_operands_take_one_branch() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    const ok: anyerror!u32 = 0;
+    _ = ok catch |err| switch (err) {
+        if (true) comptime unreachable => unreachable,
+        else => unreachable,
+    };
+    const bad: anyerror!usize = error.A;
+    const p = &(bad catch |e| switch (e) {
+        else => 3,
+    });
+    if (@TypeOf(p) != *const comptime_int) return 1;
+    const none: ?u8 = null;
+    const x = none orelse 4;
+    if (@TypeOf(x) != comptime_int) return 2;
+    const y = comptime blk: {
+        const v = bad catch 5;
+        break :blk @TypeOf(v) == comptime_int and v == 5;
+    };
+    if (!y) return 3;
+    return 42;
+}
+"#,
+        42,
+    );
+}
+
+/// Under `&`, `catch` and `orelse` take a variable operand by reference:
+/// the pointer is into its payload while it holds one, else to the
+/// handler's value. `&` of a value that is no place is `*const`.
+#[test]
+fn address_of_catch_and_orelse_points_into_the_operand() {
+    run_zig_both(
+        r#"
+const S = struct { o: ?u32 = 4, e: anyerror!u32 = error.Bad };
+fn f() u32 {
+    return 1;
+}
+fn bump() !u32 {
+    var a: anyerror!usize = 0;
+    _ = &a;
+    const ptr = &(a catch |e| switch (e) {
+        else => return e,
+    });
+    if (@TypeOf(ptr) != *usize) return error.Type;
+    ptr.* += 1;
+    return @intCast(a catch 99);
+}
+pub fn main() u8 {
+    var a: anyerror!u32 = 2;
+    _ = &a;
+    const p = &(a catch 9);
+    if (@TypeOf(p) != *const u32) return 1;
+    a = 6;
+    if (p.* != 6) return 2;
+    var s: S = .{};
+    _ = &s;
+    const q = &(s.o orelse unreachable);
+    if (@TypeOf(q) != *u32) return 3;
+    q.* += 1;
+    if (s.o.? != 5) return 4;
+    const r = &(s.e catch |err| if (err == error.Bad) @as(u32, 11) else 12);
+    if (r.* != 11) return 5;
+    if (@TypeOf(&f()) != *const u32) return 6;
+    if ((bump() catch 0) != 1) return 7;
+    if ((comptime bump() catch 0) != 1) return 8;
+    comptime var buf: [3:0]u8 = @splat(0);
+    const dest: [:0]u8 = &buf;
+    if (dest.len != 3) return 9;
+    return 42;
+}
+"#,
+        42,
+    );
+}
+
+/// `++` and `**` at comptime take an undefined array or tuple as that many
+/// undefined elements, and a concatenation that cannot be evaluated is an
+/// error rather than a `void` value.
+#[test]
+fn comptime_concatenation_takes_undefined_operands() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    const a = comptime blk: {
+        var array = "hello".* ++ @as([5]u8, undefined);
+        array[5..10].* = "world".*;
+        break :blk array;
+    };
+    if (a[0] != 'h' or a[5] != 'w' or a[9] != 'd') return 1;
+    const b = comptime blk: {
+        const arr: [2]u64 = .{ 1, 2 };
+        var seq = @as(struct { u32, u16 }, undefined) ++ arr;
+        seq[0] = 3;
+        seq[1] = 4;
+        break :blk seq;
+    };
+    if (@TypeOf(b) != [4]u64 or b[0] != 3 or b[1] != 4 or b[3] != 2) return 2;
+    const c = comptime @as([2]u8, undefined) ** 3;
+    if (c.len != 6) return 3;
+    return 42;
+}
+"#,
+        42,
+    );
+    let Err(errs) = compile_source(
+        r#"
+pub fn main() u8 {
+    const x = 1 ++ 2;
+    return x;
+}
+"#,
+    ) else {
+        panic!("`1 ++ 2` compiled");
+    };
+    assert!(!errs.is_empty());
+}
+
+/// A comptime pointer reads the sentinel of the array it reaches at that
+/// array's length, whatever type the pointer was cast to.
+#[test]
+fn a_comptime_pointer_reads_the_sentinel_of_its_array() {
+    run_zig_both(
+        r#"
+fn f() u8 {
+    var zero_sized: [0:0xde]u8 = [_:0xde]u8{};
+    var reinterpreted: *[1]u8 = @ptrCast(&zero_sized);
+    _ = &reinterpreted;
+    return reinterpreted[0];
+}
+pub fn main() u8 {
+    return comptime f() - 180;
+}
+"#,
+        42,
+    );
+}
+
+/// At comptime `*T` coerced to `*[1]T` points at the value as the only
+/// element of an array: reads and stores through it reach the value.
+#[test]
+fn a_comptime_pointer_to_one_value_coerces_to_a_pointer_to_one_element() {
+    run_zig_both(
+        r#"
+fn f() u8 {
+    var byte: u8 = 100;
+    const slice = @as(*[1]u8, &byte)[0..];
+    slice[0] += 1;
+    const p: *[1]u8 = &byte;
+    p[0] += 1;
+    return byte + p.len;
+}
+pub fn main() u8 {
+    return comptime f() - 61;
+}
+"#,
+        42,
+    );
+}
+
+/// Tuple types are equal when their field types and comptime field values
+/// are, as Zig interns them.
+#[test]
+fn tuple_types_with_equal_fields_are_one_type() {
+    run_zig_both(
+        r#"
+fn TypeOf(x: anytype) type {
+    return @TypeOf(x);
+}
+pub fn main() u8 {
+    if (TypeOf(&.{}) != @TypeOf(&.{})) return 1;
+    if (@TypeOf(&.{}) != *const @TypeOf(.{})) return 2;
+    if (@TypeOf(.{@as(u8, 1)}) != @TypeOf(.{@as(u8, 1)})) return 3;
+    if (@TypeOf(.{@as(u8, 1)}) == @TypeOf(.{@as(u8, 3)})) return 7;
+    var v: u8 = 1;
+    _ = &v;
+    if (@TypeOf(.{ v, 2 }) != @TypeOf(.{ v, 2 })) return 4;
+    if (@TypeOf(.{ v, 2 }) == @TypeOf(.{ v, 3 })) return 5;
+    if (@TypeOf(@addWithOverflow(v, v)) != @TypeOf(@addWithOverflow(v, 1))) return 6;
+    return 42;
+}
+"#,
+        42,
+    );
+}
+
+/// `&.{ ... }` for a many-item pointer or a slice gives the initializer the
+/// array type of the pointer's elements, which types each element.
+#[test]
+fn address_of_an_initializer_for_a_many_item_pointer_types_its_elements() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var my_u32: u32 = 123;
+    var my_u64: u64 = 456;
+    _ = .{ &my_u32, &my_u64 };
+    const foo: [*]const u16 = &.{ @intCast(my_u32), @intCast(my_u64), @truncate(my_u32), @truncate(my_u64) };
+    if (foo[0] != 123 or foo[1] != 456 or foo[2] != 123 or foo[3] != 456) return 1;
+    const bar: [*:0]const u16 = &.{ @intCast(my_u32), @intCast(my_u64) };
+    if (bar[1] != 456 or bar[2] != 0) return 2;
+    return 42;
+}
+"#,
+        42,
+    );
+}
+
+/// The length of an array or of a pointer to one is a `usize`.
+#[test]
+fn an_array_length_is_a_usize() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var arr = [4]u8{ 0, 0, 0, 0 };
+    const ptr = &arr;
+    if (@TypeOf(arr.len) != usize) return 1;
+    if (@TypeOf(ptr.len) != usize) return 2;
+    return @intCast(arr.len + 38);
+}
+"#,
+        42,
+    );
+}
+
+/// A tuple coerced to an array takes each element from its field, a
+/// `comptime` field's from the tuple type, which gives it no storage.
+#[test]
+fn a_tuple_coerces_to_an_array_with_its_comptime_fields() {
+    run_zig_both(
+        r#"
+const U = union { a: u32, b: bool, c: []const u8 };
+pub fn main() u8 {
+    var x1: u8 = 42;
+    _ = &x1;
+    const t1 = .{ x1, 56, 54 };
+    const arr1: [3]u8 = t1;
+    if (arr1[0] != 42 or arr1[1] != 56 or arr1[2] != 54) return 1;
+    var x2: U = .{ .a = 42 };
+    _ = &x2;
+    const t2 = .{ x2, U{ .b = true }, U{ .c = "hello" } };
+    const arr2: [3]U = t2;
+    if (arr2[0].a != 42 or !arr2[1].b or arr2[2].c.len != 5 or arr2[2].c[4] != 'o') return 2;
+    const v: @Vector(3, u16) = t1;
+    if (v[1] != 56) return 3;
+    return 42;
+}
+"#,
+        42,
+    );
+}
+
+/// Indexing a single-item pointer to a tuple indexes the tuple.
+#[test]
+fn indexing_a_pointer_to_a_tuple_reads_a_field() {
+    run_zig_both(
+        r#"
+const Tuple = struct { u64, *const u32 };
+pub fn main() u8 {
+    const foo: *const Tuple = &.{ @intCast(12345), @ptrFromInt(0x1000) };
+    if (@TypeOf(foo[0]) != u64 or foo[0] != 12345) return 1;
+    if (@intFromPtr(foo[1]) != 0x1000) return 2;
+    var t: struct { u8, u16 } = .{ 1, 2 };
+    const p = &t;
+    p[1] += 40;
+    return @intCast(t[1]);
+}
+"#,
+        42,
+    );
+}
+
+/// At comptime `a - b` of two pointers into one variable or one string is
+/// their distance in elements; the fields of a packed struct share their
+/// host's address.
+#[test]
+fn comptime_pointer_subtraction_counts_elements() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    const r = comptime blk: {
+        var x: extern struct { a: u32, b: u32 } = undefined;
+        const a = &x.a;
+        const b = &x.b;
+        var y: packed struct { a: u1, b: u1 } = undefined;
+        const pa = &y.a;
+        const pb = &y.b;
+        var z: [64][64]u8 = undefined;
+        const za = &z[0][12];
+        const zb = &z[15][3];
+        const s: *const [3]u8 = "abc";
+        const m: [*]const u8 = @ptrCast(s);
+        break :blk (b - a) + (pb - pa) * 10 + (zb - za) / 100 + (&s[1] - &m[0]) * 20 + (a - a);
+    };
+    return r + 12;
+}
+"#,
+        42,
+    );
+}
+
+/// A slice of an `allowzero` pointer, and a pointer to a field through one,
+/// are `allowzero`.
+#[test]
+fn allowzero_carries_to_slices_and_field_pointers() {
+    run_zig_both(
+        r#"
+const S = struct { a: u8, b: u8 };
+pub fn main() u8 {
+    var ptr: [*]allowzero i32 = @ptrFromInt(0);
+    var zero: usize = 0;
+    _ = .{ &ptr, &zero };
+    const slice = ptr[zero..10];
+    if (@TypeOf(slice) != []allowzero i32) return 1;
+    var sp: *allowzero S = @ptrFromInt(0x1000);
+    _ = &sp;
+    if (@TypeOf(&sp.b) != *allowzero u8) return 2;
+    if (@intFromPtr(&slice[5]) != 20) return 3;
+    return 42;
+}
+"#,
+        42,
+    );
+}
+
+/// A sentinel takes the element type: an enum literal is that enum's value.
+#[test]
+fn an_enum_literal_sentinel_is_the_enum_value() {
+    run_zig_both(
+        r#"
+const Number = enum { one, two, sentinel };
+fn f() bool {
+    var ptr: [*:.sentinel]const Number = &[_:.sentinel]Number{ .one, .two, .two, .one };
+    _ = &ptr;
+    return ptr[4] == .sentinel;
+}
+pub fn main() u8 {
+    if (!f()) return 1;
+    if (!comptime f()) return 2;
+    const a = [_:.two]Number{.one};
+    if (a[1] != .two) return 3;
+    return 42;
+}
+"#,
+        42,
+    );
+}
+
+/// A packed union has the bit size of its widest field.
+#[test]
+fn a_packed_union_has_the_bit_size_of_its_widest_field() {
+    run_zig_both(
+        r#"
+const U = packed union {
+    a: u63,
+    b: packed struct(u63) { a: i32, b: u31 = 0 },
+};
+const S = packed struct { x: U, y: u1 };
+pub fn main() u8 {
+    if (@bitSizeOf(U) != 63) return 1;
+    if (@bitSizeOf(S) != 64 or @bitSizeOf(packed union { a: u5, b: u3 }) != 5) return 2;
+    const s: S = comptime @bitCast(@as(u64, 5 | 1 << 63));
+    if (s.y != 1) return 3;
+    return @intCast(s.x.b.a + 37);
+}
+"#,
+        42,
+    );
+}
+
+/// At comptime `++` of two tuples and `**` of a tuple give a tuple, whose
+/// `.len` is its field count.
+#[test]
+fn tuple_concatenation_at_comptime_gives_a_tuple() {
+    run_zig_both(
+        r#"
+fn f() u8 {
+    var rt_var: u8 = 30;
+    _ = &rt_var;
+    const t1 = .{};
+    const t2 = .{rt_var} ++ .{};
+    if (t2.len != 1 or t2.@"0" != 30) return 1;
+    if ((t1 ++ t1).len != 0) return 2;
+    if ((.{ 0, 1, 2 } ++ .{ u8, 1, noreturn }).len != 6) return 3;
+    const t3 = .{u8} ++ .{rt_var} ++ .{true};
+    if (t3.len != 3 or !t3[2]) return 4;
+    const t4 = .{ 1, 30 } ** 3;
+    if (t4.len != 6) return 5;
+    return t4[5] + t4[4] + 11;
+}
+pub fn main() u8 {
+    const a = comptime f();
+    if (a != 42) return a;
+    return f();
+}
+"#,
+        42,
+    );
+}
+
+/// `a ** n` with `a` known only at run time repeats its elements, each
+/// read from one evaluation of `a`.
+#[test]
+fn repetition_of_a_run_time_operand_repeats_its_elements() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var rt_var: u8 = 30;
+    _ = &rt_var;
+    const t = .{ 1, rt_var } ** 3;
+    if (t.len != 6) return 1;
+    var arr: [2:0]u8 = .{ 4, 1 };
+    _ = &arr;
+    const rep = arr ** 2;
+    if (@TypeOf(rep) != [4:0]u8 or rep[4] != 0 or rep[2] != 4) return 2;
+    return t[5] + t[4] + rep[3] + 10;
+}
+"#,
+        42,
+    );
+}
+
+/// A declared tuple type is one type with every tuple of the same fields.
+#[test]
+fn a_declared_tuple_is_the_tuple_of_its_fields() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var v: u8 = 1;
+    var w: u16 = 2;
+    _ = .{ &v, &w };
+    if (@TypeOf(.{ v, w }) != struct { u8, u16 }) return 1;
+    if (struct { u8, u16 } != struct { u8, u16 }) return 2;
+    const T = struct { u8, ?*const u8 };
+    const t: T = .{ 40, &v };
+    if (@TypeOf(t) != struct { u8, ?*const u8 }) return 3;
+    return t[0] + t[1].?.* + 1;
+}
+"#,
+        42,
+    );
+}
+
+/// A pointer into a `comptime var` in a tuple literal is a field of its
+/// own type, not a `comptime` field.
+#[test]
+fn a_pointer_into_a_comptime_var_is_not_a_comptime_field() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    comptime var a: u8 = 42;
+    const tuple = .{&a};
+    if (@TypeOf(tuple) != struct { *u8 }) return 1;
+    const n = .{ 1, &a };
+    if (@TypeOf(n) != struct { comptime comptime_int = 1, *u8 }) return 2;
+    return tuple[0].*;
+}
+"#,
+        42,
+    );
+}
+
+/// An element of a tuple is a place: at comptime a store through `&t[i]`
+/// or through a pointer to the tuple reaches it, and `&t[i]` of a `var` is
+/// a mutable pointer.
+#[test]
+fn a_tuple_element_is_a_place_at_comptime() {
+    run_zig_both(
+        r#"
+fn f() u8 {
+    var t: struct { u8, u8 } = .{ 1, 2 };
+    const p = &t[0];
+    p.* = 30;
+    const q = &t;
+    q[1] = 12;
+    if (@TypeOf(&t[0]) != *u8) return 1;
+    return t[0] + t[1];
+}
+pub fn main() u8 {
+    const a = comptime f();
+    if (a != 42) return a;
+    return f();
+}
+"#,
+        42,
+    );
+}
+
+/// A comptime variable keeps the alignment it declares: a pointer to its
+/// fields carries it, as at run time.
+#[test]
+fn a_comptime_variable_keeps_its_declared_alignment() {
+    run_zig_both(
+        r#"
+fn f() u8 {
+    const T = struct { u8, u32 };
+    var val: T align(2) = .{ 1, 2 };
+    if (@TypeOf(&val[0]) != *u8) return 1;
+    if (@TypeOf(&val[1]) != *align(2) u32) return 2;
+    var a: [4]u16 align(8) = .{ 1, 2, 3, 4 };
+    if (@TypeOf(&a[1]) != *align(2) u16) return 3;
+    if (@TypeOf(&a[0]) != *align(8) u16) return 4;
+    return val[0] + @as(u8, @intCast(val[1])) + @as(u8, @intCast(a[3])) + 35;
+}
+pub fn main() u8 {
+    const a = comptime f();
+    if (a != 42) return a;
+    return f();
+}
+"#,
+        42,
+    );
+}
+
+/// At comptime the active field of a union is a place, and an inactive
+/// field of a packed or extern union reads and writes the bits it shares
+/// with the active one.
+#[test]
+fn an_inactive_field_of_a_packed_or_extern_union_shares_its_bits_at_comptime() {
+    run_zig_both(
+        r#"
+const Flags = packed struct(u4) { a: bool = true, b: bool = false, c: bool = false, d: bool = false };
+const P = packed union { flags: Flags, bits: u4 };
+const E = extern union { x: u32, y: u8 };
+fn f() u8 {
+    var p: P = .{ .flags = .{} };
+    p.flags.b = true;
+    if (p.bits != 3) return 1;
+    p.bits = 12;
+    if (p.flags.a or p.flags.b or !p.flags.c or !p.flags.d) return 2;
+    const e = E{ .x = 0x55AAAA55 };
+    if (e.y != 0x55) return 3;
+    var u: union { a: struct { v: u8 }, b: u16 } = .{ .a = .{ .v = 1 } };
+    u.a.v = 40;
+    return u.a.v + @as(u8, p.bits) - 10;
+}
+pub fn main() u8 {
+    const a = comptime f();
+    if (a != 42) return a;
+    return f();
+}
+"#,
+        42,
+    );
+}
+
+/// The peer type of three or more operands does not depend on their
+/// order: pointers to arrays of different lengths join a many-item pointer.
+#[test]
+fn peer_resolution_does_not_depend_on_the_order_of_the_peers() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    const m: [*:0]const u8 = "baz";
+    if (@TypeOf("", "a", m) != [*:0]const u8) return 1;
+    if (@TypeOf(m, "foo", "bar") != [*:0]const u8) return 2;
+    if (@TypeOf("fo", "bar") != [:0]const u8) return 3;
+    var a: u8 = 40;
+    var b: u16 = 2;
+    _ = .{ &a, &b };
+    const x = @max(a, b, @as(u8, 1));
+    if (@TypeOf(x) != u16) return 4;
+    return @intCast(x + 2);
+}
+"#,
+        42,
+    );
+}
+
+/// `@compileLog` fails the build at its first call, with what each call
+/// analyzed printed, once per call: a speculative evaluation that is taken
+/// back prints nothing.
+#[test]
+fn compile_log_fails_the_build_with_what_it_printed() {
+    let errs = compile_errors(
+        r#"
+const E = enum { a, b };
+fn g(comptime T: type) void {
+    @compileLog(T);
+}
+pub fn main() void {
+    var r: u8 = 3;
+    _ = &r;
+    @compileLog(@TypeOf(1), 2 + 3);
+    const x = comptime blk: {
+        @compileLog(E.b, "hi", .{ 1, true });
+        break :blk 5;
+    };
+    @compileLog(x, r);
+    g(u16);
+}
+"#,
+    );
+    assert_eq!(errs.len(), 1, "{errs:?}");
+    let want = "found compile log statement\n\nCompile Log Output:\n\
+                @as(type, comptime_int), @as(comptime_int, 5)\n\
+                @as(root.E, .b), @as(*const [2:0]u8, \"hi\"), \
+                @as(struct { comptime comptime_int, comptime bool }, .{ 1, true })\n\
+                @as(comptime_int, 5), @as(u8, [runtime value])\n\
+                @as(type, u16)";
+    assert_eq!(errs[0].message, want);
+}
+
+/// `@intFromFloat` takes a float, a `comptime_float` or a vector of floats.
+#[test]
+fn int_from_float_takes_a_float_operand() {
+    let errs = compile_errors(
+        r#"
+fn runtime() u8 {
+    var b = true;
+    _ = &b;
+    return @intFromFloat(b);
+}
+fn known() u8 {
+    return comptime @intFromFloat(true);
+}
+pub fn main() u8 {
+    return runtime() + known();
+}
+"#,
+    );
+    assert_eq!(errs.len(), 2, "{errs:?}");
+    assert!(
+        errs.iter()
+            .all(|e| e.message == "expected float type, found `bool`"),
+        "{errs:?}"
+    );
+}
+
+/// A function or variable `@export` names is reached through an `extern`
+/// declaration of that name.
+#[test]
+fn an_exported_symbol_is_reached_through_its_extern_declaration() {
+    run_zig_both(
+        r#"
+fn internalAdd(a: u32, b: u32) callconv(.c) u32 {
+    return a + b;
+}
+var counter: u32 = 40;
+comptime {
+    @export(&internalAdd, .{ .name = "exported_add" });
+    @export(&counter, .{ .name = "exported_counter", .linkage = .strong });
+}
+extern fn exported_add(a: u32, b: u32) u32;
+extern var exported_counter: u32;
+pub fn main() u8 {
+    exported_counter += 1;
+    return @intCast(exported_add(exported_counter, counter - 40));
+}
+"#,
+        42,
+    );
+}
+
+/// An exported `main` is the program's entry point, as the C runtime calls
+/// it.
+#[test]
+fn an_exported_main_is_the_entry_point() {
+    run_zig_both(
+        r#"
+export fn main() c_int {
+    return 42;
+}
+"#,
+        42,
+    );
+}
+
+/// A labeled switch on a runtime operand gives the values its `break`s
+/// give, when every prong breaks or continues.
+#[test]
+fn a_runtime_labeled_switch_gives_its_break_values() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var x: u32 = 6;
+    _ = &x;
+    const b = s: switch (x) {
+        0...4 => break :s false,
+        6 => continue :s 7,
+        7 => break :s true,
+        else => break :s false,
+    };
+    const n = s: switch (x) {
+        6 => continue :s 8,
+        8 => break :s @as(u8, 40),
+        else => break :s 1,
+    };
+    return if (b) n + 2 else 1;
+}
+"#,
+        42,
+    );
+}
+
+/// A declaration whose initializer does not complete ends its block: what
+/// follows is not analyzed, as after a `noreturn` expression statement.
+#[test]
+fn a_declaration_whose_initializer_returns_ends_the_block() {
+    run_zig_both(
+        r#"
+const Options = struct {
+    const hook: ?*const fn () u8 = null;
+};
+fn get() u8 {
+    const f = Options.hook orelse return 40;
+    return f();
+}
+fn unwrap(x: ?u8) u8 {
+    const v = x orelse return 2;
+    return v;
+}
+pub fn main() u8 {
+    return get() + unwrap(null);
+}
+"#,
+        42,
+    );
+}
+
+/// A `return` whose operand cannot be an error by its form, such as an
+/// initializer, runs no `errdefer`, which is then not analyzed; Zig's
+/// `nodeMayEvalToError`.
+#[test]
+fn a_return_that_cannot_be_an_error_runs_no_errdefer() {
+    run_zig_both(
+        r#"
+const R = struct { a: u8, b: ?u8 };
+fn make(x: u8) error{Bad}!R {
+    if (x == 0) return error.Bad;
+    errdefer comptime unreachable;
+    return .{ .a = x, .b = if (x == 1) 2 else null };
+}
+pub fn main() u8 {
+    var one: u8 = 1;
+    _ = &one;
+    const r = make(one) catch return 1;
+    return r.a + r.b.? + 39;
+}
+"#,
+        42,
+    );
+}
+
+/// `@truncate` of a `comptime_int` of any width is evaluated at comptime.
+#[test]
+fn truncate_of_a_wide_comptime_int_is_comptime() {
+    run_zig_both(
+        r#"
+fn mix(comptime bits: u16, input: u64) u64 {
+    const Uint = @Int(.unsigned, bits);
+    const mult: Uint = @truncate(0xfac2e27ed2036860a062b5f264d80a512b00aa459b448bf1eca24d41c96f59e5b);
+    return @as(Uint, @truncate(input)) *% mult;
+}
+pub fn main() u8 {
+    var one: u64 = 1;
+    _ = &one;
+    if (mix(64, one) != 0x1eca24d41c96f59e5b & 0xffff_ffff_ffff_ffff) return 1;
+    if (mix(8, one) != 0x5b) return 2;
+    return 42;
+}
+"#,
+        42,
+    );
+}
+
+/// The amount of `<<` and `>>` has the result type `Log2Int` of the left
+/// operand's type, elementwise for a vector, so `@splat` takes it.
+#[test]
+fn a_shift_amount_takes_the_log2_type_of_the_operand() {
+    run_zig_both(
+        r#"
+fn rotl(x: @Vector(2, u8), r: u3) @Vector(2, u8) {
+    return (x << @splat(r)) | (x >> @splat(1 +% ~r));
+}
+pub fn main() u8 {
+    var v: @Vector(2, u8) = .{ 0x81, 0x03 };
+    _ = &v;
+    const w = rotl(v, 1);
+    if (w[0] != 0x03 or w[1] != 0x06) return 1;
+    var n: u32 = 1;
+    _ = &n;
+    if (n << @intCast(n + 3) != 16) return 2;
+    return 42;
+}
+"#,
+        42,
+    );
+}
+
+/// With error return traces off, `@errorReturnTrace()` is a null
+/// `?*std.builtin.StackTrace`.
+#[test]
+fn error_return_trace_is_null_without_tracing() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+pub fn main() u8 {
+    const t: ?*std.builtin.StackTrace = @errorReturnTrace();
+    return if (t == null) 42 else 1;
+}
+"#,
+        42,
+    );
+}
+
+/// A field's default value takes the field's type: a function becomes a
+/// pointer to it, in a local, a global and the target of `&.{...}`.
+#[test]
+fn a_function_default_of_a_pointer_field_is_its_address() {
+    run_zig_both(
+        r#"
+fn dflt() u8 {
+    return 2;
+}
+fn drain() u8 {
+    return 40;
+}
+const VTable = struct { drain: *const fn () u8, flush: *const fn () u8 = dflt };
+const Writer = struct { vtable: *const VTable };
+fn initInterface() Writer {
+    return .{ .vtable = &.{ .drain = drain } };
+}
+const T = struct {
+    w: Writer = initInterface(),
+    const init: T = .{};
+};
+var inst: T = .init;
+pub fn main() u8 {
+    var local: VTable = .{ .drain = drain };
+    _ = &local;
+    if (local.flush() != 2) return 1;
+    return inst.w.vtable.drain() + inst.w.vtable.flush();
+}
+"#,
+        42,
+    );
+}
+
+/// `@intFromPtr` is comptime-known only for an address given as an integer:
+/// a function's or a variable's address is not folded.
+#[test]
+fn int_from_ptr_of_a_symbol_is_not_comptime() {
+    run_zig_both(
+        r#"
+fn f() u8 {
+    return 2;
+}
+const S = struct { p: *const fn () u8 };
+var gv: S = .{ .p = f };
+var gi: u32 = 5;
+pub fn main() u8 {
+    if (@intFromPtr(gv.p) == 0) return 1;
+    if (@intFromPtr(&gi) == 0) return 2;
+    if (@intFromPtr(&f) == 0) return 3;
+    if (comptime @intFromPtr(@as(*u8, @ptrFromInt(0x1000))) != 0x1000) return 4;
+    return 42;
+}
+"#,
+        42,
+    );
+}
+
+/// A labeled block's `break` operand takes the block's result type at
+/// comptime too, so a decl literal in it resolves.
+#[test]
+fn a_comptime_break_operand_takes_the_block_result_type() {
+    run_zig_both(
+        r#"
+const Counter = struct {
+    n: u8,
+    fn init(n: u8) Counter {
+        return .{ .n = n };
+    }
+};
+const State = struct {
+    a: Counter,
+    b: u8,
+    const initial: State = blk: {
+        const k = 2;
+        break :blk .{ .a = .init(40), .b = k };
+    };
+};
+var state: State = .initial;
+pub fn main() u8 {
+    return state.a.n + state.b;
+}
+"#,
+        42,
+    );
+}
+
+/// An enum literal names a declaration of a struct, or a tag or declaration
+/// of an enum or union; one that names none is an error, not a zero.
+#[test]
+fn an_enum_literal_naming_no_member_is_an_error() {
+    let errs = compile_errors(
+        r#"
+const S = struct {
+    a: u32,
+    const zero: S = .{ .a = 0 };
+};
+const E = enum { a, b };
+const U = union(enum) { x: u8, y };
+var g: S = .missing;
+fn en() void {
+    var e: E = .c;
+    _ = &e;
+}
+fn un() void {
+    var u: U = .z;
+    _ = &u;
+}
+pub fn main() u8 {
+    en();
+    un();
+    return @intCast(g.a);
+}
+"#,
+    );
+    let msgs: Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+    for want in [
+        "struct `root.S` has no member named `missing`",
+        "enum `root.E` has no member named `c`",
+        "union `root.U` has no member named `z`",
+    ] {
+        assert!(msgs.contains(&want), "{msgs:?}");
+    }
+}
+
+/// A dependency cycle is reported at the declaration, in its own file, when
+/// the use that closes it is in another.
+#[test]
+fn a_dependency_cycle_is_reported_at_the_declaration() {
+    let root =
+        "const b = @import(\"b\");\npub const Y: u8 = b.X;\npub fn main() u8 {\n    return Y;\n}\n";
+    let mut graph = root_graph(root).expect("parse the root");
+    add_module(
+        &mut graph,
+        "b",
+        "b.zig",
+        "pub const X: u8 = @import(\"root\").Y;\n",
+    )
+    .expect("parse b");
+    let errs = compile_graph(graph, &CompileOptions::default()).expect_err("a cycle");
+    let e = (errs.iter())
+        .find(|e| e.message.contains("cyclic dependency"))
+        .expect("the cycle is reported");
+    assert_eq!(e.file.as_deref(), Some("<zig>"), "{}", e.message);
+    assert!(
+        root[e.span.start as usize..].starts_with("pub const Y"),
+        "{:?}",
+        e.span
+    );
+}
+
+/// A container's variable is assigned through its type before anything
+/// else lays the container out.
+#[test]
+fn a_container_variable_is_assigned_through_its_local_type() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    const Small = packed struct(u16) {
+        val: u8 = 0,
+        lo: u4 = 0,
+        hi: u4 = 0,
+        var p: @This() = undefined;
+    };
+    Small.p = .{ .val = 0x12, .lo = 3, .hi = 4 };
+    return Small.p.val + Small.p.lo + Small.p.hi + 17;
+}
+"#,
+        42,
+    );
+}
+
+/// A file's fields are resolved when its layout is needed, not when it is
+/// imported, so a field may name a declaration that is still resolving in
+/// the importing file.
+#[test]
+fn a_file_struct_field_may_name_its_importer_declaration() {
+    let mut graph =
+        root_graph("const m = @import(\"b\");\npub fn main() u8 {\n    return m.B.x;\n}\n")
+            .expect("parse the root");
+    add_module(&mut graph, "b", "b.zig", "pub const B = @import(\"c\");\n").expect("parse b");
+    add_module(
+        &mut graph,
+        "c",
+        "c.zig",
+        "const B = @import(\"b\").B;\nf: ?*B,\npub const x: u8 = 42;\n",
+    )
+    .expect("parse c");
+    let prog = compile_graph(graph, &CompileOptions::default()).unwrap_or_else(|e| {
+        panic!(
+            "compile failed: {:?}",
+            e.iter().map(|e| &e.message).collect::<Vec<_>>()
+        );
+    });
+    assert_eq!(Vm::new(prog).run().expect("VM failed"), 42);
+}
+
+/// A container's tag type may name one of its own declarations, and the
+/// union is laid out with that tag.
+#[test]
+fn a_union_tag_type_may_name_its_own_declaration() {
+    run_zig_both(
+        r#"
+const U = union(@This().Tag) {
+    a: u8,
+    b: u16,
+    pub const Tag = enum(u8) { a, b };
+};
+pub fn main() u8 {
+    var u: U = .{ .b = 5 };
+    _ = &u;
+    return @as(u8, @intFromEnum(@as(U.Tag, u))) + @as(u8, @sizeOf(U)) * 10;
+}
+"#,
+        41,
+    );
+}
+
+/// The numeric casts take their destination from the result type without
+/// its error union and optional, as Zig's `resolveDestType` does.
+#[test]
+fn a_cast_takes_the_payload_of_an_optional_result_type() {
+    run_zig_both(
+        r#"
+const Index = packed struct(u32) { slot: u8, gen: u24 };
+fn get(x: u32) ?Index {
+    return if (x != 0) @bitCast(x) else null;
+}
+fn get2(x: u32) error{E}!?Index {
+    return @bitCast(x);
+}
+fn small(x: u32) ?u8 {
+    return @intCast(x);
+}
+pub fn main() u8 {
+    const i = get(0x0000_0329).?;
+    const j = (get2(0x0000_0100) catch unreachable).?;
+    return i.slot + @as(u8, @intCast(i.gen)) + @as(u8, @intCast(j.gen)) - 4 + small(1).?;
+}
+"#,
+        42,
+    );
+}
+
+/// At comptime, a pointer to an array taken by slicing dereferences to that
+/// array.
+#[test]
+fn a_comptime_sliced_array_pointer_dereferences_to_the_array() {
+    run_zig_both(
+        r#"
+fn readInt(buffer: *const [8]u8) u64 {
+    const v: u64 = @bitCast(buffer.*);
+    return v + @sizeOf(@TypeOf(buffer.*)) - 8;
+}
+fn init(key: *const [16]u8) u64 {
+    return readInt(key[0..8]) +% readInt(key[8..16]);
+}
+const h: u64 = init(&.{ 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0 });
+pub fn main() u8 {
+    return @intCast(h + 39);
+}
+"#,
+        42,
+    );
+}
+
+/// `comptime if (c) break;` in an inline loop leaves the loop when `c`.
+#[test]
+fn a_comptime_if_may_break_an_inline_loop() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var n: u8 = 0;
+    inline for (0..4) |j| {
+        const x = 8 / (1 << j);
+        comptime if (x < 4) break;
+        n += 1;
+    }
+    inline for (0..4) |j| {
+        comptime if (j == 1) continue;
+        n += 10;
+    }
+    inline for (0..3) |j| {
+        comptime if (j != 1) {} else break;
+        n += 1;
+    }
+    return n;
+}
+"#,
+        33,
+    );
+}
+
+/// With Zig's own `std`, `builtin.output_mode` and `builtin.link_mode` give
+/// what the build makes, as Zig resolves them for a build linking libc.
+#[test]
+fn the_upstream_builtin_gives_the_output_and_link_modes() {
+    let root = "const builtin = @import(\"builtin\");\npub fn main() u8 {\n    return @as(u8, @intFromEnum(builtin.output_mode)) * 10 + @intFromEnum(builtin.link_mode);\n}\n";
+    let std = "pub const lang = struct {\n    pub const OutputMode = enum { Exe, Lib, Obj };\n    pub const LinkMode = enum { static, dynamic };\n};\n";
+    for (mode, expected) in [
+        (OutputMode::Exe, 1),
+        (OutputMode::Obj, 20),
+        (OutputMode::StaticLib, 10),
+        (OutputMode::DynamicLib, 11),
+    ] {
+        let mut graph = root_graph(root).expect("parse the root");
+        add_module(&mut graph, "std", "std.zig", std).expect("parse std");
+        let opts = CompileOptions::default()
+            .with_stdlib(false)
+            .with_upstream_std(true)
+            .with_output_mode(mode);
+        let prog = compile_graph(graph, &opts).unwrap_or_else(|e| {
+            panic!(
+                "compile failed: {:?}",
+                e.iter().map(|e| &e.message).collect::<Vec<_>>()
+            );
+        });
+        assert_eq!(
+            Vm::new(prog).run().expect("VM failed"),
+            expected,
+            "{mode:?}"
+        );
+    }
+}
+
+/// With a test runner as `root`, as `zig test` arranges it, the runner's
+/// `main` is the entry point and `builtin.test_functions` lists the main
+/// module's tests under the names Zig gives them; a filter matches those
+/// names and does not drop an unnamed test.
+#[test]
+fn a_test_runner_root_runs_the_main_module_tests() {
+    let runner = r#"
+const builtin = @import("builtin");
+pub fn main() u8 {
+    var rc: u8 = 0;
+    for (builtin.test_functions) |t| {
+        if (t.func()) |_| {} else |_| rc += 100;
+        rc += @intCast(t.name.len);
+    }
+    return rc;
+}
+"#;
+    let user = r#"
+test "a" {}
+test "bb" { return error.X; }
+test {}
+fn f() void {}
+test f {}
+"#;
+    for (filter, expected) in [(None, 137), (Some("decltest"), 20)] {
+        let mut graph = root_graph(runner).expect("parse the runner");
+        let main = FileId(graph.files.len() as u32);
+        graph.files.push(SourceFile {
+            name: "root".into(),
+            path: "t.zig".into(),
+            sub_path: "t.zig".into(),
+            ast: parse(user).expect("parse the tests"),
+            line_map: LineMap::new(user),
+        });
+        graph.main_module = Some(main);
+        let opts = CompileOptions::default()
+            .with_test_mode(true)
+            .with_test_filter(filter.map(String::from));
+        let prog = compile_graph(graph, &opts).unwrap_or_else(|e| {
+            panic!("test runner compile failed:\n{}", format_errors(user, &e));
+        });
+        assert_eq!(Vm::new(prog.clone()).run().expect("VM failed"), expected);
+        assert_eq!(
+            i64::from(jit_run(&prog, &[]).expect("JIT failed")),
+            expected
+        );
+    }
+}
+
+#[test]
+fn a_packed_struct_wider_than_64_bits_keeps_each_field_in_its_bits() {
+    run_zig_both(
+        r#"
+const W = packed struct { lo: u60, mid: u9, hi: u59 };
+const X = packed struct { a: u3, big: u100, s: i20, f: f80 };
+pub fn main() u8 {
+    var w: W = .{ .lo = 1, .mid = 300, .hi = (1 << 58) + 5 };
+    w.mid += 1;
+    w.hi -= 1;
+    var x: X = .{ .a = 5, .big = (1 << 99) | 12345, .s = -7, .f = 2.5 };
+    x.big += 1;
+    x.s -= 1;
+    x.f *= 2;
+    if (w.lo != 1 or w.mid != 301 or w.hi != (1 << 58) + 4) return 1;
+    if (x.a != 5 or x.big != (1 << 99) | 12346 or x.s != -8 or x.f != 5) return 2;
+    return 0;
+}
+"#,
+        0,
+    );
+}
+
+#[test]
+fn a_pointer_to_a_packed_field_is_a_bit_pointer_into_its_host() {
+    run_zig_both(
+        r#"
+const In = packed struct { x: u2, y: u3 };
+const U = packed union { a: u4, b: i4 };
+const S = packed struct { pad: u3, in: In, u: U, t: u4 };
+const P = packed struct { pad: u3, p: ?*u8 };
+fn bump(p: *align(2:3:2) In) void {
+    p.y += 1;
+    p.*.x = 2;
+}
+fn set(p: anytype, v: u4) void {
+    p.* = v;
+}
+pub fn main() u8 {
+    var s: S = .{ .pad = 5, .in = .{ .x = 1, .y = 5 }, .u = .{ .a = 9 }, .t = 11 };
+    const py = &s.in.y;
+    py.* += 1;
+    s.u.b = -3;
+    bump(&s.in);
+    set(&s.t, 12);
+    if (@TypeOf(py) != *align(2:5:2) u3 or @TypeOf(&s.u) != *align(2:8:2) U) return 1;
+    if (s.pad != 5 or s.in.x != 2 or s.in.y != 7 or s.u.a != 13 or s.t != 12) return 2;
+    if (@intFromPtr(&s.t) != @intFromPtr(&s)) return 3;
+    const ps: *S = @fieldParentPtr("t", &s.t);
+    if (ps != &s) return 4;
+    const c: S = s;
+    if (@TypeOf(&c.t) != *align(2:12:2) const u4) return 5;
+    var byte: u8 = 7;
+    var p: P = .{ .pad = 6, .p = null };
+    p.p = &byte;
+    p.p.?.* += 1;
+    if (byte != 8 or p.pad != 6) return 6;
+    return 0;
+}
+"#,
+        0,
+    );
+    let errs = compile_errors(
+        r#"
+const S = packed struct { a: u3, b: u5, c: u8 };
+fn plain(p: *u5) void {
+    p.* = 1;
+}
+fn other(p: *align(2:4:2) u5) void {
+    p.* = 1;
+}
+fn to_plain() void {
+    var s: S = .{ .a = 1, .b = 2, .c = 3 };
+    plain(&s.b);
+}
+fn to_other() void {
+    var s: S = .{ .a = 1, .b = 2, .c = 3 };
+    other(&s.b);
+}
+pub fn main() void {
+    to_plain();
+    to_other();
+}
+"#,
+    );
+    let got: Vec<(&str, Vec<&str>)> = (errs.iter())
+        .map(|e| {
+            (
+                e.message.as_str(),
+                e.notes.iter().map(|n| n.message.as_str()).collect(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (
+                "expected type `*u5`, found `*align(2:3:2) u5`",
+                vec![
+                    "pointer host size '2' cannot cast into pointer host size '0'",
+                    "pointer bit offset '3' cannot cast into pointer bit offset '0'",
+                    "called from here",
+                ]
+            ),
+            (
+                "expected type `*align(2:4:2) u5`, found `*align(2:3:2) u5`",
+                vec![
+                    "pointer bit offset '3' cannot cast into pointer bit offset '4'",
+                    "called from here",
+                ]
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_constant_has_one_address_at_comptime_and_at_run_time() {
+    run_zig_both(
+        r#"
+const t = [_]u8{ 0, 0, 7 };
+const S = struct { a: u32, b: u64 };
+const s: S = .{ .a = 1, .b = 2 };
+fn first() *const u8 {
+    return &t[0];
+}
+pub fn main() u8 {
+    var i: usize = 1;
+    _ = &i;
+    if (comptime (&t[0] == &t[1])) return 1;
+    if (&t[i] != &t[1] or @intFromPtr(&t[i]) - @intFromPtr(&t[0]) != 1) return 2;
+    if (first() != &t[0] or &s.b != &s.b) return 3;
+    const nc: i32 = 1234;
+    const y1: [*c]const i32 = &nc;
+    if (comptime (y1 == null or y1.?.* != 1234)) return 4;
+    const params = [_]S{ .{ .a = 5, .b = 6 }, .{ .a = 7, .b = 8 } };
+    const a = &params[1];
+    if (comptime (a.b != 8 or a != &params[1])) return 5;
+    if (a != &params[i] or a.a != 7) return 6;
+    const c: S = .{ .a = 3, .b = 4 };
+    const pb = &c.b;
+    if (pb != &c.b or pb.* != 4) return 7;
+    if (hits(&params, &params[i]) != 1) return 8;
+    inline for (&params, 0..) |*q, j| {
+        if (q != &params[j]) return 9;
+    }
+    return 0;
+}
+fn hits(comptime ps: []const S, p: *const S) u8 {
+    var n: u8 = 0;
+    inline for (ps) |*q| {
+        if (q == p) n += 1;
+    }
+    return n;
+}
+"#,
+        0,
+    );
+}
+
+#[test]
+fn a_hexadecimal_float_literal_is_rounded_once_from_all_its_digits() {
+    run_zig_both(
+        r#"
+fn bits(x: f64) u64 {
+    return @bitCast(x);
+}
+pub fn main() u8 {
+    if (0x1p4 != 16.0 or 0x10p-2 != 4.0 or 0x1_0p0 != 16.0) return 1;
+    if (0x1P+3 != 8.0 or 0x1.8p1 != 3.0) return 2;
+    if (@as(f64, 0x1p-60) != 1.0 / 1152921504606846976.0) return 3;
+    if (bits(0x1.00000000000008p0) != 0x3ff0000000000000) return 4;
+    if (bits(0x1.0000000000000801p0) != 0x3ff0000000000001) return 5;
+    if (bits(0x1.8p-1074) != 2) return 6;
+    return 0;
+}
+"#,
+        0,
+    );
+}
+
+#[test]
+fn comptime_float_operations_round_to_their_type() {
+    run_zig_both(
+        r#"
+fn cross(a: [3]f32, b: [3]f32) [3]f32 {
+    return .{ a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0] };
+}
+fn bits(x: f32) u32 {
+    return @bitCast(x);
+}
+pub fn main() u8 {
+    const b = [3]f32{ 2.5, 3.45, 1.0 };
+    const r = comptime cross(.{ 1.5, 2.6, 3.7 }, b);
+    var a = [3]f32{ 1.5, 2.6, 3.7 };
+    _ = &a;
+    const rr = cross(a, b);
+    if (bits(r[0]) != 0xc122a3d8 or bits(r[2]) != 0xbfa99998) return 1;
+    if (r[0] != rr[0] or r[2] != rr[2]) return 2;
+    const y: f32 = 2.6;
+    if (comptime (@as(f64, y) == 2.6)) return 3;
+    const h = comptime @as(f16, @bitCast(@as(u16, 0x4006))) * @as(f16, @bitCast(@as(u16, 0x4316))) -
+        @as(f16, @bitCast(@as(u16, 0x43f7)));
+    if (@as(u16, @bitCast(h)) != 0x424b) return 4;
+    const m = comptime @mulAdd(f32, 1.000244140625, 1.000244140625, 0x1p-60);
+    if (bits(m) != 0x3f801001) return 5;
+    var one: f32 = 1.000244140625;
+    _ = &one;
+    if (@mulAdd(f32, one, one, 0x1p-60) != m) return 6;
+    return 0;
+}
+"#,
+        0,
+    );
+}
+
+#[test]
+fn a_return_in_a_comptime_block_returns_from_the_function_at_run_time() {
+    run_zig_both(
+        r#"
+var g: u8 = 0;
+fn six(k: u8) u8 {
+    _ = k;
+    defer g += 1;
+    comptime {
+        return 6;
+    }
+}
+fn fail(k: u8) error{X}!u8 {
+    _ = k;
+    errdefer g += 10;
+    comptime {
+        return error.X;
+    }
+}
+inline fn xs(comptime n: usize) *const [n:0]u8 {
+    comptime {
+        var buf: [n:0]u8 = undefined;
+        @memset(&buf, 'x');
+        buf[n] = 0;
+        const final = buf;
+        return &final;
+    }
+}
+pub fn main() u8 {
+    var k: u8 = 0;
+    _ = &k;
+    if (six(k) != 6 or g != 1) return 1;
+    if (fail(k)) |_| return 2 else |_| {}
+    if (g != 11) return 3;
+    const a = xs(3);
+    var i: usize = 1;
+    _ = &i;
+    if (a[i] != 'x' or a.len != 3) return 4;
+    return 0;
+}
+"#,
+        0,
+    );
+}
+
+#[test]
+fn an_asm_expression_bound_to_a_constant_is_its_run_time_value() {
+    let src = r#"
+pub fn main() u8 {
+    var a: u64 = 19;
+    _ = &a;
+    const s = asm ("add %[b], %[a]"
+        : [ret] "=r" (-> u64),
+        : [a] "0" (a),
+          [b] "r" (@as(u64, 23)),
+    );
+    const t = .{s};
+    return @intCast(t[0]);
+}
+"#;
+    let options = CompileOptions {
+        target: Target::LinuxX64,
+        ..CompileOptions::default()
+    };
+    let prog = compile_source_with_options(src, &options).expect("asm compile");
+    assert_eq!(Vm::new(prog).run().expect("asm run"), 42);
+}
+
+#[test]
+fn a_call_to_a_run_time_function_is_a_run_time_call() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+var g: u8 = 0;
+fn two() u8 {
+    g += 10;
+    return 2;
+}
+fn f(p: u32) u32 {
+    return p;
+}
+const U = union(enum) { t: type, n: u32 };
+fn size(u: U) usize {
+    return switch (u) {
+        .t => |t| @sizeOf(t),
+        .n => |n| n,
+    };
+}
+fn sizeOpt(o: ?U) usize {
+    const u = o orelse return 100;
+    return size(u);
+}
+const NoHook = struct { x: u8 };
+fn build(comptime T: type) T {
+    if (std.meta.hasFn(T, "make")) return T.make();
+    return .{ .x = 3 };
+}
+pub fn main() u8 {
+    const v = blk: {
+        _ = two();
+        break :blk 5;
+    };
+    const t = .{f(2)};
+    if (@typeInfo(@TypeOf(t)).@"struct".field_attrs[0].@"comptime") return 1;
+    const a: u64 = 255;
+    var b: u8 = a;
+    _ = &b;
+    if (g != 10 or v != 5 or t[0] + b != 257) return 2;
+    if (sizeOpt(.{ .t = u32 }) != 4 or sizeOpt(.{ .t = u64 }) != 8 or sizeOpt(null) != 100) return 3;
+    if (@as(u16, @bitCast(std.math.inf(f16))) != 0x7c00) return 4;
+    if (build(NoHook).x != 3) return 5;
+    return 0;
+}
+"#,
+        0,
+    );
+    let errs = compile_errors(
+        r#"
+fn f(p: u32) u32 {
+    if (p == 1) {
+        const y: u8 = 300;
+        _ = y;
+    }
+    return p;
+}
+pub fn main() u8 {
+    const t = .{f(2)};
+    return @intCast(t[0]);
+}
+"#,
+    );
+    let want = "type `u8` cannot represent integer value `300`";
+    assert!(errs.iter().any(|e| e.message.contains(want)), "{errs:?}");
+}
+
+#[test]
+fn a_switch_handles_each_value_of_its_operand_once() {
+    run_zig_both(
+        r#"
+const E = enum(u8) { a, b, _ };
+const U = union(enum) { x: u8, y: void };
+fn tag(e: E) u8 {
+    return switch (e) {
+        .a => 1,
+        @as(E, @enumFromInt(7)) => 7,
+        _ => 9,
+        .b => 2,
+    };
+}
+fn byte(x: u8) u8 {
+    return switch (x) {
+        0...99 => 1,
+        100, 101 => 2,
+        102...255 => 3,
+    };
+}
+fn err(e: error{ A, B }) u8 {
+    return switch (e) {
+        error.A => 1,
+        error.B => 2,
+        else => unreachable,
+    };
+}
+pub fn main() u8 {
+    var e: E = @enumFromInt(7);
+    var u: U = .{ .x = 4 };
+    var b = true;
+    _ = .{ &e, &u, &b };
+    const k: u8 = switch (u) {
+        .x => |v| v,
+        .y => 0,
+    };
+    const t: u8 = switch (b) {
+        true => 1,
+        false => 0,
+    };
+    const name: u8 = switch (@TypeOf(e)) {
+        E => 1,
+        else => 0,
+    };
+    return tag(e) + tag(@enumFromInt(5)) + byte(101) + err(error.B) + k + t + name;
+}
+"#,
+        7 + 9 + 2 + 2 + 4 + 1 + 1,
+    );
+    for (body, want) in [
+        (
+            "const E = enum { a, b }; var e: E = .a; _ = &e; return switch (e) { .a => 1 };",
+            "unhandled enumeration value: 'b'",
+        ),
+        (
+            "var x: u8 = 0; _ = &x; return switch (x) { 0 => 1 };",
+            "switch must handle all possibilities",
+        ),
+        (
+            "var x = true; _ = &x; return switch (x) { true => 1 };",
+            "switch must handle all possibilities",
+        ),
+        (
+            "const E = enum { a }; var e: E = .a; _ = &e; return switch (e) { .a => 1, else => 2 };",
+            "unreachable else prong; all cases already handled",
+        ),
+        (
+            "var x: u8 = 0; _ = &x; return switch (x) { 0...255 => 1, else => 2 };",
+            "unreachable else prong; all cases already handled",
+        ),
+        (
+            "const E = enum(u8) { a, _ }; var e: E = .a; _ = &e; return switch (e) { .a => 1, _ => 2, else => 3 };",
+            "unreachable else prong; all explicit cases already handled",
+        ),
+        (
+            "const E = enum(u8) { a, _ }; var e: E = .a; _ = &e; return switch (e) { .a => 1 };",
+            "switch on non-exhaustive enum must include 'else' or '_' prong or both",
+        ),
+        (
+            "var x: u8 = 0; _ = &x; return switch (x) { 1, 2 => 1, 2 => 2, else => 3 };",
+            "duplicate switch value",
+        ),
+        (
+            "var e: error{ A, B } = error.A; _ = &e; return switch (e) { error.A => 1 };",
+            "unhandled error value: 'error.B'",
+        ),
+        (
+            "var e: error{A} = error.A; _ = &e; return switch (e) { error.A => 1, else => 2 };",
+            "unreachable else prong; all cases already handled",
+        ),
+        (
+            "const T = u8; return switch (T) { u8 => 1 };",
+            "else prong required when switching on type 'type'",
+        ),
+        (
+            "const U = union { a: u8 }; var u: U = .{ .a = 1 }; _ = &u; return switch (u) { .a => 1 };",
+            "switch on union with no attached enum",
+        ),
+        (
+            "var f: f32 = 1; _ = &f; return switch (f) { else => 1 };",
+            "invalid switch operand type 'f32'",
+        ),
+    ] {
+        let src = format!("pub fn main() u8 {{ {body} }}");
+        let errs = compile_errors(&src);
+        let found = errs
+            .iter()
+            .any(|e| e.message.contains(want) || e.notes.iter().any(|n| n.message.contains(want)));
+        assert!(found, "{src}: {errs:?}");
+    }
+}
+
+#[test]
+fn an_inferred_error_set_holds_the_errors_its_function_returns() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+const S = struct {
+    fn foo() !void {
+        return @This().bar();
+    }
+    fn bar() !void {
+        return error.Bad;
+    }
+    fn baz() !void {
+        return quux();
+    }
+    fn quux() anyerror!void {}
+    fn f1() !void {
+        var a = true;
+        _ = &a;
+        if (a) return error.Foo;
+        return error.Bar;
+    }
+    fn f2() !void {
+        try @This().f1();
+    }
+    fn x(n: u8) !u8 {
+        if (n == 0) return error.Zero;
+        return try x(n - 1);
+    }
+    fn none() !u8 {
+        return 7;
+    }
+    fn noErrdefer() !u8 {
+        errdefer @compileError("no error path");
+        return try none();
+    }
+    var left: u8 = 3;
+    fn loop() !noreturn {
+        while (true) {
+            left -= 1;
+            if (left == 0) return error.Done;
+        }
+    }
+};
+pub fn main() u8 {
+    const FooError = @typeInfo(@typeInfo(@TypeOf(S.foo)).@"fn".return_type.?).error_union.error_set;
+    const BarError = @typeInfo(@typeInfo(@TypeOf(S.bar)).@"fn".return_type.?).error_union.error_set;
+    const BazError = @typeInfo(@typeInfo(@TypeOf(S.baz)).@"fn".return_type.?).error_union.error_set;
+    if (BarError == error{Bad}) return 1;
+    if (FooError == anyerror or BarError == anyerror or BazError == anyerror) return 2;
+    if (FooError == BarError or FooError == BazError or BarError == BazError) return 3;
+    const names = @typeInfo(BarError).error_set.error_names.?;
+    if (names.len != 1 or !std.mem.eql(u8, names[0], "Bad")) return 4;
+    if (@typeInfo(BazError).error_set.error_names != null) return 5;
+    S.f2() catch |err| switch (err) {
+        error.Foo => {},
+        error.Bar => return 6,
+    };
+    const v = S.none() catch @compileError("no error to catch");
+    if (S.none()) |w| {
+        if (w != v) return 7;
+    } else |_| @compileError("no error to branch on");
+    if ((S.noErrdefer() catch 0) != 7) return 8;
+    if (S.loop()) {
+        @compileError("no payload to branch on");
+    } else |err| if (err != error.Done) return 9;
+    _ = S.x(3) catch |e| switch (e) {
+        error.Zero => return 0,
+    };
+    return 10;
+}
+"#,
+        0,
+    );
+    for (src, want) in [
+        (
+            "fn r() !void { const E = @typeInfo(@typeInfo(@TypeOf(r)).@\"fn\".return_type.?).error_union.error_set; _ = @typeInfo(E); }\npub fn main() void { r() catch {}; }",
+            "unable to resolve inferred error set",
+        ),
+        (
+            "pub fn main() u8 { var e: anyerror = error.A; _ = &e; return switch (e) { error.A => 1 }; }",
+            "else prong required when switching on type 'anyerror'",
+        ),
+    ] {
+        let errs = compile_errors(src);
+        assert!(
+            errs.iter().any(|e| e.message.contains(want)),
+            "{src}: {errs:?}"
+        );
+    }
+}
+
+#[test]
+fn a_comptime_return_of_an_error_from_an_optional_payload_function_is_the_error() {
+    run_zig_both(
+        r#"
+fn getE() anyerror!?i32 {
+    return error.Failure;
+}
+fn f() !i32 {
+    _ = try getE();
+    return 1;
+}
+fn a() anyerror!?i32 {
+    const b = error.A;
+    return b;
+}
+fn b2(c: bool) anyerror!?i32 {
+    return if (c) error.B else null;
+}
+fn isErr(v: anyerror!?i32) u8 {
+    return if (v) |_| 0 else |_| 1;
+}
+pub fn main() u8 {
+    const failed: u8 = comptime if (f()) |_| 0 else |_| 1;
+    return comptime isErr(a()) + isErr(b2(true)) + isErr(b2(false)) + failed;
+}
+"#,
+        3,
+    );
+}
+
+#[test]
+fn an_error_union_equals_an_error_it_holds() {
+    run_zig_both(
+        r#"
+fn errorable(x: bool) anyerror!i32 {
+    if (x) return 3;
+    return error.Failure;
+}
+pub fn main() u8 {
+    var t = false;
+    _ = &t;
+    var r: u8 = 0;
+    if (error.Failure == errorable(t)) r += 1;
+    if (errorable(t) == error.Failure) r += 2;
+    if (errorable(!t) == error.Failure) r += 100;
+    if (errorable(!t) != error.Failure) r += 32;
+    if (comptime (error.Failure == errorable(false))) r += 4;
+    if (comptime (errorable(false) == error.Failure)) r += 8;
+    if (comptime (errorable(true) != error.Failure)) r += 16;
+    return r;
+}
+"#,
+        63,
+    );
+}
+
+#[test]
+fn an_optional_error_set_is_the_error_set_with_zero_for_null() {
+    run_zig_both(
+        r#"
+const E = error{ A, B };
+fn get(x: u8) ?anyerror {
+    return switch (x) {
+        0 => null,
+        1 => error.A,
+        else => error.B,
+    };
+}
+const S = struct { a: u8, e: ?E, b: u8 };
+pub fn main() u8 {
+    if (@sizeOf(?anyerror) != @sizeOf(anyerror) or @sizeOf(?E) != 2) return 1;
+    var x: u8 = 0;
+    _ = &x;
+    if (get(x) != null) return 2;
+    if (get(x + 1).? != error.A) return 3;
+    const e = get(x + 2) orelse return 4;
+    if (e != error.B) return 5;
+    var s: S = .{ .a = 1, .e = null, .b = 2 };
+    _ = &s;
+    if (s.e != null) return 6;
+    s.e = error.B;
+    if (s.e.? != error.B or s.a != 1 or s.b != 2) return 7;
+    const c: ?E = comptime blk: {
+        var o: ?E = null;
+        o = error.A;
+        break :blk o;
+    };
+    if (c.? != error.A) return 8;
+    if (if (get(x)) |_| true else false) return 9;
+    return 0;
+}
+"#,
+        0,
+    );
+}
+
+#[test]
+fn the_code_of_an_error_of_a_one_member_set_is_comptime_known() {
+    run_zig_both(
+        r#"
+fn check(x: error{A}, comptime value: u16) u8 {
+    if (@intFromError(x) != value) @compileError("the code is known");
+    return 1;
+}
+fn none(x: error{}) u16 {
+    return @intFromError(x);
+}
+pub fn main() u8 {
+    var e: error{A} = error.A;
+    _ = &e;
+    const n: u8 = if (3 > 2) 2 else @compileError("constants compare at comptime");
+    return check(e, @intFromError(error.A)) + n + @intFromBool(@TypeOf(none) == fn (error{}) u16);
+}
+"#,
+        4,
+    );
+}
+
+#[test]
+fn an_error_cast_keeps_the_error_under_its_result_type() {
+    run_zig_both(
+        r#"
+fn retErrUnion() anyerror!i32 {
+    return 1234;
+}
+fn setToUnion(set: error{ A, B }) error{A}!i32 {
+    return @errorCast(set);
+}
+fn own(b: bool) !void {
+    if (b) return @errorCast(error.Bad);
+}
+pub fn main() u8 {
+    const casted: error{Bad}!i32 = @errorCast(retErrUnion());
+    const v = casted catch return 1;
+    if (v != 1234) return 2;
+    if (setToUnion(error.A)) |_| return 3 else |e| if (e != error.A) return 4;
+    if (comptime setToUnion(error.A)) |_| return 5 else |e| if (e != error.A) return 6;
+    own(false) catch return 7;
+    if (own(true)) |_| return 8 else |e| if (e != error.Bad) return 9;
+    const names = @typeInfo(@typeInfo(@TypeOf(own(false))).error_union.error_set).error_set.error_names.?;
+    if (names.len != 1) return 10;
+    return 0;
+}
+"#,
+        0,
+    );
+    for (body, want) in [
+        (
+            "var u: anyerror!u8 = 1; _ = &u; const e: anyerror = @errorCast(u); _ = e;",
+            "cannot cast an error union type to error set",
+        ),
+        (
+            "var u: anyerror!u8 = 1; _ = &u; const e: anyerror!u16 = @errorCast(u); _ = e;",
+            "payload types of error unions must match",
+        ),
+        (
+            "var s: error{A} = error.A; _ = &s; const e: error{B} = @errorCast(s); _ = e;",
+            "have no common errors",
+        ),
+        (
+            "const e: error{A} = comptime @errorCast(@as(error{ A, B }, error.B)); _ = e;",
+            "'error.B' not a member of error set",
+        ),
+    ] {
+        let src = alloc::format!("pub fn main() void {{ {body} }}");
+        let errs = compile_errors(&src);
+        assert!(
+            errs.iter().any(|e| e.message.contains(want)),
+            "{src}: {errs:?}"
+        );
+    }
+}
+
+#[test]
+fn an_error_named_on_anyerror_has_the_set_of_that_error() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    const E1 = @TypeOf(error.Foo);
+    if (@TypeOf(E1.Foo) != E1) return 1;
+    const E2 = error{ A, B, C };
+    if (@TypeOf(E2.A) != E2) return 2;
+    if (@TypeOf(@field(anyerror, "NotFound")) != error{NotFound}) return 3;
+    if (@TypeOf(anyerror.Other) != error{Other}) return 4;
+    if (anyerror.Other != error.Other) return 5;
+    return 0;
+}
+"#,
+        0,
+    );
+}
+
+#[test]
+fn index_of_sentinel_counts_the_elements_before_the_sentinel() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+pub fn main() u8 {
+    const s: [*:0]const u8 = "abcd";
+    const w = [_:7]u16{ 1, 2, 3 };
+    return @intCast(std.mem.indexOfSentinel(u8, 0, s) * 10 + std.mem.indexOfSentinel(u16, 7, &w));
+}
+"#,
+        43,
+    );
+}
+
+#[test]
+fn a_comptime_method_call_on_a_global_var_takes_the_global() {
+    run_zig_both(
+        r#"
+const S = struct {
+    n: u8,
+    fn get(s: *S) Handle {
+        return .{ .ptr = s };
+    }
+};
+const Handle = struct {
+    ptr: *S,
+    fn bump(h: Handle) void {
+        h.ptr.n += 1;
+    }
+};
+var inst: S = undefined;
+const h = inst.get();
+pub fn main() u8 {
+    inst = .{ .n = 5 };
+    h.bump();
+    return if (h.ptr == &inst) inst.n else 100 + inst.n;
+}
+"#,
+        6,
+    );
+}
+
+#[test]
+fn equal_anonymous_constants_share_one_address() {
+    run_zig_both(
+        r#"
+const Pair = struct { s: []const u8, n: u8 };
+const opt: ?[:0]const u8 = "bar";
+fn viaCapture() [:0]const u8 {
+    if (opt) |val| return val;
+    return "";
+}
+fn empty() []const u8 {
+    return &[_]u8{};
+}
+pub fn main() u8 {
+    var arr = [_][]const u8{ "a", "b" };
+    _ = &arr;
+    const exp: []const []const u8 = &.{ "a", "b" };
+    const e: []const u8 = &[_]u8{};
+    const lit: [:0]const u8 = "bar";
+    var r: u8 = 0;
+    if (arr[0].ptr == exp[0].ptr) r += 1;
+    if (arr[1].ptr == exp[1].ptr) r += 2;
+    if (e.ptr == empty().ptr) r += 4;
+    const p: *const Pair = &.{ .s = "a", .n = 1 };
+    const q: *const Pair = &.{ .s = "a", .n = 1 };
+    if (p == q) r += 8;
+    if (viaCapture().ptr == lit.ptr) r += 16;
+    return r;
+}
+"#,
+        31,
+    );
+}
+
+#[test]
+fn a_compound_assignment_evaluates_its_place_once() {
+    run_zig_both(
+        r#"
+var calls: u8 = 0;
+var cell: u8 = 10;
+var arr = [_]u8{ 1, 2, 3 };
+const P = struct { a: u8, b: u8 };
+var ps = [_]P{ .{ .a = 1, .b = 2 }, .{ .a = 3, .b = 4 } };
+fn get() ?*u8 {
+    calls += 1;
+    return &cell;
+}
+fn idx() usize {
+    calls += 1;
+    return 1;
+}
+fn ptr() *u8 {
+    calls += 1;
+    return &cell;
+}
+fn slice() []P {
+    calls += 1;
+    return &ps;
+}
+pub fn main() u8 {
+    get().?.* += 1;
+    ptr().* += 1;
+    arr[idx()] += 5;
+    slice()[idx()].b *= 3;
+    return calls * 10 + cell - 12 + arr[1] - 7 + ps[1].b - 12;
+}
+"#,
+        50,
+    );
+}
+
+#[test]
+fn atomic_rmw_takes_every_operation_and_type() {
+    run_zig_both(
+        r#"
+const Op = @import("std").builtin.AtomicRmwOp;
+fn rmw(comptime T: type, p: *T, comptime op: Op, v: T) T {
+    return @atomicRmw(T, p, op, v, .seq_cst);
+}
+var cell: u8 = 0;
+var other: u8 = 0;
+pub fn main() u8 {
+    var r: u32 = 0;
+    var x: usize = 5;
+    if (rmw(usize, &x, .Min, 0) == 5 and x == 0) r |= 1;
+    if (rmw(usize, &x, .Max, 10) == 0 and x == 10) r |= 2;
+    var n: i8 = 0b0110;
+    if (rmw(i8, &n, .Nand, 0b0011) == 0b0110 and n == ~@as(i8, 0b0010)) r |= 4;
+    var p: ?*u8 = &cell;
+    if (@cmpxchgStrong(?*u8, &p, &cell, &other, .seq_cst, .seq_cst) == null and p == &other) r |= 8;
+    if (@cmpxchgStrong(?*u8, &p, &cell, null, .seq_cst, .seq_cst).? == &other) r |= 16;
+    var h: f16 = 1.5;
+    if (@atomicRmw(f16, &h, .Add, 2.0, .seq_cst) == 1.5 and h == 3.5) r |= 32;
+    var g: f32 = 1.5;
+    if (@atomicRmw(f32, &g, .Max, 2.0, .seq_cst) == 1.5 and @atomicLoad(f32, &g, .seq_cst) == 2.0) r |= 64;
+    var d: f64 = 5.0;
+    if (@atomicRmw(f64, &d, .Sub, 1.5, .seq_cst) == 5.0 and d == 3.5) r |= 128;
+    var o: u3 = 7;
+    if (@atomicRmw(u3, &o, .Add, 2, .seq_cst) == 7 and o == 1) r |= 256;
+    var q: i16 = -300;
+    if (@atomicRmw(i16, &q, .Min, -400, .seq_cst) == -300 and @atomicLoad(i16, &q, .seq_cst) == -400) r |= 512;
+    var b: i8 = -1;
+    if (@cmpxchgStrong(i8, &b, -1, 4, .seq_cst, .seq_cst) == null and b == 4) r |= 1024;
+    return if (r == 2047) 42 else 1;
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn atomic_rmw_rejects_an_operation_its_type_does_not_take() {
+    for (body, want) in [
+        (
+            "var e: enum { a, b } = .a; _ = @atomicRmw(@TypeOf(e), &e, .Add, .b, .seq_cst);",
+            "@atomicRmw with enum only allowed with .Xchg",
+        ),
+        (
+            "var t = false; _ = @atomicRmw(bool, &t, .Or, true, .seq_cst);",
+            "@atomicRmw with bool only allowed with .Xchg",
+        ),
+        (
+            "var f: f32 = 0; _ = @atomicRmw(f32, &f, .Nand, 1, .seq_cst);",
+            "@atomicRmw with float only allowed with .Xchg, .Add, .Sub, .Max, and .Min",
+        ),
+        (
+            "var x: u8 = 0; _ = @atomicRmw(u8, &x, .Swap, 1, .seq_cst);",
+            "enum `lang.AtomicRmwOp` has no member named `Swap`",
+        ),
+    ] {
+        let errs = compile_errors(&format!("pub fn main() void {{ {body} }}"));
+        assert!(errs.iter().any(|e| e.message == want), "{body}: {errs:?}");
+    }
+}
+
+#[test]
+fn an_unlabeled_break_in_a_labeled_switch_leaves_the_loop() {
+    run_zig_both(
+        r#"
+fn fails(i: u32) !void {
+    if (i == 7) return error.Full;
+}
+pub fn main() u8 {
+    var i: u32 = 0;
+    var sum: u32 = 0;
+    while (i < 20) : (i += 1) {
+        const v: u32 = sw: switch (i % 3) {
+            0 => {
+                if (i == 3) continue;
+                fails(i) catch break;
+                break :sw i;
+            },
+            1 => {
+                fails(i) catch break;
+                continue :sw 2;
+            },
+            else => break :sw 100,
+        };
+        sum += v;
+    }
+    // i = 0, 1, 2, 4, 5, 6 add 0 + 100 + 100 + 100 + 100 + 6; i = 3 adds nothing; i = 7 stops.
+    return @intCast(i * 10 + sum - 400);
+}
+"#,
+        76,
+    );
+}
+
+#[test]
+fn a_loop_with_a_break_continues_past_a_noreturn_else() {
+    run_zig_both(
+        r#"
+var hits: u32 = 0;
+fn f(xs: []const u32) u32 {
+    for (xs) |x| (if (x == 1) break) else unreachable;
+    hits += 1;
+    return 7;
+}
+fn w(xs: []const u32) u32 {
+    var i: usize = 0;
+    while (i < xs.len) : (i += 1) {
+        if (xs[i] == 1) break;
+    } else return 3;
+    return 7;
+}
+fn outer(n: u32) u32 {
+    var i: u32 = 0;
+    o: while (i < 5) : (i += 1) {
+        for (0..5) |j| {
+            if (i * j == n) break :o;
+        }
+    } else return 3;
+    return 7;
+}
+pub fn main() u8 {
+    const xs = [_]u32{ 0, 1, 2 };
+    const ys = [_]u32{ 0, 2 };
+    var r: u32 = 0;
+    if (f(&xs) == 7 and hits == 1) r |= 1;
+    if (w(&xs) == 7 and w(&ys) == 3) r |= 2;
+    if (outer(6) == 7 and outer(100) == 3) r |= 4;
+    return @intCast(r);
+}
+"#,
+        7,
+    );
+}
+
+#[test]
+fn packed_structs_compare_by_their_bits() {
+    run_zig_both(
+        r#"
+const P = packed struct(u32) { n: bool, pad: u31 = 0 };
+const W = packed struct(u128) { lo: u64, hi: u64 };
+const T = packed struct { a: u20, b: u4 };
+pub fn main() u8 {
+    var r: u32 = 0;
+    var x: P = .{ .n = false };
+    var y: P = .{ .n = true };
+    _ = .{ &x, &y };
+    if (x != y and !(x == y) and x == x) r |= 1;
+    var w1: W = .{ .lo = 1, .hi = 2 };
+    var w2: W = .{ .lo = 1, .hi = 3 };
+    _ = .{ &w1, &w2 };
+    if (w1 != w2) r |= 2;
+    w2.hi = 2;
+    if (w1 == w2) r |= 4;
+    var t1: T = .{ .a = 5, .b = 1 };
+    var t2: T = .{ .a = 5, .b = 2 };
+    _ = .{ &t1, &t2 };
+    if (t1 != t2 and t1 == T{ .a = 5, .b = 1 }) r |= 8;
+    var o1: ?P = x;
+    var o2: ?P = y;
+    _ = .{ &o1, &o2 };
+    if (o1 != o2 and o1 == o1 and o1 != null) r |= 16;
+    return @intCast(r);
+}
+"#,
+        31,
+    );
+}
+
+#[test]
+fn equality_rejects_a_type_that_is_not_self_comparable() {
+    for (decl, want) in [
+        (
+            "const S = struct { a: u32 }; var x: S = .{ .a = 1 };",
+            "`root.main.S`",
+        ),
+        (
+            "const S = struct { a: u32 }; var x: ?S = .{ .a = 1 };",
+            "`?root.main.S`",
+        ),
+        ("var x: [2]u8 = .{ 1, 2 };", "`[2]u8`"),
+        ("var b: [2]u8 = .{ 1, 2 }; var x: []u8 = &b;", "`[]u8`"),
+    ] {
+        let src = format!("pub fn main() void {{ {decl} _ = &x; _ = x == x; }}");
+        let errs = compile_errors(&src);
+        let op = "operator == not allowed for type `";
+        let hit = |m: &str| m.starts_with(op) && m.ends_with(want);
+        assert!(errs.iter().any(|e| hit(&e.message)), "{decl}: {errs:?}");
+    }
+}
+
+#[test]
+fn a_break_operand_is_evaluated_before_the_defers_it_runs() {
+    run_zig_both(
+        r#"
+var open: bool = false;
+var log: u32 = 0;
+fn stat() !u32 {
+    if (!open) return error.BadFd;
+    return 5;
+}
+fn note(d: u32) void {
+    log = log * 10 + d;
+}
+fn closes() !u32 {
+    const v = blk: {
+        open = true;
+        defer open = false;
+        break :blk try stat();
+    };
+    return v;
+}
+fn reads() u32 {
+    var x: u32 = 4;
+    const v = blk: {
+        defer x += 1;
+        break :blk x;
+    };
+    return v * 10 + x;
+}
+fn nested(n: u32) u32 {
+    var hold: u32 = 0;
+    const v = outer: {
+        defer hold += 100;
+        {
+            hold = 7;
+            defer hold = 0;
+            if (n > 0) break :outer hold + n;
+        }
+        break :outer 0;
+    };
+    return v + hold;
+}
+pub fn main() u8 {
+    var r: u32 = 0;
+    if ((closes() catch 0) == 5) r |= 1;
+    if (reads() == 45) r |= 2;
+    blk: {
+        defer note(2);
+        break :blk note(1);
+    }
+    if (log == 12) r |= 4;
+    if (nested(3) == 110) r |= 8;
+    return @intCast(r);
+}
+"#,
+        15,
+    );
+}
+
+#[test]
+fn an_error_union_is_the_payload_of_an_error_union_of_it() {
+    run_zig_both(
+        r#"
+const E = error{ A, B, Canceled };
+const Stream = struct { fd: i32 };
+fn wrap(x: E!Stream) error{Canceled}!(E!Stream) {
+    return x;
+}
+fn conn(ok: bool) E!Stream {
+    if (ok) return .{ .fd = 7 };
+    return error.B;
+}
+fn enqueue(ok: bool) error{Canceled}!(E!Stream) {
+    const result = conn(ok) catch |err| switch (err) {
+        error.Canceled => |e| return e,
+        else => |e| e,
+    };
+    if (@TypeOf(result) != error{ A, B }!Stream) return error.Canceled;
+    return result;
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    const b = wrap(error.B) catch return 101;
+    if (b) |_| {} else |e| {
+        if (e == error.B) r |= 1;
+    }
+    const a = wrap(.{ .fd = 7 }) catch return 102;
+    if (a) |s| {
+        if (s.fd == 7) r |= 2;
+    } else |_| {}
+    if (enqueue(true) catch return 103) |s| {
+        if (s.fd == 7) r |= 4;
+    } else |_| {}
+    if (enqueue(false) catch return 104) |_| {} else |e| {
+        if (e == error.B) r |= 8;
+    }
+    return r;
+}
+"#,
+        15,
+    );
+}
+
+#[test]
+fn an_enum_literal_resolves_under_the_peer_type_of_its_branch() {
+    run_zig_both(
+        r#"
+const TE = enum { none, chunked, other };
+const U = union(enum) { a: u32, b, c };
+noinline fn orelse_(o: ?TE) u8 {
+    return @intFromEnum(o orelse .chunked);
+}
+noinline fn cmp(o: ?TE) bool {
+    return .other == (o orelse .other);
+}
+noinline fn if_(c: bool, t: TE) u8 {
+    return @intFromEnum(if (c) t else .other);
+}
+noinline fn switch_(n: u8, t: TE) u8 {
+    const v = switch (n) {
+        0 => t,
+        1 => .chunked,
+        else => .other,
+    };
+    return @intFromEnum(v);
+}
+noinline fn block(c: bool, t: TE) u8 {
+    const v = blk: {
+        if (c) break :blk .other;
+        break :blk t;
+    };
+    return @intFromEnum(v);
+}
+fn fails(b: bool) error{X}!TE {
+    if (b) return error.X;
+    return .none;
+}
+noinline fn catch_(b: bool) u8 {
+    return @intFromEnum(fails(b) catch .other);
+}
+noinline fn union_(c: bool, u: U) u8 {
+    const v = if (c) u else .c;
+    return @intFromEnum(@as(@typeInfo(U).@"union".tag_type.?, v));
+}
+noinline fn opt(c: bool, t: ?TE) ?TE {
+    return if (c) t else .chunked;
+}
+pub fn main() u8 {
+    var r: u16 = 0;
+    if (orelse_(null) == 1 and orelse_(.other) == 2) r |= 1;
+    if (cmp(null) and !cmp(.none)) r |= 2;
+    if (if_(false, .none) == 2 and if_(true, .chunked) == 1) r |= 4;
+    if (switch_(0, .none) == 0 and switch_(1, .none) == 1 and switch_(5, .none) == 2) r |= 8;
+    if (block(true, .none) == 2 and block(false, .chunked) == 1) r |= 16;
+    if (catch_(true) == 2 and catch_(false) == 0) r |= 32;
+    if (union_(false, .{ .a = 1 }) == 2 and union_(true, .b) == 1) r |= 64;
+    if (opt(false, null).? == .chunked and opt(true, null) == null) r |= 128;
+    return @intCast(r & 0xff);
+}
+"#,
+        255,
+    );
+    let src = "const TE = enum { a, b }; pub fn main() void { var o: ?TE = null; _ = &o; _ = o orelse .c; }";
+    let errs = compile_errors(src);
+    assert!(
+        errs.iter()
+            .any(|e| e.message.contains("has no member named `c`")),
+        "{errs:?}"
+    );
+}
+
+#[test]
+fn an_array_and_a_vector_coerce_element_by_element() {
+    run_zig_both(
+        r#"
+noinline fn digits(text: *const [2]u8) u16 {
+    const V = @Vector(2, u16);
+    const bytes: V = text.*;
+    const d = bytes -% @as(V, @splat('0'));
+    if (@reduce(.Or, d > @as(V, @splat(9)))) return 1000;
+    return @reduce(.Add, d *% V{ 10, 1 });
+}
+noinline fn to_array(v: @Vector(3, i8)) [3]i32 {
+    return v;
+}
+noinline fn to_float(a: [2]f32) @Vector(2, f64) {
+    return a;
+}
+noinline fn same(a: [4]u8) @Vector(4, u8) {
+    return a;
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    if (digits("42") == 42 and digits("Di") == 1000) r |= 1;
+    const a = to_array(.{ -1, 2, -128 });
+    if (a[0] == -1 and a[1] == 2 and a[2] == -128) r |= 2;
+    const f = to_float(.{ 1.5, -0.25 });
+    if (f[0] == 1.5 and f[1] == -0.25) r |= 4;
+    if (@reduce(.Add, @as(@Vector(4, u32), same(.{ 1, 2, 3, 4 }))) == 10) r |= 8;
+    return r;
+}
+"#,
+        15,
+    );
+    let src = "pub fn main() void { var a: [3]u8 = .{ 1, 2, 3 }; _ = &a; const v: @Vector(2, u8) = a; _ = v; }";
+    let errs = compile_errors(src);
+    assert!(
+        errs.iter().any(|e| e.message.contains("expected type")),
+        "{errs:?}"
+    );
+}
+
+#[test]
+fn a_const_cast_has_the_operand_type_before_its_result_type() {
+    run_zig_both(
+        r#"
+const R = struct { buf: []u8, n: usize };
+noinline fn len(s: []u8) usize {
+    return s.len;
+}
+noinline fn first(p: *const [4]u8) []u8 {
+    return @constCast(p);
+}
+noinline fn opt(p: *const [3]u8) ?[*]u8 {
+    return @constCast(p);
+}
+noinline fn opt_ptr(p: ?*const u8) ?*u8 {
+    return @constCast(p);
+}
+noinline fn aligned(p: *const anyopaque) *u32 {
+    return @constCast(@alignCast(@ptrCast(p)));
+}
+pub fn main() u8 {
+    const bytes = "GET /hi\r\n" ++ "a: b\r\n";
+    var r: u8 = 0;
+    const direct: []u8 = @constCast(bytes);
+    if (direct.len == 15) r |= 1;
+    const st: R = .{ .buf = @constCast(bytes), .n = 0 };
+    if (st.buf.len == 15 and st.buf[3] == ' ') r |= 2;
+    if (len(@constCast(bytes)) == 15) r |= 4;
+    var four: [4]u8 = .{ 1, 2, 3, 4 };
+    if (first(&four).len == 4) r |= 8;
+    if (opt(four[0..3])) |m| {
+        if (m[2] == 3 and opt_ptr(null) == null and opt_ptr(&four[1]).?.* == 2) r |= 16;
+    }
+    var word: u32 = 0x01020304;
+    if (aligned(&word).* == 0x01020304) r |= 32;
+    const vol: []volatile u8 = @volatileCast(@as([]volatile u8, &four));
+    if (vol.len == 4) r |= 64;
+    return r;
+}
+"#,
+        127,
+    );
+}
+
+#[test]
+fn a_comptime_string_has_one_address_through_every_lowering() {
+    run_zig_both(
+        r#"
+const dstr: []const u8 = "test str";
+const whole = "hello world";
+fn fill(comptime T: type, r: *T) void {
+    const info = @typeInfo(T).@"struct";
+    inline for (info.field_names, info.field_types, info.field_attrs) |name, ty, attrs| {
+        const dv = attrs.defaultValue(ty);
+        if (dv) |default| @field(r, name) = default;
+    }
+}
+noinline fn addr(p: [*]const u8) usize {
+    return @intFromPtr(p);
+}
+pub fn main() u8 {
+    const T = struct { str: []const u8 = dstr };
+    var r: u8 = 0;
+    const a = T{};
+    var b: T = undefined;
+    fill(T, &b);
+    if (a.str.ptr == b.str.ptr and b.str.len == 8) r |= 1;
+    const s2: []const u8 = whole;
+    if (addr(s2.ptr) == addr(whole) and s2.ptr[s2.len] == 0) r |= 2;
+    if (addr(dstr.ptr) == addr(a.str.ptr)) r |= 4;
+    return r;
+}
+"#,
+        7,
+    );
+}
+
+#[test]
+fn an_element_of_a_comptime_only_array_is_comptime_known() {
+    run_zig_both(
+        r#"
+noinline fn f(v: u64) u64 {
+    return v;
+}
+fn g(comptime T: type, v: T) u64 {
+    return v;
+}
+pub fn main() u8 {
+    const input = [_]comptime_int{ 1, 5, @as(usize, @truncate(0x1234)) };
+    var r: u8 = 0;
+    if (f(input[1]) == 5) r |= 1;
+    if (g(u8, input[0]) == 1) r |= 2;
+    const x: u64 = input[2];
+    if (x == 0x1234) r |= 4;
+    if (input[1] == 5) r |= 8;
+    return r;
+}
+"#,
+        15,
+    );
+    let src = "pub fn main() void { const a = [_]comptime_int{ 1, 2 }; var i: usize = 1; _ = &i; const v: u64 = a[i]; _ = v; }";
+    let errs = compile_errors(src);
+    assert!(
+        errs.iter().any(|e| e
+            .message
+            .contains("must be comptime-known, but index value is runtime-known")),
+        "{errs:?}"
+    );
+}
+
+#[test]
+fn a_container_constant_is_one_object_its_places_point_into() {
+    run_zig_both(
+        r#"
+const M = struct { name: []const u8, x: u32 };
+const cpu = struct {
+    pub const a = M{ .name = "a", .x = 1 };
+    pub const b = M{ .name = "b", .x = 2 };
+};
+const twin1 = M{ .name = "t", .x = 9 };
+const twin2 = M{ .name = "t", .x = 9 };
+const all = [_]*const M{ &cpu.a, &cpu.b };
+const tbl = [_]u32{ 10, 20, 30 };
+noinline fn addr(p: *const anyopaque) usize {
+    return @intFromPtr(p);
+}
+noinline fn find(n: u32) *const M {
+    for (all) |m| if (m.x == n) return m;
+    unreachable;
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    if (find(1) == &cpu.a and find(2) == &cpu.b) r |= 1;
+    var i: usize = 1;
+    _ = &i;
+    if (addr(&tbl[i]) == addr(&tbl[1]) and addr(&tbl[1]) == addr(&tbl) + 4) r |= 2;
+    if (addr(&cpu.a.x) == addr(&cpu.a) + @offsetOf(M, "x")) r |= 4;
+    if (addr(&twin1) != addr(&twin2)) r |= 8;
+    if (tbl[i] == 20 and (&tbl[i]).* == 20) r |= 16;
+    return r;
+}
+"#,
+        31,
+    );
+}
+
+#[test]
+fn a_comptime_element_pointer_points_into_its_sequence() {
+    run_zig_both(
+        r#"
+const Sym = struct { addr: u64, strx: u32, ofile: u32 };
+noinline fn find(s: []const Sym, a: u64) ?*const Sym {
+    for (s) |*x| if (x.addr == a) return x;
+    return null;
+}
+noinline fn inner(comptime T: type, e: T, a: T) bool {
+    return e == a;
+}
+inline fn eq(e: anytype, a: anytype) bool {
+    const T = @TypeOf(e, a);
+    return inner(T, e, a);
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    const s: []const Sym = &.{
+        .{ .addr = 100, .strx = undefined, .ofile = undefined },
+        .{ .addr = 200, .strx = undefined, .ofile = undefined },
+    };
+    if (eq(&s[0], find(s, 100).?)) r |= 1;
+    if (eq(&s[1], find(s, 200).?)) r |= 2;
+    const t: []const Sym = &.{
+        .{ .addr = 100, .strx = 1, .ofile = 2 },
+        .{ .addr = 200, .strx = 3, .ofile = 4 },
+    };
+    if (eq(&t[0], find(t, 100).?)) r |= 4;
+    return r;
+}
+"#,
+        7,
+    );
+}
+
+#[test]
+fn a_comptime_subslice_points_into_its_string() {
+    run_zig_both(
+        r#"
+const whole = "foo://example.com:8042/over";
+const U = struct { scheme: []const u8, host: []const u8 };
+noinline fn addr(p: [*]const u8) usize {
+    return @intFromPtr(p);
+}
+noinline fn parse(s: []const u8) U {
+    return .{ .scheme = s[0..3], .host = s[6..17] };
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    const sub: []const u8 = whole[6..];
+    if (addr(sub.ptr) == addr(whole) + 6) r |= 1;
+    const nested: []const u8 = whole[2..][4..9];
+    if (addr(nested.ptr) == addr(whole) + 6 and nested.len == 5) r |= 2;
+    const head = comptime whole[0..3].*;
+    if (head[0] == 'f' and head[2] == 'o' and head.len == 3) r |= 4;
+    const e = U{ .scheme = whole[0..3], .host = whole[6..17] };
+    const p = parse(whole);
+    if (e.scheme.ptr == p.scheme.ptr and e.host.ptr == p.host.ptr) r |= 8;
+    const moved = (whole.ptr + 4)[0..2];
+    if (addr(moved) == addr(whole) + 4 and moved[1] == '/') r |= 16;
+    return r;
+}
+"#,
+        31,
+    );
+}
+
+#[test]
+fn a_vector_shift_reads_each_amount_lane_at_its_own_width() {
+    run_zig_both(
+        r#"
+const V8 = @Vector(4, u8);
+const V16 = @Vector(8, u16);
+const V64 = @Vector(2, u64);
+const I32 = @Vector(4, i32);
+noinline fn amt(a: u8) u8 {
+    return a;
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    const a: u3 = @intCast(amt(3));
+    const b: u4 = @intCast(amt(9));
+    const c: u6 = @intCast(amt(40));
+    const e: u5 = @intCast(amt(4));
+    const x8: V8 = .{ 1, 2, 3, 0x81 };
+    const s8 = x8 << @splat(a);
+    if (s8[0] == 8 and s8[1] == 16 and s8[2] == 24 and s8[3] == 8) r |= 1;
+    const x16: V16 = .{ 1, 2, 3, 4, 5, 6, 7, 0x8001 };
+    const s16 = x16 >> @splat(b);
+    const t16 = x16 << @splat(b);
+    if (s16[7] == 0x40 and s16[0] == 0 and t16[7] == 0x200 and t16[3] == 4 << 9) r |= 2;
+    var x64: V64 = .{ 1, 0xffff_0000_0000_0000 };
+    x64 >>= @splat(c);
+    if (x64[0] == 0 and x64[1] == 0xff_ff00) r |= 4;
+    const xi: I32 = .{ -64, 64, -1, 7 };
+    const si = xi >> @splat(e);
+    if (si[0] == -4 and si[1] == 4 and si[2] == -1 and si[3] == 0) r |= 8;
+    const per: @Vector(4, u3) = .{ 0, 1, 2, 7 };
+    const sp = x8 << per;
+    if (sp[0] == 1 and sp[1] == 4 and sp[2] == 12 and sp[3] == 0x80) r |= 16;
+    const sx = @shlExact(@as(V8, .{ 1, 2, 3, 0x41 }), @as(@Vector(4, u3), @splat(1)));
+    const sr = @shrExact(@as(V8, .{ 8, 16, 24, 32 }), @as(@Vector(4, u3), @splat(a)));
+    if (sx[3] == 0x82 and sx[2] == 6 and sr[0] == 1 and sr[3] == 4) r |= 32;
+    const ss = @as(V8, .{ 1, 0x40, 0x80, 3 }) <<| @as(V8, @splat(amt(2)));
+    if (ss[0] == 4 and ss[1] == 0xff and ss[2] == 0xff and ss[3] == 12) r |= 64;
+    return r;
+}
+"#,
+        127,
+    );
+}
+
+#[test]
+fn an_index_of_a_zero_bit_element_evaluates_its_operands() {
+    run_zig_both(
+        r#"
+var hits: u8 = 0;
+noinline fn eff() usize {
+    hits += 1;
+    return 0;
+}
+noinline fn idx(b: bool) ?usize {
+    hits += 1;
+    return if (b) 1 else null;
+}
+const vs = [_]void{ {}, {} };
+noinline fn get(vals: [*]const void, b: bool) ?void {
+    return vals[idx(b) orelse return null];
+}
+noinline fn get0(vals: []const u0, b: bool) ?u0 {
+    return vals[idx(b) orelse return null];
+}
+noinline fn wrapIdx() ?void {
+    return vs[eff()];
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    if (get(&vs, false) == null) r |= 1;
+    if (get(&vs, true) != null) r |= 2;
+    const zs = [_]u0{ 0, 0 };
+    if (get0(&zs, false) == null) r |= 4;
+    hits = 0;
+    _ = wrapIdx();
+    const v = vs[eff()];
+    _ = v;
+    _ = vs[eff()];
+    if (hits == 3) r |= 8;
+    return r;
+}
+"#,
+        15,
+    );
+}
+
+#[test]
+fn an_assignment_evaluates_its_place_before_its_value() {
+    run_zig_both(
+        r#"
+var log: [4]u8 = .{ 0, 0, 0, 0 };
+var n: usize = 0;
+noinline fn mark(c: u8) usize {
+    log[n] = c;
+    n += 1;
+    return 0;
+}
+noinline fn val(c: u8) u32 {
+    log[n] = c;
+    n += 1;
+    return 7;
+}
+var a: u32 = 1;
+var b: u32 = 2;
+pub fn main() u8 {
+    var r: u8 = 0;
+    var arr = [_]u32{ 0, 0 };
+    arr[mark('p')] = val('v');
+    if (log[0] == 'p' and log[1] == 'v' and arr[0] == 7) r |= 1;
+    var p: *u32 = &a;
+    p.* = blk: {
+        p = &b;
+        break :blk 9;
+    };
+    if (a == 9 and b == 2) r |= 2;
+    var units = [_]void{ {}, {} };
+    n = 0;
+    units[mark('u')] = {};
+    if (n == 1 and log[0] == 'u') r |= 4;
+    return r;
+}
+"#,
+        7,
+    );
+}
+
+#[test]
+fn a_typeof_operand_evaluates_the_comptime_parts_of_a_call() {
+    run_zig_both(
+        r#"
+var bumps: u8 = 0;
+fn bump() u8 {
+    bumps += 1;
+    return bumps;
+}
+inline fn three(comptime n: usize) usize {
+    return n + 2;
+}
+inline fn arr(comptime n: usize) *const [three(n):0]u8 {
+    comptime {
+        var buf: [three(n):0]u8 = undefined;
+        for (&buf) |*b| b.* = 'a';
+        buf[buf.len] = 0;
+        const final = buf;
+        return &final;
+    }
+}
+fn sized(comptime n: usize) [three(n)]u16 {
+    return [_]u16{7} ** three(n);
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    if (@TypeOf(arr(1)) == *const [3:0]u8) r |= 1;
+    if (@TypeOf(arr(4)) == *const [6:0]u8) r |= 2;
+    if (@TypeOf(sized(4)) == [6]u16) r |= 4;
+    if (@TypeOf(comptime three(5)) == usize and comptime three(5) == 7) r |= 8;
+    const T = @TypeOf(bump());
+    if (T == u8 and bumps == 0) r |= 16;
+    return r;
+}
+"#,
+        31,
+    );
+}
+
+#[test]
+fn an_optional_coerces_to_an_optional_of_it_as_the_payload() {
+    run_zig_both(
+        r#"
+noinline fn get(b: bool) ?u8 {
+    return if (b) 5 else null;
+}
+noinline fn wrap(x: ?u8) ??u8 {
+    return x;
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    const ct: ??u8 = @as(?u8, null);
+    if (ct != null and ct.? == null) r |= 1;
+    const rt: ??u8 = get(false);
+    if (rt != null and rt.? == null) r |= 2;
+    const w = wrap(null);
+    if (w != null and w.? == null) r |= 4;
+    const lit: ??u8 = null;
+    if (lit == null) r |= 8;
+    const five: ??u8 = get(true);
+    if (five.?.? == 5) r |= 16;
+    const ce: anyerror!?u8 = @as(?u8, null);
+    if (ce catch unreachable == null) r |= 32;
+    return r;
+}
+"#,
+        63,
+    );
+}
+
+#[test]
+fn a_while_condition_breaks_and_continues_the_enclosing_loop() {
+    run_zig_both(
+        r#"
+var calls: u8 = 0;
+noinline fn next(fail_at: u8) !?u8 {
+    calls += 1;
+    if (calls >= fail_at) return error.Boom;
+    return calls;
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    var outer_iters: u8 = 0;
+    var inner_vals: u8 = 0;
+    for (0..3) |_| {
+        outer_iters += 1;
+        calls = 0;
+        while (next(3) catch {
+            continue;
+        }) |v| {
+            inner_vals += v;
+        }
+        r |= 128;
+    }
+    if (outer_iters == 3) r |= 1;
+    if (inner_vals == 9) r |= 2;
+    if (calls == 3) r |= 4;
+    var outer2: u8 = 0;
+    for (0..3) |_| {
+        outer2 += 1;
+        calls = 0;
+        while (next(2) catch break) |_| {}
+    }
+    if (outer2 == 1) r |= 8;
+    return r;
+}
+"#,
+        15,
+    );
+}
+
+#[test]
+fn a_vector_takes_the_next_power_of_two_of_its_bytes() {
+    run_zig_both(
+        r#"
+const V6 = @Vector(6, u8);
+const V3h = @Vector(3, u16);
+const V5 = @Vector(5, u8);
+noinline fn r6() V6 {
+    return .{ 1, 2, 3, 4, 5, 6 };
+}
+noinline fn r3h() V3h {
+    return .{ 1, 2, 3 };
+}
+noinline fn r5() V5 {
+    return .{ 1, 2, 3, 4, 5 };
+}
+noinline fn sh(a: @Vector(4, u8), b: @Vector(2, u8)) V6 {
+    return @shuffle(u8, a, b, [6]i32{ 0, 1, -1, 2, 3, -2 });
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    if (@sizeOf(V6) == 8 and @alignOf(V6) == 8 and @sizeOf(@Vector(3, u8)) == 4) r |= 1;
+    if (@sizeOf(@Vector(3, u32)) == 16 and @alignOf(@Vector(3, u32)) == 16) r |= 2;
+    if (@sizeOf([2]V6) == 16) r |= 4;
+    if (r6()[5] == 6 and r3h()[2] == 3 and r5()[4] == 5) r |= 8;
+    const s = sh(.{ 0, 2, 1, 3 }, .{ 4, 5 });
+    if (s[4] == 3 and s[5] == 5) r |= 16;
+    return r;
+}
+"#,
+        31,
+    );
+}
+
+#[test]
+fn an_inline_for_capture_of_a_comptime_tuple_field_is_comptime_known() {
+    run_zig_both(
+        r#"
+var sum: u32 = 0;
+fn take(v: anytype) void {
+    sum += @intCast(v);
+}
+fn walk(val: anytype) void {
+    inline for (val) |item| {
+        take(item);
+    }
+}
+fn walkIdx(val: anytype) void {
+    inline for (0..val.len) |i| {
+        take(val[i]);
+    }
+}
+fn walkField(val: anytype) void {
+    take(val[0]);
+    take(@field(val, "1"));
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    sum = 0;
+    walk(.{ 1, 2 });
+    if (sum == 3) r |= 1;
+    sum = 0;
+    walkIdx(.{ 1, 2 });
+    if (sum == 3) r |= 2;
+    sum = 0;
+    walkField(.{ 1, 2 });
+    if (sum == 3) r |= 4;
+    var x: u8 = 5;
+    _ = &x;
+    sum = 0;
+    walk(.{ x, 2 });
+    if (sum == 7) r |= 8;
+    return r;
+}
+"#,
+        15,
+    );
+}
+
+#[test]
+fn a_block_yielding_null_or_a_literal_keeps_its_statements() {
+    run_zig_both(
+        r#"
+const E = enum { a, b };
+var s: u8 = 0;
+noinline fn n() ?u8 {
+    return 3;
+}
+noinline fn nn() ??u8 {
+    return @as(?u8, null);
+}
+noinline fn t() bool {
+    return false;
+}
+noinline fn fail() !?u8 {
+    if (!t()) return error.Boom;
+    return 1;
+}
+noinline fn k() u8 {
+    return 2;
+}
+noinline fn e() E {
+    return .a;
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    s = 0;
+    const a = if (t()) n() else blk: {
+        s += 1;
+        break :blk null;
+    };
+    if (a == null and s == 1) r |= 1;
+    s = 0;
+    const b = nn() orelse blk: {
+        s += 1;
+        break :blk null;
+    };
+    if (b == null and s == 0) r |= 2;
+    s = 0;
+    const c = switch (k()) {
+        1 => n(),
+        else => blk: {
+            s += 1;
+            break :blk null;
+        },
+    };
+    if (c == null and s == 1) r |= 4;
+    s = 0;
+    const d = if (t()) e() else blk: {
+        s += 1;
+        break :blk .b;
+    };
+    if (d == .b and s == 1) r |= 8;
+    s = 0;
+    const f = if (t()) k() else blk: {
+        s += 1;
+        break :blk undefined;
+    };
+    _ = f;
+    if (s == 1) r |= 16;
+    s = 0;
+    var err: anyerror = error.Other;
+    const g = fail() catch |x| blk: {
+        err = x;
+        s += 1;
+        break :blk null;
+    };
+    if (g == null and s == 1 and err == error.Boom) r |= 32;
+    return r;
+}
+"#,
+        63,
+    );
+}
+
+#[test]
+fn float_from_int_of_a_known_integer_converts_its_exact_value() {
+    run_zig_both(
+        r#"
+noinline fn big(x: f64) bool {
+    return x >= 1.8446744073709551e19 and x <= 1.8446744073709553e19;
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    if (big(@floatFromInt(0x7fff_ffff_ffff_ffff * 2 + 1))) r |= 1;
+    if (big(@floatFromInt(1 << 64))) r |= 2;
+    if (big(@floatFromInt(@as(u64, 0xffff_ffff_ffff_ffff)))) r |= 4;
+    var u: u64 = 0xffff_ffff_ffff_ffff;
+    _ = &u;
+    if (big(@floatFromInt(u))) r |= 8;
+    const w: f64 = @floatFromInt(@as(u128, 1 << 127));
+    if (w == 1.7014118346046923e38) r |= 16;
+    const n: f32 = @floatFromInt(-(1 << 70));
+    if (n == @as(f32, -1.1805916e21)) r |= 32;
+    const h: f64 = @floatFromInt(1 << 200);
+    if (h == 1.6069380442589903e60) r |= 64;
+    return r;
+}
+"#,
+        127,
+    );
+}
+
+#[test]
+fn a_comptime_float_compared_with_a_float_takes_its_type() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var r: u8 = 0;
+    const a: f32 = 16777216.0;
+    if (a == 16777217.0) r |= 1;
+    var b: f32 = 16777216.0;
+    _ = &b;
+    if (b == 16777217.0) r |= 2;
+    const c: f32 = 0.1;
+    if (c == 0.1) r |= 4;
+    var d: f32 = 0.1;
+    _ = &d;
+    if (d == 0.1) r |= 8;
+    const e: f32 = -(1 << 70);
+    if (e == -1.1805916e21 and !(e < -1.1805916e21)) r |= 16;
+    const f: f64 = 0.1;
+    const g: f32 = 0.1;
+    if (f != g) r |= 32;
+    if (c >= 0.1 and c <= 0.1) r |= 64;
+    return r;
+}
+"#,
+        127,
+    );
+}
+
+/// A binding's index is its position across the program's libraries: on
+/// Windows `sin`, `cos` and `tan` bind into the C runtime and `log2` and
+/// `exp2` into the math library, in alternation.
+#[test]
+fn calls_into_alternating_libraries_reach_their_functions() {
+    let src = r#"
+pub fn main() u8 {
+    var a: f64 = 2.25;
+    _ = &a;
+    const s = @sin(a);
+    const l = @log2(a);
+    const c = @cos(a);
+    const e = @exp2(a);
+    const t = @tan(a);
+    var r: u8 = 0;
+    if (s > 0.778 and s < 0.7785) r |= 1;
+    if (l > 1.169 and l < 1.17) r |= 2;
+    if (c > -0.6283 and c < -0.628) r |= 4;
+    if (e > 4.75 and e < 4.76) r |= 8;
+    if (t > -1.239 and t < -1.238) r |= 16;
+    return r;
+}
+"#;
+    for target in [
+        Target::MacOSAarch64,
+        Target::LinuxX64,
+        Target::LinuxAarch64,
+        Target::WindowsX64,
+        Target::WindowsAarch64,
+    ] {
+        let opts = CompileOptions::default().with_target(target);
+        let prog = compile_source_with_options(src, &opts).expect("compile failed");
+        assert_eq!(Vm::new(prog).run().expect("VM failed"), 31, "{target:?}");
+    }
+}
+
+#[test]
+fn integers_of_different_types_compare_their_values() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var r: u8 = 0;
+    var a: u128 = 1 << 127;
+    var b: i8 = -1;
+    var c: i128 = -1;
+    var d: u64 = 0xffff_ffff_ffff_ffff;
+    var e: u16 = 300;
+    var f: u8 = 44;
+    _ = .{ &a, &b, &c, &d, &e, &f };
+    if (b < a and a > b and a != b) r |= 1;
+    if (c < a and !(a <= c)) r |= 2;
+    if (c < d and d > c) r |= 4;
+    if (e > f and f < e and @as(u16, f) != e) r |= 8;
+    var g: i16 = -300;
+    _ = &g;
+    if (g < f and !(g >= e)) r |= 16;
+    var h: u32 = 0xffff_ffff;
+    var k: i32 = -1;
+    _ = .{ &h, &k };
+    if (h != k and k < h) r |= 32;
+    return r;
+}
+"#,
+        63,
+    );
+}
+
+#[test]
+fn the_address_of_a_known_constant_outlives_its_frame() {
+    run_zig_both(
+        r#"
+fn make(comptime n: u8) []const u8 {
+    const result = comptime blk: {
+        var a: [3]u8 = undefined;
+        a[0] = n;
+        a[1] = n + 1;
+        a[2] = n + 2;
+        break :blk a;
+    };
+    return &result;
+}
+fn one() *const u32 {
+    const x: u32 = 1234567;
+    return &x;
+}
+fn pair() *const [2]u16 {
+    const v: [2]u16 = comptime .{ 7, 8 };
+    return &v;
+}
+noinline fn clobber(x: u64) u64 {
+    var buf: [64]u64 = undefined;
+    for (&buf, 0..) |*b, i| b.* = x +% i;
+    var s: u64 = 0;
+    for (buf) |b| s +%= b;
+    return s;
+}
+pub fn main() u8 {
+    const a = make(10);
+    const p = one();
+    const b = pair();
+    _ = clobber(0xdeadbeef);
+    var r: u8 = 0;
+    if (a[0] == 10 and a[1] == 11 and a[2] == 12) r |= 1;
+    if (p.* == 1234567) r |= 2;
+    if (b[0] == 7 and b[1] == 8) r |= 4;
+    if (make(10).ptr == a.ptr) r |= 8;
+    return r;
+}
+"#,
+        15,
+    );
+}
+
+#[test]
+fn a_declaration_first_reached_in_a_typeof_operand_has_its_value() {
+    run_zig_both(
+        r#"
+const Class = enum(u2) { universal, application, context_specific, private };
+const Tag = struct {
+    number: u16,
+    class: Class,
+    explicit: bool = true,
+    fn implicit(number: u16, class: Class) Tag {
+        return .{ .number = number, .class = class, .explicit = false };
+    }
+};
+const A = struct {
+    pub const tags = .{ .a = Tag.implicit(3, .context_specific) };
+};
+const B = struct {
+    pub const tag = Tag.implicit(5, .application);
+};
+fn get(comptime C: type, comptime name: []const u8) ?Tag {
+    if (@hasField(@TypeOf(C.tags), name)) return @field(C.tags, name);
+    return null;
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    const t = get(A, "a").?;
+    if (t.number == 3 and t.class == .context_specific and !t.explicit) r |= 1;
+    const T = @TypeOf(B.tag);
+    if (T == Tag and B.tag.number == 5 and B.tag.class == .application) r |= 2;
+    if (get(A, "b") == null) r |= 4;
+    return r;
+}
+"#,
+        7,
+    );
+}
+
+#[test]
+fn switch_items_take_every_value_of_wide_integers() {
+    run_zig_both(
+        r#"
+fn classify(k: u128) u8 {
+    return switch (k) {
+        0...(1 << 127) - 1 => 1,
+        (1 << 127)...0xffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff => 2,
+    };
+}
+fn wide(k: u256) u8 {
+    return switch (k) {
+        0 => 1,
+        1 << 200 => 2,
+        (1 << 200) + 1...(1 << 255) => 3,
+        else => 4,
+    };
+}
+fn signed(k: i200) u8 {
+    return switch (k) {
+        -(1 << 199)...-(1 << 150) => 1,
+        -(1 << 150) + 1...-1 => 2,
+        0 => 3,
+        1...(1 << 199) - 1 => 4,
+    };
+}
+const E = enum(u128) { lo = 1, hi = 1 << 127, _ };
+fn tag(e: E) u8 {
+    return switch (e) {
+        .lo => 1,
+        .hi => 2,
+        _ => 3,
+    };
+}
+fn inl(k: u128) u8 {
+    return switch (k) {
+        inline (1 << 127)...(1 << 127) + 1 => |v| @intCast(v - (1 << 127) + 1),
+        else => 0,
+    };
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    var a: u128 = 1 << 127;
+    var b: u256 = 1 << 200;
+    var c: u256 = 0;
+    var d: i200 = -(1 << 160);
+    var e: E = .hi;
+    var f: E = @enumFromInt((1 << 127) + 5);
+    _ = .{ &a, &b, &c, &d, &e, &f };
+    if (classify(a) == 2 and classify(a - 1) == 1) r |= 1;
+    if (wide(b) == 2 and wide(c) == 1 and wide(b + 1) == 3 and wide(b - 1) == 4) r |= 2;
+    if (signed(d) == 1 and signed(-1) == 2 and signed(0) == 3 and signed(d + (1 << 170)) == 4) r |= 4;
+    if (tag(e) == 2 and tag(f) == 3 and tag(.lo) == 1) r |= 8;
+    if (inl(a) == 1 and inl(a + 1) == 2 and inl(a + 2) == 0) r |= 16;
+    if (comptime classify(1 << 127) == 2 and comptime wide(1 << 200) == 2) r |= 32;
+    return r;
+}
+"#,
+        63,
+    );
+}
+
+/// An `extern "c"` variable the C library defines is bound as the C
+/// library's data under the VM, as the link binds it.
+#[test]
+fn an_extern_c_variable_of_the_c_library_is_bound() {
+    let crate::c5::codegen::StdStream::Data(name) = Target::host().std_stream(1) else {
+        return;
+    };
+    let src = alloc::format!(
+        "extern \"c\" var {name}: *anyopaque;\n\
+         extern \"c\" fn fflush(f: ?*anyopaque) c_int;\n\
+         pub fn main() u8 {{\n    return if (fflush({name}) == 0) 5 else 6;\n}}\n"
+    );
+    run_zig_both(&src, 5);
+}
+
+/// The test runner flushes `stdout` after each test, not every stream of
+/// the process: the JIT runs a program in a process that holds the lock of
+/// a stream the program does not own.
+#[test]
+#[cfg(all(unix, feature = "std"))]
+fn the_test_runner_flushes_only_stdout() {
+    use core::ffi::c_void;
+    unsafe extern "C" {
+        fn tmpfile() -> *mut c_void;
+        fn flockfile(f: *mut c_void);
+        fn funlockfile(f: *mut c_void);
+        fn fclose(f: *mut c_void) -> i32;
+    }
+    let opts = CompileOptions::default().with_test_mode(true);
+    let prog = compile_source_with_options("test \"a\" {}\ntest \"b\" {}\n", &opts)
+        .unwrap_or_else(|errs| panic!("Zig compile failed: {errs:?}"));
+    assert_eq!(Vm::new(prog.clone()).run().expect("VM failed"), 0);
+    let held = unsafe { tmpfile() };
+    assert!(!held.is_null(), "tmpfile");
+    unsafe { flockfile(held) };
+    let (done, ended) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = done.send(jit_run(&prog, &[]).map_err(|e| format!("{e}")));
+    });
+    let status = ended.recv_timeout(std::time::Duration::from_secs(20));
+    unsafe {
+        funlockfile(held);
+        fclose(held);
+    }
+    let status = status.expect("a test's end waited on a stream it does not own");
+    assert_eq!(status, Ok(0));
+}
+
+/// An initializer of a struct that leaves out a field with no default value
+/// is an error, at run time and at comptime, for a declared and a reified
+/// struct: the first missing field, the others in notes.
+#[test]
+fn a_struct_initializer_missing_a_field_without_a_default_is_an_error() {
+    let decls = "const S = struct { red: ?u8, green: ?u8, blue: u8 = 0 };\n\
+        const T = @Struct(.auto, null, &.{ \"red\", \"green\" }, &.{ ?u8, ?u8 }, \
+        &@splat(.{ .default_value_ptr = null }));\n";
+    for (body, msg, notes) in [
+        (
+            "const s: S = .{ .green = 1 }; _ = s;",
+            "missing struct field: red",
+            0,
+        ),
+        (
+            "const t: T = .{ .green = 1 }; _ = t;",
+            "missing struct field: red",
+            0,
+        ),
+        (
+            "const c = comptime S{ .blue = 2 }; _ = c;",
+            "missing struct field: red",
+            1,
+        ),
+        (
+            "const u: struct { u8, u8 } = .{1}; _ = u;",
+            "missing tuple field with index 1",
+            0,
+        ),
+    ] {
+        let src = alloc::format!("{decls}pub fn main() void {{\n    {body}\n}}\n");
+        let errs = compile_errors(&src);
+        assert_eq!(errs[0].message, msg, "{body}");
+        assert_eq!(errs[0].notes.len(), notes, "{body}");
+    }
+    run_zig_both(
+        &alloc::format!(
+            "{decls}pub fn main() u8 {{\n    const s: S = .{{ .red = 1, .green = null }};\n    \
+             return s.red.? + s.blue;\n}}\n"
+        ),
+        1,
+    );
+}
+
+/// A place reached through a pointer takes the pointer's qualifiers, in a
+/// function evaluated at comptime as at run time.
+#[test]
+fn a_place_through_a_pointer_takes_its_qualifiers_at_comptime() {
+    run_zig_both(
+        r#"
+const P = struct { a: u8, b: u32 };
+fn probe() u8 {
+    var buf: [8]u8 = undefined;
+    var s: P = .{ .a = 1, .b = 2 };
+    var t: struct { u8, u16 } = .{ 1, 2 };
+    const p: [*]const u8 = &buf;
+    const q: *const [8]u8 = &buf;
+    const r: *const P = &s;
+    const u: *const struct { u8, u16 } = &t;
+    const sl: []const u8 = &buf;
+    var n: u8 = 0;
+    if (@TypeOf(&p[1]) == *const u8) n += 1;
+    if (@TypeOf(&q[1]) == *const u8) n += 2;
+    if (@TypeOf(&r.b) == *const u32) n += 4;
+    if (@TypeOf(&u[1]) == *const u16) n += 8;
+    if (@TypeOf(&sl[1]) == *const u8) n += 16;
+    if (@TypeOf(&q.*) == *const [8]u8) n += 32;
+    if (@TypeOf(&buf[1]) == *u8) n += 64;
+    return n;
+}
+pub fn main() u8 {
+    return (comptime probe()) & probe();
+}
+"#,
+        127,
+    );
+}
+
+/// At comptime a store through a const pointer, or to a constant, is an
+/// error, and a `|*x|` capture through a const pointer is a `*const`
+/// pointer into the operand.
+#[test]
+fn a_comptime_store_through_a_const_pointer_is_an_error() {
+    for (body, msg) in [
+        (
+            "var b: [2]u8 = .{ 0, 0 }; const p: [*]const u8 = &b; p[0] = 1; return b[0];",
+            "cannot assign to constant",
+        ),
+        (
+            "const x: u8 = 0; x = 1; return x;",
+            "cannot assign to constant",
+        ),
+    ] {
+        let src = alloc::format!(
+            "fn f() u8 {{\n    {body}\n}}\npub fn main() u8 {{\n    return comptime f();\n}}\n"
+        );
+        assert_eq!(compile_errors(&src)[0].message, msg, "{body}");
+    }
+    run_zig_both(
+        r#"
+fn f() u8 {
+    var o: ?u8 = 5;
+    const p: *const ?u8 = &o;
+    var n: u8 = 0;
+    if (p.*) |*x| {
+        if (@TypeOf(x) == *const u8 and x == &o.?) n += 1;
+    }
+    if (o) |*x| {
+        x.* += 1;
+        if (@TypeOf(x) == *u8) n += 2;
+    }
+    return n + o.?;
+}
+pub fn main() u8 {
+    return comptime f();
+}
+"#,
+        9,
+    );
+}

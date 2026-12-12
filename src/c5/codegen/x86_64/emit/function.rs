@@ -38,10 +38,9 @@ fn emit_phi_predecessor_moves(
 }
 
 /// The plan of the moves at the end of block `b`, and whether one of them
-/// stages through scratch ([`moves_stage`]), as a constant feeding a
-/// floating-point phi does: the registers of the phis it feeds and of
-/// their incomes are touched, the rest of what lives out of `b` lives
-/// across.
+/// stages through scratch ([`edge_moves_of`]): the registers of the phis
+/// they feed and of their incomes are touched, the rest of what lives out
+/// of `b` lives across.
 fn edge_plan(
     b: super::super::ir::BlockId,
     func: &FunctionSsa,
@@ -49,26 +48,12 @@ fn edge_plan(
     frame: Frame,
     prefer: [Option<u8>; 2],
 ) -> (Option<ScratchPlan>, bool) {
-    let block = &func.blocks[b as usize];
-    let succs = super::ssa::mem2reg::successors(
-        &block.terminator,
-        &func.computed_goto_targets,
-        &func.jump_tables,
-    );
-    let staged = succs.iter().any(|&s| {
-        let m = super::ssa::emit_common::edge_moves(func, alloc, b, s);
-        moves_stage(&m.int) || !m.fp_const.is_empty() || !m.pred.is_empty()
-    });
+    let (staged, phis) = edge_moves_of(func, alloc, b);
     let Some(masks) = alloc.scratch_sites.as_ref().map(|s| &s.masks) else {
         return (None, staged);
     };
     let reg = |v: super::super::ir::ValueId| int_reg(place_of(alloc, v)).map_or(0u16, |r| 1 << r.0);
-    let mut moved = 0u16;
-    for s in succs {
-        for (id, src, _) in super::ssa::emit_common::edge_phis(func, alloc, b, s) {
-            moved |= reg(id) | reg(src);
-        }
-    }
+    let moved = phis.iter().fold(0u16, |m, &v| m | reg(v));
     let end = masks.block_end[b as usize];
     (
         plan_site(alloc, frame, (moved, end & !moved), &MOVE_ORDER, prefer),
@@ -122,7 +107,9 @@ impl super::ssa::emit_common::EmitBackend for super::ssa::emit_common::X64Backen
     }
     fn fp_spill_store(&self, code: &mut CodeBuf, frame: Frame, slot: u32, src: u8) {
         let (sb, off) = spill_slot_addr(frame, slot);
+        let start = code.len();
         emit_movsd_mem_xmm(code, sb, off, Reg(src));
+        code.spill_stored(start, sb.0, off, src, super::SpillWidth::Scalar);
     }
     fn fp_spill_load(&self, code: &mut CodeBuf, frame: Frame, slot: u32, dst: u8) {
         let (sb, off) = spill_slot_addr(frame, slot);
@@ -133,7 +120,9 @@ impl super::ssa::emit_common::EmitBackend for super::ssa::emit_common::X64Backen
     }
     fn wide_spill_store(&self, code: &mut CodeBuf, frame: Frame, w: VecWidth, slot: u32, src: u8) {
         let (sb, off) = wide_spill_addr(frame, w, slot);
+        let start = code.len();
         emit_wide_store(code, w, sb, off, Reg(src));
+        code.spill_stored(start, sb.0, off, src, super::wide_spill_width(w));
     }
     fn wide_spill_load(&self, code: &mut CodeBuf, frame: Frame, w: VecWidth, slot: u32, dst: u8) {
         let (sb, off) = wide_spill_addr(frame, w, slot);
@@ -152,7 +141,9 @@ impl super::ssa::emit_common::EmitBackend for super::ssa::emit_common::X64Backen
     }
     fn v128_spill_store(&self, code: &mut CodeBuf, frame: Frame, slot: u32, src: u8) {
         let (sb, off) = v128_spill_addr(frame, slot);
+        let start = code.len();
         emit_movups_mem_xmm(code, sb, off, Reg(src));
+        code.spill_stored(start, sb.0, off, src, super::SpillWidth::Vector(16));
     }
     fn v128_spill_load(&self, code: &mut CodeBuf, frame: Frame, slot: u32, dst: u8) {
         let (sb, off) = v128_spill_addr(frame, slot);
@@ -170,7 +161,9 @@ impl super::ssa::emit_common::EmitBackend for super::ssa::emit_common::X64Backen
     }
     fn int_spill_store(&self, code: &mut CodeBuf, frame: Frame, slot: u32, src: u8, _base: u8) {
         let (sb, off) = spill_slot_addr(frame, slot);
+        let start = code.len();
         emit_mov_mem_r(code, sb, off, Reg(src));
+        code.spill_stored(start, sb.0, off, src, super::SpillWidth::Int);
     }
     fn int_spill_load(&self, code: &mut CodeBuf, frame: Frame, slot: u32, dst: u8) {
         let (sb, off) = spill_slot_addr(frame, slot);
@@ -185,11 +178,15 @@ impl super::ssa::emit_common::EmitBackend for super::ssa::emit_common::X64Backen
         _hold: u8,
     ) {
         let (sb, off) = spill_slot_addr(frame, slot);
+        let start = code.len();
         emit_mov_mem_r(code, sb, off, Reg(stage));
+        code.spill_stored(start, sb.0, off, stage, super::SpillWidth::Int);
     }
     fn int_spill_store_auto(&self, code: &mut CodeBuf, frame: Frame, slot: u32, src: u8) {
         let (sb, off) = spill_slot_addr(frame, slot);
+        let start = code.len();
         emit_mov_mem_r(code, sb, off, Reg(src));
+        code.spill_stored(start, sb.0, off, src, super::SpillWidth::Int);
     }
     fn int_reg_load_imm(&self, code: &mut CodeBuf, dst: u8, bits: i64) {
         emit_mov_r_imm64(code, Reg(dst), bits);
@@ -409,13 +406,14 @@ pub(crate) fn emit_function(
         let early_exit = if repeat_tests && !mcount_frame && !is_full_leaf(func, frame, alloc, abi)
         {
             super::ssa::early_exit::early_exit(func, &param_plan).filter(|exit| {
-                emit_early_test(&mut CodeBuf::default(), exit, frame.fixed_regs).is_some()
+                emit_early_test(&mut CodeBuf::default(), exit, frame.fixed_regs, None).is_some()
                     && emit_early_return(
                         &mut CodeBuf::default(),
                         exit,
                         abi,
                         frame.fixed_regs,
                         &mut Vec::new(),
+                        None,
                     )
             })
         } else {
@@ -468,12 +466,14 @@ pub(crate) fn emit_function(
             tail_calls: tail_calls.clone(),
             entry,
             early_exit,
-            early_site: (0, 0),
+            early_site: (EarlySites::default(), 0),
             abs_jump_tables,
             abs32_addrs,
             endbr_targets,
             param_prebatched: alloc::vec![false; func.insts.len()],
-            mem_dest: memory_destinations(func, alloc, &steps),
+            entry_has_preds: super::ssa::emit_common::entry_has_predecessor(func),
+            entry_stored: super::ssa::code_buf::StoredSnapshot::default(),
+            mem_dest: memory_destinations(func, alloc, fcx.frame, fcx.abi, &steps),
             frame_bases: frame_bases_only(func, alloc),
             flag_steps: steps,
             plan,
@@ -515,6 +515,52 @@ fn repeated_blocks(func: &FunctionSsa) -> Vec<bool> {
     }
     let depths = crate::c5::codegen::passes::layout::loop_depths(func);
     depths.iter().map(|&d| d > 0).collect()
+}
+
+/// Per block, whether its innermost natural loop holds no other, runs a
+/// 256-bit instruction (`inst_wide`) and reads or writes no narrower value
+/// in the FP file. A clear in an outer loop serves the loops it holds.
+fn dirty_loops(func: &FunctionSsa, alloc: &Allocation, inst_wide: &[bool]) -> Vec<bool> {
+    use super::ssa::mem2reg::{SuccGraph, dominators};
+    use super::ssa::reg_alloc::VecWidth;
+    use crate::c5::codegen::passes::layout::{LoopForest, natural_loops, rpo_numbers};
+    let n = func.blocks.len();
+    let narrow = |v: u32| {
+        let inst = &func.insts[v as usize];
+        alloc.is_fp_value(inst, v) && alloc.width(v) < VecWidth::V256
+    };
+    let fp_narrow = |i: u32| {
+        let mut any = narrow(i);
+        func.insts[i as usize].for_each_operand(|o| any |= narrow(o));
+        any
+    };
+    let rpo = rpo_numbers(func);
+    let idom = dominators(func);
+    let loops = natural_loops(func, &idom, &SuccGraph::current(func).preds(), &rpo);
+    let forest = LoopForest::build(n, &loops);
+    let mut own_wide = alloc::vec![false; loops.len()];
+    for (b, l) in forest.innermost.iter().enumerate() {
+        if let Some(l) = *l {
+            own_wide[l] |= func.blocks[b]
+                .inst_range
+                .clone()
+                .any(|i| inst_wide[i as usize]);
+        }
+    }
+    for &outer in forest.parent.iter().flatten() {
+        own_wide[outer] = false;
+    }
+    let quiet: Vec<bool> = (loops.iter().zip(own_wide))
+        .map(|(l, own_wide)| {
+            own_wide
+                && !(l.body.iter())
+                    .flat_map(|&b| func.blocks[b as usize].inst_range.clone())
+                    .any(fp_narrow)
+        })
+        .collect();
+    (forest.innermost.iter())
+        .map(|l| l.is_some_and(|l| quiet[l]))
+        .collect()
 }
 
 /// Per value, whether it is a frame object's address that only indexed
@@ -589,8 +635,8 @@ struct FnEmit<'a, 'b> {
     entry: super::FunctionEntry,
     /// The return taken ahead of the frame, when the function has one.
     early_exit: Option<super::ssa::early_exit::EarlyExit>,
-    /// The test's branch displacement and the frame path's start.
-    early_site: (usize, usize),
+    /// The test's branch displacements and the frame path's start.
+    early_site: (EarlySites, usize),
     abs_jump_tables: bool,
     /// A table dispatch carries the table's address as its load's
     /// displacement ([`super::NativeOptions::abs32_addrs`]).
@@ -601,6 +647,8 @@ struct FnEmit<'a, 'b> {
     endbr_targets: alloc::collections::BTreeSet<super::super::ir::BlockId>,
     /// `ParamRef` values the entry parallel copy already placed.
     param_prebatched: Vec<bool>,
+    entry_has_preds: bool,
+    entry_stored: super::ssa::code_buf::StoredSnapshot,
     /// Steps whose flags a branch reads, and the comparisons they answer
     /// ([`flag_steps`]).
     flag_steps: Vec<Option<FlagStep>>,
@@ -667,7 +715,9 @@ impl FnEmit<'_, '_> {
             self.out.cx.prologue_native,
             self.out.cx.code.len(),
         );
+        self.out.cx.code.clear_reg_copies();
         self.place_entry_params()?;
+        self.entry_stored = self.out.cx.code.snapshot_stored();
         let body = self.emit_body()?;
         let frame = self.fcx.frame;
         let kept = self.out.cx.code.take_kept();
@@ -766,12 +816,15 @@ impl FnEmit<'_, '_> {
             // The test and the early return run on every call: they pad
             // where the blocks they stand for do.
             code.windows.enter_block(exit.test_block as usize);
-            let mut probe = CodeBuf::default();
-            emit_early_test(&mut probe, exit, self.fcx.frame.fixed_regs);
-            pad_group(code, 0, probe.len(), Ends::Jump);
-            let site = emit_early_test(code, exit, self.fcx.frame.fixed_regs);
-            debug_assert!(site.is_some(), "the test fit its temporaries at planning");
-            let site = site.unwrap_or(0);
+            let mut relocs = EarlyRelocs {
+                extern_data_names: self.fcx.extern_data_names,
+                data_fixups: self.out.cx.data_fixups,
+                user_extern_data_refs: self.out.cx.user_extern_data_refs,
+                abs_addr_refs: self.out.abs_addr_refs,
+            };
+            let sites = emit_early_test(code, exit, self.fcx.frame.fixed_regs, Some(&mut relocs));
+            debug_assert!(sites.is_some(), "the test fit its temporaries at planning");
+            let sites = sites.unwrap_or_default();
             if exit.predicted {
                 super::ssa::emit_common::record_block_src(
                     func,
@@ -785,14 +838,19 @@ impl FnEmit<'_, '_> {
                     abi,
                     self.fcx.frame.fixed_regs,
                     self.out.cx.asm_extern_call_sites,
+                    Some(&mut relocs),
                 );
                 debug_assert!(emitted, "the return fit its temporaries at planning");
-                let frame_at = code.len();
+            }
+            let frame_at = code.len();
+            for &site in &sites.to_frame {
                 patch_early_branch(code, site, frame_at);
             }
-            self.early_site = (site, code.len());
-            (code.windows.here, code.windows.here_calls) = (false, false);
+            self.early_site = (sites, frame_at);
         }
+        // The frame is set up on every entry: it pads where the entry block
+        // does.
+        code.windows.enter_block(0);
         emit_prologue(
             code,
             func,
@@ -812,7 +870,7 @@ impl FnEmit<'_, '_> {
         };
         let code = &mut *self.out.cx.code;
         let exit_at = code.len();
-        let (site, frame) = self.early_site;
+        let (ref sites, frame) = self.early_site;
         if exit.predicted {
             self.out.cx.early_returns.push(super::EarlyReturn {
                 begin: self.start as u32,
@@ -828,15 +886,24 @@ impl FnEmit<'_, '_> {
             self.out.cx.ssa_line_rows,
         );
         code.windows.enter_block(exit.exit_block as usize);
+        let mut relocs = EarlyRelocs {
+            extern_data_names: self.fcx.extern_data_names,
+            data_fixups: self.out.cx.data_fixups,
+            user_extern_data_refs: self.out.cx.user_extern_data_refs,
+            abs_addr_refs: self.out.abs_addr_refs,
+        };
         let emitted = emit_early_return(
             code,
             exit,
             self.fcx.abi,
             self.fcx.frame.fixed_regs,
             self.out.cx.asm_extern_call_sites,
+            Some(&mut relocs),
         );
         debug_assert!(emitted, "the return fit its temporaries at planning");
-        patch_early_branch(code, site, exit_at);
+        for &site in &sites.to_exit {
+            patch_early_branch(code, site, exit_at);
+        }
         self.out.cx.early_returns.push(super::EarlyReturn {
             begin: self.start as u32,
             frame: (frame - self.start) as u32,
@@ -977,6 +1044,15 @@ impl FnEmit<'_, '_> {
             self.block_offsets.fill(0);
             self.branch_fixups.clear();
             let w = &mut self.out.cx.code.windows;
+            // Only a group under 32 bytes has its padding in `starts`, the
+            // bound relax_branches allowed for.
+            for (first, len) in (w.now.iter_mut().enumerate()).filter(|(_, len)| **len < 32) {
+                let group = first..first + usize::from(w.branches[first]);
+                let saved: usize = (branches[group].iter().zip(&self.branch_short[first..]))
+                    .map(|(b, &short)| if short { b.1 - 2 } else { 0 })
+                    .sum();
+                *len = len.saturating_sub(saved as u8);
+            }
             w.prev = core::mem::take(&mut w.now);
             w.closed_prev = core::mem::take(&mut w.closed_now);
             w.opens = 0;
@@ -1039,7 +1115,16 @@ impl FnEmit<'_, '_> {
         } = self.fcx;
         let block = &func.blocks[block_idx];
         self.block_offsets[block_idx] = self.out.cx.code.len();
-        self.out.cx.code.begin_block();
+        if block_idx == 0
+            && !self.entry_has_preds
+            && !func.is_seh_target(0)
+            && !self.endbr_targets.contains(&0)
+            && !self.upper.at_entry[0]
+        {
+            self.out.cx.code.restore_stored(self.entry_stored);
+        } else {
+            self.out.cx.code.begin_block();
+        }
         self.out.cx.code.label_block(block_idx as u32);
         self.out.cx.code.windows.enter_block(block_idx);
         // A `__try` handler is entered with rsp where the exception left it:
@@ -1132,20 +1217,31 @@ impl FnEmit<'_, '_> {
         if call || matches!(inst, super::super::ir::Inst::InlineAsm { .. }) {
             begin_site(self.out.cx.code, plan);
             let lowered = self.lower_block_inst(block, v, tail_call);
-            return lowered.and(end_scratch(self.out.cx.code));
+            lowered.and(end_scratch(self.out.cx.code))?;
+            self.clear_after(v);
+            return Ok(());
         }
         let bit = |u: u32| int_reg(place_of(alloc, u)).map_or(0u16, |r| 1 << r.0);
         let mut reads = 0u16;
         inst.for_each_operand(|u| {
             reads |= bit(u);
             // A load taken as the memory operand is addressed here.
-            if alloc.fp_mem_operand(u) {
+            if alloc.fp_mem_operand(u) || alloc.int_mem_operand(u) {
                 func.insts[u as usize].for_each_operand(|w| reads |= bit(w));
             }
         });
         begin_inst_site(self.out.cx.code, plan, reads, bit(v));
         let lowered = self.lower_block_inst(block, v, tail_call);
-        lowered.and(end_inst_site(self.out.cx.code))
+        lowered.and(end_inst_site(self.out.cx.code))?;
+        self.clear_after(v);
+        Ok(())
+    }
+
+    /// The `vzeroupper` [`UpperClears::after`] places after `v`.
+    fn clear_after(&mut self, v: super::super::ir::ValueId) {
+        if self.upper.after.get(v as usize) == Some(&true) {
+            super::encode::emit_vzeroupper(self.out.cx.code);
+        }
     }
 
     fn lower_block_inst(
@@ -1265,7 +1361,7 @@ impl FnEmit<'_, '_> {
         for s in saves.iter().filter(|s| !s.stored) {
             call_save(self.out.cx.code, self.fcx.frame, s, true);
         }
-        let lowered = emit_memory_destination(self.out.cx.code, v, &self.mem_dest, &self.fcx)
+        let lowered = emit_memory_destination(&mut self.out, v, &self.mem_dest, &self.fcx)
             .or_else(|| emit_flag_step(self.out.cx.code, v, &self.flag_steps, &self.fcx))
             .unwrap_or_else(|| emit_inst(&mut self.out, inst, v, place, &self.fcx));
         lowered.inspect_err(|_| {
@@ -1313,7 +1409,8 @@ impl FnEmit<'_, '_> {
             let pair = matches!(
                 block.terminator,
                 Terminator::JumpTable { .. } | Terminator::GotoIndirect { .. }
-            ) || tail_call.is_some();
+            ) || tail_call.is_some()
+                || alloc.goto_indirect_fold(block_idx).is_some();
             if pair {
                 Some(ScratchPlan::free(SCRATCH_PAIR))
             } else {
@@ -1391,7 +1488,12 @@ impl FnEmit<'_, '_> {
                 }
                 Ok(())
             }
-            Terminator::Jmp(t) => self.jump_unless_next(block_idx, t),
+            Terminator::Jmp(t) => {
+                if let Some(load) = alloc.goto_indirect_fold(block_idx) {
+                    return self.emit_goto_indirect(load);
+                }
+                self.jump_unless_next(block_idx, t)
+            }
             Terminator::Bz {
                 cond,
                 target,
@@ -1417,7 +1519,19 @@ impl FnEmit<'_, '_> {
                 // The lea's disp32 reaches into the blob; the writer patches
                 // it. A static link indexes the table by its address instead.
                 let (t, base) = (scratch(code, S0), scratch(code, S1));
+                let direct_jmp =
+                    abi.hardening.indirect_branch == crate::c5::codegen::IndirectBranch::Keep;
                 let site = if self.abs32_addrs {
+                    if direct_jmp {
+                        let mem = super::encode::Disp32Mem::Index(rt, 8);
+                        pad_group(code, 0, super::encode::jmp_disp32_len(mem), Ends::Jump);
+                        let field = super::encode::emit_jmp_disp32(code, mem);
+                        if abi.hardening.sls_indirect_jmp {
+                            super::encode::emit_int3(code);
+                        }
+                        self.jump_table_fixups.push((field, table));
+                        return Ok(());
+                    }
                     super::encode::emit_load_disp32(
                         code,
                         LoadKind::I64,
@@ -1429,6 +1543,20 @@ impl FnEmit<'_, '_> {
                     let lea_start = code.len();
                     super::encode::emit_lea_r_rip32(code, base, 0);
                     if self.abs_jump_tables {
+                        if direct_jmp {
+                            let mem = super::encode::Mem::Base {
+                                base,
+                                index: Some((rt, 8)),
+                                disp: 0,
+                            };
+                            pad_group(code, 0, super::encode::jmp_mem_len(mem), Ends::Jump);
+                            super::encode::emit_jmp_mem(code, mem);
+                            if abi.hardening.sls_indirect_jmp {
+                                super::encode::emit_int3(code);
+                            }
+                            self.jump_table_fixups.push((lea_start, table));
+                            return Ok(());
+                        }
                         super::encode::emit_mov_r_sib(code, t, base, rt, 8);
                     } else {
                         super::encode::emit_movsxd_r_sib(code, t, base, rt, 4);
@@ -1571,9 +1699,10 @@ impl FnEmit<'_, '_> {
     }
 
     /// Open a branch group at the current offset, unless `fresh` is unset
-    /// and one is open, padding first when the group the previous pass
-    /// measured would cross or end on a 32-byte boundary here. Returns the
-    /// emission index of the group's first branch.
+    /// and one is open, padding first when the group, at the length the
+    /// previous pass measured less the bytes its shortened branches save,
+    /// would cross or end on a 32-byte boundary here. Returns the emission
+    /// index of the group's first branch.
     fn open_branch_group(&mut self, fresh: bool) -> usize {
         let first = self.branch_fixups.len();
         let code = &mut *self.out.cx.code;
@@ -1608,9 +1737,15 @@ impl FnEmit<'_, '_> {
         w.closed_now[w.open_index] = true;
         if w.now.len() <= first {
             w.now.resize(first + 1, 0);
+            w.branches.resize(first + 1, 0);
         }
         w.now[first] = len.min(usize::from(u8::MAX)) as u8;
-        w.starts.push((start, if len < 32 { len } else { 0 }));
+        w.branches[first] = (self.branch_fixups.len() - first) as u8;
+        // Room for the padding the group takes in the next pass, which only
+        // a block that pads its jumps gives it.
+        if w.here && len < 32 {
+            w.starts.push((start, len));
+        }
     }
 
     /// Reach where an edge to `t` lands from the end of `block_idx`:
@@ -1635,15 +1770,41 @@ impl FnEmit<'_, '_> {
         let FnCtx {
             alloc, frame, abi, ..
         } = self.fcx;
-        let code = &mut *self.out.cx.code;
         // No value living out of the block, nor the target, holds the pair.
         begin_site(
-            code,
+            self.out.cx.code,
             alloc
                 .scratch_sites
                 .as_ref()
                 .map(|_| ScratchPlan::free(SCRATCH_PAIR)),
         );
+        if alloc.int_mem_operand(target) {
+            let Some((mem, _)) =
+                super::inst::folded_int_operand(self.out.cx.code, target, &self.fcx, S0, S1)
+            else {
+                return fail("GotoIndirect: folded load address invalid");
+            };
+            if abi.hardening.indirect_branch == crate::c5::codegen::IndirectBranch::Keep {
+                pad_group(
+                    self.out.cx.code,
+                    0,
+                    super::encode::jmp_mem_len(mem),
+                    Ends::Jump,
+                );
+                let field = super::encode::emit_jmp_mem(self.out.cx.code, mem);
+                super::inst::record_folded_pc_rel(&mut self.out, field, target, &self.fcx);
+                if abi.hardening.sls_indirect_jmp {
+                    super::encode::emit_int3(self.out.cx.code);
+                }
+                return Ok(());
+            }
+            let rt = scratch(self.out.cx.code, S0);
+            let field = super::encode::emit_rm_mem(self.out.cx.code, Mnem::Mov, 8, rt, mem);
+            super::inst::record_folded_pc_rel(&mut self.out, field, target, &self.fcx);
+            emit_hardened_jmp_r(self.out.cx.code, rt, abi, self.out.cx.asm_extern_call_sites);
+            return Ok(());
+        }
+        let code = &mut *self.out.cx.code;
         let tplace = place_of(alloc, target);
         let Some(rt) = materialize_int(code, tplace, S0, frame) else {
             return fail("GotoIndirect: target Place not int reg / spill");
@@ -1658,6 +1819,9 @@ impl FnEmit<'_, '_> {
     fn emit_repeat(&mut self, block_idx: usize, h: super::super::ir::BlockId) -> Emit {
         let block = &self.fcx.func.blocks[h as usize];
         let decided = self.plan.decided_at(block_idx);
+        if self.upper.may_clear.get(h as usize) == Some(&true) && self.out.cx.code.upper_dirty {
+            super::encode::emit_vzeroupper(self.out.cx.code);
+        }
         for v in block.inst_range.clone() {
             if decided.is_none() || !self.plan.is_test_only(v) {
                 self.emit_block_inst(block, v, None)?;
@@ -1746,6 +1910,8 @@ impl FnEmit<'_, '_> {
                     out.abs_addr_refs.push(super::AbsAddrRef {
                         field_offset: site,
                         target: super::AbsAddrTarget::Rodata(base),
+                        addend: 0,
+                        pc_rel: false,
                     });
                 } else {
                     super::ssa::emit_common::rodata_site_fixup(rodata, site, base);
@@ -1870,14 +2036,14 @@ pub(super) fn emit_stack_alloc(code: &mut CodeBuf, bytes: u32, scratch: Option<R
     match scratch {
         Some(counter) if steps > STACK_PROBE_UNROLL_MAX => {
             super::encode::emit_mov_r_imm64(code, counter, steps as i64);
-            let loop_start = code.len();
+            let loop_start = code.loop_head();
             emit_sub_rsp(code, STACK_PROBE_PAGE);
             emit_stack_probe(code);
-            super::encode::emit_ri(code, Mnem::Sub, 8, counter, 1);
-            super::encode::emit_jcc_rel32(code, super::encode::Cc::Ne, 0);
-            let rel = ((loop_start as i64) - (code.len() as i64)) as i32;
-            let patch_at = code.len() - 4;
-            code[patch_at..patch_at + 4].copy_from_slice(&rel.to_le_bytes());
+            let back = jump_group(code, |c| {
+                super::encode::emit_ri(c, Mnem::Sub, 8, counter, 1);
+                super::encode::emit_jcc_rel32(c, super::encode::Cc::Ne, 0);
+            });
+            patch_jump(code, back, 4, loop_start);
         }
         _ => {
             for _ in 0..steps {
@@ -2113,14 +2279,12 @@ fn emit_prologue(
         // environment faults on any XMM access and its callers do not
         // maintain the `al` count, so even the guarded form is unsafe.
         if !abi.no_fp_regs {
-            // test al, al ; je past_fp_save
-            super::encode::emit_test_al_al(code);
-            super::encode::emit_jcc_rel32(code, Cc::E, 0);
-            // The rel32 operand occupies the four bytes just emitted; the
-            // jump is relative to the end of the je instruction (which is
-            // where the XMM stores begin).
-            let rel32_at = code.len() - 4;
-            let fp_save_start = code.len();
+            // test al, al ; je past_fp_save -- eight rbp-relative movups
+            // take at most 56 bytes, so the skip fits a rel8.
+            let skip = jump_group(code, |c| {
+                super::encode::emit_test_al_al(c);
+                super::encode::emit_jcc_rel8(c, Cc::E, 0);
+            });
             // The whole 128 bits: a vector argument occupies its register
             // across the full width (System V AMD64 psABI 3.2.3), and the
             // save slot is 16 bytes wide for exactly that reason.
@@ -2128,8 +2292,8 @@ fn emit_prologue(
                 let off = reg_save + SYSV_GP_SAVE_BYTES as i32 + (i as i32) * 16;
                 super::encode::emit_movups_mem_xmm(code, Reg::RBP, off, Reg(i as u8));
             }
-            let rel = (code.len() - fp_save_start) as i32;
-            code[rel32_at..rel32_at + 4].copy_from_slice(&rel.to_le_bytes());
+            let past = code.len();
+            patch_jump(code, skip, 1, past);
         }
     }
     // The pushed GPRs, then the movups saves of the non-volatile xmms the
@@ -2280,14 +2444,14 @@ fn emit_probes_below_rsp(code: &mut CodeBuf, bytes: u32) {
         }
     } else {
         super::encode::emit_mov_r_imm64(code, Reg::R11, -i64::from(page));
-        let top = code.len();
+        let top = code.loop_head();
         super::encode::emit_mi_sib(code, Mnem::Mov, 8, (Reg::RSP, Reg::R11, 1, 0), 0);
         super::encode::emit_ri(code, Mnem::Sub, 8, Reg::R11, page);
-        super::encode::emit_ri(code, Mnem::Cmp, 8, Reg::R11, -(pages as i32 + 1) * page);
-        super::encode::emit_jcc_rel32(code, Cc::Ne, 0);
-        let rel = (top as i64 - code.len() as i64) as i32;
-        let at = code.len() - 4;
-        code[at..at + 4].copy_from_slice(&rel.to_le_bytes());
+        let back = jump_group(code, |c| {
+            super::encode::emit_ri(c, Mnem::Cmp, 8, Reg::R11, -(pages as i32 + 1) * page);
+            super::encode::emit_jcc_rel32(c, Cc::Ne, 0);
+        });
+        patch_jump(code, back, 4, top);
     }
     if bytes % STACK_PROBE_PAGE > MAX_UNPROBED_STACK_STEP {
         super::encode::emit_mi(code, Mnem::Mov, 8, Reg::RSP, -(bytes as i32), 0);
@@ -2502,7 +2666,7 @@ fn emit_return(
             let width = desc.size.saturating_sub(off).clamp(1, 8);
             let off = off as i32;
             if class == super::abi_classify::RegClass::X87 {
-                super::encode::emit_fld_m80(code, Reg::RCX, off);
+                super::encode::emit_fp_mem(code, "fldt", Reg::RCX, off);
             } else if class != super::abi_classify::RegClass::Integer {
                 emit_agg_load_slot_sse(
                     code,
@@ -2662,6 +2826,7 @@ fn emit_epilogue_ret(
     extern_sites: &mut Vec<super::UserExternCallSite>,
     ex: &mut Vec<(usize, super::X64ExitStep)>,
 ) {
+    code.clear_reg_copies();
     clear_upper(code, frame, wide_result(func, abi));
     pad_epilogue(code, (func, frame, alloc, abi), ret_len(abi), Ends::Call);
     emit_frame_teardown(code, func, frame, alloc, abi, ex);
@@ -2844,16 +3009,18 @@ pub(super) fn emit_canary_check(
     }
     emit_load_stack_guard(code, CANARY_SCRATCH, abi, extern_data_refs);
     let (base, disp) = frame.fp_addr(frame.canary_slot_off());
-    emit_rm(code, Mnem::Cmp, 8, CANARY_SCRATCH, base, disp);
-    super::encode::emit_jcc_rel8(code, Cc::E, 0);
-    let rel8_at = code.len() - 1;
+    let skip = jump_group(code, |c| {
+        emit_rm(c, Mnem::Cmp, 8, CANARY_SCRATCH, base, disp);
+        super::encode::emit_jcc_rel8(c, Cc::E, 0);
+    });
     emit_extern_branch(
         code,
         extern_sites,
         super::STACK_CHK_FAIL_SYMBOL,
         (true, Ends::Call),
     );
-    code[rel8_at] = (code.len() - rel8_at - 1) as u8;
+    let past = code.len();
+    patch_jump(code, skip, 1, past);
     super::encode::emit_zero_r(code, CANARY_SCRATCH);
 }
 
@@ -2887,6 +3054,31 @@ pub(super) fn pad_group(code: &mut CodeBuf, lead: usize, len: usize, ends: Ends)
     let w = &mut code.windows;
     w.open = None;
     w.starts.push((start, len));
+}
+
+/// Emit a group of fixed length that ends in a jump whose displacement
+/// the caller patches -- the jump, or a flag-setting instruction and the
+/// conditional jump it fuses with -- padded where the code pads its jumps.
+/// `emit` runs on a probe first, which measures the group. Returns the
+/// group's end, where the displacement counts from.
+pub(super) fn jump_group(code: &mut CodeBuf, mut emit: impl FnMut(&mut CodeBuf)) -> usize {
+    let mut probe = CodeBuf::default();
+    emit(&mut probe);
+    pad_group(code, 0, probe.len(), Ends::Jump);
+    emit(code);
+    code.len()
+}
+
+/// Point the jump ending at `end`, of a `width`-byte displacement, at
+/// `target`.
+pub(super) fn patch_jump(code: &mut CodeBuf, end: usize, width: usize, target: usize) {
+    let rel = target as i64 - end as i64;
+    if width == 1 {
+        debug_assert!(i8::try_from(rel).is_ok(), "rel8 jump of {rel} bytes");
+        code[end - 1] = rel as u8;
+    } else {
+        code[end - 4..end].copy_from_slice(&(rel as i32).to_le_bytes());
+    }
 }
 
 /// Pad ahead of an epilogue whose teardown precedes a transfer of `len`
@@ -3137,18 +3329,27 @@ fn call_save(code: &mut CodeBuf, frame: Frame, s: &super::ssa::reg_alloc::CallSa
     }
 }
 
-/// The blocks that open with `vzeroupper` in a body holding 256-bit values:
-/// those entered from code that may have run a 256-bit instruction since a
-/// clear, with no 256-bit value live into them. The legacy SSE code after a
-/// vector loop then runs with the upper halves clean, which Zen 2 and Intel
-/// cores otherwise merge into each such instruction.
+/// Where a body holding 256-bit values clears the upper halves with
+/// `vzeroupper`, so that the legacy SSE code after a vector loop runs with
+/// them clean, which Zen 2 and Intel cores otherwise merge into each such
+/// instruction. A block that runs 256-bit code and branches only into
+/// blocks no 256-bit value enters clears after its last such instruction,
+/// so a loop after it runs no clear of its own. A block entered from code
+/// that may have run a 256-bit instruction since a clear, with no 256-bit
+/// value live into it, opens with one. Neither stands in a loop that runs
+/// 256-bit code and no narrower FP instruction: it is dirty again on every
+/// iteration, and its exits clear.
 /// Per block, whether it opens with `vzeroupper` and whether 256-bit code
 /// may have run since a clear when it is entered; per instruction, whether
-/// it runs 256-bit code.
+/// it runs 256-bit code and whether a clear follows it.
 struct UpperClears {
     at_entry: Vec<bool>,
     dirty_in: Vec<bool>,
     runs_wide: Vec<bool>,
+    after: Vec<bool>,
+    /// Per block, whether a dirty entry clears: its copy where a
+    /// predecessor repeats its test, as its own entry does.
+    may_clear: Vec<bool>,
 }
 
 fn upper_clears(
@@ -3165,6 +3366,8 @@ fn upper_clears(
             at_entry: alloc::vec![false; n],
             dirty_in: alloc::vec![false; n],
             runs_wide: Vec::new(),
+            after: Vec::new(),
+            may_clear: Vec::new(),
         };
     }
     let wide = |v: ValueId| (alloc.wide.get(v as usize)).is_some_and(|&w| w >= VecWidth::V256);
@@ -3199,17 +3402,76 @@ fn upper_clears(
         })
         .collect();
     let preds = super::ssa::mem2reg::predecessors(func);
+    // A conditional reading a 256-bit instruction's result may fuse with
+    // it, and a repeat that decides its test skips what only the test reads.
+    let quiet = dirty_loops(func, alloc, &inst_wide);
+    let mut after = alloc::vec![false; func.insts.len()];
+    let mut clears_out = alloc::vec![false; n];
+    let mut exits = Vec::new();
+    for (b, block) in func.blocks.iter().enumerate() {
+        if quiet[b] {
+            continue;
+        }
+        let succs = match block.terminator {
+            Terminator::Jmp(t) => [Some(t), None],
+            Terminator::Bz {
+                cond,
+                target,
+                fall_through,
+            }
+            | Terminator::Bnz {
+                cond,
+                target,
+                fall_through,
+            } if !inst_wide[cond as usize] => [Some(target), Some(fall_through)],
+            _ => continue,
+        };
+        let range = block.inst_range.clone();
+        let last = (range.clone().rev()).find(|&i| inst_wide[i as usize] && plan.lowers(b, i));
+        if let Some(last) = last
+            && !plan.is_skipped(b)
+            && !range
+                .clone()
+                .any(|i| inst_wide[i as usize] && plan.is_test_only(i))
+            && succs.iter().flatten().all(|&t| !wide_in[t as usize])
+        {
+            after[last as usize] = true;
+            clears_out[b] = true;
+            exits.push((b, last, succs));
+        }
+    }
     // Dirty on exit: the block runs a 256-bit instruction, or it was entered
     // dirty and does not clear. Each round only adds dirty edges.
     let (mut clear, mut dirty_out) = (alloc::vec![false; n], alloc::vec![false; n]);
     let mut entered_dirty = alloc::vec![false; n];
+    let may_clear: Vec<bool> = (0..n).map(|b| !wide_in[b] && !quiet[b]).collect();
+    // The predecessors each emitted block is entered from, through the
+    // blocks the plan leaves out, and whether one repeats the block's test
+    // at its own end: that copy clears for its edge alone.
+    let mut entries: Vec<Vec<(usize, bool)>> = alloc::vec![Vec::new(); n];
+    let mut seen = alloc::vec![usize::MAX; n];
+    for b in (0..n).filter(|&b| !plan.is_skipped(b)) {
+        let mut stack: Vec<(BlockId, BlockId)> =
+            preds[b].iter().map(|&p| (p, b as BlockId)).collect();
+        while let Some((p, t)) = stack.pop() {
+            if !plan.is_skipped(p as usize) {
+                let repeats = plan.repeated_at(p as usize, t) == Some(b as BlockId);
+                entries[b].push((p as usize, repeats));
+            } else if core::mem::replace(&mut seen[p as usize], b) != b {
+                stack.extend(preds[p as usize].iter().map(|&q| (q, p)));
+            }
+        }
+    }
     loop {
         let mut changed = false;
-        for b in 0..n {
-            let dirty_in = preds[b].iter().any(|&p| dirty_out[p as usize]);
-            entered_dirty[b] = dirty_in;
-            let c = dirty_in && !wide_in[b];
-            let out = runs_wide[b] || (dirty_in && !c);
+        for b in (0..n).filter(|&b| !plan.is_skipped(b)) {
+            let (mut direct, mut repeated) = (false, false);
+            for &(_, repeats) in entries[b].iter().filter(|e| dirty_out[e.0]) {
+                *(if repeats { &mut repeated } else { &mut direct }) = true;
+            }
+            entered_dirty[b] = direct;
+            let c = direct && may_clear[b];
+            let out = !clears_out[b] && (runs_wide[b] || ((direct || repeated) && !may_clear[b]));
             changed |= c != clear[b] || out != dirty_out[b];
             (clear[b], dirty_out[b]) = (c, out);
         }
@@ -3217,19 +3479,27 @@ fn upper_clears(
             break;
         }
     }
-    // A block the plan leaves out stands where its edges land: the clear
-    // goes there, which holds no 256-bit value either.
-    for b in 0..n {
-        let lands = plan.resolve(b as BlockId) as usize;
-        if clear[b] && plan.is_skipped(b) && !wide_in[lands] {
-            clear[lands] = true;
+    // An exit clear is redundant where each edge lands on a clear: the
+    // target's own entry, or its repeat, which clears when entered dirty.
+    for (b, last, succs) in exits {
+        let served = |t: BlockId| {
+            let s = plan.resolve(t) as usize;
+            if plan.repeated_at(b, t).is_some() {
+                may_clear[s]
+            } else {
+                clear[s]
+            }
+        };
+        if succs.iter().flatten().all(|&t| served(t)) {
+            after[last as usize] = false;
         }
-        entered_dirty[lands] |= entered_dirty[b];
     }
     let dirty_in = (0..n).map(|b| entered_dirty[b] && !clear[b]).collect();
     UpperClears {
         at_entry: clear,
         dirty_in,
         runs_wide: inst_wide,
+        after,
+        may_clear,
     }
 }

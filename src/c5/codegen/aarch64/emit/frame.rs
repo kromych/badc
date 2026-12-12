@@ -29,6 +29,10 @@ pub(crate) struct Frame {
     /// The body makes a call or holds an intrinsic whose lowering needs the
     /// frame record (`body_keeps_frame_record`).
     pub keeps_record: bool,
+    /// No frame record (`x29`) is kept; locals, spills and incoming stack
+    /// arguments address from `sp`, `x30` joins the callee-saved GPRs when
+    /// `keeps_record`, and `x29` is free for allocation on Linux AArch64.
+    pub omit_fp: bool,
     /// Registers `-ffixed-` keeps out of every scratch pick.
     pub fixed_regs: super::FixedRegs,
     /// The FP scratch d-registers, outside the allocator's banks; see
@@ -107,7 +111,8 @@ pub(super) struct Save {
     pub off: u32,
 }
 
-/// The callee saves in slot order: the FP registers, the GPRs, then x19
+/// The callee saves in slot order: the FP registers, the GPRs (plus x30
+/// when a pointerless frame must preserve the link register), then x19
 /// in its own 16-byte slot. Under `consecutive_pairs` each list is sorted
 /// and only consecutive registers pair.
 pub(super) fn save_plan(alloc: &Allocation, frame: Frame) -> Vec<Save> {
@@ -115,6 +120,9 @@ pub(super) fn save_plan(alloc: &Allocation, frame: Frame) -> Vec<Save> {
     let mut base = 0u32;
     for (fp, list) in [(true, &alloc.fp_used), (false, &alloc.gpr_used)] {
         let mut regs = list.clone();
+        if !fp && frame.omit_fp && frame.keeps_record {
+            regs.push(30);
+        }
         if frame.consecutive_pairs {
             regs.sort_unstable();
         }
@@ -212,6 +220,63 @@ pub(crate) fn compute_frame(
     compute_frame_with_tail_calls(func, alloc, abi, target, (max_call_scratch, (0, 0)), &[])
 }
 
+/// Whether `func` on `target` may omit the x29 frame record under `native`:
+/// Linux AArch64 under an explicit `-fomit-frame-pointer` only (gcc and
+/// clang keep the record there by default; Apple and Microsoft ARM64 ABIs
+/// require the chain), with sp fixed across the body and no construct that
+/// reads x29 directly.
+pub(crate) fn frame_pointer_free(
+    func: &FunctionSsa,
+    target: Target,
+    native: &super::NativeOptions,
+) -> bool {
+    use crate::c5::op::Intrinsic as I;
+    if target != Target::LinuxAarch64 || native.omit_frame_pointer != Some(true) {
+        return false;
+    }
+    let abi = target.abi_for(func.conv);
+    if func.is_naked
+        || func.is_variadic
+        || func.has_returns_twice_call
+        || func.has_seh()
+        || !func.funclet_slots.is_empty()
+        || super::ssa::emit_common::uses_dynamic_alloca(func)
+        || func.frame_align > 16
+        || func.sve_pcs.is_some()
+        || super::ssa::emit_common::slots16(func.locals.max(0) as u32)
+            .saturating_add(func.realign_region_bytes.max(0) as u32)
+            > super::ssa::emit_common::MAX_UNPROBED_STACK_STEP
+    {
+        return false;
+    }
+    func.insts.iter().all(|inst| {
+        if inst.sve_kind().is_some() {
+            return false;
+        }
+        match inst {
+            Inst::InlineAsm { asm, .. } => {
+                use super::super::ir::AsmConstraint;
+                !asm.may_move_sp(target)
+                    && !asm.references_sp()
+                    && !asm.references_x29()
+                    && asm.clobber_regs & (1 << 29) == 0
+                    && !asm.operands.iter().any(|o| {
+                        matches!(
+                            o.constraint,
+                            AsmConstraint::Fixed(29)
+                                | AsmConstraint::Bound(29)
+                                | AsmConstraint::Bound(31)
+                        )
+                    })
+            }
+            Inst::Intrinsic { kind, .. } => {
+                I::from_i64(*kind).is_some_and(|i| !intrinsic_keeps_frame(i, abi) && i != I::VaArg)
+            }
+            _ => true,
+        }
+    })
+}
+
 /// `compute_frame` for a body whose calls at `tail_calls` are tail calls.
 pub(crate) fn compute_frame_with_tail_calls(
     func: &FunctionSsa,
@@ -222,8 +287,7 @@ pub(crate) fn compute_frame_with_tail_calls(
     tail_calls: &[usize],
 ) -> Frame {
     let base = super::ssa::emit_common::compute_frame_base(func, alloc);
-    let (declared_locals_bytes, alloc_spill_bytes, saved_gpr_bytes) =
-        (base.locals, base.spills, base.saved_gprs);
+    let (declared_locals_bytes, alloc_spill_bytes) = (base.locals, base.spills);
     // The canary joins the top of the locals region; every fp-relative
     // offset shifts by it.
     let canary_bytes = super::ssa::emit_common::canary_bytes(func, &base, abi.stack_protect);
@@ -235,6 +299,12 @@ pub(crate) fn compute_frame_with_tail_calls(
     let vl_region = sve.z_slots() + sve.p_slots() > 0;
     let dynamic_sp =
         super::ssa::emit_common::uses_dynamic_alloca(func) || func.frame_align > 16 || vl_region;
+    let keeps_record =
+        super::ssa::emit_common::body_keeps_frame_record(func, target, tail_calls, |i| {
+            intrinsic_keeps_frame(i, abi)
+        }) || (!func.is_naked
+            && !func.has_sp_moving_asm(target)
+            && shares_binary128_helper(func, alloc));
     // The parameter cells sit below the locals, whose offsets they leave
     // alone; every region below them shifts by their size.
     let param_cells_bytes = param_cells_bytes(func, alloc, abi);
@@ -255,6 +325,33 @@ pub(crate) fn compute_frame_with_tail_calls(
         && local_base_wins(func, alloc, canary_bytes, upper_bytes) >= 4;
     let uses_x19 = writes_third_scratch || local_base;
     let x19_save_bytes = if uses_x19 { 16u32 } else { 0 };
+    // A host variadic callee reserves its register save area above the
+    // saved fp/lr, where its top edge meets the caller's stack arguments:
+    // the Windows cursor `va_list` walks the two as one region. Windows on
+    // ARM64 saves x0..x7 at an 8-byte stride, AAPCS64 both banks into 192
+    // bytes read through `local_slot_off`.
+    let va_save_bytes = if win_arm64_variadic_callee(func, abi) {
+        WIN_ARM64_GR_SAVE_BYTES
+    } else if aarch64_host_variadic_callee(func, abi) {
+        AARCH64_VA_SAVE_BYTES
+    } else {
+        0
+    };
+    // The allocator gave x29 out on `frame_pointer_free`'s decision, which
+    // rules out everything below; the frame follows that decision.
+    let omit_fp = func.frees_rbp && target == Target::LinuxAarch64;
+    debug_assert!(
+        !omit_fp
+            || !(dynamic_sp
+                || local_base
+                || func.is_naked
+                || func.is_variadic
+                || va_save_bytes != 0),
+        "a function without a frame record needs a fixed sp"
+    );
+    let saved_gpr_bytes = super::ssa::emit_common::slots16(
+        (alloc.gpr_used.len() + usize::from(omit_fp && keeps_record)) as u32,
+    );
     // A region aligned exactly 16 joins the static frame between the spill
     // region and the saved registers; above 16 the prologue realigns sp.
     let region_bytes = func.realign_region_bytes.max(0) as u32;
@@ -286,29 +383,13 @@ pub(crate) fn compute_frame_with_tail_calls(
         + asm_bytes
         + static_region_bytes
         + outgoing_bytes;
-    // A host variadic callee reserves its register save area above the
-    // saved fp/lr, where its top edge meets the caller's stack arguments:
-    // the Windows cursor `va_list` walks the two as one region. Windows on
-    // ARM64 saves x0..x7 at an 8-byte stride, AAPCS64 both banks into 192
-    // bytes read through `local_slot_off`.
-    let va_save_bytes = if win_arm64_variadic_callee(func, abi) {
-        WIN_ARM64_GR_SAVE_BYTES
-    } else if aarch64_host_variadic_callee(func, abi) {
-        AARCH64_VA_SAVE_BYTES
-    } else {
-        0
-    };
     let mut frame = Frame {
         frame_bytes,
         alloc_spill_base: upper_bytes,
         canary_bytes,
         uses_x19,
-        keeps_record: super::ssa::emit_common::body_keeps_frame_record(
-            func,
-            target,
-            tail_calls,
-            |i| intrinsic_keeps_frame(i, abi),
-        ),
+        keeps_record,
+        omit_fp,
         fixed_regs,
         fp_scratch: alloc.fp_scratch,
         count_fp,
@@ -806,24 +887,33 @@ pub(crate) fn asm_binds_directly(
         .count();
     let (mut gp_in, mut fp_in) = (0usize, 0usize);
     let (mut gp_out, mut fp_out) = (0usize, 0usize);
+    let (mut gp_ec, mut fp_ec) = (0usize, 0usize);
     for (i, op) in asm.operands.iter().enumerate() {
         let arg = args.get(i).copied();
         let addressed = naked && matches!(op.constraint, C::Mem | C::MemBase);
-        // An `x` / `y` operand takes a staged register, all below v8.
+        // An `x` / `y` operand takes a staged register in its range.
         if op.fp_limit != 0 {
             return false;
         }
         if op.is_output && !addressed {
-            if !op.value || op.early_clobber {
+            if !op.value {
                 return false;
             }
             // A read-write operand's register is loaded before the template,
-            // so its scratch is one no input shares.
+            // so its scratch is one no input shares; a pure early-clobber
+            // output (`=&`) also needs a register disjoint from every input.
             let rw = usize::from(op.is_rw);
+            let ec = usize::from(!op.is_rw && op.early_clobber);
             match op.constraint {
-                C::Reg if op.width <= 8 => (gp_out, gp_in) = (gp_out + 1, gp_in + rw),
+                C::Reg if op.width <= 8 => {
+                    gp_out += 1;
+                    gp_in += rw;
+                    gp_ec += ec;
+                }
                 C::Fp if !op.is_rw || op.width <= 8 || op.width == 16 => {
-                    (fp_out, fp_in) = (fp_out + 1, fp_in + rw)
+                    fp_out += 1;
+                    fp_in += rw;
+                    fp_ec += ec;
                 }
                 _ => return false,
             }
@@ -855,7 +945,7 @@ pub(crate) fn asm_binds_directly(
             _ => return false,
         }
     }
-    gp_in.max(gp_out) <= gp_free && fp_in.max(fp_out) <= fp_free
+    (gp_in + gp_ec).max(gp_out) <= gp_free && (fp_in + fp_ec).max(fp_out) <= fp_free
 }
 
 /// The values a directly bound statement reads or defines in their own
@@ -989,7 +1079,9 @@ pub(super) fn param_home_off(i: usize, func: &FunctionSsa, frame: Frame) -> i64 
         unreachable!("ICE: parameter {i} has no placement");
     };
     match p {
-        P::Stack(off) | P::StructStack { off, .. } => 16 + off as i64,
+        P::Stack(off) | P::StructStack { off, .. } => {
+            (if frame.omit_fp { 0 } else { 16 }) + off as i64
+        }
         _ => {
             let cell = placements[..i]
                 .iter()
@@ -1117,16 +1209,17 @@ pub(super) fn frame_stack(
         return Default::default();
     }
     let realign = (frame.realign_align, frame.realign_region_bytes);
-    super::ssa::emit_common::frame_stack(frame.parts, 16, realign)
+    let record = if frame.omit_fp { 0 } else { 16 };
+    super::ssa::emit_common::frame_stack(frame.parts, record, realign)
 }
 
 /// A function with no call, no frame, no parameter read from memory and no
 /// callee-saved register skips the frame record and returns off the
-/// caller's lr.
+/// caller's lr. A pointerless frame reads stack parameters straight off sp.
 pub(super) fn is_full_leaf(frame: Frame, alloc: &Allocation) -> bool {
     if frame.frame_bytes != 0
         || frame.va_save_bytes != 0
-        || frame.param_home_needed
+        || (frame.param_home_needed && !frame.omit_fp)
         || frame.uses_x19
     {
         return false;
@@ -1140,6 +1233,55 @@ pub(super) fn is_full_leaf(frame: Frame, alloc: &Allocation) -> bool {
         return false;
     }
     !frame.keeps_record
+}
+
+/// Whether the prologue saves and the epilogue restores `x30` (lr).
+pub(super) fn saves_lr(frame: Frame, alloc: &Allocation) -> bool {
+    !is_full_leaf(frame, alloc) && (!frame.omit_fp || frame.keeps_record)
+}
+
+/// True when the function body has at least two live binary128 conversions in
+/// either direction, so sharing one `bl`-called helper sequence pays for
+/// saving `x30`.
+fn shares_binary128_helper(func: &FunctionSsa, alloc: &Allocation) -> bool {
+    let (mut loads, mut stores) = (0u32, 0u32);
+    for block in &func.blocks {
+        for v in block.inst_range.clone() {
+            if super::ssa::emit_common::is_dead_pure(func, v, alloc) {
+                continue;
+            }
+            match func.insts[v as usize] {
+                Inst::Load {
+                    kind: LoadKind::F128,
+                    ..
+                }
+                | Inst::LoadLocal {
+                    kind: LoadKind::F128,
+                    ..
+                } => {
+                    loads += 1;
+                    if loads >= 2 {
+                        return true;
+                    }
+                }
+                Inst::Store {
+                    kind: StoreKind::F128,
+                    ..
+                }
+                | Inst::StoreLocal {
+                    kind: StoreKind::F128,
+                    ..
+                } => {
+                    stores += 1;
+                    if stores >= 2 {
+                        return true;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    false
 }
 
 /// Whether the function signs its return address under

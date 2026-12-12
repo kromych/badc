@@ -38,6 +38,53 @@ fn round_to_f64(sign: u64, exp: i64, frac: u64, sticky: bool) -> u64 {
     sign + ((e_field << 52) + sig + u64::from(round_up))
 }
 
+/// The value of a hexadecimal floating literal with integer digits `int`,
+/// fraction digits `frac` (other bytes are skipped) and binary exponent
+/// `exp`, rounded once to nearest, ties to even: to binary64, or to
+/// binary32 held as binary64 when `single` (C17 6.4.4.2p3).
+pub(crate) fn hex_float(int: &[u8], frac: &[u8], exp: i64, single: bool) -> f64 {
+    // The first 32 significant hex digits; later non-zero ones are sticky.
+    let (mut mant, mut sticky, mut exp2) = (0u128, false, exp);
+    let int_digits = int.iter().map(|&b| (b, false));
+    for (b, in_frac) in int_digits.chain(frac.iter().map(|&b| (b, true))) {
+        let Some(d) = (b as char).to_digit(16) else {
+            continue;
+        };
+        if mant >> 124 == 0 {
+            mant = mant << 4 | u128::from(d);
+            exp2 -= i64::from(in_frac) * 4;
+        } else {
+            sticky |= d != 0;
+            exp2 += i64::from(!in_frac) * 4;
+        }
+    }
+    if mant == 0 {
+        return 0.0;
+    }
+    let lz = mant.leading_zeros();
+    let norm = mant << lz;
+    let top = (norm >> 64) as u64;
+    let sticky = sticky || norm as u64 != 0;
+    let e = exp2
+        .saturating_add(127 - i64::from(lz))
+        .clamp(-1 << 20, 1 << 20);
+    if !single {
+        return f64::from_bits(round_to_f64(0, e, top, sticky));
+    }
+    // Rounded to odd at binary64 precision, a value narrows to binary32
+    // correctly: binary64 carries more than twice binary32's bits.
+    let e64 = e + 1023;
+    if e64 >= 0x7ff {
+        return f64::INFINITY;
+    }
+    if e64 <= 0 {
+        return 0.0;
+    }
+    let odd = u64::from(top & 0x7ff != 0 || sticky);
+    let bits = (e64 as u64) << 52 | (top >> 11) & ((1 << 52) - 1) | odd;
+    f64::from(f64::from_bits(bits) as f32)
+}
+
 /// Narrow a binary64 bit pattern to binary32, rounding to nearest with
 /// ties to even. A NaN keeps the leading bits of its payload and is
 /// quieted, as the hardware narrowing conversion does.

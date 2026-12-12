@@ -28,40 +28,41 @@ Disassembly of section .text:
 <run>:
                	xorl	%eax, %eax
                	movl	$0x1, %edx
-               	imulq	$0x64, %rdx, %rcx
-               	addq	%rcx, %rax
-               	leaq	0x1(%rcx), %rsi
-               	addq	%rsi, %rax
-               	leaq	0x2(%rcx), %rsi
-               	addq	%rsi, %rax
-               	leaq	0x3(%rcx), %rsi
-               	addq	%rsi, %rax
-               	leaq	0x4(%rcx), %rsi
-               	addq	%rsi, %rax
-               	leaq	0x5(%rcx), %rsi
-               	addq	%rsi, %rax
-               	leaq	0x6(%rcx), %rsi
-               	addq	%rsi, %rax
-               	leaq	0x7(%rcx), %rsi
-               	addq	%rsi, %rax
-               	leaq	0x8(%rcx), %rsi
-               	addq	%rsi, %rax
-               	leaq	0x9(%rcx), %rsi
-               	addq	%rsi, %rax
-               	addq	$0xa, %rcx
-               	addq	%rax, %rcx
-               	imulq	$0x64, %rdx, %rax
-               	leaq	0xb(%rax), %rsi
-               	addq	%rsi, %rcx
-               	leaq	0xc(%rax), %rsi
-               	addq	%rsi, %rcx
-               	leaq	0xd(%rax), %rsi
-               	addq	%rsi, %rcx
-               	leaq	0xe(%rax), %rsi
-               	addq	%rsi, %rcx
-               	addq	$0xf, %rax
-               	addq	%rcx, %rax
-               	incq	%rdx
+               	imull	$0x64, %edx, %ecx
+               	addl	%ecx, %eax
+               	leal	0x1(%rcx), %esi
+               	addl	%esi, %eax
+               	leal	0x2(%rcx), %esi
+               	addl	%esi, %eax
+               	leal	0x3(%rcx), %esi
+               	addl	%esi, %eax
+               	leal	0x4(%rcx), %esi
+               	addl	%esi, %eax
+               	leal	0x5(%rcx), %esi
+               	addl	%esi, %eax
+               	leal	0x6(%rcx), %esi
+               	addl	%esi, %eax
+               	leal	0x7(%rcx), %esi
+               	addl	%esi, %eax
+               	leal	0x8(%rcx), %esi
+               	addl	%esi, %eax
+               	leal	0x9(%rcx), %esi
+               	addl	%esi, %eax
+               	addl	$0xa, %ecx
+               	addl	%eax, %ecx
+               	imull	$0x64, %edx, %eax
+               	leal	0xb(%rax), %esi
+               	addl	%esi, %ecx
+               	leal	0xc(%rax), %esi
+               	addl	%esi, %ecx
+               	leal	0xd(%rax), %esi
+               	addl	%esi, %ecx
+               	leal	0xe(%rax), %esi
+               	addl	%esi, %ecx
+               	addl	$0xf, %eax
+               	addl	%ecx, %eax
+               	incl	%edx
+               	nopl	(%rax)
                	cmpl	$0x5, %edx
                	jl	<addr>
                	retq

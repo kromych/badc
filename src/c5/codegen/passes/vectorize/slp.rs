@@ -101,7 +101,57 @@ struct ForestPlan {
     producer: Vec<Option<(NodeId, usize)>>,
     eliminated: Vec<bool>,
     needs_extract: Vec<bool>,
-    net_gain: i32,
+}
+
+/// Reusable per-block buffers for [`analyze_forest`], reset only across the
+/// instruction indices touched by each trial seed.
+struct ForestScratch {
+    producer: Vec<Option<(NodeId, usize)>>,
+    store_replaced: Vec<bool>,
+    vec_scalar_reads: Vec<u32>,
+    eliminated: Vec<bool>,
+    needs_extract: Vec<bool>,
+    prod_vals: Vec<ValueId>,
+    replaced_stores: Vec<ValueId>,
+    scalar_read_vals: Vec<ValueId>,
+}
+
+impl ForestScratch {
+    fn new(n_insts: usize) -> Self {
+        Self {
+            producer: vec![None; n_insts],
+            store_replaced: vec![false; n_insts],
+            vec_scalar_reads: vec![0; n_insts],
+            eliminated: vec![false; n_insts],
+            needs_extract: vec![false; n_insts],
+            prod_vals: Vec::new(),
+            replaced_stores: Vec::new(),
+            scalar_read_vals: Vec::new(),
+        }
+    }
+
+    fn reset(&mut self) {
+        for v in self.prod_vals.drain(..) {
+            let i = v as usize;
+            self.producer[i] = None;
+            self.eliminated[i] = false;
+            self.needs_extract[i] = false;
+        }
+        for s in self.replaced_stores.drain(..) {
+            self.store_replaced[s as usize] = false;
+        }
+        for v in self.scalar_read_vals.drain(..) {
+            self.vec_scalar_reads[v as usize] = 0;
+        }
+    }
+
+    fn add_scalar_read(&mut self, v: ValueId) {
+        let slot = &mut self.vec_scalar_reads[v as usize];
+        if *slot == 0 {
+            self.scalar_read_vals.push(v);
+        }
+        *slot += 1;
+    }
 }
 
 struct BlockCtx<'a, 'o> {
@@ -140,7 +190,7 @@ impl<'o> Facts<'o> {
                 func.insts[u].for_each_operand(|op| {
                     if op != NO_VALUE
                         && let Some(list) = users.get_mut(op as usize)
-                        && !list.contains(&pc)
+                        && list.last() != Some(&pc)
                     {
                         list.push(pc);
                     }
@@ -239,6 +289,12 @@ impl BlockCtx<'_, '_> {
                     }
                     continue;
                 }
+                if matches!(
+                    inst,
+                    Inst::Call { .. } | Inst::CallExt { .. } | Inst::CallIndirect { .. }
+                ) {
+                    return false;
+                }
                 match self.facts.alias.effect(self.func, u, self.block) {
                     Effect::None => {}
                     Effect::Write(acc_w) => {
@@ -246,7 +302,7 @@ impl BlockCtx<'_, '_> {
                             return false;
                         }
                     }
-                    Effect::Unknown => return false,
+                    Effect::Call(..) | Effect::Unknown => return false,
                 }
             }
         }
@@ -267,8 +323,8 @@ impl BlockCtx<'_, '_> {
                 }
                 match self.facts.alias.effect(self.func, u, self.block) {
                     Effect::None => {}
-                    Effect::Write(acc_w) => {
-                        if !self.facts.alias.disjoint(self.func, &acc_w, &acc_l) {
+                    eff @ (Effect::Write(_) | Effect::Call(..)) => {
+                        if !self.facts.alias.effect_disjoint(self.func, &acc_l, &eff) {
                             return false;
                         }
                     }
@@ -339,7 +395,8 @@ fn run_block<'o>(
     let mut memo: BTreeMap<(VecLane, u8, Vec<ValueId>), NodeId> = BTreeMap::new();
     let mut accepted: Vec<AcceptedSeed> = Vec::new();
     let mut claimed_stores = vec![false; func.insts.len()];
-    let mut best_plan: Option<ForestPlan> = None;
+    let mut scratch = ForestScratch::new(func.insts.len());
+    let mut best_gain: i32 = 0;
 
     for seed in seeds {
         if seed.stores.iter().any(|&s| claimed_stores[s as usize]) {
@@ -356,8 +413,9 @@ fn run_block<'o>(
             &mut memo,
         );
         if nodes[root].pos > seed.pos_store {
-            nodes.truncate(mark_nodes);
-            memo.retain(|_, &mut id| id < mark_nodes);
+            for n in nodes.drain(mark_nodes..) {
+                memo.remove(&(n.lane, n.bytes, n.lanes));
+            }
             continue;
         }
         accepted.push(AcceptedSeed {
@@ -369,24 +427,31 @@ fn run_block<'o>(
             pos_store: seed.pos_store,
             root,
         });
-        let prev_gain = best_plan.as_ref().map_or(0, |p| p.net_gain);
-        let next_plan = analyze_forest(&ctx, &nodes, &accepted);
-        if next_plan.net_gain > prev_gain
-            && cross_seed_motion_ok(&mut ctx, &nodes, &accepted, &next_plan.live_node)
+        let (live_node, next_gain) = analyze_forest(&ctx, &nodes, &accepted, &mut scratch);
+        if next_gain > best_gain
+            && cross_seed_motion_ok(&mut ctx, &nodes, &accepted, &live_node, mark_nodes)
         {
             for &s in &seed.stores {
                 claimed_stores[s as usize] = true;
             }
-            best_plan = Some(next_plan);
+            best_gain = next_gain;
         } else {
             accepted.pop();
-            nodes.truncate(mark_nodes);
-            memo.retain(|_, &mut id| id < mark_nodes);
+            for n in nodes.drain(mark_nodes..) {
+                memo.remove(&(n.lane, n.bytes, n.lanes));
+            }
         }
     }
 
-    let Some(plan) = best_plan else {
+    if accepted.is_empty() {
         return 0;
+    }
+    let (live_node, _) = analyze_forest(&ctx, &nodes, &accepted, &mut scratch);
+    let plan = ForestPlan {
+        live_node,
+        producer: scratch.producer,
+        eliminated: scratch.eliminated,
+        needs_extract: scratch.needs_extract,
     };
     let count = accepted.len();
     emit_forest(func, &nodes, &accepted, &plan);
@@ -394,37 +459,39 @@ fn run_block<'o>(
     count
 }
 
-/// Check that moving multiple store groups and hoisted vector loads within the
-/// same block preserves relative order for every potentially aliasing scalar pair.
+/// Check that moving the newly appended store group (`accepted.last()`) and
+/// any newly added vector loads (`nid >= mark_nodes`) preserves relative order
+/// with every potentially aliasing scalar in the accepted forest.
 fn cross_seed_motion_ok(
     ctx: &mut BlockCtx<'_, '_>,
     nodes: &[SlpNode],
     accepted: &[AcceptedSeed],
     live_node: &[bool],
+    mark_nodes: usize,
 ) -> bool {
-    for i in 0..accepted.len() {
-        for j in (i + 1)..accepted.len() {
-            let (sa, sb) = (&accepted[i], &accepted[j]);
-            let sa_before_sb = sa.pos_store < sb.pos_store;
-            for &a in &sa.stores {
-                for &b in &sb.stores {
-                    let reversed = if sa.pos_store == sb.pos_store {
-                        true
-                    } else if sa_before_sb {
-                        a > b
-                    } else {
-                        a < b
+    let Some((new_seed, prior)) = accepted.split_last() else {
+        return true;
+    };
+    for sa in prior {
+        let sa_before_sb = sa.pos_store < new_seed.pos_store;
+        for &a in &sa.stores {
+            for &b in &new_seed.stores {
+                let reversed = if sa.pos_store == new_seed.pos_store {
+                    true
+                } else if sa_before_sb {
+                    a > b
+                } else {
+                    a < b
+                };
+                if reversed {
+                    let Some(acc_a) = ctx.facts.alias.access(ctx.func, a, ctx.block) else {
+                        return false;
                     };
-                    if reversed {
-                        let Some(acc_a) = ctx.facts.alias.access(ctx.func, a, ctx.block) else {
-                            return false;
-                        };
-                        let Some(acc_b) = ctx.facts.alias.access(ctx.func, b, ctx.block) else {
-                            return false;
-                        };
-                        if !ctx.facts.alias.disjoint(ctx.func, &acc_a, &acc_b) {
-                            return false;
-                        }
+                    let Some(acc_b) = ctx.facts.alias.access(ctx.func, b, ctx.block) else {
+                        return false;
+                    };
+                    if !ctx.facts.alias.disjoint(ctx.func, &acc_a, &acc_b) {
+                        return false;
                     }
                 }
             }
@@ -435,7 +502,12 @@ fn cross_seed_motion_ok(
         if !live_node[nid] || !matches!(node.kind, NodeKind::Load { .. }) {
             continue;
         }
-        for seed in accepted {
+        let seeds_to_check: &[AcceptedSeed] = if nid >= mark_nodes {
+            accepted
+        } else {
+            core::slice::from_ref(new_seed)
+        };
+        for seed in seeds_to_check {
             let load_before_store = node.pos <= seed.pos_store;
             for &l in &node.lanes {
                 for &s in &seed.stores {
@@ -979,14 +1051,15 @@ fn try_match_binary(
     Some((NodeKind::Binary { plan, lhs, rhs }, pos))
 }
 
-/// Compute reachable forest nodes, scalar elimination / lane-extract sets, and
-/// net instruction savings (`saved - added`).
+/// Compute reachable forest nodes, scalar elimination / lane-extract sets in
+/// `scratch`, and net instruction savings (`saved - added`).
 fn analyze_forest(
     ctx: &BlockCtx<'_, '_>,
     nodes: &[SlpNode],
     accepted: &[AcceptedSeed],
-) -> ForestPlan {
-    let n_insts = ctx.func.insts.len();
+    scratch: &mut ForestScratch,
+) -> (Vec<bool>, i32) {
+    scratch.reset();
     let mut live_node = vec![false; nodes.len()];
     let mut stack: Vec<NodeId> = accepted.iter().map(|s| s.root).collect();
     while let Some(id) = stack.pop() {
@@ -997,24 +1070,27 @@ fn analyze_forest(
         for_each_child(&nodes[id].kind, |c| stack.push(c));
     }
 
-    let mut producer: Vec<Option<(NodeId, usize)>> = vec![None; n_insts];
     for (nid, node) in nodes.iter().enumerate() {
         if !live_node[nid] || matches!(node.kind, NodeKind::Splat { .. } | NodeKind::Gather) {
             continue;
         }
         for (idx, &v) in node.lanes.iter().enumerate() {
-            if producer[v as usize].is_none() {
-                producer[v as usize] = Some((nid, idx));
+            let vi = v as usize;
+            if scratch.producer[vi].is_none() {
+                scratch.producer[vi] = Some((nid, idx));
+                scratch.eliminated[vi] = true;
+                scratch.prod_vals.push(v);
             }
         }
     }
 
-    let mut store_replaced = vec![false; n_insts];
-    let mut vec_scalar_reads = vec![0u32; n_insts];
     for seed in accepted {
-        vec_scalar_reads[seed.base as usize] += 1;
+        scratch.add_scalar_read(seed.base);
         for &s in &seed.stores {
-            store_replaced[s as usize] = true;
+            if !scratch.store_replaced[s as usize] {
+                scratch.store_replaced[s as usize] = true;
+                scratch.replaced_stores.push(s);
+            }
         }
     }
 
@@ -1024,58 +1100,60 @@ fn analyze_forest(
         }
         match node.kind {
             NodeKind::Load { base, .. } => {
-                vec_scalar_reads[base as usize] += 1;
+                scratch.add_scalar_read(base);
             }
             NodeKind::Splat { value } => {
                 if const_splat_imm(&ctx.func.insts[value as usize], node.lane).is_none() {
-                    vec_scalar_reads[value as usize] += 1;
+                    scratch.add_scalar_read(value);
                 }
             }
             NodeKind::Gather => {
                 for &v in &node.lanes {
-                    vec_scalar_reads[v as usize] += 1;
+                    scratch.add_scalar_read(v);
                 }
             }
             NodeKind::Simd {
                 scalar_arg: Some(scalar),
                 ..
             } => {
-                vec_scalar_reads[scalar as usize] += 1;
+                scratch.add_scalar_read(scalar);
             }
             _ => {}
         }
     }
 
-    let mut eliminated: Vec<bool> = (0..n_insts).map(|v| producer[v].is_some()).collect();
-    let mut needs_extract = vec![false; n_insts];
-
     loop {
         let mut changed = false;
-        for v in 0..n_insts {
-            if !eliminated[v] {
+        for i in 0..scratch.prod_vals.len() {
+            let v = scratch.prod_vals[i] as usize;
+            if !scratch.eliminated[v] {
                 continue;
             }
-            let (nid, _) = producer[v].unwrap();
+            let (nid, _) = scratch.producer[v].unwrap();
             let node = &nodes[nid];
-            if vec_scalar_reads[v] > 0 {
-                eliminated[v] = false;
-                needs_extract[v] = false;
+            if scratch.vec_scalar_reads[v] > 0 {
+                scratch.eliminated[v] = false;
+                scratch.needs_extract[v] = false;
                 changed = true;
                 continue;
             }
-            let (has_ext_use, earliest_ext) =
-                external_use_info(ctx, v as ValueId, &eliminated, &store_replaced);
+            let (has_ext_use, earliest_ext) = external_use_info(
+                ctx,
+                v as ValueId,
+                &scratch.eliminated,
+                &scratch.store_replaced,
+            );
             if !has_ext_use {
-                needs_extract[v] = false;
+                scratch.needs_extract[v] = false;
                 continue;
             }
             let can_extract_type =
                 !node.lane.is_narrow_int() || matches!(node.kind, NodeKind::Load { .. });
             if can_extract_type && node.pos <= earliest_ext {
-                needs_extract[v] = true;
+                scratch.needs_extract[v] = true;
             } else {
-                eliminated[v] = false;
-                needs_extract[v] = false;
+                scratch.eliminated[v] = false;
+                scratch.needs_extract[v] = false;
                 changed = true;
             }
         }
@@ -1085,7 +1163,11 @@ fn analyze_forest(
     }
 
     let saved_stores: i32 = accepted.iter().map(|s| s.stores.len() as i32).sum();
-    let saved_insts: i32 = eliminated.iter().filter(|&&e| e).count() as i32;
+    let saved_insts: i32 = scratch
+        .prod_vals
+        .iter()
+        .filter(|&&v| scratch.eliminated[v as usize])
+        .count() as i32;
     let saved = saved_stores + saved_insts;
 
     let mut added: i32 = accepted.len() as i32;
@@ -1107,15 +1189,13 @@ fn analyze_forest(
             NodeKind::Gather => node.lanes.len() as i32,
         };
     }
-    added += needs_extract.iter().filter(|&&e| e).count() as i32;
+    added += scratch
+        .prod_vals
+        .iter()
+        .filter(|&&v| scratch.needs_extract[v as usize])
+        .count() as i32;
 
-    ForestPlan {
-        live_node,
-        producer,
-        eliminated,
-        needs_extract,
-        net_gain: saved - added,
-    }
+    (live_node, saved - added)
 }
 
 fn external_use_info(

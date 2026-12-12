@@ -33,8 +33,7 @@ Disassembly of section .text:
                	addq	$0x8, %rax
                	movq	%rax, <rip> # <addr>
                	movq	(%rax), %rax
-               	movq	(%rsp), %rcx
-               	addq	%rcx, %rax
+               	addq	(%rsp), %rax
                	cmpq	$0xf, %rax
                	je	<addr>
                	movl	$0xb, %eax

@@ -14,9 +14,8 @@ Disassembly of section .text:
                	brk	#0x1
 
 <run>:
-               	mov	x17, #0x64              // =100
-               	mul	x2, x0, x17
-               	add	x2, x2, x1
+               	mov	x2, #0x64               // =100
+               	madd	x2, x0, x2, x1
                	add	x0, x0, x0
                	add	x0, x2, x0
                	add	x0, x0, x1

@@ -26,7 +26,7 @@ Disassembly of section .text:
                	int3
 
 <outside>:
-               	leaq	-0x1(%rdi), %rax
+               	leal	-0x1(%rdi), %eax
                	retq
 
 <main>:
@@ -55,12 +55,12 @@ Disassembly of section .text:
                	retq
 
 <first>:
-               	leaq	0x1(%rdi), %rax
+               	leal	0x1(%rdi), %eax
                	retq
 
 <second>:
                	pushq	%rax
                	callq	<addr>
-               	shlq	%rax
+               	shll	%eax
                	popq	%r11
                	retq

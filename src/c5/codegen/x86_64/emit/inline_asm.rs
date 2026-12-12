@@ -821,18 +821,12 @@ impl SectionInsn<'_> {
         let Some(target) = target else {
             return Ok(None);
         };
+        use super::table::Mnem;
         let mut item = match cc {
-            Some(cc) => self.rel_branch(
-                &[0x0F, 0x80 | (cc as u8)],
-                AsmRelocKind::JumpRel,
-                Some(0x70 | (cc as u8)),
-                target,
-            ),
-            None if is_call => self.rel_branch(&[0xE8], AsmRelocKind::Data, None, target),
-            None if is_xbegin => {
-                self.rel_branch(&[0xC7, 0xF8], AsmRelocKind::JumpRel, None, target)
-            }
-            None => self.rel_branch(&[0xE9], AsmRelocKind::JumpRel, Some(0xEB), target),
+            Some(cc) => self.rel_branch(cc.mnem()[2], AsmRelocKind::JumpRel, target),
+            None if is_call => self.rel_branch(Mnem::Call, AsmRelocKind::Data, target),
+            None if is_xbegin => self.rel_branch(Mnem::Xbegin, AsmRelocKind::JumpRel, target),
+            None => self.rel_branch(Mnem::Jmp, AsmRelocKind::JumpRel, target),
         };
         if let crate::c5::asm::AsmSectionItem::CodeBytes { relocs, short, .. } = &mut item
             && plt
@@ -853,14 +847,13 @@ impl SectionInsn<'_> {
         Ok(Some(item))
     }
 
-    /// A direct branch in the mode-width rel form with a relocation to
-    /// `target`; `short_op` is the rel8 opcode the section relaxation may
-    /// substitute, when the form has one.
+    /// The direct branch `m` in its mode-width rel form with a relocation to
+    /// `target`, and its rel8 form, when it has one, for the section
+    /// relaxation to substitute.
     fn rel_branch(
         &self,
-        opcode: &[u8],
+        m: super::table::Mnem,
         kind: crate::c5::asm::AsmRelocKind,
-        short_op: Option<u8>,
         target: crate::c5::asm::AsmSectionTarget,
     ) -> crate::c5::asm::AsmSectionItem {
         use crate::c5::asm::{AsmSectionItem, AsmSectionReloc};
@@ -869,7 +862,8 @@ impl SectionInsn<'_> {
         if prefixed {
             bytes.push(0x66);
         }
-        bytes.extend_from_slice(opcode);
+        let opcode = super::table::rel_opcode(m, false).expect("a direct-branch form");
+        bytes.extend_from_slice(opcode.as_slice());
         let offset = bytes.len() as u32;
         bytes.resize(bytes.len() + rel as usize, 0);
         let reloc = AsmSectionReloc {
@@ -883,9 +877,9 @@ impl SectionInsn<'_> {
             target,
             addend: -(rel as i64),
         };
-        let short = short_op
-            .filter(|_| !prefixed)
-            .map(|op| short_branch_form(op, &reloc.target));
+        let short = super::table::rel_opcode(m, true)
+            .filter(|_| !prefixed && !self.insn.disp32)
+            .map(|op| short_branch_form(op.as_slice()[0], &reloc.target));
         AsmSectionItem::CodeBytes {
             bytes,
             relocs: alloc::vec![reloc],
@@ -1032,6 +1026,19 @@ impl SectionInsn<'_> {
                     self.resolve_const_ref_mem(idx, true, symbolic, &mut ops)?
                 }
                 AsmOpnd::AbsMem { disp, sym } => self.resolve_abs_mem(disp, sym, &mut ops)?,
+                AsmOpnd::Vsib {
+                    base,
+                    index,
+                    scale,
+                    disp,
+                } => super::asm::Concrete::Vsib {
+                    base: self
+                        .base_reg(base)
+                        .ok_or_else(|| self.err("a VSIB base must be a register"))?,
+                    index,
+                    scale,
+                    disp,
+                },
                 AsmOpnd::AbsMemRef { idx, symbolic } => {
                     self.resolve_const_ref_mem(idx, false, symbolic, &mut ops)?
                 }
@@ -1083,10 +1090,7 @@ impl SectionInsn<'_> {
                     let target =
                         crate::c5::asm::AsmSectionTarget::Symbol(local_label_name(num, forward));
                     ops.set_sym_disp(self, Ok(target), 0, false)?;
-                    super::asm::Concrete::AbsMem {
-                        disp: abs_probe(super::asm::addr_size(self.insn, self.mode)).0,
-                        size: self.mem_size(),
-                    }
+                    self.abs_probe_operand()
                 }
                 _ => {
                     return Err(self.err("operand is not a register or immediate"));
@@ -1137,6 +1141,11 @@ impl SectionInsn<'_> {
             })?;
             let size = asm_mem_size(size, self.insn, refs.operands, refs.op_reg)
                 .unwrap_or(AsmRegSize::from_width(width));
+            ops.operand_seg = match op.map(|o| o.seg) {
+                Some(AsmSeg::Gs) => Some(0x65),
+                Some(AsmSeg::Fs) => Some(0x64),
+                _ => ops.operand_seg,
+            };
             ops.set_sym_disp(self, Ok(target), off, true)?;
             return Ok(super::asm::Concrete::RipRel { disp: 0, size });
         }
@@ -1276,19 +1285,34 @@ impl SectionInsn<'_> {
     /// when a symbol names it.
     fn resolve_abs_mem(
         &self,
-        disp: i32,
+        disp: i64,
         sym: Option<u8>,
         ops: &mut SectionOperands,
     ) -> Result<super::asm::Concrete, alloc::string::String> {
-        let size = self.mem_size();
         let Some(expr) = sym else {
-            return Ok(super::asm::Concrete::AbsMem { disp, size });
+            return super::asm::abs_operand(self.mode, self.insn.mnemonic, disp, self.mem_size());
         };
         ops.set_sym_disp(self, self.expr_target(expr), 0, false)?;
-        Ok(super::asm::Concrete::AbsMem {
+        Ok(self.abs_probe_operand())
+    }
+
+    /// The operand a relocated absolute address encodes with before its field
+    /// is located: the moffs address of long mode's `movabs`, whose field
+    /// takes a 64-bit relocation, and otherwise the ModRM displacement.
+    fn abs_probe_operand(&self) -> super::asm::Concrete {
+        let size = self.mem_size();
+        if self.mode == super::table::Mode::Bits64
+            && self.insn.mnemonic == super::asm::Mnemonic::Table("movabs")
+        {
+            return super::asm::Concrete::Moffs {
+                addr: MOFFS_PROBE.0,
+                size,
+            };
+        }
+        super::asm::Concrete::AbsMem {
             disp: abs_probe(super::asm::addr_size(self.insn, self.mode)).0,
             size,
-        })
+        }
     }
 
     /// `disp(,%index,scale)`: a no-base scaled-index reference. A symbol
@@ -1391,7 +1415,31 @@ impl SectionInsn<'_> {
         if let (Some((_, _, idx)), Some(f)) = (&ops.sym_imm, &imm_field) {
             ops.concrete[*idx] = Concrete::Imm(f.probe);
         }
+        // `{disp32}` keeps a literal displacement's 32-bit field where the
+        // value fits a byte; a symbolic one takes that field anyway.
+        let forced = match ops.sym_disp {
+            None if insn.disp32 && addr != 2 => {
+                (ops.concrete.iter()).position(|o| matches!(o, Concrete::Mem { .. }))
+            }
+            _ => None,
+        };
+        let mut literal = 0i32;
+        if let Some(i) = forced
+            && let Concrete::Mem { disp, .. } = &mut ops.concrete[i]
+        {
+            literal = core::mem::replace(disp, RIPREL_PROBE_DISP);
+        }
         let mut body = encode(&ops.concrete)?;
+        if let Some(i) = forced {
+            let mut probe = ops.concrete.clone();
+            if let Concrete::Mem { disp, .. } = &mut probe[i] {
+                *disp = RIPREL_PROBE_DISP2;
+            }
+            let (field, _) = differing_run(&body, &encode(&probe)?)
+                .filter(|&(_, n)| n == 4)
+                .ok_or_else(|| self.err("displacement field is not a 4-byte run"))?;
+            body[field..field + 4].copy_from_slice(&literal.to_le_bytes());
+        }
         let mut bytes = alloc::vec::Vec::new();
         let sizes =
             push_legacy_prefixes(&mut bytes, &body, insn.seg.or(ops.operand_seg), self.prefix);
@@ -1436,12 +1484,16 @@ impl SectionInsn<'_> {
                     disp: abs_probe(addr).1,
                     size,
                 },
+                Concrete::Moffs { size, .. } => Concrete::Moffs {
+                    addr: MOFFS_PROBE.1,
+                    size,
+                },
                 other => other,
             };
             let probe_bytes = encode(&probe)?;
             let (field, width) = differing_run(&body, &probe_bytes)
-                .filter(|&(_, n)| matches!(n, 2 | 4))
-                .ok_or_else(|| self.err("displacement field is not a 2- or 4-byte run"))?;
+                .filter(|&(_, n)| matches!(n, 2 | 4 | 8))
+                .ok_or_else(|| self.err("displacement field is not a 2-, 4- or 8-byte run"))?;
             body[field..field + width].fill(0);
             // A PC-relative field's addend is the symbol offset less the
             // field's own end skew and any bytes trailing it (the immediate of
@@ -1670,6 +1722,10 @@ fn abs_probe(addr: u8) -> (i32, i32) {
         (RIPREL_PROBE_DISP, RIPREL_PROBE_DISP2)
     }
 }
+
+/// The probe pair for locating a moffs address field: both members differ in
+/// every one of its eight bytes.
+const MOFFS_PROBE: (i64, i64) = (0x5B3D_71A7_2C4E_1936, 0x24C2_8E58_53B1_E6C9);
 
 /// A distinctive displacement for locating a RIP-relative disp32 field by
 /// re-encoding: every byte differs from a zero field.
@@ -2056,9 +2112,25 @@ fn bind_operands(stmt: &AsmStmt) -> Emit<BoundOperands> {
             moves.push(Transfer { dst, src, kind });
         }
     }
+    let out_vals = stmt.func.asm_output_values(stmt.site);
     let out_stores = plan
         .stores
         .iter()
+        .filter(|&&(i, _)| {
+            !matches!(
+                asm.operands[i].constraint,
+                super::super::ir::AsmConstraint::Flags(_)
+            ) || !out_vals.iter().any(|&(j, v)| {
+                j == i
+                    && stmt
+                        .alloc
+                        .selection
+                        .branch_fused
+                        .get(v as usize)
+                        .copied()
+                        .unwrap_or(false)
+            })
+        })
         .map(|&(i, s)| {
             let place = outs
                 .iter()
@@ -2242,7 +2314,11 @@ impl AsmScratch {
                 .copied()
                 .unwrap_or(Reg::R10.0);
             return Ok(AsmScratch {
-                anchor: Reg::RBP,
+                anchor: if stmt.frame.omit_fp {
+                    Reg::RSP
+                } else {
+                    Reg::RBP
+                },
                 base: 0,
                 fp_area: 0,
                 save_list: alloc::vec::Vec::new(),
@@ -2270,7 +2346,6 @@ impl AsmScratch {
         if writes_fp && staged && stmt.frame.dynamic_sp {
             return fail("inline asm: rbp cannot be used here: the frame is addressed through it");
         }
-        let anchor = if writes_fp { Reg::RSP } else { Reg::RBP };
         let rbp_base = stmt.frame.asm_scratch_off
             + super::frame::asm_region_offset(
                 stmt.func,
@@ -2283,10 +2358,12 @@ impl AsmScratch {
             rbp_base != 0 || (fp_area == 0 && save_list.is_empty()),
             "inline asm without a frame scratch region"
         );
-        let base = if anchor == Reg::RSP {
-            rbp_base + stmt.frame.frame_bytes as i32
+        let (anchor, base) = if stmt.frame.omit_fp {
+            stmt.frame.fp_addr(rbp_base)
+        } else if writes_fp {
+            (Reg::RSP, rbp_base + stmt.frame.frame_bytes as i32)
         } else {
-            rbp_base
+            (Reg::RBP, rbp_base)
         };
         Ok(AsmScratch {
             anchor,
@@ -2357,7 +2434,7 @@ impl AsmScratch {
 
     fn late_base(&self, stmt: &AsmStmt, base: Reg, disp: i32) -> (Reg, i32) {
         let frame_bytes = stmt.frame.frame_bytes as i32;
-        if stmt.frame.dynamic_sp || base == self.anchor {
+        if stmt.frame.dynamic_sp || stmt.frame.omit_fp || base == self.anchor {
             (base, disp)
         } else if base == Reg::RBP {
             (Reg::RSP, disp + frame_bytes)
@@ -2548,9 +2625,24 @@ impl AsmScratch {
             Place,
             crate::c5::codegen::ssa::reg_alloc::VecWidth,
         )> = alloc::vec::Vec::new();
+        let out_vals = stmt.func.asm_output_values(stmt.site);
         for (i, place) in stmt.alloc.asm_output_places(stmt.func, stmt.site) {
             let Some(r) = op_reg[i] else { continue };
             let op = &stmt.asm.operands[i];
+            if matches!(op.constraint, AsmConstraint::Flags(_))
+                && out_vals.iter().any(|&(j, v)| {
+                    j == i
+                        && stmt
+                            .alloc
+                            .selection
+                            .branch_fused
+                            .get(v as usize)
+                            .copied()
+                            .unwrap_or(false)
+                })
+            {
+                continue;
+            }
             let xmm = matches!(op.constraint, AsmConstraint::Fp).then_some(op.width);
             match place {
                 Place::Spill(slot) => self.store_spilled(out.cx.code, stmt, r, slot, xmm),
@@ -3075,7 +3167,9 @@ impl AsmPass<'_> {
             // shorter form, and so is `xbegin` naming its abort handler.
             if matches!(insn.mnemonic, Mnemonic::Table("call" | "callq" | "xbegin")) {
                 match insn.mnemonic {
-                    Mnemonic::Table("xbegin") => push_rel32_form(code, &[0xC7, 0xF8], "xbegin "),
+                    Mnemonic::Table("xbegin") => {
+                        super::encode::emit_rel(code, super::table::Mnem::Xbegin, false, 0)
+                    }
                     _ => push_rel32(code, true),
                 }
                 match self.weak_target_name(num) {
@@ -3322,10 +3416,31 @@ impl AsmPass<'_> {
                      file-scope asm",
                 );
             }
-            AsmOpnd::AbsMem { disp, sym: None } => Concrete::AbsMem {
+            AsmOpnd::Vsib {
+                base,
+                index,
+                scale,
                 disp,
-                size: self.mem_size_or_quad(insn),
+            } => match self.address_reg(base) {
+                Some(base) => Concrete::Vsib {
+                    base,
+                    index,
+                    scale,
+                    disp,
+                },
+                None => return fail("inline asm: a VSIB base must be a register"),
             },
+            AsmOpnd::AbsMem { disp, sym: None } => {
+                match super::asm::abs_operand(
+                    super::table::Mode::Bits64,
+                    insn.mnemonic,
+                    disp,
+                    self.mem_size_or_quad(insn),
+                ) {
+                    Ok(c) => c,
+                    Err(e) => return fail(e),
+                }
+            }
             // A literal-displacement `disp(%rip)`: no relocation, the address
             // is `rip + disp`.
             AsmOpnd::RipRel { disp } => Concrete::RipRel {
@@ -3553,6 +3668,11 @@ impl AsmPass<'_> {
                     .unwrap_or(AsmRegSize::from_width(width));
                 let Some(sym) = stmt.riprel_target(idx) else {
                     return fail("inline asm: memory operand without an address register");
+                };
+                r.operand_seg = match op.seg {
+                    AsmSeg::Gs => Some(0x65),
+                    AsmSeg::Fs => Some(0x64),
+                    AsmSeg::None => r.operand_seg,
                 };
                 r.riprel_reloc = Some((sym, 0));
                 Concrete::RipRel { disp: 0, size }
@@ -3889,20 +4009,7 @@ impl AsmPass<'_> {
         num: u32,
         forward: bool,
     ) -> Option<usize> {
-        let defs = &layout.label_defs;
-        if num >= super::asm::NAMED_LABEL_BASE {
-            defs.iter().find(|&&(n, _)| n == num).map(|&(_, o)| o)
-        } else if forward {
-            defs.iter()
-                .filter(|&&(n, off)| n == num && off > at)
-                .map(|&(_, off)| off)
-                .min()
-        } else {
-            defs.iter()
-                .filter(|&&(n, off)| n == num && off <= at)
-                .map(|&(_, off)| off)
-                .max()
-        }
+        crate::c5::asm::bind_label(&layout.label_defs, num, forward, at)
     }
 
     /// Lengthen every short branch this layout leaves outside the byte's
@@ -4123,10 +4230,26 @@ impl AsmPass<'_> {
     /// whose `mov`s would otherwise follow the template first.
     fn emit_flag_outputs(&self, code: &mut CodeBuf) -> Emit {
         use super::super::ir::AsmConstraint;
+        let out_vals = self.stmt.func.asm_output_values(self.stmt.site);
         for (i, op) in self.stmt.asm.operands.iter().enumerate() {
             let AsmConstraint::Flags(nibble) = op.constraint else {
                 continue;
             };
+            if op.value
+                && out_vals.iter().any(|&(j, v)| {
+                    j == i
+                        && self
+                            .stmt
+                            .alloc
+                            .selection
+                            .branch_fused
+                            .get(v as usize)
+                            .copied()
+                            .unwrap_or(false)
+                })
+            {
+                continue;
+            }
             let Some(cc) = super::encode::Cc::from_nibble(nibble) else {
                 return fail("inline asm: bad flag-output condition");
             };
@@ -4257,27 +4380,18 @@ struct GotoExits {
     exit_start: usize,
 }
 
-/// A `jmp` / `jcc` in the rel32 form with a zero displacement.
-/// A template's `call` (E8) or `jmp` (E9) with a zero rel32 a fixup or a
-/// relocation fills; the template's own branches are not the lowering's.
+/// A template's `call` or `jmp` with a zero rel32 a fixup or a relocation
+/// fills; the template's own branches are not the lowering's.
 fn push_rel32(code: &mut CodeBuf, is_call: bool) {
-    match is_call {
-        true => push_rel32_form(code, &[0xE8], "callq "),
-        false => push_rel32_form(code, &[0xE9], "jmp "),
-    }
+    let m = if is_call {
+        super::table::Mnem::Call
+    } else {
+        super::table::Mnem::Jmp
+    };
+    super::encode::emit_rel(code, m, false, 0);
 }
 
-/// `opcode` and a zero rel32 a fixup or a relocation fills.
-fn push_rel32_form(code: &mut CodeBuf, opcode: &[u8], name: &'static str) {
-    let at = code.len();
-    code.extend_from_slice(opcode);
-    code.extend_from_slice(&[0u8; 4]);
-    let field = opcode.len() as u8;
-    code.describe(at, || {
-        t::Text::with(name, t::Operand::PcRel { field, width: 4 }, "")
-    });
-}
-
+/// A `jmp` / `jcc` in the rel32 form with a zero displacement.
 fn emit_rel32_branch(code: &mut CodeBuf, cc: Option<Cc>) {
     match cc {
         Some(cc) => super::encode::emit_jcc_rel32(code, cc, 0),

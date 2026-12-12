@@ -44,17 +44,15 @@ Disassembly of section .text:
                	jne	<addr>
                	movq	%rcx, %rsp
                	movb	$0x1, (%rcx)
-               	leaq	0xfffff(%rcx), %rax
-               	movb	$0x2, (%rax)
+               	movb	$0x2, 0xfffff(%rcx)
                	movl	$0x1000, %eax           # imm = 0x1000
                	movb	$0x3, (%rcx,%rax)
                	addq	$0x1000, %rax           # imm = 0x1000
                	cmpl	$0xfffff, %eax          # imm = 0xFFFFF
                	jl	<addr>
                	movsbq	(%rcx), %rax
-               	addq	$0xfffff, %rcx          # imm = 0xFFFFF
-               	movsbq	(%rcx), %rcx
-               	addq	%rcx, %rax
+               	movsbq	0xfffff(%rcx), %rcx
+               	addl	%ecx, %eax
                	movl	$0x2a, %ecx
                	movl	$0x1, %edx
                	cmpl	$0x3, %eax

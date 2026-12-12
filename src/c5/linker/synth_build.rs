@@ -491,6 +491,7 @@ fn synth_program_and_build(
         guard_cf: merged.guard_cf.clone(),
         reloc_call_sites: Vec::new(),
         user_extern_call_sites: Vec::new(),
+        far_branch_sites: Vec::new(),
         user_extern_data_refs: Vec::new(),
         ssa_line_rows: Vec::new(),
         imports,
@@ -513,16 +514,7 @@ fn synth_program_and_build(
             .iter()
             .map(|&instr_offset| crate::c5::codegen::TlsIndexFixup { instr_offset })
             .collect(),
-        macho_tlv_fixups: merged
-            .macho_tlv_fixups
-            .iter()
-            .map(
-                |&(adrp_offset, descriptor_index)| crate::c5::codegen::MachoTlvFixup {
-                    adrp_offset,
-                    descriptor_index,
-                },
-            )
-            .collect(),
+        macho_tlv_fixups: merged.macho_tlv_fixups.clone(),
         macho_tlv_descriptors: merged
             .macho_tlv_descriptors
             .iter()
@@ -2094,6 +2086,7 @@ mod tests {
         );
         MergedNative {
             applied_text_relocs: Vec::new(),
+            thunk_islands: Default::default(),
             named_sections: Vec::new(),
             named_code_sections: Vec::new(),
             export_forms: Vec::new(),

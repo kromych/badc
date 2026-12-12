@@ -31,7 +31,7 @@ Disassembly of section .text:
 
 <make_s>:
                	movsbq	%dil, %rax
-               	imulq	$0x7, %rdi, %rcx
+               	imull	$0x7, %edi, %ecx
                	andq	$0xff, %rax
                	shlq	$0x20, %rcx
                	orq	%rcx, %rax
@@ -57,12 +57,11 @@ Disassembly of section .text:
                	shrq	$0x20, %rax
                	movups	(%rdx), %xmm14
                	movups	%xmm14, (%rsi)
-               	andq	$0xff, %rdi
+               	andl	$0xff, %edi
                	movsbq	%dil, %rcx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	movslq	%eax, %rax
-               	movq	(%rsi), %rcx
-               	addq	%rcx, %rax
+               	addq	(%rsi), %rax
                	retq
 
 <results_beside>:
@@ -78,35 +77,34 @@ Disassembly of section .text:
                	movups	%xmm14, (%rbx)
                	movq	<rip>, %rdi # <addr>
                	callq	<addr>
-               	movq	%rax, %r12
+               	movq	%rax, %rbp
+               	movq	<rip>, %rdi # <addr>
+               	callq	<addr>
+               	movq	%rax, %r14
+               	shrq	$0x20, %r14
+               	movl	%eax, %r15d
+               	andl	$0xff, %r15d
                	movq	<rip>, %rdi # <addr>
                	callq	<addr>
                	movq	%rax, %r13
-               	shrq	$0x20, %r13
-               	movq	%rax, %r14
-               	andq	$0xff, %r14
-               	movq	<rip>, %rdi # <addr>
-               	callq	<addr>
-               	movq	%rax, %r15
-               	movq	%rdx, %rbp
+               	movq	%rdx, %r12
                	movq	<rip>, %rdi # <addr>
                	callq	<addr>
                	movq	%rax, %rcx
                	shrq	$0x18, %rcx
-               	andq	$0xff, %rax
-               	andq	$0xff, %rcx
-               	movsbq	%r14b, %rdx
-               	addq	%r12, %rdx
-               	movslq	%r13d, %rsi
+               	andl	$0xff, %eax
+               	andl	$0xff, %ecx
+               	movsbq	%r15b, %rdx
+               	addq	%rbp, %rdx
+               	movslq	%r14d, %rsi
                	addq	%rsi, %rdx
-               	leaq	(%rdx,%r15), %rsi
-               	subq	%rbp, %rsi
+               	leaq	(%rdx,%r13), %rsi
+               	subq	%r12, %rsi
                	movsbq	%al, %rax
                	addq	%rsi, %rax
                	movsbq	%cl, %rcx
                	addq	%rcx, %rax
-               	movq	0x8(%rbx), %rcx
-               	addq	%rcx, %rax
+               	addq	0x8(%rbx), %rax
                	popq	%rbx
                	popq	%rbp
                	popq	%r12

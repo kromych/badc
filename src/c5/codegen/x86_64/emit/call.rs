@@ -272,15 +272,15 @@ impl Marshal<'_> {
                 let len = size / 16 * 16;
                 super::encode::emit_ri(code, Mnem::Add, 8, base, len as i32);
                 super::encode::emit_mov_r_imm64(code, t, -i64::from(len));
-                let top = code.len();
+                let top = code.loop_head();
                 super::encode::emit_movups_sib(code, false, Reg(xmm), (base, t, 1, 0));
                 let dst = (Reg::RSP, t, 1, (off + len) as i32);
                 super::encode::emit_movups_sib(code, true, Reg(xmm), dst);
-                super::encode::emit_ri(code, Mnem::Add, 8, t, 16);
-                super::encode::emit_jcc_rel32(code, super::encode::Cc::Ne, 0);
-                let rel = (top as i64 - code.len() as i64) as i32;
-                let at = code.len() - 4;
-                code[at..at + 4].copy_from_slice(&rel.to_le_bytes());
+                let back = jump_group(code, |c| {
+                    super::encode::emit_ri(c, Mnem::Add, 8, t, 16);
+                    super::encode::emit_jcc_rel32(c, super::encode::Cc::Ne, 0);
+                });
+                patch_jump(code, back, 4, top);
                 len
             } else {
                 0
@@ -552,7 +552,7 @@ fn store_agg_return(
         // temp at storage its neighbors share.
         let width = desc.size.saturating_sub(off).min(8);
         if class == super::abi_classify::RegClass::X87 {
-            super::encode::emit_fstp_m80(code, base, disp);
+            super::encode::emit_fp_mem(code, "fstpt", base, disp);
         } else if class == super::abi_classify::RegClass::Integer {
             let r = int_ret[int_i];
             int_i += 1;
@@ -947,15 +947,87 @@ pub(super) fn callee_abi(abi: super::Abi, target: Target, conv: super::CallConv)
     }
 }
 
+/// Memory operand for a folded indirect-call target that stays valid after
+/// argument marshalling and stack-window allocation.
+fn post_marshal_call_mem(
+    target: u32,
+    plan: &super::CallPlan,
+    marshal_clobbers: u16,
+    fcx: &FnCtx,
+) -> Option<super::encode::Mem> {
+    let FnCtx {
+        func,
+        alloc,
+        frame,
+        abi,
+        ..
+    } = *fcx;
+    let alive = |v: u32| match place_of(alloc, v) {
+        Place::IntReg(r) if marshal_clobbers & (1 << r) == 0 => Some(Reg(r)),
+        _ => None,
+    };
+    match func.insts[target as usize] {
+        Inst::Load {
+            pc_rel: true,
+            addr,
+            disp,
+            ..
+        } => super::super::passes::index_fold::pc_rel_data(func, addr, i64::from(disp))
+            .map(|_| super::encode::Mem::Rip),
+        Inst::Load { addr, disp, .. } => Some(super::encode::Mem::at(alive(addr)?, disp)),
+        Inst::LoadLocal { off, disp, .. } => {
+            let (base, bytes) = super::mem::local_slot_base_disp(off, func, frame, abi);
+            let shift = if base == Reg::RSP {
+                i64::from(plan.scratch_bytes)
+            } else {
+                0
+            };
+            let total = i32::try_from(bytes + shift + i64::from(disp)).ok()?;
+            Some(super::encode::Mem::at(base, total))
+        }
+        Inst::LoadIndexed {
+            base,
+            index,
+            scale,
+            disp,
+            abs_base,
+            ..
+        } => {
+            let ri = alive(index)?;
+            if abs_base {
+                return Some(super::encode::Mem::Index { index: ri, scale });
+            }
+            if let Some((fb, fdisp)) = super::inst::frame_object_base(func, base, frame, abi) {
+                let shift = if fb == Reg::RSP {
+                    i64::from(plan.scratch_bytes)
+                } else {
+                    0
+                };
+                let total = i32::try_from(i64::from(fdisp) + shift + i64::from(disp)).ok()?;
+                return Some(super::encode::Mem::Base {
+                    base: fb,
+                    index: Some((ri, scale)),
+                    disp: total,
+                });
+            }
+            let rb = alive(base)?;
+            Some(super::encode::Mem::Base {
+                base: rb,
+                index: Some((ri, scale)),
+                disp,
+            })
+        }
+        _ => None,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn emit_call_indirect(
-    code: &mut CodeBuf,
+    out: &mut Out,
     dst: Place,
     target: u32,
     args: &[u32],
     callee_variadic: bool,
-    alloc: &Allocation,
-    frame: Frame,
     abi: super::Abi,
     fp_return: bool,
     fp_arg_mask: &crate::c5::ir::FpMask,
@@ -963,11 +1035,13 @@ pub(super) fn emit_call_indirect(
     agg_descs: &[super::super::ir::AggDesc],
     ret_agg: Option<u32>,
     ret_slot_local: i64,
-    func: &super::super::ir::FunctionSsa,
-    extern_sites: &mut Vec<super::UserExternCallSite>,
-    extern_data_refs: &mut Vec<super::UserExternDataRef>,
+    fcx: &FnCtx,
     ends_path: bool,
 ) -> Emit {
+    let FnCtx {
+        func, alloc, frame, ..
+    } = *fcx;
+    let target_folded = alloc.int_mem_operand(target);
     let target_place = place_of(alloc, target);
     // A Win64 indirect call to a variadic or unprototyped callee places every
     // argument by position, a floating-point one in both banks; every other
@@ -987,29 +1061,105 @@ pub(super) fn emit_call_indirect(
             crate::c5::ir::ArgWidths::default(),
         )
     };
+    let sysv_variadic_call = callee_variadic && abi.sysv_host_variadic();
+    let mut guarded = abi;
+    guarded.hardening.guard_cf &= !sysv_variadic_call;
+    let xmm_used = xmm_arg_count(&plan);
+    if target_folded
+        && !guarded.hardening.guard_cf
+        && abi.hardening.indirect_branch == crate::c5::codegen::IndirectBranch::Keep
+    {
+        let wplan = windowed(&plan, frame)?;
+        let mut marshal_clobbers =
+            (1u16 << scratch_reg(out.cx.code, S0).0) | (1u16 << scratch_reg(out.cx.code, S1).0);
+        if sysv_variadic_call {
+            marshal_clobbers |= 1 << Reg::RAX.0;
+        }
+        for p in &wplan.placements {
+            match *p {
+                super::ArgPlacement::IntReg(r) => marshal_clobbers |= 1 << r,
+                super::ArgPlacement::StructRegs { regs, n, .. } => {
+                    for cr in regs.iter().take(n as usize) {
+                        if !cr.is_fp {
+                            marshal_clobbers |= 1 << cr.reg;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        for &(_, r) in &wplan.fp_mirrors {
+            marshal_clobbers |= 1 << r;
+        }
+        if let Some(mem) = post_marshal_call_mem(target, &wplan, marshal_clobbers, fcx) {
+            if wplan.scratch_bytes > 0 {
+                let counter = scratch(out.cx.code, S0);
+                emit_stack_alloc(out.cx.code, wplan.scratch_bytes, Some(counter));
+            }
+            marshal_args(
+                out.cx.code,
+                &wplan,
+                (args, &func.insts, func),
+                &aggs,
+                alloc,
+                frame,
+                abi,
+                "CallIndirect",
+            )?;
+            if sysv_variadic_call {
+                super::encode::emit_mov_al_imm8(out.cx.code, xmm_used);
+            }
+            clear_upper(out.cx.code, frame, wide_args(args, &aggs, &wplan, alloc));
+            pad_group(out.cx.code, 0, super::encode::call_mem_len(mem), Ends::Call);
+            let field = super::encode::emit_call_mem(out.cx.code, mem);
+            super::inst::record_folded_pc_rel(out, field, target, fcx);
+            if ends_path {
+                return Ok(());
+            }
+            if wplan.scratch_bytes > 0 {
+                emit_add_rsp(out.cx.code, wplan.scratch_bytes);
+            }
+            if store_ret_agg(
+                out.cx.code,
+                ret_agg,
+                agg_descs,
+                ret_slot_local,
+                func,
+                frame,
+                abi,
+            ) {
+                return Ok(());
+            }
+            if fp_return {
+                xmm0_result_to_dst(out.cx.code, dst, frame);
+            } else {
+                int_result_to_dst(out.cx.code, dst, Reg::RAX, frame);
+            }
+            return Ok(());
+        }
+    }
     // The staged target must avoid every register the marshal reads (the
     // argument sources) or writes (every integer register the plan fills
     // with another value, and the staging scratch 0).
     let mut blocked: alloc::vec::Vec<Reg> =
         alloc::vec::Vec::with_capacity(args.len() + abi.int_arg_regs.len() + 2);
     blocked.extend(plan.int_regs_besides(args, target).map(Reg));
-    blocked.push(scratch_reg(code, S0));
+    blocked.push(scratch_reg(out.cx.code, S0));
     // A System V variadic call sets `al` just before the `call`, so the
     // target must not sit in rax.
-    let sysv_variadic_call = callee_variadic && abi.sysv_host_variadic();
     if sysv_variadic_call {
         blocked.push(Reg::RAX);
     }
-    // There `-mguard=cf`'s dispatch, which takes the target in rax, gives
-    // way to the plain call.
-    let mut guarded = abi;
-    guarded.hardening.guard_cf &= !sysv_variadic_call;
     // A target in a register the marshal does not write (scratch 1 copies
     // its memory arguments) is called where it is.
-    let s1 = scratch_reg(code, S1);
-    let in_place = match target_place {
-        Place::IntReg(r) if r != s1.0 && !blocked.iter().any(|b| b.0 == r) => Some(Reg(r)),
-        _ => None,
+    let s1 = scratch_reg(out.cx.code, S1);
+    let in_place = if target_folded {
+        None
+    } else {
+        match target_place {
+            Place::IntReg(r) if r != s1.0 && !blocked.iter().any(|b| b.0 == r) => Some(Reg(r)),
+            _ => None,
+        }
     };
     // An aggregate given as its parts reads them from their places.
     let parts = |a: u32| match func.insts.get(a as usize) {
@@ -1036,28 +1186,35 @@ pub(super) fn emit_call_indirect(
     let free = |r: Reg| !blocked.iter().any(|b| b.0 == r.0) && !abi.fixed_regs.has_gpr(r.0);
     let target_scratch = match in_place {
         Some(r) => Some(r),
-        None if s1_free && free(s1) => Some(scratch(code, S1)),
+        None if s1_free && free(s1) => Some(scratch(out.cx.code, S1)),
         None => pick_caller_saved_scratch(Reg(0xff), &blocked, abi.fixed_regs),
     };
-    // System V AMD64 3.2.3: a variadic call passes the XMM-argument
-    // count in `al`. Computed from the plan and emitted after the
-    // marshal (which never writes rax, blocked above for the target).
-    let xmm_used = xmm_arg_count(&plan);
-    let spilled = matches!(target_place, Place::Spill(_));
+    let spilled = !target_folded && matches!(target_place, Place::Spill(_));
     if target_scratch.is_some() || spilled {
-        // A free caller-saved register is available: stage the
-        // target there, then marshal. The marshal never writes
-        // `target_scratch` (it is neither an arg source nor scratch 0).
-        // A spilled target is otherwise read from its own slot into
-        // scratch 0 once the marshal is done with it.
         if let Some(target_scratch) = target_scratch {
-            let Some(target_r) = materialize_int(code, target_place, target_scratch, frame) else {
-                return fail("CallIndirect: target not int reg / spill");
-            };
-            if target_r.0 != target_scratch.0 {
-                emit_mov_rr(code, target_scratch, target_r);
+            if target_folded {
+                let Some((mem, _)) =
+                    super::inst::folded_int_operand(out.cx.code, target, fcx, S0, S1)
+                else {
+                    return fail("CallIndirect: folded target address invalid");
+                };
+                let field =
+                    super::encode::emit_rm_mem(out.cx.code, Mnem::Mov, 8, target_scratch, mem);
+                super::inst::record_folded_pc_rel(out, field, target, fcx);
+            } else {
+                let Some(target_r) =
+                    materialize_int(out.cx.code, target_place, target_scratch, frame)
+                else {
+                    return fail("CallIndirect: target not int reg / spill");
+                };
+                if target_r.0 != target_scratch.0 {
+                    emit_mov_rr(out.cx.code, target_scratch, target_r);
+                }
             }
         }
+        let code = &mut *out.cx.code;
+        let extern_sites = &mut *out.cx.asm_extern_call_sites;
+        let extern_data_refs = &mut *out.cx.user_extern_data_refs;
         let plan = windowed(&plan, frame)?;
         if plan.scratch_bytes > 0 {
             let counter = scratch(code, S0);
@@ -1096,13 +1253,26 @@ pub(super) fn emit_call_indirect(
             emit_add_rsp(code, plan.scratch_bytes);
         }
     } else {
-        // No register survives the marshal: the register-held target spills
-        // to a 16-byte slot
-        // above the scratch window (the call site keeps rsp 16-aligned) and
-        // reloads into scratch 0 for the `call`.
-        let Some(target_r) = materialize_int(code, target_place, S0, frame) else {
-            return fail("CallIndirect: target not int reg / spill");
+        // No register survives the marshal: the target spills to a keep or
+        // 16-byte stack slot above the scratch window and reloads into S0.
+        let target_r = if target_folded {
+            let Some((mem, _)) = super::inst::folded_int_operand(out.cx.code, target, fcx, S0, S1)
+            else {
+                return fail("CallIndirect: folded target address invalid");
+            };
+            let dst_r = scratch(out.cx.code, S0);
+            let field = super::encode::emit_rm_mem(out.cx.code, Mnem::Mov, 8, dst_r, mem);
+            super::inst::record_folded_pc_rel(out, field, target, fcx);
+            dst_r
+        } else {
+            let Some(r) = materialize_int(out.cx.code, target_place, S0, frame) else {
+                return fail("CallIndirect: target not int reg / spill");
+            };
+            r
         };
+        let code = &mut *out.cx.code;
+        let extern_sites = &mut *out.cx.asm_extern_call_sites;
+        let extern_data_refs = &mut *out.cx.user_extern_data_refs;
         // A frame with no pointer keeps rsp: the target waits in a keep slot.
         if frame.omit_fp {
             let (base, disp) = super::keep_slot(code, frame, super::keep::CALL_TARGET);
@@ -1168,6 +1338,7 @@ pub(super) fn emit_call_indirect(
             emit_add_rsp(code, slot_bytes);
         }
     }
+    let code = &mut *out.cx.code;
     // A register-returned aggregate (System V AMD64 3.2.3) stores into the
     // caller's result temp.
     if store_ret_agg(code, ret_agg, agg_descs, ret_slot_local, func, frame, abi) {
@@ -1249,27 +1420,27 @@ pub(super) fn emit_va_arg_sysv(
     };
     // The sequence touches only the scratch pair and the in-memory fields,
     // so no allocated value is clobbered.
-    let mut jmp_rel32_at = None;
+    let mut to_done = None;
     if composed {
         let temp = args.get(2).map_or(Place::None, |&t| place_of(alloc, t));
-        jmp_rel32_at = Some(emit_va_arg_eightbytes(code, desc, ap, temp, frame)?);
+        to_done = Some(emit_va_arg_eightbytes(code, desc, ap, temp, frame)?);
     } else if !memory && (is_fp || desc.size <= 16) {
         // A MEMORY-class argument (3.2.3) is passed on the stack alone.
         super::encode::emit_mov_r32_mem(code, s0, ap, off_disp);
         // cmp s0d, bound ; jae use_overflow
-        super::encode::emit_ri(code, Mnem::Cmp, 8, s0, bound);
-        super::encode::emit_jcc_rel32(code, Cc::Ae, 0);
-        let jae_rel32_at = code.len() - 4;
+        let to_overflow = jump_group(code, |c| {
+            super::encode::emit_ri(c, Mnem::Cmp, 8, s0, bound);
+            super::encode::emit_jcc_rel32(c, Cc::Ae, 0);
+        });
         // --- register-save path ---
         // s0 = offset + reg_save_area (at [ap + 16]) = the argument slot,
         // then bump the offset field in memory by step.
         super::encode::emit_rm(code, Mnem::Add, 8, s0, ap, 16);
         super::encode::emit_mi(code, Mnem::Add, 4, ap, off_disp, step);
         // jmp done
-        super::encode::emit_jmp_rel32(code, 0);
-        jmp_rel32_at = Some(code.len() - 4);
-        let rel_to_overflow = (code.len() - (jae_rel32_at + 4)) as i32;
-        code[jae_rel32_at..jae_rel32_at + 4].copy_from_slice(&rel_to_overflow.to_le_bytes());
+        to_done = Some(jump_group(code, |c| super::encode::emit_jmp_rel32(c, 0)));
+        let overflow = code.len();
+        patch_jump(code, to_overflow, 4, overflow);
     }
     // --- overflow path ---
     // The overflow slot, advanced by the argument's eightbyte span (System V
@@ -1284,9 +1455,9 @@ pub(super) fn emit_va_arg_sysv(
     }
     super::encode::emit_mi(code, Mnem::Add, 8, ap, 8, aligned);
     // --- done: s0 holds the argument address; deliver it to dst. ---
-    if let Some(at) = jmp_rel32_at {
-        let rel_to_done = (code.len() - (at + 4)) as i32;
-        code[at..at + 4].copy_from_slice(&rel_to_done.to_le_bytes());
+    if let Some(end) = to_done {
+        let done = code.len();
+        patch_jump(code, end, 4, done);
     }
     int_result_to_dst(code, dst, s0, frame);
     Ok(())
@@ -1298,7 +1469,7 @@ pub(super) fn emit_va_arg_sysv(
 /// its slot into `temp` -- an INTEGER one from `gp_offset`, an SSE one and
 /// the SSEUP after it from one 16-byte slot at `fp_offset` -- advance both
 /// offsets and leave `temp` in scratch 0. rax is borrowed around the copy. Returns
-/// the offset of the rel32 of the `jmp` to the join.
+/// the end of the `jmp` to the join.
 fn emit_va_arg_eightbytes(
     code: &mut CodeBuf,
     desc: crate::c5::op::VaArgDesc,
@@ -1315,9 +1486,10 @@ fn emit_va_arg_eightbytes(
     for (num, off_disp, limit, slot) in [(num_gp, 0, 48, 8), (num_fp, 4, 176, 16)] {
         if num > 0 {
             super::encode::emit_mov_r32_mem(code, s0, ap, off_disp);
-            super::encode::emit_ri(code, Mnem::Cmp, 8, s0, limit - slot * num);
-            super::encode::emit_jcc_rel32(code, Cc::A, 0);
-            to_overflow.push(code.len() - 4);
+            to_overflow.push(jump_group(code, |c| {
+                super::encode::emit_ri(c, Mnem::Cmp, 8, s0, limit - slot * num);
+                super::encode::emit_jcc_rel32(c, Cc::A, 0);
+            }));
         }
     }
     let borrow = Reg::RAX;
@@ -1344,21 +1516,34 @@ fn emit_va_arg_eightbytes(
     }
     emit_mov_rr(code, s0, base);
     super::encode::emit_pop_r(code, borrow);
-    super::encode::emit_jmp_rel32(code, 0);
-    let jmp_at = code.len() - 4;
-    for at in to_overflow {
-        let rel = (code.len() - (at + 4)) as i32;
-        code[at..at + 4].copy_from_slice(&rel.to_le_bytes());
+    let to_done = jump_group(code, |c| super::encode::emit_jmp_rel32(c, 0));
+    let overflow = code.len();
+    for end in to_overflow {
+        patch_jump(code, end, 4, overflow);
     }
-    Ok(jmp_at)
+    Ok(to_done)
+}
+
+/// How an indirect tail call's target register is staged relative to `marshal_args`.
+#[derive(Clone, Copy)]
+pub(super) enum IndirectStage {
+    InPlace,
+    BeforeMarshal,
+    AfterMarshal,
 }
 
 /// The callee a tail call jumps to: a function of the unit by its entry
-/// pc, or a library function by its import slot.
+/// pc, a library function by its import slot, or an indirect target value.
 #[derive(Clone, Copy)]
 pub(super) enum TailTarget {
     Local(usize),
     Import(usize),
+    Indirect {
+        target: u32,
+        jmp_reg: Reg,
+        stage: IndirectStage,
+        win64: bool,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -1462,6 +1647,83 @@ pub(super) fn detect_tail_call<'a>(
             }
             (TailTarget::Import(index), args.as_slice(), fp_arg_mask)
         }
+        Inst::CallIndirect {
+            target: fn_val,
+            callee_variadic,
+            call: cop,
+        } if cop.ret_agg.is_none() => {
+            if alloc.int_mem_operand(*fn_val)
+                || abi.hardening.guard_cf
+                || abi.hardening.indirect_branch != crate::c5::codegen::IndirectBranch::Keep
+                || abi.hardening.sls_indirect_jmp
+            {
+                return None;
+            }
+            let CallOperands {
+                arg_aggs,
+                args,
+                callee_conv,
+                fixed_args,
+                fp_arg_mask,
+                fp_return,
+                ..
+            } = &**cop;
+            if *callee_variadic
+                || *fixed_args < args.len()
+                || *callee_conv != func.conv
+                || arg_aggs.iter().any(Option::is_some)
+            {
+                return None;
+            }
+            if !void {
+                let tag = func.ret_type_tag?;
+                let bare = crate::c5::compiler::types::strip_unsigned(tag);
+                let is_f32_ret = crate::c5::compiler::types::is_float_ty(bare);
+                if *fp_return != func.ret_is_fp || (func.ret_is_fp && func.is_f32(v) != is_f32_ret)
+                {
+                    return None;
+                }
+                if own_ext != ReturnExt::None && !(own_ext.high_word_only() && func.ret_low_word) {
+                    return None;
+                }
+            }
+            let tail_regs = [Reg::RAX, Reg::R10];
+            let free_tail = |r: Reg| !abi.fixed_regs.has_gpr(r.0);
+            let target_place = place_of(alloc, *fn_val);
+            let (jmp_reg, stage) = match target_place {
+                Place::IntReg(r) if tail_regs.iter().any(|t| t.0 == r && free_tail(*t)) => {
+                    (Reg(r), IndirectStage::InPlace)
+                }
+                Place::Spill(_) => {
+                    let r = tail_regs.into_iter().find(|&t| free_tail(t))?;
+                    (r, IndirectStage::AfterMarshal)
+                }
+                Place::IntReg(r) if !abi.int_arg_regs.contains(&r) && r != Reg::R11.0 => {
+                    let dst = tail_regs.into_iter().find(|&t| free_tail(t))?;
+                    (dst, IndirectStage::AfterMarshal)
+                }
+                Place::IntReg(_) => {
+                    let dst = tail_regs.into_iter().find(|&t| {
+                        free_tail(t)
+                            && !args.iter().any(|&a| {
+                                matches!(alloc.places.get(a as usize), Some(Place::IntReg(ar)) if *ar == t.0)
+                            })
+                    })?;
+                    (dst, IndirectStage::BeforeMarshal)
+                }
+                _ => return None,
+            };
+            (
+                TailTarget::Indirect {
+                    target: *fn_val,
+                    jmp_reg,
+                    stage,
+                    win64: target.is_windows(),
+                },
+                args.as_slice(),
+                fp_arg_mask,
+            )
+        }
         _ => return None,
     };
     // A stack argument would land in this function's incoming argument area.
@@ -1525,6 +1787,17 @@ pub(super) fn emit_tail_call(
     // this function's caller), so rsp has not moved and the marshal's
     // sp shift must be zero.
     plan.scratch_bytes = 0;
+    if let TailTarget::Indirect {
+        target,
+        jmp_reg,
+        stage: IndirectStage::BeforeMarshal,
+        ..
+    } = tail.target
+        && let Place::IntReg(r) = place_of(alloc, target)
+        && r != jmp_reg.0
+    {
+        emit_mov_rr(code, jmp_reg, Reg(r));
+    }
     marshal_args(
         code,
         &plan,
@@ -1535,6 +1808,21 @@ pub(super) fn emit_tail_call(
         abi,
         "TailCall",
     )?;
+    if let TailTarget::Indirect {
+        target,
+        jmp_reg,
+        stage: IndirectStage::AfterMarshal,
+        ..
+    } = tail.target
+    {
+        let tp = place_of(alloc, target);
+        let Some(src) = materialize_int(code, tp, jmp_reg, frame) else {
+            return fail("TailCallIndirect: target not int reg / spill");
+        };
+        if src.0 != jmp_reg.0 {
+            emit_mov_rr(code, jmp_reg, src);
+        }
+    }
     // `emit_return`'s epilogue without the return-value staging. A frame
     // realigned for an over-aligned object has rsp below the saves;
     // `detect_tail_call` admits it, no address of the object being taken.
@@ -1542,29 +1830,49 @@ pub(super) fn emit_tail_call(
     restore_dynamic_sp(code, frame, alloc);
     restore_callee_saved(code, frame, alloc, ex);
     clear_upper(code, frame, wide_args(args, &[], &plan, alloc));
-    pad_epilogue(code, (func, frame, alloc, abi), 5, Ends::Jump);
+    let tail_len = match tail.target {
+        TailTarget::Local(_) | TailTarget::Import(_) => 5,
+        TailTarget::Indirect { jmp_reg, win64, .. } => {
+            if win64 {
+                3
+            } else {
+                2 + usize::from(jmp_reg.high())
+            }
+        }
+    };
+    pad_epilogue(code, (func, frame, alloc, abi), tail_len, Ends::Jump);
     emit_frame_teardown(code, func, frame, alloc, abi, ex);
     // A Call-kind fixup resolves the rel32 like an intra-unit call, an import
     // fixup as a call through the import's trampoline; the opcode is `jmp`.
     let jmp_site = code.len();
     match tail.target {
-        TailTarget::Local(target_pc) => fixups.push(Fixup {
-            native_offset: jmp_site,
-            target_ent_pc: target_pc,
-            kind: super::encode::BranchKind::Jmp,
-        }),
-        TailTarget::Import(import_index) => plt_call_fixups.push(PltCallFixup {
-            instr_offset: jmp_site,
-            import_index,
-            is_tail: true,
-            is_addr: false,
-        }),
+        TailTarget::Local(target_pc) => {
+            fixups.push(Fixup {
+                native_offset: jmp_site,
+                target_ent_pc: target_pc,
+                kind: super::encode::BranchKind::Jmp,
+            });
+            super::encode::emit_jmp_rel32(code, 0);
+            code.name_last(|| t::Operand::Func(target_pc));
+        }
+        TailTarget::Import(import_index) => {
+            plt_call_fixups.push(PltCallFixup {
+                instr_offset: jmp_site,
+                import_index,
+                is_tail: true,
+                is_addr: false,
+            });
+            super::encode::emit_jmp_rel32(code, 0);
+            code.name_last(|| t::Operand::Import(import_index));
+        }
+        TailTarget::Indirect { jmp_reg, win64, .. } => {
+            if win64 {
+                super::encode::emit_jmp_r_rex_w(code, jmp_reg);
+            } else {
+                super::encode::emit_jmp_r(code, jmp_reg);
+            }
+        }
     }
-    super::encode::emit_jmp_rel32(code, 0);
-    code.name_last(|| match tail.target {
-        TailTarget::Local(target_pc) => t::Operand::Func(target_pc),
-        TailTarget::Import(import_index) => t::Operand::Import(import_index),
-    });
     code.windows.quiet = false;
     Ok(())
 }
@@ -1682,6 +1990,17 @@ mod tests {
                 "argument {k} in xmm{t}: {:02x?}",
                 &code[..]
             );
+        }
+    }
+
+    /// A Win64 indirect tail jump is `REX.W FF /4`, with REX.B merged into
+    /// the same prefix for r8-r15.
+    #[test]
+    fn win64_indirect_tail_jump_carries_rex_w() {
+        for (r, want) in [(0u8, [0x48, 0xFF, 0xE0]), (11, [0x49, 0xFF, 0xE3])] {
+            let mut c = CodeBuf::default();
+            super::super::encode::emit_jmp_r_rex_w(&mut c, Reg(r));
+            assert_eq!(c.into_bytes(), want, "jmp through register {r}");
         }
     }
 }

@@ -32,56 +32,51 @@ Disassembly of section .text:
                	retq
 
 <across>:
-               	pushq	%rbp
-               	movq	%rsp, %rbp
-               	subq	$0x18, %rsp
+               	pushq	%rax
                	pushq	%rbx
                	pushq	%r15
                	pushq	%r14
                	pushq	%r13
                	pushq	%r12
+               	pushq	%rbp
                	leaq	(%rdi,%rdi,2), %rax
-               	leaq	0x1(%rax), %r12
+               	leaq	0x1(%rax), %rbp
                	leaq	(%rsi,%rsi,4), %rax
-               	leaq	0x2(%rax), %r13
+               	leaq	0x2(%rax), %r14
                	imulq	$0x7, %rdx, %rax
-               	leaq	0x3(%rax), %r14
+               	leaq	0x3(%rax), %r15
                	imulq	$0xb, %rcx, %rax
-               	leaq	0x4(%rax), %r15
+               	leaq	0x4(%rax), %r13
                	imulq	$0xd, %r8, %rax
-               	leaq	0x5(%rax), %r10
-               	movq	%r10, 0x38(%rsp)
+               	leaq	0x5(%rax), %r12
                	callq	<addr>
                	movb	$0x7f, %bh
                	movb	$0x7f, %ah
                	movb	$0x7f, %ch
                	movb	$0x7f, %dh
                	callq	<addr>
-               	movq	%r13, %rax
+               	movq	%r14, %rax
                	shlq	%rax
-               	xorq	%r12, %rax
-               	shlq	$0x2, %r14
-               	xorq	%r14, %rax
-               	shlq	$0x3, %r15
+               	xorq	%rbp, %rax
+               	shlq	$0x2, %r15
                	xorq	%r15, %rax
-               	movq	0x38(%rsp), %rcx
-               	shlq	$0x4, %rcx
-               	xorq	%rcx, %rax
+               	shlq	$0x3, %r13
+               	xorq	%r13, %rax
+               	shlq	$0x4, %r12
+               	xorq	%r12, %rax
+               	popq	%rbp
                	popq	%r12
                	popq	%r13
                	popq	%r14
                	popq	%r15
                	popq	%rbx
-               	leave
+               	popq	%r11
                	retq
 
 <numbered>:
-               	pushq	%rbp
-               	movq	%rsp, %rbp
-               	subq	$0x8, %rsp
                	pushq	%rbx
-               	pushq	%r13
-               	pushq	%r12
+               	pushq	%r14
+               	pushq	%rbp
                	leaq	(%rdi,%rdi,2), %rax
                	leaq	(%rax,%rsi), %r9
                	leaq	(%rdi,%rdi,4), %rax
@@ -93,11 +88,11 @@ Disassembly of section .text:
                	leaq	(%rdi,%rdx), %r8
                	movq	%rdi, %rdx
                	imulq	%rsi, %rdx
-               	leaq	0x1(%rdx), %r12
+               	leaq	0x1(%rdx), %rbp
                	leaq	(%rsi,%rsi,2), %rdx
                	subq	%rdx, %rdi
                	leaq	(%rsi,%rsi,8), %rdx
-               	leaq	0x2(%rdx), %r13
+               	leaq	0x2(%rdx), %r14
                	xorl	%edx, %edx
                	xorl	%ebx, %ebx
                	xorl	%esi, %esi
@@ -107,22 +102,19 @@ Disassembly of section .text:
                	addq	%rcx, %rax
                	shlq	$0x2, %r8
                	addq	%r8, %rax
-               	leaq	(%r12,%r12,4), %rcx
+               	leaq	(%rbp,%rbp,4), %rcx
                	addq	%rcx, %rax
                	imulq	$0x6, %rdi, %rcx
                	addq	%rcx, %rax
-               	imulq	$0x7, %r13, %rcx
+               	imulq	$0x7, %r14, %rcx
                	addq	%rcx, %rax
-               	popq	%r12
-               	popq	%r13
+               	popq	%rbp
+               	popq	%r14
                	popq	%rbx
-               	leave
                	retq
 
 <vectors>:
-               	pushq	%rbp
-               	movq	%rsp, %rbp
-               	subq	$0x10, %rsp
+               	subq	$0x18, %rsp
                	vmulsd	<rip>, %xmm0, %xmm6
                	vmulsd	<rip>, %xmm1, %xmm7
                	vaddsd	%xmm1, %xmm0, %xmm8
@@ -149,7 +141,7 @@ Disassembly of section .text:
                	vfmadd231sd	<rip>, %xmm14, %xmm0 # xmm0 = (xmm14 * mem) + xmm0
                	movsd	(%rsp), %xmm14
                	vfmadd231sd	<rip>, %xmm14, %xmm0 # xmm0 = (xmm14 * mem) + xmm0
-               	leave
+               	addq	$0x18, %rsp
                	retq
 
 <main>:

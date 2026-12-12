@@ -27,8 +27,7 @@ Disassembly of section .text:
 
 <main>:
                	pushq	%rax
-               	movq	<rip>, %rax # <addr>
-               	callq	*%rax
+               	callq	*<rip> # <addr>
                	xorl	%ecx, %ecx
                	movl	$0x1, %edx
                	cmpl	$0x5, %eax
@@ -36,7 +35,7 @@ Disassembly of section .text:
                	movq	%rcx, %rax
                	popq	%r11
                	retq
-               	addb	%al, (%rax)
+               	addb	%bh, 0x5(%rax)
 
 <fsa_fn>:
                	movl	$0x5, %eax

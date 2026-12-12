@@ -83,6 +83,7 @@ mod synth_build;
 pub(crate) mod system_dlls;
 #[cfg(feature = "std")]
 pub(crate) mod target_libc;
+pub(crate) mod thunks;
 #[cfg(feature = "std")]
 mod tls_relax;
 pub(crate) mod zkeyword;

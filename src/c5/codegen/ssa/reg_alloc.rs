@@ -290,6 +290,12 @@ pub(crate) struct EmitOnly {
     /// x86-64: the floating loads the next instruction reads as its memory
     /// operand ([`fp_memory_operands`]). Such a load emits nothing.
     fp_mem_operand: alloc::collections::BTreeSet<ValueId>,
+    /// x86-64: the integer loads the next instruction or terminator reads as
+    /// its memory operand ([`int_memory_loads`]). Such a load emits nothing.
+    int_mem_operand: alloc::collections::BTreeSet<ValueId>,
+    /// x86-64: per block ending in `Jmp(d)` to a repeatable `GotoIndirect(phi)`
+    /// block, the folded load supplying `phi` on that edge.
+    goto_indirect_fold: BTreeMap<usize, ValueId>,
     /// Per-value upper-bit observation
     /// (`drop_redundant_extend::compute_high_observed`): a value no reader
     /// observes above bit 31 skips a sign extension. Unknown values count
@@ -333,23 +339,66 @@ impl Allocation {
         self.emitted().fp_mem_operand.contains(&v)
     }
 
+    /// x86-64: whether the integer load at `v` is folded into its sole consumer
+    /// as a memory operand.
+    pub(crate) fn int_mem_operand(&self, v: ValueId) -> bool {
+        self.emitted().int_mem_operand.contains(&v)
+    }
+
+    /// x86-64: when block `b` folds its final load directly into a jump to a
+    /// repeatable `GotoIndirect` merge block, returns that load.
+    pub(crate) fn goto_indirect_fold(&self, b: usize) -> Option<ValueId> {
+        self.emitted().goto_indirect_fold.get(&b).copied()
+    }
+
+    /// [`Self::goto_indirect_fold`] when emission analyses have been prepared,
+    /// or `None` otherwise (e.g. unit tests of `BlockPlan` without `prepare_emit`).
+    pub(crate) fn goto_indirect_fold_opt(&self, b: usize) -> Option<ValueId> {
+        self.emit_only
+            .get()
+            .and_then(|e| e.goto_indirect_fold.get(&b).copied())
+    }
+
     /// Compute what only emission reads, once, for `func`, which this
     /// allocates for `target`.
     pub(crate) fn prepare_emit(&self, func: &FunctionSsa, target: Target) {
         use crate::c5::codegen::passes::{drop_redundant_extend, value_range};
-        self.emit_only.get_or_init(|| EmitOnly {
-            imm_held: imm_already_held(func, &self.places, &self.use_counts, target),
-            fp_mem_operand: if target.is_x86_64() {
-                fp_memory_operands(func, &self.use_counts, self.folded.fp_literals.clone())
-            } else {
-                alloc::collections::BTreeSet::new()
-            },
-            high_observed: drop_redundant_extend::compute_high_observed(func),
-            count_nonzero: if target.is_x86_64() {
-                value_range::counts_over_nonzero(func)
-            } else {
-                Vec::new()
-            },
+        self.emit_only.get_or_init(|| {
+            let high_observed = drop_redundant_extend::compute_high_observed(func);
+            let mut int_mem_operand = alloc::collections::BTreeSet::new();
+            let mut goto_indirect_fold = BTreeMap::new();
+            if target.is_x86_64() {
+                for (load, use_kind) in int_memory_loads(
+                    func,
+                    &self.places,
+                    &self.use_counts,
+                    &self.selection.branch_fused,
+                    &self.folded.stack_load,
+                    &self.loop_saves,
+                    Some(&high_observed),
+                ) {
+                    int_mem_operand.insert(load);
+                    if let IntMemUse::GotoIndirectJump(b) = use_kind {
+                        goto_indirect_fold.insert(b, load);
+                    }
+                }
+            }
+            EmitOnly {
+                imm_held: imm_already_held(func, &self.places, &self.use_counts, target),
+                fp_mem_operand: if target.is_x86_64() {
+                    fp_memory_operands(func, &self.use_counts, self.folded.fp_literals.clone())
+                } else {
+                    alloc::collections::BTreeSet::new()
+                },
+                int_mem_operand,
+                goto_indirect_fold,
+                high_observed,
+                count_nonzero: if target.is_x86_64() {
+                    value_range::counts_over_nonzero(func)
+                } else {
+                    Vec::new()
+                },
+            }
         });
     }
 
@@ -382,12 +431,9 @@ impl Allocation {
     /// 32-bit widening of it produces bits nothing observes. Unknown
     /// values count as observed.
     pub(crate) fn high_dead(&self, v: ValueId) -> bool {
-        !self
-            .emitted()
-            .high_observed
-            .get(v as usize)
-            .copied()
-            .unwrap_or(true)
+        self.emit_only
+            .get()
+            .is_some_and(|e| !e.high_observed.get(v as usize).copied().unwrap_or(true))
     }
 
     /// Whether `v`, a value of the `func` this allocates, has a clear high
@@ -446,18 +492,27 @@ pub(crate) fn flags_survive(inst: &Inst, is_x86: bool) -> bool {
         | Inst::ImmExtCode(_)
         | Inst::BlockAddr(_)
         | Inst::LocalAddr(_)
+        | Inst::AllocaInit(_)
+        | Inst::LifetimeEnd(_)
         | Inst::ParamRef { .. }
+        | Inst::ParamPart { .. }
         | Inst::Phi { .. }
         | Inst::Load { .. }
         | Inst::LoadLocal { .. }
         | Inst::LoadIndexed { .. }
+        | Inst::SegLoad { .. }
         | Inst::Store { .. }
         | Inst::StoreLocal { .. }
         | Inst::StoreIndexed { .. }
+        | Inst::SegStore { .. }
         | Inst::Extend { .. }
         | Inst::Copy { .. }
+        | Inst::AsmOut { .. }
         | Inst::Fneg(_)
         | Inst::Fma { .. } => true,
+        // 16-bit bswap lowers to `rol` on x86-64 (modifies CF/OF); 32/64-bit
+        // `bswap` and all AArch64 `rev` forms leave flags intact.
+        Inst::Bswap { width, .. } => !is_x86 || *width != 2,
         Inst::FpCast { kind, .. } => {
             !(is_x86 && matches!(kind, FpCastKind::UFpToInt | FpCastKind::UIntToFp))
         }
@@ -477,10 +532,7 @@ pub(crate) fn flags_survive(inst: &Inst, is_x86: bool) -> bool {
             }
         }
         Inst::TlsAddr(_)
-        | Inst::SegLoad { .. }
-        | Inst::SegStore { .. }
         | Inst::Udiv128 { .. }
-        | Inst::Bswap { .. }
         | Inst::Call { .. }
         | Inst::CallIndirect { .. }
         | Inst::CallExt { .. }
@@ -501,11 +553,7 @@ pub(crate) fn flags_survive(inst: &Inst, is_x86: bool) -> bool {
         | Inst::VecExtract { .. }
         | Inst::Select { .. }
         | Inst::InlineAsm { .. }
-        | Inst::AllocaInit(_)
-        | Inst::LifetimeEnd(_)
-        | Inst::ParamPart { .. }
         | Inst::RetPart { .. }
-        | Inst::AsmOut { .. }
         | Inst::AggParts { .. } => false,
     }
 }
@@ -529,6 +577,11 @@ fn zero_testable_load(inst: &Inst) -> bool {
         | Inst::LoadIndexed {
             kind,
             index_ext: super::super::ir::IndexExt::None,
+            ..
+        }
+        | Inst::SegLoad {
+            kind,
+            volatile: false,
             ..
         } => *kind,
         _ => return false,
@@ -666,6 +719,13 @@ fn operand_files(func: &FunctionSsa, inst: &Inst, f: &mut impl FnMut(ValueId, bo
             },
         ),
         Inst::Store {
+            addr,
+            value,
+            kind,
+            pc_rel,
+            ..
+        }
+        | Inst::SegStore {
             addr,
             value,
             kind,
@@ -943,6 +1003,134 @@ fn simd_accum_apart(
     }
 }
 
+/// Keep intervening pure defs off the stored register of a pairable AArch64
+/// store so the emitter can sink the first store into `stp`.
+fn a64_store_pair_apart(
+    func: &FunctionSsa,
+    use_counts: &[u32],
+    imm_store: &[bool],
+    node_of: &[ValueId],
+    apart: &mut Vec<Vec<ValueId>>,
+) {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Base {
+        Addr(ValueId),
+        Local,
+    }
+    let pair_store = |v: ValueId| -> Option<(Base, i64, StoreKind, i64, ValueId)> {
+        if use_counts[v as usize] != 0 {
+            return None;
+        }
+        let width = |kind: StoreKind, value: ValueId| -> Option<i64> {
+            match kind {
+                StoreKind::I64 | StoreKind::F64 => Some(8),
+                StoreKind::I32 => Some(4),
+                StoreKind::F32 if func.is_f32(value) => Some(4),
+                _ => None,
+            }
+        };
+        match func.insts[v as usize] {
+            Inst::Store {
+                addr,
+                disp,
+                value,
+                kind,
+                volatile: false,
+                align: 0,
+                pc_rel: false,
+            } => Some((
+                Base::Addr(addr),
+                i64::from(disp),
+                kind,
+                width(kind, value)?,
+                value,
+            )),
+            Inst::StoreLocal {
+                off,
+                disp,
+                value,
+                kind,
+                volatile: false,
+                ..
+            } => Some((
+                Base::Local,
+                off + i64::from(disp),
+                kind,
+                width(kind, value)?,
+                value,
+            )),
+            _ => None,
+        }
+    };
+    let is_pure = |inst: &Inst| match inst {
+        Inst::Imm(_)
+        | Inst::ImmData(_)
+        | Inst::ImmCode(_)
+        | Inst::ImmExtCode(_)
+        | Inst::LocalAddr(_)
+        | Inst::Copy { .. }
+        | Inst::Extend { .. }
+        | Inst::Neg(_)
+        | Inst::Fneg(_)
+        | Inst::Bswap { .. }
+        | Inst::BitCount { .. }
+        | Inst::BitField { .. }
+        | Inst::ShiftOp { .. }
+        | Inst::MulAdd { .. }
+        | Inst::Fma { .. }
+        | Inst::Select { .. } => true,
+        Inst::Binop { op, .. } | Inst::BinopI { op, .. } => {
+            !matches!(op, BinOp::Div | BinOp::Mod | BinOp::Divu | BinOp::Modu)
+        }
+        _ => false,
+    };
+    let n = func.insts.len();
+    for block in &func.blocks {
+        let end = block.inst_range.end;
+        for v1 in block.inst_range.clone() {
+            if imm_store[v1 as usize] {
+                continue;
+            }
+            let Some((base1, off1, kind1, w1, val1)) = pair_store(v1) else {
+                continue;
+            };
+            let limit = end.min(v1 + 7);
+            for v2 in (v1 + 1)..limit {
+                if let Some((base2, off2, kind2, w2, _)) = pair_store(v2) {
+                    if base1 == base2 && kind1 == kind2 && w1 == w2 && (off2 - off1).abs() == w1 {
+                        let min_off = off1.min(off2);
+                        let in_range = match base1 {
+                            Base::Addr(_) => {
+                                min_off % w1 == 0 && (-64..64).contains(&(min_off / w1))
+                            }
+                            Base::Local => min_off % w1 == 0,
+                        };
+                        if in_range {
+                            if apart.is_empty() {
+                                apart.resize(n, Vec::new());
+                            }
+                            let a = node_of[val1 as usize];
+                            for u in (v1 + 1)..v2 {
+                                if produces_value(&func.insts[u as usize]) {
+                                    let b = node_of[u as usize];
+                                    if a != b && !apart[a as usize].contains(&b) {
+                                        apart[a as usize].push(b);
+                                        apart[b as usize].push(a);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    break;
+                }
+                if !is_pure(&func.insts[v2 as usize]) {
+                    break;
+                }
+            }
+        }
+    }
+}
+
 /// Each value output of an asm statement, and each input carrying a value
 /// into a register, with its register in `op_reg`.
 pub(crate) fn asm_operand_hints(
@@ -1172,20 +1360,22 @@ fn x86_preferences(
     let mut udiv_divisors: Vec<ValueId> = Vec::new();
     for (v, inst) in func.insts.iter().enumerate() {
         // A `CMPXCHG` leaves the prior contents in rax; `div` reads rdx:rax.
+        // A result's fixed register outranks a reader's hint: either saves
+        // one move, and only the result's can always be taken.
         match *inst {
             Inst::AtomicCas { .. } => {
-                hints[v].get_or_insert(X86_RAX);
+                hints[v] = Some(X86_RAX);
             }
             Inst::Udiv128 { hi, lo, divisor }
                 if [hi, lo, divisor].iter().all(|&o| (o as usize) < n) =>
             {
-                hints[v].get_or_insert(X86_RAX);
+                hints[v] = Some(X86_RAX);
                 hints[lo as usize].get_or_insert(X86_RAX);
                 hints[hi as usize].get_or_insert(X86_RDX);
                 udiv_divisors.push(divisor);
             }
             Inst::AtomicRmw { op, .. } if cmpxchg_rmw(op) => {
-                hints[v].get_or_insert(X86_RAX);
+                hints[v] = Some(X86_RAX);
             }
             _ => {}
         }
@@ -1198,7 +1388,7 @@ fn x86_preferences(
         } else if is_rdx_rax_op(op) {
             hints[lhs as usize].get_or_insert(X86_RAX);
             let high = matches!(op, BinOp::Mod | BinOp::Modu | BinOp::Mulh | BinOp::Mulhu);
-            hints[v].get_or_insert(if high { X86_RDX } else { X86_RAX });
+            hints[v] = Some(if high { X86_RDX } else { X86_RAX });
         }
     }
     let mut apart: Vec<Vec<ValueId>> = vec![Vec::new(); n];
@@ -1329,11 +1519,29 @@ impl RegBanks {
         Self::with_fp_saved(target, fixed, |r| fp_callee_saved(target, r))
     }
 
-    /// With rbp as a callee-saved register where `func` keeps no frame
-    /// pointer (`FunctionSsa::frees_rbp`) and `-ffixed-` leaves it.
-    pub(crate) fn with_free_rbp(mut self, func: &FunctionSsa, fixed: FixedRegs) -> Self {
-        if func.frees_rbp && !fixed.has_gpr(5) {
-            self.callee_gprs.push(5);
+    /// With the frame pointer (`rbp` on x86-64, `x29` on Linux AArch64) as a
+    /// callee-saved register where `func` keeps no frame pointer
+    /// (`FunctionSsa::frees_rbp`) and `-ffixed-` leaves it.
+    pub(crate) fn with_free_rbp(
+        mut self,
+        func: &FunctionSsa,
+        target: Target,
+        fixed: FixedRegs,
+    ) -> Self {
+        if !func.frees_rbp {
+            return self;
+        }
+        if target.is_x86_64() {
+            if !fixed.has_gpr(5) {
+                let pos = self
+                    .callee_gprs
+                    .iter()
+                    .position(|&r| r >= 8)
+                    .unwrap_or(self.callee_gprs.len());
+                self.callee_gprs.insert(pos, 5);
+            }
+        } else if target == Target::LinuxAarch64 && !fixed.has_gpr(29) {
+            self.callee_gprs.push(29);
         }
         self
     }
@@ -1406,6 +1614,17 @@ pub(crate) fn fp_callee_saved(target: Target, r: u8) -> bool {
         }
         Target::WindowsX64 => (6..=15).contains(&r),
         Target::LinuxX64 => false,
+    }
+}
+
+/// Whether a callee-saved FP register of `target` keeps a value of `width`
+/// across a call: Win64 saves the whole of xmm6..xmm15, AAPCS64 the low 64
+/// bits of v8..v15, System V none, and no convention a wider register.
+pub(crate) fn callee_saved_keeps(target: Target, width: VecWidth) -> bool {
+    match width {
+        VecWidth::Scalar => (0..32).any(|r| fp_callee_saved(target, r)),
+        VecWidth::V128 => target == Target::WindowsX64,
+        _ => false,
     }
 }
 
@@ -1555,28 +1774,26 @@ fn x86_scratch_starved(
             if kept(op) {
                 out.push(op);
             }
+            if matches!(
+                func.insts.get(op as usize),
+                Some(Inst::Load { .. } | Inst::LoadIndexed { .. })
+            ) && alloc.use_counts.get(op as usize) == Some(&1)
+            {
+                for_each_operand(&func.insts[op as usize], |w| {
+                    if kept(w) {
+                        out.push(w);
+                    }
+                });
+            }
         });
     }
     let reg = |v: ValueId| match alloc.places.get(v as usize) {
         Some(&Place::IntReg(r)) => 1u16 << r,
         _ => 0,
     };
-    for (b, blk) in func.blocks.iter().enumerate() {
-        let succs = super::mem2reg::successors(
-            &blk.terminator,
-            &func.computed_goto_targets,
-            &func.jump_tables,
-        );
-        let mut moved = Vec::new();
-        let mut staged = false;
-        for s in succs {
-            let m = super::emit_common::edge_moves(func, alloc, b as crate::c5::ir::BlockId, s);
-            staged |= super::super::x86_64::emit::moves_stage(&m.int)
-                || !m.fp_const.is_empty()
-                || !m.pred.is_empty();
-            let phis = super::emit_common::edge_phis(func, alloc, b as crate::c5::ir::BlockId, s);
-            moved.extend(phis.flat_map(|(id, src, _)| [id, src]));
-        }
+    for b in 0..func.blocks.len() {
+        let b = b as crate::c5::ir::BlockId;
+        let (staged, moved) = super::super::x86_64::emit::edge_moves_of(func, alloc, b);
         let touched = moved.iter().fold(0, |m, &v| m | reg(v));
         if staged && starved(&X86_MOVE_ORDER, touched) {
             out.extend(moved.into_iter().filter(|&v| in_pair(v)));
@@ -1885,7 +2102,7 @@ impl Rows {
                 // rsi, rdx, rcx, r8, r9, and r10 and r11 last, which a
                 // lowering takes first as scratch when no value holds
                 // them (`ScratchPlan`).
-                callee_gprs: &[3, 12, 13, 14, 15],
+                callee_gprs: &[3, 14, 15, 13, 12],
                 caller_gprs: &[0, 1, 2, 6, 7, 8, 9, 10, 11],
                 callee_fprs: &[],
                 caller_fprs: &[0, 1, 2, 3, 4, 5, 6, 7],
@@ -1897,7 +2114,7 @@ impl Rows {
                 // Win64 callee-saved GPRs: rbx, rsi, rdi, r12, r13, r14,
                 // r15. Caller-saved: rax, the argument registers rcx,
                 // rdx, r8, r9, and r10 and r11 last, as on System V.
-                callee_gprs: &[3, 6, 7, 12, 13, 14, 15],
+                callee_gprs: &[3, 6, 7, 14, 15, 13, 12],
                 caller_gprs: &[0, 1, 2, 8, 9, 10, 11],
                 // Win64 marks xmm6..xmm15 non-volatile (callee-saved);
                 // the prologue and every epilogue path save and restore
@@ -2105,6 +2322,8 @@ fn check_scratch_sites(func: &FunctionSsa, target: Target, alloc: &Allocation) {
 #[cfg(test)]
 std::thread_local! {
     pub(crate) static ROUND_WORK: core::cell::Cell<(u64, u64)> = const { core::cell::Cell::new((0, 0)) };
+    /// The use-weight and density costs of the last density trial.
+    pub(crate) static DENSITY_TRIAL: core::cell::Cell<Option<(u64, u64)>> = const { core::cell::Cell::new(None) };
 }
 
 /// The rounds of [`allocate`]: `keeping` colors `func` with the values it
@@ -2263,7 +2482,7 @@ fn allocate_rounds(func: &FunctionSsa, target: Target, fixed: FixedRegs) -> Allo
     let banks = if func.sve_pcs.is_some() && !super::sve_alloc::reaches_other_pcs(func, target) {
         RegBanks::sve_pcs(target, fixed)
     } else {
-        RegBanks::new(target, fixed).with_free_rbp(func, fixed)
+        RegBanks::new(target, fixed).with_free_rbp(func, target, fixed)
     };
     if n_insts == 0 {
         return Allocation {
@@ -2399,6 +2618,8 @@ fn allocate_rounds(func: &FunctionSsa, target: Target, fixed: FixedRegs) -> Allo
     simd_accum_apart(func, target, &node_of, &mut apart);
     if target.is_x86_64() {
         asm_rw_apart(func, target, fixed, &node_of, &mut apart);
+    } else {
+        a64_store_pair_apart(func, &use_counts, &imm_store, &node_of, &mut apart);
     }
     let value_is_fp: Vec<bool> = func
         .insts
@@ -2551,6 +2772,8 @@ fn allocate_rounds(func: &FunctionSsa, target: Target, fixed: FixedRegs) -> Allo
         freqs: &freqs,
         spill_weights: &spill_weights,
         loops: &loops,
+        density_weights: core::cell::OnceCell::new(),
+        use_density: core::cell::Cell::new(None),
     };
     let rounds = core::cell::Cell::new(0usize);
     let alloc = scratch_rounds(func, target, &depths, |off: &[bool]| {
@@ -2598,6 +2821,8 @@ struct RoundInput<'a> {
     freqs: &'a Vec<u64>,
     spill_weights: &'a Vec<u64>,
     loops: &'a Option<super::loop_saves::LoopSaves<'a>>,
+    density_weights: core::cell::OnceCell<Vec<u64>>,
+    use_density: core::cell::Cell<Option<bool>>,
 }
 
 impl RoundInput<'_> {
@@ -2634,6 +2859,8 @@ impl RoundInput<'_> {
             freqs,
             spill_weights,
             loops,
+            ref density_weights,
+            ref use_density,
             ..
         } = *self;
         #[cfg(test)]
@@ -2654,7 +2881,7 @@ impl RoundInput<'_> {
                 entry.forbid |= pair_mask;
             }
         }
-        let color = |node_cons: &[Option<NodeConstraints>]| {
+        let color_with = |node_cons: &[Option<NodeConstraints>], order_weights: &[u64]| {
             color_graph(
                 value_interference,
                 node_of,
@@ -2663,12 +2890,55 @@ impl RoundInput<'_> {
                 max_gpr,
                 max_fpr,
                 func.has_returns_twice_call,
-                spill_weights,
+                order_weights,
                 apart,
                 loops.as_ref(),
             )
         };
-        let mut coloring = color(&node_cons);
+        // Decide once per function between use-weight and live-extent density
+        // ordering on the first spilling round; reuse that order across
+        // callee-saved withholding, bound-asm retries, and scratch rounds.
+        let get_density = || {
+            density_weights.get_or_init(|| {
+                let extents = live_extents(func, node_of, liveness, freqs);
+                let mut d = vec![0u64; func.insts.len()];
+                for (root, c) in self.node_cons.iter().enumerate() {
+                    if let Some(c) = c {
+                        let cost = u128::from(c.spill_cost);
+                        let ext = u128::from(extents[root].max(1));
+                        d[root] = ((cost * cost) / ext).min(u128::from(u64::MAX)) as u64;
+                    }
+                }
+                d
+            })
+        };
+        let (mut coloring, active_weights): (Coloring, &[u64]) = match use_density.get() {
+            Some(true) => {
+                let dw = get_density().as_slice();
+                (color_with(&node_cons, dw), dw)
+            }
+            Some(false) => (color_with(&node_cons, spill_weights), spill_weights),
+            None => {
+                let best = color_with(&node_cons, spill_weights);
+                if best.spill_count == 0 {
+                    (best, spill_weights)
+                } else {
+                    let dw = get_density().as_slice();
+                    let best_cost = coloring_cost(&best, &node_cons, banks, loops.as_ref());
+                    let alt = color_with(&node_cons, dw);
+                    let alt_cost = coloring_cost(&alt, &node_cons, banks, loops.as_ref());
+                    #[cfg(test)]
+                    DENSITY_TRIAL.with(|c| c.set(Some((best_cost, alt_cost))));
+                    if alt_cost < best_cost {
+                        use_density.set(Some(true));
+                        (alt, dw)
+                    } else {
+                        use_density.set(Some(false));
+                        (best, spill_weights)
+                    }
+                }
+            }
+        };
         // A callee-saved register costs its save and its restore at every
         // exit past the prologue, unless a call or an asm block saves it
         // anyway; one whose holders would cost less in spill slots -- a store
@@ -2720,7 +2990,7 @@ impl RoundInput<'_> {
                 for c in node_cons.iter_mut().flatten() {
                     c.forbid |= withheld[usize::from(c.is_fp)];
                 }
-                coloring = color(&node_cons);
+                coloring = color_with(&node_cons, active_weights);
             }
         }
         // A bound x86-64 statement short of scratch under this coloring reserves
@@ -2753,7 +3023,7 @@ impl RoundInput<'_> {
                     entry.forbid |= u64::from(if entry.is_fp { fpr } else { gpr });
                 }
             }
-            coloring = color(&node_cons);
+            coloring = color_with(&node_cons, active_weights);
         }
         let mut places = coloring.places;
         for &v in (folded.call_set.keys())
@@ -2835,7 +3105,7 @@ impl RoundInput<'_> {
                     & super::super::x86_64::emit::bound_scratch_candidates(asm, fixed);
             }
         }
-        let selection = plan_selection(func, target, &mut use_counts, &mut places);
+        let selection = plan_selection(func, target, &mut use_counts, &mut places, &loop_code);
         // The used-register sets are collected per value from the final
         // places and use counts, skipping the values the emit skips
         // (`is_dead_pure`): a skipped value writes no register, so its
@@ -2891,7 +3161,7 @@ impl RoundInput<'_> {
         // registers AAPCS64 / SysV / Win64 require the callee to
         // preserve.
         // The set is the definition's own convention's (`conv_target`).
-        let conv_banks = RegBanks::new(conv_target, fixed).with_free_rbp(func, fixed);
+        let conv_banks = RegBanks::new(conv_target, fixed).with_free_rbp(func, conv_target, fixed);
         let mut gpr_used_callee: Vec<u8> = gpr_used
             .into_iter()
             .filter(|r| conv_banks.callee_gprs.contains(r))
@@ -3005,7 +3275,20 @@ impl RoundInput<'_> {
             };
             let bits = |regs: &[u8]| regs.iter().fold(0u16, |m, &r| m | 1 << r);
             ScratchSites {
-                masks: scratch_site_masks(func, liveness, (&use_counts, &folded.fp_literals), &reg),
+                masks: scratch_site_masks(
+                    func,
+                    liveness,
+                    (
+                        &places,
+                        &use_counts,
+                        &selection.branch_fused,
+                        &folded.fp_literals,
+                        &folded.stack_load,
+                        &loop_code,
+                        None,
+                    ),
+                    &reg,
+                ),
                 borrow_slot: spill_count,
                 writable: bits(&conv_banks.caller_gprs) | bits(&gpr_used_callee),
             }
@@ -3077,6 +3360,12 @@ pub(crate) struct SelectionPlan {
     /// one, which its `csinc` forms; that increment, read by nothing else,
     /// is never materialized.
     pub select_inc: Vec<bool>,
+    /// AArch64: branch-fused bit tests lowered as `tbz` / `tbnz`, mapping the
+    /// condition value to `(tested_value, bit_index, invert)`.
+    pub a64_bit_test: BTreeMap<ValueId, (ValueId, u8, bool)>,
+    /// Bitwise-not folds (`bic` / `orn` / `eon` on AArch64, BMI1 `andn` on
+    /// x86-64), mapping the binop to `(lhs, unnegated_rhs)`.
+    pub bit_not: BTreeMap<ValueId, (ValueId, ValueId)>,
 }
 
 impl SelectionPlan {
@@ -3088,6 +3377,8 @@ impl SelectionPlan {
             branch_fused: alloc::vec![false; n],
             mask_tests: alloc::vec![false; n],
             select_inc: alloc::vec![false; n],
+            a64_bit_test: BTreeMap::new(),
+            bit_not: BTreeMap::new(),
         }
     }
 }
@@ -3120,6 +3411,68 @@ pub(crate) struct FoldedOperands {
     pub fp_literals: alloc::collections::BTreeSet<ValueId>,
 }
 
+/// Whether `tp` stays intact from `from + 1` through `to` (exclusive) on
+/// AArch64, skipping `skip`.
+#[allow(clippy::too_many_arguments)]
+fn place_survives(
+    func: &FunctionSsa,
+    target: Target,
+    places: &[Place],
+    use_counts: &[u32],
+    from: ValueId,
+    to: ValueId,
+    skip: ValueId,
+    tp: Place,
+    tls: bool,
+) -> bool {
+    if !matches!(tp, Place::IntReg(_) | Place::Spill(_)) {
+        return false;
+    }
+    let is_x86 = target.is_x86_64();
+    let callee_or_spill = match tp {
+        Place::Spill(_) => true,
+        Place::IntReg(r) if target.is_aarch64() => (20..=28).contains(&r),
+        Place::IntReg(r) if target == Target::LinuxX64 => matches!(r, 3 | 5 | 12..=15),
+        Place::IntReg(r) if target == Target::WindowsX64 => matches!(r, 3 | 5 | 6 | 7 | 12..=15),
+        _ => false,
+    };
+    for p in (from + 1)..to {
+        if p == skip {
+            continue;
+        }
+        let inst = &func.insts[p as usize];
+        if inst.is_lifetime_marker()
+            || matches!(inst, Inst::Phi { .. } | Inst::Undef)
+            || super::emit_common::is_dead_pure_counts(func, inst, p, use_counts)
+        {
+            continue;
+        }
+        if places[p as usize] == tp {
+            return false;
+        }
+        if let Place::IntReg(r) = tp {
+            if matches!(inst, Inst::InlineAsm { .. }) {
+                return false;
+            }
+            if is_x86 {
+                if (x86_implicit_writes(inst) >> r) & 1 != 0 {
+                    return false;
+                }
+                if matches!(
+                    inst,
+                    Inst::Mcpy { .. } | Inst::Mzero { .. } | Inst::AtomicCas16 { .. }
+                ) {
+                    return false;
+                }
+            }
+        }
+        if !callee_or_spill && is_call_site(inst, tls) {
+            return false;
+        }
+    }
+    true
+}
+
 /// [`SelectionPlan`] of a round's coloring. A folded shift or a fused
 /// comparison no longer reads its operands, so their use counts and places
 /// change with it.
@@ -3128,7 +3481,403 @@ fn plan_selection(
     target: Target,
     use_counts: &mut [u32],
     places: &mut [Place],
+    loop_saves: &LoopSaveCode,
 ) -> SelectionPlan {
+    let (sxtw_source, sxtw_k) = plan_sign_narrow(func, target, use_counts, places);
+    // Likewise the increment an aarch64 select alone reads, of its other arm.
+    let mut select_inc: Vec<bool> = vec![false; func.insts.len()];
+    for (s, inst) in func.insts.iter().enumerate() {
+        let Inst::Select {
+            a,
+            b,
+            kind: LoadKind::I64,
+            ..
+        } = *inst
+        else {
+            continue;
+        };
+        if !target.is_aarch64() || use_counts[s] == 0 {
+            continue;
+        }
+        for (inc, x) in [(a, b), (b, a)] {
+            if use_counts[inc as usize] == 1
+                && matches!(func.insts[inc as usize],
+                Inst::BinopI { op: BinOp::Add, lhs, rhs_imm: 1 } if lhs == x)
+            {
+                use_counts[inc as usize] = 0;
+                use_counts[x as usize] -= 1;
+                select_inc[s] = true;
+                break;
+            }
+        }
+    }
+    // Recognize comparison-feeding-branch sites. The terminator's cond
+    // must be a Binop / BinopI comparison defined in the same block
+    // with the terminator as its single consumer, and every following
+    // instruction the emit produces code for must leave the host flags
+    // untouched, so the branch reads the flags the comparison set. The
+    // emit drops the `cset` / `setcc` materialization and the
+    // terminator branches on the condition directly (`b.cond` / `jcc`,
+    // with the per-arch FP forms covering the unordered cases). The
+    // phi predecessor moves emitted between the body and the
+    // terminator use only flag-transparent instructions (mov / xchg /
+    // spill load / store / movz / fmov) except the case guarded below.
+    let is_compare_op = crate::c5::ir::is_comparison_op;
+    let is_x86 = target.is_x86_64();
+    let tls = tls_addr_is_call(target, func);
+    let bit_not = plan_bit_not(func, target, places, use_counts, tls);
+    let flags_survive = |inst: &Inst| flags_survive(inst, is_x86);
+    // Whether the edge `pred -> succ` carries an FP-classed phi income
+    // that is the integer constant zero: its predecessor-exit move
+    // re-materializes the bits through the integer scratch, which on
+    // x86_64 is a flag-writing `xor`.
+    let fp_zero_phi_income =
+        |succ: super::super::ir::BlockId, pred: super::super::ir::BlockId| -> bool {
+            let Some(block) = func.blocks.get(succ as usize) else {
+                return false;
+            };
+            for i in block.inst_range.clone() {
+                let Some(Inst::Phi { incoming, kind }) = func.insts.get(i as usize) else {
+                    break;
+                };
+                if !matches!(kind, LoadKind::F32 | LoadKind::F64) {
+                    continue;
+                }
+                if incoming.iter().any(|&(p, s)| {
+                    p == pred && matches!(func.insts.get(s as usize), Some(Inst::Imm(0)))
+                }) {
+                    return true;
+                }
+            }
+            false
+        };
+    let mut branch_fused: Vec<bool> = vec![false; func.insts.len()];
+    let mut a64_bit_test: BTreeMap<ValueId, (ValueId, u8, bool)> = BTreeMap::new();
+    for (bidx, block) in func.blocks.iter().enumerate() {
+        let (cond, target_blk, fall_through) = match block.terminator {
+            super::super::ir::Terminator::Bz {
+                cond,
+                target,
+                fall_through,
+            }
+            | super::super::ir::Terminator::Bnz {
+                cond,
+                target,
+                fall_through,
+            } => (cond, target, fall_through),
+            _ => continue,
+        };
+        if cond == NO_VALUE || !block.inst_range.contains(&cond) {
+            continue;
+        }
+        if use_counts.get(cond as usize).copied().unwrap_or(0) != 1 {
+            continue;
+        }
+        let low_word = func.low_word_tests.get(bidx).copied().unwrap_or(false);
+        // AArch64: test a single bit with `tbz` / `tbnz` without clobbering
+        // NZCV, allowing intervening instructions that keep the tested value.
+        if !is_x86 {
+            let bit_cand = match func.insts.get(cond as usize) {
+                Some(&Inst::BinopI {
+                    op: BinOp::And,
+                    lhs,
+                    rhs_imm,
+                }) if branch_mask_fuses(rhs_imm, low_word, false) => {
+                    Some((lhs, (rhs_imm as u64).trailing_zeros() as u8, false, None))
+                }
+                Some(&Inst::BitField {
+                    value,
+                    lsb,
+                    width: 1,
+                    ..
+                }) if lsb < 64 => Some((value, lsb, false, None)),
+                Some(&Inst::BinopI {
+                    op: BinOp::Lt,
+                    lhs,
+                    rhs_imm: 0,
+                }) => {
+                    let bit = if crate::c5::codegen::passes::narrow::is_cmp32(&func.cmp32, cond) {
+                        31
+                    } else {
+                        63
+                    };
+                    Some((lhs, bit, false, None))
+                }
+                Some(&Inst::BinopI {
+                    op: BinOp::Ge,
+                    lhs,
+                    rhs_imm: 0,
+                }) => {
+                    let bit = if crate::c5::codegen::passes::narrow::is_cmp32(&func.cmp32, cond) {
+                        31
+                    } else {
+                        63
+                    };
+                    Some((lhs, bit, true, None))
+                }
+                Some(&Inst::BinopI {
+                    op: op @ (BinOp::Eq | BinOp::Ne),
+                    lhs: and_v,
+                    rhs_imm,
+                }) if block.inst_range.contains(&and_v)
+                    && and_v < cond
+                    && use_counts[and_v as usize] == 1
+                    && branch_mask_fuses(rhs_imm, low_word, false) =>
+                {
+                    match func.insts[and_v as usize] {
+                        Inst::BinopI {
+                            op: BinOp::And,
+                            lhs,
+                            rhs_imm: m,
+                        } if m == rhs_imm => Some((
+                            lhs,
+                            (m as u64).trailing_zeros() as u8,
+                            op == BinOp::Ne,
+                            Some(and_v),
+                        )),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            };
+            if let Some((tested, bit, invert, extra_dead)) = bit_cand {
+                let tp = places[tested as usize];
+                let from = extra_dead.unwrap_or(cond);
+                let pred = bidx as super::super::ir::BlockId;
+                let phi_clobbers = [target_blk, fall_through].into_iter().any(|succ| {
+                    func.blocks.get(succ as usize).is_some_and(|sb| {
+                        sb.inst_range.clone().any(|p| {
+                            let Inst::Phi { incoming, .. } = &func.insts[p as usize] else {
+                                return false;
+                            };
+                            use_counts[p as usize] > 0
+                                && places[p as usize] == tp
+                                && incoming
+                                    .iter()
+                                    .find(|&&(b, _)| b == pred)
+                                    .is_some_and(|&(_, s)| places[s as usize] != tp)
+                        })
+                    })
+                });
+                let save_clobbers = loop_saves
+                    .loads_at_end_of(pred)
+                    .iter()
+                    .any(|s| !s.is_fp && Place::IntReg(s.reg) == tp);
+                if !phi_clobbers
+                    && !save_clobbers
+                    && place_survives(
+                        func,
+                        target,
+                        places,
+                        use_counts,
+                        from,
+                        block.inst_range.end,
+                        cond,
+                        tp,
+                        tls,
+                    )
+                {
+                    if let Some(dead) = extra_dead {
+                        use_counts[dead as usize] = 0;
+                    }
+                    branch_fused[cond as usize] = true;
+                    a64_bit_test.insert(cond, (tested, bit, invert));
+                    continue;
+                }
+            }
+        }
+        // A comparison sets the flags; so do x86-64's `cmp $0, mem` in
+        // place of a load that only the branch reads -- at the load's
+        // width, so not for a quadword the branch tests the low word of --
+        // and its `test $imm` in place of a mask.
+        let sets_flags = match func.insts.get(cond as usize) {
+            Some(Inst::BinopI {
+                op: BinOp::And,
+                rhs_imm,
+                ..
+            }) => is_x86 && branch_mask_fuses(*rhs_imm, low_word, true),
+            Some(Inst::Binop { op, .. } | Inst::BinopI { op, .. }) => {
+                is_compare_op(*op)
+                    && (is_x86 || crate::c5::codegen::aarch64::emit::branch_fuses(*op))
+            }
+            Some(_) if is_x86 && asm_flag_output_nibble(func, cond).is_some() => true,
+            Some(inst) => {
+                let quad = matches!(
+                    inst,
+                    Inst::Load {
+                        kind: LoadKind::I64,
+                        ..
+                    } | Inst::LoadLocal {
+                        kind: LoadKind::I64,
+                        ..
+                    } | Inst::LoadIndexed {
+                        kind: LoadKind::I64,
+                        ..
+                    } | Inst::SegLoad {
+                        kind: LoadKind::I64,
+                        ..
+                    }
+                );
+                is_x86 && zero_testable_load(inst) && !(low_word && quad)
+            }
+            None => false,
+        };
+        if !sets_flags {
+            continue;
+        }
+        let window_ok = ((cond + 1)..block.inst_range.end).all(|p| {
+            let inst = &func.insts[p as usize];
+            // A dead pure inst and a lifetime marker emit no code.
+            inst.is_lifetime_marker()
+                || (func.is_pure(inst) && use_counts[p as usize] == 0)
+                || flags_survive(inst)
+        });
+        if !window_ok {
+            continue;
+        }
+        if is_x86
+            && (fp_zero_phi_income(target_blk, bidx as super::super::ir::BlockId)
+                || fp_zero_phi_income(fall_through, bidx as super::super::ir::BlockId))
+        {
+            continue;
+        }
+        branch_fused[cond as usize] = true;
+    }
+    // Likewise a comparison, a mask one `test` / `bt` or aarch64 `tst`
+    // holds, or an x86-64 load compared with zero in memory, that only later
+    // selects in its block read.
+    let mut mask_tests: Vec<bool> = vec![false; func.insts.len()];
+    // Per value, the selects later in its block reading it as the condition.
+    let mut selects_of: alloc::collections::BTreeMap<ValueId, Vec<ValueId>> = Default::default();
+    for block in &func.blocks {
+        for p in block.inst_range.clone() {
+            if let Inst::Select { cond, .. } = func.insts[p as usize]
+                && block.inst_range.contains(&cond)
+                && cond < p
+            {
+                selects_of.entry(cond).or_default().push(p);
+            }
+        }
+    }
+    for block in &func.blocks {
+        for c in block.inst_range.clone() {
+            let (fuses, tests) = match func.insts[c as usize] {
+                Inst::BinopI {
+                    op: BinOp::And,
+                    rhs_imm,
+                    ..
+                } if is_x86 => (branch_mask_fuses(rhs_imm, false, true), false),
+                Inst::BinopI {
+                    op: BinOp::And,
+                    rhs_imm,
+                    ..
+                } => {
+                    let tst = crate::c5::codegen::aarch64::encode::encode_logical_imm(
+                        rhs_imm as u64,
+                        true,
+                    );
+                    (tst.is_some(), true)
+                }
+                Inst::Binop { op, .. } | Inst::BinopI { op, .. } => (
+                    is_compare_op(op)
+                        && (is_x86 || crate::c5::codegen::aarch64::emit::compare_fuses(op)),
+                    false,
+                ),
+                ref load if is_x86 && zero_testable_load(load) => (true, false),
+                _ if is_x86 && asm_flag_output_nibble(func, c).is_some() => (true, false),
+                _ => (false, false),
+            };
+            if !fuses || branch_fused[c as usize] {
+                continue;
+            }
+            // `cmp $0, mem` tests a load at its width, not a quadword's low
+            // word a select tests.
+            let quad = matches!(
+                func.insts[c as usize],
+                Inst::Load {
+                    kind: LoadKind::I64,
+                    ..
+                } | Inst::LoadLocal {
+                    kind: LoadKind::I64,
+                    ..
+                } | Inst::LoadIndexed {
+                    kind: LoadKind::I64,
+                    ..
+                } | Inst::SegLoad {
+                    kind: LoadKind::I64,
+                    ..
+                }
+            );
+            let selects = selects_of.get(&c).map_or(&[][..], |s| &s[..]);
+            let low_word_reader =
+                (selects.iter()).any(|&p| super::super::passes::narrow::is_cmp32(&func.cmp32, p));
+            if quad && low_word_reader {
+                continue;
+            }
+            let reads = |p: ValueId| matches!(func.insts[p as usize], Inst::Select { cond, .. } if cond == c);
+            let (n, last) = (selects.len() as u32, selects.last().copied().unwrap_or(c));
+            if n == 0 || use_counts.get(c as usize).copied().unwrap_or(0) != n {
+                continue;
+            }
+            let window_ok = ((c + 1)..last).all(|p| {
+                let inst = &func.insts[p as usize];
+                reads(p)
+                    || inst.is_lifetime_marker()
+                    || (func.is_pure(inst) && use_counts[p as usize] == 0)
+                    || flags_survive(inst)
+            });
+            if window_ok {
+                branch_fused[c as usize] = true;
+                mask_tests[c as usize] = tests;
+            }
+        }
+    }
+    // Drop the "value-also-in-acc" propagate slot for stores and copies
+    // whose defined value is unread. c5 store ops leave the stored value
+    // in the accumulator and a copy yields its destination; if nothing
+    // downstream reads it, the emit path's mov-to-dst is dead work.
+    // Setting the Place to None makes the propagate skip. An atomic's
+    // unread prior contents take no register either, which lets a bitwise
+    // read-modify-write keep none. A phi nothing reads has no reader to
+    // place either: None drops its predecessor-exit moves in
+    // `edge_moves`.
+    for (v, inst) in func.insts.iter().enumerate() {
+        if use_counts[v] == 0
+            && matches!(
+                inst,
+                Inst::Store { .. }
+                    | Inst::StoreLocal { .. }
+                    | Inst::StoreIndexed { .. }
+                    | Inst::SegStore { .. }
+                    | Inst::Mcpy { .. }
+                    | Inst::AtomicRmw { .. }
+                    | Inst::AtomicCas { .. }
+                    | Inst::AtomicCas16 { .. }
+                    | Inst::Phi { .. }
+            )
+        {
+            places[v] = Place::None;
+        }
+    }
+    SelectionPlan {
+        sxtw_source,
+        sxtw_k,
+        select_inc,
+        branch_fused,
+        mask_tests,
+        a64_bit_test,
+        bit_not,
+    }
+}
+
+/// The sign-narrow shift pairs the emit folds into one sign extension, as
+/// [`SelectionPlan::sxtw_source`] and [`SelectionPlan::sxtw_k`].
+fn plan_sign_narrow(
+    func: &FunctionSsa,
+    target: Target,
+    use_counts: &mut [u32],
+    places: &[Place],
+) -> (Vec<ValueId>, Vec<i64>) {
     // Recognize the c5 sign-narrow shape:
     //   Shl(X, K) ; Shr(_, K)   with K in {32, 48, 56}
     // The shift's rhs may arrive either as a `BinopI` (with the
@@ -3307,274 +4056,114 @@ fn plan_selection(
             *slot = slot.saturating_sub(1);
         }
     }
-    // Likewise the increment an aarch64 select alone reads, of its other arm.
-    let mut select_inc: Vec<bool> = vec![false; func.insts.len()];
-    for (s, inst) in func.insts.iter().enumerate() {
-        let Inst::Select {
-            a,
-            b,
-            kind: LoadKind::I64,
-            ..
-        } = *inst
-        else {
-            continue;
-        };
-        if !target.is_aarch64() || use_counts[s] == 0 {
-            continue;
-        }
-        for (inc, x) in [(a, b), (b, a)] {
-            if use_counts[inc as usize] == 1
-                && matches!(func.insts[inc as usize],
-                Inst::BinopI { op: BinOp::Add, lhs, rhs_imm: 1 } if lhs == x)
-            {
-                use_counts[inc as usize] = 0;
-                use_counts[x as usize] -= 1;
-                select_inc[s] = true;
-                break;
-            }
-        }
-    }
-    // Recognize comparison-feeding-branch sites. The terminator's cond
-    // must be a Binop / BinopI comparison defined in the same block
-    // with the terminator as its single consumer, and every following
-    // instruction the emit produces code for must leave the host flags
-    // untouched, so the branch reads the flags the comparison set. The
-    // emit drops the `cset` / `setcc` materialization and the
-    // terminator branches on the condition directly (`b.cond` / `jcc`,
-    // with the per-arch FP forms covering the unordered cases). The
-    // phi predecessor moves emitted between the body and the
-    // terminator use only flag-transparent instructions (mov / xchg /
-    // spill load / store / movz / fmov) except the case guarded below.
-    let is_compare_op = crate::c5::ir::is_comparison_op;
+    (sxtw_source, sxtw_k)
+}
+
+/// The single-use `y ^ -1` operands folded into `bic` / `orn` / `eon` (AArch64)
+/// or `andn` (x86-64), as [`SelectionPlan::bit_not`]; a folded not's use count
+/// drops to zero.
+fn plan_bit_not(
+    func: &FunctionSsa,
+    target: Target,
+    places: &[Place],
+    use_counts: &mut [u32],
+    tls: bool,
+) -> BTreeMap<ValueId, (ValueId, ValueId)> {
     let is_x86 = target.is_x86_64();
-    let flags_survive = |inst: &Inst| flags_survive(inst, is_x86);
-    // Whether the edge `pred -> succ` carries an FP-classed phi income
-    // that is the integer constant zero: its predecessor-exit move
-    // re-materializes the bits through the integer scratch, which on
-    // x86_64 is a flag-writing `xor`.
-    let fp_zero_phi_income =
-        |succ: super::super::ir::BlockId, pred: super::super::ir::BlockId| -> bool {
-            let Some(block) = func.blocks.get(succ as usize) else {
-                return false;
+    let mut bit_not = BTreeMap::new();
+    for block in &func.blocks {
+        for v in block.inst_range.clone() {
+            if use_counts[v as usize] == 0 {
+                continue;
+            }
+            let Inst::Binop { op, lhs, rhs } = func.insts[v as usize] else {
+                continue;
             };
-            for i in block.inst_range.clone() {
-                let Some(Inst::Phi { incoming, kind }) = func.insts.get(i as usize) else {
-                    break;
-                };
-                if !matches!(kind, LoadKind::F32 | LoadKind::F64) {
+            let eligible = if is_x86 {
+                op == BinOp::And
+            } else {
+                matches!(op, BinOp::And | BinOp::Or | BinOp::Xor)
+            };
+            if !eligible || lhs == rhs {
+                continue;
+            }
+            for (not_v, other) in [(rhs, lhs), (lhs, rhs)] {
+                if !block.inst_range.contains(&not_v)
+                    || not_v >= v
+                    || use_counts[not_v as usize] != 1
+                {
                     continue;
                 }
-                if incoming.iter().any(|&(p, s)| {
-                    p == pred && matches!(func.insts.get(s as usize), Some(Inst::Imm(0)))
-                }) {
-                    return true;
-                }
-            }
-            false
-        };
-    let mut branch_fused: Vec<bool> = vec![false; func.insts.len()];
-    for (bidx, block) in func.blocks.iter().enumerate() {
-        let (cond, target_blk, fall_through) = match block.terminator {
-            super::super::ir::Terminator::Bz {
-                cond,
-                target,
-                fall_through,
-            }
-            | super::super::ir::Terminator::Bnz {
-                cond,
-                target,
-                fall_through,
-            } => (cond, target, fall_through),
-            _ => continue,
-        };
-        if cond == NO_VALUE || !block.inst_range.contains(&cond) {
-            continue;
-        }
-        if use_counts.get(cond as usize).copied().unwrap_or(0) != 1 {
-            continue;
-        }
-        // A comparison sets the flags; so do x86-64's `cmp $0, mem` in
-        // place of a load that only the branch reads -- at the load's
-        // width, so not for a quadword the branch tests the low word of --
-        // and its `test $imm` in place of a mask. aarch64 branches on a
-        // one-bit mask with `tbz` / `tbnz`, which read the masked register
-        // at the branch, so nothing may be emitted in between.
-        let low_word = func.low_word_tests.get(bidx).copied().unwrap_or(false);
-        let (sets_flags, masked) = match func.insts.get(cond as usize) {
-            Some(Inst::BinopI {
-                op: BinOp::And,
-                rhs_imm,
-                ..
-            }) => {
-                let fuses = branch_mask_fuses(*rhs_imm, low_word, is_x86);
-                (fuses && is_x86, fuses && !is_x86)
-            }
-            Some(Inst::Binop { op, .. } | Inst::BinopI { op, .. }) => (
-                is_compare_op(*op)
-                    && (is_x86 || crate::c5::codegen::aarch64::emit::branch_fuses(*op)),
-                false,
-            ),
-            Some(inst) => {
-                let quad = matches!(
-                    inst,
-                    Inst::Load {
-                        kind: LoadKind::I64,
-                        ..
-                    } | Inst::LoadLocal {
-                        kind: LoadKind::I64,
-                        ..
-                    } | Inst::LoadIndexed {
-                        kind: LoadKind::I64,
-                        ..
+                let Inst::BinopI {
+                    op: BinOp::Xor,
+                    lhs: y,
+                    rhs_imm: -1,
+                } = func.insts[not_v as usize]
+                else {
+                    continue;
+                };
+                let tp = places[y as usize];
+                if is_x86 {
+                    let Place::IntReg(r) = tp else {
+                        continue;
+                    };
+                    if X86_SCRATCH_PAIR.contains(&r) {
+                        continue;
                     }
-                );
-                (
-                    is_x86 && zero_testable_load(inst) && !(low_word && quad),
-                    false,
-                )
-            }
-            None => (false, false),
-        };
-        if !sets_flags && !masked {
-            continue;
-        }
-        let window_ok = ((cond + 1)..block.inst_range.end).all(|p| {
-            let inst = &func.insts[p as usize];
-            // A dead pure inst and a lifetime marker emit no code.
-            inst.is_lifetime_marker()
-                || (func.is_pure(inst) && use_counts[p as usize] == 0)
-                || (sets_flags && flags_survive(inst))
-        });
-        if !window_ok {
-            continue;
-        }
-        if is_x86
-            && (fp_zero_phi_income(target_blk, bidx as super::super::ir::BlockId)
-                || fp_zero_phi_income(fall_through, bidx as super::super::ir::BlockId))
-        {
-            continue;
-        }
-        branch_fused[cond as usize] = true;
-    }
-    // Likewise a comparison, a mask one `test` / `bt` or aarch64 `tst`
-    // holds, or an x86-64 load compared with zero in memory, that only later
-    // selects in its block read.
-    let mut mask_tests: Vec<bool> = vec![false; func.insts.len()];
-    // Per value, the selects later in its block reading it as the condition.
-    let mut selects_of: alloc::collections::BTreeMap<ValueId, Vec<ValueId>> = Default::default();
-    for block in &func.blocks {
-        for p in block.inst_range.clone() {
-            if let Inst::Select { cond, .. } = func.insts[p as usize]
-                && block.inst_range.contains(&cond)
-                && cond < p
-            {
-                selects_of.entry(cond).or_default().push(p);
-            }
-        }
-    }
-    for block in &func.blocks {
-        for c in block.inst_range.clone() {
-            let (fuses, tests) = match func.insts[c as usize] {
-                Inst::BinopI {
-                    op: BinOp::And,
-                    rhs_imm,
-                    ..
-                } if is_x86 => (branch_mask_fuses(rhs_imm, false, true), false),
-                Inst::BinopI {
-                    op: BinOp::And,
-                    rhs_imm,
-                    ..
-                } => {
-                    let tst = crate::c5::codegen::aarch64::encode::encode_logical_imm(
-                        rhs_imm as u64,
-                        true,
-                    );
-                    (tst.is_some(), true)
                 }
-                Inst::Binop { op, .. } | Inst::BinopI { op, .. } => (
-                    is_compare_op(op)
-                        && (is_x86 || crate::c5::codegen::aarch64::emit::compare_fuses(op)),
-                    false,
-                ),
-                ref load if is_x86 && zero_testable_load(load) => (true, false),
-                _ => (false, false),
-            };
-            if !fuses || branch_fused[c as usize] {
-                continue;
-            }
-            // `cmp $0, mem` tests a load at its width, not a quadword's low
-            // word a select tests.
-            let quad = matches!(
-                func.insts[c as usize],
-                Inst::Load {
-                    kind: LoadKind::I64,
-                    ..
-                } | Inst::LoadLocal {
-                    kind: LoadKind::I64,
-                    ..
-                } | Inst::LoadIndexed {
-                    kind: LoadKind::I64,
-                    ..
+                if place_survives(
+                    func, target, places, use_counts, not_v, v, NO_VALUE, tp, tls,
+                ) {
+                    use_counts[not_v as usize] = 0;
+                    bit_not.insert(v, (other, y));
+                    break;
                 }
-            );
-            let selects = selects_of.get(&c).map_or(&[][..], |s| &s[..]);
-            let low_word_reader =
-                (selects.iter()).any(|&p| super::super::passes::narrow::is_cmp32(&func.cmp32, p));
-            if quad && low_word_reader {
-                continue;
-            }
-            let reads = |p: ValueId| matches!(func.insts[p as usize], Inst::Select { cond, .. } if cond == c);
-            let (n, last) = (selects.len() as u32, selects.last().copied().unwrap_or(c));
-            if n == 0 || use_counts.get(c as usize).copied().unwrap_or(0) != n {
-                continue;
-            }
-            let window_ok = ((c + 1)..last).all(|p| {
-                let inst = &func.insts[p as usize];
-                reads(p)
-                    || inst.is_lifetime_marker()
-                    || (func.is_pure(inst) && use_counts[p as usize] == 0)
-                    || flags_survive(inst)
-            });
-            if window_ok {
-                branch_fused[c as usize] = true;
-                mask_tests[c as usize] = tests;
             }
         }
     }
-    // Drop the "value-also-in-acc" propagate slot for stores and copies
-    // whose defined value is unread. c5 store ops leave the stored value
-    // in the accumulator and a copy yields its destination; if nothing
-    // downstream reads it, the emit path's mov-to-dst is dead work.
-    // Setting the Place to None makes the propagate skip. An atomic's
-    // unread prior contents take no register either, which lets a bitwise
-    // read-modify-write keep none. A phi nothing reads has no reader to
-    // place either: None drops its predecessor-exit moves in
-    // `edge_moves`.
-    for (v, inst) in func.insts.iter().enumerate() {
-        if use_counts[v] == 0
-            && matches!(
-                inst,
-                Inst::Store { .. }
-                    | Inst::StoreLocal { .. }
-                    | Inst::StoreIndexed { .. }
-                    | Inst::SegStore { .. }
-                    | Inst::Mcpy { .. }
-                    | Inst::AtomicRmw { .. }
-                    | Inst::AtomicCas { .. }
-                    | Inst::AtomicCas16 { .. }
-                    | Inst::Phi { .. }
+    bit_not
+}
+
+/// If `v` is an x86-64 `=@cc*` inline-asm flag output whose statement has no
+/// non-value register store-backs that could clobber flags on exit, return its
+/// condition-code nibble.
+pub(crate) fn asm_flag_output_nibble(func: &FunctionSsa, v: ValueId) -> Option<u8> {
+    use super::super::ir::AsmConstraint;
+    let (site, op_idx) = match func.insts.get(v as usize)? {
+        Inst::InlineAsm { asm, .. } => {
+            let first = asm.operands.iter().position(|o| o.value && o.is_output)?;
+            (v, first)
+        }
+        Inst::AsmOut { op, .. } => {
+            let mut s = v.checked_sub(1)?;
+            loop {
+                match func.insts.get(s as usize)? {
+                    Inst::InlineAsm { .. } => break (s, *op as usize),
+                    Inst::AsmOut { .. } => s = s.checked_sub(1)?,
+                    _ => return None,
+                }
+            }
+        }
+        _ => return None,
+    };
+    let Inst::InlineAsm { asm, .. } = func.insts.get(site as usize)? else {
+        return None;
+    };
+    let AsmConstraint::Flags(nibble) = asm.operands.get(op_idx)?.constraint else {
+        return None;
+    };
+    let has_mem_storeback = asm.operands.iter().any(|o| {
+        o.is_output
+            && !o.value
+            && !matches!(
+                o.constraint,
+                AsmConstraint::Mem | AsmConstraint::MemBase | AsmConstraint::Bound(_)
             )
-        {
-            places[v] = Place::None;
-        }
+    });
+    if has_mem_storeback {
+        return None;
     }
-    SelectionPlan {
-        sxtw_source,
-        sxtw_k,
-        select_inc,
-        branch_fused,
-        mask_tests,
-    }
+    Some(nibble)
 }
 
 /// The block whose end stores each node the coloring saved around calls,
@@ -4730,9 +5319,9 @@ pub(crate) fn color_graph(
     let mut opened = [0u64; 2];
     let mut loop_saved: Vec<(u32, ValueId)> = Vec::new();
     let mut spill_count: u32 = 0;
-    // Coloring order: highest spill weight first, so the coldest values
-    // are the ones left without a register when a bank fills. The id
-    // tie-break is a total order, keeping the output host-independent.
+    // Coloring order: highest spill priority first, so the lowest-density
+    // or coldest values are left without a register when a bank fills. The
+    // id tie-break is a total order, keeping the output host-independent.
     let mut order: Vec<usize> = (0..n).collect();
     if !weights.is_empty() {
         order.sort_by(|&a, &b| weights[b].cmp(&weights[a]).then(a.cmp(&b)));
@@ -4744,18 +5333,33 @@ pub(crate) fn color_graph(
     // O(spill_count * neighbors): the membership test is an array read,
     // not a linear scan of the neighbor list.
     let mut slot_used: Vec<u32> = vec![0u32; 2 * n + 2];
+    let mut holder_seen: Vec<u32> = vec![0u32; n];
+    let mut holders: Vec<(u8, ValueId)> = Vec::new();
     let mut stamp: u32 = 0;
     // `interference` is over individual values, so a node's neighboring
     // nodes are its members' neighbors mapped through `node_of`. Members
     // by root, CSR, so the walk is one pass over the node's own rows
     // rather than a second graph built over the roots.
     let (memb_off, memb_val) = class_members(node_of);
+    // What the neighbor scan reads of another node, packed apart from the
+    // constraints so the scan stays in cache: an uncolored node's hint with
+    // its bank in the top bit, a spilled node's slot count.
+    let (hint_of, units_of): (Vec<u8>, Vec<u8>) = (constraints.iter())
+        .map(|c| match c {
+            Some(c) => (
+                c.hint.map_or(NO_HINT, |h| h | u8::from(c.is_fp) << 7),
+                c.wide.units() as u8,
+            ),
+            None => (NO_HINT, 1),
+        })
+        .unzip();
     for &node in &order {
         let Some(c) = constraints[node] else {
             continue;
         };
         stamp += 1;
-        let mut forbidden: [bool; 64] = [false; 64];
+        // The registers this node may not take, one bit each.
+        let mut forbidden: u64 = 0;
         // The hints of interfering neighbors still to be colored: a node
         // that cannot take its own hint leaves those registers to them.
         let mut hinted: u64 = 0;
@@ -4768,20 +5372,17 @@ pub(crate) fn color_graph(
                     continue;
                 }
                 match color[root as usize] {
-                    Place::IntReg(r) if !c.is_fp => forbidden[r as usize] = true,
-                    Place::FpReg(r) if c.is_fp => forbidden[r as usize] = true,
+                    Place::IntReg(r) if !c.is_fp => forbidden |= 1 << r,
+                    Place::FpReg(r) if c.is_fp => forbidden |= 1 << r,
                     Place::Spill(s) => {
-                        let units = constraints[root as usize].map_or(1, |nc| nc.wide.units());
-                        for u in s..s + units {
+                        for u in s..s + u32::from(units_of[root as usize]) {
                             slot_used[u as usize] = stamp;
                         }
                     }
                     Place::None => {
-                        if let Some(oc) = constraints[root as usize]
-                            && oc.is_fp == c.is_fp
-                            && let Some(h) = oc.hint
-                        {
-                            hinted |= 1 << h;
+                        let h = hint_of[root as usize];
+                        if h != NO_HINT && (h >> 7 != 0) == c.is_fp {
+                            hinted |= 1 << (h & 0x3f);
                         }
                     }
                     _ => {}
@@ -4792,19 +5393,11 @@ pub(crate) fn color_graph(
         // registers of later same-bank `ParamRef`s whose values are still
         // live at this node's definition. The forbid mask is in this
         // node's bank (set only for matching `is_fp`).
-        for r in 0..64u8 {
-            if (c.forbid >> r) & 1 != 0 {
-                forbidden[r as usize] = true;
-            }
-        }
+        forbidden |= c.forbid;
         // What only the calls the node crosses rule out, which a save
         // around each of them gives back.
         let unsaved = forbidden;
-        for r in 0..64u8 {
-            if (c.call_forbid >> r) & 1 != 0 {
-                forbidden[r as usize] = true;
-            }
-        }
+        forbidden |= c.call_forbid;
         // Bank size cap: BADC_MAX_GPR / BADC_MAX_FPR truncate each bank
         // to raise register pressure across the suite. Off (usize::MAX)
         // by default. The first `max` entries of each bank are kept so a
@@ -4829,7 +5422,7 @@ pub(crate) fn color_graph(
             &callee_full[..callee_full.len().min(cap)]
         };
         let caller = &caller_full[..caller_full.len().min(cap)];
-        let free = |r: u8| !forbidden[r as usize];
+        let free = |r: u8| (forbidden >> r) & 1 == 0;
         // A callee-saved register another node holds: the prologue saves it
         // once, so this node takes it at no further cost.
         let open = |r: &u8| free(*r) && (opened[usize::from(c.is_fp)] >> *r) & 1 != 0;
@@ -4887,7 +5480,7 @@ pub(crate) fn color_graph(
                     let saves = c.save_cost > 0
                         && c.save_cost < banks.open_cost
                         && c.save_cost < c.spill_cost
-                        && caller.iter().any(|&r| !unsaved[r as usize]);
+                        && caller.iter().any(|&r| (unsaved >> r) & 1 == 0);
                     callee.iter().copied().find(open).or_else(|| {
                         (!saves && (c.spill_cost == 0 || c.spill_cost >= banks.open_cost))
                             .then(|| callee.iter().copied().find(|&r| free(r)))
@@ -4912,7 +5505,7 @@ pub(crate) fn color_graph(
             // Its own hint first -- a parameter stays in its argument
             // register -- unless an instruction it lives across writes it,
             // then one no neighbor is hinted to, then any.
-            let savable = |r: &u8| caller.contains(r) && !unsaved[*r as usize];
+            let savable = |r: &u8| caller.contains(r) && (unsaved >> *r) & 1 == 0;
             let r = (c.hint.filter(|h| savable(h) && (c.avoid >> h) & 1 == 0))
                 .or_else(|| {
                     caller
@@ -4933,7 +5526,7 @@ pub(crate) fn color_graph(
             let around = |saves: &[(u32, ValueId)], root: ValueId, l: u32| {
                 saves.iter().any(|&(o, n)| n == root && info.encloses(o, l))
             };
-            let mut holders: Vec<(u8, ValueId)> = Vec::new();
+            holders.clear();
             for &m in &memb_val[memb_off[node] as usize..memb_off[node + 1] as usize] {
                 for &nb in interference.neighbors(m) {
                     let root = node_of[nb as usize];
@@ -4942,7 +5535,8 @@ pub(crate) fn color_graph(
                         Place::FpReg(r) if c.is_fp => r,
                         _ => continue,
                     };
-                    if root as usize != node && !holders.contains(&(r, root)) {
+                    if root as usize != node && holder_seen[root as usize] != stamp {
+                        holder_seen[root as usize] = stamp;
                         holders.push((r, root));
                     }
                 }
@@ -5058,6 +5652,9 @@ pub(crate) fn color_graph(
         loop_saved,
     }
 }
+
+/// [`color_graph`]'s packed hint of a node with none.
+const NO_HINT: u8 = u8::MAX;
 
 /// Per-loop-level use-weight multiplier. A use in a block nested `d`
 /// loops deep counts `LOOP_WEIGHT^d` times so a value live in a hot
@@ -5222,6 +5819,122 @@ fn compute_spill_weights(
         liveness,
         &cost_weights(func, &depths, &weights),
     )
+}
+
+/// Total weighted spill, call-save, loop-save, and callee-saved opening cost
+/// of a coloring, used to select among competing coloring orders when spilling.
+fn coloring_cost(
+    coloring: &Coloring,
+    constraints: &[Option<NodeConstraints>],
+    banks: &RegBanks,
+    loops: Option<&super::loop_saves::LoopSaves<'_>>,
+) -> u64 {
+    let mut total: u64 = 0;
+    let mut used_callee_gpr: u64 = 0;
+    let mut used_callee_fpr: u64 = 0;
+    for (root, c) in constraints.iter().enumerate() {
+        let Some(c) = c else {
+            continue;
+        };
+        match coloring.places[root] {
+            Place::Spill(_) => {
+                total = total.saturating_add(c.spill_cost);
+            }
+            Place::IntReg(r) => {
+                if coloring.saved[root] {
+                    total = total.saturating_add(c.save_cost);
+                } else if banks.callee_gprs.contains(&r) {
+                    used_callee_gpr |= 1u64 << r;
+                }
+            }
+            Place::FpReg(r) => {
+                if coloring.saved[root] {
+                    total = total.saturating_add(c.save_cost);
+                } else if banks.callee_fprs.contains(&r) {
+                    used_callee_fpr |= 1u64 << r;
+                }
+            }
+            Place::None => {}
+        }
+    }
+    if let Some(info) = loops {
+        for &(l, holder) in &coloring.loop_saved {
+            if let Some(t) = info.through(l, holder) {
+                total = total.saturating_add(t.cost);
+            }
+        }
+    }
+    let opened = u64::from(used_callee_gpr.count_ones() + used_callee_fpr.count_ones());
+    total.saturating_add(opened.saturating_mul(banks.open_cost))
+}
+
+/// Per phi-class root, the execution-frequency-weighted instruction extent
+/// across every block where a member of the class is live.
+fn live_extents(
+    func: &FunctionSsa,
+    node_of: &[ValueId],
+    liveness: &super::liveness::Liveness,
+    freqs: &[u64],
+) -> Vec<u64> {
+    let n = func.insts.len();
+    let bl = liveness.block_liveness();
+    let mut extent = vec![0u64; n];
+    let mut stamp: Vec<u32> = vec![0; n];
+    let mut lo: Vec<u32> = vec![0; n];
+    let mut hi: Vec<u32> = vec![0; n];
+    let mut touched: Vec<ValueId> = Vec::new();
+
+    for (b, block) in func.blocks.iter().enumerate() {
+        let start = block.inst_range.start;
+        let end = block.inst_range.end;
+        let wb = freqs[b];
+        let cur_stamp = b as u32 + 1;
+        touched.clear();
+        let mut mark = |v: ValueId, at: u32| {
+            let vi = v as usize;
+            if vi >= n {
+                return;
+            }
+            if stamp[vi] != cur_stamp {
+                stamp[vi] = cur_stamp;
+                lo[vi] = at;
+                hi[vi] = at;
+                touched.push(v);
+            } else {
+                if at < lo[vi] {
+                    lo[vi] = at;
+                }
+                if at > hi[vi] {
+                    hi[vi] = at;
+                }
+            }
+        };
+        let bid = b as crate::c5::ir::BlockId;
+        bl.for_each_live_in(bid, |v| mark(v, start));
+        bl.for_each_live_out(bid, |v| mark(v, end));
+        for i in start..end {
+            mark(i, i);
+            if liveness.reads(i) {
+                for_each_operand(&func.insts[i as usize], |op| {
+                    if op != NO_VALUE {
+                        mark(op, i);
+                    }
+                });
+            }
+        }
+        block.terminator.for_each_operand(|op| {
+            if op != NO_VALUE {
+                mark(op, end);
+            }
+        });
+        for &v in &touched {
+            let vi = v as usize;
+            let span = u64::from((hi[vi] - lo[vi]).max(1));
+            let root = node_of[vi] as usize;
+            extent[root] = extent[root].saturating_add(wb.saturating_mul(span));
+        }
+    }
+    extent
 }
 
 /// What spilling each interference node costs its uses, by the per-block
@@ -5783,17 +6496,25 @@ fn call_plan<'f>(
     &'f crate::c5::ir::FpMask,
     crate::c5::codegen::CallPlan,
 )> {
-    let (args, fixed, fp_arg_mask, arg_aggs, widths) = match inst {
-        Inst::Call { call, .. } => {
+    let (args, callee_variadic, fixed_args, fp_arg_mask, arg_aggs, widths) = match inst {
+        Inst::Call { call, .. } | Inst::CallExt { call, .. } => {
             let CallOperands {
                 arg_aggs,
                 arg_widths,
                 args,
+                callee_variadic,
                 fixed_args,
                 fp_arg_mask,
                 ..
             } = &**call;
-            (args, *fixed_args, fp_arg_mask, arg_aggs, *arg_widths)
+            (
+                args,
+                *callee_variadic,
+                *fixed_args,
+                fp_arg_mask,
+                arg_aggs,
+                *arg_widths,
+            )
         }
         Inst::CallIndirect {
             callee_variadic,
@@ -5808,26 +6529,20 @@ fn call_plan<'f>(
                 fp_arg_mask,
                 ..
             } = &**call;
-            let fixed = if *callee_variadic {
-                *fixed_args
-            } else {
-                args.len()
-            };
-            (args, fixed, fp_arg_mask, arg_aggs, *arg_widths)
-        }
-        Inst::CallExt { call, .. } => {
-            let CallOperands {
-                arg_aggs,
-                arg_widths,
+            let variadic = *callee_variadic || call.callee_variadic;
+            (
                 args,
+                variadic,
+                *fixed_args,
                 fp_arg_mask,
-                ..
-            } = &**call;
-            (args, args.len(), fp_arg_mask, arg_aggs, *arg_widths)
+                arg_aggs,
+                *arg_widths,
+            )
         }
         _ => return None,
     };
     let abi = target.abi_for(inst.call_conv()?);
+    let fixed = crate::c5::codegen::named_args(abi, callee_variadic, fixed_args, args.len());
     let aggs = super::emit_common::build_call_aggs(func, args, arg_aggs, abi);
     let plan = crate::c5::codegen::plan_call_args_aggs(
         args.len(),
@@ -6323,18 +7038,419 @@ fn fp_memory_loads<'a>(
     out.into_iter()
 }
 
+/// Operand width and immediate for folding a load of `kind` into
+/// `cmp [mem], imm`, or `None` when the comparison needs the widened load.
+pub(crate) fn x86_cmp_mem_imm(
+    kind: LoadKind,
+    op: BinOp,
+    rhs_imm: i64,
+    cmp32: bool,
+) -> Option<(u8, i64)> {
+    let unsigned_or_eq = matches!(
+        op,
+        BinOp::Eq | BinOp::Ne | BinOp::Ult | BinOp::Ule | BinOp::Ugt | BinOp::Uge
+    );
+    match kind {
+        LoadKind::I64 if cmp32 => Some((4, i64::from(rhs_imm as i32))),
+        LoadKind::I64 => i32::try_from(rhs_imm).ok().map(|k| (8, i64::from(k))),
+        LoadKind::I32 => i32::try_from(rhs_imm).ok().map(|k| (4, i64::from(k))),
+        LoadKind::U32 if unsigned_or_eq => u32::try_from(rhs_imm)
+            .ok()
+            .map(|k| (4, i64::from(k as i32))),
+        LoadKind::U32 if cmp32 => i32::try_from(rhs_imm).ok().map(|k| (4, i64::from(k))),
+        LoadKind::I16 => i16::try_from(rhs_imm).ok().map(|k| (2, i64::from(k))),
+        LoadKind::U16 if unsigned_or_eq => u16::try_from(rhs_imm)
+            .ok()
+            .map(|k| (2, i64::from(k as i16))),
+        LoadKind::I8 => i8::try_from(rhs_imm).ok().map(|k| (1, i64::from(k))),
+        LoadKind::U8 if unsigned_or_eq => u8::try_from(rhs_imm).ok().map(|k| (1, i64::from(k))),
+        _ => None,
+    }
+}
+
+/// Operand width and immediate for folding a load of `kind` into a
+/// branch-fused `test [mem], imm`, or `None` when the mask needs a register.
+pub(crate) fn x86_test_mem_imm(kind: LoadKind, rhs_imm: i64) -> Option<(u8, i64)> {
+    if x86_mask_takes_bt(rhs_imm) {
+        return None;
+    }
+    let width = match kind {
+        LoadKind::I8 | LoadKind::U8 => 1,
+        LoadKind::I16 | LoadKind::U16 => 2,
+        LoadKind::I32 | LoadKind::U32 => 4,
+        LoadKind::I64 => 8,
+        _ => return None,
+    };
+    match rhs_imm {
+        0..=0xFF => Some((1, rhs_imm)),
+        0x100..=0xFFFF if width == 2 => Some((2, rhs_imm)),
+        0x100..=0xFFFF_FFFF if width >= 4 => Some((4, rhs_imm)),
+        _ if width == 8 => i32::try_from(rhs_imm).ok().map(|k| (8, i64::from(k))),
+        _ => None,
+    }
+}
+
+/// How a folded integer load is consumed on x86-64.
+enum IntMemUse {
+    Inst(ValueId),
+    GotoIndirect(usize),
+    GotoIndirectJump(usize),
+}
+
+/// Whether jumping from `block_idx` with final load `v` to `dest` can fold `v`
+/// directly into `dest`'s `GotoIndirect(phi)` without clobbering `mem_ops`.
+#[allow(clippy::too_many_arguments)]
+fn can_fold_goto_indirect_jump(
+    func: &FunctionSsa,
+    places: &[Place],
+    use_counts: &[u32],
+    loop_saves: &LoopSaveCode,
+    block_idx: usize,
+    dest: crate::c5::ir::BlockId,
+    v: ValueId,
+    mem_ops: [Option<ValueId>; 2],
+) -> bool {
+    let Some(db) = func.blocks.get(dest as usize) else {
+        return false;
+    };
+    let Terminator::GotoIndirect { target: phi } = db.terminator else {
+        return false;
+    };
+    if use_counts.get(phi as usize) != Some(&1)
+        || loop_saves.touches(dest)
+        || !loop_saves
+            .loads_at_end_of(block_idx as crate::c5::ir::BlockId)
+            .is_empty()
+        || places.get(v as usize) != places.get(phi as usize)
+    {
+        return false;
+    }
+    let pred = block_idx as crate::c5::ir::BlockId;
+    let mut matched_phi = false;
+    for p in db.inst_range.clone() {
+        let inst = &func.insts[p as usize];
+        match inst {
+            Inst::Phi { incoming, .. } => {
+                if use_counts.get(p as usize).copied().unwrap_or(0) == 0 {
+                    continue;
+                }
+                let src = incoming.iter().find(|&&(b, _)| b == pred).map(|&(_, s)| s);
+                let Some(src) = src else {
+                    return false;
+                };
+                if p == phi {
+                    if src != v {
+                        return false;
+                    }
+                    matched_phi = true;
+                    continue;
+                }
+                let dp = places.get(p as usize).copied().unwrap_or(Place::None);
+                let sp = places.get(src as usize).copied().unwrap_or(Place::None);
+                if dp != sp
+                    && dp != Place::None
+                    && mem_ops
+                        .iter()
+                        .flatten()
+                        .any(|&o| places.get(o as usize).copied() == Some(dp))
+                {
+                    return false;
+                }
+            }
+            Inst::Undef => {}
+            _ if super::emit_common::is_dead_pure_counts(func, inst, p, use_counts) => {}
+            _ => return false,
+        }
+    }
+    if !matched_phi {
+        return false;
+    }
+    // `dest` must require no phi moves on its outgoing computed-goto edges.
+    for &s in &func.computed_goto_targets {
+        let Some(sb) = func.blocks.get(s as usize) else {
+            return false;
+        };
+        for p in sb.inst_range.clone() {
+            let Inst::Phi { incoming, .. } = &func.insts[p as usize] else {
+                break;
+            };
+            if use_counts.get(p as usize).copied().unwrap_or(0) == 0 {
+                continue;
+            }
+            if let Some(&(_, src)) = incoming.iter().find(|&&(b, _)| b == dest)
+                && places.get(p as usize) != places.get(src as usize)
+            {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// x86-64: single-use integer loads consumed immediately by an ALU op, compare,
+/// branch-fused bitmask test, indirect call, or computed goto.
+fn int_memory_loads(
+    func: &FunctionSsa,
+    places: &[Place],
+    use_counts: &[u32],
+    branch_fused: &[bool],
+    stack_load: &BTreeMap<ValueId, (i64, i32, LoadKind)>,
+    loop_saves: &LoopSaveCode,
+    high_observed: Option<&[bool]>,
+) -> Vec<(ValueId, IntMemUse)> {
+    let mut out = Vec::new();
+    let is_spill = |u: ValueId| matches!(places.get(u as usize), Some(Place::Spill(_)));
+    let in_pair = |u: ValueId| matches!(places.get(u as usize), Some(Place::IntReg(r)) if X86_SCRATCH_PAIR.contains(r));
+    for (block_idx, block) in func.blocks.iter().enumerate() {
+        for v in block.inst_range.clone() {
+            let vi = v as usize;
+            if use_counts.get(vi) != Some(&1)
+                || branch_fused.get(vi) == Some(&true)
+                || stack_load.contains_key(&v)
+            {
+                continue;
+            }
+            let (kind, mem_ops, mem_spills) = match func.insts[vi] {
+                Inst::Load {
+                    addr,
+                    disp,
+                    kind,
+                    volatile: false,
+                    align: 0,
+                    pc_rel,
+                } => {
+                    if pc_rel {
+                        let ok = crate::c5::codegen::passes::index_fold::pc_rel_data(
+                            func,
+                            addr,
+                            i64::from(disp),
+                        )
+                        .is_some_and(|(d, _)| {
+                            matches!(func.insts.get(d as usize), Some(Inst::ImmData(_)))
+                        });
+                        if !ok {
+                            continue;
+                        }
+                        (kind, [None, None], 0usize)
+                    } else {
+                        (kind, [Some(addr), None], usize::from(is_spill(addr)))
+                    }
+                }
+                Inst::LoadLocal {
+                    kind,
+                    volatile: false,
+                    ..
+                } => (kind, [None, None], 0usize),
+                Inst::LoadIndexed {
+                    base,
+                    index,
+                    index_ext: super::super::ir::IndexExt::None,
+                    scale: 1 | 2 | 4 | 8,
+                    abs_base,
+                    kind,
+                    ..
+                } => {
+                    if abs_base {
+                        let mut b = base;
+                        let mut ok = false;
+                        for _ in 0..func.insts.len() {
+                            match func.insts.get(b as usize) {
+                                Some(Inst::ImmData(_)) => {
+                                    ok = true;
+                                    break;
+                                }
+                                Some(Inst::Copy { value, .. }) => b = *value,
+                                _ => break,
+                            }
+                        }
+                        if !ok {
+                            continue;
+                        }
+                        (kind, [None, Some(index)], usize::from(is_spill(index)))
+                    } else {
+                        let frame_base =
+                            matches!(func.insts.get(base as usize), Some(Inst::LocalAddr(_)));
+                        let base_op = (!frame_base).then_some(base);
+                        let spills = usize::from(base_op.is_some_and(is_spill))
+                            + usize::from(is_spill(index));
+                        (kind, [base_op, Some(index)], spills)
+                    }
+                }
+                _ => continue,
+            };
+            if !matches!(
+                kind,
+                LoadKind::I8
+                    | LoadKind::U8
+                    | LoadKind::I16
+                    | LoadKind::U16
+                    | LoadKind::I32
+                    | LoadKind::U32
+                    | LoadKind::I64
+            ) {
+                continue;
+            }
+            let next = (v + 1..block.inst_range.end).find(|&i| {
+                !super::emit_common::is_dead_pure_counts(
+                    func,
+                    &func.insts[i as usize],
+                    i,
+                    use_counts,
+                )
+            });
+            let uses_pair = mem_ops.iter().flatten().any(|&o| in_pair(o));
+            let Some(r) = next else {
+                if kind == LoadKind::I64 && !uses_pair {
+                    match block.terminator {
+                        Terminator::GotoIndirect { target } if target == v => {
+                            out.push((v, IntMemUse::GotoIndirect(block_idx)));
+                        }
+                        Terminator::Jmp(dest)
+                            if can_fold_goto_indirect_jump(
+                                func, places, use_counts, loop_saves, block_idx, dest, v, mem_ops,
+                            ) =>
+                        {
+                            out.push((v, IntMemUse::GotoIndirectJump(block_idx)));
+                        }
+                        _ => {}
+                    }
+                }
+                continue;
+            };
+            let ri = r as usize;
+            let keep = match func.insts[ri] {
+                Inst::Binop { op, lhs, rhs }
+                    if lhs != rhs
+                        && (lhs == v || rhs == v)
+                        && use_counts.get(ri).is_some_and(|&n| n > 0) =>
+                {
+                    let held = if rhs == v { lhs } else { rhs };
+                    if matches!(
+                        op,
+                        BinOp::Eq
+                            | BinOp::Ne
+                            | BinOp::Lt
+                            | BinOp::Gt
+                            | BinOp::Le
+                            | BinOp::Ge
+                            | BinOp::Ult
+                            | BinOp::Ugt
+                            | BinOp::Ule
+                            | BinOp::Uge
+                    ) {
+                        let cmp32 = crate::c5::codegen::passes::narrow::is_cmp32(&func.cmp32, r);
+                        let width_ok = kind == LoadKind::I64
+                            || (cmp32 && matches!(kind, LoadKind::I32 | LoadKind::U32));
+                        width_ok && mem_spills + usize::from(is_spill(held)) <= 2
+                    } else if matches!(
+                        op,
+                        BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::And | BinOp::Or | BinOp::Xor
+                    ) && (rhs == v || op != BinOp::Sub)
+                    {
+                        let high_dead =
+                            high_observed.is_none_or(|ho| !ho.get(ri).copied().unwrap_or(true));
+                        let width_ok = kind == LoadKind::I64
+                            || (high_dead && matches!(kind, LoadKind::I32 | LoadKind::U32));
+                        let spill_ok = !is_spill(r) || mem_spills <= 1;
+                        let aliases_mem = matches!(places.get(ri), Some(Place::IntReg(d)) if places.get(held as usize) != Some(&Place::IntReg(*d))
+                            && mem_ops.iter().flatten().any(|&o| places.get(o as usize) == Some(&Place::IntReg(*d))));
+                        width_ok && spill_ok && !aliases_mem
+                    } else {
+                        false
+                    }
+                }
+                Inst::BinopI { op, lhs, rhs_imm }
+                    if lhs == v && use_counts.get(ri).is_some_and(|&n| n > 0) =>
+                {
+                    if matches!(
+                        op,
+                        BinOp::Eq
+                            | BinOp::Ne
+                            | BinOp::Lt
+                            | BinOp::Gt
+                            | BinOp::Le
+                            | BinOp::Ge
+                            | BinOp::Ult
+                            | BinOp::Ugt
+                            | BinOp::Ule
+                            | BinOp::Uge
+                    ) {
+                        let cmp32 = crate::c5::codegen::passes::narrow::is_cmp32(&func.cmp32, r);
+                        x86_cmp_mem_imm(kind, op, rhs_imm, cmp32).is_some()
+                    } else if op == BinOp::And && branch_fused.get(ri) == Some(&true) {
+                        x86_test_mem_imm(kind, rhs_imm).is_some()
+                    } else if op == BinOp::Mul {
+                        let high_dead =
+                            high_observed.is_none_or(|ho| !ho.get(ri).copied().unwrap_or(true));
+                        let width_ok = kind == LoadKind::I64
+                            || (high_dead && matches!(kind, LoadKind::I32 | LoadKind::U32));
+                        let fits = i32::try_from(rhs_imm).is_ok()
+                            || (high_dead && u32::try_from(rhs_imm).is_ok());
+                        let pow2 = rhs_imm > 0 && (rhs_imm as u64).is_power_of_two();
+                        width_ok && fits && !pow2 && !matches!(rhs_imm, 3 | 5 | 9)
+                    } else {
+                        false
+                    }
+                }
+                Inst::CallIndirect { target, .. } if target == v => {
+                    let may_tail = matches!(block.terminator, Terminator::Return(_))
+                        && (r + 1..block.inst_range.end).all(|i| {
+                            let inst = &func.insts[i as usize];
+                            inst.is_lifetime_marker()
+                                || matches!(inst, Inst::Phi { .. } | Inst::Undef)
+                                || super::emit_common::is_dead_pure_counts(
+                                    func, inst, i, use_counts,
+                                )
+                        });
+                    kind == LoadKind::I64 && !uses_pair && !may_tail
+                }
+                _ => false,
+            };
+            if keep {
+                out.push((v, IntMemUse::Inst(r)));
+            }
+        }
+    }
+    out
+}
+
 /// The general registers each x86-64 site reads, writes and holds across
 /// ([`ScratchSites::masks`]). A reader that takes a load as its memory
 /// operand addresses it there, so its site reads the load's operands.
+#[allow(clippy::type_complexity)]
 fn scratch_site_masks(
     func: &FunctionSsa,
     liveness: &super::liveness::Liveness,
-    (use_counts, literals): (&[u32], &alloc::collections::BTreeSet<ValueId>),
+    (places, use_counts, branch_fused, literals, stack_load, loop_saves, high_observed): (
+        &[Place],
+        &[u32],
+        &[bool],
+        &alloc::collections::BTreeSet<ValueId>,
+        &BTreeMap<ValueId, (i64, i32, LoadKind)>,
+        &LoopSaveCode,
+        Option<&[bool]>,
+    ),
     reg: &dyn Fn(ValueId) -> Option<u8>,
 ) -> super::liveness::RegisterMasks {
     let mut masks = liveness.register_masks(func, reg);
     for (load, reader) in fp_memory_loads(func, use_counts, literals) {
         masks.touched[reader as usize] |= masks.touched[load as usize];
+    }
+    for (load, reader) in int_memory_loads(
+        func,
+        places,
+        use_counts,
+        branch_fused,
+        stack_load,
+        loop_saves,
+        high_observed,
+    ) {
+        match reader {
+            IntMemUse::Inst(r) => masks.touched[r as usize] |= masks.touched[load as usize],
+            IntMemUse::GotoIndirect(b) | IntMemUse::GotoIndirectJump(b) => {
+                masks.block_end[b] |= masks.touched[load as usize];
+            }
+        }
     }
     masks
 }
@@ -6350,7 +7466,7 @@ fn fp_commutes(op: BinOp) -> bool {
 /// multiply-add reading it once, or a comparison reading it on the side
 /// `[u]comis` takes from memory, with no other constant operand. Such a
 /// constant takes no register.
-fn fp_literal_operands(
+pub(crate) fn fp_literal_operands(
     func: &FunctionSsa,
     use_counts: &[u32],
 ) -> alloc::collections::BTreeSet<ValueId> {
@@ -7890,10 +9006,20 @@ mod tests {
         let address = address.expect("the load's address");
         let first = X86_SCRATCH_PAIR[0];
         let reg = |v: ValueId| (v == address).then_some(first);
+        let high_observed =
+            crate::c5::codegen::passes::drop_redundant_extend::compute_high_observed(func);
         let masks = scratch_site_masks(
             func,
             &liveness,
-            (&alloc.use_counts, &alloc.folded.fp_literals),
+            (
+                &alloc.places,
+                &alloc.use_counts,
+                &alloc.selection.branch_fused,
+                &alloc.folded.fp_literals,
+                &alloc.folded.stack_load,
+                &alloc.loop_saves,
+                Some(&high_observed),
+            ),
             &reg,
         );
         assert_ne!(
@@ -8208,9 +9334,7 @@ int main(void) { return 0; }
         // callee-saved tail, which is saved.
         let fp_src = r#"
 double f(double a, double b, double c, double d, double e, double h) {
-    double s = a * b + c * d;
-    s = s * e + h;
-    return s + a * c + b * d;
+    return (a * b + c) + ((d * e + h) + (a * d + e));
 }
 int main(void) { return 0; }
 "#;
@@ -8677,6 +9801,51 @@ int main(void) { return 0; }
     }
 
     #[test]
+    fn density_coloring_beats_raw_weights_for_long_range_crossing_short_temps() {
+        // Two short-lived temps inside a single block interfere with a
+        // long-lived value spanning the whole block, with 1 register free
+        // (`max_gpr = 1` gives 1 caller + 1 callee = 2 regs; 2 long-lived
+        // values + 2 disjoint short temps that each have 2 reads).
+        let src = r#"
+long f(long a, long b, long c, long d, int n) {
+    long acc = 0;
+    for (int i = 0; i < n; i++) {
+        long t1 = (a ^ i) * 3;
+        long t2 = (t1 + b) ^ (t1 >> 2);
+        long t3 = (t2 + c) ^ (t2 >> 3);
+        acc += t3 + d + a + b + c;
+    }
+    return acc;
+}
+"#;
+        let program = Compiler::with_options(
+            src.to_string(),
+            Target::LinuxX64,
+            crate::CompileOptions::default()
+                .with_no_entry_point(true)
+                .with_optimize(true),
+        )
+        .compile()
+        .expect("compile");
+        let funcs = crate::c5::codegen::ssa::shadow::produce_ssa_funcs(
+            &program,
+            Target::LinuxX64,
+            false,
+            true,
+        )
+        .expect("ssa");
+        let f = funcs.iter().find(|f| f.name == "f").expect("f");
+        DENSITY_TRIAL.with(|c| c.set(None));
+        let alloc = with_pool_size_override(2, usize::MAX, || allocate(f, Target::LinuxX64));
+        assert!(alloc.spill_count > 0, "pressure cap should force spills");
+        let (weights, density) = DENSITY_TRIAL.with(|c| c.get()).expect("a density trial");
+        assert!(
+            density < weights,
+            "density {density} should beat use weights {weights}"
+        );
+    }
+
+    #[test]
     fn loop_depths_and_weights_reflect_nesting() {
         use crate::c5::codegen::passes::layout::loop_depths;
         // Straight-line function: no loop, every block at depth 0, and
@@ -8782,6 +9951,7 @@ int main(void) { return 0; }
                     kind: LoadKind::I64,
                     volatile: false,
                     seg: AsmSeg::Gs,
+                    pc_rel: false,
                 },
                 Inst::Imm(0),
                 Inst::Fma {
@@ -10156,6 +11326,7 @@ int main(void) { return 0; }
             call: CallOperands {
                 args: vec![1],
                 fixed_args: 1,
+                callee_variadic: false,
                 fp_return: false,
                 fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
                 low_word_args: 0,
@@ -10670,6 +11841,7 @@ int main(void) { return 0; }
                     call: CallOperands {
                         args: Vec::new(),
                         fixed_args: 0,
+                        callee_variadic: false,
                         fp_return: false,
                         fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
                         low_word_args: 0,
@@ -10727,6 +11899,22 @@ int main(void) { return 0; }
             let a64 = allocate(&rdx_rax_func(op), Target::LinuxAarch64);
             assert!(a64.implicit_live.iter().all(|&m| m == 0));
         }
+    }
+
+    /// A remainder that feeds a loop phi stays in rdx when the phi's own
+    /// register is busy at the division: the phi's hint cannot be taken
+    /// there, and any other register costs a move after the `idiv`.
+    #[test]
+    fn a_remainder_feeding_a_phi_stays_in_rdx() {
+        let f = promoted(
+            "long f(long a, long b) { while (b) { long t = a % b; a = b; b = t; } return a; }\n",
+            Target::LinuxX64,
+        );
+        let rem = (0..f.insts.len())
+            .find(|&v| matches!(f.insts[v], Inst::Binop { op: BinOp::Mod, .. }))
+            .expect("a remainder");
+        let x64 = super::with_default_registers(|| allocate(&f, Target::LinuxX64));
+        assert_eq!(x64.places[rem], Place::IntReg(X86_RDX));
     }
 
     /// Over the caller-saved rax, rcx and rdx, three values live across a
@@ -10834,6 +12022,7 @@ int main(void) { return 0; }
                 call: CallOperands {
                     args: Vec::new(),
                     fixed_args: 0,
+                    callee_variadic: false,
                     fp_return: false,
                     fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
                     low_word_args: 0,
@@ -10909,6 +12098,7 @@ int main(void) { return 0; }
             call: CallOperands {
                 args: Vec::new(),
                 fixed_args: 0,
+                callee_variadic: false,
                 fp_return: false,
                 fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
                 low_word_args: 0,

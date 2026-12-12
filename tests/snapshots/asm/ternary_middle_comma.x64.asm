@@ -40,8 +40,8 @@ Disassembly of section .text:
                	movq	%rax, %rbx
                	cmpl	$0x80, %ebx
                	jae	<addr>
-               	movq	%rbx, %rdx
-               	andq	$0xff, %rdx
+               	movl	%ebx, %edx
+               	andl	$0xff, %edx
                	movl	$0x1, %esi
                	cmpl	$0x2a, %edx
                	je	<addr>
@@ -67,7 +67,7 @@ Disassembly of section .text:
                	callq	<addr>
                	cmpl	$0x80, %eax
                	jae	<addr>
-               	andq	$0xff, %rax
+               	andl	$0xff, %eax
                	movq	%rax, %rdx
                	leaq	<rip>, %rdi
                	movl	$0x1, %esi

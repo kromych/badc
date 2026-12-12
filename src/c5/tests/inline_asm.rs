@@ -231,6 +231,7 @@ fn sp_block(template: &str) -> crate::c5::ir::AsmBlock {
         clobber_fp_regs: 0,
         clobber_memory: true,
         basic: false,
+        volatile: true,
     }
 }
 
@@ -470,19 +471,28 @@ fn a_got_operand_is_refused_for_coff() {
     }
 }
 
-/// An expression that stops at a multibyte character is diagnosed with the
-/// text from that character on, cut on a character boundary.
+/// A multibyte character continues a symbol name, as GNU as reads it: `1+`
+/// and such a name is an addend on an undefined symbol, while a term that
+/// starts with a digit is no name and is diagnosed with its text whole.
 #[test]
-fn an_expression_error_at_a_multibyte_character_is_diagnosed() {
+fn a_multibyte_character_in_an_expression_continues_a_symbol_name() {
     use crate::{Compiler, Target};
-    let src = "__asm__(\".data\\n.quad 1+\u{e9}\u{20ac}\u{20ac}\u{20ac}\u{20ac}\\n\");\n\
-               int main(void) { return 0; }\n";
+    let src = |term: &str| {
+        alloc::format!("__asm__(\".data\\n.quad 1+{term}\\n\");\nint main(void) {{ return 0; }}\n")
+    };
+    let name = "\u{e9}\u{20ac}\u{20ac}\u{20ac}\u{20ac}";
     for target in [Target::LinuxX64, Target::LinuxAarch64] {
-        let err = Compiler::with_target(String::from(src), target)
+        Compiler::with_target(src(name), target)
             .compile()
-            .expect_err("the operand is not an expression");
+            .unwrap_or_else(|e| panic!("{target:?}: {e}"));
+        let err = Compiler::with_target(src(&alloc::format!("2{name}")), target)
+            .compile()
+            .expect_err("a term starting with a digit is no name");
         let msg = alloc::format!("{err}");
-        assert!(msg.contains("\u{e9}\u{20ac}"), "{target:?}: {msg}");
+        assert!(
+            msg.contains(&alloc::format!("`2{name}`")),
+            "{target:?}: {msg}"
+        );
     }
 }
 
@@ -3638,28 +3648,42 @@ fn x64_frame_pointer_clobber_stages_through_the_stack_pointer() {
     );
 }
 
-/// Bytes between rbp and rsp in the body of the function `text` opens with:
-/// the `sub $imm, %rsp` after `push %rbp; mov %rsp, %rbp`, in either
-/// immediate form or absent, plus the pushes of callee-saved registers that
-/// follow it.
+/// Bytes allocated in the prologue of the function `text` opens with: either
+/// `push %rbp; mov %rsp, %rbp` followed by `sub $imm, %rsp` and callee-saved
+/// pushes, or an omit-frame-pointer prologue of callee-saved pushes and
+/// `sub $imm, %rsp`.
 #[cfg(feature = "native-emit")]
 fn x64_frame_bytes(text: &[u8]) -> i32 {
-    assert_eq!(text[..4], [0x55, 0x48, 0x89, 0xe5], "{:02x?}", &text[..4]);
-    let (mut frame, mut at) = match text[4..] {
-        [0x48, 0x83, 0xec, imm8, ..] => (i32::from(imm8), 8),
-        [0x48, 0x81, 0xec, a, b, c, d, ..] => (i32::from_le_bytes([a, b, c, d]), 11),
-        _ => (0, 4),
+    let mut at = if text.starts_with(&[0x55, 0x48, 0x89, 0xe5]) {
+        4
+    } else {
+        0
     };
-    loop {
-        match text[at..] {
-            // push %rbx / %rsi / %rdi
-            [0x53 | 0x56 | 0x57, ..] => at += 1,
+    let mut frame = 0i32;
+    let take_pushes = |at: &mut usize, frame: &mut i32| loop {
+        match text[*at..] {
+            // push %rbx / %rbp / %rsi / %rdi
+            [0x53 | 0x55 | 0x56 | 0x57, ..] => *at += 1,
             // push %r12 .. %r15
-            [0x41, 0x54..=0x57, ..] => at += 2,
-            _ => return frame,
+            [0x41, 0x54..=0x57, ..] => *at += 2,
+            _ => return,
         }
-        frame += 8;
+        *frame += 8;
+    };
+    take_pushes(&mut at, &mut frame);
+    match text[at..] {
+        [0x48, 0x83, 0xec, imm8, ..] => {
+            frame += i32::from(imm8);
+            at += 4;
+        }
+        [0x48, 0x81, 0xec, a, b, c, d, ..] => {
+            frame += i32::from_le_bytes([a, b, c, d]);
+            at += 7;
+        }
+        _ => {}
     }
+    take_pushes(&mut at, &mut frame);
+    frame
 }
 
 /// Two objects whose lifetimes do not overlap share storage beside an asm
@@ -4614,4 +4638,158 @@ fn a_declared_stack_pointer_clobber_moves_sp_and_the_frame_follows() {
             );
         }
     }
+}
+
+/// A single-file image applies no relocation operator, which only the link
+/// does: the thread-local operators of an asm operand are refused as such,
+/// not as an undefined reference to the variable the unit defines.
+#[cfg(feature = "native-emit")]
+#[test]
+fn a_single_file_image_refuses_a_thread_local_operator() {
+    use crate::{Compiler, NativeOptions, Target};
+    let src = "__thread int tv;\n\
+               int *f(void) {\n\
+                   int *r;\n\
+                   __asm__(\"mrs %0, tpidr_el0\\n\\tadd %0, %0, #:tprel_hi12:tv, lsl #12\"\n\
+                           : \"=r\"(r));\n\
+                   return r;\n\
+               }\n\
+               int main(void) { return f() != 0; }\n";
+    let p = Compiler::with_target(String::from(src), Target::LinuxAarch64)
+        .compile()
+        .unwrap();
+    let err = crate::emit_native_with_options(&p, Target::LinuxAarch64, NativeOptions::default())
+        .expect_err("the single image resolves no `:tprel_hi12:`");
+    let msg = alloc::format!("{err}");
+    assert!(msg.contains("relocation operator on `tv`"), "{msg}");
+}
+
+#[cfg(feature = "native-emit")]
+#[test]
+fn x64_flag_output_fuses_into_branch_and_select() {
+    let branch_src = "\
+        void slow(unsigned long *);\n\
+        void f(unsigned long *p, unsigned long want) {\n\
+            unsigned long old = 0;\n\
+            _Bool ok;\n\
+            __asm__ volatile(\"lock cmpxchgq %3, %1\"\n\
+                             : \"=@ccz\"(ok), \"+m\"(*p), \"+a\"(old)\n\
+                             : \"r\"(want)\n\
+                             : \"memory\");\n\
+            if (!ok) slow(p);\n\
+        }\n";
+    let text = asm_text(branch_src, crate::Target::LinuxX64, true);
+    assert!(
+        !text
+            .windows(2)
+            .any(|w| w == [0x0f, 0x94] || w == [0x0f, 0x95]),
+        "flag output should fuse into jcc without setz/setnz: {:02x?}",
+        text
+    );
+    let select_src = "\
+        long g(unsigned long *p, unsigned long old, unsigned long nw, long a, long b) {\n\
+            _Bool ok;\n\
+            __asm__ volatile(\"lock cmpxchgq %3, %1\"\n\
+                             : \"=@ccz\"(ok), \"+m\"(*p), \"+a\"(old)\n\
+                             : \"r\"(nw)\n\
+                             : \"memory\");\n\
+            return ok ? a : b;\n\
+        }\n";
+    let sel_text = asm_text(select_src, crate::Target::LinuxX64, true);
+    assert!(
+        !sel_text
+            .windows(2)
+            .any(|w| w == [0x0f, 0x94] || w == [0x0f, 0x95]),
+        "flag output should fuse into cmov without setz/setnz: {:02x?}",
+        sel_text
+    );
+}
+
+#[cfg(feature = "native-emit")]
+#[test]
+fn x64_omit_fp_allows_safe_inline_asm() {
+    let src = "\
+        void sink(long);\n\
+        void f(long x) {\n\
+            __asm__ volatile(\"\" ::: \"memory\");\n\
+            sink(x);\n\
+            sink(x + 1);\n\
+        }\n";
+    let text = asm_text(src, crate::Target::LinuxX64, true);
+    assert!(
+        !text.starts_with(&[0x55, 0x48, 0x89, 0xe5]),
+        "safe inline asm should not force push rbp; mov rsp, rbp: {:02x?}",
+        &text[..text.len().min(16)]
+    );
+}
+
+/// The Apple syntax writes the arrangement on the mnemonic and the vector
+/// registers bare; LLVM matches a bare register to the `qN` a form takes in a
+/// 128-bit arrangement. `mov` takes any arrangement. The words are clang's.
+#[cfg(feature = "native-emit")]
+#[test]
+fn a64_asm_takes_the_arrangement_on_the_mnemonic() {
+    for (insn, word) in [
+        ("add.4s v0, v1, v2", 0x4ea2_8420u32),
+        ("eor.16b v3, v4, v5", 0x6e25_1c83),
+        ("sha256h.4s v0, v1, v2", 0x5e02_4020),
+        ("sha256h.4s q0, q1, v2", 0x5e02_4020),
+        ("sha256h2.4s v0, v1, v2", 0x5e02_5020),
+        ("sha256su0.4s v0, v1", 0x5e28_2820),
+        ("sha256su1.4s v0, v1, v2", 0x5e02_6020),
+        ("mov.4s v0, v1", 0x4ea1_1c20),
+        ("mov.2s v0, v1", 0x0ea1_1c20),
+        ("mov v0.2d, v1.2d", 0x4ea1_1c20),
+    ] {
+        let src = alloc::format!("void f(void) {{ __asm__ volatile(\"{insn}\"); }}\n");
+        let text = asm_text(&src, crate::Target::LinuxAarch64, false);
+        assert!(
+            text.chunks(4).any(|w| w == word.to_le_bytes()),
+            "`{insn}` is not {word:#010x}"
+        );
+    }
+    let src = "void f(void) { __asm__ volatile(\"add v0, v1, v2\"); }\n";
+    let err = asm_emit(src, crate::Target::LinuxAarch64, false).expect_err("a bare vN");
+    assert!(err.contains("takes an arrangement"), "{err}");
+}
+
+/// Nine `x` operands take v0..v8; v8 is callee-saved (AAPCS64), so the
+/// prologue saves d8 once an operand takes it.
+#[cfg(feature = "native-emit")]
+#[test]
+fn a64_asm_simd_operands_past_v7_save_the_callee_saved_half() {
+    let src = "typedef unsigned v4 __attribute__((vector_size(16)));\n\
+               v4 f(v4 t, v4 tx, v4 z, v4 m) {\n\
+                   v4 r, a, b, c, d;\n\
+                   __asm__(\"add %0.4s, %6.4s, %7.4s\" : \"=&x\"(r), \"=&x\"(a), \"=&x\"(b),\n\
+                           \"=&x\"(c), \"=&x\"(d) : \"N\"(3), \"x\"(t), \"x\"(tx), \"x\"(z), \"x\"(m));\n\
+                   return r + a + b + c + d;\n\
+               }\n";
+    // `str d8` (any index form), `str d8, [Xn, #imm]`, or `stp` naming d8.
+    let saves_d8 = |w: u32| {
+        (w & 0xFFE0_001F) == 0xFC00_0008
+            || (w & 0xFFC0_001F) == 0xFD00_0008
+            || ((w & 0xFE40_0000) == 0x6C00_0000 && (w & 0x1F == 8 || (w >> 10) & 0x1F == 8))
+    };
+    for optimize in [false, true] {
+        let text = asm_text(src, crate::Target::LinuxAarch64, optimize);
+        let words = text
+            .chunks(4)
+            .map(|c| u32::from_le_bytes(c.try_into().unwrap()));
+        assert!(
+            words.clone().any(saves_d8),
+            "optimize={optimize}: d8 is not saved"
+        );
+    }
+}
+
+/// A symbol operand in an instruction that takes none is refused with the
+/// target named once.
+#[cfg(feature = "native-emit")]
+#[test]
+fn a64_asm_symbol_operand_error_names_the_target_once() {
+    let src = "void f(void) { __asm__ volatile(\"add x0, x1, foo\"); }\n";
+    let err = asm_emit(src, crate::Target::LinuxAarch64, false).expect_err("a symbol operand");
+    assert!(err.contains("aarch64 inline asm: a label target"), "{err}");
+    assert!(!err.contains("aarch64 aarch64"), "{err}");
 }

@@ -110,12 +110,12 @@ Disassembly of section .text:
                	leaq	0x4(%rax), %rdi
                	movl	$0x4, %esi
                	callq	<addr>
-               	addq	%rax, %rbx
+               	addl	%eax, %ebx
                	leaq	0x10(%rsp), %rax
                	leaq	0x8(%rax), %rdi
                	movl	$0x8, %esi
                	callq	<addr>
-               	addq	%rbx, %rax
+               	addl	%ebx, %eax
                	popq	%rbx
                	addq	$0x20, %rsp
                	retq

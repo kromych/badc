@@ -42,13 +42,11 @@ Disassembly of section .text:
                	br	x17
                	add	x3, x2, #0x1
                	sub	x5, x4, x5
-               	mov	x17, #0x3e8             // =1000
-               	mul	x2, x2, x17
-               	add	x1, x1, x2
+               	mov	x6, #0x3e8              // =1000
+               	madd	x1, x2, x6, x1
                	add	x1, x1, x4
-               	mov	x17, #0xa               // =10
-               	mul	x2, x3, x17
-               	add	x1, x1, x2
+               	mov	x2, #0xa                // =10
+               	madd	x1, x3, x2, x1
                	add	x1, x1, x5
                	cmp	x0, #0xc
                	b.hs	<addr>
@@ -166,47 +164,41 @@ Disassembly of section .text:
                	mov	x21, #-0x2              // =-2
                	mov	x20, #-0x2              // =-2
                	add	x22, x21, #0x1
-               	mov	x17, #0x7               // =7
-               	mul	x0, x21, x17
+               	lsl	x17, x21, #3
+               	sub	x0, x17, x21
                	add	x0, x0, #0x64
                	add	x23, x0, #0x1
                	mov	x0, #0xc8               // =200
                	sub	x24, x0, x21
-               	mov	x17, #0x7               // =7
-               	mul	x26, x22, x17
+               	lsl	x17, x22, #3
+               	sub	x26, x17, x22
                	add	x25, x21, #0x64
                	mov	x0, x21
                	mov	x1, x20
                	bl	<addr>
-               	cmp	w20, #0x0
-               	b.lt	<addr>
+               	tbnz	w20, #0x1f, <addr>
                	cmp	w20, #0xc
                	b.ge	<addr>
                	add	x1, x20, x20, lsl #1
                	add	x3, x1, #0x2
-               	cmp	w21, #0x0
-               	b.lt	<addr>
+               	tbnz	w21, #0x1f, <addr>
                	cmp	w21, #0xc
                	b.ge	<addr>
                	mov	x2, x24
                	mov	x5, x23
-               	cmp	w22, #0x0
-               	b.lt	<addr>
+               	tbnz	w22, #0x1f, <addr>
                	cmp	w22, #0xc
                	b.ge	<addr>
                	add	x1, x5, x26
                	add	x4, x1, #0x1
                	sub	x1, x2, x22
-               	mov	x17, #0x3e8             // =1000
-               	mul	x5, x5, x17
-               	add	x3, x3, x5
+               	mov	x6, #0x3e8              // =1000
+               	madd	x3, x5, x6, x3
                	add	x2, x3, x2
-               	mov	x17, #0xa               // =10
-               	mul	x3, x4, x17
-               	add	x2, x2, x3
+               	mov	x3, #0xa                // =10
+               	madd	x2, x4, x3, x2
                	add	x2, x2, x1
-               	cmp	w21, #0x0
-               	b.lt	<addr>
+               	tbnz	w21, #0x1f, <addr>
                	cmp	w21, #0xa
                	b.gt	<addr>
                	mov	x1, x25

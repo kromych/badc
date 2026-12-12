@@ -45,8 +45,9 @@ pub(crate) enum A64Field {
     /// `add`'s or, inside a memory operand (`mem`), a load's or a store's
     /// offset, where zero reads as no offset.
     Lo12 { scale: u8, mem: bool },
-    /// The 16-bit immediate of a move-wide at bit 5.
-    Imm16,
+    /// The 16-bit immediate of a move-wide at bit 5, shifted left by
+    /// `shift` bits; a relocation operator names the shift with its group.
+    Imm16 { shift: u8 },
 }
 
 /// A relocation of a field of the text, as the listing names it.
@@ -57,7 +58,8 @@ pub(crate) struct Reloc {
     pub(crate) addend: i64,
     /// The field is measured from the instruction's end (x86-64).
     pub(crate) pcrel: bool,
-    /// The operator ahead of the symbol, as `:lo12:`.
+    /// The operator ahead of the symbol, as `:lo12:`, or the directive
+    /// that marks the instruction, as `.tlsdesccall`.
     pub(crate) spec: &'static str,
     /// The operator after the symbol, as `@tpoff`.
     pub(crate) suffix: &'static str,
@@ -428,10 +430,10 @@ mod rows {
                 // object relocates its field against: the name the link
                 // binds, which an asm label or a header's redirect sets.
                 // The lowering's own name stands where no relocation does.
-                Operand::Func(_) | Operand::Import(_) | Operand::Data(_)
+                Operand::Func(_) | Operand::Import(_) | Operand::Data(_) | Operand::Name(_)
                     if let Some((r, addend)) = self.reloc_in(row) =>
                 {
-                    self.reloc(&r.symbol, addend)
+                    format!("{}{}", r.spec, self.reloc_with(&r.symbol, addend, r.suffix))
                 }
                 Operand::Func(pc) => match self.by_pc.get(pc) {
                     Some(name) => String::from(*name),
@@ -470,6 +472,10 @@ mod rows {
                     0 if !lead.is_empty() => String::new(),
                     v => format!("{lead}#{v:#x}"),
                 },
+                (None, A64Field::Imm16 { shift: 0 }) => format!("#{:#x}", (word >> 5) & 0xffff),
+                (None, A64Field::Imm16 { shift }) => {
+                    format!("#{:#x}, lsl #{shift}", (word >> 5) & 0xffff)
+                }
                 (None, _) => format!("#{:#x}", (word >> 5) & 0xffff),
             }
         }
@@ -493,7 +499,7 @@ mod rows {
             }
             A64Field::Adr => imm21,
             A64Field::Adrp => return Some(((at as i64 & !0xfff) + (imm21 << 12)) as usize),
-            A64Field::Lo12 { .. } | A64Field::Imm16 => return None,
+            A64Field::Lo12 { .. } | A64Field::Imm16 { .. } => return None,
         };
         Some((at as i64 + off) as usize)
     }
@@ -517,10 +523,23 @@ mod rows {
 
     /// The prefixes an x86-64 instruction's text spells ahead of its
     /// mnemonic.
-    const PREFIXES: [&str; 20] = [
+    const PREFIXES: [&str; 22] = [
         "lock", "rep", "repe", "repz", "repne", "repnz", "notrack", "bnd", "xacquire", "xrelease",
-        "data16", "data32", "addr32", "rex64", "cs", "ss", "ds", "es", "fs", "gs",
+        "data16", "data32", "addr32", "rex64", "rex.W", "cs", "ss", "ds", "es", "fs", "gs",
+        "{disp32}",
     ];
+
+    /// Whether the row is a `jmp` or `jcc` in its rel32 form with no
+    /// relocation, which an assembler would shorten where the target is in
+    /// reach unless `{disp32}` keeps the form (GNU as, LLVM).
+    fn long_local_branch(row: &Row, bytes: &[u8], relocs: &BTreeMap<usize, Reloc>) -> bool {
+        let field = match bytes.get(row.at..row.end) {
+            Some([0xE9, _, _, _, _]) => 1,
+            Some([0x0F, 0x80..=0x8F, _, _, _, _]) => 2,
+            _ => return false,
+        };
+        row.text.operand.is_some() && !relocs.contains_key(&(row.at + field))
+    }
 
     /// `text` with a tab, not a space, between its mnemonic, the prefixes
     /// ahead of it included, and its first operand, so that operands start
@@ -702,6 +721,9 @@ mod rows {
                     if let Some((slot, o)) = &r.text.operand {
                         text.insert_str(*slot, &names.operand(r, bytes, o));
                     }
+                    if long_local_branch(r, bytes, &listing.relocs) {
+                        text.insert_str(0, "{disp32} ");
+                    }
                     (r.end, text)
                 }
                 _ => match data_ranges.get(&at) {
@@ -727,6 +749,11 @@ mod rows {
                     None => (at + 1, format!(".byte\t{:#x}\t# no text", bytes[at])),
                 },
             };
+            // A directive that marks the instruction precedes it.
+            if let Some(r) = names.relocs.get(&at).filter(|r| r.spec.starts_with('.')) {
+                let target = names.reloc(&r.symbol, r.addend);
+                line(&mut out, format_args!("\t{}\t{target}", r.spec), None);
+            }
             let mut row = format!("{offset:>8x}:  ");
             if listing.words && to - at == 4 && !text.starts_with('.') {
                 let w =

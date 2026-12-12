@@ -84,17 +84,13 @@ Disassembly of section .text:
                	movq	0x10(%rax), %rsi
                	movq	0x18(%rax), %rax
                	leaq	-0x38(%rbp), %rdi
-               	movq	-0x20(%rbp), %rdi
-               	imulq	$0xa, %rdi, %rdi
+               	imulq	$0xa, -0x20(%rbp), %rdi
                	addq	%rdi, %rcx
-               	movq	-0x18(%rbp), %rdi
-               	imulq	$0xa, %rdi, %rdi
+               	imulq	$0xa, -0x18(%rbp), %rdi
                	addq	%rdi, %rdx
-               	movq	-0x10(%rbp), %rdi
-               	imulq	$0xa, %rdi, %rdi
+               	imulq	$0xa, -0x10(%rbp), %rdi
                	addq	%rdi, %rsi
-               	movq	-0x8(%rbp), %rdi
-               	imulq	$0xa, %rdi, %rdi
+               	imulq	$0xa, -0x8(%rbp), %rdi
                	addq	%rdi, %rax
                	movslq	-0xe8(%rbp), %rdi
                	addq	%rax, %rdi

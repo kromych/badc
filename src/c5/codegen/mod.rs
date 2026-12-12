@@ -94,9 +94,9 @@ pub(crate) fn require_whole_addr(part: AddrPart, label: &str) -> Result<(), erro
 
 #[cfg(test)]
 pub(crate) use jit::FAIL_ONCE_PLACED;
+pub use jit::{JitModule, JitProcess, host_environment, jit_load, jit_run, jit_run_with_options};
 #[cfg(feature = "linker")]
-pub use jit::jit_run_with_sources;
-pub use jit::{JitModule, jit_load, jit_run, jit_run_with_options};
+pub use jit::{jit_load_process, jit_run_with_sources};
 
 pub use crate::c5::object::elf_class::ElfClass;
 
@@ -191,6 +191,15 @@ pub enum LongDoubleKind {
     X87,
     /// IEEE binary128 (AAPCS64 ELF).
     Binary128,
+}
+
+/// Where the C library keeps a standard stream's `FILE *`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StdStream {
+    /// In the data symbol of this name.
+    Data(&'static str),
+    /// `offset` bytes into the array the function `func` returns.
+    Array { func: &'static str, offset: i64 },
 }
 
 impl LongDoubleKind {
@@ -430,6 +439,33 @@ impl Target {
         }
     }
 
+    /// The C library's standard stream `n` (0 `stdin`, 1 `stdout`, 2
+    /// `stderr`) as the bundled `<stdio.h>` reaches it: libSystem's
+    /// `__stdoutp`, glibc's `stdout`, msvcrt's `__iob_func()[n]`.
+    pub fn std_stream(self, n: usize) -> StdStream {
+        /// The size of msvcrt's 64-bit `_iobuf`.
+        const MSVCRT_FILE_BYTES: i64 = 48;
+        let n = n.min(2);
+        match self {
+            Target::MacOSAarch64 => StdStream::Data(["__stdinp", "__stdoutp", "__stderrp"][n]),
+            Target::LinuxX64 | Target::LinuxAarch64 => {
+                StdStream::Data(["stdin", "stdout", "stderr"][n])
+            }
+            Target::WindowsX64 | Target::WindowsAarch64 => StdStream::Array {
+                func: "__iob_func",
+                offset: MSVCRT_FILE_BYTES * n as i64,
+            },
+        }
+    }
+
+    /// Whether the C library reaches a standard stream through `name`, its
+    /// data symbol or the function returning the stream array.
+    pub fn names_std_stream(self, name: &str) -> bool {
+        (0..3).any(|n| match self.std_stream(n) {
+            StdStream::Data(s) | StdStream::Array { func: s, .. } => s == name,
+        })
+    }
+
     /// Default target -- used when callers (mostly tests) construct a
     /// [`crate::Compiler`] without an explicit `--target` choice. Picks the
     /// target matching the host badc is running on; someone running
@@ -449,6 +485,32 @@ impl Target {
     /// symbol, not only a GOT's (dyld's bind stream, ELF dynamic relocations).
     pub fn binds_data_imports(self) -> bool {
         self.binary_format() != BinaryFormat::Pe
+    }
+
+    /// Whether badc's own C library defines the C library function `name`
+    /// for this target, in place of the system library's: the C99 printf
+    /// family on Windows, which msvcrt.dll lacks or formats as before C99.
+    /// The bundled headers bind no such name, and a link takes it from
+    /// libc/lib.
+    pub fn libc_defines(self, name: &str) -> bool {
+        self.is_windows()
+            && matches!(
+                name,
+                "printf"
+                    | "fprintf"
+                    | "sprintf"
+                    | "snprintf"
+                    | "vprintf"
+                    | "vfprintf"
+                    | "vsprintf"
+                    | "vsnprintf"
+                    | "wprintf"
+                    | "fwprintf"
+                    | "swprintf"
+                    | "vwprintf"
+                    | "vfwprintf"
+                    | "vswprintf"
+            )
     }
 
     /// Target matching the host this build of badc is running on, or
@@ -2506,6 +2568,12 @@ pub(crate) struct Build {
     /// field untouched.
     #[allow(dead_code)] // consumed only by the std-only elf_reloc writer
     pub user_extern_call_sites: Vec<UserExternCallSite>,
+    /// Calls and tail branches to code of the unit beyond the branch's
+    /// reach. The `OutputKind::Relocatable` writer leaves each one a
+    /// relocation against the unit's text, which the link routes
+    /// through a range-extension thunk.
+    #[allow(dead_code)] // consumed only by the std-only elf_reloc writer
+    pub far_branch_sites: Vec<FarBranchSite>,
     /// Cross-TU data references. Populated by the SSA emitters
     /// for every `Inst::ImmData(0)` whose value-id appears in
     /// `FunctionSsa::extern_imm_data_refs`. The
@@ -3057,6 +3125,28 @@ pub(crate) struct A64Unwind {
     /// Empty for a frameless function, which states no prologue.
     pub exits: Vec<A64Exit>,
     pub saves: Vec<A64Save>,
+}
+
+impl A64Unwind {
+    /// SP-relative byte offset of the virtual frame base in a pointerless
+    /// AArch64 frame (`sp + moved`); `None` when the prologue sets `x29`.
+    pub(crate) fn sp_frame_base(&self) -> Option<i64> {
+        let mut moved = 0i64;
+        for &step in &self.steps {
+            match step {
+                A64Step::Alloc(n) => moved += i64::from(n),
+                A64Step::SaveReg {
+                    pre: true, bytes, ..
+                } => moved += i64::from(bytes),
+                A64Step::SetFp | A64Step::AddFp(_) | A64Step::SaveFpLrX(_) => return None,
+                A64Step::Nop
+                | A64Step::PacSignLr
+                | A64Step::SaveReg { pre: false, .. }
+                | A64Step::SaveFpLr(_) => {}
+            }
+        }
+        Some(moved)
+    }
 }
 
 /// A callee save the prologue makes at the frame bottom, after the steps
@@ -3671,6 +3761,11 @@ pub(crate) struct AbsAddrRef {
     /// Byte offset within `Build::text` of the 4-byte field.
     pub field_offset: usize,
     pub target: AbsAddrTarget,
+    /// Signed addend applied to the resolved target (for `pc_rel`, includes
+    /// `disp - 4 - trailing`).
+    pub addend: i64,
+    /// Emit `R_X86_64_PC32` when true, `R_X86_64_32S` when false.
+    pub pc_rel: bool,
 }
 
 /// What an [`AbsAddrRef`] addresses.
@@ -3976,21 +4071,55 @@ pub(crate) struct TlsOffsetFixup {
 /// address of the variable's `__thread_vars` descriptor (a
 /// 24-byte triple of pointers); the Mach-O writer patches both
 /// halves with the descriptor's vmaddr once the
-/// `__DATA,__thread_vars` section is laid out.
+/// `__DATA,__thread_vars` section is laid out. An object another
+/// assembler wrote relocates each half on its own.
 ///
 /// The descriptor is shared across every access to the same TLS
 /// variable -- the walker dedups TlsLea offsets up front so each
 /// variable gets a single descriptor with a stable
 /// `descriptor_index` ordering.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct MachoTlvFixup {
-    /// Byte offset within `Build::text` of the adrp instruction
-    /// that opens the descriptor-address materialization. The
-    /// matching `add` lives at `adrp_offset + 4`.
-    pub adrp_offset: usize,
+    /// Byte offset within `Build::text` of the instruction `part` names:
+    /// the `adrp` of a whole pair, whose `add` follows it.
+    pub offset: usize,
     /// Index into [`Build::macho_tlv_descriptors`]. The writer
     /// resolves this to the descriptor's vmaddr at patch time.
     pub descriptor_index: usize,
+    pub part: aarch64::patch::AddrPart,
+}
+
+impl MachoTlvFixup {
+    /// The `NT_BADC_MACHO_TLV_FIXUP` record: the offset, then the index
+    /// with the part in its top byte (0 whole, 1 page, 2 in-page).
+    pub(crate) fn note_words(&self) -> [u64; 2] {
+        use aarch64::patch::AddrPart;
+        let part: u64 = match self.part {
+            AddrPart::Page => 1,
+            AddrPart::InPage => 2,
+            AddrPart::Whole | AddrPart::Disp32 => 0,
+        };
+        [
+            self.offset as u64,
+            self.descriptor_index as u64 | part << 56,
+        ]
+    }
+
+    /// The fixup a note record states; `None` for a part no record names.
+    pub(crate) fn from_note_words([offset, word]: [u64; 2]) -> Option<Self> {
+        use aarch64::patch::AddrPart;
+        let part = match word >> 56 {
+            0 => AddrPart::Whole,
+            1 => AddrPart::Page,
+            2 => AddrPart::InPage,
+            _ => return None,
+        };
+        Some(MachoTlvFixup {
+            offset: usize::try_from(offset).ok()?,
+            descriptor_index: (word & ((1 << 56) - 1)) as usize,
+            part,
+        })
+    }
 }
 
 /// A thread-local access whose operand the link supplies. The local-exec
@@ -4085,6 +4214,27 @@ pub(crate) struct RelocCallSite {
     /// against the import symbol rather than the call relocation.
     #[allow(dead_code)]
     pub is_addr: bool,
+}
+
+/// A call or tail branch to code of the unit that its displacement field
+/// cannot reach: the AArch64 `b` / `bl` field reaches 128 MiB either way.
+#[derive(Debug, Clone, Copy)]
+#[allow(dead_code)] // consumed only by the std-only elf_reloc writer
+pub(crate) struct FarBranchSite {
+    /// Byte offset within `Build::text` of the branch instruction.
+    pub instr_offset: usize,
+    /// Byte offset within `Build::text` of its target.
+    pub target: usize,
+    /// `true` for `b`, `false` for `bl`.
+    pub is_tail: bool,
+}
+
+/// The error for a branch at `from` whose target at `to` lies beyond its
+/// reach in an image the lowering lays out itself.
+pub(crate) fn branch_beyond_reach(from: usize, to: usize) -> crate::c5::error::C5Error {
+    crate::c5::error::C5Error::internal(alloc::format!(
+        "a branch at .text+{from:#x} cannot reach its target at .text+{to:#x}"
+    ))
 }
 
 /// Cross-TU user-function call site. Same shape as
@@ -5037,9 +5187,11 @@ pub struct NativeOptions {
     /// walking the call chain relies on.
     pub sibling_calls: bool,
     /// `-fomit-frame-pointer` (`Some(true)`) or `-fno-omit-frame-pointer`
-    /// (`Some(false)`); `None` omits it under `-O`. An x86-64 System V or
-    /// Win64 function whose body keeps rsp fixed then addresses its frame
-    /// from rsp and keeps no rbp record (`x86_64::emit::frame`).
+    /// (`Some(false)`); `None` omits it under `-O`. An x86-64 System V,
+    /// Win64, or Linux AArch64 function whose body keeps the stack pointer
+    /// fixed then addresses its frame from sp and keeps no frame record
+    /// (`x86_64::emit::frame`, `aarch64::emit::frame`); macOS and Windows
+    /// ARM64 keep the x29 frame record as those ABIs require.
     pub omit_frame_pointer: Option<bool>,
     /// `-mno-red-zone` (false): x86-64 code stores nothing below rsp, as
     /// code that runs where an interrupt or exception pushes onto the
@@ -5978,7 +6130,8 @@ pub(crate) fn encode_file_asm_section_code(
             x86_64::emit::encode_x86_file_asm_section_code(blocks, class)
         }
         Target::MacOSAarch64 | Target::LinuxAarch64 | Target::WindowsAarch64 => {
-            aarch64::emit::encode_a64_file_asm_section_code(blocks).map(|()| Vec::new())
+            aarch64::emit::encode_a64_file_asm_section_code(blocks, target.binary_format())
+                .map(|()| Vec::new())
         }
     }
 }

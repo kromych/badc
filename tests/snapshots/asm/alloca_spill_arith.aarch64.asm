@@ -52,8 +52,8 @@ Disassembly of section .text:
                	add	x6, x5, x11
                	add	x7, x1, x1, lsl #1
                	add	x8, x2, x2, lsl #2
-               	mov	x17, #0x7               // =7
-               	mul	x9, x6, x17
+               	lsl	x17, x6, #3
+               	sub	x9, x17, x6
                	cmp	w1, w2
                	csel	x14, x7, x8, lt
                	cmp	w2, w6

@@ -17,7 +17,7 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	sub	sp, sp, #0x30
-               	sub	x0, x29, #0x30
+               	mov	x0, sp
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
                	ldp	x16, x17, [x1]
@@ -28,8 +28,6 @@ Disassembly of section .text:
                	stp	x16, x17, [x0, #0x20]
                	add	x1, x0, #0x20
                	sub	x2, x1, x0
-               	asr	x3, x2, #63
-               	add	x2, x2, x3, lsr #60
                	asr	x2, x2, #4
                	lsl	x2, x2, #4
                	add	x3, x2, x0

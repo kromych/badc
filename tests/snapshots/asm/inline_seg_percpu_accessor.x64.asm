@@ -74,7 +74,7 @@ Disassembly of section .text:
                	addq	$0x4, %rax
                	addq	$0x18, %rax
                	movzwq	%gs:(%rax), %rax
-               	andq	$0xffff, %rax           # imm = 0xFFFF
+               	andl	$0xffff, %eax           # imm = 0xFFFF
                	cmpl	$0xbbcc, %eax           # imm = 0xBBCC
                	je	<addr>
                	movl	$0x6, %eax
@@ -82,7 +82,7 @@ Disassembly of section .text:
                	movq	<rip>, %rax # <addr>
                	addq	$0x17, %rax
                	movzbq	%gs:(%rax), %rax
-               	andq	$0xff, %rax
+               	andl	$0xff, %eax
                	cmpl	$0x99, %eax
                	je	<addr>
                	movl	$0x7, %eax
@@ -155,7 +155,7 @@ Disassembly of section .text:
                	movq	<rip>, %rax # <addr>
                	addq	$0x28, %rax
                	movl	%gs:(%rax), %ecx
-               	incq	%rcx
+               	incl	%ecx
                	movl	%ecx, %gs:(%rax)
                	movl	$0x9e, %eax
                	movl	$0x1001, %edi           # imm = 0x1001

@@ -26,7 +26,7 @@ Disassembly of section .text:
                	int3
 
 <classify>:
-               	andq	$0xffff, %rdi           # imm = 0xFFFF
+               	andl	$0xffff, %edi           # imm = 0xFFFF
                	cmpl	$0xff00, %edi           # imm = 0xFF00
                	jl	<addr>
                	cmpl	$0xff00, %edi           # imm = 0xFF00

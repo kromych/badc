@@ -5,7 +5,8 @@ Demos that pull a third-party library (`miniz`, `kissfft`,
 `monocypher`, `bearssl`, `lua`, `curl`, `mbedtls`, `raylib`, `nasm`,
 `picocom`, `screen`, `vim`, `simplevisor`, `nuklear`, `openssl`,
 `symcrypt`, `systeminformer`, `coroutines`, `libdill`, `libmill`,
-`harec`, `qbe`, `hare`, `c3c`, `gm2-suite`, `ack-m2`, and `csmith` for
+`harec`, `qbe`, `hare`, `c3c`, `gm2-suite`, `ack-m2`, the `demos/zig`
+libraries and Zig itself, and `csmith` for
 the fuzzer)
 fetch the upstream
 archive on first use. CI hitting the upstream hosts directly
@@ -69,6 +70,8 @@ project's identifier for the release:
 | gm2-suite  | gcc release tarball; gm2 subset packed  | packed-sha256   |
 | ack-m2     | github davidgiven/ack tag; subset packed| packed-sha256   |
 | c3c        | github c3lang/c3c `master` commit       | git             |
+| zig        | github ziglang/zig release commit archive | git           |
+| zig libraries | github commit archives, `demos/zig/setup.py` | git        |
 | kconfig-*  | `/boot/config` of a pinned cloud image  | file-sha256     |
 
 The full sha is recorded in `manifest.json` and in each

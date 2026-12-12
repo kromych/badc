@@ -84,20 +84,18 @@ Disassembly of section .text:
                	leaq	<rip>, %rdi # <addr>
                	imulq	$0x30, %rax, %rsi
                	leaq	(%rdx,%rsi), %rcx
-               	movl	(%rcx), %r8d
-               	cmpl	$0x1, %r8d
+               	cmpl	$0x1, (%rcx)
                	jne	<addr>
-               	movq	0x20(%rcx), %r8
-               	cmpq	%rdi, %r8
+               	cmpq	%rdi, 0x20(%rcx)
                	jne	<addr>
-               	movl	0x4(%rcx), %ecx
-               	cmpl	%eax, %ecx
+               	nop
+               	cmpl	%eax, 0x4(%rcx)
                	jne	<addr>
                	leaq	(%rdx,%rsi), %rcx
-               	nopl	(%rax,%rax)
                	cmpq	$0x0, 0x28(%rcx)
                	jne	<addr>
                	incq	%rax
+               	nopl	(%rax,%rax)
                	cmpl	$0x8, %eax
                	jl	<addr>
                	xorl	%eax, %eax
@@ -108,18 +106,17 @@ Disassembly of section .text:
                	xorl	%ecx, %ecx
                	imulq	$0x30, %rax, %rdi
                	leaq	(%rdx,%rdi), %rsi
-               	movl	(%rsi), %r10d
-               	cmpl	$0x2, %r10d
+               	cmpl	$0x2, (%rsi)
                	jne	<addr>
-               	movq	0x20(%rsi), %r10
-               	cmpq	%r9, %r10
+               	nopw	%cs:(%rax,%rax)
+               	cmpq	%r9, 0x20(%rsi)
                	jne	<addr>
                	movl	0x4(%rsi), %esi
-               	leaq	0x20(%rax), %r10
-               	nop
+               	leal	0x20(%rax), %r10d
                	cmpl	%r10d, %esi
                	jne	<addr>
                	leaq	(%rdx,%rdi), %rsi
+               	nop
                	cmpq	$0x0, 0x28(%rsi)
                	jne	<addr>
                	imulq	$0x30, %rax, %rsi
@@ -127,11 +124,11 @@ Disassembly of section .text:
                	movq	0x10(%rsi), %rsi
                	movslq	(%r8,%rax,4), %rdi
                	shlq	$0x8, %rdi
+               	nop
                	cmpq	%rdi, %rsi
                	jne	<addr>
                	addq	%rsi, %rcx
                	incq	%rax
-               	nopl	(%rax)
                	cmpl	$0x3, %eax
                	jl	<addr>
                	cmpq	$0x4200, %rcx           # imm = 0x4200

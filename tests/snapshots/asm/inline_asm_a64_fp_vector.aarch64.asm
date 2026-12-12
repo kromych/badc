@@ -21,10 +21,10 @@ Disassembly of section .text:
                	dup	v0.4s, w16
                	fadd	v0.4s, v0.4s, v0.4s
                	fmov	w0, s0
-               	stur	w0, [x29, #-0x8]
+               	str	w0, [sp, #0x8]
                	mov	x16, #0x42280000        // =1109917696
                	fmov	s0, w16
-               	ldur	s1, [x29, #-0x8]
+               	ldr	s1, [sp, #0x8]
                	fcmp	s1, s0
                	mov	x16, #0x2a              // =42
                	csel	x0, x16, xzr, eq

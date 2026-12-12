@@ -57,8 +57,13 @@ pub(crate) struct Cx<'a> {
     pub param_ranges: ParamRanges,
     /// The sizes before inlining, which every inline run counts growth from.
     pub inline_baseline: BTreeMap<usize, usize>,
+    /// Emitted sizes after the first inline round, so the late round runs
+    /// whenever subsequent folds shrank a caller or callee.
+    pub post_inline_sizes: BTreeMap<usize, usize>,
     /// The data liveness a probe stops at.
     pub liveness: Option<LiveSets>,
+    /// True when the early devirtualization sweep rewrote at least one indirect call.
+    pub devirtualized: bool,
     syms: OnceCell<(BTreeMap<u32, usize>, BTreeMap<usize, ExternFnTarget>)>,
 }
 
@@ -89,7 +94,9 @@ impl<'a> Cx<'a> {
             coalesced_slot_remap: Default::default(),
             param_ranges: ParamRanges::new(),
             inline_baseline: BTreeMap::new(),
+            post_inline_sizes: BTreeMap::new(),
             liveness: None,
+            devirtualized: false,
             syms: OnceCell::new(),
         }
     }
@@ -473,7 +480,15 @@ pub(crate) static O: &[Pass] = &[
     Pass {
         name: "passes::inline::run",
         when: walked,
-        run: |cx, funcs| cx.inline(funcs, true),
+        run: |cx, funcs| {
+            cx.inline(funcs, true);
+            if cx.native.inline_cap > 0 {
+                cx.post_inline_sizes = funcs
+                    .iter()
+                    .map(|f| (f.ent_pc, inline::emitted_inst_count(f)))
+                    .collect();
+            }
+        },
     },
     // Turn self-tail-recursion into a loop back edge on the
     // post-inline bodies, before the phi-sensitive passes below.
@@ -621,6 +636,18 @@ pub(crate) static O: &[Pass] = &[
         when: walked,
         run: |_, funcs| passes::copy_elide::run(funcs),
     },
+    // Fold constants promoted by post-inline mem2reg and sroa before the
+    // idiom matchers and const-global fold read them; skipped on functions
+    // unchanged since the earlier constfold.
+    Pass {
+        name: "passes::constfold::post_sroa",
+        when: walked,
+        run: |_, funcs| {
+            for f in funcs.iter_mut() {
+                super::settled::unless_settled(f, "constfold", &[], passes::constfold::run_one);
+            }
+        },
+    },
     // Rotate idiom recognition: collapses `(x >> c) | (x << (W -
     // c))` chains to `BinopI(Ror, x, c)`. Runs after the inliner
     // so post-inline parameter substitutions expose the constant
@@ -669,7 +696,23 @@ pub(crate) static O: &[Pass] = &[
         name: "passes::simplify_branches::run",
         when: walked,
         run: |cx, funcs| {
-            passes::simplify_branches::run_with_const_data(funcs, cx.program, &cx.param_ranges);
+            passes::simplify_branches::run_with_const_data(
+                funcs,
+                cx.program,
+                &cx.param_ranges,
+                false,
+            );
+        },
+    },
+    // Devirtualize indirect calls whose targets post-inline SROA and constant
+    // folding resolved to `ImmCode`, before IPSCCP and the second inline run
+    // can specialize or inline the direct calls.
+    Pass {
+        name: "passes::inline::devirtualize early",
+        when: walked,
+        run: |cx, funcs| {
+            let (code_syms, extern_fns) = cx.syms();
+            cx.devirtualized = inline::devirtualize(funcs, code_syms, extern_fns);
         },
     },
     // Unified IPSCCP + purity lattice + memoized opportunistic CTFE to a
@@ -741,7 +784,7 @@ pub(crate) static O: &[Pass] = &[
     Pass {
         name: "passes::index_fold::run",
         when: always,
-        run: |_, funcs| passes::index_fold::run(funcs),
+        run: |cx, funcs| passes::index_fold::run_for_target(funcs, cx.target),
     },
     // Dominator-scoped CSE of pure arithmetic and address values.
     // After the index fold, so merging cannot weld two `base + K`
@@ -782,7 +825,8 @@ pub(crate) static O: &[Pass] = &[
         name: "passes::store_forward::run",
         when: always,
         run: |cx, funcs| {
-            passes::store_forward::run(funcs, cx.objects);
+            let summaries = super::alias::CallSummaries::compute(funcs, cx.program, cx.objects);
+            passes::store_forward::run_with_summaries(funcs, cx.objects, &summaries);
             for f in funcs.iter_mut() {
                 passes::store_forward::drop_overwritten_stores(f, false);
             }
@@ -848,6 +892,33 @@ pub(crate) static O: &[Pass] = &[
         when: |cx, _| cx.native.vectorize_loops || cx.native.vectorize_slp,
         run: |cx, funcs| passes::vectorize::run(funcs, cx.vec_opts(), cx.objects),
     },
+    // Replace read `Inst::Undef` values with zero before target passes and
+    // layout, folding any constant operations or branches that exposes.
+    Pass {
+        name: "ssa::mem2reg::zero_read_undefs",
+        when: always,
+        run: |_, funcs| {
+            for f in funcs.iter_mut() {
+                if super::mem2reg::zero_read_undefs(f) {
+                    passes::simplify_branches::run_late(core::slice::from_mut(f));
+                }
+            }
+        },
+    },
+    Pass {
+        name: "passes::drop_redundant_extend::run_late",
+        when: always,
+        run: |_, funcs| {
+            for f in funcs.iter_mut() {
+                super::settled::unless_settled(
+                    f,
+                    "drop_redundant_extend_late",
+                    &[],
+                    passes::drop_redundant_extend::run_late_one,
+                );
+            }
+        },
+    },
 ];
 
 /// -O after the target's own passes.
@@ -879,10 +950,10 @@ pub(crate) static O_LAST: &[Pass] = &[
     Pass {
         name: "passes::index_fold::rebase_on_steps",
         when: always,
-        run: |_, funcs| {
+        run: |cx, funcs| {
             funcs
                 .iter_mut()
-                .for_each(passes::index_fold::rebase_on_steps)
+                .for_each(|f| passes::index_fold::rebase_on_steps_for_target(f, cx.target))
         },
     },
     // Block layout: fallthrough chains, loop rotation to
@@ -937,7 +1008,7 @@ fn ipsccp(cx: &mut Cx<'_>, funcs: &mut Funcs) {
         .map(|f| f.ent_pc)
         .collect();
     let res = passes::ipsccp::run(funcs, cx.program, cx.target, &hooked);
-    let mut ranges_tightened = false;
+    let mut touched = res.touched;
     for (pc, ranges) in res.param_ranges {
         match cx.param_ranges.get_mut(&pc) {
             Some(existing) if existing.len() == ranges.len() => {
@@ -945,23 +1016,57 @@ fn ipsccp(cx: &mut Cx<'_>, funcs: &mut Funcs) {
                     let m = e.meet(r);
                     if m != *e {
                         *e = m;
-                        ranges_tightened = true;
+                        touched.insert(pc);
                     }
                 }
             }
             _ => {
                 cx.param_ranges.insert(pc, ranges);
-                ranges_tightened = true;
+                touched.insert(pc);
             }
         }
     }
-    if res.rewrites == 0 && !ranges_tightened {
-        return;
+    if !touched.is_empty() || funcs.iter().any(passes::constfold::has_deferred_queries) {
+        passes::simplify_branches::run_with_const_data_on(
+            funcs,
+            cx.program,
+            &cx.param_ranges,
+            true,
+            |f| touched.contains(&f.ent_pc) || passes::constfold::has_deferred_queries(f),
+        );
     }
-    passes::simplify_branches::run_with_const_data(funcs, cx.program, &cx.param_ranges);
     if cx.native.inline_cap > 0 {
-        cx.inline(funcs, false);
-        passes::constfold::run(funcs);
-        passes::simplify_branches::run_with_const_data(funcs, cx.program, &cx.param_ranges);
+        let shrank = inline::direct_call_participant_shrank(
+            funcs,
+            &cx.post_inline_sizes,
+            &cx.inline_baseline,
+            cx.native.inline_cap,
+        );
+        if !touched.is_empty() || cx.devirtualized || shrank {
+            let before: BTreeMap<usize, crate::c5::ir::BodyKey> =
+                funcs.iter().map(|f| (f.ent_pc, f.body_key())).collect();
+            cx.inline(funcs, false);
+            let inlined: BTreeSet<usize> = funcs
+                .iter()
+                .filter(|f| before.get(&f.ent_pc) != Some(&f.body_key()))
+                .map(|f| f.ent_pc)
+                .collect();
+            if !inlined.is_empty() {
+                for f in funcs
+                    .iter_mut()
+                    .filter(|f| inlined.contains(&f.ent_pc) && !f.has_seh())
+                {
+                    promote(cx, f);
+                    passes::constfold::run_one(f);
+                }
+                passes::simplify_branches::run_with_const_data_on(
+                    funcs,
+                    cx.program,
+                    &cx.param_ranges,
+                    true,
+                    |f| inlined.contains(&f.ent_pc),
+                );
+            }
+        }
     }
 }

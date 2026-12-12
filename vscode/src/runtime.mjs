@@ -20,7 +20,7 @@ export function importRuntime(rel, extRoot = EXT_ROOT) {
 }
 
 export async function loadSiteModules(extRoot = EXT_ROOT) {
-  const names = ["highlight", "starters", "share", "sign", "transfer"];
+  const names = ["highlight", "starters", "projects", "share", "sign", "transfer"];
   const mods = await Promise.all(names.map((n) => importRuntime(`site/${n}.js`, extRoot)));
   return Object.fromEntries(names.map((n, i) => [n, mods[i]]));
 }

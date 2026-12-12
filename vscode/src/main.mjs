@@ -5,6 +5,7 @@ import * as build from "./build.mjs";
 import * as debug from "./debug.mjs";
 import * as diagnostics from "./diagnostics.mjs";
 import { isSupportedDocument } from "./languages.mjs";
+import * as playground from "./playground.mjs";
 import * as runner from "./runner.mjs";
 import { loadSiteModules } from "./runtime.mjs";
 import * as semanticTokens from "./semanticTokens.mjs";
@@ -12,7 +13,7 @@ import { readSettings } from "./settings.mjs";
 import * as views from "./views.mjs";
 import { BadcWasmClient } from "./wasmClient.mjs";
 
-const FEATURES = [runner, diagnostics, semanticTokens, views, debug, build];
+const FEATURES = [runner, diagnostics, semanticTokens, views, debug, build, playground];
 
 function registerStatusBar(ctx) {
   const { vscode, session, site } = ctx;
@@ -36,6 +37,7 @@ function registerStatusBar(ctx) {
     update();
     ctx.sessionChanged.fire(session);
   };
+  ctx.setSession = set;
   ctx.command("badc.selectTarget", async () => {
     const items = Object.entries(site.starters.TARGET_META).map(([id, m]) => ({ label: id, description: m.label, id }));
     const pick = await vscode.window.showQuickPick(items, { title: "badc: Target", placeHolder: session.target });

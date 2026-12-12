@@ -421,6 +421,27 @@
         "title": "Build Binary",
         "category": "badc",
         "icon": "$(package)"
+      },
+      {
+        "command": "badc.newFromExample",
+        "title": "New Project from Playground Example",
+        "category": "badc"
+      },
+      {
+        "command": "badc.copyShareLink",
+        "title": "Copy Playground Link",
+        "category": "badc",
+        "icon": "$(link)"
+      },
+      {
+        "command": "badc.exportProject",
+        "title": "Export Playground Project",
+        "category": "badc"
+      },
+      {
+        "command": "badc.importProject",
+        "title": "Import Playground Project",
+        "category": "badc"
       }
     ],
     "menus": {

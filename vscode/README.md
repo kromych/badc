@@ -139,6 +139,27 @@ Task** offers one for each kind of the status bar's target. The `$badc`
 problem matcher reads `file:line[:column]: severity: message` with an
 optional `[Bxxxx]` code and `[name]`, a drive letter included.
 
+## Playground
+
+**badc: New Project from Playground Example** writes one of the page's
+examples, in the language picked, to a new folder `<example>-<language>`
+and opens it. An example made for one target makes it the status bar's;
+flags the page passes that `badc.flags` lacks (`-luser32`,
+`--track-pointers`) can be added to the workspace's `badc.flags`.
+
+**badc: Copy Playground Link** puts a link to the active file's project --
+its files, target and flags -- on the clipboard, under
+`https://badc.dev/playground/`. **badc: Export Playground Project**
+writes the project as a `.badc.json` file the page imports, and **badc:
+Import Playground Project** writes a `.badc.json`, a project of a backup,
+or a `.zip` from the page to a new folder.
+
+The page holds 32 files and 256 KiB, and takes file names of letters,
+digits and `._+-` that differ apart from case. A project outside those is
+refused with the reasons rather than trimmed, and a file already in the
+destination stops an import. The page's importer skips a refused or
+repeated name in a `.badc.json`; an import names the files it skipped.
+
 ## Diagnostics
 
 A check request (as `-fsyntax-only` does: each unit through its front
@@ -215,3 +236,6 @@ stands in for the VS Code API.
   diagnostics in the C, Fortran and Zig forms and with a drive letter;
   on POSIX, a stub CLI's arguments and diagnostics; a PE image built and
   signed; the task's terminal, a failed build, and its refusals.
+* `playground`: the page's caps; a share link decoded back; a refused
+  project; export and import, with files kept, skipped names and a
+  backup's projects; an example's files, target and flags.

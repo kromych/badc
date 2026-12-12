@@ -22,6 +22,22 @@ fn badc() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_badc"))
 }
 
+/// The file holding the DWARF of the image `exe`: on macOS its dSYM's, as
+/// `dsymutil` places it.
+fn debug_file(exe: &Path) -> PathBuf {
+    let mut bundle = exe.as_os_str().to_owned();
+    bundle.push(".dSYM");
+    let name = exe.file_name().expect("image file name");
+    let dwarf = Path::new(&bundle)
+        .join("Contents/Resources/DWARF")
+        .join(name);
+    if dwarf.exists() {
+        dwarf
+    } else {
+        exe.to_path_buf()
+    }
+}
+
 fn tempdir(name: &str) -> TempDir {
     TempDir::new(&format!("badc-linker-test-{name}"))
 }
@@ -282,20 +298,106 @@ fn a_mach_o_image_of_more_sections_than_n_sect_numbers_is_refused() {
             .output()
             .expect("badc")
     };
-    let most = link(239);
+    let most = link(238);
     assert!(
         most.status.success(),
         "{}",
         String::from_utf8_lossy(&most.stderr)
     );
-    let past = link(240);
+    let past = link(239);
     let stderr = String::from_utf8_lossy(&past.stderr);
     assert!(
         !past.status.success()
-            && stderr.contains("240 named sections")
+            && stderr.contains("239 named sections")
             && stderr.contains("[B4002]"),
         "{stderr}"
     );
+}
+
+/// The load commands of a 64-bit Mach-O file: `(cmd, bytes)`.
+fn mach_o_commands(file: &[u8]) -> Vec<(u32, &[u8])> {
+    let u32_at = |at: usize| u32::from_le_bytes(file[at..at + 4].try_into().unwrap());
+    let mut at = 32;
+    (0..u32_at(16))
+        .map(|_| {
+            let (cmd, size) = (u32_at(at), u32_at(at + 4) as usize);
+            at += size;
+            (cmd, &file[at - size..at])
+        })
+        .collect()
+}
+
+/// `-g` on macOS leaves the DWARF to the image's dSYM, as `ld` leaves it to
+/// `dsymutil`: an `MH_DSYM` file of the image's UUID at
+/// `<image>.dSYM/Contents/Resources/DWARF/<image>`, whose `__DWARF` segment
+/// holds a `.debug_aranges` covering the code, which a debugger takes a
+/// dSYM's to be complete. The image carries no `__DWARF`.
+#[test]
+fn a_mach_o_debug_build_writes_its_dwarf_to_a_dsym() {
+    const LC_SEGMENT_64: u32 = 0x19;
+    const LC_SYMTAB: u32 = 0x2;
+    const LC_UUID: u32 = 0x1b;
+    let dir = tempdir("macho-dsym");
+    let src = write_source(&dir, "prog.c", "int main(void) { return 0; }\n");
+    let exe = dir.join("prog");
+    run(
+        Command::new(badc())
+            .args(["-q", "-g", "--target=macos-aarch64", "-o"])
+            .arg(&exe)
+            .arg(&src),
+        "build with -g",
+    );
+    let image = std::fs::read(&exe).expect("read image");
+    let dsym = std::fs::read(debug_file(&exe)).expect("read dSYM");
+    let le32 = |b: &[u8], at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
+    let le64 = |b: &[u8], at: usize| u64::from_le_bytes(b[at..at + 8].try_into().unwrap());
+    let uuid = |file| -> Vec<u8> {
+        let lcs = mach_o_commands(file);
+        let (_, lc) = lcs.iter().find(|(c, _)| *c == LC_UUID).expect("LC_UUID");
+        lc[8..24].to_vec()
+    };
+    let segment = |file, name: &[u8]| {
+        let lcs = mach_o_commands(file);
+        lcs.into_iter()
+            .find(|(c, lc)| *c == LC_SEGMENT_64 && lc[8..24].starts_with(name))
+            .map(|(_, lc)| lc)
+    };
+    assert_eq!(le32(&dsym, 12), 0xa, "MH_DSYM");
+    assert_eq!(uuid(&image), uuid(&dsym));
+    assert!(segment(&image, b"__DWARF\0").is_none());
+    let plist = dir.join("prog.dSYM/Contents/Info.plist");
+    let plist = std::fs::read_to_string(plist).expect("Info.plist");
+    assert!(plist.contains("com.apple.xcode.dsym.prog"), "{plist}");
+
+    let dwarf = segment(&dsym, b"__DWARF\0").expect("__DWARF");
+    let aranges = (0..le32(dwarf, 64) as usize)
+        .map(|i| &dwarf[72 + 80 * i..72 + 80 * (i + 1)])
+        .find(|sect| sect.starts_with(b"__debug_aranges\0"))
+        .map(|sect| &dsym[le32(sect, 48) as usize..][..le64(sect, 40) as usize])
+        .expect("__debug_aranges");
+    let lcs = mach_o_commands(&image);
+    let (_, symtab) = lcs
+        .iter()
+        .find(|(c, _)| *c == LC_SYMTAB)
+        .expect("LC_SYMTAB");
+    let (symoff, nsyms, stroff) = (le32(symtab, 8), le32(symtab, 12), le32(symtab, 16));
+    let main = (0..nsyms as usize)
+        .map(|i| &image[symoff as usize + 16 * i..][..16])
+        .find(|n| image[(stroff + le32(n, 0)) as usize..].starts_with(b"_main\0"))
+        .map(|n| le64(n, 8))
+        .expect("_main");
+    let (mut at, mut covered) = (0, false);
+    while at < aranges.len() {
+        // A DWARF32 set: its 16-byte header, then the tuples.
+        let set = &aranges[at..at + 4 + le32(aranges, at) as usize];
+        assert_eq!(&set[4..6], &[2, 0], "version 2");
+        covered |= (set[16..].chunks(16))
+            .map(|t| (le64(t, 0), le64(t, 8)))
+            .take_while(|&t| t != (0, 0))
+            .any(|(start, len)| (start..start + len).contains(&main));
+        at += set.len();
+    }
+    assert!(covered, "_main at {main:#x} is outside .debug_aranges");
 }
 
 /// `ar x` writes a member to a file of the current directory named by the
@@ -4581,7 +4683,7 @@ fn debug_line_covers_each_function_entry_pc() {
     // still guards the underlying behavior.
     let dd = Command::new("dwarfdump")
         .arg("--debug-line")
-        .arg(&out)
+        .arg(debug_file(&out))
         .output();
     // posix_spawnp on glibc returns Ok with exit 127 when the
     // binary is missing, so a missing-tool image lands here with
@@ -4675,14 +4777,14 @@ fn debug_line_flags_prologue_end_per_function() {
         "compile",
     );
     let mut dd = Command::new("llvm-dwarfdump");
-    dd.arg("--debug-line").arg(&out);
+    dd.arg("--debug-line").arg(debug_file(&out));
     let out_text = match dd.output() {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
         _ => {
             let alt = Command::new("dwarfdump")
                 .arg("--debug-line")
                 .arg("--verbose")
-                .arg(&out)
+                .arg(debug_file(&out))
                 .output();
             match alt {
                 Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
@@ -4747,13 +4849,13 @@ fn multi_tu_link_preserves_per_unit_dwarf_cu() {
     // --dwarf=info` all walk `.debug_info` by the CU header's
     // `unit_length`; pick whichever is on PATH first.
     let mut dd = Command::new("dwarfdump");
-    dd.arg("--debug-info").arg(&out);
+    dd.arg("--debug-info").arg(debug_file(&out));
     let out_text = match dd.output() {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
         _ => {
             let alt = Command::new("llvm-dwarfdump")
                 .arg("--debug-info")
-                .arg(&out)
+                .arg(debug_file(&out))
                 .output();
             match alt {
                 Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
@@ -4890,13 +4992,13 @@ fn multi_tu_link_emits_struct_dies() {
         "link main.o helper.o",
     );
     let mut dd = Command::new("dwarfdump");
-    dd.arg("--debug-info").arg(&out);
+    dd.arg("--debug-info").arg(debug_file(&out));
     let out_text = match dd.output() {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
         _ => {
             let alt = Command::new("llvm-dwarfdump")
                 .arg("--debug-info")
-                .arg(&out)
+                .arg(debug_file(&out))
                 .output();
             match alt {
                 Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
@@ -4986,13 +5088,13 @@ fn multi_tu_link_emits_nested_struct_dies() {
         "link main.o helper.o",
     );
     let mut dd = Command::new("dwarfdump");
-    dd.arg("--debug-info").arg(&out);
+    dd.arg("--debug-info").arg(debug_file(&out));
     let out_text = match dd.output() {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
         _ => {
             let alt = Command::new("llvm-dwarfdump")
                 .arg("--debug-info")
-                .arg(&out)
+                .arg(debug_file(&out))
                 .output();
             match alt {
                 Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
@@ -5051,13 +5153,13 @@ fn amalg_compile_emits_enumeration_type_for_tagged_enum() {
         "compile",
     );
     let mut dd = Command::new("dwarfdump");
-    dd.arg("--debug-info").arg(&out);
+    dd.arg("--debug-info").arg(debug_file(&out));
     let out_text = match dd.output() {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
         _ => {
             let alt = Command::new("llvm-dwarfdump")
                 .arg("--debug-info")
-                .arg(&out)
+                .arg(debug_file(&out))
                 .output();
             match alt {
                 Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
@@ -5129,13 +5231,13 @@ fn multi_tu_link_emits_enumeration_type_for_tagged_enum() {
         "link main.o helper.o",
     );
     let mut dd = Command::new("dwarfdump");
-    dd.arg("--debug-info").arg(&out);
+    dd.arg("--debug-info").arg(debug_file(&out));
     let out_text = match dd.output() {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
         _ => {
             let alt = Command::new("llvm-dwarfdump")
                 .arg("--debug-info")
-                .arg(&out)
+                .arg(debug_file(&out))
                 .output();
             match alt {
                 Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
@@ -5205,13 +5307,13 @@ fn multi_tu_link_emits_decl_file_on_locals() {
         "link main.o helper.o",
     );
     let mut dd = Command::new("dwarfdump");
-    dd.arg("--debug-info").arg(&out);
+    dd.arg("--debug-info").arg(debug_file(&out));
     let out_text = match dd.output() {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
         _ => {
             let alt = Command::new("llvm-dwarfdump")
                 .arg("--debug-info")
-                .arg(&out)
+                .arg(debug_file(&out))
                 .output();
             match alt {
                 Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
@@ -5266,13 +5368,13 @@ fn multi_tu_link_emits_calling_convention_on_subprograms() {
         "link main.o helper.o",
     );
     let mut dd = Command::new("dwarfdump");
-    dd.arg("--debug-info").arg(&out);
+    dd.arg("--debug-info").arg(debug_file(&out));
     let out_text = match dd.output() {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
         _ => {
             let alt = Command::new("llvm-dwarfdump")
                 .arg("--debug-info")
-                .arg(&out)
+                .arg(debug_file(&out))
                 .output();
             match alt {
                 Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
@@ -5316,13 +5418,13 @@ fn amalg_compile_emits_array_type_for_struct_field_arrays() {
         "compile",
     );
     let mut dd = Command::new("dwarfdump");
-    dd.arg("--debug-info").arg(&out);
+    dd.arg("--debug-info").arg(debug_file(&out));
     let out_text = match dd.output() {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
         _ => {
             let alt = Command::new("llvm-dwarfdump")
                 .arg("--debug-info")
-                .arg(&out)
+                .arg(debug_file(&out))
                 .output();
             match alt {
                 Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
@@ -5389,13 +5491,13 @@ fn multi_tu_link_emits_array_type_for_struct_field_arrays() {
         "link main.o helper.o",
     );
     let mut dd = Command::new("dwarfdump");
-    dd.arg("--debug-info").arg(&out);
+    dd.arg("--debug-info").arg(debug_file(&out));
     let out_text = match dd.output() {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
         _ => {
             let alt = Command::new("llvm-dwarfdump")
                 .arg("--debug-info")
-                .arg(&out)
+                .arg(debug_file(&out))
                 .output();
             match alt {
                 Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
@@ -5438,13 +5540,13 @@ fn amalg_compile_emits_array_type_for_local_arrays() {
         "compile",
     );
     let mut dd = Command::new("dwarfdump");
-    dd.arg("--debug-info").arg(&out);
+    dd.arg("--debug-info").arg(debug_file(&out));
     let out_text = match dd.output() {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
         _ => {
             let alt = Command::new("llvm-dwarfdump")
                 .arg("--debug-info")
-                .arg(&out)
+                .arg(debug_file(&out))
                 .output();
             match alt {
                 Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
@@ -5508,13 +5610,13 @@ fn multi_tu_link_emits_array_type_for_local_arrays() {
         "link main.o helper.o",
     );
     let mut dd = Command::new("dwarfdump");
-    dd.arg("--debug-info").arg(&out);
+    dd.arg("--debug-info").arg(debug_file(&out));
     let out_text = match dd.output() {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
         _ => {
             let alt = Command::new("llvm-dwarfdump")
                 .arg("--debug-info")
-                .arg(&out)
+                .arg(debug_file(&out))
                 .output();
             match alt {
                 Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
@@ -5580,13 +5682,13 @@ fn multi_tu_link_emits_prototyped_flag_on_subprograms() {
         "link main.o helper.o",
     );
     let mut dd = Command::new("dwarfdump");
-    dd.arg("--debug-info").arg(&out);
+    dd.arg("--debug-info").arg(debug_file(&out));
     let out_text = match dd.output() {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
         _ => {
             let alt = Command::new("llvm-dwarfdump")
                 .arg("--debug-info")
-                .arg(&out)
+                .arg(debug_file(&out))
                 .output();
             match alt {
                 Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
@@ -5655,13 +5757,13 @@ fn multi_tu_link_emits_decl_line_on_locals() {
         "link main.o helper.o",
     );
     let mut dd = Command::new("dwarfdump");
-    dd.arg("--debug-info").arg(&out);
+    dd.arg("--debug-info").arg(debug_file(&out));
     let out_text = match dd.output() {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
         _ => {
             let alt = Command::new("llvm-dwarfdump")
                 .arg("--debug-info")
-                .arg(&out)
+                .arg(debug_file(&out))
                 .output();
             match alt {
                 Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
@@ -5717,13 +5819,13 @@ fn multi_tu_link_emits_external_flag_on_subprograms() {
         "link main.o helper.o",
     );
     let mut dd = Command::new("dwarfdump");
-    dd.arg("--debug-info").arg(&out);
+    dd.arg("--debug-info").arg(debug_file(&out));
     let out_text = match dd.output() {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
         _ => {
             let alt = Command::new("llvm-dwarfdump")
                 .arg("--debug-info")
-                .arg(&out)
+                .arg(debug_file(&out))
                 .output();
             match alt {
                 Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
@@ -5780,13 +5882,13 @@ fn multi_tu_link_emits_unspecified_parameters_for_variadic() {
         "link main.o helper.o",
     );
     let mut dd = Command::new("dwarfdump");
-    dd.arg("--debug-info").arg(&out);
+    dd.arg("--debug-info").arg(debug_file(&out));
     let out_text = match dd.output() {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
         _ => {
             let alt = Command::new("llvm-dwarfdump")
                 .arg("--debug-info")
-                .arg(&out)
+                .arg(debug_file(&out))
                 .output();
             match alt {
                 Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
@@ -5851,13 +5953,13 @@ fn multi_tu_link_populates_debug_frame() {
     // header. Skip when neither tool is available so the suite
     // still runs on bare Linux images.
     let mut dd = Command::new("dwarfdump");
-    dd.arg("--debug-frame").arg(&out);
+    dd.arg("--debug-frame").arg(debug_file(&out));
     let frame_text = match dd.output() {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
         _ => {
             let alt = Command::new("llvm-dwarfdump")
                 .arg("--debug-frame")
-                .arg(&out)
+                .arg(debug_file(&out))
                 .output();
             match alt {
                 Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
@@ -5960,13 +6062,14 @@ fn debug_info_is_off_by_default_and_enabled_by_g() {
             .current_dir(&dir),
         "build with -g",
     );
-    let dbg_bytes = std::fs::read(&dbg).expect("read dbg");
+    let dwarf = debug_file(&dbg);
+    let dbg_bytes = std::fs::read(&dwarf).expect("read dbg");
     assert!(
         dbg_bytes.windows(12).any(|w| w == b"debug_abbrev"),
-        "`-g` must carry DWARF (.debug_abbrev) into the executable",
+        "`-g` must carry DWARF (.debug_abbrev) into the executable or its dSYM",
     );
     assert!(
-        dbg_bytes.len() > plain_bytes.len(),
+        dbg_bytes.len() > plain_bytes.len() || dwarf != dbg,
         "the `-g` executable ({}) should be larger than the default ({})",
         dbg_bytes.len(),
         plain_bytes.len(),

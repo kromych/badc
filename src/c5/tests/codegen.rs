@@ -320,29 +320,41 @@ fn with_debug_info_false_strips_dwarf_for_every_target() {
         Target::WindowsX64,
         Target::WindowsAarch64,
     ] {
-        let on = crate::c5::object::emit_native_single_tu_for_test(
-            &program,
-            target,
-            NativeOptions::new().with_debug_info(true),
-        )
-        .unwrap_or_else(|e| panic!("emit_native(on, {target:?}): {e}"));
+        let emit = |debug_info| {
+            let options = NativeOptions::new().with_debug_info(debug_info);
+            crate::c5::object::single_tu_image_for_test(&program, target, options)
+                .map(|(image, _)| image)
+                .unwrap_or_else(|e| panic!("emit_native({debug_info}, {target:?}): {e}"))
+        };
+        let has_dwarf = |b: &[u8]| b.windows(needle.len()).any(|w| w == needle);
+        let (on, off) = (emit(true), emit(false));
+        // A Mach-O image's DWARF is its dSYM's.
+        let in_image = target != Target::MacOSAarch64;
+        let dwarf = match in_image {
+            true => &on.image,
+            false => on.dsym.as_ref().expect("a `-g` Mach-O image has a dSYM"),
+        };
+        assert_eq!(
+            has_dwarf(&on.image),
+            in_image,
+            "{target:?}: DWARF in the image"
+        );
         assert!(
-            on.windows(needle.len()).any(|w| w == needle),
+            has_dwarf(dwarf),
             "{target:?}: expected `debug_info` section name in the DWARF-on (`-g`) image"
         );
-        let off = crate::c5::object::emit_native_single_tu_for_test(
-            &program,
-            target,
-            NativeOptions::new().with_debug_info(false),
-        )
-        .unwrap_or_else(|e| panic!("emit_native(off, {target:?}): {e}"));
         assert!(
-            !off.windows(needle.len()).any(|w| w == needle),
+            off.dsym.is_none(),
+            "{target:?}: a no-debug image has no dSYM"
+        );
+        let (on, off) = (on.image, off.image);
+        assert!(
+            !has_dwarf(&off),
             "{target:?}: `debug_info` byte sequence leaked into the no-debug image \
              (DWARF section name should be gone)"
         );
         assert!(
-            off.len() < on.len(),
+            off.len() < on.len() || !in_image,
             "{target:?}: no-debug image ({} bytes) should be strictly smaller than \
              default ({} bytes)",
             off.len(),
@@ -957,8 +969,13 @@ fn single_tu_const_storage_splits_into_regions_in_every_target() {
             )
             .compile()
             .expect("compile");
-            crate::c5::object::single_tu_image_for_test(&program, target, NativeOptions::default())
-                .expect("emit")
+            let (image, regions) = crate::c5::object::single_tu_image_for_test(
+                &program,
+                target,
+                NativeOptions::default(),
+            )
+            .expect("emit");
+            (image.image, regions)
         };
         let region = |r: &crate::c5::object::SingleTuRegions, name: &str| -> &'static str {
             let off = r

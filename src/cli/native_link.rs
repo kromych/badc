@@ -1611,6 +1611,41 @@ fn write_import_library(
     );
 }
 
+/// Write `dsym` as the bundle `<out>.dSYM` beside `out`, with the property
+/// list `dsymutil` gives one, where debuggers look for it.
+fn write_dsym(out: &std::path::Path, dsym: &[u8], cli: &Cli) {
+    let name = out.file_name().unwrap_or_default();
+    let mut bundle = out.as_os_str().to_owned();
+    bundle.push(".dSYM");
+    let contents = std::path::PathBuf::from(bundle).join("Contents");
+    let dwarf = contents.join("Resources").join("DWARF");
+    let plist = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+         <!DOCTYPE plist PUBLIC \"-//Apple Computer//DTD PLIST 1.0//EN\" \
+         \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+         <plist version=\"1.0\">\n\t<dict>\n\
+         \t\t<key>CFBundleDevelopmentRegion</key>\n\t\t<string>English</string>\n\
+         \t\t<key>CFBundleIdentifier</key>\n\t\t<string>com.apple.xcode.dsym.{}</string>\n\
+         \t\t<key>CFBundleInfoDictionaryVersion</key>\n\t\t<string>6.0</string>\n\
+         \t\t<key>CFBundlePackageType</key>\n\t\t<string>dSYM</string>\n\
+         \t\t<key>CFBundleSignature</key>\n\t\t<string>????</string>\n\
+         \t\t<key>CFBundleShortVersionString</key>\n\t\t<string>1.0</string>\n\
+         \t\t<key>CFBundleVersion</key>\n\t\t<string>1</string>\n\
+         \t</dict>\n</plist>\n",
+        name.to_string_lossy()
+    );
+    let made = std::fs::create_dir_all(&dwarf)
+        .and_then(|()| std::fs::write(contents.join("Info.plist"), plist));
+    if let Err(e) = made {
+        eprint_diagnostic(format!(
+            "badc: error: failed to write {}: {e}",
+            contents.display()
+        ));
+        std::process::exit(1);
+    }
+    write_output(&dwarf.join(name), dsym, cli.target, cli.quiet, false);
+}
+
 /// Report link warnings at the levels the command line set; under
 /// `--fatal-warnings` or `-Werror` one fails the link.
 fn emit_link_warnings(cli: &Cli, warnings: impl IntoIterator<Item = (badc::diag::Code, String)>) {
@@ -1757,6 +1792,9 @@ fn emit_image(cli: &Cli, image: ImageInputs, stats: &mut LinkStats) {
     }
     if let (Some(path), Some(pdb)) = (&pdb_path, &linked.pdb) {
         write_output(path, pdb, cli.target, cli.quiet, false);
+    }
+    if let Some(dsym) = &linked.dsym {
+        write_dsym(out, dsym, cli);
     }
     post_write_native(out, cli.target, &cli.front.diag, cli.quiet);
     if cli.link.map_path.is_some() || cli.link.print_map {

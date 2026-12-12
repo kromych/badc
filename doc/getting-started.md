@@ -209,6 +209,10 @@ Process 52314 stopped
 (int) a = 123
 ```
 
+On macOS a `-g` link writes the DWARF to the image's dSYM bundle beside it
+(`hello` gets `hello.dSYM`), in the layout `dsymutil` gives one; lldb and the
+stack traces of Zig programs find it by the image's UUID.
+
 On the Windows targets the DWARF sections are in the PE image, and a `-g` link
 also writes the program database beside it (`hello.exe` gets `hello.pdb`),
 which the image's debug directory names by its absolute path. The PDB holds

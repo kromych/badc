@@ -409,6 +409,7 @@ pub(super) fn write_with_pdb(
     Ok(super::NativeImage {
         image,
         pdb,
+        dsym: None,
         placement,
     })
 }

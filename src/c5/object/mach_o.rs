@@ -1,7 +1,10 @@
 //! Mach-O 64-bit image writer for arm64: the header, the load-command
-//! stream, the `__TEXT` / `__DATA_CONST` / `__DATA` / `__DWARF`
-//! segments and the `__LINKEDIT` tables dyld binds from. The CLI shim
-//! signs the result; macOS refuses to exec an unsigned image.
+//! stream, the `__TEXT` / `__DATA_CONST` / `__DATA` segments and the
+//! `__LINKEDIT` tables dyld binds from. The CLI shim signs the result;
+//! macOS refuses to exec an unsigned image. The image's DWARF goes to its
+//! dSYM, as the platform's linker leaves it to `dsymutil`.
+
+mod dsym;
 
 use super::code_signature;
 use crate::c5::codegen::{EhFrameTarget, PointerSlot};
@@ -106,9 +109,10 @@ const SECT_INDEX_TEXT: u8 = 1;
 const SECT_INDEX_CONST: u8 = 2;
 /// `n_sect` is one byte and numbers an image's sections from 1
 /// (`<mach-o/nlist.h>`, `MAX_SECT`). The writer's own sections take up to
-/// 16 of the numbers: 11 of code and data, 5 of `__DWARF`.
+/// 17 of the numbers: 11 of code and data, and the 6 of `__DWARF` the
+/// dSYM numbers after them.
 const MAX_SECT: usize = 255;
-const MAX_NAMED_SECTIONS: usize = MAX_SECT - 16;
+const MAX_NAMED_SECTIONS: usize = MAX_SECT - 17;
 /// Family whose region held a named section's bytes, hence the segment it
 /// is declared in: `__TEXT` past `__const`, `__DATA_CONST` past its
 /// `__const`, `__DATA` past `__data` or past `__bss`.
@@ -777,32 +781,6 @@ fn segment_data(
     segment("__DATA", place, VM_PROT_READ | VM_PROT_WRITE, 0, &sections)
 }
 
-/// `__DWARF`: the five debug sections back to back.
-fn segment_dwarf(place: SegmentPlacement, sections: [(u32, u64); 5]) -> Vec<u8> {
-    const NAMES: [&str; 5] = [
-        "__debug_info",
-        "__debug_abbrev",
-        "__debug_line",
-        "__debug_str",
-        "__debug_frame",
-    ];
-    let mut addr = place.vmaddr;
-    let mut headers = Vec::with_capacity(5);
-    for (name, (offset, size)) in NAMES.iter().zip(sections) {
-        headers.push(section64(
-            name,
-            "__DWARF",
-            addr,
-            size,
-            offset,
-            0,
-            S_ATTR_DEBUG,
-        ));
-        addr += size;
-    }
-    segment("__DWARF", place, 0, 0, &headers)
-}
-
 /// Compute the cmdsize for a variable-length load command whose body is a
 /// fixed `head_size` followed by a NUL-terminated path padded to 8 bytes.
 fn variable_lc_cmdsize(head_size: usize, path: &str) -> u32 {
@@ -862,7 +840,6 @@ fn dylib_command(cmd: u32, path: &str) -> Vec<u8> {
     out
 }
 
-/// `LC_UUID` -- 16-byte module-identity blob.
 /// The identifier an image's code signature names: a library's install
 /// name, else the driver's default output name.
 fn signature_ident(build: &Build, is_dylib: bool) -> &str {
@@ -887,6 +864,7 @@ fn code_signature_command(off: u64, size: u64) -> Vec<u8> {
     lc
 }
 
+/// `LC_UUID` -- 16-byte module-identity blob.
 fn uuid_command(text: &[u8], data: &[u8], rodata: &crate::c5::codegen::RodataBuild) -> Vec<u8> {
     fn fnv1a128(bytes: &[u8]) -> [u8; 16] {
         let mut h0: u64 = 0xcbf2_9ce4_8422_2325;
@@ -1530,7 +1508,6 @@ struct Commands {
     text_seg_size: u64,
     data_const_seg_size: u64,
     data_seg_size: u64,
-    dwarf_seg_size: u64,
     sizeofcmds: u64,
     /// Free space after the load commands.
     header_pad: u64,
@@ -1693,7 +1670,7 @@ impl Layout {
     }
 }
 
-/// The `__LINKEDIT` contents and the `__DWARF` segment.
+/// The `__LINKEDIT` contents, and the DWARF the image's dSYM carries.
 #[derive(Default)]
 struct LinkEdit {
     bind_ops: Vec<u8>,
@@ -1706,16 +1683,6 @@ struct LinkEdit {
     symtab: Vec<u8>,
     export_trie: Vec<u8>,
     dwarf: dwarf::DwarfSections,
-    dwarf_fileoff: u64,
-    dwarf_info_offset: u64,
-    dwarf_abbrev_offset: u64,
-    dwarf_line_offset: u64,
-    dwarf_str_offset: u64,
-    dwarf_frame_offset: u64,
-    dwarf_filesize: u64,
-    dwarf_tail_pad: usize,
-    dwarf_vmaddr: u64,
-    dwarf_vmsize: u64,
     linkedit_fileoff: u64,
     rebase_off: u64,
     bind_off: u64,
@@ -1975,9 +1942,8 @@ fn slot_vmaddr(l: &Layout, slot: PointerSlot) -> u64 {
 }
 
 /// One Mach-O image's writer. [`write`](fn@write) runs the phases in order: the
-/// load-command sizes, the segment layout, the `__LINKEDIT` tables, the
-/// `__DWARF` and `__LINKEDIT` placement, the load commands, then the
-/// emission of each segment.
+/// load-command sizes, the segment layout, the `__LINKEDIT` tables and
+/// placement, the load commands, then the emission of each segment.
 struct MachOWriter<'a> {
     program: &'a Program,
     build: &'a Build,
@@ -2003,12 +1969,12 @@ pub(super) fn write(program: &Program, build: &Build) -> Result<super::NativeIma
     w.layout_segments()?;
     w.build_linkedit_streams()?;
     w.build_symbol_tables()?;
-    w.layout_dwarf_and_linkedit()?;
+    w.layout_linkedit()?;
     w.build_load_commands()?;
     w.emit_header_and_commands();
     w.emit_text_segment()?;
     w.emit_data_segments()?;
-    w.emit_dwarf_and_linkedit();
+    w.emit_linkedit();
     let l = &w.layout;
     let placement = super::StreamPlacement {
         format: "mach-o-arm64",
@@ -2018,8 +1984,12 @@ pub(super) fn write(program: &Program, build: &Build) -> Result<super::NativeIma
         bss: Some(l.bss_base_vmaddr),
         tls: w.tls_present.then(|| l.thread_storage_vmaddr()),
     };
+    let dwarf = core::mem::take(&mut w.linkedit.dwarf);
+    let dsym = !dwarf.debug_info.is_empty();
+    let image = w.finish()?;
     Ok(super::NativeImage {
-        image: w.finish()?,
+        dsym: dsym.then(|| dsym::dsym(&image, &dwarf)).flatten(),
+        image,
         pdb: None,
         placement,
     })
@@ -2198,11 +2168,6 @@ impl<'a> MachOWriter<'a> {
             + named_bss_count;
         c.data_seg_size =
             SEGMENT_COMMAND_64_SIZE as u64 + data_seg_section_count * SECTION_64_SIZE as u64;
-        c.dwarf_seg_size = if self.emit_dwarf {
-            (SEGMENT_COMMAND_64_SIZE + 5 * SECTION_64_SIZE) as u64
-        } else {
-            0
-        };
         // ld64 gives only an executable `__PAGEZERO` and a dynamic linker.
         self.layout.pagezero = !self.is_dylib;
         if !self.is_dylib {
@@ -2260,7 +2225,6 @@ impl<'a> MachOWriter<'a> {
             + c.data_const_seg_size
             + c.data_seg_size
             + SEGMENT_COMMAND_64_SIZE as u64
-            + c.dwarf_seg_size
             + DYLD_INFO_COMMAND_SIZE as u64
             + SYMTAB_COMMAND_SIZE as u64
             + DYSYMTAB_COMMAND_SIZE as u64
@@ -2670,36 +2634,24 @@ impl<'a> MachOWriter<'a> {
         Ok(())
     }
 
-    /// `__DWARF` sits between `__DATA` and `__LINKEDIT` in both LC order
-    /// and file order: `__LINKEDIT` has to remain the last file-resident
-    /// segment because `codesign` grows it over the signature blob.
-    fn layout_dwarf_and_linkedit(&mut self) -> Result<(), C5Error> {
+    /// `__LINKEDIT` follows `__DATA` and stays the last segment, which
+    /// `codesign` grows over the signature blob. The image's DWARF, at the
+    /// image's addresses, is kept for its dSYM.
+    fn layout_linkedit(&mut self) -> Result<(), C5Error> {
         let (program, build) = (self.program, self.build);
         let l = &self.layout;
-        let code_vmaddr_base = l.code_vmaddr_base();
         let le = &mut self.linkedit;
-        le.dwarf_fileoff = l.data_fileoff + l.data_filesize;
         if self.emit_dwarf {
-            let s = image::image_dwarf(
+            le.dwarf = image::image_dwarf(
                 program,
                 build,
                 super::Target::MacOSAarch64,
-                code_vmaddr_base,
+                l.code_vmaddr_base(),
                 None,
                 Some(&|off| l.data_off_to_vaddr(off)),
             )?;
-            le.dwarf_info_offset = le.dwarf_fileoff;
-            le.dwarf_abbrev_offset = le.dwarf_info_offset + s.debug_info.len() as u64;
-            le.dwarf_line_offset = le.dwarf_abbrev_offset + s.debug_abbrev.len() as u64;
-            le.dwarf_str_offset = le.dwarf_line_offset + s.debug_line.len() as u64;
-            le.dwarf_frame_offset = le.dwarf_str_offset + s.debug_str.len() as u64;
-            let sections_size =
-                le.dwarf_frame_offset + s.debug_frame.len() as u64 - le.dwarf_fileoff;
-            le.dwarf_filesize = round_up(sections_size, PAGE_SIZE);
-            le.dwarf_tail_pad = (le.dwarf_filesize - sections_size) as usize;
-            le.dwarf = s;
         }
-        le.linkedit_fileoff = le.dwarf_fileoff + le.dwarf_filesize;
+        le.linkedit_fileoff = l.data_fileoff + l.data_filesize;
         le.rebase_off = le.linkedit_fileoff;
         le.bind_off = le.rebase_off + le.rebase_ops.len() as u64;
         le.export_off = le.bind_off + le.bind_ops.len() as u64;
@@ -2715,13 +2667,7 @@ impl<'a> MachOWriter<'a> {
         let ident = signature_ident(self.build, self.is_dylib);
         le.signature_size = code_signature::size(le.signature_off, ident);
         le.linkedit_filesize = le.signature_off + le.signature_size - le.linkedit_fileoff;
-        le.dwarf_vmaddr = l.data_vmaddr() + l.data_vmsize;
-        le.dwarf_vmsize = if self.emit_dwarf {
-            round_up(le.dwarf_filesize, PAGE_SIZE)
-        } else {
-            0
-        };
-        le.linkedit_vmaddr = le.dwarf_vmaddr + le.dwarf_vmsize;
+        le.linkedit_vmaddr = l.data_vmaddr() + l.data_vmsize;
         le.linkedit_vmsize = round_up(le.linkedit_filesize.max(PAGE_SIZE), PAGE_SIZE);
         Ok(())
     }
@@ -2840,26 +2786,6 @@ impl<'a> MachOWriter<'a> {
         );
         debug_assert_eq!(data_segment.len() as u64, c.data_seg_size);
         lcs.push(data_segment);
-        if self.emit_dwarf {
-            let d = &le.dwarf;
-            let s = segment_dwarf(
-                place(
-                    le.dwarf_vmaddr,
-                    le.dwarf_vmsize,
-                    le.dwarf_fileoff,
-                    le.dwarf_filesize,
-                ),
-                [
-                    (le.dwarf_info_offset as u32, d.debug_info.len() as u64),
-                    (le.dwarf_abbrev_offset as u32, d.debug_abbrev.len() as u64),
-                    (le.dwarf_line_offset as u32, d.debug_line.len() as u64),
-                    (le.dwarf_str_offset as u32, d.debug_str.len() as u64),
-                    (le.dwarf_frame_offset as u32, d.debug_frame.len() as u64),
-                ],
-            );
-            debug_assert_eq!(s.len() as u64, c.dwarf_seg_size);
-            lcs.push(s);
-        }
         lcs.push(segment_no_sections(
             "__LINKEDIT",
             place(
@@ -3176,20 +3102,10 @@ impl<'a> MachOWriter<'a> {
         Ok(())
     }
 
-    /// The `__DWARF` contents in the order `segment_dwarf` pointed at, then
     /// `__LINKEDIT` in the order `LC_DYLD_INFO_ONLY` names.
-    fn emit_dwarf_and_linkedit(&mut self) {
+    fn emit_linkedit(&mut self) {
         let le = &self.linkedit;
         let out = &mut self.out;
-        if self.emit_dwarf {
-            debug_assert_eq!(out.len() as u64, le.dwarf_fileoff);
-            out.extend_from_slice(&le.dwarf.debug_info);
-            out.extend_from_slice(&le.dwarf.debug_abbrev);
-            out.extend_from_slice(&le.dwarf.debug_line);
-            out.extend_from_slice(&le.dwarf.debug_str);
-            out.extend_from_slice(&le.dwarf.debug_frame);
-            out.resize(out.len() + le.dwarf_tail_pad, 0);
-        }
         debug_assert_eq!(out.len() as u64, le.linkedit_fileoff);
         out.extend_from_slice(&le.rebase_ops);
         out.extend_from_slice(&le.bind_ops);
@@ -3598,9 +3514,9 @@ mod tests {
     }
 
     #[test]
-    fn ncmds_baseline_is_thirteen_plus_dylibs() {
+    fn ncmds_baseline_is_twelve_plus_dylibs() {
         let bytes = write(&tiny_program(), &tiny_build()).unwrap().image;
-        assert_eq!(read_u32(&bytes, 16), 14);
+        assert_eq!(read_u32(&bytes, 16), 13);
     }
 
     /// The last load command is `LC_CODE_SIGNATURE`, naming the end of the

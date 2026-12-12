@@ -21,8 +21,8 @@ use crate::{CompileOptions, Compiler, Target};
 /// Compile the inline source with the standard prelude and write
 /// an ad-hoc-signed Mach-O into a unique temp file. The path is
 /// returned so callers can hand it to lldb; the caller is
-/// responsible for cleanup (best-effort `remove_file` at the
-/// bottom of each test).
+/// responsible for cleanup (`remove_image` at the bottom of each
+/// test).
 fn build_signed_mach_o(src: &str, stem: &str) -> PathBuf {
     build_signed_mach_o_opt(src, stem, false)
 }
@@ -39,19 +39,49 @@ fn build_signed_mach_o_opt(src: &str, stem: &str, optimize: bool) -> PathBuf {
     if optimize {
         options = options.with_optimize();
     }
-    let bytes = crate::emit_native_with_options(&program, Target::MacOSAarch64, options)
-        .unwrap_or_else(|e| panic!("emit_native_with_options failed for {stem}: {e}"));
+    let emit = crate::emit_native_reporting(program, Target::MacOSAarch64, options, None)
+        .unwrap_or_else(|e| panic!("emit_native_reporting failed for {stem}: {e}"));
+    write_executable(stem, &emit.image, emit.dsym.as_deref())
+}
 
+/// Write `image` to a unique temp file, executable, and its dSYM where a
+/// debugger looks for it: `<image>.dSYM/Contents/Resources/DWARF/<image>`.
+fn write_executable(stem: &str, image: &[u8], dsym: Option<&[u8]>) -> PathBuf {
     let path = super::unique_temp_path("badc-dwarf", stem, ".bin");
     {
         let mut f = std::fs::File::create(&path).expect("create temp file");
-        f.write_all(&bytes).expect("write temp file");
+        f.write_all(image).expect("write temp file");
     }
     use std::os::unix::fs::PermissionsExt;
     let mut perms = std::fs::metadata(&path).unwrap().permissions();
     perms.set_mode(perms.mode() | 0o111);
     std::fs::set_permissions(&path, perms).unwrap();
+    if let Some(dsym) = dsym {
+        let file = debug_file(&path);
+        std::fs::create_dir_all(file.parent().unwrap()).expect("create dSYM");
+        std::fs::write(file, dsym).expect("write dSYM");
+    }
     path
+}
+
+fn dsym_bundle(path: &Path) -> PathBuf {
+    let mut bundle = path.as_os_str().to_owned();
+    bundle.push(".dSYM");
+    bundle.into()
+}
+
+/// The file holding the DWARF of the image at `path`.
+fn debug_file(path: &Path) -> PathBuf {
+    let name = path.file_name().expect("image file name");
+    dsym_bundle(path)
+        .join("Contents/Resources/DWARF")
+        .join(name)
+}
+
+/// Best-effort removal of an image `write_executable` wrote.
+fn remove_image(path: &Path) {
+    let _ = std::fs::remove_file(path);
+    let _ = std::fs::remove_dir_all(dsym_bundle(path));
 }
 
 /// Run `lldb --batch -o '<cmd>' ... <path>` and return its stdout.
@@ -88,7 +118,7 @@ fn lldb_batch(path: &Path, commands: &[&str]) -> Option<String> {
 fn dwarfdump_debug_info(path: &Path) -> Option<String> {
     let out = Command::new("dwarfdump")
         .arg("--debug-info")
-        .arg(path)
+        .arg(debug_file(path))
         .output()
         .ok()?;
     Some(String::from_utf8_lossy(&out.stdout).into_owned())
@@ -125,7 +155,7 @@ fn lldb_disasm(path: &Path, func: &str) -> Option<String> {
 fn dwarfdump_debug_line(path: &Path) -> Option<String> {
     let out = Command::new("dwarfdump")
         .arg("--debug-line")
-        .arg(path)
+        .arg(debug_file(path))
         .output()
         .ok()?;
     Some(String::from_utf8_lossy(&out.stdout).into_owned())
@@ -138,7 +168,7 @@ fn dwarfdump_debug_line(path: &Path) -> Option<String> {
 fn dwarfdump_debug_frame(path: &Path) -> Option<String> {
     let out = Command::new("dwarfdump")
         .arg("--debug-frame")
-        .arg(path)
+        .arg(debug_file(path))
         .output()
         .ok()?;
     Some(String::from_utf8_lossy(&out.stdout).into_owned())
@@ -173,7 +203,7 @@ fn lldb_resolves_distinct_base_types() {
         ],
     ) else {
         eprintln!("lldb not on PATH -- skipping base-type DWARF smoke test");
-        let _ = std::fs::remove_file(&path);
+        remove_image(&path);
         return;
     };
     // Each lookup should report a real type, not "0 matches found".
@@ -188,7 +218,7 @@ fn lldb_resolves_distinct_base_types() {
             "lldb output missing `{needle}`:\n{out}"
         );
     }
-    let _ = std::fs::remove_file(&path);
+    remove_image(&path);
 }
 
 #[test]
@@ -212,7 +242,7 @@ fn dwarfdump_emits_pointer_chains() {
     );
     let Some(out) = dwarfdump_debug_info(&path) else {
         eprintln!("dwarfdump not on PATH -- skipping pointer-chain DWARF smoke test");
-        let _ = std::fs::remove_file(&path);
+        remove_image(&path);
         return;
     };
     // Pre-1B output had every pointer-typed local routing through
@@ -233,7 +263,7 @@ fn dwarfdump_emits_pointer_chains() {
         out.contains("\"int **\""),
         "expected dwarfdump to render `int **` somewhere in:\n{out}"
     );
-    let _ = std::fs::remove_file(&path);
+    remove_image(&path);
 }
 
 #[test]
@@ -251,7 +281,7 @@ fn lldb_resolves_struct_with_member_offsets() {
     );
     let Some(out) = lldb_batch(&path, &["image lookup -t Point"]) else {
         eprintln!("lldb not on PATH -- skipping struct DWARF smoke test");
-        let _ = std::fs::remove_file(&path);
+        remove_image(&path);
         return;
     };
     assert!(
@@ -260,7 +290,7 @@ fn lldb_resolves_struct_with_member_offsets() {
     );
     assert!(out.contains("int x"), "expected `int x` member in:\n{out}");
     assert!(out.contains("int y"), "expected `int y` member in:\n{out}");
-    let _ = std::fs::remove_file(&path);
+    remove_image(&path);
 }
 
 #[test]
@@ -278,7 +308,7 @@ fn lldb_resolves_recursive_struct_pointer() {
     );
     let Some(out) = lldb_batch(&path, &["image lookup -t Node"]) else {
         eprintln!("lldb not on PATH -- skipping recursive struct DWARF smoke test");
-        let _ = std::fs::remove_file(&path);
+        remove_image(&path);
         return;
     };
     // The catalog's transitive expansion should pull `struct Node *`
@@ -293,7 +323,7 @@ fn lldb_resolves_recursive_struct_pointer() {
         out.contains("Node *prev"),
         "expected `Node *prev` in:\n{out}"
     );
-    let _ = std::fs::remove_file(&path);
+    remove_image(&path);
 }
 
 #[test]
@@ -314,7 +344,7 @@ fn lldb_resolves_union_with_overlapping_fields() {
     );
     let Some(out) = lldb_batch(&path, &["image lookup -t Variant"]) else {
         eprintln!("lldb not on PATH -- skipping union DWARF smoke test");
-        let _ = std::fs::remove_file(&path);
+        remove_image(&path);
         return;
     };
     // lldb renders a `DW_TAG_union_type` as `union Variant { ... }`
@@ -325,7 +355,7 @@ fn lldb_resolves_union_with_overlapping_fields() {
         out.contains("union Variant"),
         "expected `union Variant` rendering in:\n{out}"
     );
-    let _ = std::fs::remove_file(&path);
+    remove_image(&path);
 }
 
 #[test]
@@ -343,7 +373,7 @@ fn dwarfdump_emits_cfi_with_post_prologue_rules() {
     );
     let Some(out) = dwarfdump_debug_frame(&path) else {
         eprintln!("dwarfdump not on PATH -- skipping CFI smoke test");
-        let _ = std::fs::remove_file(&path);
+        remove_image(&path);
         return;
     };
     // CIE assertions: c5's prologue convention on aarch64 has
@@ -385,7 +415,7 @@ fn dwarfdump_emits_cfi_with_post_prologue_rules() {
         out.contains("W30=[CFA-8]"),
         "x30 saved at CFA-8 rule missing:\n{out}"
     );
-    let _ = std::fs::remove_file(&path);
+    remove_image(&path);
 }
 
 #[test]
@@ -407,7 +437,7 @@ fn lldb_resolves_bitfield_widths() {
     );
     let Some(out) = lldb_batch(&path, &["image lookup -t Bits"]) else {
         eprintln!("lldb not on PATH -- skipping bitfield DWARF smoke test");
-        let _ = std::fs::remove_file(&path);
+        remove_image(&path);
         return;
     };
     // lldb prints bitfield widths as `<name> : <bits>`.
@@ -426,7 +456,7 @@ fn lldb_resolves_bitfield_widths() {
             assert!(info.contains(needle), "expected `{needle}` in:\n{info}");
         }
     }
-    let _ = std::fs::remove_file(&path);
+    remove_image(&path);
 }
 
 /// Compile two inline TUs with distinct source labels to ET_REL,
@@ -472,27 +502,20 @@ fn build_signed_mach_o_two_units(
         .unwrap_or_else(|e| panic!("link_native_objects failed: {e}"));
     let plt = crate::emit_plt_for(&mut merged, target, false)
         .unwrap_or_else(|e| panic!("emit_plt_for failed: {e}"));
-    let bytes = crate::write_native_image_from_merged(
-        &merged,
+    let linked = crate::write_native_image_and_pdb(
+        &mut merged,
         &plt,
         "main",
         None,
         crate::OutputKind::Executable,
         target,
         None,
+        &crate::ImageOptions::default(),
+        None,
+        &[],
     )
-    .unwrap_or_else(|e| panic!("write_native_image_from_merged failed for {stem}: {e}"));
-
-    let path = super::unique_temp_path("badc-dwarf", stem, ".bin");
-    {
-        let mut f = std::fs::File::create(&path).expect("create temp file");
-        f.write_all(&bytes).expect("write temp file");
-    }
-    use std::os::unix::fs::PermissionsExt;
-    let mut perms = std::fs::metadata(&path).unwrap().permissions();
-    perms.set_mode(perms.mode() | 0o111);
-    std::fs::set_permissions(&path, perms).unwrap();
-    path
+    .unwrap_or_else(|e| panic!("write_native_image_and_pdb failed for {stem}: {e}"));
+    write_executable(stem, &linked.image, linked.dsym.as_deref())
 }
 
 #[test]
@@ -532,7 +555,7 @@ fn multi_tu_dwarf_line_table_carries_both_files() {
     );
     let Some(out) = dwarfdump_debug_line(&path) else {
         eprintln!("dwarfdump not on PATH -- skipping multi-TU DWARF line-table test");
-        let _ = std::fs::remove_file(&path);
+        remove_image(&path);
         return;
     };
     // Both TUs should appear as file-table entries. dwarfdump renders
@@ -554,7 +577,7 @@ fn multi_tu_dwarf_line_table_carries_both_files() {
         n_file_rows >= 2,
         "expected at least two file_names rows in line program, got {n_file_rows}:\n{out}"
     );
-    let _ = std::fs::remove_file(&path);
+    remove_image(&path);
 }
 
 #[test]
@@ -594,7 +617,7 @@ fn multi_tu_lldb_step_crosses_translation_unit_boundary() {
         &["breakpoint set --name helper", "run", "frame info", "quit"],
     ) else {
         eprintln!("lldb not on PATH -- skipping multi-TU lldb step test");
-        let _ = std::fs::remove_file(&path);
+        remove_image(&path);
         return;
     };
     // lldb's `frame info` prints something like
@@ -610,7 +633,7 @@ fn multi_tu_lldb_step_crosses_translation_unit_boundary() {
         out.contains("tu_helper.c"),
         "expected lldb to attribute helper's PC to `tu_helper.c`:\n{out}"
     );
-    let _ = std::fs::remove_file(&path);
+    remove_image(&path);
 }
 
 #[test]
@@ -645,10 +668,10 @@ fn lldb_backtrace_has_no_duplicate_caller_frame() {
         &["breakpoint set --name helper", "run", "bt", "quit"],
     ) else {
         eprintln!("lldb not on PATH -- skipping duplicate-frame backtrace test");
-        let _ = std::fs::remove_file(&path);
+        remove_image(&path);
         return;
     };
-    let _ = std::fs::remove_file(&path);
+    remove_image(&path);
     // Each `bt` frame prints `<image>`<symbol> at <file>`. `main` is
     // called once, so exactly one frame should resolve to it; the
     // duplicate-frame bug printed two `\`main at` rows at the same PC.
@@ -709,10 +732,10 @@ fn lldb_steps_out_of_a_return_ahead_of_the_frame() {
         ],
     ) else {
         eprintln!("lldb not on PATH -- skipping early-return backtrace test");
-        let _ = std::fs::remove_file(&path);
+        remove_image(&path);
         return;
     };
-    let _ = std::fs::remove_file(&path);
+    remove_image(&path);
     let frames = |bt: &str, name: &str| {
         bt.lines()
             .filter(|l| l.contains("frame #") && l.contains(&alloc::format!("`{name}")))
@@ -759,7 +782,7 @@ fn debug_line_has_per_statement_rows() {
     );
     let Some(out) = dwarfdump_debug_line(&path) else {
         eprintln!("dwarfdump not on PATH -- skipping per-statement row test");
-        let _ = std::fs::remove_file(&path);
+        remove_image(&path);
         return;
     };
     // The exact line numbers in the output depend on the prelude's
@@ -785,7 +808,7 @@ fn debug_line_has_per_statement_rows() {
         "expected at least 5 distinct line-program rows (one per statement), got {}:\n{out}",
         distinct.len(),
     );
-    let _ = std::fs::remove_file(&path);
+    remove_image(&path);
 }
 
 /// A local mem2reg promotes to a register under -O has its frame
@@ -824,7 +847,7 @@ fn promoted_local_has_empty_location() {
         "address-taken local `keep` should keep an fbreg location, got:\n{}",
         loc_of("keep"),
     );
-    let _ = std::fs::remove_file(&path);
+    remove_image(&path);
 }
 
 /// An over-aligned automatic's location is its storage in the over-aligned
@@ -861,7 +884,7 @@ fn over_aligned_local_is_located_in_its_region() {
         "`w` past a realignment should have an empty location, got:\n{}",
         loc_of("w"),
     );
-    let _ = std::fs::remove_file(&path);
+    remove_image(&path);
 }
 
 /// C99 6.2.1 block scope: a local declared inside a nested `{ ... }`
@@ -882,7 +905,7 @@ fn block_scoped_local_emitted() {
         out.contains("(\"inner\")"),
         "block-scoped local `inner` should have a DW_TAG_variable:\n{out}"
     );
-    let _ = std::fs::remove_file(&path);
+    remove_image(&path);
 }
 
 /// x19 is callee-saved (AAPCS64) and the emitter's third scratch. No
@@ -898,7 +921,7 @@ fn leaf_function_omits_x19_save() {
                int main(void){ return leaf(1, 2, 3) + uses(4) + with_ext(); }";
     let path = build_signed_mach_o(src, "leaf_callee_probe");
     let Some(leaf) = lldb_disasm(&path, "leaf") else {
-        let _ = std::fs::remove_file(&path);
+        remove_image(&path);
         return;
     };
     assert!(
@@ -917,5 +940,5 @@ fn leaf_function_omits_x19_save() {
         !with_ext.contains("x19"),
         "an external call writes no x19, so nothing saves it:\n{with_ext}"
     );
-    let _ = std::fs::remove_file(&path);
+    remove_image(&path);
 }

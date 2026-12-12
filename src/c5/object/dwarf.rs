@@ -63,6 +63,39 @@ pub(crate) struct DwarfSections {
     pub other: Vec<(String, Vec<u8>)>,
 }
 
+/// `.debug_aranges` (DWARF 5 6.1.2, version 2) of `units`, for 8-byte
+/// addresses; a unit with no range has no set.
+pub(crate) fn aranges(units: &[super::dwarf_read::UnitRanges]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for unit in units.iter().filter(|u| !u.ranges.is_empty()) {
+        let wide = unit.offset_size == 8;
+        let mut set = Vec::new();
+        set.extend_from_slice(&2u16.to_le_bytes());
+        match wide {
+            true => set.extend_from_slice(&(unit.offset as u64).to_le_bytes()),
+            false => set.extend_from_slice(&(unit.offset as u32).to_le_bytes()),
+        }
+        set.extend_from_slice(&[8, 0]);
+        // The tuples start at a multiple of twice the address size.
+        let length = if wide { 12 } else { 4 };
+        set.resize((length + set.len()).next_multiple_of(16) - length, 0);
+        for &(low, high) in &unit.ranges {
+            set.extend_from_slice(&low.to_le_bytes());
+            set.extend_from_slice(&(high - low).to_le_bytes());
+        }
+        set.extend_from_slice(&[0; 16]);
+        match wide {
+            true => {
+                out.extend_from_slice(&u32::MAX.to_le_bytes());
+                out.extend_from_slice(&(set.len() as u64).to_le_bytes());
+            }
+            false => out.extend_from_slice(&(set.len() as u32).to_le_bytes()),
+        }
+        out.extend_from_slice(&set);
+    }
+    out
+}
+
 /// The `.debug_frame` of an image's functions, its PLT pool and its
 /// `_start` stub. The rest of an image's DWARF is its units' relocatable
 /// emission at the image's addresses (`image::image_dwarf`).
@@ -998,6 +1031,34 @@ fn advance_line(buf: &mut Vec<u8>, delta: i64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A set's tuples start at a multiple of 16 from it, the set ends in a
+    /// zero tuple, a unit with no range has none, and a 64-bit unit's
+    /// starts with the DWARF64 escape.
+    #[test]
+    fn aranges_align_tuples_and_end_each_set_in_a_zero_tuple() {
+        use super::super::dwarf_read::UnitRanges;
+        let unit = |offset, offset_size, ranges| UnitRanges {
+            offset,
+            offset_size,
+            ranges,
+        };
+        let out = aranges(&[
+            unit(0, 4, alloc::vec![(0x1000, 0x1010)]),
+            unit(0x40, 4, Vec::new()),
+            unit(0x80, 8, alloc::vec![(0x2000, 0x2008)]),
+        ]);
+        let u64_at = |b: &[u8], at: usize| u64::from_le_bytes(b[at..at + 8].try_into().unwrap());
+        assert_eq!(&out[..12], &[44, 0, 0, 0, 2, 0, 0, 0, 0, 0, 8, 0]);
+        assert_eq!((u64_at(&out, 16), u64_at(&out, 24)), (0x1000, 0x10));
+        assert_eq!(&out[32..48], &[0; 16]);
+        let wide = &out[48..];
+        assert_eq!(wide.len(), 64);
+        assert_eq!(&wide[..4], &u32::MAX.to_le_bytes());
+        assert_eq!((u64_at(wide, 4), u64_at(wide, 14)), (52, 0x80));
+        assert_eq!((u64_at(wide, 32), u64_at(wide, 40)), (0x2000, 8));
+        assert_eq!(&wide[48..], &[0; 16]);
+    }
 
     #[test]
     fn uleb128_round_trips_small_and_large() {

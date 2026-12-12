@@ -17,7 +17,7 @@
 //! dumper `dwarfdump`, then `llvm-dwarfdump`. A missing tool skips the
 //! check that needs it.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 mod common;
@@ -635,10 +635,29 @@ fn each_parameter_home_is_written_once() {
     assert_eq!(checked, 10);
 }
 
+/// The file holding the DWARF of the image `exe`: on macOS its dSYM's, as
+/// `dsymutil` places it.
+fn debug_file(exe: &Path) -> PathBuf {
+    let mut bundle = exe.as_os_str().to_owned();
+    bundle.push(".dSYM");
+    let name = exe.file_name().expect("image file name");
+    let dwarf = Path::new(&bundle)
+        .join("Contents/Resources/DWARF")
+        .join(name);
+    if dwarf.exists() {
+        dwarf
+    } else {
+        exe.to_path_buf()
+    }
+}
+
 /// `--debug-frame` text of `path` from `dwarfdump` or `llvm-dwarfdump`.
 fn debug_frame(path: &Path) -> Option<String> {
     for tool in ["dwarfdump", "llvm-dwarfdump"] {
-        if let Ok(out) = Command::new(tool).arg("--debug-frame").arg(path).output()
+        if let Ok(out) = Command::new(tool)
+            .arg("--debug-frame")
+            .arg(debug_file(path))
+            .output()
             && out.status.success()
         {
             let text = String::from_utf8_lossy(&out.stdout).into_owned();

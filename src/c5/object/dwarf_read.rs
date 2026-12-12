@@ -97,6 +97,46 @@ pub(crate) fn read(s: &Sections, machine: Machine) -> DebugInfo {
     info
 }
 
+/// A unit's code, by its header's offset in `.debug_info`.
+pub(crate) struct UnitRanges {
+    pub offset: usize,
+    /// 4, or 8 for DWARF64.
+    pub offset_size: u8,
+    /// `[low, high)` address ranges.
+    pub ranges: Vec<(u64, u64)>,
+}
+
+/// The code of each unit: its unit DIE's range, or else its functions'.
+pub(crate) fn unit_ranges(s: &Sections) -> Vec<UnitRanges> {
+    let mut units = Vec::new();
+    let mut at = 0usize;
+    while at < s.info.len() {
+        let Some(header) = UnitHeader::parse(s.info, at) else {
+            break;
+        };
+        if let Some(dies) = parse_dies(s, &header) {
+            let ranges: Vec<(u64, u64)> = match dies.first().and_then(pc_range) {
+                Some(unit) => alloc::vec![unit],
+                None => (dies.iter())
+                    .filter(|d| d.tag == DW_TAG_SUBPROGRAM)
+                    .filter_map(pc_range)
+                    .collect(),
+            };
+            let ranges = ranges
+                .into_iter()
+                .filter(|(low, high)| high > low)
+                .collect();
+            units.push(UnitRanges {
+                offset: header.offset,
+                offset_size: header.offset_size,
+                ranges,
+            });
+        }
+        at = header.end;
+    }
+    units
+}
+
 const DW_TAG_ARRAY_TYPE: u16 = 0x01;
 const DW_TAG_ENUMERATION_TYPE: u16 = 0x04;
 const DW_TAG_FORMAL_PARAMETER: u16 = 0x05;

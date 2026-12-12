@@ -1597,6 +1597,7 @@ pub(super) fn write(
     Ok(super::NativeImage {
         image: w.out,
         pdb: None,
+        dsym: None,
         placement,
     })
 }

@@ -209,7 +209,9 @@ impl Sema {
                     .named_field(attrs.ty, &attrs.val, "callconv")
                     .zip(self.field_ty(attrs.ty, "callconv"))
                     .and_then(|(v, t)| self.tag_name(&TypedComptime::new(t, v)))
-                    .map_or(CallConvKind::Auto, |n| callconv_kind(&n));
+                    .map_or(CallConvKind::Auto, |n| {
+                        callconv_kind(self.config.target, &n)
+                    });
                 let is_varargs = self
                     .named_field(attrs.ty, &attrs.val, "varargs")
                     .and_then(|v| v.as_bool())
@@ -431,12 +433,14 @@ pub(crate) fn callconv_name(target: crate::Target, cc: CallConvKind) -> &'static
     }
 }
 
-/// The calling convention a `std.lang.CallingConvention` tag names.
-pub(crate) fn callconv_kind(name: &str) -> CallConvKind {
+/// The calling convention a `std.lang.CallingConvention` tag names: the C
+/// one by `c` or by the target's own name for it ([`callconv_name`]).
+pub(crate) fn callconv_kind(target: crate::Target, name: &str) -> CallConvKind {
     match name {
         "c" | "C" => CallConvKind::C,
         "inline" | "Inline" => CallConvKind::Inline,
         "naked" | "Naked" => CallConvKind::Naked,
+        _ if name == callconv_name(target, CallConvKind::C) => CallConvKind::C,
         _ => CallConvKind::Auto,
     }
 }

@@ -14107,3 +14107,36 @@ pub fn main() u8 {
         42,
     );
 }
+
+/// A `callconv` operand has the result type `std.builtin.CallingConvention`,
+/// so a decl literal call (`.withStackAlign`) resolves there, and the
+/// target's own name for the C convention (`@typeInfo`, `CallingConvention.c`)
+/// names the C convention.
+#[test]
+fn a_calling_convention_resolves_by_its_value() {
+    run_zig_both(
+        r#"
+const CC = @import("std").builtin.CallingConvention;
+fn f(x: u32) callconv(.withStackAlign(.c, 16)) u32 {
+    return x + 2;
+}
+fn cf(x: u32) callconv(.c) u32 {
+    return x + 1;
+}
+pub fn main() u8 {
+    const cc = comptime CC.withStackAlign(.c, 32);
+    const t: CC.Tag = cc;
+    const c_tag: CC.Tag = CC.c;
+    var r: u8 = @intCast(f(10));
+    if (t == c_tag and comptime !CC.eql(cc, CC.c)) r += 4;
+    const T = @Fn(&.{u32}, &.{.{}}, u32, .{ .@"callconv" = CC.c });
+    const U = @Fn(&.{u32}, &.{.{}}, u32, @typeInfo(@TypeOf(cf)).@"fn".attrs);
+    const p: *const T = &cf;
+    const q: *const U = &cf;
+    if (T == @TypeOf(cf) and U == T) r += 4;
+    return r + @as(u8, @intCast(p(9) + q(11)));
+}
+"#,
+        42,
+    );
+}

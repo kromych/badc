@@ -415,6 +415,17 @@ pub const builtin = struct {
             },
         };
         pub const CommonOptions = struct { incoming_stack_alignment: ?u64 = null };
+        pub const Tag = @typeInfo(CallingConvention).@"union".tag_type.?;
+
+        pub fn eql(a: CallingConvention, b: CallingConvention) bool {
+            return meta.eql(a, b);
+        }
+        pub fn withStackAlign(cc: CallingConvention, incoming_stack_alignment: u64) CallingConvention {
+            const tag: CallingConvention.Tag = cc;
+            var result = cc;
+            @field(result, @tagName(tag)).incoming_stack_alignment = incoming_stack_alignment;
+            return result;
+        }
     };
     pub const StackTrace = struct {
         index: usize,

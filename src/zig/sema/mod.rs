@@ -1942,11 +1942,16 @@ impl Sema {
         cc_expr: Option<ExprId>,
         linkage: LinkageKind,
     ) -> CallConvKind {
-        if let Some(e) = cc_expr
-            && let Some(cv) = self.eval_comptime_expr(file, cid, env, e, None)
-            && let Some(name) = self.tag_name(&cv)
-        {
-            return reify::callconv_kind(&name);
+        // The operand's result type is `std.builtin.CallingConvention`, so a
+        // decl literal such as `.withStackAlign(.c, 16)` resolves there.
+        // TODO(#2736): the convention's options are dropped.
+        if let Some(e) = cc_expr {
+            let cc_ty = self.std_builtin_type("CallingConvention");
+            if let Some(cv) = self.eval_comptime_expr(file, cid, env, e, cc_ty)
+                && let Some(name) = self.tag_name(&cv)
+            {
+                return reify::callconv_kind(self.config.target, &name);
+            }
         }
         if matches!(linkage, LinkageKind::Extern | LinkageKind::Export) {
             CallConvKind::C

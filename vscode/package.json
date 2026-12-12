@@ -1,0 +1,213 @@
+{
+  "name": "badc-vscode",
+  "displayName": "badc",
+  "description": "C, Modula-2, Hare, C3, Zig and Fortran with the badc compiler built to WebAssembly.",
+  "version": "0.5.3",
+  "publisher": "badc",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/kromych/badc"
+  },
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "keywords": [
+    "badc",
+    "c",
+    "modula-2",
+    "hare",
+    "c3",
+    "zig",
+    "fortran",
+    "assembly"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "badc-modula2",
+        "aliases": [
+          "Modula-2",
+          "modula2"
+        ],
+        "extensions": [
+          ".mod",
+          ".def",
+          ".m2",
+          ".mi"
+        ],
+        "configuration": "./languages/modula2.configuration.json"
+      },
+      {
+        "id": "badc-hare",
+        "aliases": [
+          "Hare",
+          "hare"
+        ],
+        "extensions": [
+          ".ha"
+        ],
+        "configuration": "./languages/hare.configuration.json"
+      },
+      {
+        "id": "badc-c3",
+        "aliases": [
+          "C3",
+          "c3"
+        ],
+        "extensions": [
+          ".c3",
+          ".c3i"
+        ],
+        "configuration": "./languages/c3.configuration.json"
+      },
+      {
+        "id": "badc-zig",
+        "aliases": [
+          "Zig",
+          "zig"
+        ],
+        "extensions": [
+          ".zig"
+        ],
+        "configuration": "./languages/zig.configuration.json"
+      },
+      {
+        "id": "badc-fortran",
+        "aliases": [
+          "Fortran",
+          "fortran"
+        ],
+        "extensions": [
+          ".f90",
+          ".f95",
+          ".f03",
+          ".f08",
+          ".F90",
+          ".F95",
+          ".F03",
+          ".F08"
+        ],
+        "configuration": "./languages/fortran.configuration.json"
+      },
+      {
+        "id": "badc-fortran-fixed",
+        "aliases": [
+          "Fortran (fixed form)",
+          "fortran-fixed"
+        ],
+        "extensions": [
+          ".f",
+          ".for",
+          ".f77",
+          ".ftn",
+          ".F",
+          ".FOR",
+          ".F77",
+          ".FTN"
+        ],
+        "configuration": "./languages/fortran-fixed.configuration.json"
+      },
+      {
+        "id": "badc-asm",
+        "aliases": [
+          "Assembly (badc)",
+          "asm"
+        ],
+        "extensions": [
+          ".s",
+          ".S",
+          ".sx",
+          ".asm"
+        ],
+        "configuration": "./languages/asm.configuration.json"
+      },
+      {
+        "id": "badc-ssa",
+        "aliases": [
+          "badc SSA",
+          "ssa"
+        ],
+        "extensions": [
+          ".ssa"
+        ],
+        "configuration": "./languages/ssa.configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "badc-modula2",
+        "scopeName": "source.badc-modula2",
+        "path": "./syntaxes/modula2.tmLanguage.json"
+      },
+      {
+        "language": "badc-hare",
+        "scopeName": "source.badc-hare",
+        "path": "./syntaxes/hare.tmLanguage.json"
+      },
+      {
+        "language": "badc-c3",
+        "scopeName": "source.badc-c3",
+        "path": "./syntaxes/c3.tmLanguage.json"
+      },
+      {
+        "language": "badc-zig",
+        "scopeName": "source.badc-zig",
+        "path": "./syntaxes/zig.tmLanguage.json"
+      },
+      {
+        "language": "badc-fortran",
+        "scopeName": "source.badc-fortran",
+        "path": "./syntaxes/fortran.tmLanguage.json"
+      },
+      {
+        "language": "badc-fortran-fixed",
+        "scopeName": "source.badc-fortran-fixed",
+        "path": "./syntaxes/fortran-fixed.tmLanguage.json"
+      },
+      {
+        "language": "badc-asm",
+        "scopeName": "source.badc-asm",
+        "path": "./syntaxes/badc-asm.tmLanguage.json"
+      },
+      {
+        "language": "badc-ssa",
+        "scopeName": "source.badc-ssa",
+        "path": "./syntaxes/badc-ssa.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "c",
+        "path": "./snippets/c.json"
+      },
+      {
+        "language": "badc-modula2",
+        "path": "./snippets/modula2.json"
+      },
+      {
+        "language": "badc-hare",
+        "path": "./snippets/hare.json"
+      },
+      {
+        "language": "badc-c3",
+        "path": "./snippets/c3.json"
+      },
+      {
+        "language": "badc-zig",
+        "path": "./snippets/zig.json"
+      },
+      {
+        "language": "badc-fortran",
+        "path": "./snippets/fortran.json"
+      },
+      {
+        "language": "badc-fortran-fixed",
+        "path": "./snippets/fortran.json"
+      }
+    ]
+  }
+}

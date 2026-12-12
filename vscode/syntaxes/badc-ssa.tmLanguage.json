@@ -1,0 +1,52 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "badc SSA IR",
+  "scopeName": "source.badc-ssa",
+  "patterns": [
+    {
+      "name": "comment.line.semicolon.badc-ssa",
+      "match": ";.*$"
+    },
+    {
+      "name": "keyword.control.badc-ssa",
+      "match": "\\b(?:fn|block|terminator)\\b"
+    },
+    {
+      "name": "constant.language.boolean.badc-ssa",
+      "match": "\\b(?:true|false)\\b"
+    },
+    {
+      "name": "storage.type.badc-ssa",
+      "match": "\\b(?:I8|I16|I32|I64|U8|U16|U32|U64|F32|F64|Ptr|Void|V128|V256|V512)\\b"
+    },
+    {
+      "name": "entity.name.function.opcode.badc-ssa",
+      "match": "\\b[A-Z][A-Za-z0-9_]*\\b"
+    },
+    {
+      "name": "variable.other.ssa-value.badc-ssa",
+      "match": "\\bv[0-9]+\\b"
+    },
+    {
+      "name": "entity.name.tag.block.badc-ssa",
+      "match": "\\bb[0-9]+\\b"
+    },
+    {
+      "match": "(->)\\s*([A-Za-z0-9_\\[\\], +\\-]+)$",
+      "captures": {
+        "1": { "name": "keyword.operator.arrow.badc-ssa" },
+        "2": { "name": "variable.language.register.badc-ssa" }
+      }
+    },
+    {
+      "name": "constant.numeric.badc-ssa",
+      "match": "-?(?:0[xX][0-9A-Fa-f]+|[0-9]+(?:\\.[0-9]+)?)"
+    },
+    {
+      "match": "\\b([a-z_][a-z0-9_]*)=",
+      "captures": {
+        "1": { "name": "variable.parameter.badc-ssa" }
+      }
+    }
+  ]
+}

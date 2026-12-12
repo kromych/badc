@@ -1,0 +1,114 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Assembly (badc)",
+  "scopeName": "source.badc-asm",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#strings" },
+    { "include": "#labels" },
+    { "include": "#directives" },
+    { "include": "#registers" },
+    { "include": "#immediates" },
+    { "include": "#numbers" },
+    { "include": "#mnemonics" },
+    { "include": "#allcaps" },
+    { "include": "#operators" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.line.double-slash.asm",
+          "match": "//.*$"
+        },
+        {
+          "name": "comment.line.semicolon.asm",
+          "match": ";.*$"
+        },
+        {
+          "name": "comment.line.number-sign.asm",
+          "match": "^\\s*#.*$"
+        },
+        {
+          "name": "comment.line.number-sign.asm",
+          "match": "#(?![+-]?[0-9]).*$"
+        },
+        {
+          "name": "comment.block.asm",
+          "begin": "/\\*",
+          "end": "\\*/"
+        }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.double.asm",
+          "begin": "\"",
+          "end": "\"|$",
+          "patterns": [
+            { "include": "#escape" }
+          ]
+        },
+        {
+          "name": "string.quoted.single.asm",
+          "begin": "'",
+          "end": "'|$",
+          "patterns": [
+            { "include": "#escape" }
+          ]
+        }
+      ]
+    },
+    "escape": {
+      "name": "constant.character.escape.asm",
+      "match": "\\\\(?:x[0-9A-Fa-f]+|[0-7]{1,3}|.)"
+    },
+    "labels": {
+      "patterns": [
+        {
+          "name": "entity.name.function.label.asm",
+          "match": "^\\s*(\\.[A-Za-z_][A-Za-z0-9_.]*|[A-Za-z_][A-Za-z0-9_.]*|[0-9]+):"
+        }
+      ]
+    },
+    "directives": {
+      "name": "meta.preprocessor.directive.asm",
+      "match": "(?:^|(?<=\\s))\\.[A-Za-z_][A-Za-z0-9_.]*"
+    },
+    "registers": {
+      "patterns": [
+        {
+          "name": "variable.language.register.x86.asm",
+          "match": "%[A-Za-z0-9_]+"
+        },
+        {
+          "name": "variable.language.register.aarch64.asm",
+          "match": "\\b(?:[xwvqdsbhXWVQDSBH](?:[12]?[0-9]|3[01])|sp|wsp|lr|fp|xzr|wzr|pc|SP|WSP|LR|FP|XZR|WZR|PC)(?:\\.(?:[1248]?[bhsdBHSD]|16[bB]|2[dD]))?\\b"
+        }
+      ]
+    },
+    "immediates": {
+      "name": "constant.numeric.immediate.asm",
+      "match": "[$#][+-]?(?:0[xX][0-9A-Fa-f]+|0[bB][01]+|[0-9]+)"
+    },
+    "numbers": {
+      "name": "constant.numeric.asm",
+      "match": "\\b(?:0[xX][0-9A-Fa-f]+|0[bB][01]+|[0-9]+)\\b"
+    },
+    "mnemonics": {
+      "match": "^\\s*(?:(?:[A-Za-z_\\.][A-Za-z0-9_.]*|[0-9]+):\\s*)?([A-Za-z][A-Za-z0-9_.]*)(?=\\s|$)",
+      "captures": {
+        "1": { "name": "keyword.mnemonic.asm" }
+      }
+    },
+    "allcaps": {
+      "name": "constant.other.caps.asm",
+      "match": "\\b(?=[A-Z0-9_]*[A-Z])[A-Z0-9_]{2,}\\b"
+    },
+    "operators": {
+      "name": "keyword.operator.asm",
+      "match": "[+\\-*/%&|^~!=<>@]"
+    }
+  }
+}

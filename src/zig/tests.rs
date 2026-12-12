@@ -6086,6 +6086,33 @@ pub fn main() u8 {
     );
 }
 
+/// The division builtins of comptime-known vectors work lane by lane, each
+/// lane by the scalar rule.
+#[test]
+fn a_comptime_division_builtin_of_vectors_works_lane_by_lane() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    const V = @Vector(4, i32);
+    const a = V{ -3, 5, 7, -8 };
+    const b: V = @splat(2);
+    const f = comptime @divFloor(a, b);
+    const t = comptime @divTrunc(a, b);
+    const m = comptime @mod(a, b);
+    const r = comptime @rem(a, b);
+    const c = comptime @divCeil(a, b);
+    const e = comptime @divExact(V{ 4, -6, 8, 0 }, b);
+    if (f[0] != -2 or f[3] != -4 or t[0] != -1 or m[0] != 1 or r[0] != -1) return 1;
+    if (c[0] != -1 or c[1] != 3 or e[1] != -3) return 2;
+    const fl = comptime @divFloor(@Vector(2, f32){ -3.0, 5.0 }, @as(@Vector(2, f32), @splat(2.0)));
+    if (fl[0] != -2.0 or fl[1] != 2.0) return 3;
+    return 0;
+}
+"#,
+        0,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

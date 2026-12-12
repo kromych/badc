@@ -1455,7 +1455,8 @@ impl Sema {
     }
 
     /// `@divExact`, `@divFloor`, `@divCeil`, `@divTrunc`, `@mod` or `@rem` of
-    /// comptime-known operands, in their peer type.
+    /// comptime-known operands, in their peer type; vectors lane by lane, a
+    /// scalar operand splatted.
     pub(crate) fn comptime_div_builtin(
         &mut self,
         file: FileId,
@@ -1470,6 +1471,22 @@ impl Sema {
             return Some(TypedComptime::new(pty, ComptimeVal::RuntimeValue));
         }
         let pty = self.peer_type(a.ty, b.ty);
+        if let TypeKind::Vector(vt) = self.types.get(pty).clone() {
+            let lanes = |s: &Self, v: &TypedComptime| match (&v.val, s.types.get(v.ty)) {
+                (ComptimeVal::Vector(es), TypeKind::Vector(t)) => {
+                    Some(es.iter().map(|e| TypedComptime::new(t.child, e.clone())))
+                        .map(Iterator::collect::<Vec<_>>)
+                }
+                (_, TypeKind::Vector(_)) => None,
+                _ => Some(vec![v.clone(); vt.len as usize]),
+            };
+            let (xs, ys) = (lanes(self, &a)?, lanes(self, &b)?);
+            let mut out = Vec::with_capacity(xs.len());
+            for (x, y) in xs.into_iter().zip(ys) {
+                out.push(self.comptime_div_builtin(file, span, name, x, y)?.val);
+            }
+            return Some(TypedComptime::new(pty, ComptimeVal::Vector(out)));
+        }
         if let (Some(x), Some(y)) = (
             int_value(&self.types, &a.val, a.ty),
             int_value(&self.types, &b.val, b.ty),

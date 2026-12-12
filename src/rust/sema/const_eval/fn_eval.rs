@@ -722,29 +722,67 @@ impl Sema {
                 }
                 Ok(())
             }
-            ExprKind::Index { base, index } => {
-                let (iv, _) = self.eval_const_expr(index, Some(TY_USIZE), mod_id, self_ty)?;
-                let Some(idx) = iv.as_i128().map(|n| n as usize) else {
-                    return Ok(());
-                };
-                if let ExprKind::Path { segs, .. } = &base.kind
+            ExprKind::Index { .. } | ExprKind::Field { .. } => {
+                enum PlaceStep<'a> {
+                    Index(usize),
+                    Field(&'a FieldName),
+                }
+                let mut steps: Vec<PlaceStep<'_>> = Vec::new();
+                let mut cur = lhs;
+                loop {
+                    match &cur.kind {
+                        ExprKind::Index { base, index } => {
+                            let (iv, _) =
+                                self.eval_const_expr(index, Some(TY_USIZE), mod_id, self_ty)?;
+                            let Some(idx) = iv.as_i128().map(|n| n as usize) else {
+                                return Ok(());
+                            };
+                            steps.push(PlaceStep::Index(idx));
+                            cur = base;
+                        }
+                        ExprKind::Field { base, field } => {
+                            steps.push(PlaceStep::Field(field));
+                            cur = base;
+                        }
+                        ExprKind::Unary {
+                            op: UnaryOp::Deref,
+                            expr: inner,
+                        } => {
+                            cur = inner;
+                        }
+                        _ => break,
+                    }
+                }
+                steps.reverse();
+                if let ExprKind::Path { segs, .. } = &cur.kind
                     && segs.len() == 1
                 {
-                    let found = self
-                        .const_env
-                        .iter()
-                        .enumerate()
-                        .rev()
-                        .find_map(|(fi, f)| f.get(&segs[0]).map(|v| (fi, v.clone())));
-                    if let Some((fi, (mut bv, mut bty))) = found {
+                    let mut loc = self.const_env.iter().enumerate().rev().find_map(|(fi, f)| {
+                        f.get(&segs[0])
+                            .map(|(v, t)| (fi, segs[0].clone(), v.clone(), *t))
+                    });
+                    // Follow LocalRef indirection (e.g. `&mut self` parameter).
+                    for _ in 0..4 {
+                        if let Some((_, _, ConstVal::LocalRef { frame, name, .. }, _)) = &loc
+                            && let Some((v, t)) =
+                                self.const_env.get(*frame).and_then(|f| f.get(name))
+                        {
+                            loc = Some((*frame, name.clone(), v.clone(), *t));
+                        } else {
+                            break;
+                        }
+                    }
+                    if let Some((fi, vname, mut bv, mut bty)) = loc {
                         // Re-type untyped `[0; N]` arrays (defaulted to `[i32; N]`) on the
                         // first indexed write with a differently sized integer (e.g. `u8`).
-                        if self.types.is_int(val_ty)
+                        if steps.len() == 1
+                            && matches!(steps[0], PlaceStep::Index(_))
+                            && self.types.is_int(val_ty)
                             && let TypeKind::Array { elem: old_el, len } =
                                 self.types.get(bty).clone()
                             && old_el == TY_I32
                             && val_ty != TY_I32
-                            && self.const_untyped_arrays.remove(&(fi, segs[0].clone()))
+                            && self.const_untyped_arrays.remove(&(fi, vname.clone()))
                             && let ConstVal::Aggregate { bytes: old_b, .. } = &bv
                         {
                             let new_esz = self.types.size_of(val_ty) as usize;
@@ -766,150 +804,74 @@ impl Sema {
                                 bytes: new_bytes,
                                 relocs: new_relocs,
                             };
-                            self.const_env[fi].insert(segs[0].clone(), (bv.clone(), bty));
+                            self.const_env[fi].insert(vname.clone(), (bv.clone(), bty));
                         }
-                        let inner_ty = match self.types.get(bty).clone() {
-                            TypeKind::Ref { inner, .. } | TypeKind::Ptr { inner, .. } => inner,
-                            _ => bty,
-                        };
-                        let elem_ty = match self.types.get(inner_ty) {
-                            TypeKind::Array { elem, .. } | TypeKind::Slice(elem) => Some(*elem),
-                            _ => None,
-                        };
-                        if let Some(et) = elem_ty {
-                            let esz = self.types.size_of(et) as usize;
-                            let off = idx * esz;
-                            let val_mat = self.materialize_const_val(val, et);
-                            if let ConstVal::LocalRef { frame, name, .. } = bv {
-                                if let Some(f) = self.const_env.get_mut(frame)
-                                    && let Some((ConstVal::Aggregate { bytes, relocs }, _)) =
-                                        f.get_mut(&name)
-                                    && off + esz <= bytes.len()
-                                {
-                                    val_mat.encode(
-                                        &self.types,
-                                        et,
-                                        off,
-                                        &mut bytes[off..off + esz],
-                                        relocs,
-                                    );
-                                }
-                                return Ok(());
-                            }
-                            if let ConstVal::Aggregate {
-                                ref mut bytes,
-                                ref mut relocs,
-                            } = bv
-                            {
-                                if matches!(
-                                    self.types.get(bty),
-                                    TypeKind::Ref { .. } | TypeKind::Ptr { .. }
-                                ) {
-                                    if let Some(HirReloc::Bytes {
-                                        bytes: rb,
-                                        sub_relocs,
-                                        ..
-                                    }) = relocs.first_mut()
-                                        && off + esz <= rb.len()
-                                    {
-                                        val_mat.encode(
-                                            &self.types,
-                                            et,
-                                            off,
-                                            &mut rb[off..off + esz],
-                                            sub_relocs,
-                                        );
-                                    }
-                                } else if off + esz <= bytes.len() {
-                                    val_mat.encode(
-                                        &self.types,
-                                        et,
-                                        off,
-                                        &mut bytes[off..off + esz],
-                                        relocs,
-                                    );
-                                }
-                            }
-                            if let Some(f) = self.const_env.get_mut(fi) {
-                                f.insert(segs[0].clone(), (bv, bty));
-                            }
-                        }
-                    }
-                }
-                Ok(())
-            }
-            ExprKind::Field { .. } => {
-                let mut fields: Vec<&FieldName> = Vec::new();
-                let mut cur = lhs;
-                while let ExprKind::Field { base, field } = &cur.kind {
-                    fields.push(field);
-                    cur = base;
-                }
-                fields.reverse();
-                let root_expr = match &cur.kind {
-                    ExprKind::Unary {
-                        op: UnaryOp::Deref,
-                        expr: inner,
-                    } => inner.as_ref(),
-                    _ => cur,
-                };
-                if let ExprKind::Path { segs, .. } = &root_expr.kind
-                    && segs.len() == 1
-                {
-                    let mut loc = self.const_env.iter().enumerate().rev().find_map(|(fi, f)| {
-                        f.get(&segs[0])
-                            .map(|(v, t)| (fi, segs[0].clone(), v.clone(), *t))
-                    });
-                    // Follow LocalRef indirection (e.g. `&mut self` parameter).
-                    for _ in 0..4 {
-                        if let Some((_, _, ConstVal::LocalRef { frame, name, .. }, _)) = &loc
-                            && let Some((v, t)) =
-                                self.const_env.get(*frame).and_then(|f| f.get(name))
-                        {
-                            loc = Some((*frame, name.clone(), v.clone(), *t));
-                        } else {
-                            break;
-                        }
-                    }
-                    if let Some((fi, vname, mut bv, bty)) = loc {
+                        let is_ref_root = matches!(
+                            self.types.get(bty),
+                            TypeKind::Ref { .. } | TypeKind::Ptr { .. }
+                        );
                         let mut cur_ty = match self.types.get(bty) {
                             TypeKind::Ref { inner, .. } | TypeKind::Ptr { inner, .. } => *inner,
                             _ => bty,
                         };
                         let mut total_off = 0usize;
                         let mut ok = true;
-                        for fld in fields {
-                            match self.types.get(cur_ty).clone() {
-                                TypeKind::Struct(st) => {
-                                    let found = match fld {
-                                        FieldName::Named(n) => {
-                                            st.fields.iter().find(|f| f.name == *n)
+                        for step in steps {
+                            match step {
+                                PlaceStep::Index(idx) => {
+                                    let inner = self.types.deref_inner(cur_ty).unwrap_or(cur_ty);
+                                    let elem_ty = match self.types.get(inner) {
+                                        TypeKind::Array { elem, .. } | TypeKind::Slice(elem) => {
+                                            Some(*elem)
                                         }
-                                        FieldName::Index(i) => st.fields.get(*i as usize),
+                                        _ => None,
                                     };
-                                    if let Some(finfo) = found {
-                                        total_off += finfo.offset as usize;
-                                        cur_ty = finfo.ty;
-                                    } else {
-                                        ok = false;
-                                        break;
-                                    }
-                                }
-                                TypeKind::Tuple(tt) => {
-                                    if let FieldName::Index(i) = fld
-                                        && let (Some(&et), Some(&off)) =
-                                            (tt.elems.get(*i as usize), tt.offsets.get(*i as usize))
-                                    {
-                                        total_off += off as usize;
+                                    if let Some(et) = elem_ty {
+                                        let esz = self.types.size_of(et) as usize;
+                                        total_off += idx * esz;
                                         cur_ty = et;
                                     } else {
                                         ok = false;
                                         break;
                                     }
                                 }
-                                _ => {
-                                    ok = false;
-                                    break;
+                                PlaceStep::Field(fld) => {
+                                    let st_ty = self.types.deref_inner(cur_ty).unwrap_or(cur_ty);
+                                    match self.types.get(st_ty).clone() {
+                                        TypeKind::Struct(st) => {
+                                            let found = match fld {
+                                                FieldName::Named(n) => {
+                                                    st.fields.iter().find(|f| f.name == *n)
+                                                }
+                                                FieldName::Index(i) => st.fields.get(*i as usize),
+                                            };
+                                            if let Some(finfo) = found {
+                                                total_off += finfo.offset as usize;
+                                                cur_ty = finfo.ty;
+                                            } else {
+                                                ok = false;
+                                                break;
+                                            }
+                                        }
+                                        TypeKind::Tuple(tt) => {
+                                            if let FieldName::Index(i) = fld
+                                                && let (Some(&et), Some(&off)) = (
+                                                    tt.elems.get(*i as usize),
+                                                    tt.offsets.get(*i as usize),
+                                                )
+                                            {
+                                                total_off += off as usize;
+                                                cur_ty = et;
+                                            } else {
+                                                ok = false;
+                                                break;
+                                            }
+                                        }
+                                        _ => {
+                                            ok = false;
+                                            break;
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -920,28 +882,37 @@ impl Sema {
                                 ref mut bytes,
                                 ref mut relocs,
                             } = bv
-                                && total_off + fsz <= bytes.len()
                             {
-                                relocs.retain(|r| {
-                                    let roff = match r {
-                                        HirReloc::Global { offset, .. }
-                                        | HirReloc::Bytes { offset, .. }
-                                        | HirReloc::Fn { offset, .. }
-                                        | HirReloc::ExternFn { offset, .. }
-                                        | HirReloc::Vtable { offset, .. } => *offset,
-                                    };
-                                    !(roff >= total_off && roff < total_off + fsz)
-                                });
-                                bytes[total_off..total_off + fsz].fill(0);
-                                val_mat.encode(
-                                    &self.types,
-                                    cur_ty,
-                                    total_off,
-                                    &mut bytes[total_off..total_off + fsz],
-                                    relocs,
-                                );
-                                if let Some(f) = self.const_env.get_mut(fi) {
-                                    f.insert(vname, (bv, bty));
+                                let (target_bytes, target_relocs) = if is_ref_root {
+                                    if let Some(HirReloc::Bytes {
+                                        bytes: rb,
+                                        sub_relocs,
+                                        ..
+                                    }) = relocs.first_mut()
+                                    {
+                                        (rb, sub_relocs)
+                                    } else {
+                                        return Ok(());
+                                    }
+                                } else {
+                                    (bytes, relocs)
+                                };
+                                if total_off + fsz <= target_bytes.len() {
+                                    target_relocs.retain(|r| {
+                                        let ro = super::hir_reloc_offset(r);
+                                        ro < total_off || ro >= total_off + fsz
+                                    });
+                                    target_bytes[total_off..total_off + fsz].fill(0);
+                                    val_mat.encode(
+                                        &self.types,
+                                        cur_ty,
+                                        total_off,
+                                        &mut target_bytes[total_off..total_off + fsz],
+                                        target_relocs,
+                                    );
+                                    if let Some(f) = self.const_env.get_mut(fi) {
+                                        f.insert(vname, (bv, bty));
+                                    }
                                 }
                             }
                         }

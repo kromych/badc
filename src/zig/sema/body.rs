@@ -116,6 +116,9 @@ pub struct FnAnalyzer<'a> {
     /// labeled block under `&`, each checked as `&value`, as Zig's `ref`
     /// result location reaches them.
     ref_results: BTreeSet<ExprId>,
+    /// The constant slot of each container-level constant at the root of a
+    /// place under `&`, which lowers to that slot's global.
+    decl_places: BTreeMap<ExprId, u32>,
     /// The span and value of the last comptime field read, which an
     /// assignment to it stores to at comptime.
     comptime_field_read: Option<(Span, TypedComptime)>,
@@ -155,6 +158,7 @@ pub fn analyze_body_expr(
         locals: Vec::new(),
         scopes: vec![Scope::new()],
         ref_results: BTreeSet::new(),
+        decl_places: BTreeMap::new(),
         comptime_field_read: None,
         aligned_const_slots: BTreeMap::new(),
         block_by_ref: false,
@@ -777,6 +781,64 @@ impl<'a> FnAnalyzer<'a> {
     }
 
     /// Whether the lvalue `lhs` names a `comptime var` or a part of one.
+    /// The container-level constant of a runtime type at the root of the
+    /// place `e`, through fields, elements and payloads: its expression and
+    /// its constant slot.
+    fn const_decl_place_root(&mut self, mut e: ExprId) -> Option<(ExprId, u32)> {
+        loop {
+            match self.sema.files[self.file.0 as usize]
+                .ast
+                .expr(e)
+                .kind
+                .clone()
+            {
+                ExprKind::Ident(n) => {
+                    if self.lookup_local(&n).is_some() {
+                        return None;
+                    }
+                    let owner = self.sema.declaring_container(self.cid, &n)?;
+                    return self.decl_slot(owner, &n).map(|s| (e, s));
+                }
+                ExprKind::Field { base, name } => {
+                    let ns = matches!(
+                        self.sema.files[self.file.0 as usize].ast.expr(base).kind,
+                        ExprKind::Ident(_) | ExprKind::Field { .. }
+                    )
+                    .then(|| self.try_eval_comptime(base, None))
+                    .flatten()
+                    .filter(|cv| cv.ty == TypeId::TYPE)
+                    .and_then(|cv| cv.val.as_type())
+                    .and_then(|t| self.sema.types.container_id_of(t));
+                    if let Some(owner) = ns {
+                        self.sema.ensure_container_fields(owner);
+                        return self.decl_slot(owner, &name).map(|s| (e, s));
+                    }
+                    e = base;
+                }
+                ExprKind::Index { base, .. } | ExprKind::UnwrapOptional(base) => e = base,
+                _ => return None,
+            }
+        }
+    }
+
+    fn decl_slot(&mut self, owner: ContainerId, name: &str) -> Option<u32> {
+        match self.sema.resolve_container_decl(owner, name)? {
+            DeclBinding::Comptime(v) => self.sema.decl_const_slot(owner, name, &v),
+            _ => None,
+        }
+    }
+
+    /// The global of the container-level constant held in `slot`, as a place.
+    fn decl_place_hir(&mut self, slot: u32, span: Span) -> HirExpr {
+        let gid = self.sema.const_slot_global(slot, self.file, span);
+        let ty = self.sema.hir_globals[gid.0 as usize].ty;
+        HirExpr {
+            kind: HirExprKind::Global(gid),
+            ty,
+            span,
+        }
+    }
+
     fn stores_into_comptime_var(&self, mut lhs: ExprId) -> bool {
         loop {
             match &self.sema.files[self.file.0 as usize].ast.expr(lhs).kind {
@@ -2112,6 +2174,10 @@ impl<'a> FnAnalyzer<'a> {
             self.ref_results.insert(expr_id);
             return h;
         }
+        if let Some(slot) = self.decl_places.remove(&expr_id) {
+            let span = self.sema.files[self.file.0 as usize].ast.expr(expr_id).span;
+            return self.decl_place_hir(slot, span);
+        }
         if let Some(tys) = self.destructure_results.remove(&expr_id) {
             let h = self.check_destructured(expr_id, &tys);
             self.destructure_results.insert(expr_id, tys);
@@ -2749,16 +2815,33 @@ impl<'a> FnAnalyzer<'a> {
                     return self.comptime_to_hir(cv, None, span);
                 }
             }
-            let inner = match self.sema.files[self.file.0 as usize]
-                .ast
-                .expr(operand)
-                .clone()
-            {
-                Expr {
-                    kind: ExprKind::Field { base, name },
-                    span: fspan,
-                } => self.check_field_as(base, &name, inner_target, fspan, true),
-                _ => self.check_expr(operand, inner_target),
+            // A container-level constant is one object, as Zig's `decl_ref`:
+            // its places are in the global its comptime address lowers to.
+            let decl_root = self.const_decl_place_root(operand);
+            let inner = match (
+                decl_root,
+                self.sema.files[self.file.0 as usize]
+                    .ast
+                    .expr(operand)
+                    .clone(),
+            ) {
+                (Some((root, slot)), _) if root == operand => self.decl_place_hir(slot, span),
+                (root, expr) => {
+                    if let Some((root, slot)) = root {
+                        self.decl_places.insert(root, slot);
+                    }
+                    let inner = match expr {
+                        Expr {
+                            kind: ExprKind::Field { base, name },
+                            span: fspan,
+                        } => self.check_field_as(base, &name, inner_target, fspan, true),
+                        _ => self.check_expr(operand, inner_target),
+                    };
+                    if let Some((root, _)) = root {
+                        self.decl_places.remove(&root);
+                    }
+                    inner
+                }
             };
             // A branch that does not complete yields no place.
             if inner.ty == TypeId::NORETURN {

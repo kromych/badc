@@ -12511,3 +12511,39 @@ pub fn main() u8 {
         "{errs:?}"
     );
 }
+
+#[test]
+fn a_container_constant_is_one_object_its_places_point_into() {
+    run_zig_both(
+        r#"
+const M = struct { name: []const u8, x: u32 };
+const cpu = struct {
+    pub const a = M{ .name = "a", .x = 1 };
+    pub const b = M{ .name = "b", .x = 2 };
+};
+const twin1 = M{ .name = "t", .x = 9 };
+const twin2 = M{ .name = "t", .x = 9 };
+const all = [_]*const M{ &cpu.a, &cpu.b };
+const tbl = [_]u32{ 10, 20, 30 };
+noinline fn addr(p: *const anyopaque) usize {
+    return @intFromPtr(p);
+}
+noinline fn find(n: u32) *const M {
+    for (all) |m| if (m.x == n) return m;
+    unreachable;
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    if (find(1) == &cpu.a and find(2) == &cpu.b) r |= 1;
+    var i: usize = 1;
+    _ = &i;
+    if (addr(&tbl[i]) == addr(&tbl[1]) and addr(&tbl[1]) == addr(&tbl) + 4) r |= 2;
+    if (addr(&cpu.a.x) == addr(&cpu.a) + @offsetOf(M, "x")) r |= 4;
+    if (addr(&twin1) != addr(&twin2)) r |= 8;
+    if (tbl[i] == 20 and (&tbl[i]).* == 20) r |= 16;
+    return r;
+}
+"#,
+        31,
+    );
+}

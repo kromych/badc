@@ -3332,6 +3332,8 @@ impl Sema {
         let (bytes, relocs) = self.serialize_value(ty, &val, file, span);
         let gid = GlobalId(self.hir_globals.len() as u32);
         let name = format!("__zig_const_{}", gid.0);
+        // A declaration is its own object; any other constant may share one.
+        let is_anon = !self.decl_const_slots.values().any(|&s| s == slot);
         self.hir_globals.push(HirGlobal {
             id: gid,
             link_name: name.clone(),
@@ -3342,7 +3344,7 @@ impl Sema {
             is_extern: false,
             is_exported: false,
             is_weak: false,
-            is_anon: true,
+            is_anon,
             align: self.heap.slot_align(slot),
             init: HirGlobalInit::Bytes { bytes, relocs },
             file,

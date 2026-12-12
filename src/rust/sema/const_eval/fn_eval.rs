@@ -8,8 +8,8 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use super::{
-    ConstControl, ConstVal, MAX_CONST_DEPTH, MAX_CONST_STEPS, const_vals_equal, decode_const_val,
-    eval_int_binop, mask_int, read_const_enum_disc,
+    ConstControl, ConstVal, MAX_CONST_DEPTH, MAX_CONST_STEPS, coerce_const_val, const_vals_equal,
+    decode_const_val, eval_int_binop, mask_int, read_const_enum_disc,
 };
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
@@ -99,8 +99,25 @@ impl Sema {
                         }
                         other => other,
                     };
-                    if let PatKind::Ident { name, .. } = &pat.kind {
+                    if let PatKind::Ident {
+                        name, subpat: None, ..
+                    } = &pat.kind
+                    {
                         frame.insert(name.clone(), (final_val, final_ty));
+                    } else {
+                        let mut bindings = Vec::new();
+                        if self.match_const_pat(
+                            pat,
+                            &final_val,
+                            final_ty,
+                            fn_mod,
+                            fn_self,
+                            &mut bindings,
+                        )? {
+                            for (bn, bv, bt) in bindings {
+                                frame.insert(bn, (bv, bt));
+                            }
+                        }
                     }
                 }
             }
@@ -490,6 +507,89 @@ impl Sema {
         let Some(pointee) = self.types.deref_inner(ref_ty) else {
             return cv.clone();
         };
+        if let TypeKind::Slice(elem) = self.types.get(pointee).clone() {
+            let elem_sz = self.types.size_of(elem) as usize;
+            if let ConstVal::Bytes(b) = cv {
+                return ConstVal::Aggregate {
+                    bytes: b.clone(),
+                    relocs: Vec::new(),
+                };
+            }
+            if let ConstVal::Str(s) = cv {
+                return ConstVal::Aggregate {
+                    bytes: s.as_bytes().to_vec(),
+                    relocs: Vec::new(),
+                };
+            }
+            if let ConstVal::Aggregate {
+                bytes: fat, relocs, ..
+            } = cv
+                && fat.len() >= 16
+            {
+                let len = u64::from_le_bytes(fat[8..16].try_into().unwrap()) as usize;
+                let byte_len = len.saturating_mul(elem_sz);
+                match relocs.first() {
+                    Some(HirReloc::Bytes {
+                        bytes,
+                        addend,
+                        sub_relocs,
+                        ..
+                    }) => {
+                        let off = (*addend).max(0) as usize;
+                        let end = off.saturating_add(byte_len).min(bytes.len());
+                        let sl_bytes = if off <= end {
+                            bytes[off..end].to_vec()
+                        } else {
+                            Vec::new()
+                        };
+                        let mut sl_relocs = Vec::new();
+                        for r in sub_relocs {
+                            let ro = super::hir_reloc_offset(r);
+                            if ro >= off && ro < end {
+                                sl_relocs.push(super::shift_hir_reloc(r, -(off as isize)));
+                            }
+                        }
+                        return ConstVal::Aggregate {
+                            bytes: sl_bytes,
+                            relocs: sl_relocs,
+                        };
+                    }
+                    Some(HirReloc::Global {
+                        target: global,
+                        addend,
+                        ..
+                    }) => {
+                        if let Some(sv) = self.static_vals.get(global)
+                            && let Some(g) = self.globals.get(global.0 as usize)
+                        {
+                            let sz = self.types.size_of(g.ty) as usize;
+                            let mut buf = vec![0u8; sz.max(1)];
+                            let mut sub_relocs = Vec::new();
+                            sv.encode(&self.types, g.ty, 0, &mut buf, &mut sub_relocs);
+                            let off = (*addend).max(0) as usize;
+                            let end = off.saturating_add(byte_len).min(buf.len());
+                            let sl_bytes = if off <= end {
+                                buf[off..end].to_vec()
+                            } else {
+                                Vec::new()
+                            };
+                            let mut sl_relocs = Vec::new();
+                            for r in &sub_relocs {
+                                let ro = super::hir_reloc_offset(r);
+                                if ro >= off && ro < end {
+                                    sl_relocs.push(super::shift_hir_reloc(r, -(off as isize)));
+                                }
+                            }
+                            return ConstVal::Aggregate {
+                                bytes: sl_bytes,
+                                relocs: sl_relocs,
+                            };
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
         if let ConstVal::Aggregate { relocs, .. } = cv {
             match relocs.first() {
                 Some(HirReloc::Bytes {
@@ -1244,12 +1344,7 @@ impl Sema {
                         };
                         arg_idx += 1;
                         let final_ty = self.resolve_type(ty, fn_mod, fn_self).unwrap_or(aty);
-                        let final_val = match av {
-                            ConstVal::Int(v) if self.types.is_int(final_ty) => {
-                                ConstVal::Int(mask_int(&self.types, final_ty, v))
-                            }
-                            other => other,
-                        };
+                        let (final_val, _) = coerce_const_val(&self.types, av, aty, final_ty);
                         if let PatKind::Ident { name, .. } = &pat.kind {
                             frame.insert(name.clone(), (final_val, final_ty));
                         }
@@ -1263,16 +1358,14 @@ impl Sema {
             self.const_fn_ret_ty.pop();
             self.pop_const_frame();
             match eval? {
-                ConstControl::Value(v, _) | ConstControl::Return(v, _) => {
-                    let v = match v {
-                        ConstVal::Int(n) if self.types.is_int(ret_ty) => {
-                            ConstVal::Int(mask_int(&self.types, ret_ty, n))
-                        }
-                        other => other,
-                    };
+                ConstControl::Value(v, vty) | ConstControl::Return(v, vty) => {
+                    let (v, _) = coerce_const_val(&self.types, v, vty, ret_ty);
                     Ok((v, ret_ty))
                 }
-                ConstControl::Break(_, v, _) => Ok((v, ret_ty)),
+                ConstControl::Break(_, v, vty) => {
+                    let (v, _) = coerce_const_val(&self.types, v, vty, ret_ty);
+                    Ok((v, ret_ty))
+                }
                 ConstControl::Continue(_) => Ok((ConstVal::Unit, ret_ty)),
             }
         })();
@@ -1297,13 +1390,8 @@ impl Sema {
             .any(|s| matches!(s.kind, StmtKind::Item(_)));
         if has_items {
             let blk_mod = self.modules.len();
-            let crate_root = self.modules[mod_id].crate_root;
-            self.modules.push(crate::rust::sema::ModuleScope {
-                path_prefix: self.modules[mod_id].path_prefix.clone(),
-                crate_root,
-                parent: Some(mod_id),
-                ..Default::default()
-            });
+            let cloned = self.modules[mod_id].clone();
+            self.modules.push(cloned);
             active_mod = blk_mod;
         }
         for st in &block.stmts {
@@ -1329,8 +1417,15 @@ impl Sema {
                         _ => None,
                     };
                     if let Some(ie) = init {
-                        let (v, t) = self.eval_const_expr(ie, ann, active_mod, self_ty)?;
-                        let eff_ty = ann.unwrap_or(t);
+                        let (v, t) =
+                            match self.eval_const_stmt_expr(ie, ann, active_mod, self_ty, steps)? {
+                                ConstControl::Value(v, t) => (v, t),
+                                ctrl => return Ok(ctrl),
+                            };
+                        let (v, eff_ty) = match ann {
+                            Some(ann_ty) => (coerce_const_val(&self.types, v, t, ann_ty).0, ann_ty),
+                            None => (v, t),
+                        };
                         let is_untyped_int_arr = ann.is_none()
                             && matches!(
                                 &ie.kind,
@@ -1976,6 +2071,271 @@ impl Sema {
                 };
                 Ok(Some((ConstVal::Int(mask_int(&self.types, rty, res)), rty)))
             }
+            ("saturating_add_unsigned", 1) | ("saturating_sub_unsigned", 1) if signed => {
+                let uty = match ik {
+                    IntKind::I8 => TY_U8,
+                    IntKind::I16 => TY_U16,
+                    IntKind::I32 => TY_U32,
+                    IntKind::I64 => TY_U64,
+                    IntKind::I128 => TY_U128,
+                    IntKind::Isize => TY_USIZE,
+                    _ => rty,
+                };
+                let b_raw = eval_arg(self, 0, uty)?;
+                let ub = mask_int(&self.types, uty, b_raw) as u128;
+                let (min_v, max_v) = if bits == 128 {
+                    (i128::MIN, i128::MAX)
+                } else {
+                    (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1)
+                };
+                let res = if bits == 128 {
+                    if method == "saturating_add_unsigned" {
+                        iv.saturating_add_unsigned(ub)
+                    } else {
+                        iv.saturating_sub_unsigned(ub)
+                    }
+                } else if method == "saturating_add_unsigned" {
+                    iv.saturating_add_unsigned(ub).clamp(min_v, max_v)
+                } else {
+                    iv.saturating_sub_unsigned(ub).clamp(min_v, max_v)
+                };
+                Ok(Some((ConstVal::Int(mask_int(&self.types, rty, res)), rty)))
+            }
+            ("saturating_add_signed", 1) if !signed => {
+                let sty = match ik {
+                    IntKind::U8 => TY_I8,
+                    IntKind::U16 => TY_I16,
+                    IntKind::U32 => TY_I32,
+                    IntKind::U64 => TY_I64,
+                    IntKind::U128 => TY_I128,
+                    IntKind::Usize => TY_ISIZE,
+                    _ => rty,
+                };
+                let sb = eval_arg(self, 0, sty)?;
+                let res = uv.saturating_add_signed(sb).min(bit_mask);
+                Ok(Some((
+                    ConstVal::Int(mask_int(&self.types, rty, res as i128)),
+                    rty,
+                )))
+            }
+            (
+                "checked_add" | "checked_sub" | "checked_mul" | "checked_div" | "checked_rem"
+                | "checked_shl" | "checked_shr",
+                1,
+            ) => {
+                let (min_v, max_v) = if signed {
+                    if bits == 128 {
+                        (i128::MIN, i128::MAX)
+                    } else {
+                        (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1)
+                    }
+                } else {
+                    (0i128, bit_mask as i128)
+                };
+                let out_val: Option<i128> = match method {
+                    "checked_shl" | "checked_shr" => {
+                        let s = eval_arg(self, 0, TY_U32)? as u32;
+                        if s >= bits {
+                            None
+                        } else if method == "checked_shl" {
+                            Some(mask_int(&self.types, rty, iv.wrapping_shl(s)))
+                        } else if signed {
+                            Some(mask_int(&self.types, rty, iv.wrapping_shr(s)))
+                        } else {
+                            Some(mask_int(&self.types, rty, (uv >> s) as i128))
+                        }
+                    }
+                    _ => {
+                        let b = eval_arg(self, 0, rty)?;
+                        if !signed {
+                            let bu = mask_int(&self.types, rty, b) as u128;
+                            let r = match method {
+                                "checked_add" => uv.checked_add(bu).filter(|&v| v <= bit_mask),
+                                "checked_sub" => uv.checked_sub(bu),
+                                "checked_mul" => uv.checked_mul(bu).filter(|&v| v <= bit_mask),
+                                "checked_div" => uv.checked_div(bu),
+                                "checked_rem" => uv.checked_rem(bu),
+                                _ => None,
+                            };
+                            r.map(|v| mask_int(&self.types, rty, v as i128))
+                        } else {
+                            let r = match method {
+                                "checked_add" => {
+                                    iv.checked_add(b).filter(|&v| v >= min_v && v <= max_v)
+                                }
+                                "checked_sub" => {
+                                    iv.checked_sub(b).filter(|&v| v >= min_v && v <= max_v)
+                                }
+                                "checked_mul" => {
+                                    iv.checked_mul(b).filter(|&v| v >= min_v && v <= max_v)
+                                }
+                                "checked_div" => {
+                                    if b == 0 || (iv == min_v && b == -1) {
+                                        None
+                                    } else {
+                                        iv.checked_div(b)
+                                    }
+                                }
+                                "checked_rem" => {
+                                    if b == 0 || (iv == min_v && b == -1) {
+                                        None
+                                    } else {
+                                        iv.checked_rem(b)
+                                    }
+                                }
+                                _ => None,
+                            };
+                            r.map(|v| mask_int(&self.types, rty, v))
+                        }
+                    }
+                };
+                if let Some(opt_gid) = self.core_option_gid()
+                    && let Ok(opt_ty) = self.instantiate_generic_type_mono(
+                        opt_gid,
+                        vec![crate::rust::sema::generics::MonoArg::Type(rty)],
+                        span,
+                    )
+                    && let TypeKind::Enum(e) = self.types.get(opt_ty).clone()
+                {
+                    let mut bytes = vec![0u8; e.size as usize];
+                    let mut relocs = Vec::new();
+                    let vname = if out_val.is_some() { "Some" } else { "None" };
+                    if let Some(v) = e.variants.iter().find(|v| v.name == vname) {
+                        ConstVal::Int(v.discriminant).encode(
+                            &self.types,
+                            e.tag_ty,
+                            0,
+                            &mut bytes,
+                            &mut relocs,
+                        );
+                        if let (Some(rv), Some(fi)) = (out_val, v.fields.first()) {
+                            let off = (e.payload_offset + fi.offset) as usize;
+                            let fsz = self.types.size_of(fi.ty) as usize;
+                            ConstVal::Int(rv).encode(
+                                &self.types,
+                                fi.ty,
+                                off,
+                                &mut bytes[off..off + fsz],
+                                &mut relocs,
+                            );
+                        }
+                        return Ok(Some((ConstVal::Aggregate { bytes, relocs }, opt_ty)));
+                    }
+                }
+                Ok(None)
+            }
+            ("checked_neg", 0) => {
+                let out_val = if !signed {
+                    (uv == 0).then_some(0i128)
+                } else {
+                    let min_v = if bits == 128 {
+                        i128::MIN
+                    } else {
+                        -(1i128 << (bits - 1))
+                    };
+                    (iv != min_v).then(|| mask_int(&self.types, rty, iv.wrapping_neg()))
+                };
+                if let Some(opt_gid) = self.core_option_gid()
+                    && let Ok(opt_ty) = self.instantiate_generic_type_mono(
+                        opt_gid,
+                        vec![crate::rust::sema::generics::MonoArg::Type(rty)],
+                        span,
+                    )
+                    && let TypeKind::Enum(e) = self.types.get(opt_ty).clone()
+                {
+                    let mut bytes = vec![0u8; e.size as usize];
+                    let mut relocs = Vec::new();
+                    let vname = if out_val.is_some() { "Some" } else { "None" };
+                    if let Some(v) = e.variants.iter().find(|v| v.name == vname) {
+                        ConstVal::Int(v.discriminant).encode(
+                            &self.types,
+                            e.tag_ty,
+                            0,
+                            &mut bytes,
+                            &mut relocs,
+                        );
+                        if let (Some(rv), Some(fi)) = (out_val, v.fields.first()) {
+                            let off = (e.payload_offset + fi.offset) as usize;
+                            let fsz = self.types.size_of(fi.ty) as usize;
+                            ConstVal::Int(rv).encode(
+                                &self.types,
+                                fi.ty,
+                                off,
+                                &mut bytes[off..off + fsz],
+                                &mut relocs,
+                            );
+                        }
+                        return Ok(Some((ConstVal::Aggregate { bytes, relocs }, opt_ty)));
+                    }
+                }
+                Ok(None)
+            }
+            ("overflowing_add" | "overflowing_sub" | "overflowing_mul", 1) => {
+                let b = eval_arg(self, 0, rty)?;
+                let (wrapped, ovf) = if !signed {
+                    let bu = mask_int(&self.types, rty, b) as u128;
+                    let (w, o) = match method {
+                        "overflowing_add" => {
+                            let (s, c) = uv.overflowing_add(bu);
+                            (s & bit_mask, c || s > bit_mask)
+                        }
+                        "overflowing_sub" => {
+                            let (d, c) = uv.overflowing_sub(bu);
+                            (d & bit_mask, c)
+                        }
+                        _ => {
+                            let (p, c) = uv.overflowing_mul(bu);
+                            (p & bit_mask, c || p > bit_mask)
+                        }
+                    };
+                    (mask_int(&self.types, rty, w as i128), o)
+                } else {
+                    let (min_v, max_v) = if bits == 128 {
+                        (i128::MIN, i128::MAX)
+                    } else {
+                        (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1)
+                    };
+                    let (w, o) = match method {
+                        "overflowing_add" => {
+                            let (s, c) = iv.overflowing_add(b);
+                            (s, c || s < min_v || s > max_v)
+                        }
+                        "overflowing_sub" => {
+                            let (d, c) = iv.overflowing_sub(b);
+                            (d, c || d < min_v || d > max_v)
+                        }
+                        _ => {
+                            let (p, c) = iv.overflowing_mul(b);
+                            (p, c || p < min_v || p > max_v)
+                        }
+                    };
+                    (mask_int(&self.types, rty, w), o)
+                };
+                let tup_ty = self.types.intern_tuple(vec![rty, TY_BOOL]);
+                if let TypeKind::Tuple(tt) = self.types.get(tup_ty).clone() {
+                    let mut bytes = vec![0u8; tt.size as usize];
+                    let mut relocs = Vec::new();
+                    let s0 = self.types.size_of(rty) as usize;
+                    let o0 = tt.offsets[0] as usize;
+                    ConstVal::Int(wrapped).encode(
+                        &self.types,
+                        rty,
+                        o0,
+                        &mut bytes[o0..o0 + s0],
+                        &mut relocs,
+                    );
+                    let o1 = tt.offsets[1] as usize;
+                    ConstVal::Bool(ovf).encode(
+                        &self.types,
+                        TY_BOOL,
+                        o1,
+                        &mut bytes[o1..o1 + 1],
+                        &mut relocs,
+                    );
+                    return Ok(Some((ConstVal::Aggregate { bytes, relocs }, tup_ty)));
+                }
+                Ok(None)
+            }
             ("rotate_left", 1) => {
                 let s = (eval_arg(self, 0, TY_U32)? as u32) % bits;
                 let r = if s == 0 {
@@ -2593,6 +2953,10 @@ impl Sema {
                 rest,
                 suffix,
             } => {
+                if let TypeKind::Ref { inner, .. } = self.types.get(ty).clone() {
+                    let dv = self.deref_const_val(val, ty);
+                    return self.match_const_pat(pat, &dv, inner, mod_id, self_ty, bindings);
+                }
                 let (elem_ty, total_len) = match self.types.get(ty).clone() {
                     TypeKind::Array { elem, len } => (elem, len as usize),
                     TypeKind::Slice(elem) => {
@@ -2635,9 +2999,38 @@ impl Sema {
                 if let Some(Some(rest_name)) = rest {
                     let mid_count = total_len - prefix.len() - suffix.len();
                     let start_byte = prefix.len() * elem_sz;
-                    let mid_ty = self.types.intern_array(elem_ty, mid_count as u64);
-                    let mid_val = decode_const_val(&self.types, mid_ty, start_byte, bytes, relocs);
-                    bindings.push((rest_name.clone(), mid_val, mid_ty));
+                    let end_byte = (start_byte + mid_count * elem_sz).min(bytes.len());
+                    if matches!(self.types.get(ty), TypeKind::Slice(_)) {
+                        let al = self.types.align_of(elem_ty).max(1) as usize;
+                        let mut fat_bytes = vec![0u8; 16];
+                        fat_bytes[8..16].copy_from_slice(&(mid_count as u64).to_le_bytes());
+                        let sub_bytes = if start_byte <= end_byte {
+                            bytes[start_byte..end_byte].to_vec()
+                        } else {
+                            Vec::new()
+                        };
+                        let ref_ty = self.types.intern_ref(false, ty);
+                        bindings.push((
+                            rest_name.clone(),
+                            ConstVal::Aggregate {
+                                bytes: fat_bytes,
+                                relocs: vec![HirReloc::Bytes {
+                                    offset: 0,
+                                    bytes: sub_bytes,
+                                    align: al,
+                                    addend: 0,
+                                    mutable: false,
+                                    sub_relocs: Vec::new(),
+                                }],
+                            },
+                            ref_ty,
+                        ));
+                    } else {
+                        let mid_ty = self.types.intern_array(elem_ty, mid_count as u64);
+                        let mid_val =
+                            decode_const_val(&self.types, mid_ty, start_byte, bytes, relocs);
+                        bindings.push((rest_name.clone(), mid_val, mid_ty));
+                    }
                 }
                 Ok(true)
             }

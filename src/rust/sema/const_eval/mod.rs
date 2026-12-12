@@ -219,6 +219,30 @@ fn const_vals_equal(types: &TypeTable, a: &ConstVal, b: &ConstVal, ty: TypeId) -
     }
 }
 
+pub(super) fn hir_reloc_offset(r: &HirReloc) -> usize {
+    match r {
+        HirReloc::Global { offset, .. }
+        | HirReloc::Bytes { offset, .. }
+        | HirReloc::Fn { offset, .. }
+        | HirReloc::ExternFn { offset, .. }
+        | HirReloc::Vtable { offset, .. } => *offset,
+    }
+}
+
+pub(super) fn shift_hir_reloc(r: &HirReloc, delta: isize) -> HirReloc {
+    let mut c = r.clone();
+    match &mut c {
+        HirReloc::Global { offset, .. }
+        | HirReloc::Bytes { offset, .. }
+        | HirReloc::Fn { offset, .. }
+        | HirReloc::ExternFn { offset, .. }
+        | HirReloc::Vtable { offset, .. } => {
+            *offset = (*offset as isize + delta) as usize;
+        }
+    }
+    c
+}
+
 fn decode_const_val(
     types: &TypeTable,
     ty: TypeId,
@@ -231,11 +255,18 @@ fn decode_const_val(
         return ConstVal::Unit;
     }
     let slice = &bytes[off..off + sz];
+    let reloc_slice = if relocs.len() > 16 {
+        let lo = relocs.partition_point(|r| hir_reloc_offset(r) < off);
+        let hi = lo + relocs[lo..].partition_point(|r| hir_reloc_offset(r) < off + sz);
+        &relocs[lo..hi]
+    } else {
+        relocs
+    };
     if ty == TY_STR_REF && sz == 16 {
         let mut lb = [0u8; 8];
         lb.copy_from_slice(&slice[8..16]);
         let len = u64::from_le_bytes(lb) as usize;
-        for r in relocs {
+        for r in reloc_slice {
             if let HirReloc::Bytes {
                 offset,
                 bytes: rbytes,
@@ -297,14 +328,8 @@ fn decode_const_val(
         }
         _ => {
             let mut sub_relocs = Vec::new();
-            for r in relocs {
-                let roff = match r {
-                    HirReloc::Global { offset, .. }
-                    | HirReloc::Bytes { offset, .. }
-                    | HirReloc::Fn { offset, .. }
-                    | HirReloc::ExternFn { offset, .. }
-                    | HirReloc::Vtable { offset, .. } => *offset,
-                };
+            for r in reloc_slice {
+                let roff = hir_reloc_offset(r);
                 if roff >= off && roff < off + sz {
                     let mut r2 = r.clone();
                     match &mut r2 {
@@ -322,6 +347,77 @@ fn decode_const_val(
                 relocs: sub_relocs,
             }
         }
+    }
+}
+
+pub(super) fn coerce_const_val(
+    types: &TypeTable,
+    val: ConstVal,
+    from_ty: TypeId,
+    to_ty: TypeId,
+) -> (ConstVal, TypeId) {
+    if from_ty == to_ty {
+        return (val, to_ty);
+    }
+    match val {
+        ConstVal::Int(n) if types.is_int(to_ty) => {
+            (ConstVal::Int(mask_int(types, to_ty, n)), to_ty)
+        }
+        ConstVal::Float(f) if types.is_float(to_ty) => (ConstVal::Float(f), to_ty),
+        ConstVal::UntypedNone => (ConstVal::UntypedNone, to_ty),
+        ConstVal::Aggregate {
+            ref bytes,
+            ref relocs,
+        } => match (types.get(from_ty), types.get(to_ty)) {
+            (TypeKind::Tuple(ft), TypeKind::Tuple(tt)) if ft.elems.len() == tt.elems.len() => {
+                let mut out_bytes = alloc::vec![0u8; tt.size as usize];
+                let mut out_relocs = Vec::new();
+                for i in 0..ft.elems.len() {
+                    let ev =
+                        decode_const_val(types, ft.elems[i], ft.offsets[i] as usize, bytes, relocs);
+                    let (cv, _) = coerce_const_val(types, ev, ft.elems[i], tt.elems[i]);
+                    let o = tt.offsets[i] as usize;
+                    let esz = types.size_of(tt.elems[i]) as usize;
+                    cv.encode(
+                        types,
+                        tt.elems[i],
+                        o,
+                        &mut out_bytes[o..o + esz],
+                        &mut out_relocs,
+                    );
+                }
+                (
+                    ConstVal::Aggregate {
+                        bytes: out_bytes,
+                        relocs: out_relocs,
+                    },
+                    to_ty,
+                )
+            }
+            (TypeKind::Array { elem: fe, len: fl }, TypeKind::Array { elem: te, len: tl })
+                if fl == tl =>
+            {
+                let fesz = types.size_of(*fe) as usize;
+                let tesz = types.size_of(*te) as usize;
+                let mut out_bytes = alloc::vec![0u8; tesz.saturating_mul(*tl as usize)];
+                let mut out_relocs = Vec::new();
+                for i in 0..(*tl as usize) {
+                    let ev = decode_const_val(types, *fe, i * fesz, bytes, relocs);
+                    let (cv, _) = coerce_const_val(types, ev, *fe, *te);
+                    let o = i * tesz;
+                    cv.encode(types, *te, o, &mut out_bytes[o..o + tesz], &mut out_relocs);
+                }
+                (
+                    ConstVal::Aggregate {
+                        bytes: out_bytes,
+                        relocs: out_relocs,
+                    },
+                    to_ty,
+                )
+            }
+            _ => (val, from_ty),
+        },
+        other => (other, from_ty),
     }
 }
 

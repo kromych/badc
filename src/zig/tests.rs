@@ -6000,6 +6000,40 @@ pub fn main() u8 {
     );
 }
 
+/// A type-building builtin reads a list given as a pointer to an array into
+/// a longer one, a slice of a comptime variable, to the length its type
+/// gives.
+#[test]
+fn a_reified_type_reads_a_sub_slice_of_a_comptime_variable() {
+    run_zig_both(
+        r#"
+fn E1() type {
+    var names: [3][]const u8 = undefined;
+    var vals: [3]u2 = undefined;
+    var n = 0;
+    for ([_][]const u8{ "a", "b" }) |name| {
+        names[n] = name;
+        vals[n] = n;
+        n += 1;
+    }
+    return @Enum(u2, .exhaustive, names[0..n], vals[0..n]);
+}
+fn T() type {
+    var tys: [3]type = undefined;
+    tys[0] = u8;
+    tys[1] = u16;
+    return @Tuple(tys[0..2]);
+}
+pub fn main() u8 {
+    if (@typeInfo(E1()).@"enum".field_names.len != 2) return 1;
+    if (@intFromEnum(E1().b) != 1) return 2;
+    return @intCast(@sizeOf(T()) - 4);
+}
+"#,
+        0,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

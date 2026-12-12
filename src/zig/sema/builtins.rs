@@ -1772,8 +1772,8 @@ impl Sema {
         }
     }
 
-    pub(crate) fn extract_type_list(&self, val: &ComptimeVal) -> Option<Vec<TypeId>> {
-        let vals = self.extract_val_list(val)?;
+    pub(crate) fn extract_type_list(&mut self, v: &TypedComptime) -> Option<Vec<TypeId>> {
+        let vals = self.seq_elems(v)?;
         let mut out = Vec::with_capacity(vals.len());
         for v in vals {
             out.push(v.as_type()?);
@@ -1781,8 +1781,8 @@ impl Sema {
         Some(out)
     }
 
-    pub(crate) fn extract_string_list(&self, val: &ComptimeVal) -> Option<Vec<String>> {
-        let vals = self.extract_val_list(val)?;
+    pub(crate) fn extract_string_list(&mut self, v: &TypedComptime) -> Option<Vec<String>> {
+        let vals = self.seq_elems(v)?;
         let mut out = Vec::with_capacity(vals.len());
         for v in vals {
             let b = v.as_bytes(&self.heap, &self.types)?;

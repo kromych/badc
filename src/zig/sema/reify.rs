@@ -42,7 +42,7 @@ impl Sema {
                 self.types.intern_int(signed, bits)
             }
             "Tuple" => {
-                let types = self.extract_type_list(&arg(0)?.val)?;
+                let types = self.extract_type_list(&arg(0)?)?;
                 let fields = types
                     .into_iter()
                     .enumerate()
@@ -56,11 +56,11 @@ impl Sema {
             "Struct" => {
                 let layout = self.container_layout(&arg(0)?)?;
                 let backing_ty = opt_type(&arg(1)?.val);
-                let names = self.extract_string_list(&arg(2)?.val)?;
-                let types = self.extract_type_list(&arg(3)?.val)?;
+                let names = self.extract_string_list(&arg(2)?)?;
+                let types = self.extract_type_list(&arg(3)?)?;
                 let attrs = arg(4)?;
                 let attr_ty = self.list_elem_ty(attrs.ty).unwrap_or(TypeId::VOID);
-                let attrs = self.extract_val_list(&attrs.val).unwrap_or_default();
+                let attrs = self.seq_elems(&attrs).unwrap_or_default();
                 let mut fields = Vec::with_capacity(names.len());
                 for (i, (name, fty)) in names.into_iter().zip(types).enumerate() {
                     self.ensure_type_laid_out(fty);
@@ -84,8 +84,8 @@ impl Sema {
                 let mode = arg(1)?;
                 let names = arg(2)?;
                 let values = arg(3)?;
-                let names = self.extract_string_list(&names.val)?;
-                let values = self.extract_val_list(&values.val)?;
+                let names = self.extract_string_list(&names)?;
+                let values = self.seq_elems(&values)?;
                 let fields = names
                     .into_iter()
                     .zip(values)
@@ -109,10 +109,10 @@ impl Sema {
                 let names = arg(2)?;
                 let types = arg(3)?;
                 let attrs = arg(4)?;
-                let names = self.extract_string_list(&names.val)?;
-                let types = self.extract_type_list(&types.val)?;
+                let names = self.extract_string_list(&names)?;
+                let types = self.extract_type_list(&types)?;
                 let attr_ty = self.list_elem_ty(attrs.ty);
-                let attrs = self.extract_val_list(&attrs.val).unwrap_or_default();
+                let attrs = self.seq_elems(&attrs).unwrap_or_default();
                 let tag_ty = arg_ty.filter(|_| layout != ContainerLayout::Packed);
                 let tag_fields = match tag_ty.map(|t| self.types.get(t).clone()) {
                     Some(TypeKind::Enum(e)) => e.fields,
@@ -192,10 +192,10 @@ impl Sema {
             }
             "Fn" => {
                 let params = arg(0)?;
-                let params = self.extract_type_list(&params.val)?;
+                let params = self.extract_type_list(&params)?;
                 let pattrs = arg(1)?;
                 let pattr_ty = self.list_elem_ty(pattrs.ty).unwrap_or(TypeId::VOID);
-                let pattrs = self.extract_val_list(&pattrs.val).unwrap_or_default();
+                let pattrs = self.seq_elems(&pattrs).unwrap_or_default();
                 let noalias_params = (pattrs.iter().take(32).enumerate())
                     .filter(|(_, a)| {
                         let flag = self.named_field(pattr_ty, a, "noalias");
@@ -247,9 +247,9 @@ impl Sema {
 
     /// The type `@name` declares for argument `i`, given the arguments before it.
     fn reify_param_ty(&mut self, name: &str, i: usize, prior: &[TypedComptime]) -> Option<TypeId> {
-        let list_len = |s: &Self, j: usize| {
-            let v = &prior.get(j)?.val;
-            s.extract_val_list(v).map(|l| l.len() as u64)
+        let list_len = |s: &mut Self, j: usize| {
+            let v = prior.get(j)?.clone();
+            s.seq_elems(&v).map(|l| l.len() as u64)
         };
         let names_ty = |s: &mut Self| {
             let name_ty = s.types.intern_slice(TypeId::U8, true, None);
@@ -265,21 +265,27 @@ impl Sema {
             ("Struct" | "Union", 0) => self.lang_type_member(&["ContainerLayout"]),
             ("Struct" | "Union", 1) => Some(opt_type(self)),
             ("Struct" | "Union" | "Enum", 2) => Some(names_ty(self)),
-            ("Struct" | "Union", 3) => ptr_to_array(self, list_len(self, 2), TypeId::TYPE),
+            ("Struct" | "Union", 3) => {
+                let n = list_len(self, 2);
+                ptr_to_array(self, n, TypeId::TYPE)
+            }
             ("Struct" | "Union", 4) => {
                 let container = if name == "Struct" { "Struct" } else { "Union" };
                 let attrs = self.lang_type_member(&[container, "FieldAttributes"])?;
-                ptr_to_array(self, list_len(self, 2), attrs)
+                let n = list_len(self, 2);
+                ptr_to_array(self, n, attrs)
             }
             ("Enum", 0) | ("Fn", 2) | ("Pointer", 2) => Some(TypeId::TYPE),
             ("Enum", 1) => self.lang_type_member(&["Enum", "Mode"]),
             ("Enum", 3) => {
                 let tag = prior.first()?.val.as_type()?;
-                ptr_to_array(self, list_len(self, 2), tag)
+                let n = list_len(self, 2);
+                ptr_to_array(self, n, tag)
             }
             ("Fn", 1) => {
                 let attrs = self.lang_type_member(&["Fn", "ParamAttributes"])?;
-                ptr_to_array(self, list_len(self, 0), attrs)
+                let n = list_len(self, 0);
+                ptr_to_array(self, n, attrs)
             }
             ("Fn", 3) => self.lang_type_member(&["Fn", "Attributes"]),
             ("Pointer", 0) => self.lang_type_member(&["Pointer", "Size"]),

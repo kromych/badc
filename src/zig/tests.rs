@@ -5152,6 +5152,51 @@ pub fn main() u8 {
     assert_eq!(msgs, [mixed, mixed]);
 }
 
+/// A `catch`, `orelse`, `switch` or labeled block with a run-time result
+/// type coerces each result to it instead of resolving them as peers.
+#[test]
+fn a_merge_takes_its_result_type() {
+    run_zig_both(
+        r#"
+var b = [_]bool{ true, false };
+fn get(f: bool) error{A}![]bool {
+    return if (f) error.A else &b;
+}
+fn opt(f: bool) ?[]bool {
+    return if (f) null else &b;
+}
+fn small(f: bool) ?u8 {
+    return if (f) null else 200;
+}
+pub fn main() u8 {
+    var k = true;
+    _ = &k;
+    var r: u8 = 0;
+    const s1: []bool = get(k) catch &.{};
+    const s2: []bool = opt(k) orelse &.{};
+    const s3: []bool = switch (k) {
+        true => &.{},
+        false => &b,
+    };
+    const s4: []bool = blk: {
+        if (k) break :blk &.{};
+        break :blk &b;
+    };
+    if (s1.len + s2.len + s3.len + s4.len != 0) r |= 1;
+    const t1: []bool = get(!k) catch &.{};
+    const t2: []bool = opt(!k) orelse &.{};
+    t1[1] = true;
+    if (!t2[1] or t1.len != 2) r |= 2;
+    const w: u16 = small(!k) orelse 1000;
+    const x: u16 = small(k) orelse 1000;
+    if (w != 200 or x != 1000) r |= 4;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

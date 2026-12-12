@@ -965,6 +965,21 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
+    /// The result type `target_ty` when it fixes the type of a merge: Zig
+    /// coerces each result to a run-time result type.
+    fn result_type(&mut self, target_ty: Option<TypeId>) -> Option<TypeId> {
+        target_ty.filter(|&t| !self.sema.comptime_only(t))
+    }
+
+    /// The type of a merge of results of types `a` and `b`: the result type
+    /// `target_ty` if it fixes one, else their peer type.
+    fn merge_type(&mut self, target_ty: Option<TypeId>, a: TypeId, b: TypeId) -> TypeId {
+        match self.result_type(target_ty) {
+            Some(t) => t,
+            None => self.sema.peer_type(a, b),
+        }
+    }
+
     /// The literal `v` of the float type `ty`, rounded to its precision.
     fn float_lit(&self, v: f64, ty: TypeId, span: Span) -> HirExpr {
         let kind = HirExprKind::Float(self.sema.round_float(ty, v));
@@ -3182,7 +3197,7 @@ impl<'a> FnAnalyzer<'a> {
             let res_ty = if r.ty == TypeId::NORETURN {
                 inner_ty
             } else {
-                self.sema.peer_type(inner_ty, r.ty)
+                self.merge_type(target_ty, inner_ty, r.ty)
             };
             let held = HirExpr {
                 kind: HirExprKind::Local(tmp),
@@ -4419,7 +4434,7 @@ impl<'a> FnAnalyzer<'a> {
         let res_ty = if rhs.ty == TypeId::NORETURN {
             payload_ty
         } else {
-            self.sema.peer_type(payload_ty, rhs.ty)
+            self.merge_type(target_ty, payload_ty, rhs.ty)
         };
         let ok_val = self.coerce_hir(
             HirExpr {
@@ -8476,10 +8491,12 @@ impl<'a> FnAnalyzer<'a> {
         let mut cases = Vec::new();
         let mut else_hir = None;
         let mut res_ty: Option<TypeId> = target_ty;
+        let fixed = self.result_type(target_ty);
         let mut peer = |sema: &mut Sema, b: &HirExpr| {
-            res_ty = Some(match res_ty {
-                Some(rt) => sema.peer_type(rt, b.ty),
-                None => b.ty,
+            res_ty = Some(match (fixed, res_ty) {
+                (Some(t), _) => t,
+                (None, Some(rt)) => sema.peer_type(rt, b.ty),
+                (None, None) => b.ty,
             });
         };
 
@@ -8566,7 +8583,10 @@ impl<'a> FnAnalyzer<'a> {
             && sc.breaks > 0
         {
             let bt = sc.break_ty.unwrap_or(TypeId::VOID);
-            res_ty = Some(res_ty.map_or(bt, |rt| self.sema.peer_type(rt, bt)));
+            res_ty = Some(match res_ty {
+                Some(rt) => self.merge_type(fixed, rt, bt),
+                None => bt,
+            });
         }
 
         let results = (cases.iter().map(|c| c.body.ty))
@@ -9209,7 +9229,7 @@ impl<'a> FnAnalyzer<'a> {
             // A labeled block may yield a constant of a comptime-only type.
             let constant = constant_of(&h).is_some();
             let bty = match self.scopes[sidx].break_ty {
-                Some(prev) => self.sema.peer_type(prev, h.ty),
+                Some(prev) => self.merge_type(target_ty, prev, h.ty),
                 None if constant && !self.scopes[sidx].is_loop => h.ty,
                 None => rty,
             };

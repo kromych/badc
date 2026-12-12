@@ -817,143 +817,181 @@ pub mod collections {
         use crate::cmp::{Eq, Ord, Ordering, PartialEq, PartialOrd};
         use crate::option::Option;
         use crate::result::Result;
-        pub use super::hash_map::{IntoKeys, IntoValues, Iter, IterMut, Keys, Values, ValuesMut};
-
-        pub type IntoIter<K, V> = crate::vec::VecIntoIter<(K, V)>;
         use crate::vec::Vec;
 
-        pub struct BTreeMap<K, V> {
-            pub entries: Vec<(K, V)>,
+        pub use super::hash_map::{IntoKeys, IntoValues};
+        pub type IntoIter<K, V> = crate::vec::VecIntoIter<(K, V)>;
+
+        const BTREE_B: usize = 16;
+        const BTREE_MIN_KEYS: usize = 15;
+        const BTREE_MAX_KEYS: usize = 31;
+        const BTREE_MAX_DEPTH: usize = 16;
+
+        pub struct BTreeNode<K, V> {
+            entries: Vec<(K, V)>,
+            children: Vec<*mut BTreeNode<K, V>>,
         }
 
-        impl<K, V> BTreeMap<K, V> {
-            pub const fn new() -> BTreeMap<K, V> {
-                BTreeMap { entries: Vec::new() }
+        fn new_node<K, V>() -> *mut BTreeNode<K, V> {
+            crate::boxed::Box::into_raw(crate::boxed::Box::new(BTreeNode {
+                entries: Vec::new(),
+                children: Vec::new(),
+            }))
+        }
+
+        unsafe fn drop_node<K, V>(node: *mut BTreeNode<K, V>) {
+            if (node as usize) == 0 {
+                return;
             }
-            pub fn len(&self) -> usize { self.entries.len() }
-            pub fn is_empty(&self) -> bool { self.entries.is_empty() }
-            pub fn clear(&mut self) { self.entries.clear(); }
-            pub fn first_key_value(&self) -> Option<(&K, &V)> {
-                if self.entries.is_empty() { Option::None } else { Option::Some((&self.entries[0].0, &self.entries[0].1)) }
+            unsafe {
+                let mut boxed = crate::boxed::Box::from_raw(node);
+                let mut i: usize = 0;
+                while i < boxed.children.len() {
+                    drop_node(boxed.children[i]);
+                    i += 1;
+                }
+                boxed.children.clear();
             }
-            pub fn last_key_value(&self) -> Option<(&K, &V)> {
-                if self.entries.is_empty() {
-                    Option::None
+        }
+
+        unsafe fn clone_node<K: crate::clone::Clone, V: crate::clone::Clone>(
+            node: *mut BTreeNode<K, V>,
+        ) -> *mut BTreeNode<K, V> {
+            if (node as usize) == 0 {
+                return 0 as *mut BTreeNode<K, V>;
+            }
+            unsafe {
+                let entries = (*node).entries.clone();
+                let nc = (*node).children.len();
+                let mut children: Vec<*mut BTreeNode<K, V>> = Vec::with_capacity(nc);
+                let mut i: usize = 0;
+                while i < nc {
+                    children.push(clone_node((*node).children[i]));
+                    i += 1;
+                }
+                crate::boxed::Box::into_raw(crate::boxed::Box::new(BTreeNode {
+                    entries,
+                    children,
+                }))
+            }
+        }
+
+        unsafe fn flatten_node<K, V>(node: *mut BTreeNode<K, V>, out: &mut Vec<(K, V)>) {
+            if (node as usize) == 0 {
+                return;
+            }
+            unsafe {
+                let mut boxed = crate::boxed::Box::from_raw(node);
+                let mut entries = Vec::new();
+                crate::mem::swap(&mut boxed.entries, &mut entries);
+                let mut children = Vec::new();
+                crate::mem::swap(&mut boxed.children, &mut children);
+                if children.is_empty() {
+                    out.append(&mut entries);
                 } else {
-                    let last = self.entries.len() - 1;
-                    Option::Some((&self.entries[last].0, &self.entries[last].1))
+                    let mut it = entries.into_iter();
+                    let mut i: usize = 0;
+                    while let Option::Some(kv) = it.next() {
+                        flatten_node(children[i], out);
+                        out.push(kv);
+                        i += 1;
+                    }
+                    flatten_node(children[i], out);
                 }
-            }
-            pub fn pop_first(&mut self) -> Option<(K, V)> {
-                if self.entries.is_empty() { Option::None } else { Option::Some(self.entries.remove(0)) }
-            }
-            pub fn pop_last(&mut self) -> Option<(K, V)> {
-                self.entries.pop()
-            }
-            pub fn iter(&self) -> super::hash_map::Iter<K, V> {
-                super::hash_map::Iter { entries: self.entries.as_slice(), idx: 0 }
-            }
-            pub fn iter_mut(&mut self) -> super::hash_map::IterMut<K, V> {
-                super::hash_map::IterMut { ptr: self.entries.as_mut_ptr(), idx: 0, len: self.entries.len() }
-            }
-            pub fn keys(&self) -> super::hash_map::Keys<K, V> {
-                super::hash_map::Keys { entries: self.entries.as_slice(), idx: 0 }
-            }
-            pub fn values(&self) -> super::hash_map::Values<K, V> {
-                super::hash_map::Values { entries: self.entries.as_slice(), idx: 0 }
-            }
-            pub fn values_mut(&mut self) -> super::hash_map::ValuesMut<K, V> {
-                super::hash_map::ValuesMut { ptr: self.entries.as_mut_ptr(), idx: 0, len: self.entries.len() }
-            }
-            pub fn into_keys(self) -> super::hash_map::IntoKeys<K, V> {
-                super::hash_map::IntoKeys { inner: self.entries.into_iter() }
-            }
-            pub fn into_values(self) -> super::hash_map::IntoValues<K, V> {
-                super::hash_map::IntoValues { inner: self.entries.into_iter() }
             }
         }
 
-        pub struct Range<K, V> {
-            entries: &[(K, V)],
-            front: usize,
-            back: usize,
-        }
-        impl<K, V> crate::clone::Clone for Range<K, V> {
-            fn clone(&self) -> Range<K, V> {
-                Range { entries: self.entries, front: self.front, back: self.back }
+        unsafe fn merge_children<K, V>(parent: *mut BTreeNode<K, V>, idx: usize) {
+            unsafe {
+                let sep = (*parent).entries.remove(idx);
+                let right = (*parent).children.remove(idx + 1);
+                let left = (*parent).children[idx];
+                let mut right_box = crate::boxed::Box::from_raw(right);
+                (*left).entries.push(sep);
+                (*left).entries.append(&mut right_box.entries);
+                (*left).children.append(&mut right_box.children);
             }
         }
-        impl<K, V> crate::iter::Iterator for Range<K, V> {
-            type Item = (&K, &V);
-            fn next(&mut self) -> Option<(&K, &V)> {
-                if self.front < self.back {
-                    let i = self.front;
-                    self.front += 1;
-                    Option::Some((&self.entries[i].0, &self.entries[i].1))
+
+        fn build_from_sorted<K, V>(items: Vec<(K, V)>) -> BTreeMap<K, V> {
+            let total = items.len();
+            if total == 0 {
+                return BTreeMap::new();
+            }
+            if total <= BTREE_MAX_KEYS {
+                let root = crate::boxed::Box::into_raw(crate::boxed::Box::new(BTreeNode {
+                    entries: items,
+                    children: Vec::new(),
+                }));
+                return BTreeMap { root, len: total };
+            }
+            let mut nodes: Vec<*mut BTreeNode<K, V>> = Vec::new();
+            let mut seps: Vec<(K, V)> = Vec::new();
+            let mut cur_entries: Vec<(K, V)> = Vec::with_capacity(BTREE_B);
+            let mut rem = total;
+            let mut it = items.into_iter();
+            while let Option::Some(kv) = it.next() {
+                rem -= 1;
+                if cur_entries.len() == BTREE_B && rem >= BTREE_MIN_KEYS {
+                    nodes.push(crate::boxed::Box::into_raw(crate::boxed::Box::new(BTreeNode {
+                        entries: cur_entries,
+                        children: Vec::new(),
+                    })));
+                    seps.push(kv);
+                    cur_entries = Vec::with_capacity(BTREE_B);
                 } else {
-                    Option::None
+                    cur_entries.push(kv);
                 }
             }
-        }
-        impl<K, V> crate::iter::DoubleEndedIterator for Range<K, V> {
-            fn next_back(&mut self) -> Option<(&K, &V)> {
-                if self.front < self.back {
-                    self.back -= 1;
-                    let i = self.back;
-                    Option::Some((&self.entries[i].0, &self.entries[i].1))
-                } else {
-                    Option::None
+            nodes.push(crate::boxed::Box::into_raw(crate::boxed::Box::new(BTreeNode {
+                entries: cur_entries,
+                children: Vec::new(),
+            })));
+            while nodes.len() > 1 {
+                let mut next_nodes: Vec<*mut BTreeNode<K, V>> = Vec::new();
+                let mut next_seps: Vec<(K, V)> = Vec::new();
+                let mut cur_e: Vec<(K, V)> = Vec::with_capacity(BTREE_B);
+                let mut cur_c: Vec<*mut BTreeNode<K, V>> = Vec::with_capacity(BTREE_B + 1);
+                let mut rem_s = seps.len();
+                let mut sit = seps.into_iter();
+                let mut ni: usize = 0;
+                cur_c.push(nodes[ni]);
+                ni += 1;
+                while let Option::Some(s) = sit.next() {
+                    rem_s -= 1;
+                    if cur_e.len() == BTREE_B && rem_s >= BTREE_MIN_KEYS {
+                        next_nodes.push(crate::boxed::Box::into_raw(crate::boxed::Box::new(
+                            BTreeNode {
+                                entries: cur_e,
+                                children: cur_c,
+                            },
+                        )));
+                        next_seps.push(s);
+                        cur_e = Vec::with_capacity(BTREE_B);
+                        cur_c = Vec::with_capacity(BTREE_B + 1);
+                        cur_c.push(nodes[ni]);
+                        ni += 1;
+                    } else {
+                        cur_e.push(s);
+                        cur_c.push(nodes[ni]);
+                        ni += 1;
+                    }
                 }
+                next_nodes.push(crate::boxed::Box::into_raw(crate::boxed::Box::new(BTreeNode {
+                    entries: cur_e,
+                    children: cur_c,
+                })));
+                nodes = next_nodes;
+                seps = next_seps;
             }
-        }
-
-        impl<K: Ord, V> BTreeMap<K, V> {
-            pub fn split_off<Q: Ord>(&mut self, key: &Q) -> BTreeMap<K, V>
-            where
-                K: Borrow<Q>,
-            {
-                let at = match self.search(key) {
-                    Result::Ok(i) => i,
-                    Result::Err(i) => i,
-                };
-                BTreeMap { entries: self.entries.split_off(at) }
-            }
-            pub fn range<T: Ord, R: crate::ops::RangeBounds<T>>(&self, range: R) -> Range<K, V>
-            where
-                K: Borrow<T>,
-            {
-                let start = match range.start_bound() {
-                    crate::ops::Bound::Unbounded => 0,
-                    crate::ops::Bound::Included(k) => match self.search(k) {
-                        Result::Ok(i) => i,
-                        Result::Err(i) => i,
-                    },
-                    crate::ops::Bound::Excluded(k) => match self.search(k) {
-                        Result::Ok(i) => i + 1,
-                        Result::Err(i) => i,
-                    },
-                };
-                let end = match range.end_bound() {
-                    crate::ops::Bound::Unbounded => self.entries.len(),
-                    crate::ops::Bound::Included(k) => match self.search(k) {
-                        Result::Ok(i) => i + 1,
-                        Result::Err(i) => i,
-                    },
-                    crate::ops::Bound::Excluded(k) => match self.search(k) {
-                        Result::Ok(i) => i,
-                        Result::Err(i) => i,
-                    },
-                };
-                let b = if end < start { start } else { end };
-                Range {
-                    entries: self.entries.as_slice(),
-                    front: start,
-                    back: b,
-                }
+            BTreeMap {
+                root: nodes[0],
+                len: total,
             }
         }
 
-        impl<K: Ord, V> BTreeMap<K, V> {
+        impl<K: Ord, V> BTreeNode<K, V> {
+            #[inline]
             fn search<Q: Ord>(&self, key: &Q) -> Result<usize, usize>
             where
                 K: Borrow<Q>,
@@ -970,62 +1008,749 @@ pub mod collections {
                 }
                 Result::Err(lo)
             }
+        }
 
+        pub struct BTreeMap<K, V> {
+            root: *mut BTreeNode<K, V>,
+            len: usize,
+        }
+
+        impl<K, V> crate::ops::Drop for BTreeMap<K, V> {
+            fn drop(&mut self) {
+                unsafe {
+                    drop_node(self.root);
+                }
+                self.root = 0 as *mut BTreeNode<K, V>;
+                self.len = 0;
+            }
+        }
+
+        impl<K, V> BTreeMap<K, V> {
+            pub const fn new() -> BTreeMap<K, V> {
+                BTreeMap {
+                    root: 0 as *mut BTreeNode<K, V>,
+                    len: 0,
+                }
+            }
+            #[inline]
+            pub fn len(&self) -> usize {
+                self.len
+            }
+            #[inline]
+            pub fn is_empty(&self) -> bool {
+                self.len == 0
+            }
+            pub fn clear(&mut self) {
+                unsafe {
+                    drop_node(self.root);
+                }
+                self.root = 0 as *mut BTreeNode<K, V>;
+                self.len = 0;
+            }
+            pub fn first_key_value(&self) -> Option<(&K, &V)> {
+                let mut cur = self.root;
+                if (cur as usize) == 0 {
+                    return Option::None;
+                }
+                unsafe {
+                    while !(*cur).children.is_empty() {
+                        cur = (*cur).children[0];
+                    }
+                    Option::Some((&(*cur).entries[0].0, &(*cur).entries[0].1))
+                }
+            }
+            pub fn last_key_value(&self) -> Option<(&K, &V)> {
+                let mut cur = self.root;
+                if (cur as usize) == 0 {
+                    return Option::None;
+                }
+                unsafe {
+                    while !(*cur).children.is_empty() {
+                        let last_c = (*cur).entries.len();
+                        cur = (*cur).children[last_c];
+                    }
+                    let last = (*cur).entries.len() - 1;
+                    Option::Some((&(*cur).entries[last].0, &(*cur).entries[last].1))
+                }
+            }
+
+            unsafe fn insert_at_path(
+                &mut self,
+                path: [(*mut BTreeNode<K, V>, usize); BTREE_MAX_DEPTH],
+                depth: usize,
+                key: K,
+                value: V,
+            ) -> &mut V {
+                unsafe {
+                    if (self.root as usize) == 0 {
+                        let r = new_node::<K, V>();
+                        (*r).entries.push((key, value));
+                        self.root = r;
+                        self.len = 1;
+                        return &mut (*r).entries[0].1;
+                    }
+                    let mut lvl = depth - 1;
+                    let leaf = path[lvl].0;
+                    let pos = path[lvl].1;
+                    (*leaf).entries.insert(pos, (key, value));
+                    self.len += 1;
+                    let mut ret_node = leaf;
+                    let mut ret_idx = pos;
+                    let mut cur = leaf;
+                    while (*cur).entries.len() > BTREE_MAX_KEYS {
+                        let right = new_node::<K, V>();
+                        (*right).entries = (*cur).entries.split_off(BTREE_B);
+                        let median = (*cur).entries.pop().unwrap();
+                        if !(*cur).children.is_empty() {
+                            (*right).children = (*cur).children.split_off(BTREE_B);
+                        }
+                        if lvl == 0 {
+                            let new_root = new_node::<K, V>();
+                            (*new_root).entries.push(median);
+                            (*new_root).children.push(cur);
+                            (*new_root).children.push(right);
+                            self.root = new_root;
+                            if (ret_node as usize) == (cur as usize) {
+                                if ret_idx == BTREE_MIN_KEYS {
+                                    ret_node = new_root;
+                                    ret_idx = 0;
+                                } else if ret_idx > BTREE_MIN_KEYS {
+                                    ret_node = right;
+                                    ret_idx -= BTREE_B;
+                                }
+                            }
+                            break;
+                        } else {
+                            lvl -= 1;
+                            let parent = path[lvl].0;
+                            let p_idx = path[lvl].1;
+                            (*parent).entries.insert(p_idx, median);
+                            (*parent).children.insert(p_idx + 1, right);
+                            if (ret_node as usize) == (cur as usize) {
+                                if ret_idx == BTREE_MIN_KEYS {
+                                    ret_node = parent;
+                                    ret_idx = p_idx;
+                                } else if ret_idx > BTREE_MIN_KEYS {
+                                    ret_node = right;
+                                    ret_idx -= BTREE_B;
+                                }
+                            }
+                            cur = parent;
+                        }
+                    }
+                    &mut (*ret_node).entries[ret_idx].1
+                }
+            }
+
+            unsafe fn remove_at_path(
+                &mut self,
+                mut path: [(*mut BTreeNode<K, V>, usize); BTREE_MAX_DEPTH],
+                mut depth: usize,
+            ) -> (K, V) {
+                unsafe {
+                    let target = path[depth - 1].0;
+                    let target_idx = path[depth - 1].1;
+                    let removed: (K, V);
+                    if !(*target).children.is_empty() {
+                        let mut cur = (*target).children[target_idx];
+                        while !(*cur).children.is_empty() {
+                            let last_c = (*cur).entries.len();
+                            path[depth] = (cur, last_c);
+                            depth += 1;
+                            cur = (*cur).children[last_c];
+                        }
+                        let pred = (*cur).entries.pop().unwrap();
+                        removed = crate::mem::replace(&mut (*target).entries[target_idx], pred);
+                    } else {
+                        removed = (*target).entries.remove(target_idx);
+                        depth -= 1;
+                    }
+                    let mut lvl = depth;
+                    while lvl > 0 {
+                        lvl -= 1;
+                        let parent = path[lvl].0;
+                        let cidx = path[lvl].1;
+                        let child = (*parent).children[cidx];
+                        if (*child).entries.len() >= BTREE_MIN_KEYS {
+                            break;
+                        }
+                        if cidx > 0 && (*(*parent).children[cidx - 1]).entries.len() > BTREE_MIN_KEYS {
+                            let left = (*parent).children[cidx - 1];
+                            let sep = crate::mem::replace(
+                                &mut (*parent).entries[cidx - 1],
+                                (*left).entries.pop().unwrap(),
+                            );
+                            (*child).entries.insert(0, sep);
+                            if !(*left).children.is_empty() {
+                                (*child).children.insert(0, (*left).children.pop().unwrap());
+                            }
+                            break;
+                        } else if cidx + 1 < (*parent).children.len()
+                            && (*(*parent).children[cidx + 1]).entries.len() > BTREE_MIN_KEYS
+                        {
+                            let right = (*parent).children[cidx + 1];
+                            let sep = crate::mem::replace(
+                                &mut (*parent).entries[cidx],
+                                (*right).entries.remove(0),
+                            );
+                            (*child).entries.push(sep);
+                            if !(*right).children.is_empty() {
+                                (*child).children.push((*right).children.remove(0));
+                            }
+                            break;
+                        } else if cidx + 1 < (*parent).children.len() {
+                            merge_children(parent, cidx);
+                        } else {
+                            merge_children(parent, cidx - 1);
+                        }
+                    }
+                    if (*self.root).entries.is_empty() {
+                        let old_root = self.root;
+                        if (*old_root).children.is_empty() {
+                            self.root = 0 as *mut BTreeNode<K, V>;
+                        } else {
+                            self.root = (*old_root).children.remove(0);
+                        }
+                        let _ = crate::boxed::Box::from_raw(old_root);
+                    }
+                    self.len -= 1;
+                    removed
+                }
+            }
+
+            pub fn pop_first(&mut self) -> Option<(K, V)> {
+                let mut cur = self.root;
+                if (cur as usize) == 0 {
+                    return Option::None;
+                }
+                let mut path: [(*mut BTreeNode<K, V>, usize); BTREE_MAX_DEPTH] =
+                    [(0 as *mut BTreeNode<K, V>, 0usize); BTREE_MAX_DEPTH];
+                let mut depth: usize = 0;
+                unsafe {
+                    while !(*cur).children.is_empty() {
+                        path[depth] = (cur, 0);
+                        depth += 1;
+                        cur = (*cur).children[0];
+                    }
+                    path[depth] = (cur, 0);
+                    depth += 1;
+                    Option::Some(self.remove_at_path(path, depth))
+                }
+            }
+
+            pub fn pop_last(&mut self) -> Option<(K, V)> {
+                let mut cur = self.root;
+                if (cur as usize) == 0 {
+                    return Option::None;
+                }
+                let mut path: [(*mut BTreeNode<K, V>, usize); BTREE_MAX_DEPTH] =
+                    [(0 as *mut BTreeNode<K, V>, 0usize); BTREE_MAX_DEPTH];
+                let mut depth: usize = 0;
+                unsafe {
+                    while !(*cur).children.is_empty() {
+                        let last_c = (*cur).entries.len();
+                        path[depth] = (cur, last_c);
+                        depth += 1;
+                        cur = (*cur).children[last_c];
+                    }
+                    let last = (*cur).entries.len() - 1;
+                    path[depth] = (cur, last);
+                    depth += 1;
+                    Option::Some(self.remove_at_path(path, depth))
+                }
+            }
+
+            pub fn retain<F: FnMut(&K, &mut V) -> bool>(&mut self, mut f: F) {
+                if self.len == 0 {
+                    return;
+                }
+                let root = self.root;
+                let cap = self.len;
+                self.root = 0 as *mut BTreeNode<K, V>;
+                self.len = 0;
+                let mut all: Vec<(K, V)> = Vec::with_capacity(cap);
+                unsafe {
+                    flatten_node(root, &mut all);
+                }
+                all.retain_mut(|kv| f(&kv.0, &mut kv.1));
+                let rebuilt = build_from_sorted(all);
+                self.root = rebuilt.root;
+                self.len = rebuilt.len;
+                crate::mem::forget(rebuilt);
+            }
+
+            fn into_sorted_vec(mut self) -> Vec<(K, V)> {
+                let root = self.root;
+                let cap = self.len;
+                self.root = 0 as *mut BTreeNode<K, V>;
+                self.len = 0;
+                let mut out: Vec<(K, V)> = Vec::with_capacity(cap);
+                unsafe {
+                    flatten_node(root, &mut out);
+                }
+                out
+            }
+
+            pub fn iter(&self) -> Iter<K, V> {
+                Iter::new_full(self.root)
+            }
+            pub fn iter_mut(&mut self) -> IterMut<K, V> {
+                IterMut {
+                    inner: Iter::new_full(self.root),
+                }
+            }
+            pub fn keys(&self) -> Keys<K, V> {
+                Keys {
+                    inner: self.iter(),
+                }
+            }
+            pub fn values(&self) -> Values<K, V> {
+                Values {
+                    inner: self.iter(),
+                }
+            }
+            pub fn values_mut(&mut self) -> ValuesMut<K, V> {
+                ValuesMut {
+                    inner: self.iter_mut(),
+                }
+            }
+            pub fn into_keys(self) -> super::hash_map::IntoKeys<K, V> {
+                super::hash_map::IntoKeys {
+                    inner: self.into_sorted_vec().into_iter(),
+                }
+            }
+            pub fn into_values(self) -> super::hash_map::IntoValues<K, V> {
+                super::hash_map::IntoValues {
+                    inner: self.into_sorted_vec().into_iter(),
+                }
+            }
+        }
+
+        pub struct Iter<K, V> {
+            front: [(*mut BTreeNode<K, V>, usize); BTREE_MAX_DEPTH],
+            fdepth: u8,
+            back: [(*mut BTreeNode<K, V>, usize); BTREE_MAX_DEPTH],
+            bdepth: u8,
+        }
+
+        impl<K, V> Iter<K, V> {
+            fn empty() -> Iter<K, V> {
+                Iter {
+                    front: [(0 as *mut BTreeNode<K, V>, 0usize); BTREE_MAX_DEPTH],
+                    fdepth: 0,
+                    back: [(0 as *mut BTreeNode<K, V>, 0usize); BTREE_MAX_DEPTH],
+                    bdepth: 0,
+                }
+            }
+
+            fn new_full(root: *mut BTreeNode<K, V>) -> Iter<K, V> {
+                let mut it = Iter::empty();
+                if (root as usize) == 0 {
+                    return it;
+                }
+                unsafe {
+                    let mut cur = root;
+                    while !(*cur).children.is_empty() {
+                        it.front[it.fdepth as usize] = (cur, 0);
+                        it.fdepth += 1;
+                        cur = (*cur).children[0];
+                    }
+                    it.front[it.fdepth as usize] = (cur, 0);
+                    it.fdepth += 1;
+
+                    let mut rcur = root;
+                    while !(*rcur).children.is_empty() {
+                        let last_c = (*rcur).entries.len();
+                        it.back[it.bdepth as usize] = (rcur, last_c);
+                        it.bdepth += 1;
+                        rcur = (*rcur).children[last_c];
+                    }
+                    it.back[it.bdepth as usize] = (rcur, (*rcur).entries.len() - 1);
+                    it.bdepth += 1;
+                }
+                it
+            }
+
+            #[inline]
+            fn next_ptr(&mut self) -> Option<*mut (K, V)> {
+                if self.fdepth == 0 || self.bdepth == 0 {
+                    return Option::None;
+                }
+                unsafe {
+                    let top = (self.fdepth - 1) as usize;
+                    let (n, i) = self.front[top];
+                    let elem_ptr = (&mut (*n).entries[i]) as *mut (K, V);
+                    let btop = (self.bdepth - 1) as usize;
+                    if (n as usize) == (self.back[btop].0 as usize) && i == self.back[btop].1 {
+                        self.fdepth = 0;
+                        self.bdepth = 0;
+                        return Option::Some(elem_ptr);
+                    }
+                    if !(*n).children.is_empty() {
+                        self.front[top].1 = i + 1;
+                        let mut cur = (*n).children[i + 1];
+                        while !(*cur).children.is_empty() {
+                            self.front[self.fdepth as usize] = (cur, 0);
+                            self.fdepth += 1;
+                            cur = (*cur).children[0];
+                        }
+                        self.front[self.fdepth as usize] = (cur, 0);
+                        self.fdepth += 1;
+                    } else if i + 1 < (*n).entries.len() {
+                        self.front[top].1 = i + 1;
+                    } else {
+                        self.fdepth -= 1;
+                        while self.fdepth > 0 {
+                            let pt = (self.fdepth - 1) as usize;
+                            if self.front[pt].1 < (*self.front[pt].0).entries.len() {
+                                break;
+                            }
+                            self.fdepth -= 1;
+                        }
+                    }
+                    Option::Some(elem_ptr)
+                }
+            }
+
+            #[inline]
+            fn next_back_ptr(&mut self) -> Option<*mut (K, V)> {
+                if self.fdepth == 0 || self.bdepth == 0 {
+                    return Option::None;
+                }
+                unsafe {
+                    let btop = (self.bdepth - 1) as usize;
+                    let (n, i) = self.back[btop];
+                    let elem_ptr = (&mut (*n).entries[i]) as *mut (K, V);
+                    let ftop = (self.fdepth - 1) as usize;
+                    if (n as usize) == (self.front[ftop].0 as usize) && i == self.front[ftop].1 {
+                        self.fdepth = 0;
+                        self.bdepth = 0;
+                        return Option::Some(elem_ptr);
+                    }
+                    if !(*n).children.is_empty() {
+                        let mut cur = (*n).children[i];
+                        while !(*cur).children.is_empty() {
+                            let last_c = (*cur).entries.len();
+                            self.back[self.bdepth as usize] = (cur, last_c);
+                            self.bdepth += 1;
+                            cur = (*cur).children[last_c];
+                        }
+                        self.back[self.bdepth as usize] = (cur, (*cur).entries.len() - 1);
+                        self.bdepth += 1;
+                    } else if i > 0 {
+                        self.back[btop].1 = i - 1;
+                    } else {
+                        self.bdepth -= 1;
+                        while self.bdepth > 0 {
+                            let pt = (self.bdepth - 1) as usize;
+                            if self.back[pt].1 > 0 {
+                                self.back[pt].1 -= 1;
+                                break;
+                            }
+                            self.bdepth -= 1;
+                        }
+                    }
+                    Option::Some(elem_ptr)
+                }
+            }
+        }
+
+        impl<K, V> crate::clone::Clone for Iter<K, V> {
+            fn clone(&self) -> Iter<K, V> {
+                Iter {
+                    front: self.front,
+                    fdepth: self.fdepth,
+                    back: self.back,
+                    bdepth: self.bdepth,
+                }
+            }
+        }
+        impl<K, V> crate::iter::Iterator for Iter<K, V> {
+            type Item = (&K, &V);
+            #[inline]
+            fn next(&mut self) -> Option<(&K, &V)> {
+                match self.next_ptr() {
+                    Option::Some(p) => unsafe { Option::Some((&(*p).0, &(*p).1)) },
+                    Option::None => Option::None,
+                }
+            }
+        }
+        impl<K, V> crate::iter::DoubleEndedIterator for Iter<K, V> {
+            #[inline]
+            fn next_back(&mut self) -> Option<(&K, &V)> {
+                match self.next_back_ptr() {
+                    Option::Some(p) => unsafe { Option::Some((&(*p).0, &(*p).1)) },
+                    Option::None => Option::None,
+                }
+            }
+        }
+
+        pub struct IterMut<K, V> {
+            inner: Iter<K, V>,
+        }
+        impl<K, V> crate::iter::Iterator for IterMut<K, V> {
+            type Item = (&K, &mut V);
+            #[inline]
+            fn next(&mut self) -> Option<(&K, &mut V)> {
+                match self.inner.next_ptr() {
+                    Option::Some(p) => unsafe { Option::Some((&(*p).0, &mut (*p).1)) },
+                    Option::None => Option::None,
+                }
+            }
+        }
+        impl<K, V> crate::iter::DoubleEndedIterator for IterMut<K, V> {
+            #[inline]
+            fn next_back(&mut self) -> Option<(&K, &mut V)> {
+                match self.inner.next_back_ptr() {
+                    Option::Some(p) => unsafe { Option::Some((&(*p).0, &mut (*p).1)) },
+                    Option::None => Option::None,
+                }
+            }
+        }
+
+        pub struct Keys<K, V> {
+            inner: Iter<K, V>,
+        }
+        impl<K, V> crate::clone::Clone for Keys<K, V> {
+            fn clone(&self) -> Keys<K, V> {
+                Keys {
+                    inner: self.inner.clone(),
+                }
+            }
+        }
+        impl<K, V> crate::iter::Iterator for Keys<K, V> {
+            type Item = &K;
+            #[inline]
+            fn next(&mut self) -> Option<&K> {
+                match self.inner.next() {
+                    Option::Some((k, _)) => Option::Some(k),
+                    Option::None => Option::None,
+                }
+            }
+        }
+        impl<K, V> crate::iter::DoubleEndedIterator for Keys<K, V> {
+            #[inline]
+            fn next_back(&mut self) -> Option<&K> {
+                match self.inner.next_back() {
+                    Option::Some((k, _)) => Option::Some(k),
+                    Option::None => Option::None,
+                }
+            }
+        }
+
+        pub struct Values<K, V> {
+            inner: Iter<K, V>,
+        }
+        impl<K, V> crate::clone::Clone for Values<K, V> {
+            fn clone(&self) -> Values<K, V> {
+                Values {
+                    inner: self.inner.clone(),
+                }
+            }
+        }
+        impl<K, V> crate::iter::Iterator for Values<K, V> {
+            type Item = &V;
+            #[inline]
+            fn next(&mut self) -> Option<&V> {
+                match self.inner.next() {
+                    Option::Some((_, v)) => Option::Some(v),
+                    Option::None => Option::None,
+                }
+            }
+        }
+        impl<K, V> crate::iter::DoubleEndedIterator for Values<K, V> {
+            #[inline]
+            fn next_back(&mut self) -> Option<&V> {
+                match self.inner.next_back() {
+                    Option::Some((_, v)) => Option::Some(v),
+                    Option::None => Option::None,
+                }
+            }
+        }
+
+        pub struct ValuesMut<K, V> {
+            inner: IterMut<K, V>,
+        }
+        impl<K, V> crate::iter::Iterator for ValuesMut<K, V> {
+            type Item = &mut V;
+            #[inline]
+            fn next(&mut self) -> Option<&mut V> {
+                match self.inner.next() {
+                    Option::Some((_, v)) => Option::Some(v),
+                    Option::None => Option::None,
+                }
+            }
+        }
+        impl<K, V> crate::iter::DoubleEndedIterator for ValuesMut<K, V> {
+            #[inline]
+            fn next_back(&mut self) -> Option<&mut V> {
+                match self.inner.next_back() {
+                    Option::Some((_, v)) => Option::Some(v),
+                    Option::None => Option::None,
+                }
+            }
+        }
+
+        pub struct Range<K, V> {
+            inner: Iter<K, V>,
+        }
+        impl<K, V> crate::clone::Clone for Range<K, V> {
+            fn clone(&self) -> Range<K, V> {
+                Range {
+                    inner: self.inner.clone(),
+                }
+            }
+        }
+        impl<K, V> crate::iter::Iterator for Range<K, V> {
+            type Item = (&K, &V);
+            #[inline]
+            fn next(&mut self) -> Option<(&K, &V)> {
+                self.inner.next()
+            }
+        }
+        impl<K, V> crate::iter::DoubleEndedIterator for Range<K, V> {
+            #[inline]
+            fn next_back(&mut self) -> Option<(&K, &V)> {
+                self.inner.next_back()
+            }
+        }
+
+        impl<K: Ord, V> BTreeMap<K, V> {
+            fn search_path<Q: Ord>(
+                &self,
+                key: &Q,
+            ) -> (
+                bool,
+                [(*mut BTreeNode<K, V>, usize); BTREE_MAX_DEPTH],
+                usize,
+            )
+            where
+                K: Borrow<Q>,
+            {
+                let mut path: [(*mut BTreeNode<K, V>, usize); BTREE_MAX_DEPTH] =
+                    [(0 as *mut BTreeNode<K, V>, 0usize); BTREE_MAX_DEPTH];
+                let mut depth: usize = 0;
+                let mut cur = self.root;
+                while (cur as usize) != 0 {
+                    unsafe {
+                        match (*cur).search(key) {
+                            Result::Ok(i) => {
+                                path[depth] = (cur, i);
+                                depth += 1;
+                                return (true, path, depth);
+                            }
+                            Result::Err(i) => {
+                                path[depth] = (cur, i);
+                                depth += 1;
+                                if (*cur).children.is_empty() {
+                                    return (false, path, depth);
+                                }
+                                cur = (*cur).children[i];
+                            }
+                        }
+                    }
+                }
+                (false, path, depth)
+            }
+
+            #[inline]
             pub fn get<Q: Ord>(&self, key: &Q) -> Option<&V>
             where
                 K: Borrow<Q>,
             {
-                match self.search(key) {
-                    Result::Ok(i) => Option::Some(&self.entries[i].1),
-                    Result::Err(_) => Option::None,
+                let mut cur = self.root;
+                while (cur as usize) != 0 {
+                    unsafe {
+                        match (*cur).search(key) {
+                            Result::Ok(i) => return Option::Some(&(*cur).entries[i].1),
+                            Result::Err(i) => {
+                                if (*cur).children.is_empty() {
+                                    return Option::None;
+                                }
+                                cur = (*cur).children[i];
+                            }
+                        }
+                    }
                 }
+                Option::None
             }
 
             pub fn get_key_value<Q: Ord>(&self, key: &Q) -> Option<(&K, &V)>
             where
                 K: Borrow<Q>,
             {
-                match self.search(key) {
-                    Result::Ok(i) => Option::Some((&self.entries[i].0, &self.entries[i].1)),
-                    Result::Err(_) => Option::None,
+                let mut cur = self.root;
+                while (cur as usize) != 0 {
+                    unsafe {
+                        match (*cur).search(key) {
+                            Result::Ok(i) => {
+                                return Option::Some((&(*cur).entries[i].0, &(*cur).entries[i].1));
+                            }
+                            Result::Err(i) => {
+                                if (*cur).children.is_empty() {
+                                    return Option::None;
+                                }
+                                cur = (*cur).children[i];
+                            }
+                        }
+                    }
                 }
+                Option::None
             }
 
+            #[inline]
             pub fn get_mut<Q: Ord>(&mut self, key: &Q) -> Option<&mut V>
             where
                 K: Borrow<Q>,
             {
-                match self.search(key) {
-                    Result::Ok(i) => Option::Some(&mut self.entries[i].1),
-                    Result::Err(_) => Option::None,
+                let mut cur = self.root;
+                while (cur as usize) != 0 {
+                    unsafe {
+                        match (*cur).search(key) {
+                            Result::Ok(i) => return Option::Some(&mut (*cur).entries[i].1),
+                            Result::Err(i) => {
+                                if (*cur).children.is_empty() {
+                                    return Option::None;
+                                }
+                                cur = (*cur).children[i];
+                            }
+                        }
+                    }
                 }
+                Option::None
             }
 
+            #[inline]
             pub fn contains_key<Q: Ord>(&self, key: &Q) -> bool
             where
                 K: Borrow<Q>,
             {
-                self.search(key).is_ok()
+                self.get(key).is_some()
             }
 
             pub fn insert(&mut self, key: K, value: V) -> Option<V> {
-                match self.search(&key) {
-                    Result::Ok(i) => Option::Some(crate::mem::replace(&mut self.entries[i].1, value)),
-                    Result::Err(pos) => {
-                        self.entries.insert(pos, (key, value));
-                        Option::None
+                let (found, path, depth) = self.search_path(&key);
+                if found {
+                    let (node, idx) = path[depth - 1];
+                    unsafe {
+                        return Option::Some(crate::mem::replace(&mut (*node).entries[idx].1, value));
                     }
                 }
+                unsafe {
+                    let _ = self.insert_at_path(path, depth, key, value);
+                }
+                Option::None
             }
 
             pub fn remove_entry<Q: Ord>(&mut self, key: &Q) -> Option<(K, V)>
             where
                 K: Borrow<Q>,
             {
-                match self.search(key) {
-                    Result::Ok(i) => Option::Some(self.entries.remove(i)),
-                    Result::Err(_) => Option::None,
+                let (found, path, depth) = self.search_path(key);
+                if !found {
+                    return Option::None;
                 }
+                unsafe { Option::Some(self.remove_at_path(path, depth)) }
             }
 
             pub fn remove<Q: Ord>(&mut self, key: &Q) -> Option<V>
@@ -1039,75 +1764,291 @@ pub mod collections {
             }
 
             pub fn entry(&mut self, key: K) -> Entry<K, V> {
-                match self.search(&key) {
-                    Result::Ok(idx) => Entry::Occupied(OccupiedEntry {
+                let (found, path, depth) = self.search_path(&key);
+                if found {
+                    Entry::Occupied(OccupiedEntry {
                         map: self as *mut BTreeMap<K, V>,
-                        idx,
-                    }),
-                    Result::Err(pos) => Entry::Vacant(VacantEntry {
+                        path,
+                        depth: depth as u8,
+                    })
+                } else {
+                    Entry::Vacant(VacantEntry {
                         map: self as *mut BTreeMap<K, V>,
-                        pos,
+                        path,
+                        depth: depth as u8,
                         key,
-                    }),
+                    })
                 }
             }
 
             pub fn append(&mut self, other: &mut BTreeMap<K, V>) {
-                let mut taken: Vec<(K, V)> = Vec::new();
-                crate::mem::swap(&mut other.entries, &mut taken);
+                if other.len == 0 {
+                    return;
+                }
+                let root = other.root;
+                let cap = other.len;
+                other.root = 0 as *mut BTreeNode<K, V>;
+                other.len = 0;
+                let mut taken: Vec<(K, V)> = Vec::with_capacity(cap);
+                unsafe {
+                    flatten_node(root, &mut taken);
+                }
                 let mut it = taken.into_iter();
                 while let Option::Some((k, v)) = it.next() {
                     let _ = self.insert(k, v);
                 }
             }
 
-            pub fn retain<F: FnMut(&K, &mut V) -> bool>(&mut self, mut f: F) {
-                let mut i: usize = 0;
-                while i < self.entries.len() {
-                    let keep = f(&self.entries[i].0, &mut self.entries[i].1);
-                    if keep {
-                        i += 1;
-                    } else {
-                        let _ = self.entries.remove(i);
+            pub fn split_off<Q: Ord>(&mut self, key: &Q) -> BTreeMap<K, V>
+            where
+                K: Borrow<Q>,
+            {
+                let mut rev: Vec<(K, V)> = Vec::new();
+                loop {
+                    let take = match self.last_key_value() {
+                        Option::Some((k, _)) => {
+                            <Q as crate::cmp::Ord>::cmp(<K as Borrow<Q>>::borrow(k), key)
+                                != Ordering::Less
+                        }
+                        Option::None => false,
+                    };
+                    if !take {
+                        break;
+                    }
+                    if let Option::Some(kv) = self.pop_last() {
+                        rev.push(kv);
                     }
                 }
+                rev.reverse();
+                build_from_sorted(rev)
+            }
+
+            pub fn range<T: Ord, R: crate::ops::RangeBounds<T>>(&self, range: R) -> Range<K, V>
+            where
+                K: Borrow<T>,
+            {
+                let mut it = Iter::empty();
+                if (self.root as usize) == 0 {
+                    return Range { inner: it };
+                }
+                unsafe {
+                    match range.start_bound() {
+                        crate::ops::Bound::Unbounded => {
+                            let mut cur = self.root;
+                            while !(*cur).children.is_empty() {
+                                it.front[it.fdepth as usize] = (cur, 0);
+                                it.fdepth += 1;
+                                cur = (*cur).children[0];
+                            }
+                            it.front[it.fdepth as usize] = (cur, 0);
+                            it.fdepth += 1;
+                        }
+                        crate::ops::Bound::Included(k) => {
+                            let mut cur = self.root;
+                            while (cur as usize) != 0 {
+                                match (*cur).search(k) {
+                                    Result::Ok(i) => {
+                                        it.front[it.fdepth as usize] = (cur, i);
+                                        it.fdepth += 1;
+                                        break;
+                                    }
+                                    Result::Err(pos) => {
+                                        if (*cur).children.is_empty() {
+                                            if pos < (*cur).entries.len() {
+                                                it.front[it.fdepth as usize] = (cur, pos);
+                                                it.fdepth += 1;
+                                            } else {
+                                                while it.fdepth > 0 {
+                                                    let pt = (it.fdepth - 1) as usize;
+                                                    if it.front[pt].1
+                                                        < (*it.front[pt].0).entries.len()
+                                                    {
+                                                        break;
+                                                    }
+                                                    it.fdepth -= 1;
+                                                }
+                                            }
+                                            break;
+                                        }
+                                        it.front[it.fdepth as usize] = (cur, pos);
+                                        it.fdepth += 1;
+                                        cur = (*cur).children[pos];
+                                    }
+                                }
+                            }
+                        }
+                        crate::ops::Bound::Excluded(k) => {
+                            let mut cur = self.root;
+                            while (cur as usize) != 0 {
+                                let pos = match (*cur).search(k) {
+                                    Result::Ok(i) => i + 1,
+                                    Result::Err(i) => i,
+                                };
+                                if (*cur).children.is_empty() {
+                                    if pos < (*cur).entries.len() {
+                                        it.front[it.fdepth as usize] = (cur, pos);
+                                        it.fdepth += 1;
+                                    } else {
+                                        while it.fdepth > 0 {
+                                            let pt = (it.fdepth - 1) as usize;
+                                            if it.front[pt].1 < (*it.front[pt].0).entries.len() {
+                                                break;
+                                            }
+                                            it.fdepth -= 1;
+                                        }
+                                    }
+                                    break;
+                                }
+                                it.front[it.fdepth as usize] = (cur, pos);
+                                it.fdepth += 1;
+                                cur = (*cur).children[pos];
+                            }
+                        }
+                    }
+
+                    if it.fdepth == 0 {
+                        return Range { inner: Iter::empty() };
+                    }
+
+                    match range.end_bound() {
+                        crate::ops::Bound::Unbounded => {
+                            let mut cur = self.root;
+                            while !(*cur).children.is_empty() {
+                                let last_c = (*cur).entries.len();
+                                it.back[it.bdepth as usize] = (cur, last_c);
+                                it.bdepth += 1;
+                                cur = (*cur).children[last_c];
+                            }
+                            it.back[it.bdepth as usize] = (cur, (*cur).entries.len() - 1);
+                            it.bdepth += 1;
+                        }
+                        crate::ops::Bound::Included(k) => {
+                            let mut cur = self.root;
+                            while (cur as usize) != 0 {
+                                match (*cur).search(k) {
+                                    Result::Ok(i) => {
+                                        it.back[it.bdepth as usize] = (cur, i);
+                                        it.bdepth += 1;
+                                        break;
+                                    }
+                                    Result::Err(pos) => {
+                                        if (*cur).children.is_empty() {
+                                            if pos > 0 {
+                                                it.back[it.bdepth as usize] = (cur, pos - 1);
+                                                it.bdepth += 1;
+                                            } else {
+                                                while it.bdepth > 0 {
+                                                    let pt = (it.bdepth - 1) as usize;
+                                                    if it.back[pt].1 > 0 {
+                                                        it.back[pt].1 -= 1;
+                                                        break;
+                                                    }
+                                                    it.bdepth -= 1;
+                                                }
+                                            }
+                                            break;
+                                        }
+                                        it.back[it.bdepth as usize] = (cur, pos);
+                                        it.bdepth += 1;
+                                        cur = (*cur).children[pos];
+                                    }
+                                }
+                            }
+                        }
+                        crate::ops::Bound::Excluded(k) => {
+                            let mut cur = self.root;
+                            while (cur as usize) != 0 {
+                                let pos = match (*cur).search(k) {
+                                    Result::Ok(i) => i,
+                                    Result::Err(i) => i,
+                                };
+                                if (*cur).children.is_empty() {
+                                    if pos > 0 {
+                                        it.back[it.bdepth as usize] = (cur, pos - 1);
+                                        it.bdepth += 1;
+                                    } else {
+                                        while it.bdepth > 0 {
+                                            let pt = (it.bdepth - 1) as usize;
+                                            if it.back[pt].1 > 0 {
+                                                it.back[pt].1 -= 1;
+                                                break;
+                                            }
+                                            it.bdepth -= 1;
+                                        }
+                                    }
+                                    break;
+                                }
+                                it.back[it.bdepth as usize] = (cur, pos);
+                                it.bdepth += 1;
+                                cur = (*cur).children[pos];
+                            }
+                        }
+                    }
+
+                    if it.bdepth == 0 {
+                        return Range { inner: Iter::empty() };
+                    }
+                    let (fn_, fi) = it.front[(it.fdepth - 1) as usize];
+                    let (bn_, bi) = it.back[(it.bdepth - 1) as usize];
+                    if crate::cmp::Ord::cmp(&(*fn_).entries[fi].0, &(*bn_).entries[bi].0)
+                        == Ordering::Greater
+                    {
+                        return Range { inner: Iter::empty() };
+                    }
+                }
+                Range { inner: it }
             }
         }
 
         pub struct OccupiedEntry<K, V> {
             map: *mut BTreeMap<K, V>,
-            idx: usize,
+            path: [(*mut BTreeNode<K, V>, usize); BTREE_MAX_DEPTH],
+            depth: u8,
         }
         impl<K, V> OccupiedEntry<K, V> {
-            pub fn key(&self) -> &K { unsafe { &(*self.map).entries[self.idx].0 } }
-            pub fn get(&self) -> &V { unsafe { &(*self.map).entries[self.idx].1 } }
-            pub fn get_mut(&mut self) -> &mut V { unsafe { &mut (*self.map).entries[self.idx].1 } }
-            pub fn into_mut(self) -> &mut V { unsafe { &mut (*self.map).entries[self.idx].1 } }
+            pub fn key(&self) -> &K {
+                let (n, i) = self.path[(self.depth - 1) as usize];
+                unsafe { &(*n).entries[i].0 }
+            }
+            pub fn get(&self) -> &V {
+                let (n, i) = self.path[(self.depth - 1) as usize];
+                unsafe { &(*n).entries[i].1 }
+            }
+            pub fn get_mut(&mut self) -> &mut V {
+                let (n, i) = self.path[(self.depth - 1) as usize];
+                unsafe { &mut (*n).entries[i].1 }
+            }
+            pub fn into_mut(self) -> &mut V {
+                let (n, i) = self.path[(self.depth - 1) as usize];
+                unsafe { &mut (*n).entries[i].1 }
+            }
             pub fn insert(&mut self, value: V) -> V {
-                unsafe { crate::mem::replace(&mut (*self.map).entries[self.idx].1, value) }
+                let (n, i) = self.path[(self.depth - 1) as usize];
+                unsafe { crate::mem::replace(&mut (*n).entries[i].1, value) }
             }
             pub fn remove(self) -> V {
-                unsafe { (*self.map).entries.remove(self.idx).1 }
+                unsafe { (*self.map).remove_at_path(self.path, self.depth as usize).1 }
             }
             pub fn remove_entry(self) -> (K, V) {
-                unsafe { (*self.map).entries.remove(self.idx) }
+                unsafe { (*self.map).remove_at_path(self.path, self.depth as usize) }
             }
         }
 
         pub struct VacantEntry<K, V> {
             map: *mut BTreeMap<K, V>,
-            pos: usize,
+            path: [(*mut BTreeNode<K, V>, usize); BTREE_MAX_DEPTH],
+            depth: u8,
             key: K,
         }
         impl<K, V> VacantEntry<K, V> {
-            pub fn key(&self) -> &K { &self.key }
-            pub fn into_key(self) -> K { self.key }
+            pub fn key(&self) -> &K {
+                &self.key
+            }
+            pub fn into_key(self) -> K {
+                self.key
+            }
             pub fn insert(self, value: V) -> &mut V {
-                unsafe {
-                    let m = &mut *self.map;
-                    m.entries.insert(self.pos, (self.key, value));
-                    &mut m.entries[self.pos].1
-                }
+                unsafe { (*self.map).insert_at_path(self.path, self.depth as usize, self.key, value) }
             }
         }
 
@@ -1161,31 +2102,38 @@ pub mod collections {
         impl<K, V> crate::iter::IntoIterator for BTreeMap<K, V> {
             type Item = (K, V);
             type IntoIter = IntoIter<K, V>;
-            fn into_iter(self) -> IntoIter<K, V> { self.entries.into_iter() }
+            fn into_iter(self) -> IntoIter<K, V> {
+                self.into_sorted_vec().into_iter()
+            }
         }
         impl<K, V> crate::iter::IntoIterator for &BTreeMap<K, V> {
             type Item = (&K, &V);
-            type IntoIter = super::hash_map::Iter<K, V>;
-            fn into_iter(self) -> super::hash_map::Iter<K, V> { self.iter() }
+            type IntoIter = Iter<K, V>;
+            fn into_iter(self) -> Iter<K, V> {
+                self.iter()
+            }
         }
         impl<K, V> crate::iter::IntoIterator for &mut BTreeMap<K, V> {
             type Item = (&K, &mut V);
-            type IntoIter = super::hash_map::IterMut<K, V>;
-            fn into_iter(self) -> super::hash_map::IterMut<K, V> { self.iter_mut() }
+            type IntoIter = IterMut<K, V>;
+            fn into_iter(self) -> IterMut<K, V> {
+                self.iter_mut()
+            }
         }
         impl<K: crate::hash::Hash, V: crate::hash::Hash> crate::hash::Hash for BTreeMap<K, V> {
             fn hash<H: crate::hash::Hasher>(&self, state: &mut H) {
-                crate::hash::Hash::hash(&self.entries.len(), state);
-                let mut i: usize = 0;
-                while i < self.entries.len() {
-                    crate::hash::Hash::hash(&self.entries[i].0, state);
-                    crate::hash::Hash::hash(&self.entries[i].1, state);
-                    i += 1;
+                crate::hash::Hash::hash(&self.len, state);
+                let mut it = self.iter();
+                while let Option::Some((k, v)) = it.next() {
+                    crate::hash::Hash::hash(k, state);
+                    crate::hash::Hash::hash(v, state);
                 }
             }
         }
         impl<K, V> crate::default::Default for BTreeMap<K, V> {
-            fn default() -> BTreeMap<K, V> { BTreeMap::new() }
+            fn default() -> BTreeMap<K, V> {
+                BTreeMap::new()
+            }
         }
         impl<K: Ord, V> crate::iter::FromIterator<(K, V)> for BTreeMap<K, V> {
             fn from_iter<I: crate::iter::IntoIterator<Item = (K, V)>>(iter: I) -> BTreeMap<K, V> {
@@ -1206,42 +2154,34 @@ pub mod collections {
             }
         }
         impl<K: crate::clone::Clone, V: crate::clone::Clone> crate::clone::Clone for BTreeMap<K, V> {
-            fn clone(&self) -> BTreeMap<K, V> { BTreeMap { entries: self.entries.clone() } }
+            fn clone(&self) -> BTreeMap<K, V> {
+                BTreeMap {
+                    root: unsafe { clone_node(self.root) },
+                    len: self.len,
+                }
+            }
         }
         impl<K: PartialEq, V: PartialEq> PartialEq for BTreeMap<K, V> {
             fn eq(&self, other: &BTreeMap<K, V>) -> bool {
-                if self.entries.len() != other.entries.len() { return false; }
-                let mut i: usize = 0;
-                while i < self.entries.len() {
-                    if !PartialEq::eq(&self.entries[i].0, &other.entries[i].0)
-                        || !PartialEq::eq(&self.entries[i].1, &other.entries[i].1)
-                    {
-                        return false;
+                if self.len != other.len {
+                    return false;
+                }
+                let mut ia = self.iter();
+                let mut ib = other.iter();
+                while let Option::Some((ka, va)) = ia.next() {
+                    match ib.next() {
+                        Option::Some((kb, vb)) => {
+                            if !PartialEq::eq(ka, kb) || !PartialEq::eq(va, vb) {
+                                return false;
+                            }
+                        }
+                        Option::None => return false,
                     }
-                    i += 1;
                 }
                 true
             }
         }
         impl<K: Eq, V: Eq> Eq for BTreeMap<K, V> {}
-        impl<K: Ord, V> crate::iter::FromIterator<(K, V)> for BTreeMap<K, V> {
-            fn from_iter<I: crate::iter::IntoIterator<Item = (K, V)>>(iter: I) -> BTreeMap<K, V> {
-                let mut m = BTreeMap::new();
-                let mut it = iter.into_iter();
-                while let Option::Some((k, v)) = it.next() {
-                    let _ = m.insert(k, v);
-                }
-                m
-            }
-        }
-        impl<K: Ord, V> crate::iter::Extend<(K, V)> for BTreeMap<K, V> {
-            fn extend<I: crate::iter::IntoIterator<Item = (K, V)>>(&mut self, iter: I) {
-                let mut it = iter.into_iter();
-                while let Option::Some((k, v)) = it.next() {
-                    let _ = self.insert(k, v);
-                }
-            }
-        }
         impl<K: Ord, V, Q: Ord> crate::ops::Index<&Q> for BTreeMap<K, V>
         where
             K: Borrow<Q>,
@@ -1254,10 +2194,9 @@ pub mod collections {
         impl<K: crate::fmt::Debug, V: crate::fmt::Debug> crate::fmt::Debug for BTreeMap<K, V> {
             fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
                 let mut m = f.debug_map();
-                let mut i: usize = 0;
-                while i < self.entries.len() {
-                    m.entry(&self.entries[i].0, &self.entries[i].1);
-                    i += 1;
+                let mut it = self.iter();
+                while let Option::Some((k, v)) = it.next() {
+                    m.entry(k, v);
                 }
                 m.finish()
             }
@@ -1269,7 +2208,7 @@ pub mod collections {
         use crate::cmp::{Eq, Ord, PartialEq};
         use crate::option::Option;
 
-        pub type Iter<T> = super::hash_map::Keys<T, ()>;
+        pub type Iter<T> = super::btree_map::Keys<T, ()>;
         pub type IntoIter<T> = super::hash_set::IntoIter<T>;
 
         pub struct BTreeSet<T> {
@@ -1279,7 +2218,9 @@ pub mod collections {
             pub const fn new() -> BTreeSet<T> {
                 BTreeSet { map: super::btree_map::BTreeMap::new() }
             }
+            #[inline]
             pub fn len(&self) -> usize { self.map.len() }
+            #[inline]
             pub fn is_empty(&self) -> bool { self.map.is_empty() }
             pub fn clear(&mut self) { self.map.clear(); }
             pub fn first(&self) -> Option<&T> {
@@ -1306,16 +2247,9 @@ pub mod collections {
                     Option::None => Option::None,
                 }
             }
-            pub fn iter(&self) -> super::hash_map::Keys<T, ()> { self.map.keys() }
+            pub fn iter(&self) -> Iter<T> { self.map.keys() }
             pub fn retain<F: FnMut(&T) -> bool>(&mut self, mut f: F) {
-                let mut i: usize = 0;
-                while i < self.map.entries.len() {
-                    if !f(&self.map.entries[i].0) {
-                        let _ = self.map.entries.remove(i);
-                    } else {
-                        i += 1;
-                    }
-                }
+                self.map.retain(|k, _| f(k));
             }
         }
 
@@ -1344,16 +2278,13 @@ pub mod collections {
         }
 
         pub struct Difference<T> {
-            a: &BTreeSet<T>,
+            a: Iter<T>,
             b: &BTreeSet<T>,
-            idx: usize,
         }
         impl<T: Ord> crate::iter::Iterator for Difference<T> {
             type Item = &T;
             fn next(&mut self) -> Option<&T> {
-                while self.idx < self.a.map.entries.len() {
-                    let k = &self.a.map.entries[self.idx].0;
-                    self.idx += 1;
+                while let Option::Some(k) = self.a.next() {
                     if !self.b.contains(k) {
                         return Option::Some(k);
                     }
@@ -1363,16 +2294,13 @@ pub mod collections {
         }
 
         pub struct Intersection<T> {
-            a: &BTreeSet<T>,
+            a: Iter<T>,
             b: &BTreeSet<T>,
-            idx: usize,
         }
         impl<T: Ord> crate::iter::Iterator for Intersection<T> {
             type Item = &T;
             fn next(&mut self) -> Option<&T> {
-                while self.idx < self.a.map.entries.len() {
-                    let k = &self.a.map.entries[self.idx].0;
-                    self.idx += 1;
+                while let Option::Some(k) = self.a.next() {
                     if self.b.contains(k) {
                         return Option::Some(k);
                     }
@@ -1381,44 +2309,92 @@ pub mod collections {
             }
         }
 
+        pub struct Union<T> {
+            a: Iter<T>,
+            b: Iter<T>,
+            pa: Option<&T>,
+            pb: Option<&T>,
+        }
+        impl<T: Ord> crate::iter::Iterator for Union<T> {
+            type Item = &T;
+            fn next(&mut self) -> Option<&T> {
+                if self.pa.is_none() {
+                    self.pa = self.a.next();
+                }
+                if self.pb.is_none() {
+                    self.pb = self.b.next();
+                }
+                match (self.pa, self.pb) {
+                    (Option::Some(ka), Option::Some(kb)) => match crate::cmp::Ord::cmp(ka, kb) {
+                        crate::cmp::Ordering::Less => {
+                            self.pa = Option::None;
+                            Option::Some(ka)
+                        }
+                        crate::cmp::Ordering::Greater => {
+                            self.pb = Option::None;
+                            Option::Some(kb)
+                        }
+                        crate::cmp::Ordering::Equal => {
+                            self.pa = Option::None;
+                            self.pb = Option::None;
+                            Option::Some(ka)
+                        }
+                    },
+                    (Option::Some(ka), Option::None) => {
+                        self.pa = Option::None;
+                        Option::Some(ka)
+                    }
+                    (Option::None, Option::Some(kb)) => {
+                        self.pb = Option::None;
+                        Option::Some(kb)
+                    }
+                    (Option::None, Option::None) => Option::None,
+                }
+            }
+        }
+
         pub struct SymmetricDifference<T> {
-            a: &BTreeSet<T>,
-            b: &BTreeSet<T>,
-            ia: usize,
-            ib: usize,
+            a: Iter<T>,
+            b: Iter<T>,
+            pa: Option<&T>,
+            pb: Option<&T>,
         }
         impl<T: Ord> crate::iter::Iterator for SymmetricDifference<T> {
             type Item = &T;
             fn next(&mut self) -> Option<&T> {
-                while self.ia < self.a.map.entries.len() && self.ib < self.b.map.entries.len() {
-                    let ka = &self.a.map.entries[self.ia].0;
-                    let kb = &self.b.map.entries[self.ib].0;
-                    match crate::cmp::Ord::cmp(ka, kb) {
-                        crate::cmp::Ordering::Less => {
-                            self.ia += 1;
+                loop {
+                    if self.pa.is_none() {
+                        self.pa = self.a.next();
+                    }
+                    if self.pb.is_none() {
+                        self.pb = self.b.next();
+                    }
+                    match (self.pa, self.pb) {
+                        (Option::Some(ka), Option::Some(kb)) => match crate::cmp::Ord::cmp(ka, kb) {
+                            crate::cmp::Ordering::Less => {
+                                self.pa = Option::None;
+                                return Option::Some(ka);
+                            }
+                            crate::cmp::Ordering::Greater => {
+                                self.pb = Option::None;
+                                return Option::Some(kb);
+                            }
+                            crate::cmp::Ordering::Equal => {
+                                self.pa = Option::None;
+                                self.pb = Option::None;
+                            }
+                        },
+                        (Option::Some(ka), Option::None) => {
+                            self.pa = Option::None;
                             return Option::Some(ka);
                         }
-                        crate::cmp::Ordering::Greater => {
-                            self.ib += 1;
+                        (Option::None, Option::Some(kb)) => {
+                            self.pb = Option::None;
                             return Option::Some(kb);
                         }
-                        crate::cmp::Ordering::Equal => {
-                            self.ia += 1;
-                            self.ib += 1;
-                        }
+                        (Option::None, Option::None) => return Option::None,
                     }
                 }
-                if self.ia < self.a.map.entries.len() {
-                    let ka = &self.a.map.entries[self.ia].0;
-                    self.ia += 1;
-                    return Option::Some(ka);
-                }
-                if self.ib < self.b.map.entries.len() {
-                    let kb = &self.b.map.entries[self.ib].0;
-                    self.ib += 1;
-                    return Option::Some(kb);
-                }
-                Option::None
             }
         }
 
@@ -1440,9 +2416,7 @@ pub mod collections {
                 BTreeSet { map: self.map.split_off(key) }
             }
             pub fn append(&mut self, other: &mut BTreeSet<T>) {
-                while let Option::Some(v) = other.pop_first() {
-                    let _ = self.insert(v);
-                }
+                self.map.append(&mut other.map);
             }
             pub fn range<K: Ord, R: crate::ops::RangeBounds<K>>(&self, range: R) -> Range<T>
             where
@@ -1451,13 +2425,16 @@ pub mod collections {
                 Range { inner: self.map.range(range) }
             }
             pub fn difference(&self, other: &BTreeSet<T>) -> Difference<T> {
-                Difference { a: self, b: other, idx: 0 }
+                Difference { a: self.iter(), b: other }
             }
             pub fn intersection(&self, other: &BTreeSet<T>) -> Intersection<T> {
-                Intersection { a: self, b: other, idx: 0 }
+                Intersection { a: self.iter(), b: other }
+            }
+            pub fn union(&self, other: &BTreeSet<T>) -> Union<T> {
+                Union { a: self.iter(), b: other.iter(), pa: Option::None, pb: Option::None }
             }
             pub fn symmetric_difference(&self, other: &BTreeSet<T>) -> SymmetricDifference<T> {
-                SymmetricDifference { a: self, b: other, ia: 0, ib: 0 }
+                SymmetricDifference { a: self.iter(), b: other.iter(), pa: Option::None, pb: Option::None }
             }
         }
         impl<T: Ord, const N: usize> crate::convert::From<[T; N]> for BTreeSet<T> {
@@ -1473,13 +2450,13 @@ pub mod collections {
             type Item = T;
             type IntoIter = super::hash_set::IntoIter<T>;
             fn into_iter(self) -> super::hash_set::IntoIter<T> {
-                super::hash_set::IntoIter { inner: self.map.entries.into_iter() }
+                super::hash_set::IntoIter { inner: self.map.into_iter() }
             }
         }
         impl<T> crate::iter::IntoIterator for &BTreeSet<T> {
             type Item = &T;
-            type IntoIter = super::hash_map::Keys<T, ()>;
-            fn into_iter(self) -> super::hash_map::Keys<T, ()> { self.iter() }
+            type IntoIter = Iter<T>;
+            fn into_iter(self) -> Iter<T> { self.iter() }
         }
         impl<T> crate::default::Default for BTreeSet<T> {
             fn default() -> BTreeSet<T> { BTreeSet::new() }
@@ -1520,10 +2497,9 @@ pub mod collections {
         impl<T: crate::fmt::Debug> crate::fmt::Debug for BTreeSet<T> {
             fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
                 let mut s = f.debug_set();
-                let mut i: usize = 0;
-                while i < self.map.entries.len() {
-                    s.entry(&self.map.entries[i].0);
-                    i += 1;
+                let mut it = self.iter();
+                while let Option::Some(k) = it.next() {
+                    s.entry(k);
                 }
                 s.finish()
             }

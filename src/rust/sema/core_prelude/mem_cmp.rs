@@ -793,15 +793,19 @@ pub mod mem {
     }
 
     impl<T> ManuallyDrop<T> {
+        #[inline(always)]
         pub const fn new(value: T) -> ManuallyDrop<T> {
             ManuallyDrop { __md_value: value }
         }
+        #[inline(always)]
         pub const fn into_inner(slot: ManuallyDrop<T>) -> T {
             slot.__md_value
         }
+        #[inline]
         pub unsafe fn take(slot: &mut ManuallyDrop<T>) -> T {
             unsafe { crate::ptr::read(&slot.__md_value as *const T) }
         }
+        #[inline]
         pub unsafe fn drop(slot: &mut ManuallyDrop<T>) {
             unsafe {
                 crate::ptr::drop_in_place(&mut slot.__md_value as *mut T);
@@ -810,11 +814,13 @@ pub mod mem {
     }
     impl<T> crate::ops::Deref for ManuallyDrop<T> {
         type Target = T;
+        #[inline(always)]
         fn deref(&self) -> &T {
             &self.__md_value
         }
     }
     impl<T> crate::ops::DerefMut for ManuallyDrop<T> {
+        #[inline(always)]
         fn deref_mut(&mut self) -> &mut T {
             &mut self.__md_value
         }
@@ -895,19 +901,42 @@ pub mod ptr {
         r as *mut T
     }
     pub unsafe fn drop_in_place<T>(_to_drop: *mut T) {}
+    #[inline(always)]
     pub unsafe fn read<T>(src: *const T) -> T {
         unsafe { *src }
     }
+    #[inline]
     pub unsafe fn write<T>(dst: *mut T, src: T) {
         let src = crate::mem::ManuallyDrop::new(src);
         let sz = crate::mem::size_of::<T>();
-        if sz > 0 {
+        let al = crate::mem::align_of::<T>();
+        let sp = (&src as *const crate::mem::ManuallyDrop<T>) as *const u8;
+        if sz == 8 && al >= 8 {
             unsafe {
-                crate::alloc::memcpy(
-                    dst as *mut u8,
-                    (&src as *const crate::mem::ManuallyDrop<T>) as *const u8,
-                    sz,
-                );
+                *(dst as *mut u64) = *(sp as *const u64);
+            }
+        } else if sz == 4 && al >= 4 {
+            unsafe {
+                *(dst as *mut u32) = *(sp as *const u32);
+            }
+        } else if sz == 1 {
+            unsafe {
+                *(dst as *mut u8) = *sp;
+            }
+        } else if sz == 2 && al >= 2 {
+            unsafe {
+                *(dst as *mut u16) = *(sp as *const u16);
+            }
+        } else if sz == 16 && al >= 8 {
+            unsafe {
+                let d = dst as *mut u64;
+                let s = sp as *const u64;
+                *d = *s;
+                *((d as usize + 8) as *mut u64) = *((s as usize + 8) as *const u64);
+            }
+        } else if sz > 0 {
+            unsafe {
+                crate::alloc::memcpy(dst as *mut u8, sp, sz);
             }
         }
     }
@@ -968,6 +997,7 @@ pub mod ptr {
     pub fn slice_from_raw_parts_mut<T>(data: *mut T, len: usize) -> *mut [T] {
         unsafe { crate::slice::from_raw_parts_mut(data, len) as *mut [T] }
     }
+    #[inline]
     pub unsafe fn replace<T>(dst: *mut T, src: T) -> T {
         unsafe {
             let old = read(dst);
@@ -975,6 +1005,7 @@ pub mod ptr {
             old
         }
     }
+    #[inline]
     pub unsafe fn swap<T>(x: *mut T, y: *mut T) {
         if x == y {
             return;
@@ -983,16 +1014,65 @@ pub mod ptr {
         if sz == 0 {
             return;
         }
-        unsafe {
-            let tmp = crate::mem::ManuallyDrop::new(read(x));
-            crate::alloc::memcpy(x as *mut u8, y as *const u8, sz);
-            crate::alloc::memcpy(
-                y as *mut u8,
-                (&tmp as *const crate::mem::ManuallyDrop<T>) as *const u8,
-                sz,
-            );
+        let al = crate::mem::align_of::<T>();
+        if sz == 8 && al >= 8 {
+            unsafe {
+                let px = x as *mut u64;
+                let py = y as *mut u64;
+                let t = *px;
+                *px = *py;
+                *py = t;
+            }
+        } else if sz == 4 && al >= 4 {
+            unsafe {
+                let px = x as *mut u32;
+                let py = y as *mut u32;
+                let t = *px;
+                *px = *py;
+                *py = t;
+            }
+        } else if sz == 1 {
+            unsafe {
+                let px = x as *mut u8;
+                let py = y as *mut u8;
+                let t = *px;
+                *px = *py;
+                *py = t;
+            }
+        } else if sz == 2 && al >= 2 {
+            unsafe {
+                let px = x as *mut u16;
+                let py = y as *mut u16;
+                let t = *px;
+                *px = *py;
+                *py = t;
+            }
+        } else if sz == 16 && al >= 8 {
+            unsafe {
+                let px0 = x as *mut u64;
+                let py0 = y as *mut u64;
+                let px1 = (x as usize + 8) as *mut u64;
+                let py1 = (y as usize + 8) as *mut u64;
+                let t0 = *px0;
+                let t1 = *px1;
+                *px0 = *py0;
+                *px1 = *py1;
+                *py0 = t0;
+                *py1 = t1;
+            }
+        } else {
+            unsafe {
+                let tmp = crate::mem::ManuallyDrop::new(read(x));
+                crate::alloc::memcpy(x as *mut u8, y as *const u8, sz);
+                crate::alloc::memcpy(
+                    y as *mut u8,
+                    (&tmp as *const crate::mem::ManuallyDrop<T>) as *const u8,
+                    sz,
+                );
+            }
         }
     }
+    #[inline]
     pub unsafe fn copy_nonoverlapping<T>(src: *const T, dst: *mut T, count: usize) {
         let n = count * crate::mem::size_of::<T>();
         if n > 0 {
@@ -1001,6 +1081,7 @@ pub mod ptr {
             }
         }
     }
+    #[inline]
     pub unsafe fn copy<T>(src: *const T, dst: *mut T, count: usize) {
         let n = count * crate::mem::size_of::<T>();
         if n > 0 {

@@ -6241,6 +6241,35 @@ pub fn main() u8 {
     );
 }
 
+/// A comptime store to a slice's `ptr` or `len` changes that field of the
+/// slice in place, an undefined slice's included.
+#[test]
+fn a_comptime_store_to_a_slice_field_changes_the_slice() {
+    run_zig_both(
+        r#"
+const L = struct { items: []u8 };
+fn grow(l: *L, m: []u8) void {
+    l.items.ptr = m.ptr;
+    l.items.len += 1;
+}
+pub fn main() u8 {
+    const v = comptime blk: {
+        var a: [4]u8 = .{ 1, 2, 3, 4 };
+        var b: [4]u8 = .{ 5, 6, 7, 8 };
+        var l = L{ .items = a[0..2] };
+        grow(&l, &b);
+        var sl: []u8 = undefined;
+        sl.ptr = &a;
+        sl.len = 4;
+        break :blk l.items[2] + sl[3] + @as(u8, @intCast(l.items.len));
+    };
+    return v - 14;
+}
+"#,
+        0,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

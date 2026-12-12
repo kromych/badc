@@ -1811,6 +1811,18 @@ impl Sema {
                 .iter()
                 .position(|f| f.name == name)
                 .map(|i| (i, s.fields[i].ty)),
+            // A slice's `ptr` and `len` are its fields 0 and 1.
+            TypeKind::Pointer(p) if p.size == PtrSize::Slice => match name {
+                "ptr" => {
+                    let many = PtrTypeInfo {
+                        size: PtrSize::Many,
+                        ..p.clone()
+                    };
+                    Some((0, self.types.intern_ptr(many)))
+                }
+                "len" => Some((1, TypeId::USIZE)),
+                _ => None,
+            },
             TypeKind::Union(u) => {
                 let i = u.fields.iter().position(|f| f.name == name)?;
                 let (fty, tag_val, layout) = (u.fields[i].ty, u.fields[i].tag_val, u.layout);

@@ -629,6 +629,15 @@ impl ComptimeHeap {
                     let byte = *b.get(*i)?;
                     return Some(ComptimeVal::Int(i128::from(byte)));
                 }
+                (ComptimeVal::Slice { ptr, len }, ComptimePathStep::Field(f))
+                    if i + 1 == path.len() =>
+                {
+                    return match f {
+                        0 => Some(ComptimeVal::Ptr(ptr.clone())),
+                        1 => Some(ComptimeVal::Int(*len as i128)),
+                        _ => None,
+                    };
+                }
                 (ComptimeVal::Union { payload, .. }, ComptimePathStep::Field(_))
                 | (ComptimeVal::Optional(Some(payload)), ComptimePathStep::Payload)
                 | (ComptimeVal::ErrorUnion(Ok(payload)), ComptimePathStep::Payload) => {
@@ -764,6 +773,9 @@ fn step_type(types: &TypeTable, ty: TypeId, step: &ComptimePathStep) -> Option<T
         (_, ComptimePathStep::View { ty, .. }) => *ty,
         (TypeKind::Struct(s), ComptimePathStep::Field(i)) => s.fields.get(*i)?.ty,
         (TypeKind::Union(u), ComptimePathStep::Field(i)) => u.fields.get(*i)?.ty,
+        (TypeKind::Pointer(p), ComptimePathStep::Field(1)) if p.size == PtrSize::Slice => {
+            TypeId::USIZE
+        }
         (TypeKind::Array(a), _) => a.child,
         (TypeKind::Vector(v), _) => v.child,
         (TypeKind::Optional(c), ComptimePathStep::Payload) => *c,
@@ -815,6 +827,17 @@ fn write_path_rec(
             } else {
                 false
             }
+        }
+        (ComptimeVal::Slice { ptr, len }, ComptimePathStep::Field(f)) if rest.is_empty() => {
+            match (f, val) {
+                (0, ComptimeVal::Ptr(p)) => *ptr = p,
+                (1, v) => match v.as_int().and_then(|n| usize::try_from(n).ok()) {
+                    Some(n) => *len = n,
+                    None => return false,
+                },
+                _ => return false,
+            }
+            true
         }
         (ComptimeVal::Union { payload, .. }, ComptimePathStep::Field(_))
         | (ComptimeVal::Optional(Some(payload)), ComptimePathStep::Payload)

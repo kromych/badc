@@ -258,6 +258,22 @@
         "command": "badc.explainDiagnostic",
         "title": "Explain Diagnostic",
         "category": "badc"
+      },
+      {
+        "command": "badc.showAsm",
+        "title": "Show Assembly",
+        "category": "badc",
+        "icon": "$(file-code)"
+      },
+      {
+        "command": "badc.showSsa",
+        "title": "Show SSA",
+        "category": "badc"
+      },
+      {
+        "command": "badc.showPreprocessed",
+        "title": "Show Preprocessed",
+        "category": "badc"
       }
     ],
     "menus": {
@@ -271,6 +287,37 @@
           "command": "badc.stopRun",
           "when": "badc.isRunning",
           "group": "navigation"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "badc.showAsm",
+          "when": "editorLangId =~ /^(c|badc-(modula2|hare|c3|zig|fortran|fortran-fixed|asm))$/",
+          "group": "badc@1"
+        },
+        {
+          "command": "badc.showSsa",
+          "when": "editorLangId =~ /^(c|badc-(modula2|hare|c3|zig|fortran|fortran-fixed|asm))$/",
+          "group": "badc@2"
+        },
+        {
+          "command": "badc.showPreprocessed",
+          "when": "editorLangId =~ /^(c|badc-(fortran|fortran-fixed|asm))$/",
+          "group": "badc@3"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "badc.showAsm",
+          "when": "editorLangId =~ /^(c|badc-(modula2|hare|c3|zig|fortran|fortran-fixed|asm))$/"
+        },
+        {
+          "command": "badc.showSsa",
+          "when": "editorLangId =~ /^(c|badc-(modula2|hare|c3|zig|fortran|fortran-fixed|asm))$/"
+        },
+        {
+          "command": "badc.showPreprocessed",
+          "when": "editorLangId =~ /^(c|badc-(fortran|fortran-fixed|asm))$/"
         }
       ]
     },

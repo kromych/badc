@@ -7,9 +7,10 @@ import * as runner from "./runner.mjs";
 import { loadSiteModules } from "./runtime.mjs";
 import * as semanticTokens from "./semanticTokens.mjs";
 import { readSettings } from "./settings.mjs";
+import * as views from "./views.mjs";
 import { BadcWasmClient } from "./wasmClient.mjs";
 
-const FEATURES = [runner, diagnostics, semanticTokens];
+const FEATURES = [runner, diagnostics, semanticTokens, views];
 
 function registerStatusBar(ctx) {
   const { vscode, session, site } = ctx;

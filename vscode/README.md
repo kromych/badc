@@ -90,6 +90,19 @@ The **Explain** quick fix on a badc diagnostic, and **badc: Explain
 Diagnostic** with a code or name, open its catalog entry as
 `badc --explain` prints it.
 
+## Views
+
+**badc: Show Assembly** (`-S`), **badc: Show SSA** and **badc: Show
+Preprocessed** (`-E`), in the editor's context menu, open the project's
+output beside the source as a read-only document, for the status bar's
+target and `-O`. A view is compiled again when a file of its project is
+edited or saved and when the target or `-O` changes. In an assembly or
+SSA view, the lines produced for the cursor's source line are
+highlighted, and the cursor on a view's line highlights the source line
+it came from, in whichever file of the project it is. The preprocessed
+view exists for C, Fortran and assembly, as `-E` does, and has the
+source's language; a failed compile shows its diagnostics in the view.
+
 ## Building
 
     python3 vscode/build.py          # stage vscode/runtime/, check the manifest
@@ -114,13 +127,17 @@ stands in for the VS Code API.
 
 * `manifest`: the files the manifest names, that every grammar and
   configuration regex compiles, that each extension maps to the language
-  the playground's highlighter gives it, and the scopes of a sample line in
-  each language.
+  the playground's highlighter gives it, the scopes of a sample line in
+  each language, and that a menu offers a command only in the languages
+  that serve its request.
 * `project`: the files a request sends, entry points, `-O` handling.
 * `run`: requests in order with streamed output, the host's caps, timeouts
   and stops, and the Run command in the mock.
 * `semanticTokens`: tokens split at line ends, each language's sample,
   the examples' tokens within their lines, the languages served.
+* `views`: line maps; highlighting from source to assembly and back
+  across two files; refresh on edit, save and target; the preprocessed
+  view's language and the languages that have one.
 * `diagnostics`: each file's diagnostics, an unsaved buffer's, a bundled
   header's; on save, on type, off, and on a change of target; Explain;
   Run's diagnostics.

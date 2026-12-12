@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { LANGUAGES } from "../src/languages.mjs";
 
 const readJson = (ctx, rel) => JSON.parse(readFileSync(path.join(ctx.extRoot, rel), "utf8"));
 const manifest = (ctx) => readJson(ctx, "package.json");
@@ -80,6 +81,9 @@ function scanLine(grammar, line) {
   }
   return out;
 }
+
+// The request each command that a menu or key offers per language sends.
+const COMMAND_MODES = { "badc.runFile": "run", "badc.showAsm": "asm", "badc.showSsa": "ssa", "badc.showPreprocessed": "pp" };
 
 const scopeOf = (grammar, line, text) => scanLine(grammar, line).find(([t]) => t === text)?.[1] || "";
 
@@ -196,6 +200,21 @@ export const tests = [
       assert.equal(long.indexOf("OVERFLOW"), 72);
       assert.match(scanLine(fixed, long).at(-1)[1], /^comment/);
       assert.ok(!scanLine(fixed, "      X = 1.0").some(([, s]) => s.startsWith("comment")));
+    },
+  ],
+  [
+    "a menu or key offers a command only in the languages that serve its request",
+    (ctx) => {
+      const c = manifest(ctx).contributes;
+      const entries = [...Object.values(c.menus).flat(), ...c.keybindings].filter((e) => /editorLangId/.test(e.when || ""));
+      for (const { command, when } of entries) {
+        const mode = COMMAND_MODES[command];
+        assert.ok(mode, `${command}: ${when}`);
+        const re = new RegExp(/editorLangId =~ \/(.+?)\/(?=\s|$)/.exec(when)[1]);
+        const want = Object.keys(LANGUAGES).filter((id) => LANGUAGES[id].modes.includes(mode));
+        assert.deepEqual(Object.keys(LANGUAGES).filter((id) => re.test(id)), want, `${command}: ${when}`);
+      }
+      assert.ok(entries.length >= 8, `${entries.length} entries`);
     },
   ],
   [

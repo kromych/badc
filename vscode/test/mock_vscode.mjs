@@ -66,8 +66,9 @@ export function createMockVscode(workspaceDir, settings = {}) {
   let activeTextEditor = null;
 
   function makeDoc(uri, text, languageId) {
-    const lines = text.split(/\r?\n/);
-    return { uri, fileName: uri.fsPath, languageId, isDirty: false, lineCount: lines.length, getText: () => text, lineAt: (i) => ({ text: lines[i] ?? "" }) };
+    const doc = { uri, fileName: uri.fsPath, languageId, isDirty: false, getText: () => doc.text, lineAt: (i) => ({ text: doc.lines[i] ?? "" }) };
+    doc.setText = (t) => Object.assign(doc, { text: t, lines: t.split(/\r?\n/), lineCount: t.split(/\r?\n/).length });
+    return doc.setText(text);
   }
 
   function makeEditor(doc) {
@@ -211,11 +212,14 @@ export function createMockVscode(workspaceDir, settings = {}) {
       getWorkspaceFolder: () => ({ uri: Uri.file(workspaceDir) }),
       registerTextDocumentContentProvider(scheme, provider) {
         providers.set(scheme, provider);
-        return { dispose: () => providers.delete(scheme) };
+        const sub = provider.onDidChange?.(async (uri) => docs.get(uri.toString())?.setText(await provider.provideTextDocumentContent(uri)));
+        return { dispose: () => (providers.delete(scheme), sub?.dispose()) };
       },
       async openTextDocument(arg) {
         if (arg?.scheme && arg.scheme !== "file") {
-          const doc = makeDoc(arg, await providers.get(arg.scheme).provideTextDocumentContent(arg), "plaintext");
+          const text = await providers.get(arg.scheme).provideTextDocumentContent(arg);
+          if (docs.has(arg.toString())) return docs.get(arg.toString()).setText(text);
+          const doc = makeDoc(arg, text, "plaintext");
           docs.set(arg.toString(), doc);
           return doc;
         }

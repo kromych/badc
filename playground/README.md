@@ -53,6 +53,20 @@ server beyond the one that serves the files. The site is published at
   scrolls. `node playground/check_themes.mjs` checks that each scheme sets
   every color and meets the contrast floors.
 
+* **AI assistant:** **AI** opens a panel that sends prompts from the browser
+  to a model server on the same computer (Ollama, LM Studio, llama.cpp, or
+  another OpenAI-compatible server) or, with the user's key, to OpenRouter
+  (by key or by signing in), OpenAI, Anthropic or Gemini. Nothing is sent
+  until the user sends a prompt, fetches the models, tests the connection or
+  signs in; with *Send project context* each prompt carries the project's
+  files, up to 24,000 characters. A key is kept in the page's memory, or in `sessionStorage` for the
+  tab with *Keep for tab*, and goes only to the endpoint it was entered for;
+  presets, settings and share links hold no key. The page's
+  `Content-Security-Policy` lets it connect only to its own origin,
+  `127.0.0.1`, `localhost` and those four providers. With tools enabled the
+  assistant reads and edits the project's files, compiles and runs them,
+  drives the debugger, and **Undo AI Edits** restores the project.
+
 ## Running it locally
 
 ```sh
@@ -79,7 +93,8 @@ clipboard need.
   `debugger_ui.js`, `example_picker.js`), the module worker that hosts the
   module (`worker.js`), the requests it sends the module (`protocol.js`), the
   highlighter, the project store, share links, import and export, the
-  starter programs, and the Mach-O and PE signers.
+  starter programs, the Mach-O and PE signers, and the assistant
+  (`ai_client.js`, `ai_ui.js`, `ai_bench.js`, `text_edit.js`).
 * `examples/` -- one directory per example: `example.json` (its name, mode,
   `flags`, `flagsByLang`, the flags of a language's version in place of
   `flags`, and `group`, the path of groups the example menu lists it under,
@@ -99,8 +114,8 @@ at `/playground/`.
 * `node playground/check_ui.mjs [--shots DIR]` -- the debugger's page in a
   headless Chromium-based browser (`$CHROME`, or one installed in the usual
   place): keyboard operation and focus, the live region, the stop fallback,
-  the editor lock, touch target sizes, forced colors, the 150% scale, and the
-  example menu.
+  the editor lock, touch target sizes, forced colors, the 150% scale, the
+  example menu, and the assistant's panel.
   Needs Node 22 or later.
 
 ## Limits

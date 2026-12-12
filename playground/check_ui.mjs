@@ -2,7 +2,7 @@
 // DevTools protocol: keyboard operation and focus, the live region, the
 // breakpoints a session starts with, the stop fallback, the editor lock, the
 // coarse-pointer target sizes, forced colors, the 150% interface scale, the
-// example menu, and a project saved in debug mode.
+// example menu, a project saved in debug mode, and the assistant's panel.
 //   node playground/check_ui.mjs [--shots DIR]
 // Needs Node 22 or later (WebSocket), site/badc_playground.wasm (build.py),
 // and a browser: $CHROME, or one found in the usual places.
@@ -611,6 +611,467 @@ async function run(cdp, origin) {
   assert.equal(afterDebugReload.roHidden, true, "the read-only bar is hidden after the reload");
   console.log("13. a project saved in debug mode reopens outside a debug session: ok");
 
+  // 14. The assistant against a mock OpenAI-compatible server: setup, the
+  // model list, a streamed turn of tool calls (a file with an error, its
+  // diagnostic, the fix, a run that exits 0), Markdown without markup
+  // injection, touch sizes, Undo AI Edits, and Escape.
+  const aiObserved = { sawDiagnostic: false, sawRunSuccess: false, requests: 0, received: 0 };
+  const mockAi = createServer((req, res) => {
+    aiObserved.received++;
+    res.setHeader("access-control-allow-origin", "*");
+    res.setHeader("access-control-allow-methods", "GET, POST, OPTIONS");
+    res.setHeader("access-control-allow-headers", "content-type, authorization");
+    if (req.method === "OPTIONS") {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+    if (req.method === "GET" && req.url === "/v1/models") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ data: [{ id: "mock-coder-7b" }, { id: "mock-coder-32b" }] }));
+      return;
+    }
+    if (req.method === "POST" && req.url === "/v1/chat/completions") {
+      let bodyStr = "";
+      req.on("data", (chunk) => { bodyStr += chunk; });
+      req.on("end", () => {
+        aiObserved.requests++;
+        const body = JSON.parse(bodyStr || "{}");
+        const msgs = body.messages || [];
+        const toolMsgs = msgs.filter((m) => m.role === "tool");
+        res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8" });
+        const sendChunk = (delta) => {
+          res.write(`data: ${JSON.stringify({ choices: [{ delta }] })}\n\n`);
+        };
+        const lastUserIdx = msgs.map((m) => m.role).lastIndexOf("user");
+        const lastUser = lastUserIdx >= 0 ? String(msgs[lastUserIdx]?.content || "") : "";
+        if (/debug/i.test(lastUser)) {
+          const turnTools = msgs.slice(lastUserIdx + 1).filter((m) => m.role === "tool");
+          if (turnTools.length === 0) {
+            sendChunk({
+              tool_calls: [
+                {
+                  index: 0,
+                  id: "tc_se",
+                  type: "function",
+                  function: { name: "search_examples", arguments: JSON.stringify({ query: "fibonacci" }) },
+                },
+                {
+                  index: 1,
+                  id: "tc_le",
+                  type: "function",
+                  function: { name: "load_example", arguments: JSON.stringify({ query: "fibonacci", language: "modula2" }) },
+                },
+                {
+                  index: 2,
+                  id: "tc_ds",
+                  type: "function",
+                  function: {
+                    name: "debug_start",
+                    arguments: JSON.stringify({
+                      breakpoints: [{ file: "Fibonacci.mod", line_text: "t := a + b;" }],
+                      condition: "i == 9",
+                    }),
+                  },
+                },
+              ],
+            });
+          } else if (turnTools.length === 3) {
+            const searchRes = JSON.parse(turnTools[0].content || "{}");
+            const loadRes = JSON.parse(turnTools[1].content || "{}");
+            const startRes = JSON.parse(turnTools[2].content || "{}");
+            if (searchRes.ok && searchRes.examples?.[0]?.id === "hello-fib" && loadRes.ok && loadRes.id === "hello-fib" && loadRes.language === "modula2") {
+              aiObserved.sawExampleSearchAndLoad = true;
+            }
+            if (
+              startRes.ok &&
+              startRes.status === "paused" &&
+              startRes.condition_matched === true &&
+              startRes.hits === 45 &&
+              startRes.location?.line === 16 &&
+              /Fib/i.test(startRes.frames?.[0]?.function || "") &&
+              startRes.variables?.locals?.some((v) => v.name === "i" && v.value === "9") &&
+              startRes.variables?.params?.some((p) => p.name === "n" && p.value === "9") &&
+              startRes.variables?.globals?.some((g) => /k$/i.test(g.name))
+            ) {
+              aiObserved.sawDebugPausedInFib = true;
+            }
+            sendChunk({
+              tool_calls: [
+                { index: 0, id: "tc_so", type: "function", function: { name: "debug_step", arguments: JSON.stringify({ op: "step_over" }) } },
+                { index: 1, id: "tc_fv", type: "function", function: { name: "debug_step", arguments: JSON.stringify({ op: "frame_vars", frame_index: 1 }) } },
+                { index: 2, id: "tc_gs", type: "function", function: { name: "debug_get_state", arguments: "{}" } },
+                { index: 3, id: "tc_st", type: "function", function: { name: "debug_step", arguments: JSON.stringify({ op: "stop" }) } },
+              ],
+            });
+          } else {
+            const fvRes = JSON.parse(turnTools[4]?.content || "{}");
+            aiObserved.lastFrameVars = fvRes;
+            if (fvRes.ok && fvRes.selected_frame === 1) aiObserved.sawCallerFrame = true;
+            sendChunk({ content: "Paused in `fib(n=4)`, stepped over `g_calls++`, inspected caller frame `#1`, and stopped cleanly." });
+          }
+          res.write("data: [DONE]\n\n");
+          res.end();
+          return;
+        }
+        if (toolMsgs.length === 0) {
+          sendChunk({
+            tool_calls: [
+              {
+                index: 0,
+                id: "tc_cfg",
+                type: "function",
+                function: { name: "set_config", arguments: JSON.stringify({ target: "linux-x64", binary_kind: "exe", mode: "run" }) },
+              },
+              {
+                index: 1,
+                id: "tc_w1",
+                type: "function",
+                function: {
+                  name: "write_file",
+                  arguments: JSON.stringify({
+                    name: "main.c",
+                    content: '#include <stdio.h>\nint main(void) {\n    int x = unknown_var;\n    printf("sum=%d\\n", x);\n    return 0;\n}\n',
+                  }),
+                },
+              },
+              {
+                index: 2,
+                id: "tc_d1",
+                type: "function",
+                function: { name: "delete_file", arguments: JSON.stringify({ name: "driver.c" }) },
+              },
+              {
+                index: 3,
+                id: "tc_r1",
+                type: "function",
+                function: { name: "compile_or_run", arguments: JSON.stringify({ mode: "run" }) },
+              },
+            ],
+          });
+        } else if (toolMsgs.length === 4) {
+          const runRes = JSON.parse(toolMsgs[3].content || "{}");
+          const diagText = JSON.stringify(runRes);
+          if (runRes.ok === false && /unknown_var/i.test(diagText)) {
+            aiObserved.sawDiagnostic = true;
+          }
+          sendChunk({
+            tool_calls: [
+              {
+                index: 0,
+                id: "tc_w2",
+                type: "function",
+                function: {
+                  name: "edit_file",
+                  arguments: JSON.stringify({
+                    name: "main.c",
+                    old_text: "int x = unknown_var;",
+                    new_text: "int x = 42;",
+                  }),
+                },
+              },
+              {
+                index: 1,
+                id: "tc_r2",
+                type: "function",
+                function: { name: "compile_or_run", arguments: JSON.stringify({ mode: "run" }) },
+              },
+            ],
+          });
+        } else {
+          const runRes = JSON.parse(toolMsgs[toolMsgs.length - 1].content || "{}");
+          if (runRes.ok === true && runRes.exit_code === 0 && /sum=42/.test(runRes.stdout || "")) {
+            aiObserved.sawRunSuccess = true;
+          }
+          sendChunk({ content: "Fixed **main.c** and verified with `badc` (`sum=42`).\n```c\nint x = 42;\n```\n<img src=x onerror=alert(1)>" });
+          res.write(
+            `data: ${JSON.stringify({
+              choices: [],
+              usage: { prompt_tokens: 412, prompt_tokens_details: { cached_tokens: 256 }, completion_tokens: 28, total_tokens: 440 },
+              timings: { prompt_n: 412, prompt_ms: 120, prompt_per_second: 3433, predicted_n: 28, predicted_ms: 560, predicted_per_second: 50.0 },
+            })}\n\n`
+          );
+        }
+        res.write("data: [DONE]\n\n");
+        res.end();
+      });
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise((resolve) => mockAi.listen(0, "127.0.0.1", resolve));
+  const mockAiUrl = `http://127.0.0.1:${mockAi.address().port}/v1`;
+
+  try {
+    await cdp.eval(`document.getElementById("ai-toggle-btn").click()`);
+    await cdp.waitFor(`!document.getElementById("ai-panel").classList.contains("hidden")`, "AI panel opened");
+    assert.equal(await cdp.eval(`document.getElementById("ai-setup").classList.contains("hidden")`), false, "setup opens on first visit");
+
+    // OpenRouter shows the sign-in button and needs setup until a key is given.
+    await cdp.eval(`(() => {
+      const s = document.getElementById("ai-provider-select");
+      s.value = "openrouter";
+      s.dispatchEvent(new Event("change"));
+    })()`);
+    assert.equal(await cdp.eval(`document.getElementById("ai-pkce-btn").classList.contains("hidden")`), false, "OpenRouter PKCE shown");
+    assert.equal(await cdp.eval(`document.getElementById("ai-mode-badge").textContent`), "Setup needed");
+
+    // The Ollama provider, pointed at the mock server.
+    await cdp.eval(`(() => {
+      const s = document.getElementById("ai-provider-select");
+      s.value = "ollama";
+      s.dispatchEvent(new Event("change"));
+      const ep = document.getElementById("ai-endpoint-input");
+      ep.value = ${JSON.stringify(mockAiUrl)};
+      ep.dispatchEvent(new Event("input"));
+      const m = document.getElementById("ai-model-input");
+      m.value = "";
+      m.dispatchEvent(new Event("input"));
+    })()`);
+    // Opening the panel or choosing a provider sends nothing: only Test does.
+    await cdp.eval(`document.getElementById("ai-toggle-btn").click()`);
+    await cdp.eval(`document.getElementById("ai-toggle-btn").click()`);
+    await cdp.waitFor(`!document.getElementById("ai-panel").classList.contains("hidden")`, "AI panel reopened");
+    await new Promise((r) => setTimeout(r, 500));
+    assert.equal(aiObserved.received, 0, "no request before Test connection");
+    await cdp.eval(`document.getElementById("ai-test-btn").click()`);
+    await cdp.waitFor(
+      `document.getElementById("ai-test-status").classList.contains("is-ok")`,
+      "AI test connection succeeded"
+    );
+    assert.equal(await cdp.eval(`document.getElementById("ai-model-input").value`), "mock-coder-32b");
+    assert.equal(await cdp.eval(`document.getElementById("ai-mode-badge").textContent`), "Local");
+    assert.equal(await cdp.eval(`document.getElementById("ai-model-list").options.length`), 2);
+
+    // The state before the turn (the IOCTL driver on windows-x64).
+    const preAi = await cdp.eval(`({
+      code: document.getElementById("code-editor").value,
+      target: document.getElementById("target-select").value,
+      kind: document.getElementById("binary-select").value,
+    })`);
+
+    // A prompt, and the turn's failed compile, fix and passing run.
+    await cdp.eval(`(() => {
+      const inp = document.getElementById("ai-input");
+      inp.value = "Write a sum demo and fix any errors";
+      inp.dispatchEvent(new Event("input"));
+      document.getElementById("ai-send-btn").click();
+    })()`);
+    await cdp.waitFor(`Boolean(document.querySelector(".ai-undo-btn"))`, "AI turn finished with Undo button", 15000);
+    await cdp.shot("ai-assistant");
+
+    assert.equal(aiObserved.requests, 3, "expected 3 model turns (bug -> diag -> fix -> pass)");
+    assert.ok(aiObserved.sawDiagnostic, "model received real badc WASM diagnostic for unknown_var");
+    assert.ok(aiObserved.sawRunSuccess, "model received real badc run exit 0 + sum=42");
+    assert.ok((await cdp.eval(`document.getElementById("code-editor").value`)).includes("int x = 42;"));
+    assert.ok((await cdp.eval(`document.getElementById("stdout-pre").textContent`)).includes("sum=42"));
+    assert.equal(await cdp.eval(`document.getElementById("status-pill").textContent`), "exit 0");
+    assert.equal(await cdp.eval(`document.querySelectorAll(".ai-tool-chip").length`), 6);
+    assert.equal(await cdp.eval(`document.querySelectorAll(".ai-tool-err").length`), 1, "one failed compile tool chip");
+    assert.equal(await cdp.eval(`document.getElementById("ai-setup").classList.contains("hidden")`), true, "setup auto-collapses on send");
+    assert.equal(await cdp.eval(`document.querySelectorAll(".ai-code-block").length`), 1, "markdown code block rendered");
+    assert.equal(await cdp.eval(`document.querySelectorAll("#ai-messages img").length`), 0, "raw HTML escaped (XSS-safe)");
+    const aiMetricsText = await cdp.eval(`document.querySelector(".ai-msg-metrics")?.textContent || ""`);
+    assert.ok(aiMetricsText.includes("tok/s") && aiMetricsText.includes("out") && aiMetricsText.includes("cached"), `AI metrics rendered: ${aiMetricsText}`);
+    assert.equal(await cdp.eval(`document.querySelectorAll("#ai-quick-model-menu .ai-model-option").length`), 2, "1-click model switcher populated");
+    // The model menu opens beneath its button, inside #ai-panel.
+    await cdp.eval(`document.getElementById("ai-quick-model").click()`);
+    const modelPop = await cdp.eval(`(() => {
+      const btn = document.getElementById("ai-quick-model").getBoundingClientRect();
+      const menu = document.getElementById("ai-quick-model-menu").getBoundingClientRect();
+      const panel = document.getElementById("ai-panel").getBoundingClientRect();
+      return {
+        btnLeft: Math.round(btn.left), btnBottom: Math.round(btn.bottom),
+        menuLeft: Math.round(menu.left), menuTop: Math.round(menu.top), menuRight: Math.round(menu.right),
+        panelLeft: Math.round(panel.left), panelRight: Math.round(panel.right),
+      };
+    })()`);
+    assert.ok(Math.abs(modelPop.menuLeft - modelPop.btnLeft) <= 2, `model menu left anchored to trigger: ${JSON.stringify(modelPop)}`);
+    assert.ok(modelPop.menuTop >= modelPop.btnBottom && modelPop.menuTop <= modelPop.btnBottom + 10, `model menu directly below trigger: ${JSON.stringify(modelPop)}`);
+    assert.ok(modelPop.menuRight <= modelPop.panelRight + 1, `model menu stays inside AI panel: ${JSON.stringify(modelPop)}`);
+    await cdp.eval(`document.querySelectorAll("#ai-quick-model-menu .ai-model-option")[1].click()`);
+    assert.equal(await cdp.eval(`document.getElementById("ai-model-input").value`), "mock-coder-7b", "custom model popover switched model");
+    assert.equal(await cdp.eval(`document.getElementById("ai-quick-model-menu").classList.contains("hidden")`), true, "model menu closed on select");
+    assert.equal(await cdp.eval(`document.getElementById("ai-hud-stats").classList.contains("hidden")`), false, "Live telemetry HUD visible");
+    assert.equal(await cdp.eval(`document.getElementById("ai-hud-verify").textContent`), "PASS \u00b7 exit 0", "HUD shows objective badc pass verdict");
+    assert.equal(await cdp.eval(`document.getElementById("ai-bench-toggle-btn").textContent`), "Bench (1)", "Bench counter incremented");
+    assert.equal(await cdp.eval(`document.getElementById("ai-replay-btn").classList.contains("hidden")`), false, "Replay button visible after turn");
+    await cdp.eval(`document.getElementById("ai-bench-toggle-btn").click()`);
+    assert.equal(await cdp.eval(`document.querySelectorAll("#ai-bench-body tbody tr").length`), 1, "Bench scoreboard row rendered");
+    await cdp.eval(`document.getElementById("ai-bench-toggle-btn").click()`);
+
+    // No horizontal overflow with the panel open; coarse pointer targets are 44 px.
+    const aiOverflow = await cdp.eval(`document.documentElement.scrollWidth - document.documentElement.clientWidth`);
+    assert.ok(aiOverflow <= 1, `AI drawer horizontal overflow: ${aiOverflow}px`);
+    await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+    await cdp.send("Emulation.setEmulatedMedia", { features: [{ name: "pointer", value: "coarse" }] });
+    const aiTouch = await cdp.eval(`(() => ({
+      input: Math.round(document.getElementById("ai-input").getBoundingClientRect().height),
+      send: Math.round(document.getElementById("ai-send-btn").getBoundingClientRect().height),
+      undo: Math.round(document.querySelector(".ai-undo-btn").getBoundingClientRect().height),
+    }))()`);
+    assert.ok(aiTouch.input >= 44 && aiTouch.send >= 44 && aiTouch.undo >= 44, `AI touch heights: ${JSON.stringify(aiTouch)}`);
+    await cdp.send("Emulation.setEmulatedMedia", { features: [] });
+    await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+
+    // Undo AI Edits restores the files, the target and the binary kind.
+    await cdp.eval(`document.querySelector(".ai-undo-btn").click()`);
+    const postUndo = await cdp.eval(`({
+      code: document.getElementById("code-editor").value,
+      target: document.getElementById("target-select").value,
+      kind: document.getElementById("binary-select").value,
+      tabs: [...document.querySelectorAll(".file-tab-name")].map((e) => e.textContent),
+      disabled: document.querySelector(".ai-undo-btn").disabled,
+    })`);
+    assert.equal(postUndo.code, preAi.code);
+    assert.equal(postUndo.target, preAi.target);
+    assert.equal(postUndo.kind, preAi.kind);
+    assert.deepEqual(postUndo.tabs, ["driver.c", "ioctl_shared.h"]);
+    assert.equal(postUndo.disabled, true);
+
+    // 14b. A turn that debugs: a breakpoint by function name ("Fib"), step_over, frame_vars, stop.
+    await cdp.eval(`(() => {
+      document.getElementById("target-select").value = "linux-x64";
+      document.getElementById("target-select").dispatchEvent(new Event("change"));
+      const inp = document.getElementById("ai-input");
+      inp.value = "Set a breakpoint on Fib and debug it";
+      inp.dispatchEvent(new Event("input"));
+      document.getElementById("ai-send-btn").click();
+    })()`);
+    await cdp.waitFor(
+      `document.getElementById("ai-messages").textContent.includes("inspected caller frame")`,
+      "AI debugger turn finished",
+      15000
+    );
+    assert.equal(aiObserved.sawExampleSearchAndLoad, true, "AI searched and loaded Modula-2 Fibonacci example");
+    assert.equal(aiObserved.sawDebugPausedInFib, true, "AI paused in Fib with params & globals");
+    assert.equal(aiObserved.sawCallerFrame, true, "AI inspected caller frame_vars");
+    assert.equal(await cdp.eval(`document.getElementById("example-trigger-text").textContent`), "Hello & Fibonacci", "example picker reflects AI-loaded example");
+    assert.equal(await cdp.eval(`document.querySelector(".tab.active")?.dataset.mode`), "debug", "browser switched to Debug tab");
+    assert.ok(
+      await cdp.eval(`document.querySelectorAll(".ln.has-bp").length >= 1`),
+      "breakpoint visible in editor gutter"
+    );
+
+    // 14c. Presets, the model switcher, keys kept per provider in memory, and a reload.
+    const savedBeforeReload = await cdp.eval(`localStorage.getItem("badc_playground_projects_v4") || ""`);
+    assert.ok(!savedBeforeReload.includes('"mode":"debug"'), "active debug session must not persist mode=debug to localStorage");
+
+    await cdp.eval(`(() => {
+      if (document.getElementById("ai-setup").classList.contains("hidden")) {
+        document.getElementById("ai-setup-toggle-btn").click();
+      }
+      document.getElementById("ai-preset-new-btn").click();
+      const inp = document.getElementById("ai-preset-name-input");
+      inp.value = "Local Mock 7B";
+      inp.dispatchEvent(new Event("input"));
+      document.getElementById("ai-preset-confirm-btn").click();
+    })()`);
+    assert.equal(await cdp.eval(`document.getElementById("ai-quick-model-text").textContent`), "Local Mock 7B");
+    assert.equal(await cdp.eval(`document.getElementById("ai-preset-save-btn").disabled`), true, "clean preset Save button disabled");
+
+    // A second preset with an API key: the key is not written to localStorage.
+    const fakeSecret = "sk-or-secret-never-persist-999";
+    await cdp.eval(`(() => {
+      const s = document.getElementById("ai-provider-select");
+      s.value = "openrouter";
+      s.dispatchEvent(new Event("change"));
+      const m = document.getElementById("ai-model-input");
+      m.value = "anthropic/claude-sonnet-4";
+      m.dispatchEvent(new Event("input"));
+      const k = document.getElementById("ai-key-input");
+      k.value = ${JSON.stringify(fakeSecret)};
+      k.dispatchEvent(new Event("input"));
+      const t = document.getElementById("ai-tools-check");
+      t.checked = false;
+      t.dispatchEvent(new Event("change"));
+      document.getElementById("ai-preset-new-btn").click();
+      const inp = document.getElementById("ai-preset-name-input");
+      inp.value = "Cloud OpenRouter";
+      inp.dispatchEvent(new Event("input"));
+      document.getElementById("ai-preset-confirm-btn").click();
+    })()`);
+    const presetStorageRaw = await cdp.eval(`(localStorage.getItem("badc_playground_ai_presets_v1") || "") + (localStorage.getItem("badc_playground_ai_v1") || "")`);
+    assert.ok(presetStorageRaw.includes("Local Mock 7B") && presetStorageRaw.includes("Cloud OpenRouter"), "presets persisted in localStorage");
+    assert.ok(!presetStorageRaw.includes(fakeSecret), "API key must NEVER be stored in localStorage");
+
+    // Back to Local Mock 7B through the switcher: the key is not sent to Ollama.
+    await cdp.eval(`document.getElementById("ai-quick-model").click()`);
+    assert.equal(await cdp.eval(`document.querySelectorAll("#ai-quick-model-menu .ai-preset-option").length`), 2, "2 saved presets in 1-click menu");
+    await cdp.eval(`document.querySelectorAll("#ai-quick-model-menu .ai-preset-option")[1].click()`);
+    assert.equal(await cdp.eval(`document.getElementById("ai-provider-select").value`), "ollama");
+    assert.equal(await cdp.eval(`document.getElementById("ai-model-input").value`), "mock-coder-7b");
+    assert.equal(await cdp.eval(`document.getElementById("ai-tools-check").checked`), true);
+    assert.equal(await cdp.eval(`document.getElementById("ai-key-input").value`), "", "cloud API key cleared when switching to local preset");
+
+    // Back to Cloud OpenRouter through Setup: its key is restored from memory.
+    await cdp.eval(`(() => {
+      const sel = document.getElementById("ai-preset-select");
+      const opt = [...sel.options].find((o) => o.textContent.startsWith("Cloud OpenRouter"));
+      sel.value = opt.value;
+      sel.dispatchEvent(new Event("change"));
+    })()`);
+    assert.equal(await cdp.eval(`document.getElementById("ai-provider-select").value`), "openrouter");
+    assert.equal(await cdp.eval(`document.getElementById("ai-key-input").value`), fakeSecret, "RAM keyRing restored cloud key");
+    assert.equal(await cdp.eval(`document.getElementById("ai-tools-check").checked`), false);
+
+    // A changed model marks the preset (modified); Save updates it.
+    await cdp.eval(`(() => {
+      const m = document.getElementById("ai-model-input");
+      m.value = "anthropic/claude-opus-4";
+      m.dispatchEvent(new Event("input"));
+    })()`);
+    assert.equal(await cdp.eval(`document.getElementById("ai-preset-save-btn").disabled`), false, "Save enabled when preset modified");
+    assert.ok(await cdp.eval(`document.getElementById("ai-preset-select").selectedOptions[0].textContent.includes("(modified)")`));
+    await cdp.eval(`document.getElementById("ai-preset-save-btn").click()`);
+    assert.equal(await cdp.eval(`document.getElementById("ai-preset-save-btn").disabled`), true, "Save disabled after updating preset");
+
+    // After a reload the presets stay, without the key.
+    await cdp.send("Page.reload");
+    await cdp.waitFor(
+      `document.getElementById("status-pill") && document.getElementById("status-pill").textContent !== "loading" && !document.getElementById("run-btn").disabled`,
+      "playground booted after reload",
+      15000
+    );
+    const afterReload = await cdp.eval(`({
+      presetCount: JSON.parse(localStorage.getItem("badc_playground_ai_presets_v1") || "[]").length,
+      activeModel: document.getElementById("ai-model-input").value,
+      keyValue: document.getElementById("ai-key-input").value,
+    })`);
+    assert.equal(afterReload.presetCount, 2, "AI presets persisted across reload");
+    assert.equal(afterReload.activeModel, "anthropic/claude-opus-4", "updated preset model persisted across reload");
+    assert.equal(afterReload.keyValue, "", "API key did not persist across reload when Keep for tab is unchecked");
+
+    // Deleting the active preset updates the storage.
+    await cdp.eval(`(() => {
+      if (document.getElementById("ai-panel").classList.contains("hidden")) {
+        document.getElementById("ai-toggle-btn").click();
+      }
+      if (document.getElementById("ai-setup").classList.contains("hidden")) {
+        document.getElementById("ai-setup-toggle-btn").click();
+      }
+      document.getElementById("ai-preset-delete-btn").click();
+    })()`);
+    assert.equal(
+      await cdp.eval(`JSON.parse(localStorage.getItem("badc_playground_ai_presets_v1") || "[]").length`),
+      1,
+      "deleted preset removed from localStorage"
+    );
+
+    // Escape closes the setup and the panel and focuses the AI button.
+    await cdp.eval(`document.getElementById("ai-input").focus()`);
+    await cdp.key("Escape", "Escape", 27);
+    if (!await cdp.eval(`document.getElementById("ai-panel").classList.contains("hidden")`)) {
+      await cdp.key("Escape", "Escape", 27);
+    }
+    await cdp.waitFor(`document.getElementById("ai-panel").classList.contains("hidden")`, "AI panel closed by Escape");
+    assert.equal(await cdp.eval(`document.activeElement?.id`), "ai-toggle-btn");
+    console.log("14. assistant: setup, streamed tool calls, debugging, presets, keys, touch, undo: ok");
+  } finally {
+    mockAi.close();
+  }
+
   // Fortran frontend UI: radio switch, syntax highlighting, run output, Asm
   // line tracking, and no horizontal overflow of the language switcher.
   await cdp.eval(`document.getElementById("dbg-stop-btn").click()`);
@@ -677,7 +1138,7 @@ async function run(cdp, origin) {
   await cdp.eval(`document.querySelector('.tab[data-mode="asm"]').click()`);
   await cdp.waitFor(`document.querySelector("#asm-pre .asm-line.asm-mapped")`, "Fortran mapped assembly");
   await cdp.shot("fortran-asm");
-  console.log("14. Fortran UI: radio switch, syntax highlighting, run output, 150% wrap, Asm line tracking: ok");
+  console.log("15. Fortran UI: radio switch, syntax highlighting, run output, 150% wrap, Asm line tracking: ok");
 }
 
 const profile = await mkdtemp(join(tmpdir(), "badc-check-ui-"));

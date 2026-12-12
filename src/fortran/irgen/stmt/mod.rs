@@ -253,7 +253,7 @@ fn topo_sort_locals_by_spec_deps(locals: &[HirLocal], ids: &mut Vec<LocalId>) {
     *ids = order;
 }
 
-/// Lower one defined [`HirProc`] into a [`FunctionSsa`] and push it to `m.ssa_funcs`.
+/// Lower one defined [`HirProc`] into a [`FunctionSsa`](crate::c5::ir::FunctionSsa) and push it to `m.ssa_funcs`.
 pub(crate) fn lower_proc<'a>(m: &mut ModuleIrGen<'a>, pid: ProcId) {
     let proc: &'a HirProc = &m.hir.procs[pid.0 as usize];
     let ent_pc = m.proc_pcs[&pid];

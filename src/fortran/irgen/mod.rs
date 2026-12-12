@@ -41,7 +41,7 @@ pub struct LowerOptions {
     pub weak_refs_by_name: bool,
 }
 
-/// Lower a semantically analyzed Fortran [`HirProgram`] into a [`badc::Program`].
+/// Lower a semantically analyzed Fortran [`HirProgram`] into a [`Program`].
 pub fn lower_to_program(hir: &HirProgram, target: Target, opts: LowerOptions) -> Program {
     let mut m = ModuleIrGen::new(hir, target, opts);
     m.layout_commons_and_globals();

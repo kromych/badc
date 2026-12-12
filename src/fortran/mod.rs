@@ -182,7 +182,7 @@ pub fn compile_source_with_options(
     Ok(prog)
 }
 
-/// Compile multiple parsed Fortran source units into a [`badc::Program`] plus any
+/// Compile multiple parsed Fortran source units into a [`Program`] plus any
 /// emitted [`ModuleInterface`]s (for `.mod` output).
 pub fn compile_units_with_mods(
     units: &[SourceUnit],
@@ -201,7 +201,7 @@ pub fn compile_units_with_mods(
     Ok((prog, emitted_mods))
 }
 
-/// Compile multiple parsed Fortran source units into a [`badc::Program`].
+/// Compile multiple parsed Fortran source units into a [`Program`].
 pub fn compile_units(
     units: &[SourceUnit],
     opts: &CompileOptions,

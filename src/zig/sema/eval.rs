@@ -21,7 +21,6 @@ use super::{CallSite, ComptimePlace, ComptimeSwitch, DeclBinding, EvalSite, Sema
 /// qualifiers of a pointer to it.
 type SlotPlace = (u32, Vec<ComptimePathStep>, TypeId, PlaceAttrs);
 
-/// Control-flow transfer during comptime execution.
 /// The allocation a comptime pointer points into.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ComptimeAlloc {
@@ -40,6 +39,7 @@ enum SliceEnd {
     Explicit(Option<usize>),
 }
 
+/// Control-flow transfer during comptime execution.
 #[derive(Debug, Clone)]
 pub enum EvalFlow {
     Value(TypedComptime),
@@ -55,8 +55,6 @@ pub enum EvalFlow {
     Err,
 }
 
-/// The flow out of a loop labeled `label`: a `break` to it from the loop's
-/// `else` branch gives the loop's value.
 /// The sentinel of `a ++ b`: the right operand's, unless the left one has a
 /// different one.
 pub(crate) fn cat_sentinel(lhs: Option<i128>, rhs: Option<i128>) -> Option<i128> {
@@ -67,6 +65,8 @@ pub(crate) fn cat_sentinel(lhs: Option<i128>, rhs: Option<i128>) -> Option<i128>
     }
 }
 
+/// The flow out of a loop labeled `label`: a `break` to it from the loop's
+/// `else` branch gives the loop's value.
 fn loop_flow(flow: EvalFlow, label: Option<&str>) -> EvalFlow {
     match flow {
         EvalFlow::Break {

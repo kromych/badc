@@ -12547,3 +12547,39 @@ pub fn main() u8 {
         31,
     );
 }
+
+#[test]
+fn a_comptime_element_pointer_points_into_its_sequence() {
+    run_zig_both(
+        r#"
+const Sym = struct { addr: u64, strx: u32, ofile: u32 };
+noinline fn find(s: []const Sym, a: u64) ?*const Sym {
+    for (s) |*x| if (x.addr == a) return x;
+    return null;
+}
+noinline fn inner(comptime T: type, e: T, a: T) bool {
+    return e == a;
+}
+inline fn eq(e: anytype, a: anytype) bool {
+    const T = @TypeOf(e, a);
+    return inner(T, e, a);
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    const s: []const Sym = &.{
+        .{ .addr = 100, .strx = undefined, .ofile = undefined },
+        .{ .addr = 200, .strx = undefined, .ofile = undefined },
+    };
+    if (eq(&s[0], find(s, 100).?)) r |= 1;
+    if (eq(&s[1], find(s, 200).?)) r |= 2;
+    const t: []const Sym = &.{
+        .{ .addr = 100, .strx = 1, .ofile = 2 },
+        .{ .addr = 200, .strx = 3, .ofile = 4 },
+    };
+    if (eq(&t[0], find(t, 100).?)) r |= 4;
+    return r;
+}
+"#,
+        7,
+    );
+}

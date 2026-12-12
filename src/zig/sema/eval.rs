@@ -2150,22 +2150,9 @@ impl Sema {
                             return Some((slot, path, v.child));
                         }
                         TypeKind::Pointer(p) => {
-                            if let Some(
-                                ComptimeVal::Ptr(ComptimePtr::Slot {
-                                    slot: pslot,
-                                    path: ppath,
-                                    offset,
-                                })
-                                | ComptimeVal::Slice {
-                                    ptr:
-                                        ComptimePtr::Slot {
-                                            slot: pslot,
-                                            path: ppath,
-                                            offset,
-                                        },
-                                    ..
-                                },
-                            ) = self.heap.read_path(&self.types, slot, &path)
+                            let held = self.heap.read_path(&self.types, slot, &path);
+                            if let Some((pslot, ppath, offset)) =
+                                held.and_then(|v| self.pointee_slot(&v))
                             {
                                 return self.elem_of_slot_ptr(&p, pslot, ppath, offset, idx_val);
                             }
@@ -2178,19 +2165,29 @@ impl Sema {
                     EvalFlow::Value(v) => v,
                     _ => return None,
                 };
-                if let TypeKind::Pointer(p) = self.types.get(base_v.ty).clone() {
-                    match base_v.val {
-                        ComptimeVal::Slice {
-                            ptr: ComptimePtr::Slot { slot, path, offset },
-                            ..
-                        }
-                        | ComptimeVal::Ptr(ComptimePtr::Slot { slot, path, offset }) => {
-                            return self.elem_of_slot_ptr(&p, slot, path, offset, idx_val);
-                        }
-                        _ => {}
-                    }
+                if let TypeKind::Pointer(p) = self.types.get(base_v.ty).clone()
+                    && let Some((slot, path, offset)) = self.pointee_slot(&base_v.val)
+                {
+                    return self.elem_of_slot_ptr(&p, slot, path, offset, idx_val);
                 }
                 None
+            }
+            _ => None,
+        }
+    }
+
+    /// The slot place the pointer or slice `v` points to. A constant it
+    /// points to is in the slot interned for that value, the one object it
+    /// has, as Zig interns an anonymous value.
+    fn pointee_slot(&mut self, v: &ComptimeVal) -> Option<(u32, Vec<ComptimePathStep>, usize)> {
+        let (ComptimeVal::Ptr(ptr) | ComptimeVal::Slice { ptr, .. }) = v else {
+            return None;
+        };
+        match ptr {
+            ComptimePtr::Slot { slot, path, offset } => Some((*slot, path.clone(), *offset)),
+            ComptimePtr::Const { val, ty } => {
+                let held = TypedComptime::new(*ty, (**val).clone());
+                Some((self.const_slot(&held)?, Vec::new(), 0))
             }
             _ => None,
         }

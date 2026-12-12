@@ -120,6 +120,14 @@ pub mod collections {
                     len: self.entries.len(),
                 }
             }
+
+            pub fn into_keys(self) -> IntoKeys<K, V> {
+                IntoKeys { inner: self.entries.into_iter() }
+            }
+
+            pub fn into_values(self) -> IntoValues<K, V> {
+                IntoValues { inner: self.entries.into_iter() }
+            }
         }
 
         impl<K: Eq + Hash, V, S: BuildHasher> HashMap<K, V, S> {
@@ -376,6 +384,15 @@ pub mod collections {
                     Entry::Vacant(e) => e.insert(default()),
                 }
             }
+            pub fn or_insert_with_key<F: FnOnce(&K) -> V>(self, default: F) -> &mut V {
+                match self {
+                    Entry::Occupied(e) => e.into_mut(),
+                    Entry::Vacant(e) => {
+                        let v = default(e.key());
+                        e.insert(v)
+                    }
+                }
+            }
             pub fn or_default(self) -> &mut V
             where
                 V: crate::default::Default,
@@ -487,6 +504,48 @@ pub mod collections {
                     unsafe { Option::Some(&mut (*p).1) }
                 } else {
                     Option::None
+                }
+            }
+        }
+
+        pub struct IntoKeys<K, V> {
+            inner: crate::vec::VecIntoIter<(K, V)>,
+        }
+        impl<K, V> crate::iter::Iterator for IntoKeys<K, V> {
+            type Item = K;
+            fn next(&mut self) -> Option<K> {
+                match self.inner.next() {
+                    Option::Some((k, _)) => Option::Some(k),
+                    Option::None => Option::None,
+                }
+            }
+        }
+        impl<K, V> crate::iter::DoubleEndedIterator for IntoKeys<K, V> {
+            fn next_back(&mut self) -> Option<K> {
+                match self.inner.next_back() {
+                    Option::Some((k, _)) => Option::Some(k),
+                    Option::None => Option::None,
+                }
+            }
+        }
+
+        pub struct IntoValues<K, V> {
+            inner: crate::vec::VecIntoIter<(K, V)>,
+        }
+        impl<K, V> crate::iter::Iterator for IntoValues<K, V> {
+            type Item = V;
+            fn next(&mut self) -> Option<V> {
+                match self.inner.next() {
+                    Option::Some((_, v)) => Option::Some(v),
+                    Option::None => Option::None,
+                }
+            }
+        }
+        impl<K, V> crate::iter::DoubleEndedIterator for IntoValues<K, V> {
+            fn next_back(&mut self) -> Option<V> {
+                match self.inner.next_back() {
+                    Option::Some((_, v)) => Option::Some(v),
+                    Option::None => Option::None,
                 }
             }
         }
@@ -758,22 +817,9 @@ pub mod collections {
         use crate::cmp::{Eq, Ord, Ordering, PartialEq, PartialOrd};
         use crate::option::Option;
         use crate::result::Result;
-        pub use super::hash_map::{Iter, IterMut, Keys, Values, ValuesMut};
+        pub use super::hash_map::{IntoKeys, IntoValues, Iter, IterMut, Keys, Values, ValuesMut};
 
         pub type IntoIter<K, V> = crate::vec::VecIntoIter<(K, V)>;
-
-        pub struct IntoValues<K, V> {
-            inner: crate::vec::VecIntoIter<(K, V)>,
-        }
-        impl<K, V> crate::iter::Iterator for IntoValues<K, V> {
-            type Item = V;
-            fn next(&mut self) -> Option<V> {
-                match self.inner.next() {
-                    Option::Some((_, v)) => Option::Some(v),
-                    Option::None => Option::None,
-                }
-            }
-        }
         use crate::vec::Vec;
 
         pub struct BTreeMap<K, V> {
@@ -819,6 +865,92 @@ pub mod collections {
             pub fn values_mut(&mut self) -> super::hash_map::ValuesMut<K, V> {
                 super::hash_map::ValuesMut { ptr: self.entries.as_mut_ptr(), idx: 0, len: self.entries.len() }
             }
+            pub fn into_keys(self) -> super::hash_map::IntoKeys<K, V> {
+                super::hash_map::IntoKeys { inner: self.entries.into_iter() }
+            }
+            pub fn into_values(self) -> super::hash_map::IntoValues<K, V> {
+                super::hash_map::IntoValues { inner: self.entries.into_iter() }
+            }
+        }
+
+        pub struct Range<K, V> {
+            entries: &[(K, V)],
+            front: usize,
+            back: usize,
+        }
+        impl<K, V> crate::clone::Clone for Range<K, V> {
+            fn clone(&self) -> Range<K, V> {
+                Range { entries: self.entries, front: self.front, back: self.back }
+            }
+        }
+        impl<K, V> crate::iter::Iterator for Range<K, V> {
+            type Item = (&K, &V);
+            fn next(&mut self) -> Option<(&K, &V)> {
+                if self.front < self.back {
+                    let i = self.front;
+                    self.front += 1;
+                    Option::Some((&self.entries[i].0, &self.entries[i].1))
+                } else {
+                    Option::None
+                }
+            }
+        }
+        impl<K, V> crate::iter::DoubleEndedIterator for Range<K, V> {
+            fn next_back(&mut self) -> Option<(&K, &V)> {
+                if self.front < self.back {
+                    self.back -= 1;
+                    let i = self.back;
+                    Option::Some((&self.entries[i].0, &self.entries[i].1))
+                } else {
+                    Option::None
+                }
+            }
+        }
+
+        impl<K: Ord, V> BTreeMap<K, V> {
+            pub fn split_off<Q: Ord>(&mut self, key: &Q) -> BTreeMap<K, V>
+            where
+                K: Borrow<Q>,
+            {
+                let at = match self.search(key) {
+                    Result::Ok(i) => i,
+                    Result::Err(i) => i,
+                };
+                BTreeMap { entries: self.entries.split_off(at) }
+            }
+            pub fn range<T: Ord, R: crate::ops::RangeBounds<T>>(&self, range: R) -> Range<K, V>
+            where
+                K: Borrow<T>,
+            {
+                let start = match range.start_bound() {
+                    crate::ops::Bound::Unbounded => 0,
+                    crate::ops::Bound::Included(k) => match self.search(k) {
+                        Result::Ok(i) => i,
+                        Result::Err(i) => i,
+                    },
+                    crate::ops::Bound::Excluded(k) => match self.search(k) {
+                        Result::Ok(i) => i + 1,
+                        Result::Err(i) => i,
+                    },
+                };
+                let end = match range.end_bound() {
+                    crate::ops::Bound::Unbounded => self.entries.len(),
+                    crate::ops::Bound::Included(k) => match self.search(k) {
+                        Result::Ok(i) => i + 1,
+                        Result::Err(i) => i,
+                    },
+                    crate::ops::Bound::Excluded(k) => match self.search(k) {
+                        Result::Ok(i) => i,
+                        Result::Err(i) => i,
+                    },
+                };
+                let b = if end < start { start } else { end };
+                Range {
+                    entries: self.entries.as_slice(),
+                    front: start,
+                    back: b,
+                }
+            }
         }
 
         impl<K: Ord, V> BTreeMap<K, V> {
@@ -830,7 +962,7 @@ pub mod collections {
                 let mut hi: usize = self.entries.len();
                 while lo < hi {
                     let mid = lo + (hi - lo) / 2;
-                    match Ord::cmp(<K as Borrow<Q>>::borrow(&self.entries[mid].0), key) {
+                    match <Q as crate::cmp::Ord>::cmp(<K as Borrow<Q>>::borrow(&self.entries[mid].0), key) {
                         Ordering::Less => lo = mid + 1,
                         Ordering::Greater => hi = mid,
                         Ordering::Equal => return Result::Ok(mid),
@@ -996,6 +1128,15 @@ pub mod collections {
                     Entry::Vacant(e) => e.insert(default()),
                 }
             }
+            pub fn or_insert_with_key<F: FnOnce(&K) -> V>(self, default: F) -> &mut V {
+                match self {
+                    Entry::Occupied(e) => e.into_mut(),
+                    Entry::Vacant(e) => {
+                        let v = default(e.key());
+                        e.insert(v)
+                    }
+                }
+            }
             pub fn or_default(self) -> &mut V where V: crate::default::Default {
                 match self {
                     Entry::Occupied(e) => e.into_mut(),
@@ -1021,11 +1162,6 @@ pub mod collections {
             type Item = (K, V);
             type IntoIter = IntoIter<K, V>;
             fn into_iter(self) -> IntoIter<K, V> { self.entries.into_iter() }
-        }
-        impl<K, V> BTreeMap<K, V> {
-            pub fn into_values(self) -> IntoValues<K, V> {
-                IntoValues { inner: self.entries.into_iter() }
-            }
         }
         impl<K, V> crate::iter::IntoIterator for &BTreeMap<K, V> {
             type Item = (&K, &V);
@@ -1171,7 +1307,121 @@ pub mod collections {
                 }
             }
             pub fn iter(&self) -> super::hash_map::Keys<T, ()> { self.map.keys() }
+            pub fn retain<F: FnMut(&T) -> bool>(&mut self, mut f: F) {
+                let mut i: usize = 0;
+                while i < self.map.entries.len() {
+                    if !f(&self.map.entries[i].0) {
+                        let _ = self.map.entries.remove(i);
+                    } else {
+                        i += 1;
+                    }
+                }
+            }
         }
+
+        pub struct Range<T> {
+            inner: super::btree_map::Range<T, ()>,
+        }
+        impl<T> crate::clone::Clone for Range<T> {
+            fn clone(&self) -> Range<T> { Range { inner: self.inner.clone() } }
+        }
+        impl<T> crate::iter::Iterator for Range<T> {
+            type Item = &T;
+            fn next(&mut self) -> Option<&T> {
+                match self.inner.next() {
+                    Option::Some((k, _)) => Option::Some(k),
+                    Option::None => Option::None,
+                }
+            }
+        }
+        impl<T> crate::iter::DoubleEndedIterator for Range<T> {
+            fn next_back(&mut self) -> Option<&T> {
+                match self.inner.next_back() {
+                    Option::Some((k, _)) => Option::Some(k),
+                    Option::None => Option::None,
+                }
+            }
+        }
+
+        pub struct Difference<T> {
+            a: &BTreeSet<T>,
+            b: &BTreeSet<T>,
+            idx: usize,
+        }
+        impl<T: Ord> crate::iter::Iterator for Difference<T> {
+            type Item = &T;
+            fn next(&mut self) -> Option<&T> {
+                while self.idx < self.a.map.entries.len() {
+                    let k = &self.a.map.entries[self.idx].0;
+                    self.idx += 1;
+                    if !self.b.contains(k) {
+                        return Option::Some(k);
+                    }
+                }
+                Option::None
+            }
+        }
+
+        pub struct Intersection<T> {
+            a: &BTreeSet<T>,
+            b: &BTreeSet<T>,
+            idx: usize,
+        }
+        impl<T: Ord> crate::iter::Iterator for Intersection<T> {
+            type Item = &T;
+            fn next(&mut self) -> Option<&T> {
+                while self.idx < self.a.map.entries.len() {
+                    let k = &self.a.map.entries[self.idx].0;
+                    self.idx += 1;
+                    if self.b.contains(k) {
+                        return Option::Some(k);
+                    }
+                }
+                Option::None
+            }
+        }
+
+        pub struct SymmetricDifference<T> {
+            a: &BTreeSet<T>,
+            b: &BTreeSet<T>,
+            ia: usize,
+            ib: usize,
+        }
+        impl<T: Ord> crate::iter::Iterator for SymmetricDifference<T> {
+            type Item = &T;
+            fn next(&mut self) -> Option<&T> {
+                while self.ia < self.a.map.entries.len() && self.ib < self.b.map.entries.len() {
+                    let ka = &self.a.map.entries[self.ia].0;
+                    let kb = &self.b.map.entries[self.ib].0;
+                    match crate::cmp::Ord::cmp(ka, kb) {
+                        crate::cmp::Ordering::Less => {
+                            self.ia += 1;
+                            return Option::Some(ka);
+                        }
+                        crate::cmp::Ordering::Greater => {
+                            self.ib += 1;
+                            return Option::Some(kb);
+                        }
+                        crate::cmp::Ordering::Equal => {
+                            self.ia += 1;
+                            self.ib += 1;
+                        }
+                    }
+                }
+                if self.ia < self.a.map.entries.len() {
+                    let ka = &self.a.map.entries[self.ia].0;
+                    self.ia += 1;
+                    return Option::Some(ka);
+                }
+                if self.ib < self.b.map.entries.len() {
+                    let kb = &self.b.map.entries[self.ib].0;
+                    self.ib += 1;
+                    return Option::Some(kb);
+                }
+                Option::None
+            }
+        }
+
         impl<T: Ord> BTreeSet<T> {
             pub fn insert(&mut self, value: T) -> bool { self.map.insert(value, ()).is_none() }
             pub fn contains<Q: Ord>(&self, value: &Q) -> bool where T: Borrow<Q> {
@@ -1185,6 +1435,38 @@ pub mod collections {
                     Option::Some((k, _)) => Option::Some(k),
                     Option::None => Option::None,
                 }
+            }
+            pub fn split_off<Q: Ord>(&mut self, key: &Q) -> BTreeSet<T> where T: Borrow<Q> {
+                BTreeSet { map: self.map.split_off(key) }
+            }
+            pub fn append(&mut self, other: &mut BTreeSet<T>) {
+                while let Option::Some(v) = other.pop_first() {
+                    let _ = self.insert(v);
+                }
+            }
+            pub fn range<K: Ord, R: crate::ops::RangeBounds<K>>(&self, range: R) -> Range<T>
+            where
+                T: Borrow<K>,
+            {
+                Range { inner: self.map.range(range) }
+            }
+            pub fn difference(&self, other: &BTreeSet<T>) -> Difference<T> {
+                Difference { a: self, b: other, idx: 0 }
+            }
+            pub fn intersection(&self, other: &BTreeSet<T>) -> Intersection<T> {
+                Intersection { a: self, b: other, idx: 0 }
+            }
+            pub fn symmetric_difference(&self, other: &BTreeSet<T>) -> SymmetricDifference<T> {
+                SymmetricDifference { a: self, b: other, ia: 0, ib: 0 }
+            }
+        }
+        impl<T: Ord, const N: usize> crate::convert::From<[T; N]> for BTreeSet<T> {
+            fn from(arr: [T; N]) -> BTreeSet<T> {
+                let mut s = BTreeSet::new();
+                for v in arr {
+                    let _ = s.insert(v);
+                }
+                s
             }
         }
         impl<T> crate::iter::IntoIterator for BTreeSet<T> {
@@ -1224,6 +1506,14 @@ pub mod collections {
                 let mut it = iter.into_iter();
                 while let Option::Some(v) = it.next() {
                     let _ = self.insert(v);
+                }
+            }
+        }
+        impl<T: Ord + crate::marker::Copy> crate::iter::Extend<&T> for BTreeSet<T> {
+            fn extend<I: crate::iter::IntoIterator<Item = &T>>(&mut self, iter: I) {
+                let mut it = iter.into_iter();
+                while let Option::Some(v) = it.next() {
+                    let _ = self.insert(*v);
                 }
             }
         }

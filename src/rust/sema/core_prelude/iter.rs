@@ -29,11 +29,45 @@ pub mod iter {
         where
             Self::Item: IntoIterator,
         {
-            Flatten { iter: self, frontiter: Option::None }
+            Flatten { iter: self, frontiter: Option::None, backiter: Option::None }
         }
 
         fn flat_map<U: IntoIterator, F: FnMut(Self::Item) -> U>(self, f: F) -> Flatten<Map<Self, F>, U::IntoIter> {
-            Flatten { iter: self.map(f), frontiter: Option::None }
+            Flatten { iter: self.map(f), frontiter: Option::None, backiter: Option::None }
+        }
+
+        fn scan<St, B, F: FnMut(&mut St, Self::Item) -> Option<B>>(self, initial_state: St, f: F) -> Scan<Self, St, F> {
+            Scan { iter: self, state: initial_state, f }
+        }
+
+        fn map_while<B, P: FnMut(Self::Item) -> Option<B>>(self, predicate: P) -> MapWhile<Self, P> {
+            MapWhile { iter: self, predicate }
+        }
+
+        fn partition<B: crate::default::Default + Extend<Self::Item>, F: FnMut(&Self::Item) -> bool>(mut self, mut f: F) -> (B, B) {
+            let mut left = B::default();
+            let mut right = B::default();
+            while let Option::Some(x) = self.next() {
+                if f(&x) {
+                    left.extend(once(x));
+                } else {
+                    right.extend(once(x));
+                }
+            }
+            (left, right)
+        }
+
+        fn unzip<A, B, FromA: crate::default::Default + Extend<A>, FromB: crate::default::Default + Extend<B>>(mut self) -> (FromA, FromB)
+        where
+            Self: Iterator<Item = (A, B)>,
+        {
+            let mut a = FromA::default();
+            let mut b = FromB::default();
+            while let Option::Some((x, y)) = self.next() {
+                a.extend(once(x));
+                b.extend(once(y));
+            }
+            (a, b)
         }
 
         fn enumerate(self) -> Enumerate<Self> {
@@ -201,11 +235,11 @@ pub mod iter {
         }
 
         fn sum<S: Sum<Self::Item>>(self) -> S {
-            S::sum(self)
+            <S as Sum<Self::Item>>::sum(self)
         }
 
         fn product<P: Product<Self::Item>>(self) -> P {
-            P::product(self)
+            <P as Product<Self::Item>>::product(self)
         }
 
         fn cloned(self) -> Cloned<Self> {
@@ -725,6 +759,15 @@ pub mod iter {
                         acc
                     }
                 }
+                impl Product<&$t> for $t {
+                    fn product<I: Iterator<Item = &$t>>(mut iter: I) -> $t {
+                        let mut acc: $t = 1;
+                        while let Option::Some(x) = iter.next() {
+                            acc = acc * *x;
+                        }
+                        acc
+                    }
+                }
             )*
         };
     }
@@ -738,6 +781,27 @@ pub mod iter {
             acc
         }
     }
+    impl Sum<&f32> for f32 {
+        fn sum<I: Iterator<Item = &f32>>(mut iter: I) -> f32 {
+            let mut acc: f32 = 0.0;
+            while let Option::Some(x) = iter.next() { acc = acc + *x; }
+            acc
+        }
+    }
+    impl Product<f32> for f32 {
+        fn product<I: Iterator<Item = f32>>(mut iter: I) -> f32 {
+            let mut acc: f32 = 1.0;
+            while let Option::Some(x) = iter.next() { acc = acc * x; }
+            acc
+        }
+    }
+    impl Product<&f32> for f32 {
+        fn product<I: Iterator<Item = &f32>>(mut iter: I) -> f32 {
+            let mut acc: f32 = 1.0;
+            while let Option::Some(x) = iter.next() { acc = acc * *x; }
+            acc
+        }
+    }
     impl Sum<f64> for f64 {
         fn sum<I: Iterator<Item = f64>>(mut iter: I) -> f64 {
             let mut acc: f64 = 0.0;
@@ -745,9 +809,61 @@ pub mod iter {
             acc
         }
     }
+    impl Sum<&f64> for f64 {
+        fn sum<I: Iterator<Item = &f64>>(mut iter: I) -> f64 {
+            let mut acc: f64 = 0.0;
+            while let Option::Some(x) = iter.next() { acc = acc + *x; }
+            acc
+        }
+    }
+    impl Product<f64> for f64 {
+        fn product<I: Iterator<Item = f64>>(mut iter: I) -> f64 {
+            let mut acc: f64 = 1.0;
+            while let Option::Some(x) = iter.next() { acc = acc * x; }
+            acc
+        }
+    }
+    impl Product<&f64> for f64 {
+        fn product<I: Iterator<Item = &f64>>(mut iter: I) -> f64 {
+            let mut acc: f64 = 1.0;
+            while let Option::Some(x) = iter.next() { acc = acc * *x; }
+            acc
+        }
+    }
+
+    impl<T, U: Sum<T>> Sum<Option<T>> for Option<U> {
+        fn sum<I: Iterator<Item = Option<T>>>(mut iter: I) -> Option<U> {
+            let mut items: crate::vec::Vec<T> = crate::vec::Vec::new();
+            while let Option::Some(x) = iter.next() {
+                match x {
+                    Option::Some(v) => items.push(v),
+                    Option::None => return Option::None,
+                }
+            }
+            Option::Some(<U as Sum<T>>::sum(items.into_iter()))
+        }
+    }
+    impl<T, U: Product<T>> Product<Option<T>> for Option<U> {
+        fn product<I: Iterator<Item = Option<T>>>(mut iter: I) -> Option<U> {
+            let mut items: crate::vec::Vec<T> = crate::vec::Vec::new();
+            while let Option::Some(x) = iter.next() {
+                match x {
+                    Option::Some(v) => items.push(v),
+                    Option::None => return Option::None,
+                }
+            }
+            Option::Some(<U as Product<T>>::product(items.into_iter()))
+        }
+    }
 
     pub struct FromFn<F> {
         f: F,
+    }
+
+    impl<F: crate::clone::Clone> crate::clone::Clone for FromFn<F> {
+        fn clone(&self) -> FromFn<F> {
+            FromFn { f: crate::clone::Clone::clone(&self.f) }
+        }
     }
 
     impl<T, F: FnMut() -> Option<T>> Iterator for FromFn<F> {
@@ -759,6 +875,37 @@ pub mod iter {
 
     pub fn from_fn<T, F: FnMut() -> Option<T>>(f: F) -> FromFn<F> {
         FromFn { f }
+    }
+
+    pub struct Successors<T, F> {
+        next: Option<T>,
+        succ: F,
+    }
+
+    impl<T, F: FnMut(&T) -> Option<T>> Iterator for Successors<T, F> {
+        type Item = T;
+        fn next(&mut self) -> Option<T> {
+            match self.next.take() {
+                Option::Some(item) => {
+                    self.next = (self.succ)(&item);
+                    Option::Some(item)
+                }
+                Option::None => Option::None,
+            }
+        }
+    }
+
+    impl<T: crate::clone::Clone, F: crate::clone::Clone> crate::clone::Clone for Successors<T, F> {
+        fn clone(&self) -> Successors<T, F> {
+            Successors {
+                next: crate::clone::Clone::clone(&self.next),
+                succ: crate::clone::Clone::clone(&self.succ),
+            }
+        }
+    }
+
+    pub fn successors<T, F: FnMut(&T) -> Option<T>>(first: Option<T>, succ: F) -> Successors<T, F> {
+        Successors { next: first, succ }
     }
 
     pub struct Inspect<I, F> {
@@ -862,6 +1009,46 @@ pub mod iter {
         }
     }
 
+    impl<I: DoubleEndedIterator, P: FnMut(&I::Item) -> bool> DoubleEndedIterator for Filter<I, P> {
+        fn next_back(&mut self) -> Option<I::Item> {
+            while let Option::Some(x) = self.iter.next_back() {
+                if (self.predicate)(&x) {
+                    return Option::Some(x);
+                }
+            }
+            Option::None
+        }
+    }
+
+    pub struct Scan<I, St, F> {
+        pub iter: I,
+        pub state: St,
+        pub f: F,
+    }
+
+    impl<I: Iterator, St, B, F: FnMut(&mut St, I::Item) -> Option<B>> Iterator for Scan<I, St, F> {
+        type Item = B;
+        fn next(&mut self) -> Option<B> {
+            match self.iter.next() {
+                Option::Some(x) => (self.f)(&mut self.state, x),
+                Option::None => Option::None,
+            }
+        }
+    }
+
+    pub struct MapWhile<I, P> {
+        pub iter: I,
+        pub predicate: P,
+    }
+
+    impl<I: Iterator, B, P: FnMut(I::Item) -> Option<B>> Iterator for MapWhile<I, P> {
+        type Item = B;
+        fn next(&mut self) -> Option<B> {
+            let x = self.iter.next()?;
+            (self.predicate)(x)
+        }
+    }
+
     pub struct FilterMap<I, F> {
         pub iter: I,
         pub f: F,
@@ -891,6 +1078,7 @@ pub mod iter {
     pub struct Flatten<I: Iterator, U = <<I as Iterator>::Item as IntoIterator>::IntoIter> {
         pub iter: I,
         pub frontiter: Option<U>,
+        pub backiter: Option<U>,
     }
 
     impl<I: Iterator + crate::clone::Clone, U: crate::clone::Clone> crate::clone::Clone for Flatten<I, U> {
@@ -898,6 +1086,7 @@ pub mod iter {
             Flatten {
                 iter: <I as crate::clone::Clone>::clone(&self.iter),
                 frontiter: crate::clone::Clone::clone(&self.frontiter),
+                backiter: crate::clone::Clone::clone(&self.backiter),
             }
         }
     }
@@ -920,6 +1109,36 @@ pub mod iter {
                     }
                     Option::None => {
                         self.frontiter = Option::None;
+                        if let Option::Some(back) = &mut self.backiter {
+                            return back.next();
+                        }
+                        return Option::None;
+                    }
+                }
+            }
+        }
+    }
+
+    impl<I: DoubleEndedIterator, U: DoubleEndedIterator> DoubleEndedIterator for Flatten<I, U>
+    where
+        I::Item: IntoIterator<IntoIter = U>,
+    {
+        fn next_back(&mut self) -> Option<U::Item> {
+            loop {
+                if let Option::Some(inner) = &mut self.backiter {
+                    if let Option::Some(item) = inner.next_back() {
+                        return Option::Some(item);
+                    }
+                }
+                match self.iter.next_back() {
+                    Option::Some(next_iter) => {
+                        self.backiter = Option::Some(next_iter.into_iter());
+                    }
+                    Option::None => {
+                        self.backiter = Option::None;
+                        if let Option::Some(front) = &mut self.frontiter {
+                            return front.next_back();
+                        }
                         return Option::None;
                     }
                 }
@@ -1386,6 +1605,60 @@ pub mod iter {
 
     pub fn repeat<T: crate::clone::Clone>(elt: T) -> Repeat<T> {
         Repeat { element: elt }
+    }
+
+    pub struct RepeatN<T> {
+        pub element: Option<T>,
+        pub count: usize,
+    }
+
+    impl<T: crate::clone::Clone> crate::clone::Clone for RepeatN<T> {
+        fn clone(&self) -> RepeatN<T> {
+            RepeatN {
+                element: self.element.clone(),
+                count: self.count,
+            }
+        }
+    }
+
+    impl<T: crate::clone::Clone> Iterator for RepeatN<T> {
+        type Item = T;
+        fn next(&mut self) -> Option<T> {
+            if self.count == 0 {
+                return Option::None;
+            }
+            self.count -= 1;
+            if self.count == 0 {
+                self.element.take()
+            } else {
+                match &self.element {
+                    Option::Some(v) => Option::Some(v.clone()),
+                    Option::None => Option::None,
+                }
+            }
+        }
+        fn size_hint(&self) -> (usize, Option<usize>) {
+            (self.count, Option::Some(self.count))
+        }
+    }
+
+    impl<T: crate::clone::Clone> DoubleEndedIterator for RepeatN<T> {
+        fn next_back(&mut self) -> Option<T> {
+            self.next()
+        }
+    }
+
+    impl<T: crate::clone::Clone> ExactSizeIterator for RepeatN<T> {
+        fn len(&self) -> usize {
+            self.count
+        }
+    }
+
+    pub fn repeat_n<T: crate::clone::Clone>(element: T, count: usize) -> RepeatN<T> {
+        RepeatN {
+            element: if count == 0 { Option::None } else { Option::Some(element) },
+            count,
+        }
     }
 
     pub struct RepeatWith<F> {

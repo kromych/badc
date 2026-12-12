@@ -248,12 +248,6 @@ pub mod boxed {
         }
     }
 
-    impl<T: crate::default::Default> crate::default::Default for Box<T> {
-        fn default() -> Box<T> {
-            Box::new(T::default())
-        }
-    }
-
     impl crate::default::Default for Box<str> {
         fn default() -> Box<str> {
             <Box<str> as crate::convert::From<&str>>::from("")
@@ -263,6 +257,12 @@ pub mod boxed {
     impl<T> crate::default::Default for Box<[T]> {
         fn default() -> Box<[T]> {
             crate::vec::Vec::<T>::new().into_boxed_slice()
+        }
+    }
+
+    impl<T: crate::default::Default> crate::default::Default for Box<T> {
+        fn default() -> Box<T> {
+            Box::new(<T as crate::default::Default>::default())
         }
     }
 
@@ -882,6 +882,12 @@ pub mod vec {
             crate::boxed::Box { __ptr: ptr }
         }
 
+        pub fn leak(self) -> &mut [T] {
+            let sl = unsafe { crate::slice::from_raw_parts_mut(self.__ptr, self.__len) };
+            crate::mem::forget(self);
+            sl
+        }
+
         pub fn retain<F: FnMut(&T) -> bool>(&mut self, mut f: F) {
             let mut keep: usize = 0;
             let mut i: usize = 0;
@@ -1031,6 +1037,31 @@ pub mod vec {
             other.__len = other_len;
             self.__len = at;
             other
+        }
+
+        pub fn extend_from_within<R: crate::ops::RangeBounds<usize>>(&mut self, src: R)
+        where
+            T: crate::clone::Clone,
+        {
+            let start = match src.start_bound() {
+                crate::ops::Bound::Included(s) => *s,
+                crate::ops::Bound::Excluded(s) => *s + 1,
+                crate::ops::Bound::Unbounded => 0,
+            };
+            let end = match src.end_bound() {
+                crate::ops::Bound::Included(e) => *e + 1,
+                crate::ops::Bound::Excluded(e) => *e,
+                crate::ops::Bound::Unbounded => self.__len,
+            };
+            assert!(start <= end && end <= self.__len);
+            let count = end - start;
+            self.reserve(count);
+            let mut i = start;
+            while i < end {
+                let item = crate::clone::Clone::clone(&self.as_slice()[i]);
+                self.push(item);
+                i += 1;
+            }
         }
     }
 
@@ -1416,6 +1447,32 @@ pub mod vec {
     impl<T> crate::default::Default for Vec<T> {
         fn default() -> Vec<T> {
             Vec::new()
+        }
+    }
+
+    impl<T, const N: usize> crate::convert::TryFrom<Vec<T>> for [T; N] {
+        type Error = Vec<T>;
+        fn try_from(v: Vec<T>) -> crate::result::Result<[T; N], Vec<T>> {
+            if v.len() != N {
+                return crate::result::Result::Err(v);
+            }
+            let mut out = crate::mem::MaybeUninit::<[T; N]>::uninit();
+            let dst = out.as_mut_ptr() as *mut T;
+            let elem_sz = crate::mem::size_of::<T>();
+            let mut i: usize = 0;
+            while i < N {
+                unsafe {
+                    let src = ((v.__ptr as usize) + i * elem_sz) as *const T;
+                    let d = ((dst as usize) + i * elem_sz) as *mut T;
+                    crate::ptr::write(d, crate::ptr::read(src));
+                }
+                i += 1;
+            }
+            if v.__cap > 0 && elem_sz > 0 {
+                unsafe { crate::alloc::free(v.__ptr as *mut u8); }
+            }
+            crate::mem::forget(v);
+            crate::result::Result::Ok(unsafe { out.assume_init() })
         }
     }
 

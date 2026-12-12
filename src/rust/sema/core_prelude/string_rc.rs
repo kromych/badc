@@ -448,6 +448,17 @@ pub mod string {
             self.vec.clear();
         }
 
+        pub fn retain<F: FnMut(char) -> bool>(&mut self, mut f: F) {
+            let mut out = String::new();
+            let mut it = self.as_str().chars();
+            while let crate::option::Option::Some(ch) = it.next() {
+                if f(ch) {
+                    out.push(ch);
+                }
+            }
+            *self = out;
+        }
+
         pub fn truncate(&mut self, new_len: usize) {
             self.vec.truncate(new_len);
         }
@@ -785,6 +796,7 @@ pub mod string {
 }
 
 pub mod rc {
+    #[repr(C)]
     pub struct RcInner<T: ?Sized> {
         pub strong: usize,
         pub value: T,
@@ -890,6 +902,28 @@ pub mod rc {
     impl<T: ?Sized> crate::convert::AsRef<T> for Rc<T> {
         fn as_ref(&self) -> &T {
             unsafe { &(*self.__rc_ptr).value }
+        }
+    }
+
+    impl crate::convert::From<&str> for Rc<str> {
+        fn from(s: &str) -> Rc<str> {
+            let bs = s.as_bytes();
+            let len = bs.len();
+            let raw = unsafe { crate::alloc::malloc(8 + len) };
+            unsafe {
+                *(raw as *mut usize) = 1usize;
+                if len > 0 {
+                    crate::alloc::memcpy(((raw as usize) + 8) as *mut u8, bs.as_ptr(), len);
+                }
+                let fat = crate::ptr::slice_from_raw_parts(raw as *const u8, len);
+                Rc { __rc_ptr: crate::mem::transmute::<*const [u8], *mut RcInner<str>>(fat) }
+            }
+        }
+    }
+
+    impl crate::convert::From<crate::string::String> for Rc<str> {
+        fn from(s: crate::string::String) -> Rc<str> {
+            Rc::<str>::from(s.as_str())
         }
     }
 

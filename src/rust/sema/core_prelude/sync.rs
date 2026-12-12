@@ -397,6 +397,7 @@ pub mod sync {
         pub const ATOMIC_U8_INIT: AtomicU8 = AtomicU8::new(0);
     }
 
+    #[repr(C)]
     pub struct ArcInner<T: ?Sized> {
         pub strong: usize,
         pub value: T,

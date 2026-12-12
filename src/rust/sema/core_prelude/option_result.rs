@@ -33,6 +33,20 @@ pub mod option {
             }
         }
 
+        pub fn as_slice(&self) -> &[T] {
+            match self {
+                Option::Some(v) => crate::slice::from_ref(v),
+                Option::None => &[],
+            }
+        }
+
+        pub fn as_mut_slice(&mut self) -> &mut [T] {
+            match self {
+                Option::Some(v) => crate::slice::from_mut(v),
+                Option::None => &mut [],
+            }
+        }
+
         pub fn unwrap(self) -> T {
             match self {
                 Option::Some(v) => v,
@@ -106,10 +120,31 @@ pub mod option {
             }
         }
 
+        pub fn and<U>(self, optb: Option<U>) -> Option<U> {
+            match self {
+                Option::Some(_) => optb,
+                Option::None => Option::None,
+            }
+        }
+
         pub fn and_then<U, F: FnOnce(T) -> Option<U>>(self, f: F) -> Option<U> {
             match self {
                 Option::Some(v) => f(v),
                 Option::None => Option::None,
+            }
+        }
+
+        pub fn zip<U>(self, other: Option<U>) -> Option<(T, U)> {
+            match (self, other) {
+                (Option::Some(a), Option::Some(b)) => Option::Some((a, b)),
+                _ => Option::None,
+            }
+        }
+
+        pub fn zip_with<U, F: FnOnce(T, U) -> R, R>(self, other: Option<U>, f: F) -> Option<R> {
+            match (self, other) {
+                (Option::Some(a), Option::Some(b)) => Option::Some(f(a, b)),
+                _ => Option::None,
             }
         }
 
@@ -343,6 +378,13 @@ pub mod option {
             self.iter()
         }
     }
+    impl<T> crate::iter::IntoIterator for &mut Option<T> {
+        type Item = &mut T;
+        type IntoIter = IterMut<T>;
+        fn into_iter(self) -> IterMut<T> {
+            self.iter_mut()
+        }
+    }
 
     impl<T> Option<&T> {
         pub fn copied(self) -> Option<T> {
@@ -448,7 +490,7 @@ pub mod result {
         {
             match self {
                 Result::Ok(v) => v,
-                Result::Err(_) => T::default(),
+                Result::Err(_) => <T as crate::default::Default>::default(),
             }
         }
 
@@ -507,7 +549,7 @@ pub mod result {
         {
             match self {
                 Result::Ok(v) => v,
-                Result::Err(_) => T::default(),
+                Result::Err(_) => <T as crate::default::Default>::default(),
             }
         }
 
@@ -567,10 +609,59 @@ pub mod result {
             }
         }
 
+        pub fn and<U>(self, res: Result<U, E>) -> Result<U, E> {
+            match self {
+                Result::Ok(_) => res,
+                Result::Err(e) => Result::Err(e),
+            }
+        }
+
+        pub fn is_ok_and<F: FnOnce(T) -> bool>(self, f: F) -> bool {
+            match self {
+                Result::Ok(v) => f(v),
+                Result::Err(_) => false,
+            }
+        }
+
+        pub fn is_err_and<F: FnOnce(E) -> bool>(self, f: F) -> bool {
+            match self {
+                Result::Ok(_) => false,
+                Result::Err(e) => f(e),
+            }
+        }
+
         pub fn and_then<U, F: FnOnce(T) -> Result<U, E>>(self, op: F) -> Result<U, E> {
             match self {
                 Result::Ok(v) => op(v),
                 Result::Err(e) => Result::Err(e),
+            }
+        }
+    }
+
+    impl<T, E> crate::iter::IntoIterator for Result<T, E> {
+        type Item = T;
+        type IntoIter = crate::option::IntoIter<T>;
+        fn into_iter(self) -> crate::option::IntoIter<T> {
+            self.ok().into_iter()
+        }
+    }
+    impl<T, E> crate::iter::IntoIterator for &Result<T, E> {
+        type Item = &T;
+        type IntoIter = crate::option::IntoIter<&T>;
+        fn into_iter(self) -> crate::option::IntoIter<&T> {
+            match self {
+                Result::Ok(v) => crate::option::Option::Some(v).into_iter(),
+                Result::Err(_) => crate::option::Option::None.into_iter(),
+            }
+        }
+    }
+    impl<T, E> crate::iter::IntoIterator for &mut Result<T, E> {
+        type Item = &mut T;
+        type IntoIter = crate::option::IntoIter<&mut T>;
+        fn into_iter(self) -> crate::option::IntoIter<&mut T> {
+            match self {
+                Result::Ok(v) => crate::option::Option::Some(v).into_iter(),
+                Result::Err(_) => crate::option::Option::None.into_iter(),
             }
         }
     }

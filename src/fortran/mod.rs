@@ -9,6 +9,7 @@
 pub mod ast;
 pub mod diag;
 pub mod hir;
+pub mod irgen;
 pub mod lexer;
 pub mod modfile;
 pub mod parser;
@@ -23,9 +24,11 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::c5::codegen::Target;
+use crate::c5::program::Program;
 
 pub use diag::{FortranError, Phase};
 pub use hir::HirProgram;
+pub use irgen::{LowerOptions, lower_to_program};
 pub use modfile::{MOD_MAGIC, deserialize_mod, serialize_mod};
 pub use parser::parse;
 pub use preprocess::{PreprocessOptions, collect_include_names, preprocess};
@@ -158,6 +161,52 @@ pub fn analyze_source_with_options(
 ) -> Result<(HirProgram, Vec<ModuleInterface>), Vec<FortranError>> {
     let (unit, _) = parse_source(source, opts)?;
     analyze_units(&[unit], opts.sema_options())
+}
+
+/// Compile a single free-form Fortran 90 source string for the host target.
+pub fn compile_source(source: &str) -> Result<Program, Vec<FortranError>> {
+    compile_source_with_options(source, &CompileOptions::default())
+}
+
+/// Compile a single Fortran source string with explicit options.
+pub fn compile_source_with_options(
+    source: &str,
+    opts: &CompileOptions,
+) -> Result<Program, Vec<FortranError>> {
+    let (unit, expanded) = parse_source(source, opts)?;
+    let mut effective = opts.clone();
+    if effective.debug_sources.is_empty() {
+        effective.debug_sources = alloc::vec![(String::from("<fortran>"), LineMap::new(&expanded))];
+    }
+    let (prog, _) = compile_units_with_mods(&[unit], &effective)?;
+    Ok(prog)
+}
+
+/// Compile multiple parsed Fortran source units into a [`badc::Program`] plus any
+/// emitted [`ModuleInterface`]s (for `.mod` output).
+pub fn compile_units_with_mods(
+    units: &[SourceUnit],
+    opts: &CompileOptions,
+) -> Result<(Program, Vec<ModuleInterface>), Vec<FortranError>> {
+    let (hir, emitted_mods) = analyze_units(units, opts.sema_options())?;
+    let prog = lower_to_program(
+        &hir,
+        opts.target,
+        LowerOptions {
+            debug_sources: opts.debug_sources.clone(),
+            primary_source_idx: opts.primary_source_idx,
+            weak_refs_by_name: opts.weak_refs_by_name,
+        },
+    );
+    Ok((prog, emitted_mods))
+}
+
+/// Compile multiple parsed Fortran source units into a [`badc::Program`].
+pub fn compile_units(
+    units: &[SourceUnit],
+    opts: &CompileOptions,
+) -> Result<Program, Vec<FortranError>> {
+    Ok(compile_units_with_mods(units, opts)?.0)
 }
 
 #[cfg(test)]

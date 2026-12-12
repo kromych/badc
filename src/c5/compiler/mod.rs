@@ -315,7 +315,13 @@ impl StructDef {
     }
 
     /// A complete aggregate (`struct` or `union`) with no members yet.
-    #[cfg(any(feature = "modula2", feature = "hare", feature = "c3", feature = "zig"))]
+    #[cfg(any(
+        feature = "modula2",
+        feature = "hare",
+        feature = "c3",
+        feature = "zig",
+        feature = "fortran"
+    ))]
     pub(crate) fn empty(name: String, size: usize, align: usize, is_union: bool) -> Self {
         StructDef {
             size,
@@ -630,7 +636,13 @@ pub struct StructField {
 
 impl StructField {
     /// A regular, non-bitfield, non-array member at byte offset `offset`.
-    #[cfg(any(feature = "modula2", feature = "hare", feature = "c3", feature = "zig"))]
+    #[cfg(any(
+        feature = "modula2",
+        feature = "hare",
+        feature = "c3",
+        feature = "zig",
+        feature = "fortran"
+    ))]
     pub(crate) fn plain(name: String, offset: usize, ty: i64) -> Self {
         StructField {
             name,

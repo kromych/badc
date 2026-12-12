@@ -71,6 +71,19 @@ fn preprocess_cpp_and_fortran_include() {
 }
 
 #[test]
+#[cfg(feature = "std")]
+fn cpp_block_comments_removed_and_concatenation_kept() {
+    // C `/* ... */` comments are removed in cpp-preprocessed source and `//` stays.
+    let cpp_src = "/* header\n   comment */\n#define VAL 40 /* inline */\nprogram p_cpp\n  character(len=2) :: s\n  s = 'a' // 'b'\n  if (s /= 'ab') stop 1\n  stop VAL + 23\nend program p_cpp\n";
+    let pp_opts = PreprocessOptions {
+        enable_cpp: true,
+        ..Default::default()
+    };
+    let expanded = preprocess(cpp_src, &pp_opts).expect("cpp preprocess");
+    assert_eq!(run_all(&expanded), 63);
+}
+
+#[test]
 fn cpp_self_referential_and_mutually_recursive_macros_terminate() {
     let self_rec = "#define A A + 1\n#define X Y\n#define Y X\ninteger :: v = A\n";
     let pp = preprocess(
@@ -125,11 +138,117 @@ fn lex_rejects_oversized_hollerith_count_and_stray_period() {
 }
 
 #[test]
+#[cfg(feature = "std")]
+fn cpp_keeps_concatenation_exponents_and_quotes_in_macro_arguments() {
+    // Fortran `//` and exponents survive expansion, macro arguments nest, doubled quotes
+    // stay in arguments, and `#if` evaluates bitwise operators, comments, and function-like macros.
+    let pp_src = r#"
+#define E 999
+#define SQR(x) ((x) * (x))
+#define CAT(a, b) a // b /* block comment in macro */
+#define PICK(a, b) a
+#define ADD2(x, y) ((x) + (y))
+#if (ADD2(1, 2) << 2) == 12 && (~0 & 3) == 3 && (5 ^ 3) == 6 /* comment */ // line
+program pp_check
+  implicit none
+  real(8) :: r
+  character(len=5) :: s
+  character(len=3) :: q
+  integer :: n, a_1h, b
+  r = 1.0E-5
+  s = CAT('ab', 'cde')
+  q = PICK('x''y', 'z')
+  n = SQR(SQR(3))
+  a_1h = 7; b = 8
+  if (abs(r - 1.0d-5) > 1.0d-12) stop 1
+  if (s /= 'abcde') stop 2
+  if (q /= "x'y") stop 3
+  if (n /= 81) stop 4
+  if (a_1h + b /= 15) stop 5
+  stop 55
+end program pp_check
+#else
+program pp_check
+  stop 99
+end program pp_check
+#endif
+"#;
+    let pp_opts = CompileOptions {
+        enable_cpp: true,
+        ..CompileOptions::default()
+    };
+    assert_eq!(run_all_opts(pp_src, &pp_opts), 55);
+}
+
+#[test]
 fn cpp_strips_byte_order_mark_and_accepts_integer_suffixes() {
     let pp_src = "\u{FEFF}#if 1L + 0x10 == 17ULL\ninteger, parameter :: ok = 1\n#else\ninteger, parameter :: ok = 0\n#endif\n";
     let pp = preprocess(pp_src, &PreprocessOptions::default()).expect("pp ok");
     assert!(pp.contains("ok = 1"), "unexpected pp:\n{pp}");
     assert!(!pp.starts_with('\u{FEFF}'));
+}
+
+#[test]
+#[cfg(feature = "std")]
+fn fixed_form_cpp_continuation_string_and_include() {
+    // A column-6 `!` continuation, a continued string that keeps macro names unexpanded,
+    // and INCLUDE with columns 1-6 blank.
+    let mut files = BTreeMap::new();
+    files.insert(String::from("inc_val.fi"), String::from("      IV = 77\n"));
+    let fixed_src = concat!(
+        "#define FOO 99\n",
+        "      PROGRAM PPFIX\n",
+        "      INTEGER IV, X\n",
+        "      CHARACTER*80 S\n",
+        "      INCLUDE 'inc_val.fi'\n",
+        "      X = 1 +\n",
+        "     !    FOO\n",
+        "      S = 'A ' // 'FOO\n",
+        "     & FOO'\n",
+        "      IF (IV .NE. 77) STOP 1\n",
+        "      IF (X .NE. 100) STOP 2\n",
+        "      IF (S(1:5) .NE. 'A FOO' .OR. TRIM(ADJUSTL(S(6:))) .NE. 'FOO') STOP 3\n",
+        "      STOP 82\n",
+        "      END\n",
+    );
+    let pp_opts = PreprocessOptions {
+        enable_cpp: true,
+        defines: BTreeMap::new(),
+        include_files: files,
+        form: SourceForm::Fixed { line_length: 72 },
+    };
+    let pp = preprocess(fixed_src, &pp_opts).expect("preprocess fixed-form");
+    assert!(
+        !pp.contains("99'"),
+        "macro expanded inside continued string:\n{pp}"
+    );
+    assert_eq!(run_fixed(&pp), 82);
+}
+
+#[test]
+#[cfg(feature = "std")]
+fn free_form_cpp_leaves_continued_string_unexpanded() {
+    let free_pp_src = concat!(
+        "#define BAR 777\n",
+        "program free_cpp\n",
+        "  character(len=10) :: s\n",
+        "  s = 'BAR&\n",
+        "      & BAR'\n",
+        "  if (s /= 'BAR BAR   ') stop 1\n",
+        "  stop 85\n",
+        "end program free_cpp\n",
+    );
+    let free_pp = preprocess(
+        free_pp_src,
+        &PreprocessOptions {
+            enable_cpp: true,
+            defines: BTreeMap::new(),
+            include_files: BTreeMap::new(),
+            form: SourceForm::Free,
+        },
+    )
+    .expect("preprocess free-form");
+    assert_eq!(run_all(&free_pp), 85);
 }
 
 #[test]
@@ -178,6 +297,32 @@ fn include_names_follow_backslash_continuation() {
     let cont_inc = "#include \\\n  \"hdr.inc\"\n";
     let incs = crate::fortran::preprocess::collect_include_names(cont_inc, SourceForm::Free, true);
     assert_eq!(incs, alloc::vec![alloc::string::String::from("hdr.inc")]);
+}
+
+#[test]
+#[cfg(feature = "std")]
+fn fixed_form_cpp_after_unmatched_quote_in_comment_and_tab_continuation() {
+    // An indented `!` comment with an unmatched quote, a blank line past column 72, and a DEC
+    // tab continuation do not stop `#define` expansion on later lines.
+    let fixed_src = concat!(
+        "#define TAG 17\n",
+        "      program cpp_fix\n",
+        "      integer :: x, s\n",
+        "      s = 0\n",
+        "      ! 'unclosed quote in indented comment\n",
+        "                                                                        'col73\n",
+        "      x = 1\n",
+        "\t1 + TAG\n",
+        "      do 10 concurrent (i = 1:4)\n",
+        "        s = s + i\n",
+        "   10 continue\n",
+        "      if (x /= 18 .or. s /= 10) stop 1\n",
+        "      stop 61\n",
+        "      end program cpp_fix\n",
+    );
+    let mut fixed_opts = CompileOptions::default().with_form(SourceForm::Fixed { line_length: 72 });
+    fixed_opts.enable_cpp = true;
+    assert_eq!(run_all_opts(fixed_src, &fixed_opts), 61);
 }
 
 #[test]
@@ -371,6 +516,28 @@ fn cpp_output_size_limit_across_lines() {
     )
     .expect_err("multi-line macro output exceeding TU cap must fail");
     assert!(oom_err.iter().any(|d| d.phase == Phase::Preprocess));
+}
+
+#[test]
+#[cfg(feature = "std")]
+fn cpp_if_with_empty_macros_octal_and_unsigned_literals() {
+    let cpp_if_src = concat!(
+        "#define PREFIX\n",
+        "#define NOOP\n",
+        "program p\n",
+        "#if PREFIX (1 == 1) && (1 + NOOP 2 == 3) && (010 == 8) && (0xFFFFFFFFFFFFFFFFU != 0)\n",
+        "  integer, parameter :: ok = 91\n",
+        "#else\n",
+        "  integer, parameter :: ok = 0\n",
+        "#endif\n",
+        "  stop ok\n",
+        "end program p\n",
+    );
+    let cpp_opts = CompileOptions {
+        enable_cpp: true,
+        ..Default::default()
+    };
+    assert_eq!(run_all_opts(cpp_if_src, &cpp_opts), 91);
 }
 
 #[test]

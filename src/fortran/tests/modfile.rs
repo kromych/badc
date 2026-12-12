@@ -926,6 +926,215 @@ end module m_gen
 }
 
 #[test]
+#[cfg(feature = "std")]
+fn mod_specification_expressions_with_constructors_complex_and_boz_reach_a_submodule() {
+    let src = r#"
+module m_spec
+  implicit none
+  interface
+    module subroutine fill(n, a, s, b, c)
+      integer, intent(in) :: n
+      integer, intent(out) :: a(sum([(i, i = 1, n)]))
+      character(len=int(real((2.0, 3.0))) + int(z'4')), intent(out) :: s
+      integer, intent(out) :: b(int(z'3'))
+      integer, intent(out) :: c(int(real((4.0, 1.0))))
+    end subroutine
+  end interface
+end module
+"#;
+    let (_, mods) = analyze_source_with_options(src, &CompileOptions::default()).expect("analyze");
+    let iface = mods.iter().find(|m| m.name == "m_spec").expect("m_spec");
+    let mod_text = serialize_mod(iface);
+    assert!(
+        mod_text.contains("PDIM a ") && mod_text.contains("PCLEN s "),
+        "PDIM/PCLEN must be serialized for array constructor, complex, and BOZ bounds:\n{mod_text}"
+    );
+    assert!(
+        mod_text.contains("PDIM b ") && mod_text.contains("PDIM c "),
+        "PDIM b/c must be serialized for BOZ and complex bounds:\n{mod_text}"
+    );
+    let decoded = deserialize_mod(&mod_text).expect("deserialize m_spec");
+    let opts = CompileOptions {
+        external_modules: alloc::vec![decoded],
+        ..CompileOptions::default()
+    };
+    assert_eq!(
+        run_all_opts(
+            r#"
+submodule (m_spec) sm_spec
+contains
+  module procedure fill
+    integer :: i
+    do i = 1, size(a)
+      a(i) = i * 10
+    end do
+    s = 'abcdef'
+    b = [1, 2, 3]
+    c = [4, 5, 6, 7]
+  end procedure
+end submodule
+
+program spec_submodule
+  use m_spec
+  implicit none
+  integer :: a(6), b(3), c(4)
+  character(len=6) :: s
+  call fill(3, a, s, b, c)
+  if (sum(a) /= 210) stop 1
+  if (len(s) /= 6 .or. s /= 'abcdef') stop 2
+  if (sum(b) /= 6 .or. sum(c) /= 22) stop 3
+  stop 421
+end program
+"#,
+            &opts
+        ),
+        421
+    );
+}
+
+#[test]
+#[cfg(feature = "std")]
+fn mod_member_inquiries_serialized_without_parentheses() {
+    let src = r#"
+module m_mem
+  implicit none
+  type :: box
+    integer, allocatable :: a(:)
+    integer, pointer :: p => null()
+    character(len=5) :: s
+  end type
+  interface
+    module subroutine mem_sub(b, y, z, out_s)
+      type(box), intent(in) :: b
+      integer, intent(out) :: y(merge(2, 1, allocated(b%a)))
+      integer, intent(out) :: z(merge(3, 1, associated(b%p)))
+      character(len=len(b%s(2:4))), intent(out) :: out_s
+    end subroutine
+  end interface
+end module
+"#;
+    let (_, mods) = analyze_source_with_options(src, &CompileOptions::default()).expect("analyze");
+    let iface = mods.iter().find(|m| m.name == "m_mem").expect("m_mem");
+    let text = serialize_mod(iface);
+    assert!(
+        text.contains("allocated(b%a)")
+            && text.contains("associated(b%p)")
+            && text.contains("len(b%s(2:4))"),
+        "Member expressions must not be wrapped in parentheses in .mod:\n{text}"
+    );
+    let decoded = deserialize_mod(&text).expect("deserialize m_mem");
+    let opts = CompileOptions {
+        external_modules: alloc::vec![decoded],
+        ..CompileOptions::default()
+    };
+    assert_eq!(
+        run_all_opts(
+            r#"
+submodule (m_mem) sm_mem
+contains
+  module procedure mem_sub
+    y = size(y) * 10
+    z = size(z) * 100
+    out_s = b%s(2:4)
+  end procedure
+end submodule
+
+program mem_submodule
+  use m_mem
+  implicit none
+  type(box) :: b
+  integer, target :: t = 5
+  integer :: y(2), z(3)
+  character(len=3) :: s3
+  allocate(b%a(4))
+  b%p => t
+  b%s = 'abcde'
+  call mem_sub(b, y, z, s3)
+  if (sum(y) /= 40 .or. sum(z) /= 900 .or. s3 /= 'bcd') stop 1
+  stop 431
+end program
+"#,
+            &opts
+        ),
+        431
+    );
+}
+
+#[test]
+#[cfg(feature = "std")]
+fn mod_specification_expressions_starting_with_format() {
+    let src = r#"
+module m_fmt
+  implicit none
+  interface
+    module function fmt_f(format) result(r)
+      integer, intent(in) :: format(2)
+      character(len=format(1)) :: r
+    end function
+    module subroutine fmt_s(format, a)
+      integer, intent(in) :: format(2)
+      integer, intent(out) :: a(format(1))
+    end subroutine
+  end interface
+end module
+"#;
+    let (_, mods) = analyze_source_with_options(src, &CompileOptions::default()).expect("analyze");
+    let iface = mods.iter().find(|m| m.name == "m_fmt").expect("m_fmt");
+    let text = serialize_mod(iface);
+    assert!(
+        text.contains("PCLEN r format(1)") && text.contains("PDIM a format(1)"),
+        "expected format(1) in PCLEN/PDIM:\n{text}"
+    );
+    let decoded = deserialize_mod(&text).expect("deserialize m_fmt");
+    let labeled_pclen = text.replace("PCLEN r format(1)", "PCLEN r 10 format(1)");
+    assert!(
+        deserialize_mod(&labeled_pclen).is_none(),
+        "PCLEN with a leading label must be refused"
+    );
+    let labeled_pdim = text.replace("PDIM a format(1)", "PDIM a 10 format(1)");
+    assert!(
+        deserialize_mod(&labeled_pdim).is_none(),
+        "PDIM with a leading label must be refused"
+    );
+    let opts = CompileOptions {
+        external_modules: alloc::vec![decoded],
+        ..CompileOptions::default()
+    };
+    assert_eq!(
+        run_all_opts(
+            r#"
+submodule (m_fmt) sm_fmt
+contains
+  module procedure fmt_f
+    r = 'abcd'
+  end procedure
+  module procedure fmt_s
+    integer :: i
+    do i = 1, size(a)
+      a(i) = i * 5
+    end do
+  end procedure
+end submodule
+
+program fmt_submodule
+  use m_fmt
+  implicit none
+  integer :: fmt(2), a(4)
+  character(len=4) :: s
+  fmt = [4, 9]
+  s = fmt_f(fmt)
+  call fmt_s(fmt, a)
+  if (s /= 'abcd' .or. sum(a) /= 50) stop 1
+  stop 441
+end program
+"#,
+            &opts
+        ),
+        441
+    );
+}
+
+#[test]
 fn crafted_mod_specification_expressions_with_trailing_comments_refused() {
     let src = r#"
 module m_spec

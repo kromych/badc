@@ -1802,6 +1802,25 @@ fn self_referential_specifications_rejected() {
 }
 
 #[test]
+fn statement_function_with_long_character_dummy_compiles() {
+    assert!(
+        compile_source(
+            "\
+program p
+  implicit none
+  character(len=200000000) :: x
+  integer :: f
+  f(x) = len(x) + len(x) + len(x) + len(x) + len(x)
+  print *, f('a')
+end program
+"
+        )
+        .is_ok(),
+        "a statement function with a CHARACTER(len=200000000) dummy must compile"
+    );
+}
+
+#[test]
 fn declarations_with_conflicting_names_rejected() {
     for (label, src) in [
         (

@@ -6175,6 +6175,28 @@ pub fn main() u8 {
     );
 }
 
+/// A comptime pointer cast of an element pointer to a larger type reads on
+/// into the array that holds the element.
+#[test]
+fn a_comptime_pointer_cast_past_its_element_reads_the_holding_array() {
+    run_zig_both(
+        r#"
+const B = extern struct { raw: [16]u8 };
+pub fn main() u8 {
+    const v = comptime blk: {
+        var bytes: [32]u8 = undefined;
+        for (&bytes, 0..) |*b, i| b.* = @intCast(i);
+        const words: []const u64 = @ptrCast(&bytes);
+        const p: *const B = @ptrCast(&words[2]);
+        break :blk p.raw[1];
+    };
+    return v - 17;
+}
+"#,
+        0,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

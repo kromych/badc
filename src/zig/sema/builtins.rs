@@ -1348,7 +1348,7 @@ impl Sema {
         }
         let region_ty = self.heap.path_type(&self.types, slot, &path);
         let region_size = self.types.size_of(region_ty) as usize;
-        let byte_offset = match self.types.get(region_ty) {
+        let mut byte_offset = match self.types.get(region_ty) {
             TypeKind::Array(a) => offset * self.types.size_of(a.child) as usize,
             _ if offset == 0 => 0,
             _ => return None,
@@ -1364,8 +1364,24 @@ impl Sema {
                 (self.types.intern_array(n as u64, d_elem, None), Some(n))
             }
         };
-        if byte_offset + self.types.size_of(view_ty) as usize > region_size {
-            return None;
+        // A view past the place it starts at reads on into the value that
+        // holds the place, the memory Zig's pointer cast reinterprets.
+        let view_size = self.types.size_of(view_ty) as usize;
+        let mut region_size = region_size;
+        while byte_offset + view_size > region_size {
+            let step = path.pop()?;
+            let holder = self.heap.path_type(&self.types, slot, &path);
+            byte_offset += match (step, self.types.get(holder)) {
+                (ComptimePathStep::Index(i), TypeKind::Array(a)) => {
+                    i * self.types.size_of(a.child) as usize
+                }
+                (ComptimePathStep::Field(i), TypeKind::Struct(st)) => {
+                    st.fields.get(i)?.offset as usize
+                }
+                (ComptimePathStep::View { byte_offset, .. }, _) => byte_offset,
+                _ => return None,
+            };
+            region_size = self.types.size_of(holder) as usize;
         }
         path.push(ComptimePathStep::View {
             byte_offset,

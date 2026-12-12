@@ -753,6 +753,27 @@ impl Sema {
     }
 
     /// Reports `msg` with `notes`, each a span in `file` and its message.
+    /// Reports the fields an initializer of a struct leaves out with no
+    /// default value, by index and name, as Zig's `finishStructInit`: the
+    /// first one, the others in notes.
+    pub fn report_missing_fields(
+        &mut self,
+        file: FileId,
+        span: Span,
+        is_tuple: bool,
+        missing: &[(usize, String)],
+    ) {
+        let msg = |(i, name): &(usize, String)| match is_tuple {
+            true => format!("missing tuple field with index {i}"),
+            false => format!("missing struct field: {name}"),
+        };
+        let Some((first, rest)) = missing.split_first() else {
+            return;
+        };
+        let notes = rest.iter().map(|m| (span, msg(m))).collect();
+        self.err_with_notes(file, span, &msg(first), notes);
+    }
+
     pub fn err_with_notes(
         &mut self,
         file: FileId,

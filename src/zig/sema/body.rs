@@ -6241,6 +6241,7 @@ impl<'a> FnAnalyzer<'a> {
             match self.sema.types.get(ty).clone() {
                 TypeKind::Struct(s) => {
                     let mut out_fields = Vec::new();
+                    let mut missing = Vec::new();
                     let is_named = fields.iter().any(|f| matches!(f, InitField::Named { .. }));
                     for (idx, f) in s.fields.iter().enumerate() {
                         if f.is_comptime {
@@ -6277,6 +6278,7 @@ impl<'a> FnAnalyzer<'a> {
                             self.cid = saved_cid;
                             self.coerce_hir(h, f.ty)
                         } else {
+                            missing.push((idx, f.name.clone()));
                             HirExpr {
                                 kind: HirExprKind::Undef,
                                 ty: f.ty,
@@ -6285,6 +6287,7 @@ impl<'a> FnAnalyzer<'a> {
                         };
                         out_fields.push((idx, val_hir));
                     }
+                    (self.sema).report_missing_fields(self.file, span, s.is_tuple, &missing);
                     let res = HirExpr {
                         kind: HirExprKind::StructInit(out_fields),
                         ty,

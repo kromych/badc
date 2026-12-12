@@ -3838,9 +3838,10 @@ impl Sema {
             match self.types.get(ty).clone() {
                 TypeKind::Struct(s) => {
                     let mut vals = Vec::with_capacity(s.fields.len());
+                    let mut missing = Vec::new();
                     let is_named = fields.iter().any(|f| matches!(f, InitField::Named { .. }));
                     if is_named || fields.is_empty() {
-                        for f in &s.fields {
+                        for (i, f) in s.fields.iter().enumerate() {
                             if let Some(InitField::Named { value, .. }) = fields.iter().find(
                                 |fi| matches!(fi, InitField::Named { name, .. } if name == &f.name),
                             ) {
@@ -3856,6 +3857,9 @@ impl Sema {
                             } else if let Some(ci) = f.comptime_val_idx {
                                 vals.push(self.comptime_defaults[ci].val.clone());
                             } else {
+                                if f.default_expr.is_none() {
+                                    missing.push((i, f.name.clone()));
+                                }
                                 vals.push(default_undef_val(&self.types, f.ty));
                             }
                         }
@@ -3873,9 +3877,16 @@ impl Sema {
                             } else if let Some(ci) = f.comptime_val_idx {
                                 vals.push(self.comptime_defaults[ci].val.clone());
                             } else {
+                                if f.default_expr.is_none() {
+                                    missing.push((i, f.name.clone()));
+                                }
                                 vals.push(default_undef_val(&self.types, f.ty));
                             }
                         }
+                    }
+                    if !missing.is_empty() {
+                        self.report_missing_fields(file, span, s.is_tuple, &missing);
+                        return EvalFlow::Err;
                     }
                     return EvalFlow::Value(TypedComptime::new(ty, ComptimeVal::Struct(vals)));
                 }

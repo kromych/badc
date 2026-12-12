@@ -13325,3 +13325,47 @@ fn the_test_runner_flushes_only_stdout() {
     let status = status.expect("a test's end waited on a stream it does not own");
     assert_eq!(status, Ok(0));
 }
+
+/// An initializer of a struct that leaves out a field with no default value
+/// is an error, at run time and at comptime, for a declared and a reified
+/// struct: the first missing field, the others in notes.
+#[test]
+fn a_struct_initializer_missing_a_field_without_a_default_is_an_error() {
+    let decls = "const S = struct { red: ?u8, green: ?u8, blue: u8 = 0 };\n\
+        const T = @Struct(.auto, null, &.{ \"red\", \"green\" }, &.{ ?u8, ?u8 }, \
+        &@splat(.{ .default_value_ptr = null }));\n";
+    for (body, msg, notes) in [
+        (
+            "const s: S = .{ .green = 1 }; _ = s;",
+            "missing struct field: red",
+            0,
+        ),
+        (
+            "const t: T = .{ .green = 1 }; _ = t;",
+            "missing struct field: red",
+            0,
+        ),
+        (
+            "const c = comptime S{ .blue = 2 }; _ = c;",
+            "missing struct field: red",
+            1,
+        ),
+        (
+            "const u: struct { u8, u8 } = .{1}; _ = u;",
+            "missing tuple field with index 1",
+            0,
+        ),
+    ] {
+        let src = alloc::format!("{decls}pub fn main() void {{\n    {body}\n}}\n");
+        let errs = compile_errors(&src);
+        assert_eq!(errs[0].message, msg, "{body}");
+        assert_eq!(errs[0].notes.len(), notes, "{body}");
+    }
+    run_zig_both(
+        &alloc::format!(
+            "{decls}pub fn main() u8 {{\n    const s: S = .{{ .red = 1, .green = null }};\n    \
+             return s.red.? + s.blue;\n}}\n"
+        ),
+        1,
+    );
+}

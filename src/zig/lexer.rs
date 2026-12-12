@@ -4,7 +4,8 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use super::diag::{Phase, ZigError};
+use super::diag::{Phase, ZigError, ZigNote};
+use super::number_literal::{self, Number};
 use super::span::Span;
 use super::token::{KEYWORDS, PUNCTUATION, Token, TokenKind};
 use crate::c5::softfloat::{F128, Format};
@@ -342,172 +343,69 @@ impl<'a> Lexer<'a> {
         out
     }
 
+    /// A number literal: the bytes the tokenizer takes, validated as
+    /// `std.zig.number_literal` validates them, then converted.
     fn lex_number(&mut self, start: usize) -> Token {
-        if self.peek() == Some(b'0') {
-            match self.peek_at(1) {
-                Some(b'x' | b'X') => return self.lex_hex_number(start),
-                Some(b'b' | b'B') => return self.lex_radix_int(start, 2),
-                Some(b'o' | b'O') => return self.lex_radix_int(start, 8),
-                _ => {}
+        self.scan_number();
+        let bytes = &self.src[start..self.pos];
+        let digits = |skip: usize| {
+            (bytes[skip..].iter())
+                .filter_map(|&b| hex_digit(b))
+                .map(u64::from)
+        };
+        let kind = match number_literal::parse(bytes) {
+            Ok(Number::Int(10)) => int_token(digits(0), 10),
+            Ok(Number::Int(base)) => int_token(digits(2), u64::from(base)),
+            Ok(Number::Float(16)) => TokenKind::FloatLit(hex_float(&bytes[2..])),
+            Ok(Number::Float(_)) => {
+                let clean: String = (bytes.iter())
+                    .filter(|&&b| b != b'_')
+                    .map(|&b| char::from(b))
+                    .collect();
+                let val = F128::from_decimal(&clean, Format::F128);
+                TokenKind::FloatLit(val.unwrap_or_else(|| {
+                    self.err(start, self.pos, format!("invalid float literal `{clean}`"));
+                    F128::ZERO
+                }))
             }
-        }
-        // Decimal integer or float.
+            Err(e) => {
+                let (at, message, note) = e.message(bytes);
+                let end = if at == 0 { self.pos } else { start + at + 1 };
+                let span = Span::new(start + at, end);
+                let mut error = ZigError::new(Phase::Lex, span, message);
+                if let Some(note) = note {
+                    let message = note.into();
+                    error.notes.push(ZigNote {
+                        span,
+                        file: None,
+                        message,
+                    });
+                }
+                self.errors.push(error);
+                TokenKind::IntLit(0)
+            }
+        };
+        Token::new(kind, Span::new(start, self.pos))
+    }
+
+    /// The tokenizer's number states: digits, letters and `_`; an exponent
+    /// letter's sign; and one `.` that a digit, letter or `_` follows.
+    fn scan_number(&mut self) {
+        let part = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+        let mut float = false;
         while let Some(b) = self.peek() {
-            if b.is_ascii_digit() || b == b'_' {
+            if matches!(b, b'e' | b'E' | b'p' | b'P')
+                && matches!(self.peek_at(1), Some(b'+' | b'-'))
+            {
+                (self.pos, float) = (self.pos + 2, true);
+            } else if part(b) {
                 self.pos += 1;
+            } else if b == b'.' && !float && self.peek_at(1).is_some_and(part) {
+                (self.pos, float) = (self.pos + 1, true);
             } else {
                 break;
             }
         }
-        let mut is_float = false;
-        // '.' is fractional part only if not '..' and followed by an ASCII digit.
-        if self.peek() == Some(b'.')
-            && self.peek_at(1) != Some(b'.')
-            && self.peek_at(1).is_some_and(|c| c.is_ascii_digit())
-        {
-            is_float = true;
-            self.pos += 1;
-            while let Some(b) = self.peek() {
-                if b.is_ascii_digit() || b == b'_' {
-                    self.pos += 1;
-                } else {
-                    break;
-                }
-            }
-        }
-        if matches!(self.peek(), Some(b'e' | b'E')) {
-            is_float = true;
-            self.pos += 1;
-            if matches!(self.peek(), Some(b'+' | b'-')) {
-                self.pos += 1;
-            }
-            while let Some(b) = self.peek() {
-                if b.is_ascii_digit() || b == b'_' {
-                    self.pos += 1;
-                } else {
-                    break;
-                }
-            }
-        }
-        let raw = core::str::from_utf8(&self.src[start..self.pos]).unwrap_or("");
-        let clean: String = raw.chars().filter(|&c| c != '_').collect();
-        if is_float {
-            let val = F128::from_decimal(&clean, Format::F128).unwrap_or_else(|| {
-                self.err(start, self.pos, format!("invalid float literal `{raw}`"));
-                F128::ZERO
-            });
-            Token::new(TokenKind::FloatLit(val), Span::new(start, self.pos))
-        } else {
-            let digits = clean.bytes().map(|b| u64::from(b - b'0'));
-            Token::new(int_token(digits, 10), Span::new(start, self.pos))
-        }
-    }
-
-    fn lex_radix_int(&mut self, start: usize, radix: u32) -> Token {
-        self.pos += 2; // skip 0b / 0o
-        let mut digits = Vec::new();
-        let mut any = false;
-        while let Some(b) = self.peek() {
-            if b == b'_' {
-                self.pos += 1;
-                continue;
-            }
-            let d = match b {
-                b'0'..=b'9' => (b - b'0') as u32,
-                _ => break,
-            };
-            if d >= radix {
-                self.err(start, self.pos + 1, "digit out of range for radix");
-                self.pos += 1;
-                continue;
-            }
-            any = true;
-            digits.push(u64::from(d));
-            self.pos += 1;
-        }
-        if !any {
-            self.err(start, self.pos, "expected digits after radix prefix");
-        }
-        Token::new(
-            int_token(digits.into_iter(), u64::from(radix)),
-            Span::new(start, self.pos),
-        )
-    }
-
-    fn lex_hex_number(&mut self, start: usize) -> Token {
-        self.pos += 2; // skip 0x
-        let digits_start = self.pos;
-        while let Some(b) = self.peek() {
-            if b.is_ascii_hexdigit() || b == b'_' {
-                self.pos += 1;
-            } else {
-                break;
-            }
-        }
-        let int_end = self.pos;
-        let mut is_float = false;
-        let mut frac_start = self.pos;
-        let mut frac_end = self.pos;
-        if self.peek() == Some(b'.')
-            && self.peek_at(1) != Some(b'.')
-            && self.peek_at(1).is_some_and(|c| c.is_ascii_hexdigit())
-        {
-            is_float = true;
-            self.pos += 1;
-            frac_start = self.pos;
-            while let Some(b) = self.peek() {
-                if b.is_ascii_hexdigit() || b == b'_' {
-                    self.pos += 1;
-                } else {
-                    break;
-                }
-            }
-            frac_end = self.pos;
-        }
-        let mut exp_val: i64 = 0;
-        if matches!(self.peek(), Some(b'p' | b'P')) {
-            is_float = true;
-            self.pos += 1;
-            let mut neg = false;
-            if self.peek() == Some(b'-') {
-                neg = true;
-                self.pos += 1;
-            } else if self.peek() == Some(b'+') {
-                self.pos += 1;
-            }
-            while let Some(b) = self.peek() {
-                if b == b'_' {
-                    self.pos += 1;
-                } else if b.is_ascii_digit() {
-                    exp_val = exp_val
-                        .saturating_mul(10)
-                        .saturating_add(i64::from(b - b'0'));
-                    self.pos += 1;
-                } else {
-                    break;
-                }
-            }
-            if neg {
-                exp_val = -exp_val;
-            }
-        }
-        if !is_float {
-            let digits: Vec<u64> = self.src[digits_start..self.pos]
-                .iter()
-                .filter_map(|&b| hex_digit(b).map(u64::from))
-                .collect();
-            if digits.is_empty() {
-                self.err(start, self.pos, "expected hex digits after 0x");
-            }
-            return Token::new(
-                int_token(digits.into_iter(), 16),
-                Span::new(start, self.pos),
-            );
-        }
-        let int = &self.src[digits_start..int_end];
-        let frac = &self.src[frac_start..frac_end];
-        let val = F128::from_hex(int, frac, exp_val, Format::F128);
-        Token::new(TokenKind::FloatLit(val), Span::new(start, self.pos))
     }
 
     fn lex_punct(&mut self, start: usize) -> Token {
@@ -529,6 +427,24 @@ impl<'a> Lexer<'a> {
         self.pos += len;
         Token::new(kind, Span::new(start, self.pos))
     }
+}
+
+/// A validated hex float's value from the bytes after `0x`.
+fn hex_float(bytes: &[u8]) -> F128 {
+    let p = bytes.iter().position(|&b| matches!(b, b'p' | b'P'));
+    let (mantissa, exp) = bytes.split_at(p.unwrap_or(bytes.len()));
+    let (neg, exp) = match exp.get(1) {
+        Some(b'-') => (true, &exp[2..]),
+        Some(b'+') => (false, &exp[2..]),
+        _ => (false, exp.get(1..).unwrap_or_default()),
+    };
+    let exp = (exp.iter().filter(|b| b.is_ascii_digit())).fold(0i64, |v, &b| {
+        v.saturating_mul(10).saturating_add(i64::from(b - b'0'))
+    });
+    let dot = mantissa.iter().position(|&b| b == b'.');
+    let (int, frac) = mantissa.split_at(dot.unwrap_or(mantissa.len()));
+    let frac = frac.get(1..).unwrap_or_default();
+    F128::from_hex(int, frac, if neg { -exp } else { exp }, Format::F128)
 }
 
 fn hex_digit(b: u8) -> Option<u32> {
@@ -572,6 +488,35 @@ mod tests {
 
     fn kinds(src: &str) -> Vec<TokenKind> {
         lex(src).expect("lex").into_iter().map(|t| t.kind).collect()
+    }
+
+    /// A number token takes what the tokenizer takes and fails as AstGen
+    /// reports it: at the offending byte, and a leading zero with its note.
+    #[test]
+    fn number_literals_validate_as_the_whole_token() {
+        assert_eq!(
+            kinds("1..2 0x1p-2 1.e+1"),
+            vec![
+                TokenKind::IntLit(1),
+                TokenKind::DotDot,
+                TokenKind::IntLit(2),
+                TokenKind::FloatLit(F128::from_hex(b"1", b"", -2, Format::F128)),
+                TokenKind::FloatLit(F128::from_decimal("1.e+1", Format::F128).unwrap()),
+                TokenKind::Eof,
+            ]
+        );
+        let errs = lex("0X1F 017 0x1e+2").unwrap_err();
+        let got: Vec<_> = (errs.iter())
+            .map(|e| (e.span.start, e.message.as_str(), e.notes.len()))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (1, "base prefix must be lowercase", 0),
+                (5, "number '017' has leading zero", 1),
+                (13, "sign '+' cannot follow digit 'e' in hex base", 0),
+            ]
+        );
     }
 
     /// Keywords, identifiers, a builtin, and integer literals in their bases

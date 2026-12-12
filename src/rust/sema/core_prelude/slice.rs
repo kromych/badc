@@ -965,51 +965,130 @@ pub mod slice {
         true
     }
 
-    pub fn sort<T: crate::cmp::Ord>(s: &mut [T]) {
-        let n = s.len();
-        let mut i: usize = 1;
-        while i < n {
-            let mut j = i;
-            while j > 0 && s[j] < s[j - 1] {
-                swap(s, j - 1, j);
-                j -= 1;
+    #[inline]
+    unsafe fn copy_one_elem<T>(src: *const T, dst: *mut T) {
+        let sz = crate::mem::size_of::<T>();
+        let al = crate::mem::align_of::<T>();
+        if sz == 8 && al >= 8 {
+            unsafe { *(dst as *mut u64) = *(src as *const u64); }
+        } else if sz == 4 && al >= 4 {
+            unsafe { *(dst as *mut u32) = *(src as *const u32); }
+        } else if sz == 1 {
+            unsafe { *(dst as *mut u8) = *(src as *const u8); }
+        } else if sz == 2 && al >= 2 {
+            unsafe { *(dst as *mut u16) = *(src as *const u16); }
+        } else if sz == 16 && al >= 8 {
+            unsafe {
+                let d = dst as *mut u64;
+                let s = src as *const u64;
+                *d = *s;
+                *((d as usize + 8) as *mut u64) = *((s as usize + 8) as *const u64);
             }
-            i += 1;
+        } else if sz > 0 {
+            unsafe { crate::alloc::memcpy(dst as *mut u8, src as *const u8, sz); }
         }
+    }
+
+    pub fn sort<T: crate::cmp::Ord>(s: &mut [T]) {
+        sort_by(s, |a, b| crate::cmp::Ord::cmp(a, b));
     }
 
     pub fn sort_by<T, F: FnMut(&T, &T) -> crate::cmp::Ordering>(s: &mut [T], mut cmp: F) {
         let n = s.len();
-        let mut i: usize = 1;
-        while i < n {
-            let mut j = i;
-            while j > 0 {
-                if cmp(&s[j], &s[j - 1]) == crate::cmp::Ordering::Less {
-                    swap(s, j - 1, j);
-                    j -= 1;
-                } else {
-                    break;
-                }
-            }
-            i += 1;
+        let elem_sz = crate::mem::size_of::<T>();
+        if n <= 1 || elem_sz == 0 {
+            return;
         }
+        let run: usize = 24;
+        let base_ptr = s.as_mut_ptr();
+        let mut start: usize = 0;
+        while start < n {
+            let end = if start + run < n { start + run } else { n };
+            let mut i = start + 1;
+            while i < end {
+                let mut j = i;
+                while j > start {
+                    let pa = ((base_ptr as usize) + (j - 1) * elem_sz) as *mut T;
+                    let pb = ((base_ptr as usize) + j * elem_sz) as *mut T;
+                    if unsafe { cmp(&*pb, &*pa) } == crate::cmp::Ordering::Less {
+                        unsafe { crate::ptr::swap(pa, pb); }
+                        j -= 1;
+                    } else {
+                        break;
+                    }
+                }
+                i += 1;
+            }
+            start = end;
+        }
+        if n <= run {
+            return;
+        }
+        let buf = unsafe { crate::alloc::malloc(n * elem_sz) } as *mut T;
+        let mut src = base_ptr;
+        let mut dst = buf;
+        let mut in_buf = false;
+        let mut width = run;
+        while width < n {
+            let mut lo: usize = 0;
+            while lo < n {
+                let mid = if lo + width < n { lo + width } else { n };
+                let hi = if lo + width * 2 < n { lo + width * 2 } else { n };
+                if mid >= hi {
+                    let s_lo = ((src as usize) + lo * elem_sz) as *const T;
+                    let d_lo = ((dst as usize) + lo * elem_sz) as *mut T;
+                    unsafe { crate::ptr::copy_nonoverlapping(s_lo, d_lo, hi - lo); }
+                } else {
+                    let p_left_last = ((src as usize) + (mid - 1) * elem_sz) as *const T;
+                    let p_right_first = ((src as usize) + mid * elem_sz) as *const T;
+                    if unsafe { cmp(&*p_left_last, &*p_right_first) } != crate::cmp::Ordering::Greater {
+                        let s_lo = ((src as usize) + lo * elem_sz) as *const T;
+                        let d_lo = ((dst as usize) + lo * elem_sz) as *mut T;
+                        unsafe { crate::ptr::copy_nonoverlapping(s_lo, d_lo, hi - lo); }
+                    } else {
+                        let mut l = lo;
+                        let mut r = mid;
+                        let mut k = lo;
+                        while l < mid && r < hi {
+                            let pl = ((src as usize) + l * elem_sz) as *const T;
+                            let pr = ((src as usize) + r * elem_sz) as *const T;
+                            let dk = ((dst as usize) + k * elem_sz) as *mut T;
+                            if unsafe { cmp(&*pl, &*pr) } != crate::cmp::Ordering::Greater {
+                                unsafe { copy_one_elem(pl, dk); }
+                                l += 1;
+                            } else {
+                                unsafe { copy_one_elem(pr, dk); }
+                                r += 1;
+                            }
+                            k += 1;
+                        }
+                        if l < mid {
+                            let pl = ((src as usize) + l * elem_sz) as *const T;
+                            let dk = ((dst as usize) + k * elem_sz) as *mut T;
+                            unsafe { crate::ptr::copy_nonoverlapping(pl, dk, mid - l); }
+                        } else if r < hi {
+                            let pr = ((src as usize) + r * elem_sz) as *const T;
+                            let dk = ((dst as usize) + k * elem_sz) as *mut T;
+                            unsafe { crate::ptr::copy_nonoverlapping(pr, dk, hi - r); }
+                        }
+                    }
+                }
+                lo = hi;
+            }
+            let tmp = src;
+            src = dst;
+            dst = tmp;
+            in_buf = !in_buf;
+            width *= 2;
+        }
+        if in_buf {
+            unsafe { crate::ptr::copy_nonoverlapping(buf as *const T, base_ptr, n); }
+        }
+        unsafe { crate::alloc::free(buf as *mut u8); }
     }
 
     pub fn sort_by_key<T, K: crate::cmp::Ord, F: FnMut(&T) -> K>(s: &mut [T], mut f: F) {
-        let n = s.len();
-        let mut i: usize = 1;
-        while i < n {
-            let mut j = i;
-            while j > 0 {
-                if f(&s[j]).cmp(&f(&s[j - 1])) == crate::cmp::Ordering::Less {
-                    swap(s, j - 1, j);
-                    j -= 1;
-                } else {
-                    break;
-                }
-            }
-            i += 1;
-        }
+        sort_by(s, |a, b| f(a).cmp(&f(b)));
     }
 
     pub fn sort_unstable_by_key<T, K: crate::cmp::Ord, F: FnMut(&T) -> K>(s: &mut [T], f: F) {
@@ -1018,25 +1097,30 @@ pub mod slice {
 
     pub fn sort_by_cached_key<T, K: crate::cmp::Ord, F: FnMut(&T) -> K>(s: &mut [T], mut f: F) {
         let n = s.len();
-        let mut keys: crate::vec::Vec<K> = crate::vec::Vec::with_capacity(n);
+        let elem_sz = crate::mem::size_of::<T>();
+        if n <= 1 || elem_sz == 0 {
+            return;
+        }
+        let mut pairs: crate::vec::Vec<(K, usize)> = crate::vec::Vec::with_capacity(n);
         let mut i: usize = 0;
         while i < n {
-            keys.push(f(&s[i]));
+            pairs.push((f(&s[i]), i));
             i += 1;
         }
-        i = 1;
+        sort_by(pairs.as_mut_slice(), |a, b| a.0.cmp(&b.0));
+        let base_ptr = s.as_mut_ptr();
+        let buf = unsafe { crate::alloc::malloc(n * elem_sz) } as *mut T;
+        i = 0;
         while i < n {
-            let mut j = i;
-            while j > 0 {
-                if keys[j].cmp(&keys[j - 1]) == crate::cmp::Ordering::Less {
-                    swap(s, j - 1, j);
-                    keys.swap(j - 1, j);
-                    j -= 1;
-                } else {
-                    break;
-                }
-            }
+            let src_i = pairs[i].1;
+            let ps = ((base_ptr as usize) + src_i * elem_sz) as *const T;
+            let pd = ((buf as usize) + i * elem_sz) as *mut T;
+            unsafe { copy_one_elem(ps, pd); }
             i += 1;
+        }
+        unsafe {
+            crate::ptr::copy_nonoverlapping(buf as *const T, base_ptr, n);
+            crate::alloc::free(buf as *mut u8);
         }
     }
 

@@ -1524,3 +1524,195 @@ fn main() -> i32 {
         77,
     );
 }
+
+#[test]
+fn phase16_perf_merge_sort_btree_and_utf8_regressions() {
+    run_rust_both(
+        r#"
+use std::collections::{BTreeMap, BTreeSet};
+use std::collections::btree_map::Entry;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+static DROPS: AtomicUsize = AtomicUsize::new(0);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Tracked(u32, String);
+impl Drop for Tracked {
+    fn drop(&mut self) {
+        DROPS.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+fn main() -> i32 {
+    // 1. O(N log N) stable merge sort: Copy, Drop, stability, cached key.
+    let mut xs: Vec<(i32, usize)> = Vec::new();
+    let mut i: usize = 0;
+    while i < 200 {
+        let key = ((i * 73 + 19) % 37) as i32;
+        xs.push((key, i));
+        i += 1;
+    }
+    xs.sort_by(|a, b| a.0.cmp(&b.0));
+    i = 1;
+    while i < xs.len() {
+        assert!(xs[i - 1].0 < xs[i].0 || (xs[i - 1].0 == xs[i].0 && xs[i - 1].1 < xs[i].1));
+        i += 1;
+    }
+
+    let mut strs: Vec<String> = Vec::new();
+    i = 0;
+    while i < 100 {
+        let v = (i * 31 + 7) % 100;
+        strs.push(format!("k{:03}", v));
+        i += 1;
+    }
+    strs.sort_by_cached_key(|s| s.clone());
+    i = 0;
+    while i < 100 {
+        assert_eq!(strs[i].as_str(), format!("k{:03}", i).as_str());
+        i += 1;
+    }
+
+    // 2. O(log N) BTreeMap multi-level split, lookup, entry, range, retain, split_off, delete, Drop.
+    DROPS.store(0, Ordering::Relaxed);
+    {
+        let mut m: BTreeMap<u32, Tracked> = BTreeMap::new();
+        let n: u32 = 400;
+        let mut k: u32 = 0;
+        while k < n {
+            let key = (k * 137 + 29) % n;
+            assert!(m.insert(key, Tracked(key * 2, format!("v{key}"))).is_none());
+            k += 1;
+        }
+        assert_eq!(m.len(), n as usize);
+        assert_eq!(m.first_key_value().unwrap().0, &0);
+        assert_eq!(m.last_key_value().unwrap().0, &(n - 1));
+
+        // Forward and reverse iteration order.
+        let mut expect: u32 = 0;
+        for (&mk, mv) in m.iter() {
+            assert_eq!(mk, expect);
+            assert_eq!(mv.0, expect * 2);
+            expect += 1;
+        }
+        assert_eq!(expect, n);
+
+        let mut rev_expect: u32 = n;
+        let mut rit = m.iter();
+        while let Some((&mk, _)) = rit.next_back() {
+            rev_expect -= 1;
+            assert_eq!(mk, rev_expect);
+        }
+        assert_eq!(rev_expect, 0);
+
+        // Bidirectional range queries (including `..=x` next_back used by struct_return_reg).
+        assert_eq!(m.range(..=123u32).next_back().unwrap().0, &123);
+        assert_eq!(m.range(..123u32).next_back().unwrap().0, &122);
+        let rvec: Vec<u32> = m.range(50u32..75u32).map(|(&k, _)| k).collect();
+        assert_eq!(rvec.len(), 25);
+        assert_eq!(rvec[0], 50);
+        assert_eq!(rvec[24], 74);
+        assert!(m.range(500u32..600u32).next().is_none());
+
+        // Entry API: Occupied update, Occupied remove, Vacant insert.
+        match m.entry(42) {
+            Entry::Occupied(mut e) => {
+                e.get_mut().0 = 999;
+            }
+            Entry::Vacant(_) => panic!("expected occupied"),
+        }
+        assert_eq!(m.get(&42).unwrap().0, 999);
+        match m.entry(43) {
+            Entry::Occupied(e) => {
+                let removed = e.remove();
+                assert_eq!(removed.0, 86);
+            }
+            Entry::Vacant(_) => panic!("expected occupied"),
+        }
+        assert!(!m.contains_key(&43));
+        m.entry(43).or_insert(Tracked(86, String::from("v43")));
+        assert_eq!(m.get(&43).unwrap().0, 86);
+
+        // Clone + Eq.
+        let m2 = m.clone();
+        assert_eq!(m, m2);
+
+        // Remove half the keys in scrambled order (triggers borrows + merges + root shrink).
+        k = 0;
+        while k < n {
+            let key = (k * 97 + 11) % n;
+            if key % 2 == 0 {
+                let rm = m.remove(&key).unwrap();
+                assert_eq!(rm.0, if key == 42 { 999 } else { key * 2 });
+            }
+            k += 1;
+        }
+        assert_eq!(m.len(), (n / 2) as usize);
+        let mut prev: u32 = 0;
+        for (&mk, _) in m.iter() {
+            assert!(mk % 2 == 1);
+            assert!(mk > prev || prev == 0);
+            prev = mk;
+        }
+
+        // pop_first / pop_last / split_off / retain.
+        assert_eq!(m.pop_first().unwrap().0, 1);
+        assert_eq!(m.pop_last().unwrap().0, n - 1);
+        let hi = m.split_off(&200);
+        assert!(m.iter().all(|(&k, _)| k < 200));
+        assert!(hi.iter().all(|(&k, _)| k >= 200));
+        assert_eq!(m.len() + hi.len(), (n / 2 - 2) as usize);
+
+        let mut hi2 = hi;
+        hi2.retain(|&k, _| k % 3 == 0);
+        for (&k, _) in hi2.iter() {
+            assert!(k >= 200 && k % 2 == 1 && k % 3 == 0);
+        }
+        m.append(&mut hi2);
+        assert!(hi2.is_empty());
+    }
+    // Every constructed Tracked (400 in m + 1 re-inserted + 400 in m2 = 801) dropped exactly once!
+    assert_eq!(DROPS.load(Ordering::Relaxed), 801);
+
+    // 3. BTreeMap<String, i32> Borrow<str> lookups + BTreeSet set ops.
+    let mut sm: BTreeMap<String, i32> = BTreeMap::new();
+    sm.insert(String::from("alpha"), 1);
+    sm.insert(String::from("beta"), 2);
+    sm.insert(String::from("gamma"), 3);
+    assert_eq!(sm.get("beta"), Some(&2));
+    assert!(sm.contains_key("alpha"));
+    assert_eq!(sm.remove("beta"), Some(2));
+    assert_eq!(sm.get("beta"), None);
+
+    // BTreeSet union / intersection / difference / symmetric_difference.
+    let a: BTreeSet<i32> = [1, 2, 3, 5, 8, 13].into_iter().collect();
+    let b: BTreeSet<i32> = [2, 3, 4, 5, 10].into_iter().collect();
+    let u: Vec<i32> = a.union(&b).copied().collect();
+    assert_eq!(u.as_slice(), &[1, 2, 3, 4, 5, 8, 10, 13]);
+    let inter: Vec<i32> = a.intersection(&b).copied().collect();
+    assert_eq!(inter.as_slice(), &[2, 3, 5]);
+    let diff: Vec<i32> = a.difference(&b).copied().collect();
+    assert_eq!(diff.as_slice(), &[1, 8, 13]);
+    let sdiff: Vec<i32> = a.symmetric_difference(&b).copied().collect();
+    assert_eq!(sdiff.as_slice(), &[1, 4, 8, 10, 13]);
+
+    // 4. UTF-8 8-byte ASCII fast path + unaligned slices + multi-byte + invalid UTF-8.
+    let ascii = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ!";
+    assert_eq!(core::str::from_utf8(ascii.as_bytes()).unwrap(), ascii);
+    assert_eq!(core::str::from_utf8(&ascii.as_bytes()[1..]).unwrap(), &ascii[1..]);
+    assert_eq!(core::str::from_utf8(&ascii.as_bytes()[3..19]).unwrap(), &ascii[3..19]);
+    let mixed = "hello_world_0123456789_\u{00e9}_\u{1f600}_tail";
+    assert_eq!(core::str::from_utf8(mixed.as_bytes()).unwrap(), mixed);
+    assert!(core::str::from_utf8(&[b'a', b'b', 0xFF, b'c']).is_err());
+    assert!(ascii.contains('Z'));
+    assert!(!ascii.contains('@'));
+    assert!(mixed.contains('\u{1f600}'));
+    assert!(ascii.starts_with('a'));
+    assert!(ascii.ends_with('!'));
+
+    88
+}
+"#,
+        88,
+    );
+}

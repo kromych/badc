@@ -411,30 +411,37 @@ pub mod vec {
             }
         }
 
+        #[inline]
         pub fn len(&self) -> usize {
             self.__len
         }
 
+        #[inline]
         pub fn is_empty(&self) -> bool {
             self.__len == 0
         }
 
+        #[inline]
         pub fn capacity(&self) -> usize {
             self.__cap
         }
 
+        #[inline]
         pub fn as_ptr(&self) -> *const T {
             self.__ptr as *const T
         }
 
+        #[inline]
         pub fn as_mut_ptr(&mut self) -> *mut T {
             self.__ptr
         }
 
+        #[inline]
         pub fn as_slice(&self) -> &[T] {
             unsafe { crate::slice::from_raw_parts(self.__ptr as *const T, self.__len) }
         }
 
+        #[inline]
         pub fn as_mut_slice(&mut self) -> &mut [T] {
             unsafe { crate::slice::from_raw_parts_mut(self.__ptr, self.__len) }
         }
@@ -535,10 +542,17 @@ pub mod vec {
             self.shrink_to(0);
         }
 
+        #[cold]
+        #[inline(never)]
+        fn grow_for_push(&mut self) {
+            self.reserve(1);
+        }
+
+        #[inline]
         pub fn push(&mut self, value: T) {
             let elem_sz = crate::mem::size_of::<T>();
             if elem_sz > 0 && self.__len == self.__cap {
-                self.reserve(1);
+                self.grow_for_push();
             }
             unsafe {
                 let dst = ((self.__ptr as usize) + self.__len * elem_sz) as *mut T;
@@ -547,6 +561,7 @@ pub mod vec {
             self.__len += 1;
         }
 
+        #[inline]
         pub fn pop(&mut self) -> Option<T> {
             if self.__len == 0 {
                 return Option::None;
@@ -847,13 +862,24 @@ pub mod vec {
             other.__len = 0;
         }
 
+        #[inline]
         pub fn extend_from_slice(&mut self, other: &[T]) where T: crate::clone::Clone {
-            self.reserve(other.len());
+            let n = other.len();
+            if n == 0 {
+                return;
+            }
+            self.reserve(n);
+            let elem_sz = crate::mem::size_of::<T>();
+            let base = (self.__ptr as usize) + self.__len * elem_sz;
             let mut i: usize = 0;
-            while i < other.len() {
-                self.push(other[i].clone());
+            while i < n {
+                unsafe {
+                    let dst = (base + i * elem_sz) as *mut T;
+                    crate::ptr::write(dst, other[i].clone());
+                }
                 i += 1;
             }
+            self.__len += n;
         }
 
         pub fn resize(&mut self, new_len: usize, value: T) where T: crate::clone::Clone {
@@ -936,37 +962,20 @@ pub mod vec {
             self.__len = keep;
         }
 
-        pub fn sort_by<F: FnMut(&T, &T) -> crate::cmp::Ordering>(&mut self, mut compare: F) {
-            let n = self.__len;
-            let mut i: usize = 1;
-            while i < n {
-                let mut j = i;
-                while j > 0 {
-                    let elem_sz = crate::mem::size_of::<T>();
-                    let pa = ((self.__ptr as usize) + (j - 1) * elem_sz) as *mut T;
-                    let pb = ((self.__ptr as usize) + j * elem_sz) as *mut T;
-                    let ord = unsafe { compare(&*pa, &*pb) };
-                    if ord.is_gt() {
-                        unsafe { crate::ptr::swap(pa, pb); }
-                        j -= 1;
-                    } else {
-                        break;
-                    }
-                }
-                i += 1;
-            }
+        pub fn sort_by<F: FnMut(&T, &T) -> crate::cmp::Ordering>(&mut self, compare: F) {
+            crate::slice::sort_by(self.as_mut_slice(), compare);
         }
 
         pub fn sort(&mut self) where T: crate::cmp::Ord {
-            self.sort_by(|a, b| crate::cmp::Ord::cmp(a, b));
+            crate::slice::sort(self.as_mut_slice());
         }
 
         pub fn sort_unstable(&mut self) where T: crate::cmp::Ord {
-            self.sort();
+            crate::slice::sort(self.as_mut_slice());
         }
 
         pub fn sort_unstable_by<F: FnMut(&T, &T) -> crate::cmp::Ordering>(&mut self, compare: F) {
-            self.sort_by(compare);
+            crate::slice::sort_by(self.as_mut_slice(), compare);
         }
 
         pub fn dedup_by<F: FnMut(&mut T, &mut T) -> bool>(&mut self, mut same_bucket: F) {

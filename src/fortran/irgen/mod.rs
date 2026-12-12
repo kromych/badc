@@ -17,7 +17,7 @@ use crate::c5::codegen::{ArgPlacement, CallConv, Target, plan_param_regs_aggs};
 use crate::c5::compiler::types::struct_ty_for;
 use crate::c5::compiler::{StructDef, StructField};
 use crate::c5::debug_info::{ObjectType, Shape, TypeShapes, VOID_PTR, VOID_TAG, int_tag};
-use crate::c5::ir::{AggDesc, ArgWidths, FpMask, FunctionSsa, LoadKind, StoreKind, ValueId};
+use crate::c5::ir::{AggDesc, ArgWidths, BinOp, FpMask, FunctionSsa, LoadKind, StoreKind, ValueId};
 use crate::c5::preprocessor::{Binding, DylibSpec};
 use crate::c5::program::{ExportedFunction, Program, VariableInfo};
 use crate::c5::symbol::{Linkage, Symbol};
@@ -218,6 +218,8 @@ pub(crate) struct ModuleIrGen<'a> {
 
     pub bindings: Vec<(CLib, Binding)>,
     pub binding_map: BTreeMap<String, i64>,
+    /// The extern symbol bound to the C library's `stdout` object, once referenced.
+    pub stdout_sym: Option<u32>,
     pub string_cache: BTreeMap<Vec<u8>, i64>,
 
     pub ssa_funcs: Vec<FunctionSsa>,
@@ -321,6 +323,7 @@ impl<'a> ModuleIrGen<'a> {
             extern_function_imports: Vec::new(),
             bindings: Vec::new(),
             binding_map: BTreeMap::new(),
+            stdout_sym: None,
             string_cache: BTreeMap::new(),
             ssa_funcs: Vec::new(),
             exports: Vec::new(),
@@ -865,11 +868,15 @@ impl<'a> ModuleIrGen<'a> {
             FpMask::EMPTY,
             CallConv::Target,
         );
-        // Flush stdout before exit so buffered output always lands.
-        let fflush_bind =
-            self.ensure_libc_fn("fflush", &[Ty::LongLong as i64], Ty::Int as i64, false);
-        let null_p = b.imm(0);
-        b.call_ext(fflush_bind, alloc::vec![null_p], FpMask::EMPTY, false);
+        let close_pc = runtime::ensure_io_close_units(self);
+        b.call(
+            close_pc,
+            Vec::new(),
+            0,
+            false,
+            FpMask::EMPTY,
+            CallConv::Target,
+        );
         b.return_(rc);
         b.place_region_members();
         let mut func = b.finish();
@@ -883,6 +890,56 @@ impl<'a> ModuleIrGen<'a> {
         sym.type_ = Ty::Int as i64;
         sym.linkage = Linkage::External;
         self.symbols.push(sym);
+    }
+
+    /// The C library's `stdout` stream, which output to a unit with no file reaches.
+    /// msvcrt exports its stream array only through `__iob_func()`; `stdout` is its
+    /// second `FILE`.
+    pub fn emit_stdout_stream(&mut self, b: &mut SsaBuilder) -> ValueId {
+        if self.target.is_windows() {
+            const MSVCRT_FILE_BYTES: i64 = 48;
+            let iob_b = self.ensure_libc_fn("__iob_func", &[], Ty::LongLong as i64, false);
+            let iob = b.call_ext(iob_b, Vec::new(), FpMask::EMPTY, false);
+            return b.binop_imm(BinOp::Add, iob, MSVCRT_FILE_BYTES);
+        }
+        let sym_idx = match self.stdout_sym {
+            Some(s) => s,
+            None => {
+                let name = if self.target == Target::MacOSAarch64 {
+                    "__stdoutp"
+                } else {
+                    "stdout"
+                };
+                let (lib, _) = c_lib_for(self.target, name);
+                let real_symbol = if self.target == Target::MacOSAarch64 {
+                    format!("_{name}")
+                } else {
+                    String::from(name)
+                };
+                let binding = Binding {
+                    is_variadic: false,
+                    prototyped: false,
+                    fixed_args: 0,
+                    return_type_tag: None,
+                    param_types: Vec::new(),
+                    local_name: String::from(name),
+                    real_symbol,
+                    is_data: true,
+                };
+                self.bindings.push((lib, binding));
+                let s = self.symbols.len() as u32;
+                let mut sym = make_symbol(String::from(name), Token::Id as i64);
+                sym.class = Token::Glo as i64;
+                sym.type_ = Ty::LongLong as i64;
+                sym.linkage = Linkage::External;
+                sym.is_extern_decl = true;
+                self.symbols.push(sym);
+                self.stdout_sym = Some(s);
+                s
+            }
+        };
+        let addr = b.imm_data_extern(sym_idx);
+        b.load(addr, LoadKind::I64)
     }
 
     pub fn ensure_libc_fn(

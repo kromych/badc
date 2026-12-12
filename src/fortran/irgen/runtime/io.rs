@@ -833,6 +833,73 @@ pub(crate) fn ensure_parse_real(m: &mut ModuleIrGen<'_>) -> usize {
     finish_helper(m, NAME, ent_pc, b, Ty::Double as i64)
 }
 
+/// Close every connected unit, as termination of execution does: `fclose` delivers each
+/// unit's pending output and a scratch file goes with its stream. The C library's other
+/// streams are left to `exit`. Signature: `()`.
+pub(crate) fn ensure_io_close_units(m: &mut ModuleIrGen<'_>) -> usize {
+    const NAME: &str = "__f90_close_units";
+    if let Some(&pc) = m.runtime_pcs.get(NAME) {
+        return pc;
+    }
+    let units_g = m.ensure_units_table();
+    let names_g = m.ensure_unit_names_table();
+    let modes_g = m.ensure_unit_modes_table();
+    let fclose_b = m.ensure_libc_fn("fclose", &[Ty::LongLong as i64], Ty::Int as i64, false);
+    let free_b = m.ensure_libc_fn("free", &[Ty::LongLong as i64], 0, false);
+    let (ent_pc, mut b, _) = begin_helper(m, NAME, &[], false, 0);
+    let idx_s = b.alloc_synthetic_local();
+    let z = b.imm(0);
+    b.store_local(idx_s, z, StoreKind::I64);
+    let head_bb = b.new_block();
+    let body_bb = b.new_block();
+    let close_bb = b.new_block();
+    let free_bb = b.new_block();
+    let next_bb = b.new_block();
+    let done_bb = b.new_block();
+    b.jmp(head_bb);
+
+    b.switch_to(head_bb);
+    let idx = b.load_local(idx_s, LoadKind::I64);
+    let more = b.binop_imm(BinOp::Lt, idx, super::super::TOTAL_UNIT_SLOTS);
+    b.branch_nonzero(more, body_bb, done_bb);
+
+    b.switch_to(body_bb);
+    let idx = b.load_local(idx_s, LoadKind::I64);
+    let off = b.binop_imm(BinOp::Shl, idx, 3);
+    let ubase = m.emit_runtime_global(&mut b, units_g);
+    let uslot = b.binop(BinOp::Add, ubase, off);
+    let fp = b.load(uslot, LoadKind::I64);
+    b.branch_nonzero(fp, close_bb, next_bb);
+
+    b.switch_to(close_bb);
+    b.call_ext(fclose_b, alloc::vec![fp], FpMask::EMPTY, false);
+    let z = b.imm(0);
+    b.store(uslot, z, StoreKind::I64);
+    let mbase = m.emit_runtime_global(&mut b, modes_g);
+    let mslot = b.binop(BinOp::Add, mbase, idx);
+    b.store(mslot, z, StoreKind::I8);
+    let nbase = m.emit_runtime_global(&mut b, names_g);
+    let nslot = b.binop(BinOp::Add, nbase, off);
+    let name = b.load(nslot, LoadKind::I64);
+    b.branch_nonzero(name, free_bb, next_bb);
+
+    b.switch_to(free_bb);
+    b.call_ext(free_b, alloc::vec![name], FpMask::EMPTY, false);
+    let z = b.imm(0);
+    b.store(nslot, z, StoreKind::I64);
+    b.jmp(next_bb);
+
+    b.switch_to(next_bb);
+    let idx = b.load_local(idx_s, LoadKind::I64);
+    let nidx = b.binop_imm(BinOp::Add, idx, 1);
+    b.store_local(idx_s, nidx, StoreKind::I64);
+    b.jmp(head_bb);
+
+    b.switch_to(done_bb);
+    b.return_none();
+    finish_helper(m, NAME, ent_pc, b, 0)
+}
+
 /// Enforce C11 7.21.5.3p7 positioning between read/write transitions on a file unit.
 /// `want_mode`: `0` = reset neutral, `1` = read, `2` = write.
 /// Signature: `(unit: i64, want_mode: i64)`.

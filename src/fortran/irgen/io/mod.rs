@@ -834,8 +834,19 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             let fflush_b =
                 self.m
                     .ensure_libc_fn("fflush", &[Ty::LongLong as i64], Ty::Int as i64, false);
+            let stream_s = self.b.alloc_synthetic_local();
+            self.b.store_local(stream_s, fp, StoreKind::I64);
+            let std_bb = self.b.new_block();
+            let flush_bb = self.b.new_block();
+            self.b.branch_nonzero(fp, flush_bb, std_bb);
+            self.b.switch_to(std_bb);
+            let out = self.m.emit_stdout_stream(&mut self.b);
+            self.b.store_local(stream_s, out, StoreKind::I64);
+            self.b.jmp(flush_bb);
+            self.b.switch_to(flush_bb);
+            let stream = self.b.load_local(stream_s, LoadKind::I64);
             self.b
-                .call_ext(fflush_b, alloc::vec![fp], FpMask::EMPTY, false);
+                .call_ext(fflush_b, alloc::vec![stream], FpMask::EMPTY, false);
             if let Some(ios) = iostat {
                 let z = self.b.imm(0);
                 self.store_iostat(ios, z);

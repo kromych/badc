@@ -873,6 +873,74 @@ end program append_io
     assert_eq!(run_all(&src), 181);
 }
 
+/// The end of a program -- its last statement, STOP, and the EXIT intrinsic -- closes
+/// the units it connected, and FLUSH of a unit with no file flushes `stdout`, while the
+/// process holds the lock of a stream the program does not own. The C library's other
+/// streams are not walked: `fflush(NULL)` waits on that lock.
+#[test]
+#[cfg(all(unix, feature = "std", feature = "optimizer"))]
+fn program_end_closes_its_units_and_leaves_other_streams() {
+    use core::ffi::c_void;
+    unsafe extern "C" {
+        fn tmpfile() -> *mut c_void;
+        fn flockfile(f: *mut c_void);
+        fn funlockfile(f: *mut c_void);
+        fn fclose(f: *mut c_void) -> i32;
+    }
+    let dir = ScratchDir::new("program_end_closes_its_units_and_leaves_other_streams");
+    let src = r#"
+module m_end
+  implicit none
+contains
+  subroutine finish(u, how)
+    integer, intent(in) :: u, how
+    write(u, '(A)') 'kept'
+    flush(6)
+    if (how == 1) stop 7
+    if (how == 2) call exit(3)
+  end subroutine
+end module
+
+program p
+  use m_end
+  implicit none
+  integer :: u
+  open(newunit=u, file='@out@', status='replace')
+  call finish(u, @how@)
+end program
+"#;
+    for (how, want) in [(0, 0), (1, 7), (2, 3)] {
+        let out = dir.path(&format!("out{how}.txt"));
+        let src = src
+            .replace("@out@", &out)
+            .replace("@how@", &how.to_string());
+        let prog = compile_source(&src).expect("compile");
+        let held = unsafe { tmpfile() };
+        assert!(!held.is_null(), "tmpfile");
+        unsafe { flockfile(held) };
+        let (done, ended) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut ignore_diag = |_: &crate::diag::Diagnostic| {};
+            let status = crate::jit_run_with_options(
+                &prog,
+                &[String::from("p")],
+                crate::NativeOptions::new(),
+                &mut ignore_diag,
+            );
+            let _ = done.send(status.map_err(|e| format!("{e}")));
+        });
+        let status = ended.recv_timeout(std::time::Duration::from_secs(20));
+        unsafe {
+            funlockfile(held);
+            fclose(held);
+        }
+        let status = status.expect("the program's end waited on a stream it does not own");
+        assert_eq!(status.expect("JIT"), want, "variant {how}");
+        let text = std::fs::read_to_string(&out).expect("unit file");
+        assert_eq!(text, "kept\n", "variant {how}");
+    }
+}
+
 /// BACKSPACE and INQUIRE(SIZE=) on Windows import `ftell` from msvcrt.dll, not `_ftelli64`.
 #[test]
 fn windows_backspace_and_inquire_size_import_msvcrt_ftell() {

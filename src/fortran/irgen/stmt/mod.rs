@@ -1816,6 +1816,19 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         self.terminated = false;
     }
 
+    /// Close the connected units before the program ends through `exit`.
+    pub(crate) fn emit_close_units(&mut self) {
+        let close_pc = super::runtime::ensure_io_close_units(self.m);
+        self.b.call(
+            close_pc,
+            Vec::new(),
+            0,
+            false,
+            FpMask::EMPTY,
+            CallConv::Target,
+        );
+    }
+
     fn lower_stop(&mut self, code: Option<&HirExpr>, is_error: bool) {
         let exit_code = match code {
             None => self.b.imm(i64::from(is_error)),
@@ -1856,17 +1869,12 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             }
             _ => self.b.imm(i64::from(is_error)),
         };
-        let fflush_b =
-            self.m
-                .ensure_libc_fn("fflush", &[Ty::LongLong as i64], Ty::Int as i64, false);
-        let null_p = self.b.imm(0);
-        self.b
-            .call_ext(fflush_b, alloc::vec![null_p], FpMask::EMPTY, false);
         if self.m.hir.main_proc == Some(self.proc.id) {
             self.b.return_(exit_code);
             self.terminated = true;
             return;
         }
+        self.emit_close_units();
         let exit_b = self.m.ensure_libc_fn("exit", &[Ty::Int as i64], 0, false);
         let call = self
             .b

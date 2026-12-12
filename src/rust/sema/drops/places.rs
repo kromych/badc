@@ -1051,6 +1051,7 @@ fn scan_block_partial_moves(
                 }
             }
             HirStmt::Expr { expr, .. } => scan_expr_partial_moves(sema, expr, false, out),
+            HirStmt::StorageDead { .. } => {}
         }
     }
     if let Some(t) = &blk.tail {
@@ -1145,6 +1146,21 @@ fn scan_expr_partial_moves(
         HirExprKind::MakeSlice { ptr, len } => {
             scan_expr_partial_moves(sema, ptr, false, out);
             scan_expr_partial_moves(sema, len, false, out);
+        }
+        HirExprKind::PtrWrite { dst, val, .. } => {
+            scan_expr_partial_moves(sema, dst, false, out);
+            scan_expr_partial_moves(sema, val, false, out);
+        }
+        HirExprKind::AtomicOp { ptr, val, val2, .. } => {
+            if let Some(p) = ptr {
+                scan_expr_partial_moves(sema, p, false, out);
+            }
+            if let Some(v) = val {
+                scan_expr_partial_moves(sema, v, false, out);
+            }
+            if let Some(v2) = val2 {
+                scan_expr_partial_moves(sema, v2, false, out);
+            }
         }
         HirExprKind::Block { block, .. } => scan_block_partial_moves(sema, block, out),
         HirExprKind::If {

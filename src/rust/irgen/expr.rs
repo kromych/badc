@@ -8,8 +8,8 @@ use alloc::vec::Vec;
 use crate::c5::codegen::ssa::build::SsaBuilder;
 use crate::c5::codegen::{ArgAgg, ArgPlacement, CallConv, plan_param_regs_aggs};
 use crate::c5::ir::{
-    ArgWidths, AsmBlock, BinOp, BlockId, FpCastKind, FpMask, FunctionSsa, InstSrc, LoadKind,
-    StoreKind, ValueId,
+    ArgWidths, AsmBlock, AtomicRmwOp, BinOp, BlockId, FpCastKind, FpMask, FunctionSsa, InstSrc,
+    LoadKind, MemOrder, StoreKind, ValueId,
 };
 use crate::c5::op::Intrinsic;
 
@@ -30,10 +30,17 @@ pub(super) enum IrVal {
     Addr(ValueId),
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(super) enum AggDst {
+    FreshSlot(i64),
+    FreshAddr(ValueId),
+}
+
 pub(super) struct ControlTarget {
     break_bb: BlockId,
     continue_bb: Option<BlockId>,
     result_slot: Option<(i64, TypeId)>,
+    scope_depth: usize,
 }
 
 pub(super) struct FnIrGen<'a, 'b> {
@@ -47,6 +54,9 @@ pub(super) struct FnIrGen<'a, 'b> {
     pub(super) targets: BTreeMap<u32, ControlTarget>,
     pub(super) terminated: bool,
     pub(super) eq_stack: Vec<TypeId>,
+    pub(super) scopes: Vec<Vec<i64>>,
+    pub(super) let_extend_scope: Option<usize>,
+    pub(super) addr_slot_origin: hashbrown::HashMap<ValueId, i64>,
 }
 
 fn extract_naked_asm_block(block: &HirBlock) -> Option<&str> {
@@ -246,6 +256,9 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
         targets: BTreeMap::new(),
         terminated: false,
         eq_stack: Vec::new(),
+        scopes: vec![Vec::new()],
+        let_extend_scope: None,
+        addr_slot_origin: hashbrown::HashMap::new(),
     };
 
     ir.set_src(f.span);
@@ -281,17 +294,119 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         }
     }
 
+    pub(super) fn push_scope(&mut self) -> usize {
+        let idx = self.scopes.len();
+        self.scopes.push(Vec::new());
+        idx
+    }
+
+    pub(super) fn record_scope_slot(&mut self, slot: i64) {
+        if slot >= 0 {
+            return;
+        }
+        let idx = self
+            .let_extend_scope
+            .unwrap_or_else(|| self.scopes.len().saturating_sub(1));
+        if let Some(scope) = self.scopes.get_mut(idx)
+            && scope.last() != Some(&slot)
+        {
+            scope.push(slot);
+        }
+    }
+
+    pub(super) fn record_local_binding(&mut self, local: LocalId) {
+        let i = local.0 as usize;
+        if i < self.f.locals.len() && !self.f.locals[i].is_param {
+            let slot = self.local_slots[i];
+            if slot < 0
+                && let Some(scope) = self.scopes.last_mut()
+                && !scope.contains(&slot)
+            {
+                scope.push(slot);
+            }
+        }
+    }
+
+    pub(super) fn end_scope(&mut self, scope_idx: usize, keep_val: Option<IrVal>) {
+        debug_assert_eq!(self.scopes.len(), scope_idx + 1);
+        let slots = self.scopes.pop().unwrap_or_default();
+        if self.terminated || slots.is_empty() {
+            return;
+        }
+        let keep_slot = keep_val.and_then(|v| match v {
+            IrVal::Addr(a) | IrVal::Scalar(a) => self.addr_slot_origin.get(&a).copied(),
+            IrVal::Void => None,
+        });
+        for slot in slots {
+            if Some(slot) == keep_slot {
+                if let Some(parent) = self.scopes.last_mut()
+                    && !parent.contains(&slot)
+                {
+                    parent.push(slot);
+                }
+            } else {
+                let _ = self.b.lifetime_end(slot);
+            }
+        }
+    }
+
+    pub(super) fn end_scopes_down_to_except(
+        &mut self,
+        target_depth: usize,
+        except_slot: Option<i64>,
+    ) {
+        if self.terminated {
+            return;
+        }
+        for idx in (target_depth..self.scopes.len()).rev() {
+            let len = self.scopes[idx].len();
+            for j in (0..len).rev() {
+                let slot = self.scopes[idx][j];
+                if Some(slot) != except_slot {
+                    let _ = self.b.lifetime_end(slot);
+                }
+            }
+        }
+    }
+
+    pub(super) fn end_scopes_down_to(&mut self, target_depth: usize) {
+        self.end_scopes_down_to_except(target_depth, None);
+    }
+
+    pub(super) fn local_addr_tracked(&mut self, slot: i64) -> ValueId {
+        let addr = self.b.local_addr(slot);
+        if slot < 0 {
+            self.addr_slot_origin.insert(addr, slot);
+        }
+        addr
+    }
+
+    pub(super) fn propagate_slot_origin(&mut self, derived: ValueId, base: ValueId) {
+        if let Some(&slot) = self.addr_slot_origin.get(&base) {
+            self.addr_slot_origin.insert(derived, slot);
+        }
+    }
+
+    pub(super) fn agg_dst_addr(&mut self, dst: AggDst) -> ValueId {
+        match dst {
+            AggDst::FreshSlot(s) => self.local_addr_tracked(s),
+            AggDst::FreshAddr(a) => a,
+        }
+    }
+
     pub(super) fn alloc_temp_slot(&mut self, ty: TypeId) -> i64 {
         if self.types().is_zero_sized(ty) {
             return 0;
         }
         let sz = self.types().size_of(ty).max(1) as i64;
         let al = self.types().align_of(ty).max(1) as i64;
-        if self.types().is_aggregate(ty) {
+        let slot = if self.types().is_aggregate(ty) {
             self.b.alloc_synthetic_struct(sz, al)
         } else {
             self.b.alloc_synthetic_local()
-        }
+        };
+        self.record_scope_slot(slot);
+        slot
     }
 
     pub(super) fn alloc_temp_addr(&mut self, ty: TypeId) -> ValueId {
@@ -299,7 +414,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         if slot == 0 {
             self.b.imm(0)
         } else {
-            self.b.local_addr(slot)
+            self.local_addr_tracked(slot)
         }
     }
 
@@ -310,7 +425,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 let slot = self.alloc_temp_slot(ty);
                 let sk = store_kind_for(self.types(), ty);
                 self.b.store_local(slot, v, sk);
-                self.b.local_addr(slot)
+                self.local_addr_tracked(slot)
             }
             IrVal::Void => self.b.imm(0),
         }
@@ -322,7 +437,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         }
         let slot = self.alloc_temp_slot(ty);
         self.store_irval_to_slot(slot, val, ty);
-        self.b.local_addr(slot)
+        self.local_addr_tracked(slot)
     }
 
     pub(super) fn as_scalar(&mut self, val: IrVal, ty: TypeId) -> ValueId {
@@ -389,7 +504,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             return IrVal::Void;
         }
         if self.types().is_aggregate(ty) {
-            IrVal::Addr(self.b.local_addr(slot))
+            IrVal::Addr(self.local_addr_tracked(slot))
         } else {
             let lk = load_kind_for(self.types(), ty);
             let v = self.b.load_local(slot, lk);
@@ -436,6 +551,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             return;
         }
         if self.types().is_zero_sized(self.ret_ty) {
+            self.end_scopes_down_to(0);
             self.b.return_none();
             self.terminated = true;
             return;
@@ -443,6 +559,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         match &self.ret_abi {
             RustReturnAbi::Scalar => {
                 let s = self.as_scalar(val, ty);
+                let keep = self.addr_slot_origin.get(&s).copied();
+                self.end_scopes_down_to_except(0, keep);
                 self.b.return_(s);
             }
             RustReturnAbi::OutPtr => {
@@ -452,10 +570,13 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 let sz = self.types().size_of(self.ret_ty) as i64;
                 let al = self.types().align_of(self.ret_ty).max(1) as u32;
                 self.b.mcpy(dst, src, sz, al);
+                self.end_scopes_down_to(0);
                 self.b.return_(dst);
             }
             RustReturnAbi::Regs(_) | RustReturnAbi::Indirect(_) => {
                 let addr = self.materialize_addr(val, self.ret_ty);
+                let keep = self.addr_slot_origin.get(&addr).copied();
+                self.end_scopes_down_to_except(0, keep);
                 self.b.return_(addr);
             }
         }
@@ -500,64 +621,121 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         self.b.set_call_arg_widths(c, w);
     }
 
-    pub(super) fn eval_block(&mut self, blk: &HirBlock) -> IrVal {
-        for st in &blk.stmts {
-            if self.terminated {
-                return IrVal::Void;
-            }
-            match st {
-                HirStmt::Let { pat, init, span } => {
-                    self.set_src(*span);
-                    if let Some(ie) = init {
-                        if self.types().is_unsized(ie.ty)
-                            && let HirExprKind::Unary {
-                                op: UnaryOp::Deref,
-                                expr: ptr_inner,
-                            } = &ie.kind
-                            && self.types().is_fat_ptr(ptr_inner.ty)
-                        {
-                            let fv = self.eval_expr(ptr_inner);
-                            if self.terminated {
-                                return IrVal::Void;
-                            }
-                            let faddr = self.materialize_addr(fv, ptr_inner.ty);
-                            self.emit_pat_with_addr(
-                                IrVal::Addr(faddr),
-                                Some(faddr),
-                                ie.ty,
-                                pat,
-                                None,
-                            );
-                        } else if is_place_expr(ie) {
-                            let (paddr, packed) = self.eval_lvalue_addr(ie);
-                            if self.terminated {
-                                return IrVal::Void;
-                            }
-                            let v = self.load_irval_from_addr(paddr, ie.ty, packed);
-                            self.emit_pat_with_addr(v, Some(paddr), ie.ty, pat, None);
-                        } else {
-                            let v = self.eval_expr(ie);
-                            if self.terminated {
-                                return IrVal::Void;
-                            }
-                            self.emit_pat(v, ie.ty, pat, None);
+    pub(super) fn eval_stmt(&mut self, st: &HirStmt) {
+        if self.terminated {
+            return;
+        }
+        match st {
+            HirStmt::Let { pat, init, span } => {
+                self.set_src(*span);
+                if let Some(ie) = init {
+                    let prev_ext = self.let_extend_scope;
+                    self.let_extend_scope = self.scopes.len().checked_sub(1);
+                    if let HirPatKind::Binding {
+                        local,
+                        by_ref: false,
+                        subpat: None,
+                    } = &pat.kind
+                        && self.types().is_aggregate(ie.ty)
+                        && !is_place_expr(ie)
+                        && self.local_slots[local.0 as usize] < 0
+                    {
+                        let slot = self.local_slots[local.0 as usize];
+                        let _ = self.eval_expr_into(ie, Some(AggDst::FreshSlot(slot)));
+                        self.let_extend_scope = prev_ext;
+                        if !self.terminated {
+                            self.record_local_binding(*local);
                         }
+                        return;
+                    }
+                    if self.types().is_unsized(ie.ty)
+                        && let HirExprKind::Unary {
+                            op: UnaryOp::Deref,
+                            expr: ptr_inner,
+                        } = &ie.kind
+                        && self.types().is_fat_ptr(ptr_inner.ty)
+                    {
+                        let fv = self.eval_expr(ptr_inner);
+                        self.let_extend_scope = prev_ext;
+                        if self.terminated {
+                            return;
+                        }
+                        let faddr = self.materialize_addr(fv, ptr_inner.ty);
+                        self.emit_pat_with_addr(IrVal::Addr(faddr), Some(faddr), ie.ty, pat, None);
+                    } else if is_place_expr(ie) {
+                        let (paddr, packed) = self.eval_lvalue_addr(ie);
+                        self.let_extend_scope = prev_ext;
+                        if self.terminated {
+                            return;
+                        }
+                        let v = self.load_irval_from_addr(paddr, ie.ty, packed);
+                        self.emit_pat_with_addr(v, Some(paddr), ie.ty, pat, None);
+                    } else {
+                        let v = self.eval_expr(ie);
+                        self.let_extend_scope = prev_ext;
+                        if self.terminated {
+                            return;
+                        }
+                        self.emit_pat(v, ie.ty, pat, None);
                     }
                 }
-                HirStmt::Expr { expr, span } => {
-                    self.set_src(*span);
-                    let _ = self.eval_expr(expr);
+                if !self.terminated {
+                    let mut locals = Vec::new();
+                    collect_pat_local_ids(pat, &mut locals);
+                    for lid in locals {
+                        self.record_local_binding(lid);
+                    }
+                }
+            }
+            HirStmt::Expr { expr, span } => {
+                self.set_src(*span);
+                let prev_ext = self.let_extend_scope.take();
+                let use_stmt_scope = !expr_assigns_addr_of(expr);
+                let stmt_scope = if use_stmt_scope {
+                    Some(self.push_scope())
+                } else {
+                    None
+                };
+                let _ = self.eval_expr(expr);
+                if let Some(sc) = stmt_scope {
+                    self.end_scope(sc, None);
+                }
+                self.let_extend_scope = prev_ext;
+            }
+            HirStmt::StorageDead { local, span } => {
+                self.set_src(*span);
+                let slot = self.local_slots[local.0 as usize];
+                if slot < 0 {
+                    let _ = self.b.lifetime_end(slot);
                 }
             }
         }
+    }
+
+    pub(super) fn eval_block(&mut self, blk: &HirBlock) -> IrVal {
+        self.eval_block_into(blk, None)
+    }
+
+    pub(super) fn eval_block_into(&mut self, blk: &HirBlock, dst: Option<AggDst>) -> IrVal {
+        let scope_idx = self.push_scope();
+        for st in &blk.stmts {
+            if self.terminated {
+                self.scopes.pop();
+                return IrVal::Void;
+            }
+            self.eval_stmt(st);
+        }
         if self.terminated {
+            self.scopes.pop();
             return IrVal::Void;
         }
-        if let Some(tail) = &blk.tail {
-            self.eval_expr(tail)
+        let res = if let Some(tail) = &blk.tail {
+            self.eval_expr_into(tail, dst)
         } else {
             IrVal::Void
-        }
+        };
+        self.end_scope(scope_idx, if dst.is_some() { None } else { Some(res) });
+        res
     }
 
     pub(super) fn eval_lvalue_addr(&mut self, expr: &HirExpr) -> (ValueId, bool /*packed*/) {
@@ -587,7 +765,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 if slot == 0 {
                     (self.b.imm(0), false)
                 } else {
-                    (self.b.local_addr(slot), false)
+                    (self.local_addr_tracked(slot), false)
                 }
             }
             HirExprKind::Global(gid) => {
@@ -630,7 +808,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 let addr = if *offset == 0 {
                     baddr
                 } else {
-                    self.b.binop_imm(BinOp::Add, baddr, *offset as i64)
+                    let a = self.b.binop_imm(BinOp::Add, baddr, *offset as i64);
+                    self.propagate_slot_origin(a, baddr);
+                    a
                 };
                 (addr, *is_packed || bpacked)
             }
@@ -701,9 +881,167 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
     }
 
     pub(super) fn eval_expr(&mut self, expr: &HirExpr) -> IrVal {
+        self.eval_expr_into(expr, None)
+    }
+
+    pub(super) fn eval_expr_into(&mut self, expr: &HirExpr, dst: Option<AggDst>) -> IrVal {
         if self.terminated {
             return IrVal::Void;
         }
+        let eff_dst = dst
+            .filter(|_| !self.types().is_zero_sized(expr.ty) && self.types().is_aggregate(expr.ty));
+        if let Some(d) = eff_dst {
+            self.set_src(expr.span);
+            let ty = expr.ty;
+            match &expr.kind {
+                HirExprKind::Block {
+                    label_id: None,
+                    block,
+                } => return self.eval_block_into(block, Some(d)),
+                HirExprKind::If {
+                    cond,
+                    then_blk,
+                    else_expr,
+                } => return self.eval_if(cond, then_blk, else_expr.as_deref(), ty, Some(d)),
+                HirExprKind::Match { scrutinee, arms } => {
+                    return self.eval_match_into(scrutinee, arms, ty, Some(d));
+                }
+                HirExprKind::StructInit { fields } => {
+                    return self.eval_struct_init(fields, ty, Some(d));
+                }
+                HirExprKind::TupleInit(elems) => {
+                    return self.eval_tuple_init(elems, ty, Some(d));
+                }
+                HirExprKind::EnumInit {
+                    variant_idx,
+                    discriminant,
+                    fields,
+                } => {
+                    return self.eval_enum_init(*variant_idx, *discriminant, fields, ty, Some(d));
+                }
+                HirExprKind::ArrayInit(elems) => {
+                    return self.eval_array_init(elems, ty, Some(d));
+                }
+                HirExprKind::ArrayRepeat { value, len } => {
+                    return self.eval_array_repeat(value, *len, ty, Some(d));
+                }
+                HirExprKind::CallDirect { callee, args } => {
+                    if let AggDst::FreshSlot(slot) = d {
+                        let pc = self.m.fn_ent_pcs[callee];
+                        let abi = self.m.fn_abis[callee].clone();
+                        let param_tys: Vec<TypeId> = self.m.hir.fns[callee.0 as usize]
+                            .params
+                            .iter()
+                            .map(|&(_, t)| t)
+                            .collect();
+                        return self.emit_call_common(
+                            CallTarget::Direct(pc),
+                            &abi,
+                            &param_tys,
+                            args,
+                            ty,
+                            false,
+                            CallConv::Target,
+                            Some(slot),
+                        );
+                    }
+                }
+                HirExprKind::CallExtern { callee, args } => {
+                    if let AggDst::FreshSlot(slot) = d {
+                        let ef = self.m.hir.extern_fns[callee.0 as usize].clone();
+                        let abi = self.m.extern_fn_abis[callee].clone();
+                        let target = if let Some(&bidx) = self.m.extern_fn_bindings.get(callee) {
+                            CallTarget::ExtBinding(bidx)
+                        } else {
+                            let pc = self.m.extern_fn_pcs[callee];
+                            CallTarget::Direct(pc)
+                        };
+                        return self.emit_call_common(
+                            target,
+                            &abi,
+                            &ef.params,
+                            args,
+                            ty,
+                            ef.is_variadic,
+                            CallConv::Target,
+                            Some(slot),
+                        );
+                    }
+                }
+                HirExprKind::CallIndirect { callee, args } => {
+                    if let AggDst::FreshSlot(slot) = d {
+                        let cv = self.eval_expr(callee);
+                        if self.terminated {
+                            return IrVal::Void;
+                        }
+                        let fptr = self.as_scalar(cv, callee.ty);
+                        let TypeKind::FnPtr(fp) = self.types().get(callee.ty).clone() else {
+                            return IrVal::Void;
+                        };
+                        let abi = compute_abi_sig(self.types(), self.m.target, &fp.params, fp.ret);
+                        return self.emit_call_common(
+                            CallTarget::Indirect(fptr),
+                            &abi,
+                            &fp.params,
+                            args,
+                            ty,
+                            fp.is_variadic,
+                            CallConv::Target,
+                            Some(slot),
+                        );
+                    }
+                }
+                HirExprKind::DynMethodCall {
+                    receiver,
+                    slot: vslot,
+                    args,
+                    param_tys,
+                    ret_ty,
+                } => {
+                    if let AggDst::FreshSlot(slot) = d {
+                        let rv = self.eval_expr(receiver);
+                        if self.terminated {
+                            return IrVal::Void;
+                        }
+                        let fat_addr = self.materialize_addr(rv, receiver.ty);
+                        let data_ptr = self.b.load(fat_addr, LoadKind::I64);
+                        let vt_addr = self.b.binop_imm(BinOp::Add, fat_addr, 8);
+                        let vt_ptr = self.b.load(vt_addr, LoadKind::I64);
+                        let slot_off = ((3 + *vslot) * 8) as i64;
+                        let slot_addr = self.b.binop_imm(BinOp::Add, vt_ptr, slot_off);
+                        let fn_ptr = self.b.load(slot_addr, LoadKind::I64);
+                        let mut full_params = Vec::with_capacity(1 + param_tys.len());
+                        full_params.push(TY_USIZE);
+                        full_params.extend_from_slice(param_tys);
+                        let abi =
+                            compute_abi_sig(self.types(), self.m.target, &full_params, *ret_ty);
+                        return self.emit_call_with_first_ptr(
+                            CallTarget::Indirect(fn_ptr),
+                            &abi,
+                            &full_params,
+                            Some(data_ptr),
+                            args,
+                            *ret_ty,
+                            false,
+                            CallConv::Target,
+                            Some(slot),
+                        );
+                    }
+                }
+                _ => {}
+            }
+            let val = self.eval_expr_default(expr);
+            if self.terminated {
+                return IrVal::Void;
+            }
+            let dst_addr = self.agg_dst_addr(d);
+            self.store_irval_to_addr(dst_addr, val, expr.ty, false);
+            return IrVal::Addr(dst_addr);
+        }
+        self.eval_expr_default(expr)
+    }
+
+    fn eval_expr_default(&mut self, expr: &HirExpr) -> IrVal {
         self.set_src(expr.span);
         let ty = expr.ty;
 
@@ -808,17 +1146,24 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     } else {
                         None
                     };
+                    let scope_depth = self.scopes.len();
                     self.targets.insert(
                         lid,
                         ControlTarget {
                             break_bb: merge_bb,
                             continue_bb: None,
                             result_slot: rslot,
+                            scope_depth,
                         },
                     );
-                    let v = self.eval_block(block);
+                    let blk_dst = rslot
+                        .filter(|&(_, rt)| self.types().is_aggregate(rt))
+                        .map(|(rs, _)| AggDst::FreshSlot(rs));
+                    let v = self.eval_block_into(block, blk_dst);
                     if !self.terminated {
-                        if let Some((rs, rt)) = rslot {
+                        if let Some((rs, rt)) = rslot
+                            && blk_dst.is_none()
+                        {
                             self.store_irval_to_slot(rs, v, rt);
                         }
                         self.b.jmp(merge_bb);
@@ -839,60 +1184,10 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 cond,
                 then_blk,
                 else_expr,
-            } => {
-                let cv = self.eval_expr(cond);
-                if self.terminated {
-                    return IrVal::Void;
-                }
-                let cond_s = self.as_scalar(cv, TY_BOOL);
-                let bb_then = self.b.new_block();
-                let bb_else = self.b.new_block();
-                let bb_merge = self.b.new_block();
-                let has_val = !self.types().is_zero_sized(ty);
-                let rslot = if has_val { self.alloc_temp_slot(ty) } else { 0 };
-
-                self.b.branch_nonzero(cond_s, bb_then, bb_else);
-
-                self.b.switch_to(bb_then);
-                self.terminated = false;
-                let tv = self.eval_block(then_blk);
-                let then_term = self.terminated;
-                if !then_term {
-                    if has_val {
-                        self.store_irval_to_slot(rslot, tv, ty);
-                    }
-                    self.b.jmp(bb_merge);
-                }
-
-                self.b.switch_to(bb_else);
-                self.terminated = false;
-                if let Some(ee) = else_expr {
-                    let ev = self.eval_expr(ee);
-                    if !self.terminated {
-                        if has_val {
-                            self.store_irval_to_slot(rslot, ev, ty);
-                        }
-                        self.b.jmp(bb_merge);
-                    }
-                } else {
-                    self.b.jmp(bb_merge);
-                }
-                let else_term = self.terminated;
-
-                if then_term && else_term {
-                    self.terminated = true;
-                    IrVal::Void
-                } else {
-                    self.terminated = false;
-                    self.b.switch_to(bb_merge);
-                    if has_val {
-                        self.load_irval_from_slot(rslot, ty)
-                    } else {
-                        IrVal::Void
-                    }
-                }
+            } => self.eval_if(cond, then_blk, else_expr.as_deref(), ty, None),
+            HirExprKind::Match { scrutinee, arms } => {
+                self.eval_match_into(scrutinee, arms, ty, None)
             }
-            HirExprKind::Match { scrutinee, arms } => self.eval_match(scrutinee, arms, ty),
             HirExprKind::Loop { label_id, body } => {
                 let bb_head = self.b.new_block();
                 let bb_exit = self.b.new_block();
@@ -901,12 +1196,14 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 } else {
                     None
                 };
+                let scope_depth = self.scopes.len();
                 self.targets.insert(
                     *label_id,
                     ControlTarget {
                         break_bb: bb_exit,
                         continue_bb: Some(bb_head),
                         result_slot: rslot,
+                        scope_depth,
                     },
                 );
                 self.b.jmp(bb_head);
@@ -934,17 +1231,24 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 let target_info = self
                     .targets
                     .get(label_id)
-                    .map(|t| (t.break_bb, t.result_slot));
-                if let Some((break_bb, rslot)) = target_info {
+                    .map(|t| (t.break_bb, t.result_slot, t.scope_depth));
+                if let Some((break_bb, rslot, scope_depth)) = target_info {
                     if let Some(ve) = value {
-                        let v = self.eval_expr(ve);
-                        if !self.terminated
-                            && let Some((rs, rt)) = rslot
-                        {
-                            self.store_irval_to_slot(rs, v, rt);
+                        if let Some((rs, rt)) = rslot {
+                            if self.types().is_aggregate(rt) {
+                                let _ = self.eval_expr_into(ve, Some(AggDst::FreshSlot(rs)));
+                            } else {
+                                let v = self.eval_expr(ve);
+                                if !self.terminated {
+                                    self.store_irval_to_slot(rs, v, rt);
+                                }
+                            }
+                        } else {
+                            let _ = self.eval_expr(ve);
                         }
                     }
                     if !self.terminated {
+                        self.end_scopes_down_to(scope_depth);
                         self.b.jmp(break_bb);
                         self.terminated = true;
                     }
@@ -952,7 +1256,12 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 IrVal::Void
             }
             HirExprKind::Continue { label_id } => {
-                if let Some(cont_bb) = self.targets.get(label_id).and_then(|t| t.continue_bb) {
+                let cont_info = self
+                    .targets
+                    .get(label_id)
+                    .and_then(|t| t.continue_bb.map(|bb| (bb, t.scope_depth)));
+                if let Some((cont_bb, scope_depth)) = cont_info {
+                    self.end_scopes_down_to(scope_depth);
                     self.b.jmp(cont_bb);
                     self.terminated = true;
                 }
@@ -996,13 +1305,20 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     }
                 }
                 UnaryOp::Not => {
+                    if ty == TY_BOOL
+                        && let HirExprKind::Binary { op: bop, lhs, rhs } = &inner.kind
+                        && self.is_invertible_scalar_cmp(lhs.ty)
+                        && let Some(inv_op) = invert_cmp_op(*bop)
+                    {
+                        return self.eval_binary(inv_op, lhs, rhs, TY_BOOL);
+                    }
                     let v = self.eval_expr(inner);
                     if self.terminated {
                         return IrVal::Void;
                     }
                     if ty == TY_BOOL {
                         let s = self.as_scalar(v, TY_BOOL);
-                        IrVal::Scalar(self.b.binop_imm(BinOp::Xor, s, 1))
+                        IrVal::Scalar(self.b.binop_imm(BinOp::Eq, s, 0))
                     } else if matches!(
                         self.types().int_kind(ty),
                         Some(IntKind::I128 | IntKind::U128)
@@ -1087,6 +1403,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     ty,
                     false,
                     CallConv::Target,
+                    None,
                 )
             }
             HirExprKind::CallExtern { callee, args } => {
@@ -1106,6 +1423,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     ty,
                     ef.is_variadic,
                     CallConv::Target,
+                    None,
                 )
             }
             HirExprKind::CallIndirect { callee, args } => {
@@ -1126,6 +1444,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     ty,
                     fp.is_variadic,
                     CallConv::Target,
+                    None,
                 )
             }
             HirExprKind::UnsizeToDyn { expr, vtable } => {
@@ -1202,41 +1521,10 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     *ret_ty,
                     false,
                     CallConv::Target,
+                    None,
                 )
             }
-            HirExprKind::StructInit { fields } => {
-                if self.types().is_zero_sized(ty) {
-                    for (_, fe) in fields {
-                        let _ = self.eval_expr(fe);
-                    }
-                    return IrVal::Void;
-                }
-                let (st_fields, size, align, packed) = match self.types().get(ty).clone() {
-                    TypeKind::Struct(s) => (
-                        s.fields,
-                        s.size as i64,
-                        s.align.max(1) as u32,
-                        s.repr.packed.is_some(),
-                    ),
-                    _ => return IrVal::Void,
-                };
-                let addr = self.alloc_temp_addr(ty);
-                self.b.mzero(addr, size, align);
-                for (fidx, fe) in fields {
-                    let fv = self.eval_expr(fe);
-                    if self.terminated {
-                        return IrVal::Void;
-                    }
-                    let fi = &st_fields[*fidx];
-                    let faddr = if fi.offset == 0 {
-                        addr
-                    } else {
-                        self.b.binop_imm(BinOp::Add, addr, fi.offset as i64)
-                    };
-                    self.store_irval_to_addr(faddr, fv, fi.ty, packed);
-                }
-                IrVal::Addr(addr)
-            }
+            HirExprKind::StructInit { fields } => self.eval_struct_init(fields, ty, None),
             HirExprKind::UnionInit { field_idx, value } => {
                 let (ft, size, align) = match self.types().get(ty).clone() {
                     TypeKind::Union(u) => (
@@ -1258,144 +1546,11 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 variant_idx,
                 discriminant,
                 fields,
-            } => {
-                let (has_payload, tag_ty, payload_off, vfields, size, align) =
-                    match self.types().get(ty).clone() {
-                        TypeKind::Enum(e) => (
-                            e.has_payload,
-                            e.tag_ty,
-                            e.payload_offset,
-                            e.variants[*variant_idx].fields.clone(),
-                            e.size as i64,
-                            e.align.max(1) as u32,
-                        ),
-                        _ => return IrVal::Void,
-                    };
-                if !has_payload {
-                    return IrVal::Scalar(self.b.imm(*discriminant as i64));
-                }
-                let addr = self.alloc_temp_addr(ty);
-                self.b.mzero(addr, size, align);
-                let tag_v = self.b.imm(*discriminant as i64);
-                let tag_sk = store_kind_for(self.types(), tag_ty);
-                self.b.store(addr, tag_v, tag_sk);
-                for (fidx, fe) in fields {
-                    let fv = self.eval_expr(fe);
-                    if self.terminated {
-                        return IrVal::Void;
-                    }
-                    let fi = &vfields[*fidx];
-                    let off = (payload_off + fi.offset) as i64;
-                    let faddr = if off == 0 {
-                        addr
-                    } else {
-                        self.b.binop_imm(BinOp::Add, addr, off)
-                    };
-                    self.store_irval_to_addr(faddr, fv, fi.ty, false);
-                }
-                IrVal::Addr(addr)
-            }
-            HirExprKind::TupleInit(elems) => {
-                if self.types().is_zero_sized(ty) {
-                    for e in elems {
-                        let _ = self.eval_expr(e);
-                    }
-                    return IrVal::Void;
-                }
-                let (offsets, etys, size, align) = match self.types().get(ty).clone() {
-                    TypeKind::Tuple(t) => {
-                        (t.offsets, t.elems, t.size as i64, t.align.max(1) as u32)
-                    }
-                    _ => return IrVal::Void,
-                };
-                let addr = self.alloc_temp_addr(ty);
-                self.b.mzero(addr, size, align);
-                for (i, e) in elems.iter().enumerate() {
-                    let ev = self.eval_expr(e);
-                    if self.terminated {
-                        return IrVal::Void;
-                    }
-                    let off = offsets[i] as i64;
-                    let eaddr = if off == 0 {
-                        addr
-                    } else {
-                        self.b.binop_imm(BinOp::Add, addr, off)
-                    };
-                    self.store_irval_to_addr(eaddr, ev, etys[i], false);
-                }
-                IrVal::Addr(addr)
-            }
-            HirExprKind::ArrayInit(elems) => {
-                if self.types().is_zero_sized(ty) {
-                    for e in elems {
-                        let _ = self.eval_expr(e);
-                    }
-                    return IrVal::Void;
-                }
-                let elem_ty = match self.types().get(ty) {
-                    TypeKind::Array { elem, .. } => *elem,
-                    _ => return IrVal::Void,
-                };
-                let esz = self.types().size_of(elem_ty) as i64;
-                let addr = self.alloc_temp_addr(ty);
-                for (i, e) in elems.iter().enumerate() {
-                    let ev = self.eval_expr(e);
-                    if self.terminated {
-                        return IrVal::Void;
-                    }
-                    let off = (i as i64) * esz;
-                    let eaddr = if off == 0 {
-                        addr
-                    } else {
-                        self.b.binop_imm(BinOp::Add, addr, off)
-                    };
-                    self.store_irval_to_addr(eaddr, ev, elem_ty, false);
-                }
-                IrVal::Addr(addr)
-            }
+            } => self.eval_enum_init(*variant_idx, *discriminant, fields, ty, None),
+            HirExprKind::TupleInit(elems) => self.eval_tuple_init(elems, ty, None),
+            HirExprKind::ArrayInit(elems) => self.eval_array_init(elems, ty, None),
             HirExprKind::ArrayRepeat { value, len } => {
-                let elem_ty = value.ty;
-                let vv = self.eval_expr(value);
-                if self.terminated || self.types().is_zero_sized(ty) {
-                    return IrVal::Void;
-                }
-                let addr = self.alloc_temp_addr(ty);
-                let esz = self.types().size_of(elem_ty) as i64;
-                if *len <= 8 {
-                    for i in 0..(*len as i64) {
-                        let off = i * esz;
-                        let eaddr = if off == 0 {
-                            addr
-                        } else {
-                            self.b.binop_imm(BinOp::Add, addr, off)
-                        };
-                        self.store_irval_to_addr(eaddr, vv, elem_ty, false);
-                    }
-                } else {
-                    let val_slot = self.alloc_temp_slot(elem_ty);
-                    self.store_irval_to_slot(val_slot, vv, elem_ty);
-                    let idx_slot = self.b.alloc_synthetic_local();
-                    let z = self.b.imm(0);
-                    self.b.store_local(idx_slot, z, StoreKind::I64);
-                    let bb_h = self.b.new_block();
-                    let bb_b = self.b.new_block();
-                    let bb_d = self.b.new_block();
-                    self.b.jmp(bb_h);
-                    self.b.switch_to(bb_h);
-                    let i = self.b.load_local(idx_slot, LoadKind::I64);
-                    let c = self.b.binop_imm(BinOp::Ult, i, *len as i64);
-                    self.b.branch_nonzero(c, bb_b, bb_d);
-                    self.b.switch_to(bb_b);
-                    let off = self.b.binop_imm(BinOp::Mul, i, esz);
-                    let dst = self.b.binop(BinOp::Add, addr, off);
-                    let elem_v = self.load_irval_from_slot(val_slot, elem_ty);
-                    self.store_irval_to_addr(dst, elem_v, elem_ty, false);
-                    let next = self.b.binop_imm(BinOp::Add, i, 1);
-                    self.b.store_local(idx_slot, next, StoreKind::I64);
-                    self.b.jmp(bb_h);
-                    self.b.switch_to(bb_d);
-                }
-                IrVal::Addr(addr)
+                self.eval_array_repeat(value, *len, ty, None)
             }
             HirExprKind::Field {
                 base,
@@ -1407,7 +1562,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 let addr = if *offset == 0 {
                     baddr
                 } else {
-                    self.b.binop_imm(BinOp::Add, baddr, *offset as i64)
+                    let a = self.b.binop_imm(BinOp::Add, baddr, *offset as i64);
+                    self.propagate_slot_origin(a, baddr);
+                    a
                 };
                 self.load_irval_from_addr(addr, ty, *is_packed || bpacked)
             }
@@ -1500,6 +1657,148 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 let laddr = self.b.binop_imm(BinOp::Add, addr, 8);
                 self.b.store(laddr, l_s, StoreKind::I64);
                 IrVal::Addr(addr)
+            }
+            HirExprKind::PtrWrite {
+                dst,
+                val,
+                unaligned,
+            } => {
+                let dv = self.eval_expr(dst);
+                if self.terminated {
+                    return IrVal::Void;
+                }
+                let dst_addr = self.as_scalar(dv, dst.ty);
+                let val_ty = val.ty;
+                let rv = self.eval_expr(val);
+                if self.terminated {
+                    return IrVal::Void;
+                }
+                self.store_irval_to_addr(dst_addr, rv, val_ty, *unaligned);
+                IrVal::Void
+            }
+            HirExprKind::AtomicOp {
+                op,
+                order,
+                ptr,
+                val,
+                val2,
+                elem_ty,
+            } => {
+                let ord = match order {
+                    HirMemOrder::Relaxed => MemOrder::Relaxed,
+                    HirMemOrder::Acquire => MemOrder::Acquire,
+                    HirMemOrder::Release => MemOrder::Release,
+                    HirMemOrder::AcqRel => MemOrder::AcqRel,
+                    HirMemOrder::SeqCst => MemOrder::SeqCst,
+                };
+                match op {
+                    HirAtomicOp::CpuRelax => {
+                        let _ = self.b.intrinsic(Intrinsic::CpuRelax as i64, Vec::new());
+                        IrVal::Void
+                    }
+                    HirAtomicOp::CompilerFence => {
+                        let _ = self
+                            .b
+                            .intrinsic(Intrinsic::AtomicSignalFence as i64, Vec::new());
+                        IrVal::Void
+                    }
+                    HirAtomicOp::Fence => {
+                        let intr = match ord {
+                            MemOrder::Acquire => Some(Intrinsic::AtomicAcquireFence),
+                            MemOrder::Release => Some(Intrinsic::AtomicReleaseFence),
+                            MemOrder::AcqRel | MemOrder::SeqCst => {
+                                Some(Intrinsic::AtomicThreadFence)
+                            }
+                            MemOrder::Relaxed => None,
+                        };
+                        if let Some(i) = intr {
+                            let _ = self.b.intrinsic(i as i64, Vec::new());
+                        }
+                        IrVal::Void
+                    }
+                    HirAtomicOp::Load => {
+                        let pe = ptr.as_deref().expect("atomic load ptr");
+                        let pv = self.eval_expr(pe);
+                        if self.terminated {
+                            return IrVal::Void;
+                        }
+                        let addr = self.as_scalar(pv, pe.ty);
+                        let width = self.types().size_of(*elem_ty).clamp(1, 8) as u8;
+                        let raw = self.b.atomic_load(addr, width, ord);
+                        IrVal::Scalar(self.normalize_int(raw, *elem_ty))
+                    }
+                    HirAtomicOp::Store => {
+                        let pe = ptr.as_deref().expect("atomic store ptr");
+                        let pv = self.eval_expr(pe);
+                        if self.terminated {
+                            return IrVal::Void;
+                        }
+                        let addr = self.as_scalar(pv, pe.ty);
+                        let ve = val.as_deref().expect("atomic store val");
+                        let vv = self.eval_expr(ve);
+                        if self.terminated {
+                            return IrVal::Void;
+                        }
+                        let sval = self.as_scalar(vv, *elem_ty);
+                        let width = self.types().size_of(*elem_ty).clamp(1, 8) as u8;
+                        self.b.atomic_store(addr, sval, width, ord);
+                        IrVal::Void
+                    }
+                    HirAtomicOp::Xchg
+                    | HirAtomicOp::Add
+                    | HirAtomicOp::Sub
+                    | HirAtomicOp::And
+                    | HirAtomicOp::Or
+                    | HirAtomicOp::Xor => {
+                        let pe = ptr.as_deref().expect("atomic rmw ptr");
+                        let pv = self.eval_expr(pe);
+                        if self.terminated {
+                            return IrVal::Void;
+                        }
+                        let addr = self.as_scalar(pv, pe.ty);
+                        let ve = val.as_deref().expect("atomic rmw val");
+                        let vv = self.eval_expr(ve);
+                        if self.terminated {
+                            return IrVal::Void;
+                        }
+                        let sval = self.as_scalar(vv, *elem_ty);
+                        let width = self.types().size_of(*elem_ty).clamp(1, 8) as u8;
+                        let rmw = match op {
+                            HirAtomicOp::Xchg => AtomicRmwOp::Xchg,
+                            HirAtomicOp::Add => AtomicRmwOp::Add,
+                            HirAtomicOp::Sub => AtomicRmwOp::Sub,
+                            HirAtomicOp::And => AtomicRmwOp::And,
+                            HirAtomicOp::Or => AtomicRmwOp::Or,
+                            HirAtomicOp::Xor => AtomicRmwOp::Xor,
+                            _ => unreachable!(),
+                        };
+                        let raw = self.b.atomic_rmw(rmw, addr, sval, width, ord);
+                        IrVal::Scalar(self.normalize_int(raw, *elem_ty))
+                    }
+                    HirAtomicOp::Cas => {
+                        let pe = ptr.as_deref().expect("atomic cas ptr");
+                        let pv = self.eval_expr(pe);
+                        if self.terminated {
+                            return IrVal::Void;
+                        }
+                        let addr = self.as_scalar(pv, pe.ty);
+                        let ve1 = val.as_deref().expect("atomic cas expected");
+                        let vv1 = self.eval_expr(ve1);
+                        if self.terminated {
+                            return IrVal::Void;
+                        }
+                        let exp_v = self.as_scalar(vv1, *elem_ty);
+                        let ve2 = val2.as_deref().expect("atomic cas desired");
+                        let vv2 = self.eval_expr(ve2);
+                        if self.terminated {
+                            return IrVal::Void;
+                        }
+                        let des_v = self.as_scalar(vv2, *elem_ty);
+                        let width = self.types().size_of(*elem_ty).clamp(1, 8) as u8;
+                        let raw = self.b.atomic_cas(addr, exp_v, des_v, width, ord);
+                        IrVal::Scalar(self.normalize_int(raw, *elem_ty))
+                    }
+                }
             }
             HirExprKind::DropBoxDyn(fat) => {
                 let fv = self.eval_expr(fat);
@@ -1625,15 +1924,14 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     return IrVal::Void;
                 }
                 let eq = self.emit_structural_eq(lv, rv, lhs.ty);
-                let ok = if *is_ne {
-                    self.b.binop_imm(BinOp::Xor, eq, 1)
-                } else {
-                    eq
-                };
                 let bb_ok = self.b.new_block();
                 let bb_fail = self.b.new_block();
                 self.b.expect(Some(true));
-                self.b.branch_nonzero(ok, bb_ok, bb_fail);
+                if *is_ne {
+                    self.b.branch_zero(eq, bb_ok, bb_fail);
+                } else {
+                    self.b.branch_nonzero(eq, bb_ok, bb_fail);
+                }
                 self.b.switch_to(bb_fail);
                 let text = msg.as_deref().unwrap_or(if *is_ne {
                     "assertion `left != right` failed"
@@ -1645,6 +1943,466 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 self.b.switch_to(bb_ok);
                 IrVal::Void
             }
+        }
+    }
+
+    fn eval_if(
+        &mut self,
+        cond: &HirExpr,
+        then_blk: &HirBlock,
+        else_expr: Option<&HirExpr>,
+        ty: TypeId,
+        dst: Option<AggDst>,
+    ) -> IrVal {
+        if let Some(cval) = const_bool_expr(cond) {
+            return if cval {
+                self.eval_block_into(then_blk, dst)
+            } else if let Some(ee) = else_expr {
+                self.eval_expr_into(ee, dst)
+            } else {
+                IrVal::Void
+            };
+        }
+        if cond.ty == TY_NEVER {
+            let _ = self.eval_expr(cond);
+            return IrVal::Void;
+        }
+        let bb_then = self.b.new_block();
+        let has_val = !self.types().is_zero_sized(ty);
+        if else_expr.is_none() && !has_val {
+            let bb_merge = self.b.new_block();
+            self.emit_branch_cond(cond, bb_then, bb_merge);
+            self.b.switch_to(bb_then);
+            self.terminated = false;
+            let _ = self.eval_block(then_blk);
+            if !self.terminated {
+                self.b.jmp(bb_merge);
+            }
+            self.terminated = false;
+            self.b.switch_to(bb_merge);
+            return IrVal::Void;
+        }
+        let bb_else = self.b.new_block();
+        let bb_merge = self.b.new_block();
+        let (rslot, branch_dst) = if let Some(d) = dst {
+            (0, Some(d))
+        } else if has_val {
+            let rs = self.alloc_temp_slot(ty);
+            let bd = self
+                .types()
+                .is_aggregate(ty)
+                .then_some(AggDst::FreshSlot(rs));
+            (rs, bd)
+        } else {
+            (0, None)
+        };
+
+        self.emit_branch_cond(cond, bb_then, bb_else);
+
+        self.b.switch_to(bb_then);
+        self.terminated = false;
+        let tv = self.eval_block_into(then_blk, branch_dst);
+        let then_term = self.terminated;
+        if !then_term {
+            if has_val && branch_dst.is_none() {
+                self.store_irval_to_slot(rslot, tv, ty);
+            }
+            self.b.jmp(bb_merge);
+        }
+
+        self.b.switch_to(bb_else);
+        self.terminated = false;
+        if let Some(ee) = else_expr {
+            let else_scope = self.push_scope();
+            let ev = self.eval_expr_into(ee, branch_dst);
+            if !self.terminated {
+                if has_val && branch_dst.is_none() {
+                    self.store_irval_to_slot(rslot, ev, ty);
+                }
+                self.end_scope(else_scope, None);
+                self.b.jmp(bb_merge);
+            } else {
+                self.scopes.pop();
+            }
+        } else {
+            self.b.jmp(bb_merge);
+        }
+        let else_term = self.terminated;
+
+        if then_term && else_term {
+            self.terminated = true;
+            IrVal::Void
+        } else {
+            self.terminated = false;
+            self.b.switch_to(bb_merge);
+            if let Some(d) = dst {
+                IrVal::Addr(self.agg_dst_addr(d))
+            } else if has_val {
+                self.load_irval_from_slot(rslot, ty)
+            } else {
+                IrVal::Void
+            }
+        }
+    }
+
+    fn eval_struct_init(
+        &mut self,
+        fields: &[(usize, HirExpr)],
+        ty: TypeId,
+        dst: Option<AggDst>,
+    ) -> IrVal {
+        if self.types().is_zero_sized(ty) {
+            for (_, fe) in fields {
+                let _ = self.eval_expr(fe);
+            }
+            return IrVal::Void;
+        }
+        let (st_fields, size, align, packed) = match self.types().get(ty).clone() {
+            TypeKind::Struct(s) => (
+                s.fields,
+                s.size as i64,
+                s.align.max(1) as u32,
+                s.repr.packed.is_some(),
+            ),
+            _ => return IrVal::Void,
+        };
+        let addr = match dst {
+            Some(d) => self.agg_dst_addr(d),
+            None => self.alloc_temp_addr(ty),
+        };
+        let need_zero = fields.len() != st_fields.len()
+            || !struct_has_no_padding(self.types(), &st_fields, size as u64);
+        if need_zero {
+            self.b.mzero(addr, size, align);
+        }
+        for (fidx, fe) in fields {
+            let fi = &st_fields[*fidx];
+            let faddr = if fi.offset == 0 {
+                addr
+            } else {
+                self.b.binop_imm(BinOp::Add, addr, fi.offset as i64)
+            };
+            if !packed && self.types().is_aggregate(fi.ty) && !self.types().is_zero_sized(fi.ty) {
+                let _ = self.eval_expr_into(fe, Some(AggDst::FreshAddr(faddr)));
+                if self.terminated {
+                    return IrVal::Void;
+                }
+            } else {
+                let fv = self.eval_expr(fe);
+                if self.terminated {
+                    return IrVal::Void;
+                }
+                self.store_irval_to_addr(faddr, fv, fi.ty, packed);
+            }
+        }
+        IrVal::Addr(addr)
+    }
+
+    fn eval_enum_init(
+        &mut self,
+        variant_idx: usize,
+        discriminant: i128,
+        fields: &[(usize, HirExpr)],
+        ty: TypeId,
+        dst: Option<AggDst>,
+    ) -> IrVal {
+        let (has_payload, tag_ty, payload_off, vfields, size, align, niche) =
+            match self.types().get(ty).clone() {
+                TypeKind::Enum(e) => (
+                    e.has_payload,
+                    e.tag_ty,
+                    e.payload_offset,
+                    e.variants[variant_idx].fields.clone(),
+                    e.size as i64,
+                    e.align.max(1) as u32,
+                    e.null_ptr_niche,
+                ),
+                _ => return IrVal::Void,
+            };
+        if !has_payload {
+            return IrVal::Scalar(self.b.imm(discriminant as i64));
+        }
+        if let Some((some_idx, none_idx)) = niche {
+            if variant_idx == none_idx {
+                for (_, fe) in fields {
+                    let _ = self.eval_expr(fe);
+                    if self.terminated {
+                        return IrVal::Void;
+                    }
+                }
+                return IrVal::Scalar(self.b.imm(0));
+            }
+            debug_assert_eq!(variant_idx, some_idx);
+            let mut ptr_val: Option<ValueId> = None;
+            for (fidx, fe) in fields {
+                let fi = &vfields[*fidx];
+                let fv = self.eval_expr(fe);
+                if self.terminated {
+                    return IrVal::Void;
+                }
+                if !self.types().is_zero_sized(fi.ty) {
+                    ptr_val = Some(self.as_scalar(fv, TY_U64));
+                }
+            }
+            return IrVal::Scalar(ptr_val.unwrap_or_else(|| self.b.imm(0)));
+        }
+        let addr = match dst {
+            Some(d) => self.agg_dst_addr(d),
+            None => self.alloc_temp_addr(ty),
+        };
+        let tag_sz = self.types().size_of(tag_ty);
+        let fields_sz: u64 = vfields.iter().map(|f| self.types().size_of(f.ty)).sum();
+        let need_zero = fields.len() != vfields.len()
+            || tag_sz != payload_off
+            || payload_off + fields_sz != size as u64;
+        if need_zero {
+            self.b.mzero(addr, size, align);
+        }
+        let tag_v = self.b.imm(discriminant as i64);
+        let tag_sk = store_kind_for(self.types(), tag_ty);
+        self.b.store(addr, tag_v, tag_sk);
+        for (fidx, fe) in fields {
+            let fi = &vfields[*fidx];
+            let off = (payload_off + fi.offset) as i64;
+            let faddr = if off == 0 {
+                addr
+            } else {
+                self.b.binop_imm(BinOp::Add, addr, off)
+            };
+            if self.types().is_aggregate(fi.ty) && !self.types().is_zero_sized(fi.ty) {
+                let _ = self.eval_expr_into(fe, Some(AggDst::FreshAddr(faddr)));
+                if self.terminated {
+                    return IrVal::Void;
+                }
+            } else {
+                let fv = self.eval_expr(fe);
+                if self.terminated {
+                    return IrVal::Void;
+                }
+                self.store_irval_to_addr(faddr, fv, fi.ty, false);
+            }
+        }
+        IrVal::Addr(addr)
+    }
+
+    fn eval_tuple_init(&mut self, elems: &[HirExpr], ty: TypeId, dst: Option<AggDst>) -> IrVal {
+        if self.types().is_zero_sized(ty) {
+            for e in elems {
+                let _ = self.eval_expr(e);
+            }
+            return IrVal::Void;
+        }
+        let (offsets, etys, size, align) = match self.types().get(ty).clone() {
+            TypeKind::Tuple(t) => (t.offsets, t.elems, t.size as i64, t.align.max(1) as u32),
+            _ => return IrVal::Void,
+        };
+        let addr = match dst {
+            Some(d) => self.agg_dst_addr(d),
+            None => self.alloc_temp_addr(ty),
+        };
+        let sum_sz: u64 = etys.iter().map(|&t| self.types().size_of(t)).sum();
+        if elems.len() != etys.len() || sum_sz != size as u64 {
+            self.b.mzero(addr, size, align);
+        }
+        for (i, e) in elems.iter().enumerate() {
+            let off = offsets[i] as i64;
+            let eaddr = if off == 0 {
+                addr
+            } else {
+                self.b.binop_imm(BinOp::Add, addr, off)
+            };
+            if self.types().is_aggregate(etys[i]) && !self.types().is_zero_sized(etys[i]) {
+                let _ = self.eval_expr_into(e, Some(AggDst::FreshAddr(eaddr)));
+                if self.terminated {
+                    return IrVal::Void;
+                }
+            } else {
+                let ev = self.eval_expr(e);
+                if self.terminated {
+                    return IrVal::Void;
+                }
+                self.store_irval_to_addr(eaddr, ev, etys[i], false);
+            }
+        }
+        IrVal::Addr(addr)
+    }
+
+    fn eval_array_init(&mut self, elems: &[HirExpr], ty: TypeId, dst: Option<AggDst>) -> IrVal {
+        if self.types().is_zero_sized(ty) {
+            for e in elems {
+                let _ = self.eval_expr(e);
+            }
+            return IrVal::Void;
+        }
+        let elem_ty = match self.types().get(ty) {
+            TypeKind::Array { elem, .. } => *elem,
+            _ => return IrVal::Void,
+        };
+        let esz = self.types().size_of(elem_ty) as i64;
+        let addr = match dst {
+            Some(d) => self.agg_dst_addr(d),
+            None => self.alloc_temp_addr(ty),
+        };
+        for (i, e) in elems.iter().enumerate() {
+            let off = (i as i64) * esz;
+            let eaddr = if off == 0 {
+                addr
+            } else {
+                self.b.binop_imm(BinOp::Add, addr, off)
+            };
+            if self.types().is_aggregate(elem_ty) && !self.types().is_zero_sized(elem_ty) {
+                let _ = self.eval_expr_into(e, Some(AggDst::FreshAddr(eaddr)));
+                if self.terminated {
+                    return IrVal::Void;
+                }
+            } else {
+                let ev = self.eval_expr(e);
+                if self.terminated {
+                    return IrVal::Void;
+                }
+                self.store_irval_to_addr(eaddr, ev, elem_ty, false);
+            }
+        }
+        IrVal::Addr(addr)
+    }
+
+    fn eval_array_repeat(
+        &mut self,
+        value: &HirExpr,
+        len: u64,
+        ty: TypeId,
+        dst: Option<AggDst>,
+    ) -> IrVal {
+        let elem_ty = value.ty;
+        if self.types().is_zero_sized(ty) {
+            let _ = self.eval_expr(value);
+            return IrVal::Void;
+        }
+        let addr = match dst {
+            Some(d) => self.agg_dst_addr(d),
+            None => self.alloc_temp_addr(ty),
+        };
+        if is_all_zero_expr(value, self.types()) {
+            let total_sz = self.types().size_of(ty) as i64;
+            let al = self.types().align_of(ty).max(1) as u32;
+            self.b.mzero(addr, total_sz, al);
+            return IrVal::Addr(addr);
+        }
+        let vv = self.eval_expr(value);
+        if self.terminated {
+            return IrVal::Void;
+        }
+        let esz = self.types().size_of(elem_ty) as i64;
+        if len <= 8 {
+            for i in 0..(len as i64) {
+                let off = i * esz;
+                let eaddr = if off == 0 {
+                    addr
+                } else {
+                    self.b.binop_imm(BinOp::Add, addr, off)
+                };
+                self.store_irval_to_addr(eaddr, vv, elem_ty, false);
+            }
+        } else {
+            let val_slot = self.alloc_temp_slot(elem_ty);
+            self.store_irval_to_slot(val_slot, vv, elem_ty);
+            let idx_slot = self.b.alloc_synthetic_local();
+            let z = self.b.imm(0);
+            self.b.store_local(idx_slot, z, StoreKind::I64);
+            let bb_h = self.b.new_block();
+            let bb_b = self.b.new_block();
+            let bb_d = self.b.new_block();
+            self.b.jmp(bb_h);
+            self.b.switch_to(bb_h);
+            let i = self.b.load_local(idx_slot, LoadKind::I64);
+            let c = self.b.binop_imm(BinOp::Ult, i, len as i64);
+            self.b.branch_nonzero(c, bb_b, bb_d);
+            self.b.switch_to(bb_b);
+            let off = self.b.binop_imm(BinOp::Mul, i, esz);
+            let edst = self.b.binop(BinOp::Add, addr, off);
+            let elem_v = self.load_irval_from_slot(val_slot, elem_ty);
+            self.store_irval_to_addr(edst, elem_v, elem_ty, false);
+            let next = self.b.binop_imm(BinOp::Add, i, 1);
+            self.b.store_local(idx_slot, next, StoreKind::I64);
+            self.b.jmp(bb_h);
+            self.b.switch_to(bb_d);
+            if val_slot < 0 {
+                let _ = self.b.lifetime_end(val_slot);
+            }
+        }
+        IrVal::Addr(addr)
+    }
+
+    pub(super) fn emit_branch_cond(&mut self, cond: &HirExpr, bb_true: BlockId, bb_false: BlockId) {
+        if self.terminated {
+            return;
+        }
+        if let Some(cval) = const_bool_expr(cond) {
+            self.b.jmp(if cval { bb_true } else { bb_false });
+            return;
+        }
+        match &cond.kind {
+            HirExprKind::Unary {
+                op: UnaryOp::Not,
+                expr: inner,
+            } if cond.ty == TY_BOOL => {
+                self.emit_branch_cond(inner, bb_false, bb_true);
+            }
+            HirExprKind::Binary {
+                op: BinOpKind::LogAnd,
+                lhs,
+                rhs,
+            } => {
+                let bb_rhs = self.b.new_block();
+                self.emit_branch_cond(lhs, bb_rhs, bb_false);
+                self.b.switch_to(bb_rhs);
+                self.terminated = false;
+                self.emit_branch_cond(rhs, bb_true, bb_false);
+            }
+            HirExprKind::Binary {
+                op: BinOpKind::LogOr,
+                lhs,
+                rhs,
+            } => {
+                let bb_rhs = self.b.new_block();
+                self.emit_branch_cond(lhs, bb_true, bb_rhs);
+                self.b.switch_to(bb_rhs);
+                self.terminated = false;
+                self.emit_branch_cond(rhs, bb_true, bb_false);
+            }
+            HirExprKind::Block {
+                label_id: None,
+                block: blk,
+            } => {
+                for stmt in &blk.stmts {
+                    self.eval_stmt(stmt);
+                    if self.terminated {
+                        return;
+                    }
+                }
+                if let Some(tail) = &blk.tail {
+                    self.emit_branch_cond(tail, bb_true, bb_false);
+                }
+            }
+            _ => {
+                let cv = self.eval_expr(cond);
+                if !self.terminated {
+                    let s = self.as_scalar(cv, TY_BOOL);
+                    self.b.branch_nonzero(s, bb_true, bb_false);
+                }
+            }
+        }
+    }
+
+    fn is_invertible_scalar_cmp(&self, ty: TypeId) -> bool {
+        match self.types().get(ty) {
+            TypeKind::Bool | TypeKind::Char | TypeKind::FnPtr { .. } => true,
+            TypeKind::Int(k) => !matches!(k, IntKind::I128 | IntKind::U128),
+            TypeKind::Ref { inner, .. } | TypeKind::Ptr { inner, .. } => {
+                !self.types().is_unsized(*inner)
+            }
+            TypeKind::Enum(e) => !e.has_payload,
+            _ => false,
         }
     }
 
@@ -1718,7 +2476,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         {
             let eq = self.emit_structural_eq(lv, rv, lty);
             return IrVal::Scalar(if op == BinOpKind::Ne {
-                self.b.binop_imm(BinOp::Xor, eq, 1)
+                self.b.binop_imm(BinOp::Eq, eq, 0)
             } else {
                 eq
             });
@@ -2197,4 +2955,158 @@ pub(super) fn is_place_expr(expr: &HirExpr) -> bool {
             | HirExprKind::UnionField { .. }
             | HirExprKind::Index { .. }
     )
+}
+
+fn const_bool_expr(expr: &HirExpr) -> Option<bool> {
+    match &expr.kind {
+        HirExprKind::BoolLit(b) => Some(*b),
+        HirExprKind::Unary {
+            op: UnaryOp::Not,
+            expr: inner,
+        } if expr.ty == TY_BOOL => const_bool_expr(inner).map(|b| !b),
+        HirExprKind::Block {
+            label_id: None,
+            block: blk,
+        } if blk.stmts.is_empty() => blk.tail.as_deref().and_then(const_bool_expr),
+        HirExprKind::Binary {
+            op: BinOpKind::LogAnd,
+            lhs,
+            rhs,
+        } => match const_bool_expr(lhs) {
+            Some(false) => Some(false),
+            Some(true) => const_bool_expr(rhs),
+            None => None,
+        },
+        HirExprKind::Binary {
+            op: BinOpKind::LogOr,
+            lhs,
+            rhs,
+        } => match const_bool_expr(lhs) {
+            Some(true) => Some(true),
+            Some(false) => const_bool_expr(rhs),
+            None => None,
+        },
+        _ => None,
+    }
+}
+
+fn invert_cmp_op(op: BinOpKind) -> Option<BinOpKind> {
+    match op {
+        BinOpKind::Eq => Some(BinOpKind::Ne),
+        BinOpKind::Ne => Some(BinOpKind::Eq),
+        BinOpKind::Lt => Some(BinOpKind::Ge),
+        BinOpKind::Le => Some(BinOpKind::Gt),
+        BinOpKind::Gt => Some(BinOpKind::Le),
+        BinOpKind::Ge => Some(BinOpKind::Lt),
+        _ => None,
+    }
+}
+
+pub(super) fn collect_pat_local_ids(pat: &HirPat, out: &mut Vec<LocalId>) {
+    match &pat.kind {
+        HirPatKind::Binding { local, subpat, .. } => {
+            out.push(*local);
+            if let Some(sub) = subpat {
+                collect_pat_local_ids(sub, out);
+            }
+        }
+        HirPatKind::Deref(inner) => collect_pat_local_ids(inner, out),
+        HirPatKind::EnumVariant { fields, .. } | HirPatKind::Struct { fields } => {
+            for (_, p) in fields {
+                collect_pat_local_ids(p, out);
+            }
+        }
+        HirPatKind::Tuple { elems } | HirPatKind::Array { elems } => {
+            for (_, p) in elems {
+                collect_pat_local_ids(p, out);
+            }
+        }
+        HirPatKind::Slice {
+            prefix,
+            rest_binding,
+            suffix,
+            ..
+        } => {
+            for p in prefix {
+                collect_pat_local_ids(p, out);
+            }
+            if let Some(rl) = *rest_binding {
+                out.push(rl);
+            }
+            for p in suffix {
+                collect_pat_local_ids(p, out);
+            }
+        }
+        HirPatKind::Or(alts) => {
+            if let Some(first) = alts.first() {
+                collect_pat_local_ids(first, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn expr_assigns_addr_of(expr: &HirExpr) -> bool {
+    match &expr.kind {
+        HirExprKind::Assign { rhs, .. } | HirExprKind::CompoundAssign { rhs, .. } => {
+            expr_contains_addr_of(rhs)
+        }
+        HirExprKind::PtrWrite { val, .. } => expr_contains_addr_of(val),
+        _ => false,
+    }
+}
+
+fn expr_contains_addr_of(expr: &HirExpr) -> bool {
+    match &expr.kind {
+        HirExprKind::Unary {
+            op: UnaryOp::AddrOf | UnaryOp::AddrOfMut,
+            ..
+        } => true,
+        HirExprKind::Cast { expr: inner } | HirExprKind::Transmute(inner) => {
+            expr_contains_addr_of(inner)
+        }
+        HirExprKind::StructInit { fields } | HirExprKind::EnumInit { fields, .. } => {
+            fields.iter().any(|(_, e)| expr_contains_addr_of(e))
+        }
+        HirExprKind::TupleInit(es) | HirExprKind::ArrayInit(es) => {
+            es.iter().any(expr_contains_addr_of)
+        }
+        HirExprKind::If {
+            then_blk,
+            else_expr,
+            ..
+        } => {
+            then_blk.tail.as_deref().is_some_and(expr_contains_addr_of)
+                || else_expr.as_deref().is_some_and(expr_contains_addr_of)
+        }
+        HirExprKind::Block { block, .. } => {
+            block.tail.as_deref().is_some_and(expr_contains_addr_of)
+        }
+        _ => false,
+    }
+}
+
+fn struct_has_no_padding(types: &TypeTable, fields: &[StructFieldInfo], size: u64) -> bool {
+    fields.iter().map(|f| types.size_of(f.ty)).sum::<u64>() == size
+}
+
+fn is_all_zero_expr(expr: &HirExpr, types: &TypeTable) -> bool {
+    match &expr.kind {
+        HirExprKind::Unit => true,
+        HirExprKind::IntLit(0) | HirExprKind::BoolLit(false) | HirExprKind::CharLit(0) => true,
+        HirExprKind::Cast { expr: inner } => {
+            matches!(
+                types.get(expr.ty),
+                TypeKind::Int(_) | TypeKind::Ptr { .. } | TypeKind::Bool | TypeKind::Char
+            ) && is_all_zero_expr(inner, types)
+        }
+        HirExprKind::StructInit { fields } => {
+            fields.iter().all(|(_, e)| is_all_zero_expr(e, types))
+        }
+        HirExprKind::TupleInit(es) | HirExprKind::ArrayInit(es) => {
+            es.iter().all(|e| is_all_zero_expr(e, types))
+        }
+        HirExprKind::ArrayRepeat { value, .. } => is_all_zero_expr(value, types),
+        _ => false,
+    }
 }

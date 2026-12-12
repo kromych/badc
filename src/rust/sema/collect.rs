@@ -171,6 +171,7 @@ impl Sema {
                             variants: Vec::new(),
                             size: 4,
                             align: 4,
+                            null_ptr_niche: None,
                         }));
                         self.modules[mod_id].types.insert(e.name.clone(), ty_id);
                         if has_derive(&item.attrs, "PartialEq") || has_derive(&item.attrs, "Eq") {
@@ -1052,6 +1053,7 @@ impl Sema {
                         || et.align != lay.align
                         || et.variants.len() != lay.variants.len()
                         || et.payload_offset != lay.payload_offset
+                        || et.null_ptr_niche != lay.null_ptr_niche
                     {
                         changed = true;
                     }
@@ -1061,6 +1063,7 @@ impl Sema {
                     et.variants = lay.variants;
                     et.size = lay.size;
                     et.align = lay.align;
+                    et.null_ptr_niche = lay.null_ptr_niche;
                 }
             }
             if self.types.recompute_all_aggregate_layouts() {

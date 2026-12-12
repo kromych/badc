@@ -695,16 +695,24 @@ impl<'a> ModuleIrGen<'a> {
             && et.variants[0].name == "Ok"
             && et.variants[1].name == "Err"
         {
-            let tag_val = if !et.has_payload {
-                call_v
-            } else if let Some(slot) = ret_slot {
-                let addr = b.local_addr(slot);
-                b.load(addr, load_kind_for(&self.hir.types, et.tag_ty))
+            if let Some((_, none_idx)) = et.null_ptr_niche {
+                if none_idx == 0 {
+                    b.binop_imm(BinOp::Ne, call_v, 0)
+                } else {
+                    b.binop_imm(BinOp::Eq, call_v, 0)
+                }
             } else {
-                call_v
-            };
-            let ok_disc = b.imm(et.variants[0].discriminant as i64);
-            b.binop(BinOp::Ne, tag_val, ok_disc)
+                let tag_val = if !et.has_payload {
+                    call_v
+                } else if let Some(slot) = ret_slot {
+                    let addr = b.local_addr(slot);
+                    b.load(addr, load_kind_for(&self.hir.types, et.tag_ty))
+                } else {
+                    call_v
+                };
+                let ok_disc = b.imm(et.variants[0].discriminant as i64);
+                b.binop(BinOp::Ne, tag_val, ok_disc)
+            }
         } else {
             b.imm(0)
         };
@@ -853,16 +861,24 @@ impl<'a> ModuleIrGen<'a> {
                     && et.variants[0].name == "Ok"
                     && et.variants[1].name == "Err"
                 {
-                    let tag_val = if !et.has_payload {
-                        call_v
-                    } else if let Some(slot) = ret_slot {
-                        let addr = b.local_addr(slot);
-                        b.load(addr, load_kind_for(&self.hir.types, et.tag_ty))
+                    if let Some((_, none_idx)) = et.null_ptr_niche {
+                        Some(if none_idx == 0 {
+                            b.binop_imm(BinOp::Ne, call_v, 0)
+                        } else {
+                            b.binop_imm(BinOp::Eq, call_v, 0)
+                        })
                     } else {
-                        call_v
-                    };
-                    let ok_disc = b.imm(et.variants[0].discriminant as i64);
-                    Some(b.binop(BinOp::Ne, tag_val, ok_disc))
+                        let tag_val = if !et.has_payload {
+                            call_v
+                        } else if let Some(slot) = ret_slot {
+                            let addr = b.local_addr(slot);
+                            b.load(addr, load_kind_for(&self.hir.types, et.tag_ty))
+                        } else {
+                            call_v
+                        };
+                        let ok_disc = b.imm(et.variants[0].discriminant as i64);
+                        Some(b.binop(BinOp::Ne, tag_val, ok_disc))
+                    }
                 } else {
                     None
                 }
@@ -1170,7 +1186,13 @@ pub(crate) fn load_kind_for(types: &TypeTable, ty: TypeId) -> LoadKind {
     match types.get(ty) {
         TypeKind::Bool => LoadKind::U8,
         TypeKind::Char => LoadKind::U32,
-        TypeKind::Enum(e) => load_kind_for(types, e.tag_ty),
+        TypeKind::Enum(e) => {
+            if e.null_ptr_niche.is_some() {
+                LoadKind::I64
+            } else {
+                load_kind_for(types, e.tag_ty)
+            }
+        }
         TypeKind::Int(k) => match k {
             IntKind::I8 => LoadKind::I8,
             IntKind::U8 => LoadKind::U8,
@@ -1190,7 +1212,13 @@ pub(crate) fn store_kind_for(types: &TypeTable, ty: TypeId) -> StoreKind {
     match types.get(ty) {
         TypeKind::Bool => StoreKind::I8,
         TypeKind::Char => StoreKind::I32,
-        TypeKind::Enum(e) => store_kind_for(types, e.tag_ty),
+        TypeKind::Enum(e) => {
+            if e.null_ptr_niche.is_some() {
+                StoreKind::I64
+            } else {
+                store_kind_for(types, e.tag_ty)
+            }
+        }
         TypeKind::Int(k) => match k.bits() {
             8 => StoreKind::I8,
             16 => StoreKind::I16,
@@ -1209,6 +1237,9 @@ pub(crate) fn c5_type_tag(types: &TypeTable, ty: TypeId) -> Option<i64> {
         TypeKind::Bool => Some((Ty::Char as i64) | UNSIGNED_BIT),
         TypeKind::Char => Some((Ty::Int as i64) | UNSIGNED_BIT),
         TypeKind::Enum(e) if !e.has_payload => c5_type_tag(types, e.tag_ty),
+        TypeKind::Enum(e) if e.null_ptr_niche.is_some() => {
+            Some((Ty::LongLong as i64) | UNSIGNED_BIT)
+        }
         TypeKind::Int(k) => match k {
             IntKind::I8 => Some(Ty::Char as i64),
             IntKind::U8 => Some((Ty::Char as i64) | UNSIGNED_BIT),
@@ -1353,6 +1384,17 @@ fn is_known_libc_fn(target: Target, name: &str) -> bool {
                 | "mkdir"
                 | "getpid"
                 | "usleep"
+                | "sched_yield"
+                | "sysconf"
+                | "pthread_self"
+                | "pthread_key_create"
+                | "pthread_getspecific"
+                | "pthread_setspecific"
+                | "pthread_attr_init"
+                | "pthread_attr_destroy"
+                | "pthread_attr_setstacksize"
+                | "pthread_create"
+                | "pthread_join"
         );
     }
     false
@@ -1470,6 +1512,7 @@ fn compute_reachability(hir: &HirProgram, test_mode: bool) -> (Vec<bool>, Vec<bo
                 crate::rust::hir::HirStmt::Expr { expr, .. } => {
                     visit_expr(expr, rf, re, rg, fq, gq);
                 }
+                crate::rust::hir::HirStmt::StorageDead { .. } => {}
             }
         }
         if let Some(t) = &blk.tail {
@@ -1560,9 +1603,23 @@ fn compute_reachability(hir: &HirProgram, test_mode: bool) -> (Vec<bool>, Vec<bo
                 index: rhs,
             }
             | HirExprKind::MakeSlice { ptr: lhs, len: rhs }
+            | HirExprKind::PtrWrite {
+                dst: lhs, val: rhs, ..
+            }
             | HirExprKind::AssertEq { lhs, rhs, .. } => {
                 visit_expr(lhs, rf, re, rg, fq, gq);
                 visit_expr(rhs, rf, re, rg, fq, gq);
+            }
+            HirExprKind::AtomicOp { ptr, val, val2, .. } => {
+                if let Some(p) = ptr {
+                    visit_expr(p, rf, re, rg, fq, gq);
+                }
+                if let Some(v) = val {
+                    visit_expr(v, rf, re, rg, fq, gq);
+                }
+                if let Some(v2) = val2 {
+                    visit_expr(v2, rf, re, rg, fq, gq);
+                }
             }
             HirExprKind::CallDirect { callee, args } => {
                 let i = callee.0 as usize;

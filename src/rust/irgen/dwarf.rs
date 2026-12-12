@@ -169,7 +169,16 @@ impl DwarfBuilder {
                 ]
             }
             TypeKind::Enum(e) if e.has_payload => {
-                alloc::vec![self.field(types, String::from("tag"), 0, e.tag_ty)]
+                if let Some((some_idx, _)) = e.null_ptr_niche
+                    && let Some(fi) = e.variants[some_idx]
+                        .fields
+                        .iter()
+                        .find(|f| !types.is_zero_sized(f.ty))
+                {
+                    alloc::vec![self.field(types, String::from("ptr"), 0, fi.ty)]
+                } else {
+                    alloc::vec![self.field(types, String::from("tag"), 0, e.tag_ty)]
+                }
             }
             _ => Vec::new(),
         }

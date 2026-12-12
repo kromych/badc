@@ -943,6 +943,7 @@ pub(super) struct EnumLayout {
     pub variants: Vec<EnumVariantInfo>,
     pub size: u64,
     pub align: u64,
+    pub null_ptr_niche: Option<(usize, usize)>,
 }
 
 impl Sema {
@@ -979,6 +980,33 @@ impl Sema {
             });
         }
 
+        if compact_rust
+            && let Some((some_idx, none_idx)) = self.types.detect_null_ptr_niche(&variants)
+        {
+            for (vi, v) in variants.iter_mut().enumerate() {
+                for f in &mut v.fields {
+                    f.offset = 0;
+                }
+                if vi == some_idx {
+                    v.payload_size = 8;
+                    v.payload_align = 8;
+                } else {
+                    v.payload_size = 0;
+                    v.payload_align = 1;
+                }
+            }
+            let al = 8u64.max(u64::from(repr.align.unwrap_or(1)));
+            return EnumLayout {
+                tag_ty,
+                has_payload: true,
+                payload_offset: 0,
+                variants,
+                size: align_up(8, al),
+                align: al,
+                null_ptr_niche: Some((some_idx, none_idx)),
+            };
+        }
+
         let (payload_offset, size, align) = if vlist.is_empty() {
             (0, 0, 1)
         } else if !has_payload {
@@ -1007,6 +1035,7 @@ impl Sema {
             variants,
             size,
             align,
+            null_ptr_niche: None,
         }
     }
 }

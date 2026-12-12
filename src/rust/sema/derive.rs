@@ -1137,16 +1137,24 @@ impl Sema {
                     body: Some(build_clone_body(decl)),
                     span: D,
                 };
+                let before = self.trait_impls.len();
                 push_impl(
                     self,
                     &["core", "clone", "Clone"],
                     vec![Item {
-                        attrs: Vec::new(),
+                        attrs: vec![Attr {
+                            path: vec![String::from("inline")],
+                            args: AttrArgs::Empty,
+                            span: D,
+                        }],
                         vis: Vis::Private,
                         kind: ItemKind::Fn(clone_fn),
                         span: D,
                     }],
                 );
+                if self.trait_impls.len() > before {
+                    self.derived_clone_impls.insert(before);
+                }
             }
             return;
         }
@@ -1192,6 +1200,30 @@ impl Sema {
         }
 
         if has_derive(attrs, "Clone") {
+            let is_copy_non_generic = has_derive(attrs, "Copy") && impl_gens.is_empty();
+            let clone_body = if is_copy_non_generic {
+                block_of(
+                    Vec::new(),
+                    Some(Expr {
+                        kind: ExprKind::Unary {
+                            op: UnaryOp::Deref,
+                            expr: Box::new(path_expr(&["self"])),
+                        },
+                        span: D,
+                    }),
+                )
+            } else {
+                build_clone_body(decl)
+            };
+            let clone_attrs = if is_copy_non_generic {
+                vec![Attr {
+                    path: vec![String::from("inline")],
+                    args: AttrArgs::Empty,
+                    span: D,
+                }]
+            } else {
+                Vec::new()
+            };
             let clone_fn = FnDecl {
                 name: String::from("clone"),
                 generics: Vec::new(),
@@ -1203,19 +1235,23 @@ impl Sema {
                 params: vec![self_ref_param()],
                 is_variadic: false,
                 ret: Some(path_ty(&["Self"])),
-                body: Some(build_clone_body(decl)),
+                body: Some(clone_body),
                 span: D,
             };
+            let before = self.trait_impls.len();
             push_impl(
                 self,
                 &["core", "clone", "Clone"],
                 vec![Item {
-                    attrs: Vec::new(),
+                    attrs: clone_attrs,
                     vis: Vis::Private,
                     kind: ItemKind::Fn(clone_fn),
                     span: D,
                 }],
             );
+            if self.trait_impls.len() > before {
+                self.derived_clone_impls.insert(before);
+            }
         }
 
         if has_derive(attrs, "Default")

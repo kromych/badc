@@ -165,6 +165,11 @@ pub enum HirStmt {
         expr: HirExpr,
         span: Span,
     },
+    /// Marks the end of a local's live storage (e.g. immediately after a full move).
+    StorageDead {
+        local: LocalId,
+        span: Span,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -259,6 +264,31 @@ pub enum BuiltinFloatOp {
     Max,
     ToBits,
     FromBits,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HirAtomicOp {
+    Load,
+    Store,
+    Xchg,
+    Add,
+    Sub,
+    And,
+    Or,
+    Xor,
+    Cas,
+    Fence,
+    CompilerFence,
+    CpuRelax,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HirMemOrder {
+    Relaxed,
+    Acquire,
+    Release,
+    AcqRel,
+    SeqCst,
 }
 
 #[derive(Debug, Clone)]
@@ -406,6 +436,21 @@ pub enum HirExprKind {
     MakeSlice {
         ptr: Box<HirExpr>,
         len: Box<HirExpr>,
+    },
+    /// Unchecked raw pointer write without dropping `*dst` (`core::ptr::write`).
+    PtrWrite {
+        dst: Box<HirExpr>,
+        val: Box<HirExpr>,
+        unaligned: bool,
+    },
+    /// Hardware atomic access, RMW, CAS, fence, or spin-loop hint.
+    AtomicOp {
+        op: HirAtomicOp,
+        order: HirMemOrder,
+        ptr: Option<Box<HirExpr>>,
+        val: Option<Box<HirExpr>>,
+        val2: Option<Box<HirExpr>>,
+        elem_ty: TypeId,
     },
     /// Drop the concrete value behind a fat `*mut dyn Trait` via vtable word 0 and free heap memory if `size > 0`.
     DropBoxDyn(Box<HirExpr>),

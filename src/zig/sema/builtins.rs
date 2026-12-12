@@ -2306,6 +2306,7 @@ impl Sema {
             ContainerKind::Enum => self.types.alloc_enum(EnumInfo {
                 name: cname,
                 backing_ty: TypeId::VOID,
+                tag_explicit: false,
                 fields: Vec::new(),
                 non_exhaustive,
                 container_id: Some(new_cid),
@@ -2353,7 +2354,10 @@ impl Sema {
         };
         match self.types.get_mut(ty) {
             TypeKind::Struct(s) => s.backing_ty = backing_ty,
-            TypeKind::Enum(e) => e.backing_ty = backing_ty.unwrap_or(TypeId::VOID),
+            TypeKind::Enum(e) => {
+                e.tag_explicit = backing_ty.is_some();
+                e.backing_ty = backing_ty.unwrap_or(TypeId::VOID);
+            }
             TypeKind::Union(u) if u.layout == ContainerLayout::Packed => u.backing_ty = union_tag,
             TypeKind::Union(u) => u.tag_ty = union_tag,
             _ => {}

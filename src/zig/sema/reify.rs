@@ -97,6 +97,7 @@ impl Sema {
                 self.types.alloc_enum(EnumInfo {
                     name: format!("Enum_{}", self.types.len()),
                     backing_ty: tag_ty,
+                    tag_explicit: true,
                     fields,
                     non_exhaustive: self.tag_name(&mode)? == "nonexhaustive",
                     container_id: None,
@@ -411,6 +412,23 @@ pub(crate) fn is_reflection_builtin(name: &str) -> bool {
             | "Pointer"
             | "Fn"
     )
+}
+
+/// The name Zig gives the calling convention `cc` on `target`: the C one
+/// by the target's convention.
+pub(crate) fn callconv_name(target: crate::Target, cc: CallConvKind) -> &'static str {
+    match cc {
+        CallConvKind::Auto => "auto",
+        CallConvKind::Inline => "inline",
+        CallConvKind::Naked => "naked",
+        CallConvKind::C => match target {
+            crate::Target::MacOSAarch64 => "aarch64_aapcs_darwin",
+            crate::Target::LinuxAarch64 => "aarch64_aapcs",
+            crate::Target::WindowsAarch64 => "aarch64_aapcs_win",
+            crate::Target::LinuxX64 => "x86_64_sysv",
+            crate::Target::WindowsX64 => "x86_64_win",
+        },
+    }
 }
 
 /// The calling convention a `std.lang.CallingConvention` tag names.

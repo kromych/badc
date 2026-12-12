@@ -588,7 +588,7 @@ fn zig_object_asm_dwarf_archive_shared_and_cross_targets() {
     std::fs::write(
         &src,
         r#"
-const Point = struct { x: i64, y: i64 };
+const Point = extern struct { x: i64, y: i64 };
 
 export fn zig_dot(a: Point, b: Point) i64 {
     return a.x * b.x + a.y * b.y;

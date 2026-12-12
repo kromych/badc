@@ -574,7 +574,11 @@ impl Sema {
                 let p_ty = self.eval_type_expr(file, cid, env, payload)?;
                 self.types.intern_error_union(TypeId::ANYERROR, p_ty)
             }
-            ExprKind::FnType(proto) => self.resolve_fn_proto_type(file, cid, env, &proto, None)?,
+            ExprKind::FnType(proto) => {
+                let fn_ty = self.resolve_fn_proto_type(file, cid, env, &proto, None)?;
+                self.check_extern_fn_type(file, &proto, fn_ty);
+                fn_ty
+            }
             ExprKind::AnyFrameType(_) => TypeId::USIZE,
             ExprKind::Container { .. } => self.instantiate_container(file, cid, env, expr_id),
             _ => return None,

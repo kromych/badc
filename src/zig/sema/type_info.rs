@@ -433,18 +433,7 @@ impl Sema {
     /// A `std.lang.CallingConvention` value: the target's C convention by
     /// the name Zig gives it, the others by their own.
     fn ti_callconv(&mut self, ty: TypeId, cc: CallConvKind) -> Option<ComptimeVal> {
-        let name = match cc {
-            CallConvKind::Auto => "auto",
-            CallConvKind::Inline => "inline",
-            CallConvKind::Naked => "naked",
-            CallConvKind::C => match self.config.target {
-                crate::Target::MacOSAarch64 => "aarch64_aapcs_darwin",
-                crate::Target::LinuxAarch64 => "aarch64_aapcs",
-                crate::Target::WindowsAarch64 => "aarch64_aapcs_win",
-                crate::Target::LinuxX64 => "x86_64_sysv",
-                crate::Target::WindowsX64 => "x86_64_win",
-            },
-        };
+        let name = super::reify::callconv_name(self.config.target, cc);
         if matches!(self.types.get(ty), TypeKind::Enum(_)) {
             return Some(self.ti_enum(ty, name));
         }

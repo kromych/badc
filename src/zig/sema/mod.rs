@@ -6,6 +6,7 @@ pub mod body;
 pub mod builtins;
 pub mod comptime_val;
 pub mod eval;
+mod extern_types;
 mod in_memory;
 mod inferred;
 mod panic;
@@ -1086,6 +1087,7 @@ impl Sema {
                     let tag_enum_ty = self.types.alloc_enum(EnumInfo {
                         name: format!("{}.Tag", uinfo.name),
                         backing_ty: backing,
+                        tag_explicit: false,
                         fields: auto_enum_fields,
                         non_exhaustive: false,
                         container_id: None,
@@ -1097,6 +1099,7 @@ impl Sema {
                         let tag_enum_ty = self.types.alloc_enum(EnumInfo {
                             name: format!("{}.Tag", uinfo.name),
                             backing_ty: tt,
+                            tag_explicit: true,
                             fields: auto_enum_fields,
                             non_exhaustive: false,
                             container_id: None,
@@ -1332,6 +1335,7 @@ impl Sema {
                         &fdecl.proto,
                         None,
                     )?;
+                    self.check_extern_fn_type(file, &fdecl.proto, fn_ty);
                     let (params, ret, is_varargs, callconv) = match self.types.get(fn_ty).clone() {
                         TypeKind::Fn(fi) => (fi.params, fi.ret, fi.is_varargs, fi.callconv),
                         _ => return None,
@@ -2144,6 +2148,15 @@ impl Sema {
             return None;
         };
         let proto = &fdecl.proto;
+        // An exported function has no caller to bind a comptime parameter.
+        if proto.linkage == LinkageKind::Export {
+            let env = const_env(&self.containers[key.container.0 as usize].captured.clone());
+            let cc =
+                self.eval_callconv(key.file, key.container, &env, proto.callconv, proto.linkage);
+            if self.report_comptime_params(key.file, proto, cc) {
+                return None;
+            }
+        }
         let (env, runtime_params, memo_key) = self.instance_params(key, proto, arg_specs, site)?;
         if let Some(&existing) = self.fn_memo.get(&memo_key) {
             return Some(existing);
@@ -2187,6 +2200,8 @@ impl Sema {
             proto.callconv,
             proto.linkage,
         );
+        let sig: Vec<TypeId> = runtime_params.iter().map(|&(_, t)| t).collect();
+        self.check_extern_signature(key.file, proto, &sig, ret_ty, callconv);
         let link_name = if is_exported {
             raw_name.clone()
         } else {

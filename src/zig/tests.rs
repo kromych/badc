@@ -13446,3 +13446,82 @@ pub fn main() u8 {
         9,
     );
 }
+
+/// A function of a C calling convention takes and returns only the types
+/// Zig's `validateExtern` admits; the C convention is named as the target
+/// names it.
+#[test]
+fn a_c_calling_convention_takes_only_extern_types() {
+    for (src, msg, notes) in [
+        (
+            "const S = struct { a: u8 };\nexport fn f(x: S) u8 { return x.a; }",
+            "parameter of type `root.S` not allowed",
+            1,
+        ),
+        (
+            "export fn f(x: []const u8) usize { return x.len; }",
+            "parameter of type `[]const u8` not allowed",
+            1,
+        ),
+        (
+            "export fn f(x: u24) u24 { return x; }",
+            "parameter of type `u24` not allowed",
+            1,
+        ),
+        (
+            "export fn f(x: u8) u256 { return x; }",
+            "return type `u256` not allowed",
+            1,
+        ),
+        (
+            "const E = enum { a };\nextern fn f(x: E) void;\ncomptime { _ = &f; }",
+            "parameter of type `root.E` not allowed",
+            2,
+        ),
+        (
+            "export fn f() !u8 { return 1; }",
+            "return type `!u8` not allowed",
+            0,
+        ),
+        (
+            "export fn f(comptime x: u8) u8 { return x; }",
+            "comptime parameters not allowed",
+            0,
+        ),
+        (
+            "const F = fn (anyerror!u8) callconv(.c) void;\ncomptime { _ = F; }",
+            "parameter of type `anyerror!u8` not allowed",
+            0,
+        ),
+    ] {
+        let cc = match Target::host() {
+            Target::MacOSAarch64 => "aarch64_aapcs_darwin",
+            Target::LinuxAarch64 => "aarch64_aapcs",
+            Target::WindowsAarch64 => "aarch64_aapcs_win",
+            Target::LinuxX64 => "x86_64_sysv",
+            Target::WindowsX64 => "x86_64_win",
+        };
+        let src = alloc::format!("{src}\npub fn main() void {{}}\n");
+        let errs = compile_errors(&src);
+        assert!(
+            errs[0].message.starts_with(msg),
+            "{src}: {}",
+            errs[0].message
+        );
+        assert_eq!(errs[0].notes.len(), notes, "{src}");
+        assert!(
+            errs[0]
+                .message
+                .ends_with(&alloc::format!("calling convention `{cc}`")),
+            "{}",
+            errs[0].message
+        );
+    }
+    run_zig_both(
+        "export fn f(a: c_int, b: ?*const fn () callconv(.c) void, c: packed struct(u8) { x: u4, y: u4 }, \
+         d: enum(u8) { q }, e: extern struct { z: u8 }, g: f128, h: [*c]u8, i: ?[*]u8, j: bool) c_int {\n    \
+         _ = .{ b, c, d, e, g, h, i, j };\n    return a;\n}\nexport fn v() void {}\n\
+         pub fn main() u8 {\n    return @intCast(f(7, null, .{ .x = 1, .y = 2 }, .q, .{ .z = 3 }, 1.0, null, null, true));\n}\n",
+        7,
+    );
+}

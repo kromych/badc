@@ -189,6 +189,8 @@ pub struct EnumFieldInfo {
 pub struct EnumInfo {
     pub name: String,
     pub backing_ty: TypeId,
+    /// Whether the tag type is declared, `enum(T)`, not inferred.
+    pub tag_explicit: bool,
     pub fields: Vec<EnumFieldInfo>,
     pub non_exhaustive: bool,
     pub container_id: Option<ContainerId>,

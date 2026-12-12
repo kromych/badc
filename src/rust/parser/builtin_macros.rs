@@ -1503,34 +1503,110 @@ fn parse_fmt_args(sub: &mut Parser<'_>) -> Result<(String, Vec<Expr>), RustError
                 Some(colon) => (&inner[..colon], &inner[colon..]),
                 None => (inner, ""),
             };
-            let expr = if arg_part.is_empty() {
-                let e = pos_args.get(next_pos).cloned().unwrap_or(Expr {
-                    kind: ExprKind::Tuple(Vec::new()),
-                    span: fmt_span,
-                });
-                next_pos += 1;
-                e
-            } else if let Ok(idx) = arg_part.parse::<usize>() {
-                pos_args.get(idx).cloned().unwrap_or(Expr {
-                    kind: ExprKind::Tuple(Vec::new()),
-                    span: fmt_span,
-                })
-            } else if let Some(e) = named_args.get(arg_part) {
-                e.clone()
-            } else {
-                Expr {
-                    kind: ExprKind::Path {
-                        segs: vec![String::from(arg_part)],
-                        parent_ty_args: Vec::new(),
-                        ty_args: Vec::new(),
-                    },
-                    span: fmt_span,
+            let resolve_arg = |name: &str,
+                               pos_args: &[Expr],
+                               named_args: &BTreeMap<String, Expr>,
+                               next_pos: &mut usize|
+             -> Expr {
+                if name.is_empty() {
+                    let e = pos_args.get(*next_pos).cloned().unwrap_or(Expr {
+                        kind: ExprKind::Tuple(Vec::new()),
+                        span: fmt_span,
+                    });
+                    *next_pos += 1;
+                    e
+                } else if let Ok(idx) = name.parse::<usize>() {
+                    pos_args.get(idx).cloned().unwrap_or(Expr {
+                        kind: ExprKind::Tuple(Vec::new()),
+                        span: fmt_span,
+                    })
+                } else if let Some(e) = named_args.get(name) {
+                    e.clone()
+                } else {
+                    Expr {
+                        kind: ExprKind::Path {
+                            segs: vec![String::from(name)],
+                            parent_ty_args: Vec::new(),
+                            ty_args: Vec::new(),
+                        },
+                        span: fmt_span,
+                    }
                 }
             };
+            let mut width_expr: Option<Expr> = None;
+            let mut prec_expr: Option<Expr> = None;
+            let mut rewritten_spec = String::new();
+            let mut star_prec_before_val = false;
+            if let Some(after_colon) = spec_part.strip_prefix(':') {
+                let body_no_type =
+                    after_colon.trim_end_matches(['?', 'x', 'X', 'o', 'b', 'p', 'e', 'E']);
+                let type_suffix = &after_colon[body_no_type.len()..];
+                let (before_dot, after_dot) = match body_no_type.split_once('.') {
+                    Some((a, b)) => (a, Some(b)),
+                    None => (body_no_type, None),
+                };
+                // Parse optional alignment/fill + flags + width before `.`.
+                let mut rest = before_dot;
+                let mut prefix = String::new();
+                let mut chars = rest.chars();
+                let fc = chars.next();
+                let sc = chars.next();
+                if let (Some(c1), Some(c2 @ ('<' | '>' | '^'))) = (fc, sc) {
+                    prefix.push(c1);
+                    prefix.push(c2);
+                    rest = chars.as_str();
+                } else if let Some(c1 @ ('<' | '>' | '^')) = fc {
+                    prefix.push(c1);
+                    rest = &rest[c1.len_utf8()..];
+                }
+                while let Some(c) = rest.chars().next() {
+                    if matches!(c, '#' | '+' | '-' | ' ') {
+                        prefix.push(c);
+                        rest = &rest[c.len_utf8()..];
+                    } else {
+                        break;
+                    }
+                }
+                if let Some(after0) = rest.strip_prefix('0') {
+                    prefix.push('0');
+                    rest = after0;
+                }
+                rewritten_spec.push(':');
+                rewritten_spec.push_str(&prefix);
+                if let Some(wname) = rest.strip_suffix('$') {
+                    width_expr = Some(resolve_arg(wname, &pos_args, &named_args, &mut next_pos));
+                    rewritten_spec.push('*');
+                } else {
+                    rewritten_spec.push_str(rest);
+                }
+                if let Some(pstr) = after_dot {
+                    rewritten_spec.push('.');
+                    if pstr == "*" {
+                        star_prec_before_val = true;
+                        rewritten_spec.push('*');
+                    } else if let Some(pname) = pstr.strip_suffix('$') {
+                        prec_expr = Some(resolve_arg(pname, &pos_args, &named_args, &mut next_pos));
+                        rewritten_spec.push('*');
+                    } else {
+                        rewritten_spec.push_str(pstr);
+                    }
+                }
+                rewritten_spec.push_str(type_suffix);
+            }
+            if star_prec_before_val {
+                prec_expr = Some(resolve_arg("", &pos_args, &named_args, &mut next_pos));
+            }
+            let expr = resolve_arg(arg_part, &pos_args, &named_args, &mut next_pos);
             out_fmt.push('{');
-            out_fmt.push_str(spec_part);
+            out_fmt.push_str(&rewritten_spec);
             out_fmt.push('}');
             out_args.push(expr);
+            if let Some(we) = width_expr {
+                out_args.push(we);
+            }
+            if let Some(pe) = prec_expr {
+                out_args.push(pe);
+            }
             i = if j < bytes.len() { j + 1 } else { j };
         } else if bytes[i] == b'}' && i + 1 < bytes.len() && bytes[i + 1] == b'}' {
             out_fmt.push_str("}}");

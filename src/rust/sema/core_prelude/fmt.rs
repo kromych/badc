@@ -1,6 +1,12 @@
 pub mod fmt {
     use crate::result::Result as CoreResult;
 
+    extern "C" {
+        fn snprintf(s: *mut u8, n: usize, fmt: *const u8, ...) -> i32;
+        fn malloc(size: usize) -> *mut u8;
+        fn free(ptr: *mut u8);
+    }
+
     #[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
     pub struct Error;
     pub type Result = CoreResult<(), Error>;
@@ -333,34 +339,7 @@ pub mod fmt {
             self.write_str(args.fmt.as_str())
         }
         pub fn pad(&mut self, s: &str) -> Result {
-            if self.__width == 0 {
-                return self.write_str(s);
-            }
-            let len = s.chars().count();
-            if len >= self.__width {
-                return self.write_str(s);
-            }
-            let pad = self.__width - len;
-            let (left, right) = if self.__align == 2 {
-                (pad, 0usize)
-            } else if self.__align == 3 {
-                let l = pad / 2;
-                (l, pad - l)
-            } else {
-                (0usize, pad)
-            };
-            let mut i = 0usize;
-            while i < left {
-                self.write_char(self.__fill)?;
-                i += 1;
-            }
-            self.write_str(s)?;
-            let mut j = 0usize;
-            while j < right {
-                self.write_char(self.__fill)?;
-                j += 1;
-            }
-            CoreResult::Ok(())
+            __write_padded(self, s, self.__width, self.__align, self.__fill)
         }
         pub fn __write_indent(&mut self) -> Result {
             let mut n = self.__indent;
@@ -617,6 +596,26 @@ pub mod fmt {
     }
     __impl_exp_signed!(i8, i16, i32, i64, isize);
     __impl_exp_unsigned!(u8, u16, u32, u64, usize);
+    impl LowerExp for f64 {
+        fn fmt(&self, f: &mut Formatter) -> Result {
+            __write_f64_exp(f, *self, -1, false)
+        }
+    }
+    impl UpperExp for f64 {
+        fn fmt(&self, f: &mut Formatter) -> Result {
+            __write_f64_exp(f, *self, -1, true)
+        }
+    }
+    impl LowerExp for f32 {
+        fn fmt(&self, f: &mut Formatter) -> Result {
+            __write_f64_exp(f, (*self) as f64, -1, false)
+        }
+    }
+    impl UpperExp for f32 {
+        fn fmt(&self, f: &mut Formatter) -> Result {
+            __write_f64_exp(f, (*self) as f64, -1, true)
+        }
+    }
     macro_rules! __impl_radix_fmt {
         ($($t:ty),*) => {
             $(
@@ -650,10 +649,109 @@ pub mod fmt {
     const DIGITS_LO: &str = "0123456789abcdef";
     const DIGITS_HI: &str = "0123456789ABCDEF";
 
+    pub fn __write_padded<W: Write>(
+        w: &mut W,
+        s: &str,
+        width: usize,
+        align: u8,
+        fill: char,
+    ) -> Result {
+        if width == 0 {
+            return w.write_str(s);
+        }
+        let len = s.chars().count();
+        if len >= width {
+            return w.write_str(s);
+        }
+        let pad = width - len;
+        let (left, right) = if align == 2 {
+            (pad, 0usize)
+        } else if align == 3 {
+            let l = pad / 2;
+            (l, pad - l)
+        } else {
+            (0usize, pad)
+        };
+        let mut i = 0usize;
+        while i < left {
+            __write_char(w, fill)?;
+            i += 1;
+        }
+        w.write_str(s)?;
+        let mut j = 0usize;
+        while j < right {
+            __write_char(w, fill)?;
+            j += 1;
+        }
+        CoreResult::Ok(())
+    }
+
     pub fn __write_char<W: Write>(w: &mut W, c: char) -> Result {
         let mut buf: [u8; 4] = [0u8; 4];
         let s = c.encode_utf8(&mut buf);
         w.write_str(s)
+    }
+
+    pub fn __write_str_debug<W: Write>(w: &mut W, s: &str) -> Result {
+        w.write_str("\"")?;
+        let mut seg_start: usize = 0;
+        let mut it = crate::str::char_indices(s);
+        while let crate::option::Option::Some((idx, c)) = it.next() {
+            let esc = match c {
+                '\t' => crate::option::Option::Some("\\t"),
+                '\r' => crate::option::Option::Some("\\r"),
+                '\n' => crate::option::Option::Some("\\n"),
+                '\\' => crate::option::Option::Some("\\\\"),
+                '"' => crate::option::Option::Some("\\\""),
+                '\0' => crate::option::Option::Some("\\0"),
+                _ => crate::option::Option::None,
+            };
+            if let crate::option::Option::Some(e) = esc {
+                if idx > seg_start {
+                    w.write_str(&s[seg_start..idx])?;
+                }
+                w.write_str(e)?;
+                seg_start = idx + c.len_utf8();
+            } else {
+                let cp = c as u32;
+                if cp < 0x20 || cp == 0x7F {
+                    if idx > seg_start {
+                        w.write_str(&s[seg_start..idx])?;
+                    }
+                    w.write_str("\\u{")?;
+                    __write_u64_hex(w, cp as u64, false, false, 0, false)?;
+                    w.write_str("}")?;
+                    seg_start = idx + c.len_utf8();
+                }
+            }
+        }
+        if seg_start < s.len() {
+            w.write_str(&s[seg_start..])?;
+        }
+        w.write_str("\"")
+    }
+
+    pub fn __write_char_debug<W: Write>(w: &mut W, c: char) -> Result {
+        w.write_str("'")?;
+        match c {
+            '\t' => w.write_str("\\t")?,
+            '\r' => w.write_str("\\r")?,
+            '\n' => w.write_str("\\n")?,
+            '\\' => w.write_str("\\\\")?,
+            '\'' => w.write_str("\\'")?,
+            '\0' => w.write_str("\\0")?,
+            _ => {
+                let cp = c as u32;
+                if cp < 0x20 || cp == 0x7F {
+                    w.write_str("\\u{")?;
+                    __write_u64_hex(w, cp as u64, false, false, 0, false)?;
+                    w.write_str("}")?;
+                } else {
+                    __write_char(w, c)?;
+                }
+            }
+        }
+        w.write_str("'")
     }
 
     pub fn __write_bool<W: Write>(w: &mut W, b: bool) -> Result {
@@ -706,14 +804,39 @@ pub mod fmt {
         width: usize,
         zero_pad: bool,
     ) -> Result {
-        if val < 0 {
-            w.write_str("-")?;
-            let mag = (0u64).wrapping_sub(val as u64);
-            let rem_w = if width > 1 { width - 1 } else { 0 };
-            __write_u64_dec(w, mag, rem_w, zero_pad)
-        } else {
-            __write_u64_dec(w, val as u64, width, zero_pad)
+        if val >= 0 {
+            return __write_u64_dec(w, val as u64, width, zero_pad);
         }
+        let mut mag = (0u64).wrapping_sub(val as u64);
+        let mut buf: [u8; 24] = [0u8; 24];
+        let mut len: usize = 0;
+        while mag > 0 {
+            buf[len] = (mag % 10) as u8;
+            mag /= 10;
+            len += 1;
+        }
+        let total = len + 1;
+        let mut pad = if width > total { width - total } else { 0 };
+        if !zero_pad {
+            while pad > 0 {
+                w.write_str(" ")?;
+                pad -= 1;
+            }
+        }
+        w.write_str("-")?;
+        if zero_pad {
+            while pad > 0 {
+                w.write_str("0")?;
+                pad -= 1;
+            }
+        }
+        let mut i = len;
+        while i > 0 {
+            i -= 1;
+            let d = buf[i] as usize;
+            w.write_str(&DIGITS_LO[d..d + 1])?;
+        }
+        CoreResult::Ok(())
     }
 
     pub fn __write_u64_oct<W: Write>(
@@ -858,6 +981,228 @@ pub mod fmt {
         CoreResult::Ok(())
     }
 
+    pub fn __write_u128_hex<W: Write>(
+        w: &mut W,
+        mut val: u128,
+        alt: bool,
+        upper: bool,
+        width: usize,
+        zero_pad: bool,
+    ) -> Result {
+        let mut buf: [u8; 32] = [0u8; 32];
+        let mut len: usize = 0;
+        if val == 0 {
+            buf[0] = 0;
+            len = 1;
+        } else {
+            while val > 0 {
+                buf[len] = (val & 0xf) as u8;
+                val >>= 4;
+                len += 1;
+            }
+        }
+        let prefix_len: usize = if alt { 2 } else { 0 };
+        let total = len + prefix_len;
+        let mut pad = if width > total { width - total } else { 0 };
+        if !zero_pad {
+            while pad > 0 {
+                w.write_str(" ")?;
+                pad -= 1;
+            }
+        }
+        if alt {
+            if upper {
+                w.write_str("0X")?;
+            } else {
+                w.write_str("0x")?;
+            }
+        }
+        if zero_pad {
+            while pad > 0 {
+                w.write_str("0")?;
+                pad -= 1;
+            }
+        }
+        let digits = if upper { DIGITS_HI } else { DIGITS_LO };
+        let mut i = len;
+        while i > 0 {
+            i -= 1;
+            let d = buf[i] as usize;
+            w.write_str(&digits[d..d + 1])?;
+        }
+        CoreResult::Ok(())
+    }
+
+    pub fn __write_u128_dec<W: Write>(
+        w: &mut W,
+        mut val: u128,
+        width: usize,
+        zero_pad: bool,
+    ) -> Result {
+        let mut buf: [u8; 40] = [0u8; 40];
+        let mut len: usize = 0;
+        if val == 0 {
+            buf[0] = 0;
+            len = 1;
+        } else {
+            while val > 0 {
+                buf[len] = (val % 10) as u8;
+                val /= 10;
+                len += 1;
+            }
+        }
+        let mut pad = if width > len { width - len } else { 0 };
+        let pad_s = if zero_pad { "0" } else { " " };
+        while pad > 0 {
+            w.write_str(pad_s)?;
+            pad -= 1;
+        }
+        let mut i = len;
+        while i > 0 {
+            i -= 1;
+            let d = buf[i] as usize;
+            w.write_str(&DIGITS_LO[d..d + 1])?;
+        }
+        CoreResult::Ok(())
+    }
+
+    pub fn __write_i128_dec<W: Write>(
+        w: &mut W,
+        val: i128,
+        width: usize,
+        zero_pad: bool,
+    ) -> Result {
+        let neg = val < 0;
+        let mag: u128 = if neg {
+            (0u128).wrapping_sub(val as u128)
+        } else {
+            val as u128
+        };
+        if !neg {
+            return __write_u128_dec(w, mag, width, zero_pad);
+        }
+        let mut buf: [u8; 40] = [0u8; 40];
+        let mut len: usize = 0;
+        let mut tmp = mag;
+        while tmp > 0 {
+            buf[len] = (tmp % 10) as u8;
+            tmp /= 10;
+            len += 1;
+        }
+        let total = len + 1;
+        let mut pad = if width > total { width - total } else { 0 };
+        if !zero_pad {
+            while pad > 0 {
+                w.write_str(" ")?;
+                pad -= 1;
+            }
+        }
+        w.write_str("-")?;
+        if zero_pad {
+            while pad > 0 {
+                w.write_str("0")?;
+                pad -= 1;
+            }
+        }
+        let mut i = len;
+        while i > 0 {
+            i -= 1;
+            let d = buf[i] as usize;
+            w.write_str(&DIGITS_LO[d..d + 1])?;
+        }
+        CoreResult::Ok(())
+    }
+
+    fn __write_rust_exp_bytes<W: Write>(w: &mut W, bytes: &[u8], trim_frac: bool) -> Result {
+        let mut e_pos: usize = bytes.len();
+        let mut i: usize = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'e' || bytes[i] == b'E' {
+                e_pos = i;
+                break;
+            }
+            i += 1;
+        }
+        let mut m_end = e_pos;
+        if trim_frac {
+            let mut has_dot = false;
+            let mut k: usize = 0;
+            while k < m_end {
+                if bytes[k] == b'.' {
+                    has_dot = true;
+                    break;
+                }
+                k += 1;
+            }
+            if has_dot {
+                while m_end > 0 && bytes[m_end - 1] == b'0' {
+                    m_end -= 1;
+                }
+                if m_end > 0 && bytes[m_end - 1] == b'.' {
+                    m_end -= 1;
+                }
+            }
+        }
+        let mant = unsafe { crate::str::from_utf8_unchecked(&bytes[..m_end]) };
+        w.write_str(mant)?;
+        if e_pos >= bytes.len() {
+            return CoreResult::Ok(());
+        }
+        let echar = unsafe { crate::str::from_utf8_unchecked(&bytes[e_pos..e_pos + 1]) };
+        w.write_str(echar)?;
+        let mut pos = e_pos + 1;
+        if pos < bytes.len() && bytes[pos] == b'-' {
+            w.write_str("-")?;
+            pos += 1;
+        } else if pos < bytes.len() && bytes[pos] == b'+' {
+            pos += 1;
+        }
+        while pos + 1 < bytes.len() && bytes[pos] == b'0' {
+            pos += 1;
+        }
+        let exp_str = unsafe { crate::str::from_utf8_unchecked(&bytes[pos..]) };
+        w.write_str(exp_str)
+    }
+
+    pub fn __write_f64_exp<W: Write>(w: &mut W, mut val: f64, prec: i32, upper: bool) -> Result {
+        if val != val {
+            return w.write_str("NaN");
+        }
+        let bits = val.to_bits();
+        if (bits >> 63) != 0 {
+            w.write_str("-")?;
+            val = -val;
+        }
+        if (bits & 0x7fff_ffff_ffff_ffffu64) == 0x7ff0_0000_0000_0000u64 {
+            return w.write_str("inf");
+        }
+        let fmt_c = if upper { b"%.*E\0".as_ptr() } else { b"%.*e\0".as_ptr() };
+        let use_prec = if prec < 0 { 16i32 } else { prec };
+        let trim_frac = prec < 0;
+        let mut stack_buf: [u8; 128] = [0u8; 128];
+        let n = unsafe { snprintf(stack_buf.as_mut_ptr(), 128, fmt_c, use_prec, val) };
+        if n < 0 {
+            return CoreResult::Ok(());
+        }
+        let need = n as usize;
+        if need < 128 {
+            return __write_rust_exp_bytes(w, &stack_buf[..need], trim_frac);
+        }
+        let heap = unsafe { malloc(need + 1) };
+        if (heap as usize) == 0 {
+            return CoreResult::Ok(());
+        }
+        let n2 = unsafe { snprintf(heap, need + 1, fmt_c, use_prec, val) };
+        let res = if n2 > 0 {
+            let sl = unsafe { crate::slice::from_raw_parts(heap as *const u8, n2 as usize) };
+            __write_rust_exp_bytes(w, sl, trim_frac)
+        } else {
+            CoreResult::Ok(())
+        };
+        unsafe { free(heap) };
+        res
+    }
+
     pub fn __write_f64<W: Write>(w: &mut W, mut val: f64, prec: i32) -> Result {
         if val != val {
             return w.write_str("NaN");
@@ -871,7 +1216,34 @@ pub mod fmt {
         if (bits & 0x7fff_ffff_ffff_ffffu64) == 0x7ff0_0000_0000_0000u64 {
             return w.write_str("inf");
         }
-        if prec < 0 && val >= 1.0e18 {
+        if prec >= 0 {
+            let fmt_c = b"%.*f\0".as_ptr();
+            let mut stack_buf: [u8; 128] = [0u8; 128];
+            let n = unsafe { snprintf(stack_buf.as_mut_ptr(), 128, fmt_c, prec, val) };
+            if n < 0 {
+                return CoreResult::Ok(());
+            }
+            let need = n as usize;
+            if need < 128 {
+                let s = unsafe { crate::str::from_utf8_unchecked(&stack_buf[..need]) };
+                return w.write_str(s);
+            }
+            let heap = unsafe { malloc(need + 1) };
+            if (heap as usize) == 0 {
+                return CoreResult::Ok(());
+            }
+            let n2 = unsafe { snprintf(heap, need + 1, fmt_c, prec, val) };
+            let res = if n2 > 0 {
+                let sl = unsafe { crate::slice::from_raw_parts(heap as *const u8, n2 as usize) };
+                let s = unsafe { crate::str::from_utf8_unchecked(sl) };
+                w.write_str(s)
+            } else {
+                CoreResult::Ok(())
+            };
+            unsafe { free(heap) };
+            return res;
+        }
+        if val >= 1.0e18 {
             let mut exp10: usize = 0;
             let mut m = val;
             while m >= 1.0e100 {
@@ -920,25 +1292,6 @@ pub mod fmt {
         }
         if val > 1.0e18 {
             return w.write_str("inf");
-        }
-        if prec >= 0 {
-            let mut scale: f64 = 1.0;
-            let mut k: i32 = 0;
-            while k < prec {
-                scale *= 10.0;
-                k += 1;
-            }
-            let rounded = (val * scale + 0.5).floor();
-            let scaled_int = rounded as u64;
-            let iscale = scale as u64;
-            let int_part = if prec == 0 { scaled_int } else { scaled_int / iscale };
-            __write_u64_dec(w, int_part, 0, false)?;
-            if prec > 0 {
-                w.write_str(".")?;
-                let frac = scaled_int % iscale;
-                __write_u64_dec(w, frac, prec as usize, true)?;
-            }
-            return CoreResult::Ok(());
         }
         let mut scale: f64 = 1.0;
         let mut iscale: u64 = 1;

@@ -1400,6 +1400,222 @@ impl<'a> FnAnalyzer<'a> {
         false
     }
 
+    /// `a, b = value`: each target takes its element of `value`.
+    fn check_destructure(
+        &mut self,
+        targets: &[DestructureTarget],
+        value: ExprId,
+        span: Span,
+        out: &mut Vec<HirStmt>,
+    ) {
+        let ct_rhs = self.try_eval_comptime(value, None);
+        if let Some(ref cv) = ct_rhs
+            && let Some(cid) = self.sema.types.container_id_of(cv.ty)
+        {
+            self.sema.ensure_container_fields(cid);
+        }
+        let ct_elems: Option<Vec<(ComptimeVal, TypeId)>> =
+            ct_rhs.as_ref().and_then(|cv| match &cv.val {
+                ComptimeVal::Struct(vs) => {
+                    let tys: Vec<TypeId> = match self.sema.types.get(cv.ty) {
+                        TypeKind::Struct(s) => s.fields.iter().map(|f| f.ty).collect(),
+                        _ => Vec::new(),
+                    };
+                    Some(
+                        vs.iter()
+                            .enumerate()
+                            .map(|(i, v)| {
+                                (
+                                    v.clone(),
+                                    tys.get(i).copied().unwrap_or(TypeId::COMPTIME_INT),
+                                )
+                            })
+                            .collect(),
+                    )
+                }
+                ComptimeVal::Array(vs) | ComptimeVal::Vector(vs) => {
+                    let ety = match self.sema.types.get(cv.ty) {
+                        TypeKind::Array(a) => a.child,
+                        TypeKind::Vector(v) => v.child,
+                        _ => TypeId::COMPTIME_INT,
+                    };
+                    Some(vs.iter().map(|v| (v.clone(), ety)).collect())
+                }
+                _ => None,
+            });
+        // Pure comptime-only destructuring (e.g. `const a, const b = comptime_tuple_fn()`).
+        if let Some(ref cv) = ct_rhs
+            && self.sema.comptime_only(cv.ty)
+            && targets
+                .iter()
+                .all(|t| matches!(t, DestructureTarget::VarDecl { .. }))
+            && let Some(ref elems) = ct_elems
+        {
+            for (i, t) in targets.iter().enumerate() {
+                if let DestructureTarget::VarDecl {
+                    name,
+                    ty,
+                    span: tspan,
+                    ..
+                } = t
+                {
+                    if name == "_" {
+                        continue;
+                    }
+                    let env = self.current_comptime_env();
+                    let explicit_ty =
+                        ty.and_then(|e| self.sema.eval_type_expr(self.file, self.cid, &env, e));
+                    let raw = elems
+                        .get(i)
+                        .map(|(v, et)| TypedComptime::new(*et, v.clone()))
+                        .unwrap_or_else(|| TypedComptime::new(TypeId::VOID, ComptimeVal::Void));
+                    let bound = if let Some(et_dst) = explicit_ty {
+                        self.sema.coerce_comptime(self.file, *tspan, raw, et_dst)
+                    } else {
+                        raw
+                    };
+                    self.bind_local(name.clone(), LocalEntry::Comptime(bound));
+                }
+            }
+            return;
+        }
+        // The elements take their targets' types as result types: a
+        // literal's each, another value's as a tuple when all are typed.
+        let lit = self.sema.files[self.file.0 as usize]
+            .ast
+            .expr(value)
+            .kind
+            .clone();
+        let env = self.current_comptime_env();
+        let tys: Vec<Option<TypeId>> = (targets.iter())
+            .map(|t| match t {
+                DestructureTarget::VarDecl { ty: Some(e), .. } => {
+                    self.sema.eval_type_expr(self.file, self.cid, &env, *e)
+                }
+                _ => None,
+            })
+            .collect();
+        let rhs = match lit {
+            ExprKind::Init { ty: None, fields }
+                if fields.len() == targets.len()
+                    && fields.iter().all(|f| matches!(f, InitField::Positional(_))) =>
+            {
+                self.check_anon_init(&fields, &tys, span)
+            }
+            _ => {
+                let all: Option<Vec<TypeId>> = tys.iter().copied().collect();
+                match all.map(|tys| self.sema.tuple_of(&tys)) {
+                    Some(tuple) => self.check_expr(value, Some(tuple)),
+                    None => self.check_destructured(value, &tys),
+                }
+            }
+        };
+        let rhs_ty = rhs.ty;
+        let known: Vec<_> = (0..targets.len())
+            .map(|i| self.known_tuple_elem(&rhs, i))
+            .collect();
+        let tmp = self.alloc_local(String::from("__destr"), rhs_ty, false, None, span);
+        out.push(HirStmt::InitLocal {
+            local: tmp,
+            value: Some(rhs),
+            span,
+        });
+        let tmp_expr = HirExpr {
+            kind: HirExprKind::Local(tmp),
+            ty: rhs_ty,
+            span,
+        };
+        for (i, t) in targets.iter().enumerate() {
+            let elem_expr = self.extract_destructure_elem(tmp_expr.clone(), rhs_ty, i, span);
+            match t {
+                DestructureTarget::VarDecl {
+                    is_const,
+                    name,
+                    ty,
+                    align,
+                    span: tspan,
+                } => {
+                    let env = self.current_comptime_env();
+                    let explicit_ty =
+                        ty.and_then(|e| self.sema.eval_type_expr(self.file, self.cid, &env, e));
+                    let align = align
+                        .and_then(|e| self.sema.eval_comptime_usize(self.file, self.cid, &env, e));
+                    let field_ct = match self.sema.types.get(rhs_ty) {
+                        TypeKind::Struct(s) => s.fields.get(i).and_then(|f| f.comptime_val_idx),
+                        _ => None,
+                    }
+                    .map(|ci| self.sema.comptime_defaults[ci].clone());
+                    let is_ct_field = field_ct.is_some();
+                    let ct_elem = if *is_const && is_ct_field {
+                        field_ct.map(|raw| match explicit_ty {
+                            Some(et_dst) => {
+                                self.sema.coerce_comptime(self.file, *tspan, raw, et_dst)
+                            }
+                            None => raw,
+                        })
+                    } else if *is_const {
+                        let elem = ct_elems.as_ref().and_then(|es| es.get(i));
+                        let elem = elem.map(|(v, et)| TypedComptime::new(*et, v.clone()));
+                        elem.or_else(|| known[i].clone()).map(|raw| {
+                            if let Some(et_dst) = explicit_ty {
+                                self.sema.coerce_comptime(self.file, *tspan, raw, et_dst)
+                            } else {
+                                raw
+                            }
+                        })
+                    } else {
+                        None
+                    };
+                    if let Some(ref cv) = ct_elem
+                        && (is_ct_field || explicit_ty.is_none() && self.sema.comptime_only(cv.ty))
+                    {
+                        self.bind_local(name.clone(), LocalEntry::Comptime(cv.clone()));
+                        continue;
+                    }
+                    let dst_ty = explicit_ty.unwrap_or_else(|| self.runtime_type_of(&elem_expr));
+                    let val = self.coerce_hir(elem_expr, dst_ty);
+                    if name == "_" {
+                        out.push(HirStmt::Expr(val));
+                    } else {
+                        let lid = self.alloc_local(name.clone(), dst_ty, false, align, *tspan);
+                        self.locals[lid.0 as usize].is_var = !*is_const;
+                        let ct_coerced = ct_elem
+                            .map(|c| self.sema.coerce_comptime(self.file, *tspan, c, dst_ty));
+                        self.bind_local(
+                            name.clone(),
+                            LocalEntry::Runtime {
+                                id: lid,
+                                ty: dst_ty,
+                                comptime_val: ct_coerced,
+                            },
+                        );
+                        out.push(HirStmt::InitLocal {
+                            local: lid,
+                            value: Some(val),
+                            span: *tspan,
+                        });
+                    }
+                }
+                DestructureTarget::Expr(le) => {
+                    if matches!(
+                        &self.sema.files[self.file.0 as usize].ast.expr(*le).kind,
+                        ExprKind::Ident(n) if n == "_"
+                    ) {
+                        continue;
+                    }
+                    let lhs_hir = self.check_expr(*le, None);
+                    self.check_assignable(*le, &lhs_hir, span);
+                    let val = self.coerce_hir(elem_expr, lhs_hir.ty);
+                    out.push(HirStmt::Assign {
+                        lhs: lhs_hir,
+                        rhs: val,
+                        span,
+                    });
+                }
+            }
+        }
+    }
+
     fn check_stmt(&mut self, stmt: &Stmt, out: &mut Vec<HirStmt>) {
         let span = stmt.span;
         match &stmt.kind {
@@ -1569,224 +1785,7 @@ impl<'a> FnAnalyzer<'a> {
                 is_comptime: true,
             } => self.check_comptime_destructure(targets, *value, span),
             StmtKind::Destructure { targets, value, .. } => {
-                let ct_rhs = self.try_eval_comptime(*value, None);
-                if let Some(ref cv) = ct_rhs
-                    && let Some(cid) = self.sema.types.container_id_of(cv.ty)
-                {
-                    self.sema.ensure_container_fields(cid);
-                }
-                let ct_elems: Option<Vec<(ComptimeVal, TypeId)>> =
-                    ct_rhs.as_ref().and_then(|cv| match &cv.val {
-                        ComptimeVal::Struct(vs) => {
-                            let tys: Vec<TypeId> = match self.sema.types.get(cv.ty) {
-                                TypeKind::Struct(s) => s.fields.iter().map(|f| f.ty).collect(),
-                                _ => Vec::new(),
-                            };
-                            Some(
-                                vs.iter()
-                                    .enumerate()
-                                    .map(|(i, v)| {
-                                        (
-                                            v.clone(),
-                                            tys.get(i).copied().unwrap_or(TypeId::COMPTIME_INT),
-                                        )
-                                    })
-                                    .collect(),
-                            )
-                        }
-                        ComptimeVal::Array(vs) | ComptimeVal::Vector(vs) => {
-                            let ety = match self.sema.types.get(cv.ty) {
-                                TypeKind::Array(a) => a.child,
-                                TypeKind::Vector(v) => v.child,
-                                _ => TypeId::COMPTIME_INT,
-                            };
-                            Some(vs.iter().map(|v| (v.clone(), ety)).collect())
-                        }
-                        _ => None,
-                    });
-                // Pure comptime-only destructuring (e.g. `const a, const b = comptime_tuple_fn()`).
-                if let Some(ref cv) = ct_rhs
-                    && self.sema.comptime_only(cv.ty)
-                    && targets
-                        .iter()
-                        .all(|t| matches!(t, DestructureTarget::VarDecl { .. }))
-                    && let Some(ref elems) = ct_elems
-                {
-                    for (i, t) in targets.iter().enumerate() {
-                        if let DestructureTarget::VarDecl {
-                            name,
-                            ty,
-                            span: tspan,
-                            ..
-                        } = t
-                        {
-                            if name == "_" {
-                                continue;
-                            }
-                            let env = self.current_comptime_env();
-                            let explicit_ty = ty.and_then(|e| {
-                                self.sema.eval_type_expr(self.file, self.cid, &env, e)
-                            });
-                            let raw = elems
-                                .get(i)
-                                .map(|(v, et)| TypedComptime::new(*et, v.clone()))
-                                .unwrap_or_else(|| {
-                                    TypedComptime::new(TypeId::VOID, ComptimeVal::Void)
-                                });
-                            let bound = if let Some(et_dst) = explicit_ty {
-                                self.sema.coerce_comptime(self.file, *tspan, raw, et_dst)
-                            } else {
-                                raw
-                            };
-                            self.bind_local(name.clone(), LocalEntry::Comptime(bound));
-                        }
-                    }
-                    return;
-                }
-                // The elements take their targets' types as result types: a
-                // literal's each, another value's as a tuple when all are typed.
-                let lit = self.sema.files[self.file.0 as usize]
-                    .ast
-                    .expr(*value)
-                    .kind
-                    .clone();
-                let env = self.current_comptime_env();
-                let tys: Vec<Option<TypeId>> = (targets.iter())
-                    .map(|t| match t {
-                        DestructureTarget::VarDecl { ty: Some(e), .. } => {
-                            self.sema.eval_type_expr(self.file, self.cid, &env, *e)
-                        }
-                        _ => None,
-                    })
-                    .collect();
-                let rhs = match lit {
-                    ExprKind::Init { ty: None, fields }
-                        if fields.len() == targets.len()
-                            && fields.iter().all(|f| matches!(f, InitField::Positional(_))) =>
-                    {
-                        self.check_anon_init(&fields, &tys, span)
-                    }
-                    _ => {
-                        let all: Option<Vec<TypeId>> = tys.iter().copied().collect();
-                        match all.map(|tys| self.sema.tuple_of(&tys)) {
-                            Some(tuple) => self.check_expr(*value, Some(tuple)),
-                            None => self.check_destructured(*value, &tys),
-                        }
-                    }
-                };
-                let rhs_ty = rhs.ty;
-                let known: Vec<_> = (0..targets.len())
-                    .map(|i| self.known_tuple_elem(&rhs, i))
-                    .collect();
-                let tmp = self.alloc_local(String::from("__destr"), rhs_ty, false, None, span);
-                out.push(HirStmt::InitLocal {
-                    local: tmp,
-                    value: Some(rhs),
-                    span,
-                });
-                let tmp_expr = HirExpr {
-                    kind: HirExprKind::Local(tmp),
-                    ty: rhs_ty,
-                    span,
-                };
-                for (i, t) in targets.iter().enumerate() {
-                    let elem_expr =
-                        self.extract_destructure_elem(tmp_expr.clone(), rhs_ty, i, span);
-                    match t {
-                        DestructureTarget::VarDecl {
-                            is_const,
-                            name,
-                            ty,
-                            align,
-                            span: tspan,
-                        } => {
-                            let env = self.current_comptime_env();
-                            let explicit_ty = ty.and_then(|e| {
-                                self.sema.eval_type_expr(self.file, self.cid, &env, e)
-                            });
-                            let align = align.and_then(|e| {
-                                self.sema.eval_comptime_usize(self.file, self.cid, &env, e)
-                            });
-                            let field_ct = match self.sema.types.get(rhs_ty) {
-                                TypeKind::Struct(s) => {
-                                    s.fields.get(i).and_then(|f| f.comptime_val_idx)
-                                }
-                                _ => None,
-                            }
-                            .map(|ci| self.sema.comptime_defaults[ci].clone());
-                            let is_ct_field = field_ct.is_some();
-                            let ct_elem = if *is_const && is_ct_field {
-                                field_ct.map(|raw| match explicit_ty {
-                                    Some(et_dst) => {
-                                        self.sema.coerce_comptime(self.file, *tspan, raw, et_dst)
-                                    }
-                                    None => raw,
-                                })
-                            } else if *is_const {
-                                let elem = ct_elems.as_ref().and_then(|es| es.get(i));
-                                let elem = elem.map(|(v, et)| TypedComptime::new(*et, v.clone()));
-                                elem.or_else(|| known[i].clone()).map(|raw| {
-                                    if let Some(et_dst) = explicit_ty {
-                                        self.sema.coerce_comptime(self.file, *tspan, raw, et_dst)
-                                    } else {
-                                        raw
-                                    }
-                                })
-                            } else {
-                                None
-                            };
-                            if let Some(ref cv) = ct_elem
-                                && (is_ct_field
-                                    || explicit_ty.is_none() && self.sema.comptime_only(cv.ty))
-                            {
-                                self.bind_local(name.clone(), LocalEntry::Comptime(cv.clone()));
-                                continue;
-                            }
-                            let dst_ty =
-                                explicit_ty.unwrap_or_else(|| self.runtime_type_of(&elem_expr));
-                            let val = self.coerce_hir(elem_expr, dst_ty);
-                            if name == "_" {
-                                out.push(HirStmt::Expr(val));
-                            } else {
-                                let lid =
-                                    self.alloc_local(name.clone(), dst_ty, false, align, *tspan);
-                                self.locals[lid.0 as usize].is_var = !*is_const;
-                                let ct_coerced = ct_elem.map(|c| {
-                                    self.sema.coerce_comptime(self.file, *tspan, c, dst_ty)
-                                });
-                                self.bind_local(
-                                    name.clone(),
-                                    LocalEntry::Runtime {
-                                        id: lid,
-                                        ty: dst_ty,
-                                        comptime_val: ct_coerced,
-                                    },
-                                );
-                                out.push(HirStmt::InitLocal {
-                                    local: lid,
-                                    value: Some(val),
-                                    span: *tspan,
-                                });
-                            }
-                        }
-                        DestructureTarget::Expr(le) => {
-                            if matches!(
-                                &self.sema.files[self.file.0 as usize].ast.expr(*le).kind,
-                                ExprKind::Ident(n) if n == "_"
-                            ) {
-                                continue;
-                            }
-                            let lhs_hir = self.check_expr(*le, None);
-                            self.check_assignable(*le, &lhs_hir, span);
-                            let val = self.coerce_hir(elem_expr, lhs_hir.ty);
-                            out.push(HirStmt::Assign {
-                                lhs: lhs_hir,
-                                rhs: val,
-                                span,
-                            });
-                        }
-                    }
-                }
+                self.check_destructure(targets, *value, span, out);
             }
             StmtKind::Assign { lhs, op, rhs } => {
                 // Discard `_ = rhs;`
@@ -10038,6 +10037,73 @@ impl<'a> FnAnalyzer<'a> {
         self.void_expr(span)
     }
 
+    /// `@ptrCast`, `@alignCast`, `@constCast` and `@volatileCast`.
+    fn check_ptr_cast(
+        &mut self,
+        name: &str,
+        args: &[ExprId],
+        target_ty: Option<TypeId>,
+        span: Span,
+    ) -> HirExpr {
+        // As AstGen's `ptrCast`, a chain of only `@constCast` and
+        // `@volatileCast` takes no result type: its value has the
+        // operand's type without those qualifiers.
+        let no_dest = matches!(name, "constCast" | "volatileCast")
+            && !self.sema.ptr_cast_chain_has_dest(self.file, args[0]);
+        let dst_raw = match no_dest {
+            true => None,
+            false => self.cast_dest(target_ty, true, false),
+        };
+        let inner_target = if matches!(name, "alignCast" | "constCast" | "volatileCast") {
+            dst_raw
+        } else {
+            None
+        };
+        let v = self.check_expr(args[0], inner_target);
+        // With no result type, `@constCast` and `@volatileCast` drop their qualifier.
+        let own = match name {
+            "constCast" => self.sema.types.without_qualifier(v.ty, true),
+            "volatileCast" => self.sema.types.without_qualifier(v.ty, false),
+            _ => v.ty,
+        };
+        let dst = if !matches!(self.sema.types.get(v.ty), TypeKind::Optional(_)) {
+            self.unwrap_rls_target(dst_raw).unwrap_or(own)
+        } else {
+            dst_raw.unwrap_or(own)
+        };
+        let slice_len = (name == "ptrCast")
+            .then(|| self.ptr_cast_slice_len(v.ty, dst, span))
+            .flatten();
+        let (ptr_ty, len) = match slice_len {
+            Some((many, len)) => (many, Some(len)),
+            None => (dst, None),
+        };
+        let ptr = HirExpr {
+            kind: HirExprKind::Cast {
+                kind: HirCastKind::PtrCast,
+                operand: Box::new(v),
+            },
+            ty: ptr_ty,
+            span,
+        };
+        let Some(len) = len else {
+            return ptr;
+        };
+        let len = HirExpr {
+            kind: HirExprKind::Int(i128::from(len)),
+            ty: TypeId::USIZE,
+            span,
+        };
+        HirExpr {
+            kind: HirExprKind::SliceInit {
+                ptr: Box::new(ptr),
+                len: Box::new(len),
+            },
+            ty: dst,
+            span,
+        }
+    }
+
     fn check_builtin(
         &mut self,
         name: &str,
@@ -10392,63 +10458,7 @@ impl<'a> FnAnalyzer<'a> {
             }
             "errorCast" => self.check_error_cast(args[0], target_ty, span),
             "ptrCast" | "alignCast" | "constCast" | "volatileCast" => {
-                // As AstGen's `ptrCast`, a chain of only `@constCast` and
-                // `@volatileCast` takes no result type: its value has the
-                // operand's type without those qualifiers.
-                let no_dest = matches!(name, "constCast" | "volatileCast")
-                    && !self.sema.ptr_cast_chain_has_dest(self.file, args[0]);
-                let dst_raw = match no_dest {
-                    true => None,
-                    false => self.cast_dest(target_ty, true, false),
-                };
-                let inner_target = if matches!(name, "alignCast" | "constCast" | "volatileCast") {
-                    dst_raw
-                } else {
-                    None
-                };
-                let v = self.check_expr(args[0], inner_target);
-                // With no result type, `@constCast` and `@volatileCast` drop their qualifier.
-                let own = match name {
-                    "constCast" => self.sema.types.without_qualifier(v.ty, true),
-                    "volatileCast" => self.sema.types.without_qualifier(v.ty, false),
-                    _ => v.ty,
-                };
-                let dst = if !matches!(self.sema.types.get(v.ty), TypeKind::Optional(_)) {
-                    self.unwrap_rls_target(dst_raw).unwrap_or(own)
-                } else {
-                    dst_raw.unwrap_or(own)
-                };
-                let slice_len = (name == "ptrCast")
-                    .then(|| self.ptr_cast_slice_len(v.ty, dst, span))
-                    .flatten();
-                let (ptr_ty, len) = match slice_len {
-                    Some((many, len)) => (many, Some(len)),
-                    None => (dst, None),
-                };
-                let ptr = HirExpr {
-                    kind: HirExprKind::Cast {
-                        kind: HirCastKind::PtrCast,
-                        operand: Box::new(v),
-                    },
-                    ty: ptr_ty,
-                    span,
-                };
-                let Some(len) = len else {
-                    return ptr;
-                };
-                let len = HirExpr {
-                    kind: HirExprKind::Int(i128::from(len)),
-                    ty: TypeId::USIZE,
-                    span,
-                };
-                HirExpr {
-                    kind: HirExprKind::SliceInit {
-                        ptr: Box::new(ptr),
-                        len: Box::new(len),
-                    },
-                    ty: dst,
-                    span,
-                }
+                self.check_ptr_cast(name, args, target_ty, span)
             }
             "intFromPtr" => {
                 let v = self.check_expr(args[0], None);
@@ -10615,6 +10625,71 @@ impl<'a> FnAnalyzer<'a> {
 
     /// The vector, overflow-arithmetic and atomic builtins, and those that map
     /// to a [`HirBuiltinOp`].
+    /// `@atomicRmw(T, ptr, op, operand, order)`.
+    fn check_atomic_rmw(&mut self, args: &[ExprId], span: Span, env: &EvalEnv) -> HirExpr {
+        let ty = self
+            .sema
+            .eval_type_expr(self.file, self.cid, env, args[0])
+            .unwrap_or(TypeId::U64);
+        let ptr = self.check_expr(args[1], None);
+        let op_cv = self
+            .sema
+            .eval_comptime_expr(self.file, self.cid, env, args[2], None);
+        let name = op_cv.as_ref().and_then(|c| self.sema.enum_tag_name(c));
+        let op = match name.as_deref() {
+            Some("Xchg") => Ok(HirAtomicRmwOp::Xchg),
+            Some("Add") => Ok(HirAtomicRmwOp::Add),
+            Some("Sub") => Ok(HirAtomicRmwOp::Sub),
+            Some("And") => Ok(HirAtomicRmwOp::And),
+            Some("Nand") => Ok(HirAtomicRmwOp::Nand),
+            Some("Or") => Ok(HirAtomicRmwOp::Or),
+            Some("Xor") => Ok(HirAtomicRmwOp::Xor),
+            Some("Max") => Ok(HirAtomicRmwOp::Max),
+            Some("Min") => Ok(HirAtomicRmwOp::Min),
+            Some(n) => Err(format!("enum `lang.AtomicRmwOp` has no member named `{n}`")),
+            None => Err(String::from("unable to resolve comptime value")),
+        };
+        let op_span = self.sema.files[self.file.0 as usize].ast.expr(args[2]).span;
+        let op = match op {
+            Ok(op) => op,
+            Err(msg) => {
+                self.sema.err(self.file, op_span, msg);
+                return self.void_expr(span);
+            }
+        };
+        let only = match self.sema.types.get(ty) {
+            TypeKind::Enum(_) if op != HirAtomicRmwOp::Xchg => Some("enum only allowed with .Xchg"),
+            TypeKind::Bool if op != HirAtomicRmwOp::Xchg => Some("bool only allowed with .Xchg"),
+            TypeKind::Float { .. }
+                if matches!(
+                    op,
+                    HirAtomicRmwOp::And
+                        | HirAtomicRmwOp::Nand
+                        | HirAtomicRmwOp::Or
+                        | HirAtomicRmwOp::Xor
+                ) =>
+            {
+                Some("float only allowed with .Xchg, .Add, .Sub, .Max, and .Min")
+            }
+            _ => None,
+        };
+        if let Some(rule) = only {
+            self.sema
+                .err(self.file, op_span, format!("@atomicRmw with {rule}"));
+        }
+        let val = self.check_expr(args[3], Some(ty));
+        let val = self.coerce_hir(val, ty);
+        HirExpr {
+            kind: HirExprKind::AtomicRmw {
+                op,
+                ptr: Box::new(ptr),
+                val: Box::new(val),
+            },
+            ty,
+            span,
+        }
+    }
+
     fn check_operation_builtin(
         &mut self,
         name: &str,
@@ -10822,73 +10897,7 @@ impl<'a> FnAnalyzer<'a> {
                     span,
                 };
             }
-            "atomicRmw" => {
-                let ty = self
-                    .sema
-                    .eval_type_expr(self.file, self.cid, env, args[0])
-                    .unwrap_or(TypeId::U64);
-                let ptr = self.check_expr(args[1], None);
-                let op_cv = self
-                    .sema
-                    .eval_comptime_expr(self.file, self.cid, env, args[2], None);
-                let name = op_cv.as_ref().and_then(|c| self.sema.enum_tag_name(c));
-                let op = match name.as_deref() {
-                    Some("Xchg") => Ok(HirAtomicRmwOp::Xchg),
-                    Some("Add") => Ok(HirAtomicRmwOp::Add),
-                    Some("Sub") => Ok(HirAtomicRmwOp::Sub),
-                    Some("And") => Ok(HirAtomicRmwOp::And),
-                    Some("Nand") => Ok(HirAtomicRmwOp::Nand),
-                    Some("Or") => Ok(HirAtomicRmwOp::Or),
-                    Some("Xor") => Ok(HirAtomicRmwOp::Xor),
-                    Some("Max") => Ok(HirAtomicRmwOp::Max),
-                    Some("Min") => Ok(HirAtomicRmwOp::Min),
-                    Some(n) => Err(format!("enum `lang.AtomicRmwOp` has no member named `{n}`")),
-                    None => Err(String::from("unable to resolve comptime value")),
-                };
-                let op_span = self.sema.files[self.file.0 as usize].ast.expr(args[2]).span;
-                let op = match op {
-                    Ok(op) => op,
-                    Err(msg) => {
-                        self.sema.err(self.file, op_span, msg);
-                        return self.void_expr(span);
-                    }
-                };
-                let only = match self.sema.types.get(ty) {
-                    TypeKind::Enum(_) if op != HirAtomicRmwOp::Xchg => {
-                        Some("enum only allowed with .Xchg")
-                    }
-                    TypeKind::Bool if op != HirAtomicRmwOp::Xchg => {
-                        Some("bool only allowed with .Xchg")
-                    }
-                    TypeKind::Float { .. }
-                        if matches!(
-                            op,
-                            HirAtomicRmwOp::And
-                                | HirAtomicRmwOp::Nand
-                                | HirAtomicRmwOp::Or
-                                | HirAtomicRmwOp::Xor
-                        ) =>
-                    {
-                        Some("float only allowed with .Xchg, .Add, .Sub, .Max, and .Min")
-                    }
-                    _ => None,
-                };
-                if let Some(rule) = only {
-                    self.sema
-                        .err(self.file, op_span, format!("@atomicRmw with {rule}"));
-                }
-                let val = self.check_expr(args[3], Some(ty));
-                let val = self.coerce_hir(val, ty);
-                return HirExpr {
-                    kind: HirExprKind::AtomicRmw {
-                        op,
-                        ptr: Box::new(ptr),
-                        val: Box::new(val),
-                    },
-                    ty,
-                    span,
-                };
-            }
+            "atomicRmw" => return self.check_atomic_rmw(args, span, env),
             "cmpxchgStrong" | "cmpxchgWeak" => {
                 let ty = self
                     .sema

@@ -12932,3 +12932,79 @@ pub fn main() u8 {
         15,
     );
 }
+
+#[test]
+fn a_block_yielding_null_or_a_literal_keeps_its_statements() {
+    run_zig_both(
+        r#"
+const E = enum { a, b };
+var s: u8 = 0;
+noinline fn n() ?u8 {
+    return 3;
+}
+noinline fn nn() ??u8 {
+    return @as(?u8, null);
+}
+noinline fn t() bool {
+    return false;
+}
+noinline fn fail() !?u8 {
+    if (!t()) return error.Boom;
+    return 1;
+}
+noinline fn k() u8 {
+    return 2;
+}
+noinline fn e() E {
+    return .a;
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    s = 0;
+    const a = if (t()) n() else blk: {
+        s += 1;
+        break :blk null;
+    };
+    if (a == null and s == 1) r |= 1;
+    s = 0;
+    const b = nn() orelse blk: {
+        s += 1;
+        break :blk null;
+    };
+    if (b == null and s == 0) r |= 2;
+    s = 0;
+    const c = switch (k()) {
+        1 => n(),
+        else => blk: {
+            s += 1;
+            break :blk null;
+        },
+    };
+    if (c == null and s == 1) r |= 4;
+    s = 0;
+    const d = if (t()) e() else blk: {
+        s += 1;
+        break :blk .b;
+    };
+    if (d == .b and s == 1) r |= 8;
+    s = 0;
+    const f = if (t()) k() else blk: {
+        s += 1;
+        break :blk undefined;
+    };
+    _ = f;
+    if (s == 1) r |= 16;
+    s = 0;
+    var err: anyerror = error.Other;
+    const g = fail() catch |x| blk: {
+        err = x;
+        s += 1;
+        break :blk null;
+    };
+    if (g == null and s == 1 and err == error.Boom) r |= 32;
+    return r;
+}
+"#,
+        63,
+    );
+}

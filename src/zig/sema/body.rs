@@ -11462,19 +11462,31 @@ impl<'a> FnAnalyzer<'a> {
         self.coerce_hir(value, dst)
     }
 
-    /// Coerces the result of `expr` to `dst_ty` when `expr` is an unlabeled
-    /// block yielding a comptime number; whether it was one.
+    /// Coerces what `expr` yields to `dst_ty`, its result and the operands
+    /// of the `break`s to it, when `expr` is a block yielding a comptime
+    /// number, `null`, `undefined` or an enum literal; whether it was one.
+    /// The block's statements stay.
     fn coerce_block_result(&mut self, expr: &mut HirExpr, dst_ty: TypeId) -> bool {
         let HirExprKind::Block(b) = &mut expr.kind else {
             return false;
         };
-        if !matches!(expr.ty, TypeId::COMPTIME_INT | TypeId::COMPTIME_FLOAT) || b.label.is_some() {
+        let literal_ty = matches!(
+            expr.ty,
+            TypeId::COMPTIME_INT
+                | TypeId::COMPTIME_FLOAT
+                | TypeId::NULL
+                | TypeId::UNDEFINED
+                | TypeId::ENUM_LITERAL
+        );
+        if !literal_ty || (b.result.is_none() && b.label.is_none()) {
             return false;
         }
-        let Some(r) = b.result.take() else {
-            return false;
-        };
-        b.result = Some(Box::new(self.coerce_hir(*r, dst_ty)));
+        if let Some(r) = b.result.take() {
+            b.result = Some(Box::new(self.coerce_hir(*r, dst_ty)));
+        }
+        if let Some(lid) = b.label {
+            self.coerce_breaks_in_stmts(&mut b.stmts, lid, dst_ty);
+        }
         (b.ty, expr.ty) = (dst_ty, dst_ty);
         true
     }
@@ -11561,6 +11573,9 @@ impl<'a> FnAnalyzer<'a> {
             }
             expr = c;
         }
+        if self.coerce_block_result(&mut expr, dst_ty) {
+            return expr;
+        }
         if expr.ty == TypeId::UNDEFINED {
             return HirExpr {
                 kind: HirExprKind::Undef,
@@ -11574,9 +11589,6 @@ impl<'a> FnAnalyzer<'a> {
                 ty: dst_ty,
                 span,
             };
-        }
-        if self.coerce_block_result(&mut expr, dst_ty) {
-            return expr;
         }
 
         // `null` -> `?T`

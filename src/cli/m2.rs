@@ -1,5 +1,5 @@
 use std::collections::BTreeSet;
-use std::io::{IsTerminal, Read};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use badc::m2::{
@@ -13,7 +13,9 @@ use badc::{
 };
 
 use super::args::Cli;
-use super::diag::{colorize_diagnostic, eprint_diagnostic, eprint_error, rendered};
+use super::diag::{
+    color_diagnostics, colorize_diagnostic, eprint_diagnostic, eprint_error, rendered,
+};
 use super::inputs::{Inputs, LinkInput, StdinSource};
 use super::options::Mode;
 use super::output::write_output;
@@ -159,7 +161,7 @@ struct LoadedUnit {
 /// Each error against the loaded unit its span names; the bundled
 /// library's and unknown units' against `fallback`.
 fn print_m2_unit_errors(errors: &[ParseError], units: &[&LoadedUnit], fallback: &str) {
-    let tty = std::io::stderr().is_terminal();
+    let tty = color_diagnostics();
     let empty = LineMap::new("");
     for err in errors {
         let diag = match units.iter().find(|u| u.unit.span.unit == err.span.unit) {
@@ -179,7 +181,7 @@ fn next_unit_number() -> u32 {
 }
 
 fn print_m2_errors(errors: &[ParseError], file: &str, source: &str, line_map: &LineMap) {
-    let tty = std::io::stderr().is_terminal();
+    let tty = color_diagnostics();
     for err in errors {
         let diag = err.to_diagnostic(file, source, line_map);
         eprintln!("{}", rendered(&diag, tty));
@@ -698,7 +700,7 @@ fn run_macro(cli: &Cli) -> &'static str {
 
 /// Each C source of an in-process run, compiled to a program of its own.
 fn compile_c_for_run(cli: &Cli, stdin: &StdinSource, paths: &[String]) -> Vec<badc::Program> {
-    let stderr_is_tty = std::io::stderr().is_terminal();
+    let stderr_is_tty = color_diagnostics();
     let mut progs = Vec::with_capacity(paths.len());
     for c_path in paths {
         let contents = if c_path == "-" {
@@ -819,7 +821,7 @@ fn run_jit(
     if cli.front.optimize {
         jit_opts = jit_opts.with_optimize();
     }
-    let tty = std::io::stderr().is_terminal();
+    let tty = color_diagnostics();
     let mut report = |d: &badc::diag::Diagnostic| {
         eprintln!("{}", rendered(d, tty));
     };

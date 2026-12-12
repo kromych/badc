@@ -1,10 +1,8 @@
-use std::io::IsTerminal;
-
 use badc::Compiler;
 
 use super::args::Cli;
 use super::deps::{DepKind, DepOptions, emit_deps};
-use super::diag::{TuLog, eprint_diagnostic, rendered, report_diagnostics};
+use super::diag::{TuLog, color_diagnostics, eprint_diagnostic, rendered, report_diagnostics};
 use super::inputs::{Inputs, StdinSource};
 
 /// `-M` / `-MM` preprocess only: emit the rule and produce no object.
@@ -15,7 +13,7 @@ pub(crate) fn dump_dependencies(
     deps: &DepOptions,
 ) {
     let sources = &inputs.sources;
-    let stderr_is_tty = std::io::stderr().is_terminal();
+    let stderr_is_tty = color_diagnostics();
     let mut failed = false;
     for src in sources {
         let contents = if src == "-" {
@@ -131,7 +129,7 @@ pub(crate) fn preprocess(cli: &Cli, inputs: &Inputs, stdin: &StdinSource) {
     // naming the file from `-MF` / `-Wp,-M[M]D,<path>` / `-o` as for a
     // compile.
     let dump_deps = cli.deps.as_ref().filter(|d| d.kind == DepKind::WithOutput);
-    let stderr_is_tty = std::io::stderr().is_terminal();
+    let stderr_is_tty = color_diagnostics();
     let mut failed = false;
     for src_path in sources {
         let (label, contents) = if src_path == "-" {

@@ -1,10 +1,8 @@
-use std::io::IsTerminal;
-
 use badc::{Compiler, OutputKind};
 
 use super::args::Cli;
 use super::compile::{CompileCfg, Recompile, compile_native_tu, compile_units, worker_count};
-use super::diag::{eprint_diagnostic, eprint_error, rendered};
+use super::diag::{color_diagnostics, eprint_diagnostic, eprint_error, rendered};
 
 use super::inputs::{
     Inputs, LinkInput, StdinSource, fat_slice_for_target, find_library, foreign_object_reason,
@@ -1657,7 +1655,7 @@ fn emit_link_warnings(cli: &Cli, warnings: impl IntoIterator<Item = (badc::diag:
     for (code, message) in warnings {
         sink.emit(code, None, message);
     }
-    let tty = std::io::stderr().is_terminal();
+    let tty = color_diagnostics();
     for d in sink.diagnostics() {
         eprintln!("{}", rendered(d, tty));
     }

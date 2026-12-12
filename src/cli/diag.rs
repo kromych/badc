@@ -104,8 +104,7 @@ pub(crate) fn error_lines(prefix: &str, e: &badc::C5Error, tty: bool) -> Vec<Str
 
 /// Print a failed phase's error to stderr, as [`error_lines`] renders it.
 pub(crate) fn eprint_error(prefix: &str, e: &badc::C5Error) {
-    let tty = std::io::stderr().is_terminal();
-    for line in error_lines(prefix, e, tty) {
+    for line in error_lines(prefix, e, color_diagnostics()) {
         eprintln!("{line}");
     }
 }

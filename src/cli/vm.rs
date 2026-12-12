@@ -1,9 +1,9 @@
-use std::io::IsTerminal;
-
 use badc::{Compiler, NativeOptions, OnDemandSources, Vm};
 
 use super::args::Cli;
-use super::diag::{colorize_diagnostic, eprint_diagnostic, eprint_error, rendered};
+use super::diag::{
+    color_diagnostics, colorize_diagnostic, eprint_diagnostic, eprint_error, rendered,
+};
 use super::inputs::{Inputs, StdinSource};
 use super::options::Mode;
 
@@ -66,7 +66,7 @@ pub(crate) fn run_in_process(cli: &Cli, inputs: &Inputs, stdin: &StdinSource) ->
             std::process::exit(1);
         }
     };
-    let stderr_is_tty = std::io::stderr().is_terminal();
+    let stderr_is_tty = color_diagnostics();
     for line in &program.notes {
         eprintln!("{}", colorize_diagnostic(line, stderr_is_tty));
     }

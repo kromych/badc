@@ -1919,6 +1919,27 @@ impl Lexer {
     /// and require a diagnostic rather than splitting into a number plus
     /// a stray identifier (which the parser would silently misread as a
     /// new declarator, compiling to a truncated value).
+    /// The binary64 bits of the decimal floating constant `lit` (digits,
+    /// point and exponent, no suffix). An `f`-suffixed constant has type
+    /// `float` (C99 6.4.4.2p4) and is rounded once, from its digits, to
+    /// binary32, as `strtof` rounds it (F.5); binary64 holds that value
+    /// exactly.
+    fn decimal_float_bits(&self, lit: &str) -> Result<i64, C5Error> {
+        let bad = |e: core::num::ParseFloatError| {
+            C5Error::at(
+                Code::INVALID_TOKEN,
+                &self.file,
+                self.line,
+                format!("malformed float literal `{lit}`: {e}"),
+            )
+        };
+        let f = match self.float_suffix_f32 {
+            true => f64::from(lit.parse::<f32>().map_err(bad)?),
+            false => lit.parse::<f64>().map_err(bad)?,
+        };
+        Ok(f.to_bits() as i64)
+    }
+
     fn end_number(&self) -> Result<(), C5Error> {
         if self.pos < self.src.len() {
             let c = self.src[self.pos];
@@ -2461,21 +2482,7 @@ impl Lexer {
                                         format!("float literal not valid utf-8: {e}"),
                                     )
                                 })?;
-                            let mut f: f64 = lit.parse().map_err(|e| {
-                                C5Error::at(
-                                    Code::INVALID_TOKEN,
-                                    &self.file,
-                                    self.line,
-                                    format!("malformed float literal `{lit}`: {e}"),
-                                )
-                            })?;
-                            // An `f`-suffixed constant is a value of
-                            // type float (C99 6.4.4.2p5): round to
-                            // single precision, kept as f64 bits.
-                            if self.float_suffix_f32 {
-                                f = f as f32 as f64;
-                            }
-                            self.ival = f.to_bits() as i64;
+                            self.ival = self.decimal_float_bits(lit)?;
                             self.tk = Tok(Token::FloatNum as i64);
                         } else {
                             self.tk = Tok(Token::Dot as i64);
@@ -2733,21 +2740,7 @@ impl Lexer {
                     format!("float literal not valid utf-8: {e}"),
                 )
             })?;
-            let mut f: f64 = lit.parse().map_err(|e| {
-                C5Error::at(
-                    Code::INVALID_TOKEN,
-                    &self.file,
-                    self.line,
-                    format!("malformed float literal `{lit}`: {e}"),
-                )
-            })?;
-            // An `f`-suffixed constant is a value of type float
-            // (C99 6.4.4.2p5): round to single precision, kept
-            // as f64 bits.
-            if self.float_suffix_f32 {
-                f = f as f32 as f64;
-            }
-            self.ival = f.to_bits() as i64;
+            self.ival = self.decimal_float_bits(lit)?;
             self.tk = Tok(Token::FloatNum as i64);
             return self.end_number();
         }

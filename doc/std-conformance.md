@@ -104,8 +104,9 @@ by the platform toolchain, `printf("%Lf", x)` and `strtold` included:
 target. A value that needs more than 53 significand bits does not round-trip:
 `(unsigned long long)(long double)((1ULL<<53)+1)` loses the low bit, which gcc
 and clang keep on linux-x64 and linux-aarch64. The stored object has the full
-significand of its format, but a value that went through arithmetic is already
-rounded to binary64. A `<float.h>` constant outside binary64's range, such as
+significand of its format, but a floating constant, and a value that went
+through arithmetic, is already rounded to binary64: `0.1L` stores binary64's
+0.1. A `<float.h>` constant outside binary64's range, such as
 `LDBL_MAX` on linux-x64 and linux-aarch64, evaluates to infinity. On Linux,
 `<math.h>` binds C99 7.12's `l` functions to libm's `l` entry points: the
 library computes in the full format, and the caller rounds the result to

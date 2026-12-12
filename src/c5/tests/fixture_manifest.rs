@@ -576,6 +576,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("inline_pointer_write_helper.c", 0),
     row("inline_local_array_callee.c", 0),
     row("hex_float_literal.c", 0),
+    row("float_constant_rounds_once.c", 42),
     row("bool_normalize_c99.c", 0),
     row("branch_fuse_cmp.c", 0),
     row("branch_fuse_fp_nan.c", 0),

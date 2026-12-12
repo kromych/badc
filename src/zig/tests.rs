@@ -6154,6 +6154,27 @@ pub fn main() u8 {
     assert_eq!(msgs, ["overflow of integer type `i8`"]);
 }
 
+/// A comptime pointer cast to a struct that is not laid out yet reads and
+/// writes the struct's fields in the bytes it views.
+#[test]
+fn a_comptime_pointer_cast_to_a_struct_views_its_fields() {
+    run_zig_both(
+        r#"
+const B = extern struct { a: u32, b: u32 };
+pub fn main() u8 {
+    const v = comptime blk: {
+        var bytes: [8]u8 = .{ 1, 0, 0, 0, 2, 0, 0, 0 };
+        const p: *B = @ptrCast(&bytes);
+        p.a = 7;
+        break :blk p.b * 10 + bytes[0];
+    };
+    return @intCast(v - 27);
+}
+"#,
+        0,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

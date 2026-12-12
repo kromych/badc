@@ -1309,6 +1309,8 @@ impl Sema {
         else {
             return None;
         };
+        self.ensure_type_laid_out(sp.child);
+        self.ensure_type_laid_out(dp.child);
         let elem = |s: &Self, p: &PtrTypeInfo| match (p.size, s.types.get(p.child)) {
             (PtrSize::One, TypeKind::Array(a)) => (a.child, Some(a.len as usize)),
             (PtrSize::One, _) => (p.child, Some(1)),

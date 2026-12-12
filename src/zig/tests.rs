@@ -12615,3 +12615,48 @@ pub fn main() u8 {
         31,
     );
 }
+
+#[test]
+fn a_vector_shift_reads_each_amount_lane_at_its_own_width() {
+    run_zig_both(
+        r#"
+const V8 = @Vector(4, u8);
+const V16 = @Vector(8, u16);
+const V64 = @Vector(2, u64);
+const I32 = @Vector(4, i32);
+noinline fn amt(a: u8) u8 {
+    return a;
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    const a: u3 = @intCast(amt(3));
+    const b: u4 = @intCast(amt(9));
+    const c: u6 = @intCast(amt(40));
+    const e: u5 = @intCast(amt(4));
+    const x8: V8 = .{ 1, 2, 3, 0x81 };
+    const s8 = x8 << @splat(a);
+    if (s8[0] == 8 and s8[1] == 16 and s8[2] == 24 and s8[3] == 8) r |= 1;
+    const x16: V16 = .{ 1, 2, 3, 4, 5, 6, 7, 0x8001 };
+    const s16 = x16 >> @splat(b);
+    const t16 = x16 << @splat(b);
+    if (s16[7] == 0x40 and s16[0] == 0 and t16[7] == 0x200 and t16[3] == 4 << 9) r |= 2;
+    var x64: V64 = .{ 1, 0xffff_0000_0000_0000 };
+    x64 >>= @splat(c);
+    if (x64[0] == 0 and x64[1] == 0xff_ff00) r |= 4;
+    const xi: I32 = .{ -64, 64, -1, 7 };
+    const si = xi >> @splat(e);
+    if (si[0] == -4 and si[1] == 4 and si[2] == -1 and si[3] == 0) r |= 8;
+    const per: @Vector(4, u3) = .{ 0, 1, 2, 7 };
+    const sp = x8 << per;
+    if (sp[0] == 1 and sp[1] == 4 and sp[2] == 12 and sp[3] == 0x80) r |= 16;
+    const sx = @shlExact(@as(V8, .{ 1, 2, 3, 0x41 }), @as(@Vector(4, u3), @splat(1)));
+    const sr = @shrExact(@as(V8, .{ 8, 16, 24, 32 }), @as(@Vector(4, u3), @splat(a)));
+    if (sx[3] == 0x82 and sx[2] == 6 and sr[0] == 1 and sr[3] == 4) r |= 32;
+    const ss = @as(V8, .{ 1, 0x40, 0x80, 3 }) <<| @as(V8, @splat(amt(2)));
+    if (ss[0] == 4 and ss[1] == 0xff and ss[2] == 0xff and ss[3] == 12) r |= 64;
+    return r;
+}
+"#,
+        127,
+    );
+}

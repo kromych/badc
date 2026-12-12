@@ -2002,6 +2002,12 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 TypeKind::Vector(ov) => ov.child,
                 _ => lvi.child,
             };
+            // A shift's amount is a vector of `Log2Int(T)`, whose lanes are
+            // narrower than the shifted operand's.
+            let (b_child, b_esz) = match self.types().get(rhs.ty) {
+                TypeKind::Vector(rv) => (rv.child, self.types().size_of(rv.child) as i64),
+                _ => (rhs.ty, 0),
+            };
             let in_esz = self.types().size_of(lvi.child) as i64;
             let out_esz = self.types().size_of(out_elem) as i64;
             for i in 0..lvi.len as usize {
@@ -2013,7 +2019,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 let ba = if i == 0 {
                     b_addr
                 } else {
-                    self.b.binop_imm(BinOp::Add, b_addr, (i as i64) * in_esz)
+                    self.b.binop_imm(BinOp::Add, b_addr, (i as i64) * b_esz)
                 };
                 let da = if i == 0 {
                     dst
@@ -2021,9 +2027,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     self.b.binop_imm(BinOp::Add, dst, (i as i64) * out_esz)
                 };
                 let ea = self.load_val_from_addr(aa, lvi.child);
-                let eb = self.load_val_from_addr(ba, lvi.child);
+                let eb = self.load_val_from_addr(ba, b_child);
                 let sa = self.as_scalar(ea, lvi.child);
-                let sb = self.as_scalar(eb, lvi.child);
+                let sb = self.as_scalar(eb, b_child);
                 let r = self.emit_scalar_binary(op, sa, sb, lvi.child, out_elem);
                 self.store_scalar(da, r, out_elem);
             }

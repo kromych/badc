@@ -66,6 +66,8 @@ struct Scope {
     break_runtime_ty: Option<TypeId>,
     /// The `break`s that target this scope.
     breaks: u32,
+    /// The `continue`s that target this scope.
+    continues: u32,
     /// The labeled block is under `&`: a `break` operand is taken by reference.
     break_ref: bool,
     /// The loop has an `else`, whose value its `break` operands resolve with.
@@ -93,6 +95,7 @@ impl Scope {
             break_ty: None,
             break_runtime_ty: None,
             breaks: 0,
+            continues: 0,
             break_ref: false,
             loop_else: false,
             break_destructure: None,
@@ -6417,6 +6420,13 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
+    /// Whether the unrolled iteration `body` leaves the loop of scope `sidx`
+    /// on every path: it ends in a jump out, and no `continue` beyond the
+    /// scope's `conts` before it reaches the next iteration at run time.
+    fn leaves_iteration(&self, body: &HirExpr, iter_lid: u32, sidx: usize, conts: u32) -> bool {
+        self.scopes[sidx].continues == conts && leaves_inline_iteration(body, iter_lid)
+    }
+
     fn loop_peer_type(
         &mut self,
         lid: u32,
@@ -7177,8 +7187,9 @@ impl<'a> FnAnalyzer<'a> {
                     self.bind_local(cap.name.clone(), LocalEntry::Comptime(val));
                 }
                 let mut iter_stmts = Vec::new();
+                let conts = self.scopes[outer_scope_idx].continues;
                 let bh = self.check_expr(body_expr, None);
-                exited = leaves_inline_iteration(&bh, iter_lid);
+                exited = self.leaves_iteration(&bh, iter_lid, outer_scope_idx, conts);
                 if bh.ty != TypeId::VOID || !matches!(bh.kind, HirExprKind::Void) {
                     iter_stmts.push(HirStmt::Expr(bh));
                 }
@@ -8520,8 +8531,9 @@ impl<'a> FnAnalyzer<'a> {
                     }
                 }
             }
+            let conts = self.scopes[outer_scope_idx].continues;
             let h = self.check_expr(body_expr, None);
-            exited = leaves_inline_iteration(&h, iter_lid);
+            exited = self.leaves_iteration(&h, iter_lid, outer_scope_idx, conts);
             let mut defer_stmts = Vec::new();
             self.emit_defers_from(self.scopes.len() - 1, &mut defer_stmts);
             self.scopes.pop();
@@ -9518,6 +9530,7 @@ impl<'a> FnAnalyzer<'a> {
             self.sema.err(self.file, span, "continue target not found");
             return self.void_expr(span);
         };
+        self.scopes[sidx].continues += 1;
         let cont_ty = self.scopes[sidx].continue_ty;
         let operand = self.scopes[sidx].switch_operand;
         let mut stmts = Vec::new();

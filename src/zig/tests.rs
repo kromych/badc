@@ -5671,6 +5671,64 @@ pub fn main() u8 {
     );
 }
 
+/// A run-time `continue` in an unrolled iteration that ends in a jump out of
+/// the loop reaches the next iteration, which is unrolled.
+#[test]
+fn a_run_time_continue_reaches_the_next_unrolled_iteration() {
+    run_zig_both(
+        r#"
+fn f(k: u8) u8 {
+    var n: u8 = 0;
+    inline for (.{ 1, 2, 3 }) |x| {
+        n += 1;
+        if (x == k) continue;
+        return n * 10 + x;
+    }
+    return 99;
+}
+fn g(k: u8) u8 {
+    var n: u8 = 0;
+    comptime var i = 0;
+    inline while (i < 3) : (i += 1) {
+        n += 1;
+        if (i == k) continue;
+        return n * 10 + i;
+    }
+    return 99;
+}
+fn h(k: u8) u8 {
+    var n: u8 = 0;
+    outer: inline for (.{ 1, 2, 3 }) |x| {
+        inline for (.{ 10, 20 }) |y| {
+            n += 1;
+            if (x + y == k) continue :outer;
+        }
+        return n * 10 + x;
+    }
+    return 99;
+}
+fn v(k: u8) u8 {
+    const res = inline for (.{ 1, 2, 3 }) |x| {
+        if (x == k) continue;
+        break @as(u8, x) * 10;
+    } else 0;
+    return res;
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    if (f(5) != 11) r |= 1;
+    if (f(1) != 22) r |= 2;
+    if (g(0) != 21) r |= 4;
+    if (g(9) != 10) r |= 8;
+    if (h(11) != 32 or h(0) != 21) r |= 16;
+    if (v(1) != 20 or v(2) != 10) r |= 32;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

@@ -5354,6 +5354,51 @@ pub fn main() u8 {
     );
 }
 
+/// The overflow and division builtins resolve their operands as peers; an
+/// exact shift's operand has no result type and its amount a `Log2Int`.
+#[test]
+fn arithmetic_builtin_operands_resolve_as_peers() {
+    run_zig_both(
+        r#"
+fn same(comptime A: type, comptime B: type) bool {
+    return A == B;
+}
+fn rotl(x: u64, r: anytype) u64 {
+    const ar: u6 = @intCast(@mod(r, @typeInfo(u64).int.bits));
+    return x << ar | x >> 1 +% ~ar;
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    var x: u8 = 1;
+    _ = &x;
+    // Overflow arithmetic resolves its operands as peers.
+    const s = @addWithOverflow(255, x);
+    if (!same(@TypeOf(s[0]), u8) or s[0] != 0 or s[1] != 1) r |= 1;
+    var w: u16 = 300;
+    _ = &w;
+    const t = @subWithOverflow(x, w);
+    if (!same(@TypeOf(t[0]), u16) or t[0] != 65237 or t[1] != 1) r |= 2;
+    const u = @shlWithOverflow(x, 7);
+    if (!same(@TypeOf(u[0]), u8) or u[0] != 128 or u[1] != 0) r |= 4;
+    // Division builtins resolve their operands as peers.
+    var k: u6 = 1;
+    _ = &k;
+    if (rotl(0x8000_0000_0000_0000, k) != 1) r |= 8;
+    if (!same(@TypeOf(@mod(k, @as(u16, 64))), u16)) r |= 16;
+    const m: u8 = @mod(300, 7);
+    const q: u8 = @divFloor(-600, -3);
+    if (m != 6 or q != 200) r |= 32;
+    if (@divTrunc(1 << 100, 1 << 98) != 4 or !same(@TypeOf(@rem(7, 3)), comptime_int)) r |= 64;
+    // The operand of an exact shift has no result type.
+    const h: u8 = @shrExact(256, 1);
+    if (h != 128 or @shlExact(1 << 70, 2) != 1 << 72) r |= 128;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

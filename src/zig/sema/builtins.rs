@@ -600,10 +600,12 @@ impl Sema {
             "addWithOverflow" | "subWithOverflow" | "mulWithOverflow" | "shlWithOverflow" => {
                 let a = self.arg_val(file, cid, frame, *args.first()?, None)?;
                 let shl = name == "shlWithOverflow";
+                // Zig gives the operands no result type, and an amount of
+                // `@shlWithOverflow` the operand's `Log2Int`.
                 let hint = if shl {
                     self.types.log2_int_type(a.ty)
                 } else {
-                    Some(a.ty)
+                    None
                 };
                 let b = self.arg_val(file, cid, frame, *args.get(1)?, hint)?;
                 let ty = if shl {
@@ -683,55 +685,10 @@ impl Sema {
                 Some(TypedComptime::new(ty, ComptimeVal::Float(r)))
             }
             "divExact" | "divTrunc" | "divFloor" | "divCeil" | "mod" | "rem" => {
-                let a = self.arg_val(file, cid, frame, *args.first()?, target_ty)?;
-                let b = self.arg_val(file, cid, frame, *args.get(1)?, Some(a.ty))?;
-                let pty = self.peer_type(a.ty, b.ty);
-                if let (Some(x), Some(y)) = (
-                    int_value(&self.types, &a.val, a.ty),
-                    int_value(&self.types, &b.val, b.ty),
-                ) {
-                    let Some(((q, r), (fq, fr))) = x.div_rem(&y).zip(x.div_mod_floor(&y)) else {
-                        self.err(file, span, "division by zero at comptime");
-                        return None;
-                    };
-                    let exact = r == BigInt::from_i128(0);
-                    if name == "divExact" && !exact {
-                        self.err(file, span, "exact division produced remainder");
-                        return None;
-                    }
-                    let r = match name {
-                        "divExact" | "divTrunc" => q,
-                        "divFloor" => fq,
-                        "divCeil" if exact => fq,
-                        "divCeil" => fq.add(&BigInt::from_i128(1)),
-                        "mod" => fr,
-                        _ => r,
-                    };
-                    let Some(v) = int_of_type(&self.types, &r, pty, false) else {
-                        let tn = self.types.type_name(pty);
-                        self.err(file, span, format!("overflow of integer type `{tn}`"));
-                        return None;
-                    };
-                    return Some(TypedComptime::new(pty, v));
-                }
-                if let (Some(x), Some(y)) = (a.val.as_float(), b.val.as_float()) {
-                    let r = match name {
-                        "divFloor" => libm::floor(x / y),
-                        "divCeil" => libm::ceil(x / y),
-                        "divTrunc" | "divExact" => libm::trunc(x / y),
-                        "rem" => libm::fmod(x, y),
-                        // A negative remainder takes the divisor's remainder of
-                        // its sum with the divisor, as Zig's float `@mod` does.
-                        "mod" => match libm::fmod(x, y) {
-                            rem if rem < 0.0 => libm::fmod(rem + y, y),
-                            rem => rem,
-                        },
-                        _ => 0.0,
-                    };
-                    let r = self.round_float(pty, r);
-                    return Some(TypedComptime::new(pty, ComptimeVal::Float(r)));
-                }
-                None
+                // Zig gives the operands no result type: they resolve as peers.
+                let a = self.arg_val(file, cid, frame, *args.first()?, None)?;
+                let b = self.arg_val(file, cid, frame, *args.get(1)?, None)?;
+                self.comptime_div_builtin(file, span, name, a, b)
             }
             "popCount" | "clz" | "ctz" | "bitReverse" | "byteSwap" => {
                 let v = self.arg_val(file, cid, frame, *args.first()?, None)?;
@@ -779,41 +736,10 @@ impl Sema {
                 }
             }
             "shlExact" | "shrExact" => {
-                let a = self.arg_val(file, cid, frame, *args.first()?, target_ty)?;
-                let b = self.arg_val(file, cid, frame, *args.get(1)?, None)?;
-                let x = a.val.as_int()?;
-                let s = b.val.as_int()?;
-                let (signed, bits) = self.types.int_info(a.ty)?;
-                if !(0..i128::from(bits.max(1))).contains(&s) {
-                    let tn = self.types.type_name(a.ty);
-                    self.err(
-                        file,
-                        span,
-                        format!("shift amount `{s}` is too large for operand type `{tn}`"),
-                    );
-                    return None;
-                }
-                let (r, exact) = if name == "shlExact" {
-                    let r = wrap_int(x.wrapping_shl(s as u32), signed, bits);
-                    let back = if signed {
-                        r >> s
-                    } else {
-                        ((r as u128) >> s) as i128
-                    };
-                    (r, back == x)
-                } else {
-                    let r = if signed {
-                        x >> s
-                    } else {
-                        ((wrap_int(x, false, bits) as u128) >> s) as i128
-                    };
-                    (r, wrap_int(r.wrapping_shl(s as u32), signed, bits) == x)
-                };
-                if !exact {
-                    self.err(file, span, format!("`@{name}` shifted out 1 bits"));
-                    return None;
-                }
-                Some(TypedComptime::new(a.ty, ComptimeVal::Int(r)))
+                let a = self.arg_val(file, cid, frame, *args.first()?, None)?;
+                let hint = self.types.log2_int_type(a.ty);
+                let b = self.arg_val(file, cid, frame, *args.get(1)?, hint)?;
+                self.comptime_exact_shift(file, span, name, a, b)
             }
             _ => self.eval_comptime_vector_builtin(site, frame, name, args, target_ty),
         }
@@ -1526,6 +1452,111 @@ impl Sema {
             }
         }
         TypedComptime::new(TypeId::TYPE, ComptimeVal::FnTemplate(key))
+    }
+
+    /// `@divExact`, `@divFloor`, `@divCeil`, `@divTrunc`, `@mod` or `@rem` of
+    /// comptime-known operands, in their peer type.
+    pub(crate) fn comptime_div_builtin(
+        &mut self,
+        file: FileId,
+        span: Span,
+        name: &str,
+        a: TypedComptime,
+        b: TypedComptime,
+    ) -> Option<TypedComptime> {
+        if matches!(a.val, ComptimeVal::RuntimeValue) || matches!(b.val, ComptimeVal::RuntimeValue)
+        {
+            let pty = self.peer_type(a.ty, b.ty);
+            return Some(TypedComptime::new(pty, ComptimeVal::RuntimeValue));
+        }
+        let pty = self.peer_type(a.ty, b.ty);
+        if let (Some(x), Some(y)) = (
+            int_value(&self.types, &a.val, a.ty),
+            int_value(&self.types, &b.val, b.ty),
+        ) {
+            let Some(((q, r), (fq, fr))) = x.div_rem(&y).zip(x.div_mod_floor(&y)) else {
+                self.err(file, span, "division by zero at comptime");
+                return None;
+            };
+            let exact = r == BigInt::from_i128(0);
+            if name == "divExact" && !exact {
+                self.err(file, span, "exact division produced remainder");
+                return None;
+            }
+            let r = match name {
+                "divExact" | "divTrunc" => q,
+                "divFloor" => fq,
+                "divCeil" if exact => fq,
+                "divCeil" => fq.add(&BigInt::from_i128(1)),
+                "mod" => fr,
+                _ => r,
+            };
+            let Some(v) = int_of_type(&self.types, &r, pty, false) else {
+                let tn = self.types.type_name(pty);
+                self.err(file, span, format!("overflow of integer type `{tn}`"));
+                return None;
+            };
+            return Some(TypedComptime::new(pty, v));
+        }
+        if let (Some(x), Some(y)) = (a.val.as_float(), b.val.as_float()) {
+            let r = match name {
+                "divFloor" => libm::floor(x / y),
+                "divCeil" => libm::ceil(x / y),
+                "divTrunc" | "divExact" => libm::trunc(x / y),
+                "rem" => libm::fmod(x, y),
+                // A negative remainder takes the divisor's remainder of
+                // its sum with the divisor, as Zig's float `@mod` does.
+                "mod" => match libm::fmod(x, y) {
+                    rem if rem < 0.0 => libm::fmod(rem + y, y),
+                    rem => rem,
+                },
+                _ => 0.0,
+            };
+            let r = self.round_float(pty, r);
+            return Some(TypedComptime::new(pty, ComptimeVal::Float(r)));
+        }
+        None
+    }
+
+    /// `@shlExact` or `@shrExact` of comptime-known operands; shifting out a
+    /// set bit is an error.
+    pub(crate) fn comptime_exact_shift(
+        &mut self,
+        file: FileId,
+        span: Span,
+        name: &str,
+        a: TypedComptime,
+        b: TypedComptime,
+    ) -> Option<TypedComptime> {
+        if matches!(a.val, ComptimeVal::RuntimeValue) || matches!(b.val, ComptimeVal::RuntimeValue)
+        {
+            return Some(TypedComptime::new(a.ty, ComptimeVal::RuntimeValue));
+        }
+        let x = int_value(&self.types, &a.val, a.ty)?;
+        let s = int_value(&self.types, &b.val, b.ty)?.to_i128()?;
+        let bits = self
+            .types
+            .int_info(a.ty)
+            .map(|(_, bits)| i128::from(bits.max(1)));
+        if s < 0 || bits.is_some_and(|bits| s >= bits) {
+            let tn = self.types.type_name(a.ty);
+            self.err(
+                file,
+                span,
+                format!("shift amount `{s}` is out of range for operand type `{tn}`"),
+            );
+            return None;
+        }
+        let (r, shl) = match name {
+            "shlExact" => (x.shl(s as u64), true),
+            _ => (x.shr(s as u64), false),
+        };
+        let exact = shl || r.shl(s as u64) == x;
+        let Some(v) = int_of_type(&self.types, &r, a.ty, false).filter(|_| exact) else {
+            self.err(file, span, format!("`@{name}` shifted out 1 bits"));
+            return None;
+        };
+        Some(TypedComptime::new(a.ty, v))
     }
 
     /// `best` or `cur`, whichever orders `want` against the other, element by

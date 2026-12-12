@@ -2815,6 +2815,28 @@ impl<'a> FnAnalyzer<'a> {
         (base, seq)
     }
 
+    /// A division builtin or exact shift of two constants, folded.
+    fn fold_binary_builtin(
+        &mut self,
+        name: &str,
+        a: &HirExpr,
+        b: &HirExpr,
+        span: Span,
+    ) -> Option<HirExpr> {
+        let (x, y) = (literal_val(&a.kind)?, literal_val(&b.kind)?);
+        let (x, y) = (TypedComptime::new(a.ty, x), TypedComptime::new(b.ty, y));
+        let reports = self.sema.reports;
+        let folded = match name {
+            "shlExact" | "shrExact" => self.sema.comptime_exact_shift(self.file, span, name, x, y),
+            _ => self.sema.comptime_div_builtin(self.file, span, name, x, y),
+        };
+        match folded {
+            Some(cv) => Some(self.comptime_to_hir(cv, None, span)),
+            None if self.sema.reports != reports => Some(self.void_expr(span)),
+            None => None,
+        }
+    }
+
     fn comptime_to_hir(
         &mut self,
         cv: TypedComptime,
@@ -10178,14 +10200,23 @@ impl<'a> FnAnalyzer<'a> {
                 };
             }
             "addWithOverflow" | "subWithOverflow" | "mulWithOverflow" | "shlWithOverflow" => {
+                // The operands resolve as peers, but the amount of
+                // `@shlWithOverflow` is a `Log2Int` of the operand.
                 let a = self.check_expr(args[0], None);
-                let lty = self.sema.default_runtime_type(a.ty);
-                // The amount of `@shlWithOverflow` is a `Log2Int` of the operand.
-                let b_ty = match name {
-                    "shlWithOverflow" => self.sema.types.log2_int_type(lty).unwrap_or(lty),
-                    _ => lty,
+                let shl = name == "shlWithOverflow";
+                let amount_ty = shl.then(|| self.sema.types.log2_int_type(a.ty)).flatten();
+                let b = self.check_expr(args[1], amount_ty);
+                let lty = match shl {
+                    true => self.sema.default_runtime_type(a.ty),
+                    false => {
+                        let peer = self.sema.peer_type(a.ty, b.ty);
+                        self.sema.default_runtime_type(peer)
+                    }
                 };
-                let b = self.check_expr(args[1], Some(b_ty));
+                let b_ty = match shl {
+                    true => self.sema.types.log2_int_type(lty).unwrap_or(lty),
+                    false => lty,
+                };
                 let a = self.coerce_hir(a, lty);
                 let b = self.coerce_value(args[1], b, b_ty);
                 let op = match name {
@@ -10416,8 +10447,12 @@ impl<'a> FnAnalyzer<'a> {
                 (op, aty, vec![a])
             }
             "divExact" | "divFloor" | "divCeil" | "divTrunc" | "mod" | "rem" => {
-                let a = self.check_expr(args[0], target_ty);
-                let b = self.check_expr(args[1], Some(a.ty));
+                // Zig gives the operands no result type: they resolve as peers.
+                let a = self.check_expr(args[0], None);
+                let b = self.check_expr(args[1], None);
+                if let Some(h) = self.fold_binary_builtin(name, &a, &b, span) {
+                    return h;
+                }
                 let peer = self.sema.peer_type(a.ty, b.ty);
                 let pty = self.sema.default_runtime_type(peer);
                 let a = self.coerce_hir(a, pty);
@@ -10433,12 +10468,20 @@ impl<'a> FnAnalyzer<'a> {
                 (op, pty, vec![a, b])
             }
             "shlExact" | "shrExact" => {
-                let a = self.check_expr(args[0], target_ty);
+                // The operand has no result type, the amount its `Log2Int`.
+                let a = self.check_expr(args[0], None);
+                let amount_ty = self.sema.types.log2_int_type(a.ty);
+                let b = self.check_expr(args[1], amount_ty);
+                if let Some(h) = self.fold_binary_builtin(name, &a, &b, span) {
+                    return h;
+                }
                 let aty = self.sema.default_runtime_type(a.ty);
                 let a = self.coerce_hir(a, aty);
-                let b = self.check_expr(args[1], None);
-                let bty = self.sema.default_runtime_type(b.ty);
-                let b = self.coerce_hir(b, bty);
+                let bty = match self.sema.types.log2_int_type(aty) {
+                    Some(t) => t,
+                    None => self.sema.default_runtime_type(b.ty),
+                };
+                let b = self.coerce_value(args[1], b, bty);
                 let op = if name == "shlExact" {
                     HirBuiltinOp::ShlExact
                 } else {

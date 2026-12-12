@@ -30,7 +30,27 @@ pub mod str {
 
     pub fn from_utf8(v: &[u8]) -> Result<&str, Utf8Error> {
         let len = v.len();
+        let ptr = v.as_ptr() as usize;
         let mut i: usize = 0;
+        while i + 8 <= len {
+            let mut w: u64 = 0;
+            unsafe {
+                let p = (ptr + i) as *const u8;
+                if ((ptr + i) & 7) == 0 {
+                    w = *(p as *const u64);
+                } else {
+                    let mut k: usize = 0;
+                    while k < 8 {
+                        w |= (*((ptr + i + k) as *const u8) as u64) << (k * 8);
+                        k += 1;
+                    }
+                }
+            }
+            if (w & 0x8080_8080_8080_8080u64) != 0 {
+                break;
+            }
+            i += 8;
+        }
         while i < len {
             let b0 = v[i];
             if b0 < 0x80 {
@@ -343,6 +363,7 @@ pub mod str {
         pub fn offset(&self) -> usize {
             self.idx
         }
+        #[inline]
         pub fn next(&mut self) -> Option<(usize, char)> {
             let bs = self.s.as_bytes();
             if self.idx >= self.end {
@@ -640,7 +661,21 @@ pub mod str {
         (bs[index] as i8) >= -64
     }
 
+    #[inline]
     pub fn find_char(s: &str, ch: char) -> Option<usize> {
+        let cp = ch as u32;
+        if cp < 0x80 {
+            let b = cp as u8;
+            let bs = s.as_bytes();
+            let mut i: usize = 0;
+            while i < bs.len() {
+                if bs[i] == b {
+                    return Option::Some(i);
+                }
+                i += 1;
+            }
+            return Option::None;
+        }
         let mut ci = char_indices(s);
         while let Option::Some((idx, c)) = ci.next() {
             if c == ch {
@@ -650,18 +685,31 @@ pub mod str {
         Option::None
     }
 
+    #[inline]
     pub fn contains_char(s: &str, ch: char) -> bool {
         find_char(s, ch).is_some()
     }
 
+    #[inline]
     pub fn starts_with_char(s: &str, ch: char) -> bool {
+        let cp = ch as u32;
+        if cp < 0x80 {
+            let bs = s.as_bytes();
+            return !bs.is_empty() && bs[0] == (cp as u8);
+        }
         match chars(s).next() {
             Option::Some(c) => c == ch,
             Option::None => false,
         }
     }
 
+    #[inline]
     pub fn ends_with_char(s: &str, ch: char) -> bool {
+        let cp = ch as u32;
+        if cp < 0x80 {
+            let bs = s.as_bytes();
+            return !bs.is_empty() && bs[bs.len() - 1] == (cp as u8);
+        }
         match char_indices(s).next_back() {
             Option::Some((_, c)) => c == ch,
             Option::None => false,

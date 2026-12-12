@@ -861,12 +861,15 @@ pub mod rc {
     }
 
     impl<T: ?Sized> Rc<T> {
+        #[inline]
         pub fn strong_count(this: &Rc<T>) -> usize {
             unsafe { (*this.__rc_ptr).strong }
         }
+        #[inline]
         pub fn ptr_eq(this: &Rc<T>, other: &Rc<T>) -> bool {
             (this.__rc_ptr as *const u8 as usize) == (other.__rc_ptr as *const u8 as usize)
         }
+        #[inline]
         pub fn clone(this: &Rc<T>) -> Rc<T> {
             unsafe {
                 (*this.__rc_ptr).strong += 1;
@@ -885,6 +888,7 @@ pub mod rc {
     }
 
     impl<T: ?Sized> crate::clone::Clone for Rc<T> {
+        #[inline]
         fn clone(&self) -> Rc<T> {
             Rc::clone(self)
         }
@@ -892,6 +896,7 @@ pub mod rc {
 
     impl<T: ?Sized> crate::ops::Deref for Rc<T> {
         type Target = T;
+        #[inline]
         fn deref(&self) -> &T {
             unsafe { &(*self.__rc_ptr).value }
         }

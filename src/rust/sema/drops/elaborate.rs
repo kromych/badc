@@ -891,6 +891,9 @@ impl<'a> DropElaborator<'a> {
                 self.scopes.pop();
                 out.extend(tdrops);
             }
+            HirStmt::StorageDead { local, span } => {
+                out.push(HirStmt::StorageDead { local, span });
+            }
             HirStmt::Let { pat, init, span } => {
                 let mut by_val_locals = Vec::new();
                 let mut has_by_ref = false;
@@ -1125,10 +1128,16 @@ impl<'a> DropElaborator<'a> {
                     }
                 } else {
                     out.extend(self.set_local_live_stmts(src, false, span));
+                    if !self.hfn.locals[src.0 as usize].is_param {
+                        out.push(HirStmt::StorageDead { local: src, span });
+                    }
                 }
             }
             Some(_) => {
                 out.extend(self.set_local_live_stmts(src, false, span));
+                if !self.hfn.locals[src.0 as usize].is_param {
+                    out.push(HirStmt::StorageDead { local: src, span });
+                }
             }
             None => {}
         }
@@ -1233,6 +1242,9 @@ impl<'a> DropElaborator<'a> {
                         span,
                     }];
                     stmts.extend(self.set_local_live_stmts(lid, false, span));
+                    if !self.hfn.locals[lid.0 as usize].is_param {
+                        stmts.push(HirStmt::StorageDead { local: lid, span });
+                    }
                     return Ok(HirExpr {
                         kind: HirExprKind::Block {
                             label_id: None,
@@ -1330,6 +1342,9 @@ impl<'a> DropElaborator<'a> {
                 }
                 if bpath.is_empty() {
                     stmts.extend(self.set_local_live_stmts(blid, false, span));
+                    if !self.hfn.locals[blid.0 as usize].is_param {
+                        stmts.push(HirStmt::StorageDead { local: blid, span });
+                    }
                 } else {
                     stmts.extend(self.set_field_path_live_stmts(blid, &bpath, false, span));
                 }
@@ -2134,6 +2149,46 @@ impl<'a> DropElaborator<'a> {
                 kind: HirExprKind::MakeSlice {
                     ptr: Box::new(self.elaborate_expr(*ptr, None)?),
                     len: Box::new(self.elaborate_expr(*len, None)?),
+                },
+                ty,
+                span,
+            }),
+
+            HirExprKind::PtrWrite {
+                dst,
+                val,
+                unaligned,
+            } => Ok(HirExpr {
+                kind: HirExprKind::PtrWrite {
+                    dst: Box::new(self.elaborate_expr(*dst, None)?),
+                    val: Box::new(self.elaborate_expr(*val, None)?),
+                    unaligned,
+                },
+                ty,
+                span,
+            }),
+
+            HirExprKind::AtomicOp {
+                op,
+                order,
+                ptr,
+                val,
+                val2,
+                elem_ty,
+            } => Ok(HirExpr {
+                kind: HirExprKind::AtomicOp {
+                    op,
+                    order,
+                    ptr: ptr
+                        .map(|p| self.elaborate_expr(*p, None).map(Box::new))
+                        .transpose()?,
+                    val: val
+                        .map(|v| self.elaborate_expr(*v, None).map(Box::new))
+                        .transpose()?,
+                    val2: val2
+                        .map(|v| self.elaborate_expr(*v, None).map(Box::new))
+                        .transpose()?,
+                    elem_ty,
                 },
                 ty,
                 span,

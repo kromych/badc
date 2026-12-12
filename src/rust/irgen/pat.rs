@@ -1,5 +1,6 @@
 //! Match-expression and pattern lowering onto `SsaBuilder` control flow.
 
+use alloc::collections::BTreeMap;
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -9,18 +10,35 @@ use crate::rust::ast::{BinOpKind, UnaryOp};
 use crate::rust::hir::*;
 use crate::rust::types::*;
 
-use super::expr::{FnIrGen, IrVal, is_place_expr};
+use super::expr::{AggDst, FnIrGen, IrVal, collect_pat_local_ids, is_place_expr};
 use super::int128::*;
 use super::load_kind_for;
 
 impl<'a, 'b> FnIrGen<'a, 'b> {
-    pub(super) fn eval_match(
+    pub(super) fn eval_match_into(
         &mut self,
         scrutinee: &HirExpr,
         arms: &[HirMatchArm],
         ty: TypeId,
+        dst: Option<AggDst>,
     ) -> IrVal {
         let sty = scrutinee.ty;
+        let bb_merge = self.b.new_block();
+        let has_val = !self.types().is_zero_sized(ty);
+        let (rslot, arm_dst) = if let Some(d) = dst {
+            (0, Some(d))
+        } else if has_val {
+            let rs = self.alloc_temp_slot(ty);
+            let ad = self
+                .types()
+                .is_aggregate(ty)
+                .then_some(AggDst::FreshSlot(rs));
+            (rs, ad)
+        } else {
+            (0, None)
+        };
+
+        let match_scope = self.push_scope();
         // Stage either a live place address (for place scrutinees / unsized fat-pointer derefs so
         // `ref` / `ref mut` bindings alias the original place) or a temporary value slot.
         enum ScrutStorage {
@@ -37,6 +55,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         {
             let fv = self.eval_expr(ptr_inner);
             if self.terminated {
+                self.scopes.pop();
                 return IrVal::Void;
             }
             let fslot = self.alloc_temp_slot(ptr_inner.ty);
@@ -45,6 +64,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         } else if is_place_expr(scrutinee) && !self.types().is_zero_sized(sty) {
             let (paddr, packed) = self.eval_lvalue_addr(scrutinee);
             if self.terminated {
+                self.scopes.pop();
                 return IrVal::Void;
             }
             let aslot = self.b.alloc_synthetic_local();
@@ -53,6 +73,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         } else {
             let sv = self.eval_expr(scrutinee);
             if self.terminated {
+                self.scopes.pop();
                 return IrVal::Void;
             }
             let scrut_slot = self.alloc_temp_slot(sty);
@@ -60,14 +81,11 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             ScrutStorage::TempVal(scrut_slot)
         };
 
-        let bb_merge = self.b.new_block();
-        let has_val = !self.types().is_zero_sized(ty);
-        let rslot = if has_val { self.alloc_temp_slot(ty) } else { 0 };
         let mut any_reached_merge = false;
 
         let load_scrut = |this: &mut Self| match storage {
             ScrutStorage::UnsizedFat(fslot) => {
-                let fa = this.b.local_addr(fslot);
+                let fa = this.local_addr_tracked(fslot);
                 (IrVal::Addr(fa), Some(fa))
             }
             ScrutStorage::PlaceAddr(aslot, packed) => {
@@ -76,13 +94,34 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             }
             ScrutStorage::TempVal(slot) => {
                 let v = this.load_irval_from_slot(slot, sty);
-                let a = (slot != 0).then(|| this.b.local_addr(slot));
+                let a = (slot != 0).then(|| this.local_addr_tracked(slot));
                 (v, a)
             }
         };
 
-        for arm in arms {
+        let mut start_arm = 0usize;
+        let mut emit_trailing_trap = true;
+        if let Some((next_arm, reached, need_trap)) = self.try_eval_match_switch(
+            sty,
+            arms,
+            ty,
+            has_val,
+            rslot,
+            arm_dst,
+            bb_merge,
+            &load_scrut,
+        ) {
+            if reached {
+                any_reached_merge = true;
+            }
+            start_arm = next_arm;
+            emit_trailing_trap = need_trap;
+        }
+
+        for arm in &arms[start_arm..] {
             let bb_next_arm = self.b.new_block();
+            let mut pat_locals = Vec::new();
+            collect_pat_local_ids(&arm.pat, &mut pat_locals);
             if let Some(guard) = &arm.guard
                 && pat_has_or(&arm.pat)
             {
@@ -100,12 +139,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     let (scrut_val, scrut_addr) = load_scrut(self);
                     self.emit_pat_with_addr(scrut_val, scrut_addr, sty, ep, Some(fail_target));
                     if !self.terminated {
-                        let gv = self.eval_expr(guard);
-                        if !self.terminated {
-                            let gs = self.as_scalar(gv, TY_BOOL);
-                            self.b.branch_nonzero(gs, bb_body, fail_target);
-                            any_hit_body = true;
-                        }
+                        self.emit_branch_cond(guard, bb_body, fail_target);
+                        any_hit_body = true;
                     }
                     if !is_last {
                         self.terminated = false;
@@ -115,13 +150,20 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 if any_hit_body {
                     self.terminated = false;
                     self.b.switch_to(bb_body);
-                    let bv = self.eval_expr(&arm.body);
+                    let arm_scope = self.push_scope();
+                    for &lid in &pat_locals {
+                        self.record_local_binding(lid);
+                    }
+                    let bv = self.eval_expr_into(&arm.body, arm_dst);
                     if !self.terminated {
-                        if has_val {
+                        if has_val && arm_dst.is_none() {
                             self.store_irval_to_slot(rslot, bv, ty);
                         }
+                        self.end_scope(arm_scope, None);
                         self.b.jmp(bb_merge);
                         any_reached_merge = true;
+                    } else {
+                        self.scopes.pop();
                     }
                 }
                 self.terminated = false;
@@ -134,22 +176,26 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             if !self.terminated
                 && let Some(guard) = &arm.guard
             {
-                let gv = self.eval_expr(guard);
-                if !self.terminated {
-                    let gs = self.as_scalar(gv, TY_BOOL);
-                    let bb_body = self.b.new_block();
-                    self.b.branch_nonzero(gs, bb_body, bb_next_arm);
-                    self.b.switch_to(bb_body);
-                }
+                let bb_body = self.b.new_block();
+                self.emit_branch_cond(guard, bb_body, bb_next_arm);
+                self.terminated = false;
+                self.b.switch_to(bb_body);
             }
             if !self.terminated {
-                let bv = self.eval_expr(&arm.body);
+                let arm_scope = self.push_scope();
+                for &lid in &pat_locals {
+                    self.record_local_binding(lid);
+                }
+                let bv = self.eval_expr_into(&arm.body, arm_dst);
                 if !self.terminated {
-                    if has_val {
+                    if has_val && arm_dst.is_none() {
                         self.store_irval_to_slot(rslot, bv, ty);
                     }
+                    self.end_scope(arm_scope, None);
                     self.b.jmp(bb_merge);
                     any_reached_merge = true;
+                } else {
+                    self.scopes.pop();
                 }
             }
             self.terminated = false;
@@ -157,16 +203,22 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         }
 
         // Exhaustive match: fallback block is unreachable.
-        let _ = self.b.intrinsic(Intrinsic::Trap as i64, Vec::new());
-        self.b.unreachable();
+        if emit_trailing_trap {
+            let _ = self.b.intrinsic(Intrinsic::Trap as i64, Vec::new());
+            self.b.unreachable();
+        }
 
         if !any_reached_merge {
+            self.scopes.pop();
             self.terminated = true;
             IrVal::Void
         } else {
             self.terminated = false;
             self.b.switch_to(bb_merge);
-            if has_val {
+            self.end_scope(match_scope, None);
+            if let Some(d) = dst {
+                IrVal::Addr(self.agg_dst_addr(d))
+            } else if has_val {
                 self.load_irval_from_slot(rslot, ty)
             } else {
                 IrVal::Void
@@ -361,16 +413,63 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 discriminant,
                 fields,
             } => {
-                let (has_payload, tag_ty, payload_off, vfields) = match self.types().get(ty).clone()
-                {
-                    TypeKind::Enum(e) => (
-                        e.has_payload,
-                        e.tag_ty,
-                        e.payload_offset,
-                        e.variants[*variant_idx].fields.clone(),
-                    ),
-                    _ => return,
-                };
+                let (has_payload, tag_ty, payload_off, vfields, niche) =
+                    match self.types().get(ty).clone() {
+                        TypeKind::Enum(e) => (
+                            e.has_payload,
+                            e.tag_ty,
+                            e.payload_offset,
+                            e.variants[*variant_idx].fields.clone(),
+                            e.null_ptr_niche,
+                        ),
+                        _ => return,
+                    };
+                if let Some((_some_idx, none_idx)) = niche {
+                    let raw = self.as_scalar(val, ty);
+                    if let Some(fb) = fail_bb {
+                        let bb_ok = self.b.new_block();
+                        if *variant_idx == none_idx {
+                            self.b.branch_zero(raw, bb_ok, fb);
+                        } else {
+                            self.b.branch_nonzero(raw, bb_ok, fb);
+                        }
+                        self.b.switch_to(bb_ok);
+                    }
+                    if !fields.is_empty() {
+                        for (fidx, fpat) in fields {
+                            let fi = &vfields[*fidx];
+                            if self.types().is_zero_sized(fi.ty) {
+                                self.emit_pat_with_addr(
+                                    IrVal::Void,
+                                    src_addr,
+                                    fi.ty,
+                                    fpat,
+                                    fail_bb,
+                                );
+                            } else if self.types().is_aggregate(fi.ty) {
+                                let base_addr = src_addr.unwrap_or_else(|| {
+                                    self.materialize_addr(IrVal::Scalar(raw), ty)
+                                });
+                                self.emit_pat_with_addr(
+                                    IrVal::Addr(base_addr),
+                                    Some(base_addr),
+                                    fi.ty,
+                                    fpat,
+                                    fail_bb,
+                                );
+                            } else {
+                                self.emit_pat_with_addr(
+                                    IrVal::Scalar(raw),
+                                    src_addr,
+                                    fi.ty,
+                                    fpat,
+                                    fail_bb,
+                                );
+                            }
+                        }
+                    }
+                    return;
+                }
                 if let Some(fb) = fail_bb {
                     let tag_val = if !has_payload {
                         self.as_scalar(val, ty)
@@ -604,6 +703,761 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 }
             }
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn try_eval_match_switch<F>(
+        &mut self,
+        sty: TypeId,
+        arms: &[HirMatchArm],
+        res_ty: TypeId,
+        has_val: bool,
+        rslot: i64,
+        arm_dst: Option<AggDst>,
+        bb_merge: BlockId,
+        load_scrut: &F,
+    ) -> Option<(usize, bool, bool)>
+    where
+        F: Fn(&mut Self) -> (IrVal, Option<ValueId>),
+    {
+        if arms.is_empty() {
+            return None;
+        }
+        let mut cur_ty = sty;
+        let mut deref_depth = 0usize;
+        while let TypeKind::Ref { inner, .. } = self.types().get(cur_ty) {
+            if self.types().is_unsized(*inner) {
+                break;
+            }
+            cur_ty = *inner;
+            deref_depth += 1;
+        }
+
+        let target = match self.types().get(cur_ty) {
+            TypeKind::Enum(e) => {
+                if e.null_ptr_niche.is_some() {
+                    return None;
+                }
+                let ok_tag = match self.types().get(e.tag_ty) {
+                    TypeKind::Bool => true,
+                    TypeKind::Int(k) => k.bits() <= 64,
+                    _ => false,
+                };
+                if !ok_tag {
+                    return None;
+                }
+                SwitchTarget::Enum {
+                    enum_ty: cur_ty,
+                    tag_ty: e.tag_ty,
+                    has_payload: e.has_payload,
+                    payload_off: e.payload_offset,
+                    signed: self.types().is_signed_int(e.tag_ty),
+                }
+            }
+            TypeKind::Int(k) if k.bits() <= 64 => SwitchTarget::Scalar {
+                val_ty: cur_ty,
+                signed: k.signed(),
+            },
+            TypeKind::Char => SwitchTarget::Scalar {
+                val_ty: cur_ty,
+                signed: false,
+            },
+            _ => return None,
+        };
+        let signed = target.signed();
+        let disc_ty = target.disc_ty();
+
+        let mut key_entries: BTreeMap<u64, Vec<SwitchEntry<'_>>> = BTreeMap::new();
+        let mut catch_all_arm: Option<usize> = None;
+        let mut prefix_end = 0usize;
+
+        for (arm_idx, arm) in arms.iter().enumerate() {
+            let mut extracted = Vec::new();
+            let mut is_catch_all = false;
+            if !extract_arm_switch(
+                &arm.pat,
+                deref_depth,
+                0,
+                &target,
+                self.types(),
+                arm_idx,
+                arm.guard.is_some(),
+                &mut Vec::new(),
+                &mut extracted,
+                &mut is_catch_all,
+            ) {
+                break;
+            }
+            if is_catch_all {
+                if arm.guard.is_some() {
+                    break;
+                }
+                catch_all_arm = Some(arm_idx);
+                prefix_end = arms.len();
+                break;
+            }
+            for (raw_key, entry) in extracted {
+                let sk = sort_key_for(raw_key, signed);
+                key_entries.entry(sk).or_default().push(entry);
+            }
+            prefix_end = arm_idx + 1;
+        }
+
+        if key_entries.len() < 3 {
+            return None;
+        }
+
+        let (scrut_val, scrut_addr) = load_scrut(self);
+        let (inner_val, inner_addr) = if deref_depth == 0 {
+            (scrut_val, scrut_addr)
+        } else {
+            let mut ptr = self.as_scalar(scrut_val, sty);
+            for _ in 1..deref_depth {
+                ptr = self.b.load(ptr, LoadKind::I64);
+            }
+            let iv = match target {
+                SwitchTarget::Enum {
+                    has_payload: true, ..
+                } => IrVal::Addr(ptr),
+                _ => self.load_irval_from_addr(ptr, cur_ty, false),
+            };
+            (iv, Some(ptr))
+        };
+
+        let (disc, enum_addr) = match target {
+            SwitchTarget::Enum {
+                enum_ty,
+                tag_ty,
+                has_payload: true,
+                ..
+            } => {
+                let a = inner_addr.unwrap_or_else(|| self.materialize_addr(inner_val, enum_ty));
+                let raw = self.b.load(a, load_kind_for(self.types(), tag_ty));
+                (raw, Some(a))
+            }
+            SwitchTarget::Enum {
+                enum_ty,
+                tag_ty,
+                has_payload: false,
+                ..
+            } => {
+                let raw = self.as_scalar(inner_val, enum_ty);
+                (self.normalize_int(raw, tag_ty), inner_addr)
+            }
+            SwitchTarget::Scalar { val_ty, .. } => {
+                let raw = self.as_scalar(inner_val, val_ty);
+                let norm = if val_ty == TY_CHAR {
+                    self.b.binop_imm(BinOp::And, raw, 0xffff_ffff)
+                } else {
+                    self.normalize_int(raw, val_ty)
+                };
+                (norm, inner_addr)
+            }
+        };
+        let _ = disc_ty;
+
+        let mut arm_body_bbs: Vec<Option<BlockId>> = vec![None; arms.len()];
+        let get_body_bb = |b: &mut super::SsaBuilder,
+                           bbs: &mut [Option<BlockId>],
+                           idx: usize|
+         -> BlockId { *bbs[idx].get_or_insert_with(|| b.new_block()) };
+
+        let (deflt_bb, catch_all_bind_bb, fallback_bb, trap_bb) = if let Some(ci) = catch_all_arm {
+            let body_bb = get_body_bb(&mut self.b, &mut arm_body_bbs, ci);
+            if matches!(arms[ci].pat.kind, HirPatKind::Wildcard) {
+                (body_bb, None, None, None)
+            } else {
+                let bind_bb = self.b.new_block();
+                (bind_bb, Some((bind_bb, ci, body_bb)), None, None)
+            }
+        } else if prefix_end < arms.len() {
+            let fb = self.b.new_block();
+            (fb, None, Some(fb), None)
+        } else {
+            let tb = self.b.new_block();
+            (tb, None, None, Some(tb))
+        };
+
+        let mut cases: Vec<(i64, BlockId)> = Vec::with_capacity(key_entries.len());
+        let mut deferred_chains: Vec<(BlockId, Vec<SwitchEntry<'_>>)> = Vec::new();
+
+        for (sk, mut entries) in key_entries {
+            if let Some(irref_pos) = entries.iter().position(|e| e.is_irrefutable(arms)) {
+                entries.truncate(irref_pos + 1);
+            }
+            let raw_val = unsort_key(sk, signed);
+            if entries.len() == 1 && entries[0].is_direct(arms) {
+                let body_bb = get_body_bb(&mut self.b, &mut arm_body_bbs, entries[0].arm_idx);
+                cases.push((raw_val, body_bb));
+            } else {
+                for e in &entries {
+                    let _ = get_body_bb(&mut self.b, &mut arm_body_bbs, e.arm_idx);
+                }
+                let chain_bb = self.b.new_block();
+                cases.push((raw_val, chain_bb));
+                deferred_chains.push((chain_bb, entries));
+            }
+        }
+
+        let lt_op = if signed { BinOp::Lt } else { BinOp::Ult };
+        if !self.emit_rust_switch_bit_test(disc, &cases, deflt_bb)
+            && !self.emit_rust_switch_table(disc, &cases, deflt_bb)
+        {
+            self.emit_rust_switch_search(disc, &cases, lt_op, deflt_bb);
+        }
+
+        for (chain_bb, entries) in deferred_chains {
+            self.terminated = false;
+            self.b.switch_to(chain_bb);
+            for (ei, entry) in entries.iter().enumerate() {
+                let is_last = ei + 1 == entries.len();
+                let fail_bb = if is_last {
+                    deflt_bb
+                } else {
+                    self.b.new_block()
+                };
+                if let Some((vidx, fields)) = entry.variant_fields
+                    && let SwitchTarget::Enum {
+                        enum_ty,
+                        payload_off,
+                        ..
+                    } = target
+                {
+                    let vfields = match self.types().get(enum_ty) {
+                        TypeKind::Enum(e) => e.variants[vidx].fields.clone(),
+                        _ => Vec::new(),
+                    };
+                    let base_addr =
+                        enum_addr.unwrap_or_else(|| self.materialize_addr(inner_val, enum_ty));
+                    for (fidx, fpat) in fields {
+                        if matches!(fpat.kind, HirPatKind::Wildcard) {
+                            continue;
+                        }
+                        let fi = &vfields[*fidx];
+                        let off = (payload_off + fi.offset) as i64;
+                        let faddr = if off == 0 {
+                            base_addr
+                        } else {
+                            self.b.binop_imm(BinOp::Add, base_addr, off)
+                        };
+                        let fv = self.load_irval_from_addr(faddr, fi.ty, false);
+                        self.emit_pat_with_addr(fv, Some(faddr), fi.ty, fpat, Some(fail_bb));
+                        if self.terminated {
+                            break;
+                        }
+                    }
+                }
+                if !self.terminated && !entry.outer_bindings.is_empty() {
+                    let (sv, sa) = load_scrut(self);
+                    for &(local, by_ref, at_inner) in entry.outer_bindings.iter().rev() {
+                        let (bval, baddr, bty) = if at_inner {
+                            (inner_val, inner_addr, cur_ty)
+                        } else {
+                            (sv, sa, sty)
+                        };
+                        self.bind_switch_local(local, by_ref, bval, baddr, bty);
+                    }
+                }
+                if !self.terminated
+                    && let Some(guard) = &arms[entry.arm_idx].guard
+                {
+                    let bb_pass = self.b.new_block();
+                    self.emit_branch_cond(guard, bb_pass, fail_bb);
+                    self.terminated = false;
+                    self.b.switch_to(bb_pass);
+                }
+                if !self.terminated {
+                    let body_bb = arm_body_bbs[entry.arm_idx].unwrap();
+                    self.b.jmp(body_bb);
+                }
+                if !is_last {
+                    self.terminated = false;
+                    self.b.switch_to(fail_bb);
+                }
+            }
+        }
+
+        if let Some((bind_bb, ci, body_bb)) = catch_all_bind_bb {
+            self.terminated = false;
+            self.b.switch_to(bind_bb);
+            let (sv, sa) = load_scrut(self);
+            self.emit_pat_with_addr(sv, sa, sty, &arms[ci].pat, None);
+            if !self.terminated {
+                self.b.jmp(body_bb);
+            }
+        }
+
+        let mut any_reached_merge = false;
+        for (arm_idx, maybe_bb) in arm_body_bbs.into_iter().enumerate() {
+            let Some(body_bb) = maybe_bb else {
+                continue;
+            };
+            self.terminated = false;
+            self.b.switch_to(body_bb);
+            let arm_scope = self.push_scope();
+            let mut pat_locals = Vec::new();
+            collect_pat_local_ids(&arms[arm_idx].pat, &mut pat_locals);
+            for &lid in &pat_locals {
+                self.record_local_binding(lid);
+            }
+            let bv = self.eval_expr_into(&arms[arm_idx].body, arm_dst);
+            if !self.terminated {
+                if has_val && arm_dst.is_none() {
+                    self.store_irval_to_slot(rslot, bv, res_ty);
+                }
+                self.end_scope(arm_scope, None);
+                self.b.jmp(bb_merge);
+                any_reached_merge = true;
+            } else {
+                self.scopes.pop();
+            }
+        }
+
+        if let Some(tb) = trap_bb {
+            self.terminated = false;
+            self.b.switch_to(tb);
+            let _ = self.b.intrinsic(Intrinsic::Trap as i64, Vec::new());
+            self.b.unreachable();
+            return Some((arms.len(), any_reached_merge, false));
+        }
+        if let Some(fb) = fallback_bb {
+            self.terminated = false;
+            self.b.switch_to(fb);
+            return Some((prefix_end, any_reached_merge, true));
+        }
+        Some((arms.len(), any_reached_merge, false))
+    }
+
+    fn bind_switch_local(
+        &mut self,
+        local: LocalId,
+        by_ref: bool,
+        val: IrVal,
+        src_addr: Option<ValueId>,
+        ty: TypeId,
+    ) {
+        let slot = self.local_slots[local.0 as usize];
+        let local_ty = self.f.locals[local.0 as usize].ty;
+        if by_ref {
+            if self.types().is_fat_ptr(local_ty) {
+                if let Some(fat_addr) = src_addr
+                    && slot != 0
+                {
+                    let dst = self.b.local_addr(slot);
+                    self.b.mcpy(dst, fat_addr, 16, 8);
+                }
+            } else {
+                let addr = src_addr.unwrap_or_else(|| self.materialize_fresh_temp_addr(val, ty));
+                if slot != 0 {
+                    self.b.store_local(slot, addr, StoreKind::I64);
+                }
+            }
+        } else {
+            self.store_irval_to_slot(slot, val, ty);
+        }
+    }
+
+    fn emit_rust_switch_table(
+        &mut self,
+        disc: ValueId,
+        cases: &[(i64, BlockId)],
+        deflt: BlockId,
+    ) -> bool {
+        const MIN_CASES: usize = 6;
+        if cases.len() < MIN_CASES {
+            return false;
+        }
+        let lo = cases[0].0;
+        let hi = cases[cases.len() - 1].0;
+        let span = (hi as u64).wrapping_sub(lo as u64);
+        if span >= 2 * cases.len() as u64 || span > 65535 {
+            return false;
+        }
+        let mut targets = vec![deflt; span as usize + 1];
+        for &(v, blk) in cases {
+            targets[(v as u64).wrapping_sub(lo as u64) as usize] = blk;
+        }
+        let idx = if lo != 0 {
+            self.b.binop_imm(BinOp::Sub, disc, lo)
+        } else {
+            disc
+        };
+        let inb = self.b.binop_imm(BinOp::Ult, idx, span as i64 + 1);
+        let dispatch = self.b.new_block();
+        self.b.branch_zero(inb, deflt, dispatch);
+        self.b.switch_to(dispatch);
+        self.b.jump_table(idx, targets);
+        true
+    }
+
+    fn emit_rust_switch_bit_test(
+        &mut self,
+        disc: ValueId,
+        cases: &[(i64, BlockId)],
+        deflt: BlockId,
+    ) -> bool {
+        let active: Vec<(i64, BlockId)> = cases
+            .iter()
+            .copied()
+            .filter(|&(_, blk)| blk != deflt)
+            .collect();
+        if active.len() < 3 {
+            return false;
+        }
+        let lo = active[0].0;
+        let hi = active[active.len() - 1].0;
+        let span = (hi as u64).wrapping_sub(lo as u64);
+        if span >= 64 {
+            return false;
+        }
+        let mut groups: Vec<(BlockId, u64)> = Vec::new();
+        for &(val, blk) in &active {
+            let bit = 1u64 << (val as u64).wrapping_sub(lo as u64);
+            if let Some(entry) = groups.iter_mut().find(|(t, _)| *t == blk) {
+                entry.1 |= bit;
+            } else {
+                if groups.len() >= 3 {
+                    return false;
+                }
+                groups.push((blk, bit));
+            }
+        }
+        if active.len() < groups.len() + 2 {
+            return false;
+        }
+        groups.sort_by_key(|&(_, mask)| core::cmp::Reverse(mask.count_ones()));
+        let idx = if lo != 0 {
+            self.b.binop_imm(BinOp::Sub, disc, lo)
+        } else {
+            disc
+        };
+        let inb = self.b.binop_imm(BinOp::Ult, idx, span as i64 + 1);
+        let check = self.b.new_block();
+        self.b.branch_zero(inb, deflt, check);
+        self.b.switch_to(check);
+        for (i, &(tgt, mask)) in groups.iter().enumerate() {
+            let miss = if i + 1 < groups.len() {
+                self.b.new_block()
+            } else {
+                deflt
+            };
+            let hit = if mask.count_ones() == 1 {
+                self.b
+                    .binop_imm(BinOp::Eq, idx, mask.trailing_zeros() as i64)
+            } else {
+                let m = self.b.imm(mask as i64);
+                let shifted = self.b.binop(BinOp::Shru, m, idx);
+                self.b.binop_imm(BinOp::And, shifted, 1)
+            };
+            self.b.branch_nonzero(hit, tgt, miss);
+            if i + 1 < groups.len() {
+                self.b.switch_to(miss);
+            }
+        }
+        true
+    }
+
+    fn emit_rust_switch_search(
+        &mut self,
+        disc: ValueId,
+        cases: &[(i64, BlockId)],
+        lt_op: BinOp,
+        deflt: BlockId,
+    ) {
+        if self.emit_rust_switch_bit_test(disc, cases, deflt) {
+            return;
+        }
+        match cases {
+            [] => self.b.jmp(deflt),
+            [(val, blk)] => {
+                let eq = self.b.binop_imm(BinOp::Eq, disc, *val);
+                self.b.branch_nonzero(eq, *blk, deflt);
+            }
+            _ => {
+                let mid = cases.len() / 2;
+                let pivot = cases[mid].0;
+                let lt = self.b.binop_imm(lt_op, disc, pivot);
+                let left = self.b.new_block();
+                let ge = self.b.new_block();
+                self.b.branch_nonzero(lt, left, ge);
+                self.b.switch_to(left);
+                self.emit_rust_switch_search(disc, &cases[..mid], lt_op, deflt);
+                self.b.switch_to(ge);
+                self.emit_rust_switch_search(disc, &cases[mid..], lt_op, deflt);
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum SwitchTarget {
+    Enum {
+        enum_ty: TypeId,
+        tag_ty: TypeId,
+        has_payload: bool,
+        payload_off: u64,
+        signed: bool,
+    },
+    Scalar {
+        val_ty: TypeId,
+        signed: bool,
+    },
+}
+
+impl SwitchTarget {
+    fn signed(self) -> bool {
+        match self {
+            SwitchTarget::Enum { signed, .. } | SwitchTarget::Scalar { signed, .. } => signed,
+        }
+    }
+
+    fn disc_ty(self) -> TypeId {
+        match self {
+            SwitchTarget::Enum { tag_ty, .. } => tag_ty,
+            SwitchTarget::Scalar { val_ty, .. } => val_ty,
+        }
+    }
+}
+
+struct SwitchEntry<'p> {
+    arm_idx: usize,
+    outer_bindings: Vec<(LocalId, bool, bool)>,
+    variant_fields: Option<(usize, &'p [(usize, HirPat)])>,
+}
+
+impl<'p> SwitchEntry<'p> {
+    fn is_direct(&self, arms: &[HirMatchArm]) -> bool {
+        arms[self.arm_idx].guard.is_none()
+            && self.outer_bindings.is_empty()
+            && self.variant_fields.is_none()
+    }
+
+    fn is_irrefutable(&self, arms: &[HirMatchArm]) -> bool {
+        arms[self.arm_idx].guard.is_none()
+            && self
+                .variant_fields
+                .is_none_or(|(_, fs)| fs.iter().all(|(_, p)| is_irrefutable_pat(p)))
+    }
+}
+
+fn is_irrefutable_pat(pat: &HirPat) -> bool {
+    match &pat.kind {
+        HirPatKind::Wildcard => true,
+        HirPatKind::Binding { subpat, .. } => subpat.as_deref().is_none_or(is_irrefutable_pat),
+        HirPatKind::Deref(inner) => is_irrefutable_pat(inner),
+        HirPatKind::Struct { fields } => fields.iter().all(|(_, p)| is_irrefutable_pat(p)),
+        HirPatKind::Tuple { elems } | HirPatKind::Array { elems } => {
+            elems.iter().all(|(_, p)| is_irrefutable_pat(p))
+        }
+        _ => false,
+    }
+}
+
+fn normalize_disc_const(v: i128, ty: TypeId, types: &TypeTable) -> i64 {
+    match types.get(ty) {
+        TypeKind::Bool => i64::from(v != 0),
+        TypeKind::Char => (v as u32) as i64,
+        TypeKind::Int(IntKind::I8) => (v as i8) as i64,
+        TypeKind::Int(IntKind::U8) => (v as u8) as i64,
+        TypeKind::Int(IntKind::I16) => (v as i16) as i64,
+        TypeKind::Int(IntKind::U16) => (v as u16) as i64,
+        TypeKind::Int(IntKind::I32) => (v as i32) as i64,
+        TypeKind::Int(IntKind::U32) => (v as u32) as i64,
+        _ => v as i64,
+    }
+}
+
+fn sort_key_for(v: i64, signed: bool) -> u64 {
+    if signed {
+        (v as u64) ^ (1u64 << 63)
+    } else {
+        v as u64
+    }
+}
+
+fn unsort_key(k: u64, signed: bool) -> i64 {
+    if signed {
+        (k ^ (1u64 << 63)) as i64
+    } else {
+        k as i64
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn extract_arm_switch<'p>(
+    pat: &'p HirPat,
+    deref_depth: usize,
+    cur_depth: usize,
+    target: &SwitchTarget,
+    types: &TypeTable,
+    arm_idx: usize,
+    has_guard: bool,
+    outer_binds: &mut Vec<(LocalId, bool, bool)>,
+    out: &mut Vec<(i64, SwitchEntry<'p>)>,
+    is_catch_all: &mut bool,
+) -> bool {
+    match &pat.kind {
+        HirPatKind::Wildcard => {
+            if cur_depth == 0 && outer_binds.is_empty() {
+                *is_catch_all = true;
+                true
+            } else {
+                false
+            }
+        }
+        HirPatKind::Binding {
+            local,
+            by_ref,
+            subpat,
+        } => {
+            if subpat.is_none() {
+                if cur_depth == 0 && outer_binds.is_empty() {
+                    *is_catch_all = true;
+                    true
+                } else {
+                    false
+                }
+            } else if cur_depth == 0 || cur_depth == deref_depth {
+                outer_binds.push((*local, *by_ref, cur_depth == deref_depth && deref_depth > 0));
+                let ok = extract_arm_switch(
+                    subpat.as_deref().unwrap(),
+                    deref_depth,
+                    cur_depth,
+                    target,
+                    types,
+                    arm_idx,
+                    has_guard,
+                    outer_binds,
+                    out,
+                    is_catch_all,
+                );
+                outer_binds.pop();
+                ok
+            } else {
+                false
+            }
+        }
+        HirPatKind::Or(alts) => {
+            for alt in alts {
+                if !extract_arm_switch(
+                    alt,
+                    deref_depth,
+                    cur_depth,
+                    target,
+                    types,
+                    arm_idx,
+                    has_guard,
+                    outer_binds,
+                    out,
+                    is_catch_all,
+                ) || *is_catch_all
+                {
+                    return false;
+                }
+            }
+            true
+        }
+        HirPatKind::Deref(inner) => {
+            if cur_depth < deref_depth {
+                extract_arm_switch(
+                    inner,
+                    deref_depth,
+                    cur_depth + 1,
+                    target,
+                    types,
+                    arm_idx,
+                    has_guard,
+                    outer_binds,
+                    out,
+                    is_catch_all,
+                )
+            } else {
+                false
+            }
+        }
+        HirPatKind::EnumVariant {
+            variant_idx,
+            discriminant,
+            fields,
+        } => {
+            if cur_depth != deref_depth {
+                return false;
+            }
+            let SwitchTarget::Enum { tag_ty, .. } = *target else {
+                return false;
+            };
+            if has_guard && fields.iter().any(|(_, p)| pat_has_or(p)) {
+                return false;
+            }
+            let has_real_fields = fields
+                .iter()
+                .any(|(_, p)| !matches!(p.kind, HirPatKind::Wildcard));
+            let key = normalize_disc_const(*discriminant, tag_ty, types);
+            out.push((
+                key,
+                SwitchEntry {
+                    arm_idx,
+                    outer_bindings: outer_binds.clone(),
+                    variant_fields: has_real_fields.then_some((*variant_idx, fields.as_slice())),
+                },
+            ));
+            true
+        }
+        HirPatKind::IntLit(v) => {
+            if cur_depth != deref_depth {
+                return false;
+            }
+            let SwitchTarget::Scalar { val_ty, .. } = *target else {
+                return false;
+            };
+            let key = normalize_disc_const(*v, val_ty, types);
+            out.push((
+                key,
+                SwitchEntry {
+                    arm_idx,
+                    outer_bindings: outer_binds.clone(),
+                    variant_fields: None,
+                },
+            ));
+            true
+        }
+        HirPatKind::IntRange { lo, hi, inclusive } => {
+            if cur_depth != deref_depth {
+                return false;
+            }
+            let SwitchTarget::Scalar { val_ty, .. } = *target else {
+                return false;
+            };
+            let end = if *inclusive {
+                *hi
+            } else {
+                hi.saturating_sub(1)
+            };
+            if *lo > end {
+                return true;
+            }
+            if end.saturating_sub(*lo) >= 64 {
+                return false;
+            }
+            let mut cur = *lo;
+            loop {
+                let key = normalize_disc_const(cur, val_ty, types);
+                out.push((
+                    key,
+                    SwitchEntry {
+                        arm_idx,
+                        outer_bindings: outer_binds.clone(),
+                        variant_fields: None,
+                    },
+                ));
+                if cur == end {
+                    break;
+                }
+                cur += 1;
+            }
+            true
+        }
+        _ => false,
     }
 }
 

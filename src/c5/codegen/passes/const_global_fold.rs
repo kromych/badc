@@ -31,7 +31,7 @@ use crate::c5::token::Token;
 
 /// An address constant a relocated slot receives at link time, in the
 /// form the IR materializes it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum AddrConst {
     /// `disp` bytes past the object at `base` in this unit's data.
     Data { base: i64, disp: i64 },
@@ -197,7 +197,7 @@ impl<'a> ConstData<'a> {
                 .label_data_slots()
                 .map(|(off, _)| (off as i64, None)),
         );
-        relocs.sort_unstable_by_key(|&(off, _)| off);
+        relocs.sort_unstable_by_key(|&(off, sym)| (off, sym));
         let mut objects: Vec<(i64, i64)> = (program.symbols.iter())
             .filter(|s| {
                 s.class == Token::Glo as i64

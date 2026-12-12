@@ -99,8 +99,13 @@ fn plan(func: &FunctionSsa, alloc: &Allocation) -> Vec<Run> {
     }
     let preds = super::mem2reg::predecessors(func);
     // Blocks in tape order, so a chain link is a neighboring pair.
+    // Tie-break empty blocks sharing `inst_range.start` deterministically
+    // (matching `remat.rs`), independent of the unstable sort algorithm.
     let mut order: Vec<usize> = (0..func.blocks.len()).collect();
-    order.sort_unstable_by_key(|&b| func.blocks[b].inst_range.start);
+    order.sort_unstable_by_key(|&b| {
+        let r = &func.blocks[b].inst_range;
+        (r.start, r.end, b)
+    });
     // Per value, the run it was last seen in plus that run's first and
     // last use, so a run is closed without re-scanning the block.
     let mut seen: Vec<u32> = vec![u32::MAX; n];
@@ -1164,5 +1169,46 @@ mod tests {
             vec![block(0..3, Terminator::Return(None))],
         );
         assert!(plan_heads(&f, &alloc_spilling_v0(3)).is_empty());
+    }
+
+    /// Empty blocks sharing `inst_range.start` with a non-empty block sort
+    /// deterministically by `(start, end, block_id)`, independent of unstable
+    /// sort tie-breaking.
+    #[test]
+    fn empty_block_tie_order_is_deterministic() {
+        let f_after = func_with(
+            vec![load(), store_of(0), store_of(0)],
+            vec![
+                block(
+                    0..2,
+                    Terminator::Bz {
+                        cond: 0,
+                        target: 2,
+                        fall_through: 1,
+                    },
+                ),
+                block(2..3, Terminator::Return(None)),
+                block(2..2, Terminator::Return(None)),
+            ],
+        );
+        let f_before = func_with(
+            vec![load(), store_of(0), store_of(0)],
+            vec![
+                block(
+                    0..2,
+                    Terminator::Bz {
+                        cond: 0,
+                        target: 1,
+                        fall_through: 2,
+                    },
+                ),
+                block(2..2, Terminator::Return(None)),
+                block(2..3, Terminator::Return(None)),
+            ],
+        );
+        assert_eq!(
+            plan(&f_after, &alloc_spilling_v0(3)).len(),
+            plan(&f_before, &alloc_spilling_v0(3)).len(),
+        );
     }
 }

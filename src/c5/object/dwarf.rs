@@ -319,7 +319,12 @@ fn end_of_user_text(build: &Build) -> usize {
 fn collect_subprograms(build: &Build, target: Target, code_vmaddr: u64) -> Vec<Subprog> {
     let mut out: Vec<Subprog> = Vec::new();
     let mut ent_pcs: Vec<usize> = build.func_ent_pcs.clone();
-    ent_pcs.sort_unstable_by_key(|&pc| build.pc_to_native.get(pc).copied().unwrap_or(usize::MAX));
+    ent_pcs.sort_unstable_by_key(|&pc| {
+        (
+            build.pc_to_native.get(pc).copied().unwrap_or(usize::MAX),
+            pc,
+        )
+    });
     // Sentinel for end-of-last-function range. The PLT trampoline pool is
     // appended to `build.text` after the last user function; addresses
     // inside the pool must NOT fall inside any user `Subprog`'s [low_pc,

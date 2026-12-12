@@ -259,6 +259,18 @@ Phases are ordered so foundational correctness, module resolution, and type infe
     9. Format alignment, fill, and padding for `String`, `Cow<str>`, and primitive int/float/bool/char paths + negative-integer space-vs-zero padding (`core_prelude/string_rc.rs`, `core_prelude/fmt.rs`, `sema/body/format.rs`)
     10. Rust `Debug` escaping (`\n`, `\t`, `\r`, `\\`, `\"`, `\0`, `\u{..}`) for `str`, `&str`, `String`, and `char` (`core_prelude/fmt.rs`, `core_prelude/string_rc.rs`)
   - **Regression & CI gate**: `46/46` `rust::` unit tests (`phase15_self_hosted_cli_suite_regressions` covering all 10 fixes), `12/12` `cli_rust`, `cargo fmt --check`, `cargo clippy --locked --all-features --all-targets -- -D warnings` (`0` warnings), `58/58` adversarial tests, `25/25` Top 25 crates (`-O`), and `50/50` Next 50 crates (`-O`)
+- [x] **100% bit-for-bit parity (`badc0` vs `badc3_opt`) across Stage 1/2/3, snapshots, perf benchmarks, C demos, and CPython 3.15.1**:
+  - **Determinism & sort tie-order audit fixes (`src/c5/` & `src/cli/`)**: eliminated the sole remaining `badc0` vs `badc3_opt` codegen difference by tie-breaking `split_ranges.rs` (`(r.start, r.end, b)`, matching `remat.rs`, plus unit test `empty_block_tie_order_is_deterministic`), and hardened 5 additional sites across `c5`/`cli` (`dwarf.rs` `ent_pcs`, `synth_build.rs` `early_returns`, `const_global_fold.rs` `relocs`, `loop_vec.rs` `extern_imm_data_refs`, and `cli/native_link.rs` `take_alternates` sorting over `HashMap`)
+  - **All 3 bootstrap stages (`-O --verify-ssa`) now match bit-for-bit (`Stage 1 == Stage 2 == Stage 3`)**:
+    - Stage 1 (`badc0 -> badc1_opt`): `401.51s`, `34,839,472` bytes, `sha256 = f8460ed61ed7183dd3b8ebf35096f89193a9abe4566eabcc8760d405b41416cb`
+    - Stage 2 (`badc1_opt -> badc2_opt`): `1,528.87s`, `34,839,472` bytes, `sha256 = f8460ed61ed7183dd3b8ebf35096f89193a9abe4566eabcc8760d405b41416cb`
+    - Stage 3 (`badc2_opt -> badc3_opt`): `1,425.90s`, `34,839,472` bytes, `sha256 = f8460ed61ed7183dd3b8ebf35096f89193a9abe4566eabcc8760d405b41416cb`
+  - **100.0% byte-for-byte parity between upstream `rustc`-built `badc0` and self-compiled `badc3_opt`**:
+    - **Snapshots**: **`5,511 / 5,511` (`100.0%`)** bit-for-bit identical across all `1,859` C fixtures (`scripts/snapshots.py --budget` green; `vla_element_types.{ssa,x64.asm}` updated)
+    - **Perf benchmarks (`tests/perf/`)**: **`25 / 25` (`-O0`)** and **`25 / 25` (`-O -DNDEBUG`)** bit-for-bit identical (`0` diffs, all `25/25` run `rc=0`), including `sieve.c`, `sqlite.c`, `sqlite_bench.c`, `quickjs_bench.c`, `compress.c`, `crypto.c`, `h2o_rhf.c`, `stb.c`, `sudoku.c`
+    - **14 real C demos**: **`14 / 14` (`-O0`)** and **`14 / 14` (`-O`)** bit-for-bit identical (`0` diffs): `sqlite3`, `bzip2`, `nasm` (88 TUs, both `libnasm.a` and `nasm`), `tinycc` (12 TUs), `lua` (33 TUs), `quickjs` (8 TUs), `chibicc` (9 TUs), `bearssl` (100+ TUs), `miniz`, `kissfft`, `monocypher`, `tweetnacl`, `threads.c`, `maze.c`
+    - **CPython 3.15.1 demo (`demos/python/build.py`, `SOURCE_DATE_EPOCH=1700000000`)**: **`277 / 277` object files** (`0` diffs) and the **`9,899,504`-byte `python` executable** (`sha256 = 25722d43f0585b0f134eb497e1d9efc891c16e4f5b137b99799040507baa6b59`) **100.0% bit-for-bit identical**, passing CPython's Tier-1 test slice (`exit=0`)
+
 
 
 

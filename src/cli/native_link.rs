@@ -1145,10 +1145,11 @@ impl Selection {
 
     /// Undefined names with an alternate ask for it once the archives stall.
     fn take_alternates(&mut self) -> bool {
-        let stalled: Vec<(String, String)> = (self.alternates.iter())
+        let mut stalled: Vec<(String, String)> = (self.alternates.iter())
             .filter(|(name, _)| self.undefined.contains_key(*name))
             .map(|(n, a)| (n.clone(), a.clone()))
             .collect();
+        stalled.sort();
         let mut progress = false;
         for (name, alt) in stalled {
             let by = self.undefined.remove(&name).unwrap_or_default();

@@ -3276,7 +3276,7 @@ impl<'a> EmitCtx<'a> {
             self.b
                 .func
                 .extern_imm_data_refs
-                .sort_unstable_by_key(|&(id, _)| id);
+                .sort_unstable_by_key(|&(id, sym)| (id, sym));
         }
         self.dom_scalar_cache.insert(v, new_id);
         new_id

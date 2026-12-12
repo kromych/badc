@@ -361,7 +361,7 @@ fn synth_program_and_build(
             exit: (exit - begin) as u32,
         })
         .collect();
-    early_returns.sort_unstable_by_key(|e| e.begin);
+    early_returns.sort_unstable_by_key(|e| (e.begin, e.frame, e.exit));
     let copy_relocs = synth_copy_relocs(merged, target)?;
     let dynamic_exports = synth_dynamic_exports(
         merged,

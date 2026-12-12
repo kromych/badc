@@ -988,13 +988,14 @@ pub(crate) fn emit_ftell_i64(m: &mut ModuleIrGen<'_>, b: &mut SsaBuilder, fp: Va
 }
 
 /// Step a seekable stream back by one newline-terminated record (`BACKSPACE`).
+/// `ftell` counts buffered input and output alike, and the `fseek` that follows is the
+/// positioning C17 7.21.5.3p7 requires between output and input.
 /// Signature: `(fp: ptr)`.
 pub(crate) fn ensure_io_backspace(m: &mut ModuleIrGen<'_>) -> usize {
     const NAME: &str = "__f90_backspace";
     if let Some(&pc) = m.runtime_pcs.get(NAME) {
         return pc;
     }
-    let fflush_b = m.ensure_libc_fn("fflush", &[Ty::LongLong as i64], Ty::Int as i64, false);
     let fseek_b = m.ensure_libc_fn(
         "fseek",
         &[Ty::LongLong as i64, Ty::LongLong as i64, Ty::Int as i64],
@@ -1004,7 +1005,6 @@ pub(crate) fn ensure_io_backspace(m: &mut ModuleIrGen<'_>) -> usize {
     let fgetc_b = m.ensure_libc_fn("fgetc", &[Ty::LongLong as i64], Ty::Int as i64, false);
     let (ent_pc, mut b, args) = begin_helper(m, NAME, &[(LoadKind::I64, false)], false, 0);
     let fp = args[0];
-    b.call_ext(fflush_b, alloc::vec![fp], FpMask::EMPTY, false);
     let pos = emit_ftell_i64(m, &mut b, fp);
     let has_pos = b.binop_imm(BinOp::Gt, pos, 0);
     let step_bb = b.new_block();

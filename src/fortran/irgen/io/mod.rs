@@ -822,6 +822,28 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         }
     }
 
+    /// `fflush` the stream `fp` of the unit in `slot_idx` unless its last transfer was
+    /// input: C17 7.21.5.2 leaves that undefined, and msvcrt then drops the buffered
+    /// input without moving the file position back.
+    fn emit_flush_unit(&mut self, slot_idx: ValueId, fp: ValueId) {
+        let fflush_b =
+            self.m
+                .ensure_libc_fn("fflush", &[Ty::LongLong as i64], Ty::Int as i64, false);
+        let modes_g = self.m.ensure_unit_modes_table();
+        let modes_base = self.m.emit_runtime_global(&mut self.b, modes_g);
+        let mode_slot = self.b.binop(BinOp::Add, modes_base, slot_idx);
+        let mode = self.b.load(mode_slot, LoadKind::U8);
+        let after_input = self.b.binop_imm(BinOp::Eq, mode, 1);
+        let flush_bb = self.b.new_block();
+        let done_bb = self.b.new_block();
+        self.b.branch_nonzero(after_input, done_bb, flush_bb);
+        self.b.switch_to(flush_bb);
+        self.b
+            .call_ext(fflush_b, alloc::vec![fp], FpMask::EMPTY, false);
+        self.b.jmp(done_bb);
+        self.b.switch_to(done_bb);
+    }
+
     pub(crate) fn lower_file_pos_stmt(
         &mut self,
         op: FilePosOp,
@@ -834,19 +856,19 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             let fflush_b =
                 self.m
                     .ensure_libc_fn("fflush", &[Ty::LongLong as i64], Ty::Int as i64, false);
-            let stream_s = self.b.alloc_synthetic_local();
-            self.b.store_local(stream_s, fp, StoreKind::I64);
+            let file_bb = self.b.new_block();
             let std_bb = self.b.new_block();
-            let flush_bb = self.b.new_block();
-            self.b.branch_nonzero(fp, flush_bb, std_bb);
+            let done_bb = self.b.new_block();
+            self.b.branch_nonzero(fp, file_bb, std_bb);
+            self.b.switch_to(file_bb);
+            self.emit_flush_unit(slot_idx, fp);
+            self.b.jmp(done_bb);
             self.b.switch_to(std_bb);
             let out = self.m.emit_stdout_stream(&mut self.b);
-            self.b.store_local(stream_s, out, StoreKind::I64);
-            self.b.jmp(flush_bb);
-            self.b.switch_to(flush_bb);
-            let stream = self.b.load_local(stream_s, LoadKind::I64);
             self.b
-                .call_ext(fflush_b, alloc::vec![stream], FpMask::EMPTY, false);
+                .call_ext(fflush_b, alloc::vec![out], FpMask::EMPTY, false);
+            self.b.jmp(done_bb);
+            self.b.switch_to(done_bb);
             if let Some(ios) = iostat {
                 let z = self.b.imm(0);
                 self.store_iostat(ios, z);
@@ -867,13 +889,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     .call_ext(rewind_b, alloc::vec![fp], FpMask::EMPTY, false);
                 self.emit_reset_slot_mode(slot_idx);
             }
-            FilePosOp::Endfile | FilePosOp::Flush => {
-                let fflush_b =
-                    self.m
-                        .ensure_libc_fn("fflush", &[Ty::LongLong as i64], Ty::Int as i64, false);
-                self.b
-                    .call_ext(fflush_b, alloc::vec![fp], FpMask::EMPTY, false);
-            }
+            FilePosOp::Endfile | FilePosOp::Flush => self.emit_flush_unit(slot_idx, fp),
             FilePosOp::Backspace => {
                 let bs_pc = ensure_io_backspace(self.m);
                 self.b.call(
@@ -1052,15 +1068,11 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 self.b.jmp(done_bb);
                 self.b.switch_to(done_bb);
             } else if let Some(fp) = unit_fp {
-                let fflush_b =
-                    self.m
-                        .ensure_libc_fn("fflush", &[Ty::LongLong as i64], Ty::Int as i64, false);
+                // The seek to the end delivers pending output before the size is read.
                 let ok_bb = self.b.new_block();
                 let done_bb = self.b.new_block();
                 self.b.branch_nonzero(fp, ok_bb, done_bb);
                 self.b.switch_to(ok_bb);
-                self.b
-                    .call_ext(fflush_b, alloc::vec![fp], FpMask::EMPTY, false);
                 let cur = emit_ftell_i64(self.m, &mut self.b, fp);
                 self.b
                     .call_ext(fseek_b, alloc::vec![fp, z, seek_end], FpMask::EMPTY, false);

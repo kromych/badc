@@ -873,6 +873,45 @@ end program append_io
     assert_eq!(run_all(&src), 181);
 }
 
+/// INQUIRE(SIZE=), FLUSH, and BACKSPACE after a READ that left input buffered keep the
+/// unit at the record after the one read; none of them calls `fflush` on input.
+#[test]
+#[cfg(feature = "std")]
+fn size_inquiry_flush_and_backspace_after_input_keep_the_position() {
+    let src = r#"
+program after_input
+  implicit none
+  integer :: u, sz
+  character(len=8) :: ln
+  open(newunit=u, status='scratch')
+  write(u, '(A)') 'line1'
+  write(u, '(A)') 'line2'
+  write(u, '(A)') 'line3'
+  write(u, '(A)') 'line4'
+  rewind(u)
+  read(u, '(A)') ln
+  inquire(unit=u, size=sz)
+  if (sz /= 24) stop 1
+  read(u, '(A)') ln
+  if (ln /= 'line2') stop 2
+  flush(u)
+  read(u, '(A)') ln
+  if (ln /= 'line3') stop 3
+  backspace(u)
+  backspace(u)
+  read(u, '(A)') ln
+  if (ln /= 'line2') stop 4
+  backspace(u)
+  backspace(u)
+  read(u, '(A)') ln
+  if (ln /= 'line1') stop 5
+  close(u)
+  stop 60
+end program after_input
+"#;
+    assert_eq!(run_all(src), 60);
+}
+
 /// The end of a program -- its last statement, STOP, and the EXIT intrinsic -- closes
 /// the units it connected, and FLUSH of a unit with no file flushes `stdout`, while the
 /// process holds the lock of a stream the program does not own. The C library's other

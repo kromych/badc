@@ -1079,11 +1079,10 @@ jobs:
           cargo fmt --check
           cargo clippy --locked --target wasm32-unknown-unknown -- -D warnings
 
-  # badc's Modula-2, Hare, C3 and Zig frontends, each an opt-in feature
-  # outside `full`: their lints and documentation links, their unit and CLI
-  # tests, and the Modula-2, Hare and C3 frontends over their languages'
-  # vendored suites. One runner per
-  # object format. Hare targets Linux; a C3 program importing C3's standard
+  # badc's Modula-2, Hare, C3, Zig and Fortran frontends, each an opt-in
+  # feature outside `full`: their lints and documentation links, their unit
+  # and CLI tests, and the Modula-2, Hare and C3 frontends over their
+  # languages' vendored suites. One runner per object format. Hare targets Linux; a C3 program importing C3's standard
   # library does not link on Windows yet (the C3 driver adds no Windows
   # system library), so C3's suites run on Linux and macOS.
   frontends:
@@ -1100,7 +1099,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     env:
-      FRONTENDS: full modula2 hare c3 zig
+      FRONTENDS: full modula2 hare c3 zig fortran
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -1123,9 +1122,9 @@ jobs:
       - name: badc with the frontends
         run: cargo build --release --locked --features "${{ env.FRONTENDS }}"
       - name: frontend unit tests
-        run: 'python scripts/cargo_test.py --release --locked --features "${{ env.FRONTENDS }}" --lib -- m2:: hare:: c3:: zig::'
+        run: 'python scripts/cargo_test.py --release --locked --features "${{ env.FRONTENDS }}" --lib -- m2:: hare:: c3:: zig:: fortran::'
       - name: frontend CLI tests
-        run: python scripts/cargo_test.py --release --locked --features "${{ env.FRONTENDS }}" --test cli_modula2 --test cli_hare_smoke --test cli_c3 --test cli_zig
+        run: python scripts/cargo_test.py --release --locked --features "${{ env.FRONTENDS }}" --test cli_modula2 --test cli_hare_smoke --test cli_c3 --test cli_zig --test cli_fortran
       - name: Modula-2 suites (gm2, ACK)
         run: python demos/modula2/smoke.py
       - name: Hare toolchain built with badc, and badc --hare over its tests

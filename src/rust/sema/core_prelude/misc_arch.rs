@@ -191,24 +191,24 @@ pub mod hash {
             }
         }
     }
-    impl<T: Hash> Hash for [T] {
-        fn hash<H: Hasher>(&self, state: &mut H) {
-            state.write_usize(self.len());
-            let mut i: usize = 0;
-            while i < self.len() {
-                Hash::hash(&self[i], state);
-                i += 1;
-            }
-        }
-    }
     impl<T: Hash> Hash for &[T] {
         fn hash<H: Hasher>(&self, state: &mut H) {
             Hash::hash(*self, state);
         }
     }
+    impl<T: Hash, const N: usize> Hash for [T; N] {
+        fn hash<H: Hasher>(&self, state: &mut H) {
+            Hash::hash(self.as_slice(), state);
+        }
+    }
     impl<T: Hash> Hash for &mut [T] {
         fn hash<H: Hasher>(&self, state: &mut H) {
             Hash::hash(&**self, state);
+        }
+    }
+    impl<A: Hash> Hash for (A,) {
+        fn hash<H: Hasher>(&self, state: &mut H) {
+            Hash::hash(&self.0, state);
         }
     }
     impl<A: Hash, B: Hash> Hash for (A, B) {
@@ -217,6 +217,21 @@ pub mod hash {
             Hash::hash(&self.1, state);
         }
     }
+    macro_rules! impl_hash_tuple {
+        ($($t:ident : $i:tt),+) => {
+            impl<$($t: Hash),+> Hash for ($($t,)+) {
+                fn hash<H: Hasher>(&self, state: &mut H) {
+                    $(Hash::hash(&self.$i, state);)+
+                }
+            }
+        };
+    }
+    impl_hash_tuple!(A: 0, B: 1, C: 2);
+    impl_hash_tuple!(A: 0, B: 1, C: 2, D: 3);
+    impl_hash_tuple!(A: 0, B: 1, C: 2, D: 3, E: 4);
+    impl_hash_tuple!(A: 0, B: 1, C: 2, D: 3, E: 4, F: 5);
+    impl_hash_tuple!(A: 0, B: 1, C: 2, D: 3, E: 4, F: 5, G: 6);
+    impl_hash_tuple!(A: 0, B: 1, C: 2, D: 3, E: 4, F: 5, G: 6, H: 7);
 }
 
 pub mod task {
@@ -499,6 +514,12 @@ pub mod time {
         pub const fn as_secs(&self) -> u64 {
             self.secs
         }
+        pub fn as_secs_f64(&self) -> f64 {
+            (self.secs as f64) + ((self.nanos as f64) / 1_000_000_000.0)
+        }
+        pub fn as_secs_f32(&self) -> f32 {
+            (self.secs as f32) + ((self.nanos as f32) / 1_000_000_000.0)
+        }
         pub const fn subsec_nanos(&self) -> u32 {
             self.nanos
         }
@@ -510,6 +531,9 @@ pub mod time {
         }
         pub const fn as_millis(&self) -> u128 {
             (self.secs as u128) * 1_000 + ((self.nanos / 1_000_000) as u128)
+        }
+        pub const fn as_micros(&self) -> u128 {
+            (self.secs as u128) * 1_000_000 + ((self.nanos / 1_000) as u128)
         }
         pub const fn as_nanos(&self) -> u128 {
             (self.secs as u128) * 1_000_000_000 + (self.nanos as u128)
@@ -646,6 +670,63 @@ pub mod time {
         type Output = Duration;
         fn sub(self, other: Instant) -> Duration {
             self.saturating_duration_since(other)
+        }
+    }
+
+    #[derive(Copy, Clone, PartialEq, Eq, Debug)]
+    pub struct SystemTimeError(Duration);
+    impl SystemTimeError {
+        pub fn duration(&self) -> Duration { self.0 }
+    }
+    impl crate::fmt::Display for SystemTimeError {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            f.write_str("second time provided was later than self")
+        }
+    }
+    impl crate::error::Error for SystemTimeError {}
+
+    #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+    pub struct SystemTime {
+        secs: u64,
+        nanos: u32,
+    }
+
+    pub const UNIX_EPOCH: SystemTime = SystemTime { secs: 0, nanos: 0 };
+
+    impl SystemTime {
+        pub const UNIX_EPOCH: SystemTime = SystemTime { secs: 0, nanos: 0 };
+
+        pub const fn __from_unix(secs: u64, nanos: u32) -> SystemTime {
+            SystemTime { secs, nanos }
+        }
+
+        pub fn now() -> SystemTime {
+            let mut ts = __Timespec { tv_sec: 0, tv_nsec: 0 };
+            unsafe { let _ = clock_gettime(0, &mut ts as *mut __Timespec); }
+            SystemTime {
+                secs: if ts.tv_sec > 0 { ts.tv_sec as u64 } else { 0 },
+                nanos: if ts.tv_nsec > 0 { ts.tv_nsec as u32 } else { 0 },
+            }
+        }
+
+        pub fn duration_since(&self, earlier: SystemTime) -> crate::result::Result<Duration, SystemTimeError> {
+            if self.secs < earlier.secs || (self.secs == earlier.secs && self.nanos < earlier.nanos) {
+                let d = if earlier.nanos >= self.nanos {
+                    Duration { secs: earlier.secs - self.secs, nanos: earlier.nanos - self.nanos }
+                } else {
+                    Duration { secs: earlier.secs - self.secs - 1, nanos: earlier.nanos + 1_000_000_000 - self.nanos }
+                };
+                return crate::result::Result::Err(SystemTimeError(d));
+            }
+            if self.nanos >= earlier.nanos {
+                crate::result::Result::Ok(Duration { secs: self.secs - earlier.secs, nanos: self.nanos - earlier.nanos })
+            } else {
+                crate::result::Result::Ok(Duration { secs: self.secs - earlier.secs - 1, nanos: self.nanos + 1_000_000_000 - earlier.nanos })
+            }
+        }
+
+        pub fn elapsed(&self) -> crate::result::Result<Duration, SystemTimeError> {
+            SystemTime::now().duration_since(*self)
         }
     }
 }
@@ -1296,8 +1377,46 @@ impl str {
 }
 
 macro_rules! impl_uint_ext {
-    ($t:ty, $bits:expr, $bytes:expr) => {
+    ($t:ty, $s:ty, $bits:expr, $bytes:expr) => {
         impl $t {
+            pub const fn wrapping_div(self, rhs: $t) -> $t {
+                self / rhs
+            }
+            pub const fn wrapping_rem(self, rhs: $t) -> $t {
+                self % rhs
+            }
+            pub const fn wrapping_add_signed(self, rhs: $s) -> $t {
+                self.wrapping_add(rhs as $t)
+            }
+            pub const fn checked_add_signed(self, rhs: $s) -> crate::option::Option<$t> {
+                let (res, overflowed) = self.overflowing_add(rhs as $t);
+                if overflowed == (rhs < 0) {
+                    crate::option::Option::Some(res)
+                } else {
+                    crate::option::Option::None
+                }
+            }
+            pub const fn saturating_add_signed(self, rhs: $s) -> $t {
+                match self.checked_add_signed(rhs) {
+                    crate::option::Option::Some(v) => v,
+                    crate::option::Option::None => if rhs < 0 { 0 } else { <$t>::MAX },
+                }
+            }
+            pub const fn next_multiple_of(self, rhs: $t) -> $t {
+                let r = self % rhs;
+                if r == 0 { self } else { self + (rhs - r) }
+            }
+            pub const fn checked_next_multiple_of(self, rhs: $t) -> crate::option::Option<$t> {
+                if rhs == 0 {
+                    return crate::option::Option::None;
+                }
+                let r = self % rhs;
+                if r == 0 {
+                    crate::option::Option::Some(self)
+                } else {
+                    self.checked_add(rhs - r)
+                }
+            }
             pub const fn wrapping_shl(self, rhs: u32) -> $t {
                 self << (rhs & (($bits as u32) - 1))
             }
@@ -1461,6 +1580,24 @@ macro_rules! impl_uint_ext {
             pub const fn ilog2(self) -> u32 {
                 (($bits as u32) - 1) - self.leading_zeros()
             }
+            pub const fn ilog10(self) -> u32 {
+                let mut v = self;
+                let mut n: u32 = 0;
+                while v >= 10 {
+                    v /= 10;
+                    n += 1;
+                }
+                n
+            }
+            pub const fn ilog(self, base: $t) -> u32 {
+                let mut v = self;
+                let mut n: u32 = 0;
+                while v >= base {
+                    v /= base;
+                    n += 1;
+                }
+                n
+            }
             pub const fn count_zeros(self) -> u32 {
                 (!self).count_ones()
             }
@@ -1470,20 +1607,97 @@ macro_rules! impl_uint_ext {
             pub const fn trailing_ones(self) -> u32 {
                 (!self).trailing_zeros()
             }
+            pub const fn isolate_lowest_one(self) -> $t {
+                self & self.wrapping_neg()
+            }
+            pub const fn reverse_bits(self) -> $t {
+                let mut x = self;
+                let mut out: $t = 0;
+                let mut i: u32 = 0;
+                while i < ($bits as u32) {
+                    out = (out << 1) | (x & 1);
+                    x >>= 1;
+                    i += 1;
+                }
+                out
+            }
         }
     };
 }
 
-impl_uint_ext!(u8, 8, 1);
-impl_uint_ext!(u16, 16, 2);
-impl_uint_ext!(u32, 32, 4);
-impl_uint_ext!(u64, 64, 8);
-impl_uint_ext!(usize, 64, 8);
-impl_uint_ext!(u128, 128, 16);
+impl_uint_ext!(u8, i8, 8, 1);
+impl_uint_ext!(u16, i16, 16, 2);
+impl_uint_ext!(u32, i32, 32, 4);
+impl_uint_ext!(u64, i64, 64, 8);
+impl_uint_ext!(usize, isize, 64, 8);
+impl_uint_ext!(u128, i128, 128, 16);
 
 macro_rules! impl_sint_ext {
     ($t:ty, $u:ty, $bits:expr, $bytes:expr) => {
         impl $t {
+            pub const fn wrapping_div(self, rhs: $t) -> $t {
+                if self == <$t>::MIN && rhs == -1 { self } else { self / rhs }
+            }
+            pub const fn wrapping_rem(self, rhs: $t) -> $t {
+                if self == <$t>::MIN && rhs == -1 { 0 } else { self % rhs }
+            }
+            pub const fn wrapping_add_unsigned(self, rhs: $u) -> $t {
+                self.wrapping_add(rhs as $t)
+            }
+            pub const fn wrapping_sub_unsigned(self, rhs: $u) -> $t {
+                self.wrapping_sub(rhs as $t)
+            }
+            pub const fn checked_add_unsigned(self, rhs: $u) -> crate::option::Option<$t> {
+                let res = self.wrapping_add(rhs as $t);
+                if res >= self {
+                    crate::option::Option::Some(res)
+                } else {
+                    crate::option::Option::None
+                }
+            }
+            pub const fn checked_sub_unsigned(self, rhs: $u) -> crate::option::Option<$t> {
+                let res = self.wrapping_sub(rhs as $t);
+                if res <= self {
+                    crate::option::Option::Some(res)
+                } else {
+                    crate::option::Option::None
+                }
+            }
+            pub const fn saturating_add_unsigned(self, rhs: $u) -> $t {
+                match self.checked_add_unsigned(rhs) {
+                    crate::option::Option::Some(v) => v,
+                    crate::option::Option::None => <$t>::MAX,
+                }
+            }
+            pub const fn saturating_sub_unsigned(self, rhs: $u) -> $t {
+                match self.checked_sub_unsigned(rhs) {
+                    crate::option::Option::Some(v) => v,
+                    crate::option::Option::None => <$t>::MIN,
+                }
+            }
+            pub const fn next_multiple_of(self, rhs: $t) -> $t {
+                let r = self % rhs;
+                if r == 0 {
+                    self
+                } else if (r > 0 && rhs > 0) || (r < 0 && rhs < 0) {
+                    self + (rhs - r)
+                } else {
+                    self - r
+                }
+            }
+            pub const fn checked_next_multiple_of(self, rhs: $t) -> crate::option::Option<$t> {
+                if rhs == 0 {
+                    return crate::option::Option::None;
+                }
+                let r = self.wrapping_rem(rhs);
+                if r == 0 {
+                    crate::option::Option::Some(self)
+                } else if (r > 0 && rhs > 0) || (r < 0 && rhs < 0) {
+                    self.checked_add(rhs - r)
+                } else {
+                    self.checked_sub(r)
+                }
+            }
             pub const fn wrapping_shl(self, rhs: u32) -> $t {
                 self << (rhs & (($bits as u32) - 1))
             }
@@ -1635,6 +1849,12 @@ macro_rules! impl_sint_ext {
             }
             pub const fn trailing_ones(self) -> u32 {
                 (!self).trailing_zeros()
+            }
+            pub const fn isolate_lowest_one(self) -> $t {
+                self & self.wrapping_neg()
+            }
+            pub const fn reverse_bits(self) -> $t {
+                (self as $u).reverse_bits() as $t
             }
             pub const fn unsigned_abs(self) -> $u {
                 self.wrapping_abs() as $u

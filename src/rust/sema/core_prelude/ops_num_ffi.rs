@@ -100,7 +100,7 @@ pub mod ops {
         fn index_mut(&mut self, index: Idx) -> &mut Self::Output;
     }
 
-    #[derive(Copy, Clone, PartialEq, Eq)]
+    #[derive(Copy, Clone, PartialEq, Eq, Debug)]
     pub struct Range<Idx> {
         pub start: Idx,
         pub end: Idx,
@@ -123,7 +123,7 @@ pub mod ops {
         }
     }
 
-    #[derive(Copy, Clone, PartialEq, Eq)]
+    #[derive(Copy, Clone, PartialEq, Eq, Debug)]
     pub struct RangeFrom<Idx> {
         pub start: Idx,
     }
@@ -134,7 +134,7 @@ pub mod ops {
         }
     }
 
-    #[derive(Copy, Clone, PartialEq, Eq)]
+    #[derive(Copy, Clone, PartialEq, Eq, Debug)]
     pub struct RangeTo<Idx> {
         pub end: Idx,
     }
@@ -145,10 +145,10 @@ pub mod ops {
         }
     }
 
-    #[derive(Copy, Clone, PartialEq, Eq)]
+    #[derive(Copy, Clone, PartialEq, Eq, Debug)]
     pub struct RangeFull;
 
-    #[derive(Copy, Clone, PartialEq, Eq)]
+    #[derive(Copy, Clone, PartialEq, Eq, Debug)]
     pub struct RangeInclusive<Idx> {
         pub start: Idx,
         pub end: Idx,
@@ -176,7 +176,7 @@ pub mod ops {
         }
     }
 
-    #[derive(Copy, Clone, PartialEq, Eq)]
+    #[derive(Copy, Clone, PartialEq, Eq, Debug)]
     pub struct RangeToInclusive<Idx> {
         pub end: Idx,
     }
@@ -187,14 +187,14 @@ pub mod ops {
         }
     }
 
-    #[derive(Copy, Clone, PartialEq, Eq)]
+    #[derive(Copy, Clone, PartialEq, Eq, Debug)]
     pub enum Bound<T> {
         Included(T),
         Excluded(T),
         Unbounded,
     }
 
-    #[derive(Copy, Clone, PartialEq, Eq)]
+    #[derive(Copy, Clone, PartialEq, Eq, Debug)]
     pub enum ControlFlow<B, C = ()> {
         Continue(C),
         Break(B),
@@ -409,6 +409,22 @@ pub mod ops {
     impl<T> RangeBounds<T> for RangeFrom<T> {
         fn start_bound(&self) -> Bound<&T> { Bound::Included(&self.start) }
         fn end_bound(&self) -> Bound<&T> { Bound::Unbounded }
+    }
+    impl<T> RangeBounds<T> for (Bound<T>, Bound<T>) {
+        fn start_bound(&self) -> Bound<&T> {
+            match &self.0 {
+                Bound::Included(v) => Bound::Included(v),
+                Bound::Excluded(v) => Bound::Excluded(v),
+                Bound::Unbounded => Bound::Unbounded,
+            }
+        }
+        fn end_bound(&self) -> Bound<&T> {
+            match &self.1 {
+                Bound::Included(v) => Bound::Included(v),
+                Bound::Excluded(v) => Bound::Excluded(v),
+                Bound::Unbounded => Bound::Unbounded,
+            }
+        }
     }
     impl<T> RangeBounds<T> for RangeTo<T> {
         fn start_bound(&self) -> Bound<&T> { Bound::Unbounded }
@@ -717,6 +733,71 @@ pub mod num {
             Result::Err(e) => Result::Err(e),
         }
     }
+
+    pub fn __parse_u128_radix(src: &str, radix: u32, max_val: u128) -> Result<u128, ParseIntError> {
+        let bytes = src.as_bytes();
+        if bytes.is_empty() || radix < 2 || radix > 36 {
+            return Result::Err(ParseIntError);
+        }
+        let mut i: usize = 0;
+        if bytes[0] == b'+' {
+            i = 1;
+            if i >= bytes.len() {
+                return Result::Err(ParseIntError);
+            }
+        }
+        let r = radix as u128;
+        let mut acc: u128 = 0;
+        while i < bytes.len() {
+            let b = bytes[i];
+            let d: u32 = if b >= b'0' && b <= b'9' {
+                (b - b'0') as u32
+            } else if b >= b'a' && b <= b'z' {
+                (b - b'a') as u32 + 10
+            } else if b >= b'A' && b <= b'Z' {
+                (b - b'A') as u32 + 10
+            } else {
+                return Result::Err(ParseIntError);
+            };
+            if d >= radix {
+                return Result::Err(ParseIntError);
+            }
+            let du = d as u128;
+            if acc > (max_val - du) / r {
+                return Result::Err(ParseIntError);
+            }
+            acc = acc * r + du;
+            i += 1;
+        }
+        Result::Ok(acc)
+    }
+
+    pub fn __parse_i128_radix(src: &str, radix: u32) -> Result<i128, ParseIntError> {
+        let bytes = src.as_bytes();
+        if bytes.is_empty() {
+            return Result::Err(ParseIntError);
+        }
+        let (neg, rest) = if bytes[0] == b'-' {
+            (true, &src[1..])
+        } else {
+            (false, src)
+        };
+        let limit: u128 = if neg {
+            1u128 << 127
+        } else {
+            (!0u128) >> 1
+        };
+        match __parse_u128_radix(rest, radix, limit) {
+            Result::Ok(mag) => {
+                if neg {
+                    Result::Ok((0u128).wrapping_sub(mag) as i128)
+                } else {
+                    Result::Ok(mag as i128)
+                }
+            }
+            Result::Err(e) => Result::Err(e),
+        }
+    }
 }
 
 impl u8 {
@@ -788,10 +869,7 @@ impl usize {
 }
 impl u128 {
     pub fn from_str_radix(src: &str, radix: u32) -> crate::result::Result<u128, crate::num::ParseIntError> {
-        match crate::num::__parse_u64_radix(src, radix, u64::MAX) {
-            crate::result::Result::Ok(v) => crate::result::Result::Ok(v as u128),
-            crate::result::Result::Err(e) => crate::result::Result::Err(e),
-        }
+        crate::num::__parse_u128_radix(src, radix, !0u128)
     }
     pub fn cmp(&self, other: &u128) -> crate::cmp::Ordering {
         if *self < *other { crate::cmp::Ordering::Less } else if *self > *other { crate::cmp::Ordering::Greater } else { crate::cmp::Ordering::Equal }
@@ -869,10 +947,7 @@ impl isize {
 }
 impl i128 {
     pub fn from_str_radix(src: &str, radix: u32) -> crate::result::Result<i128, crate::num::ParseIntError> {
-        match crate::num::__parse_i64_radix(src, radix, i64::MIN, i64::MAX) {
-            crate::result::Result::Ok(v) => crate::result::Result::Ok(v as i128),
-            crate::result::Result::Err(e) => crate::result::Result::Err(e),
-        }
+        crate::num::__parse_i128_radix(src, radix)
     }
     pub fn cmp(&self, other: &i128) -> crate::cmp::Ordering {
         if *self < *other { crate::cmp::Ordering::Less } else if *self > *other { crate::cmp::Ordering::Greater } else { crate::cmp::Ordering::Equal }
@@ -1052,6 +1127,9 @@ pub mod ffi {
         pub fn to_str(&self) -> crate::result::Result<&str, crate::str::Utf8Error> {
             crate::str::from_utf8(self.to_bytes())
         }
+        pub fn to_string_lossy(&self) -> crate::borrow::Cow<str> {
+            crate::string::String::from_utf8_lossy(self.to_bytes())
+        }
     }
     impl crate::cmp::PartialEq for CStr {
         fn eq(&self, other: &CStr) -> bool {
@@ -1076,6 +1154,13 @@ pub mod ffi {
     #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub struct CString {
         inner: crate::vec::Vec<u8>,
+    }
+    impl crate::default::Default for CString {
+        fn default() -> CString {
+            let mut v: crate::vec::Vec<u8> = crate::vec::Vec::with_capacity(1);
+            v.push(0);
+            CString { inner: v }
+        }
     }
     impl CString {
         pub fn new<T: crate::convert::AsRef<[u8]>>(t: T) -> crate::result::Result<CString, NulError> {
@@ -1111,6 +1196,28 @@ pub mod ffi {
         }
         pub fn into_bytes_with_nul(self) -> crate::vec::Vec<u8> {
             self.inner
+        }
+        pub fn into_raw(self) -> *mut c_char {
+            let len = self.inner.len();
+            let raw = unsafe { crate::alloc::malloc(if len == 0 { 1 } else { len }) };
+            if len > 0 {
+                unsafe { crate::alloc::memcpy(raw, self.inner.as_ptr(), len); }
+            }
+            raw as *mut c_char
+        }
+        pub unsafe fn from_raw(ptr: *mut c_char) -> CString {
+            let mut v: crate::vec::Vec<u8> = crate::vec::Vec::new();
+            let mut i: usize = 0;
+            loop {
+                let b = unsafe { *((ptr as *const u8).add(i)) };
+                v.push(b);
+                if b == 0 {
+                    break;
+                }
+                i += 1;
+            }
+            unsafe { crate::alloc::free(ptr as *mut u8); }
+            CString { inner: v }
         }
     }
     impl crate::ops::Deref for CString {
@@ -1523,6 +1630,9 @@ pub mod os {
                     _marker: crate::marker::PhantomData,
                 }
             }
+            pub const fn __raw(&self) -> RawFd {
+                self.fd
+            }
             pub fn try_clone_to_owned(&self) -> crate::io::Result<OwnedFd> {
                 let n = unsafe { dup(self.fd) };
                 if n < 0 {
@@ -1648,9 +1758,34 @@ pub mod os {
                 fn mode(&mut self, mode: u32) -> &mut Self;
             }
             impl OpenOptionsExt for crate::fs::OpenOptions {
-                fn mode(&mut self, _mode: u32) -> &mut crate::fs::OpenOptions {
+                fn mode(&mut self, mode: u32) -> &mut crate::fs::OpenOptions {
+                    self.__set_mode(mode);
                     self
                 }
+            }
+            pub trait PermissionsExt {
+                fn mode(&self) -> u32;
+                fn set_mode(&mut self, mode: u32);
+                fn from_mode(mode: u32) -> Self;
+            }
+            impl PermissionsExt for crate::fs::Permissions {
+                fn mode(&self) -> u32 { self.__mode() }
+                fn set_mode(&mut self, mode: u32) { self.__set_mode(mode); }
+                fn from_mode(mode: u32) -> crate::fs::Permissions {
+                    crate::fs::Permissions::__from_mode(mode)
+                }
+            }
+            pub trait MetadataExt {
+                fn dev(&self) -> u64;
+                fn ino(&self) -> u64;
+                fn mode(&self) -> u32;
+                fn size(&self) -> u64;
+            }
+            impl MetadataExt for crate::fs::Metadata {
+                fn dev(&self) -> u64 { self.__dev() }
+                fn ino(&self) -> u64 { self.__ino() }
+                fn mode(&self) -> u32 { 0o644 }
+                fn size(&self) -> u64 { self.len() }
             }
         }
 

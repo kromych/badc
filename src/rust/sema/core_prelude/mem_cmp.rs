@@ -434,10 +434,22 @@ pub mod cmp {
         fn eq(&self, other: &crate::rc::Rc<T>) -> bool { <T as PartialEq>::eq(&**self, &**other) }
     }
     impl<T: Eq + ?Sized> Eq for crate::rc::Rc<T> {}
+    impl<T: PartialOrd + ?Sized> PartialOrd for crate::rc::Rc<T> {
+        fn partial_cmp(&self, other: &crate::rc::Rc<T>) -> Option<Ordering> { <T as PartialOrd>::partial_cmp(&**self, &**other) }
+    }
+    impl<T: Ord + ?Sized> Ord for crate::rc::Rc<T> {
+        fn cmp(&self, other: &crate::rc::Rc<T>) -> Ordering { <T as Ord>::cmp(&**self, &**other) }
+    }
     impl<T: PartialEq + ?Sized> PartialEq for crate::sync::Arc<T> {
         fn eq(&self, other: &crate::sync::Arc<T>) -> bool { <T as PartialEq>::eq(&**self, &**other) }
     }
     impl<T: Eq + ?Sized> Eq for crate::sync::Arc<T> {}
+    impl<T: PartialOrd + ?Sized> PartialOrd for crate::sync::Arc<T> {
+        fn partial_cmp(&self, other: &crate::sync::Arc<T>) -> Option<Ordering> { <T as PartialOrd>::partial_cmp(&**self, &**other) }
+    }
+    impl<T: Ord + ?Sized> Ord for crate::sync::Arc<T> {
+        fn cmp(&self, other: &crate::sync::Arc<T>) -> Ordering { <T as Ord>::cmp(&**self, &**other) }
+    }
     impl<T: PartialEq, E: PartialEq> PartialEq for crate::result::Result<T, E> {
         fn eq(&self, other: &crate::result::Result<T, E>) -> bool {
             match (self, other) {
@@ -452,15 +464,6 @@ pub mod cmp {
         fn eq(&self, other: &(T,)) -> bool { <T as PartialEq>::eq(&self.0, &other.0) }
     }
     impl<T: Eq> Eq for (T,) {}
-    impl<A: PartialEq, B: PartialEq, C: PartialEq, D: PartialEq> PartialEq for (A, B, C, D) {
-        fn eq(&self, other: &(A, B, C, D)) -> bool {
-            <A as PartialEq>::eq(&self.0, &other.0)
-                && <B as PartialEq>::eq(&self.1, &other.1)
-                && <C as PartialEq>::eq(&self.2, &other.2)
-                && <D as PartialEq>::eq(&self.3, &other.3)
-        }
-    }
-    impl<A: Eq, B: Eq, C: Eq, D: Eq> Eq for (A, B, C, D) {}
     macro_rules! impl_peq_tuple {
         ($($t:ident : $i:tt),+) => {
             impl<$($t: PartialEq),+> PartialEq for ($($t,)+) {
@@ -471,7 +474,6 @@ pub mod cmp {
             impl<$($t: Eq),+> Eq for ($($t,)+) {}
         };
     }
-    impl_peq_tuple!(A: 0, B: 1, C: 2, D: 3, E: 4);
     impl_peq_tuple!(A: 0, B: 1, C: 2, D: 3, E: 4, F: 5);
     impl_peq_tuple!(A: 0, B: 1, C: 2, D: 3, E: 4, F: 5, G: 6);
     impl_peq_tuple!(A: 0, B: 1, C: 2, D: 3, E: 4, F: 5, G: 6, H: 7);
@@ -744,7 +746,7 @@ pub mod mem {
     }
 
     pub fn take<T: crate::default::Default>(dest: &mut T) -> T {
-        replace(dest, T::default())
+        replace(dest, <T as crate::default::Default>::default())
     }
 
     pub const fn size_of<T>() -> usize {
@@ -1390,6 +1392,13 @@ pub mod cell {
     impl<T> crate::default::Default for OnceCell<T> {
         fn default() -> OnceCell<T> {
             OnceCell::new()
+        }
+    }
+    impl<T> crate::convert::From<T> for OnceCell<T> {
+        fn from(value: T) -> OnceCell<T> {
+            let cell = OnceCell::new();
+            let _ = cell.set(value);
+            cell
         }
     }
     impl<T: crate::clone::Clone> crate::clone::Clone for OnceCell<T> {

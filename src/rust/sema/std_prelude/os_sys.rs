@@ -867,6 +867,27 @@ pub mod thread {
 
     extern "C" {
         fn usleep(usec: u32) -> i32;
+        fn sysconf(name: i32) -> isize;
+        fn pthread_attr_init(attr: *mut u8) -> i32;
+        fn pthread_attr_destroy(attr: *mut u8) -> i32;
+        fn pthread_attr_setstacksize(attr: *mut u8, stacksize: usize) -> i32;
+        fn pthread_create(
+            thread: *mut u64,
+            attr: *const u8,
+            start_routine: extern "C" fn(*mut u8) -> *mut u8,
+            arg: *mut u8,
+        ) -> i32;
+        fn pthread_join(thread: u64, retval: *mut *mut u8) -> i32;
+    }
+
+    pub fn available_parallelism() -> crate::io::Result<crate::num::NonZeroUsize> {
+        #[cfg(target_os = "macos")]
+        let sc_name: i32 = 58;
+        #[cfg(not(target_os = "macos"))]
+        let sc_name: i32 = 84;
+        let n = unsafe { sysconf(sc_name) };
+        let count: usize = if n > 0 { n as usize } else { 1usize };
+        Result::Ok(crate::num::NonZeroUsize::new(count).unwrap())
     }
 
     #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -940,10 +961,125 @@ pub mod thread {
         pub fn unpark(&self) {}
     }
 
+    struct __ThreadState<F, T> {
+        func: Option<F>,
+        result: Option<T>,
+    }
+
+    extern "C" fn __thread_entry<F: FnOnce() -> T, T>(arg: *mut u8) -> *mut u8 {
+        let state = unsafe { &mut *(arg as *mut __ThreadState<F, T>) };
+        if let Option::Some(f) = state.func.take() {
+            state.result = Option::Some(f());
+        }
+        0 as *mut u8
+    }
+
+    fn __thread_take<F, T>(tid: u64, raw: *mut u8) -> T {
+        let mut rv: *mut u8 = 0 as *mut u8;
+        unsafe { let _ = pthread_join(tid, &mut rv as *mut *mut u8); }
+        let mut b: crate::boxed::Box<__ThreadState<F, T>> = unsafe {
+            crate::boxed::Box::from_raw(raw as *mut __ThreadState<F, T>)
+        };
+        b.result.take().unwrap()
+    }
+
     pub struct JoinHandle<T> {
         val: Option<T>,
+        tid: u64,
+        raw_state: *mut u8,
+        take_fn: Option<fn(u64, *mut u8) -> T>,
     }
     impl<T> JoinHandle<T> {
+        pub fn join(mut self) -> Result<T, crate::boxed::Box<dyn crate::any::Any>> {
+            if let Option::Some(take) = self.take_fn {
+                return Result::Ok(take(self.tid, self.raw_state));
+            }
+            Result::Ok(self.val.take().unwrap())
+        }
+        pub fn is_finished(&self) -> bool { self.take_fn.is_none() }
+        pub fn thread(&self) -> Thread { current() }
+    }
+
+    pub fn spawn<F: FnOnce() -> T, T>(f: F) -> JoinHandle<T> {
+        JoinHandle {
+            val: Option::Some(f()),
+            tid: 0,
+            raw_state: 0 as *mut u8,
+            take_fn: Option::None,
+        }
+    }
+
+    pub struct Builder {
+        name: Option<String>,
+        stack_size: usize,
+    }
+    impl Builder {
+        pub fn new() -> Builder { Builder { name: Option::None, stack_size: 0 } }
+        pub fn name(mut self, name: String) -> Builder { self.name = Option::Some(name); self }
+        pub fn stack_size(mut self, size: usize) -> Builder { self.stack_size = size; self }
+        pub fn spawn<F: FnOnce() -> T, T>(self, f: F) -> crate::io::Result<JoinHandle<T>> {
+            if self.stack_size == 0 {
+                return Result::Ok(spawn(f));
+            }
+            let min_stack: usize = 65536;
+            let sz: usize = if self.stack_size < min_stack {
+                min_stack
+            } else {
+                (self.stack_size + 16383) & !16383usize
+            };
+            let mut attr: [u64; 16] = [0u64; 16];
+            let rc_init = unsafe { pthread_attr_init(attr.as_mut_ptr() as *mut u8) };
+            if rc_init != 0 {
+                return Result::Err(crate::io::Error::from_raw_os_error(rc_init));
+            }
+            let rc_sz = unsafe { pthread_attr_setstacksize(attr.as_mut_ptr() as *mut u8, sz) };
+            if rc_sz != 0 {
+                unsafe { let _ = pthread_attr_destroy(attr.as_mut_ptr() as *mut u8); }
+                return Result::Err(crate::io::Error::from_raw_os_error(rc_sz));
+            }
+            let boxed = crate::boxed::Box::new(__ThreadState::<F, T> {
+                func: Option::Some(f),
+                result: Option::None,
+            });
+            let raw = crate::boxed::Box::into_raw(boxed) as *mut u8;
+            let mut tid: u64 = 0;
+            let entry: extern "C" fn(*mut u8) -> *mut u8 = __thread_entry::<F, T>;
+            let rc_cr = unsafe {
+                pthread_create(
+                    &mut tid as *mut u64,
+                    attr.as_ptr() as *const u8,
+                    entry,
+                    raw,
+                )
+            };
+            unsafe { let _ = pthread_attr_destroy(attr.as_mut_ptr() as *mut u8); }
+            if rc_cr != 0 {
+                let _drop_back: crate::boxed::Box<__ThreadState<F, T>> = unsafe {
+                    crate::boxed::Box::from_raw(raw as *mut __ThreadState<F, T>)
+                };
+                return Result::Err(crate::io::Error::from_raw_os_error(rc_cr));
+            }
+            let take: fn(u64, *mut u8) -> T = __thread_take::<F, T>;
+            Result::Ok(JoinHandle {
+                val: Option::None,
+                tid,
+                raw_state: raw,
+                take_fn: Option::Some(take),
+            })
+        }
+        pub fn spawn_scoped<F: FnOnce() -> T, T>(
+            self,
+            _scope: &Scope,
+            f: F,
+        ) -> crate::io::Result<ScopedJoinHandle<T>> {
+            Result::Ok(ScopedJoinHandle { val: Option::Some(f()) })
+        }
+    }
+
+    pub struct ScopedJoinHandle<T> {
+        val: Option<T>,
+    }
+    impl<T> ScopedJoinHandle<T> {
         pub fn join(mut self) -> Result<T, crate::boxed::Box<dyn crate::any::Any>> {
             Result::Ok(self.val.take().unwrap())
         }
@@ -951,20 +1087,18 @@ pub mod thread {
         pub fn thread(&self) -> Thread { current() }
     }
 
-    pub fn spawn<F: FnOnce() -> T, T>(f: F) -> JoinHandle<T> {
-        JoinHandle { val: Option::Some(f()) }
+    pub struct Scope {
+        _priv: (),
+    }
+    impl Scope {
+        pub fn spawn<F: FnOnce() -> T, T>(&self, f: F) -> ScopedJoinHandle<T> {
+            ScopedJoinHandle { val: Option::Some(f()) }
+        }
     }
 
-    pub struct Builder {
-        name: Option<String>,
-    }
-    impl Builder {
-        pub fn new() -> Builder { Builder { name: Option::None } }
-        pub fn name(mut self, name: String) -> Builder { self.name = Option::Some(name); self }
-        pub fn stack_size(self, _size: usize) -> Builder { self }
-        pub fn spawn<F: FnOnce() -> T, T>(self, f: F) -> crate::io::Result<JoinHandle<T>> {
-            Result::Ok(spawn(f))
-        }
+    pub fn scope<F: FnOnce(&Scope) -> T, T>(f: F) -> T {
+        let s = Scope { _priv: () };
+        f(&s)
     }
 
     pub fn current() -> Thread {
@@ -990,6 +1124,10 @@ pub mod panic {
     pub trait RefUnwindSafe {}
     impl<T> UnwindSafe for T {}
     impl<T> RefUnwindSafe for T {}
+
+    pub fn resume_unwind(_payload: crate::boxed::Box<dyn crate::any::Any>) -> ! {
+        panic!("resumed unwind")
+    }
 
     #[derive(Copy, Clone, Default, Debug)]
     pub struct AssertUnwindSafe<T>(pub T);

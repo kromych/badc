@@ -140,11 +140,6 @@ pub mod default {
             crate::marker::PhantomData
         }
     }
-    impl<T: Default> Default for crate::boxed::Box<T> {
-        fn default() -> crate::boxed::Box<T> {
-            crate::boxed::Box::new(T::default())
-        }
-    }
     impl<T> Default for crate::vec::Vec<T> {
         fn default() -> crate::vec::Vec<T> {
             crate::vec::Vec::new()
@@ -165,12 +160,27 @@ pub mod default {
             crate::cell::RefCell::new(T::default())
         }
     }
-    impl<A: Default, B: Default> Default for (A, B) {
-        fn default() -> (A, B) { (A::default(), B::default()) }
+    macro_rules! impl_default_tuple {
+        ($($t:ident),+) => {
+            impl<$($t: Default),+> Default for ($($t,)+) {
+                fn default() -> ($($t,)+) {
+                    ($(<$t as Default>::default(),)+)
+                }
+            }
+        };
     }
-    impl<A: Default, B: Default, C: Default> Default for (A, B, C) {
-        fn default() -> (A, B, C) { (A::default(), B::default(), C::default()) }
-    }
+    impl_default_tuple!(A);
+    impl_default_tuple!(A, B);
+    impl_default_tuple!(A, B, C);
+    impl_default_tuple!(A, B, C, D);
+    impl_default_tuple!(A, B, C, D, E);
+    impl_default_tuple!(A, B, C, D, E, F);
+    impl_default_tuple!(A, B, C, D, E, F, G);
+    impl_default_tuple!(A, B, C, D, E, F, G, H);
+    impl_default_tuple!(A, B, C, D, E, F, G, H, I);
+    impl_default_tuple!(A, B, C, D, E, F, G, H, I, J);
+    impl_default_tuple!(A, B, C, D, E, F, G, H, I, J, K);
+    impl_default_tuple!(A, B, C, D, E, F, G, H, I, J, K, L);
 }
 
 pub mod convert {

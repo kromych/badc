@@ -5,22 +5,27 @@ pub mod iter {
         type Item;
         fn next(&mut self) -> Option<Self::Item>;
 
+        #[inline]
         fn size_hint(&self) -> (usize, Option<usize>) {
             (0, Option::None)
         }
 
+        #[inline]
         fn map<B, F: FnMut(Self::Item) -> B>(self, f: F) -> Map<Self, F> {
             Map { iter: self, f }
         }
 
+        #[inline]
         fn inspect<F: FnMut(&Self::Item)>(self, f: F) -> Inspect<Self, F> {
             Inspect { iter: self, f }
         }
 
+        #[inline]
         fn filter<P: FnMut(&Self::Item) -> bool>(self, predicate: P) -> Filter<Self, P> {
             Filter { iter: self, predicate }
         }
 
+        #[inline]
         fn filter_map<B, F: FnMut(Self::Item) -> Option<B>>(self, f: F) -> FilterMap<Self, F> {
             FilterMap { iter: self, f }
         }
@@ -70,46 +75,57 @@ pub mod iter {
             (a, b)
         }
 
+        #[inline]
         fn enumerate(self) -> Enumerate<Self> {
             Enumerate { iter: self, count: 0 }
         }
 
+        #[inline]
         fn zip<U: IntoIterator>(self, other: U) -> Zip<Self, U::IntoIter> {
             Zip { a: self, b: other.into_iter() }
         }
 
+        #[inline]
         fn take(self, n: usize) -> Take<Self> {
             Take { iter: self, n }
         }
 
+        #[inline]
         fn take_while<P: FnMut(&Self::Item) -> bool>(self, predicate: P) -> TakeWhile<Self, P> {
             TakeWhile { iter: self, flag: false, predicate }
         }
 
+        #[inline]
         fn skip(self, n: usize) -> Skip<Self> {
             Skip { iter: self, n }
         }
 
+        #[inline]
         fn skip_while<P: FnMut(&Self::Item) -> bool>(self, predicate: P) -> SkipWhile<Self, P> {
             SkipWhile { iter: self, flag: false, predicate }
         }
 
+        #[inline]
         fn chain<U: IntoIterator<Item = Self::Item>>(self, other: U) -> Chain<Self, U::IntoIter> {
             Chain { a: self, b: other.into_iter(), a_done: false }
         }
 
+        #[inline]
         fn rev(self) -> Rev<Self> {
             Rev { iter: self }
         }
 
+        #[inline]
         fn fuse(self) -> Fuse<Self> {
             Fuse { iter: self, done: false }
         }
 
+        #[inline]
         fn step_by(self, step: usize) -> StepBy<Self> {
             StepBy { iter: self, step, first_take: true }
         }
 
+        #[inline]
         fn fold<B, F: FnMut(B, Self::Item) -> B>(mut self, mut init: B, mut f: F) -> B {
             while let Option::Some(x) = self.next() {
                 init = f(init, x);
@@ -131,6 +147,7 @@ pub mod iter {
             crate::ops::Try::from_output(init)
         }
 
+        #[inline]
         fn for_each<F: FnMut(Self::Item)>(mut self, mut f: F) {
             while let Option::Some(x) = self.next() {
                 f(x);
@@ -166,6 +183,7 @@ pub mod iter {
             crate::result::Result::Ok(acc)
         }
 
+        #[inline]
         fn count(mut self) -> usize {
             let mut n: usize = 0;
             while let Option::Some(_) = self.next() {
@@ -192,6 +210,7 @@ pub mod iter {
             Option::None
         }
 
+        #[inline]
         fn any<F: FnMut(Self::Item) -> bool>(&mut self, mut f: F) -> bool {
             while let Option::Some(x) = self.next() {
                 if f(x) {
@@ -201,6 +220,7 @@ pub mod iter {
             false
         }
 
+        #[inline]
         fn all<F: FnMut(Self::Item) -> bool>(&mut self, mut f: F) -> bool {
             while let Option::Some(x) = self.next() {
                 if !f(x) {
@@ -210,6 +230,7 @@ pub mod iter {
             true
         }
 
+        #[inline]
         fn find<P: FnMut(&Self::Item) -> bool>(&mut self, mut predicate: P) -> Option<Self::Item> {
             while let Option::Some(x) = self.next() {
                 if predicate(&x) {
@@ -219,6 +240,7 @@ pub mod iter {
             Option::None
         }
 
+        #[inline]
         fn position<P: FnMut(Self::Item) -> bool>(&mut self, mut predicate: P) -> Option<usize> {
             let mut i: usize = 0;
             while let Option::Some(x) = self.next() {
@@ -230,6 +252,7 @@ pub mod iter {
             Option::None
         }
 
+        #[inline]
         fn collect<B: FromIterator<Self::Item>>(self) -> B {
             <B as FromIterator<Self::Item>>::from_iter(self)
         }
@@ -242,14 +265,17 @@ pub mod iter {
             <P as Product<Self::Item>>::product(self)
         }
 
+        #[inline]
         fn cloned(self) -> Cloned<Self> {
             Cloned { iter: self }
         }
 
+        #[inline]
         fn copied(self) -> Copied<Self> {
             Copied { iter: self }
         }
 
+        #[inline]
         fn by_ref(&mut self) -> &mut Self {
             self
         }
@@ -367,6 +393,7 @@ pub mod iter {
             Option::Some(acc)
         }
 
+        #[inline]
         fn find_map<B, F: FnMut(Self::Item) -> Option<B>>(&mut self, mut f: F) -> Option<B> {
             while let Option::Some(x) = self.next() {
                 if let Option::Some(b) = f(x) {
@@ -492,18 +519,21 @@ pub mod iter {
 
     impl<I: Iterator<Item = &T>, T: crate::clone::Clone> Iterator for Cloned<I> {
         type Item = T;
+        #[inline]
         fn next(&mut self) -> Option<T> {
             match self.iter.next() {
                 Option::Some(r) => Option::Some(crate::clone::Clone::clone(r)),
                 Option::None => Option::None,
             }
         }
+        #[inline]
         fn size_hint(&self) -> (usize, Option<usize>) {
             self.iter.size_hint()
         }
     }
 
     impl<I: DoubleEndedIterator + Iterator<Item = &T>, T: crate::clone::Clone> DoubleEndedIterator for Cloned<I> {
+        #[inline]
         fn next_back(&mut self) -> Option<T> {
             match self.iter.next_back() {
                 Option::Some(r) => Option::Some(crate::clone::Clone::clone(r)),
@@ -513,6 +543,7 @@ pub mod iter {
     }
 
     impl<I: ExactSizeIterator + Iterator<Item = &T>, T: crate::clone::Clone> ExactSizeIterator for Cloned<I> {
+        #[inline]
         fn len(&self) -> usize {
             ExactSizeIterator::len(&self.iter)
         }
@@ -523,6 +554,7 @@ pub mod iter {
     }
 
     impl<I: crate::clone::Clone> crate::clone::Clone for Copied<I> {
+        #[inline]
         fn clone(&self) -> Copied<I> {
             Copied {
                 iter: <I as crate::clone::Clone>::clone(&self.iter),
@@ -532,18 +564,21 @@ pub mod iter {
 
     impl<I: Iterator<Item = &T>, T: crate::marker::Copy> Iterator for Copied<I> {
         type Item = T;
+        #[inline]
         fn next(&mut self) -> Option<T> {
             match self.iter.next() {
                 Option::Some(r) => Option::Some(*r),
                 Option::None => Option::None,
             }
         }
+        #[inline]
         fn size_hint(&self) -> (usize, Option<usize>) {
             self.iter.size_hint()
         }
     }
 
     impl<I: DoubleEndedIterator + Iterator<Item = &T>, T: crate::marker::Copy> DoubleEndedIterator for Copied<I> {
+        #[inline]
         fn next_back(&mut self) -> Option<T> {
             match self.iter.next_back() {
                 Option::Some(r) => Option::Some(*r),
@@ -553,6 +588,7 @@ pub mod iter {
     }
 
     impl<I: ExactSizeIterator + Iterator<Item = &T>, T: crate::marker::Copy> ExactSizeIterator for Copied<I> {
+        #[inline]
         fn len(&self) -> usize {
             ExactSizeIterator::len(&self.iter)
         }
@@ -622,6 +658,7 @@ pub mod iter {
     impl<I: Iterator> IntoIterator for I {
         type Item = I::Item;
         type IntoIter = I;
+        #[inline]
         fn into_iter(self) -> I {
             self
         }
@@ -957,18 +994,21 @@ pub mod iter {
 
     impl<I: Iterator, F: FnMut(I::Item) -> B, B> Iterator for Map<I, F> {
         type Item = B;
+        #[inline]
         fn next(&mut self) -> Option<B> {
             match self.iter.next() {
                 Option::Some(x) => Option::Some((self.f)(x)),
                 Option::None => Option::None,
             }
         }
+        #[inline]
         fn size_hint(&self) -> (usize, Option<usize>) {
             self.iter.size_hint()
         }
     }
 
     impl<I: DoubleEndedIterator, F: FnMut(I::Item) -> B, B> DoubleEndedIterator for Map<I, F> {
+        #[inline]
         fn next_back(&mut self) -> Option<B> {
             match self.iter.next_back() {
                 Option::Some(x) => Option::Some((self.f)(x)),
@@ -978,6 +1018,7 @@ pub mod iter {
     }
 
     impl<I: ExactSizeIterator, F: FnMut(I::Item) -> B, B> ExactSizeIterator for Map<I, F> {
+        #[inline]
         fn len(&self) -> usize {
             ExactSizeIterator::len(&self.iter)
         }
@@ -999,6 +1040,7 @@ pub mod iter {
 
     impl<I: Iterator, P: FnMut(&I::Item) -> bool> Iterator for Filter<I, P> {
         type Item = I::Item;
+        #[inline]
         fn next(&mut self) -> Option<I::Item> {
             while let Option::Some(x) = self.iter.next() {
                 if (self.predicate)(&x) {
@@ -1010,6 +1052,7 @@ pub mod iter {
     }
 
     impl<I: DoubleEndedIterator, P: FnMut(&I::Item) -> bool> DoubleEndedIterator for Filter<I, P> {
+        #[inline]
         fn next_back(&mut self) -> Option<I::Item> {
             while let Option::Some(x) = self.iter.next_back() {
                 if (self.predicate)(&x) {
@@ -1065,6 +1108,7 @@ pub mod iter {
 
     impl<I: Iterator, F: FnMut(I::Item) -> Option<B>, B> Iterator for FilterMap<I, F> {
         type Item = B;
+        #[inline]
         fn next(&mut self) -> Option<B> {
             while let Option::Some(x) = self.iter.next() {
                 if let Option::Some(y) = (self.f)(x) {
@@ -1153,6 +1197,7 @@ pub mod iter {
 
     impl<I: Iterator> Iterator for Enumerate<I> {
         type Item = (usize, I::Item);
+        #[inline]
         fn next(&mut self) -> Option<(usize, I::Item)> {
             match self.iter.next() {
                 Option::Some(x) => {
@@ -1163,15 +1208,21 @@ pub mod iter {
                 Option::None => Option::None,
             }
         }
+        #[inline]
+        fn size_hint(&self) -> (usize, Option<usize>) {
+            self.iter.size_hint()
+        }
     }
 
     impl<I: ExactSizeIterator> ExactSizeIterator for Enumerate<I> {
+        #[inline]
         fn len(&self) -> usize {
             ExactSizeIterator::len(&self.iter)
         }
     }
 
     impl<I: DoubleEndedIterator + ExactSizeIterator> DoubleEndedIterator for Enumerate<I> {
+        #[inline]
         fn next_back(&mut self) -> Option<(usize, I::Item)> {
             match self.iter.next_back() {
                 Option::Some(x) => {
@@ -1190,6 +1241,7 @@ pub mod iter {
 
     impl<A: Iterator, B: Iterator> Iterator for Zip<A, B> {
         type Item = (A::Item, B::Item);
+        #[inline]
         fn next(&mut self) -> Option<(A::Item, B::Item)> {
             match self.a.next() {
                 Option::Some(x) => match self.b.next() {
@@ -1198,6 +1250,19 @@ pub mod iter {
                 },
                 Option::None => Option::None,
             }
+        }
+        #[inline]
+        fn size_hint(&self) -> (usize, Option<usize>) {
+            let (al, ah) = self.a.size_hint();
+            let (bl, bh) = self.b.size_hint();
+            let lo = if al < bl { al } else { bl };
+            let hi = match (ah, bh) {
+                (Option::Some(x), Option::Some(y)) => Option::Some(if x < y { x } else { y }),
+                (Option::Some(x), Option::None) => Option::Some(x),
+                (Option::None, Option::Some(y)) => Option::Some(y),
+                (Option::None, Option::None) => Option::None,
+            };
+            (lo, hi)
         }
     }
 
@@ -1260,12 +1325,23 @@ pub mod iter {
 
     impl<I: Iterator> Iterator for Take<I> {
         type Item = I::Item;
+        #[inline]
         fn next(&mut self) -> Option<I::Item> {
             if self.n == 0 {
                 return Option::None;
             }
             self.n -= 1;
             self.iter.next()
+        }
+        #[inline]
+        fn size_hint(&self) -> (usize, Option<usize>) {
+            let (lo, hi) = self.iter.size_hint();
+            let lo2 = if lo < self.n { lo } else { self.n };
+            let hi2 = match hi {
+                Option::Some(h) => Option::Some(if h < self.n { h } else { self.n }),
+                Option::None => Option::Some(self.n),
+            };
+            (lo2, hi2)
         }
     }
 
@@ -1298,6 +1374,7 @@ pub mod iter {
 
     impl<I: Iterator> Iterator for Skip<I> {
         type Item = I::Item;
+        #[inline]
         fn next(&mut self) -> Option<I::Item> {
             while self.n > 0 {
                 self.n -= 1;
@@ -1307,6 +1384,16 @@ pub mod iter {
                 }
             }
             self.iter.next()
+        }
+        #[inline]
+        fn size_hint(&self) -> (usize, Option<usize>) {
+            let (lo, hi) = self.iter.size_hint();
+            let lo2 = if lo > self.n { lo - self.n } else { 0 };
+            let hi2 = match hi {
+                Option::Some(h) => Option::Some(if h > self.n { h - self.n } else { 0 }),
+                Option::None => Option::None,
+            };
+            (lo2, hi2)
         }
     }
 
@@ -1385,6 +1472,7 @@ pub mod iter {
     impl<T> IntoIterator for &[T] {
         type Item = &T;
         type IntoIter = crate::slice::SliceIter<T>;
+        #[inline]
         fn into_iter(self) -> crate::slice::SliceIter<T> {
             crate::slice::iter(self)
         }
@@ -1393,6 +1481,7 @@ pub mod iter {
     impl<T> IntoIterator for &mut [T] {
         type Item = &mut T;
         type IntoIter = crate::slice::SliceIterMut<T>;
+        #[inline]
         fn into_iter(self) -> crate::slice::SliceIterMut<T> {
             crate::slice::iter_mut(self)
         }
@@ -1401,6 +1490,7 @@ pub mod iter {
     impl<T, const N: usize> IntoIterator for &[T; N] {
         type Item = &T;
         type IntoIter = crate::slice::SliceIter<T>;
+        #[inline]
         fn into_iter(self) -> crate::slice::SliceIter<T> {
             crate::slice::iter(self)
         }
@@ -1409,6 +1499,7 @@ pub mod iter {
     impl<T, const N: usize> IntoIterator for &mut [T; N] {
         type Item = &mut T;
         type IntoIter = crate::slice::SliceIterMut<T>;
+        #[inline]
         fn into_iter(self) -> crate::slice::SliceIterMut<T> {
             crate::slice::iter_mut(self)
         }
@@ -1416,15 +1507,18 @@ pub mod iter {
 
     impl<I: Iterator> Iterator for &mut I {
         type Item = I::Item;
+        #[inline]
         fn next(&mut self) -> Option<I::Item> {
             (**self).next()
         }
+        #[inline]
         fn size_hint(&self) -> (usize, Option<usize>) {
             (**self).size_hint()
         }
     }
 
     impl<I: DoubleEndedIterator> DoubleEndedIterator for &mut I {
+        #[inline]
         fn next_back(&mut self) -> Option<I::Item> {
             (**self).next_back()
         }
@@ -1432,6 +1526,7 @@ pub mod iter {
 
     impl<A: Iterator, B: Iterator<Item = A::Item>> Iterator for Chain<A, B> {
         type Item = A::Item;
+        #[inline]
         fn next(&mut self) -> Option<A::Item> {
             if !self.a_done {
                 match self.a.next() {
@@ -1441,6 +1536,16 @@ pub mod iter {
             }
             self.b.next()
         }
+        #[inline]
+        fn size_hint(&self) -> (usize, Option<usize>) {
+            if self.a_done {
+                self.b.size_hint()
+            } else {
+                let (al, _) = self.a.size_hint();
+                let (bl, _) = self.b.size_hint();
+                (al.saturating_add(bl), Option::None)
+            }
+        }
     }
 
     pub struct Rev<I> {
@@ -1449,18 +1554,25 @@ pub mod iter {
 
     impl<I: DoubleEndedIterator> Iterator for Rev<I> {
         type Item = I::Item;
+        #[inline]
         fn next(&mut self) -> Option<I::Item> {
             self.iter.next_back()
+        }
+        #[inline]
+        fn size_hint(&self) -> (usize, Option<usize>) {
+            self.iter.size_hint()
         }
     }
 
     impl<I: DoubleEndedIterator> DoubleEndedIterator for Rev<I> {
+        #[inline]
         fn next_back(&mut self) -> Option<I::Item> {
             self.iter.next()
         }
     }
 
     impl<I: DoubleEndedIterator + ExactSizeIterator> ExactSizeIterator for Rev<I> {
+        #[inline]
         fn len(&self) -> usize {
             ExactSizeIterator::len(&self.iter)
         }
@@ -1473,6 +1585,7 @@ pub mod iter {
 
     impl<I: Iterator> Iterator for Fuse<I> {
         type Item = I::Item;
+        #[inline]
         fn next(&mut self) -> Option<I::Item> {
             if self.done {
                 return Option::None;
@@ -1485,6 +1598,7 @@ pub mod iter {
                 }
             }
         }
+        #[inline]
         fn size_hint(&self) -> (usize, Option<usize>) {
             if self.done {
                 (0, Option::Some(0))
@@ -1550,11 +1664,18 @@ pub mod iter {
 
     impl<T> Iterator for Once<T> {
         type Item = T;
+        #[inline]
         fn next(&mut self) -> Option<T> {
             self.inner.take()
         }
+        #[inline]
+        fn size_hint(&self) -> (usize, Option<usize>) {
+            let n = if self.inner.is_some() { 1 } else { 0 };
+            (n, Option::Some(n))
+        }
     }
 
+    #[inline]
     pub fn once<T>(value: T) -> Once<T> {
         Once { inner: Option::Some(value) }
     }
@@ -1565,8 +1686,13 @@ pub mod iter {
 
     impl<T> Iterator for Empty<T> {
         type Item = T;
+        #[inline]
         fn next(&mut self) -> Option<T> {
             Option::None
+        }
+        #[inline]
+        fn size_hint(&self) -> (usize, Option<usize>) {
+            (0, Option::Some(0))
         }
     }
 

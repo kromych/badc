@@ -8,30 +8,39 @@ pub mod borrow {
     }
 
     impl<T: ?Sized> Borrow<T> for T {
+        #[inline]
         fn borrow(&self) -> &T { self }
     }
     impl<T: ?Sized> Borrow<T> for &T {
+        #[inline]
         fn borrow(&self) -> &T { *self }
     }
     impl<T: ?Sized> Borrow<T> for &mut T {
+        #[inline]
         fn borrow(&self) -> &T { *self }
     }
     impl<T: ?Sized> BorrowMut<T> for T {
+        #[inline]
         fn borrow_mut(&mut self) -> &mut T { self }
     }
     impl Borrow<str> for crate::string::String {
+        #[inline]
         fn borrow(&self) -> &str { self.as_str() }
     }
     impl<T> Borrow<[T]> for crate::vec::Vec<T> {
+        #[inline]
         fn borrow(&self) -> &[T] { self.as_slice() }
     }
     impl<T: ?Sized> Borrow<T> for crate::boxed::Box<T> {
+        #[inline]
         fn borrow(&self) -> &T { unsafe { &*self.__ptr } }
     }
     impl<T: ?Sized> Borrow<T> for crate::rc::Rc<T> {
+        #[inline]
         fn borrow(&self) -> &T { crate::ops::Deref::deref(self) }
     }
     impl<T: ?Sized> Borrow<T> for crate::sync::Arc<T> {
+        #[inline]
         fn borrow(&self) -> &T { crate::ops::Deref::deref(self) }
     }
 
@@ -296,14 +305,17 @@ pub mod string {
             }
         }
 
+        #[inline]
         pub fn len(&self) -> usize {
             self.vec.len()
         }
 
+        #[inline]
         pub fn is_empty(&self) -> bool {
             self.vec.is_empty()
         }
 
+        #[inline]
         pub fn capacity(&self) -> usize {
             self.vec.capacity()
         }
@@ -399,18 +411,22 @@ pub mod string {
             ch
         }
 
+        #[inline]
         pub fn as_bytes(&self) -> &[u8] {
             self.vec.as_slice()
         }
 
+        #[inline]
         pub fn as_ptr(&self) -> *const u8 {
             self.vec.as_ptr()
         }
 
+        #[inline]
         pub fn as_str(&self) -> &str {
             unsafe { crate::str::from_utf8_unchecked(self.vec.as_slice()) }
         }
 
+        #[inline]
         pub fn push_str(&mut self, string: &str) {
             let bs = string.as_bytes();
             let n = bs.len();

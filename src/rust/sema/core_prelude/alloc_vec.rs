@@ -274,24 +274,28 @@ pub mod boxed {
 
     impl<T: ?Sized> crate::ops::Deref for Box<T> {
         type Target = T;
+        #[inline]
         fn deref(&self) -> &T {
             unsafe { &*self.__ptr }
         }
     }
 
     impl<T: ?Sized> crate::ops::DerefMut for Box<T> {
+        #[inline]
         fn deref_mut(&mut self) -> &mut T {
             unsafe { &mut *self.__ptr }
         }
     }
 
     impl<T: ?Sized> crate::convert::AsRef<T> for Box<T> {
+        #[inline]
         fn as_ref(&self) -> &T {
             unsafe { &*self.__ptr }
         }
     }
 
     impl<T: ?Sized> crate::convert::AsMut<T> for Box<T> {
+        #[inline]
         fn as_mut(&mut self) -> &mut T {
             unsafe { &mut *self.__ptr }
         }
@@ -369,6 +373,7 @@ pub mod vec {
     }
 
     impl<T> Vec<T> {
+        #[inline]
         pub const fn new() -> Vec<T> {
             Vec {
                 __ptr: 8 as *mut T,
@@ -575,16 +580,18 @@ pub mod vec {
         }
 
         pub fn clear(&mut self) {
-            let elem_sz = crate::mem::size_of::<T>();
             let n = self.__len;
             self.__len = 0;
-            let mut i: usize = 0;
-            while i < n {
-                unsafe {
-                    let p = ((self.__ptr as usize) + i * elem_sz) as *mut T;
-                    crate::ptr::drop_in_place(p);
+            if crate::mem::needs_drop::<T>() {
+                let elem_sz = crate::mem::size_of::<T>();
+                let mut i: usize = 0;
+                while i < n {
+                    unsafe {
+                        let p = ((self.__ptr as usize) + i * elem_sz) as *mut T;
+                        crate::ptr::drop_in_place(p);
+                    }
+                    i += 1;
                 }
-                i += 1;
             }
         }
 
@@ -592,19 +599,22 @@ pub mod vec {
             if new_len >= self.__len {
                 return;
             }
-            let elem_sz = crate::mem::size_of::<T>();
             let old_len = self.__len;
             self.__len = new_len;
-            let mut i = new_len;
-            while i < old_len {
-                unsafe {
-                    let p = ((self.__ptr as usize) + i * elem_sz) as *mut T;
-                    crate::ptr::drop_in_place(p);
+            if crate::mem::needs_drop::<T>() {
+                let elem_sz = crate::mem::size_of::<T>();
+                let mut i = new_len;
+                while i < old_len {
+                    unsafe {
+                        let p = ((self.__ptr as usize) + i * elem_sz) as *mut T;
+                        crate::ptr::drop_in_place(p);
+                    }
+                    i += 1;
                 }
-                i += 1;
             }
         }
 
+        #[inline]
         pub unsafe fn set_len(&mut self, new_len: usize) {
             self.__len = new_len;
         }
@@ -797,6 +807,7 @@ pub mod vec {
             }
         }
 
+        #[inline]
         pub fn first(&self) -> Option<&T> {
             if self.__len == 0 {
                 Option::None
@@ -805,6 +816,7 @@ pub mod vec {
             }
         }
 
+        #[inline]
         pub fn last(&self) -> Option<&T> {
             if self.__len == 0 {
                 Option::None
@@ -817,6 +829,7 @@ pub mod vec {
             }
         }
 
+        #[inline]
         pub fn get(&self, index: usize) -> Option<&T> {
             if index < self.__len {
                 let elem_sz = crate::mem::size_of::<T>();
@@ -829,6 +842,7 @@ pub mod vec {
             }
         }
 
+        #[inline]
         pub fn get_mut(&mut self, index: usize) -> Option<&mut T> {
             if index < self.__len {
                 let elem_sz = crate::mem::size_of::<T>();
@@ -841,6 +855,7 @@ pub mod vec {
             }
         }
 
+        #[inline]
         pub fn iter(&self) -> crate::slice::SliceIter<T> {
             crate::slice::iter(self.as_slice())
         }
@@ -871,15 +886,26 @@ pub mod vec {
             self.reserve(n);
             let elem_sz = crate::mem::size_of::<T>();
             let base = (self.__ptr as usize) + self.__len * elem_sz;
+            if crate::mem::__is_bitwise_clone::<T>() {
+                if elem_sz > 0 {
+                    unsafe {
+                        crate::alloc::memcpy(base as *mut u8, other.as_ptr() as *const u8, n * elem_sz);
+                    }
+                }
+                self.__len += n;
+                return;
+            }
+            let src_base = other.as_ptr() as usize;
             let mut i: usize = 0;
             while i < n {
                 unsafe {
+                    let src = (src_base + i * elem_sz) as *const T;
                     let dst = (base + i * elem_sz) as *mut T;
-                    crate::ptr::write(dst, other[i].clone());
+                    crate::ptr::write(dst, (*src).clone());
                 }
                 i += 1;
+                self.__len += 1;
             }
-            self.__len += n;
         }
 
         pub fn resize(&mut self, new_len: usize, value: T) where T: crate::clone::Clone {
@@ -897,6 +923,7 @@ pub mod vec {
             self.push(value);
         }
 
+        #[inline]
         pub fn iter_mut(&mut self) -> crate::slice::SliceIterMut<T> {
             crate::slice::iter_mut(self.as_mut_slice())
         }
@@ -1084,6 +1111,7 @@ pub mod vec {
     pub use VecIntoIter as Drain;
 
     impl<T> VecIntoIter<T> {
+        #[inline]
         pub fn next(&mut self) -> Option<T> {
             if self.__idx < self.__len {
                 let i = self.__idx;
@@ -1096,6 +1124,7 @@ pub mod vec {
             }
         }
 
+        #[inline]
         pub fn next_back(&mut self) -> Option<T> {
             if self.__idx < self.__len {
                 self.__len -= 1;
@@ -1107,6 +1136,7 @@ pub mod vec {
             }
         }
 
+        #[inline]
         pub fn size_hint(&self) -> (usize, Option<usize>) {
             let rem = self.__len - self.__idx;
             (rem, Option::Some(rem))
@@ -1143,15 +1173,18 @@ pub mod vec {
 
     impl<T> crate::iter::Iterator for VecIntoIter<T> {
         type Item = T;
+        #[inline]
         fn next(&mut self) -> Option<T> {
             VecIntoIter::next(self)
         }
+        #[inline]
         fn size_hint(&self) -> (usize, Option<usize>) {
             VecIntoIter::size_hint(self)
         }
     }
 
     impl<T> crate::iter::DoubleEndedIterator for VecIntoIter<T> {
+        #[inline]
         fn next_back(&mut self) -> Option<T> {
             VecIntoIter::next_back(self)
         }
@@ -1160,15 +1193,18 @@ pub mod vec {
     impl<T> crate::iter::FusedIterator for VecIntoIter<T> {}
 
     impl<T> crate::iter::ExactSizeIterator for VecIntoIter<T> {
+        #[inline]
         fn len(&self) -> usize {
             self.__len - self.__idx
         }
     }
 
     impl<T> crate::iter::FromIterator<T> for Vec<T> {
+        #[inline]
         fn from_iter<I: crate::iter::IntoIterator<Item = T>>(iter: I) -> Vec<T> {
             let mut it = iter.into_iter();
-            let mut out = Vec::new();
+            let (lower, _) = it.size_hint();
+            let mut out = Vec::with_capacity(lower);
             while let Option::Some(x) = it.next() {
                 out.push(x);
             }
@@ -1177,8 +1213,13 @@ pub mod vec {
     }
 
     impl<T> crate::iter::Extend<T> for Vec<T> {
+        #[inline]
         fn extend<I: crate::iter::IntoIterator<Item = T>>(&mut self, iter: I) {
             let mut it = iter.into_iter();
+            let (lower, _) = it.size_hint();
+            if lower > 0 {
+                self.reserve(lower);
+            }
             while let Option::Some(x) = it.next() {
                 self.push(x);
             }
@@ -1186,8 +1227,13 @@ pub mod vec {
     }
 
     impl<T: crate::marker::Copy> crate::iter::Extend<&T> for Vec<T> {
+        #[inline]
         fn extend<I: crate::iter::IntoIterator<Item = &T>>(&mut self, iter: I) {
             let mut it = iter.into_iter();
+            let (lower, _) = it.size_hint();
+            if lower > 0 {
+                self.reserve(lower);
+            }
             while let Option::Some(x) = it.next() {
                 self.push(*x);
             }
@@ -1195,59 +1241,47 @@ pub mod vec {
     }
 
     impl crate::convert::From<&str> for Vec<u8> {
+        #[inline]
         fn from(s: &str) -> Vec<u8> {
-            let b = s.as_bytes();
-            let mut v: Vec<u8> = Vec::with_capacity(b.len());
-            let mut i: usize = 0;
-            while i < b.len() {
-                v.push(b[i]);
-                i += 1;
-            }
-            v
+            crate::slice::to_vec(s.as_bytes())
         }
     }
 
     impl crate::convert::From<crate::string::String> for Vec<u8> {
+        #[inline]
         fn from(s: crate::string::String) -> Vec<u8> {
             s.into_bytes()
         }
     }
 
     impl<T: crate::clone::Clone> crate::convert::From<&[T]> for Vec<T> {
+        #[inline]
         fn from(s: &[T]) -> Vec<T> {
-            let mut v: Vec<T> = Vec::with_capacity(s.len());
-            let mut i: usize = 0;
-            while i < s.len() {
-                v.push(s[i].clone());
-                i += 1;
-            }
-            v
+            crate::slice::to_vec(s)
         }
     }
 
     impl<T: crate::clone::Clone> crate::convert::From<&mut [T]> for Vec<T> {
+        #[inline]
         fn from(s: &mut [T]) -> Vec<T> {
-            let mut v: Vec<T> = Vec::with_capacity(s.len());
-            let mut i: usize = 0;
-            while i < s.len() {
-                v.push(s[i].clone());
-                i += 1;
-            }
-            v
+            crate::slice::to_vec(s)
         }
     }
 
     impl<T, const N: usize> crate::convert::From<[T; N]> for Vec<T> {
         fn from(arr: [T; N]) -> Vec<T> {
             let mut v: Vec<T> = Vec::with_capacity(N);
-            let mut i: usize = 0;
-            while i < N {
+            let elem_sz = crate::mem::size_of::<T>();
+            if N > 0 && elem_sz > 0 {
                 unsafe {
-                    let p = (&arr as *const [T; N] as *const T).add(i);
-                    v.push(crate::ptr::read(p));
+                    crate::alloc::memcpy(
+                        v.__ptr as *mut u8,
+                        (&arr as *const [T; N]) as *const u8,
+                        N * elem_sz,
+                    );
                 }
-                i += 1;
             }
+            v.__len = N;
             crate::mem::forget(arr);
             v
         }
@@ -1255,12 +1289,14 @@ pub mod vec {
 
     impl<T> crate::ops::Deref for Vec<T> {
         type Target = [T];
+        #[inline]
         fn deref(&self) -> &[T] {
             self.as_slice()
         }
     }
 
     impl<T> crate::ops::DerefMut for Vec<T> {
+        #[inline]
         fn deref_mut(&mut self) -> &mut [T] {
             self.as_mut_slice()
         }
@@ -1268,12 +1304,14 @@ pub mod vec {
 
     impl<T> crate::ops::Index<usize> for Vec<T> {
         type Output = T;
+        #[inline]
         fn index(&self, index: usize) -> &T {
             &self.as_slice()[index]
         }
     }
 
     impl<T> crate::ops::IndexMut<usize> for Vec<T> {
+        #[inline]
         fn index_mut(&mut self, index: usize) -> &mut T {
             &mut self.as_mut_slice()[index]
         }
@@ -1384,11 +1422,15 @@ pub mod vec {
     impl<T> crate::ops::Drop for VecIntoIter<T> {
         fn drop(&mut self) {
             let elem_sz = crate::mem::size_of::<T>();
-            while self.__idx < self.__len {
-                let i = self.__idx;
-                self.__idx += 1;
-                let p = ((self.__ptr as usize) + i * elem_sz) as *mut T;
-                unsafe { crate::ptr::drop_in_place(p); }
+            if crate::mem::needs_drop::<T>() {
+                while self.__idx < self.__len {
+                    let i = self.__idx;
+                    self.__idx += 1;
+                    let p = ((self.__ptr as usize) + i * elem_sz) as *mut T;
+                    unsafe { crate::ptr::drop_in_place(p); }
+                }
+            } else {
+                self.__idx = self.__len;
             }
             if self.__cap > 0 && elem_sz > 0 {
                 unsafe { crate::alloc::free(self.__ptr as *mut u8); }
@@ -1399,6 +1441,7 @@ pub mod vec {
     impl<T> crate::iter::IntoIterator for Vec<T> {
         type Item = T;
         type IntoIter = VecIntoIter<T>;
+        #[inline]
         fn into_iter(self) -> VecIntoIter<T> {
             let it = VecIntoIter {
                 __ptr: self.__ptr,
@@ -1414,6 +1457,7 @@ pub mod vec {
     impl<T> crate::iter::IntoIterator for &Vec<T> {
         type Item = &T;
         type IntoIter = crate::slice::SliceIter<T>;
+        #[inline]
         fn into_iter(self) -> crate::slice::SliceIter<T> {
             crate::slice::iter(self.as_slice())
         }
@@ -1422,6 +1466,7 @@ pub mod vec {
     impl<T> crate::iter::IntoIterator for &mut Vec<T> {
         type Item = &mut T;
         type IntoIter = crate::slice::SliceIterMut<T>;
+        #[inline]
         fn into_iter(self) -> crate::slice::SliceIterMut<T> {
             crate::slice::iter_mut(self.as_mut_slice())
         }
@@ -1439,21 +1484,38 @@ pub mod vec {
 
     impl<T: crate::clone::Clone> crate::clone::Clone for Vec<T> {
         fn clone(&self) -> Vec<T> {
-            let mut out = Vec::with_capacity(self.__len);
+            let n = self.__len;
+            let mut out = Vec::with_capacity(n);
             let elem_sz = crate::mem::size_of::<T>();
+            if crate::mem::__is_bitwise_clone::<T>() {
+                if n > 0 && elem_sz > 0 {
+                    unsafe {
+                        crate::alloc::memcpy(
+                            out.__ptr as *mut u8,
+                            self.__ptr as *const u8,
+                            n * elem_sz,
+                        );
+                    }
+                }
+                out.__len = n;
+                return out;
+            }
             let mut i: usize = 0;
-            while i < self.__len {
+            while i < n {
                 unsafe {
                     let p = ((self.__ptr as usize) + i * elem_sz) as *const T;
-                    out.push((*p).clone());
+                    let d = ((out.__ptr as usize) + i * elem_sz) as *mut T;
+                    crate::ptr::write(d, (*p).clone());
                 }
                 i += 1;
+                out.__len = i;
             }
             out
         }
     }
 
     impl<T> crate::default::Default for Vec<T> {
+        #[inline]
         fn default() -> Vec<T> {
             Vec::new()
         }

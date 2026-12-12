@@ -62,10 +62,12 @@ pub mod collections {
                 m
             }
 
+            #[inline]
             pub fn len(&self) -> usize {
                 self.entries.len()
             }
 
+            #[inline]
             pub fn is_empty(&self) -> bool {
                 self.entries.is_empty()
             }
@@ -131,6 +133,7 @@ pub mod collections {
         }
 
         impl<K: Eq + Hash, V, S: BuildHasher> HashMap<K, V, S> {
+            #[inline]
             fn make_hash<Q: Hash>(&self, key: &Q) -> u64 {
                 let mut h = BuildHasher::build_hasher(&self.hasher);
                 Hash::hash(key, &mut h);
@@ -187,6 +190,7 @@ pub mod collections {
                 Option::None
             }
 
+            #[inline]
             pub fn get<Q: Hash + Eq>(&self, k: &Q) -> Option<&V>
             where
                 K: Borrow<Q>,
@@ -207,6 +211,7 @@ pub mod collections {
                 }
             }
 
+            #[inline]
             pub fn get_mut<Q: Hash + Eq>(&mut self, k: &Q) -> Option<&mut V>
             where
                 K: Borrow<Q>,
@@ -217,6 +222,7 @@ pub mod collections {
                 }
             }
 
+            #[inline]
             pub fn contains_key<Q: Hash + Eq>(&self, k: &Q) -> bool
             where
                 K: Borrow<Q>,
@@ -825,7 +831,7 @@ pub mod collections {
         const BTREE_B: usize = 16;
         const BTREE_MIN_KEYS: usize = 15;
         const BTREE_MAX_KEYS: usize = 31;
-        const BTREE_MAX_DEPTH: usize = 16;
+        const BTREE_MAX_DEPTH: usize = 8;
 
         pub struct BTreeNode<K, V> {
             entries: Vec<(K, V)>,
@@ -998,9 +1004,11 @@ pub mod collections {
             {
                 let mut lo: usize = 0;
                 let mut hi: usize = self.entries.len();
+                let ptr = self.entries.as_ptr();
                 while lo < hi {
-                    let mid = lo + (hi - lo) / 2;
-                    match <Q as crate::cmp::Ord>::cmp(<K as Borrow<Q>>::borrow(&self.entries[mid].0), key) {
+                    let mid = lo + ((hi - lo) >> 1);
+                    let entry_k = unsafe { &(*ptr.add(mid)).0 };
+                    match <Q as crate::cmp::Ord>::cmp(<K as Borrow<Q>>::borrow(entry_k), key) {
                         Ordering::Less => lo = mid + 1,
                         Ordering::Greater => hi = mid,
                         Ordering::Equal => return Result::Ok(mid),
@@ -1327,6 +1335,7 @@ pub mod collections {
         }
 
         pub struct Iter<K, V> {
+            root: *mut BTreeNode<K, V>,
             front: [(*mut BTreeNode<K, V>, usize); BTREE_MAX_DEPTH],
             fdepth: u8,
             back: [(*mut BTreeNode<K, V>, usize); BTREE_MAX_DEPTH],
@@ -1336,6 +1345,7 @@ pub mod collections {
         impl<K, V> Iter<K, V> {
             fn empty() -> Iter<K, V> {
                 Iter {
+                    root: 0 as *mut BTreeNode<K, V>,
                     front: [(0 as *mut BTreeNode<K, V>, 0usize); BTREE_MAX_DEPTH],
                     fdepth: 0,
                     back: [(0 as *mut BTreeNode<K, V>, 0usize); BTREE_MAX_DEPTH],
@@ -1348,6 +1358,7 @@ pub mod collections {
                 if (root as usize) == 0 {
                     return it;
                 }
+                it.root = root;
                 unsafe {
                     let mut cur = root;
                     while !(*cur).children.is_empty() {
@@ -1357,42 +1368,34 @@ pub mod collections {
                     }
                     it.front[it.fdepth as usize] = (cur, 0);
                     it.fdepth += 1;
-
-                    let mut rcur = root;
-                    while !(*rcur).children.is_empty() {
-                        let last_c = (*rcur).entries.len();
-                        it.back[it.bdepth as usize] = (rcur, last_c);
-                        it.bdepth += 1;
-                        rcur = (*rcur).children[last_c];
-                    }
-                    it.back[it.bdepth as usize] = (rcur, (*rcur).entries.len() - 1);
-                    it.bdepth += 1;
                 }
                 it
             }
 
             #[inline]
             fn next_ptr(&mut self) -> Option<*mut (K, V)> {
-                if self.fdepth == 0 || self.bdepth == 0 {
+                if self.fdepth == 0 {
                     return Option::None;
                 }
                 unsafe {
                     let top = (self.fdepth - 1) as usize;
                     let (n, i) = self.front[top];
-                    let elem_ptr = (&mut (*n).entries[i]) as *mut (K, V);
-                    let btop = (self.bdepth - 1) as usize;
-                    if (n as usize) == (self.back[btop].0 as usize) && i == self.back[btop].1 {
-                        self.fdepth = 0;
-                        self.bdepth = 0;
-                        return Option::Some(elem_ptr);
+                    let elem_ptr = (*n).entries.as_mut_ptr().add(i);
+                    if self.bdepth > 0 {
+                        let btop = (self.bdepth - 1) as usize;
+                        if (n as usize) == (self.back[btop].0 as usize) && i == self.back[btop].1 {
+                            self.fdepth = 0;
+                            self.bdepth = 0;
+                            return Option::Some(elem_ptr);
+                        }
                     }
                     if !(*n).children.is_empty() {
                         self.front[top].1 = i + 1;
-                        let mut cur = (*n).children[i + 1];
+                        let mut cur = *(*n).children.as_ptr().add(i + 1);
                         while !(*cur).children.is_empty() {
                             self.front[self.fdepth as usize] = (cur, 0);
                             self.fdepth += 1;
-                            cur = (*cur).children[0];
+                            cur = *(*cur).children.as_ptr();
                         }
                         self.front[self.fdepth as usize] = (cur, 0);
                         self.fdepth += 1;
@@ -1414,13 +1417,28 @@ pub mod collections {
 
             #[inline]
             fn next_back_ptr(&mut self) -> Option<*mut (K, V)> {
-                if self.fdepth == 0 || self.bdepth == 0 {
+                if self.fdepth == 0 {
                     return Option::None;
                 }
                 unsafe {
+                    if self.bdepth == 0 {
+                        let mut rcur = self.root;
+                        if (rcur as usize) == 0 {
+                            self.fdepth = 0;
+                            return Option::None;
+                        }
+                        while !(*rcur).children.is_empty() {
+                            let last_c = (*rcur).entries.len();
+                            self.back[self.bdepth as usize] = (rcur, last_c);
+                            self.bdepth += 1;
+                            rcur = *(*rcur).children.as_ptr().add(last_c);
+                        }
+                        self.back[self.bdepth as usize] = (rcur, (*rcur).entries.len() - 1);
+                        self.bdepth += 1;
+                    }
                     let btop = (self.bdepth - 1) as usize;
                     let (n, i) = self.back[btop];
-                    let elem_ptr = (&mut (*n).entries[i]) as *mut (K, V);
+                    let elem_ptr = (*n).entries.as_mut_ptr().add(i);
                     let ftop = (self.fdepth - 1) as usize;
                     if (n as usize) == (self.front[ftop].0 as usize) && i == self.front[ftop].1 {
                         self.fdepth = 0;
@@ -1428,12 +1446,12 @@ pub mod collections {
                         return Option::Some(elem_ptr);
                     }
                     if !(*n).children.is_empty() {
-                        let mut cur = (*n).children[i];
+                        let mut cur = *(*n).children.as_ptr().add(i);
                         while !(*cur).children.is_empty() {
                             let last_c = (*cur).entries.len();
                             self.back[self.bdepth as usize] = (cur, last_c);
                             self.bdepth += 1;
-                            cur = (*cur).children[last_c];
+                            cur = *(*cur).children.as_ptr().add(last_c);
                         }
                         self.back[self.bdepth as usize] = (cur, (*cur).entries.len() - 1);
                         self.bdepth += 1;
@@ -1458,6 +1476,7 @@ pub mod collections {
         impl<K, V> crate::clone::Clone for Iter<K, V> {
             fn clone(&self) -> Iter<K, V> {
                 Iter {
+                    root: self.root,
                     front: self.front,
                     fdepth: self.fdepth,
                     back: self.back,
@@ -2682,7 +2701,12 @@ pub mod collections {
             }
 
             pub fn clear(&mut self) {
-                while let Option::Some(_) = self.pop_front() {}
+                if crate::mem::needs_drop::<T>() {
+                    while let Option::Some(_) = self.pop_front() {}
+                } else {
+                    self.head = 0;
+                    self.len = 0;
+                }
             }
 
             pub fn drain<R: crate::ops::RangeBounds<usize>>(&mut self, range: R) -> crate::vec::VecIntoIter<T> {

@@ -107,9 +107,11 @@ pub mod ops {
     }
 
     impl<Idx> Range<Idx> {
+        #[inline]
         pub fn is_empty(&self) -> bool where Idx: crate::cmp::PartialOrd {
             !(self.start < self.end)
         }
+        #[inline]
         pub fn contains(&self, item: &Idx) -> bool where Idx: crate::cmp::PartialOrd {
             self.start <= *item && *item < self.end
         }
@@ -247,6 +249,7 @@ pub mod ops {
             $(
                 impl crate::iter::Iterator for Range<$t> {
                     type Item = $t;
+                    #[inline]
                     fn next(&mut self) -> crate::option::Option<$t> {
                         if self.start < self.end {
                             let v = self.start;
@@ -256,6 +259,7 @@ pub mod ops {
                             crate::option::Option::None
                         }
                     }
+                    #[inline]
                     fn size_hint(&self) -> (usize, crate::option::Option<usize>) {
                         let l = if self.start < self.end {
                             (self.end - self.start) as usize
@@ -266,6 +270,7 @@ pub mod ops {
                     }
                 }
                 impl crate::iter::DoubleEndedIterator for Range<$t> {
+                    #[inline]
                     fn next_back(&mut self) -> crate::option::Option<$t> {
                         if self.start < self.end {
                             self.end = self.end - 1;
@@ -276,6 +281,7 @@ pub mod ops {
                     }
                 }
                 impl crate::iter::ExactSizeIterator for Range<$t> {
+                    #[inline]
                     fn len(&self) -> usize {
                         if self.start < self.end {
                             (self.end - self.start) as usize
@@ -286,6 +292,7 @@ pub mod ops {
                 }
                 impl crate::iter::Iterator for RangeFrom<$t> {
                     type Item = $t;
+                    #[inline]
                     fn next(&mut self) -> crate::option::Option<$t> {
                         let v = self.start;
                         self.start = self.start + 1;
@@ -294,6 +301,7 @@ pub mod ops {
                 }
                 impl crate::iter::Iterator for RangeInclusive<$t> {
                     type Item = $t;
+                    #[inline]
                     fn next(&mut self) -> crate::option::Option<$t> {
                         if self.exhausted || self.start > self.end {
                             self.exhausted = true;
@@ -309,6 +317,7 @@ pub mod ops {
                     }
                 }
                 impl crate::iter::DoubleEndedIterator for RangeInclusive<$t> {
+                    #[inline]
                     fn next_back(&mut self) -> crate::option::Option<$t> {
                         if self.exhausted || self.start > self.end {
                             self.exhausted = true;
@@ -331,13 +340,16 @@ pub mod ops {
 
     impl<T> Deref for &T {
         type Target = T;
+        #[inline]
         fn deref(&self) -> &T { *self }
     }
     impl<T> Deref for &mut T {
         type Target = T;
+        #[inline]
         fn deref(&self) -> &T { *self }
     }
     impl<T> DerefMut for &mut T {
+        #[inline]
         fn deref_mut(&mut self) -> &mut T { *self }
     }
 

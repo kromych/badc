@@ -2,21 +2,34 @@ pub mod hash {
     pub trait Hasher {
         fn finish(&self) -> u64;
         fn write(&mut self, bytes: &[u8]);
+        #[inline]
         fn write_u8(&mut self, i: u8) { self.write(&[i]); }
+        #[inline]
         fn write_u16(&mut self, i: u16) { self.write(&i.to_ne_bytes()); }
+        #[inline]
         fn write_u32(&mut self, i: u32) { self.write(&i.to_ne_bytes()); }
+        #[inline]
         fn write_u64(&mut self, i: u64) { self.write(&i.to_ne_bytes()); }
+        #[inline]
         fn write_u128(&mut self, i: u128) {
             self.write_u64(i as u64);
             self.write_u64((i >> 64) as u64);
         }
+        #[inline]
         fn write_usize(&mut self, i: usize) { self.write_u64(i as u64); }
+        #[inline]
         fn write_i8(&mut self, i: i8) { self.write_u8(i as u8); }
+        #[inline]
         fn write_i16(&mut self, i: i16) { self.write_u16(i as u16); }
+        #[inline]
         fn write_i32(&mut self, i: i32) { self.write_u32(i as u32); }
+        #[inline]
         fn write_i64(&mut self, i: i64) { self.write_u64(i as u64); }
+        #[inline]
         fn write_i128(&mut self, i: i128) { self.write_u128(i as u128); }
+        #[inline]
         fn write_isize(&mut self, i: isize) { self.write_usize(i as usize); }
+        #[inline]
         fn write_str(&mut self, s: &str) {
             self.write(s.as_bytes());
             self.write_u8(0xff);
@@ -30,6 +43,7 @@ pub mod hash {
     pub trait BuildHasher {
         type Hasher: Hasher;
         fn build_hasher(&self) -> Self::Hasher;
+        #[inline]
         fn hash_one<T: Hash>(&self, x: T) -> u64 {
             let mut hasher = self.build_hasher();
             x.hash(&mut hasher);
@@ -43,19 +57,23 @@ pub mod hash {
     }
 
     impl SipHasher {
+        #[inline]
         pub fn new() -> SipHasher {
             SipHasher { state: 0xcbf29ce484222325u64 }
         }
+        #[inline]
         pub fn new_with_keys(k0: u64, k1: u64) -> SipHasher {
             SipHasher { state: 0xcbf29ce484222325u64 ^ k0 ^ k1.rotate_left(17) }
         }
     }
 
     impl crate::default::Default for SipHasher {
+        #[inline]
         fn default() -> SipHasher { SipHasher::new() }
     }
 
     impl Hasher for SipHasher {
+        #[inline]
         fn finish(&self) -> u64 {
             let mut x = self.state;
             x ^= x >> 33;
@@ -65,10 +83,11 @@ pub mod hash {
             x ^= x >> 33;
             x
         }
+        #[inline]
         fn write(&mut self, bytes: &[u8]) {
             let mut i: usize = 0;
             while i < bytes.len() {
-                self.state ^= bytes[i] as u64;
+                self.state ^= unsafe { *bytes.as_ptr().add(i) } as u64;
                 self.state = self.state.wrapping_mul(0x100000001b3);
                 i += 1;
             }
@@ -81,15 +100,18 @@ pub mod hash {
     pub struct RandomState;
 
     impl RandomState {
+        #[inline]
         pub fn new() -> RandomState { RandomState }
     }
 
     impl crate::default::Default for RandomState {
+        #[inline]
         fn default() -> RandomState { RandomState }
     }
 
     impl BuildHasher for RandomState {
         type Hasher = DefaultHasher;
+        #[inline]
         fn build_hasher(&self) -> DefaultHasher { DefaultHasher::new() }
     }
 
@@ -131,48 +153,52 @@ pub mod hash {
 
     impl<H: crate::default::Default + Hasher> BuildHasher for BuildHasherDefault<H> {
         type Hasher = H;
+        #[inline]
         fn build_hasher(&self) -> H {
             H::default()
         }
     }
 
-    impl Hash for () { fn hash<H: Hasher>(&self, _state: &mut H) {} }
-    impl Hash for bool { fn hash<H: Hasher>(&self, state: &mut H) { state.write_u8(*self as u8); } }
-    impl Hash for char { fn hash<H: Hasher>(&self, state: &mut H) { state.write_u32(*self as u32); } }
-    impl Hash for i8 { fn hash<H: Hasher>(&self, state: &mut H) { state.write_i8(*self); } }
-    impl Hash for i16 { fn hash<H: Hasher>(&self, state: &mut H) { state.write_i16(*self); } }
-    impl Hash for i32 { fn hash<H: Hasher>(&self, state: &mut H) { state.write_i32(*self); } }
-    impl Hash for i64 { fn hash<H: Hasher>(&self, state: &mut H) { state.write_i64(*self); } }
-    impl Hash for i128 { fn hash<H: Hasher>(&self, state: &mut H) { state.write_i128(*self); } }
-    impl Hash for isize { fn hash<H: Hasher>(&self, state: &mut H) { state.write_isize(*self); } }
-    impl Hash for u8 { fn hash<H: Hasher>(&self, state: &mut H) { state.write_u8(*self); } }
-    impl Hash for u16 { fn hash<H: Hasher>(&self, state: &mut H) { state.write_u16(*self); } }
-    impl Hash for u32 { fn hash<H: Hasher>(&self, state: &mut H) { state.write_u32(*self); } }
-    impl Hash for u64 { fn hash<H: Hasher>(&self, state: &mut H) { state.write_u64(*self); } }
-    impl Hash for u128 { fn hash<H: Hasher>(&self, state: &mut H) { state.write_u128(*self); } }
-    impl Hash for usize { fn hash<H: Hasher>(&self, state: &mut H) { state.write_usize(*self); } }
+    impl Hash for () { #[inline] fn hash<H: Hasher>(&self, _state: &mut H) {} }
+    impl Hash for bool { #[inline] fn hash<H: Hasher>(&self, state: &mut H) { state.write_u8(*self as u8); } }
+    impl Hash for char { #[inline] fn hash<H: Hasher>(&self, state: &mut H) { state.write_u32(*self as u32); } }
+    impl Hash for i8 { #[inline] fn hash<H: Hasher>(&self, state: &mut H) { state.write_i8(*self); } }
+    impl Hash for i16 { #[inline] fn hash<H: Hasher>(&self, state: &mut H) { state.write_i16(*self); } }
+    impl Hash for i32 { #[inline] fn hash<H: Hasher>(&self, state: &mut H) { state.write_i32(*self); } }
+    impl Hash for i64 { #[inline] fn hash<H: Hasher>(&self, state: &mut H) { state.write_i64(*self); } }
+    impl Hash for i128 { #[inline] fn hash<H: Hasher>(&self, state: &mut H) { state.write_i128(*self); } }
+    impl Hash for isize { #[inline] fn hash<H: Hasher>(&self, state: &mut H) { state.write_isize(*self); } }
+    impl Hash for u8 { #[inline] fn hash<H: Hasher>(&self, state: &mut H) { state.write_u8(*self); } }
+    impl Hash for u16 { #[inline] fn hash<H: Hasher>(&self, state: &mut H) { state.write_u16(*self); } }
+    impl Hash for u32 { #[inline] fn hash<H: Hasher>(&self, state: &mut H) { state.write_u32(*self); } }
+    impl Hash for u64 { #[inline] fn hash<H: Hasher>(&self, state: &mut H) { state.write_u64(*self); } }
+    impl Hash for u128 { #[inline] fn hash<H: Hasher>(&self, state: &mut H) { state.write_u128(*self); } }
+    impl Hash for usize { #[inline] fn hash<H: Hasher>(&self, state: &mut H) { state.write_usize(*self); } }
     impl Hash for str {
+        #[inline]
         fn hash<H: Hasher>(&self, state: &mut H) {
             state.write(self.as_bytes());
             state.write_u8(0xff);
         }
     }
     impl<T: Hash> Hash for [T] {
+        #[inline]
         fn hash<H: Hasher>(&self, state: &mut H) {
             state.write_usize(self.len());
             let mut i: usize = 0;
             while i < self.len() {
-                Hash::hash(&self[i], state);
+                Hash::hash(unsafe { &*self.as_ptr().add(i) }, state);
                 i += 1;
             }
         }
     }
-    impl Hash for &str { fn hash<H: Hasher>(&self, state: &mut H) { state.write_str(*self); } }
-    impl Hash for crate::string::String { fn hash<H: Hasher>(&self, state: &mut H) { state.write_str(self.as_str()); } }
-    impl<T: Hash + ?Sized> Hash for &T { fn hash<H: Hasher>(&self, state: &mut H) { Hash::hash(*self, state); } }
-    impl<T: Hash + ?Sized> Hash for &mut T { fn hash<H: Hasher>(&self, state: &mut H) { Hash::hash(&**self, state); } }
-    impl<T: Hash + ?Sized> Hash for crate::boxed::Box<T> { fn hash<H: Hasher>(&self, state: &mut H) { Hash::hash(&**self, state); } }
+    impl Hash for &str { #[inline] fn hash<H: Hasher>(&self, state: &mut H) { state.write_str(*self); } }
+    impl Hash for crate::string::String { #[inline] fn hash<H: Hasher>(&self, state: &mut H) { state.write_str(self.as_str()); } }
+    impl<T: Hash + ?Sized> Hash for &T { #[inline] fn hash<H: Hasher>(&self, state: &mut H) { Hash::hash(*self, state); } }
+    impl<T: Hash + ?Sized> Hash for &mut T { #[inline] fn hash<H: Hasher>(&self, state: &mut H) { Hash::hash(&**self, state); } }
+    impl<T: Hash + ?Sized> Hash for crate::boxed::Box<T> { #[inline] fn hash<H: Hasher>(&self, state: &mut H) { Hash::hash(&**self, state); } }
     impl<T: Hash> Hash for crate::option::Option<T> {
+        #[inline]
         fn hash<H: Hasher>(&self, state: &mut H) {
             match self {
                 crate::option::Option::None => state.write_u8(0),
@@ -181,37 +207,37 @@ pub mod hash {
         }
     }
     impl<T: Hash> Hash for crate::vec::Vec<T> {
+        #[inline]
         fn hash<H: Hasher>(&self, state: &mut H) {
-            let s = self.as_slice();
-            state.write_usize(s.len());
-            let mut i: usize = 0;
-            while i < s.len() {
-                Hash::hash(&s[i], state);
-                i += 1;
-            }
+            Hash::hash(self.as_slice(), state);
         }
     }
     impl<T: Hash> Hash for &[T] {
+        #[inline]
         fn hash<H: Hasher>(&self, state: &mut H) {
             Hash::hash(*self, state);
         }
     }
     impl<T: Hash, const N: usize> Hash for [T; N] {
+        #[inline]
         fn hash<H: Hasher>(&self, state: &mut H) {
             Hash::hash(self.as_slice(), state);
         }
     }
     impl<T: Hash> Hash for &mut [T] {
+        #[inline]
         fn hash<H: Hasher>(&self, state: &mut H) {
             Hash::hash(&**self, state);
         }
     }
     impl<A: Hash> Hash for (A,) {
+        #[inline]
         fn hash<H: Hasher>(&self, state: &mut H) {
             Hash::hash(&self.0, state);
         }
     }
     impl<A: Hash, B: Hash> Hash for (A, B) {
+        #[inline]
         fn hash<H: Hasher>(&self, state: &mut H) {
             Hash::hash(&self.0, state);
             Hash::hash(&self.1, state);
@@ -220,6 +246,7 @@ pub mod hash {
     macro_rules! impl_hash_tuple {
         ($($t:ident : $i:tt),+) => {
             impl<$($t: Hash),+> Hash for ($($t,)+) {
+                #[inline]
                 fn hash<H: Hasher>(&self, state: &mut H) {
                     $(Hash::hash(&self.$i, state);)+
                 }
@@ -985,13 +1012,17 @@ pub mod array {
 
     impl<T, const N: usize> crate::ops::Drop for IntoIter<T, N> {
         fn drop(&mut self) {
-            while self.__idx < self.__end {
-                let i = self.__idx;
-                self.__idx += 1;
-                unsafe {
-                    let p = (&mut self.__data as *mut [crate::mem::MaybeUninit<T>; N] as *mut T).add(i);
-                    crate::ptr::drop_in_place(p);
+            if crate::mem::needs_drop::<T>() {
+                while self.__idx < self.__end {
+                    let i = self.__idx;
+                    self.__idx += 1;
+                    unsafe {
+                        let p = (&mut self.__data as *mut [crate::mem::MaybeUninit<T>; N] as *mut T).add(i);
+                        crate::ptr::drop_in_place(p);
+                    }
                 }
+            } else {
+                self.__idx = self.__end;
             }
         }
     }

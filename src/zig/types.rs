@@ -106,6 +106,19 @@ pub struct PtrTypeInfo {
     pub packed: Option<PackedOffset>,
 }
 
+impl PtrTypeInfo {
+    /// The place the pointer points to.
+    pub fn pointee(&self) -> PlaceAttrs {
+        PlaceAttrs {
+            is_const: self.is_const,
+            is_volatile: self.is_volatile,
+            is_allowzero: self.is_allowzero,
+            align: self.align.map(u64::from),
+            packed: self.packed,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ArrayTypeInfo {
     pub len: u64,
@@ -673,13 +686,7 @@ impl TypeTable {
     /// The place a pointer of type `ptr_ty` points to.
     pub fn pointee_place(&self, ptr_ty: TypeId) -> Option<PlaceAttrs> {
         match self.get(ptr_ty) {
-            TypeKind::Pointer(p) => Some(PlaceAttrs {
-                is_const: p.is_const,
-                is_volatile: p.is_volatile,
-                is_allowzero: p.is_allowzero,
-                align: p.align.map(u64::from),
-                packed: p.packed,
-            }),
+            TypeKind::Pointer(p) => Some(p.pointee()),
             _ => None,
         }
     }

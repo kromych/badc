@@ -13369,3 +13369,80 @@ fn a_struct_initializer_missing_a_field_without_a_default_is_an_error() {
         1,
     );
 }
+
+/// A place reached through a pointer takes the pointer's qualifiers, in a
+/// function evaluated at comptime as at run time.
+#[test]
+fn a_place_through_a_pointer_takes_its_qualifiers_at_comptime() {
+    run_zig_both(
+        r#"
+const P = struct { a: u8, b: u32 };
+fn probe() u8 {
+    var buf: [8]u8 = undefined;
+    var s: P = .{ .a = 1, .b = 2 };
+    var t: struct { u8, u16 } = .{ 1, 2 };
+    const p: [*]const u8 = &buf;
+    const q: *const [8]u8 = &buf;
+    const r: *const P = &s;
+    const u: *const struct { u8, u16 } = &t;
+    const sl: []const u8 = &buf;
+    var n: u8 = 0;
+    if (@TypeOf(&p[1]) == *const u8) n += 1;
+    if (@TypeOf(&q[1]) == *const u8) n += 2;
+    if (@TypeOf(&r.b) == *const u32) n += 4;
+    if (@TypeOf(&u[1]) == *const u16) n += 8;
+    if (@TypeOf(&sl[1]) == *const u8) n += 16;
+    if (@TypeOf(&q.*) == *const [8]u8) n += 32;
+    if (@TypeOf(&buf[1]) == *u8) n += 64;
+    return n;
+}
+pub fn main() u8 {
+    return (comptime probe()) & probe();
+}
+"#,
+        127,
+    );
+}
+
+/// At comptime a store through a const pointer, or to a constant, is an
+/// error, and a `|*x|` capture through a const pointer is a `*const`
+/// pointer into the operand.
+#[test]
+fn a_comptime_store_through_a_const_pointer_is_an_error() {
+    for (body, msg) in [
+        (
+            "var b: [2]u8 = .{ 0, 0 }; const p: [*]const u8 = &b; p[0] = 1; return b[0];",
+            "cannot assign to constant",
+        ),
+        (
+            "const x: u8 = 0; x = 1; return x;",
+            "cannot assign to constant",
+        ),
+    ] {
+        let src = alloc::format!(
+            "fn f() u8 {{\n    {body}\n}}\npub fn main() u8 {{\n    return comptime f();\n}}\n"
+        );
+        assert_eq!(compile_errors(&src)[0].message, msg, "{body}");
+    }
+    run_zig_both(
+        r#"
+fn f() u8 {
+    var o: ?u8 = 5;
+    const p: *const ?u8 = &o;
+    var n: u8 = 0;
+    if (p.*) |*x| {
+        if (@TypeOf(x) == *const u8 and x == &o.?) n += 1;
+    }
+    if (o) |*x| {
+        x.* += 1;
+        if (@TypeOf(x) == *u8) n += 2;
+    }
+    return n + o.?;
+}
+pub fn main() u8 {
+    return comptime f();
+}
+"#,
+        9,
+    );
+}

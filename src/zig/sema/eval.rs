@@ -17,6 +17,10 @@ use super::bigint::BigInt;
 use super::comptime_val::*;
 use super::{CallSite, ComptimePlace, ComptimeSwitch, DeclBinding, EvalSite, Sema};
 
+/// A comptime place: its slot, the path to it there, its type and the
+/// qualifiers of a pointer to it.
+type SlotPlace = (u32, Vec<ComptimePathStep>, TypeId, PlaceAttrs);
+
 /// Control-flow transfer during comptime execution.
 /// The allocation a comptime pointer points into.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1105,12 +1109,10 @@ impl Sema {
             EvalFlow::Value(v) => v.val.as_int(),
             _ => None,
         });
-        if let Some((slot, path, bty)) = self.resolve_place(file, cid, frame, base, true)
+        if let Some((slot, path, bty, attrs)) = self.resolve_place(file, cid, frame, base, true)
             && matches!(self.types.get(bty), TypeKind::Array(_))
         {
-            let ptr_ty = self
-                .types
-                .place_ptr(bty, self.slot_place_attrs(slot, &path));
+            let ptr_ty = self.types.place_ptr(bty, attrs);
             let ptr = ComptimePtr::Slot {
                 slot,
                 path,
@@ -1508,8 +1510,9 @@ impl Sema {
         if let Some(flow) = self.eval_addr_of_byte(file, cid, frame, operand) {
             return flow;
         }
-        if let Some((slot, path, elem_ty)) = self.resolve_place(file, cid, frame, operand, true) {
-            let attrs = self.slot_place_attrs(slot, &path);
+        if let Some((slot, path, elem_ty, attrs)) =
+            self.resolve_place(file, cid, frame, operand, true)
+        {
             let ptr_ty = self.types.place_ptr(elem_ty, attrs);
             return EvalFlow::Value(TypedComptime::new(
                 ptr_ty,
@@ -1880,7 +1883,7 @@ impl Sema {
         mut path: Vec<ComptimePathStep>,
         offset: usize,
         idx: usize,
-    ) -> Option<(u32, Vec<ComptimePathStep>, TypeId)> {
+    ) -> Option<SlotPlace> {
         if p.size == PtrSize::One
             && let Some(fty) = self.tuple_field_place(p.child, idx)
         {
@@ -1888,14 +1891,16 @@ impl Sema {
                 path.push(ComptimePathStep::Index(offset));
             }
             path.push(ComptimePathStep::Field(idx));
-            return Some((slot, path, fty));
+            let attrs = self.types.field_place(p.pointee(), p.child, idx);
+            return Some((slot, path, fty, attrs));
         }
         let child = match self.types.get(p.child) {
             TypeKind::Array(a) if p.size == PtrSize::One => a.child,
             _ => p.child,
         };
         path.push(ComptimePathStep::Index(offset + idx));
-        Some((slot, path, child))
+        let attrs = self.types.elem_place(p.pointee(), child, Some(idx as u64));
+        Some((slot, path, child, attrs))
     }
 
     /// The value of `&seq[idx]` for `seq`, a comptime pointer or slice into a
@@ -1915,7 +1920,7 @@ impl Sema {
         };
         let val = match ptr {
             ComptimePtr::Slot { slot, path, offset } => {
-                let (slot, path, _) =
+                let (slot, path, ..) =
                     self.elem_of_slot_ptr(&p, *slot, path.clone(), *offset, idx)?;
                 ComptimePtr::Slot {
                     slot,
@@ -1939,8 +1944,8 @@ impl Sema {
         Some(TypedComptime::new(ptr_ty, ComptimeVal::Ptr(val)))
     }
 
-    /// The comptime variable place `expr_id` names: a slot, a path in it and
-    /// the place's type.
+    /// The comptime variable place `expr_id` names that a store may write: a
+    /// slot, a path in it and the place's type.
     fn resolve_comptime_lvalue(
         &mut self,
         file: FileId,
@@ -1948,19 +1953,50 @@ impl Sema {
         frame: &mut EvalFrame,
         expr_id: ExprId,
     ) -> Option<(u32, Vec<ComptimePathStep>, TypeId)> {
+        let (slot, path, ty, attrs) = self.resolve_var_place(file, cid, frame, expr_id)?;
+        (!attrs.is_const).then_some((slot, path, ty))
+    }
+
+    /// The place `expr_id` names in a comptime variable, whatever the
+    /// qualifiers the pointers it is reached through give it.
+    fn resolve_var_place(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        frame: &mut EvalFrame,
+        expr_id: ExprId,
+    ) -> Option<SlotPlace> {
         let place = self.resolve_place(file, cid, frame, expr_id, false)?;
         (!self.heap.is_const(place.0)).then_some(place)
     }
 
-    /// The place of the container-level constant `name` of `owner`.
-    fn decl_const_place(
+    /// The place a store to `lhs` writes, or the error that it has none: a
+    /// constant, or a place in no comptime variable.
+    fn comptime_store_place(
         &mut self,
-        owner: ContainerId,
-        name: &str,
+        file: FileId,
+        cid: ContainerId,
+        frame: &mut EvalFrame,
+        lhs: ExprId,
     ) -> Option<(u32, Vec<ComptimePathStep>, TypeId)> {
+        if let Some(place) = self.resolve_comptime_lvalue(file, cid, frame, lhs) {
+            return Some(place);
+        }
+        let span = self.files[file.0 as usize].ast.expr(lhs).span;
+        let msg = match self.resolve_place(file, cid, frame, lhs, true) {
+            Some((.., attrs)) if attrs.is_const => "cannot assign to constant",
+            _ => "unable to evaluate comptime expression: store to a runtime value",
+        };
+        self.err(file, span, msg);
+        None
+    }
+
+    /// The place of the container-level constant `name` of `owner`.
+    fn decl_const_place(&mut self, owner: ContainerId, name: &str) -> Option<SlotPlace> {
         match self.resolve_container_decl(owner, name)? {
             DeclBinding::Comptime(v) => {
-                Some((self.decl_const_slot(owner, name, &v)?, Vec::new(), v.ty))
+                let slot = self.decl_const_slot(owner, name, &v)?;
+                Some((slot, Vec::new(), v.ty, self.slot_attrs(slot)))
             }
             _ => None,
         }
@@ -1975,8 +2011,9 @@ impl Sema {
         base: ExprId,
         name: &str,
         consts: bool,
-    ) -> Option<(u32, Vec<ComptimePathStep>, TypeId)> {
-        if let Some((slot, mut path, mut bty)) = self.resolve_place(file, cid, frame, base, consts)
+    ) -> Option<SlotPlace> {
+        if let Some((slot, mut path, mut bty, attrs)) =
+            self.resolve_place(file, cid, frame, base, consts)
         {
             if let TypeKind::Pointer(p) = self.types.get(bty).clone()
                 && p.size == PtrSize::One
@@ -1993,13 +2030,15 @@ impl Sema {
                     bty = p.child;
                     let (idx, fty) = self.field_step(bty, name, pslot, &npath)?;
                     npath.push(ComptimePathStep::Field(idx));
-                    return Some((pslot, npath, fty));
+                    let attrs = self.types.field_place(p.pointee(), bty, idx);
+                    return Some((pslot, npath, fty, attrs));
                 }
                 return None;
             }
             let (idx, fty) = self.field_step(bty, name, slot, &path)?;
             path.push(ComptimePathStep::Field(idx));
-            return Some((slot, path, fty));
+            let attrs = self.types.field_place(attrs, bty, idx);
+            return Some((slot, path, fty, attrs));
         }
         // Field write through a const pointer pointing to a mutable slot (e.g. `self: *Self`).
         let base_v = match self.eval_expr_flow(file, cid, frame, base, None) {
@@ -2025,7 +2064,8 @@ impl Sema {
             }
             let (idx, fty) = self.field_step(p.child, name, pslot, &npath)?;
             npath.push(ComptimePathStep::Field(idx));
-            return Some((pslot, npath, fty));
+            let attrs = self.types.field_place(p.pointee(), p.child, idx);
+            return Some((pslot, npath, fty, attrs));
         }
         None
     }
@@ -2039,19 +2079,27 @@ impl Sema {
         frame: &mut EvalFrame,
         expr_id: ExprId,
         consts: bool,
-    ) -> Option<(u32, Vec<ComptimePathStep>, TypeId)> {
+    ) -> Option<SlotPlace> {
         let expr = self.files[file.0 as usize].ast.expr(expr_id).clone();
+        let root =
+            |s: &Self, slot: u32, ty: TypeId| Some((slot, Vec::new(), ty, s.slot_attrs(slot)));
         match expr.kind {
             ExprKind::Ident(name) => match frame.lookup(&name) {
-                Some(LocalSlot::Var { slot, ty }) => Some((slot, Vec::new(), ty)),
+                Some(LocalSlot::Var { slot, ty }) => root(self, slot, ty),
                 _ if !consts => None,
                 // A run-time local's address is a run-time value.
                 Some(LocalSlot::Const(_)) if frame.lookup(&format!("&{name}")).is_some() => None,
-                Some(LocalSlot::Const(v)) => Some((self.const_slot(&v)?, Vec::new(), v.ty)),
+                Some(LocalSlot::Const(v)) => {
+                    let slot = self.const_slot(&v)?;
+                    root(self, slot, v.ty)
+                }
                 None => match self.declaring_container(cid, &name) {
                     Some(owner) => self.decl_const_place(owner, &name),
                     None => match self.lookup_lexical(cid, &name)? {
-                        DeclBinding::Comptime(v) => Some((self.const_slot(&v)?, Vec::new(), v.ty)),
+                        DeclBinding::Comptime(v) => {
+                            let slot = self.const_slot(&v)?;
+                            root(self, slot, v.ty)
+                        }
                         _ => None,
                     },
                 },
@@ -2095,13 +2143,14 @@ impl Sema {
                             _ if offset > 0 => path.push(ComptimePathStep::Index(offset)),
                             _ => {}
                         }
-                        Some((slot, path, child))
+                        Some((slot, path, child, self.types.pointee_place(v.ty)?))
                     }
                     _ => None,
                 }
             }
             ExprKind::Try(inner) | ExprKind::UnwrapOptional(inner) => {
-                let (slot, mut path, ty) = self.resolve_place(file, cid, frame, inner, consts)?;
+                let (slot, mut path, ty, attrs) =
+                    self.resolve_place(file, cid, frame, inner, consts)?;
                 let payload = match self.types.get(ty) {
                     TypeKind::Optional(c) => *c,
                     TypeKind::ErrorUnion { payload, .. } => *payload,
@@ -2112,7 +2161,11 @@ impl Sema {
                     _ => return None,
                 }
                 path.push(ComptimePathStep::Payload);
-                Some((slot, path, payload))
+                let attrs = PlaceAttrs {
+                    align: None,
+                    ..attrs
+                };
+                Some((slot, path, payload, attrs))
             }
             ExprKind::Field { base, name } => {
                 self.field_place(file, cid, frame, base, &name, consts)
@@ -2127,12 +2180,13 @@ impl Sema {
                     EvalFlow::Value(v) => v.val.as_int()? as usize,
                     _ => return None,
                 };
-                if let Some((slot, mut path, bty)) =
+                if let Some((slot, mut path, bty, attrs)) =
                     self.resolve_place(file, cid, frame, base, consts)
                 {
                     if let Some(fty) = self.tuple_field_place(bty, idx_val) {
                         path.push(ComptimePathStep::Field(idx_val));
-                        return Some((slot, path, fty));
+                        let attrs = self.types.field_place(attrs, bty, idx_val);
+                        return Some((slot, path, fty, attrs));
                     }
                     match self.types.get(bty).clone() {
                         TypeKind::Array(a) => {
@@ -2145,11 +2199,15 @@ impl Sema {
                                 _ => idx_val,
                             };
                             path.push(ComptimePathStep::Index(idx));
-                            return Some((slot, path, a.child));
+                            let attrs =
+                                (self.types).elem_place(attrs, a.child, Some(idx_val as u64));
+                            return Some((slot, path, a.child, attrs));
                         }
                         TypeKind::Vector(v) => {
                             path.push(ComptimePathStep::Index(idx_val));
-                            return Some((slot, path, v.child));
+                            let attrs =
+                                (self.types).elem_place(attrs, v.child, Some(idx_val as u64));
+                            return Some((slot, path, v.child, attrs));
                         }
                         TypeKind::Pointer(p) => {
                             let held = self.heap.read_path(&self.types, slot, &path);
@@ -3131,40 +3189,13 @@ impl Sema {
         Some((ty, off))
     }
 
-    /// What `&place` takes from the place `path` in the comptime variable
-    /// `slot`, as the checker's `place_attrs` does for a run-time variable.
-    fn slot_place_attrs(&self, slot: u32, path: &[ComptimePathStep]) -> PlaceAttrs {
-        let mut a = PlaceAttrs {
+    /// The place of slot `slot` as a whole.
+    fn slot_attrs(&self, slot: u32) -> PlaceAttrs {
+        PlaceAttrs {
             is_const: self.heap.is_const(slot),
             align: self.heap.slot_align(slot),
             ..Default::default()
-        };
-        let Some(mut ty) = self.heap.slot_ty(slot) else {
-            return a;
-        };
-        for step in path {
-            let t = &self.types;
-            (ty, a) = match (step, t.get(ty)) {
-                (ComptimePathStep::Field(i), TypeKind::Struct(st)) => match st.fields.get(*i) {
-                    Some(f) => (f.ty, t.field_place(a, ty, *i)),
-                    None => break,
-                },
-                (ComptimePathStep::Field(i), TypeKind::Union(u)) => match u.fields.get(*i) {
-                    Some(f) => (f.ty, t.field_place(a, ty, *i)),
-                    None => break,
-                },
-                (ComptimePathStep::Index(i), TypeKind::Array(ArrayTypeInfo { child, .. }))
-                | (ComptimePathStep::Index(i), TypeKind::Vector(VectorTypeInfo { child, .. })) => {
-                    (*child, t.elem_place(a, *child, Some(*i as u64)))
-                }
-                (ComptimePathStep::Single | ComptimePathStep::Range { .. }, _) => (ty, a),
-                _ => {
-                    a.align = None;
-                    break;
-                }
-            };
         }
-        a
     }
 
     /// The allocation a comptime pointer `p` points into and its byte offset
@@ -3620,10 +3651,10 @@ impl Sema {
                     let self_arg = if needs_ptr
                         && !matches!(self.types.get(base_val.ty), TypeKind::Pointer(_))
                     {
-                        if let Some((slot, path, elem_ty)) =
-                            self.resolve_comptime_lvalue(file, cid, frame, base)
+                        if let Some((slot, path, elem_ty, attrs)) =
+                            self.resolve_var_place(file, cid, frame, base)
                         {
-                            let pty = self.types.intern_one_ptr(elem_ty, false);
+                            let pty = self.types.place_ptr(elem_ty, attrs);
                             TypedComptime::new(
                                 pty,
                                 ComptimeVal::Ptr(ComptimePtr::Slot {
@@ -4194,17 +4225,18 @@ impl Sema {
                             ) {
                                 continue;
                             }
-                            if let Some((slot, path, dst_ty)) =
-                                self.resolve_comptime_lvalue(file, cid, frame, *le)
-                            {
-                                let c = self.coerce_comptime(
-                                    file,
-                                    stmt.span,
-                                    TypedComptime::new(ety, ev),
-                                    dst_ty,
-                                );
-                                self.heap.write_path(&self.types, slot, &path, c.val);
-                            }
+                            let Some((slot, path, dst_ty)) =
+                                self.comptime_store_place(file, cid, frame, *le)
+                            else {
+                                return EvalFlow::Err;
+                            };
+                            let c = self.coerce_comptime(
+                                file,
+                                stmt.span,
+                                TypedComptime::new(ety, ev),
+                                dst_ty,
+                            );
+                            self.heap.write_path(&self.types, slot, &path, c.val);
                         }
                     }
                 }
@@ -4223,15 +4255,8 @@ impl Sema {
                         other => other,
                     };
                 }
-                let Some((slot, path, dst_ty)) =
-                    self.resolve_comptime_lvalue(file, cid, frame, *lhs)
+                let Some((slot, path, dst_ty)) = self.comptime_store_place(file, cid, frame, *lhs)
                 else {
-                    let span = self.files[file.0 as usize].ast.expr(*lhs).span;
-                    self.err(
-                        file,
-                        span,
-                        "unable to evaluate comptime expression: store to a runtime value",
-                    );
                     return EvalFlow::Err;
                 };
                 let rhs_val = match self.eval_expr_flow(file, cid, frame, *rhs, Some(dst_ty)) {
@@ -4854,8 +4879,8 @@ impl Sema {
         if !self.is_plain_place(file, e) {
             return None;
         }
-        let (slot, path, _) = self.resolve_comptime_lvalue(file, cid, frame, e)?;
-        Some((slot, path))
+        let (slot, path, _, attrs) = self.resolve_var_place(file, cid, frame, e)?;
+        Some((slot, path, attrs))
     }
 
     /// What a capture binds to `val`, of type `ty`, which `step` reaches in
@@ -4873,7 +4898,7 @@ impl Sema {
             return TypedComptime::new(ty, val);
         }
         let attrs = PlaceAttrs {
-            is_const: place.is_none(),
+            is_const: place.as_ref().is_none_or(|p| p.2.is_const),
             ..Default::default()
         };
         let attrs = match (step.clone(), self.types.get(holder)) {
@@ -4884,7 +4909,7 @@ impl Sema {
         };
         let pty = self.types.place_ptr(ty, attrs);
         let ptr = match place {
-            Some((slot, mut path)) => {
+            Some((slot, mut path, _)) => {
                 path.extend(step);
                 ComptimePtr::Slot {
                     slot,

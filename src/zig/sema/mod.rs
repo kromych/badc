@@ -174,8 +174,9 @@ pub struct ComptimeSwitch {
     pub place: Option<ComptimePlace>,
 }
 
-/// A comptime variable's slot and a path to a place in its value.
-pub type ComptimePlace = (u32, Vec<comptime_val::ComptimePathStep>);
+/// A comptime variable's slot, a path to a place in its value, and the
+/// qualifiers of a pointer to that place.
+pub type ComptimePlace = (u32, Vec<comptime_val::ComptimePathStep>, PlaceAttrs);
 
 /// Cached `std.builtin.Type` layout built once on demand by `@typeInfo`.
 pub type ContainerMemoKey = (

@@ -515,6 +515,15 @@ impl Aarch64Features {
         FEATURES.iter().any(|f| f.arch != 0 && f.name == name)
     }
 
+    /// Each extension and architecture the set tracks, by its option name,
+    /// with whether it is on.
+    pub fn names(self) -> impl Iterator<Item = (&'static str, bool)> {
+        FEATURES
+            .iter()
+            .enumerate()
+            .map(move |(i, f)| (f.name, self.0 >> i & 1 != 0))
+    }
+
     /// The macros the set predefines with the target's: `wchar2` for a
     /// 2-byte `wchar_t`, `pe` for the Windows targets, whose calling
     /// convention is not AAPCS64's. badc aligns an object at most to 2^16

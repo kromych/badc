@@ -305,6 +305,19 @@ fn compile_zig_sources(cli: &Cli, zig_sources: &[String], stdin: &StdinSource) -
         .with_output_mode(output_mode(cli));
     let mut opts = opts;
     opts.embedded_files = embedded_files;
+    // The CPU and extensions the ISA options select, as a C unit takes them.
+    let chosen = match cli.target.is_aarch64() {
+        true => cli.front.aarch64_features.map(|f| f.names().collect()),
+        false => cli
+            .front
+            .x86_isa_chosen
+            .then(|| cli.codegen.x86_features.names().collect()),
+    };
+    opts.cpu = badc::zig::cpu::CpuChoice {
+        model: cli.front.cpu_name.clone(),
+        features: chosen.unwrap_or_default(),
+    };
+    opts.x86_features = cli.codegen.x86_features;
     let dirs = file_dirs.clone();
     opts.embed_loader = Some(badc::zig::EmbedLoader(std::rc::Rc::new(
         move |fid, path| {

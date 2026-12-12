@@ -109,6 +109,11 @@ pub(crate) struct FrontEnd {
     /// The AArch64 extensions `-march=` / `-mcpu=` select, `None` for the
     /// target's default.
     pub(crate) aarch64_features: Option<badc::Aarch64Features>,
+    /// The CPU `-march=` names on x86-64 and `-mcpu=` on AArch64, unless it
+    /// is `native`.
+    pub(crate) cpu_name: Option<String>,
+    /// An x86 extension option chose the extensions in place of the default.
+    pub(crate) x86_isa_chosen: bool,
     /// `--dump-prototypes`: record each unit's function declarations.
     pub(crate) prototypes: bool,
     pub(crate) char_signed: Option<bool>,
@@ -3730,6 +3735,9 @@ impl Parser {
             })?;
         }
         self.front.aarch64_features = Some(features);
+        if option == "-mcpu" && base != "native" {
+            self.front.cpu_name = Some(base.to_string());
+        }
         Ok(())
     }
 
@@ -3761,6 +3769,7 @@ impl Parser {
                 let named = march(cpu)?;
                 if named.covers_baseline() {
                     features = named;
+                    self.front.cpu_name = (cpu != "native").then(|| cpu.to_string());
                 } else {
                     let text = format!(
                         "`{arg}` is not applied: x86-64 code assumes x86-64-v3, which the CPU lacks"
@@ -3840,6 +3849,7 @@ impl Parser {
         }
         self.codegen.x86_features = features;
         self.codegen.no_fp_regs = no_fp;
+        self.front.x86_isa_chosen = true;
         Ok(())
     }
 

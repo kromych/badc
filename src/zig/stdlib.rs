@@ -5,10 +5,10 @@ use alloc::string::String;
 
 use crate::c5::codegen::Target;
 
-use super::sema::BuildMode;
-
-/// Generate the `@import("builtin")` module source for `target`.
-pub fn builtin_source(target: Target, test_mode: bool, mode: BuildMode) -> String {
+/// Generate the `@import("builtin")` module source for the options' target
+/// and CPU.
+pub fn builtin_source(opts: &super::CompileOptions) -> String {
+    let (target, test_mode, mode) = (opts.target, opts.test_mode, opts.build_mode);
     let os_tag = match target {
         Target::MacOSAarch64 => "macos",
         Target::LinuxX64 | Target::LinuxAarch64 => "linux",
@@ -24,6 +24,17 @@ pub fn builtin_source(target: Target, test_mode: bool, mode: BuildMode) -> Strin
         Target::WindowsX64 | Target::WindowsAarch64 => "msvc",
     };
     let mode_name = mode.as_enum_name();
+    let words = super::cpu::bundled_cpu_words(target, &opts.cpu);
+    let (n_words, index_bits) = (
+        words.len(),
+        (words.len() * 64).next_power_of_two().trailing_zeros(),
+    );
+    let words = words
+        .iter()
+        .map(|w| format!("0x{w:x}"))
+        .collect::<alloc::vec::Vec<_>>()
+        .join(", ");
+    let feature_enums = super::cpu::bundled_feature_enums();
     let is_test = if test_mode { "true" } else { "false" };
     let test_fns = if test_mode {
         "pub var test_functions: []const @import(\"std\").builtin.TestFn = &.{};\n"
@@ -125,8 +136,32 @@ pub const Os = struct {{
 
 pub const Cpu = struct {{
     arch: CpuArch,
+    features: CpuFeatureSet,
 }};
 
+/// `std.Target.Cpu.Feature.Set`.
+pub const CpuFeatureSet = struct {{
+    ints: [{n_words}]usize,
+
+    pub const Index = u{index_bits};
+    pub const empty: CpuFeatureSet = .{{ .ints = @splat(0) }};
+
+    pub fn isEmpty(set: CpuFeatureSet) bool {{
+        for (set.ints) |x| if (x != 0) return false;
+        return true;
+    }}
+    pub fn isEnabled(set: CpuFeatureSet, arch_feature_index: Index) bool {{
+        return set.ints[arch_feature_index / 64] & (@as(usize, 1) << @intCast(arch_feature_index % 64)) != 0;
+    }}
+    pub fn addFeature(set: *CpuFeatureSet, arch_feature_index: Index) void {{
+        set.ints[arch_feature_index / 64] |= @as(usize, 1) << @intCast(arch_feature_index % 64);
+    }}
+    pub fn removeFeature(set: *CpuFeatureSet, arch_feature_index: Index) void {{
+        set.ints[arch_feature_index / 64] &= ~(@as(usize, 1) << @intCast(arch_feature_index % 64));
+    }}
+}};
+
+{feature_enums}
 pub const Target = struct {{
     os: Os,
     cpu: Cpu,
@@ -140,7 +175,7 @@ pub const SemanticVersion = struct {{
 }};
 
 pub const os: Os = .{{ .tag = .{os_tag} }};
-pub const cpu: Cpu = .{{ .arch = .{arch_tag} }};
+pub const cpu: Cpu = .{{ .arch = .{arch_tag}, .features = .{{ .ints = .{{ {words} }} }} }};
 pub const abi: Abi = .{abi_tag};
 pub const target: Target = .{{ .os = os, .cpu = cpu, .abi = abi }};
 pub const mode: OptimizeMode = .{mode_name};
@@ -167,6 +202,7 @@ pub fn upstream_builtin_source(opts: &super::CompileOptions) -> String {
         Target::WindowsAarch64 => ("aarch64", "windows", "msvc", "coff"),
     };
     let mode_name = opts.build_mode.as_enum_name();
+    let cpu_decl = super::cpu::upstream_cpu_decl(arch, &opts.cpu);
     let test_fns = if test_mode {
         "pub var test_functions: []const std.lang.TestFn = &.{};\n"
     } else {
@@ -183,8 +219,7 @@ pub const unwind_tables: std.lang.UnwindTables = .async;
 pub const is_test = {test_mode};
 pub const single_threaded = false;
 pub const abi: std.Target.Abi = .{abi};
-pub const cpu: std.Target.Cpu = .baseline(.{arch}, os);
-pub const os: std.Target.Os = std.Target.Os.Tag.defaultVersionRange(.{os}, .{arch}, .{abi});
+{cpu_decl}pub const os: std.Target.Os = std.Target.Os.Tag.defaultVersionRange(.{os}, .{arch}, .{abi});
 pub const target: std.Target = .{{
     .cpu = cpu,
     .os = os,
@@ -405,7 +440,40 @@ pub const Target = struct {
     };
     pub const Cpu = struct {
         pub const Arch = _builtin.CpuArch;
+        pub const Feature = struct {
+            pub const Set = _builtin.CpuFeatureSet;
+        };
     };
+    pub const x86 = FeatureSetFns(_builtin.X86Feature);
+    pub const aarch64 = FeatureSetFns(_builtin.Aarch64Feature);
+
+    /// `std.Target.<arch>`'s `Feature` and its set functions.
+    fn FeatureSetFns(comptime F: type) type {
+        return struct {
+            pub const Feature = F;
+
+            pub fn featureSet(features: []const F) Cpu.Feature.Set {
+                var x: Cpu.Feature.Set = .empty;
+                for (features) |feature| x.addFeature(@intFromEnum(feature));
+                return x;
+            }
+            pub fn featureSetHas(set: Cpu.Feature.Set, feature: F) bool {
+                return set.isEnabled(@intFromEnum(feature));
+            }
+            pub fn featureSetHasAny(set: Cpu.Feature.Set, features: anytype) bool {
+                inline for (features) |feature| {
+                    if (set.isEnabled(@intFromEnum(@as(F, feature)))) return true;
+                }
+                return false;
+            }
+            pub fn featureSetHasAll(set: Cpu.Feature.Set, features: anytype) bool {
+                inline for (features) |feature| {
+                    if (!set.isEnabled(@intFromEnum(@as(F, feature)))) return false;
+                }
+                return true;
+            }
+        };
+    }
 };
 
 /// Writes `bytes` to the file descriptor `fd` as they are. The C runtime of
@@ -4087,6 +4155,7 @@ pub const zig = struct {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::zig::sema::BuildMode;
     use crate::zig::{
         CompileOptions, OutputMode, added_module, analyze_graph, collect_ast_imports, parse,
         root_graph,
@@ -4100,7 +4169,11 @@ mod tests {
         for target in Target::ALL {
             for mode in [BuildMode::Debug, BuildMode::ReleaseFast] {
                 for test_mode in [false, true] {
-                    parse(&builtin_source(target, test_mode, mode)).expect("builtin");
+                    let base = CompileOptions::default()
+                        .with_target(target)
+                        .with_test_mode(test_mode)
+                        .with_build_mode(mode);
+                    parse(&builtin_source(&base)).expect("builtin");
                     for output in [OutputMode::Exe, OutputMode::Obj, OutputMode::DynamicLib] {
                         let opts = CompileOptions::default()
                             .with_target(target)

@@ -7,6 +7,8 @@
 
 pub mod asm;
 pub mod ast;
+pub mod cpu;
+mod cpu_features;
 pub mod diag;
 pub mod hir;
 pub mod irgen;
@@ -64,6 +66,10 @@ pub struct CompileOptions {
     pub output_mode: OutputMode,
     pub embedded_files: BTreeMap<(FileId, String), Vec<u8>>,
     pub embed_loader: Option<EmbedLoader>,
+    /// The CPU `builtin.cpu` describes.
+    pub cpu: cpu::CpuChoice,
+    /// The x86 extensions code generation takes, as for a C unit.
+    pub x86_features: crate::c5::X86Features,
 }
 
 /// What a build makes, as `builtin.output_mode` and `builtin.link_mode`
@@ -101,6 +107,8 @@ impl Default for CompileOptions {
             output_mode: OutputMode::Exe,
             embedded_files: BTreeMap::new(),
             embed_loader: None,
+            cpu: cpu::CpuChoice::default(),
+            x86_features: crate::c5::X86Features::NONE,
         }
     }
 }
@@ -222,7 +230,7 @@ pub fn added_module(
             let source = if opts.upstream_std {
                 stdlib::upstream_builtin_source(opts)
             } else {
-                stdlib::builtin_source(opts.target, opts.test_mode, opts.build_mode)
+                stdlib::builtin_source(opts)
             };
             Some(("<builtin>", Cow::Owned(source)))
         }
@@ -268,7 +276,9 @@ pub fn compile_graph(graph: ModuleGraph, opts: &CompileOptions) -> Result<Progra
     let test_mode = opts.test_mode && graph.main_module.is_none();
     let hir = analyze_graph(graph, opts)?;
     let lower = LowerOptions { test_mode };
-    Ok(lower_to_program(&hir, opts.target, lower))
+    let mut program = lower_to_program(&hir, opts.target, lower);
+    program.x86_features = opts.x86_features;
+    Ok(program)
 }
 
 /// Collect literal `@import("...")` and `@embedFile("...")` string targets from a parsed AST.

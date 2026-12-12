@@ -13746,3 +13746,120 @@ pub fn main() u8 {
         );
     }
 }
+
+/// `builtin.cpu` is the target's baseline model, or Zig's model of the CPU
+/// `-march=` / `-mcpu=` names with what the extension options change from
+/// that CPU's own, or with no such model the options' extensions over the
+/// baseline; the x86 extensions reach code generation as for C.
+#[test]
+fn builtin_cpu_is_the_cpu_the_options_select() {
+    use crate::c5::{Aarch64Features, X86Features};
+    use crate::zig::cpu::CpuChoice;
+    let choice = |model: Option<&str>, names: alloc::vec::Vec<(&'static str, bool)>| CpuChoice {
+        model: model.map(String::from),
+        features: names,
+    };
+    let znver3 = X86Features::for_cpu("znver3").unwrap();
+    let mut no_sha = znver3;
+    no_sha.disable("sha");
+    let mut v1 = Aarch64Features::for_cpu("neoverse-v1").unwrap();
+    v1.apply("nosve").unwrap();
+    let v82 = Aarch64Features::for_arch("armv8.2-a").unwrap();
+    let a72 = Aarch64Features::for_cpu("cortex-a72").unwrap();
+    let cases = [
+        (
+            Target::LinuxX64,
+            CpuChoice::default(),
+            X86Features::NONE,
+            "sse2 mmx",
+            "avx2 sha",
+        ),
+        (
+            Target::LinuxX64,
+            choice(Some("znver3"), znver3.names().collect()),
+            znver3,
+            "avx2 sha",
+            "avx512f",
+        ),
+        (
+            Target::LinuxX64,
+            choice(Some("znver3"), no_sha.names().collect()),
+            no_sha,
+            "avx2",
+            "sha",
+        ),
+        (
+            Target::MacOSAarch64,
+            CpuChoice::default(),
+            X86Features::NONE,
+            "aes sha3 v8_4a",
+            "v8_5a sve",
+        ),
+        (
+            Target::LinuxAarch64,
+            CpuChoice::default(),
+            X86Features::NONE,
+            "neon",
+            "aes lse",
+        ),
+        (
+            Target::LinuxAarch64,
+            choice(Some("cortex-a72"), a72.names().collect()),
+            X86Features::NONE,
+            "aes",
+            "lse",
+        ),
+        (
+            Target::LinuxAarch64,
+            choice(Some("neoverse-v1"), v1.names().collect()),
+            X86Features::NONE,
+            "sha3",
+            "sve",
+        ),
+        (
+            Target::LinuxAarch64,
+            choice(None, v82.names().collect()),
+            X86Features::NONE,
+            "v8_2a lse",
+            "aes",
+        ),
+    ];
+    for (target, cpu, x86, on, off) in cases {
+        let ns = if target.is_aarch64() {
+            "aarch64"
+        } else {
+            "x86"
+        };
+        let mut src = String::from(
+            "const std = @import(\"std\");\nconst builtin = @import(\"builtin\");\ncomptime {\n",
+        );
+        for (want, list) in [(true, on), (false, off)] {
+            for f in list.split(' ') {
+                src += &alloc::format!(
+                    "    if (std.Target.{ns}.featureSetHas(builtin.cpu.features, .{f}) != {want}) @compileError(\"{f}\");\n"
+                );
+            }
+        }
+        src += "}\nexport fn f() void {}\n";
+        let mut opts = CompileOptions::default().with_target(target);
+        opts.cpu = cpu.clone();
+        opts.x86_features = x86;
+        let prog = compile_source_with_options(&src, &opts)
+            .unwrap_or_else(|e| panic!("{target:?} {:?}: {}", cpu.model, format_errors(&src, &e)));
+        assert!(prog.x86_features == x86);
+    }
+    // Every extension the options name is a feature of Zig's but `tme`,
+    // which LLVM, and so Zig, no longer has.
+    for (name, _) in X86Features::NONE.names() {
+        assert!(
+            crate::zig::cpu::zig_feature(false, name).is_some(),
+            "{name}"
+        );
+    }
+    for (name, _) in Aarch64Features::NONE.names() {
+        assert!(
+            crate::zig::cpu::zig_feature(true, name).is_some() || name == "tme",
+            "{name}"
+        );
+    }
+}

@@ -6,10 +6,11 @@ pub mod clone {
         }
     }
 
-    impl Clone for () { fn clone(&self) -> () { () } }
+    impl Clone for () { #[inline] fn clone(&self) -> () { () } }
     macro_rules! impl_clone_tuple {
         ($($t:ident : $i:tt),+) => {
             impl<$($t: Clone),+> Clone for ($($t,)+) {
+                #[inline]
                 fn clone(&self) -> ($($t,)+) {
                     ($(Clone::clone(&self.$i),)+)
                 }
@@ -28,22 +29,22 @@ pub mod clone {
     impl_clone_tuple!(A: 0, B: 1, C: 2, D: 3, E: 4, F: 5, G: 6, H: 7, I: 8, J: 9);
     impl_clone_tuple!(A: 0, B: 1, C: 2, D: 3, E: 4, F: 5, G: 6, H: 7, I: 8, J: 9, K: 10);
     impl_clone_tuple!(A: 0, B: 1, C: 2, D: 3, E: 4, F: 5, G: 6, H: 7, I: 8, J: 9, K: 10, L: 11);
-    impl Clone for bool { fn clone(&self) -> bool { *self } }
-    impl Clone for char { fn clone(&self) -> char { *self } }
-    impl Clone for i8 { fn clone(&self) -> i8 { *self } }
-    impl Clone for i16 { fn clone(&self) -> i16 { *self } }
-    impl Clone for i32 { fn clone(&self) -> i32 { *self } }
-    impl Clone for i64 { fn clone(&self) -> i64 { *self } }
-    impl Clone for i128 { fn clone(&self) -> i128 { *self } }
-    impl Clone for isize { fn clone(&self) -> isize { *self } }
-    impl Clone for u8 { fn clone(&self) -> u8 { *self } }
-    impl Clone for u16 { fn clone(&self) -> u16 { *self } }
-    impl Clone for u32 { fn clone(&self) -> u32 { *self } }
-    impl Clone for u64 { fn clone(&self) -> u64 { *self } }
-    impl Clone for u128 { fn clone(&self) -> u128 { *self } }
-    impl Clone for usize { fn clone(&self) -> usize { *self } }
-    impl Clone for f32 { fn clone(&self) -> f32 { *self } }
-    impl Clone for f64 { fn clone(&self) -> f64 { *self } }
+    impl Clone for bool { #[inline] fn clone(&self) -> bool { *self } }
+    impl Clone for char { #[inline] fn clone(&self) -> char { *self } }
+    impl Clone for i8 { #[inline] fn clone(&self) -> i8 { *self } }
+    impl Clone for i16 { #[inline] fn clone(&self) -> i16 { *self } }
+    impl Clone for i32 { #[inline] fn clone(&self) -> i32 { *self } }
+    impl Clone for i64 { #[inline] fn clone(&self) -> i64 { *self } }
+    impl Clone for i128 { #[inline] fn clone(&self) -> i128 { *self } }
+    impl Clone for isize { #[inline] fn clone(&self) -> isize { *self } }
+    impl Clone for u8 { #[inline] fn clone(&self) -> u8 { *self } }
+    impl Clone for u16 { #[inline] fn clone(&self) -> u16 { *self } }
+    impl Clone for u32 { #[inline] fn clone(&self) -> u32 { *self } }
+    impl Clone for u64 { #[inline] fn clone(&self) -> u64 { *self } }
+    impl Clone for u128 { #[inline] fn clone(&self) -> u128 { *self } }
+    impl Clone for usize { #[inline] fn clone(&self) -> usize { *self } }
+    impl Clone for f32 { #[inline] fn clone(&self) -> f32 { *self } }
+    impl Clone for f64 { #[inline] fn clone(&self) -> f64 { *self } }
     impl<T: Clone, const N: usize> Clone for [T; N] {
         fn clone(&self) -> [T; N] {
             let mut out = crate::mem::MaybeUninit::<[T; N]>::uninit();
@@ -56,10 +57,11 @@ pub mod clone {
             unsafe { out.assume_init() }
         }
     }
-    impl Clone for &str { fn clone(&self) -> &str { *self } }
-    impl<T> Clone for &T { fn clone(&self) -> &T { *self } }
-    impl<T> Clone for crate::marker::PhantomData<T> { fn clone(&self) -> crate::marker::PhantomData<T> { crate::marker::PhantomData } }
+    impl Clone for &str { #[inline] fn clone(&self) -> &str { *self } }
+    impl<T> Clone for &T { #[inline] fn clone(&self) -> &T { *self } }
+    impl<T> Clone for crate::marker::PhantomData<T> { #[inline] fn clone(&self) -> crate::marker::PhantomData<T> { crate::marker::PhantomData } }
     impl<T: Clone> Clone for crate::option::Option<T> {
+        #[inline]
         fn clone(&self) -> crate::option::Option<T> {
             match self {
                 crate::option::Option::Some(v) => crate::option::Option::Some(Clone::clone(v)),
@@ -68,6 +70,7 @@ pub mod clone {
         }
     }
     impl<T: Clone, E: Clone> Clone for crate::result::Result<T, E> {
+        #[inline]
         fn clone(&self) -> crate::result::Result<T, E> {
             match self {
                 crate::result::Result::Ok(v) => crate::result::Result::Ok(Clone::clone(v)),
@@ -84,13 +87,7 @@ pub mod clone {
     impl<T: Clone> Clone for crate::boxed::Box<[T]> {
         fn clone(&self) -> crate::boxed::Box<[T]> {
             let sl: &[T] = self;
-            let mut v: crate::vec::Vec<T> = crate::vec::Vec::with_capacity(sl.len());
-            let mut i: usize = 0;
-            while i < sl.len() {
-                v.push(Clone::clone(&sl[i]));
-                i += 1;
-            }
-            v.into_boxed_slice()
+            crate::slice::to_vec(sl).into_boxed_slice()
         }
     }
     impl<T: Clone> Clone for crate::boxed::Box<T> {

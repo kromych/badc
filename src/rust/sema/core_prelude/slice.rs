@@ -13,10 +13,12 @@ pub mod slice {
         panic!("from_raw_parts_mut intrinsic")
     }
 
+    #[inline]
     pub fn from_ref<T>(s: &T) -> &[T] {
         unsafe { from_raw_parts(s as *const T, 1) }
     }
 
+    #[inline]
     pub fn from_mut<T>(s: &mut T) -> &mut [T] {
         unsafe { from_raw_parts_mut(s as *mut T, 1) }
     }
@@ -27,11 +29,12 @@ pub mod slice {
     }
 
     impl<T> SliceEnumerate<T> {
+        #[inline]
         pub fn next(&mut self) -> Option<(usize, &T)> {
             if self.idx < self.data.len() {
                 let i = self.idx;
                 self.idx += 1;
-                Option::Some((i, &self.data[i]))
+                unsafe { Option::Some((i, &*self.data.as_ptr().add(i))) }
             } else {
                 Option::None
             }
@@ -45,6 +48,7 @@ pub mod slice {
     }
 
     impl<T> crate::clone::Clone for SliceIter<T> {
+        #[inline]
         fn clone(&self) -> SliceIter<T> {
             SliceIter {
                 data: self.data,
@@ -55,33 +59,38 @@ pub mod slice {
     }
 
     impl<T> SliceIter<T> {
+        #[inline]
         pub fn next(&mut self) -> Option<&T> {
             if self.idx < self.end {
                 let i = self.idx;
                 self.idx += 1;
-                Option::Some(&self.data[i])
+                unsafe { Option::Some(&*self.data.as_ptr().add(i)) }
             } else {
                 Option::None
             }
         }
 
+        #[inline]
         pub fn next_back(&mut self) -> Option<&T> {
             if self.idx < self.end {
                 self.end -= 1;
-                Option::Some(&self.data[self.end])
+                unsafe { Option::Some(&*self.data.as_ptr().add(self.end)) }
             } else {
                 Option::None
             }
         }
 
+        #[inline]
         pub fn as_slice(&self) -> &[T] {
             &self.data[self.idx..self.end]
         }
 
+        #[inline]
         pub fn len(&self) -> usize {
             self.end - self.idx
         }
 
+        #[inline]
         pub fn enumerate(self) -> crate::iter::Enumerate<SliceIter<T>> {
             crate::iter::Enumerate {
                 iter: self,
@@ -89,22 +98,24 @@ pub mod slice {
             }
         }
 
+        #[inline]
         pub fn any<F: FnMut(&T) -> bool>(&mut self, mut f: F) -> bool {
             while self.idx < self.end {
                 let i = self.idx;
                 self.idx += 1;
-                if f(&self.data[i]) {
+                if f(unsafe { &*self.data.as_ptr().add(i) }) {
                     return true;
                 }
             }
             false
         }
 
+        #[inline]
         pub fn all<F: FnMut(&T) -> bool>(&mut self, mut f: F) -> bool {
             while self.idx < self.end {
                 let i = self.idx;
                 self.idx += 1;
-                if !f(&self.data[i]) {
+                if !f(unsafe { &*self.data.as_ptr().add(i) }) {
                     return false;
                 }
             }
@@ -130,17 +141,20 @@ pub mod slice {
         }
     }
 
+    #[inline]
     pub fn first<T>(s: &[T]) -> Option<&T> {
         if s.len() > 0 {
-            Option::Some(&s[0])
+            unsafe { Option::Some(&*s.as_ptr()) }
         } else {
             Option::None
         }
     }
 
+    #[inline]
     pub fn last<T>(s: &[T]) -> Option<&T> {
-        if s.len() > 0 {
-            Option::Some(&s[s.len() - 1])
+        let n = s.len();
+        if n > 0 {
+            unsafe { Option::Some(&*s.as_ptr().add(n - 1)) }
         } else {
             Option::None
         }
@@ -181,9 +195,10 @@ pub mod slice {
         }
     }
 
+    #[inline]
     pub fn get<T>(s: &[T], idx: usize) -> Option<&T> {
         if idx < s.len() {
-            Option::Some(&s[idx])
+            unsafe { Option::Some(&*s.as_ptr().add(idx)) }
         } else {
             Option::None
         }
@@ -196,37 +211,42 @@ pub mod slice {
     }
 
     impl<T> SliceIterMut<T> {
+        #[inline]
         pub fn next(&mut self) -> Option<&mut T> {
             if self.idx < self.end {
                 let i = self.idx;
                 self.idx += 1;
-                Option::Some(&mut self.data[i])
+                unsafe { Option::Some(&mut *self.data.as_mut_ptr().add(i)) }
             } else {
                 Option::None
             }
         }
 
+        #[inline]
         pub fn next_back(&mut self) -> Option<&mut T> {
             if self.idx < self.end {
                 self.end -= 1;
-                Option::Some(&mut self.data[self.end])
+                unsafe { Option::Some(&mut *self.data.as_mut_ptr().add(self.end)) }
             } else {
                 Option::None
             }
         }
 
+        #[inline]
         pub fn len(&self) -> usize {
             self.end - self.idx
         }
     }
 
     impl<T> crate::iter::ExactSizeIterator for SliceIter<T> {
+        #[inline]
         fn len(&self) -> usize {
             SliceIter::len(self)
         }
     }
 
     impl<T> crate::iter::ExactSizeIterator for SliceIterMut<T> {
+        #[inline]
         fn len(&self) -> usize {
             SliceIterMut::len(self)
         }
@@ -234,9 +254,11 @@ pub mod slice {
 
     impl<T> crate::iter::Iterator for SliceIter<T> {
         type Item = &T;
+        #[inline]
         fn next(&mut self) -> Option<&T> {
             SliceIter::next(self)
         }
+        #[inline]
         fn size_hint(&self) -> (usize, Option<usize>) {
             let l = self.end - self.idx;
             (l, Option::Some(l))
@@ -244,6 +266,7 @@ pub mod slice {
     }
 
     impl<T> crate::iter::DoubleEndedIterator for SliceIter<T> {
+        #[inline]
         fn next_back(&mut self) -> Option<&T> {
             SliceIter::next_back(self)
         }
@@ -251,9 +274,11 @@ pub mod slice {
 
     impl<T> crate::iter::Iterator for SliceIterMut<T> {
         type Item = &mut T;
+        #[inline]
         fn next(&mut self) -> Option<&mut T> {
             SliceIterMut::next(self)
         }
+        #[inline]
         fn size_hint(&self) -> (usize, Option<usize>) {
             let l = self.end - self.idx;
             (l, Option::Some(l))
@@ -261,6 +286,7 @@ pub mod slice {
     }
 
     impl<T> crate::iter::DoubleEndedIterator for SliceIterMut<T> {
+        #[inline]
         fn next_back(&mut self) -> Option<&mut T> {
             SliceIterMut::next_back(self)
         }
@@ -308,11 +334,13 @@ pub mod slice {
         }
     }
 
+    #[inline]
     pub fn iter<T>(s: &[T]) -> SliceIter<T> {
         let end = s.len();
         SliceIter { data: s, idx: 0, end }
     }
 
+    #[inline]
     pub fn iter_mut<T>(s: &mut [T]) -> SliceIterMut<T> {
         let end = s.len();
         SliceIterMut { data: s, idx: 0, end }
@@ -449,34 +477,39 @@ pub mod slice {
         chunks_exact_mut(s, size)
     }
 
+    #[inline]
     pub unsafe fn get_unchecked<T>(s: &[T], index: usize) -> &T {
-        &s[index]
+        unsafe { &*s.as_ptr().add(index) }
     }
 
+    #[inline]
     pub fn get_mut<T>(s: &mut [T], index: usize) -> Option<&mut T> {
         if index < s.len() {
-            Option::Some(&mut s[index])
+            unsafe { Option::Some(&mut *s.as_mut_ptr().add(index)) }
         } else {
             Option::None
         }
     }
 
+    #[inline]
     pub unsafe fn get_unchecked_mut<T>(s: &mut [T], index: usize) -> &mut T {
-        &mut s[index]
+        unsafe { &mut *s.as_mut_ptr().add(index) }
     }
 
+    #[inline]
     pub fn first_mut<T>(s: &mut [T]) -> Option<&mut T> {
         if s.len() > 0 {
-            Option::Some(&mut s[0])
+            unsafe { Option::Some(&mut *s.as_mut_ptr()) }
         } else {
             Option::None
         }
     }
 
+    #[inline]
     pub fn last_mut<T>(s: &mut [T]) -> Option<&mut T> {
         let n = s.len();
         if n > 0 {
-            Option::Some(&mut s[n - 1])
+            unsafe { Option::Some(&mut *s.as_mut_ptr().add(n - 1)) }
         } else {
             Option::None
         }
@@ -728,12 +761,31 @@ pub mod slice {
         out
     }
 
+    #[inline]
     pub fn to_vec<T: crate::clone::Clone>(s: &[T]) -> crate::vec::Vec<T> {
-        let mut out = crate::vec::Vec::with_capacity(s.len());
+        let n = s.len();
+        let mut out = crate::vec::Vec::with_capacity(n);
+        let elem_sz = crate::mem::size_of::<T>();
+        if crate::mem::__is_bitwise_clone::<T>() {
+            if n > 0 && elem_sz > 0 {
+                unsafe {
+                    crate::alloc::memcpy(out.__ptr as *mut u8, s.as_ptr() as *const u8, n * elem_sz);
+                }
+            }
+            out.__len = n;
+            return out;
+        }
+        let src_base = s.as_ptr() as usize;
+        let dst_base = out.__ptr as usize;
         let mut i: usize = 0;
-        while i < s.len() {
-            out.push(crate::clone::Clone::clone(&s[i]));
+        while i < n {
+            unsafe {
+                let p = (src_base + i * elem_sz) as *const T;
+                let d = (dst_base + i * elem_sz) as *mut T;
+                crate::ptr::write(d, crate::clone::Clone::clone(&*p));
+            }
             i += 1;
+            out.__len = i;
         }
         out
     }
@@ -967,25 +1019,10 @@ pub mod slice {
 
     #[inline]
     unsafe fn copy_one_elem<T>(src: *const T, dst: *mut T) {
-        let sz = crate::mem::size_of::<T>();
-        let al = crate::mem::align_of::<T>();
-        if sz == 8 && al >= 8 {
-            unsafe { *(dst as *mut u64) = *(src as *const u64); }
-        } else if sz == 4 && al >= 4 {
-            unsafe { *(dst as *mut u32) = *(src as *const u32); }
-        } else if sz == 1 {
-            unsafe { *(dst as *mut u8) = *(src as *const u8); }
-        } else if sz == 2 && al >= 2 {
-            unsafe { *(dst as *mut u16) = *(src as *const u16); }
-        } else if sz == 16 && al >= 8 {
+        if crate::mem::size_of::<T>() > 0 {
             unsafe {
-                let d = dst as *mut u64;
-                let s = src as *const u64;
-                *d = *s;
-                *((d as usize + 8) as *mut u64) = *((s as usize + 8) as *const u64);
+                crate::ptr::write(dst, *src);
             }
-        } else if sz > 0 {
-            unsafe { crate::alloc::memcpy(dst as *mut u8, src as *const u8, sz); }
         }
     }
 
@@ -1250,12 +1287,14 @@ pub mod slice {
 
     impl<T> crate::ops::Index<usize> for [T] {
         type Output = T;
+        #[inline]
         fn index(&self, index: usize) -> &T {
             &self[index]
         }
     }
 
     impl<T> crate::ops::IndexMut<usize> for [T] {
+        #[inline]
         fn index_mut(&mut self, index: usize) -> &mut T {
             &mut self[index]
         }

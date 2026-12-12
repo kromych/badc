@@ -814,6 +814,31 @@ impl<'a> FnAnalyzer<'a> {
             | ExprKind::UnwrapOptional(operand)
             | ExprKind::Try(operand)
             | ExprKind::Field { base: operand, .. } => self.expr_references_runtime_local(*operand),
+            // An operand known at comptime to decide `and` or `or` decides it
+            // alone. The left one short-circuits; the right one drops the left
+            // from a folded result, which must then have no effects.
+            ExprKind::Binary {
+                op: op @ (BinaryOp::And | BinaryOp::Or),
+                lhs,
+                rhs,
+            } => {
+                let decides = *op == BinaryOp::Or;
+                let (l, r) = (*lhs, *rhs);
+                let decided = |s: &mut Self, e: ExprId| {
+                    !s.expr_references_runtime_local(e)
+                        && s.try_eval_comptime(e, Some(TypeId::BOOL))
+                            .is_some_and(|v| v.val.as_bool() == Some(decides))
+                };
+                match (
+                    self.expr_references_runtime_local(l),
+                    self.expr_references_runtime_local(r),
+                ) {
+                    (false, false) => false,
+                    (false, true) => !decided(self, l),
+                    (true, false) => self.has_effects(l) || !decided(self, r),
+                    (true, true) => true,
+                }
+            }
             ExprKind::Binary { lhs, rhs, .. } | ExprKind::Catch { lhs, rhs, .. } => {
                 self.expr_references_runtime_local(*lhs) || self.expr_references_runtime_local(*rhs)
             }
@@ -903,6 +928,19 @@ impl<'a> FnAnalyzer<'a> {
 
     /// [`Self::expr_references_runtime_local`] for a statement of a block: a
     /// run-time `var` the block declares makes its value run-time too.
+    /// Whether `e` can have run-time effects: it holds a call or a block.
+    fn has_effects(&self, e: ExprId) -> bool {
+        self.sema.files[self.file.0 as usize].ast.any_expr(e, |k| {
+            matches!(
+                k,
+                ExprKind::Call { .. }
+                    | ExprKind::BuiltinCall { .. }
+                    | ExprKind::Block { .. }
+                    | ExprKind::Asm(_)
+            )
+        })
+    }
+
     /// The prong of `prongs` a switch on the comptime-known `cv` takes: the
     /// first whose case matches, else the `else` prong.
     fn comptime_prong(&mut self, cv: &TypedComptime, prongs: &[SwitchProng]) -> Option<usize> {
@@ -3734,7 +3772,15 @@ impl<'a> FnAnalyzer<'a> {
         } else {
             pty
         };
-        HirExpr {
+        // A comptime-known RHS that decides `and` or `or` makes the result
+        // comptime-known, as Zig's `zirBoolBr` does.
+        let decided = match hop {
+            HirBinOp::LogAnd => Some(false),
+            HirBinOp::LogOr => Some(true),
+            _ => None,
+        }
+        .filter(|&b| known_bool(&r) == Some(b));
+        let e = HirExpr {
             kind: HirExprKind::Binary {
                 op: hop,
                 lhs: Box::new(l),
@@ -3742,6 +3788,20 @@ impl<'a> FnAnalyzer<'a> {
             },
             ty: res_ty,
             span,
+        };
+        match decided {
+            Some(b) => {
+                let kind = HirExprKind::Bool(b);
+                after_effects(
+                    e,
+                    HirExpr {
+                        kind,
+                        ty: TypeId::BOOL,
+                        span,
+                    },
+                )
+            }
+            None => e,
         }
     }
 

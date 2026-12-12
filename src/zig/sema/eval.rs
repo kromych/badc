@@ -2330,81 +2330,44 @@ impl Sema {
         let EvalSite { file, cid, span } = site;
         // Short-circuit operators first.
         match op {
-            BinaryOp::And => {
+            BinaryOp::And | BinaryOp::Or => {
+                // The value that decides the result: `false` for `and`, `true` for `or`.
+                let decides = op == BinaryOp::Or;
+                let bool_val = |v| EvalFlow::Value(TypedComptime::new(TypeId::BOOL, v));
                 let lv = match self.eval_expr_flow(file, cid, frame, lhs_expr, Some(TypeId::BOOL)) {
                     EvalFlow::Value(v) => v,
                     other => return other,
                 };
                 if matches!(lv.val, ComptimeVal::RuntimeValue) {
-                    return EvalFlow::Value(TypedComptime::new(
-                        TypeId::BOOL,
-                        ComptimeVal::RuntimeValue,
-                    ));
+                    // A comptime-known right operand that decides the result
+                    // makes it comptime-known, as Zig's `zirBoolBr` does.
+                    let cp = self.begin_speculation();
+                    let rv = self.eval_expr_flow(file, cid, frame, rhs_expr, Some(TypeId::BOOL));
+                    let known = match rv {
+                        EvalFlow::Value(v) => v.val.as_bool().filter(|&b| b == decides),
+                        _ => None,
+                    }
+                    .filter(|_| !self.reported_since(cp) && !self.heap.speculation_wrote());
+                    self.end_speculation(cp, known.is_some());
+                    return bool_val(known.map_or(ComptimeVal::RuntimeValue, ComptimeVal::Bool));
                 }
                 let lspan = self.files[file.0 as usize].ast.expr(lhs_expr).span;
                 let Some(lb) = self.comptime_cond(file, lspan, &lv) else {
                     return EvalFlow::Err;
                 };
-                if !lb {
-                    return EvalFlow::Value(TypedComptime::new(
-                        TypeId::BOOL,
-                        ComptimeVal::Bool(false),
-                    ));
+                if lb == decides {
+                    return bool_val(ComptimeVal::Bool(lb));
                 }
                 let rv = match self.eval_expr_flow(file, cid, frame, rhs_expr, Some(TypeId::BOOL)) {
                     EvalFlow::Value(v) => v,
                     other => return other,
                 };
                 if matches!(rv.val, ComptimeVal::RuntimeValue) {
-                    return EvalFlow::Value(TypedComptime::new(
-                        TypeId::BOOL,
-                        ComptimeVal::RuntimeValue,
-                    ));
+                    return bool_val(ComptimeVal::RuntimeValue);
                 }
                 let rspan = self.files[file.0 as usize].ast.expr(rhs_expr).span;
                 return match self.comptime_cond(file, rspan, &rv) {
-                    Some(b) => {
-                        EvalFlow::Value(TypedComptime::new(TypeId::BOOL, ComptimeVal::Bool(b)))
-                    }
-                    None => EvalFlow::Err,
-                };
-            }
-            BinaryOp::Or => {
-                let lv = match self.eval_expr_flow(file, cid, frame, lhs_expr, Some(TypeId::BOOL)) {
-                    EvalFlow::Value(v) => v,
-                    other => return other,
-                };
-                if matches!(lv.val, ComptimeVal::RuntimeValue) {
-                    return EvalFlow::Value(TypedComptime::new(
-                        TypeId::BOOL,
-                        ComptimeVal::RuntimeValue,
-                    ));
-                }
-                let lspan = self.files[file.0 as usize].ast.expr(lhs_expr).span;
-                let Some(lb) = self.comptime_cond(file, lspan, &lv) else {
-                    return EvalFlow::Err;
-                };
-                if lb {
-                    return EvalFlow::Value(TypedComptime::new(
-                        TypeId::BOOL,
-                        ComptimeVal::Bool(true),
-                    ));
-                }
-                let rv = match self.eval_expr_flow(file, cid, frame, rhs_expr, Some(TypeId::BOOL)) {
-                    EvalFlow::Value(v) => v,
-                    other => return other,
-                };
-                if matches!(rv.val, ComptimeVal::RuntimeValue) {
-                    return EvalFlow::Value(TypedComptime::new(
-                        TypeId::BOOL,
-                        ComptimeVal::RuntimeValue,
-                    ));
-                }
-                let rspan = self.files[file.0 as usize].ast.expr(rhs_expr).span;
-                return match self.comptime_cond(file, rspan, &rv) {
-                    Some(b) => {
-                        EvalFlow::Value(TypedComptime::new(TypeId::BOOL, ComptimeVal::Bool(b)))
-                    }
+                    Some(b) => bool_val(ComptimeVal::Bool(b)),
                     None => EvalFlow::Err,
                 };
             }

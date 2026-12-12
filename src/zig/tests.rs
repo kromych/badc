@@ -5473,6 +5473,59 @@ pub fn main() u8 {
     );
 }
 
+/// `and` and `or` decided by a comptime-known right operand are
+/// comptime-known, as Zig's `zirBoolBr` makes them; the left operand runs.
+#[test]
+fn a_deciding_comptime_operand_makes_and_or_comptime_known() {
+    run_zig_both(
+        r#"
+fn pick(init: bool, p: *const u8, q: *u8) u8 {
+    const new = b: {
+        if (init and !@typeInfo(@TypeOf(p)).pointer.attrs.@"const") break :b p;
+        break :b q;
+    };
+    new.* += 1;
+    return new.*;
+}
+fn width(init: bool) u8 {
+    const T = if (init or true) u16 else u8;
+    return @sizeOf(T);
+}
+var calls: u8 = 0;
+fn tick(v: bool) bool {
+    calls += 1;
+    return v;
+}
+fn effects(init: bool) u8 {
+    const c = tick(init) or true;
+    const d = tick(init) and false;
+    return @as(u8, @intFromBool(c)) + @as(u8, @intFromBool(d)) * 2 + calls * 4;
+}
+fn widths(init: bool) u8 {
+    const c = init or true;
+    const T = if (c) u16 else u8;
+    const U = if (true or init) u32 else u8;
+    const V = if (init and false) u16 else u8;
+    return @sizeOf(T) + @sizeOf(U) + @sizeOf(V);
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    var init = true;
+    _ = &init;
+    var a: u8 = 1;
+    var b: u8 = 10;
+    _ = &a;
+    if (pick(init, &a, &b) != 11) r |= 1;
+    if (width(init) != 2) r |= 2;
+    if (effects(init) != 1 + 8) r |= 4;
+    if (widths(init) != 2 + 4 + 1) r |= 8;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

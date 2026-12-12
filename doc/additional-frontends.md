@@ -139,8 +139,8 @@ default branches.
   all five targets.
 * C3: on Windows, a program that imports `lib/std` does not link yet; on
   macOS, such a program stops under `--interp` and `--jit`.
-* Zig: no runtime safety check is emitted in Debug or ReleaseSafe; `f128`
-  values are not lowered and `f80` is `f64`; the bundled `std` is a subset.
+* Zig: `f80` arithmetic runs in binary64, and the bundled `std` is a
+  subset.
 * Fortran: the object-oriented features of Fortran 2003 (`EXTENDS`, `CLASS`,
   type-bound procedures), parameterized derived types and coarrays are not
   implemented; `REAL(16)` is `REAL(8)`.

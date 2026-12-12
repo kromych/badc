@@ -1,0 +1,317 @@
+//! `f128` arithmetic, comparisons, conversions and rounding through
+//! compiler-rt's binary128 routines, which a link takes from the on-demand
+//! runtime (`libc/lib/float128.c`). A value is its 16-byte image in memory.
+
+use super::*;
+use crate::c5::softfloat::F128;
+use crate::c5::token::Ty;
+use crate::zig::irgen::c5_type_tag;
+
+impl FnIrGen<'_, '_> {
+    /// Whether a value of `ty` computes through the binary128 routines.
+    pub(super) fn is_soft_float(&self, ty: TypeId) -> bool {
+        self.types().float_bits(ty) == Some(128)
+    }
+
+    /// A call of the runtime routine `name` with `args`, of result type `ret`.
+    pub(super) fn call_rt(&mut self, name: &str, args: &[(IrVal, TypeId)], ret: TypeId) -> IrVal {
+        let params: Vec<TypeId> = args.iter().map(|&(_, t)| t).collect();
+        let abi = compute_abi_sig(self.types(), self.m.target, &params, ret);
+        let ret_tag = c5_type_tag(self.types(), ret).unwrap_or(Ty::Int as i64);
+        let pc = self.m.extern_import_pc(name, ret_tag);
+        let (mut call_args, mut aggs, mut out_slot) = (Vec::new(), Vec::new(), None);
+        if abi.ret_abi.is_out_ptr() {
+            let slot = self.alloc_temp_slot(ret);
+            call_args.push(self.b.local_addr(slot));
+            aggs.push(None);
+            out_slot = Some(slot);
+        }
+        let shift = call_args.len();
+        for (i, &(v, ty)) in args.iter().enumerate() {
+            if self.types().is_aggregate(ty) {
+                call_args.push(self.as_addr(v, ty));
+                let desc = abi.param_agg_descs.get(shift + i).cloned().flatten();
+                aggs.push(desc.map(|d| self.b.intern_agg_desc(d)));
+            } else {
+                let sv = self.as_scalar(v, ty);
+                let half = self.types().float_bits(ty) == Some(16);
+                call_args.push(if half {
+                    self.emit_u32_bits_to_f32(sv)
+                } else {
+                    sv
+                });
+                aggs.push(None);
+            }
+        }
+        let n = call_args.len();
+        let (fp, mask) = (abi.ret_is_fp, abi.fp_mask.clone());
+        let v = self.b.call(pc, call_args, n, fp, mask, CallConv::Target);
+        self.finish_call_result(v, &abi, aggs, out_slot, ret)
+    }
+
+    /// The comptime value `v` of type `ty` in a temporary.
+    pub(super) fn soft_float_const(&mut self, v: F128, ty: TypeId) -> IrVal {
+        let img = v.image(Format::F128);
+        let dst = self.alloc_temp_addr(ty);
+        let lo = self.b.imm(img as i64);
+        self.b.store(dst, lo, StoreKind::I64);
+        let hi = self.b.imm((img >> 64) as i64);
+        let hi_addr = self.b.binop_imm(BinOp::Add, dst, 8);
+        self.b.store(hi_addr, hi, StoreKind::I64);
+        IrVal::Addr(dst)
+    }
+
+    /// `a op c` over `ty` values; `None` for an operator the routines lack.
+    pub(super) fn soft_binary(
+        &mut self,
+        op: HirBinOp,
+        a: IrVal,
+        c: IrVal,
+        ty: TypeId,
+    ) -> Option<IrVal> {
+        use HirBinOp as O;
+        let name = match op {
+            O::Add => "__addtf3",
+            O::Sub => "__subtf3",
+            O::Mul => "__multf3",
+            O::Div => "__divtf3",
+            O::Rem => "fmodq",
+            O::Eq | O::Ne | O::Lt | O::Le | O::Gt | O::Ge => {
+                return Some(IrVal::Scalar(self.soft_compare(op, a, c, ty)));
+            }
+            _ => return None,
+        };
+        Some(self.call_rt(name, &[(a, ty), (c, ty)], ty))
+    }
+
+    /// The comparison `op` of `ty` values as a 0 or 1: libgcc's routines
+    /// return a value whose relation to 0 is the answer, an unordered pair
+    /// failing it.
+    pub(super) fn soft_compare(&mut self, op: HirBinOp, a: IrVal, c: IrVal, ty: TypeId) -> ValueId {
+        let (name, rel) = match op {
+            HirBinOp::Eq => ("__eqtf2", BinOp::Eq),
+            HirBinOp::Ne => ("__netf2", BinOp::Ne),
+            HirBinOp::Lt => ("__lttf2", BinOp::Lt),
+            HirBinOp::Le => ("__letf2", BinOp::Le),
+            HirBinOp::Gt => ("__gttf2", BinOp::Gt),
+            _ => ("__getf2", BinOp::Ge),
+        };
+        let r = self.call_rt(name, &[(a, ty), (c, ty)], TypeId::C_INT);
+        let r = self.as_scalar(r, TypeId::C_INT);
+        self.b.binop_imm(rel, r, 0)
+    }
+
+    /// `-v`, or `|v|` when `abs`: the sign bit of a copy, cleared or flipped.
+    pub(super) fn soft_sign(&mut self, v: IrVal, ty: TypeId, abs: bool) -> IrVal {
+        let src = self.as_addr(v, ty);
+        let dst = self.alloc_temp_addr(ty);
+        self.b.mcpy(dst, src, 16, 16);
+        let hi_addr = self.b.binop_imm(BinOp::Add, dst, 8);
+        let hi = self.b.load(hi_addr, LoadKind::I64);
+        let hi = match abs {
+            true => self.b.binop_imm(BinOp::And, hi, i64::MAX),
+            false => self.b.binop_imm(BinOp::Xor, hi, i64::MIN),
+        };
+        self.b.store(hi_addr, hi, StoreKind::I64);
+        IrVal::Addr(dst)
+    }
+
+    /// The integer bits of `ty` and whether it is signed, a comptime integer
+    /// as `i64`; `None` past 128 bits.
+    pub(super) fn soft_int(&self, ty: TypeId) -> Option<(bool, u16)> {
+        match ty {
+            TypeId::COMPTIME_INT => Some((true, 64)),
+            _ => self.int_bits(ty).filter(|&(_, bits)| bits <= 128),
+        }
+    }
+
+    /// The integer `v` of type `src`, of at most 128 bits, converted to the
+    /// `ty` value nearest it.
+    pub(super) fn soft_from_int(&mut self, v: IrVal, src: TypeId, ty: TypeId) -> IrVal {
+        let (signed, bits) = self.soft_int(src).unwrap_or((true, 64));
+        if bits <= 64 {
+            let sv = self.as_scalar(v, src);
+            let (name, arg) = match signed {
+                true => ("__floatditf", TypeId::I64),
+                false => ("__floatunditf", TypeId::U64),
+            };
+            return self.call_rt(name, &[(IrVal::Scalar(sv), arg)], ty);
+        }
+        let addr = self.as_addr(v, src);
+        let limbs = self.load_int_limbs(addr, src);
+        let wide = self.extend_limbs(&limbs, signed, 2);
+        let (name, arg) = match signed {
+            true => ("__floattitf", TypeId::I128),
+            false => ("__floatuntitf", TypeId::U128),
+        };
+        let tmp = self.alloc_temp_addr(arg);
+        store_limbs(&mut self.b, tmp, &wide);
+        self.call_rt(name, &[(IrVal::Addr(tmp), arg)], ty)
+    }
+
+    /// The `ty` value `v` converted by truncation to the integer type `dst`
+    /// of at most 128 bits, checked to fit in the safe modes.
+    pub(super) fn soft_to_int(&mut self, v: IrVal, ty: TypeId, dst: TypeId) -> IrVal {
+        let (signed, bits) = self.soft_int(dst).unwrap_or((true, 64));
+        if self.safety {
+            self.soft_check_int_part(v, ty, signed, bits);
+        }
+        if bits <= 64 {
+            let name = if signed { "__fixtfdi" } else { "__fixunstfdi" };
+            let r = self.call_rt(
+                name,
+                &[(v, ty)],
+                if signed { TypeId::I64 } else { TypeId::U64 },
+            );
+            let r = self.as_scalar(r, TypeId::I64);
+            return IrVal::Scalar(normalize_int(&mut self.b, r, signed, bits));
+        }
+        let (name, wide) = if signed {
+            ("__fixtfti", TypeId::I128)
+        } else {
+            ("__fixunstfti", TypeId::U128)
+        };
+        let r = self.call_rt(name, &[(v, ty)], wide);
+        let addr = self.as_addr(r, wide);
+        let limbs = self.load_int_limbs(addr, wide);
+        self.store_int_limbs(&limbs, dst)
+    }
+
+    /// Panics unless the integer part of `v` fits `bits` bits, as
+    /// `check_int_part` does for a binary64 value.
+    fn soft_check_int_part(&mut self, v: IrVal, ty: TypeId, signed: bool, bits: u16) {
+        let fmt = Format::F128;
+        let two = |e: u16| F128::from_big(&BigInt::from_i128(1).shl(u64::from(e)), fmt);
+        let (below, above) = match signed {
+            false => (-F128::ONE, two(bits)),
+            true => {
+                let m = two(bits.max(1) - 1);
+                match bits <= 113 {
+                    true => ((-m).sub(F128::ONE, fmt), m),
+                    false => (F128::from_bits((-m).to_bits() + 1), m),
+                }
+            }
+        };
+        let (lo, hi) = (
+            self.soft_float_const(below, ty),
+            self.soft_float_const(above, ty),
+        );
+        let low = self.soft_compare(HirBinOp::Le, v, lo, ty);
+        let high = self.soft_compare(HirBinOp::Ge, v, hi, ty);
+        let out = self.b.binop(BinOp::Or, low, high);
+        self.check_or_panic(out, PanicFn::IntegerPartOutOfBounds);
+    }
+
+    /// The `ty` value `v` narrowed, rounded once, to the float type of
+    /// `bits` bits, 16 or 32.
+    pub(super) fn soft_narrow(&mut self, v: IrVal, ty: TypeId, bits: u16) -> ValueId {
+        let (name, ret) = match bits {
+            16 => ("__trunctfhf2", TypeId::F16),
+            _ => ("__trunctfsf2", TypeId::F32),
+        };
+        let r = self.call_rt(name, &[(v, ty)], ret);
+        self.as_scalar(r, ret)
+    }
+
+    /// Whether the builtin `op` over `ty` values runs through the routines.
+    // TODO(#2753): the transcendental builtins compute in binary64.
+    pub(super) fn soft_builtin_covers(op: HirBuiltinOp) -> bool {
+        use HirBuiltinOp as B;
+        matches!(
+            op,
+            B::Sqrt
+                | B::Floor
+                | B::Ceil
+                | B::Trunc
+                | B::Round
+                | B::MulAdd
+                | B::Rem
+                | B::Mod
+                | B::Abs
+                | B::Min
+                | B::Max
+                | B::DivExact
+                | B::DivTrunc
+                | B::DivFloor
+                | B::DivCeil
+        )
+    }
+
+    /// The builtin `op` over the `ty` values `args`, one the routines cover.
+    pub(super) fn soft_builtin(&mut self, op: HirBuiltinOp, args: &[IrVal], ty: TypeId) -> IrVal {
+        use HirBuiltinOp as B;
+        let rounding = match op {
+            B::Sqrt => "sqrtq",
+            B::Floor | B::DivFloor => "floorq",
+            B::Ceil | B::DivCeil => "ceilq",
+            B::Round => "roundq",
+            _ => "truncq",
+        };
+        match op {
+            B::MulAdd => {
+                let a = [(args[0], ty), (args[1], ty), (args[2], ty)];
+                self.call_rt("fmaq", &a, ty)
+            }
+            B::Rem => self.call_rt("fmodq", &[(args[0], ty), (args[1], ty)], ty),
+            B::Mod => self.soft_mod(args[0], args[1], ty),
+            B::Abs => self.soft_sign(args[0], ty, true),
+            B::Min | B::Max => self.soft_min_max(op == B::Min, args, ty),
+            B::DivExact | B::DivTrunc | B::DivFloor | B::DivCeil => {
+                let q = self.call_rt("__divtf3", &[(args[0], ty), (args[1], ty)], ty);
+                self.call_rt(rounding, &[(q, ty)], ty)
+            }
+            _ => self.call_rt(rounding, &[(args[0], ty)], ty),
+        }
+    }
+
+    /// `@mod`: the remainder, taken again from its sum with `b` when negative.
+    fn soft_mod(&mut self, a: IrVal, c: IrVal, ty: TypeId) -> IrVal {
+        let r = self.call_rt("fmodq", &[(a, ty), (c, ty)], ty);
+        let zero = self.soft_float_const(F128::ZERO, ty);
+        let neg = self.soft_compare(HirBinOp::Lt, r, zero, ty);
+        let sum = self.call_rt("__addtf3", &[(r, ty), (c, ty)], ty);
+        let fixed = self.call_rt("fmodq", &[(sum, ty), (c, ty)], ty);
+        let (r, fixed) = (self.as_addr(r, ty), self.as_addr(fixed, ty));
+        IrVal::Addr(self.emit_select_scalar(neg, fixed, r, TypeId::USIZE))
+    }
+
+    /// `@min` / `@max`: a later operand replaces the running one when it
+    /// orders before (after) it, or when the running one is a NaN.
+    fn soft_min_max(&mut self, want_min: bool, args: &[IrVal], ty: TypeId) -> IrVal {
+        let mut acc = self.as_addr(args[0], ty);
+        for &cur in &args[1..] {
+            let cur = self.as_addr(cur, ty);
+            let rel = if want_min { HirBinOp::Lt } else { HirBinOp::Gt };
+            let ordered = self.soft_compare(rel, IrVal::Addr(cur), IrVal::Addr(acc), ty);
+            let acc_nan = self.soft_compare(HirBinOp::Ne, IrVal::Addr(acc), IrVal::Addr(acc), ty);
+            let take = self.b.binop(BinOp::Or, ordered, acc_nan);
+            acc = self.emit_select_scalar(take, cur, acc, TypeId::USIZE);
+        }
+        IrVal::Addr(acc)
+    }
+
+    /// `@reduce` of the `n` lanes of the `ty` vector at `addr`.
+    pub(super) fn soft_reduce(
+        &mut self,
+        op: HirReduceOp,
+        addr: ValueId,
+        ty: TypeId,
+        n: u32,
+    ) -> IrVal {
+        let elem = self.lane_ty(ty);
+        let lanes: Vec<IrVal> = (0..n).map(|i| self.load_lane(addr, ty, i)).collect();
+        if matches!(op, HirReduceOp::Min | HirReduceOp::Max) {
+            return self.soft_min_max(op == HirReduceOp::Min, &lanes, elem);
+        }
+        let name = if op == HirReduceOp::Mul {
+            "__multf3"
+        } else {
+            "__addtf3"
+        };
+        let mut acc = lanes[0];
+        for &cur in &lanes[1..] {
+            acc = self.call_rt(name, &[(acc, elem), (cur, elem)], elem);
+        }
+        acc
+    }
+}

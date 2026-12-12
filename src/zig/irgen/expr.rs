@@ -31,6 +31,7 @@ use super::wide_int::*;
 
 mod atomic;
 mod lanes;
+mod soft_float;
 use super::{AbiSig, ModuleIrGen, compute_abi_sig, load_kind_for, store_kind_for};
 use lanes::BitAt;
 
@@ -1111,6 +1112,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             // An `f80` or `f128` scalar is held as an `f64`.
             HirExprKind::Float(v) => match self.types().float_bits(ty) {
                 Some(16) => IrVal::Scalar(self.b.imm(v.image(Format::F16) as i64)),
+                Some(128) => self.soft_float_const(*v, ty),
                 Some(32) => IrVal::Scalar(self.b.imm_f32(v.image(Format::F32) as u32)),
                 _ => IrVal::Scalar(self.emit_f64_imm(v.to_f64())),
             },
@@ -1747,6 +1749,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             TypeKind::Vector(v) => (v.len, v.child),
             _ => return IrVal::Scalar(self.b.imm(0)),
         };
+        if self.is_soft_float(elem_ty) {
+            return self.soft_reduce(op, vaddr, val.ty, vlen);
+        }
         let mut acc = match self.load_lane(vaddr, val.ty, 0) {
             IrVal::Scalar(v) => v,
             _ => self.b.imm(0),
@@ -1871,8 +1876,14 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         if let TypeKind::Vector(vi) = self.types().get(ty).clone() {
             let src = self.as_addr(ov, operand.ty);
             let dst = self.alloc_vector_temp(ty);
+            let soft = self.is_soft_float(vi.child) && op == HirUnaryOp::Neg;
             for i in 0..vi.len {
                 let ev = self.load_lane(src, operand.ty, i);
+                if soft {
+                    let rv = self.soft_sign(ev, vi.child, false);
+                    self.store_lane(dst, ty, i, rv);
+                    continue;
+                }
                 let sv = self.as_scalar(ev, vi.child);
                 let rv = self.emit_scalar_unary(op, sv, vi.child);
                 self.store_lane(dst, ty, i, IrVal::Scalar(rv));
@@ -1896,6 +1907,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 _ => a,
             };
             return self.store_int_limbs(&res, ty);
+        }
+        if self.is_soft_float(ty) && matches!(op, HirUnaryOp::Neg | HirUnaryOp::NegWrap) {
+            return self.soft_sign(ov, ty, false);
         }
         let sv = self.as_scalar(ov, operand.ty);
         IrVal::Scalar(self.emit_scalar_unary(op, sv, ty))
@@ -2027,6 +2041,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 let av = self.load_int_limbs(a_addr, child);
                 let bv = self.load_int_limbs(b_addr, child);
                 cmp_limbs(&mut self.b, BinOp::Eq, &av, &bv, signed)
+            } else if self.is_soft_float(child) {
+                let (av, bv) = (IrVal::Addr(a_addr), IrVal::Addr(b_addr));
+                self.soft_compare(HirBinOp::Eq, av, bv, child)
             } else {
                 let av = self.load_val_from_addr(a_addr, child);
                 let bv = self.load_val_from_addr(b_addr, child);
@@ -2067,6 +2084,12 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     true => self.load_lane(b_addr, rhs.ty, i),
                     false => self.load_val_from_addr(b_addr, b_child),
                 };
+                if self.is_soft_float(lvi.child)
+                    && let Some(r) = self.soft_binary(op, ea, eb, lvi.child)
+                {
+                    self.store_lane(dst, out_ty, i, r);
+                    continue;
+                }
                 let sa = self.as_scalar(ea, lvi.child);
                 let sb = self.as_scalar(eb, b_child);
                 let r = self.emit_scalar_binary(op, sa, sb, lvi.child, out_elem);
@@ -2160,6 +2183,11 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             return self.store_int_limbs(&res, ty);
         }
 
+        if self.is_soft_float(lhs.ty)
+            && let Some(v) = self.soft_binary(op, lv, rv, lhs.ty)
+        {
+            return v;
+        }
         let sa = self.as_scalar(lv, lhs.ty);
         let sb = self.as_scalar(rv, rhs.ty);
         IrVal::Scalar(self.emit_scalar_binary(op, sa, sb, lhs.ty, ty))
@@ -2525,6 +2553,23 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                         }
                     }
                 }
+            }
+            HirCastKind::IntToFloat
+                if self.is_soft_float(dst_ty) && self.soft_int(src_ty).is_some() =>
+            {
+                self.soft_from_int(ov, src_ty, dst_ty)
+            }
+            HirCastKind::FloatToInt
+                if self.is_soft_float(src_ty) && self.soft_int(dst_ty).is_some() =>
+            {
+                self.soft_to_int(ov, src_ty, dst_ty)
+            }
+            HirCastKind::FloatToFloat
+                if self.is_soft_float(src_ty)
+                    && matches!(self.types().float_bits(dst_ty), Some(16 | 32)) =>
+            {
+                let bits = self.types().float_bits(dst_ty).unwrap_or(32);
+                IrVal::Scalar(self.soft_narrow(ov, src_ty, bits))
             }
             HirCastKind::IntToFloat if self.types().wide_int_signed(src_ty).is_some() => {
                 let signed = self.int_bits(src_ty).is_some_and(|(s, _)| s);
@@ -3492,6 +3537,19 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             }
             let in_child = arg_lanes.first().map_or(vi.child, |l| l.2);
             let dst = self.alloc_vector_temp(ty);
+            if self.is_soft_float(in_child) && Self::soft_builtin_covers(op) {
+                for i in 0..vi.len {
+                    let lanes: Vec<IrVal> = (arg_lanes.iter())
+                        .map(|&(aa, a_ty, child)| match a_ty == child {
+                            true => IrVal::Addr(aa),
+                            false => self.load_lane(aa, a_ty, i),
+                        })
+                        .collect();
+                    let rv = self.soft_builtin(op, &lanes, in_child);
+                    self.store_lane(dst, ty, i, rv);
+                }
+                return IrVal::Addr(dst);
+            }
             for i in 0..vi.len {
                 let mut lane_scalars = Vec::with_capacity(args.len());
                 for &(aa, a_ty, child) in &arg_lanes {
@@ -3857,6 +3915,12 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 self.b.jmp(bb_done);
                 self.b.switch_to(bb_done);
                 IrVal::Addr(dst)
+            }
+            _ if Self::soft_builtin_covers(op)
+                && args.first().is_some_and(|a| self.is_soft_float(a.ty)) =>
+            {
+                let vals: Vec<IrVal> = args.iter().map(|a| self.lower_expr(a)).collect();
+                self.soft_builtin(op, &vals, args[0].ty)
             }
             _ => {
                 let mut scalars = Vec::with_capacity(args.len());

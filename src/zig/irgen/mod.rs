@@ -899,24 +899,21 @@ impl<'a> ModuleIrGen<'a> {
     }
 
     fn finish(self) -> Program {
-        let mut dylib_groups: Vec<(&'static str, &'static str, Vec<Binding>)> = Vec::new();
+        // A binding's flat index is its position across the DylibSpecs, so
+        // each run of bindings into one library is a spec of its own.
+        let mut dylibs: Vec<DylibSpec> = Vec::new();
         for (lib, binding) in self.bindings {
             let (name, path) = lib.name_and_path(self.target);
-            if let Some(group) = dylib_groups.iter_mut().find(|g| g.1 == path) {
-                group.2.push(binding);
-            } else {
-                dylib_groups.push((name, path, vec![binding]));
+            match dylibs.last_mut() {
+                Some(last) if last.path == path => last.bindings.push(binding),
+                _ => dylibs.push(DylibSpec {
+                    name: String::from(name),
+                    path: String::from(path),
+                    bindings: vec![binding],
+                    own_header: false,
+                }),
             }
         }
-        let dylibs: Vec<DylibSpec> = dylib_groups
-            .into_iter()
-            .map(|(name, path, bindings)| DylibSpec {
-                name: String::from(name),
-                path: String::from(path),
-                bindings,
-                own_header: false,
-            })
-            .collect();
 
         let mut default_libs: Vec<String> = Vec::new();
         for ef in &self.hir.extern_fns {

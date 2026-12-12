@@ -13065,3 +13065,39 @@ pub fn main() u8 {
         127,
     );
 }
+
+/// A binding's index is its position across the program's libraries: on
+/// Windows `sin`, `cos` and `tan` bind into the C runtime and `log2` and
+/// `exp2` into the math library, in alternation.
+#[test]
+fn calls_into_alternating_libraries_reach_their_functions() {
+    let src = r#"
+pub fn main() u8 {
+    var a: f64 = 2.25;
+    _ = &a;
+    const s = @sin(a);
+    const l = @log2(a);
+    const c = @cos(a);
+    const e = @exp2(a);
+    const t = @tan(a);
+    var r: u8 = 0;
+    if (s > 0.778 and s < 0.7785) r |= 1;
+    if (l > 1.169 and l < 1.17) r |= 2;
+    if (c > -0.6283 and c < -0.628) r |= 4;
+    if (e > 4.75 and e < 4.76) r |= 8;
+    if (t > -1.239 and t < -1.238) r |= 16;
+    return r;
+}
+"#;
+    for target in [
+        Target::MacOSAarch64,
+        Target::LinuxX64,
+        Target::LinuxAarch64,
+        Target::WindowsX64,
+        Target::WindowsAarch64,
+    ] {
+        let opts = CompileOptions::default().with_target(target);
+        let prog = compile_source_with_options(src, &opts).expect("compile failed");
+        assert_eq!(Vm::new(prog).run().expect("VM failed"), 31, "{target:?}");
+    }
+}

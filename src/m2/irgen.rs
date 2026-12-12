@@ -4782,7 +4782,7 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
         // `Flush` flushes the console's stream: a walk of every stream would
         // contend with the other programs a JIT process runs.
         if prim == ExternPrim::Fflush && arg_vals.is_empty() {
-            let out = self.module.emit_c_stdout(&mut self.b);
+            let out = self.module.emit_c_stdout(self.b);
             arg_vals.push(out);
         }
         if prim == ExternPrim::Time && arg_vals.is_empty() {

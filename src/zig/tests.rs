@@ -3191,8 +3191,9 @@ pub fn main() u8 {
 }
 
 /// A run-time `if` or `switch` that merges two or more results of a
-/// comptime-only type is an error, as in Zig; a result type, or one result
-/// with the other branches `noreturn`, leaves a run-time value.
+/// comptime-only type is an error, as in Zig; a result type, a run-time
+/// peer, or one result with the other branches `noreturn`, leaves a
+/// run-time value. A comptime-known operand of `*` gives the other none.
 #[test]
 fn a_comptime_only_value_does_not_depend_on_runtime_control_flow() {
     let errs = compile_errors(
@@ -3215,8 +3216,11 @@ fn d(k: u8) usize {
 fn e(b: bool, x: u8) u8 {
     return x + if (b) 10 else 20;
 }
+fn g(b: bool) u8 {
+    return 8 * if (b) 1 else 2;
+}
 pub fn main() void {
-    _ = .{ a(true), c(true), d(0), e(true, 1) };
+    _ = .{ a(true), c(true), d(0), e(true, 1), g(true) };
 }
 "#,
     );
@@ -3229,6 +3233,7 @@ pub fn main() void {
             ct("type"),
             ct("comptime_int"),
             ct("type"),
+            ct("comptime_int"),
             ct("comptime_int")
         ]
     );
@@ -3242,11 +3247,14 @@ fn f(b: bool) u8 {
     };
     return x + y + @as(u8, if (b) 10 else 20);
 }
+fn h(o: ?usize) usize {
+    return @sizeOf(u16) * if (o) |l| 1 + l else 3;
+}
 pub fn main() u8 {
-    return f(true) + f(false);
+    return f(true) + f(false) + @as(u8, @intCast(h(4) + h(null)));
 }
 "#,
-        40,
+        56,
     );
 }
 

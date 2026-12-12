@@ -3766,7 +3766,8 @@ impl<'a> FnAnalyzer<'a> {
                 TypeKind::Vector(v) => v.child,
                 _ => lv.ty,
             } && (self.sema.types.int_info(elem).is_some()
-                || self.sema.types.is_float(elem))
+                || self.sema.types.is_float(elem)
+                || matches!(elem, TypeId::COMPTIME_INT | TypeId::COMPTIME_FLOAT))
             {
                 // Zig gives the operands no result type: they resolve as peers.
                 None

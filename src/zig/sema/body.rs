@@ -68,6 +68,8 @@ struct Scope {
     breaks: u32,
     /// The labeled block is under `&`: a `break` operand is taken by reference.
     break_ref: bool,
+    /// The loop has an `else`, whose value its `break` operands resolve with.
+    loop_else: bool,
     /// The element result types a destructuring gives the `break` operands.
     break_destructure: Option<Vec<Option<TypeId>>>,
 }
@@ -92,6 +94,7 @@ impl Scope {
             break_runtime_ty: None,
             breaks: 0,
             break_ref: false,
+            loop_else: false,
             break_destructure: None,
         }
     }
@@ -6388,21 +6391,44 @@ impl<'a> FnAnalyzer<'a> {
 
     /// The type of the loop labeled `lid` whose breaks have `break_ty`: the
     /// peer type of the breaks and the `else` branch, to which both are coerced.
+    /// The type of a loop with an `else`: the peer type of its `break`
+    /// operands and the `else` value when it is analyzed, a run-time one when
+    /// that is a comptime number, as merged results need.
+    fn loop_result_type(
+        &mut self,
+        (break_ty, break_runtime_ty): (Option<TypeId>, Option<TypeId>),
+        else_hir: Option<&HirExpr>,
+    ) -> TypeId {
+        let Some(bt) = break_ty else {
+            return else_hir.map_or(TypeId::VOID, |e| e.ty);
+        };
+        let value = else_hir.filter(|e| e.ty != TypeId::NORETURN);
+        let ty = value.map_or(bt, |e| self.sema.peer_type(bt, e.ty));
+        if !matches!(ty, TypeId::COMPTIME_INT | TypeId::COMPTIME_FLOAT) {
+            return ty;
+        }
+        let rt = break_runtime_ty.unwrap_or(ty);
+        match value {
+            None => rt,
+            Some(e) => {
+                let et = self.runtime_type_of(e);
+                self.sema.peer_type(rt, et)
+            }
+        }
+    }
+
     fn loop_peer_type(
         &mut self,
         lid: u32,
-        break_ty: Option<TypeId>,
+        break_tys: (Option<TypeId>, Option<TypeId>),
         body: &mut HirExpr,
         else_hir: &mut Option<Box<HirExpr>>,
     ) -> TypeId {
+        let break_ty = break_tys.0;
         let Some(e) = else_hir.take() else {
             return break_ty.unwrap_or(TypeId::VOID);
         };
-        let ty = match break_ty {
-            Some(bt) if e.ty != TypeId::NORETURN => self.sema.peer_type(bt, e.ty),
-            Some(bt) => bt,
-            None => e.ty,
-        };
+        let ty = self.loop_result_type(break_tys, Some(&*e));
         let e = match e.ty == ty || e.ty == TypeId::NORETURN {
             true => *e,
             false => self.coerce_hir(*e, ty),
@@ -7100,6 +7126,7 @@ impl<'a> FnAnalyzer<'a> {
             let lid = self.sema.fresh_label();
             let mut sc = Scope::new();
             sc.is_loop = true;
+            sc.loop_else = else_expr.is_some();
             sc.loop_id = Some(lid);
             (sc.break_result, sc.break_ty) = (target_ty, target_ty);
             if let Some(name) = label {
@@ -7195,12 +7222,11 @@ impl<'a> FnAnalyzer<'a> {
                 else_brk = brk;
                 h
             });
-            let bty = match (popped.break_ty, else_hir.as_ref()) {
-                (Some(bt), Some(eh)) => self.sema.peer_type(bt, eh.ty),
-                (Some(bt), None) => bt,
-                (None, Some(eh)) => eh.ty,
-                (None, None) => TypeId::VOID,
-            };
+            let tys = (popped.break_ty, popped.break_runtime_ty);
+            let bty = self.loop_result_type(tys, else_hir.as_ref());
+            if popped.break_ty.is_some_and(|bt| bt != bty) && bty != TypeId::NORETURN {
+                self.coerce_breaks_in_stmts(&mut stmts, lid, bty);
+            }
             let else_coerced = else_hir.map(|eh| {
                 Box::new(if eh.ty != TypeId::NORETURN {
                     self.coerce_hir(eh, bty)
@@ -7224,6 +7250,7 @@ impl<'a> FnAnalyzer<'a> {
         let lid = self.sema.fresh_label();
         let mut sc = Scope::new();
         sc.is_loop = true;
+        sc.loop_else = else_expr.is_some();
         sc.loop_id = Some(lid);
         (sc.break_result, sc.break_ty) = (target_ty, target_ty);
         if let Some(name) = label {
@@ -7520,7 +7547,8 @@ impl<'a> FnAnalyzer<'a> {
         let mut body_wrapped = body_wrapped;
         let mut else_hir = else_hir;
         let res_ty = if else_hir.is_some() {
-            self.loop_peer_type(lid, popped.break_ty, &mut body_wrapped, &mut else_hir)
+            let tys = (popped.break_ty, popped.break_runtime_ty);
+            self.loop_peer_type(lid, tys, &mut body_wrapped, &mut else_hir)
         } else if endless {
             TypeId::NORETURN
         } else {
@@ -7886,6 +7914,7 @@ impl<'a> FnAnalyzer<'a> {
         let lid = self.sema.fresh_label();
         let mut sc = Scope::new();
         sc.is_loop = true;
+        sc.loop_else = else_expr.is_some();
         sc.loop_id = Some(lid);
         (sc.break_result, sc.break_ty) = (target_ty, target_ty);
         if let Some(name) = label {
@@ -7967,7 +7996,8 @@ impl<'a> FnAnalyzer<'a> {
             ty: TypeId::VOID,
             span,
         };
-        let res_ty = self.loop_peer_type(lid, popped.break_ty, &mut body, &mut else_hir);
+        let tys = (popped.break_ty, popped.break_runtime_ty);
+        let res_ty = self.loop_peer_type(lid, tys, &mut body, &mut else_hir);
 
         let res = HirExpr {
             kind: HirExprKind::Block(HirBlock {
@@ -8280,6 +8310,7 @@ impl<'a> FnAnalyzer<'a> {
         let lid = self.sema.fresh_label();
         let mut sc = Scope::new();
         sc.is_loop = true;
+        sc.loop_else = else_expr.is_some();
         sc.loop_id = Some(lid);
         (sc.break_result, sc.break_ty) = (target_ty, target_ty);
         if let Some(name) = label {
@@ -8515,7 +8546,15 @@ impl<'a> FnAnalyzer<'a> {
             else_brk = brk;
             Box::new(h)
         });
-        let res_ty = popped.break_ty.unwrap_or(TypeId::VOID);
+        let tys = (popped.break_ty, popped.break_runtime_ty);
+        let res_ty = self.loop_result_type(tys, else_hir.as_deref());
+        let else_hir = else_hir.map(|eh| match eh.ty == res_ty || eh.ty == TypeId::NORETURN {
+            true => eh,
+            false => Box::new(self.coerce_hir(*eh, res_ty)),
+        });
+        if popped.break_ty.is_some_and(|bt| bt != res_ty) && res_ty != TypeId::NORETURN {
+            self.coerce_breaks_in_stmts(&mut stmts, lid, res_ty);
+        }
         let res = HirExpr {
             kind: HirExprKind::Block(HirBlock {
                 label: Some(lid),
@@ -9431,7 +9470,9 @@ impl<'a> FnAnalyzer<'a> {
             let constant = constant_of(&h).is_some();
             let bty = match self.scopes[sidx].break_ty {
                 Some(prev) => self.merge_type(target_ty, prev, h.ty),
-                None if constant && !self.scopes[sidx].is_loop => h.ty,
+                None if constant && (!self.scopes[sidx].is_loop || self.scopes[sidx].loop_else) => {
+                    h.ty
+                }
                 None => rty,
             };
             self.scopes[sidx].break_runtime_ty = Some(rty);

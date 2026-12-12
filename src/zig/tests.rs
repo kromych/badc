@@ -5589,6 +5589,88 @@ pub fn main() u8 {
     );
 }
 
+/// A loop with an `else` takes the peer type of its `break` operands and the
+/// `else` value: a literal operand takes the `else` value's type. An inline
+/// loop that ends at a `break` leaves its `else` unanalyzed.
+#[test]
+fn a_literal_break_of_a_loop_with_else_takes_the_else_type() {
+    run_zig_both(
+        r#"
+fn useSize(n: usize) usize {
+    return n * 2;
+}
+fn f(xs: []const usize, lim: usize) usize {
+    var i: usize = 0;
+    var l = lim;
+    const v = while (i < xs.len) {
+        if (xs[i] > l) break 1;
+        l -= xs[i];
+        i += 1;
+    } else blk: {
+        const q = l / 2;
+        break :blk q;
+    };
+    if (@TypeOf(v) != usize) return 1000;
+    return useSize(v);
+}
+fn g(xs: []const usize, k: usize) usize {
+    const v = for (xs) |x| {
+        if (x == k) break 1;
+    } else k * 3;
+    if (@TypeOf(v) != usize) return 1000;
+    return useSize(v);
+}
+fn h(comptime xs: []const u8, k: u8) u8 {
+    const v = inline for (xs) |x| {
+        if (x == k) break 2;
+    } else k;
+    if (@TypeOf(v) != u8) return 200;
+    return v;
+}
+fn hw(k: u8) u8 {
+    comptime var i = 0;
+    const v = inline while (i < 3) : (i += 1) {
+        if (i == k) break 4;
+    } else k;
+    if (@TypeOf(v) != u8) return 200;
+    return v;
+}
+fn ia(k: u8) u8 {
+    comptime var i = 0;
+    const v: u8 = inline while (i < 3) : (i += 1) {
+        if (i == 1) break 4;
+        if (i == k) break 6;
+    } else 9;
+    return v;
+}
+fn ib() i32 {
+    var v: i32 = inline for (.{ 1, 2, 3 }) |x| {
+        if (x == 2) break x * 10;
+    } else 0;
+    _ = &v;
+    return v;
+}
+fn ic() u8 {
+    const v = inline for (.{ 1, 2, 3 }) |x| {
+        if (x == 2) break x * 10;
+    } else 0;
+    return @intCast(v + 1);
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    if (f(&.{ 1, 2 }, 2) != 2) r |= 1;
+    if (f(&.{ 1, 2 }, 9) != 6) r |= 2;
+    if (g(&.{ 1, 2 }, 2) != 2 or g(&.{ 1, 2 }, 5) != 30) r |= 4;
+    if (h(&.{ 1, 2 }, 2) != 2 or h(&.{ 1, 2 }, 9) != 9) r |= 8;
+    if (hw(1) != 4 or hw(7) != 7) r |= 16;
+    if (ia(0) != 6 or ia(2) != 4 or ib() != 20 or ic() != 21) r |= 32;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

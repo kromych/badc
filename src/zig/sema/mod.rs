@@ -2235,7 +2235,6 @@ impl Sema {
     /// error inside it lists.
     fn analyze_fn_body(&mut self, pending: PendingFnBody) {
         let outer = core::mem::replace(&mut self.call_stack, pending.callers.clone());
-        let typeof_operand = core::mem::take(&mut self.typeof_operand);
         let stop = self.comptime_stop.take();
         let switches = core::mem::take(&mut self.comptime_switches);
         let blocks = core::mem::take(&mut self.comptime_blocks);
@@ -2243,7 +2242,7 @@ impl Sema {
         let inferred = self.open_inferred_set(pending.fn_id, pending.ret_ty);
         self.branch_scope(|s| s.analyze_fn_body_in(pending));
         self.close_inferred_set(inferred);
-        (self.typeof_operand, self.comptime_stop) = (typeof_operand, stop);
+        self.comptime_stop = stop;
         (self.comptime_switches, self.comptime_blocks) = (switches, blocks);
         self.container_name_hint = hint;
         self.call_stack = outer;
@@ -2272,7 +2271,7 @@ impl Sema {
         (self.eval_steps, self.eval_quota) = (0, DEFAULT_EVAL_QUOTA);
         self.units_begun += 1;
         (self.unit_failed, self.unit) = (Some(false), self.units_begun);
-        let r = self.comptime_scope(true, f);
+        let r = self.full_comptime_scope(f);
         (
             self.eval_steps,
             self.eval_quota,

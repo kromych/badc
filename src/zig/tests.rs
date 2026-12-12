@@ -13178,3 +13178,40 @@ pub fn main() u8 {
         15,
     );
 }
+
+#[test]
+fn a_declaration_first_reached_in_a_typeof_operand_has_its_value() {
+    run_zig_both(
+        r#"
+const Class = enum(u2) { universal, application, context_specific, private };
+const Tag = struct {
+    number: u16,
+    class: Class,
+    explicit: bool = true,
+    fn implicit(number: u16, class: Class) Tag {
+        return .{ .number = number, .class = class, .explicit = false };
+    }
+};
+const A = struct {
+    pub const tags = .{ .a = Tag.implicit(3, .context_specific) };
+};
+const B = struct {
+    pub const tag = Tag.implicit(5, .application);
+};
+fn get(comptime C: type, comptime name: []const u8) ?Tag {
+    if (@hasField(@TypeOf(C.tags), name)) return @field(C.tags, name);
+    return null;
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    const t = get(A, "a").?;
+    if (t.number == 3 and t.class == .context_specific and !t.explicit) r |= 1;
+    const T = @TypeOf(B.tag);
+    if (T == Tag and B.tag.number == 5 and B.tag.class == .application) r |= 2;
+    if (get(A, "b") == null) r |= 4;
+    return r;
+}
+"#,
+        7,
+    );
+}

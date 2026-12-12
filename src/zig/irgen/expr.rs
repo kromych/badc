@@ -17,9 +17,9 @@ use crate::c5::ir::{
 };
 use crate::c5::op::Intrinsic;
 
+use crate::c5::bigint::BigInt;
 use crate::zig::ast::{ContainerLayout, PtrSize};
 use crate::zig::hir::*;
-use crate::zig::sema::bigint::BigInt;
 use crate::zig::sema::comptime_val::{ComptimeVal, f64_to_f16_bits, f64_to_f32, int_value};
 use crate::zig::types::*;
 

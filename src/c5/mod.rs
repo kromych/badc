@@ -4,6 +4,8 @@ mod aarch64_sve;
 pub(crate) mod asm;
 mod ast;
 mod attr;
+#[cfg(feature = "zig")]
+pub mod bigint;
 pub(crate) mod codegen;
 pub(crate) mod compiler;
 #[cfg(any(
@@ -38,6 +40,8 @@ pub(crate) mod program;
 mod runtime;
 mod segment_pragma;
 mod simd;
+#[cfg(feature = "zig")]
+pub mod softfloat;
 pub(crate) mod softfp;
 pub(crate) mod symbol;
 pub(crate) mod token;

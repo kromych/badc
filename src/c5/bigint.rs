@@ -1,6 +1,7 @@
-//! Arbitrary-precision integers: the `comptime_int` values outside the i128
-//! range. Sign and magnitude, the magnitude in 64-bit limbs, least
-//! significant first, with no zero limb at the top.
+//! Arbitrary-precision integers: Zig's `comptime_int` values outside the
+//! i128 range and the exact intermediates of `softfloat`. Sign and
+//! magnitude, the magnitude in 64-bit limbs, least significant first, with
+//! no zero limb at the top.
 
 use alloc::string::String;
 use alloc::vec;

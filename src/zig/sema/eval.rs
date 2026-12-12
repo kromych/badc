@@ -13,9 +13,9 @@ use crate::zig::hir::GlobalId;
 use crate::zig::span::Span;
 use crate::zig::types::*;
 
-use super::bigint::BigInt;
 use super::comptime_val::*;
 use super::{CallSite, ComptimePlace, ComptimeSwitch, DeclBinding, EvalSite, Sema};
+use crate::c5::bigint::BigInt;
 
 /// A comptime place: its slot, the path to it there, its type and the
 /// qualifiers of a pointer to it.

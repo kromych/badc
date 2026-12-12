@@ -10,10 +10,10 @@ use crate::zig::ast::{ExprKind, StmtKind, SwitchCase, SwitchProng};
 use crate::zig::span::Span;
 use crate::zig::types::{TypeId, TypeKind};
 
-use super::bigint::BigInt;
 use super::body::FnAnalyzer;
 use super::comptime_val::tag_value;
 use super::eval::EvalEnv;
+use crate::c5::bigint::BigInt;
 
 /// The values a `switch` operand type takes, as the validation sees them.
 enum Domain {

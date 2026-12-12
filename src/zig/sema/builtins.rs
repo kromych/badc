@@ -11,10 +11,10 @@ use crate::zig::ast::*;
 use crate::zig::span::Span;
 use crate::zig::types::*;
 
-use super::bigint::BigInt;
 use super::comptime_val::*;
 use super::eval::{EvalEnv, EvalFrame, LocalSlot, const_env};
 use super::{ContainerData, DeclBinding, EvalSite, Sema, collect_decl_map};
+use crate::c5::bigint::BigInt;
 
 impl Sema {
     /// Lazily construct and cache the `std.builtin.Type` tagged union and helper structs

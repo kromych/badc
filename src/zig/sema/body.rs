@@ -13,10 +13,10 @@ use crate::zig::hir::*;
 use crate::zig::span::Span;
 use crate::zig::types::*;
 
-use super::bigint::BigInt;
 use super::comptime_val::*;
 use super::eval::{DeferItem, EvalEnv, LocalSlot, const_env};
 use super::{CALL_ARGS, DeclBinding, EvalSite, Sema};
+use crate::c5::bigint::BigInt;
 use core::cmp::Ordering;
 
 mod asm;

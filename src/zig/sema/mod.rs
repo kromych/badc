@@ -1,7 +1,6 @@
 //! Semantic analyzer, lazy declaration resolver, comptime evaluator, and
 //! monomorphizing HIR builder for Zig.
 
-pub mod bigint;
 pub mod body;
 pub mod builtins;
 pub mod comptime_val;
@@ -28,12 +27,12 @@ use super::hir::*;
 use super::span::{LineMap, Span};
 use super::types::*;
 
-use self::bigint::BigInt;
 use self::comptime_val::{
     ComptimeHeap, ComptimeKey, ComptimePtr, ComptimeVal, FnTemplateKey, TypedComptime,
     serialize_comptime,
 };
 use self::eval::{EvalEnv, const_env};
+use crate::c5::bigint::BigInt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BuildMode {

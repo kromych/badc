@@ -8,9 +8,9 @@ use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use super::sema::bigint::BigInt;
 use super::span::{LineMap, Span};
 use super::types::{CallConvKind, FileId, TypeId, TypeTable};
+use crate::c5::bigint::BigInt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct FnId(pub u32);

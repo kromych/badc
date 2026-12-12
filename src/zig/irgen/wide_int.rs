@@ -1,10 +1,10 @@
 //! Integer lowering onto `SsaBuilder`: an integer wider than 64 bits is a
 //! vector of 64-bit limbs, least significant first.
 
+use crate::c5::bigint::BigInt;
 use crate::c5::codegen::ssa::build::SsaBuilder;
 use crate::c5::ir::{BinOp, BitCountOp, FpCastKind, LoadKind, StoreKind, ValueId};
 use crate::zig::hir::HirOverflowOp;
-use crate::zig::sema::bigint::BigInt;
 
 /// Normalize a scalar integer SSA value (<= 64 bits) to exact `(signed, bits)`.
 pub(crate) fn normalize_int(b: &mut SsaBuilder, val: ValueId, signed: bool, bits: u16) -> ValueId {

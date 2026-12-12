@@ -12133,3 +12133,59 @@ pub fn main() u8 {
         7,
     );
 }
+
+#[test]
+fn packed_structs_compare_by_their_bits() {
+    run_zig_both(
+        r#"
+const P = packed struct(u32) { n: bool, pad: u31 = 0 };
+const W = packed struct(u128) { lo: u64, hi: u64 };
+const T = packed struct { a: u20, b: u4 };
+pub fn main() u8 {
+    var r: u32 = 0;
+    var x: P = .{ .n = false };
+    var y: P = .{ .n = true };
+    _ = .{ &x, &y };
+    if (x != y and !(x == y) and x == x) r |= 1;
+    var w1: W = .{ .lo = 1, .hi = 2 };
+    var w2: W = .{ .lo = 1, .hi = 3 };
+    _ = .{ &w1, &w2 };
+    if (w1 != w2) r |= 2;
+    w2.hi = 2;
+    if (w1 == w2) r |= 4;
+    var t1: T = .{ .a = 5, .b = 1 };
+    var t2: T = .{ .a = 5, .b = 2 };
+    _ = .{ &t1, &t2 };
+    if (t1 != t2 and t1 == T{ .a = 5, .b = 1 }) r |= 8;
+    var o1: ?P = x;
+    var o2: ?P = y;
+    _ = .{ &o1, &o2 };
+    if (o1 != o2 and o1 == o1 and o1 != null) r |= 16;
+    return @intCast(r);
+}
+"#,
+        31,
+    );
+}
+
+#[test]
+fn equality_rejects_a_type_that_is_not_self_comparable() {
+    for (decl, want) in [
+        (
+            "const S = struct { a: u32 }; var x: S = .{ .a = 1 };",
+            "`root.main.S`",
+        ),
+        (
+            "const S = struct { a: u32 }; var x: ?S = .{ .a = 1 };",
+            "`?root.main.S`",
+        ),
+        ("var x: [2]u8 = .{ 1, 2 };", "`[2]u8`"),
+        ("var b: [2]u8 = .{ 1, 2 }; var x: []u8 = &b;", "`[]u8`"),
+    ] {
+        let src = format!("pub fn main() void {{ {decl} _ = &x; _ = x == x; }}");
+        let errs = compile_errors(&src);
+        let op = "operator == not allowed for type `";
+        let hit = |m: &str| m.starts_with(op) && m.ends_with(want);
+        assert!(errs.iter().any(|e| hit(&e.message)), "{decl}: {errs:?}");
+    }
+}

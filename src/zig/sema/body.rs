@@ -3818,7 +3818,9 @@ impl<'a> FnAnalyzer<'a> {
 
         // Optional == null or null == Optional
         if matches!(op, BinaryOp::Eq | BinaryOp::Ne) {
-            if matches!(self.sema.types.get(l.ty), TypeKind::Optional(_)) && r.ty == TypeId::NULL {
+            let l_null = l.ty == TypeId::NULL || self.is_null_literal(lhs_expr);
+            let r_null = r.ty == TypeId::NULL || self.is_null_literal(rhs_expr);
+            if matches!(self.sema.types.get(l.ty), TypeKind::Optional(_)) && r_null {
                 let is_some = HirExpr {
                     kind: HirExprKind::OptionalIsSome(Box::new(l)),
                     ty: TypeId::BOOL,
@@ -3837,7 +3839,7 @@ impl<'a> FnAnalyzer<'a> {
                     is_some
                 };
             }
-            if l.ty == TypeId::NULL && matches!(self.sema.types.get(r.ty), TypeKind::Optional(_)) {
+            if l_null && matches!(self.sema.types.get(r.ty), TypeKind::Optional(_)) {
                 let is_some = HirExpr {
                     kind: HirExprKind::OptionalIsSome(Box::new(r)),
                     ty: TypeId::BOOL,
@@ -3856,9 +3858,27 @@ impl<'a> FnAnalyzer<'a> {
                     is_some
                 };
             }
+            let pty = self.sema.peer_type(l.ty, r.ty);
+            if !self.sema.types.equality_comparable(pty) {
+                let sym = if op == BinaryOp::Eq { "==" } else { "!=" };
+                let name = self.sema.types.type_name(pty);
+                let msg = format!("operator {sym} not allowed for type `{name}`");
+                self.sema.err(self.file, span, msg);
+                return HirExpr {
+                    kind: HirExprKind::Bool(false),
+                    ty: TypeId::BOOL,
+                    span,
+                };
+            }
         }
 
         self.binary_hir(op, l, r, span)
+    }
+
+    /// `e` is the literal `null`, which no declaration may shadow.
+    fn is_null_literal(&self, e: ExprId) -> bool {
+        let ast = &self.sema.files[self.file.0 as usize].ast;
+        matches!(&ast.expr(e).kind, ExprKind::Ident(n) if n == "null")
     }
 
     /// The run-time `l op r` of two checked operands: pointer arithmetic,

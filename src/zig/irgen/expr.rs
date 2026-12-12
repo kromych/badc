@@ -387,7 +387,10 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             }
             IrVal::Addr(a) => match self.load_val_from_addr(a, ty) {
                 IrVal::Scalar(v) => v,
-                _ => self.b.imm(0),
+                _ => {
+                    debug_assert!(self.types().size_of(ty) == 0, "an aggregate as a scalar");
+                    self.b.imm(0)
+                }
             },
             IrVal::Void => self.b.imm(0),
         }
@@ -404,6 +407,33 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             }
             v => self.as_scalar(v, ty),
         }
+    }
+
+    /// Whether the packed struct or union `ty` at `a` and `b` hold equal
+    /// bits (`eq`) or differ; the bits past its bit size are not compared.
+    fn packed_eq(&mut self, a: ValueId, b: ValueId, ty: TypeId, eq: bool) -> ValueId {
+        let (size, bits) = (self.types().size_of(ty), self.types().bit_size_of(ty));
+        let mut diff = self.b.imm(0);
+        let mut off = 0;
+        while off < size {
+            let w = [8, 4, 2, 1]
+                .into_iter()
+                .find(|&w| w <= size - off)
+                .unwrap_or(1);
+            let lk = LoadKind::int_of_width(w as u8);
+            let pa = self.b.binop_imm(BinOp::Add, a, off as i64);
+            let pb = self.b.binop_imm(BinOp::Add, b, off as i64);
+            let (x, y) = (self.b.load(pa, lk), self.b.load(pb, lk));
+            let mut d = self.b.binop(BinOp::Xor, x, y);
+            let live = bits.saturating_sub(off * 8);
+            if live < w * 8 {
+                d = self.b.binop_imm(BinOp::And, d, (1i64 << live) - 1);
+            }
+            diff = self.b.binop(BinOp::Or, diff, d);
+            off += w;
+        }
+        let cmp = if eq { BinOp::Eq } else { BinOp::Ne };
+        self.b.binop_imm(cmp, diff, 0)
     }
 
     fn as_addr(&mut self, val: IrVal, ty: TypeId) -> ValueId {
@@ -1901,6 +1931,12 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             return IrVal::Void;
         }
 
+        if matches!(op, HirBinOp::Eq | HirBinOp::Ne) && self.types().is_packed(lhs.ty) {
+            let a = self.as_addr(lv, lhs.ty);
+            let b = self.as_addr(rv, rhs.ty);
+            return IrVal::Scalar(self.packed_eq(a, b, lhs.ty, op == HirBinOp::Eq));
+        }
+
         // Aggregate optional equality (`==` / `!=` on `?T` where `!optional_null_is_zero(T)`).
         if matches!(op, HirBinOp::Eq | HirBinOp::Ne)
             && let TypeKind::Optional(child) = self.types().get(lhs.ty).clone()
@@ -1931,6 +1967,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             self.b.switch_to(bb_check_val);
             let eq_val = if self.types().is_zero_sized(child) {
                 self.b.imm(1)
+            } else if self.types().is_packed(child) {
+                self.packed_eq(a_addr, b_addr, child, true)
             } else if let Some(signed) = self.types().wide_int_signed(child) {
                 let av = self.load_int_limbs(a_addr, child);
                 let bv = self.load_int_limbs(b_addr, child);

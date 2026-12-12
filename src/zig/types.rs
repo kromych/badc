@@ -1602,6 +1602,34 @@ impl TypeTable {
         }
     }
 
+    /// Whether `==` and `!=` take two values of type `id`: a packed struct
+    /// or union, a pointer that is not a slice, an optional of such a type,
+    /// and every scalar but an error union.
+    pub fn equality_comparable(&self, id: TypeId) -> bool {
+        match self.get(id) {
+            TypeKind::Struct(_) | TypeKind::Union(_) => self.is_packed(id),
+            TypeKind::Pointer(p) => p.size != PtrSize::Slice,
+            TypeKind::Optional(c) | TypeKind::Vector(VectorTypeInfo { child: c, .. }) => {
+                self.equality_comparable(*c)
+            }
+            TypeKind::NoReturn
+            | TypeKind::Array(_)
+            | TypeKind::Undefined
+            | TypeKind::Null
+            | TypeKind::ErrorUnion { .. } => false,
+            _ => true,
+        }
+    }
+
+    /// A packed struct or packed union.
+    pub fn is_packed(&self, id: TypeId) -> bool {
+        match self.get(id) {
+            TypeKind::Struct(s) => s.layout == ContainerLayout::Packed,
+            TypeKind::Union(u) => u.layout == ContainerLayout::Packed,
+            _ => false,
+        }
+    }
+
     /// Resolve the backing integer type of a packed struct or union, or
     /// of an enum.
     pub fn backing_int_of(&mut self, id: TypeId) -> Option<TypeId> {

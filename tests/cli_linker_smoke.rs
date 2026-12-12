@@ -11931,6 +11931,57 @@ int main(void) {\n\
     return 0;\n\
 }\n";
 
+// A program calling the half-precision conversions of libgcc and
+// compiler-rt through prototypes that carry a `_Float16` in the low bits of
+// a `float`, the register gcc and clang pass it in on x86-64.
+const HALF_CONVERSION_SRC: &str = "\
+typedef unsigned int u32;\n\
+extern float __extendhfsf2(float);\n\
+extern double __extendhfdf2(float);\n\
+extern float __truncsfhf2(float);\n\
+extern float __truncdfhf2(double);\n\
+static float half(u32 bits) { union { u32 u; float f; } v = {bits}; return v.f; }\n\
+static u32 bits(float f) { union { float f; u32 u; } v = {f}; return v.u & 0xffff; }\n\
+int main(void) {\n\
+    if (__extendhfsf2(half(0x3e00)) != 1.5f) return 1;\n\
+    if (__extendhfsf2(half(0x0001)) != 0x1p-24f) return 2;\n\
+    if (__extendhfdf2(half(0xfbff)) != -65504.0) return 3;\n\
+    if (bits(__truncsfhf2(1.5f)) != 0x3e00) return 4;\n\
+    if (bits(__truncsfhf2(65520.0f)) != 0x7c00) return 5;\n\
+    if (bits(__truncsfhf2(0x1p-25f)) != 0) return 6;\n\
+    if (bits(__truncsfhf2(0x1.8p-25f)) != 1) return 7;\n\
+    if (bits(__truncdfhf2(1.0 + 0x1p-11 + 0x1p-40)) != 0x3c01) return 8;\n\
+    if (bits(__truncdfhf2(-0.0)) != 0x8000) return 9;\n\
+    if ((bits(__truncsfhf2(__extendhfsf2(half(0x7d01)))) & 0x7e00) != 0x7e00) return 10;\n\
+    return 0;\n\
+}\n";
+
+/// The embedded compiler runtime supplies them for x86-64 on demand: under
+/// the VM for both x86-64 targets on every host, natively on an x86-64 one.
+#[test]
+fn half_precision_conversions_resolve_on_demand() {
+    let dir = tempdir("half-conversions");
+    let src = write_source(&dir, "m.c", HALF_CONVERSION_SRC);
+    for target in ["linux-x64", "windows-x64"] {
+        let mut cmd = Command::new(badc());
+        cmd.arg(format!("--target={target}"))
+            .arg("--interp")
+            .arg(&src);
+        run(cmd.current_dir(&dir), "run the half-precision conversions");
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        let exe = dir.join(format!("m{}", std::env::consts::EXE_SUFFIX));
+        let mut cmd = Command::new(badc());
+        cmd.arg("-o").arg(&exe).arg(&src);
+        run(cmd.current_dir(&dir), "link the half-precision conversions");
+        run(
+            &mut Command::new(&exe),
+            "run the half-precision conversions",
+        );
+    }
+}
+
 // A program calling libgcc's __int128 shift, multiply, negate, compare and
 // bit-count helpers through their prototypes, as a gcc object does. The
 // expected values are computed apart from badc's own arithmetic.

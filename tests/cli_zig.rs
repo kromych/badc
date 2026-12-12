@@ -827,7 +827,8 @@ fn zig_files_are_named_by_their_module_relative_path() {
 
 /// An `f16` crosses a C call in a floating-point register, in both
 /// directions, as AAPCS64 and System V pass and return `_Float16`, and past
-/// the eight registers in a stack slot of the convention's width.
+/// the eight registers in a stack slot of the convention's width. On x86-64
+/// the C side converts through libgcc's helpers, which badc's runtime offers.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn zig_f16_crosses_a_c_call_in_a_float_register() {
@@ -840,7 +841,9 @@ fn zig_f16_crosses_a_c_call_in_a_float_register() {
          _Float16 c_mix(float y, _Float16 x, _Float16 z) { return x * (_Float16)y + z; }\n\
          int c_calls_zig(void) { return (int)(zig_mix((_Float16)1.5, 2.0f, (_Float16)0.25) * 100); }\n\
          float c_ten(_Float16 a, _Float16 b, _Float16 c, _Float16 d, _Float16 e, _Float16 f,\n\
-                     _Float16 g, _Float16 h, _Float16 i, _Float16 j) { return (float)i * 10 + (float)j; }\n",
+                     _Float16 g, _Float16 h, _Float16 i, _Float16 j) { return (float)i * 10 + (float)j; }\n\
+         double c_wide(_Float16 x) { return x; }\n\
+         _Float16 c_narrow(double x) { return (_Float16)x; }\n",
     )
     .unwrap();
     let obj = dir.join("half.o");
@@ -862,12 +865,16 @@ fn zig_f16_crosses_a_c_call_in_a_float_register() {
          extern fn c_mix(y: f32, x: f16, z: f16) f16;\n\
          extern fn c_calls_zig() c_int;\n\
          extern fn c_ten(a: f16, b: f16, c: f16, d: f16, e: f16, f: f16, g: f16, h: f16, i: f16, j: f16) f32;\n\
+         extern fn c_wide(x: f16) f64;\n\
+         extern fn c_narrow(x: f64) f16;\n\
          export fn zig_mix(x: f16, y: f32, z: f16) f16 {\n    return x * @as(f16, @floatCast(y)) + z;\n}\n\
          pub fn main() u8 {\n    var a: f16 = 1.5;\n    _ = &a;\n\
              if (c_twice(a) != 3.0) return 1;\n\
              if (c_mix(4.0, a, 0.5) != 6.5) return 2;\n\
              if (c_calls_zig() != 325) return 3;\n\
-             if (c_ten(a, a, a, a, a, a, a, a, 3.0, 5.0) != 35.0) return 4;\n    return 0;\n}\n",
+             if (c_ten(a, a, a, a, a, a, a, a, 3.0, 5.0) != 35.0) return 4;\n\
+             if (c_wide(a) != 1.5) return 5;\n\
+             if (c_narrow(65519.0) != 65504.0) return 6;\n    return 0;\n}\n",
     )
     .unwrap();
     let exe = exe_path(&dir, "half");

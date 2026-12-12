@@ -12812,3 +12812,44 @@ pub fn main() u8 {
         63,
     );
 }
+
+#[test]
+fn a_while_condition_breaks_and_continues_the_enclosing_loop() {
+    run_zig_both(
+        r#"
+var calls: u8 = 0;
+noinline fn next(fail_at: u8) !?u8 {
+    calls += 1;
+    if (calls >= fail_at) return error.Boom;
+    return calls;
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    var outer_iters: u8 = 0;
+    var inner_vals: u8 = 0;
+    for (0..3) |_| {
+        outer_iters += 1;
+        calls = 0;
+        while (next(3) catch {
+            continue;
+        }) |v| {
+            inner_vals += v;
+        }
+        r |= 128;
+    }
+    if (outer_iters == 3) r |= 1;
+    if (inner_vals == 9) r |= 2;
+    if (calls == 3) r |= 4;
+    var outer2: u8 = 0;
+    for (0..3) |_| {
+        outer2 += 1;
+        calls = 0;
+        while (next(2) catch break) |_| {}
+    }
+    if (outer2 == 1) r |= 8;
+    return r;
+}
+"#,
+        15,
+    );
+}

@@ -7531,9 +7531,10 @@ impl<'a> FnAnalyzer<'a> {
         if let Some(name) = label {
             sc.label = Some((String::from(name), lid));
         }
-        self.scopes.push(sc);
-
+        // As AstGen's `whileExpr`, the condition is outside the loop's own
+        // `break` and `continue` targets.
         let cond_raw = self.check_expr(cond_expr, None);
+        self.scopes.push(sc);
         // A comptime-known false condition leaves the body and the continue
         // expression unanalyzed, as `if` does its branch not taken.
         if matches!(cond_raw.kind, HirExprKind::Bool(false)) {

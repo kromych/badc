@@ -330,7 +330,7 @@ pub(crate) fn build_archive(cli: &Cli, inputs: &Inputs, stdin: &StdinSource) {
     build_archive_inner(cli, inputs, stdin, Vec::new());
 }
 
-#[cfg(feature = "modula2")]
+#[cfg(any(feature = "modula2", feature = "fortran"))]
 pub(crate) fn build_archive_with_prebuilt(
     cli: &Cli,
     inputs: &Inputs,

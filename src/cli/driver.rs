@@ -304,6 +304,15 @@ fn dispatch(cli: Cli) {
         let stdin = StdinSource::default();
         return super::zig::run_zig(cli, inputs, &stdin);
     }
+    #[cfg(feature = "fortran")]
+    if inputs
+        .sources
+        .iter()
+        .any(|s| cli.front.source_kind(s).is_fortran())
+    {
+        let stdin = StdinSource::default();
+        return super::fortran::run_fortran(cli, inputs, &stdin);
+    }
     // The VM has no assembler: it walks SSA and never sees an assembled
     // section, so an asm unit would run as an empty program. Refuse it
     // rather than run nothing.

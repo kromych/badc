@@ -29,6 +29,8 @@ mod deps;
 mod diag;
 mod driver;
 mod dump;
+#[cfg(feature = "fortran")]
+mod fortran;
 #[cfg(feature = "hare")]
 mod hare;
 #[cfg(feature = "hare")]

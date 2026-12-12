@@ -857,4 +857,41 @@ macro_rules! zig_usage {
     };
 }
 
-pub(crate) const USAGE: &str = concat!(base_usage!(), m2_usage!(), c3_usage!(), zig_usage!());
+#[cfg(feature = "fortran")]
+macro_rules! fortran_usage {
+    () => {
+        "
+
+Fortran options (the `fortran` feature):
+  .f90 / .f95 / .f03 / .f08  Free-form Fortran source (.F90 / .F95 / .F03 / .F08
+                             preprocess with the C preprocessor first).
+  .f / .for / .f77 / .ftn    Fixed-form Fortran source (.F / .FOR / .F77 / .FTN
+                             preprocess with the C preprocessor first).
+  -x fortran | f90 | f95 | f03 | f08 | f77 | f90-cpp-input | f77-cpp-input
+                             Take the inputs after it as Fortran sources.
+  -ffree-form, -ffixed-form  Override free-form or fixed-form source layout.
+  -ffixed-line-length-none, -ffixed-line-length-<N>
+                             Override the fixed-form right column margin (default 72).
+  -fdefault-real-8           Promote default REAL to 8-byte double precision.
+  -fdefault-double-8         Keep DOUBLE PRECISION at 8 bytes (no-op).
+  -fdefault-integer-8        Promote default INTEGER to 8-byte integer.
+  -fimplicit-none            Require explicit declarations in every program unit.
+  -cpp, -nocpp               Enable or disable C preprocessing for Fortran inputs.
+  -J <dir>                   Directory for emitted and searched `.mod` files."
+    };
+}
+
+#[cfg(not(feature = "fortran"))]
+macro_rules! fortran_usage {
+    () => {
+        ""
+    };
+}
+
+pub(crate) const USAGE: &str = concat!(
+    base_usage!(),
+    m2_usage!(),
+    c3_usage!(),
+    zig_usage!(),
+    fortran_usage!()
+);

@@ -213,6 +213,27 @@ pub(crate) struct FrontEnd {
     /// `--zig-mode=<debug|release-safe|release-fast|release-small>`: build mode exposed via `@import("builtin").mode`.
     #[cfg(feature = "zig")]
     pub(crate) zig_mode: Option<String>,
+    /// Override Fortran source form (`-ffree-form`, `-ffixed-form`, `--fortran-form=...`).
+    #[cfg(feature = "fortran")]
+    pub(crate) fortran_form: Option<badc::fortran::SourceForm>,
+    /// Fixed-form line-length override (`-ffixed-line-length-none` / `-ffixed-line-length-<N>`).
+    #[cfg(feature = "fortran")]
+    pub(crate) fortran_fixed_line_length: Option<usize>,
+    /// Override Fortran C preprocessing (`-cpp` / `-nocpp`).
+    #[cfg(feature = "fortran")]
+    pub(crate) fortran_cpp: Option<bool>,
+    /// Default REAL kind override (`-fdefault-real-8` / `-fdefault-double-8`).
+    #[cfg(feature = "fortran")]
+    pub(crate) fortran_default_real_kind: Option<u8>,
+    /// Default INTEGER kind override (`-fdefault-integer-8`).
+    #[cfg(feature = "fortran")]
+    pub(crate) fortran_default_int_kind: Option<u8>,
+    /// Force `IMPLICIT NONE` in all Fortran program units (`-fimplicit-none`).
+    #[cfg(feature = "fortran")]
+    pub(crate) fortran_implicit_none: bool,
+    /// Directory for emitted and searched `.mod` files (`-J <dir>`).
+    #[cfg(feature = "fortran")]
+    pub(crate) fortran_mod_dir: Option<String>,
 }
 
 /// Code-generation options for the native emitters.
@@ -983,6 +1004,7 @@ pub(crate) fn parse_args(argv: Vec<String>) -> Result<Parsed, ParseError> {
                         | "--target"
                         | "--sysroot"
                         | "-Xlinker"
+                        | "-J"
                 ) {
                     idx += 2;
                 } else {
@@ -1218,6 +1240,27 @@ fn source_language(name: &str) -> Result<Option<SourceKind>, ParseError> {
         "c3" | "c3i" => SourceKind::C3,
         #[cfg(feature = "zig")]
         "zig" => SourceKind::Zig,
+        #[cfg(feature = "fortran")]
+        "fortran" | "f90" | "f95" | "f03" | "f08" | "fortran-free" => SourceKind::Fortran {
+            form: badc::fortran::SourceForm::Free,
+            cpp: false,
+        },
+        #[cfg(feature = "fortran")]
+        "f90-cpp-input" | "f95-cpp-input" | "f03-cpp-input" | "f08-cpp-input"
+        | "fortran-cpp-input" => SourceKind::Fortran {
+            form: badc::fortran::SourceForm::Free,
+            cpp: true,
+        },
+        #[cfg(feature = "fortran")]
+        "f77" | "fortran-fixed" => SourceKind::Fortran {
+            form: badc::fortran::SourceForm::Fixed { line_length: 72 },
+            cpp: false,
+        },
+        #[cfg(feature = "fortran")]
+        "f77-cpp-input" | "fortran-fixed-cpp-input" => SourceKind::Fortran {
+            form: badc::fortran::SourceForm::Fixed { line_length: 72 },
+            cpp: true,
+        },
         _ => {
             return Err(ParseError::diag(format!(
                 "badc: error: language `{name}` not recognized"
@@ -1234,6 +1277,7 @@ impl Parser {
     fn option(&mut self, arg: &str, iter: &mut Args<'_>) -> Result<bool, ParseError> {
         Ok(self.gcc_option(arg)?
             || self.mode_option(arg, iter)?
+            || self.fortran_option(arg, iter)?
             || self.preprocess_option(arg, iter)?
             || self.assembler_option(arg, iter)?
             || self.codegen_option(arg)?
@@ -2196,6 +2240,63 @@ impl Parser {
             _ => return Ok(false),
         }
         Ok(true)
+    }
+
+    /// The Fortran frontend's options: source form and fixed-form line
+    /// length, default kinds, implicit typing, preprocessing, and the
+    /// `.mod` directory.
+    #[cfg(feature = "fortran")]
+    fn fortran_option(&mut self, arg: &str, iter: &mut Args<'_>) -> Result<bool, ParseError> {
+        let front = &mut self.front;
+        match arg {
+            "-ffree-form" | "--fortran-form=free" => {
+                front.fortran_form = Some(badc::fortran::SourceForm::Free);
+            }
+            "-ffixed-form" | "--fortran-form=fixed" => {
+                let ll = front.fortran_fixed_line_length.unwrap_or(72);
+                front.fortran_form = Some(badc::fortran::SourceForm::Fixed { line_length: ll });
+            }
+            "-ffixed-line-length-none" | "-ffixed-line-length-0" => {
+                front.fortran_fixed_line_length = Some(0);
+            }
+            s if s.starts_with("-ffixed-line-length-") => {
+                let nstr = &s["-ffixed-line-length-".len()..];
+                let n: usize = nstr.parse().map_err(|_| {
+                    ParseError::diag(format!("badc: error: invalid line length in `{s}`"))
+                })?;
+                front.fortran_fixed_line_length = Some(n);
+            }
+            "-fdefault-real-8" => {
+                front.fortran_default_real_kind = Some(8);
+            }
+            // DOUBLE PRECISION stays 8 bytes; badc does not widen it with -fdefault-real-8.
+            "-fdefault-double-8" => {}
+            "-fdefault-integer-8" => {
+                front.fortran_default_int_kind = Some(8);
+            }
+            "-fimplicit-none" => front.fortran_implicit_none = true,
+            "-cpp" => front.fortran_cpp = Some(true),
+            "-nocpp" => front.fortran_cpp = Some(false),
+            "-J" => {
+                let dir = operand(iter, "badc: error: -J requires a directory path")?;
+                if dir.is_empty() {
+                    return Err(ParseError::diag(
+                        "badc: error: -J requires a non-empty directory path",
+                    ));
+                }
+                front.fortran_mod_dir = Some(dir);
+            }
+            s if s.starts_with("-J") && s.len() > 2 => {
+                front.fortran_mod_dir = Some(s[2..].to_string());
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    #[cfg(not(feature = "fortran"))]
+    fn fortran_option(&mut self, _: &str, _: &mut Args<'_>) -> Result<bool, ParseError> {
+        Ok(false)
     }
 
     /// `-Wa,<opt>[,<opt>...]` and `-Xassembler <opt>`: the two

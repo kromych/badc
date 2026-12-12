@@ -13600,6 +13600,118 @@ pub fn main() u8 {
     assert!(insts < 2000, "{insts} instructions");
 }
 
+/// `std.fmt.parseFloat` reads `inf`, `infinity` and `nan` in any case after
+/// a sign, `_` only between digits, no white space, and hex floats, and
+/// rounds once to the nearest `T`, as Zig's std does.
+#[test]
+fn the_bundled_std_parses_floats_as_zig_does() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+
+const invalid = std.math.maxInt(u128);
+const Case = struct { s: []const u8, bits: u128 };
+
+fn check(comptime T: type, cases: []const Case, first: u8) u8 {
+    const U = @Int(.unsigned, @typeInfo(T).float.bits);
+    for (cases, 0..) |case, i| {
+        const got: u128 = if (std.fmt.parseFloat(T, case.s)) |v| @as(U, @bitCast(v)) else |_| invalid;
+        if (got != case.bits) return first + @as(u8, @intCast(i));
+    }
+    return 0;
+}
+
+pub fn main() u8 {
+    const f64_cases = [_]Case{
+        .{ .s = "inf", .bits = 0x7ff0000000000000 },
+        .{ .s = "-INF", .bits = 0xfff0000000000000 },
+        .{ .s = "+Infinity", .bits = 0x7ff0000000000000 },
+        .{ .s = "iNfInItY", .bits = 0x7ff0000000000000 },
+        .{ .s = "nan", .bits = 0x7ff8000000000000 },
+        .{ .s = "-NaN", .bits = 0x7ff8000000000000 },
+        .{ .s = "+nAn", .bits = 0x7ff8000000000000 },
+        .{ .s = "infx", .bits = invalid },
+        .{ .s = "infinit", .bits = invalid },
+        .{ .s = "nan(1)", .bits = invalid },
+        .{ .s = "1_000.000_5", .bits = 0x408f40010624dd2f },
+        .{ .s = "0x1_0p1_0", .bits = 0x40d0000000000000 },
+        .{ .s = "_1", .bits = invalid },
+        .{ .s = "1_", .bits = invalid },
+        .{ .s = "1__0", .bits = invalid },
+        .{ .s = "1_.5", .bits = invalid },
+        .{ .s = "1._5", .bits = invalid },
+        .{ .s = "1e_5", .bits = invalid },
+        .{ .s = "1_e5", .bits = invalid },
+        .{ .s = "0x_1p0", .bits = invalid },
+        .{ .s = " 1", .bits = invalid },
+        .{ .s = "\t1", .bits = invalid },
+        .{ .s = "1 ", .bits = invalid },
+        .{ .s = "0x1.8p1", .bits = 0x4008000000000000 },
+        .{ .s = "-0X1P-1074", .bits = 0x8000000000000001 },
+        .{ .s = "0x1.fffffffffffffp+1023", .bits = 0x7fefffffffffffff },
+        .{ .s = "4.9e-324", .bits = 0x1 },
+        .{ .s = "2.4703282292062327e-324", .bits = 0x0 },
+        .{ .s = "2.4703282292062328e-324", .bits = 0x1 },
+        .{ .s = "2.2250738585072011e-308", .bits = 0xfffffffffffff },
+        .{ .s = "1.8e308", .bits = 0x7ff0000000000000 },
+        .{ .s = "-1e400", .bits = 0xfff0000000000000 },
+        .{ .s = "9007199254740993.000000000000000000001", .bits = 0x4340000000000001 },
+        .{ .s = "1.", .bits = 0x3ff0000000000000 },
+        .{ .s = ".5", .bits = 0x3fe0000000000000 },
+        .{ .s = ".", .bits = invalid },
+        .{ .s = "e5", .bits = invalid },
+        .{ .s = "0x", .bits = invalid },
+        .{ .s = "", .bits = invalid },
+    };
+    const f32_cases = [_]Case{
+        .{ .s = "1.00000017881393432617187499", .bits = 0x3f800001 },
+        .{ .s = "1e-45", .bits = 0x1 },
+        .{ .s = "1.1754942e-38", .bits = 0x7fffff },
+        .{ .s = "3.4028235677973366e38", .bits = 0x7f7fffff },
+        .{ .s = "3.5e38", .bits = 0x7f800000 },
+        .{ .s = "-0x1p-149", .bits = 0x80000001 },
+        .{ .s = "nan", .bits = 0x7fc00000 },
+    };
+    const f16_cases = [_]Case{
+        .{ .s = "65504", .bits = 0x7bff },
+        .{ .s = "65519", .bits = 0x7bff },
+        .{ .s = "65520", .bits = 0x7c00 },
+        .{ .s = "6e-8", .bits = 0x1 },
+        .{ .s = "0.1", .bits = 0x2e66 },
+        .{ .s = "-inf", .bits = 0xfc00 },
+        .{ .s = "1_0.5", .bits = 0x4940 },
+        .{ .s = "0x1.ffcp15", .bits = 0x7bff },
+    };
+    const f80_cases = [_]Case{
+        .{ .s = "0.0_000000000000000000000000000000", .bits = 0x0 },
+        .{ .s = "-1e400", .bits = 0xc52fda763fc8cb9ff9e6 },
+        .{ .s = "0x1p-16445", .bits = 0x1 },
+    };
+    const f128_cases = [_]Case{
+        .{ .s = "0x1.8p1", .bits = 0x40008000000000000000000000000000 },
+        .{ .s = "0.1", .bits = 0x3ffb999999999999999999999999999a },
+        .{ .s = "-1e400", .bits = 0xc52fb4ec7f91973ff3cb1ccf26fbc178 },
+        .{ .s = "-InFiNiTy", .bits = 0xffff0000000000000000000000000000 },
+        .{ .s = "0.000_000_1", .bits = 0x3fe7ad7f29abcaf485787a6520ec08d2 },
+        .{ .s = "8782_28_02_30_408667", .bits = 0x4033f336ff57391db000000000000000 },
+    };
+    var r = check(f64, &f64_cases, 1);
+    if (r != 0) return r;
+    r = check(f32, &f32_cases, 40);
+    if (r != 0) return r;
+    r = check(f16, &f16_cases, 47);
+    if (r != 0) return r;
+    r = check(f80, &f80_cases, 55);
+    if (r != 0) return r;
+    r = check(f128, &f128_cases, 58);
+    if (r != 0) return r;
+    return 0;
+}
+"#,
+        0,
+    );
+}
+
 /// An asm output has a type Zig's `zirAsm` admits, an operand a constraint
 /// and a type its register class holds by the C operand rules, and a
 /// `comptime_int` or `comptime_float` input is a `usize` or an `f64`.

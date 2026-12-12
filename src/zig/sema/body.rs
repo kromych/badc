@@ -109,6 +109,9 @@ pub struct FnAnalyzer<'a> {
     /// labeled block under `&`, each checked as `&value`, as Zig's `ref`
     /// result location reaches them.
     ref_results: BTreeSet<ExprId>,
+    /// The span and value of the last comptime field read, which an
+    /// assignment to it stores to at comptime.
+    comptime_field_read: Option<(Span, TypedComptime)>,
     /// The next labeled block is under `&`.
     block_by_ref: bool,
     /// The values a destructuring declaration reaches through branches and
@@ -143,6 +146,7 @@ pub fn analyze_body_expr(
         locals: Vec::new(),
         scopes: vec![Scope::new()],
         ref_results: BTreeSet::new(),
+        comptime_field_read: None,
         block_by_ref: false,
         destructure_results: BTreeMap::new(),
         block_destructure: None,
@@ -1627,7 +1631,15 @@ impl<'a> FnAnalyzer<'a> {
                     }
                     return;
                 }
+                self.comptime_field_read = None;
                 let lhs_hir = self.check_expr(*lhs, None);
+                let lhs_span = self.sema.files[self.file.0 as usize].ast.expr(*lhs).span;
+                if let Some((_, field)) =
+                    (self.comptime_field_read.take()).filter(|(fspan, _)| *fspan == lhs_span)
+                {
+                    self.store_comptime_field(*op, *rhs, field, span);
+                    return;
+                }
                 self.check_assignable(*lhs, &lhs_hir, span);
                 let dst_ty = lhs_hir.ty;
                 let is_ptr_arith = matches!(self.sema.types.get(dst_ty), TypeKind::Pointer(_))
@@ -1780,6 +1792,14 @@ impl<'a> FnAnalyzer<'a> {
     }
 
     /// Field `idx` of the struct `base`; a `comptime` field is its value.
+    /// The value of comptime field `ci`, read at `span`, which an assignment
+    /// to the field checks.
+    fn read_comptime_field(&mut self, ci: usize, span: Span) -> TypedComptime {
+        let dv = self.sema.comptime_defaults[ci].clone();
+        self.comptime_field_read = Some((span, dv.clone()));
+        dv
+    }
+
     fn struct_field_read(
         &mut self,
         base: HirExpr,
@@ -1791,7 +1811,7 @@ impl<'a> FnAnalyzer<'a> {
             return self.void_expr(span);
         };
         if let Some(ci) = f.comptime_val_idx.filter(|_| f.is_comptime) {
-            let dv = self.sema.comptime_defaults[ci].clone();
+            let dv = self.read_comptime_field(ci, span);
             return self.comptime_to_hir(dv, None, span);
         }
         HirExpr {
@@ -4882,7 +4902,7 @@ impl<'a> FnAnalyzer<'a> {
                     if f.is_comptime
                         && let Some(ci) = f.comptime_val_idx
                     {
-                        let dv = self.sema.comptime_defaults[ci].clone();
+                        let dv = self.read_comptime_field(ci, span);
                         return self.comptime_to_hir(dv, target_ty, span);
                     }
                     return HirExpr {
@@ -10693,6 +10713,30 @@ impl<'a> FnAnalyzer<'a> {
                 format!("pointer bit offset '{so}' cannot cast into pointer bit offset '{d_o}'")
             });
             host.into_iter().chain(off).collect()
+        }
+    }
+
+    /// A store to a comptime field whose value is `field`: Zig checks it at
+    /// comptime (`storeComptimePtr`), and the value stored must equal it.
+    fn store_comptime_field(
+        &mut self,
+        op: AssignOp,
+        rhs: ExprId,
+        field: TypedComptime,
+        span: Span,
+    ) {
+        let target = (op == AssignOp::Assign).then_some(field.ty);
+        let Some(v) = self.eval_comptime_checked(rhs, target, span) else {
+            return;
+        };
+        let (file, cur) = (self.file, field.val.clone());
+        let stored = self
+            .sema
+            .apply_comptime_compound_op(file, span, op, field.ty, cur, v);
+        if stored.is_some_and(|s| s.to_key() != field.val.to_key()) {
+            let msg =
+                "value stored in comptime field does not match the default value of the field";
+            self.sema.err(self.file, span, msg);
         }
     }
 

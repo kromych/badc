@@ -5526,6 +5526,69 @@ pub fn main() u8 {
     );
 }
 
+/// A store to a comptime field is checked at comptime: the field's own
+/// value is accepted and changes nothing.
+#[test]
+fn a_store_of_its_value_to_a_comptime_field_is_accepted() {
+    run_zig_both(
+        r#"
+const Vec2 = struct { x: f32, comptime y: f32 = 1.5 };
+const Pair = struct { u8, comptime u8 = 7 };
+fn fill(out: anytype) void {
+    @field(out, "x") = 2.5;
+    @field(out, "y") = 1.5;
+}
+fn fillTuple(out: anytype) void {
+    out.*[0] = 3;
+    @field(out.*, "1") = 7;
+    out[1] = 7;
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    var v: Vec2 = undefined;
+    fill(&v);
+    v.y = 1.5;
+    if (v.x != 2.5 or v.y != 1.5) r |= 1;
+    var p: Pair = undefined;
+    fillTuple(&p);
+    if (p[0] != 3 or p[1] != 7) r |= 2;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
+/// A store to a comptime field of another value, or of a run-time one, is
+/// an error.
+#[test]
+fn a_store_of_another_value_to_a_comptime_field_is_an_error() {
+    let errs = compile_errors(
+        r#"
+const Vec2 = struct { x: f32, comptime y: f32 = 1.5 };
+fn other(v: *Vec2, k: f32) void {
+    v.y = k;
+}
+pub fn main() u8 {
+    var w: Vec2 = undefined;
+    w.y = 2.5;
+    var k: f32 = 1.5;
+    _ = &k;
+    other(&w, k);
+    return 0;
+}
+"#,
+    );
+    let msgs: Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+    assert_eq!(
+        msgs,
+        [
+            "value stored in comptime field does not match the default value of the field",
+            "unable to resolve comptime value",
+        ]
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

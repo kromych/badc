@@ -22,9 +22,9 @@ Windows ARM64, named by the tag and the Rust target triple:
 `badc-<tag>-<triple>` (`badc-v0.5.2-x86_64-unknown-linux-gnu.tar.gz`) holds
 the `badc` binary, and `badc-x-<tag>-<triple>` holds `badc-x`, the same
 compiler with the
-[Modula-2, Hare, C3 and Zig frontends](additional-frontends.md). Each also holds
-`README.md` and `LICENSE`. The headers and the C runtime are built into the
-binary.
+[Modula-2, Hare, C3, Zig and Fortran frontends](additional-frontends.md). Each
+also holds `README.md` and `LICENSE`. The headers and the C runtime are built
+into the binary.
 
 With Rust installed, build from a clone or from crates.io:
 
@@ -35,8 +35,9 @@ cargo install badc --features full       # from crates.io
 
 The `badc` binary requires the `full` feature. The default feature set builds
 only the library: the compiler, the optimizer, the interpreter, and the JIT,
-without the object writers and the linker. `--features "full modula2 hare c3 zig"`
-builds the compiler `badc-x` ships.
+without the object writers and the linker.
+`--features "full modula2 hare c3 zig fortran"` builds the compiler `badc-x`
+ships.
 
 ## First run
 

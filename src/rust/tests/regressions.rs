@@ -1716,3 +1716,253 @@ fn main() -> i32 {
         88,
     );
 }
+
+#[test]
+fn phase17_codegen_niche_lifetime_prelude_and_atomics_regressions() {
+    run_rust_both(
+        r#"
+use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::BTreeMap;
+use std::ptr::NonNull;
+use std::sync::{Arc, LazyLock, Mutex, Once, OnceLock, RwLock, mpsc};
+use std::sync::atomic::{AtomicBool, AtomicI8, AtomicI32, AtomicPtr, AtomicUsize, Ordering};
+
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum Op {
+    A(i32), B, C(i32), D, E(i32), F, G(i32), H,
+}
+
+fn eval_dense(op: &Op) -> i32 {
+    match op {
+        Op::A(x) if *x > 10 => *x * 2,
+        Op::A(x) => *x + 1,
+        Op::B | Op::D | Op::F => 100,
+        Op::C(x) | Op::E(x) => *x + 5,
+        Op::G(x) => *x - 3,
+        Op::H => 999,
+    }
+}
+
+fn is_pure_like(tag: u32) -> bool {
+    match tag {
+        0 | 2 | 5 | 7 | 11 | 19 | 31 | 42 | 60 => true,
+        _ => false,
+    }
+}
+
+fn eval_sparse(x: u32) -> i32 {
+    match x {
+        10 => 1,
+        200 => 2,
+        3000 => 3,
+        40000 => 4,
+        500000 => 5,
+        6000000 => 6,
+        _ => -1,
+    }
+}
+
+#[derive(Copy, Clone, PartialEq, Eq)]
+struct Big48 {
+    a: u64, b: u64, c: u64, d: u64, e: u64, f: u64,
+}
+
+static CLONE_CNT: AtomicUsize = AtomicUsize::new(0);
+static DROP_CNT: AtomicUsize = AtomicUsize::new(0);
+
+struct CustomClone {
+    id: u64,
+    pad1: u64,
+    pad2: u64,
+    pad3: u64,
+}
+impl Clone for CustomClone {
+    fn clone(&self) -> Self {
+        CLONE_CNT.fetch_add(1, Ordering::Relaxed);
+        CustomClone { id: self.id, pad1: self.pad1, pad2: self.pad2, pad3: self.pad3 }
+    }
+}
+impl Drop for CustomClone {
+    fn drop(&mut self) {
+        DROP_CNT.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+fn make_pair(x: i32) -> (i32, i32) {
+    (x, x * 3)
+}
+
+fn sample_fn(x: i32) -> i32 { x + 7 }
+
+const CONST_OPT_NONE: Option<&u32> = None;
+static STATIC_U32: u32 = 77;
+const CONST_OPT_SOME: Option<&u32> = Some(&STATIC_U32);
+
+thread_local! {
+    static TL_CELL: Cell<i32> = const { Cell::new(11) };
+    static TL_VEC: RefCell<Vec<i32>> = RefCell::new(Vec::new());
+}
+
+fn main() -> i32 {
+    // 17A: jump-table, bit-test, binary-search switches + bool CFG.
+    assert_eq!(eval_dense(&Op::A(15)), 30);
+    assert_eq!(eval_dense(&Op::A(4)), 5);
+    assert_eq!(eval_dense(&Op::B), 100);
+    assert_eq!(eval_dense(&Op::D), 100);
+    assert_eq!(eval_dense(&Op::E(9)), 14);
+    assert_eq!(eval_dense(&Op::G(8)), 5);
+    assert_eq!(eval_dense(&Op::H), 999);
+    assert!(is_pure_like(0) && is_pure_like(31) && is_pure_like(60));
+    assert!(!is_pure_like(1) && !is_pure_like(61) && !is_pure_like(100));
+    assert_eq!(eval_sparse(10), 1);
+    assert_eq!(eval_sparse(40000), 4);
+    assert_eq!(eval_sparse(6000000), 6);
+    assert_eq!(eval_sparse(123), -1);
+
+    // 17B: LifetimeEnd, NRVO, temp lifetime extension, all-zero ArrayRepeat.
+    let r: &(i32, i32) = &make_pair(9);
+    assert_eq!(r.0, 9);
+    assert_eq!(r.1, 27);
+    let zeros: [Big48; 4] = [Big48 { a: 0, b: 0, c: 0, d: 0, e: 0, f: 0 }; 4];
+    assert_eq!(zeros[3].f, 0);
+
+    // 17C: null-pointer niche Option<&T>, Option<&mut T>, Option<fn()>, Option<NonNull<T>>.
+    assert_eq!(core::mem::size_of::<Option<&u32>>(), 8);
+    assert_eq!(core::mem::size_of::<Option<&mut u32>>(), 8);
+    assert_eq!(core::mem::size_of::<Option<fn(i32) -> i32>>(), 8);
+    assert_eq!(core::mem::size_of::<Option<NonNull<u32>>>(), 8);
+    assert_eq!(core::mem::size_of::<Option<u64>>(), 16);
+    assert!(CONST_OPT_NONE.is_none());
+    assert_eq!(*CONST_OPT_SOME.unwrap(), 77);
+    let mut val: u32 = 123;
+    let opt_r: Option<&u32> = Some(&val);
+    let opt_n: Option<&u32> = None;
+    assert_ne!(core::mem::discriminant(&opt_r), core::mem::discriminant(&opt_n));
+    assert!(opt_n < opt_r);
+    assert_eq!(opt_r, Some(&123u32));
+    let raw_bits: usize = unsafe { core::mem::transmute(opt_n) };
+    assert_eq!(raw_bits, 0);
+    let fopt: Option<fn(i32) -> i32> = Some(sample_fn);
+    assert_eq!(fopt.unwrap()(5), 12);
+    let mut nn_opt: Option<NonNull<u32>> = NonNull::new(&mut val as *mut u32);
+    assert!(nn_opt.is_some());
+    assert_eq!(unsafe { *nn_opt.unwrap().as_ref() }, 123);
+    nn_opt = NonNull::new(0 as *mut u32);
+    assert!(nn_opt.is_none());
+
+    // 17D: PtrWrite / ptr::swap on 48B structs, bitwise vs custom Clone, OnceCell, lazy BTreeMap::iter.
+    let mut bv: Vec<Big48> = Vec::new();
+    bv.push(Big48 { a: 1, b: 2, c: 3, d: 4, e: 5, f: 6 });
+    bv.push(Big48 { a: 10, b: 20, c: 30, d: 40, e: 50, f: 60 });
+    let bv2 = bv.clone();
+    assert_eq!(bv2[1].f, 60);
+    bv.swap(0, 1);
+    assert_eq!(bv[0].a, 10);
+    assert_eq!(bv[1].a, 1);
+    {
+        let mut cv: Vec<CustomClone> = Vec::new();
+        cv.push(CustomClone { id: 1, pad1: 0, pad2: 0, pad3: 0 });
+        cv.push(CustomClone { id: 2, pad1: 0, pad2: 0, pad3: 0 });
+        let cv2 = cv.clone();
+        let cv3 = cv.as_slice().to_vec();
+        assert_eq!(cv2.len(), 2);
+        assert_eq!(cv3[1].id, 2);
+    }
+    assert_eq!(CLONE_CNT.load(Ordering::Relaxed), 4);
+    assert_eq!(DROP_CNT.load(Ordering::Relaxed), 6);
+
+    let oc: OnceCell<i32> = OnceCell::new();
+    assert_eq!(*oc.get_or_init(|| 55), 55);
+    assert_eq!(*oc.get_or_init(|| 99), 55);
+
+    // BTreeMap lazy back initialization: forward-only, reverse-only, and interleaved next/next_back.
+    let mut tm: BTreeMap<i32, i32> = BTreeMap::new();
+    for i in 0..40 {
+        tm.insert(i, i * 10);
+    }
+    let mut it = tm.iter();
+    assert_eq!(it.next().unwrap().0, &0);
+    assert_eq!(it.next().unwrap().0, &1);
+    assert_eq!(it.next_back().unwrap().0, &39);
+    assert_eq!(it.next_back().unwrap().0, &38);
+    let mut rem_cnt: usize = 0;
+    while let Some(_) = it.next() {
+        rem_cnt += 1;
+    }
+    assert_eq!(rem_cnt, 36);
+    assert!(it.next_back().is_none());
+
+    // 17E (single-thread / VM + JIT): hardware atomics, sync primitives, TLS.
+    let ab = AtomicBool::new(false);
+    assert_eq!(ab.swap(true, Ordering::AcqRel), false);
+    assert!(ab.load(Ordering::Acquire));
+    assert_eq!(ab.compare_exchange(true, false, Ordering::SeqCst, Ordering::Relaxed), Ok(true));
+    assert!(!ab.load(Ordering::Relaxed));
+
+    let ai8 = AtomicI8::new(-5);
+    assert_eq!(ai8.fetch_add(3, Ordering::AcqRel), -5);
+    assert_eq!(ai8.load(Ordering::Acquire), -2);
+    assert_eq!(ai8.fetch_max(4, Ordering::SeqCst), -2);
+    assert_eq!(ai8.fetch_min(-10, Ordering::SeqCst), 4);
+    assert_eq!(ai8.load(Ordering::Relaxed), -10);
+
+    let ai32 = AtomicI32::new(100);
+    assert_eq!(ai32.fetch_sub(30, Ordering::AcqRel), 100);
+    assert_eq!(ai32.fetch_or(1, Ordering::Relaxed), 70);
+    assert_eq!(ai32.fetch_and(0x3f, Ordering::Relaxed), 71);
+    assert_eq!(ai32.fetch_xor(7, Ordering::Relaxed), 7);
+    assert_eq!(ai32.load(Ordering::Acquire), 0);
+
+    let mut x_target: u32 = 5;
+    let ap = AtomicPtr::new(&mut x_target as *mut u32);
+    assert_eq!(ap.load(Ordering::Acquire), &mut x_target as *mut u32);
+    std::sync::atomic::fence(Ordering::SeqCst);
+
+    let arc1 = Arc::new(42i32);
+    let arc2 = Arc::clone(&arc1);
+    assert_eq!(Arc::strong_count(&arc1), 2);
+    drop(arc2);
+    assert_eq!(Arc::try_unwrap(arc1).ok(), Some(42));
+
+    let m = Mutex::new(10i32);
+    assert!(m.try_lock().is_ok());
+    *m.lock().unwrap() += 5;
+    assert_eq!(*m.lock().unwrap(), 15);
+
+    let rw = RwLock::new(20i32);
+    {
+        let r1 = rw.read().unwrap();
+        let r2 = rw.read().unwrap();
+        assert_eq!(*r1 + *r2, 40);
+    }
+    *rw.write().unwrap() = 25;
+    assert_eq!(*rw.read().unwrap(), 25);
+
+    let once = Once::new();
+    let mut hits = 0;
+    once.call_once(|| hits += 1);
+    once.call_once(|| hits += 1);
+    assert_eq!(hits, 1);
+
+    let ol: OnceLock<i32> = OnceLock::new();
+    assert_eq!(*ol.get_or_init(|| 88), 88);
+    let ll: LazyLock<i32> = LazyLock::new(|| 99);
+    assert_eq!(*ll, 99);
+
+    let (tx, rx) = mpsc::channel();
+    tx.send(7i32).unwrap();
+    drop(tx);
+    assert_eq!(rx.recv().unwrap(), 7);
+    assert!(rx.recv().is_err());
+
+    TL_CELL.set(TL_CELL.get() + 4);
+    assert_eq!(TL_CELL.get(), 15);
+    TL_VEC.with_borrow_mut(|v| v.push(3));
+    TL_VEC.with_borrow(|v| assert_eq!(v.as_slice(), &[3]));
+
+    99
+}
+"#,
+        99,
+    );
+}

@@ -1101,30 +1101,42 @@ impl<'a> Parser<'a> {
                 },
                 span: sp,
             };
-            let ptr_mut_ty = TypeExpr {
-                kind: TypeExprKind::Ptr {
-                    mutable: true,
-                    inner: Box::new(ty.clone()),
+            let cell_ty = TypeExpr {
+                kind: TypeExprKind::Path {
+                    segs: alloc::vec![
+                        String::new(),
+                        String::from("core"),
+                        String::from("thread"),
+                        String::from("__TlsCell"),
+                    ],
+                    args: Vec::new(),
                 },
                 span: sp,
             };
-            let slot_static = Item {
+            let cell_static = Item {
                 attrs: Vec::new(),
                 vis: Vis::Private,
                 kind: ItemKind::Static(StaticDecl {
-                    name: String::from("__SLOT"),
-                    is_mut: true,
-                    ty: ptr_mut_ty.clone(),
+                    name: String::from("__CELL"),
+                    is_mut: false,
+                    ty: cell_ty,
                     init: Some(Expr {
-                        kind: ExprKind::Cast {
-                            expr: Box::new(Expr {
-                                kind: ExprKind::IntLit {
-                                    value: 0,
-                                    suffix: None,
+                        kind: ExprKind::Call {
+                            callee: Box::new(Expr {
+                                kind: ExprKind::Path {
+                                    segs: alloc::vec![
+                                        String::new(),
+                                        String::from("core"),
+                                        String::from("thread"),
+                                        String::from("__TlsCell"),
+                                        String::from("new"),
+                                    ],
+                                    parent_ty_args: Vec::new(),
+                                    ty_args: Vec::new(),
                                 },
                                 span: sp,
                             }),
-                            ty: ptr_mut_ty,
+                            args: Vec::new(),
                         },
                         span: sp,
                     }),
@@ -1132,108 +1144,68 @@ impl<'a> Parser<'a> {
                 }),
                 span: sp,
             };
-            let slot_path = || Expr {
-                kind: ExprKind::Path {
-                    segs: alloc::vec![String::from("__SLOT")],
-                    parent_ty_args: Vec::new(),
-                    ty_args: Vec::new(),
-                },
+            let init_fn = Item {
+                attrs: Vec::new(),
+                vis: Vis::Private,
+                kind: ItemKind::Fn(FnDecl {
+                    name: String::from("__init"),
+                    generics: Vec::new(),
+                    where_assoc_bounds: Vec::new(),
+                    where_trait_bounds: Vec::new(),
+                    params: Vec::new(),
+                    ret: Some(ty.clone()),
+                    is_const: false,
+                    is_unsafe: false,
+                    is_variadic: false,
+                    abi: None,
+                    body: Some(Block {
+                        stmts: Vec::new(),
+                        tail: Some(Box::new(init)),
+                        span: sp,
+                    }),
+                    span: sp,
+                }),
                 span: sp,
             };
-            let usize_ty = TypeExpr {
-                kind: TypeExprKind::Path {
-                    segs: alloc::vec![String::from("usize")],
-                    args: Vec::new(),
-                },
-                span: sp,
-            };
-            let box_new_call = Expr {
+            let get_or_init_call = Expr {
                 kind: ExprKind::Call {
                     callee: Box::new(Expr {
                         kind: ExprKind::Path {
                             segs: alloc::vec![
                                 String::new(),
                                 String::from("core"),
-                                String::from("boxed"),
-                                String::from("Box"),
-                                String::from("new"),
+                                String::from("thread"),
+                                String::from("__tls_get_or_init"),
                             ],
                             parent_ty_args: Vec::new(),
-                            ty_args: Vec::new(),
+                            ty_args: alloc::vec![GenericArg::Type(ty.clone())],
                         },
                         span: sp,
                     }),
-                    args: alloc::vec![init],
-                },
-                span: sp,
-            };
-            let into_raw_call = Expr {
-                kind: ExprKind::Call {
-                    callee: Box::new(Expr {
-                        kind: ExprKind::Path {
-                            segs: alloc::vec![
-                                String::new(),
-                                String::from("core"),
-                                String::from("boxed"),
-                                String::from("Box"),
-                                String::from("into_raw"),
-                            ],
-                            parent_ty_args: Vec::new(),
-                            ty_args: Vec::new(),
-                        },
-                        span: sp,
-                    }),
-                    args: alloc::vec![box_new_call],
-                },
-                span: sp,
-            };
-            let if_init = Expr {
-                kind: ExprKind::If {
-                    cond: Box::new(Expr {
-                        kind: ExprKind::Binary {
-                            op: crate::rust::ast::BinOpKind::Eq,
-                            lhs: Box::new(Expr {
-                                kind: ExprKind::Cast {
-                                    expr: Box::new(slot_path()),
-                                    ty: usize_ty,
-                                },
-                                span: sp,
-                            }),
-                            rhs: Box::new(Expr {
-                                kind: ExprKind::IntLit {
-                                    value: 0,
-                                    suffix: None,
-                                },
-                                span: sp,
-                            }),
-                        },
-                        span: sp,
-                    }),
-                    then_blk: Block {
-                        stmts: alloc::vec![Stmt {
-                            kind: StmtKind::Expr {
-                                expr: Expr {
-                                    kind: ExprKind::Assign {
-                                        lhs: Box::new(slot_path()),
-                                        rhs: Box::new(into_raw_call),
+                    args: alloc::vec![
+                        Expr {
+                            kind: ExprKind::Unary {
+                                op: crate::rust::ast::UnaryOp::AddrOf,
+                                expr: Box::new(Expr {
+                                    kind: ExprKind::Path {
+                                        segs: alloc::vec![String::from("__CELL")],
+                                        parent_ty_args: Vec::new(),
+                                        ty_args: Vec::new(),
                                     },
                                     span: sp,
-                                },
-                                has_semi: true,
+                                }),
                             },
                             span: sp,
-                        }],
-                        tail: None,
-                        span: sp,
-                    },
-                    else_expr: None,
-                },
-                span: sp,
-            };
-            let ret_cast = Expr {
-                kind: ExprKind::Cast {
-                    expr: Box::new(slot_path()),
-                    ty: ptr_const_ty.clone(),
+                        },
+                        Expr {
+                            kind: ExprKind::Path {
+                                segs: alloc::vec![String::from("__init")],
+                                parent_ty_args: Vec::new(),
+                                ty_args: Vec::new(),
+                            },
+                            span: sp,
+                        },
+                    ],
                 },
                 span: sp,
             };
@@ -1252,28 +1224,17 @@ impl<'a> Parser<'a> {
                     is_variadic: false,
                     abi: None,
                     body: Some(Block {
-                        stmts: alloc::vec![Stmt {
-                            kind: StmtKind::Item(slot_static),
-                            span: sp,
-                        }],
-                        tail: Some(Box::new(Expr {
-                            kind: ExprKind::Block {
-                                label: None,
-                                is_unsafe: true,
-                                block: Block {
-                                    stmts: alloc::vec![Stmt {
-                                        kind: StmtKind::Expr {
-                                            expr: if_init,
-                                            has_semi: true,
-                                        },
-                                        span: sp,
-                                    }],
-                                    tail: Some(Box::new(ret_cast)),
-                                    span: sp,
-                                },
+                        stmts: alloc::vec![
+                            Stmt {
+                                kind: StmtKind::Item(cell_static),
+                                span: sp,
                             },
-                            span: sp,
-                        })),
+                            Stmt {
+                                kind: StmtKind::Item(init_fn),
+                                span: sp,
+                            },
+                        ],
+                        tail: Some(Box::new(get_or_init_call)),
                         span: sp,
                     }),
                     span: sp,

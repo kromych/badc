@@ -6,7 +6,6 @@
 // Needs site/badc_playground.wasm (built by `python3 playground/build.py`).
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { Worker } from "node:worker_threads";
 import {
   adjustBreakpointsForEdit,
   classifyDebugValue,
@@ -25,6 +24,7 @@ import {
   encodeDebugStart,
   encodeRunRequest,
 } from "./site/protocol.js";
+import { startSiteWorker } from "./worker_thread.mjs";
 
 const SITE = new URL("./site/", import.meta.url);
 const wasmModule = await WebAssembly.compile(await readFile(new URL("badc_playground.wasm", SITE)));
@@ -668,25 +668,11 @@ int main(void) {
   console.log("16. stdout split inside a UTF-8 sequence: ok");
 }
 
-// site/worker.js in a worker thread: `self` is the thread's global, its
-// messages go to the parent port, and the parent's arrive as `onmessage`.
-const WORKER_HOST = `
-import { parentPort, workerData } from "node:worker_threads";
-globalThis.self = globalThis;
-self.location = { href: workerData.url };
-self.postMessage = (msg, transfer) => parentPort.postMessage(msg, transfer);
-parentPort.on("message", (data) => self.onmessage({ data }));
-await import(workerData.url);
-parentPort.postMessage({ type: "loaded" });
-`;
-
 class WorkerHost {
   constructor() {
     this.queue = [];
     this.wake = null;
-    this.thread = new Worker(new URL(`data:text/javascript,${encodeURIComponent(WORKER_HOST)}`), {
-      workerData: { url: new URL("worker.js", SITE).href },
-    });
+    this.thread = startSiteWorker();
     this.thread.on("message", (msg) => this.push(msg));
     this.thread.on("error", (err) => this.push({ type: "thread_error", err }));
   }

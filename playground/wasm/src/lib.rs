@@ -4,6 +4,7 @@ mod json;
 mod link;
 
 use std::alloc::{Layout, alloc, dealloc};
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use badc::diag::{Diagnostic, Level, Selector, Severity};
@@ -16,16 +17,23 @@ use flags::{BinaryKind, RequestMode, parse_cli_flags};
 use json::{JsonObj, push_json_str};
 use link::{ProjectFile, UnitKind, build_multi_unit, compile_unit};
 
-/// Hard source-size cap (total across all files in a project) enforced on UI and WASM.
-const MAX_SOURCE_BYTES: usize = 256 * 1024;
+/// A project's total source bytes and its file count: the page's cap, then
+/// the hard cap up to which a host other than the page raises it with
+/// `wasm_set_limits`.
+const SOURCE_BYTES_CAPS: (usize, usize) = (256 * 1024, 16 << 20);
+const PROJECT_FILES_CAPS: (usize, usize) = (32, 512);
 /// The module's memory is the tab's: a program's static storage, a line's
 /// macro expansion and the interpreter's memory are bounded, so a program
 /// past them is refused, or its allocation fails, rather than exhausting it.
 pub(crate) const STATIC_STORAGE_LIMIT: usize = 64 << 20;
 pub(crate) const MACRO_EXPANSION_LIMIT: usize = 1 << 20;
 pub(crate) const VM_MEMORY_LIMIT: u64 = 512 << 20;
-/// Maximum number of files in a single playground project.
-const MAX_PROJECT_FILES: usize = 32;
+
+thread_local! {
+    /// The instance's caps: source bytes, then files.
+    static PROJECT_LIMITS: Cell<(usize, usize)> =
+        const { Cell::new((SOURCE_BYTES_CAPS.0, PROJECT_FILES_CAPS.0)) };
+}
 /// Maximum captured stdout/stderr bytes per run so runaway prints cannot OOM the tab.
 const MAX_OUTPUT_BYTES: usize = 256 * 1024;
 /// Maximum simultaneously open in-memory `tmpfile()` descriptors per run.
@@ -403,9 +411,11 @@ pub(crate) fn read_u32_le(input: &[u8], pos: &mut usize) -> Option<u32> {
     Some(v)
 }
 
+/// `raw` as a project path: relative, `/`-separated, at most 256 bytes,
+/// each segment of letters, digits, spaces and `._+-`.
 pub(crate) fn sanitize_project_path(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.len() > 128 {
+    if trimmed.is_empty() || trimmed.len() > 256 {
         return Err(format!("invalid filename `{raw}`"));
     }
     if trimmed.bytes().any(|b| b < 0x20 || b == 0x7f) {
@@ -425,10 +435,9 @@ pub(crate) fn sanitize_project_path(raw: &str) -> Result<String, String> {
             "" | "." => continue,
             ".." => return Err(format!("filename `{raw}` cannot contain `..`")),
             s => {
-                if !s
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'-'))
-                {
+                if !s.bytes().all(|b| {
+                    b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'-' | b' ')
+                }) {
                     return Err(format!("filename `{raw}` contains invalid characters"));
                 }
                 parts.push(s);
@@ -652,10 +661,11 @@ pub(crate) fn prepare_project_files(
         });
     }
 
-    if total_bytes > MAX_SOURCE_BYTES {
+    let (max_bytes, _) = PROJECT_LIMITS.get();
+    if total_bytes > max_bytes {
         return Err(format!(
-            "source exceeds the {MAX_SOURCE_BYTES}-byte ({} KiB) playground limit ({total_bytes} bytes)",
-            MAX_SOURCE_BYTES / 1024
+            "source exceeds the {max_bytes}-byte ({} KiB) limit ({total_bytes} bytes)",
+            max_bytes / 1024
         ));
     }
     Ok(PreparedProject {
@@ -668,10 +678,9 @@ pub(crate) fn read_raw_files(req: &[u8], pos: &mut usize) -> Result<Vec<(String,
     let Some(file_count) = read_u32_le(req, pos) else {
         return Err("malformed multi-file playground request".into());
     };
-    if file_count as usize > MAX_PROJECT_FILES {
-        return Err(format!(
-            "project exceeds maximum of {MAX_PROJECT_FILES} files"
-        ));
+    let (_, max_files) = PROJECT_LIMITS.get();
+    if file_count as usize > max_files {
+        return Err(format!("project exceeds maximum of {max_files} files"));
     }
     let mut raw_files = Vec::with_capacity(file_count as usize);
     for _ in 0..file_count {
@@ -1232,6 +1241,15 @@ pub unsafe extern "C" fn wasm_dealloc(ptr: *mut u8, len: usize) {
     if let Ok(layout) = Layout::from_size_align(len, 1) {
         unsafe { dealloc(ptr, layout) }
     }
+}
+
+/// Set the instance's caps on a project's total source bytes and file
+/// count, each clamped to its hard cap; `0` restores the page's.
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_set_limits(max_source_bytes: usize, max_project_files: usize) {
+    let cap = |v: usize, (page, hard): (usize, usize)| if v == 0 { page } else { v.min(hard) };
+    let bytes = cap(max_source_bytes, SOURCE_BYTES_CAPS);
+    PROJECT_LIMITS.set((bytes, cap(max_project_files, PROJECT_FILES_CAPS)));
 }
 
 #[unsafe(no_mangle)]

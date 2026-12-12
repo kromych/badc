@@ -22,6 +22,9 @@ let debugYieldCount = 0;
 let wasmModule = null;
 let wasmImports = null;
 let wasmTrapped = false;
+// The project caps a host other than the page sets at init (`limits`), kept
+// so an instance that replaces a trapped one has them too.
+let wasmLimits = null;
 
 // Throttle streamed stdout/stderr postMessage calls so tight `while (1) printf(...)`
 // loops cannot flood the main thread's event queue and prevent clicking Stop.
@@ -86,13 +89,20 @@ function noteTrap(err) {
   cancelDebugSlice();
 }
 
+function applyLimits() {
+  if (wasmLimits) {
+    wasm.wasm_set_limits(Number(wasmLimits.maxSourceBytes) || 0, Number(wasmLimits.maxProjectFiles) || 0);
+  }
+}
+
 async function replaceTrappedInstance() {
   if (!wasmTrapped || !wasmModule) return;
   wasmTrapped = false;
   wasm = (await WebAssembly.instantiate(wasmModule, wasmImports)).exports;
+  applyLimits();
 }
 
-async function initWasm(wasmUrl, precompiledModule) {
+async function initWasm(wasmUrl, precompiledModule, limits) {
   const imports = {
     env: {
       host_now_ms: () => performance.now(),
@@ -137,6 +147,8 @@ async function initWasm(wasmUrl, precompiledModule) {
   wasm = instance.exports;
   wasmModule = module;
   wasmImports = imports;
+  wasmLimits = limits;
+  applyLimits();
 
   const [vPtr, vLen] = unpackPtrLen(wasm.wasm_version());
   if (!vPtr || vLen === 0) {
@@ -330,7 +342,7 @@ self.onmessage = async (event) => {
   try {
     if (msg.type === "init") {
       const defaultWasm = new URL("./badc_playground.wasm", self.location.href).href;
-      await initWasm(msg.wasmUrl || defaultWasm, msg.module || null);
+      await initWasm(msg.wasmUrl || defaultWasm, msg.module || null, msg.limits || null);
     } else if (msg.type === "run") {
       await replaceTrappedInstance();
       runRequest(msg);

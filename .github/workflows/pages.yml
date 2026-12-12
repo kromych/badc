@@ -81,6 +81,10 @@ jobs:
       # variables, and malformed requests.
       - name: check the playground's debugger
         run: node playground/check_debugger.mjs
+      # What a host other than the page uses: the project caps it sets, and
+      # the worker's init message.
+      - name: check the playground's host interface
+        run: node playground/check_host.mjs
       # The debugger's page in the runner's Chrome: keyboard and focus, the
       # live region, the stop fallback, touch targets, forced colors.
       - name: check the playground's debugger page

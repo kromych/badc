@@ -131,6 +131,8 @@ clipboard need.
 * `mcp_server.mjs`, `mcp_core.mjs`, `mcp_wasm_worker.mjs` -- the MCP server,
   its tools, and the worker thread that runs the module; `cli_flags.mjs`
   edits a command line, and `binary_inspect.mjs` reads a built binary.
+* `worker_thread.mjs` -- `site/worker.js` in a Node worker thread, for the
+  checks and other Node hosts.
 * `examples/` -- one directory per example: `example.json` (its name, mode,
   `flags`, `flagsByLang`, the flags of a language's version in place of
   `flags`, and `group`, the path of groups the example menu lists it under,
@@ -147,6 +149,8 @@ at `/playground/`.
 * `node playground/check_themes.mjs` -- the color schemes and their contrast.
 * `node playground/check_debugger.mjs` -- debug sessions through the module's
   exports and through `worker.js` in a worker thread.
+* `node playground/check_host.mjs` -- what a host other than the page
+  uses (see *Hosts*).
 * `node playground/check_ui.mjs [--shots DIR]` -- the debugger's page in a
   headless Chromium-based browser (`$CHROME`, or one installed in the usual
   place): keyboard operation and focus, the live region, the stop fallback,
@@ -156,6 +160,20 @@ at `/playground/`.
 * `node playground/check_mcp.mjs` -- the MCP server over stdio and HTTP,
   the `Host` and `Origin` checks, and the sync with a page in the headless
   browser.
+
+## Hosts
+
+A program other than the page -- an editor extension, for one -- loads
+`site/worker.js` (in Node, through `worker_thread.mjs`) or the module
+itself, and uses what the page does and also:
+
+* `wasm_set_limits(max_source_bytes, max_project_files)`: the project caps
+  of the instance, up to 16 MiB and 512 files; `0` restores the page's.
+  `worker.js` calls it with the `limits` (`{ maxSourceBytes,
+  maxProjectFiles }`) of its `init` message, and again for an instance that
+  replaces a trapped one.
+* A project path is relative, up to 256 bytes, and its segments take
+  letters, digits, spaces and `._+-`.
 
 ## Limits
 

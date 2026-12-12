@@ -2206,6 +2206,8 @@ fn encode_sym_operand(
                 "aarch64 inline asm: unsupported symbol operand",
             ));
         }
+        // An operand's own error already names the target.
+        Err(m) if m.starts_with("aarch64 ") => return Err(m),
         Err(m) => return Err(alloc::format!("aarch64 {m}")),
     };
     // A function body has no section layout, so only `sym + constant`

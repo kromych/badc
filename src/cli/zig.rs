@@ -449,7 +449,7 @@ fn emit_zig_reloc_bytes(
             (bytes, emitted.ssa_dump)
         }
         Err(e) => {
-            eprint_diagnostic(format!("badc: error: {e}"));
+            super::diag::eprint_error("badc: ", &e);
             std::process::exit(1);
         }
     }

@@ -886,3 +886,29 @@ fn zig_f16_crosses_a_c_call_in_a_float_register() {
     let run = Command::new(&exe).output().unwrap();
     assert_eq!(run.status.code(), Some(0));
 }
+
+/// An emit error reaches stderr with its severity written once.
+#[test]
+fn zig_emit_error_prints_its_severity_once() {
+    let dir = TempDir::new("badc-cli-zig-emit-err");
+    let src = dir.join("bad.zig");
+    std::fs::write(
+        &src,
+        "pub fn main() u8 {\n    asm volatile (\"add x0, x1, foo\");\n    return 0;\n}\n",
+    )
+    .unwrap();
+    let out = badc()
+        .args(["--target", "linux-aarch64", "-c"])
+        .arg(&src)
+        .arg("-o")
+        .arg(dir.join("bad.o"))
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(
+        err.contains("badc: error: aarch64 inline asm: a label target"),
+        "{err}"
+    );
+    assert!(!err.contains("error: error:"), "{err}");
+}

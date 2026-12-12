@@ -4782,3 +4782,14 @@ fn a64_asm_simd_operands_past_v7_save_the_callee_saved_half() {
         );
     }
 }
+
+/// A symbol operand in an instruction that takes none is refused with the
+/// target named once.
+#[cfg(feature = "native-emit")]
+#[test]
+fn a64_asm_symbol_operand_error_names_the_target_once() {
+    let src = "void f(void) { __asm__ volatile(\"add x0, x1, foo\"); }\n";
+    let err = asm_emit(src, crate::Target::LinuxAarch64, false).expect_err("a symbol operand");
+    assert!(err.contains("aarch64 inline asm: a label target"), "{err}");
+    assert!(!err.contains("aarch64 aarch64"), "{err}");
+}

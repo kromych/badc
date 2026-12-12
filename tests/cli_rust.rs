@@ -870,3 +870,167 @@ fn main() {
         );
     }
 }
+
+#[test]
+fn rust_multithreaded_scope_tls_atomics_and_mpsc() {
+    let dir = TempDir::new("badc-cli-rust-mt");
+    let src = dir.join("mt.rs");
+    std::fs::write(
+        &src,
+        r#"
+use std::cell::{Cell, RefCell};
+use std::sync::{Arc, Barrier, Mutex, OnceLock, RwLock, mpsc};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+thread_local! {
+    static WORKER_ID: Cell<usize> = const { Cell::new(0) };
+    static WORKER_LOG: RefCell<Vec<usize>> = RefCell::new(Vec::new());
+}
+
+fn main() {
+    let workers: usize = 8;
+    let iters: usize = 25_000;
+    let atomic_sum = AtomicUsize::new(0);
+    let mtx = Mutex::new(0usize);
+    let rw = RwLock::new(0usize);
+    let once_val: OnceLock<usize> = OnceLock::new();
+    let once_runs = AtomicUsize::new(0);
+    let barrier = Barrier::new(workers);
+    let shared_arc = Arc::new(AtomicUsize::new(0));
+
+    // 1. std::thread::scope + Builder::spawn_scoped + mpsc + atomics + Mutex + RwLock + TLS.
+    let (tx, rx) = mpsc::channel::<(usize, usize)>();
+    let cursor = AtomicUsize::new(0);
+    let total_tasks: usize = 64;
+
+    std::thread::scope(|s| {
+        for wid in 1..=workers {
+            let tx = tx.clone();
+            let atomic_sum = &atomic_sum;
+            let mtx = &mtx;
+            let rw = &rw;
+            let once_val = &once_val;
+            let once_runs = &once_runs;
+            let barrier = &barrier;
+            let cursor = &cursor;
+            let arc = Arc::clone(&shared_arc);
+
+            std::thread::Builder::new()
+                .stack_size(2 * 1024 * 1024)
+                .spawn_scoped(s, move || {
+                    // Per-thread TLS isolation: set unique id, sync at barrier, verify no cross-thread clobber.
+                    WORKER_ID.set(wid);
+                    WORKER_LOG.with_borrow_mut(|v| {
+                        v.push(wid * 10);
+                        v.push(wid * 10 + 1);
+                    });
+                    let _ = barrier.wait();
+                    assert_eq!(WORKER_ID.get(), wid);
+                    WORKER_LOG.with_borrow(|v| {
+                        assert_eq!(v.len(), 2);
+                        assert_eq!(v[0], wid * 10);
+                        assert_eq!(v[1], wid * 10 + 1);
+                    });
+
+                    // OnceLock race across all workers: initializer runs exactly once.
+                    let v = *once_val.get_or_init(|| {
+                        once_runs.fetch_add(1, Ordering::SeqCst);
+                        777
+                    });
+                    assert_eq!(v, 777);
+
+                    // Heavy atomic + Arc contention.
+                    let mut i: usize = 0;
+                    while i < iters {
+                        atomic_sum.fetch_add(1, Ordering::Relaxed);
+                        let local_arc = Arc::clone(&arc);
+                        local_arc.fetch_add(1, Ordering::Relaxed);
+                        drop(local_arc);
+                        i += 1;
+                    }
+
+                    // Mutex + RwLock contention.
+                    let mut j: usize = 0;
+                    while j < 500 {
+                        {
+                            let mut g = mtx.lock().unwrap();
+                            *g += 1;
+                        }
+                        {
+                            let mut w = rw.write().unwrap();
+                            *w += 1;
+                        }
+                        j += 1;
+                    }
+
+                    // Pull work off shared atomic cursor and send via mpsc (mirrors badc compile driver).
+                    loop {
+                        let idx = cursor.fetch_add(1, Ordering::Relaxed);
+                        if idx >= total_tasks {
+                            break;
+                        }
+                        tx.send((idx, idx * idx)).unwrap();
+                    }
+                    assert_eq!(WORKER_ID.get(), wid);
+                })
+                .expect("spawn_scoped");
+        }
+        drop(tx);
+        let mut results = vec![0usize; total_tasks];
+        let mut got: usize = 0;
+        for (idx, sq) in rx {
+            results[idx] = sq;
+            got += 1;
+        }
+        assert_eq!(got, total_tasks);
+        for i in 0..total_tasks {
+            assert_eq!(results[i], i * i);
+        }
+    });
+
+    assert_eq!(WORKER_ID.get(), 0);
+    assert_eq!(atomic_sum.load(Ordering::SeqCst), workers * iters);
+    assert_eq!(shared_arc.load(Ordering::SeqCst), workers * iters);
+    assert_eq!(Arc::strong_count(&shared_arc), 1);
+    assert_eq!(*mtx.lock().unwrap(), workers * 500);
+    assert_eq!(*rw.read().unwrap(), workers * 500);
+    assert_eq!(once_runs.load(Ordering::SeqCst), 1);
+
+    // 2. scope.spawn returning values via ScopedJoinHandle::join (mirrors native_link/on_demand).
+    let outs: Vec<usize> = std::thread::scope(|s| {
+        let mut handles: Vec<std::thread::ScopedJoinHandle<usize>> = Vec::new();
+        for k in 0..8usize {
+            handles.push(s.spawn(move || (k + 1) * 100));
+        }
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    assert_eq!(outs.as_slice(), &[100, 200, 300, 400, 500, 600, 700, 800]);
+}
+"#,
+    )
+    .unwrap();
+
+    for (tag, flags) in [("o0", vec!["-O0"]), ("opt", vec!["-O", "--verify-ssa"])] {
+        let bin = exe_path(&dir, &format!("mt_{tag}"));
+        let out = badc()
+            .args(&flags)
+            .arg(&src)
+            .arg("-o")
+            .arg(&bin)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "build ({tag}) failed:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let run = Command::new(&bin).output().unwrap();
+        assert!(
+            run.status.success(),
+            "mt ({tag}) failed (rc={:?}):\nstdout={}\nstderr={}",
+            run.status.code(),
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
+}

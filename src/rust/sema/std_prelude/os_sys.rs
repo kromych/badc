@@ -865,9 +865,19 @@ pub mod thread {
     use crate::string::String;
     use crate::time::Duration;
 
+    #[cfg(target_os = "macos")]
+    type __PthreadKey = usize;
+    #[cfg(not(target_os = "macos"))]
+    type __PthreadKey = u32;
+
     extern "C" {
         fn usleep(usec: u32) -> i32;
+        fn sched_yield() -> i32;
         fn sysconf(name: i32) -> isize;
+        fn pthread_self() -> u64;
+        fn pthread_key_create(key: *mut __PthreadKey, dtor: extern "C" fn(*mut u8)) -> i32;
+        fn pthread_getspecific(key: __PthreadKey) -> *mut u8;
+        fn pthread_setspecific(key: __PthreadKey, val: *const u8) -> i32;
         fn pthread_attr_init(attr: *mut u8) -> i32;
         fn pthread_attr_destroy(attr: *mut u8) -> i32;
         fn pthread_attr_setstacksize(attr: *mut u8, stacksize: usize) -> i32;
@@ -878,6 +888,142 @@ pub mod thread {
             arg: *mut u8,
         ) -> i32;
         fn pthread_join(thread: u64, retval: *mut *mut u8) -> i32;
+    }
+
+    static __MT_ACTIVE: crate::sync::atomic::AtomicBool =
+        crate::sync::atomic::AtomicBool::new(false);
+    static __MT_MAIN_TID: crate::sync::atomic::AtomicU64 =
+        crate::sync::atomic::AtomicU64::new(0);
+
+    #[inline]
+    fn __mark_multithreaded() {
+        #[cfg(not(target_os = "windows"))]
+        if !__MT_ACTIVE.load(crate::sync::atomic::Ordering::Acquire) {
+            let me = unsafe { pthread_self() };
+            let _ = __MT_MAIN_TID.compare_exchange(
+                0,
+                me,
+                crate::sync::atomic::Ordering::AcqRel,
+                crate::sync::atomic::Ordering::Relaxed,
+            );
+            __MT_ACTIVE.store(true, crate::sync::atomic::Ordering::Release);
+        }
+    }
+
+    pub struct __TlsCell {
+        pub main_slot: crate::sync::atomic::AtomicUsize,
+        pub key_state: crate::sync::atomic::AtomicU32,
+        pub key_val: crate::sync::atomic::AtomicUsize,
+    }
+
+    impl __TlsCell {
+        pub const fn new() -> __TlsCell {
+            __TlsCell {
+                main_slot: crate::sync::atomic::AtomicUsize::new(0),
+                key_state: crate::sync::atomic::AtomicU32::new(0),
+                key_val: crate::sync::atomic::AtomicUsize::new(0),
+            }
+        }
+    }
+
+    extern "C" fn __tls_dtor<T>(raw: *mut u8) {
+        if (raw as usize) != 0 {
+            let _b: crate::boxed::Box<T> = unsafe { crate::boxed::Box::from_raw(raw as *mut T) };
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn __tls_init_single<T>(cell: &__TlsCell, init: fn() -> T) -> *const T {
+        let raw = crate::boxed::Box::into_raw(crate::boxed::Box::new(init())) as usize;
+        cell.main_slot
+            .store(raw, crate::sync::atomic::Ordering::Relaxed);
+        raw as *const T
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn __tls_get_or_init_mt_slow<T>(cell: &__TlsCell, init: fn() -> T) -> *const T {
+        #[cfg(not(target_os = "windows"))]
+        {
+            if cell.key_state.load(crate::sync::atomic::Ordering::Acquire) != 2 {
+                if cell
+                    .key_state
+                    .compare_exchange(
+                        0,
+                        1,
+                        crate::sync::atomic::Ordering::AcqRel,
+                        crate::sync::atomic::Ordering::Acquire,
+                    )
+                    .is_ok()
+                {
+                    let mut key: __PthreadKey = 0;
+                    let dtor: extern "C" fn(*mut u8) = __tls_dtor::<T>;
+                    unsafe {
+                        let _ = pthread_key_create(&mut key as *mut __PthreadKey, dtor);
+                    }
+                    cell.key_val
+                        .store(key as usize, crate::sync::atomic::Ordering::Release);
+                    cell.key_state
+                        .store(2, crate::sync::atomic::Ordering::Release);
+                } else {
+                    while cell.key_state.load(crate::sync::atomic::Ordering::Acquire) != 2 {
+                        crate::hint::spin_loop();
+                    }
+                }
+            }
+            let key = cell.key_val.load(crate::sync::atomic::Ordering::Relaxed) as __PthreadKey;
+            let cur = unsafe { pthread_getspecific(key) };
+            if (cur as usize) != 0 {
+                return cur as *const T;
+            }
+            let raw: *mut u8 = if unsafe { pthread_self() }
+                == __MT_MAIN_TID.load(crate::sync::atomic::Ordering::Acquire)
+            {
+                let adopted = cell
+                    .main_slot
+                    .swap(0, crate::sync::atomic::Ordering::AcqRel);
+                if adopted != 0 {
+                    adopted as *mut u8
+                } else {
+                    crate::boxed::Box::into_raw(crate::boxed::Box::new(init())) as *mut u8
+                }
+            } else {
+                crate::boxed::Box::into_raw(crate::boxed::Box::new(init())) as *mut u8
+            };
+            unsafe {
+                let _ = pthread_setspecific(key, raw as *const u8);
+            }
+            raw as *const T
+        }
+        #[cfg(target_os = "windows")]
+        {
+            let p = cell.main_slot.load(crate::sync::atomic::Ordering::Relaxed);
+            if p != 0 {
+                return p as *const T;
+            }
+            __tls_init_single(cell, init)
+        }
+    }
+
+    #[inline]
+    pub fn __tls_get_or_init<T>(cell: &__TlsCell, init: fn() -> T) -> *const T {
+        if !__MT_ACTIVE.load(crate::sync::atomic::Ordering::Relaxed) {
+            let p = cell.main_slot.load(crate::sync::atomic::Ordering::Relaxed);
+            if p != 0 {
+                return p as *const T;
+            }
+            return __tls_init_single(cell, init);
+        }
+        #[cfg(not(target_os = "windows"))]
+        if cell.key_state.load(crate::sync::atomic::Ordering::Acquire) == 2 {
+            let key = cell.key_val.load(crate::sync::atomic::Ordering::Relaxed) as __PthreadKey;
+            let cur = unsafe { pthread_getspecific(key) };
+            if (cur as usize) != 0 {
+                return cur as *const T;
+            }
+        }
+        __tls_get_or_init_mt_slow(cell, init)
     }
 
     pub fn available_parallelism() -> crate::io::Result<crate::num::NonZeroUsize> {
@@ -898,24 +1044,30 @@ pub mod thread {
     }
 
     impl<T> LocalKey<T> {
+        #[inline]
         pub fn with<F: FnOnce(&T) -> R, R>(&self, f: F) -> R {
             unsafe { f(&*(self.__get)()) }
         }
+        #[inline]
         pub fn try_with<F: FnOnce(&T) -> R, R>(&self, f: F) -> Result<R, AccessError> {
             Result::Ok(self.with(f))
         }
     }
 
     impl<T> LocalKey<crate::cell::Cell<T>> {
+        #[inline]
         pub fn get(&self) -> T {
             self.with(|c| c.get())
         }
+        #[inline]
         pub fn set(&self, value: T) {
             self.with(|c| c.set(value));
         }
+        #[inline]
         pub fn replace(&self, value: T) -> T {
             self.with(|c| c.replace(value))
         }
+        #[inline]
         pub fn take(&self) -> T
         where
             T: crate::default::Default,
@@ -925,15 +1077,19 @@ pub mod thread {
     }
 
     impl<T> LocalKey<crate::cell::RefCell<T>> {
+        #[inline]
         pub fn with_borrow<F: FnOnce(&T) -> R, R>(&self, f: F) -> R {
             self.with(|c| f(c.borrow()))
         }
+        #[inline]
         pub fn with_borrow_mut<F: FnOnce(&mut T) -> R, R>(&self, f: F) -> R {
             self.with(|c| f(c.borrow_mut()))
         }
+        #[inline]
         pub fn replace(&self, value: T) -> T {
             self.with(|c| c.replace(value))
         }
+        #[inline]
         pub fn take(&self) -> T
         where
             T: crate::default::Default,
@@ -983,6 +1139,28 @@ pub mod thread {
         b.result.take().unwrap()
     }
 
+    fn __thread_take_state<F, T>(raw: *mut u8) -> T {
+        let mut b: crate::boxed::Box<__ThreadState<F, T>> = unsafe {
+            crate::boxed::Box::from_raw(raw as *mut __ThreadState<F, T>)
+        };
+        b.result.take().unwrap()
+    }
+
+    fn __thread_drop_state<F, T>(raw: *mut u8) {
+        if (raw as usize) != 0 {
+            let _b: crate::boxed::Box<__ThreadState<F, T>> = unsafe {
+                crate::boxed::Box::from_raw(raw as *mut __ThreadState<F, T>)
+            };
+        }
+    }
+
+    struct __ScopedTask {
+        tid: u64,
+        joined: crate::sync::atomic::AtomicBool,
+        raw_state: *mut u8,
+        drop_fn: fn(*mut u8),
+    }
+
     pub struct JoinHandle<T> {
         val: Option<T>,
         tid: u64,
@@ -1021,6 +1199,7 @@ pub mod thread {
             if self.stack_size == 0 {
                 return Result::Ok(spawn(f));
             }
+            __mark_multithreaded();
             let min_stack: usize = 65536;
             let sz: usize = if self.stack_size < min_stack {
                 min_stack
@@ -1069,43 +1248,145 @@ pub mod thread {
         }
         pub fn spawn_scoped<F: FnOnce() -> T, T>(
             self,
-            _scope: &Scope,
+            scope: &Scope,
             f: F,
         ) -> crate::io::Result<ScopedJoinHandle<T>> {
-            Result::Ok(ScopedJoinHandle { val: Option::Some(f()) })
+            __mark_multithreaded();
+            let req_stack: usize = if self.stack_size == 0 {
+                16usize * 1024usize * 1024usize
+            } else {
+                self.stack_size
+            };
+            let min_stack: usize = 65536;
+            let sz: usize = if req_stack < min_stack {
+                min_stack
+            } else {
+                (req_stack + 16383) & !16383usize
+            };
+            let mut attr: [u64; 16] = [0u64; 16];
+            let rc_init = unsafe { pthread_attr_init(attr.as_mut_ptr() as *mut u8) };
+            if rc_init != 0 {
+                return Result::Err(crate::io::Error::from_raw_os_error(rc_init));
+            }
+            let rc_sz = unsafe { pthread_attr_setstacksize(attr.as_mut_ptr() as *mut u8, sz) };
+            if rc_sz != 0 {
+                unsafe { let _ = pthread_attr_destroy(attr.as_mut_ptr() as *mut u8); }
+                return Result::Err(crate::io::Error::from_raw_os_error(rc_sz));
+            }
+            let boxed = crate::boxed::Box::new(__ThreadState::<F, T> {
+                func: Option::Some(f),
+                result: Option::None,
+            });
+            let raw = crate::boxed::Box::into_raw(boxed) as *mut u8;
+            let mut tid: u64 = 0;
+            let entry: extern "C" fn(*mut u8) -> *mut u8 = __thread_entry::<F, T>;
+            let rc_cr = unsafe {
+                pthread_create(
+                    &mut tid as *mut u64,
+                    attr.as_ptr() as *const u8,
+                    entry,
+                    raw,
+                )
+            };
+            unsafe { let _ = pthread_attr_destroy(attr.as_mut_ptr() as *mut u8); }
+            if rc_cr != 0 {
+                let _drop_back: crate::boxed::Box<__ThreadState<F, T>> = unsafe {
+                    crate::boxed::Box::from_raw(raw as *mut __ThreadState<F, T>)
+                };
+                return Result::Err(crate::io::Error::from_raw_os_error(rc_cr));
+            }
+            let drop_fn: fn(*mut u8) = __thread_drop_state::<F, T>;
+            let take_fn: fn(*mut u8) -> T = __thread_take_state::<F, T>;
+            let task = crate::boxed::Box::into_raw(crate::boxed::Box::new(__ScopedTask {
+                tid,
+                joined: crate::sync::atomic::AtomicBool::new(false),
+                raw_state: raw,
+                drop_fn,
+            }));
+            {
+                let mut g = scope.tasks.lock().unwrap();
+                g.push(task);
+            }
+            Result::Ok(ScopedJoinHandle { task, take_fn })
         }
     }
 
     pub struct ScopedJoinHandle<T> {
-        val: Option<T>,
+        task: *mut __ScopedTask,
+        take_fn: fn(*mut u8) -> T,
     }
     impl<T> ScopedJoinHandle<T> {
-        pub fn join(mut self) -> Result<T, crate::boxed::Box<dyn crate::any::Any>> {
-            Result::Ok(self.val.take().unwrap())
+        pub fn join(self) -> Result<T, crate::boxed::Box<dyn crate::any::Any>> {
+            unsafe {
+                let t = &mut *self.task;
+                if !t.joined.swap(true, crate::sync::atomic::Ordering::AcqRel) {
+                    let mut rv: *mut u8 = 0 as *mut u8;
+                    let _ = pthread_join(t.tid, &mut rv as *mut *mut u8);
+                }
+                let raw = t.raw_state;
+                t.raw_state = 0 as *mut u8;
+                Result::Ok((self.take_fn)(raw))
+            }
         }
-        pub fn is_finished(&self) -> bool { true }
+        pub fn is_finished(&self) -> bool {
+            unsafe { (*self.task).joined.load(crate::sync::atomic::Ordering::Acquire) }
+        }
         pub fn thread(&self) -> Thread { current() }
     }
 
     pub struct Scope {
-        _priv: (),
+        tasks: crate::sync::Mutex<crate::vec::Vec<*mut __ScopedTask>>,
     }
     impl Scope {
         pub fn spawn<F: FnOnce() -> T, T>(&self, f: F) -> ScopedJoinHandle<T> {
-            ScopedJoinHandle { val: Option::Some(f()) }
+            Builder::new().spawn_scoped(self, f).unwrap()
         }
     }
 
     pub fn scope<F: FnOnce(&Scope) -> T, T>(f: F) -> T {
-        let s = Scope { _priv: () };
-        f(&s)
+        let s = Scope {
+            tasks: crate::sync::Mutex::new(crate::vec::Vec::new()),
+        };
+        let ret = f(&s);
+        loop {
+            let mut batch: crate::vec::Vec<*mut __ScopedTask> = crate::vec::Vec::new();
+            {
+                let mut g = s.tasks.lock().unwrap();
+                crate::mem::swap(&mut *g, &mut batch);
+            }
+            if batch.is_empty() {
+                break;
+            }
+            let mut i: usize = 0;
+            while i < batch.len() {
+                let tp = batch[i];
+                unsafe {
+                    let t = &mut *tp;
+                    if !t.joined.swap(true, crate::sync::atomic::Ordering::AcqRel) {
+                        let mut rv: *mut u8 = 0 as *mut u8;
+                        let _ = pthread_join(t.tid, &mut rv as *mut *mut u8);
+                        if (t.raw_state as usize) != 0 {
+                            let raw = t.raw_state;
+                            t.raw_state = 0 as *mut u8;
+                            (t.drop_fn)(raw);
+                        }
+                    }
+                    let _box_task = crate::boxed::Box::from_raw(tp);
+                }
+                i += 1;
+            }
+        }
+        ret
     }
 
     pub fn current() -> Thread {
         Thread { id: ThreadId(1), name: Option::Some(String::from("main")) }
     }
     pub fn panicking() -> bool { false }
-    pub fn yield_now() {}
+    pub fn yield_now() {
+        #[cfg(not(target_os = "windows"))]
+        unsafe { let _ = sched_yield(); }
+    }
     pub fn park() {}
     pub fn sleep(dur: Duration) {
         let us = (dur.as_secs() * 1_000_000) + ((dur.subsec_nanos() / 1_000) as u64);

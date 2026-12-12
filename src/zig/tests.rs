@@ -5786,6 +5786,58 @@ pub fn main() u8 {
     );
 }
 
+/// A block's or loop's one `break` whose operand is a known number or
+/// `bool` gives a comptime-known value, as Zig yields a comptime-known
+/// sole merge after its block.
+#[test]
+fn a_known_value_that_is_a_blocks_one_merge_is_comptime_known() {
+    run_zig_both(
+        r#"
+fn e(c: bool) u8 {
+    const idx = blk: {
+        if (c) break :blk @as(usize, 1);
+        return 9;
+    };
+    return idx;
+}
+fn d(comptime T: type) u8 {
+    const idx = inline for (.{ u8, u16, T }, 0..) |U, i| {
+        if (U == T) break i;
+    } else @compileError("absent");
+    return idx;
+}
+fn w(c: bool) u8 {
+    var n: u8 = 0;
+    const v = while (true) {
+        n += 1;
+        if (c or n == 3) break 5;
+    };
+    const arr: [v]u8 = @splat(n);
+    return arr[4] * 10 + v;
+}
+fn t(c: bool) u8 {
+    var n: u8 = 1;
+    const ok = blk: {
+        n += 1;
+        if (c) break :blk true;
+        return n;
+    };
+    if (!ok) @compileError("ok is comptime-known true");
+    return n;
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    if (e(true) != 1 or e(false) != 9) r |= 1;
+    if (d(u16) != 1 or d(u32) != 2) r |= 2;
+    if (w(true) != 15 or w(false) != 35) r |= 4;
+    if (t(true) != 2 or t(false) != 2) r |= 8;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

@@ -38,7 +38,10 @@ pub use types::FileId;
 /// Reads the file `@embedFile(path)` names in a file, for a path that only
 /// comptime evaluation gives.
 #[derive(Clone)]
-pub struct EmbedLoader(pub Rc<dyn Fn(FileId, &str) -> Option<Vec<u8>>>);
+pub struct EmbedLoader(pub Rc<EmbedFn>);
+
+/// The bytes of the file a path names, read relative to the file with the id.
+pub type EmbedFn = dyn Fn(FileId, &str) -> Option<Vec<u8>>;
 
 impl core::fmt::Debug for EmbedLoader {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {

@@ -1483,10 +1483,11 @@ impl Sema {
         let pty = self.peer_type(a.ty, b.ty);
         if let TypeKind::Vector(vt) = self.types.get(pty).clone() {
             let lanes = |s: &Self, v: &TypedComptime| match (&v.val, s.types.get(v.ty)) {
-                (ComptimeVal::Vector(es), TypeKind::Vector(t)) => {
-                    Some(es.iter().map(|e| TypedComptime::new(t.child, e.clone())))
-                        .map(Iterator::collect::<Vec<_>>)
-                }
+                (ComptimeVal::Vector(es), TypeKind::Vector(t)) => Some(
+                    es.iter()
+                        .map(|e| TypedComptime::new(t.child, e.clone()))
+                        .collect(),
+                ),
                 (_, TypeKind::Vector(_)) => None,
                 _ => Some(vec![v.clone(); vt.len as usize]),
             };

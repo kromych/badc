@@ -305,6 +305,13 @@ fn compile_zig_sources(cli: &Cli, zig_sources: &[String], stdin: &StdinSource) -
         .with_output_mode(output_mode(cli));
     let mut opts = opts;
     opts.embedded_files = embedded_files;
+    let dirs = file_dirs.clone();
+    opts.embed_loader = Some(badc::zig::EmbedLoader(std::rc::Rc::new(
+        move |fid, path| {
+            let dir = dirs.get(fid.0 as usize)?.as_ref()?;
+            std::fs::read(dir.join(path)).ok()
+        },
+    )));
 
     let mut file_meta: Vec<(String, String, LineMap)> = files
         .iter()

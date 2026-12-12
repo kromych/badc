@@ -79,6 +79,8 @@ pub struct SemaConfig {
     /// The contents `@embedFile` names, by the embedding file and the path
     /// as written there.
     pub embedded_files: BTreeMap<(FileId, String), Vec<u8>>,
+    /// Reads an embedded file `embedded_files` does not hold.
+    pub embed_loader: Option<super::EmbedLoader>,
     /// The root file of the module whose tests a test runner `root` runs.
     pub main_module: Option<FileId>,
 }

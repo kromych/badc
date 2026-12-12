@@ -19,6 +19,7 @@ pub mod types;
 
 use alloc::borrow::Cow;
 use alloc::collections::BTreeMap;
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -34,6 +35,17 @@ pub use sema::{BuildMode, SemaConfig, SourceFile, analyze};
 pub use span::{LineCol, LineMap, Span};
 pub use types::FileId;
 
+/// Reads the file `@embedFile(path)` names in a file, for a path that only
+/// comptime evaluation gives.
+#[derive(Clone)]
+pub struct EmbedLoader(pub Rc<dyn Fn(FileId, &str) -> Option<Vec<u8>>>);
+
+impl core::fmt::Debug for EmbedLoader {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("EmbedLoader")
+    }
+}
+
 /// Options for analyzing and compiling Zig sources.
 #[derive(Debug, Clone)]
 pub struct CompileOptions {
@@ -47,6 +59,7 @@ pub struct CompileOptions {
     pub build_mode: BuildMode,
     pub output_mode: OutputMode,
     pub embedded_files: BTreeMap<(FileId, String), Vec<u8>>,
+    pub embed_loader: Option<EmbedLoader>,
 }
 
 /// What a build makes, as `builtin.output_mode` and `builtin.link_mode`
@@ -83,6 +96,7 @@ impl Default for CompileOptions {
             build_mode: BuildMode::Debug,
             output_mode: OutputMode::Exe,
             embedded_files: BTreeMap::new(),
+            embed_loader: None,
         }
     }
 }
@@ -186,6 +200,7 @@ pub fn analyze_graph(
         named_modules: graph.named_modules,
         relative_imports: graph.relative_imports,
         embedded_files: opts.embedded_files.clone(),
+        embed_loader: opts.embed_loader.clone(),
         main_module: graph.main_module,
     };
     analyze(graph.files, config)

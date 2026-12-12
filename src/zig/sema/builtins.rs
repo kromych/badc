@@ -316,6 +316,12 @@ impl Sema {
                 let p = self.arg_val(file, cid, frame, *args.first()?, None)?;
                 let bytes = p.val.as_bytes(&self.heap, &self.types)?;
                 let key = (file, String::from_utf8(bytes).ok()?);
+                if !self.config.embedded_files.contains_key(&key)
+                    && let Some(data) =
+                        (self.config.embed_loader.clone()).and_then(|load| (load.0)(file, &key.1))
+                {
+                    self.config.embedded_files.insert(key.clone(), data);
+                }
                 let Some(data) = self.config.embedded_files.get(&key).cloned() else {
                     self.err(
                         file,

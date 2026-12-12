@@ -701,8 +701,8 @@ export fn zig_dot(a: Point, b: Point) i64 {
 }
 
 /// A build has one root source; `-c -o` does not merge C and Zig inputs;
-/// `@embedFile` reads the file beside the module that embeds it, and a
-/// missing one is an error; a diagnostic in the bundled `std` shows its
+/// `@embedFile` reads the file beside the module that embeds it, named by a
+/// literal or by a comptime-known value, and a missing one is an error; a diagnostic in the bundled `std` shows its
 /// line there.
 #[test]
 fn zig_driver_rules() {
@@ -714,19 +714,20 @@ fn zig_driver_rules() {
     std::fs::write(sub.join("data.txt"), "XYZ").unwrap();
     std::fs::write(
         sub.join("mod.zig"),
-        "pub const data = @embedFile(\"data.txt\");\n",
+        "pub const data = @embedFile(\"data.txt\");\nconst name = \"./da\" ++ \"ta.txt\";\n\
+         pub const named = @embedFile(name);\n",
     )
     .unwrap();
     std::fs::write(
         &root,
         "const sub = @import(\"sub/mod.zig\");\nconst data = @embedFile(\"data.txt\");\n\
-         pub fn main() u8 { return @intCast(data.len * 10 + sub.data.len); }\n",
+         pub fn main() u8 { return @intCast(data.len * 10 + sub.data.len + sub.named.len); }\n",
     )
     .unwrap();
     let run = badc().arg("--interp").arg(&root).output().unwrap();
     assert_eq!(
         run.status.code(),
-        Some(23),
+        Some(26),
         "{}",
         String::from_utf8_lossy(&run.stderr)
     );

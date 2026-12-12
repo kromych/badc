@@ -7743,6 +7743,25 @@ impl<'a> FnAnalyzer<'a> {
         self.sema.err(self.file, at, msg);
     }
 
+    /// Whether the operand `e` of type `ty` suits its capture: Zig's
+    /// `elemPtr` of a by-reference capture takes a pointer operand.
+    fn capture_operand_ok(&mut self, e: ExprId, ty: TypeId, cap: Option<&Capture>) -> bool {
+        let t = &self.sema.types;
+        let Some(cap) = cap.filter(|c| c.is_ptr && !matches!(t.get(ty), TypeKind::Pointer(_)))
+        else {
+            return true;
+        };
+        let indexable = matches!(t.get(ty), TypeKind::Array(_) | TypeKind::Vector(_))
+            || matches!(t.get(ty), TypeKind::Struct(st) if st.is_tuple);
+        let name = t.type_name(ty);
+        let msg = format!("pointer capture of non pointer type `{name}`");
+        let notes = (indexable.then(|| (self.expr_span(e), "consider using `&` here".into())))
+            .into_iter()
+            .collect();
+        self.sema.err_with_notes(self.file, cap.span, &msg, notes);
+        false
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn check_for(
         &mut self,
@@ -7822,6 +7841,9 @@ impl<'a> FnAnalyzer<'a> {
                 ForInput::Expr(e) => {
                     let v = self.check_expr(*e, None);
                     let vty = v.ty;
+                    if !self.capture_operand_ok(*e, vty, captures.get(i)) {
+                        return self.void_expr(span);
+                    }
                     if let Some(n) = self.for_operand_len(*e, vty) {
                         known.push((self.expr_span(*e), n));
                     }
@@ -8300,6 +8322,9 @@ impl<'a> FnAnalyzer<'a> {
                         && !matches!(cv.val, ComptimeVal::RuntimeValue)
                         && let Some(list) = self.sema.seq_elems(&cv)
                     {
+                        if !self.capture_operand_ok(*e, cv.ty, captures.get(idx)) {
+                            return self.void_expr(span);
+                        }
                         if let Some(tcid) = self.sema.types.container_id_of(cv.ty) {
                             self.sema.ensure_container_fields(tcid);
                         }
@@ -8364,6 +8389,9 @@ impl<'a> FnAnalyzer<'a> {
                     // unroll using its comptime-known length and bind runtime elements.
                     let hir = self.check_expr(*e, None);
                     let hty = hir.ty;
+                    if !self.capture_operand_ok(*e, hty, captures.get(idx)) {
+                        return self.void_expr(span);
+                    }
                     if let Some(tcid) = self.sema.types.container_id_of(hty) {
                         self.sema.ensure_container_fields(tcid);
                     }

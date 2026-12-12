@@ -5965,6 +5965,41 @@ pub fn main() u8 {
     );
 }
 
+/// A by-reference capture takes a pointer operand, in a run-time and in an
+/// inline loop.
+#[test]
+fn a_pointer_capture_of_a_value_operand_is_an_error() {
+    let errs = compile_errors(
+        r#"
+fn tuple() void {
+    const t = .{ 1, 2 };
+    inline for (t) |*y| {
+        _ = y;
+    }
+}
+pub fn main() u8 {
+    var a = [3]u8{ 1, 2, 3 };
+    for (&a) |*x| {
+        x.* += 1;
+    }
+    tuple();
+    for (a) |*x| {
+        x.* += 1;
+    }
+    return a[0];
+}
+"#,
+    );
+    let msgs: Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+    assert_eq!(
+        msgs,
+        [
+            "pointer capture of non pointer type `[3]u8`",
+            "pointer capture of non pointer type `struct { comptime comptime_int, comptime comptime_int }`",
+        ]
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);
@@ -10915,7 +10950,7 @@ pub fn main() u8 {
     const pb = &c.b;
     if (pb != &c.b or pb.* != 4) return 7;
     if (hits(&params, &params[i]) != 1) return 8;
-    inline for (params, 0..) |*q, j| {
+    inline for (&params, 0..) |*q, j| {
         if (q != &params[j]) return 9;
     }
     return 0;

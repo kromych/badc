@@ -292,7 +292,7 @@ function handleDebugStart(msg) {
   }
 }
 
-const REPLY_OPS = new Set(["set_breakpoints", "frame_vars", "expand"]);
+const REPLY_OPS = new Set(["set_breakpoints", "frame_vars", "expand", "breakable_lines"]);
 
 function handleDebugCmd(msg) {
   const isReplyOp = REPLY_OPS.has(msg.op);

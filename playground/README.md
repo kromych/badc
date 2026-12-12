@@ -179,6 +179,9 @@ itself, and uses what the page does and also:
   `-fsyntax-only` does: nothing is emitted or run, no entry point is needed,
   and the reply carries every unit's diagnostics. `-fsyntax-only` in the
   flags of a run or view request makes it a check; `-E` takes precedence.
+* The debug command `breakable_lines` answers the lines of each file a
+  breakpoint verifies on (`{ ok, lines: { file: [line, ...] } }`), from the
+  session's start; a host offers them as breakpoint locations.
 
 ## Limits
 

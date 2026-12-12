@@ -540,7 +540,19 @@ int main(void) {
   assert.match(html, /main\.c:3<\/span><span class="dbg-bp-note"> &rarr; line 5</);
   assert.match(html, /class="dbg-bp-dot unverified"[^]*main\.c:40<\/span><span class="dbg-bp-note"> \(unverified\)/);
   assert.equal(debugCmd("continue").exit_code, 2);
-  console.log("10. breakpoint resolved to a later line, unverified breakpoints: ok");
+
+  // The lines a breakpoint can verify on, per file, before the session begins.
+  const ready = callJson(wasm.wasm_debug_start, encodeDebugStart({ target: "linux-x64", flags: "", files: [
+    { name: "main.c", content: src },
+    { name: "two.c", content: "int two(void) {\n    return 2;\n}\n" },
+  ] }));
+  assert.equal(ready.status, "ready");
+  const { ok, lines } = debugCmd("breakable_lines");
+  assert.equal(ok, true);
+  assert.deepEqual(lines["main.c"], [2, 5, 6]);
+  assert.deepEqual(lines["two.c"], [2]);
+  debugCmd("stop");
+  console.log("10. breakpoint resolved to a later line, unverified breakpoints, breakable lines: ok");
 }
 
 // 11. Step Over a line that calls a function stays in the caller
@@ -778,6 +790,8 @@ async function checkWorker() {
 
   // A pause with no slice scheduled is dropped; the session stays paused.
   host.post({ type: "debug_cmd", sessionId: 1, op: "pause" });
+  host.post({ type: "debug_cmd", sessionId: 1, op: "breakable_lines", meta: { seq: 2 } });
+  assert.ok((await host.reply(1, "breakable_lines")).data.lines["main.c"].includes(5));
   host.post({ type: "debug_cmd", sessionId: 1, op: "frame_vars", frameIndex: 0, meta: { seq: 3 } });
   const vars = await host.reply(1, "frame_vars");
   assert.deepEqual(vars.meta, { seq: 3 });
@@ -838,7 +852,7 @@ async function checkWorker() {
   host.assertNone(4, "a failed session takes no commands");
 
   await host.close();
-  console.log("17. worker: run streams, slice loop, set_breakpoints and pause while yielding, session filtering: ok");
+  console.log("17. worker: run streams, slice loop, set_breakpoints, breakable_lines and pause while yielding, session filtering: ok");
 }
 
 await checkWorker();

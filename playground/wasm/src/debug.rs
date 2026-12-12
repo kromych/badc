@@ -470,6 +470,17 @@ pub fn handle_debug_cmd(req: &[u8]) -> u64 {
                 obj.raw("children", &render_vars_array_json(&children));
                 pack_json(obj.finish())
             }
+            "breakable_lines" => {
+                let mut lines = JsonObj::new();
+                for (file, ls) in dbg.breakable_lines() {
+                    let list: Vec<String> = ls.iter().map(u32::to_string).collect();
+                    lines.raw(&file, &format!("[{}]", list.join(",")));
+                }
+                let mut obj = JsonObj::new();
+                obj.bool("ok", true);
+                obj.raw("lines", &lines.finish());
+                pack_json(obj.finish())
+            }
             _ => debug_error_json(&format!("unknown debug command `{op}`"), None),
         }
     })

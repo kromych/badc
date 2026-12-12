@@ -247,7 +247,50 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 self.emit_write_stderr_bytes(c_fmt.as_bytes());
                 return;
             }
-            // Format via `snprintf` into a 512-byte stack buffer, then write to fd 2.
+            // Write single `&str` / `String` / `&String` directly to fd 2 without a stack buffer cap.
+            if eval_args.len() == 1 && fmt == "{}" {
+                let (val, aty) = eval_args[0];
+                let direct_str_addr = match self.types().get(aty) {
+                    TypeKind::Ref { inner: TY_STR, .. } => Some(self.materialize_addr(val, aty)),
+                    TypeKind::Struct(st) if st.name == "String" && st.size == 24 => {
+                        Some(self.materialize_addr(val, aty))
+                    }
+                    TypeKind::Ref { inner, .. }
+                        if matches!(
+                            self.types().get(*inner),
+                            TypeKind::Struct(st) if st.name == "String" && st.size == 24
+                        ) =>
+                    {
+                        Some(self.as_scalar(val, aty))
+                    }
+                    _ => None,
+                };
+                if let Some(a) = direct_str_addr {
+                    let ptr = self.b.load(a, LoadKind::I64);
+                    let la = self.b.binop_imm(BinOp::Add, a, 8);
+                    let len = self.b.load(la, LoadKind::I64);
+                    let write_name = if self.m.target.is_windows() {
+                        "_write"
+                    } else {
+                        "write"
+                    };
+                    let wb = self.m.ensure_c_binding(write_name);
+                    let fd = self.b.imm(2);
+                    let mut ww = ArgWidths::default();
+                    ww.set(0, 4);
+                    ww.set(1, 8);
+                    ww.set(2, if self.m.target.is_windows() { 4 } else { 8 });
+                    let wc = self
+                        .b
+                        .call_ext(wb, vec![fd, ptr, len], FpMask::EMPTY, false);
+                    self.b.set_call_arg_widths(wc, ww);
+                    if newline {
+                        self.emit_write_stderr_bytes(b"\n");
+                    }
+                    return;
+                }
+            }
+            // Format via `snprintf` into a 512-byte stack buffer, spilling to heap when needed.
             let buf_slot = self.b.alloc_synthetic_struct(512, 8);
             let buf_ptr = self.b.local_addr(buf_slot);
             let cap = self.b.imm(512);
@@ -269,7 +312,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 all_args.push(v);
             }
             let snp = self.m.ensure_c_binding("snprintf");
-            let n = self.b.call_ext(snp, all_args, fp_mask, false);
+            let n = self
+                .b
+                .call_ext(snp, all_args.clone(), fp_mask.clone(), false);
             self.b.set_call_arg_widths(n, w);
             self.b.set_call_variadic(n, 3);
             let n32 = self.b.extend(n, LoadKind::I32);
@@ -279,15 +324,63 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 "write"
             };
             let wb = self.m.ensure_c_binding(write_name);
-            let fd = self.b.imm(2);
             let mut ww = ArgWidths::default();
             ww.set(0, 4);
             ww.set(1, 8);
             ww.set(2, if self.m.target.is_windows() { 4 } else { 8 });
-            let wc = self
+            let zero = self.b.imm(0);
+            let is_pos = self.b.binop(BinOp::Gt, n32, zero);
+            let bb_pos = self.b.new_block();
+            let bb_done = self.b.new_block();
+            self.b.branch_nonzero(is_pos, bb_pos, bb_done);
+            self.b.switch_to(bb_pos);
+            let max_len = self.b.imm(511);
+            let too_big = self.b.binop(BinOp::Gt, n32, max_len);
+            let bb_heap = self.b.new_block();
+            let bb_small = self.b.new_block();
+            self.b.branch_nonzero(too_big, bb_heap, bb_small);
+            self.b.switch_to(bb_small);
+            let fd_s = self.b.imm(2);
+            let wc_s = self
                 .b
-                .call_ext(wb, vec![fd, buf_ptr, n32], FpMask::EMPTY, false);
-            self.b.set_call_arg_widths(wc, ww);
+                .call_ext(wb, vec![fd_s, buf_ptr, n32], FpMask::EMPTY, false);
+            self.b.set_call_arg_widths(wc_s, ww);
+            self.b.jmp(bb_done);
+            self.b.switch_to(bb_heap);
+            let need = self.b.binop_imm(BinOp::Add, n32, 1);
+            let mb = self.m.ensure_c_binding("malloc");
+            let mut mw = ArgWidths::default();
+            mw.set(0, 8);
+            let heap_ptr = self.b.call_ext(mb, vec![need], FpMask::EMPTY, false);
+            self.b.set_call_arg_widths(heap_ptr, mw);
+            let bb_heap_ok = self.b.new_block();
+            let bb_heap_oom = self.b.new_block();
+            self.b.branch_nonzero(heap_ptr, bb_heap_ok, bb_heap_oom);
+            self.b.switch_to(bb_heap_ok);
+            all_args[0] = heap_ptr;
+            all_args[1] = need;
+            let n2 = self.b.call_ext(snp, all_args, fp_mask, false);
+            self.b.set_call_arg_widths(n2, w);
+            self.b.set_call_variadic(n2, 3);
+            let fd_h = self.b.imm(2);
+            let wc_h = self
+                .b
+                .call_ext(wb, vec![fd_h, heap_ptr, n32], FpMask::EMPTY, false);
+            self.b.set_call_arg_widths(wc_h, ww);
+            let fb = self.m.ensure_c_binding("free");
+            let mut fw = ArgWidths::default();
+            fw.set(0, 8);
+            let fc = self.b.call_ext(fb, vec![heap_ptr], FpMask::EMPTY, false);
+            self.b.set_call_arg_widths(fc, fw);
+            self.b.jmp(bb_done);
+            self.b.switch_to(bb_heap_oom);
+            let fd_o = self.b.imm(2);
+            let wc_o = self
+                .b
+                .call_ext(wb, vec![fd_o, buf_ptr, max_len], FpMask::EMPTY, false);
+            self.b.set_call_arg_widths(wc_o, ww);
+            self.b.jmp(bb_done);
+            self.b.switch_to(bb_done);
         } else {
             let fmt_off = self.m.intern_bytes(c_fmt.as_bytes(), true);
             let fmt_ptr = self.b.imm_data(fmt_off);

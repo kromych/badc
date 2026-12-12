@@ -2538,23 +2538,31 @@ pub(crate) fn assign_operand_regs(
             assigned[i] = Some(r);
         }
     }
-    // SIMD/FP register pool for `w` operands (d0..d7). The GP and FP files are
-    // independent, so a number here does not clash with a GP assignment; the
-    // emitter tells them apart by the operand's constraint.
+    // SIMD/FP pool: v0..v7, then the callee-saved v8..v15, which the prologue
+    // saves once a statement writes one; v16 up hold the emitter's scratch.
+    // `y` takes v0..v7 and `x` v0..v15, so the narrower classes choose first.
+    // The GP and FP files are independent; the emitter tells them apart by
+    // the operand's constraint.
     let mut fp_used = [false; 32];
     for r in 0..32u8 {
         if clobber_fp_regs & (1 << r) != 0 {
             fp_used[r as usize] = true;
         }
     }
-    for (i, op) in operands.iter().enumerate() {
-        if matches!(op.constraint, C::Fp) {
-            let r = (0u8..8)
-                .find(|&r| !fp_used[r as usize])
-                .ok_or_else(|| String::from("inline asm: out of FP registers for operands"))?;
-            fp_used[r as usize] = true;
-            assigned[i] = Some(r);
-        }
+    let limit = |i: usize| match operands[i].fp_limit {
+        0 => 16,
+        n => n,
+    };
+    let mut fp_ops: Vec<usize> = (0..operands.len())
+        .filter(|&i| matches!(operands[i].constraint, C::Fp))
+        .collect();
+    fp_ops.sort_by_key(|&i| limit(i));
+    for i in fp_ops {
+        let r = (0..limit(i))
+            .find(|&r| !fp_used[r as usize])
+            .ok_or_else(|| String::from("inline asm: out of FP registers for operands"))?;
+        fp_used[r as usize] = true;
+        assigned[i] = Some(r);
     }
     for i in 0..operands.len() {
         if let C::Match(n) = operands[i].constraint {
@@ -4145,5 +4153,34 @@ mod tests {
         // x16/x17 (emit scratch) and beyond are rejected.
         let hi = [op(AsmConstraint::Fixed(16), false)];
         assert!(assign_operand_regs(&hi, 0, 0, &|_| None).is_err());
+    }
+
+    /// SIMD operands take v0..v15, `y` within v0..v7 and `x` within v0..v15,
+    /// the narrower classes first; a clobbered register is skipped.
+    #[test]
+    fn assign_simd_operands_honor_their_class() {
+        use crate::c5::ir::{AsmConstraint, AsmOperand};
+        let op = |fp_limit| AsmOperand {
+            constraint: AsmConstraint::Fp,
+            is_output: false,
+            is_rw: false,
+            width: 16,
+            seg: crate::c5::ir::AsmSeg::None,
+            static_arg: false,
+            value: false,
+            volatile_object: false,
+            early_clobber: false,
+            fp_limit,
+        };
+        let nine = [op(16); 9];
+        let got = assign_operand_regs(&nine, 0, 0, &|_| None).unwrap();
+        assert_eq!(got, (0..9).map(Some).collect::<Vec<_>>());
+        let mut mixed = [op(0); 9];
+        mixed[8] = op(8);
+        let got = assign_operand_regs(&mixed, 0, 0xfe, &|_| None).unwrap();
+        assert_eq!(got[8], Some(0));
+        assert_eq!(got[0], Some(8));
+        assert!(assign_operand_regs(&[op(0); 17], 0, 0, &|_| None).is_err());
+        assert!(assign_operand_regs(&[op(8); 9], 0, 0, &|_| None).is_err());
     }
 }

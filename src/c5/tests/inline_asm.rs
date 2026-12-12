@@ -4752,3 +4752,33 @@ fn a64_asm_takes_the_arrangement_on_the_mnemonic() {
     let err = asm_emit(src, crate::Target::LinuxAarch64, false).expect_err("a bare vN");
     assert!(err.contains("takes an arrangement"), "{err}");
 }
+
+/// Nine `x` operands take v0..v8; v8 is callee-saved (AAPCS64), so the
+/// prologue saves d8 once an operand takes it.
+#[cfg(feature = "native-emit")]
+#[test]
+fn a64_asm_simd_operands_past_v7_save_the_callee_saved_half() {
+    let src = "typedef unsigned v4 __attribute__((vector_size(16)));\n\
+               v4 f(v4 t, v4 tx, v4 z, v4 m) {\n\
+                   v4 r, a, b, c, d;\n\
+                   __asm__(\"add %0.4s, %6.4s, %7.4s\" : \"=&x\"(r), \"=&x\"(a), \"=&x\"(b),\n\
+                           \"=&x\"(c), \"=&x\"(d) : \"N\"(3), \"x\"(t), \"x\"(tx), \"x\"(z), \"x\"(m));\n\
+                   return r + a + b + c + d;\n\
+               }\n";
+    // `str d8` (any index form), `str d8, [Xn, #imm]`, or `stp` naming d8.
+    let saves_d8 = |w: u32| {
+        (w & 0xFFE0_001F) == 0xFC00_0008
+            || (w & 0xFFC0_001F) == 0xFD00_0008
+            || ((w & 0xFE40_0000) == 0x6C00_0000 && (w & 0x1F == 8 || (w >> 10) & 0x1F == 8))
+    };
+    for optimize in [false, true] {
+        let text = asm_text(src, crate::Target::LinuxAarch64, optimize);
+        let words = text
+            .chunks(4)
+            .map(|c| u32::from_le_bytes(c.try_into().unwrap()));
+        assert!(
+            words.clone().any(saves_d8),
+            "optimize={optimize}: d8 is not saved"
+        );
+    }
+}

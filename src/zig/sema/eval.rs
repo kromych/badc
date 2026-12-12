@@ -2860,6 +2860,89 @@ impl Sema {
         Some(EvalFlow::Value(TypedComptime::new(out_ty, v)))
     }
 
+    /// `@abs(v)`: the magnitude of an integer, of the unsigned type of its
+    /// width, or of a float; element by element for a vector.
+    pub(crate) fn comptime_abs(&mut self, v: TypedComptime) -> Option<TypedComptime> {
+        let ty = self.abs_type(v.ty);
+        let val = match (self.types.get(v.ty).clone(), v.val) {
+            (_, ComptimeVal::RuntimeValue) => ComptimeVal::RuntimeValue,
+            (TypeKind::Vector(vt), ComptimeVal::Vector(elems)) => {
+                let lane =
+                    |s: &mut Self, e| Some(s.comptime_abs(TypedComptime::new(vt.child, e))?.val);
+                let lanes = elems.into_iter().map(|e| lane(self, e));
+                ComptimeVal::Vector(lanes.collect::<Option<_>>()?)
+            }
+            (_, ComptimeVal::Float(f)) => ComptimeVal::Float(libm::fabs(f)),
+            (_, val) => {
+                let n = int_value(&self.types, &val, v.ty)?.abs();
+                int_of_type(&self.types, &n, ty, false)?
+            }
+        };
+        Some(TypedComptime::new(ty, val))
+    }
+
+    /// The type of `@abs` of an operand of type `ty`: the unsigned integer of
+    /// a signed one's width, element by element for a vector.
+    pub(crate) fn abs_type(&mut self, ty: TypeId) -> TypeId {
+        match self.types.get(ty) {
+            TypeKind::Vector(vt) => {
+                let (len, child) = (vt.len, vt.child);
+                let child = self.abs_type(child);
+                self.types.intern_vector(len, child)
+            }
+            _ => match self.types.int_info(ty) {
+                Some((true, bits)) => self.types.intern_int(false, bits),
+                _ => ty,
+            },
+        }
+    }
+
+    /// `@name(v)` of a float math builtin, converted to the integer type
+    /// `int_dst` for a rounding builtin with an integer result type.
+    pub(crate) fn unary_math_value(
+        &mut self,
+        file: FileId,
+        span: Span,
+        name: &str,
+        v: TypedComptime,
+        int_dst: Option<TypeId>,
+    ) -> Option<TypedComptime> {
+        if matches!(v.val, ComptimeVal::RuntimeValue) {
+            let float =
+                self.types.is_float(v.ty) || matches!(self.types.get(v.ty), TypeKind::Vector(_));
+            let ty = int_dst.unwrap_or(if float { v.ty } else { TypeId::COMPTIME_FLOAT });
+            return Some(TypedComptime::new(ty, ComptimeVal::RuntimeValue));
+        }
+        let f = v.val.as_float()?;
+        let r = match name {
+            "sqrt" => libm::sqrt(f),
+            "sin" => libm::sin(f),
+            "cos" => libm::cos(f),
+            "tan" => libm::tan(f),
+            "exp" => libm::exp(f),
+            "exp2" => libm::exp2(f),
+            "log" => libm::log(f),
+            "log2" => libm::log2(f),
+            "log10" => libm::log10(f),
+            "floor" => libm::floor(f),
+            "ceil" => libm::ceil(f),
+            "trunc" => libm::trunc(f),
+            "round" => libm::round(f),
+            _ => f,
+        };
+        let rty = if self.types.is_float(v.ty) {
+            v.ty
+        } else {
+            TypeId::COMPTIME_FLOAT
+        };
+        if let Some(dst) = int_dst {
+            let v = self.int_from_float(file, span, r, dst, false)?;
+            return Some(TypedComptime::new(dst, v));
+        }
+        let r = self.round_float(rty, r);
+        Some(TypedComptime::new(rty, ComptimeVal::Float(r)))
+    }
+
     /// `v` rounded to the float type `ty`, as each comptime float operation is.
     pub(crate) fn round_float(&self, ty: TypeId, v: f64) -> f64 {
         super::comptime_val::round_float(&self.types, ty, v)

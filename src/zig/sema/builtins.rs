@@ -646,16 +646,8 @@ impl Sema {
                 Some(TypedComptime::new(ty, best.val))
             }
             "abs" => {
-                let v = self.arg_val(file, cid, frame, *args.first()?, target_ty)?;
-                match v.val {
-                    ComptimeVal::Int(i) => {
-                        Some(TypedComptime::new(v.ty, ComptimeVal::Int(i.wrapping_abs())))
-                    }
-                    ComptimeVal::Float(f) => {
-                        Some(TypedComptime::new(v.ty, ComptimeVal::Float(libm::fabs(f))))
-                    }
-                    _ => None,
-                }
+                let v = self.arg_val(file, cid, frame, *args.first()?, None)?;
+                self.comptime_abs(v)
             }
             "sqrt" | "sin" | "cos" | "tan" | "exp" | "exp2" | "log" | "log2" | "log10"
             | "floor" | "ceil" | "trunc" | "round" => {
@@ -664,34 +656,7 @@ impl Sema {
                     .filter(|_| matches!(name, "floor" | "ceil" | "trunc" | "round"));
                 let operand_ty = target_ty.filter(|_| int_dst.is_none());
                 let v = self.arg_val(file, cid, frame, *args.first()?, operand_ty)?;
-                let f = v.val.as_float()?;
-                let r = match name {
-                    "sqrt" => libm::sqrt(f),
-                    "sin" => libm::sin(f),
-                    "cos" => libm::cos(f),
-                    "tan" => libm::tan(f),
-                    "exp" => libm::exp(f),
-                    "exp2" => libm::exp2(f),
-                    "log" => libm::log(f),
-                    "log2" => libm::log2(f),
-                    "log10" => libm::log10(f),
-                    "floor" => libm::floor(f),
-                    "ceil" => libm::ceil(f),
-                    "trunc" => libm::trunc(f),
-                    "round" => libm::round(f),
-                    _ => f,
-                };
-                let rty = if self.types.is_float(v.ty) {
-                    v.ty
-                } else {
-                    TypeId::COMPTIME_FLOAT
-                };
-                if let Some(dst) = int_dst {
-                    let v = self.int_from_float(file, span, r, dst, false)?;
-                    return Some(TypedComptime::new(dst, v));
-                }
-                let r = self.round_float(rty, r);
-                Some(TypedComptime::new(rty, ComptimeVal::Float(r)))
+                self.unary_math_value(file, span, name, v, int_dst)
             }
             "mulAdd" => {
                 let ty = self.arg_type(file, cid, frame, *args.first()?)?;

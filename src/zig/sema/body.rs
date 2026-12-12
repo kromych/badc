@@ -9927,26 +9927,28 @@ impl<'a> FnAnalyzer<'a> {
             .cast_dest(target_ty, true, true)
             .filter(|&t| self.sema.types.is_int(t))
             .filter(|_| matches!(name, "floor" | "ceil" | "trunc" | "round"));
-        let a = self.check_expr(arg, target_ty.filter(|_| int_dst.is_none()));
-        if let (Some(dst), HirExprKind::Float(f)) = (int_dst, &a.kind) {
-            let r = match name {
-                "floor" => libm::floor(*f),
-                "ceil" => libm::ceil(*f),
-                "trunc" => libm::trunc(*f),
-                _ => libm::round(*f),
+        // Zig gives the operand of `@abs` no result type.
+        let operand_ty = target_ty.filter(|_| int_dst.is_none() && name != "abs");
+        let a = self.check_expr(arg, operand_ty);
+        // A comptime-known operand gives a comptime-known result.
+        if let Some(val) = literal_val(&a.kind) {
+            let (v, reports) = (TypedComptime::new(a.ty, val), self.sema.reports);
+            let folded = if name == "abs" {
+                self.sema.comptime_abs(v)
+            } else {
+                self.sema
+                    .unary_math_value(self.file, span, name, v, int_dst)
             };
-            return match self.sema.int_from_float(self.file, span, r, dst, false) {
-                Some(v) => self.comptime_to_hir(TypedComptime::new(dst, v), None, span),
-                None => self.void_expr(span),
-            };
+            match folded {
+                Some(cv) => return self.comptime_to_hir(cv, None, span),
+                None if self.sema.reports != reports => return self.void_expr(span),
+                None => {}
+            }
         }
         let rty = self.sema.default_runtime_type(a.ty);
         let a = self.coerce_hir(a, rty);
         let out_ty = if name == "abs" {
-            match self.sema.types.int_info(rty) {
-                Some((true, bits)) => self.sema.types.intern_int(false, bits),
-                _ => rty,
-            }
+            self.sema.abs_type(rty)
         } else {
             rty
         };

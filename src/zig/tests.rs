@@ -5260,6 +5260,46 @@ pub fn main() u8 {
     );
 }
 
+/// `@abs`, and a float math builtin, of a comptime-known operand is
+/// comptime-known at any width; `@abs` gives its operand no result type.
+#[test]
+fn abs_of_a_comptime_known_operand_is_comptime_known() {
+    run_zig_both(
+        r#"
+fn limbs(comptime scalar: comptime_int) usize {
+    const w_value = @abs(scalar);
+    var n: usize = 0;
+    comptime var v = w_value;
+    inline while (v != 0) : (v >>= 64) n += 1;
+    return n;
+}
+fn same(comptime A: type, comptime B: type) bool {
+    return A == B;
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    if (limbs(-(1 << 200)) != 4 or limbs(1 << 64) != 2 or limbs(-5) != 1) r |= 1;
+    const m = @abs(@as(i8, -128));
+    if (!same(@TypeOf(m), u8) or m != 128) r |= 2;
+    const x: u8 = @abs(-5);
+    var y: i16 = -300;
+    _ = &y;
+    if (x != 5 or @abs(y) != 300 or !same(@TypeOf(@abs(y)), u16)) r |= 4;
+    const v = @abs(@Vector(2, i8){ -3, 4 });
+    if (!same(@TypeOf(v), @Vector(2, u8)) or v[0] != 3 or v[1] != 4) r |= 8;
+    if (!same(@TypeOf(@sqrt(4.0)), comptime_float) or @sqrt(4.0) != 2) r |= 16;
+    if (@abs(-(1 << 130)) != 1 << 130) r |= 32;
+    var vi: @Vector(2, i8) = .{ -128, 4 };
+    _ = &vi;
+    const va = @abs(vi);
+    if (!same(@TypeOf(va), @Vector(2, u8)) or va[0] != 128 or va[1] != 4) r |= 64;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

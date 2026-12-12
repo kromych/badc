@@ -49,39 +49,46 @@ pub mod cmp {
     }
 
     impl Ordering {
+        #[inline]
         pub const fn is_eq(self) -> bool {
             match self {
                 Ordering::Equal => true,
                 _ => false,
             }
         }
+        #[inline]
         pub const fn is_ne(self) -> bool {
             !self.is_eq()
         }
+        #[inline]
         pub const fn is_lt(self) -> bool {
             match self {
                 Ordering::Less => true,
                 _ => false,
             }
         }
+        #[inline]
         pub const fn is_le(self) -> bool {
             match self {
                 Ordering::Greater => false,
                 _ => true,
             }
         }
+        #[inline]
         pub const fn is_gt(self) -> bool {
             match self {
                 Ordering::Greater => true,
                 _ => false,
             }
         }
+        #[inline]
         pub const fn is_ge(self) -> bool {
             match self {
                 Ordering::Less => false,
                 _ => true,
             }
         }
+        #[inline]
         pub const fn reverse(self) -> Ordering {
             match self {
                 Ordering::Less => Ordering::Greater,
@@ -89,12 +96,14 @@ pub mod cmp {
                 Ordering::Greater => Ordering::Less,
             }
         }
+        #[inline]
         pub const fn then(self, other: Ordering) -> Ordering {
             match self {
                 Ordering::Equal => other,
                 _ => self,
             }
         }
+        #[inline]
         pub fn then_with<F: FnOnce() -> Ordering>(self, f: F) -> Ordering {
             match self {
                 Ordering::Equal => f(),
@@ -163,15 +172,18 @@ pub mod cmp {
         ($($t:ty),*) => {
             $(
                 impl PartialEq for $t {
+                    #[inline]
                     fn eq(&self, other: &$t) -> bool { *self == *other }
                 }
                 impl Eq for $t {}
                 impl PartialOrd for $t {
+                    #[inline]
                     fn partial_cmp(&self, other: &$t) -> Option<Ordering> {
                         Option::Some(Ord::cmp(self, other))
                     }
                 }
                 impl Ord for $t {
+                    #[inline]
                     fn cmp(&self, other: &$t) -> Ordering {
                         if *self < *other {
                             Ordering::Less
@@ -235,35 +247,44 @@ pub mod cmp {
         }
     }
     impl<T: PartialEq + ?Sized> PartialEq for &T {
+        #[inline]
         fn eq(&self, other: &&T) -> bool { <T as PartialEq>::eq(*self, *other) }
     }
     impl<A: PartialEq<B> + ?Sized, B: ?Sized> PartialEq<&B> for &A {
+        #[inline]
         fn eq(&self, other: &&B) -> bool { <A as PartialEq<B>>::eq(*self, *other) }
     }
     impl<T: Eq + ?Sized> Eq for &T {}
     impl<T: PartialOrd + ?Sized> PartialOrd for &T {
+        #[inline]
         fn partial_cmp(&self, other: &&T) -> Option<Ordering> { PartialOrd::partial_cmp(*self, *other) }
     }
     impl<T: Ord + ?Sized> Ord for &T {
+        #[inline]
         fn cmp(&self, other: &&T) -> Ordering { Ord::cmp(*self, *other) }
     }
     impl<T: PartialEq + ?Sized> PartialEq for &mut T {
+        #[inline]
         fn eq(&self, other: &&mut T) -> bool { <T as PartialEq>::eq(&**self, &**other) }
     }
     impl<T: Eq + ?Sized> Eq for &mut T {}
     impl<T: PartialOrd + ?Sized> PartialOrd for &mut T {
+        #[inline]
         fn partial_cmp(&self, other: &&mut T) -> Option<Ordering> { <T as PartialOrd>::partial_cmp(&**self, &**other) }
     }
     impl<T: Ord> Ord for &mut T {
+        #[inline]
         fn cmp(&self, other: &&mut T) -> Ordering { <T as Ord>::cmp(&**self, &**other) }
     }
     impl<A: PartialEq, B: PartialEq> PartialEq for (A, B) {
+        #[inline]
         fn eq(&self, other: &(A, B)) -> bool {
             PartialEq::eq(&self.0, &other.0) && PartialEq::eq(&self.1, &other.1)
         }
     }
     impl<A: Eq, B: Eq> Eq for (A, B) {}
     impl<A: PartialOrd, B: PartialOrd> PartialOrd for (A, B) {
+        #[inline]
         fn partial_cmp(&self, other: &(A, B)) -> Option<Ordering> {
             match PartialOrd::partial_cmp(&self.0, &other.0) {
                 Option::Some(Ordering::Equal) => PartialOrd::partial_cmp(&self.1, &other.1),
@@ -272,6 +293,7 @@ pub mod cmp {
         }
     }
     impl<A: Ord, B: Ord> Ord for (A, B) {
+        #[inline]
         fn cmp(&self, other: &(A, B)) -> Ordering {
             match Ord::cmp(&self.0, &other.0) {
                 Ordering::Equal => Ord::cmp(&self.1, &other.1),
@@ -705,10 +727,12 @@ pub mod cmp {
         }
     }
 
+    #[inline]
     pub fn min<T: Ord>(v1: T, v2: T) -> T {
         if Ord::cmp(&v1, &v2).is_le() { v1 } else { v2 }
     }
 
+    #[inline]
     pub fn max<T: Ord>(v1: T, v2: T) -> T {
         if Ord::cmp(&v1, &v2).is_ge() { v1 } else { v2 }
     }
@@ -730,21 +754,26 @@ pub mod cmp {
 }
 
 pub mod mem {
+    #[inline]
     pub fn drop<T>(_x: T) {}
+    #[inline]
     pub fn forget<T>(t: T) {
         let _ = crate::mem::ManuallyDrop::new(t);
     }
 
+    #[inline]
     pub fn swap<T>(x: &mut T, y: &mut T) {
         unsafe {
             crate::ptr::swap(x as *mut T, y as *mut T);
         }
     }
 
+    #[inline]
     pub fn replace<T>(dest: &mut T, src: T) -> T {
         unsafe { crate::ptr::replace(dest as *mut T, src) }
     }
 
+    #[inline]
     pub fn take<T: crate::default::Default>(dest: &mut T) -> T {
         replace(dest, <T as crate::default::Default>::default())
     }
@@ -768,6 +797,9 @@ pub mod mem {
         1
     }
     pub const fn needs_drop<T>() -> bool {
+        false
+    }
+    pub const fn __is_bitwise_clone<T>() -> bool {
         false
     }
     pub unsafe fn zeroed<T>() -> T {
@@ -927,12 +959,58 @@ pub mod ptr {
             unsafe {
                 *(dst as *mut u16) = *(sp as *const u16);
             }
+        } else if sz == 12 && al >= 4 {
+            unsafe {
+                let d = dst as *mut u32;
+                let s = sp as *const u32;
+                *d = *s;
+                *((d as usize + 4) as *mut u32) = *((s as usize + 4) as *const u32);
+                *((d as usize + 8) as *mut u32) = *((s as usize + 8) as *const u32);
+            }
         } else if sz == 16 && al >= 8 {
             unsafe {
                 let d = dst as *mut u64;
                 let s = sp as *const u64;
                 *d = *s;
                 *((d as usize + 8) as *mut u64) = *((s as usize + 8) as *const u64);
+            }
+        } else if sz == 24 && al >= 8 {
+            unsafe {
+                let d = dst as *mut u64;
+                let s = sp as *const u64;
+                *d = *s;
+                *((d as usize + 8) as *mut u64) = *((s as usize + 8) as *const u64);
+                *((d as usize + 16) as *mut u64) = *((s as usize + 16) as *const u64);
+            }
+        } else if sz == 32 && al >= 8 {
+            unsafe {
+                let d = dst as *mut u64;
+                let s = sp as *const u64;
+                *d = *s;
+                *((d as usize + 8) as *mut u64) = *((s as usize + 8) as *const u64);
+                *((d as usize + 16) as *mut u64) = *((s as usize + 16) as *const u64);
+                *((d as usize + 24) as *mut u64) = *((s as usize + 24) as *const u64);
+            }
+        } else if sz == 40 && al >= 8 {
+            unsafe {
+                let d = dst as *mut u64;
+                let s = sp as *const u64;
+                *d = *s;
+                *((d as usize + 8) as *mut u64) = *((s as usize + 8) as *const u64);
+                *((d as usize + 16) as *mut u64) = *((s as usize + 16) as *const u64);
+                *((d as usize + 24) as *mut u64) = *((s as usize + 24) as *const u64);
+                *((d as usize + 32) as *mut u64) = *((s as usize + 32) as *const u64);
+            }
+        } else if sz == 48 && al >= 8 {
+            unsafe {
+                let d = dst as *mut u64;
+                let s = sp as *const u64;
+                *d = *s;
+                *((d as usize + 8) as *mut u64) = *((s as usize + 8) as *const u64);
+                *((d as usize + 16) as *mut u64) = *((s as usize + 16) as *const u64);
+                *((d as usize + 24) as *mut u64) = *((s as usize + 24) as *const u64);
+                *((d as usize + 32) as *mut u64) = *((s as usize + 32) as *const u64);
+                *((d as usize + 40) as *mut u64) = *((s as usize + 40) as *const u64);
             }
         } else if sz > 0 {
             unsafe {
@@ -1007,69 +1085,13 @@ pub mod ptr {
     }
     #[inline]
     pub unsafe fn swap<T>(x: *mut T, y: *mut T) {
-        if x == y {
+        if x == y || crate::mem::size_of::<T>() == 0 {
             return;
         }
-        let sz = crate::mem::size_of::<T>();
-        if sz == 0 {
-            return;
-        }
-        let al = crate::mem::align_of::<T>();
-        if sz == 8 && al >= 8 {
-            unsafe {
-                let px = x as *mut u64;
-                let py = y as *mut u64;
-                let t = *px;
-                *px = *py;
-                *py = t;
-            }
-        } else if sz == 4 && al >= 4 {
-            unsafe {
-                let px = x as *mut u32;
-                let py = y as *mut u32;
-                let t = *px;
-                *px = *py;
-                *py = t;
-            }
-        } else if sz == 1 {
-            unsafe {
-                let px = x as *mut u8;
-                let py = y as *mut u8;
-                let t = *px;
-                *px = *py;
-                *py = t;
-            }
-        } else if sz == 2 && al >= 2 {
-            unsafe {
-                let px = x as *mut u16;
-                let py = y as *mut u16;
-                let t = *px;
-                *px = *py;
-                *py = t;
-            }
-        } else if sz == 16 && al >= 8 {
-            unsafe {
-                let px0 = x as *mut u64;
-                let py0 = y as *mut u64;
-                let px1 = (x as usize + 8) as *mut u64;
-                let py1 = (y as usize + 8) as *mut u64;
-                let t0 = *px0;
-                let t1 = *px1;
-                *px0 = *py0;
-                *px1 = *py1;
-                *py0 = t0;
-                *py1 = t1;
-            }
-        } else {
-            unsafe {
-                let tmp = crate::mem::ManuallyDrop::new(read(x));
-                crate::alloc::memcpy(x as *mut u8, y as *const u8, sz);
-                crate::alloc::memcpy(
-                    y as *mut u8,
-                    (&tmp as *const crate::mem::ManuallyDrop<T>) as *const u8,
-                    sz,
-                );
-            }
+        unsafe {
+            let tmp = crate::mem::ManuallyDrop::new(*x);
+            crate::ptr::write(x, *y);
+            crate::ptr::write(y, crate::mem::ManuallyDrop::into_inner(tmp));
         }
     }
     #[inline]
@@ -1162,6 +1184,7 @@ pub mod ptr {
     }
 
     impl<T> NonNull<T> {
+        #[inline]
         pub const fn dangling() -> NonNull<T> {
             NonNull {
                 pointer: crate::mem::align_of::<T>() as *const T,
@@ -1170,11 +1193,13 @@ pub mod ptr {
     }
 
     impl<T: ?Sized> NonNull<T> {
+        #[inline]
         pub const unsafe fn new_unchecked(ptr: *mut T) -> NonNull<T> {
             NonNull {
                 pointer: ptr as *const T,
             }
         }
+        #[inline]
         pub fn new(ptr: *mut T) -> Option<NonNull<T>> {
             if (ptr as *const u8 as usize) == 0 {
                 Option::None
@@ -1184,15 +1209,19 @@ pub mod ptr {
                 })
             }
         }
+        #[inline]
         pub const fn as_ptr(self) -> *mut T {
             self.pointer as *mut T
         }
+        #[inline]
         pub const unsafe fn as_ref(&self) -> &T {
             unsafe { &*self.pointer }
         }
+        #[inline]
         pub unsafe fn as_mut(&mut self) -> &mut T {
             unsafe { &mut *(self.pointer as *mut T) }
         }
+        #[inline]
         pub const fn cast<U>(self) -> NonNull<U> {
             NonNull {
                 pointer: self.pointer as *const U,
@@ -1230,15 +1259,19 @@ pub mod cell {
     }
 
     impl<T> UnsafeCell<T> {
+        #[inline]
         pub const fn new(value: T) -> UnsafeCell<T> {
             UnsafeCell { value }
         }
+        #[inline]
         pub const fn get(&self) -> *mut T {
             (&self.value as *const T) as *mut T
         }
+        #[inline]
         pub fn get_mut(&mut self) -> &mut T {
             &mut self.value
         }
+        #[inline]
         pub const fn into_inner(self) -> T {
             self.value
         }
@@ -1250,35 +1283,44 @@ pub mod cell {
     }
 
     impl<T> Cell<T> {
+        #[inline]
         pub const fn new(value: T) -> Cell<T> {
             Cell {
                 value: UnsafeCell::new(value),
             }
         }
+        #[inline]
         pub fn get(&self) -> T {
             unsafe { *self.value.get() }
         }
+        #[inline]
         pub fn set(&self, val: T) {
             let _ = self.replace(val);
         }
+        #[inline]
         pub fn replace(&self, val: T) -> T {
             unsafe { crate::ptr::replace(self.value.get(), val) }
         }
+        #[inline]
         pub fn swap(&self, other: &Cell<T>) {
             unsafe { crate::ptr::swap(self.value.get(), other.value.get()) }
         }
+        #[inline]
         pub fn take(&self) -> T
         where
             T: crate::default::Default,
         {
             self.replace(T::default())
         }
+        #[inline]
         pub const fn into_inner(self) -> T {
             self.value.into_inner()
         }
+        #[inline]
         pub fn get_mut(&mut self) -> &mut T {
             self.value.get_mut()
         }
+        #[inline]
         pub const fn as_ptr(&self) -> *mut T {
             self.value.get()
         }
@@ -1353,32 +1395,40 @@ pub mod cell {
     }
 
     impl<T> RefCell<T> {
+        #[inline]
         pub const fn new(value: T) -> RefCell<T> {
             RefCell {
                 value: UnsafeCell::new(value),
             }
         }
+        #[inline]
         pub fn borrow(&self) -> &T {
             unsafe { &*self.value.get() }
         }
+        #[inline]
         pub fn borrow_mut(&self) -> &mut T {
             unsafe { &mut *self.value.get() }
         }
+        #[inline]
         pub fn replace(&self, t: T) -> T {
             unsafe { crate::ptr::replace(self.value.get(), t) }
         }
+        #[inline]
         pub fn take(&self) -> T
         where
             T: crate::default::Default,
         {
             self.replace(T::default())
         }
+        #[inline]
         pub const fn into_inner(self) -> T {
             self.value.into_inner()
         }
+        #[inline]
         pub fn get_mut(&mut self) -> &mut T {
             self.value.get_mut()
         }
+        #[inline]
         pub const fn as_ptr(&self) -> *mut T {
             self.value.get()
         }
@@ -1410,14 +1460,17 @@ pub mod cell {
     }
 
     impl<T> OnceCell<T> {
+        #[inline]
         pub const fn new() -> OnceCell<T> {
             OnceCell {
                 inner: UnsafeCell::new(crate::option::Option::None),
             }
         }
+        #[inline]
         pub fn get(&self) -> crate::option::Option<&T> {
             unsafe { (*self.inner.get()).as_ref() }
         }
+        #[inline]
         pub fn get_mut(&mut self) -> crate::option::Option<&mut T> {
             self.inner.get_mut().as_mut()
         }
@@ -1432,16 +1485,25 @@ pub mod cell {
                 }
             }
         }
-        pub fn get_or_init<F: FnOnce() -> T>(&self, f: F) -> &T {
+        #[cold]
+        #[inline(never)]
+        fn init_cold<F: FnOnce() -> T>(&self, f: F) -> &T {
             unsafe {
                 let slot = &mut *self.inner.get();
-                if slot.is_none() {
-                    *slot = crate::option::Option::Some(f());
-                }
+                *slot = crate::option::Option::Some(f());
                 match slot {
                     crate::option::Option::Some(v) => v,
                     crate::option::Option::None => unreachable!(),
                 }
+            }
+        }
+        #[inline]
+        pub fn get_or_init<F: FnOnce() -> T>(&self, f: F) -> &T {
+            unsafe {
+                if let crate::option::Option::Some(v) = &*self.inner.get() {
+                    return v;
+                }
+                self.init_cold(f)
             }
         }
         pub fn get_or_try_init<F: FnOnce() -> crate::result::Result<T, E>, E>(

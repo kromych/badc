@@ -5,6 +5,7 @@ pub mod option {
     }
 
     impl<T> Option<T> {
+        #[inline]
         pub fn is_some(&self) -> bool {
             match self {
                 Option::Some(_) => true,
@@ -12,6 +13,7 @@ pub mod option {
             }
         }
 
+        #[inline]
         pub fn is_none(&self) -> bool {
             match self {
                 Option::Some(_) => false,
@@ -19,6 +21,7 @@ pub mod option {
             }
         }
 
+        #[inline]
         pub fn as_ref(&self) -> Option<&T> {
             match self {
                 Option::Some(v) => Option::Some(v),
@@ -26,6 +29,7 @@ pub mod option {
             }
         }
 
+        #[inline]
         pub fn as_mut(&mut self) -> Option<&mut T> {
             match self {
                 Option::Some(v) => Option::Some(v),
@@ -33,6 +37,7 @@ pub mod option {
             }
         }
 
+        #[inline]
         pub fn as_slice(&self) -> &[T] {
             match self {
                 Option::Some(v) => crate::slice::from_ref(v),
@@ -40,6 +45,7 @@ pub mod option {
             }
         }
 
+        #[inline]
         pub fn as_mut_slice(&mut self) -> &mut [T] {
             match self {
                 Option::Some(v) => crate::slice::from_mut(v),
@@ -47,6 +53,7 @@ pub mod option {
             }
         }
 
+        #[inline]
         pub fn unwrap(self) -> T {
             match self {
                 Option::Some(v) => v,
@@ -54,6 +61,7 @@ pub mod option {
             }
         }
 
+        #[inline]
         pub fn expect(self, msg: &str) -> T {
             match self {
                 Option::Some(v) => v,
@@ -61,6 +69,7 @@ pub mod option {
             }
         }
 
+        #[inline]
         pub unsafe fn unwrap_unchecked(self) -> T {
             match self {
                 Option::Some(v) => v,
@@ -68,6 +77,7 @@ pub mod option {
             }
         }
 
+        #[inline]
         pub fn unwrap_or(self, default: T) -> T {
             match self {
                 Option::Some(v) => v,
@@ -75,6 +85,7 @@ pub mod option {
             }
         }
 
+        #[inline]
         pub fn unwrap_or_else<F: FnOnce() -> T>(self, f: F) -> T {
             match self {
                 Option::Some(v) => v,
@@ -82,6 +93,7 @@ pub mod option {
             }
         }
 
+        #[inline]
         pub fn unwrap_or_default(self) -> T
         where
             T: crate::default::Default,
@@ -92,6 +104,7 @@ pub mod option {
             }
         }
 
+        #[inline]
         pub fn inspect<F: FnOnce(&T)>(self, f: F) -> Option<T> {
             if let Option::Some(ref v) = self {
                 f(v);
@@ -99,6 +112,7 @@ pub mod option {
             self
         }
 
+        #[inline]
         pub fn map<U, F: FnOnce(T) -> U>(self, f: F) -> Option<U> {
             match self {
                 Option::Some(v) => Option::Some(f(v)),
@@ -106,6 +120,7 @@ pub mod option {
             }
         }
 
+        #[inline]
         pub fn map_or<U, F: FnOnce(T) -> U>(self, default: U, f: F) -> U {
             match self {
                 Option::Some(v) => f(v),
@@ -113,6 +128,7 @@ pub mod option {
             }
         }
 
+        #[inline]
         pub fn map_or_else<U, D: FnOnce() -> U, F: FnOnce(T) -> U>(self, default: D, f: F) -> U {
             match self {
                 Option::Some(v) => f(v),
@@ -120,6 +136,7 @@ pub mod option {
             }
         }
 
+        #[inline]
         pub fn and<U>(self, optb: Option<U>) -> Option<U> {
             match self {
                 Option::Some(_) => optb,
@@ -127,6 +144,7 @@ pub mod option {
             }
         }
 
+        #[inline]
         pub fn and_then<U, F: FnOnce(T) -> Option<U>>(self, f: F) -> Option<U> {
             match self {
                 Option::Some(v) => f(v),
@@ -134,6 +152,7 @@ pub mod option {
             }
         }
 
+        #[inline]
         pub fn zip<U>(self, other: Option<U>) -> Option<(T, U)> {
             match (self, other) {
                 (Option::Some(a), Option::Some(b)) => Option::Some((a, b)),
@@ -141,6 +160,7 @@ pub mod option {
             }
         }
 
+        #[inline]
         pub fn zip_with<U, F: FnOnce(T, U) -> R, R>(self, other: Option<U>, f: F) -> Option<R> {
             match (self, other) {
                 (Option::Some(a), Option::Some(b)) => Option::Some(f(a, b)),
@@ -148,6 +168,7 @@ pub mod option {
             }
         }
 
+        #[inline]
         pub fn ok_or<E>(self, err: E) -> crate::result::Result<T, E> {
             match self {
                 Option::Some(v) => crate::result::Result::Ok(v),
@@ -155,6 +176,7 @@ pub mod option {
             }
         }
 
+        #[inline]
         pub fn ok_or_else<E, F: FnOnce() -> E>(self, err: F) -> crate::result::Result<T, E> {
             match self {
                 Option::Some(v) => crate::result::Result::Ok(v),
@@ -162,14 +184,17 @@ pub mod option {
             }
         }
 
+        #[inline]
         pub fn take(&mut self) -> Option<T> {
             crate::mem::replace(self, Option::None)
         }
 
+        #[inline]
         pub fn replace(&mut self, value: T) -> Option<T> {
             crate::mem::replace(self, Option::Some(value))
         }
 
+        #[inline]
         pub fn insert(&mut self, value: T) -> &mut T {
             *self = Option::Some(value);
             match self {
@@ -178,6 +203,7 @@ pub mod option {
             }
         }
 
+        #[inline]
         pub fn get_or_insert(&mut self, value: T) -> &mut T {
             if self.is_none() {
                 *self = Option::Some(value);
@@ -188,6 +214,7 @@ pub mod option {
             }
         }
 
+        #[inline]
         pub fn get_or_insert_with<F: FnOnce() -> T>(&mut self, f: F) -> &mut T {
             if self.is_none() {
                 *self = Option::Some(f());
@@ -198,6 +225,7 @@ pub mod option {
             }
         }
 
+        #[inline]
         pub fn filter<P: FnOnce(&T) -> bool>(self, predicate: P) -> Option<T> {
             match self {
                 Option::Some(v) => {
@@ -211,6 +239,7 @@ pub mod option {
             }
         }
 
+        #[inline]
         pub fn or(self, optb: Option<T>) -> Option<T> {
             match self {
                 Option::Some(v) => Option::Some(v),
@@ -218,6 +247,7 @@ pub mod option {
             }
         }
 
+        #[inline]
         pub fn or_else<F: FnOnce() -> Option<T>>(self, f: F) -> Option<T> {
             match self {
                 Option::Some(v) => Option::Some(v),
@@ -225,6 +255,7 @@ pub mod option {
             }
         }
 
+        #[inline]
         pub fn is_some_and<F: FnOnce(T) -> bool>(self, f: F) -> bool {
             match self {
                 Option::Some(v) => f(v),
@@ -232,6 +263,7 @@ pub mod option {
             }
         }
 
+        #[inline]
         pub fn is_none_or<F: FnOnce(T) -> bool>(self, f: F) -> bool {
             match self {
                 Option::Some(v) => f(v),
@@ -239,6 +271,7 @@ pub mod option {
             }
         }
 
+        #[inline]
         pub fn iter(&self) -> Iter<T> {
             match self {
                 Option::Some(v) => Iter { ptr: v as *const T },
@@ -246,6 +279,7 @@ pub mod option {
             }
         }
 
+        #[inline]
         pub fn iter_mut(&mut self) -> IterMut<T> {
             match self {
                 Option::Some(v) => IterMut { ptr: v as *mut T },
@@ -255,6 +289,7 @@ pub mod option {
     }
 
     impl<T> Option<Option<T>> {
+        #[inline]
         pub fn flatten(self) -> Option<T> {
             match self {
                 Option::Some(inner) => inner,
@@ -264,6 +299,7 @@ pub mod option {
     }
 
     impl<T, E> Option<crate::result::Result<T, E>> {
+        #[inline]
         pub fn transpose(self) -> crate::result::Result<Option<T>, E> {
             match self {
                 Option::Some(crate::result::Result::Ok(x)) => crate::result::Result::Ok(Option::Some(x)),
@@ -277,10 +313,12 @@ pub mod option {
         ptr: *const T,
     }
     impl<T> crate::clone::Clone for Iter<T> {
+        #[inline]
         fn clone(&self) -> Iter<T> { Iter { ptr: self.ptr } }
     }
     impl<T> crate::iter::Iterator for Iter<T> {
         type Item = &T;
+        #[inline]
         fn next(&mut self) -> Option<&T> {
             if (self.ptr as usize) == 0 {
                 Option::None
@@ -290,14 +328,21 @@ pub mod option {
                 Option::Some(unsafe { &*p })
             }
         }
+        #[inline]
+        fn size_hint(&self) -> (usize, Option<usize>) {
+            let n = if (self.ptr as usize) == 0 { 0 } else { 1 };
+            (n, Option::Some(n))
+        }
     }
     impl<T> crate::iter::DoubleEndedIterator for Iter<T> {
+        #[inline]
         fn next_back(&mut self) -> Option<&T> {
             crate::iter::Iterator::next(self)
         }
     }
 
     impl<T> crate::convert::From<T> for Option<T> {
+        #[inline]
         fn from(val: T) -> Option<T> {
             Option::Some(val)
         }
@@ -308,6 +353,7 @@ pub mod option {
     }
     impl<T> crate::iter::Iterator for IterMut<T> {
         type Item = &mut T;
+        #[inline]
         fn next(&mut self) -> Option<&mut T> {
             if (self.ptr as usize) == 0 {
                 Option::None
@@ -317,8 +363,14 @@ pub mod option {
                 Option::Some(unsafe { &mut *p })
             }
         }
+        #[inline]
+        fn size_hint(&self) -> (usize, Option<usize>) {
+            let n = if (self.ptr as usize) == 0 { 0 } else { 1 };
+            (n, Option::Some(n))
+        }
     }
     impl<T> crate::iter::DoubleEndedIterator for IterMut<T> {
+        #[inline]
         fn next_back(&mut self) -> Option<&mut T> {
             crate::iter::Iterator::next(self)
         }
@@ -328,25 +380,35 @@ pub mod option {
         val: Option<T>,
     }
     impl<T: crate::clone::Clone> crate::clone::Clone for IntoIter<T> {
+        #[inline]
         fn clone(&self) -> IntoIter<T> { IntoIter { val: self.val.clone() } }
     }
     impl<T> crate::iter::Iterator for IntoIter<T> {
         type Item = T;
+        #[inline]
         fn next(&mut self) -> Option<T> {
             self.val.take()
         }
+        #[inline]
+        fn size_hint(&self) -> (usize, Option<usize>) {
+            let n = if self.val.is_some() { 1 } else { 0 };
+            (n, Option::Some(n))
+        }
     }
     impl<T> crate::iter::DoubleEndedIterator for IntoIter<T> {
+        #[inline]
         fn next_back(&mut self) -> Option<T> {
             self.val.take()
         }
     }
     impl<T> crate::iter::ExactSizeIterator for IntoIter<T> {
+        #[inline]
         fn len(&self) -> usize {
             if self.val.is_some() { 1 } else { 0 }
         }
     }
     impl<T: crate::ops::Deref> Option<T> {
+        #[inline]
         pub fn as_deref(&self) -> Option<&T::Target> {
             match self {
                 Option::Some(t) => Option::Some(crate::ops::Deref::deref(t)),
@@ -356,6 +418,7 @@ pub mod option {
     }
 
     impl<T: crate::ops::DerefMut> Option<T> {
+        #[inline]
         pub fn as_deref_mut(&mut self) -> Option<&mut T::Target> {
             match self {
                 Option::Some(t) => Option::Some(crate::ops::DerefMut::deref_mut(t)),
@@ -367,6 +430,7 @@ pub mod option {
     impl<T> crate::iter::IntoIterator for Option<T> {
         type Item = T;
         type IntoIter = IntoIter<T>;
+        #[inline]
         fn into_iter(self) -> IntoIter<T> {
             IntoIter { val: self }
         }
@@ -374,6 +438,7 @@ pub mod option {
     impl<T> crate::iter::IntoIterator for &Option<T> {
         type Item = &T;
         type IntoIter = Iter<T>;
+        #[inline]
         fn into_iter(self) -> Iter<T> {
             self.iter()
         }
@@ -381,12 +446,14 @@ pub mod option {
     impl<T> crate::iter::IntoIterator for &mut Option<T> {
         type Item = &mut T;
         type IntoIter = IterMut<T>;
+        #[inline]
         fn into_iter(self) -> IterMut<T> {
             self.iter_mut()
         }
     }
 
     impl<T> Option<&T> {
+        #[inline]
         pub fn copied(self) -> Option<T> {
             match self {
                 Option::Some(v) => Option::Some(*v),
@@ -394,6 +461,7 @@ pub mod option {
             }
         }
 
+        #[inline]
         pub fn cloned(self) -> Option<T>
         where
             T: crate::clone::Clone,
@@ -406,6 +474,7 @@ pub mod option {
     }
 
     impl<T> Option<&mut T> {
+        #[inline]
         pub fn copied(self) -> Option<T>
         where
             T: crate::marker::Copy,
@@ -416,6 +485,7 @@ pub mod option {
             }
         }
 
+        #[inline]
         pub fn cloned(self) -> Option<T>
         where
             T: crate::clone::Clone,
@@ -435,6 +505,7 @@ pub mod result {
     }
 
     impl<T, E> Result<T, E> {
+        #[inline]
         pub fn is_ok(&self) -> bool {
             match self {
                 Result::Ok(_) => true,
@@ -442,6 +513,7 @@ pub mod result {
             }
         }
 
+        #[inline]
         pub fn is_err(&self) -> bool {
             match self {
                 Result::Ok(_) => false,
@@ -449,6 +521,7 @@ pub mod result {
             }
         }
 
+        #[inline]
         pub fn as_ref(&self) -> Result<&T, &E> {
             match self {
                 Result::Ok(v) => Result::Ok(v),
@@ -456,6 +529,7 @@ pub mod result {
             }
         }
 
+        #[inline]
         pub fn as_mut(&mut self) -> Result<&mut T, &mut E> {
             match self {
                 Result::Ok(v) => Result::Ok(v),
@@ -463,6 +537,7 @@ pub mod result {
             }
         }
 
+        #[inline]
         pub fn ok(self) -> crate::option::Option<T> {
             match self {
                 Result::Ok(v) => crate::option::Option::Some(v),
@@ -470,6 +545,7 @@ pub mod result {
             }
         }
 
+        #[inline]
         pub fn err(self) -> crate::option::Option<E> {
             match self {
                 Result::Ok(_) => crate::option::Option::None,
@@ -477,6 +553,7 @@ pub mod result {
             }
         }
 
+        #[inline]
         pub fn unwrap(self) -> T {
             match self {
                 Result::Ok(v) => v,
@@ -529,6 +606,7 @@ pub mod result {
             }
         }
 
+        #[inline]
         pub fn unwrap_or(self, default: T) -> T {
             match self {
                 Result::Ok(v) => v,
@@ -536,6 +614,7 @@ pub mod result {
             }
         }
 
+        #[inline]
         pub fn unwrap_or_else<F: FnOnce(E) -> T>(self, op: F) -> T {
             match self {
                 Result::Ok(v) => v,
@@ -595,6 +674,7 @@ pub mod result {
             self
         }
 
+        #[inline]
         pub fn map<U, F: FnOnce(T) -> U>(self, op: F) -> Result<U, E> {
             match self {
                 Result::Ok(v) => Result::Ok(op(v)),
@@ -602,6 +682,7 @@ pub mod result {
             }
         }
 
+        #[inline]
         pub fn map_err<E2, F: FnOnce(E) -> E2>(self, op: F) -> Result<T, E2> {
             match self {
                 Result::Ok(v) => Result::Ok(v),
@@ -609,6 +690,7 @@ pub mod result {
             }
         }
 
+        #[inline]
         pub fn and<U>(self, res: Result<U, E>) -> Result<U, E> {
             match self {
                 Result::Ok(_) => res,
@@ -616,6 +698,7 @@ pub mod result {
             }
         }
 
+        #[inline]
         pub fn is_ok_and<F: FnOnce(T) -> bool>(self, f: F) -> bool {
             match self {
                 Result::Ok(v) => f(v),
@@ -623,6 +706,7 @@ pub mod result {
             }
         }
 
+        #[inline]
         pub fn is_err_and<F: FnOnce(E) -> bool>(self, f: F) -> bool {
             match self {
                 Result::Ok(_) => false,
@@ -630,6 +714,7 @@ pub mod result {
             }
         }
 
+        #[inline]
         pub fn and_then<U, F: FnOnce(T) -> Result<U, E>>(self, op: F) -> Result<U, E> {
             match self {
                 Result::Ok(v) => op(v),

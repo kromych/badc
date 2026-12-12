@@ -834,7 +834,7 @@ pub(crate) fn apple_arrangement(mnemonic: &str) -> Option<(&str, u8, bool)> {
 /// arrangement, the `qN` a form takes there, as LLVM matches one
 /// (`sha256h.4s v0, v1, v2` is `sha256h q0, q1, v2.4s`).
 fn encode_apple(base: &str, size: u8, q: bool, ops: &[Opnd]) -> Result<u32, String> {
-    let bare: Vec<usize> = (0..ops.len())
+    let bare: alloc::vec::Vec<usize> = (0..ops.len())
         .filter(|&i| matches!(ops[i], Opnd::VBare(_)))
         .collect();
     let views = if q { 1u32 << bare.len() } else { 1 };

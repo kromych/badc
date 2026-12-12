@@ -189,6 +189,11 @@ c3 = []
 # `.zig` inputs. Excluded from `default` and `full`; builds under
 # `--no-default-features --features zig` (`no_std + alloc`).
 zig = []
+# The Fortran 90 frontend (`badc::fortran`: lexer, parser, semantic analysis,
+# `.mod` interface files, and SSA lowering onto `Program`). Excluded from
+# `default` and `full`; builds under `--no-default-features --features fortran`
+# (`no_std + alloc`).
+fortran = []
 
 [dependencies]
 # `hashbrown` is the no_std-friendly hash table the preprocessor uses

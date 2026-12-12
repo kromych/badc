@@ -139,6 +139,8 @@ pub const OUTPUT_MARKER: &str = version_line!();
 #[cfg(feature = "c3")]
 pub mod c3;
 pub mod c5;
+#[cfg(feature = "fortran")]
+pub mod fortran;
 #[cfg(feature = "hare")]
 pub mod hare;
 #[cfg(feature = "modula2")]

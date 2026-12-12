@@ -931,20 +931,27 @@ pub mod path {
             let s = self.as_str();
             let bs = s.as_bytes();
             let mut end = bs.len();
-            while end > 0 && bs[end - 1] == b'/' {
-                end -= 1;
-            }
-            if end == 0 {
-                return Option::None;
-            }
-            let mut i = end;
-            while i > 0 {
-                i -= 1;
-                if bs[i] == b'/' {
-                    return Option::Some(OsStr::from_str(&s[i + 1..end]));
+            loop {
+                while end > 0 && bs[end - 1] == b'/' {
+                    end -= 1;
                 }
+                if end == 0 {
+                    return Option::None;
+                }
+                let mut start = end;
+                while start > 0 && bs[start - 1] != b'/' {
+                    start -= 1;
+                }
+                let comp = &s[start..end];
+                if comp == "." {
+                    end = start;
+                    continue;
+                }
+                if comp == ".." {
+                    return Option::None;
+                }
+                return Option::Some(OsStr::from_str(comp));
             }
-            Option::Some(OsStr::from_str(&s[..end]))
         }
         pub fn extension(&self) -> Option<&OsStr> {
             let fname = self.file_name()?.to_str()?;

@@ -1218,6 +1218,22 @@ impl TypeTable {
         }
     }
 
+    /// Whether floats of `ty` have no hardware support on the target, as
+    /// `std.zig.target.compilerRtFloatAbi`: `f80` without an x87 `long
+    /// double`, `f128` off x86 without a binary128 one. Zig lays a vector of
+    /// them out as an array; any other vector takes the next power of two of
+    /// its bytes in size and alignment, which aarch64 caps at 16.
+    fn soft_float(&self, ty: TypeId) -> bool {
+        let long_double = self.target.long_double();
+        match self.get(ty) {
+            TypeKind::Float { bits: 80 } => long_double != LongDoubleKind::X87,
+            TypeKind::Float { bits: 128 } => {
+                !self.target.is_x86_64() && long_double != LongDoubleKind::Binary128
+            }
+            _ => false,
+        }
+    }
+
     pub fn size_of(&self, id: TypeId) -> u64 {
         match self.get(id) {
             TypeKind::Void
@@ -1245,7 +1261,13 @@ impl TypeTable {
                 let total_elems = a.len + if a.sentinel.is_some() { 1 } else { 0 };
                 total_elems.saturating_mul(self.size_of(a.child))
             }
-            TypeKind::Vector(v) => u64::from(v.len).saturating_mul(self.size_of(v.child)),
+            TypeKind::Vector(v) => {
+                let bytes = u64::from(v.len).saturating_mul(self.size_of(v.child));
+                match bytes == 0 || self.soft_float(v.child) {
+                    true => bytes,
+                    false => bytes.next_power_of_two(),
+                }
+            }
             TypeKind::Optional(child) => {
                 if self.optional_null_is_zero(*child) {
                     self.size_of(*child)
@@ -1295,14 +1317,12 @@ impl TypeTable {
             TypeKind::Float { bits } => (u64::from(bits.next_power_of_two()) / 8).clamp(1, 16),
             TypeKind::Pointer(_) => 8,
             TypeKind::Array(a) => self.align_of(a.child),
-            TypeKind::Vector(_v) => {
-                let sz = self.size_of(id);
-                if sz == 0 {
-                    1
-                } else {
-                    sz.next_power_of_two().clamp(1, 16)
-                }
-            }
+            TypeKind::Vector(v) if self.soft_float(v.child) => self.align_of(v.child),
+            TypeKind::Vector(_) => match self.size_of(id) {
+                0 => 1,
+                sz if self.target.is_aarch64() => sz.min(16),
+                sz => sz,
+            },
             TypeKind::Optional(child) => {
                 if self.optional_null_is_zero(*child) {
                     self.align_of(*child)

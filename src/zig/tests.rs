@@ -12853,3 +12853,37 @@ pub fn main() u8 {
         15,
     );
 }
+
+#[test]
+fn a_vector_takes_the_next_power_of_two_of_its_bytes() {
+    run_zig_both(
+        r#"
+const V6 = @Vector(6, u8);
+const V3h = @Vector(3, u16);
+const V5 = @Vector(5, u8);
+noinline fn r6() V6 {
+    return .{ 1, 2, 3, 4, 5, 6 };
+}
+noinline fn r3h() V3h {
+    return .{ 1, 2, 3 };
+}
+noinline fn r5() V5 {
+    return .{ 1, 2, 3, 4, 5 };
+}
+noinline fn sh(a: @Vector(4, u8), b: @Vector(2, u8)) V6 {
+    return @shuffle(u8, a, b, [6]i32{ 0, 1, -1, 2, 3, -2 });
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    if (@sizeOf(V6) == 8 and @alignOf(V6) == 8 and @sizeOf(@Vector(3, u8)) == 4) r |= 1;
+    if (@sizeOf(@Vector(3, u32)) == 16 and @alignOf(@Vector(3, u32)) == 16) r |= 2;
+    if (@sizeOf([2]V6) == 16) r |= 4;
+    if (r6()[5] == 6 and r3h()[2] == 3 and r5()[4] == 5) r |= 8;
+    const s = sh(.{ 0, 2, 1, 3 }, .{ 4, 5 });
+    if (s[4] == 3 and s[5] == 5) r |= 16;
+    return r;
+}
+"#,
+        31,
+    );
+}

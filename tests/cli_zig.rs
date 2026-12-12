@@ -824,3 +824,65 @@ fn zig_files_are_named_by_their_module_relative_path() {
         String::from_utf8_lossy(&run.stderr)
     );
 }
+
+/// An `f16` crosses a C call in a floating-point register, in both
+/// directions, as AAPCS64 and System V pass and return `_Float16`, and past
+/// the eight registers in a stack slot of the convention's width.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn zig_f16_crosses_a_c_call_in_a_float_register() {
+    let dir = TempDir::new("badc-cli-zig-f16-abi");
+    let c_src = dir.join("half.c");
+    std::fs::write(
+        &c_src,
+        "_Float16 zig_mix(_Float16 x, float y, _Float16 z);\n\
+         _Float16 c_twice(_Float16 x) { return x * 2; }\n\
+         _Float16 c_mix(float y, _Float16 x, _Float16 z) { return x * (_Float16)y + z; }\n\
+         int c_calls_zig(void) { return (int)(zig_mix((_Float16)1.5, 2.0f, (_Float16)0.25) * 100); }\n\
+         float c_ten(_Float16 a, _Float16 b, _Float16 c, _Float16 d, _Float16 e, _Float16 f,\n\
+                     _Float16 g, _Float16 h, _Float16 i, _Float16 j) { return (float)i * 10 + (float)j; }\n",
+    )
+    .unwrap();
+    let obj = dir.join("half.o");
+    let cc = std::env::var_os("CC").unwrap_or_else(|| "cc".into());
+    let built = Command::new(&cc)
+        .arg("-c")
+        .arg(&c_src)
+        .arg("-o")
+        .arg(&obj)
+        .output();
+    if !built.is_ok_and(|o| o.status.success()) {
+        eprintln!("skipped: the host C compiler does not build `_Float16`");
+        return;
+    }
+    let root = dir.join("main.zig");
+    std::fs::write(
+        &root,
+        "extern fn c_twice(x: f16) f16;\n\
+         extern fn c_mix(y: f32, x: f16, z: f16) f16;\n\
+         extern fn c_calls_zig() c_int;\n\
+         extern fn c_ten(a: f16, b: f16, c: f16, d: f16, e: f16, f: f16, g: f16, h: f16, i: f16, j: f16) f32;\n\
+         export fn zig_mix(x: f16, y: f32, z: f16) f16 {\n    return x * @as(f16, @floatCast(y)) + z;\n}\n\
+         pub fn main() u8 {\n    var a: f16 = 1.5;\n    _ = &a;\n\
+             if (c_twice(a) != 3.0) return 1;\n\
+             if (c_mix(4.0, a, 0.5) != 6.5) return 2;\n\
+             if (c_calls_zig() != 325) return 3;\n\
+             if (c_ten(a, a, a, a, a, a, a, a, 3.0, 5.0) != 35.0) return 4;\n    return 0;\n}\n",
+    )
+    .unwrap();
+    let exe = exe_path(&dir, "half");
+    let out = badc()
+        .arg(&root)
+        .arg(&obj)
+        .arg("-o")
+        .arg(&exe)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let run = Command::new(&exe).output().unwrap();
+    assert_eq!(run.status.code(), Some(0));
+}

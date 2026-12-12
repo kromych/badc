@@ -1044,10 +1044,9 @@ pub(crate) fn compute_abi_sig(
         if types.is_aggregate(pty) {
             let desc = zig_param_agg_desc(types, target, pty);
             push(false, false, LoadKind::I64, StoreKind::I64, 8, desc);
-        } else if let Some(fb) = types.float_bits(pty)
-            && fb >= 32
-        {
-            let is_f32 = fb == 32;
+        } else if let Some(fb) = types.float_bits(pty) {
+            // An `f16` rides in the low bits of an `f32` register.
+            let is_f32 = fb <= 32;
             let load = if is_f32 { LoadKind::F32 } else { LoadKind::F64 };
             let store = if is_f32 {
                 StoreKind::F32
@@ -1065,10 +1064,8 @@ pub(crate) fn compute_abi_sig(
     let (ret_is_fp, ret_c5_tag) =
         if types.is_zero_sized(ret_ty) || !matches!(ret_abi, ZigReturnAbi::Scalar) {
             (false, None)
-        } else if let Some(fb) = types.float_bits(ret_ty)
-            && fb >= 32
-        {
-            if fb == 32 {
+        } else if let Some(fb) = types.float_bits(ret_ty) {
+            if fb <= 32 {
                 (true, Some(Ty::Float as i64))
             } else {
                 (true, Some(Ty::Double as i64))

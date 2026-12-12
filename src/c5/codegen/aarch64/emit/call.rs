@@ -1547,10 +1547,10 @@ impl CallArgs<'_> {
                 else {
                     return fail("Call: FP stack arg not fp reg / spill");
                 };
-                let op = if bytes == 4 {
-                    super::encode::STR_S
-                } else {
-                    super::encode::STR_D
+                let op = match bytes {
+                    2 => super::encode::STR_H,
+                    4 => super::encode::STR_S,
+                    _ => super::encode::STR_D,
                 };
                 emit_mem(code, op, dn, Reg(31), off.into(), self.scratch.primary);
             } else {

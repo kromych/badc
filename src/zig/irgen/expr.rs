@@ -181,6 +181,12 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
             if sz > 0 {
                 b.mcpy(dst, val, sz, al);
             }
+        } else if m.hir.types.float_bits(pty) == Some(16) {
+            let tmp = b.alloc_synthetic_struct(4, 4);
+            let addr = b.local_addr(tmp);
+            b.store(addr, val, StoreKind::F32);
+            let bits = b.load(addr, LoadKind::U16);
+            b.store_local(slot, bits, StoreKind::I16);
         } else {
             b.store_local(slot, val, abi.params[aidx].store);
         }
@@ -4362,7 +4368,13 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     .map(|d| self.b.intern_agg_desc(d.clone()));
                 arg_agg_indices.push(desc_idx);
             } else {
-                call_args.push(self.as_scalar(v, arg.ty));
+                let sv = self.as_scalar(v, arg.ty);
+                let half = self.types().float_bits(arg.ty) == Some(16);
+                call_args.push(if half {
+                    self.emit_u32_bits_to_f32(sv)
+                } else {
+                    sv
+                });
                 arg_agg_indices.push(None);
             }
             aidx += 1;
@@ -4396,6 +4408,10 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             IrVal::Void
         } else if self.types().float_bits(ret_ty) == Some(32) {
             IrVal::Scalar(self.b.mark_f32(call_v))
+        } else if self.types().float_bits(ret_ty) == Some(16) {
+            let carrier = self.b.mark_f32(call_v);
+            let bits = self.emit_f32_to_u32_bits(carrier);
+            IrVal::Scalar(self.b.binop_imm(BinOp::And, bits, 0xffff))
         } else if abi
             .ret_c5_tag
             .is_some_and(|t| return_rides_low_word(t, self.m.target))
@@ -4914,6 +4930,10 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 self.as_scalar(v, self.ret_ty)
             }
             None => self.b.imm(0),
+        };
+        let sv = match self.types().float_bits(self.ret_ty) {
+            Some(16) => self.emit_u32_bits_to_f32(sv),
+            _ => sv,
         };
         self.b.return_(sv);
         self.terminated = true;

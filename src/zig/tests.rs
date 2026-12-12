@@ -13565,6 +13565,36 @@ pub fn main() u8 {
     );
 }
 
+/// An array `@splat` wider than 64 bytes fills its elements through one
+/// `memset` or a loop, so its code does not grow with the array.
+#[test]
+fn a_wide_array_splat_fills_without_a_store_per_element() {
+    let src = r#"
+const Pair = struct { a: u8, b: u16 };
+pub fn main() u8 {
+    var v: u8 = 7;
+    _ = &v;
+    var bytes: [5000]u8 = @splat(v);
+    var words: [3000]u32 = @splat(0x01020304);
+    var pairs: [40]Pair = @splat(.{ .a = 1, .b = 2 });
+    var small: [3]u16 = @splat(9);
+    _ = .{ &bytes, &words, &pairs, &small };
+    var sum: u32 = 0;
+    for (bytes) |b| sum += b;
+    for (words) |w| sum +%= w & 0xff;
+    for (pairs) |p| sum += p.a + p.b;
+    for (small) |x| sum += x;
+    return @intCast(sum - 5000 * 7 - 3000 * 4 - 40 * 3 - 27 + 42);
+}
+"#;
+    run_zig_both(src, 42);
+    let prog = compile_source(src).expect("compile failed");
+    let funcs = crate::c5::codegen::ssa::shadow::produce_ssa_funcs(&prog, prog.target, false, true)
+        .expect("ssa");
+    let insts: usize = funcs.iter().map(|f| f.insts.len()).sum();
+    assert!(insts < 2000, "{insts} instructions");
+}
+
 /// An asm output has a type Zig's `zirAsm` admits, an operand a constraint
 /// and a type its register class holds by the C operand rules, and a
 /// `comptime_int` or `comptime_float` input is a `usize` or an `f64`.

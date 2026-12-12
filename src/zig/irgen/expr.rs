@@ -1396,6 +1396,11 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     _ => return IrVal::Addr(dst),
                 };
                 let esz = self.types().size_of(child) as i64;
+                if len as i64 * esz > 64 {
+                    let count = self.b.imm(len as i64);
+                    self.fill_elems(dst, count, v, child);
+                    return IrVal::Addr(dst);
+                }
                 for i in 0..len {
                     let eaddr = if i == 0 {
                         dst
@@ -3618,41 +3623,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 let val_v = self.lower_expr(&args[1]);
                 let (dst_ptr, dst_len) = self.extract_ptr_and_len(dst_v, args[0].ty);
                 let count = dst_len.unwrap_or_else(|| self.b.imm(0));
-                let elem_ty = args[1].ty;
-                let esz = self.types().size_of(elem_ty) as i64;
-                if esz == 1 {
-                    let sv = if self.types().is_aggregate(elem_ty) {
-                        let a = self.as_addr(val_v, elem_ty);
-                        self.b.load(a, LoadKind::U8)
-                    } else {
-                        self.as_scalar(val_v, elem_ty)
-                    };
-                    let bidx = self.m.ensure_c_binding("memset");
-                    let _ = self
-                        .b
-                        .call_ext(bidx, vec![dst_ptr, sv, count], FpMask::EMPTY, false);
-                } else if esz > 0 {
-                    // Loop over elements.
-                    let idx = self.b.alloc_synthetic_local();
-                    let z = self.b.imm(0);
-                    self.b.store_local(idx, z, StoreKind::I64);
-                    let bb_h = self.b.new_block();
-                    let bb_b = self.b.new_block();
-                    let bb_e = self.b.new_block();
-                    self.b.jmp(bb_h);
-                    self.b.switch_to(bb_h);
-                    let i = self.b.load_local(idx, LoadKind::I64);
-                    let c = self.b.binop(BinOp::Ult, i, count);
-                    self.b.branch_nonzero(c, bb_b, bb_e);
-                    self.b.switch_to(bb_b);
-                    let off = self.b.binop_imm(BinOp::Mul, i, esz);
-                    let ea = self.b.binop(BinOp::Add, dst_ptr, off);
-                    self.copy_val_to_addr(val_v, ea, elem_ty);
-                    let ni = self.b.binop_imm(BinOp::Add, i, 1);
-                    self.b.store_local(idx, ni, StoreKind::I64);
-                    self.b.jmp(bb_h);
-                    self.b.switch_to(bb_e);
-                }
+                self.fill_elems(dst_ptr, count, val_v, args[1].ty);
                 IrVal::Void
             }
             HirBuiltinOp::Panic => {
@@ -4393,6 +4364,44 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             IrVal::Scalar(normalize_int(&mut self.b, call_v, signed, bits))
         } else {
             IrVal::Scalar(call_v)
+        }
+    }
+
+    /// Stores `val` in each of the `count` `elem_ty` elements at `dst`: one
+    /// `memset` for a byte element, a loop otherwise.
+    fn fill_elems(&mut self, dst: ValueId, count: ValueId, val: IrVal, elem_ty: TypeId) {
+        let esz = self.types().size_of(elem_ty) as i64;
+        if esz == 1 {
+            let sv = if self.types().is_aggregate(elem_ty) {
+                let a = self.as_addr(val, elem_ty);
+                self.b.load(a, LoadKind::U8)
+            } else {
+                self.as_scalar(val, elem_ty)
+            };
+            let bidx = self.m.ensure_c_binding("memset");
+            let _ = self
+                .b
+                .call_ext(bidx, vec![dst, sv, count], FpMask::EMPTY, false);
+        } else if esz > 0 {
+            let idx = self.b.alloc_synthetic_local();
+            let z = self.b.imm(0);
+            self.b.store_local(idx, z, StoreKind::I64);
+            let bb_h = self.b.new_block();
+            let bb_b = self.b.new_block();
+            let bb_e = self.b.new_block();
+            self.b.jmp(bb_h);
+            self.b.switch_to(bb_h);
+            let i = self.b.load_local(idx, LoadKind::I64);
+            let c = self.b.binop(BinOp::Ult, i, count);
+            self.b.branch_nonzero(c, bb_b, bb_e);
+            self.b.switch_to(bb_b);
+            let off = self.b.binop_imm(BinOp::Mul, i, esz);
+            let ea = self.b.binop(BinOp::Add, dst, off);
+            self.copy_val_to_addr(val, ea, elem_ty);
+            let ni = self.b.binop_imm(BinOp::Add, i, 1);
+            self.b.store_local(idx, ni, StoreKind::I64);
+            self.b.jmp(bb_h);
+            self.b.switch_to(bb_e);
         }
     }
 

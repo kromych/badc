@@ -6,7 +6,7 @@ use badc::Target;
 
 use super::compile::tu_defines;
 use super::deps::{DepKind, DepOptions};
-use super::diag::eprint_diagnostic;
+use super::diag::{colorize_diagnostic, resolve_color};
 use super::options::{AssemblerOption, Mode, SourceKind, accept_assembler_option, parse_c_integer};
 use super::usage::USAGE;
 
@@ -16,6 +16,8 @@ use super::usage::USAGE;
 pub(crate) struct ParseError {
     pub(crate) message: String,
     pub(crate) styled: bool,
+    /// The line's `-fdiagnostics-color` choice as far as it was read.
+    pub(crate) color: Option<bool>,
 }
 
 impl ParseError {
@@ -26,6 +28,7 @@ impl ParseError {
         Self {
             message: message.to_string(),
             styled: true,
+            color: None,
         }
     }
 
@@ -33,13 +36,17 @@ impl ParseError {
         Self {
             message: message.to_string(),
             styled: false,
+            color: None,
         }
     }
 
     /// Print the diagnostic and exit.
     pub(crate) fn report(self) -> ! {
         if self.styled {
-            eprint_diagnostic(self.message);
+            eprintln!(
+                "{}",
+                colorize_diagnostic(&self.message, resolve_color(self.color))
+            );
         } else {
             eprintln!("{}", self.message);
         }
@@ -564,6 +571,8 @@ pub(crate) struct Cli {
     /// whole line was read. The driver prints them before any input is
     /// opened.
     pub(crate) diagnostics: Vec<String>,
+    /// `-fdiagnostics-color`'s choice, `None` for auto.
+    pub(crate) color: Option<bool>,
     /// `--max-gpr=` / `--max-fpr=` as (variable, value): the allocator
     /// reads them from the environment, which the driver sets before
     /// any compile starts.
@@ -803,6 +812,7 @@ struct Parser {
     program_args_from: Option<usize>,
     /// `-h` / `-v` stop the loop with text for stdout.
     print: Option<&'static str>,
+    color: Option<bool>,
     /// The `--explain` selector, resolved once the whole line is read.
     explain: Option<String>,
     /// The `-print-file-name=` operand.
@@ -913,6 +923,18 @@ fn names_link_input(arg: &str) -> bool {
 
 pub(crate) fn parse_args(argv: Vec<String>) -> Result<Parsed, ParseError> {
     let mut p = Parser::default();
+    let read = read_args(&mut p, argv);
+    let color = p.color;
+    match read {
+        Ok(Some(parsed)) => Ok(parsed),
+        Ok(None) => p.finish(),
+        Err(e) => Err(e),
+    }
+    .map_err(|e| ParseError { color, ..e })
+}
+
+/// Read `argv` into `p`; `Some` for a line answered before it is checked.
+fn read_args(p: &mut Parser, argv: Vec<String>) -> Result<Option<Parsed>, ParseError> {
     #[cfg(feature = "modula2")]
     let is_m2_arg = |a: &str| !a.starts_with('-') && super::m2::is_modula2_path(a);
     #[cfg(feature = "modula2")]
@@ -1088,7 +1110,7 @@ pub(crate) fn parse_args(argv: Vec<String>) -> Result<Parsed, ParseError> {
         }
         if p.option(&arg, &mut iter)? {
             if let Some(text) = p.print {
-                return Ok(Parsed::Print(text));
+                return Ok(Some(Parsed::Print(text)));
             }
             continue;
         }
@@ -1106,7 +1128,7 @@ pub(crate) fn parse_args(argv: Vec<String>) -> Result<Parsed, ParseError> {
         }
         p.positional.push(arg);
     }
-    p.finish()
+    Ok(None)
 }
 
 /// `-march=<cpu>`'s extensions; `native` reads the host's.
@@ -1576,7 +1598,7 @@ impl Parser {
             // option, and its layout and annotations, of which badc has
             // one form, in text.
             "-fdiagnostics-color" | "-fno-diagnostics-color" => {
-                super::diag::set_color(match (name, value) {
+                self.color = match (name, value) {
                     ("-fno-diagnostics-color", "") | (_, "never") => Some(false),
                     ("-fdiagnostics-color", "" | "always") => Some(true),
                     (_, "auto") => None,
@@ -1585,7 +1607,7 @@ impl Parser {
                             "badc: error: `{arg}` takes `always`, `never` or `auto`"
                         )));
                     }
-                });
+                };
                 None
             }
             "-fdiagnostics-format" if value != "text" => not_applied(
@@ -3201,7 +3223,7 @@ impl Parser {
                 ),
             );
         }
-        let tty = super::diag::color_diagnostics();
+        let tty = resolve_color(self.color);
         let mut lines: Vec<String> = sink
             .diagnostics()
             .iter()
@@ -3359,6 +3381,7 @@ impl Parser {
         Ok(Parsed::Run(Box::new(Cli {
             mode,
             target,
+            color: self.color,
             output_path: self.output_path,
             compile_only: self.compile_only,
             assembly: self.assembly,
@@ -4580,11 +4603,22 @@ mod tests {
             message.contains("takes `always`, `never` or `auto`"),
             "{message}"
         );
-        parse(&["-fdiagnostics-color", "-c", "a.c"]);
-        assert!(super::super::diag::color_diagnostics());
-        parse(&["-fno-diagnostics-color", "-c", "a.c"]);
-        assert!(!super::super::diag::color_diagnostics());
-        parse(&["-fdiagnostics-color=auto", "-c", "a.c"]);
+        assert_eq!(
+            parse(&["-fdiagnostics-color", "-c", "a.c"]).color,
+            Some(true)
+        );
+        assert_eq!(
+            parse(&["-fno-diagnostics-color", "-c", "a.c"]).color,
+            Some(false)
+        );
+        assert_eq!(
+            parse(&["-fdiagnostics-color=auto", "-c", "a.c"]).color,
+            None
+        );
+        // The line's own warnings follow its choice, wherever it stands.
+        let warning = |choice| parse(&["-fno-reorder-blocks", choice, "-c", "a.c"]).diagnostics;
+        assert!(warning("-fdiagnostics-color=always")[0].contains("\u{1b}["));
+        assert!(!warning("-fdiagnostics-color=never")[0].contains("\u{1b}["));
     }
 
     #[test]

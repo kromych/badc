@@ -14,13 +14,18 @@ pub(crate) fn set_color(always: Option<bool>) {
     );
 }
 
+/// Whether diagnostics are colored under the choice `set_color` takes.
+pub(crate) fn resolve_color(choice: Option<bool>) -> bool {
+    choice.unwrap_or_else(|| std::io::stderr().is_terminal())
+}
+
 /// Whether diagnostics are colored.
 pub(crate) fn color_diagnostics() -> bool {
-    match COLOR.load(Ordering::Relaxed) {
-        1 => true,
-        2 => false,
-        _ => std::io::stderr().is_terminal(),
-    }
+    resolve_color(match COLOR.load(Ordering::Relaxed) {
+        1 => Some(true),
+        2 => Some(false),
+        _ => None,
+    })
 }
 
 /// Print `msg` to stderr through `colorize_diagnostic`. Use for any

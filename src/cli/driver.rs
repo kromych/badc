@@ -71,6 +71,7 @@ pub(crate) fn run() {
         }
         Err(e) => e.report(),
     };
+    super::diag::set_color(cli.color);
     // What the command line itself raised, before any input is opened.
     for line in &cli.diagnostics {
         eprintln!("{line}");

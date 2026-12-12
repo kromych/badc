@@ -386,7 +386,7 @@ impl Sema {
                     self.traits.push(TraitTemplate {
                         mod_id,
                         file,
-                        decl: tr.clone(),
+                        decl: alloc::rc::Rc::new(tr.clone()),
                     });
                     self.modules[mod_id].traits.insert(tr.name.clone(), tid);
                 }
@@ -569,7 +569,8 @@ impl Sema {
             needs_rpit_body: false,
         });
         if f.is_const {
-            self.const_fns.insert(fid, (mod_id, self_ty, f.clone()));
+            self.const_fns
+                .insert(fid, (mod_id, self_ty, alloc::rc::Rc::new(f.clone())));
         }
         self.pending_fns.push(PendingFn {
             mod_id,
@@ -664,7 +665,8 @@ impl Sema {
             needs_rpit_body: is_rpit,
         });
         if f.is_const {
-            self.const_fns.insert(fid, (mod_id, self_ty, f.clone()));
+            self.const_fns
+                .insert(fid, (mod_id, self_ty, alloc::rc::Rc::new(f.clone())));
         }
         let pf = PendingFn {
             mod_id,
@@ -1081,7 +1083,7 @@ impl Sema {
                     file: imp.file,
                     trait_id,
                     resolved_target: None,
-                    block: imp.block,
+                    block: alloc::rc::Rc::new(imp.block),
                 });
             } else {
                 remaining.push(imp);
@@ -1100,7 +1102,7 @@ impl Sema {
                     file: imp.file,
                     trait_id,
                     resolved_target: None,
-                    block: imp.block,
+                    block: alloc::rc::Rc::new(imp.block),
                 });
                 continue;
             }
@@ -1108,7 +1110,7 @@ impl Sema {
                 self.generic_impls.push(GenericImplTemplate {
                     mod_id: imp.mod_id,
                     file: imp.file,
-                    block: imp.block,
+                    block: alloc::rc::Rc::new(imp.block),
                 });
                 continue;
             }
@@ -1146,13 +1148,13 @@ impl Sema {
                 self.generic_impls.push(GenericImplTemplate {
                     mod_id: imp.mod_id,
                     file: imp.file,
-                    block: ImplBlock {
+                    block: alloc::rc::Rc::new(ImplBlock {
                         generics: Vec::new(),
                         trait_path: None,
                         target: imp.block.target,
                         items: generic_items,
                         span: imp.block.span,
-                    },
+                    }),
                 });
             }
         }

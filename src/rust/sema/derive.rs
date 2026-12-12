@@ -1111,13 +1111,13 @@ impl Sema {
                 file,
                 trait_id: Some(tid),
                 resolved_target,
-                block: ImplBlock {
+                block: alloc::rc::Rc::new(ImplBlock {
                     generics: impl_gens.clone(),
                     trait_path: Some((tpath_vec, Vec::new())),
                     target: target_ty_expr.clone(),
                     items,
                     span: D,
-                },
+                }),
             });
         };
 

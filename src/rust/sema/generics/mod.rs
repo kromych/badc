@@ -6,6 +6,7 @@ mod traits;
 
 use alloc::collections::BTreeMap;
 use alloc::format;
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -33,7 +34,7 @@ pub struct TraitId(pub u32);
 pub(crate) struct TraitTemplate {
     pub mod_id: usize,
     pub file: FileId,
-    pub decl: TraitDecl,
+    pub decl: Rc<TraitDecl>,
 }
 
 #[derive(Debug, Clone)]
@@ -42,7 +43,7 @@ pub(crate) struct TraitImplTemplate {
     pub file: FileId,
     pub trait_id: Option<TraitId>,
     pub resolved_target: Option<TypeId>,
-    pub block: ImplBlock,
+    pub block: Rc<ImplBlock>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -88,7 +89,7 @@ pub(crate) struct GenericFnTemplate {
 pub(crate) struct GenericImplTemplate {
     pub mod_id: usize,
     pub file: FileId,
-    pub block: ImplBlock,
+    pub block: Rc<ImplBlock>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -1226,38 +1227,92 @@ impl Sema {
         }
     }
 
+    pub(crate) fn sync_generic_impl_index(&mut self) {
+        let cur_len = self.generic_impls.len();
+        if self.generic_impl_index_len == cur_len {
+            return;
+        }
+        if self.generic_impl_index_len > cur_len {
+            self.generic_impl_method_index.clear();
+            self.generic_impl_const_index.clear();
+            self.generic_impl_index_len = 0;
+        }
+        for idx in self.generic_impl_index_len..cur_len {
+            let block = &self.generic_impls[idx].block;
+            for (item_idx, it) in block.items.iter().enumerate() {
+                match &it.kind {
+                    ItemKind::Fn(f) => {
+                        self.generic_impl_method_index
+                            .entry(f.name.clone())
+                            .or_default()
+                            .push((idx, item_idx));
+                    }
+                    ItemKind::Const(c) => {
+                        self.generic_impl_const_index
+                            .entry(c.name.clone())
+                            .or_default()
+                            .push((idx, item_idx));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        self.generic_impl_index_len = cur_len;
+    }
+
     /// Find a generic `impl` block matching `target_ty` that defines a method named `method`.
     pub(crate) fn find_generic_impl_method(
         &mut self,
         target_ty: TypeId,
         method: &str,
     ) -> Option<(usize, SubstEnv, FnDecl, Vec<Attr>, usize, FileId)> {
-        let n = self.generic_impls.len();
-        for idx in 0..n {
-            if !self.generic_impls[idx]
-                .block
-                .items
-                .iter()
-                .any(|it| matches!(&it.kind, ItemKind::Fn(f) if f.name == method))
+        self.sync_generic_impl_index();
+        let cur_len = self.generic_impls.len();
+        if self.generic_impl_method_cache.0 != cur_len {
+            self.generic_impl_method_cache.1.clear();
+            self.generic_impl_method_cache.0 = cur_len;
+        }
+        let key = (target_ty, String::from(method));
+        if let Some(cached) = self.generic_impl_method_cache.1.get(&key) {
+            let (idx, subst, item_idx) = cached.as_ref()?;
+            let imp = &self.generic_impls[*idx];
+            let item = &imp.block.items[*item_idx];
+            if let ItemKind::Fn(f) = &item.kind {
+                return Some((
+                    *idx,
+                    subst.clone(),
+                    f.clone(),
+                    item.attrs.clone(),
+                    imp.mod_id,
+                    imp.file,
+                ));
+            }
+            return None;
+        }
+        let Some(cands) = self.generic_impl_method_index.get(method).cloned() else {
+            self.generic_impl_method_cache.1.insert(key, None);
+            return None;
+        };
+        for (idx, item_idx) in cands {
+            let imp_mod = self.generic_impls[idx].mod_id;
+            let imp_file = self.generic_impls[idx].file;
+            let block = Rc::clone(&self.generic_impls[idx].block);
+            if let Some(subst) =
+                self.match_impl_target(&block.generics, &block.target, target_ty, imp_mod)
             {
-                continue;
+                let item = &block.items[item_idx];
+                if let ItemKind::Fn(f) = &item.kind {
+                    if self.generic_impls.len() == cur_len {
+                        self.generic_impl_method_cache
+                            .1
+                            .insert(key, Some((idx, subst.clone(), item_idx)));
+                    }
+                    return Some((idx, subst, f.clone(), item.attrs.clone(), imp_mod, imp_file));
+                }
             }
-            let imp = self.generic_impls[idx].clone();
-            let found_fn = imp.block.items.iter().find_map(|it| match &it.kind {
-                ItemKind::Fn(f) if f.name == method => Some((f.clone(), it.attrs.clone())),
-                _ => None,
-            });
-            let Some((fdecl, fattrs)) = found_fn else {
-                continue;
-            };
-            if let Some(subst) = self.match_impl_target(
-                &imp.block.generics,
-                &imp.block.target,
-                target_ty,
-                imp.mod_id,
-            ) {
-                return Some((idx, subst, fdecl, fattrs, imp.mod_id, imp.file));
-            }
+        }
+        if self.generic_impls.len() == cur_len {
+            self.generic_impl_method_cache.1.insert(key, None);
         }
         None
     }
@@ -1268,34 +1323,19 @@ impl Sema {
         target_ty: TypeId,
         const_name: &str,
     ) -> Option<(ConstVal, TypeId)> {
-        let n = self.generic_impls.len();
-        for idx in 0..n {
-            if !self.generic_impls[idx]
-                .block
-                .items
-                .iter()
-                .any(|it| matches!(&it.kind, ItemKind::Const(c) if c.name == const_name))
+        self.sync_generic_impl_index();
+        let cands = self.generic_impl_const_index.get(const_name)?.clone();
+        for (idx, item_idx) in cands {
+            let imp_mod = self.generic_impls[idx].mod_id;
+            let block = Rc::clone(&self.generic_impls[idx].block);
+            if let Some(subst) =
+                self.match_impl_target(&block.generics, &block.target, target_ty, imp_mod)
+                && let ItemKind::Const(cdecl) = &block.items[item_idx].kind
             {
-                continue;
-            }
-            let imp = self.generic_impls[idx].clone();
-            let found_const = imp.block.items.iter().find_map(|it| match &it.kind {
-                ItemKind::Const(c) if c.name == const_name => Some(c.clone()),
-                _ => None,
-            });
-            let Some(cdecl) = found_const else {
-                continue;
-            };
-            if let Some(subst) = self.match_impl_target(
-                &imp.block.generics,
-                &imp.block.target,
-                target_ty,
-                imp.mod_id,
-            ) {
                 self.push_subst(subst);
                 let res = (|| -> Result<(ConstVal, TypeId), RustError> {
-                    let cty = self.resolve_type(&cdecl.ty, imp.mod_id, Some(target_ty))?;
-                    self.eval_const_expr(&cdecl.init, Some(cty), imp.mod_id, Some(target_ty))
+                    let cty = self.resolve_type(&cdecl.ty, imp_mod, Some(target_ty))?;
+                    self.eval_const_expr(&cdecl.init, Some(cty), imp_mod, Some(target_ty))
                 })();
                 self.pop_subst();
                 if let Ok(val) = res {

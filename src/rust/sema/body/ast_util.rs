@@ -458,6 +458,9 @@ pub(super) fn expr_mentions_ident(expr: &Expr, name: &str) -> bool {
         | ExprKind::Cast { expr: inner, .. }
         | ExprKind::Field { base: inner, .. }
         | ExprKind::Try(inner)
+        | ExprKind::Let {
+            scrutinee: inner, ..
+        }
         | ExprKind::Return { value: Some(inner) }
         | ExprKind::Break {
             value: Some(inner), ..
@@ -498,9 +501,9 @@ pub(super) fn expr_mentions_ident(expr: &Expr, name: &str) -> bool {
         ExprKind::Closure { params, body, .. } => {
             !params.iter().any(|p| pat_binds_name(&p.pat, name)) && expr_mentions_ident(body, name)
         }
-        ExprKind::Block { block, .. } | ExprKind::Loop { body: block, .. } => {
-            block_mentions_ident(block, name)
-        }
+        ExprKind::Block { block, .. }
+        | ExprKind::Loop { body: block, .. }
+        | ExprKind::ConstBlock(block) => block_mentions_ident(block, name),
         ExprKind::If {
             cond,
             then_blk,
@@ -561,6 +564,73 @@ pub(super) fn expr_mentions_ident(expr: &Expr, name: &str) -> bool {
         }
         _ => false,
     }
+}
+
+pub(super) fn stmt_mentions_ident(st: &Stmt, name: &str) -> bool {
+    match &st.kind {
+        StmtKind::Let { init, else_blk, .. } => {
+            init.as_ref().is_some_and(|e| expr_mentions_ident(e, name))
+                || else_blk
+                    .as_ref()
+                    .is_some_and(|b| block_mentions_ident(b, name))
+        }
+        StmtKind::Expr { expr, .. } => expr_mentions_ident(expr, name),
+        StmtKind::Item(_) => false,
+    }
+}
+
+pub(super) fn stmts_mention_both(stmts: &[Stmt], tail: Option<&Expr>, a: &str, b: &str) -> bool {
+    for st in stmts {
+        if stmt_mentions_ident(st, a) && stmt_mentions_ident(st, b) {
+            return true;
+        }
+        if matches!(&st.kind, StmtKind::Let { pat, .. } if pat_binds_name(pat, a) || pat_binds_name(pat, b))
+        {
+            return false;
+        }
+    }
+    tail.is_some_and(|te| expr_mentions_ident(te, a) && expr_mentions_ident(te, b))
+}
+
+pub(super) fn pat_binds_any_mentioned(pat: &Pat, stmts: &[Stmt], tail: Option<&Expr>) -> bool {
+    let mentions = |n: &str| -> bool {
+        for st in stmts {
+            if stmt_mentions_ident(st, n) {
+                return true;
+            }
+            if matches!(&st.kind, StmtKind::Let { pat, .. } if pat_binds_name(pat, n)) {
+                return false;
+            }
+        }
+        tail.is_some_and(|te| expr_mentions_ident(te, n))
+    };
+    fn check_pat(pat: &Pat, mentions: &impl Fn(&str) -> bool) -> bool {
+        match &pat.kind {
+            PatKind::Ident { name, subpat, .. } => {
+                mentions(name) || subpat.as_deref().is_some_and(|s| check_pat(s, mentions))
+            }
+            PatKind::Tuple { elems, .. } | PatKind::TupleStruct { elems, .. } => {
+                elems.iter().any(|e| check_pat(e, mentions))
+            }
+            PatKind::Struct { fields, .. } => fields.iter().any(|f| check_pat(&f.pat, mentions)),
+            PatKind::Slice {
+                prefix,
+                rest,
+                suffix,
+            } => {
+                prefix.iter().any(|p| check_pat(p, mentions))
+                    || suffix.iter().any(|p| check_pat(p, mentions))
+                    || rest
+                        .as_ref()
+                        .and_then(|r| r.as_deref())
+                        .is_some_and(mentions)
+            }
+            PatKind::Or(ps) => ps.iter().any(|p| check_pat(p, mentions)),
+            PatKind::Ref { inner, .. } => check_pat(inner, mentions),
+            _ => false,
+        }
+    }
+    check_pat(pat, &mentions)
 }
 
 fn block_mentions_ident(block: &Block, name: &str) -> bool {

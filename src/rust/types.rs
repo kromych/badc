@@ -4,6 +4,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
+use hashbrown::HashMap;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FileId(pub u32);
@@ -215,7 +216,7 @@ pub struct TupleType {
     pub align: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct FnPtrType {
     pub params: Vec<TypeId>,
     pub ret: TypeId,
@@ -275,9 +276,23 @@ pub const TY_F64: TypeId = TypeId(17);
 pub const TY_STR: TypeId = TypeId(18);
 pub const TY_STR_REF: TypeId = TypeId(19);
 
+#[derive(Debug, Clone, Copy, Default)]
+struct UnaryInternCache {
+    ref_immut: Option<TypeId>,
+    ref_mut: Option<TypeId>,
+    ptr_immut: Option<TypeId>,
+    ptr_mut: Option<TypeId>,
+    slice: Option<TypeId>,
+}
+
 #[derive(Debug, Clone)]
 pub struct TypeTable {
     kinds: Vec<TypeKind>,
+    unary_cache: Vec<UnaryInternCache>,
+    array_cache: HashMap<(TypeId, u64), TypeId>,
+    tuple_cache: HashMap<Vec<TypeId>, TypeId>,
+    fn_ptr_cache: HashMap<FnPtrType, TypeId>,
+    dyn_trait_cache: HashMap<DynTraitType, TypeId>,
 }
 
 impl Default for TypeTable {
@@ -313,7 +328,16 @@ impl TypeTable {
                 inner: TY_STR,
             }, // 19
         ];
-        Self { kinds }
+        let mut unary_cache = vec![UnaryInternCache::default(); kinds.len()];
+        unary_cache[TY_STR.0 as usize].ref_immut = Some(TY_STR_REF);
+        Self {
+            kinds,
+            unary_cache,
+            array_cache: HashMap::new(),
+            tuple_cache: HashMap::new(),
+            fn_ptr_cache: HashMap::new(),
+            dyn_trait_cache: HashMap::new(),
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -335,6 +359,7 @@ impl TypeTable {
     pub fn push(&mut self, kind: TypeKind) -> TypeId {
         let id = TypeId(self.kinds.len() as u32);
         self.kinds.push(kind);
+        self.unary_cache.push(UnaryInternCache::default());
         id
     }
 
@@ -356,51 +381,68 @@ impl TypeTable {
     }
 
     pub fn intern_ptr(&mut self, mutable: bool, inner: TypeId) -> TypeId {
-        for (i, k) in self.kinds.iter().enumerate() {
-            if matches!(k, TypeKind::Ptr { mutable: m, inner: t } if *m == mutable && *t == inner) {
-                return TypeId(i as u32);
-            }
+        let idx = inner.0 as usize;
+        let cached = if mutable {
+            self.unary_cache[idx].ptr_mut
+        } else {
+            self.unary_cache[idx].ptr_immut
+        };
+        if let Some(id) = cached {
+            return id;
         }
-        self.push(TypeKind::Ptr { mutable, inner })
+        let id = self.push(TypeKind::Ptr { mutable, inner });
+        if mutable {
+            self.unary_cache[idx].ptr_mut = Some(id);
+        } else {
+            self.unary_cache[idx].ptr_immut = Some(id);
+        }
+        id
     }
 
     pub fn intern_ref(&mut self, mutable: bool, inner: TypeId) -> TypeId {
-        for (i, k) in self.kinds.iter().enumerate() {
-            if matches!(k, TypeKind::Ref { mutable: m, inner: t } if *m == mutable && *t == inner) {
-                return TypeId(i as u32);
-            }
+        let idx = inner.0 as usize;
+        let cached = if mutable {
+            self.unary_cache[idx].ref_mut
+        } else {
+            self.unary_cache[idx].ref_immut
+        };
+        if let Some(id) = cached {
+            return id;
         }
-        self.push(TypeKind::Ref { mutable, inner })
+        let id = self.push(TypeKind::Ref { mutable, inner });
+        if mutable {
+            self.unary_cache[idx].ref_mut = Some(id);
+        } else {
+            self.unary_cache[idx].ref_immut = Some(id);
+        }
+        id
     }
 
     pub fn intern_slice(&mut self, elem: TypeId) -> TypeId {
-        for (i, k) in self.kinds.iter().enumerate() {
-            if matches!(k, TypeKind::Slice(e) if *e == elem) {
-                return TypeId(i as u32);
-            }
+        let idx = elem.0 as usize;
+        if let Some(id) = self.unary_cache[idx].slice {
+            return id;
         }
-        self.push(TypeKind::Slice(elem))
+        let id = self.push(TypeKind::Slice(elem));
+        self.unary_cache[idx].slice = Some(id);
+        id
     }
 
     pub fn intern_array(&mut self, elem: TypeId, len: u64) -> TypeId {
-        for (i, k) in self.kinds.iter().enumerate() {
-            if matches!(k, TypeKind::Array { elem: e, len: l } if *e == elem && *l == len) {
-                return TypeId(i as u32);
-            }
+        if let Some(&id) = self.array_cache.get(&(elem, len)) {
+            return id;
         }
-        self.push(TypeKind::Array { elem, len })
+        let id = self.push(TypeKind::Array { elem, len });
+        self.array_cache.insert((elem, len), id);
+        id
     }
 
     pub fn intern_tuple(&mut self, elems: Vec<TypeId>) -> TypeId {
         if elems.is_empty() {
             return TY_UNIT;
         }
-        for (i, k) in self.kinds.iter().enumerate() {
-            if let TypeKind::Tuple(t) = k
-                && t.elems == elems
-            {
-                return TypeId(i as u32);
-            }
+        if let Some(&id) = self.tuple_cache.get(&elems) {
+            return id;
         }
         let mut offsets = Vec::with_capacity(elems.len());
         let mut off = 0u64;
@@ -414,12 +456,14 @@ impl TypeTable {
             max_align = max_align.max(ea);
         }
         let size = align_up(off, max_align);
-        self.push(TypeKind::Tuple(TupleType {
-            elems,
+        let id = self.push(TypeKind::Tuple(TupleType {
+            elems: elems.clone(),
             offsets,
             size,
             align: max_align,
-        }))
+        }));
+        self.tuple_cache.insert(elems, id);
+        id
     }
 
     pub fn recompute_all_aggregate_layouts(&mut self) -> bool {
@@ -547,21 +591,21 @@ impl TypeTable {
     }
 
     pub fn intern_fn_ptr(&mut self, fp: FnPtrType) -> TypeId {
-        for (i, k) in self.kinds.iter().enumerate() {
-            if matches!(k, TypeKind::FnPtr(existing) if existing == &fp) {
-                return TypeId(i as u32);
-            }
+        if let Some(&id) = self.fn_ptr_cache.get(&fp) {
+            return id;
         }
-        self.push(TypeKind::FnPtr(fp))
+        let id = self.push(TypeKind::FnPtr(fp.clone()));
+        self.fn_ptr_cache.insert(fp, id);
+        id
     }
 
     pub fn intern_dyn_trait(&mut self, dt: DynTraitType) -> TypeId {
-        for (i, k) in self.kinds.iter().enumerate() {
-            if matches!(k, TypeKind::DynTrait(existing) if existing == &dt) {
-                return TypeId(i as u32);
-            }
+        if let Some(&id) = self.dyn_trait_cache.get(&dt) {
+            return id;
         }
-        self.push(TypeKind::DynTrait(dt))
+        let id = self.push(TypeKind::DynTrait(dt.clone()));
+        self.dyn_trait_cache.insert(dt, id);
+        id
     }
 
     pub fn is_unsized(&self, id: TypeId) -> bool {

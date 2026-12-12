@@ -15,7 +15,8 @@ use crate::rust::types::*;
 use super::BodyChecker;
 use super::ast_util::{
     expr_mentions_ident, is_untyped_float_expr, is_untyped_int_expr, is_var_path,
-    pat_binds_any_var, pat_binds_name, type_expr_has_infer, type_expr_mentions_ident,
+    pat_binds_any_mentioned, pat_binds_any_var, pat_binds_name, stmt_mentions_ident,
+    stmts_mention_both, type_expr_has_infer, type_expr_mentions_ident,
 };
 
 impl<'a> BodyChecker<'a> {
@@ -970,12 +971,31 @@ impl<'a> BodyChecker<'a> {
         if self.ctor_hint_depth >= 8 {
             return None;
         }
+        let mut shadowed = false;
+        let mut shadow_limit = stmts.len();
+        let mut last_mention_idx: Option<usize> = None;
+        for (i, st) in stmts.iter().enumerate() {
+            if stmt_mentions_ident(st, name) {
+                last_mention_idx = Some(i);
+            }
+            if matches!(&st.kind, StmtKind::Let { pat, .. } if pat_binds_name(pat, name)) {
+                shadowed = true;
+                shadow_limit = i + 1;
+                break;
+            }
+        }
+        let tail_mentions = !shadowed && tail.is_some_and(|te| expr_mentions_ident(te, name));
+        if last_mention_idx.is_none() && !tail_mentions {
+            return None;
+        }
+        let scan_end = if tail_mentions {
+            shadow_limit
+        } else {
+            last_mention_idx.unwrap() + 1
+        };
         let env_mark = self.hint_env.len();
         self.hint_env.push((String::from(name), None));
-        let shadowed = stmts
-            .iter()
-            .any(|st| matches!(&st.kind, StmtKind::Let { pat, .. } if pat_binds_name(pat, name)));
-        if !shadowed
+        if tail_mentions
             && let Some(te) = tail
             && let Some(exp) = block_expected
             && let Some(t) = self.unwrap_var_use(te, name, exp)
@@ -986,7 +1006,7 @@ impl<'a> BodyChecker<'a> {
         let mut found = None;
         let mut unsized_fallback: Option<TypeId> = None;
         let mut push_untyped_fallback: Option<TypeId> = None;
-        for (idx_s, st) in stmts.iter().enumerate() {
+        for (idx_s, st) in stmts[..scan_end].iter().enumerate() {
             let rem_s = &stmts[idx_s + 1..];
             match &st.kind {
                 StmtKind::Let {
@@ -995,13 +1015,27 @@ impl<'a> BodyChecker<'a> {
                     init,
                     else_blk,
                 } => {
-                    let ann = ty
+                    let init_mentions = init
                         .as_ref()
-                        .filter(|te| !type_expr_has_infer(te))
-                        .and_then(|te| self.sema.resolve_type(te, self.mod_id, self.self_ty).ok());
-                    if let Some(ie) = init
-                        && expr_mentions_ident(ie, name)
-                    {
+                        .is_some_and(|ie| expr_mentions_ident(ie, name));
+                    let has_later = idx_s + 1 < scan_end || tail_mentions;
+                    let binds_later = has_later
+                        && !pat_binds_name(pat, name)
+                        && pat_binds_any_mentioned(
+                            pat,
+                            &stmts[idx_s + 1..scan_end],
+                            if tail_mentions { tail } else { None },
+                        );
+                    let ann = if init_mentions || binds_later {
+                        ty.as_ref()
+                            .filter(|te| !type_expr_has_infer(te))
+                            .and_then(|te| {
+                                self.sema.resolve_type(te, self.mod_id, self.self_ty).ok()
+                            })
+                    } else {
+                        None
+                    };
+                    if init_mentions && let Some(ie) = init {
                         let eff_ann = ann.or_else(|| {
                             if let PatKind::Ident {
                                 name: tname,
@@ -1132,6 +1166,9 @@ impl<'a> BodyChecker<'a> {
                     if pat_binds_name(pat, name) {
                         break;
                     }
+                    if !binds_later {
+                        continue;
+                    }
                     let bty_opt = ann
                         .or_else(|| init.as_ref().and_then(|ie| self.quick_infer_expr_ty(ie)))
                         .or_else(|| {
@@ -1141,6 +1178,7 @@ impl<'a> BodyChecker<'a> {
                                 ..
                             } = &pat.kind
                                 && bname != name
+                                && !self.hint_env.iter().any(|(n, _)| n == bname)
                                 && let Some(ie) = init
                                 && (is_untyped_int_expr(ie) || is_untyped_float_expr(ie))
                             {
@@ -1149,7 +1187,14 @@ impl<'a> BodyChecker<'a> {
                                 {
                                     return Some(t);
                                 }
-                                if self.ctor_hint_depth < 4 {
+                                if self.ctor_hint_depth < 4
+                                    && stmts_mention_both(
+                                        &stmts[idx_s + 1..scan_end],
+                                        if tail_mentions { tail } else { None },
+                                        name,
+                                        bname,
+                                    )
+                                {
                                     self.ctor_hint_depth += 1;
                                     let h = self.scan_stmts_for_var_hint(
                                         bname,
@@ -1168,6 +1213,9 @@ impl<'a> BodyChecker<'a> {
                     }
                 }
                 StmtKind::Expr { expr, .. } => {
+                    if !expr_mentions_ident(expr, name) {
+                        continue;
+                    }
                     if let Some(t) = self.scan_expr_for_var_hint(name, expr) {
                         if self.sema.types.is_unsized(t) {
                             unsized_fallback = unsized_fallback.or(Some(t));
@@ -1426,7 +1474,8 @@ impl<'a> BodyChecker<'a> {
                 if let Some(t) = self.scan_destr_assign_hint(lhs, rhs, name, false) {
                     return Some(t);
                 }
-                if let Some(lt) = self.quick_infer_expr_ty(lhs)
+                if expr_mentions_ident(rhs, name)
+                    && let Some(lt) = self.quick_infer_expr_ty(lhs)
                     && let Some(t) = self.unwrap_var_use(rhs, name, lt)
                 {
                     return Some(t);
@@ -1442,7 +1491,8 @@ impl<'a> BodyChecker<'a> {
                     {
                         return Some(t);
                     }
-                    if let Some(lt) = self.quick_infer_expr_ty(lhs)
+                    if expr_mentions_ident(rhs, name)
+                        && let Some(lt) = self.quick_infer_expr_ty(lhs)
                         && let Some(t) = self.unwrap_var_use(rhs, name, lt)
                     {
                         return Some(t);
@@ -1465,18 +1515,25 @@ impl<'a> BodyChecker<'a> {
                     self.hint_env.truncate(mark);
                     return res;
                 }
+                let lhs_has = expr_mentions_ident(lhs, name);
+                let rhs_has = expr_mentions_ident(rhs, name);
+                if !lhs_has && !rhs_has {
+                    return None;
+                }
                 if !matches!(
                     op,
                     BinOpKind::Shl | BinOpKind::Shr | BinOpKind::LogAnd | BinOpKind::LogOr
                 ) {
-                    if !is_untyped_int_expr(rhs)
+                    if lhs_has
+                        && !is_untyped_int_expr(rhs)
                         && !is_some_untyped_num(rhs)
                         && let Some(rt) = self.quick_infer_expr_ty(rhs)
                         && let Some(t) = self.unwrap_var_use(lhs, name, rt)
                     {
                         return Some(t);
                     }
-                    if !is_untyped_int_expr(lhs)
+                    if rhs_has
+                        && !is_untyped_int_expr(lhs)
                         && !is_some_untyped_num(lhs)
                         && let Some(lt) = self.quick_infer_expr_ty(lhs)
                         && let Some(t) = self.unwrap_var_use(rhs, name, lt)
@@ -1484,24 +1541,43 @@ impl<'a> BodyChecker<'a> {
                         return Some(t);
                     }
                 }
-                self.scan_expr_for_var_hint(name, lhs)
-                    .or_else(|| self.scan_expr_for_var_hint(name, rhs))
+                if lhs_has && let Some(t) = self.scan_expr_for_var_hint(name, lhs) {
+                    return Some(t);
+                }
+                if rhs_has {
+                    self.scan_expr_for_var_hint(name, rhs)
+                } else {
+                    None
+                }
             }
             ExprKind::AssertEq { lhs, rhs, .. } => {
-                if !is_untyped_int_expr(rhs)
+                let lhs_has = expr_mentions_ident(lhs, name);
+                let rhs_has = expr_mentions_ident(rhs, name);
+                if !lhs_has && !rhs_has {
+                    return None;
+                }
+                if lhs_has
+                    && !is_untyped_int_expr(rhs)
                     && let Some(rt) = self.quick_infer_expr_ty(rhs)
                     && let Some(t) = self.unwrap_var_use(lhs, name, rt)
                 {
                     return Some(t);
                 }
-                if !is_untyped_int_expr(lhs)
+                if rhs_has
+                    && !is_untyped_int_expr(lhs)
                     && let Some(lt) = self.quick_infer_expr_ty(lhs)
                     && let Some(t) = self.unwrap_var_use(rhs, name, lt)
                 {
                     return Some(t);
                 }
-                self.scan_expr_for_var_hint(name, lhs)
-                    .or_else(|| self.scan_expr_for_var_hint(name, rhs))
+                if lhs_has && let Some(t) = self.scan_expr_for_var_hint(name, lhs) {
+                    return Some(t);
+                }
+                if rhs_has {
+                    self.scan_expr_for_var_hint(name, rhs)
+                } else {
+                    None
+                }
             }
             ExprKind::Unary { expr: inner, .. }
             | ExprKind::Cast { expr: inner, .. }

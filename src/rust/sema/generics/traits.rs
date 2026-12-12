@@ -4,6 +4,7 @@
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::format;
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -18,6 +19,38 @@ use crate::rust::span::Span;
 use crate::rust::types::*;
 
 impl Sema {
+    /// Eagerly resolve concrete `resolved_target` on all non-generic trait impls once
+    /// struct/enum/alias layouts have been finalized so `sync_trait_impl_index` can
+    /// bucket them directly by `(TypeId, method_name)` for O(1) lookup.
+    pub(crate) fn resolve_concrete_trait_impl_targets(&mut self) {
+        let saved = core::mem::take(&mut self.subst_stack);
+        let n = self.trait_impls.len();
+        let mut any_resolved = false;
+        for idx in 0..n {
+            if self.trait_impls[idx].resolved_target.is_none()
+                && self.trait_impls[idx].block.generics.is_empty()
+            {
+                let imp_mod = self.trait_impls[idx].mod_id;
+                let block = Rc::clone(&self.trait_impls[idx].block);
+                if let Ok(rt) = self.resolve_type(&block.target, imp_mod, None) {
+                    self.trait_impls[idx].resolved_target = Some(rt);
+                    any_resolved = true;
+                }
+            }
+        }
+        self.subst_stack = saved;
+        if any_resolved {
+            self.trait_impl_index_len = 0;
+            self.trait_impl_method_index.clear();
+            self.trait_impl_concrete_methods.clear();
+            self.trait_impl_const_index.clear();
+            self.trait_impl_assoc_type_index.clear();
+            self.trait_impls_by_trait.clear();
+            self.trait_impl_method_cache.1.clear();
+            self.type_impls_trait_cache.1.clear();
+        }
+    }
+
     /// Check whether `concrete_ty` satisfies a given trait (either via a specific/generic
     /// `impl Trait for Target` or a blanket `impl<T: Bound> Trait for T`).
     pub(crate) fn type_implements_trait(&mut self, concrete_ty: TypeId, trait_id: TraitId) -> bool {
@@ -43,6 +76,37 @@ impl Sema {
         if depth > 24 {
             return false;
         }
+        if depth == 0 {
+            let cur_len = self.trait_impls.len();
+            if self.type_impls_trait_cache.0 != cur_len {
+                self.type_impls_trait_cache.1.clear();
+                self.type_impls_trait_cache.0 = cur_len;
+            }
+            let key = (concrete_ty, trait_id, trait_arg_tys.to_vec());
+            if let Some(&cached) = self.type_impls_trait_cache.1.get(&key) {
+                return cached;
+            }
+            let res = self.type_implements_trait_depth_uncached(
+                concrete_ty,
+                trait_id,
+                trait_arg_tys,
+                depth,
+            );
+            if self.trait_impls.len() == cur_len {
+                self.type_impls_trait_cache.1.insert(key, res);
+            }
+            return res;
+        }
+        self.type_implements_trait_depth_uncached(concrete_ty, trait_id, trait_arg_tys, depth)
+    }
+
+    fn type_implements_trait_depth_uncached(
+        &mut self,
+        concrete_ty: TypeId,
+        trait_id: TraitId,
+        trait_arg_tys: &[TypeId],
+        depth: usize,
+    ) -> bool {
         if let TypeKind::DynTrait(dt) = self.types.get(concrete_ty).clone()
             && dt.trait_id < self.traits.len()
         {
@@ -60,25 +124,19 @@ impl Sema {
                     if trait_arg_tys.is_empty() {
                         return true;
                     }
-                    let (imp_gens, imp_target, imp_targs, imp_mod) = {
-                        let imp = &self.trait_impls[idx];
-                        (
-                            imp.block.generics.clone(),
-                            imp.block.target.clone(),
-                            imp.block
-                                .trait_path
-                                .as_ref()
-                                .map_or_else(Vec::new, |(_, a)| a.clone()),
-                            imp.mod_id,
-                        )
-                    };
+                    let imp_mod = self.trait_impls[idx].mod_id;
+                    let block = Rc::clone(&self.trait_impls[idx].block);
+                    let imp_targs = block
+                        .trait_path
+                        .as_ref()
+                        .map_or(&[][..], |(_, a)| a.as_slice());
                     if self
                         .match_impl_target_with_trait_args(
-                            &imp_gens,
-                            &imp_target,
+                            &block.generics,
+                            &block.target,
                             concrete_ty,
                             Some(trait_id),
-                            &imp_targs,
+                            imp_targs,
                             trait_arg_tys,
                             imp_mod,
                         )
@@ -90,10 +148,10 @@ impl Sema {
                 continue;
             }
             if self.trait_impls[idx].block.generics.is_empty() {
-                let target_te = self.trait_impls[idx].block.target.clone();
                 let imp_mod = self.trait_impls[idx].mod_id;
+                let block = Rc::clone(&self.trait_impls[idx].block);
                 let saved = core::mem::take(&mut self.subst_stack);
-                let resolved = self.resolve_type(&target_te, imp_mod, None).ok();
+                let resolved = self.resolve_type(&block.target, imp_mod, None).ok();
                 self.subst_stack = saved;
                 if let Some(rt) = resolved {
                     self.trait_impls[idx].resolved_target = Some(rt);
@@ -101,24 +159,17 @@ impl Sema {
                         if trait_arg_tys.is_empty() {
                             return true;
                         }
-                        let (imp_gens, imp_target, imp_targs) = {
-                            let imp = &self.trait_impls[idx];
-                            (
-                                imp.block.generics.clone(),
-                                imp.block.target.clone(),
-                                imp.block
-                                    .trait_path
-                                    .as_ref()
-                                    .map_or_else(Vec::new, |(_, a)| a.clone()),
-                            )
-                        };
+                        let imp_targs = block
+                            .trait_path
+                            .as_ref()
+                            .map_or(&[][..], |(_, a)| a.as_slice());
                         if self
                             .match_impl_target_with_trait_args(
-                                &imp_gens,
-                                &imp_target,
+                                &block.generics,
+                                &block.target,
                                 concrete_ty,
                                 Some(trait_id),
-                                &imp_targs,
+                                imp_targs,
                                 trait_arg_tys,
                                 imp_mod,
                             )
@@ -130,19 +181,15 @@ impl Sema {
                     continue;
                 }
             }
-            let (imp_gens, imp_target, imp_targs, imp_mod) = {
-                let imp = &self.trait_impls[idx];
-                (
-                    imp.block.generics.clone(),
-                    imp.block.target.clone(),
-                    imp.block
-                        .trait_path
-                        .as_ref()
-                        .map_or_else(Vec::new, |(_, a)| a.clone()),
-                    imp.mod_id,
-                )
-            };
-            if let Some(pname) = blanket_target_param(&imp_gens, &imp_target) {
+            let imp_mod = self.trait_impls[idx].mod_id;
+            let block = Rc::clone(&self.trait_impls[idx].block);
+            let imp_gens = &block.generics;
+            let imp_target = &block.target;
+            let imp_targs = block
+                .trait_path
+                .as_ref()
+                .map_or(&[][..], |(_, a)| a.as_slice());
+            if let Some(pname) = blanket_target_param(imp_gens, imp_target) {
                 let mut inf_t = BTreeMap::new();
                 let mut inf_c = BTreeMap::new();
                 inf_t.insert(String::from(pname), concrete_ty);
@@ -150,12 +197,12 @@ impl Sema {
                     for (ga, &aty) in imp_targs.iter().zip(trait_arg_tys.iter()) {
                         if let GenericArg::Type(te) = ga {
                             self.unify_type_expr(
-                                te, aty, &imp_gens, &mut inf_t, &mut inf_c, imp_mod, None,
+                                te, aty, imp_gens, &mut inf_t, &mut inf_c, imp_mod, None,
                             );
                         }
                     }
                 }
-                self.deduce_assoc_bounds(&imp_gens, imp_mod, &mut inf_t, &mut inf_c);
+                self.deduce_assoc_bounds(imp_gens, imp_mod, &mut inf_t, &mut inf_c);
                 let subst = SubstEnv {
                     types: inf_t,
                     consts: inf_c,
@@ -199,24 +246,24 @@ impl Sema {
                     && self.satisfies_param_bounds(
                         concrete_ty,
                         pname,
-                        &imp_gens,
+                        imp_gens,
                         Some(&subst),
                         imp_mod,
                         depth + 1,
                     )
-                    && self.satisfies_subst_bounds(&subst, &imp_gens, imp_mod, depth + 1)
+                    && self.satisfies_subst_bounds(&subst, imp_gens, imp_mod, depth + 1)
                 {
                     return true;
                 }
             } else if let Some(subst) = self.match_impl_target_with_trait_args(
-                &imp_gens,
-                &imp_target,
+                imp_gens,
+                imp_target,
                 concrete_ty,
                 Some(trait_id),
-                &imp_targs,
+                imp_targs,
                 trait_arg_tys,
                 imp_mod,
-            ) && self.satisfies_subst_bounds(&subst, &imp_gens, imp_mod, depth + 1)
+            ) && self.satisfies_subst_bounds(&subst, imp_gens, imp_mod, depth + 1)
             {
                 return true;
             }
@@ -392,6 +439,9 @@ impl Sema {
         }
         if self.trait_impl_index_len > cur_len {
             self.trait_impl_method_index.clear();
+            self.trait_impl_concrete_methods.clear();
+            self.trait_impl_const_index.clear();
+            self.trait_impl_assoc_type_index.clear();
             self.trait_impls_by_trait.clear();
             self.trait_impl_index_len = 0;
         }
@@ -407,29 +457,80 @@ impl Sema {
             } else {
                 1
             };
+            let is_blanket = bucket == 2;
             let mut mnames: Vec<String> = Vec::new();
+            let mut cnames: Vec<String> = Vec::new();
+            let mut tnames: Vec<String> = Vec::new();
             for it in &imp.block.items {
-                if let ItemKind::Fn(f) = &it.kind
-                    && !mnames.contains(&f.name)
-                {
-                    mnames.push(f.name.clone());
+                match &it.kind {
+                    ItemKind::Fn(f) if !mnames.contains(&f.name) => {
+                        mnames.push(f.name.clone());
+                    }
+                    ItemKind::Const(c) if !cnames.contains(&c.name) => {
+                        cnames.push(c.name.clone());
+                    }
+                    ItemKind::TypeAlias { name, .. } if !tnames.contains(name) => {
+                        tnames.push(name.clone());
+                    }
+                    _ => {}
                 }
             }
             if let Some(tid) = imp.trait_id {
                 for it in &self.traits[tid.0 as usize].decl.items {
-                    if let TraitItem::Fn(f) = it
-                        && !mnames.contains(&f.name)
-                    {
-                        mnames.push(f.name.clone());
+                    match it {
+                        TraitItem::Fn(f) if !mnames.contains(&f.name) => {
+                            mnames.push(f.name.clone());
+                        }
+                        TraitItem::Const {
+                            name,
+                            default: Some(_),
+                            ..
+                        } if !cnames.contains(name) => {
+                            cnames.push(name.clone());
+                        }
+                        TraitItem::Type {
+                            name,
+                            default: Some(_),
+                            ..
+                        } if !tnames.contains(name) => {
+                            tnames.push(name.clone());
+                        }
+                        _ => {}
                     }
                 }
             }
+            let resolved_target = imp.resolved_target;
             for mname in mnames {
-                let entry = self.trait_impl_method_index.entry(mname).or_default();
-                match bucket {
-                    0 => entry.0.push(idx),
-                    1 => entry.1.push(idx),
-                    _ => entry.2.push(idx),
+                if bucket == 0
+                    && let Some(rt) = resolved_target
+                {
+                    self.trait_impl_concrete_methods
+                        .entry((rt, mname))
+                        .or_default()
+                        .push(idx);
+                } else {
+                    let entry = self.trait_impl_method_index.entry(mname).or_default();
+                    match bucket {
+                        0 => entry.0.push(idx),
+                        1 => entry.1.push(idx),
+                        _ => entry.2.push(idx),
+                    }
+                }
+            }
+            for cname in cnames {
+                let entry = self.trait_impl_const_index.entry(cname).or_default();
+                if is_blanket {
+                    entry.1.push(idx);
+                } else {
+                    entry.0.push(idx);
+                }
+            }
+            for tname in tnames {
+                let entry = self.trait_impl_assoc_type_index.entry(tname).or_default();
+                if is_blanket {
+                    entry.1.push(idx);
+                } else {
+                    entry.0.push(idx);
                 }
             }
         }
@@ -445,8 +546,62 @@ impl Sema {
         require_self: bool,
     ) -> Option<(usize, SubstEnv, FnDecl, Vec<Attr>, usize, FileId)> {
         self.sync_trait_impl_index();
-        let (concrete_idxs, generic_idxs, blanket_idxs) =
-            self.trait_impl_method_index.get(method)?.clone();
+        let cur_len = self.trait_impls.len();
+        if self.trait_impl_method_cache.0 != cur_len {
+            self.trait_impl_method_cache.1.clear();
+            self.trait_impl_method_cache.0 = cur_len;
+        }
+        let cache_key = (
+            target_ty,
+            String::from(method),
+            required_trait,
+            trait_arg_tys.to_vec(),
+            require_self,
+        );
+        if let Some(cached) = self.trait_impl_method_cache.1.get(&cache_key) {
+            let (idx, subst) = cached.as_ref()?;
+            let (fdecl, fattrs, fn_mod, fn_file) =
+                self.lookup_trait_impl_or_default_method(&self.trait_impls[*idx], method)?;
+            return Some((*idx, subst.clone(), fdecl, fattrs, fn_mod, fn_file));
+        }
+        let res = self.find_trait_impl_method_ex_uncached(
+            target_ty,
+            method,
+            required_trait,
+            trait_arg_tys,
+            require_self,
+        );
+        if self.trait_impls.len() == cur_len {
+            let val = res.as_ref().map(|(idx, subst, ..)| (*idx, subst.clone()));
+            self.trait_impl_method_cache.1.insert(cache_key, val);
+        }
+        res
+    }
+
+    fn find_trait_impl_method_ex_uncached(
+        &mut self,
+        target_ty: TypeId,
+        method: &str,
+        required_trait: Option<TraitId>,
+        trait_arg_tys: &[TypeId],
+        require_self: bool,
+    ) -> Option<(usize, SubstEnv, FnDecl, Vec<Attr>, usize, FileId)> {
+        let mut concrete_idxs = self
+            .trait_impl_concrete_methods
+            .get(&(target_ty, String::from(method)))
+            .cloned()
+            .unwrap_or_default();
+        let (unresolved_concrete, generic_idxs, blanket_idxs) = self
+            .trait_impl_method_index
+            .get(method)
+            .cloned()
+            .unwrap_or_default();
+        if !unresolved_concrete.is_empty() {
+            concrete_idxs.extend(unresolved_concrete);
+        }
+        if concrete_idxs.is_empty() && generic_idxs.is_empty() && blanket_idxs.is_empty() {
+            return None;
+        }
         type TraitMethodMatch = (usize, SubstEnv, FnDecl, Vec<Attr>, usize, FileId);
         // Pass 1a: concrete non-generic trait impls (including resolved local derives).
         // Pass 1b: generic non-blanket trait impls (e.g. `impl<T> Debug for &T`).
@@ -480,13 +635,13 @@ impl Sema {
                 let imp_resolved = imp_ref.resolved_target;
                 let imp_trait_id = imp_ref.trait_id;
                 let imp_mod = imp_ref.mod_id;
-                let imp_gens = imp_ref.block.generics.clone();
-                let imp_target = imp_ref.block.target.clone();
-                let trait_args = imp_ref
-                    .block
+                let block = Rc::clone(&imp_ref.block);
+                let imp_gens = &block.generics;
+                let imp_target = &block.target;
+                let trait_args = block
                     .trait_path
                     .as_ref()
-                    .map_or_else(Vec::new, |(_, a)| a.clone());
+                    .map_or(&[][..], |(_, a)| a.as_slice());
                 let matched = if let Some(rt) = imp_resolved {
                     if rt == target_ty {
                         let mut args_ok = true;
@@ -525,14 +680,14 @@ impl Sema {
                         None
                     }
                 } else if let Some(subst) = self.match_impl_target_with_trait_args(
-                    &imp_gens,
-                    &imp_target,
+                    imp_gens,
+                    imp_target,
                     target_ty,
                     imp_trait_id,
-                    &trait_args,
+                    trait_args,
                     trait_arg_tys,
                     imp_mod,
-                ) && self.satisfies_subst_bounds(&subst, &imp_gens, imp_mod, 1)
+                ) && self.satisfies_subst_bounds(&subst, imp_gens, imp_mod, 1)
                 {
                     Some(subst)
                 } else {
@@ -545,18 +700,18 @@ impl Sema {
                         || matches!(fdecl.params.first(), Some(FnParam::SelfParam { .. })))
                 {
                     self.bind_trait_impl_header_type_args(
-                        &imp_gens,
+                        imp_gens,
                         imp_trait_id,
-                        &trait_args,
+                        trait_args,
                         imp_mod,
-                        self.trait_impls[idx].block.span,
+                        block.span,
                         target_ty,
                         &mut subst,
                     );
                     if concrete_only {
                         return Some((idx, subst, fdecl, fattrs, fn_mod, fn_file));
                     }
-                    let spec = trait_target_specificity(&imp_gens, &imp_target);
+                    let spec = trait_target_specificity(imp_gens, imp_target);
                     if best_generic.as_ref().is_none_or(|(bs, _)| spec > *bs) {
                         best_generic = Some((spec, (idx, subst, fdecl, fattrs, fn_mod, fn_file)));
                     }
@@ -576,30 +731,30 @@ impl Sema {
             }
             let imp_trait_id = imp_ref.trait_id;
             let imp_mod = imp_ref.mod_id;
-            let imp_gens = imp_ref.block.generics.clone();
-            let imp_target = imp_ref.block.target.clone();
-            let trait_args = imp_ref
-                .block
+            let block = Rc::clone(&imp_ref.block);
+            let imp_gens = &block.generics;
+            let imp_target = &block.target;
+            let trait_args = block
                 .trait_path
                 .as_ref()
-                .map_or_else(Vec::new, |(_, a)| a.clone());
-            let Some(pname) = blanket_target_param(&imp_gens, &imp_target) else {
+                .map_or(&[][..], |(_, a)| a.as_slice());
+            let Some(pname) = blanket_target_param(imp_gens, imp_target) else {
                 continue;
             };
-            if self.satisfies_param_bounds(target_ty, pname, &imp_gens, None, imp_mod, 1) {
+            if self.satisfies_param_bounds(target_ty, pname, imp_gens, None, imp_mod, 1) {
                 let mut subst = if !trait_arg_tys.is_empty() {
                     let Some(s) = self.match_impl_target_with_trait_args(
-                        &imp_gens,
-                        &imp_target,
+                        imp_gens,
+                        imp_target,
                         target_ty,
                         imp_trait_id,
-                        &trait_args,
+                        trait_args,
                         trait_arg_tys,
                         imp_mod,
                     ) else {
                         continue;
                     };
-                    if !self.satisfies_subst_bounds(&s, &imp_gens, imp_mod, 1) {
+                    if !self.satisfies_subst_bounds(&s, imp_gens, imp_mod, 1) {
                         continue;
                     }
                     s
@@ -619,14 +774,14 @@ impl Sema {
                         self.unify_fn_bound(
                             fb,
                             target_ty,
-                            &imp_gens,
+                            imp_gens,
                             &mut inf_types,
                             &mut inf_consts,
                             imp_mod,
                             Some(target_ty),
                         );
                     }
-                    self.deduce_assoc_bounds(&imp_gens, imp_mod, &mut inf_types, &mut inf_consts);
+                    self.deduce_assoc_bounds(imp_gens, imp_mod, &mut inf_types, &mut inf_consts);
                     for (k, v) in inf_types {
                         s.types.insert(k, v);
                     }
@@ -639,7 +794,7 @@ impl Sema {
                         }
                         GenericParam::Const { name, .. } => s.consts.contains_key(name),
                     });
-                    if !all_bound || !self.satisfies_subst_bounds(&s, &imp_gens, imp_mod, 1) {
+                    if !all_bound || !self.satisfies_subst_bounds(&s, imp_gens, imp_mod, 1) {
                         continue;
                     }
                     s
@@ -650,11 +805,11 @@ impl Sema {
                         || matches!(fdecl.params.first(), Some(FnParam::SelfParam { .. })))
                 {
                     self.bind_trait_impl_header_type_args(
-                        &imp_gens,
+                        imp_gens,
                         imp_trait_id,
-                        &trait_args,
+                        trait_args,
                         imp_mod,
-                        self.trait_impls[idx].block.span,
+                        block.span,
                         target_ty,
                         &mut subst,
                     );
@@ -1194,60 +1349,6 @@ impl Sema {
         false
     }
 
-    fn trait_impl_has_assoc_type(&self, imp: &TraitImplTemplate, assoc_name: &str) -> bool {
-        if imp
-            .block
-            .items
-            .iter()
-            .any(|it| matches!(&it.kind, ItemKind::TypeAlias { name, .. } if name == assoc_name))
-        {
-            return true;
-        }
-        if let Some(tid) = imp.trait_id {
-            let tr = &self.traits[tid.0 as usize];
-            if tr.decl.items.iter().any(|it| {
-                matches!(
-                    it,
-                    TraitItem::Type {
-                        name,
-                        default: Some(_),
-                        ..
-                    } if name == assoc_name
-                )
-            }) {
-                return true;
-            }
-        }
-        false
-    }
-
-    fn trait_impl_has_assoc_const(&self, imp: &TraitImplTemplate, const_name: &str) -> bool {
-        if imp
-            .block
-            .items
-            .iter()
-            .any(|it| matches!(&it.kind, ItemKind::Const(c) if c.name == const_name))
-        {
-            return true;
-        }
-        if let Some(tid) = imp.trait_id {
-            let tr = &self.traits[tid.0 as usize];
-            if tr.decl.items.iter().any(|it| {
-                matches!(
-                    it,
-                    TraitItem::Const {
-                        name,
-                        default: Some(_),
-                        ..
-                    } if name == const_name
-                )
-            }) {
-                return true;
-            }
-        }
-        false
-    }
-
     pub(crate) fn lookup_trait_impl_or_default_method(
         &self,
         imp: &TraitImplTemplate,
@@ -1391,19 +1492,15 @@ impl Sema {
             }
         };
         self.sync_trait_impl_index();
-        let cand_idxs: Option<Vec<usize>> = required_trait.map(|rt| {
-            self.trait_impls_by_trait
-                .get(&rt)
-                .cloned()
-                .unwrap_or_default()
-        });
-        let n = self.trait_impls.len();
+        let (pass1_idxs, pass2_idxs) = self
+            .trait_impl_assoc_type_index
+            .get(assoc_name)
+            .cloned()
+            .unwrap_or_default();
         // Pass 1: specific / generic non-blanket trait impls (preferring concrete,
         // then highest AST target specificity so `&mut [MaybeUninit<T>]` beats `&mut [T]`).
         let mut best_assoc: Option<(usize, TypeId)> = None;
-        let pass1_len = cand_idxs.as_ref().map_or(n, Vec::len);
-        for pos in 0..pass1_len {
-            let idx = cand_idxs.as_ref().map_or(pos, |v| v[pos]);
+        for &idx in &pass1_idxs {
             if self
                 .assoc_type_active
                 .iter()
@@ -1422,14 +1519,6 @@ impl Sema {
             {
                 continue;
             }
-            if imp_ref.resolved_target.is_none()
-                && blanket_target_param(&imp_ref.block.generics, &imp_ref.block.target).is_some()
-            {
-                continue;
-            }
-            if !self.trait_impl_has_assoc_type(imp_ref, assoc_name) {
-                continue;
-            }
             let Some((te, gat_params, eval_mod)) =
                 self.lookup_trait_impl_or_default_type(imp_ref, assoc_name)
             else {
@@ -1438,14 +1527,14 @@ impl Sema {
             let imp_resolved = imp_ref.resolved_target;
             let imp_trait_id = imp_ref.trait_id;
             let imp_mod = imp_ref.mod_id;
-            let imp_span = imp_ref.block.span;
-            let imp_gens = imp_ref.block.generics.clone();
-            let imp_target = imp_ref.block.target.clone();
-            let imp_targs = imp_ref
-                .block
+            let block = Rc::clone(&imp_ref.block);
+            let imp_span = block.span;
+            let imp_gens = &block.generics;
+            let imp_target = &block.target;
+            let imp_targs = block
                 .trait_path
                 .as_ref()
-                .map_or_else(Vec::new, |(_, a)| a.clone());
+                .map_or(&[][..], |(_, a)| a.as_slice());
             let matched = if let Some(rt) = imp_resolved {
                 if rt == concrete_ty {
                     let mut args_ok = true;
@@ -1484,11 +1573,11 @@ impl Sema {
                 }
             } else {
                 self.match_impl_target_with_trait_args(
-                    &imp_gens,
-                    &imp_target,
+                    imp_gens,
+                    imp_target,
                     concrete_ty,
                     imp_trait_id,
-                    &imp_targs,
+                    imp_targs,
                     trait_arg_tys,
                     imp_mod,
                 )
@@ -1497,9 +1586,9 @@ impl Sema {
                 self.assoc_type_active
                     .push((concrete_ty, idx, String::from(assoc_name)));
                 self.bind_trait_impl_header_type_args(
-                    &imp_gens,
+                    imp_gens,
                     imp_trait_id,
-                    &imp_targs,
+                    imp_targs,
                     imp_mod,
                     imp_span,
                     concrete_ty,
@@ -1516,7 +1605,7 @@ impl Sema {
                     if imp_resolved.is_some() {
                         return Some(tid);
                     }
-                    let spec = trait_target_specificity(&imp_gens, &imp_target);
+                    let spec = trait_target_specificity(imp_gens, imp_target);
                     if best_assoc.is_none_or(|(bs, _)| spec > bs) {
                         best_assoc = Some((spec, tid));
                     }
@@ -1527,7 +1616,7 @@ impl Sema {
             return Some(tid);
         }
         // Pass 2: blanket trait impls.
-        for idx in 0..n {
+        for &idx in &pass2_idxs {
             if self
                 .assoc_type_active
                 .iter()
@@ -1541,14 +1630,6 @@ impl Sema {
             {
                 continue;
             }
-            if imp_ref.resolved_target.is_some()
-                || blanket_target_param(&imp_ref.block.generics, &imp_ref.block.target).is_none()
-            {
-                continue;
-            }
-            if !self.trait_impl_has_assoc_type(imp_ref, assoc_name) {
-                continue;
-            }
             let Some((te, gat_params, eval_mod)) =
                 self.lookup_trait_impl_or_default_type(imp_ref, assoc_name)
             else {
@@ -1556,31 +1637,31 @@ impl Sema {
             };
             let imp_trait_id = imp_ref.trait_id;
             let imp_mod = imp_ref.mod_id;
-            let imp_span = imp_ref.block.span;
-            let imp_gens = imp_ref.block.generics.clone();
-            let imp_target = imp_ref.block.target.clone();
-            let imp_targs = imp_ref
-                .block
+            let block = Rc::clone(&imp_ref.block);
+            let imp_span = block.span;
+            let imp_gens = &block.generics;
+            let imp_target = &block.target;
+            let imp_targs = block
                 .trait_path
                 .as_ref()
-                .map_or_else(Vec::new, |(_, a)| a.clone());
-            let Some(pname) = blanket_target_param(&imp_gens, &imp_target) else {
+                .map_or(&[][..], |(_, a)| a.as_slice());
+            let Some(pname) = blanket_target_param(imp_gens, imp_target) else {
                 continue;
             };
-            if self.satisfies_param_bounds(concrete_ty, pname, &imp_gens, None, imp_mod, 1) {
+            if self.satisfies_param_bounds(concrete_ty, pname, imp_gens, None, imp_mod, 1) {
                 let mut subst = if !trait_arg_tys.is_empty() {
                     let Some(s) = self.match_impl_target_with_trait_args(
-                        &imp_gens,
-                        &imp_target,
+                        imp_gens,
+                        imp_target,
                         concrete_ty,
                         imp_trait_id,
-                        &imp_targs,
+                        imp_targs,
                         trait_arg_tys,
                         imp_mod,
                     ) else {
                         continue;
                     };
-                    if !self.satisfies_subst_bounds(&s, &imp_gens, imp_mod, 1) {
+                    if !self.satisfies_subst_bounds(&s, imp_gens, imp_mod, 1) {
                         continue;
                     }
                     s
@@ -1601,7 +1682,7 @@ impl Sema {
                         self.unify_fn_bound(
                             fb,
                             concrete_ty,
-                            &imp_gens,
+                            imp_gens,
                             &mut inf_types,
                             &mut inf_consts,
                             imp_mod,
@@ -1628,9 +1709,9 @@ impl Sema {
                 self.assoc_type_active
                     .push((concrete_ty, idx, String::from(assoc_name)));
                 self.bind_trait_impl_header_type_args(
-                    &imp_gens,
+                    imp_gens,
                     imp_trait_id,
-                    &imp_targs,
+                    imp_targs,
                     imp_mod,
                     imp_span,
                     concrete_ty,
@@ -1730,10 +1811,12 @@ impl Sema {
                 return Some(cv);
             }
         }
-        let n = self.trait_impls.len();
+        self.sync_trait_impl_index();
+        let (non_blanket_idxs, blanket_idxs) =
+            self.trait_impl_const_index.get(const_name).cloned()?;
         let mut first_match: Option<(ConstVal, TypeId)> = None;
-        for pass in 0..2 {
-            for idx in 0..n {
+        for (is_blanket_pass, idxs) in [(false, &non_blanket_idxs), (true, &blanket_idxs)] {
+            for &idx in idxs {
                 let imp_ref = &self.trait_impls[idx];
                 if let Some(rt) = required_trait
                     && imp_ref.trait_id != Some(rt)
@@ -1745,38 +1828,29 @@ impl Sema {
                 {
                     continue;
                 }
-                let is_blanket = imp_ref.resolved_target.is_none()
-                    && blanket_target_param(&imp_ref.block.generics, &imp_ref.block.target)
-                        .is_some();
-                if (pass == 0 && is_blanket) || (pass == 1 && !is_blanket) {
-                    continue;
-                }
-                if !self.trait_impl_has_assoc_const(imp_ref, const_name) {
-                    continue;
-                }
-                let imp = self.trait_impls[idx].clone();
-                let blanket = if imp.resolved_target.is_some() {
-                    None
-                } else {
-                    blanket_target_param(&imp.block.generics, &imp.block.target)
-                };
+                let imp_resolved = imp_ref.resolved_target;
+                let imp_mod = imp_ref.mod_id;
+                let block = Rc::clone(&imp_ref.block);
                 let Some((cty_expr, init_expr, eval_mod)) =
-                    self.lookup_trait_impl_or_default_const(&imp, const_name)
+                    self.lookup_trait_impl_or_default_const(&self.trait_impls[idx], const_name)
                 else {
                     continue;
                 };
-                let subst = if let Some(rt) = imp.resolved_target {
+                let subst = if let Some(rt) = imp_resolved {
                     if rt != concrete_ty {
                         continue;
                     }
                     SubstEnv::default()
-                } else if let Some(pname) = blanket {
+                } else if is_blanket_pass {
+                    let Some(pname) = blanket_target_param(&block.generics, &block.target) else {
+                        continue;
+                    };
                     if !self.satisfies_param_bounds(
                         concrete_ty,
                         pname,
-                        &imp.block.generics,
+                        &block.generics,
                         None,
-                        imp.mod_id,
+                        imp_mod,
                         1,
                     ) {
                         continue;
@@ -1786,10 +1860,10 @@ impl Sema {
                     s
                 } else {
                     let Some(s) = self.match_impl_target(
-                        &imp.block.generics,
-                        &imp.block.target,
+                        &block.generics,
+                        &block.target,
                         concrete_ty,
-                        imp.mod_id,
+                        imp_mod,
                     ) else {
                         continue;
                     };

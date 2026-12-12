@@ -5838,6 +5838,47 @@ pub fn main() u8 {
     );
 }
 
+/// `++` of a tuple and an indexable operand is an array of that operand's
+/// element type, a tuple's `comptime` fields included; two tuples give a
+/// tuple.
+#[test]
+fn a_tuple_concatenated_with_an_array_is_an_array() {
+    run_zig_both(
+        r#"
+fn int(comptime T: type, x: T) [@sizeOf(T)]u8 {
+    var b: [@sizeOf(T)]u8 = undefined;
+    var i: usize = 0;
+    while (i < @sizeOf(T)) : (i += 1) b[i] = @truncate(x >> @intCast(8 * (@sizeOf(T) - 1 - i)));
+    return b;
+}
+pub fn main() u8 {
+    var n: u16 = 0x0102;
+    _ = &n;
+    const buf = .{@as(u8, 7)} ++ int(u16, n) ++ [_]u8{ 9, 10 };
+    if (@TypeOf(buf) != [5]u8) return 100;
+    const s = buf[0 .. buf.len - 1];
+    const t = [_]u8{ 1, 2 } ++ .{ 3, 4 };
+    if (@TypeOf(t) != [4]u8) return 101;
+    var x: u8 = 5;
+    _ = &x;
+    const rt = .{ x, 3 };
+    const u = rt ++ [_]u8{4};
+    if (@TypeOf(u) != [3]u8 or u[0] != 5 or u[1] != 3 or u[2] != 4) return 102;
+    const v = rt ++ .{ x, true };
+    if (@typeInfo(@TypeOf(v)) != .@"struct" or v.len != 4 or v[2] != 5 or !v[3]) return 103;
+    var a: [2:0]u8 = .{ 'a', 'b' };
+    _ = &a;
+    const z = a ++ .{x};
+    if (@TypeOf(z) != [3:0]u8 or z[2] != 5 or z[3] != 0) return 104;
+    const m = rt ** 2;
+    if (@typeInfo(@TypeOf(m)) != .@"struct" or m.len != 4 or m[2] != 5 or m[3] != 3) return 105;
+    return s[0] + s[1] + s[2] + s[3] - 19 + t[3] - 4;
+}
+"#,
+        0,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

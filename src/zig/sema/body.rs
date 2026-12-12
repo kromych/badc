@@ -441,9 +441,10 @@ impl<'a> FnAnalyzer<'a> {
 
     /// `a ++ b`, or `a ** repeat`, with an operand known only at run time.
     /// Each run-time operand is evaluated once into a temporary, and the
-    /// result is assembled from the elements: a tuple when an operand is
-    /// one, otherwise an array of the elements' peer type, or a constant
-    /// pointer to one when an operand is a pointer.
+    /// result is assembled from the elements: a tuple when every operand is
+    /// one, otherwise an array of the peer type of the indexable operands'
+    /// elements (`getArrayCatInfo`), or a constant pointer to one when an
+    /// operand is a pointer.
     fn check_runtime_cat(
         &mut self,
         operands: &[(ExprId, Option<TypedComptime>)],
@@ -451,8 +452,7 @@ impl<'a> FnAnalyzer<'a> {
         span: Span,
     ) -> HirExpr {
         let mut stmts = Vec::new();
-        let mut fields: Vec<(StructFieldInfo, Option<HirExpr>)> = Vec::new();
-        let (mut elem_ty, mut sentinels, mut by_ptr, mut tuple) = (None, Vec::new(), false, false);
+        let mut places = Vec::new();
         for (e, known) in operands.iter().cloned() {
             let (ty, place) = match known {
                 Some(cv) => (cv.ty, Err(cv)),
@@ -474,12 +474,19 @@ impl<'a> FnAnalyzer<'a> {
                     (ty, Ok(local))
                 }
             };
+            places.push((e, ty, place));
+        }
+        let is_tuple =
+            |s: &Self, t| matches!(s.sema.types.get(t), TypeKind::Struct(st) if st.is_tuple);
+        let tuple = places.iter().all(|&(_, ty, _)| is_tuple(self, ty));
+        let mut fields: Vec<(StructFieldInfo, Option<HirExpr>)> = Vec::new();
+        let (mut elem_ty, mut sentinels, mut by_ptr) = (None, Vec::new(), false);
+        for (e, ty, place) in places {
             let tuple_fields = match self.sema.types.get(ty) {
                 TypeKind::Struct(s) if s.is_tuple => Some(s.fields.clone()),
                 _ => None,
             };
             if let Some(tf) = tuple_fields {
-                tuple = true;
                 let vals = place.as_ref().err().and_then(|cv| match &cv.val {
                     ComptimeVal::Struct(v) => Some(v.clone()),
                     _ => None,
@@ -487,7 +494,15 @@ impl<'a> FnAnalyzer<'a> {
                 for (i, mut f) in tf.into_iter().enumerate() {
                     f.name = format!("{}", fields.len());
                     let h = match (&place, &vals) {
-                        _ if f.is_comptime => None,
+                        _ if f.is_comptime && tuple => None,
+                        (Err(_), Some(v)) => {
+                            let cv = TypedComptime::new(f.ty, v[i].clone());
+                            Some(self.comptime_to_hir(cv, Some(f.ty), span))
+                        }
+                        _ if f.is_comptime => f.comptime_val_idx.map(|ci| {
+                            let cv = self.sema.comptime_defaults[ci].clone();
+                            self.comptime_to_hir(cv, Some(f.ty), span)
+                        }),
                         (Ok(local), _) => Some(HirExpr {
                             kind: HirExprKind::Field {
                                 base: Box::new(local.clone()),
@@ -496,10 +511,6 @@ impl<'a> FnAnalyzer<'a> {
                             ty: f.ty,
                             span,
                         }),
-                        (Err(_), Some(v)) => {
-                            let cv = TypedComptime::new(f.ty, v[i].clone());
-                            Some(self.comptime_to_hir(cv, Some(f.ty), span))
-                        }
                         (Err(_), None) => None,
                     };
                     fields.push((f, h));

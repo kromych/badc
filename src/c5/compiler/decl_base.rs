@@ -944,7 +944,8 @@ impl Compiler {
     /// aarch64 the encoders stage large immediates and veneers through
     /// x16 / x17 unconditionally and x18 is the platform register on the
     /// supported OS ABIs, so a block-scope binding of those three is
-    /// rejected. Non-general-purpose registers are rejected on both.
+    /// rejected. A block-scope binding may also name a SIMD register,
+    /// `xmm0`-`xmm15` or AArch64 `vN` / `qN` / `dN` / `sN`.
     ///
     /// A file-scope binding holds its register for the whole unit, so it
     /// takes only a register no function allocates: the stack and frame
@@ -997,7 +998,7 @@ impl Compiler {
                             }
                             Some(R::Gp(i))
                         } else {
-                            None
+                            simd_number(m, &["v", "q", "d", "s"], 31).map(R::Simd)
                         }
                     }
                 }
@@ -1019,7 +1020,7 @@ impl Compiler {
                     "r13" | "r13d" => Some(R::Gp(13)),
                     "r14" | "r14d" => Some(R::Gp(14)),
                     "r15" | "r15d" => Some(R::Gp(15)),
-                    _ => None,
+                    _ => simd_number(n, &["xmm"], 15).map(R::Simd),
                 }
             };
         let reg = resolved.ok_or_else(|| {
@@ -1034,6 +1035,7 @@ impl Compiler {
         let reserved = match reg {
             R::StackPointer | R::FramePointer => true,
             R::Gp(i) => aarch64 && i == 18 && self.target.reserves_platform_register(),
+            R::Simd(_) => false,
         };
         if file_scope && !reserved {
             return Err(self.compile_err(
@@ -2365,4 +2367,12 @@ impl Compiler {
         }
         Ok((saw_int_mod, qual_bits))
     }
+}
+
+/// The number of SIMD register `name` with one of the `prefixes`, up to
+/// `last`.
+fn simd_number(name: &str, prefixes: &[&str], last: u8) -> Option<u8> {
+    let digits = prefixes.iter().find_map(|p| name.strip_prefix(p))?;
+    let plain = !digits.is_empty() && (digits == "0" || !digits.starts_with('0'));
+    digits.parse().ok().filter(|&i| plain && i <= last)
 }

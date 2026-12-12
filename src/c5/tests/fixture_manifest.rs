@@ -2049,6 +2049,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("inline_asm_x64_crc32.c", 42).skip(A64 | CLI_A64, X64_ASM),
     row("inline_asm_x64_label_directive.c", 42).skip(A64 | CLI_A64, X64_ASM),
     row("inline_asm_x64_sse.c", 42),
+    row("inline_asm_simd_named_register.c", 42),
     row("inline_asm_x64_setcc.c", 42).skip(A64 | CLI_A64, X64_ASM),
     row("inline_asm_x64_cmov.c", 42).skip(A64 | CLI_A64, X64_ASM),
     row("inline_asm_x64_bound_operands.c", 42).skip(A64 | CLI_A64, X64_ASM).skip(PE_X64, WIN_ASM),

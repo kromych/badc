@@ -2540,7 +2540,8 @@ pub(crate) fn assign_operand_regs(
     }
     // SIMD/FP pool: v0..v7, then the callee-saved v8..v15, which the prologue
     // saves once a statement writes one; v16 up hold the emitter's scratch.
-    // `y` takes v0..v7 and `x` v0..v15, so the narrower classes choose first.
+    // `y` takes v0..v7, `x` v0..v15 and a named register itself, so the
+    // narrower classes choose first.
     // The GP and FP files are independent; the emitter tells them apart by
     // the operand's constraint.
     let mut fp_used = [false; 32];
@@ -2549,21 +2550,7 @@ pub(crate) fn assign_operand_regs(
             fp_used[r as usize] = true;
         }
     }
-    let limit = |i: usize| match operands[i].fp_limit {
-        0 => 16,
-        n => n,
-    };
-    let mut fp_ops: Vec<usize> = (0..operands.len())
-        .filter(|&i| matches!(operands[i].constraint, C::Fp))
-        .collect();
-    fp_ops.sort_by_key(|&i| limit(i));
-    for i in fp_ops {
-        let r = (0..limit(i))
-            .find(|&r| !fp_used[r as usize])
-            .ok_or_else(|| String::from("inline asm: out of FP registers for operands"))?;
-        fp_used[r as usize] = true;
-        assigned[i] = Some(r);
-    }
+    crate::c5::asm::assign_fp_operands(operands, &mut fp_used, 0xffff, &mut assigned)?;
     for i in 0..operands.len() {
         if let C::Match(n) = operands[i].constraint {
             let r = assigned.get(n as usize).copied().flatten().ok_or_else(|| {
@@ -2747,7 +2734,7 @@ mod tests {
             value: false,
             volatile_object: false,
             early_clobber: false,
-            fp_limit: 0,
+            fp_regs: 0,
         };
         // With x0 and x2 clobbered, three GP operands take x1, x3, x4.
         let gp = [op(C::Reg), op(C::Reg), op(C::Reg)];
@@ -4100,7 +4087,7 @@ mod tests {
             value: false,
             volatile_object: false,
             early_clobber: false,
-            fp_limit: 0,
+            fp_regs: 0,
         };
         // The LL/SC operand shape `=&r, =&r, +Q, r`: the `Q` operand takes a
         // pool register for its address, like `m`.
@@ -4129,7 +4116,7 @@ mod tests {
             value: false,
             volatile_object: false,
             early_clobber: false,
-            fp_limit: 0,
+            fp_regs: 0,
         };
         // A register-asm operand keeps its register; the pool operand
         // avoids it.
@@ -4160,7 +4147,7 @@ mod tests {
     #[test]
     fn assign_simd_operands_honor_their_class() {
         use crate::c5::ir::{AsmConstraint, AsmOperand};
-        let op = |fp_limit| AsmOperand {
+        let op = |fp_regs| AsmOperand {
             constraint: AsmConstraint::Fp,
             is_output: false,
             is_rw: false,
@@ -4170,17 +4157,22 @@ mod tests {
             value: false,
             volatile_object: false,
             early_clobber: false,
-            fp_limit,
+            fp_regs,
         };
-        let nine = [op(16); 9];
+        let nine = [op(0xffff); 9];
         let got = assign_operand_regs(&nine, 0, 0, &|_| None).unwrap();
         assert_eq!(got, (0..9).map(Some).collect::<Vec<_>>());
         let mut mixed = [op(0); 9];
-        mixed[8] = op(8);
+        mixed[8] = op(0xff);
         let got = assign_operand_regs(&mixed, 0, 0xfe, &|_| None).unwrap();
         assert_eq!(got[8], Some(0));
         assert_eq!(got[0], Some(8));
         assert!(assign_operand_regs(&[op(0); 17], 0, 0, &|_| None).is_err());
-        assert!(assign_operand_regs(&[op(8); 9], 0, 0, &|_| None).is_err());
+        assert!(assign_operand_regs(&[op(0xff); 9], 0, 0, &|_| None).is_err());
+        let mut named = [op(0); 3];
+        named[2] = op(1 << 3);
+        let got = assign_operand_regs(&named, 0, 0, &|_| None).unwrap();
+        assert_eq!(got, [Some(0), Some(1), Some(3)]);
+        assert!(assign_operand_regs(&named, 0, 1 << 3, &|_| None).is_err());
     }
 }

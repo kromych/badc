@@ -308,7 +308,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                         value: false,
                         volatile_object: false,
                         early_clobber,
-                        fp_limit: 0,
+                        fp_regs: 0,
                     });
                     args.push(addr);
                 }
@@ -333,7 +333,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                         value: false,
                         volatile_object: false,
                         early_clobber: false,
-                        fp_limit: 0,
+                        fp_regs: 0,
                     });
                     args.push(val);
                 }

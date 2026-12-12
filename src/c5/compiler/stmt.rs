@@ -1907,6 +1907,16 @@ impl Compiler {
             // the GNU-documented purpose of a local register variable.
             // TODO: the aarch64 asm surface is pattern-matched, not
             // constraint-based; pinning applies there once it is.
+            let simd_reg = if let AsmConstraint::Fp = constraint
+                && let Some(Expr::Ident { sym, .. }) = self.ast_acc.map(|a| self.ast.expr(a))
+                && self.symbols[*sym as usize].class == Token::Loc as i64
+                && let Some(crate::c5::symbol::AsmRegister::Simd(r)) =
+                    self.symbols[*sym as usize].asm_register
+            {
+                Some(r)
+            } else {
+                None
+            };
             let constraint = if let AsmConstraint::Reg = constraint
                 && let Some(Expr::Ident { sym, .. }) = self.ast_acc.map(|a| self.ast.expr(a))
                 && self.symbols[*sym as usize].class == Token::Loc as i64
@@ -1983,7 +1993,10 @@ impl Compiler {
             operand_exprs.push(e);
             operand_names.push(op_name);
             let early_clobber = asm::asm_early_clobber(cstr);
-            let fp_limit = asm::asm_fp_limit(self.target, constraint, cstr);
+            let fp_regs = simd_reg.map_or_else(
+                || asm::asm_fp_regs(self.target, constraint, cstr),
+                |r| 1 << r,
+            );
             operands.push(AsmOperand {
                 constraint,
                 is_output: stores_back,
@@ -1995,7 +2008,7 @@ impl Compiler {
                 value: scalar_fp && !stores_back,
                 volatile_object,
                 early_clobber,
-                fp_limit,
+                fp_regs,
             });
             if is_output {
                 n_outputs += 1;

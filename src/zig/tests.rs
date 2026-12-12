@@ -13576,8 +13576,8 @@ fn asm_operands_take_the_types_their_classes_hold() {
         ),
         (
             "var a: @Vector(4, u32) = @splat(1);\n    _ = &a;\n    \
-             asm volatile (\"\" : : [a] \"{xmm0}\" (a));",
-            "inline asm: unsupported constraint `{xmm0}`",
+             asm volatile (\"\" : : [a] \"{nosuch}\" (a));",
+            "inline asm: unsupported constraint `{nosuch}`",
             0,
         ),
         (
@@ -13862,4 +13862,38 @@ fn builtin_cpu_is_the_cpu_the_options_select() {
             "{name}"
         );
     }
+}
+
+/// An operand bound to one SIMD register by LLVM's `{xmm0}` / `{v3}` takes
+/// it, though another SIMD operand would take it first, and the template
+/// reads it by name.
+#[test]
+fn an_asm_operand_bound_to_a_simd_register_takes_it() {
+    let src = r#"
+const builtin = @import("builtin");
+const V = @Vector(4, u32);
+fn pick(a: V, w: V) V {
+    return switch (builtin.cpu.arch) {
+        .x86_64 => asm ("movdqa %%xmm0, %[out]\n\tpaddd %[a], %[out]"
+            : [out] "=&x" (-> V),
+            : [a] "x" (a),
+              [_] "{xmm0}" (w),
+        ),
+        else => asm ("mov %[out].16b, v3.16b\n\tadd %[out].4s, %[out].4s, %[a].4s"
+            : [out] "=&w" (-> V),
+            : [a] "w" (a),
+              [_] "{v3}" (w),
+        ),
+    };
+}
+pub fn main() u8 {
+    var a: V = .{ 1, 2, 3, 4 };
+    var w: V = .{ 10, 20, 30, 40 };
+    _ = .{ &a, &w };
+    const r = pick(a, w);
+    return @intCast(r[0] + r[3]);
+}
+"#;
+    assert_eq!(run_zig_jit(src), 55);
+    assert_eq!(run_zig_opt(src), 55);
 }

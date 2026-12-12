@@ -760,7 +760,8 @@ pub(super) fn bound_shape(
         rw: None,
     };
     for (i, op) in asm.operands.iter().enumerate() {
-        if op.seg != AsmSeg::None {
+        // A segment-qualified operand, or one restricted to a register.
+        if op.seg != AsmSeg::None || op.fp_regs != 0 {
             return None;
         }
         if op.is_output {

@@ -845,6 +845,9 @@ pub enum AsmRegister {
     /// Any other bindable general-purpose register, by architectural
     /// number.
     Gp(u8),
+    /// A SIMD register (`xmmN`, `vN`) by number. The local variable keeps
+    /// its storage and pins the SIMD operands it is passed to.
+    Simd(u8),
 }
 
 /// C99 6.2.2 linkage class. `None` is the default for block-scope

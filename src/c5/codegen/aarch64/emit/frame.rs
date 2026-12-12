@@ -891,8 +891,8 @@ pub(crate) fn asm_binds_directly(
     for (i, op) in asm.operands.iter().enumerate() {
         let arg = args.get(i).copied();
         let addressed = naked && matches!(op.constraint, C::Mem | C::MemBase);
-        // An `x` / `y` operand takes a staged register in its range.
-        if op.fp_limit != 0 {
+        // An operand restricted to some SIMD registers is staged among them.
+        if op.fp_regs != 0 {
             return false;
         }
         if op.is_output && !addressed {

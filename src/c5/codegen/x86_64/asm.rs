@@ -898,25 +898,17 @@ pub(crate) fn assign_operand_regs(
             assigned[i] = Some(r);
         }
     }
-    // `x` operands take an XMM register (xmm0..15). The GP and XMM files are
-    // independent, so a number here does not clash with a GP assignment; the
-    // emitter tells them apart by the operand's constraint. Skip any xmm named
-    // in the clobber list.
-    let mut fp_used = [false; 16];
+    // `x` operands take an XMM register (xmm0..15), `Yz` and a named register
+    // theirs. The GP and XMM files are independent, so a number here does not
+    // clash with a GP assignment; the emitter tells them apart by the
+    // operand's constraint. Skip any xmm named in the clobber list.
+    let mut fp_used = [false; 32];
     for r in 0..16u8 {
         if clobber_fp_regs & (1 << r) != 0 {
             fp_used[r as usize] = true;
         }
     }
-    for (i, op) in operands.iter().enumerate() {
-        if matches!(op.constraint, C::Fp) {
-            let r = (0u8..16)
-                .find(|&r| !fp_used[r as usize])
-                .ok_or_else(|| String::from("inline asm: out of XMM registers for operands"))?;
-            fp_used[r as usize] = true;
-            assigned[i] = Some(r);
-        }
-    }
+    crate::c5::asm::assign_fp_operands(operands, &mut fp_used, 0xffff, &mut assigned)?;
     // Matching constraints alias the register of the operand they name
     // (an earlier output, already assigned above).
     for i in 0..operands.len() {
@@ -5091,7 +5083,7 @@ mod tests {
             value: false,
             volatile_object: false,
             early_clobber: false,
-            fp_limit: 0,
+            fp_regs: 0,
         };
         // `x` operands take xmm0, xmm1, ... from a file independent of the GPRs,
         // so a mixed GP + xmm operand list assigns each from its own pool.
@@ -5119,7 +5111,7 @@ mod tests {
             value: false,
             volatile_object: false,
             early_clobber: false,
-            fp_limit: 0,
+            fp_regs: 0,
         };
         // SysV pool order is rax(0) rcx(1) rdx(2) rsi(6) rdi(7) r8(8) r9(9)
         // r10(10) r11(11) rbx(3) r12(12) r13(13) r14(14) r15(15). With
@@ -5172,7 +5164,7 @@ mod tests {
             value: false,
             volatile_object: false,
             early_clobber: false,
-            fp_limit: 0,
+            fp_regs: 0,
         };
         let any = C::RegOrImm {
             reg: None,
@@ -5212,7 +5204,7 @@ mod tests {
             value: false,
             volatile_object: false,
             early_clobber: false,
-            fp_limit: 0,
+            fp_regs: 0,
         };
         let ops = [op(C::Mem), op(C::Mem), op(C::Reg)];
         let t = crate::c5::codegen::Target::LinuxX64;

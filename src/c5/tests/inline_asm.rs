@@ -224,7 +224,7 @@ fn sp_block(template: &str) -> crate::c5::ir::AsmBlock {
             value: false,
             volatile_object: false,
             early_clobber: false,
-            fp_limit: 0,
+            fp_regs: 0,
         })
         .collect(),
         clobber_regs: 0,

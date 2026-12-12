@@ -753,6 +753,73 @@
           "code": 6
         }
       }
+    ],
+    "walkthroughs": [
+      {
+        "id": "badc.gettingStarted",
+        "title": "Get Started with badc",
+        "description": "Run, debug, inspect, check and build a project with badc's compiler in VS Code.",
+        "steps": [
+          {
+            "id": "run",
+            "title": "Run a program",
+            "description": "Run the active file's project in badc's interpreter.\n[Run](command:badc.runFile)\n[New Project from Example](command:badc.newFromExample)",
+            "media": {
+              "markdown": "walkthrough/run.md"
+            },
+            "completionEvents": [
+              "onCommand:badc.runFile"
+            ]
+          },
+          {
+            "id": "debug",
+            "title": "Debug a program",
+            "description": "Stop at breakpoints, step, inspect variables, and catch a use after free.\n[Debug](command:badc.debugFile)",
+            "media": {
+              "markdown": "walkthrough/debug.md"
+            },
+            "completionEvents": [
+              "onCommand:badc.debugFile",
+              "onCommand:badc.debugWithTrackPointers"
+            ]
+          },
+          {
+            "id": "views",
+            "title": "See the generated code",
+            "description": "Open the assembly, SSA or preprocessed output beside the source.\n[Show Assembly](command:badc.showAsm)",
+            "media": {
+              "markdown": "walkthrough/views.md"
+            },
+            "completionEvents": [
+              "onCommand:badc.showAsm",
+              "onCommand:badc.showSsa",
+              "onCommand:badc.showPreprocessed"
+            ]
+          },
+          {
+            "id": "diagnostics",
+            "title": "Read the diagnostics",
+            "description": "Find badc's findings in the Problems panel and explain them.\n[Explain Diagnostic](command:badc.explainDiagnostic)",
+            "media": {
+              "markdown": "walkthrough/diagnostics.md"
+            },
+            "completionEvents": [
+              "onCommand:badc.explainDiagnostic"
+            ]
+          },
+          {
+            "id": "build",
+            "title": "Build a binary",
+            "description": "Build an executable, library or system image for a target, and sign it.\n[Build Binary](command:badc.buildBinary)",
+            "media": {
+              "markdown": "walkthrough/build.md"
+            },
+            "completionEvents": [
+              "onCommand:badc.buildBinary"
+            ]
+          }
+        ]
+      }
     ]
   },
   "main": "./src/extension.cjs",

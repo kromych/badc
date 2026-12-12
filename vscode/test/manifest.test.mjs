@@ -226,6 +226,22 @@ export const tests = [
     },
   ],
   [
+    "the walkthrough's steps complete on and link to the extension's commands, in ASCII",
+    (ctx) => {
+      const pkg = manifest(ctx);
+      const commands = new Set(pkg.contributes.commands.map((c) => c.command));
+      const steps = pkg.contributes.walkthroughs.flatMap((w) => w.steps);
+      assert.deepEqual(steps.map((s) => s.id), ["run", "debug", "views", "diagnostics", "build"]);
+      for (const s of steps) {
+        const named = [...s.description.matchAll(/\(command:([\w.]+)/g)].map((m) => m[1]);
+        const events = s.completionEvents.map((e) => e.replace(/^onCommand:/, ""));
+        for (const cmd of [...named, ...events]) assert.ok(commands.has(cmd), `${s.id}: ${cmd}`);
+        assert.ok(named.length > 0 && events.every((e) => commands.has(e)), s.id);
+        assert.match(readFileSync(path.join(ctx.extRoot, s.media.markdown), "utf8"), /^[\x09\x0a\x20-\x7e]*$/, s.id);
+      }
+    },
+  ],
+  [
     "snippets have a prefix and a body",
     (ctx) => {
       for (const s of manifest(ctx).contributes.snippets) {

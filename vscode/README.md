@@ -188,6 +188,13 @@ it came from, in whichever file of the project it is. The preprocessed
 view exists for C, Fortran and assembly, as `-E` does, and has the
 source's language; a failed compile shows its diagnostics in the view.
 
+## Walkthrough
+
+**Get Started with badc**, under **Welcome: Open Walkthrough...**, has a
+step each for running, debugging, the generated code, diagnostics and
+builds, with a button for the step's command; a step is done once that
+command has run. `walkthrough/*.md` holds the steps' text.
+
 ## Building
 
     python3 vscode/build.py          # stage vscode/runtime/, check the manifest
@@ -213,8 +220,9 @@ stands in for the VS Code API.
 * `manifest`: the files the manifest names, that every grammar and
   configuration regex compiles, that each extension maps to the language
   the playground's highlighter gives it, the scopes of a sample line in
-  each language, and that a menu offers a command only in the languages
-  that serve its request.
+  each language, that a menu offers a command only in the languages
+  that serve its request, and that the walkthrough's steps name the
+  extension's commands.
 * `project`: the files a request sends, entry points, `-O` handling.
 * `run`: requests in order with streamed output, the host's caps, timeouts
   and stops, and the Run command in the mock.

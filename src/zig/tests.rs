@@ -5300,6 +5300,60 @@ pub fn main() u8 {
     );
 }
 
+/// A destructuring declaration's element types reach the tuple literals in
+/// the branches of an `if` or `switch` and in `break` operands, as Zig's
+/// `destructure` result location does.
+#[test]
+fn destructuring_element_types_reach_branch_tuples() {
+    run_zig_both(
+        r#"
+const E = enum { a, b, c };
+fn count(k: bool, n: u8) u8 {
+    const fields, const skipped: [3]bool = if (k) b: {
+        break :b .{ @as(u8, 3), @splat(false) };
+    } else b: {
+        var fields: u8 = 3;
+        var skipped: [3]bool = @splat(false);
+        for (&skipped, 0..) |*s, i| {
+            if (i < n) {
+                s.* = true;
+                fields -= 1;
+            }
+        }
+        break :b .{ fields, skipped };
+    };
+    return fields + @as(u8, @intFromBool(skipped[2])) * 10;
+}
+fn pick(e: E) u8 {
+    const x, const y: [2]u8 = switch (e) {
+        .a => .{ @as(u8, 1), @splat(7) },
+        .b => .{ @as(u8, 2), .{ 3, 4 } },
+        .c => if (@intFromEnum(e) > 0) .{ @as(u8, 5), @splat(1) } else .{ @as(u8, 6), @splat(2) },
+    };
+    return x + y[0] + y[1];
+}
+fn label(e: E, m: []const u8) u8 {
+    const len, const tag: E = done: switch (e) {
+        .a => {
+            if (m.len == 0) break :done .{ 0, .a };
+            break :done .{ m.len - 1, @enumFromInt(m[m.len - 1]) };
+        },
+        else => break :done .{ m.len, e },
+    };
+    return @as(u8, @intCast(len)) * 10 + @intFromEnum(tag);
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    if (count(true, 2) != 3 or count(false, 2) != 1 or count(false, 3) != 10) r |= 1;
+    if (pick(.a) != 15 or pick(.b) != 9 or pick(.c) != 7) r |= 2;
+    if (label(.a, &.{ 7, 2 }) != 12 or label(.a, "") != 0 or label(.c, "xyz") != 32) r |= 4;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

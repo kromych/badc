@@ -68,6 +68,8 @@ struct Scope {
     breaks: u32,
     /// The labeled block is under `&`: a `break` operand is taken by reference.
     break_ref: bool,
+    /// The element result types a destructuring gives the `break` operands.
+    break_destructure: Option<Vec<Option<TypeId>>>,
 }
 
 /// The operand of a `try`, or of a `catch` or `orelse` with its capture
@@ -90,6 +92,7 @@ impl Scope {
             break_runtime_ty: None,
             breaks: 0,
             break_ref: false,
+            break_destructure: None,
         }
     }
 }
@@ -108,6 +111,12 @@ pub struct FnAnalyzer<'a> {
     ref_results: BTreeSet<ExprId>,
     /// The next labeled block is under `&`.
     block_by_ref: bool,
+    /// The values a destructuring declaration reaches through branches and
+    /// `break`s, as Zig's `destructure` result location does, with the
+    /// element result types it gives.
+    destructure_results: BTreeMap<ExprId, Vec<Option<TypeId>>>,
+    /// The element result types for the `break`s of the next labeled block.
+    block_destructure: Option<Vec<Option<TypeId>>>,
     /// The labeled blocks one `break` leaves.
     sole_break_labels: BTreeSet<u32>,
 }
@@ -135,6 +144,8 @@ pub fn analyze_body_expr(
         scopes: vec![Scope::new()],
         ref_results: BTreeSet::new(),
         block_by_ref: false,
+        destructure_results: BTreeMap::new(),
+        block_destructure: None,
         sole_break_labels: BTreeSet::new(),
     };
 
@@ -1356,8 +1367,10 @@ impl<'a> FnAnalyzer<'a> {
                     }
                     _ => {
                         let all: Option<Vec<TypeId>> = tys.iter().copied().collect();
-                        let tuple = all.map(|tys| self.sema.tuple_of(&tys));
-                        self.check_expr(*value, tuple)
+                        match all.map(|tys| self.sema.tuple_of(&tys)) {
+                            Some(tuple) => self.check_expr(*value, Some(tuple)),
+                            None => self.check_destructured(*value, &tys),
+                        }
                     }
                 };
                 let rhs_ty = rhs.ty;
@@ -1839,7 +1852,54 @@ impl<'a> FnAnalyzer<'a> {
             self.ref_results.insert(expr_id);
             return h;
         }
+        if let Some(tys) = self.destructure_results.remove(&expr_id) {
+            let h = self.check_destructured(expr_id, &tys);
+            self.destructure_results.insert(expr_id, tys);
+            return h;
+        }
         self.check_expr_kind(expr_id, target_ty)
+    }
+
+    /// `value` with the element result types `tys` of a destructuring: a
+    /// tuple literal takes them, and the branches of an `if` or `switch` and
+    /// the `break` operands of a labeled block pass them on.
+    fn check_destructured(&mut self, value: ExprId, tys: &[Option<TypeId>]) -> HirExpr {
+        let expr = self.sema.files[self.file.0 as usize].ast.expr(value);
+        let (kind, span) = (expr.kind.clone(), expr.span);
+        let branches = match kind {
+            ExprKind::Init { ty: None, fields }
+                if fields.len() == tys.len()
+                    && fields.iter().all(|f| matches!(f, InitField::Positional(_))) =>
+            {
+                return self.check_anon_init(&fields, tys, span);
+            }
+            ExprKind::If {
+                then_expr,
+                else_expr: Some(else_expr),
+                ..
+            } => vec![then_expr, else_expr],
+            ExprKind::Switch { label, prongs, .. } => {
+                self.block_destructure = label.map(|_| tys.to_vec());
+                prongs.iter().map(|p| p.body).collect()
+            }
+            ExprKind::Block { label: Some(_), .. } => {
+                self.block_destructure = Some(tys.to_vec());
+                Vec::new()
+            }
+            _ => Vec::new(),
+        };
+        let added: Vec<ExprId> = (branches.into_iter())
+            .filter(|e| !self.destructure_results.contains_key(e))
+            .collect();
+        for &e in &added {
+            self.destructure_results.insert(e, tys.to_vec());
+        }
+        let h = self.check_expr_kind(value, None);
+        self.block_destructure = None;
+        for e in added {
+            self.destructure_results.remove(&e);
+        }
+        h
     }
 
     fn check_expr_kind(&mut self, expr_id: ExprId, target_ty: Option<TypeId>) -> HirExpr {
@@ -5892,12 +5952,14 @@ impl<'a> FnAnalyzer<'a> {
         span: Span,
     ) -> HirExpr {
         let by_ref = core::mem::take(&mut self.block_by_ref);
+        let destructure = self.block_destructure.take();
         let lid = label.map(|_| self.sema.fresh_label());
         let mut sc = Scope::new();
         if let (Some(name), Some(id)) = (label, lid) {
             sc.label = Some((String::from(name), id));
             (sc.break_result, sc.break_ty) = (target_ty, target_ty);
             sc.break_ref = by_ref;
+            sc.break_destructure = destructure;
         }
         self.scopes.push(sc);
         let mut hir_stmts = Vec::new();
@@ -8300,6 +8362,7 @@ impl<'a> FnAnalyzer<'a> {
         target_ty: Option<TypeId>,
         span: Span,
     ) -> HirExpr {
+        let destructure = self.block_destructure.take();
         // A comptime-known operand selects one prong, unless a `continue`
         // to the switch's label can dispatch again on a runtime value.
         let ast = &self.sema.files[self.file.0 as usize].ast;
@@ -8374,6 +8437,7 @@ impl<'a> FnAnalyzer<'a> {
                 if let (Some(name), Some(id)) = (label, lid) {
                     sc.label = Some((String::from(name), id));
                     (sc.break_result, sc.break_ty) = (target_ty, target_ty);
+                    sc.break_destructure = destructure.clone();
                 }
                 self.scopes.push(sc);
                 if let Some(ref cap) = p.capture
@@ -8483,6 +8547,7 @@ impl<'a> FnAnalyzer<'a> {
             sc.label = Some((String::from(name), id));
             sc.is_loop = true;
             (sc.break_result, sc.break_ty) = (target_ty, target_ty);
+            sc.break_destructure = destructure;
             sc.continue_ty = Some(cond_ty);
             sc.switch_operand = Some((operand_loc, has_ptr_cap));
             self.scopes.push(sc);
@@ -9220,9 +9285,20 @@ impl<'a> FnAnalyzer<'a> {
         self.scopes[sidx].breaks += 1;
         let val = value.map(|ve| {
             let by_ref = self.scopes[sidx].break_ref && self.ref_results.insert(ve);
+            let destructure = self.scopes[sidx].break_destructure.clone();
+            let marked = match destructure {
+                Some(tys) if !self.destructure_results.contains_key(&ve) => {
+                    self.destructure_results.insert(ve, tys);
+                    true
+                }
+                _ => false,
+            };
             let h = self.check_operand(ve, target_ty, comptime);
             if by_ref {
                 self.ref_results.remove(&ve);
+            }
+            if marked {
+                self.destructure_results.remove(&ve);
             }
             let rty = match self.scopes[sidx].break_runtime_ty {
                 Some(prev) => self.sema.peer_type(prev, h.ty),

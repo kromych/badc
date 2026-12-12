@@ -76,14 +76,16 @@ clipboard need.
   compile, link and run paths (`lib.rs`, `link.rs`), the interactive debugger
   session (`debug.rs`), and the JSON replies (`json.rs`).
 * `site/` -- the page (`index.html`, `style.css`), the UI (`app.js`,
-  `debugger_ui.js`), the module worker that hosts the module (`worker.js`),
-  the requests it sends the module (`protocol.js`), the highlighter, the
-  project store, share links, import and export, the starter programs, and
-  the Mach-O and PE signers.
+  `debugger_ui.js`, `example_picker.js`), the module worker that hosts the
+  module (`worker.js`), the requests it sends the module (`protocol.js`), the
+  highlighter, the project store, share links, import and export, the
+  starter programs, and the Mach-O and PE signers.
 * `examples/` -- one directory per example: `example.json` (its name, mode,
-  `flags`, and `flagsByLang`, the flags of a language's version in place of
-  `flags`) and a directory per language it comes in (`c`, `modula2`, `hare`,
-  `c3`, `zig`, `fortran`, `asm`). `build.py` bundles them into `site/examples.js`.
+  `flags`, `flagsByLang`, the flags of a language's version in place of
+  `flags`, and `group`, the path of groups the example menu lists it under,
+  such as `["Windows", "Drivers"]`) and a directory per language it comes in
+  (`c`, `modula2`, `hare`, `c3`, `zig`, `fortran`, `asm`). `build.py` bundles
+  them into `site/examples.js`.
 
 The pages workflow builds the module, runs the checks, and publishes `site/`
 at `/playground/`.
@@ -97,7 +99,8 @@ at `/playground/`.
 * `node playground/check_ui.mjs [--shots DIR]` -- the debugger's page in a
   headless Chromium-based browser (`$CHROME`, or one installed in the usual
   place): keyboard operation and focus, the live region, the stop fallback,
-  the editor lock, touch target sizes, forced colors, and the 150% scale.
+  the editor lock, touch target sizes, forced colors, the 150% scale, and the
+  example menu.
   Needs Node 22 or later.
 
 ## Limits

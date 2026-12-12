@@ -77,6 +77,11 @@ def bundle_examples() -> None:
     out = []
     for d in sorted(p for p in EXAMPLES.iterdir() if p.is_dir()):
         meta = json.loads((d / "example.json").read_text())
+        group = meta.get("group")
+        if group is not None:
+            if (not isinstance(group, list)
+                    or not all(isinstance(s, str) and s.strip() for s in group)):
+                sys.exit(f"{d.name}: group must be a list of non-empty strings")
         flags_by_lang = meta.pop("flagsByLang", {})
         unknown = set(flags_by_lang) - {lang for lang in LANGS if (d / lang).is_dir()}
         if unknown:

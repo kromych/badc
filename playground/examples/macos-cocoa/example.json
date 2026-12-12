@@ -1,1 +1,1 @@
-{"name": "macOS Cocoa Window", "mode": "build", "binaryKind": "exe", "target": "macos-aarch64", "flags": "-O", "order": 24}
+{"name": "macOS Cocoa Window", "group": ["macOS"], "mode": "build", "binaryKind": "exe", "target": "macos-aarch64", "flags": "-O", "order": 20}

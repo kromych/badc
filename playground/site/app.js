@@ -39,11 +39,13 @@ import {
   signBinary,
   signingKindFor,
 } from "./sign.js";
+import { createExamplePicker } from "./example_picker.js";
 import {
   BINARY_KINDS,
   EXAMPLES,
   LANGUAGE_STARTERS,
   TARGET_META,
+  buildExampleTree,
   exampleLanguages,
   exampleVariant,
   getAsmStarter,
@@ -78,7 +80,10 @@ const moreContrastQuery = window.matchMedia?.("(prefers-contrast: more)") ?? nul
 
 const els = {
   versionBadge: document.getElementById("version-badge"),
+  examplePicker: document.getElementById("example-picker"),
   exampleSelect: document.getElementById("example-select"),
+  exampleTriggerText: document.getElementById("example-trigger-text"),
+  exampleMenu: document.getElementById("example-menu"),
   projectSelect: document.getElementById("project-select"),
   projectNameForm: document.getElementById("project-name-form"),
   projectNameInput: document.getElementById("project-name-input"),
@@ -1844,7 +1849,7 @@ function updateRunButtonLabel() {
 
 let lastDebugActive = false;
 let lastReadonlyNoticeAt = 0;
-let lastExampleValue = "";
+let examplePicker = null;
 let lastTargetValue = "linux-x64";
 let lastBinaryValue = "exe";
 
@@ -2858,8 +2863,7 @@ function adoptSharedPreviewAsProject(preferredName = "Shared Snippet") {
 
 function markUserChange() {
   els.shareBar.classList.add("hidden");
-  els.exampleSelect.value = "";
-  lastExampleValue = "";
+  examplePicker?.setValue("");
   if (loadedFromShare) {
     adoptSharedPreviewAsProject(sharedPreviewProject?.name || "Shared Snippet");
   } else {
@@ -3242,8 +3246,7 @@ function loadProjectIntoUI(proj, { triggerRun = false, persist = false } = {}) {
   closeNewFileForm();
   hideSharedRunGate();
   resetDebugState({ keepBreakpoints: false, notifyWorker: true });
-  els.exampleSelect.value = "";
-  lastExampleValue = "";
+  examplePicker?.setValue("");
   const active = proj.files.find((f) => f.name === proj.activeFile) || proj.files[0];
   proj.activeFile = active.name;
   const lang = langForFilename(active.name, proj.lang || "c");
@@ -3286,19 +3289,25 @@ function maybeSwapStarterForSelection() {
 }
 
 function initExamples() {
-  const placeholder = document.createElement("option");
-  placeholder.value = "";
-  placeholder.textContent = "Choose\u2026";
-  placeholder.disabled = true;
-  placeholder.selected = true;
-  els.exampleSelect.appendChild(placeholder);
-  for (const ex of EXAMPLES) {
-    const opt = document.createElement("option");
-    opt.value = ex.id;
-    opt.textContent = ex.name;
-    opt.title = exampleLanguages(ex).map((l) => LANGUAGES[l].label).join(", ");
-    els.exampleSelect.appendChild(opt);
-  }
+  examplePicker = createExamplePicker({
+    rootEl: els.examplePicker,
+    triggerEl: els.exampleSelect,
+    triggerTextEl: els.exampleTriggerText,
+    menuEl: els.exampleMenu,
+    tree: buildExampleTree(EXAMPLES),
+    getLanguagesLabel: (ex) => exampleLanguages(ex).map((l) => LANGUAGES[l].label).join(", "),
+    onSelect: async (nextEx) => {
+      if (!nextEx) return;
+      if (isDebugActive()) {
+        const ok = await confirmEndDebugSession(
+          "Loading an example will end your active debug session and replace the current project.",
+          "End & Load"
+        );
+        if (!ok) return;
+      }
+      loadExample(nextEx, true);
+    },
+  });
 }
 
 // Load the example in `lang`, or in the first language it comes in when it
@@ -3327,8 +3336,7 @@ function loadExample(id, autoRun = true, lang = activeLang) {
     files: nextFiles.map((f) => ({ name: f.name, content: f.content })),
   };
   els.flagsInput.value = variant.flags;
-  els.exampleSelect.value = ex.id;
-  lastExampleValue = ex.id;
+  examplePicker?.setValue(ex.id);
   els.targetSelect.value = target;
   els.binarySelect.value = variant.binaryKind;
   setLang(variant.lang);
@@ -3651,20 +3659,6 @@ async function requestModeSwitch(nextMode) {
 }
 
 // Event wiring
-els.exampleSelect.addEventListener("change", async () => {
-  const nextEx = els.exampleSelect.value;
-  if (!nextEx) return;
-  if (isDebugActive()) {
-    els.exampleSelect.value = lastExampleValue;
-    const ok = await confirmEndDebugSession(
-      "Loading an example will end your active debug session and replace the current project.",
-      "End & Load"
-    );
-    if (!ok) return;
-  }
-  loadExample(nextEx, true);
-});
-
 els.targetSelect.addEventListener("change", async () => {
   const nextTarget = els.targetSelect.value;
   if (isDebugActive()) {
@@ -4549,8 +4543,8 @@ els.codeEditor.addEventListener("keydown", (e) => {
 });
 
 window.addEventListener("keydown", (e) => {
-  // A modal dialog owns the keyboard; shortcuts would act on the page behind it.
-  if (document.querySelector("dialog[open]")) {
+  // A modal dialog or open example menu owns the keyboard.
+  if (document.querySelector("dialog[open]") || examplePicker?.isOpen()) {
     return;
   }
   const tag = e.target?.tagName;

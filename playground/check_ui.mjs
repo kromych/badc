@@ -1,7 +1,8 @@
 // The debugger's page in a headless Chromium-based browser, driven over the
 // DevTools protocol: keyboard operation and focus, the live region, the
 // breakpoints a session starts with, the stop fallback, the editor lock, the
-// coarse-pointer target sizes, forced colors, and the 150% interface scale.
+// coarse-pointer target sizes, forced colors, the 150% interface scale, and
+// the example menu.
 //   node playground/check_ui.mjs [--shots DIR]
 // Needs Node 22 or later (WebSocket), site/badc_playground.wasm (build.py),
 // and a browser: $CHROME, or one found in the usual places.
@@ -464,16 +465,120 @@ async function run(cdp, origin) {
   assert.match(await announced(cdp), /^Paused, entry, in main\(\) at main\.c:2/);
   console.log(`11. stop fallback: answered stop keeps the worker; unanswered one replaces it after ${waited} ms: ok`);
 
+  // The example menu is tested outside a debug session.
+  await cdp.eval(`document.getElementById("dbg-stop-btn").click()`);
+  await cdp.waitFor(`!document.getElementById("code-editor").readOnly`, "the editor unlocked after stop");
+
+  // 12. The example menu: the examples at the root, the OS groups (Linux,
+  // macOS, Windows) and Windows -> Drivers, keys, selection, the expansion of
+  // the selected example's groups on reopening, and touch sizes.
+  await cdp.eval(`document.getElementById("example-select").focus()`);
+  await cdp.enter();
+  await cdp.waitFor(`!document.getElementById("example-menu").classList.contains("hidden")`, "example menu open");
+  const treeInfo = await cdp.eval(`(() => {
+    const menu = document.getElementById("example-menu");
+    const rootItems = [...menu.querySelectorAll(":scope > .example-item-row")].map((e) => e.dataset.exampleId);
+    const rootGroups = [...menu.querySelectorAll(":scope > .example-group > .example-group-row")].map((e) => ({
+      path: e.dataset.groupPath,
+      expanded: e.getAttribute("aria-expanded"),
+    }));
+    return { rootItems, rootGroups };
+  })()`);
+  assert.ok(treeInfo.rootItems.includes("hello-fib"), "hello-fib stays in root");
+  assert.ok(treeInfo.rootItems.includes("uefi-app"), "uefi-app stays in root");
+  assert.ok(!treeInfo.rootItems.includes("linux-x11"), "linux-x11 moved out of root");
+  assert.ok(!treeInfo.rootItems.includes("macos-cocoa"), "macos-cocoa moved out of root");
+  assert.ok(!treeInfo.rootItems.includes("win-gui"), "win-gui moved out of root");
+  assert.ok(!treeInfo.rootItems.includes("win-driver"), "win-driver moved out of root");
+  assert.deepEqual(
+    treeInfo.rootGroups.map((g) => g.path),
+    ["Linux", "macOS", "Windows"]
+  );
+  assert.ok(treeInfo.rootGroups.every((g) => g.expanded === "false"), "OS groups start collapsed");
+
+  // Expand Linux and macOS to verify their OS-specific demos.
+  await cdp.eval(`document.querySelector('.example-group-row[data-group-path="Linux"]').click()`);
+  await cdp.eval(`document.querySelector('.example-group-row[data-group-path="macOS"]').click()`);
+  const osItems = await cdp.eval(`(() => ({
+    linux: [...document.querySelectorAll('.example-group[data-group-path="Linux"] .example-item-row')].map((e) => e.dataset.exampleId),
+    macos: [...document.querySelectorAll('.example-group[data-group-path="macOS"] .example-item-row')].map((e) => e.dataset.exampleId),
+  }))()`);
+  assert.deepEqual(osItems.linux, ["linux-x11", "freestanding-elf"]);
+  assert.deepEqual(osItems.macos, ["macos-cocoa", "macos-bundle"]);
+
+  // Collapse Linux/macOS, then expand Windows and Windows/Drivers by keyboard ArrowRight.
+  await cdp.eval(`document.querySelector('.example-group-row[data-group-path="Linux"]').click()`);
+  await cdp.eval(`document.querySelector('.example-group-row[data-group-path="macOS"]').click()`);
+  await cdp.eval(`document.querySelector('.example-group-row[data-group-path="Windows"]').focus()`);
+  await cdp.key("ArrowRight", "ArrowRight", 39);
+  assert.equal(await cdp.eval(`document.querySelector('.example-group-row[data-group-path="Windows"]').getAttribute("aria-expanded")`), "true");
+  await cdp.eval(`document.querySelector('.example-group-row[data-group-path="Windows/Drivers"]').focus()`);
+  await cdp.key("ArrowRight", "ArrowRight", 39);
+  assert.equal(await cdp.eval(`document.querySelector('.example-group-row[data-group-path="Windows/Drivers"]').getAttribute("aria-expanded")`), "true");
+  const winTree = await cdp.eval(`(() => ({
+    winDirect: [...document.querySelectorAll('.example-group[data-group-path="Windows"] > .example-group-children > .example-item-row')].map((e) => e.dataset.exampleId),
+    drivers: [...document.querySelectorAll('.example-group[data-group-path="Windows/Drivers"] .example-item-row')].map((e) => e.dataset.exampleId),
+  }))()`);
+  assert.deepEqual(winTree.winDirect, ["win-gui"]);
+  assert.deepEqual(winTree.drivers, ["win-driver"]);
+  await cdp.shot("example-hierarchy");
+
+  // Coarse pointer: trigger and rows inside the open menu meet 44px height.
+  await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+  await cdp.send("Emulation.setEmulatedMedia", { features: [{ name: "pointer", value: "coarse" }] });
+  const pickerTouch = await cdp.eval(`(() => {
+    const t = document.getElementById("example-select").getBoundingClientRect();
+    const g = document.querySelector('.example-group-row[data-group-path="Windows/Drivers"]').getBoundingClientRect();
+    const i = document.querySelector('.example-item-row[data-example-id="win-driver"]').getBoundingClientRect();
+    return { t: Math.round(t.height), g: Math.round(g.height), i: Math.round(i.height) };
+  })()`);
+  assert.ok(pickerTouch.t >= 44 && pickerTouch.g >= 44 && pickerTouch.i >= 44, `picker touch heights: ${JSON.stringify(pickerTouch)}`);
+  await cdp.send("Emulation.setEmulatedMedia", { features: [] });
+  await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+
+  // Select a nested driver example via keyboard Enter; menu closes and loads it.
+  await cdp.eval(`document.querySelector('.example-item-row[data-example-id="win-driver"]').focus()`);
+  // ArrowLeft from a depth-2 leaf moves focus up to its parent group (Windows/Drivers).
+  await cdp.key("ArrowLeft", "ArrowLeft", 37);
+  assert.equal(await cdp.eval(`document.activeElement?.dataset?.groupPath`), "Windows/Drivers");
+  await cdp.eval(`document.querySelector('.example-item-row[data-example-id="win-driver"]').focus()`);
+  await cdp.enter();
+  await cdp.waitFor(`document.getElementById("example-menu").classList.contains("hidden")`, "example menu closed");
+  assert.equal(await cdp.eval(`document.getElementById("example-trigger-text").textContent`), "Windows Kernel Driver (.sys)");
+  assert.equal(await cdp.eval(`document.getElementById("target-select").value`), "windows-x64");
+  assert.equal(await cdp.eval(`document.getElementById("binary-select").value`), "win-driver");
+  await cdp.waitFor(`document.getElementById("status-pill").textContent.startsWith("built")`, "driver built");
+
+  // Reopening auto-expands ancestors and focuses the selected example; forced-colors
+  // renders the selected row with distinct foreground/background; Escape closes even
+  // after focus leaves a row and returns focus to the trigger.
+  await cdp.eval(`document.getElementById("example-select").click()`);
+  await cdp.waitFor(`!document.getElementById("example-menu").classList.contains("hidden")`, "example menu reopened");
+  assert.equal(await cdp.eval(`document.activeElement?.dataset?.exampleId`), "win-driver");
+  await cdp.send("Emulation.setEmulatedMedia", { features: [{ name: "forced-colors", value: "active" }] });
+  const forcedPicker = await cdp.eval(`(() => {
+    const row = document.querySelector('.example-item-row.is-selected');
+    const cs = getComputedStyle(row);
+    const lbl = getComputedStyle(row.querySelector('.example-row-label'));
+    return { bg: cs.backgroundColor, fg: lbl.color, fca: cs.forcedColorAdjust };
+  })()`);
+  assert.equal(forcedPicker.fca, "none");
+  assert.notEqual(forcedPicker.bg, forcedPicker.fg, "selected item remains legible in forced colors");
+  await cdp.send("Emulation.setEmulatedMedia", { features: [] });
+  await cdp.eval(`document.querySelector('.example-divider').click()`);
+  await cdp.key("Escape", "Escape", 27);
+  await cdp.waitFor(`document.getElementById("example-menu").classList.contains("hidden")`, "example menu closed by Escape");
+  assert.equal(await cdp.eval(`document.activeElement?.id`), "example-select");
+  console.log("12. example menu: groups, keys, selection, touch, forced colors: ok");
+
   // Fortran frontend UI: radio switch, syntax highlighting, run output, Asm
   // line tracking, and no horizontal overflow of the language switcher.
   await cdp.eval(`document.getElementById("dbg-stop-btn").click()`);
   await cdp.waitFor(`!document.getElementById("code-editor").readOnly`, "the editor unlocked after stop");
   await cdp.eval(`document.querySelector('.tab[data-mode="run"]').click()`);
-  await cdp.eval(`(() => {
-    const sel = document.getElementById("example-select");
-    sel.value = "hello-fib";
-    sel.dispatchEvent(new Event("change"));
-  })()`);
+  await cdp.eval(`document.getElementById("example-select").click()`);
+  await cdp.waitFor(`!document.getElementById("example-menu").classList.contains("hidden")`, "example menu open");
+  await cdp.eval(`document.querySelector('.example-item-row[data-example-id="hello-fib"]').click()`);
   await cdp.waitFor(`!document.getElementById("run-btn").disabled`, "hello-fib C run");
   await cdp.eval(`(() => {
     const r = document.querySelector('input[name="lang"][value="fortran"]');
@@ -532,7 +637,7 @@ async function run(cdp, origin) {
   await cdp.eval(`document.querySelector('.tab[data-mode="asm"]').click()`);
   await cdp.waitFor(`document.querySelector("#asm-pre .asm-line.asm-mapped")`, "Fortran mapped assembly");
   await cdp.shot("fortran-asm");
-  console.log("12. Fortran UI: radio switch, syntax highlighting, run output, 150% wrap, Asm line tracking: ok");
+  console.log("13. Fortran UI: radio switch, syntax highlighting, run output, 150% wrap, Asm line tracking: ok");
 }
 
 const profile = await mkdtemp(join(tmpdir(), "badc-check-ui-"));

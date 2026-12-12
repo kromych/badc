@@ -965,6 +965,52 @@ export function exampleVariant(ex, lang, target) {
   };
 }
 
+/// The order of the example menu's top-level groups.
+const EXAMPLE_GROUP_ORDER = ["Linux", "macOS", "Windows"];
+
+/// The example menu's tree, from each example's `group` path (such as
+/// `["Windows", "Drivers"]`): `{ label, path, items, groups, count }` per group.
+export function buildExampleTree(examples = EXAMPLES) {
+  const root = { label: "", path: "", items: [], groups: [], count: 0 };
+  const byPath = new Map([["", root]]);
+
+  function ensureGroup(segments) {
+    let parent = root;
+    let acc = "";
+    for (const seg of segments) {
+      acc = acc ? `${acc}/${seg}` : seg;
+      let node = byPath.get(acc);
+      if (!node) {
+        node = { label: seg, path: acc, items: [], groups: [], count: 0 };
+        byPath.set(acc, node);
+        parent.groups.push(node);
+      }
+      parent = node;
+    }
+    return parent;
+  }
+
+  for (const ex of examples) {
+    const segs = Array.isArray(ex.group) ? ex.group : [];
+    ensureGroup(segs).items.push(ex);
+  }
+
+  const rankGroup = (label) => {
+    const idx = EXAMPLE_GROUP_ORDER.indexOf(label);
+    return idx === -1 ? EXAMPLE_GROUP_ORDER.length : idx;
+  };
+  root.groups.sort((a, b) => rankGroup(a.label) - rankGroup(b.label) || a.label.localeCompare(b.label));
+
+  function tally(node) {
+    let total = node.items.length;
+    for (const child of node.groups) total += tally(child);
+    node.count = total;
+    return total;
+  }
+  tally(root);
+  return root;
+}
+
 /// The languages an example comes in, in the page's order.
 export function exampleLanguages(ex) {
   return ["c", "modula2", "hare", "c3", "zig", "fortran", "asm"].filter((l) => exampleVariant(ex, l, "linux-x64"));

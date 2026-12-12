@@ -21,10 +21,27 @@
         <a class="logo" href="https://badc.dev" target="_blank" rel="noopener noreferrer" title="badc.dev">badc</a>
         <span class="subtitle">playground</span>
         <a id="version-badge" class="badge badge-muted badge-link" target="_blank" rel="noopener noreferrer">loading wasm&hellip;</a>
-        <label class="select-wrap" title="Load a sample program">
-          <span class="select-label">Example</span>
-          <select id="example-select"></select>
-        </label>
+        <div id="example-picker" class="select-wrap example-picker" title="Load a sample program">
+          <span id="example-picker-label" class="select-label">Example</span>
+          <button
+            id="example-select"
+            type="button"
+            class="example-trigger"
+            aria-haspopup="tree"
+            aria-expanded="false"
+            aria-controls="example-menu"
+            aria-labelledby="example-picker-label example-trigger-text"
+          >
+            <span id="example-trigger-text" class="example-trigger-text is-placeholder">Choose&hellip;</span>
+            <span class="example-caret" aria-hidden="true">&#9662;</span>
+          </button>
+          <div
+            id="example-menu"
+            class="example-menu hidden"
+            role="tree"
+            aria-labelledby="example-picker-label"
+          ></div>
+        </div>
       </div>
 
       <div class="controls">

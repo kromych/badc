@@ -18,6 +18,7 @@ use alloc::vec::Vec;
 
 use super::super::error::C5Error;
 use super::super::lexer::{InitEntry, LexerSnapshot};
+use super::super::softfloat::F128;
 use super::super::token::{Token, Ty};
 use super::AnonMember;
 use super::Compiler;
@@ -159,8 +160,8 @@ impl InitLeaf {
                 ty: self.ty,
                 enumeration: self.enumeration,
             }),
-            InitElemReloc::Float64Bits => Some(ConstVal::Float {
-                val: f64::from_bits(self.value as u64),
+            InitElemReloc::FloatBits => Some(ConstVal::Float {
+                val: F128::from_bits(self.value as u128),
                 ty: self.ty,
             }),
             _ => None,
@@ -199,12 +200,12 @@ pub(super) enum InitElemReloc {
     /// label id, which the walker resolves to a basic block and native
     /// emit to a text offset.
     Label(crate::c5::ast::LabelId),
-    /// Value is an IEEE-754 f64 bit pattern from a float literal or a
-    /// constant-folded float expression. No on-image relocation: the
-    /// marker separates `static float a[] = { 1.0f }`, already a bit
-    /// pattern, from `static float a[] = { 1 }`, an integer the writer
+    /// Value is the binary128 encoding of a floating constant, which
+    /// holds every floating type's value exactly. No on-image relocation:
+    /// the marker separates `static float a[] = { 1.0f }`, a floating
+    /// value, from `static float a[] = { 1 }`, an integer the writer
     /// still has to convert.
-    Float64Bits,
+    FloatBits,
 }
 
 /// Where an initializer engine writes its leaves. The aggregate walk is
@@ -791,8 +792,7 @@ impl Compiler {
         reloc: InitElemReloc,
         ty: i64,
     ) -> Result<InitElemReloc, C5Error> {
-        if matches!(reloc, InitElemReloc::None | InitElemReloc::Float64Bits)
-            || self.holds_address(ty)
+        if matches!(reloc, InitElemReloc::None | InitElemReloc::FloatBits) || self.holds_address(ty)
         {
             return Ok(reloc);
         }
@@ -815,7 +815,7 @@ impl Compiler {
         reloc: InitElemReloc,
     ) -> Result<(), C5Error> {
         match reloc {
-            InitElemReloc::None | InitElemReloc::Float64Bits => {}
+            InitElemReloc::None | InitElemReloc::FloatBits => {}
             InitElemReloc::Data(src_sym) => {
                 if let Some(sym_idx) = src_sym {
                     self.reject_load_time_addr_const(sym_idx)?;
@@ -1029,9 +1029,7 @@ impl Compiler {
     /// `size_of_type(elem_ty)` low bytes of the result.
     pub(super) fn to_storage_bits(&self, value: i128, reloc: InitElemReloc, elem_ty: i64) -> i128 {
         let stripped = strip_unsigned(elem_ty);
-        let is_float = stripped == Ty::Float as i64;
-        let is_double = stripped == Ty::Double as i64;
-        if !is_float && !is_double {
+        if stripped != Ty::Float as i64 && stripped != Ty::Double as i64 {
             // C99 6.3.1.2: a scalar converted to `_Bool` is 0 when it
             // compares equal to 0 and 1 otherwise -- not its low bit,
             // and for a floating source not its truncation either
@@ -1039,7 +1037,7 @@ impl Compiler {
             // address, which is never null.
             if is_bool_ty(elem_ty) && !is_pointer_ty(elem_ty) {
                 let nonzero = match reloc {
-                    InitElemReloc::Float64Bits => f64::from_bits(value as u64) != 0.0,
+                    InitElemReloc::FloatBits => !F128::from_bits(value as u128).is_zero(),
                     InitElemReloc::None => value != 0,
                     _ => true,
                 };
@@ -1049,34 +1047,22 @@ impl Compiler {
             // converts to the integer value (C99 6.3.1.4, truncation
             // toward zero); without this the raw IEEE-754 bit pattern
             // would land in the slot (e.g. `int a[] = {1.5}` -> 0).
-            if matches!(reloc, InitElemReloc::Float64Bits) {
-                return f64::from_bits(value as u64) as i128;
+            if matches!(reloc, InitElemReloc::FloatBits) {
+                return super::const_expr::float_to_i128(F128::from_bits(value as u128));
             }
             return value;
         }
-        // The f64 pattern first, then a narrowing conversion for a
-        // `float` slot: truncating the f64 pattern to 4 bytes drops the
-        // whole mantissa (`1.0` reads back as `+0.0f`).
-        let f64_bits = match reloc {
-            InitElemReloc::Float64Bits => value,
-            InitElemReloc::None => (value as f64).to_bits() as i128,
+        // The value rounds once to the element's format (C99 6.3.1.4p2,
+        // 6.3.1.5p1); the caller writes `size_of_type` bytes of its image.
+        let fmt = super::const_expr::float_format(elem_ty, self.ld_format());
+        let v = match reloc {
+            InitElemReloc::FloatBits => F128::from_bits(value as u128),
+            InitElemReloc::None => F128::from_i128(value, fmt),
             // A relocation lands in a pointer-typed slot; the type mix
             // is rejected upstream.
             _ => return value,
         };
-        if is_float {
-            return crate::c5::softfp::f64_to_f32(f64_bits as u64) as i128;
-        }
-        // A wide-format `long double` object stores the widened image;
-        // the caller writes `size_of_type` bytes of it.
-        if super::types::is_long_double_scalar(elem_ty) {
-            let kind = self.target.long_double();
-            if kind.size() > 8 {
-                let img = crate::c5::softfp::long_double_image(f64_bits as u64, kind);
-                return i128::from_le_bytes(img);
-            }
-        }
-        f64_bits
+        v.image(fmt) as i128
     }
 
     /// Write `n_bytes` little-endian bytes of `value` into
@@ -2400,7 +2386,8 @@ impl Compiler {
             self.next()?; // consume `-`
             if self.lex.tk == Token::FloatNum {
                 let v = self.const_float_literal()?;
-                return self.float_init_chain(ConstVal::float(-v.as_float(), v.expr_ty()));
+                let neg = ConstVal::float(-v.as_f128(), v.expr_ty(), self.ld_format());
+                return self.float_init_chain(neg);
             }
             if self.lex.tk == Token::Num {
                 // A leading `-Num` may head a binary integer chain, so
@@ -2553,7 +2540,7 @@ impl Compiler {
                 let v = self.parse_const_expr_cond_from(seed)?;
                 return self.init_scalar_of(v);
             }
-            if !matches!(leaf.reloc, InitElemReloc::None | InitElemReloc::Float64Bits)
+            if !matches!(leaf.reloc, InitElemReloc::None | InitElemReloc::FloatBits)
                 && self.lex.tk == ')'
             {
                 self.next()?; // consume the matching `)`
@@ -2947,7 +2934,7 @@ impl Compiler {
             )),
             ConstVal::Float { val, ty } => Ok(InitLeaf::of(
                 val.to_bits() as i128,
-                InitElemReloc::Float64Bits,
+                InitElemReloc::FloatBits,
                 ty,
             )),
             v => {
@@ -4829,7 +4816,7 @@ impl Compiler {
                 self.parse_init_leaf_for_bits(field.ty, field.bit_width, &None)?;
             if !matches!(
                 self.init_reloc_for(reloc, field.ty)?,
-                InitElemReloc::None | InitElemReloc::Float64Bits
+                InitElemReloc::None | InitElemReloc::FloatBits
             ) {
                 return Err(self.compile_err(
                     Code::CONSTANT_EXPRESSION,
@@ -5166,9 +5153,9 @@ impl Compiler {
                         "`constexpr` pointer initializer must be a null pointer constant",
                     ));
                 }
-                InitElemReloc::Float64Bits => {
-                    let cv =
-                        super::const_expr::ConstVal::float(f64::from_bits(value as u64), elem_ty);
+                InitElemReloc::FloatBits => {
+                    let val = F128::from_bits(value as u128);
+                    let cv = super::const_expr::ConstVal::float(val, elem_ty, self.ld_format());
                     self.check_constexpr_representable(&cv, elem_ty)?;
                 }
                 InitElemReloc::None => {

@@ -2239,13 +2239,7 @@ impl Compiler {
                 ConstVal::Int { ty: vty, .. } if is_pointer_ty(vty) => None,
                 ConstVal::Int { .. } | ConstVal::Float { .. } => {
                     if super::types::is_floating_scalar(ty) {
-                        let f = val.as_float();
-                        let f = if self.size_of_type(ty) == 4 {
-                            f as f32 as f64
-                        } else {
-                            f
-                        };
-                        Some(ConstObjectValue::FloatBits(f.to_bits()))
+                        Some(ConstObjectValue::FloatBits(self.float_image(val, ty)))
                     } else {
                         // Convert to the declared type (C99 6.7.8p11).
                         let bytes = self.size_of_type(ty);
@@ -2319,13 +2313,7 @@ impl Compiler {
         let rec = if is_pointer_ty(ty) {
             ConstObjectValue::Int(0)
         } else if super::types::is_floating_scalar(ty) {
-            let f = val.as_float();
-            let f = if self.size_of_type(ty) == 4 {
-                f as f32 as f64
-            } else {
-                f
-            };
-            ConstObjectValue::FloatBits(f.to_bits())
+            ConstObjectValue::FloatBits(self.float_image(val, ty))
         } else {
             let bytes = self.size_of_type(ty);
             let is_bool = super::types::strip_unsigned(ty) == Ty::Bool as i64;

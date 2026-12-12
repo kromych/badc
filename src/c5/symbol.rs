@@ -823,12 +823,12 @@ impl FnType {
 }
 
 /// Recorded initializer value of a block-scope `const` scalar arithmetic
-/// object (see `Symbol::const_object_value`). Floats carry the f64 bit
-/// pattern so the type stays `Copy + Eq` for the scope save.
+/// object (see `Symbol::const_object_value`). Floats carry their storage
+/// image so the type stays `Copy + Eq` for the scope save.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConstObjectValue {
     Int(i64),
-    FloatBits(u64),
+    FloatBits(u128),
 }
 
 /// The machine register a `register T name asm("reg")` declaration

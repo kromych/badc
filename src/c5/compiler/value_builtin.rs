@@ -10,8 +10,8 @@ use super::super::ast::{Expr, ExprId};
 use super::super::diag::Code;
 use super::super::error::C5Error;
 use super::super::ir::BinOp;
+use super::super::softfloat::F128;
 use super::super::token::{Token, Ty};
-use super::super::vm::eval::apply_binop;
 use super::Compiler;
 use super::const_expr::ConstVal;
 use super::types::{
@@ -584,7 +584,7 @@ impl Compiler {
                 self.const_void_pointer(args[0])
             }
             ValueBuiltin::Inf(ty) => ConstVal::Float {
-                val: f64::INFINITY,
+                val: F128::INFINITY,
                 ty,
             },
             ValueBuiltin::IsDigit => classify(self, |c| {
@@ -616,12 +616,13 @@ impl Compiler {
             },
             ValueBuiltin::Exp10(ty) => match args[0] {
                 ConstVal::Float { val, .. } => {
+                    let val = val.to_f64();
                     let out = if ty == Ty::Float as i64 {
                         f64::from(libm::powf(10.0, val as f32))
                     } else {
                         libm::pow(10.0, val)
                     };
-                    ConstVal::Float { val: out, ty }
+                    ConstVal::from_f64(out, ty, self.ld_format())
                 }
                 _ => {
                     let text = format!("argument 1 of `{name}` is not an arithmetic constant");
@@ -711,16 +712,22 @@ impl Compiler {
             ));
         };
         let ty = self.relation_common_ty(name, a_ty, b_ty)?;
-        let value = |v: ConstVal| match v {
-            ConstVal::Float { val, .. } => val,
-            _ => 0.0,
-        };
         let (x, y) = (
-            value(self.const_convert(a, ty)),
-            value(self.const_convert(b, ty)),
+            self.const_convert(a, ty).as_f128(),
+            self.const_convert(b, ty).as_f128(),
         );
+        use core::cmp::Ordering::{Equal, Greater, Less};
+        let order = x.compare(y);
+        let holds = match op {
+            BinOp::FgtQuiet => order == Some(Greater),
+            BinOp::FgeQuiet => matches!(order, Some(Greater | Equal)),
+            BinOp::FltQuiet => order == Some(Less),
+            BinOp::FleQuiet => matches!(order, Some(Less | Equal)),
+            BinOp::Fone => matches!(order, Some(Less | Greater)),
+            _ => order.is_none(),
+        };
         Ok(ConstVal::Int {
-            val: i128::from(apply_binop(op, x.to_bits() as i64, y.to_bits() as i64) == Ok(1)),
+            val: i128::from(holds),
             ty: Ty::Int as i64,
             enumeration: None,
         })
@@ -762,10 +769,11 @@ impl Compiler {
                     let text = format!("`{name}` is constant only for a literal spelling a number");
                     return Err(self.compile_err(Code::CONSTANT_EXPRESSION, text));
                 };
-                Ok(ConstVal::Float {
-                    val: f64::from_bits(bits),
+                Ok(ConstVal::float(
+                    F128::from_f64(f64::from_bits(bits)),
                     ty,
-                })
+                    self.ld_format(),
+                ))
             }
         }
     }

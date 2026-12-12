@@ -633,8 +633,17 @@ lexer! {
         pub float_suffix_f32: bool,
 
         /// `true` when it carried an `l`/`L` suffix: the constant has type
-        /// `long double`, its value in `ival` at binary64.
+        /// `long double`, its value in `ival` at binary64 and in
+        /// `ld_image` in the target's format.
         pub float_suffix_long: bool,
+
+        /// The image of the most recent `long double` constant, rounded
+        /// once from its digits to `long_double` (C99 6.4.4.2p3, F.5).
+        pub ld_image: u128,
+
+        /// The target's `long double` format. Set from the target after
+        /// construction, like `wchar_bytes`.
+        pub long_double: crate::c5::codegen::LongDoubleKind,
 
         /// `true` when the most recent `'"'` string-literal token came from
         /// a wide (`L"..."`, `u"..."`, `U"..."`) literal. The element width is
@@ -935,6 +944,8 @@ impl Lexer {
             int_is_decimal: true,
             float_suffix_f32: false,
             float_suffix_long: false,
+            ld_image: 0,
+            long_double: crate::c5::codegen::LongDoubleKind::F64,
             str_is_wide: false,
             str_elem_bytes: 4,
             str_prefix: StrPrefix::None,
@@ -1078,6 +1089,10 @@ impl Lexer {
         // 6.4.4.2p4-5), rounded to single precision once.
         let int = &self.src[mant_start..int_end];
         let frac = &self.src[frac_start..frac_end];
+        if self.float_suffix_long {
+            let fmt = self.long_double.format();
+            self.ld_image = crate::c5::softfloat::F128::from_hex(int, frac, exp, fmt).image(fmt);
+        }
         Ok(super::softfp::hex_float(
             int,
             frac,
@@ -1924,7 +1939,9 @@ impl Lexer {
     /// `float` (C99 6.4.4.2p4) and is rounded once, from its digits, to
     /// binary32, as `strtof` rounds it (F.5); binary64 holds that value
     /// exactly.
-    fn decimal_float_bits(&self, lit: &str) -> Result<i64, C5Error> {
+    /// The second value is the `long double` image when the constant is
+    /// `l`-suffixed, else 0.
+    fn decimal_float_bits(&self, lit: &str) -> Result<(i64, u128), C5Error> {
         let bad = |e: core::num::ParseFloatError| {
             C5Error::at(
                 Code::INVALID_TOKEN,
@@ -1937,7 +1954,13 @@ impl Lexer {
             true => f64::from(lit.parse::<f32>().map_err(bad)?),
             false => lit.parse::<f64>().map_err(bad)?,
         };
-        Ok(f.to_bits() as i64)
+        let mut image = 0;
+        if self.float_suffix_long {
+            let fmt = self.long_double.format();
+            let v = crate::c5::softfloat::F128::from_decimal(lit, fmt);
+            image = v.unwrap_or(crate::c5::softfloat::F128::NAN).image(fmt);
+        }
+        Ok((f.to_bits() as i64, image))
     }
 
     fn end_number(&self) -> Result<(), C5Error> {
@@ -2482,7 +2505,7 @@ impl Lexer {
                                         format!("float literal not valid utf-8: {e}"),
                                     )
                                 })?;
-                            self.ival = self.decimal_float_bits(lit)?;
+                            (self.ival, self.ld_image) = self.decimal_float_bits(lit)?;
                             self.tk = Tok(Token::FloatNum as i64);
                         } else {
                             self.tk = Tok(Token::Dot as i64);
@@ -2740,7 +2763,7 @@ impl Lexer {
                     format!("float literal not valid utf-8: {e}"),
                 )
             })?;
-            self.ival = self.decimal_float_bits(lit)?;
+            (self.ival, self.ld_image) = self.decimal_float_bits(lit)?;
             self.tk = Tok(Token::FloatNum as i64);
             return self.end_number();
         }

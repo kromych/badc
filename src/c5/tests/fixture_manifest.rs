@@ -2408,6 +2408,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("local_struct_array_brace_init.c", 0),
     row("local_struct_array_compound_literal_runtime.c", 0),
     row("local_template_byte_probe.c", 0).skip(CLI, NEEDS_O),
+    row("long_double_constant_image.c", 0),
     row("macro_arg_blue_paint.c", 0),
     row("macro_argument_rescan.c", 0),
     row("macro_paste_empty_arg_placemarker.c", 0),

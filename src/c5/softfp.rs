@@ -207,29 +207,6 @@ pub(crate) fn f128_to_f64(lo: u64, hi: u64) -> u64 {
     round_to_f64(sign, eff - 16383 - sh, shifted, sticky)
 }
 
-/// 16-byte object image of a binary64 value in `kind`'s storage
-/// format, little-endian, padding zeroed. For `F64` the low 8 bytes
-/// carry the value and the high 8 are zero (callers size the copy).
-pub(crate) fn long_double_image(bits: u64, kind: crate::c5::codegen::LongDoubleKind) -> [u8; 16] {
-    let mut img = [0u8; 16];
-    match kind {
-        crate::c5::codegen::LongDoubleKind::F64 => {
-            img[..8].copy_from_slice(&bits.to_le_bytes());
-        }
-        crate::c5::codegen::LongDoubleKind::X87 => {
-            let (frac, se) = f64_to_f80(bits);
-            img[..8].copy_from_slice(&frac.to_le_bytes());
-            img[8..10].copy_from_slice(&se.to_le_bytes());
-        }
-        crate::c5::codegen::LongDoubleKind::Binary128 => {
-            let (lo, hi) = f64_to_f128(bits);
-            img[..8].copy_from_slice(&lo.to_le_bytes());
-            img[8..].copy_from_slice(&hi.to_le_bytes());
-        }
-    }
-    img
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -365,25 +342,19 @@ mod tests {
     /// after its payload truncates.
     #[test]
     fn specials_survive() {
-        for kind in [
-            crate::c5::codegen::LongDoubleKind::X87,
-            crate::c5::codegen::LongDoubleKind::Binary128,
-        ] {
-            let back = |img: &[u8; 16]| -> u64 {
-                let w = |a: usize| u64::from_le_bytes(img[a..a + 8].try_into().unwrap());
-                match kind {
-                    crate::c5::codegen::LongDoubleKind::X87 => {
-                        f80_to_f64(w(0), u16::from_le_bytes(img[8..10].try_into().unwrap()))
-                    }
-                    _ => f128_to_f64(w(0), w(8)),
-                }
-            };
+        let x87 = |v: f64| {
+            let (frac, se) = f64_to_f80(v.to_bits());
+            f80_to_f64(frac, se)
+        };
+        let q = |v: f64| {
+            let (lo, hi) = f64_to_f128(v.to_bits());
+            f128_to_f64(lo, hi)
+        };
+        for back in [x87, q] {
             for v in [f64::INFINITY, f64::NEG_INFINITY] {
-                let img = long_double_image(v.to_bits(), kind);
-                assert_eq!(back(&img), v.to_bits(), "{kind:?}");
+                assert_eq!(back(v), v.to_bits());
             }
-            let img = long_double_image(f64::NAN.to_bits(), kind);
-            assert!(f64::from_bits(back(&img)).is_nan());
+            assert!(f64::from_bits(back(f64::NAN)).is_nan());
         }
         // A binary128 NaN whose payload lives only in the discarded
         // low bits still narrows to a NaN.
@@ -404,21 +375,5 @@ mod tests {
             f80_to_f64(1 << 63, 0x0000),
             f64::from_bits(round_to_f64(0, 1 - 16383, 1 << 63, false)).to_bits()
         );
-    }
-
-    /// Image layout: x87 pads bytes 10..16 with zero; binary128 fills
-    /// all 16.
-    #[test]
-    fn image_layout_matches_the_abi() {
-        let img = long_double_image(1.0f64.to_bits(), crate::c5::codegen::LongDoubleKind::X87);
-        assert_eq!(&img[..10], &[0, 0, 0, 0, 0, 0, 0, 0x80, 0xff, 0x3f]);
-        assert_eq!(&img[10..], &[0; 6]);
-        let img = long_double_image(
-            1.0f64.to_bits(),
-            crate::c5::codegen::LongDoubleKind::Binary128,
-        );
-        assert_eq!(img[15], 0x3f);
-        assert_eq!(img[14], 0xff);
-        assert_eq!(&img[..14], &[0; 14]);
     }
 }

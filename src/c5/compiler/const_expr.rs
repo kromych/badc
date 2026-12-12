@@ -31,6 +31,7 @@ use super::super::diag::Code;
 use alloc::format;
 
 use super::super::error::C5Error;
+use super::super::softfloat::{F128, Format};
 use super::super::token::{Token, Ty};
 use super::Compiler;
 use super::diag::Category;
@@ -66,8 +67,9 @@ pub(super) enum ConstVal {
         /// An enumeration constant's enumeration, for the enum-conversion checks.
         enumeration: Option<i64>,
     },
-    /// A value of `float`, `double` or `long double`, held rounded to it.
-    Float { val: f64, ty: i64 },
+    /// A value of `float`, `double` or `long double`, held rounded to the
+    /// type's format on the target.
+    Float { val: F128, ty: i64 },
     /// A symbol-relative address constant (C99 6.6p9): a function or
     /// object designator that has not been reduced to an integer. It
     /// participates in pointer equality / relational folding and in the
@@ -75,6 +77,27 @@ pub(super) enum ConstVal {
     /// consumes it emits the relocation `sym` names. It is not an integer
     /// constant expression, so the pure-ICE entry points reject it.
     Addr(ConstAddr),
+}
+
+/// The format a value of the floating type `ty` has, `ld` being the
+/// target's `long double`.
+pub(super) fn float_format(ty: i64, ld: Format) -> Format {
+    if is_long_double_ty(ty) {
+        ld
+    } else if strip_unsigned(ty) == Ty::Float as i64 {
+        Format::F32
+    } else {
+        Format::F64
+    }
+}
+
+/// C99 6.3.1.4p1: the integer part of `v`, wrapped to 128 bits; an
+/// infinity or a NaN, whose conversion is undefined, gives 0.
+pub(super) fn float_to_i128(v: F128) -> i128 {
+    v.to_big().map_or(0, |b| {
+        let w = b.twos(2);
+        (u128::from(w[1]) << 64 | u128::from(w[0])) as i128
+    })
 }
 
 /// A constant object designation, produced while folding the operand of a
@@ -240,7 +263,7 @@ impl ConstVal {
     pub(super) fn as_i128(self) -> i128 {
         match self {
             ConstVal::Int { val, .. } => val,
-            ConstVal::Float { val, .. } => val as i128,
+            ConstVal::Float { val, .. } => float_to_i128(val),
             ConstVal::Addr(a) => a.value as i128,
         }
     }
@@ -281,8 +304,9 @@ impl ConstVal {
         }
     }
 
-    /// A value of the floating type `ty`, rounded to it.
-    pub(super) fn float(val: f64, ty: i64) -> Self {
+    /// A value of the floating type `ty`, rounded to its format, `ld`
+    /// being the target's `long double`.
+    pub(super) fn float(val: F128, ty: i64, ld: Format) -> Self {
         let ty = if strip_unsigned(ty) == Ty::Float as i64 {
             Ty::Float as i64
         } else if is_long_double_ty(ty) {
@@ -290,29 +314,28 @@ impl ConstVal {
         } else {
             Ty::Double as i64
         };
-        let val = if ty == Ty::Float as i64 {
-            val as f32 as f64
-        } else {
-            val
-        };
+        let val = val.to_format(float_format(ty, ld));
         ConstVal::Float { val, ty }
+    }
+
+    /// [`Self::float`] of a binary64 value.
+    pub(super) fn from_f64(val: f64, ty: i64, ld: Format) -> Self {
+        Self::float(F128::from_f64(val), ty, ld)
     }
 
     /// The value converted to the floating type `ty` with one rounding
     /// (C99 6.3.1.4p2, 6.3.1.5p1).
-    fn to_floating(self, ty: i64) -> Self {
-        let single = strip_unsigned(ty) == Ty::Float as i64;
+    fn to_floating(self, ty: i64, ld: Format) -> Self {
+        let fmt = float_format(ty, ld);
         let val = match self {
-            ConstVal::Int { val, ty: from, .. } if is_unsigned_ty(from) && single => {
-                val as u128 as f32 as f64
+            ConstVal::Int { val, ty: from, .. } if is_unsigned_ty(from) => {
+                F128::from_big(&super::super::bigint::BigInt::from_u128(val as u128), fmt)
             }
-            ConstVal::Int { val, ty: from, .. } if is_unsigned_ty(from) => val as u128 as f64,
-            ConstVal::Int { val, .. } if single => val as f32 as f64,
-            ConstVal::Int { val, .. } => val as f64,
+            ConstVal::Int { val, .. } => F128::from_i128(val, fmt),
             ConstVal::Float { val, .. } => val,
-            ConstVal::Addr(a) => a.value as f64,
+            ConstVal::Addr(a) => F128::from_i128(i128::from(a.value), fmt),
         };
-        ConstVal::float(val, ty)
+        ConstVal::float(val, ty, ld)
     }
 
     /// C99 6.3.1.8p1: the floating type two operands convert to when one
@@ -327,24 +350,31 @@ impl ConstVal {
         rank(self).max(rank(other)).1
     }
 
-    /// `f` over two operands, one floating, in their common floating type.
-    fn float_arith(self, r: ConstVal, f: impl Fn(f64, f64) -> f64) -> Self {
+    /// `f` over two operands, one floating, in their common floating type,
+    /// rounded once to its format.
+    fn float_arith(self, r: ConstVal, ld: Format, f: impl Fn(F128, F128, Format) -> F128) -> Self {
         let ty = self.floating_common_ty(r);
         let (a, b) = (
-            self.to_floating(ty).as_float(),
-            r.to_floating(ty).as_float(),
+            self.to_floating(ty, ld).as_f128(),
+            r.to_floating(ty, ld).as_f128(),
         );
-        ConstVal::float(f(a, b), ty)
+        ConstVal::float(f(a, b, float_format(ty, ld)), ty, ld)
     }
 
-    /// The comparison `f` in the operands' common floating type, as an `int`.
-    fn float_cmp(self, r: ConstVal, f: impl Fn(f64, f64) -> bool) -> Self {
+    /// The comparison `f` of the operands' order in their common floating
+    /// type, `None` when unordered, as an `int`.
+    fn float_cmp(
+        self,
+        r: ConstVal,
+        ld: Format,
+        f: impl Fn(Option<core::cmp::Ordering>) -> bool,
+    ) -> Self {
         let ty = self.floating_common_ty(r);
         let (a, b) = (
-            self.to_floating(ty).as_float(),
-            r.to_floating(ty).as_float(),
+            self.to_floating(ty, ld).as_f128(),
+            r.to_floating(ty, ld).as_f128(),
         );
-        ConstVal::int(i64::from(f(a, b)))
+        ConstVal::int(i64::from(f(a.compare(b))))
     }
 
     /// Coerce to an `f64`, an integer by its type's signedness (C17
@@ -354,8 +384,16 @@ impl ConstVal {
         match self {
             ConstVal::Int { val, ty, .. } if super::types::is_unsigned_ty(ty) => val as u128 as f64,
             ConstVal::Int { val, .. } => val as f64,
-            ConstVal::Float { val, .. } => val,
+            ConstVal::Float { val, .. } => val.to_f64(),
             ConstVal::Addr(a) => a.value as f64,
+        }
+    }
+
+    /// The floating value; an integer converts as [`Self::as_float`] does.
+    pub(super) fn as_f128(self) -> F128 {
+        match self {
+            ConstVal::Float { val, .. } => val,
+            v => F128::from_f64(v.as_float()),
         }
     }
 
@@ -383,7 +421,7 @@ impl ConstVal {
     fn is_truthy(self) -> bool {
         match self {
             ConstVal::Int { val, .. } => val != 0,
-            ConstVal::Float { val, .. } => val != 0.0,
+            ConstVal::Float { val, .. } => !val.is_zero(),
             // A symbol's address is never null; a sym-less address is
             // truthy iff its byte value is non-zero.
             ConstVal::Addr(a) => a.root.is_symbolic() || a.value != 0,
@@ -392,6 +430,20 @@ impl ConstVal {
 }
 
 impl Compiler {
+    /// The target's `long double` format.
+    pub(super) fn ld_format(&self) -> Format {
+        self.target.long_double().format()
+    }
+
+    /// The storage image of `v` converted to the floating type `ty`.
+    pub(super) fn float_image(&self, v: ConstVal, ty: i64) -> u128 {
+        let ld = self.ld_format();
+        match self.const_convert(v, ty) {
+            ConstVal::Float { val, .. } => val.image(float_format(ty, ld)),
+            other => other.as_f128().image(float_format(ty, ld)),
+        }
+    }
+
     /// Fold one integer binary operator per C99 6.3.1.8: both
     /// operands convert to their common type and the operation runs
     /// in that type's signedness, renormalized to its width. Shifts
@@ -1283,11 +1335,11 @@ impl Compiler {
             return v;
         }
         if is_floating_scalar(ty) {
-            return v.to_floating(ty);
+            return v.to_floating(ty, self.ld_format());
         }
         let is_bool = strip_unsigned(ty) == Ty::Bool as i64;
         let val = match v {
-            ConstVal::Float { val, .. } if is_bool => i128::from(val != 0.0),
+            ConstVal::Float { val, .. } if is_bool => i128::from(!val.is_zero()),
             v => v.as_i128(),
         };
         let val = narrow_const_int(self.size_of_type(ty), is_unsigned_ty(ty), is_bool, val);
@@ -1441,7 +1493,10 @@ impl Compiler {
             self.next()?;
             let r = self.parse_const_expr_rel_val()?;
             left = if left.is_float() || r.is_float() {
-                left.float_cmp(r, |a, b| (a == b) == (op == ConstBinOp::Eq))
+                let eq = op == ConstBinOp::Eq;
+                left.float_cmp(r, self.ld_format(), |o| {
+                    (o == Some(core::cmp::Ordering::Equal)) == eq
+                })
             } else {
                 self.const_int_binop(op, left, r)?
             };
@@ -1471,11 +1526,14 @@ impl Compiler {
             self.next()?;
             let r = self.parse_const_expr_shift_val()?;
             left = if left.is_float() || r.is_float() {
-                left.float_cmp(r, |a, b| match op {
-                    ConstBinOp::Lt => a < b,
-                    ConstBinOp::Le => a <= b,
-                    ConstBinOp::Gt => a > b,
-                    _ => a >= b,
+                left.float_cmp(r, self.ld_format(), |o| {
+                    use core::cmp::Ordering::{Equal, Greater, Less};
+                    match op {
+                        ConstBinOp::Lt => o == Some(Less),
+                        ConstBinOp::Le => matches!(o, Some(Less | Equal)),
+                        ConstBinOp::Gt => o == Some(Greater),
+                        _ => matches!(o, Some(Greater | Equal)),
+                    }
                 })
             } else {
                 self.const_int_binop(op, left, r)?
@@ -1525,7 +1583,7 @@ impl Compiler {
                 self.next()?;
                 let r = self.parse_const_expr_mul_val()?;
                 left = if left.is_float() || r.is_float() {
-                    left.float_arith(r, |a, b| a + b)
+                    left.float_arith(r, self.ld_format(), |a, b, f| a.add(b, f))
                 } else {
                     self.const_int_binop(ConstBinOp::Add, left, r)?
                 };
@@ -1533,7 +1591,7 @@ impl Compiler {
                 self.next()?;
                 let r = self.parse_const_expr_mul_val()?;
                 left = if left.is_float() || r.is_float() {
-                    left.float_arith(r, |a, b| a - b)
+                    left.float_arith(r, self.ld_format(), |a, b, f| a.sub(b, f))
                 } else {
                     self.const_int_binop(ConstBinOp::Sub, left, r)?
                 };
@@ -1555,7 +1613,7 @@ impl Compiler {
                 self.next()?;
                 let r = self.parse_const_expr_unary_val()?;
                 left = if left.is_float() || r.is_float() {
-                    left.float_arith(r, |a, b| a * b)
+                    left.float_arith(r, self.ld_format(), |a, b, f| a.mul(b, f))
                 } else {
                     self.const_int_binop(ConstBinOp::Mul, left, r)?
                 };
@@ -1566,7 +1624,7 @@ impl Compiler {
                     // C99 Annex F / IEEE 754: floating division by zero
                     // yields +/-infinity for a non-zero numerator and NaN
                     // for 0.0/0.0, not a fold to zero.
-                    left.float_arith(r, |a, b| a / b)
+                    left.float_arith(r, self.ld_format(), |a, b, f| a.div(b, f))
                 } else {
                     self.const_int_binop(ConstBinOp::Div, left, r)?
                 };
@@ -1613,7 +1671,13 @@ impl Compiler {
         } else {
             Ty::Double as i64
         };
-        let v = ConstVal::float(f64::from_bits(self.lex.ival as u64), ty);
+        let ld = self.ld_format();
+        let val = if self.lex.float_suffix_long {
+            F128::from_image(self.lex.ld_image, ld)
+        } else {
+            F128::from_f64(f64::from_bits(self.lex.ival as u64))
+        };
+        let v = ConstVal::float(val, ty, ld);
         self.next()?;
         Ok(v)
     }
@@ -3003,12 +3067,17 @@ impl Compiler {
             a.function = function;
             return Some(ConstVal::Addr(a));
         }
-        let bits = read_image_int(self.object_image(tls), at, size, ty);
-        Some(match (is_floating_scalar(ty), size) {
-            (true, 4) => ConstVal::float(f32::from_bits(bits as u32) as f64, ty),
-            (true, _) => ConstVal::float(f64::from_bits(bits as u64), ty),
+        let image = self.object_image(tls);
+        let bits = read_image_int(image, at, size, ty);
+        let ld = self.ld_format();
+        Some(match is_floating_scalar(ty) {
+            true => {
+                let raw =
+                    (0..size.min(16)).fold(0u128, |v, k| v | u128::from(image[at + k]) << (8 * k));
+                ConstVal::float(F128::from_image(raw, float_format(ty, ld)), ty, ld)
+            }
             _ if is_pointer_ty(ty) => self.const_pointer_of(bits, ty, function),
-            (false, _) => self.const_int_of(bits, ty),
+            false => self.const_int_of(bits, ty),
         })
     }
 
@@ -3357,7 +3426,8 @@ impl Compiler {
                     }
                     crate::c5::symbol::ConstObjectValue::Int(i) => self.const_int_of(i as i128, ty),
                     crate::c5::symbol::ConstObjectValue::FloatBits(b) => {
-                        ConstVal::float(f64::from_bits(b), ty)
+                        let ld = self.ld_format();
+                        ConstVal::float(F128::from_image(b, float_format(ty, ld)), ty, ld)
                     }
                 });
             }

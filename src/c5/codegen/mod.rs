@@ -215,6 +215,15 @@ impl LongDoubleKind {
     pub fn align(self) -> usize {
         self.size()
     }
+
+    /// The format's precision and exponent range.
+    pub fn format(self) -> crate::c5::softfloat::Format {
+        match self {
+            LongDoubleKind::F64 => crate::c5::softfloat::Format::F64,
+            LongDoubleKind::X87 => crate::c5::softfloat::Format::F80,
+            LongDoubleKind::Binary128 => crate::c5::softfloat::Format::F128,
+        }
+    }
 }
 
 /// The integer type `wchar_t` denotes. C99 7.17 leaves both the width

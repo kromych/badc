@@ -6056,6 +6056,36 @@ pub fn main() u8 {
     );
 }
 
+/// A `var` in a run-time block has a run-time type: an inferred or stated
+/// comptime-only type is an error, a `comptime var` is not.
+#[test]
+fn a_run_time_var_of_a_comptime_only_type_is_an_error() {
+    let errs = compile_errors(
+        r#"
+fn typed() void {
+    var T: type = u8;
+    _ = &T;
+}
+pub fn main() u8 {
+    comptime var k = 0;
+    k += 1;
+    typed();
+    var n = 0;
+    n += k;
+    return @intCast(n - 1);
+}
+"#,
+    );
+    let msgs: Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+    assert_eq!(
+        msgs,
+        [
+            "variable of type `comptime_int` must be const or comptime",
+            "variable of type `type` must be const or comptime",
+        ]
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

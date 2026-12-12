@@ -2183,25 +2183,17 @@ impl Sema {
             };
             return EvalFlow::Value(TypedComptime::new(res_ty, ComptimeVal::RuntimeValue));
         }
+        if let (TypeKind::Vector(vt), ComptimeVal::Vector(elems)) =
+            (self.types.get(val.ty), &val.val)
+            && op != UnaryOp::AddrOf
+        {
+            return self.eval_unary_lanes(file, span, op, (vt.len, vt.child), elems.clone());
+        }
         match op {
-            UnaryOp::Not => {
-                if let Some(b) = val.val.as_bool() {
-                    return EvalFlow::Value(TypedComptime::new(
-                        TypeId::BOOL,
-                        ComptimeVal::Bool(!b),
-                    ));
-                }
-                if let ComptimeVal::Vector(elems) = &val.val
-                    && is_vector
-                {
-                    let not = |e: &ComptimeVal| e.as_bool().map(|b| ComptimeVal::Bool(!b));
-                    if let Some(out) = elems.iter().map(not).collect::<Option<Vec<_>>>() {
-                        let v = ComptimeVal::Vector(out);
-                        return EvalFlow::Value(TypedComptime::new(val.ty, v));
-                    }
-                }
-                EvalFlow::Err
-            }
+            UnaryOp::Not => match val.val.as_bool() {
+                Some(b) => EvalFlow::Value(TypedComptime::new(TypeId::BOOL, ComptimeVal::Bool(!b))),
+                None => EvalFlow::Err,
+            },
             UnaryOp::Neg | UnaryOp::NegWrap => match val.val {
                 ComptimeVal::Int(i)
                     if self
@@ -2230,17 +2222,6 @@ impl Sema {
                 ComptimeVal::Float(f) => {
                     EvalFlow::Value(TypedComptime::new(val.ty, ComptimeVal::Float(-f)))
                 }
-                ComptimeVal::Vector(elems) => {
-                    let out = elems
-                        .into_iter()
-                        .map(|e| match e {
-                            ComptimeVal::Int(i) => ComptimeVal::Int(i.wrapping_neg()),
-                            ComptimeVal::Float(f) => ComptimeVal::Float(-f),
-                            other => other,
-                        })
-                        .collect();
-                    EvalFlow::Value(TypedComptime::new(val.ty, ComptimeVal::Vector(out)))
-                }
                 _ => EvalFlow::Err,
             },
             UnaryOp::BitNot => match val.val {
@@ -2263,6 +2244,40 @@ impl Sema {
             },
             UnaryOp::AddrOf => EvalFlow::Err,
         }
+    }
+
+    /// `op` of the vector `elems` of `len` lanes of `child`, each lane by the
+    /// scalar rule; an undefined lane stays undefined, as in Zig's `zirBitNot`
+    /// and `zirNegate`.
+    fn eval_unary_lanes(
+        &mut self,
+        file: FileId,
+        span: Span,
+        op: UnaryOp,
+        (len, child): (u32, TypeId),
+        elems: Vec<ComptimeVal>,
+    ) -> EvalFlow {
+        let mut elem_ty = if op == UnaryOp::Not {
+            TypeId::BOOL
+        } else {
+            child
+        };
+        let mut out = Vec::with_capacity(elems.len());
+        for e in elems {
+            if matches!(e, ComptimeVal::Undef) {
+                out.push(e);
+                continue;
+            }
+            match self.eval_unary_val(file, span, op, TypedComptime::new(child, e)) {
+                EvalFlow::Value(v) => {
+                    elem_ty = v.ty;
+                    out.push(v.val);
+                }
+                other => return other,
+            }
+        }
+        let ty = self.types.intern_vector(len, elem_ty);
+        EvalFlow::Value(TypedComptime::new(ty, ComptimeVal::Vector(out)))
     }
 
     /// Reports `x op y` for `+`, `-`, `*` or `/` when its value is not one

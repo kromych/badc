@@ -6113,6 +6113,47 @@ pub fn main() u8 {
     );
 }
 
+/// A unary operator on a comptime-known vector applies the scalar rule to
+/// each lane: `-%` wraps in the lane's type, `~` complements it.
+#[test]
+fn a_comptime_unary_operator_of_a_vector_applies_the_scalar_rule_per_lane() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    const a = comptime ~@Vector(2, i32){ 1, 2 };
+    if (a[1] != -3) return 1;
+    const b = comptime -%@Vector(2, u8){ 1, 2 };
+    if (b[1] != 254) return 2;
+    const w: u16 = b[0];
+    if (w != 255) return 3;
+    const c = comptime -@Vector(2, i8){ 5, -2 };
+    if (c[0] != -5 or c[1] != 2) return 4;
+    const d = comptime !@Vector(2, bool){ true, false };
+    if (d[0] or !d[1]) return 5;
+    const e = comptime ~@Vector(2, u4){ 0, 5 };
+    if (e[0] != 15 or e[1] != 10) return 6;
+    return 0;
+}
+"#,
+        0,
+    );
+}
+
+/// A lane that overflows a comptime negation is an error.
+#[test]
+fn a_comptime_negation_that_overflows_a_vector_lane_is_an_error() {
+    let errs = compile_errors(
+        r#"
+pub fn main() u8 {
+    const v = comptime -@Vector(2, i8){ -128, 2 };
+    return @intCast(v[1] + 2);
+}
+"#,
+    );
+    let msgs: Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+    assert_eq!(msgs, ["overflow of integer type `i8`"]);
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

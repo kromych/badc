@@ -8,17 +8,19 @@ use alloc::vec::Vec;
 
 use crate::zig::ast::{ExprKind, StmtKind, SwitchCase, SwitchProng};
 use crate::zig::span::Span;
-use crate::zig::types::{TypeId, TypeKind, int_bounds};
+use crate::zig::types::{TypeId, TypeKind};
 
+use super::bigint::BigInt;
 use super::body::FnAnalyzer;
+use super::comptime_val::tag_value;
 use super::eval::EvalEnv;
 
 /// The values a `switch` operand type takes, as the validation sees them.
 enum Domain {
     /// Named values, and whether others exist (a non-exhaustive enum).
-    Named(Vec<(i128, String)>, bool, &'static str),
+    Named(Vec<(BigInt, String)>, bool, &'static str),
     /// The integers from the first to the second, or unbounded.
-    Ints(Option<(i128, i128)>),
+    Ints(Option<(BigInt, BigInt)>),
     ElseRequired,
     AnyError,
     Invalid,
@@ -58,7 +60,7 @@ impl FnAnalyzer<'_> {
             Domain::Named(names, open, what) => {
                 let covered = self.switch_items(prongs, ty, env);
                 let missing: Vec<(Span, String)> = (names.iter())
-                    .filter(|(v, _)| !covered.iter().any(|&(lo, hi)| lo <= *v && *v <= hi))
+                    .filter(|(v, _)| !covered.iter().any(|(lo, hi)| lo <= v && v <= hi))
                     .map(|(_, n)| (span, format!("unhandled {what}: '{n}'")))
                     .collect();
                 match else_prong {
@@ -86,7 +88,7 @@ impl FnAnalyzer<'_> {
             }
             Domain::Ints(bounds) => {
                 let covered = self.switch_items(prongs, ty, env);
-                let spans = bounds.is_some_and(|b| ranges_span(&covered, b));
+                let spans = bounds.is_some_and(|b| ranges_span(&covered, &b));
                 match else_prong {
                     Some(p) if spans => {
                         let msg = "unreachable else prong; all cases already handled";
@@ -116,17 +118,20 @@ impl FnAnalyzer<'_> {
         match self.sema.types.get(ty).clone() {
             TypeKind::Enum(e) => {
                 let names = (e.fields.iter())
-                    .map(|f| (f.value, f.name.clone()))
+                    .map(|f| (tag_value(&self.sema.types, ty, f.value), f.name.clone()))
                     .collect();
                 Domain::Named(names, e.non_exhaustive, "enumeration value")
             }
-            TypeKind::Bool => Domain::Ints(Some((0, 1))),
-            TypeKind::Int { signed, bits } => Domain::Ints(int_bounds(signed, bits)),
+            TypeKind::Bool => Domain::Ints(Some((BigInt::from_i128(0), BigInt::from_i128(1)))),
+            TypeKind::Int { signed, bits } => Domain::Ints(Some(BigInt::int_range(signed, bits))),
             TypeKind::ComptimeInt => Domain::Ints(None),
             TypeKind::ErrorSet(_) | TypeKind::AnyError => match self.sema.error_set_members(ty) {
                 Some(names) => {
                     let names = (names.into_iter())
-                        .map(|n| (i128::from(self.sema.intern_error(&n)), format!("error.{n}")))
+                        .map(|n| {
+                            let code = i128::from(self.sema.intern_error(&n));
+                            (BigInt::from_i128(code), format!("error.{n}"))
+                        })
                         .collect();
                     Domain::Named(names, false, "error value")
                 }
@@ -149,8 +154,8 @@ impl FnAnalyzer<'_> {
         prongs: &[SwitchProng],
         ty: TypeId,
         env: &EvalEnv,
-    ) -> Vec<(i128, i128)> {
-        let mut seen: Vec<(i128, i128)> = Vec::new();
+    ) -> Vec<(BigInt, BigInt)> {
+        let mut seen: Vec<(BigInt, BigInt)> = Vec::new();
         for p in prongs.iter().filter(|p| !p.is_else) {
             for c in &p.cases {
                 let (SwitchCase::Single(e) | SwitchCase::Range(e, _)) = c else {
@@ -158,7 +163,7 @@ impl FnAnalyzer<'_> {
                 };
                 let at = self.expr_span(*e);
                 for (lo, hi) in self.switch_case_ranges(c, p.span, ty, env) {
-                    if seen.iter().any(|&(a, b)| lo <= b && a <= hi) {
+                    if seen.iter().any(|(a, b)| lo <= *b && *a <= hi) {
                         self.sema.err(self.file, at, "duplicate switch value");
                     }
                     seen.push((lo, hi));
@@ -195,18 +200,19 @@ impl FnAnalyzer<'_> {
 }
 
 /// Whether `ranges` cover every integer from `lo` to `hi`.
-fn ranges_span(ranges: &[(i128, i128)], (lo, hi): (i128, i128)) -> bool {
+fn ranges_span(ranges: &[(BigInt, BigInt)], (lo, hi): &(BigInt, BigInt)) -> bool {
     let mut sorted = ranges.to_vec();
     sorted.sort_unstable();
-    let mut next = lo;
+    let one = BigInt::from_i128(1);
+    let mut next = lo.clone();
     for (a, b) in sorted {
         if a > next {
             return false;
         }
-        if b >= hi {
+        if b >= *hi {
             return true;
         }
-        next = next.max(b + 1);
+        next = next.max(b.add(&one));
     }
     false
 }

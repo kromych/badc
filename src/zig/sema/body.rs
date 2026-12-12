@@ -42,7 +42,7 @@ struct SwitchArmOperand<'h> {
     cond_ty: TypeId,
     tag_ty: TypeId,
     /// The values the other prongs list, for an `else` prong.
-    covered: &'h [(i128, i128)],
+    covered: &'h [(BigInt, BigInt)],
 }
 
 /// The most values one `inline` prong is expanded to.
@@ -1118,25 +1118,22 @@ impl<'a> FnAnalyzer<'a> {
             _ => Some(cv.ty),
         };
         let (file, cid) = (self.file, self.cid);
-        let matches = |s: &mut Self, case: &SwitchCase| match case {
+        let matches = |s: &mut Self, case: &SwitchCase, span: Span| match case {
             SwitchCase::Single(ce) => {
                 (s.sema.eval_comptime_expr(file, cid, &env, *ce, case_target))
                     .is_some_and(|ccv| s.sema.comptime_eq(cv, &ccv))
             }
-            SwitchCase::Range(lo, hi) => matches!(
-                (
-                    s.sema.eval_comptime_int(file, cid, &env, *lo),
-                    s.sema.eval_comptime_int(file, cid, &env, *hi),
-                    cv.val.as_int(),
-                ),
-                (Some(a), Some(b), Some(v)) if v >= a && v <= b
-            ),
+            SwitchCase::Range(..) => {
+                let ranges = s.switch_case_ranges(case, span, cv.ty, &env);
+                switch_value(&s.sema.types, &cv.val, cv.ty)
+                    .is_some_and(|v| ranges.iter().any(|(lo, hi)| *lo <= v && v <= *hi))
+            }
             SwitchCase::Unnamed => {
                 (cv.val.as_int()).is_some_and(|v| s.sema.types.is_unnamed_enum_value(cv.ty, v))
             }
         };
         for (i, p) in prongs.iter().enumerate() {
-            if !p.is_else && p.cases.iter().any(|c| matches(self, c)) {
+            if !p.is_else && p.cases.iter().any(|c| matches(self, c, p.span)) {
                 return Some(i);
             }
         }
@@ -9144,10 +9141,10 @@ impl<'a> FnAnalyzer<'a> {
                 continue;
             }
             let ranges = self.switch_prong_ranges(p, tag_ty, &env);
-            let arms: Vec<Vec<(i128, i128)>> = if p.is_inline {
+            let arms: Vec<Vec<(BigInt, BigInt)>> = if p.is_inline {
                 self.inline_prong_values(&ranges, p.span)
                     .into_iter()
-                    .map(|v| vec![(v, v)])
+                    .map(|v| vec![(v.clone(), v)])
                     .collect()
             } else {
                 vec![ranges]
@@ -9167,29 +9164,31 @@ impl<'a> FnAnalyzer<'a> {
             match self.sema.types.named_tag_values(tag_ty) {
                 Some(values) if p.is_inline => {
                     for v in values {
+                        let v = tag_value(&self.sema.types, tag_ty, v);
                         let covered = cases
                             .iter()
-                            .any(|c| c.ranges.iter().any(|&(lo, hi)| lo <= v && v <= hi));
+                            .any(|c| c.ranges.iter().any(|(lo, hi)| *lo <= v && v <= *hi));
                         if covered {
                             continue;
                         }
-                        let field = self.union_field_for(cond_ty, &[(v, v)]);
-                        let body = if self.selects_only_noreturn_fields(cond_ty, &[(v, v)], false) {
+                        let ranges = [(v.clone(), v)];
+                        let field = self.union_field_for(cond_ty, &ranges);
+                        let body = if self.selects_only_noreturn_fields(cond_ty, &ranges, false) {
                             self.unreachable_expr(p.span)
                         } else {
-                            self.check_switch_arm(p, &arm, field, &[(v, v)], target_ty)
+                            self.check_switch_arm(p, &arm, field, &ranges, target_ty)
                         };
                         peer(self.sema, &body);
                         cases.push(HirSwitchCase {
-                            ranges: vec![(v, v)],
+                            ranges: ranges.into(),
                             body,
                         });
                     }
                 }
                 _ => {
-                    let covered: Vec<(i128, i128)> = cases
+                    let covered: Vec<(BigInt, BigInt)> = cases
                         .iter()
-                        .flat_map(|c| c.ranges.iter().copied())
+                        .flat_map(|c| c.ranges.iter().cloned())
                         .collect();
                     let body = if self.selects_only_noreturn_fields(cond_ty, &covered, true) {
                         self.unreachable_expr(p.span)
@@ -9291,7 +9290,7 @@ impl<'a> FnAnalyzer<'a> {
         p: &SwitchProng,
         tag_ty: TypeId,
         env: &EvalEnv,
-    ) -> Vec<(i128, i128)> {
+    ) -> Vec<(BigInt, BigInt)> {
         (p.cases.iter())
             .flat_map(|c| self.switch_case_ranges(c, p.span, tag_ty, env))
             .collect()
@@ -9303,32 +9302,17 @@ impl<'a> FnAnalyzer<'a> {
         span: Span,
         tag_ty: TypeId,
         env: &EvalEnv,
-    ) -> Vec<(i128, i128)> {
+    ) -> Vec<(BigInt, BigInt)> {
         match c {
-            SwitchCase::Single(ce) => {
-                let Some(cv) =
-                    (self.sema).eval_comptime_expr(self.file, self.cid, env, *ce, Some(tag_ty))
-                else {
-                    return Vec::new();
-                };
-                let iv = match self.sema.coerce_comptime(self.file, span, cv, tag_ty).val {
-                    ComptimeVal::Int(v) => v,
-                    ComptimeVal::Error(e) => i128::from(e),
-                    ComptimeVal::Bool(b) => i128::from(b),
-                    _ => 0,
-                };
-                vec![(iv, iv)]
-            }
+            SwitchCase::Single(ce) => (self.switch_item(*ce, span, tag_ty, env))
+                .map(|v| vec![(v.clone(), v)])
+                .unwrap_or_default(),
             SwitchCase::Range(lo_e, hi_e) => {
-                let a = (self.sema)
-                    .eval_comptime_int(self.file, self.cid, env, *lo_e)
-                    .unwrap_or(0);
-                let b = (self.sema)
-                    .eval_comptime_int(self.file, self.cid, env, *hi_e)
-                    .unwrap_or(a);
-                vec![(a, b)]
+                let lo = self.switch_item(*lo_e, span, tag_ty, env);
+                let hi = self.switch_item(*hi_e, span, tag_ty, env);
+                lo.zip(hi).into_iter().collect()
             }
-            SwitchCase::Unnamed => match self.sema.types.unnamed_enum_ranges(tag_ty) {
+            SwitchCase::Unnamed => match unnamed_enum_ranges(&self.sema.types, tag_ty) {
                 Some(r) => r,
                 None => {
                     let msg = "'_' prong only allowed when switching on non-exhaustive enums";
@@ -9339,11 +9323,27 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
+    /// The value of the switch item `e`, coerced to the operand type.
+    fn switch_item(
+        &mut self,
+        e: ExprId,
+        span: Span,
+        tag_ty: TypeId,
+        env: &EvalEnv,
+    ) -> Option<BigInt> {
+        let cv = (self.sema).eval_comptime_expr(self.file, self.cid, env, e, Some(tag_ty))?;
+        let cv = self.sema.coerce_comptime(self.file, span, cv, tag_ty);
+        switch_value(&self.sema.types, &cv.val, tag_ty)
+    }
+
     /// Each value of an `inline` prong's ranges: the prong is analyzed once
     /// per value, as Zig instantiates it.
-    fn inline_prong_values(&mut self, ranges: &[(i128, i128)], span: Span) -> Vec<i128> {
-        let count: i128 = ranges.iter().map(|&(lo, hi)| hi - lo + 1).sum();
-        if count > MAX_INLINE_PRONG_VALUES {
+    fn inline_prong_values(&mut self, ranges: &[(BigInt, BigInt)], span: Span) -> Vec<BigInt> {
+        let one = BigInt::from_i128(1);
+        let count = (ranges.iter()).fold(BigInt::from_i128(0), |n, (lo, hi)| {
+            n.add(&hi.sub(lo)).add(&one)
+        });
+        if count > BigInt::from_i128(MAX_INLINE_PRONG_VALUES) {
             self.sema.err(
                 self.file,
                 span,
@@ -9351,18 +9351,33 @@ impl<'a> FnAnalyzer<'a> {
             );
             return Vec::new();
         }
-        ranges.iter().flat_map(|&(lo, hi)| lo..=hi).collect()
+        let mut values = Vec::new();
+        for (lo, hi) in ranges {
+            let mut v = lo.clone();
+            while v <= *hi {
+                let next = v.add(&one);
+                values.push(core::mem::replace(&mut v, next));
+            }
+        }
+        values
     }
 
     /// The union field whose tag the last single value of `ranges` names.
-    fn union_field_for(&self, cond_ty: TypeId, ranges: &[(i128, i128)]) -> Option<(usize, TypeId)> {
-        let TypeKind::Union(u) = self.sema.types.get(cond_ty) else {
+    fn union_field_for(
+        &self,
+        cond_ty: TypeId,
+        ranges: &[(BigInt, BigInt)],
+    ) -> Option<(usize, TypeId)> {
+        let types = &self.sema.types;
+        let TypeKind::Union(u) = types.get(cond_ty) else {
             return None;
         };
+        let tag_ty = u.tag_ty?;
+        let tag = |f: &&UnionFieldInfo| tag_value(types, tag_ty, f.tag_val);
         ranges
             .iter()
-            .filter(|&&(lo, hi)| lo == hi)
-            .filter_map(|&(v, _)| u.fields.iter().enumerate().find(|(_, f)| f.tag_val == v))
+            .filter(|(lo, hi)| lo == hi)
+            .filter_map(|(v, _)| u.fields.iter().enumerate().find(|(_, f)| tag(f) == *v))
             .map(|(idx, f)| (idx, f.ty))
             .next_back()
     }
@@ -9373,17 +9388,19 @@ impl<'a> FnAnalyzer<'a> {
     fn selects_only_noreturn_fields(
         &self,
         cond_ty: TypeId,
-        ranges: &[(i128, i128)],
+        ranges: &[(BigInt, BigInt)],
         complement: bool,
     ) -> bool {
-        let TypeKind::Union(u) = self.sema.types.get(cond_ty) else {
+        let types = &self.sema.types;
+        let TypeKind::Union(u) = types.get(cond_ty) else {
+            return false;
+        };
+        let Some(tag_ty) = u.tag_ty else {
             return false;
         };
         let mut fields = u.fields.iter().filter(|f| {
-            ranges
-                .iter()
-                .any(|&(lo, hi)| lo <= f.tag_val && f.tag_val <= hi)
-                != complement
+            let v = tag_value(types, tag_ty, f.tag_val);
+            ranges.iter().any(|(lo, hi)| *lo <= v && v <= *hi) != complement
         });
         u.tag_ty.is_some()
             && fields.clone().next().is_some()
@@ -9412,7 +9429,7 @@ impl<'a> FnAnalyzer<'a> {
         &mut self,
         op: &SwitchArmOperand<'_>,
         p: &SwitchProng,
-        ranges: &[(i128, i128)],
+        ranges: &[(BigInt, BigInt)],
     ) -> Option<TypeId> {
         let TypeKind::ErrorSet(names) = self.sema.types.get(op.cond_ty).clone() else {
             return None;
@@ -9420,14 +9437,16 @@ impl<'a> FnAnalyzer<'a> {
         if names.is_empty() {
             return None;
         }
-        let within = |rs: &[(i128, i128)], c: i128| rs.iter().any(|&(lo, hi)| lo <= c && c <= hi);
+        let within =
+            |rs: &[(BigInt, BigInt)], c: &BigInt| rs.iter().any(|(lo, hi)| lo <= c && c <= hi);
         let rest = p.is_else && ranges.is_empty();
         let keep = (names.into_iter()).filter(|n| {
-            let c = i128::from(self.sema.errors_map.get(n).copied().unwrap_or(0));
+            let code = self.sema.errors_map.get(n).copied().unwrap_or(0);
+            let c = BigInt::from_i128(i128::from(code));
             if rest {
-                !within(op.covered, c)
+                !within(op.covered, &c)
             } else {
-                within(ranges, c)
+                within(ranges, &c)
             }
         });
         Some(self.sema.types.intern_error_set(keep.collect()))
@@ -9438,14 +9457,14 @@ impl<'a> FnAnalyzer<'a> {
         p: &SwitchProng,
         op: &SwitchArmOperand<'_>,
         field: Option<(usize, TypeId)>,
-        ranges: &[(i128, i128)],
+        ranges: &[(BigInt, BigInt)],
         target_ty: Option<TypeId>,
     ) -> HirExpr {
         let single = match ranges {
-            [(lo, hi)] if lo == hi => Some(*lo),
+            [(lo, hi)] if lo == hi => Some(lo.clone()),
             _ => None,
         };
-        let tag = single.filter(|_| p.is_inline);
+        let tag = single.clone().filter(|_| p.is_inline);
         self.scopes.push(Scope::new());
         let mut stmts = Vec::new();
         if let Some(ref cap) = p.capture
@@ -9458,8 +9477,8 @@ impl<'a> FnAnalyzer<'a> {
             match tag {
                 Some(v) if field.is_none() && !cap.is_ptr && scalar => {
                     let v = match op.cond_ty {
-                        TypeId::BOOL => ComptimeVal::Bool(v != 0),
-                        _ => ComptimeVal::Int(v),
+                        TypeId::BOOL => ComptimeVal::Bool(v != BigInt::from_i128(0)),
+                        _ => switch_comptime(&self.sema.types, op.cond_ty, v),
                     };
                     let val = TypedComptime::new(op.cond_ty, v);
                     self.bind_local(cap.name.clone(), LocalEntry::Comptime(val));
@@ -9514,7 +9533,8 @@ impl<'a> FnAnalyzer<'a> {
         {
             match single {
                 Some(v) => {
-                    let val = TypedComptime::new(op.tag_ty, ComptimeVal::Int(v));
+                    let v = switch_comptime(&self.sema.types, op.tag_ty, v);
+                    let val = TypedComptime::new(op.tag_ty, v);
                     self.bind_local(tname.clone(), LocalEntry::Comptime(val));
                 }
                 None => {

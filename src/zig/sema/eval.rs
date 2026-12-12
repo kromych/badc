@@ -4953,9 +4953,11 @@ impl Sema {
                         if let (EvalFlow::Value(lo), EvalFlow::Value(hi)) = (
                             self.eval_expr_flow(file, cid, frame, *lo_e, None),
                             self.eval_expr_flow(file, cid, frame, *hi_e, None),
-                        ) && let (Some(v), Some(a), Some(b)) =
-                            (cur_cond.val.as_int(), lo.val.as_int(), hi.val.as_int())
-                            && v >= a
+                        ) && let (Some(v), Some(a), Some(b)) = (
+                            switch_value(&self.types, &cur_cond.val, cur_cond.ty),
+                            switch_value(&self.types, &lo.val, lo.ty),
+                            switch_value(&self.types, &hi.val, hi.ty),
+                        ) && a <= v
                             && v <= b
                         {
                             matched = Some(p);

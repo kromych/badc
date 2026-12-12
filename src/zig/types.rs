@@ -1020,34 +1020,6 @@ impl TypeTable {
         matches!(self.get(id), TypeKind::Enum(e) if e.non_exhaustive && e.fields.iter().all(|f| f.value != v))
     }
 
-    /// The ranges of a non-exhaustive enum's backing values that name no
-    /// field, in ascending order; `None` for any other type.
-    pub fn unnamed_enum_ranges(&self, id: TypeId) -> Option<Vec<(i128, i128)>> {
-        let TypeKind::Enum(e) = self.get(id) else {
-            return None;
-        };
-        if !e.non_exhaustive {
-            return None;
-        }
-        let (signed, bits) = self.int_info(e.backing_ty)?;
-        let (min, max) = int_bounds(signed, bits.min(127))?;
-        let mut named: Vec<i128> = e.fields.iter().map(|f| f.value).collect();
-        named.sort_unstable();
-        named.dedup();
-        let mut ranges = Vec::new();
-        let mut lo = min;
-        for v in named.into_iter().filter(|v| (min..=max).contains(v)) {
-            if v > lo {
-                ranges.push((lo, v - 1));
-            }
-            lo = v + 1;
-        }
-        if lo <= max {
-            ranges.push((lo, max));
-        }
-        Some(ranges)
-    }
-
     pub fn int_info(&self, id: TypeId) -> Option<(bool, u16)> {
         match self.get(id) {
             TypeKind::Int { signed, bits } => Some((*signed, *bits)),

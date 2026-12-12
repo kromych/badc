@@ -3836,7 +3836,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 let dst = self.alloc_temp_addr(ty);
                 let bb_done = self.b.new_block();
                 for (val, name) in variants {
-                    let eq = self.words_match(&tag, val, val, signed);
+                    let val = BigInt::from_i128(val);
+                    let eq = self.words_match(&tag, &val, &val, signed);
                     let bb_hit = self.b.new_block();
                     let bb_next = self.b.new_block();
                     self.b.branch_nonzero(eq, bb_hit, bb_next);
@@ -4714,24 +4715,25 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
     }
 
     /// Whether `disc` lies in `lo..=hi`.
-    fn words_match(&mut self, disc: &IntWords, lo: i128, hi: i128, signed: bool) -> ValueId {
+    fn words_match(&mut self, disc: &IntWords, lo: &BigInt, hi: &BigInt, signed: bool) -> ValueId {
         let (lt, gt) = match signed {
             true => (BinOp::Le, BinOp::Ge),
             false => (BinOp::Ule, BinOp::Uge),
         };
+        let word = |v: &BigInt| v.low_u128() as i64;
         match disc {
-            &IntWords::Word(v) if lo == hi => self.b.binop_imm(BinOp::Eq, v, lo as i64),
+            &IntWords::Word(v) if lo == hi => self.b.binop_imm(BinOp::Eq, v, word(lo)),
             &IntWords::Word(v) => {
-                let ge = self.b.binop_imm(gt, v, lo as i64);
-                let le = self.b.binop_imm(lt, v, hi as i64);
+                let ge = self.b.binop_imm(gt, v, word(lo));
+                let le = self.b.binop_imm(lt, v, word(hi));
                 self.b.binop(BinOp::And, ge, le)
             }
             IntWords::Limbs(v) => {
-                let lo_w = const_limbs(&mut self.b, lo, v.len());
+                let lo_w = big_limbs(&mut self.b, lo, v.len());
                 if lo == hi {
                     return cmp_limbs(&mut self.b, BinOp::Eq, v, &lo_w, signed);
                 }
-                let hi_w = const_limbs(&mut self.b, hi, v.len());
+                let hi_w = big_limbs(&mut self.b, hi, v.len());
                 let ge = cmp_limbs(&mut self.b, BinOp::Ge, v, &lo_w, signed);
                 let le = cmp_limbs(&mut self.b, BinOp::Le, v, &hi_w, signed);
                 self.b.binop(BinOp::And, ge, le)
@@ -4787,7 +4789,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         let bb_else = self.b.new_block();
 
         for (i, c) in cases.iter().enumerate() {
-            for &(lo, hi) in &c.ranges {
+            for (lo, hi) in &c.ranges {
                 let matched = self.words_match(&disc, lo, hi, signed);
                 let bb_next = self.b.new_block();
                 self.b.branch_nonzero(matched, case_bbs[i], bb_next);

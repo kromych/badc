@@ -198,6 +198,19 @@ impl BigInt {
         }
     }
 
+    /// The least and greatest values of an integer type of `bits` bits.
+    pub fn int_range(signed: bool, bits: u16) -> (Self, Self) {
+        let (zero, one) = (Self::from_i128(0), Self::from_i128(1));
+        match (signed, bits) {
+            (_, 0) => (zero.clone(), zero),
+            (true, b) => {
+                let half = one.shl(u64::from(b) - 1);
+                (half.neg(), half.sub(&one))
+            }
+            (false, b) => (zero, one.shl(u64::from(b)).sub(&one)),
+        }
+    }
+
     /// Whether the value is one of an integer type of `bits` bits.
     pub fn fits(&self, signed: bool, bits: u16) -> bool {
         let bits = u64::from(bits);
@@ -318,7 +331,7 @@ impl BigInt {
     }
 
     /// Two's complement in `limbs` limbs.
-    fn twos(&self, limbs: usize) -> Vec<u64> {
+    pub fn twos(&self, limbs: usize) -> Vec<u64> {
         let mut v = self.mag.clone();
         v.resize(limbs, 0);
         if self.neg {

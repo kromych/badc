@@ -484,7 +484,7 @@ pub enum HirBuiltinOp {
 
 #[derive(Debug, Clone)]
 pub struct HirSwitchCase {
-    pub ranges: Vec<(i128, i128)>,
+    pub ranges: Vec<(BigInt, BigInt)>,
     pub body: HirExpr,
 }
 

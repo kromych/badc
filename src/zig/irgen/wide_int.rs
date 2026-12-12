@@ -4,6 +4,7 @@
 use crate::c5::codegen::ssa::build::SsaBuilder;
 use crate::c5::ir::{BinOp, BitCountOp, FpCastKind, LoadKind, StoreKind, ValueId};
 use crate::zig::hir::HirOverflowOp;
+use crate::zig::sema::bigint::BigInt;
 
 /// Normalize a scalar integer SSA value (<= 64 bits) to exact `(signed, bits)`.
 pub(crate) fn normalize_int(b: &mut SsaBuilder, val: ValueId, signed: bool, bits: u16) -> ValueId {
@@ -75,6 +76,11 @@ pub(crate) fn const_limbs(b: &mut SsaBuilder, v: i128, n: usize) -> Limbs {
             _ => b.imm(if v < 0 { -1 } else { 0 }),
         })
         .collect()
+}
+
+/// The limbs of the constant `v` in `n` limbs, two's complement.
+pub(crate) fn big_limbs(b: &mut SsaBuilder, v: &BigInt, n: usize) -> Limbs {
+    v.twos(n).into_iter().map(|w| b.imm(w as i64)).collect()
 }
 
 /// `v` reduced to `(signed, bits)`: the limb holding the top bit is

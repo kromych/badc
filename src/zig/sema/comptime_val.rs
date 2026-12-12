@@ -1059,6 +1059,70 @@ pub fn int_value(types: &TypeTable, val: &ComptimeVal, ty: TypeId) -> Option<Big
     }
 }
 
+/// The integer type that holds a switch operand of type `ty`.
+fn switch_int_ty(types: &TypeTable, ty: TypeId) -> TypeId {
+    match types.get(ty) {
+        TypeKind::Enum(e) => e.backing_ty,
+        _ => ty,
+    }
+}
+
+/// The integer a switch operand or item of type `ty` stands for: an
+/// integer's or an enum tag's value, an error's code, a bool's 0 or 1.
+pub fn switch_value(types: &TypeTable, val: &ComptimeVal, ty: TypeId) -> Option<BigInt> {
+    match val {
+        ComptimeVal::Error(e) => Some(BigInt::from_i128(i128::from(*e))),
+        ComptimeVal::Bool(b) => Some(BigInt::from_i128(i128::from(*b))),
+        _ => int_value(types, val, switch_int_ty(types, ty)),
+    }
+}
+
+/// The value of the enum or union tag `v` of type `ty`, which holds a
+/// `u128` tag at or above 2^127 as a negative `i128`.
+pub fn tag_value(types: &TypeTable, ty: TypeId, v: i128) -> BigInt {
+    switch_value(types, &ComptimeVal::Int(v), ty).unwrap_or_else(|| BigInt::from_i128(v))
+}
+
+/// The switch value `v` as a comptime value of type `ty`.
+pub fn switch_comptime(types: &TypeTable, ty: TypeId, v: BigInt) -> ComptimeVal {
+    match types.int_info(switch_int_ty(types, ty)) {
+        Some((false, 128)) if v.fits(false, 128) => ComptimeVal::Int(v.low_u128() as i128),
+        _ => ComptimeVal::from_big(v),
+    }
+}
+
+/// The ranges of the non-exhaustive enum `ty`'s tag values that name no
+/// field, in ascending order; `None` for any other type.
+pub fn unnamed_enum_ranges(types: &TypeTable, ty: TypeId) -> Option<Vec<(BigInt, BigInt)>> {
+    let TypeKind::Enum(e) = types.get(ty) else {
+        return None;
+    };
+    if !e.non_exhaustive {
+        return None;
+    }
+    let (signed, bits) = types.int_info(e.backing_ty)?;
+    let (min, max) = BigInt::int_range(signed, bits);
+    let mut named: Vec<BigInt> = (e.fields.iter())
+        .map(|f| tag_value(types, ty, f.value))
+        .filter(|v| min <= *v && *v <= max)
+        .collect();
+    named.sort_unstable();
+    named.dedup();
+    let one = BigInt::from_i128(1);
+    let mut ranges = Vec::new();
+    let mut lo = min;
+    for v in named {
+        if v > lo {
+            ranges.push((lo, v.sub(&one)));
+        }
+        lo = v.add(&one);
+    }
+    if lo <= max {
+        ranges.push((lo, max));
+    }
+    Some(ranges)
+}
+
 /// The result of comparing the integer `c` with a value of the integer
 /// type (`signed`, `bits`), when every value of the type gives the same one,
 /// as Zig's `compareIntsOnlyPossibleResult` decides it. `holds` maps the
@@ -1071,15 +1135,7 @@ pub fn cmp_known_over_type(
     bits: u16,
     holds: impl Fn(Ordering) -> bool,
 ) -> Option<bool> {
-    let (zero, one) = (BigInt::from_i128(0), BigInt::from_i128(1));
-    let (min, max) = match (signed, bits) {
-        (_, 0) => (zero.clone(), zero),
-        (true, b) => {
-            let half = one.shl(u64::from(b) - 1);
-            (half.neg(), half.sub(&one))
-        }
-        (false, b) => (zero, one.shl(u64::from(b)).sub(&one)),
-    };
+    let (min, max) = BigInt::int_range(signed, bits);
     // The orders of `c` to the type's values: above those below it, equal
     // to itself in range, below those above it.
     let orders = [

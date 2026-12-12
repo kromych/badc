@@ -13215,3 +13215,65 @@ pub fn main() u8 {
         7,
     );
 }
+
+#[test]
+fn switch_items_take_every_value_of_wide_integers() {
+    run_zig_both(
+        r#"
+fn classify(k: u128) u8 {
+    return switch (k) {
+        0...(1 << 127) - 1 => 1,
+        (1 << 127)...0xffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff => 2,
+    };
+}
+fn wide(k: u256) u8 {
+    return switch (k) {
+        0 => 1,
+        1 << 200 => 2,
+        (1 << 200) + 1...(1 << 255) => 3,
+        else => 4,
+    };
+}
+fn signed(k: i200) u8 {
+    return switch (k) {
+        -(1 << 199)...-(1 << 150) => 1,
+        -(1 << 150) + 1...-1 => 2,
+        0 => 3,
+        1...(1 << 199) - 1 => 4,
+    };
+}
+const E = enum(u128) { lo = 1, hi = 1 << 127, _ };
+fn tag(e: E) u8 {
+    return switch (e) {
+        .lo => 1,
+        .hi => 2,
+        _ => 3,
+    };
+}
+fn inl(k: u128) u8 {
+    return switch (k) {
+        inline (1 << 127)...(1 << 127) + 1 => |v| @intCast(v - (1 << 127) + 1),
+        else => 0,
+    };
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    var a: u128 = 1 << 127;
+    var b: u256 = 1 << 200;
+    var c: u256 = 0;
+    var d: i200 = -(1 << 160);
+    var e: E = .hi;
+    var f: E = @enumFromInt((1 << 127) + 5);
+    _ = .{ &a, &b, &c, &d, &e, &f };
+    if (classify(a) == 2 and classify(a - 1) == 1) r |= 1;
+    if (wide(b) == 2 and wide(c) == 1 and wide(b + 1) == 3 and wide(b - 1) == 4) r |= 2;
+    if (signed(d) == 1 and signed(-1) == 2 and signed(0) == 3 and signed(d + (1 << 170)) == 4) r |= 4;
+    if (tag(e) == 2 and tag(f) == 3 and tag(.lo) == 1) r |= 8;
+    if (inl(a) == 1 and inl(a + 1) == 2 and inl(a + 2) == 0) r |= 16;
+    if (comptime classify(1 << 127) == 2 and comptime wide(1 << 200) == 2) r |= 32;
+    return r;
+}
+"#,
+        63,
+    );
+}

@@ -6270,6 +6270,31 @@ pub fn main() u8 {
     );
 }
 
+/// `@field(x, name)` names the field place of a comptime variable, or of
+/// the value a pointer to one points to, for a store.
+#[test]
+fn a_comptime_store_through_at_field_writes_the_field() {
+    run_zig_both(
+        r#"
+const P = struct { x: u8 = 0, y: u8 = 0 };
+fn set(p: *P, comptime name: []const u8, v: u8) void {
+    @field(p, name) = v;
+}
+pub fn main() u8 {
+    const r = comptime blk: {
+        var p = P{};
+        @field(p, "x") = 3;
+        set(&p, "y", 4);
+        inline for (.{ "x", "y" }) |n| @field(p, n) += 1;
+        break :blk p.x * 10 + p.y;
+    };
+    return r - 45;
+}
+"#,
+        0,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

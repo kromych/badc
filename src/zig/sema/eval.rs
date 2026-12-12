@@ -1964,6 +1964,70 @@ impl Sema {
         }
     }
 
+    /// The comptime place of the field `name` of the place or pointer `base`.
+    fn field_place(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        frame: &mut EvalFrame,
+        base: ExprId,
+        name: &str,
+        consts: bool,
+    ) -> Option<(u32, Vec<ComptimePathStep>, TypeId)> {
+        if let Some((slot, mut path, mut bty)) = self.resolve_place(file, cid, frame, base, consts)
+        {
+            if let TypeKind::Pointer(p) = self.types.get(bty).clone()
+                && p.size == PtrSize::One
+            {
+                if let Some(ComptimeVal::Ptr(ComptimePtr::Slot {
+                    slot: pslot,
+                    path: mut npath,
+                    offset,
+                })) = self.heap.read_path(&self.types, slot, &path)
+                {
+                    if offset > 0 {
+                        npath.push(ComptimePathStep::Index(offset));
+                    }
+                    bty = p.child;
+                    let (idx, fty) = self.field_step(bty, name, pslot, &npath)?;
+                    npath.push(ComptimePathStep::Field(idx));
+                    return Some((pslot, npath, fty));
+                }
+                return None;
+            }
+            let (idx, fty) = self.field_step(bty, name, slot, &path)?;
+            path.push(ComptimePathStep::Field(idx));
+            return Some((slot, path, fty));
+        }
+        // Field write through a const pointer pointing to a mutable slot (e.g. `self: *Self`).
+        let base_v = match self.eval_expr_flow(file, cid, frame, base, None) {
+            EvalFlow::Value(v) => v,
+            _ => return None,
+        };
+        if consts
+            && let Some(t) = base_v.val.as_type()
+            && let Some(owner) = self.types.container_id_of(t)
+        {
+            return self.decl_const_place(owner, name);
+        }
+        if let TypeKind::Pointer(p) = self.types.get(base_v.ty).clone()
+            && p.size == PtrSize::One
+            && let ComptimeVal::Ptr(ComptimePtr::Slot {
+                slot: pslot,
+                path: mut npath,
+                offset,
+            }) = base_v.val
+        {
+            if offset > 0 {
+                npath.push(ComptimePathStep::Index(offset));
+            }
+            let (idx, fty) = self.field_step(p.child, name, pslot, &npath)?;
+            npath.push(ComptimePathStep::Field(idx));
+            return Some((pslot, npath, fty));
+        }
+        None
+    }
+
     /// The comptime place `expr_id` names, in a comptime variable or, with
     /// `consts`, in a constant, whose slot holds it for its address.
     fn resolve_place(
@@ -2049,59 +2113,12 @@ impl Sema {
                 Some((slot, path, payload))
             }
             ExprKind::Field { base, name } => {
-                if let Some((slot, mut path, mut bty)) =
-                    self.resolve_place(file, cid, frame, base, consts)
-                {
-                    if let TypeKind::Pointer(p) = self.types.get(bty).clone()
-                        && p.size == PtrSize::One
-                    {
-                        if let Some(ComptimeVal::Ptr(ComptimePtr::Slot {
-                            slot: pslot,
-                            path: mut npath,
-                            offset,
-                        })) = self.heap.read_path(&self.types, slot, &path)
-                        {
-                            if offset > 0 {
-                                npath.push(ComptimePathStep::Index(offset));
-                            }
-                            bty = p.child;
-                            let (idx, fty) = self.field_step(bty, &name, pslot, &npath)?;
-                            npath.push(ComptimePathStep::Field(idx));
-                            return Some((pslot, npath, fty));
-                        }
-                        return None;
-                    }
-                    let (idx, fty) = self.field_step(bty, &name, slot, &path)?;
-                    path.push(ComptimePathStep::Field(idx));
-                    return Some((slot, path, fty));
-                }
-                // Field write through a const pointer pointing to a mutable slot (e.g. `self: *Self`).
-                let base_v = match self.eval_expr_flow(file, cid, frame, base, None) {
-                    EvalFlow::Value(v) => v,
-                    _ => return None,
-                };
-                if consts
-                    && let Some(t) = base_v.val.as_type()
-                    && let Some(owner) = self.types.container_id_of(t)
-                {
-                    return self.decl_const_place(owner, &name);
-                }
-                if let TypeKind::Pointer(p) = self.types.get(base_v.ty).clone()
-                    && p.size == PtrSize::One
-                    && let ComptimeVal::Ptr(ComptimePtr::Slot {
-                        slot: pslot,
-                        path: mut npath,
-                        offset,
-                    }) = base_v.val
-                {
-                    if offset > 0 {
-                        npath.push(ComptimePathStep::Index(offset));
-                    }
-                    let (idx, fty) = self.field_step(p.child, &name, pslot, &npath)?;
-                    npath.push(ComptimePathStep::Field(idx));
-                    return Some((pslot, npath, fty));
-                }
-                None
+                self.field_place(file, cid, frame, base, &name, consts)
+            }
+            ExprKind::BuiltinCall { name, args } if name == "field" && args.len() == 2 => {
+                let fname = self.arg_val(file, cid, frame, args[1], None)?;
+                let fname = String::from_utf8(fname.val.as_bytes(&self.heap, &self.types)?).ok()?;
+                self.field_place(file, cid, frame, args[0], &fname, consts)
             }
             ExprKind::Index { base, index } => {
                 let idx_val = match self.eval_expr_flow(file, cid, frame, index, None) {

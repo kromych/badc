@@ -5104,6 +5104,54 @@ pub fn main() u8 {
     );
 }
 
+/// Vector operands of different element types resolve as peers element by
+/// element; a scalar beside a vector is an error, as in Zig.
+#[test]
+fn vector_operands_resolve_as_peers() {
+    run_zig_both(
+        r#"
+const order = [_]u8{ 3, 0, 1, 2 };
+fn f(a: @Vector(4, bool)) u16 {
+    const m: @Vector(4, u16) = comptime blk: {
+        var x: [4]u16 = undefined;
+        for (order, 0..) |i, n| {
+            x[i] = n + 299;
+        }
+        break :blk x;
+    };
+    return @reduce(.Max, @intFromBool(a) * m);
+}
+fn g(a: @Vector(2, f32), b: @Vector(2, f64)) f64 {
+    return @reduce(.Add, a * b);
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    if (f(.{ true, false, true, false }) != 302) r |= 1;
+    if (f(.{ false, true, false, false }) != 301) r |= 2;
+    if (g(.{ 1.5, 0.1 }, .{ 2, 0.1 }) != 3 + @as(f64, 0.1) * @as(f32, 0.1)) r |= 4;
+    return r;
+}
+"#,
+        0,
+    );
+    let errs = compile_errors(
+        r#"
+fn all_two(v: @Vector(2, u8)) bool {
+    return @reduce(.And, v == 2);
+}
+pub fn main() u8 {
+    var v: @Vector(2, u8) = .{ 1, 2 };
+    _ = &v;
+    const w = v * 3;
+    return w[1] + @intFromBool(all_two(v));
+}
+"#,
+    );
+    let msgs: Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+    let mixed = "mixed scalar and vector operands: `@Vector(2, u8)` and `comptime_int`";
+    assert_eq!(msgs, [mixed, mixed]);
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

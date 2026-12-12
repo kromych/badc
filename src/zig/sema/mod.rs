@@ -2502,16 +2502,21 @@ impl Sema {
                 });
             }
         }
-        // Vector + array of same len/elem -> vector.
-        if matches!(self.types.get(a), TypeKind::Vector(_))
-            && matches!(self.types.get(b), TypeKind::Array(_))
+        // A vector and a vector or array of its length: a vector of the
+        // elements' peer type.
+        let len_child = |k: &TypeKind| match k {
+            TypeKind::Vector(v) => Some((true, u64::from(v.len), v.child)),
+            TypeKind::Array(a) => Some((false, a.len, a.child)),
+            _ => None,
+        };
+        if let (Some((va, la, ca)), Some((vb, lb, cb))) =
+            (len_child(self.types.get(a)), len_child(self.types.get(b)))
+            && (va || vb)
+            && la == lb
+            && let Ok(len) = u32::try_from(la)
         {
-            return a;
-        }
-        if matches!(self.types.get(b), TypeKind::Vector(_))
-            && matches!(self.types.get(a), TypeKind::Array(_))
-        {
-            return b;
+            let child = self.peer_type(ca, cb);
+            return self.types.intern_vector(len, child);
         }
         // Tuples of as many fields, field by field; a field stays comptime
         // where both peers hold the same comptime value.

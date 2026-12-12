@@ -3295,7 +3295,12 @@ impl<'a> FnAnalyzer<'a> {
                 && matches!(op, BinaryOp::Add | BinaryOp::Sub)
             {
                 Some(TypeId::USIZE)
-            } else if self.sema.types.int_info(lv.ty).is_some() || self.sema.types.is_float(lv.ty) {
+            } else if let elem = match self.sema.types.get(lv.ty) {
+                TypeKind::Vector(v) => v.child,
+                _ => lv.ty,
+            } && (self.sema.types.int_info(elem).is_some()
+                || self.sema.types.is_float(elem))
+            {
                 // Zig gives the operands no result type: they resolve as peers.
                 None
             } else if let TypeKind::ErrorUnion { err, .. } = self.sema.types.get(lv.ty)
@@ -3308,6 +3313,31 @@ impl<'a> FnAnalyzer<'a> {
             let rv = self.check_expr(rhs_expr, rhs_target);
             (lv, rv)
         };
+
+        let vector_like = |s: &Self, t| {
+            matches!(
+                s.sema.types.get(t),
+                TypeKind::Vector(_) | TypeKind::Array(_)
+            )
+        };
+        let optional = |s: &Self, t| matches!(s.sema.types.get(t), TypeKind::Optional(_));
+        if !optional(self, l.ty)
+            && !optional(self, r.ty)
+            && vector_like(self, l.ty) != vector_like(self, r.ty)
+        {
+            let (lt, rt) = (
+                self.sema.types.type_name(l.ty),
+                self.sema.types.type_name(r.ty),
+            );
+            let msg = format!("mixed scalar and vector operands: `{lt}` and `{rt}`");
+            let (lnote, rnote) = if vector_like(self, l.ty) {
+                ("vector here", "scalar here")
+            } else {
+                ("scalar here", "vector here")
+            };
+            let notes = vec![(l.span, lnote.into()), (r.span, rnote.into())];
+            self.sema.err_with_notes(self.file, span, &msg, notes);
+        }
 
         // Comparison between tagged union and its tag enum: extract union tag
         if matches!(op, BinaryOp::Eq | BinaryOp::Ne) {

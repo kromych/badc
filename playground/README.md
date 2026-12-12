@@ -175,6 +175,10 @@ itself, and uses what the page does and also:
   replaces a trapped one.
 * A project path is relative, up to 256 bytes, and its segments take
   letters, digits, spaces and `._+-`.
+* A `check` request takes each unit through its front end, as
+  `-fsyntax-only` does: nothing is emitted or run, no entry point is needed,
+  and the reply carries every unit's diagnostics. `-fsyntax-only` in the
+  flags of a run or view request makes it a check; `-E` takes precedence.
 
 ## Limits
 

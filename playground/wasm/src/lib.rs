@@ -857,7 +857,7 @@ fn handle_request(req: &[u8]) -> u64 {
 
     // Passive modes (Asm/SSA/-E) must never silently execute guest code via `--interp`.
     let mode = match req_mode {
-        RequestMode::Build => RequestMode::Build,
+        RequestMode::Build | RequestMode::Check => req_mode,
         RequestMode::Run => parsed.mode_override.unwrap_or(req_mode),
         _ => match parsed.mode_override {
             Some(RequestMode::Run) => req_mode,
@@ -1168,6 +1168,37 @@ fn handle_request(req: &[u8]) -> u64 {
             res.ssa_line_map_json = render_line_map_json(&map_files, &ssa_rows);
             res.linked_units_json = linked_units_json;
             res.diagnostics_json = render_diagnostics_json(&all_diags);
+            res.finish(&[])
+        }
+
+        RequestMode::Check => {
+            let unit_copts = copts.with_no_entry_point(true);
+            let mut diags: Vec<Diagnostic> = Vec::new();
+            for unit in &units {
+                match compile_unit(unit, target, &unit_copts, binary_kind.hosted()) {
+                    Ok(program) => diags.extend(program.warnings),
+                    Err(e) if !e.diagnostics().is_empty() => {
+                        diags.extend(e.diagnostics().iter().cloned());
+                    }
+                    Err(e) => {
+                        return error_response(
+                            "check",
+                            target.id_str(),
+                            &e.to_string(),
+                            Some(&diags),
+                        );
+                    }
+                }
+            }
+            let errors = diags.iter().filter(|d| d.level == Level::Error).count();
+            let summary = format!("badc: {errors} error{}", if errors == 1 { "" } else { "s" });
+            let mut res = ResponseMeta::ok("check", target.id_str());
+            res.ok = errors == 0;
+            if errors > 0 {
+                res.error = &summary;
+            }
+            res.compile_ms = (now_ms() - t_compile_start).max(0.0);
+            res.diagnostics_json = render_diagnostics_json(&diags);
             res.finish(&[])
         }
 

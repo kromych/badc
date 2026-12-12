@@ -12,6 +12,9 @@ pub enum RequestMode {
     Ssa,
     Preprocess,
     Build,
+    /// Each unit through its front end, nothing emitted or run, as
+    /// `-fsyntax-only` does.
+    Check,
 }
 
 impl RequestMode {
@@ -21,6 +24,7 @@ impl RequestMode {
             "ssa" => Self::Ssa,
             "pp" | "preprocess" => Self::Preprocess,
             "build" | "binary" => Self::Build,
+            "check" => Self::Check,
             _ => Self::Run,
         }
     }
@@ -32,6 +36,7 @@ impl RequestMode {
             Self::Ssa => "ssa",
             Self::Preprocess => "pp",
             Self::Build => "build",
+            Self::Check => "check",
         }
     }
 }
@@ -398,6 +403,7 @@ pub fn parse_cli_flags(
     let mut trace = false;
     let mut dump_ssa = false;
     let mut explain: Option<String> = None;
+    let mut syntax_only = false;
 
     let mut defines: Vec<(String, String)> = Vec::new();
     let mut undefines: Vec<String> = Vec::new();
@@ -505,6 +511,7 @@ pub fn parse_cli_flags(
             "-O" | "-O1" | "-O2" | "-O3" | "-Os" | "-Oz" => optimize = true,
             "-O0" => optimize = false,
             "-S" => mode_override = Some(RequestMode::Asm),
+            "-fsyntax-only" => syntax_only = true,
             "-E" | "--dump-pp" => mode_override = Some(RequestMode::Preprocess),
             "-c" => binary_kind_override = Some(BinaryKind::Obj),
             "--shared" | "-shared" | "-dynamiclib" => {
@@ -953,6 +960,10 @@ pub fn parse_cli_flags(
     nopts.stack_protect.mode = stack_protector;
     if no_pie {
         nopts.exec_form = ExecForm::Placed;
+    }
+    // `-E` takes precedence over `-fsyntax-only`, as on the command line.
+    if syntax_only && mode_override != Some(RequestMode::Preprocess) {
+        mode_override = Some(RequestMode::Check);
     }
 
     Ok(ParsedFlags {

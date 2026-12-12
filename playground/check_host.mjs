@@ -88,6 +88,38 @@ const RETURN_7 = "int main(void) { return 7; }\n";
   console.log("3. include directories in the project: ok");
 }
 
+// 4. A check request takes each unit through its front end: nothing runs, no
+//    entry point is needed, and every unit's diagnostics come back.
+//    `-fsyntax-only` turns a run into a check; `-E` takes precedence.
+{
+  const files = [
+    { name: "main.c", content: 'int puts(const char *);\nint main(void) { puts("ran"); int unused; return 0; }\n' },
+    { name: "bad.c", content: "int f(void) { return y; }\n" },
+  ];
+  const checked = request({ mode: "check", files, flags: "-Wall" });
+  assert.equal(checked.meta.mode, "check");
+  assert.equal(checked.meta.ok, false);
+  assert.equal(checked.stdout, "");
+  const where = checked.meta.diagnostics.map((d) => `${d.file}:${d.line}:${d.severity}:${d.code}`);
+  assert.deepEqual(where, ["main.c:2:warning:B2001", "bad.c:1:error:B2022"]);
+  assert.match(checked.meta.error, /1 error/);
+
+  const lib = request({ mode: "check", files: [{ name: "lib.c", content: "int f(void) { return 1; }\n" }] });
+  assert.equal(lib.meta.ok, true, JSON.stringify(lib.meta));
+  assert.deepEqual(lib.meta.diagnostics, []);
+  assert.equal(request({ files: files.slice(0, 1), flags: "-fsyntax-only" }).meta.mode, "check");
+  assert.equal(request({ files: files.slice(0, 1), flags: "-fsyntax-only -E" }).meta.mode, "pp");
+  assert.equal(request({ mode: "check", files: files.slice(0, 1), flags: "-S" }).meta.mode, "check");
+
+  const zig = request({ mode: "check", files: [{ name: "main.zig", content: "pub fn main() void {\n    x = 1;\n}\n" }] });
+  assert.equal(zig.meta.ok, false);
+  assert.deepEqual([zig.meta.diagnostics[0].file, zig.meta.diagnostics[0].line], ["main.zig", 2]);
+  const f90 = request({ mode: "check", files: [{ name: "p.f90", content: "program p\n  x = = 1\nend program p\n" }] });
+  assert.equal(f90.meta.ok, false);
+  assert.deepEqual([f90.meta.diagnostics[0].file, f90.meta.diagnostics[0].line], ["p.f90", 2]);
+  console.log("4. check requests: ok");
+}
+
 function startWorker() {
   const thread = startSiteWorker();
   const next = (type) =>
@@ -104,7 +136,7 @@ function startWorker() {
   return { thread, next };
 }
 
-// 4. The worker applies the caps an init message carries.
+// 5. The worker applies the caps an init message carries.
 {
   const { thread, next } = startWorker();
   await next("loaded");
@@ -115,7 +147,7 @@ function startWorker() {
   const result = await next("result");
   assert.equal(result.meta.exit_code, 7, JSON.stringify(result.meta));
   await thread.terminate();
-  console.log("4. worker: init limits: ok");
+  console.log("5. worker: init limits: ok");
 }
 
 console.log("all playground host checks passed");

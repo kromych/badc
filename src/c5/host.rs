@@ -109,6 +109,12 @@ pub trait Host {
         -EROFS
     }
 
+    /// Remove the file named `name` (C99 7.19.4.1). Returns 0 on success or
+    /// minus an `errno` value on failure; the default refuses writes.
+    fn remove(&mut self, _name: &str) -> i64 {
+        -EROFS
+    }
+
     /// A temporary file open for update and removed when it is closed or
     /// the program ends (C99 7.19.4.3). Returns a fresh fd, or minus the
     /// `errno` value of the failure; the default has no files to write.
@@ -264,6 +270,13 @@ mod std_host {
             }
             match options.open(name) {
                 Ok(file) => self.install(file),
+                Err(e) => -errno_of(&e),
+            }
+        }
+
+        fn remove(&mut self, name: &str) -> i64 {
+            match std::fs::remove_file(name) {
+                Ok(()) => 0,
                 Err(e) => -errno_of(&e),
             }
         }

@@ -6123,6 +6123,53 @@ fn interp_runs_the_file_and_string_extension_fixtures() {
     }
 }
 
+/// `remove` (C99 7.19.4.1) under `--interp` deletes the named file for every
+/// target, and a second call fails with `ENOENT`.
+#[test]
+fn interp_remove_deletes_the_named_file() {
+    let dir = TempDir::new("badc-interp-remove");
+    let src = dir.join("remove.c");
+    std::fs::write(
+        &src,
+        r#"#include <errno.h>
+#include <stdio.h>
+int main(int argc, char **argv) {
+    FILE *f = argc == 2 ? fopen(argv[1], "w") : NULL;
+    if (!f || fputs("x", f) < 0 || fclose(f))
+        return 1;
+    if (remove(argv[1]))
+        return 2;
+    if ((f = fopen(argv[1], "r"))) {
+        fclose(f);
+        return 3;
+    }
+    errno = 0;
+    return remove(argv[1]) == -1 && errno == ENOENT ? 0 : 4;
+}
+"#,
+    )
+    .expect("write source");
+    for target in [
+        "linux-x64",
+        "linux-aarch64",
+        "windows-x64",
+        "windows-arm64",
+        "macos-aarch64",
+    ] {
+        let file = dir.join(format!("victim-{target}"));
+        let out = Command::new(env!("CARGO_BIN_EXE_badc"))
+            .arg(format!("--target={target}"))
+            .arg("--interp")
+            .arg(&src)
+            .arg(&file)
+            .output()
+            .expect("run badc --interp");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{target}: {err}");
+        assert!(!file.exists(), "{target}: {} remains", file.display());
+    }
+}
+
 // `--jit` links object and archive inputs with its sources: the program
 // calls into both, the objects' constructors run first, and the arguments
 // after the inputs reach `main`.

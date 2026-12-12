@@ -122,18 +122,20 @@ GATING_DEMOS = (
     ("demos/openssl/smoke.py@asm-untimed", LINUX),
     ("demos/openssl/smoke.py@timed", LINUX),
     ("demos/openssl/smoke.py@asm-timed", LINUX),
-    # badc's own Modula-2, Hare and C3 frontends, through the binary the
-    # lane builds with them (run_demos.FRONTENDS): gcc's gm2 testsuite and
-    # ACK's Modula-2 sources everywhere; the Hare toolchain built with badc
-    # and `badc --hare` over harec's tests and the standard library's on
-    # Linux, Hare's target; C3's compiler built from C, and the C3 frontend
-    # over C3's test suite, unit tests and standard library, where a program
-    # importing that library links (the C3 driver adds no Windows system
-    # library yet).
+    # badc's own Modula-2, Hare, C3 and Zig frontends, through the binary
+    # the lane builds with them (run_demos.FRONTENDS): gcc's gm2 testsuite
+    # and ACK's Modula-2 sources everywhere; the Hare toolchain built with
+    # badc and `badc --hare` over harec's tests and the standard library's
+    # on Linux, Hare's target; C3's compiler built from C, and the C3
+    # frontend over C3's test suite, unit tests and standard library, where
+    # a program importing that library links (the C3 driver adds no Windows
+    # system library yet); the unit tests of eight Zig libraries everywhere,
+    # 6 to 12 s a lane.
     ("demos/modula2/smoke.py", ALL),
     ("demos/hare/smoke.py", LINUX),
     ("demos/c3/smoke.py", POSIX),
     ("demos/c3/frontend_smoke.py", POSIX),
+    ("demos/zig/smoke.py", ALL),
     # The only demo that drives ./configure + make and replays the
     # Makefile's own compile lines through badc, and the only one
     # running an upstream suite (tests/all.tcl) against a zero-failure
@@ -912,7 +914,8 @@ def self_test() -> int:
     for box in boxes[1:]:
         assert openssl not in demo_command(box, DEMO_JOBS, "python3"), box.kind
     # A frontend demo runs the badc the lane builds with the frontends.
-    for d in ("demos/modula2/smoke.py", "demos/hare/smoke.py", "demos/c3/frontend_smoke.py"):
+    for d in ("demos/modula2/smoke.py", "demos/hare/smoke.py", "demos/c3/frontend_smoke.py",
+              "demos/zig/smoke.py"):
         assert run_demos.DEMO_ENV[d] == run_demos.FRONTENDS, d
     assert any("--target-dir target/frontends" in s for s in posix_steps(boxes[0], False, False, False, 1))
     assert "--target-dir target/frontends" in windows_inner(boxes[1], True, DEMO_JOBS)

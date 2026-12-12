@@ -44,9 +44,9 @@ LIBRARIES: list[LibSpec] = [
     LibSpec("mvzr", "mvzr/src/mvzr.zig", 31, 31),
     LibSpec("zig-args", "zig-args/args.zig", 15, 15),
     LibSpec("zig-clap", "zig-clap/clap.zig", 27, 27),
-    # The bundled std.math calls the C library; the two extractEulerAngles
-    # tests expect the exact values of Zig's own std.math, which macOS's libm
-    # does not give. All 70 pass under --interp.
+    # TODO(#2464): the bundled std.math calls the C library; the two
+    # extractEulerAngles tests expect the exact values of Zig's own std.math,
+    # which neither macOS's nor glibc's libm gives. All 70 pass under --interp.
     LibSpec("zalgebra", "zalgebra/src/main.zig", 68, 70, require_zero_rc=False, check_interp_all_pass=True),
 ]
 

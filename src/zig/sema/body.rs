@@ -70,8 +70,9 @@ struct Scope {
     continues: u32,
     /// The labeled block is under `&`: a `break` operand is taken by reference.
     break_ref: bool,
-    /// The loop has an `else`, whose value its `break` operands resolve with.
-    loop_else: bool,
+    /// The loop resolves the type of its `break` operands where it ends: a
+    /// literal operand keeps its comptime type until then.
+    resolves_breaks: bool,
     /// The element result types a destructuring gives the `break` operands.
     break_destructure: Option<Vec<Option<TypeId>>>,
 }
@@ -97,7 +98,7 @@ impl Scope {
             breaks: 0,
             continues: 0,
             break_ref: false,
-            loop_else: false,
+            resolves_breaks: false,
             break_destructure: None,
         }
     }
@@ -6187,37 +6188,8 @@ impl<'a> FnAnalyzer<'a> {
                     };
                 }
                 // Elsewhere, the block yields `{}` and its value follows it.
-                let mut taken = None;
-                let mut take = |_: &mut Self, v| {
-                    taken = Some(v);
-                    None
-                };
-                self.map_breaks_in_stmts(&mut hir_stmts, id, &mut take);
-                if let Some(v) = taken {
-                    let void_block = HirBlock {
-                        label: lid,
-                        stmts: hir_stmts,
-                        result: None,
-                        ty: TypeId::VOID,
-                        span,
-                    };
-                    let e = HirExpr {
-                        kind: HirExprKind::Block(void_block),
-                        ty: TypeId::VOID,
-                        span,
-                    };
-                    let block = HirBlock {
-                        label: None,
-                        stmts: vec![HirStmt::Expr(e)],
-                        result: Some(Box::new(v)),
-                        ty: bty,
-                        span,
-                    };
-                    return HirExpr {
-                        kind: HirExprKind::Block(block),
-                        ty: bty,
-                        span,
-                    };
+                if let Some(v) = self.take_sole_break(&mut hir_stmts, id) {
+                    return followed_by(hir_stmts, id, v, span);
                 }
             }
             bty = popped.break_runtime_ty.unwrap_or(bty);
@@ -6427,6 +6399,32 @@ impl<'a> FnAnalyzer<'a> {
         self.scopes[sidx].continues == conts && leaves_inline_iteration(body, iter_lid)
     }
 
+    /// The operand of the one `break` to `id` in `stmts`, taken out: Zig
+    /// yields a comptime-known sole merge after its block, whose `break`
+    /// then gives `{}`.
+    fn take_sole_break(&mut self, stmts: &mut [HirStmt], id: u32) -> Option<HirExpr> {
+        let mut taken = None;
+        let mut take = |_: &mut Self, v| {
+            taken = Some(v);
+            None
+        };
+        self.map_breaks_in_stmts(stmts, id, &mut take);
+        taken
+    }
+
+    /// The value of an inline loop a `break` with a comptime number operand
+    /// left as its one merge, which ended the unrolling: that operand.
+    fn inline_loop_value(
+        &mut self,
+        exited: bool,
+        sc: &Scope,
+        stmts: &mut [HirStmt],
+        lid: u32,
+    ) -> Option<HirExpr> {
+        let sole = exited && sc.breaks == 1 && sc.break_ty.is_some_and(comptime_number);
+        sole.then(|| self.take_sole_break(stmts, lid)).flatten()
+    }
+
     fn loop_peer_type(
         &mut self,
         lid: u32,
@@ -6435,15 +6433,14 @@ impl<'a> FnAnalyzer<'a> {
         else_hir: &mut Option<Box<HirExpr>>,
     ) -> TypeId {
         let break_ty = break_tys.0;
-        let Some(e) = else_hir.take() else {
-            return break_ty.unwrap_or(TypeId::VOID);
-        };
-        let ty = self.loop_result_type(break_tys, Some(&*e));
-        let e = match e.ty == ty || e.ty == TypeId::NORETURN {
-            true => *e,
-            false => self.coerce_hir(*e, ty),
-        };
-        *else_hir = Some(Box::new(e));
+        let ty = self.loop_result_type(break_tys, else_hir.as_deref());
+        if let Some(e) = else_hir.take() {
+            let e = match e.ty == ty || e.ty == TypeId::NORETURN {
+                true => *e,
+                false => self.coerce_hir(*e, ty),
+            };
+            *else_hir = Some(Box::new(e));
+        }
         if break_ty.is_some_and(|bt| bt != ty) {
             self.coerce_breaks_in_expr(body, lid, ty);
         }
@@ -7136,7 +7133,7 @@ impl<'a> FnAnalyzer<'a> {
             let lid = self.sema.fresh_label();
             let mut sc = Scope::new();
             sc.is_loop = true;
-            sc.loop_else = else_expr.is_some();
+            sc.resolves_breaks = true;
             sc.loop_id = Some(lid);
             (sc.break_result, sc.break_ty) = (target_ty, target_ty);
             if let Some(name) = label {
@@ -7227,6 +7224,9 @@ impl<'a> FnAnalyzer<'a> {
                 }
             }
             let popped = self.scopes.pop().unwrap();
+            if let Some(v) = self.inline_loop_value(exited, &popped, &mut stmts, lid) {
+                return followed_by(stmts, lid, v, span);
+            }
             let mut else_brk = None;
             let else_hir = else_expr.filter(|_| !exited).map(|ee| {
                 let (h, brk) = self.check_loop_else(label, ee, target_ty, popped.break_ty);
@@ -7261,7 +7261,7 @@ impl<'a> FnAnalyzer<'a> {
         let lid = self.sema.fresh_label();
         let mut sc = Scope::new();
         sc.is_loop = true;
-        sc.loop_else = else_expr.is_some();
+        sc.resolves_breaks = true;
         sc.loop_id = Some(lid);
         (sc.break_result, sc.break_ty) = (target_ty, target_ty);
         if let Some(name) = label {
@@ -7557,13 +7557,11 @@ impl<'a> FnAnalyzer<'a> {
         let endless = matches!(cond_bool.kind, HirExprKind::Bool(true)) && popped.breaks == 0;
         let mut body_wrapped = body_wrapped;
         let mut else_hir = else_hir;
-        let res_ty = if else_hir.is_some() {
-            let tys = (popped.break_ty, popped.break_runtime_ty);
-            self.loop_peer_type(lid, tys, &mut body_wrapped, &mut else_hir)
-        } else if endless {
+        let res_ty = if endless && else_hir.is_none() {
             TypeId::NORETURN
         } else {
-            popped.break_ty.unwrap_or(TypeId::VOID)
+            let tys = (popped.break_ty, popped.break_runtime_ty);
+            self.loop_peer_type(lid, tys, &mut body_wrapped, &mut else_hir)
         };
 
         let res = HirExpr {
@@ -7925,7 +7923,7 @@ impl<'a> FnAnalyzer<'a> {
         let lid = self.sema.fresh_label();
         let mut sc = Scope::new();
         sc.is_loop = true;
-        sc.loop_else = else_expr.is_some();
+        sc.resolves_breaks = true;
         sc.loop_id = Some(lid);
         (sc.break_result, sc.break_ty) = (target_ty, target_ty);
         if let Some(name) = label {
@@ -8321,7 +8319,7 @@ impl<'a> FnAnalyzer<'a> {
         let lid = self.sema.fresh_label();
         let mut sc = Scope::new();
         sc.is_loop = true;
-        sc.loop_else = else_expr.is_some();
+        sc.resolves_breaks = true;
         sc.loop_id = Some(lid);
         (sc.break_result, sc.break_ty) = (target_ty, target_ty);
         if let Some(name) = label {
@@ -8552,6 +8550,9 @@ impl<'a> FnAnalyzer<'a> {
             }));
         }
         let popped = self.scopes.pop().unwrap();
+        if let Some(v) = self.inline_loop_value(exited, &popped, &mut stmts, lid) {
+            return followed_by(stmts, lid, v, span);
+        }
         let mut else_brk = None;
         let else_hir = else_expr.filter(|_| !exited).map(|ee| {
             let (h, brk) = self.check_loop_else(label, ee, target_ty, popped.break_ty);
@@ -9482,7 +9483,9 @@ impl<'a> FnAnalyzer<'a> {
             let constant = constant_of(&h).is_some();
             let bty = match self.scopes[sidx].break_ty {
                 Some(prev) => self.merge_type(target_ty, prev, h.ty),
-                None if constant && (!self.scopes[sidx].is_loop || self.scopes[sidx].loop_else) => {
+                None if constant
+                    && (!self.scopes[sidx].is_loop || self.scopes[sidx].resolves_breaks) =>
+                {
                     h.ty
                 }
                 None => rty,
@@ -11383,6 +11386,35 @@ impl<'a> FnAnalyzer<'a> {
             self.sema.err_coercion(self.file, span, expr.ty, dst_ty);
         }
         expr
+    }
+}
+
+/// `stmts` in a block labeled `id` that yields `{}`, followed by `v`.
+fn followed_by(stmts: Vec<HirStmt>, id: u32, v: HirExpr, span: Span) -> HirExpr {
+    let void_block = HirBlock {
+        label: Some(id),
+        stmts,
+        result: None,
+        ty: TypeId::VOID,
+        span,
+    };
+    let e = HirExpr {
+        kind: HirExprKind::Block(void_block),
+        ty: TypeId::VOID,
+        span,
+    };
+    let ty = v.ty;
+    let block = HirBlock {
+        label: None,
+        stmts: vec![HirStmt::Expr(e)],
+        result: Some(Box::new(v)),
+        ty,
+        span,
+    };
+    HirExpr {
+        kind: HirExprKind::Block(block),
+        ty,
+        span,
     }
 }
 

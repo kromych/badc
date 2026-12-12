@@ -5729,6 +5729,63 @@ pub fn main() u8 {
     );
 }
 
+/// An inline loop that a `break` with a comptime number operand ends, its
+/// one merge, has that operand as its comptime-known value.
+#[test]
+fn a_break_that_ends_an_inline_loop_gives_its_comptime_value() {
+    run_zig_both(
+        r#"
+fn take(x: u8) u8 {
+    return x;
+}
+fn a(k: u8) u8 {
+    comptime var i = 0;
+    const v = inline while (i < 4) : (i += 1) {
+        if (i == 2) break i * 3;
+    } else 0;
+    const arr: [v]u8 = @splat(k);
+    return take(v) + arr[v - 1];
+}
+fn b(c: bool) u8 {
+    const v = inline for (.{ 1, 2 }) |x| {
+        if (x == 2) {
+            if (c) break 5;
+            return 1;
+        }
+    } else 0;
+    return take(v);
+}
+fn wa() u8 {
+    comptime var i = 0;
+    const v = inline while (i < 3) : (i += 1) {
+        if (i == 1) break 4;
+    } else 9;
+    return take(v);
+}
+fn wb() u8 {
+    const v = inline for (.{ 1, 2, 3 }) |x| {
+        if (x == 2) break x * 10;
+    } else 0;
+    return take(v);
+}
+fn c(xs: []const u8, k: u8) u8 {
+    const v = for (xs) |x| {
+        if (x == k) break x;
+    } else unreachable;
+    return v;
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    if (a(7) != 13) r |= 1;
+    if (b(true) != 5 or b(false) != 1) r |= 2;
+    if (wa() != 4 or wb() != 20) r |= 4;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

@@ -14,8 +14,8 @@ import {
 
 export const PROJECT_JSON_FORMAT = "badc-playground-project";
 export const BACKUP_JSON_FORMAT = "badc-playground-backup";
-export const MAX_IMPORT_JSON_BYTES = 2 * 1024 * 1024;
-export const MAX_IMPORT_ZIP_BYTES = 256 * 1024;
+export const MAX_IMPORT_JSON_BYTES = 8 * 1024 * 1024;
+export const MAX_IMPORT_ZIP_BYTES = 1024 * 1024;
 const MAX_ZIP_ENTRIES = 128;
 const MAX_MANIFEST_BYTES = 16 * 1024;
 const MANIFEST_NAMES = new Set(["badc-project.json", ".badc-project.json"]);
@@ -219,7 +219,7 @@ export function buildProjectZip(project) {
   return out;
 }
 
-export function parseProjectJson(text, maxSourceBytes = 32 * 1024) {
+export function parseProjectJson(text, maxSourceBytes = 256 * 1024) {
   if (typeof text !== "string" || !text.trim()) {
     return { ok: false, error: "JSON file is empty" };
   }
@@ -255,7 +255,7 @@ export function parseProjectJson(text, maxSourceBytes = 32 * 1024) {
       else skipped++;
     }
     if (projects.length === 0) {
-      return { ok: false, error: "Backup JSON contained no valid projects (max 32 KiB / 32 files each)" };
+      return { ok: false, error: `Backup JSON contained no valid projects (max ${Math.round(maxSourceBytes / 1024)} KiB / ${MAX_PROJECT_FILES} files each)` };
     }
     return { ok: true, kind: "backup", projects, skipped };
   }
@@ -333,7 +333,7 @@ function stripCommonTopDir(entries) {
 
 export async function parseProjectZip(
   inputBytes,
-  { fallbackName = "Imported ZIP", maxSourceBytes = 32 * 1024 } = {}
+  { fallbackName = "Imported ZIP", maxSourceBytes = 256 * 1024 } = {}
 ) {
   const bytes = inputBytes instanceof Uint8Array ? inputBytes : new Uint8Array(inputBytes);
   if (bytes.length < 22) {
@@ -491,7 +491,7 @@ export async function parseProjectZip(
     seen.add(clean.toLowerCase());
     totalSourceBytes += utf8ByteLength(text);
     if (totalSourceBytes > maxSourceBytes) {
-      return { ok: false, error: `ZIP source files exceed ${maxSourceBytes} B (32 KiB) project limit` };
+      return { ok: false, error: `ZIP source files exceed ${maxSourceBytes} B (${Math.round(maxSourceBytes / 1024)} KiB) project limit` };
     }
     files.push({ name: clean, content: text });
   }
@@ -523,7 +523,7 @@ export async function parseProjectZip(
   return { ok: true, kind: "zip", projects: [proj], skipped: 0 };
 }
 
-export async function importProjectFile(file, maxSourceBytes = 32 * 1024) {
+export async function importProjectFile(file, maxSourceBytes = 256 * 1024) {
   if (!file) return { ok: false, error: "No file selected" };
   const name = String(file.name || "Imported");
   const isZipByExt = name.toLowerCase().endsWith(".zip");

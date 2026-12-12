@@ -1,5 +1,5 @@
-// Multi-file named project storage backed by localStorage (~5 MiB per origin,
-// comfortably holding 100+ projects at the 32 KiB per-project source limit).
+// Multi-file named project storage backed by localStorage (about 5 MiB per
+// origin; a save past the origin's quota fails and is reported).
 // Automatically migrates legacy single-file storage entries (v1..v3).
 
 import { LANGUAGES, langForFilename } from "./highlight.js";
@@ -145,7 +145,7 @@ export function makeDefaultProject(overrides = {}) {
   };
 }
 
-export function validateProjectRecord(raw, maxTotalBytes = 32 * 1024) {
+export function validateProjectRecord(raw, maxTotalBytes = 256 * 1024) {
   if (!raw || typeof raw !== "object") return null;
   if (!Array.isArray(raw.files) || raw.files.length === 0 || raw.files.length > MAX_PROJECT_FILES) {
     return null;
@@ -216,7 +216,7 @@ function loadLegacySingleFile(maxTotalBytes) {
   return null;
 }
 
-export function loadProjectStore(maxTotalBytes = 32 * 1024) {
+export function loadProjectStore(maxTotalBytes = 256 * 1024) {
   try {
     const raw = localStorage.getItem(PROJECTS_STORAGE_KEY);
     if (raw) {

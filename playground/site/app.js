@@ -70,7 +70,7 @@ const DEFAULT_SETTINGS = Object.freeze({
   uiScale: "1",
   editorFont: "system",
   editorFontSize: "13",
-  runTimeoutSec: 10,
+  runTimeoutSec: 20,
 });
 const WORKER_URL = new URL("./worker.js", import.meta.url);
 const WASM_URL = new URL("./badc_playground.wasm", import.meta.url).href;
@@ -601,15 +601,15 @@ function defaultEditorNotice() {
   const proj = currentProject();
   if (proj.files.length > 1) {
     const compCount = proj.files.filter((f) => isCompilableFilename(f.name)).length;
-    return `${proj.files.length} files (${compCount} compilable) \u00b7 Ctrl/Cmd+Enter \u00b7 32 KiB total`;
+    return `${proj.files.length} files (${compCount} compilable) \u00b7 Ctrl/Cmd+Enter \u00b7 ${MAX_SOURCE_BYTES / 1024} KiB total`;
   }
   if (activeLang === "asm") {
     return "Assembled by badc (-x assembler) \u00b7 Ctrl/Cmd+Enter";
   }
   if (activeLang !== "c") {
-    return `${LANGUAGES[activeLang].label} frontend \u00b7 Ctrl/Cmd+Enter \u00b7 32 KiB max`;
+    return `${LANGUAGES[activeLang].label} frontend \u00b7 Ctrl/Cmd+Enter \u00b7 ${MAX_SOURCE_BYTES / 1024} KiB max`;
   }
-  return "Ctrl/Cmd+Enter to execute \u00b7 32 KiB max";
+  return `Ctrl/Cmd+Enter to execute \u00b7 ${MAX_SOURCE_BYTES / 1024} KiB max`;
 }
 
 function clearNotice() {
@@ -2620,7 +2620,7 @@ function updateSizeMeter() {
     const breakdown = proj.files.map((f) => `${f.name}: ${utf8ByteLength(f.content)} B`).join(" \u00b7 ");
     els.sizeMeter.title = `Total project size (max ${MAX_SOURCE_BYTES} B): ${breakdown}`;
   } else {
-    els.sizeMeter.title = `Maximum source size is ${MAX_SOURCE_BYTES} UTF-8 bytes (32 KiB)`;
+    els.sizeMeter.title = `Maximum source size is ${MAX_SOURCE_BYTES} UTF-8 bytes (${MAX_SOURCE_BYTES / 1024} KiB)`;
   }
 }
 
@@ -4463,7 +4463,7 @@ els.codeEditor.addEventListener("input", () => {
     const clipped = truncateUtf8(val, maxForThisFile);
     els.codeEditor.value = clipped;
     els.codeEditor.setSelectionRange(Math.min(pos, clipped.length), Math.min(pos, clipped.length));
-    flashNotice(`Truncated to fit ${MAX_SOURCE_BYTES} B (32 KiB total project limit)`, true);
+    flashNotice(`Truncated to fit ${MAX_SOURCE_BYTES} B (${MAX_SOURCE_BYTES / 1024} KiB total project limit)`, true);
   }
   markUserChange();
   const nextText = els.codeEditor.value;
@@ -4537,7 +4537,7 @@ els.codeEditor.addEventListener("keydown", (e) => {
       els.codeEditor.setSelectionRange(start + 4, start + 4);
       els.codeEditor.dispatchEvent(new Event("input"));
     } else {
-      flashNotice(`32 KiB total project limit (${MAX_SOURCE_BYTES} B) reached`, true);
+      flashNotice(`${MAX_SOURCE_BYTES / 1024} KiB total project limit (${MAX_SOURCE_BYTES} B) reached`, true);
     }
   }
 });

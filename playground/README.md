@@ -9,7 +9,7 @@ server beyond the one that serves the files. The site is published at
 ## What it does
 
 * **Editor:** a project of several files (`#include "local.h"` and `#embed`
-  resolve among them), up to 32 KiB of source, kept in `localStorage`;
+  resolve among them), up to 256 KiB of source across all tabs, kept in `localStorage`;
   projects export and import as `.badc.json` or `.zip`, and a share link
   carries a project in the URL's fragment.
 * **Languages:** a file's extension picks its compiler: C (`.c`), assembly
@@ -105,10 +105,12 @@ at `/playground/`.
 
 ## Limits
 
-* A request holds at most 32 KiB of source. A program's static storage is
-  bounded at 64 MiB and a line's macro expansion at 2^20 tokens, both refused
-  past the bound, and the interpreter's memory at 512 MiB, past which an
-  allocation returns a null pointer: the module's memory is the tab's.
+* A request holds at most 256 KiB of source across all tabs, and a run is
+  stopped after 20 s unless Settings set another limit, from 1 to 120 s. A
+  program's static storage is bounded at 64 MiB and a line's macro expansion
+  at 2^20 tokens, both refused past the bound, and the interpreter's memory
+  at 512 MiB, past which an allocation returns a null pointer: the module's
+  memory is the tab's.
 * Hare's standard library is not bundled: a Hare program calls the C library
   through `@symbol` declarations, and an abort or a failed bounds check is
   reported by the library's runtime fallback. Modula-2, C3 and Zig use their

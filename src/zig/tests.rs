@@ -12445,3 +12445,36 @@ pub fn main() u8 {
         127,
     );
 }
+
+#[test]
+fn a_comptime_string_has_one_address_through_every_lowering() {
+    run_zig_both(
+        r#"
+const dstr: []const u8 = "test str";
+const whole = "hello world";
+fn fill(comptime T: type, r: *T) void {
+    const info = @typeInfo(T).@"struct";
+    inline for (info.field_names, info.field_types, info.field_attrs) |name, ty, attrs| {
+        const dv = attrs.defaultValue(ty);
+        if (dv) |default| @field(r, name) = default;
+    }
+}
+noinline fn addr(p: [*]const u8) usize {
+    return @intFromPtr(p);
+}
+pub fn main() u8 {
+    const T = struct { str: []const u8 = dstr };
+    var r: u8 = 0;
+    const a = T{};
+    var b: T = undefined;
+    fill(T, &b);
+    if (a.str.ptr == b.str.ptr and b.str.len == 8) r |= 1;
+    const s2: []const u8 = whole;
+    if (addr(s2.ptr) == addr(whole) and s2.ptr[s2.len] == 0) r |= 2;
+    if (addr(dstr.ptr) == addr(a.str.ptr)) r |= 4;
+    return r;
+}
+"#,
+        7,
+    );
+}

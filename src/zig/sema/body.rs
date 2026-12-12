@@ -3033,20 +3033,7 @@ impl<'a> FnAnalyzer<'a> {
                 }
             }
             Some(a) => self.comptime_to_hir(a, None, span),
-            None => {
-                let gid =
-                    (self.sema).intern_const_seq_global(ety, sent, &cv.val, len, self.file, span);
-                let gty = self.sema.hir_globals[gid.0 as usize].ty;
-                HirExpr {
-                    kind: HirExprKind::AddrOf(Box::new(HirExpr {
-                        kind: HirExprKind::Global(gid),
-                        ty: gty,
-                        span,
-                    })),
-                    ty: self.sema.types.intern_one_ptr(gty, true),
-                    span,
-                }
-            }
+            None => self.const_seq_ptr(ety, sent, &cv.val, len, span),
         };
         let base = HirExpr {
             kind: HirExprKind::Cast {
@@ -3078,6 +3065,71 @@ impl<'a> FnAnalyzer<'a> {
             Some(cv) => Some(self.comptime_to_hir(cv, None, span)),
             None if self.sema.reports != reports => Some(self.void_expr(span)),
             None => None,
+        }
+    }
+
+    /// A pointer to the interned read-only object holding the comptime
+    /// sequence `val`. A slice of comptime bytes points into the whole
+    /// string, sentinel included: the object a pointer to those bytes
+    /// serializes to, so both have one address.
+    fn const_seq_ptr(
+        &mut self,
+        elem_ty: TypeId,
+        sentinel: Option<i128>,
+        val: &ComptimeVal,
+        len: usize,
+        span: Span,
+    ) -> HirExpr {
+        let (gid, offset) = match val {
+            ComptimeVal::Slice {
+                ptr:
+                    ComptimePtr::Bytes {
+                        bytes,
+                        offset,
+                        nul_terminated,
+                    },
+                ..
+            } if self.sema.types.size_of(elem_ty) == 1 => {
+                let (whole, sent) = (
+                    ComptimeVal::Bytes(bytes.clone()),
+                    nul_terminated.then_some(0),
+                );
+                let g = (self.sema).intern_const_seq_global(
+                    elem_ty,
+                    sent,
+                    &whole,
+                    bytes.len(),
+                    self.file,
+                    span,
+                );
+                (g, *offset as i64)
+            }
+            _ => (
+                self.sema
+                    .intern_const_seq_global(elem_ty, sentinel, val, len, self.file, span),
+                0,
+            ),
+        };
+        let gty = self.sema.hir_globals[gid.0 as usize].ty;
+        let base = HirExpr {
+            kind: HirExprKind::AddrOf(Box::new(HirExpr {
+                kind: HirExprKind::Global(gid),
+                ty: gty,
+                span,
+            })),
+            ty: self.sema.types.intern_one_ptr(gty, true),
+            span,
+        };
+        match offset {
+            0 => base,
+            byte_offset => {
+                let ty = self.sema.types.intern_many_ptr(elem_ty, true, None);
+                let kind = HirExprKind::PtrByteOffset {
+                    base: Box::new(base),
+                    byte_offset,
+                };
+                HirExpr { kind, ty, span }
+            }
         }
     }
 
@@ -3316,11 +3368,7 @@ impl<'a> FnAnalyzer<'a> {
                         ptr: ptr.clone(),
                         len,
                     };
-                    let gid = self.sema.intern_const_seq_global(
-                        p.child, p.sentinel, &slice_val, len, self.file, span,
-                    );
-                    let gty = self.sema.hir_globals[gid.0 as usize].ty;
-                    let one_ptr = self.sema.types.intern_one_ptr(gty, true);
+                    let base = self.const_seq_ptr(p.child, p.sentinel, &slice_val, len, span);
                     let mptr = self
                         .sema
                         .types
@@ -3330,15 +3378,7 @@ impl<'a> FnAnalyzer<'a> {
                             ptr: Box::new(HirExpr {
                                 kind: HirExprKind::Cast {
                                     kind: HirCastKind::PtrToPtr,
-                                    operand: Box::new(HirExpr {
-                                        kind: HirExprKind::AddrOf(Box::new(HirExpr {
-                                            kind: HirExprKind::Global(gid),
-                                            ty: gty,
-                                            span,
-                                        })),
-                                        ty: one_ptr,
-                                        span,
-                                    }),
+                                    operand: Box::new(base),
                                 },
                                 ty: mptr,
                                 span,

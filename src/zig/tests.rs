@@ -6034,6 +6034,28 @@ pub fn main() u8 {
     );
 }
 
+/// A function that returns a comptime-only type has no run-time body: a
+/// reference to it analyzes none, as Zig's `fnHasRuntimeBits` has it, and
+/// only its comptime calls run it.
+#[test]
+fn a_reference_to_a_function_returning_a_type_analyzes_no_run_time_body() {
+    run_zig_both(
+        r#"
+fn E1() type {
+    var vals: [3]u2 = undefined;
+    var n = 0;
+    vals[n] = n;
+    return [vals[0] + 1]u8;
+}
+pub fn main() u8 {
+    _ = E1;
+    return @sizeOf(E1()) - 1;
+}
+"#,
+        0,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

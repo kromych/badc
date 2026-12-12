@@ -1944,7 +1944,8 @@ impl Sema {
     }
 
     /// The runtime function a template names when it takes no compile-time
-    /// parameters; a generic one names no runtime function.
+    /// parameters and returns a run-time type, as Zig's `fnHasRuntimeBits`
+    /// has it; a generic one names no runtime function.
     pub fn instantiate_concrete(&mut self, key: &FnTemplateKey, site: CallSite) -> Option<FnId> {
         let DeclKind::Fn(fdecl) = &self.files[key.file.0 as usize].ast.decl(key.decl).kind else {
             return None;
@@ -1955,6 +1956,7 @@ impl Sema {
             .iter()
             .map(|p| (p.is_comptime, p.ty.clone()))
             .collect();
+        let ret_ty = fdecl.proto.ret_ty;
         let env = BTreeMap::new();
         for (is_comptime, ty) in params {
             let ParamType::Expr(te) = ty else {
@@ -1966,6 +1968,12 @@ impl Sema {
             if is_comptime || pty.is_none_or(|t| self.comptime_only(t)) {
                 return None;
             }
+        }
+        let cp = self.checkpoint();
+        let ret = self.eval_type_expr(key.file, key.container, &const_env(&env), ret_ty);
+        self.rollback(cp);
+        if ret.is_some_and(|t| self.comptime_only(t)) {
+            return None;
         }
         self.instantiate_fn(key, &[], site)
     }

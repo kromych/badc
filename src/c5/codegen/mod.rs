@@ -193,6 +193,15 @@ pub enum LongDoubleKind {
     Binary128,
 }
 
+/// Where the C library keeps a standard stream's `FILE *`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StdStream {
+    /// In the data symbol of this name.
+    Data(&'static str),
+    /// `offset` bytes into the array the function `func` returns.
+    Array { func: &'static str, offset: i64 },
+}
+
 impl LongDoubleKind {
     /// Object size in bytes.
     pub fn size(self) -> usize {
@@ -428,6 +437,33 @@ impl Target {
                 LongDoubleKind::F64
             }
         }
+    }
+
+    /// The C library's standard stream `n` (0 `stdin`, 1 `stdout`, 2
+    /// `stderr`) as the bundled `<stdio.h>` reaches it: libSystem's
+    /// `__stdoutp`, glibc's `stdout`, msvcrt's `__iob_func()[n]`.
+    pub fn std_stream(self, n: usize) -> StdStream {
+        /// The size of msvcrt's 64-bit `_iobuf`.
+        const MSVCRT_FILE_BYTES: i64 = 48;
+        let n = n.min(2);
+        match self {
+            Target::MacOSAarch64 => StdStream::Data(["__stdinp", "__stdoutp", "__stderrp"][n]),
+            Target::LinuxX64 | Target::LinuxAarch64 => {
+                StdStream::Data(["stdin", "stdout", "stderr"][n])
+            }
+            Target::WindowsX64 | Target::WindowsAarch64 => StdStream::Array {
+                func: "__iob_func",
+                offset: MSVCRT_FILE_BYTES * n as i64,
+            },
+        }
+    }
+
+    /// Whether the C library reaches a standard stream through `name`, its
+    /// data symbol or the function returning the stream array.
+    pub fn names_std_stream(self, name: &str) -> bool {
+        (0..3).any(|n| match self.std_stream(n) {
+            StdStream::Data(s) | StdStream::Array { func: s, .. } => s == name,
+        })
     }
 
     /// Default target -- used when callers (mostly tests) construct a

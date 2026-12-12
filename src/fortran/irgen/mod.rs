@@ -13,7 +13,7 @@ use alloc::vec::Vec;
 
 use crate::c5::codegen::abi_classify::{FlatField, HomogeneousAggregate, ScalarKind};
 use crate::c5::codegen::ssa::build::SsaBuilder;
-use crate::c5::codegen::{ArgPlacement, CallConv, Target, plan_param_regs_aggs};
+use crate::c5::codegen::{ArgPlacement, CallConv, StdStream, Target, plan_param_regs_aggs};
 use crate::c5::compiler::types::struct_ty_for;
 use crate::c5::compiler::{StructDef, StructField};
 use crate::c5::debug_info::{ObjectType, Shape, TypeShapes, VOID_PTR, VOID_TAG, int_tag};
@@ -893,23 +893,18 @@ impl<'a> ModuleIrGen<'a> {
     }
 
     /// The C library's `stdout` stream, which output to a unit with no file reaches.
-    /// msvcrt exports its stream array only through `__iob_func()`; `stdout` is its
-    /// second `FILE`.
     pub fn emit_stdout_stream(&mut self, b: &mut SsaBuilder) -> ValueId {
-        if self.target.is_windows() {
-            const MSVCRT_FILE_BYTES: i64 = 48;
-            let iob_b = self.ensure_libc_fn("__iob_func", &[], Ty::LongLong as i64, false);
-            let iob = b.call_ext(iob_b, Vec::new(), FpMask::EMPTY, false);
-            return b.binop_imm(BinOp::Add, iob, MSVCRT_FILE_BYTES);
-        }
+        let name = match self.target.std_stream(1) {
+            StdStream::Data(name) => name,
+            StdStream::Array { func, offset } => {
+                let iob_b = self.ensure_libc_fn(func, &[], Ty::LongLong as i64, false);
+                let iob = b.call_ext(iob_b, Vec::new(), FpMask::EMPTY, false);
+                return b.binop_imm(BinOp::Add, iob, offset);
+            }
+        };
         let sym_idx = match self.stdout_sym {
             Some(s) => s,
             None => {
-                let name = if self.target == Target::MacOSAarch64 {
-                    "__stdoutp"
-                } else {
-                    "stdout"
-                };
                 let (lib, _) = c_lib_for(self.target, name);
                 let real_symbol = if self.target == Target::MacOSAarch64 {
                     format!("_{name}")

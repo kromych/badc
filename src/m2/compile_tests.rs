@@ -5135,3 +5135,35 @@ fn gm2_asm_statement_emits_its_instruction_with_bound_operands() {
         }
     }
 }
+
+/// `Flush`, which the FINALLY part of `InOut` runs, flushes `stdout`, not
+/// every stream of the process: the JIT runs a program in a process that
+/// holds the lock of a stream the program does not own.
+#[test]
+#[cfg(all(unix, feature = "std"))]
+fn console_flush_leaves_other_streams() {
+    use core::ffi::c_void;
+    unsafe extern "C" {
+        fn tmpfile() -> *mut c_void;
+        fn flockfile(f: *mut c_void);
+        fn funlockfile(f: *mut c_void);
+        fn fclose(f: *mut c_void) -> i32;
+    }
+    let src = "MODULE T;\nFROM InOut IMPORT WriteLn;\nBEGIN\n  WriteLn\nEND T.\n";
+    let prog = compile(src).unwrap_or_else(|e| panic!("compile failed: {e:?}"));
+    assert_eq!(Vm::new(prog.clone()).run().expect("VM failed"), 0);
+    let held = unsafe { tmpfile() };
+    assert!(!held.is_null(), "tmpfile");
+    unsafe { flockfile(held) };
+    let (done, ended) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = done.send(jit_run(&prog, &[]).map_err(|e| alloc::format!("{e}")));
+    });
+    let status = ended.recv_timeout(std::time::Duration::from_secs(20));
+    unsafe {
+        funlockfile(held);
+        fclose(held);
+    }
+    let status = status.expect("the program's end waited on a stream it does not own");
+    assert_eq!(status, Ok(0));
+}

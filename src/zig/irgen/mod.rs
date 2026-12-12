@@ -15,9 +15,9 @@ use alloc::vec::Vec;
 
 use crate::c5::CODE_BASE;
 use crate::c5::codegen::ssa::build::SsaBuilder;
-use crate::c5::codegen::{CallConv, Target};
+use crate::c5::codegen::{CallConv, StdStream, Target};
 use crate::c5::compiler::types::UNSIGNED_BIT;
-use crate::c5::ir::{AggDesc, ArgWidths, BinOp, FpMask, FunctionSsa, LoadKind, StoreKind};
+use crate::c5::ir::{AggDesc, ArgWidths, BinOp, FpMask, FunctionSsa, LoadKind, StoreKind, ValueId};
 use crate::c5::preprocessor::{Binding, DylibSpec};
 use crate::c5::program::{CodeReloc, DataReloc, ExportedFunction, Program, VariableInfo};
 use crate::c5::symbol::{Linkage, Symbol};
@@ -253,6 +253,51 @@ impl<'a> ModuleIrGen<'a> {
         let (lib, export_sym) = c_library_binding(self.target, name);
         let sig = (is_variadic, fixed_args, param_types, return_type_tag);
         self.push_binding(lib, name, export_sym, sig)
+    }
+
+    /// A binding of the C library's data object `name`: the VM resolves a
+    /// reference to it as the program's link does.
+    pub(crate) fn ensure_c_data_binding(&mut self, name: &str) {
+        if self.binding_map.contains_key(name) {
+            return;
+        }
+        let idx = self.push_binding(CLibrary::C, name, name, (false, 0, Vec::new(), None));
+        self.bindings[idx as usize].1.is_data = true;
+    }
+
+    /// The external symbol of the C library's data object `name`, shared
+    /// with an `extern` variable of that name.
+    fn c_data_symbol(&mut self, name: &str) -> u32 {
+        self.ensure_c_data_binding(name);
+        let found = (self.symbols.iter())
+            .position(|s| !s.defined_here && s.class == Token::Glo as i64 && s.link_name() == name);
+        if let Some(i) = found {
+            return i as u32;
+        }
+        let mut sym = make_symbol(String::from(name), Token::Id as i64);
+        sym.class = Token::Glo as i64;
+        sym.data_byte_size = 8;
+        sym.data_align = 8;
+        sym.defined_here = false;
+        sym.linkage = Linkage::External;
+        self.symbols.push(sym);
+        self.symbols.len() as u32 - 1
+    }
+
+    /// The C library's `stdout` stream.
+    fn emit_c_stdout(&mut self, b: &mut SsaBuilder) -> ValueId {
+        match self.target.std_stream(1) {
+            StdStream::Data(name) => {
+                let addr = b.imm_data_extern(self.c_data_symbol(name));
+                b.load(addr, LoadKind::I64)
+            }
+            StdStream::Array { func, offset } => {
+                let ret = Some(Ty::LongLong as i64);
+                let bind = self.ensure_c_binding_ex(func, false, 0, Vec::new(), ret);
+                let base = b.call_ext(bind, Vec::new(), FpMask::EMPTY, false);
+                b.binop_imm(BinOp::Add, base, offset)
+            }
+        }
     }
 
     /// A binding of kernel32.dll's `name`, for a Windows target.
@@ -569,6 +614,12 @@ impl<'a> ModuleIrGen<'a> {
                 sym.linkage = Linkage::External;
                 self.symbols.push(sym);
                 self.global_sym_indices[i] = Some(sym_idx);
+                let from_libc = (g.extern_lib.as_deref())
+                    .is_some_and(|l| l.eq_ignore_ascii_case("c"))
+                    && !self.target.libc_defines(&g.link_name);
+                if from_libc {
+                    self.ensure_c_data_binding(&g.link_name);
+                }
                 continue;
             }
             let (mut bytes, relocs) = match &g.init {
@@ -869,11 +920,14 @@ impl<'a> ModuleIrGen<'a> {
             b.set_call_arg_widths(c2, pw);
             b.jmp(bb_next);
 
+            // The runner's lines reach `stdout` before the next test runs. A
+            // walk of every stream would contend with the other programs a
+            // JIT process runs.
             b.switch_to(bb_next);
-            let null_p = b.imm(0);
+            let out = self.emit_c_stdout(&mut b);
             let mut flw = ArgWidths::default();
             flw.set(0, 8);
-            let cf = b.call_ext(fflush_bind, vec![null_p], FpMask::EMPTY, false);
+            let cf = b.call_ext(fflush_bind, vec![out], FpMask::EMPTY, false);
             b.set_call_arg_widths(cf, flw);
         }
 

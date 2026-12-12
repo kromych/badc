@@ -13277,3 +13277,51 @@ pub fn main() u8 {
         63,
     );
 }
+
+/// An `extern "c"` variable the C library defines is bound as the C
+/// library's data under the VM, as the link binds it.
+#[test]
+fn an_extern_c_variable_of_the_c_library_is_bound() {
+    let crate::c5::codegen::StdStream::Data(name) = Target::host().std_stream(1) else {
+        return;
+    };
+    let src = alloc::format!(
+        "extern \"c\" var {name}: *anyopaque;\n\
+         extern \"c\" fn fflush(f: ?*anyopaque) c_int;\n\
+         pub fn main() u8 {{\n    return if (fflush({name}) == 0) 5 else 6;\n}}\n"
+    );
+    run_zig_both(&src, 5);
+}
+
+/// The test runner flushes `stdout` after each test, not every stream of
+/// the process: the JIT runs a program in a process that holds the lock of
+/// a stream the program does not own.
+#[test]
+#[cfg(all(unix, feature = "std"))]
+fn the_test_runner_flushes_only_stdout() {
+    use core::ffi::c_void;
+    unsafe extern "C" {
+        fn tmpfile() -> *mut c_void;
+        fn flockfile(f: *mut c_void);
+        fn funlockfile(f: *mut c_void);
+        fn fclose(f: *mut c_void) -> i32;
+    }
+    let opts = CompileOptions::default().with_test_mode(true);
+    let prog = compile_source_with_options("test \"a\" {}\ntest \"b\" {}\n", &opts)
+        .unwrap_or_else(|errs| panic!("Zig compile failed: {errs:?}"));
+    assert_eq!(Vm::new(prog.clone()).run().expect("VM failed"), 0);
+    let held = unsafe { tmpfile() };
+    assert!(!held.is_null(), "tmpfile");
+    unsafe { flockfile(held) };
+    let (done, ended) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = done.send(jit_run(&prog, &[]).map_err(|e| format!("{e}")));
+    });
+    let status = ended.recv_timeout(std::time::Duration::from_secs(20));
+    unsafe {
+        funlockfile(held);
+        fclose(held);
+    }
+    let status = status.expect("a test's end waited on a stream it does not own");
+    assert_eq!(status, Ok(0));
+}

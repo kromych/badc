@@ -4383,3 +4383,37 @@ fn snprintf_is_a_c_library_import_except_on_windows() {
         assert_eq!(imported, !target.is_windows(), "{target:?}");
     }
 }
+
+/// Flushing the `File` with no handle, `io::stdout()`, flushes the C
+/// library's `stdout`, not every stream of the process: the JIT runs a
+/// program in a process that holds the lock of a stream the program does
+/// not own.
+#[test]
+#[cfg(all(unix, feature = "std"))]
+fn flushing_stdout_leaves_other_streams() {
+    use core::ffi::c_void;
+    unsafe extern "C" {
+        fn tmpfile() -> *mut c_void;
+        fn flockfile(f: *mut c_void);
+        fn funlockfile(f: *mut c_void);
+        fn fclose(f: *mut c_void) -> i32;
+    }
+    let src = "module t;\nimport std::io;\nfn int main() {\n    io::stdout().flush();\n    return 3;\n}\n";
+    let prog = compile_source(src).expect("compile");
+    assert_eq!(crate::Vm::new(prog.clone()).run().expect("VM failed"), 3);
+    let held = unsafe { tmpfile() };
+    assert!(!held.is_null(), "tmpfile");
+    unsafe { flockfile(held) };
+    let (done, ended) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let status = crate::jit_run(&prog, &[String::from("t")]);
+        let _ = done.send(status.map_err(|e| alloc::format!("{e}")));
+    });
+    let status = ended.recv_timeout(std::time::Duration::from_secs(20));
+    unsafe {
+        funlockfile(held);
+        fclose(held);
+    }
+    let status = status.expect("the flush waited on a stream the program does not own");
+    assert_eq!(status, Ok(3));
+}

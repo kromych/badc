@@ -3,7 +3,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::c5::codegen::ssa::build::SsaBuilder;
-use crate::c5::codegen::{ArgPlacement, CallConv, Target, plan_param_regs_aggs};
+use crate::c5::codegen::{ArgPlacement, CallConv, StdStream, Target, plan_param_regs_aggs};
 use crate::c5::compiler::types::UNSIGNED_BIT;
 use crate::c5::ir::{
     ArgWidths, BinOp, BlockId, FpCastKind, FpMask, FunctionSsa, InstSrc, LoadKind, StoreKind,
@@ -320,6 +320,18 @@ impl<'a> ModuleIrGen<'a> {
             ExternPrim::Time => ("time", Some(i64_ty), alloc::vec![ptr_ty]),
             _ => unreachable!("inline primitive has no libc binding"),
         };
+        self.c_binding(local_name, return_type_tag, param_types, false)
+    }
+
+    /// The binding of the C library's function, or with `is_data` its data
+    /// object, `local_name`.
+    fn c_binding(
+        &mut self,
+        local_name: &str,
+        return_type_tag: Option<i64>,
+        param_types: Vec<i64>,
+        is_data: bool,
+    ) -> i64 {
         if let Some(&idx) = self.extern_bindings.get(local_name) {
             return idx;
         }
@@ -337,10 +349,42 @@ impl<'a> ModuleIrGen<'a> {
             param_types,
             local_name: String::from(local_name),
             real_symbol,
-            is_data: false,
+            is_data,
         });
         self.extern_bindings.insert(String::from(local_name), idx);
         idx
+    }
+
+    /// The C library's `stdout` stream, which the console's output reaches.
+    fn emit_c_stdout(&mut self, b: &mut SsaBuilder) -> ValueId {
+        match self.target.std_stream(1) {
+            StdStream::Data(name) => {
+                self.c_binding(name, None, Vec::new(), true);
+                let found = (self.symbols.iter()).position(|s| {
+                    !s.defined_here && s.class == Token::Glo as i64 && s.name == name
+                });
+                let sym = found.unwrap_or_else(|| {
+                    self.symbols.push(Symbol {
+                        name: String::from(name),
+                        class: Token::Glo as i64,
+                        type_: Ty::LongLong as i64,
+                        defined_here: false,
+                        is_extern_decl: true,
+                        linkage: Linkage::External,
+                        ..Default::default()
+                    });
+                    self.symbols.len() - 1
+                });
+                let addr = b.imm_data_extern(sym as u32);
+                b.load(addr, LoadKind::I64)
+            }
+            StdStream::Array { func, offset } => {
+                let ret = Some(Ty::LongLong as i64);
+                let bind = self.c_binding(func, ret, Vec::new(), false);
+                let base = b.call_ext(bind, Vec::new(), FpMask::EMPTY, false);
+                b.binop_imm(BinOp::Add, base, offset)
+            }
+        }
     }
 
     fn ent_pc_of(pid: ProcId) -> usize {
@@ -4735,7 +4779,13 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
         }
 
         let idx = self.module.ensure_extern_binding(prim);
-        if (prim == ExternPrim::Fflush || prim == ExternPrim::Time) && arg_vals.is_empty() {
+        // `Flush` flushes the console's stream: a walk of every stream would
+        // contend with the other programs a JIT process runs.
+        if prim == ExternPrim::Fflush && arg_vals.is_empty() {
+            let out = self.module.emit_c_stdout(&mut self.b);
+            arg_vals.push(out);
+        }
+        if prim == ExternPrim::Time && arg_vals.is_empty() {
             arg_vals.push(self.b.imm(0));
         }
         let call = self.b.call_ext(idx, arg_vals, FpMask::EMPTY, false);

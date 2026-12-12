@@ -208,6 +208,8 @@ pub struct HirGlobal {
     pub is_const: bool,
     pub is_threadlocal: bool,
     pub is_extern: bool,
+    /// The library an `extern` variable names, as `extern "c"` does.
+    pub extern_lib: Option<String>,
     pub is_exported: bool,
     /// Exported with weak binding, by `@export` with `.weak` or `.link_once`.
     pub is_weak: bool,

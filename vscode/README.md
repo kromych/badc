@@ -1,6 +1,8 @@
 # badc for VS Code
 
-The extension gives VS Code the languages badc compiles.
+The extension gives VS Code the languages badc compiles, and runs the
+playground's WebAssembly build of badc (`playground/site/`) in Node worker
+threads: no compiler needs to be installed.
 
 ## Languages
 
@@ -28,21 +30,66 @@ the previous line, and text past column 72 is a comment;
 Snippets cover C (`#pragma dylib`, `binding`, `entrypoint` and `subsystem`),
 Modula-2, Hare, C3, Zig and Fortran.
 
+## Projects
+
+A request sends the active file with the files beside it
+(`badc.projectScope`: `directory`, the default; `singleFile`; or
+`workspace`, every source in the workspace folder), unsaved editor text in
+place of the file's. The files they reference are added: C's `#include` and
+`#embed` (also in preprocessed Fortran and assembly), Fortran's `INCLUDE`
+line, and Zig's `@import` and `@embedFile` of a path. A directory of
+`badc.includePaths` outside the project is sent as `__badc_inc_<k>` with
+`-I __badc_inc_<k>`. A `.mod` file that does not start like a Modula-2
+module, such as a Fortran compiler's module file, is not sent. A project
+holds up to 512 files and 16 MiB; a run names the files the caps left out.
+
+## Run
+
+**badc: Run** (Ctrl+Alt+R, Cmd+Alt+R on macOS; the editor title's play
+button; the lens above an entry point) runs the project in badc's
+interpreter, as `badc --interp` does, and writes its output and exit status
+to the *badc Run* terminal. Ctrl+C there, or **badc: Stop Run**, stops it;
+`badc.runTimeoutSeconds` (20) stops it too. **badc: Run with Pointer
+Tracking** adds `--track-pointers`. Assembly does not run in the
+interpreter.
+
+Entry points: C's `main`, a Modula-2 program module, Hare's `export fn
+main`, C3's `fn ... main`, Zig's `fn main`, and a Fortran `PROGRAM`. A
+Fortran main program without a `PROGRAM` statement runs but has no lens.
+
+The status bar shows the target (`badc.target`, five: Linux x64 and
+AArch64, macOS AArch64, Windows x64 and ARM64) and `-O` or `-O0`
+(`badc.optimize`); clicking either changes it for the session. Every
+request carries `badc.flags` (`-Wall`). Options that need the host
+filesystem are refused, except `-I`, `-iquote` and `-isystem` with a
+directory of the project.
+
 ## Building
 
-    python3 vscode/build.py          # check the manifest
+    python3 vscode/build.py          # stage vscode/runtime/, check the manifest
     python3 vscode/build.py --vsix   # and write vscode/dist/badc-vscode-<version>.vsix
     code --install-extension vscode/dist/badc-vscode-0.5.3.vsix
 
-`vscode/.vscode/launch.json` starts an Extension Development Host on the
-`vscode/` directory.
+`build.py` copies `playground/worker_thread.mjs` and the files of
+`playground/site/` the extension loads into `vscode/runtime/`, running
+`playground/build.py` first when the module is missing (or with
+`--rebuild-wasm`). From the repository the extension loads
+`playground/` directly; `vscode/.vscode/launch.json` starts an Extension
+Development Host on the `vscode/` directory.
 
 ## Tests
 
     node vscode/test/run_tests.mjs [group...]
 
 Each `test/<group>.test.mjs` is a group; the runner prints each test and
-the counts. The manifest group checks the files the manifest names, that
-every grammar and configuration regex compiles, that each extension maps to
-the language the playground's highlighter gives it, and the scopes of a
-sample line in each language.
+the counts. Groups other than `manifest` and `project` run the playground's
+module, so `playground/build.py` must have built it. `test/mock_vscode.mjs`
+stands in for the VS Code API.
+
+* `manifest`: the files the manifest names, that every grammar and
+  configuration regex compiles, that each extension maps to the language
+  the playground's highlighter gives it, and the scopes of a sample line in
+  each language.
+* `project`: the files a request sends, entry points, `-O` handling.
+* `run`: requests in order with streamed output, the host's caps, timeouts
+  and stops, and the Run command in the mock.

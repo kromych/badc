@@ -208,6 +208,130 @@
         "language": "badc-fortran-fixed",
         "path": "./snippets/fortran.json"
       }
-    ]
-  }
+    ],
+    "commands": [
+      {
+        "command": "badc.runFile",
+        "title": "Run",
+        "category": "badc",
+        "icon": "$(play)"
+      },
+      {
+        "command": "badc.runWithTrackPointers",
+        "title": "Run with Pointer Tracking",
+        "category": "badc"
+      },
+      {
+        "command": "badc.stopRun",
+        "title": "Stop Run",
+        "category": "badc",
+        "icon": "$(debug-stop)",
+        "enablement": "badc.isRunning"
+      },
+      {
+        "command": "badc.selectTarget",
+        "title": "Select Target",
+        "category": "badc"
+      },
+      {
+        "command": "badc.toggleOptimize",
+        "title": "Toggle Optimization",
+        "category": "badc"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "badc.runFile",
+          "when": "editorLangId =~ /^(c|badc-(modula2|hare|c3|zig|fortran|fortran-fixed))$/ && !badc.isRunning",
+          "group": "navigation"
+        },
+        {
+          "command": "badc.stopRun",
+          "when": "badc.isRunning",
+          "group": "navigation"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "badc.runFile",
+        "key": "ctrl+alt+r",
+        "mac": "cmd+alt+r",
+        "when": "editorTextFocus && editorLangId =~ /^(c|badc-(modula2|hare|c3|zig|fortran|fortran-fixed))$/"
+      }
+    ],
+    "configuration": {
+      "title": "badc",
+      "properties": {
+        "badc.target": {
+          "type": "string",
+          "enum": [
+            "linux-x64",
+            "linux-aarch64",
+            "macos-aarch64",
+            "windows-x64",
+            "windows-arm64"
+          ],
+          "default": "linux-x64",
+          "description": "The target a request compiles for; the status bar changes it for the session."
+        },
+        "badc.flags": {
+          "type": "string",
+          "default": "-Wall",
+          "description": "badc options for every request, as on the command line. Options that need the host filesystem are refused, except -I, -iquote and -isystem with a directory of the project."
+        },
+        "badc.optimize": {
+          "type": "boolean",
+          "default": true,
+          "description": "Add -O, or -O0 when off; the status bar changes it for the session."
+        },
+        "badc.projectScope": {
+          "type": "string",
+          "enum": [
+            "directory",
+            "singleFile",
+            "workspace"
+          ],
+          "default": "directory",
+          "enumDescriptions": [
+            "The active file and the sources beside it.",
+            "The active file alone.",
+            "Every source in the workspace folder."
+          ],
+          "description": "The files a request sends with the active file; the files they include are added."
+        },
+        "badc.includePaths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Include directories, absolute or with ${workspaceFolder}; the files a request includes from them are sent with it."
+        },
+        "badc.runTimeoutSeconds": {
+          "type": "number",
+          "default": 20,
+          "minimum": 1,
+          "description": "Seconds after which a run is stopped."
+        },
+        "badc.codeLens.enable": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show lenses above each entry point."
+        }
+      }
+    }
+  },
+  "main": "./src/extension.cjs",
+  "activationEvents": [
+    "onLanguage:c",
+    "onLanguage:badc-modula2",
+    "onLanguage:badc-hare",
+    "onLanguage:badc-c3",
+    "onLanguage:badc-zig",
+    "onLanguage:badc-fortran",
+    "onLanguage:badc-fortran-fixed",
+    "onLanguage:badc-asm"
+  ]
 }

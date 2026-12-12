@@ -159,8 +159,9 @@ export function createMockVscode(workspaceDir, settings = {}) {
         return col;
       },
       registerDocumentSemanticTokensProvider: (selector, provider, legend) => {
-        providers.set("semanticTokens", { selector, provider, legend });
-        return { dispose() {} };
+        const entry = { selector, provider, legend };
+        providers.set("semanticTokens", entry);
+        return { dispose: () => providers.get("semanticTokens") === entry && providers.delete("semanticTokens") };
       },
       registerCodeLensProvider: (selector, provider) => {
         providers.set("codeLens", provider);

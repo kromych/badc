@@ -20,6 +20,8 @@ export function readSettings(vscode) {
     runTimeoutSeconds: Math.max(1, Number(cfg.get("runTimeoutSeconds", 20)) || 20),
     codeLens: cfg.get("codeLens.enable", true),
     diagnosticsMode: cfg.get("diagnostics.mode", "onSave"),
+    semanticHighlighting: cfg.get("semanticHighlighting.enable", true),
+    semanticHighlightingC: cfg.get("semanticHighlighting.includeC", false),
   };
 }
 

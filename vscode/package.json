@@ -209,6 +209,22 @@
         "path": "./snippets/fortran.json"
       }
     ],
+    "semanticTokenTypes": [
+      {
+        "id": "escapeSequence",
+        "superType": "string",
+        "description": "An escape sequence in a string or character literal."
+      }
+    ],
+    "semanticTokenScopes": [
+      {
+        "scopes": {
+          "escapeSequence": [
+            "constant.character.escape"
+          ]
+        }
+      }
+    ],
     "commands": [
       {
         "command": "badc.runFile",
@@ -339,6 +355,16 @@
             "Never; a run's diagnostics are not shown either."
           ],
           "description": "When check requests report the project's diagnostics in the Problems panel."
+        },
+        "badc.semanticHighlighting.enable": {
+          "type": "boolean",
+          "default": true,
+          "description": "Color Modula-2, Hare, C3, Zig, free-form Fortran and assembly with the playground's highlighter, over the TextMate grammars."
+        },
+        "badc.semanticHighlighting.includeC": {
+          "type": "boolean",
+          "default": false,
+          "description": "Color C with the playground's highlighter too, over the colors a C extension gives it."
         }
       }
     }

@@ -30,6 +30,16 @@ the previous line, and text past column 72 is a comment;
 Snippets cover C (`#pragma dylib`, `binding`, `entrypoint` and `subsystem`),
 Modula-2, Hare, C3, Zig and Fortran.
 
+Over the grammars, semantic tokens from the playground's highlighter
+(`tokenizeCode` in `site/highlight.js`) color a file as the page does:
+comments, keywords, types, functions, macros, strings and their escape
+sequences, numbers and operators; a C preprocessor line, an assembler
+directive and a Modula-2 pragma as macros, a Hare or C3 attribute as a
+decorator, a Zig builtin as a function. `badc.semanticHighlighting.enable`
+(on) turns them off; C, which C extensions color, gets them with
+`badc.semanticHighlighting.includeC`. Fixed-form Fortran keeps its grammar:
+the highlighter reads Fortran as free form.
+
 ## Projects
 
 A request sends the active file with the files beside it
@@ -109,6 +119,8 @@ stands in for the VS Code API.
 * `project`: the files a request sends, entry points, `-O` handling.
 * `run`: requests in order with streamed output, the host's caps, timeouts
   and stops, and the Run command in the mock.
+* `semanticTokens`: tokens split at line ends, each language's sample,
+  the examples' tokens within their lines, the languages served.
 * `diagnostics`: each file's diagnostics, an unsaved buffer's, a bundled
   header's; on save, on type, off, and on a change of target; Explain;
   Run's diagnostics.

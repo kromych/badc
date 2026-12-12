@@ -5,10 +5,11 @@ import * as diagnostics from "./diagnostics.mjs";
 import { isSupportedDocument } from "./languages.mjs";
 import * as runner from "./runner.mjs";
 import { loadSiteModules } from "./runtime.mjs";
+import * as semanticTokens from "./semanticTokens.mjs";
 import { readSettings } from "./settings.mjs";
 import { BadcWasmClient } from "./wasmClient.mjs";
 
-const FEATURES = [runner, diagnostics];
+const FEATURES = [runner, diagnostics, semanticTokens];
 
 function registerStatusBar(ctx) {
   const { vscode, session, site } = ctx;

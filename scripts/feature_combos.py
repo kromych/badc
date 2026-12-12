@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Build the crate in every feature configuration a consumer can select:
-the default, no features, each feature of Cargo.toml alone on top of the
-default, the examples, and all features. Warnings are errors. CI's
+the default, no features, no default features with every feature that
+turns on no `std`, each feature of Cargo.toml alone on top of the default,
+the examples, and all features. Warnings are errors. CI's
 `feature combos` job runs this, and so do the local gate's Linux lanes:
 every other local build is `full` or `--all-features`, where an item only
 a slimmer build leaves unused is still used.
@@ -28,14 +29,13 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
-def features(manifest: str) -> list[str]:
-    """The features of a Cargo.toml, in file order, without `default` and
-    the features `default` turns on: every row builds on the default."""
-    names: list[str] = []
-    default: list[str] = []
+def feature_lists(manifest: str) -> dict[str, list[str]]:
+    """Each feature of a Cargo.toml, in file order, and the entries of its list."""
+    lists: dict[str, list[str]] = {}
     table = ""
     entry = ""
     for line in manifest.splitlines():
+        line = line.split("#", 1)[0]
         header = re.match(r"\[([^\]]+)\]\s*$", line)
         if header:
             table = header.group(1)
@@ -45,19 +45,40 @@ def features(manifest: str) -> list[str]:
         start = re.match(r"([A-Za-z0-9_-]+)\s*=", line)
         if start:
             entry = start.group(1)
-            if entry != "default":
-                names.append(entry)
-        if entry == "default":
-            default += re.findall(r'"([^"]+)"', line)
-    return [n for n in names if n not in default]
+            lists[entry] = []
+        if entry:
+            lists[entry] += re.findall(r'"([^"]+)"', line)
+    return lists
+
+
+def features(manifest: str) -> list[str]:
+    """The features of a Cargo.toml, in file order, without `default` and
+    the features `default` turns on: every row builds on the default."""
+    lists = feature_lists(manifest)
+    default = lists.get("default", [])
+    return [n for n in lists if n != "default" and n not in default]
+
+
+def std_free(manifest: str) -> list[str]:
+    """The features that turn on no `std`: their lists, and those lists'
+    features in turn, name only features of the manifest, none `std`."""
+    lists = feature_lists(manifest)
+
+    def free(name: str) -> bool:
+        return name != "std" and name in lists and all(free(d) for d in lists[name])
+
+    return [n for n in features(manifest) if free(n)]
 
 
 def rows(manifest: str) -> list[tuple[str, list[str]]]:
     """Each configuration's name and its cargo command."""
     alone = [(f, ["check", "--lib", "--features", f]) for f in features(manifest)]
+    bare = ["check", "--no-default-features", "--lib"]
+    free = std_free(manifest)
     return [
         ("default", ["build"]),
-        ("no default features", ["check", "--no-default-features", "--lib"]),
+        ("no default features", bare),
+        *([("no std, every other feature", [*bare, "--features", ",".join(free)])] if free else []),
         *alone,
         ("examples", ["build", "--examples"]),
         ("all features", ["build", "--all-features"]),
@@ -76,13 +97,21 @@ def self_test() -> int:
     if got != want:
         print(f"feature_combos self-test: {got} != {want}", file=sys.stderr)
         return 1
+    if std_free(sample) != ["headers"]:
+        print(f"feature_combos self-test: std-free {std_free(sample)}", file=sys.stderr)
+        return 1
     names = [name for name, _ in rows(sample)]
-    if names[:2] != ["default", "no default features"] or names[-1] != "all features":
+    first = ["default", "no default features", "no std, every other feature"]
+    if names[:3] != first or names[-1] != "all features":
         print(f"feature_combos self-test: rows {names}", file=sys.stderr)
         return 1
     real = features((REPO_ROOT / "Cargo.toml").read_text())
     if "linker" not in real or "std" in real or "default" in real:
         print(f"feature_combos self-test: Cargo.toml rows {real}", file=sys.stderr)
+        return 1
+    free = std_free((REPO_ROOT / "Cargo.toml").read_text())
+    if "zig" not in free or "linker" in free or "codegen_test" in free:
+        print(f"feature_combos self-test: Cargo.toml std-free {free}", file=sys.stderr)
         return 1
     return 0
 

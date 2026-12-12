@@ -1,6 +1,9 @@
 //! Integer lowering onto `SsaBuilder`: an integer wider than 64 bits is a
 //! vector of 64-bit limbs, least significant first.
 
+use alloc::vec;
+use alloc::vec::Vec;
+
 use crate::c5::bigint::BigInt;
 use crate::c5::codegen::ssa::build::SsaBuilder;
 use crate::c5::ir::{BinOp, BitCountOp, FpCastKind, LoadKind, StoreKind, ValueId};

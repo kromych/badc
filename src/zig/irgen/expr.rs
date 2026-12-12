@@ -3095,9 +3095,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
     /// maximum plus one, rounded up, which a NaN passes.
     fn check_int_part(&mut self, fv: ValueId, signed: bool, bits: u16) {
         let (below, above) = match signed {
-            false => (-1.0, 2f64.powi(i32::from(bits))),
+            false => (-1.0, libm::scalbn(1.0, i32::from(bits))),
             true => {
-                let m = 2f64.powi(i32::from(bits.max(1)) - 1);
+                let m = libm::scalbn(1.0, i32::from(bits.max(1)) - 1);
                 match bits <= 53 {
                     true => (-m - 1.0, m),
                     false => (f64::from_bits((-m).to_bits() + 1), m),

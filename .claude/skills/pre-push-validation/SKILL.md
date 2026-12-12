@@ -27,11 +27,14 @@ only SDK-libc target. `./scripts/validate_local_boxes.py` runs:
     `frontends` job runs them on Linux (a broken link in a frontend's
     documentation passed every other local check and failed that job)
   * on the Linux lanes, `scripts/feature_combos.py`, as CI's `feature combos`
-    job runs it: the default build, no features, each feature of Cargo.toml
-    alone, the examples and all features, with warnings as errors, in
+    job runs it: the default build, no features, no default features with
+    every feature that turns on no `std` (the frontends, the targets, the
+    optimizer, the assembler), each feature of Cargo.toml alone, the
+    examples and all features, with warnings as errors, in
     `target/feature-combos`. The library-only rows are `cargo check`. Every
     other build of the gate is `full`, so an item only a slimmer
-    configuration leaves unused passed all five lanes and failed that job.
+    configuration leaves unused passed all five lanes and failed that job,
+    and a frontend that needed `std` passed both.
   * `cargo test`
   * `cargo test --release` over all test targets (release exercises the JIT + native
     fixture-parity paths that debug builds skip; the integration suites under

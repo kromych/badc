@@ -13,6 +13,7 @@ mod reify;
 mod switch_cover;
 mod type_info;
 
+use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::String;

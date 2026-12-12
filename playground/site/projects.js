@@ -31,7 +31,11 @@ export function projectTotalBytes(files) {
   return total;
 }
 
-const VALID_PROJECT_MODES = new Set(["run", "debug", "asm", "ssa", "pp", "build"]);
+const VALID_PROJECT_MODES = new Set(["run", "asm", "ssa", "pp", "build"]);
+
+export function normalizeProjectMode(mode, fallback = "run") {
+  return typeof mode === "string" && VALID_PROJECT_MODES.has(mode) ? mode : fallback;
+}
 
 export function sanitizeFilename(raw) {
   if (typeof raw !== "string") return null;
@@ -138,7 +142,7 @@ export function makeDefaultProject(overrides = {}) {
     activeFile,
     target,
     binaryKind,
-    mode: typeof overrides.mode === "string" && VALID_PROJECT_MODES.has(overrides.mode) ? overrides.mode : "run",
+    mode: normalizeProjectMode(overrides.mode, "run"),
     flags: typeof overrides.flags === "string" ? overrides.flags : "-O -Wall",
     lang,
     updatedAt: typeof overrides.updatedAt === "number" ? overrides.updatedAt : Date.now(),
@@ -278,7 +282,9 @@ export function saveProjectStore(store) {
       version: 4,
       cliOpen: store.cliOpen === true,
       activeProjectId: store.activeProjectId,
-      projects: store.projects.slice(0, MAX_PROJECTS),
+      projects: store.projects.slice(0, MAX_PROJECTS).map((p) =>
+        p.mode === normalizeProjectMode(p.mode) ? p : { ...p, mode: normalizeProjectMode(p.mode) }
+      ),
     });
     localStorage.setItem(PROJECTS_STORAGE_KEY, payload);
     return { ok: true, bytes: payload.length };

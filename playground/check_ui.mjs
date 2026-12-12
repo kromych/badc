@@ -1,8 +1,8 @@
 // The debugger's page in a headless Chromium-based browser, driven over the
 // DevTools protocol: keyboard operation and focus, the live region, the
 // breakpoints a session starts with, the stop fallback, the editor lock, the
-// coarse-pointer target sizes, forced colors, the 150% interface scale, and
-// the example menu.
+// coarse-pointer target sizes, forced colors, the 150% interface scale, the
+// example menu, and a project saved in debug mode.
 //   node playground/check_ui.mjs [--shots DIR]
 // Needs Node 22 or later (WebSocket), site/badc_playground.wasm (build.py),
 // and a browser: $CHROME, or one found in the usual places.
@@ -589,6 +589,28 @@ async function run(cdp, origin) {
   assert.equal(await cdp.eval(`document.activeElement?.id`), "example-select");
   console.log("12. example menu: groups, keys, selection, touch, forced colors: ok");
 
+  // 13. A project saved with mode "debug" opens outside a debug session.
+  await cdp.eval(`(() => {
+    const raw = JSON.parse(localStorage.getItem("badc_playground_projects_v4"));
+    for (const p of raw.projects) p.mode = "debug";
+    localStorage.setItem("badc_playground_projects_v4", JSON.stringify(raw));
+  })()`);
+  await cdp.send("Page.reload");
+  await cdp.waitFor(
+    `document.getElementById("status-pill") && document.getElementById("status-pill").textContent !== "loading" && !document.getElementById("run-btn").disabled`,
+    "playground booted after reload",
+    15000
+  );
+  const afterDebugReload = await cdp.eval(`({
+    mode: document.querySelector(".tab.active")?.dataset.mode,
+    readOnly: document.getElementById("code-editor").readOnly,
+    roHidden: document.getElementById("editor-readonly-bar").classList.contains("hidden"),
+  })`);
+  assert.notEqual(afterDebugReload.mode, "debug", "the reloaded page is not in a debug session");
+  assert.equal(afterDebugReload.readOnly, false, "the editor is writable after the reload");
+  assert.equal(afterDebugReload.roHidden, true, "the read-only bar is hidden after the reload");
+  console.log("13. a project saved in debug mode reopens outside a debug session: ok");
+
   // Fortran frontend UI: radio switch, syntax highlighting, run output, Asm
   // line tracking, and no horizontal overflow of the language switcher.
   await cdp.eval(`document.getElementById("dbg-stop-btn").click()`);
@@ -655,7 +677,7 @@ async function run(cdp, origin) {
   await cdp.eval(`document.querySelector('.tab[data-mode="asm"]').click()`);
   await cdp.waitFor(`document.querySelector("#asm-pre .asm-line.asm-mapped")`, "Fortran mapped assembly");
   await cdp.shot("fortran-asm");
-  console.log("13. Fortran UI: radio switch, syntax highlighting, run output, 150% wrap, Asm line tracking: ok");
+  console.log("14. Fortran UI: radio switch, syntax highlighting, run output, 150% wrap, Asm line tracking: ok");
 }
 
 const profile = await mkdtemp(join(tmpdir(), "badc-check-ui-"));

@@ -20,6 +20,7 @@ import {
   loadProjectStore,
   makeDefaultProject,
   nextAvailableFilename,
+  normalizeProjectMode,
   projectTotalBytes,
   sanitizeFilename,
   sanitizeProjectName,
@@ -1194,7 +1195,7 @@ function handleWorkerMessage(event) {
           if (loadedFromShare && (activeMode === "run" || activeMode === "debug")) {
             if (activeMode === "run") showSharedRunGate();
             else showSharedDebugGate();
-          } else {
+          } else if (activeMode !== "debug") {
             execute(activeMode, { download: false });
           }
         }
@@ -2115,6 +2116,8 @@ function settleStopAck(sessionId) {
 }
 
 function resetDebugState({ keepBreakpoints = true, notifyWorker = false } = {}) {
+  if (pendingAfterReady?.mode === "debug") pendingAfterReady = null;
+  if (stopAck?.next?.mode === "debug") stopAck.next = null;
   if (notifyWorker && worker && wasmReady && debugState.sessionId !== 0) {
     postDebugCmd("stop");
     if (isDebugRunning() && !stopAck) awaitStopAck(debugState.sessionId);
@@ -2553,6 +2556,10 @@ function execute(mode, opts = {}) {
 
 function selectMode(mode, triggerRun = true, persist = true) {
   activeMode = VALID_MODES.has(mode) ? mode : "run";
+  if (activeMode !== "debug") {
+    if (pendingAfterReady?.mode === "debug") pendingAfterReady = null;
+    if (stopAck?.next?.mode === "debug") stopAck.next = null;
+  }
   els.outputSelect.value = activeMode;
   for (const tab of els.tabs) {
     const isAct = tab.dataset.mode === activeMode;
@@ -2877,7 +2884,8 @@ function syncCurrentProjectFromUI() {
   proj.flags = els.flagsInput.value;
   proj.target = els.targetSelect.value;
   proj.binaryKind = els.binarySelect.value;
-  proj.mode = activeMode;
+  // A debug session is not saved: a project keeps the mode it had before.
+  proj.mode = activeMode !== "debug" ? normalizeProjectMode(activeMode) : normalizeProjectMode(proj.mode);
   proj.lang = activeLang;
   proj.updatedAt = Date.now();
 }
@@ -3245,6 +3253,8 @@ function loadProjectIntoUI(proj, { triggerRun = false, persist = false } = {}) {
   closeProjectNameForm();
   closeNewFileForm();
   hideSharedRunGate();
+  if (pendingAfterReady && !pendingAfterReady.boot) pendingAfterReady = null;
+  if (stopAck) stopAck.next = null;
   resetDebugState({ keepBreakpoints: false, notifyWorker: true });
   examplePicker?.setValue("");
   const active = proj.files.find((f) => f.name === proj.activeFile) || proj.files[0];
@@ -3264,10 +3274,11 @@ function loadProjectIntoUI(proj, { triggerRun = false, persist = false } = {}) {
   syncControlsFromFlags();
   renderProjectSelect();
   renderFileTabs();
+  const rawMode = !loadedFromShare && proj.mode === "debug" ? "run" : proj.mode || "run";
   const bootMode =
-    projectHasAsmUnits() && (proj.mode === "run" || proj.mode === "debug")
+    projectHasAsmUnits() && (rawMode === "run" || rawMode === "debug")
       ? "build"
-      : proj.mode || "run";
+      : rawMode;
   selectMode(bootMode, triggerRun, persist);
 }
 
@@ -3474,6 +3485,8 @@ async function applyShareFromHash(triggerRun) {
     flags: s.flags,
     lang: s.lang,
   });
+  // A share preview, which is not saved, keeps a link's "debug" mode until the user runs it.
+  if (s.mode === "debug") sharedPreviewProject.mode = "debug";
   const shouldAutoRun = triggerRun && s.mode !== "run" && s.mode !== "debug";
   loadProjectIntoUI(sharedPreviewProject, { triggerRun: shouldAutoRun, persist: false });
   const pausedRun = (activeMode === "run" || activeMode === "debug") && isCompilableLang();
@@ -3683,7 +3696,7 @@ els.targetSelect.addEventListener("change", async () => {
   syncControlsFromFlags();
   maybeSwapStarterForSelection();
   saveState();
-  if (wasmReady && isCompilableLang()) execute(activeMode, { download: false });
+  if (wasmReady && isCompilableLang() && activeMode !== "debug") execute(activeMode, { download: false });
 });
 
 els.outputSelect.addEventListener("change", () => {
@@ -3938,9 +3951,6 @@ els.projectImportInput.addEventListener("change", async () => {
     els.runEmpty.classList.remove("hidden");
     els.timingText.textContent = "";
     setStatus("muted", "imported");
-  } else if (activeMode === "debug") {
-    els.timingText.textContent = "";
-    setStatus("muted", "imported");
   }
   if (added.length === 1) {
     const nf = first.files.length;
@@ -4116,7 +4126,7 @@ for (const radio of els.langRadios) {
     } else if (leavingAsmStarter && activeMode === "build") {
       selectMode("run", true);
       return;
-    } else if (wasmReady && isCompilableLang()) {
+    } else if (wasmReady && isCompilableLang() && activeMode !== "debug") {
       execute(activeMode, { download: false });
     }
     saveState();

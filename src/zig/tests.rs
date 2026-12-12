@@ -11959,3 +11959,40 @@ pub fn main() u8 {
         31,
     );
 }
+
+#[test]
+fn a_compound_assignment_evaluates_its_place_once() {
+    run_zig_both(
+        r#"
+var calls: u8 = 0;
+var cell: u8 = 10;
+var arr = [_]u8{ 1, 2, 3 };
+const P = struct { a: u8, b: u8 };
+var ps = [_]P{ .{ .a = 1, .b = 2 }, .{ .a = 3, .b = 4 } };
+fn get() ?*u8 {
+    calls += 1;
+    return &cell;
+}
+fn idx() usize {
+    calls += 1;
+    return 1;
+}
+fn ptr() *u8 {
+    calls += 1;
+    return &cell;
+}
+fn slice() []P {
+    calls += 1;
+    return &ps;
+}
+pub fn main() u8 {
+    get().?.* += 1;
+    ptr().* += 1;
+    arr[idx()] += 5;
+    slice()[idx()].b *= 3;
+    return calls * 10 + cell - 12 + arr[1] - 7 + ps[1].b - 12;
+}
+"#,
+        50,
+    );
+}

@@ -270,6 +270,77 @@ enum ForSrc {
 }
 
 impl<'a> FnAnalyzer<'a> {
+    /// The place `e` names, with each run-time operand in it -- a pointer
+    /// it dereferences, an index, a slice it indexes -- evaluated once into
+    /// a temporary ahead of `out`, so the place may be read and written.
+    fn stable_place(&mut self, e: HirExpr, out: &mut Vec<HirStmt>) -> HirExpr {
+        let HirExpr { kind, ty, span } = e;
+        let kind = match kind {
+            HirExprKind::Deref(p) => HirExprKind::Deref(Box::new(self.once(*p, out))),
+            HirExprKind::Field { base, field_idx } => HirExprKind::Field {
+                base: Box::new(self.stable_operand(*base, out)),
+                field_idx,
+            },
+            HirExprKind::Index { base, index } => HirExprKind::Index {
+                base: Box::new(self.stable_operand(*base, out)),
+                index: Box::new(self.once(*index, out)),
+            },
+            HirExprKind::OptionalUnwrap { base, checked } => HirExprKind::OptionalUnwrap {
+                base: Box::new(self.stable_place(*base, out)),
+                checked,
+            },
+            HirExprKind::UnionPayload {
+                base,
+                field_idx,
+                checked,
+            } => HirExprKind::UnionPayload {
+                base: Box::new(self.stable_place(*base, out)),
+                field_idx,
+                checked,
+            },
+            kind => kind,
+        };
+        HirExpr { kind, ty, span }
+    }
+
+    /// The base of a field or an element: a place when it holds the
+    /// aggregate, a value once when it is a pointer or slice to it.
+    fn stable_operand(&mut self, e: HirExpr, out: &mut Vec<HirStmt>) -> HirExpr {
+        match self.sema.types.get(e.ty) {
+            TypeKind::Pointer(_) => self.once(e, out),
+            _ => self.stable_place(e, out),
+        }
+    }
+
+    /// `e` evaluated once: itself when it reads only locals, globals and
+    /// constants, else a temporary initialized from it ahead of `out`.
+    fn once(&mut self, e: HirExpr, out: &mut Vec<HirStmt>) -> HirExpr {
+        fn plain(e: &HirExpr) -> bool {
+            match &e.kind {
+                HirExprKind::Local(_) | HirExprKind::Global(_) | HirExprKind::Int(_) => true,
+                HirExprKind::AddrOf(b) | HirExprKind::Deref(b) => plain(b),
+                HirExprKind::Field { base, .. } => plain(base),
+                HirExprKind::Index { base, index } => plain(base) && plain(index),
+                _ => false,
+            }
+        }
+        if plain(&e) {
+            return e;
+        }
+        let (ty, span) = (e.ty, e.span);
+        let local = self.alloc_local(String::from("__place"), ty, false, None, span);
+        out.push(HirStmt::InitLocal {
+            local,
+            value: Some(e),
+            span,
+        });
+        HirExpr {
+            kind: HirExprKind::Local(local),
+            ty,
+            span,
+        }
+    }
+
     fn alloc_local(
         &mut self,
         name: String,
@@ -1698,6 +1769,11 @@ impl<'a> FnAnalyzer<'a> {
                     return;
                 }
                 self.check_assignable(*lhs, &lhs_hir, span);
+                // `a op= b` reads and writes one place: its operands run once.
+                let lhs_hir = match op {
+                    AssignOp::Assign => lhs_hir,
+                    _ => self.stable_place(lhs_hir, out),
+                };
                 let dst_ty = lhs_hir.ty;
                 let is_ptr_arith = matches!(self.sema.types.get(dst_ty), TypeKind::Pointer(_))
                     && matches!(op, AssignOp::Add | AssignOp::Sub);

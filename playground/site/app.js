@@ -1351,7 +1351,10 @@ function renderResult(meta, binary, shouldDownload, resultRev = editorRev) {
     if (meta.ok) {
       lastPpText = meta.pp || "";
       if (lastPpText.length <= 131072) {
-        els.ppPre.innerHTML = highlightCode(lastPpText, activeLang === "asm" ? "asm" : "c");
+        els.ppPre.innerHTML = highlightCode(
+          lastPpText,
+          activeLang === "asm" ? "asm" : activeLang === "fortran" ? "fortran" : "c"
+        );
       } else {
         els.ppPre.textContent = lastPpText;
       }

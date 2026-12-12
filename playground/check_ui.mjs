@@ -463,6 +463,76 @@ async function run(cdp, origin) {
   await cdp.waitFor(`document.getElementById("status-pill").textContent === "paused (entry)"`, "the session on the replacement");
   assert.match(await announced(cdp), /^Paused, entry, in main\(\) at main\.c:2/);
   console.log(`11. stop fallback: answered stop keeps the worker; unanswered one replaces it after ${waited} ms: ok`);
+
+  // Fortran frontend UI: radio switch, syntax highlighting, run output, Asm
+  // line tracking, and no horizontal overflow of the language switcher.
+  await cdp.eval(`document.getElementById("dbg-stop-btn").click()`);
+  await cdp.waitFor(`!document.getElementById("code-editor").readOnly`, "the editor unlocked after stop");
+  await cdp.eval(`document.querySelector('.tab[data-mode="run"]').click()`);
+  await cdp.eval(`(() => {
+    const sel = document.getElementById("example-select");
+    sel.value = "hello-fib";
+    sel.dispatchEvent(new Event("change"));
+  })()`);
+  await cdp.waitFor(`!document.getElementById("run-btn").disabled`, "hello-fib C run");
+  await cdp.eval(`(() => {
+    const r = document.querySelector('input[name="lang"][value="fortran"]');
+    r.click();
+  })()`);
+  await cdp.waitFor(`document.getElementById("editor-filename").textContent === "main.f90"`, "Fortran starter loaded");
+  await cdp.waitFor(`document.getElementById("stdout-pre").textContent.includes("fib(10) = 55")`, "Fortran stdout");
+  const f90Ui = await cdp.eval(`(() => {
+    const hl = document.getElementById("code-highlight");
+    const pane = document.getElementById("pane-left").getBoundingClientRect();
+    const sw = document.querySelector(".lang-switch").getBoundingClientRect();
+    const fn = document.getElementById("editor-filename").getBoundingClientRect();
+    const sm = document.getElementById("size-meter").getBoundingClientRect();
+    return {
+      kw: hl.querySelectorAll(".tok-kw").length,
+      ty: hl.querySelectorAll(".tok-type").length,
+      cmt: hl.querySelectorAll(".tok-cmt").length,
+      str: hl.querySelectorAll(".tok-str").length,
+      fits:
+        sw.right <= pane.right + 1 &&
+        sw.left >= pane.left - 1 &&
+        sm.right <= pane.right + 1 &&
+        fn.width >= 40,
+    };
+  })()`);
+  assert.ok(f90Ui.kw > 5 && f90Ui.ty > 2 && f90Ui.cmt > 0 && f90Ui.str > 0, `Fortran highlight: ${JSON.stringify(f90Ui)}`);
+  assert.equal(f90Ui.fits, true, "lang-switch, filename, and size-meter fit inside left pane at 100%");
+  await cdp.eval(`(() => {
+    const sel = document.getElementById("set-ui-scale");
+    sel.value = "1.5";
+    sel.dispatchEvent(new Event("change"));
+  })()`);
+  const fits150 = await cdp.eval(`(() => {
+    const pane = document.getElementById("pane-left").getBoundingClientRect();
+    const sw = document.querySelector(".lang-switch").getBoundingClientRect();
+    const fn = document.getElementById("editor-filename").getBoundingClientRect();
+    const sm = document.getElementById("size-meter").getBoundingClientRect();
+    return {
+      ok:
+        sw.right <= pane.right + 1 &&
+        sw.left >= pane.left - 1 &&
+        sm.right <= pane.right + 1 &&
+        fn.width >= 40,
+      paneRight: pane.right,
+      swRight: sw.right,
+      smRight: sm.right,
+      fnWidth: fn.width,
+    };
+  })()`);
+  assert.equal(fits150.ok, true, `header overflow at 150%: ${JSON.stringify(fits150)}`);
+  await cdp.eval(`(() => {
+    const sel = document.getElementById("set-ui-scale");
+    sel.value = "1";
+    sel.dispatchEvent(new Event("change"));
+  })()`);
+  await cdp.eval(`document.querySelector('.tab[data-mode="asm"]').click()`);
+  await cdp.waitFor(`document.querySelector("#asm-pre .asm-line.asm-mapped")`, "Fortran mapped assembly");
+  await cdp.shot("fortran-asm");
+  console.log("12. Fortran UI: radio switch, syntax highlighting, run output, 150% wrap, Asm line tracking: ok");
 }
 
 const profile = await mkdtemp(join(tmpdir(), "badc-check-ui-"));

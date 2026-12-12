@@ -185,9 +185,11 @@ impl BinaryKind {
     }
 }
 
-/// How the frontends compile a project's Modula-2, C3 and Zig files: the
-/// CLI's `--m2-dialect=`, `--m2-checks` / `--m2-no-checks`, `--c3-checks` /
-/// `--c3-no-checks`, `--zig-no-stdlib`, `--zig-test` and `--zig-mode=`.
+/// How the frontends compile a project's Modula-2, C3, Zig and Fortran files:
+/// the CLI's `--m2-dialect=`, `--m2-checks` / `--m2-no-checks`, `--c3-checks` /
+/// `--c3-no-checks`, `--zig-no-stdlib`, `--zig-test` and `--zig-mode=`, and
+/// the Fortran source form, line length, default kinds, `-fimplicit-none` and
+/// `-cpp` / `-nocpp`.
 #[derive(Clone, Copy, Debug)]
 pub struct FrontendOptions {
     pub m2_dialect: badc::m2::Dialect,
@@ -196,6 +198,12 @@ pub struct FrontendOptions {
     pub zig_stdlib: bool,
     pub zig_test: bool,
     pub zig_mode: Option<badc::zig::BuildMode>,
+    pub fortran_form: Option<badc::fortran::SourceForm>,
+    pub fortran_fixed_line_length: Option<usize>,
+    pub fortran_default_real_kind: Option<u8>,
+    pub fortran_default_int_kind: Option<u8>,
+    pub fortran_implicit_none: bool,
+    pub fortran_cpp: Option<bool>,
 }
 
 impl Default for FrontendOptions {
@@ -207,6 +215,12 @@ impl Default for FrontendOptions {
             zig_stdlib: true,
             zig_test: false,
             zig_mode: None,
+            fortran_form: None,
+            fortran_fixed_line_length: None,
+            fortran_default_real_kind: None,
+            fortran_default_int_kind: None,
+            fortran_implicit_none: false,
+            fortran_cpp: None,
         }
     }
 }
@@ -442,7 +456,9 @@ pub fn parse_cli_flags(
                 | "-MQ"
                 | "-M"
                 | "-MM"
+                | "-J"
         ) || arg.starts_with("-I")
+            || arg.starts_with("-J")
             || arg.starts_with("-L")
             || arg.starts_with("-o")
             || arg.starts_with("-Wl,")
@@ -479,6 +495,29 @@ pub fn parse_cli_flags(
             "--c3-no-checks" => frontend.c3_checks = false,
             "--zig-no-stdlib" => frontend.zig_stdlib = false,
             "--zig-test" => frontend.zig_test = true,
+            "-ffree-form" | "--fortran-form=free" => {
+                frontend.fortran_form = Some(badc::fortran::SourceForm::Free);
+            }
+            "-ffixed-form" | "--fortran-form=fixed" => {
+                let ll = frontend.fortran_fixed_line_length.unwrap_or(72);
+                frontend.fortran_form = Some(badc::fortran::SourceForm::Fixed { line_length: ll });
+            }
+            "-ffixed-line-length-none" | "-ffixed-line-length-0" => {
+                frontend.fortran_fixed_line_length = Some(0);
+            }
+            _ if arg.starts_with("-ffixed-line-length-") => {
+                let nstr = &arg["-ffixed-line-length-".len()..];
+                let n: usize = nstr
+                    .parse()
+                    .map_err(|_| format!("invalid line length in `{arg}`"))?;
+                frontend.fortran_fixed_line_length = Some(n);
+            }
+            "-fdefault-real-8" => frontend.fortran_default_real_kind = Some(8),
+            "-fdefault-double-8" => {}
+            "-fdefault-integer-8" => frontend.fortran_default_int_kind = Some(8),
+            "-fimplicit-none" => frontend.fortran_implicit_none = true,
+            "-cpp" => frontend.fortran_cpp = Some(true),
+            "-nocpp" => frontend.fortran_cpp = Some(false),
             "--trace" => trace = true,
             "--dump-ssa" => dump_ssa = true,
             "--explain" => {

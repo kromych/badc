@@ -11573,9 +11573,10 @@ impl<'a> FnAnalyzer<'a> {
             };
         }
 
-        // `T` -> `?T`; a C pointer's null is the optional's.
+        // `T` -> `?T`, `?T` -> `??T`; a C pointer's null is the optional's.
         if let TypeKind::Optional(inner) = self.sema.types.get(dst_ty).clone()
-            && !matches!(self.sema.types.get(expr.ty), TypeKind::Optional(_))
+            && (!matches!(self.sema.types.get(expr.ty), TypeKind::Optional(_))
+                || self.sema.optional_wraps_optional(dst_ty, expr.ty))
         {
             let c = match self.sema.types.get(expr.ty) {
                 TypeKind::Pointer(p) if p.size == PtrSize::C => HirExpr {

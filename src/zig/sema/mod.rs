@@ -2900,6 +2900,11 @@ impl Sema {
                 }
             }
             TypeKind::Optional(inner) => {
+                if self.optional_wraps_optional(dst_ty, src.ty) {
+                    let inner_c = self.coerce_comptime(file, span, src, inner);
+                    let some = ComptimeVal::Optional(Some(alloc::boxed::Box::new(inner_c.val)));
+                    return TypedComptime::new(dst_ty, some);
+                }
                 if matches!(src.val, ComptimeVal::Null) {
                     return TypedComptime::new(dst_ty, ComptimeVal::Optional(None));
                 }

@@ -12781,3 +12781,34 @@ pub fn main() u8 {
         31,
     );
 }
+
+#[test]
+fn an_optional_coerces_to_an_optional_of_it_as_the_payload() {
+    run_zig_both(
+        r#"
+noinline fn get(b: bool) ?u8 {
+    return if (b) 5 else null;
+}
+noinline fn wrap(x: ?u8) ??u8 {
+    return x;
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    const ct: ??u8 = @as(?u8, null);
+    if (ct != null and ct.? == null) r |= 1;
+    const rt: ??u8 = get(false);
+    if (rt != null and rt.? == null) r |= 2;
+    const w = wrap(null);
+    if (w != null and w.? == null) r |= 4;
+    const lit: ??u8 = null;
+    if (lit == null) r |= 8;
+    const five: ??u8 = get(true);
+    if (five.?.? == 5) r |= 16;
+    const ce: anyerror!?u8 = @as(?u8, null);
+    if (ce catch unreachable == null) r |= 32;
+    return r;
+}
+"#,
+        63,
+    );
+}

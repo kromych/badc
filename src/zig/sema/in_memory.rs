@@ -160,6 +160,18 @@ impl Sema {
         if dest_is_mut { da == sa } else { da <= sa }
     }
 
+    /// Whether the optional `src` coerces to the optional `dst` as its
+    /// payload (`?T` to `??T`): Sema's `coerceExtra` tries the in-memory
+    /// coercion (`?*T` to `?*const T`) first.
+    pub(super) fn optional_wraps_optional(&mut self, dst: TypeId, src: TypeId) -> bool {
+        let TypeKind::Optional(inner) = *self.types.get(dst) else {
+            return false;
+        };
+        matches!(self.types.get(src), TypeKind::Optional(_))
+            && !self.in_memory(dst, src, false)
+            && self.in_memory(inner, src, false)
+    }
+
     /// Zig's `coerceInMemoryAllowed`: whether a value of `src` is one of
     /// `dst` with the same bits. When `dest_is_mut`, it must hold both ways.
     pub(super) fn in_memory(&mut self, dst: TypeId, src: TypeId, dest_is_mut: bool) -> bool {

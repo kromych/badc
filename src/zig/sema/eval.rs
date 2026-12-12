@@ -3581,6 +3581,15 @@ impl Sema {
                                     offset: 0,
                                 }),
                             )
+                        } else if let Some((id, offset, ty, attrs)) =
+                            self.resolve_comptime_global_lvalue(file, cid, frame, base)
+                        {
+                            // A global receiver is its own place, not a copy.
+                            let pty = self.types.place_ptr(ty, attrs);
+                            TypedComptime::new(
+                                pty,
+                                ComptimeVal::Ptr(ComptimePtr::Global { id, offset }),
+                            )
                         } else {
                             let pty = self.types.intern_one_ptr(base_val.ty, true);
                             TypedComptime::new(

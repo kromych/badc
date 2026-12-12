@@ -11897,3 +11897,31 @@ pub fn main() u8 {
         43,
     );
 }
+
+#[test]
+fn a_comptime_method_call_on_a_global_var_takes_the_global() {
+    run_zig_both(
+        r#"
+const S = struct {
+    n: u8,
+    fn get(s: *S) Handle {
+        return .{ .ptr = s };
+    }
+};
+const Handle = struct {
+    ptr: *S,
+    fn bump(h: Handle) void {
+        h.ptr.n += 1;
+    }
+};
+var inst: S = undefined;
+const h = inst.get();
+pub fn main() u8 {
+    inst = .{ .n = 5 };
+    h.bump();
+    return if (h.ptr == &inst) inst.n else 100 + inst.n;
+}
+"#,
+        6,
+    );
+}

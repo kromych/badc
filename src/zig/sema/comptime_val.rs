@@ -1388,9 +1388,20 @@ fn write_comptime_at(
         }
         TypeKind::Vector(v) => {
             let elem_sz = types.size_of(v.child) as usize;
+            let packed = types.packed_lanes(ty);
             if let ComptimeVal::Vector(elems) | ComptimeVal::Array(elems) = val {
                 for (i, e) in elems.iter().enumerate().take(v.len as usize) {
-                    write_comptime_at(types, heap, v.child, e, off + i * elem_sz, out, relocs);
+                    let Some(w) = packed else {
+                        write_comptime_at(types, heap, v.child, e, off + i * elem_sz, out, relocs);
+                        continue;
+                    };
+                    let mut lane = alloc::vec![0u8; elem_sz];
+                    write_comptime_at(types, heap, v.child, e, 0, &mut lane, relocs);
+                    for b in 0..w as usize {
+                        let bit = (lane[b / 8] >> (b % 8)) & 1;
+                        let at = off * 8 + i * w as usize + b;
+                        out[at / 8] |= bit << (at % 8);
+                    }
                 }
             }
         }
@@ -1769,7 +1780,20 @@ pub fn deserialize_comptime(types: &TypeTable, ty: TypeId, bytes: &[u8]) -> Opti
     };
     match types.get(ty) {
         TypeKind::Array(a) => elems(a.child, u32::try_from(a.len).ok()?).map(ComptimeVal::Array),
-        TypeKind::Vector(v) => elems(v.child, v.len).map(ComptimeVal::Vector),
+        TypeKind::Vector(v) => match types.packed_lanes(ty) {
+            Some(w) => (0..v.len as usize)
+                .map(|i| {
+                    let mut lane = alloc::vec![0u8; types.size_of(v.child) as usize];
+                    for k in 0..w as usize {
+                        let at = i * w as usize + k;
+                        lane[k / 8] |= ((b[at / 8] >> (at % 8)) & 1) << (k % 8);
+                    }
+                    deserialize_comptime(types, v.child, &lane)
+                })
+                .collect::<Option<Vec<_>>>()
+                .map(ComptimeVal::Vector),
+            None => elems(v.child, v.len).map(ComptimeVal::Vector),
+        },
         TypeKind::AnyError | TypeKind::ErrorSet(_) => {
             Some(ComptimeVal::Error(u16::from_le_bytes([b[0], b[1]])))
         }

@@ -170,6 +170,9 @@ fn flatten_type_fields(
     }
     let bound = |align: u32| if checked { align } else { 1 };
     match types.get(ty) {
+        TypeKind::Vector(_) if types.packed_lanes(ty).is_some() => {
+            push_words(out, base_off, types.size_of(ty) as u32, |_| 1);
+        }
         TypeKind::Vector(v) => {
             let sz = types.size_of(ty) as u32;
             let ek = scalar_kind_of(types, target, v.child);

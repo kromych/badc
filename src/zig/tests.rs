@@ -13646,3 +13646,103 @@ pub fn main() u8 {
     .expect("asm operand compile");
     assert_eq!(Vm::new(prog).run().expect("asm operand run"), 20);
 }
+
+/// A vector of elements whose bit size is not their byte size packs its
+/// lanes by bit size, as Zig's `Type.abiSize` and `writeToPackedMemory`
+/// lay it out: lane `i` at bit `i * @bitSizeOf(T)`, in comptime and
+/// run-time `@bitCast`s, lane stores, lane pointers, reads at a run-time
+/// index, and coercions to and from arrays. A lane is a place only at a
+/// comptime-known index.
+#[test]
+fn a_vector_of_sub_byte_elements_packs_its_lanes() {
+    run_zig_both(
+        r#"
+
+const V = @Vector(8, bool);
+const c: V = .{ true, false, true, false, false, false, false, true };
+const cbits: u8 = @bitCast(c);
+const back: V = @bitCast(@as(u8, 0x85));
+const Q = @Vector(4, u4);
+const q: Q = .{ 1, 2, 3, 15 };
+const qbits: u16 = @bitCast(q);
+pub fn main() u8 {
+    var n: u32 = 0;
+    var buf: [16]u8 = "ab\r\ncd\r\nefgh\r\n12".*;
+    _ = &buf;
+    const scan: @Vector(16, u8) = buf;
+    const cr: u16 = @bitCast(scan == @as(@Vector(16, u8), @splat('\r')));
+    if (cr != 0x1044) return 1;
+    var v: V = c;
+    _ = &v;
+    var x: u8 = 0x85;
+    _ = &x;
+    const rb: V = @bitCast(x);
+    if (@sizeOf(V) == 1 and @sizeOf(Q) == 2 and @sizeOf(@Vector(2, u24)) == 8 and @sizeOf(@Vector(3, u1)) == 1) n |= 1;
+    if (cbits == 0x85 and @as(u8, @bitCast(v)) == 0x85) n |= 2;
+    if (back[2] and back[7] and !back[1] and rb[2] and rb[7] and !rb[1]) n |= 4;
+    if (qbits == 0xf321) n |= 8;
+    var i: usize = 7;
+    _ = &i;
+    v[7] = false;
+    v[1] = true;
+    if (@as(u8, @bitCast(v)) == 0x07 and v[i - 6] and !v[i]) n |= 16;
+    var w: Q = q;
+    var j: usize = 3;
+    _ = &j;
+    w[3] -= 5;
+    w[0] += 1;
+    if (@as(u16, @bitCast(w)) == 0xa322 and w[j] == 10) n |= 32;
+    const p = &w[2];
+    p.* = 9;
+    if (@as(u16, @bitCast(w)) == 0xa922) n |= 64;
+    const arr: [4]u4 = w;
+    const v2: Q = arr;
+    if (arr[2] == 9 and @reduce(.Add, @as(@Vector(4, u8), v2)) == 2 + 2 + 9 + 10) n |= 128;
+    const s: @Vector(3, i3) = .{ -4, 3, -1 };
+    var s2 = s;
+    _ = &s2;
+    if (s2[0] == -4 and s2[2] == -1 and @as(u9, @bitCast(s2)) == 0b111_011_100) n |= 256;
+    const d: @Vector(2, u24) = .{ 0xabcdef, 0x123456 };
+    var d2 = d;
+    _ = &d2;
+    if (@as(u48, @bitCast(d2)) == 0x123456abcdef and d2[1] == 0x123456) n |= 512;
+    const sel = @select(u8, @as(V, @bitCast(@as(u8, 0x0f))), @as(@Vector(8, u8), @splat(1)), @as(@Vector(8, u8), @splat(2)));
+    if (@reduce(.Add, sel) == 12 and @reduce(.Or, v) and !@reduce(.And, v)) n |= 1024;
+    var big: @Vector(5, u24) = .{ 1, 2, 0xabcdef, 4, 0x123456 };
+    _ = &big;
+    var bi: usize = 2;
+    _ = &bi;
+    var many: @Vector(128, bool) = @splat(false);
+    many[100] = true;
+    many[63] = true;
+    if (big[bi] == 0xabcdef and big[bi + 2] == 0x123456 and many[bi * 50] and many[bi + 61] and !many[bi + 62]) n |= 4096;
+    var u: @Vector(8, bool) = @splat(false);
+    const q = &u;
+    q[3] = true;
+    q[5] = !q[3];
+    inline for (0..2) |k| q[k * 6] = true;
+    const kc: usize = 7;
+    u[kc] = u[0];
+    var arr: [2]@Vector(8, bool) = .{ @splat(false), @splat(true) };
+    const mp: [*]@Vector(8, bool) = &arr;
+    mp[0] = u;
+    mp[i - 6][3] = false;
+    if (@as(u8, @bitCast(arr[0])) == 0xc9 and @as(u8, @bitCast(arr[1])) == 0xf7 and q.*[i - 4] and mp[1][i - 3]) n |= 8192;
+    const ov = @addWithOverflow(@as(@Vector(4, u8), .{ 255, 1, 200, 0 }), @as(@Vector(4, u8), .{ 1, 1, 100, 0 }));
+    if (@as(u4, @bitCast(ov[1])) == 0b0101) n |= 2048;
+    return if (n == 16383) 42 else @truncate(n);
+}
+"#,
+        42,
+    );
+    for place in ["const p = &v[i];\n    _ = p;", "v[i] += 1;", "_ = (&v)[i];"] {
+        let src = format!(
+            "pub fn main() void {{\n    var v: @Vector(4, u32) = @splat(0);\n    var i: usize = 1;\n    _ = &i;\n    {place}\n    _ = &v;\n}}\n"
+        );
+        let errs = compile_errors(&src);
+        assert_eq!(
+            errs[0].message, "vector index not comptime known",
+            "{place}"
+        );
+    }
+}

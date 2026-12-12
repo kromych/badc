@@ -187,6 +187,7 @@ impl DwarfBuilder {
             }
             match types.get(tid) {
                 TypeKind::Array(a) => tid = a.child,
+                TypeKind::Vector(_) if types.packed_lanes(tid).is_some() => return None,
                 TypeKind::Vector(v) => tid = v.child,
                 TypeKind::Pointer(p) if p.size != PtrSize::Slice => tid = p.child,
                 TypeKind::Optional(c) if types.optional_null_is_zero(*c) => tid = *c,
@@ -350,6 +351,10 @@ impl TypeShapes for Shapes<'_> {
                 }
             }
             TypeKind::Array(a) => Shape::Array(a.child, Some(a.len)),
+            // Packed lanes are described as the bytes that hold them.
+            TypeKind::Vector(_) if types.packed_lanes(tid).is_some() => {
+                Shape::Array(TypeId::U8, Some(types.size_of(tid)))
+            }
             TypeKind::Vector(v) => Shape::Array(v.child, Some(u64::from(v.len))),
             TypeKind::Optional(child) if types.optional_null_is_zero(*child) => self.shape(*child),
             _ => Shape::Leaf(scalar_tag(types, tid)),

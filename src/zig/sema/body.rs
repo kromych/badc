@@ -2491,18 +2491,22 @@ impl<'a> FnAnalyzer<'a> {
             }
             ExprKind::Index { base, index } => {
                 let mut b = self.check_expr(base, None);
-                // A single-item pointer to a tuple indexes the tuple.
+                // A single-item pointer to a tuple or a vector indexes its pointee.
+                let mut through_ptr = false;
                 if let TypeKind::Pointer(p) = self.sema.types.get(b.ty).clone()
                     && p.size == PtrSize::One
                 {
                     self.sema.ensure_type_laid_out(p.child);
-                    if matches!(self.sema.types.get(p.child), TypeKind::Struct(s) if s.is_tuple) {
+                    if matches!(self.sema.types.get(p.child), TypeKind::Struct(s) if s.is_tuple)
+                        || matches!(self.sema.types.get(p.child), TypeKind::Vector(_))
+                    {
                         let kind = HirExprKind::Deref(Box::new(b));
                         b = HirExpr {
                             kind,
                             ty: p.child,
                             span,
                         };
+                        through_ptr = true;
                     }
                 }
                 if let Some(bcid) = self.sema.types.container_id_of(b.ty) {
@@ -2535,7 +2539,21 @@ impl<'a> FnAnalyzer<'a> {
                     return self.void_expr(span);
                 }
                 let idx_raw = self.check_expr(index, Some(TypeId::USIZE));
-                let idx = self.coerce_hir(idx_raw, TypeId::USIZE);
+                let mut idx = self.coerce_hir(idx_raw, TypeId::USIZE);
+                // A comptime-known lane index is the constant that addresses
+                // the lane as a place.
+                if matches!(self.sema.types.get(b.ty), TypeKind::Vector(_))
+                    && !matches!(idx.kind, HirExprKind::Int(_))
+                    && let Some(k) = self
+                        .try_eval_comptime(index, Some(TypeId::USIZE))
+                        .and_then(|cv| cv.val.as_int())
+                {
+                    idx.kind = HirExprKind::Int(k);
+                }
+                // Zig's `elemVal` reads a lane through a pointer by its address.
+                if through_ptr {
+                    self.check_lane_index(b.ty, &idx);
+                }
                 let elem_ty = match self.sema.types.get(b.ty).clone() {
                     TypeKind::Array(a) => a.child,
                     TypeKind::Vector(v) => v.child,
@@ -2836,6 +2854,7 @@ impl<'a> FnAnalyzer<'a> {
             }
             let child_ty = self.runtime_type_of(&inner);
             let inner = self.coerce_hir(inner, child_ty);
+            self.check_vector_lane_place(&inner);
             let ptr_ty = self.place_ptr_ty(&inner, child_ty, false);
             return HirExpr {
                 kind: HirExprKind::AddrOf(Box::new(inner)),
@@ -4768,6 +4787,19 @@ impl<'a> FnAnalyzer<'a> {
                     _ => None,
                 };
                 let b = through(base.ty).unwrap_or_else(|| self.place_attrs(base));
+                // A lane of packed lanes lies in the bits of the vector.
+                if let (Some(w), Some(k)) = (t.packed_lanes(base.ty), index) {
+                    let host = b.packed.unwrap_or(PackedOffset {
+                        host_size: t.size_of(base.ty) as u16,
+                        bit_offset: 0,
+                    });
+                    let packed = Some(PackedOffset {
+                        bit_offset: host.bit_offset + (k as u32 * w) as u16,
+                        ..host
+                    });
+                    let align = Some(b.align.unwrap_or(t.align_of(base.ty)));
+                    return PlaceAttrs { align, packed, ..b };
+                }
                 t.elem_place(b, e.ty, index)
             }
             HirExprKind::UnionPayload {
@@ -11268,6 +11300,7 @@ impl<'a> FnAnalyzer<'a> {
 
     /// Reports an assignment to `place`, checked from `lhs`, that is not a variable.
     fn check_assignable(&mut self, lhs: ExprId, place: &HirExpr, span: Span) {
+        self.check_vector_lane_place(place);
         // A place with one possible value is checked as its value, so its
         // constness is its root's.
         self.sema.ensure_type_laid_out(place.ty);
@@ -11277,6 +11310,23 @@ impl<'a> FnAnalyzer<'a> {
         };
         if is_const {
             self.sema.err(self.file, span, "cannot assign to constant");
+        }
+    }
+
+    /// Reports a lane of a vector used as a place at an index that is not
+    /// comptime-known: Zig's `elemPtrVector` addresses only a known lane.
+    fn check_vector_lane_place(&mut self, place: &HirExpr) {
+        if let HirExprKind::Index { base, index } = &place.kind {
+            self.check_lane_index(base.ty, index);
+        }
+    }
+
+    fn check_lane_index(&mut self, base_ty: TypeId, index: &HirExpr) {
+        if matches!(self.sema.types.get(base_ty), TypeKind::Vector(_))
+            && !matches!(index.kind, HirExprKind::Int(_))
+        {
+            self.sema
+                .err(self.file, index.span, "vector index not comptime known");
         }
     }
 

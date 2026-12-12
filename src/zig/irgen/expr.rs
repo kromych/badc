@@ -29,7 +29,9 @@ use super::panic::{PANIC_ARGS, SIGNED_OPERAND, STR_OPERAND};
 use super::wide_int::*;
 
 mod atomic;
+mod lanes;
 use super::{AbiSig, ModuleIrGen, compute_abi_sig, load_kind_for, store_kind_for};
+use lanes::BitAt;
 
 #[derive(Debug, Clone, Copy)]
 enum IrVal {
@@ -620,10 +622,18 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
 
     /// The size in bytes of the host integer of the place `expr` and the bit
     /// offset of `expr` in it, when `expr` is a field of a packed struct, a
-    /// projection of one, or the pointee of a bit pointer.
+    /// projection of one, the pointee of a bit pointer, or a lane of packed
+    /// lanes at a comptime-known index.
     fn packed_bits(&self, expr: &HirExpr) -> Option<(u64, u32)> {
         let t = self.types();
         match &expr.kind {
+            HirExprKind::Index { base, index } => {
+                let (w, HirExprKind::Int(k)) = (t.packed_lanes(base.ty)?, &index.kind) else {
+                    return None;
+                };
+                let (host, bit) = (self.packed_bits(base)).unwrap_or((t.size_of(base.ty), 0));
+                Some((host, bit + u32::try_from(*k).ok()? * w))
+            }
             HirExprKind::Field { base, field_idx } => match t.get(base.ty) {
                 TypeKind::Struct(s) if s.layout == ContainerLayout::Packed => {
                     let f = s.fields.get(*field_idx).filter(|f| !f.is_comptime)?;
@@ -646,10 +656,39 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         }
     }
 
+    /// The host address and size, the run-time bit and the width of a lane
+    /// of packed lanes read at an index known only at run time, which it
+    /// checks.
+    fn packed_lane_place(&mut self, expr: &HirExpr) -> Option<(ValueId, u64, BitAt, u32)> {
+        let HirExprKind::Index { base, index } = &expr.kind else {
+            return None;
+        };
+        let w = self.types().packed_lanes(base.ty)?;
+        let (host, bit) = (self.packed_bits(base)).unwrap_or((self.types().size_of(base.ty), 0));
+        let len = match self.types().get(base.ty) {
+            TypeKind::Vector(v) => v.len,
+            _ => 0,
+        };
+        let host_addr = self.lower_lvalue(base);
+        let iv = self.lower_expr(index);
+        let idx = self.as_scalar(iv, index.ty);
+        if self.safety {
+            let len = self.b.imm(i64::from(len));
+            self.check_index(idx, len, false);
+        }
+        let at = self.b.binop_imm(BinOp::Mul, idx, i64::from(w));
+        let at = self.bit_plus(BitAt::Dyn(at), bit);
+        Some((host_addr, host, at, w))
+    }
+
     /// Bits `[bit, bit + width)` of the host integer of `host` bytes at
     /// `host_addr`, in the low bits of a 64-bit value; `width` is at most 64.
     /// A host wider than 8 bytes is read by its 64-bit words.
-    fn extract_bits(&mut self, host_addr: ValueId, host: u64, bit: u32, width: u32) -> ValueId {
+    fn extract_bits(&mut self, host_addr: ValueId, host: u64, bit: BitAt, width: u32) -> ValueId {
+        let bit = match bit {
+            BitAt::Const(b) => b,
+            BitAt::Dyn(v) => return self.extract_bits_dyn(host_addr, host, v),
+        };
         let (addr, lk, off) = match host {
             0..=8 => (host_addr, host_load_kind(host).0, bit),
             _ => (self.word_addr(host_addr, bit), LoadKind::I64, bit % 64),
@@ -770,7 +809,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         &mut self,
         host_addr: ValueId,
         host: u64,
-        bit: u32,
+        bit: BitAt,
         width: u32,
         field_ty: TypeId,
     ) -> IrVal {
@@ -789,7 +828,10 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 let w = width.saturating_sub(64 * k).min(64);
                 let word = match w {
                     0 => self.b.imm(0),
-                    _ => self.extract_bits(host_addr, host, bit + 64 * k, w),
+                    _ => {
+                        let at = self.bit_plus(bit, 64 * k);
+                        self.extract_bits(host_addr, host, at, w)
+                    }
                 };
                 let word = normalize_int(&mut self.b, word, signed, w as u16);
                 let at = self.b.binop_imm(BinOp::Add, dst, i64::from(k) * 8);
@@ -864,6 +906,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             HirExprKind::Field { base, .. }
             | HirExprKind::UnionPayload { base, .. }
             | HirExprKind::OptionalUnwrap { base, .. }
+            | HirExprKind::Index { base, .. }
                 if self.packed_bits(expr).is_some() =>
             {
                 self.lower_lvalue(base)
@@ -1003,7 +1046,13 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 return IrVal::Void;
             }
             let width = self.types().bit_size_of(ty) as u32;
-            return self.load_packed_field(host_addr, host, bit, width, ty);
+            return self.load_packed_field(host_addr, host, BitAt::Const(bit), width, ty);
+        }
+        if let Some((host_addr, host, at, width)) = self.packed_lane_place(expr) {
+            if self.terminated {
+                return IrVal::Void;
+            }
+            return self.load_packed_field(host_addr, host, at, width, ty);
         }
         match &expr.kind {
             HirExprKind::Void | HirExprKind::EnumLiteral(_) => IrVal::Void,
@@ -1334,10 +1383,16 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             }
             HirExprKind::Splat(val_expr) => {
                 let v = self.lower_expr(val_expr);
+                if let TypeKind::Vector(vi) = self.types().get(ty).clone() {
+                    let dst = self.alloc_vector_temp(ty);
+                    for i in 0..vi.len {
+                        self.store_lane(dst, ty, i, v);
+                    }
+                    return IrVal::Addr(dst);
+                }
                 let dst = self.alloc_temp_addr(ty);
                 let (len, child) = match self.types().get(ty).clone() {
                     TypeKind::Array(a) => (a.len as usize, a.child),
-                    TypeKind::Vector(vi) => (vi.len as usize, vi.child),
                     _ => return IrVal::Addr(dst),
                 };
                 let esz = self.types().size_of(child) as i64;
@@ -1566,7 +1621,16 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         self.b.mzero(dst, sz, al);
         let (child, sentinel) = match self.types().get(ty).clone() {
             TypeKind::Array(a) => (a.child, a.sentinel),
-            TypeKind::Vector(v) => (v.child, None),
+            TypeKind::Vector(_) => {
+                for (i, e) in elems.iter().enumerate() {
+                    let ev = self.lower_expr(e);
+                    if self.terminated {
+                        return IrVal::Void;
+                    }
+                    self.store_lane(dst, ty, i as u32, ev);
+                }
+                return IrVal::Addr(dst);
+            }
             _ => return IrVal::Addr(dst),
         };
         let esz = self.types().size_of(child) as i64;
@@ -1601,30 +1665,18 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             let vv = self.lower_expr(vb);
             self.as_addr(vv, vb.ty)
         };
-        let dst = self.alloc_temp_addr(ty);
-        let elem_ty = match self.types().get(ty) {
-            TypeKind::Vector(v) => v.child,
-            _ => TypeId::F32,
+        let dst = self.alloc_vector_temp(ty);
+        let b_ty = if matches!(vb.kind, HirExprKind::Undef) {
+            a.ty
+        } else {
+            vb.ty
         };
-        let esz = self.types().size_of(elem_ty) as i64;
         for (i, &m) in mask.iter().enumerate() {
-            let (src_base, src_idx) = if m >= 0 {
-                (a_addr, m as i64)
-            } else {
-                (vb_val, (!m) as i64)
+            let ev = match m >= 0 {
+                true => self.load_lane(a_addr, a.ty, m as u32),
+                false => self.load_lane(vb_val, b_ty, !m as u32),
             };
-            let saddr = if src_idx == 0 {
-                src_base
-            } else {
-                self.b.binop_imm(BinOp::Add, src_base, src_idx * esz)
-            };
-            let daddr = if i == 0 {
-                dst
-            } else {
-                self.b.binop_imm(BinOp::Add, dst, (i as i64) * esz)
-            };
-            let ev = self.load_val_from_addr(saddr, elem_ty);
-            self.copy_val_to_addr(ev, daddr, elem_ty);
+            self.store_lane(dst, ty, i as u32, ev);
         }
         IrVal::Addr(dst)
     }
@@ -1636,46 +1688,24 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         let p_addr = self.as_addr(vp, pred.ty);
         let a_addr = self.as_addr(va, a.ty);
         let b_addr = self.as_addr(vb_v, vb.ty);
-        let dst = self.alloc_temp_addr(ty);
-        let (vlen, elem_ty) = match self.types().get(ty) {
-            TypeKind::Vector(v) => (v.len as usize, v.child),
+        let dst = self.alloc_vector_temp(ty);
+        let vlen = match self.types().get(ty) {
+            TypeKind::Vector(v) => v.len,
             _ => return IrVal::Addr(dst),
         };
-        let esz = self.types().size_of(elem_ty) as i64;
         for i in 0..vlen {
-            let paddr = if i == 0 {
-                p_addr
-            } else {
-                self.b.binop_imm(BinOp::Add, p_addr, i as i64)
-            };
-            let cond = self.b.load(paddr, LoadKind::U8);
+            let cv = self.load_lane(p_addr, pred.ty, i);
+            let cond = self.as_scalar(cv, TypeId::BOOL);
             let bb_t = self.b.new_block();
             let bb_f = self.b.new_block();
             let bb_m = self.b.new_block();
-            let daddr = if i == 0 {
-                dst
-            } else {
-                self.b.binop_imm(BinOp::Add, dst, (i as i64) * esz)
-            };
             self.b.branch_nonzero(cond, bb_t, bb_f);
-            self.b.switch_to(bb_t);
-            let saddr_a = if i == 0 {
-                a_addr
-            } else {
-                self.b.binop_imm(BinOp::Add, a_addr, (i as i64) * esz)
-            };
-            let ea = self.load_val_from_addr(saddr_a, elem_ty);
-            self.copy_val_to_addr(ea, daddr, elem_ty);
-            self.b.jmp(bb_m);
-            self.b.switch_to(bb_f);
-            let saddr_b = if i == 0 {
-                b_addr
-            } else {
-                self.b.binop_imm(BinOp::Add, b_addr, (i as i64) * esz)
-            };
-            let eb = self.load_val_from_addr(saddr_b, elem_ty);
-            self.copy_val_to_addr(eb, daddr, elem_ty);
-            self.b.jmp(bb_m);
+            for (bb, src, src_ty) in [(bb_t, a_addr, a.ty), (bb_f, b_addr, vb.ty)] {
+                self.b.switch_to(bb);
+                let ev = self.load_lane(src, src_ty, i);
+                self.store_lane(dst, ty, i, ev);
+                self.b.jmp(bb_m);
+            }
             self.b.switch_to(bb_m);
         }
         IrVal::Addr(dst)
@@ -1685,17 +1715,15 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         let vv = self.lower_expr(val);
         let vaddr = self.as_addr(vv, val.ty);
         let (vlen, elem_ty) = match self.types().get(val.ty) {
-            TypeKind::Vector(v) => (v.len as usize, v.child),
+            TypeKind::Vector(v) => (v.len, v.child),
             _ => return IrVal::Scalar(self.b.imm(0)),
         };
-        let esz = self.types().size_of(elem_ty) as i64;
-        let mut acc = match self.load_val_from_addr(vaddr, elem_ty) {
+        let mut acc = match self.load_lane(vaddr, val.ty, 0) {
             IrVal::Scalar(v) => v,
             _ => self.b.imm(0),
         };
         for i in 1..vlen {
-            let eaddr = self.b.binop_imm(BinOp::Add, vaddr, (i as i64) * esz);
-            let cur = match self.load_val_from_addr(eaddr, elem_ty) {
+            let cur = match self.load_lane(vaddr, val.ty, i) {
                 IrVal::Scalar(v) => v,
                 _ => self.b.imm(0),
             };
@@ -1813,23 +1841,12 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         // Vector unary op
         if let TypeKind::Vector(vi) = self.types().get(ty).clone() {
             let src = self.as_addr(ov, operand.ty);
-            let dst = self.alloc_temp_addr(ty);
-            let esz = self.types().size_of(vi.child) as i64;
-            for i in 0..vi.len as usize {
-                let saddr = if i == 0 {
-                    src
-                } else {
-                    self.b.binop_imm(BinOp::Add, src, (i as i64) * esz)
-                };
-                let daddr = if i == 0 {
-                    dst
-                } else {
-                    self.b.binop_imm(BinOp::Add, dst, (i as i64) * esz)
-                };
-                let ev = self.load_val_from_addr(saddr, vi.child);
+            let dst = self.alloc_vector_temp(ty);
+            for i in 0..vi.len {
+                let ev = self.load_lane(src, operand.ty, i);
                 let sv = self.as_scalar(ev, vi.child);
                 let rv = self.emit_scalar_unary(op, sv, vi.child);
-                self.store_scalar(daddr, rv, vi.child);
+                self.store_lane(dst, ty, i, IrVal::Scalar(rv));
             }
             return IrVal::Addr(dst);
         }
@@ -2005,41 +2022,26 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         if let TypeKind::Vector(lvi) = self.types().get(lhs.ty).clone() {
             let a_addr = self.as_addr(lv, lhs.ty);
             let b_addr = self.as_addr(rv, rhs.ty);
-            let dst = self.alloc_temp_addr(ty);
-            let out_elem = match self.types().get(ty) {
-                TypeKind::Vector(ov) => ov.child,
-                _ => lvi.child,
+            let out_ty = match self.types().get(ty) {
+                TypeKind::Vector(_) => ty,
+                _ => lhs.ty,
             };
+            let dst = self.alloc_vector_temp(out_ty);
+            let out_elem = self.lane_ty(out_ty);
             // A shift's amount is a vector of `Log2Int(T)`, whose lanes are
             // narrower than the shifted operand's.
-            let (b_child, b_esz) = match self.types().get(rhs.ty) {
-                TypeKind::Vector(rv) => (rv.child, self.types().size_of(rv.child) as i64),
-                _ => (rhs.ty, 0),
-            };
-            let in_esz = self.types().size_of(lvi.child) as i64;
-            let out_esz = self.types().size_of(out_elem) as i64;
-            for i in 0..lvi.len as usize {
-                let aa = if i == 0 {
-                    a_addr
-                } else {
-                    self.b.binop_imm(BinOp::Add, a_addr, (i as i64) * in_esz)
+            let b_vector = matches!(self.types().get(rhs.ty), TypeKind::Vector(_));
+            let b_child = self.lane_ty(rhs.ty);
+            for i in 0..lvi.len {
+                let ea = self.load_lane(a_addr, lhs.ty, i);
+                let eb = match b_vector {
+                    true => self.load_lane(b_addr, rhs.ty, i),
+                    false => self.load_val_from_addr(b_addr, b_child),
                 };
-                let ba = if i == 0 {
-                    b_addr
-                } else {
-                    self.b.binop_imm(BinOp::Add, b_addr, (i as i64) * b_esz)
-                };
-                let da = if i == 0 {
-                    dst
-                } else {
-                    self.b.binop_imm(BinOp::Add, dst, (i as i64) * out_esz)
-                };
-                let ea = self.load_val_from_addr(aa, lvi.child);
-                let eb = self.load_val_from_addr(ba, b_child);
                 let sa = self.as_scalar(ea, lvi.child);
                 let sb = self.as_scalar(eb, b_child);
                 let r = self.emit_scalar_binary(op, sa, sb, lvi.child, out_elem);
-                self.store_scalar(da, r, out_elem);
+                self.store_lane(dst, out_ty, i, IrVal::Scalar(r));
             }
             return IrVal::Addr(dst);
         }
@@ -2385,6 +2387,11 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             HirExprKind::Int(v) => Some(v),
             _ => None,
         };
+        if kind == HirCastKind::BitCast
+            && let Some(v) = self.convert_packed_array(ov, src_ty, dst_ty)
+        {
+            return v;
+        }
         let lanes = match (self.types().get(src_ty), self.types().get(dst_ty)) {
             (TypeKind::Vector(s), TypeKind::Vector(d)) if kind != HirCastKind::BitCast => {
                 Some((s.len, s.child, d.child))
@@ -2396,17 +2403,11 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         };
         // A value cast between vectors converts each element.
         let src = self.as_addr(ov, src_ty);
-        let dst = self.alloc_temp_addr(dst_ty);
-        let (in_esz, out_esz) = (
-            self.types().size_of(src_elem),
-            self.types().size_of(dst_elem),
-        );
-        for i in 0..i64::from(len) {
-            let sa = self.b.binop_imm(BinOp::Add, src, i * in_esz as i64);
-            let da = self.b.binop_imm(BinOp::Add, dst, i * out_esz as i64);
-            let ev = self.load_val_from_addr(sa, src_elem);
+        let dst = self.alloc_vector_temp(dst_ty);
+        for i in 0..len {
+            let ev = self.load_lane(src, src_ty, i);
             let cv = self.cast_val(kind, ev, None, src_elem, dst_elem);
-            self.copy_val_to_addr(cv, da, dst_elem);
+            self.store_lane(dst, dst_ty, i, cv);
         }
         IrVal::Addr(dst)
     }
@@ -3303,26 +3304,30 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 TypeKind::Vector(v) => v.child,
                 _ => t,
             };
-            let (b_child, ov_child) = (lane(self, rhs.ty), lane(self, f1.ty));
+            let b_child = lane(self, rhs.ty);
+            let b_vector = b_child != rhs.ty;
             let (signed, bits) = self.types().int_info(vi.child).unwrap_or((false, 64));
             let lv = self.lower_expr(lhs);
             let rv = self.lower_expr(rhs);
             let (aa, ba) = (self.as_addr(lv, lhs.ty), self.as_addr(rv, rhs.ty));
             let dst = self.alloc_temp_addr(tuple_ty);
-            for i in 0..vi.len as i64 {
-                let at = |this: &mut Self, base: ValueId, off: u64, t: TypeId| {
-                    let sz = this.types().size_of(t) as i64;
-                    this.b.binop_imm(BinOp::Add, base, off as i64 + i * sz)
+            let size = self.types().size_of(tuple_ty) as i64;
+            self.b
+                .mzero(dst, size, self.types().align_of(tuple_ty).max(1) as u32);
+            let [ra, oa] = [f0.offset, f1.offset].map(|off| match off {
+                0 => dst,
+                off => self.b.binop_imm(BinOp::Add, dst, off as i64),
+            });
+            for i in 0..vi.len {
+                let va = self.load_lane(aa, lhs.ty, i);
+                let vb = match b_vector {
+                    true => self.load_lane(ba, rhs.ty, i),
+                    false => self.load_val_from_addr(ba, b_child),
                 };
-                let (ea, eb) = (at(self, aa, 0, vi.child), at(self, ba, 0, b_child));
-                let va = self.load_val_from_addr(ea, vi.child);
-                let vb = self.load_val_from_addr(eb, b_child);
                 let (sa, sb) = (self.as_scalar(va, vi.child), self.as_scalar(vb, b_child));
                 let (res, ov) = self.lower_int_overflow_scalar(op, sa, sb, signed, bits);
-                let ra = at(self, dst, f0.offset, vi.child);
-                self.store_scalar(ra, res, vi.child);
-                let oa = at(self, dst, f1.offset, ov_child);
-                self.b.store(oa, ov, StoreKind::I8);
+                self.store_lane(ra, f0.ty, i, IrVal::Scalar(res));
+                self.store_lane(oa, f1.ty, i, IrVal::Scalar(ov));
             }
             return IrVal::Addr(dst);
         }
@@ -3431,34 +3436,21 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             let mut arg_lanes = Vec::with_capacity(args.len());
             for a in args {
                 let v = self.lower_expr(a);
-                let child = match self.types().get(a.ty) {
-                    TypeKind::Vector(av) => av.child,
-                    _ => a.ty,
-                };
-                arg_lanes.push((self.as_addr(v, a.ty), child));
+                arg_lanes.push((self.as_addr(v, a.ty), a.ty, self.lane_ty(a.ty)));
             }
-            let in_child = arg_lanes.first().map_or(vi.child, |l| l.1);
-            let dst = self.alloc_temp_addr(ty);
-            let esz = self.types().size_of(vi.child) as i64;
-            for i in 0..vi.len as usize {
+            let in_child = arg_lanes.first().map_or(vi.child, |l| l.2);
+            let dst = self.alloc_vector_temp(ty);
+            for i in 0..vi.len {
                 let mut lane_scalars = Vec::with_capacity(args.len());
-                for &(aa, child) in &arg_lanes {
-                    let off = (i as i64) * self.types().size_of(child) as i64;
-                    let ea = if off == 0 {
-                        aa
-                    } else {
-                        self.b.binop_imm(BinOp::Add, aa, off)
+                for &(aa, a_ty, child) in &arg_lanes {
+                    let ev = match a_ty == child {
+                        true => self.load_val_from_addr(aa, child),
+                        false => self.load_lane(aa, a_ty, i),
                     };
-                    let ev = self.load_val_from_addr(ea, child);
                     lane_scalars.push(self.as_scalar(ev, child));
                 }
                 let rv = self.emit_scalar_builtin(op, &lane_scalars, in_child, vi.child);
-                let da = if i == 0 {
-                    dst
-                } else {
-                    self.b.binop_imm(BinOp::Add, dst, (i as i64) * esz)
-                };
-                self.store_scalar(da, rv, vi.child);
+                self.store_lane(dst, ty, i, IrVal::Scalar(rv));
             }
             return IrVal::Addr(dst);
         }

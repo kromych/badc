@@ -1200,10 +1200,21 @@ impl TypeTable {
     }
 
     /// Whether floats of `ty` have no hardware support on the target, as
+    /// The bit width of a lane of the vector `ty` when its lanes are packed
+    /// by bit size, which Zig does for an element whose bit size is not its
+    /// byte size (`bool`, `u4`, `u24`), lane `i` at bit `i * width`.
+    pub fn packed_lanes(&self, ty: TypeId) -> Option<u32> {
+        let TypeKind::Vector(v) = self.get(ty) else {
+            return None;
+        };
+        let bits = self.bit_size_of(v.child);
+        (!self.soft_float(v.child) && bits != 8 * self.size_of(v.child)).then_some(bits as u32)
+    }
+
     /// `std.zig.target.compilerRtFloatAbi`: `f80` without an x87 `long
     /// double`, `f128` off x86 without a binary128 one. Zig lays a vector of
     /// them out as an array; any other vector takes the next power of two of
-    /// its bytes in size and alignment, which aarch64 caps at 16.
+    /// its lanes' bytes in size and alignment, which aarch64 caps at 16.
     fn soft_float(&self, ty: TypeId) -> bool {
         let long_double = self.target.long_double();
         match self.get(ty) {
@@ -1242,11 +1253,14 @@ impl TypeTable {
                 let total_elems = a.len + if a.sentinel.is_some() { 1 } else { 0 };
                 total_elems.saturating_mul(self.size_of(a.child))
             }
+            TypeKind::Vector(v) if self.soft_float(v.child) => {
+                u64::from(v.len).saturating_mul(self.size_of(v.child))
+            }
             TypeKind::Vector(v) => {
-                let bytes = u64::from(v.len).saturating_mul(self.size_of(v.child));
-                match bytes == 0 || self.soft_float(v.child) {
-                    true => bytes,
-                    false => bytes.next_power_of_two(),
+                let bits = u64::from(v.len).saturating_mul(self.bit_size_of(v.child));
+                match bits {
+                    0 => 0,
+                    _ => bits.div_ceil(8).next_power_of_two(),
                 }
             }
             TypeKind::Optional(child) => {

@@ -12060,3 +12060,36 @@ fn atomic_rmw_rejects_an_operation_its_type_does_not_take() {
         assert!(errs.iter().any(|e| e.message == want), "{body}: {errs:?}");
     }
 }
+
+#[test]
+fn an_unlabeled_break_in_a_labeled_switch_leaves_the_loop() {
+    run_zig_both(
+        r#"
+fn fails(i: u32) !void {
+    if (i == 7) return error.Full;
+}
+pub fn main() u8 {
+    var i: u32 = 0;
+    var sum: u32 = 0;
+    while (i < 20) : (i += 1) {
+        const v: u32 = sw: switch (i % 3) {
+            0 => {
+                if (i == 3) continue;
+                fails(i) catch break;
+                break :sw i;
+            },
+            1 => {
+                fails(i) catch break;
+                continue :sw 2;
+            },
+            else => break :sw 100,
+        };
+        sum += v;
+    }
+    // i = 0, 1, 2, 4, 5, 6 add 0 + 100 + 100 + 100 + 100 + 6; i = 3 adds nothing; i = 7 stops.
+    return @intCast(i * 10 + sum - 400);
+}
+"#,
+        76,
+    );
+}

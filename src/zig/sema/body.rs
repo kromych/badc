@@ -9588,7 +9588,10 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
-    fn find_target_scope(&self, label: Option<&str>, loop_only: bool) -> Option<(usize, u32)> {
+    /// The scope a `break` or `continue` transfers to: the one its label
+    /// names, else the innermost loop. A labeled switch is reached only by
+    /// its label.
+    fn find_target_scope(&self, label: Option<&str>) -> Option<(usize, u32)> {
         for (i, s) in self.scopes.iter().enumerate().rev() {
             if let Some(target_name) = label {
                 if let Some((ref name, id)) = s.label
@@ -9596,15 +9599,13 @@ impl<'a> FnAnalyzer<'a> {
                 {
                     return Some((i, id));
                 }
-            } else if s.is_loop {
+            } else if s.is_loop && s.switch_operand.is_none() {
                 if let Some(id) = s.loop_id {
                     return Some((i, id));
                 }
                 if let Some((_, id)) = s.label {
                     return Some((i, id));
                 }
-            } else if !loop_only && let Some((_, id)) = s.label {
-                return Some((i, id));
             }
         }
         None
@@ -9691,7 +9692,7 @@ impl<'a> FnAnalyzer<'a> {
         comptime: bool,
         span: Span,
     ) -> HirExpr {
-        let Some((sidx, lid)) = self.find_target_scope(label, true) else {
+        let Some((sidx, lid)) = self.find_target_scope(label) else {
             self.sema.err(self.file, span, "break target not found");
             return self.void_expr(span);
         };
@@ -9768,7 +9769,7 @@ impl<'a> FnAnalyzer<'a> {
         comptime: bool,
         span: Span,
     ) -> HirExpr {
-        let Some((sidx, lid)) = self.find_target_scope(label, true) else {
+        let Some((sidx, lid)) = self.find_target_scope(label) else {
             self.sema.err(self.file, span, "continue target not found");
             return self.void_expr(span);
         };

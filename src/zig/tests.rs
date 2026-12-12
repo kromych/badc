@@ -5440,6 +5440,39 @@ pub fn main() u8 {
     );
 }
 
+/// A branch a comptime-known condition or operand takes that reads a
+/// run-time element is analyzed at run time, not read at index 0.
+#[test]
+fn a_taken_branch_that_reads_a_run_time_value_is_not_folded() {
+    run_zig_both(
+        r#"
+fn pick(i: usize) u8 {
+    const params = [_]u8{ 5, 7 };
+    var r: u8 = 0;
+    if (if (true) params[i] == 5 else false) r |= 1;
+    if (switch (2) {
+        2 => params[i] == 5,
+        else => false,
+    }) r |= 2;
+    const v = if (true) params[i] else 0;
+    if (v != 7) r |= 4;
+    const w = switch (@as(u8, 1)) {
+        0 => 0,
+        else => params[i],
+    };
+    if (w != 7) r |= 8;
+    return r;
+}
+pub fn main() u8 {
+    var i: usize = 1;
+    _ = &i;
+    return pick(i);
+}
+"#,
+        0,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

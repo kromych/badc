@@ -767,9 +767,13 @@ impl<'a> FnAnalyzer<'a> {
         self.keep_speculation(cp, res)
     }
 
-    fn expr_references_runtime_local(&self, expr_id: ExprId) -> bool {
-        let expr = &self.sema.files[self.file.0 as usize].ast.expr(expr_id).kind;
-        match expr {
+    fn expr_references_runtime_local(&mut self, expr_id: ExprId) -> bool {
+        let expr = self.sema.files[self.file.0 as usize]
+            .ast
+            .expr(expr_id)
+            .kind
+            .clone();
+        match &expr {
             ExprKind::Ident(n) => matches!(
                 self.lookup_local(n),
                 Some(LocalEntry::Runtime {
@@ -840,23 +844,49 @@ impl<'a> FnAnalyzer<'a> {
                     self.expr_references_runtime_local(*value)
                 }
             }),
-            // A comptime-known condition takes one branch, so only a run-time
-            // local in every branch stops the evaluation.
+            // A comptime-known condition or operand selects one branch: only a
+            // run-time local in that one stops the evaluation.
             ExprKind::If {
                 cond,
                 then_expr,
                 else_expr,
                 ..
             } => {
-                self.expr_references_runtime_local(*cond)
-                    || self.expr_references_runtime_local(*then_expr)
-                        && else_expr.is_none_or(|e| self.expr_references_runtime_local(e))
+                if self.expr_references_runtime_local(*cond) {
+                    return true;
+                }
+                match self
+                    .try_eval_comptime(*cond, None)
+                    .and_then(|c| c.val.as_bool())
+                {
+                    Some(true) => self.expr_references_runtime_local(*then_expr),
+                    Some(false) => else_expr.is_some_and(|e| self.expr_references_runtime_local(e)),
+                    None => {
+                        self.expr_references_runtime_local(*then_expr)
+                            || else_expr.is_some_and(|e| self.expr_references_runtime_local(e))
+                    }
+                }
             }
-            ExprKind::Switch { cond, prongs, .. } => {
-                self.expr_references_runtime_local(*cond)
-                    || prongs
+            ExprKind::Switch {
+                label,
+                cond,
+                prongs,
+            } => {
+                if self.expr_references_runtime_local(*cond) {
+                    return true;
+                }
+                let taken = match label {
+                    None => self
+                        .try_eval_comptime(*cond, None)
+                        .and_then(|cv| self.comptime_prong(&cv, prongs)),
+                    Some(_) => None,
+                };
+                match taken {
+                    Some(i) => self.expr_references_runtime_local(prongs[i].body),
+                    None => prongs
                         .iter()
-                        .all(|p| self.expr_references_runtime_local(p.body))
+                        .any(|p| self.expr_references_runtime_local(p.body)),
+                }
             }
             ExprKind::Block { stmts, .. } => stmts
                 .iter()
@@ -873,8 +903,47 @@ impl<'a> FnAnalyzer<'a> {
 
     /// [`Self::expr_references_runtime_local`] for a statement of a block: a
     /// run-time `var` the block declares makes its value run-time too.
-    fn stmt_references_runtime_local(&self, st: StmtId) -> bool {
-        match &self.sema.files[self.file.0 as usize].ast.stmt(st).kind {
+    /// The prong of `prongs` a switch on the comptime-known `cv` takes: the
+    /// first whose case matches, else the `else` prong.
+    fn comptime_prong(&mut self, cv: &TypedComptime, prongs: &[SwitchProng]) -> Option<usize> {
+        let env = self.current_comptime_env();
+        let case_target = match self.sema.types.get(cv.ty) {
+            TypeKind::Union(u) => u.tag_ty,
+            _ => Some(cv.ty),
+        };
+        let (file, cid) = (self.file, self.cid);
+        let matches = |s: &mut Self, case: &SwitchCase| match case {
+            SwitchCase::Single(ce) => {
+                (s.sema.eval_comptime_expr(file, cid, &env, *ce, case_target))
+                    .is_some_and(|ccv| s.sema.comptime_eq(cv, &ccv))
+            }
+            SwitchCase::Range(lo, hi) => matches!(
+                (
+                    s.sema.eval_comptime_int(file, cid, &env, *lo),
+                    s.sema.eval_comptime_int(file, cid, &env, *hi),
+                    cv.val.as_int(),
+                ),
+                (Some(a), Some(b), Some(v)) if v >= a && v <= b
+            ),
+            SwitchCase::Unnamed => {
+                (cv.val.as_int()).is_some_and(|v| s.sema.types.is_unnamed_enum_value(cv.ty, v))
+            }
+        };
+        for (i, p) in prongs.iter().enumerate() {
+            if !p.is_else && p.cases.iter().any(|c| matches(self, c)) {
+                return Some(i);
+            }
+        }
+        prongs.iter().position(|p| p.is_else)
+    }
+
+    fn stmt_references_runtime_local(&mut self, st: StmtId) -> bool {
+        match &self.sema.files[self.file.0 as usize]
+            .ast
+            .stmt(st)
+            .kind
+            .clone()
+        {
             StmtKind::VarDecl(vd) => {
                 !(vd.is_const || vd.is_comptime)
                     || (vd.ty.iter().chain(&vd.init))
@@ -3665,7 +3734,6 @@ impl<'a> FnAnalyzer<'a> {
         } else {
             pty
         };
-
         HirExpr {
             kind: HirExprKind::Binary {
                 op: hop,
@@ -8399,61 +8467,8 @@ impl<'a> FnAnalyzer<'a> {
         if !is_loop && let Some(cv) = self.try_eval_comptime(cond_expr, None) {
             let env = self.current_comptime_env();
             self.validate_switch(cv.ty, prongs, &env, span);
-            let case_target = match self.sema.types.get(cv.ty) {
-                TypeKind::Union(u) => u.tag_ty,
-                _ => Some(cv.ty),
-            };
-            let mut matched = None;
-            let mut else_p = None;
-            for p in prongs {
-                if p.is_else {
-                    else_p = Some(p);
-                    continue;
-                }
-                for case in &p.cases {
-                    match case {
-                        SwitchCase::Single(ce) => {
-                            if let Some(ccv) = self.sema.eval_comptime_expr(
-                                self.file,
-                                self.cid,
-                                &env,
-                                *ce,
-                                case_target,
-                            ) && self.sema.comptime_eq(&cv, &ccv)
-                            {
-                                matched = Some(p);
-                                break;
-                            }
-                        }
-                        SwitchCase::Range(lo, hi) => {
-                            if let (Some(a), Some(b), Some(v)) = (
-                                self.sema.eval_comptime_int(self.file, self.cid, &env, *lo),
-                                self.sema.eval_comptime_int(self.file, self.cid, &env, *hi),
-                                cv.val.as_int(),
-                            ) && v >= a
-                                && v <= b
-                            {
-                                matched = Some(p);
-                                break;
-                            }
-                        }
-                        SwitchCase::Unnamed => {
-                            if cv
-                                .val
-                                .as_int()
-                                .is_some_and(|v| self.sema.types.is_unnamed_enum_value(cv.ty, v))
-                            {
-                                matched = Some(p);
-                                break;
-                            }
-                        }
-                    }
-                }
-                if matched.is_some() {
-                    break;
-                }
-            }
-            if let Some(p) = matched.or(else_p) {
+            let taken = self.comptime_prong(&cv, prongs);
+            if let Some(p) = taken.map(|i| &prongs[i]) {
                 let lid = label.map(|_| self.sema.fresh_label());
                 let mut sc = Scope::new();
                 if let (Some(name), Some(id)) = (label, lid) {

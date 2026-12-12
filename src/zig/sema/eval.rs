@@ -887,8 +887,20 @@ impl Sema {
                     EvalFlow::Value(v) => v,
                     other => return other,
                 };
-                let idx = idx_val.val.as_int().unwrap_or(0) as usize;
-                self.eval_comptime_index(file, span, base_val, idx)
+                // A run-time index selects an element known only at run time.
+                if matches!(idx_val.val, ComptimeVal::RuntimeValue) {
+                    let unknown = TypedComptime::new(base_val.ty, ComptimeVal::RuntimeValue);
+                    return match self.eval_comptime_index(file, span, unknown, 0) {
+                        EvalFlow::Value(v) => {
+                            EvalFlow::Value(TypedComptime::new(v.ty, ComptimeVal::RuntimeValue))
+                        }
+                        other => other,
+                    };
+                }
+                let Some(idx) = idx_val.val.as_int() else {
+                    return EvalFlow::Err;
+                };
+                self.eval_comptime_index(file, span, base_val, idx as usize)
             }
             ExprKind::Slice {
                 base,

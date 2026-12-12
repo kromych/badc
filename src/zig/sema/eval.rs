@@ -2421,7 +2421,10 @@ impl Sema {
             EvalFlow::Value(v) => v,
             other => return other,
         };
-        let rv = match self.eval_expr_flow(file, cid, frame, rhs_expr, None) {
+        // The amount of `<<` and `>>` has the result type `Log2Int(@TypeOf(lhs))`.
+        let shift = matches!(op, BinaryOp::Shl | BinaryOp::Shr);
+        let amount_ty = shift.then(|| self.types.log2_int_type(lv.ty)).flatten();
+        let rv = match self.eval_expr_flow(file, cid, frame, rhs_expr, amount_ty) {
             EvalFlow::Value(v) => v,
             other => return other,
         };

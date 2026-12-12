@@ -181,7 +181,7 @@ fn integer_values_outside_their_type_are_diagnosed() {
         ),
         (
             "const a: u8 = 200; export fn f() u8 { return comptime a << 8; }",
-            "shift amount",
+            "type `u3` cannot represent integer value `8`",
         ),
     ];
     for (src, want) in cases {

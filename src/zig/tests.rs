@@ -6197,6 +6197,24 @@ pub fn main() u8 {
     );
 }
 
+/// The amount of a comptime `<<` or `>>` has the result type
+/// `Log2Int(@TypeOf(lhs))`, which a `@splat` takes its type from.
+#[test]
+fn a_comptime_shift_amount_has_the_log2_int_result_type() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    const V = @Vector(2, u64);
+    const v = comptime @as(V, .{ 0x100000005, 7 }) >> @splat(32);
+    const w = comptime @as(V, .{ 1, 3 }) << @splat(4);
+    if (v[0] != 1 or v[1] != 0 or w[1] != 48) return 1;
+    return 0;
+}
+"#,
+        0,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

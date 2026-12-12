@@ -1019,6 +1019,7 @@ pub const mem = struct {
                 return empty_arr[0..0];
             }
             const raw = self.vtable.alloc(self.ptr, byte_len, Alignment.fromByteUnits(@alignOf(T)), 0) orelse return Error.OutOfMemory;
+            @memset(raw[0..byte_len], undefined);
             const typed: [*]T = @ptrCast(@alignCast(raw));
             return typed[0..n];
         }
@@ -1046,13 +1047,14 @@ pub const mem = struct {
                 const typed: [*]T = @ptrCast(@alignCast(p));
                 return typed[0..new_n];
             }
-            const fresh = try self.alloc(T, new_n);
+            const raw = self.vtable.alloc(self.ptr, new_bytes_len, Alignment.fromByteUnits(@alignOf(T)), 0) orelse return Error.OutOfMemory;
+            const fresh: [*]T = @ptrCast(@alignCast(raw));
             const copy_n = @min(old_mem.len, new_n);
             if (copy_n > 0) {
                 @memcpy(fresh[0..copy_n], old_mem[0..copy_n]);
             }
             self.free(old_mem);
-            return fresh;
+            return fresh[0..new_n];
         }
 
         pub fn free(self: Allocator, memory: anytype) void {
@@ -1060,6 +1062,7 @@ pub const mem = struct {
             const byte_len = memory.len * @sizeOf(T);
             if (byte_len == 0) return;
             const raw: [*]u8 = @ptrCast(@constCast(memory.ptr));
+            @memset(raw[0..byte_len], undefined);
             self.vtable.free(self.ptr, raw[0..byte_len], Alignment.fromByteUnits(@alignOf(T)), 0);
         }
 

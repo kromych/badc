@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Compile and run the upstream unit test suites of pure-Zig libraries with badc.
 
-Each suite runs from its checkout's root, where `zig build test` runs it.
+Each suite runs from its checkout's root, where `zig build test` runs it,
+optimized and in ReleaseSafe: the suites are written for the safe modes
+`zig build test` builds, and some read bytes that only those modes define.
 The pinned sources are fetched and unpacked by setup.py's `install`; the
 badc binary is `--badc`, else `$BADC`, else the repository's build.
 """
@@ -56,8 +58,9 @@ SUMMARY_RE = re.compile(r"zig tests:\s+(\d+)/(\d+)\s+passed")
 def find_badc(explicit: str | None) -> Path:
     if explicit or os.environ.get("BADC"):
         return Path(explicit or os.environ["BADC"]).resolve()
+    exe = ".exe" if os.name == "nt" else ""
     for rel in ("target/release/badc", "target/debug/badc"):
-        cand = REPO_ROOT / rel
+        cand = REPO_ROOT / f"{rel}{exe}"
         if cand.is_file():
             return cand
     raise FileNotFoundError(
@@ -88,7 +91,8 @@ def run_lib(
     t0 = time.monotonic()
     try:
         comp = subprocess.run(
-            [str(badc), "--zig-test", "-O", "--verify-ssa", *extra, str(src), "-o", str(out_bin)],
+            [str(badc), "--zig-test", "-O", "--zig-mode", "release-safe", "--verify-ssa", *extra,
+             str(src), "-o", str(out_bin)],
             capture_output=True,
             text=True,
             timeout=compile_timeout,

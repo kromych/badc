@@ -2626,6 +2626,46 @@ fn safe_modes_fill_undefined_with_0xaa() {
     assert_eq!(vm_status_in(src, BuildMode::ReleaseSafe), 31);
 }
 
+/// `Allocator` fills with `undefined` what `alloc` returns and what `free`
+/// and a moving `realloc` release, and leaves the new tail of a moved
+/// `realloc` as the backing allocator returned it, as Zig's std does.
+#[test]
+fn the_allocator_fills_undefined_as_zig_std_does() {
+    let src = r#"
+const std = @import("std");
+var buf: [64]u8 = [_]u8{7} ** 64;
+var used: usize = 0;
+fn alloc(_: *anyopaque, len: usize, _: std.mem.Alignment, _: usize) ?[*]u8 {
+    used += len;
+    return buf[used - len ..].ptr;
+}
+fn resize(_: *anyopaque, _: []u8, _: std.mem.Alignment, _: usize, _: usize) bool {
+    return false;
+}
+fn remap(_: *anyopaque, _: []u8, _: std.mem.Alignment, _: usize, _: usize) ?[*]u8 {
+    return null;
+}
+fn free(_: *anyopaque, _: []u8, _: std.mem.Alignment, _: usize) void {}
+const vtable: std.mem.Allocator.VTable = .{ .alloc = alloc, .resize = resize, .remap = remap, .free = free };
+pub fn main() u8 {
+    var ctx: u8 = 0;
+    const a: std.mem.Allocator = .{ .ptr = &ctx, .vtable = &vtable };
+    var ok: u8 = 0;
+    const s = a.alloc(u8, 8) catch return 99;
+    if (buf[0] == 0xaa and buf[7] == 0xaa) ok += 1;
+    s[0] = 1;
+    const t = a.realloc(s, 16) catch return 99;
+    if (buf[0] == 0xaa and t[0] == 1 and buf[23] == 7) ok += 2;
+    a.free(t);
+    if (buf[8] == 0xaa and buf[23] == 0xaa) ok += 4;
+    return ok;
+}
+"#;
+    assert_eq!(vm_status_in(src, BuildMode::Debug), 7);
+    assert_eq!(vm_status_in(src, BuildMode::ReleaseSafe), 7);
+    assert_eq!(vm_status_in(src, BuildMode::ReleaseFast), 0);
+}
+
 /// A labeled block with no result type resolves the peer type of its
 /// `break` operands, a tuple's field by field, before it is destructured;
 /// typed targets give the elements of the destructured value their types.

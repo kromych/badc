@@ -4722,3 +4722,33 @@ fn x64_omit_fp_allows_safe_inline_asm() {
         &text[..text.len().min(16)]
     );
 }
+
+/// The Apple syntax writes the arrangement on the mnemonic and the vector
+/// registers bare; LLVM matches a bare register to the `qN` a form takes in a
+/// 128-bit arrangement. `mov` takes any arrangement. The words are clang's.
+#[cfg(feature = "native-emit")]
+#[test]
+fn a64_asm_takes_the_arrangement_on_the_mnemonic() {
+    for (insn, word) in [
+        ("add.4s v0, v1, v2", 0x4ea2_8420u32),
+        ("eor.16b v3, v4, v5", 0x6e25_1c83),
+        ("sha256h.4s v0, v1, v2", 0x5e02_4020),
+        ("sha256h.4s q0, q1, v2", 0x5e02_4020),
+        ("sha256h2.4s v0, v1, v2", 0x5e02_5020),
+        ("sha256su0.4s v0, v1", 0x5e28_2820),
+        ("sha256su1.4s v0, v1, v2", 0x5e02_6020),
+        ("mov.4s v0, v1", 0x4ea1_1c20),
+        ("mov.2s v0, v1", 0x0ea1_1c20),
+        ("mov v0.2d, v1.2d", 0x4ea1_1c20),
+    ] {
+        let src = alloc::format!("void f(void) {{ __asm__ volatile(\"{insn}\"); }}\n");
+        let text = asm_text(&src, crate::Target::LinuxAarch64, false);
+        assert!(
+            text.chunks(4).any(|w| w == word.to_le_bytes()),
+            "`{insn}` is not {word:#010x}"
+        );
+    }
+    let src = "void f(void) { __asm__ volatile(\"add v0, v1, v2\"); }\n";
+    let err = asm_emit(src, crate::Target::LinuxAarch64, false).expect_err("a bare vN");
+    assert!(err.contains("takes an arrangement"), "{err}");
+}

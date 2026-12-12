@@ -83,6 +83,9 @@ pub(crate) enum AsmOpndA64 {
     /// The 128-bit `q5` view of a SIMD register, used by the vector load/store
     /// forms (`ldr`/`str qN`).
     QReg(u8),
+    /// A SIMD register `v5` without an arrangement, as the Apple syntax writes
+    /// one after an arranged mnemonic.
+    VBare(u8),
     /// A byte/half scalar-SIMD view `b5`/`h5` (`size` 0 or 1); `s`/`d` views are
     /// `VReg`. These name the scalar destination of the across-lane reductions.
     VScalar { num: u8, size: u8 },
@@ -1743,6 +1746,12 @@ fn parse_operand(tok: &str) -> Result<AsmOpndA64, String> {
     }
     if let Some(num) = parse_qreg(tok) {
         return Ok(AsmOpndA64::QReg(num));
+    }
+    if let Some(num) = tok.strip_prefix('v').and_then(|n| n.parse::<u8>().ok()) {
+        return match num {
+            0..=31 => Ok(AsmOpndA64::VBare(num)),
+            _ => Err(format!("inline asm: no register `{tok}`")),
+        };
     }
     if let Some((num, size)) = parse_vscalar(tok) {
         return Ok(AsmOpndA64::VScalar { num, size });

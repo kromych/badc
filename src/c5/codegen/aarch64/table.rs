@@ -488,6 +488,9 @@ pub(crate) enum Opnd {
     /// The 128-bit `qN` view of a SIMD register, used by the vector load/store
     /// forms (`ldr`/`str qN`).
     QReg(u8),
+    /// A SIMD register `vN` written without an arrangement, as the Apple
+    /// syntax names one after an arranged mnemonic (`add.4s v0, v1, v2`).
+    VBare(u8),
     /// A byte/half scalar-SIMD view `bN`/`hN` (`size` 0 or 1). The word/dword
     /// views `sN`/`dN` are `VReg`; together they name the scalar destination of
     /// the across-lane reductions.
@@ -795,7 +798,64 @@ fn unscaled_sibling(mnem: &str) -> Option<&'static str> {
 /// reject is the generated catalog's, whose error is kept only when it
 /// rejects too.
 pub(crate) fn encode(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
+    if let Some((base, size, q)) = apple_arrangement(mnemonic) {
+        return encode_apple(base, size, q, ops);
+    }
+    if let Some(n) = ops.iter().find_map(|o| match o {
+        Opnd::VBare(n) => Some(*n),
+        _ => None,
+    }) {
+        return Err(alloc::format!(
+            "inline asm: `v{n}` takes an arrangement (`v{n}.4s`) or a view (`s{n}`, `d{n}`, `q{n}`)"
+        ));
+    }
     encode_written(mnemonic, ops).or_else(|e| encode_catalog(mnemonic, ops).map_err(|_| e))
+}
+
+/// The base and arrangement of an Apple-syntax mnemonic `base.T`, such as
+/// `add.4s`: the arrangement its bare vector registers take.
+pub(crate) fn apple_arrangement(mnemonic: &str) -> Option<(&str, u8, bool)> {
+    let (base, arr) = mnemonic.rsplit_once('.')?;
+    let (size, q) = match arr {
+        "8b" => (0, false),
+        "16b" => (0, true),
+        "4h" => (1, false),
+        "8h" => (1, true),
+        "2s" => (2, false),
+        "4s" => (2, true),
+        "1d" => (3, false),
+        "2d" => (3, true),
+        _ => return None,
+    };
+    Some((base, size, q))
+}
+
+/// `base.T` of the Apple syntax: each bare `vN` is `vN.T`, or, in a 128-bit
+/// arrangement, the `qN` a form takes there, as LLVM matches one
+/// (`sha256h.4s v0, v1, v2` is `sha256h q0, q1, v2.4s`).
+fn encode_apple(base: &str, size: u8, q: bool, ops: &[Opnd]) -> Result<u32, String> {
+    let bare: Vec<usize> = (0..ops.len())
+        .filter(|&i| matches!(ops[i], Opnd::VBare(_)))
+        .collect();
+    let views = if q { 1u32 << bare.len() } else { 1 };
+    let mut first_err = None;
+    for pick in 0..views {
+        let mut v = ops.to_vec();
+        for (k, &i) in bare.iter().enumerate() {
+            let Opnd::VBare(num) = ops[i] else { continue };
+            v[i] = match pick >> k & 1 {
+                0 => Opnd::VecReg { num, size, q },
+                _ => Opnd::QReg(num),
+            };
+        }
+        match encode(base, &v) {
+            Ok(w) => return Ok(w),
+            Err(e) => {
+                first_err.get_or_insert(e);
+            }
+        }
+    }
+    Err(first_err.unwrap_or_default())
 }
 
 /// The hand-written forms, ahead of the catalog.
@@ -930,11 +990,21 @@ fn encode_written(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
             },
         ] = *ops
         {
-            if size != 0 || s1 != 0 || q != q1 {
-                return Err(String::from("inline asm: vector mov must be 8b/16b"));
+            // Any arrangement names the register's bytes, as LLVM accepts it.
+            if size != s1 || q != q1 || size > 3 {
+                return Err(String::from("inline asm: vector mov arrangements differ"));
             }
-            let src = Opnd::VecReg { num: rn, size, q };
-            return encode_catalog("orr", &[Opnd::VecReg { num: rd, size, q }, src, src]);
+            let src = Opnd::VecReg {
+                num: rn,
+                size: 0,
+                q,
+            };
+            let dst = Opnd::VecReg {
+                num: rd,
+                size: 0,
+                q,
+            };
+            return encode_catalog("orr", &[dst, src, src]);
         }
         match *ops {
             [

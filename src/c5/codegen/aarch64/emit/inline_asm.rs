@@ -703,12 +703,7 @@ impl<'a> AsmOperands<'a> {
             // is `vN`, which an instruction takes only with an arrangement.
             AsmConstraint::Fp => match is64 {
                 Some(is_d) => Opnd::VReg { num: r, is_d },
-                None => {
-                    return Err(alloc::format!(
-                        "aarch64 inline asm: `%{idx}` names `v{r}`, which takes an arrangement \
-                         (`%{idx}.4s`) or a view (`%s{idx}`, `%d{idx}`, `%q{idx}`)"
-                    ));
-                }
+                None => Opnd::VBare(r),
             },
             // A memory operand (`m`, `Q`) substitutes as `[xN]`, the register
             // holding its address.
@@ -1959,7 +1954,19 @@ impl<'a> TemplateStream<'a> {
         use super::table::Opnd;
         let mut table_ops: Vec<Opnd> = Vec::new();
         let mut pending: Option<(usize, alloc::string::String)> = None;
+        // A bare `%N` of a `w` operand is `vN`, which only an arranged
+        // mnemonic of the Apple syntax takes without a view.
+        let apple = super::table::apple_arrangement(&insn.mnemonic).is_some();
         for o in &insn.operands {
+            if let AsmOpndA64::Ref { idx, is64: None } = *o
+                && !apple
+                && let Ok(Opnd::VBare(r)) = ops.conv(o)
+            {
+                return Err(alloc::format!(
+                    "aarch64 inline asm: `%{idx}` names `v{r}`, which takes an arrangement \
+                     (`%{idx}.4s`) or a view (`%s{idx}`, `%d{idx}`, `%q{idx}`)"
+                ));
+            }
             if let AsmOpndA64::ImmExpr(e) = o
                 && crate::c5::asm::is_template_label_expr(e, &self.label_names)
             {
@@ -2745,6 +2752,7 @@ fn concrete_opnd(o: &super::asm::AsmOpndA64) -> Option<super::table::Opnd> {
     use super::table::Opnd;
     Some(match *o {
         AsmOpndA64::Imm(v) => Opnd::Imm(v),
+        AsmOpndA64::VBare(n) => Opnd::VBare(n),
         AsmOpndA64::FpImm(v) => Opnd::FpImm(v),
         AsmOpndA64::Lsl(s) => Opnd::Lsl(s),
         AsmOpndA64::Msl(s) => Opnd::Msl(s),

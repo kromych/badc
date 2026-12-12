@@ -550,6 +550,11 @@ impl TypeTable {
                 info.align = info.align.or(Some(self.align_of(info.child).max(1) as u32));
             }
         }
+        // The child's own alignment is no alignment, as Zig's `ptrType` has it.
+        let natural = info.packed.is_none() && info.align.is_some();
+        if natural && info.align.map(u64::from) == self.settled_align(info.child) {
+            info.align = None;
+        }
         if let Some(&id) = self.ptr_cache.get(&info) {
             return id;
         }
@@ -557,6 +562,22 @@ impl TypeTable {
         self.types.push(TypeKind::Pointer(info.clone()));
         self.ptr_cache.insert(info, id);
         id
+    }
+
+    /// The alignment of `id` once no container layout it depends on is pending.
+    fn settled_align(&self, id: TypeId) -> Option<u64> {
+        match self.get(id) {
+            TypeKind::Struct(s) if s.align == 0 => None,
+            TypeKind::Union(u) if u.align == 0 => None,
+            TypeKind::Array(a) => self.settled_align(a.child),
+            TypeKind::Int { .. }
+            | TypeKind::Float { .. }
+            | TypeKind::Bool
+            | TypeKind::Pointer(_)
+            | TypeKind::Struct(_)
+            | TypeKind::Union(_) => Some(self.align_of(id)),
+            _ => None,
+        }
     }
 
     pub fn intern_slice(

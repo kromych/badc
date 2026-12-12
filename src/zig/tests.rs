@@ -5879,6 +5879,35 @@ pub fn main() u8 {
     );
 }
 
+/// A pointer type whose alignment is its child's is the pointer type
+/// without one, and `@typeInfo` gives it no alignment.
+#[test]
+fn a_pointer_aligned_as_its_child_is_the_unaligned_pointer() {
+    run_zig_both(
+        r#"
+fn Aligned(comptime T: type, comptime a: ?usize) type {
+    return *align(if (a) |x| x else @alignOf(T)) T;
+}
+const S = struct { a: u64, b: u8 };
+pub fn main() u8 {
+    if (*align(1) [3]u8 != *[3]u8) return 1;
+    if (*align(4) u32 != *u32) return 2;
+    if (*align(2) u32 == *u32) return 3;
+    if (Aligned(S, null) != *S or Aligned([3]u8, null) != *[3]u8) return 4;
+    if (Aligned(S, 16) == *S) return 5;
+    if (@typeInfo(*align(1) u8).pointer.attrs.@"align" != null) return 6;
+    if (@typeInfo(*align(2) u8).pointer.attrs.@"align".? != 2) return 7;
+    if ([]align(1) u8 != []u8 or [*]align(8) u64 != [*]u64) return 8;
+    var x: [3]u8 = .{ 1, 2, 3 };
+    const p: Aligned([3]u8, null) = &x;
+    if (@TypeOf(p) != *[3]u8) return 9;
+    return p[2] - 3;
+}
+"#,
+        0,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

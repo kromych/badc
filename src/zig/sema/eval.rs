@@ -536,6 +536,9 @@ impl Sema {
                     }),
                     None => None,
                 };
+                if align.is_some() {
+                    self.ensure_type_laid_out(child);
+                }
                 self.types.intern_ptr(PtrTypeInfo {
                     size: pt.size,
                     is_const: pt.is_const,

@@ -1,6 +1,7 @@
 pub mod char {
     pub const REPLACEMENT_CHARACTER: char = '\u{FFFD}';
     pub const MAX: char = '\u{10FFFF}';
+    pub const UNICODE_VERSION: (u8, u8, u8) = (18, 0, 0);
 
     #[derive(Copy, Clone, PartialEq, Eq, Debug)]
     pub struct DecodeUtf16Error {

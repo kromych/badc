@@ -664,6 +664,199 @@ pub mod slice {
         (head, tail)
     }
 
+    pub fn as_chunks_mut<const N: usize, T>(s: &mut [T]) -> (&mut [[T; N]], &mut [T]) {
+        assert!(N != 0, "chunk size must be non-zero");
+        let len = s.len() / N;
+        let rem_off = len * N;
+        let ptr = s.as_mut_ptr();
+        let tail_len = s.len() - rem_off;
+        let head = unsafe { from_raw_parts_mut(ptr as *mut [T; N], len) };
+        let tail = unsafe { from_raw_parts_mut(ptr.add(rem_off), tail_len) };
+        (head, tail)
+    }
+
+    pub fn trim_ascii_start(s: &[u8]) -> &[u8] {
+        let mut i: usize = 0;
+        while i < s.len() {
+            let b = s[i];
+            if b == b' ' || b == b'\t' || b == b'\n' || b == b'\r' || b == 0x0C {
+                i += 1;
+            } else {
+                break;
+            }
+        }
+        &s[i..]
+    }
+
+    pub fn trim_ascii_end(s: &[u8]) -> &[u8] {
+        let mut end = s.len();
+        while end > 0 {
+            let b = s[end - 1];
+            if b == b' ' || b == b'\t' || b == b'\n' || b == b'\r' || b == 0x0C {
+                end -= 1;
+            } else {
+                break;
+            }
+        }
+        &s[..end]
+    }
+
+    pub fn trim_ascii(s: &[u8]) -> &[u8] {
+        trim_ascii_end(trim_ascii_start(s))
+    }
+
+    pub fn clone_from_slice<T: crate::clone::Clone>(dst: &mut [T], src: &[T]) {
+        assert!(dst.len() == src.len(), "source slice length does not match destination slice length");
+        let mut i: usize = 0;
+        while i < src.len() {
+            dst[i] = crate::clone::Clone::clone(&src[i]);
+            i += 1;
+        }
+    }
+
+    pub fn repeat<T: crate::marker::Copy>(s: &[T], n: usize) -> crate::vec::Vec<T> {
+        let mut out = crate::vec::Vec::with_capacity(s.len() * n);
+        let mut k: usize = 0;
+        while k < n {
+            let mut i: usize = 0;
+            while i < s.len() {
+                out.push(s[i]);
+                i += 1;
+            }
+            k += 1;
+        }
+        out
+    }
+
+    pub fn to_vec<T: crate::clone::Clone>(s: &[T]) -> crate::vec::Vec<T> {
+        let mut out = crate::vec::Vec::with_capacity(s.len());
+        let mut i: usize = 0;
+        while i < s.len() {
+            out.push(crate::clone::Clone::clone(&s[i]));
+            i += 1;
+        }
+        out
+    }
+
+    pub trait SliceConcatExt {
+        type Output;
+        fn __concat_slice(slice: &[Self]) -> Self::Output;
+    }
+
+    impl<T: crate::clone::Clone> SliceConcatExt for &[T] {
+        type Output = crate::vec::Vec<T>;
+        fn __concat_slice(slice: &[&[T]]) -> crate::vec::Vec<T> {
+            let mut total: usize = 0;
+            let mut i: usize = 0;
+            while i < slice.len() { total += slice[i].len(); i += 1; }
+            let mut out = crate::vec::Vec::with_capacity(total);
+            i = 0;
+            while i < slice.len() {
+                let mut j: usize = 0;
+                while j < slice[i].len() {
+                    out.push(crate::clone::Clone::clone(&slice[i][j]));
+                    j += 1;
+                }
+                i += 1;
+            }
+            out
+        }
+    }
+
+    impl<T: crate::clone::Clone> SliceConcatExt for crate::vec::Vec<T> {
+        type Output = crate::vec::Vec<T>;
+        fn __concat_slice(slice: &[crate::vec::Vec<T>]) -> crate::vec::Vec<T> {
+            let mut total: usize = 0;
+            let mut i: usize = 0;
+            while i < slice.len() { total += slice[i].len(); i += 1; }
+            let mut out = crate::vec::Vec::with_capacity(total);
+            i = 0;
+            while i < slice.len() {
+                let s = slice[i].as_slice();
+                let mut j: usize = 0;
+                while j < s.len() {
+                    out.push(crate::clone::Clone::clone(&s[j]));
+                    j += 1;
+                }
+                i += 1;
+            }
+            out
+        }
+    }
+
+    impl<T: crate::clone::Clone, const N: usize> SliceConcatExt for [T; N] {
+        type Output = crate::vec::Vec<T>;
+        fn __concat_slice(slice: &[[T; N]]) -> crate::vec::Vec<T> {
+            let mut out = crate::vec::Vec::with_capacity(slice.len() * N);
+            let mut i: usize = 0;
+            while i < slice.len() {
+                let mut j: usize = 0;
+                while j < N {
+                    out.push(crate::clone::Clone::clone(&slice[i][j]));
+                    j += 1;
+                }
+                i += 1;
+            }
+            out
+        }
+    }
+
+    impl SliceConcatExt for &str {
+        type Output = crate::string::String;
+        fn __concat_slice(slice: &[&str]) -> crate::string::String {
+            let mut out = crate::string::String::new();
+            let mut i: usize = 0;
+            while i < slice.len() {
+                out.push_str(slice[i]);
+                i += 1;
+            }
+            out
+        }
+    }
+
+    impl SliceConcatExt for crate::string::String {
+        type Output = crate::string::String;
+        fn __concat_slice(slice: &[crate::string::String]) -> crate::string::String {
+            let mut out = crate::string::String::new();
+            let mut i: usize = 0;
+            while i < slice.len() {
+                out.push_str(slice[i].as_str());
+                i += 1;
+            }
+            out
+        }
+    }
+
+    pub fn concat<Item: SliceConcatExt>(s: &[Item]) -> Item::Output {
+        <Item as SliceConcatExt>::__concat_slice(s)
+    }
+
+    pub struct ChunkBy<T, P> {
+        slice: &[T],
+        pred: P,
+    }
+    impl<T, P: FnMut(&T, &T) -> bool> crate::iter::Iterator for ChunkBy<T, P> {
+        type Item = &[T];
+        fn next(&mut self) -> Option<&[T]> {
+            if self.slice.is_empty() {
+                return Option::None;
+            }
+            let mut len: usize = 1;
+            while len < self.slice.len() {
+                if !(self.pred)(&self.slice[len - 1], &self.slice[len]) {
+                    break;
+                }
+                len += 1;
+            }
+            let head = &self.slice[..len];
+            self.slice = &self.slice[len..];
+            Option::Some(head)
+        }
+    }
+    pub fn chunk_by<T, P: FnMut(&T, &T) -> bool>(s: &[T], pred: P) -> ChunkBy<T, P> {
+        ChunkBy { slice: s, pred }
+    }
+
     pub struct SliceSplitInclusive<T, P> {
         slice: &[T],
         pred: P,

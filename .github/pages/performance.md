@@ -1,5 +1,6 @@
 ---
 title: Performance
+description: "Benchmarks of badc, the compiler for C, C3, Hare, Modula-2, Fortran, and Zig: compile time, run time, and code size against gcc, clang, tcc, and MSVC on Linux, macOS, and Windows."
 ---
 
 <!--

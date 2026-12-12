@@ -15,7 +15,9 @@
 `badc` is a slim cross-platform optimizing C17 compiler. There is extensive
 support for the older standards and good support for the newer ones, as well
 as support for the numerous GNU C, Clang, and MSVC extensions that real-world
-software requires.
+software requires. Opt-in frontends compile C3, Hare, Modula-2, Fortran, and
+Zig through the same optimizer, assembler, and linker
+([additional frontends](./doc/additional-frontends.md)).
 
 From any host, `badc` builds native images for five targets: macOS on ARM64,
 Linux on ARM64 and x86-64, and Windows on ARM64 and x86-64. It has its own

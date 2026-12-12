@@ -5399,6 +5399,47 @@ pub fn main() u8 {
     );
 }
 
+/// A pointer to a tuple coerced to a slice at comptime points to the
+/// tuple's elements as an array of the slice's element type.
+#[test]
+fn a_tuple_pointer_coerces_to_a_slice_of_its_elements() {
+    run_zig_both(
+        r#"
+fn sumLen(comptime kvs: anytype) usize {
+    var keys: [kvs.len][]const u8 = undefined;
+    for (kvs, 0..) |kv, i| keys[i] = kv.@"0";
+    var n: usize = 0;
+    for (keys) |k| n += k.len;
+    return n;
+}
+fn keyByte(comptime kv: anytype, i: usize) u8 {
+    const k: []const u8 = kv.@"0";
+    return k[i];
+}
+fn varTupleSlice() usize {
+    var t = .{ 4, 5, 6 };
+    _ = &t;
+    const s: []const u16 = &t;
+    return s.len * 1000 + s[2];
+}
+const kvs = .{
+    .{ &.{ 0x2A, 0x86, 0x48 }, 1 },
+    .{ &.{ 0x2B, 0x65, 0x70, 0x71, 0x72 }, 2 },
+    .{ &.{0x2B}, 3 },
+};
+pub fn main() u8 {
+    var r: u8 = 0;
+    if (comptime sumLen(kvs) != 9) r |= 1;
+    if (comptime keyByte(kvs[0], 1) != 0x86) r |= 2;
+    if (comptime keyByte(kvs[1], 4) != 0x72) r |= 4;
+    if (comptime varTupleSlice() != 3 * 1000 + 6) r |= 8;
+    return r;
+}
+"#,
+        0,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

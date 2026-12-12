@@ -2965,6 +2965,10 @@ impl Sema {
                             );
                         }
                         ComptimeVal::Ptr(p) => {
+                            if let Some(s) = self.tuple_ptr_to_slice(file, span, src.ty, p, dst_ty)
+                            {
+                                return s;
+                            }
                             let len = self.array_ptr_len(src.ty, p);
                             return TypedComptime::new(
                                 dst_ty,
@@ -3185,6 +3189,47 @@ impl Sema {
             _ => {}
         }
         TypedComptime::new(dst_ty, src.val)
+    }
+
+    /// The slice `dst_ty` of a pointer to a tuple: Zig coerces the tuple to
+    /// an array of the slice's element type and points to that.
+    fn tuple_ptr_to_slice(
+        &mut self,
+        file: FileId,
+        span: Span,
+        ptr_ty: TypeId,
+        ptr: &ComptimePtr,
+        dst_ty: TypeId,
+    ) -> Option<TypedComptime> {
+        let (TypeKind::Pointer(sp), TypeKind::Pointer(dp)) = (
+            self.types.get(ptr_ty).clone(),
+            self.types.get(dst_ty).clone(),
+        ) else {
+            return None;
+        };
+        if !matches!(self.types.get(sp.child), TypeKind::Struct(s) if s.is_tuple) {
+            return None;
+        }
+        let val = match ptr {
+            ComptimePtr::Const { val, .. } => (**val).clone(),
+            ComptimePtr::Slot {
+                slot,
+                path,
+                offset: 0,
+            } => self.heap.read_path(&self.types, *slot, path)?,
+            _ => return None,
+        };
+        let ComptimeVal::Struct(fields) = &val else {
+            return None;
+        };
+        let len = fields.len();
+        let arr_ty = self.types.intern_array(len as u64, dp.child, None);
+        let arr = self.coerce_comptime(file, span, TypedComptime::new(sp.child, val), arr_ty);
+        let ptr = ComptimePtr::Const {
+            val: alloc::boxed::Box::new(arr.val),
+            ty: arr_ty,
+        };
+        Some(TypedComptime::new(dst_ty, ComptimeVal::Slice { ptr, len }))
     }
 
     fn array_ptr_len(&self, ptr_ty: TypeId, ptr: &ComptimePtr) -> usize {

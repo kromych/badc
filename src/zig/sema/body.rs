@@ -3178,27 +3178,15 @@ impl<'a> FnAnalyzer<'a> {
     ) -> HirExpr {
         let (gid, offset) = match val {
             ComptimeVal::Slice {
-                ptr:
-                    ComptimePtr::Bytes {
-                        bytes,
-                        offset,
-                        nul_terminated,
-                    },
+                ptr: ptr @ ComptimePtr::Bytes { .. },
                 ..
             } if self.sema.types.size_of(elem_ty) == 1 => {
-                let (whole, sent) = (
-                    ComptimeVal::Bytes(bytes.clone()),
-                    nul_terminated.then_some(0),
-                );
-                let g = (self.sema).intern_const_seq_global(
-                    elem_ty,
-                    sent,
-                    &whole,
-                    bytes.len(),
-                    self.file,
-                    span,
-                );
-                (g, *offset as i64)
+                let (data, at) = ptr.byte_object().unwrap_or_default();
+                let n = data.len();
+                let whole = ComptimeVal::Bytes(data);
+                let g =
+                    (self.sema).intern_const_seq_global(elem_ty, None, &whole, n, self.file, span);
+                (g, at as i64)
             }
             _ => (
                 self.sema
@@ -3354,14 +3342,8 @@ impl<'a> FnAnalyzer<'a> {
                 ty,
                 span,
             },
-            ComptimeVal::Ptr(ComptimePtr::Bytes {
-                mut bytes,
-                offset,
-                nul_terminated,
-            }) => {
-                if nul_terminated {
-                    bytes.push(0);
-                }
+            ComptimeVal::Ptr(ptr @ ComptimePtr::Bytes { .. }) => {
+                let (bytes, offset) = ptr.byte_object().unwrap_or_default();
                 let base = HirExpr {
                     kind: HirExprKind::ConstData {
                         bytes,

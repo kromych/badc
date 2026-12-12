@@ -2986,6 +2986,7 @@ impl Sema {
                                         bytes: b.clone(),
                                         offset: 0,
                                         nul_terminated: true,
+                                        within: None,
                                     },
                                     len: b.len(),
                                 },

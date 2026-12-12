@@ -468,6 +468,7 @@ fn str_val(s: &str) -> ComptimeVal {
             bytes: s.as_bytes().to_vec(),
             offset: 0,
             nul_terminated: true,
+            within: None,
         },
         len: s.len(),
     }

@@ -340,6 +340,7 @@ impl Sema {
                         bytes: data,
                         offset: 0,
                         nul_terminated: true,
+                        within: None,
                     }),
                 ))
             }
@@ -1051,6 +1052,7 @@ impl Sema {
                                 bytes: b,
                                 offset: 0,
                                 nul_terminated: p.sentinel == Some(0),
+                                within: None,
                             },
                             _ => ComptimePtr::Null,
                         };
@@ -1742,6 +1744,7 @@ impl Sema {
             bytes,
             offset: 0,
             nul_terminated: true,
+            within: None,
         };
         TypedComptime::new(ptr_ty, ComptimeVal::Ptr(ptr))
     }

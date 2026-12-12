@@ -62,6 +62,14 @@ fn resolve_single(path: &[ComptimePathStep]) -> Option<(Vec<ComptimePathStep>, b
     Some((out, false))
 }
 
+/// A string and the start of a slice of it.
+#[derive(Debug, Clone)]
+pub struct BytesWithin {
+    pub bytes: Vec<u8>,
+    pub start: usize,
+    pub nul_terminated: bool,
+}
+
 #[derive(Debug, Clone)]
 pub enum ComptimePtr {
     Slot {
@@ -77,6 +85,9 @@ pub enum ComptimePtr {
         bytes: Vec<u8>,
         offset: usize,
         nul_terminated: bool,
+        /// The string `bytes` were sliced from: the object the pointer is
+        /// into at run time.
+        within: Option<Box<BytesWithin>>,
     },
     Global {
         id: GlobalId,
@@ -157,6 +168,28 @@ pub enum ComptimeKey {
 }
 
 impl ComptimePtr {
+    /// The run-time object of the byte pointer `self`, its sentinel
+    /// included, and the pointer's offset in it.
+    pub fn byte_object(&self) -> Option<(Vec<u8>, usize)> {
+        let ComptimePtr::Bytes {
+            bytes,
+            offset,
+            nul_terminated,
+            within,
+        } = self
+        else {
+            return None;
+        };
+        let (mut data, at, nul) = match within.as_deref() {
+            Some(w) => (w.bytes.clone(), w.start + offset, w.nul_terminated),
+            None => (bytes.clone(), *offset, *nul_terminated),
+        };
+        if nul {
+            data.push(0);
+        }
+        Some((data, at))
+    }
+
     pub fn to_key(&self) -> ComptimeKey {
         match self {
             ComptimePtr::Slot { slot, path, offset } => {
@@ -1540,20 +1573,13 @@ fn write_ptr_at(
                 target: *id,
             });
         }
-        ComptimeVal::Ptr(ComptimePtr::Bytes {
-            bytes,
-            offset,
-            nul_terminated,
-        }) => {
-            let mut data = bytes.clone();
-            if *nul_terminated {
-                data.push(0);
-            }
+        ComptimeVal::Ptr(ptr @ ComptimePtr::Bytes { .. }) => {
+            let (data, at) = ptr.byte_object().unwrap_or_default();
             relocs.push(HirReloc::Bytes {
                 offset: off,
                 bytes: data,
                 align: 1,
-                addend: *offset as i64,
+                addend: at as i64,
                 sub_relocs: Vec::new(),
             });
         }

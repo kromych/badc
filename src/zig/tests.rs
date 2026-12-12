@@ -12583,3 +12583,35 @@ pub fn main() u8 {
         7,
     );
 }
+
+#[test]
+fn a_comptime_subslice_points_into_its_string() {
+    run_zig_both(
+        r#"
+const whole = "foo://example.com:8042/over";
+const U = struct { scheme: []const u8, host: []const u8 };
+noinline fn addr(p: [*]const u8) usize {
+    return @intFromPtr(p);
+}
+noinline fn parse(s: []const u8) U {
+    return .{ .scheme = s[0..3], .host = s[6..17] };
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    const sub: []const u8 = whole[6..];
+    if (addr(sub.ptr) == addr(whole) + 6) r |= 1;
+    const nested: []const u8 = whole[2..][4..9];
+    if (addr(nested.ptr) == addr(whole) + 6 and nested.len == 5) r |= 2;
+    const head = comptime whole[0..3].*;
+    if (head[0] == 'f' and head[2] == 'o' and head.len == 3) r |= 4;
+    const e = U{ .scheme = whole[0..3], .host = whole[6..17] };
+    const p = parse(whole);
+    if (e.scheme.ptr == p.scheme.ptr and e.host.ptr == p.host.ptr) r |= 8;
+    const moved = (whole.ptr + 4)[0..2];
+    if (addr(moved) == addr(whole) + 4 and moved[1] == '/') r |= 16;
+    return r;
+}
+"#,
+        31,
+    );
+}

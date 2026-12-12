@@ -661,6 +661,7 @@ impl Sema {
                         bytes,
                         offset: 0,
                         nul_terminated: true,
+                        within: None,
                     }),
                 );
                 let out = if let Some(tt) = target_ty {
@@ -1399,6 +1400,7 @@ impl Sema {
             bytes,
             offset,
             nul_terminated,
+            within,
         }) = b.val
         else {
             return None;
@@ -1420,6 +1422,7 @@ impl Sema {
             bytes,
             offset: offset + i,
             nul_terminated,
+            within,
         };
         Some(EvalFlow::Value(TypedComptime::new(
             ty,
@@ -2574,6 +2577,7 @@ impl Sema {
                         bytes: ba,
                         offset: 0,
                         nul_terminated: sentinel.is_some(),
+                        within: None,
                     };
                     TypedComptime::new(ptr_ty, ComptimeVal::Ptr(bytes))
                 } else {
@@ -3276,10 +3280,12 @@ impl Sema {
                 bytes,
                 offset,
                 nul_terminated,
+                within,
             } => ComptimePtr::Bytes {
                 bytes,
                 offset: usize::try_from(offset as i128 + n * size).ok()?,
                 nul_terminated,
+                within,
             },
             ComptimePtr::Global { id, offset } => ComptimePtr::Global {
                 id,
@@ -3457,10 +3463,41 @@ impl Sema {
             && let Some(bytes) = base.val.as_bytes(&self.heap, &self.types)
         {
             let stop = end.unwrap_or(bytes.len()).min(bytes.len());
+            // A slice of a pointer's bytes is into the string they are part of.
+            let within = match &base.val {
+                ComptimeVal::Ptr(ComptimePtr::Bytes {
+                    bytes,
+                    offset,
+                    nul_terminated,
+                    within,
+                })
+                | ComptimeVal::Slice {
+                    ptr:
+                        ComptimePtr::Bytes {
+                            bytes,
+                            offset,
+                            nul_terminated,
+                            within,
+                        },
+                    ..
+                } => Some(Box::new(match within.as_deref() {
+                    Some(w) => BytesWithin {
+                        start: w.start + offset + lo,
+                        ..w.clone()
+                    },
+                    None => BytesWithin {
+                        bytes: bytes.clone(),
+                        start: offset + lo,
+                        nul_terminated: *nul_terminated,
+                    },
+                })),
+                _ => None,
+            };
             let ptr = ComptimePtr::Bytes {
                 bytes: bytes.get(lo..stop).unwrap_or(&[]).to_vec(),
                 offset: 0,
                 nul_terminated: sub_sentinel == Some(0),
+                within,
             };
             return EvalFlow::Value(TypedComptime::new(result_ty, value(ptr)));
         }

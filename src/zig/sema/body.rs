@@ -3677,6 +3677,12 @@ impl<'a> FnAnalyzer<'a> {
             }
         }
 
+        self.binary_hir(op, l, r, span)
+    }
+
+    /// The run-time `l op r` of two checked operands: pointer arithmetic,
+    /// shifts, folded comparisons, or the operation in their peer type.
+    fn binary_hir(&mut self, op: BinaryOp, l: HirExpr, r: HirExpr, span: Span) -> HirExpr {
         let hop = match op {
             BinaryOp::Add => HirBinOp::Add,
             BinaryOp::AddWrap => HirBinOp::AddWrap,

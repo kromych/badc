@@ -6295,6 +6295,39 @@ pub fn main() u8 {
     );
 }
 
+/// The float builtins give the same values at every width: an `f16` held
+/// as its bits and an `f80` or `f128` held as an `f64` included.
+#[test]
+fn float_builtins_agree_across_widths() {
+    run_zig_both(
+        r#"
+fn check(comptime T: type) u8 {
+    var a: T = 2.25;
+    _ = &a;
+    const got = [_]T{
+        @sqrt(a),           @floor(a),          @sin(a),
+        @log2(a),           @mulAdd(T, a, 0.5, 0.25),
+        @abs(-a),           @mod(-a, 1.0),      @rem(-a, 1.0),
+        @divFloor(-a, 1.0), @min(a, 0.5),
+    };
+    const want = [_]f32{ 1.5, 2.0, 0.7781, 1.1699, 1.375, 2.25, 0.75, -0.25, -3.0, 0.5 };
+    for (got, want, 0..) |g, w, i| {
+        if (@abs(@as(f32, @floatCast(g)) - w) > 0.002) return @intCast(i + 1);
+    }
+    return 0;
+}
+pub fn main() u8 {
+    const r = [_]u8{ check(f16), check(f32), check(f64), check(f80), check(f128) };
+    for (r, 0..) |x, k| {
+        if (x != 0) return @intCast(k * 16 + x);
+    }
+    return 0;
+}
+"#,
+        0,
+    );
+}
+
 /// The exit status of `src` built in `mode`, run under the VM.
 fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
     let opts = CompileOptions::default().with_build_mode(mode);

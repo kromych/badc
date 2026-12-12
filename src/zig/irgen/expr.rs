@@ -1808,8 +1808,14 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         ty: TypeId,
     ) -> ValueId {
         let slot = self.b.alloc_synthetic_local();
-        let sk = store_kind_for(self.types(), ty);
-        let lk = load_kind_for(self.types(), ty);
+        // An `f80` or `f128` scalar is held as an `f64`.
+        let (sk, lk) = match self.types().wide_float_bits(ty) {
+            Some(_) => (StoreKind::F64, LoadKind::F64),
+            None => (
+                store_kind_for(self.types(), ty),
+                load_kind_for(self.types(), ty),
+            ),
+        };
         let bb_t = self.b.new_block();
         let bb_f = self.b.new_block();
         let bb_m = self.b.new_block();
@@ -2171,7 +2177,10 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 HirBinOp::Ge => BinOp::Fge,
                 HirBinOp::Rem => {
                     let cname = if is_f32 { "fmodf" } else { "fmod" };
-                    let call_ty = if is_f16 { TypeId::F32 } else { op_ty };
+                    let call_ty = match fbits {
+                        16 | 32 => TypeId::F32,
+                        _ => TypeId::F64,
+                    };
                     let bidx =
                         self.m
                             .ensure_c_binding_typed(cname, &[call_ty, call_ty], call_ty, false);
@@ -3989,6 +3998,23 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         in_ty: TypeId,
         ret_ty: TypeId,
     ) -> ValueId {
+        // An `f16` is held as its bits: the operation runs on the operands
+        // widened to `f32`, exactly, and its result is rounded back.
+        if self.types().float_bits(in_ty) == Some(16) {
+            let wide: Vec<ValueId> = args.iter().map(|&a| self.emit_f16_to_f32(a)).collect();
+            let half = self.types().float_bits(ret_ty) == Some(16);
+            let ret = if half { TypeId::F32 } else { ret_ty };
+            let r = self.emit_scalar_builtin(op, &wide, TypeId::F32, ret);
+            return if half { self.emit_f32_to_f16(r) } else { r };
+        }
+        // An `f80` or `f128` scalar is held as an `f64`.
+        if self.types().wide_float_bits(in_ty).is_some() {
+            let ret = match self.types().wide_float_bits(ret_ty) {
+                Some(_) => TypeId::F64,
+                None => ret_ty,
+            };
+            return self.emit_scalar_builtin(op, args, TypeId::F64, ret);
+        }
         let is_f32 = self.types().float_bits(in_ty) == Some(32);
         let is_float = self.types().is_float(in_ty);
         let quotient = match op {
@@ -4087,10 +4113,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 let want_min = op == HirBuiltinOp::Min;
                 let mut acc = args[0];
                 for &cur in &args[1..] {
-                    let cmp = if self.types().float_bits(in_ty) == Some(16) {
-                        let (c, a) = (self.emit_f16_to_f32(cur), self.emit_f16_to_f32(acc));
-                        self.float_min_max_takes(want_min, c, a)
-                    } else if is_float {
+                    let cmp = if is_float {
                         self.float_min_max_takes(want_min, cur, acc)
                     } else {
                         let signed = self.types().int_info(in_ty).is_some_and(|(s, _)| s);

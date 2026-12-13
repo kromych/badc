@@ -1,8 +1,8 @@
-//! `f80` and `f128` objects hold the x87 extended or the binary128 image,
-//! and their values compute in binary64, as C's `long double` does: a load
-//! narrows as `crate::c5::softfp` does, a store widens exactly. The backend
-//! converts the target's `long double` format; the other converts through
-//! the branch-free integer sequences here.
+//! An `f80` or `f128` read as a binary64 scalar, as a transcendental
+//! builtin reads it, narrows as `crate::c5::softfp` does, and a binary64
+//! stored into one widens exactly. The backend converts the target's
+//! `long double` format; the other converts through the branch-free
+//! integer sequences here.
 
 use crate::c5::codegen::ssa::build::SsaBuilder;
 use crate::c5::codegen::{LongDoubleKind, Target};

@@ -1,6 +1,6 @@
-//! `f128` arithmetic, comparisons, conversions and rounding through
-//! compiler-rt's binary128 routines, which a link takes from the on-demand
-//! runtime (`libc/lib/float128.c`). A value is its 16-byte image in memory.
+//! `f80` and `f128` operations through compiler-rt's x87 extended (XF) and
+//! binary128 (TF) routines, which a link takes from the on-demand runtime
+//! (`libc/lib/float128.c`). A value is its 16-byte image in memory.
 
 use super::*;
 use crate::c5::softfloat::F128;
@@ -8,9 +8,35 @@ use crate::c5::token::Ty;
 use crate::zig::irgen::c5_type_tag;
 
 impl FnIrGen<'_, '_> {
-    /// Whether a value of `ty` computes through the binary128 routines.
+    /// Whether a value of `ty` computes through the runtime routines.
     pub(super) fn is_soft_float(&self, ty: TypeId) -> bool {
-        self.types().float_bits(ty) == Some(128)
+        self.types().wide_float_bits(ty).is_some()
+    }
+
+    fn soft_format(&self, ty: TypeId) -> Format {
+        let bits = self.types().float_bits(ty);
+        bits.and_then(Format::of_bits).unwrap_or(Format::F128)
+    }
+
+    /// The binary128 routine `name` for `ty`: `__addxf3` for `__addtf3`.
+    fn soft_rt(&self, name: &str, ty: TypeId) -> String {
+        match self.soft_format(ty) {
+            Format::F80 if name.starts_with("__") => name.replacen("tf", "xf", 1),
+            Format::F80 => format!("__{}x", name.trim_end_matches('q')),
+            _ => name.into(),
+        }
+    }
+
+    /// [`Self::call_rt`] of the routine for `ty` named by its binary128 form.
+    fn call_soft(
+        &mut self,
+        name: &str,
+        args: &[(IrVal, TypeId)],
+        ty: TypeId,
+        ret: TypeId,
+    ) -> IrVal {
+        let name = self.soft_rt(name, ty);
+        self.call_rt(&name, args, ret)
     }
 
     /// A call of the runtime routine `name` with `args`, of result type `ret`.
@@ -51,7 +77,7 @@ impl FnIrGen<'_, '_> {
 
     /// The comptime value `v` of type `ty` in a temporary.
     pub(super) fn soft_float_const(&mut self, v: F128, ty: TypeId) -> IrVal {
-        let img = v.image(Format::F128);
+        let img = v.image(self.soft_format(ty));
         let dst = self.alloc_temp_addr(ty);
         let lo = self.b.imm(img as i64);
         self.b.store(dst, lo, StoreKind::I64);
@@ -81,12 +107,11 @@ impl FnIrGen<'_, '_> {
             }
             _ => return None,
         };
-        Some(self.call_rt(name, &[(a, ty), (c, ty)], ty))
+        Some(self.call_soft(name, &[(a, ty), (c, ty)], ty, ty))
     }
 
-    /// The comparison `op` of `ty` values as a 0 or 1: libgcc's routines
-    /// return a value whose relation to 0 is the answer, an unordered pair
-    /// failing it.
+    /// The comparison `op` of `ty` values as 0 or 1: libgcc's result relates
+    /// to 0 as the operands do, and an unordered pair fails the relation.
     pub(super) fn soft_compare(&mut self, op: HirBinOp, a: IrVal, c: IrVal, ty: TypeId) -> ValueId {
         let (name, rel) = match op {
             HirBinOp::Eq => ("__eqtf2", BinOp::Eq),
@@ -96,7 +121,7 @@ impl FnIrGen<'_, '_> {
             HirBinOp::Gt => ("__gttf2", BinOp::Gt),
             _ => ("__getf2", BinOp::Ge),
         };
-        let r = self.call_rt(name, &[(a, ty), (c, ty)], TypeId::C_INT);
+        let r = self.call_soft(name, &[(a, ty), (c, ty)], ty, TypeId::C_INT);
         let r = self.as_scalar(r, TypeId::C_INT);
         self.b.binop_imm(rel, r, 0)
     }
@@ -108,9 +133,13 @@ impl FnIrGen<'_, '_> {
         self.b.mcpy(dst, src, 16, 16);
         let hi_addr = self.b.binop_imm(BinOp::Add, dst, 8);
         let hi = self.b.load(hi_addr, LoadKind::I64);
+        let sign = match self.soft_format(ty) {
+            Format::F80 => 0x8000,
+            _ => i64::MIN,
+        };
         let hi = match abs {
-            true => self.b.binop_imm(BinOp::And, hi, i64::MAX),
-            false => self.b.binop_imm(BinOp::Xor, hi, i64::MIN),
+            true => self.b.binop_imm(BinOp::And, hi, !sign),
+            false => self.b.binop_imm(BinOp::Xor, hi, sign),
         };
         self.b.store(hi_addr, hi, StoreKind::I64);
         IrVal::Addr(dst)
@@ -125,8 +154,7 @@ impl FnIrGen<'_, '_> {
         }
     }
 
-    /// The integer `v` of type `src`, of at most 128 bits, converted to the
-    /// `ty` value nearest it.
+    /// The integer `v` of type `src`, at most 128 bits, rounded to `ty`.
     pub(super) fn soft_from_int(&mut self, v: IrVal, src: TypeId, ty: TypeId) -> IrVal {
         let (signed, bits) = self.soft_int(src).unwrap_or((true, 64));
         if bits <= 64 {
@@ -135,7 +163,7 @@ impl FnIrGen<'_, '_> {
                 true => ("__floatditf", TypeId::I64),
                 false => ("__floatunditf", TypeId::U64),
             };
-            return self.call_rt(name, &[(IrVal::Scalar(sv), arg)], ty);
+            return self.call_soft(name, &[(IrVal::Scalar(sv), arg)], ty, ty);
         }
         let addr = self.as_addr(v, src);
         let limbs = self.load_int_limbs(addr, src);
@@ -146,7 +174,7 @@ impl FnIrGen<'_, '_> {
         };
         let tmp = self.alloc_temp_addr(arg);
         store_limbs(&mut self.b, tmp, &wide);
-        self.call_rt(name, &[(IrVal::Addr(tmp), arg)], ty)
+        self.call_soft(name, &[(IrVal::Addr(tmp), arg)], ty, ty)
     }
 
     /// The `ty` value `v` converted by truncation to the integer type `dst`
@@ -158,11 +186,8 @@ impl FnIrGen<'_, '_> {
         }
         if bits <= 64 {
             let name = if signed { "__fixtfdi" } else { "__fixunstfdi" };
-            let r = self.call_rt(
-                name,
-                &[(v, ty)],
-                if signed { TypeId::I64 } else { TypeId::U64 },
-            );
+            let ret = if signed { TypeId::I64 } else { TypeId::U64 };
+            let r = self.call_soft(name, &[(v, ty)], ty, ret);
             let r = self.as_scalar(r, TypeId::I64);
             return IrVal::Scalar(normalize_int(&mut self.b, r, signed, bits));
         }
@@ -171,7 +196,7 @@ impl FnIrGen<'_, '_> {
         } else {
             ("__fixunstfti", TypeId::U128)
         };
-        let r = self.call_rt(name, &[(v, ty)], wide);
+        let r = self.call_soft(name, &[(v, ty)], ty, wide);
         let addr = self.as_addr(r, wide);
         let limbs = self.load_int_limbs(addr, wide);
         self.store_int_limbs(&limbs, dst)
@@ -180,16 +205,15 @@ impl FnIrGen<'_, '_> {
     /// Panics unless the integer part of `v` fits `bits` bits, as
     /// `check_int_part` does for a binary64 value.
     fn soft_check_int_part(&mut self, v: IrVal, ty: TypeId, signed: bool, bits: u16) {
-        let fmt = Format::F128;
+        let fmt = self.soft_format(ty);
+        let prec = fmt.precision() as u16;
         let two = |e: u16| F128::from_big(&BigInt::from_i128(1).shl(u64::from(e)), fmt);
         let (below, above) = match signed {
             false => (-F128::ONE, two(bits)),
             true => {
+                // The nearest value below -2^(bits-1): 1 or one ulp below.
                 let m = two(bits.max(1) - 1);
-                match bits <= 113 {
-                    true => ((-m).sub(F128::ONE, fmt), m),
-                    false => (F128::from_bits((-m).to_bits() + 1), m),
-                }
+                ((-m).sub(two(bits.saturating_sub(prec)), fmt), m)
             }
         };
         let (lo, hi) = (
@@ -202,15 +226,23 @@ impl FnIrGen<'_, '_> {
         self.check_or_panic(out, PanicFn::IntegerPartOutOfBounds);
     }
 
-    /// The `ty` value `v` narrowed, rounded once, to the float type of
-    /// `bits` bits, 16 or 32.
+    /// The `ty` value `v` rounded once to the 16- or 32-bit float type.
     pub(super) fn soft_narrow(&mut self, v: IrVal, ty: TypeId, bits: u16) -> ValueId {
         let (name, ret) = match bits {
             16 => ("__trunctfhf2", TypeId::F16),
             _ => ("__trunctfsf2", TypeId::F32),
         };
-        let r = self.call_rt(name, &[(v, ty)], ret);
+        let r = self.call_soft(name, &[(v, ty)], ty, ret);
         self.as_scalar(r, ret)
+    }
+
+    /// The `src` value `v` rounded once to the other soft float type `dst`.
+    pub(super) fn soft_convert(&mut self, v: IrVal, src: TypeId, dst: TypeId) -> IrVal {
+        let name = match self.soft_format(src) {
+            Format::F80 => "__extendxftf2",
+            _ => "__trunctfxf2",
+        };
+        self.call_rt(name, &[(v, src)], dst)
     }
 
     /// Whether the builtin `op` over `ty` values runs through the routines.
@@ -250,27 +282,27 @@ impl FnIrGen<'_, '_> {
         match op {
             B::MulAdd => {
                 let a = [(args[0], ty), (args[1], ty), (args[2], ty)];
-                self.call_rt("fmaq", &a, ty)
+                self.call_soft("fmaq", &a, ty, ty)
             }
-            B::Rem => self.call_rt("fmodq", &[(args[0], ty), (args[1], ty)], ty),
+            B::Rem => self.call_soft("fmodq", &[(args[0], ty), (args[1], ty)], ty, ty),
             B::Mod => self.soft_mod(args[0], args[1], ty),
             B::Abs => self.soft_sign(args[0], ty, true),
             B::Min | B::Max => self.soft_min_max(op == B::Min, args, ty),
             B::DivExact | B::DivTrunc | B::DivFloor | B::DivCeil => {
-                let q = self.call_rt("__divtf3", &[(args[0], ty), (args[1], ty)], ty);
-                self.call_rt(rounding, &[(q, ty)], ty)
+                let q = self.call_soft("__divtf3", &[(args[0], ty), (args[1], ty)], ty, ty);
+                self.call_soft(rounding, &[(q, ty)], ty, ty)
             }
-            _ => self.call_rt(rounding, &[(args[0], ty)], ty),
+            _ => self.call_soft(rounding, &[(args[0], ty)], ty, ty),
         }
     }
 
     /// `@mod`: the remainder, taken again from its sum with `b` when negative.
     fn soft_mod(&mut self, a: IrVal, c: IrVal, ty: TypeId) -> IrVal {
-        let r = self.call_rt("fmodq", &[(a, ty), (c, ty)], ty);
+        let r = self.call_soft("fmodq", &[(a, ty), (c, ty)], ty, ty);
         let zero = self.soft_float_const(F128::ZERO, ty);
         let neg = self.soft_compare(HirBinOp::Lt, r, zero, ty);
-        let sum = self.call_rt("__addtf3", &[(r, ty), (c, ty)], ty);
-        let fixed = self.call_rt("fmodq", &[(sum, ty), (c, ty)], ty);
+        let sum = self.call_soft("__addtf3", &[(r, ty), (c, ty)], ty, ty);
+        let fixed = self.call_soft("fmodq", &[(sum, ty), (c, ty)], ty, ty);
         let (r, fixed) = (self.as_addr(r, ty), self.as_addr(fixed, ty));
         IrVal::Addr(self.emit_select_scalar(neg, fixed, r, TypeId::USIZE))
     }
@@ -310,7 +342,7 @@ impl FnIrGen<'_, '_> {
         };
         let mut acc = lanes[0];
         for &cur in &lanes[1..] {
-            acc = self.call_rt(name, &[(acc, elem), (cur, elem)], elem);
+            acc = self.call_soft(name, &[(acc, elem), (cur, elem)], elem, elem);
         }
         acc
     }

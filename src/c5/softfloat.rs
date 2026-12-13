@@ -51,6 +51,11 @@ impl Format {
         })
     }
 
+    /// The significand's width, counting the leading bit.
+    pub fn precision(self) -> u32 {
+        self.prec
+    }
+
     /// The stored fraction's width, without the x87 format's integer bit.
     fn frac_bits(self) -> u32 {
         self.prec - 1

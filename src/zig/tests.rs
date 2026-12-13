@@ -8721,9 +8721,9 @@ pub fn main() u8 {
 }
 
 /// `f80` and `f128` objects hold the x87 extended and the binary128 image,
-/// and their values compute in binary64.
+/// through calls, arrays and structure fields.
 #[test]
-fn f80_and_f128_compute_in_binary64_over_their_storage_images() {
+fn f80_and_f128_objects_hold_their_storage_images() {
     run_zig_opt_verified(
         r#"
 fn half(x: f128) f128 {
@@ -8829,6 +8829,87 @@ pub fn main() u8 {
 }
 fn std_nan() f128 {
     return q(0x7fff_8000_0000_0000_0000_0000_0000_0000);
+}
+"#;
+    for target in [
+        Target::LinuxX64,
+        Target::LinuxAarch64,
+        Target::MacOSAarch64,
+        Target::WindowsX64,
+        Target::WindowsAarch64,
+    ] {
+        let opts = CompileOptions {
+            target,
+            ..CompileOptions::default()
+        };
+        let prog = compile_source_with_options(src, &opts)
+            .unwrap_or_else(|errs| panic!("{}", format_errors(src, &errs)));
+        assert_eq!(Vm::new(prog).run().expect("VM failed"), 0, "{target:?}");
+    }
+    run_zig_both(src, 0);
+}
+
+/// `f80` arithmetic, comparisons, conversions, rounding builtins and
+/// vector lanes round once to the x87 extended format, as Zig defines them
+/// on every target; the expected images are gcc's x87 results.
+#[test]
+fn f80_computes_in_the_x87_extended_format_on_every_target() {
+    let src = r#"
+fn bits(x: f80) u80 {
+    return @bitCast(x);
+}
+fn q(v: u80) f80 {
+    return @bitCast(v);
+}
+pub fn main() u8 {
+    var a = q(0x3fff_8000_0000_0000_0001);
+    var big: u128 = (1 << 100) + 1;
+    var three: f80 = 3;
+    var x32 = q(0x3fff_8000_0080_0000_0001);
+    var x16 = q(0x3fff_8010_0000_0000_0001);
+    _ = .{ &a, &big, &three, &x32, &x16 };
+    if (bits(-a) != 0xbfff_8000_0000_0000_0001) return 1;
+    if (bits(a + a) != 0x4000_8000_0000_0000_0001) return 2;
+    if (!(a > 1) or a == 1 or !(a != 1) or a <= 1) return 3;
+    const fb: f80 = @floatFromInt(big);
+    if (bits(fb) != 0x4063_8000_0000_0000_0000) return 4;
+    if (@as(u128, @intFromFloat(fb)) != 1 << 100) return 5;
+    if (bits(1 / three) != 0x3ffd_aaaa_aaaa_aaaa_aaab) return 6;
+    if (bits(fb / three) != 0x4061_aaaa_aaaa_aaaa_aaab) return 7;
+    if (bits(@sqrt(three - 1)) != 0x3fff_b504_f333_f9de_6484) return 8;
+    if (bits(@mulAdd(f80, a, three, -three)) != 0x3fc1_c000_0000_0000_0000) return 9;
+    if (@rem(fb, three) != 1 or @mod(-fb, three) != 2 or @rem(-fb, three) != -1) return 10;
+    const h = q(0x403b_8000_0000_0000_0000) + 0.5;
+    if (@as(i64, @intFromFloat(@floor(-h))) != -(1 << 60) - 1) return 11;
+    if (@as(i64, @intFromFloat(@ceil(-h))) != -(1 << 60)) return 12;
+    if (@as(i64, @intFromFloat(@round(h))) != (1 << 60) + 1) return 13;
+    if (@as(i64, @intFromFloat(@trunc(-h))) != -(1 << 60)) return 14;
+    if (bits(@abs(-a)) != bits(a)) return 15;
+    if (@as(u32, @bitCast(@as(f32, @floatCast(x32)))) != 0x3f80_0001) return 16;
+    if (@as(u16, @bitCast(@as(f16, @floatCast(x16)))) != 0x3c01) return 17;
+    const nan = q(0x7fff_c000_0000_0000_0000);
+    if (@min(nan, a) != a or @max(a, nan) != a or @min(a, three) != a or @max(a, three) != 3) return 18;
+    if (nan == nan or !(nan != nan) or nan < a or nan >= a) return 19;
+    if (@divFloor(-fb, three) != @floor(-fb / three) or @divTrunc(-fb, three) != @trunc(-fb / three)) return 20;
+    if (@as(i128, @intFromFloat(q(0xc07e_8000_0000_0000_0000))) != -0x8000_0000_0000_0000_0000_0000_0000_0000) return 21;
+    var m: i64 = -(1 << 62) - 1;
+    _ = &m;
+    if (bits(@floatFromInt(m)) != 0xc03d_8000_0000_0000_0002) return 22;
+    var s = a;
+    s -= 1;
+    s *= 2;
+    if (bits(s) != 0x3fc1_8000_0000_0000_0000) return 23;
+    var v: @Vector(2, f80) = .{ a, three };
+    _ = &v;
+    const w = v + v;
+    if (bits(w[0]) != 0x4000_8000_0000_0000_0001 or w[1] != 6) return 24;
+    if (bits(@sqrt(v)[0]) != 0x3fff_8000_0000_0000_0000) return 25;
+    if (bits(@reduce(.Add, v)) != 0x4001_8000_0000_0000_0000 or @reduce(.Max, v) != 3) return 26;
+    const wide: f128 = a;
+    if (@as(u128, @bitCast(wide)) != 0x3fff_0000_0000_0000_0002_0000_0000_0000) return 27;
+    const back: f80 = @floatCast(wide + 0x1p-64 + 0x1p-90);
+    if (bits(back) != 0x3fff_8000_0000_0000_0002) return 28;
+    return 0;
 }
 "#;
     for target in [

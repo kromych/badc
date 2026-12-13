@@ -1109,10 +1109,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 }
             }
             HirExprKind::WideInt(v) => self.store_big_int(v, ty),
-            // An `f80` or `f128` scalar is held as an `f64`.
             HirExprKind::Float(v) => match self.types().float_bits(ty) {
                 Some(16) => IrVal::Scalar(self.b.imm(v.image(Format::F16) as i64)),
-                Some(128) => self.soft_float_const(*v, ty),
+                Some(80 | 128) => self.soft_float_const(*v, ty),
                 Some(32) => IrVal::Scalar(self.b.imm_f32(v.image(Format::F32) as u32)),
                 _ => IrVal::Scalar(self.emit_f64_imm(v.to_f64())),
             },
@@ -2571,6 +2570,13 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 let bits = self.types().float_bits(dst_ty).unwrap_or(32);
                 IrVal::Scalar(self.soft_narrow(ov, src_ty, bits))
             }
+            HirCastKind::FloatToFloat
+                if self.is_soft_float(src_ty)
+                    && self.is_soft_float(dst_ty)
+                    && self.types().float_bits(src_ty) != self.types().float_bits(dst_ty) =>
+            {
+                self.soft_convert(ov, src_ty, dst_ty)
+            }
             HirCastKind::IntToFloat if self.types().wide_int_signed(src_ty).is_some() => {
                 let signed = self.int_bits(src_ty).is_some_and(|(s, _)| s);
                 let addr = self.as_addr(ov, src_ty);
@@ -2635,7 +2641,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             }
             HirCastKind::FloatToFloat => {
                 let fv = self.as_scalar(ov, src_ty);
-                // `f80` and `f128` compute in binary64.
+                // An `f80` or `f128` narrows to binary64 when read as a
+                // scalar and widens exactly when stored.
                 let sb = self.types().float_bits(src_ty).unwrap_or(64).min(64);
                 let db = self.types().float_bits(dst_ty).unwrap_or(64).min(64);
                 let out = match (sb, db) {

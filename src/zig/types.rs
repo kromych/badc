@@ -1186,8 +1186,8 @@ impl TypeTable {
         }
     }
 
-    /// The width of an `f80` or `f128` type, whose objects hold a storage
-    /// image and whose values compute in binary64.
+    /// The width of an `f80` or `f128` type, whose values are storage
+    /// images that compute through the runtime routines.
     pub fn wide_float_bits(&self, id: TypeId) -> Option<u16> {
         self.float_bits(id).filter(|&bits| bits > 64)
     }

@@ -91,14 +91,13 @@ builds each one on its own. `-c -o` does not take C inputs beside Zig ones.
 ## Limitations
 
 - `f80` and `f128` objects hold their storage formats, and `c_longdouble`
-  is the target's C `long double`. Run-time `f128` arithmetic,
-  comparisons, conversions and the rounding builtins round once to
-  binary128 through compiler-rt's routines, which the runtime supplies
-  where the platform does not; run-time `f80` arithmetic runs in
-  binary64, as on C's `long double`. Comptime arithmetic rounds once to
-  the operation's type, `comptime_float` being binary128. `@sin`, `@cos`,
-  `@tan`, `@exp`, `@exp2`, `@log`, `@log2` and `@log10` compute in
-  binary64 for both.
+  is the target's C `long double`. Run-time arithmetic, comparisons,
+  conversions and the rounding builtins round once to the type's format,
+  x87 extended or binary128, through compiler-rt's routines, which the
+  runtime supplies where the platform does not. Comptime arithmetic
+  rounds once to the operation's type, `comptime_float` being binary128.
+  `@sin`, `@cos`, `@tan`, `@exp`, `@exp2`, `@log`, `@log2` and `@log10`
+  compute in binary64 for both.
 - Comptime calls nest as deep as the compile thread's stack holds: 12483
   levels in a release build of the driver, which reserves 1 GiB, and
   1000 where a library caller's stack is not known.

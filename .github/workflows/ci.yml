@@ -2192,6 +2192,10 @@ jobs:
         run: chmod +x target/release/badc*
       - name: qemu setup (fetch source + build config)
         run: python demos/qemu/setup.py
+      # A stalled boot's capture attaches gdb to the emulator, which Yama's
+      # ptrace_scope 1 on the runner allows only to the emulator's parent.
+      - name: let the stall capture attach
+        run: sudo sysctl -w kernel.yama.ptrace_scope=0
       - name: qemu smoke (badc build + self-link + boot)
         # The step cap bounds a hang in the compile/link/boot chain well below
         # the job cap; each boot is separately bounded by BADC_QEMU_BOOT_TIMEOUT.

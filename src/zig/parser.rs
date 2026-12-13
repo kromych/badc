@@ -530,9 +530,11 @@ impl Parser {
     ) -> FnProto {
         let start = self.span();
         self.expect(&TokenKind::KwFn, "'fn'");
+        let mut name_span = start;
         let name = if allow_name {
             if let TokenKind::Ident(s) = self.peek().clone() {
-                self.check_not_primitive(&s, self.span());
+                name_span = self.span();
+                self.check_not_primitive(&s, name_span);
                 self.bump();
                 Some(s)
             } else {
@@ -617,6 +619,7 @@ impl Parser {
         let ret_ty = self.parse_return_type();
         FnProto {
             name,
+            name_span,
             linkage,
             extern_lib,
             is_inline,
@@ -644,7 +647,7 @@ impl Parser {
         }
     }
 
-    fn parse_block(&mut self, label: Option<String>) -> ExprId {
+    fn parse_block(&mut self, label: Option<Label>) -> ExprId {
         let start = self.span();
         if !self.enter_depth() {
             return self.alloc_expr(
@@ -1898,7 +1901,8 @@ impl Parser {
         }
     }
 
-    fn parse_labeled_expr(&mut self, start: Span, label: String) -> ExprId {
+    fn parse_labeled_expr(&mut self, start: Span, name: String) -> ExprId {
+        let label = Label { name, span: start };
         match self.peek() {
             TokenKind::LBrace => self.parse_block(Some(label)),
             TokenKind::KwWhile => self.parse_while(start, Some(label), false),
@@ -1965,7 +1969,7 @@ impl Parser {
         )
     }
 
-    fn parse_while(&mut self, start: Span, label: Option<String>, is_inline: bool) -> ExprId {
+    fn parse_while(&mut self, start: Span, label: Option<Label>, is_inline: bool) -> ExprId {
         self.bump(); // 'while'
         self.expect(&TokenKind::LParen, "'(' after 'while'");
         let cond = self.parse_expr(true);
@@ -2101,7 +2105,7 @@ impl Parser {
         false
     }
 
-    fn parse_for(&mut self, start: Span, label: Option<String>, is_inline: bool) -> ExprId {
+    fn parse_for(&mut self, start: Span, label: Option<Label>, is_inline: bool) -> ExprId {
         self.bump(); // 'for'
         self.expect(&TokenKind::LParen, "'(' after 'for'");
         let mut inputs = Vec::new();
@@ -2151,7 +2155,7 @@ impl Parser {
         )
     }
 
-    fn parse_switch(&mut self, start: Span, label: Option<String>) -> ExprId {
+    fn parse_switch(&mut self, start: Span, label: Option<Label>) -> ExprId {
         self.bump(); // 'switch'
         self.expect(&TokenKind::LParen, "'(' after 'switch'");
         let cond = self.parse_expr(true);

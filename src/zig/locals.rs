@@ -1,16 +1,18 @@
-//! AstGen's checks on the locals a body declares (Zig's `checkUsed`): a
-//! local, parameter or capture neither used nor discarded with `_ = x`, one
-//! both used and discarded, and a `var` never evaluated by reference.
+//! AstGen's checks on the locals and labels of a body: a local, parameter
+//! or capture neither used nor discarded with `_ = x`, one both used and
+//! discarded, and a `var` never evaluated by reference (`checkUsed`); a name
+//! declared again (`detectLocalShadowing`, `scanContainer`); an unused or
+//! redefined label; and a discarded switch or error capture.
 
-use alloc::collections::BTreeSet;
+use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use super::ast::{AssignOp, BinaryOp, Capture};
+use super::ast::{AssignOp, BinaryOp, Capture, Label};
 use super::ast::{
     AstFile, ContainerMember, DeclKind, DestructureTarget, ExprId, ExprKind, FnDecl, ForInput,
-    ParamType, StmtId, StmtKind, SwitchCase, UnaryOp,
+    ParamType, StmtId, StmtKind, SwitchCase, SwitchProng, UnaryOp,
 };
 use super::diag::{Phase, ZigError, ZigNote};
 use super::span::Span;
@@ -63,18 +65,32 @@ struct Local<'a> {
     by_ref: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Block,
+    While,
+    For,
+    Switch,
+}
+
+/// A block, loop or switch: its label, and how its result and a `continue`
+/// operand are taken.
+struct Target<'a> {
+    label: Option<&'a Label>,
+    kind: Kind,
+    used: bool,
+    rl: Rl,
+    cont: Rl,
+}
+
 enum Frame<'a> {
     Local(Local<'a>),
+    /// The start of a branch or prong: a local named as one before it
+    /// shadows that local rather than redeclares it, as past a `Target`.
+    Scope,
     /// A container's declarations, which hide the locals outside it.
-    Namespace(BTreeSet<&'a str>),
-    /// A labeled block, a loop, or a labeled switch: how its result and a
-    /// `continue` operand are taken.
-    Target {
-        label: Option<&'a str>,
-        is_loop: bool,
-        rl: Rl,
-        cont: Rl,
-    },
+    Namespace(BTreeMap<&'a str, Span>),
+    Target(Target<'a>),
 }
 
 /// The errors AstGen reports for the locals of every body in `ast`.
@@ -83,6 +99,7 @@ pub(crate) fn check(ast: &AstFile) -> Vec<ZigError> {
         ast,
         frames: Vec::new(),
         errors: Vec::new(),
+        failed: false,
     };
     w.members(&ast.root_members);
     w.errors.sort_by_key(|e| e.span.start);
@@ -93,6 +110,8 @@ struct Walker<'a> {
     ast: &'a AstFile,
     frames: Vec<Frame<'a>>,
     errors: Vec<ZigError>,
+    /// AstGen stopped at an error that ends the container member it is in.
+    failed: bool,
 }
 
 fn note(span: Span, message: &str) -> ZigNote {
@@ -104,16 +123,69 @@ fn note(span: Span, message: &str) -> ZigNote {
 }
 
 impl<'a> Walker<'a> {
+    fn error(&mut self, span: Span, message: String, notes: &[(Span, &str)]) {
+        let mut e = ZigError::new(Phase::Parse, span, message);
+        e.notes.extend(notes.iter().map(|&(s, m)| note(s, m)));
+        self.errors.push(e);
+    }
+
+    fn fail(&mut self, span: Span, message: String, notes: &[(Span, &str)]) {
+        self.error(span, message, notes);
+        self.failed = true;
+    }
+
     fn declare(&mut self, name: &'a str, span: Span, cat: Cat) {
-        if name != "_" {
-            self.frames.push(Frame::Local(Local {
-                name,
-                span,
-                cat,
-                used: None,
-                discarded: None,
-                by_ref: false,
-            }));
+        if name != "_" && !self.failed {
+            self.shadowing(name, span, cat);
+            self.push_local(name, span, cat);
+        }
+    }
+
+    fn push_local(&mut self, name: &'a str, span: Span, cat: Cat) {
+        self.frames.push(Frame::Local(Local {
+            name,
+            span,
+            cat,
+            used: None,
+            discarded: None,
+            by_ref: false,
+        }));
+    }
+
+    /// A local named as a local in scope or as a declaration of an
+    /// enclosing container.
+    fn shadowing(&mut self, name: &str, span: Span, cat: Cat) {
+        let mut outer = false;
+        let mut found = None;
+        for f in self.frames.iter().rev() {
+            match f {
+                Frame::Local(l) if l.name == name => {
+                    let msg = if outer {
+                        format!(
+                            "{} '{name}' shadows {} from outer scope",
+                            cat.name(),
+                            l.cat.name()
+                        )
+                    } else {
+                        format!("redeclaration of {} '{name}'", l.cat.name())
+                    };
+                    found = Some((msg, l.span, "previous declaration here"));
+                    break;
+                }
+                Frame::Namespace(decls) => {
+                    if let Some(&decl) = decls.get(name) {
+                        let msg = format!("{} shadows declaration of '{name}'", cat.name());
+                        found = Some((msg, decl, "declared here"));
+                        break;
+                    }
+                    outer = true;
+                }
+                Frame::Scope | Frame::Target(_) => outer = true,
+                Frame::Local(_) => {}
+            }
+        }
+        if let Some((msg, prev, what)) = found {
+            self.fail(span, msg, &[(prev, what)]);
         }
     }
 
@@ -123,11 +195,30 @@ impl<'a> Walker<'a> {
         }
     }
 
-    /// Closes the scopes above `mark`, reporting each local they declared.
+    /// Closes the scopes above `mark`, reporting each local and label they
+    /// declared.
     fn close(&mut self, mark: usize) {
+        if self.failed {
+            self.frames.truncate(mark);
+        }
         while self.frames.len() > mark {
-            if let Some(Frame::Local(l)) = self.frames.pop() {
-                self.report(&l);
+            match self.frames.pop() {
+                Some(Frame::Local(l)) => self.report(&l),
+                Some(Frame::Target(Target {
+                    label: Some(l),
+                    used: false,
+                    kind,
+                    ..
+                })) => {
+                    let kind = match kind {
+                        Kind::Block => "block",
+                        Kind::While => "while loop",
+                        Kind::For => "for loop",
+                        Kind::Switch => "switch",
+                    };
+                    self.error(l.span, format!("unused {kind} label"), &[]);
+                }
+                _ => {}
             }
         }
     }
@@ -170,29 +261,26 @@ impl<'a> Walker<'a> {
                     }
                     return;
                 }
-                Frame::Namespace(decls) if decls.contains(name) => return,
+                Frame::Namespace(decls) if decls.contains_key(name) => return,
                 _ => {}
             }
         }
     }
 
-    /// The result locations of a `break` and a `continue` to `label`, or to
-    /// the innermost loop.
-    fn jump_rl(&self, label: Option<&str>) -> (Rl, Rl) {
-        for f in self.frames.iter().rev() {
+    /// The result locations of a `break` and a `continue` to `label`, which
+    /// is used then, or to the innermost loop.
+    fn jump(&mut self, label: Option<&str>) -> (Rl, Rl) {
+        for f in self.frames.iter_mut().rev() {
             match f {
-                Frame::Target {
-                    label: l,
-                    is_loop,
-                    rl,
-                    cont,
-                } if if label.is_some() {
-                    *l == label
-                } else {
-                    *is_loop
-                } =>
-                {
-                    return (*rl, *cont);
+                Frame::Target(t) => {
+                    let hit = match label {
+                        Some(name) => t.label.is_some_and(|l| l.name == name),
+                        None => matches!(t.kind, Kind::While | Kind::For),
+                    };
+                    if hit {
+                        t.used |= label.is_some();
+                        return (t.rl, t.cont);
+                    }
                 }
                 Frame::Namespace(_) => break,
                 _ => {}
@@ -201,16 +289,25 @@ impl<'a> Walker<'a> {
         (Rl::Val, Rl::Val)
     }
 
-    fn target(&mut self, label: &'a Option<String>, is_loop: bool, rl: Rl, cont: Rl) {
-        if label.is_some() || is_loop {
-            let label = label.as_deref();
-            self.frames.push(Frame::Target {
-                label,
-                is_loop,
-                rl,
-                cont,
+    fn target(&mut self, label: &'a Option<Label>, kind: Kind, rl: Rl, cont: Rl) {
+        if let Some(l) = label {
+            let prev = self.frames.iter().rev().find_map(|f| match f {
+                Frame::Target(t) => t.label.filter(|p| p.name == l.name).map(Some),
+                Frame::Namespace(_) => Some(None),
+                _ => None,
             });
+            if let Some(Some(p)) = prev {
+                let msg = format!("redefinition of label '{}'", l.name);
+                self.fail(l.span, msg, &[(p.span, "previous definition here")]);
+            }
         }
+        self.frames.push(Frame::Target(Target {
+            label: label.as_ref(),
+            kind,
+            used: false,
+            rl,
+            cont,
+        }));
     }
 
     fn exprs(&mut self, ids: impl IntoIterator<Item = Option<ExprId>>) {
@@ -220,13 +317,16 @@ impl<'a> Walker<'a> {
     }
 
     fn expr(&mut self, id: ExprId, rl: Rl) {
+        if self.failed {
+            return;
+        }
         let ast = self.ast;
         let e = ast.expr(id);
         match &e.kind {
             ExprKind::Ident(name) => self.ident(name, e.span, rl),
             ExprKind::Block { label, stmts } => {
                 let mark = self.frames.len();
-                self.target(label, false, rl.place(), Rl::Val);
+                self.target(label, Kind::Block, rl.place(), Rl::Val);
                 for &s in stmts {
                     self.stmt(s);
                 }
@@ -264,6 +364,10 @@ impl<'a> Walker<'a> {
             }
             ExprKind::Catch { lhs, capture, rhs } => {
                 self.expr(*lhs, rl.place());
+                if let Some(c) = capture.as_ref().filter(|c| c.name == "_") {
+                    let msg = "discard of error capture; omit it instead".into();
+                    self.error(c.span, msg, &[]);
+                }
                 let mark = self.frames.len();
                 self.capture(capture, Cat::Capture);
                 self.expr(*rhs, rl.place());
@@ -307,7 +411,7 @@ impl<'a> Walker<'a> {
                 let by_ref = capture.as_ref().is_some_and(|c| c.is_ptr);
                 self.expr(*cond, if by_ref { Rl::Ref } else { Rl::Val });
                 let mark = self.frames.len();
-                self.target(label, true, rl.place(), Rl::Val);
+                self.target(label, Kind::While, rl.place(), Rl::Val);
                 self.capture(capture, Cat::Capture);
                 self.exprs([*cont, Some(*body)]);
                 self.close(mark);
@@ -330,7 +434,7 @@ impl<'a> Walker<'a> {
                     }
                 }
                 let mark = self.frames.len();
-                self.target(label, true, rl.place(), Rl::Val);
+                self.target(label, Kind::For, rl.place(), Rl::Val);
                 for c in captures {
                     self.declare(&c.name, c.span, Cat::Capture);
                 }
@@ -351,7 +455,7 @@ impl<'a> Walker<'a> {
                 let operand = if by_ref { Rl::Ref } else { Rl::Val };
                 self.expr(*cond, operand);
                 let outer = self.frames.len();
-                self.target(label, false, rl.place(), operand);
+                self.target(label, Kind::Switch, rl.place(), operand);
                 for p in prongs {
                     for c in &p.cases {
                         match c {
@@ -360,7 +464,9 @@ impl<'a> Walker<'a> {
                             SwitchCase::Unnamed => {}
                         }
                     }
+                    self.prong_discards(p);
                     let mark = self.frames.len();
+                    self.frames.push(Frame::Scope);
                     self.capture(&p.capture, Cat::Capture);
                     self.capture(&p.tag_capture, Cat::TagCapture);
                     self.expr(p.body, rl.place());
@@ -369,14 +475,14 @@ impl<'a> Walker<'a> {
                 self.close(outer);
             }
             ExprKind::Break { label, value } => {
+                let (rl, _) = self.jump(label.as_deref());
                 if let Some(v) = value {
-                    let (rl, _) = self.jump_rl(label.as_deref());
                     self.expr(*v, rl);
                 }
             }
             ExprKind::Continue { label, value } => {
+                let (_, rl) = self.jump(label.as_deref());
                 if let Some(v) = value {
-                    let (_, rl) = self.jump_rl(label.as_deref());
                     self.expr(*v, rl);
                 }
             }
@@ -413,12 +519,16 @@ impl<'a> Walker<'a> {
     /// A branch of an `if`, a `while`'s `else`, with its capture in scope.
     fn branch(&mut self, capture: &'a Option<Capture>, body: ExprId, rl: Rl) {
         let mark = self.frames.len();
+        self.frames.push(Frame::Scope);
         self.capture(capture, Cat::Capture);
         self.expr(body, rl.place());
         self.close(mark);
     }
 
     fn stmt(&mut self, id: StmtId) {
+        if self.failed {
+            return;
+        }
         let ast = self.ast;
         match &ast.stmt(id).kind {
             StmtKind::VarDecl(v) => {
@@ -462,25 +572,54 @@ impl<'a> Walker<'a> {
             | StmtKind::NoSuspend(e) => self.expr(*e, Rl::Val),
             StmtKind::ErrDefer { capture, body } => {
                 let mark = self.frames.len();
-                self.capture(capture, Cat::Capture);
+                if let Some(c) = capture.as_ref().filter(|c| c.name != "_") {
+                    self.push_local(&c.name, c.span, Cat::Capture);
+                }
                 self.expr(*body, Rl::Val);
                 self.close(mark);
             }
         }
     }
 
+    /// A switch prong's `|_|` without a tag capture, and a `_` tag capture.
+    fn prong_discards(&mut self, p: &SwitchProng) {
+        let msg = match (&p.capture, &p.tag_capture) {
+            (Some(c), None) if c.name == "_" => (c.span, "discard of capture; omit it instead"),
+            (_, Some(t)) if t.name == "_" => (t.span, "discard of tag capture; omit it instead"),
+            _ => return,
+        };
+        self.fail(msg.0, msg.1.into(), &[]);
+    }
+
+    /// A container's declarations hide the names outside it; one named as
+    /// a local outside the container is an error.
     fn members(&mut self, members: &'a [ContainerMember]) {
         let ast = self.ast;
-        let names = members
-            .iter()
-            .filter_map(|m| match m {
-                ContainerMember::Decl(d) => match &ast.decl(*d).kind {
-                    DeclKind::Var(v) => Some(v.name.as_str()),
-                    DeclKind::Fn(f) => f.proto.name.as_deref(),
+        let mut names = BTreeMap::new();
+        for m in members {
+            let ContainerMember::Decl(d) = m else {
+                continue;
+            };
+            let (name, span) = match &ast.decl(*d).kind {
+                DeclKind::Var(v) => (v.name.as_str(), v.name_span),
+                DeclKind::Fn(f) => match &f.proto.name {
+                    Some(n) => (n.as_str(), f.proto.name_span),
+                    None => continue,
                 },
+            };
+            let outer = self.frames.iter().rev().find_map(|f| match f {
+                Frame::Local(l) if l.name == name => Some((l.cat, l.span)),
                 _ => None,
-            })
-            .collect();
+            });
+            if let Some((cat, prev)) = outer {
+                let msg = format!(
+                    "declaration '{name}' shadows {} from outer scope",
+                    cat.name()
+                );
+                self.error(span, msg, &[(prev, "previous declaration here")]);
+            }
+            names.insert(name, ast.decl(*d).span);
+        }
         let mark = self.frames.len();
         self.frames.push(Frame::Namespace(names));
         for m in members {
@@ -495,12 +634,14 @@ impl<'a> Walker<'a> {
                 ContainerMember::Test(t) => self.expr(t.body, Rl::Val),
                 ContainerMember::ComptimeBlock { body, .. } => self.expr(*body, Rl::Val),
             }
+            self.failed = false;
         }
         self.close(mark);
     }
 
     /// A function's parameters are in scope for the later parameters' types,
-    /// the return type, and the body; one with no body is not checked.
+    /// the return type, and the body; those of one with no body, as of a
+    /// function type, are not locals.
     fn function(&mut self, f: &'a FnDecl) {
         let p = &f.proto;
         let mark = self.frames.len();
@@ -508,7 +649,7 @@ impl<'a> Walker<'a> {
             if let ParamType::Expr(t) = param.ty {
                 self.expr(t, Rl::Val);
             }
-            if let Some(name) = &param.name {
+            if let Some(name) = param.name.as_ref().filter(|_| f.body.is_some()) {
                 self.declare(name, param.name_span, Cat::Param);
             }
         }
@@ -519,13 +660,10 @@ impl<'a> Walker<'a> {
             p.callconv,
             Some(p.ret_ty),
         ]);
-        match f.body {
-            Some(body) => {
-                self.expr(body, Rl::Val);
-                self.close(mark);
-            }
-            None => self.frames.truncate(mark),
+        if let Some(body) = f.body {
+            self.expr(body, Rl::Val);
         }
+        self.close(mark);
     }
 }
 
@@ -677,5 +815,125 @@ fn g() void {
 }
 "#;
         assert_eq!(errors(src), ["unused local constant @ k"]);
+    }
+
+    #[test]
+    fn a_name_declared_again_is_a_redeclaration_or_shadows() {
+        let src = r#"
+const g = 1;
+fn f1(p: u8, p: u8) void {}
+fn f2() void {
+    const a = 1;
+    const a = 2;
+}
+fn f3(p: u8) void {
+    {
+        const p = 3;
+    }
+}
+fn f4() void {
+    const g = 4;
+}
+fn f5() void {
+    for (xs) |x, x| {}
+}
+fn f6() void {
+    const e = 5;
+    _ = h() catch |e| 0;
+}
+fn f7() void {
+    const a = 1;
+    errdefer |a| {}
+    const S = struct {
+        const a = 6;
+        fn m(q: u8) void {}
+    };
+    _ = .{ a, S };
+}
+extern fn k(g: u8) void;
+"#;
+        assert_eq!(
+            errors(src),
+            [
+                "redeclaration of function parameter 'p' @ p",
+                "  previous declaration here @ p",
+                "redeclaration of local constant 'a' @ a",
+                "  previous declaration here @ a",
+                "local constant 'p' shadows function parameter from outer scope @ p",
+                "  previous declaration here @ p",
+                "local constant shadows declaration of 'g' @ g",
+                "  declared here @ const g = 1;",
+                "redeclaration of capture 'x' @ x",
+                "  previous declaration here @ x",
+                "redeclaration of local constant 'e' @ e",
+                "  previous declaration here @ e",
+                "unused capture @ a",
+                "declaration 'a' shadows local constant from outer scope @ a",
+                "  previous declaration here @ a",
+                "unused function parameter @ q",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_label_must_be_used_and_unique() {
+        let src = r#"
+fn f() void {
+    a: {}
+    b: while (true) {}
+    c: for (xs) |_| {}
+    d: switch (x) { else => {} }
+    f: for (xs) |_| continue :f;
+    g: switch (x) { else => continue :g 1 }
+    h: {
+        break :h;
+    }
+}
+fn r() void {
+    e: {
+        e: while (true) break :e;
+        break :e;
+    }
+}
+"#;
+        assert_eq!(
+            errors(src),
+            [
+                "unused block label @ a",
+                "unused while loop label @ b",
+                "unused for loop label @ c",
+                "unused switch label @ d",
+                "redefinition of label 'e' @ e",
+                "  previous definition here @ e",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_discarded_switch_or_error_capture_is_an_error() {
+        let src = r#"
+fn f() void {
+    _ = g() catch |_| 0;
+    switch (u) {
+        .a => |_| {},
+        else => {},
+    }
+}
+fn f2() void {
+    switch (u) {
+        .b => |_, t| { _ = t; },
+        .c => |v, _| { _ = v; },
+        else => {},
+    }
+}
+"#;
+        assert_eq!(
+            errors(src),
+            [
+                "discard of error capture; omit it instead @ _",
+                "discard of capture; omit it instead @ _",
+                "discard of tag capture; omit it instead @ _",
+            ]
+        );
     }
 }

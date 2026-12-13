@@ -2809,8 +2809,8 @@ pub fn main() u8 {
 fn overflow_builtins_evaluate_at_comptime() {
     run_zig_both(
         r#"
-fn sub(comptime T: type, a: T, b: T) error{Overflow}!T {
-    const ov = @subWithOverflow(a, b);
+fn sub(comptime T: type, x: T, y: T) error{Overflow}!T {
+    const ov = @subWithOverflow(x, y);
     if (ov[1] != 0) return error.Overflow;
     return ov[0];
 }
@@ -5465,9 +5465,9 @@ pub fn main() u8 {
 fn a_tuple_pointer_coerces_to_a_slice_of_its_elements() {
     run_zig_both(
         r#"
-fn sumLen(comptime kvs: anytype) usize {
-    var keys: [kvs.len][]const u8 = undefined;
-    for (kvs, 0..) |kv, i| keys[i] = kv.@"0";
+fn sumLen(comptime pairs: anytype) usize {
+    var keys: [pairs.len][]const u8 = undefined;
+    for (pairs, 0..) |kv, i| keys[i] = kv.@"0";
     var n: usize = 0;
     for (keys) |k| n += k.len;
     return n;
@@ -5806,10 +5806,10 @@ fn a(k: u8) u8 {
     const arr: [v]u8 = @splat(k);
     return take(v) + arr[v - 1];
 }
-fn b(c: bool) u8 {
+fn b(cond: bool) u8 {
     const v = inline for (.{ 1, 2 }) |x| {
         if (x == 2) {
-            if (c) break 5;
+            if (cond) break 5;
             return 1;
         }
     } else 0;
@@ -11976,8 +11976,8 @@ const S = struct {
 };
 const Handle = struct {
     ptr: *S,
-    fn bump(h: Handle) void {
-        h.ptr.n += 1;
+    fn bump(self: Handle) void {
+        self.ptr.n += 1;
     }
 };
 var inst: S = undefined;
@@ -13999,17 +13999,17 @@ pub fn main() u8 {
     many[63] = true;
     if (big[bi] == 0xabcdef and big[bi + 2] == 0x123456 and many[bi * 50] and many[bi + 61] and !many[bi + 62]) n |= 4096;
     var u: @Vector(8, bool) = @splat(false);
-    const q = &u;
-    q[3] = true;
-    q[5] = !q[3];
-    inline for (0..2) |k| q[k * 6] = true;
+    const up = &u;
+    up[3] = true;
+    up[5] = !up[3];
+    inline for (0..2) |k| up[k * 6] = true;
     const kc: usize = 7;
     u[kc] = u[0];
-    var arr: [2]@Vector(8, bool) = .{ @splat(false), @splat(true) };
-    const mp: [*]@Vector(8, bool) = &arr;
+    var pair: [2]@Vector(8, bool) = .{ @splat(false), @splat(true) };
+    const mp: [*]@Vector(8, bool) = &pair;
     mp[0] = u;
     mp[i - 6][3] = false;
-    if (@as(u8, @bitCast(arr[0])) == 0xc9 and @as(u8, @bitCast(arr[1])) == 0xf7 and q.*[i - 4] and mp[1][i - 3]) n |= 8192;
+    if (@as(u8, @bitCast(pair[0])) == 0xc9 and @as(u8, @bitCast(pair[1])) == 0xf7 and up.*[i - 4] and mp[1][i - 3]) n |= 8192;
     const ov = @addWithOverflow(@as(@Vector(4, u8), .{ 255, 1, 200, 0 }), @as(@Vector(4, u8), .{ 1, 1, 100, 0 }));
     if (@as(u4, @bitCast(ov[1])) == 0b0101) n |= 2048;
     return if (n == 16383) 42 else @truncate(n);

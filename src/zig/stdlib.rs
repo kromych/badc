@@ -2286,10 +2286,10 @@ pub const math = struct {
         return @round(x);
     }
 
-    pub fn copysign(magnitude: anytype, sign: anytype) @TypeOf(magnitude) {
+    pub fn copysign(magnitude: anytype, sgn: anytype) @TypeOf(magnitude) {
         const T = @TypeOf(magnitude);
-        if (T == f32) return c.copysignf(magnitude, sign);
-        return c.copysign(magnitude, sign);
+        if (T == f32) return c.copysignf(magnitude, sgn);
+        return c.copysign(magnitude, sgn);
     }
 
     pub fn degreesToRadians(deg: anytype) @TypeOf(deg) {

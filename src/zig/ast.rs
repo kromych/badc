@@ -369,6 +369,7 @@ pub struct FnDecl {
 #[derive(Debug, Clone)]
 pub struct FnProto {
     pub name: Option<String>,
+    pub name_span: Span,
     pub linkage: LinkageKind,
     pub extern_lib: Option<String>,
     pub is_inline: bool,
@@ -524,6 +525,19 @@ pub struct Capture {
     pub span: Span,
 }
 
+/// The label of a block, loop or switch.
+#[derive(Debug, Clone)]
+pub struct Label {
+    pub name: String,
+    pub span: Span,
+}
+
+impl Label {
+    pub fn name_of(label: &Option<Label>) -> Option<&str> {
+        label.as_ref().map(|l| l.name.as_str())
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum ForInput {
     Expr(ExprId),
@@ -639,7 +653,7 @@ pub enum ExprKind {
 
     // Grouping / blocks
     Block {
-        label: Option<String>,
+        label: Option<Label>,
         stmts: Vec<StmtId>,
     },
 
@@ -708,7 +722,7 @@ pub enum ExprKind {
         else_expr: Option<ExprId>,
     },
     While {
-        label: Option<String>,
+        label: Option<Label>,
         is_inline: bool,
         cond: ExprId,
         capture: Option<Capture>,
@@ -718,7 +732,7 @@ pub enum ExprKind {
         else_expr: Option<ExprId>,
     },
     For {
-        label: Option<String>,
+        label: Option<Label>,
         is_inline: bool,
         inputs: Vec<ForInput>,
         captures: Vec<Capture>,
@@ -726,7 +740,7 @@ pub enum ExprKind {
         else_expr: Option<ExprId>,
     },
     Switch {
-        label: Option<String>,
+        label: Option<Label>,
         cond: ExprId,
         prongs: Vec<SwitchProng>,
     },

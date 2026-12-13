@@ -2610,7 +2610,7 @@ impl<'a> FnAnalyzer<'a> {
             }
             ExprKind::Init { ty, fields } => self.check_init(ty, &fields, target_ty, span),
             ExprKind::Block { label, stmts } => {
-                self.check_block(label.as_deref(), &stmts, target_ty, span)
+                self.check_block(Label::name_of(&label), &stmts, target_ty, span)
             }
             ExprKind::If {
                 cond,
@@ -2637,7 +2637,7 @@ impl<'a> FnAnalyzer<'a> {
                 else_capture,
                 else_expr,
             } => self.check_while(
-                label.as_deref(),
+                Label::name_of(&label),
                 is_inline,
                 cond,
                 capture.as_ref(),
@@ -2656,7 +2656,7 @@ impl<'a> FnAnalyzer<'a> {
                 body,
                 else_expr,
             } => self.check_for(
-                label.as_deref(),
+                Label::name_of(&label),
                 is_inline,
                 &inputs,
                 &captures,
@@ -2669,7 +2669,7 @@ impl<'a> FnAnalyzer<'a> {
                 label,
                 cond,
                 prongs,
-            } => self.check_switch(label.as_deref(), cond, &prongs, target_ty, span),
+            } => self.check_switch(Label::name_of(&label), cond, &prongs, target_ty, span),
             ExprKind::Return(val_expr) => self.check_return(val_expr, span),
             ExprKind::Break { label, value } => {
                 self.check_break(label.as_deref(), value, false, span)

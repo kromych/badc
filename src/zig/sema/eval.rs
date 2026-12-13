@@ -940,8 +940,8 @@ impl Sema {
                 label: Some(label),
                 stmts,
             } => {
-                self.comptime_blocks.push((label.clone(), target_ty));
-                let flow = self.eval_comptime_block(file, cid, frame, Some(&label), &stmts);
+                self.comptime_blocks.push((label.name.clone(), target_ty));
+                let flow = self.eval_comptime_block(file, cid, frame, Some(&label.name), &stmts);
                 self.comptime_blocks.pop();
                 flow
             }
@@ -979,7 +979,7 @@ impl Sema {
                     file,
                     cid,
                     frame,
-                    label.as_deref(),
+                    Label::name_of(&label),
                     cond,
                     capture.as_ref(),
                     cont,
@@ -988,7 +988,7 @@ impl Sema {
                     else_expr,
                     target_ty,
                 );
-                loop_flow(flow, label.as_deref())
+                loop_flow(flow, Label::name_of(&label))
             }
             ExprKind::For {
                 label,
@@ -1002,14 +1002,14 @@ impl Sema {
                     file,
                     cid,
                     frame,
-                    label.as_deref(),
+                    Label::name_of(&label),
                     &inputs,
                     &captures,
                     body,
                     else_expr,
                     target_ty,
                 );
-                loop_flow(flow, label.as_deref())
+                loop_flow(flow, Label::name_of(&label))
             }
             ExprKind::Switch {
                 label,
@@ -1019,7 +1019,7 @@ impl Sema {
                 file,
                 cid,
                 frame,
-                label.as_deref(),
+                Label::name_of(&label),
                 cond,
                 &prongs,
                 target_ty,

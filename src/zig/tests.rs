@@ -15325,3 +15325,27 @@ pub fn main() u8 {
 "#;
     run_zig_both(src, 201);
 }
+
+/// An aggregate initializer is built in the variable it initializes, as
+/// Zig's result locations: `undefined`, struct, array and `@splat` values
+/// take no temporary, so the frame holds the variables alone.
+#[test]
+fn an_aggregate_initializer_is_built_in_its_variable() {
+    let src = r#"
+const S = struct { buf: [80 * 1024]u8, n: u32 };
+pub fn main() u8 {
+    var s: S = .{ .buf = undefined, .n = 7 };
+    s.buf[5] = 3;
+    var arr: [64 * 1024]u8 = @splat(2);
+    arr[9] = 1;
+    var t: [2][32 * 1024]u8 = .{ @splat(1), undefined };
+    t[1][0] = 4;
+    var u: [16 * 1024]u8 = @splat(5);
+    u = undefined;
+    u[0] = 0;
+    return @intCast(s.buf[5] + s.n + arr[9] + arr[10] + t[0][3] + t[1][0] + u[0]);
+}
+"#;
+    // The VM's 256 KiB stack holds the 224 KiB of variables, not a copy.
+    run_zig_both(src, 18);
+}

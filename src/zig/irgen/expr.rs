@@ -559,18 +559,18 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     if matches!(v.kind, HirExprKind::Undef) && !self.safety {
                         return;
                     }
+                    if self.types().is_aggregate(ty) {
+                        let dst = self.b.local_addr(slot);
+                        self.lower_into(v, dst, ty);
+                        return;
+                    }
                     let rv = self.lower_expr(v);
                     if self.terminated {
                         return;
                     }
-                    if self.types().is_aggregate(ty) {
-                        let dst = self.b.local_addr(slot);
-                        self.copy_val_to_addr(rv, dst, ty);
-                    } else {
-                        let sv = self.as_scalar(rv, ty);
-                        let sk = store_kind_for(self.types(), ty);
-                        self.b.store_local(slot, sv, sk);
-                    }
+                    let sv = self.as_scalar(rv, ty);
+                    let sk = store_kind_for(self.types(), ty);
+                    self.b.store_local(slot, sv, sk);
                 }
             }
             // As AstGen's `assign`, the place is evaluated before the value.
@@ -615,6 +615,10 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 }
                 let dst = self.lower_lvalue(lhs);
                 if self.terminated {
+                    return;
+                }
+                if matches!(rhs.kind, HirExprKind::Undef) {
+                    self.lower_into(rhs, dst, ty);
                     return;
                 }
                 let rv = self.lower_expr(rhs);
@@ -1412,24 +1416,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     return IrVal::Addr(dst);
                 }
                 let dst = self.alloc_temp_addr(ty);
-                let (len, child) = match self.types().get(ty).clone() {
-                    TypeKind::Array(a) => (a.len as usize, a.child),
-                    _ => return IrVal::Addr(dst),
-                };
-                let esz = self.types().size_of(child) as i64;
-                if len as i64 * esz > 64 {
-                    let count = self.b.imm(len as i64);
-                    self.fill_elems(dst, count, v, child);
-                    return IrVal::Addr(dst);
-                }
-                for i in 0..len {
-                    let eaddr = if i == 0 {
-                        dst
-                    } else {
-                        self.b.binop_imm(BinOp::Add, dst, (i as i64) * esz)
-                    };
-                    self.copy_val_to_addr(v, eaddr, child);
-                }
+                self.splat_at(v, dst, ty);
                 IrVal::Addr(dst)
             }
             HirExprKind::Shuffle { a, b: vb, mask } => self.lower_shuffle(a, vb, mask, ty),
@@ -1615,35 +1602,97 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             return IrVal::Void;
         }
         let dst = self.alloc_temp_addr(ty);
+        self.struct_init_at(fields, ty, dst);
+        match self.terminated {
+            true => IrVal::Void,
+            false => IrVal::Addr(dst),
+        }
+    }
+
+    /// Builds the struct literal of type `ty` at `dst`.
+    fn struct_init_at(&mut self, fields: &[(usize, HirExpr)], ty: TypeId, dst: ValueId) {
         let sz = self.types().size_of(ty) as i64;
         let al = self.types().align_of(ty).max(1) as u32;
         self.b.mzero(dst, sz, al);
-        let sinfo = match self.types().get(ty).clone() {
-            TypeKind::Struct(s) => s,
-            _ => return IrVal::Addr(dst),
+        let TypeKind::Struct(sinfo) = self.types().get(ty).clone() else {
+            return;
         };
         for (fidx, fe) in fields {
             let f = &sinfo.fields[*fidx];
             if f.is_comptime || self.types().is_zero_sized(f.ty) {
                 continue;
             }
-            let fv = self.lower_expr(fe);
-            if self.terminated {
-                return IrVal::Void;
-            }
             if sinfo.layout == ContainerLayout::Packed {
+                let fv = self.lower_expr(fe);
+                if self.terminated {
+                    return;
+                }
                 let sv = self.irval_to_packed_bits(fv, f.ty);
                 self.store_packed_field(dst, sinfo.size, f.bit_offset, f.bit_width, sv);
-            } else {
-                let faddr = if f.offset == 0 {
-                    dst
-                } else {
-                    self.b.binop_imm(BinOp::Add, dst, f.offset as i64)
-                };
-                self.copy_val_to_addr(fv, faddr, f.ty);
+                continue;
+            }
+            let faddr = match f.offset {
+                0 => dst,
+                off => self.b.binop_imm(BinOp::Add, dst, off as i64),
+            };
+            self.lower_into(fe, faddr, f.ty);
+            if self.terminated {
+                return;
             }
         }
-        IrVal::Addr(dst)
+    }
+
+    /// Lowers `expr` into the `ty` object at `dst`, as Zig's result
+    /// locations: an aggregate `undefined` and struct, array and splat
+    /// literals are built in place, another value is lowered and copied.
+    fn lower_into(&mut self, expr: &HirExpr, dst: ValueId, ty: TypeId) {
+        let t = self.types();
+        let in_place = expr.ty == ty && t.is_aggregate(ty) && !t.is_zero_sized(ty);
+        let array = matches!(t.get(ty), TypeKind::Array(_));
+        match &expr.kind {
+            HirExprKind::Undef if in_place => {
+                if self.safety {
+                    self.fill_undefined(dst, self.types().size_of(ty));
+                }
+            }
+            HirExprKind::StructInit(fields) if in_place => self.struct_init_at(fields, ty, dst),
+            HirExprKind::ArrayInit { elems, sentinel } if in_place && array => {
+                self.array_init_at(elems, sentinel.as_deref(), ty, dst);
+            }
+            HirExprKind::Splat(e) if in_place && array => {
+                let v = self.lower_expr(e);
+                if !self.terminated {
+                    self.splat_at(v, dst, ty);
+                }
+            }
+            _ => {
+                let v = self.lower_expr(expr);
+                if !self.terminated {
+                    self.copy_val_to_addr(v, dst, ty);
+                }
+            }
+        }
+    }
+
+    /// Stores the element value `v` to every element of the array of type
+    /// `ty` at `dst`.
+    fn splat_at(&mut self, v: IrVal, dst: ValueId, ty: TypeId) {
+        let TypeKind::Array(a) = self.types().get(ty).clone() else {
+            return;
+        };
+        let esz = self.types().size_of(a.child) as i64;
+        if a.len as i64 * esz > 64 {
+            let count = self.b.imm(a.len as i64);
+            self.fill_elems(dst, count, v, a.child);
+            return;
+        }
+        for i in 0..a.len as i64 {
+            let eaddr = match i {
+                0 => dst,
+                _ => self.b.binop_imm(BinOp::Add, dst, i * esz),
+            };
+            self.copy_val_to_addr(v, eaddr, a.child);
+        }
     }
 
     fn lower_array_init(
@@ -1656,45 +1705,46 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             return IrVal::Void;
         }
         let dst = self.alloc_temp_addr(ty);
+        if let TypeKind::Vector(_) = self.types().get(ty) {
+            let sz = self.types().size_of(ty) as i64;
+            let al = self.types().align_of(ty).max(1) as u32;
+            self.b.mzero(dst, sz, al);
+            for (i, e) in elems.iter().enumerate() {
+                let ev = self.lower_expr(e);
+                if self.terminated {
+                    return IrVal::Void;
+                }
+                self.store_lane(dst, ty, i as u32, ev);
+            }
+            return IrVal::Addr(dst);
+        }
+        self.array_init_at(elems, sentinel, ty, dst);
+        match self.terminated {
+            true => IrVal::Void,
+            false => IrVal::Addr(dst),
+        }
+    }
+
+    /// Builds the array literal of type `ty` at `dst`, its sentinel after
+    /// the elements.
+    fn array_init_at(&mut self, elems: &[HirExpr], sentinel: Option<&HirExpr>, ty: TypeId, dst: ValueId) {
         let sz = self.types().size_of(ty) as i64;
         let al = self.types().align_of(ty).max(1) as u32;
         self.b.mzero(dst, sz, al);
-        let child = match self.types().get(ty).clone() {
-            TypeKind::Array(a) => a.child,
-            TypeKind::Vector(_) => {
-                for (i, e) in elems.iter().enumerate() {
-                    let ev = self.lower_expr(e);
-                    if self.terminated {
-                        return IrVal::Void;
-                    }
-                    self.store_lane(dst, ty, i as u32, ev);
-                }
-                return IrVal::Addr(dst);
-            }
-            _ => return IrVal::Addr(dst),
+        let TypeKind::Array(a) = self.types().get(ty).clone() else {
+            return;
         };
-        let esz = self.types().size_of(child) as i64;
-        for (i, e) in elems.iter().enumerate() {
-            let ev = self.lower_expr(e);
-            if self.terminated {
-                return IrVal::Void;
-            }
-            let eaddr = if i == 0 {
-                dst
-            } else {
-                self.b.binop_imm(BinOp::Add, dst, (i as i64) * esz)
+        let esz = self.types().size_of(a.child) as i64;
+        for (i, e) in elems.iter().chain(sentinel).enumerate() {
+            let eaddr = match i {
+                0 => dst,
+                _ => self.b.binop_imm(BinOp::Add, dst, i as i64 * esz),
             };
-            self.copy_val_to_addr(ev, eaddr, child);
-        }
-        if let Some(sent) = sentinel {
-            let sv = self.lower_expr(sent);
+            self.lower_into(e, eaddr, a.child);
             if self.terminated {
-                return IrVal::Void;
+                return;
             }
-            let saddr = (self.b).binop_imm(BinOp::Add, dst, (elems.len() as i64) * esz);
-            self.copy_val_to_addr(sv, saddr, child);
         }
-        IrVal::Addr(dst)
     }
 
     fn lower_shuffle(&mut self, a: &HirExpr, vb: &HirExpr, mask: &[i32], ty: TypeId) -> IrVal {

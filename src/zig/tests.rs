@@ -16035,3 +16035,24 @@ pub fn main() u8 {
         224,
     );
 }
+
+/// `inline for` over a tuple holding run-time values binds them at run
+/// time.
+#[test]
+fn inline_for_over_a_tuple_of_runtime_values_binds_them_at_run_time() {
+    run_zig_both(
+        r#"
+const S = struct { v: u32 };
+pub fn main() u8 {
+    var a: u32 = 1;
+    var b: u32 = 2;
+    inline for (.{ &a, &b }) |t| t.* += 10;
+    var s1: S = .{ .v = 3 };
+    var s2: S = .{ .v = 4 };
+    inline for (.{ &s1, &s2 }) |t| t.v += 100;
+    return @intCast(a + b + s1.v + s2.v);
+}
+"#,
+        230,
+    );
+}

@@ -8800,7 +8800,7 @@ impl<'a> FnAnalyzer<'a> {
                     if let Some(cv) = self
                         .sema
                         .eval_comptime_expr(self.file, self.cid, &env, *e, None)
-                        && !matches!(cv.val, ComptimeVal::RuntimeValue)
+                        && !cv.val.holds_runtime()
                         && let Some(list) = self.sema.seq_elems(&cv)
                     {
                         if !self.capture_operand_ok(*e, cv.ty, captures.get(idx)) {

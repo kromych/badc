@@ -13,6 +13,7 @@ use std::path::Path;
 
 use super::fixture_tables::{BADC_FIXTURES, NATIVE_ELF_FIXTURES, at_level};
 use crate::{Compiler, NativeOptions, Target, emit_native, emit_native_with_options};
+use crate::c5::compiler::types::LONG_DOUBLE_LIBCALLS;
 
 /// Outcome of compiling-and-running a native ELF binary. Mirrors
 /// `super::native::RunOutcome` so failures can be diagnosed
@@ -52,9 +53,24 @@ fn build_and_run_outcome_with_options(src: &str, stem: &str, opts: NativeOptions
         Ok(p) => p,
         Err(e) => return RunOutcome::BuildError(format!("compile: {e}")),
     };
-    let bytes = match emit_native_with_options(&program, Target::LinuxAarch64, opts) {
+    // TODO(#2774): a single image has no provider for a compiler-runtime
+    // routine; a unit calling one is linked with the runtime, as by the CLI.
+    let runtime = (program.extern_function_imports.iter())
+        .any(|(_, n)| LONG_DOUBLE_LIBCALLS.iter().any(|e| e.0 == n));
+    let built = match runtime {
+        true => super::link_executable_with_runtime_as(
+            &program,
+            Target::LinuxAarch64,
+            opts,
+            crate::ExecForm::Pie,
+        )
+        .map_err(|e| format!("link: {e}")),
+        false => (emit_native_with_options(&program, Target::LinuxAarch64, opts))
+            .map_err(|e| format!("emit_native: {e}")),
+    };
+    let bytes = match built {
         Ok(b) => b,
-        Err(e) => return RunOutcome::BuildError(format!("emit_native: {e}")),
+        Err(e) => return RunOutcome::BuildError(e),
     };
 
     let path = super::unique_temp_path("badc-elf-test", stem, ".bin");

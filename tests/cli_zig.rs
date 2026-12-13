@@ -1076,3 +1076,52 @@ fn zig_emit_error_prints_its_severity_once() {
     );
     assert!(!err.contains("error: error:"), "{err}");
 }
+
+/// The address of a `threadlocal` variable is the running thread's, also in
+/// a literal built from it.
+#[test]
+fn zig_threadlocal_address_in_a_literal_is_the_threads() {
+    let dir = TempDir::new("badc-cli-zig-tls");
+    let src = dir.join("prog.zig");
+    std::fs::write(
+        &src,
+        r#"
+threadlocal var tl: [16]u8 = undefined;
+const Stack = struct { sp: *[16]u8, size: usize };
+const View = struct { s: []u8 };
+fn take(s: *const Stack) *[16]u8 {
+    return s.sp;
+}
+fn view(v: *const View) [*]u8 {
+    return v.s.ptr;
+}
+pub fn main() u8 {
+    const direct: *[16]u8 = &tl;
+    var r: u8 = 0;
+    if (take(&.{ .sp = &tl, .size = 16 }) == direct) r |= 1;
+    if (view(&.{ .s = tl[0..4] }) == @as([*]u8, direct)) r |= 2;
+    tl[3] = 7;
+    if (view(&.{ .s = tl[2..] })[1] == 7) r |= 4;
+    return r;
+}
+"#,
+    )
+    .unwrap();
+    for (tag, extra) in [("o0", vec![]), ("opt", vec!["-O", "--verify-ssa"])] {
+        let bin = exe_path(&dir, &format!("prog_{tag}"));
+        let out = badc()
+            .args(&extra)
+            .arg(&src)
+            .arg("-o")
+            .arg(&bin)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "badc ({tag}): {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let run = Command::new(&bin).output().unwrap();
+        assert_eq!(run.status.code(), Some(7), "exit status ({tag})");
+    }
+}

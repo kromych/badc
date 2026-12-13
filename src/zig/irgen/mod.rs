@@ -401,6 +401,8 @@ impl<'a> ModuleIrGen<'a> {
                     target,
                     addend,
                 } => {
+                    // A thread-local variable has no address in the data segment.
+                    debug_assert!(!self.global_is_tls[target.0 as usize]);
                     if let Some(goff) = self.global_offsets[target.0 as usize] {
                         let slot_off = base_off + (*offset as i64);
                         let target_off = goff + *addend;

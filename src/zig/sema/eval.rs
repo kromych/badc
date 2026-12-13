@@ -1235,8 +1235,7 @@ impl Sema {
             && matches!(self.types.get(gty), TypeKind::Array(_))
         {
             let ptr_ty = self.types.place_ptr(gty, attrs);
-            let at =
-                TypedComptime::new(ptr_ty, ComptimeVal::Ptr(ComptimePtr::Global { id, offset }));
+            let at = TypedComptime::new(ptr_ty, self.global_addr(id, offset));
             return self.eval_comptime_slice(at, lo_known, hi, sent, None);
         }
         let base_val = match self.eval_expr_flow(file, cid, frame, base, None) {
@@ -1638,10 +1637,7 @@ impl Sema {
             self.resolve_comptime_global_lvalue(file, cid, frame, operand)
         {
             let gptr_ty = self.types.place_ptr(ty, attrs);
-            return EvalFlow::Value(TypedComptime::new(
-                gptr_ty,
-                ComptimeVal::Ptr(ComptimePtr::Global { id, offset }),
-            ));
+            return EvalFlow::Value(TypedComptime::new(gptr_ty, self.global_addr(id, offset)));
         }
         // Unwrap Optional / ErrorUnion on target_ty to find pointee target type for `&.{ ... }`.
         let ptr_target = target_ty.map(|mut t| {
@@ -1833,6 +1829,15 @@ impl Sema {
                 self.runtime_place_attrs(file, cid, frame, b)
             }
             _ => temp,
+        }
+    }
+
+    /// The address of global `id` at `offset`. A `threadlocal` variable's is
+    /// run-time known, as Zig's Sema takes it with a run-time instruction.
+    fn global_addr(&self, id: GlobalId, offset: i64) -> ComptimeVal {
+        match self.hir_globals.get(id.0 as usize) {
+            Some(g) if g.is_threadlocal => ComptimeVal::RuntimeValue,
+            _ => ComptimeVal::Ptr(ComptimePtr::Global { id, offset }),
         }
     }
 
@@ -3803,10 +3808,7 @@ impl Sema {
                         {
                             // A global receiver is its own place, not a copy.
                             let pty = self.types.place_ptr(ty, attrs);
-                            TypedComptime::new(
-                                pty,
-                                ComptimeVal::Ptr(ComptimePtr::Global { id, offset }),
-                            )
+                            TypedComptime::new(pty, self.global_addr(id, offset))
                         } else {
                             let pty = self.types.intern_one_ptr(base_val.ty, true);
                             TypedComptime::new(

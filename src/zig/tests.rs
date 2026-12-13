@@ -16185,3 +16185,30 @@ pub fn main() u8 {
         15,
     );
 }
+
+/// The address of a `threadlocal` variable is run-time known, so a literal
+/// that holds it or a slice of it is built at run time.
+#[test]
+fn a_threadlocal_address_in_a_literal_is_the_threads() {
+    let src = r#"
+threadlocal var tl: [16]u8 = undefined;
+const Stack = struct { sp: *[16]u8, size: usize };
+const View = struct { s: []u8 };
+fn take(s: *const Stack) *[16]u8 {
+    return s.sp;
+}
+fn view(v: *const View) [*]u8 {
+    return v.s.ptr;
+}
+pub fn main() u8 {
+    const direct: *[16]u8 = &tl;
+    var r: u8 = 0;
+    if (take(&.{ .sp = &tl, .size = 16 }) == direct) r |= 1;
+    if (view(&.{ .s = tl[0..4] }) == @as([*]u8, direct)) r |= 2;
+    tl[3] = 7;
+    if (view(&.{ .s = tl[2..] })[1] == 7) r |= 4;
+    return r;
+}
+"#;
+    assert_eq!(run_zig_vm(src), 7);
+}

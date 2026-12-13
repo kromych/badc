@@ -15505,3 +15505,22 @@ pub fn main() u8 {
     let ok = errs.len() == 1 && errs[0].message == "undeclared identifier `u8`";
     assert!(ok, "{}", format_errors(src, &errs));
 }
+
+/// `@sizeOf`, `@bitSizeOf`, `@alignOf` and `@bitCast` resolve the layout of
+/// a container they reach through an array, before anything else uses it.
+#[test]
+fn a_size_query_resolves_a_container_under_an_array() {
+    let src = r#"
+const Row = packed struct { a: u4, c: u5 };
+const Tab = packed struct { a: u4, c: u5 };
+const n = @sizeOf([3]Row) + @bitSizeOf([3]Row) + @alignOf([3]Row);
+const rows: []const Tab = &@as([2]Tab, @bitCast([_]u9{ 0, 0x1a5 }));
+pub fn main() u8 {
+    var i: usize = 1;
+    _ = &i;
+    const rb: u9 = @bitCast(rows[i]);
+    return @intCast(n + (rb >> 1) - 200);
+}
+"#;
+    run_zig_both(src, 59);
+}

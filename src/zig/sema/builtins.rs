@@ -110,9 +110,7 @@ impl Sema {
             }
             "sizeOf" => {
                 let ty = self.arg_type(file, cid, frame, *args.first()?)?;
-                if let Some(c) = self.types.container_id_of(ty) {
-                    self.ensure_container_fields(c);
-                }
+                self.ensure_type_laid_out(ty);
                 let sz = self.types.size_of(ty);
                 Some(TypedComptime::new(
                     TypeId::COMPTIME_INT,
@@ -121,9 +119,7 @@ impl Sema {
             }
             "bitSizeOf" => {
                 let ty = self.arg_type(file, cid, frame, *args.first()?)?;
-                if let Some(c) = self.types.container_id_of(ty) {
-                    self.ensure_container_fields(c);
-                }
+                self.ensure_type_laid_out(ty);
                 let bs = self.types.bit_size_of(ty);
                 Some(TypedComptime::new(
                     TypeId::COMPTIME_INT,
@@ -132,9 +128,7 @@ impl Sema {
             }
             "alignOf" => {
                 let ty = self.arg_type(file, cid, frame, *args.first()?)?;
-                if let Some(c) = self.types.container_id_of(ty) {
-                    self.ensure_container_fields(c);
-                }
+                self.ensure_type_laid_out(ty);
                 let al = self.types.align_of(ty);
                 Some(TypedComptime::new(
                     TypeId::COMPTIME_INT,

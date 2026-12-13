@@ -929,11 +929,8 @@ impl Sema {
         if src == dst || comptime_num {
             return;
         }
-        for t in [src, dst] {
-            if let Some(c) = self.types.container_id_of(t) {
-                self.ensure_container_fields(c);
-            }
-        }
+        self.ensure_type_laid_out(src);
+        self.ensure_type_laid_out(dst);
         let (s, d) = (self.types.bit_size_of(src), self.types.bit_size_of(dst));
         if s != d {
             let (sn, dn) = (self.types.type_name(src), self.types.type_name(dst));

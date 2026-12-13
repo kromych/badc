@@ -14632,3 +14632,12 @@ fn a_sentinel_of_a_type_that_does_not_compare_is_an_error() {
         format_errors(src, &errs)
     );
 }
+
+/// A unary operator's operand has no result type, as AstGen evaluates it,
+/// and the value coerces to the result type: a negated float literal
+/// becomes an optional float at comptime.
+#[test]
+fn a_negated_float_literal_coerces_to_an_optional_result_type() {
+    let src = "fn f(comptime x: ?f64) f64 {\n    return x.?;\n}\npub fn main() u8 {\n    const P = @Pointer(.many, .{}, f64, -0.0);\n    const s = @typeInfo(P).pointer.sentinel().?;\n    var r: u8 = 0;\n    if (f(-1.5) == -1.5) r |= 1;\n    if (@as(u64, @bitCast(s)) >> 63 == 1) r |= 2;\n    const o: ?f32 = comptime -2.5;\n    if (o.? == -2.5) r |= 4;\n    return r;\n}\n";
+    run_zig_both(src, 7);
+}

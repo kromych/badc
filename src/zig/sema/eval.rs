@@ -853,11 +853,17 @@ impl Sema {
                         (None, _) => EvalFlow::Err,
                     };
                 }
-                let val = match self.eval_expr_flow(file, cid, frame, operand, target_ty) {
+                // The operand has no result type, as AstGen evaluates it.
+                let val = match self.eval_expr_flow(file, cid, frame, operand, None) {
                     EvalFlow::Value(v) => v,
                     other => return other,
                 };
-                self.eval_unary_val(file, span, op, val)
+                match (self.eval_unary_val(file, span, op, val), target_ty) {
+                    (EvalFlow::Value(v), Some(t)) if t != v.ty => {
+                        EvalFlow::Value(self.coerce_comptime(file, span, v, t))
+                    }
+                    (flow, _) => flow,
+                }
             }
             ExprKind::Binary { op, lhs, rhs } => {
                 self.eval_binary_expr(EvalSite { file, cid, span }, frame, op, lhs, rhs, target_ty)

@@ -542,6 +542,34 @@ pub(crate) type InstanceParams = (
 );
 
 impl Sema {
+    /// The safety tag of `u` (see [`UnionInfo::safety_tag`]): an enum of
+    /// its fields for a bare union in the safe build modes, as Zig gives a
+    /// union whose `runtime_tag` is `.safety`.
+    pub fn safety_tag(&mut self, u: &UnionInfo) -> Option<TypeId> {
+        let safe = matches!(
+            self.config.build_mode,
+            BuildMode::Debug | BuildMode::ReleaseSafe
+        );
+        if !safe || u.tag_ty.is_some() || u.layout != ContainerLayout::Auto {
+            return None;
+        }
+        let fields: Vec<EnumFieldInfo> = (u.fields.iter())
+            .map(|f| EnumFieldInfo {
+                name: f.name.clone(),
+                value: f.tag_val,
+            })
+            .collect();
+        let backing_ty = self.types.enum_backing_for_count(fields.len());
+        Some(self.types.alloc_enum(EnumInfo {
+            name: format!("{}.Tag", u.name),
+            backing_ty,
+            tag_explicit: false,
+            fields,
+            non_exhaustive: false,
+            container_id: None,
+        }))
+    }
+
     pub fn checkpoint(&self) -> Checkpoint {
         Checkpoint {
             diags: self.diagnostics.len(),
@@ -1126,6 +1154,7 @@ impl Sema {
                     }
                 }
                 uinfo.fields = fields;
+                uinfo.safety_tag = self.safety_tag(&uinfo);
                 self.types.layout_union(&mut uinfo);
                 *self.types.get_mut(ty) = TypeKind::Union(uinfo);
             }

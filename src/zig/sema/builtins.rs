@@ -2313,6 +2313,7 @@ impl Sema {
                 name: cname,
                 layout,
                 tag_ty: None,
+                safety_tag: None,
                 backing_ty: None,
                 fields: Vec::new(),
                 tag_offset: 0,

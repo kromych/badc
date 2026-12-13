@@ -143,6 +143,7 @@ impl Sema {
                     name: format!("Union_{}", self.types.len()),
                     layout,
                     tag_ty,
+                    safety_tag: None,
                     backing_ty: arg_ty.filter(|_| layout == ContainerLayout::Packed),
                     fields,
                     tag_offset: 0,
@@ -152,6 +153,7 @@ impl Sema {
                     align: 1,
                     container_id: None,
                 };
+                uinfo.safety_tag = self.safety_tag(&uinfo);
                 self.types.layout_union(&mut uinfo);
                 self.types.alloc_union(uinfo)
             }

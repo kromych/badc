@@ -1486,7 +1486,7 @@ fn write_comptime_at(
                 payload,
             } = val
             {
-                if let Some(tag_ty) = u.tag_ty {
+                if let Some(tag_ty) = u.runtime_tag() {
                     write_comptime_at(
                         types,
                         heap,

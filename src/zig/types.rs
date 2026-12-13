@@ -210,6 +210,10 @@ pub struct UnionInfo {
     pub name: String,
     pub layout: ContainerLayout,
     pub tag_ty: Option<TypeId>,
+    /// The tag a bare union carries in the safe build modes, as Zig's
+    /// safety tag: laid out, set and checked as `tag_ty` is, and not part of
+    /// the union's type.
+    pub safety_tag: Option<TypeId>,
     /// A packed union's declared backing integer, `packed union(T)`.
     pub backing_ty: Option<TypeId>,
     pub fields: Vec<UnionFieldInfo>,
@@ -219,6 +223,13 @@ pub struct UnionInfo {
     pub size: u64,
     pub align: u64,
     pub container_id: Option<ContainerId>,
+}
+
+impl UnionInfo {
+    /// The tag stored beside the payload: the declared one or the safety tag.
+    pub fn runtime_tag(&self) -> Option<TypeId> {
+        self.tag_ty.or(self.safety_tag)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1583,7 +1594,7 @@ impl TypeTable {
             (max_payload_size, max_payload_align) = (self.size_of(bt), self.align_of(bt).max(1));
         }
         u.payload_size = max_payload_size;
-        if let Some(tag_ty) = u.tag_ty {
+        if let Some(tag_ty) = u.runtime_tag() {
             let tsz = self.size_of(tag_ty);
             let tal = self.align_of(tag_ty).max(1);
             u.tag_offset = 0;

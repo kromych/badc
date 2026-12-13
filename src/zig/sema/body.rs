@@ -5243,7 +5243,7 @@ impl<'a> FnAnalyzer<'a> {
             }
             TypeKind::Union(u) => {
                 if let Some((idx, f)) = u.fields.iter().enumerate().find(|(_, f)| f.name == fname) {
-                    if let Some(tag_ty) = u.tag_ty {
+                    if let Some(tag_ty) = u.runtime_tag() {
                         self.sema.generic_panic(PanicFn::InactiveUnionField, tag_ty);
                     }
                     return HirExpr {
@@ -5636,7 +5636,7 @@ impl<'a> FnAnalyzer<'a> {
                 span,
             }),
         ];
-        // TODO(#2578): the sentinels of wider integers and of other types.
+        // TODO(#2760): the sentinels of wider integers and of other types.
         let narrow =
             matches!(self.sema.types.get(elem_ty), TypeKind::Int { bits, .. } if *bits <= 64);
         if let Some(value) = sent.filter(|_| narrow) {

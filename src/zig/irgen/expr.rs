@@ -1571,7 +1571,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         }
         if let TypeKind::Union(u) = self.types().get(ty).clone() {
             let f = &u.fields[field_idx];
-            if let Some(tag_ty) = u.tag_ty {
+            if let Some(tag_ty) = u.runtime_tag() {
                 let tv = self.b.imm(f.tag_val as i64);
                 let taddr = if u.tag_offset == 0 {
                     dst
@@ -2849,14 +2849,15 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         self.call_panic_fn([p0, l0, first, p1, l1, second, n]);
     }
 
-    /// Panics unless the tagged union at `addr` of `union_ty` has the field
+    /// Panics unless the union at `addr` of `union_ty`, tagged or with a
+    /// safety tag, has the field
     /// `field_idx` active, naming the active field as Zig's default handler
     /// does.
     fn check_union_field(&mut self, addr: ValueId, union_ty: TypeId, field_idx: usize) {
         let TypeKind::Union(u) = self.types().get(union_ty).clone() else {
             return;
         };
-        let (Some(tag_ty), Some(field)) = (u.tag_ty, u.fields.get(field_idx)) else {
+        let (Some(tag_ty), Some(field)) = (u.runtime_tag(), u.fields.get(field_idx)) else {
             return;
         };
         let taddr = self.b.binop_imm(BinOp::Add, addr, u.tag_offset as i64);

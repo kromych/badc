@@ -2330,6 +2330,45 @@ fn safe_modes_check_enums_for_lengths_and_memcpy() {
     }
 }
 
+/// In the safe modes a bare union carries a hidden tag, as Zig's safety
+/// tag: initialization and whole-union stores set it, reading or writing
+/// another field panics, and the union is larger; the unsafe modes keep the
+/// payload alone and do not check.
+#[test]
+fn a_bare_union_is_checked_in_the_safe_modes() {
+    let aborted = if cfg!(windows) { 3 } else { 134 };
+    let program = |body: &str| {
+        format!(
+            "const B = union {{ p: u8, q: u16 }};\npub fn main() u8 {{\n    var b: B = .{{ .p = 7 }};\n    _ = &b;\n{body}\n}}\n"
+        )
+    };
+    let cases = [
+        ("    return @truncate(b.q);", aborted, 7),
+        (
+            "    b = .{ .q = 300 };\n    b.q += 1;\n    return @truncate(b.q);",
+            45,
+            45,
+        ),
+        ("    b.q = 3;\n    return b.p;", aborted, 3),
+        ("    return @sizeOf(B);", 4, 2),
+        (
+            "    const E = extern union { p: u8, q: u16 };\n    return @sizeOf(E);",
+            2,
+            2,
+        ),
+    ];
+    for (body, safe, fast) in cases {
+        let src = program(body);
+        for (mode, want) in [
+            (BuildMode::Debug, safe),
+            (BuildMode::ReleaseSafe, safe),
+            (BuildMode::ReleaseFast, fast),
+        ] {
+            assert_eq!(vm_status_in(&src, mode), want, "{mode:?}: {body}");
+        }
+    }
+}
+
 /// The safe modes panic on reading or writing a field of a tagged union
 /// while another is active; a switch capture and a whole-union store are
 /// not field accesses.

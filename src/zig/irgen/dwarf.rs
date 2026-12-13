@@ -245,7 +245,7 @@ impl DwarfBuilder {
                         ));
                     }
                 }
-                if let Some(tty) = u.tag_ty {
+                if let Some(tty) = u.runtime_tag() {
                     out.push(self.field(types, String::from("tag"), u.tag_offset as usize, tty));
                 }
                 out

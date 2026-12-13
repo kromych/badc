@@ -296,6 +296,9 @@ pub struct Sema {
     /// Set while the operand of `@TypeOf` is evaluated, which has no run-time
     /// effects: a call on a run-time value yields its return type unrun.
     pub typeof_operand: bool,
+    /// Set while a builtin that computes from its operands' values is
+    /// evaluated: a run-time operand leaves it with no comptime value.
+    pub builtin_needs_values: bool,
     /// The comptime calls and instantiations under way, outermost first.
     call_stack: Vec<CallSite>,
     /// The innermost expression whose comptime evaluation failed, kept
@@ -411,6 +414,7 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
         eval_quota: DEFAULT_EVAL_QUOTA,
         folding_runtime: false,
         typeof_operand: false,
+        builtin_needs_values: false,
         call_stack: Vec::new(),
         comptime_stop: None,
         compile_logs: Vec::new(),

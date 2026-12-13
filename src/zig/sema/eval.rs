@@ -1448,6 +1448,9 @@ impl Sema {
         target_ty: Option<TypeId>,
     ) -> Option<TypedComptime> {
         match self.eval_expr_flow(file, cid, frame, expr, target_ty) {
+            EvalFlow::Value(v) if self.builtin_needs_values && !self.typeof_operand => {
+                (!matches!(v.val, ComptimeVal::RuntimeValue)).then_some(v)
+            }
             EvalFlow::Value(v) => Some(v),
             EvalFlow::Err => None,
             flow => {

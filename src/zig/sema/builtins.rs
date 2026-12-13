@@ -45,8 +45,6 @@ impl Sema {
         Some(ty)
     }
 
-    /// Lazily construct and cache the `std.builtin.Type` tagged union and helper structs
-    /// so `@typeInfo(T)` returns a real Zig value compatible with `std.builtin.Type`.
     /// Evaluate a `@builtin(...)` call at comptime.
     pub(crate) fn eval_comptime_builtin(
         &mut self,
@@ -80,6 +78,23 @@ impl Sema {
     }
 
     fn eval_builtin_in_scope(
+        &mut self,
+        site: EvalSite,
+        frame: &mut EvalFrame,
+        name: &str,
+        args: &[ExprId],
+        target_ty: Option<TypeId>,
+    ) -> Option<TypedComptime> {
+        // As Zig's Sema emits a run-time instruction for a builtin whose
+        // operand is run-time; these use the operand's type or pass it on.
+        let passes = matches!(name, "TypeOf" | "as" | "field" | "compileLog");
+        let outer = core::mem::replace(&mut self.builtin_needs_values, !passes);
+        let res = self.eval_builtin_value(site, frame, name, args, target_ty);
+        self.builtin_needs_values = outer;
+        res
+    }
+
+    fn eval_builtin_value(
         &mut self,
         site: EvalSite,
         frame: &mut EvalFrame,

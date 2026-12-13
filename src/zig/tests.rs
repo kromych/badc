@@ -16146,3 +16146,42 @@ pub fn main() u8 {
         15,
     );
 }
+
+/// A comptime builtin of a run-time operand has no comptime value, so an
+/// inline call whose body returns one stays a call.
+#[test]
+fn a_builtin_of_a_runtime_operand_is_not_folded() {
+    run_zig_both(
+        r#"
+const Handle = enum(u16) {
+    root = 0,
+    _,
+    inline fn idx(self: Handle) usize {
+        return @backingInt(self);
+    }
+    inline fn int(self: Handle) u16 {
+        return @intFromEnum(self);
+    }
+};
+const Split = struct { ratio: u16, left: Handle, right: Handle };
+const Node = union(enum) { leaf: u8, split: Split };
+fn build(nodes: []Node, at: Handle) void {
+    nodes[at.idx()] = .{ .split = .{ .ratio = 5, .left = @enumFromInt(2), .right = @enumFromInt(1) } };
+}
+pub fn main() u8 {
+    var nodes: [3]Node = .{ .{ .leaf = 'A' }, .{ .leaf = 'B' }, undefined };
+    build(&nodes, .root);
+    const s = nodes[0].split;
+    var h: Handle = @enumFromInt(3);
+    _ = &h;
+    var r: u8 = 0;
+    if (s.left.idx() == 2) r |= 1;
+    if (s.right.idx() == 1) r |= 2;
+    if (h.int() == 3) r |= 4;
+    if (@TypeOf(@backingInt(h)) == u16) r |= 8;
+    return r;
+}
+"#,
+        15,
+    );
+}

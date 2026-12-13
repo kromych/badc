@@ -6519,6 +6519,17 @@ impl<'a> FnAnalyzer<'a> {
                         out_fields.push((idx, val_hir));
                     }
                     (self.sema).report_missing_fields(self.file, span, s.is_tuple, &missing);
+                    // The initializers run in source order, then the defaults.
+                    let source_pos = |name: &str| {
+                        fields.iter().position(
+                            |fi| matches!(fi, InitField::Named { name: n, .. } if n == name),
+                        )
+                    };
+                    if is_named {
+                        out_fields.sort_by_key(|(idx, _)| {
+                            source_pos(&s.fields[*idx].name).unwrap_or(usize::MAX)
+                        });
+                    }
                     let res = HirExpr {
                         kind: HirExprKind::StructInit(out_fields),
                         ty,

@@ -15963,3 +15963,26 @@ pub fn main() u8 {
         5,
     );
 }
+
+/// A struct literal's initializers run in source order.
+#[test]
+fn struct_literal_initializers_run_in_source_order() {
+    run_zig_both(
+        r#"
+var trace: u32 = 0;
+fn mark(v: u8) u8 {
+    trace = trace * 10 + v;
+    return v;
+}
+const S = struct { a: u8, b: u8, c: u8 = 0 };
+
+pub fn main() u8 {
+    var s: S = undefined;
+    // Field initializers run in source order: b, then a.
+    s = .{ .b = mark(2), .a = mark(1) };
+    return @intCast(trace + s.a + s.b);
+}
+"#,
+        24,
+    );
+}

@@ -15753,3 +15753,34 @@ pub fn main() u8 {
 "#;
     run_zig_both(src, 24);
 }
+
+/// A method call passes the receiver's address to an `anytype` first
+/// parameter, as Zig's `fieldCallBind`.
+#[test]
+fn a_method_call_passes_an_anytype_receiver_by_address() {
+    run_zig_both(
+        r#"
+const S = struct {
+    x: u32 = 7,
+    fn kind(self: anytype) u32 {
+        const T = @TypeOf(self);
+        if (@typeInfo(T) != .pointer) return 100;
+        return if (@typeInfo(T).pointer.attrs.@"const") 1 else 2;
+    }
+    fn bump(self: anytype) void {
+        self.x += 1;
+    }
+};
+
+pub fn main() u8 {
+    var v: S = .{};
+    const c: S = .{};
+    v.bump();
+    // A method call passes the receiver's address to an `anytype` first
+    // parameter: `*S` for a variable, `*const S` for a constant.
+    return @intCast(v.kind() * 10 + c.kind() + v.x);
+}
+"#,
+        29,
+    );
+}

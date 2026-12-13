@@ -6069,9 +6069,10 @@ impl<'a> FnAnalyzer<'a> {
                     arg_specs.push((coerced.ty, Some(coerced)));
                     continue;
                 }
-                if let Some(et) = p_expected {
-                    recv = self.method_receiver(recv, et, span);
-                }
+                recv = match p_expected {
+                    Some(et) => self.method_receiver(recv, et, span),
+                    None => self.receiver_address(recv, span),
+                };
                 ct_env.insert(
                     pname,
                     TypedComptime::new(recv.ty, ComptimeVal::RuntimeValue),
@@ -6324,6 +6325,25 @@ impl<'a> FnAnalyzer<'a> {
             _ => recv,
         };
         self.coerce_hir(recv, et)
+    }
+
+    /// The receiver of a method call as an `anytype` first parameter: Zig's
+    /// `fieldCallBind` passes its address, or the receiver itself when it is
+    /// a single-item pointer.
+    fn receiver_address(&mut self, recv: HirExpr, span: Span) -> HirExpr {
+        let single_ptr = matches!(self.sema.types.get(recv.ty),
+            TypeKind::Pointer(p) if p.size == PtrSize::One);
+        if single_ptr || self.sema.comptime_only(recv.ty) {
+            return recv;
+        }
+        let child = self.runtime_type_of(&recv);
+        let recv = self.coerce_hir(recv, child);
+        let ty = self.place_ptr_ty(&recv, child, false);
+        HirExpr {
+            kind: HirExprKind::AddrOf(Box::new(recv)),
+            ty,
+            span,
+        }
     }
 
     fn call_extern_fn(

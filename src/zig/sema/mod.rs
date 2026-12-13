@@ -194,6 +194,8 @@ pub struct ContainerData {
     pub resolving: BTreeSet<String>,
     pub comptime_blocks_run: bool,
     pub fields_resolved: bool,
+    /// Whether the resolution of the fields failed.
+    pub fields_failed: bool,
     /// A packed struct's or packed union's backing integer, which Zig
     /// resolves with the layout, where the container's own declarations
     /// are complete.
@@ -1027,6 +1029,7 @@ impl Sema {
             resolving: BTreeSet::new(),
             comptime_blocks_run: false,
             fields_resolved: false,
+            fields_failed: false,
             backing_expr: None,
         });
         self.file_containers.insert(file, cid);
@@ -1099,14 +1102,26 @@ impl Sema {
         true
     }
 
+    /// Resolves the fields of `cid` as an analysis unit of its own, as Zig
+    /// resolves a container's type; a use of one that failed fails too.
     pub fn ensure_container_fields(&mut self, cid: ContainerId) {
         if self.containers[cid.0 as usize].fields_resolved {
+            if self.containers[cid.0 as usize].fields_failed {
+                self.fail_transitively();
+            }
             return;
         }
         self.containers[cid.0 as usize].fields_resolved = true;
         self.resolving.push(cid);
-        self.resolve_container_fields(cid);
+        let failed = self.branch_scope(|s| {
+            s.resolve_container_fields(cid);
+            s.unit_failed == Some(true)
+        });
         self.resolving.pop();
+        if failed {
+            self.containers[cid.0 as usize].fields_failed = true;
+            self.fail_transitively();
+        }
         if self.resolving.is_empty() && !self.unsettled.is_empty() {
             let pending = core::mem::take(&mut self.unsettled);
             let mut done = Vec::new();

@@ -16269,6 +16269,19 @@ pub fn main() u8 {
     );
 }
 
+/// A container's fields are resolved as an analysis unit of their own, as
+/// Zig resolves a container's type: an error in a field type stands
+/// whichever analysis asked for the resolution.
+#[test]
+fn an_error_in_a_field_type_stands_whatever_resolved_it() {
+    let src = "const Bad = struct { x: @compileError(\"field resolved\"), y: u8 };\n\
+               fn f(comptime X: type) u8 {\n    return @intFromBool(@sizeOf(X) > 100);\n}\n\
+               pub fn main() u8 {\n    return f(Bad);\n}\n";
+    let errs = compile_errors(src);
+    assert_eq!(errs.len(), 1, "{}", format_errors(src, &errs));
+    assert_eq!(errs[0].message, "field resolved");
+}
+
 /// A run-time load of a comptime-only type is an error at the load, noted at
 /// the pointer, as Zig's `analyzeLoad`: of a `type` and of a function body.
 #[test]

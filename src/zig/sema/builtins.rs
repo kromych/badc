@@ -2458,6 +2458,7 @@ impl Sema {
             resolving: BTreeSet::new(),
             comptime_blocks_run: false,
             fields_resolved: false,
+            fields_failed: false,
             backing_expr,
         });
         // An enum's tag type and a union's are evaluated in the container's

@@ -201,7 +201,14 @@ pub fn analyze_body_expr(
         },
     };
     // Ensure void or error-union-of-void functions end cleanly with an implicit return.
-    if ret_ty == TypeId::VOID {
+    if analyzer.in_naked_fn() {
+        // The end of a naked function is unreachable (Zig's `zirRetImplicit`).
+        body_block.stmts.push(HirStmt::Expr(HirExpr {
+            kind: HirExprKind::Unreachable,
+            ty: TypeId::NORETURN,
+            span: fn_span,
+        }));
+    } else if ret_ty == TypeId::VOID {
         body_block.stmts.push(HirStmt::Expr(HirExpr {
             kind: HirExprKind::Return(None),
             ty: TypeId::NORETURN,
@@ -367,6 +374,45 @@ impl<'a> FnAnalyzer<'a> {
             span,
         });
         id
+    }
+
+    /// The function is `callconv(.naked)`, whose body has no frame.
+    fn in_naked_fn(&self) -> bool {
+        self.sema.hir_fns[self.fn_id.0 as usize].callconv == CallConvKind::Naked
+    }
+
+    /// Reports a runtime `what` in a naked function, as Zig's `analyzeCall`.
+    fn naked_runtime(&mut self, what: &str, span: Span) {
+        if self.in_naked_fn() {
+            let msg = format!("runtime {what} not allowed in naked function");
+            self.sema.err(self.file, span, msg);
+        }
+    }
+
+    fn fn_callconv(&self, fn_ty: TypeId) -> CallConvKind {
+        match self.sema.types.get(fn_ty) {
+            TypeKind::Fn(f) => f.callconv,
+            _ => CallConvKind::Auto,
+        }
+    }
+
+    /// Reports a call of a naked function, which Zig's `callConvIsCallable`
+    /// refuses, with a note at its declaration when there is one.
+    fn check_callable(&mut self, cc: CallConvKind, span: Span, decl: Option<(FileId, Span)>) {
+        if cc != CallConvKind::Naked {
+            return;
+        }
+        let msg = "unable to call function with calling convention `naked`";
+        match decl {
+            Some((f, at)) => (self.sema).err_with_note_in(
+                self.file,
+                span,
+                msg,
+                f,
+                (at, "function declared here"),
+            ),
+            None => self.sema.err(self.file, span, msg),
+        }
     }
 
     fn bind_local(&mut self, name: String, entry: LocalEntry) {
@@ -1812,6 +1858,22 @@ impl<'a> FnAnalyzer<'a> {
                     if let Some(h) = init_coerced {
                         out.push(HirStmt::Expr(h));
                     }
+                    return;
+                }
+                if self.in_naked_fn()
+                    && (!vd.is_const || ct_val.is_none())
+                    && !self.sema.types.is_zero_sized(ty)
+                    && !self.sema.comptime_only(ty)
+                {
+                    self.sema.err(self.file, span, "local variable in naked function");
+                }
+                // A naked function has no frame for a comptime-known constant.
+                if self.in_naked_fn()
+                    && vd.is_const
+                    && let Some(c) = ct_val.clone()
+                {
+                    let c = self.sema.coerce_comptime(self.file, span, c, ty);
+                    self.bind_local(vd.name.clone(), LocalEntry::Comptime(c));
                     return;
                 }
                 let lid = self.alloc_local(vd.name.clone(), ty, false, align, span);
@@ -6066,6 +6128,13 @@ impl<'a> FnAnalyzer<'a> {
         let Some(fid) = self.sema.instantiate_fn(key, &arg_specs, self.site(span)) else {
             return self.void_expr(span);
         };
+        let callee = &self.sema.hir_fns[fid.0 as usize];
+        let (cc, decl) = (callee.callconv, (callee.file, callee.span));
+        self.check_callable(cc, span, Some(decl));
+        // TODO(#2769): an inline function is called, not inlined.
+        if cc != CallConvKind::Inline {
+            self.naked_runtime("call", span);
+        }
         let ret_ty = self.sema.hir_fns[fid.0 as usize].ret;
         let param_tys: Vec<TypeId> = self.sema.hir_fns[fid.0 as usize]
             .params
@@ -6189,6 +6258,8 @@ impl<'a> FnAnalyzer<'a> {
         pos: CallPos,
     ) -> HirExpr {
         let span = pos.span;
+        self.check_callable(self.fn_callconv(fn_ty), span, None);
+        self.naked_runtime("call", span);
         let (param_tys, ret_ty, is_varargs) = match self.sema.types.get(fn_ty).clone() {
             TypeKind::Fn(fi) => (fi.params, fi.ret, fi.is_varargs),
             _ => (Vec::new(), TypeId::VOID, false),
@@ -6235,6 +6306,8 @@ impl<'a> FnAnalyzer<'a> {
             TypeKind::Fn(fi) => (fi.params, fi.ret, fi.is_varargs),
             _ => (Vec::new(), TypeId::VOID, false),
         };
+        self.check_callable(self.fn_callconv(fn_ty), span, None);
+        self.naked_runtime("call", span);
         let args = self.check_call_args(&param_tys, is_varargs, arg_exprs);
         HirExpr {
             kind: HirExprKind::CallIndirect {
@@ -9688,6 +9761,11 @@ impl<'a> FnAnalyzer<'a> {
     }
 
     fn check_return(&mut self, val_expr: Option<ExprId>, span: Span) -> HirExpr {
+        if self.in_naked_fn() {
+            let note = vec![(span, String::from("can only return using assembly"))];
+            let msg = "cannot return from naked function";
+            self.sema.err_with_notes(self.file, span, msg, note);
+        }
         let val = val_expr.map(|ve| {
             let raw = self.check_expr(ve, Some(self.ret_ty));
             self.check_coercion(ve, &raw, self.ret_ty);
@@ -11267,6 +11345,7 @@ impl<'a> FnAnalyzer<'a> {
                 (HirBuiltinOp::Memset, TypeId::VOID, vec![dst, val])
             }
             "panic" => {
+                self.naked_runtime("@panic", span);
                 let str_ty = self.sema.types.intern_slice(TypeId::U8, true, None);
                 let m0 = self.check_expr(args[0], Some(str_ty));
                 let msg = self.coerce_hir(m0, str_ty);

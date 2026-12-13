@@ -60,6 +60,8 @@ struct FnIrGen<'a, 'b> {
     terminated: bool,
     /// Whether run-time safety checks are emitted here.
     safety: bool,
+    /// `callconv(.naked)`: no frame, so a failed check traps.
+    naked: bool,
 }
 
 pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
@@ -67,6 +69,7 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
     let abi = m.fn_abis[&f.id].clone();
     let param_tys: Vec<TypeId> = f.params.iter().map(|&(_, t)| t).collect();
 
+    let naked = f.callconv == CallConvKind::Naked;
     let mut b = SsaBuilder::new(ent_pc, abi.params.len(), false);
     b.set_name(f.link_name.clone());
     b.set_param_widths(abi.widths);
@@ -133,9 +136,13 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
         non_zst_params.push((lid, pty, abi_idx));
         abi_idx += 1;
     }
-    if param_agg_indices.iter().any(Option::is_some) {
+    // A naked function has no frame to home its parameters in.
+    if naked {
+        non_zst_params.clear();
+    } else if param_agg_indices.iter().any(Option::is_some) {
         b.set_param_aggs(param_agg_indices.clone(), param_local_slots);
     }
+    let homed = if naked { 0 } else { abi.params.len() };
 
     let plan = plan_param_regs_aggs(
         abi.params.len(),
@@ -144,8 +151,8 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
         &arg_aggs_for_plan,
         abi.widths,
     );
-    let mut incoming: Vec<Option<ValueId>> = Vec::with_capacity(abi.params.len());
-    for (i, ap) in abi.params.iter().enumerate() {
+    let mut incoming: Vec<Option<ValueId>> = Vec::with_capacity(homed);
+    for (i, ap) in abi.params.iter().enumerate().take(homed) {
         if param_agg_indices[i].is_some() {
             incoming.push(None);
             continue;
@@ -170,7 +177,7 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
         incoming.push(Some(val));
     }
     if let Some(ro_slot) = ret_out_slot
-        && let Some(val) = incoming[0]
+        && let Some(&Some(val)) = incoming.first()
     {
         b.store_local(ro_slot, val, StoreKind::I64);
     }
@@ -224,6 +231,7 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
         targets: BTreeMap::new(),
         terminated: false,
         safety,
+        naked,
     };
 
     ir.set_src_from_span(f.span);
@@ -236,6 +244,7 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
     ir.b.set_end_pc(ent_pc + 1);
     let mut func = ir.b.finish();
     func.is_noinline = f.is_noinline;
+    func.is_naked = naked;
     func
 }
 
@@ -2955,6 +2964,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
 
     /// Panics as the check `kind` does without operands.
     fn raise(&mut self, kind: PanicFn) {
+        if self.naked {
+            return self.trap();
+        }
         if !self.call_panic_handler(kind, &[], None) {
             self.panic_with(kind.message());
         }
@@ -3300,8 +3312,19 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         let (bb_fail, bb_ok) = (self.b.new_block(), self.b.new_block());
         self.b.branch_nonzero(fail, bb_fail, bb_ok);
         self.b.switch_to(bb_fail);
-        panic(self);
+        match self.naked {
+            true => self.trap(),
+            false => panic(self),
+        }
         self.b.switch_to(bb_ok);
+    }
+
+    /// A failed check in a naked function, which has no frame to call the
+    /// panic handler from, traps, as the end of its body does.
+    /// TODO(#2769): Zig rejects a safety check in a naked function.
+    fn trap(&mut self) {
+        let _ = self.b.intrinsic(Intrinsic::Trap as i64, Vec::new());
+        self.b.unreachable();
     }
 
     /// Panics unless `index` is below `len`, or at most `len` when

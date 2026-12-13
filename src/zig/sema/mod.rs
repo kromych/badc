@@ -867,6 +867,24 @@ impl Sema {
         }
     }
 
+    /// [`Self::err`] with a note at `note` in `note_file`.
+    pub fn err_with_note_in(
+        &mut self,
+        file: FileId,
+        span: Span,
+        msg: &str,
+        note_file: FileId,
+        note: (Span, &str),
+    ) {
+        let n = self.diagnostics.len();
+        self.err(file, span, msg);
+        let path = self.files.get(note_file.0 as usize).map(|f| f.path.clone());
+        if let Some(e) = self.diagnostics.get_mut(n) {
+            let (span, message) = (note.0, String::from(note.1));
+            e.notes.insert(0, ZigNote { span, file: path, message });
+        }
+    }
+
     /// Reports `msg` for a comptime evaluation that failed with no
     /// diagnostic of its own, with a note at the expression it stopped at.
     pub fn err_comptime_failed(&mut self, file: FileId, span: Span, msg: &str) {

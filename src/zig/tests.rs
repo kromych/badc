@@ -14817,3 +14817,57 @@ fn a_negated_float_literal_coerces_to_an_optional_result_type() {
     let src = "fn f(comptime x: ?f64) f64 {\n    return x.?;\n}\npub fn main() u8 {\n    const P = @Pointer(.many, .{}, f64, -0.0);\n    const s = @typeInfo(P).pointer.sentinel().?;\n    var r: u8 = 0;\n    if (f(-1.5) == -1.5) r |= 1;\n    if (@as(u64, @bitCast(s)) >> 63 == 1) r |= 2;\n    const o: ?f32 = comptime -2.5;\n    if (o.? == -2.5) r |= 4;\n    return r;\n}\n";
     run_zig_both(src, 7);
 }
+
+/// A naked function has no frame: the registers its assembly declares
+/// clobbered are not saved, its parameters are not homed, a comptime-known
+/// constant takes no slot, and the end of its body is unreachable.
+#[test]
+fn a_naked_function_has_no_frame() {
+    let src = r#"
+const builtin = @import("builtin");
+const S = extern struct { a: u64, b: u64, c: u64 };
+fn inc(x: u32, s: S) callconv(.naked) u32 {
+    const k: u32 = 1;
+    _ = x;
+    _ = s;
+    switch (builtin.cpu.arch) {
+        .x86_64 => if (builtin.os.tag == .windows) asm volatile ("movl %%ecx, %%eax\n\taddl %[k], %%eax\n\tretq"
+            :
+            : [k] "i" (k),
+            : .{ .rbx = true, .r12 = true }) else asm volatile ("movl %%edi, %%eax\n\taddl %[k], %%eax\n\tretq"
+            :
+            : [k] "i" (k),
+            : .{ .rbx = true, .r12 = true }),
+        else => asm volatile ("add w0, w0, %[k]\n\tret"
+            :
+            : [k] "i" (k),
+            : .{ .x19 = true, .x20 = true }),
+    }
+}
+pub fn main() u8 {
+    const f: *const fn (u32, S) callconv(.c) u32 = @ptrCast(&inc);
+    return @intCast(f(41, .{ .a = 1, .b = 2, .c = 3 }));
+}
+"#;
+    assert_eq!(run_zig_jit(src), 42);
+    assert_eq!(run_zig_opt(src), 42);
+}
+
+/// In a naked function Zig rejects a runtime local, a runtime call,
+/// `@panic` and `return`, and it rejects a call of a naked function.
+#[test]
+fn a_naked_function_body_is_checked_as_zig_checks_it() {
+    for (body, call, msg) in [
+        ("var x: u32 = 1;\n    _ = &x;", "_ = &bad;", "local variable in naked function"),
+        ("helper();", "_ = &bad;", "runtime call not allowed in naked function"),
+        ("@panic(\"no\");", "_ = &bad;", "runtime @panic not allowed in naked function"),
+        ("return;", "_ = &bad;", "cannot return from naked function"),
+        ("", "bad();", "unable to call function with calling convention `naked`"),
+    ] {
+        let src = format!(
+            "fn helper() void {{}}\nfn bad() callconv(.naked) void {{\n    {body}\n}}\npub fn main() void {{\n    helper();\n    {call}\n}}\n"
+        );
+        let errs = compile_errors(&src);
+        assert!(errs.iter().any(|e| e.message == msg), "{}", format_errors(&src, &errs));
+    }
+}

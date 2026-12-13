@@ -37,14 +37,22 @@ use crate::c5::ir::{BinOp, FunctionSsa, Inst, LoadKind, NO_VALUE, ValueId, is_di
 use alloc::vec::Vec;
 use hashbrown::HashMap;
 
-pub(crate) fn run(funcs: &mut [FunctionSsa], param_ranges: &ParamRanges) {
+/// Expand constant divisions and remainders. When `avoid_mulh64` is true
+/// (WebAssembly, which lacks a 64x64->128 high-multiply instruction), 64-bit
+/// reciprocal-multiply sequences are left as hardware divides while 32-bit
+/// sequences, power-of-two shifts, and range folds still apply.
+pub(crate) fn run_for_target(
+    funcs: &mut [FunctionSsa],
+    param_ranges: &ParamRanges,
+    avoid_mulh64: bool,
+) {
     for func in funcs {
         let params = param_ranges
             .get(&func.ent_pc)
             .map_or(&[][..], Vec::as_slice);
         // A comparison the lowering wrote follows the run that marked the
         // 32-bit ones.
-        if run_one(func, params) {
+        if run_one_with(func, params, avoid_mulh64) {
             super::narrow::mark_compares(func, true);
         }
     }
@@ -219,7 +227,12 @@ fn resolve(redirect: &[Option<ValueId>], mut v: ValueId) -> ValueId {
 }
 
 /// Whether a site was lowered.
+#[cfg(test)]
 fn run_one(func: &mut FunctionSsa, params: &[Range]) -> bool {
+    run_one_with(func, params, false)
+}
+
+fn run_one_with(func: &mut FunctionSsa, params: &[Range], avoid_mulh64: bool) -> bool {
     let sites = sites(func);
     if sites.is_empty() {
         return false;
@@ -265,7 +278,31 @@ fn run_one(func: &mut FunctionSsa, params: &[Range]) -> bool {
                 n = n.meet(w);
             }
         }
-        if let Some(result) = lower(&mut steps, &cleaned, n) {
+        let mut lowered = lower(&mut steps, &cleaned, n);
+        if avoid_mulh64
+            && lowered.is_some()
+            && steps.insts[first..].iter().any(|i| {
+                matches!(
+                    i,
+                    Inst::Binop {
+                        op: BinOp::Mulh | BinOp::Mulhu,
+                        ..
+                    }
+                )
+            })
+        {
+            steps.insts.truncate(first);
+            steps
+                .in_block
+                .retain(|_, &mut v| (v & !STEP) < first as ValueId);
+            lowered = if site.imm_form {
+                let rhs = steps.imm(site.d);
+                Some(steps.binop(site.op, site.n, rhs))
+            } else {
+                None
+            };
+        }
+        if let Some(result) = lowered {
             expansions.push(Expansion {
                 at: site.at,
                 owned: first..steps.insts.len(),

@@ -222,6 +222,128 @@ impl Pipeline {
     }
 }
 
+/// Output of [`optimize_unit`]: the optimized SSA functions and side tables
+/// shared by native lowering (`emit_common::lower_unit`) and the WebAssembly
+/// backend, or a data-liveness probe stop before code emission.
+pub(crate) struct OptimizedUnit {
+    pub funcs: Vec<FunctionSsa>,
+    pub promoted_local_slots: BTreeMap<usize, Vec<i64>>,
+    pub coalesced_slot_remap: super::slot_coalesce::CoalesceDwarf,
+    pub objects: Vec<(i64, i64)>,
+    pub data_liveness: Option<super::shadow::DataLiveness>,
+}
+
+/// Produce SSA (or reuse `prebuilt`) and run the target-independent and
+/// `target_passes` optimization lists. Both native emitters and WebAssembly
+/// codegen enter here so SSA production, alias-import binding, frame checks,
+/// pass ordering, and data-liveness probes stay identical.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn optimize_unit(
+    program: &Program,
+    target: Target,
+    native: &NativeOptions,
+    imports: &crate::c5::codegen::ResolvedImports,
+    prebuilt: Option<super::shadow::PrebuiltSsa>,
+    mode: LowerMode,
+    arch: &'static str,
+    target_passes: &'static [Pass],
+    sink: &mut Sink,
+) -> Result<OptimizedUnit, crate::c5::error::C5Error> {
+    let walked = prebuilt.is_none();
+    let graph_cell = OnceCell::new();
+    let graph = || graph_cell.get_or_init(|| ReachGraph::new(program, target));
+    let pipeline = Pipeline {
+        arch,
+        verify: cfg!(debug_assertions) || native.verify_ssa,
+    };
+    let (mut ssa_funcs, prebuilt_promoted, prebuilt_owners, param_ranges) = match prebuilt {
+        Some(p) => (
+            p.funcs,
+            p.promoted_local_slots,
+            Some(p.reachable_owners),
+            p.param_ranges,
+        ),
+        None => (
+            time_pass_arch("ssa::produce_ssa_funcs", arch, || {
+                super::shadow::produce_ssa_funcs_on(
+                    graph(),
+                    target,
+                    native.optimizes(),
+                    native.jump_tables,
+                )
+            })?,
+            BTreeMap::new(),
+            None,
+            ParamRanges::new(),
+        ),
+    };
+    pipeline.check(&ssa_funcs, "ssa::produce_ssa_funcs");
+    let reachable_owners =
+        prebuilt_owners.unwrap_or_else(|| ssa_funcs.iter().map(|f| f.ent_pc).collect());
+    if native.output_kind != crate::c5::codegen::OutputKind::Relocatable {
+        super::shadow::bind_alias_imports(program, &mut ssa_funcs);
+    }
+    if native.in_process {
+        super::emit_common::unwind_free_jumps(&mut ssa_funcs, imports, target);
+    }
+    super::emit_common::check_frame_limits(&ssa_funcs)?;
+    let objects = super::alias::data_objects(program);
+    let mut cx = Cx::new(
+        program,
+        target,
+        native,
+        mode,
+        walked,
+        sink,
+        graph_cell,
+        &reachable_owners,
+        &objects,
+    );
+    cx.promoted_local_slots = prebuilt_promoted;
+    cx.param_ranges = param_ranges;
+    let lists: [&[Pass]; 3] = if native.optimizes() {
+        [O, target_passes, O_LAST]
+    } else {
+        [O0, &[], &[]]
+    };
+    pipeline.run_lists(&lists, &mut cx, &mut ssa_funcs);
+    let Cx {
+        promoted_local_slots,
+        coalesced_slot_remap,
+        param_ranges,
+        liveness,
+        ..
+    } = cx;
+    if let Some(sets) = liveness {
+        let funcs = core::mem::take(&mut ssa_funcs)
+            .into_iter()
+            .filter(|f| sets.func_pcs.contains(&f.ent_pc))
+            .collect();
+        return Ok(OptimizedUnit {
+            funcs: Vec::new(),
+            promoted_local_slots: BTreeMap::new(),
+            coalesced_slot_remap: Default::default(),
+            objects,
+            data_liveness: Some(super::shadow::DataLiveness {
+                sets,
+                ssa: super::shadow::PrebuiltSsa {
+                    funcs,
+                    promoted_local_slots,
+                    reachable_owners,
+                    param_ranges,
+                },
+            }),
+        });
+    }
+    Ok(OptimizedUnit {
+        funcs: ssa_funcs,
+        promoted_local_slots,
+        coalesced_slot_remap,
+        objects,
+        data_liveness: None,
+    })
+}
+
 /// Under the `codegen_test` feature, print the SSA of every function after
 /// each pass whose label contains `BADC_DUMP_AFTER` (`all` matches every
 /// pass), optionally only the functions named in `BADC_DUMP_FN`.
@@ -351,6 +473,11 @@ pub(crate) static O0: &[Pass] = &[
                 passes::narrow::mark_compares(func, false);
             }
         },
+    },
+    Pass {
+        name: "passes::split_crit_edges::run -O0",
+        when: |cx, _| !cx.probe() && cx.target.is_wasm(),
+        run: |_, funcs| passes::split_crit_edges::run(funcs),
     },
     Pass {
         when: |cx, _| cx.probe(),
@@ -503,9 +630,13 @@ pub(crate) static O: &[Pass] = &[
         name: "passes::inline::inline_self",
         when: walked,
         run: |cx, funcs| {
-            let callee_gprs = super::reg_alloc::RegBanks::for_target(cx.target)
-                .callee_gprs
-                .len();
+            let callee_gprs = if cx.target.is_wasm() {
+                16
+            } else {
+                super::reg_alloc::RegBanks::for_target(cx.target)
+                    .callee_gprs
+                    .len()
+            };
             inline::inline_self(funcs, cx.limits(true), cx.target.abi(), callee_gprs);
         },
     },
@@ -561,7 +692,7 @@ pub(crate) static O: &[Pass] = &[
     // the tape, so the object below is one sroa can split.
     Pass {
         name: "passes::agg_parts::run",
-        when: walked,
+        when: |cx, _| cx.walked && !cx.target.is_wasm(),
         run: |cx, funcs| passes::agg_parts::run(funcs, cx.target),
     },
     // A vector parameter or result the parts carry leaves its object
@@ -608,9 +739,16 @@ pub(crate) static O: &[Pass] = &[
         name: "passes::sroa::run",
         when: walked,
         run: |cx, funcs| {
-            let budget = passes::sroa::Budget {
-                usable: super::reg_alloc::usable_gpr_count(cx.target, cx.native.fixed_regs),
-                caller: super::reg_alloc::caller_gpr_count(cx.target, cx.native.fixed_regs),
+            let budget = if cx.target.is_wasm() {
+                passes::sroa::Budget {
+                    usable: 32,
+                    caller: 16,
+                }
+            } else {
+                passes::sroa::Budget {
+                    usable: super::reg_alloc::usable_gpr_count(cx.target, cx.native.fixed_regs),
+                    caller: super::reg_alloc::caller_gpr_count(cx.target, cx.native.fixed_regs),
+                }
             };
             // What each function does with its pointer parameters, so a
             // call taking an object's address gives up only the fields
@@ -670,7 +808,7 @@ pub(crate) static O: &[Pass] = &[
     // add through a parameter contracts too.
     Pass {
         name: "passes::fma::run",
-        when: walked,
+        when: |cx, _| cx.walked && !cx.target.is_wasm(),
         run: |cx, funcs| passes::fma::run(funcs, cx.program.fp_contract_fast),
     },
     // Prove a null comparison of a const array's relocated pointer
@@ -755,7 +893,9 @@ pub(crate) static O: &[Pass] = &[
     Pass {
         name: "passes::divmod_const::run",
         when: always,
-        run: |cx, funcs| passes::divmod_const::run(funcs, &cx.param_ranges),
+        run: |cx, funcs| {
+            passes::divmod_const::run_for_target(funcs, &cx.param_ranges, cx.target.is_wasm())
+        },
     },
     // 4x partial unrolling of small exact-multiple counted loops, now that
     // inlining, IPSCCP, and constfold have exposed constant bounds and
@@ -794,7 +934,14 @@ pub(crate) static O: &[Pass] = &[
         name: "passes::cse::run",
         when: always,
         run: |cx, funcs| {
-            let caps = super::reg_alloc::bank_capacity(cx.target, cx.native.fixed_regs);
+            let caps = if cx.target.is_wasm() {
+                super::reg_alloc::BankCapacity {
+                    total: [32, 32],
+                    callee: [16, 16],
+                }
+            } else {
+                super::reg_alloc::bank_capacity(cx.target, cx.native.fixed_regs)
+            };
             passes::cse::run(funcs, caps);
         },
     },
@@ -963,7 +1110,7 @@ pub(crate) static O_LAST: &[Pass] = &[
     Pass {
         name: "passes::layout::run",
         when: always,
-        run: |_, funcs| passes::layout::run(funcs),
+        run: |cx, funcs| passes::layout::run_for_target(funcs, cx.target),
     },
 ];
 

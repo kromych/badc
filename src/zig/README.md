@@ -104,8 +104,10 @@ builds each one on its own. `-c -o` does not take C inputs beside Zig ones.
 - Comptime calls nest as deep as the compile thread's stack holds: 12483
   levels in a release build of the driver, which reserves 1 GiB, and
   1000 where a library caller's stack is not known.
-- A call of an `inline` function is a call, and its result is known at
-  comptime only when all of its arguments are (TODO(#2776)).
+- A call of an `inline` function is a call. Its result is known at
+  comptime when its arguments are, or when its body returns a number or
+  `bool` known at comptime and performs no run-time operation
+  (TODO(#2776)).
 - The bundled `std` is a subset of Zig's; its `std.math` calls the C
   library, so results follow the platform's libm.
 - The VM debugger names a function by its link name

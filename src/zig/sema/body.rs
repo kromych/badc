@@ -6154,13 +6154,55 @@ impl<'a> FnAnalyzer<'a> {
             })
             .collect();
 
-        HirExpr {
+        let call = HirExpr {
             kind: HirExprKind::Call {
                 callee: fid,
                 args: coerced_args,
                 at: pos.lparen,
             },
             ty: ret_ty,
+            span,
+        };
+        let inline = proto.is_inline || cc == CallConvKind::Inline;
+        match inline && arg_specs.iter().any(|(_, ct)| ct.is_none()) {
+            true => self.inline_call_result(key, &arg_specs, call),
+            false => call,
+        }
+    }
+
+    /// An inline call with a runtime-known argument: the call, then the
+    /// number or `bool` its body returns when that is comptime-known, as
+    /// Zig's Sema knows it once it inlines the body.
+    // TODO(#2776): a body that also performs a run-time operation.
+    fn inline_call_result(
+        &mut self,
+        key: &FnTemplateKey,
+        specs: &[(TypeId, Option<TypedComptime>)],
+        call: HirExpr,
+    ) -> HirExpr {
+        let (ty, span) = (call.ty, call.span);
+        let types = &self.sema.types;
+        if !(types.is_int(ty) || types.is_float(ty) || ty == TypeId::BOOL) {
+            return call;
+        }
+        let args: Vec<TypedComptime> = (specs.iter())
+            .map(|(t, ct)| ct.clone().unwrap_or(TypedComptime::new(*t, ComptimeVal::RuntimeValue)))
+            .collect();
+        let (cp, site) = (self.sema.begin_speculation(), self.site(span));
+        let res = (self.sema).comptime_scope(false, |s| s.call_comptime_fn(key, &args, site));
+        let Some(cv) = self.keep_speculation(cp, res) else {
+            return call;
+        };
+        let value = self.comptime_to_hir(cv, Some(ty), span);
+        HirExpr {
+            kind: HirExprKind::Block(HirBlock {
+                label: None,
+                stmts: vec![HirStmt::Expr(call)],
+                result: Some(Box::new(value)),
+                ty,
+                span,
+            }),
+            ty,
             span,
         }
     }

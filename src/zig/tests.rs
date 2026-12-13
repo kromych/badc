@@ -15028,3 +15028,68 @@ pub fn main() u8 {
     let msg = "unable to resolve comptime value";
     assert!(errs.iter().any(|e| e.message == msg), "{}", format_errors(src, &errs));
 }
+
+/// An inline call's result is comptime-known when its body returns a value
+/// known at comptime, whatever its arguments: a length and a condition take
+/// it, while a result that reads an argument or a run-time variable, or
+/// switches on an argument, stays run-time, and a call whose body has an
+/// effect keeps it.
+#[test]
+fn an_inline_calls_result_is_known_when_its_body_returns_a_known_value() {
+    let src = r#"
+var hits: u32 = 0;
+inline fn first(v: u32) u32 {
+    _ = v;
+    return 3;
+}
+inline fn next(v: u32) u32 {
+    return v + 1;
+}
+inline fn count(v: u32) u32 {
+    _ = v;
+    return hits;
+}
+inline fn flag(v: u32) bool {
+    _ = v;
+    return true;
+}
+fn record(v: u32) void {
+    hits += v;
+}
+inline fn noted(v: u32) u32 {
+    record(v);
+    return 2;
+}
+pub fn main() u8 {
+    var rt: u32 = 7;
+    _ = &rt;
+    const a = first(rt);
+    const arr: [a]u8 = undefined;
+    const f = flag(rt);
+    const arr2: [if (f) 2 else 0]u8 = undefined;
+    const n = noted(rt);
+    return @intCast(arr.len + arr2.len + next(rt) + count(rt) + n);
+}
+"#;
+    run_zig_both(src, 22);
+    // A switch on the run-time argument leaves the result run-time.
+    let src = r#"
+const E = enum { a, b, c };
+inline fn isA(e: E) bool {
+    return switch (e) {
+        .a => true,
+        else => false,
+    };
+}
+inline fn pos(x: i32) bool {
+    return if (x > 0) true else false;
+}
+pub fn main() u8 {
+    var e: E = .a;
+    var x: i32 = 5;
+    _ = .{ &e, &x };
+    return @as(u8, @intFromBool(isA(e))) * 10 + @intFromBool(pos(x));
+}
+"#;
+    run_zig_both(src, 11);
+}

@@ -3093,7 +3093,7 @@ pub(crate) fn prepare_file_asm_text(text: &str, comments: AsmComments) -> AsmPre
 /// relocations and there are no operands.
 pub(crate) fn materialize_file_asm(
     templates: &[alloc::string::String],
-    align_is_p2: bool,
+    dialect: AsmDialect,
     comments: AsmComments,
     encode_code: &dyn Fn(&mut [AsmSectionBlock]) -> Result<(), AsmErrors>,
     sink: &mut AsmSectionSink,
@@ -3105,7 +3105,7 @@ pub(crate) fn materialize_file_asm(
         // no bytes to emit here) or a trampoline body assembled as `.text`.
         // The probe runs the function-scope extractor, which rejects forms
         // only the file-scope one accepts; its error falls through.
-        let mut blocks = match extract_asm_sections(text, align_is_p2) {
+        let mut blocks = match extract_asm_sections(text, dialect) {
             Ok(Some(ex)) if ex.is_linkage_only() => {
                 let mut blocks = ex.blocks;
                 // `.globl` is unit-level, so it binds a label this template
@@ -3118,7 +3118,7 @@ pub(crate) fn materialize_file_asm(
                 }
                 blocks
             }
-            _ => extract_file_scope_asm_sections(text, align_is_p2)?,
+            _ => extract_file_scope_asm_sections(text, dialect)?,
         };
         // Assemble the section's instructions to bytes before layout; the
         // file-scope path has no operand context to resolve against.
@@ -3128,7 +3128,7 @@ pub(crate) fn materialize_file_asm(
             &AsmOperandResolver::NONE,
             &|_| None,
             &|_| None,
-            align_is_p2,
+            dialect.aarch64,
             sink,
         )?;
     }

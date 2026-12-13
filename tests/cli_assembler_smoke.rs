@@ -415,6 +415,59 @@ fn apple_section_visibility_and_page_operands_assemble() {
     assert_eq!(got, want);
 }
 
+/// Apple's assembler reads a quoted `.section` operand as text the operands
+/// after it continue, and requires one: a quoted `segment,section` alone is
+/// an error, in a `.s` unit and in a function's asm, and with a type after
+/// it is the unquoted form. An ELF target keeps the quoted name, comma
+/// included, as a section with no attributes.
+#[test]
+fn a_quoted_mach_o_section_operand_needs_an_operand_after_it() {
+    const PROGBITS: u32 = 1;
+    const WA: u64 = 0x3;
+    let d = dir("apple-quoted-section");
+    let body = |section: &str| format!("{section}\n.globl _v\n_v: .quad 7\n");
+    write(&d, "alone.s", &body(".section \"__DATA,__x\""));
+    write(&d, "typed.s", &body(".section \"__DATA,__x\",regular"));
+    write(
+        &d,
+        "f.c",
+        "void f(void) { __asm__(\".pushsection \\\"__DATA,__x\\\"\\n.quad 1\\n.popsection\"); }\n",
+    );
+    for unit in ["alone.s", "f.c"] {
+        let args = ["-q", "-c", "--target=macos-aarch64", unit, "-o", "bad.o"];
+        let (ok, text) = run(&d, &args);
+        assert!(
+            !ok && text.contains("a comma must follow"),
+            "{unit}: {text}"
+        );
+        assert!(!d.join("bad.o").exists(), "{unit}");
+    }
+    let args = [
+        "-q",
+        "-c",
+        "--target=macos-aarch64",
+        "typed.s",
+        "-o",
+        "typed.o",
+    ];
+    run_ok(&d, &args);
+    let headers = section_headers(&std::fs::read(d.join("typed.o")).unwrap());
+    assert!(
+        headers
+            .iter()
+            .any(|h| h.0 == "__DATA,__x" && h.1 == PROGBITS && h.2 == WA),
+        "{headers:?}"
+    );
+    for target in ["--target=linux-x64", "--target=linux-aarch64"] {
+        run_ok(&d, &["-q", "-c", target, "alone.s", "-o", "elf.o"]);
+        let headers = section_headers(&std::fs::read(d.join("elf.o")).unwrap());
+        assert!(
+            headers.iter().any(|h| h.0 == "__DATA,__x" && h.2 == 0),
+            "{target}: {headers:?}"
+        );
+    }
+}
+
 /// An ELF section with a special name takes its type from the name and adds
 /// the name's attributes to the written ones unless the written ones name
 /// another attribute. A symbol in a thread-local section is `STT_TLS`.

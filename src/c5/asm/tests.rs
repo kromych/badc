@@ -36,7 +36,7 @@ fn expanded_text(
 fn previous_returns_to_the_section_a_section_directive_left() {
     let text = ".pushsection .noinstr.text,\"ax\"\ninner:\n.section \"a\",\"a\"\nexported:\n\
                 .previous\nback:\n.popsection\nouter:\n";
-    let blocks = extract_file_scope_asm_sections(text, false).unwrap();
+    let blocks = extract_file_scope_asm_sections(text, GNU_X64).unwrap();
     assert_eq!(block_of(&blocks, "inner"), ".noinstr.text");
     assert_eq!(block_of(&blocks, "exported"), "a");
     assert_eq!(block_of(&blocks, "back"), ".noinstr.text");
@@ -49,7 +49,7 @@ fn previous_returns_to_the_section_a_section_directive_left() {
 fn previous_toggles_between_two_sections() {
     let text = ".section \"a\",\"a\"\nin_a:\n.section \"b\",\"a\"\nin_b:\n\
                 .previous\nback_a:\n.previous\nback_b:\n";
-    let blocks = extract_file_scope_asm_sections(text, false).unwrap();
+    let blocks = extract_file_scope_asm_sections(text, GNU_X64).unwrap();
     assert_eq!(block_of(&blocks, "back_a"), "a");
     assert_eq!(block_of(&blocks, "back_b"), "b");
 }
@@ -59,7 +59,7 @@ fn previous_toggles_between_two_sections() {
 #[test]
 fn globl_binds_a_label_defined_in_another_section() {
     let text = ".globl start, end\n.section .rodata,\"a\"\nstart:\n.byte 1\nend:\n";
-    let blocks = extract_file_scope_asm_sections(text, false).unwrap();
+    let blocks = extract_file_scope_asm_sections(text, GNU_X64).unwrap();
     let mut sink = AsmSectionSink::default();
     materialize_asm_sections(
         &blocks,
@@ -89,7 +89,7 @@ fn an_exported_constant_assignment_defines_an_absolute_symbol() {
     let prepared = prepare_file_asm_text(text, AsmComments::X86)
         .checked()
         .unwrap();
-    let blocks = extract_file_scope_asm_sections(&prepared, false).unwrap();
+    let blocks = extract_file_scope_asm_sections(&prepared, GNU_X64).unwrap();
     let mut sink = AsmSectionSink::default();
     materialize_asm_sections(
         &blocks,
@@ -125,7 +125,7 @@ fn a_location_difference_assignment_defines_an_absolute_symbol() {
     let prepared = prepare_file_asm_text(text, AsmComments::X86)
         .checked()
         .unwrap();
-    let blocks = extract_file_scope_asm_sections(&prepared, false).unwrap();
+    let blocks = extract_file_scope_asm_sections(&prepared, GNU_X64).unwrap();
     let mut sink = AsmSectionSink::default();
     materialize_asm_sections(
         &blocks,
@@ -189,7 +189,7 @@ fn a_reentered_section_keeps_its_identity_or_is_refused() {
     // without flags keeps the first one's attributes, one that writes others
     // is refused unless the name is special.
     let blocks = |text: &str| {
-        extract_asm_sections(text, false).map(|e| {
+        extract_asm_sections(text, GNU_X64).map(|e| {
             let AsmExtract { blocks, .. } = e.expect("sections");
             blocks
                 .into_iter()
@@ -249,7 +249,7 @@ fn a_reentered_section_keeps_its_identity_or_is_refused() {
 #[test]
 fn extract_and_materialize() {
     let text = "1: nop\n.pushsection .discard.t,\"aw\",@progbits\n.balign 8\n.quad 1b\n.long 1b - .\n.long %c0, 7\n.asciz \"hi\"\n.popsection\nnop\n";
-    let AsmExtract { code, blocks, .. } = extract_asm_sections(text, false).unwrap().unwrap();
+    let AsmExtract { code, blocks, .. } = extract_asm_sections(text, GNU_X64).unwrap().unwrap();
     // The `1:` label is peeled onto its own line ahead of the `nop`.
     assert_eq!(code, "1:\nnop\nnop\n");
     assert_eq!(blocks.len(), 1);
@@ -316,7 +316,7 @@ fn an_aarch64_build_attribute_of_zero_is_read() {
             ".pushsection .t,\"ax\"\n.aeabi_subsection aeabi_feature_and_bits, optional, ULEB128\n\
              {attrs}\n.popsection\n"
         );
-        extract_asm_sections(&text, aarch64).map(|_| ())
+        extract_asm_sections(&text, AsmDialect::gnu(aarch64)).map(|_| ())
     };
     let unset = ".aeabi_attribute Tag_Feature_BTI, 0\n.aeabi_attribute Tag_Feature_GCS, 0";
     assert_eq!(parse(unset, true), Ok(()));
@@ -333,7 +333,9 @@ fn an_aarch64_build_attribute_of_zero_is_read() {
 /// the directive is x86's alone.
 #[test]
 fn att_syntax_is_the_syntax_read() {
-    let parse = |text: &str, aarch64: bool| extract_asm_sections(text, aarch64).map(|_| ());
+    let parse = |text: &str, aarch64: bool| {
+        extract_asm_sections(text, AsmDialect::gnu(aarch64)).map(|_| ())
+    };
     for text in [".att_syntax\n", ".att_syntax prefix\n"] {
         let text = alloc::format!(".pushsection .t,\"ax\"\n{text}.byte 1\n.popsection\n");
         assert_eq!(parse(&text, false), Ok(()), "{text}");
@@ -349,7 +351,7 @@ fn att_syntax_is_the_syntax_read() {
 #[test]
 fn zero_takes_the_fill_operand_skip_takes() {
     let text = ".pushsection .d,\"aw\"\n.zero 4, 0xfc\n.zero 3\n.skip 2, 7\n.popsection\n";
-    let AsmExtract { blocks, .. } = extract_asm_sections(text, false).unwrap().unwrap();
+    let AsmExtract { blocks, .. } = extract_asm_sections(text, GNU_X64).unwrap().unwrap();
     let mut sink = AsmSectionSink::default();
     materialize_asm_sections(
         &blocks,
@@ -375,7 +377,7 @@ fn leb128_encodes_constants_and_label_differences() {
     let text = ".pushsection .d,\"a\"\n.uleb128 300, 1\n.sleb128 -4, 63, -65, 64\n\
                 .uleb128 2f-1f\n1: .byte 0x74\n.sleb128 -129\n.byte 6\n2:\n\
                 .uleb128 5f-4f\n4: .byte 1, 2\n5:\n.uleb128 3f-.\n.byte 9\n3:\n.popsection\n";
-    let AsmExtract { blocks, .. } = extract_asm_sections(text, false).unwrap().unwrap();
+    let AsmExtract { blocks, .. } = extract_asm_sections(text, GNU_X64).unwrap().unwrap();
     let mut sink = AsmSectionSink::default();
     materialize_asm_sections(
         &blocks,
@@ -394,7 +396,7 @@ fn leb128_encodes_constants_and_label_differences() {
         ]
     );
     let lone = ".pushsection .d,\"a\"\n1: .uleb128 1b\n.popsection\n";
-    let AsmExtract { blocks, .. } = extract_asm_sections(lone, false).unwrap().unwrap();
+    let AsmExtract { blocks, .. } = extract_asm_sections(lone, GNU_X64).unwrap().unwrap();
     let err = materialize_asm_sections(
         &blocks,
         &AsmOperandResolver::NONE,
@@ -432,7 +434,8 @@ fn a_constant_expression_wraps_at_64_bits() {
 fn a_data_directive_in_a_named_section_has_the_architectures_width() {
     let size = |text: &str, aarch64: bool| -> Result<usize, alloc::string::String> {
         let text = alloc::format!(".pushsection .d,\"aw\"\n{text}\n.popsection\n");
-        let AsmExtract { blocks, .. } = extract_asm_sections(&text, aarch64)?.unwrap();
+        let AsmExtract { blocks, .. } =
+            extract_asm_sections(&text, AsmDialect::gnu(aarch64))?.unwrap();
         let mut sink = AsmSectionSink::default();
         materialize_asm_sections(
             &blocks,
@@ -459,7 +462,9 @@ fn align_fill_and_max_skip() {
     // other than the one-byte NOP wins for either. A max skip drops the
     // alignment when the gap is larger.
     let mat = |text: &str, aarch64: bool| -> alloc::vec::Vec<u8> {
-        let AsmExtract { blocks, .. } = extract_asm_sections(text, aarch64).unwrap().unwrap();
+        let AsmExtract { blocks, .. } = extract_asm_sections(text, AsmDialect::gnu(aarch64))
+            .unwrap()
+            .unwrap();
         let mut sink = AsmSectionSink::default();
         materialize_asm_sections(
             &blocks,
@@ -1081,7 +1086,7 @@ fn octa_and_cfi_assemble() {
                 .octa 0x5BE0CD191F83D9AB9B05688C510E527F, 0xA54FF53A3C6EF372BB67AE856A09E667\n\
                 .cfi_endproc\n\
                 .popsection\n";
-    let AsmExtract { blocks, .. } = extract_asm_sections(text, false).unwrap().unwrap();
+    let AsmExtract { blocks, .. } = extract_asm_sections(text, GNU_X64).unwrap().unwrap();
     let mut sink = AsmSectionSink::default();
     materialize_asm_sections(
         &blocks,
@@ -1124,7 +1129,7 @@ fn location_valued_expressions_assemble() {
                 .long (b - a) / 4\n\
                 .quad .\n\
                 .popsection\n";
-    let AsmExtract { blocks, .. } = extract_asm_sections(text, false).unwrap().unwrap();
+    let AsmExtract { blocks, .. } = extract_asm_sections(text, GNU_X64).unwrap().unwrap();
     let mut sink = AsmSectionSink::default();
     materialize_asm_sections(
         &blocks,
@@ -1203,7 +1208,7 @@ fn location_expression_cross_statement_size() {
     let t2 = ".pushsection .t,\"ax\"\n.balign 4\ng:\n.byte 9\n.size f, g - f\n.popsection\n";
     let mut sink = AsmSectionSink::default();
     for t in [t1, t2] {
-        let AsmExtract { blocks, .. } = extract_asm_sections(t, false).unwrap().unwrap();
+        let AsmExtract { blocks, .. } = extract_asm_sections(t, GNU_X64).unwrap().unwrap();
         materialize_asm_sections(
             &blocks,
             &AsmOperandResolver::NONE,
@@ -1339,7 +1344,7 @@ fn section_operand_constant_expression() {
         AsmSectionValue::Expr(alloc::string::String::from("(1 << 15) | (%0)")),
     );
     let text = ".pushsection .altinstructions,\"a\"\n.hword (1 << 15) | (%0)\n.popsection\n";
-    let AsmExtract { blocks, .. } = extract_asm_sections(text, false).unwrap().unwrap();
+    let AsmExtract { blocks, .. } = extract_asm_sections(text, GNU_X64).unwrap().unwrap();
     let mut sink = AsmSectionSink::default();
     materialize_asm_sections(
         &blocks,
@@ -1394,7 +1399,7 @@ fn section_parenthesised_label_reference() {
     // The materialized field is a PC-relative reloc to the label's text
     // offset, as for the unparenthesised reference.
     let text = "1: nop\n.pushsection __ex_table,\"a\"\n.long (1b) - .\n.popsection\n";
-    let AsmExtract { blocks, .. } = extract_asm_sections(text, false).unwrap().unwrap();
+    let AsmExtract { blocks, .. } = extract_asm_sections(text, GNU_X64).unwrap().unwrap();
     let mut sink = AsmSectionSink::default();
     materialize_asm_sections(
         &blocks,
@@ -1466,10 +1471,12 @@ fn word_directive_width_is_target_dependent() {
     // stored with `.word` needs a 4- or 8-byte field, so it resolves only
     // under the AArch64 width.
     let width = |is_a64: bool| -> u8 {
-        let AsmExtract { blocks, .. } =
-            extract_asm_sections(".pushsection .x,\"a\"\n.word 0x1234\n.popsection\n", is_a64)
-                .unwrap()
-                .unwrap();
+        let AsmExtract { blocks, .. } = extract_asm_sections(
+            ".pushsection .x,\"a\"\n.word 0x1234\n.popsection\n",
+            AsmDialect::gnu(is_a64),
+        )
+        .unwrap()
+        .unwrap();
         match &blocks[0].items[0].item {
             AsmSectionItem::Data { width, .. } => *width,
             _ => panic!("expected data"),
@@ -1478,10 +1485,12 @@ fn word_directive_width_is_target_dependent() {
     assert_eq!(width(false), 2);
     assert_eq!(width(true), 4);
     // On AArch64 `.word 1b - .` fits its PC-relative reloc.
-    let AsmExtract { blocks, .. } =
-        extract_asm_sections(".pushsection .x,\"a\"\n.word 1b - .\n.popsection\n", true)
-            .unwrap()
-            .unwrap();
+    let AsmExtract { blocks, .. } = extract_asm_sections(
+        ".pushsection .x,\"a\"\n.word 1b - .\n.popsection\n",
+        GNU_A64,
+    )
+    .unwrap()
+    .unwrap();
     let mut sink = AsmSectionSink::default();
     materialize_asm_sections(
         &blocks,
@@ -1503,7 +1512,7 @@ fn section_label_difference_bytes() {
     let text = "1: nop\n2: nop\n.pushsection .x,\"a\"\n\
                 .byte 2b - 1b\n.short 2b - 1b\n.long 2b - 1b\n.byte 1b - 2b\n\
                 .popsection\n";
-    let AsmExtract { blocks, .. } = extract_asm_sections(text, false).unwrap().unwrap();
+    let AsmExtract { blocks, .. } = extract_asm_sections(text, GNU_X64).unwrap().unwrap();
     let mut sink = AsmSectionSink::default();
     materialize_asm_sections(
         &blocks,
@@ -1535,7 +1544,7 @@ fn cross_section_label_difference_folds_to_replacement_length() {
     let text = ".pushsection .altinstructions,\"a\"\n.byte 775f - 774f\n.popsection\n\
                 .pushsection .altinstr_replacement,\"ax\"\n\
                 774:\n.byte 0x0f,0x01,0xca\n775:\n.popsection\n";
-    let AsmExtract { blocks, .. } = extract_asm_sections(text, false).unwrap().unwrap();
+    let AsmExtract { blocks, .. } = extract_asm_sections(text, GNU_X64).unwrap().unwrap();
     let mut sink = AsmSectionSink::default();
     materialize_asm_sections(
         &blocks,
@@ -1568,7 +1577,7 @@ fn cross_section_label_difference_across_sections_is_rejected() {
     // a constant; it is rejected rather than folded to a bogus byte.
     let text = "1: nop\n.pushsection .a,\"a\"\n.byte 774f - 1b\n.popsection\n\
                 .pushsection .b,\"ax\"\n774:\n.byte 0\n.popsection\n";
-    let AsmExtract { blocks, .. } = extract_asm_sections(text, false).unwrap().unwrap();
+    let AsmExtract { blocks, .. } = extract_asm_sections(text, GNU_X64).unwrap().unwrap();
     let mut sink = AsmSectionSink::default();
     let err = materialize_asm_sections(
         &blocks,
@@ -1614,7 +1623,7 @@ fn measure_offsets_locate_section_labels() {
     // out: `774` at 0, `775` after the 3 replacement bytes.
     let text = ".pushsection .altinstr_replacement,\"ax\"\n\
                 774:\n.byte 0x0f,0x01,0xca\n775:\n.popsection\n";
-    let AsmExtract { blocks, .. } = extract_asm_sections(text, false).unwrap().unwrap();
+    let AsmExtract { blocks, .. } = extract_asm_sections(text, GNU_X64).unwrap().unwrap();
     let m =
         measure_asm_section_offsets(&blocks, &|_| None, false, &AsmSectionSink::default()).unwrap();
     assert_eq!(m.offset("774f"), Some(0));
@@ -1628,7 +1637,7 @@ fn section_label_difference_overflow_rejected() {
     let text = "1: nop\n2: nop\n.pushsection .x,\"a\"\n.byte 2b - 1b\n.popsection\n";
     let AsmExtract {
         code: _c, blocks, ..
-    } = extract_asm_sections(text, false).unwrap().unwrap();
+    } = extract_asm_sections(text, GNU_X64).unwrap().unwrap();
     let mut sink = AsmSectionSink::default();
     let err = materialize_asm_sections(
         &blocks,
@@ -1656,10 +1665,10 @@ fn subsection_is_rejected() {
     // replacement sequence, so it is rejected rather than miscompiled.
     let with = "661: nop\n.pushsection .altinstructions,\"a\"\n.byte 0\n\
                 .popsection\n.subsection 1\n663: nop\n.previous\n";
-    let err = extract_asm_sections(with, true).unwrap_err();
+    let err = extract_asm_sections(with, GNU_A64).unwrap_err();
     assert!(err.contains(".subsection"), "{err}");
     let bare = "nop\n.subsection 1\nnop\n.previous\n";
-    let err = extract_asm_sections(bare, true).unwrap_err();
+    let err = extract_asm_sections(bare, GNU_A64).unwrap_err();
     assert!(err.contains(".subsection"), "{err}");
 }
 
@@ -1771,7 +1780,7 @@ fn replacement_instruction_kept_as_code_for_executable_section() {
     // `x86_call_replacement_encodes_and_relocates`).
     let exec = "771: nop\n.pushsection .altinstr_replacement,\"ax\"\n\
                 774: call foo\n775:\n.popsection\n";
-    let AsmExtract { blocks, .. } = extract_asm_sections(exec, false).unwrap().unwrap();
+    let AsmExtract { blocks, .. } = extract_asm_sections(exec, GNU_X64).unwrap().unwrap();
     let repl = blocks
         .iter()
         .find(|b| b.name == ".altinstr_replacement")
@@ -1789,7 +1798,7 @@ fn replacement_instruction_kept_as_code_for_executable_section() {
     // kept as a `Code` item for the backend to encode.
     let data = "771: nop\n.pushsection .data.tramp,\"a\"\n\
                 774: wrmsr\n775:\n.popsection\n";
-    let AsmExtract { blocks, .. } = extract_asm_sections(data, false).unwrap().unwrap();
+    let AsmExtract { blocks, .. } = extract_asm_sections(data, GNU_X64).unwrap().unwrap();
     let sec = blocks.iter().find(|b| b.name == ".data.tramp").unwrap();
     assert!(
         sec.items
@@ -1811,7 +1820,7 @@ fn label_without_whitespace_peels_from_following_instruction() {
                wrapper:push %rcx\n\
                pop %rcx\n\
                .popsection\n";
-    let AsmExtract { blocks, .. } = extract_asm_sections(src, false).unwrap().unwrap();
+    let AsmExtract { blocks, .. } = extract_asm_sections(src, GNU_X64).unwrap().unwrap();
     let sec = blocks.iter().find(|b| b.name == ".spinlock.text").unwrap();
     assert!(
         sec.items
@@ -1852,7 +1861,7 @@ fn section_previous_and_symbols() {
     // `.section` + `.previous` return to the code stream; an unknown
     // name resolves as a symbol target.
     let text = "nop\n.section .fixup,\"ax\"\n.quad handler\n.previous\nnop\n";
-    let AsmExtract { code, blocks, .. } = extract_asm_sections(text, false).unwrap().unwrap();
+    let AsmExtract { code, blocks, .. } = extract_asm_sections(text, GNU_X64).unwrap().unwrap();
     assert_eq!(code, "nop\nnop\n");
     let mut sink = AsmSectionSink::default();
     materialize_asm_sections(
@@ -1871,7 +1880,7 @@ fn section_previous_and_symbols() {
     // Two blocks naming one section merge; a `.popsection` without a
     // push is rejected.
     let text = ".pushsection .a,\"a\"\n.long 1\n.popsection\n.pushsection .a,\"a\"\n.long 2\n.popsection\n";
-    let AsmExtract { blocks, .. } = extract_asm_sections(text, false).unwrap().unwrap();
+    let AsmExtract { blocks, .. } = extract_asm_sections(text, GNU_X64).unwrap().unwrap();
     let mut sink = AsmSectionSink::default();
     materialize_asm_sections(
         &blocks,
@@ -1885,10 +1894,10 @@ fn section_previous_and_symbols() {
     assert_eq!(sink.len(), 1);
     assert_eq!(sink.section(0).bytes.len(), 8);
     assert!(
-        extract_asm_sections(".pushsection .a,\"a\"\n.popsection\n.popsection", false).is_err()
+        extract_asm_sections(".pushsection .a,\"a\"\n.popsection\n.popsection", GNU_X64).is_err()
     );
     // No section directives: the fast path returns None.
-    assert!(extract_asm_sections("nop", false).unwrap().is_none());
+    assert!(extract_asm_sections("nop", GNU_X64).unwrap().is_none());
 }
 
 #[test]
@@ -1899,7 +1908,7 @@ fn align_convention_per_arch() {
     let sec_align = |spec: &str, aarch64: bool| -> Result<u32, alloc::string::String> {
         let text = alloc::format!(".pushsection .t,\"a\"\n.align {spec}\n.byte 1\n.popsection");
         let AsmExtract { blocks, .. } =
-            extract_asm_sections(&text, aarch64)?.expect("section directives");
+            extract_asm_sections(&text, AsmDialect::gnu(aarch64))?.expect("section directives");
         let mut sink = AsmSectionSink::default();
         materialize_asm_sections(
             &blocks,
@@ -1923,7 +1932,7 @@ fn section_labels_become_offsets() {
     // binding whether it precedes or follows the definition, and a
     // quoted section name is unquoted.
     let text = ".section \".export\",\"a\"\n                    first:\n                    .asciz \"GPL\"\n                    .balign 8\n                    .globl second\n                    second: .quad 0\n                    .globl nowhere\n                    .previous\n";
-    let AsmExtract { blocks, .. } = extract_asm_sections(text, false).unwrap().unwrap();
+    let AsmExtract { blocks, .. } = extract_asm_sections(text, GNU_X64).unwrap().unwrap();
     assert_eq!(blocks[0].name, ".export");
     let mut sink = AsmSectionSink::default();
     materialize_asm_sections(
@@ -1977,7 +1986,7 @@ fn section_type_and_size_set_symbol_attributes() {
                 .type tramp, @function\n\
                 .size tramp, . - tramp\n\
                 .popsection\n";
-    let AsmExtract { blocks, .. } = extract_asm_sections(text, false).unwrap().unwrap();
+    let AsmExtract { blocks, .. } = extract_asm_sections(text, GNU_X64).unwrap().unwrap();
     let mut sink = AsmSectionSink::default();
     materialize_asm_sections(
         &blocks,
@@ -1998,7 +2007,7 @@ fn section_type_and_size_set_symbol_attributes() {
 #[test]
 fn section_type_object_and_bad_forms_rejected() {
     let materialize = |text: &str| {
-        let AsmExtract { blocks, .. } = extract_asm_sections(text, false).unwrap().unwrap();
+        let AsmExtract { blocks, .. } = extract_asm_sections(text, GNU_X64).unwrap().unwrap();
         let mut sink = AsmSectionSink::default();
         materialize_asm_sections(
             &blocks,
@@ -2020,7 +2029,7 @@ fn section_type_object_and_bad_forms_rejected() {
     // An unknown type name is rejected at parse rather than mis-typed.
     let err = extract_asm_sections(
         ".pushsection .t,\"a\"\nv:\n.type v, @weird\n.popsection\n",
-        false,
+        GNU_X64,
     )
     .expect_err("unknown .type must be rejected");
     assert!(err.contains("unsupported `.type`"), "{err}");
@@ -2038,7 +2047,7 @@ fn section_type_object_and_bad_forms_rejected() {
 #[test]
 fn duplicate_section_label_is_rejected() {
     let text = ".pushsection .t,\"a\"\ndup:\n.quad 0\ndup:\n.popsection\n";
-    let AsmExtract { blocks, .. } = extract_asm_sections(text, false).unwrap().unwrap();
+    let AsmExtract { blocks, .. } = extract_asm_sections(text, GNU_X64).unwrap().unwrap();
     let mut sink = AsmSectionSink::default();
     let err = materialize_asm_sections(
         &blocks,
@@ -2058,7 +2067,7 @@ fn tab_separated_directives_and_trailing_whitespace() {
     // Preprocessed templates separate the directive from its arguments
     // with tabs and leave trailing whitespace after a label.
     let text = ".section\t\".initcall7.init\", \"a\"\t\t\n                    __initcall_probe7:\t\t\t\n                    .long\tprobe - .\t\n                    .previous\t\t\t\n";
-    let AsmExtract { blocks, .. } = extract_asm_sections(text, false).unwrap().unwrap();
+    let AsmExtract { blocks, .. } = extract_asm_sections(text, GNU_X64).unwrap().unwrap();
     assert_eq!(blocks[0].name, ".initcall7.init");
     assert_eq!(blocks[0].flags, "a");
     let mut sink = AsmSectionSink::default();
@@ -2668,7 +2677,14 @@ fn file_scope_asm_sink_lookups_are_indexed() {
     const N: usize = 4000;
     let templates = export_table_templates(N);
     let mut sink = AsmSectionSink::default();
-    materialize_file_asm(&templates, true, AsmComments::A64, &|_| Ok(()), &mut sink).unwrap();
+    materialize_file_asm(
+        &templates,
+        GNU_A64,
+        AsmComments::A64,
+        &|_| Ok(()),
+        &mut sink,
+    )
+    .unwrap();
     // One shared strings section plus one per symbol.
     assert_eq!(sink.len(), N + 1);
     let strs = sink
@@ -2707,7 +2723,7 @@ fn file_scope_asm_sink_walks_stay_linear() {
         let mut sink = AsmSectionSink::default();
         materialize_file_asm(
             &export_table_templates(n),
-            true,
+            GNU_A64,
             AsmComments::A64,
             &|_| Ok(()),
             &mut sink,
@@ -2746,7 +2762,7 @@ fn file_asm_growth(shape: impl Fn(usize) -> alloc::vec::Vec<alloc::string::Strin
         for _ in 0..reps {
             let mut sink = AsmSectionSink::default();
             let start = thread_cpu_time();
-            materialize_file_asm(templates, true, AsmComments::A64, &|_| Ok(()), &mut sink)
+            materialize_file_asm(templates, GNU_A64, AsmComments::A64, &|_| Ok(()), &mut sink)
                 .expect("the templates assemble");
             total += thread_cpu_time() - start;
             walked = sink.walked();
@@ -2813,7 +2829,7 @@ fn duplicate_section_label_across_templates_is_rejected() {
     let mat = |sink: &mut AsmSectionSink| {
         materialize_file_asm(
             core::slice::from_ref(&text),
-            true,
+            GNU_A64,
             AsmComments::A64,
             &|_| Ok(()),
             sink,
@@ -2834,7 +2850,14 @@ fn section_name_resolves_across_templates() {
         alloc::string::String::from("\t.section \"u\",\"a\"\n\t.quad first - t\n\t.previous\n"),
     ];
     let mut sink = AsmSectionSink::default();
-    materialize_file_asm(&templates, true, AsmComments::A64, &|_| Ok(()), &mut sink).unwrap();
+    materialize_file_asm(
+        &templates,
+        GNU_A64,
+        AsmComments::A64,
+        &|_| Ok(()),
+        &mut sink,
+    )
+    .unwrap();
     let u = sink
         .sections()
         .iter()
@@ -2852,7 +2875,7 @@ fn sink_labels_span_templates_and_unwind() {
     let mat = |text: &str, sink: &mut AsmSectionSink| {
         materialize_file_asm(
             &[alloc::string::String::from(text)],
-            true,
+            GNU_A64,
             AsmComments::A64,
             &|_| Ok(()),
             sink,
@@ -2920,7 +2943,7 @@ fn popsection_restores_the_previous_slot_the_push_saved() {
                 in_b:\n.pushsection .c,\"a\"\nin_c:\n.popsection\nback_b:\n.previous\n\
                 prev_from_b:\n.popsection\nback_a:\n.previous\nback_text:\n\
                 .pushsection .d,\"a\"\n.byte 1\nbefore_pop:\n.popsection\nafter_pop:\n";
-    let blocks = extract_file_scope_asm_sections(text, false).unwrap();
+    let blocks = extract_file_scope_asm_sections(text, GNU_X64).unwrap();
     for (label, section) in [
         ("first", ".text"),
         ("still", ".text"),
@@ -2943,7 +2966,7 @@ fn popsection_restores_the_previous_slot_the_push_saved() {
 fn previous_after_a_push_pop_pair_returns_to_the_code_stream() {
     let text = "nop\n.section .fixup,\"ax\"\n.pushsection .x,\"a\"\n.byte 0\n.popsection\n\
                 .previous\nnop\n";
-    let AsmExtract { code, blocks, .. } = extract_asm_sections(text, false).unwrap().unwrap();
+    let AsmExtract { code, blocks, .. } = extract_asm_sections(text, GNU_X64).unwrap().unwrap();
     assert_eq!(code, "nop\nnop\n");
     assert!(blocks.iter().all(|b| b.name == ".x" || b.items.is_empty()));
 }
@@ -2957,7 +2980,7 @@ fn section_arguments_carry_the_entry_size_and_the_link() {
                 .section .rodata.str1.1,\"aMS\",@progbits,1\n.asciz \"x\"\n\
                 .section .text.hot,\"axo\",@progbits,.text\n.byte 0\n\
                 .section .nosize,\"aM\",@progbits\n.byte 0\n";
-    let blocks = extract_file_scope_asm_sections(text, false).unwrap();
+    let blocks = extract_file_scope_asm_sections(text, GNU_X64).unwrap();
     let block = |n: &str| blocks.iter().find(|b| b.name == n).expect(n);
     let insn = block(".discard.annotate_insn");
     assert_eq!(
@@ -3005,7 +3028,7 @@ fn section_arguments_carry_the_group() {
                 .section .gnu.linkonce.t.f,\"axG\",@progbits,f\n.byte 0\n\
                 .section .nogroup,\"aG\",@progbits\n.byte 0\n\
                 .section .text.t,\"axG\",@progbits,t2\n.byte 0\n";
-    let blocks = extract_file_scope_asm_sections(text, false).unwrap();
+    let blocks = extract_file_scope_asm_sections(text, GNU_X64).unwrap();
     let group = |n: &str, at: usize| {
         let b = blocks.iter().filter(|b| b.name == n).nth(at).expect(n);
         (
@@ -3019,20 +3042,20 @@ fn section_arguments_carry_the_group() {
     assert_eq!(group(".gnu.linkonce.t.f", 0), ("axG", 0, Some(("f", true))));
     assert_eq!(group(".nogroup", 0), ("a", 0, None));
     assert_eq!(group(".text.t", 1), ("axG", 0, Some(("t2", false))));
-    let err = extract_file_scope_asm_sections(".section .x,\"aG\",@progbits,g,unique\n", false)
+    let err = extract_file_scope_asm_sections(".section .x,\"aG\",@progbits,g,unique\n", GNU_X64)
         .map_err(alloc::string::String::from)
         .unwrap_err();
     assert!(err.contains("bad section argument `unique`"), "{err}");
     for bad in [",unique,x", ",unique,-1", ",unique,1,2"] {
         let text = alloc::format!(".section .x,\"a\",@progbits{bad}\n");
         assert!(
-            extract_file_scope_asm_sections(&text, false).is_err(),
+            extract_file_scope_asm_sections(&text, GNU_X64).is_err(),
             "{bad}"
         );
     }
     let unique = extract_file_scope_asm_sections(
         ".section .u,\"axG\",@progbits,g,comdat,unique,7\n.byte 0\n",
-        false,
+        GNU_X64,
     )
     .unwrap();
     let b = unique.iter().find(|b| b.name == ".u").expect(".u");
@@ -3170,7 +3193,7 @@ fn quoted_symbol_names_parse_in_expressions_labels_and_directives() {
     assert_eq!(peel_leading_label("\"a-b\": nop"), Some(("\"a-b\"", "nop")));
     let AsmExtract { mut blocks, .. } = extract_asm_sections(
         ".section .custom,\"ax\"\n.globl \"a-b\"\n.type \"a-b\", @function\n\"a-b\":\n.size \"a-b\", . - \"a-b\"\n",
-        false,
+        GNU_X64,
     )
     .expect("extract")
     .expect("sections");

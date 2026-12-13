@@ -3510,7 +3510,7 @@ pub(crate) fn lower_unit<B: LowerTarget>(
     }
     crate::c5::asm::materialize_file_asm(
         &program.file_asm,
-        B::FILE_ASM_ALIGN_POW2,
+        crate::c5::asm::AsmDialect::of(B::FILE_ASM_ALIGN_POW2, target.binary_format()),
         B::FILE_ASM_COMMENTS,
         &|blocks| {
             super::super::encode_file_asm_section_code(blocks, target, native.elf_class).map(|_| ())

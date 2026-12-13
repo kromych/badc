@@ -1477,8 +1477,9 @@ mod differential {
     fn assemble_intel(itxt: &str) -> Result<Vec<u8>, String> {
         use crate::c5::asm::AsmSectionItem;
         let src = alloc::format!(".intel_syntax noprefix\n{itxt}\n");
-        let mut blocks = crate::c5::asm::extract_file_scope_asm_sections(&src, false)
-            .map_err(|e| alloc::format!("{e:?}"))?;
+        let mut blocks =
+            crate::c5::asm::extract_file_scope_asm_sections(&src, crate::c5::asm::GNU_X64)
+                .map_err(|e| alloc::format!("{e:?}"))?;
         crate::c5::codegen::x86_64::emit::encode_x86_file_asm_section_code(
             &mut blocks,
             crate::c5::ElfClass::Elf64,

@@ -296,14 +296,15 @@ impl Compiler {
         // The probe runs the function-scope extractor, which rejects forms
         // only the file-scope one accepts (`.text` switches, `.subsection`),
         // so its error falls through to the file-scope parse.
-        let mut blocks = match crate::c5::asm::extract_asm_sections(text, aarch64) {
+        let dialect = crate::c5::asm::AsmDialect::of(aarch64, format);
+        let mut blocks = match crate::c5::asm::extract_asm_sections(text, dialect) {
             Ok(Some(ex)) if globl_shortcut && ex.is_linkage_only() => {
                 for name in ex.globl_names() {
                     self.pending_asm_globl.push(sym(name));
                 }
                 ex.blocks
             }
-            _ => crate::c5::asm::extract_file_scope_asm_sections_noting(text, aarch64, &mut later),
+            _ => crate::c5::asm::extract_file_scope_asm_sections_noting(text, dialect, &mut later),
         };
         for b in &blocks {
             for li in &b.items {

@@ -1808,7 +1808,7 @@ mod code_mode_tests {
         let mut sink = AsmSectionSink::default();
         materialize_file_asm(
             &[text],
-            false,
+            crate::c5::asm::GNU_X64,
             AsmComments::X86,
             &|blocks| {
                 super::encode_x86_file_asm_section_code(blocks, crate::c5::ElfClass::Elf64)
@@ -1868,7 +1868,7 @@ mod code_mode_tests {
         let mut sink = AsmSectionSink::default();
         materialize_file_asm(
             &[text],
-            false,
+            crate::c5::asm::GNU_X64,
             AsmComments::X86,
             &|blocks| {
                 super::encode_x86_file_asm_section_code(blocks, crate::c5::ElfClass::Elf64)
@@ -3434,7 +3434,7 @@ mod code_mode_tests {
                 .expect("prepares");
             let r = materialize_file_asm(
                 &[text],
-                false,
+                crate::c5::asm::GNU_X64,
                 AsmComments::X86,
                 &|blocks| {
                     super::encode_x86_file_asm_section_code(blocks, crate::c5::ElfClass::Elf64)
@@ -3468,7 +3468,7 @@ mod code_mode_tests {
                 .expect("prepares");
             let err = materialize_file_asm(
                 &[text],
-                false,
+                crate::c5::asm::GNU_X64,
                 AsmComments::X86,
                 &|blocks| {
                     super::encode_x86_file_asm_section_code(blocks, crate::c5::ElfClass::Elf64)

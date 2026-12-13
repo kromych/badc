@@ -1916,7 +1916,8 @@ fn prepare_template(
     let text = expansion.text.as_deref().unwrap_or(text);
     let multidef = crate::c5::asm::rewrite_multidef_local_labels(text);
     let text = multidef.as_deref().unwrap_or(text);
-    let mut extracted = match crate::c5::asm::extract_asm_sections(text, false) {
+    let dialect = crate::c5::asm::AsmDialect::of(false, stmt.target.binary_format());
+    let mut extracted = match crate::c5::asm::extract_asm_sections(text, dialect) {
         Ok(e) => e,
         Err(m) => return fail(m),
     };

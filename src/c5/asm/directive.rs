@@ -6,6 +6,37 @@
 use super::*;
 use crate::c5::codegen::ssa::cfi;
 
+/// The syntax a template is read in: the architecture's, and for a
+/// Mach-O target Apple's reading of a `.section` operand.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct AsmDialect {
+    pub aarch64: bool,
+    pub mach_o: bool,
+}
+
+impl AsmDialect {
+    /// The GNU assembler's syntax, which ELF and COFF targets take.
+    pub(crate) const fn gnu(aarch64: bool) -> Self {
+        Self {
+            aarch64,
+            mach_o: false,
+        }
+    }
+
+    pub(crate) fn of(aarch64: bool, format: crate::c5::codegen::BinaryFormat) -> Self {
+        Self {
+            mach_o: format == crate::c5::codegen::BinaryFormat::MachO,
+            ..Self::gnu(aarch64)
+        }
+    }
+}
+
+/// The GNU syntax of each architecture, which the unit tests read in.
+#[cfg(test)]
+pub(crate) const GNU_X64: AsmDialect = AsmDialect::gnu(false);
+#[cfg(test)]
+pub(crate) const GNU_A64: AsmDialect = AsmDialect::gnu(true);
+
 /// Split a template into its code text and its section blocks. Returns
 /// `None` when the template has no section directives (the common case).
 /// The stream starts at the code stream; `.section` switches it,
@@ -13,10 +44,10 @@ use crate::c5::codegen::ssa::cfi;
 /// `.pushsection` / `.popsection` save and restore both.
 pub(crate) fn extract_asm_sections(
     text: &str,
-    is_aarch64: bool,
+    dialect: AsmDialect,
 ) -> Result<Option<AsmExtract>, alloc::string::String> {
     let mut errors = alloc::vec::Vec::new();
-    let ex = extract_asm_sections_impl(text, is_aarch64, false, &mut errors);
+    let ex = extract_asm_sections_impl(text, dialect, false, &mut errors);
     AsmErrors::check(errors)?;
     Ok(ex)
 }
@@ -60,20 +91,20 @@ impl AsmExtract {
 /// stream. `.text`/`.data`/`.rodata`/`.bss` switch the base section.
 pub(crate) fn extract_file_scope_asm_sections(
     text: &str,
-    is_aarch64: bool,
+    dialect: AsmDialect,
 ) -> Result<alloc::vec::Vec<AsmSectionBlock>, AsmErrors> {
     let mut errors = alloc::vec::Vec::new();
-    let blocks = extract_file_scope_asm_sections_noting(text, is_aarch64, &mut errors);
+    let blocks = extract_file_scope_asm_sections_noting(text, dialect, &mut errors);
     AsmErrors::check(errors).map(|()| blocks)
 }
 
 /// As [`extract_file_scope_asm_sections`], going on past a bad statement.
 pub(crate) fn extract_file_scope_asm_sections_noting(
     text: &str,
-    is_aarch64: bool,
+    dialect: AsmDialect,
     errors: &mut alloc::vec::Vec<AsmError>,
 ) -> alloc::vec::Vec<AsmSectionBlock> {
-    extract_asm_sections_impl(text, is_aarch64, true, errors)
+    extract_asm_sections_impl(text, dialect, true, errors)
         .expect("file-scope extraction always yields sections")
         .blocks
 }
@@ -267,10 +298,11 @@ fn base_section_shorthand(tok: &str) -> bool {
 
 fn extract_asm_sections_impl(
     text: &str,
-    is_aarch64: bool,
+    dialect: AsmDialect,
     file_scope: bool,
     errors: &mut alloc::vec::Vec<AsmError>,
 ) -> Option<AsmExtract> {
+    let is_aarch64 = dialect.aarch64;
     // Intel-syntax statements reach the rest of the pass in AT&T syntax.
     let restated = match is_aarch64 {
         true => None,
@@ -513,7 +545,7 @@ fn extract_asm_sections_impl(
             }
             match tok {
                 ".pushsection" | ".section" => {
-                    let block = reenter_section(&blocks, &first, rest)?;
+                    let block = reenter_section(&blocks, &first, rest, dialect.mach_o)?;
                     let idx = first.push(&mut blocks, block);
                     if tok == ".pushsection" {
                         pushed.push((now, prev));
@@ -742,8 +774,9 @@ fn reenter_section(
     prior: &[AsmSectionBlock],
     first: &FirstBlocks,
     rest: &str,
+    mach_o: bool,
 ) -> Result<AsmSectionBlock, alloc::string::String> {
-    let (block, written) = parse_section_directive(rest)?;
+    let (block, written) = parse_section_directive(rest, mach_o)?;
     let Some(first) = first.same_section(prior, &block) else {
         return Ok(block);
     };
@@ -838,18 +871,48 @@ struct SectionWritten {
 /// order; `M` without an entry size and `G` without a group name are
 /// dropped.
 fn parse_section_args(rest: &str) -> Result<AsmSectionBlock, alloc::string::String> {
-    parse_section_directive(rest).map(|(block, _)| block)
+    parse_section_directive(rest, false).map(|(block, _)| block)
 }
 
-/// [`parse_section_args`], with what the directive wrote.
+/// [`parse_section_args`], with what the directive wrote. For a Mach-O
+/// target a quoted operand holding a comma is text the operands after it
+/// continue, as Apple's `as` reads it: `"__DATA,__x",regular` is
+/// `__DATA,__x,regular`, and with no operand after it the directive is
+/// an error.
 fn parse_section_directive(
     rest: &str,
+    mach_o: bool,
 ) -> Result<(AsmSectionBlock, SectionWritten), alloc::string::String> {
     let bad = |p: &str| alloc::format!("inline asm: bad section argument `{p}`");
     fn unquote(p: &str) -> Option<&str> {
         p.strip_prefix('"').and_then(|p| p.strip_suffix('"'))
     }
     let mut parts = split_top_commas(rest).into_iter().peekable();
+    if mach_o
+        && let Some(spec) = parts
+            .peek()
+            .and_then(|p| unquote(p))
+            .filter(|p| p.contains(','))
+    {
+        parts.next();
+        if parts.peek().is_none() {
+            return Err(alloc::format!(
+                "inline asm: a comma must follow the quoted Mach-O section operand \
+                 `\"{spec}\"`: write `.section {spec}`"
+            ));
+        }
+        let mut fields = spec.split(',').map(str::trim);
+        let (seg, sect) = (fields.next().unwrap_or(""), fields.next().unwrap_or(""));
+        if seg.is_empty() || sect.is_empty() {
+            return Err(bad(spec));
+        }
+        let rest: alloc::vec::Vec<&str> = fields.chain(parts).collect();
+        let written = SectionWritten {
+            flags: true,
+            sh_type: true,
+        };
+        return Ok((mach_o_section(seg, sect, &rest)?, written));
+    }
     // The name may be quoted (`.section ".table","a"`); the quotes
     // are syntax, not part of the section name.
     let name = parts

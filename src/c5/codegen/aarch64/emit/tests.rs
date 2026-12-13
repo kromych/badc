@@ -88,6 +88,7 @@ mod asm_scratch_tests {
 use super::*;
 use crate::Compiler;
 use crate::c5::asm::AsmSectionSink;
+use crate::c5::asm::GNU_A64;
 
 const ELF: crate::c5::codegen::BinaryFormat = crate::c5::codegen::BinaryFormat::Elf;
 
@@ -103,7 +104,7 @@ fn file_scope_a64_symbol_relocs_assemble() {
                 tbz x0, #3, 1b\nadr x1, 2b\nldr x2, 2b\nadrp x3, ext_obj\n\
                 add x3, x3, :lo12:ext_obj\nldr x4, [x3, :lo12:ext_obj]\n\
                 ldrb w5, [x3, :lo12:ext_obj]\nbl ext_func\nret\n.popsection\n";
-    let mut blocks = extract_file_scope_asm_sections(text, true).unwrap();
+    let mut blocks = extract_file_scope_asm_sections(text, GNU_A64).unwrap();
     encode_a64_file_asm_section_code(&mut blocks, ELF).unwrap();
     let mut sink = AsmSectionSink::default();
     materialize_asm_sections(
@@ -218,7 +219,7 @@ fn file_scope_a64_simd_assemble() {
                 mov x5, v3.d[1]\n\
                 mov w5, v3.s[2]\n\
                 .popsection\n";
-    let mut blocks = extract_file_scope_asm_sections(text, true).unwrap();
+    let mut blocks = extract_file_scope_asm_sections(text, GNU_A64).unwrap();
     encode_a64_file_asm_section_code(&mut blocks, ELF).unwrap();
     let mut sink = AsmSectionSink::default();
     materialize_asm_sections(
@@ -312,7 +313,7 @@ fn file_scope_a64_dup_rbit_uxtw_assemble() {
                 uxtw x5, w5\n\
                 uxtw x0, w1\n\
                 .popsection\n";
-    let mut blocks = extract_file_scope_asm_sections(text, true).unwrap();
+    let mut blocks = extract_file_scope_asm_sections(text, GNU_A64).unwrap();
     encode_a64_file_asm_section_code(&mut blocks, ELF).unwrap();
     let mut sink = AsmSectionSink::default();
     materialize_asm_sections(
@@ -361,7 +362,7 @@ fn file_scope_a64_hash_lo12_assembles() {
                 add x1, x2, :lo12:sym\n\
                 add sp, x0, #:lo12:sym2 + 4096\n\
                 ldr x4, [x3, #:lo12:sym]\n.popsection\n";
-    let mut blocks = extract_file_scope_asm_sections(text, true).unwrap();
+    let mut blocks = extract_file_scope_asm_sections(text, GNU_A64).unwrap();
     encode_a64_file_asm_section_code(&mut blocks, ELF).unwrap();
     let mut sink = AsmSectionSink::default();
     materialize_asm_sections(
@@ -415,7 +416,7 @@ fn materialize_one_section_for(
 ) -> Result<AsmSectionSink, alloc::string::String> {
     use crate::c5::asm::extract_file_scope_asm_sections;
     use crate::c5::asm::materialize_asm_sections;
-    let mut blocks = extract_file_scope_asm_sections(text, true).unwrap();
+    let mut blocks = extract_file_scope_asm_sections(text, GNU_A64).unwrap();
     encode_a64_file_asm_section_code(&mut blocks, format)?;
     let mut sink = AsmSectionSink::default();
     materialize_asm_sections(
@@ -1058,7 +1059,7 @@ fn file_scope_a64_negative_addsub_imm_assembles() {
                 add d7, d7, d16\n\
                 sub d7, d7, d16\n\
                 .popsection\n";
-    let mut blocks = extract_file_scope_asm_sections(text, true).unwrap();
+    let mut blocks = extract_file_scope_asm_sections(text, GNU_A64).unwrap();
     encode_a64_file_asm_section_code(&mut blocks, ELF).unwrap();
     let mut sink = AsmSectionSink::default();
     materialize_asm_sections(
@@ -1119,7 +1120,7 @@ fn file_scope_a64_mops_assemble() {
                 sete [x0]!, x1!, x2\n\
                 seten [x1]!, x2!, x3\n\
                 setpn [x0]!, x1!, xzr\n.popsection\n";
-    let mut blocks = extract_file_scope_asm_sections(text, true).unwrap();
+    let mut blocks = extract_file_scope_asm_sections(text, GNU_A64).unwrap();
     encode_a64_file_asm_section_code(&mut blocks, ELF).unwrap();
     let mut sink = AsmSectionSink::default();
     materialize_asm_sections(
@@ -1178,7 +1179,7 @@ fn file_scope_a64_subsection_org_rept_assemble() {
     let text = prepare_file_asm_text(text, AsmComments::A64)
         .checked()
         .unwrap();
-    let mut blocks = extract_file_scope_asm_sections(&text, true).unwrap();
+    let mut blocks = extract_file_scope_asm_sections(&text, GNU_A64).unwrap();
     encode_a64_file_asm_section_code(&mut blocks, ELF).unwrap();
     let mut sink = AsmSectionSink::default();
     materialize_asm_sections(
@@ -1221,7 +1222,7 @@ fn a64_file_asm_sink_result(text: &str) -> Result<AsmSectionSink, alloc::string:
     use crate::c5::asm::extract_file_scope_asm_sections;
     use crate::c5::asm::{materialize_asm_sections, prepare_file_asm_text};
     let text = prepare_file_asm_text(text, AsmComments::A64).checked()?;
-    let mut blocks = extract_file_scope_asm_sections(&text, true)?;
+    let mut blocks = extract_file_scope_asm_sections(&text, GNU_A64)?;
     encode_a64_file_asm_section_code(&mut blocks, ELF)?;
     let mut sink = AsmSectionSink::default();
     materialize_asm_sections(

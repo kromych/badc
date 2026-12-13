@@ -2661,7 +2661,8 @@ fn lower_inline_asm(
     // Every `.subsection` replacement sequence joins the deferred region
     // appended after the function body.
     let (main_text, deferred_text) = crate::c5::asm::split_asm_subsections(text);
-    let extracted = crate::c5::asm::extract_asm_sections(&main_text, true)?;
+    let dialect = crate::c5::asm::AsmDialect::of(true, syms.format);
+    let extracted = crate::c5::asm::extract_asm_sections(&main_text, dialect)?;
     let (code_owned, mut section_blocks, sym_items) = match extracted {
         Some(ex) => (Some(ex.code), ex.blocks, ex.sym_items),
         None => (None, Vec::new(), Vec::new()),

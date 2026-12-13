@@ -404,7 +404,9 @@ def build_selfhosted_harec_tests(
     env = {**os.environ, "BADC": str(badc), "BADC_AS_TARGET": badc_tgt}
     r = subprocess.run(
         [
-            "make", f"-j{min(4, os.cpu_count() or 1)}",
+            # `-o` keeps the badc-built harec, which make would relink
+            # from objects it builds with cc.
+            "make", f"-j{min(4, os.cpu_count() or 1)}", "-o", ".bin/harec",
             f"ARCH={arch}",
             f"HARECFLAGS=-a {arch}",
             f"QBE={qb}",

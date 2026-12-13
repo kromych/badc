@@ -44,31 +44,109 @@ pub(super) const CODE_ADDR_MASK: i64 = 0x4000_0000_0000_0000;
 /// so that no label or return address equals a function pointer.
 pub(super) const CODE_POSITION_TAG: i64 = 0x1000_0000_0000_0000;
 
+/// 32-bit tagged code / import / label / return addresses for ILP32 targets
+/// (wasm32), where pointer slots are 4 bytes wide and every guest data/stack/
+/// heap address sits below `MEMORY_LIMIT` (< 0x8000_0000).
+const CODE_ADDR_TAG_32: i64 = 0x8000_0000;
+const IMPORT_ADDR_TAG_32: i64 = 0xA000_0000;
+const LABEL_ADDR_TAG_32: i64 = 0xC000_0000;
+const RET_ADDR_TAG_32: i64 = 0xE000_0000;
+const TAG_MASK_32: i64 = 0xE000_0000;
+const PAYLOAD_MASK_32: i64 = 0x1FFF_FFFF;
+
+pub(super) fn tag_code_addr(target: crate::c5::codegen::Target, pc: usize) -> i64 {
+    if target.ptr_width_bytes() == 4 {
+        CODE_ADDR_TAG_32 | ((pc as i64) & PAYLOAD_MASK_32)
+    } else {
+        CODE_ADDR_TAG | (pc as i64)
+    }
+}
+
+pub(super) fn tag_import_addr(target: crate::c5::codegen::Target, idx: i64) -> i64 {
+    if target.ptr_width_bytes() == 4 {
+        IMPORT_ADDR_TAG_32 | (idx & PAYLOAD_MASK_32)
+    } else {
+        IMPORT_ADDR_TAG | idx
+    }
+}
+
+pub(super) fn decode_import_addr(target: crate::c5::codegen::Target, raw: i64) -> Option<i64> {
+    if target.ptr_width_bytes() == 4 {
+        let low = raw & 0xFFFF_FFFF;
+        (low & TAG_MASK_32 == IMPORT_ADDR_TAG_32).then_some(low & PAYLOAD_MASK_32)
+    } else {
+        (raw & IMPORT_ADDR_TAG != 0).then_some(raw & !IMPORT_ADDR_TAG)
+    }
+}
+
+pub(super) fn is_tagged_addr(target: crate::c5::codegen::Target, raw: i64) -> bool {
+    if target.ptr_width_bytes() == 4 {
+        (raw & 0xFFFF_FFFF) & 0x8000_0000 != 0
+    } else {
+        raw & (CODE_ADDR_MASK | IMPORT_ADDR_TAG) != 0
+    }
+}
+
 /// Each field of a code position holds fewer than this many values.
 pub(super) const CODE_POSITION_FIELD: usize = 1 << 20;
 
-/// A position inside a function's code: the function's index in
-/// `Program::funcs` above bit 40, the block above bit 20 and the
-/// instruction offset within the block below it. `Inst::BlockAddr` is
-/// offset 0 of the label's block and a return address the offset after
-/// the call, so the positions in one function order the way its blocks
-/// do, as native addresses do.
-pub(super) fn code_position(func_idx: usize, block: usize, offset: usize) -> i64 {
-    CODE_ADDR_TAG
-        | CODE_POSITION_TAG
-        | ((func_idx as i64) << 40)
-        | ((block as i64) << 20)
-        | offset as i64
+/// A position inside a function's code: on 64-bit targets, the function's
+/// index in `Program::funcs` above bit 40, the block above bit 20 and the
+/// instruction offset within the block below it. On 32-bit targets, label
+/// positions (`offset == 0`) use `LABEL_ADDR_TAG_32` and return addresses use
+/// `RET_ADDR_TAG_32` so every value survives 32-bit pointer round-trips.
+pub(super) fn code_position_for(
+    target: crate::c5::codegen::Target,
+    func_idx: usize,
+    block: usize,
+    offset: usize,
+) -> i64 {
+    if target.ptr_width_bytes() == 4 {
+        if offset == 0 {
+            LABEL_ADDR_TAG_32 | (((func_idx as i64) & 0x7FFF) << 14) | ((block as i64) & 0x3FFF)
+        } else {
+            RET_ADDR_TAG_32
+                | (((func_idx as i64) & 0x3FF) << 19)
+                | (((block as i64) & 0x3FF) << 9)
+                | ((offset as i64) & 0x1FF)
+        }
+    } else {
+        CODE_ADDR_TAG
+            | CODE_POSITION_TAG
+            | ((func_idx as i64) << 40)
+            | ((block as i64) << 20)
+            | offset as i64
+    }
 }
 
 /// The block of `func`, at `func_idx` in `Program::funcs`, that a `goto *`
 /// to `position` enters: a block whose address `Inst::BlockAddr` or a
 /// `&&label` initializer gives, which `computed_goto_targets` lists. `None`
 /// for any other value, which no label address of this function equals.
-fn label_block(func: &FunctionSsa, func_idx: usize, position: i64) -> Option<usize> {
-    let block = host_index((position >> 20) & 0xF_FFFF);
+fn label_block(
+    target: crate::c5::codegen::Target,
+    func: &FunctionSsa,
+    func_idx: usize,
+    position: i64,
+) -> Option<usize> {
+    let (block, expected) = if target.ptr_width_bytes() == 4 {
+        let low = position & 0xFFFF_FFFF;
+        if low & TAG_MASK_32 != LABEL_ADDR_TAG_32 {
+            return None;
+        }
+        let block = (low & 0x3FFF) as usize;
+        (block, code_position_for(target, func_idx, block, 0))
+    } else {
+        let block = host_index((position >> 20) & 0xF_FFFF);
+        (block, code_position_for(target, func_idx, block, 0))
+    };
+    let pos_norm = if target.ptr_width_bytes() == 4 {
+        position & 0xFFFF_FFFF
+    } else {
+        position
+    };
     let label = func.computed_goto_targets.contains(&(block as u32));
-    (label && position == code_position(func_idx, block, 0)).then_some(block)
+    (label && pos_norm == expected).then_some(block)
 }
 
 /// `Inst::ImmExtCode` results carry this bit so `Inst::CallIndirect`
@@ -292,15 +370,39 @@ impl Memory {
             ctfe_addr_slots: alloc::collections::BTreeSet::new(),
         };
         let base = stdio;
+        let pw = target.ptr_width_bytes();
         for i in 0..3 {
             let file = (base + i * STDIO_FILE_BYTES) as u64;
             let slot = base + STDIO_SLOTS + i * 8;
-            mem.bytes[slot..slot + 8].copy_from_slice(&file.to_le_bytes());
+            mem.bytes[slot..slot + pw].copy_from_slice(&file.to_le_bytes()[..pw]);
             mem.streams
                 .insert(host_index_u64(file), stream::Stream::new(i as i64));
         }
         mem.stdio = base;
         Ok(mem)
+    }
+
+    /// Pointer byte width of the guest target (4 on wasm32, 8 elsewhere).
+    pub(super) fn ptr_width(&self) -> usize {
+        self.target.ptr_width_bytes()
+    }
+
+    /// Read a guest-width pointer from `addr`, checking bounds and pointer rules.
+    pub(super) fn read_ptr(&self, addr: usize) -> Result<i64, C5Error> {
+        let pw = self.ptr_width();
+        self.check_data_access(addr, pw, AccessKind::Read)?;
+        let kind = if pw == 4 {
+            LoadKind::U32
+        } else {
+            LoadKind::I64
+        };
+        load_from_memory(self, addr, kind)
+    }
+
+    /// Write a guest-width pointer `val` to `addr`, checking bounds.
+    pub(super) fn write_ptr(&mut self, addr: usize, val: i64) -> Result<(), C5Error> {
+        let pw = self.ptr_width();
+        self.write_checked(addr, &(val as u64).to_le_bytes()[..pw])
     }
 
     /// Memory over `data` with a stdio block appended.
@@ -320,7 +422,11 @@ impl Memory {
     /// assign another stream to it.
     fn std_stream(&self, i: usize) -> i64 {
         let at = self.stdio + STDIO_SLOTS + i * 8;
-        i64::from_le_bytes(self.bytes[at..at + 8].try_into().unwrap())
+        if self.ptr_width() == 4 {
+            u32::from_le_bytes(self.bytes[at..at + 4].try_into().unwrap()) as i64
+        } else {
+            i64::from_le_bytes(self.bytes[at..at + 8].try_into().unwrap())
+        }
     }
 
     /// Store `ENOMEM` in `errno`, as a failed allocation function does.
@@ -742,6 +848,8 @@ pub(super) struct Program<'a> {
     tls_base: usize,
     /// The inline asm templates are AArch64's, not x86-64's.
     aarch64: bool,
+    /// Target architecture and ABI the program was compiled for.
+    pub(super) target: crate::c5::codegen::Target,
     /// CTFE mode: reject impure / non-deterministic operations.
     ctfe: bool,
     /// CTFE mode: per-function transitive scalar-purity flag for intra-VM
@@ -772,6 +880,7 @@ impl<'a> Program<'a> {
             binding_names: &[],
             tls_base: 0,
             aarch64: target.is_aarch64(),
+            target,
             ctfe: false,
             ctfe_memo_eligible: Vec::new(),
             ctfe_foreign: Vec::new(),
@@ -948,13 +1057,18 @@ impl Frame<'_> {
     }
 
     /// The link a call at instruction `call` of this frame hands `callee`.
-    pub(super) fn link_to(&self, callee: usize, call: ValueId) -> CallLink {
+    pub(super) fn link_to(
+        &self,
+        target: crate::c5::codegen::Target,
+        callee: usize,
+        call: ValueId,
+    ) -> CallLink {
         let block = &self.func.blocks[self.block_idx];
         let offset = (call - block.inst_range.start + 1) as usize;
         CallLink {
             func_idx: callee,
             caller_record: self.record,
-            return_address: code_position(self.func_idx, self.block_idx, offset),
+            return_address: code_position_for(target, self.func_idx, self.block_idx, offset),
         }
     }
 
@@ -1532,28 +1646,30 @@ pub(super) fn stage_main_args(
     data: &[u8],
     args: &[alloc::string::String],
     env: &[alloc::string::String],
+    target: crate::c5::codegen::Target,
 ) -> (Vec<u8>, [i64; 3]) {
     let mut out = data.to_vec();
+    let pw = target.ptr_width_bytes();
     // Address 0 stays the null pointer.
     if out.is_empty() {
         out.resize(8, 0);
     }
-    let argv = stage_strings(&mut out, args);
-    let envp = stage_strings(&mut out, env);
+    let argv = stage_strings(&mut out, args, pw);
+    let envp = stage_strings(&mut out, env, pw);
     (out, [args.len() as i64, argv, envp])
 }
 
 /// Appends `strings` and the null-terminated array of their addresses to
 /// `out`; the array's address.
-fn stage_strings(out: &mut Vec<u8>, strings: &[alloc::string::String]) -> i64 {
-    out.resize(out.len().next_multiple_of(8), 0);
+fn stage_strings(out: &mut Vec<u8>, strings: &[alloc::string::String], pw: usize) -> i64 {
+    out.resize(out.len().next_multiple_of(pw.max(4)), 0);
     let at = out.len();
-    out.resize(at + (strings.len() + 1) * 8, 0);
+    out.resize(at + (strings.len() + 1) * pw, 0);
     for (i, s) in strings.iter().enumerate() {
-        let addr = out.len() as i64;
+        let addr = out.len() as u64;
         out.extend_from_slice(s.as_bytes());
         out.push(0);
-        out[at + i * 8..at + i * 8 + 8].copy_from_slice(&addr.to_le_bytes());
+        out[at + i * pw..at + (i + 1) * pw].copy_from_slice(&addr.to_le_bytes()[..pw]);
     }
     at as i64
 }
@@ -1798,7 +1914,7 @@ pub(super) fn branch(
             // of a label in this function; any other jump is undefined
             // and stops the run.
             let raw = frame.regs[target as usize];
-            let Some(block) = label_block(frame.func, frame.func_idx, raw) else {
+            let Some(block) = label_block(mem.target, frame.func, frame.func_idx, raw) else {
                 return Err(C5Error::Runtime(format!(
                     "vm_ssa: goto *: 0x{raw:x} is not the address of a label in this function"
                 )));
@@ -1894,18 +2010,45 @@ fn call_library<H: Host>(
 /// `Inst::ImmCode` tags it with `CODE_ADDR_TAG`, a static initializer's
 /// slot with the `CODE_BASE` bias. A label or a return address is no
 /// function.
+pub(super) fn decode_code_addr(target: crate::c5::codegen::Target, raw: i64) -> Option<usize> {
+    if target.ptr_width_bytes() == 4 {
+        let low = raw & 0xFFFF_FFFF;
+        if low & TAG_MASK_32 == CODE_ADDR_TAG_32 {
+            Some(host_index(low & PAYLOAD_MASK_32))
+        } else if low & 0x8000_0000 == 0 && host_index(low) >= super::super::CODE_BASE {
+            Some(host_index(low) - super::super::CODE_BASE)
+        } else {
+            None
+        }
+    } else {
+        let position = CODE_ADDR_TAG | CODE_POSITION_TAG;
+        if raw & position == position {
+            None
+        } else if raw & CODE_ADDR_MASK != 0 {
+            Some(host_index(raw & !CODE_ADDR_MASK))
+        } else if host_index(raw) >= super::super::CODE_BASE {
+            Some(host_index(raw) - super::super::CODE_BASE)
+        } else {
+            None
+        }
+    }
+}
+
 pub(super) fn function_at(prog: &Program<'_>, raw: i64) -> Result<usize, C5Error> {
-    let position = CODE_ADDR_TAG | CODE_POSITION_TAG;
-    let target_pc = if raw & position == position {
+    let is_position = if prog.target.ptr_width_bytes() == 4 {
+        let tag = (raw & 0xFFFF_FFFF) & TAG_MASK_32;
+        tag == LABEL_ADDR_TAG_32 || tag == RET_ADDR_TAG_32
+    } else {
+        let position = CODE_ADDR_TAG | CODE_POSITION_TAG;
+        raw & position == position
+    };
+    if is_position {
         return Err(C5Error::Runtime(format!(
             "vm_ssa: CallIndirect: target 0x{raw:016x} is a label or return address, \
              not a function",
         )));
-    } else if raw & CODE_ADDR_MASK != 0 {
-        host_index(raw & !CODE_ADDR_MASK)
-    } else if host_index(raw) >= super::super::CODE_BASE {
-        host_index(raw) - super::super::CODE_BASE
-    } else {
+    }
+    let Some(target_pc) = decode_code_addr(prog.target, raw) else {
         return Err(C5Error::Runtime(format!(
             "vm_ssa: CallIndirect: target raw=0x{raw:016x} is not a code pointer",
         )));
@@ -2323,23 +2466,22 @@ pub(super) fn run_inst<H: Host>(
             ));
         }
         Inst::ImmCode(target_pc) => {
-            // Code pointers don't map to bytes; tag with
-            // `CODE_ADDR_TAG` so `CallIndirect` recognizes them.
-            frame.regs[v as usize] = CODE_ADDR_TAG | (*target_pc as i64);
+            // Code pointers don't map to bytes; tag so `CallIndirect` recognizes them.
+            frame.regs[v as usize] = tag_code_addr(prog.target, *target_pc);
             return Ok(());
         }
         Inst::ImmExtCode(binding_idx) => {
             // Address of an imported function (`&strcmp`). The VM has
             // no native code for libc, so the pointer carries the
-            // binding index under `IMPORT_ADDR_TAG`; `CallIndirect`
+            // binding index under the import tag; `CallIndirect`
             // routes it to the libc dispatch.
-            frame.regs[v as usize] = IMPORT_ADDR_TAG | *binding_idx;
+            frame.regs[v as usize] = tag_import_addr(prog.target, *binding_idx);
             return Ok(());
         }
         Inst::BlockAddr(b) => {
             // Label address (GNU C `&&label`): the code position at the
             // start of the label's block, which GotoIndirect decodes.
-            frame.regs[v as usize] = code_position(frame.func_idx, *b as usize, 0);
+            frame.regs[v as usize] = code_position_for(prog.target, frame.func_idx, *b as usize, 0);
             return Ok(());
         }
         Inst::LocalAddr(off) => {
@@ -3457,12 +3599,14 @@ impl<'a> Varargs<'a> {
     /// `va_list` is an array, passed as its address, whose first eightbyte
     /// the interpreter keeps the cursor in; elsewhere it is the cursor.
     fn list(mem: &Memory, ap: i64) -> Result<Self, C5Error> {
-        let cursor =
-            if mem.target.is_windows() || mem.target == crate::c5::codegen::Target::MacOSAarch64 {
-                ap
-            } else {
-                load_from_memory(mem, host_index(ap), LoadKind::I64)?
-            };
+        let cursor = if mem.target.is_windows()
+            || mem.target == crate::c5::codegen::Target::MacOSAarch64
+            || mem.target.is_wasm()
+        {
+            ap
+        } else {
+            load_from_memory(mem, host_index(ap), LoadKind::I64)?
+        };
         Ok(Varargs::List(host_index(cursor)))
     }
 
@@ -3613,7 +3757,15 @@ fn format_printf(
                     s.len = ArgLen::Long;
                 }
             }
-            Some(b'j') | Some(b'z') | Some(b't') | Some(b'L') => {
+            Some(b'z' | b't') => {
+                i += 1;
+                s.len = if mem.ptr_width() == 4 {
+                    ArgLen::Int
+                } else {
+                    ArgLen::Long
+                };
+            }
+            Some(b'j' | b'L') => {
                 s.long_double = fmt[i] == b'L';
                 i += 1;
                 s.len = ArgLen::Long;
@@ -3695,7 +3847,12 @@ fn format_printf(
                 // The text is implementation-defined (7.19.6.1p8): glibc
                 // writes a null pointer as `(nil)`, the UCRT every pointer
                 // as 16 upper-case digits.
-                let v = args.next(mem)? as u64;
+                let raw = args.next(mem)?;
+                let v = if mem.ptr_width() == 4 {
+                    u64::from(raw as u32)
+                } else {
+                    raw as u64
+                };
                 let text = match Libc::of(mem.target) {
                     Libc::Glibc if v == 0 => "(nil)".into(),
                     Libc::Ucrt => format!("{v:016X}"),
@@ -5378,7 +5535,12 @@ fn run_intrinsic(
         Intrinsic::VaStart => {
             let ap_addr = host_index(frame.regs[args[0] as usize]);
             let first = frame.stack_base + (frame.locals + frame.func.n_params) * 8;
-            store_to_memory(mem, ap_addr, first as i64, StoreKind::I64)
+            let store = if mem.ptr_width() == 4 {
+                StoreKind::I32
+            } else {
+                StoreKind::I64
+            };
+            store_to_memory(mem, ap_addr, first as i64, store)
         }
         Intrinsic::VaArg => {
             // `__builtin_va_arg(self, descriptor)` returns the cursor's
@@ -5397,8 +5559,13 @@ fn run_intrinsic(
                 frame.regs[v as usize] = ap_addr as i64;
                 return Ok(());
             }
-            let cursor = load_from_memory(mem, ap_addr, LoadKind::I64)?;
-            store_to_memory(mem, ap_addr, cursor + stride, StoreKind::I64)?;
+            let (load, store) = if mem.ptr_width() == 4 {
+                (LoadKind::U32, StoreKind::I32)
+            } else {
+                (LoadKind::I64, StoreKind::I64)
+            };
+            let cursor = load_from_memory(mem, ap_addr, load)?;
+            store_to_memory(mem, ap_addr, cursor + stride, store)?;
             frame.regs[v as usize] = if desc.by_ref {
                 load_from_memory(mem, host_index(cursor), LoadKind::I64)?
             } else {
@@ -5410,8 +5577,13 @@ fn run_intrinsic(
         Intrinsic::VaCopy => {
             let dst_addr = host_index(frame.regs[args[0] as usize]);
             let src_addr = host_index(frame.regs[args[1] as usize]);
-            let cursor = load_from_memory(mem, src_addr, LoadKind::I64)?;
-            store_to_memory(mem, dst_addr, cursor, StoreKind::I64)
+            let (load, store) = if mem.ptr_width() == 4 {
+                (LoadKind::U32, StoreKind::I32)
+            } else {
+                (LoadKind::I64, StoreKind::I64)
+            };
+            let cursor = load_from_memory(mem, src_addr, load)?;
+            store_to_memory(mem, dst_addr, cursor, store)
         }
         Intrinsic::SetjmpAArch64 | Intrinsic::LongjmpAArch64 => Err(C5Error::Runtime(format!(
             "vm_ssa: Intrinsic::{intr:?} is AArch64-specific and not supported here",

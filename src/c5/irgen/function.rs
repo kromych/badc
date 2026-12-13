@@ -294,6 +294,7 @@ impl<'a> ParamEntry<'a> {
             }
         }
         let mut widths = crate::c5::ir::ArgWidths::default();
+        let mut extra_widths = alloc::vec::Vec::new();
         if hidden {
             widths.set(0, target.ptr_width_bytes() as u32);
         }
@@ -306,9 +307,17 @@ impl<'a> ParamEntry<'a> {
             } else {
                 arg_width(arrives, target, false)
             };
-            widths.set(shift + i, width);
+            let pos = shift + i;
+            if pos < 64 {
+                widths.set(pos, width);
+            } else {
+                extra_widths.push(width as u8);
+            }
         }
         b.set_param_widths(widths);
+        if !extra_widths.is_empty() {
+            b.set_extra_param_widths(extra_widths);
+        }
         let plan = plan_param_regs_aggs(
             shift + param_tys.len(),
             b.param_fp_mask(),

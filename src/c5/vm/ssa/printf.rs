@@ -7,7 +7,7 @@ use alloc::format;
 use crate::c5::error::C5Error;
 use crate::c5::host::Host;
 
-use super::{AccessKind, Memory, Varargs, cstring_arg, format_printf, guest_alloc};
+use super::{Memory, Varargs, cstring_arg, format_printf, guest_alloc};
 
 pub(super) const NAMES: &[&str] = &[
     "printf",
@@ -112,8 +112,7 @@ fn run<H: Host>(name: &str, args: &[i64], mem: &mut Memory, host: &mut H) -> Res
             let mut text = out;
             text.push(0);
             mem.write_bytes(super::host_index(buf), &text)?;
-            mem.check_data_access(strp, 8, AccessKind::Write)?;
-            mem.write_bytes(strp, &buf.to_le_bytes())?;
+            mem.write_ptr(strp, buf)?;
         }
         _ => {}
     }

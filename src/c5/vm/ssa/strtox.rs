@@ -10,7 +10,7 @@ use crate::c5::error::C5Error;
 use super::super::fenv::{
     BINARY32, BINARY64, BINARY128, Format, FpEnv, OVERFLOW, Rounded, UNDERFLOW, X87,
 };
-use super::{AccessKind, Libc, Memory, StoreKind, store_to_memory};
+use super::{Libc, Memory};
 
 pub(super) const EINVAL: i32 = 22;
 pub(super) const ERANGE: i32 = 34;
@@ -496,13 +496,7 @@ fn store_end(mem: &mut Memory, endptr: i64, s: i64, used: usize) -> Result<(), C
     if endptr == 0 {
         return Ok(());
     }
-    mem.check_data_access(super::host_index(endptr), 8, AccessKind::Write)?;
-    store_to_memory(
-        mem,
-        super::host_index(endptr),
-        s + used as i64,
-        StoreKind::I64,
-    )
+    mem.write_ptr(super::host_index(endptr), s + used as i64)
 }
 
 /// `strtol` and its siblings in a `bits`-wide type: the value, `errno`

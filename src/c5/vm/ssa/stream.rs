@@ -10,7 +10,7 @@ use crate::c5::error::C5Error;
 use crate::c5::host::Host;
 
 use super::scan::{self, Input};
-use super::{AccessKind, Libc, LoadKind, Memory, Varargs, load_from_memory};
+use super::{Libc, Memory, Varargs};
 
 pub(super) const NAMES: &[&str] = &[
     "fopen",
@@ -297,10 +297,8 @@ fn run<H: Host>(name: &str, args: &[i64], mem: &mut Memory, host: &mut H) -> Res
             };
             let len = text.len() as i64;
             text.push(0);
-            mem.check_data_access(lineptr, 8, AccessKind::Read)?;
-            mem.check_data_access(np, 8, AccessKind::Read)?;
-            let mut buf = load_from_memory(mem, lineptr, LoadKind::I64)?;
-            let mut cap = load_from_memory(mem, np, LoadKind::I64)? as u64;
+            let mut buf = mem.read_ptr(lineptr)?;
+            let mut cap = mem.read_ptr(np)? as u64;
             if buf == 0 || cap < text.len() as u64 {
                 cap = cap.max(120);
                 while cap < text.len() as u64 {
@@ -310,8 +308,8 @@ fn run<H: Host>(name: &str, args: &[i64], mem: &mut Memory, host: &mut H) -> Res
                 if buf == 0 {
                     return Ok(-1);
                 }
-                mem.write_checked(lineptr, &buf.to_le_bytes())?;
-                mem.write_checked(np, &cap.to_le_bytes())?;
+                mem.write_ptr(lineptr, buf)?;
+                mem.write_ptr(np, cap as i64)?;
             }
             mem.write_checked(super::host_index(buf), &text)?;
             Ok(len)

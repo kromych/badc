@@ -1439,6 +1439,7 @@ mod tests {
             extern_imm_code_refs: Vec::new(),
             extern_imm_data_refs: Vec::new(),
             extern_tls_refs: Vec::new(),
+            extra_param_widths: alloc::vec::Vec::new(),
         }
     }
 
@@ -2327,6 +2328,8 @@ mod tests {
                         ret_agg: None,
                         ret_slot_local: 0,
                         parts: Vec::new(),
+                        extra_arg_widths: alloc::vec::Vec::new(),
+                        ret_type_tag: None,
                     }
                     .into(),
                 },
@@ -2400,6 +2403,8 @@ mod tests {
                             ret_agg: None,
                             ret_slot_local: 0,
                             parts: Vec::new(),
+                            extra_arg_widths: alloc::vec::Vec::new(),
+                            ret_type_tag: None,
                         }
                         .into(),
                     },
@@ -2526,6 +2531,8 @@ mod tests {
                         ret_agg: None,
                         ret_slot_local: 0,
                         parts: Vec::new(),
+                        extra_arg_widths: alloc::vec::Vec::new(),
+                        ret_type_tag: None,
                     }
                     .into(),
                 },

@@ -262,6 +262,7 @@ mod tests {
             extern_imm_code_refs: Vec::new(),
             extern_imm_data_refs: Vec::new(),
             extern_tls_refs: Vec::new(),
+            extra_param_widths: alloc::vec::Vec::new(),
         }
     }
 

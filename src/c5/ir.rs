@@ -75,6 +75,13 @@ pub(crate) struct CallOperands {
     /// The width of each argument narrower than 8 bytes: a named
     /// parameter's type, past the prototype the promoted argument's.
     pub arg_widths: ArgWidths,
+    /// Byte widths of arguments at index >= 64 (overflow past `arg_widths`'s
+    /// 64-position inline bitset). Empty for calls with at most 64 arguments.
+    pub extra_arg_widths: Vec<u8>,
+    /// Declared return type tag (`Ty` encoding) for the call site, when known.
+    /// Used by typed backends (WebAssembly) to emit exact call signatures
+    /// (`void` vs `i32` vs `i64` vs `f32` vs `f64`).
+    pub ret_type_tag: Option<i64>,
     /// The calling convention the callee's declaration names.
     pub callee_conv: crate::c5::codegen::CallConv,
     /// Host-ABI aggregate metadata. Parallel to `args`:
@@ -98,6 +105,22 @@ pub(crate) struct CallOperands {
     /// here: the marshalling moves them from their places, so they live
     /// up to the call whatever comes between it and the `AggParts`.
     pub parts: Vec<ValueId>,
+}
+
+impl CallOperands {
+    /// Byte width of argument `i` (1, 2, 4, or 8), covering both the inline
+    /// 64-position `arg_widths` bitset and `extra_arg_widths` past index 63.
+    #[allow(dead_code)]
+    pub(crate) fn arg_width_bytes(&self, i: usize) -> u32 {
+        if i < 64 {
+            self.arg_widths.bytes(i)
+        } else {
+            self.extra_arg_widths
+                .get(i - 64)
+                .copied()
+                .map_or(8, u32::from)
+        }
+    }
 }
 
 /// A single SSA instruction. Each variant carries enough operand
@@ -3189,6 +3212,8 @@ pub(crate) struct FunctionSsa {
     /// The width of each parameter narrower than 8 bytes, as the caller's
     /// `Inst::Call::arg_widths` gives it.
     pub param_widths: ArgWidths,
+    /// Byte widths of parameters at index >= 64 (overflow past `param_widths`).
+    pub extra_param_widths: Vec<u8>,
     /// Interned aggregate layouts referenced by the call
     /// instructions' `arg_aggs` / `ret_agg` and this function's
     /// `param_aggs` / `ret_agg`. Empty for SSA built outside the
@@ -3445,6 +3470,20 @@ impl FunctionSsa {
 
     pub(crate) fn has_seh(&self) -> bool {
         !self.seh_scopes.is_empty()
+    }
+
+    /// Byte width of parameter `i` (1, 2, 4, or 8), covering both the inline
+    /// 64-position `param_widths` bitset and `extra_param_widths` past index 63.
+    #[allow(dead_code)]
+    pub(crate) fn param_width_bytes(&self, i: usize) -> u32 {
+        if i < 64 {
+            self.param_widths.bytes(i)
+        } else {
+            self.extra_param_widths
+                .get(i - 64)
+                .copied()
+                .map_or(8, u32::from)
+        }
     }
 
     /// The stamps of the body and of its per-value marks: equal keys name
@@ -3814,6 +3853,7 @@ impl crate::c5::layout::DataOffsets for FunctionSsa {
             low_word_tests: _,
             param_fp_mask: _,
             param_widths: _,
+            extra_param_widths: _,
             agg_descs: _,
             param_aggs: _,
             param_local_slots: _,

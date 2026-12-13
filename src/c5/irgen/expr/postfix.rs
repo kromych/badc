@@ -550,6 +550,7 @@ impl<'a> Walker<'a> {
         ty: i64,
         extend: bool,
     ) -> ValueId {
+        b.set_call_ret_type_tag(call, Some(ty));
         // An SVE result arrives in z0 or p0 (AAPCS64 6.9).
         if let Some(kind) = self.sve_kind(ty) {
             return b.sve_result(kind);
@@ -873,6 +874,7 @@ impl<'a> Walker<'a> {
     ) {
         let known = params.unwrap_or_default();
         let (mut low, mut widths) = (0u64, crate::c5::ir::ArgWidths::default());
+        let mut extra_widths = alloc::vec::Vec::new();
         if shift == 1 {
             let pw = self.target.ptr_width_bytes() as u32;
             widths.set(0, pw);
@@ -884,6 +886,9 @@ impl<'a> Walker<'a> {
             let param = known.get(i).filter(|_| i < named).copied();
             let promoted = param.is_none() && params.is_some();
             let Some(ty) = param.or_else(|| arg_value_ty(self.ast.expr(e))) else {
+                if i + shift >= 64 {
+                    extra_widths.push(8);
+                }
                 continue;
             };
             let w = if is_struct_value_ty(ty)
@@ -898,15 +903,21 @@ impl<'a> Walker<'a> {
             } else {
                 arg_width(ty, self.target, promoted)
             };
-            widths.set(i + shift, w);
+            let pos = i + shift;
+            if pos < 64 {
+                widths.set(pos, w);
+            } else {
+                extra_widths.push(w as u8);
+            }
             // `va_arg` of an `int` reads four bytes on every target, so a
             // promoted argument is read in the low word as a parameter is.
-            if (param.is_some() || promoted) && i + shift < 64 && low_word_param(ty, self.target) {
-                low |= 1 << (i + shift);
+            if (param.is_some() || promoted) && pos < 64 && low_word_param(ty, self.target) {
+                low |= 1 << pos;
             }
         }
         b.set_call_low_word_args(call, low);
         b.set_call_arg_widths(call, widths);
+        b.set_call_extra_arg_widths(call, extra_widths);
     }
 
     /// Allocate the result object a c5 out-pointer return writes through,

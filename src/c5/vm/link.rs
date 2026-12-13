@@ -302,6 +302,8 @@ pub(super) fn link(units: Vec<VmUnit>) -> Result<Linked, C5Error> {
 /// [`link`], optionally preserving per-unit source file tables, local
 /// variable records, globals, and type definitions for [`super::VmDebugger`].
 pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result<Linked, C5Error> {
+    let target = units[0].program.target;
+    let pw = target.ptr_width_bytes();
     let static_limit_err = |bytes: u64| {
         C5Error::hard(
             crate::c5::diag::Code::LIMIT,
@@ -501,20 +503,20 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
                 .iter()
                 .find(|t| t.0 == r.target_ent_pc);
             let raw = match (binding, u.imports.get(&pc)) {
-                (Some(&(_, idx)), _) => (ssa::IMPORT_ADDR_TAG | (idx + b.binding)) as u64,
+                (Some(&(_, idx)), _) => ssa::tag_import_addr(target, idx + b.binding) as u64,
                 (None, Some(name)) => match code(name) {
-                    Some(at) => ssa::CODE_ADDR_TAG as u64 | at as u64,
+                    Some(at) => ssa::tag_code_addr(target, at) as u64,
                     None if u.weak.contains(name.as_str()) => 0,
                     None => return Err(undefined(name)),
                 },
-                (None, None) => ssa::CODE_ADDR_TAG as u64 | (pc + b.pc) as u64,
+                (None, None) => ssa::tag_code_addr(target, pc + b.pc) as u64,
             };
             Ok(raw.wrapping_add_signed(r.addend))
         };
         let at = super::host_index_u64(b.data);
         image[at..at + program.data.len()].copy_from_slice(&program.data);
         let put = |image: &mut [u8], off: usize, v: u64| {
-            image[off..off + 8].copy_from_slice(&v.to_le_bytes());
+            image[off..off + pw].copy_from_slice(&v.to_le_bytes()[..pw]);
         };
         // A pointer-to-object slot holds the object's offset in the image.
         if b.data != 0 {
@@ -539,7 +541,7 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
             let value = match resolve(&r.symbol_name) {
                 Some((unit, def @ (Def::Data(_) | Def::Tls(_)))) => address(unit, def) as u64,
                 Some((unit, def @ Def::Code(_))) => {
-                    ssa::CODE_ADDR_TAG as u64 | address(unit, def) as u64
+                    ssa::tag_code_addr(target, super::host_index(address(unit, def))) as u64
                 }
                 None => match bound_object(&u, stdio, &r.symbol_name) {
                     Some(at) => at as u64,
@@ -735,8 +737,8 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
     for (func_idx, f) in out.funcs.iter().enumerate() {
         for r in &f.label_data_relocs {
             let off = super::host_index_u64(r.data_offset);
-            let runtime = ssa::code_position(func_idx, r.block as usize, 0) as u64;
-            image[off..off + 8].copy_from_slice(&runtime.to_le_bytes());
+            let runtime = ssa::code_position_for(target, func_idx, r.block as usize, 0) as u64;
+            image[off..off + pw].copy_from_slice(&runtime.to_le_bytes()[..pw]);
         }
     }
     // Constructors / destructors, ordered as the native `.init_array`

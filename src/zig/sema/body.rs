@@ -11760,8 +11760,17 @@ impl<'a> FnAnalyzer<'a> {
             }
         }
         let target = num_dst;
-        while let (TypeKind::Array(a), TypeKind::Array(b)) = (t.get(num_src), t.get(num_dst)) {
-            (num_src, num_dst) = (a.child, b.child);
+        // Arrays coerce by their elements' types; a vector coerces element
+        // by element, as Zig's `coerceArrayLike`, which reports the elements.
+        let elem = |k: &TypeKind| match k {
+            TypeKind::Array(a) => Some((a.child, false)),
+            TypeKind::Vector(v) => Some((v.child, true)),
+            _ => None,
+        };
+        let mut elementwise = false;
+        while let (Some((a, av)), Some((b, bv))) = (elem(t.get(num_src)), elem(t.get(num_dst))) {
+            (num_src, num_dst) = (a, b);
+            elementwise |= av || bv;
         }
         if self.ptr_coercion_notes(value.ty, target).is_empty()
             && !self.sema.pointer_coercion_ok(value.ty, target)
@@ -11784,7 +11793,8 @@ impl<'a> FnAnalyzer<'a> {
         match self.try_eval_comptime(src, None) {
             Some(cv) => Some(self.sema.coerce_comptime(self.file, value.span, cv, target)),
             None => {
-                (self.sema).err_coercion(self.file, value.span, value.ty, target);
+                let (s, d) = if elementwise { (num_src, num_dst) } else { (value.ty, target) };
+                (self.sema).err_coercion(self.file, value.span, s, d);
                 None
             }
         }
@@ -12182,7 +12192,8 @@ impl<'a> FnAnalyzer<'a> {
             };
         }
 
-        // `@Vector(N, A)` -> `@Vector(N, B)`: each element widens.
+        // `@Vector(N, A)` -> `@Vector(N, B)`: each element widens, or an
+        // integer converts to a float holding its precision.
         if let (TypeKind::Vector(sv), TypeKind::Vector(dv)) = (
             self.sema.types.get(expr.ty).clone(),
             self.sema.types.get(dst_ty).clone(),
@@ -12193,6 +12204,8 @@ impl<'a> FnAnalyzer<'a> {
                 Some(HirCastKind::IntToInt)
             } else if t.is_float(sv.child) && t.is_float(dv.child) {
                 Some(HirCastKind::FloatToFloat)
+            } else if t.is_int(sv.child) && t.is_float(dv.child) {
+                Some(HirCastKind::IntToFloat)
             } else {
                 None
             };

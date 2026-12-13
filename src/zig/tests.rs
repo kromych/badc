@@ -15272,3 +15272,36 @@ pub fn main() u8 {
     let ok = errs.len() == 1 && errs[0].message == "expected type `f32`, found `u25`";
     assert!(ok, "{}", format_errors(src, &errs));
 }
+
+/// A vector coerces element by element, as Zig's `coerceArrayLike`: a
+/// run-time integer converts to a float, a comptime-known float with no
+/// fractional part to an integer, and a run-time float to no integer, the
+/// report naming the elements' types.
+#[test]
+fn a_vector_coerces_element_by_element() {
+    let src = r#"
+pub fn main() u8 {
+    var b: @Vector(4, u8) = .{ 1, 2, 3, 40 };
+    _ = &b;
+    const bf: @Vector(4, f32) = b;
+    const c: @Vector(2, f32) = .{ 3.0, 4.0 };
+    const ci: @Vector(2, i32) = c;
+    return @intCast(@as(i32, @intFromFloat(bf[3] + bf[0])) + ci[0] + ci[1]);
+}
+"#;
+    run_zig_both(src, 48);
+    let cases = [
+        ("var v: @Vector(2, f32) = .{ 1, 2 };\n    _ = &v;\n    const w: @Vector(2, i32) = v;", "expected type `i32`, found `f32`"),
+        ("var v: [2]f32 = .{ 1, 2 };\n    _ = &v;\n    const w: @Vector(2, i32) = v;", "expected type `i32`, found `f32`"),
+        (
+            "const v: @Vector(2, f32) = .{ 1.5, 2 };\n    const w: @Vector(2, i32) = v;",
+            "fractional component prevents float value `1.5` from coercion to type `i32`",
+        ),
+    ];
+    for (body, msg) in cases {
+        let src = format!("pub fn main() void {{\n    {body}\n    _ = w;\n}}\n");
+        let errs = compile_errors(&src);
+        let ok = errs.len() == 1 && errs[0].message == msg;
+        assert!(ok, "{}", format_errors(&src, &errs));
+    }
+}

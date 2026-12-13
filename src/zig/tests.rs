@@ -15305,3 +15305,23 @@ pub fn main() u8 {
         assert!(ok, "{}", format_errors(&src, &errs));
     }
 }
+
+/// `@trunc`, `@floor`, `@ceil` and `@round` with a result type of integer
+/// vectors convert each rounded element, as Zig's `zirRoundCast`.
+#[test]
+fn rounding_to_an_integer_vector_converts_each_element() {
+    let src = r#"
+pub fn main() u8 {
+    var v: @Vector(4, f32) = .{ 1.5, 2.9, 200.2, -3.1 };
+    _ = &v;
+    var w: @Vector(4, i32) = undefined;
+    w = @trunc(v);
+    const fl: @Vector(4, i32) = @floor(v);
+    const ce: @Vector(4, i64) = @ceil(v);
+    const rd: @Vector(4, i16) = @round(v);
+    const s = w[0] + w[1] + w[2] + w[3] + fl[3] + rd[1] + @as(i32, @intCast(ce[0]));
+    return @intCast(s);
+}
+"#;
+    run_zig_both(src, 201);
+}

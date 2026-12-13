@@ -10848,10 +10848,11 @@ impl<'a> FnAnalyzer<'a> {
         target_ty: Option<TypeId>,
         span: Span,
     ) -> HirExpr {
-        // Rounding to an integer result type converts the rounded float.
+        // Rounding to an integer result type, or a vector of integers,
+        // converts the rounded float, as Zig's `zirRoundCast`.
         let int_dst = self
             .cast_dest(target_ty, true, true)
-            .filter(|&t| self.sema.types.is_int(t))
+            .filter(|&t| self.sema.types.is_int(self.sema.types.scalar_type(t)))
             .filter(|_| matches!(name, "floor" | "ceil" | "trunc" | "round"));
         // Zig gives the operand of `@abs` no result type.
         let operand_ty = target_ty.filter(|_| int_dst.is_none() && name != "abs");

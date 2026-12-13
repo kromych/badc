@@ -1188,6 +1188,14 @@ impl TypeTable {
         matches!(self.get(id), TypeKind::Int { .. } | TypeKind::ComptimeInt)
     }
 
+    /// The element type of a vector, else `id`, as Zig's `scalarType`.
+    pub fn scalar_type(&self, id: TypeId) -> TypeId {
+        match self.get(id) {
+            TypeKind::Vector(v) => v.child,
+            _ => id,
+        }
+    }
+
     /// The values of the enum `id`'s fields, or of a tagged union's tags,
     /// in declaration order; `None` for any other type.
     pub fn named_tag_values(&self, id: TypeId) -> Option<Vec<i128>> {

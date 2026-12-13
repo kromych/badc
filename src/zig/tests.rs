@@ -15852,3 +15852,44 @@ pub fn main() u8 {
         37,
     );
 }
+
+/// An `inline else` is analyzed once per integer, `bool` or error the
+/// other prongs leave, each capture comptime-known.
+#[test]
+fn an_inline_else_expands_integers_bools_and_error_sets() {
+    run_zig_both(
+        r#"
+const E = error{ Alpha, Beta };
+
+fn small(x: i3) u8 {
+    return switch (x) {
+        -4, 3 => 50,
+        // Each remaining value is its own comptime-known prong.
+        inline else => |c| comptime @as(u8, @intCast(@as(i8, c) + 4)),
+    };
+}
+
+fn flag(b: bool) u8 {
+    return switch (b) {
+        inline else => |c| comptime if (c) 3 else 4,
+    };
+}
+
+fn nameLen(e: E) u8 {
+    return switch (e) {
+        inline else => |c| comptime @errorName(c).len,
+    };
+}
+
+pub fn main() u8 {
+    var i: i3 = -1;
+    var b = true;
+    var e: E = error.Beta;
+    _ = .{ &i, &b, &e };
+    // small(-1) = 3, small(3) = 50, flag(true) = 3, nameLen(Beta) = 4
+    return small(i) + small(3) + flag(b) + nameLen(e);
+}
+"#,
+        60,
+    );
+}

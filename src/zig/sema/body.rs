@@ -9398,10 +9398,13 @@ impl<'a> FnAnalyzer<'a> {
             }
         }
         if let Some(p) = else_prong {
-            match self.sema.types.named_tag_values(tag_ty) {
-                Some(values) if p.is_inline => {
+            let expanded = match p.is_inline {
+                true => self.inline_else_values(tag_ty, &cases, p.span),
+                false => None,
+            };
+            match expanded {
+                Some(values) => {
                     for v in values {
-                        let v = tag_value(&self.sema.types, tag_ty, v);
                         let covered = cases
                             .iter()
                             .any(|c| c.ranges.iter().any(|(lo, hi)| *lo <= v && v <= *hi));
@@ -9573,6 +9576,58 @@ impl<'a> FnAnalyzer<'a> {
         switch_value(&self.sema.types, &cv.val, tag_ty)
     }
 
+    /// The values an `inline else` prong is analyzed with, as Zig's
+    /// `iterateUnhandledItems`: the named tags of an enum or a tagged union,
+    /// and each `bool` or integer value the other prongs leave.
+    fn inline_else_values(
+        &mut self,
+        tag_ty: TypeId,
+        cases: &[HirSwitchCase],
+        span: Span,
+    ) -> Option<Vec<BigInt>> {
+        let types = &self.sema.types;
+        if let Some(values) = types.named_tag_values(tag_ty) {
+            return Some(
+                values
+                    .into_iter()
+                    .map(|v| tag_value(types, tag_ty, v))
+                    .collect(),
+            );
+        }
+        let (min, max) = match (types.get(tag_ty), types.int_info(tag_ty)) {
+            (TypeKind::Bool, _) => (BigInt::from_i128(0), BigInt::from_i128(1)),
+            (_, Some((signed, bits))) => BigInt::int_range(signed, bits),
+            (TypeKind::ErrorSet(names), _) => {
+                let codes = names.iter().filter_map(|n| self.sema.errors_map.get(n));
+                return Some(codes.map(|&c| BigInt::from_i128(i128::from(c))).collect());
+            }
+            (TypeKind::AnyError, _) => {
+                let msg = "cannot enumerate values of type `anyerror` for `inline else`";
+                self.sema.err(self.file, span, msg);
+                return Some(Vec::new());
+            }
+            _ => return None,
+        };
+        let mut covered: Vec<_> = cases
+            .iter()
+            .flat_map(|c| c.ranges.iter().cloned())
+            .collect();
+        covered.sort();
+        let (one, mut next, mut free) = (BigInt::from_i128(1), min, Vec::new());
+        for (lo, hi) in covered {
+            if lo > next {
+                free.push((next.clone(), lo.sub(&one)));
+            }
+            if hi >= next {
+                next = hi.add(&one);
+            }
+        }
+        if next <= max {
+            free.push((next, max));
+        }
+        Some(self.inline_prong_values(&free, span))
+    }
+
     /// Each value of an `inline` prong's ranges: the prong is analyzed once
     /// per value, as Zig instantiates it.
     fn inline_prong_values(&mut self, ranges: &[(BigInt, BigInt)], span: Span) -> Vec<BigInt> {
@@ -9709,15 +9764,21 @@ impl<'a> FnAnalyzer<'a> {
         {
             let scalar = matches!(
                 self.sema.types.get(op.cond_ty),
-                TypeKind::Int { .. } | TypeKind::Enum(_) | TypeKind::Bool
+                TypeKind::Int { .. } | TypeKind::Enum(_) | TypeKind::Bool | TypeKind::ErrorSet(_)
             );
             match tag {
                 Some(v) if field.is_none() && !cap.is_ptr && scalar => {
-                    let v = match op.cond_ty {
-                        TypeId::BOOL => ComptimeVal::Bool(v != BigInt::from_i128(0)),
-                        _ => switch_comptime(&self.sema.types, op.cond_ty, v),
+                    let (ty, v) = match self.sema.types.get(op.cond_ty) {
+                        TypeKind::Bool => {
+                            (op.cond_ty, ComptimeVal::Bool(v != BigInt::from_i128(0)))
+                        }
+                        TypeKind::ErrorSet(_) => {
+                            let ty = self.error_capture_ty(op, p, ranges).unwrap_or(op.cond_ty);
+                            (ty, ComptimeVal::Error(v.low_u128() as u16))
+                        }
+                        _ => (op.cond_ty, switch_comptime(&self.sema.types, op.cond_ty, v)),
                     };
-                    let val = TypedComptime::new(op.cond_ty, v);
+                    let val = TypedComptime::new(ty, v);
                     self.bind_local(cap.name.clone(), LocalEntry::Comptime(val));
                 }
                 _ => {

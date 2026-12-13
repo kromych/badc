@@ -3,8 +3,10 @@
 // offered on demand like divti3.c. A binary128 value crosses a call as a
 // 16-byte vector, in the register the psABI gives `_Float128`. Every
 // operation rounds to nearest, ties to even, and raises no exception flag.
+// -mgeneral-regs-only and -mno-sse withhold the registers a value crosses
+// a call in, and no unit so built converts one.
 
-#if defined(__SIZEOF_INT128__)
+#if defined(__SIZEOF_INT128__) && (defined __SSE2__ || defined __ARM_FP)
 
 typedef unsigned long long __bq_u64;
 typedef long long __bq_s64;
@@ -595,4 +597,4 @@ __bq_tf fmaq(__bq_tf x, __bq_tf y, __bq_tf z) {
     return __bq_vec(__bq_round(sign, e0 + sh, r.lo, 0, f));
 }
 
-#endif // __SIZEOF_INT128__
+#endif

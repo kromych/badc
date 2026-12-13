@@ -99,7 +99,9 @@ builds each one on its own. `-c -o` does not take C inputs beside Zig ones.
   rounds once to the operation's type, `comptime_float` being binary128,
   except `@sin`, `@cos`, `@tan`, `@exp`, `@exp2`, `@log`, `@log2` and
   `@log10`, which compute in binary64.
-- Comptime calls nest at most 1000 deep.
+- Comptime calls nest as deep as the compile thread's stack holds: 12483
+  levels in a release build of the driver, which reserves 1 GiB, and
+  1000 where a library caller's stack is not known.
 - The bundled `std` is a subset of Zig's; its `std.math` calls the C
   library, so results follow the platform's libm.
 - The VM debugger names a function by its link name

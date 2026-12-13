@@ -74,6 +74,47 @@ pub fn main() u8 {
     }
 }
 
+/// The driver bounds nested comptime calls by the stack it reserved, as it
+/// bounds C expression depth: a recursion 1500 calls deep is evaluated, and
+/// one with no base case ends in a diagnostic, not a stack overflow.
+#[test]
+fn zig_comptime_nesting_is_bounded_by_the_driver_stack() {
+    let dir = TempDir::new("badc-cli-zig-depth");
+    let deep = dir.join("deep.zig");
+    std::fs::write(
+        &deep,
+        "fn F(comptime n: usize) usize {\n    return if (n == 0) 0 else 1 + F(n - 1);\n}\npub fn main() u8 {\n    @setEvalBranchQuota(100000);\n    return @intCast(comptime F(1500) - 1400);\n}\n",
+    )
+    .unwrap();
+    let bin = exe_path(&dir, "deep");
+    let out = badc().arg(&deep).arg("-o").arg(&bin).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let run = Command::new(&bin).output().unwrap();
+    assert_eq!(run.status.code(), Some(100));
+    let endless = dir.join("endless.zig");
+    std::fs::write(
+        &endless,
+        "fn Foo(comptime T: type) Foo(T) {\n    return struct { x: T };\n}\npub fn main() void {\n    const t = Foo(u32){ .x = 1 };\n    _ = t;\n}\n",
+    )
+    .unwrap();
+    let out = badc()
+        .arg(&endless)
+        .arg("-o")
+        .arg(exe_path(&dir, "endless"))
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("comptime calls nest deeper than"),
+        "{stderr}"
+    );
+}
+
 #[test]
 fn zig_interp_and_jit() {
     let dir = TempDir::new("badc-cli-zig-jit");

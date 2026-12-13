@@ -37,7 +37,7 @@ pub use diag::{Phase, ZigError, ZigNote, render_at};
 pub use hir::HirProgram;
 pub use irgen::{LowerOptions, lower_to_program};
 pub use parser::parse;
-pub use sema::{BuildMode, SemaConfig, SourceFile, analyze};
+pub use sema::{BuildMode, SemaConfig, SourceFile, analyze, fit_comptime_depth_to_stack};
 pub use span::{LineCol, LineMap, Span};
 pub use types::FileId;
 

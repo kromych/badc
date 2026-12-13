@@ -272,7 +272,7 @@ pub struct Sema {
     pub fn_types_resolving: BTreeSet<FnTemplateKey>,
     pub fn_type_loops: BTreeSet<FnTemplateKey>,
     /// Comptime calls and instantiations in progress, bounded by
-    /// [`MAX_COMPTIME_DEPTH`].
+    /// [`fit_comptime_depth_to_stack`].
     pub comptime_depth: usize,
     pub eval_steps: usize,
     pub eval_quota: usize,
@@ -317,9 +317,28 @@ pub struct PendingFnBody {
     pub callers: Vec<CallSite>,
 }
 
-/// Nested comptime calls and instantiations; each takes about 15 KB of the
-/// driver's stack, which is 64 MiB at the least.
+/// The bound on nested comptime calls where the compile's stack is not known.
 pub const MAX_COMPTIME_DEPTH: usize = 1000;
+
+/// The stack one nested comptime call is allowed: four times what a call took
+/// on aarch64, 20.8 KB in a release build and 114 KB in a debug one.
+const STACK_A_LEVEL: usize = if cfg!(debug_assertions) { 456 } else { 84 } * 1024;
+
+/// The bound in force: [`MAX_COMPTIME_DEPTH`] unless fitted to a stack.
+static COMPTIME_DEPTH: core::sync::atomic::AtomicUsize =
+    core::sync::atomic::AtomicUsize::new(MAX_COMPTIME_DEPTH);
+
+/// The nested comptime calls a compile thread of `stack` bytes holds.
+pub fn comptime_depth_for_stack(stack: usize) -> usize {
+    stack / STACK_A_LEVEL
+}
+
+/// Bounds nested comptime calls to what a compile thread of `stack` bytes
+/// holds.
+pub fn fit_comptime_depth_to_stack(stack: usize) {
+    let levels = comptime_depth_for_stack(stack);
+    COMPTIME_DEPTH.store(levels, core::sync::atomic::Ordering::Relaxed);
+}
 
 /// The comptime steps an analysis unit may take before
 /// `@setEvalBranchQuota` raises the bound.
@@ -2043,15 +2062,16 @@ impl Sema {
     }
 
     /// Runs `f`, a comptime call or an instantiation, one level deeper;
-    /// past [`MAX_COMPTIME_DEPTH`] levels it is an error, not a stack the
-    /// compiler runs out of.
+    /// past the bound [`fit_comptime_depth_to_stack`] sets it is an error,
+    /// not a stack the compiler runs out of.
     pub fn nested<T>(
         &mut self,
         site: CallSite,
         f: impl FnOnce(&mut Self) -> Option<T>,
     ) -> Option<T> {
-        if self.comptime_depth >= MAX_COMPTIME_DEPTH {
-            let msg = format!("comptime calls nest deeper than {MAX_COMPTIME_DEPTH} levels");
+        let limit = COMPTIME_DEPTH.load(core::sync::atomic::Ordering::Relaxed);
+        if self.comptime_depth >= limit {
+            let msg = format!("comptime calls nest deeper than {limit} levels");
             self.err(site.file, site.span, msg);
             return None;
         }

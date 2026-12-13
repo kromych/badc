@@ -11462,7 +11462,8 @@ impl<'a> FnAnalyzer<'a> {
                     && (a.sentinel.is_none()
                         || d.sentinel.is_none() && !matches!(d.size, PtrSize::C | PtrSize::Many))
             }
-            TypeKind::Struct(st) => st.is_tuple && st.fields.is_empty(),
+            // A pointer to a tuple coerced to a slice has its own report.
+            TypeKind::Struct(st) => st.is_tuple && (st.fields.is_empty() || d.size == PtrSize::Slice),
             _ => false,
         };
         let (sp, dp) = (s.packed.unwrap_or_default(), d.packed.unwrap_or_default());
@@ -11633,6 +11634,53 @@ impl<'a> FnAnalyzer<'a> {
             ty: dst_ty,
             span,
         }
+    }
+
+    /// A pointer to a tuple coerced to a slice, as Zig's
+    /// `coerceTupleToSlicePtrs`: the tuple loaded, coerced to an array and
+    /// referenced. A tuple of `comptime` fields is a constant array; another
+    /// is copied to a temporary. `None` for any other pointer coercion.
+    fn coerce_tuple_ptr(&mut self, expr: HirExpr, (sp, dp): (&PtrTypeInfo, &PtrTypeInfo), dst_ty: TypeId) -> Option<HirExpr> {
+        let span = expr.span;
+        let TypeKind::Struct(st) = self.sema.types.get(sp.child).clone() else {
+            return None;
+        };
+        let n = st.fields.len() as u64;
+        if !(st.is_tuple && sp.size == PtrSize::One && dp.size == PtrSize::Slice) {
+            return None;
+        }
+        let arr = (self.sema.types).intern_array(n, dp.child, dp.sentinel);
+        if !dp.is_const && n > 0 {
+            let name = self.sema.types.type_name(dst_ty);
+            let msg = format!("cannot cast pointer to tuple to `{name}`");
+            let note = (span, String::from("pointers to tuples can only coerce to constant pointers"));
+            self.sema.err_with_notes(self.file, span, &msg, vec![note]);
+            return Some(self.void_expr(span));
+        }
+        let aptr = self.sema.types.intern_one_ptr(arr, true);
+        let known: Option<Vec<ComptimeVal>> = (st.fields.iter())
+            .map(|f| f.comptime_val_idx.filter(|_| f.is_comptime).map(|ci| self.sema.comptime_defaults[ci].val.clone()))
+            .collect();
+        let ptr = match known {
+            Some(vals) => {
+                let tuple = TypedComptime::new(sp.child, ComptimeVal::Struct(vals));
+                let a = self.sema.coerce_comptime(self.file, span, tuple, arr);
+                let ptr = ComptimePtr::Const { val: Box::new(a.val), ty: arr };
+                let ptr = self.comptime_to_hir(TypedComptime::new(aptr, ComptimeVal::Ptr(ptr)), None, span);
+                followed_by(expr, ptr, span)
+            }
+            None => {
+                let loaded = HirExpr { kind: HirExprKind::Deref(Box::new(expr)), ty: sp.child, span };
+                let value = self.coerce_hir(loaded, arr);
+                let tmp = self.alloc_local(String::from("__tuple_array"), arr, false, None, span);
+                let init = HirStmt::InitLocal { local: tmp, value: Some(value), span };
+                let local = HirExpr { kind: HirExprKind::Local(tmp), ty: arr, span };
+                let addr = HirExpr { kind: HirExprKind::AddrOf(Box::new(local)), ty: aptr, span };
+                let block = HirBlock { label: None, stmts: vec![init], result: Some(Box::new(addr)), ty: aptr, span };
+                HirExpr { kind: HirExprKind::Block(block), ty: aptr, span }
+            }
+        };
+        Some(self.coerce_hir(ptr, dst_ty))
     }
 
     /// A tuple coerced to an array or vector of as many elements: each its
@@ -11996,6 +12044,9 @@ impl<'a> FnAnalyzer<'a> {
             self.sema.types.get(expr.ty).clone(),
             self.sema.types.get(dst_ty).clone(),
         ) {
+            if let Some(c) = self.coerce_tuple_ptr(expr.clone(), (&sp, &dp), dst_ty) {
+                return c;
+            }
             if sp.size == PtrSize::One
                 && dp.size == PtrSize::Slice
                 && let TypeKind::Array(a) = self.sema.types.get(sp.child).clone()

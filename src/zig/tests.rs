@@ -15165,6 +15165,41 @@ pub fn main() u8 {
     run_zig_both(src, 234);
 }
 
+/// A pointer to a tuple coerces to a slice through its value: the tuple is
+/// loaded, coerced to an array and referenced, a constant one when every
+/// field is `comptime`, as Zig's `coerceTupleToSlicePtrs`.
+#[test]
+fn a_pointer_to_a_tuple_coerces_to_a_slice_of_its_elements() {
+    let src = r#"
+fn sum(s: []const u8) u32 {
+    var n: u32 = 0;
+    for (s) |c| n += c;
+    return n;
+}
+fn pass(e: anytype) u32 {
+    return sum(e);
+}
+fn keep(e: anytype) []const u8 {
+    return e;
+}
+pub fn main() u8 {
+    var rt: u8 = 20;
+    _ = &rt;
+    const a = pass(&.{ 1, 2, 3, 10 });
+    const b = pass(&.{ 1, rt, 3 });
+    const k = keep(&.{ 5, 6 });
+    return @intCast(a + b + sum(k));
+}
+"#;
+    run_zig_both(src, 51);
+    let src = "fn m(e: anytype) []u8 {\n    return e;\n}\npub fn main() void {\n    _ = m(&.{ 1, 2 });\n}\n";
+    let errs = compile_errors(src);
+    let ok = errs.len() == 1
+        && errs[0].message == "cannot cast pointer to tuple to `[]u8`"
+        && errs[0].notes.iter().any(|n| n.message == "pointers to tuples can only coerce to constant pointers");
+    assert!(ok, "{}", format_errors(src, &errs));
+}
+
 /// A callee that does not return leaves its call unreached, as Zig's
 /// analysis of the callee ends the block; a callee that is not a function
 /// is reported at the callee.

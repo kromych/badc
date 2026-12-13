@@ -2401,6 +2401,11 @@ impl Sema {
         arg_specs: &[(TypeId, Option<TypedComptime>)],
         site: CallSite,
     ) -> Option<FnId> {
+        // Zig abandons an analysis at its first error, so a failed unit
+        // instantiates no function.
+        if self.unit_failed == Some(true) {
+            return None;
+        }
         self.nested(site, |s| s.instantiate_fn_at(key, arg_specs, site))
     }
 

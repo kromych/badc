@@ -5283,22 +5283,15 @@ pub fn main() u8 {
 "#,
         0,
     );
-    let errs = compile_errors(
-        r#"
-fn all_two(v: @Vector(2, u8)) bool {
-    return @reduce(.And, v == 2);
-}
-pub fn main() u8 {
-    var v: @Vector(2, u8) = .{ 1, 2 };
-    _ = &v;
-    const w = v * 3;
-    return w[1] + @intFromBool(all_two(v));
-}
-"#,
-    );
-    let msgs: Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
     let mixed = "mixed scalar and vector operands: `@Vector(2, u8)` and `comptime_int`";
-    assert_eq!(msgs, [mixed, mixed]);
+    for value in ["v * 3", "@reduce(.And, v == 2)"] {
+        let errs = compile_errors(&format!(
+            "pub fn main() u8 {{\n    var v: @Vector(2, u8) = .{{ 1, 2 }};\n    _ = &v;\n    \
+             const w = {value};\n    _ = w;\n    return 0;\n}}\n"
+        ));
+        let msgs: Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+        assert_eq!(msgs, [mixed], "{value}");
+    }
 }
 
 /// A `catch`, `orelse`, `switch` or labeled block with a run-time result
@@ -5712,30 +5705,22 @@ pub fn main() u8 {
 /// an error.
 #[test]
 fn a_store_of_another_value_to_a_comptime_field_is_an_error() {
-    let errs = compile_errors(
-        r#"
-const Vec2 = struct { x: f32, comptime y: f32 = 1.5 };
-fn other(v: *Vec2, k: f32) void {
-    v.y = k;
-}
-pub fn main() u8 {
-    var w: Vec2 = undefined;
-    w.y = 2.5;
-    var k: f32 = 1.5;
-    _ = &k;
-    other(&w, k);
-    return 0;
-}
-"#,
-    );
-    let msgs: Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
-    assert_eq!(
-        msgs,
-        [
-            "value stored in comptime field does not match the default value of the field",
-            "unable to resolve comptime value",
-        ]
-    );
+    let vec2 = "const Vec2 = struct { x: f32, comptime y: f32 = 1.5 };\n";
+    let other = "value stored in comptime field does not match the default value of the field";
+    let runtime = "unable to resolve comptime value";
+    for (body, want) in [
+        ("var w: Vec2 = undefined;\n    w.y = 2.5;", other),
+        (
+            "var w: Vec2 = undefined;\n    var k: f32 = 1.5;\n    _ = &k;\n    w.y = k;",
+            runtime,
+        ),
+    ] {
+        let errs = compile_errors(&format!(
+            "{vec2}pub fn main() u8 {{\n    {body}\n    return 0;\n}}\n"
+        ));
+        let msgs: Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+        assert_eq!(msgs, [want]);
+    }
 }
 
 /// A loop with an `else` takes the peer type of its `break` operands and the
@@ -16234,5 +16219,22 @@ fn a_container_initializer_holding_a_threadlocal_address_is_rejected() {
                     && e.notes.iter().any(|n| n.message == note)),
             "{decl}: {errs:?}"
         );
+    }
+}
+
+/// A body that has failed instantiates no generic function, as Zig abandons
+/// it at its first error: the recursion through `&v` ends.
+#[test]
+fn a_failed_body_instantiates_no_generic_function() {
+    for first in [
+        "_ = v.bogus;",
+        "switch (@typeInfo(@TypeOf(v)).bogus) {\n        else => {},\n    }",
+    ] {
+        let src = format!(
+            "fn write(v: anytype) void {{\n    {first}\n    write(&v);\n}}\n\
+             pub fn main() void {{\n    write(@as(u8, 1));\n}}\n"
+        );
+        let errs = compile_errors(&src);
+        assert_eq!(errs.len(), 1, "{first}: {errs:?}");
     }
 }

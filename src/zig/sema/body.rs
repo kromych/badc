@@ -2881,6 +2881,16 @@ impl<'a> FnAnalyzer<'a> {
                 None => self.void_expr(span),
             };
         }
+        // A comptime-known `comptime_int` negates exactly: its run-time form
+        // past i128::MAX is a `u128`.
+        if matches!(op, UnaryOp::Neg | UnaryOp::NegWrap)
+            && let Some(cv) = self.try_eval_comptime(operand, None)
+            && cv.ty == TypeId::COMPTIME_INT
+            && let Some(v) = int_value(&self.sema.types, &cv.val, cv.ty)
+        {
+            let neg = ComptimeVal::from_big(v.neg());
+            return self.comptime_to_hir(TypedComptime::new(TypeId::COMPTIME_INT, neg), None, span);
+        }
         // The operand has no result type, as AstGen evaluates it.
         let inner = self.check_expr(operand, None);
         let hop = match op {

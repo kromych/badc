@@ -8022,6 +8022,30 @@ pub fn main() u8 {
     );
 }
 
+/// The operand of `-` has no result type, so a comptime-known
+/// `comptime_int` operand negates exactly whatever its magnitude, and the
+/// result takes the other operand's type in a comparison, as in Zig.
+#[test]
+fn negating_a_comptime_int_expression_is_exact() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var v: i128 = -(1 << 127);
+    _ = &v;
+    if (v != -(1 << 127)) return 1;
+    var w: i64 = 0;
+    _ = &w;
+    if (w == -(1 << 63)) return 2;
+    const c = -((1 << 127) - 1);
+    if (v >= c) return 3;
+    if (-(1 << 128) + (1 << 128) != 0) return 4;
+    return 42;
+}
+"#,
+        42,
+    );
+}
+
 #[test]
 fn comptime_integers_beyond_i128_are_exact() {
     run_zig_both(

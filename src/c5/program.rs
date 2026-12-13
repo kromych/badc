@@ -216,6 +216,7 @@ pub struct TypedefLayout {
 /// `DW_AT_language` of a C unit.
 pub const DW_LANG_C99: u8 = 0x0c;
 /// `DW_AT_language` of a Zig unit (std's `dwarf/LANG.zig`).
+#[cfg(feature = "zig")]
 pub const DW_LANG_ZIG: u8 = 0x27;
 
 #[derive(Debug, Clone)]

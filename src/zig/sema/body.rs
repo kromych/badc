@@ -10319,24 +10319,6 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
-    /// The destination a cast builtin takes from its result type, as Zig's
-    /// `resolveDestType`: with `eu` an error union's payload, then with
-    /// `opt` an optional's child.
-    fn cast_dest(&self, ty: Option<TypeId>, eu: bool, opt: bool) -> Option<TypeId> {
-        let mut ty = ty?;
-        if let TypeKind::ErrorUnion { payload, .. } = self.sema.types.get(ty)
-            && eu
-        {
-            ty = *payload;
-        }
-        if let TypeKind::Optional(child) = self.sema.types.get(ty)
-            && opt
-        {
-            ty = *child;
-        }
-        Some(ty)
-    }
-
     /// `@unionInit(U, name, payload)`: the union `U` with field `name` holding
     /// `payload`.
     fn check_union_init(&mut self, args: &[ExprId], span: Span) -> HirExpr {
@@ -10392,7 +10374,7 @@ impl<'a> FnAnalyzer<'a> {
             && !self.sema.ptr_cast_chain_has_dest(self.file, args[0]);
         let dst_raw = match no_dest {
             true => None,
-            false => self.cast_dest(target_ty, true, false),
+            false => self.sema.cast_dest(name, target_ty),
         };
         let inner_target = if matches!(name, "alignCast" | "constCast" | "volatileCast") {
             dst_raw
@@ -10571,7 +10553,7 @@ impl<'a> FnAnalyzer<'a> {
             }
             "unionInit" => self.check_union_init(args, span),
             "intCast" => {
-                let dst = self.cast_dest(target_ty, true, true).unwrap_or(TypeId::I64);
+                let dst = self.sema.cast_dest(name, target_ty).unwrap_or(TypeId::I64);
                 let v = self.check_expr(args[0], None);
                 if let HirExprKind::Int(iv) = v.kind {
                     self.sema.check_int_fits(self.file, span, iv, v.ty, dst);
@@ -10610,7 +10592,7 @@ impl<'a> FnAnalyzer<'a> {
                 self.coerce_hir(null, ty)
             }
             "truncate" => {
-                let dst = self.cast_dest(target_ty, true, true).unwrap_or(TypeId::U8);
+                let dst = self.sema.cast_dest(name, target_ty).unwrap_or(TypeId::U8);
                 // A `comptime_int` operand, of any width, truncates at comptime.
                 if let Some(cv) = self.try_eval_comptime(args[0], None)
                     && cv.ty == TypeId::COMPTIME_INT
@@ -10642,7 +10624,7 @@ impl<'a> FnAnalyzer<'a> {
                 }
             }
             "floatCast" => {
-                let dst = self.cast_dest(target_ty, true, true).unwrap_or(TypeId::F64);
+                let dst = self.sema.cast_dest(name, target_ty).unwrap_or(TypeId::F64);
                 let v = self.check_expr(args[0], None);
                 HirExpr {
                     kind: HirExprKind::Cast {
@@ -10654,7 +10636,7 @@ impl<'a> FnAnalyzer<'a> {
                 }
             }
             "floatFromInt" | "intToFloat" => {
-                let dst = self.cast_dest(target_ty, true, true).unwrap_or(TypeId::F64);
+                let dst = self.sema.cast_dest(name, target_ty).unwrap_or(TypeId::F64);
                 let v = self.check_expr(args[0], None);
                 // A comptime-known integer converts at compile time, as Zig's
                 // `floatFromIntAdvanced`, to the nearest value.
@@ -10677,7 +10659,7 @@ impl<'a> FnAnalyzer<'a> {
                 }
             }
             "intFromFloat" => {
-                let dst = self.cast_dest(target_ty, true, true).unwrap_or(TypeId::I64);
+                let dst = self.sema.cast_dest(name, target_ty).unwrap_or(TypeId::I64);
                 let v = self.check_expr(args[0], None);
                 if !self.sema.check_float_operand(self.file, v.span, v.ty) {
                     return self.void_expr(span);
@@ -10752,7 +10734,7 @@ impl<'a> FnAnalyzer<'a> {
                 }
             }
             "enumFromInt" | "fromBackingInt" => {
-                let dst = self.cast_dest(target_ty, true, true).unwrap_or(TypeId::I64);
+                let dst = self.sema.cast_dest(name, target_ty).unwrap_or(TypeId::I64);
                 // `@fromBackingInt` coerces its operand to the backing integer.
                 let backing = (name == "fromBackingInt")
                     .then(|| self.sema.types.backing_int_of(dst))
@@ -10825,7 +10807,8 @@ impl<'a> FnAnalyzer<'a> {
             }
             "ptrFromInt" => {
                 let dst = self
-                    .cast_dest(target_ty, true, false)
+                    .sema
+                    .cast_dest(name, target_ty)
                     .unwrap_or(self.sema.types.intern_one_ptr(TypeId::U8, false));
                 let v = self.check_expr(args[0], Some(TypeId::USIZE));
                 HirExpr {
@@ -10839,7 +10822,7 @@ impl<'a> FnAnalyzer<'a> {
             }
             "bitCast" => {
                 let v = self.check_expr(args[0], None);
-                let dst = self.cast_dest(target_ty, true, true).unwrap_or(v.ty);
+                let dst = self.sema.cast_dest(name, target_ty).unwrap_or(v.ty);
                 self.sema.check_bitcast_size(self.file, span, v.ty, dst);
                 HirExpr {
                     kind: HirExprKind::Cast {
@@ -10859,7 +10842,7 @@ impl<'a> FnAnalyzer<'a> {
                     .and_then(|b| String::from_utf8(b).ok())
                     .unwrap_or_default();
                 let ptr = self.check_expr(args[1], None);
-                let dst = self.cast_dest(target_ty, true, false).unwrap_or(ptr.ty);
+                let dst = self.sema.cast_dest(name, target_ty).unwrap_or(ptr.ty);
                 let parent_ty = match self.sema.types.get(dst) {
                     TypeKind::Pointer(p) => p.child,
                     _ => dst,
@@ -10920,7 +10903,8 @@ impl<'a> FnAnalyzer<'a> {
         // Rounding to an integer result type, or a vector of integers,
         // converts the rounded float, as Zig's `zirRoundCast`.
         let int_dst = self
-            .cast_dest(target_ty, true, true)
+            .sema
+            .cast_dest(name, target_ty)
             .filter(|&t| self.sema.types.is_int(self.sema.types.scalar_type(t)))
             .filter(|_| matches!(name, "floor" | "ceil" | "trunc" | "round"));
         // Zig gives the operand of `@abs` no result type.
@@ -11059,7 +11043,7 @@ impl<'a> FnAnalyzer<'a> {
     ) -> HirExpr {
         match name {
             "splat" => {
-                let Some(dst) = self.cast_dest(target_ty, true, true) else {
+                let Some(dst) = self.sema.cast_dest(name, target_ty) else {
                     self.sema
                         .err(self.file, span, "@splat must have a known result type");
                     return self.void_expr(span);

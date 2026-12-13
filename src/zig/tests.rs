@@ -15784,3 +15784,71 @@ pub fn main() u8 {
         29,
     );
 }
+
+/// A cast builtin evaluated at comptime takes the payload of an error
+/// union or optional result type as its destination.
+#[test]
+fn a_comptime_cast_builtin_takes_the_payload_of_its_result_type() {
+    run_zig_both(
+        r#"
+const E = error{Bad};
+const Color = enum(u8) { red = 1, green = 2 };
+const Bits = packed struct(u16) { lo: u8, hi: u8 };
+
+fn bitCast(b: Bits) E!u16 {
+    return @bitCast(b);
+}
+fn intCast(x: u32) E!?u8 {
+    return @intCast(x);
+}
+fn truncate(x: u32) ?u8 {
+    return @truncate(x);
+}
+fn floatCast(x: f64) E!f32 {
+    return @floatCast(x);
+}
+fn intFromFloat(x: f32) ?i32 {
+    return @intFromFloat(x);
+}
+fn floatFromInt(x: i32) E!f64 {
+    return @floatFromInt(x);
+}
+fn enumFromInt(x: u8) E!Color {
+    return @enumFromInt(x);
+}
+fn splat(x: u8) ?@Vector(2, u8) {
+    return @splat(x);
+}
+fn ptrCast(p: *const u32) E!*const u8 {
+    return @ptrCast(p);
+}
+fn ptrFromInt(x: usize) E!*const u8 {
+    return @ptrFromInt(x);
+}
+
+fn total() u32 {
+    var sum: u32 = 0;
+    sum += (bitCast(.{ .lo = 2, .hi = 0 }) catch 0);
+    sum += ((intCast(3) catch null) orelse 0);
+    sum += truncate(0x104) orelse 0;
+    sum += @intFromFloat(floatCast(5.0) catch 0);
+    sum += @intCast(intFromFloat(6.0) orelse 0);
+    sum += @intFromFloat(floatFromInt(7) catch 0);
+    sum += @intFromEnum(enumFromInt(2) catch .red);
+    sum += (splat(4) orelse @as(@Vector(2, u8), @splat(0)))[1];
+    sum += 4;
+    _ = ptrFromInt;
+    // 2 + 3 + 4 + 5 + 6 + 7 + 2 + 4 + 4 = 37
+    return sum;
+}
+
+pub fn main() u8 {
+    // Each cast builtin's destination drops the error union or optional of
+    // its result type in comptime evaluation as at run time.
+    const at_comptime = comptime total();
+    return @intCast(at_comptime);
+}
+"#,
+        37,
+    );
+}

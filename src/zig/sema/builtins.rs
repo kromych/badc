@@ -18,6 +18,33 @@ use crate::c5::bigint::BigInt;
 use crate::c5::softfloat::{F128, Format};
 
 impl Sema {
+    /// The destination the cast builtin `name` takes from its result type
+    /// `ty`, as Zig's `resolveDestType`: an error union gives its payload
+    /// and an optional its child, as far as the builtin's rule removes them.
+    pub(crate) fn cast_dest(&self, name: &str, ty: Option<TypeId>) -> Option<TypeId> {
+        let (eu, opt) = match name {
+            "bitCast" | "intCast" | "truncate" | "floatCast" | "intFromFloat" | "floatFromInt"
+            | "intToFloat" | "enumFromInt" | "fromBackingInt" | "splat" | "floor" | "ceil"
+            | "trunc" | "round" => (true, true),
+            "ptrFromInt" | "ptrCast" | "alignCast" | "addrSpaceCast" | "constCast"
+            | "volatileCast" | "fieldParentPtr" => (true, false),
+            "errorCast" => (false, true),
+            _ => return ty,
+        };
+        let mut ty = ty?;
+        if let TypeKind::ErrorUnion { payload, .. } = self.types.get(ty)
+            && eu
+        {
+            ty = *payload;
+        }
+        if let TypeKind::Optional(child) = self.types.get(ty)
+            && opt
+        {
+            ty = *child;
+        }
+        Some(ty)
+    }
+
     /// Lazily construct and cache the `std.builtin.Type` tagged union and helper structs
     /// so `@typeInfo(T)` returns a real Zig value compatible with `std.builtin.Type`.
     /// Evaluate a `@builtin(...)` call at comptime.
@@ -60,6 +87,7 @@ impl Sema {
         args: &[ExprId],
         target_ty: Option<TypeId>,
     ) -> Option<TypedComptime> {
+        let target_ty = self.cast_dest(name, target_ty);
         let EvalSite { file, cid, span } = site;
         match name {
             "import" => {

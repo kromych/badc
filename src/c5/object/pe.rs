@@ -633,8 +633,6 @@ impl<'a> PeWriter<'a> {
         })
     }
 
-    /// `IMAGE_TLS_DIRECTORY64`. The whole thread-local block is the
-    /// template, with no zero fill.
     /// Where the streams landed, for the link map.
     fn placement(&self) -> super::StreamPlacement {
         let l = &self.layout;
@@ -660,6 +658,10 @@ impl<'a> PeWriter<'a> {
         }
     }
 
+    /// `IMAGE_TLS_DIRECTORY64`. The whole thread-local block is the
+    /// template, with no `SizeOfZeroFill`: the Windows loader sizes a
+    /// thread's block from the template alone, so with a zero fill an
+    /// access past the template faults or reads another allocation.
     fn tls_directory(&self) -> [u8; IMAGE_TLS_DIRECTORY64_SIZE as usize] {
         let l = &self.layout;
         let va = |rva: u32| IMAGE_BASE + rva as u64;
@@ -2383,10 +2385,8 @@ fn compute_tls_layout(build: &Build, writable_data_size: u32) -> TlsLayout {
         None => IMAGE_TLS_DIRECTORY64_SIZE,
     };
     let tls_init_offset = directory_offset + own_directory;
-    // We emit the entire block as the template (see the long comment
-    // in `write` next to the IMAGE_TLS_DIRECTORY64 emission), so the .data
-    // tail contributed by TLS is `tls_len()` bytes regardless of
-    // `tls_init_size`.
+    // The whole block is the template (`tls_directory`), so TLS adds
+    // `tls_len()` bytes to `.data` whatever `tls_init_size` is.
     let total = tls_init_offset + build.tls_len() as u32;
     TlsLayout {
         tls_blob_size: total - user_data_end,
@@ -4468,10 +4468,8 @@ mod tests {
         assert!(index_va >= IMAGE_BASE, "AddressOfIndex below ImageBase");
         assert_eq!(cb_va, 0, "AddressOfCallBacks should be NULL");
         assert_eq!(characteristics, 0, "Characteristics must be 0");
-        // The single `_Thread_local int counter` is 4 bytes. We emit the
-        // whole TLS block as init template (zeros)
-        // rather than as SizeOfZeroFill, so a Windows ARM64 loader path
-        // that skips empty-template directories still processes us.
+        // The single `_Thread_local int counter` is 4 bytes, all of them
+        // template: the loader does not size a block by SizeOfZeroFill.
         assert_eq!(
             end_va - start_va,
             4,

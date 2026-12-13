@@ -1045,6 +1045,66 @@ fn link_units_and_run(dir: &Path, opt: &str, sources: &[&Path]) -> Option<i32> {
     Command::new(&exe).output().expect("run prog").status.code()
 }
 
+/// Threads that each check, then set, an initialized thread-local and the
+/// zero-filled ones past it. Exits with the number of threads that saw
+/// another value.
+const ZERO_FILL_TLS_THREADS: &str = "#ifdef _WIN32\n\
+     #include <windows.h>\n\
+     #else\n\
+     #include <pthread.h>\n\
+     #endif\n\
+     #include <stdint.h>\n\
+     _Thread_local long z[512];\n\
+     _Thread_local int seed = 41;\n\
+     _Thread_local char tail[3000];\n\
+     static long sum(void) {\n\
+         long s = 0;\n\
+         for (int i = 0; i < 512; i++) s += z[i];\n\
+         for (int i = 0; i < 3000; i++) s += tail[i];\n\
+         return s;\n\
+     }\n\
+     static int check(intptr_t k) {\n\
+         int bad = sum() != 0 || seed != 41;\n\
+         z[7] = (long)k; tail[2999] = 9; seed = (int)k;\n\
+         return bad | (sum() != k + 9 || seed != k);\n\
+     }\n\
+     #ifdef _WIN32\n\
+     static DWORD WINAPI run(LPVOID p) { return (DWORD)check((intptr_t)p); }\n\
+     #else\n\
+     static void *run(void *p) { return (void *)(intptr_t)check((intptr_t)p); }\n\
+     #endif\n\
+     int main(void) {\n\
+         int bad = check(100);\n\
+         for (intptr_t i = 1; i <= 8; i++) {\n\
+     #ifdef _WIN32\n\
+             DWORD rc = 1;\n\
+             HANDLE t = CreateThread(0, 0, run, (LPVOID)i, 0, 0);\n\
+             WaitForSingleObject(t, INFINITE);\n\
+             GetExitCodeThread(t, &rc);\n\
+             bad += (int)rc;\n\
+     #else\n\
+             pthread_t t;\n\
+             void *rc = (void *)1;\n\
+             pthread_create(&t, 0, run, (void *)i);\n\
+             pthread_join(t, &rc);\n\
+             bad += (int)(intptr_t)rc;\n\
+     #endif\n\
+         }\n\
+         return bad + (sum() != 109 || seed != 100);\n\
+     }\n";
+
+/// Every thread's block holds the zero-filled thread-locals past an
+/// initialized one: an ELF `.tbss`, a Mach-O `__thread_bss`, and on Windows
+/// the template itself, since the loader sizes a block from it alone.
+#[test]
+fn each_thread_sees_its_zero_filled_thread_locals() {
+    let dir = tempdir("tls-zero-fill-threads");
+    let src = write_source(&dir, "threads.c", ZERO_FILL_TLS_THREADS);
+    for opt in ["-O0", "-O"] {
+        assert_eq!(link_units_and_run(&dir, opt, &[&src]), Some(0), "{opt}");
+    }
+}
+
 /// A unit whose thread-local's initializer sets only its first byte.
 const PARTIAL_TLS_PAD: &str = "_Thread_local char pad[5000] = {1};\n\
      char *pa(void) { return pad; }\n";

@@ -1208,7 +1208,8 @@ pub fn main() u8 {
     );
     let run = Command::new(&bin).output().unwrap();
     assert_eq!(run.status.code(), Some(7));
-    // TODO(#2810): the PE writer stores the zero-filled tail in the image.
+    // A PE template holds the whole block: the Windows loader sizes a
+    // thread's block from the template alone.
     if !cfg!(windows) {
         let size = std::fs::metadata(&bin).unwrap().len();
         assert!(

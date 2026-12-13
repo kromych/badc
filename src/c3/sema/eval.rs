@@ -527,16 +527,12 @@ impl Analyzer {
                     return self.eval_const_ct_concat(lhs, rhs).map(|(_, v)| v);
                 }
                 let (lty, lv) = self.eval_const_typed(lhs)?;
-                let rv = if let ExprKind::Ident(rn) = &rhs.kind
-                    && let Some(ev) = self.lookup_enum_variant_const(lty, rn)
-                {
-                    ev
-                } else if matches!(op, BinaryOp::Eq | BinaryOp::Ne)
+                let rv = if matches!(op, BinaryOp::Eq | BinaryOp::Ne)
                     && matches!(rhs.kind, ExprKind::InitList(_))
                 {
                     self.eval_const_for_type(rhs, lty)?
                 } else {
-                    self.eval_const_expr(rhs)?
+                    self.eval_const_operand_of(lty, rhs)?
                 };
                 if let Some((_, ptr_cv)) = self.eval_const_ptr_offset(*op, lty, &lv, rhs, &rv) {
                     return Some(ptr_cv);
@@ -1610,7 +1606,15 @@ impl Analyzer {
                         return (None, true);
                     }
                 }
-                StmtKind::Empty | StmtKind::CtAssert { .. } | StmtKind::CtEcho(_) => {}
+                StmtKind::CtAssert { cond, .. } => {
+                    if !self
+                        .eval_const_expr(cond)
+                        .is_some_and(|v| super::const_is_truthy(&v))
+                    {
+                        return (None, true);
+                    }
+                }
+                StmtKind::Empty | StmtKind::CtEcho(_) => {}
                 _ => return (None, true),
             }
         }
@@ -1921,6 +1925,47 @@ impl Analyzer {
             }
             _ => None,
         }
+    }
+
+    /// The right operand of a binary operator whose left one has type `ty`: a
+    /// bare name is one of `ty`'s enum constants when it names one, also when
+    /// it arrives as a macro's `$vaarg[i]` or `#` argument.
+    fn eval_const_operand_of(&mut self, ty: TypeId, rhs: &Expr) -> Option<ConstVal> {
+        match &rhs.kind {
+            ExprKind::Ident(name) => {
+                if let Some(ev) = self.lookup_enum_variant_const(ty, name) {
+                    return Some(ev);
+                }
+                if name.starts_with('#')
+                    && let Some(binding) = self
+                        .macro_expr_frames
+                        .iter()
+                        .rev()
+                        .find_map(|f| f.get(name))
+                        .and_then(|o| o.as_ref())
+                        .cloned()
+                {
+                    return self.with_macro_binding_context(&binding, |this| {
+                        this.eval_const_operand_of(ty, &binding.expr)
+                    });
+                }
+            }
+            ExprKind::CtVaarg(idx_e) => {
+                let idx = usize::try_from(self.eval_const_int(idx_e)?).ok()?;
+                let frame = self.macro_va_frames.pop()?;
+                let saved_mod = core::mem::replace(&mut self.cur_mod, frame.caller_mod.clone());
+                let res = frame
+                    .args
+                    .get(idx)
+                    .cloned()
+                    .and_then(|arg| self.eval_const_operand_of(ty, &arg));
+                self.cur_mod = saved_mod;
+                self.macro_va_frames.push(frame);
+                return res;
+            }
+            _ => {}
+        }
+        self.eval_const_expr(rhs)
     }
 
     pub(crate) fn lookup_enum_variant_const(&self, ty: TypeId, name: &str) -> Option<ConstVal> {

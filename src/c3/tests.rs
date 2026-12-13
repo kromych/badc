@@ -4417,3 +4417,38 @@ fn flushing_stdout_leaves_other_streams() {
     let status = status.expect("the flush waited on a stream the program does not own");
     assert_eq!(status, Ok(3));
 }
+
+/// A bare enum constant passed through `$vaarg` takes the enum type of the
+/// value it is compared with, in folding and in `$defined`; a `$if` whose
+/// condition does not fold is an error, not the `$else` branch.
+#[test]
+fn ct_if_folds_enum_constants_through_vaarg_and_refuses_a_non_constant() {
+    let in_macro = "module t;\nenum Arch { ARM, AARCH64, X86 }\n\
+        macro bool @in($needle, ...) @const\n{\n\
+        $for var $x = 0; $x < $vaarg.len; $x++:\n\
+        $assert $defined($needle == $vaarg[$x]) : \"not equatable\";\n\
+        $if $needle == $vaarg[$x]: return true; $endif\n\
+        $endfor\nreturn false;\n}\n";
+    let run = alloc::format!(
+        "{in_macro}fn int main()\n{{\n\
+         $if @in(Arch.AARCH64, ARM, AARCH64):\n    return 1;\n$else\n    return 2;\n$endif\n}}\n"
+    );
+    assert_eq!(run_all(&run), 1);
+    let mixed = alloc::format!(
+        "{in_macro}fn int main()\n{{\n\
+         $if @in(Arch.AARCH64, 1, 2):\n    return 1;\n$endif\n    return 2;\n}}\n"
+    );
+    let errs = compile_source(&mixed).expect_err("an enum compared with an int");
+    assert!(
+        errs.iter().any(|e| e.message.contains("not equatable")),
+        "{errs:?}"
+    );
+    let runtime = "module t;\nfn int main()\n{\nint x = 1;\n$if x > 0:\n    return 1;\n\
+                   $endif\n    return 2;\n}\n";
+    let errs = compile_source(runtime).expect_err("a run-time `$if` condition");
+    assert!(
+        errs.iter()
+            .any(|e| e.message.contains("requires a compile time constant value")),
+        "{errs:?}"
+    );
+}

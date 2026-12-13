@@ -2560,7 +2560,8 @@ impl Analyzer {
             None
         };
         let has_custom_op = custom_op_rhs_ty.is_some();
-        let rhs_eff = self.resolve_macro_expr_kind(rhs);
+        let rhs_arg = self.vaarg_source(rhs);
+        let rhs_eff = self.resolve_macro_expr_kind(rhs_arg.as_ref().unwrap_or(rhs));
         let rhs_is_enum_ident = matches!(rhs_eff.kind, ExprKind::Ident(_))
             && matches!(
                 self.types.get(self.types.unwrap_distinct(l_unwrapped)).kind,
@@ -2617,6 +2618,18 @@ impl Analyzer {
             return mac_res;
         }
         self.check_binary_typed(op, l, r, span)
+    }
+
+    /// The caller's argument a `$vaarg[i]` names in the innermost variadic macro.
+    pub(crate) fn vaarg_source(&mut self, expr: &Expr) -> Option<Expr> {
+        let ExprKind::CtVaarg(idx_e) = &expr.kind else {
+            return None;
+        };
+        let err_mark = self.errors.len();
+        let idx = self.eval_const_int(idx_e);
+        self.errors.truncate(err_mark);
+        let idx = usize::try_from(idx?).ok()?;
+        self.macro_va_frames.last()?.args.get(idx).cloned()
     }
 
     pub(crate) fn resolve_macro_expr_kind<'a>(&'a self, mut expr: &'a Expr) -> &'a Expr {

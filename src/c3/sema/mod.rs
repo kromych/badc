@@ -893,11 +893,12 @@ impl Analyzer {
         true
     }
 
-    /// The value of a `$if` condition. A path it is built from that names
-    /// nothing is an error, as it is outside a `$if`, and takes the `$else`
-    /// branch.
+    /// The value of a `$if` condition. A condition that does not fold to a
+    /// constant is an error, a path in it that names nothing reported as
+    /// such, and takes the `$else` branch.
     pub(crate) fn ct_if_condition(&mut self, cond: &super::ast::Expr) -> bool {
         use super::ast::ExprKind;
+        let err_mark = self.errors.len();
         if let Some(v) = self.eval_const_expr(cond) {
             return const_is_truthy(&v);
         }
@@ -914,6 +915,15 @@ impl Analyzer {
                 }
                 _ => {}
             }
+        }
+        if self.errors.len() == err_mark {
+            let _ = self.check_expr(cond, None);
+        }
+        if self.errors.len() == err_mark {
+            self.err(
+                cond.span,
+                "Compile time evaluation requires a compile time constant value.",
+            );
         }
         false
     }

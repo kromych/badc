@@ -15007,3 +15007,24 @@ fn a_types_comptime_operands_are_known_and_coerce() {
         assert!(errs.iter().any(|e| hit(&e)), "{}", format_errors(&src, &errs));
     }
 }
+
+/// At comptime a `switch` on a runtime-known operand is an error, as an `if`
+/// on a runtime-known condition is: it takes no prong.
+#[test]
+fn a_comptime_switch_on_a_runtime_operand_is_an_error() {
+    let src = r#"
+const E = enum { a, b, c };
+pub fn main() u8 {
+    var e: E = .a;
+    _ = &e;
+    const r = comptime switch (e) {
+        .a => 1,
+        else => 2,
+    };
+    return r;
+}
+"#;
+    let errs = compile_errors(src);
+    let msg = "unable to resolve comptime value";
+    assert!(errs.iter().any(|e| e.message == msg), "{}", format_errors(src, &errs));
+}

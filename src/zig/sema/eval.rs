@@ -5067,6 +5067,11 @@ impl Sema {
         cur_cond: TypedComptime,
         target_ty: Option<TypeId>,
     ) -> EvalFlow {
+        if cur_cond.val.holds_runtime() && !self.typeof_operand {
+            let span = self.files[file.0 as usize].ast.expr(cond_expr).span;
+            self.err(file, span, "unable to resolve comptime value");
+            return EvalFlow::Err;
+        }
         let case_target = match self.types.get(cur_cond.ty) {
             TypeKind::Union(u) => u.tag_ty,
             _ => Some(cur_cond.ty),

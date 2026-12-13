@@ -5,7 +5,7 @@ Demos that pull a third-party library (`miniz`, `kissfft`,
 `monocypher`, `bearssl`, `lua`, `curl`, `mbedtls`, `raylib`, `nasm`,
 `picocom`, `screen`, `vim`, `simplevisor`, `nuklear`, `openssl`,
 `symcrypt`, `systeminformer`, `coroutines`, `libdill`, `libmill`,
-`harec`, `qbe`, `hare`, `c3c`, `gm2-suite`, `ack-m2`, the `demos/zig`
+`harec`, `qbe`, `hare`, `c3c`, `gm2-suite`, `ack-m2`, `gm2-mc`, `fcvs`, the `demos/zig`
 libraries and Zig itself, and `csmith` for
 the fuzzer)
 fetch the upstream
@@ -69,7 +69,9 @@ project's identifier for the release:
 | hare       | git.sr.ht/~sircmpwn/hare tag archive    | tarball-sha256  |
 | gm2-suite  | gcc release tarball; gm2 subset packed  | packed-sha256   |
 | ack-m2     | github davidgiven/ack tag; subset packed| packed-sha256   |
-| c3c        | github c3lang/c3c `master` commit       | git             |
+| gm2-mc     | gcc release tarball; mc subset packed   | packed-sha256   |
+| fcvs       | NIST fcvs21.tar.Z (Wayback); repacked   | packed-sha256   |
+| c3c        | github c3lang/c3c commit (`master` or a release tag) | git |
 | zig        | github ziglang/zig release commit archive | git           |
 | zig libraries | github commit archives, `demos/zig/setup.py` | git        |
 | kconfig-*  | `/boot/config` of a pinned cloud image  | file-sha256     |
@@ -172,17 +174,23 @@ python3 scripts/vendor_deps/build_edk2_tree.py --tree edk2 \
     --version 202508 --out /tmp/edk2
 ```
 
-## Modula-2 sources (`gm2-suite`, `ack-m2`)
+## Modula-2 sources (`gm2-suite`, `ack-m2`, `gm2-mc`)
 
 `demos/modula2` runs gcc's gm2 testsuite and libraries and the
 Amsterdam Compiler Kit's Modula-2 library and programs through badc's
-Modula-2 front end, not the gcc and ACK trees. `build_m2_subset.py`
-packs each subset into a reproducible tarball: from a gcc release
-tarball, `gcc/testsuite/gm2`, `gcc/m2/gm2-libs`, `gcc/m2/gm2-libs-iso`
-and the licenses; from the GitHub archive of an ACK release tag,
-`lang/m2/libm2`, `lang/m2/test`, `examples/hilo.mod` and `Copyright`.
-The asset name carries the upstream version and the first 8 hex digits
-of the packed file's own sha256, which `demos/modula2/setup.py` pins:
+Modula-2 front end, not the gcc and ACK trees, and builds gm2's
+Modula-2 to C translator mc. `build_m2_subset.py` packs each subset
+into a reproducible tarball: from a gcc release tarball,
+`gcc/testsuite/gm2`, `gcc/m2/gm2-libs`, `gcc/m2/gm2-libs-iso` and the
+licenses; from the GitHub archive of an ACK release tag,
+`lang/m2/libm2`, `lang/m2/test`, `examples/hilo.mod` and `Copyright`;
+for mc, from a gcc release tarball, `gcc/m2/mc`, its C++ translation
+`gcc/m2/mc-boot`, the C runtimes `gcc/m2/mc-boot-ch` and
+`gcc/m2/gm2-libs-ch`, the parser generator ppg, the library modules mc,
+ppg and gcc's `MC-LIB-DEFS` / `MC-LIB-MODS` import, `gcc/m2/init`, the
+licenses and an ATTRIBUTION. The asset name carries the upstream
+version and the first 8 hex digits of the packed file's own sha256,
+which `demos/modula2/setup.py` pins:
 
 ```sh
 curl -LO https://ftp.gnu.org/gnu/gcc/gcc-14.2.0/gcc-14.2.0.tar.xz
@@ -191,7 +199,39 @@ python3 scripts/vendor_deps/build_m2_subset.py gm2 \
 curl -L -o ack.tar.gz https://github.com/davidgiven/ack/archive/refs/tags/release-6-0-pre-5.tar.gz
 python3 scripts/vendor_deps/build_m2_subset.py ack \
     --archive ack.tar.gz --version 6.0pre5 --out /tmp/m2
+curl -LO https://ftp.gnu.org/gnu/gcc/gcc-16.2.0/gcc-16.2.0.tar.xz
+python3 scripts/vendor_deps/build_m2_subset.py mc \
+    --archive gcc-16.2.0.tar.xz --version 16.2.0 --out /tmp/m2 \
+    --url https://ftp.gnu.org/gnu/gcc/gcc-16.2.0/gcc-16.2.0.tar.xz \
+    --retrieved 2026-12-13
 ```
+
+## FORTRAN 77 test suite (`fcvs`)
+
+`demos/fortran` runs NIST's FORTRAN 77 Compiler Validation System,
+FCVS 2.1. NIST no longer serves it; the Wayback Machine holds the
+archive NIST published, `fcvs21.tar.Z`, compressed by compress(1).
+`build_fcvs.py` decodes it, checks its sha256, and packs the 201
+files unmodified with an ATTRIBUTION into a reproducible tarball
+named after its own sha256, which `demos/fortran/setup.py` pins:
+
+```sh
+curl -o fcvs21.tar.Z \
+    http://web.archive.org/web/20140908212831id_/http://www.itl.nist.gov/div897/ctg/suites/fcvs21.tar.Z
+python3 scripts/vendor_deps/build_fcvs.py --archive fcvs21.tar.Z \
+    --retrieved 2026-12-13 --out /tmp/fcvs
+```
+
+## Licenses and attribution
+
+Each asset carries its upstream license files or an ATTRIBUTION naming
+the origin, the retrieval date, the version and the license:
+
+| asset | source | sha kind | license | attribution |
+|-------|--------|----------|---------|-------------|
+| `gm2-mc-16.2.0-bbc78dd9.tar.gz` | https://ftp.gnu.org/gnu/gcc/gcc-16.2.0/gcc-16.2.0.tar.xz, retrieved 2026-12-13 | packed-sha256 | GPL-3.0-or-later; the gm2 libraries with the GCC Runtime Library Exception 3.1 | `ATTRIBUTION`, `COPYING3`, `COPYING.RUNTIME` |
+| `fcvs-2.1-3dde0db8.tar.gz` | NIST ITL, http://www.itl.nist.gov/div897/ctg/suites/fcvs21.tar.Z (Last-Modified 1999-09-27), through its Wayback capture of 2014-09-08, retrieved 2026-12-13 | packed-sha256 | US government work, not subject to copyright in the US (17 U.S.C. 105); NIST's licensing statement for its software | `ATTRIBUTION`, quoting https://www.nist.gov/open/license |
+| `c3c-0.8.7-90de6bba.tar.gz` | https://github.com/c3lang/c3c/archive/90de6bbabdd68f80fc3f558fdfae95faec69ca88.tar.gz (tag v0.8.7), retrieved 2026-12-13 | git | MIT (`LICENSE`), except the compiler sources under `src/`, LGPL-3.0 (`LICENSE_SRC`) | upstream `LICENSE`, `LICENSE_SRC`, `README.md` "Licensing" |
 
 ## x86 ROM set (`pc-bios-x86`)
 

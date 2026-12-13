@@ -15893,3 +15893,23 @@ pub fn main() u8 {
         60,
     );
 }
+
+/// `@errorName` of a value that is not comptime-known has no comptime name.
+#[test]
+fn a_comptime_error_name_of_a_runtime_value_is_rejected() {
+    let src = r#"
+const E = error{ Alpha, Beta };
+pub fn main() u8 {
+    var e: E = error.Beta;
+    _ = &e;
+    // `e` is run-time: its name is not comptime-known.
+    return comptime @errorName(e).len;
+}
+"#;
+    let errs = compile_errors(src);
+    assert!(
+        errs.iter()
+            .any(|e| e.message == "unable to evaluate comptime expression"),
+        "{errs:?}"
+    );
+}

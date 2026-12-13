@@ -670,24 +670,20 @@ impl Sema {
             }
             "errorName" => {
                 let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
-                let ename = match val.val {
-                    ComptimeVal::Error(c) if c > 0 => (self.types.error_names)
-                        .get((c - 1) as usize)
-                        .cloned()
-                        .unwrap_or_default(),
-                    _ => String::new(),
+                // A value not known at comptime has no name to give.
+                let ComptimeVal::Error(c @ 1..) = val.val else {
+                    return None;
                 };
+                let ename = self.types.error_names.get(usize::from(c - 1))?.clone();
                 Some(self.string_literal(ename.into_bytes()))
             }
             "tagName" => {
                 let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
                 let tname = match (self.types.get(val.ty), &val.val) {
-                    (TypeKind::Union(u), ComptimeVal::Union { field_idx, .. }) => u
-                        .fields
-                        .get(*field_idx)
-                        .map(|f| f.name.clone())
-                        .unwrap_or_default(),
-                    _ => self.enum_tag_name(&val).unwrap_or_default(),
+                    (TypeKind::Union(u), ComptimeVal::Union { field_idx, .. }) => {
+                        u.fields.get(*field_idx)?.name.clone()
+                    }
+                    _ => self.enum_tag_name(&val)?,
                 };
                 Some(self.string_literal(tname.into_bytes()))
             }

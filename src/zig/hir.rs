@@ -8,6 +8,7 @@ use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use super::sema::comptime_val::ComptimeVal;
 use super::span::{LineMap, Span};
 use super::types::{CallConvKind, FileId, TypeId, TypeTable};
 use crate::c5::bigint::BigInt;
@@ -511,6 +512,9 @@ pub struct HirAsmInput {
 #[derive(Debug, Clone)]
 pub enum HirExprKind {
     Void,
+    /// A value of a comptime-only type, such as a type: it has no run-time
+    /// representation, and analysis can take it from a block's result.
+    Comptime(ComptimeVal),
     Undef,
     Null,
     Bool(bool),

@@ -1827,7 +1827,10 @@ impl<'a> FnAnalyzer<'a> {
                     && explicit_ty.is_none()
                     && let Some(h) = init_hir.as_mut().filter(|h| constant_of(h).is_some())
                     && let Some(c) = take_constant(h)
-                    && let Some(val) = literal_val(&c.kind)
+                    && let Some(val) = match c.kind {
+                        HirExprKind::Comptime(v) => Some(v),
+                        ref k => literal_val(k),
+                    }
                 {
                     if !matches!(h.kind, HirExprKind::Void) {
                         out.push(HirStmt::Expr(core::mem::replace(h, self.void_expr(span))));
@@ -3433,8 +3436,8 @@ impl<'a> FnAnalyzer<'a> {
                 ty,
                 span,
             },
-            ComptimeVal::Type(_) => HirExpr {
-                kind: HirExprKind::Void,
+            ComptimeVal::Type(t) => HirExpr {
+                kind: HirExprKind::Comptime(ComptimeVal::Type(t)),
                 ty: TypeId::TYPE,
                 span,
             },
@@ -6958,6 +6961,7 @@ impl<'a> FnAnalyzer<'a> {
         let types = &self.sema.types;
         match &e.kind {
             HirExprKind::Block(b) if b.label.is_none() => self.known_value(b.result.as_deref()?),
+            HirExprKind::Comptime(v) => Some(TypedComptime::new(e.ty, v.clone())),
             _ if !(types.is_int(e.ty) || types.is_float(e.ty) || e.ty == TypeId::BOOL) => None,
             kind => literal_val(kind).map(|v| TypedComptime::new(e.ty, v)),
         }
@@ -12511,7 +12515,8 @@ fn comptime_number(ty: TypeId) -> bool {
 /// itself, or the result of an unlabeled block that yields one.
 fn constant_of(e: &HirExpr) -> Option<&HirExpr> {
     match &e.kind {
-        _ if !comptime_number(e.ty) => None,
+        HirExprKind::Comptime(_) => Some(e),
+        _ if !comptime_number(e.ty) && e.ty != TypeId::TYPE => None,
         HirExprKind::Int(_) | HirExprKind::WideInt(_) | HirExprKind::Float(_) => Some(e),
         HirExprKind::Block(b) if b.label.is_none() => constant_of(b.result.as_deref()?),
         _ => None,
@@ -12525,7 +12530,15 @@ fn constant_of(e: &HirExpr) -> Option<&HirExpr> {
 fn take_constant(e: &mut HirExpr) -> Option<HirExpr> {
     let span = e.span;
     let c = match &mut e.kind {
-        _ if !comptime_number(e.ty) => return None,
+        HirExprKind::Comptime(_) => {
+            let void = HirExpr {
+                kind: HirExprKind::Void,
+                ty: TypeId::VOID,
+                span,
+            };
+            return Some(core::mem::replace(e, void));
+        }
+        _ if !comptime_number(e.ty) && e.ty != TypeId::TYPE => return None,
         HirExprKind::Int(_) | HirExprKind::WideInt(_) | HirExprKind::Float(_) => {
             let void = HirExpr {
                 kind: HirExprKind::Void,

@@ -15721,3 +15721,35 @@ pub fn main() u8 {
 "#;
     run_zig_both(src, 125);
 }
+
+/// A block whose sole `break` carries a comptime-known type is that type,
+/// although run-time code that may leave the function precedes the `break`.
+#[test]
+fn a_blocks_sole_type_break_is_its_comptime_value() {
+    let src = r#"
+fn width(comptime T: type, n: usize) !usize {
+    const W = if (@typeInfo(T) == .optional) blk: {
+        if (n == 0) return error.Empty;
+        break :blk @typeInfo(T).optional.child;
+    } else T;
+    return @sizeOf(W) * n;
+}
+fn count(n: usize) usize {
+    const k = blk: {
+        if (n > 100) unreachable;
+        break :blk 3;
+    };
+    const arr: [k]u8 = .{ 1, 2, 3 };
+    return arr.len + n;
+}
+pub fn main() u8 {
+    var n: usize = 2;
+    _ = &n;
+    const a = width(?u32, n) catch 50;
+    const b = width(u16, n) catch 60;
+    const c = width(?u64, 0) catch 7;
+    return @intCast(a + b + c + count(n));
+}
+"#;
+    run_zig_both(src, 24);
+}

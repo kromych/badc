@@ -62,12 +62,16 @@ _tu_spec = importlib.util.spec_from_file_location(
     "_tu_build", HARE_DIR.parent / "_tu_build.py"
 )
 _tu_build = importlib.util.module_from_spec(_tu_spec)
+sys.modules[_tu_spec.name] = _tu_build
 _tu_spec.loader.exec_module(_tu_build)
 
 _setup_spec = importlib.util.spec_from_file_location(
     "hare_setup", HARE_DIR / "setup.py"
 )
 _setup = importlib.util.module_from_spec(_setup_spec)
+# Before Python 3.14 a dataclass resolves its string annotations through
+# sys.modules, so a module loaded from its path is registered first.
+sys.modules[_setup_spec.name] = _setup
 _setup_spec.loader.exec_module(_setup)
 
 HAREC_SRC = CACHE / _setup.HAREC.src_dirname
@@ -605,6 +609,7 @@ def main() -> int:
 
         spec = importlib.util.spec_from_file_location("hare_frontend", HARE_DIR / "frontend.py")
         frontend = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = frontend
         spec.loader.exec_module(frontend)
         if not frontend.has_hare_frontend(badc):
             print("hare smoke: badc has no `hare` feature; the `badc --hare` suites are skipped")

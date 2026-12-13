@@ -45,6 +45,7 @@ HARE_DIR = Path(__file__).resolve().parent
 
 _smoke_spec = importlib.util.spec_from_file_location("hare_smoke", HARE_DIR / "smoke.py")
 _smoke = importlib.util.module_from_spec(_smoke_spec)
+sys.modules[_smoke_spec.name] = _smoke
 _smoke_spec.loader.exec_module(_smoke)
 
 HAREC_SRC = _smoke.HAREC_SRC

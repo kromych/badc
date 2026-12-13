@@ -5,6 +5,7 @@
 
 mod binary;
 mod cond;
+mod long_double;
 mod postfix;
 mod primary;
 mod unary;
@@ -43,6 +44,7 @@ impl<'a> Walker<'a> {
         }
         match self.ast.expr(id) {
             Expr::IntLit { val, .. } => Ok(b.imm(*val)),
+            Expr::FloatLit { bits, ty } if self.wide_ld(*ty) => Ok(self.ld_literal(b, id, *bits)),
             Expr::FloatLit { bits, ty } => {
                 // C99 6.4.4.2: an `f`-suffixed constant is single
                 // precision, so the lexer's f64 pattern narrows to the
@@ -620,6 +622,9 @@ impl<'a> Walker<'a> {
         src_ty: i64,
         to_ty: i64,
     ) -> ValueId {
+        if self.wide_ld(src_ty) || self.wide_ld(to_ty) {
+            return self.ld_convert(b, v, src_ty, to_ty);
+        }
         let target_is_fp = is_floating_scalar(to_ty);
         let source_is_fp = is_floating_scalar(src_ty);
         // C99 6.3.1.2: a conversion to `_Bool` yields 0 when the source

@@ -1,11 +1,7 @@
-/* Frameless leaves whose inline asm names sp convert binary128 long
- * doubles (AAPCS64 Linux). Such a leaf reserves no outgoing area, so
- * each conversion moves sp down for the registers it borrows rather than
- * storing them at [sp, #0] -- the caller's frame. The caller fills the
- * borrowed registers with marker values before each call and checks its
- * own locals after it. Returns 42 when they are intact. Where long double
- * is binary64, and on x86_64, the same computation runs without a
- * conversion sequence. */
+/* Functions whose inline asm names sp convert `long double` values. The
+ * caller fills the registers a conversion may borrow with marker values
+ * before each call and checks its own locals after it. Returns 42 when
+ * they are intact. */
 
 long double gld = 1.5L;
 long double gout;

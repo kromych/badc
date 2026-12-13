@@ -1103,6 +1103,10 @@ pub(crate) struct Ast {
     /// The runtime check of the address a dereference, subscript or member
     /// node accesses, keyed by the node.
     pub access_checks: alloc::collections::BTreeMap<ExprId, ValueCheck>,
+    /// The value of a `long double` floating constant, as binary128
+    /// container bits, where the target's format is wider than the
+    /// binary64 its node's `bits` hold.
+    pub long_double_lits: alloc::collections::BTreeMap<ExprId, u128>,
 }
 
 /// A runtime check of a node's value: the check, and what the value is

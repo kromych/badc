@@ -288,6 +288,11 @@ impl<'a> Walker<'a> {
             }
             LocalInit::Scalar(init_id) => {
                 let v = self.walk_copy_operand(b, *init_id)?;
+                if self.wide_ld(ty) {
+                    let dst = b.local_addr(slot);
+                    self.ld_copy(b, dst, v);
+                    return Ok(());
+                }
                 // C99 6.7.8p13: a struct-value initializer copies the
                 // source's bytes, `v` being the source address. A scalar
                 // source of a 128-bit slot is widened into it instead --
@@ -474,6 +479,10 @@ impl<'a> Walker<'a> {
                     // source's bytes from the address `v` holds, rather
                     // than storing it as a scalar.
                     let vol = is_volatile_ty(elem.ty) || is_volatile_ty(ty);
+                    if self.wide_ld(elem.ty) {
+                        self.ld_copy(b, addr, v);
+                        continue;
+                    }
                     if is_struct_value_ty(elem.ty) {
                         let size = self.struct_size(elem.ty);
                         let align = self.struct_align(elem.ty);

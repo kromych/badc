@@ -4148,14 +4148,11 @@ fn ffixed_keeps_the_register_out_of_the_emitted_code() {
 }
 
 /// Functions whose AArch64 lowering borrows a register for a sequence of
-/// its own: a binary128 `long double` load and store, a `-mstrict-align`
-/// access split to its alignment, `va_copy` and `va_arg`; and two that keep
-/// argument values live across one.
+/// its own: a `-mstrict-align` access split to its alignment, `va_copy`
+/// and `va_arg`; and two that keep argument values live across one.
 const FIXED_BORROW_SRC: &str = "\
 #include <stdarg.h>
 struct __attribute__((packed)) P { char c; long v; };
-double ld_load(long double *p) { return (double)p[0]; }
-void ld_store(long double *p, double d) { p[1] = d; }
 long narrow_load(struct P *p) { return p->v; }
 void narrow_store(struct P *p, long v) { p->v = v; }
 int second(int n, ...) {
@@ -4168,9 +4165,9 @@ int second(int n, ...) {
     va_end(a);
     return r;
 }
-long live_load(long double *p, long a, long b, long c, long d, long e, long f, long g) {
-    double v = (double)p[0];
-    return a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f + 7 * g + (long)v;
+long live_load(struct P *p, long a, long b, long c, long d, long e, long f, long g) {
+    long v = p->v;
+    return a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f + 7 * g + v;
 }
 long live_store(struct P *p, long v, long a, long b) {
     p->v = v;
@@ -4182,17 +4179,13 @@ long live_store(struct P *p, long v, long a, long b) {
 /// returns what C says it does.
 const FIXED_BORROW_MAIN: &str = "\
 int main(void) {
-    long double ld[2] = {1.5L, 0};
     struct P p = {1, 0x1122334455667788};
     int bad = 0;
-    if (ld_load(ld) != 1.5) bad |= 1;
-    ld_store(ld, 2.25);
-    if (ld[1] != 2.25L) bad |= 2;
     if (narrow_load(&p) != 0x1122334455667788) bad |= 4;
     narrow_store(&p, -5);
     if (p.v != -5) bad |= 8;
     if (second(2, 40, 2) != 42) bad |= 32;
-    if (live_load(ld, 1, 2, 3, 4, 5, 6, 7) != 140 + 1) bad |= 64;
+    if (live_load(&p, 1, 2, 3, 4, 5, 6, 7) != 140 - 5) bad |= 64;
     if (live_store(&p, 3, 50, 8) != 42 || p.v != 3) bad |= 128;
     return bad;
 }
@@ -4223,8 +4216,6 @@ fn ffixed_keeps_the_register_out_of_borrowing_sequences() {
         );
     };
     let funcs = [
-        "ld_load",
-        "ld_store",
         "narrow_load",
         "narrow_store",
         "second",
@@ -4233,7 +4224,7 @@ fn ffixed_keeps_the_register_out_of_borrowing_sequences() {
     ];
     let plain = root.join("plain.o");
     compile(&[], &plain);
-    let Some(control) = disassemble_marked(&plain, "<ld_load>:") else {
+    let Some(control) = disassemble_marked(&plain, "<narrow_load>:") else {
         eprintln!("ffixed borrow: no disassembler decodes the object; the check was skipped");
         return;
     };
@@ -4254,7 +4245,7 @@ fn ffixed_keeps_the_register_out_of_borrowing_sequences() {
     for (flags, names) in [(&["-ffixed-x9"][..], x9), (&flags_all[..], &all[..])] {
         let obj = root.join("fixed.o");
         compile(flags, &obj);
-        let text = disassemble_marked(&obj, "<ld_load>:").expect("decodes like the control");
+        let text = disassemble_marked(&obj, "<narrow_load>:").expect("decodes like the control");
         for func in funcs {
             let (n, left) = register_mentions(&text, func, names);
             assert!(n > 0, "`{func}` missing under {flags:?}");

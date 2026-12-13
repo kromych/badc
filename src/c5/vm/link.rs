@@ -232,7 +232,7 @@ fn pull_members(
     if undefined.is_empty() && !sources.has_extra_programs() {
         return Ok(units);
     }
-    let members = sources.members()?;
+    let members = sources.interp_members()?;
     crate::c5::linker::on_demand::select(members, &mut defined, &mut undefined, |i| {
         let unit = VmUnit::lift_as(members[i].program.clone(), members[i].eager)?;
         let refs = unit.undefined().into_iter().collect();

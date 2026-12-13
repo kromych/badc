@@ -203,6 +203,13 @@ pub enum StdStream {
 }
 
 impl LongDoubleKind {
+    /// Whether a `long double` computes in its own format through runtime
+    /// routines rather than as binary64.
+    // TODO(#1203): the x87 format, once the runtime offers its routines.
+    pub fn computes_wide(self) -> bool {
+        self == LongDoubleKind::Binary128
+    }
+
     /// Object size in bytes.
     pub fn size(self) -> usize {
         match self {

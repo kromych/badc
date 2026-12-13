@@ -613,8 +613,8 @@
 
 // C99 7.12.3: the classification macros take any real floating type and
 // classify the value in its own type. Each dispatches on the argument's
-// size, as the macOS SDK does, to a form that inspects the IEEE-754
-// binary32 or binary64 fields directly, so none needs a library call. The
+// size, as the macOS SDK does, to a form that inspects the fields of the
+// format directly, so none needs a library call. The
 // functions keep the macros' names so `(isnan)(x)` and `&isnan` still name
 // a callable, as the double form.
 static inline int __badc_fpclassifyf(float x) {
@@ -649,11 +649,44 @@ static inline int fpclassify(double x) {
     }
     return FP_NORMAL;
 }
-// TODO: classify in the long double format once long double values are
-// held in it; until then a long double value is a binary64 one.
+#if __LDBL_MANT_DIG__ == 53
 static inline int __badc_fpclassifyl(long double x) {
     return fpclassify((double)x);
 }
+#else
+// The x87 format keeps its integer bit explicit and the sign and exponent
+// in the upper word; binary128 has the binary64 layout widened.
+union __badc_ldbl {
+    long double l;
+    unsigned long long w[2];
+};
+static inline int __badc_fpclassifyl(long double x) {
+    union __badc_ldbl a;
+    a.l = x;
+#if __LDBL_MANT_DIG__ == 64
+    unsigned long long exp = a.w[1] & 0x7fff;
+    unsigned long long man = a.w[0] & 0x7fffffffffffffffULL;
+    if (exp == 0) {
+        return a.w[0] == 0 ? FP_ZERO : FP_SUBNORMAL;
+    }
+    if (exp == 0x7fff) {
+        return man == 0 ? FP_INFINITE : FP_NAN;
+    }
+    // An unnormal, its integer bit clear, is no valid encoding.
+    return a.w[0] >> 63 ? FP_NORMAL : FP_NAN;
+#else
+    unsigned long long exp = (a.w[1] >> 48) & 0x7fff;
+    unsigned long long man = (a.w[1] & 0xffffffffffffULL) | a.w[0];
+    if (exp == 0) {
+        return man == 0 ? FP_ZERO : FP_SUBNORMAL;
+    }
+    if (exp == 0x7fff) {
+        return man == 0 ? FP_INFINITE : FP_NAN;
+    }
+    return FP_NORMAL;
+#endif
+}
+#endif
 static inline int __badc_signbitf(float x) {
     union {
         float f;
@@ -671,7 +704,13 @@ static inline int signbit(double x) {
     return (int)(a.u >> 63);
 }
 static inline int __badc_signbitl(long double x) {
+#if __LDBL_MANT_DIG__ == 53
     return signbit((double)x);
+#else
+    union __badc_ldbl a;
+    a.l = x;
+    return (int)(a.w[1] >> (__LDBL_MANT_DIG__ == 64 ? 15 : 63)) & 1;
+#endif
 }
 static inline int isnan(double x) {
     return fpclassify(x) == FP_NAN;

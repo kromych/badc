@@ -2191,7 +2191,8 @@ impl Compiler {
     fn parse_float_literal(&mut self) -> Result<(), C5Error> {
         // C99 6.4.4.2p4: unsuffixed is `double`, `f` is `float`, `l` is
         // `long double`; the lexer stored the bits in `ival`, at binary64
-        // for a `long double`.
+        // for a `long double`, whose image in the target's format it keeps
+        // apart.
         let bits = self.lex.ival as u64;
         self.emit_imm(self.lex.ival);
         self.ty = if self.lex.float_suffix_f32 {
@@ -2201,7 +2202,12 @@ impl Compiler {
         } else {
             Ty::Double as i64
         };
-        self.ast_emit_float_lit(bits, self.ty);
+        let id = self.ast_emit_float_lit(bits, self.ty);
+        if self.lex.float_suffix_long && self.lex.long_double.computes_wide() {
+            let fmt = self.lex.long_double.format();
+            let v = crate::c5::softfloat::F128::from_image(self.lex.ld_image, fmt);
+            self.ast.long_double_lits.insert(id, v.to_bits());
+        }
         self.next()?;
         Ok(())
     }
@@ -5680,8 +5686,8 @@ impl Compiler {
         }
         if is_floating_scalar(lhs_ty) || is_floating_scalar(self.ty) {
             self.require_both_float(lhs_ty, op.name)?;
-            self.ast_binop(fp);
             self.ty = fp_result_ty(lhs_ty, self.ty);
+            self.ast_binop(fp);
             return Ok(());
         }
         if op.tok == Token::AddOp {
@@ -6015,8 +6021,8 @@ impl Compiler {
                 ));
             };
             self.require_both_float(lhs_ty, op.name)?;
-            self.ast_binop(fp);
             self.ty = fp_result_ty(lhs_ty, self.ty);
+            self.ast_binop(fp);
             return Ok(());
         }
         let rhs_ty = self.ty;

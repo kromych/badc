@@ -770,8 +770,15 @@ def access_counts(text: str, arch: str) -> tuple[int, int, int, int]:
 # the corpus at 34fab95c37 the new count reads 0.2556 (aarch64) and
 # 0.2922 (x86_64) where the old one read 0.2965 and 0.3738, so each
 # ceiling is scaled by that ratio, keeping its headroom.
+#
+# aarch64 0.261 -> 0.268: a binary128 `long double` computes through the
+# runtime routines, as with gcc, where its conversions were inline integer
+# sequences; the values live across those calls take callee-saved
+# registers in 9 fixtures, 20 saves (0.2599 -> 0.2666). In the 9-argument
+# function of long_double_parameter_shapes.c gcc -O2 keeps the same eight
+# doubles across the call, in one callee-saved register and 7 stack slots.
 SAVED_PER_FUNCTION: dict[str, float] = {
-    "aarch64": 0.261,
+    "aarch64": 0.268,
     "x64": 0.426,
 }
 

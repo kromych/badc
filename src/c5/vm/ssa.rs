@@ -4014,10 +4014,16 @@ fn float_arg(mem: &Memory, raw: i64, long_double: bool) -> Result<(f64, Option<H
     };
     let addr = usize::try_from(raw)
         .map_err(|_| C5Error::Runtime(format!("vm_ssa: printf %L: bad ptr 0x{raw:x}")));
-    let (bits, sig, width, exp) = match wide {
+    let (bits, sig, width, exp, finite) = match wide {
         LongDoubleKind::F64 => {
             let (sig, exp) = ieee_digits(u128::from(raw as u64), 52, 11);
-            (raw as u64, sig, 13, exp)
+            (
+                raw as u64,
+                sig,
+                13,
+                exp,
+                f64::from_bits(raw as u64).is_finite(),
+            )
         }
         LongDoubleKind::X87 => {
             let addr = addr?;
@@ -4034,6 +4040,7 @@ fn float_arg(mem: &Memory, raw: i64, long_double: bool) -> Result<(f64, Option<H
                 u128::from(frac),
                 15,
                 exp,
+                se & 0x7fff != 0x7fff,
             )
         }
         LongDoubleKind::Binary128 => {
@@ -4041,11 +4048,13 @@ fn float_arg(mem: &Memory, raw: i64, long_double: bool) -> Result<(f64, Option<H
             let lo = load_from_memory(mem, addr, LoadKind::I64)? as u64;
             let hi = load_from_memory(mem, addr + 8, LoadKind::I64)? as u64;
             let (sig, exp) = ieee_digits(u128::from(hi) << 64 | u128::from(lo), 112, 15);
-            (crate::c5::softfp::f128_to_f64(lo, hi), sig, 28, exp)
+            let finite = (hi >> 48) & 0x7fff != 0x7fff;
+            (crate::c5::softfp::f128_to_f64(lo, hi), sig, 28, exp, finite)
         }
     };
+    // A finite value past binary64's range keeps its digits for `%La`.
     let v = f64::from_bits(bits);
-    Ok((v, v.is_finite().then_some(HexForm { sig, width, exp })))
+    Ok((v, finite.then_some(HexForm { sig, width, exp })))
 }
 
 /// Significand and exponent of an IEEE interchange encoding with `mant`

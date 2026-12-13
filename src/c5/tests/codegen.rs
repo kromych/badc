@@ -12804,7 +12804,9 @@ pub(super) fn optimized_function_with(
 /// field takes a one-cell slot, so the object stays in memory. Given such
 /// a slot, the member's store wrote the cell above it -- the saved frame
 /// pointer, in this function on x86-64. The parameter's own home, which
-/// its entry store fills from the argument register, is two cells.
+/// its entry store fills from the argument register, is two cells. Where
+/// `long double` computes in its format the member is copied as its image
+/// and never converted.
 #[test]
 fn wide_member_keeps_its_object_in_memory() {
     const SRC: &str = "struct ld { int a; int b; long double x; };\n\
@@ -12818,6 +12820,10 @@ fn wide_member_keeps_its_object_in_memory() {
     let wide = |i: &str| i.contains("kind=F80") || i.contains("kind=F128");
     for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
         let (body, insts) = optimized_function(SRC, "wide", target);
+        if target.long_double().computes_wide() {
+            assert!(!insts.iter().any(|(_, i)| wide(i)), "{target:?}: {body}");
+            continue;
+        }
         // The member's access folds the frame offset into the access, so
         // the store rides the object's slot at the member's displacement.
         assert!(
@@ -12846,10 +12852,11 @@ fn wide_member_keeps_its_object_in_memory() {
 
 /// System V AMD64 passes a `long double` in memory and returns it in
 /// `st(0)` (3.2.3); AAPCS64 moves it whole in a vector register (6.8.2).
-/// Either way the caller stores the argument's image in a temporary it
-/// passes as an aggregate, not as a double in an FP argument register, the
-/// callee returns the address of its result's image, and the caller reads
-/// the result from the temporary the call fills.
+/// Either way the caller passes the argument's image as an aggregate, not
+/// as a double in an FP argument register, and the callee returns the
+/// address of its result's image. A value held in binary64 is stored to a
+/// temporary for the call and read back from the one the call fills; one
+/// held as its image is never converted.
 #[test]
 fn long_double_crosses_a_call_as_its_image() {
     const SRC: &str = "__attribute__((noinline)) long double f(long double x) { return x * 2; }\n\
@@ -12867,6 +12874,13 @@ fn long_double_crosses_a_call_as_its_image() {
             call.1.contains("fp_arg_mask=0x0") && call.1.contains("fp_return=false"),
             "{target:?}: no double rides an FP register: {body}"
         );
+        let held_wide = target.long_double().computes_wide();
+        if held_wide {
+            assert!(
+                !insts.iter().any(|(_, i)| i.contains(kind)),
+                "{target:?}: {body}"
+            );
+        }
         let arg = call
             .1
             .split("args=[v")
@@ -12879,17 +12893,19 @@ fn long_double_crosses_a_call_as_its_image() {
             })
             .map(|(_, i)| i.trim_start_matches("LocalAddr(").trim_end_matches(')'));
         assert!(
-            insts.iter().any(|(_, i)| {
-                i.starts_with("StoreLocal {")
-                    && arg_off.is_some_and(|o| i.contains(&alloc::format!("off={o}")))
-                    && i.contains(kind)
-            }),
+            held_wide
+                || insts.iter().any(|(_, i)| {
+                    i.starts_with("StoreLocal {")
+                        && arg_off.is_some_and(|o| i.contains(&alloc::format!("off={o}")))
+                        && i.contains(kind)
+                }),
             "{target:?}: the argument is the address of its image: {body}"
         );
         assert!(
-            insts
-                .iter()
-                .any(|(v, i)| *v > call.0 && i.contains("Load") && i.contains(kind)),
+            held_wide
+                || insts
+                    .iter()
+                    .any(|(v, i)| *v > call.0 && i.contains("Load") && i.contains(kind)),
             "{target:?}: the result is read from its image: {body}"
         );
         let (body, insts) = optimized_function(SRC, "f", target);
@@ -13049,15 +13065,23 @@ fn an_always_inline_aggregate_return_from_any_address_is_inlined() {
     }
 }
 
-/// A `long double` conditional merges its arms' binary64 values as a
-/// double. Given the object's F80 / F128 kinds, the merge slot fell back to
-/// I64: it stayed in memory and the result reached the return through a
-/// general register.
+/// A `long double` conditional held in binary64 merges its arms' values as
+/// a double. Given the object's F80 / F128 kinds, the merge slot fell back
+/// to I64: it stayed in memory and the result reached the return through a
+/// general register. A value held as its image merges its address.
 #[test]
 fn long_double_conditional_merges_in_the_fp_class() {
     const SRC: &str = "long double pick(int c, long double a, double b) { return c ? a : b; }\n";
     for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
         let (body, insts) = optimized_function(SRC, "pick", target);
+        if target.long_double().computes_wide() {
+            let converts = |i: &str| i.contains("kind=F80") || i.contains("kind=F128");
+            assert!(
+                !insts.iter().any(|(_, i)| converts(i)),
+                "{target:?}: {body}"
+            );
+            continue;
+        }
         assert!(
             insts
                 .iter()

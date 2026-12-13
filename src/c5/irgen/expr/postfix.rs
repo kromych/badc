@@ -513,7 +513,7 @@ impl<'a> Walker<'a> {
     /// interned descriptor. `None` unless the host ABI hands the return
     /// back in the result registers or through the indirect-result
     /// register.
-    fn call_ret_temp(
+    pub(super) fn call_ret_temp(
         &self,
         b: &mut SsaBuilder,
         conv: crate::c5::codegen::CallConv,
@@ -535,7 +535,7 @@ impl<'a> Walker<'a> {
     /// through the indirect-result pointer; a `float` result is tagged
     /// single-precision (C99 6.2.5p10). `extend` widens a narrow scalar
     /// return whose high bits the callee may leave undefined.
-    fn call_result(
+    pub(super) fn call_result(
         &mut self,
         b: &mut SsaBuilder,
         call: ValueId,
@@ -551,8 +551,8 @@ impl<'a> Walker<'a> {
             b.set_call_ret_agg(call, ridx, slot);
             self.call_temps.push(slot);
             let addr = b.local_addr(slot);
-            // A `long double` returns its image.
-            if is_long_double_scalar(ty) {
+            // A binary64-held `long double` loads its image.
+            if is_long_double_scalar(ty) && !self.wide_ld(ty) {
                 return b.load(addr, load_kind_for(ty, self.target));
             }
             return addr;
@@ -937,7 +937,7 @@ impl<'a> Walker<'a> {
         // C99 6.3.2.1p3: an array-typed field decays to a pointer to
         // its first element, so the field's address is the rvalue, as
         // it is for a struct-value field.
-        if array_size != 0 || (is_struct_ty(ty) && struct_ptr_depth(ty) == 0) {
+        if array_size != 0 || (is_struct_ty(ty) && struct_ptr_depth(ty) == 0) || self.wide_ld(ty) {
             return Ok(addr);
         }
         let kind = load_kind_for(ty, self.target);
@@ -961,7 +961,7 @@ impl<'a> Walker<'a> {
         // C99 6.5.2.1p2 with the address-as-value rule: for a
         // struct-value element `arr[i]` yields the element's address
         // and the enclosing site handles the bytes.
-        if is_struct_ty(ty) && struct_ptr_depth(ty) == 0 {
+        if (is_struct_ty(ty) && struct_ptr_depth(ty) == 0) || self.wide_ld(ty) {
             return Ok(addr);
         }
         let kind = load_kind_for(ty, self.target);
@@ -1016,6 +1016,16 @@ impl<'a> Walker<'a> {
         }
         if self.is_int128_value_ty(ty) {
             return self.walk_int128_inc(b, lvalue, by, yields);
+        }
+        if self.wide_ld(ty) {
+            let dst = self.walk_expr_lvalue(b, lvalue)?;
+            let old = self.ld_snapshot(b, dst);
+            let new = self.ld_step(b, old, by);
+            self.ld_copy(b, dst, new);
+            return Ok(match yields {
+                crate::c5::irgen::Yields::Old => old,
+                crate::c5::irgen::Yields::New => dst,
+            });
         }
         let RmwOpen {
             place,
@@ -1095,7 +1105,7 @@ impl<'a> Walker<'a> {
         // C99 6.5.2.5p4: a compound literal is an lvalue, so an array
         // decays to (and a struct is passed by) the object's address; a
         // scalar literal yields the loaded value.
-        if array_size != 0 || is_struct_value_ty(ty) {
+        if array_size != 0 || is_struct_value_ty(ty) || self.wide_ld(ty) {
             Ok(b.local_addr(slot_off))
         } else {
             let kind = load_kind_for(ty, self.target);
@@ -1108,7 +1118,7 @@ impl<'a> Walker<'a> {
 /// on its `ent_pc`; one the linker resolves goes through `b.call_extern`
 /// on its symbol.
 #[allow(clippy::too_many_arguments)]
-fn emit_direct_call(
+pub(super) fn emit_direct_call(
     b: &mut SsaBuilder,
     target_pc: i64,
     sym: u32,

@@ -802,6 +802,10 @@ impl<'a> Walker<'a> {
         kind: i64,
         args: &'a [ExprId],
     ) -> Result<ValueId, WalkError> {
+        if kind == Intrinsic::Fabs as i64 && self.expr_is_wide_ld(args[0]) {
+            let v = self.walk_expr_rvalue(b, args[0])?;
+            return Ok(self.ld_sign(b, v, true));
+        }
         // Deferred `__builtin_constant_p`: under `-O` lower the
         // side-effect-free operand for the SSA folds; otherwise
         // the answer is 0 and the operand stays unevaluated.

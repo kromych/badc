@@ -519,6 +519,54 @@ pub(crate) const ATOMIC_LIBCALLS: &[(&str, &str, &str)] = &[
     ),
 ];
 
+/// The runtime routines a `long double` wider than binary64 computes
+/// through: the libgcc name for binary128, the compiler-rt name for the x87
+/// format, and the prototype. The walker finds each by its binary128 name
+/// with `.libcall` appended, the slot no source name reaches.
+const LD_ARITH: &str = "long double(long double, long double)";
+const LD_COMPARE: &str = "int(long double, long double)";
+pub(crate) const LONG_DOUBLE_LIBCALLS: &[(&str, &str, &str)] = &[
+    ("__addtf3", "__addxf3", LD_ARITH),
+    ("__subtf3", "__subxf3", LD_ARITH),
+    ("__multf3", "__mulxf3", LD_ARITH),
+    ("__divtf3", "__divxf3", LD_ARITH),
+    ("__eqtf2", "__eqxf2", LD_COMPARE),
+    ("__netf2", "__nexf2", LD_COMPARE),
+    ("__lttf2", "__ltxf2", LD_COMPARE),
+    ("__letf2", "__lexf2", LD_COMPARE),
+    ("__gttf2", "__gtxf2", LD_COMPARE),
+    ("__getf2", "__gexf2", LD_COMPARE),
+    ("__unordtf2", "__unordxf2", LD_COMPARE),
+    ("__extendsftf2", "__extendsfxf2", "long double(float)"),
+    ("__extenddftf2", "__extenddfxf2", "long double(double)"),
+    ("__trunctfsf2", "__truncxfsf2", "float(long double)"),
+    ("__trunctfdf2", "__truncxfdf2", "double(long double)"),
+    ("__floatditf", "__floatdixf", "long double(long long)"),
+    (
+        "__floatunditf",
+        "__floatundixf",
+        "long double(unsigned long long)",
+    ),
+    ("__fixtfdi", "__fixxfdi", "long long(long double)"),
+    (
+        "__fixunstfdi",
+        "__fixunsxfdi",
+        "unsigned long long(long double)",
+    ),
+    ("__floattitf", "__floattixf", "long double(__int128)"),
+    (
+        "__floatuntitf",
+        "__floatuntixf",
+        "long double(unsigned __int128)",
+    ),
+    ("__fixtfti", "__fixxfti", "__int128(long double)"),
+    (
+        "__fixunstfti",
+        "__fixunsxfti",
+        "unsigned __int128(long double)",
+    ),
+];
+
 /// How an `_Atomic` object is reached: the instructions over this many
 /// bytes, a spin on the lock word at this offset, or [`ATOMIC_LIBCALLS`].
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

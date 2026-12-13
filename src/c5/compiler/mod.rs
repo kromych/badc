@@ -4565,6 +4565,7 @@ impl Compiler {
         let parse_start = std::time::Instant::now();
         self.run_compile().map_err(|e| self.failed(e))?;
         self.declare_atomic_libcalls();
+        self.declare_long_double_libcalls();
         self.declare_ubsan_handlers();
         #[cfg(feature = "codegen_test")]
         if std::env::var("BADC_TIME_PASSES").is_ok() {

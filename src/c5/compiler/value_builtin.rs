@@ -493,8 +493,11 @@ impl Compiler {
     fn ast_fp_abs(&mut self, x: ExprId, ty: i64) -> ExprId {
         use crate::c5::op::Intrinsic;
         let float = Ty::Float as i64;
+        let wide = is_long_double_ty(ty) && self.target.long_double().computes_wide();
         let (kind, op_ty) = if ty == float {
             (Intrinsic::Fabsf, float)
+        } else if wide {
+            (Intrinsic::Fabs, ty)
         } else {
             (Intrinsic::Fabs, Ty::Double as i64)
         };

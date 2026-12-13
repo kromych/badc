@@ -34,6 +34,8 @@ pub struct OnDemandSources {
     /// one is pulled.
     required: Vec<String>,
     members: core::cell::OnceCell<Result<Vec<Member>, C5Error>>,
+    /// The members as the interpreter runs them ([`Self::interp_members`]).
+    interp_members: core::cell::OnceCell<Result<Vec<Member>, C5Error>>,
 }
 
 impl OnDemandSources {
@@ -55,6 +57,7 @@ impl OnDemandSources {
             extra_programs: Vec::new(),
             required: Vec::new(),
             members: core::cell::OnceCell::new(),
+            interp_members: core::cell::OnceCell::new(),
         }
     }
 
@@ -91,16 +94,24 @@ impl OnDemandSources {
             extra_programs: Vec::new(),
             required: Vec::new(),
             members: core::cell::OnceCell::new(),
+            interp_members: core::cell::OnceCell::new(),
         }
     }
 
     /// The members defining anything for the target.
     pub(crate) fn members(&self) -> Result<&[Member], C5Error> {
-        let compiled = self.members.get_or_init(|| self.compile());
+        let compiled = self.members.get_or_init(|| self.compile(false));
         compiled.as_deref().map_err(Clone::clone)
     }
 
-    fn compile(&self) -> Result<Vec<Member>, C5Error> {
+    /// [`Self::members`] for the interpreter, which runs no assembly: the
+    /// sources see `__BADC_INTERP__` and take their C forms.
+    pub(crate) fn interp_members(&self) -> Result<&[Member], C5Error> {
+        let compiled = self.interp_members.get_or_init(|| self.compile(true));
+        compiled.as_deref().map_err(Clone::clone)
+    }
+
+    fn compile(&self, interp: bool) -> Result<Vec<Member>, C5Error> {
         let mut out: Vec<Member> =
             Vec::with_capacity(self.extra_programs.len() + self.sources.len());
         for program in &self.extra_programs {
@@ -112,7 +123,11 @@ impl OnDemandSources {
                 eager: true,
             });
         }
-        let (target, options) = (self.target, &self.options);
+        let mut options = self.options.clone();
+        if interp {
+            (options.defines).push(("__BADC_INTERP__".to_string(), "1".to_string()));
+        }
+        let (target, options) = (self.target, &options);
         let compile = |(label, body): &(String, &str)| {
             // The runtime is compiled as a toolchain builds its own: a
             // sanitizer handler running a check would recurse into it.

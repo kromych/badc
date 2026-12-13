@@ -81,14 +81,19 @@ array stride, static initializers, `<float.h>`, and the `__LDBL_*` and
 
 An object has the platform's layout and encoding, so a struct, an array, or a
 `.data` object shared with code built by the platform toolchain agrees byte for
-byte. A load converts the stored value to binary64, and a store converts it
-back exactly. On linux-x64 the conversions are `fld` and `fstp`, which match
-the hardware bit for bit, noncanonical encodings included. linux-aarch64 has
-no quad-precision unit; there the conversions are integer sequences that
-match gcc's `__extenddftf2` and `__trunctfdf2` bit for bit. A function that
-keeps a frame record calls one copy per direction, placed after its body; a
-frameless leaf, and an access to under-aligned storage, run the sequence in
-place.
+byte. A floating constant with the `L` suffix rounds once from its digits to
+the format, in a static initializer and in code alike.
+
+On linux-aarch64 a `long double` value is held in binary128. Arithmetic,
+comparisons, and conversions call the binary128 routines of libgcc and
+compiler-rt (`__addtf3`, `__lttf2`, `__extenddftf2`, `__fixtfdi`, ...), each
+rounding once in the dynamic rounding direction; a link that supplies none
+takes badc's own, offered on demand, which raise the IEEE flags as libgcc's
+do. The quiet comparisons of C99 7.12.14 raise no flag on a NaN.
+
+On linux-x64 a load converts the stored value to binary64, and a store
+converts it back exactly. The conversions are `fld` and `fstp`, which match
+the hardware bit for bit, noncanonical encodings included.
 
 Calls follow the platform convention, so the type crosses calls to code built
 by the platform toolchain, `printf("%Lf", x)` and `strtold` included:
@@ -100,17 +105,17 @@ by the platform toolchain, `printf("%Lf", x)` and `strtold` included:
   variadic. An aggregate of up to four is a homogeneous floating-point
   aggregate.
 
-**Precision.** badc computes `long double` arithmetic in binary64 on every
-target. A value that needs more than 53 significand bits does not round-trip:
+**Precision.** On linux-aarch64 `long double` arithmetic has binary128's
+113-bit significand, as with gcc and clang: `LDBL_MAX` is finite, and
+`(unsigned long long)(long double)((1ULL<<63)+1)` round-trips. linux-x64
+computes `long double` arithmetic in binary64. There a value that needs more
+than 53 significand bits does not round-trip:
 `(unsigned long long)(long double)((1ULL<<53)+1)` loses the low bit, which gcc
-and clang keep on linux-x64 and linux-aarch64. The stored object has the full
-significand of its format, but a floating constant, and a value that went
-through arithmetic, is already rounded to binary64: `0.1L` stores binary64's
-0.1. A `<float.h>` constant outside binary64's range, such as
-`LDBL_MAX` on linux-x64 and linux-aarch64, evaluates to infinity. On Linux,
-`<math.h>` binds C99 7.12's `l` functions to libm's `l` entry points: the
-library computes in the full format, and the caller rounds the result to
-binary64 when it reads it.
+and clang keep; a value that went through arithmetic is rounded to binary64,
+and `LDBL_MAX` in an expression evaluates to infinity. On Linux, `<math.h>`
+binds C99 7.12's `l` functions to libm's `l` entry points, which compute in the
+full format; on linux-x64 the caller rounds the result to binary64 when it
+reads it. The classification macros read the fields of the format.
 
 ### Floating-point contraction
 

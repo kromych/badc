@@ -1,10 +1,9 @@
-// The binary128 (TF) arithmetic, comparisons and conversions of libgcc and
-// compiler-rt, and compiler-rt's binary128 rounding and remainder functions,
-// offered on demand like divti3.c. A binary128 value crosses a call as a
-// 16-byte vector, in the register the psABI gives `_Float128`. Every
-// operation rounds to nearest, ties to even, and raises no exception flag.
-// -mgeneral-regs-only and -mno-sse withhold the registers a value crosses
-// a call in, and no unit so built converts one.
+// The binary128 (TF) routines of libgcc and compiler-rt, offered on demand
+// like divti3.c. A value crosses a call as a 16-byte vector, where the psABI
+// passes `_Float128`. As libgcc's soft-fp, each operation rounds in the
+// dynamic direction and raises the IEEE flags, in the FPCR and FPSR, the
+// MXCSR, or under the interpreter (`__BADC_INTERP__`) through <fenv.h>.
+// Without FP registers (-mgeneral-regs-only, -mno-sse) nothing is offered.
 
 #if defined(__SIZEOF_INT128__) && (defined __SSE2__ || defined __ARM_FP)
 
@@ -23,6 +22,74 @@ static const struct __bq_fmt __bq_q = {113, 16383, 15};
 static const struct __bq_fmt __bq_d = {53, 1023, 11};
 static const struct __bq_fmt __bq_s = {24, 127, 8};
 static const struct __bq_fmt __bq_h = {11, 15, 5};
+
+// The rounding directions, and the flags in the FPSR's order.
+enum { __BQ_RN, __BQ_RU, __BQ_RD, __BQ_RZ };
+enum { __BQ_FV = 1, __BQ_FZ = 2, __BQ_FO = 4, __BQ_FU = 8, __BQ_FX = 16 };
+
+#if defined(__BADC_INTERP__)
+#include <fenv.h>
+static int __bq_mode(void) {
+    int r = fegetround();
+    return r == FE_UPWARD ? __BQ_RU : r == FE_DOWNWARD ? __BQ_RD : r == FE_TOWARDZERO ? __BQ_RZ : __BQ_RN;
+}
+static void __bq_raise(int flags) {
+    int e = (flags & __BQ_FV ? FE_INVALID : 0) | (flags & __BQ_FZ ? FE_DIVBYZERO : 0) |
+            (flags & __BQ_FO ? FE_OVERFLOW : 0) | (flags & __BQ_FU ? FE_UNDERFLOW : 0) |
+            (flags & __BQ_FX ? FE_INEXACT : 0);
+    feraiseexcept(e);
+}
+#elif defined(__aarch64__)
+static int __bq_mode(void) {
+    __bq_u64 fpcr;
+    __asm__ volatile("mrs %0, fpcr" : "=r"(fpcr));
+    return (int)(fpcr >> 22) & 3;
+}
+static void __bq_raise(int flags) {
+    __bq_u64 fpsr;
+    __asm__ volatile("mrs %0, fpsr" : "=r"(fpsr));
+    fpsr |= (__bq_u64)flags;
+    __asm__ volatile("msr fpsr, %0" : : "r"(fpsr));
+}
+#else
+// The MXCSR orders down before up, and its denormal flag follows invalid.
+static int __bq_mode(void) {
+    unsigned int csr;
+    __asm__ volatile("stmxcsr %0" : "=m"(csr));
+    int rc = (int)(csr >> 13) & 3;
+    return rc == 1 ? __BQ_RD : rc == 2 ? __BQ_RU : rc;
+}
+static void __bq_raise(int flags) {
+    unsigned int csr;
+    __asm__ volatile("stmxcsr %0" : "=m"(csr));
+    csr |= (unsigned int)((flags & __BQ_FV) | (flags & ~__BQ_FV) << 1);
+    __asm__ volatile("ldmxcsr %0" : : "m"(csr));
+}
+#endif
+
+// As libgcc's soft-fp: x86-64 detects tininess after rounding, its default
+// NaN is negative with the quiet bit alone, and of two NaNs the larger
+// fraction propagates. AArch64 detects it before rounding, its default NaN
+// is positive with every fraction bit set, and a signaling second NaN
+// propagates over a quiet first one.
+#if defined(__x86_64__)
+#define __BQ_X86 1
+#else
+#define __BQ_X86 0
+#endif
+
+// Whether `q` rounds away from zero in `mode`; `half` and `rest` dropped.
+static int __bq_away(int mode, int sign, __bq_u128 q, int half, int rest) {
+    switch (mode) {
+    case __BQ_RN:
+        return half && (rest || (q & 1));
+    case __BQ_RU:
+        return !sign && (half | rest);
+    case __BQ_RD:
+        return sign && (half | rest);
+    }
+    return 0;
+}
 
 // A value: sign, class, and for a finite nonzero one sig * 2^exp.
 enum { __BQ_ZERO, __BQ_FINITE, __BQ_INF, __BQ_NAN };
@@ -78,16 +145,48 @@ static __bq_u128 __bq_inf(int sign, struct __bq_fmt f) {
     return (__bq_u128)sign << (fw + f.ew) | (__bq_u128)((1 << f.ew) - 1) << fw;
 }
 
+// An overflow: infinity, or the largest finite value where `mode` rounds
+// toward zero from it.
+static __bq_u128 __bq_overflow(int sign, int mode, struct __bq_fmt f) {
+    __bq_raise(__BQ_FO | __BQ_FX);
+    if (mode == __BQ_RN || mode == (sign ? __BQ_RD : __BQ_RU))
+        return __bq_inf(sign, f);
+    return __bq_inf(sign, f) - 1;
+}
+
+// Whether the NaN `v` of format `f` is signaling: its quiet bit is clear.
+static int __bq_signaling(struct __bq_val v, struct __bq_fmt f) { return !((v.sig >> (f.prec - 2)) & 1); }
+
 // A NaN of format `f` keeping `v`'s sign and the leading bits of its
 // payload, quieted.
 static __bq_u128 __bq_nan(struct __bq_val v, struct __bq_fmt from, struct __bq_fmt f) {
+    if (__bq_signaling(v, from))
+        __bq_raise(__BQ_FV);
     int shift = from.prec - f.prec;
     __bq_u128 payload = shift >= 0 ? v.sig >> shift : v.sig << -shift;
     return __bq_inf(v.sign, f) | (__bq_u128)1 << (f.prec - 2) | payload;
 }
 
+// The NaN result of `a op b`, one of them a NaN, quieted; either one
+// signaling raises invalid. Of two with equal fractions x86-64 takes `a`
+// for a sum or a product, `b` otherwise (`b_on_tie`).
+static __bq_u128 __bq_nan2(struct __bq_val a, struct __bq_val b, int b_on_tie, struct __bq_fmt f) {
+    if (a.cls != __BQ_NAN || b.cls != __BQ_NAN)
+        return __bq_nan(a.cls == __BQ_NAN ? a : b, f, f);
+    int sa = __bq_signaling(a, f), sb = __bq_signaling(b, f);
+    if (sa || sb)
+        __bq_raise(__BQ_FV);
+    int take_b = __BQ_X86 ? b.sig > a.sig || (b.sig == a.sig && b_on_tie) : !sa && sb;
+    struct __bq_val n = take_b ? b : a;
+    return __bq_inf(n.sign, f) | (__bq_u128)1 << (f.prec - 2) | n.sig;
+}
+
+// The result of an invalid operation.
 static __bq_u128 __bq_default_nan(struct __bq_fmt f) {
-    return __bq_inf(0, f) | (__bq_u128)1 << (f.prec - 2);
+    __bq_raise(__BQ_FV);
+    if (__BQ_X86)
+        return __bq_inf(1, f) | (__bq_u128)1 << (f.prec - 2);
+    return __bq_inf(0, f) | (((__bq_u128)1 << (f.prec - 1)) - 1);
 }
 
 // sig * 2^exp, with `sticky` for nonzero bits below sig, rounded to `f`.
@@ -106,9 +205,13 @@ static __bq_u128 __bq_round(int sign, int exp, __bq_u128 sig, int sticky, struct
         exp -= keep - n;
     }
     // The leading bit's biased exponent.
-    int biased = exp + f.prec + 1 + f.bias;
+    int biased = exp + f.prec + 1 + f.bias, mode = __bq_mode();
     if (biased >= emax)
-        return __bq_inf(sign, f);
+        return __bq_overflow(sign, mode, f);
+    // Tiny before rounding, or after it at an unbounded exponent.
+    int tiny = biased < 1;
+    if (__BQ_X86 && biased == 0 && __bq_away(mode, sign, sig >> 2, (int)(sig >> 1) & 1, (int)(sig & 1) | sticky))
+        tiny = ((sig >> 2) + 1) >> f.prec == 0;
     if (biased < 1) {
         int sh = 1 - biased;
         if (sh > keep) {
@@ -122,8 +225,10 @@ static __bq_u128 __bq_round(int sign, int exp, __bq_u128 sig, int sticky, struct
     }
     __bq_u128 q = sig >> 2;
     int half = (int)(sig >> 1) & 1, rest = (int)(sig & 1) | sticky;
-    if (half && (rest || (q & 1)))
+    if (__bq_away(mode, sign, q, half, rest))
         q++;
+    if (half | rest)
+        __bq_raise(tiny ? __BQ_FU | __BQ_FX : __BQ_FX);
     if (biased == 0 && q >> fw)
         biased = 1;
     if (q >> f.prec) {
@@ -131,7 +236,7 @@ static __bq_u128 __bq_round(int sign, int exp, __bq_u128 sig, int sticky, struct
         biased++;
     }
     if (biased >= emax)
-        return __bq_inf(sign, f);
+        return __bq_overflow(sign, mode, f);
     return (__bq_u128)sign << (fw + f.ew) | (__bq_u128)biased << fw | (q & (((__bq_u128)1 << fw) - 1));
 }
 
@@ -158,17 +263,18 @@ static struct __bq_val __bq_normalize(struct __bq_val v, int prec) {
 static __bq_u128 __bq_add(__bq_u128 x, __bq_u128 y, int negate_y) {
     struct __bq_fmt f = __bq_q;
     struct __bq_val a = __bq_unpack(x, f), b = __bq_unpack(y, f);
-    b.sign ^= negate_y;
-    if (a.cls == __BQ_NAN)
-        return __bq_nan(a, f, f);
-    if (b.cls == __BQ_NAN)
-        return __bq_nan(b, f, f);
+    // A NaN keeps its sign (IEEE 754 6.3).
+    b.sign ^= negate_y && b.cls != __BQ_NAN;
+    if (a.cls == __BQ_NAN || b.cls == __BQ_NAN)
+        return __bq_nan2(a, b, negate_y, f);
     if (a.cls == __BQ_INF)
         return b.cls == __BQ_INF && a.sign != b.sign ? __bq_default_nan(f) : __bq_inf(a.sign, f);
     if (b.cls == __BQ_INF)
         return __bq_inf(b.sign, f);
+    // An exact zero sum is +0 but in the downward direction (IEEE 754 6.3).
+    int down = __bq_mode() == __BQ_RD;
     if (a.cls == __BQ_ZERO && b.cls == __BQ_ZERO)
-        return (__bq_u128)(a.sign & b.sign) << 127;
+        return (__bq_u128)(down ? a.sign | b.sign : a.sign & b.sign) << 127;
     if (a.cls == __BQ_ZERO)
         return __bq_round(b.sign, b.exp, b.sig, 0, f);
     if (b.cls == __BQ_ZERO)
@@ -191,7 +297,7 @@ static __bq_u128 __bq_add(__bq_u128 x, __bq_u128 y, int negate_y) {
     }
     __bq_u128 s = a.sign == b.sign ? sa + sb : sa - sb;
     if (s == 0)
-        return 0;
+        return (__bq_u128)down << 127;
     return __bq_round(a.sign, a.exp - 3, s, 0, f);
 }
 
@@ -199,10 +305,8 @@ static __bq_u128 __bq_mul(__bq_u128 x, __bq_u128 y) {
     struct __bq_fmt f = __bq_q;
     struct __bq_val a = __bq_unpack(x, f), b = __bq_unpack(y, f);
     int sign = a.sign ^ b.sign;
-    if (a.cls == __BQ_NAN)
-        return __bq_nan(a, f, f);
-    if (b.cls == __BQ_NAN)
-        return __bq_nan(b, f, f);
+    if (a.cls == __BQ_NAN || b.cls == __BQ_NAN)
+        return __bq_nan2(a, b, 0, f);
     if (a.cls == __BQ_INF || b.cls == __BQ_INF)
         return a.cls == __BQ_ZERO || b.cls == __BQ_ZERO ? __bq_default_nan(f) : __bq_inf(sign, f);
     if (a.cls == __BQ_ZERO || b.cls == __BQ_ZERO)
@@ -229,16 +333,18 @@ static __bq_u128 __bq_div(__bq_u128 x, __bq_u128 y) {
     struct __bq_fmt f = __bq_q;
     struct __bq_val a = __bq_unpack(x, f), b = __bq_unpack(y, f);
     int sign = a.sign ^ b.sign;
-    if (a.cls == __BQ_NAN)
-        return __bq_nan(a, f, f);
-    if (b.cls == __BQ_NAN)
-        return __bq_nan(b, f, f);
+    if (a.cls == __BQ_NAN || b.cls == __BQ_NAN)
+        return __bq_nan2(a, b, 1, f);
     if (a.cls == __BQ_INF)
         return b.cls == __BQ_INF ? __bq_default_nan(f) : __bq_inf(sign, f);
     if (b.cls == __BQ_INF)
         return (__bq_u128)sign << 127;
-    if (b.cls == __BQ_ZERO)
-        return a.cls == __BQ_ZERO ? __bq_default_nan(f) : __bq_inf(sign, f);
+    if (b.cls == __BQ_ZERO) {
+        if (a.cls == __BQ_ZERO)
+            return __bq_default_nan(f);
+        __bq_raise(__BQ_FZ);
+        return __bq_inf(sign, f);
+    }
     if (a.cls == __BQ_ZERO)
         return (__bq_u128)sign << 127;
     a = __bq_normalize(a, f.prec);
@@ -274,41 +380,48 @@ static int __bq_cmp(__bq_u128 x, __bq_u128 y) {
     return kx < ky ? -1 : kx > ky;
 }
 
-// The integer part of `x` and whether its magnitude fits `bits` bits;
-// a NaN is 0.
-static __bq_u128 __bq_to_int(__bq_u128 x, int bits, int *neg, int *over) {
+// The integer part of `x`; `*over` past `bits` bits or not finite. Out of
+// range, a NaN included, saturates by the sign and raises invalid alone.
+static __bq_u128 __bq_to_int(__bq_u128 x, int bits, int *neg, int *over, int *inexact) {
     struct __bq_val v = __bq_unpack(x, __bq_q);
     *neg = v.sign;
-    *over = v.cls == __BQ_INF;
+    *over = v.cls == __BQ_INF || v.cls == __BQ_NAN;
+    *inexact = 0;
     if (v.cls != __BQ_FINITE)
         return 0;
     if (v.exp >= 0) {
-        if (__bq_bitlen(v.sig) + v.exp > bits) {
-            *over = 1;
-            return 0;
-        }
-        return v.sig << v.exp;
+        *over = __bq_bitlen(v.sig) + v.exp > bits;
+        return *over ? 0 : v.sig << v.exp;
     }
-    return v.exp <= -113 ? 0 : v.sig >> -v.exp;
+    __bq_u128 m = v.exp <= -113 ? 0 : v.sig >> -v.exp;
+    *over = __bq_bitlen(m) > bits;
+    *inexact = v.exp <= -113 || (v.sig & (((__bq_u128)1 << -v.exp) - 1)) != 0;
+    return m;
 }
 
 static __bq_s128 __bq_to_signed(__bq_u128 x, int bits) {
-    int neg, over;
-    __bq_u128 m = __bq_to_int(x, bits, &neg, &over);
+    int neg, over, inexact;
+    __bq_u128 m = __bq_to_int(x, bits, &neg, &over, &inexact);
     __bq_u128 lim = (__bq_u128)1 << (bits - 1);
-    if (over || m > lim || (m == lim && !neg))
+    if (over || m > lim || (m == lim && !neg)) {
+        __bq_raise(__BQ_FV);
         return neg ? -(__bq_s128)(lim - 1) - 1 : (__bq_s128)(lim - 1);
+    }
+    if (inexact)
+        __bq_raise(__BQ_FX);
     return neg ? -(__bq_s128)m : (__bq_s128)m;
 }
 
 static __bq_u128 __bq_to_unsigned(__bq_u128 x, int bits) {
-    int neg, over;
-    __bq_u128 m = __bq_to_int(x, bits, &neg, &over);
-    if (neg)
-        return 0;
-    if (over)
-        return bits == 128 ? ~(__bq_u128)0 : ((__bq_u128)1 << bits) - 1;
-    return m;
+    int neg, over, inexact;
+    __bq_u128 m = __bq_to_int(x, bits, &neg, &over, &inexact);
+    if (over || (neg && m)) {
+        __bq_raise(__BQ_FV);
+        return neg ? 0 : bits == 128 ? ~(__bq_u128)0 : ((__bq_u128)1 << bits) - 1;
+    }
+    if (inexact)
+        __bq_raise(__BQ_FX);
+    return neg ? 0 : m;
 }
 
 static __bq_u128 __bq_from_int(int sign, __bq_u128 m) { return __bq_round(sign, 0, m, 0, __bq_q); }
@@ -347,19 +460,24 @@ __bq_tf __divtf3(__bq_tf a, __bq_tf b) { return __bq_vec(__bq_div(__bq_bits(a), 
 __bq_tf __negtf2(__bq_tf a) { return __bq_vec(__bq_bits(a) ^ (__bq_u128)1 << 127); }
 
 // libgcc's comparisons: the one whose relation an unordered pair fails
-// returns the value that fails it.
-static int __bq_cmp_or(__bq_tf a, __bq_tf b, int unordered) {
+// returns the value that fails it. The relational ones signal on any NaN,
+// equality and `__unordtf2` on a signaling one.
+static int __bq_cmp_or(__bq_tf a, __bq_tf b, int unordered, int signals) {
+    struct __bq_val x = __bq_unpack(__bq_bits(a), __bq_q), y = __bq_unpack(__bq_bits(b), __bq_q);
     int c = __bq_cmp(__bq_bits(a), __bq_bits(b));
+    if (c == 2 && (signals || (x.cls == __BQ_NAN && __bq_signaling(x, __bq_q)) ||
+                   (y.cls == __BQ_NAN && __bq_signaling(y, __bq_q))))
+        __bq_raise(__BQ_FV);
     return c == 2 ? unordered : c;
 }
-int __cmptf2(__bq_tf a, __bq_tf b) { return __bq_cmp_or(a, b, 1); }
-int __eqtf2(__bq_tf a, __bq_tf b) { return __bq_cmp_or(a, b, 1); }
-int __netf2(__bq_tf a, __bq_tf b) { return __bq_cmp_or(a, b, 1); }
-int __lttf2(__bq_tf a, __bq_tf b) { return __bq_cmp_or(a, b, 1); }
-int __letf2(__bq_tf a, __bq_tf b) { return __bq_cmp_or(a, b, 1); }
-int __gttf2(__bq_tf a, __bq_tf b) { return __bq_cmp_or(a, b, -1); }
-int __getf2(__bq_tf a, __bq_tf b) { return __bq_cmp_or(a, b, -1); }
-int __unordtf2(__bq_tf a, __bq_tf b) { return __bq_cmp(__bq_bits(a), __bq_bits(b)) == 2; }
+int __cmptf2(__bq_tf a, __bq_tf b) { return __bq_cmp_or(a, b, 1, 0); }
+int __eqtf2(__bq_tf a, __bq_tf b) { return __bq_cmp_or(a, b, 1, 0); }
+int __netf2(__bq_tf a, __bq_tf b) { return __bq_cmp_or(a, b, 1, 0); }
+int __lttf2(__bq_tf a, __bq_tf b) { return __bq_cmp_or(a, b, 1, 1); }
+int __letf2(__bq_tf a, __bq_tf b) { return __bq_cmp_or(a, b, 1, 1); }
+int __gttf2(__bq_tf a, __bq_tf b) { return __bq_cmp_or(a, b, -1, 1); }
+int __getf2(__bq_tf a, __bq_tf b) { return __bq_cmp_or(a, b, -1, 1); }
+int __unordtf2(__bq_tf a, __bq_tf b) { return __bq_cmp_or(a, b, 2, 0) == 2; }
 
 static __bq_tf __bq_widen(__bq_u128 img, struct __bq_fmt from) {
     return __bq_vec(__bq_convert(__bq_unpack(img, from), from, __bq_q));
@@ -466,10 +584,8 @@ __bq_tf sqrtq(__bq_tf a) {
 __bq_tf fmodq(__bq_tf x, __bq_tf y) {
     struct __bq_fmt f = __bq_q;
     struct __bq_val a = __bq_unpack(__bq_bits(x), f), b = __bq_unpack(__bq_bits(y), f);
-    if (a.cls == __BQ_NAN)
-        return __bq_vec(__bq_nan(a, f, f));
-    if (b.cls == __BQ_NAN)
-        return __bq_vec(__bq_nan(b, f, f));
+    if (a.cls == __BQ_NAN || b.cls == __BQ_NAN)
+        return __bq_vec(__bq_nan2(a, b, 0, f));
     if (a.cls == __BQ_INF || b.cls == __BQ_ZERO)
         return __bq_vec(__bq_default_nan(f));
     if (a.cls == __BQ_ZERO || b.cls == __BQ_INF)
@@ -535,8 +651,9 @@ __bq_tf fmaq(__bq_tf x, __bq_tf y, __bq_tf z) {
     struct __bq_val c = __bq_unpack(__bq_bits(z), f);
     int ps = a.sign ^ b.sign;
     if (a.cls == __BQ_NAN || b.cls == __BQ_NAN || c.cls == __BQ_NAN) {
-        struct __bq_val n = a.cls == __BQ_NAN ? a : b.cls == __BQ_NAN ? b : c;
-        return __bq_vec(__bq_nan(n, f, f));
+        if (c.cls == __BQ_NAN && __bq_signaling(c, f))
+            __bq_raise(__BQ_FV);
+        return __bq_vec(a.cls == __BQ_NAN || b.cls == __BQ_NAN ? __bq_nan2(a, b, 0, f) : __bq_nan(c, f, f));
     }
     if (a.cls == __BQ_INF || b.cls == __BQ_INF) {
         if (a.cls == __BQ_ZERO || b.cls == __BQ_ZERO || (c.cls == __BQ_INF && c.sign != ps))
@@ -546,7 +663,7 @@ __bq_tf fmaq(__bq_tf x, __bq_tf y, __bq_tf z) {
     if (c.cls == __BQ_INF)
         return z;
     if (a.cls == __BQ_ZERO || b.cls == __BQ_ZERO)
-        return c.cls == __BQ_ZERO ? __bq_vec((__bq_u128)(ps & c.sign) << 127) : z;
+        return c.cls == __BQ_ZERO ? __bq_vec((__bq_u128)(__bq_mode() == __BQ_RD ? ps | c.sign : ps & c.sign) << 127) : z;
     a = __bq_normalize(a, f.prec);
     b = __bq_normalize(b, f.prec);
     __bq_u64 a0 = (__bq_u64)a.sig, a1 = (__bq_u64)(a.sig >> 64);
@@ -588,7 +705,7 @@ __bq_tf fmaq(__bq_tf x, __bq_tf y, __bq_tf z) {
         r.hi = big.hi - small.hi - (big.lo < small.lo);
     }
     if ((r.hi | r.lo) == 0)
-        return __bq_vec(0);
+        return __bq_vec((__bq_u128)(__bq_mode() == __BQ_RD) << 127);
     int sh = __bq_wlen(r) - 128;
     if (sh > 0)
         r = __bq_wshr_jam(r, sh);

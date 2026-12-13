@@ -951,9 +951,8 @@ fn a64_branch_target(word: u32, off: u64) -> Option<u64> {
 
 /// Every A64 branch to a label within the text names the label its patched
 /// field reaches, in a block's branch fixed up after layout, the `va_arg`
-/// overflow test patched in place, an inline-asm branch to a local label
-/// that replaces its placeholder word, and the binary128 helper's calls
-/// and internal branches; no placeholder survives.
+/// overflow test patched in place, and an inline-asm branch to a local
+/// label that replaces its placeholder word; no placeholder survives.
 #[test]
 fn a64_patched_branches_name_their_targets() {
     let dir = TempDir::new("badc-listing-a64-branch");
@@ -963,8 +962,7 @@ fn a64_patched_branches_name_their_targets() {
         int va(int n, ...) { va_list ap; va_start(ap, n); int x = va_arg(ap, int);\n\
         va_end(ap); return x; }\n\
         int as(int x) { int r; __asm__(\"cbz %w1, 1f\\n\\tmov %w0, #1\\n\\tb 2f\\n1:\\n\\t\"\n\
-        \"mov %w0, #2\\n2:\" : \"=r\"(r) : \"r\"(x)); return r; }\n\
-        double nl(long double x) { return x; }\n";
+        \"mov %w0, #2\\n2:\" : \"=r\"(r) : \"r\"(x)); return r; }\n";
     for (target, flags) in [("linux-aarch64", &[][..]), ("windows-arm64", &["-O"][..])] {
         let l = listing_for(target, &dir, "branch", src, flags);
         assert_tiled(&l);

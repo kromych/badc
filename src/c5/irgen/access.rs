@@ -147,10 +147,14 @@ impl<'a> Walker<'a> {
         Ok(dst)
     }
 
-    /// The 16-byte object a `long double` value `v` of `ty` crosses a call
-    /// as where the ABI moves it that way (`long_double_agg_desc`): the
-    /// value in the storage format. Yields its address.
+    /// The 16-byte object a binary64-held `long double` value `v` of `ty`
+    /// crosses a call as where the ABI moves it that way
+    /// (`long_double_agg_desc`): the value in the storage format. Yields
+    /// its address; a value held as its image is that address already.
     pub(super) fn long_double_image(&self, b: &mut SsaBuilder, v: ValueId, ty: i64) -> ValueId {
+        if self.wide_ld(ty) {
+            return v;
+        }
         let slot = b.alloc_synthetic_struct(16, 16);
         let addr = b.local_addr(slot);
         b.store(addr, v, store_kind_for(ty, self.target));

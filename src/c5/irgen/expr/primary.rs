@@ -102,7 +102,7 @@ impl<'a> Walker<'a> {
         // C99 6.3.2.1p3 with the address-as-value rule: an array
         // lvalue or a struct value is consumed as its address, so both
         // take the lvalue path and emit no load.
-        let address_only = array_size != 0 || (is_struct_value_ty(ty));
+        let address_only = array_size != 0 || is_struct_value_ty(ty) || self.wide_ld(ty);
         if address_only {
             if class == Token::Loc as i64 {
                 return Ok(b.local_addr(val));

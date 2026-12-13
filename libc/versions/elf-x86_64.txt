@@ -1144,7 +1144,6 @@ dlsym   -
 
 [libgcc_s.so.1]
 __clear_cache GCC_3.0
-__trunctfdf2  GCC_4.3.0
 
 [libm.so.6]
 acos            GLIBC_2.2.5

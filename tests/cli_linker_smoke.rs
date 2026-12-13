@@ -12155,6 +12155,90 @@ fn binary128_routines_resolve_on_demand() {
     run(&mut Command::new(&exe), "run the binary128 routines");
 }
 
+// The binary128 routines in each rounding direction and with the IEEE
+// flags, the values and flags libgcc's soft-fp gives on linux-aarch64 and
+// linux-x64: 0.1 + 1 is exact, its narrowing to double is not, 1/3 rounds
+// up only upward, an exact zero sum is -0 only downward, a signaling NaN
+// operand signals, and a conversion out of range saturates and raises
+// invalid alone.
+const BINARY128_FENV_SRC: &str = "\
+#include <fenv.h>\n\
+typedef unsigned long long tf __attribute__((vector_size(16)));\n\
+tf __addtf3(tf, tf), __divtf3(tf, tf), __extenddftf2(double);\n\
+double __trunctfdf2(tf);\n\
+int __lttf2(tf, tf), __eqtf2(tf, tf);\n\
+long long __fixtfdi(tf);\n\
+unsigned long long __fixunstfdi(tf);\n\
+int main(void) {\n\
+    tf one = __extenddftf2(1.0), tenth = __extenddftf2(0.1), three = __extenddftf2(3.0);\n\
+    tf zero = __extenddftf2(0.0), m_one = __extenddftf2(-1.0);\n\
+    int modes[4] = {FE_TONEAREST, FE_UPWARD, FE_DOWNWARD, FE_TOWARDZERO};\n\
+    for (int i = 0; i < 4; i++) {\n\
+        fesetround(modes[i]);\n\
+        feclearexcept(FE_ALL_EXCEPT);\n\
+        tf s = __addtf3(tenth, one);\n\
+        if (fetestexcept(FE_ALL_EXCEPT)) return 10 + i;\n\
+        double d = __trunctfdf2(s);\n\
+        if (!fetestexcept(FE_INEXACT)) return 20 + i;\n\
+        if (d != (i < 2 ? 0x1.199999999999ap+0 : 0x1.1999999999999p+0)) return 30 + i;\n\
+        tf q = __divtf3(one, three);\n\
+        if (q[0] != (i == 1 ? 0x5555555555555556ull : 0x5555555555555555ull)) return 40 + i;\n\
+        tf z = __addtf3(one, m_one);\n\
+        if (z[1] != (i == 2 ? 1ull << 63 : 0) || z[0]) return 50 + i;\n\
+    }\n\
+    fesetround(FE_TONEAREST);\n\
+    feclearexcept(FE_ALL_EXCEPT);\n\
+    tf inf = __divtf3(one, zero);\n\
+    if (!fetestexcept(FE_DIVBYZERO)) return 60;\n\
+    feclearexcept(FE_ALL_EXCEPT);\n\
+    tf nan = __addtf3(inf, __divtf3(m_one, zero));\n\
+    if (!fetestexcept(FE_INVALID)) return 61;\n\
+    feclearexcept(FE_ALL_EXCEPT);\n\
+    if (__eqtf2(nan, one) == 0 || fetestexcept(FE_INVALID)) return 62;\n\
+    if (__lttf2(nan, one) <= 0 || !fetestexcept(FE_INVALID)) return 63;\n\
+    feclearexcept(FE_ALL_EXCEPT);\n\
+    if (__fixtfdi(__extenddftf2(2.5)) != 2 || !fetestexcept(FE_INEXACT)) return 64;\n\
+    tf snan = {1, 0x7fff000000000000ull};\n\
+    feclearexcept(FE_ALL_EXCEPT);\n\
+    __addtf3(nan, snan);\n\
+    if (!fetestexcept(FE_INVALID)) return 65;\n\
+    feclearexcept(FE_ALL_EXCEPT);\n\
+    tf qnan = {0, 0x7fff800000000000ull};\n\
+    if (__fixtfdi(qnan) != 0x7fffffffffffffffll || fetestexcept(FE_ALL_EXCEPT) != FE_INVALID) return 66;\n\
+    feclearexcept(FE_ALL_EXCEPT);\n\
+    tf big = __extenddftf2(0x1.8p70);\n\
+    if (__fixunstfdi(big) != ~0ull || fetestexcept(FE_ALL_EXCEPT) != FE_INVALID) return 67;\n\
+    return 0;\n\
+}\n\
+";
+
+/// The binary128 routines round in the dynamic direction and raise the
+/// flags libgcc's raise: under the interpreter through its own
+/// environment, natively through the FPCR and FPSR or the MXCSR.
+#[test]
+fn binary128_routines_round_and_raise_as_libgcc() {
+    let dir = tempdir("binary128-fenv");
+    let src = write_source(&dir, "m.c", BINARY128_FENV_SRC);
+    for target in [
+        "linux-x64",
+        "linux-aarch64",
+        "windows-x64",
+        "windows-aarch64",
+        "macos-aarch64",
+    ] {
+        let mut cmd = Command::new(badc());
+        cmd.arg(format!("--target={target}"))
+            .arg("--interp")
+            .arg(&src);
+        run(cmd.current_dir(&dir), "run the binary128 routines");
+    }
+    let exe = dir.join(format!("m{}", std::env::consts::EXE_SUFFIX));
+    let mut cmd = Command::new(badc());
+    cmd.arg("-o").arg(&exe).arg(&src);
+    run(cmd.current_dir(&dir), "link the binary128 routines");
+    run(&mut Command::new(&exe), "run the binary128 routines");
+}
+
 // A program calling libgcc's __int128 shift, multiply, negate, compare and
 // bit-count helpers through their prototypes, as a gcc object does. The
 // expected values are computed apart from badc's own arithmetic.

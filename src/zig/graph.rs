@@ -3,11 +3,13 @@
 //! is the same for every host; a [`Loader`] says how a host finds files.
 
 use alloc::collections::{BTreeMap, VecDeque};
+use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use super::{ModuleGraph, SourceFile, ZigError, collect_ast_imports, parse};
-use crate::zig::span::LineMap;
+use super::{ModuleGraph, SourceFile, ZigError, collect_ast_imports, is_global_module, parse};
+use crate::zig::diag::{Phase, ZigNote};
+use crate::zig::span::{LineMap, Span};
 use crate::zig::types::FileId;
 
 /// A file a [`Loader`] found.
@@ -54,14 +56,17 @@ pub enum GraphError {
     Parse(Vec<ZigError>, Vec<(String, String, LineMap)>),
 }
 
-/// Builds a [`ModuleGraph`]: [`GraphBuilder::add_module`] for each named
-/// module, the first being `root`, then [`GraphBuilder::finish`].
+/// Builds a [`ModuleGraph`]: [`GraphBuilder::add_module`] for each module,
+/// the first being `root`, [`GraphBuilder::add_dep`] for each dependency,
+/// then [`GraphBuilder::finish`].
 #[derive(Default)]
 pub struct GraphBuilder {
     files: Vec<SourceFile>,
     keys: Vec<String>,
     by_key: BTreeMap<String, Option<FileId>>,
     named_modules: BTreeMap<String, FileId>,
+    module_deps: BTreeMap<(FileId, String), FileId>,
+    file_modules: BTreeMap<FileId, FileId>,
     relative_imports: BTreeMap<(FileId, String), FileId>,
     embedded_files: BTreeMap<(FileId, String), Vec<u8>>,
     texts: Vec<String>,
@@ -75,9 +80,13 @@ impl GraphBuilder {
         Self::default()
     }
 
-    /// Loads the module `name` rooted at `path`, which a later module of the
-    /// same name replaces. `Ok(None)` when there is no such file or it does
-    /// not parse; the parse errors are [`GraphBuilder::finish`]'s.
+    /// Loads the module `name` rooted at `path`; a module is named by its
+    /// root file, so adding that file again gives the same module. `root`,
+    /// `std` and `builtin` are imported from every file, and a later one
+    /// replaces an earlier; another module is imported where
+    /// [`GraphBuilder::add_dep`] binds it. `Ok(None)` when there is no such
+    /// file or it does not parse; the parse errors are
+    /// [`GraphBuilder::finish`]'s.
     pub fn add_module(
         &mut self,
         loader: &mut dyn Loader,
@@ -88,11 +97,19 @@ impl GraphBuilder {
             return Ok(None);
         };
         let sub_path = path.rsplit(['/', '\\']).next().unwrap_or(path).to_string();
-        let id = self.add_file(file, name.to_string(), sub_path);
-        if let Some(id) = id {
+        let id = self.add_file(file, name.to_string(), sub_path, None);
+        if let Some(id) = id
+            && is_global_module(name)
+        {
             self.named_modules.insert(name.to_string(), id);
         }
         Ok(id)
+    }
+
+    /// Lets the files of the module rooted at `module` import the module
+    /// rooted at `dep` as `name`.
+    pub fn add_dep(&mut self, module: FileId, name: &str, dep: FileId) {
+        self.module_deps.insert((module, name.to_string()), dep);
     }
 
     /// Walks every file the modules import, then gives the graph, or the
@@ -113,6 +130,8 @@ impl GraphBuilder {
         let graph = ModuleGraph {
             files: self.files,
             named_modules: self.named_modules,
+            module_deps: self.module_deps,
+            file_modules: self.file_modules,
             relative_imports: self.relative_imports,
             main_module,
         };
@@ -130,9 +149,10 @@ impl GraphBuilder {
             let file = &self.files[id.0 as usize];
             let (imports, embeds) = collect_ast_imports(&file.ast);
             let (key, sub_path) = (self.keys[id.0 as usize].clone(), file.sub_path.clone());
+            let module = self.module_of(id);
             for imp in imports {
-                let named = matches!(imp.as_str(), "std" | "builtin" | "root")
-                    || self.named_modules.contains_key(&imp);
+                let named = is_global_module(&imp)
+                    || (self.module_deps).contains_key(&(module, imp.clone()));
                 if named || !imp.ends_with(".zig") {
                     continue;
                 }
@@ -141,8 +161,8 @@ impl GraphBuilder {
                 };
                 let stem = imp.rsplit('/').next().unwrap_or(&imp);
                 let name = stem.strip_suffix(".zig").unwrap_or(stem).to_string();
-                let Some(child) = self.add_file(found, name, module_sub_path(&sub_path, &imp))
-                else {
+                let sub = module_sub_path(&sub_path, &imp);
+                let Some(child) = self.add_file(found, name, sub, Some(module)) else {
                     continue;
                 };
                 if let Some(bare) = imp.strip_prefix("./") {
@@ -159,10 +179,25 @@ impl GraphBuilder {
         Ok(())
     }
 
-    /// The file `found`, parsed once per key and queued for the walk.
-    fn add_file(&mut self, found: Loaded, name: String, sub_path: String) -> Option<FileId> {
+    /// The file `found`, parsed once per key and queued for the walk: a
+    /// file of `module`, or the root of a module of its own. A file belongs
+    /// to one module.
+    fn add_file(
+        &mut self,
+        found: Loaded,
+        name: String,
+        sub_path: String,
+        module: Option<FileId>,
+    ) -> Option<FileId> {
         if let Some(&id) = self.by_key.get(&found.key) {
-            return id;
+            let (Some(id), Some(module)) = (id, module) else {
+                return id;
+            };
+            let had = self.module_of(id);
+            if had != module {
+                self.report_two_modules(id, [had, module]);
+            }
+            return Some(id);
         }
         let line_map = LineMap::new(&found.text);
         let ast = match parse(&found.text) {
@@ -187,8 +222,34 @@ impl GraphBuilder {
         });
         self.keys.push(found.key);
         self.texts.push(found.text);
+        if let Some(module) = module {
+            self.file_modules.insert(id, module);
+        }
         self.queue.push_back(id);
         Some(id)
+    }
+
+    /// The root file of `file`'s module.
+    fn module_of(&self, file: FileId) -> FileId {
+        self.file_modules.get(&file).copied().unwrap_or(file)
+    }
+
+    /// Zig's error for a file that two modules reach.
+    fn report_two_modules(&mut self, file: FileId, modules: [FileId; 2]) {
+        let name = |m: FileId| self.files[m.0 as usize].name.clone();
+        let msg = format!(
+            "file exists in modules '{}' and '{}'",
+            name(modules[0]),
+            name(modules[1])
+        );
+        let path = self.files[file.0 as usize].path.clone();
+        let mut e = ZigError::new(Phase::Parse, Span::new(0, 0), msg).with_file(path.clone());
+        e.notes.push(ZigNote {
+            span: Span::new(0, 0),
+            file: Some(path),
+            message: "files must belong to only one module".into(),
+        });
+        self.errors.push(e);
     }
 }
 

@@ -324,6 +324,87 @@ pub fn main() u8 {
     assert_eq!(stderr, "suite.test.ok\nsuite.test.bad\n");
 }
 
+/// Each module has its own imports, as Zig 0.17.1 gives each its own
+/// dependency table: a module's dependency is not visible from another
+/// module, comes before a file of the same name beside the importing file,
+/// and a file reached from two modules is an error.
+#[test]
+fn zig_modules_have_their_own_imports() {
+    let dir = TempDir::new("badc-cli-zig-modules");
+    let lib = dir.join("lib");
+    std::fs::create_dir_all(&lib).unwrap();
+    let files = [
+        (
+            "main.zig",
+            "const types = @import(\"types.zig\");\nconst lib = @import(\"lib\");\n\
+             pub fn main() u8 {\n    return types.local + lib.value();\n}\n",
+        ),
+        ("types.zig", "pub const local: u8 = 5;\n"),
+        (
+            "lib/root.zig",
+            "const types = @import(\"types.zig\");\n\
+             pub fn value() u8 {\n    return types.lib_value;\n}\n",
+        ),
+        ("lib/types.zig", "pub const lib_value: u8 = 99;\n"),
+        ("lib/types_mod.zig", "pub const lib_value: u8 = 37;\n"),
+        (
+            "other.zig",
+            "const types = @import(\"lib_types\");\npub fn main() u8 {\n    return types.lib_value;\n}\n",
+        ),
+        (
+            "both.zig",
+            "const t = @import(\"types.zig\");\npub fn main() u8 {\n    return t.local;\n}\n",
+        ),
+    ];
+    for (name, text) in files {
+        std::fs::write(dir.join(name), text).unwrap();
+    }
+    let path = |name: &str| dir.join(name).display().to_string();
+    let lib_flags = [
+        format!("--zig-dep=lib={}", path("lib/root.zig")),
+        format!("--zig-module=lib={}", path("lib/root.zig")),
+        format!("--zig-dep=types.zig={}", path("lib/types_mod.zig")),
+        format!("--zig-dep=lib_types={}", path("lib/types_mod.zig")),
+    ];
+    let bin = exe_path(&dir, "modules");
+    let out = badc()
+        .args(["--zig-no-stdlib"])
+        .args(&lib_flags)
+        .arg(path("main.zig"))
+        .arg("-o")
+        .arg(&bin)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(Command::new(&bin).output().unwrap().status.code(), Some(42));
+
+    for (root, flags, want) in [
+        (
+            "other.zig",
+            &lib_flags[..],
+            "no module named 'lib_types' available within module 'root'",
+        ),
+        (
+            "both.zig",
+            &[format!("--zig-dep=types={}", path("types.zig"))][..],
+            "file exists in modules 'types' and 'root'",
+        ),
+    ] {
+        let out = badc()
+            .args(["--zig-no-stdlib", "--interp"])
+            .args(flags)
+            .arg(path(root))
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && err.contains(want), "{root}: {err}");
+    }
+}
+
 #[test]
 fn zig_deps_modes_and_no_stdlib() {
     let dir = TempDir::new("badc-cli-zig-deps");

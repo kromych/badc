@@ -5873,7 +5873,8 @@ mod tests {
             &opts.clone().with_stdlib(false),
         );
         let errs = errs.expect_err("no std");
-        assert_eq!(errs[0].message, "cannot find `@import(\"std\")`");
+        let want = "no module named 'std' available within module 'root'";
+        assert_eq!(errs[0].message, want);
         let (path, source) = added_module("std", &opts).expect("std");
         assert_eq!((path, &*source), ("<std>", BUNDLED_STD_SOURCE));
         assert!(added_module("std", &opts.clone().with_stdlib(false)).is_none());

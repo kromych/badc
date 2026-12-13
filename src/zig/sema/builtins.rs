@@ -110,7 +110,14 @@ impl Sema {
                 let bytes = path_cv.val.as_bytes(&self.heap, &self.types)?;
                 let path_str = core::str::from_utf8(&bytes).ok()?;
                 let Some(fid) = self.resolve_import(file, path_str) else {
-                    self.err(file, span, format!("cannot find `@import(\"{path_str}\")`"));
+                    let msg = match path_str.ends_with(".zig") || path_str.ends_with(".zon") {
+                        true => format!("cannot find `@import(\"{path_str}\")`"),
+                        false => format!(
+                            "no module named '{path_str}' available within module '{}'",
+                            self.module_of(file)
+                        ),
+                    };
+                    self.err(file, span, msg);
                     return None;
                 };
                 let mod_cid = self.ensure_file_container(fid);
@@ -1168,25 +1175,10 @@ impl Sema {
         Some(format!("{parent}.{name}({})", args.join(",")))
     }
 
-    /// The module `file` belongs to: the named module whose root it is, or the
-    /// module of a file that imports it by path.
+    /// The name of the module `file` belongs to.
     pub(crate) fn module_of(&self, file: FileId) -> String {
-        let mut cur = file;
-        for _ in 0..self.files.len() {
-            if let Some((name, _)) = self.config.named_modules.iter().find(|(_, r)| **r == cur) {
-                return name.clone();
-            }
-            match self
-                .config
-                .relative_imports
-                .iter()
-                .find(|(_, child)| **child == cur)
-            {
-                Some(((importer, _), _)) => cur = *importer,
-                None => break,
-            }
-        }
-        String::from("root")
+        let root = self.module_root_of(file);
+        self.files[root.0 as usize].name.clone()
     }
 
     pub fn eval_comptime_field_access(

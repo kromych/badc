@@ -11229,13 +11229,14 @@ fn a_dependency_cycle_is_reported_at_the_declaration() {
     let root =
         "const b = @import(\"b\");\npub const Y: u8 = b.X;\npub fn main() u8 {\n    return Y;\n}\n";
     let mut graph = root_graph(root).expect("parse the root");
-    add_module(
+    let b = add_module(
         &mut graph,
         "b",
         "b.zig",
         "pub const X: u8 = @import(\"root\").Y;\n",
     )
     .expect("parse b");
+    add_dep(&mut graph, FileId(0), "b", b);
     let errs = compile_graph(graph, &CompileOptions::default()).expect_err("a cycle");
     let e = (errs.iter())
         .find(|e| e.message.contains("cyclic dependency"))
@@ -11277,14 +11278,18 @@ fn a_file_struct_field_may_name_its_importer_declaration() {
     let mut graph =
         root_graph("const m = @import(\"b\");\npub fn main() u8 {\n    return m.B.x;\n}\n")
             .expect("parse the root");
-    add_module(&mut graph, "b", "b.zig", "pub const B = @import(\"c\");\n").expect("parse b");
-    add_module(
+    let b =
+        add_module(&mut graph, "b", "b.zig", "pub const B = @import(\"c\");\n").expect("parse b");
+    let c = add_module(
         &mut graph,
         "c",
         "c.zig",
         "const B = @import(\"b\").B;\nf: ?*B,\npub const x: u8 = 42;\n",
     )
     .expect("parse c");
+    for (from, name, to) in [(FileId(0), "b", b), (b, "c", c), (c, "b", b)] {
+        add_dep(&mut graph, from, name, to);
+    }
     let prog = compile_graph(graph, &CompileOptions::default()).unwrap_or_else(|e| {
         panic!(
             "compile failed: {:?}",

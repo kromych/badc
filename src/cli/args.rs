@@ -210,9 +210,9 @@ pub(crate) struct FrontEnd {
     /// `--zig-std=<dir>`: load Zig `std` from `<dir>` instead of bundled `std`.
     #[cfg(feature = "zig")]
     pub(crate) zig_std: Option<String>,
-    /// `--zig-dep=<name>=<path>`: map a named `@import("<name>")` module to a `.zig` root file.
+    /// `--zig-module` and `--zig-dep`, in command-line order.
     #[cfg(feature = "zig")]
-    pub(crate) zig_deps: Vec<(String, String)>,
+    pub(crate) zig_modules: Vec<ZigModuleArg>,
     /// `--zig-test`: synthesize a test runner `main` executing `test` declarations.
     #[cfg(feature = "zig")]
     pub(crate) zig_test: bool,
@@ -878,6 +878,41 @@ fn gnuc_version(spec: &str) -> Option<[u32; 3]> {
 
 fn operand(iter: &mut Args<'_>, missing: &str) -> Result<String, ParseError> {
     iter.next().ok_or_else(|| ParseError::diag(missing))
+}
+
+/// A Zig module option. A module is named by its root file; the `Dep`s that
+/// follow a `Module` are its dependencies, and those before any `Module`
+/// are the root module's.
+#[cfg(feature = "zig")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ZigModuleArg {
+    /// `--zig-module=<name>=<path>`: the module `<name>` rooted at `<path>`.
+    Module(String, String),
+    /// `--zig-dep=<name>=<path>`: `@import("<name>")` is the module rooted
+    /// at `<path>`.
+    Dep(String, String),
+}
+
+#[cfg(feature = "zig")]
+impl ZigModuleArg {
+    fn parse(flag: &str, spec: &str) -> Result<Self, ParseError> {
+        let Some((name, path)) = spec
+            .split_once('=')
+            .filter(|(n, p)| !n.is_empty() && !p.is_empty())
+        else {
+            let msg = format!("badc: error: {flag} expects <name>=<path>, got `{spec}`");
+            return Err(ParseError::diag(msg));
+        };
+        if badc::zig::is_global_module(name) {
+            let msg = format!("badc: error: {flag}: every Zig file imports `{name}` already");
+            return Err(ParseError::diag(msg));
+        }
+        let (name, path) = (name.to_string(), path.to_string());
+        Ok(match flag {
+            "--zig-module" => Self::Module(name, path),
+            _ => Self::Dep(name, path),
+        })
+    }
 }
 
 /// A byte count: a decimal integer with an optional unit, decimal (`kB`,
@@ -2008,24 +2043,15 @@ impl Parser {
                 front.zig_std = Some(s["--zig-std=".len()..].to_string());
             }
             #[cfg(feature = "zig")]
-            "--zig-dep" => {
-                let spec = operand(iter, "badc: error: --zig-dep requires <name>=<path>")?;
-                let Some((name, path)) = spec.split_once('=') else {
-                    return Err(ParseError::diag(format!(
-                        "badc: error: --zig-dep expects <name>=<path>, got `{spec}`"
-                    )));
-                };
-                front.zig_deps.push((name.to_string(), path.to_string()));
+            "--zig-dep" | "--zig-module" => {
+                let missing = format!("badc: error: {arg} requires <name>=<path>");
+                let spec = operand(iter, &missing)?;
+                front.zig_modules.push(ZigModuleArg::parse(arg, &spec)?);
             }
             #[cfg(feature = "zig")]
-            s if s.starts_with("--zig-dep=") => {
-                let spec = &s["--zig-dep=".len()..];
-                let Some((name, path)) = spec.split_once('=') else {
-                    return Err(ParseError::diag(format!(
-                        "badc: error: --zig-dep expects <name>=<path>, got `{spec}`"
-                    )));
-                };
-                front.zig_deps.push((name.to_string(), path.to_string()));
+            s if s.starts_with("--zig-dep=") || s.starts_with("--zig-module=") => {
+                let (flag, spec) = s.split_once('=').unwrap_or((s, ""));
+                front.zig_modules.push(ZigModuleArg::parse(flag, spec)?);
             }
             #[cfg(feature = "zig")]
             "--zig-test" => front.zig_test = true,

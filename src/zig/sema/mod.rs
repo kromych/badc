@@ -76,7 +76,14 @@ pub struct SemaConfig {
     pub test_mode: bool,
     pub test_filter: Option<String>,
     pub build_mode: BuildMode,
+    /// `root`, `std` and `builtin`, which every file imports.
     pub named_modules: BTreeMap<String, FileId>,
+    /// `(m, name)`: the module the files of the module rooted at `m` import
+    /// as `name`.
+    pub module_deps: BTreeMap<(FileId, String), FileId>,
+    /// The root file of the module of each file that is not a module's root
+    /// itself.
+    pub file_modules: BTreeMap<FileId, FileId>,
     pub relative_imports: BTreeMap<(FileId, String), FileId>,
     /// The contents `@embedFile` names, by the embedding file and the path
     /// as written there.
@@ -1754,19 +1761,17 @@ impl Sema {
         }
     }
 
-    /// The files of the root's module: the root and the files it reaches
-    /// through relative imports, which name no other module.
+    /// The files of the module rooted at `root`.
     fn main_module_files(&self, root: FileId) -> BTreeSet<FileId> {
-        let mut files = BTreeSet::from([root]);
-        let mut queue = vec![root];
-        while let Some(f) = queue.pop() {
-            for (&(from, _), &to) in &self.config.relative_imports {
-                if from == f && files.insert(to) {
-                    queue.push(to);
-                }
-            }
-        }
-        files
+        (0..self.files.len() as u32)
+            .map(FileId)
+            .filter(|&f| self.module_root_of(f) == root)
+            .collect()
+    }
+
+    /// The root file of `file`'s module.
+    pub(crate) fn module_root_of(&self, file: FileId) -> FileId {
+        self.config.file_modules.get(&file).copied().unwrap_or(file)
     }
 
     /// Each test of `cid` joins the suite under its fully qualified name, as
@@ -4030,16 +4035,22 @@ impl Sema {
         }
     }
 
-    /// Resolve `@import("target")` from `from_file` to a `FileId`.
+    /// Resolve `@import("target")` from `from_file` to a `FileId`, as Zig's
+    /// `doImport` does: `root`, `std` and `builtin`, then the dependencies
+    /// of the file's module, then a file relative to it.
     pub fn resolve_import(&self, from_file: FileId, target: &str) -> Option<FileId> {
+        if let Some(&fid) = self.config.named_modules.get(target) {
+            return Some(fid);
+        }
+        let module = self.module_root_of(from_file);
+        if let Some(&fid) = (self.config.module_deps).get(&(module, String::from(target))) {
+            return Some(fid);
+        }
         if let Some(&fid) = self
             .config
             .relative_imports
             .get(&(from_file, String::from(target)))
         {
-            return Some(fid);
-        }
-        if let Some(&fid) = self.config.named_modules.get(target) {
             return Some(fid);
         }
         // Normalize leading `./`.

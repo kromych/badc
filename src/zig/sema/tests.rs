@@ -26,6 +26,8 @@ fn config() -> SemaConfig {
         test_filter: None,
         build_mode: BuildMode::Debug,
         named_modules: BTreeMap::new(),
+        module_deps: BTreeMap::new(),
+        file_modules: BTreeMap::new(),
         relative_imports: BTreeMap::new(),
         embedded_files: BTreeMap::new(),
         embed_loader: None,
@@ -143,6 +145,7 @@ fn a_file_raises_its_astgen_errors_once_imported() {
         let other = file("other.zig", "const u100 = 1;\npub const x = 2;\n");
         let mut config = config();
         (config.relative_imports).insert((FileId(0), "other.zig".into()), FileId(1));
+        config.file_modules.insert(FileId(1), FileId(0));
         analyze(vec![file("main.zig", root), other], config)
     };
     analyze_root("export fn f() u32 { return 1; }").expect("not imported");

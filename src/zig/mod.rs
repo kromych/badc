@@ -170,7 +170,14 @@ impl CompileOptions {
 #[derive(Debug, Clone)]
 pub struct ModuleGraph {
     pub files: Vec<SourceFile>,
+    /// The modules every file imports by name: `root`, `std` and `builtin`.
     pub named_modules: BTreeMap<String, FileId>,
+    /// Each module's dependencies: `(m, name)` is the root file of the
+    /// module that the files of the module rooted at `m` import as `name`.
+    pub module_deps: BTreeMap<(FileId, String), FileId>,
+    /// The root file of the module of each file that is not a module's
+    /// root itself.
+    pub file_modules: BTreeMap<FileId, FileId>,
     pub relative_imports: BTreeMap<(FileId, String), FileId>,
     /// In test mode with a test runner as `root`, the root file of the
     /// module whose tests the runner runs; none: the root's own.
@@ -191,6 +198,8 @@ pub fn root_graph(source: &str) -> Result<ModuleGraph, Vec<ZigError>> {
     Ok(ModuleGraph {
         files: vec![root],
         named_modules,
+        module_deps: BTreeMap::new(),
+        file_modules: BTreeMap::new(),
         relative_imports: BTreeMap::new(),
         main_module: None,
     })
@@ -215,6 +224,8 @@ pub fn analyze_graph(
         test_filter: opts.test_filter.clone(),
         build_mode: opts.build_mode,
         named_modules: graph.named_modules,
+        module_deps: graph.module_deps,
+        file_modules: graph.file_modules,
         relative_imports: graph.relative_imports,
         embedded_files: opts.embedded_files.clone(),
         embed_loader: opts.embed_loader.clone(),
@@ -245,12 +256,15 @@ pub fn added_module(
     }
 }
 
+/// Adds the module `name` rooted at `source`. Every file imports `root`,
+/// `std` and `builtin`; another module is imported by the modules that
+/// bind it as a dependency.
 fn add_module(
     graph: &mut ModuleGraph,
     name: &str,
     path: &str,
     source: &str,
-) -> Result<(), Vec<ZigError>> {
+) -> Result<FileId, Vec<ZigError>> {
     let id = FileId(graph.files.len() as u32);
     graph.files.push(SourceFile {
         name: String::from(name),
@@ -259,8 +273,22 @@ fn add_module(
         ast: parse(source)?,
         line_map: LineMap::new(source),
     });
-    graph.named_modules.insert(String::from(name), id);
-    Ok(())
+    if is_global_module(name) {
+        graph.named_modules.insert(String::from(name), id);
+    }
+    Ok(id)
+}
+
+/// Lets the files of the module rooted at `module` import the module rooted
+/// at `dep` as `name`.
+#[cfg(test)]
+fn add_dep(graph: &mut ModuleGraph, module: FileId, name: &str, dep: FileId) {
+    graph.module_deps.insert((module, String::from(name)), dep);
+}
+
+/// Whether every file imports the module `name`, whatever module it is in.
+pub fn is_global_module(name: &str) -> bool {
+    matches!(name, "root" | "std" | "builtin")
 }
 
 /// Compile a single Zig source string into a `badc::Program` for the host target.

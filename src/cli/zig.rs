@@ -8,7 +8,7 @@ use badc::zig::{
 };
 use badc::{NativeOptions, OnDemandSources, OutputKind, Vm};
 
-use super::args::Cli;
+use super::args::{Cli, ZigModuleArg};
 use super::diag::{eprint_diagnostic, eprint_diagnostics, rendered};
 use super::inputs::{
     Inputs, LinkInput, StdinSource, native_defined_globals, unreadable_object_reason,
@@ -171,8 +171,16 @@ fn compile_zig_sources(cli: &Cli, zig_sources: &[String], stdin: &StdinSource) -
         (builder.add_module(&mut loader, name, path)).unwrap_or_else(|e| unreadable(e))
     };
     let root_id = add(&mut builder, "root", &zig_sources[0]);
-    for (dep_name, dep_path) in &cli.front.zig_deps {
-        add(&mut builder, dep_name, dep_path);
+    let mut module = root_id;
+    for arg in &cli.front.zig_modules {
+        match arg {
+            ZigModuleArg::Module(name, path) => module = add(&mut builder, name, path),
+            ZigModuleArg::Dep(name, path) => {
+                if let (Some(m), Some(dep)) = (module, add(&mut builder, name, path)) {
+                    builder.add_dep(m, name, dep);
+                }
+            }
+        }
     }
     if let Some(ref std_dir) = cli.front.zig_std {
         let std_root = Path::new(std_dir).join("std.zig");

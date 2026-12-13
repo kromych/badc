@@ -63,7 +63,9 @@ Each frontend adds options of its own:
   `--c3-lib` attaches a `.c3l` library.
 * Zig: `--zig-test` builds a runner for the `test` declarations, which
   `--zig-test-filter` selects by name, `--zig-dep=<name>=<path>` binds
-  `@import("<name>")`, `--zig-std=<dir>` replaces the bundled `std`,
+  `@import("<name>")` in the root module or in the last
+  `--zig-module=<name>=<path>`, as each Zig module has its own imports,
+  `--zig-std=<dir>` replaces the bundled `std`,
   `--zig-no-stdlib` leaves it out, and `--zig-mode` sets the build mode
   `@import("builtin").mode` reports.
 * Fortran: `-ffree-form`, `-ffixed-form` and `--fortran-form=free|fixed`

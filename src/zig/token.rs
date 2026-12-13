@@ -282,10 +282,16 @@ impl core::fmt::Display for TokenKind {
 pub struct Token {
     pub kind: TokenKind,
     pub span: Span,
+    /// An identifier spelled `@"..."`.
+    pub quoted: bool,
 }
 
 impl Token {
     pub fn new(kind: TokenKind, span: Span) -> Self {
-        Self { kind, span }
+        Self {
+            kind,
+            span,
+            quoted: false,
+        }
     }
 }

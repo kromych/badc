@@ -1,6 +1,7 @@
 //! Arena-allocated Abstract Syntax Tree for Zig.
 
 use alloc::boxed::Box;
+use alloc::collections::BTreeSet;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -26,6 +27,9 @@ pub struct AstFile {
     /// The errors Zig's AstGen reports beyond the syntax, which a file
     /// raises once analysis imports it.
     pub astgen_errors: Vec<ZigError>,
+    /// The identifier expressions spelled `@"..."`: they name a
+    /// declaration even where the name is a primitive's.
+    pub quoted_idents: BTreeSet<ExprId>,
 }
 
 impl AstFile {

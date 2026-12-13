@@ -803,6 +803,9 @@ impl Sema {
                 EvalFlow::Err
             }
             ExprKind::Ident(name) => {
+                if let Some(DeclBinding::Comptime(v)) = self.bare_primitive(file, expr_id, &name) {
+                    return EvalFlow::Value(v);
+                }
                 if let Some(local) = frame.lookup(&name) {
                     let cv = match local {
                         LocalSlot::Const(v) => v,

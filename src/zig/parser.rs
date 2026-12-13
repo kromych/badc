@@ -1778,8 +1778,12 @@ impl Parser {
                         return self.parse_labeled_expr(start, s);
                     }
                 }
-                self.bump();
-                self.alloc_expr(ExprKind::Ident(s), start)
+                let quoted = self.bump().quoted;
+                let id = self.alloc_expr(ExprKind::Ident(s), start);
+                if quoted {
+                    self.ast.quoted_idents.insert(id);
+                }
+                id
             }
             TokenKind::KwIf => self.parse_if(start, allow_init),
             TokenKind::KwWhile => self.parse_while(start, None, false),

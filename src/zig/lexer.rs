@@ -149,7 +149,11 @@ impl<'a> Lexer<'a> {
             let bytes = self.lex_quoted_bytes(start, b'"');
             let s = String::from_utf8(bytes)
                 .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
-            return Token::new(TokenKind::Ident(s), Span::new(start, self.pos));
+            let tok = Token::new(TokenKind::Ident(s), Span::new(start, self.pos));
+            return Token {
+                quoted: true,
+                ..tok
+            };
         }
         let name_start = self.pos;
         while let Some(b) = self.peek() {

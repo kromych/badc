@@ -1381,7 +1381,28 @@ impl Sema {
             }
             cur = self.containers[c.0 as usize].parent;
         }
-        // Universe-scope built-in identifiers.
+        None
+    }
+
+    /// The primitive a bare identifier `e` names: `true`, `false`, `null`,
+    /// `undefined` or a primitive type, which no declaration shadows, as
+    /// AstGen's `identifier`. A name spelled `@"..."` names a declaration.
+    pub fn bare_primitive(&mut self, file: FileId, e: ExprId, name: &str) -> Option<DeclBinding> {
+        if self.files[file.0 as usize].ast.quoted_idents.contains(&e) {
+            return None;
+        }
+        self.lookup_primitive(name)
+    }
+
+    /// Whether `e` is the identifier `name` spelled bare, not `@"..."`.
+    pub fn is_bare_ident(&self, file: FileId, e: ExprId, name: &str) -> bool {
+        let ast = &self.files[file.0 as usize].ast;
+        matches!(&ast.expr(e).kind, ExprKind::Ident(n) if n == name)
+            && !ast.quoted_idents.contains(&e)
+    }
+
+    /// The universe-scope identifiers: the primitive values and types.
+    fn lookup_primitive(&mut self, name: &str) -> Option<DeclBinding> {
         match name {
             "true" => {
                 return Some(DeclBinding::Comptime(TypedComptime::new(

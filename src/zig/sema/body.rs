@@ -2457,6 +2457,9 @@ impl<'a> FnAnalyzer<'a> {
                 }
             }
             ExprKind::Ident(name) => {
+                if let Some(b) = self.sema.bare_primitive(self.file, expr_id, &name) {
+                    return self.binding_to_hir(b, target_ty, span);
+                }
                 if let Some(entry) = self.lookup_local(&name) {
                     return match entry {
                         LocalEntry::Runtime {
@@ -4059,8 +4062,7 @@ impl<'a> FnAnalyzer<'a> {
 
     /// `e` is the literal `null`, which no declaration may shadow.
     fn is_null_literal(&self, e: ExprId) -> bool {
-        let ast = &self.sema.files[self.file.0 as usize].ast;
-        matches!(&ast.expr(e).kind, ExprKind::Ident(n) if n == "null")
+        self.sema.is_bare_ident(self.file, e, "null")
     }
 
     /// The run-time `l op r` of two checked operands: pointer arithmetic,
@@ -5998,10 +6000,7 @@ impl<'a> FnAnalyzer<'a> {
         let proto = &fdecl.proto;
 
         // First check if this is a type-returning function (`fn(...) type`): evaluate purely at comptime
-        let returns_type = matches!(
-            &self.sema.files[key.file.0 as usize].ast.expr(proto.ret_ty).kind,
-            ExprKind::Ident(s) if s == "type"
-        );
+        let returns_type = self.sema.is_bare_ident(key.file, proto.ret_ty, "type");
         if returns_type {
             let mut ct_args = Vec::new();
             for &ae in arg_exprs {

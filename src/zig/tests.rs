@@ -15469,3 +15469,39 @@ pub fn main() u8 {
     // The VM's 256 KiB stack holds the 224 KiB of variables, not a copy.
     run_zig_both(src, 18);
 }
+
+/// A bare primitive name names the primitive, which no declaration
+/// shadows, as AstGen's `identifier`; a declaration spelled `@"..."` is
+/// named only that way, and an undeclared one is an error.
+#[test]
+fn a_bare_primitive_name_is_never_a_declaration() {
+    let src = r#"
+const S = struct {
+    data: u8,
+    pub const @"null" = S{ .data = 9 };
+    pub const @"true" = S{ .data = 4 };
+    pub const @"u8" = u16;
+    fn get(self: S) ?u8 {
+        if (self.data == 9) return null;
+        return self.data;
+    }
+    fn flag() bool {
+        return true;
+    }
+    fn width() u8 {
+        return @bitSizeOf(u8) + @bitSizeOf(@"u8");
+    }
+};
+pub fn main() u8 {
+    const a = S.@"null".get();
+    const b = (S{ .data = 3 }).get();
+    const c: u8 = if (S.flag()) 1 else 0;
+    return (a orelse 100) + b.? + c + S.@"true".data + S.width();
+}
+"#;
+    run_zig_both(src, 132);
+    let src = "pub fn main() void {\n    _ = @\"u8\";\n}\n";
+    let errs = compile_errors(src);
+    let ok = errs.len() == 1 && errs[0].message == "undeclared identifier `u8`";
+    assert!(ok, "{}", format_errors(src, &errs));
+}

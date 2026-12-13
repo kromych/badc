@@ -15093,3 +15093,18 @@ pub fn main() u8 {
 "#;
     run_zig_both(src, 11);
 }
+
+/// An error in a parameter's type is reported once, by the function's type,
+/// and the instance takes no stand-in type that would draw further errors.
+#[test]
+fn a_parameter_types_error_is_reported_once() {
+    for head in ["export fn", "fn"] {
+        let src = format!(
+            "{head} call(p: *const [@as(u8, 300)]u8) u32 {{\n    return p[0];\n}}\n\
+             pub fn main() void {{\n    const a = [_]u8{{1}} ** 44;\n    _ = call(&a);\n}}\n"
+        );
+        let errs = compile_errors(&src);
+        let msg = "type `u8` cannot represent integer value `300`";
+        assert!(errs.len() == 1 && errs[0].message == msg, "{}", format_errors(&src, &errs));
+    }
+}

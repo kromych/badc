@@ -260,6 +260,9 @@ pub struct Sema {
     unit_failed: Option<bool>,
     /// The declarations whose analysis failed.
     failed_decls: Vec<(ContainerId, String)>,
+    /// The functions with a parameter type that failed before any argument
+    /// could decide it: every instance fails, and only the first reports.
+    failed_fns: BTreeSet<FnTemplateKey>,
     /// The analysis units begun so far, and the one under way (0 outside any).
     units_begun: u32,
     unit: u32,
@@ -381,6 +384,7 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
         reports: 0,
         unit_failed: None,
         failed_decls: Vec::new(),
+        failed_fns: BTreeSet::new(),
         units_begun: 0,
         unit: 0,
         diag_units: Vec::new(),
@@ -2208,6 +2212,42 @@ impl Sema {
         r
     }
 
+    /// The declared type of parameter `i` of `key`'s function in `env`, `None`
+    /// for `anytype`. One that fails before any argument can decide it fails
+    /// the function, as its declaration's type fails in Zig.
+    pub(crate) fn declared_param_type(
+        &mut self,
+        key: &FnTemplateKey,
+        proto: &FnProto,
+        i: usize,
+        env: &BTreeMap<String, TypedComptime>,
+    ) -> Result<Option<TypeId>, ()> {
+        let ParamType::Expr(te) = proto.params[i].ty else {
+            return Ok(None);
+        };
+        if let Some(t) = self.eval_type_expr(key.file, key.container, &const_env(env), te) {
+            return Ok(Some(t));
+        }
+        let decided = !proto.is_inline
+            && (proto.params[..i].iter())
+                .all(|q| !q.is_comptime && matches!(q.ty, ParamType::Expr(_)))
+            && env.values().all(|v| matches!(v.val, ComptimeVal::RuntimeValue));
+        if decided {
+            self.failed_fns.insert(key.clone());
+        }
+        Err(())
+    }
+
+    /// Whether `key`'s function failed for every argument; its use then
+    /// fails the analysis unit without a report.
+    pub(crate) fn fn_failed(&mut self, key: &FnTemplateKey) -> bool {
+        let failed = self.failed_fns.contains(key);
+        if failed {
+            self.fail_transitively();
+        }
+        failed
+    }
+
     /// The comptime bindings, the run-time parameters and the memo key of the
     /// instance of `key` that a call with `arg_specs` names.
     pub(crate) fn instance_params(
@@ -2220,29 +2260,17 @@ impl Sema {
         let mut env: BTreeMap<String, TypedComptime> = BTreeMap::new();
         let mut runtime_params: Vec<(String, TypeId)> = Vec::new();
         let mut memo_key_args: Vec<(TypeId, Option<ComptimeKey>)> = Vec::new();
-
+        if self.fn_failed(key) {
+            return None;
+        }
         for (i, p) in proto.params.iter().enumerate() {
             let pname = p.name.clone().unwrap_or_else(|| format!("__p{i}"));
             let spec = arg_specs.get(i);
-            let p_is_type_param = match p.ty {
-                ParamType::Expr(te) => {
-                    if let Some(pty) =
-                        self.eval_type_expr(key.file, key.container, &const_env(&env), te)
-                    {
-                        self.comptime_only(pty)
-                    } else {
-                        false
-                    }
-                }
-                ParamType::Anytype => false,
-            };
+            // The declared type, evaluated once; one that fails fails the instance.
+            let declared = self.declared_param_type(key, proto, i, &env).ok()?;
+            let p_is_type_param = declared.is_some_and(|t| self.comptime_only(t));
             if p.is_comptime || p_is_type_param {
-                let expected = match p.ty {
-                    ParamType::Expr(te) => {
-                        self.eval_type_expr(key.file, key.container, &const_env(&env), te)
-                    }
-                    ParamType::Anytype => None,
-                };
+                let expected = declared;
                 let cv = match spec.and_then(|(_, c)| c.clone()) {
                     Some(c) => {
                         if let Some(et) = expected {
@@ -2271,8 +2299,8 @@ impl Sema {
                     env.insert(pname, cv);
                     continue;
                 }
-                let pty = match p.ty {
-                    ParamType::Anytype => {
+                let pty = match declared {
+                    None => {
                         let raw = spec.map(|(t, _)| *t).unwrap_or(TypeId::VOID);
                         if self.comptime_only(raw)
                             && let Some(cv) = spec.and_then(|(_, c)| c.clone())
@@ -2283,9 +2311,7 @@ impl Sema {
                         }
                         self.default_runtime_type(raw)
                     }
-                    ParamType::Expr(te) => self
-                        .eval_type_expr(key.file, key.container, &const_env(&env), te)
-                        .unwrap_or(TypeId::VOID),
+                    Some(t) => t,
                 };
                 memo_key_args.push((pty, None));
                 env.insert(

@@ -6008,6 +6008,9 @@ impl<'a> FnAnalyzer<'a> {
             return self.void_expr(span);
         }
 
+        if self.sema.fn_failed(key) {
+            return self.void_expr(span);
+        }
         // Evaluate parameter specs & runtime argument HIR expressions.
         let mut arg_specs: Vec<(TypeId, Option<TypedComptime>)> = Vec::new();
         let mut runtime_args: Vec<HirExpr> = Vec::new();
@@ -6016,12 +6019,8 @@ impl<'a> FnAnalyzer<'a> {
         let has_recv = receiver.is_some();
         for (pi, p) in proto.params.iter().enumerate() {
             let pname = p.name.clone().unwrap_or_else(|| format!("__p{pi}"));
-            let p_expected = match p.ty {
-                ParamType::Expr(te) => {
-                    self.sema
-                        .eval_type_expr(key.file, key.container, &const_env(&ct_env), te)
-                }
-                ParamType::Anytype => None,
+            let Ok(p_expected) = self.sema.declared_param_type(key, proto, pi, &ct_env) else {
+                return self.void_expr(span);
             };
             let p_is_comptime =
                 p.is_comptime || p_expected.is_some_and(|t| self.sema.comptime_only(t));

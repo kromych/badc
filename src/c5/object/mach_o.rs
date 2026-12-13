@@ -565,16 +565,30 @@ struct SectionPlacement {
 }
 
 /// The thread-local sections of `__DATA`: `__thread_vars` (a 24-byte
-/// descriptor per variable) and the per-thread storage, file-backed as
-/// `__thread_data` once any variable has an initializer, else the zero-fill
-/// `__thread_bss`.
+/// descriptor per variable) and the per-thread storage, its first
+/// `init_size` bytes file-backed as `__thread_data` and the rest the
+/// zero-fill `__thread_bss`, as ld64 lays them out. dyld takes the template
+/// from the first of these sections to the end of the last.
 #[derive(Clone, Copy)]
 struct TlvSections {
     vars: SectionPlacement,
     storage: SectionPlacement,
     /// log2 of the storage's alignment, the section header's `align`.
     storage_align: u32,
-    initialized: bool,
+    init_size: u64,
+}
+
+/// The sizes of `__thread_data` and `__thread_bss`: the template's
+/// initialized bytes and the zero fill past them.
+fn tlv_storage_sizes(build: &Build) -> (u64, u64) {
+    let init = build.tls_init_size.min(build.tls_data.len()) as u64;
+    (init, build.tls_len() as u64 - init)
+}
+
+/// The storage sections emitted for `sizes`: storage of no bytes keeps an
+/// empty `__thread_bss`.
+fn tlv_storage_present((init, zero): (u64, u64)) -> (bool, bool) {
+    (init > 0, zero > 0 || init == 0)
 }
 
 /// `LC_SEGMENT_64` for a segment with no sections (`__PAGEZERO`,
@@ -759,20 +773,36 @@ fn segment_data(
             3,
             S_THREAD_LOCAL_VARIABLES,
         ));
-        let (name, flags, offset) = if t.initialized {
-            ("__thread_data", S_THREAD_LOCAL_REGULAR, t.storage.offset)
-        } else {
-            ("__thread_bss", S_THREAD_LOCAL_ZEROFILL, 0)
-        };
-        sections.push(section64(
-            name,
-            "__DATA",
-            t.storage.addr,
-            t.storage.size,
-            offset,
-            t.storage_align,
-            flags,
-        ));
+        let sizes = (t.init_size, t.storage.size - t.init_size);
+        let (data, zero) = tlv_storage_present(sizes);
+        if data {
+            sections.push(section64(
+                "__thread_data",
+                "__DATA",
+                t.storage.addr,
+                sizes.0,
+                t.storage.offset,
+                t.storage_align,
+                S_THREAD_LOCAL_REGULAR,
+            ));
+        }
+        if zero {
+            // The zero fill keeps its template offsets, so it starts where
+            // the initialized bytes end, at the alignment that address has.
+            let align = match sizes.0 {
+                0 => t.storage_align,
+                n => t.storage_align.min(n.trailing_zeros()),
+            };
+            sections.push(section64(
+                "__thread_bss",
+                "__DATA",
+                t.storage.addr + sizes.0,
+                sizes.1,
+                0,
+                align,
+                S_THREAD_LOCAL_ZEROFILL,
+            ));
+        }
     }
     if let Some((addr, size)) = bss {
         sections.push(section64("__bss", "__DATA", addr, size, 0, 3, S_ZEROFILL));
@@ -1568,7 +1598,8 @@ struct Layout {
     thread_storage_size: u64,
     thread_storage_offset_in_segment: u64,
     thread_storage_align: u64,
-    thread_storage_initialized: bool,
+    /// The template's initialized bytes, `__thread_data`'s size.
+    thread_storage_init: u64,
     data_filesize: u64,
     data_vmsize: u64,
     bss_base_vmaddr: u64,
@@ -2063,7 +2094,7 @@ impl<'a> MachOWriter<'a> {
     /// reads it and an initializer fills it. Without one, the template's
     /// relocations name no slot.
     fn thread_template_written(&self, l: &Layout) -> bool {
-        self.tls_present && l.thread_storage_initialized
+        self.tls_present && l.thread_storage_init > 0
     }
 
     /// Family whose region holds a named section's bytes.
@@ -2162,7 +2193,10 @@ impl<'a> MachOWriter<'a> {
             0
         };
         l.has_bss_section = build.bss_size > 0;
-        let data_seg_section_count: u64 = (if self.tls_present { 4 } else { 2 })
+        let (tdata, tbss) = tlv_storage_present(tlv_storage_sizes(build));
+        let tlv_sections = 1 + u64::from(tdata) + u64::from(tbss);
+        let data_seg_section_count: u64 = 2
+            + if self.tls_present { tlv_sections } else { 0 }
             + if l.has_bss_section { 1 } else { 0 }
             + l.counts.data as u64
             + named_bss_count;
@@ -2296,10 +2330,10 @@ impl<'a> MachOWriter<'a> {
         } else {
             0
         };
-        l.thread_storage_initialized = build.tls_init_size > 0;
+        l.thread_storage_init = tlv_storage_sizes(build).0;
         let data_segment_file_used: u64 = if self.tls_present {
-            if l.thread_storage_initialized {
-                l.thread_storage_offset_in_segment + l.thread_storage_size
+            if l.thread_storage_init > 0 {
+                l.thread_storage_offset_in_segment + l.thread_storage_init
             } else {
                 l.thread_vars_offset_in_segment + l.thread_vars_size
             }
@@ -2762,7 +2796,7 @@ impl<'a> MachOWriter<'a> {
                 l.thread_storage_fileoff(),
             ),
             storage_align: l.thread_storage_align.trailing_zeros(),
-            initialized: l.thread_storage_initialized,
+            init_size: l.thread_storage_init,
         });
         let data_segment = segment_data(
             place(
@@ -3093,8 +3127,8 @@ impl<'a> MachOWriter<'a> {
             }
             if let Some(sites) = tls_sites {
                 out.resize(l.thread_storage_fileoff() as usize, 0);
-                let tls =
-                    image::bake_tls_template("Mach-O", "__thread_data", &build.tls_data, &sites)?;
+                let init = &build.tls_data[..l.thread_storage_init as usize];
+                let tls = image::bake_tls_template("Mach-O", "__thread_data", init, &sites)?;
                 out.extend_from_slice(&tls);
             }
         }
@@ -4132,6 +4166,82 @@ mod tests {
                 break;
             }
             p += cmdsize;
+        }
+    }
+
+    /// The thread-local storage is `__thread_data` for the initialized
+    /// bytes and `__thread_bss` for the zero fill right past them, which
+    /// the file does not hold; a template of one kind has one section.
+    #[test]
+    fn thread_storage_is_split_into_initialized_and_zero_fill_sections() {
+        use crate::Compiler;
+        let target = super::super::Target::MacOSAarch64;
+        let srcs = [
+            ("a[4096]; _Thread_local char b[16] = \"x\";", true, true),
+            ("b[16] = \"x\";", true, false),
+            ("a[4096];", false, true),
+        ];
+        for (decls, data, zero) in srcs {
+            let used = |v: &str| match decls.contains(&format!("{v}[")) {
+                true => format!("{v}[0]"),
+                false => "0".into(),
+            };
+            let ret = format!("{} + {}", used("a"), used("b"));
+            let src = format!("_Thread_local char {decls}\nint main(void) {{ return {ret}; }}");
+            let program =
+                Compiler::with_target(super::super::super::tests::with_prelude(&src), target)
+                    .compile()
+                    .expect("compile");
+            let opts = super::super::NativeOptions::default();
+            let build = super::super::lower_for(&program, target, opts).expect("lower");
+            let bytes = write(&tiny_program(), &build).expect("write Mach-O").image;
+            let u64_at = |o: usize| u64::from_le_bytes(bytes[o..o + 8].try_into().unwrap());
+            // (name, addr, size, file offset, type) of each `__DATA` section.
+            let mut sects = Vec::new();
+            let (mut p, end) = (32usize, 32 + read_u32(&bytes, 20) as usize);
+            while p < end {
+                if read_u32(&bytes, p) == LC_SEGMENT_64 && bytes[p + 8..].starts_with(b"__DATA\0") {
+                    for i in 0..read_u32(&bytes, p + 64) as usize {
+                        let q = p + 72 + i * SECTION_64_SIZE;
+                        let name = &bytes[q..q + 16];
+                        let name = String::from_utf8_lossy(name)
+                            .trim_end_matches('\0')
+                            .to_string();
+                        let ty = read_u32(&bytes, q + 64) & 0xFF;
+                        sects.push((
+                            name,
+                            u64_at(q + 32),
+                            u64_at(q + 40),
+                            read_u32(&bytes, q + 48),
+                            ty,
+                        ));
+                    }
+                }
+                p += read_u32(&bytes, p + 4) as usize;
+            }
+            let find = |n: &str| sects.iter().find(|s| s.0 == n);
+            let (tdata, tbss) = (find("__thread_data"), find("__thread_bss"));
+            assert_eq!(
+                (tdata.is_some(), tbss.is_some()),
+                (data, zero),
+                "{decls}: {sects:?}"
+            );
+            if let Some(t) = tdata {
+                assert_eq!((t.2, t.4), (16, S_THREAD_LOCAL_REGULAR), "{decls}");
+                assert_eq!(bytes[t.3 as usize], b'x', "{decls}");
+            }
+            if let Some(z) = tbss {
+                assert_eq!(
+                    (z.2, z.3, z.4),
+                    (4096, 0, S_THREAD_LOCAL_ZEROFILL),
+                    "{decls}"
+                );
+                let start = tdata.map_or(z.1, |t| t.1 + t.2);
+                assert_eq!(
+                    z.1, start,
+                    "{decls}: the zero fill follows the initialized bytes"
+                );
+            }
         }
     }
 

@@ -20530,7 +20530,8 @@ fn a_linked_image_lists_every_definition_in_its_symbol_table() {
 /// and from objects. Only the initialized `one` reaches
 /// `.tdata`, the file leaves the megabyte out, and every access, a
 /// cross-unit one included, finds its object. Both Linux targets link on
-/// every host; the image runs on a matching one.
+/// every host; the image runs on a matching one. On a macOS host its own
+/// target, whose zero fill is `__thread_bss`, links and runs too.
 #[test]
 fn all_zero_thread_locals_take_the_zero_fill() {
     let dir = tempdir("tls-zero-fill");
@@ -20565,7 +20566,11 @@ fn all_zero_thread_locals_take_the_zero_fill() {
         "extern _Thread_local char big[];\n_Thread_local int one = 1;\n\
          int get(void) { return one + big[(1 << 20) - 1]; }\n",
     );
-    for target in ["linux-x64", "linux-aarch64"] {
+    let mut targets = vec!["linux-x64", "linux-aarch64"];
+    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        targets.push("macos-aarch64");
+    }
+    for target in targets {
         let flag = format!("--target={target}");
         let mut objs = Vec::new();
         for src in [&a, &b] {
@@ -20596,7 +20601,8 @@ fn all_zero_thread_locals_take_the_zero_fill() {
                     .arg(&exe),
                 "link",
             );
-            if target == host_linux_target() {
+            let macos = target.starts_with("macos");
+            if macos || target == host_linux_target() {
                 assert_eq!(
                     Command::new(&exe).status().expect("run").code(),
                     Some(0),
@@ -20609,6 +20615,9 @@ fn all_zero_thread_locals_take_the_zero_fill() {
                 "{target} {name}: a {}-byte image",
                 image.len()
             );
+            if macos {
+                continue;
+            }
             let sections = elf_section_spans(&image);
             let size_of = |want: &str| sections.iter().find(|h| h.0 == want).map_or(0, |h| h.4);
             assert!(

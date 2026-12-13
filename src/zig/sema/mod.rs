@@ -1912,8 +1912,9 @@ impl Sema {
     }
 
     /// Whether a run-time value of the numeric type `src` coerces to `dst`:
-    /// an integer to an integer type holding all its values, a float to a
-    /// float at least as wide, never an integer to a float or back.
+    /// an integer to an integer type holding all its values or to a float
+    /// whose significand holds its precision, a float to a float at least as
+    /// wide, never a float to an integer, as Zig's `coerceExtra`.
     pub fn runtime_coerces(&self, src: TypeId, dst: TypeId) -> bool {
         let t = &self.types;
         match (
@@ -1923,7 +1924,17 @@ impl Sema {
             t.float_bits(dst),
         ) {
             (Some((ss, sb)), Some((ds, db)), _, _) => (ss == ds && db >= sb) || (ds && db > sb),
-            (Some(_), _, _, Some(_)) | (_, Some(_), Some(_), _) => false,
+            (Some((ss, sb)), _, _, Some(db)) => {
+                let significand = match db {
+                    16 => 11,
+                    32 => 24,
+                    64 => 53,
+                    80 => 64,
+                    _ => 113,
+                };
+                sb - u16::from(ss) <= significand
+            }
+            (_, Some(_), Some(_), _) => false,
             (_, _, Some(sb), Some(db)) => db >= sb,
             _ => true,
         }

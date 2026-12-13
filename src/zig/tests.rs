@@ -1753,7 +1753,7 @@ fn arg() void {
 fn branch(c: bool, x: u32) u8 {
     return if (c) x else 1;
 }
-fn toFloat(x: u32) f64 {
+fn toFloat(x: u64) f64 {
     return x;
 }
 fn narrowFloat(x: f64) f32 {
@@ -1821,7 +1821,7 @@ pub fn main() void {
         "expected type `u8`, found `u32`",
         "expected type `u8`, found `u32`",
         "expected type `u8`, found `u32`",
-        "expected type `f64`, found `u32`",
+        "expected type `f64`, found `u64`",
         "expected type `f32`, found `f64`",
         "type `f64` cannot represent integer value `9007199254740993`",
         "type `f32` cannot represent integer value `16777217`",
@@ -15246,5 +15246,29 @@ fn a_call_whose_callee_does_not_return_is_unreached() {
     let errs = compile_errors(src);
     let ok = errs.len() == 1 && errs[0].message == "type `u32` not a function"
         && errs[0].span.start as usize == src.find("a()").unwrap();
+    assert!(ok, "{}", format_errors(src, &errs));
+}
+
+/// A run-time integer coerces to a float whose significand holds its
+/// precision, as Zig's `coerceExtra`; a wider one does not.
+#[test]
+fn an_integer_coerces_to_a_float_that_holds_its_precision() {
+    let src = r#"
+pub fn main() u8 {
+    var a: u8 = 200;
+    var b: i25 = -1000;
+    var c: u53 = 1 << 52;
+    _ = .{ &a, &b, &c };
+    const x: f32 = a;
+    const y: f32 = b;
+    const z: f64 = c;
+    const ok = y == -1000.0 and z == 4503599627370496.0;
+    return @intFromFloat(x / 2 + @as(f32, if (ok) 1 else 0));
+}
+"#;
+    run_zig_both(src, 101);
+    let src = "pub fn main() void {\n    var a: u25 = 1;\n    _ = &a;\n    const x: f32 = a;\n    _ = x;\n}\n";
+    let errs = compile_errors(src);
+    let ok = errs.len() == 1 && errs[0].message == "expected type `f32`, found `u25`";
     assert!(ok, "{}", format_errors(src, &errs));
 }

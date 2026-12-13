@@ -865,6 +865,18 @@ impl Sema {
         self.err_with_notes(file, span, &msg(first), notes);
     }
 
+    /// Reports a container-level declaration's initializer that holds a
+    /// run-time value: Zig resolves every one in a comptime block.
+    fn init_holds_runtime(&mut self, file: FileId, at: Span, cv: Option<&TypedComptime>) -> bool {
+        if !cv.is_some_and(|c| c.val.holds_runtime()) {
+            return false;
+        }
+        let note = "initializer of container-level variable must be comptime-known";
+        let msg = "unable to resolve comptime value";
+        self.err_with_notes(file, at, msg, vec![(at, note.into())]);
+        true
+    }
+
     pub fn err_with_notes(
         &mut self,
         file: FileId,
@@ -1644,6 +1656,10 @@ impl Sema {
                             init_expr,
                             explicit_ty,
                         )?;
+                        let at = self.files[file.0 as usize].ast.expr(init_expr).span;
+                        if self.init_holds_runtime(file, at, Some(&cv)) {
+                            return None;
+                        }
                         let final_ty = explicit_ty.unwrap_or(cv.ty);
                         let coerced = self.coerce_comptime(file, vdecl.span, cv, final_ty);
                         return Some(DeclBinding::Comptime(coerced));
@@ -1661,10 +1677,11 @@ impl Sema {
                         init_expr,
                         explicit_ty,
                     );
-                    // A global's initializer is comptime-known (Zig's "global
-                    // variable initializer must be comptime-known").
+                    let at = self.files[file.0 as usize].ast.expr(init_expr).span;
+                    if self.init_holds_runtime(file, at, cv.as_ref()) {
+                        return None;
+                    }
                     if cv.is_none() && !self.reported_since(cp) {
-                        let at = self.files[file.0 as usize].ast.expr(init_expr).span;
                         self.err_comptime_failed(
                             file,
                             at,

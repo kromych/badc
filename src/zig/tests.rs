@@ -16212,3 +16212,27 @@ pub fn main() u8 {
 "#;
     assert_eq!(run_zig_vm(src), 7);
 }
+
+/// A container-level declaration's initializer is resolved at comptime, so
+/// one holding a `threadlocal`'s address is rejected.
+#[test]
+fn a_container_initializer_holding_a_threadlocal_address_is_rejected() {
+    for decl in [
+        "var q: *u8 = &tl;",
+        "const q = &tl;",
+        "const q: S = .{ .p = &tl };",
+    ] {
+        let src = format!(
+            "threadlocal var tl: u8 = 1;\nconst S = struct {{ p: *u8 }};\n{decl}\n\
+             pub fn main() u8 {{\n    _ = &q;\n    return 0;\n}}\n"
+        );
+        let errs = compile_errors(&src);
+        let note = "initializer of container-level variable must be comptime-known";
+        assert!(
+            errs.iter()
+                .any(|e| e.message == "unable to resolve comptime value"
+                    && e.notes.iter().any(|n| n.message == note)),
+            "{decl}: {errs:?}"
+        );
+    }
+}

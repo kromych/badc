@@ -8613,7 +8613,7 @@ pub fn main() u8 {
         "const S = struct { a: u8 };\npub fn main() u8 { var s = S{ .a = 1 }; const p: *S = @fieldParentPtr(\"b\", &s.a); return p.a; }",
     );
     assert!(
-        errs.iter().any(|e| e.message.contains("has no field `b`")),
+        errs.iter().any(|e| e.message.contains("no field named `b` in struct")),
         "{errs:?}"
     );
 }
@@ -15106,5 +15106,28 @@ fn a_parameter_types_error_is_reported_once() {
         let errs = compile_errors(&src);
         let msg = "type `u8` cannot represent integer value `300`";
         assert!(errs.len() == 1 && errs[0].message == msg, "{}", format_errors(&src, &errs));
+    }
+}
+
+/// A read of a field a struct or union lacks is reported at the field's name,
+/// at comptime as at run time and through `@field`, with a note at the
+/// type's declaration.
+#[test]
+fn a_missing_field_is_reported_at_its_name() {
+    let cases = [
+        ("const S = struct { a: u32 };\nconst t = blk: {\n    const s: S = .{ .a = 1 };\n    break :blk s.b;\n};\npub fn main() void {\n    _ = t;\n}\n", "s.b", "b", "struct"),
+        ("const S = struct { a: u32 };\npub fn main() void {\n    var s: S = .{ .a = 1 };\n    _ = &s;\n    _ = s.b;\n}\n", "s.b", "b", "struct"),
+        ("const U = union { a: u32, c: f32 };\nconst t = blk: {\n    const u: U = .{ .a = 1 };\n    break :blk u.b;\n};\npub fn main() void {\n    _ = t;\n}\n", "u.b", "b", "union"),
+        ("const S = struct { a: u32 };\nconst t = blk: {\n    const s: S = .{ .a = 1 };\n    break :blk @field(s, \"z\");\n};\npub fn main() void {\n    _ = t;\n}\n", "\"z\"", "z", "struct"),
+    ];
+    for (src, access, name, kind) in cases {
+        let errs = compile_errors(src);
+        let at = src.find(access).unwrap() + access.len() - name.len() - (access == "\"z\"") as usize * 2;
+        let decl = src.find(&format!("{kind} {{")).unwrap();
+        let ok = errs.len() == 1
+            && errs[0].message.starts_with(&format!("no field named `{name}` in {kind} `"))
+            && errs[0].span.start as usize == at
+            && errs[0].notes.iter().any(|n| n.message == format!("{kind} declared here") && n.span.start as usize == decl);
+        assert!(ok, "{}", format_errors(src, &errs));
     }
 }

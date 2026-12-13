@@ -932,14 +932,18 @@ impl Sema {
             ExprKind::Binary { op, lhs, rhs } => {
                 self.eval_binary_expr(EvalSite { file, cid, span }, frame, op, lhs, rhs, target_ty)
             }
-            ExprKind::Field { base, name } => {
+            ExprKind::Field { base, name, name_at } => {
                 let base_val = match self.eval_expr_flow(file, cid, frame, base, None) {
                     EvalFlow::Value(v) => v,
                     other => return other,
                 };
+                let ty = base_val.ty;
                 match self.eval_comptime_field_access(file, cid, base_val, &name, span) {
                     Some(v) => EvalFlow::Value(v),
-                    None => EvalFlow::Err,
+                    None => {
+                        self.report_missing_field(file, name_at, ty, &name);
+                        EvalFlow::Err
+                    }
                 }
             }
             ExprKind::Deref(base) => self.eval_deref(file, cid, frame, base),
@@ -1740,7 +1744,7 @@ impl Sema {
             ExprKind::Deref(p) => (ty_of(self, frame, p))
                 .and_then(|t| self.types.pointee_place(t))
                 .unwrap_or_default(),
-            ExprKind::Field { base, name } => {
+            ExprKind::Field { base, name, .. } => {
                 let Some(bt) = ty_of(self, frame, base) else {
                     return temp;
                 };
@@ -1831,7 +1835,7 @@ impl Sema {
                 }
                 None
             }
-            ExprKind::Field { base, name } => {
+            ExprKind::Field { base, name, .. } => {
                 if let Some((id, off, base_ty, attrs)) =
                     self.resolve_comptime_global_lvalue(file, cid, frame, base)
                 {
@@ -2248,7 +2252,7 @@ impl Sema {
                 };
                 Some((slot, path, payload, attrs))
             }
-            ExprKind::Field { base, name } => {
+            ExprKind::Field { base, name, .. } => {
                 self.field_place(file, cid, frame, base, &name, consts)
             }
             ExprKind::BuiltinCall { name, args } if name == "field" && args.len() == 2 => {
@@ -3708,7 +3712,7 @@ impl Sema {
                 None => EvalFlow::Err,
             };
         }
-        if let ExprKind::Field { base, name } = ce.kind {
+        if let ExprKind::Field { base, name, .. } = ce.kind {
             let base_val = match self.eval_expr_flow(file, cid, frame, base, None) {
                 EvalFlow::Value(v) => v,
                 other => return other,

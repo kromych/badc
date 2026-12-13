@@ -1492,8 +1492,9 @@ impl Parser {
                 TokenKind::Dot => {
                     self.bump();
                     let name = self.expect_ident("field name after '.'");
-                    let span = self.ast.expr(base).span.merge(self.prev_span());
-                    base = self.alloc_expr(ExprKind::Field { base, name }, span);
+                    let name_at = self.prev_span();
+                    let span = self.ast.expr(base).span.merge(name_at);
+                    base = self.alloc_expr(ExprKind::Field { base, name, name_at }, span);
                 }
                 TokenKind::DotStar => {
                     self.bump();

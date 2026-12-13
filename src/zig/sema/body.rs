@@ -849,7 +849,7 @@ impl<'a> FnAnalyzer<'a> {
                     let owner = self.sema.declaring_container(self.cid, &n)?;
                     return self.decl_slot(owner, &n).map(|s| (e, s));
                 }
-                ExprKind::Field { base, name } => {
+                ExprKind::Field { base, name, .. } => {
                     let ns = matches!(
                         self.sema.files[self.file.0 as usize].ast.expr(base).kind,
                         ExprKind::Ident(_) | ExprKind::Field { .. }
@@ -1009,7 +1009,7 @@ impl<'a> FnAnalyzer<'a> {
             }
             // The length of an array, or of the array a pointer points to, is
             // its type's.
-            ExprKind::Field { base, name } if name == "len" && self.local_has_array_len(*base) => {
+            ExprKind::Field { base, name, .. } if name == "len" && self.local_has_array_len(*base) => {
                 false
             }
             // A `comptime` field is read from the type; the evaluator decides.
@@ -1242,7 +1242,7 @@ impl<'a> FnAnalyzer<'a> {
                     LocalEntry::Runtime { ty, .. } => ty,
                     _ => return None,
                 },
-                ExprKind::Field { base, name } => {
+                ExprKind::Field { base, name, .. } => {
                     match types.get(self.one_ptr_child(self.local_place_type(*base)?)) {
                         TypeKind::Struct(s) => s.fields.iter().find(|f| f.name == *name)?.ty,
                         TypeKind::Union(u) => u.fields.iter().find(|f| f.name == *name)?.ty,
@@ -2519,7 +2519,9 @@ impl<'a> FnAnalyzer<'a> {
                 target_ty,
                 span,
             ),
-            ExprKind::Field { base, name } => self.check_field(base, &name, target_ty, span),
+            ExprKind::Field { base, name, name_at } => {
+                self.check_field(base, (&name, name_at), target_ty, span)
+            }
             ExprKind::Deref(base) => {
                 let b = self.check_expr(base, None);
                 let child = match self.sema.types.get(b.ty).clone() {
@@ -2913,9 +2915,9 @@ impl<'a> FnAnalyzer<'a> {
                     }
                     let inner = match expr {
                         Expr {
-                            kind: ExprKind::Field { base, name },
+                            kind: ExprKind::Field { base, name, name_at },
                             span: fspan,
-                        } => self.check_field_as(base, &name, inner_target, fspan, true),
+                        } => self.check_field_as(base, (&name, name_at), inner_target, fspan, true),
                         _ => self.check_expr(operand, inner_target),
                     };
                     if let Some((root, _)) = root {
@@ -5160,11 +5162,11 @@ impl<'a> FnAnalyzer<'a> {
     fn check_field(
         &mut self,
         base_expr: ExprId,
-        fname: &str,
+        name: (&str, Span),
         target_ty: Option<TypeId>,
         span: Span,
     ) -> HirExpr {
-        self.check_field_as(base_expr, fname, target_ty, span, false)
+        self.check_field_as(base_expr, name, target_ty, span, false)
     }
 
     /// `base.fname`; as a `place` (the operand of `&`) a field with run-time
@@ -5172,7 +5174,7 @@ impl<'a> FnAnalyzer<'a> {
     fn check_field_as(
         &mut self,
         base_expr: ExprId,
-        fname: &str,
+        (fname, name_at): (&str, Span),
         target_ty: Option<TypeId>,
         span: Span,
         place: bool,
@@ -5320,11 +5322,7 @@ impl<'a> FnAnalyzer<'a> {
                         span,
                     };
                 }
-                self.sema.err(
-                    self.file,
-                    span,
-                    format!("struct `{}` has no field `{fname}`", s.name),
-                );
+                self.sema.report_missing_field(self.file, name_at, base.ty, fname);
                 self.void_expr(span)
             }
             TypeKind::Union(u) => {
@@ -5342,11 +5340,7 @@ impl<'a> FnAnalyzer<'a> {
                         span,
                     };
                 }
-                self.sema.err(
-                    self.file,
-                    span,
-                    format!("union `{}` has no field `{fname}`", u.name),
-                );
+                self.sema.report_missing_field(self.file, name_at, base.ty, fname);
                 self.void_expr(span)
             }
             _ => {
@@ -5853,7 +5847,7 @@ impl<'a> FnAnalyzer<'a> {
         }
 
         // 2. Method call (`obj.method(...)`) or namespace call (`Mod.func(...)`).
-        if let ExprKind::Field { base, name } = ce.kind.clone() {
+        if let ExprKind::Field { base, name, name_at } = ce.kind.clone() {
             // Check namespace call first (comptime `Type` base).
             if let Some(cv) = self.try_eval_comptime(base, None)
                 && cv.ty == TypeId::TYPE
@@ -5904,7 +5898,7 @@ impl<'a> FnAnalyzer<'a> {
                 return h;
             }
             // Otherwise, `obj.fn_ptr_field(args...)`
-            let field_hir = self.check_field(base, &name, None, span);
+            let field_hir = self.check_field(base, (&name, name_at), None, span);
             return self.call_indirect(field_hir, arg_exprs, pos);
         }
 
@@ -10508,7 +10502,8 @@ impl<'a> FnAnalyzer<'a> {
                     .and_then(|b| String::from_utf8(b).ok())
                     .unwrap_or_default();
                 if let Some(&base_e) = args.first() {
-                    return self.check_field(base_e, &fname, target_ty, span);
+                    let name_at = args.get(1).map_or(span, |&a| self.expr_span(a));
+                    return self.check_field(base_e, (&fname, name_at), target_ty, span);
                 }
                 self.void_expr(span)
             }
@@ -10827,9 +10822,12 @@ impl<'a> FnAnalyzer<'a> {
                     _ => None,
                 };
                 let Some(offset) = offset.map(|o| o as i64) else {
-                    let tname = self.sema.types.type_name(parent_ty);
-                    let msg = format!("type `{tname}` has no field `{fname}`");
-                    self.sema.err(self.file, span, msg);
+                    let at = self.expr_span(args[0]);
+                    if !self.sema.report_missing_field(self.file, at, parent_ty, &fname) {
+                        let tname = self.sema.types.type_name(parent_ty);
+                        let msg = format!("type `{tname}` does not support field access");
+                        self.sema.err(self.file, at, msg);
+                    }
                     return self.void_expr(span);
                 };
                 HirExpr {

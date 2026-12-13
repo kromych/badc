@@ -687,6 +687,8 @@ pub enum ExprKind {
     Field {
         base: ExprId,
         name: String,
+        /// The name's token, where Zig reports what concerns the field.
+        name_at: Span,
     },
     Deref(ExprId),
     UnwrapOptional(ExprId),

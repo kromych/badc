@@ -218,7 +218,13 @@ impl Sema {
                 let name_cv = self.arg_val(file, cid, frame, *args.get(1)?, None)?;
                 let bytes = name_cv.val.as_bytes(&self.heap, &self.types)?;
                 let fname = core::str::from_utf8(&bytes).ok()?;
-                self.eval_comptime_field_access(file, cid, base, fname, span)
+                let ty = base.ty;
+                let v = self.eval_comptime_field_access(file, cid, base, fname, span);
+                if v.is_none() {
+                    let at = self.files[file.0 as usize].ast.expr(*args.get(1)?).span;
+                    self.report_missing_field(file, at, ty, fname);
+                }
+                v
             }
             "Vector" => {
                 let len = self.arg_usize(file, cid, frame, *args.first()?)? as u32;
@@ -2250,9 +2256,11 @@ impl Sema {
         };
 
         self.container_memo.insert(memo_key, ty);
+        let span = self.files[file.0 as usize].ast.expr(expr_id).span;
         self.containers.push(ContainerData {
             id: new_cid,
             file,
+            span,
             ty,
             parent: Some(parent_cid),
             captured,

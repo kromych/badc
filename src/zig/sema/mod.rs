@@ -176,6 +176,8 @@ impl DeclBinding {
 pub struct ContainerData {
     pub id: ContainerId,
     pub file: FileId,
+    /// The container's expression; a file's is empty, at its start.
+    pub span: Span,
     pub ty: TypeId,
     pub parent: Option<ContainerId>,
     pub captured: BTreeMap<String, TypedComptime>,
@@ -975,6 +977,7 @@ impl Sema {
         self.containers.push(ContainerData {
             id: cid,
             file,
+            span: Span::default(),
             ty,
             parent: None,
             captured: BTreeMap::new(),
@@ -1012,6 +1015,32 @@ impl Sema {
             TypeKind::ErrorUnion { payload, .. } => self.ensure_type_laid_out(payload),
             _ => {}
         }
+    }
+
+    /// Reports `fname` as a field the struct or union `ty`, or the one it
+    /// points to, lacks, in Zig's words with a note at the type's
+    /// declaration. Whether it does lack it.
+    pub(crate) fn report_missing_field(&mut self, file: FileId, span: Span, ty: TypeId, fname: &str) -> bool {
+        let ty = match self.types.get(ty) {
+            TypeKind::Pointer(p) if p.size == PtrSize::One => p.child,
+            _ => ty,
+        };
+        if let Some(c) = self.types.container_id_of(ty) {
+            self.ensure_container_fields(c);
+        }
+        let (kind, name, cid) = match self.types.get(ty) {
+            TypeKind::Struct(s) if !s.fields.iter().any(|f| f.name == fname) && !(s.is_tuple && fname == "len") => {
+                ("struct", s.name.clone(), s.container_id)
+            }
+            TypeKind::Union(u) if !u.fields.iter().any(|f| f.name == fname) => ("union", u.name.clone(), u.container_id),
+            _ => return false,
+        };
+        let msg = format!("no field named `{fname}` in {kind} `{name}`");
+        match cid.map(|c| &self.containers[c.0 as usize]).map(|c| (c.file, c.span)) {
+            Some((f, at)) => self.err_with_note_in(file, span, &msg, f, (at, &format!("{kind} declared here"))),
+            None => self.err(file, span, msg),
+        }
+        true
     }
 
     pub fn ensure_container_fields(&mut self, cid: ContainerId) {

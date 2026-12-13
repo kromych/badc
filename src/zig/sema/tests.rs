@@ -319,3 +319,26 @@ fn a_comptime_only_answer_is_kept_for_a_resolved_type() {
     let outer = named("main.Outer").expect("no type main.Outer");
     assert_eq!(types.comptime_only_final(outer), Some(false));
 }
+
+/// A union reached only through a pointer is resolved where a value of it is
+/// loaded, so a `switch` on the load captures each payload with its type.
+#[test]
+fn a_union_behind_a_pointer_is_resolved_at_its_load() {
+    let src = "const U = union(enum) { sdata: i64, udata: u64, rnglistx: u64 };\n\
+               fn off(v: *const U, base: usize) usize {\n\
+                   return switch (v.*) {\n\
+                       .udata => |o| o,\n\
+                       .rnglistx => |idx| base + 4 * idx,\n\
+                       else => 0,\n\
+                   };\n\
+               }\n\
+               export fn entry(p: [*]const *const U, base: usize) usize {\n\
+                   return off(p[0], base);\n\
+               }";
+    if let Err(errs) = analyze_source(src) {
+        panic!(
+            "{:?}",
+            errs.iter().map(|e| e.message.as_str()).collect::<Vec<_>>()
+        );
+    }
+}

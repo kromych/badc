@@ -2553,8 +2553,9 @@ impl<'a> FnAnalyzer<'a> {
                         return self.void_expr(span);
                     }
                 };
-                // A load of a comptime-only type is comptime-known, as Zig's
-                // `analyzeLoad`, which rejects a run-time pointer.
+                // A load resolves the layout of what it reads, as Zig's
+                // `analyzeLoad`; one of a comptime-only type is comptime-known.
+                self.sema.ensure_type_laid_out(child);
                 if child != b.ty && self.sema.comptime_only(child) {
                     if let Some(cv) = self.try_eval_comptime(expr_id, None) {
                         return self.comptime_to_hir(cv, None, span);

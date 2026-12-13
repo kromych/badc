@@ -3995,9 +3995,6 @@ impl Sema {
                     work.extend(s.fields.iter().filter(|f| !f.is_comptime).map(|f| f.ty));
                 }
                 TypeKind::Union(u) => work.extend(u.fields.iter().map(|f| f.ty)),
-                // TODO(#2815): a container is resolved where a value of it
-                // needs its layout; until then this walk resolves pointees too.
-                TypeKind::Pointer(p) => work.push(p.child),
                 TypeKind::Array(a) => work.push(a.child),
                 TypeKind::Vector(v) => work.push(v.child),
                 TypeKind::Optional(c) => work.push(*c),

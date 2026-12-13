@@ -85,6 +85,8 @@ pub struct SemaConfig {
     pub embed_loader: Option<super::EmbedLoader>,
     /// The root file of the module whose tests a test runner `root` runs.
     pub main_module: Option<FileId>,
+    /// `std` is Zig's own library, not the bundled one.
+    pub upstream_std: bool,
 }
 
 /// Where a call is written: the caller's file and the call's span. A root

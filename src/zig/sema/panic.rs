@@ -1,6 +1,9 @@
-//! The root file's panic handler: when it declares `panic`, `@panic` and
-//! the run-time safety checks call the functions of `std.builtin.panic`,
-//! which Zig requires to be complete.
+//! The panic handler: `@panic` and the run-time safety checks call the
+//! functions of `std.builtin.panic`, which Zig requires to be complete. It
+//! is the root file's `panic` when the root declares one and otherwise
+//! `std.debug.FullPanic(std.debug.defaultPanic)`; for the bundled `std`,
+//! whose `defaultPanic` prints the message and aborts, the module's own
+//! panic function stands in for the latter.
 
 use alloc::format;
 
@@ -12,8 +15,8 @@ use super::{CallSite, DeclBinding, FnTemplateKey, Sema};
 
 impl Sema {
     /// The namespace of `std.builtin.panic` when the root file declares
-    /// `panic`: on the first call each of its functions is looked up, and
-    /// those of fixed parameters instantiated.
+    /// `panic` or `std` is Zig's own: on the first call each of its
+    /// functions is looked up, and those of fixed parameters instantiated.
     pub(crate) fn panic_namespace(&mut self) -> Option<ContainerId> {
         if let Some(ns) = self.panic_ns {
             return ns;
@@ -21,7 +24,7 @@ impl Sema {
         self.panic_ns = Some(None);
         let root = self.root_file();
         let root_cid = self.ensure_file_container(root);
-        if !self.container_has_pub_decl(root_cid, "panic") {
+        if !self.config.upstream_std && !self.container_has_pub_decl(root_cid, "panic") {
             return None;
         }
         let ns = self.std_builtin_panic().or_else(|| {

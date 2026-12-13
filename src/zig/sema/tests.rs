@@ -30,6 +30,7 @@ fn config() -> SemaConfig {
         embedded_files: BTreeMap::new(),
         embed_loader: None,
         main_module: None,
+        upstream_std: false,
     }
 }
 

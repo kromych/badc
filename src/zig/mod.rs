@@ -217,6 +217,7 @@ pub fn analyze_graph(
         embedded_files: opts.embedded_files.clone(),
         embed_loader: opts.embed_loader.clone(),
         main_module: graph.main_module,
+        upstream_std: opts.upstream_std,
     };
     analyze(graph.files, config)
 }

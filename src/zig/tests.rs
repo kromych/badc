@@ -11153,6 +11153,84 @@ fn the_upstream_builtin_gives_the_output_and_link_modes() {
     }
 }
 
+/// With Zig's own `std`, `@panic` and the safety checks of a root that
+/// declares no `panic` call the functions of `std.builtin.panic`, which
+/// `std` defines, as in Zig.
+#[test]
+fn the_upstream_std_panic_handles_a_root_without_one() {
+    let fns = [
+        ("call", "msg: []const u8, ra: ?usize"),
+        (
+            "sentinelMismatch",
+            "expected: anytype, found: @TypeOf(expected)",
+        ),
+        ("unwrapError", "err: anyerror"),
+        ("outOfBounds", "index: usize, len: usize"),
+        ("startGreaterThanEnd", "start: usize, end: usize"),
+        (
+            "inactiveUnionField",
+            "active: anytype, accessed: @TypeOf(active)",
+        ),
+        ("sliceCastLenRemainder", "src_len: usize"),
+    ];
+    let nullary = [
+        "reachedUnreachable",
+        "unwrapNull",
+        "castToNull",
+        "incorrectAlignment",
+        "invalidErrorCode",
+        "integerOutOfBounds",
+        "integerOverflow",
+        "shlOverflow",
+        "shrOverflow",
+        "divideByZero",
+        "exactDivisionRemainder",
+        "integerPartOutOfBounds",
+        "corruptSwitch",
+        "shiftRhsTooBig",
+        "invalidEnumValue",
+        "forLenMismatch",
+        "copyLenMismatch",
+        "memcpyAlias",
+        "noreturnReturned",
+    ];
+    let mut handlers = String::new();
+    let all = fns.iter().copied().chain(nullary.iter().map(|&n| (n, "")));
+    for (i, (name, params)) in all.enumerate() {
+        let discards: String = (params.split(", ").filter(|p| !p.is_empty()))
+            .map(|p| p.split(':').next().unwrap())
+            .filter(|n| !params.contains(&format!("@TypeOf({n})")))
+            .map(|n| format!("_ = {n}; "))
+            .collect();
+        handlers += &format!(
+            "        pub fn {name}({params}) noreturn {{ {discards}exit({}); }}\n",
+            10 + i
+        );
+    }
+    let std = format!(
+        "pub const builtin = lang;\npub const lang = struct {{\n    pub const panic = struct {{\n{handlers}    }};\n}};\nextern \"c\" fn exit(code: c_int) noreturn;\n"
+    );
+    let overflow = 10 + fns.len() + 6;
+    for (body, expected) in [
+        ("    @panic(\"abcd\");", 10),
+        (
+            "    var x: u8 = 200;\n    _ = &x;\n    return x * 2;",
+            overflow as i64,
+        ),
+    ] {
+        let root = format!("pub fn main() u8 {{\n{body}\n}}\n");
+        let mut graph = root_graph(&root).expect("parse the root");
+        add_module(&mut graph, "std", "std.zig", &std).expect("parse std");
+        let opts = CompileOptions::default()
+            .with_stdlib(false)
+            .with_upstream_std(true)
+            .with_build_mode(BuildMode::Debug);
+        let prog = compile_graph(graph, &opts)
+            .unwrap_or_else(|errs| panic!("{}", format_errors(&root, &errs)));
+        assert_eq!(Vm::new(prog).run().expect("VM failed"), expected, "{body}");
+    }
+}
+
 /// With a test runner as `root`, as `zig test` arranges it, the runner's
 /// `main` is the entry point and `builtin.test_functions` lists the main
 /// module's tests under the names Zig gives them; a filter matches those

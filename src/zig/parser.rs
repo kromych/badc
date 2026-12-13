@@ -384,10 +384,12 @@ impl Parser {
             }
             _ => None,
         };
+        let name_span = self.prev_span();
         let body = self.parse_block(None);
         TestDecl {
             name,
             is_decltest,
+            name_span,
             body,
             span: start.merge(self.prev_span()),
         }

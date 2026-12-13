@@ -25,8 +25,10 @@ It is the opt-in `zig` Cargo feature, part of neither `default` nor `full`
    `inline while`; `comptime` blocks, variables and parameters; `defer` and
    `errdefer`; destructuring assignment; anonymous struct and tuple literals;
    and `test` declarations. A container that names a
-   member twice is an error. `locals.rs` makes AstGen's checks on locals and
-   labels: a local, parameter or capture neither used nor discarded, a
+   member twice is an error. `locals.rs` makes AstGen's checks on names,
+   locals and labels in every declaration of a file analysis reaches: a name
+   that names no local, declaration or primitive, a local, parameter or
+   capture neither used nor discarded, a
    discard of one that is used, a `var` never evaluated by reference, a name
    that shadows a local or a declaration, an unused or redefined label, and
    a discarded switch or error capture.

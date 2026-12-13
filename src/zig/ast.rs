@@ -312,6 +312,7 @@ pub struct TestDecl {
     pub name: Option<String>,
     /// Named by a declaration (`test foo {}`) rather than a string.
     pub is_decltest: bool,
+    pub name_span: Span,
     pub body: ExprId,
     pub span: Span,
 }

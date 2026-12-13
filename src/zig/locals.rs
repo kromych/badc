@@ -1,8 +1,10 @@
-//! AstGen's checks on the locals and labels of a body: a local, parameter
-//! or capture neither used nor discarded with `_ = x`, one both used and
-//! discarded, and a `var` never evaluated by reference (`checkUsed`); a name
-//! declared again (`detectLocalShadowing`, `scanContainer`); an unused or
-//! redefined label; and a discarded switch or error capture.
+//! AstGen's checks on the names, locals and labels of a file: a name that
+//! names no local, declaration or primitive (`identifier`, `testDecl`); a
+//! local, parameter or capture neither used nor discarded with `_ = x`, one
+//! both used and discarded, and a `var` never evaluated by reference
+//! (`checkUsed`); a name declared again (`detectLocalShadowing`,
+//! `scanContainer`); an unused or redefined label; and a discarded switch or
+//! error capture.
 
 use alloc::collections::BTreeMap;
 use alloc::format;
@@ -12,10 +14,11 @@ use alloc::vec::Vec;
 use super::ast::{AssignOp, BinaryOp, Capture, Label};
 use super::ast::{
     AstFile, ContainerMember, DeclKind, DestructureTarget, ExprId, ExprKind, FnDecl, ForInput,
-    ParamType, StmtId, StmtKind, SwitchCase, SwitchProng, UnaryOp,
+    ParamType, StmtId, StmtKind, SwitchCase, SwitchProng, TestDecl, UnaryOp,
 };
 use super::diag::{Phase, ZigError, ZigNote};
 use super::span::Span;
+use super::types::{int_type_name_error, is_primitive_name};
 
 /// How an expression is evaluated, as AstGen's result location.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -101,7 +104,7 @@ pub(crate) fn check(ast: &AstFile) -> Vec<ZigError> {
         errors: Vec::new(),
         failed: false,
     };
-    w.members(&ast.root_members);
+    w.members(&ast.root_members, [None, None]);
     w.errors.sort_by_key(|e| e.span.start);
     w.errors
 }
@@ -247,7 +250,21 @@ impl<'a> Walker<'a> {
         }
     }
 
-    fn ident(&mut self, name: &str, span: Span, rl: Rl) {
+    /// A bare primitive name names the primitive; any other name, the
+    /// innermost local or a declaration of an enclosing container, as
+    /// AstGen's `identifier` and `localVarRef`.
+    fn ident(&mut self, id: ExprId, name: &str, span: Span, rl: Rl) {
+        let bare = !self.ast.quoted_idents.contains(&id);
+        if bare && name == "_" {
+            let msg = "'_' used as an identifier without @\"_\" syntax";
+            return self.fail(span, msg.into(), &[]);
+        }
+        if bare && is_primitive_name(name) {
+            if let Some(msg) = int_type_name_error(name) {
+                self.unresolved(span, msg);
+            }
+            return;
+        }
         for f in self.frames.iter_mut().rev() {
             match f {
                 Frame::Local(l) if l.name == name => {
@@ -265,6 +282,13 @@ impl<'a> Walker<'a> {
                 _ => {}
             }
         }
+        self.unresolved(span, format!("undeclared identifier `{name}`"));
+    }
+
+    /// A name that names nothing: an error of name resolution, not syntax.
+    fn unresolved(&mut self, span: Span, message: String) {
+        self.errors.push(ZigError::new(Phase::Sema, span, message));
+        self.failed = true;
     }
 
     /// The result locations of a `break` and a `continue` to `label`, which
@@ -323,7 +347,7 @@ impl<'a> Walker<'a> {
         let ast = self.ast;
         let e = ast.expr(id);
         match &e.kind {
-            ExprKind::Ident(name) => self.ident(name, e.span, rl),
+            ExprKind::Ident(name) => self.ident(id, name, e.span, rl),
             ExprKind::Block { label, stmts } => {
                 let mark = self.frames.len();
                 self.target(label, Kind::Block, rl.place(), Rl::Val);
@@ -492,11 +516,11 @@ impl<'a> Walker<'a> {
                 members,
                 ..
             } => {
-                self.exprs([*backing_ty]);
-                if let super::ast::UnionTag::Explicit(t) = union_tag {
-                    self.expr(*t, Rl::Val);
-                }
-                self.members(members);
+                let tag = match union_tag {
+                    super::ast::UnionTag::Explicit(t) => Some(*t),
+                    _ => None,
+                };
+                self.members(members, [*backing_ty, tag]);
             }
             ExprKind::Asm(a) => {
                 self.expr(a.template, Rl::Val);
@@ -552,14 +576,13 @@ impl<'a> Walker<'a> {
                             let cat = if *is_const { Cat::Const } else { Cat::Var };
                             self.declare(name, *name_span, cat);
                         }
+                        DestructureTarget::Expr(e) if self.is_discard(*e) => {}
                         DestructureTarget::Expr(e) => self.expr(*e, Rl::Ref),
                     }
                 }
             }
             StmtKind::Assign { lhs, op, rhs } => {
-                let discard = *op == AssignOp::Assign
-                    && matches!(&ast.expr(*lhs).kind, ExprKind::Ident(n) if n == "_");
-                if discard {
+                if *op == AssignOp::Assign && self.is_discard(*lhs) {
                     self.expr(*rhs, Rl::Discard);
                 } else {
                     self.expr(*lhs, Rl::Ref);
@@ -581,6 +604,12 @@ impl<'a> Walker<'a> {
         }
     }
 
+    /// Whether `e` is a bare `_`, an assignment's discarded target.
+    fn is_discard(&self, e: ExprId) -> bool {
+        matches!(&self.ast.expr(e).kind, ExprKind::Ident(n) if n == "_")
+            && !self.ast.quoted_idents.contains(&e)
+    }
+
     /// A switch prong's `|_|` without a tag capture, and a `_` tag capture.
     fn prong_discards(&mut self, p: &SwitchProng) {
         let msg = match (&p.capture, &p.tag_capture) {
@@ -592,8 +621,11 @@ impl<'a> Walker<'a> {
     }
 
     /// A container's declarations hide the names outside it; one named as
-    /// a local outside the container is an error.
-    fn members(&mut self, members: &'a [ContainerMember]) {
+    /// a local outside the container is an error. Its backing or tag type
+    /// `heads` is in its scope. An error ends the declaration it is in, and
+    /// one in a field, or the container's type, ends the container, as
+    /// AstGen's `structDeclInner` and `containerMember`.
+    fn members(&mut self, members: &'a [ContainerMember], heads: [Option<ExprId>; 2]) {
         let ast = self.ast;
         let mut names = BTreeMap::new();
         for m in members {
@@ -622,7 +654,11 @@ impl<'a> Walker<'a> {
         }
         let mark = self.frames.len();
         self.frames.push(Frame::Namespace(names));
+        self.exprs(heads);
         for m in members {
+            if self.failed {
+                break;
+            }
             match m {
                 ContainerMember::Decl(d) => match &ast.decl(*d).kind {
                     DeclKind::Var(v) => {
@@ -630,8 +666,14 @@ impl<'a> Walker<'a> {
                     }
                     DeclKind::Fn(f) => self.function(f),
                 },
-                ContainerMember::Field(f) => self.exprs([f.ty, f.align, f.default]),
-                ContainerMember::Test(t) => self.expr(t.body, Rl::Val),
+                ContainerMember::Field(f) => {
+                    self.exprs([f.ty, f.align, f.default]);
+                    continue;
+                }
+                ContainerMember::Test(t) => {
+                    self.tested_decl(t);
+                    self.expr(t.body, Rl::Val);
+                }
                 ContainerMember::ComptimeBlock { body, .. } => self.expr(*body, Rl::Val),
             }
             self.failed = false;
@@ -639,11 +681,44 @@ impl<'a> Walker<'a> {
         self.close(mark);
     }
 
+    /// The declaration `test name {}` names, as AstGen's `testDecl` finds
+    /// it: not a primitive or a local.
+    fn tested_decl(&mut self, t: &TestDecl) {
+        let (Some(name), true) = (&t.name, t.is_decltest) else {
+            return;
+        };
+        let span = t.name_span;
+        if (span.end - span.start) as usize == name.len() && is_primitive_name(name) {
+            return self.fail(span, "cannot test a primitive".into(), &[]);
+        }
+        let found = self.frames.iter_mut().rev().find_map(|f| match f {
+            Frame::Local(l) if l.name == *name => {
+                l.used = Some(span);
+                Some(Some((l.cat, l.span)))
+            }
+            Frame::Namespace(decls) if decls.contains_key(name.as_str()) => Some(None),
+            _ => None,
+        });
+        match found {
+            Some(None) => {}
+            Some(Some((cat, at))) => {
+                let note = format!("{} declared here", cat.name());
+                self.fail(
+                    span,
+                    format!("cannot test a {}", cat.name()),
+                    &[(at, &note)],
+                );
+            }
+            None => self.unresolved(span, format!("undeclared identifier `{name}`")),
+        }
+    }
+
     /// A function's parameters are in scope for the later parameters' types,
     /// the return type, and the body; those of one with no body, as of a
     /// function type, are not locals.
     fn function(&mut self, f: &'a FnDecl) {
         let p = &f.proto;
+        self.exprs([p.align, p.addrspace, p.linksection, p.callconv]);
         let mark = self.frames.len();
         for param in &p.params {
             if let ParamType::Expr(t) = param.ty {
@@ -653,13 +728,7 @@ impl<'a> Walker<'a> {
                 self.declare(name, param.name_span, Cat::Param);
             }
         }
-        self.exprs([
-            p.align,
-            p.addrspace,
-            p.linksection,
-            p.callconv,
-            Some(p.ret_ty),
-        ]);
+        self.expr(p.ret_ty, Rl::Val);
         if let Some(body) = f.body {
             self.expr(body, Rl::Val);
         }
@@ -700,6 +769,11 @@ fn f(p: u8, _: u8) void {
 }
 extern fn h(x: u8) void;
 const F = *const fn (y: u8) void;
+const xs = 0;
+const it = 0;
+const opt = 0;
+const g = 0;
+const u = 0;
 "#;
         assert_eq!(
             errors(src),
@@ -717,6 +791,62 @@ const F = *const fn (y: u8) void;
                 "unused capture @ ee",
                 "unused capture @ pa",
                 "unused switch tag capture @ tag",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_name_must_name_a_local_a_declaration_or_a_primitive() {
+        let src = r#"
+fn ok(comptime T: type, x: [@sizeOf(T)]T) [x.len]T {
+    const E = enum(Tag) { a, const Tag = u8; };
+    var y: u8 = 0;
+    _, y = .{ 1, 2 };
+    for (x) |v| _ = v;
+    const @"u8" = 3;
+    return .{ @intFromEnum(E.a), @"u8", y };
+}
+const A = struct { a: Nope1, b: Nope2 };
+fn cc(n: u8) callconv(n) void {}
+const FT = fn (n: usize, b: [n]u8) void;
+extern fn ef(n: usize, b: [n]u8) void;
+fn us() u8 {
+    return _;
+}
+fn q() void {
+    _ = @"u8";
+}
+fn lz() void {
+    _ = u08;
+}
+test nope {}
+test u8 {}
+test ok {}
+fn loc() void {
+    const t = 1;
+    _ = t;
+    const S = struct {
+        test t {}
+    };
+    _ = S;
+}
+"#;
+        assert_eq!(
+            errors(src),
+            [
+                "undeclared identifier `Nope1` @ Nope1",
+                "undeclared identifier `n` @ n",
+                "undeclared identifier `n` @ n",
+                "undeclared identifier `n` @ n",
+                "'_' used as an identifier without @\"_\" syntax @ _",
+                "undeclared identifier `u8` @ @\"u8\"",
+                "primitive integer type `u08` has leading zero @ u08",
+                "undeclared identifier `nope` @ nope",
+                "cannot test a primitive @ u8",
+                "pointless discard of local constant @ t",
+                "  used here @ t",
+                "cannot test a local constant @ t",
+                "  local constant declared here @ t",
             ]
         );
     }
@@ -787,6 +917,7 @@ fn f() u8 {
     const pz = &(if (a == 1) z else w);
     return a + b + c.x + d[0] + e + h.? + sl[0] + q + r + t.x + w + o.? + pz.*;
 }
+const List = 0;
 "#;
         assert_eq!(errors(mutated), Vec::<String>::new());
     }
@@ -851,6 +982,8 @@ fn f7() void {
     _ = .{ a, S };
 }
 extern fn k(g: u8) void;
+const xs = 0;
+const h = 0;
 "#;
         assert_eq!(
             errors(src),
@@ -895,6 +1028,8 @@ fn r() void {
         break :e;
     }
 }
+const xs = 0;
+const x = 0;
 "#;
         assert_eq!(
             errors(src),
@@ -926,6 +1061,8 @@ fn f2() void {
         else => {},
     }
 }
+const g = 0;
+const u = 0;
 "#;
         assert_eq!(
             errors(src),

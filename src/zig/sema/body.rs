@@ -2500,9 +2500,7 @@ impl<'a> FnAnalyzer<'a> {
                     return self.binding_to_hir(binding, target_ty, span);
                 }
                 if !self.sema.declared_lexically(self.cid, &name) {
-                    let msg = int_type_name_error(&name)
-                        .unwrap_or_else(|| format!("undeclared identifier `{name}`"));
-                    self.sema.err(self.file, span, msg);
+                    self.sema.unresolved_name(self.file, span, &name);
                 }
                 self.void_expr(span)
             }

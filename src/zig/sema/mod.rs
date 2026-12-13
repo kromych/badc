@@ -1509,6 +1509,19 @@ impl Sema {
         }
     }
 
+    /// `name` at `span` names nothing in scope. AstGen reports such a name
+    /// unless an earlier error ended its walk of the declaration, and Zig
+    /// analyzes no file with AstGen errors: the unit fails with no report.
+    pub fn unresolved_name(&mut self, file: FileId, span: Span, name: &str) {
+        if self.files[file.0 as usize].ast.astgen_errors.is_empty() {
+            let msg = int_type_name_error(name)
+                .unwrap_or_else(|| format!("undeclared identifier `{name}`"));
+            self.err(file, span, msg);
+        } else {
+            self.fail_transitively();
+        }
+    }
+
     /// Whether `name` is declared in `cid` or a container enclosing it: a
     /// lookup that fails then failed in its declaration, which reported it.
     pub fn declared_lexically(&mut self, cid: ContainerId, name: &str) -> bool {

@@ -1396,6 +1396,23 @@ pub fn main() u8 {
     assert_eq!(undeclared, ["undeclared identifier `foo`"]);
 }
 
+/// An undeclared name is an error in every declaration of a file analysis
+/// reaches, referenced or not, as Zig's AstGen resolves names before Sema;
+/// a referenced one is reported once.
+#[test]
+fn an_undeclared_name_in_an_unreferenced_declaration_is_an_error() {
+    for use_it in ["", "    _ = Bad;\n"] {
+        let src = format!(
+            "const Bad = struct {{ x: DoesNotExist, y: u8 }};\npub fn main() u8 {{\n{use_it}    return 0;\n}}\n"
+        );
+        let errs = compile_errors(&src);
+        let at = |e: &ZigError| &src[e.span.start as usize..e.span.end as usize];
+        let got: Vec<(&str, &str)> = errs.iter().map(|e| (e.message.as_str(), at(e))).collect();
+        let want = [("undeclared identifier `DoesNotExist`", "DoesNotExist")];
+        assert_eq!(got, want, "{}", format_errors(&src, &errs));
+    }
+}
+
 /// A name of the form of an integer type past Zig's widths is reported as
 /// Zig reports it, not as an undeclared identifier.
 #[test]

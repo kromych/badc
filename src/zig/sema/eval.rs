@@ -834,9 +834,7 @@ impl Sema {
                     return EvalFlow::Value(cv);
                 }
                 if !self.declared_lexically(cid, &name) {
-                    let msg = int_type_name_error(&name)
-                        .unwrap_or_else(|| format!("undeclared identifier `{name}`"));
-                    self.err(file, span, msg);
+                    self.unresolved_name(file, span, &name);
                 }
                 EvalFlow::Err
             }

@@ -1246,6 +1246,59 @@ function scanFortran(src, emit) {
   }
 }
 
+// Fixed-form source, as badc reads it: a `C`, `c`, `*`, `!`, `d` or `D` in
+// column 1 makes the line a comment, as does a `!` first anywhere but in
+// column 6; otherwise columns 1-5 hold the label,
+// column 6 the continuation mark, and columns 7-72 the statement, past which
+// the line is ignored. A tab in columns 1-6 starts the statement after it,
+// and a digit 1-9 right after the tab marks a continuation.
+function scanFortranFixed(src, emit) {
+  const n = src.length;
+  let line = 0;
+  while (line < n) {
+    let end = src.indexOf("\n", line);
+    if (end < 0) end = n;
+    const text = end > line && src.charCodeAt(end - 1) === 13 ? end - 1 : end;
+    const first = src[line];
+    let lead = line;
+    while (lead < text && (src[lead] === " " || src[lead] === "\t")) lead++;
+    if (lead === text) {
+      // A blank line.
+    } else if ("cC*!dD".includes(first)) {
+      emit("cmt", line, text);
+    } else if (src[lead] === "!" && lead !== line + 5) {
+      emit("cmt", lead, text);
+    } else if (first === "#") {
+      emit("pp", line, text);
+    } else {
+      const head = src.slice(line, Math.min(line + 6, text));
+      const tab = head.indexOf("\t");
+      let code;
+      if (tab >= 0) {
+        code = line + tab + 1;
+        if (code < text && "123456789".includes(src[code])) emit("op", code, ++code);
+        scanFortranField(src, line, line + tab, emit);
+        scanFortranField(src, code, text, emit);
+      } else {
+        code = Math.min(line + 6, text);
+        const stop = Math.min(line + 72, text);
+        scanFortranField(src, line, Math.min(line + 5, text), emit);
+        const mark = line + 5;
+        if (mark < text && src[mark] !== " " && src[mark] !== "0") emit("op", mark, mark + 1);
+        scanFortranField(src, code, stop, emit);
+        if (stop < text) emit("cmt", stop, text);
+      }
+    }
+    line = end + 1;
+  }
+}
+
+// The free-form tokens of `src[start, end)`, at their offsets in `src`.
+function scanFortranField(src, start, end, emit) {
+  if (start >= end) return;
+  scanFortran(src.slice(start, end), (kind, s, e) => emit(kind, s + start, e + start));
+}
+
 const SCANNERS = {
   c: scanC,
   hare: scanHare,
@@ -1256,7 +1309,13 @@ const SCANNERS = {
   asm: scanAsm,
 };
 
-function scannerFor(lang) {
+// Whether badc reads `filename` as fixed-form Fortran.
+export function isFixedFormFortran(filename) {
+  return /\.(?:f|for|f77|ftn)$/i.test(filename || "");
+}
+
+function scannerFor(lang, filename) {
+  if (lang === "fortran" && isFixedFormFortran(filename)) return scanFortranFixed;
   return Object.hasOwn(SCANNERS, lang) ? SCANNERS[lang] : scanC;
 }
 
@@ -1294,23 +1353,24 @@ export const highlightAsm = (src) => renderHtml(scanAsm, src);
 export const highlightZig = (src) => renderHtml(scanZig, src);
 export const highlightFortran = (src) => renderHtml(scanFortran, src);
 
-export function highlightCode(src, lang = "c") {
-  return renderHtml(scannerFor(lang), src);
+export function highlightCode(src, lang = "c", filename = "") {
+  return renderHtml(scannerFor(lang, filename), src);
 }
 
 // The tokens of `src` in `lang` (C for a language LANGUAGES does not
-// name): `{ kind, start, end }` with `kind` one of TOKEN_KINDS and
+// name), read in the source form `filename` selects where the language has
+// two: `{ kind, start, end }` with `kind` one of TOKEN_KINDS and
 // `[start, end)` a nonempty range of UTF-16 code units, in ascending order
 // and not overlapping. A string literal's escape sequences are `esc` tokens
 // between the `str` tokens of the rest of it.
-export function tokenizeCode(src, lang = "c") {
+export function tokenizeCode(src, lang = "c", filename = "") {
   const tokens = [];
   const add = (kind, start, end) => {
     if (start < end) tokens.push({ kind, start, end });
   };
   const str = (start, end) => add("str", start, end);
   const esc = (start, end) => add("esc", start, end);
-  scannerFor(lang)(src, (kind, start, end) => {
+  scannerFor(lang, filename)(src, (kind, start, end) => {
     if (kind === ESCAPED_STR) scanStringEscapes(src, start, end, str, esc);
     else if (kind !== null) add(kind, start, end);
   });

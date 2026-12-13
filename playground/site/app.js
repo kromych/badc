@@ -1443,7 +1443,8 @@ function renderResult(meta, binary, shouldDownload, resultRev = editorRev) {
       if (lastPpText.length <= 131072) {
         els.ppPre.innerHTML = highlightCode(
           lastPpText,
-          activeLang === "asm" ? "asm" : activeLang === "fortran" ? "fortran" : "c"
+          activeLang === "asm" ? "asm" : activeLang === "fortran" ? "fortran" : "c",
+          currentProject().activeFile
         );
       } else {
         els.ppPre.textContent = lastPpText;
@@ -1808,7 +1809,7 @@ function jumpToLine(lineNo) {
 }
 
 function updateCodeHighlight() {
-  els.codeHighlight.innerHTML = highlightCode(els.codeEditor.value, activeLang);
+  els.codeHighlight.innerHTML = highlightCode(els.codeEditor.value, activeLang, currentProject().activeFile);
   syncEditorScroll();
 }
 

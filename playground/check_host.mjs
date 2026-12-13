@@ -166,6 +166,16 @@ const RETURN_7 = "int main(void) { return 7; }\n";
     assert.deepEqual(tokens.map((t) => [t.kind, src.slice(t.start, t.end)]), want, lang);
   }
   assert.deepEqual(hl.tokenizeCode("int x;", "none"), hl.tokenizeCode("int x;", "c"));
+  // Fixed form, chosen by the file name: column-1 and leading-`!` comments,
+  // the label, the column-6 continuation mark, and the ignored columns past 72.
+  const fixed = `C     PRINT THE SUM\n   10 X = 1\n     &  + 2\n      Y = 3${" ".repeat(61)}TRAILER\n   ! note\n`;
+  const fixedTokens = (name) => hl.tokenizeCode(fixed, "fortran", name).map((t) => [t.kind, fixed.slice(t.start, t.end)]);
+  assert.deepEqual(fixedTokens("old.f"), [
+    ["cmt", "C     PRINT THE SUM"], ["num", "10"], ["op", "="], ["num", "1"], ["op", "&"], ["op", "+"],
+    ["num", "2"], ["op", "="], ["num", "3"], ["cmt", "TRAILER"], ["cmt", "! note"],
+  ]);
+  assert.deepEqual(fixedTokens("OLD.FOR"), fixedTokens("old.f"));
+  assert.notDeepEqual(fixedTokens("new.f90"), fixedTokens("old.f"));
   assert.ok(Object.isFrozen(hl.TOKEN_KINDS));
   console.log("5. tokenizeCode in each language: ok");
 }

@@ -271,6 +271,10 @@ pub(crate) fn emit_function(
     tls_total_size: usize,
     fn_unwind: &mut Vec<super::FnUnwind>,
     name2entpc: &alloc::collections::BTreeMap<alloc::string::String, usize>,
+    x87_routines: &alloc::collections::BTreeMap<
+        usize,
+        &'static [&'static [super::x87_routines::Insn]],
+    >,
     asm_section_text_refs: &mut Vec<super::AsmSectionTextRef>,
     asm_text_abs_refs: &mut Vec<super::AsmTextAbsRef>,
     asm_text_labels: &mut Vec<super::AsmTextLabel>,
@@ -397,6 +401,7 @@ pub(crate) fn emit_function(
             param_from_home: &param_from_home,
             param_plan: &param_plan,
             name2entpc,
+            x87_routines,
             ends_path: &ends_path,
         };
         // A full leaf builds no frame to leave ahead of, and `-pg` without

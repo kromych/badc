@@ -1145,6 +1145,7 @@ fn emit_call_inst(
         imports,
         variadic_targets,
         ends_path,
+        x87_routines,
         ..
     } = *fcx;
     let ends_path = ends_path[v as usize];
@@ -1170,7 +1171,7 @@ fn emit_call_inst(
             emit_call(
                 code,
                 dst,
-                *target_pc,
+                (*target_pc, x87_routines.get(target_pc).copied()),
                 args,
                 *fixed_args,
                 alloc,

@@ -4,8 +4,8 @@ fn ent_pc=0 n_params=0 variadic=false locals=0
   spill_count=0 gpr_used=[] fp_used=[]
   block 0  start_pc=0
     v0   AllocaInit(0)                                    -> -
-    v1   ImmData(16)                                      -> x0
-    v2   Load { addr=v1, disp=0, kind=F80 }               -> d0
+    v1   ImmData(16)                                      -> x9
+    v2   Call { target_pc=21, args=[v1], fixed_args=1, fp_return=true, fp_arg_mask=0x0 } -> d0
     terminator Return(v2)
 ; --- SSA dump (ok=true) ent_pc=1 ---
 ; name=widen
@@ -15,9 +15,17 @@ fn ent_pc=1 n_params=1 variadic=false locals=0
     v0   AllocaInit(0)                                    -> -
     v1   ParamRef(0, kind=F64)                            -> d0
     v2   Imm(0)                                           -> -
-    v3   ImmData(32)                                      -> x0
+    v3   ImmData(32)                                      -> -
     v4   Imm(0)                                           -> -
-    v5   Store { addr=v3, disp=0, value=v1, kind=F80 }    -> -
+    v5   Call { target_pc=19, args=[v1], fixed_args=1, fp_return=false, fp_arg_mask=0x1 } -> x0
+    v6   LocalAddr(-3)                                    -> -
+    v7   LoadLocal { off=-3, kind=I64 }                   -> x0
+    v8   Store { addr=v3, disp=0, value=v7, kind=I64 pc_rel } -> -
+    v9   BinopI { op=add, lhs=v6, rhs_imm=8 }             -> -
+    v10  BinopI { op=add, lhs=v3, rhs_imm=8 }             -> -
+    v11  LoadLocal { off=-3, disp=8, kind=I64 }           -> x0
+    v12  Store { addr=v3, disp=8, value=v11, kind=I64 pc_rel } -> -
+    v13  LifetimeEnd(-3)                                  -> -
     terminator Return
 ; --- SSA dump (ok=true) ent_pc=3 ---
 ; name=narrows
@@ -157,20 +165,26 @@ fn ent_pc=5 n_params=0 variadic=false locals=0
     v15  Imm(0)                                           -> -
     terminator Bnz { cond=v14, target=b5, fall=b4 }
   block 4  start_pc=0
-    v16  ImmData(32)                                      -> x0
-    v17  Load { addr=v16, disp=0, kind=F80 }              -> d0
-    v18  Imm(4612811918334230528)                         -> -
-    v19  Binop { op=fne, lhs=v17, rhs=v18 }               -> x0
-    v20  Imm(0)                                           -> -
-    v21  Imm(0)                                           -> -
-    v22  Imm(0)                                           -> -
-    terminator Bz { cond=v19, target=b6, fall=b5 }
+    v16  ImmData(32)                                      -> x9
+    v17  LocalAddr(-6)                                    -> x0
+    v18  Imm(-6917529027641081856)                        -> x1
+    v19  StoreLocal { off=-6, value=v18, kind=I64 }       -> -
+    v20  Imm(16384)                                       -> -
+    v21  BinopI { op=add, lhs=v17, rhs_imm=8 }            -> -
+    v22  StoreLocal { off=-6, disp=8, value=v20, kind=I64 } -> -
+    v23  Call { target_pc=12, args=[v16, v17], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v24  Extend { value=v23, kind=I32 }                   -> -
+    v25  BinopI { op=ne, lhs=v23, rhs_imm=0 }             -> - [cmp32]
+    v26  Imm(0)                                           -> -
+    v27  Imm(0)                                           -> -
+    v28  Imm(0)                                           -> -
+    terminator Bz { cond=v23, target=b6, fall=b5 }   (low word)
   block 5  start_pc=0
-    v23  Imm(2)                                           -> x0
-    terminator Return(v23)
+    v29  Imm(2)                                           -> x0
+    terminator Return(v29)
   block 6  start_pc=0
-    v24  Imm(42)                                          -> x0
-    terminator Return(v24)
+    v30  Imm(42)                                          -> x0
+    terminator Return(v30)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit
 fn ent_pc=0 n_params=1 variadic=false locals=0

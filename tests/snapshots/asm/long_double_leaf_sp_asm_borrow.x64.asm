@@ -26,17 +26,33 @@ Disassembly of section .text:
                	int3
 
 <narrow>:
-               	leaq	<rip>, %rax # <addr>
-               	fldt	(%rax)
-               	fstpl	-0x8(%rsp)
-               	movsd	-0x8(%rsp), %xmm0
+               	pushq	%rax
+               	subq	$0x10, %rsp
+               	leaq	<rip>, %r9 # <addr>
+               	movq	%r9, %r10
+               	movq	(%r10), %r11
+               	movq	%r11, (%rsp)
+               	movq	0x8(%r10), %r11
+               	movq	%r11, 0x8(%rsp)
+               	fldt	(%rsp)
+               	fstpl	(%rsp)
+               	movsd	(%rsp), %xmm0
+               	addq	$0x10, %rsp
+               	popq	%r11
                	retq
 
 <widen>:
-               	leaq	<rip>, %rax # <addr>
-               	movsd	%xmm0, -0x8(%rsp)
-               	fldl	-0x8(%rsp)
-               	fstpt	(%rax)
+               	subq	$0x18, %rsp
+               	subq	$0x8, %rsp
+               	movsd	%xmm0, (%rsp)
+               	fldl	(%rsp)
+               	addq	$0x8, %rsp
+               	fstpt	(%rsp)
+               	movq	(%rsp), %rax
+               	movq	%rax, <rip> # <addr>
+               	movq	0x8(%rsp), %rax
+               	movq	%rax, <rip> # <addr>
+               	addq	$0x18, %rsp
                	retq
 
 <narrows>:
@@ -97,7 +113,8 @@ Disassembly of section .text:
                	retq
 
 <main>:
-               	pushq	%rax
+               	subq	$0x18, %rsp
+               	subq	$0x20, %rsp
                	callq	<addr>
                	cmpq	$0x128, %rax            # imm = 0x128
                	jne	<addr>
@@ -106,22 +123,45 @@ Disassembly of section .text:
                	jp	<addr>
                	je	<addr>
                	movl	$0x1, %eax
-               	popq	%r11
+               	addq	$0x20, %rsp
+               	addq	$0x18, %rsp
                	retq
                	movsd	<rip>, %xmm0
                	callq	<addr>
                	cmpq	$0x128, %rax            # imm = 0x128
                	jne	<addr>
-               	leaq	<rip>, %rax # <addr>
-               	fldt	(%rax)
-               	fstpl	-0x8(%rsp)
-               	movsd	-0x8(%rsp), %xmm0
-               	ucomisd	<rip>, %xmm0
+               	leaq	<rip>, %r9 # <addr>
+               	leaq	0x20(%rsp), %rax
+               	movabsq	$-0x6000000000000000, %rcx # imm = 0xA000000000000000
+               	movq	%rcx, 0x20(%rsp)
+               	movq	$0x4000, 0x28(%rsp)     # imm = 0x4000
+               	movq	%r9, %r10
+               	movq	(%r10), %r11
+               	movq	%r11, (%rsp)
+               	movq	0x8(%r10), %r11
+               	movq	%r11, 0x8(%rsp)
+               	movq	%rax, %r10
+               	movq	(%r10), %r11
+               	movq	%r11, 0x10(%rsp)
+               	movq	0x8(%r10), %r11
+               	movq	%r11, 0x18(%rsp)
+               	fldt	0x10(%rsp)
+               	fldt	(%rsp)
+               	fucompi	%st(1), %st
+               	fstp	%st(0)
+               	movl	$0x1, %eax
                	jp	<addr>
+               	seta	%al
+               	sbbl	%ecx, %ecx
+               	movzbl	%al, %eax
+               	orl	%ecx, %eax
+               	testl	%eax, %eax
                	je	<addr>
                	movl	$0x2, %eax
-               	popq	%r11
+               	addq	$0x20, %rsp
+               	addq	$0x18, %rsp
                	retq
                	movl	$0x2a, %eax
-               	popq	%r11
+               	addq	$0x20, %rsp
+               	addq	$0x18, %rsp
                	retq

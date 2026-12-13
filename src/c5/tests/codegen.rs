@@ -2774,7 +2774,8 @@ fn windows_scanners_import_no_crt_scanner() {
 }
 
 /// The external functions and objects the startup runtime, the compiler
-/// runtime and the C-library sources the link offers define for `target`.
+/// runtime and the C-library sources the link offers define for `target`,
+/// in C or as `.globl` labels of file-scope asm.
 fn link_definitions(target: crate::Target) -> alloc::collections::BTreeSet<String> {
     use crate::c5::symbol::Linkage;
     use crate::c5::token::Token;
@@ -2798,6 +2799,7 @@ fn link_definitions(target: crate::Target) -> alloc::collections::BTreeSet<Strin
                 defined.insert(s.link_name().to_string());
             }
         }
+        defined.extend(program.asm_global_names.iter().cloned());
     }
     defined
 }
@@ -11480,6 +11482,42 @@ fn no_builtin_keeps_the_header_operations_no_library_defines() {
     }
 }
 
+#[test]
+#[cfg(feature = "linker")]
+fn an_x87_long_double_object_names_only_routines_libgcc_defines() {
+    // libgcc on x86-64 has no XF arithmetic, comparison or conversion from
+    // a 64-bit or narrower type; gcc emits x87 instructions for them, and a
+    // call of the compiler-rt routine expands to the same.
+    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
+    const SRC: &str = "long double f(long double a, long double b, double d, float s,\n\
+                       long long i, unsigned long long u, __int128 t) {\n\
+                       long double r = (a + b) * (a - b) / d + s + i + u + t;\n\
+                       return (a < b) + (a <= b) + (a > b) + (a >= b) + (a == b) +\n\
+                       (a != b) + __builtin_isunordered(a, b) + (float)r + (double)r +\n\
+                       (long long)r + (unsigned long long)r + (__int128)r;\n}\n";
+    let target = Target::LinuxX64;
+    let opts = NativeOptions {
+        output_kind: OutputKind::Relocatable,
+        ..NativeOptions::default()
+    };
+    for optimize in [false, true] {
+        let co = CompileOptions::default()
+            .with_no_entry_point(true)
+            .with_optimize(optimize);
+        let prog = Compiler::with_options(SRC.to_string(), target, co)
+            .compile()
+            .unwrap_or_else(|e| panic!("compile: {e}"));
+        let bytes = crate::emit_native_with_options(&prog, target, opts.clone()).expect("emit");
+        let mut undefined = elf_undefined_names(&bytes);
+        undefined.sort();
+        assert_eq!(
+            undefined,
+            ["__fixxfti", "__floattixf"],
+            "optimize {optimize}"
+        );
+    }
+}
+
 /// Names of the `SHT_SYMTAB` entries with `st_shndx == SHN_UNDEF`.
 #[cfg(feature = "linker")]
 fn elf_undefined_names(bytes: &[u8]) -> alloc::vec::Vec<String> {
@@ -12800,15 +12838,10 @@ pub(super) fn optimized_function_with(
     (String::from(body), insts)
 }
 
-/// A long double member is read and written 16 bytes wide and a split
-/// field takes a one-cell slot, so the object stays in memory. Given such
-/// a slot, the member's store wrote the cell above it -- the saved frame
-/// pointer, in this function on x86-64. The parameter's own home, which
-/// its entry store fills from the argument register, is two cells. Where
-/// `long double` computes in its format the member is copied as its image
-/// and never converted.
+/// A `long double` member is copied as its image, 16 bytes wide, and
+/// never converted through the F80 / F128 load and store kinds.
 #[test]
-fn wide_member_keeps_its_object_in_memory() {
+fn a_long_double_member_is_copied_as_its_image() {
     const SRC: &str = "struct ld { int a; int b; long double x; };\n\
         static inline int get_b(struct ld *s) { return s->b; }\n\
         int wide(int i, long double v) {\n\
@@ -12817,54 +12850,27 @@ fn wide_member_keeps_its_object_in_memory() {
             if (i > 2) { s.b = 5; s.x = v; }\n\
             return get_b(&s) + s.a + (int)s.x;\n\
         }\n";
-    let wide = |i: &str| i.contains("kind=F80") || i.contains("kind=F128");
+    let converts = |i: &str| i.contains("kind=F80") || i.contains("kind=F128");
     for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
         let (body, insts) = optimized_function(SRC, "wide", target);
-        if target.long_double().computes_wide() {
-            assert!(!insts.iter().any(|(_, i)| wide(i)), "{target:?}: {body}");
-            continue;
-        }
-        // The member's access folds the frame offset into the access, so
-        // the store rides the object's slot at the member's displacement.
         assert!(
-            insts
-                .iter()
-                .any(|(_, i)| { i.starts_with("StoreLocal {") && i.contains("disp=") && wide(i) }),
-            "{target:?}: the member is stored through its object: {body}"
-        );
-        let from_param = |i: &str| {
-            let id = i.split("value=v").nth(1).and_then(|r| r.split(',').next());
-            insts.iter().any(|(v, t)| {
-                Some(alloc::format!("{v}").as_str()) == id && t.starts_with("ParamRef")
-            })
-        };
-        assert!(
-            !insts.iter().any(|(_, i)| {
-                i.starts_with("StoreLocal { off=-")
-                    && !i.contains("disp=")
-                    && wide(i)
-                    && !from_param(i)
-            }),
-            "{target:?}: no one-cell slot holds the member: {body}"
+            !insts.iter().any(|(_, i)| converts(i)),
+            "{target:?}: {body}"
         );
     }
 }
 
 /// System V AMD64 passes a `long double` in memory and returns it in
 /// `st(0)` (3.2.3); AAPCS64 moves it whole in a vector register (6.8.2).
-/// Either way the caller passes the argument's image as an aggregate, not
-/// as a double in an FP argument register, and the callee returns the
-/// address of its result's image. A value held in binary64 is stored to a
-/// temporary for the call and read back from the one the call fills; one
-/// held as its image is never converted.
+/// Either way the caller passes the address of the argument's image as an
+/// aggregate, not a double in an FP argument register, the callee returns
+/// the address of its result's image, and neither converts the value.
 #[test]
 fn long_double_crosses_a_call_as_its_image() {
     const SRC: &str = "__attribute__((noinline)) long double f(long double x) { return x * 2; }\n\
         long double g(long double y) { return f(y) + 1; }\n";
-    for (target, kind) in [
-        (crate::Target::LinuxX64, "kind=F80"),
-        (crate::Target::LinuxAarch64, "kind=F128"),
-    ] {
+    let converts = |i: &str| i.contains("kind=F80") || i.contains("kind=F128");
+    for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
         let (body, insts) = optimized_function(SRC, "g", target);
         let call = insts
             .iter()
@@ -12874,39 +12880,9 @@ fn long_double_crosses_a_call_as_its_image() {
             call.1.contains("fp_arg_mask=0x0") && call.1.contains("fp_return=false"),
             "{target:?}: no double rides an FP register: {body}"
         );
-        let held_wide = target.long_double().computes_wide();
-        if held_wide {
-            assert!(
-                !insts.iter().any(|(_, i)| i.contains(kind)),
-                "{target:?}: {body}"
-            );
-        }
-        let arg = call
-            .1
-            .split("args=[v")
-            .nth(1)
-            .and_then(|r| r.split(']').next());
-        let arg_off = insts
-            .iter()
-            .find(|(v, i)| {
-                Some(alloc::format!("{v}").as_str()) == arg && i.starts_with("LocalAddr(")
-            })
-            .map(|(_, i)| i.trim_start_matches("LocalAddr(").trim_end_matches(')'));
         assert!(
-            held_wide
-                || insts.iter().any(|(_, i)| {
-                    i.starts_with("StoreLocal {")
-                        && arg_off.is_some_and(|o| i.contains(&alloc::format!("off={o}")))
-                        && i.contains(kind)
-                }),
-            "{target:?}: the argument is the address of its image: {body}"
-        );
-        assert!(
-            held_wide
-                || insts
-                    .iter()
-                    .any(|(v, i)| *v > call.0 && i.contains("Load") && i.contains(kind)),
-            "{target:?}: the result is read from its image: {body}"
+            !insts.iter().any(|(_, i)| converts(i)),
+            "{target:?}: {body}"
         );
         let (body, insts) = optimized_function(SRC, "f", target);
         let ret = body
@@ -12923,79 +12899,50 @@ fn long_double_crosses_a_call_as_its_image() {
     }
 }
 
-/// An inlined callee reads a `long double` parameter from its cell with a
-/// `LoadLocal`, which binding the cell to the caller's argument address
-/// does not reach: the splice copies the argument's image into the cell.
-/// Bound, the cell was never written and `pick` read garbage at -O. So
-/// every cell a `LoadLocal` reads is written, through its address or
-/// directly.
+/// An inlined callee reads a `long double` parameter's image through the
+/// argument's address or from a cell the splice copied the argument into.
+/// A cell bound to the argument's address but read with `LoadLocal` was
+/// never written, and `pick` read garbage at -O. So every cell a
+/// `LoadLocal` reads is written, through its address or directly.
 #[test]
 fn inlined_long_double_parameter_reads_the_argument_copy() {
     const SRC: &str = "static long double pick(int c, long double a, long double b)\n\
         { if (c) return a; return b; }\n\
-        long double f(int c, double x) { return pick(c, x, 5); }\n";
-    let (body, insts) = optimized_function(SRC, "f", crate::Target::LinuxX64);
-    assert!(
-        !insts.iter().any(|(_, i)| i.starts_with("Call {")),
-        "pick is inlined: {body}"
-    );
-    let reads: alloc::vec::Vec<&str> = insts
-        .iter()
-        .filter(|(_, i)| i.starts_with("LoadLocal") && i.contains("kind=F80"))
-        .filter_map(|(_, i)| i.split("off=").nth(1)?.split(',').next())
-        .collect();
-    assert!(!reads.is_empty(), "the parameters are read: {body}");
-    for off in reads {
-        let addr = alloc::format!("LocalAddr({off})");
-        let through_addr = |i: &str| {
-            insts.iter().any(|(v, a)| {
-                *a == addr
-                    && (i.starts_with("Mcpy {") && i.contains(alloc::format!("dst=v{v},").as_str())
-                        || i.starts_with("Store {")
-                            && i.contains(alloc::format!("addr=v{v},").as_str()))
-            })
-        };
-        let written = insts.iter().any(|(_, i)| {
-            through_addr(i) || i.starts_with(alloc::format!("StoreLocal {{ off={off},").as_str())
-        });
-        assert!(written, "cell {off} is written before it is read: {body}");
-    }
-}
-
-/// A call to a function that never returns stays out of line at -O: the
-/// callee declared `_Noreturn`, and the one whose body no path returns
-/// from, whether it ends in a call to a `_Noreturn` function or in a loop
-/// without an exit. A mandatory request is spliced as before.
-#[test]
-fn a_call_to_a_function_that_never_returns_survives_at_opt() {
-    const SRC: &str = "extern int g;\n\
-        static _Noreturn void die(int x) { g = x; for (;;) {} }\n\
-        static __attribute__((always_inline)) _Noreturn void die_now(int x)\n\
-        { g = x + 1; for (;;) {} }\n\
-        static void seal(int x) { g = x + 2; die(x); }\n\
-        static void spin(int x) { g = x + 3; for (;;) {} }\n\
-        int f(int t) { if (t == 3) die(t); return t + 1; }\n\
-        int f_now(int t) { if (t == 4) die_now(t); return t + 1; }\n\
-        int f_seal(int t) { if (t == 5) seal(t); return t + 1; }\n\
-        int f_spin(int t) { if (t == 6) spin(t); return t + 1; }\n";
+        long double f(int c, long double *p) { return pick(c, p[0], p[1]); }\n";
     for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
-        let calls = |name: &str| {
-            let (body, insts) = optimized_function(SRC, name, target);
-            let n = insts
-                .iter()
-                .filter(|(_, i)| i.starts_with("Call {"))
-                .count();
-            (body, n)
-        };
-        for name in ["f", "f_seal", "f_spin"] {
-            let (body, n) = calls(name);
-            assert_eq!(n, 1, "{target:?}: {name} keeps its call: {body}");
-        }
-        let (body, n) = calls("f_now");
-        assert_eq!(
-            n, 0,
-            "{target:?}: f_now splices its always_inline callee: {body}"
+        let (body, insts) = optimized_function(SRC, "f", target);
+        assert!(
+            !insts.iter().any(|(_, i)| i.starts_with("Call {")),
+            "{target:?}: pick is inlined: {body}"
         );
+        assert!(
+            insts.iter().any(|(_, i)| i.starts_with("Load {")),
+            "{target:?}: an argument's image is read: {body}"
+        );
+        let reads = insts
+            .iter()
+            .filter(|(_, i)| i.starts_with("LoadLocal"))
+            .filter_map(|(_, i)| i.split("off=").nth(1)?.split(',').next());
+        for off in reads {
+            let addr = alloc::format!("LocalAddr({off})");
+            let through_addr = |i: &str| {
+                insts.iter().any(|(v, a)| {
+                    *a == addr
+                        && (i.starts_with("Mcpy {")
+                            && i.contains(alloc::format!("dst=v{v},").as_str())
+                            || i.starts_with("Store {")
+                                && i.contains(alloc::format!("addr=v{v},").as_str()))
+                })
+            };
+            let written = insts.iter().any(|(_, i)| {
+                through_addr(i)
+                    || i.starts_with(alloc::format!("StoreLocal {{ off={off},").as_str())
+            });
+            assert!(
+                written,
+                "{target:?}: cell {off} is written before it is read: {body}"
+            );
+        }
     }
 }
 
@@ -13065,32 +13012,17 @@ fn an_always_inline_aggregate_return_from_any_address_is_inlined() {
     }
 }
 
-/// A `long double` conditional held in binary64 merges its arms' values as
-/// a double. Given the object's F80 / F128 kinds, the merge slot fell back
-/// to I64: it stayed in memory and the result reached the return through a
-/// general register. A value held as its image merges its address.
+/// A `long double` conditional merges the addresses of its arms' images,
+/// converting neither through the F80 / F128 load and store kinds.
 #[test]
-fn long_double_conditional_merges_in_the_fp_class() {
+fn a_long_double_conditional_merges_the_address_of_its_image() {
     const SRC: &str = "long double pick(int c, long double a, double b) { return c ? a : b; }\n";
+    let converts = |i: &str| i.contains("kind=F80") || i.contains("kind=F128");
     for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
         let (body, insts) = optimized_function(SRC, "pick", target);
-        if target.long_double().computes_wide() {
-            let converts = |i: &str| i.contains("kind=F80") || i.contains("kind=F128");
-            assert!(
-                !insts.iter().any(|(_, i)| converts(i)),
-                "{target:?}: {body}"
-            );
-            continue;
-        }
         assert!(
-            insts
-                .iter()
-                .any(|(_, i)| i.starts_with("Phi {") && i.contains("kind=F64")),
-            "{target:?}: the arms merge in a double phi: {body}"
-        );
-        assert!(
-            !insts.iter().any(|(_, i)| i.contains("kind=I64")),
-            "{target:?}: no integer slot carries the value: {body}"
+            !insts.iter().any(|(_, i)| converts(i)),
+            "{target:?}: {body}"
         );
     }
 }

@@ -1,10 +1,12 @@
 //! `-mno-sse` / `-mgeneral-regs-only` withhold the floating-point and
 //! SIMD registers. A `float` or `double` loaded only to be stored moves
 //! through a general register as an integer of its width; any other
-//! floating-point value a function computes or passes is refused, as gcc's
-//! `-mgeneral-regs-only` refuses it.
+//! floating-point value a function computes or passes, a `long double` in
+//! memory included, is refused, as gcc's `-mgeneral-regs-only` refuses it.
 
-use crate::c5::codegen::abi_classify::{AggClass, RegClass, classify_aggregate};
+use crate::c5::codegen::abi_classify::{
+    AggClass, FlatField, RegClass, ScalarKind, classify_aggregate,
+};
 use crate::c5::codegen::ssa::operands::compute_use_counts;
 use crate::c5::codegen::ssa::reg_alloc::produces_fp_result;
 use crate::c5::ir::{FunctionSsa, Inst, LoadKind, NO_VALUE, StoreKind, ValueId};
@@ -55,18 +57,20 @@ fn stored(inst: &Inst, v: ValueId) -> Option<(ValueId, StoreKind, bool)> {
     }
 }
 
-/// Whether `func` or a call in it passes an aggregate in a non-general register.
+/// Whether `func` or a call in it passes a `long double` or a register FP part.
 fn fp_register_aggregate(func: &FunctionSsa, target: crate::c5::codegen::Target) -> bool {
     let in_fp = |agg: Option<u32>, abi, is_return| {
-        agg.is_some_and(
-            |i| match classify_aggregate(&func.agg_descs[i as usize], abi, is_return) {
-                AggClass::Regs(classes) => {
-                    (classes.iter()).any(|c| !matches!(c, RegClass::Integer | RegClass::NoClass))
+        agg.is_some_and(|i| {
+            let desc = &func.agg_descs[i as usize];
+            let wide = |f: &FlatField| matches!(f.kind, ScalarKind::F80 | ScalarKind::F128);
+            desc.fields.iter().any(wide)
+                || match classify_aggregate(desc, abi, is_return) {
+                    AggClass::Regs(classes) => (classes.iter())
+                        .any(|c| !matches!(c, RegClass::Integer | RegClass::NoClass)),
+                    AggClass::Scalable { .. } => true,
+                    AggClass::ByRef | AggClass::ByStack | AggClass::ReturnIndirect => false,
                 }
-                AggClass::Scalable { .. } => true,
-                AggClass::ByRef | AggClass::ByStack | AggClass::ReturnIndirect => false,
-            },
-        )
+        })
     };
     let own = target.abi_for(func.conv);
     in_fp(func.ret_agg, own, true)

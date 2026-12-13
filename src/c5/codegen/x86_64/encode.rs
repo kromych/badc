@@ -2421,22 +2421,34 @@ struct X64Lower<'p> {
     /// `%c` function operand a replacement `call` in a section relocates
     /// against resolves its `ImmCode` ent_pc through this.
     fn_name_by_pc: alloc::collections::BTreeMap<usize, &'p str>,
+    /// Entry PC -> the x87 code a direct call of the XF routine there
+    /// stands for, on linux-x64 (`x87_routines`).
+    x87_routines:
+        alloc::collections::BTreeMap<usize, &'static [&'static [super::x87_routines::Insn]]>,
 }
 
 impl<'p> X64Lower<'p> {
     fn new(program: &'p Program) -> Self {
+        let fn_name_by_pc: alloc::collections::BTreeMap<usize, &'p str> = program
+            .symbols
+            .iter()
+            .filter(|s| s.is_fun_entity() && !s.name.is_empty())
+            .map(|s| (s.val as usize, s.link_name()))
+            .collect();
+        let x87_routines = match program.target {
+            Target::LinuxX64 => (fn_name_by_pc.iter())
+                .filter_map(|(&pc, name)| Some((pc, super::x87_routines::body(name)?)))
+                .collect(),
+            _ => alloc::collections::BTreeMap::new(),
+        };
         Self {
             fixups: Vec::new(),
             fn_unwind: Vec::new(),
             asm_text_abs_refs: Vec::new(),
             abs_addr_refs: Vec::new(),
             ret_tags: alloc::collections::BTreeMap::new(),
-            fn_name_by_pc: program
-                .symbols
-                .iter()
-                .filter(|s| s.is_fun_entity() && !s.name.is_empty())
-                .map(|s| (s.val as usize, s.link_name()))
-                .collect(),
+            fn_name_by_pc,
+            x87_routines,
         }
     }
 }
@@ -2547,6 +2559,7 @@ impl super::ssa::emit_common::LowerTarget for X64Lower<'_> {
                 .next_multiple_of(crate::c5::layout::tls_image_align(inputs.program.tls_align)),
             &mut self.fn_unwind,
             inputs.name2entpc,
+            &self.x87_routines,
             fe.asm_section_text_refs,
             &mut self.asm_text_abs_refs,
             fe.asm_text_labels,

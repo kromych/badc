@@ -503,9 +503,6 @@ impl<'a> Walker<'a> {
         if aggs.is_empty() {
             *aggs = alloc::vec![None; args.vals.len()];
         }
-        if is_long_double_scalar(ty_tag) {
-            args.vals[i] = self.long_double_image(b, args.vals[i], ty_tag);
-        }
         aggs[i] = Some(b.intern_agg_desc(desc));
     }
 
@@ -660,9 +657,6 @@ impl<'a> Walker<'a> {
             {
                 if arg_aggs.is_empty() {
                     arg_aggs = alloc::vec![None; args.vals.len()];
-                }
-                if is_long_double_scalar(arg_ty) {
-                    args.vals[i] = self.long_double_image(b, args.vals[i], arg_ty);
                 }
                 arg_aggs[i] = Some(b.intern_agg_desc(desc));
             }

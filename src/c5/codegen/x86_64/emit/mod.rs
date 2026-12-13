@@ -861,6 +861,9 @@ struct FnCtx<'a> {
     /// Function name -> entry PC, for resolving an inline-asm `call`/`jmp` to a
     /// bare symbol into a relocation.
     name2entpc: &'a alloc::collections::BTreeMap<alloc::string::String, usize>,
+    /// Entry PC -> the x87 code a direct call of the XF routine stands for.
+    x87_routines:
+        &'a alloc::collections::BTreeMap<usize, &'static [&'static [super::x87_routines::Insn]]>,
     /// Per value: a call after which nothing runs
     /// (`emit_common::calls_ending_paths`).
     ends_path: &'a [bool],

@@ -584,16 +584,16 @@ fn ent_pc=7 n_params=6 variadic=false locals=0
 ; --- SSA dump (ok=true) ent_pc=8 ---
 ; name=x87
 fn ent_pc=8 n_params=3 variadic=false locals=0
-  spill_count=0 gpr_used=[] fp_used=[]
+  spill_count=1 gpr_used=[3, 5, 14] fp_used=[]
   block 0  start_pc=0
     v0   AllocaInit(0)                                    -> -
-    v1   ParamRef(0, kind=I64)                            -> x7
+    v1   ParamRef(0, kind=I64)                            -> x3
     v2   Imm(0)                                           -> -
-    v3   ParamRef(1, kind=I64)                            -> x6
+    v3   ParamRef(1, kind=I64)                            -> x14
     v4   Imm(0)                                           -> -
-    v5   ParamRef(2, kind=I64)                            -> x2
+    v5   ParamRef(2, kind=I64)                            -> x5
     v6   Imm(0)                                           -> -
-    v7   Imm(0)                                           -> d0
+    v7   Imm(0)                                           -> -
     v8   Imm(0)                                           -> -
     v9   Imm(0)                                           -> -
     v10  Imm(0)                                           -> -
@@ -606,124 +606,173 @@ fn ent_pc=8 n_params=3 variadic=false locals=0
     v17  Imm(0)                                           -> -
     v18  Imm(0)                                           -> -
     v19  BinopI { op=add, lhs=v5, rhs_imm=0 }             -> -
-    v20  FpCast { kind=IntToFp, value=v5 }                -> d1
-    v21  Imm(4)                                           -> -
-    v22  Imm(4616189618054758400)                         -> -
-    v23  Binop { op=fdiv, lhs=v20, rhs=v22 }              -> d1
-    v24  Store { addr=v1, disp=0, value=v23, kind=F80 }   -> -
-    v25  Imm(0)                                           -> -
-    v26  Imm(0)                                           -> -
-    v27  Imm(0)                                           -> -
-    v28  Imm(3)                                           -> -
-    v29  Imm(3)                                           -> -
-    v30  Imm(3)                                           -> -
-    v31  Imm(48)                                          -> -
-    v32  BinopI { op=add, lhs=v1, rhs_imm=48 }            -> -
-    v33  Load { addr=v1, disp=48, kind=F80 }              -> d1
-    v34  Binop { op=fadd, lhs=v7, rhs=v33 }               -> d0
-    v35  Imm(0)                                           -> -
-    v36  Imm(0)                                           -> -
+    v20  Call { target_pc=32, args=[v5], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v21  LocalAddr(-9)                                    -> -
+    v22  Imm(4)                                           -> -
+    v23  Call { target_pc=32, args=[v22], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v24  LocalAddr(-10)                                   -> x9
+    v25  LocalAddr(-9)                                    -> x0
+    v26  Call { target_pc=20, args=[v25, v24], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v27  LocalAddr(-11)                                   -> -
+    v28  LoadLocal { off=-11, kind=I64 }                  -> x0
+    v29  Store { addr=v1, disp=0, value=v28, kind=I64 }   -> -
+    v30  BinopI { op=add, lhs=v27, rhs_imm=8 }            -> -
+    v31  BinopI { op=add, lhs=v1, rhs_imm=8 }             -> -
+    v32  LoadLocal { off=-11, disp=8, kind=I64 }          -> x0
+    v33  Store { addr=v1, disp=8, value=v32, kind=I64 }   -> -
+    v34  LifetimeEnd(-9)                                  -> -
+    v35  LifetimeEnd(-10)                                 -> -
+    v36  LifetimeEnd(-11)                                 -> -
     v37  Imm(0)                                           -> -
-    v38  Imm(1)                                           -> -
-    v39  Imm(1)                                           -> -
-    v40  Imm(1)                                           -> -
-    v41  Imm(1)                                           -> -
-    v42  Imm(0)                                           -> -
-    v43  Imm(1)                                           -> -
-    v44  Imm(16)                                          -> -
-    v45  BinopI { op=add, lhs=v1, rhs_imm=16 }            -> -
-    v46  Imm(0)                                           -> -
-    v47  BinopI { op=mul, lhs=v3, rhs_imm=1 }             -> -
+    v38  Imm(0)                                           -> -
+    v39  Imm(0)                                           -> -
+    v40  Imm(3)                                           -> -
+    v41  Imm(3)                                           -> -
+    v42  Imm(3)                                           -> -
+    v43  Imm(48)                                          -> -
+    v44  BinopI { op=add, lhs=v1, rhs_imm=48 }            -> x9
+    v45  Call { target_pc=31, args=[v44], fixed_args=1, fp_return=true, fp_arg_mask=0x0 } -> d0
+    v46  Imm(0)                                           -> d1
+    v47  Binop { op=fadd, lhs=v46, rhs=v45 }              -> [spill 0]
     v48  Imm(0)                                           -> -
-    v49  Binop { op=add, lhs=v3, rhs=v5 }                 -> x0
-    v50  FpCast { kind=IntToFp, value=v49 }               -> d1
-    v51  Imm(4)                                           -> -
-    v52  Imm(4616189618054758400)                         -> -
-    v53  Binop { op=fdiv, lhs=v50, rhs=v22 }              -> d1
-    v54  Store { addr=v1, disp=16, value=v53, kind=F80 }  -> -
+    v49  Imm(0)                                           -> -
+    v50  Imm(0)                                           -> -
+    v51  Imm(1)                                           -> -
+    v52  Imm(1)                                           -> -
+    v53  Imm(1)                                           -> -
+    v54  Imm(1)                                           -> -
     v55  Imm(0)                                           -> -
-    v56  Imm(0)                                           -> -
-    v57  Imm(1)                                           -> -
-    v58  Imm(4)                                           -> -
-    v59  Imm(4)                                           -> -
-    v60  Imm(0)                                           -> -
+    v56  Imm(1)                                           -> -
+    v57  Imm(16)                                          -> -
+    v58  BinopI { op=add, lhs=v1, rhs_imm=16 }            -> -
+    v59  Imm(0)                                           -> -
+    v60  BinopI { op=mul, lhs=v3, rhs_imm=1 }             -> -
     v61  Imm(0)                                           -> -
-    v62  BinopI { op=add, lhs=v1, rhs_imm=0 }             -> -
-    v63  Load { addr=v1, disp=0, kind=F80 }               -> d1
-    v64  Binop { op=fadd, lhs=v34, rhs=v63 }              -> d0
-    v65  Imm(0)                                           -> -
-    v66  Imm(0)                                           -> -
-    v67  Imm(1)                                           -> -
-    v68  Imm(2)                                           -> -
-    v69  Imm(2)                                           -> -
-    v70  Imm(2)                                           -> -
-    v71  Imm(1)                                           -> -
-    v72  Imm(0)                                           -> -
-    v73  Imm(2)                                           -> -
-    v74  Imm(32)                                          -> -
-    v75  BinopI { op=add, lhs=v1, rhs_imm=32 }            -> -
-    v76  Imm(0)                                           -> -
-    v77  BinopI { op=mul, lhs=v3, rhs_imm=2 }             -> x0
-    v78  Imm(0)                                           -> -
-    v79  Binop { op=add, lhs=v77, rhs=v5 }                -> x0
-    v80  FpCast { kind=IntToFp, value=v79 }               -> d1
-    v81  Imm(4)                                           -> -
-    v82  Imm(4616189618054758400)                         -> -
-    v83  Binop { op=fdiv, lhs=v80, rhs=v22 }              -> d1
-    v84  Store { addr=v1, disp=32, value=v83, kind=F80 }  -> -
+    v62  Binop { op=add, lhs=v3, rhs=v5 }                 -> x7
+    v63  Call { target_pc=32, args=[v62], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v64  LocalAddr(-9)                                    -> -
+    v65  Imm(4)                                           -> -
+    v66  Call { target_pc=32, args=[v65], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v67  LocalAddr(-10)                                   -> x9
+    v68  LocalAddr(-9)                                    -> x0
+    v69  Call { target_pc=20, args=[v68, v67], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v70  LocalAddr(-11)                                   -> -
+    v71  LoadLocal { off=-11, kind=I64 }                  -> x0
+    v72  Store { addr=v1, disp=16, value=v71, kind=I64 }  -> -
+    v73  BinopI { op=add, lhs=v70, rhs_imm=8 }            -> -
+    v74  BinopI { op=add, lhs=v58, rhs_imm=8 }            -> -
+    v75  LoadLocal { off=-11, disp=8, kind=I64 }          -> x0
+    v76  Store { addr=v1, disp=24, value=v75, kind=I64 }  -> -
+    v77  LifetimeEnd(-9)                                  -> -
+    v78  LifetimeEnd(-10)                                 -> -
+    v79  LifetimeEnd(-11)                                 -> -
+    v80  Imm(0)                                           -> -
+    v81  Imm(0)                                           -> -
+    v82  Imm(1)                                           -> -
+    v83  Imm(4)                                           -> -
+    v84  Imm(4)                                           -> -
     v85  Imm(0)                                           -> -
     v86  Imm(0)                                           -> -
-    v87  Imm(2)                                           -> -
-    v88  Imm(5)                                           -> -
-    v89  Imm(5)                                           -> -
-    v90  Imm(1)                                           -> -
-    v91  Imm(16)                                          -> -
-    v92  BinopI { op=add, lhs=v1, rhs_imm=16 }            -> -
-    v93  Load { addr=v1, disp=16, kind=F80 }              -> d1
-    v94  Binop { op=fadd, lhs=v64, rhs=v93 }              -> d0
-    v95  Imm(0)                                           -> -
-    v96  Imm(0)                                           -> -
-    v97  Imm(2)                                           -> -
-    v98  Imm(3)                                           -> -
-    v99  Imm(3)                                           -> -
-    v100 Imm(3)                                           -> -
-    v101 Imm(1)                                           -> -
-    v102 Imm(0)                                           -> -
-    v103 Imm(3)                                           -> -
-    v104 Imm(48)                                          -> -
-    v105 BinopI { op=add, lhs=v1, rhs_imm=48 }            -> -
-    v106 Imm(0)                                           -> -
-    v107 BinopI { op=mul, lhs=v3, rhs_imm=3 }             -> x0
-    v108 Imm(0)                                           -> -
-    v109 Binop { op=add, lhs=v107, rhs=v5 }               -> x0
-    v110 FpCast { kind=IntToFp, value=v109 }              -> d1
-    v111 Imm(4)                                           -> -
-    v112 Imm(4616189618054758400)                         -> -
-    v113 Binop { op=fdiv, lhs=v110, rhs=v22 }             -> d1
-    v114 Store { addr=v1, disp=48, value=v113, kind=F80 } -> -
-    v115 Imm(0)                                           -> -
-    v116 Imm(0)                                           -> -
-    v117 Imm(3)                                           -> -
-    v118 Imm(6)                                           -> -
-    v119 Imm(6)                                           -> -
-    v120 Imm(2)                                           -> -
-    v121 Imm(32)                                          -> -
-    v122 BinopI { op=add, lhs=v1, rhs_imm=32 }            -> -
-    v123 Load { addr=v1, disp=32, kind=F80 }              -> d1
-    v124 Binop { op=fadd, lhs=v94, rhs=v123 }             -> d0
-    v125 Imm(0)                                           -> -
-    v126 Imm(0)                                           -> -
-    v127 Imm(3)                                           -> -
-    v128 Imm(4)                                           -> -
-    v129 Imm(4)                                           -> -
-    v130 Imm(4)                                           -> -
-    v131 Imm(0)                                           -> -
+    v87  BinopI { op=add, lhs=v1, rhs_imm=0 }             -> -
+    v88  Call { target_pc=31, args=[v1], fixed_args=1, fp_return=true, fp_arg_mask=0x0 } -> d0
+    v89  Binop { op=fadd, lhs=v47, rhs=v88 }              -> [spill 0]
+    v90  Imm(0)                                           -> -
+    v91  Imm(0)                                           -> -
+    v92  Imm(1)                                           -> -
+    v93  Imm(2)                                           -> -
+    v94  Imm(2)                                           -> -
+    v95  Imm(2)                                           -> -
+    v96  Imm(1)                                           -> -
+    v97  Imm(0)                                           -> -
+    v98  Imm(2)                                           -> -
+    v99  Imm(32)                                          -> -
+    v100 BinopI { op=add, lhs=v1, rhs_imm=32 }            -> -
+    v101 Imm(0)                                           -> -
+    v102 BinopI { op=mul, lhs=v3, rhs_imm=2 }             -> x0
+    v103 Imm(0)                                           -> -
+    v104 Binop { op=add, lhs=v102, rhs=v5 }               -> x7
+    v105 Call { target_pc=32, args=[v104], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v106 LocalAddr(-9)                                    -> -
+    v107 Imm(4)                                           -> -
+    v108 Call { target_pc=32, args=[v107], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v109 LocalAddr(-10)                                   -> x9
+    v110 LocalAddr(-9)                                    -> x0
+    v111 Call { target_pc=20, args=[v110, v109], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v112 LocalAddr(-11)                                   -> -
+    v113 LoadLocal { off=-11, kind=I64 }                  -> x0
+    v114 Store { addr=v1, disp=32, value=v113, kind=I64 } -> -
+    v115 BinopI { op=add, lhs=v112, rhs_imm=8 }           -> -
+    v116 BinopI { op=add, lhs=v100, rhs_imm=8 }           -> -
+    v117 LoadLocal { off=-11, disp=8, kind=I64 }          -> x0
+    v118 Store { addr=v1, disp=40, value=v117, kind=I64 } -> -
+    v119 LifetimeEnd(-9)                                  -> -
+    v120 LifetimeEnd(-10)                                 -> -
+    v121 LifetimeEnd(-11)                                 -> -
+    v122 Imm(0)                                           -> -
+    v123 Imm(0)                                           -> -
+    v124 Imm(2)                                           -> -
+    v125 Imm(5)                                           -> -
+    v126 Imm(5)                                           -> -
+    v127 Imm(1)                                           -> -
+    v128 Imm(16)                                          -> -
+    v129 BinopI { op=add, lhs=v1, rhs_imm=16 }            -> x9
+    v130 Call { target_pc=31, args=[v129], fixed_args=1, fp_return=true, fp_arg_mask=0x0 } -> d0
+    v131 Binop { op=fadd, lhs=v89, rhs=v130 }             -> [spill 0]
     v132 Imm(0)                                           -> -
-    v133 Imm(8)                                           -> -
-    v134 Imm(4620693217682128896)                         -> -
-    v135 Binop { op=fmul, lhs=v124, rhs=v134 }            -> d0
-    v136 FpCast { kind=FpToInt, value=v135 }              -> x0
-    terminator Return(v136)
+    v133 Imm(0)                                           -> -
+    v134 Imm(2)                                           -> -
+    v135 Imm(3)                                           -> -
+    v136 Imm(3)                                           -> -
+    v137 Imm(3)                                           -> -
+    v138 Imm(1)                                           -> -
+    v139 Imm(0)                                           -> -
+    v140 Imm(3)                                           -> -
+    v141 Imm(48)                                          -> -
+    v142 BinopI { op=add, lhs=v1, rhs_imm=48 }            -> -
+    v143 Imm(0)                                           -> -
+    v144 BinopI { op=mul, lhs=v3, rhs_imm=3 }             -> x0
+    v145 Imm(0)                                           -> -
+    v146 Binop { op=add, lhs=v144, rhs=v5 }               -> x7
+    v147 Call { target_pc=32, args=[v146], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v148 LocalAddr(-9)                                    -> -
+    v149 Imm(4)                                           -> -
+    v150 Call { target_pc=32, args=[v149], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v151 LocalAddr(-10)                                   -> x9
+    v152 LocalAddr(-9)                                    -> x0
+    v153 Call { target_pc=20, args=[v152, v151], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v154 LocalAddr(-11)                                   -> -
+    v155 LoadLocal { off=-11, kind=I64 }                  -> x0
+    v156 Store { addr=v1, disp=48, value=v155, kind=I64 } -> -
+    v157 BinopI { op=add, lhs=v154, rhs_imm=8 }           -> -
+    v158 BinopI { op=add, lhs=v142, rhs_imm=8 }           -> -
+    v159 LoadLocal { off=-11, disp=8, kind=I64 }          -> x0
+    v160 Store { addr=v1, disp=56, value=v159, kind=I64 } -> -
+    v161 LifetimeEnd(-9)                                  -> -
+    v162 LifetimeEnd(-10)                                 -> -
+    v163 LifetimeEnd(-11)                                 -> -
+    v164 Imm(0)                                           -> -
+    v165 Imm(0)                                           -> -
+    v166 Imm(3)                                           -> -
+    v167 Imm(6)                                           -> -
+    v168 Imm(6)                                           -> -
+    v169 Imm(2)                                           -> -
+    v170 Imm(32)                                          -> -
+    v171 BinopI { op=add, lhs=v1, rhs_imm=32 }            -> x9
+    v172 Call { target_pc=31, args=[v171], fixed_args=1, fp_return=true, fp_arg_mask=0x0 } -> d0
+    v173 Binop { op=fadd, lhs=v131, rhs=v172 }            -> d0
+    v174 Imm(0)                                           -> -
+    v175 Imm(0)                                           -> -
+    v176 Imm(3)                                           -> -
+    v177 Imm(4)                                           -> -
+    v178 Imm(4)                                           -> -
+    v179 Imm(4)                                           -> -
+    v180 Imm(0)                                           -> -
+    v181 Imm(0)                                           -> -
+    v182 Imm(8)                                           -> -
+    v183 Imm(4620693217682128896)                         -> -
+    v184 Binop { op=fmul, lhs=v173, rhs=v183 }            -> d0
+    v185 FpCast { kind=FpToInt, value=v184 }              -> x0
+    terminator Return(v185)
 ; --- SSA dump (ok=true) ent_pc=9 ---
 ; name=eight
 fn ent_pc=9 n_params=8 variadic=false locals=0

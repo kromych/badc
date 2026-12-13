@@ -219,7 +219,7 @@ Disassembly of section .text:
                	movq	%rsp, %rbp
                	subq	$0x1000, %rsp           # imm = 0x1000
                	movq	$0x0, (%rsp)
-               	subq	$0x58, %rsp
+               	subq	$0x88, %rsp
                	pushq	%rbx
                	movslq	%edi, %rbx
                	leal	-0x64(%rbx), %eax
@@ -239,12 +239,41 @@ Disassembly of section .text:
                	movss	%xmm0, -0x10(%rbp)
                	xorps	%xmm0, %xmm0
                	cvtsi2sd	%rbx, %xmm0
-               	vmulsd	<rip>, %xmm0, %xmm1
-               	movsd	%xmm1, -0x8(%rbp)
                	vmulsd	<rip>, %xmm0, %xmm0
-               	movsd	%xmm0, -0x8(%rsp)
-               	fldl	-0x8(%rsp)
+               	movsd	%xmm0, -0x8(%rbp)
+               	movq	%rbx, %rdi
+               	pushq	%rdi
+               	fildll	(%rsp)
+               	popq	%rdi
+               	fstpt	-0x1070(%rbp)
+               	movsd	<rip>, %xmm0
+               	subq	$0x8, %rsp
+               	movsd	%xmm0, (%rsp)
+               	fldl	(%rsp)
+               	addq	$0x8, %rsp
+               	fstpt	-0x1060(%rbp)
+               	leaq	-0x1060(%rbp), %r9
+               	leaq	-0x1070(%rbp), %rax
+               	subq	$0x20, %rsp
+               	movq	%rax, %r10
+               	movq	(%r10), %r11
+               	movq	%r11, (%rsp)
+               	movq	0x8(%r10), %r11
+               	movq	%r11, 0x8(%rsp)
+               	movq	%r9, %r10
+               	movq	(%r10), %r11
+               	movq	%r11, 0x10(%rsp)
+               	movq	0x8(%r10), %r11
+               	movq	%r11, 0x18(%rsp)
+               	fldt	(%rsp)
+               	fldt	0x10(%rsp)
+               	fmulp	%st, %st(1)
+               	addq	$0x20, %rsp
                	fstpt	-0x1050(%rbp)
+               	movq	-0x1050(%rbp), %rax
+               	movq	%rax, -0x1080(%rbp)
+               	movq	-0x1048(%rbp), %rax
+               	movq	%rax, -0x1078(%rbp)
                	movq	%rbx, -0x1038(%rbp)
                	movq	%rbx, %rdx
                	leaq	-0x1030(%rbp), %rdi
@@ -262,15 +291,15 @@ Disassembly of section .text:
                	xorl	$0x55, %eax
                	movl	%eax, -0x20(%rbp)
                	movq	-0x18(%rbp), %rax
-               	movq	-0x8f0(%rbp), %rdx
-               	addq	-0x8e8(%rbp), %rdx
-               	addq	-0x8e0(%rbp), %rdx
-               	addq	-0x8d8(%rbp), %rdx
-               	addq	-0x8d0(%rbp), %rdx
-               	addq	-0x8c8(%rbp), %rdx
-               	addq	-0x8c0(%rbp), %rdx
-               	addq	-0x8b8(%rbp), %rdx
-               	addq	%rdx, %rax
+               	movq	-0x8f0(%rbp), %rcx
+               	addq	-0x8e8(%rbp), %rcx
+               	addq	-0x8e0(%rbp), %rcx
+               	addq	-0x8d8(%rbp), %rcx
+               	addq	-0x8d0(%rbp), %rcx
+               	addq	-0x8c8(%rbp), %rcx
+               	addq	-0x8c0(%rbp), %rcx
+               	addq	-0x8b8(%rbp), %rcx
+               	addq	%rcx, %rax
                	movq	%rax, -0x18(%rbp)
                	movss	-0x10(%rbp), %xmm0
                	vaddss	<rip>, %xmm0, %xmm0
@@ -278,36 +307,58 @@ Disassembly of section .text:
                	movsd	-0x8(%rbp), %xmm0
                	vmulsd	<rip>, %xmm0, %xmm0
                	movsd	%xmm0, -0x8(%rbp)
-               	fldt	-0x1050(%rbp)
-               	fstpl	-0x8(%rsp)
-               	movsd	-0x8(%rsp), %xmm0
-               	vsubsd	<rip>, %xmm0, %xmm0
-               	movsd	%xmm0, -0x8(%rsp)
-               	fldl	-0x8(%rsp)
+               	movsd	<rip>, %xmm0
+               	subq	$0x8, %rsp
+               	movsd	%xmm0, (%rsp)
+               	fldl	(%rsp)
+               	addq	$0x8, %rsp
+               	fstpt	-0x1060(%rbp)
+               	leaq	-0x1060(%rbp), %r9
+               	leaq	-0x1080(%rbp), %rax
+               	subq	$0x20, %rsp
+               	movq	%rax, %r10
+               	movq	(%r10), %r11
+               	movq	%r11, (%rsp)
+               	movq	0x8(%r10), %r11
+               	movq	%r11, 0x8(%rsp)
+               	movq	%r9, %r10
+               	movq	(%r10), %r11
+               	movq	%r11, 0x10(%rsp)
+               	movq	0x8(%r10), %r11
+               	movq	%r11, 0x18(%rsp)
+               	fldt	0x10(%rsp)
+               	fldt	(%rsp)
+               	fsub	%st(1), %st
+               	fstp	%st(1)
+               	addq	$0x20, %rsp
                	fstpt	-0x1050(%rbp)
+               	movq	-0x1050(%rbp), %rax
+               	movq	%rax, -0x1080(%rbp)
+               	movq	-0x1048(%rbp), %rax
+               	movq	%rax, -0x1078(%rbp)
                	movsbq	-0x30(%rbp), %rax
-               	leal	-0x63(%rbx), %edx
-               	movsbq	%dl, %rdx
-               	cmpl	%edx, %eax
+               	leal	-0x63(%rbx), %ecx
+               	movsbq	%cl, %rcx
+               	cmpl	%ecx, %eax
                	je	<addr>
                	movl	$0x1, %eax
                	popq	%rbx
                	leave
                	retq
                	movswq	-0x28(%rbp), %rax
-               	imull	$0xfffffed4, %ebx, %edx # imm = 0xFFFFFED4
-               	subl	$0x2, %edx
-               	movswq	%dx, %rdx
-               	cmpl	%edx, %eax
+               	imull	$0xfffffed4, %ebx, %ecx # imm = 0xFFFFFED4
+               	subl	$0x2, %ecx
+               	movswq	%cx, %rcx
+               	cmpl	%ecx, %eax
                	je	<addr>
                	movl	$0x2, %eax
                	popq	%rbx
                	leave
                	retq
-               	movl	-0x20(%rbp), %edx
+               	movl	-0x20(%rbp), %ecx
                	imull	$0x186a0, %ebx, %eax    # imm = 0x186A0
                	xorl	$0x55, %eax
-               	cmpl	%eax, %edx
+               	cmpl	%eax, %ecx
                	je	<addr>
                	movl	$0x3, %eax
                	popq	%rbx
@@ -368,11 +419,11 @@ Disassembly of section .text:
                	popq	%rbx
                	leave
                	retq
-               	movsd	-0x8(%rbp), %xmm1
-               	xorps	%xmm0, %xmm0
-               	cvtsi2sd	%rbx, %xmm0
-               	vmulsd	<rip>, %xmm0, %xmm2
-               	ucomisd	%xmm2, %xmm1
+               	movsd	-0x8(%rbp), %xmm0
+               	xorps	%xmm1, %xmm1
+               	cvtsi2sd	%rbx, %xmm1
+               	vmulsd	<rip>, %xmm1, %xmm1
+               	ucomisd	%xmm1, %xmm0
                	jp	<addr>
                	je	<addr>
                	movl	$0x6, %eax
@@ -388,14 +439,85 @@ Disassembly of section .text:
                	popq	%rbx
                	leave
                	retq
-               	fldt	-0x1050(%rbp)
-               	fstpl	-0x8(%rsp)
-               	movsd	-0x8(%rsp), %xmm1
-               	movsd	<rip>, %xmm2
-               	movsd	<rip>, %xmm3
-               	vfmsub213sd	%xmm3, %xmm2, %xmm0 # xmm0 = (xmm2 * xmm0) - xmm3
-               	ucomisd	%xmm0, %xmm1
+               	movq	%rbx, %rdi
+               	pushq	%rdi
+               	fildll	(%rsp)
+               	popq	%rdi
+               	fstpt	-0x1060(%rbp)
+               	movsd	<rip>, %xmm0
+               	subq	$0x8, %rsp
+               	movsd	%xmm0, (%rsp)
+               	fldl	(%rsp)
+               	addq	$0x8, %rsp
+               	fstpt	-0x1050(%rbp)
+               	leaq	-0x1050(%rbp), %r9
+               	leaq	-0x1060(%rbp), %rax
+               	subq	$0x20, %rsp
+               	movq	%rax, %r10
+               	movq	(%r10), %r11
+               	movq	%r11, (%rsp)
+               	movq	0x8(%r10), %r11
+               	movq	%r11, 0x8(%rsp)
+               	movq	%r9, %r10
+               	movq	(%r10), %r11
+               	movq	%r11, 0x10(%rsp)
+               	movq	0x8(%r10), %r11
+               	movq	%r11, 0x18(%rsp)
+               	fldt	(%rsp)
+               	fldt	0x10(%rsp)
+               	fmulp	%st, %st(1)
+               	addq	$0x20, %rsp
+               	fstpt	-0x1070(%rbp)
+               	movsd	<rip>, %xmm0
+               	subq	$0x8, %rsp
+               	movsd	%xmm0, (%rsp)
+               	fldl	(%rsp)
+               	addq	$0x8, %rsp
+               	fstpt	-0x1060(%rbp)
+               	leaq	-0x1060(%rbp), %r9
+               	leaq	-0x1070(%rbp), %rax
+               	subq	$0x20, %rsp
+               	movq	%rax, %r10
+               	movq	(%r10), %r11
+               	movq	%r11, (%rsp)
+               	movq	0x8(%r10), %r11
+               	movq	%r11, 0x8(%rsp)
+               	movq	%r9, %r10
+               	movq	(%r10), %r11
+               	movq	%r11, 0x10(%rsp)
+               	movq	0x8(%r10), %r11
+               	movq	%r11, 0x18(%rsp)
+               	fldt	0x10(%rsp)
+               	fldt	(%rsp)
+               	fsub	%st(1), %st
+               	fstp	%st(1)
+               	addq	$0x20, %rsp
+               	fstpt	-0x1050(%rbp)
+               	leaq	-0x1050(%rbp), %r9
+               	leaq	-0x1080(%rbp), %rax
+               	subq	$0x20, %rsp
+               	movq	%rax, %r10
+               	movq	(%r10), %r11
+               	movq	%r11, (%rsp)
+               	movq	0x8(%r10), %r11
+               	movq	%r11, 0x8(%rsp)
+               	movq	%r9, %r10
+               	movq	(%r10), %r11
+               	movq	%r11, 0x10(%rsp)
+               	movq	0x8(%r10), %r11
+               	movq	%r11, 0x18(%rsp)
+               	fldt	0x10(%rsp)
+               	fldt	(%rsp)
+               	fucompi	%st(1), %st
+               	fstp	%st(0)
+               	movl	$0x1, %eax
                	jp	<addr>
+               	seta	%al
+               	sbbl	%ecx, %ecx
+               	movzbl	%al, %eax
+               	orl	%ecx, %eax
+               	addq	$0x20, %rsp
+               	testl	%eax, %eax
                	je	<addr>
                	movl	$0x8, %eax
                	popq	%rbx
@@ -531,7 +653,7 @@ Disassembly of section .text:
                	movq	$0x0, (%rsp)
                	subq	$0x1, %r11
                	jne	<addr>
-               	subq	$0xd58, %rsp            # imm = 0xD58
+               	subq	$0xd88, %rsp            # imm = 0xD88
                	pushq	%rbx
                	movslq	%edi, %rbx
                	movq	%rbx, -0x18(%rbp)
@@ -541,18 +663,45 @@ Disassembly of section .text:
                	xorps	%xmm0, %xmm0
                	cvtsi2ss	%rbx, %xmm0
                	movss	%xmm0, -0x8(%rbp)
-               	xorps	%xmm0, %xmm0
-               	cvtsi2sd	%rbx, %xmm0
-               	vdivsd	<rip>, %xmm0, %xmm0
-               	movsd	%xmm0, -0x8(%rsp)
-               	fldl	-0x8(%rsp)
-               	fstpt	-0x19d50(%rbp)
+               	movq	%rbx, %rdi
+               	pushq	%rdi
+               	fildll	(%rsp)
+               	popq	%rdi
+               	fstpt	-0x10130(%rbp)
+               	movl	$0x8, %edi
+               	pushq	%rdi
+               	fildll	(%rsp)
+               	popq	%rdi
+               	fstpt	-0x10120(%rbp)
+               	leaq	-0x10120(%rbp), %r9
+               	leaq	-0x10130(%rbp), %rax
+               	subq	$0x20, %rsp
+               	movq	%rax, %r10
+               	movq	(%r10), %r11
+               	movq	%r11, (%rsp)
+               	movq	0x8(%r10), %r11
+               	movq	%r11, 0x8(%rsp)
+               	movq	%r9, %r10
+               	movq	(%r10), %r11
+               	movq	%r11, 0x10(%rsp)
+               	movq	0x8(%r10), %r11
+               	movq	%r11, 0x18(%rsp)
+               	fldt	0x10(%rsp)
+               	fldt	(%rsp)
+               	fdiv	%st(1), %st
+               	fstp	%st(1)
+               	addq	$0x20, %rsp
+               	fstpt	-0x19d70(%rbp)
+               	movq	-0x19d70(%rbp), %rax
+               	movq	%rax, -0x19d80(%rbp)
+               	movq	-0x19d68(%rbp), %rax
+               	movq	%rax, -0x19d78(%rbp)
                	movq	%rbx, %rdx
                	leaq	-0x8100(%rbp), %rdi
                	movl	$0x80e8, %esi           # imm = 0x80E8
                	callq	<addr>
                	leal	0x1(%rbx), %edx
-               	leaq	-0x19d40(%rbp), %rdi
+               	leaq	-0x19d70(%rbp), %rdi
                	movl	$0x9c40, %esi           # imm = 0x9C40
                	callq	<addr>
                	leal	0x2(%rbx), %edx
@@ -564,19 +713,39 @@ Disassembly of section .text:
                	imulq	%rcx, %rax
                	movq	%rax, -0x18(%rbp)
                	movl	-0x10(%rbp), %eax
-               	movzbq	-0x16d07(%rbp), %rcx
+               	movzbq	-0x16d37(%rbp), %rcx
                	subl	%ecx, %eax
                	movl	%eax, -0x10(%rbp)
                	movss	-0x8(%rbp), %xmm0
                	vmulss	<rip>, %xmm0, %xmm0
                	movss	%xmm0, -0x8(%rbp)
-               	fldt	-0x19d50(%rbp)
-               	fstpl	-0x8(%rsp)
-               	movsd	-0x8(%rsp), %xmm0
-               	vaddsd	<rip>, %xmm0, %xmm0
-               	movsd	%xmm0, -0x8(%rsp)
-               	fldl	-0x8(%rsp)
-               	fstpt	-0x19d50(%rbp)
+               	movl	$0x1, %edi
+               	pushq	%rdi
+               	fildll	(%rsp)
+               	popq	%rdi
+               	fstpt	-0x10130(%rbp)
+               	leaq	-0x10130(%rbp), %r9
+               	leaq	-0x19d80(%rbp), %rax
+               	subq	$0x20, %rsp
+               	movq	%rax, %r10
+               	movq	(%r10), %r11
+               	movq	%r11, (%rsp)
+               	movq	0x8(%r10), %r11
+               	movq	%r11, 0x8(%rsp)
+               	movq	%r9, %r10
+               	movq	(%r10), %r11
+               	movq	%r11, 0x10(%rsp)
+               	movq	0x8(%r10), %r11
+               	movq	%r11, 0x18(%rsp)
+               	fldt	(%rsp)
+               	fldt	0x10(%rsp)
+               	faddp	%st, %st(1)
+               	addq	$0x20, %rsp
+               	fstpt	-0x10120(%rbp)
+               	movq	-0x10120(%rbp), %rax
+               	movq	%rax, -0x19d80(%rbp)
+               	movq	-0x10118(%rbp), %rax
+               	movq	%rax, -0x19d78(%rbp)
                	movq	-0x18(%rbp), %rcx
                	leal	0x80e7(%rbx), %eax
                	andq	$0xff, %rax
@@ -611,15 +780,83 @@ Disassembly of section .text:
                	popq	%rbx
                	leave
                	retq
-               	fldt	-0x19d50(%rbp)
-               	fstpl	-0x8(%rsp)
-               	movsd	-0x8(%rsp), %xmm0
-               	xorps	%xmm1, %xmm1
-               	cvtsi2sd	%rbx, %xmm1
-               	vdivsd	<rip>, %xmm1, %xmm1
-               	vaddsd	<rip>, %xmm1, %xmm1
-               	ucomisd	%xmm1, %xmm0
+               	movq	%rbx, %rdi
+               	pushq	%rdi
+               	fildll	(%rsp)
+               	popq	%rdi
+               	fstpt	-0x10130(%rbp)
+               	movl	$0x8, %edi
+               	pushq	%rdi
+               	fildll	(%rsp)
+               	popq	%rdi
+               	fstpt	-0x10120(%rbp)
+               	leaq	-0x10120(%rbp), %r9
+               	leaq	-0x10130(%rbp), %rax
+               	subq	$0x20, %rsp
+               	movq	%rax, %r10
+               	movq	(%r10), %r11
+               	movq	%r11, (%rsp)
+               	movq	0x8(%r10), %r11
+               	movq	%r11, 0x8(%rsp)
+               	movq	%r9, %r10
+               	movq	(%r10), %r11
+               	movq	%r11, 0x10(%rsp)
+               	movq	0x8(%r10), %r11
+               	movq	%r11, 0x18(%rsp)
+               	fldt	0x10(%rsp)
+               	fldt	(%rsp)
+               	fdiv	%st(1), %st
+               	fstp	%st(1)
+               	addq	$0x20, %rsp
+               	fstpt	-0x10110(%rbp)
+               	movl	$0x1, %edi
+               	pushq	%rdi
+               	fildll	(%rsp)
+               	popq	%rdi
+               	fstpt	-0x10130(%rbp)
+               	leaq	-0x10130(%rbp), %r9
+               	leaq	-0x10110(%rbp), %rax
+               	subq	$0x20, %rsp
+               	movq	%rax, %r10
+               	movq	(%r10), %r11
+               	movq	%r11, (%rsp)
+               	movq	0x8(%r10), %r11
+               	movq	%r11, 0x8(%rsp)
+               	movq	%r9, %r10
+               	movq	(%r10), %r11
+               	movq	%r11, 0x10(%rsp)
+               	movq	0x8(%r10), %r11
+               	movq	%r11, 0x18(%rsp)
+               	fldt	(%rsp)
+               	fldt	0x10(%rsp)
+               	faddp	%st, %st(1)
+               	addq	$0x20, %rsp
+               	fstpt	-0x10120(%rbp)
+               	leaq	-0x10120(%rbp), %r9
+               	leaq	-0x19d80(%rbp), %rax
+               	subq	$0x20, %rsp
+               	movq	%rax, %r10
+               	movq	(%r10), %r11
+               	movq	%r11, (%rsp)
+               	movq	0x8(%r10), %r11
+               	movq	%r11, 0x8(%rsp)
+               	movq	%r9, %r10
+               	movq	(%r10), %r11
+               	movq	%r11, 0x10(%rsp)
+               	movq	0x8(%r10), %r11
+               	movq	%r11, 0x18(%rsp)
+               	fldt	0x10(%rsp)
+               	fldt	(%rsp)
+               	fucompi	%st(1), %st
+               	fstp	%st(0)
+               	movl	$0x1, %eax
                	jp	<addr>
+               	seta	%al
+               	sbbl	%ecx, %ecx
+               	movzbl	%al, %eax
+               	orl	%ecx, %eax
+               	addq	$0x20, %rsp
+               	testl	%eax, %eax
                	je	<addr>
                	movl	$0x18, %eax
                	popq	%rbx

@@ -8026,15 +8026,15 @@ fn an_address_taken_parameter_is_homed_once() {
     m.expect(stores == 1, || {
         format!("aarch64 keep: {stores} stores into the frame: {ws:08x?}")
     });
-    // A body store narrower than the read past it leaves the prologue's
-    // bytes observable, so both stores stand.
+    // A read of the slot wider than the parameter keeps the prologue's
+    // home store, and the body stores nothing of its own.
     let insns = x64(WIDE, "wide");
     let fr = x64_frame_reg(&insns);
     let stores = insns
         .iter()
         .filter(|i| x64_is_store(i) && x64_in_frame(i, fr))
         .count();
-    m.expect(stores == 2, || {
+    m.expect(stores == 1, || {
         format!("x86-64 wide: {stores} stores into the frame: {insns:x?}")
     });
     m.finish();

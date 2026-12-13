@@ -154,16 +154,14 @@ Disassembly of section .text:
                	leaq	<rip>, %rdi
                	movb	$0x0, %al
                	callq	<addr>
-               	movabsq	$0x400c000000000000, %rax # imm = 0x400C000000000000
+               	leaq	0x20(%rsp), %rax
+               	movabsq	$-0x2000000000000000, %rcx # imm = 0xE000000000000000
+               	movq	%rcx, 0x20(%rsp)
+               	movq	$0x4000, 0x28(%rsp)     # imm = 0x4000
                	movsd	<rip>, %xmm0
-               	leaq	0x20(%rsp), %rcx
-               	movq	%rax, %xmm14
-               	movsd	%xmm14, -0x8(%rsp)
-               	fldl	-0x8(%rsp)
-               	fstpt	0x20(%rsp)
                	movq	$-0x5, 0x10(%rsp)
                	movq	$0x12c, 0x18(%rsp)      # imm = 0x12C
-               	movq	%rcx, %r10
+               	movq	%rax, %r10
                	movq	(%r10), %r11
                	movq	%r11, (%rsp)
                	movq	0x8(%r10), %r11

@@ -924,8 +924,7 @@ impl<'a> Walker<'a> {
                 Some(self.int128_materialize(b, pair))
             } else if self.ret_in_regs && is_long_double_scalar(self.scalar_return_ty) {
                 // A `long double` returned as its image.
-                let v = self.walk_copy_operand(b, e)?;
-                Some(self.long_double_image(b, v, self.scalar_return_ty))
+                Some(self.walk_copy_operand(b, e)?)
             } else {
                 None
             };

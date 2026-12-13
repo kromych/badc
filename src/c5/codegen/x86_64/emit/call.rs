@@ -722,7 +722,10 @@ fn windowed(plan: &super::CallPlan, frame: Frame) -> Emit<super::CallPlan> {
 pub(super) fn emit_call(
     code: &mut CodeBuf,
     dst: Place,
-    target_pc: usize,
+    (target_pc, inline): (
+        usize,
+        Option<&'static [&'static [super::x87_routines::Insn]]>,
+    ),
     args: &[u32],
     fixed_args: usize,
     alloc: &Allocation,
@@ -799,8 +802,21 @@ pub(super) fn emit_call(
     if let Some(n) = xmm_count {
         super::encode::emit_mov_al_imm8(code, n);
     }
-    clear_upper(code, frame, wide_args(args, &aggs, &plan, alloc));
-    emit_call_to(code, fixups, target_pc);
+    match inline {
+        Some(pieces) => {
+            for &(text, bytes) in pieces.iter().flat_map(|p| p.iter()) {
+                let at = code.len();
+                code.extend_from_slice(bytes);
+                if !bytes.is_empty() {
+                    code.describe(at, || alloc::string::String::from(text));
+                }
+            }
+        }
+        None => {
+            clear_upper(code, frame, wide_args(args, &aggs, &plan, alloc));
+            emit_call_to(code, fixups, target_pc);
+        }
+    }
     if ends_path {
         return Ok(());
     }

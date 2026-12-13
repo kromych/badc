@@ -5652,10 +5652,13 @@ fn general_regs_only_copies_floating_values_and_refuses_arithmetic() {
     .expect("write source");
     let math = dir.join("math.c");
     std::fs::write(&math, "double f(double x) { return x * 2; }\n").expect("write source");
-    // A `long double` operation the walker lowers to a call, and an
+    // `long double` operations the walker lowers to calls, and an
     // aggregate the convention passes in a floating-point register.
     let wide = dir.join("wide.c");
     std::fs::write(&wide, "long double f(long double a) { return a + a; }\n")
+        .expect("write source");
+    let compare = dir.join("compare.c");
+    std::fs::write(&compare, "int f(long double *p) { return p[0] < p[1]; }\n")
         .expect("write source");
     let pass = dir.join("pass.c");
     std::fs::write(
@@ -5679,7 +5682,7 @@ fn general_regs_only_copies_floating_values_and_refuses_arithmetic() {
             let out = run(&copy);
             let err = String::from_utf8_lossy(&out.stderr);
             assert!(out.status.success(), "{target} {opt}: {err}");
-            for src in [&math, &wide, &pass] {
+            for src in [&math, &wide, &compare, &pass] {
                 let out = run(src);
                 let err = String::from_utf8_lossy(&out.stderr);
                 assert!(!out.status.success(), "{target} {opt} {src:?}");

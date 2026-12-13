@@ -12239,6 +12239,98 @@ fn binary128_routines_round_and_raise_as_libgcc() {
     run(&mut Command::new(&exe), "run the binary128 routines");
 }
 
+// The x87 extended routines in each rounding direction and with the IEEE
+// flags, as the 387 computes them: 0.1 + 1 is exact, its narrowing to
+// double is not, 1/3 rounds up only upward, an exact zero sum is -0 only
+// downward, an invalid operation gives the 387's default NaN on x86 and
+// compiler-rt's elsewhere, an unordered relation signals, and a signaling
+// NaN operand signals.
+const XF_FENV_SRC: &str = "\
+#include <fenv.h>\n\
+#if defined(__x86_64__) && defined(__linux__)\n\
+typedef long double xf;\n\
+#else\n\
+typedef struct { unsigned long long m; unsigned short e; } xf;\n\
+#endif\n\
+typedef union { xf v; struct { unsigned long long m; unsigned short e; } p; } xu;\n\
+#if defined(__x86_64__)\n\
+#define NAN_SE 0xffff\n\
+#else\n\
+#define NAN_SE 0x7fff\n\
+#endif\n\
+xf __addxf3(xf, xf), __divxf3(xf, xf), __extenddfxf2(double);\n\
+double __truncxfdf2(xf);\n\
+int __ltxf2(xf, xf), __eqxf2(xf, xf);\n\
+long long __fixxfdi(xf);\n\
+static xf mk(unsigned long long m, unsigned short e) { xu u; u.p.m = m; u.p.e = e; return u.v; }\n\
+static unsigned long long man(xf v) { xu u; u.v = v; return u.p.m; }\n\
+static unsigned short se(xf v) { xu u; u.v = v; return u.p.e; }\n\
+int main(void) {\n\
+    xf one = __extenddfxf2(1.0), tenth = __extenddfxf2(0.1), three = __extenddfxf2(3.0);\n\
+    xf zero = __extenddfxf2(0.0), m_one = __extenddfxf2(-1.0);\n\
+    if (man(one) != 1ull << 63 || se(one) != 0x3fff) return 1;\n\
+    int modes[4] = {FE_TONEAREST, FE_UPWARD, FE_DOWNWARD, FE_TOWARDZERO};\n\
+    for (int i = 0; i < 4; i++) {\n\
+        fesetround(modes[i]);\n\
+        feclearexcept(FE_ALL_EXCEPT);\n\
+        xf s = __addxf3(tenth, one);\n\
+        if (fetestexcept(FE_ALL_EXCEPT)) return 10 + i;\n\
+        double d = __truncxfdf2(s);\n\
+        if (!fetestexcept(FE_INEXACT)) return 20 + i;\n\
+        if (d != (i < 2 ? 0x1.199999999999ap+0 : 0x1.1999999999999p+0)) return 30 + i;\n\
+        xf q = __divxf3(one, three);\n\
+        if (man(q) != (i < 2 ? 0xaaaaaaaaaaaaaaabull : 0xaaaaaaaaaaaaaaaaull) || se(q) != 0x3ffd) return 40 + i;\n\
+        xf z = __addxf3(one, m_one);\n\
+        if (se(z) != (i == 2 ? 0x8000 : 0) || man(z)) return 50 + i;\n\
+    }\n\
+    fesetround(FE_TONEAREST);\n\
+    feclearexcept(FE_ALL_EXCEPT);\n\
+    xf inf = __divxf3(one, zero);\n\
+    if (!fetestexcept(FE_DIVBYZERO) || se(inf) != 0x7fff || man(inf) != 1ull << 63) return 60;\n\
+    feclearexcept(FE_ALL_EXCEPT);\n\
+    xf nan = __addxf3(inf, __divxf3(m_one, zero));\n\
+    if (!fetestexcept(FE_INVALID) || se(nan) != NAN_SE || man(nan) != 0xc000000000000000ull) return 61;\n\
+    feclearexcept(FE_ALL_EXCEPT);\n\
+    if (__eqxf2(nan, one) == 0 || fetestexcept(FE_INVALID)) return 62;\n\
+    if (__ltxf2(nan, one) <= 0 || !fetestexcept(FE_INVALID)) return 63;\n\
+    feclearexcept(FE_ALL_EXCEPT);\n\
+    if (__fixxfdi(__extenddfxf2(-2.5)) != -2 || !fetestexcept(FE_INEXACT)) return 64;\n\
+    feclearexcept(FE_ALL_EXCEPT);\n\
+    xf n = __addxf3(nan, mk(0x8000000000000001ull, 0x7fff));\n\
+    if (!fetestexcept(FE_INVALID) || se(n) != NAN_SE || man(n) != 0xc000000000000000ull) return 65;\n\
+    return 0;\n\
+}\n\
+";
+
+/// The XF routines round and raise as the 387 does: under the interpreter
+/// and off x86-64 Linux in software, there as the instructions a call of
+/// one expands to.
+#[test]
+fn x87_extended_routines_round_and_raise_as_the_387() {
+    let dir = tempdir("xf-fenv");
+    let src = write_source(&dir, "m.c", XF_FENV_SRC);
+    for target in [
+        "linux-x64",
+        "linux-aarch64",
+        "windows-x64",
+        "windows-aarch64",
+        "macos-aarch64",
+    ] {
+        let mut cmd = Command::new(badc());
+        cmd.arg(format!("--target={target}"))
+            .arg("--interp")
+            .arg(&src);
+        run(cmd.current_dir(&dir), "run the XF routines");
+    }
+    for opt in [None, Some("-O")] {
+        let exe = dir.join(format!("m{}", std::env::consts::EXE_SUFFIX));
+        let mut cmd = Command::new(badc());
+        cmd.args(opt).arg("-o").arg(&exe).arg(&src);
+        run(cmd.current_dir(&dir), "link the XF routines");
+        run(&mut Command::new(&exe), "run the XF routines");
+    }
+}
+
 // A program calling libgcc's __int128 shift, multiply, negate, compare and
 // bit-count helpers through their prototypes, as a gcc object does. The
 // expected values are computed apart from badc's own arithmetic.

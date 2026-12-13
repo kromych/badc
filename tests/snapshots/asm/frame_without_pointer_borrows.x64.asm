@@ -324,55 +324,194 @@ Disassembly of section .text:
                	retq
 
 <x87>:
-               	xorps	%xmm0, %xmm0
+               	subq	$0x50, %rsp
+               	pushq	%r14
+               	pushq	%rbp
+               	pushq	%rbx
+               	subq	$0x20, %rsp
+               	movq	%rdi, %rbx
+               	movq	%rdx, %rbp
+               	movq	%rsi, %r14
+               	movq	%rbp, %rdi
+               	pushq	%rdi
+               	fildll	(%rsp)
+               	popq	%rdi
+               	fstpt	0x40(%rsp)
+               	movl	$0x4, %edi
+               	pushq	%rdi
+               	fildll	(%rsp)
+               	popq	%rdi
+               	fstpt	0x50(%rsp)
+               	leaq	0x50(%rsp), %r9
+               	leaq	0x40(%rsp), %rax
+               	movq	%rax, %r10
+               	movq	(%r10), %r11
+               	movq	%r11, (%rsp)
+               	movq	0x8(%r10), %r11
+               	movq	%r11, 0x8(%rsp)
+               	movq	%r9, %r10
+               	movq	(%r10), %r11
+               	movq	%r11, 0x10(%rsp)
+               	movq	0x8(%r10), %r11
+               	movq	%r11, 0x18(%rsp)
+               	fldt	0x10(%rsp)
+               	fldt	(%rsp)
+               	fdiv	%st(1), %st
+               	fstp	%st(1)
+               	fstpt	0x60(%rsp)
+               	movq	0x60(%rsp), %rax
+               	movq	%rax, (%rbx)
+               	movq	0x68(%rsp), %rax
+               	movq	%rax, 0x8(%rbx)
+               	leaq	0x30(%rbx), %r9
+               	movq	%r9, %r10
+               	movq	(%r10), %r11
+               	movq	%r11, (%rsp)
+               	movq	0x8(%r10), %r11
+               	movq	%r11, 0x8(%rsp)
+               	fldt	(%rsp)
+               	fstpl	(%rsp)
+               	movsd	(%rsp), %xmm0
                	xorps	%xmm1, %xmm1
-               	cvtsi2sd	%rdx, %xmm1
-               	vdivsd	<rip>, %xmm1, %xmm1
-               	movsd	%xmm1, -0x8(%rsp)
-               	fldl	-0x8(%rsp)
-               	fstpt	(%rdi)
-               	fldt	0x30(%rdi)
-               	fstpl	-0x8(%rsp)
-               	movsd	-0x8(%rsp), %xmm1
-               	addsd	%xmm1, %xmm0
-               	leaq	(%rsi,%rdx), %rax
-               	xorps	%xmm1, %xmm1
-               	cvtsi2sd	%rax, %xmm1
-               	vdivsd	<rip>, %xmm1, %xmm1
-               	movsd	%xmm1, -0x8(%rsp)
-               	fldl	-0x8(%rsp)
-               	fstpt	0x10(%rdi)
-               	fldt	(%rdi)
-               	fstpl	-0x8(%rsp)
-               	movsd	-0x8(%rsp), %xmm1
-               	addsd	%xmm1, %xmm0
-               	movq	%rsi, %rax
+               	vaddsd	%xmm0, %xmm1, %xmm14
+               	movsd	%xmm14, 0x78(%rsp)
+               	leaq	(%r14,%rbp), %rdi
+               	pushq	%rdi
+               	fildll	(%rsp)
+               	popq	%rdi
+               	fstpt	0x40(%rsp)
+               	movl	$0x4, %edi
+               	pushq	%rdi
+               	fildll	(%rsp)
+               	popq	%rdi
+               	fstpt	0x50(%rsp)
+               	leaq	0x50(%rsp), %r9
+               	leaq	0x40(%rsp), %rax
+               	movq	%rax, %r10
+               	movq	(%r10), %r11
+               	movq	%r11, (%rsp)
+               	movq	0x8(%r10), %r11
+               	movq	%r11, 0x8(%rsp)
+               	movq	%r9, %r10
+               	movq	(%r10), %r11
+               	movq	%r11, 0x10(%rsp)
+               	movq	0x8(%r10), %r11
+               	movq	%r11, 0x18(%rsp)
+               	fldt	0x10(%rsp)
+               	fldt	(%rsp)
+               	fdiv	%st(1), %st
+               	fstp	%st(1)
+               	fstpt	0x60(%rsp)
+               	movq	0x60(%rsp), %rax
+               	movq	%rax, 0x10(%rbx)
+               	movq	0x68(%rsp), %rax
+               	movq	%rax, 0x18(%rbx)
+               	movq	%rbx, %r10
+               	movq	(%r10), %r11
+               	movq	%r11, (%rsp)
+               	movq	0x8(%r10), %r11
+               	movq	%r11, 0x8(%rsp)
+               	fldt	(%rsp)
+               	fstpl	(%rsp)
+               	movsd	(%rsp), %xmm0
+               	movsd	0x78(%rsp), %xmm14
+               	vaddsd	%xmm0, %xmm14, %xmm14
+               	movsd	%xmm14, 0x78(%rsp)
+               	movq	%r14, %rax
                	shlq	%rax
-               	addq	%rdx, %rax
-               	xorps	%xmm1, %xmm1
-               	cvtsi2sd	%rax, %xmm1
-               	vdivsd	<rip>, %xmm1, %xmm1
-               	movsd	%xmm1, -0x8(%rsp)
-               	fldl	-0x8(%rsp)
-               	fstpt	0x20(%rdi)
-               	fldt	0x10(%rdi)
-               	fstpl	-0x8(%rsp)
-               	movsd	-0x8(%rsp), %xmm1
-               	addsd	%xmm1, %xmm0
-               	leaq	(%rsi,%rsi,2), %rax
-               	addq	%rdx, %rax
-               	xorps	%xmm1, %xmm1
-               	cvtsi2sd	%rax, %xmm1
-               	vdivsd	<rip>, %xmm1, %xmm1
-               	movsd	%xmm1, -0x8(%rsp)
-               	fldl	-0x8(%rsp)
-               	fstpt	0x30(%rdi)
-               	fldt	0x20(%rdi)
-               	fstpl	-0x8(%rsp)
-               	movsd	-0x8(%rsp), %xmm1
-               	addsd	%xmm1, %xmm0
+               	leaq	(%rax,%rbp), %rdi
+               	pushq	%rdi
+               	fildll	(%rsp)
+               	popq	%rdi
+               	fstpt	0x40(%rsp)
+               	movl	$0x4, %edi
+               	pushq	%rdi
+               	fildll	(%rsp)
+               	popq	%rdi
+               	fstpt	0x50(%rsp)
+               	leaq	0x50(%rsp), %r9
+               	leaq	0x40(%rsp), %rax
+               	movq	%rax, %r10
+               	movq	(%r10), %r11
+               	movq	%r11, (%rsp)
+               	movq	0x8(%r10), %r11
+               	movq	%r11, 0x8(%rsp)
+               	movq	%r9, %r10
+               	movq	(%r10), %r11
+               	movq	%r11, 0x10(%rsp)
+               	movq	0x8(%r10), %r11
+               	movq	%r11, 0x18(%rsp)
+               	fldt	0x10(%rsp)
+               	fldt	(%rsp)
+               	fdiv	%st(1), %st
+               	fstp	%st(1)
+               	fstpt	0x60(%rsp)
+               	movq	0x60(%rsp), %rax
+               	movq	%rax, 0x20(%rbx)
+               	movq	0x68(%rsp), %rax
+               	movq	%rax, 0x28(%rbx)
+               	leaq	0x10(%rbx), %r9
+               	movq	%r9, %r10
+               	movq	(%r10), %r11
+               	movq	%r11, (%rsp)
+               	movq	0x8(%r10), %r11
+               	movq	%r11, 0x8(%rsp)
+               	fldt	(%rsp)
+               	fstpl	(%rsp)
+               	movsd	(%rsp), %xmm0
+               	movsd	0x78(%rsp), %xmm14
+               	vaddsd	%xmm0, %xmm14, %xmm14
+               	movsd	%xmm14, 0x78(%rsp)
+               	leaq	(%r14,%r14,2), %rax
+               	leaq	(%rax,%rbp), %rdi
+               	pushq	%rdi
+               	fildll	(%rsp)
+               	popq	%rdi
+               	fstpt	0x40(%rsp)
+               	movl	$0x4, %edi
+               	pushq	%rdi
+               	fildll	(%rsp)
+               	popq	%rdi
+               	fstpt	0x50(%rsp)
+               	leaq	0x50(%rsp), %r9
+               	leaq	0x40(%rsp), %rax
+               	movq	%rax, %r10
+               	movq	(%r10), %r11
+               	movq	%r11, (%rsp)
+               	movq	0x8(%r10), %r11
+               	movq	%r11, 0x8(%rsp)
+               	movq	%r9, %r10
+               	movq	(%r10), %r11
+               	movq	%r11, 0x10(%rsp)
+               	movq	0x8(%r10), %r11
+               	movq	%r11, 0x18(%rsp)
+               	fldt	0x10(%rsp)
+               	fldt	(%rsp)
+               	fdiv	%st(1), %st
+               	fstp	%st(1)
+               	fstpt	0x60(%rsp)
+               	movq	0x60(%rsp), %rax
+               	movq	%rax, 0x30(%rbx)
+               	movq	0x68(%rsp), %rax
+               	movq	%rax, 0x38(%rbx)
+               	leaq	0x20(%rbx), %r9
+               	movq	%r9, %r10
+               	movq	(%r10), %r11
+               	movq	%r11, (%rsp)
+               	movq	0x8(%r10), %r11
+               	movq	%r11, 0x8(%rsp)
+               	fldt	(%rsp)
+               	fstpl	(%rsp)
+               	movsd	(%rsp), %xmm0
+               	movsd	0x78(%rsp), %xmm14
+               	vaddsd	%xmm0, %xmm14, %xmm0
                	vmulsd	<rip>, %xmm0, %xmm0
                	cvttsd2si	%xmm0, %rax
+               	addq	$0x20, %rsp
+               	popq	%rbx
+               	popq	%rbp
+               	popq	%r14
+               	addq	$0x50, %rsp
                	retq
 
 <eight>:

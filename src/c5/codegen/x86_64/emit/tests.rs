@@ -1837,6 +1837,25 @@ mod code_mode_tests {
         (out, rs)
     }
 
+    /// Each x87 routine expanded in place of its call is the encoding of
+    /// its text.
+    #[test]
+    fn x87_routine_sequences_encode_their_text() {
+        use crate::c5::codegen::x86_64::x87_routines;
+        let mut names = 0;
+        for (name, pieces) in x87_routines::all() {
+            let insns = || pieces.iter().flat_map(|p| p.iter());
+            let text: alloc::string::String =
+                insns().map(|(t, _)| alloc::format!("{t}\n")).collect();
+            let bytes: Vec<u8> = insns().flat_map(|(_, b)| b.iter().copied()).collect();
+            assert_eq!(assemble(&text), bytes, "{name}");
+            assert!(x87_routines::body(name).is_some());
+            names += 1;
+        }
+        assert_eq!(names, 19);
+        assert!(x87_routines::body("__powixf2").is_none());
+    }
+
     /// The diagnostic a stream the assembler rejects produces, from encoding
     /// or from the layout the sections materialize against.
     fn assemble_err(text: &str) -> alloc::string::String {

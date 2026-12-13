@@ -14,6 +14,7 @@ pub(crate) mod simd;
 pub(crate) mod table;
 pub(crate) mod text;
 pub(crate) mod x87;
+pub(crate) mod x87_routines;
 
 // Resolve the codegen-level paths the two large modules reference relative to
 // their original location, now that they sit one level deeper.

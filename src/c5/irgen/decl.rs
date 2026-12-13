@@ -264,6 +264,7 @@ impl<'a> Walker<'a> {
             // it for a scalar keeps a value from an earlier pass round a
             // loop from reaching the next; an array or aggregate is left to
             // the passes that split it.
+            LocalInit::None if self.wide_ld(ty) => Ok(()),
             LocalInit::None => {
                 let kind = store_kind_for(ty, self.target);
                 if self.optimize

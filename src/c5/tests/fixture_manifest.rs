@@ -1368,6 +1368,9 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     // memmem / getline / getdelim / dprintf, bound on every host this
     // module runs on.
     row("stdio_line_input.c", 0),
+    // open_memstream / fmemopen: msvcrt exports neither, so the PE lanes
+    // run `libc/lib/memstream.c` and `stdio_flush.c`.
+    row("stdio_memory_streams.c", 0),
     row("string_memmem.c", 0),
     row("stat_timespec.c", 0),
     row("malloc_size.c", 0),

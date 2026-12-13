@@ -338,11 +338,12 @@ int __isoc23_vsscanf(const char *, const char *, __builtin_va_list);
 // infinity or NaN, ignoring %hh and returning -1 from _vsnprintf for a
 // truncated output. The underscored spellings keep the msvcrt entry points
 // for source written against msvcrt semantics.
+// `fclose` and `fflush` carry none either: libc/lib/stdio_flush.c defines
+// them, to update the memory streams of libc/lib/memstream.c.
 #pragma binding(msvcrt::_snprintf, "_snprintf")
 #pragma binding(msvcrt::_vsnprintf,"_vsnprintf")
 #pragma binding(msvcrt::fopen,     "fopen")
 #pragma binding(msvcrt::freopen,   "freopen")
-#pragma binding(msvcrt::fclose,    "fclose")
 #pragma binding(msvcrt::fread,     "fread")
 #pragma binding(msvcrt::fwrite,    "fwrite")
 #pragma binding(msvcrt::fputs,     "fputs")
@@ -368,7 +369,6 @@ int __isoc23_vsscanf(const char *, const char *, __builtin_va_list);
 #pragma binding(msvcrt::fgetpos,   "fgetpos")
 #pragma binding(msvcrt::fsetpos,   "fsetpos")
 #pragma binding(msvcrt::rewind,    "rewind")
-#pragma binding(msvcrt::fflush,    "fflush")
 #pragma binding(msvcrt::feof,      "feof")
 #pragma binding(msvcrt::ferror,    "ferror")
 #pragma binding(msvcrt::clearerr,  "clearerr")
@@ -585,12 +585,11 @@ int rename(const char *old_path, const char *new_path);
 // POSIX: rename relative to the directory descriptors `oldfd` and `newfd`.
 int renameat(int oldfd, const char *old_path, int newfd, const char *new_path);
 #endif
-#ifndef _WIN32
 // POSIX open_memstream(3). Caller passes addresses of (char *,
-// size_t) slots the libc updates as bytes are written.
+// size_t) slots the libc updates as bytes are written. On Windows
+// libc/lib/memstream.c defines both.
 FILE *open_memstream(char **bufp, size_t *sizep);
 FILE *fmemopen(void *restrict buf, size_t size, const char *restrict mode);
-#endif
 // POSIX.1-2008 delimited line input: read through the next `delim`
 // (newline for `getline`) into a heap buffer `*lineptr` of capacity
 // `*n`, growing it as needed, and return the byte count or -1. The

@@ -549,14 +549,17 @@ declares and msvcrt.dll does not, over kernel32, msvcrt, and ucrtbase:
 | `<semaphore.h>` | winpthreads': unnamed semaphores; `sem_open`, `sem_close` and `sem_unlink` fail with `ENOSYS` |
 | `<getopt.h>`, `<unistd.h>` | libmingwex's `getopt`, `getopt_long` and `getopt_long_only` with their state (`getopt` stops at the first operand, the long forms permute); `sleep`, `usleep`, `ftruncate`, `truncate` |
 | `<libgen.h>`, `<ftw.h>` | `basename` and `dirname`, which handle `\` and drive letters; `ftw` |
-| `<stdlib.h>`, `<stdio.h>`, `<string.h>` | `mkstemp`, `mkdtemp`; `getline`, `getdelim`, `dprintf`, `vdprintf`; `strndup`, `memmem` |
+| `<stdlib.h>`, `<stdio.h>`, `<string.h>` | `mkstemp`, `mkdtemp`; `getline`, `getdelim`, `dprintf`, `vdprintf`, `open_memstream`, `fmemopen`; `strndup`, `memmem` |
 | `<fnmatch.h>`, `<regex.h>`, `<search.h>` | `fnmatch`; `regcomp`, `regexec`, `regerror` and `regfree` (basic and extended syntax); `tsearch`, `tfind`, `tdelete`, `twalk`, `tdestroy` |
 | `<fenv.h>` | `feraiseexcept` |
 
 The CRT's `chmod`, `mktemp`, and exec family are bound under their POSIX names.
 `iswblank`, `wctype`, `wctrans`, and `towctrans`, which msvcrt.dll lacks, are
 bound to ucrtbase.dll. A POSIX name mingw-w64 does not declare is not
-declared.
+declared, except `open_memstream` and `fmemopen`. Each of their streams is
+an msvcrt.dll stream over a temporary file the system deletes at close, and
+`fflush` and `fclose` copy its bytes to the caller's buffer. An `fmemopen`
+stream accepts writes past its size and keeps only `size` bytes of them.
 
 ### GCC
 

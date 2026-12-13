@@ -2391,6 +2391,11 @@ impl Sema {
 
         self.container_memo.insert(memo_key, ty);
         let span = self.files[file.0 as usize].ast.expr(expr_id).span;
+        let backing_expr = match (kind, layout, &union_tag) {
+            (ContainerKind::Struct, ..) => backing_ty_expr,
+            (ContainerKind::Union, ContainerLayout::Packed, UnionTag::Explicit(te)) => Some(*te),
+            _ => None,
+        };
         self.containers.push(ContainerData {
             id: new_cid,
             file,
@@ -2404,12 +2409,15 @@ impl Sema {
             resolving: BTreeSet::new(),
             comptime_blocks_run: false,
             fields_resolved: false,
+            backing_expr,
         });
-        // The backing type and the union's tag type are evaluated in the
-        // container's namespace, where its declarations are visible, once the
-        // container has its id.
-        let backing_ty = backing_ty_expr.and_then(|e| self.eval_type_expr(file, new_cid, env, e));
+        // An enum's tag type and a union's are evaluated in the container's
+        // namespace, where its declarations are visible, once the container
+        // has its id.
+        let backing_ty = (backing_ty_expr.filter(|_| backing_expr.is_none()))
+            .and_then(|e| self.eval_type_expr(file, new_cid, env, e));
         let union_tag = match &union_tag {
+            _ if backing_expr.is_some() => None,
             UnionTag::None => None,
             UnionTag::AutoEnum => Some(backing_ty.unwrap_or(TypeId::ENUM_LITERAL)),
             UnionTag::Explicit(te) => self.eval_type_expr(file, new_cid, env, *te),

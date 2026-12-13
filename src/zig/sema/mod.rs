@@ -187,6 +187,10 @@ pub struct ContainerData {
     pub resolving: BTreeSet<String>,
     pub comptime_blocks_run: bool,
     pub fields_resolved: bool,
+    /// A packed struct's or packed union's backing integer, which Zig
+    /// resolves with the layout, where the container's own declarations
+    /// are complete.
+    pub backing_expr: Option<ExprId>,
 }
 
 /// A labeled `switch` the evaluator is in: its label, its operand's type,
@@ -1000,6 +1004,7 @@ impl Sema {
             resolving: BTreeSet::new(),
             comptime_blocks_run: false,
             fields_resolved: false,
+            backing_expr: None,
         });
         self.file_containers.insert(file, cid);
         cid
@@ -1223,6 +1228,9 @@ impl Sema {
                 {
                     self.unsettled.push(cid);
                 }
+                if let Some(e) = self.containers[cid.0 as usize].backing_expr {
+                    sinfo.backing_ty = self.eval_type_expr(file, cid, &BTreeMap::new(), e);
+                }
                 self.types.layout_struct(&mut sinfo);
                 *self.types.get_mut(ty) = TypeKind::Struct(sinfo);
             }
@@ -1339,6 +1347,9 @@ impl Sema {
                 uinfo.safety_tag = self.safety_tag(&uinfo);
                 if uinfo.fields.iter().any(|f| self.holds_unsettled(f.ty)) {
                     self.unsettled.push(cid);
+                }
+                if let Some(e) = self.containers[cid.0 as usize].backing_expr {
+                    uinfo.backing_ty = self.eval_type_expr(file, cid, &BTreeMap::new(), e);
                 }
                 self.types.layout_union(&mut uinfo);
                 *self.types.get_mut(ty) = TypeKind::Union(uinfo);

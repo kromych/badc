@@ -15913,3 +15913,53 @@ pub fn main() u8 {
         "{errs:?}"
     );
 }
+
+/// A packed container's backing integer is resolved with its layout, so it
+/// can name a declaration of the container.
+#[test]
+fn a_packed_backing_integer_names_a_declaration_of_its_container() {
+    run_zig_both(
+        r#"
+const Mods = packed struct(Mods.Backing) {
+    pub const Backing = u16;
+
+    shift: bool = false,
+    ctrl: bool = true,
+    _padding: u14 = 0,
+};
+
+pub fn main() u8 {
+    const m: Mods = .{};
+    const bits: Mods.Backing = @bitCast(m);
+    // 2 bytes, 16 bits, and `ctrl` is bit 1.
+    return @sizeOf(Mods) + @bitSizeOf(Mods.Backing) + @as(u8, @intCast(bits));
+}
+"#,
+        20,
+    );
+    run_zig_both(
+        r#"
+fn Pair(comptime T: type) type {
+    return packed struct(T) {
+        lo: @Int(.unsigned, @bitSizeOf(T) / 2),
+        hi: @Int(.unsigned, @bitSizeOf(T) / 2),
+    };
+}
+
+const U = packed union(U.Backing) {
+    pub const Backing = u8;
+    byte: u8,
+    flags: packed struct(u8) { a: bool, b: bool, _pad: u6 = 0 },
+};
+
+pub fn main() u8 {
+    const p: Pair(u16) = .{ .lo = 3, .hi = 1 };
+    const u: U = .{ .byte = 2 };
+    // @sizeOf(Pair(u16)) = 2, the u16 is 0x0103, @sizeOf(U) = 1, and `b` is set.
+    const flag: u8 = @intFromBool(u.flags.b);
+    return @sizeOf(Pair(u16)) + @as(u8, @truncate(@as(u16, @bitCast(p)) >> 8)) + @sizeOf(U) + flag;
+}
+"#,
+        5,
+    );
+}

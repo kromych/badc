@@ -5,7 +5,7 @@ Absolute compile seconds are not comparable between runs: the hosted
 runner class changes underneath them, and the reference compiler on the
 same corpus has moved by a factor of six across a fortnight of CI. What
 is comparable is a ratio taken *within one run on one machine*, where
-the machine cancels. This reports three over the whole corpus and two
+the machine cancels. This reports four over the whole corpus and three
 over generated inputs:
 
   * `-O0 / -O` -- the cost of the unoptimised build over the optimized
@@ -39,6 +39,12 @@ over generated inputs:
     `asm` statement declaring a symbol, compiled only. A copy of the
     unit's symbol declarations per statement took 16,000 of them from
     0.3 s to 24 s.
+  * `2N / N loops` -- the cost at `-O` of one function of 2N loops in
+    sequence, with values live across all of them, over that of one of
+    N. Such a function's dominator tree is as deep as the function, and
+    the register pressure has the allocator save values around its loops
+    and branch arms: a search up that tree from every block for the arm
+    holding it made a function of 16,000 loops cost 28 s.
 
 `--check` fails when any is over its committed ceiling.
 
@@ -122,6 +128,10 @@ DEFINES = ("_GNU_SOURCE", 'CONFIG_VERSION="0"', "CONFIG_ALL_UNICODE")
 # declarations, and 3.6 while each label definition scanned its section's
 # labels.
 #
+# `2N / N loops` reads 2.12 to 2.14 on macos-aarch64, and 2.92 to 2.94
+# with the dominator-tree search per block. 2.5 clears the first by 17%
+# and stops 14% short of the second.
+#
 # `rounds / allocation` reads 1.07 (2,295 rounds over 2,137 allocations,
 # at most 8 in one); one more round for every allocation would read 2.07.
 # 1.30 clears the first by 21%.
@@ -132,11 +142,13 @@ CEILINGS = {
     "slowest_over_next_o": 35.0,
     "functions_2n_over_n": 2.6,
     "asm_2n_over_n": 2.6,
+    "loops_2n_over_n": 2.5,
 }
 
 # N of each generated input.
 SCALING_FUNCTIONS = 20000
 SCALING_ASM = 8000
+SCALING_LOOPS = 2000
 
 
 def scaling_source(n: int) -> str:
@@ -153,12 +165,33 @@ def asm_source(n: int) -> str:
     return declares + defines
 
 
-def build_once(badc: Path, src: Path, tmp: Path, link: bool) -> float:
-    """Seconds to compile `src` with `-g` and, with `link`, to link it."""
+def loops_source(n: int) -> str:
+    """One function of `n` loops in sequence, each followed by three `if`s,
+    with 24 values live across all of them."""
+    live = 24
+    lines = ["extern void g(int);", "int f(const unsigned char *p, int len) {"]
+    lines += [f"  int a{j} = len * {j + 3};" for j in range(live)]
+    for s in range(n):
+        lines.append(
+            f"  for (int i = 0; i < len; i++) {{ if (p[i] == {s % 251}) "
+            f"{{ g(a{s % live}); break; }} a{(s * 3 + 1) % live} += p[i]; }}"
+        )
+        lines += [
+            f"  if (p[{t}] > {(s + t) % 200}) a{(s + 5 * t + 2) % live} ^= {s};"
+            for t in range(3)
+        ]
+    lines.append("  return " + " + ".join(f"a{j}" for j in range(live)) + ";\n}")
+    return "\n".join(lines) + "\n"
+
+
+def build_once(
+    badc: Path, src: Path, tmp: Path, link: bool, flags: tuple[str, ...] = ("-g",)
+) -> float:
+    """Seconds to compile `src` with `flags` and, with `link`, to link it."""
     obj, exe = tmp / "scale.o", tmp / "scale.out"
-    cmds = [[str(badc), "-g", "-c", str(src), "-o", str(obj)]]
+    cmds = [[str(badc), *flags, "-c", str(src), "-o", str(obj)]]
     if link:
-        cmds.append([str(badc), "-g", str(obj), "-o", str(exe)])
+        cmds.append([str(badc), *flags, str(obj), "-o", str(exe)])
     start = time.perf_counter()
     for cmd in cmds:
         r = subprocess.run(cmd, capture_output=True, text=True, errors="replace")
@@ -168,7 +201,9 @@ def build_once(badc: Path, src: Path, tmp: Path, link: bool) -> float:
     return time.perf_counter() - start
 
 
-def scaling(badc: Path, reps: int, tmp: Path, n: int, source, link: bool) -> tuple[float, float]:
+def scaling(
+    badc: Path, reps: int, tmp: Path, n: int, source, link: bool, flags: tuple[str, ...] = ("-g",)
+) -> tuple[float, float]:
     """The minimum cost of the unit `source` writes for `n` and for `2 * n`,
     measured back to back as `measure` does its two levels."""
     srcs = []
@@ -178,7 +213,7 @@ def scaling(badc: Path, reps: int, tmp: Path, n: int, source, link: bool) -> tup
     best = [float("inf"), float("inf")]
     for _ in range(reps):
         for i, src in enumerate(srcs):
-            best[i] = min(best[i], build_once(badc, src, tmp, link))
+            best[i] = min(best[i], build_once(badc, src, tmp, link, flags))
     return best[0], best[1]
 
 
@@ -254,6 +289,7 @@ def report(
     o1: dict[str, float],
     scale: tuple[float, float],
     asm: tuple[float, float],
+    loops: tuple[float, float],
     alloc: tuple[int, int, int],
     check: bool,
 ) -> int:
@@ -284,6 +320,11 @@ def report(
         f"[throughput] {SCALING_ASM} asm statements {asm[0]:.3f}s, "
         f"{2 * SCALING_ASM} {asm[1]:.3f}s, 2N/N {asm_grows:.2f}"
     )
+    loops_grow = loops[1] / loops[0] if loops[0] else float("inf")
+    print(
+        f"[throughput] {SCALING_LOOPS} loops at -O {loops[0]:.3f}s, "
+        f"{2 * SCALING_LOOPS} {loops[1]:.3f}s, 2N/N {loops_grow:.2f}"
+    )
     per_alloc = alloc[1] / alloc[0] if alloc[0] else float("inf")
     print(
         f"[throughput] linux-x64 -O: {alloc[0]} allocations, {alloc[1]} rounds, "
@@ -308,6 +349,15 @@ def report(
             f"cost more than twice as much; look for a statement or a "
             f"checkpoint that copies or searches what the unit's earlier "
             f"statements declared."
+        )
+        rc = 1
+    if loops_grow > CEILINGS["loops_2n_over_n"]:
+        print(
+            f"[throughput] 2N/N loops {loops_grow:.2f} is over the "
+            f"{CEILINGS['loops_2n_over_n']:.1f} ceiling. A function of twice "
+            f"the loops costs more than twice as much at -O; look for a pass "
+            f"that walks the function, or a dominator chain, once per block, "
+            f"loop or region."
         )
         rc = 1
     if grows > CEILINGS["functions_2n_over_n"]:
@@ -394,8 +444,9 @@ def main() -> int:
         o0, o1 = measure(badc, corpus, args.reps, out)
         scale = scaling(badc, args.reps, Path(tmp), SCALING_FUNCTIONS, scaling_source, True)
         asm = scaling(badc, args.reps, Path(tmp), SCALING_ASM, asm_source, False)
+        loops = scaling(badc, args.reps, Path(tmp), SCALING_LOOPS, loops_source, False, ("-O",))
         alloc = allocation_rounds(badc, corpus, out)
-    return report(o0, o1, scale, asm, alloc, args.check)
+    return report(o0, o1, scale, asm, loops, alloc, args.check)
 
 
 if __name__ == "__main__":

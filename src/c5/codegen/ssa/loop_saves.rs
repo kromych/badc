@@ -372,17 +372,7 @@ fn regions<'a>(
         };
     }
     let loop_of = |b: BlockId| forest.innermost[b as usize].map_or(NO_REGION, |l| loop_up[l]);
-    // The innermost arm holding block `b` whose head is `from` or dominates it.
-    let arm_of = |b: BlockId, mut from: BlockId| loop {
-        let r = of_arm[from as usize];
-        if r != NO_REGION && nest.arm_holds(from, b) {
-            return r;
-        }
-        match idom.get(from as usize) {
-            Some(&d) if from != 0 && (d as usize) < nb && d != from => from = d,
-            _ => return NO_REGION,
-        }
-    };
+    let (arm_of, arm_above) = nest.arms(&of_arm);
     // Of an arm and a loop both holding a block, the inner one.
     let inner = |arm: u32, l: u32| match (arm, l) {
         (NO_REGION, x) | (x, NO_REGION) => x,
@@ -390,23 +380,12 @@ fn regions<'a>(
         _ => arm,
     };
     let home: Vec<u32> = (0..nb as BlockId)
-        .map(|b| {
-            let arm = if nest.reached(b) {
-                arm_of(b, b)
-            } else {
-                NO_REGION
-            };
-            inner(arm, loop_of(b))
-        })
+        .map(|b| inner(arm_of[b as usize], loop_of(b)))
         .collect();
     let parents: Vec<u32> = (regions.iter().enumerate())
         .map(|(r, region)| {
             let h = region.head;
-            let arm = if h == 0 || !nest.reached(h) {
-                NO_REGION
-            } else {
-                arm_of(h, idom[h as usize])
-            };
+            let arm = arm_above[h as usize];
             let l = if region.is_loop {
                 forest.parent[shapes[r].natural].map_or(NO_REGION, |p| loop_up[p])
             } else {
@@ -536,6 +515,50 @@ impl<'f> Nesting<'f> {
 
     fn reached(&self, b: BlockId) -> bool {
         self.tin[b as usize] != u32::MAX
+    }
+
+    /// Per block, the innermost arm holding it (`arm_holds`), and the one
+    /// holding its immediate dominator; `of_arm` names the arm each head
+    /// starts. One preorder walk of the dominator tree keeps the heads on
+    /// the current path by the innermost loop holding each: the arms that
+    /// hold a block are those of its loops and of no loop, the deepest of
+    /// which is its own, so a block costs its loop nesting depth.
+    fn arms(&self, of_arm: &[u32]) -> (Vec<u32>, Vec<u32>) {
+        let nb = self.tin.len();
+        let free = self.forest.parent.len();
+        let slot = |b: usize| self.forest.innermost[b].unwrap_or(free);
+        let mut heads: Vec<Vec<usize>> = alloc::vec![Vec::new(); free + 1];
+        let deepest = |heads: &[Vec<usize>], b: usize| {
+            let mut best = heads[free].last().copied();
+            let mut l = self.forest.innermost[b];
+            while let Some(k) = l {
+                if let Some(&h) = heads[k].last()
+                    && best.is_none_or(|x| self.tin[h] > self.tin[x])
+                {
+                    best = Some(h);
+                }
+                l = self.forest.parent[k];
+            }
+            best.map_or(NO_REGION, |h| of_arm[h])
+        };
+        let (mut own, mut above) = (alloc::vec![NO_REGION; nb], alloc::vec![NO_REGION; nb]);
+        let mut path: Vec<usize> = Vec::new();
+        for &b in &self.order {
+            let b = b as usize;
+            while let Some(&h) = path.last()
+                && self.tout[h] < self.tin[b]
+            {
+                path.pop();
+                heads[slot(h)].pop();
+            }
+            above[b] = deepest(&heads, b);
+            if of_arm[b] != NO_REGION {
+                heads[slot(b)].push(b);
+                path.push(b);
+            }
+            own[b] = deepest(&heads, b);
+        }
+        (own, above)
     }
 
     /// Whether the arm headed by `h` holds block `b`: `h` dominates it, and
@@ -845,5 +868,80 @@ mod tests {
         assert!(info.through(b2, 0).is_none(), "b2 reads v0");
         assert_eq!(info.inside(3), Some(b1));
         assert_eq!(info.inside(0), None);
+    }
+
+    /// The arm holding each block, and the one holding its immediate
+    /// dominator, are the first heads up the dominator tree that hold it,
+    /// over reducible graphs of nested loops, arms and exits.
+    #[test]
+    fn a_blocks_arm_is_the_nearest_dominating_head_holding_it() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = |n: u32| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % u64::from(n)) as u32
+        };
+        let mut checked = 0;
+        for _ in 0..400 {
+            let nb = 3 + next(40);
+            let blocks: Vec<Block> = (0..nb)
+                .map(|b| match (b + 1 == nb, next(3)) {
+                    (true, _) => block(1..1, Terminator::Return(None)),
+                    (false, 0) => block(1..1, Terminator::Jmp(next(nb))),
+                    _ => block(
+                        1..1,
+                        Terminator::Bz {
+                            cond: 0,
+                            target: next(nb),
+                            fall_through: b + 1,
+                        },
+                    ),
+                })
+                .collect();
+            let f = FunctionSsa {
+                inst_src: alloc::vec![InstSrc::default(); 1],
+                f32_values: alloc::vec![false; 1].into(),
+                insts: alloc::vec![load(2)].into(),
+                blocks: blocks.into(),
+                ..Default::default()
+            };
+            let (rpo, graph, idom) = (rpo_numbers(&f), SuccGraph::current(&f), dominators(&f));
+            let preds = graph.preds();
+            if is_irreducible(&f, &idom, &rpo) {
+                continue;
+            }
+            let loops = natural_loops(&f, &idom, &preds, &rpo);
+            let forest = LoopForest::build(nb as usize, &loops);
+            let nest = Nesting::build(&idom, &rpo, &forest);
+            let mut of_arm = alloc::vec![NO_REGION; nb as usize];
+            for (i, h) in arm_heads(&f, &nest.order, &preds, &graph)
+                .into_iter()
+                .enumerate()
+            {
+                of_arm[h as usize] = i as u32;
+            }
+            let walk = |b: BlockId, mut from: BlockId| loop {
+                if of_arm[from as usize] != NO_REGION && nest.arm_holds(from, b) {
+                    return of_arm[from as usize];
+                }
+                match idom[from as usize] {
+                    d if from != 0 && d != from => from = d,
+                    _ => return NO_REGION,
+                }
+            };
+            let (own, above) = nest.arms(&of_arm);
+            for b in (0..nb).filter(|&b| nest.reached(b)) {
+                assert_eq!(own[b as usize], walk(b, b), "block {b} of {f:?}");
+                let up = if b == 0 {
+                    NO_REGION
+                } else {
+                    walk(b, idom[b as usize])
+                };
+                assert_eq!(above[b as usize], up, "above block {b} of {f:?}");
+            }
+            checked += 1;
+        }
+        assert!(checked > 100, "{checked} reducible graphs");
     }
 }

@@ -30,6 +30,9 @@ The generators:
                 types
   vla           variable-length arrays, over-aligned locals, `alloca`
   permute       loops that permute many live variables, with calls between
+  regions       loops, `if`s and `switch`es in sequence and nested, with many
+                variables live across all of them and calls between: the
+                regions the register allocator saves values around
   mutated       another generator's program cut short or with tokens dropped,
                 repeated, swapped and replaced: `badc` ends each with a diagnostic or
                 an object, never a panic, an internal error, a signal or a
@@ -929,6 +932,44 @@ def gen_permute(rnd):
     return Case({"main.c": src + "    return 0;\n}\n"}, ["-O1"])
 
 
+def gen_regions(rnd):
+    n = rnd.choice([12, 20, 24, 28, 32, 40])
+    v = [f"a{i}" for i in range(n)]
+
+    def stmt(ind, depth, top=False):
+        c = rnd.randrange(10 if not top else 6)
+        i, j = rnd.sample(range(n), 2)
+        if c <= 1 and depth < 3:
+            body = "".join(stmt(ind + "    ", depth + 1) for _ in range(rnd.randint(1, 3)))
+            out = f"({v[i]} & 15) == {rnd.randrange(16)}"
+            exit = f"{ind}    if ({out}) break;\n" if rnd.random() < 0.5 else ""
+            k = f"i{depth}"
+            return f"{ind}for (unsigned {k} = 0; {k} < {rnd.randint(1, 5)}; {k}++) {{\n{body}{exit}{ind}}}\n"
+        if c == 2 and depth < 3:
+            arms = ["".join(stmt(ind + "    ", depth + 1) for _ in range(rnd.randint(lo, 2))) for lo in (1, 0)]
+            return f"{ind}if ({v[i]} & {1 << rnd.randrange(5)}) {{\n{arms[0]}{ind}}} else {{\n{arms[1]}{ind}}}\n"
+        if c == 3 and depth < 3:
+            text = f"{ind}switch ({v[i]} & 7) {{\n"
+            for case in rnd.sample(range(8), rnd.randint(2, 5)):
+                text += f"{ind}case {case}:\n" + stmt(ind + "    ", depth + 1)
+                text += f"{ind}    break;\n" if rnd.random() < 0.8 else ""
+            return text + f"{ind}default:\n{ind}    {v[j]} ^= {rnd.randrange(1, 255)};\n{ind}}}\n"
+        if c == 4:
+            return f"{ind}{v[i]} += ext({v[j]});\n"
+        if c == 5:
+            return f"{ind}{v[i]} = {v[i]} * 31 + ({v[j]} >> {rnd.randrange(1, 9)});\n"
+        return f"{ind}{v[i]} ^= {v[j]} + {rnd.randrange(1000)};\n"
+
+    src = "#include <stdio.h>\n__attribute__((noinline)) unsigned long ext(unsigned long x) { return x * 3 + 1; }\n"
+    src += "__attribute__((noinline)) unsigned long f(unsigned long s) {\n"
+    src += "".join(f"    unsigned long {x} = s * {rnd.randrange(3, 99)} + {rnd.randrange(1000)};\n" for x in v)
+    src += "".join(stmt("    ", 0, True) for _ in range(rnd.randint(20, 90)))
+    src += "    unsigned long long h = 0;\n" + "".join(f"    h = h * 1099511628211ULL + {x};\n" for x in v)
+    src += "    return (unsigned long)h;\n}\nint main(void) {\n"
+    src += "".join(f'    printf("f({k}) = %lx\\n", f({k}UL));\n' for k in (0, 1, 2, 7, 100))
+    return Case({"main.c": src + "    return 0;\n}\n"}, ["-O1"])
+
+
 # --- mutated -----------------------------------------------------------------
 
 TOKEN = re.compile(
@@ -995,6 +1036,7 @@ GENERATORS = {
     "switch": gen_switch,
     "vla": gen_vla,
     "permute": gen_permute,
+    "regions": gen_regions,
     "mutated": gen_mutated,
     "assembly": gen_assembly,
 }

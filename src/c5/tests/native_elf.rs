@@ -12,9 +12,9 @@ use std::io::Write;
 use std::path::Path;
 
 use super::fixture_tables::{BADC_FIXTURES, NATIVE_ELF_FIXTURES, at_level};
-use crate::{Compiler, NativeOptions, Target, emit_native, emit_native_with_options};
 use crate::c5::compiler::types::LONG_DOUBLE_LIBCALLS;
 use crate::c5::diag::Code;
+use crate::{Compiler, NativeOptions, Target, emit_native, emit_native_with_options};
 
 /// Outcome of compiling-and-running a native ELF binary. Mirrors
 /// `super::native::RunOutcome` so failures can be diagnosed

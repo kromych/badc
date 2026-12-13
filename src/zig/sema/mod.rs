@@ -887,7 +887,14 @@ impl Sema {
         let path = self.files.get(note_file.0 as usize).map(|f| f.path.clone());
         if let Some(e) = self.diagnostics.get_mut(n) {
             let (span, message) = (note.0, String::from(note.1));
-            e.notes.insert(0, ZigNote { span, file: path, message });
+            e.notes.insert(
+                0,
+                ZigNote {
+                    span,
+                    file: path,
+                    message,
+                },
+            );
         }
     }
 
@@ -1020,7 +1027,13 @@ impl Sema {
     /// Reports `fname` as a field the struct or union `ty`, or the one it
     /// points to, lacks, in Zig's words with a note at the type's
     /// declaration. Whether it does lack it.
-    pub(crate) fn report_missing_field(&mut self, file: FileId, span: Span, ty: TypeId, fname: &str) -> bool {
+    pub(crate) fn report_missing_field(
+        &mut self,
+        file: FileId,
+        span: Span,
+        ty: TypeId,
+        fname: &str,
+    ) -> bool {
         let ty = match self.types.get(ty) {
             TypeKind::Pointer(p) if p.size == PtrSize::One => p.child,
             _ => ty,
@@ -1029,15 +1042,24 @@ impl Sema {
             self.ensure_container_fields(c);
         }
         let (kind, name, cid) = match self.types.get(ty) {
-            TypeKind::Struct(s) if !s.fields.iter().any(|f| f.name == fname) && !(s.is_tuple && fname == "len") => {
+            TypeKind::Struct(s)
+                if !s.fields.iter().any(|f| f.name == fname) && !(s.is_tuple && fname == "len") =>
+            {
                 ("struct", s.name.clone(), s.container_id)
             }
-            TypeKind::Union(u) if !u.fields.iter().any(|f| f.name == fname) => ("union", u.name.clone(), u.container_id),
+            TypeKind::Union(u) if !u.fields.iter().any(|f| f.name == fname) => {
+                ("union", u.name.clone(), u.container_id)
+            }
             _ => return false,
         };
         let msg = format!("no field named `{fname}` in {kind} `{name}`");
-        match cid.map(|c| &self.containers[c.0 as usize]).map(|c| (c.file, c.span)) {
-            Some((f, at)) => self.err_with_note_in(file, span, &msg, f, (at, &format!("{kind} declared here"))),
+        match cid
+            .map(|c| &self.containers[c.0 as usize])
+            .map(|c| (c.file, c.span))
+        {
+            Some((f, at)) => {
+                self.err_with_note_in(file, span, &msg, f, (at, &format!("{kind} declared here")))
+            }
             None => self.err(file, span, msg),
         }
         true
@@ -1792,7 +1814,8 @@ impl Sema {
         } else {
             self.eval_return_type(file, cid, env, proto.ret_ty, inferred)?
         };
-        let (cc, stack_align) = self.eval_callconv(file, cid, env, proto.callconv, proto.linkage)?;
+        let (cc, stack_align) =
+            self.eval_callconv(file, cid, env, proto.callconv, proto.linkage)?;
         Some(self.types.intern_fn(FnTypeInfo {
             params,
             ret,
@@ -2066,7 +2089,10 @@ impl Sema {
     ) -> Option<(CallConvKind, Option<u64>)> {
         let Some(name) = self.tag_name(cv) else {
             if matches!(cv.val, ComptimeVal::RuntimeValue) {
-                let note = vec![(span, String::from("calling convention must be comptime-known"))];
+                let note = vec![(
+                    span,
+                    String::from("calling convention must be comptime-known"),
+                )];
                 self.err_with_notes(file, span, "unable to resolve comptime value", note);
             }
             return None;
@@ -2083,7 +2109,8 @@ impl Sema {
             _ => None,
         });
         if let Some(a) = align.filter(|&a| a <= 0 || (a as u128).count_ones() != 1) {
-            let msg = format!("calling convention incoming stack alignment '{a}' is not a power of two");
+            let msg =
+                format!("calling convention incoming stack alignment '{a}' is not a power of two");
             self.err(file, span, msg);
             return None;
         }
@@ -2091,11 +2118,18 @@ impl Sema {
         if let Some(kind) = CallConvKind::from_zig_name(target, &name) {
             return Some((kind, align.map(|a| a as u64)));
         }
-        let arch = if target.is_aarch64() { "aarch64" } else { "x86_64" };
+        let arch = if target.is_aarch64() {
+            "aarch64"
+        } else {
+            "x86_64"
+        };
         let msg = match self.callconv_archs(file, span, cv, &name) {
             Some(archs) if !archs.iter().any(|a| a == arch) => {
                 let list: Vec<String> = archs.iter().map(|a| format!("`{a}`")).collect();
-                format!("calling convention `{name}` only available on architectures {}", list.join(", "))
+                format!(
+                    "calling convention `{name}` only available on architectures {}",
+                    list.join(", ")
+                )
             }
             _ => format!("calling convention `{name}` not supported by compiler backend `other`"),
         };
@@ -2271,7 +2305,9 @@ impl Sema {
         let decided = !proto.is_inline
             && (proto.params[..i].iter())
                 .all(|q| !q.is_comptime && matches!(q.ty, ParamType::Expr(_)))
-            && env.values().all(|v| matches!(v.val, ComptimeVal::RuntimeValue));
+            && env
+                .values()
+                .all(|v| matches!(v.val, ComptimeVal::RuntimeValue));
         if decided {
             self.failed_fns.insert(key.clone());
         }
@@ -2377,8 +2413,8 @@ impl Sema {
         };
         let proto = &fdecl.proto;
         // An exported function has no caller to bind a comptime parameter.
-        let generic = (proto.params.iter())
-            .any(|p| p.is_comptime || matches!(p.ty, ParamType::Anytype));
+        let generic =
+            (proto.params.iter()).any(|p| p.is_comptime || matches!(p.ty, ParamType::Anytype));
         if proto.linkage == LinkageKind::Export && generic {
             let env = const_env(&self.containers[key.container.0 as usize].captured.clone());
             let (cc, _) =

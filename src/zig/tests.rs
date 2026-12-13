@@ -8613,7 +8613,8 @@ pub fn main() u8 {
         "const S = struct { a: u8 };\npub fn main() u8 { var s = S{ .a = 1 }; const p: *S = @fieldParentPtr(\"b\", &s.a); return p.a; }",
     );
     assert!(
-        errs.iter().any(|e| e.message.contains("no field named `b` in struct")),
+        errs.iter()
+            .any(|e| e.message.contains("no field named `b` in struct")),
         "{errs:?}"
     );
 }
@@ -14858,17 +14859,37 @@ pub fn main() u8 {
 #[test]
 fn a_naked_function_body_is_checked_as_zig_checks_it() {
     for (body, call, msg) in [
-        ("var x: u32 = 1;\n    _ = &x;", "_ = &bad;", "local variable in naked function"),
-        ("helper();", "_ = &bad;", "runtime call not allowed in naked function"),
-        ("@panic(\"no\");", "_ = &bad;", "runtime @panic not allowed in naked function"),
+        (
+            "var x: u32 = 1;\n    _ = &x;",
+            "_ = &bad;",
+            "local variable in naked function",
+        ),
+        (
+            "helper();",
+            "_ = &bad;",
+            "runtime call not allowed in naked function",
+        ),
+        (
+            "@panic(\"no\");",
+            "_ = &bad;",
+            "runtime @panic not allowed in naked function",
+        ),
         ("return;", "_ = &bad;", "cannot return from naked function"),
-        ("", "bad();", "unable to call function with calling convention `naked`"),
+        (
+            "",
+            "bad();",
+            "unable to call function with calling convention `naked`",
+        ),
     ] {
         let src = format!(
             "fn helper() void {{}}\nfn bad() callconv(.naked) void {{\n    {body}\n}}\npub fn main() void {{\n    helper();\n    {call}\n}}\n"
         );
         let errs = compile_errors(&src);
-        assert!(errs.iter().any(|e| e.message == msg), "{}", format_errors(&src, &errs));
+        assert!(
+            errs.iter().any(|e| e.message == msg),
+            "{}",
+            format_errors(&src, &errs)
+        );
     }
 }
 
@@ -14913,7 +14934,10 @@ fn a_calling_convention_the_target_lacks_is_an_error() {
             String::from(".withStackAlign(.c, 3)"),
             String::from("calling convention incoming stack alignment '3' is not a power of two"),
         ),
-        (String::from("rt"), String::from("unable to resolve comptime value")),
+        (
+            String::from("rt"),
+            String::from("unable to resolve comptime value"),
+        ),
         (
             format!(".{{ .{other} = .{{}} }}"),
             format!("calling convention `{other}` only available on architectures {archs}"),
@@ -14928,7 +14952,11 @@ fn a_calling_convention_the_target_lacks_is_an_error() {
             "const CC = @import(\"std\").builtin.CallingConvention;\nvar rt: CC = .c;\nfn h() callconv({cc}) void {{}}\npub fn main() void {{\n    h();\n}}\n"
         );
         let errs = compile_errors(&src);
-        assert!(errs.iter().any(|e| e.message == msg), "{}", format_errors(&src, &errs));
+        assert!(
+            errs.iter().any(|e| e.message == msg),
+            "{}",
+            format_errors(&src, &errs)
+        );
     }
 }
 
@@ -14985,16 +15013,56 @@ pub fn main() u8 {
 fn a_types_comptime_operands_are_known_and_coerce() {
     let unknown = "unable to resolve comptime value";
     let cases = [
-        ("const c: [z]u8 = undefined;", unknown, "types must be comptime-known"),
-        ("const c: [z:0]u8 = undefined;", unknown, "array length must be comptime-known"),
-        ("var c: u32 align(z) = 0;", unknown, "alignment must be comptime-known"),
-        ("const c: *align(z) u32 = undefined;", unknown, "alignment must be comptime-known"),
-        ("const c: [true]u8 = undefined;", "expected type `usize`, found `bool`", ""),
-        ("const c: [-1]u8 = undefined;", "type `usize` cannot represent integer value `-1`", ""),
-        ("const c: [2.5]u8 = undefined;", "fractional component prevents float value `2.5` from coercion to type `usize`", ""),
-        ("var c: u32 align(3) = 0;", "alignment value '3' is not a power of two", ""),
-        ("const c: *align(0) u32 = undefined;", "alignment must be >= 1", ""),
-        ("const c: *align(1:z:4) u32 = undefined;", unknown, "types must be comptime-known"),
+        (
+            "const c: [z]u8 = undefined;",
+            unknown,
+            "types must be comptime-known",
+        ),
+        (
+            "const c: [z:0]u8 = undefined;",
+            unknown,
+            "array length must be comptime-known",
+        ),
+        (
+            "var c: u32 align(z) = 0;",
+            unknown,
+            "alignment must be comptime-known",
+        ),
+        (
+            "const c: *align(z) u32 = undefined;",
+            unknown,
+            "alignment must be comptime-known",
+        ),
+        (
+            "const c: [true]u8 = undefined;",
+            "expected type `usize`, found `bool`",
+            "",
+        ),
+        (
+            "const c: [-1]u8 = undefined;",
+            "type `usize` cannot represent integer value `-1`",
+            "",
+        ),
+        (
+            "const c: [2.5]u8 = undefined;",
+            "fractional component prevents float value `2.5` from coercion to type `usize`",
+            "",
+        ),
+        (
+            "var c: u32 align(3) = 0;",
+            "alignment value '3' is not a power of two",
+            "",
+        ),
+        (
+            "const c: *align(0) u32 = undefined;",
+            "alignment must be >= 1",
+            "",
+        ),
+        (
+            "const c: *align(1:z:4) u32 = undefined;",
+            unknown,
+            "types must be comptime-known",
+        ),
     ];
     for (decl, msg, note) in cases {
         let src = format!(
@@ -15004,7 +15072,11 @@ fn a_types_comptime_operands_are_known_and_coerce() {
         let hit = |e: &&ZigError| {
             e.message == msg && (note.is_empty() || e.notes.iter().any(|n| n.message == note))
         };
-        assert!(errs.iter().any(|e| hit(&e)), "{}", format_errors(&src, &errs));
+        assert!(
+            errs.iter().any(|e| hit(&e)),
+            "{}",
+            format_errors(&src, &errs)
+        );
     }
 }
 
@@ -15026,7 +15098,11 @@ pub fn main() u8 {
 "#;
     let errs = compile_errors(src);
     let msg = "unable to resolve comptime value";
-    assert!(errs.iter().any(|e| e.message == msg), "{}", format_errors(src, &errs));
+    assert!(
+        errs.iter().any(|e| e.message == msg),
+        "{}",
+        format_errors(src, &errs)
+    );
 }
 
 /// An inline call's result is comptime-known when its body returns a value
@@ -15105,7 +15181,11 @@ fn a_parameter_types_error_is_reported_once() {
         );
         let errs = compile_errors(&src);
         let msg = "type `u8` cannot represent integer value `300`";
-        assert!(errs.len() == 1 && errs[0].message == msg, "{}", format_errors(&src, &errs));
+        assert!(
+            errs.len() == 1 && errs[0].message == msg,
+            "{}",
+            format_errors(&src, &errs)
+        );
     }
 }
 
@@ -15115,19 +15195,45 @@ fn a_parameter_types_error_is_reported_once() {
 #[test]
 fn a_missing_field_is_reported_at_its_name() {
     let cases = [
-        ("const S = struct { a: u32 };\nconst t = blk: {\n    const s: S = .{ .a = 1 };\n    break :blk s.b;\n};\npub fn main() void {\n    _ = t;\n}\n", "s.b", "b", "struct"),
-        ("const S = struct { a: u32 };\npub fn main() void {\n    var s: S = .{ .a = 1 };\n    _ = &s;\n    _ = s.b;\n}\n", "s.b", "b", "struct"),
-        ("const U = union { a: u32, c: f32 };\nconst t = blk: {\n    const u: U = .{ .a = 1 };\n    break :blk u.b;\n};\npub fn main() void {\n    _ = t;\n}\n", "u.b", "b", "union"),
-        ("const S = struct { a: u32 };\nconst t = blk: {\n    const s: S = .{ .a = 1 };\n    break :blk @field(s, \"z\");\n};\npub fn main() void {\n    _ = t;\n}\n", "\"z\"", "z", "struct"),
+        (
+            "const S = struct { a: u32 };\nconst t = blk: {\n    const s: S = .{ .a = 1 };\n    break :blk s.b;\n};\npub fn main() void {\n    _ = t;\n}\n",
+            "s.b",
+            "b",
+            "struct",
+        ),
+        (
+            "const S = struct { a: u32 };\npub fn main() void {\n    var s: S = .{ .a = 1 };\n    _ = &s;\n    _ = s.b;\n}\n",
+            "s.b",
+            "b",
+            "struct",
+        ),
+        (
+            "const U = union { a: u32, c: f32 };\nconst t = blk: {\n    const u: U = .{ .a = 1 };\n    break :blk u.b;\n};\npub fn main() void {\n    _ = t;\n}\n",
+            "u.b",
+            "b",
+            "union",
+        ),
+        (
+            "const S = struct { a: u32 };\nconst t = blk: {\n    const s: S = .{ .a = 1 };\n    break :blk @field(s, \"z\");\n};\npub fn main() void {\n    _ = t;\n}\n",
+            "\"z\"",
+            "z",
+            "struct",
+        ),
     ];
     for (src, access, name, kind) in cases {
         let errs = compile_errors(src);
-        let at = src.find(access).unwrap() + access.len() - name.len() - (access == "\"z\"") as usize * 2;
+        let at = src.find(access).unwrap() + access.len()
+            - name.len()
+            - (access == "\"z\"") as usize * 2;
         let decl = src.find(&format!("{kind} {{")).unwrap();
         let ok = errs.len() == 1
-            && errs[0].message.starts_with(&format!("no field named `{name}` in {kind} `"))
+            && errs[0]
+                .message
+                .starts_with(&format!("no field named `{name}` in {kind} `"))
             && errs[0].span.start as usize == at
-            && errs[0].notes.iter().any(|n| n.message == format!("{kind} declared here") && n.span.start as usize == decl);
+            && errs[0].notes.iter().any(|n| {
+                n.message == format!("{kind} declared here") && n.span.start as usize == decl
+            });
         assert!(ok, "{}", format_errors(src, &errs));
     }
 }
@@ -15196,7 +15302,10 @@ pub fn main() u8 {
     let errs = compile_errors(src);
     let ok = errs.len() == 1
         && errs[0].message == "cannot cast pointer to tuple to `[]u8`"
-        && errs[0].notes.iter().any(|n| n.message == "pointers to tuples can only coerce to constant pointers");
+        && errs[0]
+            .notes
+            .iter()
+            .any(|n| n.message == "pointers to tuples can only coerce to constant pointers");
     assert!(ok, "{}", format_errors(src, &errs));
 }
 
@@ -15232,7 +15341,11 @@ pub fn main() u8 {
     let src = "const P = struct { a: u32, b: u32 };\nconst v = blk: {\n    var p: P = .{ .a = 1, .b = 2 };\n    const q: *P = @fieldParentPtr(\"b\", &p.a);\n    break :blk q.a;\n};\npub fn main() void {\n    _ = v;\n}\n";
     let errs = compile_errors(src);
     let msg = "field `b` has index `1` but pointer value is index `0` of struct `root.P`";
-    assert!(errs.iter().any(|e| e.message == msg), "{}", format_errors(src, &errs));
+    assert!(
+        errs.iter().any(|e| e.message == msg),
+        "{}",
+        format_errors(src, &errs)
+    );
 }
 
 /// A callee that does not return leaves its call unreached, as Zig's
@@ -15244,7 +15357,8 @@ fn a_call_whose_callee_does_not_return_is_unreached() {
     run_zig_both(src, 5);
     let src = "pub fn main() void {\n    const a: u32 = 1;\n    _ = a();\n}\n";
     let errs = compile_errors(src);
-    let ok = errs.len() == 1 && errs[0].message == "type `u32` not a function"
+    let ok = errs.len() == 1
+        && errs[0].message == "type `u32` not a function"
         && errs[0].span.start as usize == src.find("a()").unwrap();
     assert!(ok, "{}", format_errors(src, &errs));
 }
@@ -15291,8 +15405,14 @@ pub fn main() u8 {
 "#;
     run_zig_both(src, 48);
     let cases = [
-        ("var v: @Vector(2, f32) = .{ 1, 2 };\n    _ = &v;\n    const w: @Vector(2, i32) = v;", "expected type `i32`, found `f32`"),
-        ("var v: [2]f32 = .{ 1, 2 };\n    _ = &v;\n    const w: @Vector(2, i32) = v;", "expected type `i32`, found `f32`"),
+        (
+            "var v: @Vector(2, f32) = .{ 1, 2 };\n    _ = &v;\n    const w: @Vector(2, i32) = v;",
+            "expected type `i32`, found `f32`",
+        ),
+        (
+            "var v: [2]f32 = .{ 1, 2 };\n    _ = &v;\n    const w: @Vector(2, i32) = v;",
+            "expected type `i32`, found `f32`",
+        ),
         (
             "const v: @Vector(2, f32) = .{ 1.5, 2 };\n    const w: @Vector(2, i32) = v;",
             "fractional component prevents float value `1.5` from coercion to type `i32`",

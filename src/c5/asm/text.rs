@@ -820,7 +820,9 @@ fn const_ref_at(s: &str) -> Option<(u8, usize)> {
 /// Whether `expr` holds a `%cN` / `%PN` operand reference and every `%` in
 /// it starts one.
 pub(crate) fn only_const_refs(expr: &str) -> bool {
-    let mut refs = expr.match_indices('%').map(|(i, _)| const_ref_at(&expr[i..]));
+    let mut refs = expr
+        .match_indices('%')
+        .map(|(i, _)| const_ref_at(&expr[i..]));
     refs.next().is_some_and(|r| r.is_some()) && refs.all(|r| r.is_some())
 }
 

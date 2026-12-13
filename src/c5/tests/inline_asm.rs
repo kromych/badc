@@ -64,7 +64,12 @@ fn a_constant_operand_displaces_a_based_memory_operand() {
          int k(int x) { int r; __asm__(\"leal %c[k](%%rdi), %%eax\" : \"=a\"(r) : [k] \"i\"(100), \"D\"(x)); return r; }\n",
     )
     .expect("emit");
-    for lea in [&[0x8D, 0x47, 0x04][..], &[0x8D, 0x47, 0xF8], &[0x8D, 0x44, 0x7F, 0x07], &[0x8D, 0x47, 0x64]] {
+    for lea in [
+        &[0x8D, 0x47, 0x04][..],
+        &[0x8D, 0x47, 0xF8],
+        &[0x8D, 0x44, 0x7F, 0x07],
+        &[0x8D, 0x47, 0x64],
+    ] {
         assert!(obj.windows(lea.len()).any(|w| w == lea), "{lea:02x?}");
     }
     let err = emit(

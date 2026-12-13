@@ -247,7 +247,11 @@ impl Sema {
         match a {
             0 => self.err(file, span, "alignment must be >= 1"),
             _ if !a.is_power_of_two() => {
-                self.err(file, span, format!("alignment value '{a}' is not a power of two"));
+                self.err(
+                    file,
+                    span,
+                    format!("alignment value '{a}' is not a power of two"),
+                );
             }
             _ => return Some(a),
         }
@@ -595,10 +599,22 @@ impl Sema {
                     .and_then(|e| self.eval_sentinel(file, cid, env, e, child));
                 let packed = match pt.align_bit_range {
                     Some((b, h)) => Some(PackedOffset {
-                        bit_offset: self.resolve_comptime_int(file, cid, env, b, TypeId::U16, TYPES)?
-                            as u16,
-                        host_size: self.resolve_comptime_int(file, cid, env, h, TypeId::U16, TYPES)?
-                            as u16,
+                        bit_offset: self.resolve_comptime_int(
+                            file,
+                            cid,
+                            env,
+                            b,
+                            TypeId::U16,
+                            TYPES,
+                        )? as u16,
+                        host_size: self.resolve_comptime_int(
+                            file,
+                            cid,
+                            env,
+                            h,
+                            TypeId::U16,
+                            TYPES,
+                        )? as u16,
                     }),
                     None => None,
                 };
@@ -932,7 +948,11 @@ impl Sema {
             ExprKind::Binary { op, lhs, rhs } => {
                 self.eval_binary_expr(EvalSite { file, cid, span }, frame, op, lhs, rhs, target_ty)
             }
-            ExprKind::Field { base, name, name_at } => {
+            ExprKind::Field {
+                base,
+                name,
+                name_at,
+            } => {
                 let base_val = match self.eval_expr_flow(file, cid, frame, base, None) {
                     EvalFlow::Value(v) => v,
                     other => return other,

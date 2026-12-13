@@ -1009,7 +1009,9 @@ impl<'a> FnAnalyzer<'a> {
             }
             // The length of an array, or of the array a pointer points to, is
             // its type's.
-            ExprKind::Field { base, name, .. } if name == "len" && self.local_has_array_len(*base) => {
+            ExprKind::Field { base, name, .. }
+                if name == "len" && self.local_has_array_len(*base) =>
+            {
                 false
             }
             // A `comptime` field is read from the type; the evaluator decides.
@@ -1637,8 +1639,8 @@ impl<'a> FnAnalyzer<'a> {
                     let env = self.current_comptime_env();
                     let explicit_ty =
                         ty.and_then(|e| self.sema.eval_type_expr(self.file, self.cid, &env, e));
-                    let align = align
-                        .and_then(|e| self.sema.resolve_align(self.file, self.cid, &env, e));
+                    let align =
+                        align.and_then(|e| self.sema.resolve_align(self.file, self.cid, &env, e));
                     let field_ct = match self.sema.types.get(rhs_ty) {
                         TypeKind::Struct(s) => s.fields.get(i).and_then(|f| f.comptime_val_idx),
                         _ => None,
@@ -1866,7 +1868,8 @@ impl<'a> FnAnalyzer<'a> {
                     && !self.sema.types.is_zero_sized(ty)
                     && !self.sema.comptime_only(ty)
                 {
-                    self.sema.err(self.file, span, "local variable in naked function");
+                    self.sema
+                        .err(self.file, span, "local variable in naked function");
                 }
                 // A naked function has no frame for a comptime-known constant.
                 if self.in_naked_fn()
@@ -2519,9 +2522,11 @@ impl<'a> FnAnalyzer<'a> {
                 target_ty,
                 span,
             ),
-            ExprKind::Field { base, name, name_at } => {
-                self.check_field(base, (&name, name_at), target_ty, span)
-            }
+            ExprKind::Field {
+                base,
+                name,
+                name_at,
+            } => self.check_field(base, (&name, name_at), target_ty, span),
             ExprKind::Deref(base) => {
                 let b = self.check_expr(base, None);
                 let child = match self.sema.types.get(b.ty).clone() {
@@ -2915,7 +2920,12 @@ impl<'a> FnAnalyzer<'a> {
                     }
                     let inner = match expr {
                         Expr {
-                            kind: ExprKind::Field { base, name, name_at },
+                            kind:
+                                ExprKind::Field {
+                                    base,
+                                    name,
+                                    name_at,
+                                },
                             span: fspan,
                         } => self.check_field_as(base, (&name, name_at), inner_target, fspan, true),
                         _ => self.check_expr(operand, inner_target),
@@ -5322,7 +5332,8 @@ impl<'a> FnAnalyzer<'a> {
                         span,
                     };
                 }
-                self.sema.report_missing_field(self.file, name_at, base.ty, fname);
+                self.sema
+                    .report_missing_field(self.file, name_at, base.ty, fname);
                 self.void_expr(span)
             }
             TypeKind::Union(u) => {
@@ -5340,7 +5351,8 @@ impl<'a> FnAnalyzer<'a> {
                         span,
                     };
                 }
-                self.sema.report_missing_field(self.file, name_at, base.ty, fname);
+                self.sema
+                    .report_missing_field(self.file, name_at, base.ty, fname);
                 self.void_expr(span)
             }
             _ => {
@@ -5847,7 +5859,12 @@ impl<'a> FnAnalyzer<'a> {
         }
 
         // 2. Method call (`obj.method(...)`) or namespace call (`Mod.func(...)`).
-        if let ExprKind::Field { base, name, name_at } = ce.kind.clone() {
+        if let ExprKind::Field {
+            base,
+            name,
+            name_at,
+        } = ce.kind.clone()
+        {
             // Check namespace call first (comptime `Type` base).
             if let Some(cv) = self.try_eval_comptime(base, None)
                 && cv.ty == TypeId::TYPE
@@ -6179,7 +6196,10 @@ impl<'a> FnAnalyzer<'a> {
             return call;
         }
         let args: Vec<TypedComptime> = (specs.iter())
-            .map(|(t, ct)| ct.clone().unwrap_or(TypedComptime::new(*t, ComptimeVal::RuntimeValue)))
+            .map(|(t, ct)| {
+                ct.clone()
+                    .unwrap_or(TypedComptime::new(*t, ComptimeVal::RuntimeValue))
+            })
             .collect();
         let (cp, site) = (self.sema.begin_speculation(), self.site(span));
         let res = (self.sema).comptime_scope(false, |s| s.call_comptime_fn(key, &args, site));
@@ -6330,7 +6350,11 @@ impl<'a> FnAnalyzer<'a> {
             TypeKind::NoReturn => return callee,
             _ => {
                 let name = self.sema.types.type_name(callee.ty);
-                self.sema.err(self.file, callee.span, format!("type `{name}` not a function"));
+                self.sema.err(
+                    self.file,
+                    callee.span,
+                    format!("type `{name}` not a function"),
+                );
                 return self.void_expr(span);
             }
         };
@@ -10819,7 +10843,10 @@ impl<'a> FnAnalyzer<'a> {
                 };
                 let Some(offset) = offset.map(|o| o as i64) else {
                     let at = self.expr_span(args[0]);
-                    if !self.sema.report_missing_field(self.file, at, parent_ty, &fname) {
+                    if !self
+                        .sema
+                        .report_missing_field(self.file, at, parent_ty, &fname)
+                    {
                         let tname = self.sema.types.type_name(parent_ty);
                         let msg = format!("type `{tname}` does not support field access");
                         self.sema.err(self.file, at, msg);
@@ -11464,7 +11491,9 @@ impl<'a> FnAnalyzer<'a> {
                         || d.sentinel.is_none() && !matches!(d.size, PtrSize::C | PtrSize::Many))
             }
             // A pointer to a tuple coerced to a slice has its own report.
-            TypeKind::Struct(st) => st.is_tuple && (st.fields.is_empty() || d.size == PtrSize::Slice),
+            TypeKind::Struct(st) => {
+                st.is_tuple && (st.fields.is_empty() || d.size == PtrSize::Slice)
+            }
             _ => false,
         };
         let (sp, dp) = (s.packed.unwrap_or_default(), d.packed.unwrap_or_default());
@@ -11641,7 +11670,12 @@ impl<'a> FnAnalyzer<'a> {
     /// `coerceTupleToSlicePtrs`: the tuple loaded, coerced to an array and
     /// referenced. A tuple of `comptime` fields is a constant array; another
     /// is copied to a temporary. `None` for any other pointer coercion.
-    fn coerce_tuple_ptr(&mut self, expr: HirExpr, (sp, dp): (&PtrTypeInfo, &PtrTypeInfo), dst_ty: TypeId) -> Option<HirExpr> {
+    fn coerce_tuple_ptr(
+        &mut self,
+        expr: HirExpr,
+        (sp, dp): (&PtrTypeInfo, &PtrTypeInfo),
+        dst_ty: TypeId,
+    ) -> Option<HirExpr> {
         let span = expr.span;
         let TypeKind::Struct(st) = self.sema.types.get(sp.child).clone() else {
             return None;
@@ -11654,31 +11688,71 @@ impl<'a> FnAnalyzer<'a> {
         if !dp.is_const && n > 0 {
             let name = self.sema.types.type_name(dst_ty);
             let msg = format!("cannot cast pointer to tuple to `{name}`");
-            let note = (span, String::from("pointers to tuples can only coerce to constant pointers"));
+            let note = (
+                span,
+                String::from("pointers to tuples can only coerce to constant pointers"),
+            );
             self.sema.err_with_notes(self.file, span, &msg, vec![note]);
             return Some(self.void_expr(span));
         }
         let aptr = self.sema.types.intern_one_ptr(arr, true);
         let known: Option<Vec<ComptimeVal>> = (st.fields.iter())
-            .map(|f| f.comptime_val_idx.filter(|_| f.is_comptime).map(|ci| self.sema.comptime_defaults[ci].val.clone()))
+            .map(|f| {
+                f.comptime_val_idx
+                    .filter(|_| f.is_comptime)
+                    .map(|ci| self.sema.comptime_defaults[ci].val.clone())
+            })
             .collect();
         let ptr = match known {
             Some(vals) => {
                 let tuple = TypedComptime::new(sp.child, ComptimeVal::Struct(vals));
                 let a = self.sema.coerce_comptime(self.file, span, tuple, arr);
-                let ptr = ComptimePtr::Const { val: Box::new(a.val), ty: arr };
-                let ptr = self.comptime_to_hir(TypedComptime::new(aptr, ComptimeVal::Ptr(ptr)), None, span);
+                let ptr = ComptimePtr::Const {
+                    val: Box::new(a.val),
+                    ty: arr,
+                };
+                let ptr = self.comptime_to_hir(
+                    TypedComptime::new(aptr, ComptimeVal::Ptr(ptr)),
+                    None,
+                    span,
+                );
                 followed_by(expr, ptr, span)
             }
             None => {
-                let loaded = HirExpr { kind: HirExprKind::Deref(Box::new(expr)), ty: sp.child, span };
+                let loaded = HirExpr {
+                    kind: HirExprKind::Deref(Box::new(expr)),
+                    ty: sp.child,
+                    span,
+                };
                 let value = self.coerce_hir(loaded, arr);
                 let tmp = self.alloc_local(String::from("__tuple_array"), arr, false, None, span);
-                let init = HirStmt::InitLocal { local: tmp, value: Some(value), span };
-                let local = HirExpr { kind: HirExprKind::Local(tmp), ty: arr, span };
-                let addr = HirExpr { kind: HirExprKind::AddrOf(Box::new(local)), ty: aptr, span };
-                let block = HirBlock { label: None, stmts: vec![init], result: Some(Box::new(addr)), ty: aptr, span };
-                HirExpr { kind: HirExprKind::Block(block), ty: aptr, span }
+                let init = HirStmt::InitLocal {
+                    local: tmp,
+                    value: Some(value),
+                    span,
+                };
+                let local = HirExpr {
+                    kind: HirExprKind::Local(tmp),
+                    ty: arr,
+                    span,
+                };
+                let addr = HirExpr {
+                    kind: HirExprKind::AddrOf(Box::new(local)),
+                    ty: aptr,
+                    span,
+                };
+                let block = HirBlock {
+                    label: None,
+                    stmts: vec![init],
+                    result: Some(Box::new(addr)),
+                    ty: aptr,
+                    span,
+                };
+                HirExpr {
+                    kind: HirExprKind::Block(block),
+                    ty: aptr,
+                    span,
+                }
             }
         };
         Some(self.coerce_hir(ptr, dst_ty))
@@ -11749,7 +11823,12 @@ impl<'a> FnAnalyzer<'a> {
     /// scope, to `dst` where Zig rejects it: a run-time number coerces only
     /// to a type holding all its values, a comptime-known one if it fits.
     /// The comptime value coerced to `dst`'s payload, when that decided it.
-    fn check_coercion(&mut self, src: ExprId, value: &HirExpr, dst: TypeId) -> Option<TypedComptime> {
+    fn check_coercion(
+        &mut self,
+        src: ExprId,
+        value: &HirExpr,
+        dst: TypeId,
+    ) -> Option<TypedComptime> {
         let (mut num_src, mut num_dst) = (value.ty, dst);
         let t = &self.sema.types;
         let wraps = |k: &TypeKind| matches!(k, TypeKind::ErrorUnion { .. } | TypeKind::Optional(_));
@@ -11794,7 +11873,11 @@ impl<'a> FnAnalyzer<'a> {
         match self.try_eval_comptime(src, None) {
             Some(cv) => Some(self.sema.coerce_comptime(self.file, value.span, cv, target)),
             None => {
-                let (s, d) = if elementwise { (num_src, num_dst) } else { (value.ty, target) };
+                let (s, d) = if elementwise {
+                    (num_src, num_dst)
+                } else {
+                    (value.ty, target)
+                };
                 (self.sema).err_coercion(self.file, value.span, s, d);
                 None
             }

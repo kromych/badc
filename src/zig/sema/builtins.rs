@@ -218,7 +218,9 @@ impl Sema {
                 let bytes = name_cv.val.as_bytes(&self.heap, &self.types)?;
                 let fname = String::from_utf8(bytes).ok()?;
                 let ptr = self.arg_val(file, cid, frame, *args.get(1)?, None)?;
-                let Some(dst) = target_ty.filter(|&t| matches!(self.types.get(t), TypeKind::Pointer(_))) else {
+                let Some(dst) =
+                    target_ty.filter(|&t| matches!(self.types.get(t), TypeKind::Pointer(_)))
+                else {
                     self.err(file, span, "@fieldParentPtr must have a known result type");
                     return None;
                 };
@@ -446,25 +448,42 @@ impl Sema {
             self.ensure_container_fields(c);
         }
         let field = match self.types.get(parent) {
-            TypeKind::Struct(s) => (s.fields.iter().position(|f| f.name == fname)).map(|i| (i, s.fields[i].offset)),
-            TypeKind::Union(u) => (u.fields.iter().position(|f| f.name == fname)).map(|i| (i, u.payload_offset)),
+            TypeKind::Struct(s) => {
+                (s.fields.iter().position(|f| f.name == fname)).map(|i| (i, s.fields[i].offset))
+            }
+            TypeKind::Union(u) => {
+                (u.fields.iter().position(|f| f.name == fname)).map(|i| (i, u.payload_offset))
+            }
             _ => None,
         };
         let Some((idx, offset)) = field else {
             if !self.report_missing_field(file, name_at, parent, fname) {
                 let name = self.types.type_name(parent);
-                self.err(file, span, format!("expected pointer to struct or union; found `*{name}`"));
+                self.err(
+                    file,
+                    span,
+                    format!("expected pointer to struct or union; found `*{name}`"),
+                );
             }
             return None;
         };
         let val = match ptr.val {
             ComptimeVal::RuntimeValue => ComptimeVal::RuntimeValue,
             ComptimeVal::Ptr(ComptimePtr::Global { id, offset: at }) => {
-                ComptimeVal::Ptr(ComptimePtr::Global { id, offset: at - offset as i64 })
+                ComptimeVal::Ptr(ComptimePtr::Global {
+                    id,
+                    offset: at - offset as i64,
+                })
             }
-            ComptimeVal::Ptr(ComptimePtr::Slot { slot, mut path, offset: 0 })
-                if matches!(path.last(), Some(ComptimePathStep::Field(_)))
-                    && self.heap.path_type(&self.types, slot, &path[..path.len() - 1]) == parent =>
+            ComptimeVal::Ptr(ComptimePtr::Slot {
+                slot,
+                mut path,
+                offset: 0,
+            }) if matches!(path.last(), Some(ComptimePathStep::Field(_)))
+                && self
+                    .heap
+                    .path_type(&self.types, slot, &path[..path.len() - 1])
+                    == parent =>
             {
                 if let Some(&ComptimePathStep::Field(at)) = path.last()
                     && at != idx
@@ -477,7 +496,11 @@ impl Sema {
                     return None;
                 }
                 path.pop();
-                ComptimeVal::Ptr(ComptimePtr::Slot { slot, path, offset: 0 })
+                ComptimeVal::Ptr(ComptimePtr::Slot {
+                    slot,
+                    path,
+                    offset: 0,
+                })
             }
             _ => {
                 self.err(file, ptr_at, "pointer value not based on parent struct");
@@ -673,7 +696,8 @@ impl Sema {
                 Some(TypedComptime::new(dst, out))
             }
             "ptrCast" | "alignCast" | "constCast" | "volatileCast" => {
-                let inner = (target_ty).filter(|_| self.cast_chain_ends_in_field_parent_ptr(file, args[0]));
+                let inner =
+                    (target_ty).filter(|_| self.cast_chain_ends_in_field_parent_ptr(file, args[0]));
                 let val = self.arg_val(file, cid, frame, *args.first()?, inner)?;
                 let own = match name {
                     "constCast" => self.types.without_qualifier(val.ty, true),

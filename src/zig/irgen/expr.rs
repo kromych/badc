@@ -1727,7 +1727,13 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
 
     /// Builds the array literal of type `ty` at `dst`, its sentinel after
     /// the elements.
-    fn array_init_at(&mut self, elems: &[HirExpr], sentinel: Option<&HirExpr>, ty: TypeId, dst: ValueId) {
+    fn array_init_at(
+        &mut self,
+        elems: &[HirExpr],
+        sentinel: Option<&HirExpr>,
+        ty: TypeId,
+        dst: ValueId,
+    ) {
         let sz = self.types().size_of(ty) as i64;
         let al = self.types().align_of(ty).max(1) as u32;
         self.b.mzero(dst, sz, al);
@@ -4671,7 +4677,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             let variadic = ef.is_varargs;
             let fixed = self.fixed_call_args(&ef.params, &abi);
             let fp_mask = self.call_fp_mask(&abi, variadic);
-            let v = self.b.call(pc, call_args, fixed, abi.ret_is_fp, fp_mask, abi.conv);
+            let v = self
+                .b
+                .call(pc, call_args, fixed, abi.ret_is_fp, fp_mask, abi.conv);
             if variadic {
                 self.b.set_call_variadic(v, fixed);
             }

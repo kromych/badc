@@ -15,7 +15,7 @@ use crate::zig::types::*;
 
 use super::comptime_val::*;
 use super::eval::{DeferItem, EvalEnv, LocalSlot, const_env};
-use super::{CALL_ARGS, DeclBinding, EvalSite, Sema};
+use super::{CALL_ARGS, CallPos, DeclBinding, EvalSite, Sema};
 use crate::c5::bigint::BigInt;
 use crate::c5::softfloat::F128;
 use core::cmp::Ordering;
@@ -1024,7 +1024,7 @@ impl<'a> FnAnalyzer<'a> {
                     || self.expr_references_runtime_local(*start)
                     || end.is_some_and(|e| self.expr_references_runtime_local(e))
             }
-            ExprKind::Call { callee, args } => {
+            ExprKind::Call { callee, args, .. } => {
                 self.expr_references_runtime_local(*callee)
                     || args.iter().any(|&a| self.expr_references_runtime_local(a))
             }
@@ -2604,7 +2604,11 @@ impl<'a> FnAnalyzer<'a> {
                 end,
                 sentinel,
             } => self.check_slice(base, start, end, sentinel, span),
-            ExprKind::Call { callee, args } => self.check_call(callee, &args, target_ty, span),
+            ExprKind::Call {
+                callee,
+                args,
+                lparen,
+            } => self.check_call(callee, &args, target_ty, CallPos { span, lparen }),
             ExprKind::BuiltinCall { name, args } => {
                 self.check_builtin(&name, &args, target_ty, span)
             }
@@ -4331,12 +4335,17 @@ impl<'a> FnAnalyzer<'a> {
             .expr(inner_expr)
             .kind
         {
-            ExprKind::Call { callee, args } => Some((*callee, args.clone())),
+            &ExprKind::Call {
+                callee,
+                ref args,
+                lparen,
+            } => Some((callee, args.clone(), lparen)),
             _ => None,
         };
         let diags = self.sema.reports;
-        let decl_call =
-            decl_call.and_then(|(c, args)| Some((self.decl_literal_fn(c, target_ty)?, args)));
+        let decl_call = decl_call.and_then(|(c, args, lparen)| {
+            Some((self.decl_literal_fn(c, target_ty)?, args, lparen))
+        });
         // A comptime-known operand decides the branch by its value, which
         // leaves its inferred error set unresolved, as in Zig.
         let known = match decl_call {
@@ -4351,7 +4360,9 @@ impl<'a> FnAnalyzer<'a> {
             _ => false,
         };
         let inner = match decl_call {
-            Some((key, args)) => self.call_fn_template(&key, None, &args, None, span),
+            Some((key, args, lparen)) => {
+                self.call_fn_template(&key, None, &args, None, CallPos { span, lparen })
+            }
             None => self.check_expr(inner_expr, None),
         };
         if !matches!(self.sema.types.get(inner.ty), TypeKind::ErrorUnion { .. }) {
@@ -5726,8 +5737,9 @@ impl<'a> FnAnalyzer<'a> {
         callee_expr: ExprId,
         arg_exprs: &[ExprId],
         target_ty: Option<TypeId>,
-        span: Span,
+        pos: CallPos,
     ) -> HirExpr {
+        let span = pos.span;
         let ce = self.sema.files[self.file.0 as usize]
             .ast
             .expr(callee_expr)
@@ -5736,10 +5748,10 @@ impl<'a> FnAnalyzer<'a> {
         // 1. Decl literal call: `.init(args...)` inferred from `target_ty`
         let decl = self.decl_literal_binding(callee_expr, target_ty);
         if let Some(key) = decl.as_ref().and_then(|b| b.fn_template().cloned()) {
-            return self.call_fn_template(&key, None, arg_exprs, target_ty, span);
+            return self.call_fn_template(&key, None, arg_exprs, target_ty, pos);
         }
         if let Some((id, ty)) = decl.as_ref().and_then(DeclBinding::extern_fn) {
-            return self.call_extern_fn(id, ty, None, arg_exprs, span);
+            return self.call_extern_fn(id, ty, None, arg_exprs, pos);
         }
 
         // 2. Method call (`obj.method(...)`) or namespace call (`Mod.func(...)`).
@@ -5756,15 +5768,15 @@ impl<'a> FnAnalyzer<'a> {
                     | DeclBinding::Comptime(TypedComptime {
                         val: ComptimeVal::FnTemplate(key),
                         ..
-                    }) => self.call_fn_template(&key, None, arg_exprs, target_ty, span),
+                    }) => self.call_fn_template(&key, None, arg_exprs, target_ty, pos),
                     DeclBinding::ExternFn { id, ty }
                     | DeclBinding::Comptime(TypedComptime {
                         val: ComptimeVal::ExternFn(id),
                         ty,
-                    }) => self.call_extern_fn(id, ty, None, arg_exprs, span),
+                    }) => self.call_extern_fn(id, ty, None, arg_exprs, pos),
                     _ => {
                         let cal = self.binding_to_hir(binding, None, span);
-                        self.call_indirect(cal, arg_exprs, span)
+                        self.call_indirect(cal, arg_exprs, pos)
                     }
                 };
             }
@@ -5784,18 +5796,18 @@ impl<'a> FnAnalyzer<'a> {
                     Some((recv_hir, recv_ct)),
                     arg_exprs,
                     target_ty,
-                    span,
+                    pos,
                 );
             }
             if let Some((id, ty)) = method.as_ref().and_then(DeclBinding::extern_fn) {
-                return self.call_extern_fn(id, ty, Some(recv_hir), arg_exprs, span);
+                return self.call_extern_fn(id, ty, Some(recv_hir), arg_exprs, pos);
             }
-            if let Some(h) = self.call_known_fn(callee_expr, arg_exprs, target_ty, span) {
+            if let Some(h) = self.call_known_fn(callee_expr, arg_exprs, target_ty, pos) {
                 return h;
             }
             // Otherwise, `obj.fn_ptr_field(args...)`
             let field_hir = self.check_field(base, &name, None, span);
-            return self.call_indirect(field_hir, arg_exprs, span);
+            return self.call_indirect(field_hir, arg_exprs, pos);
         }
 
         // 3. Direct identifier call (`foo(args...)`).
@@ -5807,36 +5819,36 @@ impl<'a> FnAnalyzer<'a> {
                         | DeclBinding::Comptime(TypedComptime {
                             val: ComptimeVal::FnTemplate(key),
                             ..
-                        }) => self.call_fn_template(&key, None, arg_exprs, target_ty, span),
+                        }) => self.call_fn_template(&key, None, arg_exprs, target_ty, pos),
                         DeclBinding::ExternFn { id, ty }
                         | DeclBinding::Comptime(TypedComptime {
                             val: ComptimeVal::ExternFn(id),
                             ty,
-                        }) => self.call_extern_fn(id, ty, None, arg_exprs, span),
+                        }) => self.call_extern_fn(id, ty, None, arg_exprs, pos),
                         _ => {
                             let cal = self.binding_to_hir(binding, None, span);
-                            self.call_indirect(cal, arg_exprs, span)
+                            self.call_indirect(cal, arg_exprs, pos)
                         }
                     };
                 }
             } else if let Some(LocalEntry::Comptime(cv)) = self.lookup_local(name) {
                 if let ComptimeVal::FnTemplate(key) = cv.val {
-                    return self.call_fn_template(&key, None, arg_exprs, target_ty, span);
+                    return self.call_fn_template(&key, None, arg_exprs, target_ty, pos);
                 }
                 if let ComptimeVal::ExternFn(id) = cv.val {
-                    return self.call_extern_fn(id, cv.ty, None, arg_exprs, span);
+                    return self.call_extern_fn(id, cv.ty, None, arg_exprs, pos);
                 }
             }
         }
 
         // 4. Indirect call through function pointer or comptime-resolved template.
         if !matches!(ce.kind, ExprKind::Call { .. })
-            && let Some(h) = self.call_known_fn(callee_expr, arg_exprs, target_ty, span)
+            && let Some(h) = self.call_known_fn(callee_expr, arg_exprs, target_ty, pos)
         {
             return h;
         }
         let cal = self.check_expr(callee_expr, None);
-        self.call_indirect(cal, arg_exprs, span)
+        self.call_indirect(cal, arg_exprs, pos)
     }
 
     /// A callee that is a comptime-known function body, such as a field of a
@@ -5846,16 +5858,14 @@ impl<'a> FnAnalyzer<'a> {
         callee_expr: ExprId,
         arg_exprs: &[ExprId],
         target_ty: Option<TypeId>,
-        span: Span,
+        pos: CallPos,
     ) -> Option<HirExpr> {
         let cv = self.try_eval_comptime(callee_expr, None)?;
         match cv.val {
             ComptimeVal::FnTemplate(key) => {
-                Some(self.call_fn_template(&key, None, arg_exprs, target_ty, span))
+                Some(self.call_fn_template(&key, None, arg_exprs, target_ty, pos))
             }
-            ComptimeVal::ExternFn(id) => {
-                Some(self.call_extern_fn(id, cv.ty, None, arg_exprs, span))
-            }
+            ComptimeVal::ExternFn(id) => Some(self.call_extern_fn(id, cv.ty, None, arg_exprs, pos)),
             _ => None,
         }
     }
@@ -5866,8 +5876,9 @@ impl<'a> FnAnalyzer<'a> {
         receiver: Option<(HirExpr, Option<TypedComptime>)>,
         arg_exprs: &[ExprId],
         target_ty: Option<TypeId>,
-        span: Span,
+        pos: CallPos,
     ) -> HirExpr {
+        let span = pos.span;
         let decl = self.sema.files[key.file.0 as usize]
             .ast
             .decl(key.decl)
@@ -6042,6 +6053,7 @@ impl<'a> FnAnalyzer<'a> {
             kind: HirExprKind::Call {
                 callee: fid,
                 args: coerced_args,
+                at: pos.lparen,
             },
             ty: ret_ty,
             span,
@@ -6139,8 +6151,9 @@ impl<'a> FnAnalyzer<'a> {
         fn_ty: TypeId,
         receiver: Option<HirExpr>,
         arg_exprs: &[ExprId],
-        span: Span,
+        pos: CallPos,
     ) -> HirExpr {
+        let span = pos.span;
         let (param_tys, ret_ty, is_varargs) = match self.sema.types.get(fn_ty).clone() {
             TypeKind::Fn(fi) => (fi.params, fi.ret, fi.is_varargs),
             _ => (Vec::new(), TypeId::VOID, false),
@@ -6154,13 +6167,18 @@ impl<'a> FnAnalyzer<'a> {
         }
         args.extend(self.check_call_args(rest, is_varargs, arg_exprs));
         HirExpr {
-            kind: HirExprKind::CallExtern { callee: id, args },
+            kind: HirExprKind::CallExtern {
+                callee: id,
+                args,
+                at: pos.lparen,
+            },
             ty: ret_ty,
             span,
         }
     }
 
-    fn call_indirect(&mut self, callee: HirExpr, arg_exprs: &[ExprId], span: Span) -> HirExpr {
+    fn call_indirect(&mut self, callee: HirExpr, arg_exprs: &[ExprId], pos: CallPos) -> HirExpr {
+        let span = pos.span;
         let fn_ty = match self.sema.types.get(callee.ty).clone() {
             TypeKind::Pointer(p) if matches!(self.sema.types.get(p.child), TypeKind::Fn(_)) => {
                 p.child
@@ -6188,6 +6206,7 @@ impl<'a> FnAnalyzer<'a> {
                 callee: Box::new(callee),
                 args,
                 fn_ty,
+                at: pos.lparen,
             },
             ty: ret_ty,
             span,
@@ -6550,7 +6569,9 @@ impl<'a> FnAnalyzer<'a> {
         };
         let args = [modifier, callee, tuple];
         if self.sema.tuple_literal_elems(self.file, tuple).is_some() {
-            let node = self.sema.call_builtin_node(self.file, args, 0, false);
+            let node = self
+                .sema
+                .call_builtin_node(self.file, (args, span.start), 0, false);
             return self.check_expr(node, target_ty);
         }
         let bound = self.sema.files[self.file.0 as usize]
@@ -6569,7 +6590,9 @@ impl<'a> FnAnalyzer<'a> {
             }
         };
         if !bound {
-            let node = self.sema.call_builtin_node(self.file, args, len, false);
+            let node = self
+                .sema
+                .call_builtin_node(self.file, (args, span.start), len, false);
             return self.check_expr(node, target_ty);
         }
         self.scopes.push(Scope::new());
@@ -6580,7 +6603,9 @@ impl<'a> FnAnalyzer<'a> {
             comptime_val: None,
         };
         self.bind_local(String::from(CALL_ARGS), entry);
-        let node = self.sema.call_builtin_node(self.file, args, len, true);
+        let node = self
+            .sema
+            .call_builtin_node(self.file, (args, span.start), len, true);
         let call = self.check_expr(node, target_ty);
         self.scopes.pop();
         let ty = call.ty;
@@ -11228,7 +11253,11 @@ impl<'a> FnAnalyzer<'a> {
                     };
                     let args = vec![msg, null];
                     return HirExpr {
-                        kind: HirExprKind::Call { callee, args },
+                        kind: HirExprKind::Call {
+                            callee,
+                            args,
+                            at: span.start,
+                        },
                         ty: TypeId::NORETURN,
                         span,
                     };

@@ -58,6 +58,7 @@ impl SrcPos {
     pub(crate) fn inst_src(self) -> crate::c5::ir::InstSrc {
         crate::c5::ir::InstSrc {
             line: self.line,
+            col: 0,
             file: u32::from(self.file),
             offset: self.offset,
         }

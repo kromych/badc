@@ -45,7 +45,8 @@ It is the opt-in `zig` Cargo feature, part of neither `default` nor `full`
    operations (`@splat`, `@shuffle`, `@select`, `@reduce`, lane arithmetic),
    saturating and `*WithOverflow` arithmetic, packed field access, optionals
    and error unions, inline `asm`, the `--zig-test` runner, and DWARF line
-   and variable information.
+   and variable information: a unit of `DW_LANG_Zig`, each function under
+   its declaration's name, and a call's row at its `(`, as in Zig.
 5. **Bundled modules (`stdlib.rs`)**: `builtin`, generated for the target,
    the build mode and whether tests are built, and a `std` written in Zig:
    `builtin`, `Target`, `c`, `debug`, `log`, `os`, `fs`, `mem`, `heap`,
@@ -101,6 +102,6 @@ builds each one on its own. `-c -o` does not take C inputs beside Zig ones.
 - Comptime calls nest at most 1000 deep.
 - The bundled `std` is a subset of Zig's; its `std.math` calls the C
   library, so results follow the platform's libm.
-- The debugger and DWARF name a function by its link name
+- The VM debugger names a function by its link name
   (`__zig_f<N>_<name>` for a function that is neither `export` nor
   `extern`).

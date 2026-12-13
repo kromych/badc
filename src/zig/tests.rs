@@ -14300,3 +14300,38 @@ pub fn main() u8 {
         42,
     );
 }
+
+/// A Zig unit's DWARF names its language and each function by its
+/// declaration, and a call's row is at its `(`, as Zig's AstGen places it.
+#[cfg(feature = "debuginfo")]
+#[test]
+fn debug_info_is_zig_named_and_columned() {
+    let src = "\
+noinline fn inner(n: u32) u32 {
+    return n + 1;
+}
+pub fn main() u8 {
+    var k: u32 = 3;
+    _ = &k;
+    return @intCast(inner(k));
+}
+";
+    let opts = CompileOptions {
+        target: Target::LinuxX64,
+        ..CompileOptions::default()
+    };
+    let prog = compile_source_with_options(src, &opts)
+        .unwrap_or_else(|errs| panic!("{}", format_errors(src, &errs)));
+    let info = crate::c5::elf_debug_info(&prog, Target::LinuxX64);
+    let unit = &info.units[0];
+    assert_eq!(unit.language, 0x27, "DW_LANG_Zig");
+    let names: alloc::vec::Vec<&str> = unit.functions.iter().map(|f| f.name.as_str()).collect();
+    assert!(
+        names.contains(&"inner") && names.contains(&"main"),
+        "{names:?}"
+    );
+    let rows: alloc::vec::Vec<(u32, u32)> = (unit.lines.iter())
+        .flat_map(|s| s.rows.iter().map(|r| (r.line, r.column)))
+        .collect();
+    assert!(rows.contains(&(7, 26)), "the `(` of `inner(k)`: {rows:?}");
+}

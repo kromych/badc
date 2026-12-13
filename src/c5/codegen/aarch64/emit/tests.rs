@@ -1573,7 +1573,7 @@ fn emit_return_42() {
     let mut tlv_fx = Vec::new();
     let mut tlv_desc = Vec::new();
     let mut pc_to_native = alloc::vec![usize::MAX; func.end_pc + 1];
-    let mut ssa_line_rows: Vec<(usize, u32, u32)> = Vec::new();
+    let mut ssa_line_rows: Vec<crate::c5::codegen::LineRow> = Vec::new();
     let mut prologue_native: alloc::collections::BTreeMap<usize, usize> =
         alloc::collections::BTreeMap::new();
     let mut elf_tpoff = Vec::new();
@@ -2813,7 +2813,7 @@ fn emit_return_one_plus_two() {
     let mut tlv_fx = Vec::new();
     let mut tlv_desc = Vec::new();
     let mut pc_to_native = alloc::vec![usize::MAX; func.end_pc + 1];
-    let mut ssa_line_rows: Vec<(usize, u32, u32)> = Vec::new();
+    let mut ssa_line_rows: Vec<crate::c5::codegen::LineRow> = Vec::new();
     let mut prologue_native: alloc::collections::BTreeMap<usize, usize> =
         alloc::collections::BTreeMap::new();
     let mut elf_tpoff = Vec::new();
@@ -2918,7 +2918,7 @@ fn emit_if_else_returns() {
     let mut tlv_fx = Vec::new();
     let mut tlv_desc = Vec::new();
     let mut pc_to_native = alloc::vec![usize::MAX; func.end_pc + 1];
-    let mut ssa_line_rows: Vec<(usize, u32, u32)> = Vec::new();
+    let mut ssa_line_rows: Vec<crate::c5::codegen::LineRow> = Vec::new();
     let mut prologue_native: alloc::collections::BTreeMap<usize, usize> =
         alloc::collections::BTreeMap::new();
     let mut elf_tpoff = Vec::new();

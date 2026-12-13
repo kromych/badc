@@ -2385,6 +2385,18 @@ impl core::ops::Index<usize> for PcMap {
     }
 }
 
+/// A `.debug_line` row: the instruction whose first byte is at `at` in
+/// `Build::text` belongs to `line` and `col` of file `file`, an index into
+/// `Program::source_files`. `col` is 1-based, 0 where the frontend records
+/// none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LineRow {
+    pub at: usize,
+    pub line: u32,
+    pub col: u32,
+    pub file: u32,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct Build {
     /// What the lowering's sink reported, at the level each row
@@ -2584,15 +2596,10 @@ pub(crate) struct Build {
     /// resolve them through the linker's merged symbol table.
     #[allow(dead_code)] // consumed only by the std-only elf_reloc writer
     pub user_extern_data_refs: Vec<UserExternDataRef>,
-    /// SSA-side `.debug_line` rows: each `(native_pc, line,
-    /// file_idx)` entry says "the instruction whose first byte
-    /// lives at `native_pc` in `Build::text` corresponds to source
-    /// line `line` of file `file_idx`". Populated by the per-arch
-    /// SSA emit each time the walker-recorded source position
-    /// changes between consecutive `Inst`s. `file_idx` is an index
-    /// into `Program::source_files`. Empty for builds whose SSA
-    /// has no source info attached.
-    pub ssa_line_rows: Vec<(usize, u32, u32)>,
+    /// SSA-side `.debug_line` rows, one each time the source position
+    /// recorded for consecutive instructions changes. Empty for builds
+    /// whose SSA has no source info attached.
+    pub ssa_line_rows: Vec<LineRow>,
     /// Per-Build resolved import set. Built by lowering once it knows
     /// which libc ops the program uses; consumed by the wire-format
     /// writer to populate the IAT / dynsym / __got tables.

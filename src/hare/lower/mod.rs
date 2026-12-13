@@ -263,6 +263,7 @@ fn lower_function(db: &mut DataBuilder<'_>, hf: &HirFunc, target: Target) -> Fun
     if hf.body.loc.line > 0 {
         b.set_src(crate::c5::ir::InstSrc {
             line: hf.body.loc.line,
+            col: 0,
             file: hf.body.loc.file as u32,
             offset: 0,
         });
@@ -337,6 +338,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         if loc.line > 0 {
             self.b.set_src(crate::c5::ir::InstSrc {
                 line: loc.line,
+                col: 0,
                 file: loc.file as u32,
                 offset: 0,
             });

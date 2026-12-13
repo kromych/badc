@@ -28,6 +28,7 @@ const DW_LNS_COPY: u8 = 0x01;
 const DW_LNS_ADVANCE_PC: u8 = 0x02;
 const DW_LNS_ADVANCE_LINE: u8 = 0x03;
 const DW_LNS_SET_FILE: u8 = 0x04;
+const DW_LNS_SET_COLUMN: u8 = 0x05;
 const DW_LNS_SET_PROLOGUE_END: u8 = 0x0a;
 
 const DW_LNE_END_SEQUENCE: u8 = 0x01;
@@ -904,6 +905,7 @@ pub(super) fn push_file_entry(out: &mut Vec<u8>, name: &str) {
 pub(super) struct LineState {
     addr: u64,
     line: i64,
+    col: u64,
     file: u64,
     row_emitted: bool,
 }
@@ -913,18 +915,19 @@ impl LineState {
         LineState {
             addr,
             line: 1,
+            col: 0,
             file: 1,
             row_emitted: false,
         }
     }
 
-    /// Advance to `(addr, line, file)`, emitting a row when anything
+    /// Advance to `(addr, line, col, file)`, emitting a row when anything
     /// changed; `prologue_end` stamps `DW_LNS_set_prologue_end` on it.
     pub(super) fn emit_row(
         &mut self,
         buf: &mut Vec<u8>,
         addr: u64,
-        line: i64,
+        (line, col): (i64, u64),
         file: u64,
         prologue_end: bool,
     ) {
@@ -942,6 +945,12 @@ impl LineState {
         if line != self.line {
             advance_line(buf, line - self.line);
             self.line = line;
+            self.row_emitted = false;
+        }
+        if col != self.col {
+            buf.push(DW_LNS_SET_COLUMN);
+            write_uleb128(buf, col);
+            self.col = col;
             self.row_emitted = false;
         }
         if !self.row_emitted {
@@ -987,18 +996,19 @@ pub(super) fn write_line_rows(
     anchors.sort_unstable();
     let mut anchor_iter = anchors.into_iter().peekable();
     let mut prologue_end_pending = false;
-    for &(native, line, file_idx) in &build.ssa_line_rows {
-        if line == 0 {
+    for row in &build.ssa_line_rows {
+        if row.line == 0 {
             continue;
         }
-        let file = files.get(file_idx as usize).copied().unwrap_or(1);
+        let (native, at) = (row.at, (i64::from(row.line), u64::from(row.col)));
+        let file = files.get(row.file as usize).copied().unwrap_or(1);
         let target_addr = base + native as u64;
         while let Some(&fn_start) = func_start_iter.peek() {
             let entry_addr = base + fn_start as u64;
             if entry_addr > target_addr {
                 break;
             }
-            state.emit_row(buf, entry_addr, line as i64, file, false);
+            state.emit_row(buf, entry_addr, at, file, false);
             func_start_iter.next();
             while anchor_iter.next_if(|&at| at < fn_start).is_some() {}
             prologue_end_pending = false;
@@ -1006,7 +1016,7 @@ pub(super) fn write_line_rows(
         while anchor_iter.next_if(|&at| at <= native).is_some() {
             prologue_end_pending = true;
         }
-        state.emit_row(buf, target_addr, line as i64, file, prologue_end_pending);
+        state.emit_row(buf, target_addr, at, file, prologue_end_pending);
         prologue_end_pending = false;
     }
 }

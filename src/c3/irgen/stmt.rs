@@ -73,6 +73,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             if lc.line > 0 {
                 self.b.set_src(InstSrc {
                     line: lc.line,
+                    col: 0,
                     file,
                     offset: span.start,
                 });

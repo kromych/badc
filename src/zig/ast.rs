@@ -127,7 +127,7 @@ impl AstFile {
                     .into_iter()
                     .flatten(),
             ),
-            ExprKind::Call { callee, args } => {
+            ExprKind::Call { callee, args, .. } => {
                 out.push(*callee);
                 out.extend(args);
             }
@@ -703,6 +703,8 @@ pub enum ExprKind {
     Call {
         callee: ExprId,
         args: Vec<ExprId>,
+        /// The source offset of the `(`.
+        lparen: u32,
     },
     BuiltinCall {
         name: String,

@@ -1046,6 +1046,8 @@ impl<'a> ModuleIrGen<'a> {
             dylibs,
             dllmain_pc: None,
             source_files,
+            dwarf_language: crate::c5::program::DW_LANG_C99,
+            debug_names: alloc::collections::BTreeMap::new(),
             source_path,
             variables: self.variables,
             structs: self.structs,

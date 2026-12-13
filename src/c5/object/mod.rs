@@ -964,6 +964,8 @@ pub(crate) mod test_support {
             dylibs: Vec::new(),
             dllmain_pc: None,
             source_files: Vec::new(),
+            dwarf_language: crate::c5::program::DW_LANG_C99,
+            debug_names: alloc::collections::BTreeMap::new(),
             source_path: String::new(),
             variables: Vec::new(),
             structs: Vec::new(),

@@ -1,4 +1,4 @@
-use alloc::collections::BTreeSet;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -213,6 +213,11 @@ pub struct TypedefLayout {
 /// non-fatal diagnostics the compiler emitted (type mismatches,
 /// arity issues). The compiler never fails on a warning -- callers
 /// decide whether to print, ignore, or treat them as errors.
+/// `DW_AT_language` of a C unit.
+pub const DW_LANG_C99: u8 = 0x0c;
+/// `DW_AT_language` of a Zig unit (std's `dwarf/LANG.zig`).
+pub const DW_LANG_ZIG: u8 = 0x27;
+
 #[derive(Debug, Clone)]
 pub struct Program {
     /// Target the unit was compiled for. Sole source of the target
@@ -471,6 +476,12 @@ pub struct Program {
     /// instead of `<unknown>:N`. Empty falls back to `<unknown>`.
     /// The VM / JIT / interpreter ignore it.
     pub source_path: String,
+    /// The unit's `DW_AT_language`: `DW_LANG_C99` unless the frontend sets
+    /// its own.
+    pub dwarf_language: u8,
+    /// The source names of the functions whose link names differ from
+    /// them, by link name, for their `DW_AT_name`.
+    pub debug_names: BTreeMap<String, String>,
     /// Per-function local + formal-parameter records, captured at
     /// function-body close (just before the c5 `Token::Loc`
     /// shadowing is unwound). Indexed by lookup -- consumers
@@ -1015,6 +1026,8 @@ impl DataOffsets for Program {
             dllmain_pc: _,
             source_files: _,
             source_path: _,
+            dwarf_language: _,
+            debug_names: _,
             variables: _, // frame-relative slots
             structs: _,
             typedefs: _,
@@ -1171,6 +1184,8 @@ mod data_offset_tests {
             dllmain_pc: None,
             source_files: Vec::new(),
             source_path: String::new(),
+            dwarf_language: DW_LANG_C99,
+            debug_names: BTreeMap::new(),
             variables: Vec::new(),
             structs: Vec::new(),
             typedefs: Vec::new(),

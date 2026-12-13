@@ -4858,6 +4858,8 @@ impl Compiler {
             dylibs: self.dylibs,
             dllmain_pc,
             source_files: self.source_files,
+            dwarf_language: crate::c5::program::DW_LANG_C99,
+            debug_names: alloc::collections::BTreeMap::new(),
             // `source_label` carries the path the CLI passed at
             // `with_source_label`; mirror it onto the returned
             // `Program` so DWARF emitters that consume the path

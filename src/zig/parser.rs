@@ -1544,10 +1544,16 @@ impl Parser {
                     }
                 }
                 TokenKind::LParen => {
+                    let lparen = self.span().start;
                     self.bump();
                     let args = self.parse_arg_list();
                     let span = self.ast.expr(base).span.merge(self.prev_span());
-                    base = self.alloc_expr(ExprKind::Call { callee: base, args }, span);
+                    let call = ExprKind::Call {
+                        callee: base,
+                        args,
+                        lparen,
+                    };
+                    base = self.alloc_expr(call, span);
                 }
                 TokenKind::LBrace if allow_init && self.can_start_init_on(base) => {
                     let fields = self.parse_init_list();

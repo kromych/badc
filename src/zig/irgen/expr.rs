@@ -247,14 +247,20 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         if span.start == 0 && span.end == 0 {
             return;
         }
+        self.set_src_at(span.start);
+    }
+
+    /// Attributes the next instructions to source offset `at`.
+    fn set_src_at(&mut self, at: u32) {
         let file = self.f.file.0;
         if let Some(lm) = self.m.line_maps.get(file as usize) {
-            let line = lm.line_col(span.start).line;
-            if line > 0 {
+            let lc = lm.line_col(at);
+            if lc.line > 0 {
                 self.b.set_src(InstSrc {
-                    line,
+                    line: lc.line,
+                    col: lc.col,
                     file,
-                    offset: span.start,
+                    offset: at,
                 });
             }
         }
@@ -1429,20 +1435,29 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 expected,
                 desired,
             } => self.lower_cmpxchg(ptr, expected, desired, ty),
-            HirExprKind::Call { callee, args } => {
-                let v = self.lower_direct_call(*callee, args, ty);
+            &HirExprKind::Call {
+                callee,
+                ref args,
+                at,
+            } => {
+                let v = self.lower_direct_call(callee, args, ty, at);
                 self.end_noreturn_call(v, ty, false)
             }
-            HirExprKind::CallExtern { callee, args } => {
-                let v = self.lower_extern_call(*callee, args, ty);
+            &HirExprKind::CallExtern {
+                callee,
+                ref args,
+                at,
+            } => {
+                let v = self.lower_extern_call(callee, args, ty, at);
                 self.end_noreturn_call(v, ty, false)
             }
             HirExprKind::CallIndirect {
                 callee,
                 args,
                 fn_ty,
+                at,
             } => {
-                let v = self.lower_indirect_call(callee, args, *fn_ty, ty);
+                let v = self.lower_indirect_call(callee, args, (*fn_ty, ty), *at);
                 self.end_noreturn_call(v, ty, true)
             }
             HirExprKind::Block(blk) => self.lower_block(blk),
@@ -4446,10 +4461,17 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         IrVal::Void
     }
 
-    fn lower_direct_call(&mut self, callee: FnId, args: &[HirExpr], ret_ty: TypeId) -> IrVal {
+    fn lower_direct_call(
+        &mut self,
+        callee: FnId,
+        args: &[HirExpr],
+        ret_ty: TypeId,
+        at: u32,
+    ) -> IrVal {
         let target_pc = self.m.fn_ent_pcs[&callee];
         let abi = self.m.fn_abis[&callee].clone();
         let (call_args, agg_indices, out_slot) = self.prepare_call_args(&abi, args, ret_ty);
+        self.set_src_at(at);
         let n = call_args.len();
         let call_v = self.b.call(
             target_pc,
@@ -4462,13 +4484,20 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         self.finish_call_result(call_v, &abi, agg_indices, out_slot, ret_ty)
     }
 
-    fn lower_extern_call(&mut self, callee: ExternFnId, args: &[HirExpr], ret_ty: TypeId) -> IrVal {
+    fn lower_extern_call(
+        &mut self,
+        callee: ExternFnId,
+        args: &[HirExpr],
+        ret_ty: TypeId,
+        at: u32,
+    ) -> IrVal {
         let ef = &self.m.hir.extern_fns[callee.0 as usize];
         let abi = match ef.is_varargs {
             true => self.variadic_call_abi(&ef.params.clone(), args, ret_ty),
             false => self.m.extern_fn_abis[&callee].clone(),
         };
         let (call_args, agg_indices, out_slot) = self.prepare_call_args(&abi, args, ret_ty);
+        self.set_src_at(at);
         let call_v = if let Some(&bidx) = self.m.extern_fn_bindings.get(&callee) {
             self.b
                 .call_ext(bidx, call_args, abi.fp_mask.clone(), abi.ret_is_fp)
@@ -4528,8 +4557,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         &mut self,
         callee: &HirExpr,
         args: &[HirExpr],
-        fn_ty: TypeId,
-        ret_ty: TypeId,
+        (fn_ty, ret_ty): (TypeId, TypeId),
+        at: u32,
     ) -> IrVal {
         let cv = self.lower_expr(callee);
         let target = self.as_scalar(cv, callee.ty);
@@ -4542,6 +4571,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             false => compute_abi_sig(self.types(), self.m.target, &param_tys, ret_ty),
         };
         let (call_args, agg_indices, out_slot) = self.prepare_call_args(&abi, args, ret_ty);
+        self.set_src_at(at);
         let fixed = self.fixed_call_args(&param_tys, &abi);
         let fp_mask = self.call_fp_mask(&abi, is_varargs);
         let call_v = self.b.call_indirect(

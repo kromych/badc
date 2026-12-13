@@ -409,7 +409,7 @@ fn reemission_leaves_no_rows_of_the_discarded_pass() {
     )
     .expect("lower");
     assert!(
-        build.ssa_line_rows.windows(2).all(|w| w[0].0 <= w[1].0),
+        build.ssa_line_rows.windows(2).all(|w| w[0].at <= w[1].at),
         "line rows: {:?}",
         build.ssa_line_rows
     );

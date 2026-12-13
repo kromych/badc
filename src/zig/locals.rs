@@ -373,7 +373,7 @@ impl<'a> Walker<'a> {
                 self.expr(*rhs, rl.place());
                 self.close(mark);
             }
-            ExprKind::Call { callee, args } => {
+            ExprKind::Call { callee, args, .. } => {
                 match &ast.expr(*callee).kind {
                     ExprKind::Field { base, .. } => self.expr(*base, Rl::Ref),
                     _ => self.expr(*callee, Rl::Val),

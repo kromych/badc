@@ -926,7 +926,7 @@ impl Sema {
             ExprKind::BuiltinCall { name, args } => {
                 self.eval_builtin_call(EvalSite { file, cid, span }, frame, &name, &args, target_ty)
             }
-            ExprKind::Call { callee, args } => self.eval_comptime_call(
+            ExprKind::Call { callee, args, .. } => self.eval_comptime_call(
                 EvalSite { file, cid, span },
                 frame,
                 callee,
@@ -1260,7 +1260,7 @@ impl Sema {
     ) -> EvalFlow {
         let EvalSite { file, cid, span } = site;
         if self.tuple_literal_elems(file, args[2]).is_some() {
-            let node = self.call_builtin_node(file, args, 0, false);
+            let node = self.call_builtin_node(file, (args, span.start), 0, false);
             return self.eval_expr_flow(file, cid, frame, node, target_ty);
         }
         let tv = match self.eval_expr_flow(file, cid, frame, args[2], None) {
@@ -1281,7 +1281,7 @@ impl Sema {
         };
         frame.push_scope();
         frame.insert(String::from(super::CALL_ARGS), LocalSlot::Const(tv));
-        let node = self.call_builtin_node(file, args, len, true);
+        let node = self.call_builtin_node(file, (args, span.start), len, true);
         let flow = self.eval_expr_flow(file, cid, frame, node, target_ty);
         frame.pop_scope();
         flow

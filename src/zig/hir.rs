@@ -655,15 +655,24 @@ pub enum HirExprKind {
     Call {
         callee: FnId,
         args: Vec<HirExpr>,
+        /// The source offset of the call's debug position: its `(`, as
+        /// Zig's AstGen places it.
+        at: u32,
     },
     CallExtern {
         callee: ExternFnId,
         args: Vec<HirExpr>,
+        /// The source offset of the call's debug position: its `(`, as
+        /// Zig's AstGen places it.
+        at: u32,
     },
     CallIndirect {
         callee: Box<HirExpr>,
         args: Vec<HirExpr>,
         fn_ty: TypeId,
+        /// The source offset of the call's debug position: its `(`, as
+        /// Zig's AstGen places it.
+        at: u32,
     },
 
     Block(HirBlock),

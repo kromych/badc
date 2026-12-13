@@ -1155,6 +1155,8 @@ impl<'a> ModuleIrGen<'a> {
             dylibs,
             dllmain_pc: None,
             source_files: self.files.table,
+            dwarf_language: crate::c5::program::DW_LANG_C99,
+            debug_names: alloc::collections::BTreeMap::new(),
             source_path: self.files.path,
             variables: self.variables,
             structs: self.dwarf.structs,
@@ -1481,6 +1483,7 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
             .unwrap_or(0);
         self.b.set_src(InstSrc {
             line,
+            col: 0,
             file,
             offset: span.start,
         });

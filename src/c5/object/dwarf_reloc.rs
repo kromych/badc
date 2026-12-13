@@ -155,8 +155,6 @@ const DW_OP_GNU_PUSH_TLS_ADDRESS: u8 = 0xe0;
 const DW_CHILDREN_NO: u8 = 0x00;
 const DW_CHILDREN_YES: u8 = 0x01;
 
-const DW_LANG_C99: u8 = 0x0c;
-
 const DW_LNE_SET_ADDRESS: u8 = 0x02;
 
 const LINE_BASE: i8 = -1;
@@ -904,7 +902,7 @@ impl RelocInfoUnit<'_> {
     fn emit_cu_die(&mut self, source_path: &str) {
         write_uleb128(&mut self.body, ABBREV_CU);
         self.strp(&format!("badc {}", env!("CARGO_PKG_VERSION")));
-        self.body.push(DW_LANG_C99);
+        self.body.push(self.program.dwarf_language);
         self.strp(source_path);
         self.strp("");
         let addr_width = self.addr_width;
@@ -1097,7 +1095,8 @@ impl RelocInfoUnit<'_> {
             if size == 0 {
                 continue;
             }
-            let name = subprogram_name(build, i);
+            let link = subprogram_name(build, i);
+            let name = program.debug_names.get(link).map_or(link, |s| s.as_str());
             let FnFacts {
                 is_variadic,
                 external,

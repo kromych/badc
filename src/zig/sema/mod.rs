@@ -114,6 +114,13 @@ impl CallSite {
     }
 }
 
+/// A call expression's span and the source offset of its `(`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CallPos {
+    pub span: Span,
+    pub lparen: u32,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct EvalSite {
     pub file: FileId,
@@ -1713,10 +1720,11 @@ impl Sema {
     /// to a tuple literal's fields, or to the `len` fields of `tuple` or, with
     /// `bound`, of the tuple named `CALL_ARGS`; a `comptime` call under
     /// `.compile_time`. The other modifiers do not change what a call means.
+    /// `at` is the offset of the `@call` token, the call's debug position.
     pub fn call_builtin_node(
         &mut self,
         file: FileId,
-        args: [ExprId; 3],
+        (args, at): ([ExprId; 3], u32),
         len: usize,
         bound: bool,
     ) -> ExprId {
@@ -1747,6 +1755,7 @@ impl Sema {
         let mut node = alloc(ExprKind::Call {
             callee,
             args: elems,
+            lparen: at,
         });
         if compile_time {
             node = alloc(ExprKind::Comptime(node));

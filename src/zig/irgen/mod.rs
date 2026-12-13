@@ -94,6 +94,8 @@ pub(crate) struct ModuleIrGen<'a> {
     pub(crate) test_mode: bool,
     pub(crate) dwarf: DwarfBuilder,
     pub(crate) line_maps: Vec<LineMap>,
+    /// Each function's declaration name by its link name, for DWARF.
+    pub(crate) debug_names: BTreeMap<String, String>,
     pub(crate) data: Vec<u8>,
     pub(crate) data_object_starts: Vec<i64>,
     pub(crate) const_data_ranges: Vec<(i64, i64)>,
@@ -141,6 +143,7 @@ impl<'a> ModuleIrGen<'a> {
             test_mode: opts.test_mode,
             dwarf,
             line_maps,
+            debug_names: BTreeMap::new(),
             data: vec![0u8; crate::c5::layout::DATA_GUARD],
             data_object_starts: Vec::new(),
             const_data_ranges: Vec::new(),
@@ -513,6 +516,9 @@ impl<'a> ModuleIrGen<'a> {
             let abi = compute_abi_sig(&self.hir.types, self.target, &param_tys, f.ret);
             self.fn_abis.insert(f.id, abi);
 
+            if f.name != f.link_name {
+                self.debug_names.insert(f.link_name.clone(), f.name.clone());
+            }
             let mut sym = make_symbol(f.link_name.clone(), Token::Id as i64);
             sym.class = Token::Fun as i64;
             sym.val = pc as i64;
@@ -1040,6 +1046,8 @@ impl<'a> ModuleIrGen<'a> {
             dylibs,
             dllmain_pc: None,
             source_files,
+            dwarf_language: crate::c5::program::DW_LANG_ZIG,
+            debug_names: self.debug_names,
             source_path,
             variables: self.variables,
             structs: self.dwarf.structs,

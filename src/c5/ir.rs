@@ -2962,12 +2962,14 @@ pub(crate) struct LabelDataReloc {
     pub block: BlockId,
 }
 
-/// An instruction's source position: its statement's line, the index of
-/// its file in `Program::source_files`, and the unit offset the diagnostic
-/// pragmas resolve at.
+/// An instruction's source position: its statement's line and 1-based
+/// column (0 where the frontend records none), the index of its file in
+/// `Program::source_files`, and the unit offset the diagnostic pragmas
+/// resolve at.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct InstSrc {
     pub line: u32,
+    pub col: u32,
     pub file: u32,
     pub offset: u32,
 }

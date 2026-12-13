@@ -681,13 +681,13 @@ mod rows {
                 func_at[f],
                 func_at.get(f + 1).copied().unwrap_or(usize::MAX),
             );
-            let k = line_rows.partition_point(|r| r.0 <= at);
-            let mut before = line_rows[..k].iter().rev().take_while(|r| r.0 >= start);
-            let mut after = line_rows[k..].iter().take_while(|r| r.0 < stop);
+            let k = line_rows.partition_point(|r| r.at <= at);
+            let mut before = line_rows[..k].iter().rev().take_while(|r| r.at >= start);
+            let mut after = line_rows[k..].iter().take_while(|r| r.at < stop);
             let row = before
-                .find(|r| r.1 != 0)
-                .or_else(|| after.find(|r| r.1 != 0))?;
-            Some((row.2, row.1))
+                .find(|r| r.line != 0)
+                .or_else(|| after.find(|r| r.line != 0))?;
+            Some((row.file, row.line))
         };
         let mut out = String::new();
         let mut sources = Vec::new();

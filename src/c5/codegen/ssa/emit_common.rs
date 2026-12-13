@@ -65,7 +65,7 @@ pub(crate) struct EmitCtx<'a> {
     pub(crate) pending_func_fixups: &'a mut alloc::vec::Vec<(usize, usize)>,
     pub(crate) tls_index_fixups: &'a mut alloc::vec::Vec<super::TlsIndexFixup>,
     pub(crate) elf_tpoff_fixups: &'a mut alloc::vec::Vec<super::ElfTpoffFixup>,
-    pub(crate) ssa_line_rows: &'a mut alloc::vec::Vec<(usize, u32, u32)>,
+    pub(crate) ssa_line_rows: &'a mut alloc::vec::Vec<crate::c5::codegen::LineRow>,
     pub(crate) pc_to_native: &'a mut [usize],
     pub(crate) prologue_native: &'a mut alloc::collections::BTreeMap<usize, usize>,
     /// Named sections accumulated from inline-asm `.pushsection` data
@@ -2046,7 +2046,7 @@ pub(crate) fn record_inst_src(
     func: &super::super::ir::FunctionSsa,
     v: super::super::ir::ValueId,
     code_len: usize,
-    ssa_line_rows: &mut alloc::vec::Vec<(usize, u32, u32)>,
+    ssa_line_rows: &mut alloc::vec::Vec<crate::c5::codegen::LineRow>,
 ) {
     let src = func.inst_src.get(v as usize).copied().unwrap_or_default();
     record_src(src, code_len, ssa_line_rows);
@@ -2056,26 +2056,24 @@ pub(crate) fn record_inst_src(
 fn record_src(
     src: super::super::ir::InstSrc,
     code_len: usize,
-    ssa_line_rows: &mut alloc::vec::Vec<(usize, u32, u32)>,
+    ssa_line_rows: &mut alloc::vec::Vec<crate::c5::codegen::LineRow>,
 ) {
-    let (line, file_idx) = (src.line, src.file);
-    if line == 0 {
+    if src.line == 0 {
         return;
     }
-    if let Some(&(last_pc, last_line, last_file)) = ssa_line_rows.last()
-        && last_line == line
-        && last_file == file_idx
-        && last_pc == code_len
+    let row = crate::c5::codegen::LineRow {
+        at: code_len,
+        line: src.line,
+        col: src.col,
+        file: src.file,
+    };
+    if ssa_line_rows
+        .last()
+        .is_some_and(|r| (r.line, r.col, r.file) == (row.line, row.col, row.file))
     {
         return;
     }
-    if let Some(&(_, last_line, last_file)) = ssa_line_rows.last()
-        && last_line == line
-        && last_file == file_idx
-    {
-        return;
-    }
-    ssa_line_rows.push((code_len, line, file_idx));
+    ssa_line_rows.push(row);
 }
 
 /// The row of `block`'s terminator at `code_len`: a `return`, a back edge
@@ -2084,7 +2082,7 @@ fn record_src(
 pub(crate) fn record_term_src(
     block: &super::super::ir::Block,
     code_len: usize,
-    ssa_line_rows: &mut alloc::vec::Vec<(usize, u32, u32)>,
+    ssa_line_rows: &mut alloc::vec::Vec<crate::c5::codegen::LineRow>,
 ) {
     record_src(block.term_src, code_len, ssa_line_rows);
 }
@@ -2095,7 +2093,7 @@ pub(crate) fn record_test_src(
     func: &super::super::ir::FunctionSsa,
     block: super::super::ir::BlockId,
     code_len: usize,
-    ssa_line_rows: &mut alloc::vec::Vec<(usize, u32, u32)>,
+    ssa_line_rows: &mut alloc::vec::Vec<crate::c5::codegen::LineRow>,
 ) {
     use super::super::ir::Terminator;
     let b = &func.blocks[block as usize];
@@ -2114,7 +2112,7 @@ pub(crate) fn record_block_src(
     func: &super::super::ir::FunctionSsa,
     block: super::super::ir::BlockId,
     code_len: usize,
-    ssa_line_rows: &mut alloc::vec::Vec<(usize, u32, u32)>,
+    ssa_line_rows: &mut alloc::vec::Vec<crate::c5::codegen::LineRow>,
 ) {
     let sourced = |&v: &u32| func.inst_src.get(v as usize).is_some_and(|s| s.line != 0);
     match func.blocks[block as usize].inst_range.clone().find(sourced) {
@@ -2694,7 +2692,7 @@ pub(crate) struct LowerState {
     pub(crate) funclet_frames: alloc::collections::BTreeMap<usize, alloc::vec::Vec<i64>>,
     pub(crate) func_names: alloc::vec::Vec<alloc::string::String>,
     pub(crate) func_prologue_native: alloc::collections::BTreeMap<usize, usize>,
-    pub(crate) ssa_line_rows: alloc::vec::Vec<(usize, u32, u32)>,
+    pub(crate) ssa_line_rows: alloc::vec::Vec<crate::c5::codegen::LineRow>,
     pub(crate) asm_sections: crate::c5::asm::AsmSectionSink,
     pub(crate) got_fixups: alloc::vec::Vec<super::GotFixup>,
     pub(crate) plt_call_fixups: alloc::vec::Vec<super::PltCallFixup>,

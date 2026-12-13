@@ -53,7 +53,7 @@ pub(crate) fn compile_function_to_bytes(
     let mut pc_to_native: Vec<usize> = alloc::vec![0usize; func.end_pc + 1];
     let mut prologue_native: alloc::collections::BTreeMap<usize, usize> =
         alloc::collections::BTreeMap::new();
-    let mut ssa_line_rows: Vec<(usize, u32, u32)> = Vec::new();
+    let mut ssa_line_rows: Vec<crate::c5::codegen::LineRow> = Vec::new();
 
     match target {
         Target::MacOSAarch64 | Target::LinuxAarch64 | Target::WindowsAarch64 => {

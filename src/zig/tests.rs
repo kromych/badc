@@ -15648,3 +15648,40 @@ pub fn main() u8 {
 "#;
     run_zig_both(src, 33);
 }
+
+/// A typed `undefined` coerced to an optional or an error union of its
+/// type is its payload: the optional is non-null and the error union holds
+/// no error, at run time and at comptime.
+#[test]
+fn an_undefined_payload_wraps_as_a_payload() {
+    let src = r#"
+fn fill(p: *u32) void {
+    p.* = 143;
+}
+fn set(target: *?u32) void {
+    target.* = @as(u32, undefined);
+    fill(&target.*.?);
+}
+fn eu(t: *anyerror!u32) void {
+    t.* = @as(u32, undefined);
+}
+pub fn main() u8 {
+    var v: ?u32 = null;
+    set(&v);
+    var w: ?u32 = @as(u32, undefined);
+    w.? = 7;
+    var e: anyerror!u32 = error.X;
+    eu(&e);
+    const ok_e: u8 = if (e) |_| 1 else |_| 0;
+    const c = comptime blk: {
+        var o: ?u32 = @as(u32, undefined);
+        o.? = 3;
+        break :blk o.?;
+    };
+    const n: ?u32 = comptime @as(u32, undefined);
+    const ok_n: u8 = @intFromBool(n != null);
+    return @intCast((v orelse 0) - 100 + (w orelse 0) + ok_e * 10 + c * 20 + ok_n * 50);
+}
+"#;
+    run_zig_both(src, 170);
+}

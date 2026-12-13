@@ -163,6 +163,24 @@ impl Sema {
     /// Whether the optional `src` coerces to the optional `dst` as its
     /// payload (`?T` to `??T`): Sema's `coerceExtra` tries the in-memory
     /// coercion (`?*T` to `?*const T`) first.
+    /// Whether a value of type `src` coerces to `dst` as its payload: an
+    /// optional's or an error union's, which is then non-null or no error.
+    pub(super) fn wraps_payload(&mut self, src: TypeId, dst: TypeId) -> bool {
+        match (self.types.get(dst), self.types.get(src)) {
+            (_, TypeKind::Undefined | TypeKind::NoReturn) => false,
+            (TypeKind::Optional(_), TypeKind::Optional(_)) => {
+                self.optional_wraps_optional(dst, src)
+            }
+            (TypeKind::Optional(_), TypeKind::Null) => false,
+            (TypeKind::Optional(_), _) => true,
+            (TypeKind::ErrorUnion { .. }, k) => !matches!(
+                k,
+                TypeKind::ErrorUnion { .. } | TypeKind::ErrorSet(_) | TypeKind::AnyError
+            ),
+            _ => false,
+        }
+    }
+
     pub(super) fn optional_wraps_optional(&mut self, dst: TypeId, src: TypeId) -> bool {
         let TypeKind::Optional(inner) = *self.types.get(dst) else {
             return false;

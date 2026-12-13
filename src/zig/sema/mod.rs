@@ -3312,7 +3312,7 @@ impl Sema {
             self.err_coercion(file, span, src.ty, dst_ty);
             return TypedComptime::new(dst_ty, ComptimeVal::Undef);
         }
-        if matches!(src.val, ComptimeVal::Undef) {
+        if matches!(src.val, ComptimeVal::Undef) && !self.wraps_payload(src.ty, dst_ty) {
             return TypedComptime::new(dst_ty, ComptimeVal::Undef);
         }
         if matches!(src.val, ComptimeVal::RuntimeValue) {

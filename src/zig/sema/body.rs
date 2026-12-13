@@ -12060,7 +12060,7 @@ impl<'a> FnAnalyzer<'a> {
                 span,
             };
         }
-        if matches!(expr.kind, HirExprKind::Undef) {
+        if matches!(expr.kind, HirExprKind::Undef) && !self.sema.wraps_payload(expr.ty, dst_ty) {
             return HirExpr {
                 kind: HirExprKind::Undef,
                 ty: dst_ty,

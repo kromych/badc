@@ -1674,6 +1674,55 @@ pub fn main() void {
     );
 }
 
+/// A value that does not coerce to the payload of an optional or error
+/// union is a mismatch with the optional or error union, as Zig's
+/// `coerceExtra` tries the payload without reporting.
+#[test]
+fn a_failed_payload_coercion_names_the_destination() {
+    let errs = compile_errors(
+        r#"
+const S = struct { a: u8 };
+fn g() ?u8 {
+    return true;
+}
+fn h() error{X}!u8 {
+    return true;
+}
+fn k() ??u8 {
+    return true;
+}
+fn m() ?u8 {
+    return 300;
+}
+fn q() ?S {
+    return 5;
+}
+fn n(p: *const u8) ?*u8 {
+    return p;
+}
+pub fn main() void {
+    var b: u8 = 1;
+    _ = .{ g(), h(), k(), m(), q(), n(&b) };
+}
+"#,
+    );
+    let msgs: Vec<(&str, usize)> = (errs.iter())
+        .map(|e| (e.message.as_str(), e.notes.len()))
+        .collect();
+    assert_eq!(
+        msgs,
+        [
+            ("expected type `?u8`, found `bool`", 1),
+            ("expected type `error{X}!u8`, found `bool`", 1),
+            ("expected type `??u8`, found `bool`", 1),
+            ("expected type `?u8`, found `comptime_int`", 1),
+            ("expected type `?root.S`, found `comptime_int`", 1),
+            ("expected type `?*u8`, found `*const u8`", 2),
+        ],
+        "{errs:?}"
+    );
+}
+
 /// A run-time number coerces only to a type holding all its values, a
 /// comptime-known one only to a type holding it exactly; an `if` branch is
 /// checked against the result type, and enums, optionals and unions coerce
@@ -2996,14 +3045,14 @@ pub fn main() void {
     );
     let msgs: Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
     assert_eq!(msgs.len(), 4, "{msgs:?}");
-    for (m, from) in msgs.iter().zip([
-        "root.g__struct_",
-        "root.a__struct_",
-        "root.T",
-        "root.c__struct_",
+    for (m, (to, from)) in msgs.iter().zip([
+        ("root.S", "root.g__struct_"),
+        ("root.S", "root.a__struct_"),
+        ("?root.S", "root.T"),
+        ("error{X}!root.S", "root.c__struct_"),
     ]) {
         assert!(
-            m.starts_with(&format!("expected type `root.S`, found `{from}")),
+            m.starts_with(&format!("expected type `{to}`, found `{from}")),
             "{msgs:?}"
         );
     }

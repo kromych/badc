@@ -11715,6 +11715,23 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
+    /// `expr` coerced to `payload`, the payload of the optional or error
+    /// union `dst_ty`. A failure is a mismatch with `dst_ty`, as Zig's
+    /// `coerceExtra` tries the payload without reporting; the pointer notes
+    /// of one `coerce_hir` reported for `dst_ty` already.
+    fn coerce_payload(&mut self, expr: HirExpr, payload: TypeId, dst_ty: TypeId) -> HirExpr {
+        let (src_ty, span) = (expr.ty, expr.span);
+        let cp = self.sema.checkpoint();
+        let c = self.coerce_hir(expr, payload);
+        if self.sema.reported_since(cp) {
+            self.sema.rollback(cp);
+            if self.ptr_coercion_notes(src_ty, dst_ty).is_empty() {
+                self.sema.err_coercion(self.file, span, src_ty, dst_ty);
+            }
+        }
+        c
+    }
+
     fn coerce_hir(&mut self, mut expr: HirExpr, dst_ty: TypeId) -> HirExpr {
         if expr.ty == dst_ty || expr.ty == TypeId::NORETURN || dst_ty == TypeId::VOID {
             return expr;
@@ -11779,7 +11796,7 @@ impl<'a> FnAnalyzer<'a> {
                     ty: inner,
                     span,
                 },
-                _ => self.coerce_hir(expr, inner),
+                _ => self.coerce_payload(expr, inner, dst_ty),
             };
             return HirExpr {
                 kind: HirExprKind::OptionalWrap(Box::new(c)),
@@ -11801,7 +11818,7 @@ impl<'a> FnAnalyzer<'a> {
                 };
             }
             if !matches!(self.sema.types.get(expr.ty), TypeKind::ErrorUnion { .. }) {
-                let c = self.coerce_hir(expr, payload);
+                let c = self.coerce_payload(expr, payload, dst_ty);
                 return HirExpr {
                     kind: HirExprKind::ErrorUnionOk(Box::new(c)),
                     ty: dst_ty,

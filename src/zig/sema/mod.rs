@@ -2850,6 +2850,25 @@ impl Sema {
         }
     }
 
+    /// `src` coerced to `payload`, the payload of the optional or error
+    /// union `dst_ty`; a failure is a mismatch with `dst_ty`, as Zig's
+    /// `coerceExtra` tries the payload without reporting.
+    fn coerce_comptime_payload(
+        &mut self,
+        file: FileId,
+        span: Span,
+        src: TypedComptime,
+        (payload, dst_ty): (TypeId, TypeId),
+    ) -> TypedComptime {
+        let (src_ty, cp) = (src.ty, self.checkpoint());
+        let c = self.coerce_comptime(file, span, src, payload);
+        if self.reported_since(cp) {
+            self.rollback(cp);
+            self.err_coercion(file, span, src_ty, dst_ty);
+        }
+        c
+    }
+
     pub fn coerce_comptime(
         &mut self,
         file: FileId,
@@ -2951,7 +2970,7 @@ impl Sema {
             }
             TypeKind::Optional(inner) => {
                 if self.optional_wraps_optional(dst_ty, src.ty) {
-                    let inner_c = self.coerce_comptime(file, span, src, inner);
+                    let inner_c = self.coerce_comptime_payload(file, span, src, (inner, dst_ty));
                     let some = ComptimeVal::Optional(Some(alloc::boxed::Box::new(inner_c.val)));
                     return TypedComptime::new(dst_ty, some);
                 }
@@ -2976,7 +2995,7 @@ impl Sema {
                     });
                     return TypedComptime::new(dst_ty, ComptimeVal::Optional(coerced));
                 }
-                let inner_c = self.coerce_comptime(file, span, src, inner);
+                let inner_c = self.coerce_comptime_payload(file, span, src, (inner, dst_ty));
                 return TypedComptime::new(
                     dst_ty,
                     ComptimeVal::Optional(Some(alloc::boxed::Box::new(inner_c.val))),
@@ -3007,7 +3026,7 @@ impl Sema {
                     };
                     return TypedComptime::new(dst_ty, ComptimeVal::ErrorUnion(out));
                 }
-                let inner_c = self.coerce_comptime(file, span, src, payload);
+                let inner_c = self.coerce_comptime_payload(file, span, src, (payload, dst_ty));
                 return TypedComptime::new(
                     dst_ty,
                     ComptimeVal::ErrorUnion(Ok(alloc::boxed::Box::new(inner_c.val))),

@@ -65,19 +65,17 @@ Disassembly of section .text:
                	movq	%r10, 0x20(%rsp)
                	movq	0x78(%rsp), %r10
                	movq	%r10, 0x28(%rsp)
-               	movl	$0xa, %edi
-               	pushq	%rdi
-               	fildll	(%rsp)
-               	popq	%rdi
-               	fstpt	0x30(%rsp)
-               	leaq	0x30(%rsp), %r9
-               	leaq	0x20(%rsp), %rax
-               	movq	%rax, %r10
+               	leaq	0x20(%rsp), %r9
+               	leaq	0x30(%rsp), %rax
+               	movabsq	$-0x6000000000000000, %rcx # imm = 0xA000000000000000
+               	movq	%rcx, 0x30(%rsp)
+               	movq	$0x4002, 0x38(%rsp)     # imm = 0x4002
+               	movq	%r9, %r10
                	movq	(%r10), %r11
                	movq	%r11, (%rsp)
                	movq	0x8(%r10), %r11
                	movq	%r11, 0x8(%rsp)
-               	movq	%r9, %r10
+               	movq	%rax, %r10
                	movq	(%r10), %r11
                	movq	%r11, 0x10(%rsp)
                	movq	0x8(%r10), %r11
@@ -126,19 +124,17 @@ Disassembly of section .text:
                	fildll	(%rsp)
                	popq	%rdi
                	fstpt	0x30(%rsp)
-               	movl	$0xa, %edi
-               	pushq	%rdi
-               	fildll	(%rsp)
-               	popq	%rdi
-               	fstpt	0x40(%rsp)
-               	leaq	0x40(%rsp), %r9
-               	leaq	0x20(%rsp), %rax
-               	movq	%rax, %r10
+               	leaq	0x20(%rsp), %r9
+               	leaq	0x40(%rsp), %rax
+               	movabsq	$-0x6000000000000000, %rcx # imm = 0xA000000000000000
+               	movq	%rcx, 0x40(%rsp)
+               	movq	$0x4002, 0x48(%rsp)     # imm = 0x4002
+               	movq	%r9, %r10
                	movq	(%r10), %r11
                	movq	%r11, (%rsp)
                	movq	0x8(%r10), %r11
                	movq	%r11, 0x8(%rsp)
-               	movq	%r9, %r10
+               	movq	%rax, %r10
                	movq	(%r10), %r11
                	movq	%r11, 0x10(%rsp)
                	movq	0x8(%r10), %r11

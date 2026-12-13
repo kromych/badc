@@ -47,13 +47,11 @@ Disassembly of section .text:
                	mov	x29, sp
                	sub	sp, sp, #0x30
                	str	q0, [sp]
-               	mov	x0, #0x0                // =0
-               	bl	<addr>
-               	str	q0, [sp, #0x10]
-               	add	x7, sp, #0x10
-               	mov	x0, sp
-               	ldr	q0, [x0]
-               	ldr	q1, [x7]
+               	mov	x7, sp
+               	add	x0, sp, #0x10
+               	stp	xzr, xzr, [sp, #0x10]
+               	ldr	q0, [x7]
+               	ldr	q1, [x0]
                	bl	<addr>
                	tbz	w0, #0x1f, <addr>
                	add	x0, sp, #0x20
@@ -461,21 +459,19 @@ Disassembly of section .text:
                	add	sp, sp, #0xc0
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	fmov	d0, #1.00000000
-               	bl	<addr>
-               	str	q0, [sp, #0x30]
-               	fmov	d0, #2.50000000
-               	bl	<addr>
-               	str	q0, [sp, #0x50]
-               	fmov	d0, #4.00000000
-               	bl	<addr>
-               	str	q0, [sp, #0x40]
-               	add	x7, sp, #0x40
-               	add	x0, sp, #0x30
-               	add	x1, sp, #0x50
-               	ldr	q0, [x0]
-               	ldr	q1, [x1]
-               	ldr	q2, [x7]
+               	add	x7, sp, #0x30
+               	mov	x0, #0x3fff000000000000 // =4611404543450677248
+               	stp	xzr, x0, [sp, #0x30]
+               	add	x0, sp, #0x50
+               	mov	x1, #0x400000000000     // =70368744177664
+               	movk	x1, #0x4000, lsl #48
+               	stp	xzr, x1, [sp, #0x50]
+               	add	x1, sp, #0x40
+               	mov	x2, #0x4001000000000000 // =4611967493404098560
+               	stp	xzr, x2, [sp, #0x40]
+               	ldr	q0, [x7]
+               	ldr	q1, [x0]
+               	ldr	q2, [x1]
                	mov	x0, #0x3                // =3
                	bl	<addr>
                	fmov	d1, #7.50000000
@@ -485,17 +481,15 @@ Disassembly of section .text:
                	add	sp, sp, #0xc0
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	fmov	d0, #2.00000000
-               	bl	<addr>
-               	str	q0, [sp, #0x50]
-               	fmov	d0, #4.00000000
-               	bl	<addr>
-               	str	q0, [sp, #0x40]
-               	add	x7, sp, #0x40
                	fmov	d0, #0.50000000
-               	add	x0, sp, #0x50
-               	ldr	q1, [x0]
-               	ldr	q2, [x7]
+               	add	x7, sp, #0x50
+               	mov	x0, #0x4000000000000000 // =4611686018427387904
+               	stp	xzr, x0, [sp, #0x50]
+               	add	x0, sp, #0x40
+               	mov	x1, #0x4001000000000000 // =4611967493404098560
+               	stp	xzr, x1, [sp, #0x40]
+               	ldr	q1, [x7]
+               	ldr	q2, [x0]
                	mov	x0, #0x1                // =1
                	mov	x1, #0x3                // =3
                	bl	<addr>
@@ -506,64 +500,60 @@ Disassembly of section .text:
                	add	sp, sp, #0xc0
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	mov	x0, #0x1                // =1
-               	bl	<addr>
-               	str	q0, [sp, #0x60]
-               	mov	x0, #0x2                // =2
-               	bl	<addr>
-               	str	q0, [sp, #0x70]
-               	mov	x0, #0x3                // =3
-               	bl	<addr>
-               	str	q0, [sp, #0x80]
-               	mov	x0, #0x4                // =4
-               	bl	<addr>
-               	str	q0, [sp, #0x90]
-               	mov	x0, #0x5                // =5
-               	bl	<addr>
-               	str	q0, [sp, #0xa0]
-               	mov	x0, #0x6                // =6
-               	bl	<addr>
-               	str	q0, [sp, #0xb0]
-               	mov	x0, #0x7                // =7
-               	bl	<addr>
-               	str	q0, [sp, #0x20]
-               	mov	x0, #0x8                // =8
-               	bl	<addr>
-               	str	q0, [sp, #0x30]
-               	mov	x0, #0x9                // =9
-               	bl	<addr>
-               	str	q0, [sp, #0x50]
-               	mov	x0, #0xa                // =10
-               	bl	<addr>
-               	str	q0, [sp, #0x40]
-               	add	x7, sp, #0x40
-               	add	x0, sp, #0x60
-               	add	x1, sp, #0x70
-               	add	x2, sp, #0x80
-               	add	x3, sp, #0x90
-               	add	x4, sp, #0xa0
-               	add	x5, sp, #0xb0
-               	add	x6, sp, #0x20
-               	add	x8, sp, #0x30
-               	add	x9, sp, #0x50
-               	mov	x16, x9
+               	add	x7, sp, #0x60
+               	mov	x0, #0x3fff000000000000 // =4611404543450677248
+               	stp	xzr, x0, [sp, #0x60]
+               	add	x0, sp, #0x70
+               	mov	x1, #0x4000000000000000 // =4611686018427387904
+               	stp	xzr, x1, [sp, #0x70]
+               	add	x1, sp, #0x80
+               	mov	x2, #0x800000000000     // =140737488355328
+               	movk	x2, #0x4000, lsl #48
+               	stp	xzr, x2, [sp, #0x80]
+               	add	x2, sp, #0x90
+               	mov	x3, #0x4001000000000000 // =4611967493404098560
+               	stp	xzr, x3, [sp, #0x90]
+               	add	x3, sp, #0xa0
+               	mov	x4, #0x400000000000     // =70368744177664
+               	movk	x4, #0x4001, lsl #48
+               	stp	xzr, x4, [sp, #0xa0]
+               	add	x4, sp, #0xb0
+               	mov	x5, #0x800000000000     // =140737488355328
+               	movk	x5, #0x4001, lsl #48
+               	stp	xzr, x5, [sp, #0xb0]
+               	add	x5, sp, #0x20
+               	mov	x6, #0xc00000000000     // =211106232532992
+               	movk	x6, #0x4001, lsl #48
+               	stp	xzr, x6, [sp, #0x20]
+               	add	x6, sp, #0x30
+               	mov	x8, #0x4002000000000000 // =4612248968380809216
+               	stp	xzr, x8, [sp, #0x30]
+               	add	x8, sp, #0x50
+               	mov	x9, #0x200000000000     // =35184372088832
+               	movk	x9, #0x4002, lsl #48
+               	stp	xzr, x9, [sp, #0x50]
+               	add	x9, sp, #0x40
+               	mov	x10, #0x400000000000    // =70368744177664
+               	movk	x10, #0x4002, lsl #48
+               	stp	xzr, x10, [sp, #0x40]
+               	mov	x16, x8
                	ldr	x17, [x16]
                	str	x17, [sp]
                	ldr	x17, [x16, #0x8]
                	str	x17, [sp, #0x8]
-               	mov	x16, x7
+               	mov	x16, x9
                	ldr	x17, [x16]
                	str	x17, [sp, #0x10]
                	ldr	x17, [x16, #0x8]
                	str	x17, [sp, #0x18]
-               	ldr	q0, [x0]
-               	ldr	q1, [x1]
-               	ldr	q2, [x2]
-               	ldr	q3, [x3]
-               	ldr	q4, [x4]
-               	ldr	q5, [x5]
-               	ldr	q6, [x6]
-               	ldr	q7, [x8]
+               	ldr	q0, [x7]
+               	ldr	q1, [x0]
+               	ldr	q2, [x1]
+               	ldr	q3, [x2]
+               	ldr	q4, [x3]
+               	ldr	q5, [x4]
+               	ldr	q6, [x5]
+               	ldr	q7, [x6]
                	mov	x0, #0xa                // =10
                	bl	<addr>
                	adrp	x16, <page>

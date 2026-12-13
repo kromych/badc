@@ -69,20 +69,13 @@ Disassembly of section .text:
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
                	mov	x17, #0x8340            // =33600
-               	add	x20, x0, x17
-               	fmov	d0, #3.00000000
-               	bl	<addr>
-               	str	q0, [sp, #0x30]
-               	ldr	x0, [sp, #0x30]
-               	str	x0, [x20]
-               	adrp	x0, <page>
-               	add	x0, x0, <lo12>
-               	mov	x17, #0x8348            // =33608
-               	add	x1, x0, x17
-               	ldr	x2, [sp, #0x38]
-               	str	x2, [x1]
-               	mov	x17, #0x8340            // =33600
                	add	x7, x0, x17
+               	mov	x1, #0x800000000000     // =140737488355328
+               	movk	x1, #0x4000, lsl #48
+               	str	xzr, [x7]
+               	mov	x17, #0x8348            // =33608
+               	add	x0, x0, x17
+               	str	x1, [x0]
                	ldr	q0, [x7]
                	bl	<addr>
                	fmov	d1, #3.00000000

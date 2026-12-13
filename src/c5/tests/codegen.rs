@@ -12899,6 +12899,32 @@ fn long_double_crosses_a_call_as_its_image() {
     }
 }
 
+/// A `long double` constant expression, and its conversion to another
+/// arithmetic type, is evaluated at translation time (C17 F.8.2) and calls
+/// no routine; under `FENV_ACCESS` on it rounds and raises at execution
+/// time (F.8.4).
+#[test]
+fn a_long_double_constant_folds_outside_fenv_access() {
+    const SRC: &str = "double third(void) { return 1.0L / 3; }\n\
+        int whole(void) { return (int)(2.0L * 3 - 0.5L); }\n\
+        long double sum(void) { return -(1.0L + 0x1p-60L); }\n\
+        #pragma STDC FENV_ACCESS ON\n\
+        double third_at_run_time(void) { return 1.0L / 3; }\n";
+    let calls = |insts: &[(u32, String)]| insts.iter().any(|(_, i)| i.starts_with("Call {"));
+    for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
+        for name in ["third", "whole", "sum"] {
+            let (body, insts) = optimized_function(SRC, name, target);
+            assert!(!calls(&insts), "{target:?}: {name} folds: {body}");
+            assert!(
+                name != "whole" || body.contains("Imm(5)"),
+                "{target:?}: {body}"
+            );
+        }
+        let (body, insts) = optimized_function(SRC, "third_at_run_time", target);
+        assert!(calls(&insts), "{target:?}: {body}");
+    }
+}
+
 /// An inlined callee reads a `long double` parameter's image through the
 /// argument's address or from a cell the splice copied the argument into.
 /// A cell bound to the argument's address but read with `LoadLocal` was

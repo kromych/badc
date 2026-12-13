@@ -430,22 +430,22 @@ fn ent_pc=2 n_params=0 variadic=false locals=11
     v98  Imm(0)                                           -> -
     v99  ImmData(320096)                                  -> x0
     v100 Imm(0)                                           -> -
-    v101 LocalAddr(-8)                                    -> x1
+    v101 LocalAddr(-8)                                    -> x9
     v102 StoreLocal { off=-8, value=v100, kind=I64 }      -> -
     v103 BinopI { op=add, lhs=v101, rhs_imm=8 }           -> -
     v104 StoreLocal { off=-8, disp=8, value=v100, kind=I64 } -> -
-    v105 LocalAddr(-6)                                    -> x2
+    v105 LocalAddr(-6)                                    -> x1
     v106 StoreLocal { off=-6, value=v100, kind=I64 }      -> -
     v107 BinopI { op=add, lhs=v105, rhs_imm=8 }           -> -
     v108 StoreLocal { off=-6, disp=8, value=v100, kind=I64 } -> -
     v109 AtomicCas16 { addr=v99, expected=v101, desired=v105, order=SeqCst } -> -
-    v110 Imm(20000)                                       -> -
-    v111 Imm(2)                                           -> -
-    v112 Imm(10000)                                       -> -
-    v113 Call { target_pc=23, args=[v112], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
-    v114 LocalAddr(-31)                                   -> x9
-    v115 LocalAddr(-8)                                    -> x0
-    v116 Call { target_pc=12, args=[v115, v114], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v110 LocalAddr(-31)                                   -> x0
+    v111 Imm(-7187745005283311616)                        -> x1
+    v112 StoreLocal { off=-31, value=v111, kind=I64 }     -> -
+    v113 Imm(16396)                                       -> -
+    v114 BinopI { op=add, lhs=v110, rhs_imm=8 }           -> -
+    v115 StoreLocal { off=-31, disp=8, value=v113, kind=I64 } -> -
+    v116 Call { target_pc=12, args=[v101, v110], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
     v117 Extend { value=v116, kind=I32 }                  -> -
     v118 BinopI { op=eq, lhs=v116, rhs_imm=0 }            -> - [cmp32]
     v119 BinopI { op=eq, lhs=v118, rhs_imm=0 }            -> - [cmp32]

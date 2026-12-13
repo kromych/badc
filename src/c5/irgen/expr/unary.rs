@@ -97,14 +97,20 @@ impl<'a> Walker<'a> {
         child: ExprId,
         to_ty: i64,
     ) -> Result<ValueId, WalkError> {
+        // An asm statement yields no value, and is never a cast operand.
+        let src_ty = expr_ty(self.ast.expr(child)).unwrap_or(Ty::Int as i64);
+        if self.wide_ld(src_ty)
+            && !self.wide_ld(to_ty)
+            && !(is_void_ty(to_ty) || is_pointer_ty(to_ty) || is_struct_ty(to_ty))
+            && let Some(v) = self.ld_fold_convert(b, child, to_ty)
+        {
+            return Ok(v);
+        }
         let v = self.walk_expr_rvalue(b, child)?;
         // C99 6.3.2.2p1: a cast to void discards the value.
         if is_void_ty(to_ty) {
             return Ok(v);
         }
-        // An asm statement yields no value, and is never a cast
-        // operand.
-        let src_ty = expr_ty(self.ast.expr(child)).unwrap_or(Ty::Int as i64);
         // GNU C: a vector cast keeps the bits of an operand of the same size.
         // A vector or 128-bit value is carried as its address, which passes
         // through; a scalar integer is stored into a fresh object or loaded.

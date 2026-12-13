@@ -100,17 +100,11 @@ Disassembly of section .text:
                	popq	%rbp
                	addq	$0x28, %rsp
                	retq
-               	movsd	<rip>, %xmm0 # <addr>
-               	subq	$0x8, %rsp
-               	movsd	%xmm0, (%rsp)
-               	fldl	(%rsp)
-               	addq	$0x8, %rsp
-               	fstpt	0x30(%rsp)
-               	movq	0x30(%rsp), %rax
-               	movq	%rax, <rip> # <addr>
-               	movq	0x38(%rsp), %rax
-               	movq	%rax, <rip> # <addr>
                	leaq	<rip>, %rax # <addr>
+               	movabsq	$-0x4000000000000000, %rcx # imm = 0xC000000000000000
+               	movq	%rcx, <rip> # <addr>
+               	movq	$0x4000, <rip> # imm = 0x4000
+                                                # <addr>
                	leaq	0x8340(%rax), %r9
                	movq	%r9, %r10
                	movq	(%r10), %r11

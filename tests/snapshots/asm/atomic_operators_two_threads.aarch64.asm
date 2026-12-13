@@ -313,17 +313,17 @@ Disassembly of section .text:
                	ret
                	adrp	x0, <addr>
                	add	x0, x0, <lo12>
-               	add	x1, sp, #0x40
+               	add	x7, sp, #0x40
                	stp	xzr, xzr, [sp, #0x40]
-               	add	x2, sp, #0x50
+               	add	x1, sp, #0x50
                	stp	xzr, xzr, [sp, #0x50]
                	stp	x9, x10, [sp, #-0x40]!
                	stp	x11, x12, [sp, #0x10]
                	stp	x13, x14, [sp, #0x20]
                	str	x15, [sp, #0x30]
                	mov	x9, x0
-               	mov	x14, x1
-               	mov	x15, x2
+               	mov	x14, x7
+               	mov	x15, x1
                	ldp	x10, x11, [x14]
                	ldp	x12, x13, [x15]
                	caspal	x10, x11, x12, x13, [x9]
@@ -337,13 +337,12 @@ Disassembly of section .text:
                	ldp	x13, x14, [sp, #0x20]
                	ldp	x11, x12, [sp, #0x10]
                	ldp	x9, x10, [sp], #0x40
-               	mov	x0, #0x2710             // =10000
-               	bl	<addr>
-               	str	q0, [sp, #0x10]
-               	add	x7, sp, #0x10
-               	add	x0, sp, #0x40
-               	ldr	q0, [x0]
-               	ldr	q1, [x7]
+               	add	x0, sp, #0x10
+               	mov	x1, #0x388000000000     // =62122406969344
+               	movk	x1, #0x400c, lsl #48
+               	stp	xzr, x1, [sp, #0x10]
+               	ldr	q0, [x7]
+               	ldr	q1, [x0]
                	bl	<addr>
                	cbz	w0, <addr>
                	mov	x0, #0x79               // =121

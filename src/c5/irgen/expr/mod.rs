@@ -42,6 +42,11 @@ impl<'a> Walker<'a> {
             let addr = self.atomic_lvalue_addr(b, id, ty)?;
             return self.atomic_object_load(b, addr, ty);
         }
+        if self.expr_is_wide_ld(id)
+            && let Some(v) = self.ld_fold(id)
+        {
+            return Ok(self.ld_const(b, v));
+        }
         match self.ast.expr(id) {
             Expr::IntLit { val, .. } => Ok(b.imm(*val)),
             Expr::FloatLit { bits, ty } if self.wide_ld(*ty) => Ok(self.ld_literal(b, id, *bits)),

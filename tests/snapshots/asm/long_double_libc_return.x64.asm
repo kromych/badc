@@ -68,13 +68,10 @@ Disassembly of section .text:
                	addq	$0x10, %rsp
                	addq	$0x28, %rsp
                	retq
-               	movsd	<rip>, %xmm0
-               	subq	$0x8, %rsp
-               	movsd	%xmm0, (%rsp)
-               	fldl	(%rsp)
-               	addq	$0x8, %rsp
-               	fstpt	0x20(%rsp)
                	leaq	0x20(%rsp), %r9
+               	movabsq	$-0x8000000000000000, %rax # imm = 0x8000000000000000
+               	movq	%rax, 0x20(%rsp)
+               	movq	$0x3fff, 0x28(%rsp)     # imm = 0x3FFF
                	movq	%r9, %r10
                	movq	(%r10), %r11
                	movq	%r11, (%rsp)

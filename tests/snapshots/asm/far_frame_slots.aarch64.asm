@@ -510,15 +510,17 @@ Disassembly of section .text:
                	mov	x0, x20
                	bl	<addr>
                	str	q0, [sp, #0x9c60]
-               	mov	x0, #0x8                // =8
-               	bl	<addr>
-               	str	q0, [sp, #0x9c70]
                	add	x7, sp, #0x9, lsl #12   // =0x9000
-               	add	x7, x7, #0xc70
+               	add	x7, x7, #0xc60
                	add	x0, sp, #0x9, lsl #12   // =0x9000
-               	add	x0, x0, #0xc60
-               	ldr	q0, [x0]
-               	ldr	q1, [x7]
+               	add	x0, x0, #0xc70
+               	add	x17, sp, #0x9, lsl #12  // =0x9000
+               	str	xzr, [x17, #0xc70]
+               	mov	x1, #0x4002000000000000 // =4612248968380809216
+               	add	x17, sp, #0x9, lsl #12  // =0x9000
+               	str	x1, [x17, #0xc78]
+               	ldr	q0, [x7]
+               	ldr	q1, [x0]
                	bl	<addr>
                	str	q0, [sp, #0x20]
                	ldr	x0, [sp, #0x20]
@@ -558,14 +560,16 @@ Disassembly of section .text:
                	fmov	s1, #2.00000000
                	fmul	s0, s0, s1
                	stur	s0, [x29, #-0x8]
-               	mov	x0, #0x1                // =1
-               	bl	<addr>
-               	str	q0, [sp, #0x9c60]
-               	add	x7, sp, #0x9, lsl #12   // =0x9000
-               	add	x7, x7, #0xc60
-               	add	x0, sp, #0x10
-               	ldr	q0, [x0]
-               	ldr	q1, [x7]
+               	add	x7, sp, #0x10
+               	add	x0, sp, #0x9, lsl #12   // =0x9000
+               	add	x0, x0, #0xc60
+               	add	x17, sp, #0x9, lsl #12  // =0x9000
+               	str	xzr, [x17, #0xc60]
+               	mov	x1, #0x3fff000000000000 // =4611404543450677248
+               	add	x17, sp, #0x9, lsl #12  // =0x9000
+               	str	x1, [x17, #0xc68]
+               	ldr	q0, [x7]
+               	ldr	q1, [x0]
                	bl	<addr>
                	str	q0, [sp, #0x9c70]
                	add	x16, sp, #0x9, lsl #12  // =0x9000
@@ -617,26 +621,30 @@ Disassembly of section .text:
                	mov	x0, x20
                	bl	<addr>
                	str	q0, [sp, #0x9c60]
-               	mov	x0, #0x8                // =8
-               	bl	<addr>
-               	str	q0, [sp, #0x9c70]
-               	add	x7, sp, #0x9, lsl #12   // =0x9000
-               	add	x7, x7, #0xc70
-               	add	x0, sp, #0x9, lsl #12   // =0x9000
-               	add	x0, x0, #0xc60
-               	ldr	q0, [x0]
-               	ldr	q1, [x7]
-               	bl	<addr>
-               	str	q0, [sp, #0x9c80]
-               	mov	x0, #0x1                // =1
-               	bl	<addr>
-               	str	q0, [sp, #0x9c60]
                	add	x7, sp, #0x9, lsl #12   // =0x9000
                	add	x7, x7, #0xc60
                	add	x0, sp, #0x9, lsl #12   // =0x9000
-               	add	x0, x0, #0xc80
-               	ldr	q0, [x0]
-               	ldr	q1, [x7]
+               	add	x0, x0, #0xc70
+               	add	x17, sp, #0x9, lsl #12  // =0x9000
+               	str	xzr, [x17, #0xc70]
+               	mov	x1, #0x4002000000000000 // =4612248968380809216
+               	add	x17, sp, #0x9, lsl #12  // =0x9000
+               	str	x1, [x17, #0xc78]
+               	ldr	q0, [x7]
+               	ldr	q1, [x0]
+               	bl	<addr>
+               	str	q0, [sp, #0x9c80]
+               	add	x7, sp, #0x9, lsl #12   // =0x9000
+               	add	x7, x7, #0xc80
+               	add	x0, sp, #0x9, lsl #12   // =0x9000
+               	add	x0, x0, #0xc60
+               	add	x17, sp, #0x9, lsl #12  // =0x9000
+               	str	xzr, [x17, #0xc60]
+               	mov	x1, #0x3fff000000000000 // =4611404543450677248
+               	add	x17, sp, #0x9, lsl #12  // =0x9000
+               	str	x1, [x17, #0xc68]
+               	ldr	q0, [x7]
+               	ldr	q1, [x0]
                	bl	<addr>
                	str	q0, [sp, #0x9c70]
                	add	x7, sp, #0x9, lsl #12   // =0x9000

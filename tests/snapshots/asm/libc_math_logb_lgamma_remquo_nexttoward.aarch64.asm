@@ -117,12 +117,11 @@ Disassembly of section .text:
                	movk	x1, #0xf6e, lsl #16
                	movk	x1, #0xf27f, lsl #32
                	movk	x1, #0x1197, lsl #48
-               	str	x1, [sp]
-               	mov	x1, #0xdea1             // =56993
-               	movk	x1, #0x9812, lsl #16
-               	movk	x1, #0x1979, lsl #32
-               	movk	x1, #0x3fd7, lsl #48
-               	str	x1, [sp, #0x8]
+               	mov	x2, #0xdea1             // =56993
+               	movk	x2, #0x9812, lsl #16
+               	movk	x2, #0x1979, lsl #32
+               	movk	x2, #0x3fd7, lsl #48
+               	stp	x1, x2, [sp]
                	ldr	q0, [x7]
                	ldr	q1, [x0]
                	bl	<addr>

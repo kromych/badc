@@ -294,16 +294,16 @@ Disassembly of section .text:
                	callq	<addr>
                	fstpt	0x20(%rsp)
                	leaq	0x20(%rsp), %r9
-               	movabsq	$-0x6000000000000000, %rax # imm = 0xA000000000000000
-               	leaq	0x30(%rsp), %rcx
-               	movq	%rax, 0x30(%rsp)
+               	leaq	0x30(%rsp), %rax
+               	movabsq	$-0x6000000000000000, %rcx # imm = 0xA000000000000000
+               	movq	%rcx, 0x30(%rsp)
                	movq	$0xc000, 0x38(%rsp)     # imm = 0xC000
                	movq	%r9, %r10
                	movq	(%r10), %r11
                	movq	%r11, (%rsp)
                	movq	0x8(%r10), %r11
                	movq	%r11, 0x8(%rsp)
-               	movq	%rcx, %r10
+               	movq	%rax, %r10
                	movq	(%r10), %r11
                	movq	%r11, 0x10(%rsp)
                	movq	0x8(%r10), %r11

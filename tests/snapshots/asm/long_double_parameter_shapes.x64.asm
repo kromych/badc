@@ -81,19 +81,16 @@ Disassembly of section .text:
                	movq	%r10, 0x20(%rsp)
                	movq	0x68(%rsp), %r10
                	movq	%r10, 0x28(%rsp)
-               	xorl	%edi, %edi
-               	pushq	%rdi
-               	fildll	(%rsp)
-               	popq	%rdi
-               	fstpt	0x30(%rsp)
-               	leaq	0x30(%rsp), %r9
-               	leaq	0x20(%rsp), %rax
-               	movq	%rax, %r10
+               	leaq	0x20(%rsp), %r9
+               	leaq	0x30(%rsp), %rax
+               	movq	$0x0, 0x30(%rsp)
+               	movq	$0x0, 0x38(%rsp)
+               	movq	%r9, %r10
                	movq	(%r10), %r11
                	movq	%r11, (%rsp)
                	movq	0x8(%r10), %r11
                	movq	%r11, 0x8(%rsp)
-               	movq	%r9, %r10
+               	movq	%rax, %r10
                	movq	(%r10), %r11
                	movq	%r11, 0x10(%rsp)
                	movq	0x8(%r10), %r11
@@ -537,28 +534,18 @@ Disassembly of section .text:
                	addq	$0xa0, %rsp
                	addq	$0xc8, %rsp
                	retq
-               	movsd	<rip>, %xmm0
-               	subq	$0x8, %rsp
-               	movsd	%xmm0, (%rsp)
-               	fldl	(%rsp)
-               	addq	$0x8, %rsp
-               	fstpt	0xb0(%rsp)
-               	movsd	<rip>, %xmm0
-               	subq	$0x8, %rsp
-               	movsd	%xmm0, (%rsp)
-               	fldl	(%rsp)
-               	addq	$0x8, %rsp
-               	fstpt	0xd0(%rsp)
-               	movsd	<rip>, %xmm0
-               	subq	$0x8, %rsp
-               	movsd	%xmm0, (%rsp)
-               	fldl	(%rsp)
-               	addq	$0x8, %rsp
-               	fstpt	0xc0(%rsp)
-               	leaq	0xc0(%rsp), %r9
-               	leaq	0xb0(%rsp), %rax
+               	leaq	0xb0(%rsp), %r9
+               	movabsq	$-0x8000000000000000, %rax # imm = 0x8000000000000000
+               	movq	%rax, 0xb0(%rsp)
+               	movq	$0x3fff, 0xb8(%rsp)     # imm = 0x3FFF
                	leaq	0xd0(%rsp), %rcx
-               	movq	%rax, %r10
+               	movabsq	$-0x6000000000000000, %rdx # imm = 0xA000000000000000
+               	movq	%rdx, 0xd0(%rsp)
+               	movq	$0x4000, 0xd8(%rsp)     # imm = 0x4000
+               	leaq	0xc0(%rsp), %rdx
+               	movq	%rax, 0xc0(%rsp)
+               	movq	$0x4001, 0xc8(%rsp)     # imm = 0x4001
+               	movq	%r9, %r10
                	movq	(%r10), %r11
                	movq	%r11, (%rsp)
                	movq	0x8(%r10), %r11
@@ -568,7 +555,7 @@ Disassembly of section .text:
                	movq	%r11, 0x10(%rsp)
                	movq	0x8(%r10), %r11
                	movq	%r11, 0x18(%rsp)
-               	movq	%r9, %r10
+               	movq	%rdx, %r10
                	movq	(%r10), %r11
                	movq	%r11, 0x20(%rsp)
                	movq	0x8(%r10), %r11
@@ -584,26 +571,19 @@ Disassembly of section .text:
                	addq	$0xc8, %rsp
                	retq
                	movsd	<rip>, %xmm0
-               	subq	$0x8, %rsp
-               	movsd	%xmm0, (%rsp)
-               	fldl	(%rsp)
-               	addq	$0x8, %rsp
-               	fstpt	0xd0(%rsp)
-               	movsd	<rip>, %xmm0
-               	subq	$0x8, %rsp
-               	movsd	%xmm0, (%rsp)
-               	fldl	(%rsp)
-               	addq	$0x8, %rsp
-               	fstpt	0xc0(%rsp)
-               	leaq	0xc0(%rsp), %r9
-               	movsd	<rip>, %xmm0
-               	leaq	0xd0(%rsp), %rax
-               	movq	%rax, %r10
+               	leaq	0xd0(%rsp), %r9
+               	movabsq	$-0x8000000000000000, %rax # imm = 0x8000000000000000
+               	movq	%rax, 0xd0(%rsp)
+               	movq	$0x4000, 0xd8(%rsp)     # imm = 0x4000
+               	leaq	0xc0(%rsp), %rcx
+               	movq	%rax, 0xc0(%rsp)
+               	movq	$0x4001, 0xc8(%rsp)     # imm = 0x4001
+               	movq	%r9, %r10
                	movq	(%r10), %r11
                	movq	%r11, (%rsp)
                	movq	0x8(%r10), %r11
                	movq	%r11, 0x8(%rsp)
-               	movq	%r9, %r10
+               	movq	%rcx, %r10
                	movq	(%r10), %r11
                	movq	%r11, 0x10(%rsp)
                	movq	0x8(%r10), %r11
@@ -619,115 +599,91 @@ Disassembly of section .text:
                	addq	$0xa0, %rsp
                	addq	$0xc8, %rsp
                	retq
-               	movl	$0x1, %edi
-               	pushq	%rdi
-               	fildll	(%rsp)
-               	popq	%rdi
-               	fstpt	0xe0(%rsp)
-               	movl	$0x2, %edi
-               	pushq	%rdi
-               	fildll	(%rsp)
-               	popq	%rdi
-               	fstpt	0xf0(%rsp)
-               	movl	$0x3, %edi
-               	pushq	%rdi
-               	fildll	(%rsp)
-               	popq	%rdi
-               	fstpt	0x100(%rsp)
-               	movl	$0x4, %edi
-               	pushq	%rdi
-               	fildll	(%rsp)
-               	popq	%rdi
-               	fstpt	0x110(%rsp)
-               	movl	$0x5, %edi
-               	pushq	%rdi
-               	fildll	(%rsp)
-               	popq	%rdi
-               	fstpt	0x120(%rsp)
-               	movl	$0x6, %edi
-               	pushq	%rdi
-               	fildll	(%rsp)
-               	popq	%rdi
-               	fstpt	0x130(%rsp)
-               	movl	$0x7, %edi
-               	pushq	%rdi
-               	fildll	(%rsp)
-               	popq	%rdi
-               	fstpt	0xa0(%rsp)
-               	movl	$0x8, %edi
-               	pushq	%rdi
-               	fildll	(%rsp)
-               	popq	%rdi
-               	fstpt	0xb0(%rsp)
-               	movl	$0x9, %edi
-               	pushq	%rdi
-               	fildll	(%rsp)
-               	popq	%rdi
-               	fstpt	0xd0(%rsp)
-               	movl	$0xa, %edi
-               	pushq	%rdi
-               	fildll	(%rsp)
-               	popq	%rdi
-               	fstpt	0xc0(%rsp)
-               	leaq	0xc0(%rsp), %r9
-               	leaq	0xe0(%rsp), %rax
-               	leaq	0xf0(%rsp), %rcx
-               	leaq	0x100(%rsp), %rdx
-               	leaq	0x110(%rsp), %rsi
-               	leaq	0x120(%rsp), %rdi
-               	leaq	0x130(%rsp), %r8
-               	leaq	0xa0(%rsp), %r10
+               	leaq	0xe0(%rsp), %r9
+               	movabsq	$-0x8000000000000000, %rax # imm = 0x8000000000000000
+               	movq	%rax, 0xe0(%rsp)
+               	movq	$0x3fff, 0xe8(%rsp)     # imm = 0x3FFF
+               	leaq	0xf0(%rsp), %rsi
+               	movq	%rax, 0xf0(%rsp)
+               	movq	$0x4000, 0xf8(%rsp)     # imm = 0x4000
+               	leaq	0x100(%rsp), %rdi
+               	movabsq	$-0x4000000000000000, %rcx # imm = 0xC000000000000000
+               	movq	%rcx, 0x100(%rsp)
+               	movq	$0x4000, 0x108(%rsp)    # imm = 0x4000
+               	leaq	0x110(%rsp), %r8
+               	movq	%rax, 0x110(%rsp)
+               	movq	$0x4001, 0x118(%rsp)    # imm = 0x4001
+               	leaq	0x120(%rsp), %r10
                	movq	%r10, 0x158(%rsp)
-               	leaq	0xb0(%rsp), %r10
+               	movabsq	$-0x6000000000000000, %rdx # imm = 0xA000000000000000
+               	movq	%rdx, 0x120(%rsp)
+               	movq	$0x4001, 0x128(%rsp)    # imm = 0x4001
+               	leaq	0x130(%rsp), %r10
                	movq	%r10, 0x150(%rsp)
-               	leaq	0xd0(%rsp), %r10
+               	movq	%rcx, 0x130(%rsp)
+               	movq	$0x4001, 0x138(%rsp)    # imm = 0x4001
+               	leaq	0xa0(%rsp), %rcx
+               	movabsq	$-0x2000000000000000, %r10 # imm = 0xE000000000000000
+               	movq	%r10, 0xa0(%rsp)
+               	movq	$0x4001, 0xa8(%rsp)     # imm = 0x4001
+               	leaq	0xb0(%rsp), %r10
                	movq	%r10, 0x148(%rsp)
-               	movq	%rax, %r10
+               	movq	%rax, 0xb0(%rsp)
+               	movq	$0x4002, 0xb8(%rsp)     # imm = 0x4002
+               	leaq	0xd0(%rsp), %rax
+               	movabsq	$-0x7000000000000000, %r10 # imm = 0x9000000000000000
+               	movq	%r10, 0xd0(%rsp)
+               	movq	$0x4002, 0xd8(%rsp)     # imm = 0x4002
+               	leaq	0xc0(%rsp), %r10
+               	movq	%r10, 0x140(%rsp)
+               	movq	%rdx, 0xc0(%rsp)
+               	movq	$0x4002, 0xc8(%rsp)     # imm = 0x4002
+               	movq	%r9, %r10
                	movq	(%r10), %r11
                	movq	%r11, (%rsp)
                	movq	0x8(%r10), %r11
                	movq	%r11, 0x8(%rsp)
-               	movq	%rcx, %r10
+               	movq	%rsi, %r10
                	movq	(%r10), %r11
                	movq	%r11, 0x10(%rsp)
                	movq	0x8(%r10), %r11
                	movq	%r11, 0x18(%rsp)
-               	movq	%rdx, %r10
+               	movq	%rdi, %r10
                	movq	(%r10), %r11
                	movq	%r11, 0x20(%rsp)
                	movq	0x8(%r10), %r11
                	movq	%r11, 0x28(%rsp)
-               	movq	%rsi, %r10
+               	movq	%r8, %r10
                	movq	(%r10), %r11
                	movq	%r11, 0x30(%rsp)
                	movq	0x8(%r10), %r11
                	movq	%r11, 0x38(%rsp)
-               	movq	%rdi, %r10
+               	movq	0x158(%rsp), %r10
                	movq	(%r10), %r11
                	movq	%r11, 0x40(%rsp)
                	movq	0x8(%r10), %r11
                	movq	%r11, 0x48(%rsp)
-               	movq	%r8, %r10
+               	movq	0x150(%rsp), %r10
                	movq	(%r10), %r11
                	movq	%r11, 0x50(%rsp)
                	movq	0x8(%r10), %r11
                	movq	%r11, 0x58(%rsp)
-               	movq	0x158(%rsp), %r10
+               	movq	%rcx, %r10
                	movq	(%r10), %r11
                	movq	%r11, 0x60(%rsp)
                	movq	0x8(%r10), %r11
                	movq	%r11, 0x68(%rsp)
-               	movq	0x150(%rsp), %r10
+               	movq	0x148(%rsp), %r10
                	movq	(%r10), %r11
                	movq	%r11, 0x70(%rsp)
                	movq	0x8(%r10), %r11
                	movq	%r11, 0x78(%rsp)
-               	movq	0x148(%rsp), %r10
+               	movq	%rax, %r10
                	movq	(%r10), %r11
                	movq	%r11, 0x80(%rsp)
                	movq	0x8(%r10), %r11
                	movq	%r11, 0x88(%rsp)
-               	movq	%r9, %r10
+               	movq	0x140(%rsp), %r10
                	movq	(%r10), %r11
                	movq	%r11, 0x90(%rsp)
                	movq	0x8(%r10), %r11

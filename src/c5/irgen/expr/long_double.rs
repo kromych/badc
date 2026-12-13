@@ -66,6 +66,82 @@ impl<'a> Walker<'a> {
         self.ld_const(b, v)
     }
 
+    /// The constant `id`, a `long double` or an operand converted to one,
+    /// evaluated at translation time in the default rounding direction
+    /// (C17 F.8.2): a literal, an integer constant expression, or a
+    /// negation, conversion or arithmetic operation of such. At -O only,
+    /// and not in a function translated under `FENV_ACCESS` on (F.8.4).
+    pub(in super::super) fn ld_fold(&self, id: ExprId) -> Option<F128> {
+        let fmt = self.target.long_double().format();
+        let e = self.ast.expr(id);
+        let ty = expr_ty(e)?;
+        let runtime = !self.optimize || self.fun.fenv_access;
+        if runtime || is_pointer_ty(ty) || self.is_int128_value_ty(ty) {
+            return None;
+        }
+        if !is_floating_scalar(ty) {
+            let v = narrow_const_to_ty(self.const_fold_int(id)?, ty, self.target);
+            let wide = match is_unsigned_ty(ty) {
+                true => i128::from(v as u64),
+                false => i128::from(v),
+            };
+            return Some(F128::from_i128(wide, fmt));
+        }
+        Some(match e {
+            Expr::FloatLit { bits, ty } => match self.ast.long_double_lits.get(&id) {
+                Some(&c) => F128::from_bits(c),
+                None if is_float_ty(*ty) => {
+                    let single = crate::c5::softfp::f64_to_f32(*bits);
+                    F128::from_image(single.into(), crate::c5::softfloat::Format::F32)
+                }
+                None => F128::from_f64(f64::from_bits(*bits)),
+            },
+            Expr::Unary {
+                op: crate::c5::ast::UnOp::Neg,
+                child,
+                ..
+            } => -self.ld_fold(*child)?,
+            Expr::Cast { child, to_ty } if self.wide_ld(*to_ty) => self.ld_fold(*child)?,
+            Expr::Binary { op, lhs, rhs, ty } if self.wide_ld(*ty) => {
+                let (a, c) = (self.ld_fold(*lhs)?, self.ld_fold(*rhs)?);
+                match op {
+                    BinOp::Add | BinOp::Fadd => a.add(c, fmt),
+                    BinOp::Sub | BinOp::Fsub => a.sub(c, fmt),
+                    BinOp::Mul | BinOp::Fmul | BinOp::FmulContractible => a.mul(c, fmt),
+                    BinOp::Div | BinOp::Fdiv => a.div(c, fmt),
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        })
+    }
+
+    /// The `long double` constant `id` converted to the scalar type `to`
+    /// at translation time; `None` where it does not fold or an integer
+    /// `to` does not hold its integer part (C99 6.3.1.4p1).
+    pub(in super::super) fn ld_fold_convert(
+        &self,
+        b: &mut SsaBuilder,
+        id: ExprId,
+        to: i64,
+    ) -> Option<ValueId> {
+        use crate::c5::softfloat::Format;
+        let v = self.ld_fold(id)?;
+        if is_bool_scalar(to) {
+            return Some(b.imm(i64::from(!v.is_zero())));
+        }
+        if is_float_ty(to) {
+            return Some(b.imm_f32(v.image(Format::F32) as u32));
+        }
+        if is_floating_scalar(to) {
+            return Some(b.imm(v.image(Format::F64) as i64));
+        }
+        let bits = (type_size_bytes(to, self.target) * 8) as u16;
+        let int = v.to_big()?;
+        let fits = (1..=64).contains(&bits) && int.fits(!is_unsigned_ty(to), bits);
+        fits.then(|| b.imm(int.to_i128().unwrap_or(0) as i64))
+    }
+
     /// Copy the value at `src` into the object at `dst`.
     pub(in super::super) fn ld_copy(&self, b: &mut SsaBuilder, dst: ValueId, src: ValueId) {
         for off in [0, 8] {

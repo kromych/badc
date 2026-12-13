@@ -33,6 +33,44 @@ pub(crate) fn shown(text: &str) -> Cow<'_, str> {
     }
 }
 
+/// The ELF section badc's objects spell the Apple section `seg,sect` as: one
+/// the Mach-O writer lays out itself. Another pair keeps `seg,sect` as its
+/// name.
+pub(crate) fn standard_section(seg: &str, sect: &str) -> Option<&'static str> {
+    match (seg, sect) {
+        ("__TEXT", "__text") => Some(".text"),
+        ("__TEXT", "__const") => Some(".rodata"),
+        ("__DATA" | "__DATA_CONST", "__const") => Some(".data.rel.ro"),
+        ("__DATA", "__data") => Some(".data"),
+        ("__DATA", "__bss" | "__common") => Some(".bss"),
+        _ => None,
+    }
+}
+
+/// A segment or section name: 1 to 16 bytes, which the load command holds.
+fn section_field(f: &str) -> bool {
+    (1..=16).contains(&f.len()) && !f.contains(',')
+}
+
+/// The segment and section of a section named `seg,sect`.
+pub(crate) fn section_pair(name: &str) -> Option<(&str, &str)> {
+    let (seg, sect) = name.split_once(',')?;
+    (section_field(seg) && section_field(sect)).then_some((seg, sect))
+}
+
+/// The section `seg,sect` whose start (`true`) or end ld64's
+/// `section$start$seg$sect` / `section$end$seg$sect` names, given badc's name
+/// of the symbol. The segment ends at the first `$`.
+pub(crate) fn section_bound(name: &str) -> Option<(&str, &str, bool)> {
+    let raw = name.strip_prefix(RAW)?;
+    let (rest, start) = match raw.strip_prefix("section$start$") {
+        Some(rest) => (rest, true),
+        None => (raw.strip_prefix("section$end$")?, false),
+    };
+    let (seg, sect) = rest.split_once('$')?;
+    (section_field(seg) && section_field(sect)).then_some((seg, sect, start))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -51,5 +89,27 @@ mod tests {
             }
         }
         assert_eq!(shown("undefined `\u{1}other`"), "undefined `other`");
+    }
+
+    #[test]
+    fn a_section_bound_names_its_segment_and_section() {
+        for (sym, bound) in [
+            (
+                "\u{1}section$start$__DATA$__x",
+                Some(("__DATA", "__x", true)),
+            ),
+            (
+                "\u{1}section$end$__TEXT$a$b",
+                Some(("__TEXT", "a$b", false)),
+            ),
+            ("section$start$__DATA$__x", None),
+            ("\u{1}section$start$__DATA", None),
+            ("\u{1}section$start$__DATA$__seventeen_bytes", None),
+        ] {
+            assert_eq!(section_bound(sym), bound, "{sym:?}");
+        }
+        assert_eq!(section_pair("__DATA,__x"), Some(("__DATA", "__x")));
+        assert_eq!(section_pair(".data"), None);
+        assert_eq!(section_pair("a,b,c"), None);
     }
 }

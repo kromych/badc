@@ -1429,6 +1429,74 @@ fn a_mach_o_image_names_a_static_function_locally() {
     }
 }
 
+/// Two units' `__DATA,bounded` sections, an ordinary global between them.
+const SECTION_BOUND_UNITS: [(&str, &str); 2] = [
+    (
+        "main.c",
+        "__attribute__((used, section(\"__DATA,bounded\"))) int x1 = 1;\n\
+         int other = 7;\n\
+         __attribute__((used, section(\"__DATA,bounded\"))) int x2 = 2;\n\
+         extern int start __asm(\"section$start$__DATA$bounded\");\n\
+         extern int end __asm(\"section$end$__DATA$bounded\");\n\
+         extern char none_start __asm(\"section$start$__DATA$none\");\n\
+         extern char none_end __asm(\"section$end$__DATA$none\");\n\
+         int main(void) {\n\
+             int sum = 0;\n\
+             for (int *p = &start; p < &end; p++)\n\
+                 sum += *p;\n\
+             return sum * 10 + (int)(&none_end - &none_start);\n\
+         }\n",
+    ),
+    (
+        "b.c",
+        "int plain = 5;\n\
+         __attribute__((used, section(\"__DATA,bounded\"))) int x3 = 4;\n",
+    ),
+];
+
+// ld64 defines `section$start$SEG$SECT` and `section$end$SEG$SECT` at the
+// bounds of the output section every input's `SEG,SECT` joins, and at one
+// address for a section no input holds. The program sums the section's ints
+// and adds the empty section's size.
+#[test]
+fn a_mach_o_link_bounds_a_section_by_section_start_and_end() {
+    let dir = tempdir("mach-o-section-bounds");
+    for (name, body) in SECTION_BOUND_UNITS {
+        write_source(&dir, name, body);
+    }
+    let runs = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+    for opt in ["-O0", "-O"] {
+        let out = dir.join(format!("bounds{opt}"));
+        let mut cmd = Command::new(badc());
+        cmd.args(["-q", "--target=macos-aarch64", opt, "-o"])
+            .arg(&out)
+            .args(["main.c", "b.c"]);
+        run(cmd.current_dir(&dir), "build");
+        if runs {
+            let status = Command::new(&out).status().expect("run");
+            assert_eq!(status.code(), Some(70), "{opt}");
+        }
+    }
+    // The other unit as a Mach-O object from clang.
+    #[cfg(target_os = "macos")]
+    if let Some(cc) = host_cc().filter(|cc| runs && cc_is_clang(cc)) {
+        run(
+            Command::new(&cc)
+                .args(["-c", "b.c", "-o", "b.o"])
+                .current_dir(&dir),
+            "clang -c b.c",
+        );
+        run(
+            Command::new(badc())
+                .args(["-q", "-o", "mixed", "main.c", "b.o"])
+                .current_dir(&dir),
+            "link with b.o",
+        );
+        let status = Command::new(dir.join("mixed")).status().expect("run");
+        assert_eq!(status.code(), Some(70));
+    }
+}
+
 /// A unit defining `other_name` in file-scope asm, which branches to the
 /// function C defines under the asm label `raw_f`, and a unit calling
 /// `other_name` through an asm label.

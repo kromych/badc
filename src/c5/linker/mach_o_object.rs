@@ -1037,8 +1037,14 @@ fn concat_families(bytes: &[u8], sects: &mut [Sect]) -> Result<FamilyBlobs, C5Er
         discarded: Vec::new(),
     };
     // The thread-local block is the initialized template, then the zero-fill.
+    // A section the merge groups by name ends its family's blob, as the ELF
+    // reader places one.
     let mut order: Vec<usize> = (0..sects.len()).collect();
-    order.sort_by_key(|&i| sects[i].family == SectionFamily::Tbss);
+    order.sort_by_key(|&i| {
+        let tls = matches!(sects[i].family, SectionFamily::Tdata | SectionFamily::Tbss);
+        let grouped = !tls && super::object::grouped_by_name(&sects[i].label());
+        (sects[i].family == SectionFamily::Tbss, grouped)
+    });
     for i in order {
         let s = &mut sects[i];
         let family = s.family;

@@ -776,11 +776,11 @@ fn reenter_section(
 }
 
 /// The ELF section an Apple `.section SEGMENT,SECTION[,TYPE[,ATTRIBUTES]]`
-/// stands for: the one badc's Mach-O writer places in that section, as its
-/// Mach-O reader classifies one -- `__text` and `pure_instructions` code,
-/// the rest of `__TEXT` read-only data, `__DATA,__const` relocated
-/// read-only data, a `zerofill` or `__bss` section zero-fill. Another
-/// section keeps the pair as its name, with its segment's attributes.
+/// stands for: one the Mach-O writer lays out itself
+/// ([`crate::c5::mach_o_name::standard_section`]), or the pair as its name,
+/// classified as the Mach-O reader classifies one -- `pure_instructions`
+/// code, the rest of `__TEXT` read-only data, a `zerofill` section
+/// zero-fill, the rest of `__DATA` writable data.
 fn mach_o_section(
     seg: &str,
     sect: &str,
@@ -790,12 +790,12 @@ fn mach_o_section(
         .iter()
         .any(|a| a.split('+').any(|a| a.trim() == "pure_instructions"));
     let zerofill = rest.first().is_some_and(|t| t.trim() == "zerofill");
-    let (name, flags, sh_type) = match (seg, sect) {
-        ("__TEXT", "__text") => (".text", "ax", "progbits"),
-        ("__TEXT", "__const") => (".rodata", "a", "progbits"),
-        ("__DATA" | "__DATA_CONST", "__const") => (".data.rel.ro", "aw", "progbits"),
-        ("__DATA", "__data") => (".data", "aw", "progbits"),
-        ("__DATA", "__bss") => (".bss", "aw", "nobits"),
+    let standard = crate::c5::mach_o_name::standard_section(seg, sect);
+    let (name, flags, sh_type) = match (seg, standard) {
+        (_, Some(".text")) => (".text", "ax", "progbits"),
+        (_, Some(".rodata")) => (".rodata", "a", "progbits"),
+        (_, Some(".bss")) => (".bss", "aw", "nobits"),
+        (_, Some(name)) => (name, "aw", "progbits"),
         ("__TEXT", _) if code => ("", "ax", "progbits"),
         ("__TEXT", _) => ("", "a", "progbits"),
         ("__DATA" | "__DATA_CONST", _) if zerofill => ("", "aw", "nobits"),

@@ -3008,9 +3008,15 @@ pub(crate) use crate::c5::object::eh_frame::EH_FRAME;
 
 /// Whether the merge gathers every unit's contribution to `name` into one
 /// output section: a C-identifier name, which `__start_` / `__stop_` bound,
-/// a COFF grouped section of one, and the unwind table.
+/// a COFF grouped section of one, a Mach-O `seg,sect` the image writer does
+/// not lay out itself, which `section$start$` / `section$end$` bound, and the
+/// unwind table.
 pub fn grouped_by_name(name: &str) -> bool {
-    is_c_identifier(name) || name == EH_FRAME || coff_group_base(name).is_some()
+    use crate::c5::mach_o_name::{section_pair, standard_section};
+    is_c_identifier(name)
+        || name == EH_FRAME
+        || coff_group_base(name).is_some()
+        || section_pair(name).is_some_and(|(seg, sect)| standard_section(seg, sect).is_none())
 }
 
 /// The C-identifier `base` of a COFF grouped section name `base$suffix`.

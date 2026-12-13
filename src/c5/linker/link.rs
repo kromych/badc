@@ -1191,7 +1191,8 @@ fn group_named_zerofill(
 }
 
 /// Whether a reference to `name` needs no archive member: the link defines
-/// the init/fini array bounds, a named section's `__start_` / `__stop_`,
+/// the init/fini array bounds, a named section's `__start_` / `__stop_` or
+/// `section$start$` / `section$end$`,
 /// the GOT base, a PE image's base and TLS index slot and the thread-local
 /// module base once layout is known, and an executable's thread-local
 /// transitions remove the `__tls_get_addr` calls. Archive selection runs
@@ -1207,6 +1208,7 @@ pub fn link_resolves_symbol(name: &str) -> bool {
         || name == TLS_GET_ADDR
         || name.starts_with("__start_")
         || name.starts_with("__stop_")
+        || crate::c5::mach_o_name::section_bound(name).is_some()
 }
 
 /// The PE image's TLS support the link supplies itself: the index slot and
@@ -1599,8 +1601,9 @@ struct Link<'a> {
     relro_map: Vec<BlobMap>,
     rw_map: Vec<BlobMap>,
     bss_map: Vec<BlobMap>,
-    /// One `__start_` / `__stop_` pair per grouped name.
-    start_stop_bounds: Vec<(String, NativeSymSection, u64)>,
+    /// One `__start_` / `__stop_` or `section$start$` / `section$end$` pair
+    /// per grouped name, with its visibility.
+    start_stop_bounds: Vec<(String, NativeSymSection, u64, u8)>,
     named_sections: Vec<crate::c5::codegen::NamedSection>,
     named_code_sections: Vec<crate::c5::codegen::NamedSection>,
     section_map: SectionMap,
@@ -2776,15 +2779,29 @@ impl<'a> Link<'a> {
             &mut named_extents,
             &self.groups,
         );
-        self.start_stop_bounds = named_extents
-            .iter()
-            .filter(|e| super::object::is_c_identifier(&e.name))
-            .flat_map(|e| {
-                [
-                    (format!("__start_{}", e.name), e.sec, e.start),
-                    (format!("__stop_{}", e.name), e.sec, e.end),
-                ]
+        // A C-identifier name takes GNU ld's `__start_` / `__stop_`, protected
+        // as `-z start-stop-visibility` defaults; a Mach-O `seg,sect` takes
+        // ld64's `section$start$seg$sect` / `section$end$seg$sect`, which no
+        // image exports.
+        let (mach_o, raw) = (self.mach_o, crate::c5::mach_o_name::RAW);
+        self.start_stop_bounds = (named_extents.iter())
+            .filter_map(|e| {
+                let (start, end, vis) = match crate::c5::mach_o_name::section_pair(&e.name) {
+                    Some((seg, sect)) if mach_o => (
+                        format!("{raw}section$start${seg}${sect}"),
+                        format!("{raw}section$end${seg}${sect}"),
+                        STV_HIDDEN,
+                    ),
+                    _ if super::object::is_c_identifier(&e.name) => (
+                        format!("__start_{}", e.name),
+                        format!("__stop_{}", e.name),
+                        STV_PROTECTED,
+                    ),
+                    _ => return None,
+                };
+                Some([(start, e.sec, e.start, vis), (end, e.sec, e.end, vis)])
             })
+            .flatten()
             .collect();
         // The same extents as output sections, for a writer that gives
         // each its own header rather than folding it into the family.
@@ -3487,8 +3504,7 @@ impl<'a> Link<'a> {
                 },
             );
         }
-        // Protected, the `-z start-stop-visibility` default.
-        for (sym, section, value) in &self.start_stop_bounds {
+        for (sym, section, value, visibility) in &self.start_stop_bounds {
             if self.defined.contains_key(sym.as_str()) {
                 continue;
             }
@@ -3499,7 +3515,34 @@ impl<'a> Link<'a> {
                     value: *value,
                     size: 0,
                     kind: STT_NOTYPE,
-                    visibility: STV_PROTECTED,
+                    visibility: *visibility,
+                    weak: false,
+                },
+            );
+        }
+        // ld64 makes a section that a `section$start$` / `section$end$`
+        // reference names and no input holds: empty, so both bounds name one
+        // address, here the writable data's start.
+        if !self.mach_o {
+            return;
+        }
+        let missing: Vec<&str> = (objs.iter().flat_map(|o| &o.symbols))
+            .filter(|s| s.section == NativeSymSection::Undef)
+            .map(|s| s.name.as_str())
+            .filter(|n| crate::c5::mach_o_name::section_bound(n).is_some())
+            .collect();
+        for name in missing {
+            if self.defined.contains_key(name) {
+                continue;
+            }
+            self.defined.insert(
+                Cow::Owned(name.to_string()),
+                MergedSymbol {
+                    section: NativeSymSection::Data,
+                    value: self.data_relro_len as u64,
+                    size: 0,
+                    kind: STT_NOTYPE,
+                    visibility: STV_HIDDEN,
                     weak: false,
                 },
             );

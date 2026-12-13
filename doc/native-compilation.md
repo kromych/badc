@@ -336,6 +336,13 @@ linker-signed`): a SHA-256 hash of each 4 KiB page, with the install name or
 `a.out` as the identifier. An arm64 macOS image therefore runs as written,
 whichever host built it.
 
+As ld64 does, a Mach-O link gathers every input's `SEG,SECT` section, other
+than those the image writer lays out itself (`__TEXT,__text`,
+`__TEXT,__const`, `__DATA,__const`, `__DATA,__data`, `__DATA,__bss`), into one
+output section, and defines `section$start$SEG$SECT` and
+`section$end$SEG$SECT` at its bounds; for a section no input holds, both name
+one address.
+
 Invoked as `ld`, `ld.badc`, or `<prefix>-ld`, or as `badc --ld`, badc takes GNU
 ld's command line with its own flag table. That is how it serves as `LD=` in
 an existing build, including [the Linux kernel's](linux-kernel.md). Its

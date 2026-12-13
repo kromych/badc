@@ -5,7 +5,7 @@ Absolute compile seconds are not comparable between runs: the hosted
 runner class changes underneath them, and the reference compiler on the
 same corpus has moved by a factor of six across a fortnight of CI. What
 is comparable is a ratio taken *within one run on one machine*, where
-the machine cancels. This reports four over the whole corpus and three
+the machine cancels. This reports four over the whole corpus and four
 over generated inputs:
 
   * `-O0 / -O` -- the cost of the unoptimised build over the optimized
@@ -45,6 +45,11 @@ over generated inputs:
     the register pressure has the allocator save values around its loops
     and branch arms: a search up that tree from every block for the arm
     holding it made a function of 16,000 loops cost 28 s.
+  * `2N / N saves` -- the same over loops with no `if`s and more values
+    live across them than there are registers, which the allocator saves
+    around each loop. Searches of the saves made so far per save, of a
+    saved value's every definition, and of every block with saves per
+    block made a function of 16,000 loops cost 27 s.
 
 `--check` fails when any is over its committed ceiling.
 
@@ -130,7 +135,10 @@ DEFINES = ("_GNU_SOURCE", 'CONFIG_VERSION="0"', "CONFIG_ALL_UNICODE")
 #
 # `2N / N loops` reads 2.12 to 2.14 on macos-aarch64, and 2.92 to 2.94
 # with the dominator-tree search per block. 2.5 clears the first by 17%
-# and stops 14% short of the second.
+# and stops 14% short of the second. `2N / N saves` reads 2.20 to 2.23
+# there, 2.88 to 2.90 with the search of every block with saves per
+# block, and 3.47 with the searches per save as well. 2.5 clears the first
+# by 12% and stops 13% short of the second.
 #
 # `rounds / allocation` reads 1.07 (2,295 rounds over 2,137 allocations,
 # at most 8 in one); one more round for every allocation would read 2.07.
@@ -143,12 +151,14 @@ CEILINGS = {
     "functions_2n_over_n": 2.6,
     "asm_2n_over_n": 2.6,
     "loops_2n_over_n": 2.5,
+    "saves_2n_over_n": 2.5,
 }
 
 # N of each generated input.
 SCALING_FUNCTIONS = 20000
 SCALING_ASM = 8000
 SCALING_LOOPS = 2000
+SCALING_SAVES = 4000
 
 
 def scaling_source(n: int) -> str:
@@ -165,10 +175,9 @@ def asm_source(n: int) -> str:
     return declares + defines
 
 
-def loops_source(n: int) -> str:
-    """One function of `n` loops in sequence, each followed by three `if`s,
-    with 24 values live across all of them."""
-    live = 24
+def loops_source(n: int, live: int = 24, ifs: int = 3) -> str:
+    """One function of `n` loops in sequence, each followed by `ifs` `if`s,
+    with `live` values live across all of them."""
     lines = ["extern void g(int);", "int f(const unsigned char *p, int len) {"]
     lines += [f"  int a{j} = len * {j + 3};" for j in range(live)]
     for s in range(n):
@@ -178,10 +187,15 @@ def loops_source(n: int) -> str:
         )
         lines += [
             f"  if (p[{t}] > {(s + t) % 200}) a{(s + 5 * t + 2) % live} ^= {s};"
-            for t in range(3)
+            for t in range(ifs)
         ]
     lines.append("  return " + " + ".join(f"a{j}" for j in range(live)) + ";\n}")
     return "\n".join(lines) + "\n"
+
+
+def saves_source(n: int) -> str:
+    """`n` loops with 32 values live across them and no `if`s."""
+    return loops_source(n, 32, 0)
 
 
 def build_once(
@@ -290,6 +304,7 @@ def report(
     scale: tuple[float, float],
     asm: tuple[float, float],
     loops: tuple[float, float],
+    saves: tuple[float, float],
     alloc: tuple[int, int, int],
     check: bool,
 ) -> int:
@@ -325,6 +340,11 @@ def report(
         f"[throughput] {SCALING_LOOPS} loops at -O {loops[0]:.3f}s, "
         f"{2 * SCALING_LOOPS} {loops[1]:.3f}s, 2N/N {loops_grow:.2f}"
     )
+    saves_grow = saves[1] / saves[0] if saves[0] else float("inf")
+    print(
+        f"[throughput] {SCALING_SAVES} loops of saves at -O {saves[0]:.3f}s, "
+        f"{2 * SCALING_SAVES} {saves[1]:.3f}s, 2N/N {saves_grow:.2f}"
+    )
     per_alloc = alloc[1] / alloc[0] if alloc[0] else float("inf")
     print(
         f"[throughput] linux-x64 -O: {alloc[0]} allocations, {alloc[1]} rounds, "
@@ -358,6 +378,15 @@ def report(
             f"the loops costs more than twice as much at -O; look for a pass "
             f"that walks the function, or a dominator chain, once per block, "
             f"loop or region."
+        )
+        rc = 1
+    if saves_grow > CEILINGS["saves_2n_over_n"]:
+        print(
+            f"[throughput] 2N/N saves {saves_grow:.2f} is over the "
+            f"{CEILINGS['saves_2n_over_n']:.1f} ceiling. A function of twice "
+            f"the loops, with values saved around each, costs more than twice "
+            f"as much at -O; look for a search of every save, or of every "
+            f"definition of a saved value, per save or per block."
         )
         rc = 1
     if grows > CEILINGS["functions_2n_over_n"]:
@@ -445,8 +474,9 @@ def main() -> int:
         scale = scaling(badc, args.reps, Path(tmp), SCALING_FUNCTIONS, scaling_source, True)
         asm = scaling(badc, args.reps, Path(tmp), SCALING_ASM, asm_source, False)
         loops = scaling(badc, args.reps, Path(tmp), SCALING_LOOPS, loops_source, False, ("-O",))
+        saves = scaling(badc, args.reps, Path(tmp), SCALING_SAVES, saves_source, False, ("-O",))
         alloc = allocation_rounds(badc, corpus, out)
-    return report(o0, o1, scale, asm, loops, alloc, args.check)
+    return report(o0, o1, scale, asm, loops, saves, alloc, args.check)
 
 
 if __name__ == "__main__":

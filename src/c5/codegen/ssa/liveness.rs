@@ -579,6 +579,17 @@ impl BlockLiveness {
         }
     }
 
+    /// The least of `vs`, ascending values, live on entry to `b`: the
+    /// shorter of `vs` and `b`'s row is walked and the other searched.
+    pub(crate) fn first_live_in(&self, b: BlockId, vs: &[ValueId]) -> Option<ValueId> {
+        match &self.live {
+            LiveSets::Sparse(s) if s.in_row(b).len() < vs.len() => (s.in_row(b).iter())
+                .map(|&r| self.universe[r as usize])
+                .find(|v| vs.binary_search(v).is_ok()),
+            _ => vs.iter().copied().find(|&v| self.live_in(b, v)),
+        }
+    }
+
     /// Every value live on entry to `b`, in ascending value order.
     pub(crate) fn for_each_live_in(&self, b: BlockId, mut f: impl FnMut(ValueId)) {
         match &self.live {
@@ -2105,6 +2116,67 @@ mod tests {
         assert!(!sparse.in_row(1).contains(&r0) && sparse.in_row(2).contains(&r0));
         let all = BlockLiveness::compute_reading(&func, &[true; 4]);
         assert!(all.live_in(1, 0));
+    }
+
+    /// The least of a set of values live into a block is the same whether
+    /// the set or the block's row is the one walked, in both forms.
+    #[test]
+    fn first_live_in_walks_either_side_alike() {
+        let sum = |lhs, rhs| Inst::Binop {
+            op: BinOp::Add,
+            lhs,
+            rhs,
+        };
+        let branch = Terminator::Bz {
+            cond: 5,
+            target: 2,
+            fall_through: 1,
+        };
+        // v0..v4 cross out of b0: b1 reads v0, v2 and v4, b2 v1 and v3.
+        let func = func_with(
+            alloc::vec![
+                local(2),
+                local(3),
+                local(4),
+                local(5),
+                local(6),
+                local(7),
+                sum(0, 2),
+                sum(6, 4),
+                sum(1, 3),
+            ],
+            alloc::vec![
+                blk(0..6, branch),
+                blk(6..8, Terminator::Return(Some(7))),
+                blk(8..9, Terminator::Return(Some(8))),
+            ],
+        );
+        let counts = super::super::operands::compute_use_counts(&func);
+        let reads = super::super::operands::operands_read(&func, &counts);
+        let graph = super::super::mem2reg::SuccGraph::new(&func);
+        let dense = BlockLiveness::compute_reading(&func, &reads);
+        let n = dense.universe.len();
+        let sparse = BlockLiveness {
+            rank: dense.rank.clone(),
+            universe: dense.universe.clone(),
+            live: LiveSets::Sparse(BlockLiveness::solve_sparse(
+                &func,
+                &reads,
+                &graph,
+                &dense.rank,
+                n,
+            )),
+        };
+        assert!(matches!(dense.live, LiveSets::Dense { .. }));
+        for set in 0u32..1 << 9 {
+            let vs: Vec<ValueId> = (0..9).filter(|v| set >> v & 1 != 0).collect();
+            for b in 0..3 {
+                let want = vs.iter().copied().find(|&v| dense.live_in(b, v));
+                assert_eq!(dense.first_live_in(b, &vs), want, "{vs:?} into b{b}");
+                assert_eq!(sparse.first_live_in(b, &vs), want, "{vs:?} into b{b}");
+            }
+        }
+        assert_eq!(sparse.first_live_in(1, &[1, 2, 3, 4, 5, 6, 7]), Some(2));
     }
 
     /// The dense and the sparse solutions read through the same mask: v0

@@ -193,6 +193,7 @@ pub(crate) enum ArgSet {
 /// The code the saves around loops and branch arms add at block boundaries
 /// ([`super::loop_saves`]), with the stores of the values saved around
 /// calls that store once where they are defined ([`save_store_blocks`]).
+/// Each list is in ascending block order.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct LoopSaveCode {
     /// Per block: saves stored at its end, ahead of its phi moves.
@@ -210,9 +211,7 @@ impl LoopSaveCode {
         list: &[(crate::c5::ir::BlockId, Vec<CallSave>)],
         b: crate::c5::ir::BlockId,
     ) -> &[CallSave] {
-        list.iter()
-            .find(|(x, _)| *x == b)
-            .map_or(&[][..], |(_, s)| s.as_slice())
+        (list.binary_search_by_key(&b, |&(x, _)| x)).map_or(&[][..], |i| list[i].1.as_slice())
     }
 
     pub(crate) fn stores_at(&self, b: crate::c5::ir::BlockId) -> &[CallSave] {
@@ -3048,18 +3047,13 @@ impl RoundInput<'_> {
             (&store_in, &|b, v| liveness.block_liveness().live_out(b, v)),
             &mut spill_count,
         );
-        let mut loop_code = loop_save_code(
+        let loop_code = loop_save_code(
             loops.as_ref(),
             &coloring.loop_saved,
             (&node_cons, &places),
+            def_stores,
             &mut spill_count,
         );
-        for (b, save) in def_stores {
-            match loop_code.stores.iter_mut().find(|(x, _)| *x == b) {
-                Some((_, saves)) => saves.push(save),
-                None => loop_code.stores.push((b, alloc::vec![save])),
-            }
-        }
         // A copy or an atomic read-modify-write may take any register as a
         // temporary, so its record covers them all; the x86-64 shift and
         // division records cover the registers they write.
@@ -4334,28 +4328,31 @@ fn call_save_lists(
 }
 
 /// The stores and loads of the saves around regions the coloring chose, with a
-/// slot per node, which the reservation grows by.
+/// slot per node, which the reservation grows by, and the stores at the end
+/// of a block of the values saved around calls, `def_stores`.
 fn loop_save_code(
     loops: Option<&super::loop_saves::LoopSaves<'_>>,
     saved: &[(u32, ValueId)],
     (node_cons, places): (&[Option<NodeConstraints>], &[Place]),
+    def_stores: Vec<(crate::c5::ir::BlockId, CallSave)>,
     spill_count: &mut u32,
 ) -> LoopSaveCode {
-    let mut code = LoopSaveCode::default();
-    let Some(info) = loops else {
-        return code;
-    };
-    let mut slots: alloc::collections::BTreeMap<ValueId, u32> = alloc::collections::BTreeMap::new();
-    let at = |list: &mut Vec<(crate::c5::ir::BlockId, Vec<CallSave>)>,
-              b: crate::c5::ir::BlockId,
-              save: CallSave| {
-        match list.iter_mut().find(|(x, _)| *x == b) {
-            Some((_, saves)) if !saves.contains(&save) => saves.push(save),
-            Some(_) => {}
-            None => list.push((b, alloc::vec![save])),
+    type Lists = BTreeMap<crate::c5::ir::BlockId, Vec<CallSave>>;
+    let [
+        mut stores,
+        mut stores_at_start,
+        mut loads_at_start,
+        mut loads_at_end,
+    ] = [(); 4].map(|_| Lists::new());
+    let mut slots: BTreeMap<ValueId, u32> = BTreeMap::new();
+    let at = |list: &mut Lists, b: crate::c5::ir::BlockId, save: CallSave| {
+        let saves = list.entry(b).or_default();
+        if !saves.contains(&save) {
+            saves.push(save);
         }
     };
     for &(l, node) in saved {
+        let Some(info) = loops else { break };
         let (reg, is_fp) = match places[node as usize] {
             Place::IntReg(r) => (r, false),
             Place::FpReg(r) => (r, true),
@@ -4378,17 +4375,25 @@ fn loop_save_code(
             stored: false,
         };
         match store {
-            super::loop_saves::Store::End(b) => at(&mut code.stores, b, save),
-            super::loop_saves::Store::Start(b) => at(&mut code.stores_at_start, b, save),
+            super::loop_saves::Store::End(b) => at(&mut stores, b, save),
+            super::loop_saves::Store::Start(b) => at(&mut stores_at_start, b, save),
         }
         for &r in &t.reloads {
             match r {
-                super::loop_saves::Reload::Start(b) => at(&mut code.loads_at_start, b, save),
-                super::loop_saves::Reload::End(b) => at(&mut code.loads_at_end, b, save),
+                super::loop_saves::Reload::Start(b) => at(&mut loads_at_start, b, save),
+                super::loop_saves::Reload::End(b) => at(&mut loads_at_end, b, save),
             }
         }
     }
-    code
+    for (b, save) in def_stores {
+        stores.entry(b).or_default().push(save);
+    }
+    LoopSaveCode {
+        stores: stores.into_iter().collect(),
+        stores_at_start: stores_at_start.into_iter().collect(),
+        loads_at_start: loads_at_start.into_iter().collect(),
+        loads_at_end: loads_at_end.into_iter().collect(),
+    }
 }
 
 /// Values live across each `Inst::InlineAsm` site, paired with the
@@ -5317,7 +5322,7 @@ pub(crate) fn color_graph(
     // Callee-saved registers some node holds, by bank: the prologue saves
     // each once, so another node takes it at no further cost.
     let mut opened = [0u64; 2];
-    let mut loop_saved: Vec<(u32, ValueId)> = Vec::new();
+    let mut loop_saved = RegionSaves::new(n);
     let mut spill_count: u32 = 0;
     // Coloring order: highest spill priority first, so the lowest-density
     // or coldest values are left without a register when a bank fills. The
@@ -5523,9 +5528,6 @@ pub(crate) fn color_graph(
         let pick = pick.or_else(|| {
             let info = loops?;
             let inner = info.inside(node as ValueId)?;
-            let around = |saves: &[(u32, ValueId)], root: ValueId, l: u32| {
-                saves.iter().any(|&(o, n)| n == root && info.encloses(o, l))
-            };
             holders.clear();
             for &m in &memb_val[memb_off[node] as usize..memb_off[node + 1] as usize] {
                 for &nb in interference.neighbors(m) {
@@ -5569,7 +5571,7 @@ pub(crate) fn color_graph(
                         blocked[r as usize] = true;
                         continue;
                     }
-                    if around(&loop_saved, root, l) {
+                    if loop_saved.around(root, info.span(l)) {
                         continue;
                     }
                     match info.through(l, root) {
@@ -5591,9 +5593,8 @@ pub(crate) fn color_graph(
             }
             let (_, l, r) = best?;
             for &(_, root) in holders.iter().filter(|&&(hr, _)| hr == r) {
-                if !around(&loop_saved, root, l) {
-                    loop_saved.retain(|&(o, n)| !(n == root && info.encloses(l, o)));
-                    loop_saved.push((l, root));
+                if !loop_saved.around(root, info.span(l)) {
+                    loop_saved.save(root, l, info.span(l));
                 }
             }
             Some(r)
@@ -5649,7 +5650,55 @@ pub(crate) fn color_graph(
         places,
         spill_count,
         saved,
-        loop_saved,
+        loop_saved: loop_saved.into_list(),
+    }
+}
+
+/// The values the colorer saved around regions, in the order it saved
+/// them. The regions one value is saved around are disjoint -- a save
+/// around a region replaces those inside it, and none is made inside
+/// another -- so they are kept by the start of their preorder spans: the
+/// one holding a region is the last to start at or before it.
+struct RegionSaves {
+    list: Vec<(u32, ValueId)>,
+    dropped: Vec<bool>,
+    /// Per node: span start to span end and the save's index in `list`.
+    by_node: Vec<BTreeMap<u32, (u32, usize)>>,
+}
+
+impl RegionSaves {
+    fn new(nodes: usize) -> Self {
+        RegionSaves {
+            list: Vec::new(),
+            dropped: Vec::new(),
+            by_node: vec![BTreeMap::new(); nodes],
+        }
+    }
+
+    /// Whether `node` is saved around the region of preorder span
+    /// `(at, _)` or one holding it.
+    fn around(&self, node: ValueId, (at, _): (u32, u32)) -> bool {
+        (self.by_node[node as usize].range(..=at).next_back())
+            .is_some_and(|(_, &(end, _))| at < end)
+    }
+
+    /// Saves `node` around region `l`, of span `(a, b)`, in place of its
+    /// saves inside it.
+    fn save(&mut self, node: ValueId, l: u32, (a, b): (u32, u32)) {
+        let saves = &mut self.by_node[node as usize];
+        while let Some((&k, &(_, i))) = saves.range(a..b).next() {
+            saves.remove(&k);
+            self.dropped[i] = true;
+        }
+        saves.insert(a, (b, self.list.len()));
+        self.list.push((l, node));
+        self.dropped.push(false);
+    }
+
+    fn into_list(self) -> Vec<(u32, ValueId)> {
+        (self.list.into_iter().zip(self.dropped))
+            .filter_map(|(save, dropped)| (!dropped).then_some(save))
+            .collect()
     }
 }
 
@@ -8492,6 +8541,54 @@ mod tests {
     }
 
     use super::super::liveness::Interference;
+
+    /// The saves kept by span answer as the list of every save does, over
+    /// random region trees and save orders.
+    #[test]
+    fn region_saves_answer_as_the_list_of_saves() {
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = |n: u32| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % u64::from(n)) as u32
+        };
+        for _ in 0..200 {
+            let regions = 1 + next(30) as usize;
+            let parent: Vec<Option<usize>> = (0..regions)
+                .map(|r| (r > 0 && next(4) != 0).then(|| next(r as u32) as usize))
+                .collect();
+            // Preorder spans, as the regions are numbered.
+            let mut span = vec![(0u32, 0u32); regions];
+            let mut clock = 0;
+            fn visit(r: usize, parent: &[Option<usize>], span: &mut [(u32, u32)], clock: &mut u32) {
+                span[r].0 = *clock;
+                *clock += 1;
+                for k in (0..parent.len()).filter(|&k| parent[k] == Some(r)) {
+                    visit(k, parent, span, clock);
+                }
+                span[r].1 = *clock;
+            }
+            for r in (0..regions).filter(|&r| parent[r].is_none()) {
+                visit(r, &parent, &mut span, &mut clock);
+            }
+            let encloses = |o: usize, l: usize| (span[o].0..span[o].1).contains(&span[l].0);
+            let (mut saves, mut list) = (RegionSaves::new(4), Vec::<(u32, ValueId)>::new());
+            for _ in 0..60 {
+                let (node, l) = (next(4), next(regions as u32));
+                let want = list
+                    .iter()
+                    .any(|&(o, n)| n == node && encloses(o as usize, l as usize));
+                assert_eq!(saves.around(node, span[l as usize]), want);
+                if !want {
+                    list.retain(|&(o, n)| !(n == node && encloses(l as usize, o as usize)));
+                    list.push((l, node));
+                    saves.save(node, l, span[l as usize]);
+                }
+            }
+            assert_eq!(saves.into_list(), list);
+        }
+    }
 
     // A tiny register file for coloring tests: two callee-saved and
     // two caller-saved integer registers, no FP.

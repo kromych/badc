@@ -171,7 +171,7 @@ impl Regions<'_> {
     /// live into it, and neither read nor defined in it.
     pub(crate) fn through(&self, l: u32, node: ValueId) -> Option<Through> {
         let r = &self.loops[l as usize];
-        let v = *(self.members.row(node).iter()).find(|&&m| self.live.live_in(r.head, m))?;
+        let v = self.live.first_live_in(r.head, self.members.row(node))?;
         if self.meets(l, self.reads.row(node)) || self.meets(l, self.defs.row(node)) {
             return None;
         }
@@ -212,11 +212,8 @@ impl Regions<'_> {
         }
         loop {
             let r = &self.loops[l as usize];
-            let out = |m: &u32| {
-                self.live.live_in(r.head, *m)
-                    || r.exits.iter().any(|&(_, s, _)| self.live.live_in(s, *m))
-            };
-            if !ms.iter().any(out) {
+            let live = |b: BlockId| self.live.first_live_in(b, ms).is_some();
+            if !live(r.head) && !r.exits.iter().any(|&(_, s, _)| live(s)) {
                 return Some(l);
             }
             l = r.parent?;
@@ -251,8 +248,14 @@ impl<'a> LoopSaves<'a> {
     }
 
     /// Whether region `outer` is `l` or encloses it.
+    #[cfg(any(feature = "codegen_test", all(debug_assertions, feature = "std")))]
     pub(crate) fn encloses(&self, outer: u32, l: u32) -> bool {
         self.get().is_some_and(|r| r.encloses(outer, l))
+    }
+
+    /// Region `l`'s preorder span: the regions it encloses start in it.
+    pub(crate) fn span(&self, l: u32) -> (u32, u32) {
+        self.get().map_or((0, 0), |r| r.loops[l as usize].span)
     }
 
     pub(crate) fn is_loop(&self, l: u32) -> bool {

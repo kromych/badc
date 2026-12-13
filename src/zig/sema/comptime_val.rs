@@ -1415,8 +1415,12 @@ fn write_comptime_at(
         }
         TypeKind::Optional(child) => {
             if types.optional_null_is_zero(child) {
-                if let ComptimeVal::Optional(Some(inner)) = val {
-                    write_comptime_at(types, heap, child, inner, off, out, relocs);
+                match val {
+                    ComptimeVal::Optional(None) | ComptimeVal::Null => {}
+                    ComptimeVal::Optional(Some(inner)) => {
+                        write_comptime_at(types, heap, child, inner, off, out, relocs);
+                    }
+                    other => write_comptime_at(types, heap, child, other, off, out, relocs),
                 }
             } else {
                 let flag_off = types.optional_flag_offset(child) as usize;

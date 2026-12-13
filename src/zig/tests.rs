@@ -16056,3 +16056,55 @@ pub fn main() u8 {
         230,
     );
 }
+
+/// A comptime pointer cast to an optional pointer gives an optional: null
+/// for address zero, the pointer as its payload otherwise, also in a field
+/// of a global.
+#[test]
+fn a_comptime_pointer_cast_to_an_optional_pointer_wraps_it() {
+    run_zig_both(
+        r#"
+const Inner = struct { v: u32 };
+const inner: Inner = .{ .v = 41 };
+const W = struct { ctx: ?*anyopaque };
+const w: W = .{ .ctx = @ptrCast(@constCast(&inner)) };
+const z: ?*anyopaque = @ptrFromInt(0);
+const nz: ?*u8 = @ptrFromInt(0x1000);
+pub fn main() u8 {
+    var r: u8 = 0;
+    if (comptime w.ctx != null) r |= 1;
+    if (comptime z == null) r |= 2;
+    if (comptime nz != null) r |= 4;
+    const p: *const Inner = comptime @ptrCast(@alignCast(w.ctx.?));
+    if (p.v == 41) r |= 8;
+    if (w.ctx != null) r |= 16;
+    if (z == null) r |= 32;
+    if (@intFromPtr(nz) == 0x1000) r |= 64;
+    return r;
+}
+"#,
+        127,
+    );
+    run_zig_both(
+        r#"
+const Inner = struct { v: u32 };
+const inner: Inner = .{ .v = 41 };
+const W = struct { ctx: ?*anyopaque };
+pub const w: W = .{ .ctx = @ptrCast(@constCast(&inner)) };
+pub fn main() u8 { const p: *const Inner = @ptrCast(@alignCast(w.ctx.?)); return @intCast(p.v + 1); }
+"#,
+        42,
+    );
+    let errs = compile_errors(
+        r#"
+const n: ?*u8 = null;
+const p: *u8 = @ptrCast(n);
+pub fn main() u8 { return p.*; }
+"#,
+    );
+    assert!(
+        errs.iter()
+            .any(|e| e.message == "null pointer casted to type `*u8`"),
+        "{errs:?}"
+    );
+}

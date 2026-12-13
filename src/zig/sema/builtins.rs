@@ -734,18 +734,38 @@ impl Sema {
                     });
                 }
                 let dst = target_ty.unwrap_or(own);
-                let val = self.element_ptr_as_offset(val, dst);
-                if name == "ptrCast"
-                    && let Some(view) = self.view_cast(&val, dst)
-                {
-                    return Some(TypedComptime::new(dst, view));
-                }
-                Some(TypedComptime::new(dst, val.val))
+                // An optional pointer is cast through its payload, and the
+                // result takes the optional form of `dst`.
+                let Some(val) = self.ptr_payload(val) else {
+                    if !matches!(self.types.get(dst), TypeKind::Optional(_)) {
+                        let msg = format!(
+                            "null pointer casted to type `{}`",
+                            self.types.type_name(dst)
+                        );
+                        self.err(file, span, msg);
+                        return None;
+                    }
+                    return Some(TypedComptime::new(dst, ComptimeVal::Optional(None)));
+                };
+                let dst_ptr = match self.types.get(dst) {
+                    TypeKind::Optional(c) => *c,
+                    _ => dst,
+                };
+                let val = self.element_ptr_as_offset(val, dst_ptr);
+                let out = match name {
+                    "ptrCast" => self.view_cast(&val, dst_ptr).unwrap_or(val.val),
+                    _ => val.val,
+                };
+                Some(TypedComptime::new(dst, self.ptr_of(dst, out)))
             }
             "ptrFromInt" => {
                 let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
                 let dst = target_ty.unwrap_or(TypeId::USIZE);
-                Some(TypedComptime::new(dst, val.val))
+                let out = match (self.types.get(dst), val.val) {
+                    (TypeKind::Optional(_), ComptimeVal::Int(0)) => ComptimeVal::Optional(None),
+                    (_, v) => self.ptr_of(dst, v),
+                };
+                Some(TypedComptime::new(dst, out))
             }
             // Only an address given as an integer is known at comptime.
             "intFromPtr" => {
@@ -1432,6 +1452,28 @@ impl Sema {
                 let fv = self.float_value(&val, dst)?;
                 Some(TypedComptime::new(dst, ComptimeVal::Float(fv)))
             }
+        }
+    }
+
+    /// The pointer an optional pointer `val` holds, typed as the optional's
+    /// child; `None` for null. A pointer that is not optional is itself.
+    fn ptr_payload(&self, val: TypedComptime) -> Option<TypedComptime> {
+        let TypeKind::Optional(child) = *self.types.get(val.ty) else {
+            return Some(val);
+        };
+        match val.val {
+            ComptimeVal::Null | ComptimeVal::Optional(None) => None,
+            ComptimeVal::Optional(Some(v)) => Some(TypedComptime::new(child, *v)),
+            v => Some(TypedComptime::new(child, v)),
+        }
+    }
+
+    /// The pointer `ptr` as a value of the pointer type `dst`: wrapped when
+    /// `dst` is optional.
+    fn ptr_of(&self, dst: TypeId, ptr: ComptimeVal) -> ComptimeVal {
+        match self.types.get(dst) {
+            TypeKind::Optional(_) => ComptimeVal::Optional(Some(Box::new(ptr))),
+            _ => ptr,
         }
     }
 

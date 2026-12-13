@@ -288,7 +288,7 @@ catalog! {
         "a function whose stack frame exceeds the `-Wframe-larger-than=` bound; saved registers and the frame record count, `alloca` and variable-length arrays do not";
     4006, "general-regs-only", [], Error, Hard,
         [], Live,
-        "a floating-point value in a function compiled under `-mno-sse` or `-mgeneral-regs-only`, which withhold the floating-point and SIMD registers it needs";
+        "a floating-point value, or an aggregate a call passes in a floating-point register, in a function compiled under `-mno-sse` or `-mgeneral-regs-only`, which withhold the floating-point and SIMD registers it needs";
     4007, "attribute-error", [], Error, Hard,
         [], Live,
         "a call left in the emitted code to a function declared with `__attribute__((error(\"message\")))`, which the diagnostic quotes";

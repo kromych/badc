@@ -1757,16 +1757,17 @@ fn parse_int(s: &str) -> Option<i64> {
 /// at least one symbol or template label is returned as written; the
 /// evaluator resolves it once the layout is known, folding a same-section
 /// difference and relocating what is left.
-fn sym_disp_expr<'a>(prefix: &'a str, labels: &[&str]) -> Option<&'a str> {
+fn sym_disp_expr<'a>(prefix: &'a str, labels: &[&str], const_refs: bool) -> Option<&'a str> {
     let prefix = prefix.trim();
     // A relocation operator (`sym@GOTPCREL`) stays on the text the encoder reads.
     if let Some((bare, _)) = crate::c5::asm::split_reloc_op(prefix) {
-        return sym_disp_expr(&bare, labels).map(|_| prefix);
+        return sym_disp_expr(&bare, labels, false).map(|_| prefix);
     }
     // `%` in a displacement is a register or an operand reference, never a
-    // link-time symbol.
+    // link-time symbol; `const_refs` admits `%cN` / `%PN`, valued at emit.
+    let refs = const_refs && crate::c5::asm::only_const_refs(prefix);
     if prefix.is_empty()
-        || prefix.contains('%')
+        || (prefix.contains('%') && !refs)
         || parse_int(prefix).is_some()
         // A lone label reference has its own operand forms, parenthesized
         // (`lea (2f)(%rip)`) as much as bare.
@@ -1774,7 +1775,7 @@ fn sym_disp_expr<'a>(prefix: &'a str, labels: &[&str]) -> Option<&'a str> {
     {
         return None;
     }
-    let named = core::cell::Cell::new(false);
+    let named = core::cell::Cell::new(refs);
     let resolve = |t: &str| {
         named.set(
             named.get()
@@ -1786,7 +1787,7 @@ fn sym_disp_expr<'a>(prefix: &'a str, labels: &[&str]) -> Option<&'a str> {
     };
     let ctx = crate::c5::asm::AsmExprCtx {
         resolve: &resolve,
-        const_of: &|_| None,
+        const_of: &|_| Some(0),
         lax_div: true,
     };
     crate::c5::asm::eval_asm_value(prefix, &ctx).ok()?;
@@ -1795,18 +1796,21 @@ fn sym_disp_expr<'a>(prefix: &'a str, labels: &[&str]) -> Option<&'a str> {
 
 /// Parse a memory reference whose displacement carries a link-time symbol:
 /// the RIP-relative `sym(%rip)`, the no-base `sym(,%index,scale)`, and the
-/// based `disp+sym(%base[, %index, scale])` forms. Returns the displacement
+/// based `disp+sym(%base[, %index, scale])` forms, the last also with a
+/// constant operand's `%cN` / `%PN` in the displacement. Returns the displacement
 /// expression and the operand, which names it by the index `expr` the caller
 /// gives it; `None` for any other shape.
 fn parse_sym_mem<'a>(tok: &'a str, labels: &[&str], expr: u8) -> Option<(&'a str, AsmOpnd)> {
     let open = matching_open_paren(tok)?;
     let prefix = tok[..open].trim();
     let inner = tok[open + 1..tok.len() - 1].trim();
-    let sym = sym_disp_expr(prefix, labels)?;
-    if strip_reg_sigil(inner) == Some("rip") {
+    let rip = strip_reg_sigil(inner) == Some("rip");
+    let parts = split_asm_operands(inner);
+    let based = !rip && parts.first().is_some_and(|b| !b.trim().is_empty());
+    let sym = sym_disp_expr(prefix, labels, based)?;
+    if rip {
         return Some((sym, AsmOpnd::SymRipRel { expr }));
     }
-    let parts = split_asm_operands(inner);
     if parts.len() > 3 {
         return None;
     }
@@ -1996,7 +2000,7 @@ fn parse_template_in(tmpl: &[u8], file_scope: bool) -> Result<Vec<AsmInsn>, Stri
                     Some(v) => AsmOpnd::Imm(v),
                     None if a.contains('%') => parse_operand(a, &names, file_scope)?,
                     None => {
-                        let expr = sym_disp_expr(a, &names).ok_or_else(|| {
+                        let expr = sym_disp_expr(a, &names, false).ok_or_else(|| {
                             format!("inline asm: bad `{tok}`-directive value `{a}`")
                         })?;
                         let idx = u8::try_from(sym_exprs.len())
@@ -2234,7 +2238,7 @@ fn parse_template_in(tmpl: &[u8], file_scope: bool) -> Result<Vec<AsmInsn>, Stri
                 if let Some(expr) = tok.strip_prefix('$')
                     && parse_int(expr).is_none()
                     && reg_by_name(expr).is_none()
-                    && let Some(sym) = sym_disp_expr(strip_outer_parens(expr), &names)
+                    && let Some(sym) = sym_disp_expr(strip_outer_parens(expr), &names, false)
                 {
                     sym_exprs.push(String::from(sym));
                     operands.push(AsmOpnd::ImmSym { expr: next });
@@ -2257,7 +2261,7 @@ fn parse_template_in(tmpl: &[u8], file_scope: bool) -> Result<Vec<AsmInsn>, Stri
                         operands.push(AsmOpnd::AbsMem { disp, sym: None });
                         continue;
                     }
-                    if let Some(sym) = sym_disp_expr(tok, &names) {
+                    if let Some(sym) = sym_disp_expr(tok, &names, false) {
                         sym_exprs.push(String::from(sym));
                         operands.push(AsmOpnd::AbsMem {
                             disp: 0,

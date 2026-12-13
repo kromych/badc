@@ -3780,16 +3780,20 @@ impl AsmPass<'_> {
         let Some(text) = insn.sym_exprs.get(expr as usize) else {
             return fail(sym_only);
         };
-        if !crate::c5::asm::is_template_label_expr(text, self.label_names) {
+        let text = match crate::c5::asm::substitute_const_refs(text, &|i| self.stmt.const_of(i)) {
+            Ok(t) => t,
+            Err(i) => return fail(alloc::format!("inline asm: operand %{i} is not a constant")),
+        };
+        if !crate::c5::asm::is_template_label_expr(&text, self.label_names) {
             return fail(sym_only);
         }
-        let disp = match self.expr_value(text, at, layout) {
+        let disp = match self.expr_value(&text, at, layout) {
             Some(v) => match i32::try_from(v) {
                 Ok(d) => d,
                 Err(_) => return fail("inline asm: displacement out of range"),
             },
             None => {
-                r.disp_expr = Some(text.clone());
+                r.disp_expr = Some(text);
                 RIPREL_PROBE_DISP
             }
         };

@@ -806,6 +806,46 @@ pub(crate) fn is_template_label(name: &str, names: &[&str]) -> bool {
     names.contains(&name) || numeric_label_digits(name).is_some_and(|d| d.len() < name.len())
 }
 
+/// The `%cN` / `%PN` operand reference at the start of `s`: its index and
+/// its length.
+fn const_ref_at(s: &str) -> Option<(u8, usize)> {
+    let b = s.as_bytes();
+    if b.first() != Some(&b'%') || !matches!(b.get(1), Some(b'c' | b'P')) {
+        return None;
+    }
+    let n = b[2..].iter().take_while(|c| c.is_ascii_digit()).count();
+    Some((s.get(2..2 + n)?.parse().ok()?, 2 + n))
+}
+
+/// Whether `expr` holds a `%cN` / `%PN` operand reference and every `%` in
+/// it starts one.
+pub(crate) fn only_const_refs(expr: &str) -> bool {
+    let mut refs = expr.match_indices('%').map(|(i, _)| const_ref_at(&expr[i..]));
+    refs.next().is_some_and(|r| r.is_some()) && refs.all(|r| r.is_some())
+}
+
+/// `expr` with each `%cN` / `%PN` replaced by operand N's constant, which
+/// GCC prints without punctuation; `Err(N)` for an operand with none.
+pub(crate) fn substitute_const_refs(
+    expr: &str,
+    const_of: &dyn Fn(u8) -> Option<i64>,
+) -> Result<alloc::string::String, u8> {
+    let mut out = alloc::string::String::with_capacity(expr.len());
+    let mut rest = expr;
+    while let Some(p) = rest.find('%') {
+        out.push_str(&rest[..p]);
+        let Some((idx, len)) = const_ref_at(&rest[p..]) else {
+            out.push('%');
+            rest = &rest[p + 1..];
+            continue;
+        };
+        out.push_str(&alloc::format!("({})", const_of(idx).ok_or(idx)?));
+        rest = &rest[p + len..];
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
 /// Whether every leaf of `expr` is a template label or a literal, so the
 /// emitted stream settles its value with no relocation.
 pub(crate) fn is_template_label_expr(expr: &str, names: &[&str]) -> bool {

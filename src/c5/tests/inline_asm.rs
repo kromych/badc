@@ -36,6 +36,44 @@ fn a_call_to_a_local_label_is_a_rel32_near_call() {
     }
 }
 
+/// A constant operand printed with `%c` or `%P`, as GCC prints it, is a
+/// based memory operand's displacement, alone or in an expression; an
+/// operand with no constant there is an error.
+#[cfg(feature = "native-emit")]
+#[test]
+fn a_constant_operand_displaces_a_based_memory_operand() {
+    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
+    let emit = |src: &str| {
+        let copts = CompileOptions {
+            no_entry_point: true,
+            ..Default::default()
+        };
+        let program = Compiler::with_options(String::from(src), Target::LinuxX64, copts)
+            .compile()
+            .expect("compile");
+        let opts = NativeOptions {
+            output_kind: OutputKind::Relocatable,
+            ..Default::default()
+        };
+        crate::emit_native_with_options(&program, Target::LinuxX64, opts).map_err(|e| e.to_string())
+    };
+    let obj = emit(
+        "int f(int x) { int r; __asm__(\"leal %c1(%%rdi), %%eax\" : \"=a\"(r) : \"i\"(4), \"D\"(x)); return r; }\n\
+         int g(int x) { int r; __asm__(\"leal %P1(%%rdi), %%eax\" : \"=a\"(r) : \"i\"(-8), \"D\"(x)); return r; }\n\
+         int h(int x) { int r; __asm__(\"leal 4+%c1(%%rdi,%%rdi,2), %%eax\" : \"=a\"(r) : \"i\"(3), \"D\"(x)); return r; }\n\
+         int k(int x) { int r; __asm__(\"leal %c[k](%%rdi), %%eax\" : \"=a\"(r) : [k] \"i\"(100), \"D\"(x)); return r; }\n",
+    )
+    .expect("emit");
+    for lea in [&[0x8D, 0x47, 0x04][..], &[0x8D, 0x47, 0xF8], &[0x8D, 0x44, 0x7F, 0x07], &[0x8D, 0x47, 0x64]] {
+        assert!(obj.windows(lea.len()).any(|w| w == lea), "{lea:02x?}");
+    }
+    let err = emit(
+        "int f(int x, int y) { int r; __asm__(\"leal %c2(%%rdi), %%eax\" : \"=a\"(r) : \"D\"(x), \"r\"(y)); return r; }\n",
+    )
+    .expect_err("a register operand has no constant");
+    assert!(err.contains("operand %2 is not a constant"), "{err}");
+}
+
 /// `loop` and its relatives have only the rel8 form: a local label past the
 /// byte's reach, or an `asm goto` label, is refused rather than encoded.
 #[cfg(feature = "native-emit")]

@@ -2,15 +2,18 @@
 
 use std::path::{Path, PathBuf};
 
-/// A directory under the system temporary directory, `<name>-<pid>`, removed
-/// with its contents when the value drops, so a test that panics leaves
-/// nothing behind.
+/// A directory under the system temporary directory, `<name>-<pid>-<n>`,
+/// removed with its contents when the value drops, so a test that panics
+/// leaves nothing behind. `n` counts the values a test binary made, so two
+/// tests that pick the same name do not share one.
 #[derive(Debug)]
 pub struct TempDir(PathBuf);
 
 impl TempDir {
     pub fn new(name: &str) -> TempDir {
-        let d = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
+        static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let d = std::env::temp_dir().join(format!("{name}-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).expect("create temp dir");
         TempDir(d)

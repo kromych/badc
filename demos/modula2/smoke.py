@@ -94,9 +94,12 @@ def one(badc: Path, kind: str, dialect: str, path: Path, includes: list[Path], t
         cmd += ["--jit", str(path)]
     else:
         cmd += ["-fsyntax-only", str(path)]
+    # A program runs in a directory of its own: several write a data file of
+    # the same name, and the pool runs them at once.
+    cwd = Path(tempfile.mkdtemp(dir=tmp)) if kind == "run" else tmp
     try:
         r = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True,
-                           timeout=TIMEOUT, cwd=tmp)
+                           timeout=TIMEOUT, cwd=cwd)
     except subprocess.TimeoutExpired:
         return False
     return (r.returncode != 0) if kind == "refuse" else (r.returncode == 0)

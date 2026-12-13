@@ -46,10 +46,7 @@ impl Sema {
                 let fields = types
                     .into_iter()
                     .enumerate()
-                    .map(|(i, fty)| {
-                        self.ensure_type_laid_out(fty);
-                        plain_field(format!("{i}"), fty)
-                    })
+                    .map(|(i, fty)| plain_field(format!("{i}"), fty))
                     .collect();
                 self.alloc_reified_struct(ContainerLayout::Auto, None, true, fields)
             }
@@ -63,7 +60,6 @@ impl Sema {
                 let attrs = self.seq_elems(&attrs).unwrap_or_default();
                 let mut fields = Vec::with_capacity(names.len());
                 for (i, (name, fty)) in names.into_iter().zip(types).enumerate() {
-                    self.ensure_type_laid_out(fty);
                     let mut f = plain_field(name, fty);
                     if let Some(attr) = attrs.get(i) {
                         let (is_comptime, align, default) =
@@ -121,7 +117,6 @@ impl Sema {
                 };
                 let mut fields = Vec::with_capacity(names.len());
                 for (i, (name, fty)) in names.into_iter().zip(types).enumerate() {
-                    self.ensure_type_laid_out(fty);
                     let align = attrs
                         .get(i)
                         .zip(attr_ty)
@@ -154,8 +149,9 @@ impl Sema {
                     container_id: None,
                 };
                 uinfo.safety_tag = self.safety_tag(&uinfo);
-                self.lay_out_union(&mut uinfo);
-                self.types.alloc_union(uinfo)
+                let ty = self.types.alloc_union(uinfo);
+                self.types.set_unresolved(ty, true);
+                ty
             }
             "Pointer" => {
                 let size = arg(0)?;
@@ -311,9 +307,9 @@ impl Sema {
         fields: Vec<StructFieldInfo>,
     ) -> TypeId {
         if is_tuple && layout == ContainerLayout::Auto && backing_ty.is_none() {
-            return self.intern_tuple(fields);
+            return self.intern_reified_tuple(fields);
         }
-        let mut sinfo = StructInfo {
+        let sinfo = StructInfo {
             name: format!("Struct_{}", self.types.len()),
             layout,
             backing_ty,
@@ -323,8 +319,9 @@ impl Sema {
             align: 1,
             container_id: None,
         };
-        self.lay_out_struct(&mut sinfo);
-        self.types.alloc_struct(sinfo)
+        let ty = self.types.alloc_struct(sinfo);
+        self.types.set_unresolved(ty, true);
+        ty
     }
 
     /// The field or tag name an enum literal, enum value or union value

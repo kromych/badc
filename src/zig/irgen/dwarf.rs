@@ -216,6 +216,9 @@ impl DwarfBuilder {
         let u64_tag = int_tag(8, false);
         let u16_tag = int_tag(2, false);
         let u8_tag = int_tag(1, false);
+        if !types.has_layout(tid) {
+            return Vec::new();
+        }
         match types.get(tid) {
             TypeKind::Struct(s) => {
                 if s.layout == ContainerLayout::Packed {

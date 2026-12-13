@@ -1774,9 +1774,7 @@ impl Sema {
                     }
                     _ => (bt, self.runtime_place_attrs(file, cid, frame, base)),
                 };
-                if let Some(c) = self.types.container_id_of(holder) {
-                    self.ensure_container_fields(c);
-                }
+                self.ensure_fields(holder);
                 let idx = match self.types.get(holder) {
                     TypeKind::Struct(s) => s.fields.iter().position(|f| f.name == name),
                     TypeKind::Union(u) => u.fields.iter().position(|f| f.name == name),
@@ -1921,9 +1919,7 @@ impl Sema {
         slot: u32,
         path: &[ComptimePathStep],
     ) -> Option<(usize, TypeId)> {
-        if let Some(c) = self.types.container_id_of(ty) {
-            self.ensure_container_fields(c);
-        }
+        self.ensure_fields(ty);
         match self.types.get(ty) {
             TypeKind::Struct(s) => s
                 .fields
@@ -3998,9 +3994,7 @@ impl Sema {
         };
 
         if let Some(ty) = explicit_ty {
-            if let Some(tcid) = self.types.container_id_of(ty) {
-                self.ensure_container_fields(tcid);
-            }
+            self.ensure_fields(ty);
             match self.types.get(ty).clone() {
                 TypeKind::Struct(s) => {
                     let mut vals = Vec::with_capacity(s.fields.len());
@@ -4315,9 +4309,7 @@ impl Sema {
                     EvalFlow::Value(v) => v,
                     other => return other,
                 };
-                if let Some(tcid) = self.types.container_id_of(rhs.ty) {
-                    self.ensure_container_fields(tcid);
-                }
+                self.ensure_fields(rhs.ty);
                 let elems = self.extract_val_list(&rhs.val).unwrap_or_default();
                 for (i, t) in targets.iter().enumerate() {
                     let ev = elems.get(i).cloned().unwrap_or(ComptimeVal::Undef);
@@ -4763,9 +4755,7 @@ impl Sema {
                         EvalFlow::Value(v) => v,
                         other => return other,
                     };
-                    if let Some(tcid) = self.types.container_id_of(v.ty) {
-                        self.ensure_container_fields(tcid);
-                    }
+                    self.ensure_fields(v.ty);
                     let elems = self.seq_elems(&v).unwrap_or_default();
                     let typed_elems: Vec<(ComptimeVal, TypeId)> = match self.types.get(v.ty).clone()
                     {

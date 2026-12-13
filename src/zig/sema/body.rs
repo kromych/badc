@@ -2050,9 +2050,7 @@ impl<'a> FnAnalyzer<'a> {
                 .err(self.file, span, "unable to resolve comptime value");
             return;
         };
-        if let Some(cid) = self.sema.types.container_id_of(rhs.ty) {
-            self.sema.ensure_container_fields(cid);
-        }
+        self.sema.ensure_fields(rhs.ty);
         let elems = self.sema.extract_val_list(&rhs.val).unwrap_or_default();
         for (i, t) in targets.iter().enumerate() {
             let ety = match self.sema.types.get(rhs.ty) {
@@ -2254,9 +2252,7 @@ impl<'a> FnAnalyzer<'a> {
         idx: usize,
         span: Span,
     ) -> HirExpr {
-        if let Some(cid) = self.sema.types.container_id_of(base_ty) {
-            self.sema.ensure_container_fields(cid);
-        }
+        self.sema.ensure_fields(base_ty);
         match self.sema.types.get(base_ty).clone() {
             TypeKind::Struct(s) => self.struct_field_read(base, &s, idx, span),
             TypeKind::Array(a) => HirExpr {
@@ -2608,9 +2604,7 @@ impl<'a> FnAnalyzer<'a> {
                         through_ptr = true;
                     }
                 }
-                if let Some(bcid) = self.sema.types.container_id_of(b.ty) {
-                    self.sema.ensure_container_fields(bcid);
-                }
+                self.sema.ensure_fields(b.ty);
                 // A tuple's fields have their own types and comptime fields have no
                 // storage, so its index is a comptime-known field number.
                 if let TypeKind::Struct(s) = self.sema.types.get(b.ty).clone()
@@ -5351,9 +5345,7 @@ impl<'a> FnAnalyzer<'a> {
             }
         }
 
-        if let Some(tcid) = self.sema.types.container_id_of(base.ty) {
-            self.sema.ensure_container_fields(tcid);
-        }
+        self.sema.ensure_fields(base.ty);
 
         match self.sema.types.get(base.ty).clone() {
             TypeKind::Array(a) if fname == "len" => HirExpr {
@@ -6519,9 +6511,7 @@ impl<'a> FnAnalyzer<'a> {
         };
 
         if let Some(ty) = explicit_ty {
-            if let Some(tcid) = self.sema.types.container_id_of(ty) {
-                self.sema.ensure_container_fields(tcid);
-            }
+            self.sema.ensure_fields(ty);
             match self.sema.types.get(ty).clone() {
                 TypeKind::Struct(s) => {
                     let mut out_fields = Vec::new();
@@ -8859,9 +8849,7 @@ impl<'a> FnAnalyzer<'a> {
                         if !self.capture_operand_ok(*e, cv.ty, captures.get(idx)) {
                             return self.void_expr(span);
                         }
-                        if let Some(tcid) = self.sema.types.container_id_of(cv.ty) {
-                            self.sema.ensure_container_fields(tcid);
-                        }
+                        self.sema.ensure_fields(cv.ty);
                         let (typed_list, uniform_elem) = match self.sema.types.get(cv.ty).clone() {
                             TypeKind::Struct(s) if s.is_tuple => (
                                 list.into_iter()
@@ -8926,16 +8914,12 @@ impl<'a> FnAnalyzer<'a> {
                     if !self.capture_operand_ok(*e, hty, captures.get(idx)) {
                         return self.void_expr(span);
                     }
-                    if let Some(tcid) = self.sema.types.container_id_of(hty) {
-                        self.sema.ensure_container_fields(tcid);
-                    }
+                    self.sema.ensure_fields(hty);
                     let seq_len = match self.sema.types.get(hty).clone() {
                         TypeKind::Array(a) => Some(a.len as usize),
                         TypeKind::Vector(v) => Some(v.len as usize),
                         TypeKind::Pointer(p) if p.size == PtrSize::One => {
-                            if let Some(pcid) = self.sema.types.container_id_of(p.child) {
-                                self.sema.ensure_container_fields(pcid);
-                            }
+                            self.sema.ensure_fields(p.child);
                             match self.sema.types.get(p.child) {
                                 TypeKind::Array(a) => Some(a.len as usize),
                                 TypeKind::Vector(v) => Some(v.len as usize),
@@ -10978,9 +10962,7 @@ impl<'a> FnAnalyzer<'a> {
                     TypeKind::Pointer(p) => p.child,
                     _ => dst,
                 };
-                if let Some(c) = self.sema.types.container_id_of(parent_ty) {
-                    self.sema.ensure_container_fields(c);
-                }
+                self.sema.ensure_fields(parent_ty);
                 // A union's fields all start at its payload; a packed struct's
                 // field pointer addresses the struct, its host integer.
                 let offset = match self.sema.types.get(parent_ty) {

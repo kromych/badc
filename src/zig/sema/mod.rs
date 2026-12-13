@@ -695,6 +695,15 @@ impl Sema {
     /// The tuple type with `fields`: equal to every tuple with the same field
     /// types and comptime field values, as Zig's InternPool keys tuple types.
     pub fn intern_tuple(&mut self, fields: Vec<StructFieldInfo>) -> TypeId {
+        self.intern_tuple_laid_out(fields, true)
+    }
+
+    /// The tuple type `@Tuple` creates, laid out where its layout is needed.
+    pub fn intern_reified_tuple(&mut self, fields: Vec<StructFieldInfo>) -> TypeId {
+        self.intern_tuple_laid_out(fields, false)
+    }
+
+    fn intern_tuple_laid_out(&mut self, fields: Vec<StructFieldInfo>, lay_out: bool) -> TypeId {
         let key: Vec<_> = (fields.iter())
             .map(|f| {
                 let ct = f.comptime_val_idx.filter(|_| f.is_comptime);
@@ -702,6 +711,9 @@ impl Sema {
             })
             .collect();
         if let Some(&ty) = self.tuple_types.get(&key) {
+            if lay_out {
+                self.ensure_fields(ty);
+            }
             return ty;
         }
         let names: Vec<String> = (fields.iter())
@@ -723,8 +735,11 @@ impl Sema {
             align: 1,
             container_id: None,
         };
-        self.lay_out_struct(&mut sinfo);
+        if lay_out {
+            self.lay_out_struct(&mut sinfo);
+        }
         let ty = self.types.alloc_struct(sinfo);
+        self.types.set_unresolved(ty, !lay_out);
         self.tuple_types.insert(key, ty);
         ty
     }
@@ -1032,21 +1047,7 @@ impl Sema {
 
     pub fn ensure_type_laid_out(&mut self, ty: TypeId) {
         match self.types.get(ty).clone() {
-            TypeKind::Struct(s) => {
-                if let Some(c) = s.container_id {
-                    self.ensure_container_fields(c);
-                }
-            }
-            TypeKind::Union(u) => {
-                if let Some(c) = u.container_id {
-                    self.ensure_container_fields(c);
-                }
-            }
-            TypeKind::Enum(e) => {
-                if let Some(c) = e.container_id {
-                    self.ensure_container_fields(c);
-                }
-            }
+            TypeKind::Struct(_) | TypeKind::Union(_) | TypeKind::Enum(_) => self.ensure_fields(ty),
             TypeKind::Array(a) => self.ensure_type_laid_out(a.child),
             TypeKind::Vector(v) => self.ensure_type_laid_out(v.child),
             TypeKind::Optional(c) => self.ensure_type_laid_out(c),
@@ -1069,9 +1070,7 @@ impl Sema {
             TypeKind::Pointer(p) if p.size == PtrSize::One => p.child,
             _ => ty,
         };
-        if let Some(c) = self.types.container_id_of(ty) {
-            self.ensure_container_fields(c);
-        }
+        self.ensure_fields(ty);
         let (kind, name, cid) = match self.types.get(ty) {
             TypeKind::Struct(s)
                 if !s.fields.iter().any(|f| f.name == fname) && !(s.is_tuple && fname == "len") =>
@@ -1124,6 +1123,30 @@ impl Sema {
             for &c in &pending {
                 self.settle_layout(c, &pending, &mut done);
             }
+        }
+    }
+
+    /// Resolves the fields of the struct, union or enum `ty`: a container's as
+    /// its own analysis unit, a reified type's by laying it out. Zig resolves
+    /// both where their layout is needed.
+    pub fn ensure_fields(&mut self, ty: TypeId) {
+        if let Some(c) = self.types.container_id_of(ty) {
+            return self.ensure_container_fields(c);
+        }
+        if !self.types.is_unresolved(ty) {
+            return;
+        }
+        self.types.set_unresolved(ty, false);
+        match self.types.get(ty).clone() {
+            TypeKind::Struct(mut s) => {
+                self.lay_out_struct(&mut s);
+                *self.types.get_mut(ty) = TypeKind::Struct(s);
+            }
+            TypeKind::Union(mut u) => {
+                self.lay_out_union(&mut u);
+                *self.types.get_mut(ty) = TypeKind::Union(u);
+            }
+            _ => {}
         }
     }
 
@@ -3415,9 +3438,7 @@ impl Sema {
         if matches!(src.val, ComptimeVal::RuntimeValue) {
             return TypedComptime::new(dst_ty, ComptimeVal::RuntimeValue);
         }
-        if let Some(c) = self.types.container_id_of(dst_ty) {
-            self.ensure_container_fields(c);
-        }
+        self.ensure_fields(dst_ty);
         match self.types.get(dst_ty).clone() {
             TypeKind::Int { signed, bits } => {
                 if (bits > 128 || matches!(src.val, ComptimeVal::BigInt(_)))
@@ -4047,9 +4068,7 @@ impl Sema {
             if self.types.comptime_only_final(t).is_some() || !seen.insert(t) {
                 continue;
             }
-            if let Some(cid) = self.types.container_id_of(t) {
-                self.ensure_container_fields(cid);
-            }
+            self.ensure_fields(t);
             match self.types.get(t) {
                 TypeKind::Struct(s) => {
                     work.extend(s.fields.iter().filter(|f| !f.is_comptime).map(|f| f.ty));

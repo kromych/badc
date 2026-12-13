@@ -16314,6 +16314,60 @@ pub fn main() u8 {
     );
 }
 
+/// `@Tuple`, `@Struct` and `@Union` types are laid out where their layout
+/// is needed, as a declared container is: naming one leaves the
+/// containers its fields hold unresolved.
+#[test]
+fn a_reified_type_is_resolved_only_where_its_layout_is_needed() {
+    run_zig_both(
+        r#"
+const Bad = struct { x: @compileError("field resolved"), y: u8 };
+const T = @Tuple(&.{ Bad, u8 });
+const S = @Struct(.auto, null, &.{ "a", "b" }, &.{ Bad, u8 }, &@splat(.{}));
+const U = @Union(.auto, null, &.{ "a", "b" }, &.{ Bad, u8 }, &.{ .{}, .{} });
+pub fn main() u8 {
+    _ = T;
+    _ = S;
+    _ = U;
+    return 3;
+}
+"#,
+        3,
+    );
+}
+
+/// A reified type is laid out where a value of it, a field of it, its size
+/// or an offset in it is used, at run time and at comptime.
+#[test]
+fn reified_types_are_laid_out_where_they_are_used() {
+    run_zig_both(
+        r#"
+const P = @Struct(.auto, null, &.{ "a", "b" }, &.{ u32, u8 }, &@splat(.{}));
+const U = @Union(.auto, null, &.{ "a", "b" }, &.{ u32, u8 }, &.{ .{}, .{} });
+const T = @Tuple(&.{ u64, u8, u32 });
+const W = @Struct(.auto, null, &.{ "t", "p" }, &.{ T, *const P }, &@splat(.{}));
+fn get(p: *const P) u32 {
+    return p.a;
+}
+const folded = blk: {
+    const x: T = .{ 10, 20, 30 };
+    break :blk x[1] + @typeInfo(P).@"struct".field_names.len;
+};
+pub fn main() u8 {
+    var p: P = .{ .a = 7, .b = 2 };
+    _ = &p;
+    var t: T = .{ 1, 2, 3 };
+    _ = &t;
+    const u: U = .{ .b = 4 };
+    const w: W = .{ .t = t, .p = &p };
+    const sum = get(&p) + p.b + t[2] + w.t[0] + w.p.b + u.b + folded;
+    return @intCast(sum + @sizeOf(T) + @sizeOf(W) + @offsetOf(P, "b"));
+}
+"#,
+        85,
+    );
+}
+
 /// A tuple is laid out once the containers it holds are resolved: the
 /// tuple a destructuring declaration's types form, of containers named but
 /// not yet resolved, has their sizes and its fields' offsets.

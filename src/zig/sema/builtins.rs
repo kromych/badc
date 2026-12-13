@@ -187,9 +187,7 @@ impl Sema {
             }
             "offsetOf" | "bitOffsetOf" => {
                 let ty = self.arg_type(file, cid, frame, *args.first()?)?;
-                if let Some(c) = self.types.container_id_of(ty) {
-                    self.ensure_container_fields(c);
-                }
+                self.ensure_fields(ty);
                 let name_cv = self.arg_val(file, cid, frame, *args.get(1)?, None)?;
                 let fname_bytes = name_cv.val.as_bytes(&self.heap, &self.types)?;
                 let fname = core::str::from_utf8(&fname_bytes).ok()?;
@@ -228,9 +226,7 @@ impl Sema {
             }
             "hasField" => {
                 let ty = self.arg_type(file, cid, frame, *args.first()?)?;
-                if let Some(c) = self.types.container_id_of(ty) {
-                    self.ensure_container_fields(c);
-                }
+                self.ensure_fields(ty);
                 let name_cv = self.arg_val(file, cid, frame, *args.get(1)?, None)?;
                 let bytes = name_cv.val.as_bytes(&self.heap, &self.types)?;
                 let fname = core::str::from_utf8(&bytes).ok()?;
@@ -244,9 +240,7 @@ impl Sema {
             }
             "FieldType" => {
                 let ty = self.arg_type(file, cid, frame, *args.first()?)?;
-                if let Some(c) = self.types.container_id_of(ty) {
-                    self.ensure_container_fields(c);
-                }
+                self.ensure_fields(ty);
                 let name_cv = self.arg_val(file, cid, frame, *args.get(1)?, None)?;
                 let bytes = name_cv.val.as_bytes(&self.heap, &self.types)?;
                 let fname = core::str::from_utf8(&bytes).ok()?;
@@ -299,9 +293,7 @@ impl Sema {
             }
             "unionInit" => {
                 let uty = self.arg_type(file, cid, frame, *args.first()?)?;
-                if let Some(c) = self.types.container_id_of(uty) {
-                    self.ensure_container_fields(c);
-                }
+                self.ensure_fields(uty);
                 let fname_cv = self.arg_val(file, cid, frame, *args.get(1)?, None)?;
                 let bytes = fname_cv.val.as_bytes(&self.heap, &self.types)?;
                 let fname = core::str::from_utf8(&bytes).ok()?;
@@ -488,9 +480,7 @@ impl Sema {
             TypeKind::Pointer(p) => p.child,
             _ => return None,
         };
-        if let Some(c) = self.types.container_id_of(parent) {
-            self.ensure_container_fields(c);
-        }
+        self.ensure_fields(parent);
         let field = match self.types.get(parent) {
             TypeKind::Struct(s) => {
                 (s.fields.iter().position(|f| f.name == fname)).map(|i| (i, s.fields[i].offset))

@@ -57,9 +57,7 @@ impl Sema {
     }
 
     pub fn build_type_info_val(&mut self, ty: TypeId) -> Option<TypedComptime> {
-        if let Some(cid) = self.types.container_id_of(ty) {
-            self.ensure_container_fields(cid);
-        }
+        self.ensure_fields(ty);
         let tu = self.type_info_ty()?;
         // A packed container's backing integer, declared or inferred.
         let backing = match self.types.get(ty) {

@@ -1125,3 +1125,57 @@ pub fn main() u8 {
         assert_eq!(run.status.code(), Some(7), "exit status ({tag})");
     }
 }
+
+/// An address in a global's initializer is relocated when the global is
+/// thread-local and when the target is an extern variable or a function.
+#[test]
+fn zig_initializer_addresses_of_threadlocals_and_externs_are_relocated() {
+    let dir = TempDir::new("badc-cli-zig-init-relocs");
+    let (zig_src, c_src) = (dir.join("k.zig"), dir.join("k.c"));
+    std::fs::write(
+        &zig_src,
+        r#"
+extern var c_value: c_int;
+var p: *c_int = &c_value;
+fn one() c_int {
+    return 1;
+}
+var g: c_int = 5;
+threadlocal var tp: *c_int = &g;
+threadlocal var tf: *const fn () c_int = &one;
+threadlocal var ts: []const u8 = "abc";
+export fn zig_check() c_int {
+    var r: c_int = 0;
+    if (p == &c_value and p.* == 7) r |= 1;
+    if (tp.* == 5) r |= 2;
+    if (tf() == 1) r |= 4;
+    if (ts.len == 3 and ts[1] == 'b') r |= 8;
+    return r;
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        &c_src,
+        "int c_value = 7;\nint zig_check(void);\nint main(void) { return zig_check(); }\n",
+    )
+    .unwrap();
+    for (tag, extra) in [("o0", vec![]), ("opt", vec!["-O", "--verify-ssa"])] {
+        let bin = exe_path(&dir, &format!("k_{tag}"));
+        let out = badc()
+            .args(&extra)
+            .arg(&zig_src)
+            .arg(&c_src)
+            .arg("-o")
+            .arg(&bin)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "badc ({tag}): {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let run = Command::new(&bin).output().unwrap();
+        assert_eq!(run.status.code(), Some(15), "exit status ({tag})");
+    }
+}

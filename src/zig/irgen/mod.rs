@@ -19,7 +19,9 @@ use crate::c5::codegen::{CallConv, StdStream, Target};
 use crate::c5::compiler::types::UNSIGNED_BIT;
 use crate::c5::ir::{AggDesc, ArgWidths, BinOp, FpMask, FunctionSsa, LoadKind, StoreKind, ValueId};
 use crate::c5::preprocessor::{Binding, DylibSpec};
-use crate::c5::program::{CodeReloc, DataReloc, ExportedFunction, Program, VariableInfo};
+use crate::c5::program::{
+    CodeReloc, DataReloc, ExportedFunction, ExternDataReloc, Program, VariableInfo,
+};
 use crate::c5::symbol::{Linkage, Symbol};
 use crate::c5::token::{Token, Ty};
 
@@ -108,6 +110,9 @@ pub(crate) struct ModuleIrGen<'a> {
     pub(crate) code_relocs: Vec<CodeReloc>,
     pub(crate) tls_data: Vec<u8>,
     pub(crate) tls_data_relocs: Vec<DataReloc>,
+    pub(crate) tls_code_relocs: Vec<CodeReloc>,
+    pub(crate) extern_data_relocs: Vec<ExternDataReloc>,
+    pub(crate) tls_extern_data_relocs: Vec<ExternDataReloc>,
     pub(crate) tls_init_size: usize,
     pub(crate) tls_align: usize,
     pub(crate) global_offsets: Vec<Option<i64>>,
@@ -156,6 +161,9 @@ impl<'a> ModuleIrGen<'a> {
             code_relocs: Vec::new(),
             tls_data: Vec::new(),
             tls_data_relocs: Vec::new(),
+            tls_code_relocs: Vec::new(),
+            extern_data_relocs: Vec::new(),
+            tls_extern_data_relocs: Vec::new(),
             tls_init_size: 0,
             tls_align: 8,
             global_offsets: vec![None; hir.globals.len()],
@@ -388,35 +396,41 @@ impl<'a> ModuleIrGen<'a> {
             return off;
         }
         let off = self.alloc_data(bytes, align, is_const);
-        self.apply_hir_relocs(off, relocs);
+        self.apply_hir_relocs(false, off, relocs);
         self.const_blobs.insert(key, off);
         off
     }
 
-    pub(crate) fn apply_hir_relocs(&mut self, base_off: i64, relocs: &[HirReloc]) {
+    /// Resolves the address slots of an object at `base_off` in the data
+    /// segment, or in the TLS template when `tls`.
+    pub(crate) fn apply_hir_relocs(&mut self, tls: bool, base_off: i64, relocs: &[HirReloc]) {
         for r in relocs {
-            match r {
+            let (slot_off, value) = match r {
                 HirReloc::Global {
                     offset,
                     target,
                     addend,
                 } => {
+                    let (slot_off, t) = (base_off + *offset as i64, target.0 as usize);
                     // A thread-local variable has no address in the data segment.
-                    debug_assert!(!self.global_is_tls[target.0 as usize]);
-                    if let Some(goff) = self.global_offsets[target.0 as usize] {
-                        let slot_off = base_off + (*offset as i64);
-                        let target_off = goff + *addend;
-                        let s = slot_off as usize;
-                        if s + 8 <= self.data.len() {
-                            self.data[s..s + 8].copy_from_slice(&(target_off as u64).to_le_bytes());
-                        }
-                        self.data_relocs.push(DataReloc {
+                    debug_assert!(!self.global_is_tls[t]);
+                    let Some(goff) = self.global_offsets[t] else {
+                        debug_assert!(self.hir.globals[t].is_extern);
+                        let r = ExternDataReloc {
                             data_offset: slot_off as u64,
-                            target_offset: target_off as u64,
-                            target_anchor: goff as u64,
-                            target_sym: self.global_sym_indices[target.0 as usize],
-                        });
-                    }
+                            symbol_name: self.hir.globals[t].link_name.clone(),
+                            addend: *addend,
+                        };
+                        match tls {
+                            true => self.tls_extern_data_relocs.push(r),
+                            false => self.extern_data_relocs.push(r),
+                        }
+                        continue;
+                    };
+                    let target_off = goff + *addend;
+                    let sym = self.global_sym_indices[t];
+                    self.push_data_reloc(tls, slot_off, target_off, goff, sym);
+                    (slot_off, target_off as u64)
                 }
                 HirReloc::Bytes {
                     offset,
@@ -428,43 +442,65 @@ impl<'a> ModuleIrGen<'a> {
                     let blob_off = self.intern_const_blob(true, bytes, *align, sub_relocs);
                     let slot_off = base_off + (*offset as i64);
                     let target_off = blob_off + *addend;
-                    let s = slot_off as usize;
-                    if s + 8 <= self.data.len() {
-                        self.data[s..s + 8].copy_from_slice(&(target_off as u64).to_le_bytes());
-                    }
-                    self.data_relocs.push(DataReloc {
-                        data_offset: slot_off as u64,
-                        target_offset: target_off as u64,
-                        target_anchor: blob_off as u64,
-                        target_sym: None,
-                    });
+                    self.push_data_reloc(tls, slot_off, target_off, blob_off, None);
+                    (slot_off, target_off as u64)
                 }
                 HirReloc::Fn { offset, target } => {
-                    if let Some(&pc) = self.fn_ent_pcs.get(target) {
-                        let slot_off = base_off + (*offset as i64);
-                        let s = slot_off as usize;
-                        if s + 8 <= self.data.len() {
-                            self.data[s..s + 8]
-                                .copy_from_slice(&((CODE_BASE + pc) as u64).to_le_bytes());
-                        }
-                        self.code_relocs.push(CodeReloc {
-                            data_offset: slot_off as u64,
-                            target_ent_pc: pc as u64,
-                            addend: 0,
-                        });
-                    }
+                    let Some(&pc) = self.fn_ent_pcs.get(target) else {
+                        continue;
+                    };
+                    let slot_off = base_off + (*offset as i64);
+                    self.push_code_reloc(tls, slot_off, pc);
+                    (slot_off, (CODE_BASE + pc) as u64)
                 }
                 HirReloc::ExternFn { offset, target } => {
                     if let Some(&pc) = self.extern_fn_pcs.get(target) {
-                        let slot_off = base_off + *offset as i64;
-                        self.code_relocs.push(CodeReloc {
-                            data_offset: slot_off as u64,
-                            target_ent_pc: pc as u64,
-                            addend: 0,
-                        });
+                        self.push_code_reloc(tls, base_off + *offset as i64, pc);
                     }
+                    continue;
                 }
+            };
+            let buf = if tls {
+                &mut self.tls_data
+            } else {
+                &mut self.data
+            };
+            let s = slot_off as usize;
+            if s + 8 <= buf.len() {
+                buf[s..s + 8].copy_from_slice(&value.to_le_bytes());
             }
+        }
+    }
+
+    fn push_data_reloc(
+        &mut self,
+        tls: bool,
+        slot: i64,
+        target: i64,
+        anchor: i64,
+        sym: Option<u32>,
+    ) {
+        let r = DataReloc {
+            data_offset: slot as u64,
+            target_offset: target as u64,
+            target_anchor: anchor as u64,
+            target_sym: sym,
+        };
+        match tls {
+            true => self.tls_data_relocs.push(r),
+            false => self.data_relocs.push(r),
+        }
+    }
+
+    fn push_code_reloc(&mut self, tls: bool, slot: i64, pc: usize) {
+        let r = CodeReloc {
+            data_offset: slot as u64,
+            target_ent_pc: pc as u64,
+            addend: 0,
+        };
+        match tls {
+            true => self.tls_code_relocs.push(r),
+            false => self.code_relocs.push(r),
         }
     }
 
@@ -608,7 +644,7 @@ impl<'a> ModuleIrGen<'a> {
     }
 
     fn layout_globals(&mut self) {
-        let mut deferred_relocs: Vec<(i64, Vec<HirReloc>)> = Vec::new();
+        let mut deferred_relocs: Vec<(bool, i64, Vec<HirReloc>)> = Vec::new();
         for g in &self.hir.globals {
             let i = g.id.0 as usize;
             let sz = self.hir.types.size_of(g.ty).max(1) as usize;
@@ -654,6 +690,9 @@ impl<'a> ModuleIrGen<'a> {
                 let off = self.tls_data.len() as i64;
                 self.tls_data.extend_from_slice(&bytes);
                 self.tls_init_size = self.tls_data.len();
+                if !relocs.is_empty() {
+                    deferred_relocs.push((true, off, relocs));
+                }
                 self.tls_align = self.tls_align.max(al);
                 self.global_offsets[i] = Some(off);
                 self.global_is_tls[i] = true;
@@ -668,7 +707,7 @@ impl<'a> ModuleIrGen<'a> {
                         let off = self.alloc_data(&key.1, al, is_const);
                         self.global_offsets[i] = Some(off);
                         if !key.3.is_empty() {
-                            deferred_relocs.push((off, key.3.clone()));
+                            deferred_relocs.push((false, off, key.3.clone()));
                         }
                         if g.is_anon {
                             self.const_blobs.insert(key, off);
@@ -719,8 +758,8 @@ impl<'a> ModuleIrGen<'a> {
                 self.exported_objects.push(g.link_name.clone());
             }
         }
-        for (off, relocs) in deferred_relocs {
-            self.apply_hir_relocs(off, &relocs);
+        for (tls, off, relocs) in deferred_relocs {
+            self.apply_hir_relocs(tls, off, &relocs);
         }
     }
 
@@ -1036,7 +1075,7 @@ impl<'a> ModuleIrGen<'a> {
             tls_zero_fill_len: 0,
             tls_align: self.tls_align,
             data_relocs: self.data_relocs,
-            extern_data_relocs: Vec::new(),
+            extern_data_relocs: self.extern_data_relocs,
             code_relocs: self.code_relocs,
             sys_trampolines: Vec::new(),
             bind_trampoline_slots: false,
@@ -1045,8 +1084,8 @@ impl<'a> ModuleIrGen<'a> {
             no_plt_calls: false,
             fp_contract_fast: false,
             tls_data_relocs: self.tls_data_relocs,
-            tls_extern_data_relocs: Vec::new(),
-            tls_code_relocs: Vec::new(),
+            tls_extern_data_relocs: self.tls_extern_data_relocs,
+            tls_code_relocs: self.tls_code_relocs,
             exports: self.exports,
             exported_objects: self.exported_objects,
             dylibs,

@@ -269,6 +269,8 @@ pub struct Sema {
     /// The functions with a parameter type that failed before any argument
     /// could decide it: every instance fails, and only the first reports.
     failed_fns: BTreeSet<FnTemplateKey>,
+    /// Whether each function is inline, by `is_inline_fn`.
+    inline_fns: BTreeMap<FnTemplateKey, bool>,
     /// The analysis units begun so far, and the one under way (0 outside any).
     units_begun: u32,
     unit: u32,
@@ -393,6 +395,7 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
         unit_failed: None,
         failed_decls: Vec::new(),
         failed_fns: BTreeSet::new(),
+        inline_fns: BTreeMap::new(),
         units_begun: 0,
         unit: 0,
         diag_units: Vec::new(),
@@ -2164,6 +2167,34 @@ impl Sema {
         self.types.intern_fn(info)
     }
 
+    /// Whether the function `key` is inline: declared `inline fn`, which
+    /// AstGen spells `callconv(.@"inline")`, or with a calling convention
+    /// that evaluates to `.@"inline"` where the function is declared.
+    pub(crate) fn is_inline_fn(&mut self, key: &FnTemplateKey) -> bool {
+        if let Some(&known) = self.inline_fns.get(key) {
+            return known;
+        }
+        let DeclKind::Fn(fdecl) = &self.files[key.file.0 as usize].ast.decl(key.decl).kind else {
+            return false;
+        };
+        let (keyword, cc_expr, linkage) = (
+            fdecl.proto.is_inline,
+            fdecl.proto.callconv,
+            fdecl.proto.linkage,
+        );
+        let inline = keyword
+            || cc_expr.is_some() && {
+                let env = const_env(&self.containers[key.container.0 as usize].captured.clone());
+                let cp = self.begin_speculation();
+                let cc = self.eval_callconv(key.file, key.container, &env, cc_expr, linkage);
+                let clean = !self.reported_since(cp);
+                self.end_speculation(cp, false);
+                clean && matches!(cc, Some((CallConvKind::Inline, _)))
+            };
+        self.inline_fns.insert(key.clone(), inline);
+        inline
+    }
+
     pub(crate) fn eval_callconv(
         &mut self,
         file: FileId,
@@ -2414,7 +2445,7 @@ impl Sema {
         if let Some(t) = self.eval_type_expr(key.file, key.container, &const_env(env), te) {
             return Ok(Some(t));
         }
-        let decided = !proto.is_inline
+        let decided = !self.is_inline_fn(key)
             && (proto.params[..i].iter())
                 .all(|q| !q.is_comptime && matches!(q.ty, ParamType::Expr(_)))
             && env
@@ -2480,7 +2511,7 @@ impl Sema {
                 env.insert(pname, cv);
             } else {
                 // An inline call keeps its comptime-known arguments comptime-known.
-                if proto.is_inline
+                if self.is_inline_fn(key)
                     && let Some(cv) = spec.and_then(|(_, c)| c.clone())
                 {
                     memo_key_args.push((cv.ty, Some(cv.val.to_key())));

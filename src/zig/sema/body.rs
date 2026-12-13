@@ -6107,7 +6107,7 @@ impl<'a> FnAnalyzer<'a> {
                 ct_env.insert(pname, coerced.clone());
                 arg_specs.push((coerced.ty, Some(coerced)));
             } else {
-                if proto.is_inline
+                if self.sema.is_inline_fn(key)
                     && let Some(cv) = self.try_eval_comptime(ae, p_expected)
                 {
                     let coerced = match p_expected {
@@ -6191,7 +6191,7 @@ impl<'a> FnAnalyzer<'a> {
             ty: ret_ty,
             span,
         };
-        let inline = proto.is_inline || cc == CallConvKind::Inline;
+        let inline = cc == CallConvKind::Inline || self.sema.is_inline_fn(key);
         match inline && arg_specs.iter().any(|(_, ct)| ct.is_none()) {
             true => self.inline_call_result(key, &arg_specs, call),
             false => call,

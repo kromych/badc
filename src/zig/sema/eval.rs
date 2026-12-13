@@ -534,7 +534,7 @@ impl Sema {
         }
         // In a run-time context a call to a function that is not `inline` is a
         // run-time call unless its result type is comptime-only.
-        if self.folding_runtime && !fdecl.proto.is_inline && ret_ty.is_some() && !ret_comptime_only
+        if self.folding_runtime && ret_ty.is_some() && !ret_comptime_only && !self.is_inline_fn(key)
         {
             return None;
         }

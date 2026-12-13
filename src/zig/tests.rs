@@ -15611,3 +15611,40 @@ pub fn main() u8 {
 "#;
     run_zig_both(src, 130);
 }
+
+/// A function whose calling convention evaluates to `.@"inline"`, written
+/// or computed, is inline as an `inline fn` is: its comptime-known result
+/// is comptime-known whatever its arguments are.
+#[test]
+fn an_inline_calling_convention_makes_an_inline_function() {
+    let src = r#"
+const computed = switch (@sizeOf(usize)) {
+    8 => .@"inline",
+    else => .@"inline",
+};
+fn lit(v: u32) callconv(.@"inline") u32 {
+    _ = v;
+    return 6;
+}
+fn comp(v: u32) callconv(computed) u32 {
+    _ = v;
+    return 5;
+}
+fn twice(v: u32) callconv(.@"inline") u32 {
+    return v * 2;
+}
+pub fn main() u8 {
+    var rt: u32 = 7;
+    _ = &rt;
+    const a = lit(rt);
+    const b = comp(rt);
+    const c = twice(4);
+    comptime {
+        if (a != 6 or b != 5) unreachable;
+    }
+    const arr: [c]u8 = undefined;
+    return @intCast(a + b + arr.len + twice(rt));
+}
+"#;
+    run_zig_both(src, 33);
+}

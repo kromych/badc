@@ -242,6 +242,10 @@ pub struct Sema {
     open_inferred: Option<TypeId>,
     pub heap: ComptimeHeap,
     pub comptime_defaults: Vec<TypedComptime>,
+    /// The containers whose fields are being resolved, innermost last.
+    resolving: Vec<ContainerId>,
+    /// The containers laid out while one they hold by value was resolving.
+    unsettled: Vec<ContainerId>,
     /// Tuple types by their field types and comptime field values.
     tuple_types: BTreeMap<Vec<(TypeId, Option<ComptimeKey>)>, TypeId>,
     anon_struct_types: BTreeMap<AnonStructKey, TypeId>,
@@ -372,6 +376,8 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
         open_inferred: None,
         heap: ComptimeHeap::default(),
         comptime_defaults: Vec::new(),
+        resolving: Vec::new(),
+        unsettled: Vec::new(),
         tuple_types: BTreeMap::new(),
         anon_struct_types: BTreeMap::new(),
         errors_map: BTreeMap::new(),
@@ -1067,6 +1073,84 @@ impl Sema {
             return;
         }
         self.containers[cid.0 as usize].fields_resolved = true;
+        self.resolving.push(cid);
+        self.resolve_container_fields(cid);
+        self.resolving.pop();
+        if self.resolving.is_empty() && !self.unsettled.is_empty() {
+            let pending = core::mem::take(&mut self.unsettled);
+            let mut done = Vec::new();
+            for &c in &pending {
+                self.settle_layout(c, &pending, &mut done);
+            }
+        }
+    }
+
+    /// The container a value of type `ty` holds in place, through arrays,
+    /// vectors, optionals and error unions.
+    fn by_value_container(&self, mut ty: TypeId) -> Option<ContainerId> {
+        loop {
+            ty = match self.types.get(ty) {
+                TypeKind::Array(a) => a.child,
+                TypeKind::Vector(v) => v.child,
+                TypeKind::Optional(c) => *c,
+                TypeKind::ErrorUnion { payload, .. } => *payload,
+                TypeKind::Struct(s) => return s.container_id,
+                TypeKind::Union(u) => return u.container_id,
+                _ => return None,
+            };
+        }
+    }
+
+    /// Whether a field of type `ty` holds a container whose layout is not
+    /// final yet.
+    fn holds_unsettled(&self, ty: TypeId) -> bool {
+        self.by_value_container(ty)
+            .is_some_and(|c| self.resolving.contains(&c) || self.unsettled.contains(&c))
+    }
+
+    /// Lays out `cid` again, after the unsettled containers it holds.
+    fn settle_layout(
+        &mut self,
+        cid: ContainerId,
+        pending: &[ContainerId],
+        done: &mut Vec<ContainerId>,
+    ) {
+        if done.contains(&cid) {
+            return;
+        }
+        done.push(cid);
+        let ty = self.containers[cid.0 as usize].ty;
+        let held: Vec<TypeId> = match self.types.get(ty) {
+            TypeKind::Struct(s) => s
+                .fields
+                .iter()
+                .filter(|f| !f.is_comptime)
+                .map(|f| f.ty)
+                .collect(),
+            TypeKind::Union(u) => u.fields.iter().map(|f| f.ty).collect(),
+            _ => return,
+        };
+        for t in held {
+            if let Some(c) = self.by_value_container(t)
+                && pending.contains(&c)
+            {
+                self.settle_layout(c, pending, done);
+            }
+        }
+        match self.types.get(ty).clone() {
+            TypeKind::Struct(mut s) => {
+                self.types.layout_struct(&mut s);
+                *self.types.get_mut(ty) = TypeKind::Struct(s);
+            }
+            TypeKind::Union(mut u) => {
+                self.types.layout_union(&mut u);
+                *self.types.get_mut(ty) = TypeKind::Union(u);
+            }
+            _ => {}
+        }
+    }
+
+    fn resolve_container_fields(&mut self, cid: ContainerId) {
         let file = self.containers[cid.0 as usize].file;
         let ty = self.containers[cid.0 as usize].ty;
         let members = self.containers[cid.0 as usize].members.clone();
@@ -1129,6 +1213,13 @@ impl Sema {
                 }
                 sinfo.is_tuple = is_tuple;
                 sinfo.fields = fields;
+                if sinfo
+                    .fields
+                    .iter()
+                    .any(|f| !f.is_comptime && self.holds_unsettled(f.ty))
+                {
+                    self.unsettled.push(cid);
+                }
                 self.types.layout_struct(&mut sinfo);
                 *self.types.get_mut(ty) = TypeKind::Struct(sinfo);
             }
@@ -1243,6 +1334,9 @@ impl Sema {
                 }
                 uinfo.fields = fields;
                 uinfo.safety_tag = self.safety_tag(&uinfo);
+                if uinfo.fields.iter().any(|f| self.holds_unsettled(f.ty)) {
+                    self.unsettled.push(cid);
+                }
                 self.types.layout_union(&mut uinfo);
                 *self.types.get_mut(ty) = TypeKind::Union(uinfo);
             }

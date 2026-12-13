@@ -15574,3 +15574,40 @@ pub fn main() u8 {
 "#;
     run_zig_both(src, 25);
 }
+
+/// A container laid out while a container it holds by value is still
+/// resolving its fields, here through a function type's parameter, is laid
+/// out again once that container's fields are known.
+#[test]
+fn a_layout_made_during_a_field_cycle_is_redone() {
+    let src = r#"
+const Stamp = struct { ns: i96 };
+const Tick = struct { deadline: Stamp, widget: Widget };
+const Command = union(enum) { tick: Tick, redraw };
+const Ctx = struct { cmds: []Command };
+const Widget = struct {
+    userdata: *anyopaque,
+    handler: ?*const fn (*anyopaque, *Ctx) void = null,
+};
+var hits: u8 = 0;
+fn one(_: *anyopaque, ctx: *Ctx) void {
+    hits += @intCast(ctx.cmds.len);
+}
+fn pop(cmds: []Command) ?Tick {
+    return switch (cmds[cmds.len - 1]) {
+        .tick => |t| t,
+        .redraw => null,
+    };
+}
+pub fn main() u8 {
+    var x: u8 = 0;
+    const w: Widget = .{ .userdata = &x, .handler = one };
+    var cmds = [_]Command{ .redraw, .{ .tick = .{ .deadline = .{ .ns = 5 }, .widget = w } } };
+    var ctx: Ctx = .{ .cmds = &cmds };
+    const t = pop(&cmds) orelse return 100;
+    t.widget.handler.?(t.widget.userdata, &ctx);
+    return @as(u8, @sizeOf(Tick)) + @sizeOf(?Tick) + @sizeOf(Command) + hits;
+}
+"#;
+    run_zig_both(src, 130);
+}

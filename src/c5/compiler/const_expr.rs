@@ -2806,7 +2806,8 @@ impl Compiler {
     /// Whether a relocation patches any byte of `data[at..at + size]`: its
     /// value is then an address known only at link time.
     fn data_range_relocated(&self, at: usize, size: usize) -> bool {
-        let hit = |o: u64| o >= at as u64 && o < (at + size) as u64;
+        let pw = self.target.ptr_width_bytes() as u64;
+        let hit = |o: u64| o < (at + size) as u64 && o + pw > at as u64;
         self.data_relocs.iter().any(|r| hit(r.data_offset))
             || self.code_relocs.iter().any(|r| hit(r.data_offset))
             || self.extern_data_relocs.iter().any(|r| hit(r.data_offset))
@@ -2867,7 +2868,8 @@ impl Compiler {
     /// Whether a relocation patches any byte of the thread-local template's
     /// `tls_data[at..at + size]`.
     fn tls_range_relocated(&self, at: usize, size: usize) -> bool {
-        let hit = |o: u64| o >= at as u64 && o < (at + size) as u64;
+        let pw = self.target.ptr_width_bytes() as u64;
+        let hit = |o: u64| o < (at + size) as u64 && o + pw > at as u64;
         self.tls_data_relocs.iter().any(|r| hit(r.data_offset))
             || self.tls_code_relocs.iter().any(|r| hit(r.data_offset))
             || self

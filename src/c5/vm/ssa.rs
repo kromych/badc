@@ -49,9 +49,9 @@ pub(super) const CODE_POSITION_TAG: i64 = 0x1000_0000_0000_0000;
 /// heap address sits below `MEMORY_LIMIT` (< 0x8000_0000).
 const CODE_ADDR_TAG_32: i64 = 0x8000_0000;
 const IMPORT_ADDR_TAG_32: i64 = 0xA000_0000;
-const LABEL_ADDR_TAG_32: i64 = 0xC000_0000;
-const RET_ADDR_TAG_32: i64 = 0xE000_0000;
+const CODE_POSITION_TAG_32: i64 = 0xC000_0000;
 const TAG_MASK_32: i64 = 0xE000_0000;
+const CODE_POSITION_MASK_32: i64 = 0xC000_0000;
 const PAYLOAD_MASK_32: i64 = 0x1FFF_FFFF;
 
 pub(super) fn tag_code_addr(target: crate::c5::codegen::Target, pc: usize) -> i64 {
@@ -89,12 +89,15 @@ pub(super) fn is_tagged_addr(target: crate::c5::codegen::Target, raw: i64) -> bo
 
 /// Each field of a code position holds fewer than this many values.
 pub(super) const CODE_POSITION_FIELD: usize = 1 << 20;
+/// Field limit on 32-bit targets where all three fields share 30 payload bits.
+pub(super) const CODE_POSITION_FIELD_32: usize = 1 << 10;
 
 /// A position inside a function's code: on 64-bit targets, the function's
 /// index in `Program::funcs` above bit 40, the block above bit 20 and the
-/// instruction offset within the block below it. On 32-bit targets, label
-/// positions (`offset == 0`) use `LABEL_ADDR_TAG_32` and return addresses use
-/// `RET_ADDR_TAG_32` so every value survives 32-bit pointer round-trips.
+/// instruction offset within the block below it. On 32-bit targets, all
+/// code positions (labels at `offset == 0` and return addresses at
+/// `offset > 0`) share `CODE_POSITION_TAG_32` with 10-bit fields so
+/// `before_label < return_addr <= after_label` holds across 32-bit round-trips.
 pub(super) fn code_position_for(
     target: crate::c5::codegen::Target,
     func_idx: usize,
@@ -102,14 +105,11 @@ pub(super) fn code_position_for(
     offset: usize,
 ) -> i64 {
     if target.ptr_width_bytes() == 4 {
-        if offset == 0 {
-            LABEL_ADDR_TAG_32 | (((func_idx as i64) & 0x7FFF) << 14) | ((block as i64) & 0x3FFF)
-        } else {
-            RET_ADDR_TAG_32
-                | (((func_idx as i64) & 0x3FF) << 19)
-                | (((block as i64) & 0x3FF) << 9)
-                | ((offset as i64) & 0x1FF)
-        }
+        let clamped_off = offset.min(CODE_POSITION_FIELD_32 - 1);
+        CODE_POSITION_TAG_32
+            | (((func_idx as i64) & 0x3FF) << 20)
+            | (((block as i64) & 0x3FF) << 10)
+            | (clamped_off as i64)
     } else {
         CODE_ADDR_TAG
             | CODE_POSITION_TAG
@@ -131,10 +131,10 @@ fn label_block(
 ) -> Option<usize> {
     let (block, expected) = if target.ptr_width_bytes() == 4 {
         let low = position & 0xFFFF_FFFF;
-        if low & TAG_MASK_32 != LABEL_ADDR_TAG_32 {
+        if low & CODE_POSITION_MASK_32 != CODE_POSITION_TAG_32 {
             return None;
         }
-        let block = (low & 0x3FFF) as usize;
+        let block = ((low >> 10) & 0x3FF) as usize;
         (block, code_position_for(target, func_idx, block, 0))
     } else {
         let block = host_index((position >> 20) & 0xF_FFFF);
@@ -323,6 +323,11 @@ impl Memory {
     ) -> Result<Self, C5Error> {
         const STACK_BYTES: usize = 256 * 1024;
         const HEAP_BYTES: u64 = 256 * 1024;
+        let limit = if target.ptr_width_bytes() == 4 {
+            limit.min(CODE_ADDR_TAG_32 as u64)
+        } else {
+            limit
+        };
         let data_end = image_len.max(data.len());
         let heap_base = (data_end.checked_add(STACK_BYTES))
             .and_then(|n| n.checked_next_multiple_of(Self::MAX_ALIGN))
@@ -1830,7 +1835,7 @@ pub(super) fn enter_frame<'a>(
 
 /// Where control goes when a block ends.
 pub(super) enum Flow {
-    Return(i64),
+    Return(Option<i64>),
     Goto(usize),
 }
 
@@ -1883,7 +1888,7 @@ pub(super) fn branch(
             if mem.ctfe_readonly_data {
                 mem.ctfe_ret_is_addr = rv.is_some_and(|rv| frame.is_addr[rv as usize]);
             }
-            Flow::Return(rv.map_or(0, |rv| {
+            Flow::Return(rv.map(|rv| {
                 if let Some(bytes) = frame.sregs.get(&rv) {
                     mem.sve_ret = bytes.clone();
                 }
@@ -1968,10 +1973,10 @@ pub(super) fn finish_agg_return(
     mem: &mut Memory,
     ret_agg: Option<u32>,
     ret_slot_local: i64,
-    ret: i64,
+    ret: Option<i64>,
 ) -> Result<i64, C5Error> {
     let Some(ai) = ret_agg else {
-        return Ok(ret);
+        return Ok(ret.unwrap_or(0));
     };
     let size = frame.func.agg_descs[ai as usize].size as usize;
     let dst = frame.slot_addr(ret_slot_local).ok_or_else(|| {
@@ -1979,7 +1984,11 @@ pub(super) fn finish_agg_return(
             "vm_ssa: aggregate return: slot {ret_slot_local} out of range"
         ))
     })?;
-    mem.copy_within(dst, host_index(ret), size)?;
+    // C17 6.9.1p12: reaching `}` without a `return` yields no object; leave
+    // the caller's temporary untouched unless the caller reads it.
+    if let Some(src) = ret {
+        mem.copy_within(dst, host_index(src), size)?;
+    }
     Ok(dst as i64)
 }
 
@@ -2003,7 +2012,7 @@ fn call_library<H: Host>(
 ) -> Result<i64, C5Error> {
     let arg_vals: Vec<i64> = args.iter().map(|&a| frame.regs[a as usize]).collect();
     let ret = dispatch_callext(call.name, &arg_vals, mem, host)?;
-    finish_agg_return(frame, mem, call.ret_agg, call.ret_slot_local, ret)
+    finish_agg_return(frame, mem, call.ret_agg, call.ret_slot_local, Some(ret))
 }
 
 /// The function a function pointer value `raw` designates, by its index:
@@ -2036,8 +2045,7 @@ pub(super) fn decode_code_addr(target: crate::c5::codegen::Target, raw: i64) -> 
 
 pub(super) fn function_at(prog: &Program<'_>, raw: i64) -> Result<usize, C5Error> {
     let is_position = if prog.target.ptr_width_bytes() == 4 {
-        let tag = (raw & 0xFFFF_FFFF) & TAG_MASK_32;
-        tag == LABEL_ADDR_TAG_32 || tag == RET_ADDR_TAG_32
+        ((raw & 0xFFFF_FFFF) & CODE_POSITION_MASK_32) == CODE_POSITION_TAG_32
     } else {
         let position = CODE_ADDR_TAG | CODE_POSITION_TAG;
         raw & position == position

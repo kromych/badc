@@ -53,11 +53,11 @@ fn line_of(text: &str, part: &str) -> usize {
     text[..offset].lines().count() + 1
 }
 
-/// Every case's mismatch with its verdict, on every target.
+/// Every case's mismatch with its verdict, on every hosted target.
 fn check(text: &str) -> Vec<String> {
     let (prelude, cases) = cases(text);
     let mut failures = Vec::new();
-    for target in Target::ALL {
+    for target in Target::ALL.into_iter().filter(|t| !t.is_wasm()) {
         for case in &cases {
             let src = format!("{prelude}{}", case.body);
             let opts = CompileOptions::default().with_no_entry_point(true);

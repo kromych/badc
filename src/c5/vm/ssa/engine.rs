@@ -13,7 +13,8 @@ use alloc::vec::Vec;
 
 use super::sort::{self, Sort};
 use super::{
-    CODE_POSITION_FIELD, CallLink, Flow, Frame, Memory, Program, branch, decode_import_addr,
+    CODE_POSITION_FIELD, CODE_POSITION_FIELD_32, CallLink, Flow, Frame, Memory, Program, branch,
+    decode_import_addr,
     collect_call_args, ctfe_track_addr, dispatch_callext, enter_frame, eval_phis,
     finish_agg_return, function_at, pass_sve_args, run_inst, slot_addr, stage_main_args,
 };
@@ -452,7 +453,7 @@ enum Exit {
     /// The instruction calls, operates on coroutines, or calls a library
     /// function that calls the program back.
     Call(ValueId),
-    Return(i64),
+    Return(Option<i64>),
     Fault(C5Error),
 }
 
@@ -540,7 +541,8 @@ impl<'a, H: Host, D> Machine<'_, 'a, H, D> {
             };
             match run_frame(&mut cx, top, &mut phis) {
                 Exit::Call(v) => call(&mut cx, active, v)?,
-                Exit::Return(r) => {
+                Exit::Return(rv) => {
+                    let r = rv.unwrap_or(0);
                     let (done, callers) = active.frames.split_last_mut().expect("the top");
                     cx.mem.release_frame(done.frame.stack_base);
                     cx.monitor.left(&mut done.data, r, callers);
@@ -557,7 +559,7 @@ impl<'a, H: Host, D> Machine<'_, 'a, H, D> {
                         }
                         return Ok(Outcome::Returned(r));
                     }
-                    returned(&mut cx, active, r)?;
+                    returned(&mut cx, active, rv)?;
                 }
                 Exit::Stop => return Ok(Outcome::Stopped),
                 Exit::Fault(e) => return Err(e),
@@ -752,11 +754,11 @@ fn call<'a, H: Host, M: Monitor>(
     }
 }
 
-/// The callee of the top frame of `active` returned `r` to it.
+/// The callee of the top frame of `active` returned `rv` to it.
 fn returned<'a, H: Host, M: Monitor>(
     cx: &mut Cx<'_, 'a, H, M>,
     active: &mut Stack<'a, M::Data>,
-    r: i64,
+    rv: Option<i64>,
 ) -> Result<(), C5Error> {
     let top = active.frames.last_mut().expect("the caller");
     match core::mem::take(&mut top.wait) {
@@ -768,10 +770,10 @@ fn returned<'a, H: Host, M: Monitor>(
         } => {
             cx.mem.release_frame(copies);
             let frame = &mut top.frame;
-            frame.regs[v as usize] = finish_agg_return(frame, cx.mem, ret_agg, ret_slot, r)?;
+            frame.regs[v as usize] = finish_agg_return(frame, cx.mem, ret_agg, ret_slot, rv)?;
             completed(cx, active, v)
         }
-        Wait::Library(lib) => compare(cx, active, lib, Some(r)),
+        Wait::Library(lib) => compare(cx, active, lib, Some(rv.unwrap_or(0))),
         Wait::Nothing => Err(C5Error::Runtime(
             "vm_ssa: a frame not waiting for a call was returned to".to_string(),
         )),
@@ -820,7 +822,7 @@ fn enter<'a, H: Host, M: Monitor>(
         Ok(Entered::Answered(r)) => {
             cx.mem.release_frame(copies);
             frame.regs[v as usize] =
-                finish_agg_return(frame, cx.mem, *ret_agg, *ret_slot_local, r)?;
+                finish_agg_return(frame, cx.mem, *ret_agg, *ret_slot_local, Some(r))?;
             top.cursor.pos += 1;
             return completed(cx, active, v);
         }
@@ -879,7 +881,7 @@ fn library<'a, H: Host, M: Monitor>(
     let (ret_agg, ret_slot) = (call.ret_agg, call.ret_slot_local);
     let Some(sort) = Sort::start(name, &args, cx.mem) else {
         let ret = dispatch_callext(name, &args, cx.mem, cx.host)?;
-        frame.regs[v as usize] = finish_agg_return(frame, cx.mem, ret_agg, ret_slot, ret)?;
+        frame.regs[v as usize] = finish_agg_return(frame, cx.mem, ret_agg, ret_slot, Some(ret))?;
         top.cursor.pos += 1;
         return completed(cx, active, v);
     };
@@ -915,7 +917,7 @@ fn compare<'a, H: Host, M: Monitor>(
             sort::Step::Done(ret) => {
                 let v = lib.v;
                 frame.regs[v as usize] =
-                    finish_agg_return(frame, cx.mem, lib.ret_agg, lib.ret_slot, ret)?;
+                    finish_agg_return(frame, cx.mem, lib.ret_agg, lib.ret_slot, Some(ret))?;
                 top.cursor.pos = past(frame, v);
                 return completed(cx, active, v);
             }
@@ -1090,11 +1092,19 @@ pub(in crate::c5::vm) fn load(
     env: &[String],
     target: crate::c5::codegen::Target,
 ) -> Result<(Memory, [i64; 3]), C5Error> {
-    let too_large = prog.funcs.len() >= CODE_POSITION_FIELD
-        || prog.funcs.iter().any(|f| {
-            f.blocks.len() >= CODE_POSITION_FIELD
-                || (f.blocks.iter()).any(|b| b.inst_range.len() >= CODE_POSITION_FIELD)
-        });
+    let too_large = if target.ptr_width_bytes() == 4 {
+        prog.funcs.len() >= CODE_POSITION_FIELD_32
+            || prog
+                .funcs
+                .iter()
+                .any(|f| f.blocks.len() >= CODE_POSITION_FIELD_32)
+    } else {
+        prog.funcs.len() >= CODE_POSITION_FIELD
+            || prog.funcs.iter().any(|f| {
+                f.blocks.len() >= CODE_POSITION_FIELD
+                    || (f.blocks.iter()).any(|b| b.inst_range.len() >= CODE_POSITION_FIELD)
+            })
+    };
     if too_large {
         return Err(C5Error::Runtime(
             "vm_ssa: the program has more functions, blocks or instructions in a block \

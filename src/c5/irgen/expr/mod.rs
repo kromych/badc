@@ -441,7 +441,7 @@ impl<'a> Walker<'a> {
             {
                 match self.ast.expr(args[1]) {
                     Expr::IntLit { val, .. } => {
-                        Some(crate::c5::compiler::object_size_fallback(*val))
+                        Some(crate::c5::compiler::object_size_fallback(*val, self.target))
                     }
                     _ => None,
                 }

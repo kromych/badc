@@ -7068,7 +7068,9 @@ impl Compiler {
             if offset != 0 {
                 self.emit_binop_with_imm(BinOp::Add, offset);
             }
-            self.ty = self.size_t_ty();
+            let size_ty = self.size_t_ty();
+            self.ty = size_ty;
+            self.renormalize_to_width(size_ty);
             return Ok(None);
         }
         Ok(Some(offset))

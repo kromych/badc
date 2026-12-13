@@ -258,21 +258,22 @@ impl<'a> Solver<'a> {
         let mut mutable_ranges = vm::ctfe_mutable_objects(&program.symbols, static_end, |s| {
             s.data_byte_size.max(s.reserved_data_bytes).max(0) as usize
         });
+        let pw = target.ptr_width_bytes();
         for r in &program.data_relocs {
             let off = r.data_offset as usize;
-            mutable_ranges.push((off, off + 8));
+            mutable_ranges.push((off, off + pw));
         }
         for r in &program.extern_data_relocs {
             let off = r.data_offset as usize;
-            mutable_ranges.push((off, off + 8));
+            mutable_ranges.push((off, off + pw));
         }
         for r in &program.code_relocs {
             let off = r.data_offset as usize;
-            mutable_ranges.push((off, off + 8));
+            mutable_ranges.push((off, off + pw));
         }
         for (off, _) in program.label_data_slots() {
             let off = off as usize;
-            mutable_ranges.push((off, off + 8));
+            mutable_ranges.push((off, off + pw));
         }
 
         let mut states = Vec::with_capacity(funcs.len());

@@ -524,7 +524,7 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
                 put(
                     &mut image,
                     at + super::host_index_u64(r.data_offset),
-                    r.target_offset + b.data,
+                    r.target_offset.wrapping_add(b.data),
                 );
             }
         }
@@ -563,7 +563,7 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
                 put(
                     &mut image,
                     tls_at + super::host_index_u64(r.data_offset),
-                    r.target_offset + b.data,
+                    r.target_offset.wrapping_add(b.data),
                 );
             }
         }

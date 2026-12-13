@@ -4530,6 +4530,7 @@ impl Compiler {
             use crate::c5::layout::DataOffsets;
             f.ast.remap_data_offsets(&remap);
         }
+        let pw = self.target.ptr_width_bytes();
         for r in &mut self.data_relocs {
             let Some(&(old, _, new)) = moves.iter().find(|m| m.0 == r.target_anchor as i64) else {
                 continue;
@@ -4538,7 +4539,7 @@ impl Compiler {
             r.target_offset = target as u64;
             r.target_anchor = new as u64;
             let at = r.data_offset as usize;
-            self.data[at..at + 8].copy_from_slice(&(target as u64).to_le_bytes());
+            self.data[at..at + pw].copy_from_slice(&(target as u64).to_le_bytes()[..pw]);
         }
         for r in &mut self.tls_data_relocs {
             let Some(&(old, _, new)) = moves.iter().find(|m| m.0 == r.target_anchor as i64) else {
@@ -4548,7 +4549,7 @@ impl Compiler {
             r.target_offset = target as u64;
             r.target_anchor = new as u64;
             let at = r.data_offset as usize;
-            self.tls_data[at..at + 8].copy_from_slice(&(target as u64).to_le_bytes());
+            self.tls_data[at..at + pw].copy_from_slice(&(target as u64).to_le_bytes()[..pw]);
         }
         for s in &mut self.symbols {
             s.relocated_from.clear();

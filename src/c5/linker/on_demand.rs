@@ -40,16 +40,32 @@ pub struct OnDemandSources {
 
 impl OnDemandSources {
     /// The sources for `target`, compiled under `options`.
-    pub fn new(target: Target, options: CompileOptions) -> Self {
-        let sources = (crate::c5::runtime::embedded_compiler_rt().iter())
-            .map(|e| ("compiler-rt", e))
-            .chain(
-                crate::c5::runtime::embedded_libc()
-                    .iter()
-                    .map(|e| ("libc", e)),
-            )
-            .map(|(dir, (name, body))| (embedded_source_label(dir, name, target), *body))
-            .collect();
+    pub fn new(target: Target, mut options: CompileOptions) -> Self {
+        let sources: Vec<(String, &'static str)> = if target.is_wasm() {
+            options.freestanding = true;
+            const WASM_RT: &[&str] = &[
+                "compiler_rt.c",
+                "divti3.c",
+                "ti3.c",
+                "float16.c",
+                "float128.c",
+            ];
+            crate::c5::runtime::embedded_compiler_rt()
+                .iter()
+                .filter(|(name, _)| WASM_RT.contains(name))
+                .map(|(name, body)| (embedded_source_label("compiler-rt", name, target), *body))
+                .collect()
+        } else {
+            (crate::c5::runtime::embedded_compiler_rt().iter())
+                .map(|e| ("compiler-rt", e))
+                .chain(
+                    crate::c5::runtime::embedded_libc()
+                        .iter()
+                        .map(|e| ("libc", e)),
+                )
+                .map(|(dir, (name, body))| (embedded_source_label(dir, name, target), *body))
+                .collect()
+        };
         Self {
             target,
             options,

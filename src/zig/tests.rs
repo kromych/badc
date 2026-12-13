@@ -15986,3 +15986,52 @@ pub fn main() u8 {
         24,
     );
 }
+
+/// An assigned aggregate literal is built in its destination: an optional
+/// is non-null first, and an initializer reads the fields already written.
+#[test]
+fn an_assigned_literal_is_built_in_its_destination() {
+    run_zig_both(
+        r#"
+const W = struct { n: u8 = 0 };
+
+const Cap = struct {
+    writer: *W,
+    backing: W,
+    max: usize,
+};
+
+fn fixed(new: *?Cap, n: u8) void {
+    new.* = .{
+        .backing = .{ .n = n },
+        .writer = &new.*.?.backing,
+        .max = 4,
+    };
+}
+
+pub fn main() u8 {
+    var c: ?Cap = null;
+    fixed(&c, 7);
+    // The writer points at the capture's own backing.
+    const same: u8 = @intFromBool(c.?.writer == &c.?.backing);
+    return c.?.writer.n + same * 10;
+}
+"#,
+        17,
+    );
+    run_zig_both(
+        r#"
+const P = struct { a: u8, b: u8 };
+
+pub fn main() u8 {
+    var p: P = .{ .a = 1, .b = 2 };
+    // In place: `a` takes 2, then `b` reads the new `a`.
+    p = .{ .a = p.b, .b = p.a };
+    var q: [2]u8 = .{ 1, 2 };
+    q = .{ q[1], q[0] };
+    return p.a * 10 + p.b + q[0] * 100 + q[1];
+}
+"#,
+        224,
+    );
+}

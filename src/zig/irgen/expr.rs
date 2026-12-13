@@ -617,7 +617,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 if self.terminated {
                     return;
                 }
-                if matches!(rhs.kind, HirExprKind::Undef) {
+                // An aggregate literal is built in the destination, which its
+                // initializers can read, as Zig's assignment result location.
+                if matches!(rhs.kind, HirExprKind::Undef) || builds_in_place(rhs) {
                     self.lower_into(rhs, dst, ty);
                     return;
                 }
@@ -1613,9 +1615,6 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
 
     /// Builds the struct literal of type `ty` at `dst`.
     fn struct_init_at(&mut self, fields: &[(usize, HirExpr)], ty: TypeId, dst: ValueId) {
-        let sz = self.types().size_of(ty) as i64;
-        let al = self.types().align_of(ty).max(1) as u32;
-        self.b.mzero(dst, sz, al);
         let TypeKind::Struct(sinfo) = self.types().get(ty).clone() else {
             return;
         };
@@ -1666,6 +1665,22 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 if !self.terminated {
                     self.splat_at(v, dst, ty);
                 }
+            }
+            // As Zig's `opt_eu_base_ptr_init`, the optional is non-null and the
+            // error union holds a payload before a literal is built in it.
+            HirExprKind::OptionalWrap(inner) if in_place && builds_in_place(inner) => {
+                let foff = self.types().optional_flag_offset(inner.ty) as i64;
+                let faddr = self.b.binop_imm(BinOp::Add, dst, foff);
+                let one = self.b.imm(1);
+                self.b.store(faddr, one, StoreKind::I8);
+                self.lower_into(inner, dst, inner.ty);
+            }
+            HirExprKind::ErrorUnionOk(inner) if in_place && builds_in_place(inner) => {
+                let z = self.b.imm(0);
+                self.b.store(dst, z, StoreKind::I16);
+                let poff = self.types().error_union_payload_offset(inner.ty) as i64;
+                let paddr = self.b.binop_imm(BinOp::Add, dst, poff);
+                self.lower_into(inner, paddr, inner.ty);
             }
             _ => {
                 let v = self.lower_expr(expr);
@@ -1736,9 +1751,6 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         ty: TypeId,
         dst: ValueId,
     ) {
-        let sz = self.types().size_of(ty) as i64;
-        let al = self.types().align_of(ty).max(1) as u32;
-        self.b.mzero(dst, sz, al);
         let TypeKind::Array(a) = self.types().get(ty).clone() else {
             return;
         };
@@ -5349,4 +5361,16 @@ fn host_load_kind(bytes: u64) -> (LoadKind, StoreKind) {
 enum IntWords {
     Word(ValueId),
     Limbs(Limbs),
+}
+
+/// Whether `e` is a literal Zig builds in its result location: a struct or
+/// array literal, a splat, or one in an optional or an error union.
+fn builds_in_place(e: &HirExpr) -> bool {
+    match &e.kind {
+        HirExprKind::StructInit(_) | HirExprKind::ArrayInit { .. } | HirExprKind::Splat(_) => true,
+        HirExprKind::OptionalWrap(inner) | HirExprKind::ErrorUnionOk(inner) => {
+            builds_in_place(inner)
+        }
+        _ => false,
+    }
 }

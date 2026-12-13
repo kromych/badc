@@ -6326,15 +6326,11 @@ impl<'a> FnAnalyzer<'a> {
                 p.child
             }
             TypeKind::Fn(_) => callee.ty,
+            // A callee that does not return leaves the call unreached.
+            TypeKind::NoReturn => return callee,
             _ => {
-                self.sema.err(
-                    self.file,
-                    span,
-                    format!(
-                        "cannot call value of type `{}`",
-                        self.sema.types.type_name(callee.ty)
-                    ),
-                );
+                let name = self.sema.types.type_name(callee.ty);
+                self.sema.err(self.file, callee.span, format!("type `{name}` not a function"));
                 return self.void_expr(span);
             }
         };

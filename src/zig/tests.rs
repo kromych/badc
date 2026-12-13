@@ -15164,3 +15164,17 @@ pub fn main() u8 {
 "#;
     run_zig_both(src, 234);
 }
+
+/// A callee that does not return leaves its call unreached, as Zig's
+/// analysis of the callee ends the block; a callee that is not a function
+/// is reported at the callee.
+#[test]
+fn a_call_whose_callee_does_not_return_is_unreached() {
+    let src = "fn get(x: ?u32) u32 {\n    return x orelse unreachable();\n}\npub fn main() u8 {\n    return @intCast(get(5));\n}\n";
+    run_zig_both(src, 5);
+    let src = "pub fn main() void {\n    const a: u32 = 1;\n    _ = a();\n}\n";
+    let errs = compile_errors(src);
+    let ok = errs.len() == 1 && errs[0].message == "type `u32` not a function"
+        && errs[0].span.start as usize == src.find("a()").unwrap();
+    assert!(ok, "{}", format_errors(src, &errs));
+}

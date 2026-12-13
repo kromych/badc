@@ -2921,10 +2921,9 @@ pub const fmt = struct {
                     pub fn toFloat(self: Self, comptime FloatT: type, negative: bool) FloatT {
                         var word = self.f;
                         word |= @as(MantissaT, @intCast(self.e)) << math.floatMantissaBits(FloatT);
-                        // TODO(#2728): the sign goes into the image, as negating an `f80`
-                        // or `f128` rounds it to binary64.
-                        if (negative) word |= @as(MantissaT, 1) << (@typeInfo(FloatT).float.bits - 1);
-                        return floatFromUnsigned(FloatT, MantissaT, word);
+                        var f = floatFromUnsigned(FloatT, MantissaT, word);
+                        if (negative) f = -f;
+                        return f;
                     }
                 };
             }
@@ -3397,10 +3396,7 @@ pub const fmt = struct {
 
             fn isFastPath(comptime T: type, n: Number(T)) bool {
                 const info = FloatInfo.from(T);
-                // TODO(#2728): `f80` and `f128` arithmetic runs in binary64, where
-                // this path is not exact.
-                return @typeInfo(T).float.bits <= 64 and
-                    info.min_exponent_fast_path <= n.exponent and
+                return info.min_exponent_fast_path <= n.exponent and
                     n.exponent <= info.max_exponent_fast_path_disguised and
                     n.mantissa <= info.max_mantissa_fast_path and
                     !n.many_digits;

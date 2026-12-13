@@ -14179,10 +14179,16 @@ pub fn main() u8 {
         .{ .s = "0.0_000000000000000000000000000000", .bits = 0x0 },
         .{ .s = "-1e400", .bits = 0xc52fda763fc8cb9ff9e6 },
         .{ .s = "0x1p-16445", .bits = 0x1 },
+        .{ .s = "-0.1", .bits = 0xbffbcccccccccccccccd },
+        .{ .s = "1e-7", .bits = 0x3fe7d6bf94d5e57a42bc },
+        .{ .s = "-8782.280230408667", .bits = 0xc00c89391ef4b8624726 },
+        .{ .s = "1e27", .bits = 0x4058cecb8f27f4200f3a },
+        .{ .s = "-1e28", .bits = 0xc05c813f3978f8940984 },
     };
     const f128_cases = [_]Case{
         .{ .s = "0x1.8p1", .bits = 0x40008000000000000000000000000000 },
         .{ .s = "0.1", .bits = 0x3ffb999999999999999999999999999a },
+        .{ .s = "-0.1", .bits = 0xbffb999999999999999999999999999a },
         .{ .s = "-1e400", .bits = 0xc52fb4ec7f91973ff3cb1ccf26fbc178 },
         .{ .s = "-InFiNiTy", .bits = 0xffff0000000000000000000000000000 },
         .{ .s = "0.000_000_1", .bits = 0x3fe7ad7f29abcaf485787a6520ec08d2 },
@@ -14196,7 +14202,7 @@ pub fn main() u8 {
     if (r != 0) return r;
     r = check(f80, &f80_cases, 55);
     if (r != 0) return r;
-    r = check(f128, &f128_cases, 58);
+    r = check(f128, &f128_cases, 63);
     if (r != 0) return r;
     return 0;
 }

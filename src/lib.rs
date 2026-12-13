@@ -156,16 +156,16 @@ pub use c5::{
     AutoVarInit, BinaryFormat, BuildId, C5Error, CStd, CodeModel, CompileOptions, Compiler,
     DEFAULT_SSP_BUFFER_SIZE, DWARF_FORMAT_BITS, DWARF_VERSION, DebugStop, DebugVar, ElfClass,
     ElfImageOptions, ExecForm, ExpandRef, FixedReg, FixedRegs, FpContract, FrameVariables,
-    GuardSeg, GuardSymbol, Hardening, Host, IncludeOrigin, IncludeRecord, IncludeStatus,
+    GuardSeg, GuardSymbol, Hardening, Host, HostCall, IncludeOrigin, IncludeRecord, IncludeStatus,
     IndirectBranch, InlineStringOps, JitModule, JitProcess, LaxVectors, MachOImageOptions,
     NativeOptions, OutputKind, Overwrite, PatchableEntry, PeImageOptions, PredefinedKind,
     PredefinedSymbol, Preprocessed, Profiling, Program, ResolvedBreakpoint, SYSV_TLS_GUARD_OFFSET,
     Sanitize, SanitizerCheck, SourceLoc, StackFrameInfo, StackGuard, StackProtect, StackProtector,
     StepMode, StopReason, StructDef, SymVisibility, Target, TargetSet, Trace, VariableInfo, Vm,
-    VmDebugger, X86ExtOption, X86Features, allocation_stats, dep_escape, dep_prerequisites,
-    dep_render, embedded_headers, fit_expr_depth_to_stack, fixed_register, host_environment,
-    jit_load, jit_run, jit_run_with_options, mach_o_symbol_name, predefined_symbols,
-    stack_guard_sysreg,
+    VmDebugger, VmMemory, VmSession, VmStep, X86ExtOption, X86Features, allocation_stats,
+    dep_escape, dep_prerequisites, dep_render, embedded_headers, fit_expr_depth_to_stack,
+    fixed_register, host_environment, jit_load, jit_run, jit_run_with_options, mach_o_symbol_name,
+    predefined_symbols, stack_guard_sysreg, vm_arg_f32, vm_arg_f64, vm_ret_f32, vm_ret_f64,
 };
 #[cfg(feature = "native-emit")]
 pub use c5::{

@@ -43,6 +43,18 @@ pub enum Overwrite {
     Force,
 }
 
+/// Outcome of a host-supplied external function call ([`Host::call_ext`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostCall {
+    /// Call completed synchronously with scalar return value `val`.
+    Return(i64),
+    /// Suspend the interpreter cooperatively with host-defined `tag`;
+    /// the embedder later delivers the call's return value via
+    /// [`crate::c5::vm::VmSession::resume_with`] or
+    /// [`crate::c5::vm::VmDebugger::resume_after_host`].
+    Suspend(u64),
+}
+
 /// The last component of `path`, split at `/` or `\`: the object writer
 /// and the linker name files after paths either host spells.
 pub(crate) fn path_base_name(path: &str) -> &str {
@@ -138,6 +150,24 @@ pub trait Host {
     /// Microseconds since the host was made, or -1 where it cannot tell.
     fn elapsed_micros(&mut self) -> i64 {
         -1
+    }
+
+    /// Whether this host supplies the external symbol `name` for interpreted
+    /// calls. Checked during VM linking alongside the interpreter's C library.
+    fn supplies_ext(&self, _name: &str) -> bool {
+        false
+    }
+
+    /// Invoke a host-supplied external function. Arguments arrive in scalar
+    /// SSA register form (`f32` values use [`crate::c5::vm::vm_arg_f32`]).
+    /// Returns `None` if `name` is not handled by this host.
+    fn call_ext(
+        &mut self,
+        _name: &str,
+        _args: &[i64],
+        _mem: &mut crate::c5::vm::VmMemory<'_>,
+    ) -> Option<Result<HostCall, crate::c5::error::C5Error>> {
+        None
     }
 }
 

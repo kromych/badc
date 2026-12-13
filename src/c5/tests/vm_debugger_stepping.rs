@@ -128,7 +128,7 @@ fn stop<H: Host>(dbg: &VmDebugger<H>, stop: DebugStop) -> Stop {
         DebugStop::Paused {
             reason, location, ..
         } => Stop::Paused(reason, location.map_or(0, |l| l.line), stack()),
-        DebugStop::Yielded { .. } => Stop::Yielded,
+        DebugStop::Yielded { .. } | DebugStop::HostSuspended { .. } => Stop::Yielded,
         DebugStop::Exited { code, .. } => Stop::Exited(code),
         DebugStop::Faulted { error, .. } => Stop::Faulted(error, stack()),
     }

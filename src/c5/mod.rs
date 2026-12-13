@@ -92,14 +92,15 @@ pub use {
     depfile::{escape as dep_escape, prerequisites as dep_prerequisites, render as dep_render},
     error::C5Error,
     headers::{TargetSet, embedded_headers},
-    host::{Host, Overwrite},
+    host::{Host, HostCall, Overwrite},
     lexer::{PredefinedKind, PredefinedSymbol, predefined_symbols},
     mach_o_name::name as mach_o_symbol_name,
     preprocessor::{IncludeOrigin, IncludeRecord, IncludeStatus},
     program::{AutoInclude, Program, SymVisibility, VariableInfo},
     vm::{
         DebugStop, DebugVar, ExpandRef, FrameVariables, ResolvedBreakpoint, SourceLoc,
-        StackFrameInfo, StepMode, StopReason, Trace, Vm, VmDebugger,
+        StackFrameInfo, StepMode, StopReason, Trace, Vm, VmDebugger, VmMemory, VmSession, VmStep,
+        vm_arg_f32, vm_arg_f64, vm_ret_f32, vm_ret_f64,
     },
     x86_isa::{X86ExtOption, X86Features},
 };

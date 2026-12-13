@@ -190,6 +190,17 @@ fn render_stop_response(
             obj.raw("frames", "[]");
             obj.raw("variables", "null");
         }
+        DebugStop::HostSuspended { tag, steps } => {
+            obj.str("status", "host_suspended");
+            obj.str("reason", "");
+            obj.u64("tag", *tag);
+            obj.raw("location", "null");
+            obj.opt_i64("exit_code", None);
+            obj.str("error", "");
+            obj.u64("steps", *steps);
+            obj.raw("frames", "[]");
+            obj.raw("variables", "null");
+        }
         DebugStop::Exited { code, steps } => {
             obj.str("status", "exited");
             obj.str("reason", "");

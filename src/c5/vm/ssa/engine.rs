@@ -14,11 +14,11 @@ use alloc::vec::Vec;
 use super::sort::{self, Sort};
 use super::{
     CODE_POSITION_FIELD, CallLink, Flow, Frame, IMPORT_ADDR_TAG, Memory, Program, branch,
-    collect_call_args, ctfe_track_addr, dispatch_callext, enter_frame, eval_phis,
-    finish_agg_return, function_at, pass_sve_args, run_inst, slot_addr, stage_main_args,
+    collect_call_args, ctfe_track_addr, dispatch_callext, dispatch_host_or_lib, enter_frame,
+    eval_phis, finish_agg_return, function_at, pass_sve_args, run_inst, slot_addr, stage_main_args,
 };
 use crate::c5::error::C5Error;
-use crate::c5::host::Host;
+use crate::c5::host::{Host, HostCall};
 use crate::c5::ir::{CallOperands, FunctionSsa, Inst, NO_VALUE, ValueId};
 use crate::c5::op::Intrinsic;
 use crate::c5::vm::{Launch, RunOptions, host_index};
@@ -185,6 +185,10 @@ impl<D> StackFrame<D> {
         let block = func.blocks.get(self.block_idx)?;
         Some(block.inst_range.start + self.cursor.pos as u32 - 1)
     }
+
+    pub(in crate::c5::vm) fn is_host_suspended(&self) -> bool {
+        matches!(self.wait, Wait::HostSuspend { .. })
+    }
 }
 
 /// Where a frame resumes in its block.
@@ -213,6 +217,12 @@ enum Wait {
     },
     /// The comparison the library function at its instruction asked for.
     Library(Box<Library>),
+    /// A host-supplied external call that cooperatively suspended the VM.
+    HostSuspend {
+        v: ValueId,
+        ret_agg: Option<u32>,
+        ret_slot: i64,
+    },
 }
 
 /// A library call at instruction `v` running the program's function.
@@ -444,6 +454,8 @@ pub(in crate::c5::vm) enum Outcome {
     Returned(i64),
     /// The monitor stopped the run.
     Stopped,
+    /// A host-supplied external call suspended the run with `tag`.
+    Suspended(u64),
 }
 
 /// Where the top frame's run left off.
@@ -517,6 +529,46 @@ impl<'a, H: Host, D> Machine<'_, 'a, H, D> {
         Ok(())
     }
 
+    /// Complete a suspended [`Wait::HostSuspend`] on the top frame by supplying
+    /// the call's return value `ret`.
+    pub(in crate::c5::vm) fn complete_host_suspend<M: Monitor<Data = D>>(
+        &mut self,
+        monitor: &mut M,
+        ret: i64,
+    ) -> Result<(), C5Error> {
+        let active = &mut *self.active;
+        let mut cx = Cx {
+            prog: self.prog,
+            mem: &mut *self.mem,
+            host: &mut *self.host,
+            coros: &mut *self.coros,
+            monitor,
+            pool: Vec::new(),
+        };
+        let Some(top) = active.frames.last_mut() else {
+            return Err(C5Error::Runtime(
+                "vm_ssa: complete_host_suspend with no active frame".to_string(),
+            ));
+        };
+        match core::mem::take(&mut top.wait) {
+            Wait::HostSuspend {
+                v,
+                ret_agg,
+                ret_slot,
+            } => {
+                let frame = &mut top.frame;
+                frame.regs[v as usize] = finish_agg_return(frame, cx.mem, ret_agg, ret_slot, ret)?;
+                completed(&mut cx, active, v)
+            }
+            other => {
+                top.wait = other;
+                Err(C5Error::Runtime(
+                    "vm_ssa: top frame is not suspended on a host call".to_string(),
+                ))
+            }
+        }
+    }
+
     /// Run until the bottom frame of the root stack returns or the monitor
     /// stops the run. An error leaves the frames as they were at the fault.
     pub(in crate::c5::vm) fn run<M: Monitor<Data = D>>(
@@ -539,7 +591,11 @@ impl<'a, H: Host, D> Machine<'_, 'a, H, D> {
                 return Err(C5Error::Runtime("vm_ssa: no frame to run".to_string()));
             };
             match run_frame(&mut cx, top, &mut phis) {
-                Exit::Call(v) => call(&mut cx, active, v)?,
+                Exit::Call(v) => {
+                    if let Some(tag) = call(&mut cx, active, v)? {
+                        return Ok(Outcome::Suspended(tag));
+                    }
+                }
                 Exit::Return(r) => {
                     let (done, callers) = active.frames.split_last_mut().expect("the top");
                     cx.mem.release_frame(done.frame.stack_base);
@@ -617,7 +673,7 @@ fn run_frame<'a, H: Host, M: Monitor>(
             }
             let engine_runs = match &func.insts[v as usize] {
                 Inst::Call { .. } | Inst::CallIndirect { .. } => true,
-                Inst::CallExt { binding_idx, .. } => cx.prog.calls_back(*binding_idx),
+                Inst::CallExt { binding_idx, .. } => cx.prog.runs_in_engine(*binding_idx),
                 Inst::Intrinsic { kind, .. } => is_coroutine(cx.prog, *kind),
                 _ => false,
             };
@@ -681,11 +737,12 @@ fn completed<H: Host, M: Monitor>(
 
 /// The call, library call or coroutine operation at instruction `v` of the
 /// top frame of `active`, which resumes after it once it completes.
+/// Returns `Ok(Some(tag))` when a host call requested cooperative suspension.
 fn call<'a, H: Host, M: Monitor>(
     cx: &mut Cx<'_, 'a, H, M>,
     active: &mut Stack<'a, M::Data>,
     v: ValueId,
-) -> Result<(), C5Error> {
+) -> Result<Option<u64>, C5Error> {
     let prog = cx.prog;
     let top = active.frames.last_mut().expect("the calling frame");
     match &top.frame.func.insts[v as usize] {
@@ -693,7 +750,8 @@ fn call<'a, H: Host, M: Monitor>(
             let callee = prog.lookup(*target_pc).ok_or_else(|| {
                 C5Error::Runtime(format!("vm_ssa: Call: no function at ent_pc {target_pc}"))
             })?;
-            enter(cx, active, v, callee, call)
+            enter(cx, active, v, callee, call)?;
+            Ok(None)
         }
         Inst::CallIndirect { target, call, .. } => {
             let raw = top.frame.regs[*target as usize];
@@ -705,18 +763,25 @@ fn call<'a, H: Host, M: Monitor>(
                 return library(cx, active, v, name, call);
             }
             let callee = function_at(prog, raw)?;
-            enter(cx, active, v, callee, call)
+            enter(cx, active, v, callee, call)?;
+            Ok(None)
         }
         Inst::CallExt {
             binding_idx, call, ..
         } => {
+            if prog.ctfe {
+                return Err(C5Error::Runtime(
+                    "CTFE: cannot call external function".to_string(),
+                ));
+            }
             let name = prog.binding_name(*binding_idx)?;
             library(cx, active, v, name, call)
         }
         Inst::Intrinsic { kind, args } if *kind == Intrinsic::CoroInit as i64 => {
             coro_init(cx, &top.frame, args)?;
             top.cursor.pos += 1;
-            completed(cx, active, v)
+            completed(cx, active, v)?;
+            Ok(None)
         }
         Inst::Intrinsic { args, .. } => {
             let [from, to] = args[..] else {
@@ -746,7 +811,7 @@ fn call<'a, H: Host, M: Monitor>(
                 cx.coros.insert(from, prev);
                 (mem.stack_base, mem.stack_top, mem.stack_limit) = active.region;
             }
-            Ok(())
+            Ok(None)
         }
         _ => unreachable!("the engine runs calls and coroutine operations"),
     }
@@ -772,7 +837,7 @@ fn returned<'a, H: Host, M: Monitor>(
             completed(cx, active, v)
         }
         Wait::Library(lib) => compare(cx, active, lib, Some(r)),
-        Wait::Nothing => Err(C5Error::Runtime(
+        Wait::HostSuspend { .. } | Wait::Nothing => Err(C5Error::Runtime(
             "vm_ssa: a frame not waiting for a call was returned to".to_string(),
         )),
     }
@@ -862,15 +927,16 @@ fn enter<'a, H: Host, M: Monitor>(
     Ok(())
 }
 
-/// A call of the interpreter's C library function `name` at instruction `v`:
-/// run in place, or the first frame of the program's function it calls back.
+/// A call of the interpreter's C library or host-supplied function `name` at
+/// instruction `v`: run in place, suspend on the host, or push the first
+/// callback frame.
 fn library<'a, H: Host, M: Monitor>(
     cx: &mut Cx<'_, 'a, H, M>,
     active: &mut Stack<'a, M::Data>,
     v: ValueId,
     name: &str,
     call: &CallOperands,
-) -> Result<(), C5Error> {
+) -> Result<Option<u64>, C5Error> {
     let top = active.frames.last_mut().expect("the calling frame");
     let frame = &mut top.frame;
     let args: Vec<i64> = (call.args.iter())
@@ -878,10 +944,23 @@ fn library<'a, H: Host, M: Monitor>(
         .collect();
     let (ret_agg, ret_slot) = (call.ret_agg, call.ret_slot_local);
     let Some(sort) = Sort::start(name, &args, cx.mem) else {
-        let ret = dispatch_callext(name, &args, cx.mem, cx.host)?;
-        frame.regs[v as usize] = finish_agg_return(frame, cx.mem, ret_agg, ret_slot, ret)?;
-        top.cursor.pos += 1;
-        return completed(cx, active, v);
+        return match dispatch_host_or_lib(name, &args, cx.mem, cx.host)? {
+            HostCall::Return(ret) => {
+                frame.regs[v as usize] = finish_agg_return(frame, cx.mem, ret_agg, ret_slot, ret)?;
+                top.cursor.pos += 1;
+                completed(cx, active, v)?;
+                Ok(None)
+            }
+            HostCall::Suspend(tag) => {
+                top.cursor.pos += 1;
+                top.wait = Wait::HostSuspend {
+                    v,
+                    ret_agg,
+                    ret_slot,
+                };
+                Ok(Some(tag))
+            }
+        };
     };
     let lib = Library {
         sort: sort?,
@@ -890,7 +969,8 @@ fn library<'a, H: Host, M: Monitor>(
         ret_slot,
         callee: None,
     };
-    compare(cx, active, Box::new(lib), None)
+    compare(cx, active, Box::new(lib), None)?;
+    Ok(None)
 }
 
 /// The position of the instruction after `v` in `frame`'s block.
@@ -1164,6 +1244,11 @@ fn run_phases<H: Host, M: Monitor>(
                 phase = phase.next(launch, status);
             }
             Ok(Outcome::Stopped) => unreachable!("a run without stops"),
+            Ok(Outcome::Suspended(tag)) => {
+                return Err(C5Error::Runtime(format!(
+                    "vm_ssa: host call suspended (tag {tag}) in non-resumable Vm::run; use Vm::into_session"
+                )));
+            }
             Err(e) => return exit(e),
         }
     }

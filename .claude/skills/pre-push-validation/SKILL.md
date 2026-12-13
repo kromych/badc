@@ -8,7 +8,9 @@ description: badc's pre-push gate -- scripts/validate_local_boxes.py over the lo
 CI may hang due to miscompiles and SIGSEGVs, and costs money. Be frugal: validate
 locally, push about every 25 commits, never a small fix on its own (the release PR
 runs CI on every push). Before any `git push`, the gate below must pass on all five
-lanes. Configure the Git hooks with `./scripts/install_hooks.py`.
+lanes. Configure the Git hooks with `./scripts/install_hooks.py`. The pre-push
+hook checks each commit it pushes, in a temporary worktree unless the commit is
+the checkout's unmodified HEAD.
 
 The script is the contract; this skill describes it and has to be updated with it.
 
@@ -18,11 +20,12 @@ There are local boxes available via ssh, plus the macOS host itself, which is a 
 (`--box NAME=macos`) rather than a driver only: macOS is the matrix's only Mach-O and
 only SDK-libc target. `./scripts/validate_local_boxes.py` runs:
 
-  * on the Linux lanes, `cargo clippy` with `--features full`,
+  * on the Linux lanes, `cargo fmt --check` over the crate and
+    `playground/wasm`, `cargo clippy` with `--features full`,
     `cargo doc --document-private-items` with warnings denied (every
     documentation link names an item that exists), and
     `scripts/harness_self_tests.py`, the demo and script harnesses' own
-    checks, as CI's `fmt + clippy` job runs all three; and the same
+    checks, as CI's `fmt + clippy` job runs them; and the same
     clippy and doc runs with the opt-in frontends' features, as CI's
     `frontends` job runs them on Linux (a broken link in a frontend's
     documentation passed every other local check and failed that job)

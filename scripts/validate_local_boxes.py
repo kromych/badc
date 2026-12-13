@@ -666,6 +666,11 @@ def posix_steps(
         # documentation links: Linux-gated items are documented only here.
         # CI's `frontends` job lints and documents the opt-in frontends,
         # which `full` leaves out, on Linux as well.
+        # The formatting of the commit under test, as CI's `fmt + clippy`
+        # and `feature combos` jobs check it; the pre-push hook checks only
+        # the commits it pushes.
+        steps.append("step cargo fmt --all -- --check")
+        steps.append("step cargo fmt --check --manifest-path playground/wasm/Cargo.toml")
         for features in ("full", FRONTEND_FEATURES):
             steps.append(f'step cargo clippy --all-targets --features "{features}" -- -D warnings')
             steps.append(

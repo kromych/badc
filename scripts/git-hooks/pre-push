@@ -6,7 +6,9 @@ CI jobs locally and reject non-ASCII bytes in tracked source files.
 and without `--features full`, `cargo doc --document-private-items` with
 warnings denied, `cargo clippy --all-features --all-targets -- -D warnings`
 (the only build of the `codegen_test` paths and of the tests behind them), and `cargo build --no-default-features
---lib` run here, each matching its CI counterpart's profile. A
+--lib` run here, each matching its CI counterpart's profile. They run on
+the tree of each commit pushed: the checkout's when it is that commit
+unmodified, otherwise a temporary worktree of the commit. A
 failure aborts the push so a rebase or fix can land first. The ASCII
 check guards against zero-width / homoglyph characters slipping into
 Rust source, headers, fixtures, or scripts. Bypass with
@@ -20,6 +22,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 # File suffixes that must stay 7-bit ASCII. Snapshot binaries and
@@ -287,14 +290,54 @@ def playground_lint(root: Path) -> int:
     )
 
 
+def git(root: Path, *args: str) -> str:
+    out = subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True, text=True)
+    return out.stdout.strip()
+
+
+def pushed_commits() -> list[str]:
+    """The commits named on standard input, one `<local ref> <local sha>
+    <remote ref> <remote sha>` line per ref; a deletion names none."""
+    if sys.stdin.isatty():
+        return []
+    shas = []
+    for line in sys.stdin:
+        parts = line.split()
+        if len(parts) == 4 and parts[1].strip("0") and parts[1] not in shas:
+            shas.append(parts[1])
+    return shas
+
+
+def check_commit(root: Path, sha: str) -> int:
+    clean = not git(root, "status", "--porcelain", "--untracked-files=no")
+    if clean and sha == git(root, "rev-parse", "HEAD"):
+        return check_tree(root)
+    print(f"[pre-push] checking {sha[:10]} in a worktree of its own", flush=True)
+    saved = os.environ.get("CARGO_TARGET_DIR")
+    with tempfile.TemporaryDirectory(prefix="badc-pre-push-") as tmp:
+        tree = Path(tmp) / "tree"
+        git(root, "worktree", "add", "--detach", str(tree), sha)
+        os.environ["CARGO_TARGET_DIR"] = str(root / "target" / "pre-push")
+        try:
+            return check_tree(tree)
+        finally:
+            if saved is None:
+                os.environ.pop("CARGO_TARGET_DIR")
+            else:
+                os.environ["CARGO_TARGET_DIR"] = saved
+            git(root, "worktree", "remove", "--force", str(tree))
+
+
 def main() -> int:
-    out = subprocess.run(
-        ["git", "rev-parse", "--show-toplevel"],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    root = Path(out.stdout.strip())
+    root = Path(git(Path.cwd(), "rev-parse", "--show-toplevel"))
+    for sha in pushed_commits() or [git(root, "rev-parse", "HEAD")]:
+        rc = check_commit(root, sha)
+        if rc != 0:
+            return rc
+    return 0
+
+
+def check_tree(root: Path) -> int:
     rc = check_ascii(root)
     if rc:
         return rc

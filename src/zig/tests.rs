@@ -15524,3 +15524,29 @@ pub fn main() u8 {
 "#;
     run_zig_both(src, 59);
 }
+
+/// A packed union's bits pack and unpack with the value holding it at
+/// comptime: its active field's bits from bit 0, and bits decode as a
+/// field holding them all, as a table of packed rows is built from
+/// integers.
+#[test]
+fn a_packed_union_in_a_packed_value_keeps_its_bits_at_comptime() {
+    let src = r#"
+const Shift = packed struct { data: u3 };
+const U = packed union { open: Shift, none: Shift, wide: u3 };
+const P = packed struct { tag: u2, u: U };
+const Row = packed struct { a: u2, b: u2, c: P };
+const rows: []const Row = &@as([3]Row, @bitCast([_]u9{ 0, 0b101_10_01_11, 0x1ff }));
+pub fn main() u8 {
+    const p: P = @bitCast(@as(u5, 0b10110));
+    const pb: u5 = @bitCast(p);
+    var i: usize = 1;
+    _ = &i;
+    const r = rows[i];
+    const rb: u9 = @bitCast(r);
+    const ok = pb == 22 and rb == 0b101_10_01_11 and r.c.tag == 2 and r.c.u.open.data == 5;
+    return if (ok) @as(u8, r.c.u.none.data) + p.u.wide else 0;
+}
+"#;
+    run_zig_both(src, 10);
+}

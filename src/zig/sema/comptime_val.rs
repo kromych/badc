@@ -11,7 +11,9 @@ use crate::c5::bigint::BigInt;
 use crate::c5::softfloat::{F128, Format};
 use crate::zig::ast::{ContainerLayout, DeclId, PtrSize};
 use crate::zig::hir::{ExternFnId, FnId, GlobalId, HirReloc};
-use crate::zig::types::{ContainerId, FileId, Sentinel, TypeId, TypeKind, TypeTable};
+use crate::zig::types::{
+    ContainerId, FileId, Sentinel, TypeId, TypeKind, TypeTable, UnionFieldInfo,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FnTemplateKey {
@@ -1742,6 +1744,19 @@ fn pack_field_bits(types: &TypeTable, ty: TypeId, val: &ComptimeVal) -> u128 {
                 0
             }
         }
+        // A packed union's bits are its active field's, from bit 0.
+        TypeKind::Union(u) if u.layout == ContainerLayout::Packed => match val {
+            ComptimeVal::Union {
+                field_idx, payload, ..
+            } => u.fields.get(*field_idx).map_or(0, |f| {
+                let mask = match types.bit_size_of(f.ty) {
+                    128.. => u128::MAX,
+                    w => (1u128 << w) - 1,
+                };
+                pack_field_bits(types, f.ty, payload) & mask
+            }),
+            _ => 0,
+        },
         _ => val.as_int().unwrap_or(0) as u128,
     }
 }
@@ -1769,6 +1784,22 @@ fn unpack_field_bits(types: &TypeTable, ty: TypeId, bits: u128) -> Option<Compti
                 vals.push(unpack_field_bits(types, f.ty, at & mask)?);
             }
             ComptimeVal::Struct(vals)
+        }
+        // A packed union's bits decode as a field that holds them all, an
+        // integer one first; another field reads them back as Zig reads an
+        // inactive field of a packed union.
+        TypeKind::Union(u) if u.layout == ContainerLayout::Packed => {
+            let width = types.bit_size_of(ty);
+            let full = |f: &UnionFieldInfo| types.bit_size_of(f.ty) == width;
+            let idx = (u.fields.iter().position(|f| full(f) && types.is_int(f.ty)))
+                .or_else(|| u.fields.iter().position(full))?;
+            let f = &u.fields[idx];
+            let payload = Box::new(unpack_field_bits(types, f.ty, bits)?);
+            ComptimeVal::Union {
+                field_idx: idx,
+                tag_val: f.tag_val,
+                payload,
+            }
         }
         _ => return None,
     })

@@ -1481,6 +1481,56 @@ fn a_mach_o_asm_label_names_the_symbol_as_written() {
     }
 }
 
+// clang's Darwin driver links `-lSystem` into every hosted image: under a
+// declared sysroot, a libSystem export no bundled header declares resolves
+// from the sysroot's `usr/lib/libSystem.tbd`, given by `-isysroot`,
+// `--sysroot` or `$SDKROOT`. With no sysroot it stays undefined.
+#[test]
+fn a_mach_o_link_under_a_sysroot_takes_its_libsystem() {
+    let dir = tempdir("mach-o-sysroot-libsystem");
+    write_source(
+        &dir,
+        "main.c",
+        "extern int *__error(void);\nint main(void) { return *__error(); }\n",
+    );
+    let lib = dir.join("sdk").join("usr").join("lib");
+    std::fs::create_dir_all(&lib).expect("create the sysroot");
+    let stub = "--- !tapi-tbd\ntbd-version:     4\ntargets:         [ arm64-macos ]\n\
+                install-name:    '/usr/lib/libSystem.B.dylib'\nexports:\n\
+                \x20 - targets:         [ arm64-macos ]\n\
+                \x20   symbols:         [ ___error ]\n...\n";
+    std::fs::write(lib.join("libSystem.tbd"), stub).expect("write the stub");
+    let link = |root: &[&str], env: Option<&str>| {
+        let mut cmd = Command::new(badc());
+        cmd.args(["-q", "--target=macos-aarch64", "main.c", "-o", "prog"])
+            .args(root)
+            .env_remove("SDKROOT")
+            .current_dir(&dir);
+        if let Some(sdk) = env {
+            cmd.env("SDKROOT", sdk);
+        }
+        cmd.output().expect("run badc")
+    };
+    for (root, env) in [
+        (&["-isysroot", "sdk"][..], None),
+        (&["--sysroot=sdk"][..], None),
+        (&[][..], Some("sdk")),
+    ] {
+        let out = link(root, env);
+        assert!(
+            out.status.success(),
+            "{root:?} {env:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let names = mach_o_symbol_names(&std::fs::read(dir.join("prog")).expect("read the image"));
+        assert!(names.iter().any(|n| n == "___error"), "{names:?}");
+    }
+    let out = link(&[], None);
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("undefined reference to `__error`"), "{err}");
+}
+
 // A library's export without the C underscore binds the asm label that
 // spells it, and the image imports each symbol as the library ships it.
 #[test]

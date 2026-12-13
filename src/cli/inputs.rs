@@ -738,6 +738,24 @@ impl Inputs {
             Mode::SharedLibrary => cli.target.binary_format() != badc::BinaryFormat::Elf,
             _ => false,
         };
+        // clang's Darwin driver ends every hosted link with `-lSystem`. Under
+        // a declared sysroot its `usr/lib/libSystem.tbd` resolves the exports
+        // no bundled header declares; without one the link stays hermetic.
+        if hosted
+            && !cli.freestanding
+            && cli.target.binary_format() == badc::BinaryFormat::MachO
+            && let Some(root) = &cli.sysroot
+            && let Some(p) = find_library(
+                "System",
+                &sysroot_library_paths(cli.target, root),
+                cli.target,
+            )
+            && !self.shared_lib_paths.contains(&p)
+            && let Err(e) = ingest_linker_input(self, &p, &search_paths, cli.target, false, 0)
+        {
+            eprintln!("badc: error: {e}");
+            std::process::exit(1);
+        }
         self.target_libc =
             (hosted && !cli.freestanding).then(|| badc::TargetCLibrary::new(cli.target));
     }

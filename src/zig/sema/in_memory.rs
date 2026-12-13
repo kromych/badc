@@ -193,7 +193,11 @@ impl Sema {
                 },
             ) => ds == ss && db == sb,
             (TypeKind::Float { bits: db }, TypeKind::Float { bits: sb }) => db == sb,
-            (TypeKind::Optional(dc), TypeKind::Optional(sc)) => self.in_memory(dc, sc, dest_is_mut),
+            // Zig's `optional_shape`: a pointer-like optional and another differ.
+            (TypeKind::Optional(dc), TypeKind::Optional(sc)) => {
+                self.is_pointer_like(dst) == self.is_pointer_like(src)
+                    && self.in_memory(dc, sc, dest_is_mut)
+            }
             (
                 TypeKind::ErrorUnion {
                     err: de,

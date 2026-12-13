@@ -14526,3 +14526,16 @@ pub fn main() u8 {
         .collect();
     assert!(rows.contains(&(7, 26)), "the `(` of `inner(k)`: {rows:?}");
 }
+
+/// Zig's `optional_shape`: a pointer-like optional and an optional of it
+/// differ in memory, so a `null` of `?*T` coerced to `??*T` is wrapped, at
+/// comptime as at run time.
+#[test]
+fn a_null_pointer_optional_coerced_to_an_optional_of_it_is_wrapped() {
+    for x in ["?*u8", "?[*:0]u8", "?u8"] {
+        let src = format!(
+            "const X = {x};\nfn wrap(v: X) ?X {{\n    return v;\n}}\npub fn main() u8 {{\n    var r: u8 = 0;\n    const v: X = null;\n    const w: ?X = v;\n    if (w != null) r |= 1;\n    if (wrap(null) != null) r |= 2;\n    var rv: X = null;\n    _ = &rv;\n    const rw: ?X = rv;\n    if (rw != null) r |= 4;\n    if (comptime wrap(null) != null) r |= 8;\n    return r;\n}}\n"
+        );
+        run_zig_both(&src, 15);
+    }
+}

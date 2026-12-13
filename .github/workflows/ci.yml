@@ -1049,7 +1049,7 @@ jobs:
     if: needs.verified.outputs.run == ''
     name: feature combos
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

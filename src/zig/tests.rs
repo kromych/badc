@@ -2324,7 +2324,7 @@ fn safe_modes_check_pointer_casts() {
     let aborted = if cfg!(windows) { 3 } else { 134 };
     let program = |body: &str| {
         format!(
-            "const builtin = @import(\"builtin\");\nvar buf: [16]u8 align(8) = .{{0}} ** 16;\nfn g() u8 {{\n    return 5;\n}}\nfn f(k: usize) u8 {{\n    const c: [*c]u8 = if (k == 1) null else &buf[0];\n    _ = c;\n{body}\n}}\npub fn main() u8 {{\n    return f(1);\n}}\n"
+            "const builtin = @import(\"builtin\");\nvar buf: [16]u8 align(8) = .{{0}} ** 16;\nfn g() u8 {{\n    return 5;\n}}\nfn f(k: usize) u8 {{\n    const c: [*c]u8 = if (k == 1) null else &buf[0];\n    _ = &c;\n{body}\n}}\npub fn main() u8 {{\n    return f(1);\n}}\n"
         )
     };
     let cases = [
@@ -6105,6 +6105,7 @@ fn E1() type {
     var vals: [3]u2 = undefined;
     var n = 0;
     vals[n] = n;
+    n += 1;
     return [vals[0] + 1]u8;
 }
 pub fn main() u8 {
@@ -6405,7 +6406,7 @@ fn safe_modes_panic_on_overflow_and_unreachable() {
     let aborted = if cfg!(windows) { 3 } else { 134 };
     let program = |body: &str| {
         format!(
-            "fn f(x: u8, y: i8, z: u32) u8 {{\n{body}\n}}\npub fn main() u8 {{\n    return f(255, -128, 1 << 31);\n}}\n"
+            "fn f(x: u8, y: i8, z: u32) u8 {{\n    _ = .{{ x, y, z }};\n{body}\n}}\npub fn main() u8 {{\n    return f(255, -128, 1 << 31);\n}}\n"
         )
     };
     let panics = [
@@ -6452,7 +6453,7 @@ fn safe_modes_check_overflow_of_wide_integers() {
     let aborted = if cfg!(windows) { 3 } else { 134 };
     let program = |body: &str| {
         format!(
-            "fn f(m: u128, s: i128, w: u100) u128 {{\n{body}\n}}\npub fn main() u8 {{\n    return @truncate(f(~@as(u128, 0), -(1 << 126) * 2, 1 << 99));\n}}\n"
+            "fn f(m: u128, s: i128, w: u100) u128 {{\n    _ = .{{ m, s, w }};\n{body}\n}}\npub fn main() u8 {{\n    return @truncate(f(~@as(u128, 0), -(1 << 126) * 2, 1 << 99));\n}}\n"
         )
     };
     let cases = [

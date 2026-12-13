@@ -1584,6 +1584,7 @@ impl<'a> FnAnalyzer<'a> {
                     name,
                     ty,
                     align,
+                    name_span: _,
                     span: tspan,
                 } => {
                     let env = self.current_comptime_env();
@@ -1959,7 +1960,7 @@ impl<'a> FnAnalyzer<'a> {
             StmtKind::ErrDefer { capture, body } => {
                 if let Some(s) = self.scopes.last_mut() {
                     s.cleanups.push(DeferItem::ErrDefer {
-                        capture: capture.clone(),
+                        capture: capture.as_ref().map(|c| c.name.clone()),
                         body: *body,
                     });
                 }
@@ -2445,9 +2446,13 @@ impl<'a> FnAnalyzer<'a> {
             ExprKind::Unary { op, operand } => self.check_unary(op, operand, target_ty, span),
             ExprKind::Binary { op, lhs, rhs } => self.check_binary(op, lhs, rhs, target_ty, span),
             ExprKind::Try(inner) => self.check_try(inner, target_ty, span),
-            ExprKind::Catch { lhs, capture, rhs } => {
-                self.check_catch(lhs, capture.as_deref(), rhs, target_ty, span)
-            }
+            ExprKind::Catch { lhs, capture, rhs } => self.check_catch(
+                lhs,
+                capture.as_ref().map(|c| c.name.as_str()),
+                rhs,
+                target_ty,
+                span,
+            ),
             ExprKind::Field { base, name } => self.check_field(base, &name, target_ty, span),
             ExprKind::Deref(base) => {
                 let b = self.check_expr(base, None);
@@ -4385,7 +4390,7 @@ impl<'a> FnAnalyzer<'a> {
         match ast.expr(e).kind.clone() {
             ExprKind::Try(place) if is_ref(place) => Some((place, None)),
             ExprKind::Catch { lhs, capture, rhs } if is_ref(lhs) => {
-                Some((lhs, Some((capture, rhs))))
+                Some((lhs, Some((capture.map(|c| c.name), rhs))))
             }
             ExprKind::Binary {
                 op: BinaryOp::Orelse,
@@ -9030,7 +9035,7 @@ impl<'a> FnAnalyzer<'a> {
                     };
                     self.bind_local(cap.name.clone(), LocalEntry::Comptime(cap_v));
                 }
-                if let Some(ref tname) = p.tag_capture
+                if let Some(tname) = p.tag_capture.as_ref().map(|c| &c.name)
                     && tname != "_"
                 {
                     let tag_v = match (&cv.val, self.sema.types.get(cv.ty)) {
@@ -9537,7 +9542,7 @@ impl<'a> FnAnalyzer<'a> {
                 }
             }
         }
-        if let Some(ref tname) = p.tag_capture
+        if let Some(tname) = p.tag_capture.as_ref().map(|c| &c.name)
             && tname != "_"
         {
             match single {

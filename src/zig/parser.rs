@@ -121,6 +121,14 @@ impl Parser {
         name
     }
 
+    /// A payload capture's name, after an optional `*`.
+    fn capture(&mut self, what: &str) -> Capture {
+        let is_ptr = self.eat(&TokenKind::Star);
+        let name = self.expect_decl_name(what);
+        let span = self.prev_span();
+        Capture { name, is_ptr, span }
+    }
+
     fn check_not_primitive(&mut self, name: &str, span: Span) {
         let quoted = (span.end - span.start) as usize != name.len();
         if quoted || !is_primitive_name(name) {
@@ -214,6 +222,8 @@ impl Parser {
         self.check_member_names(&members);
         self.ast.root_members = members;
         if self.errors.is_empty() {
+            let mut errors = super::locals::check(&self.ast);
+            self.ast.astgen_errors.append(&mut errors);
             Ok(core::mem::take(&mut self.ast))
         } else {
             Err(core::mem::take(&mut self.errors))
@@ -459,6 +469,7 @@ impl Parser {
             true
         };
         let name = self.expect_decl_name("variable name");
+        let name_span = self.prev_span();
         let ty = if self.eat(&TokenKind::Colon) {
             Some(self.parse_type_expr())
         } else {
@@ -477,6 +488,7 @@ impl Parser {
             linkage,
             extern_lib,
             name,
+            name_span,
             ty,
             align,
             addrspace,
@@ -541,6 +553,7 @@ impl Parser {
                 break;
             }
             let pstart = self.span();
+            let mut name_span = pstart;
             let mut is_comptime = false;
             let mut is_noalias = false;
             loop {
@@ -559,6 +572,7 @@ impl Parser {
                     true => self.expect_decl_name("parameter name"),
                     false => self.expect_ident("parameter name"),
                 };
+                name_span = self.prev_span();
                 self.bump(); // ':'
                 let t = if self.eat(&TokenKind::KwAnytype) {
                     ParamType::Anytype
@@ -576,6 +590,7 @@ impl Parser {
                 is_comptime,
                 is_noalias,
                 name: pname,
+                name_span,
                 ty: pty,
                 span: pstart.merge(self.prev_span()),
             });
@@ -709,8 +724,13 @@ impl Parser {
                 self.bump();
                 let capture = if self.eat(&TokenKind::Pipe) {
                     let name = self.expect_ident("errdefer capture");
+                    let span = self.prev_span();
                     self.expect(&TokenKind::Pipe, "'|' after errdefer capture");
-                    Some(name)
+                    Some(Capture {
+                        name,
+                        is_ptr: false,
+                        span,
+                    })
                 } else {
                     None
                 };
@@ -813,6 +833,7 @@ impl Parser {
             self.expect(&TokenKind::KwVar, "'var'");
         }
         let name = self.expect_decl_name("variable name");
+        let name_span = self.prev_span();
         let ty = if self.eat(&TokenKind::Colon) {
             Some(self.parse_type_expr())
         } else {
@@ -824,6 +845,7 @@ impl Parser {
             let mut targets = vec![DestructureTarget::VarDecl {
                 is_const,
                 name,
+                name_span,
                 ty,
                 align,
                 span: start.merge(self.prev_span()),
@@ -856,6 +878,7 @@ impl Parser {
             linkage: LinkageKind::Normal,
             extern_lib: None,
             name,
+            name_span,
             ty,
             align,
             addrspace,
@@ -874,6 +897,7 @@ impl Parser {
                 self.bump(); // var
             }
             let name = self.expect_decl_name("variable name");
+            let name_span = self.prev_span();
             let ty = if self.eat(&TokenKind::Colon) {
                 Some(self.parse_type_expr())
             } else {
@@ -884,6 +908,7 @@ impl Parser {
             DestructureTarget::VarDecl {
                 is_const,
                 name,
+                name_span,
                 ty,
                 align,
                 span: start.merge(self.prev_span()),
@@ -1092,8 +1117,13 @@ impl Parser {
                     self.bump();
                     let capture = if self.eat(&TokenKind::Pipe) {
                         let name = self.expect_decl_name("catch capture");
+                        let span = self.prev_span();
                         self.expect(&TokenKind::Pipe, "'|' after catch capture");
-                        Some(name)
+                        Some(Capture {
+                            name,
+                            is_ptr: false,
+                            span,
+                        })
                     } else {
                         None
                     };
@@ -1896,16 +1926,9 @@ impl Parser {
         if !self.eat(&TokenKind::Pipe) {
             return None;
         }
-        let start = self.span();
-        let is_ptr = self.eat(&TokenKind::Star);
-        let name = self.expect_decl_name("capture name");
-        let end = self.prev_span();
+        let cap = self.capture("capture name");
         self.expect(&TokenKind::Pipe, "'|' after capture");
-        Some(Capture {
-            name,
-            is_ptr,
-            span: start.merge(end),
-        })
+        Some(cap)
     }
 
     fn parse_if(&mut self, start: Span, allow_init: bool) -> ExprId {
@@ -2102,14 +2125,7 @@ impl Parser {
         let mut captures = Vec::new();
         if self.eat(&TokenKind::Pipe) {
             while *self.peek() != TokenKind::Pipe && *self.peek() != TokenKind::Eof {
-                let cstart = self.span();
-                let is_ptr = self.eat(&TokenKind::Star);
-                let name = self.expect_decl_name("for capture");
-                captures.push(Capture {
-                    name,
-                    is_ptr,
-                    span: cstart.merge(self.prev_span()),
-                });
+                captures.push(self.capture("for capture"));
                 if !self.eat(&TokenKind::Comma) {
                     break;
                 }
@@ -2175,16 +2191,15 @@ impl Parser {
             }
             self.expect(&TokenKind::FatArrow, "'=>' in switch prong");
             let (capture, tag_capture) = if self.eat(&TokenKind::Pipe) {
-                let cstart = self.span();
-                let is_ptr = self.eat(&TokenKind::Star);
-                let name = self.expect_decl_name("switch prong capture");
-                let cap = Capture {
-                    name,
-                    is_ptr,
-                    span: cstart.merge(self.prev_span()),
-                };
+                let cap = self.capture("switch prong capture");
                 let tcap = if self.eat(&TokenKind::Comma) {
-                    Some(self.expect_decl_name("switch tag capture"))
+                    let name = self.expect_decl_name("switch tag capture");
+                    let span = self.prev_span();
+                    Some(Capture {
+                        name,
+                        is_ptr: false,
+                        span,
+                    })
                 } else {
                     None
                 };

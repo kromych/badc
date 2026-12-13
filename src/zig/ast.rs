@@ -350,6 +350,7 @@ pub struct VarDecl {
     pub linkage: LinkageKind,
     pub extern_lib: Option<String>,
     pub name: String,
+    pub name_span: Span,
     pub ty: Option<ExprId>,
     pub align: Option<ExprId>,
     pub addrspace: Option<ExprId>,
@@ -387,6 +388,7 @@ pub struct Param {
     pub is_comptime: bool,
     pub is_noalias: bool,
     pub name: Option<String>,
+    pub name_span: Span,
     pub ty: ParamType,
     pub span: Span,
 }
@@ -423,7 +425,7 @@ pub enum StmtKind {
         body: ExprId,
     },
     ErrDefer {
-        capture: Option<String>,
+        capture: Option<Capture>,
         body: ExprId,
     },
     Comptime(ExprId),
@@ -435,6 +437,7 @@ pub enum DestructureTarget {
     VarDecl {
         is_const: bool,
         name: String,
+        name_span: Span,
         ty: Option<ExprId>,
         align: Option<ExprId>,
         span: Span,
@@ -517,6 +520,7 @@ pub struct PtrType {
 pub struct Capture {
     pub name: String,
     pub is_ptr: bool,
+    /// The name's span.
     pub span: Span,
 }
 
@@ -532,7 +536,7 @@ pub struct SwitchProng {
     pub cases: Vec<SwitchCase>,
     pub is_else: bool,
     pub capture: Option<Capture>,
-    pub tag_capture: Option<String>,
+    pub tag_capture: Option<Capture>,
     pub body: ExprId,
     pub span: Span,
 }
@@ -651,7 +655,7 @@ pub enum ExprKind {
     },
     Catch {
         lhs: ExprId,
-        capture: Option<String>,
+        capture: Option<Capture>,
         rhs: ExprId,
     },
     Try(ExprId),

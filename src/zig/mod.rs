@@ -13,6 +13,7 @@ pub mod diag;
 pub mod hir;
 pub mod irgen;
 pub mod lexer;
+mod locals;
 mod number_literal;
 pub mod parser;
 pub mod sema;

@@ -828,7 +828,7 @@ impl Sema {
                 EvalSite { file, cid, span },
                 frame,
                 lhs,
-                capture,
+                capture.map(|c| c.name),
                 rhs,
                 target_ty,
             ),
@@ -1447,7 +1447,7 @@ impl Sema {
         operand: ExprId,
     ) -> Option<EvalFlow> {
         let (lhs, capture, rhs) = match self.files[file.0 as usize].ast.expr(operand).kind.clone() {
-            ExprKind::Catch { lhs, capture, rhs } => (lhs, capture, rhs),
+            ExprKind::Catch { lhs, capture, rhs } => (lhs, capture.map(|c| c.name), rhs),
             ExprKind::Binary {
                 op: BinaryOp::Orelse,
                 lhs,
@@ -4312,7 +4312,7 @@ impl Sema {
             StmtKind::ErrDefer { capture, body } => {
                 if let Some(c) = frame.cleanups.last_mut() {
                     c.push(DeferItem::ErrDefer {
-                        capture: capture.clone(),
+                        capture: capture.as_ref().map(|c| c.name.clone()),
                         body: *body,
                     });
                 }
@@ -5072,7 +5072,7 @@ impl Sema {
             }
             frame.insert(cap.name.clone(), LocalSlot::Const(cap_val));
         }
-        if let Some(ref tcap) = prong.tag_capture
+        if let Some(tcap) = prong.tag_capture.as_ref().map(|c| &c.name)
             && tcap != "_"
         {
             let tag_val = match (&cur_cond.val, self.types.get(cur_cond.ty).clone()) {

@@ -25,7 +25,9 @@ It is the opt-in `zig` Cargo feature, part of neither `default` nor `full`
    `inline while`; `comptime` blocks, variables and parameters; `defer` and
    `errdefer`; destructuring assignment; anonymous struct and tuple literals;
    and `test` declarations. A container that names a
-   member twice is an error.
+   member twice is an error. `locals.rs` makes AstGen's checks on locals: a
+   local, parameter or capture neither used nor discarded, a discard of one
+   that is used, and a `var` never evaluated by reference.
 3. **Semantic analysis and comptime evaluation (`types.rs`, `hir.rs`,
    `sema/`)**: lazy declaration resolution, container layout including
    packed fields and explicitly tagged unions, a mutable comptime heap,

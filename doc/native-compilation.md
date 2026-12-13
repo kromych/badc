@@ -709,7 +709,7 @@ implement is refused, so a configure-time probe gets a true answer.
 | `-mcmodel=small` | the default |
 | `-mcmodel=kernel` | `linux-x64` only; implies `-fno-pic` |
 | `-mcmodel=tiny` | `linux-aarch64` only |
-| `-mno-sse`, `-mgeneral-regs-only` | keep the code off the floating-point and vector registers: a `float` or `double` only copied moves through a general register, and any other floating-point value is an error (B4006) |
+| `-mno-sse`, `-mgeneral-regs-only` | keep the code off the floating-point and vector registers: a `float` or `double` only copied moves through a general register, and any other floating-point value, an aggregate passed or returned in a floating-point register included, is an error (B4006) |
 | `-mstrict-align` | each generated access at most as wide as its operand's alignment |
 | `-fPIC`, `-fpic`, `-fPIE`, `-fpie` | position-independent `-c` object |
 | `-mindirect-branch=keep\|thunk-extern\|thunk-inline` | retpoline thunks for indirect branches (x86-64) |

@@ -5637,7 +5637,8 @@ fn general_regs_only_links_the_bundled_runtime_it_needs() {
 
 /// Under `-mno-sse` / `-mgeneral-regs-only` a `float` or `double` copied
 /// from memory to memory moves through a general register, and a value
-/// the function computes is refused.
+/// the function computes, or an aggregate a call passes in a
+/// floating-point register, is refused.
 #[test]
 fn general_regs_only_copies_floating_values_and_refuses_arithmetic() {
     let badc = env!("CARGO_BIN_EXE_badc");
@@ -5651,6 +5652,17 @@ fn general_regs_only_copies_floating_values_and_refuses_arithmetic() {
     .expect("write source");
     let math = dir.join("math.c");
     std::fs::write(&math, "double f(double x) { return x * 2; }\n").expect("write source");
+    // A `long double` operation the walker lowers to a call, and an
+    // aggregate the convention passes in a floating-point register.
+    let wide = dir.join("wide.c");
+    std::fs::write(&wide, "long double f(long double a) { return a + a; }\n")
+        .expect("write source");
+    let pass = dir.join("pass.c");
+    std::fs::write(
+        &pass,
+        "struct d { double x; };\nvoid h(struct d);\nvoid f(struct d *p) { h(*p); }\n",
+    )
+    .expect("write source");
     for (target, flag) in [
         ("--target=linux-x64", "-mno-sse"),
         ("--target=linux-aarch64", "-mgeneral-regs-only"),
@@ -5667,14 +5679,16 @@ fn general_regs_only_copies_floating_values_and_refuses_arithmetic() {
             let out = run(&copy);
             let err = String::from_utf8_lossy(&out.stderr);
             assert!(out.status.success(), "{target} {opt}: {err}");
-            let out = run(&math);
-            let err = String::from_utf8_lossy(&out.stderr);
-            assert!(!out.status.success(), "{target} {opt}");
-            assert!(
-                err.contains("function `f` computes a floating-point value")
-                    && err.contains("[general-regs-only]"),
-                "{target} {opt}: {err}"
-            );
+            for src in [&math, &wide, &pass] {
+                let out = run(src);
+                let err = String::from_utf8_lossy(&out.stderr);
+                assert!(!out.status.success(), "{target} {opt} {src:?}");
+                assert!(
+                    err.contains("function `f` computes or passes a floating-point value")
+                        && err.contains("[general-regs-only]"),
+                    "{target} {opt} {src:?}: {err}"
+                );
+            }
         }
     }
 }

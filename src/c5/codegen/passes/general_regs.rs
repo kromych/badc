@@ -1,15 +1,16 @@
 //! `-mno-sse` / `-mgeneral-regs-only` withhold the floating-point and
 //! SIMD registers. A `float` or `double` loaded only to be stored moves
 //! through a general register as an integer of its width; any other
-//! floating-point value a function computes is refused.
+//! floating-point value a function computes or passes is refused, as gcc's
+//! `-mgeneral-regs-only` refuses it.
 
+use crate::c5::codegen::abi_classify::{AggClass, RegClass, classify_aggregate};
 use crate::c5::codegen::ssa::operands::compute_use_counts;
 use crate::c5::codegen::ssa::reg_alloc::produces_fp_result;
 use crate::c5::ir::{FunctionSsa, Inst, LoadKind, NO_VALUE, StoreKind, ValueId};
 use alloc::vec::Vec;
 
-/// The store kind that copies a floating-point load, and the integer
-/// kinds of the load and the store.
+/// The store kind copying a floating-point load, and the integer kinds.
 fn copy_kinds(kind: LoadKind) -> Option<(StoreKind, LoadKind, StoreKind)> {
     match kind {
         LoadKind::F64 => Some((StoreKind::F64, LoadKind::I64, StoreKind::I64)),
@@ -54,9 +55,40 @@ fn stored(inst: &Inst, v: ValueId) -> Option<(ValueId, StoreKind, bool)> {
     }
 }
 
+/// Whether `func` or a call in it passes an aggregate in a non-general register.
+fn fp_register_aggregate(func: &FunctionSsa, target: crate::c5::codegen::Target) -> bool {
+    let in_fp = |agg: Option<u32>, abi, is_return| {
+        agg.is_some_and(
+            |i| match classify_aggregate(&func.agg_descs[i as usize], abi, is_return) {
+                AggClass::Regs(classes) => {
+                    (classes.iter()).any(|c| !matches!(c, RegClass::Integer | RegClass::NoClass))
+                }
+                AggClass::Scalable { .. } => true,
+                AggClass::ByRef | AggClass::ByStack | AggClass::ReturnIndirect => false,
+            },
+        )
+    };
+    let own = target.abi_for(func.conv);
+    in_fp(func.ret_agg, own, true)
+        || func.param_aggs.iter().any(|&a| in_fp(a, own, false))
+        || func.insts.iter().any(|inst| match inst {
+            Inst::Call { call, .. }
+            | Inst::CallIndirect { call, .. }
+            | Inst::CallExt { call, .. } => {
+                let abi = target.abi_for(inst.call_conv().unwrap_or_default());
+                in_fp(call.ret_agg, abi, true)
+                    || call.arg_aggs.iter().any(|&a| in_fp(a, abi, false))
+            }
+            _ => false,
+        })
+}
+
 /// Move `func`'s floating-point copies through general registers; an
 /// error when a floating-point value is left that the function computes.
-pub(crate) fn run(func: &mut FunctionSsa) -> Result<(), ()> {
+pub(crate) fn run(func: &mut FunctionSsa, target: crate::c5::codegen::Target) -> Result<(), ()> {
+    if fp_register_aggregate(func, target) {
+        return Err(());
+    }
     let uses = compute_use_counts(func);
     // Per load: the store kind copying it, while every read is such a store.
     let mut copy: Vec<Option<StoreKind>> = (func.insts.iter_mut())

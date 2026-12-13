@@ -186,7 +186,7 @@ output of `badc --list-diagnostics`.
 | B4003 | `inline` | ignore | controllable | - | a function the source declared `inline` that the optimizer left out of line |
 | B4004 | `always-inline` | warning | controllable | default | a function marked `always_inline` or `__forceinline` that the optimizer left out of line |
 | B4005 | `frame-larger-than` | warning | controllable | default | a function whose stack frame exceeds the `-Wframe-larger-than=` bound; saved registers and the frame record count, `alloca` and variable-length arrays do not |
-| B4006 | `general-regs-only` | error | hard | - | a floating-point value in a function compiled under `-mno-sse` or `-mgeneral-regs-only`, which withhold the floating-point and SIMD registers it needs |
+| B4006 | `general-regs-only` | error | hard | - | a floating-point value, or an aggregate a call passes in a floating-point register, in a function compiled under `-mno-sse` or `-mgeneral-regs-only`, which withhold the floating-point and SIMD registers it needs |
 | B4007 | `attribute-error` | error | hard | - | a call left in the emitted code to a function declared with `__attribute__((error("message")))`, which the diagnostic quotes |
 | B4008 | `attribute-warning` | warning | controllable | default | a call left in the emitted code to a function declared with `__attribute__((warning("message")))`, which the diagnostic quotes |
 | B4009 | `stack-protector` | ignore | controllable | - | under `-fstack-protector*`, a function `-fstack-protector` leaves unprotected because its character arrays are all shorter than `--param ssp-buffer-size=`, or a variable-length array or `alloca` buffer, which lies below the other locals, so the canary catches an overflow of it only past them |

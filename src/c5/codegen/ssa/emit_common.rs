@@ -3414,11 +3414,11 @@ fn prepare_for_allocation(
         super::super::passes::index_fold::mark_pc_rel_accesses(f, native.strict_align, extern_abs);
     }
     f.general_regs_only = native.no_fp_regs;
-    if native.no_fp_regs && super::super::passes::general_regs::run(f).is_err() {
+    if native.no_fp_regs && super::super::passes::general_regs::run(f, target).is_err() {
         return Err(crate::c5::error::C5Error::hard(
             Code::GENERAL_REGS_ONLY,
             alloc::format!(
-                "function `{}` computes a floating-point value, which needs the \
+                "function `{}` computes or passes a floating-point value, which needs the \
                  floating-point registers -mno-sse / -mgeneral-regs-only withhold",
                 f.name
             ),

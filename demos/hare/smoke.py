@@ -21,6 +21,11 @@ Pipeline:
         39 ``harec`` test ELF binaries and bootstrap the 48-module ``hare``
         0.26.3 driver (``.bin/hare``), checking ELF64 headers, entry points,
         non-executable stack, and absence of RWX load segments.
+  - Native execution on macOS (``aarch64``): ``darwin_abi.py`` checks the
+    Darwin test runtime's constants and struct layouts against the SDK
+    (compiled by the host cc and by badc), and harec's 39-test suite runs
+    for the ``-O0`` and ``-O`` builds, compiled for ``aarch64-darwin``,
+    assembled and linked by badc.
   - Native execution on Linux (``x86_64`` and ``aarch64``):
       * runs ``harec``'s full 39-test suite (``./tests/run``) for both ``-O0``
         and ``-O`` builds (which also invokes ``./.bin/harec`` via
@@ -34,8 +39,8 @@ Pipeline:
     ``frontend.py``: badc's own Hare frontend over harec's tests, ``cmd/hare``
     and the standard library's tests, each count against its floor.
 
-POSIX only: upstream Hare and harec target POSIX hosts (Linux / *BSD runtime;
-macOS builds and verifies compiler parity and cross-target self-hosting).
+POSIX only: upstream Hare and harec target POSIX hosts (Linux / *BSD runtime);
+``patches/`` adds harec's Mach-O output and Darwin test runtime.
 Override the badc binary via ``BADC`` (default: ``target/release/badc``).
 """
 
@@ -425,6 +430,51 @@ def build_selfhosted_harec_tests(
     return test_names
 
 
+def run_darwin_execution(
+    badc: Path, toolchains: dict[str, tuple[Path, Path]], work: Path
+) -> None:
+    """harec's suite on macOS: the Darwin runtime checked against the SDK,
+    then each test compiled by the badc-built harec and QBE, assembled and
+    linked by badc, and run."""
+    if host_hare_arch() != "aarch64":
+        return
+    rt = sorted((HAREC_SRC / "rt" / "+darwin").glob("*.ha"))
+    r = subprocess.run(
+        [sys.executable, str(HARE_DIR / "darwin_abi.py"), "check", "--badc", str(badc),
+         *map(str, rt)],
+        capture_output=True, text=True,
+    )
+    if r.returncode != 0:
+        fail("Darwin runtime against the SDK", r.stdout + r.stderr)
+    print(f"smoke OK [darwin]: {r.stdout.strip().splitlines()[-1]}")
+    for label in ("badc-O0", "badc-O"):
+        hb, qb = toolchains[label]
+        tree = work / f"darwin-harec-{label}"
+        shutil.copytree(HAREC_SRC, tree)
+        shutil.copy2(tree / "configs" / "darwin.mk", tree / "config.mk")
+        (tree / ".bin").mkdir()
+        shutil.copy2(hb, tree / ".bin" / "harec")
+        test_names = [f"tests/{p.stem}" for p in sorted((tree / "tests").glob("*.ha"))]
+        r = subprocess.run(
+            [
+                "make", f"-j{min(4, os.cpu_count() or 1)}", "-o", ".bin/harec",
+                f"QBE={qb}", f"AS={badc} -q -c", f"LD={badc} -q", *test_names,
+            ],
+            cwd=tree, capture_output=True, text=True,
+        )
+        if r.returncode != 0:
+            fail(f"[{label}] harec tests for macOS", r.stdout + r.stderr)
+        env = {
+            **os.environ,
+            "HARE_TD_rt": str(tree / ".cache" / "rt.td"),
+            "HARE_TD_testmod": str(tree / ".cache" / "testmod.td"),
+        }
+        r = subprocess.run(["./tests/run"], cwd=tree, env=env, capture_output=True, text=True)
+        if r.returncode != 0:
+            fail(f"[{label}] harec ./tests/run on macOS", r.stdout + r.stderr)
+        print(f"smoke OK [{label}]: harec ./tests/run on macOS ({len(test_names)} native tests passed)")
+
+
 def build_selfhosted_hare_driver(
     badc: Path,
     hb: Path,
@@ -611,6 +661,8 @@ def main() -> int:
             run_linux_execution(
                 badc, toolchains, as_wrap, ld_wrap, work, o_harec_trees, o_hare_trees
             )
+        elif platform.system() == "Darwin":
+            run_darwin_execution(badc, toolchains, work)
 
         spec = importlib.util.spec_from_file_location("hare_frontend", HARE_DIR / "frontend.py")
         frontend = importlib.util.module_from_spec(spec)

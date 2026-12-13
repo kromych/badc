@@ -1,0 +1,703 @@
+diff -ruN a/configs/darwin.mk b/configs/darwin.mk
+--- a/configs/darwin.mk
++++ b/configs/darwin.mk
+@@ -0,0 +1,29 @@
++# install locations
++PREFIX = /usr/local
++BINDIR = $(PREFIX)/bin
++
++# variables used during build
++PLATFORM = darwin
++ARCH = aarch64
++HARECFLAGS = -N "" -m .main -a $(ARCH)-darwin
++QBEFLAGS = -t arm64_apple
++ASFLAGS =
++LDLINKFLAGS =
++CFLAGS = -g -std=c11 -D_XOPEN_SOURCE=700 -Iinclude \
++	-Wall -Wextra -Werror -pedantic -Wno-unused-parameter
++LDFLAGS =
++LIBS = -lm
++
++# commands used by the build script
++CC = cc
++AS = as
++LD = cc
++QBE = qbe
++
++# build locations
++HARECACHE = .cache
++BINOUT = .bin
++
++# variables that will be embedded in the binary with -D definitions
++DEFAULT_TARGET = $(ARCH)-darwin
++VERSION = $$(./scripts/version)
+diff -ruN a/makefiles/darwin.mk b/makefiles/darwin.mk
+--- a/makefiles/darwin.mk
++++ b/makefiles/darwin.mk
+@@ -0,0 +1,5 @@
++_rt_ha = rt/malloc+libc.ha
++_rt_s =
++
++_rt_initfini = rt/+$(PLATFORM)/initfini.ha
++_rt_ldflags =
+diff -ruN a/makefiles/dragonfly.mk b/makefiles/dragonfly.mk
+--- a/makefiles/dragonfly.mk
++++ b/makefiles/dragonfly.mk
+@@ -6,3 +6,6 @@
+ _rt_s = \
+ 	rt/+$(PLATFORM)/start+$(ARCH).s \
+ 	rt/+$(PLATFORM)/syscall+$(ARCH).s
++
++_rt_initfini = rt/initfini.ha
++_rt_ldflags = -T rt/hare.sc
+diff -ruN a/makefiles/freebsd.mk b/makefiles/freebsd.mk
+--- a/makefiles/freebsd.mk
++++ b/makefiles/freebsd.mk
+@@ -7,3 +7,6 @@
+ 	rt/+$(PLATFORM)/brand.s \
+ 	rt/+$(PLATFORM)/start+$(ARCH).s \
+ 	rt/+$(PLATFORM)/syscall+$(ARCH).s
++
++_rt_initfini = rt/initfini.ha
++_rt_ldflags = -T rt/hare.sc
+diff -ruN a/makefiles/linux.mk b/makefiles/linux.mk
+--- a/makefiles/linux.mk
++++ b/makefiles/linux.mk
+@@ -6,3 +6,6 @@
+ _rt_s = \
+ 	rt/+$(PLATFORM)/start+$(ARCH).s \
+ 	rt/+$(PLATFORM)/syscall+$(ARCH).s
++
++_rt_initfini = rt/initfini.ha
++_rt_ldflags = -T rt/hare.sc
+diff -ruN a/makefiles/netbsd.mk b/makefiles/netbsd.mk
+--- a/makefiles/netbsd.mk
++++ b/makefiles/netbsd.mk
+@@ -6,3 +6,6 @@
+ _rt_s = \
+ 	rt/+$(PLATFORM)/start+$(ARCH).s \
+ 	rt/+$(PLATFORM)/syscall+$(ARCH).s
++
++_rt_initfini = rt/initfini.ha
++_rt_ldflags = -T rt/hare.sc
+diff -ruN a/makefiles/openbsd.mk b/makefiles/openbsd.mk
+--- a/makefiles/openbsd.mk
++++ b/makefiles/openbsd.mk
+@@ -1,2 +1,5 @@
+ _rt_ha = rt/malloc+libc.ha
+ _rt_s =
++
++_rt_initfini = rt/initfini.ha
++_rt_ldflags = -T rt/hare.sc
+diff -ruN a/makefiles/tests.mk b/makefiles/tests.mk
+--- a/makefiles/tests.mk
++++ b/makefiles/tests.mk
+@@ -11,7 +11,7 @@
+ 	rt/compile.ha \
+ 	rt/cstrings.ha \
+ 	rt/ensure.ha \
+-	rt/initfini.ha \
++	$(_rt_initfini) \
+ 	rt/memcpy.ha \
+ 	rt/memmove.ha \
+ 	rt/memset.ha \
+@@ -75,7 +75,7 @@
+ 
+ tests/00-literals: $(HARECACHE)/rt.o $(HARECACHE)/testmod.o $(HARECACHE)/tests_00_literals.o
+ 	@printf 'LD\t%s\t\n' '$@'
+-	@$(LD) $(LDLINKFLAGS) -T rt/hare.sc -o $@ $(HARECACHE)/rt.o $(HARECACHE)/testmod.o $(HARECACHE)/tests_00_literals.o
++	@$(LD) $(LDLINKFLAGS) $(_rt_ldflags) -o $@ $(HARECACHE)/rt.o $(HARECACHE)/testmod.o $(HARECACHE)/tests_00_literals.o
+ 
+ tests_00_literals_ha = tests/00-literals.ha
+ $(HARECACHE)/tests_00_literals.ssa: $(tests_00_literals_ha) $(HARECACHE)/rt.td $(HARECACHE)/testmod.td $(BINOUT)/harec
+@@ -86,7 +86,7 @@
+ 
+ tests/01-arrays: $(HARECACHE)/rt.o $(HARECACHE)/tests_01_arrays.o
+ 	@printf 'LD\t%s\t\n' '$@'
+-	@$(LD) $(LDLINKFLAGS) -T rt/hare.sc -o $@ $(HARECACHE)/rt.o $(HARECACHE)/tests_01_arrays.o
++	@$(LD) $(LDLINKFLAGS) $(_rt_ldflags) -o $@ $(HARECACHE)/rt.o $(HARECACHE)/tests_01_arrays.o
+ 
+ tests_01_arrays_ha = tests/01-arrays.ha
+ $(HARECACHE)/tests_01_arrays.ssa: $(tests_01_arrays_ha) $(HARECACHE)/rt.td $(BINOUT)/harec
+@@ -97,7 +97,7 @@
+ 
+ tests/02-integers: $(HARECACHE)/rt.o $(HARECACHE)/tests_02_integers.o
+ 	@printf 'LD\t%s\t\n' '$@'
+-	@$(LD) $(LDLINKFLAGS) -T rt/hare.sc -o $@ $(HARECACHE)/rt.o $(HARECACHE)/tests_02_integers.o
++	@$(LD) $(LDLINKFLAGS) $(_rt_ldflags) -o $@ $(HARECACHE)/rt.o $(HARECACHE)/tests_02_integers.o
+ 
+ tests_02_integers_ha = tests/02-integers.ha
+ $(HARECACHE)/tests_02_integers.ssa: $(tests_02_integers_ha) $(HARECACHE)/rt.td $(BINOUT)/harec
+@@ -108,7 +108,7 @@
+ 
+ tests/03-pointers: $(HARECACHE)/rt.o $(HARECACHE)/tests_03_pointers.o
+ 	@printf 'LD\t%s\t\n' '$@'
+-	@$(LD) $(LDLINKFLAGS) -T rt/hare.sc -o $@ $(HARECACHE)/rt.o $(HARECACHE)/tests_03_pointers.o
++	@$(LD) $(LDLINKFLAGS) $(_rt_ldflags) -o $@ $(HARECACHE)/rt.o $(HARECACHE)/tests_03_pointers.o
+ 
+ tests_03_pointers_ha = tests/03-pointers.ha
+ $(HARECACHE)/tests_03_pointers.ssa: $(tests_03_pointers_ha) $(HARECACHE)/rt.td $(BINOUT)/harec
+@@ -119,7 +119,7 @@
+ 
+ tests/04-strings: $(HARECACHE)/rt.o $(HARECACHE)/tests_04_strings.o
+ 	@printf 'LD\t%s\t\n' '$@'
+-	@$(LD) $(LDLINKFLAGS) -T rt/hare.sc -o $@ $(HARECACHE)/rt.o $(HARECACHE)/tests_04_strings.o
++	@$(LD) $(LDLINKFLAGS) $(_rt_ldflags) -o $@ $(HARECACHE)/rt.o $(HARECACHE)/tests_04_strings.o
+ 
+ tests_04_strings_ha = tests/04-strings.ha
+ $(HARECACHE)/tests_04_strings.ssa: $(tests_04_strings_ha) $(HARECACHE)/rt.td $(BINOUT)/harec
+@@ -130,7 +130,7 @@
+ 
+ tests/05-implicit-casts: $(HARECACHE)/rt.o $(HARECACHE)/tests_05_implicit_casts.o
+ 	@printf 'LD\t%s\t\n' '$@'
+-	@$(LD) $(LDLINKFLAGS) -T rt/hare.sc -o $@ $(HARECACHE)/rt.o $(HARECACHE)/tests_05_implicit_casts.o
++	@$(LD) $(LDLINKFLAGS) $(_rt_ldflags) -o $@ $(HARECACHE)/rt.o $(HARECACHE)/tests_05_implicit_casts.o
+ 
+ tests_05_implicit_casts_ha = tests/05-implicit-casts.ha
+ $(HARECACHE)/tests_05_implicit_casts.ssa: $(tests_05_implicit_casts_ha) $(HARECACHE)/rt.td $(BINOUT)/harec
+@@ -141,7 +141,7 @@
+ 
+ tests/06-structs: $(HARECACHE)/rt.o $(HARECACHE)/testmod.o $(HARECACHE)/tests_06_structs.o
+ 	@printf 'LD\t%s\t\n' '$@'
+-	@$(LD) $(LDLINKFLAGS) -T rt/hare.sc -o $@ $(HARECACHE)/rt.o $(HARECACHE)/testmod.o $(HARECACHE)/tests_06_structs.o
++	@$(LD) $(LDLINKFLAGS) $(_rt_ldflags) -o $@ $(HARECACHE)/rt.o $(HARECACHE)/testmod.o $(HARECACHE)/tests_06_structs.o
+ 
+ tests_06_structs_ha = tests/06-structs.ha
+ $(HARECACHE)/tests_06_structs.ssa: $(tests_06_structs_ha) $(HARECACHE)/rt.td $(HARECACHE)/testmod.td $(BINOUT)/harec
+@@ -152,7 +152,7 @@
+ 
+ tests/07-aliases: $(HARECACHE)/rt.o $(HARECACHE)/tests_07_aliases.o
+ 	@printf 'LD\t%s\t\n' '$@'
+-	@$(LD) $(LDLINKFLAGS) -T rt/hare.sc -o $@ $(HARECACHE)/rt.o $(HARECACHE)/tests_07_aliases.o
++	@$(LD) $(LDLINKFLAGS) $(_rt_ldflags) -o $@ $(HARECACHE)/rt.o $(HARECACHE)/tests_07_aliases.o
+ 
+ tests_07_aliases_ha = tests/07-aliases.ha
+ $(HARECACHE)/tests_07_aliases.ssa: $(tests_07_aliases_ha) $(HARECACHE)/rt.td $(BINOUT)/harec
+@@ -163,7 +163,7 @@
+ 
+ tests/08-slices: $(HARECACHE)/rt.o $(HARECACHE)/tests_08_slices.o
+ 	@printf 'LD\t%s\t\n' '$@'
+-	@$(LD) $(LDLINKFLAGS) -T rt/hare.sc -o $@ $(HARECACHE)/rt.o $(HARECACHE)/tests_08_slices.o
++	@$(LD) $(LDLINKFLAGS) $(_rt_ldflags) -o $@ $(HARECACHE)/rt.o $(HARECACHE)/tests_08_slices.o
+ 
+ tests_08_slices_ha = tests/08-slices.ha
+ $(HARECACHE)/tests_08_slices.ssa: $(tests_08_slices_ha) $(HARECACHE)/rt.td $(BINOUT)/harec
+@@ -174,7 +174,7 @@
+ 
+ tests/09-funcs: $(HARECACHE)/rt.o $(HARECACHE)/testmod.o $(HARECACHE)/tests_09_funcs.o
+ 	@printf 'LD\t%s\t\n' '$@'
+-	@$(LD) $(LDLINKFLAGS) -T rt/hare.sc -o $@ $(HARECACHE)/rt.o $(HARECACHE)/testmod.o $(HARECACHE)/tests_09_funcs.o
++	@$(LD) $(LDLINKFLAGS) $(_rt_ldflags) -o $@ $(HARECACHE)/rt.o $(HARECACHE)/testmod.o $(HARECACHE)/tests_09_funcs.o
+ 
+ tests_09_funcs_ha = tests/09-funcs.ha
+ $(HARECACHE)/tests_09_funcs.ssa: $(tests_09_funcs_ha) $(HARECACHE)/rt.td $(HARECACHE)/testmod.td $(BINOUT)/harec
+@@ -185,7 +185,7 @@
+ 
+ tests/10-binarithms: $(HARECACHE)/rt.o $(HARECACHE)/testmod.o $(HARECACHE)/tests_10_binarithms.o
+ 	@printf 'LD\t%s\t\n' '$@'
+-	@$(LD) $(LDLINKFLAGS) -T rt/hare.sc -o $@ $(HARECACHE)/rt.o $(HARECACHE)/testmod.o $(HARECACHE)/tests_10_binarithms.o
++	@$(LD) $(LDLINKFLAGS) $(_rt_ldflags) -o $@ $(HARECACHE)/rt.o $(HARECACHE)/testmod.o $(HARECACHE)/tests_10_binarithms.o
+ 
+ tests_10_binarithms_ha = tests/10-binarithms.ha
+ $(HARECACHE)/tests_10_binarithms.ssa: $(tests_10_binarithms_ha) $(HARECACHE)/rt.td $(HARECACHE)/testmod.td $(BINOUT)/harec
+@@ -196,7 +196,7 @@
+ 
+ tests/11-globals: $(HARECACHE)/rt.o $(HARECACHE)/tests_11_globals.o
+ 	@printf 'LD\t%s\t\n' '$@'
+-	@$(LD) $(LDLINKFLAGS) -T rt/hare.sc -o $@ $(HARECACHE)/rt.o $(HARECACHE)/tests_11_globals.o
++	@$(LD) $(LDLINKFLAGS) $(_rt_ldflags) -o $@ $(HARECACHE)/rt.o $(HARECACHE)/tests_11_globals.o
+ 
+ tests_11_globals_ha = tests/11-globals.ha
+ $(HARECACHE)/tests_11_globals.ssa: $(tests_11_globals_ha) $(HARECACHE)/rt.td $(BINOUT)/harec
+@@ -207,7 +207,7 @@
+ 
+ tests/12-loops: $(HARECACHE)/rt.o $(HARECACHE)/tests_12_loops.o
+ 	@printf 'LD\t%s\t\n' '$@'
+-	@$(LD) $(LDLINKFLAGS) -T rt/hare.sc -o $@ $(HARECACHE)/rt.o $(HARECACHE)/tests_12_loops.o
++	@$(LD) $(LDLINKFLAGS) $(_rt_ldflags) -o $@ $(HARECACHE)/rt.o $(HARECACHE)/tests_12_loops.o
+ 
+ tests_12_loops_ha = tests/12-loops.ha
+ $(HARECACHE)/tests_12_loops.ssa: $(tests_12_loops_ha) $(HARECACHE)/rt.td $(BINOUT)/harec
+@@ -218,7 +218,7 @@
+ 
+ tests/13-tagged: $(HARECACHE)/rt.o $(HARECACHE)/tests_13_tagged.o
+ 	@printf 'LD\t%s\t\n' '$@'
+-	@$(LD) $(LDLINKFLAGS) -T rt/hare.sc -o $@ $(HARECACHE)/rt.o $(HARECACHE)/tests_13_tagged.o
++	@$(LD) $(LDLINKFLAGS) $(_rt_ldflags) -o $@ $(HARECACHE)/rt.o $(HARECACHE)/tests_13_tagged.o
+ 
+ tests_13_tagged_ha = tests/13-tagged.ha
+ $(HARECACHE)/tests_13_tagged.ssa: $(tests_13_tagged_ha) $(HARECACHE)/rt.td $(BINOUT)/harec
+@@ -229,7 +229,7 @@
+ 
+ tests/14-switch: $(HARECACHE)/rt.o $(HARECACHE)/tests_14_switch.o
+ 	@printf 'LD\t%s\t\n' '$@'
+-	@$(LD) $(LDLINKFLAGS) -T rt/hare.sc -o $@ $(HARECACHE)/rt.o $(HARECACHE)/tests_14_switch.o
++	@$(LD) $(LDLINKFLAGS) $(_rt_ldflags) -o $@ $(HARECACHE)/rt.o $(HARECACHE)/tests_14_switch.o
+ 
+ tests_14_switch_ha = tests/14-switch.ha
+ $(HARECACHE)/tests_14_switch.ssa: $(tests_14_switch_ha) $(HARECACHE)/rt.td $(BINOUT)/harec
+@@ -240,7 +240,7 @@
+ 
+ tests/15-enums: $(HARECACHE)/rt.o $(HARECACHE)/testmod.o $(HARECACHE)/tests_15_enums.o
+ 	@printf 'LD\t%s\t\n' '$@'
+-	@$(LD) $(LDLINKFLAGS) -T rt/hare.sc -o $@ $(HARECACHE)/rt.o $(HARECACHE)/testmod.o $(HARECACHE)/tests_15_enums.o
++	@$(LD) $(LDLINKFLAGS) $(_rt_ldflags) -o $@ $(HARECACHE)/rt.o $(HARECACHE)/testmod.o $(HARECACHE)/tests_15_enums.o
+ 
+ tests_15_enums_ha = tests/15-enums.ha
+ $(HARECACHE)/tests_15_enums.ssa: $(tests_15_enums_ha) $(HARECACHE)/rt.td $(HARECACHE)/testmod.td $(BINOUT)/harec
+@@ -251,7 +251,7 @@
+ 
+ tests/16-defer: $(HARECACHE)/rt.o $(HARECACHE)/tests_16_defer.o
+ 	@printf 'LD\t%s\t\n' '$@'
+-	@$(LD) $(LDLINKFLAGS) -T rt/hare.sc -o $@ $(HARECACHE)/rt.o $(HARECACHE)/tests_16_defer.o
++	@$(LD) $(LDLINKFLAGS) $(_rt_ldflags) -o $@ $(HARECACHE)/rt.o $(HARECACHE)/tests_16_defer.o
+ 
+ tests_16_defer_ha = tests/16-defer.ha
+ $(HARECACHE)/tests_16_defer.ssa: $(tests_16_defer_ha) $(HARECACHE)/rt.td $(BINOUT)/harec
+@@ -262,7 +262,7 @@
+ 
+ tests/17-alloc: $(HARECACHE)/rt.o $(HARECACHE)/tests_17_alloc.o
+ 	@printf 'LD\t%s\t\n' '$@'
+-	@$(LD) $(LDLINKFLAGS) -T rt/hare.sc -o $@ $(HARECACHE)/rt.o $(HARECACHE)/tests_17_alloc.o
++	@$(LD) $(LDLINKFLAGS) $(_rt_ldflags) -o $@ $(HARECACHE)/rt.o $(HARECACHE)/tests_17_alloc.o
+ 
+ tests_17_alloc_ha = tests/17-alloc.ha
+ $(HARECACHE)/tests_17_alloc.ssa: $(tests_17_alloc_ha) $(HARECACHE)/rt.td $(BINOUT)/harec
+@@ -273,7 +273,7 @@
+ 
+ tests/18-match: $(HARECACHE)/rt.o $(HARECACHE)/tests_18_match.o
+ 	@printf 'LD\t%s\t\n' '$@'
+-	@$(LD) $(LDLINKFLAGS) -T rt/hare.sc -o $@ $(HARECACHE)/rt.o $(HARECACHE)/tests_18_match.o
++	@$(LD) $(LDLINKFLAGS) $(_rt_ldflags) -o $@ $(HARECACHE)/rt.o $(HARECACHE)/tests_18_match.o
+ 
+ tests_18_match_ha = tests/18-match.ha
+ $(HARECACHE)/tests_18_match.ssa: $(tests_18_match_ha) $(HARECACHE)/rt.td $(BINOUT)/harec
+@@ -284,7 +284,7 @@
+ 
+ tests/19-append: $(HARECACHE)/rt.o $(HARECACHE)/tests_19_append.o
+ 	@printf 'LD\t%s\t\n' '$@'
+-	@$(LD) $(LDLINKFLAGS) -T rt/hare.sc -o $@ $(HARECACHE)/rt.o $(HARECACHE)/tests_19_append.o
++	@$(LD) $(LDLINKFLAGS) $(_rt_ldflags) -o $@ $(HARECACHE)/rt.o $(HARECACHE)/tests_19_append.o
+ 
+ tests_19_append_ha = tests/19-append.ha
+ $(HARECACHE)/tests_19_append.ssa: $(tests_19_append_ha) $(HARECACHE)/rt.td $(BINOUT)/harec
+@@ -295,7 +295,7 @@
+ 
+ tests/20-if: $(HARECACHE)/rt.o $(HARECACHE)/tests_20_if.o
+ 	@printf 'LD\t%s\t\n' '$@'
+-	@$(LD) $(LDLINKFLAGS) -T rt/hare.sc -o $@ $(HARECACHE)/rt.o $(HARECACHE)/tests_20_if.o
++	@$(LD) $(LDLINKFLAGS) $(_rt_ldflags) -o $@ $(HARECACHE)/rt.o $(HARECACHE)/tests_20_if.o
+ 
+ tests_20_if_ha = tests/20-if.ha
+ $(HARECACHE)/tests_20_if.ssa: $(tests_20_if_ha) $(HARECACHE)/rt.td $(BINOUT)/harec
+@@ -306,7 +306,7 @@
+ 
+ tests/21-tuples: $(HARECACHE)/rt.o $(HARECACHE)/tests_21_tuples.o
+ 	@printf 'LD\t%s\t\n' '$@'
+-	@$(LD) $(LDLINKFLAGS) -T rt/hare.sc -o $@ $(HARECACHE)/rt.o $(HARECACHE)/tests_21_tuples.o
++	@$(LD) $(LDLINKFLAGS) $(_rt_ldflags) -o $@ $(HARECACHE)/rt.o $(HARECACHE)/tests_21_tuples.o
+ 
+ tests_21_tuples_ha = tests/21-tuples.ha
+ $(HARECACHE)/tests_21_tuples.ssa: $(tests_21_tuples_ha) $(HARECACHE)/rt.td $(BINOUT)/harec
+@@ -317,7 +317,7 @@
+ 
+ tests/22-delete: $(HARECACHE)/rt.o $(HARECACHE)/tests_22_delete.o
+ 	@printf 'LD\t%s\t\n' '$@'
+-	@$(LD) $(LDLINKFLAGS) -T rt/hare.sc -o $@ $(HARECACHE)/rt.o $(HARECACHE)/tests_22_delete.o
++	@$(LD) $(LDLINKFLAGS) $(_rt_ldflags) -o $@ $(HARECACHE)/rt.o $(HARECACHE)/tests_22_delete.o
+ 
+ tests_22_delete_ha = tests/22-delete.ha
+ $(HARECACHE)/tests_22_delete.ssa: $(tests_22_delete_ha) $(HARECACHE)/rt.td $(BINOUT)/harec
+@@ -328,7 +328,7 @@
+ 
+ tests/23-errors: $(HARECACHE)/rt.o $(HARECACHE)/tests_23_errors.o
+ 	@printf 'LD\t%s\t\n' '$@'
+-	@$(LD) $(LDLINKFLAGS) -T rt/hare.sc -o $@ $(HARECACHE)/rt.o $(HARECACHE)/tests_23_errors.o
++	@$(LD) $(LDLINKFLAGS) $(_rt_ldflags) -o $@ $(HARECACHE)/rt.o $(HARECACHE)/tests_23_errors.o
+ 
+ tests_23_errors_ha = tests/23-errors.ha
+ $(HARECACHE)/tests_23_errors.ssa: $(tests_23_errors_ha) $(HARECACHE)/rt.td $(BINOUT)/harec
+@@ -339,7 +339,7 @@
+ 
+ tests/24-imports: $(HARECACHE)/rt.o $(HARECACHE)/testmod.o $(HARECACHE)/tests_24_imports.o
+ 	@printf 'LD\t%s\t\n' '$@'
+-	@$(LD) $(LDLINKFLAGS) -T rt/hare.sc -o $@ $(HARECACHE)/rt.o $(HARECACHE)/testmod.o $(HARECACHE)/tests_24_imports.o
++	@$(LD) $(LDLINKFLAGS) $(_rt_ldflags) -o $@ $(HARECACHE)/rt.o $(HARECACHE)/testmod.o $(HARECACHE)/tests_24_imports.o
+ 
+ tests_24_imports_ha = tests/24-imports.ha
+ $(HARECACHE)/tests_24_imports.ssa: $(tests_24_imports_ha) $(HARECACHE)/rt.td $(HARECACHE)/testmod.td $(BINOUT)/harec
+@@ -350,7 +350,7 @@
+ 
+ tests/25-promotion: $(HARECACHE)/rt.o $(HARECACHE)/tests_25_promotion.o
+ 	@printf 'LD\t%s\t\n' '$@'
+-	@$(LD) $(LDLINKFLAGS) -T rt/hare.sc -o $@ $(HARECACHE)/rt.o $(HARECACHE)/tests_25_promotion.o
++	@$(LD) $(LDLINKFLAGS) $(_rt_ldflags) -o $@ $(HARECACHE)/rt.o $(HARECACHE)/tests_25_promotion.o
+ 
+ tests_25_promotion_ha = tests/25-promotion.ha
+ $(HARECACHE)/tests_25_promotion.ssa: $(tests_25_promotion_ha) $(HARECACHE)/rt.td $(BINOUT)/harec
+@@ -361,7 +361,7 @@
+ 
+ tests/26-regression: $(HARECACHE)/rt.o $(HARECACHE)/tests_26_regression.o
+ 	@printf 'LD\t%s\t\n' '$@'
+-	@$(LD) $(LDLINKFLAGS) -T rt/hare.sc -o $@ $(HARECACHE)/rt.o $(HARECACHE)/tests_26_regression.o
++	@$(LD) $(LDLINKFLAGS) $(_rt_ldflags) -o $@ $(HARECACHE)/rt.o $(HARECACHE)/tests_26_regression.o
+ 
+ tests_26_regression_ha = tests/26-regression.ha
+ $(HARECACHE)/tests_26_regression.ssa: $(tests_26_regression_ha) $(HARECACHE)/rt.td $(BINOUT)/harec
+@@ -372,7 +372,7 @@
+ 
+ tests/27-rt: $(HARECACHE)/rt.o $(HARECACHE)/tests_27_rt.o
+ 	@printf 'LD\t%s\t\n' '$@'
+-	@$(LD) $(LDLINKFLAGS) -T rt/hare.sc -o $@ $(HARECACHE)/rt.o $(HARECACHE)/tests_27_rt.o
++	@$(LD) $(LDLINKFLAGS) $(_rt_ldflags) -o $@ $(HARECACHE)/rt.o $(HARECACHE)/tests_27_rt.o
+ 
+ tests_27_rt_ha = tests/27-rt.ha
+ $(HARECACHE)/tests_27_rt.ssa: $(tests_27_rt_ha) $(HARECACHE)/rt.td $(BINOUT)/harec
+@@ -383,7 +383,7 @@
+ 
+ tests/28-insert: $(HARECACHE)/rt.o $(HARECACHE)/tests_28_insert.o
+ 	@printf 'LD\t%s\t\n' '$@'
+-	@$(LD) $(LDLINKFLAGS) -T rt/hare.sc -o $@ $(HARECACHE)/rt.o $(HARECACHE)/tests_28_insert.o
++	@$(LD) $(LDLINKFLAGS) $(_rt_ldflags) -o $@ $(HARECACHE)/rt.o $(HARECACHE)/tests_28_insert.o
+ 
+ tests_28_insert_ha = tests/28-insert.ha
+ $(HARECACHE)/tests_28_insert.ssa: $(tests_28_insert_ha) $(HARECACHE)/rt.td $(BINOUT)/harec
+@@ -394,7 +394,7 @@
+ 
+ tests/29-unarithm: $(HARECACHE)/rt.o $(HARECACHE)/tests_29_unarithm.o
+ 	@printf 'LD\t%s\t\n' '$@'
+-	@$(LD) $(LDLINKFLAGS) -T rt/hare.sc -o $@ $(HARECACHE)/rt.o $(HARECACHE)/tests_29_unarithm.o
++	@$(LD) $(LDLINKFLAGS) $(_rt_ldflags) -o $@ $(HARECACHE)/rt.o $(HARECACHE)/tests_29_unarithm.o
+ 
+ tests_29_unarithm_ha = tests/29-unarithm.ha
+ $(HARECACHE)/tests_29_unarithm.ssa: $(tests_29_unarithm_ha) $(HARECACHE)/rt.td $(BINOUT)/harec
+@@ -405,7 +405,7 @@
+ 
+ tests/30-reduction: $(HARECACHE)/rt.o $(HARECACHE)/tests_30_reduction.o
+ 	@printf 'LD\t%s\t\n' '$@'
+-	@$(LD) $(LDLINKFLAGS) -T rt/hare.sc -o $@ $(HARECACHE)/rt.o $(HARECACHE)/tests_30_reduction.o
++	@$(LD) $(LDLINKFLAGS) $(_rt_ldflags) -o $@ $(HARECACHE)/rt.o $(HARECACHE)/tests_30_reduction.o
+ 
+ tests_30_reduction_ha = tests/30-reduction.ha
+ $(HARECACHE)/tests_30_reduction.ssa: $(tests_30_reduction_ha) $(HARECACHE)/rt.td $(BINOUT)/harec
+@@ -416,7 +416,7 @@
+ 
+ tests/31-postfix: $(HARECACHE)/rt.o $(HARECACHE)/tests_31_postfix.o
+ 	@printf 'LD\t%s\t\n' '$@'
+-	@$(LD) $(LDLINKFLAGS) -T rt/hare.sc -o $@ $(HARECACHE)/rt.o $(HARECACHE)/tests_31_postfix.o
++	@$(LD) $(LDLINKFLAGS) $(_rt_ldflags) -o $@ $(HARECACHE)/rt.o $(HARECACHE)/tests_31_postfix.o
+ 
+ tests_31_postfix_ha = tests/31-postfix.ha
+ $(HARECACHE)/tests_31_postfix.ssa: $(tests_31_postfix_ha) $(HARECACHE)/rt.td $(BINOUT)/harec
+@@ -427,7 +427,7 @@
+ 
+ tests/32-copy: $(HARECACHE)/rt.o $(HARECACHE)/tests_32_copy.o
+ 	@printf 'LD\t%s\t\n' '$@'
+-	@$(LD) $(LDLINKFLAGS) -T rt/hare.sc -o $@ $(HARECACHE)/rt.o $(HARECACHE)/tests_32_copy.o
++	@$(LD) $(LDLINKFLAGS) $(_rt_ldflags) -o $@ $(HARECACHE)/rt.o $(HARECACHE)/tests_32_copy.o
+ 
+ tests_32_copy_ha = tests/32-copy.ha
+ $(HARECACHE)/tests_32_copy.ssa: $(tests_32_copy_ha) $(HARECACHE)/rt.td $(BINOUT)/harec
+@@ -438,7 +438,7 @@
+ 
+ tests/33-yield: $(HARECACHE)/rt.o $(HARECACHE)/tests_33_yield.o
+ 	@printf 'LD\t%s\t\n' '$@'
+-	@$(LD) $(LDLINKFLAGS) -T rt/hare.sc -o $@ $(HARECACHE)/rt.o $(HARECACHE)/tests_33_yield.o
++	@$(LD) $(LDLINKFLAGS) $(_rt_ldflags) -o $@ $(HARECACHE)/rt.o $(HARECACHE)/tests_33_yield.o
+ 
+ tests_33_yield_ha = tests/33-yield.ha
+ $(HARECACHE)/tests_33_yield.ssa: $(tests_33_yield_ha) $(HARECACHE)/rt.td $(BINOUT)/harec
+@@ -449,7 +449,7 @@
+ 
+ tests/34-declarations: $(HARECACHE)/rt.o $(HARECACHE)/testmod.o $(HARECACHE)/tests_34_declarations.o
+ 	@printf 'LD\t%s\t\n' '$@'
+-	@$(LD) $(LDLINKFLAGS) -T rt/hare.sc -o $@ $(HARECACHE)/rt.o $(HARECACHE)/testmod.o $(HARECACHE)/tests_34_declarations.o
++	@$(LD) $(LDLINKFLAGS) $(_rt_ldflags) -o $@ $(HARECACHE)/rt.o $(HARECACHE)/testmod.o $(HARECACHE)/tests_34_declarations.o
+ 
+ tests_34_declarations_ha = tests/34-declarations.ha
+ $(HARECACHE)/tests_34_declarations.ssa: $(tests_34_declarations_ha) $(HARECACHE)/rt.td $(HARECACHE)/testmod.td $(BINOUT)/harec
+@@ -460,7 +460,7 @@
+ 
+ tests/35-floats: $(HARECACHE)/rt.o $(HARECACHE)/tests_35_floats.o
+ 	@printf 'LD\t%s\t\n' '$@'
+-	@$(LD) $(LDLINKFLAGS) -T rt/hare.sc -o $@ $(HARECACHE)/rt.o $(HARECACHE)/tests_35_floats.o
++	@$(LD) $(LDLINKFLAGS) $(_rt_ldflags) -o $@ $(HARECACHE)/rt.o $(HARECACHE)/tests_35_floats.o
+ 
+ tests_35_floats_ha = tests/35-floats.ha
+ $(HARECACHE)/tests_35_floats.ssa: $(tests_35_floats_ha) $(HARECACHE)/rt.td $(BINOUT)/harec
+@@ -471,7 +471,7 @@
+ 
+ tests/36-defines: $(HARECACHE)/rt.o $(HARECACHE)/tests_36_defines.o
+ 	@printf 'LD\t%s\t\n' '$@'
+-	@$(LD) $(LDLINKFLAGS) -T rt/hare.sc -o $@ $(HARECACHE)/rt.o $(HARECACHE)/tests_36_defines.o
++	@$(LD) $(LDLINKFLAGS) $(_rt_ldflags) -o $@ $(HARECACHE)/rt.o $(HARECACHE)/tests_36_defines.o
+ 
+ tests_36_defines_ha = tests/36-defines.ha
+ $(HARECACHE)/tests_36_defines.ssa: $(tests_36_defines_ha) $(HARECACHE)/rt.td $(BINOUT)/harec
+@@ -482,7 +482,7 @@
+ 
+ tests/37-annotations: $(HARECACHE)/rt.o $(HARECACHE)/tests_37_annotations.o
+ 	@printf 'LD\t%s\t\n' '$@'
+-	@$(LD) $(LDLINKFLAGS) -T rt/hare.sc -o $@ $(HARECACHE)/rt.o $(HARECACHE)/tests_37_annotations.o
++	@$(LD) $(LDLINKFLAGS) $(_rt_ldflags) -o $@ $(HARECACHE)/rt.o $(HARECACHE)/tests_37_annotations.o
+ 
+ tests_37_annotations_ha = tests/37-annotations.ha
+ $(HARECACHE)/tests_37_annotations.ssa: $(tests_37_annotations_ha) $(HARECACHE)/rt.td $(BINOUT)/harec
+@@ -493,7 +493,7 @@
+ 
+ tests/38-if_let: $(HARECACHE)/rt.o $(HARECACHE)/tests_38_if_let.o
+ 	@printf 'LD\t%s\t\n' '$@'
+-	@$(LD) $(LDLINKFLAGS) -T rt/hare.sc -o $@ $(HARECACHE)/rt.o $(HARECACHE)/tests_38_if_let.o
++	@$(LD) $(LDLINKFLAGS) $(_rt_ldflags) -o $@ $(HARECACHE)/rt.o $(HARECACHE)/tests_38_if_let.o
+ 
+ tests_38_if_let_ha = tests/38-if_let.ha
+ $(HARECACHE)/tests_38_if_let.ssa: $(tests_38_if_let_ha) $(HARECACHE)/rt.td $(BINOUT)/harec
+diff -ruN a/rt/+darwin/errno.ha b/rt/+darwin/errno.ha
+--- a/rt/+darwin/errno.ha
++++ b/rt/+darwin/errno.ha
+@@ -0,0 +1,113 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++// The values of <sys/errno.h> in the macOS SDK.
++export def EPERM: int = 1;
++export def ENOENT: int = 2;
++export def ESRCH: int = 3;
++export def EINTR: int = 4;
++export def EIO: int = 5;
++export def ENXIO: int = 6;
++export def E2BIG: int = 7;
++export def ENOEXEC: int = 8;
++export def EBADF: int = 9;
++export def ECHILD: int = 10;
++export def EDEADLK: int = 11;
++export def ENOMEM: int = 12;
++export def EACCES: int = 13;
++export def EFAULT: int = 14;
++export def ENOTBLK: int = 15;
++export def EBUSY: int = 16;
++export def EEXIST: int = 17;
++export def EXDEV: int = 18;
++export def ENODEV: int = 19;
++export def ENOTDIR: int = 20;
++export def EISDIR: int = 21;
++export def EINVAL: int = 22;
++export def ENFILE: int = 23;
++export def EMFILE: int = 24;
++export def ENOTTY: int = 25;
++export def ETXTBSY: int = 26;
++export def EFBIG: int = 27;
++export def ENOSPC: int = 28;
++export def ESPIPE: int = 29;
++export def EROFS: int = 30;
++export def EMLINK: int = 31;
++export def EPIPE: int = 32;
++export def EDOM: int = 33;
++export def ERANGE: int = 34;
++export def EAGAIN: int = 35;
++export def EWOULDBLOCK: int = 35;
++export def EINPROGRESS: int = 36;
++export def EALREADY: int = 37;
++export def ENOTSOCK: int = 38;
++export def EDESTADDRREQ: int = 39;
++export def EMSGSIZE: int = 40;
++export def EPROTOTYPE: int = 41;
++export def ENOPROTOOPT: int = 42;
++export def EPROTONOSUPPORT: int = 43;
++export def ESOCKTNOSUPPORT: int = 44;
++export def ENOTSUP: int = 45;
++export def EOPNOTSUPP: int = 102;
++export def EPFNOSUPPORT: int = 46;
++export def EAFNOSUPPORT: int = 47;
++export def EADDRINUSE: int = 48;
++export def EADDRNOTAVAIL: int = 49;
++export def ENETDOWN: int = 50;
++export def ENETUNREACH: int = 51;
++export def ENETRESET: int = 52;
++export def ECONNABORTED: int = 53;
++export def ECONNRESET: int = 54;
++export def ENOBUFS: int = 55;
++export def EISCONN: int = 56;
++export def ENOTCONN: int = 57;
++export def ESHUTDOWN: int = 58;
++export def ETOOMANYREFS: int = 59;
++export def ETIMEDOUT: int = 60;
++export def ECONNREFUSED: int = 61;
++export def ELOOP: int = 62;
++export def ENAMETOOLONG: int = 63;
++export def EHOSTDOWN: int = 64;
++export def EHOSTUNREACH: int = 65;
++export def ENOTEMPTY: int = 66;
++export def EPROCLIM: int = 67;
++export def EUSERS: int = 68;
++export def EDQUOT: int = 69;
++export def ESTALE: int = 70;
++export def EREMOTE: int = 71;
++export def EBADRPC: int = 72;
++export def ERPCMISMATCH: int = 73;
++export def EPROGUNAVAIL: int = 74;
++export def EPROGMISMATCH: int = 75;
++export def EPROCUNAVAIL: int = 76;
++export def ENOLCK: int = 77;
++export def ENOSYS: int = 78;
++export def EFTYPE: int = 79;
++export def EAUTH: int = 80;
++export def ENEEDAUTH: int = 81;
++export def EPWROFF: int = 82;
++export def EDEVERR: int = 83;
++export def EOVERFLOW: int = 84;
++export def EBADEXEC: int = 85;
++export def EBADARCH: int = 86;
++export def ESHLIBVERS: int = 87;
++export def EBADMACHO: int = 88;
++export def ECANCELED: int = 89;
++export def EIDRM: int = 90;
++export def ENOMSG: int = 91;
++export def EILSEQ: int = 92;
++export def ENOATTR: int = 93;
++export def EBADMSG: int = 94;
++export def EMULTIHOP: int = 95;
++export def ENODATA: int = 96;
++export def ENOLINK: int = 97;
++export def ENOSR: int = 98;
++export def ENOSTR: int = 99;
++export def EPROTO: int = 100;
++export def ETIME: int = 101;
++export def ENOPOLICY: int = 103;
++export def ENOTRECOVERABLE: int = 104;
++export def EOWNERDEAD: int = 105;
++export def EQFULL: int = 106;
++export def ENOTCAPABLE: int = 107;
++export def ELAST: int = 107;
+diff -ruN a/rt/+darwin/initfini.ha b/rt/+darwin/initfini.ha
+--- a/rt/+darwin/initfini.ha
++++ b/rt/+darwin/initfini.ha
+@@ -0,0 +1,21 @@
++// ld64 bounds the Mach-O sections of the @init and @fini tables.
++@symbol("section$start$__DATA$__hare_init") const init_start: [*]*fn() void;
++@symbol("section$end$__DATA$__hare_init") const init_end: [*]*fn() void;
++@symbol("section$start$__DATA$__hare_fini") const fini_start: [*]*fn() void;
++@symbol("section$end$__DATA$__hare_fini") const fini_end: [*]*fn() void;
++
++export fn init() void = {
++	const ninit = (&init_end: uintptr - &init_start: uintptr): size
++		/ size(*fn() void);
++	for (let i = 0z; i < ninit; i += 1) {
++		init_start[i]();
++	};
++};
++
++export fn fini() void = {
++	const nfini = (&fini_end: uintptr - &fini_start: uintptr): size
++		/ size(*fn() void);
++	for (let i = 0z; i < nfini; i += 1) {
++		fini_start[i]();
++	};
++};
+diff -ruN a/rt/+darwin/start.ha b/rt/+darwin/start.ha
+--- a/rt/+darwin/start.ha
++++ b/rt/+darwin/start.ha
+@@ -0,0 +1,24 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++let argc: size = 0;
++let argv: *[*]*const u8 = null: *[*]*const u8;
++let envp: *[*]nullable *const u8 = null: *[*]nullable *const u8;
++
++// The real main function.
++@symbol(".main") fn main() void;
++
++export @symbol("main") fn _main(
++	c_argc: int,
++	c_argv: *[*]*const u8,
++	c_envp: *[*]nullable *const u8
++) void = {
++	argc = c_argc: size;
++	argv = c_argv;
++	envp = c_envp;
++
++	init();
++	main();
++	fini();
++	exit(0);
++};
+diff -ruN a/rt/+darwin/syscalls.ha b/rt/+darwin/syscalls.ha
+--- a/rt/+darwin/syscalls.ha
++++ b/rt/+darwin/syscalls.ha
+@@ -0,0 +1,75 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++export @symbol("write") fn write(fd: int, buf: *const opaque, count: size) size;
++
++export @symbol("close") fn close(fd: int) int;
++
++export @symbol("dup2") fn dup2(old: int, new: int) int;
++
++export @symbol("getpid") fn getpid() int;
++
++export def EXIT_SUCCESS: int = 0;
++
++export @symbol("exit") fn exit(status: int) never;
++
++export @symbol("fork") fn fork() int;
++
++export @symbol("execve") fn execve(path: *const u8, argv: *[*]nullable *const u8,
++		envp: *[*]nullable *const u8) int;
++
++export type time_t = i64;
++export type suseconds_t = i32;
++
++export type timeval = struct {
++	tv_sec: time_t,
++	tv_usec: suseconds_t,
++};
++
++export type rusage = struct {
++	ru_utime: timeval,
++	ru_stime: timeval,
++	ru_maxrss: i64,
++	ru_ixrss: i64,
++	ru_idrss: i64,
++	ru_isrss: i64,
++	ru_minflt: i64,
++	ru_majflt: i64,
++	ru_nswap: i64,
++	ru_inblock: i64,
++	ru_oublock: i64,
++	ru_msgsnd: i64,
++	ru_msgrcv: i64,
++	ru_nsignals: i64,
++	ru_nvcsw: i64,
++	ru_nivcsw: i64,
++};
++
++export @symbol("wait4") fn wait4(
++	wpid: int,
++	status: *int,
++	options: int,
++	rusage: nullable *rusage
++) int;
++
++export fn wifexited(status: int) bool = wtermsig(status) == 0;
++export fn wexitstatus(status: int) int = (status & 0xff00) >> 8;
++
++export fn wtermsig(status: int) int = status & 0x7f;
++export fn wifsignaled(status: int) bool =
++	wtermsig(status) != 0o177 && wtermsig(status) != 0;
++
++export @symbol("kill") fn kill(pid: int, signal: int) int;
++
++@symbol("pipe") fn pipe(pipefd: *[2]int) int;
++
++// Darwin has no pipe2: without flags it is pipe.
++export fn pipe2(pipefd: *[2]int, flags: int) int = {
++	if (flags != 0) {
++		abort("pipe2 flags are not supported");
++	};
++	return pipe(pipefd);
++};
++
++export def SIGABRT: int	= 6;
++export def SIGCHLD: int	= 20;

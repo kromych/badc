@@ -1,0 +1,218 @@
+diff -ruN a/include/arch.h b/include/arch.h
+--- a/include/arch.h
++++ b/include/arch.h
+@@ -8,4 +8,10 @@
+ 	X86_64,
+ };
+ 
++// The object format of the target's assembler and linker.
++enum objfmt {
++	OBJFMT_ELF,
++	OBJFMT_MACHO,
++};
++
+ #endif
+diff -ruN a/include/qbe.h b/include/qbe.h
+--- a/include/qbe.h
++++ b/include/qbe.h
+@@ -3,6 +3,7 @@
+ #include <stdbool.h>
+ #include <stddef.h>
+ #include <stdint.h>
++#include "arch.h"
+ #include "util.h"
+ 
+ enum qbe_stype {
+@@ -266,6 +267,7 @@
+ struct qbe_program {
+ 	struct qbe_def *defs;
+ 	struct qbe_def **next;
++	enum objfmt objfmt;
+ };
+ 
+ void qbe_append_def(struct qbe_program *prog, struct qbe_def *def);
+diff -ruN a/src/emit.c b/src/emit.c
+--- a/src/emit.c
++++ b/src/emit.c
+@@ -3,12 +3,15 @@
+ #include <inttypes.h>
+ #include <stdlib.h>
+ #include <stdio.h>
++#include <string.h>
+ #include "check.h"
+ #include "emit.h"
+ #include "qbe.h"
+ #include "types.h"
+ #include "util.h"
+ 
++static enum objfmt objfmt;
++
+ static void
+ emit_qtype(const struct qbe_type *type, bool aggr, bool sign, FILE *out)
+ {
+@@ -105,6 +108,20 @@
+ 	}
+ }
+ 
++// ld64 defines section$start$, section$end$, segment$start$ and segment$end$
++// names itself and spells them without the C underscore QBE prefixes to a
++// Mach-O symbol; quoted, QBE writes the name as it is.
++static void
++emit_global(const char *name, FILE *out)
++{
++	if (objfmt == OBJFMT_MACHO && (strncmp(name, "section$", 8) == 0
++			|| strncmp(name, "segment$", 8) == 0)) {
++		xfprintf(out, "$\"%s\"", name);
++	} else {
++		xfprintf(out, "$%s", name);
++	}
++}
++
+ static void
+ emit_value(const struct qbe_value *val, FILE *out)
+ {
+@@ -116,7 +133,7 @@
+ 		if (val->threadlocal) {
+ 			xfprintf(out, "thread ");
+ 		}
+-		xfprintf(out, "$%s", val->name);
++		emit_global(val->name, out);
+ 		break;
+ 	case QV_LABEL:
+ 		xfprintf(out, "@%s", val->name);
+@@ -201,8 +218,11 @@
+ emit_func(const struct qbe_def *def, FILE *out)
+ {
+ 	assert(def->kind == Q_FUNC);
+-	xfprintf(out, "section \".text.%s\" \"ax\"%s\nfunction", def->name,
+-			def->exported ? " export" : "");
++	// Mach-O has no section per function: ld64 strips code by symbol.
++	if (objfmt == OBJFMT_ELF) {
++		xfprintf(out, "section \".text.%s\" \"ax\"", def->name);
++	}
++	xfprintf(out, "%s\nfunction", def->exported ? " export" : "");
+ 	if (def->func.returns->stype != Q__VOID) {
+ 		xfprintf(out, " ");
+ 		emit_qtype(def->func.returns, true, true, out);
+@@ -307,7 +327,13 @@
+ emit_data(const struct qbe_def *def, FILE *out)
+ {
+ 	assert(def->kind == Q_DATA);
+-	if (def->data.section && def->data.secflags) {
++	if (objfmt == OBJFMT_MACHO && !def->data.section) {
++		// QBE places Mach-O data itself, thread-local data in the
++		// sections of dyld's thread-local variables.
++		if (def->data.threadlocal) {
++			xfprintf(out, "thread");
++		}
++	} else if (def->data.section && def->data.secflags) {
+ 		xfprintf(out, "section \"%s\" \"%s\"",
+ 				def->data.section, def->data.secflags);
+ 	} else if (def->data.section) {
+@@ -346,7 +372,9 @@
+ 			break;
+ 		case QD_SYMOFFS:
+ 			// XXX: ARCH
+-			xfprintf(out, "l $%s + %" PRIi64, item->sym, item->offset);
++			xfprintf(out, "l ");
++			emit_global(item->sym, out);
++			xfprintf(out, " + %" PRIi64, item->offset);
+ 			break;
+ 		}
+ 
+@@ -377,6 +405,7 @@
+ void
+ emit(const struct qbe_program *program, FILE *out)
+ {
++	objfmt = program->objfmt;
+ 	const struct qbe_def *def = program->defs;
+ 	while (def) {
+ 		emit_def(def, out);
+diff -ruN a/src/gen.c b/src/gen.c
+--- a/src/gen.c
++++ b/src/gen.c
+@@ -3669,7 +3669,10 @@
+ 		init->kind = Q_DATA;
+ 		init->exported = false;
+ 		init->data.align = 8;
+-		init->data.section = ".data.hare_init_array";
++		// ld64's section$start$ and section$end$ bound a Mach-O
++		// table, hare.sc an ELF one.
++		init->data.section = ctx->out->objfmt == OBJFMT_MACHO
++			? "__DATA,__hare_init" : ".data.hare_init_array";
+ 		init->data.secflags = NULL;
+ 
+ 		size_t n = snprintf(NULL, 0, ".init.%s", qdef->name);
+@@ -3696,7 +3699,8 @@
+ 		fini->kind = Q_DATA;
+ 		fini->exported = false;
+ 		fini->data.align = 8;
+-		fini->data.section = ".data.hare_fini_array";
++		fini->data.section = ctx->out->objfmt == OBJFMT_MACHO
++			? "__DATA,__hare_fini" : ".data.hare_fini_array";
+ 		fini->data.secflags = NULL;
+ 
+ 		size_t n = snprintf(NULL, 0, ".fini.%s", qdef->name);
+@@ -3723,8 +3727,12 @@
+ 		test->kind = Q_DATA;
+ 		test->exported = false;
+ 		test->data.align = 8;
+-		test->data.section = ".data.hare_test_array";
+-		test->data.secflags = "aw";
++		if (ctx->out->objfmt == OBJFMT_MACHO) {
++			test->data.section = "__DATA,__hare_test";
++		} else {
++			test->data.section = ".data.hare_test_array";
++			test->data.secflags = "aw";
++		}
+ 
+ 		size_t n = snprintf(NULL, 0, ".test.%s", qdef->name);
+ 		char *s = xcalloc(n + 1, 1);
+diff -ruN a/src/main.c b/src/main.c
+--- a/src/main.c
++++ b/src/main.c
+@@ -23,7 +23,7 @@
+ 		"Usage: %s [-a arch] [-D ident[:type]=value] [-M path] [-m symbol] [-N namespace] [-o output] [-T] [-t typedefs] [-v] input.ha...\n\n",
+ 		argv_0);
+ 	xfprintf(stderr,
+-		"-a: set target architecture\n"
++		"-a: set target architecture, with -darwin for Mach-O\n"
+ 		"-D: define a constant\n"
+ 		"-h: print this help text\n"
+ 		"-M: set module path prefix, to be stripped from error messages\n"
+@@ -145,13 +145,22 @@
+ 	}
+ 
+ 	enum arch target;
+-	if (strcmp(targetstr, "aarch64") == 0) {
++	enum objfmt objfmt = OBJFMT_ELF;
++	size_t archlen = strcspn(targetstr, "-");
++	if (strcmp(&targetstr[archlen], "-darwin") == 0) {
++		objfmt = OBJFMT_MACHO;
++	} else if (targetstr[archlen] != '\0') {
++		archlen = 0;
++	}
++#define IS_ARCH(name) (archlen == strlen(name) \
++		&& strncmp(targetstr, name, archlen) == 0)
++	if (IS_ARCH("aarch64")) {
+ 		target = AARCH64;
+-	} else if (strcmp(targetstr, "ppc64le") == 0) {
++	} else if (IS_ARCH("ppc64le") && objfmt == OBJFMT_ELF) {
+ 		target = PPC64LE;
+-	} else if (strcmp(targetstr, "riscv64") == 0) {
++	} else if (IS_ARCH("riscv64") && objfmt == OBJFMT_ELF) {
+ 		target = RISCV64;
+-	} else if (strcmp(targetstr, "x86_64") == 0) {
++	} else if (IS_ARCH("x86_64")) {
+ 		target = X86_64;
+ 	} else {
+ 		xfprintf(stderr, "Unsupported or unrecognized target: %s\n",
+@@ -234,7 +243,7 @@
+ 		fclose(out);
+ 	}
+ 
+-	struct qbe_program prog = {0};
++	struct qbe_program prog = { .objfmt = objfmt };
+ 	gen(&unit, &prog, target, &itbl);
+ 
+ 	FILE *out;

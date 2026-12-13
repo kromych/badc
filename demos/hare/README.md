@@ -20,6 +20,21 @@ python3 demos/hare/smoke.py
 
 `setup.py` fetches all three pinned archives from the `vendor-deps-v1` release
 into `demos/hare/.cache/` and verifies their SHA-256 digests before extracting.
+It then applies `patches/`:
+
+* `harec-mach-o.patch`: an `<arch>-darwin` target (`-a aarch64-darwin`), for
+  which `harec` emits no ELF section names, puts the `@init`, `@fini` and
+  `@test` tables in `__DATA,__hare_init`, `__hare_fini` and `__hare_test`,
+  and writes ld64's `section$start$` / `section$end$` names without QBE's C
+  underscore;
+* `harec-darwin-rt.patch`: the Darwin test runtime (`rt/+darwin`, through
+  libSystem after `rt/+openbsd`), `configs/darwin.mk`, and the platform
+  makefiles naming their own `rt/initfini.ha` and link script;
+* `qbe-apple-section.patch`: QBE writes an Apple `.section` name unquoted.
+
+`darwin_abi.py check FILE...` compares the constants and struct layouts of
+Hare files with the macOS SDK's headers, through a C program compiled by the
+host cc and by badc; `darwin_abi.py errno` generates `rt/+darwin/errno.ha`.
 
 ## What the smoke checks
 
@@ -44,7 +59,11 @@ into `demos/hare/.cache/` and verifies their SHA-256 digests before extracting.
      `hare` 0.26.3 driver (`.bin/hare`), verifying valid ELF64 headers,
      non-zero `_start` entry points, non-executable `PT_GNU_STACK`, and no RWX
      `PT_LOAD` segments.
-4. **Native execution** (Linux `x86_64` and `aarch64`):
+4. **Native execution on macOS** (`aarch64`): checks `rt/+darwin` against the
+   SDK and runs `harec`'s 39-test suite for `aarch64-darwin`, with the
+   `badc`-built `harec` and QBE at `-O0` and `-O`, assembled and linked by
+   `badc`.
+5. **Native execution** (Linux `x86_64` and `aarch64`):
    * runs `harec`'s full 39-test suite (`./tests/run`) on the `badc`-assembled,
      `badc --ld`-linked binaries at both `-O0` and `-O` (including `rt::compile`
      subprocesses invoking the `badc`-built `harec`);
@@ -52,7 +71,7 @@ into `demos/hare/.cache/` and verifies their SHA-256 digests before extracting.
      standard library's `hare test`, with `HAREC`, `QBE`, `AS`, and `LD` all
      backed by `badc`.
 
-5. **badc's own Hare frontend** (`frontend.py`; the smoke runs it when badc
+6. **badc's own Hare frontend** (`frontend.py`; the smoke runs it when badc
    has the `hare` feature, and it runs alone too, with no C toolchain):
    * compiles all 39 `harec` tests with `badc --hare` (no `harec`, no QBE) and
      links them with `badc --ld` for `linux-x64` and `linux-aarch64`; runs
@@ -78,5 +97,5 @@ python3 demos/hare/frontend.py      # BADC names the compiler
 See [`src/hare/README.md`](../../src/hare/README.md) for full documentation of
 the `badc --hare` frontend.
 
-POSIX only: upstream Hare targets POSIX systems (and has no Darwin or Windows
-runtime); on Windows the smoke prints a skip and exits 0.
+POSIX only: upstream Hare targets POSIX systems and has no Darwin or Windows
+runtime; on Windows the smoke prints a skip and exits 0.

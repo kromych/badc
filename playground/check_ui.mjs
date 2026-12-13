@@ -29,6 +29,8 @@ const MIME = {
   ".js": "text/javascript",
   ".css": "text/css",
   ".wasm": "application/wasm",
+  ".webmanifest": "application/manifest+json",
+  ".svg": "image/svg+xml",
 };
 const shotsAt = process.argv.indexOf("--shots");
 const SHOTS = shotsAt > 0 ? process.argv[shotsAt + 1] : null;
@@ -1139,6 +1141,13 @@ async function run(cdp, origin) {
   await cdp.waitFor(`document.querySelector("#asm-pre .asm-line.asm-mapped")`, "Fortran mapped assembly");
   await cdp.shot("fortran-asm");
   console.log("15. Fortran UI: radio switch, syntax highlighting, run output, 150% wrap, Asm line tracking: ok");
+
+  // The browser offers to install the page as an app.
+  const { installabilityErrors } = await cdp.send("Page.getInstallabilityErrors");
+  assert.deepEqual(installabilityErrors, [], JSON.stringify(installabilityErrors));
+  const manifest = await cdp.send("Page.getAppManifest");
+  assert.deepEqual(manifest.errors, [], JSON.stringify(manifest.errors));
+  console.log("16. install: the manifest and its icon make the page installable: ok");
 }
 
 const profile = await mkdtemp(join(tmpdir(), "badc-check-ui-"));

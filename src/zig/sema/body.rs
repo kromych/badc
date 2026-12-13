@@ -1638,7 +1638,7 @@ impl<'a> FnAnalyzer<'a> {
                     let explicit_ty =
                         ty.and_then(|e| self.sema.eval_type_expr(self.file, self.cid, &env, e));
                     let align = align
-                        .and_then(|e| self.sema.eval_comptime_usize(self.file, self.cid, &env, e));
+                        .and_then(|e| self.sema.resolve_align(self.file, self.cid, &env, e));
                     let field_ct = match self.sema.types.get(rhs_ty) {
                         TypeKind::Struct(s) => s.fields.get(i).and_then(|f| f.comptime_val_idx),
                         _ => None,
@@ -1725,7 +1725,7 @@ impl<'a> FnAnalyzer<'a> {
                     .and_then(|e| self.sema.eval_type_expr(self.file, self.cid, &env, e));
                 let align = vd
                     .align
-                    .and_then(|e| self.sema.eval_comptime_usize(self.file, self.cid, &env, e));
+                    .and_then(|e| self.sema.resolve_align(self.file, self.cid, &env, e));
                 let runtime_var = !vd.is_const && !vd.is_comptime;
                 if let Some(t) = explicit_ty.filter(|&t| runtime_var && self.sema.comptime_only(t))
                 {

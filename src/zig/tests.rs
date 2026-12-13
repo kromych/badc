@@ -14976,3 +14976,34 @@ pub fn main() u8 {
     assert_eq!(run_zig_jit(src), 78);
     assert_eq!(run_zig_opt(src), 78);
 }
+
+/// A type's comptime operands are resolved as Zig resolves them: a value
+/// not known at comptime is an error noted with the operand's reason, any
+/// other value coerces to the operand's type, and an alignment is a
+/// nonzero power of two.
+#[test]
+fn a_types_comptime_operands_are_known_and_coerce() {
+    let unknown = "unable to resolve comptime value";
+    let cases = [
+        ("const c: [z]u8 = undefined;", unknown, "types must be comptime-known"),
+        ("const c: [z:0]u8 = undefined;", unknown, "array length must be comptime-known"),
+        ("var c: u32 align(z) = 0;", unknown, "alignment must be comptime-known"),
+        ("const c: *align(z) u32 = undefined;", unknown, "alignment must be comptime-known"),
+        ("const c: [true]u8 = undefined;", "expected type `usize`, found `bool`", ""),
+        ("const c: [-1]u8 = undefined;", "type `usize` cannot represent integer value `-1`", ""),
+        ("const c: [2.5]u8 = undefined;", "fractional component prevents float value `2.5` from coercion to type `usize`", ""),
+        ("var c: u32 align(3) = 0;", "alignment value '3' is not a power of two", ""),
+        ("const c: *align(0) u32 = undefined;", "alignment must be >= 1", ""),
+        ("const c: *align(1:z:4) u32 = undefined;", unknown, "types must be comptime-known"),
+    ];
+    for (decl, msg, note) in cases {
+        let src = format!(
+            "pub fn main() void {{\n    var rt: u32 = 7;\n    _ = &rt;\n    const z: u32 = rt;\n    {decl}\n    _ = &c;\n}}\n"
+        );
+        let errs = compile_errors(&src);
+        let hit = |e: &&ZigError| {
+            e.message == msg && (note.is_empty() || e.notes.iter().any(|n| n.message == note))
+        };
+        assert!(errs.iter().any(|e| hit(&e)), "{}", format_errors(&src, &errs));
+    }
+}

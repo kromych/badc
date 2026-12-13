@@ -18,6 +18,9 @@ use super::{CallSite, ComptimePlace, ComptimeSwitch, DeclBinding, EvalSite, Sema
 use crate::c5::bigint::BigInt;
 use crate::c5::softfloat::{F128, Format};
 
+/// Zig's note for a value of a type expression that is not comptime-known.
+const TYPES: &str = "types must be comptime-known";
+
 /// A comptime place: its slot, the path to it there, its type and the
 /// qualifiers of a pointer to it.
 type SlotPlace = (u32, Vec<ComptimePathStep>, TypeId, PlaceAttrs);
@@ -197,6 +200,58 @@ impl Sema {
     ) -> Option<i128> {
         let cv = self.full_comptime_scope(|s| s.eval_comptime_expr(file, cid, env, expr, None))?;
         cv.val.as_int()
+    }
+
+    /// `expr` as a comptime-known integer of type `ty`, as Zig's `resolveInt`
+    /// takes it: a value not known at comptime is an error noted with
+    /// `reason`, and any other one coerces to `ty`.
+    pub(crate) fn resolve_comptime_int(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        env: &EvalEnv,
+        expr: ExprId,
+        ty: TypeId,
+        reason: &str,
+    ) -> Option<i128> {
+        let span = self.files[file.0 as usize].ast.expr(expr).span;
+        let cp = self.checkpoint();
+        let cv = self.full_comptime_scope(|s| s.eval_comptime_expr(file, cid, env, expr, Some(ty)));
+        let Some(cv) = cv.filter(|cv| !matches!(cv.val, ComptimeVal::RuntimeValue)) else {
+            if !self.reported_since(cp) {
+                let notes = vec![(span, String::from(reason))];
+                self.err_with_notes(file, span, "unable to resolve comptime value", notes);
+            }
+            return None;
+        };
+        let cv = self.coerce_comptime(file, span, cv, ty);
+        if self.reported_since(cp) {
+            return None;
+        }
+        cv.val.as_int()
+    }
+
+    /// `expr` as an alignment, as Zig's `analyzeAsAlign` takes it: a
+    /// comptime-known `u29` that is a power of two.
+    pub(crate) fn resolve_align(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        env: &EvalEnv,
+        expr: ExprId,
+    ) -> Option<u64> {
+        let ty = self.types.intern_int(false, 29);
+        let reason = "alignment must be comptime-known";
+        let a = self.resolve_comptime_int(file, cid, env, expr, ty, reason)? as u64;
+        let span = self.files[file.0 as usize].ast.expr(expr).span;
+        match a {
+            0 => self.err(file, span, "alignment must be >= 1"),
+            _ if !a.is_power_of_two() => {
+                self.err(file, span, format!("alignment value '{a}' is not a power of two"));
+            }
+            _ => return Some(a),
+        }
+        None
     }
 
     /// The sentinel `expr` of a sequence of `elem`, a type `==` compares, as
@@ -532,17 +587,18 @@ impl Sema {
             }
             ExprKind::PtrType(pt) => {
                 let child = self.eval_type_expr(file, cid, env, pt.child)?;
-                let align = pt
-                    .align
-                    .and_then(|e| self.eval_comptime_usize(file, cid, env, e))
+                let align = (pt.align)
+                    .and_then(|e| self.resolve_align(file, cid, env, e))
                     .map(|a| a as u32);
                 let sentinel = pt
                     .sentinel
                     .and_then(|e| self.eval_sentinel(file, cid, env, e, child));
                 let packed = match pt.align_bit_range {
                     Some((b, h)) => Some(PackedOffset {
-                        bit_offset: self.eval_comptime_usize(file, cid, env, b)? as u16,
-                        host_size: self.eval_comptime_usize(file, cid, env, h)? as u16,
+                        bit_offset: self.resolve_comptime_int(file, cid, env, b, TypeId::U16, TYPES)?
+                            as u16,
+                        host_size: self.resolve_comptime_int(file, cid, env, h, TypeId::U16, TYPES)?
+                            as u16,
                     }),
                     None => None,
                 };
@@ -566,9 +622,17 @@ impl Sema {
                 child,
             } => {
                 let child_ty = self.eval_type_expr(file, cid, env, child)?;
-                let len_val = len.map_or(0, |le| {
-                    self.eval_comptime_usize(file, cid, env, le).unwrap_or(0)
-                });
+                // AstGen takes `[n]T`'s length with the reason of a type.
+                let reason = match sentinel {
+                    Some(_) => "array length must be comptime-known",
+                    None => TYPES,
+                };
+                let len_val = match len {
+                    Some(le) => {
+                        self.resolve_comptime_int(file, cid, env, le, TypeId::USIZE, reason)? as u64
+                    }
+                    None => 0,
+                };
                 let sent = sentinel.and_then(|e| self.eval_sentinel(file, cid, env, e, child_ty));
                 self.types.intern_array(len_val, child_ty, sent)
             }

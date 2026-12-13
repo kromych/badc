@@ -1038,7 +1038,7 @@ impl Sema {
                         };
                         self.ensure_type_laid_out(fty);
                         let falign = if let Some(aexpr) = f.align {
-                            self.eval_comptime_usize(file, cid, &BTreeMap::new(), aexpr)
+                            self.resolve_align(file, cid, &BTreeMap::new(), aexpr)
                                 .unwrap_or(0)
                         } else {
                             0
@@ -1131,7 +1131,7 @@ impl Sema {
                         };
                         self.ensure_type_laid_out(fty);
                         let falign = if let Some(aexpr) = f.align {
-                            self.eval_comptime_usize(file, cid, &BTreeMap::new(), aexpr)
+                            self.resolve_align(file, cid, &BTreeMap::new(), aexpr)
                                 .unwrap_or(0)
                         } else {
                             0
@@ -1418,7 +1418,7 @@ impl Sema {
                     .and_then(|e| self.eval_type_expr(file, cid, &BTreeMap::new(), e));
                 let align = vdecl
                     .align
-                    .and_then(|e| self.eval_comptime_usize(file, cid, &BTreeMap::new(), e));
+                    .and_then(|e| self.resolve_align(file, cid, &BTreeMap::new(), e));
 
                 if vdecl.linkage == LinkageKind::Extern {
                     let ty = explicit_ty.unwrap_or(TypeId::U8);
@@ -2338,19 +2338,8 @@ impl Sema {
             )
             .unwrap_or(TypeId::VOID);
 
-        let fn_align = proto.align.and_then(|e| {
-            let a = self.eval_comptime_usize(key.file, key.container, &const_env(&env), e)?;
-            if !a.is_power_of_two() {
-                let span = self.files[key.file.0 as usize].ast.expr(e).span;
-                self.err(
-                    key.file,
-                    span,
-                    format!("alignment value '{a}' is not a power of two"),
-                );
-                return None;
-            }
-            Some(a)
-        });
+        let fn_align = (proto.align)
+            .and_then(|e| self.resolve_align(key.file, key.container, &const_env(&env), e));
         let fn_id = FnId(self.hir_fns.len() as u32);
         let raw_name = proto
             .name

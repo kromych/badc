@@ -1386,9 +1386,10 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 self.load_val_from_addr(paddr, ty)
             }
             HirExprKind::StructInit(fields) => self.lower_struct_init(fields, ty),
-            HirExprKind::ArrayInit(elems) | HirExprKind::VectorInit(elems) => {
-                self.lower_array_init(elems, ty)
+            HirExprKind::ArrayInit { elems, sentinel } => {
+                self.lower_array_init(elems, sentinel.as_deref(), ty)
             }
+            HirExprKind::VectorInit(elems) => self.lower_array_init(elems, None, ty),
             HirExprKind::Splat(val_expr) => {
                 let v = self.lower_expr(val_expr);
                 if let TypeKind::Vector(vi) = self.types().get(ty).clone() {
@@ -1633,7 +1634,12 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         IrVal::Addr(dst)
     }
 
-    fn lower_array_init(&mut self, elems: &[HirExpr], ty: TypeId) -> IrVal {
+    fn lower_array_init(
+        &mut self,
+        elems: &[HirExpr],
+        sentinel: Option<&HirExpr>,
+        ty: TypeId,
+    ) -> IrVal {
         if self.types().is_zero_sized(ty) {
             return IrVal::Void;
         }
@@ -1641,8 +1647,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         let sz = self.types().size_of(ty) as i64;
         let al = self.types().align_of(ty).max(1) as u32;
         self.b.mzero(dst, sz, al);
-        let (child, sentinel) = match self.types().get(ty).clone() {
-            TypeKind::Array(a) => (a.child, a.sentinel),
+        let child = match self.types().get(ty).clone() {
+            TypeKind::Array(a) => a.child,
             TypeKind::Vector(_) => {
                 for (i, e) in elems.iter().enumerate() {
                     let ev = self.lower_expr(e);
@@ -1669,11 +1675,12 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             self.copy_val_to_addr(ev, eaddr, child);
         }
         if let Some(sent) = sentinel {
-            let saddr = self
-                .b
-                .binop_imm(BinOp::Add, dst, (elems.len() as i64) * esz);
-            let sv = self.b.imm(sent as i64);
-            self.store_scalar(saddr, sv, child);
+            let sv = self.lower_expr(sent);
+            if self.terminated {
+                return IrVal::Void;
+            }
+            let saddr = (self.b).binop_imm(BinOp::Add, dst, (elems.len() as i64) * esz);
+            self.copy_val_to_addr(sv, saddr, child);
         }
         IrVal::Addr(dst)
     }
@@ -2921,6 +2928,28 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         true
     }
 
+    /// Panics as `sentinelMismatch(expected, found)` with `operands`, or
+    /// with a message that prints integers of up to 64 bits.
+    fn sentinel_mismatch(&mut self, operands: &[HirExpr]) {
+        let ty = operands[0].ty;
+        let handlers = &self.m.hir.panic_handlers.generic;
+        if let Some(&fid) = handlers.get(&(PanicFn::SentinelMismatch, ty)) {
+            self.lower_direct_call(fid, operands, TypeId::NORETURN, operands[1].span.start);
+            self.b.unreachable();
+            return;
+        }
+        let Some((signed, _)) = self.types().int_info(ty).filter(|i| i.1 <= 64) else {
+            return self.panic_with("sentinel mismatch");
+        };
+        let v = self.lower_expr(&operands[0]);
+        let expected = self.as_scalar(v, ty);
+        let v = self.lower_expr(&operands[1]);
+        let found = self.as_scalar(v, ty);
+        let flags = i64::from(signed) * (SIGNED_OPERAND | SIGNED_OPERAND << 1);
+        let text = "sentinel mismatch: expected ";
+        self.panic_operands(text, expected, ", found ", Some(found), flags);
+    }
+
     /// Panics with `msg`, a safety check's message.
     fn panic_with(&mut self, msg: &str) {
         let off = self.m.intern_bytes(msg.as_bytes(), false);
@@ -3708,21 +3737,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             HirBuiltinOp::CheckSentinel => {
                 if self.safety {
                     let v = self.lower_expr(&args[0]);
-                    let found = self.as_scalar(v, args[0].ty);
-                    let v = self.lower_expr(&args[1]);
-                    let expected = self.as_scalar(v, args[1].ty);
-                    let signed = self.types().int_info(args[0].ty).is_some_and(|i| i.0);
-                    let flags = i64::from(signed) * (SIGNED_OPERAND | SIGNED_OPERAND << 1);
-                    let differs = self.b.binop(BinOp::Ne, found, expected);
-                    let ty = Some(args[1].ty);
-                    self.check_or_panic_with(differs, |this| {
-                        let kind = PanicFn::SentinelMismatch;
-                        if this.call_panic_handler(kind, &[expected, found], ty) {
-                            return;
-                        }
-                        let text = "sentinel mismatch: expected ";
-                        this.panic_operands(text, expected, ", found ", Some(found), flags);
-                    });
+                    let differs = self.as_scalar(v, TypeId::BOOL);
+                    self.check_or_panic_with(differs, |this| this.sentinel_mismatch(&args[1..]));
                 }
                 IrVal::Void
             }

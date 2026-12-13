@@ -11,7 +11,7 @@ use crate::c5::bigint::BigInt;
 use crate::c5::softfloat::{F128, Format};
 use crate::zig::ast::{ContainerLayout, DeclId, PtrSize};
 use crate::zig::hir::{ExternFnId, FnId, GlobalId, HirReloc};
-use crate::zig::types::{ContainerId, FileId, TypeId, TypeKind, TypeTable};
+use crate::zig::types::{ContainerId, FileId, Sentinel, TypeId, TypeKind, TypeTable};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FnTemplateKey {
@@ -1302,8 +1302,8 @@ fn write_comptime_at(
                     }
                     ComptimeVal::Bytes(b) => {
                         let mut data = b.clone();
-                        if p.sentinel == Some(0) {
-                            data.push(0);
+                        if let Some(s) = p.sentinel.and_then(|s| types.sentinel_val(s).as_int()) {
+                            data.push(s as u8);
                         }
                         relocs.push(HirReloc::Bytes {
                             offset: off,
@@ -1385,7 +1385,7 @@ fn write_comptime_at(
                     types,
                     heap,
                     a.child,
-                    &ComptimeVal::Int(sent),
+                    types.sentinel_val(sent),
                     off + (a.len as usize) * elem_sz,
                     out,
                     relocs,
@@ -1532,7 +1532,7 @@ fn write_slot_slice_at(
     types: &TypeTable,
     heap: &ComptimeHeap,
     elem_ty: TypeId,
-    sentinel: Option<i128>,
+    sentinel: Option<Sentinel>,
     slot: u32,
     path: &[ComptimePathStep],
     elem_offset: usize,
@@ -1601,7 +1601,7 @@ fn write_slot_slice_at(
             types,
             heap,
             elem_ty,
-            &ComptimeVal::Int(sent),
+            types.sentinel_val(sent),
             len * elem_sz,
             &mut sub_bytes,
             &mut sub_relocs,

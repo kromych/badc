@@ -168,9 +168,9 @@ impl Sema {
                 let attrs = arg(1)?;
                 let child = arg(2)?.val.as_type()?;
                 let sentinel = match arg(3)?.val {
-                    ComptimeVal::Optional(Some(v)) => v.as_int(),
                     ComptimeVal::Optional(None) | ComptimeVal::Null => None,
-                    v => v.as_int(),
+                    ComptimeVal::Optional(Some(v)) => Some(self.types.intern_sentinel(*v)),
+                    v => Some(self.types.intern_sentinel(v)),
                 };
                 let flag = |s: &Self, f: &str| {
                     s.named_field(attrs.ty, &attrs.val, f)

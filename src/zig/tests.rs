@@ -14539,3 +14539,96 @@ fn a_null_pointer_optional_coerced_to_an_optional_of_it_is_wrapped() {
         run_zig_both(&src, 15);
     }
 }
+
+/// A sentinel is a comptime value of any type `==` compares: it stays in the
+/// sequence's type, follows an array literal's elements, and is what
+/// `@typeInfo`, `@Pointer`, comptime indexing and `@typeName` give.
+#[test]
+fn a_sentinel_of_any_comparable_type_is_kept_in_its_type() {
+    let src = r#"const std = @import("std");
+const E = enum(u8) { a, b, z };
+fn len(p: [*:null]const ?[*:0]const u8) usize {
+    var n: usize = 0;
+    while (p[n] != null) n += 1;
+    return n;
+}
+fn eql(comptime a: []const u8, comptime b: []const u8) bool {
+    return comptime std.mem.eql(u8, a, b);
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    const f = [_:1.5]f32{ 1, 2 };
+    var i: usize = 2;
+    _ = &i;
+    if (f[i] == 1.5) r |= 1;
+    var w = [_]u256{ 5, 1 << 200 };
+    var n: usize = 1;
+    _ = &n;
+    if (w[0..n :1 << 200].len == 1) r |= 2;
+    var e = [_]E{ .a, .z };
+    if (e[0..n :.z].len == 1) r |= 4;
+    var s: [*:0]u8 = @constCast("ab");
+    _ = &s;
+    var env = [_:null]?[*:0]u8{ s, s };
+    const p: [*:null]?[*:0]u8 = &env;
+    if (len(p) == 2) r |= 8;
+    if (std.meta.sentinel([:null]?[*:0]u8).? == null) r |= 16;
+    const P = @Pointer(.many, .{ .@"const" = true }, f64, @as(f64, -0.0));
+    if (@as(u64, @bitCast(@typeInfo(P).pointer.sentinel().?)) >> 63 == 1) r |= 32;
+    const c = comptime blk: {
+        const x = [_:2.5]f64{1.0};
+        const y = x[0..1 :2.5];
+        break :blk x[1] + y[1];
+    };
+    if (c == 5.0) r |= 64;
+    if (eql(@typeName([2:1.5]f32), "[2:1.5]f32") and eql(@typeName([1:true]bool), "[1:true]bool") and
+        eql(@typeName(P), "[*:-0]const f64") and eql(@typeName([*:null]?*u8), "[*:null]?*u8")) r |= 128;
+    return r;
+}
+"#;
+    run_zig_both(src, 255);
+}
+
+/// The safe modes check a slice's sentinel with the element type's `!=`:
+/// a NaN differs from itself, `-0.0` equals `0.0`, and `null` is no payload.
+#[test]
+fn a_slice_sentinel_is_checked_with_the_element_types_inequality() {
+    let aborted = if cfg!(windows) { 3 } else { 134 };
+    let program = |decl: &str, slice: &str| {
+        format!(
+            "const nan: f32 = @bitCast(@as(u32, 0x7fc00000));\nconst x: u8 = 1;\npub fn main() u8 {{\n    var n: usize = 1;\n    _ = &n;\n    var a = {decl};\n    _ = &a;\n    _ = a[0..n {slice}];\n    return 0;\n}}\n"
+        )
+    };
+    let cases = [
+        ("[_]f32{ 1, nan }", ":nan", aborted),
+        ("[_]f32{ 1, -0.0 }", ":0.0", 0),
+        ("[_]u256{ 5, 7 }", ":1 << 200", aborted),
+        ("[_]u256{ 5, 1 << 200 }", ":1 << 200", 0),
+        ("[_]bool{ true, true }", ":false", aborted),
+        ("[_]?*const u8{ &x, &x }", ":null", aborted),
+        ("[_]?*const u8{ &x, null }", ":null", 0),
+    ];
+    for (decl, slice, safe) in cases {
+        let src = program(decl, slice);
+        for (mode, want) in [
+            (BuildMode::Debug, safe),
+            (BuildMode::ReleaseSafe, safe),
+            (BuildMode::ReleaseFast, 0),
+        ] {
+            assert_eq!(vm_status_in(&src, mode), want, "{mode:?}: {decl} {slice}");
+        }
+    }
+}
+
+/// Zig's `checkSentinelType`: a sentinel's type is one `==` compares.
+#[test]
+fn a_sentinel_of_a_type_that_does_not_compare_is_an_error() {
+    let src = "const S = struct { x: u8 };\npub fn main() void {\n    const a = [_:.{ .x = 1 }]S{.{ .x = 0 }};\n    _ = a;\n}\n";
+    let errs = compile_errors(src);
+    assert!(
+        errs.iter()
+            .any(|e| e.message == "non-scalar sentinel type `root.S`"),
+        "{}",
+        format_errors(src, &errs)
+    );
+}

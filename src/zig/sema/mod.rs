@@ -244,7 +244,6 @@ pub struct Sema {
     tuple_types: BTreeMap<Vec<(TypeId, Option<ComptimeKey>)>, TypeId>,
     anon_struct_types: BTreeMap<AnonStructKey, TypeId>,
     pub errors_map: BTreeMap<String, u16>,
-    pub errors_list: Vec<String>,
     pub hir_globals: Vec<HirGlobal>,
     pub hir_extern_fns: Vec<HirExternFn>,
     pub hir_fns: Vec<HirFn>,
@@ -371,7 +370,6 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
         tuple_types: BTreeMap::new(),
         anon_struct_types: BTreeMap::new(),
         errors_map: BTreeMap::new(),
-        errors_list: Vec::new(),
         hir_globals: Vec::new(),
         hir_extern_fns: Vec::new(),
         hir_fns: Vec::new(),
@@ -505,9 +503,10 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
         .map(|f| (f.path.clone(), f.line_map.clone()))
         .collect();
 
+    let errors = sema.types.error_names.clone();
     Ok(HirProgram {
         types: sema.types,
-        errors: sema.errors_list,
+        errors,
         globals: sema.hir_globals,
         extern_fns: sema.hir_extern_fns,
         fns: sema.hir_fns,
@@ -924,8 +923,8 @@ impl Sema {
         if let Some(&code) = self.errors_map.get(name) {
             return code;
         }
-        let code = (self.errors_list.len() + 1) as u16;
-        self.errors_list.push(String::from(name));
+        let code = (self.types.error_names.len() + 1) as u16;
+        self.types.error_names.push(String::from(name));
         self.errors_map.insert(String::from(name), code);
         code
     }
@@ -3534,7 +3533,7 @@ impl Sema {
     pub fn intern_const_seq_global(
         &mut self,
         elem_ty: TypeId,
-        sentinel: Option<i128>,
+        sentinel: Option<Sentinel>,
         val: &ComptimeVal,
         len: usize,
         file: FileId,

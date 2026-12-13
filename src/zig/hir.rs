@@ -594,7 +594,11 @@ pub enum HirExprKind {
 
     /// Struct / array / vector literals.
     StructInit(Vec<(usize, HirExpr)>),
-    ArrayInit(Vec<HirExpr>),
+    /// An array's elements, and the sentinel its type has after them.
+    ArrayInit {
+        elems: Vec<HirExpr>,
+        sentinel: Option<Box<HirExpr>>,
+    },
     VectorInit(Vec<HirExpr>),
     Splat(Box<HirExpr>),
     Shuffle {

@@ -713,7 +713,7 @@ impl<'a> FnAnalyzer<'a> {
                 .sema
                 .types
                 .intern_array(elems.len() as u64, ety, sentinel);
-            (arr, HirExprKind::ArrayInit(elems))
+            (arr, self.array_init(elems, arr, span).kind)
         };
         let mut result = HirExpr { kind, ty, span };
         if by_ptr && !tuple {
@@ -2338,7 +2338,10 @@ impl<'a> FnAnalyzer<'a> {
             }
             ExprKind::StringLit(bytes) => {
                 let len = bytes.len() as u64;
-                let arr_ty = self.sema.types.intern_array(len, TypeId::U8, Some(0));
+                let arr_ty = self
+                    .sema
+                    .types
+                    .intern_array(len, TypeId::U8, Some(Sentinel::ZERO));
                 let ptr_ty = self.sema.types.intern_one_ptr(arr_ty, true);
                 let mut data = bytes;
                 data.push(0);
@@ -3123,7 +3126,7 @@ impl<'a> FnAnalyzer<'a> {
         &mut self,
         expr: ExprId,
         cv: TypedComptime,
-        elem: (TypeId, Option<i128>, usize),
+        elem: (TypeId, Option<Sentinel>, usize),
         span: Span,
     ) -> (Option<HirExpr>, Option<TypedComptime>) {
         let (ety, sent, len) = elem;
@@ -3197,7 +3200,7 @@ impl<'a> FnAnalyzer<'a> {
     fn const_seq_ptr(
         &mut self,
         elem_ty: TypeId,
-        sentinel: Option<i128>,
+        sentinel: Option<Sentinel>,
         val: &ComptimeVal,
         len: usize,
         span: Span,
@@ -3241,6 +3244,26 @@ impl<'a> FnAnalyzer<'a> {
                 HirExpr { kind, ty, span }
             }
         }
+    }
+
+    /// The array `elems` of type `ty`, followed by the sentinel `ty` has.
+    fn array_init(&mut self, elems: Vec<HirExpr>, ty: TypeId, span: Span) -> HirExpr {
+        let sentinel = match self.sema.types.get(ty) {
+            TypeKind::Array(a) => a.sentinel.map(|s| (s, a.child)),
+            _ => None,
+        };
+        let sentinel = sentinel.map(|(s, child)| Box::new(self.sentinel_hir(s, child, span)));
+        HirExpr {
+            kind: HirExprKind::ArrayInit { elems, sentinel },
+            ty,
+            span,
+        }
+    }
+
+    /// The sentinel `s` as a value of `elem`.
+    fn sentinel_hir(&mut self, s: Sentinel, elem: TypeId, span: Span) -> HirExpr {
+        let v = TypedComptime::new(elem, self.sema.types.sentinel_val(s).clone());
+        self.comptime_to_hir(v, Some(elem), span)
     }
 
     fn comptime_to_hir(
@@ -5636,10 +5659,7 @@ impl<'a> FnAnalyzer<'a> {
                 span,
             }),
         ];
-        // TODO(#2760): the sentinels of wider integers and of other types.
-        let narrow =
-            matches!(self.sema.types.get(elem_ty), TypeKind::Int { bits, .. } if *bits <= 64);
-        if let Some(value) = sent.filter(|_| narrow) {
+        if let Some(value) = sent {
             let at_end = HirExpr {
                 kind: HirExprKind::Index {
                     base: Box::new(local(ptr_local, mptr_ty)),
@@ -5656,16 +5676,21 @@ impl<'a> FnAnalyzer<'a> {
                 ty: elem_ty,
                 span,
             };
-            let expected = HirExpr {
-                kind: HirExprKind::Int(value),
-                ty: elem_ty,
-                span,
+            let expected = self.sentinel_hir(value, elem_ty, span);
+            // `!=` of the element type: `null` is no payload, a NaN differs.
+            let differs = match expected.kind {
+                HirExprKind::Null => HirExpr {
+                    kind: HirExprKind::OptionalIsSome(Box::new(at_end.clone())),
+                    ty: TypeId::BOOL,
+                    span,
+                },
+                _ => self.binary_hir(BinaryOp::Ne, at_end.clone(), expected.clone(), span),
             };
             self.sema.generic_panic(PanicFn::SentinelMismatch, elem_ty);
             stmts.push(HirStmt::Expr(HirExpr {
                 kind: HirExprKind::Builtin {
                     op: HirBuiltinOp::CheckSentinel,
-                    args: vec![at_end, expected],
+                    args: vec![differs, expected, at_end],
                 },
                 ty: TypeId::VOID,
                 span,
@@ -6260,11 +6285,7 @@ impl<'a> FnAnalyzer<'a> {
                     elems.push(self.coerce_value(*ve, e, child_ty));
                 }
             }
-            return HirExpr {
-                kind: HirExprKind::ArrayInit(elems),
-                ty: arr_ty,
-                span,
-            };
+            return self.array_init(elems, arr_ty, span);
         }
 
         let explicit_ty = if let Some(te) = ty_expr {
@@ -6373,11 +6394,7 @@ impl<'a> FnAnalyzer<'a> {
                             elems.push(self.coerce_value(*ve, h, a.child));
                         }
                     }
-                    return HirExpr {
-                        kind: HirExprKind::ArrayInit(elems),
-                        ty,
-                        span,
-                    };
+                    return self.array_init(elems, ty, span);
                 }
                 TypeKind::Vector(v) => {
                     let mut elems = Vec::with_capacity(fields.len());
@@ -11284,12 +11301,12 @@ impl<'a> FnAnalyzer<'a> {
             }
             "errorName" => {
                 let err = self.check_expr(args[0], None);
-                let str_ty = self.sema.types.intern_slice(TypeId::U8, true, Some(0));
+                let str_ty = (self.sema.types).intern_slice(TypeId::U8, true, Some(Sentinel::ZERO));
                 (HirBuiltinOp::ErrorName, str_ty, vec![err])
             }
             "tagName" => {
                 let val = self.check_expr(args[0], None);
-                let str_ty = self.sema.types.intern_slice(TypeId::U8, true, Some(0));
+                let str_ty = (self.sema.types).intern_slice(TypeId::U8, true, Some(Sentinel::ZERO));
                 (HirBuiltinOp::TagName, str_ty, vec![val])
             }
             "fence" => (HirBuiltinOp::Fence, TypeId::VOID, Vec::new()),
@@ -11489,11 +11506,7 @@ impl<'a> FnAnalyzer<'a> {
             let e = self.extract_destructure_elem(base, src_ty, i as usize, span);
             elems.push(self.coerce_hir(e, child));
         }
-        let result = HirExpr {
-            kind: HirExprKind::ArrayInit(elems),
-            ty: dst_ty,
-            span,
-        };
+        let result = self.array_init(elems, dst_ty, span);
         HirExpr {
             kind: HirExprKind::Block(HirBlock {
                 label: None,
@@ -11547,14 +11560,13 @@ impl<'a> FnAnalyzer<'a> {
             };
             elems.push(self.coerce_hir(v, elem));
         }
-        let kind = match vector {
-            true => HirExprKind::VectorInit(elems),
-            false => HirExprKind::ArrayInit(elems),
-        };
-        let result = HirExpr {
-            kind,
-            ty: dst_ty,
-            span,
+        let result = match vector {
+            true => HirExpr {
+                kind: HirExprKind::VectorInit(elems),
+                ty: dst_ty,
+                span,
+            },
+            false => self.array_init(elems, dst_ty, span),
         };
         HirExpr {
             kind: HirExprKind::Block(HirBlock {
@@ -11892,7 +11904,7 @@ impl<'a> FnAnalyzer<'a> {
             // `[:s]T` -> `[*:s]T` and `[:0]T` -> `[*c]T`: the slice's pointer.
             let to_ptr = match dp.size {
                 PtrSize::Many => sp.sentinel.is_some() && sp.sentinel == dp.sentinel,
-                PtrSize::C => sp.sentinel == Some(0),
+                PtrSize::C => sp.sentinel == Some(Sentinel::ZERO),
                 _ => false,
             };
             if sp.size == PtrSize::Slice && to_ptr {

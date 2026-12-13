@@ -8,12 +8,24 @@ use alloc::vec::Vec;
 use crate::c5::codegen::{LongDoubleKind, Target};
 
 use super::ast::{ContainerLayout, ExprId, PtrSize};
+use super::sema::comptime_val::{ComptimeKey, ComptimeVal};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TypeId(pub u32);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct FileId(pub u32);
+
+/// The sentinel of an array or pointer type: a comptime value of its element
+/// type, interned by value, so that two sequences whose element types
+/// coerce in memory compare their sentinels by id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Sentinel(u32);
+
+impl Sentinel {
+    /// The integer 0, of a string's `[:0]`.
+    pub const ZERO: Sentinel = Sentinel(0);
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ContainerId(pub u32);
@@ -101,7 +113,7 @@ pub struct PtrTypeInfo {
     pub is_volatile: bool,
     pub is_allowzero: bool,
     pub align: Option<u32>,
-    pub sentinel: Option<i128>,
+    pub sentinel: Option<Sentinel>,
     pub child: TypeId,
     pub packed: Option<PackedOffset>,
 }
@@ -123,7 +135,7 @@ impl PtrTypeInfo {
 pub struct ArrayTypeInfo {
     pub len: u64,
     pub child: TypeId,
-    pub sentinel: Option<i128>,
+    pub sentinel: Option<Sentinel>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -286,6 +298,10 @@ pub struct TypeTable {
     fn_cache: BTreeMap<FnTypeInfo, TypeId>,
     /// The name of each inferred error set, an error set no other is equal to.
     inferred_names: BTreeMap<TypeId, String>,
+    sentinels: Vec<ComptimeVal>,
+    sentinel_ids: BTreeMap<ComptimeKey, Sentinel>,
+    /// The name of each error, by its code less one.
+    pub error_names: Vec<String>,
 }
 
 /// Whether `name` is a primitive's, which a declaration may take only as
@@ -363,7 +379,11 @@ impl TypeTable {
             err_set_cache: BTreeMap::new(),
             fn_cache: BTreeMap::new(),
             inferred_names: BTreeMap::new(),
+            sentinels: Vec::new(),
+            sentinel_ids: BTreeMap::new(),
+            error_names: Vec::new(),
         };
+        tt.intern_sentinel(ComptimeVal::Int(0));
         let push = |tt: &mut Self, k: TypeKind| -> TypeId {
             let id = TypeId(tt.types.len() as u32);
             tt.types.push(k);
@@ -610,7 +630,7 @@ impl TypeTable {
         &mut self,
         child: TypeId,
         is_const: bool,
-        sentinel: Option<i128>,
+        sentinel: Option<Sentinel>,
     ) -> TypeId {
         self.intern_ptr(PtrTypeInfo {
             size: PtrSize::Slice,
@@ -641,7 +661,7 @@ impl TypeTable {
         &mut self,
         child: TypeId,
         is_const: bool,
-        sentinel: Option<i128>,
+        sentinel: Option<Sentinel>,
     ) -> TypeId {
         self.intern_ptr(PtrTypeInfo {
             size: PtrSize::Many,
@@ -655,7 +675,7 @@ impl TypeTable {
         })
     }
 
-    pub fn intern_array(&mut self, len: u64, child: TypeId, sentinel: Option<i128>) -> TypeId {
+    pub fn intern_array(&mut self, len: u64, child: TypeId, sentinel: Option<Sentinel>) -> TypeId {
         let info = ArrayTypeInfo {
             len,
             child,
@@ -793,7 +813,7 @@ impl TypeTable {
         child: TypeId,
         a: &PtrTypeInfo,
         b: &PtrTypeInfo,
-        sentinel: Option<i128>,
+        sentinel: Option<Sentinel>,
     ) -> TypeId {
         let align = self.peer_ptr_align(a, b);
         self.intern_ptr(PtrTypeInfo {
@@ -822,8 +842,8 @@ impl TypeTable {
         start: Option<u64>,
         end: Option<u64>,
         ends_at_len: bool,
-        seq_sentinel: Option<i128>,
-        sentinel: Option<i128>,
+        seq_sentinel: Option<Sentinel>,
+        sentinel: Option<Sentinel>,
     ) -> TypeId {
         let attrs = self.elem_place(attrs, elem, start);
         let sentinel = sentinel.or(seq_sentinel.filter(|_| ends_at_len));
@@ -836,8 +856,113 @@ impl TypeTable {
         }
     }
 
+    /// The sentinel `val`, a comptime value of a sequence's element type.
+    pub fn intern_sentinel(&mut self, val: ComptimeVal) -> Sentinel {
+        let key = val.to_key();
+        if let Some(&s) = self.sentinel_ids.get(&key) {
+            return s;
+        }
+        let s = Sentinel(self.sentinels.len() as u32);
+        self.sentinels.push(val);
+        self.sentinel_ids.insert(key, s);
+        s
+    }
+
+    pub fn sentinel_val(&self, s: Sentinel) -> &ComptimeVal {
+        &self.sentinels[s.0 as usize]
+    }
+
+    /// `v`, of type `ty`, as Zig prints a value in `@compileLog` and in a
+    /// type's name; `bytes` reads the string a pointer refers to.
+    pub fn value_text(
+        &self,
+        v: &ComptimeVal,
+        ty: TypeId,
+        bytes: &dyn Fn(&ComptimeVal) -> Option<Vec<u8>>,
+    ) -> String {
+        let list = |items: Vec<String>| match items.is_empty() {
+            true => String::from(".{}"),
+            false => format!(".{{ {} }}", items.join(", ")),
+        };
+        match (v, self.get(ty)) {
+            (ComptimeVal::RuntimeValue, _) => String::from("[runtime value]"),
+            (ComptimeVal::Undef, _) => String::from("undefined"),
+            (ComptimeVal::Void, _) => String::from("{}"),
+            (ComptimeVal::Null | ComptimeVal::Optional(None), _) => String::from("null"),
+            (ComptimeVal::Bool(b), _) => format!("{b}"),
+            (ComptimeVal::Int(i), TypeKind::Enum(e)) => {
+                match e.fields.iter().find(|f| f.value == *i) {
+                    Some(f) => format!(".{}", f.name),
+                    None => format!("@enumFromInt({i})"),
+                }
+            }
+            (ComptimeVal::Int(i), _) => format!("{i}"),
+            (ComptimeVal::BigInt(b), _) => format!("{b}"),
+            (ComptimeVal::Float(f), _) => format!("{f}"),
+            (ComptimeVal::Type(t), _) => self.type_name(*t),
+            (ComptimeVal::EnumLiteral(n), _) => format!(".{n}"),
+            (ComptimeVal::Error(c) | ComptimeVal::ErrorUnion(Err(c)), _) => {
+                let name = self.error_names.get((*c as usize).wrapping_sub(1));
+                format!("error.{}", name.map_or("?", |n| n.as_str()))
+            }
+            (ComptimeVal::Optional(Some(p)), TypeKind::Optional(c)) => {
+                self.value_text(p, *c, bytes)
+            }
+            (ComptimeVal::ErrorUnion(Ok(p)), TypeKind::ErrorUnion { payload, .. }) => {
+                self.value_text(p, *payload, bytes)
+            }
+            (ComptimeVal::Bytes(b), _) => format!("{:?}", String::from_utf8_lossy(b)),
+            (
+                ComptimeVal::Array(e) | ComptimeVal::Vector(e),
+                TypeKind::Array(ArrayTypeInfo { child, .. }),
+            )
+            | (
+                ComptimeVal::Array(e) | ComptimeVal::Vector(e),
+                TypeKind::Vector(VectorTypeInfo { child, .. }),
+            ) => {
+                let items = e.iter().map(|x| self.value_text(x, *child, bytes));
+                list(items.collect())
+            }
+            (ComptimeVal::Struct(vals), TypeKind::Struct(s)) => {
+                let items = (s.fields.iter().zip(vals)).map(|(f, x)| {
+                    let t = self.value_text(x, f.ty, bytes);
+                    if s.is_tuple {
+                        t
+                    } else {
+                        format!(".{} = {t}", f.name)
+                    }
+                });
+                list(items.collect())
+            }
+            (
+                ComptimeVal::Union {
+                    field_idx, payload, ..
+                },
+                TypeKind::Union(u),
+            ) => match u.fields.get(*field_idx) {
+                Some(f) => {
+                    let t = self.value_text(payload, f.ty, bytes);
+                    format!(".{{ .{} = {t} }}", f.name)
+                }
+                None => String::from(".{}"),
+            },
+            (ComptimeVal::Ptr(_) | ComptimeVal::Slice { .. }, TypeKind::Pointer(_)) => {
+                match bytes(v) {
+                    Some(b) => format!("{:?}", String::from_utf8_lossy(&b)),
+                    None => String::from("[pointer]"),
+                }
+            }
+            _ => String::from("[value]"),
+        }
+    }
+
+    /// The sentinel `s` of a sequence of `child`, as a type's name gives it.
+    fn sentinel_text(&self, s: Sentinel, child: TypeId) -> String {
+        self.value_text(self.sentinel_val(s), child, &|_| None)
+    }
+
     /// The sentinel of the sequence a value of `ty` is sliced as.
-    pub fn seq_sentinel(&self, ty: TypeId) -> Option<i128> {
+    pub fn seq_sentinel(&self, ty: TypeId) -> Option<Sentinel> {
         match self.get(ty) {
             TypeKind::Array(a) => a.sentinel,
             TypeKind::Pointer(p) => match self.get(p.child) {
@@ -858,7 +983,7 @@ impl TypeTable {
         size: PtrSize,
         child: TypeId,
         attrs: PlaceAttrs,
-        sentinel: Option<i128>,
+        sentinel: Option<Sentinel>,
     ) -> TypeId {
         self.intern_ptr(PtrTypeInfo {
             size,
@@ -1449,7 +1574,10 @@ impl TypeTable {
             }
             TypeKind::Float { bits } => format!("f{bits}"),
             TypeKind::Pointer(p) => {
-                let s = p.sentinel.map(|s| format!(":{s}")).unwrap_or_default();
+                let s = (p
+                    .sentinel
+                    .map(|s| format!(":{}", self.sentinel_text(s, p.child))))
+                .unwrap_or_default();
                 let mut name = match p.size {
                     PtrSize::One => String::from("*"),
                     PtrSize::Many => format!("[*{s}]"),
@@ -1476,7 +1604,10 @@ impl TypeTable {
                 name + &self.type_name(p.child)
             }
             TypeKind::Array(a) => {
-                let s = a.sentinel.map(|s| format!(":{s}")).unwrap_or_default();
+                let s = (a
+                    .sentinel
+                    .map(|s| format!(":{}", self.sentinel_text(s, a.child))))
+                .unwrap_or_default();
                 format!("[{}{s}]{}", a.len, self.type_name(a.child))
             }
             TypeKind::Vector(v) => format!("@Vector({}, {})", v.len, self.type_name(v.child)),

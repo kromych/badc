@@ -46,7 +46,9 @@ It is the opt-in `zig` Cargo feature, part of neither `default` nor `full`
    saturating and `*WithOverflow` arithmetic, packed field access, optionals
    and error unions, inline `asm`, the `--zig-test` runner, and DWARF line
    and variable information: a unit of `DW_LANG_Zig`, each function under
-   its declaration's name, and a call's row at its `(`, as in Zig.
+   its declaration's name, and a call's row at its `(`, as in Zig. Debug
+   and ReleaseSafe make Zig's run-time safety checks, a bare union's tag
+   and a slice's sentinel among them, and store `undefined` as 0xaa bytes.
 5. **Bundled modules (`stdlib.rs`)**: `builtin`, generated for the target,
    the build mode and whether tests are built, and a `std` written in Zig:
    `builtin`, `Target`, `c`, `debug`, `log`, `os`, `fs`, `mem`, `heap`,
@@ -88,10 +90,6 @@ builds each one on its own. `-c -o` does not take C inputs beside Zig ones.
 
 ## Limitations
 
-- Debug and ReleaseSafe make Zig's run-time safety checks and store
-  `undefined` as 0xaa bytes, but do not check the tag of a bare union,
-  which has none here, nor a sentinel other than an integer of up to 64
-  bits.
 - `f80` and `f128` objects hold their storage formats, and `c_longdouble`
   is the target's C `long double`, but run-time arithmetic on them runs
   in binary64, as on C's `long double`: a value that needs more than 53

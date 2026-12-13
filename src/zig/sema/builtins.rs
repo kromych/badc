@@ -293,7 +293,9 @@ impl Sema {
                             format!(
                                 "@as({}, {})",
                                 self.types.type_name(v.ty),
-                                self.comptime_text(&v)
+                                (self.types).value_text(&v.val, v.ty, &|p| {
+                                    p.as_bytes(&self.heap, &self.types)
+                                })
                             )
                         }
                         None => String::from("[unresolved]"),
@@ -331,9 +333,9 @@ impl Sema {
                     );
                     return None;
                 };
-                let arr_ty = self
-                    .types
-                    .intern_array(data.len() as u64, TypeId::U8, Some(0));
+                let arr_ty =
+                    self.types
+                        .intern_array(data.len() as u64, TypeId::U8, Some(Sentinel::ZERO));
                 let ptr_ty = self.types.intern_one_ptr(arr_ty, true);
                 Some(TypedComptime::new(
                     ptr_ty,
@@ -527,8 +529,7 @@ impl Sema {
             "errorName" => {
                 let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
                 let ename = match val.val {
-                    ComptimeVal::Error(c) if c > 0 => self
-                        .errors_list
+                    ComptimeVal::Error(c) if c > 0 => (self.types.error_names)
                         .get((c - 1) as usize)
                         .cloned()
                         .unwrap_or_default(),
@@ -559,7 +560,7 @@ impl Sema {
                 let out = match val.val {
                     ComptimeVal::Error(c) | ComptimeVal::ErrorUnion(Err(c)) => {
                         if !self.error_set_holds(dst_set, c) {
-                            let name = self.errors_list[usize::from(c) - 1].clone();
+                            let name = self.types.error_names[usize::from(c) - 1].clone();
                             let set = self.types.type_name(dst_set);
                             let msg = format!("'error.{name}' not a member of error set '{set}'");
                             self.err(file, span, msg);
@@ -897,7 +898,9 @@ impl Sema {
         let f = &self.files[file.0 as usize];
         let lc = f.line_map.line_col(span.start);
         let fn_name = enclosing_fn_name(&f.ast, span).unwrap_or_default();
-        let str_ty = self.types.intern_slice(TypeId::U8, true, Some(0));
+        let str_ty = self
+            .types
+            .intern_slice(TypeId::U8, true, Some(Sentinel::ZERO));
         let mut vals = Vec::new();
         for s in [module, path, fn_name] {
             let lit = self.string_literal(s.into_bytes());
@@ -1055,7 +1058,7 @@ impl Sema {
                             ComptimeVal::Bytes(b) => ComptimePtr::Bytes {
                                 bytes: b,
                                 offset: 0,
-                                nul_terminated: p.sentinel == Some(0),
+                                nul_terminated: p.sentinel == Some(Sentinel::ZERO),
                                 within: None,
                             },
                             _ => ComptimePtr::Null,
@@ -1743,7 +1746,7 @@ impl Sema {
     pub fn string_literal(&mut self, bytes: Vec<u8>) -> TypedComptime {
         let arr_ty = self
             .types
-            .intern_array(bytes.len() as u64, TypeId::U8, Some(0));
+            .intern_array(bytes.len() as u64, TypeId::U8, Some(Sentinel::ZERO));
         let ptr_ty = self.types.intern_one_ptr(arr_ty, true);
         let ptr = ComptimePtr::Bytes {
             bytes,
@@ -2017,86 +2020,6 @@ impl Sema {
         (*link_name, *is_exported) = (name, true);
         if let Some(fid) = fid {
             self.hir_fns[fid.0 as usize].is_weak = is_weak;
-        }
-    }
-
-    /// `v` as Zig's `@compileLog` prints a value.
-    fn comptime_text(&self, v: &TypedComptime) -> String {
-        let list = |items: Vec<String>| match items.is_empty() {
-            true => String::from(".{}"),
-            false => format!(".{{ {} }}", items.join(", ")),
-        };
-        match (&v.val, self.types.get(v.ty)) {
-            (ComptimeVal::RuntimeValue, _) => String::from("[runtime value]"),
-            (ComptimeVal::Undef, _) => String::from("undefined"),
-            (ComptimeVal::Void, _) => String::from("{}"),
-            (ComptimeVal::Null | ComptimeVal::Optional(None), _) => String::from("null"),
-            (ComptimeVal::Bool(b), _) => format!("{b}"),
-            (ComptimeVal::Int(i), TypeKind::Enum(e)) => {
-                match e.fields.iter().find(|f| f.value == *i) {
-                    Some(f) => format!(".{}", f.name),
-                    None => format!("@enumFromInt({i})"),
-                }
-            }
-            (ComptimeVal::Int(i), _) => format!("{i}"),
-            (ComptimeVal::BigInt(b), _) => format!("{b}"),
-            (ComptimeVal::Float(f), _) => format!("{f}"),
-            (ComptimeVal::Type(t), _) => self.types.type_name(*t),
-            (ComptimeVal::EnumLiteral(n), _) => format!(".{n}"),
-            (ComptimeVal::Error(c) | ComptimeVal::ErrorUnion(Err(c)), _) => {
-                let name = self.errors_list.get((*c as usize).wrapping_sub(1));
-                format!("error.{}", name.map_or("?", |n| n.as_str()))
-            }
-            (ComptimeVal::Optional(Some(p)), TypeKind::Optional(c)) => {
-                self.comptime_text(&TypedComptime::new(*c, (**p).clone()))
-            }
-            (ComptimeVal::ErrorUnion(Ok(p)), TypeKind::ErrorUnion { payload, .. }) => {
-                self.comptime_text(&TypedComptime::new(*payload, (**p).clone()))
-            }
-            (ComptimeVal::Bytes(b), _) => format!("{:?}", String::from_utf8_lossy(b)),
-            (
-                ComptimeVal::Array(e) | ComptimeVal::Vector(e),
-                TypeKind::Array(ArrayTypeInfo { child, .. }),
-            )
-            | (
-                ComptimeVal::Array(e) | ComptimeVal::Vector(e),
-                TypeKind::Vector(VectorTypeInfo { child, .. }),
-            ) => {
-                let items = e
-                    .iter()
-                    .map(|x| self.comptime_text(&TypedComptime::new(*child, x.clone())));
-                list(items.collect())
-            }
-            (ComptimeVal::Struct(vals), TypeKind::Struct(s)) => {
-                let items = (s.fields.iter().zip(vals)).map(|(f, x)| {
-                    let t = self.comptime_text(&TypedComptime::new(f.ty, x.clone()));
-                    if s.is_tuple {
-                        t
-                    } else {
-                        format!(".{} = {t}", f.name)
-                    }
-                });
-                list(items.collect())
-            }
-            (
-                ComptimeVal::Union {
-                    field_idx, payload, ..
-                },
-                TypeKind::Union(u),
-            ) => match u.fields.get(*field_idx) {
-                Some(f) => {
-                    let t = self.comptime_text(&TypedComptime::new(f.ty, (**payload).clone()));
-                    format!(".{{ .{} = {t} }}", f.name)
-                }
-                None => String::from(".{}"),
-            },
-            (ComptimeVal::Ptr(_) | ComptimeVal::Slice { .. }, TypeKind::Pointer(_)) => {
-                match v.val.as_bytes(&self.heap, &self.types) {
-                    Some(b) => format!("{:?}", String::from_utf8_lossy(&b)),
-                    None => String::from("[pointer]"),
-                }
-            }
-            _ => String::from("[value]"),
         }
     }
 

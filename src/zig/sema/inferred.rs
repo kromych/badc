@@ -216,8 +216,7 @@ impl Sema {
     /// Whether the error `code` is a value of the error set `set`, or `set`
     /// is not resolved yet.
     pub(crate) fn error_set_holds(&mut self, set: TypeId, code: u16) -> bool {
-        let name = self
-            .errors_list
+        let name = (self.types.error_names)
             .get(usize::from(code).wrapping_sub(1))
             .cloned();
         match (self.collecting(set), self.error_set_members(set), name) {

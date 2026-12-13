@@ -58,7 +58,7 @@ pub enum EvalFlow {
 
 /// The sentinel of `a ++ b`: the right operand's, unless the left one has a
 /// different one.
-pub(crate) fn cat_sentinel(lhs: Option<i128>, rhs: Option<i128>) -> Option<i128> {
+pub(crate) fn cat_sentinel(lhs: Option<Sentinel>, rhs: Option<Sentinel>) -> Option<Sentinel> {
     if lhs.is_none() || lhs == rhs {
         rhs
     } else {
@@ -199,8 +199,8 @@ impl Sema {
         cv.val.as_int()
     }
 
-    /// The sentinel `expr` of a sequence of `elem`, as the integer that
-    /// represents it: an enum literal is its tag's value.
+    /// The sentinel `expr` of a sequence of `elem`, a type `==` compares, as
+    /// Zig's `checkSentinelType` requires.
     pub(crate) fn eval_sentinel(
         &mut self,
         file: FileId,
@@ -208,11 +208,17 @@ impl Sema {
         env: &EvalEnv,
         expr: ExprId,
         elem: TypeId,
-    ) -> Option<i128> {
+    ) -> Option<Sentinel> {
+        let span = self.files[file.0 as usize].ast.expr(expr).span;
+        if !self.types.equality_comparable(elem) {
+            let msg = format!("non-scalar sentinel type `{}`", self.types.type_name(elem));
+            self.err(file, span, msg);
+            return None;
+        }
         let cv =
             self.full_comptime_scope(|s| s.eval_comptime_expr(file, cid, env, expr, Some(elem)))?;
-        let span = self.files[file.0 as usize].ast.expr(expr).span;
-        self.coerce_comptime(file, span, cv, elem).val.as_int()
+        let cv = self.coerce_comptime(file, span, cv, elem);
+        Some(self.types.intern_sentinel(cv.val))
     }
 
     pub(crate) fn eval_comptime_usize(
@@ -331,7 +337,7 @@ impl Sema {
     }
 
     /// The element type, sentinel and pointer-ness of a `++` or `**` operand.
-    pub(crate) fn seq_shape(&self, ty: TypeId) -> (TypeId, Option<i128>, bool) {
+    pub(crate) fn seq_shape(&self, ty: TypeId) -> (TypeId, Option<Sentinel>, bool) {
         match self.types.get(ty) {
             TypeKind::Array(a) => (a.child, a.sentinel, false),
             TypeKind::Pointer(p) => match self.types.get(p.child) {
@@ -659,9 +665,9 @@ impl Sema {
                 EvalFlow::Value(out)
             }
             ExprKind::StringLit(bytes) => {
-                let arr_ty = self
-                    .types
-                    .intern_array(bytes.len() as u64, TypeId::U8, Some(0));
+                let arr_ty =
+                    self.types
+                        .intern_array(bytes.len() as u64, TypeId::U8, Some(Sentinel::ZERO));
                 let ptr_ty = self.types.intern_one_ptr(arr_ty, true);
                 let cv = TypedComptime::new(
                     ptr_ty,
@@ -1111,7 +1117,7 @@ impl Sema {
             None => SliceEnd::Len,
         };
         let sent = sentinel.and_then(|s| match self.eval_expr_flow(file, cid, frame, s, None) {
-            EvalFlow::Value(v) => v.val.as_int(),
+            EvalFlow::Value(v) => Some((file, self.files[file.0 as usize].ast.expr(s).span, v)),
             _ => None,
         });
         if let Some((slot, path, bty, attrs)) = self.resolve_place(file, cid, frame, base, true)
@@ -2633,7 +2639,7 @@ impl Sema {
                     .intern_array(ba.len() as u64, TypeId::U8, sentinel);
                 return EvalFlow::Value(if !by_ptr {
                     TypedComptime::new(arr_ty, ComptimeVal::Bytes(ba))
-                } else if matches!(sentinel, None | Some(0)) {
+                } else if matches!(sentinel, None | Some(Sentinel::ZERO)) {
                     let ptr_ty = self.types.intern_one_ptr(arr_ty, true);
                     let bytes = ComptimePtr::Bytes {
                         bytes: ba,
@@ -3169,7 +3175,7 @@ impl Sema {
 
     /// The sentinel of the array a comptime pointer `p` reaches, which
     /// follows its elements in memory whatever the pointer's own type.
-    fn pointee_sentinel(&self, p: &ComptimeVal) -> Option<i128> {
+    fn pointee_sentinel(&self, p: &ComptimeVal) -> Option<Sentinel> {
         let ComptimeVal::Ptr(ComptimePtr::Slot { slot, path, .. }) = p else {
             return None;
         };
@@ -3439,7 +3445,8 @@ impl Sema {
                     _ => None,
                 };
                 if let Some(s) = sent.or_else(|| self.pointee_sentinel(&base.val)) {
-                    return EvalFlow::Value(TypedComptime::new(elem_ty, ComptimeVal::Int(s)));
+                    let v = self.types.sentinel_val(s).clone();
+                    return EvalFlow::Value(TypedComptime::new(elem_ty, v));
                 }
             }
             self.err(
@@ -3452,14 +3459,15 @@ impl Sema {
         EvalFlow::Err
     }
 
-    /// `base[lo..hi]`, `lo` `None` where only known at run time; `place` is
-    /// the array place a run-time array `base` is in.
+    /// `base[lo..hi :sentinel]`, `lo` `None` where only known at run time,
+    /// the sentinel with the file and span it is written at; `place` is the
+    /// array place a run-time array `base` is in.
     fn eval_comptime_slice(
         &mut self,
         base: TypedComptime,
         lo_known: Option<usize>,
         hi: SliceEnd,
-        sentinel: Option<i128>,
+        sentinel: Option<(FileId, Span, TypedComptime)>,
         place: Option<PlaceAttrs>,
     ) -> EvalFlow {
         let lo = lo_known.unwrap_or(0);
@@ -3473,6 +3481,10 @@ impl Sema {
             },
             _ => (TypeId::U8, true, None),
         };
+        let sentinel = sentinel.map(|(file, span, v)| {
+            let v = self.coerce_comptime(file, span, v, elem_ty);
+            self.types.intern_sentinel(v.val)
+        });
         // A comptime-known slice has a comptime-known length, as in Zig.
         let base_len = type_len.or(match &base.val {
             ComptimeVal::Slice { len, .. } => Some(*len),
@@ -3567,7 +3579,7 @@ impl Sema {
             let ptr = ComptimePtr::Bytes {
                 bytes: bytes.get(lo..stop).unwrap_or(&[]).to_vec(),
                 offset: 0,
-                nul_terminated: sub_sentinel == Some(0),
+                nul_terminated: sub_sentinel == Some(Sentinel::ZERO),
                 within,
             };
             return EvalFlow::Value(TypedComptime::new(result_ty, value(ptr)));

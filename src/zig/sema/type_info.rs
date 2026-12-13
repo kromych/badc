@@ -117,7 +117,10 @@ impl Sema {
                     ("size", self.ti_enum(size_ty, size)),
                     ("attrs", self.ti_struct(attrs_ty, attrs)),
                     ("child", ComptimeVal::Type(p.child)),
-                    ("sentinel_ptr", sentinel_ptr(p.sentinel, p.child)),
+                    (
+                        "sentinel_ptr",
+                        sentinel_ptr(&self.types, p.sentinel, p.child),
+                    ),
                 ];
                 ("pointer", fields)
             }
@@ -125,7 +128,10 @@ impl Sema {
                 let fields = vec![
                     ("len", ComptimeVal::Int(i128::from(a.len))),
                     ("child", ComptimeVal::Type(a.child)),
-                    ("sentinel_ptr", sentinel_ptr(a.sentinel, a.child)),
+                    (
+                        "sentinel_ptr",
+                        sentinel_ptr(&self.types, a.sentinel, a.child),
+                    ),
                 ];
                 ("array", fields)
             }
@@ -463,10 +469,10 @@ fn str_val(s: &str) -> ComptimeVal {
     }
 }
 
-fn sentinel_ptr(sentinel: Option<i128>, child: TypeId) -> ComptimeVal {
-    opt(sentinel.map(|sv| {
+fn sentinel_ptr(types: &TypeTable, sentinel: Option<Sentinel>, child: TypeId) -> ComptimeVal {
+    opt(sentinel.map(|s| {
         ComptimeVal::Ptr(ComptimePtr::Const {
-            val: Box::new(ComptimeVal::Int(sv)),
+            val: Box::new(types.sentinel_val(s).clone()),
             ty: child,
         })
     }))

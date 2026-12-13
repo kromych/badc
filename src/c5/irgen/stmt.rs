@@ -945,7 +945,12 @@ impl<'a> Walker<'a> {
             // caller's result-temp address in slot 2. `return s;` copies
             // the struct into it and returns it, so the call site has a
             // stable value to chain from.
-            let out_ptr = b.load_local(2, LoadKind::I64);
+            let ptr_load = if self.target.ptr_width_bytes() == 4 {
+                LoadKind::U32
+            } else {
+                LoadKind::I64
+            };
+            let out_ptr = b.load_local(2, ptr_load);
             let src = match widened {
                 Some(addr) => addr,
                 None => self.walk_copy_operand(b, e)?,
@@ -953,11 +958,15 @@ impl<'a> Walker<'a> {
             if self.return_struct_size > 0 {
                 // The out-pointer is the caller's result temp, so
                 // only the returned type's own alignment holds.
-                let align = match widened {
-                    Some(_) => self.struct_align(self.scalar_return_ty),
-                    None => expr_ty(self.ast.expr(e))
-                        .map(|t| self.struct_align(t))
-                        .unwrap_or(1),
+                let align = if is_long_double_scalar(self.scalar_return_ty) {
+                    self.target.long_double().align() as u32
+                } else {
+                    match widened {
+                        Some(_) => self.struct_align(self.scalar_return_ty),
+                        None => expr_ty(self.ast.expr(e))
+                            .map(|t| self.struct_align(t))
+                            .unwrap_or(1),
+                    }
                 };
                 if self.expr_is_volatile(e) {
                     let size = self.return_struct_size;

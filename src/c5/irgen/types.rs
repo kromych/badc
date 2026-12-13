@@ -125,7 +125,11 @@ pub(super) fn extend_scalar_call_result(
 /// `promoted` (C99 6.5.2.2p6).
 pub(super) fn arg_width(ty: i64, target: Target, promoted: bool) -> u32 {
     if is_pointer_ty(ty) {
-        return 8;
+        return if crate::c5::compiler::types::is_ptr32_ty(ty) {
+            4
+        } else {
+            target.ptr_width_bytes() as u32
+        };
     }
     if is_float_ty(ty) {
         return if promoted { 8 } else { 4 };
@@ -145,7 +149,9 @@ pub(super) fn arg_width(ty: i64, target: Target, promoted: bool) -> u32 {
 /// Whether a parameter of type `ty` is read in the low 32 bits alone
 /// (`Inst::Call::low_word_args`).
 pub(super) fn low_word_param(ty: i64, target: Target) -> bool {
-    !is_floating_scalar(ty) && !is_pointer_ty(ty) && matches!(type_size_bytes(ty, target), 1..=4)
+    !is_floating_scalar(ty)
+        && !(is_pointer_ty(ty) && target.ptr_width_bytes() == 8)
+        && matches!(type_size_bytes(ty, target), 1..=4)
 }
 
 /// The `Inst::Extend` kind that sign-extends a `rs`-byte value.
@@ -254,7 +260,7 @@ pub(super) fn type_size_bytes(ty: i64, target: Target) -> usize {
         return if crate::c5::compiler::types::is_ptr32_ty(ty) {
             4
         } else {
-            8
+            target.ptr_width_bytes()
         };
     }
     if stripped == Ty::Bool as i64 || stripped == Ty::Char as i64 {
@@ -266,7 +272,7 @@ pub(super) fn type_size_bytes(ty: i64, target: Target) -> usize {
     } else if stripped == Ty::Double as i64 {
         8
     } else if stripped == Ty::Long as i64 {
-        if target.is_windows() { 4 } else { 8 }
+        target.long_width_bytes()
     } else if stripped == Ty::LongLong as i64 {
         8
     } else {
@@ -278,7 +284,8 @@ pub(super) fn type_size_bytes(ty: i64, target: Target) -> usize {
 /// signedness of `ty` (C99 6.3.1.3). Widths above 4 bytes and
 /// types `type_size_bytes` can't size keep the full 64-bit value.
 pub(super) fn narrow_const_to_ty(v: i64, ty: i64, target: Target) -> i64 {
-    let unsigned = is_unsigned_ty(ty);
+    let unsigned = is_unsigned_ty(ty)
+        || (is_pointer_ty(ty) && !crate::c5::compiler::types::is_ptr32_ty(ty));
     match type_size_bytes(ty, target) {
         1 => {
             if unsigned {

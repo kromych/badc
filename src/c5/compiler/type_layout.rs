@@ -42,7 +42,7 @@ impl Compiler {
             return self.structs[struct_id_of(ptr_ty)].size as i64;
         }
         let stripped = strip_unsigned(ptr_ty);
-        if stripped == add_ptr_level(Ty::Long as i64) && self.target.is_windows() {
+        if stripped == add_ptr_level(Ty::Long as i64) && self.target.long_width_bytes() == 4 {
             return 4;
         }
         // `long double *` strides by the storage size (16 on the wide
@@ -50,7 +50,7 @@ impl Compiler {
         if super::types::is_long_double_ty(ptr_ty) && stripped == add_ptr_level(Ty::Double as i64) {
             return self.target.long_double().size() as i64;
         }
-        pointee_size_no_struct(ptr_ty)
+        pointee_size_no_struct(ptr_ty, self.target)
     }
 
     /// True if pointer arithmetic on `ptr_ty` scales the offset by
@@ -1071,8 +1071,12 @@ impl Compiler {
         if is_long_double_scalar(ty) {
             return self.target.long_double().align();
         }
-        if super::types::is_ptr32_ty(ty) {
-            return 4;
+        if is_pointer_ty(ty) {
+            return if super::types::is_ptr32_ty(ty) {
+                4
+            } else {
+                self.target.ptr_width_bytes()
+            };
         }
         let ty = strip_unsigned(ty);
         if ty == Ty::Float as i64 {
@@ -1082,15 +1086,11 @@ impl Compiler {
             return 4;
         }
         if is_struct_ty(ty) {
-            if struct_ptr_depth(ty) > 0 {
-                8
-            } else {
-                // Struct alignment = max field alignment, capped at
-                // MAX_STATIC_ALIGN.
-                // Computed eagerly during layout so we don't have to
-                // walk every nested struct on each call.
-                self.structs[struct_id_of(ty)].align.max(1)
-            }
+            // Struct alignment = max field alignment, capped at
+            // MAX_STATIC_ALIGN.
+            // Computed eagerly during layout so we don't have to
+            // walk every nested struct on each call.
+            self.structs[struct_id_of(ty)].align.max(1)
         } else if ty == Ty::Bool as i64 || ty == Ty::Char as i64 {
             1
         } else if ty == Ty::Short as i64 {
@@ -1098,7 +1098,7 @@ impl Compiler {
         } else if ty == Ty::Int as i64 {
             4
         } else if ty == Ty::Long as i64 {
-            if self.target.is_windows() { 4 } else { 8 }
+            self.target.long_width_bytes()
         } else {
             8
         }
@@ -1169,7 +1169,11 @@ impl Compiler {
 /// `long` width follows the target data model (LP64 vs LLP64).
 fn flat_scalar_size(ty: i64, target: Target) -> u32 {
     if is_pointer_ty(ty) {
-        return 8;
+        return if super::types::is_ptr32_ty(ty) {
+            4
+        } else {
+            target.ptr_width_bytes() as u32
+        };
     }
     if is_long_double_scalar(ty) {
         return target.long_double().size() as u32;
@@ -1182,7 +1186,7 @@ fn flat_scalar_size(ty: i64, target: Target) -> u32 {
     } else if bare == Ty::Int as i64 || bare == Ty::Float as i64 {
         4
     } else if bare == Ty::Long as i64 {
-        if target.is_windows() { 4 } else { 8 }
+        target.long_width_bytes() as u32
     } else {
         8
     }
@@ -1457,7 +1461,10 @@ pub(crate) fn long_double_agg_desc(
 ) -> Option<AggDesc> {
     let kind = match (target.abi_row(conv), target.long_double()) {
         (Target::LinuxX64, crate::c5::codegen::LongDoubleKind::X87) => ScalarKind::F80,
-        (Target::LinuxAarch64, crate::c5::codegen::LongDoubleKind::Binary128) => ScalarKind::F128,
+        (
+            Target::LinuxAarch64 | Target::Wasm32 | Target::Wasm32Wasi,
+            crate::c5::codegen::LongDoubleKind::Binary128,
+        ) => ScalarKind::F128,
         _ => return None,
     };
     Some(AggDesc {
@@ -1504,13 +1511,124 @@ fn is_empty_record(structs: &[StructDef], id: usize) -> bool {
 /// size its layout gives it (4 under MSVC's). GNU/Linux moves the size --
 /// 0 for an empty record unless an unnamed bit-field gives it bytes.
 fn abi_size(structs: &[StructDef], target: Target, id: usize) -> u32 {
-    if matches!(target, Target::MacOSAarch64 | Target::WindowsAarch64)
-        && is_empty_record(structs, id)
+    if matches!(
+        target,
+        Target::MacOSAarch64 | Target::WindowsAarch64 | Target::Wasm32 | Target::Wasm32Wasi
+    ) && is_empty_record(structs, id)
     {
         0
     } else {
         structs[id].size as u32
     }
+}
+
+/// The single leaf value of aggregate `id` under WebAssembly Tool Conventions
+/// Basic C ABI, or `None` when `id` is empty, has more than one leaf, or carries
+/// trailing padding.
+fn wasm_single_leaf(structs: &[StructDef], target: Target, id: usize) -> Option<FlatField> {
+    let sd = &structs[id];
+    if sd.sve.is_some() {
+        return None;
+    }
+    if sd.name == "__int128" && sd.size == 16 {
+        return Some(FlatField {
+            offset: 0,
+            size: 16,
+            kind: ScalarKind::Int,
+            align: 16,
+            single_fp_vector: false,
+        });
+    }
+    if sd.is_vector {
+        return (sd.size == 16).then_some(FlatField {
+            offset: 0,
+            size: 16,
+            kind: ScalarKind::Vector,
+            align: 16,
+            single_fp_vector: false,
+        });
+    }
+    if !sd.anon_bitfields.is_empty() {
+        return None;
+    }
+    let mut leaf: Option<FlatField> = None;
+    let mut members = sd.anon_members.iter().peekable();
+    let mut next = 0;
+    while next < sd.fields.len() || members.peek().is_some() {
+        let candidate = if let Some(m) = members.next_if(|m| m.first as usize <= next) {
+            next = next.max((m.first + m.count) as usize);
+            if is_empty_record(structs, m.inner) {
+                continue;
+            }
+            if m.offset != 0 {
+                return None;
+            }
+            wasm_single_leaf(structs, target, m.inner)?
+        } else {
+            let f = &sd.fields[next];
+            next += 1;
+            if f.zero_len {
+                continue;
+            }
+            if f.array_size > 1 || f.offset != 0 {
+                return None;
+            }
+            if is_struct_value_ty(f.ty) {
+                let fid = struct_id_of(f.ty);
+                if is_empty_record(structs, fid) {
+                    continue;
+                }
+                wasm_single_leaf(structs, target, fid)?
+            } else {
+                if f.bit_width > 0 && f.bit_offset != 0 {
+                    return None;
+                }
+                let size = flat_scalar_size(f.ty, target);
+                FlatField {
+                    offset: 0,
+                    size,
+                    kind: scalar_kind(f.ty, target),
+                    align: size.clamp(1, 16),
+                    single_fp_vector: false,
+                }
+            }
+        };
+        if leaf.is_some() {
+            return None;
+        }
+        leaf = Some(candidate);
+    }
+    leaf.filter(|f| f.size as usize == sd.size)
+}
+
+/// WebAssembly Basic C ABI aggregate descriptor for `id`, or `None` when the
+/// aggregate passes indirectly by pointer in linear memory.
+fn wasm_agg_desc(structs: &[StructDef], target: Target, id: usize) -> Option<AggDesc> {
+    let sd = &structs[id];
+    if sd.sve.is_some() {
+        return None;
+    }
+    let align = (sd.align.max(1)) as u32;
+    let member_align = (sd.member_align.max(1)) as u32;
+    if is_empty_record(structs, id) {
+        return Some(AggDesc {
+            size: 0,
+            align,
+            member_align,
+            fields: Vec::new(),
+            homogeneous: None,
+            vector: false,
+        });
+    }
+    let leaf = wasm_single_leaf(structs, target, id)?;
+    Some(AggDesc {
+        size: sd.size as u32,
+        align,
+        member_align,
+        fields: alloc::vec![leaf],
+        homogeneous: None,
+        vector: sd.is_vector,
+    })
 }
 
 /// [`host_abi_agg_desc`] for a function or call site on `conv`
@@ -1525,16 +1643,6 @@ pub(crate) fn host_abi_agg_desc_conv(
     ty: i64,
 ) -> Option<AggDesc> {
     let row = target.abi_row(conv);
-    if !matches!(
-        target,
-        Target::MacOSAarch64
-            | Target::LinuxAarch64
-            | Target::WindowsAarch64
-            | Target::LinuxX64
-            | Target::WindowsX64
-    ) {
-        return None;
-    }
     if is_long_double_scalar(ty) {
         return long_double_agg_desc(target, conv);
     }
@@ -1543,6 +1651,19 @@ pub(crate) fn host_abi_agg_desc_conv(
     }
     let id = struct_id_of(ty);
     if id >= structs.len() || structs[id].sve.is_some() {
+        return None;
+    }
+    if target.is_wasm() {
+        return wasm_agg_desc(structs, target, id);
+    }
+    if !matches!(
+        target,
+        Target::MacOSAarch64
+            | Target::LinuxAarch64
+            | Target::WindowsAarch64
+            | Target::LinuxX64
+            | Target::WindowsX64
+    ) {
         return None;
     }
     let size = abi_size(structs, target, id);
@@ -1584,8 +1705,19 @@ pub(crate) fn host_abi_agg_desc_conv(
     })
 }
 
-/// The alignment a variadic `ty` is placed and read at: 8 for a non-aggregate.
+/// The alignment a variadic `ty` is placed and read at: 8 on 64-bit targets,
+/// natural alignment clamped to [4, 16] on wasm32.
 pub(crate) fn va_arg_align(structs: &[StructDef], target: Target, ty: i64) -> u32 {
+    if target.is_wasm() {
+        if let Some(d) = host_abi_agg_desc(structs, target, ty) {
+            return d.align.clamp(4, 16);
+        }
+        return if is_struct_value_ty(ty) {
+            4
+        } else {
+            flat_scalar_size(ty, target).clamp(4, 16)
+        };
+    }
     host_abi_agg_desc(structs, target, ty).map_or(8, |d| {
         crate::c5::codegen::abi_classify::arg_align(d.align, d.member_align, target.abi())
             .clamp(8, 16)
@@ -1617,6 +1749,7 @@ pub(crate) fn passes_by_reference(
         Target::LinuxAarch64 | Target::MacOSAarch64 => size > 16 && !homogeneous(),
         Target::WindowsAarch64 => size > 16 && (variadic || !homogeneous()),
         Target::WindowsX64 => !matches!(size, 1 | 2 | 4 | 8),
+        Target::Wasm32 | Target::Wasm32Wasi => wasm_agg_desc(structs, target, id).is_none(),
         _ => false,
     }
 }
@@ -1658,6 +1791,9 @@ pub(crate) fn struct_return_abi_conv(
 ) -> StructReturnAbi {
     let row = target.abi_row(conv);
     if is_long_double_scalar(ty) {
+        if target.is_wasm() {
+            return StructReturnAbi::OutPtr;
+        }
         return long_double_agg_desc(target, conv)
             .map_or(StructReturnAbi::NotStruct, StructReturnAbi::Regs);
     }
@@ -1670,6 +1806,19 @@ pub(crate) fn struct_return_abi_conv(
         .is_some_and(|s| s.sve.is_some())
     {
         return StructReturnAbi::NotStruct;
+    }
+    if target.is_wasm() {
+        let id = struct_id_of(ty);
+        if id >= structs.len() {
+            return StructReturnAbi::OutPtr;
+        }
+        let Some(desc) = wasm_agg_desc(structs, target, id) else {
+            return StructReturnAbi::OutPtr;
+        };
+        return match crate::c5::codegen::abi_classify::classify_aggregate(&desc, row.abi(), true) {
+            crate::c5::codegen::abi_classify::AggClass::ReturnIndirect => StructReturnAbi::OutPtr,
+            _ => StructReturnAbi::Regs(desc),
+        };
     }
     let aarch64 = matches!(
         target,

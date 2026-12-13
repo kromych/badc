@@ -302,16 +302,16 @@ pub(crate) fn value_size(
     if is_long_double_scalar(ty) {
         return target.long_double().size();
     }
-    if is_ptr32_ty(ty) {
-        return 4;
+    if is_pointer_ty(ty) {
+        return if is_ptr32_ty(ty) {
+            4
+        } else {
+            target.ptr_width_bytes()
+        };
     }
     let ty = strip_unsigned(ty);
     if is_struct_ty(ty) {
-        return if struct_ptr_depth(ty) > 0 {
-            8
-        } else {
-            structs.get(struct_id_of(ty)).map_or(0, |s| s.size)
-        };
+        return structs.get(struct_id_of(ty)).map_or(0, |s| s.size);
     }
     match ty {
         t if t == Ty::Bool as i64 || t == Ty::Char as i64 => 1,
@@ -600,7 +600,7 @@ pub(crate) fn atomic_layout(
     };
     match size {
         1 | 2 | 4 | 8 => inline(size),
-        _ if freestanding || target.is_windows() => {
+        _ if freestanding || target.is_windows() || target.is_wasm() => {
             let lock = round_up(size, 4);
             let align = align.max(4);
             AtomicLayout {
@@ -1681,8 +1681,8 @@ fn integer_rank(ty: i64) -> u8 {
 /// all unsigned long values on LLP64 but not on LP64 (where ulong
 /// is also 8 bytes).
 fn signed_holds_unsigned(signed_rank: u8, unsigned_rank: u8, target: super::super::Target) -> bool {
-    if target.is_windows() {
-        // LLP64: int=4, long=4, long long=8.
+    if target.long_width_bytes() == 4 {
+        // LLP64 / ILP32: int=4, long=4, long long=8.
         // signed long long (rank 3) holds unsigned int (rank 1) and
         //   unsigned long (rank 2).
         // signed long (rank 2) is same width as unsigned int (rank 1)
@@ -1849,9 +1849,13 @@ pub(crate) fn is_pointer_ty(ty: i64) -> bool {
 ///     IEEE 754 single-precision narrowing is future work)
 /// Pointer-to-struct goes through [`Compiler::pointee_size`](crate::c5::compiler::Compiler::pointee_size)
 /// instead so the scale picks up the struct's real size.
-pub(super) fn pointee_size_no_struct(ty: i64) -> i64 {
-    if ptr_depth_of(ty) > 1 && is_ptr32_ty(pointee_ty(ty)) {
-        return 4;
+pub(super) fn pointee_size_no_struct(ty: i64, target: super::super::Target) -> i64 {
+    if ptr_depth_of(ty) > 1 {
+        return if is_ptr32_ty(pointee_ty(ty)) {
+            4
+        } else {
+            target.ptr_width_bytes() as i64
+        };
     }
     let ty = strip_unsigned(ty);
     if ty == Ty::Ptr as i64 {
@@ -1965,11 +1969,12 @@ pub(crate) fn load_kind(ty: i64, target: super::super::Target, double_kind: Load
     let unsigned = is_unsigned_ty(ty);
     let stripped = strip_unsigned(ty);
     if is_pointer_ty(ty) {
-        // Pointers are 8 bytes but for `__ptr32`, which a load sign-extends;
-        // the Long-vs-LongLong and Float-vs-Double distinctions must not
-        // narrow a pointer load.
+        // Pointers follow the target pointer width (4 bytes zero-extended on
+        // ILP32, 8 bytes on LP64/LLP64), except `__ptr32`, which sign-extends.
         return if is_ptr32_ty(ty) {
             LoadKind::I32
+        } else if target.ptr_width_bytes() == 4 {
+            LoadKind::U32
         } else {
             LoadKind::I64
         };
@@ -1997,8 +2002,8 @@ pub(crate) fn load_kind(ty: i64, target: super::super::Target, double_kind: Load
         LoadKind::F32
     } else if stripped == Ty::Double as i64 {
         double_kind
-    } else if stripped == Ty::Long as i64 && target.is_windows() {
-        // LLP64: `long` is 32 bits, same load path as int.
+    } else if stripped == Ty::Long as i64 && target.long_width_bytes() == 4 {
+        // LLP64 / ILP32: `long` is 32 bits, same load path as int.
         if unsigned {
             LoadKind::U32
         } else {
@@ -2106,7 +2111,13 @@ mod ty_tag {
         // arithmetic classifiers are unaffected.
         assert_eq!(strip_unsigned(void_ty()), Ty::Char as i64);
         assert!(is_unsigned_ty(void_ty()));
-        assert_eq!(pointee_size_no_struct(strip_unsigned(void_ty() + ptr)), 1);
+        assert_eq!(
+            pointee_size_no_struct(
+                strip_unsigned(void_ty() + ptr),
+                super::super::Target::LinuxX64
+            ),
+            1
+        );
     }
 
     /// The declarator's qualifier algebra: `apply_qual_bits` records a

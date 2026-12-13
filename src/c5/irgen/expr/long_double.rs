@@ -205,11 +205,47 @@ impl<'a> Walker<'a> {
             aggs.push(desc.map(|d| b.intern_agg_desc(d)));
             vals.push(v);
         }
+        let mut widths = crate::c5::ir::ArgWidths::default();
+        if self.returns_through_out_ptr(conv, ret) {
+            let (result_slot, out_arg) = self.out_ptr_arg(b, ret);
+            let mut all_vals = alloc::vec::Vec::with_capacity(vals.len() + 1);
+            all_vals.push(out_arg);
+            all_vals.extend_from_slice(&vals);
+            widths.set(0, self.target.ptr_width_bytes() as u32);
+            for (i, &(_, ty)) in args.iter().enumerate() {
+                widths.set(i + 1, super::super::types::arg_width(ty, self.target, false));
+            }
+            let target_pc = live_fun_val(self.symbols, sym, 0);
+            let n = all_vals.len();
+            let call = postfix::emit_direct_call(
+                b,
+                target_pc,
+                sym,
+                all_vals,
+                n,
+                false,
+                mask.shifted(1),
+                conv,
+            );
+            b.set_call_arg_widths(call, widths);
+            b.set_call_out_slot(call, result_slot);
+            if aggs.iter().any(Option::is_some) {
+                let mut shifted = alloc::vec::Vec::with_capacity(aggs.len() + 1);
+                shifted.push(None);
+                shifted.extend_from_slice(&aggs);
+                b.set_call_arg_aggs(call, shifted);
+            }
+            return b.local_addr(result_slot);
+        }
+        for (i, &(_, ty)) in args.iter().enumerate() {
+            widths.set(i, super::super::types::arg_width(ty, self.target, false));
+        }
         let fp_return = self.crosses_in_fp_reg(conv, ret);
         let ret_temp = self.call_ret_temp(b, conv, ret);
         let target_pc = live_fun_val(self.symbols, sym, 0);
         let n = vals.len();
         let call = postfix::emit_direct_call(b, target_pc, sym, vals, n, fp_return, mask, conv);
+        b.set_call_arg_widths(call, widths);
         if aggs.iter().any(Option::is_some) {
             b.set_call_arg_aggs(call, aggs);
         }

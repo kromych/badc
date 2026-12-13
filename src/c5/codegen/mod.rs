@@ -5114,6 +5114,9 @@ pub fn fixed_register(target: Target, name: &str) -> Result<FixedReg, String> {
 /// The `(gpr, fpr)` masks a clobber names, `None` where gcc and clang both refuse it or badc
 /// never took a one-sided name; digits name gcc's register (base 10) and clang's (C literal).
 pub(crate) fn clobber_registers(target: Target, name: &str) -> Option<(u32, u32)> {
+    if target.is_wasm() {
+        return None;
+    }
     if !name.is_empty() && name.bytes().all(|b| b.is_ascii_digit()) {
         let gcc: u32 = name.parse().ok()?;
         let clang = match name.strip_prefix('0') {

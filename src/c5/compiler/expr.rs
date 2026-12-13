@@ -1426,6 +1426,7 @@ impl Compiler {
         if matches!(name, "__atomic_load" | "__atomic_store")
             && !matches!(self.size_of_type(elem_ty), 1 | 2 | 4 | 8)
             && !self.target.is_windows()
+            && !self.target.is_wasm()
         {
             self.atomic_generic_libcalls = true;
         }
@@ -3085,10 +3086,11 @@ impl Compiler {
         let in_nothing = !is_pointer
             && super::host_abi_agg_desc_conv(&self.structs, self.target, conv, arg_ty)
                 .is_some_and(|d| d.size == 0);
+        let ptr_align = self.target.ptr_width_bytes() as u32;
         let (kind, align) = if in_nothing {
-            (VaArgDesc::NONE, 8)
+            (VaArgDesc::NONE, ptr_align)
         } else if is_pointer || by_ref {
-            (VaArgDesc::INT, 8)
+            (VaArgDesc::INT, ptr_align)
         } else if homogeneous.is_some() {
             (
                 VaArgDesc::HOMOGENEOUS,
@@ -4037,13 +4039,18 @@ impl Compiler {
         let source_is_fp = is_floating_scalar(self.ty);
         if target_is_fp ^ source_is_fp {
             self.ast_fpcast();
-        } else if !target_is_fp && !source_is_fp && !is_pointer_ty(t) && !is_pointer_ty(self.ty) {
+        } else if !target_is_fp
+            && !source_is_fp
+            && (self.target.ptr_width_bytes() < 8 || (!is_pointer_ty(t) && !is_pointer_ty(self.ty)))
+        {
             // Values are kept sign- or zero-extended to 64 bits, so a narrowing
             // cast re-extends to the target width: a mask for an unsigned
-            // target, a shift pair for a signed one.
+            // target (or an ILP32 pointer), a shift pair for a signed one.
             let target_size = self.size_of_type(t);
             let source_size = self.size_of_type(self.ty);
-            if is_unsigned_ty(t) {
+            let target_is_unsigned =
+                is_unsigned_ty(t) || (is_pointer_ty(t) && !super::types::is_ptr32_ty(t));
+            if target_is_unsigned {
                 let mask: i64 = match target_size {
                     1 => 0xff,
                     2 => 0xffff,
@@ -4058,7 +4065,8 @@ impl Compiler {
                 // the same width (`(signed char)(unsigned char)` must turn values
                 // at or above 0x80 negative, C99 6.3.1.3); a widening or same-width
                 // signed source is already extended.
-                let source_is_unsigned = is_unsigned_ty(self.ty);
+                let source_is_unsigned = is_unsigned_ty(self.ty)
+                    || (is_pointer_ty(self.ty) && !super::types::is_ptr32_ty(self.ty));
                 let needs_extend =
                     target_size < source_size || (target_size == source_size && source_is_unsigned);
                 if needs_extend {

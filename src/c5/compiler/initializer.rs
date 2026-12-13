@@ -697,8 +697,9 @@ impl Compiler {
         let slots = (self.tls_data_relocs.iter().map(|r| r.data_offset))
             .chain(self.tls_code_relocs.iter().map(|r| r.data_offset))
             .chain(self.tls_extern_data_relocs.iter().map(|r| r.data_offset));
+        let pw = self.target.ptr_width_bytes();
         for at in slots {
-            for b in patched.iter_mut().skip(at as usize).take(8) {
+            for b in patched.iter_mut().skip(at as usize).take(pw) {
                 *b = true;
             }
         }

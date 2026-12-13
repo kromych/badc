@@ -4678,7 +4678,8 @@ impl Compiler {
                 };
                 let target = self.symbols[sym_idx].val + r.addend;
                 let off = r.data_offset as usize;
-                self.data[off..off + 8].copy_from_slice(&(target as u64).to_le_bytes());
+                let pw = self.target.ptr_width_bytes();
+                self.data[off..off + pw].copy_from_slice(&(target as u64).to_le_bytes()[..pw]);
                 self.data_relocs.push(crate::c5::program::DataReloc {
                     data_offset: r.data_offset,
                     target_offset: target as u64,
@@ -4703,7 +4704,8 @@ impl Compiler {
                 };
                 let target = self.symbols[sym_idx].val + r.addend;
                 let off = r.data_offset as usize;
-                self.tls_data[off..off + 8].copy_from_slice(&(target as u64).to_le_bytes());
+                let pw = self.target.ptr_width_bytes();
+                self.tls_data[off..off + pw].copy_from_slice(&(target as u64).to_le_bytes()[..pw]);
                 self.tls_data_relocs.push(crate::c5::program::DataReloc {
                     data_offset: r.data_offset,
                     target_offset: target as u64,

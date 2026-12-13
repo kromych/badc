@@ -26,8 +26,14 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         if args.len() < min_args {
             return self.emit_zero_scalar(res_ty);
         }
-        let mut vals = Vec::with_capacity(min_args);
-        for a in &args[..min_args] {
+        // `$$syscall` takes its system call's arguments after the number.
+        let lowered = if kind == C3Builtin::Syscall {
+            args.len()
+        } else {
+            min_args
+        };
+        let mut vals = Vec::with_capacity(lowered);
+        for a in &args[..lowered] {
             let v = self.emit_scalar_expr(a);
             if self.terminated {
                 return 0;

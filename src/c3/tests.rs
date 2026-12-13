@@ -1561,9 +1561,9 @@ fn types_optionals_operators_inline_methods_and_errors() {
     );
 }
 
-/// `$$syscall` makes the call through the C library's variadic `syscall`,
-/// as c3c's C backend does, and a Windows target, whose C library has no
-/// `syscall`, refuses it.
+/// `$$syscall` makes the call through the C library's variadic `syscall`
+/// with every argument, as c3c's C backend does, and a Windows target,
+/// whose C library has no `syscall`, refuses it.
 #[test]
 fn syscall_builtin_calls_the_c_library_syscall() {
     use crate::c5::codegen::Target;
@@ -1592,9 +1592,23 @@ fn syscall_builtin_calls_the_c_library_syscall() {
         } else {
             172
         };
+        // getrandom(buf, 16, 0) returns 16; macOS's getentropy(buf, 16), 0.
+        let (random, filled) = if cfg!(target_os = "macos") {
+            (500, 0)
+        } else if cfg!(target_arch = "x86_64") {
+            (318, 16)
+        } else {
+            (278, 16)
+        };
         let src = alloc::format!(
             "extern fn int getpid();\n\
-             fn int main() => $$syscall({getpid}) == (uptr)getpid() ? 100 : 1;"
+             fn int main()\n\
+             {{\n\
+                 if ($$syscall({getpid}) != (uptr)getpid()) return 1;\n\
+                 ulong[2] buf;\n\
+                 if ($$syscall({random}, (uptr)&buf, 16, 0) != {filled}) return 2;\n\
+                 return buf[0] | buf[1] ? 100 : 3;\n\
+             }}"
         );
         let prog = compile_source(&src).expect("compiles");
         let mut ignore_diag = |_: &crate::diag::Diagnostic| {};

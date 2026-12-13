@@ -158,6 +158,7 @@ impl FnAnalyzer<'_> {
             AsmConstraint::Match(n) => classes.get(n as usize).copied().unwrap_or(class),
             c => c,
         };
+        self.sema.ensure_type_laid_out(ty);
         let op = crate::zig::asm::operand_type(&self.sema.types, ty);
         if let Err((_, msg)) = crate::c5::asm::asm_operand_width(target, cstr, held, op) {
             self.sema.err(self.file, span, &msg);

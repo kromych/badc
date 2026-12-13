@@ -505,13 +505,6 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
 
     sema.fill_test_functions();
 
-    // Finalize layouts for every instantiated container before lowering to HIR/IR.
-    let mut cidx = 0usize;
-    while cidx < sema.containers.len() {
-        sema.ensure_container_fields(ContainerId(cidx as u32));
-        cidx += 1;
-    }
-
     // Zig fails a build that analyzed a `@compileLog`, at the first one,
     // with what each printed.
     if let Some(&(file, span, _)) = sema.compile_logs.first() {
@@ -730,7 +723,7 @@ impl Sema {
             align: 1,
             container_id: None,
         };
-        self.types.layout_struct(&mut sinfo);
+        self.lay_out_struct(&mut sinfo);
         let ty = self.types.alloc_struct(sinfo);
         self.tuple_types.insert(key, ty);
         ty
@@ -778,7 +771,7 @@ impl Sema {
             align: 1,
             container_id: None,
         };
-        self.types.layout_struct(&mut sinfo);
+        self.lay_out_struct(&mut sinfo);
         let ty = self.types.alloc_struct(sinfo);
         self.anon_struct_types.insert(key, ty);
         ty
@@ -1016,6 +1009,7 @@ impl Sema {
         for e in self.files[file.0 as usize].ast.astgen_errors.clone() {
             self.err_astgen(file, e);
         }
+        self.types.set_unresolved(ty, true);
         self.containers.push(ContainerData {
             id: cid,
             file,
@@ -1112,6 +1106,8 @@ impl Sema {
             return;
         }
         self.containers[cid.0 as usize].fields_resolved = true;
+        self.types
+            .set_unresolved(self.containers[cid.0 as usize].ty, false);
         self.resolving.push(cid);
         let failed = self.branch_scope(|s| {
             s.resolve_container_fields(cid);
@@ -1128,6 +1124,37 @@ impl Sema {
             for &c in &pending {
                 self.settle_layout(c, &pending, &mut done);
             }
+        }
+    }
+
+    /// Lays out the struct `s` once the containers its fields hold in place
+    /// are resolved.
+    pub fn lay_out_struct(&mut self, s: &mut StructInfo) {
+        let held: Vec<TypeId> = (s.fields.iter().filter(|f| !f.is_comptime))
+            .map(|f| f.ty)
+            .collect();
+        held.into_iter().for_each(|t| self.ensure_type_laid_out(t));
+        self.types.layout_struct(s);
+    }
+
+    /// Lays out the union `u` once the containers its fields hold in place
+    /// are resolved.
+    pub fn lay_out_union(&mut self, u: &mut UnionInfo) {
+        let held: Vec<TypeId> = u.fields.iter().map(|f| f.ty).collect();
+        held.into_iter().for_each(|t| self.ensure_type_laid_out(t));
+        self.types.layout_union(u);
+    }
+
+    /// Resolves the layout of what the pointer, or optional pointer, `ptr`
+    /// points to, which its alignment needs: Zig's `ensureLayoutResolved`
+    /// for an alignment check.
+    pub fn ensure_pointee_layout(&mut self, ptr: TypeId) {
+        let ptr = match self.types.get(ptr) {
+            TypeKind::Optional(c) => *c,
+            _ => ptr,
+        };
+        if let TypeKind::Pointer(p) = self.types.get(ptr) {
+            self.ensure_type_laid_out(p.child);
         }
     }
 
@@ -3864,6 +3891,7 @@ impl Sema {
     }
 
     fn const_representable(&mut self, v: &TypedComptime) -> bool {
+        self.ensure_type_laid_out(v.ty);
         self.types.size_of(v.ty) > 0
             && !self.comptime_only(v.ty)
             && !v.val.holds_runtime()
@@ -3916,6 +3944,7 @@ impl Sema {
         file: FileId,
         span: Span,
     ) -> (Vec<u8>, Vec<HirReloc>) {
+        self.ensure_type_laid_out(ty);
         self.lower_const_slots(val, file, span);
         let (mut bytes, mut relocs) = (Vec::new(), Vec::new());
         serialize_comptime(&self.types, &self.heap, ty, val, &mut bytes, &mut relocs);
@@ -3931,11 +3960,14 @@ impl Sema {
             } if self.heap.is_const(*slot) => {
                 self.const_slot_global(*slot, file, span);
             }
-            ComptimeVal::Ptr(ComptimePtr::Const { val, .. })
+            ComptimeVal::Ptr(ComptimePtr::Const { val, ty })
             | ComptimeVal::Slice {
-                ptr: ComptimePtr::Const { val, .. },
+                ptr: ComptimePtr::Const { val, ty },
                 ..
-            } => self.lower_const_slots(val, file, span),
+            } => {
+                self.ensure_type_laid_out(*ty);
+                self.lower_const_slots(val, file, span);
+            }
             ComptimeVal::Array(vs) | ComptimeVal::Vector(vs) | ComptimeVal::Struct(vs) => {
                 for v in vs {
                     self.lower_const_slots(v, file, span);

@@ -346,6 +346,8 @@ pub struct TypeTable {
     /// [`Self::is_comptime_only`] of types whose reachable containers have
     /// their final fields: no later resolution changes these.
     comptime_only_final: BTreeMap<TypeId, bool>,
+    /// The containers whose fields are not resolved: nothing sizes them.
+    unresolved: BTreeSet<TypeId>,
 }
 
 /// Whether `name` is a primitive's, which a declaration may take only as
@@ -427,6 +429,7 @@ impl TypeTable {
             sentinel_ids: BTreeMap::new(),
             error_names: Vec::new(),
             comptime_only_final: BTreeMap::new(),
+            unresolved: BTreeSet::new(),
         };
         tt.intern_sentinel(ComptimeVal::Int(0));
         let push = |tt: &mut Self, k: TypeKind| -> TypeId {
@@ -1203,6 +1206,7 @@ impl TypeTable {
     /// The values of the enum `id`'s fields, or of a tagged union's tags,
     /// in declaration order; `None` for any other type.
     pub fn named_tag_values(&self, id: TypeId) -> Option<Vec<i128>> {
+        self.assert_resolved(id);
         match self.get(id) {
             TypeKind::Enum(e) => Some(e.fields.iter().map(|f| f.value).collect()),
             TypeKind::Union(u) if u.tag_ty.is_some() => {
@@ -1215,6 +1219,7 @@ impl TypeTable {
     /// Whether `v` is a value of the non-exhaustive enum `id` that names no
     /// field.
     pub fn is_unnamed_enum_value(&self, id: TypeId, v: i128) -> bool {
+        self.assert_resolved(id);
         matches!(self.get(id), TypeKind::Enum(e) if e.non_exhaustive && e.fields.iter().all(|f| f.value != v))
     }
 
@@ -1277,6 +1282,41 @@ impl TypeTable {
     /// a run-time value, whatever its pointee.
     pub fn is_comptime_only(&self, id: TypeId) -> bool {
         self.comptime_only_in(id, &mut BTreeSet::new())
+    }
+
+    /// Records whether the fields of the container `id` are unresolved.
+    pub fn set_unresolved(&mut self, id: TypeId, unresolved: bool) {
+        match unresolved {
+            true => self.unresolved.insert(id),
+            false => self.unresolved.remove(&id),
+        };
+    }
+
+    /// Whether the fields of the container `id` are unresolved.
+    pub fn is_unresolved(&self, id: TypeId) -> bool {
+        self.unresolved.contains(&id)
+    }
+
+    /// Fails unless the fields of the container `id`, which give its layout
+    /// and an enum's tags, are resolved.
+    #[track_caller]
+    pub fn assert_resolved(&self, id: TypeId) {
+        let name = || self.type_name(id);
+        assert!(!self.is_unresolved(id), "layout of unresolved `{}`", name());
+    }
+
+    /// Whether `id` has a layout: no container it holds in place is
+    /// unresolved.
+    pub fn has_layout(&self, mut id: TypeId) -> bool {
+        loop {
+            id = match self.get(id) {
+                TypeKind::Array(a) => a.child,
+                TypeKind::Vector(v) => v.child,
+                TypeKind::Optional(c) => *c,
+                TypeKind::ErrorUnion { payload, .. } => *payload,
+                _ => return !self.is_unresolved(id),
+            };
+        }
     }
 
     /// The kept [`Self::is_comptime_only`] of `id`, if any.
@@ -1369,8 +1409,12 @@ impl TypeTable {
             TypeKind::Bool => 1,
             TypeKind::Int { bits, .. } => u64::from(*bits),
             TypeKind::Float { bits } => u64::from(*bits),
-            TypeKind::Enum(e) => self.bit_size_of(e.backing_ty),
+            TypeKind::Enum(e) => {
+                self.assert_resolved(id);
+                self.bit_size_of(e.backing_ty)
+            }
             TypeKind::Struct(s) if s.layout == ContainerLayout::Packed => {
+                self.assert_resolved(id);
                 if let Some(bt) = s.backing_ty {
                     self.bit_size_of(bt)
                 } else {
@@ -1480,9 +1524,21 @@ impl TypeTable {
                     align_up(poff + psz, pal)
                 }
             }
-            TypeKind::Enum(e) => self.size_of(e.backing_ty),
-            TypeKind::Struct(s) => s.size,
-            TypeKind::Union(u) => u.size,
+            TypeKind::Enum(e) => {
+                self.assert_resolved(id);
+                self.size_of(e.backing_ty)
+            }
+            TypeKind::Struct(_) | TypeKind::Union(_) => self.container_layout(id).0,
+        }
+    }
+
+    /// The size and alignment of the struct or union `id`.
+    fn container_layout(&self, id: TypeId) -> (u64, u64) {
+        self.assert_resolved(id);
+        match self.get(id) {
+            TypeKind::Struct(s) => (s.size, s.align.max(1)),
+            TypeKind::Union(u) => (u.size, u.align.max(1)),
+            _ => (0, 1),
         }
     }
 
@@ -1530,9 +1586,11 @@ impl TypeTable {
                     self.align_of(*payload).max(2)
                 }
             }
-            TypeKind::Enum(e) => self.align_of(e.backing_ty),
-            TypeKind::Struct(s) => s.align.max(1),
-            TypeKind::Union(u) => u.align.max(1),
+            TypeKind::Enum(e) => {
+                self.assert_resolved(id);
+                self.align_of(e.backing_ty)
+            }
+            TypeKind::Struct(_) | TypeKind::Union(_) => self.container_layout(id).1,
         }
     }
 

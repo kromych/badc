@@ -10520,6 +10520,10 @@ impl<'a> FnAnalyzer<'a> {
         } else {
             dst_raw.unwrap_or(own)
         };
+        if !no_dest {
+            self.sema.ensure_pointee_layout(v.ty);
+            self.sema.ensure_pointee_layout(dst);
+        }
         let slice_len = (name == "ptrCast")
             .then(|| self.ptr_cast_slice_len(v.ty, dst, span))
             .flatten();
@@ -10862,6 +10866,7 @@ impl<'a> FnAnalyzer<'a> {
             }
             "enumFromInt" | "fromBackingInt" => {
                 let dst = self.sema.cast_dest(name, target_ty).unwrap_or(TypeId::I64);
+                self.sema.ensure_type_laid_out(dst);
                 // `@fromBackingInt` coerces its operand to the backing integer.
                 let backing = (name == "fromBackingInt")
                     .then(|| self.sema.types.backing_int_of(dst))
@@ -10937,6 +10942,7 @@ impl<'a> FnAnalyzer<'a> {
                     .sema
                     .cast_dest(name, target_ty)
                     .unwrap_or(self.sema.types.intern_one_ptr(TypeId::U8, false));
+                self.sema.ensure_pointee_layout(dst);
                 let v = self.check_expr(args[0], Some(TypeId::USIZE));
                 HirExpr {
                     kind: HirExprKind::Cast {

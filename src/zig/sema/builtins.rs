@@ -658,6 +658,9 @@ impl Sema {
                 Some(TypedComptime::new(dst, ComptimeVal::Int(iv)))
             }
             "enumFromInt" | "fromBackingInt" => {
+                if let Some(t) = target_ty {
+                    self.ensure_type_laid_out(t);
+                }
                 let backing = (name == "fromBackingInt")
                     .then(|| target_ty.and_then(|t| self.types.backing_int_of(t)))
                     .flatten();
@@ -756,6 +759,8 @@ impl Sema {
                     });
                 }
                 let dst = target_ty.unwrap_or(own);
+                self.ensure_pointee_layout(val.ty);
+                self.ensure_pointee_layout(dst);
                 // An optional pointer is cast through its payload, and the
                 // result takes the optional form of `dst`.
                 let Some(val) = self.ptr_payload(val) else {
@@ -783,6 +788,7 @@ impl Sema {
             "ptrFromInt" => {
                 let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
                 let dst = target_ty.unwrap_or(TypeId::USIZE);
+                self.ensure_pointee_layout(dst);
                 let out = match (self.types.get(dst), val.val) {
                     (TypeKind::Optional(_), ComptimeVal::Int(0)) => ComptimeVal::Optional(None),
                     (_, v) => self.ptr_of(dst, v),
@@ -2445,6 +2451,7 @@ impl Sema {
             (ContainerKind::Union, ContainerLayout::Packed, UnionTag::Explicit(te)) => Some(*te),
             _ => None,
         };
+        self.types.set_unresolved(ty, true);
         self.containers.push(ContainerData {
             id: new_cid,
             file,

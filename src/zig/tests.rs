@@ -16269,6 +16269,74 @@ pub fn main() u8 {
     );
 }
 
+/// A container's fields are resolved where its layout is needed, as Zig's
+/// `ensureLayoutResolved`: not by naming it, by one of its declarations, by
+/// a pointer to it held in a variable, a parameter or a field, or by a
+/// comparison of pointer types.
+#[test]
+fn a_container_is_resolved_only_where_its_layout_is_needed() {
+    run_zig_both(
+        r#"
+const Bad = struct { x: @compileError("field resolved"), y: u8, const k = 4; };
+const Holder = struct { p: ?*const Bad, n: u8 };
+fn isNull(p: ?*const Bad) bool {
+    return p == null;
+}
+pub fn main() u8 {
+    _ = Bad;
+    var h: Holder = .{ .p = null, .n = 7 };
+    _ = &h;
+    var q: ?*const Bad = h.p;
+    _ = &q;
+    const T = *const Bad;
+    const same = @intFromBool(T == *const Bad);
+    return Bad.k + h.n + same + @intFromBool(isNull(q));
+}
+"#,
+        4 + 7 + 1 + 1,
+    );
+}
+
+/// A tuple is laid out once the containers it holds are resolved: the
+/// tuple a destructuring declaration's types form, of containers named but
+/// not yet resolved, has their sizes and its fields' offsets.
+#[test]
+fn a_tuple_of_unresolved_containers_is_laid_out_with_their_layouts() {
+    run_zig_both(
+        r#"
+const A = struct { x: u64, y: u64, z: u64 };
+const B = struct { w: u32 };
+pub fn main() u8 {
+    var n: u64 = 3;
+    _ = &n;
+    const a: A, const b: B = blk: {
+        break :blk .{ A{ .x = n, .y = n + 1, .z = n + 2 }, B{ .w = 7 } };
+    };
+    return @intCast(a.z + b.w);
+}
+"#,
+        12,
+    );
+}
+
+/// `@ptrFromInt` resolves the pointee's layout for its alignment, whether
+/// the address is comptime-known or not, and the resolution's error is
+/// reported whatever analysis asked for it.
+#[test]
+fn ptr_from_int_resolves_the_pointee_for_its_alignment() {
+    for addr in ["0x1000", "a"] {
+        let src = alloc::format!(
+            "const Bad = struct {{ x: @compileError(\"field resolved\"), y: u8 }};\n\
+             pub fn main() u8 {{\n    var a: usize = 0x1000;\n    _ = &a;\n    \
+             const p: *const Bad = @ptrFromInt({addr});\n    \
+             return @intCast(@intFromPtr(p) >> 12);\n}}\n"
+        );
+        let errs = compile_errors(&src);
+        assert_eq!(errs.len(), 1, "{}", format_errors(&src, &errs));
+        assert_eq!(errs[0].message, "field resolved");
+    }
+}
+
 /// A container's fields are resolved as an analysis unit of their own, as
 /// Zig resolves a container's type: an error in a field type stands
 /// whichever analysis asked for the resolution.

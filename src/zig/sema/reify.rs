@@ -154,7 +154,7 @@ impl Sema {
                     container_id: None,
                 };
                 uinfo.safety_tag = self.safety_tag(&uinfo);
-                self.types.layout_union(&mut uinfo);
+                self.lay_out_union(&mut uinfo);
                 self.types.alloc_union(uinfo)
             }
             "Pointer" => {
@@ -323,7 +323,7 @@ impl Sema {
             align: 1,
             container_id: None,
         };
-        self.types.layout_struct(&mut sinfo);
+        self.lay_out_struct(&mut sinfo);
         self.types.alloc_struct(sinfo)
     }
 

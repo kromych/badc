@@ -3235,6 +3235,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
     /// `enum_ty`: one its tag type holds and, unless the enum is
     /// non-exhaustive, the value of one of its fields.
     fn check_enum_value(&mut self, ov: IrVal, src_ty: TypeId, enum_ty: TypeId) {
+        self.types().assert_resolved(enum_ty);
         let TypeKind::Enum(e) = self.types().get(enum_ty).clone() else {
             return;
         };
@@ -3979,6 +3980,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     }
                     _ => self.int_words(ev, args[0].ty),
                 };
+                self.types().assert_resolved(args[0].ty);
                 let variants: Vec<(i128, String)> = match self.types().get(args[0].ty).clone() {
                     TypeKind::Enum(e) => {
                         e.fields.iter().map(|f| (f.value, f.name.clone())).collect()

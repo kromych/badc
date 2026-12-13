@@ -40,8 +40,15 @@ impl DwarfBuilder {
         // Pass 1: reserve struct/union/enum descriptors for all aggregate and enum types.
         for idx in 0..types.len() {
             let tid = TypeId(idx as u32);
-            let size = types.size_of(tid) as usize;
-            let align = types.align_of(tid).clamp(1, 8) as usize;
+            // A type holding a container analysis left unresolved has no
+            // layout to describe.
+            let (size, align) = match types.has_layout(tid) {
+                false => (0, 1),
+                true => (
+                    types.size_of(tid) as usize,
+                    types.align_of(tid).clamp(1, 8) as usize,
+                ),
+            };
             match types.get(tid) {
                 TypeKind::Struct(s) => {
                     let sid = me.structs.len();

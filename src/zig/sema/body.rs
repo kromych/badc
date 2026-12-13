@@ -11703,7 +11703,8 @@ impl<'a> FnAnalyzer<'a> {
     /// Reports the coercion of `value`, analyzed from `src` in the current
     /// scope, to `dst` where Zig rejects it: a run-time number coerces only
     /// to a type holding all its values, a comptime-known one if it fits.
-    fn check_coercion(&mut self, src: ExprId, value: &HirExpr, dst: TypeId) {
+    /// The comptime value coerced to `dst`'s payload, when that decided it.
+    fn check_coercion(&mut self, src: ExprId, value: &HirExpr, dst: TypeId) -> Option<TypedComptime> {
         let (mut num_src, mut num_dst) = (value.ty, dst);
         let t = &self.sema.types;
         let wraps = |k: &TypeKind| matches!(k, TypeKind::ErrorUnion { .. } | TypeKind::Optional(_));
@@ -11723,24 +11724,25 @@ impl<'a> FnAnalyzer<'a> {
         {
             self.sema
                 .err_coercion(self.file, value.span, value.ty, target);
-            return;
+            return None;
         }
         match value.kind {
             HirExprKind::Float(fv) if self.sema.types.is_int(num_dst) => {
                 _ = self
                     .sema
                     .int_from_float(self.file, value.span, fv, num_dst, true);
-                return;
+                return None;
             }
-            HirExprKind::Int(_) | HirExprKind::Float(_) => return,
-            _ if self.sema.runtime_coerces(num_src, num_dst) => return,
+            HirExprKind::Int(_) | HirExprKind::Float(_) => return None,
+            _ if self.sema.runtime_coerces(num_src, num_dst) => return None,
             _ => {}
         }
         match self.try_eval_comptime(src, None) {
-            Some(cv) => _ = self.sema.coerce_comptime(self.file, value.span, cv, target),
-            None => self
-                .sema
-                .err_coercion(self.file, value.span, value.ty, target),
+            Some(cv) => Some(self.sema.coerce_comptime(self.file, value.span, cv, target)),
+            None => {
+                (self.sema).err_coercion(self.file, value.span, value.ty, target);
+                None
+            }
         }
     }
 
@@ -11754,7 +11756,13 @@ impl<'a> FnAnalyzer<'a> {
 
     /// `value` coerced to `dst`, the coercion checked as `check_coercion`.
     fn coerce_value(&mut self, src: ExprId, value: HirExpr, dst: TypeId) -> HirExpr {
-        self.check_coercion(src, &value, dst);
+        let known = self.check_coercion(src, &value, dst);
+        // A float has no run-time coercion to an integer type: its value does.
+        let t = &self.sema.types;
+        if let Some(c) = known.filter(|c| t.is_float(value.ty) && t.is_int(c.ty)) {
+            let v = self.comptime_to_hir(c, None, value.span);
+            return self.coerce_hir(v, dst);
+        }
         self.coerce_hir(value, dst)
     }
 
@@ -12206,6 +12214,16 @@ impl<'a> FnAnalyzer<'a> {
                 ty: dst_ty,
                 span,
             };
+        }
+        // A comptime-known float coerces to an integer type when integral,
+        // as Zig's `intFromFloat` with `.exact`.
+        if self.sema.types.is_float(expr.ty)
+            && self.sema.types.is_int(dst_ty)
+            && let HirExprKind::Float(fv) = expr.kind
+        {
+            let v = self.sema.int_from_float(self.file, span, fv, dst_ty, true);
+            let cv = TypedComptime::new(dst_ty, v.unwrap_or(ComptimeVal::Undef));
+            return self.comptime_to_hir(cv, None, span);
         }
         if self.sema.types.is_float(expr.ty) && self.sema.types.is_float(dst_ty) {
             if let HirExprKind::Float(v) = expr.kind {

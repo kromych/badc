@@ -15131,3 +15131,36 @@ fn a_missing_field_is_reported_at_its_name() {
         assert!(ok, "{}", format_errors(src, &errs));
     }
 }
+
+/// A comptime-known float coerces to an integer type when integral, into a
+/// run-time variable and into a struct's or a union's field as into a
+/// constant.
+#[test]
+fn an_integral_float_coerces_to_an_integer_at_run_time() {
+    let src = r#"
+const U = union(enum) { a: f32, b: u32 };
+const S = struct { b: u32 };
+fn tag(comptime T: type, v: T) u32 {
+    return switch (@typeInfo(T)) {
+        .@"union" => switch (v) {
+            .a => 100,
+            .b => |x| x,
+        },
+        else => v.b,
+    };
+}
+pub fn main() u8 {
+    var x: u32 = 4.0;
+    _ = &x;
+    var z: i16 = -6.0;
+    _ = &z;
+    const f: f32 = 1.0;
+    var w: u8 = f;
+    _ = &w;
+    const u = tag(U, .{ .b = 2.0 });
+    const s = tag(S, .{ .b = 3.0 });
+    return @intCast(u * 100 + s * 10 + x + @as(u32, @intCast(z + 6)) + w - 1);
+}
+"#;
+    run_zig_both(src, 234);
+}

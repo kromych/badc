@@ -74,6 +74,33 @@ pub fn main() u8 {
     }
 }
 
+/// A Zig error prints as every diagnostic does: its column, its code and
+/// name, the source line with the span marked, and each note likewise.
+#[test]
+fn zig_diagnostics_carry_column_code_and_notes() {
+    let dir = TempDir::new("badc-cli-zig-record");
+    let src = dir.join("n.zig");
+    std::fs::write(
+        &src,
+        "fn f() u8 {\n    return nope;\n}\npub fn main() u8 {\n    return f();\n}\n",
+    )
+    .unwrap();
+    let out = badc().arg("-fsyntax-only").arg(&src).output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr).replace("\r\n", "\n");
+    let at = |line: u32, col: u32| format!("{}:{line}:{col}: ", src.display());
+    let want = [
+        format!(
+            "{}error: undeclared identifier `nope` [B2021] [invalid-declaration]",
+            at(2, 12)
+        ),
+        "    return nope;".to_string(),
+        "           ^~~~".to_string(),
+    ];
+    let got: Vec<&str> = stderr.lines().take(3).collect();
+    assert_eq!(got, want, "{stderr}");
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+}
+
 /// The driver bounds nested comptime calls by the stack it reserved, as it
 /// bounds C expression depth: a recursion 1500 calls deep is evaluated, and
 /// one with no base case ends in a diagnostic, not a stack overflow.

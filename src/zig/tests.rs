@@ -44,7 +44,8 @@ fn format_errors(src: &str, errs: &[ZigError]) -> alloc::string::String {
     let map = LineMap::new(src);
     let mut out = alloc::string::String::new();
     for e in errs {
-        out.push_str(&e.render_rich("<test>", src, &map));
+        out.push_str(&e.to_diagnostic(|_| ("<test>", src, &map)).to_string());
+        out.push('\n');
     }
     out
 }

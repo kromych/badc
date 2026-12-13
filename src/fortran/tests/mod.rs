@@ -19,7 +19,7 @@ fn run_all_opts(src: &str, opts: &CompileOptions) -> i64 {
         let map = LineMap::new(src);
         let msg: Vec<String> = errs
             .iter()
-            .map(|e| e.render_rich("<test>", src, &map))
+            .map(|e| e.to_diagnostic("<test>", src, &map).to_string())
             .collect();
         panic!("Fortran compile failed:\n{}", msg.join("\n"));
     });

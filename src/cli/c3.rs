@@ -14,7 +14,7 @@ use super::c3_project::{
     C3ManifestBundle, C3TargetType, collect_files_in_dir, load_c3_library, load_c3_project,
     path_stays_within_root,
 };
-use super::diag::{eprint_diagnostic, rendered};
+use super::diag::{eprint_diagnostic, eprint_diagnostics, rendered};
 use super::inputs::{
     Inputs, LinkInput, StdinSource, native_defined_globals, unreadable_object_reason,
 };
@@ -740,6 +740,7 @@ fn report_c3_errors(
     default_map: &LineMap,
     by_file: &BTreeMap<String, (&str, &LineMap)>,
 ) {
+    let mut diags = Vec::with_capacity(errs.len());
     for err in errs {
         let (file, src, map) = if let Some(f) = &err.file
             && let Some(&(s, m)) = by_file.get(f)
@@ -748,8 +749,9 @@ fn report_c3_errors(
         } else {
             (default_file, default_src, default_map)
         };
-        eprint_diagnostic(err.render_rich(file, src, map));
+        diags.push(err.to_diagnostic(file, src, map));
     }
+    let _ = eprint_diagnostics(&diags);
 }
 
 fn run_c3_in_process(

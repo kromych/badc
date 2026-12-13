@@ -5,12 +5,12 @@ use std::path::{Path, PathBuf};
 
 use badc::zig::{
     BuildMode, CompileOptions, FileId, LineMap, ModuleGraph, OutputMode, SourceFile, ZigError,
-    added_module, collect_ast_imports, compile_graph, parse, render_at,
+    added_module, collect_ast_imports, compile_graph, parse,
 };
 use badc::{NativeOptions, OnDemandSources, OutputKind, Vm};
 
 use super::args::Cli;
-use super::diag::{eprint_diagnostic, rendered};
+use super::diag::{eprint_diagnostic, eprint_diagnostics, rendered};
 use super::inputs::{
     Inputs, LinkInput, StdinSource, native_defined_globals, unreadable_object_reason,
 };
@@ -365,15 +365,8 @@ fn print_zig_errors(errs: &[ZigError], files: &[(String, String, LineMap)]) {
             None => ("<zig>", "", &default_map),
         }
     };
-    for err in errs {
-        let (fname, src, map) = source_of(err.file.as_deref());
-        let mut text = err.render_rich(fname, src, map);
-        for n in &err.notes {
-            let (fname, src, map) = source_of(n.file.as_deref());
-            text.push_str(&render_at("note", fname, src, map, n.span, &n.message));
-        }
-        eprint_diagnostic(text);
-    }
+    let diags: Vec<_> = errs.iter().map(|e| e.to_diagnostic(source_of)).collect();
+    let _ = eprint_diagnostics(&diags);
 }
 
 fn run_zig_in_process(

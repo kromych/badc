@@ -555,6 +555,30 @@ fn the_echoed_source_line_follows_the_brackets() {
     );
 }
 
+/// A location with columns prints the column after the line, and a caret
+/// with tildes under the span; a tab before it stays a tab, and a note
+/// echoes its own line.
+#[test]
+fn columns_mark_the_span_under_the_echoed_line() {
+    let diagnostic = Diagnostic::new(
+        code("syntax"),
+        Level::Error,
+        Some(Loc::new("a.zig", 2).with_columns(6, 4)),
+        "expected expression",
+    )
+    .with_source_line(Some("\tx = nope;".into()))
+    .with_echoed_note(
+        Some(Loc::new("a.zig", 5).with_columns(5, 99)),
+        "called from here",
+        Some("    f();".into()),
+    );
+    assert_eq!(
+        render(&diagnostic, false),
+        "a.zig:2:6: error: expected expression [B2020] [syntax]\n\tx = nope;\n\t    ^~~~\n\
+         a.zig:5:5: note: called from here\n    f();\n    ^~~~"
+    );
+}
+
 #[test]
 fn the_catalog_matches_its_golden() {
     let mut rendered = String::new();

@@ -86,16 +86,41 @@ impl Diagnostic {
             Class::Hard | Class::Note => write!(out, " [{}]", self.code.name())?,
         }
         // The echoed source line follows the brackets.
-        if let Some(source) = &self.source_line {
+        render_echo(out, self.source_line.as_deref(), self.loc.as_ref())?;
+        for note in &self.notes {
             out.write_char('\n')?;
-            out.write_str(source)?;
-        }
-        for (loc, text) in &self.notes {
-            out.write_char('\n')?;
-            render_line(out, color, loc.as_ref(), Severity::Note, text)?;
+            render_line(out, color, note.loc.as_ref(), Severity::Note, &note.text)?;
+            render_echo(out, note.source_line.as_deref(), note.loc.as_ref())?;
         }
         Ok(())
     }
+}
+
+/// The echoed `source` line, and a caret with tildes under the columns
+/// `loc` covers. A tab before the caret stays a tab, so the caret lines up.
+fn render_echo(out: &mut impl fmt::Write, source: Option<&str>, loc: Option<&Loc>) -> fmt::Result {
+    let Some(source) = source else {
+        return Ok(());
+    };
+    out.write_char('\n')?;
+    out.write_str(source)?;
+    let Some(cols) = loc.and_then(|l| l.columns) else {
+        return Ok(());
+    };
+    let mut pad = (cols.start.saturating_sub(1) as usize).min(source.len());
+    while !source.is_char_boundary(pad) {
+        pad -= 1;
+    }
+    out.write_char('\n')?;
+    for ch in source[..pad].chars() {
+        out.write_char(if ch == '\t' { '\t' } else { ' ' })?;
+    }
+    let width = (cols.width as usize).clamp(1, source.len().saturating_sub(pad).max(1));
+    out.write_char('^')?;
+    for _ in 1..width {
+        out.write_char('~')?;
+    }
+    Ok(())
 }
 
 impl fmt::Display for Diagnostic {
@@ -112,7 +137,11 @@ fn render_line(
     text: &str,
 ) -> fmt::Result {
     if let Some(loc) = loc {
-        write!(out, "{}:{}: ", loc.file, loc.line)?;
+        write!(out, "{}:{}", loc.file, loc.line)?;
+        if let Some(cols) = loc.columns {
+            write!(out, ":{}", cols.start)?;
+        }
+        out.write_str(": ")?;
     }
     let text = crate::c5::mach_o_name::shown(text);
     if color {

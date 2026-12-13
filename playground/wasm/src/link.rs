@@ -251,19 +251,13 @@ fn compile_hare(
 }
 
 fn compile_c3(unit: &ProjectFile, target: Target) -> Result<Program, C5Error> {
-    use badc::c3::{self, LineMap, Phase, SourceUnit};
+    use badc::c3::{self, LineMap, SourceUnit};
     let maps: Vec<LineMap> = (unit.group.iter()).map(|(_, s)| LineMap::new(s)).collect();
     let diag = |e: &c3::C3Error, fallback: usize| {
         let k = (e.file.as_ref())
             .and_then(|f| unit.group.iter().position(|(n, _)| n == f))
             .unwrap_or(fallback);
-        let code = match e.phase {
-            Phase::Lex => Code::INVALID_TOKEN,
-            Phase::Parse => Code::SYNTAX,
-            _ => Code::INVALID_DECLARATION,
-        };
-        let line = maps[k].line_col(e.span.start).line;
-        frontend_error(code, &unit.group[k].0, line, &e.message)
+        e.to_diagnostic(&unit.group[k].0, &unit.group[k].1, &maps[k])
     };
     let mut units = Vec::new();
     let mut errors = Vec::new();
@@ -342,25 +336,20 @@ fn fortran_pp_options(
     }
 }
 
+/// `e` in the source it names, or the `fallback`th: each source is its
+/// name, its text, and its line map.
 fn fortran_error_to_diag(
     e: &badc::fortran::FortranError,
-    sources: &[(String, badc::fortran::LineMap)],
-    fallback_idx: usize,
+    sources: &[(&str, &str, &badc::fortran::LineMap)],
+    fallback: usize,
 ) -> Diagnostic {
-    use badc::fortran::Phase;
-    let k = (e.file.as_ref())
-        .and_then(|f| sources.iter().position(|(n, _)| n == f))
-        .unwrap_or(fallback_idx.min(sources.len().saturating_sub(1)));
-    let code = match e.phase {
-        Phase::Preprocess | Phase::Lex => Code::INVALID_TOKEN,
-        Phase::Parse => Code::SYNTAX,
-        _ => Code::INVALID_DECLARATION,
-    };
-    let (file, line) = sources
-        .get(k)
-        .map(|(n, lm)| (n.as_str(), lm.line_col(e.span.start).line))
-        .unwrap_or(("<fortran>", 1));
-    frontend_error(code, file, line, &e.message)
+    let k = (e.file.as_deref())
+        .and_then(|f| sources.iter().position(|s| s.0 == f))
+        .unwrap_or(fallback.min(sources.len().saturating_sub(1)));
+    match sources.get(k) {
+        Some(&(name, text, map)) => e.to_diagnostic(name, text, map),
+        None => frontend_error(e.phase.diag_code(), "<fortran>", 1, &e.message),
+    }
 }
 
 pub fn preprocess_fortran(
@@ -371,7 +360,7 @@ pub fn preprocess_fortran(
     let pp_opts = fortran_pp_options(&file.name, base_copts, frontend);
     let raw_map = badc::fortran::LineMap::new(&file.content);
     badc::fortran::preprocess(&file.content, &pp_opts).map_err(|errs| {
-        let srcs = vec![(file.name.clone(), raw_map)];
+        let srcs = [(file.name.as_str(), file.content.as_str(), &raw_map)];
         C5Error::Compile(
             errs.iter()
                 .map(|e| fortran_error_to_diag(e, &srcs, 0))
@@ -388,6 +377,7 @@ fn compile_fortran(
     use badc::fortran::{self, LineMap, SourceUnit};
     let mut parsed_units: Vec<SourceUnit> = Vec::with_capacity(unit.group.len());
     let mut debug_sources: Vec<(String, LineMap)> = Vec::with_capacity(unit.group.len());
+    let mut expanded_texts: Vec<String> = Vec::with_capacity(unit.group.len());
     let mut errors: Vec<Diagnostic> = Vec::new();
 
     for (name, text) in &unit.group {
@@ -397,7 +387,7 @@ fn compile_fortran(
         let expanded = match fortran::preprocess(text, &pp_opts) {
             Ok(s) => s,
             Err(errs) => {
-                let srcs = vec![(name.clone(), raw_map)];
+                let srcs = [(name.as_str(), text.as_str(), &raw_map)];
                 errors.extend(errs.iter().map(|e| fortran_error_to_diag(e, &srcs, 0)));
                 continue;
             }
@@ -411,9 +401,10 @@ fn compile_fortran(
                     file,
                 });
                 debug_sources.push((name.clone(), exp_map));
+                expanded_texts.push(expanded);
             }
             Err(errs) => {
-                let srcs = vec![(name.clone(), exp_map)];
+                let srcs = [(name.as_str(), expanded.as_str(), &exp_map)];
                 errors.extend(errs.iter().map(|e| fortran_error_to_diag(e, &srcs, 0)));
             }
         }
@@ -439,9 +430,12 @@ fn compile_fortran(
     }
 
     fortran::compile_units(&parsed_units, &opts).map_err(|errs| {
+        let srcs: Vec<_> = (debug_sources.iter().zip(&expanded_texts))
+            .map(|((name, map), text)| (name.as_str(), text.as_str(), map))
+            .collect();
         C5Error::Compile(
             errs.iter()
-                .map(|e| fortran_error_to_diag(e, &debug_sources, primary_idx))
+                .map(|e| fortran_error_to_diag(e, &srcs, primary_idx))
                 .collect(),
         )
     })
@@ -491,7 +485,6 @@ fn compile_zig(
 ) -> Result<Program, C5Error> {
     use badc::zig::{
         self, BuildMode, CompileOptions as ZigOpts, FileId, LineMap, ModuleGraph, SourceFile,
-        ZigError,
     };
     // Place the root file (`unit.name`) at `FileId(0)` so sema treats it as root.
     let mut ordered: Vec<(&str, &str)> = Vec::with_capacity(unit.group.len());
@@ -504,14 +497,10 @@ fn compile_zig(
         }
     }
     let maps: Vec<LineMap> = ordered.iter().map(|(_, s)| LineMap::new(s)).collect();
-    let diag = |e: &ZigError, fallback: usize| {
-        let k = e
-            .file
-            .as_ref()
-            .and_then(|f| ordered.iter().position(|(n, _)| *n == f))
-            .unwrap_or(fallback);
-        let line = maps[k].line_col(e.span.start).line;
-        frontend_error(zig_code(e.phase), ordered[k].0, line, &e.message)
+    // The file a diagnostic names, or the `fallback`th for none.
+    let source_at = |file: Option<&str>, fallback: usize| {
+        let k = (file.and_then(|f| ordered.iter().position(|(n, _)| *n == f))).unwrap_or(fallback);
+        (ordered[k].0, ordered[k].1, &maps[k])
     };
 
     // Every file is in the root's module, whose directory is the root's.
@@ -544,7 +533,7 @@ fn compile_zig(
                     line_map: maps[k].clone(),
                 });
             }
-            Err(errs) => errors.extend(errs.iter().map(|e| diag(e, k))),
+            Err(errs) => errors.extend(errs.iter().map(|e| e.to_diagnostic(|f| source_at(f, k)))),
         }
     }
     if !errors.is_empty() {
@@ -584,30 +573,21 @@ fn compile_zig(
         named_modules,
         relative_imports,
     };
-    // A diagnostic in `builtin` or the bundled `std` names that module's line.
-    let added = |e: &ZigError| {
-        let file = e.file.as_deref()?;
-        let (path, source) = ["builtin", "std"]
-            .into_iter()
-            .find_map(|m| zig::added_module(m, &opts).filter(|(p, _)| *p == file))?;
-        let line = LineMap::new(&source).line_col(e.span.start).line;
-        Some(frontend_error(zig_code(e.phase), path, line, &e.message))
-    };
     zig::compile_graph(graph, &opts).map_err(|errs| {
-        C5Error::Compile(
-            errs.iter()
-                .map(|e| added(e).unwrap_or_else(|| diag(e, 0)))
-                .collect(),
-        )
+        // A diagnostic in `builtin` or the bundled `std` points into that module.
+        let added: Vec<(&str, _, LineMap)> = (["builtin", "std"].into_iter())
+            .filter_map(|m| zig::added_module(m, &opts))
+            .map(|(path, text)| {
+                let map = LineMap::new(&text);
+                (path, text, map)
+            })
+            .collect();
+        let source_of = |file: Option<&str>| match added.iter().find(|a| Some(a.0) == file) {
+            Some((path, text, map)) => (*path, &**text, map),
+            None => source_at(file, 0),
+        };
+        C5Error::Compile(errs.iter().map(|e| e.to_diagnostic(source_of)).collect())
     })
-}
-
-fn zig_code(phase: badc::zig::Phase) -> Code {
-    match phase {
-        badc::zig::Phase::Lex => Code::INVALID_TOKEN,
-        badc::zig::Phase::Parse => Code::SYNTAX,
-        _ => Code::INVALID_DECLARATION,
-    }
 }
 
 pub struct LinkedBuild {

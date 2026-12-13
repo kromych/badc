@@ -1765,10 +1765,11 @@ function renderDiagnostics(diags) {
     if (validLine) {
       const loc = document.createElement("span");
       loc.className = "diag-loc";
+      const at = Number.isInteger(d.column) && d.column > 0 ? `${d.line}:${d.column}` : `${d.line}`;
       loc.textContent =
         d.file && (multi || (matchedFile && matchedFile.name !== proj.activeFile))
-          ? `${d.file}:${d.line}`
-          : `line ${d.line}`;
+          ? `${d.file}:${at}`
+          : `line ${at}`;
       li.appendChild(loc);
     }
     if (d.code) {

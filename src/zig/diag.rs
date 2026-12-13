@@ -1,11 +1,14 @@
 //! Diagnostics for the Zig frontend.
 
-use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
 
 use super::span::{LineMap, Span};
+use crate::c5::diag::{Code, Diagnostic, Level, Loc};
+
+/// A file a diagnostic points into: its name, its text, and its line map.
+pub type SourceRef<'a> = (&'a str, &'a str, &'a LineMap);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
@@ -22,6 +25,15 @@ impl Phase {
             Phase::Parse => "parse",
             Phase::Sema => "sema",
             Phase::Lower => "lower",
+        }
+    }
+
+    /// The catalog code an error of this phase reports under.
+    pub const fn diag_code(self) -> Code {
+        match self {
+            Phase::Lex => Code::INVALID_TOKEN,
+            Phase::Parse => Code::SYNTAX,
+            Phase::Sema | Phase::Lower => Code::INVALID_DECLARATION,
         }
     }
 }
@@ -59,40 +71,32 @@ impl ZigError {
         self
     }
 
-    pub fn render_rich(&self, fallback_file: &str, source: &str, map: &LineMap) -> String {
-        let fname = self.file.as_deref().unwrap_or(fallback_file);
-        render_at("error", fname, source, map, self.span, &self.message)
+    /// This error and its notes as the shared diagnostic record;
+    /// `source_of` gives the file an error or a note names, or the root's
+    /// for `None`.
+    pub fn to_diagnostic<'a>(
+        &self,
+        source_of: impl Fn(Option<&str>) -> SourceRef<'a>,
+    ) -> Diagnostic {
+        let (loc, line) = locate(source_of(self.file.as_deref()), self.span);
+        let text = self.message.clone();
+        let code = self.phase.diag_code();
+        let mut d = Diagnostic::new(code, Level::Error, Some(loc), text).with_source_line(line);
+        for n in &self.notes {
+            let (loc, line) = locate(source_of(n.file.as_deref()), n.span);
+            d = d.with_echoed_note(Some(loc), n.message.clone(), line);
+        }
+        d
     }
 }
 
-/// `file:line:col: kind: message` with the source line and a caret under `span`.
-pub fn render_at(
-    kind: &str,
-    fname: &str,
-    source: &str,
-    map: &LineMap,
-    span: Span,
-    message: &str,
-) -> String {
-    if source.is_empty() {
-        return format!("{fname}: {kind}: {message}");
-    }
+/// Where `span` is in `file`, and the text of its line.
+fn locate((name, source, map): SourceRef<'_>, span: Span) -> (Loc, Option<String>) {
     let lc = map.line_col(span.start);
-    let line_text = map.line_slice(source, lc.line);
-    let caret_col = lc.col.saturating_sub(1) as usize;
-    let width = span.end.saturating_sub(span.start).clamp(1, 40) as usize;
-    let mut out = format!("{fname}:{}:{}: {kind}: {message}\n", lc.line, lc.col);
-    if !line_text.is_empty() {
-        out.push_str(&format!("  |\n{:>4} | {line_text}\n  | ", lc.line));
-        for _ in 0..caret_col.min(line_text.len()) {
-            out.push(' ');
-        }
-        for _ in 0..width {
-            out.push('^');
-        }
-        out.push('\n');
-    }
-    out
+    let width = span.end.saturating_sub(span.start);
+    let line = map.line_slice(source, lc.line);
+    let loc = Loc::new(name, lc.line).with_columns(lc.col, width);
+    (loc, (!line.is_empty()).then(|| String::from(line)))
 }
 
 impl fmt::Display for ZigError {

@@ -27,6 +27,6 @@ pub use catalog::{Row, rows};
 pub use code::{Class, Code, Groups, Level, Status};
 pub use control::{Config, Control, Selector, WarningOption};
 pub use foreign::defined_elsewhere;
-pub use message::{Diagnostic, Loc};
+pub use message::{Columns, Diagnostic, Loc, Note};
 pub use print::{RESET, Severity, explain, list_catalog};
 pub use sink::Sink;

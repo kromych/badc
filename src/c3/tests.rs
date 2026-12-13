@@ -230,7 +230,7 @@ fn run_vm(src: &str) -> i64 {
         let map = LineMap::new(src);
         let msg: Vec<String> = errs
             .iter()
-            .map(|e| e.render_rich("<test>", src, &map))
+            .map(|e| e.to_diagnostic("<test>", src, &map).to_string())
             .collect();
         panic!("C3 compile failed:\n{}", msg.join("\n"));
     });
@@ -245,7 +245,7 @@ fn run_all(src: &str) -> i64 {
         let map = LineMap::new(src);
         let msg: Vec<String> = errs
             .iter()
-            .map(|e| e.render_rich("<test>", src, &map))
+            .map(|e| e.to_diagnostic("<test>", src, &map).to_string())
             .collect();
         panic!("C3 compile failed:\n{}", msg.join("\n"));
     });
@@ -1190,7 +1190,7 @@ fn diagnostics_report_line_and_column() {
     let bad = "fn int main() {\n    int x = ;\n}\n";
     let errs = compile_source(bad).expect_err("must fail");
     let map = LineMap::new(bad);
-    let rendered = errs[0].render_rich("bad.c3", bad, &map);
+    let rendered = errs[0].to_diagnostic("bad.c3", bad, &map).to_string();
     assert!(rendered.contains("bad.c3:2:"), "got:\n{rendered}");
     assert!(rendered.contains("error:"), "got:\n{rendered}");
 }
@@ -1922,7 +1922,7 @@ fn ct_ops_variadic_macros_contracts_bitstructs_stdlib_and_dwarf() {
         let map = LineMap::new(src);
         let msg: Vec<String> = errs
             .iter()
-            .map(|e| e.render_rich("<ct_ops>", src, &map))
+            .map(|e| e.to_diagnostic("<ct_ops>", src, &map).to_string())
             .collect();
         panic!("compile failed:\n{}", msg.join("\n"));
     });

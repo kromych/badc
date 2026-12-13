@@ -280,10 +280,12 @@ pub(crate) fn render_diagnostics_json(diags: &[Diagnostic]) -> String {
             Some(loc) => {
                 obj.str("file", &loc.file);
                 obj.opt_i64("line", Some(i64::from(loc.line)));
+                obj.opt_i64("column", loc.columns.map(|c| i64::from(c.start)));
             }
             None => {
                 obj.str("file", "");
                 obj.opt_i64("line", None);
+                obj.opt_i64("column", None);
             }
         }
         out.push_str(&obj.finish());
@@ -301,6 +303,7 @@ pub(crate) fn render_error_diag_json(message: &str) -> String {
     obj.str("rendered", message);
     obj.str("file", "");
     obj.opt_i64("line", None);
+    obj.opt_i64("column", None);
     let mut arr = String::from("[");
     arr.push_str(&obj.finish());
     arr.push(']');

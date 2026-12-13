@@ -102,8 +102,8 @@ const RETURN_7 = "int main(void) { return 7; }\n";
   assert.equal(checked.meta.mode, "check");
   assert.equal(checked.meta.ok, false);
   assert.equal(checked.stdout, "");
-  const where = checked.meta.diagnostics.map((d) => `${d.file}:${d.line}:${d.severity}:${d.code}`);
-  assert.deepEqual(where, ["main.c:2:warning:B2001", "bad.c:1:error:B2022"]);
+  const where = checked.meta.diagnostics.map((d) => `${d.file}:${d.line}:${d.column}:${d.severity}:${d.code}`);
+  assert.deepEqual(where, ["main.c:2:null:warning:B2001", "bad.c:1:null:error:B2022"]);
   assert.match(checked.meta.error, /1 error/);
 
   const lib = request({ mode: "check", files: [{ name: "lib.c", content: "int f(void) { return 1; }\n" }] });
@@ -115,10 +115,17 @@ const RETURN_7 = "int main(void) { return 7; }\n";
 
   const zig = request({ mode: "check", files: [{ name: "main.zig", content: "pub fn main() void {\n    x = 1;\n}\n" }] });
   assert.equal(zig.meta.ok, false);
-  assert.deepEqual([zig.meta.diagnostics[0].file, zig.meta.diagnostics[0].line], ["main.zig", 2]);
+  const at = (d) => [d.file, d.line, d.column, d.code, d.rendered.split("\n")[0]];
+  assert.deepEqual(at(zig.meta.diagnostics[0]), [
+    "main.zig",
+    2,
+    5,
+    "B2021",
+    "main.zig:2:5: error: undeclared identifier `x` [B2021] [invalid-declaration]",
+  ]);
   const f90 = request({ mode: "check", files: [{ name: "p.f90", content: "program p\n  x = = 1\nend program p\n" }] });
   assert.equal(f90.meta.ok, false);
-  assert.deepEqual([f90.meta.diagnostics[0].file, f90.meta.diagnostics[0].line], ["p.f90", 2]);
+  assert.deepEqual(at(f90.meta.diagnostics[0]).slice(0, 4), ["p.f90", 2, 7, "B2020"]);
   console.log("4. check requests: ok");
 }
 

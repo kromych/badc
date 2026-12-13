@@ -242,6 +242,7 @@ pub fn analyze_body_expr(
         align: existing.align,
         is_noinline: existing.is_noinline,
         callconv: existing.callconv,
+        stack_align: existing.stack_align,
         params,
         ret: ret_ty,
         locals: analyzer.locals,

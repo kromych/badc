@@ -63,6 +63,8 @@ pub(crate) struct AbiSig {
     pub ret_abi: ZigReturnAbi,
     pub ret_is_fp: bool,
     pub ret_c5_tag: Option<i64>,
+    /// The convention whose ABI row placed the parameters and the result.
+    pub conv: CallConv,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -513,7 +515,8 @@ impl<'a> ModuleIrGen<'a> {
             let pc = self.alloc_ent_pc();
             self.fn_ent_pcs.insert(f.id, pc);
             let param_tys: Vec<TypeId> = f.params.iter().map(|&(_, t)| t).collect();
-            let abi = compute_abi_sig(&self.hir.types, self.target, &param_tys, f.ret);
+            let conv = codegen_conv(f.callconv);
+            let abi = compute_abi_sig(&self.hir.types, self.target, conv, &param_tys, f.ret);
             self.fn_abis.insert(f.id, abi);
 
             if f.name != f.link_name {
@@ -544,7 +547,8 @@ impl<'a> ModuleIrGen<'a> {
         // name badc's libc does not define included, or imports another
         // object resolves.
         for ef in &self.hir.extern_fns {
-            let abi = compute_abi_sig(&self.hir.types, self.target, &ef.params, ef.ret);
+            let conv = codegen_conv(ef.callconv);
+            let abi = compute_abi_sig(&self.hir.types, self.target, conv, &ef.params, ef.ret);
             self.extern_fn_abis.insert(ef.id, abi);
             let from_libc = (ef.extern_lib.as_deref()).is_some_and(|l| l.eq_ignore_ascii_case("c"))
                 && !self.target.libc_defines(&ef.link_name);
@@ -1083,12 +1087,24 @@ pub(crate) fn make_symbol(name: String, token: i64) -> Symbol {
     }
 }
 
+/// The code generator's convention for `cc`: an x86-64 convention other
+/// than the target's C one selects the other x86-64 target's ABI row.
+pub(crate) fn codegen_conv(cc: CallConvKind) -> CallConv {
+    match cc {
+        CallConvKind::X86_64Win => CallConv::Ms,
+        CallConvKind::X86_64Sysv => CallConv::SysV,
+        _ => CallConv::Target,
+    }
+}
+
 pub(crate) fn compute_abi_sig(
     types: &TypeTable,
     target: Target,
+    conv: CallConv,
     param_tys: &[TypeId],
     ret_ty: TypeId,
 ) -> AbiSig {
+    let target = target.abi_row(conv);
     let mut params = Vec::new();
     let mut param_agg_descs = Vec::new();
     let mut fp_mask = FpMask::EMPTY;
@@ -1163,6 +1179,7 @@ pub(crate) fn compute_abi_sig(
         ret_abi,
         ret_is_fp,
         ret_c5_tag,
+        conv,
     }
 }
 

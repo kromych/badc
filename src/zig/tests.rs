@@ -14871,3 +14871,108 @@ fn a_naked_function_body_is_checked_as_zig_checks_it() {
         assert!(errs.iter().any(|e| e.message == msg), "{}", format_errors(&src, &errs));
     }
 }
+
+/// A calling convention's options are part of the function type, as Zig's
+/// `std.meta.eql` on two conventions compares them: they print, reflect
+/// and keep two types apart.
+#[test]
+fn a_calling_conventions_options_are_part_of_the_function_type() {
+    let src = r#"
+const std = @import("std");
+const CC = std.builtin.CallingConvention;
+fn f(x: u32) callconv(.withStackAlign(.c, 16)) u32 {
+    return x;
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    if (@TypeOf(f) != fn (u32) callconv(.c) u32) r |= 1;
+    if (@TypeOf(f) == fn (u32) callconv(CC.withStackAlign(.c, 16)) u32) r |= 2;
+    const want = "fn (u32) callconv(.{ ." ++ @tagName(CC.c) ++ " = .{ .incoming_stack_alignment = 16 } }) u32";
+    if (std.mem.eql(u8, @typeName(@TypeOf(f)), want)) r |= 4;
+    const cc = @typeInfo(@TypeOf(f)).@"fn".attrs.@"callconv";
+    if (@field(cc, @tagName(CC.c)).incoming_stack_alignment.? == 16) r |= 8;
+    if (f(16) == 16) r |= 16;
+    return r;
+}
+"#;
+    run_zig_both(src, 31);
+}
+
+/// A convention Zig rejects is an error, not the default one: an
+/// alignment not a power of two, a value not known at comptime, a
+/// convention of another architecture, and one no backend lowers.
+#[test]
+fn a_calling_convention_the_target_lacks_is_an_error() {
+    let (other, archs) = if cfg!(target_arch = "x86_64") {
+        ("aarch64_aapcs", "`aarch64`, `aarch64_be`")
+    } else {
+        ("x86_64_sysv", "`x86_64`")
+    };
+    let cases = [
+        (
+            String::from(".withStackAlign(.c, 3)"),
+            String::from("calling convention incoming stack alignment '3' is not a power of two"),
+        ),
+        (String::from("rt"), String::from("unable to resolve comptime value")),
+        (
+            format!(".{{ .{other} = .{{}} }}"),
+            format!("calling convention `{other}` only available on architectures {archs}"),
+        ),
+        (
+            String::from(".async"),
+            String::from("calling convention `async` not supported by compiler backend `other`"),
+        ),
+    ];
+    for (cc, msg) in cases {
+        let src = format!(
+            "const CC = @import(\"std\").builtin.CallingConvention;\nvar rt: CC = .c;\nfn h() callconv({cc}) void {{}}\npub fn main() void {{\n    h();\n}}\n"
+        );
+        let errs = compile_errors(&src);
+        assert!(errs.iter().any(|e| e.message == msg), "{}", format_errors(&src, &errs));
+    }
+}
+
+/// On x86-64 the convention that is not the target's C one is the other
+/// x86-64 ABI: a call, a call through a pointer, and a call from assembly
+/// with that convention's registers reach the function's parameters.
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn the_other_x86_64_calling_convention_takes_its_own_registers() {
+    let src = r#"
+const builtin = @import("builtin");
+const CC = @import("std").builtin.CallingConvention;
+const win = builtin.os.tag == .windows;
+const Other: CC = if (win) .{ .x86_64_sysv = .{} } else .{ .x86_64_win = .{} };
+const S = extern struct { a: u64, b: u64, c: u64 };
+fn f(a: u32, b: u32, s: S, d: u8, e: u32) callconv(Other) u32 {
+    return a + b + @as(u32, @intCast(s.a + s.b + s.c)) + d + e;
+}
+fn g(a: u32, b: u32) callconv(Other) u32 {
+    return a - b;
+}
+pub fn main() u8 {
+    var x: u32 = 1;
+    _ = &x;
+    const s: S = .{ .a = 1, .b = 2, .c = 3 };
+    const p: *const fn (u32, u32, S, u8, u32) callconv(Other) u32 = &f;
+    const r1 = f(x, 2, s, 4, 5);
+    const r2 = p(x, 2, s, 4, 5);
+    const r3 = if (win) asm volatile ("movl $50, %%edi\n\tmovl $8, %%esi\n\tcall %[g:P]"
+        : [ret] "={eax}" (-> u32),
+        : [g] "X" (&g),
+        : .{ .rcx = true, .rdx = true, .rsi = true, .rdi = true, .r8 = true, .r9 = true,
+             .r10 = true, .r11 = true, .xmm0 = true, .xmm1 = true, .xmm2 = true,
+             .xmm3 = true, .xmm4 = true, .xmm5 = true, .xmm6 = true, .xmm7 = true,
+             .xmm8 = true, .xmm9 = true, .xmm10 = true, .xmm11 = true, .xmm12 = true,
+             .xmm13 = true, .xmm14 = true, .xmm15 = true, .memory = true }) else asm volatile ("movl $50, %%ecx\n\tmovl $8, %%edx\n\tsubq $32, %%rsp\n\tcall %[g:P]\n\taddq $32, %%rsp"
+        : [ret] "={eax}" (-> u32),
+        : [g] "X" (&g),
+        : .{ .rcx = true, .rdx = true, .r8 = true, .r9 = true, .r10 = true, .r11 = true,
+             .xmm0 = true, .xmm1 = true, .xmm2 = true, .xmm3 = true, .xmm4 = true,
+             .xmm5 = true, .memory = true });
+    return @intCast(r1 + r2 + r3);
+}
+"#;
+    assert_eq!(run_zig_jit(src), 78);
+    assert_eq!(run_zig_opt(src), 78);
+}

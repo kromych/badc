@@ -70,6 +70,7 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
     let param_tys: Vec<TypeId> = f.params.iter().map(|&(_, t)| t).collect();
 
     let naked = f.callconv == CallConvKind::Naked;
+    let conv = abi.conv;
     let mut b = SsaBuilder::new(ent_pc, abi.params.len(), false);
     b.set_name(f.link_name.clone());
     b.set_param_widths(abi.widths);
@@ -129,7 +130,7 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
         }
         let pslot = local_slots[lid.0 as usize];
         if let Some(desc) = &abi.param_agg_descs[abi_idx] {
-            arg_aggs_for_plan[abi_idx] = Some(ArgAgg::new(desc, m.target.abi()));
+            arg_aggs_for_plan[abi_idx] = Some(ArgAgg::new(desc, m.target.abi_for(abi.conv)));
             param_agg_indices[abi_idx] = Some(b.intern_agg_desc(desc.clone()));
             param_local_slots[abi_idx] = pslot;
         }
@@ -147,7 +148,7 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
     let plan = plan_param_regs_aggs(
         abi.params.len(),
         &abi.fp_mask,
-        m.target.abi(),
+        m.target.abi_for(abi.conv),
         &arg_aggs_for_plan,
         abi.widths,
     );
@@ -245,6 +246,7 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
     let mut func = ir.b.finish();
     func.is_noinline = f.is_noinline;
     func.is_naked = naked;
+    func.conv = conv;
     func
 }
 
@@ -4590,7 +4592,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             n,
             abi.ret_is_fp,
             abi.fp_mask.clone(),
-            CallConv::Target,
+            abi.conv,
         );
         self.finish_call_result(call_v, &abi, agg_indices, out_slot, ret_ty)
     }
@@ -4603,8 +4605,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         at: u32,
     ) -> IrVal {
         let ef = &self.m.hir.extern_fns[callee.0 as usize];
+        let conv = super::codegen_conv(ef.callconv);
         let abi = match ef.is_varargs {
-            true => self.variadic_call_abi(&ef.params.clone(), args, ret_ty),
+            true => self.variadic_call_abi(&ef.params.clone(), args, ret_ty, conv),
             false => self.m.extern_fn_abis[&callee].clone(),
         };
         let (call_args, agg_indices, out_slot) = self.prepare_call_args(&abi, args, ret_ty);
@@ -4618,14 +4621,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             let variadic = ef.is_varargs;
             let fixed = self.fixed_call_args(&ef.params, &abi);
             let fp_mask = self.call_fp_mask(&abi, variadic);
-            let v = self.b.call(
-                pc,
-                call_args,
-                fixed,
-                abi.ret_is_fp,
-                fp_mask,
-                CallConv::Target,
-            );
+            let v = self.b.call(pc, call_args, fixed, abi.ret_is_fp, fp_mask, abi.conv);
             if variadic {
                 self.b.set_call_variadic(v, fixed);
             }
@@ -4643,21 +4639,27 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
 
     /// The ABI of a call to a variadic callee with parameters `params`: the
     /// arguments past them take the classes of their own (promoted) types.
-    fn variadic_call_abi(&self, params: &[TypeId], args: &[HirExpr], ret_ty: TypeId) -> AbiSig {
+    fn variadic_call_abi(
+        &self,
+        params: &[TypeId],
+        args: &[HirExpr],
+        ret_ty: TypeId,
+        conv: CallConv,
+    ) -> AbiSig {
         let extra = args.get(params.len()..).unwrap_or_default();
         let all: Vec<TypeId> = params
             .iter()
             .copied()
             .chain(extra.iter().map(|a| a.ty))
             .collect();
-        compute_abi_sig(self.types(), self.m.target, &all, ret_ty)
+        compute_abi_sig(self.types(), self.m.target, conv, &all, ret_ty)
     }
 
     /// The FP mask of a call through `abi`, empty for a variadic callee under
     /// the Microsoft ARM64 convention, which takes every argument in the
     /// integer registers.
     fn call_fp_mask(&self, abi: &AbiSig, variadic: bool) -> FpMask {
-        if variadic && self.m.target.abi_for(CallConv::Target).win_arm64_variadic() {
+        if variadic && self.m.target.abi_for(abi.conv).win_arm64_variadic() {
             FpMask::EMPTY
         } else {
             abi.fp_mask.clone()
@@ -4673,13 +4675,14 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
     ) -> IrVal {
         let cv = self.lower_expr(callee);
         let target = self.as_scalar(cv, callee.ty);
-        let (param_tys, is_varargs) = match self.types().get(fn_ty).clone() {
-            TypeKind::Fn(fi) => (fi.params, fi.is_varargs),
-            _ => (Vec::new(), false),
+        let (param_tys, is_varargs, cc) = match self.types().get(fn_ty).clone() {
+            TypeKind::Fn(fi) => (fi.params, fi.is_varargs, fi.callconv),
+            _ => (Vec::new(), false, CallConvKind::Auto),
         };
+        let conv = super::codegen_conv(cc);
         let abi = match is_varargs {
-            true => self.variadic_call_abi(&param_tys, args, ret_ty),
-            false => compute_abi_sig(self.types(), self.m.target, &param_tys, ret_ty),
+            true => self.variadic_call_abi(&param_tys, args, ret_ty, conv),
+            false => compute_abi_sig(self.types(), self.m.target, conv, &param_tys, ret_ty),
         };
         let (call_args, agg_indices, out_slot) = self.prepare_call_args(&abi, args, ret_ty);
         self.set_src_at(at);
@@ -4692,7 +4695,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             fixed,
             abi.ret_is_fp,
             fp_mask,
-            CallConv::Target,
+            abi.conv,
         );
         self.finish_call_result(call_v, &abi, agg_indices, out_slot, ret_ty)
     }

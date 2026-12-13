@@ -207,13 +207,12 @@ impl Sema {
                     .fold(0, |m, (i, _)| m | 1 << i);
                 let ret = arg(2)?.val.as_type()?;
                 let attrs = arg(3)?;
-                let callconv = self
-                    .named_field(attrs.ty, &attrs.val, "callconv")
-                    .zip(self.field_ty(attrs.ty, "callconv"))
-                    .and_then(|(v, t)| self.tag_name(&TypedComptime::new(t, v)))
-                    .map_or(CallConvKind::Auto, |n| {
-                        callconv_kind(self.config.target, &n)
-                    });
+                let cc = (self.named_field(attrs.ty, &attrs.val, "callconv"))
+                    .zip(self.field_ty(attrs.ty, "callconv"));
+                let (callconv, stack_align) = match cc {
+                    Some((v, t)) => self.resolve_callconv(file, span, &TypedComptime::new(t, v))?,
+                    None => (CallConvKind::Auto, None),
+                };
                 let is_varargs = self
                     .named_field(attrs.ty, &attrs.val, "varargs")
                     .and_then(|v| v.as_bool())
@@ -223,6 +222,7 @@ impl Sema {
                     ret,
                     is_varargs,
                     callconv,
+                    stack_align,
                     comptime_params: 0,
                     noalias_params,
                 })
@@ -416,35 +416,6 @@ pub(crate) fn is_reflection_builtin(name: &str) -> bool {
             | "Pointer"
             | "Fn"
     )
-}
-
-/// The name Zig gives the calling convention `cc` on `target`: the C one
-/// by the target's convention.
-pub(crate) fn callconv_name(target: crate::Target, cc: CallConvKind) -> &'static str {
-    match cc {
-        CallConvKind::Auto => "auto",
-        CallConvKind::Inline => "inline",
-        CallConvKind::Naked => "naked",
-        CallConvKind::C => match target {
-            crate::Target::MacOSAarch64 => "aarch64_aapcs_darwin",
-            crate::Target::LinuxAarch64 => "aarch64_aapcs",
-            crate::Target::WindowsAarch64 => "aarch64_aapcs_win",
-            crate::Target::LinuxX64 => "x86_64_sysv",
-            crate::Target::WindowsX64 => "x86_64_win",
-        },
-    }
-}
-
-/// The calling convention a `std.lang.CallingConvention` tag names: the C
-/// one by `c` or by the target's own name for it ([`callconv_name`]).
-pub(crate) fn callconv_kind(target: crate::Target, name: &str) -> CallConvKind {
-    match name {
-        "c" | "C" => CallConvKind::C,
-        "inline" | "Inline" => CallConvKind::Inline,
-        "naked" | "Naked" => CallConvKind::Naked,
-        _ if name == callconv_name(target, CallConvKind::C) => CallConvKind::C,
-        _ => CallConvKind::Auto,
-    }
 }
 
 fn plain_field(name: String, ty: TypeId) -> StructFieldInfo {

@@ -1677,6 +1677,7 @@ impl Sema {
             align: None,
             is_noinline: false,
             callconv: CallConvKind::Auto,
+            stack_align: None,
             params: Vec::new(),
             ret: ret_ty,
             locals: Vec::new(),
@@ -1758,12 +1759,13 @@ impl Sema {
         } else {
             self.eval_return_type(file, cid, env, proto.ret_ty, inferred)?
         };
-        let cc = self.eval_callconv(file, cid, env, proto.callconv, proto.linkage);
+        let (cc, stack_align) = self.eval_callconv(file, cid, env, proto.callconv, proto.linkage)?;
         Some(self.types.intern_fn(FnTypeInfo {
             params,
             ret,
             is_varargs: proto.is_varargs,
             callconv: cc,
+            stack_align,
             comptime_params,
             noalias_params,
         }))
@@ -1976,6 +1978,7 @@ impl Sema {
             ret: f.ret,
             is_varargs: false,
             callconv: f.callconv,
+            stack_align: f.stack_align,
             comptime_params: 0,
             noalias_params,
         };
@@ -1989,23 +1992,128 @@ impl Sema {
         env: &EvalEnv,
         cc_expr: Option<ExprId>,
         linkage: LinkageKind,
-    ) -> CallConvKind {
-        // The operand's result type is `std.builtin.CallingConvention`, so a
-        // decl literal such as `.withStackAlign(.c, 16)` resolves there.
-        // TODO(#2736): the convention's options are dropped.
-        if let Some(e) = cc_expr {
-            let cc_ty = self.std_builtin_type("CallingConvention");
-            if let Some(cv) = self.eval_comptime_expr(file, cid, env, e, cc_ty)
-                && let Some(name) = self.tag_name(&cv)
-            {
-                return reify::callconv_kind(self.config.target, &name);
+    ) -> Option<(CallConvKind, Option<u64>)> {
+        let Some(e) = cc_expr else {
+            let default = match linkage {
+                LinkageKind::Extern | LinkageKind::Export => CallConvKind::C,
+                _ => CallConvKind::Auto,
+            };
+            return Some((default, None));
+        };
+        // The operand is comptime, and its result type is
+        // `std.builtin.CallingConvention`, where a decl literal such as
+        // `.withStackAlign(.c, 16)` resolves.
+        let cc_ty = self.std_builtin_type("CallingConvention");
+        let span = self.files[file.0 as usize].ast.expr(e).span;
+        let cv = self.full_comptime_scope(|s| s.eval_comptime_expr(file, cid, env, e, cc_ty))?;
+        self.resolve_callconv(file, span, &cv)
+    }
+
+    /// The convention a `std.lang.CallingConvention` value selects, with
+    /// its `incoming_stack_alignment`. As Zig's `funcCommon` and
+    /// `callconvSupported`, a value not known at comptime, an alignment
+    /// not a power of two, and a convention of another architecture or
+    /// one the code generator does not lower are errors.
+    pub(crate) fn resolve_callconv(
+        &mut self,
+        file: FileId,
+        span: Span,
+        cv: &TypedComptime,
+    ) -> Option<(CallConvKind, Option<u64>)> {
+        let Some(name) = self.tag_name(cv) else {
+            if matches!(cv.val, ComptimeVal::RuntimeValue) {
+                let note = vec![(span, String::from("calling convention must be comptime-known"))];
+                self.err_with_notes(file, span, "unable to resolve comptime value", note);
             }
+            return None;
+        };
+        let align = match &cv.val {
+            ComptimeVal::Union { payload, .. } => {
+                let payload_ty = self.ti_field_ty(cv.ty, &name);
+                payload_ty.and_then(|t| self.named_field(t, payload, "incoming_stack_alignment"))
+            }
+            _ => None,
+        };
+        let align = align.and_then(|a| match a {
+            ComptimeVal::Optional(Some(v)) => v.as_int(),
+            _ => None,
+        });
+        if let Some(a) = align.filter(|&a| a <= 0 || (a as u128).count_ones() != 1) {
+            let msg = format!("calling convention incoming stack alignment '{a}' is not a power of two");
+            self.err(file, span, msg);
+            return None;
         }
-        if matches!(linkage, LinkageKind::Extern | LinkageKind::Export) {
-            CallConvKind::C
-        } else {
-            CallConvKind::Auto
+        let target = self.config.target;
+        if let Some(kind) = CallConvKind::from_zig_name(target, &name) {
+            return Some((kind, align.map(|a| a as u64)));
         }
+        let arch = if target.is_aarch64() { "aarch64" } else { "x86_64" };
+        let msg = match self.callconv_archs(file, span, cv, &name) {
+            Some(archs) if !archs.iter().any(|a| a == arch) => {
+                let list: Vec<String> = archs.iter().map(|a| format!("`{a}`")).collect();
+                format!("calling convention `{name}` only available on architectures {}", list.join(", "))
+            }
+            _ => format!("calling convention `{name}` not supported by compiler backend `other`"),
+        };
+        self.err(file, span, msg);
+        None
+    }
+
+    /// The architectures Zig allows the convention `name` on, as
+    /// `std.Target.Cpu.Arch.fromCallingConvention` lists them: by the
+    /// graph's `std` when it declares that function, and for the x86-64 and
+    /// AArch64 conventions otherwise.
+    fn callconv_archs(
+        &mut self,
+        file: FileId,
+        span: Span,
+        cv: &TypedComptime,
+        name: &str,
+    ) -> Option<Vec<String>> {
+        if let Some(archs) = self.std_callconv_archs(file, span, cv) {
+            return Some(archs);
+        }
+        let archs: &[&str] = match name {
+            "auto" | "async" | "naked" | "inline" => return None,
+            _ if name.starts_with("x86_64_") => &["x86_64"],
+            _ if name.starts_with("aarch64_") => &["aarch64", "aarch64_be"],
+            _ => return None,
+        };
+        Some(archs.iter().map(|a| String::from(*a)).collect())
+    }
+
+    fn std_callconv_archs(
+        &mut self,
+        file: FileId,
+        span: Span,
+        cv: &TypedComptime,
+    ) -> Option<Vec<String>> {
+        let ComptimeVal::Union { tag_val, .. } = cv.val else {
+            return None;
+        };
+        let TypeKind::Union(u) = self.types.get(cv.ty) else {
+            return None;
+        };
+        let tag = TypedComptime::new(u.tag_ty?, ComptimeVal::Int(tag_val));
+        let std_file = *self.config.named_modules.get("std")?;
+        let mut cid = self.ensure_file_container(std_file);
+        for name in ["Target", "Cpu", "Arch"] {
+            let DeclBinding::Comptime(v) = self.resolve_container_decl(cid, name)? else {
+                return None;
+            };
+            cid = self.types.container_id_of(v.val.as_type()?)?;
+        }
+        let DeclBinding::FnTemplate(key) =
+            self.resolve_container_decl(cid, "fromCallingConvention")?
+        else {
+            return None;
+        };
+        let archs = self.call_comptime_fn(&key, &[tag], CallSite::at(file, span))?;
+        let arch_ty = self.list_elem_ty(archs.ty)?;
+        let elems = self.seq_elems(&archs)?;
+        (elems.into_iter())
+            .map(|e| self.tag_name(&TypedComptime::new(arch_ty, e)))
+            .collect()
     }
 
     /// The return type `ret_expr` names; `!T` takes the error set `inferred`.
@@ -2203,10 +2311,12 @@ impl Sema {
         };
         let proto = &fdecl.proto;
         // An exported function has no caller to bind a comptime parameter.
-        if proto.linkage == LinkageKind::Export {
+        let generic = (proto.params.iter())
+            .any(|p| p.is_comptime || matches!(p.ty, ParamType::Anytype));
+        if proto.linkage == LinkageKind::Export && generic {
             let env = const_env(&self.containers[key.container.0 as usize].captured.clone());
-            let cc =
-                self.eval_callconv(key.file, key.container, &env, proto.callconv, proto.linkage);
+            let (cc, _) =
+                self.eval_callconv(key.file, key.container, &env, proto.callconv, proto.linkage)?;
             if self.report_comptime_params(key.file, proto, cc) {
                 return None;
             }
@@ -2247,13 +2357,13 @@ impl Sema {
             .clone()
             .unwrap_or_else(|| format!("anon_{}", fn_id.0));
         let is_exported = proto.linkage == LinkageKind::Export;
-        let callconv = self.eval_callconv(
+        let (callconv, stack_align) = self.eval_callconv(
             key.file,
             key.container,
             &const_env(&env),
             proto.callconv,
             proto.linkage,
-        );
+        )?;
         let sig: Vec<TypeId> = runtime_params.iter().map(|&(_, t)| t).collect();
         self.check_extern_signature(key.file, proto, &sig, ret_ty, callconv);
         let link_name = if is_exported {
@@ -2281,6 +2391,7 @@ impl Sema {
             align: fn_align,
             is_noinline: proto.is_noinline,
             callconv,
+            stack_align,
             params: runtime_params
                 .iter()
                 .enumerate()

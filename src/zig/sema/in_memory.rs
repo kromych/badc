@@ -233,7 +233,7 @@ impl Sema {
                 dv.len == sv.len && self.in_memory(dv.child, sv.child, dest_is_mut)
             }
             (TypeKind::Fn(df), TypeKind::Fn(sf)) => {
-                df.callconv == sf.callconv
+                (df.callconv, df.stack_align) == (sf.callconv, sf.stack_align)
                     && df.is_varargs == sf.is_varargs
                     && df.comptime_params == sf.comptime_params
                     && df.params.len() == sf.params.len()

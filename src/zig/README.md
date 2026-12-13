@@ -41,8 +41,11 @@ It is the opt-in `zig` Cargo feature, part of neither `default` nor `full`
    every exit.
 4. **Lowering (`irgen/`)**: HIR onto `Program` through `SsaBuilder`, with the
    target's C calling convention for `export` and `extern` functions
-   (`abi.rs`), integer arithmetic past 64 bits (`wide_int.rs`), `@Vector`
-   operations (`@splat`, `@shuffle`, `@select`, `@reduce`, lane arithmetic),
+   (`abi.rs`), the other x86-64 one (`x86_64_win` on Linux, `x86_64_sysv`
+   on Windows), and `naked` functions with no frame; another convention is
+   an error, as for a backend without it. Integer arithmetic past 64 bits
+   (`wide_int.rs`), `@Vector` operations (`@splat`, `@shuffle`, `@select`,
+   `@reduce`, lane arithmetic),
    saturating and `*WithOverflow` arithmetic, packed field access, optionals
    and error unions, inline `asm`, the `--zig-test` runner, and DWARF line
    and variable information: a unit of `DW_LANG_Zig`, each function under
@@ -101,6 +104,8 @@ builds each one on its own. `-c -o` does not take C inputs beside Zig ones.
 - Comptime calls nest as deep as the compile thread's stack holds: 12483
   levels in a release build of the driver, which reserves 1 GiB, and
   1000 where a library caller's stack is not known.
+- A call of an `inline` function is a call, and its result is known at
+  comptime only when all of its arguments are (TODO(#2776)).
 - The bundled `std` is a subset of Zig's; its `std.math` calls the C
   library, so results follow the platform's libm.
 - The VM debugger names a function by its link name

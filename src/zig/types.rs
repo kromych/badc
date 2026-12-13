@@ -83,6 +83,45 @@ pub enum CallConvKind {
     C,
     Inline,
     Naked,
+    /// `x86_64_win` on a target whose C convention is System V.
+    X86_64Win,
+    /// `x86_64_sysv` on a target whose C convention is Microsoft x64.
+    X86_64Sysv,
+}
+
+impl CallConvKind {
+    /// The `std.lang.CallingConvention` tag the convention has on `target`.
+    pub fn zig_name(self, target: Target) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Inline => "inline",
+            Self::Naked => "naked",
+            Self::X86_64Win => "x86_64_win",
+            Self::X86_64Sysv => "x86_64_sysv",
+            Self::C => match target {
+                Target::MacOSAarch64 => "aarch64_aapcs_darwin",
+                Target::LinuxAarch64 => "aarch64_aapcs",
+                Target::WindowsAarch64 => "aarch64_aapcs_win",
+                Target::LinuxX64 => "x86_64_sysv",
+                Target::WindowsX64 => "x86_64_win",
+            },
+        }
+    }
+
+    /// The convention the tag `name` selects on `target`, when the code
+    /// generator lowers it.
+    pub fn from_zig_name(target: Target, name: &str) -> Option<Self> {
+        Some(match name {
+            "auto" => Self::Auto,
+            "c" | "C" => Self::C,
+            "inline" | "Inline" => Self::Inline,
+            "naked" | "Naked" => Self::Naked,
+            _ if name == Self::C.zig_name(target) => Self::C,
+            "x86_64_win" if target == Target::LinuxX64 => Self::X86_64Win,
+            "x86_64_sysv" if target == Target::WindowsX64 => Self::X86_64Sysv,
+            _ => return None,
+        })
+    }
 }
 
 /// What `&place` takes from a place: its constness, its volatility, whether
@@ -150,6 +189,8 @@ pub struct FnTypeInfo {
     pub ret: TypeId,
     pub is_varargs: bool,
     pub callconv: CallConvKind,
+    /// The `incoming_stack_alignment` of the convention's options.
+    pub stack_align: Option<u64>,
     /// Bit `i` is set when parameter `i` is comptime, for the first 32.
     pub comptime_params: u32,
     /// Bit `i` is set when parameter `i` is `noalias`, for the first 32.
@@ -1630,11 +1671,16 @@ impl TypeTable {
                 if f.is_varargs {
                     ps.push(String::from("..."));
                 }
-                let cc = match f.callconv {
-                    CallConvKind::Auto => "",
-                    CallConvKind::C => "callconv(.c) ",
-                    CallConvKind::Inline => "callconv(.@\"inline\") ",
-                    CallConvKind::Naked => "callconv(.naked) ",
+                let cc = match (f.callconv, f.stack_align) {
+                    (CallConvKind::Auto, _) => String::new(),
+                    (CallConvKind::C, None) => String::from("callconv(.c) "),
+                    (CallConvKind::Inline, _) => String::from("callconv(.@\"inline\") "),
+                    (CallConvKind::Naked, _) => String::from("callconv(.naked) "),
+                    (k, align) => {
+                        let a = align.map_or(String::from("null"), |a| format!("{a}"));
+                        let tag = k.zig_name(self.target);
+                        format!("callconv(.{{ .{tag} = .{{ .incoming_stack_alignment = {a} }} }}) ")
+                    }
                 };
                 format!("fn ({}) {cc}{}", ps.join(", "), self.type_name(f.ret))
             }

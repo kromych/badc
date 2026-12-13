@@ -291,6 +291,8 @@ pub struct HirFn {
     /// Declared `noinline`: no call to it is inlined.
     pub is_noinline: bool,
     pub callconv: CallConvKind,
+    /// The `incoming_stack_alignment` of the convention's options.
+    pub stack_align: Option<u64>,
     pub params: Vec<(LocalId, TypeId)>,
     pub ret: TypeId,
     pub locals: Vec<HirLocal>,

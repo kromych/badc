@@ -11,7 +11,6 @@ use crate::zig::ast::{ContainerLayout, ExprKind, FnProto, ParamType, PtrSize};
 use crate::zig::types::*;
 
 use super::Sema;
-use super::reify::callconv_name;
 
 /// Where a type appears in a signature.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -42,7 +41,7 @@ impl Sema {
         if allows_zig_types(cc) || self.report_comptime_params(file, proto, cc) {
             return;
         }
-        let cc_name = callconv_name(self.config.target, cc);
+        let cc_name = cc.zig_name(self.config.target);
         let not_allowed = |what: String| {
             format!("{what} not allowed in function with calling convention `{cc_name}`")
         };
@@ -101,7 +100,7 @@ impl Sema {
                 ParamType::Anytype => "generic",
                 ParamType::Expr(_) => continue,
             };
-            let cc_name = callconv_name(self.config.target, cc);
+            let cc_name = cc.zig_name(self.config.target);
             let msg = format!(
                 "{kind} parameters not allowed in function with calling convention `{cc_name}`"
             );

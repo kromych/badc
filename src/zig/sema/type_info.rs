@@ -270,7 +270,7 @@ impl Sema {
                 let cc_ty = self.ti_field_ty(attrs_ty, "callconv")?;
                 let pattrs_slice_ty = self.ti_field_ty(pty, "param_attrs")?;
                 let pattr_ty = slice_child(&self.types, pattrs_slice_ty)?;
-                let callconv = self.ti_callconv(cc_ty, f.callconv)?;
+                let callconv = self.ti_callconv(cc_ty, f.callconv, f.stack_align)?;
                 let attrs = vec![
                     ("callconv", callconv),
                     ("varargs", ComptimeVal::Bool(f.is_varargs)),
@@ -320,7 +320,7 @@ impl Sema {
     }
 
     /// The type of field `name` of struct or union `ty`.
-    fn ti_field_ty(&mut self, ty: TypeId, name: &str) -> Option<TypeId> {
+    pub(crate) fn ti_field_ty(&mut self, ty: TypeId, name: &str) -> Option<TypeId> {
         self.ensure_type_laid_out(ty);
         let fty = match self.types.get(ty) {
             TypeKind::Struct(s) => s.fields.iter().find(|f| f.name == name)?.ty,
@@ -437,9 +437,15 @@ impl Sema {
     }
 
     /// A `std.lang.CallingConvention` value: the target's C convention by
-    /// the name Zig gives it, the others by their own.
-    fn ti_callconv(&mut self, ty: TypeId, cc: CallConvKind) -> Option<ComptimeVal> {
-        let name = super::reify::callconv_name(self.config.target, cc);
+    /// the name Zig gives it, the others by their own, with the options'
+    /// `incoming_stack_alignment`.
+    fn ti_callconv(
+        &mut self,
+        ty: TypeId,
+        cc: CallConvKind,
+        stack_align: Option<u64>,
+    ) -> Option<ComptimeVal> {
+        let name = cc.zig_name(self.config.target);
         if matches!(self.types.get(ty), TypeKind::Enum(_)) {
             return Some(self.ti_enum(ty, name));
         }
@@ -447,7 +453,8 @@ impl Sema {
         let payload = if payload_ty == TypeId::VOID {
             ComptimeVal::Void
         } else {
-            self.ti_struct(payload_ty, Vec::new())
+            let align = opt(stack_align.map(|a| ComptimeVal::Int(i128::from(a))));
+            self.ti_struct(payload_ty, vec![("incoming_stack_alignment", align)])
         };
         self.ti_union(ty, name, payload)
     }

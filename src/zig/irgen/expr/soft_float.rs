@@ -42,7 +42,7 @@ impl FnIrGen<'_, '_> {
     /// A call of the runtime routine `name` with `args`, of result type `ret`.
     pub(super) fn call_rt(&mut self, name: &str, args: &[(IrVal, TypeId)], ret: TypeId) -> IrVal {
         let params: Vec<TypeId> = args.iter().map(|&(_, t)| t).collect();
-        let abi = compute_abi_sig(self.types(), self.m.target, &params, ret);
+        let abi = compute_abi_sig(self.types(), self.m.target, CallConv::Target, &params, ret);
         let ret_tag = c5_type_tag(self.types(), ret).unwrap_or(Ty::Int as i64);
         let pc = self.m.extern_import_pc(name, ret_tag);
         let (mut call_args, mut aggs, mut out_slot) = (Vec::new(), Vec::new(), None);

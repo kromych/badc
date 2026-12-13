@@ -8,6 +8,10 @@
 
 #pragma once
 
+#ifdef _WIN32
+#include <corecrt.h>
+#endif
+
 // C99 7.23.1p2: `<time.h>` declares `size_t`.
 #include <stddef.h>
 
@@ -317,7 +321,9 @@ char *strptime(const char *buf, const char *fmt, struct tm *tm);
 #endif
 // POSIX 7.24.1: initialize the timezone conversion state from the TZ
 // environment variable (or the system default). No arguments, no result.
+#if !defined(_WIN32) || _CRT_INTERNAL_NONSTDC_NAMES
 void tzset(void);
+#endif
 // POSIX `tzset` outputs: the two timezone-abbreviation strings (standard
 // and daylight), the seconds west of UTC, and a daylight-saving flag.
 extern char *tzname[2];

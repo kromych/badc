@@ -134,6 +134,7 @@ wchar_t *wcschr(const wchar_t *_Str, wchar_t _Ch);
 wchar_t *wcsrchr(const wchar_t *_Str, wchar_t _Ch);
 #pragma binding(msvcrt::wcsstr, "wcsstr")
 wchar_t *wcsstr(const wchar_t *_Str, const wchar_t *_SubStr);
+#if _CRT_INTERNAL_NONSTDC_NAMES
 #pragma binding(msvcrt::wcsdup, "_wcsdup")
 wchar_t *wcsdup(const wchar_t *_String);
 #define wcswcs wcsstr
@@ -153,5 +154,6 @@ wchar_t *wcslwr(wchar_t *_String);
 wchar_t *wcsupr(wchar_t *_String);
 #pragma binding(msvcrt::wcsicoll, "_wcsicoll")
 int wcsicoll(const wchar_t *_String1, const wchar_t *_String2);
+#endif
 
 #endif

@@ -8,10 +8,15 @@
 #pragma once
 
 #include <sys/types.h>
+#ifdef _WIN32
+#include <corecrt.h>
+#endif
 
+#if !defined(_WIN32) || _CRT_INTERNAL_NONSTDC_NAMES
 #define O_RDONLY 0
 #define O_WRONLY 1
 #define O_RDWR   2
+#endif
 
 // Common open(2) flags. Values mirror the macOS / Linux Posix
 // numerics. Both kernels read these as bitmasks; the per-arch
@@ -80,49 +85,52 @@
 #define F_SEAL_FUTURE_WRITE 0x0010
 #endif
 #ifdef _WIN32
-#define O_CREAT      0x0100
-#define O_EXCL       0x0400
-#define O_NOCTTY     0
-#define O_TRUNC      0x0200
-#define O_APPEND     0x0008
-#define O_NONBLOCK   0
-#define O_DIRECTORY  0
-#define O_CLOEXEC    0
-#define O_NOFOLLOW   0
-#define O_NOINHERIT  0x0080
-// Windows CRT open() flags (ucrt corecrt_io.h), exposed under the
-// underscore-less O_* names. _open/_sopen and the temporary, text and
-// binary modes require these exact values.
-#define O_RANDOM      0x0010
-#define O_SEQUENTIAL  0x0020
-#define O_TEMPORARY   0x0040
-#define O_SHORT_LIVED 0x1000
-#define O_OBTAIN_DIR  0x2000
-#define O_TEXT        0x4000
-#define O_BINARY      0x8000
-#define O_RAW         O_BINARY
-#define O_WTEXT       0x10000
-#define O_U16TEXT     0x20000
-#define O_U8TEXT      0x40000
-#define _O_RDONLY     O_RDONLY
-#define _O_WRONLY     O_WRONLY
-#define _O_RDWR       O_RDWR
-#define _O_APPEND     O_APPEND
-#define _O_RANDOM     O_RANDOM
-#define _O_SEQUENTIAL O_SEQUENTIAL
-#define _O_TEMPORARY  O_TEMPORARY
-#define _O_NOINHERIT  O_NOINHERIT
-#define _O_CREAT      O_CREAT
-#define _O_TRUNC      O_TRUNC
-#define _O_EXCL       O_EXCL
-#define _O_SHORT_LIVED O_SHORT_LIVED
-#define _O_OBTAIN_DIR O_OBTAIN_DIR
-#define _O_TEXT       O_TEXT
-#define _O_BINARY     O_BINARY
-#define _O_RAW        O_RAW
-#define _O_WTEXT      O_WTEXT
-#define _O_U16TEXT    O_U16TEXT
-#define _O_U8TEXT     O_U8TEXT
+// The CRT's open() flags (UCRT fcntl.h); _open/_sopen and the temporary,
+// text and binary modes require these exact values.
+#define _O_RDONLY      0x0000
+#define _O_WRONLY      0x0001
+#define _O_RDWR        0x0002
+#define _O_APPEND      0x0008
+#define _O_RANDOM      0x0010
+#define _O_SEQUENTIAL  0x0020
+#define _O_TEMPORARY   0x0040
+#define _O_NOINHERIT   0x0080
+#define _O_CREAT       0x0100
+#define _O_TRUNC       0x0200
+#define _O_EXCL        0x0400
+#define _O_SHORT_LIVED 0x1000
+#define _O_OBTAIN_DIR  0x2000
+#define _O_TEXT        0x4000
+#define _O_BINARY      0x8000
+#define _O_RAW         _O_BINARY
+#define _O_WTEXT       0x10000
+#define _O_U16TEXT     0x20000
+#define _O_U8TEXT      0x40000
+#if _CRT_INTERNAL_NONSTDC_NAMES
+#define O_APPEND      _O_APPEND
+#define O_CREAT       _O_CREAT
+#define O_TRUNC       _O_TRUNC
+#define O_EXCL        _O_EXCL
+#define O_TEXT        _O_TEXT
+#define O_BINARY      _O_BINARY
+#define O_RAW         _O_BINARY
+#define O_TEMPORARY   _O_TEMPORARY
+#define O_NOINHERIT   _O_NOINHERIT
+#define O_SEQUENTIAL  _O_SEQUENTIAL
+#define O_RANDOM      _O_RANDOM
+#endif
+// The POSIX flags the CRT has no counterpart for, and its other modes,
+// under the underscore-less names mingw-w64 gives them.
+#define O_NOCTTY      0
+#define O_NONBLOCK    0
+#define O_DIRECTORY   0
+#define O_CLOEXEC     0
+#define O_NOFOLLOW    0
+#define O_SHORT_LIVED _O_SHORT_LIVED
+#define O_OBTAIN_DIR  _O_OBTAIN_DIR
+#define O_WTEXT       _O_WTEXT
+#define O_U16TEXT     _O_U16TEXT
+#define O_U8TEXT      _O_U8TEXT
 #endif
 
 // O_LARGEFILE selects the 64-bit offset interface for open(). Every
@@ -305,7 +313,9 @@ int sync_file_range(int fd, off64_t offset, off64_t nbytes, unsigned int flags);
 #pragma binding(msvcrt::creat, "_creat")
 #endif
 #ifdef _WIN32
+#if _CRT_INTERNAL_NONSTDC_NAMES
 int creat(const char *path, int mode);
+#endif
 #else
 int creat(const char *path, mode_t mode);
 #endif

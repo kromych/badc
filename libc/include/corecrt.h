@@ -9,6 +9,18 @@
 
 #include <stddef.h>
 
+// The CRT's names without the leading underscore (strdup, fileno, max,
+// P_WAIT, O_RDONLY, ...) are declared unless the program defines
+// _CRT_DECLARE_NONSTDC_NAMES to 0, as under MSVC, which leaves __STDC__
+// undefined, or defines mingw-w64's NO_OLDNAMES. Every header that
+// declares one tests this switch.
+#if (defined(_CRT_DECLARE_NONSTDC_NAMES) && !_CRT_DECLARE_NONSTDC_NAMES) || \
+    defined(NO_OLDNAMES)
+#define _CRT_INTERNAL_NONSTDC_NAMES 0
+#else
+#define _CRT_INTERNAL_NONSTDC_NAMES 1
+#endif
+
 #ifndef _ERRCODE_DEFINED
 #define _ERRCODE_DEFINED
 typedef int errno_t;

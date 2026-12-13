@@ -13,7 +13,7 @@
 ** width-sensitive ones live in `<sys/types.h>` already. */
 #include <sys/types.h>
 // `stat` / `lstat` / `fstat` are declared by <sys/stat.h> (POSIX), and on
-// Windows `open`, `lseek` and `chmod` by <io.h>, as the CRT does.
+// Windows `chmod` by <io.h>, as the CRT does, which binds `open` and `lseek`.
 #include <sys/stat.h>
 #ifdef _WIN32
 #include <io.h>
@@ -517,8 +517,9 @@ extern char **environ;
 #pragma binding(msvcrt::execvp, "_execvp")
 #endif
 
-#ifndef _WIN32
 int open(const char *path, int flags, ...);
+#ifdef _WIN32
+long lseek(int fd, long offset, int origin);
 #endif
 #ifdef _WIN32
 // The CRT's `_read` / `_write` count and result are `int`-sized.

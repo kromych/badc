@@ -10,6 +10,10 @@
 
 #pragma once
 
+#ifdef _WIN32
+#include <corecrt.h>
+#endif
+
 // C99 7.19: `<stdio.h>` exposes `size_t`. Pull `<stddef.h>`
 // so callers don't have to learn that `<stddef.h>` is the
 // underlying definition site.
@@ -506,7 +510,9 @@ int fclose(FILE *stream);
 size_t fread(void *buf, size_t size, size_t n, FILE *stream);
 size_t fwrite(const void *buf, size_t size, size_t n, FILE *stream);
 // POSIX.1: the integer file descriptor underlying a stream.
+#if !defined(_WIN32) || _CRT_INTERNAL_NONSTDC_NAMES
 int fileno(FILE *stream);
+#endif
 // POSIX stdio stream locking (not part of msvcrt's stdio surface).
 #ifndef __BADC_WINDOWS__
 void flockfile(FILE *stream);
@@ -535,7 +541,9 @@ char *tmpnam(char *s);
 // POSIX pipe / fd streams (bound above).
 FILE *popen(const char *command, const char *type);
 int pclose(FILE *stream);
+#if !defined(_WIN32) || _CRT_INTERNAL_NONSTDC_NAMES
 FILE *fdopen(int fd, const char *mode);
+#endif
 // C99 7.19.5.5: convenience wrapper around setvbuf.
 void setbuf(FILE *stream, char *buf);
 // BSD extension (glibc / macOS, not msvcrt): setvbuf with a caller-sized
@@ -663,7 +671,9 @@ FILE *_fdopen(int fd, const char *mode);
 // Portable POSIX-style spelling for the same operation -- routed
 // through `_fdopen` on Windows because msvcrt does not export the
 // non-underscored name.
+#if _CRT_INTERNAL_NONSTDC_NAMES
 FILE *fdopen(int fd, const char *mode);
+#endif
 unsigned long      _byteswap_ulong(unsigned long v);
 unsigned long long _byteswap_uint64(unsigned long long v);
 unsigned short     _byteswap_ushort(unsigned short v);
@@ -706,9 +716,10 @@ struct _finddata64_t {
 #define _O_WTEXT      0x10000
 #define _O_U16TEXT    0x20000
 #define _O_U8TEXT     0x40000
+#if _CRT_INTERNAL_NONSTDC_NAMES
 #define O_TEXT        _O_TEXT
 #define O_BINARY      _O_BINARY
-#include <corecrt.h>
+#endif
 // The bounds-checked forms <tchar.h>'s _s mappings reach, with mingw-w64's
 // prototypes (sec_api/*_s.h); msvcrt.dll exports each on both targets.
 #pragma binding(msvcrt::printf_s, "printf_s")

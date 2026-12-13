@@ -93,6 +93,7 @@ void tdestroy(void *root, void (*free_node)(void *nodep));
 #endif
 
 #ifdef _WIN32
+#include <corecrt.h>
 #pragma dylib(msvcrt, "msvcrt.dll")
 #pragma binding(msvcrt::_lfind, "_lfind")
 #pragma binding(msvcrt::_lsearch, "_lsearch")
@@ -108,10 +109,12 @@ void *_lfind(const void *key, const void *base, unsigned int *num, unsigned int 
              int (*compar)(const void *, const void *));
 void *_lsearch(const void *key, void *base, unsigned int *num, unsigned int width,
                int (*compar)(const void *, const void *));
+#if _CRT_INTERNAL_NONSTDC_NAMES
 void *lfind(const void *key, const void *base, unsigned int *num, unsigned int width,
             int (*compar)(const void *, const void *));
 void *lsearch(const void *key, void *base, unsigned int *num, unsigned int width,
               int (*compar)(const void *, const void *));
+#endif
 #else
 int hcreate(size_t nel);
 void hdestroy(void);

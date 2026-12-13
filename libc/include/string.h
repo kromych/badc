@@ -12,6 +12,10 @@
 
 #pragma once
 
+#ifdef _WIN32
+#include <corecrt.h>
+#endif
+
 // C99 7.21: `<string.h>` exposes `size_t`. Pull `<stddef.h>`
 // so `size_t` reaches every TU that includes `<string.h>`,
 // matching the Linux C library / clang / MSVC.
@@ -217,7 +221,9 @@ char *strstr(const char *haystack, const char *needle);
 char *strcat(char *dst, const char *src);
 char *strncat(char *dst, const char *src, size_t n);
 char *strerror(int errnum);
+#if !defined(_WIN32) || _CRT_INTERNAL_NONSTDC_NAMES
 char *strdup(const char *s);
+#endif
 // POSIX.1-2008 7.24.1.4 `strndup` -- C2x but not in C99
 // `<string.h>`. Bound on macOS / Linux; on Windows
 // `libc/lib/string_ext.c` defines it and joins the link on demand.
@@ -283,14 +289,16 @@ errno_t memcpy_s(void *dst, size_t dstsz, const void *src, size_t count);
 errno_t memmove_s(void *dst, size_t dstsz, const void *src, size_t count);
 char *_strupr_l(char *s, _locale_t locale);
 char *_strlwr_l(char *s, _locale_t locale);
-int stricmp(const char *a, const char *b);
 int _stricmp(const char *a, const char *b);
-int strnicmp(const char *a, const char *b, size_t n);
 int _strnicmp(const char *a, const char *b, size_t n);
-char *strlwr(char *s);
 char *_strlwr(char *s);
-char *strupr(char *s);
 char *_strupr(char *s);
+#if _CRT_INTERNAL_NONSTDC_NAMES
+int stricmp(const char *a, const char *b);
+int strnicmp(const char *a, const char *b, size_t n);
+char *strlwr(char *s);
+char *strupr(char *s);
+#endif
 // The bounds-checked forms <tchar.h>'s _s mappings reach, with mingw-w64's
 // prototypes (sec_api/*_s.h); msvcrt.dll exports each on both targets.
 #pragma binding(msvcrt::strcpy_s, "strcpy_s")

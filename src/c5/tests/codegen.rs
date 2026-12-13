@@ -2593,6 +2593,53 @@ fn windows_stdlib_minmax_and_wcreate_locale_follow_the_ucrt() {
     }
 }
 
+/// The CRT's names without the leading underscore are declared by default,
+/// as MSVC declares them, and `_CRT_DECLARE_NONSTDC_NAMES` defined to 0 (the
+/// UCRT's opt-out) or mingw-w64's `NO_OLDNAMES` frees each for the program;
+/// the underscored names stay. A program's own `strdup` imports nothing.
+#[test]
+fn windows_nonstdc_names_follow_the_crt_switch() {
+    const HEADERS: &str = "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n\
+        #include <wchar.h>\n#include <ctype.h>\n#include <io.h>\n#include <direct.h>\n\
+        #include <process.h>\n#include <search.h>\n#include <share.h>\n#include <fcntl.h>\n\
+        #include <sys/stat.h>\n#include <time.h>\n";
+    const DECLARED: &str = "_Static_assert(max(3, 8) == 8 && min(3, 8) == 3, \"minmax\");\n\
+        _Static_assert(P_NOWAIT == _P_NOWAIT && WAIT_CHILD == _WAIT_CHILD && \
+        SH_DENYNO == _SH_DENYNO && O_BINARY == _O_BINARY && O_RDONLY == _O_RDONLY && \
+        S_IFMT == _S_IFMT && S_IREAD == _S_IREAD, \"constants\");\n\
+        _Static_assert(_Generic(&strdup, char *(*)(const char *): 1, default: 0) && \
+        _Generic(&fileno, int (*)(FILE *): 1, default: 0) && \
+        _Generic(&stricmp, int (*)(const char *, const char *): 1, default: 0), \"functions\");\n\
+        int main(void) { return isascii('a') + (environ == 0) + (lfind == 0) + (tzset == 0); }\n";
+    const FREED: &str = "static int min(int a, int b) { return a < b ? a : b; }\n\
+        static int max(int a, int b) { return a > b ? a : b; }\n\
+        static char *strdup(const char *s) { return (char *)s; }\n\
+        static int fileno, itoa, environ, sys_nerr, putenv, stricmp, wcsdup, isascii, mkdir;\n\
+        static int getcwd, open, lseek, lfind, stat, fstat, tzset, creat, execl, fdopen;\n\
+        enum { P_WAIT, P_NOWAIT, WAIT_CHILD, SH_DENYNO, O_RDONLY, O_BINARY, O_TEXT, S_IFMT, S_IREAD };\n\
+        int main(void) {\n\
+        return min(1, 2) + max(1, 2) + strdup(\"x\")[0] + fileno + itoa + environ + sys_nerr +\n\
+        putenv + stricmp + wcsdup + isascii + mkdir + getcwd + open + lseek + lfind + stat +\n\
+        fstat + tzset + creat + execl + fdopen + P_NOWAIT + O_BINARY + S_IFMT +\n\
+        _P_NOWAIT + _O_BINARY + _SH_DENYNO + S_ISDIR(_S_IFDIR) + (int)_strdup(\"\")[0];\n\
+        }\n";
+    for target in [crate::Target::WindowsX64, crate::Target::WindowsAarch64] {
+        assert_windows_unit_imports(target, &alloc::format!("{HEADERS}{DECLARED}"), &[]);
+        for opt_out in [
+            "#define _CRT_DECLARE_NONSTDC_NAMES 0\n",
+            "#define NO_OLDNAMES\n",
+        ] {
+            let src = alloc::format!("{opt_out}{HEADERS}{FREED}");
+            let image = assert_windows_unit_imports(target, &src, &[("_strdup", "msvcrt.dll")]);
+            assert_eq!(
+                pe_import_dll_of(&image, "strdup"),
+                None,
+                "{target:?} {opt_out}"
+            );
+        }
+    }
+}
+
 /// C99 logb, lgamma, remquo and nexttoward in their three precisions import
 /// ucrtbase.dll's entry points (`long double` is `double` on Windows), and
 /// asctime msvcrt.dll's; asctime_r links from the C-library sources.

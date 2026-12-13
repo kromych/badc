@@ -22,6 +22,7 @@
 #ifdef _WIN32
 // The UCRT and mingw-w64 <stdlib.h> include <limits.h>.
 #include <limits.h>
+#include <corecrt.h>
 #endif
 
 #ifndef NULL
@@ -272,9 +273,11 @@ char *_ltoa(long value, char *dst, int radix);
 char *_ultoa(unsigned long value, char *dst, int radix);
 char *_i64toa(long long value, char *dst, int radix);
 char *_ui64toa(unsigned long long value, char *dst, int radix);
+#if _CRT_INTERNAL_NONSTDC_NAMES
 char *itoa(int value, char *dst, int radix);
 char *ltoa(long value, char *dst, int radix);
 char *ultoa(unsigned long value, char *dst, int radix);
+#endif
 char *_ecvt(double value, int ndigits, int *decpt, int *sign);
 char *_fcvt(double value, int ndigits, int *decpt, int *sign);
 char *_gcvt(double value, int ndigits, char *dst);
@@ -370,11 +373,13 @@ errno_t _splitpath_s(const char *_FullPath, char *_Drive, size_t _DriveSize, cha
 #define __min(a, b) (((a) < (b)) ? (a) : (b))
 // The UCRT defines these for C with its other non-standard names; NOMINMAX
 // gates only the <windows.h> copies.
+#if _CRT_INTERNAL_NONSTDC_NAMES
 #ifndef max
 #define max(a, b) (((a) > (b)) ? (a) : (b))
 #endif
 #ifndef min
 #define min(a, b) (((a) < (b)) ? (a) : (b))
+#endif
 #endif
 #ifndef _countof
 #define _countof(_Array) (sizeof(_Array) / sizeof(_Array[0]))
@@ -410,7 +415,9 @@ static inline unsigned short **__badc_wenviron(void) {
     _get_wenviron(&v);
     return v;
 }
+#if _CRT_INTERNAL_NONSTDC_NAMES
 #define environ (__badc_environ())
+#endif
 #define _environ (__badc_environ())
 #define _wenviron (__badc_wenviron())
 #else
@@ -424,7 +431,9 @@ static inline unsigned short **__badc_wenviron(void) {
 #pragma binding(data msvcrt::environ,   "_environ")
 extern unsigned short **_wenviron;
 extern char **_environ;
+#if _CRT_INTERNAL_NONSTDC_NAMES
 extern char **environ;
+#endif
 #endif
 // The UCRT's <stdlib.h> defines `errno` itself, as <errno.h> does.
 #pragma binding(msvcrt::errno_location, "_errno")
@@ -447,8 +456,10 @@ unsigned long *__doserrno(void);
 extern int _sys_nerr;
 extern char *_sys_errlist[];
 // Deprecated non-underscore aliases the msvcrt headers still expose.
+#if _CRT_INTERNAL_NONSTDC_NAMES
 #define sys_nerr _sys_nerr
 #define sys_errlist _sys_errlist
+#endif
 // MSVC CRT size limits (_makepath / _splitpath / environment).
 #define _MAX_PATH   260
 #define _MAX_DRIVE  3
@@ -578,7 +589,9 @@ int setenv(const char *name, const char *value, int overwrite);
 int clearenv(void);
 #endif
 #ifdef _WIN32
+#if _CRT_INTERNAL_NONSTDC_NAMES
 int putenv(const char *string);
+#endif
 #else
 int putenv(char *string);
 #endif

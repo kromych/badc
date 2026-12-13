@@ -4,6 +4,7 @@
 
 #ifdef _WIN32
 
+#include <corecrt.h>
 #include <__badc_wdirect.h>
 
 #pragma dylib(msvcrt, "msvcrt.dll")
@@ -20,9 +21,11 @@ int   _mkdir(const char *path);
 int   _rmdir(const char *path);
 int   _chdir(const char *path);
 char *_getcwd(char *buf, int size);
+#if _CRT_INTERNAL_NONSTDC_NAMES
 int   mkdir(const char *path);
 int   rmdir(const char *path);
 int   chdir(const char *path);
 char *getcwd(char *buf, int size);
+#endif
 
 #endif

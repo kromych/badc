@@ -206,6 +206,9 @@ def build_toolchain_badc(
         [QBE_SRC / s for s in QBE_SRCS],
         qbe_bin,
         optimize=optimize,
+        # qbe defines its own `min`, which the Windows CRT headers declare
+        # unless the program opts out of their non-standard names.
+        defines=("_CRT_DECLARE_NONSTDC_NAMES=0",),
         include_paths=(qbe_cfg, QBE_SRC),
         work_dir=qbe_obj,
     )

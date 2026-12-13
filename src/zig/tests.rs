@@ -16243,3 +16243,62 @@ fn a_failed_body_instantiates_no_generic_function() {
         assert_eq!(errs.len(), 1, "{first}: {errs:?}");
     }
 }
+
+/// A pointer is a run-time value whatever its pointee, as Zig's
+/// `Type.classify`: a `var` holds a pointer to a `type`, and a comptime-known
+/// load through one is a `type`. `&3` points to a `comptime_int`.
+#[test]
+fn a_pointer_to_a_comptime_only_type_is_a_runtime_value() {
+    run_zig_both(
+        r#"
+const Node = struct { kind: type, next: ?*const Node };
+const leaf: Node = .{ .kind = u16, .next = null };
+const root: Node = .{ .kind = u8, .next = &leaf };
+pub fn main() u8 {
+    var p: *const type = &u8;
+    _ = &p;
+    var q: ?*const Node = &root;
+    _ = &q;
+    const r = &3;
+    if (@TypeOf(r) != *const comptime_int) return 1;
+    const n = @sizeOf(@TypeOf(p)) + @sizeOf(?*const type) + @sizeOf(root.next.?.kind);
+    return n + @as(u8, @intFromBool(q != null));
+}
+"#,
+        8 + 8 + 2 + 1,
+    );
+}
+
+/// A run-time load of a comptime-only type is an error at the load, noted at
+/// the pointer, as Zig's `analyzeLoad`: of a `type` and of a function body.
+#[test]
+fn a_runtime_load_of_a_comptime_only_type_is_an_error() {
+    let cases = [
+        (
+            "var p: *const type = &u8;\n    _ = &p;\n    _ = p.*;",
+            "type",
+            "*const type",
+        ),
+        (
+            "var p: *const fn () u8 = &one;\n    _ = &p;\n    _ = p.*();",
+            "fn () u8",
+            "*const fn () u8",
+        ),
+    ];
+    for (body, pointee, ptr) in cases {
+        let src = alloc::format!(
+            "fn one() u8 {{\n    return 1;\n}}\npub fn main() void {{\n    {body}\n}}\n"
+        );
+        let errs = compile_errors(&src);
+        assert_eq!(errs.len(), 1, "{}", format_errors(&src, &errs));
+        assert_eq!(
+            errs[0].message,
+            alloc::format!("cannot load comptime-only type `{pointee}`")
+        );
+        let notes: Vec<_> = errs[0].notes.iter().map(|n| n.message.as_str()).collect();
+        assert_eq!(
+            notes,
+            [alloc::format!("pointer of type `{ptr}` is runtime-known").as_str()]
+        );
+    }
+}

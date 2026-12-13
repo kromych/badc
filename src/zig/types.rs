@@ -1272,8 +1272,9 @@ impl TypeTable {
     }
 
     /// Whether values of `id` exist only at comptime: `type` and the other
-    /// comptime types, and an aggregate, optional, error union or non-function
-    /// pointer that holds one.
+    /// comptime types, and an aggregate, optional or error union that holds
+    /// one. By Zig 0.17.1's rules (its `Type.zig` `classify`) every pointer is
+    /// a run-time value, whatever its pointee.
     pub fn is_comptime_only(&self, id: TypeId) -> bool {
         self.comptime_only_in(id, &mut BTreeSet::new())
     }
@@ -1302,7 +1303,6 @@ impl TypeTable {
             | TypeKind::Fn(_) => return true,
             TypeKind::Struct(_)
             | TypeKind::Union(_)
-            | TypeKind::Pointer(_)
             | TypeKind::Array(_)
             | TypeKind::Vector(_)
             | TypeKind::Optional(_)
@@ -1320,10 +1320,6 @@ impl TypeTable {
                 (s.fields.iter()).any(|f| !f.is_comptime && self.comptime_only_in(f.ty, seen))
             }
             TypeKind::Union(u) => u.fields.iter().any(|f| self.comptime_only_in(f.ty, seen)),
-            TypeKind::Pointer(p) => {
-                !matches!(self.get(p.child), TypeKind::Fn(_))
-                    && self.comptime_only_in(p.child, seen)
-            }
             TypeKind::Array(a) => self.comptime_only_in(a.child, seen),
             TypeKind::Vector(v) => self.comptime_only_in(v.child, seen),
             TypeKind::Optional(c) => self.comptime_only_in(*c, seen),

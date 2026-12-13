@@ -2553,6 +2553,21 @@ impl<'a> FnAnalyzer<'a> {
                         return self.void_expr(span);
                     }
                 };
+                // A load of a comptime-only type is comptime-known, as Zig's
+                // `analyzeLoad`, which rejects a run-time pointer.
+                if child != b.ty && self.sema.comptime_only(child) {
+                    if let Some(cv) = self.try_eval_comptime(expr_id, None) {
+                        return self.comptime_to_hir(cv, None, span);
+                    }
+                    let (cn, pn) = (
+                        self.sema.types.type_name(child),
+                        self.sema.types.type_name(b.ty),
+                    );
+                    let note = (b.span, format!("pointer of type `{pn}` is runtime-known"));
+                    let msg = format!("cannot load comptime-only type `{cn}`");
+                    self.sema.err_with_notes(self.file, span, &msg, vec![note]);
+                    return self.void_expr(span);
+                }
                 HirExpr {
                     kind: HirExprKind::Deref(Box::new(b)),
                     ty: child,
@@ -2878,22 +2893,7 @@ impl<'a> FnAnalyzer<'a> {
                 && let Some(cv) = self.try_eval_comptime(operand, inner_target)
                 && !matches!(cv.val, ComptimeVal::RuntimeValue)
             {
-                let child_ty =
-                    inner_target.unwrap_or_else(|| self.sema.default_runtime_type(cv.ty));
-                let cv = self.sema.coerce_comptime(self.file, span, cv, child_ty);
-                let (bytes, relocs) = self
-                    .sema
-                    .serialize_value(child_ty, &cv.val, self.file, span);
-                let ptr_ty = self.sema.types.intern_one_ptr(child_ty, true);
-                return HirExpr {
-                    kind: HirExprKind::ConstData {
-                        bytes,
-                        align: self.sema.types.align_of(child_ty).max(1) as usize,
-                        relocs,
-                    },
-                    ty: ptr_ty,
-                    span,
-                };
+                return self.const_data_addr(cv, inner_target, span);
             }
             if let Some(h) = self.check_addr_of_unwrap(operand, span) {
                 return h;
@@ -2908,6 +2908,13 @@ impl<'a> FnAnalyzer<'a> {
                 if let Some(cv) = addr {
                     return self.comptime_to_hir(cv, None, span);
                 }
+            }
+            // A comptime-only value has no run-time place.
+            if let Some(cv) = self.try_eval_comptime(operand, inner_target)
+                && !matches!(cv.val, ComptimeVal::RuntimeValue)
+                && self.sema.comptime_only(cv.ty)
+            {
+                return self.const_data_addr(cv, inner_target, span);
             }
             // A container-level constant is one object, as Zig's `decl_ref`:
             // its places are in the global its comptime address lowers to.
@@ -4546,6 +4553,29 @@ impl<'a> FnAnalyzer<'a> {
 
     /// `&(try place)`, `&(place catch rhs)` or `&(place orelse rhs)`, `place`
     /// a place or another of these, or `None` when `operand` is none of them.
+    /// The address of the comptime-known `cv` in constant data, as the type
+    /// `inner_target` when the result type gives the pointee one.
+    fn const_data_addr(
+        &mut self,
+        cv: TypedComptime,
+        inner_target: Option<TypeId>,
+        span: Span,
+    ) -> HirExpr {
+        let child_ty = inner_target.unwrap_or(cv.ty);
+        let cv = self.sema.coerce_comptime(self.file, span, cv, child_ty);
+        let (bytes, relocs) = (self.sema).serialize_value(child_ty, &cv.val, self.file, span);
+        let align = self.sema.types.align_of(child_ty).max(1) as usize;
+        HirExpr {
+            kind: HirExprKind::ConstData {
+                bytes,
+                align,
+                relocs,
+            },
+            ty: self.sema.types.intern_one_ptr(child_ty, true),
+            span,
+        }
+    }
+
     fn check_addr_of_unwrap(&mut self, operand: ExprId, span: Span) -> Option<HirExpr> {
         match self.unwrap_ref_operand(operand)? {
             (place, None) => self.check_addr_of_try_place(place, span),

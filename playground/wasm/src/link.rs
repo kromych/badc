@@ -478,86 +478,90 @@ fn resolve_zig_rel_path(from: &str, rel: &str) -> String {
     parts.join("/")
 }
 
+/// A project's Zig files, and the files it holds for `@embedFile`, by path
+/// from the project's root.
+struct ProjectLoader<'a> {
+    group: &'a [(String, String)],
+    virtual_files: &'a BTreeMap<String, Vec<u8>>,
+}
+
+impl badc::zig::Loader for ProjectLoader<'_> {
+    fn load(
+        &mut self,
+        from: Option<&str>,
+        path: &str,
+    ) -> Result<Option<badc::zig::Loaded>, String> {
+        let key = from.map_or_else(|| path.to_string(), |f| resolve_zig_rel_path(f, path));
+        let found = self.group.iter().find(|(name, _)| *name == key);
+        Ok(found.map(|(name, text)| badc::zig::Loaded {
+            key: name.clone(),
+            path: name.clone(),
+            text: text.clone(),
+        }))
+    }
+
+    fn embed(&mut self, from: &str, path: &str) -> Option<Vec<u8>> {
+        self.virtual_files
+            .get(&resolve_zig_rel_path(from, path))
+            .cloned()
+    }
+}
+
+/// `errs` as diagnostics in `sources`, each a file's name, text and line
+/// map; an error that names no file is in the first.
+fn zig_diagnostics(
+    errs: &[badc::zig::ZigError],
+    sources: &[(&str, &str, &badc::zig::LineMap)],
+) -> Vec<Diagnostic> {
+    let source_of = |file: Option<&str>| {
+        let k = file.and_then(|f| sources.iter().position(|s| s.0 == f));
+        sources[k.unwrap_or(0)]
+    };
+    errs.iter().map(|e| e.to_diagnostic(source_of)).collect()
+}
+
 fn compile_zig(
     unit: &ProjectFile,
     target: Target,
     virtual_files: &BTreeMap<String, Vec<u8>>,
 ) -> Result<Program, C5Error> {
     use badc::zig::{
-        self, BuildMode, CompileOptions as ZigOpts, FileId, LineMap, ModuleGraph, SourceFile,
+        self, BuildMode, CompileOptions as ZigOpts, GraphBuilder, GraphError, LineMap,
     };
-    // Place the root file (`unit.name`) at `FileId(0)` so sema treats it as root.
-    let mut ordered: Vec<(&str, &str)> = Vec::with_capacity(unit.group.len());
-    if let Some((n, s)) = unit.group.iter().find(|(n, _)| n == &unit.name) {
-        ordered.push((n.as_str(), s.as_str()));
-    }
-    for (n, s) in &unit.group {
-        if n != &unit.name {
-            ordered.push((n.as_str(), s.as_str()));
-        }
-    }
-    let maps: Vec<LineMap> = ordered.iter().map(|(_, s)| LineMap::new(s)).collect();
-    // The file a diagnostic names, or the `fallback`th for none.
-    let source_at = |file: Option<&str>, fallback: usize| {
-        let k = (file.and_then(|f| ordered.iter().position(|(n, _)| *n == f))).unwrap_or(fallback);
-        (ordered[k].0, ordered[k].1, &maps[k])
+    let mut loader = ProjectLoader {
+        group: &unit.group,
+        virtual_files,
     };
-
-    // Every file is in the root's module, whose directory is the root's.
-    let root_dir = ordered
-        .first()
-        .and_then(|(n, _)| n.rsplit_once('/'))
-        .map(|(d, _)| d);
-    let mut files: Vec<SourceFile> = Vec::with_capacity(ordered.len());
-    let mut path_to_id: BTreeMap<String, FileId> = BTreeMap::new();
-    let mut errors: Vec<Diagnostic> = Vec::new();
-    for (k, &(name, text)) in ordered.iter().enumerate() {
-        match zig::parse(text) {
-            Ok(ast) => {
-                let fid = FileId(files.len() as u32);
-                path_to_id.insert(name.to_string(), fid);
-                let stem = name.rsplit('/').next().unwrap_or(name);
-                let mod_name = if k == 0 {
-                    String::from("root")
-                } else {
-                    String::from(stem.strip_suffix(".zig").unwrap_or(stem))
-                };
-                let sub_path = root_dir
-                    .and_then(|d| name.strip_prefix(d)?.strip_prefix('/'))
-                    .unwrap_or(name);
-                files.push(SourceFile {
-                    name: mod_name,
-                    path: name.to_string(),
-                    sub_path: sub_path.to_string(),
-                    ast,
-                    line_map: maps[k].clone(),
-                });
-            }
-            Err(errs) => errors.extend(errs.iter().map(|e| e.to_diagnostic(|f| source_at(f, k)))),
+    let mut builder = GraphBuilder::new();
+    let missing = |text: String| {
+        C5Error::Compile(vec![frontend_error(
+            Code::INVALID_DECLARATION,
+            &unit.name,
+            1,
+            &text,
+        )])
+    };
+    if builder
+        .add_module(&mut loader, "root", &unit.name)
+        .map_err(missing)?
+        .is_none()
+    {
+        // A root that does not parse is reported with the walk's errors.
+        if !unit.group.iter().any(|(name, _)| *name == unit.name) {
+            return Err(missing(format!("the project has no file `{}`", unit.name)));
         }
     }
-    if !errors.is_empty() {
-        return Err(C5Error::Compile(errors));
-    }
-
-    let mut named_modules: BTreeMap<String, FileId> = BTreeMap::new();
-    named_modules.insert(String::from("root"), FileId(0));
-    let mut relative_imports: BTreeMap<(FileId, String), FileId> = BTreeMap::new();
-    let mut embedded_files: BTreeMap<(FileId, String), Vec<u8>> = BTreeMap::new();
-    for (idx, sf) in files.iter().enumerate() {
-        let fid = FileId(idx as u32);
-        let (imports, embeds) = zig::collect_ast_imports(&sf.ast);
-        for imp in imports.into_iter().filter(|i| i.ends_with(".zig")) {
-            if let Some(&id) = path_to_id.get(&resolve_zig_rel_path(&sf.path, &imp)) {
-                relative_imports.insert((fid, imp), id);
-            }
+    let loaded = match builder.finish(&mut loader, None) {
+        Ok(loaded) => loaded,
+        Err(GraphError::Read(e)) => return Err(missing(e)),
+        Err(GraphError::Parse(errs, sources)) => {
+            let sources: Vec<_> = sources
+                .iter()
+                .map(|(n, t, m)| (n.as_str(), t.as_str(), m))
+                .collect();
+            return Err(C5Error::Compile(zig_diagnostics(&errs, &sources)));
         }
-        for emb in embeds {
-            if let Some(bytes) = virtual_files.get(&resolve_zig_rel_path(&sf.path, &emb)) {
-                embedded_files.insert((fid, emb), bytes.clone());
-            }
-        }
-    }
+    };
 
     let mode = unit.frontend.zig_mode.unwrap_or(BuildMode::Debug);
     let mut opts = ZigOpts::default()
@@ -565,15 +569,9 @@ fn compile_zig(
         .with_stdlib(unit.frontend.zig_stdlib)
         .with_test_mode(unit.frontend.zig_test)
         .with_build_mode(mode);
-    opts.embedded_files = embedded_files;
+    opts.embedded_files = loaded.embedded_files;
 
-    let graph = ModuleGraph {
-        main_module: None,
-        files,
-        named_modules,
-        relative_imports,
-    };
-    zig::compile_graph(graph, &opts).map_err(|errs| {
+    zig::compile_graph(loaded.graph, &opts).map_err(|errs| {
         // A diagnostic in `builtin` or the bundled `std` points into that module.
         let added: Vec<(&str, _, LineMap)> = (["builtin", "std"].into_iter())
             .filter_map(|m| zig::added_module(m, &opts))
@@ -582,11 +580,13 @@ fn compile_zig(
                 (path, text, map)
             })
             .collect();
-        let source_of = |file: Option<&str>| match added.iter().find(|a| Some(a.0) == file) {
-            Some((path, text, map)) => (*path, &**text, map),
-            None => source_at(file, 0),
-        };
-        C5Error::Compile(errs.iter().map(|e| e.to_diagnostic(source_of)).collect())
+        let sources: Vec<_> = (loaded
+            .sources
+            .iter()
+            .map(|(n, t, m)| (n.as_str(), t.as_str(), m)))
+        .chain(added.iter().map(|(path, text, map)| (*path, &**text, map)))
+        .collect();
+        C5Error::Compile(zig_diagnostics(&errs, &sources))
     })
 }
 

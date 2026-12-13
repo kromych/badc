@@ -1,11 +1,10 @@
 //! CLI driver entry point for Zig (`.zig`) translation units.
 
-use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 
 use badc::zig::{
-    BuildMode, CompileOptions, FileId, LineMap, ModuleGraph, OutputMode, SourceFile, ZigError,
-    added_module, collect_ast_imports, compile_graph, parse,
+    BuildMode, CompileOptions, GraphBuilder, GraphError, LineMap, Loaded, Loader, OutputMode,
+    ZigError, added_module, compile_graph,
 };
 use badc::{NativeOptions, OnDemandSources, OutputKind, Vm};
 
@@ -119,96 +118,62 @@ fn parse_build_mode(cli: &Cli) -> BuildMode {
     }
 }
 
-fn compile_zig_sources(cli: &Cli, zig_sources: &[String], stdin: &StdinSource) -> badc::Program {
-    let root_path = &zig_sources[0];
-    let mut files: Vec<SourceFile> = Vec::new();
-    let mut file_texts: Vec<String> = Vec::new();
-    let mut file_dirs: Vec<Option<PathBuf>> = Vec::new();
-    let mut path_to_id: BTreeMap<PathBuf, FileId> = BTreeMap::new();
-    let mut named_modules: BTreeMap<String, FileId> = BTreeMap::new();
-    let mut relative_imports: BTreeMap<(FileId, String), FileId> = BTreeMap::new();
-    let mut embedded_files: BTreeMap<(FileId, String), Vec<u8>> = BTreeMap::new();
-    let mut queue: VecDeque<FileId> = VecDeque::new();
+/// The file system, and standard input for `-`, which imports nothing.
+struct FsLoader<'a>(&'a StdinSource);
 
-    let load_one = |path_str: &str,
-                    mod_name: String,
-                    sub_path: String,
-                    files: &mut Vec<SourceFile>,
-                    file_texts: &mut Vec<String>,
-                    file_dirs: &mut Vec<Option<PathBuf>>,
-                    path_to_id: &mut BTreeMap<PathBuf, FileId>,
-                    queue: &mut VecDeque<FileId>|
-     -> FileId {
-        let (src, dir, display_path) = if path_str == "-" {
-            (stdin.read(), None, String::from("<stdin>"))
-        } else {
-            let p = Path::new(path_str);
-            let canon = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-            if let Some(&existing) = path_to_id.get(&canon) {
-                return existing;
+impl Loader for FsLoader<'_> {
+    fn load(&mut self, from: Option<&str>, path: &str) -> Result<Option<Loaded>, String> {
+        let p = match from {
+            None if path == "-" => {
+                let text = self.0.read();
+                let (key, path) = (String::from("-"), String::from("<stdin>"));
+                return Ok(Some(Loaded { key, path, text }));
             }
-            let text = std::fs::read_to_string(&canon).unwrap_or_else(|e| {
-                eprint_diagnostic(format!("badc: error: cannot read `{path_str}`: {e}"));
-                std::process::exit(1);
-            });
-            let d = canon.parent().map(PathBuf::from);
-            (text, d, path_str.to_string())
+            None => PathBuf::from(path),
+            Some("-") => return Ok(None),
+            Some(from) => match Path::new(from).parent() {
+                Some(dir) if dir.join(path).is_file() => dir.join(path),
+                _ => return Ok(None),
+            },
         };
-        let map = LineMap::new(&src);
-        let ast = match parse(&src) {
-            Ok(a) => a,
-            Err(errs) => {
-                print_zig_errors(&errs, &[(display_path, src, map)]);
-                std::process::exit(1);
-            }
-        };
-        let fid = FileId(files.len() as u32);
-        if path_str != "-" {
-            let p = Path::new(path_str);
-            let canon = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-            path_to_id.insert(canon, fid);
-        }
-        files.push(SourceFile {
-            name: mod_name,
-            path: display_path,
-            sub_path,
-            ast,
-            line_map: map,
-        });
-        file_texts.push(src);
-        file_dirs.push(dir);
-        queue.push_back(fid);
-        fid
-    };
-
-    let root_id = load_one(
-        root_path,
-        String::from("root"),
-        file_name(root_path),
-        &mut files,
-        &mut file_texts,
-        &mut file_dirs,
-        &mut path_to_id,
-        &mut queue,
-    );
-    named_modules.insert(String::from("root"), root_id);
-
-    // Load `--zig-dep=<name>=<path>` modules.
-    for (dep_name, dep_path) in &cli.front.zig_deps {
-        let did = load_one(
-            dep_path,
-            dep_name.clone(),
-            file_name(dep_path),
-            &mut files,
-            &mut file_texts,
-            &mut file_dirs,
-            &mut path_to_id,
-            &mut queue,
-        );
-        named_modules.insert(dep_name.clone(), did);
+        let canon = std::fs::canonicalize(&p).unwrap_or_else(|_| p.clone());
+        let text = std::fs::read_to_string(&canon)
+            .map_err(|e| format!("cannot read `{}`: {e}", p.display()))?;
+        let key = canon.to_string_lossy().into_owned();
+        let shown = from.map_or_else(|| path.to_string(), |_| p.to_string_lossy().into_owned());
+        Ok(Some(Loaded {
+            key,
+            path: shown,
+            text,
+        }))
     }
 
-    // Load `--zig-std=<dir>` if supplied.
+    fn embed(&mut self, from: &str, path: &str) -> Option<Vec<u8>> {
+        embed_beside(from, path)
+    }
+}
+
+fn unreadable(e: String) -> ! {
+    eprint_diagnostic(format!("badc: error: {e}"));
+    std::process::exit(1);
+}
+
+/// The bytes of `path` beside the file whose key is `from`.
+fn embed_beside(from: &str, path: &str) -> Option<Vec<u8>> {
+    let dir = Path::new(from).parent().filter(|_| from != "-")?;
+    std::fs::read(dir.join(path)).ok()
+}
+
+fn compile_zig_sources(cli: &Cli, zig_sources: &[String], stdin: &StdinSource) -> badc::Program {
+    let mut loader = FsLoader(stdin);
+    let mut builder = GraphBuilder::new();
+    let mut add = |builder: &mut GraphBuilder, name: &str, path: &str| {
+        (builder.add_module(&mut loader, name, path)).unwrap_or_else(|e| unreadable(e))
+    };
+    let root_id = add(&mut builder, "root", &zig_sources[0]);
+    for (dep_name, dep_path) in &cli.front.zig_deps {
+        add(&mut builder, dep_name, dep_path);
+    }
     if let Some(ref std_dir) = cli.front.zig_std {
         let std_root = Path::new(std_dir).join("std.zig");
         let std_path = if std_root.is_file() {
@@ -216,84 +181,23 @@ fn compile_zig_sources(cli: &Cli, zig_sources: &[String], stdin: &StdinSource) -
         } else {
             PathBuf::from(std_dir)
         };
-        let sid = load_one(
-            &std_path.to_string_lossy(),
-            String::from("std"),
-            file_name(&std_path.to_string_lossy()),
-            &mut files,
-            &mut file_texts,
-            &mut file_dirs,
-            &mut path_to_id,
-            &mut queue,
-        );
-        named_modules.insert(String::from("std"), sid);
+        add(&mut builder, "std", &std_path.to_string_lossy());
     }
-
     // As `zig test` does, a test runner is the `root` module and runs the
     // tests of the main module, the user's.
     let mut main_module = None;
     if let Some(runner) = test_runner_path(cli) {
-        let runner = runner.to_string_lossy();
-        let rid = load_one(
-            &runner,
-            String::from("root"),
-            file_name(&runner),
-            &mut files,
-            &mut file_texts,
-            &mut file_dirs,
-            &mut path_to_id,
-            &mut queue,
-        );
-        named_modules.insert(String::from("root"), rid);
-        main_module = Some(root_id);
+        add(&mut builder, "root", &runner.to_string_lossy());
+        main_module = root_id;
     }
-
-    // Recursively discover relative `@import("...zig")` and `@embedFile("...")`.
-    while let Some(fid) = queue.pop_front() {
-        let (imps, embeds) = collect_ast_imports(&files[fid.0 as usize].ast);
-        let base_dir = file_dirs[fid.0 as usize].clone();
-        let base_sub = files[fid.0 as usize].sub_path.clone();
-        for imp in imps {
-            if imp == "std" || imp == "builtin" || imp == "root" || named_modules.contains_key(&imp)
-            {
-                continue;
-            }
-            if !imp.ends_with(".zig") {
-                continue;
-            }
-            let Some(ref dir) = base_dir else {
-                continue;
-            };
-            let cand = dir.join(&imp);
-            if cand.is_file() {
-                let stem = cand
-                    .file_stem()
-                    .map(|s| s.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| imp.clone());
-                let child_id = load_one(
-                    &cand.to_string_lossy(),
-                    stem,
-                    module_sub_path(&base_sub, &imp),
-                    &mut files,
-                    &mut file_texts,
-                    &mut file_dirs,
-                    &mut path_to_id,
-                    &mut queue,
-                );
-                relative_imports.insert((fid, imp.clone()), child_id);
-                if let Some(stripped) = imp.strip_prefix("./") {
-                    relative_imports.insert((fid, stripped.to_string()), child_id);
-                }
-            }
+    let loaded = match builder.finish(&mut loader, main_module) {
+        Ok(loaded) => loaded,
+        Err(GraphError::Read(e)) => unreadable(e),
+        Err(GraphError::Parse(errs, sources)) => {
+            print_zig_errors(&errs, &sources);
+            std::process::exit(1);
         }
-        for emb in embeds {
-            if let Some(ref dir) = base_dir
-                && let Ok(bytes) = std::fs::read(dir.join(&emb))
-            {
-                embedded_files.insert((fid, emb), bytes);
-            }
-        }
-    }
+    };
 
     let opts = CompileOptions::default()
         .with_target(cli.target)
@@ -304,7 +208,7 @@ fn compile_zig_sources(cli: &Cli, zig_sources: &[String], stdin: &StdinSource) -
         .with_build_mode(parse_build_mode(cli))
         .with_output_mode(output_mode(cli));
     let mut opts = opts;
-    opts.embedded_files = embedded_files;
+    opts.embedded_files = loaded.embedded_files;
     // The CPU and extensions the ISA options select, as a C unit takes them.
     let chosen = match cli.target.is_aarch64() {
         true => cli.front.aarch64_features.map(|f| f.names().collect()),
@@ -318,34 +222,21 @@ fn compile_zig_sources(cli: &Cli, zig_sources: &[String], stdin: &StdinSource) -
         features: chosen.unwrap_or_default(),
     };
     opts.x86_features = cli.codegen.x86_features;
-    let dirs = file_dirs.clone();
+    let keys = loaded.keys;
     opts.embed_loader = Some(badc::zig::EmbedLoader(std::rc::Rc::new(
-        move |fid, path| {
-            let dir = dirs.get(fid.0 as usize)?.as_ref()?;
-            std::fs::read(dir.join(path)).ok()
-        },
+        move |fid, path| embed_beside(keys.get(fid.0 as usize)?, path),
     )));
 
-    let mut file_meta: Vec<(String, String, LineMap)> = files
-        .iter()
-        .zip(file_texts.iter())
-        .map(|(f, t)| (f.path.clone(), t.clone(), f.line_map.clone()))
-        .collect();
+    let graph = loaded.graph;
+    let mut file_meta = loaded.sources;
     for name in ["builtin", "std"] {
-        if !named_modules.contains_key(name)
+        if !graph.named_modules.contains_key(name)
             && let Some((path, source)) = added_module(name, &opts)
         {
             let map = LineMap::new(&source);
             file_meta.push((String::from(path), source.into_owned(), map));
         }
     }
-
-    let graph = ModuleGraph {
-        main_module,
-        files,
-        named_modules,
-        relative_imports,
-    };
 
     match compile_graph(graph, &opts) {
         Ok(prog) => prog,
@@ -610,28 +501,4 @@ fn test_runner_path(cli: &Cli) -> Option<PathBuf> {
         std::process::exit(1);
     }
     Some(runner)
-}
-
-/// The name of the file at `path`, the module-relative path of a module's root.
-fn file_name(path: &str) -> String {
-    let name = Path::new(path)
-        .file_name()
-        .map(|s| s.to_string_lossy().into_owned());
-    name.unwrap_or_else(|| String::from(path))
-}
-
-/// The module-relative path of `imp` imported from the file at `from`.
-fn module_sub_path(from: &str, imp: &str) -> String {
-    let mut parts: Vec<&str> = from.split('/').collect();
-    parts.pop();
-    for c in imp.split('/') {
-        match c {
-            "" | "." => {}
-            ".." if parts.last().is_some_and(|p| *p != "..") => {
-                parts.pop();
-            }
-            _ => parts.push(c),
-        }
-    }
-    parts.join("/")
 }

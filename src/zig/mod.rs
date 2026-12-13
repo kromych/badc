@@ -10,6 +10,7 @@ pub mod ast;
 pub mod cpu;
 mod cpu_features;
 pub mod diag;
+pub mod graph;
 pub mod hir;
 pub mod irgen;
 pub mod lexer;
@@ -34,6 +35,7 @@ use crate::c5::codegen::Target;
 use crate::c5::program::Program;
 
 pub use diag::{Phase, SourceRef, ZigError, ZigNote};
+pub use graph::{GraphBuilder, GraphError, Loaded, LoadedGraph, Loader};
 pub use hir::HirProgram;
 pub use irgen::{LowerOptions, lower_to_program};
 pub use parser::parse;

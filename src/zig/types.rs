@@ -1,6 +1,6 @@
 //! Zig type table and target-aware memory layout engine.
 
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -343,6 +343,9 @@ pub struct TypeTable {
     sentinel_ids: BTreeMap<ComptimeKey, Sentinel>,
     /// The name of each error, by its code less one.
     pub error_names: Vec<String>,
+    /// [`Self::is_comptime_only`] of types whose reachable containers have
+    /// their final fields: no later resolution changes these.
+    comptime_only_final: BTreeMap<TypeId, bool>,
 }
 
 /// Whether `name` is a primitive's, which a declaration may take only as
@@ -423,6 +426,7 @@ impl TypeTable {
             sentinels: Vec::new(),
             sentinel_ids: BTreeMap::new(),
             error_names: Vec::new(),
+            comptime_only_final: BTreeMap::new(),
         };
         tt.intern_sentinel(ComptimeVal::Int(0));
         let push = |tt: &mut Self, k: TypeKind| -> TypeId {
@@ -1271,10 +1275,21 @@ impl TypeTable {
     /// comptime types, and an aggregate, optional, error union or non-function
     /// pointer that holds one.
     pub fn is_comptime_only(&self, id: TypeId) -> bool {
-        self.comptime_only_in(id, &mut Vec::new())
+        self.comptime_only_in(id, &mut BTreeSet::new())
     }
 
-    fn comptime_only_in(&self, id: TypeId, seen: &mut Vec<TypeId>) -> bool {
+    /// The kept [`Self::is_comptime_only`] of `id`, if any.
+    pub fn comptime_only_final(&self, id: TypeId) -> Option<bool> {
+        self.comptime_only_final.get(&id).copied()
+    }
+
+    /// Keeps `known` as `id`'s answer, once every container `id` reaches
+    /// has its final fields.
+    pub fn keep_comptime_only(&mut self, id: TypeId, known: bool) {
+        self.comptime_only_final.insert(id, known);
+    }
+
+    fn comptime_only_in(&self, id: TypeId, seen: &mut BTreeSet<TypeId>) -> bool {
         let kind = self.get(id);
         match kind {
             TypeKind::Type
@@ -1294,10 +1309,12 @@ impl TypeTable {
             | TypeKind::ErrorUnion { .. } => {}
             _ => return false,
         }
-        if seen.contains(&id) {
+        if let Some(known) = self.comptime_only_final(id) {
+            return known;
+        }
+        if !seen.insert(id) {
             return false;
         }
-        seen.push(id);
         match kind {
             TypeKind::Struct(s) => {
                 (s.fields.iter()).any(|f| !f.is_comptime && self.comptime_only_in(f.ty, seen))

@@ -4,6 +4,7 @@ use alloc::vec::Vec;
 
 use crate::c5::codegen::Target;
 use crate::zig::hir::HirProgram;
+use crate::zig::types::TypeId;
 use crate::zig::{BuildMode, FileId, LineMap, SemaConfig, SourceFile, ZigError, analyze, parse};
 
 extern crate std;
@@ -292,4 +293,29 @@ fn export_names_a_function_or_variable_with_its_linkage() {
         (g.link_name.as_str(), g.is_exported, g.is_weak),
         ("v_once", true, true)
     );
+}
+
+/// A type's comptime-only answer is kept once every container it reaches has
+/// its final fields, so a later query of it walks nothing.
+#[test]
+fn a_comptime_only_answer_is_kept_for_a_resolved_type() {
+    let hir = analyze_source(
+        "const Inner = struct { a: u32, t: [2]u8 };\n\
+         const Outer = struct { inner: Inner, n: u64 };\n\
+         fn take(o: Outer) u64 { return o.n + o.inner.a; }\n\
+         export fn g() u64 {\n\
+             var o: Outer = .{ .inner = .{ .a = 1, .t = .{ 2, 3 } }, .n = 4 };\n\
+             _ = &o;\n\
+             return take(o);\n\
+         }",
+    )
+    .expect("analyze");
+    let types = &hir.types;
+    let named = |name: &str| {
+        (0..types.len() as u32)
+            .map(TypeId)
+            .find(|&t| types.type_name(t) == name)
+    };
+    let outer = named("main.Outer").expect("no type main.Outer");
+    assert_eq!(types.comptime_only_final(outer), Some(false));
 }

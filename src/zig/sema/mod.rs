@@ -3978,13 +3978,15 @@ impl Sema {
     /// Whether values of `ty` exist only at comptime, with the fields of the
     /// containers it reaches resolved first.
     pub fn comptime_only(&mut self, ty: TypeId) -> bool {
-        let mut seen = Vec::new();
+        if let Some(known) = self.types.comptime_only_final(ty) {
+            return known;
+        }
+        let mut seen = BTreeSet::new();
         let mut work = vec![ty];
         while let Some(t) = work.pop() {
-            if seen.contains(&t) {
+            if self.types.comptime_only_final(t).is_some() || !seen.insert(t) {
                 continue;
             }
-            seen.push(t);
             if let Some(cid) = self.types.container_id_of(t) {
                 self.ensure_container_fields(cid);
             }
@@ -4001,7 +4003,13 @@ impl Sema {
                 _ => {}
             }
         }
-        self.types.is_comptime_only(ty)
+        let known = self.types.is_comptime_only(ty);
+        // With no container mid-resolution, each one reached has its final
+        // fields, and the answer stands.
+        if self.resolving.is_empty() {
+            self.types.keep_comptime_only(ty, known);
+        }
+        known
     }
 
     pub fn ensure_type_fields_deep(&mut self, ty: TypeId) {

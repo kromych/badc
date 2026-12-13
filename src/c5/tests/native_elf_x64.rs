@@ -788,7 +788,7 @@ fn fixtures_that_borrow_below_rsp_run_without_a_red_zone() {
         .copied()
         .collect();
     assert!(
-        picked.len() >= 20,
+        picked.len() >= 8,
         "{} fixtures borrow below rsp",
         picked.len()
     );

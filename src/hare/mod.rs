@@ -110,6 +110,17 @@ fn attach_source_lines(
 /// Compile one Hare module (one or more `(path, source)` subunits) to a `badc` SSA [`Program`]
 /// and `.td` typedefs ready for optimization, native codegen, JIT, or VM execution.
 pub fn compile(sources: &[(&str, &str)], opts: CheckOptions) -> HareResult<HareOutput> {
+    if opts.target.is_wasm() {
+        return Err(HareError::new(
+            ErrorKind::Lower,
+            Loc {
+                file: 0,
+                line: 0,
+                col: 0,
+            },
+            "WebAssembly target is not yet supported for Hare",
+        ));
+    }
     let target = opts.target;
     let fallback = opts.runtime_fallback.then(|| opts.clone());
     let (mut hir, mut typedefs) = parse_and_check(sources, opts)?;

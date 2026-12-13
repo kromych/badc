@@ -149,6 +149,13 @@ pub fn compile_source_with_options(
 
 /// Compile multiple parsed C3 source units into a single `badc::Program`.
 pub fn compile_units(units: &[SourceUnit], opts: &CompileOptions) -> Result<Program, Vec<C3Error>> {
+    if opts.target.is_wasm() {
+        return Err(alloc::vec![C3Error::new(
+            diag::Phase::Lower,
+            Span { start: 0, end: 0 },
+            "WebAssembly target is not yet supported for C3",
+        )]);
+    }
     let mut all_units = Vec::with_capacity(units.len());
     let mut debug_sources = Vec::new();
     let mut unit_sources = Vec::new();

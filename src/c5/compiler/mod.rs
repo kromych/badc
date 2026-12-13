@@ -1958,6 +1958,10 @@ pub(super) struct DeclAttrs {
     pub returns_twice: bool,
     /// `address_space(N)`: non-generic address space number for DWARF.
     pub addr_space: Option<u32>,
+    /// WebAssembly `import_module("...")`, `import_name("...")`, `export_name("...")`.
+    pub import_module: Option<alloc::string::String>,
+    pub import_name: Option<alloc::string::String>,
+    pub export_name: Option<alloc::string::String>,
 }
 
 /// The declaration-specifier carriers of an enclosing, still-open

@@ -129,6 +129,11 @@ pub enum Target {
     /// aarch64 lowering reuses verbatim (no Windows-specific arm64
     /// ABI knobs).
     WindowsAarch64,
+    /// Freestanding WebAssembly (32-bit linear memory, ILP32 data model).
+    Wasm32,
+    /// Hosted WebAssembly targeting WASI Preview 1 (32-bit linear memory,
+    /// ILP32 data model, `wasi_snapshot_preview1` imports).
+    Wasm32Wasi,
 }
 
 /// Object / image container format. A toolchain uses one throughout --
@@ -141,6 +146,7 @@ pub enum BinaryFormat {
     Elf,
     MachO,
     Pe,
+    Wasm,
 }
 
 impl BinaryFormat {
@@ -150,6 +156,7 @@ impl BinaryFormat {
             BinaryFormat::Elf => "ELF",
             BinaryFormat::MachO => "Mach-O",
             BinaryFormat::Pe => "PE/COFF",
+            BinaryFormat::Wasm => "WebAssembly",
         }
     }
 
@@ -159,13 +166,14 @@ impl BinaryFormat {
             BinaryFormat::Elf => "so",
             BinaryFormat::MachO => "dylib",
             BinaryFormat::Pe => "dll",
+            BinaryFormat::Wasm => "wasm",
         }
     }
 
     /// Whether a shared library's version precedes the extension
     /// (`libfoo.3.dylib`) rather than following it (`libfoo.so.3`).
     pub fn version_before_ext(self) -> bool {
-        !matches!(self, BinaryFormat::Elf)
+        matches!(self, BinaryFormat::MachO | BinaryFormat::Pe)
     }
 
     /// Strictest alignment a static object keeps once the image is loaded:
@@ -173,7 +181,9 @@ impl BinaryFormat {
     pub fn max_object_align(self) -> usize {
         match self {
             BinaryFormat::MachO => crate::c5::layout::MACHO_PAGE_SIZE,
-            BinaryFormat::Elf | BinaryFormat::Pe => crate::c5::compiler::MAX_STATIC_ALIGN,
+            BinaryFormat::Elf | BinaryFormat::Pe | BinaryFormat::Wasm => {
+                crate::c5::compiler::MAX_STATIC_ALIGN
+            }
         }
     }
 }
@@ -309,6 +319,8 @@ impl Target {
             Target::LinuxX64 => "linux-x64",
             Target::WindowsX64 => "windows-x64",
             Target::WindowsAarch64 => "windows-arm64",
+            Target::Wasm32 => "wasm32",
+            Target::Wasm32Wasi => "wasm32-wasi",
         }
     }
 
@@ -319,6 +331,34 @@ impl Target {
     /// op, and the C99 usual-arithmetic-conversions rank.
     pub fn is_windows(self) -> bool {
         matches!(self, Target::WindowsX64 | Target::WindowsAarch64)
+    }
+
+    /// Whether the target is WebAssembly (freestanding or WASI).
+    pub fn is_wasm(self) -> bool {
+        matches!(self, Target::Wasm32 | Target::Wasm32Wasi)
+    }
+
+    /// Whether the target is WASI Preview 1.
+    pub fn is_wasi(self) -> bool {
+        matches!(self, Target::Wasm32Wasi)
+    }
+
+    /// Whether the target follows the ILP32 data model (`int`, `long`, and
+    /// pointers are 32 bits).
+    pub fn is_ilp32(self) -> bool {
+        matches!(self, Target::Wasm32 | Target::Wasm32Wasi)
+    }
+
+    /// Width of a native pointer for this target, in bytes.
+    pub fn ptr_width_bytes(self) -> usize {
+        match self {
+            Target::Wasm32 | Target::Wasm32Wasi => 4,
+            Target::MacOSAarch64
+            | Target::LinuxAarch64
+            | Target::LinuxX64
+            | Target::WindowsX64
+            | Target::WindowsAarch64 => 8,
+        }
     }
 
     /// Whether the target is AArch64 (any OS). Selects the AArch64 inline-asm
@@ -339,7 +379,9 @@ impl Target {
             | Target::LinuxAarch64
             | Target::LinuxX64
             | Target::WindowsX64
-            | Target::WindowsAarch64 => true,
+            | Target::WindowsAarch64
+            | Target::Wasm32
+            | Target::Wasm32Wasi => true,
         }
     }
 
@@ -403,6 +445,7 @@ impl Target {
             Target::MacOSAarch64 => BinaryFormat::MachO,
             Target::LinuxAarch64 | Target::LinuxX64 => BinaryFormat::Elf,
             Target::WindowsX64 | Target::WindowsAarch64 => BinaryFormat::Pe,
+            Target::Wasm32 | Target::Wasm32Wasi => BinaryFormat::Wasm,
         }
     }
 
@@ -447,7 +490,7 @@ impl Target {
     pub fn long_double(self) -> LongDoubleKind {
         match self {
             Target::LinuxX64 => LongDoubleKind::X87,
-            Target::LinuxAarch64 => LongDoubleKind::Binary128,
+            Target::LinuxAarch64 | Target::Wasm32 | Target::Wasm32Wasi => LongDoubleKind::Binary128,
             Target::MacOSAarch64 | Target::WindowsX64 | Target::WindowsAarch64 => {
                 LongDoubleKind::F64
             }
@@ -463,7 +506,7 @@ impl Target {
         let n = n.min(2);
         match self {
             Target::MacOSAarch64 => StdStream::Data(["__stdinp", "__stdoutp", "__stderrp"][n]),
-            Target::LinuxX64 | Target::LinuxAarch64 => {
+            Target::LinuxX64 | Target::LinuxAarch64 | Target::Wasm32 | Target::Wasm32Wasi => {
                 StdStream::Data(["stdin", "stdout", "stderr"][n])
             }
             Target::WindowsX64 | Target::WindowsAarch64 => StdStream::Array {
@@ -556,13 +599,24 @@ impl Target {
         }
     }
 
-    /// Every target, in the order the driver lists them.
-    pub const ALL: [Target; 5] = [
+    /// The five native OS targets (ELF / Mach-O / PE).
+    pub const NATIVE: [Target; 5] = [
         Target::MacOSAarch64,
         Target::LinuxAarch64,
         Target::LinuxX64,
         Target::WindowsX64,
         Target::WindowsAarch64,
+    ];
+
+    /// Every target, in the order the driver lists them.
+    pub const ALL: [Target; 7] = [
+        Target::MacOSAarch64,
+        Target::LinuxAarch64,
+        Target::LinuxX64,
+        Target::WindowsX64,
+        Target::WindowsAarch64,
+        Target::Wasm32,
+        Target::Wasm32Wasi,
     ];
 
     /// The target `--target=...` names, or the host when the flag is
@@ -585,6 +639,8 @@ impl Target {
             | "windows-aarch64"
             | "aarch64-pc-windows-gnullvm"
             | "aarch64-pc-windows-msvc" => Some(Target::WindowsAarch64),
+            "wasm32" | "wasm32-unknown-unknown" => Some(Target::Wasm32),
+            "wasm32-wasi" | "wasm32-wasip1" => Some(Target::Wasm32Wasi),
             _ if is_versioned_macos_aarch64_triple(spec) => Some(Target::MacOSAarch64),
             _ => None,
         }
@@ -1402,7 +1458,11 @@ pub(crate) fn return_extension(return_type_tag: i64, target: Target) -> ReturnEx
     let unsigned = ty_helpers::is_unsigned_ty(return_type_tag);
     let bare = ty_helpers::strip_unsigned(return_type_tag);
     if ty_helpers::is_pointer_ty(bare) {
-        return ReturnExt::None;
+        return if target.ptr_width_bytes() == 4 {
+            ReturnExt::Zero32
+        } else {
+            ReturnExt::None
+        };
     }
     if ty_helpers::is_float_ty(bare) || ty_helpers::is_double_ty(bare) {
         // FP returns ride XMM / V0; the int-return-register copy
@@ -1477,12 +1537,12 @@ pub(crate) fn return_rides_low_word(return_type_tag: i64, target: Target) -> boo
     }
     let bare = ty_helpers::strip_unsigned(return_type_tag);
     if ty_helpers::is_pointer_ty(bare) {
-        return false;
+        return target.ptr_width_bytes() == 4;
     }
     [Ty::Bool, Ty::Char, Ty::Short, Ty::Int]
         .iter()
         .any(|&t| bare == t as i64)
-        || (bare == Ty::Long as i64 && target.is_windows())
+        || (bare == Ty::Long as i64 && target.long_width_bytes() == 4)
 }
 
 /// One resolved external import: a binding the program reaches
@@ -1669,6 +1729,8 @@ impl ResolvedDylib {
             Target::LinuxAarch64 => ("libc", "/lib/ld-linux-aarch64.so.1"),
             Target::LinuxX64 => ("libc", "/lib64/ld-linux-x86-64.so.2"),
             Target::WindowsX64 | Target::WindowsAarch64 => ("msvcrt", "msvcrt.dll"),
+            Target::Wasm32 => ("env", "env"),
+            Target::Wasm32Wasi => ("wasi_snapshot_preview1", "wasi_snapshot_preview1"),
         };
         ResolvedDylib {
             name: name.to_string(),
@@ -5957,8 +6019,10 @@ pub(crate) fn lower_arch(
                 target.id_str(),
                 if target.is_aarch64() {
                     "aarch64"
-                } else {
+                } else if target.is_x86_64() {
                     "x86_64"
+                } else {
+                    "wasm"
                 }
             ),
         )),
@@ -6155,6 +6219,10 @@ pub(crate) fn encode_file_asm_section_code(
             aarch64::emit::encode_a64_file_asm_section_code(blocks, target.binary_format())
                 .map(|()| Vec::new())
         }
+        Target::Wasm32 | Target::Wasm32Wasi => Err(crate::c5::asm::AsmErrors::at(
+            0,
+            alloc::string::String::from("file-scope assembly is not supported for WebAssembly"),
+        )),
     }
 }
 
@@ -6474,6 +6542,7 @@ pub(crate) fn bind_named_slots(
 pub(crate) enum Arch {
     Aarch64,
     X86_64,
+    Wasm32,
 }
 
 /// Per-target ABI description. Replaces the old free-form
@@ -6825,17 +6894,37 @@ impl Target {
                 sibling_calls: true,
                 fixed_regs: FixedRegs::NONE,
             },
+            Target::Wasm32 | Target::Wasm32Wasi => Abi {
+                arch: Arch::Wasm32,
+                int_arg_regs: &[],
+                shadow_space: 0,
+                variadic_on_stack: true,
+                variadic_int_only: false,
+                position_indexed_args: false,
+                pair_align16_gprs: false,
+                packed_stack_args: false,
+                natural_composite_align: false,
+                variadic_zero_xmm_count: false,
+                no_fp_regs: false,
+                strict_align: false,
+                hardening: Hardening::NONE,
+                stack_protect: StackProtect::OFF,
+                mcount_frame: false,
+                red_zone: false,
+                sibling_calls: false,
+                fixed_regs: FixedRegs::NONE,
+            },
         }
     }
 
     /// Width of `long` for this target, in bytes. LP64 (Linux,
-    /// macOS) -- 8 bytes; LLP64 (Windows) -- 4 bytes. Mirrors
-    /// what `Compiler::size_of_type` returns for `Ty::Long`;
+    /// macOS) -- 8 bytes; LLP64 (Windows) and ILP32 (Wasm32) -- 4 bytes.
+    /// Mirrors what `Compiler::size_of_type` returns for `Ty::Long`;
     /// hoisted onto `Target` so the codegen-side helpers can ask
     /// without dragging in the parser's type table.
     pub(crate) fn long_width_bytes(self) -> usize {
         match self {
-            Target::WindowsX64 | Target::WindowsAarch64 => 4,
+            Target::WindowsX64 | Target::WindowsAarch64 | Target::Wasm32 | Target::Wasm32Wasi => 4,
             Target::MacOSAarch64 | Target::LinuxAarch64 | Target::LinuxX64 => 8,
         }
     }

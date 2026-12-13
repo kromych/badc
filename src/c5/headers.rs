@@ -27,7 +27,7 @@ use alloc::string::String;
 
 /// A set of targets, one bit per [`Target`].
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct TargetSet(u8);
+pub struct TargetSet(u16);
 
 impl TargetSet {
     const fn of(target: Target) -> TargetSet {
@@ -37,6 +37,8 @@ impl TargetSet {
             Target::LinuxX64 => 4,
             Target::WindowsX64 => 8,
             Target::WindowsAarch64 => 16,
+            Target::Wasm32 => 32,
+            Target::Wasm32Wasi => 64,
         })
     }
 
@@ -53,8 +55,11 @@ const MACOS: TargetSet = TargetSet::of(Target::MacOSAarch64);
 const LINUX: TargetSet = TargetSet::of(Target::LinuxAarch64).or(TargetSet::of(Target::LinuxX64));
 const WINDOWS: TargetSet =
     TargetSet::of(Target::WindowsX64).or(TargetSet::of(Target::WindowsAarch64));
+const WASM: TargetSet = TargetSet::of(Target::Wasm32).or(TargetSet::of(Target::Wasm32Wasi));
 const POSIX: TargetSet = MACOS.or(LINUX);
 const ALL: TargetSet = POSIX.or(WINDOWS);
+/// Every target including WebAssembly, for freestanding compiler headers.
+const COMPILER_ALL: TargetSet = ALL.or(WASM);
 /// A header only other bundled headers include: no reference toolchain ships
 /// the name, so a program's `#include` does not find it.
 const INTERNAL: TargetSet = TargetSet(0);
@@ -355,12 +360,12 @@ pub(super) static EMBEDDED_HEADERS: &[(&str, TargetSet, &str)] = &[
         MACOS.or(TargetSet::of(Target::LinuxX64)).or(WINDOWS),
         compiler
     ),
-    header!("stdalign.h", ALL, compiler),
-    header!("stddef.h", ALL, compiler),
-    header!("stdint.h", ALL, compiler),
+    header!("stdalign.h", COMPILER_ALL, compiler),
+    header!("stddef.h", COMPILER_ALL, compiler),
+    header!("stdint.h", COMPILER_ALL, compiler),
     header!("inttypes.h", ALL),
     header!("setjmp.h", ALL),
-    header!("limits.h", ALL, compiler),
+    header!("limits.h", COMPILER_ALL, compiler),
     header!("string.h", ALL),
     header!("sched.h", ALL),
     header!("spawn.h", POSIX),
@@ -368,15 +373,15 @@ pub(super) static EMBEDDED_HEADERS: &[(&str, TargetSet, &str)] = &[
     header!("stdlib.h", ALL),
     header!("alloca.h", POSIX),
     header!("malloc.h", LINUX.or(WINDOWS)),
-    header!("stdarg.h", ALL, compiler),
-    header!("stdbool.h", ALL, compiler),
-    header!("iso646.h", ALL, compiler),
-    header!("stdnoreturn.h", ALL, compiler),
-    header!("stdatomic.h", ALL, compiler),
+    header!("stdarg.h", COMPILER_ALL, compiler),
+    header!("stdbool.h", COMPILER_ALL, compiler),
+    header!("iso646.h", COMPILER_ALL, compiler),
+    header!("stdnoreturn.h", COMPILER_ALL, compiler),
+    header!("stdatomic.h", COMPILER_ALL, compiler),
     header!("ctype.h", ALL),
     header!("math.h", ALL),
     header!("tgmath.h", ALL),
-    header!("float.h", ALL, compiler),
+    header!("float.h", COMPILER_ALL, compiler),
     header!("locale.h", ALL),
     header!("signal.h", ALL),
     header!("errno.h", ALL),
@@ -1186,6 +1191,9 @@ mod tests {
                 .fold(TargetSet(0), |set, (t, _)| set.or(TargetSet::of(*t)));
             rows.insert(name, measured);
         }
+        let measured_mask = columns
+            .iter()
+            .fold(TargetSet(0), |set, t| set.or(TargetSet::of(*t)));
         let mut failures = alloc::vec::Vec::new();
         for &(name, targets, _) in embedded_headers() {
             let Some(measured) = rows.remove(name) else {
@@ -1204,10 +1212,11 @@ mod tests {
                     "{name}: a reason recorded where the reference ships it"
                 ));
             }
-            if targets != measured.or(beyond) {
+            let checked = TargetSet(targets.0 & measured_mask.0);
+            if checked != measured.or(beyond) {
                 failures.push(alloc::format!(
                     "{name}: served on {:?}, measured {:?}, beyond the reference {:?}",
-                    ids(targets),
+                    ids(checked),
                     ids(measured),
                     ids(beyond)
                 ));
@@ -1346,7 +1355,7 @@ mod tests {
                 "_Static_assert(_Generic(&{name}, {ty}: 1, default: 0), \"{name}\");\n"
             ));
         }
-        for target in Target::ALL {
+        for target in Target::NATIVE {
             let opts = CompileOptions::default().with_no_entry_point(true);
             if let Err(e) = Compiler::with_options(src.clone(), target, opts).compile() {
                 panic!("{}: {e}", target.id_str());
@@ -1420,7 +1429,7 @@ mod tests {
             "endpwent",
         ];
         let shadow = ["getspent", "setspent", "endspent"];
-        for target in Target::ALL {
+        for target in Target::NATIVE {
             let posix_target = !target.is_windows();
             let linux = matches!(target, Target::LinuxX64 | Target::LinuxAarch64);
             let mut src = alloc::string::String::from(
@@ -1697,7 +1706,7 @@ mod tests {
         use crate::{CompileOptions, Compiler, Target};
         const SRC: &str = include_str!("../../tests/fixtures/libc/standard_prototypes.h");
         let mut failures = alloc::vec::Vec::new();
-        for target in Target::ALL {
+        for target in Target::NATIVE {
             let opts = CompileOptions::default().with_no_entry_point(true);
             match Compiler::with_options(SRC.into(), target, opts).compile() {
                 Err(err) => failures.push(alloc::format!("{}: {err}", target.id_str())),

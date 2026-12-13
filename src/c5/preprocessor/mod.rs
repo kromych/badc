@@ -744,7 +744,8 @@ fn install_data_model(
     code_model: CodeModel,
     short_wchar: bool,
 ) {
-    let ilp32 = class.is32() && target.is_x86_64();
+    let i386_ilp32 = class.is32() && target.is_x86_64();
+    let ilp32 = i386_ilp32 || target.is_ilp32();
     // Both reserved spellings; the unreserved `i386` stays out, as bare
     // `linux` / `unix` do.
     const X86_64_NAMES: &[&str] = &["__x86_64__", "__x86_64", "__amd64__", "__amd64"];
@@ -778,7 +779,7 @@ fn install_data_model(
         macros.remove(*name);
     }
     if target.is_x86_64() {
-        let names: &[&[&str]] = if ilp32 {
+        let names: &[&[&str]] = if i386_ilp32 {
             &[I386_NAMES]
         } else {
             &[X86_64_NAMES, X86_64_ISA]
@@ -797,7 +798,9 @@ fn install_data_model(
         macros.insert(name.to_string(), "1".to_string());
     }
     // Lets a header write `typedef __SIZE_TYPE__ size_t;` blind.
-    let (size_ty, ptrdiff_ty) = match (ilp32, target.is_windows()) {
+    // i386 uses `unsigned int`/`int`; Clang wasm32 and LP64 use
+    // `unsigned long`/`long`; Windows LLP64 uses `unsigned long long`/`long long`.
+    let (size_ty, ptrdiff_ty) = match (i386_ilp32, target.is_windows()) {
         (true, _) => ("unsigned int", "int"),
         (false, true) => ("unsigned long long", "long long"),
         (false, false) => ("unsigned long", "long"),
@@ -806,7 +809,7 @@ fn install_data_model(
     macros.insert("__PTRDIFF_TYPE__".to_string(), ptrdiff_ty.to_string());
     macros.insert("__INTPTR_TYPE__".to_string(), ptrdiff_ty.to_string());
     macros.insert("__UINTPTR_TYPE__".to_string(), size_ty.to_string());
-    install_stdint_model(macros, target, ilp32);
+    install_stdint_model(macros, target, i386_ilp32, ilp32);
     let ptr_bytes = if ilp32 { "4" } else { "8" };
     for name in [
         "__SIZEOF_POINTER__",
@@ -822,7 +825,7 @@ fn install_data_model(
     };
     macros.insert("__SIZEOF_LONG__".to_string(), long_bytes.to_string());
     // The i386 SysV ABI keeps the x87 `long double` in 12 bytes.
-    let long_double = if ilp32 {
+    let long_double = if i386_ilp32 {
         12
     } else {
         target.long_double().size()
@@ -832,7 +835,7 @@ fn install_data_model(
         long_double.to_string(),
     );
     // Undefined on i386, which has no `__int128`.
-    if !ilp32 {
+    if !i386_ilp32 {
         macros.insert("__SIZEOF_INT128__".to_string(), "16".to_string());
     }
     // `wchar_t`'s width, underlying type and range, all from the one
@@ -843,7 +846,7 @@ fn install_data_model(
     macros.insert("__WCHAR_WIDTH__".to_string(), (8 * wchar.bytes).to_string());
     macros.insert(
         "__WCHAR_TYPE__".to_string(),
-        wchar.spelling(ilp32).to_string(),
+        wchar.spelling(i386_ilp32).to_string(),
     );
     let (wchar_max, wchar_min) = wchar.bound_macros();
     macros.insert("__WCHAR_MAX__".to_string(), wchar_max);
@@ -852,7 +855,7 @@ fn install_data_model(
     // no such macro. An ELFCLASS32 object is the 32-bit model whatever
     // `-mcmodel` says.
     if target.is_x86_64() {
-        let model = match (ilp32, code_model) {
+        let model = match (i386_ilp32, code_model) {
             (true, _) => "__code_model_32__",
             (false, CodeModel::Small) => "__code_model_small__",
             (false, CodeModel::Kernel) => "__code_model_kernel__",
@@ -867,12 +870,17 @@ fn install_data_model(
 /// `long long`, `long`, `short` and `int`; Windows `long long`, `long long`
 /// and `int`; glibc on ILP32 `long long`, `long long` and `int`. The constant
 /// suffixes, the limits and the `<inttypes.h>` length modifiers follow.
-fn install_stdint_model(macros: &mut HashMap<String, String>, target: Target, ilp32: bool) {
+fn install_stdint_model(
+    macros: &mut HashMap<String, String>,
+    target: Target,
+    i386_ilp32: bool,
+    ilp32: bool,
+) {
     let lp64 = !ilp32 && !target.is_windows();
     let apple = target == Target::MacOSAarch64;
     let int64 = if lp64 && !apple { "long" } else { "long long" };
     let intmax = if lp64 { "long" } else { "long long" };
-    let intptr = match (ilp32, target.is_windows()) {
+    let intptr = match (i386_ilp32, target.is_windows()) {
         (true, _) => "int",
         (false, true) => "long long",
         (false, false) => "long",
@@ -896,6 +904,7 @@ fn install_stdint_model(macros: &mut HashMap<String, String>, target: Target, il
     let limits = |ty: &str| match ty {
         "short" => ("32767".to_string(), "65535".to_string()),
         "int" => ("2147483647".to_string(), "4294967295U".to_string()),
+        "long" if !lp64 => ("2147483647L".to_string(), "4294967295UL".to_string()),
         _ => {
             let s = suffix(ty);
             (
@@ -941,7 +950,9 @@ fn install_stdint_model(macros: &mut HashMap<String, String>, target: Target, il
     let (wint, wint_size, wint_min, wint_max) = match target {
         Target::WindowsX64 | Target::WindowsAarch64 => ("unsigned short", "2", "0", "0xffff"),
         Target::LinuxX64 | Target::LinuxAarch64 => ("unsigned int", "4", "0U", "0xffffffffU"),
-        Target::MacOSAarch64 => ("int", "4", "(-__WINT_MAX__ - 1)", "2147483647"),
+        Target::MacOSAarch64 | Target::Wasm32 | Target::Wasm32Wasi => {
+            ("int", "4", "(-__WINT_MAX__ - 1)", "2147483647")
+        }
     };
     macros.insert("__WINT_TYPE__".to_string(), wint.to_string());
     macros.insert("__SIZEOF_WINT_T__".to_string(), wint_size.to_string());
@@ -985,6 +996,9 @@ enum PredefOn {
     Every,
     Aarch64,
     X86_64,
+    Wasm,
+    Wasm32,
+    Wasi,
     MacOS,
     Linux,
     Windows,
@@ -1007,11 +1021,17 @@ impl PredefOn {
                 Target::MacOSAarch64 | Target::LinuxAarch64 | Target::WindowsAarch64
             ),
             PredefOn::X86_64 => target.is_x86_64(),
+            PredefOn::Wasm => target.is_wasm(),
+            PredefOn::Wasm32 => matches!(target, Target::Wasm32 | Target::Wasm32Wasi),
+            PredefOn::Wasi => target.is_wasi(),
             PredefOn::MacOS => matches!(target, Target::MacOSAarch64),
             PredefOn::Linux => matches!(target, Target::LinuxAarch64 | Target::LinuxX64),
             PredefOn::Windows => matches!(target, Target::WindowsX64 | Target::WindowsAarch64),
             PredefOn::Elf => target.binary_format() == BinaryFormat::Elf,
-            PredefOn::AlwaysPic => target.binary_format() != BinaryFormat::Elf,
+            PredefOn::AlwaysPic => matches!(
+                target.binary_format(),
+                BinaryFormat::MachO | BinaryFormat::Pe
+            ),
             PredefOn::UnsignedChar => !target.plain_char_signed(),
         }
     }
@@ -1106,6 +1126,18 @@ static PREDEFINES: &[(PredefOn, &[(&str, &str)])] = &[
         // segment-override prefix.
         &[("__SEG_FS", "1"), ("__SEG_GS", "1")],
     ),
+    (
+        PredefOn::Wasm,
+        &[
+            ("__wasm__", "1"),
+            ("__wasm", "1"),
+            ("__wasm_sign_ext__", "1"),
+            ("__wasm_bulk_memory__", "1"),
+            ("__wasm_nontrapping_fptoint__", "1"),
+        ],
+    ),
+    (PredefOn::Wasm32, &[("__wasm32__", "1"), ("__wasm32", "1")]),
+    (PredefOn::Wasi, &[("__wasi__", "1")]),
     (PredefOn::UnsignedChar, &[("__CHAR_UNSIGNED__", "1")]),
     // Defined for the ELF object format; sources key ELF-only directives
     // and attributes on it (`.type`, `.size`, `.symver`, `.hidden`,

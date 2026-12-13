@@ -3020,7 +3020,7 @@ fn clearenv_is_declared_on_linux() {
 fn in6_address_predicates_are_defined_on_every_target() {
     use crate::{Compiler, Target};
     let src = super::load_fixture("in6_address_predicates.c");
-    for target in Target::ALL {
+    for target in Target::NATIVE {
         let result = Compiler::with_options(src.clone(), target, Default::default()).compile();
         assert!(result.is_ok(), "{target:?}: {:?}", result.err());
     }
@@ -7973,7 +7973,10 @@ fn syscall_numbers_on_every_target() {
                 &[None, Some("<asm/unistd.h>"), Some("<linux/unistd.h>")]
             }
             crate::Target::MacOSAarch64 => &[None],
-            crate::Target::WindowsX64 | crate::Target::WindowsAarch64 => &[],
+            crate::Target::WindowsX64
+            | crate::Target::WindowsAarch64
+            | crate::Target::Wasm32
+            | crate::Target::Wasm32Wasi => &[],
         };
         for &header in headers {
             let defines = header.map(|h| ("UNISTD_HEADER".to_string(), h.to_string()));
@@ -9816,7 +9819,7 @@ fn clock_gettime_runs_under_the_interpreter_for_every_target() {
             return 0;
         }
     "#;
-    for target in crate::Target::ALL {
+    for target in crate::Target::NATIVE {
         let options = crate::CompileOptions::default();
         let program = crate::Compiler::with_options(src.to_string(), target, options)
             .compile()
@@ -9864,7 +9867,7 @@ fn math_functions_run_under_the_interpreter_for_every_target() {
         atan2 = libm::atan2(0.5, -1.0).to_bits(),
         expf = libm::expf(0.5).to_bits(),
     );
-    for target in crate::Target::ALL {
+    for target in crate::Target::NATIVE {
         let options = crate::CompileOptions::default();
         let program = crate::Compiler::with_options(src.clone(), target, options)
             .compile()

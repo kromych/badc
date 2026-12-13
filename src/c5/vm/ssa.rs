@@ -4090,7 +4090,9 @@ impl Libc {
     fn of(target: crate::c5::codegen::Target) -> Self {
         use crate::c5::codegen::Target;
         match target {
-            Target::LinuxX64 | Target::LinuxAarch64 => Libc::Glibc,
+            Target::LinuxX64 | Target::LinuxAarch64 | Target::Wasm32 | Target::Wasm32Wasi => {
+                Libc::Glibc
+            }
             Target::MacOSAarch64 => Libc::Apple,
             Target::WindowsX64 | Target::WindowsAarch64 => Libc::Ucrt,
         }

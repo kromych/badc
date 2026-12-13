@@ -1130,7 +1130,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 );
                 self.b.call_ext(bidx, Vec::new(), FpMask::EMPTY, false)
             }
-            Target::LinuxAarch64 | Target::LinuxX64 => {
+            Target::LinuxAarch64 | Target::LinuxX64 | Target::Wasm32 | Target::Wasm32Wasi => {
                 let ts_slot = self.b.alloc_synthetic_struct(16, 8);
                 let ts_addr = self.b.local_addr(ts_slot);
                 let clk_id = self.b.imm(1); // CLOCK_MONOTONIC on Linux

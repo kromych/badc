@@ -186,7 +186,7 @@ impl Compiler {
                 match self.target {
                     Target::WindowsX64 | Target::WindowsAarch64 => unsigned_ty(Ty::Short as i64),
                     Target::LinuxX64 | Target::LinuxAarch64 => unsigned_ty(Ty::Int as i64),
-                    Target::MacOSAarch64 => Ty::Int as i64,
+                    Target::MacOSAarch64 | Target::Wasm32 | Target::Wasm32Wasi => Ty::Int as i64,
                 }
             }
             "va_list" => self.va_list_param_ty(),
@@ -195,7 +195,7 @@ impl Compiler {
     }
 
     pub(super) fn intmax_t_ty(&self) -> i64 {
-        if self.target.is_windows() {
+        if self.target.long_width_bytes() == 4 {
             Ty::LongLong as i64
         } else {
             Ty::Long as i64

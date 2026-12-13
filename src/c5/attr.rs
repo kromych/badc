@@ -49,6 +49,14 @@ pub(crate) enum Attr {
     /// `address_space(N)`: non-generic address space number for DWARF
     /// `DW_AT_address_class`.
     AddressSpace,
+    /// WebAssembly `import_module("module")`: import module name for an
+    /// undefined function declaration.
+    ImportModule,
+    /// WebAssembly `import_name("field")`: import field name for an
+    /// undefined function declaration.
+    ImportName,
+    /// WebAssembly `export_name("name")`: exported function name.
+    ExportName,
     /// Parsed with its operands and without effect on the code badc emits.
     Accepted,
 }
@@ -112,6 +120,9 @@ const TABLE: &[(&str, Attr, Spelling)] = &[
     ("nonnull", Nonnull, Gnu),
     ("returns_nonnull", ReturnsNonnull, Gnu),
     ("address_space", AddressSpace, Gnu),
+    ("import_module", ImportModule, Gnu),
+    ("import_name", ImportName, Gnu),
+    ("export_name", ExportName, Gnu),
     ("warn_unused_result", Accepted, Gnu),
     ("alloc_size", Accepted, Gnu),
     ("alloc_align", Accepted, Gnu),

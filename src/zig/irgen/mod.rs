@@ -88,6 +88,8 @@ impl CLibrary {
             (CLibrary::Math, Target::WindowsX64 | Target::WindowsAarch64) => {
                 ("ucrtbase", "ucrtbase.dll")
             }
+            (_, Target::Wasm32) => ("env", "env"),
+            (_, Target::Wasm32Wasi) => ("wasi_snapshot_preview1", "wasi_snapshot_preview1"),
         }
     }
 }
@@ -1348,7 +1350,7 @@ pub(crate) fn c_library_binding(target: Target, name: &str) -> (CLibrary, &str) 
         return (CLibrary::C, name);
     }
     match target {
-        Target::MacOSAarch64 => (CLibrary::C, name),
+        Target::MacOSAarch64 | Target::Wasm32 | Target::Wasm32Wasi => (CLibrary::C, name),
         Target::LinuxX64 | Target::LinuxAarch64 => (CLibrary::Math, name),
         Target::WindowsX64 | Target::WindowsAarch64 => match name {
             "acos" | "asin" | "atan" | "atan2" | "ceil" | "cos" | "cosh" | "exp" | "fabs"

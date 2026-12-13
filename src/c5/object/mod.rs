@@ -420,6 +420,12 @@ fn resolve_single_tu_extern_refs(
     let machine = match target {
         Target::LinuxX64 | Target::WindowsX64 => Machine::X86_64,
         Target::MacOSAarch64 | Target::LinuxAarch64 | Target::WindowsAarch64 => Machine::Aarch64,
+        Target::Wasm32 | Target::Wasm32Wasi => {
+            return Err(C5Error::hard(
+                Code::UNSUPPORTED,
+                "WebAssembly object emission is not yet implemented",
+            ));
+        }
     };
     let undefined = |name: &str| -> C5Error {
         C5Error::hard(
@@ -592,6 +598,12 @@ pub fn emit_native_reporting(
         Some(mut l) if output_kind == OutputKind::Relocatable => {
             let machine = match target {
                 Target::LinuxX64 | Target::WindowsX64 => Machine::X86_64,
+            Target::Wasm32 | Target::Wasm32Wasi => {
+                return Err(C5Error::hard(
+                    Code::UNSUPPORTED,
+                    "WebAssembly object emission is not yet implemented",
+                ));
+            }
                 _ => Machine::Aarch64,
             };
             let image = elf_reloc::write_relocatable_listed(
@@ -876,6 +888,12 @@ fn write_image_for(
                 Machine::Aarch64
             }
             Target::LinuxX64 | Target::WindowsX64 => Machine::X86_64,
+            Target::Wasm32 | Target::Wasm32Wasi => {
+                return Err(C5Error::hard(
+                    Code::UNSUPPORTED,
+                    "WebAssembly object emission is not yet implemented",
+                ));
+            }
         };
         return crate::c5::codegen::ssa::emit_common::time_pass(
             "object::write_relocatable",
@@ -907,6 +925,10 @@ fn write_image_for(
         Target::LinuxX64 => elf::write(program, build, Machine::X86_64),
         Target::WindowsX64 => pe(Machine::X86_64),
         Target::WindowsAarch64 => pe(Machine::Aarch64),
+        Target::Wasm32 | Target::Wasm32Wasi => Err(C5Error::hard(
+            Code::UNSUPPORTED,
+            "WebAssembly object emission is not yet implemented",
+        )),
     }
 }
 

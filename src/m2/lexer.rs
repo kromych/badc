@@ -137,6 +137,8 @@ fn target_symbols(target: Target) -> [(&'static str, PragmaVal); 5] {
         Target::MacOSAarch64 => ("AARCH64", "MACOS", "UNIX"),
         Target::WindowsX64 => ("X86_64", "WINNT", "WIN32"),
         Target::WindowsAarch64 => ("AARCH64", "WINNT", "WIN32"),
+        Target::Wasm32 => ("WASM32", "FREESTANDING", "WASM"),
+        Target::Wasm32Wasi => ("WASM32", "WASI", "WASM"),
     };
     let text = |s: &str| PragmaVal::Str(String::from(s));
     [

@@ -957,6 +957,12 @@ impl Compiler {
         file_scope: bool,
     ) -> Result<crate::c5::symbol::AsmRegister, C5Error> {
         use crate::c5::symbol::AsmRegister as R;
+        if self.target.is_wasm() {
+            return Err(self.compile_err(
+                Code::UNSUPPORTED,
+                "explicit register variables are not supported for WebAssembly",
+            ));
+        }
         let n = name.trim_start_matches('%');
         let aarch64 = matches!(
             self.target,
@@ -1166,6 +1172,9 @@ impl Compiler {
             | Attr::Nonnull
             | Attr::ReturnsNonnull
             | Attr::AddressSpace
+            | Attr::ImportModule
+            | Attr::ImportName
+            | Attr::ExportName
             | Attr::Accepted => {}
         }
     }
@@ -1229,6 +1238,12 @@ impl Compiler {
         let is_visibility = named == Some(Attr::Visibility);
         let is_patchable_entry = named == Some(Attr::PatchableFunctionEntry);
         let is_address_space = named == Some(Attr::AddressSpace);
+        let wasm_str_attr = match named {
+            Some(Attr::ImportModule) => Some("import_module"),
+            Some(Attr::ImportName) => Some("import_name"),
+            Some(Attr::ExportName) => Some("export_name"),
+            _ => None,
+        };
         // Where `nonnull` / `returns_nonnull` is written, which
         // a sanitizer report's note names.
         let nonnull_at = matches!(named, Some(Attr::Nonnull | Attr::ReturnsNonnull)).then(|| {
@@ -1290,6 +1305,24 @@ impl Compiler {
             self.pending.attrs.section = Some(name);
             if self.lex.tk != ')' {
                 return Err(self.compile_err(Code::SYNTAX, "`)` expected after `section` operand"));
+            }
+            self.next()?;
+        } else if let Some(attr_name) = wasm_str_attr
+            && self.lex.tk == '('
+        {
+            self.next()?; // `(`
+            let val = self.parse_attribute_string_operand(attr_name)?;
+            match named {
+                Some(Attr::ImportModule) => self.pending.attrs.import_module = Some(val),
+                Some(Attr::ImportName) => self.pending.attrs.import_name = Some(val),
+                Some(Attr::ExportName) => self.pending.attrs.export_name = Some(val),
+                _ => {}
+            }
+            if self.lex.tk != ')' {
+                return Err(self.compile_err(
+                    Code::SYNTAX,
+                    format!("`)` expected after `{attr_name}` operand"),
+                ));
             }
             self.next()?;
         } else if let Some(error) = call_diagnostic

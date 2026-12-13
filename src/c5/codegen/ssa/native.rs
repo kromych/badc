@@ -56,6 +56,9 @@ pub(crate) fn compile_function_to_bytes(
     let mut ssa_line_rows: Vec<crate::c5::codegen::LineRow> = Vec::new();
 
     match target {
+        Target::Wasm32 | Target::Wasm32Wasi => Err(alloc::string::String::from(
+            "native single-function lowering is not supported for WebAssembly",
+        )),
         Target::MacOSAarch64 | Target::LinuxAarch64 | Target::WindowsAarch64 => {
             use super::aarch64::{Fixup, PltCallFixup};
             let mut code = super::code_buf::CodeBuf::default();

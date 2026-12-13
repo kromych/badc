@@ -145,6 +145,7 @@ full = [
     "optimizer",
     "target-aarch64",
     "target-x86_64",
+    "target-wasm",
     "inline-asm",
     "assembler",
     "listing",
@@ -165,6 +166,7 @@ optimizer = []
 # always built.
 target-aarch64 = []
 target-x86_64 = []
+target-wasm = []
 # `asm` statements: their operands and the host's instruction encoders.
 # Without it the compiler refuses one.
 inline-asm = []

@@ -1625,7 +1625,7 @@ pub fn crowded_vectors_across_a_call_source() -> String {
 #[cfg(feature = "linker")]
 pub fn over_aligned_objects_units(target: crate::Target) -> (String, &'static str) {
     let section = match target.binary_format() {
-        crate::BinaryFormat::Elf => ".rodata.overaligned",
+        crate::BinaryFormat::Elf | crate::BinaryFormat::Wasm => ".rodata.overaligned",
         crate::BinaryFormat::Pe => ".rdovr",
         crate::BinaryFormat::MachO => "__DATA,__ovr",
     };

@@ -337,6 +337,8 @@ fn target_manifest_keys(target: Target) -> &'static [&'static str] {
         Target::LinuxX64 => &["linux-x64", "linux-x86_64"],
         Target::WindowsX64 => &["windows-x64", "windows-x86_64"],
         Target::WindowsAarch64 => &["windows-aarch64", "windows-arm64"],
+        Target::Wasm32 => &["wasm32"],
+        Target::Wasm32Wasi => &["wasm32-wasi", "wasm32-wasip1"],
     }
 }
 

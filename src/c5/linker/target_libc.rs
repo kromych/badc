@@ -49,6 +49,7 @@ fn c_library_dylib(target: Target) -> &'static str {
     match target.binary_format() {
         BinaryFormat::Elf | BinaryFormat::MachO => "libc",
         BinaryFormat::Pe => "msvcrt",
+        BinaryFormat::Wasm => "wasi_snapshot_preview1",
     }
 }
 
@@ -67,7 +68,7 @@ fn c_library_parts(target: Target) -> &'static [&'static str] {
     match target.binary_format() {
         BinaryFormat::Elf => &["libm", "libdl", "libpthread", "librt", "libutil"],
         BinaryFormat::Pe => &[UCRT_DYLIB],
-        BinaryFormat::MachO => &[],
+        BinaryFormat::MachO | BinaryFormat::Wasm => &[],
     }
 }
 
@@ -88,6 +89,7 @@ pub fn c_library_part(name: &str, target: Target) -> bool {
         BinaryFormat::Elf => matches!(name, "c" | "m" | "pthread" | "dl" | "rt" | "util"),
         BinaryFormat::MachO => matches!(name, "c" | "m" | "pthread" | "dl"),
         BinaryFormat::Pe => matches!(name, "m" | "pthread"),
+        BinaryFormat::Wasm => matches!(name, "c" | "m"),
     }
 }
 

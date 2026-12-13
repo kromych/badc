@@ -823,6 +823,9 @@ impl Analyzer {
                 self.features.insert(String::from("AARCH64"));
                 self.features.insert(String::from("ARM64"));
             }
+            Target::Wasm32 | Target::Wasm32Wasi => {
+                self.features.insert(String::from("WASM32"));
+            }
         }
         match target.binary_format() {
             crate::BinaryFormat::MachO => {
@@ -836,6 +839,9 @@ impl Analyzer {
             }
             crate::BinaryFormat::Pe => {
                 self.features.insert(String::from("WIN32"));
+            }
+            crate::BinaryFormat::Wasm => {
+                self.features.insert(String::from("WASM"));
             }
         }
     }

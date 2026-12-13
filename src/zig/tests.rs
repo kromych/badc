@@ -15550,3 +15550,27 @@ pub fn main() u8 {
 "#;
     run_zig_both(src, 10);
 }
+
+/// A comptime-known right operand that decides `and` or `or` makes the
+/// result comptime-known, so the branch it rules out is not analyzed.
+#[test]
+fn a_comptime_right_operand_decides_and_or() {
+    let src = r#"
+var calls: u8 = 0;
+fn rt() bool {
+    calls += 1;
+    return false;
+}
+pub fn main() u8 {
+    const a: []const u8 = &.{ 1, 2 };
+    const b: []const u8 = &.{ 3, 4, 5 };
+    const p = if (rt() or a.len < b.len) 4 else @compileError("or");
+    const q = if (rt() and a.len == b.len) blk: {
+        for (a, b) |_, _| {}
+        break :blk 0;
+    } else 1;
+    return p + q + calls * 10;
+}
+"#;
+    run_zig_both(src, 25);
+}

@@ -3902,7 +3902,26 @@ impl<'a> FnAnalyzer<'a> {
             } else {
                 Some(lv.ty)
             };
-            let rv = self.check_expr(rhs_expr, rhs_target);
+            let mut rv = self.check_expr(rhs_expr, rhs_target);
+            // A comptime-known right operand of `and` and `or` is a constant
+            // operand, whose value decides the result in `binary_hir`.
+            if matches!(op, BinaryOp::And | BinaryOp::Or)
+                && known_bool(&rv).is_none()
+                && let Some(b) = self
+                    .try_eval_comptime(rhs_expr, Some(TypeId::BOOL))
+                    .and_then(|v| v.val.as_bool())
+            {
+                let kind = HirExprKind::Bool(b);
+                let span = rv.span;
+                rv = after_effects(
+                    rv,
+                    HirExpr {
+                        kind,
+                        ty: TypeId::BOOL,
+                        span,
+                    },
+                );
+            }
             (lv, rv)
         };
 

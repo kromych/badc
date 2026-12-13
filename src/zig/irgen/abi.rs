@@ -47,6 +47,8 @@ pub(crate) fn build_agg_desc(types: &TypeTable, target: Target, ty: TypeId) -> A
     let mut fields = Vec::new();
     if size <= 64 {
         flatten_type_fields(types, target, ty, 0, true, 0, &mut fields);
+        // An auto-layout struct's fields are not in memory order.
+        fields.sort_by_key(|f| f.offset);
     } else {
         // Aggregates > 64 bytes always pass/return indirectly; populate covering
         // 8-byte chunks so SSA inlining copies the full object byte range.

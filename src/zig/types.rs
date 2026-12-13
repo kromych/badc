@@ -1733,26 +1733,30 @@ impl TypeTable {
             return;
         }
 
-        let mut offset = 0u64;
-        let mut max_align = 1u64;
-        for f in &mut s.fields {
-            if f.is_comptime {
-                f.offset = 0;
-                continue;
-            }
-            let fsz = self.size_of(f.ty);
-            let fal = if f.align > 0 {
-                f.align
-            } else {
-                self.align_of(f.ty)
-            }
-            .max(1);
+        let field_align = |f: &StructFieldInfo| match f.align {
+            0 => self.align_of(f.ty).max(1),
+            a => a,
+        };
+        let mut order: Vec<usize> = (0..s.fields.len())
+            .filter(|&i| !s.fields[i].is_comptime)
+            .collect();
+        // Zig lays out an auto-layout struct, not a tuple, by descending
+        // field alignment (`resolveStructLayout`), equal ones in order.
+        if s.layout == ContainerLayout::Auto && !s.is_tuple {
+            order.sort_by_key(|&i| core::cmp::Reverse(field_align(&s.fields[i])));
+        }
+        let (mut offset, mut max_align) = (0u64, 1u64);
+        for i in order {
+            let fal = field_align(&s.fields[i]);
             // A zero-size field is aligned and aligns the struct too, as
             // a C zero-length array member does.
             offset = align_up(offset, fal);
-            f.offset = offset;
-            offset += fsz;
+            s.fields[i].offset = offset;
+            offset += self.size_of(s.fields[i].ty);
             max_align = max_align.max(fal);
+        }
+        for f in s.fields.iter_mut().filter(|f| f.is_comptime) {
+            f.offset = 0;
         }
         s.align = max_align;
         s.size = align_up(offset, max_align);

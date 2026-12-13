@@ -9334,7 +9334,7 @@ pub fn main() u8 {
     if (t.field_attrs[0].@"align" != null or t.field_attrs[1].@"align" != null) r |= 1;
     if (s.field_attrs[0].@"align" != null or s.field_attrs[1].@"align" != 4) r |= 2;
     if (u.field_attrs[0].@"align" != null or u.field_attrs[1].@"align" != 8) r |= 4;
-    if (@offsetOf(S, "b") != 4 or @alignOf(U) != 8) r |= 8;
+    if (@offsetOf(S, "b") != 0 or @alignOf(S) != 4 or @alignOf(U) != 8) r |= 8;
     return r;
 }
 "#,
@@ -15684,4 +15684,40 @@ pub fn main() u8 {
 }
 "#;
     run_zig_both(src, 170);
+}
+
+/// An auto-layout struct is laid out by descending field alignment, equal
+/// ones in declaration order; a tuple, an extern struct and a packed one
+/// keep declaration order.
+#[test]
+fn an_auto_layout_struct_orders_fields_by_alignment() {
+    let src = r#"
+const Ns = enum(u16) { a, b };
+const Syn = enum(u8) { x, y };
+const Parsed = struct {
+    name: Ns,
+    syntax: Syn,
+    args_index: u32,
+    args_len: u32,
+    tok: u32,
+    used: bool = false,
+};
+const Mixed = struct { a: u8, b: u64, c: u16, d: u32 align(8), e: u8 };
+const Tup = struct { u8, u64, u8 };
+const Ext = extern struct { a: u8, b: u64, c: u8 };
+fn pass(p: Mixed) u64 {
+    return p.b + p.a + p.c + p.d + p.e;
+}
+pub fn main() u8 {
+    const m: Mixed = .{ .a = 1, .b = 2, .c = 3, .d = 4, .e = 5 };
+    var p: Parsed = .{ .name = .b, .syntax = .y, .args_index = 7, .args_len = 8, .tok = 9 };
+    _ = &p;
+    const ok = @sizeOf(Parsed) == 16 and @offsetOf(Parsed, "args_index") == 0 and @offsetOf(Parsed, "name") == 12 and
+        @offsetOf(Parsed, "syntax") == 14 and @offsetOf(Parsed, "used") == 15 and
+        @sizeOf(Mixed) == 16 and @offsetOf(Mixed, "b") == 0 and @offsetOf(Mixed, "d") == 8 and @offsetOf(Mixed, "c") == 12 and
+        @sizeOf(Tup) == 24 and @offsetOf(Tup, "1") == 8 and @sizeOf(Ext) == 24 and @offsetOf(Ext, "b") == 8;
+    return @as(u8, @intFromBool(ok)) * 100 + @as(u8, @intCast(pass(m) + p.tok + @intFromEnum(p.name)));
+}
+"#;
+    run_zig_both(src, 125);
 }

@@ -1179,3 +1179,41 @@ export fn zig_check() c_int {
         assert_eq!(run.status.code(), Some(15), "exit status ({tag})");
     }
 }
+
+/// Zero-initialized and `undefined` thread-locals are zero-fill storage, not
+/// bytes of the image's TLS template.
+#[test]
+fn zig_zero_filled_threadlocals_take_no_image_bytes() {
+    let dir = TempDir::new("badc-cli-zig-tbss");
+    let src = dir.join("tbss.zig");
+    std::fs::write(
+        &src,
+        r#"
+threadlocal var big: [1 << 20]u8 = undefined;
+threadlocal var count: u32 = 0;
+pub fn main() u8 {
+    big[12345] = 5;
+    count += 2;
+    return big[12345] + @as(u8, @intCast(count));
+}
+"#,
+    )
+    .unwrap();
+    let bin = exe_path(&dir, "tbss");
+    let out = badc().arg(&src).arg("-o").arg(&bin).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let run = Command::new(&bin).output().unwrap();
+    assert_eq!(run.status.code(), Some(7));
+    // TODO(#2810): the PE writer stores the zero-filled tail in the image.
+    if !cfg!(windows) {
+        let size = std::fs::metadata(&bin).unwrap().len();
+        assert!(
+            size < 1 << 19,
+            "image of {size} bytes holds the 1 MiB array"
+        );
+    }
+}

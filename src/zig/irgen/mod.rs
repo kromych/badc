@@ -643,15 +643,86 @@ impl<'a> ModuleIrGen<'a> {
         v
     }
 
+    /// The bytes and relocations of global `g`'s object, `sz` bytes long.
+    fn global_image(g: &HirGlobal, sz: usize) -> (Vec<u8>, Vec<HirReloc>) {
+        let (mut bytes, relocs) = match &g.init {
+            HirGlobalInit::Zero => (vec![0u8; sz], Vec::new()),
+            HirGlobalInit::Bytes { bytes, relocs } => {
+                let mut b = bytes.clone();
+                if b.len() < sz {
+                    b.resize(sz, 0);
+                }
+                (b, relocs.clone())
+            }
+        };
+        if bytes.is_empty() {
+            bytes.push(0);
+        }
+        (bytes, relocs)
+    }
+
+    fn global_size_align(&self, g: &HirGlobal) -> (usize, usize) {
+        let sz = self.hir.types.size_of(g.ty).max(1) as usize;
+        let al = (g.align.unwrap_or_else(|| self.hir.types.align_of(g.ty))).max(1);
+        (sz, al as usize)
+    }
+
+    /// Places the thread-local variables in the TLS template: the
+    /// initialized ones, then the zero-filled ones past `tls_init_size`,
+    /// which the image writers leave to `.tbss`.
+    fn layout_tls(&mut self, deferred_relocs: &mut Vec<(bool, i64, Vec<HirReloc>)>) {
+        let (mut init, mut zero) = (Vec::new(), Vec::new());
+        for g in self
+            .hir
+            .globals
+            .iter()
+            .filter(|g| g.is_threadlocal && !g.is_extern)
+        {
+            let (sz, al) = self.global_size_align(g);
+            let (bytes, relocs) = Self::global_image(g, sz);
+            let is_zero = relocs.is_empty() && bytes.iter().all(|&b| b == 0);
+            let part = if is_zero { &mut zero } else { &mut init };
+            part.push((g.id.0 as usize, al, bytes, relocs));
+        }
+        for (i, al, bytes, relocs) in init {
+            let off = self.place_tls(i, al);
+            self.tls_data.extend_from_slice(&bytes);
+            if !relocs.is_empty() {
+                deferred_relocs.push((true, off, relocs));
+            }
+        }
+        // The zero-filled part starts on its largest alignment, as `.tbss`
+        // does, so each variable keeps its alignment within it.
+        let tail_align = zero.iter().map(|z| z.1).max().unwrap_or(1);
+        self.place_tls_end(tail_align);
+        self.tls_init_size = self.tls_data.len();
+        for (i, al, bytes, _) in zero {
+            self.place_tls(i, al);
+            self.tls_data.resize(self.tls_data.len() + bytes.len(), 0);
+        }
+    }
+
+    fn place_tls_end(&mut self, al: usize) {
+        let aligned = self.tls_data.len().next_multiple_of(al);
+        self.tls_data.resize(aligned, 0);
+        self.tls_align = self.tls_align.max(al);
+    }
+
+    /// Records thread-local `i` at the template's end aligned to `al`.
+    fn place_tls(&mut self, i: usize, al: usize) -> i64 {
+        self.place_tls_end(al);
+        let off = self.tls_data.len() as i64;
+        self.global_offsets[i] = Some(off);
+        self.global_is_tls[i] = true;
+        off
+    }
+
     fn layout_globals(&mut self) {
         let mut deferred_relocs: Vec<(bool, i64, Vec<HirReloc>)> = Vec::new();
+        self.layout_tls(&mut deferred_relocs);
         for g in &self.hir.globals {
             let i = g.id.0 as usize;
-            let sz = self.hir.types.size_of(g.ty).max(1) as usize;
-            let al = g
-                .align
-                .unwrap_or_else(|| self.hir.types.align_of(g.ty))
-                .max(1) as usize;
+            let (sz, al) = self.global_size_align(g);
             if g.is_extern {
                 let sym_idx = self.symbols.len() as u32;
                 let mut sym = make_symbol(g.link_name.clone(), Token::Id as i64);
@@ -670,33 +741,8 @@ impl<'a> ModuleIrGen<'a> {
                 }
                 continue;
             }
-            let (mut bytes, relocs) = match &g.init {
-                HirGlobalInit::Zero => (vec![0u8; sz], Vec::new()),
-                HirGlobalInit::Bytes { bytes, relocs } => {
-                    let mut b = bytes.clone();
-                    if b.len() < sz {
-                        b.resize(sz, 0);
-                    }
-                    (b, relocs.clone())
-                }
-            };
-            if bytes.is_empty() {
-                bytes.push(0);
-            }
-            if g.is_threadlocal {
-                let cur = self.tls_data.len();
-                let aligned = cur.next_multiple_of(al);
-                self.tls_data.resize(aligned, 0);
-                let off = self.tls_data.len() as i64;
-                self.tls_data.extend_from_slice(&bytes);
-                self.tls_init_size = self.tls_data.len();
-                if !relocs.is_empty() {
-                    deferred_relocs.push((true, off, relocs));
-                }
-                self.tls_align = self.tls_align.max(al);
-                self.global_offsets[i] = Some(off);
-                self.global_is_tls[i] = true;
-            } else {
+            if !g.is_threadlocal {
+                let (bytes, relocs) = Self::global_image(g, sz);
                 let is_const = g.is_const && relocs.is_empty();
                 // An anonymous constant shares the object of an equal one; its
                 // relocations are applied once all globals have offsets.

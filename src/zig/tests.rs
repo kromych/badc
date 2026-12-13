@@ -15200,6 +15200,41 @@ pub fn main() u8 {
     assert!(ok, "{}", format_errors(src, &errs));
 }
 
+/// `@fieldParentPtr` at comptime takes a field pointer to its parent, the
+/// result type passing through the casts around it, as a writer's `drain`
+/// recovers its implementation.
+#[test]
+fn a_field_parent_pointer_is_evaluated_at_comptime() {
+    let src = r#"
+const Writer = struct {
+    end: usize = 0,
+    drain: *const fn (*Writer, usize) void,
+};
+const Counting = struct {
+    count: usize = 0,
+    writer: Writer = .{ .drain = drain },
+    fn drain(w: *Writer, n: usize) void {
+        const c: *Counting = @alignCast(@fieldParentPtr("writer", w));
+        c.count += n;
+    }
+};
+fn count(comptime parts: []const usize) usize {
+    var c: Counting = .{};
+    for (parts) |n| c.writer.drain(&c.writer, n);
+    return c.count;
+}
+pub fn main() u8 {
+    const n = comptime count(&.{ 3, 4, 5 });
+    return n;
+}
+"#;
+    run_zig_both(src, 12);
+    let src = "const P = struct { a: u32, b: u32 };\nconst v = blk: {\n    var p: P = .{ .a = 1, .b = 2 };\n    const q: *P = @fieldParentPtr(\"b\", &p.a);\n    break :blk q.a;\n};\npub fn main() void {\n    _ = v;\n}\n";
+    let errs = compile_errors(src);
+    let msg = "field `b` has index `1` but pointer value is index `0` of struct `root.P`";
+    assert!(errs.iter().any(|e| e.message == msg), "{}", format_errors(src, &errs));
+}
+
 /// A callee that does not return leaves its call unreached, as Zig's
 /// analysis of the callee ends the block; a callee that is not a function
 /// is reported at the callee.

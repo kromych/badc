@@ -213,6 +213,19 @@ impl Sema {
                 }?;
                 Some(TypedComptime::new(TypeId::TYPE, ComptimeVal::Type(fty)))
             }
+            "fieldParentPtr" => {
+                let name_cv = self.arg_val(file, cid, frame, *args.first()?, None)?;
+                let bytes = name_cv.val.as_bytes(&self.heap, &self.types)?;
+                let fname = String::from_utf8(bytes).ok()?;
+                let ptr = self.arg_val(file, cid, frame, *args.get(1)?, None)?;
+                let Some(dst) = target_ty.filter(|&t| matches!(self.types.get(t), TypeKind::Pointer(_))) else {
+                    self.err(file, span, "@fieldParentPtr must have a known result type");
+                    return None;
+                };
+                let at = |e: ExprId| self.files[file.0 as usize].ast.expr(e).span;
+                let spans = (at(args[0]), at(args[1]), span);
+                self.comptime_field_parent_ptr(file, spans, &fname, ptr, dst)
+            }
             "field" => {
                 let base = self.arg_val(file, cid, frame, *args.first()?, None)?;
                 let name_cv = self.arg_val(file, cid, frame, *args.get(1)?, None)?;
@@ -382,8 +395,6 @@ impl Sema {
         }
     }
 
-    /// The comptime conversions, casts and arithmetic; the rest go to
-    /// [`Self::eval_comptime_vector_builtin`].
     /// Whether `e` is a chain of pointer casts that includes `@ptrCast` or
     /// `@alignCast`, which take a result type.
     pub(crate) fn ptr_cast_chain_has_dest(&self, file: FileId, mut e: ExprId) -> bool {
@@ -398,6 +409,86 @@ impl Sema {
         false
     }
 
+    /// Whether `e` is a chain of pointer casts around `@fieldParentPtr`, which
+    /// takes the chain's result type as Zig's single cast instruction does.
+    fn cast_chain_ends_in_field_parent_ptr(&self, file: FileId, mut e: ExprId) -> bool {
+        let ast = &self.files[file.0 as usize].ast;
+        while let ExprKind::BuiltinCall { name, args } = &ast.expr(e).kind {
+            match name.as_str() {
+                "fieldParentPtr" => return true,
+                "ptrCast" | "alignCast" | "constCast" | "volatileCast" | "addrSpaceCast"
+                    if args.len() == 1 =>
+                {
+                    e = args[0]
+                }
+                _ => return false,
+            }
+        }
+        false
+    }
+
+    /// `@fieldParentPtr(fname, ptr)` at comptime, of the pointer type `dst`:
+    /// the pointer to the parent whose field `fname` `ptr` points to, under
+    /// the checks of Zig's `zirFieldParentPtr`.
+    fn comptime_field_parent_ptr(
+        &mut self,
+        file: FileId,
+        (name_at, ptr_at, span): (Span, Span, Span),
+        fname: &str,
+        ptr: TypedComptime,
+        dst: TypeId,
+    ) -> Option<TypedComptime> {
+        let parent = match self.types.get(dst) {
+            TypeKind::Pointer(p) => p.child,
+            _ => return None,
+        };
+        if let Some(c) = self.types.container_id_of(parent) {
+            self.ensure_container_fields(c);
+        }
+        let field = match self.types.get(parent) {
+            TypeKind::Struct(s) => (s.fields.iter().position(|f| f.name == fname)).map(|i| (i, s.fields[i].offset)),
+            TypeKind::Union(u) => (u.fields.iter().position(|f| f.name == fname)).map(|i| (i, u.payload_offset)),
+            _ => None,
+        };
+        let Some((idx, offset)) = field else {
+            if !self.report_missing_field(file, name_at, parent, fname) {
+                let name = self.types.type_name(parent);
+                self.err(file, span, format!("expected pointer to struct or union; found `*{name}`"));
+            }
+            return None;
+        };
+        let val = match ptr.val {
+            ComptimeVal::RuntimeValue => ComptimeVal::RuntimeValue,
+            ComptimeVal::Ptr(ComptimePtr::Global { id, offset: at }) => {
+                ComptimeVal::Ptr(ComptimePtr::Global { id, offset: at - offset as i64 })
+            }
+            ComptimeVal::Ptr(ComptimePtr::Slot { slot, mut path, offset: 0 })
+                if matches!(path.last(), Some(ComptimePathStep::Field(_)))
+                    && self.heap.path_type(&self.types, slot, &path[..path.len() - 1]) == parent =>
+            {
+                if let Some(&ComptimePathStep::Field(at)) = path.last()
+                    && at != idx
+                {
+                    let name = self.types.type_name(parent);
+                    let msg = format!(
+                        "field `{fname}` has index `{idx}` but pointer value is index `{at}` of struct `{name}`"
+                    );
+                    self.err(file, span, msg);
+                    return None;
+                }
+                path.pop();
+                ComptimeVal::Ptr(ComptimePtr::Slot { slot, path, offset: 0 })
+            }
+            _ => {
+                self.err(file, ptr_at, "pointer value not based on parent struct");
+                return None;
+            }
+        };
+        Some(TypedComptime::new(dst, val))
+    }
+
+    /// The comptime conversions, casts and arithmetic; the rest go to
+    /// [`Self::eval_comptime_vector_builtin`].
     fn eval_comptime_value_builtin(
         &mut self,
         site: EvalSite,
@@ -582,7 +673,8 @@ impl Sema {
                 Some(TypedComptime::new(dst, out))
             }
             "ptrCast" | "alignCast" | "constCast" | "volatileCast" => {
-                let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
+                let inner = (target_ty).filter(|_| self.cast_chain_ends_in_field_parent_ptr(file, args[0]));
+                let val = self.arg_val(file, cid, frame, *args.first()?, inner)?;
                 let own = match name {
                     "constCast" => self.types.without_qualifier(val.ty, true),
                     "volatileCast" => self.types.without_qualifier(val.ty, false),

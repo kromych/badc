@@ -6327,6 +6327,30 @@ impl<'a> FnAnalyzer<'a> {
         self.coerce_hir(recv, et)
     }
 
+    /// A `@shuffle` operand as a vector of `elem` as long as the operand, as
+    /// Zig's `analyzeShuffle` coerces an array or a vector.
+    fn shuffle_operand(&mut self, op: HirExpr, elem: TypeId) -> HirExpr {
+        let len = match self.sema.types.get(op.ty) {
+            TypeKind::Array(a) => a.len as u32,
+            TypeKind::Vector(v) => v.len,
+            _ if op.ty == TypeId::UNDEFINED => return op,
+            _ => {
+                let (en, on) = (
+                    self.sema.types.type_name(elem),
+                    self.sema.types.type_name(op.ty),
+                );
+                self.sema.err(
+                    self.file,
+                    op.span,
+                    format!("expected vector of `{en}`, found `{on}`"),
+                );
+                return op;
+            }
+        };
+        let vty = self.sema.types.intern_vector(len, elem);
+        self.coerce_hir(op, vty)
+    }
+
     /// The receiver of a method call as an `anytype` first parameter: Zig's
     /// `fieldCallBind` passes its address, or the receiver itself when it is
     /// a single-item pointer.
@@ -11145,6 +11169,10 @@ impl<'a> FnAnalyzer<'a> {
                     .unwrap_or(TypeId::F32);
                 let a = self.check_expr(args[1], None);
                 let b = self.check_expr(args[2], Some(a.ty));
+                let (a, b) = (
+                    self.shuffle_operand(a, elem_ty),
+                    self.shuffle_operand(b, elem_ty),
+                );
                 let mask_cv = self
                     .sema
                     .eval_comptime_expr(self.file, self.cid, env, args[3], None);

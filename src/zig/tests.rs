@@ -16108,3 +16108,41 @@ pub fn main() u8 { return p.*; }
         "{errs:?}"
     );
 }
+
+/// `@shuffle` coerces an array operand to a vector of its length.
+#[test]
+fn shuffle_coerces_an_array_operand_to_a_vector() {
+    run_zig_both(
+        r#"
+fn sh(vec: [4]u8) [8]u8 {
+    const m: @Vector(8, i32) = .{ 0, 1, 2, 3, 0, 1, 2, 3 };
+    return @shuffle(u8, vec, undefined, m);
+}
+fn sh16(vec: [4]u16) [8]u16 {
+    const m: @Vector(8, i32) = .{ 0, 1, 2, 3, 0, 1, 2, 3 };
+    return @shuffle(u16, vec, undefined, m);
+}
+fn shv(vec: @Vector(4, u8)) [8]u8 {
+    const m: @Vector(8, i32) = .{ 0, 1, 2, 3, 0, 1, 2, 3 };
+    return @shuffle(u8, vec, undefined, m);
+}
+fn sh4(vec: [4]u8) [4]u8 {
+    const m: @Vector(4, i32) = .{ 3, 2, 1, 0 };
+    return @shuffle(u8, vec, undefined, m);
+}
+pub fn main() u8 {
+    var r: u8 = 0;
+    const a = sh(.{ 1, 2, 3, 4 });
+    if (a[1] == 2 and a[2] == 3 and a[7] == 4) r |= 1;
+    const b = sh16(.{ 1, 2, 3, 4 });
+    if (b[1] == 2 and b[2] == 3 and b[7] == 4) r |= 2;
+    const c = shv(.{ 1, 2, 3, 4 });
+    if (c[1] == 2 and c[2] == 3 and c[7] == 4) r |= 4;
+    const e = sh4(.{ 1, 2, 3, 4 });
+    if (e[0] == 4 and e[1] == 3 and e[3] == 1) r |= 8;
+    return r;
+}
+"#,
+        15,
+    );
+}

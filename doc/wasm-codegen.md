@@ -8,8 +8,8 @@ emission, linking, and WASI Preview 1 execution in `badc`.
 
 | Milestone | Scope | Status | Last Updated |
 | --- | --- | --- | --- |
-| M0 | ILP32 data model, VM parity, `CallOperands` signatures, pipeline split | Planned | -- |
-| M1 | Freestanding `wasm32` single-TU codegen & `-S` WAT listing | Planned | -- |
+| M0 | ILP32 data model, VM parity, `CallOperands` signatures, pipeline split | Complete | 2026-12-13 |
+| M1 | Freestanding `wasm32` single-TU codegen & `-S` WAT listing | In Progress | 2026-12-13 |
 | M2 | Relocatable `.o` (`linking` v2), built-in Wasm linker & CLI | Planned | -- |
 | M3 | Hosted `wasm32-wasi`, bundled runtime/libc, external sysroot & DWARF | Planned | -- |
 | M4 | `i32` narrowing, stackification, local coalescing & `v128` SIMD | Planned | -- |
@@ -526,6 +526,21 @@ to this document:
   4. Zero snapshot drift on all existing native targets.
   5. All Repository-Wide Baseline Gates pass, plus adversarial & simplify passes
      to fixed point.
+
+* **Status**: **Complete** (2026-12-13).
+  * **Commits**:
+    * `6aa42fce86` -- `Target::Wasm32`/`Wasm32Wasi`, `Arch::Wasm32`, `BinaryFormat::Wasm`, `target-wasm` feature, `TargetSet` (`u8 -> u16`), predefines, import/export attributes, and `Code::UNSUPPORTED` guards in JIT and non-C frontends.
+    * `f7c5e075d6` -- ILP32 pointer/long width parameterization across `c5`, WebAssembly Basic C ABI (`type_layout.rs`/`abi_classify.rs`), 4-byte static/TLS/UBSan relocations, `long double` out-pointer ABI, and Wasm inline/file-scope asm guards.
+    * `3e086b7939` -- `CallOperands::{ret_type_tag, extra_arg_widths}` and `FunctionSsa::extra_param_widths` (preserving `size_of::<Inst>() == 40`), plus ILP32 SSA VM 4-byte relocs, 32-bit tagged code/import/label/return addresses, and `Memory::{ptr_width, read_ptr, write_ptr}` across all VM shims.
+    * `9860f74a95` -- Shared `ssa::pipeline::optimize_unit(...)` extraction and Wasm SSA pass policy (`split_crit_edges` at `-O0`/`-O`, Wasm register budgets, skip `agg_parts`/`fma`, `avoid_mulh64` in `divmod_const`, `DispMode::Wasm` in `index_fold`, layout reordering disabled on Wasm).
+    * `64c47df31d` -- ILP32 edge-case fixes (`limits.h`, `float128.c` on `__wasm__`, `on_demand.rs` freestanding Wasm compiler-rt filtering, `ZeroRegionPlacement::remap` anchor-based remapping, `object_size_fallback` 32-bit `(size_t)-1`, runtime `offsetof` 32-bit narrowing, unified 32-bit VM code positions, `Terminator::Return(None)` with `ret_agg`, `const_global_fold`/`ipsccp`/`const_expr` 4-byte relocation width) and M0 test suite (`src/c5/tests/wasm.rs`).
+  * **Gate Outcomes**:
+    * `an_instruction_is_five_words` (`size_of::<Inst>() == 40`): pass.
+    * `c5::tests::wasm::`: 11/11 pass, including 1,208 freestanding fixtures running under the Wasm32 SSA VM with 0 mismatches.
+    * `scripts/feature_combos.py`: all 23 feature combinations pass under `-D warnings` (`no-default-features`, `no std`, `target-wasm`, `default`, `full`, `all-features`).
+    * `scripts/snapshots.py --check`: pass with 0 drift.
+    * `scripts/diagnostics_doc.py` and `scripts/long_functions.py`: pass (0 functions past 500 lines).
+    * Adversarial + simplify passes ran to fixed point (2 passes): pass 1 caught and fixed 4-byte relocation folding in `const_global_fold`/`ipsccp`/`const_expr`, hosted header filtering in `diag_cases`, and `--all-features --tests` frontend call shapes; pass 2 found 0 remaining issues.
 
 ### Milestone M1: Freestanding `wasm32` Single-TU Backend & WAT Listing
 

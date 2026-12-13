@@ -236,6 +236,7 @@ pub(crate) fn run_script_link(cli: &Cli, script: &std::path::Path, inputs: Vec<L
         discard_none: cli.link.discard_none,
         apply_dynamic_relocs: cli.link.apply_dynamic_relocs,
         emit_relocs: cli.link.emit_relocs,
+        gc_sections: cli.link.gc_sections,
         // The `-W` family the command line left, `-w` among them. A link
         // diagnostic has no position in a translation unit, so no pragma
         // applies.

@@ -400,6 +400,10 @@ pub(crate) struct Link {
     pub(crate) symbolic_functions: bool,
     /// `--emit-relocs`: keep the resolved relocations in the image.
     pub(crate) emit_relocs: bool,
+    /// The last of GNU ld's `--gc-sections` / `--no-gc-sections` and
+    /// ld64's `-dead_strip`: drop the input sections the image does not
+    /// reach.
+    pub(crate) gc_sections: bool,
     /// `--export-all`: every non-static function joins the dynamic
     /// symbol table of native output.
     pub(crate) export_all: bool,
@@ -507,6 +511,7 @@ impl Default for Link {
             symbolic: false,
             symbolic_functions: false,
             emit_relocs: false,
+            gc_sections: false,
             export_all: false,
             export_data: false,
             delay_load: Vec::new(),
@@ -3061,6 +3066,8 @@ impl Parser {
                 );
             }
             "--emit-relocs" => link.emit_relocs = true,
+            "--gc-sections" | "-dead_strip" => link.gc_sections = true,
+            "--no-gc-sections" => link.gc_sections = false,
             // GNU ld's `--out-implib`: a PE DLL's import library, as link.exe
             // writes beside the DLL.
             "--out-implib" => {
@@ -6060,6 +6067,36 @@ mod tests {
             ),
         ] {
             assert_eq!(reject(args).0, want, "{args:?}");
+        }
+    }
+
+    /// GNU ld's `--gc-sections` / `--no-gc-sections` and ld64's
+    /// `-dead_strip` are taken on each format, plainly and through `-Wl,`
+    /// and `-Xlinker`; the last one holds.
+    #[test]
+    fn gc_sections_and_dead_strip_are_taken_on_each_format() {
+        for target in [
+            "--target=linux-x64",
+            "--target=linux-aarch64",
+            "--target=macos-aarch64",
+            "--target=windows-x64",
+            "--target=windows-arm64",
+        ] {
+            for spelling in ["--gc-sections", "-dead_strip"] {
+                let wl = format!("-Wl,{spelling}");
+                for args in [
+                    &[target, spelling, "a.c"][..],
+                    &[target, wl.as_str(), "a.c"],
+                    &[target, "-Xlinker", spelling, "a.c"],
+                ] {
+                    let cli = parse(args);
+                    assert!(cli.link.gc_sections, "{args:?}");
+                    assert_eq!(cli.link_refusal(false), None, "{args:?}");
+                }
+            }
+            let off = parse(&[target, "-Wl,-dead_strip,--no-gc-sections", "a.c"]);
+            assert!(!off.link.gc_sections, "{target}");
+            assert!(!parse(&[target, "a.c"]).link.gc_sections, "{target}");
         }
     }
 

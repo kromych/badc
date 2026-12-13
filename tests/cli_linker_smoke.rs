@@ -273,6 +273,60 @@ fn a_shared_library_operand_takes_part_in_a_script_link() {
     assert_eq!(needed, ["libu.so"]);
 }
 
+/// GNU ld's `--gc-sections` drops the input sections the entry does not
+/// reach. A `-T` link through the driver takes it plainly and through
+/// `-Wl,`, and a later `--no-gc-sections` keeps every section.
+#[test]
+fn a_script_link_collects_unreferenced_sections_under_gc_sections() {
+    let dir = tempdir("script-link-gc");
+    let unit_src = write_source(
+        &dir,
+        "g.s",
+        "\t.section .text.start,\"ax\"\n\t.globl _start\n_start:\tcall used\n\tret\n\
+         \t.section .text.used,\"ax\"\n\t.globl used\nused:\tret\n\
+         \t.section .text.unused,\"ax\"\n\t.globl unused\nunused:\tret\n\
+         \t.quad 0x1122334455667788\n",
+    );
+    let script = write_source(
+        &dir,
+        "s.lds",
+        "ENTRY(_start)\nSECTIONS { . = 0x400000; .text : { *(.text*) } }\n",
+    );
+    let (unit, image) = (dir.join("g.o"), dir.join("t.elf"));
+    let target = ["-q", "-w", "--target=linux-x64"];
+    run(
+        Command::new(badc())
+            .args(target)
+            .arg("-c")
+            .arg(&unit_src)
+            .arg("-o")
+            .arg(&unit),
+        "assemble the unit",
+    );
+    let marker = 0x1122_3344_5566_7788u64.to_le_bytes();
+    for (flags, kept) in [
+        (&[][..], true),
+        (&["--gc-sections"][..], false),
+        (&["-Wl,--gc-sections"][..], false),
+        (&["-Wl,--gc-sections,--no-gc-sections"][..], true),
+    ] {
+        run(
+            Command::new(badc())
+                .args(target)
+                .arg("-T")
+                .arg(&script)
+                .args(flags)
+                .arg(&unit)
+                .arg("-o")
+                .arg(&image),
+            "link under the script",
+        );
+        let bytes = std::fs::read(&image).expect("read the image");
+        let found = bytes.windows(marker.len()).any(|w| w == marker);
+        assert_eq!(found, kept, "{flags:?}");
+    }
+}
+
 /// `n_sect` numbers a Mach-O image's sections in one byte
 /// (`<mach-o/nlist.h>`, `MAX_SECT`). An image of more sections was written
 /// with wrapped counts and indices, which the loader killed; it is refused,

@@ -1667,6 +1667,8 @@ fn emit_link_warnings(cli: &Cli, warnings: impl IntoIterator<Item = (badc::diag:
 
 /// Merge the selected objects, lower the PLT, and write the image.
 fn emit_image(cli: &Cli, image: ImageInputs, stats: &mut LinkStats) {
+    // TODO(#2824): `cli.link.gc_sections` asks for section GC, which the
+    // merge into per-object streams does not perform.
     // A shared library may reference symbols the host executable
     // supplies at load time, as the format's linker allows it.
     let opts = badc::LinkOptions {

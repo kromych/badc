@@ -74,7 +74,8 @@ def ensure_badc(root: Path, given: Path | None) -> Path:
         if not given.is_file():
             raise SystemExit(f"[snapshots] --badc {given}: not a file")
         return given.resolve()
-    badc = root / "target" / "release" / "badc"
+    # The binary cargo builds: under CARGO_TARGET_DIR when that is set.
+    badc = root / os.environ.get("CARGO_TARGET_DIR", "target") / "release" / "badc"
     print("[snapshots] building badc release...", flush=True)
     subprocess.run(
         ["cargo", "build", "--release", "--quiet", "--features", "full"],

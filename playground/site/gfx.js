@@ -134,7 +134,7 @@ export function parsePgfx(buf) {
     const payloadEnd = payloadStart + payloadLen;
     if (payloadEnd > totalBytes) break;
     commands.push({ op, flags, offset: payloadStart, length: payloadLen });
-    pos = payloadStart + ((payloadLen + 3) & ~3);
+    pos = payloadStart + payloadLen + ((4 - (payloadLen & 3)) & 3);
   }
   return { version, frameFlags, cmdCount, totalBytes, bytes, view, commands };
 }
@@ -566,6 +566,10 @@ export class WebGL2Renderer {
     ];
     this.material = { color: [1, 1, 1, 1], spec: 0.35, shininess: 32.0, tex: 0 };
     this.activeShader = 0;
+    this.lightTypes = new Int32Array(4);
+    this.lightPos = new Float32Array(12);
+    this.lightCol = new Float32Array(12);
+    this.lightInt = new Float32Array(4);
 
     this.initGlResources();
   }
@@ -832,32 +836,38 @@ export class WebGL2Renderer {
     gl.viewport(0, 0, this.viewportW, this.viewportH);
   }
 
-  bindStandardUniforms(prog, model) {
+  getUniformLoc(shObj, name) {
+    if (shObj.locCache.has(name)) return shObj.locCache.get(name);
+    const loc = this.gl.getUniformLocation(shObj.prog, name);
+    shObj.locCache.set(name, loc);
+    return loc;
+  }
+
+  bindStandardUniforms(shObj, model) {
     const gl = this.gl;
     const vp = mulMat4(this.projMat, this.viewMat);
     const mvp = mulMat4(vp, model);
-    const uModel = gl.getUniformLocation(prog, "u_model");
+    const uModel = this.getUniformLoc(shObj, "u_model");
     if (uModel) gl.uniformMatrix4fv(uModel, false, model);
-    const uView = gl.getUniformLocation(prog, "u_view");
+    const uView = this.getUniformLoc(shObj, "u_view");
     if (uView) gl.uniformMatrix4fv(uView, false, this.viewMat);
-    const uProj = gl.getUniformLocation(prog, "u_proj");
+    const uProj = this.getUniformLoc(shObj, "u_proj");
     if (uProj) gl.uniformMatrix4fv(uProj, false, this.projMat);
-    const uMvp = gl.getUniformLocation(prog, "u_mvp");
+    const uMvp = this.getUniformLoc(shObj, "u_mvp");
     if (uMvp) gl.uniformMatrix4fv(uMvp, false, mvp);
-    const uTime = gl.getUniformLocation(prog, "u_time");
+    const uTime = this.getUniformLoc(shObj, "u_time");
     if (uTime) gl.uniform1f(uTime, this.frameTime);
-    const uRes = gl.getUniformLocation(prog, "u_resolution");
+    const uRes = this.getUniformLoc(shObj, "u_resolution");
     if (uRes) gl.uniform2f(uRes, this.viewportW, this.viewportH);
-    const uMouse = gl.getUniformLocation(prog, "u_mouse");
+    const uMouse = this.getUniformLoc(shObj, "u_mouse");
     if (uMouse) gl.uniform4f(uMouse, this.mouseState[0], this.mouseState[1], this.mouseState[2], this.mouseState[3]);
     return mvp;
   }
 
   bindCustomShaderUniforms(shObj) {
     const gl = this.gl;
-    const prog = shObj.prog;
     for (const [name, u] of shObj.uniforms) {
-      const loc = gl.getUniformLocation(prog, name);
+      const loc = this.getUniformLoc(shObj, name);
       if (!loc) continue;
       if (u.kind === "f") {
         if (u.vals.length === 1) gl.uniform1f(loc, u.vals[0]);
@@ -882,7 +892,7 @@ export class WebGL2Renderer {
       const sh = this.shaders.get(this.activeShader);
       if (!sh || !sh.prog) return false;
       gl.useProgram(sh.prog);
-      this.bindStandardUniforms(sh.prog, model);
+      this.bindStandardUniforms(sh, model);
       this.bindCustomShaderUniforms(sh);
       return true;
     }
@@ -909,10 +919,10 @@ export class WebGL2Renderer {
     gl.uniform1i(L.tex, 0);
     gl.uniform1i(L.lit, (this.state3D & PG_3D_LIT) ? 1 : 0);
     gl.uniform3f(L.ambient, this.ambient[0], this.ambient[1], this.ambient[2]);
-    const lTypes = new Int32Array(4);
-    const lPos = new Float32Array(12);
-    const lCol = new Float32Array(12);
-    const lInt = new Float32Array(4);
+    const lTypes = this.lightTypes;
+    const lPos = this.lightPos;
+    const lCol = this.lightCol;
+    const lInt = this.lightInt;
     for (let i = 0; i < 4; i++) {
       const lt = this.lights[i];
       lTypes[i] = lt.type;
@@ -991,14 +1001,16 @@ export class WebGL2Renderer {
 
     for (const cmd of commands) {
       const o = cmd.offset;
+      const len = cmd.length;
       switch (cmd.op) {
         case OP.INIT: {
+          if (len < 16) break;
           this.flush2D();
-          const w = Math.max(1, view.getInt32(o, true));
-          const h = Math.max(1, view.getInt32(o + 4, true));
+          const w = Math.max(1, Math.min(2048, view.getInt32(o, true)));
+          const h = Math.max(1, Math.min(2048, view.getInt32(o + 4, true)));
           const flags = view.getUint32(o + 8, true);
           const tlen = view.getUint32(o + 12, true);
-          const title = decodeUtf8(bytes, o + 16, tlen);
+          const title = tlen <= len - 16 ? decodeUtf8(bytes, o + 16, tlen) : "";
           this.width = w;
           this.height = h;
           this.initFlags = flags;
@@ -1015,6 +1027,7 @@ export class WebGL2Renderer {
           break;
         }
         case OP.CLEAR: {
+          if (len < 4) break;
           this.flush2D();
           const [r, g, b, a] = unpackRgba(view.getUint32(o, true));
           gl.disable(gl.SCISSOR_TEST);
@@ -1030,10 +1043,12 @@ export class WebGL2Renderer {
           gl.clear(gl.DEPTH_BUFFER_BIT);
           break;
         case OP.BLEND:
+          if (len < 4) break;
           this.flush2D();
           this.blendMode = view.getInt32(o, true);
           break;
         case OP.CLIP:
+          if (len < 16) break;
           this.flush2D();
           this.clipRect = [
             view.getFloat32(o, true),
@@ -1066,6 +1081,7 @@ export class WebGL2Renderer {
           break;
         }
         case OP.TRANSLATE: {
+          if (len < 8) break;
           const tx = view.getFloat32(o, true);
           const ty = view.getFloat32(o + 4, true);
           const m = this.xform;
@@ -1074,6 +1090,7 @@ export class WebGL2Renderer {
           break;
         }
         case OP.ROTATE: {
+          if (len < 4) break;
           const rad = view.getFloat32(o, true);
           const c = Math.cos(rad), s = Math.sin(rad);
           const [a, b, cc, d, e, f] = this.xform;
@@ -1081,6 +1098,7 @@ export class WebGL2Renderer {
           break;
         }
         case OP.SCALE: {
+          if (len < 8) break;
           const sx = view.getFloat32(o, true);
           const sy = view.getFloat32(o + 4, true);
           const m = this.xform;
@@ -1091,7 +1109,7 @@ export class WebGL2Renderer {
           break;
         }
         case OP.BLIT: {
-          if (cmd.length < 28) break;
+          if (len < 28) break;
           this.flush2D();
           const w = view.getInt32(o, true);
           const h = view.getInt32(o + 4, true);
@@ -1100,7 +1118,7 @@ export class WebGL2Renderer {
           const dy = view.getFloat32(o + 16, true);
           const dw = view.getFloat32(o + 20, true);
           const dh = view.getFloat32(o + 24, true);
-          if (w <= 0 || h <= 0 || cmd.length < 28 + w * h * 4) break;
+          if (w <= 0 || h <= 0 || w > 2048 || h > 2048 || len < 28 + w * h * 4) break;
           const pix = bytes.subarray(o + 28, o + 28 + w * h * 4);
           const glFilter = filter ? gl.LINEAR : gl.NEAREST;
           gl.bindTexture(gl.TEXTURE_2D, this.blitTex);
@@ -1122,13 +1140,15 @@ export class WebGL2Renderer {
           break;
         }
         case OP.TEX_CREATE: {
-          if (cmd.length < 20) break;
+          if (len < 20) break;
           const id = view.getInt32(o, true);
           const w = view.getInt32(o + 4, true);
           const h = view.getInt32(o + 8, true);
           const filter = view.getInt32(o + 12, true);
           const hasPixels = view.getUint32(o + 16, true);
-          if (w <= 0 || h <= 0 || (hasPixels && cmd.length < 20 + w * h * 4)) break;
+          if (id <= 0 || w <= 0 || h <= 0 || w > 2048 || h > 2048 || (hasPixels && len < 20 + w * h * 4)) break;
+          const prev = this.textures.get(id);
+          if (prev && !prev.isTarget) gl.deleteTexture(prev.tex);
           const pix = hasPixels ? bytes.subarray(o + 20, o + 20 + w * h * 4) : null;
           const glFilter = filter ? gl.LINEAR : gl.NEAREST;
           const tex = gl.createTexture();
@@ -1143,7 +1163,7 @@ export class WebGL2Renderer {
           break;
         }
         case OP.TEX_UPDATE: {
-          if (cmd.length < 20) break;
+          if (len < 20) break;
           this.flush2D();
           const id = view.getInt32(o, true);
           const entry = this.textures.get(id);
@@ -1152,7 +1172,7 @@ export class WebGL2Renderer {
           const y = view.getInt32(o + 8, true);
           const w = view.getInt32(o + 12, true);
           const h = view.getInt32(o + 16, true);
-          if (w <= 0 || h <= 0 || cmd.length < 20 + w * h * 4) break;
+          if (x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > entry.w || y + h > entry.h || len < 20 + w * h * 4) break;
           const pix = bytes.subarray(o + 20, o + 20 + w * h * 4);
           gl.bindTexture(gl.TEXTURE_2D, entry.tex);
           gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
@@ -1160,6 +1180,7 @@ export class WebGL2Renderer {
           break;
         }
         case OP.TEX_DESTROY: {
+          if (len < 4) break;
           this.flush2D();
           const id = view.getInt32(o, true);
           const entry = this.textures.get(id);
@@ -1170,6 +1191,7 @@ export class WebGL2Renderer {
           break;
         }
         case OP.RECT: {
+          if (len < 20) break;
           const x = view.getFloat32(o, true);
           const y = view.getFloat32(o + 4, true);
           const w = view.getFloat32(o + 8, true);
@@ -1179,6 +1201,7 @@ export class WebGL2Renderer {
           break;
         }
         case OP.RECT_STROKE: {
+          if (len < 24) break;
           const x = view.getFloat32(o, true);
           const y = view.getFloat32(o + 4, true);
           const w = view.getFloat32(o + 8, true);
@@ -1193,6 +1216,7 @@ export class WebGL2Renderer {
           break;
         }
         case OP.CIRCLE: {
+          if (len < 16) break;
           const cx = view.getFloat32(o, true);
           const cy = view.getFloat32(o + 4, true);
           const r = view.getFloat32(o + 8, true);
@@ -1204,6 +1228,7 @@ export class WebGL2Renderer {
           break;
         }
         case OP.CIRCLE_STROKE: {
+          if (len < 20) break;
           const cx = view.getFloat32(o, true);
           const cy = view.getFloat32(o + 4, true);
           const r = view.getFloat32(o + 8, true);
@@ -1218,6 +1243,7 @@ export class WebGL2Renderer {
           break;
         }
         case OP.LINE: {
+          if (len < 24) break;
           const x0 = view.getFloat32(o, true);
           const y0 = view.getFloat32(o + 4, true);
           const x1 = view.getFloat32(o + 8, true);
@@ -1228,6 +1254,7 @@ export class WebGL2Renderer {
           break;
         }
         case OP.TRI: {
+          if (len < 28) break;
           this.ensureBatch(this.whiteTex, 3);
           const [r, g, b, a] = unpackRgba(view.getUint32(o + 24, true));
           const [p0x, p0y] = this.xf(view.getFloat32(o, true), view.getFloat32(o + 4, true));
@@ -1239,7 +1266,9 @@ export class WebGL2Renderer {
           break;
         }
         case OP.POLY: {
+          if (len < 12) break;
           const count = view.getUint32(o, true);
+          if (count < 2 || count * 8 > len - 12) break;
           const rgba = view.getUint32(o + 4, true);
           const strokeW = view.getFloat32(o + 8, true);
           const pts = new Float32Array(count * 2);
@@ -1266,7 +1295,9 @@ export class WebGL2Renderer {
           break;
         }
         case OP.QUADS_2D: {
+          if (len < 8) break;
           const vcount = view.getUint32(o, true);
+          if (vcount * 20 > len - 8) break;
           const texId = view.getInt32(o + 4, true);
           const entry = texId ? this.textures.get(texId) : null;
           const glTex = entry ? entry.tex : this.whiteTex;
@@ -1297,6 +1328,7 @@ export class WebGL2Renderer {
           break;
         }
         case OP.SPRITE: {
+          if (len < 40) break;
           const texId = view.getInt32(o, true);
           const entry = this.textures.get(texId);
           if (!entry) break;
@@ -1319,11 +1351,13 @@ export class WebGL2Renderer {
           break;
         }
         case OP.TEXT: {
+          if (len < 20) break;
           const x = view.getFloat32(o, true);
           const y = view.getFloat32(o + 4, true);
           const size = view.getFloat32(o + 8, true);
           const rgba = view.getUint32(o + 12, true);
           const tlen = view.getUint32(o + 16, true);
+          if (tlen > len - 20) break;
           const text = decodeUtf8(bytes, o + 20, tlen);
           const cached = this.textCache.get(text, size);
           if (cached) {
@@ -1334,6 +1368,7 @@ export class WebGL2Renderer {
           break;
         }
         case OP.BEGIN_3D:
+          if (len < 128) break;
           this.flush2D();
           this.in3D = true;
           this.viewMat = readMat4(view, o);
@@ -1345,12 +1380,15 @@ export class WebGL2Renderer {
           gl.disable(gl.CULL_FACE);
           break;
         case OP.STATE_3D:
+          if (len < 4) break;
           this.state3D = view.getUint32(o, true);
           break;
         case OP.AMBIENT_3D:
+          if (len < 12) break;
           this.ambient = [view.getFloat32(o, true), view.getFloat32(o + 4, true), view.getFloat32(o + 8, true)];
           break;
         case OP.LIGHT_3D: {
+          if (len < 36) break;
           const slot = view.getInt32(o, true);
           if (slot >= 0 && slot < 4) {
             this.lights[slot] = {
@@ -1363,6 +1401,7 @@ export class WebGL2Renderer {
           break;
         }
         case OP.MATERIAL_3D:
+          if (len < 16) break;
           this.material = {
             color: unpackRgba(view.getUint32(o, true)),
             spec: view.getFloat32(o + 4, true),
@@ -1371,10 +1410,19 @@ export class WebGL2Renderer {
           };
           break;
         case OP.MESH_CREATE: {
+          if (len < 16) break;
           const id = view.getInt32(o, true);
           const usage = view.getInt32(o + 4, true);
           const vcount = view.getUint32(o + 8, true);
           const icount = view.getUint32(o + 12, true);
+          if (id <= 0 || vcount === 0 || vcount * 36 + icount * 4 > len - 16) break;
+          const prev = this.meshes.get(id);
+          if (prev) {
+            gl.deleteVertexArray(prev.vao);
+            gl.deleteBuffer(prev.vbo);
+            if (prev.ibo) gl.deleteBuffer(prev.ibo);
+            if (prev.wireIbo) gl.deleteBuffer(prev.wireIbo);
+          }
           const vbytes = swizzleVert3DColors(bytes.subarray(o + 16, o + 16 + vcount * 36), vcount);
           const glUsage = usage ? gl.DYNAMIC_DRAW : gl.STATIC_DRAW;
           const vao = gl.createVertexArray();
@@ -1398,11 +1446,13 @@ export class WebGL2Renderer {
           break;
         }
         case OP.MESH_UPDATE: {
+          if (len < 12) break;
           const id = view.getInt32(o, true);
           const mesh = this.meshes.get(id);
           if (!mesh) break;
           const vcount = view.getUint32(o + 4, true);
           const icount = view.getUint32(o + 8, true);
+          if (vcount === 0 || vcount * 36 + icount * 4 > len - 12) break;
           const vbytes = swizzleVert3DColors(bytes.subarray(o + 12, o + 12 + vcount * 36), vcount);
           gl.bindVertexArray(mesh.vao);
           gl.bindBuffer(gl.ARRAY_BUFFER, mesh.vbo);
@@ -1423,6 +1473,10 @@ export class WebGL2Renderer {
             mesh.indices = indices;
             mesh.icount = icount;
           } else {
+            if (mesh.ibo) {
+              gl.deleteBuffer(mesh.ibo);
+              mesh.ibo = null;
+            }
             mesh.indices = null;
             mesh.icount = 0;
           }
@@ -1430,6 +1484,7 @@ export class WebGL2Renderer {
           break;
         }
         case OP.MESH_DESTROY: {
+          if (len < 4) break;
           const id = view.getInt32(o, true);
           const mesh = this.meshes.get(id);
           if (mesh) {
@@ -1442,6 +1497,7 @@ export class WebGL2Renderer {
           break;
         }
         case OP.DRAW_MESH: {
+          if (len < 72) break;
           this.flush2D();
           const id = view.getInt32(o, true);
           const mesh = this.meshes.get(id);
@@ -1466,9 +1522,11 @@ export class WebGL2Renderer {
           break;
         }
         case OP.DRAW_VERTS_3D: {
+          if (len < 72) break;
           this.flush2D();
           const prim = view.getInt32(o, true);
           const vcount = view.getUint32(o + 4, true);
+          if (vcount === 0 || vcount * 36 > len - 72) break;
           const model = readMat4(view, o + 8);
           const vbytes = swizzleVert3DColors(bytes.subarray(o + 72, o + 72 + vcount * 36), vcount);
           this.applyState3D();
@@ -1498,21 +1556,27 @@ export class WebGL2Renderer {
           break;
         }
         case OP.SHADER_CREATE: {
+          if (len < 16) break;
           const id = view.getInt32(o, true);
           const hasVert = view.getUint32(o + 4, true);
           const vlen = view.getUint32(o + 8, true);
           const flen = view.getUint32(o + 12, true);
+          if (id <= 0 || vlen + flen > len - 16) break;
+          const prev = this.shaders.get(id);
+          if (prev && prev.prog) gl.deleteProgram(prev.prog);
           const vertSrc = hasVert ? decodeUtf8(bytes, o + 16, vlen) : FULLSCREEN_VERT_SRC;
           const fragSrc = decodeUtf8(bytes, o + 16 + vlen, flen);
           const prog = this.compileProgram(vertSrc, fragSrc, `#${id}`);
-          this.shaders.set(id, { prog, uniforms: new Map() });
+          this.shaders.set(id, { prog, uniforms: new Map(), locCache: new Map() });
           break;
         }
         case OP.SHADER_USE:
+          if (len < 4) break;
           this.flush2D();
           this.activeShader = view.getInt32(o, true);
           break;
         case OP.SHADER_DESTROY: {
+          if (len < 4) break;
           const id = view.getInt32(o, true);
           const sh = this.shaders.get(id);
           if (sh) {
@@ -1532,7 +1596,7 @@ export class WebGL2Renderer {
           this.applyScissor();
           gl.viewport(0, 0, this.viewportW, this.viewportH);
           gl.useProgram(sh.prog);
-          this.bindStandardUniforms(sh.prog, IDENTITY_MAT4);
+          this.bindStandardUniforms(sh, IDENTITY_MAT4);
           this.bindCustomShaderUniforms(sh);
           gl.bindVertexArray(this.vaoFullscreen);
           gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -1540,43 +1604,66 @@ export class WebGL2Renderer {
           break;
         }
         case OP.UNIFORM_F: {
+          if (len < 12) break;
           const shaderId = view.getInt32(o, true);
           const count = view.getUint32(o + 4, true);
+          if (!(count === 1 || count === 2 || count === 3 || count === 4 || count === 16)) break;
+          const nOff = o + 8 + count * 4;
+          if (12 + count * 4 > len) break;
+          const nlen = view.getUint32(nOff, true);
+          if (nlen > len - (12 + count * 4)) break;
           const vals = new Float32Array(count);
           for (let i = 0; i < count; i++) vals[i] = view.getFloat32(o + 8 + i * 4, true);
-          const nOff = o + 8 + count * 4;
-          const nlen = view.getUint32(nOff, true);
           const name = decodeUtf8(bytes, nOff + 4, nlen);
           const sh = this.shaders.get(shaderId);
           if (sh && name) sh.uniforms.set(name, { kind: "f", vals });
           break;
         }
         case OP.UNIFORM_I: {
+          if (len < 12) break;
           const shaderId = view.getInt32(o, true);
           const val = view.getInt32(o + 4, true);
           const nlen = view.getUint32(o + 8, true);
+          if (nlen > len - 12) break;
           const name = decodeUtf8(bytes, o + 12, nlen);
           const sh = this.shaders.get(shaderId);
           if (sh && name) sh.uniforms.set(name, { kind: "i", val });
           break;
         }
         case OP.UNIFORM_TEX: {
+          if (len < 16) break;
           const shaderId = view.getInt32(o, true);
           const slot = view.getInt32(o + 4, true);
           const texId = view.getInt32(o + 8, true);
           const nlen = view.getUint32(o + 12, true);
+          if (slot < 0 || slot >= 8 || nlen > len - 16) break;
           const name = decodeUtf8(bytes, o + 16, nlen);
           const sh = this.shaders.get(shaderId);
           if (sh && name) sh.uniforms.set(name, { kind: "tex", slot, texId });
           break;
         }
         case OP.TARGET_CREATE: {
+          if (len < 20) break;
           this.flush2D();
           const id = view.getInt32(o, true);
           const texId = view.getInt32(o + 4, true);
           const w = view.getInt32(o + 8, true);
           const h = view.getInt32(o + 12, true);
           const hasDepth = view.getInt32(o + 16, true) !== 0;
+          if (id <= 0 || texId <= 0 || w <= 0 || h <= 0 || w > 2048 || h > 2048) break;
+          const prevTgt = this.targets.get(id);
+          if (prevTgt) {
+            if (this.activeTarget === id) this.activeTarget = 0;
+            gl.deleteFramebuffer(prevTgt.fbo);
+            if (prevTgt.rbo) gl.deleteRenderbuffer(prevTgt.rbo);
+            const oldTex = this.textures.get(prevTgt.texId);
+            if (oldTex) {
+              gl.deleteTexture(oldTex.tex);
+              this.textures.delete(prevTgt.texId);
+            }
+          }
+          const prevTex = this.textures.get(texId);
+          if (prevTex && !prevTex.isTarget) gl.deleteTexture(prevTex.tex);
           const tex = gl.createTexture();
           gl.bindTexture(gl.TEXTURE_2D, tex);
           gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
@@ -1601,6 +1688,7 @@ export class WebGL2Renderer {
           break;
         }
         case OP.TARGET_BIND: {
+          if (len < 4) break;
           this.flush2D();
           const id = view.getInt32(o, true);
           if (id === 0) {
@@ -1621,6 +1709,7 @@ export class WebGL2Renderer {
           break;
         }
         case OP.TARGET_DESTROY: {
+          if (len < 4) break;
           this.flush2D();
           const id = view.getInt32(o, true);
           const tgt = this.targets.get(id);
@@ -1644,7 +1733,8 @@ export class WebGL2Renderer {
         }
         case OP.CONTROL_SPEC: {
           if (this.onControlSpec) {
-            this.onControlSpec(decodeControlSpec(bytes, view, o));
+            const spec = decodeControlSpec(bytes, view, o, len);
+            if (spec) this.onControlSpec(spec);
           }
           break;
         }
@@ -1656,9 +1746,8 @@ export class WebGL2Renderer {
     return parsed;
   }
 
-  resetSession() {
+  deleteSessionResources() {
     const gl = this.gl;
-    this.flush2D();
     for (const e of this.textures.values()) gl.deleteTexture(e.tex);
     this.textures.clear();
     for (const m of this.meshes.values()) {
@@ -1677,6 +1766,12 @@ export class WebGL2Renderer {
       if (t.rbo) gl.deleteRenderbuffer(t.rbo);
     }
     this.targets.clear();
+  }
+
+  resetSession() {
+    const gl = this.gl;
+    this.flush2D();
+    this.deleteSessionResources();
     this.activeTarget = 0;
     this.activeShader = 0;
     this.viewportW = this.width;
@@ -1705,24 +1800,7 @@ export class WebGL2Renderer {
 
   dispose() {
     const gl = this.gl;
-    for (const e of this.textures.values()) gl.deleteTexture(e.tex);
-    this.textures.clear();
-    for (const m of this.meshes.values()) {
-      gl.deleteVertexArray(m.vao);
-      gl.deleteBuffer(m.vbo);
-      if (m.ibo) gl.deleteBuffer(m.ibo);
-      if (m.wireIbo) gl.deleteBuffer(m.wireIbo);
-    }
-    this.meshes.clear();
-    for (const s of this.shaders.values()) {
-      if (s.prog) gl.deleteProgram(s.prog);
-    }
-    this.shaders.clear();
-    for (const t of this.targets.values()) {
-      gl.deleteFramebuffer(t.fbo);
-      if (t.rbo) gl.deleteRenderbuffer(t.rbo);
-    }
-    this.targets.clear();
+    this.deleteSessionResources();
     if (this.textCache) this.textCache.dispose();
     if (this.prog2D) gl.deleteProgram(this.prog2D);
     if (this.prog3D) gl.deleteProgram(this.prog3D);
@@ -1737,7 +1815,8 @@ export class WebGL2Renderer {
   }
 }
 
-function decodeControlSpec(bytes, view, o) {
+function decodeControlSpec(bytes, view, o, len) {
+  if (len < 48) return null;
   const kind = view.getUint32(o, true);
   const minV = view.getFloat64(o + 4, true);
   const maxV = view.getFloat64(o + 12, true);
@@ -1746,6 +1825,7 @@ function decodeControlSpec(bytes, view, o) {
   const idLen = view.getUint32(o + 36, true);
   const labelLen = view.getUint32(o + 40, true);
   const optsLen = view.getUint32(o + 44, true);
+  if (idLen + labelLen + optsLen > len - 48) return null;
   const id = decodeUtf8(bytes, o + 48, idLen);
   const label = decodeUtf8(bytes, o + 48 + idLen, labelLen);
   const opts = decodeUtf8(bytes, o + 48 + idLen + labelLen, optsLen);
@@ -1767,8 +1847,10 @@ export class Canvas2DRenderer {
     this.initFlags = 0;
     this.title = "";
     this.textures = new Map();
+    this.blitOff = null;
     this.warned3D = false;
     this.clipDepth = 0;
+    this.clipStack = [];
   }
 
   resize(w, h) {
@@ -1794,6 +1876,16 @@ export class Canvas2DRenderer {
     return null;
   }
 
+  getBlitOffscreen(w, h) {
+    if (!this.blitOff) {
+      this.blitOff = this.makeOffscreen(w, h);
+    } else if (this.blitOff.canvas.width !== w || this.blitOff.canvas.height !== h) {
+      this.blitOff.canvas.width = w;
+      this.blitOff.canvas.height = h;
+    }
+    return this.blitOff;
+  }
+
   putPixelsOn(off, x, y, w, h, pix) {
     if (!off || !off.ctx) return;
     const img = off.ctx.createImageData(w, h);
@@ -1808,13 +1900,15 @@ export class Canvas2DRenderer {
 
     for (const cmd of commands) {
       const o = cmd.offset;
+      const len = cmd.length;
       switch (cmd.op) {
         case OP.INIT: {
-          const w = Math.max(1, view.getInt32(o, true));
-          const h = Math.max(1, view.getInt32(o + 4, true));
+          if (len < 16) break;
+          const w = Math.max(1, Math.min(2048, view.getInt32(o, true)));
+          const h = Math.max(1, Math.min(2048, view.getInt32(o + 4, true)));
           const flags = view.getUint32(o + 8, true);
           const tlen = view.getUint32(o + 12, true);
-          const title = decodeUtf8(bytes, o + 16, tlen);
+          const title = tlen <= len - 16 ? decodeUtf8(bytes, o + 16, tlen) : "";
           this.width = w;
           this.height = h;
           this.initFlags = flags;
@@ -1822,11 +1916,14 @@ export class Canvas2DRenderer {
           if (this.canvas.width !== w || this.canvas.height !== h) {
             this.canvas.width = w;
             this.canvas.height = h;
+            this.clipDepth = 0;
+            this.clipStack.length = 0;
           }
           if (this.onInit) this.onInit({ width: w, height: h, flags, title });
           break;
         }
         case OP.CLEAR: {
+          if (len < 4) break;
           ctx.save();
           ctx.setTransform(1, 0, 0, 1, 0, 0);
           ctx.globalCompositeOperation = "copy";
@@ -1836,6 +1933,7 @@ export class Canvas2DRenderer {
           break;
         }
         case OP.BLEND: {
+          if (len < 4) break;
           const m = view.getInt32(o, true);
           ctx.globalCompositeOperation =
             m === PG_BLEND_ADD ? "lighter" :
@@ -1844,6 +1942,7 @@ export class Canvas2DRenderer {
           break;
         }
         case OP.CLIP: {
+          if (len < 16) break;
           ctx.save();
           this.clipDepth++;
           ctx.beginPath();
@@ -1851,28 +1950,44 @@ export class Canvas2DRenderer {
           ctx.clip();
           break;
         }
-        case OP.UNCLIP:
-          while (this.clipDepth > 0) {
+        case OP.UNCLIP: {
+          const floor = this.clipStack.length > 0 ? this.clipStack[this.clipStack.length - 1] : 0;
+          while (this.clipDepth > floor) {
             ctx.restore();
             this.clipDepth--;
           }
           break;
+        }
         case OP.SAVE:
-          ctx.save();
+          if (this.clipStack.length < 64) {
+            this.clipStack.push(this.clipDepth);
+            ctx.save();
+          }
           break;
         case OP.RESTORE:
-          ctx.restore();
+          if (this.clipStack.length > 0) {
+            const prevDepth = this.clipStack.pop();
+            while (this.clipDepth > prevDepth) {
+              ctx.restore();
+              this.clipDepth--;
+            }
+            ctx.restore();
+          }
           break;
         case OP.TRANSLATE:
+          if (len < 8) break;
           ctx.translate(view.getFloat32(o, true), view.getFloat32(o + 4, true));
           break;
         case OP.ROTATE:
+          if (len < 4) break;
           ctx.rotate(view.getFloat32(o, true));
           break;
         case OP.SCALE:
+          if (len < 8) break;
           ctx.scale(view.getFloat32(o, true), view.getFloat32(o + 4, true));
           break;
         case OP.BLIT: {
+          if (len < 28) break;
           const w = view.getInt32(o, true);
           const h = view.getInt32(o + 4, true);
           const filter = view.getInt32(o + 8, true);
@@ -1880,8 +1995,9 @@ export class Canvas2DRenderer {
           const dy = view.getFloat32(o + 16, true);
           const dw = view.getFloat32(o + 20, true);
           const dh = view.getFloat32(o + 24, true);
+          if (w <= 0 || h <= 0 || w > 2048 || h > 2048 || len < 28 + w * h * 4) break;
           const pix = bytes.subarray(o + 28, o + 28 + w * h * 4);
-          const off = this.makeOffscreen(w, h);
+          const off = this.getBlitOffscreen(w, h);
           if (off) {
             this.putPixelsOn(off, 0, 0, w, h, pix);
             ctx.save();
@@ -1893,11 +2009,13 @@ export class Canvas2DRenderer {
           break;
         }
         case OP.TEX_CREATE: {
+          if (len < 20) break;
           const id = view.getInt32(o, true);
           const w = view.getInt32(o + 4, true);
           const h = view.getInt32(o + 8, true);
           const filter = view.getInt32(o + 12, true);
           const hasPixels = view.getUint32(o + 16, true);
+          if (id <= 0 || w <= 0 || h <= 0 || w > 2048 || h > 2048 || (hasPixels && len < 20 + w * h * 4)) break;
           const off = this.makeOffscreen(w, h);
           if (off && hasPixels) {
             this.putPixelsOn(off, 0, 0, w, h, bytes.subarray(o + 20, o + 20 + w * h * 4));
@@ -1906,6 +2024,7 @@ export class Canvas2DRenderer {
           break;
         }
         case OP.TEX_UPDATE: {
+          if (len < 20) break;
           const id = view.getInt32(o, true);
           const entry = this.textures.get(id);
           if (!entry || !entry.off) break;
@@ -1913,22 +2032,27 @@ export class Canvas2DRenderer {
           const y = view.getInt32(o + 8, true);
           const w = view.getInt32(o + 12, true);
           const h = view.getInt32(o + 16, true);
+          if (x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > entry.w || y + h > entry.h || len < 20 + w * h * 4) break;
           this.putPixelsOn(entry.off, x, y, w, h, bytes.subarray(o + 20, o + 20 + w * h * 4));
           break;
         }
         case OP.TEX_DESTROY:
+          if (len < 4) break;
           this.textures.delete(view.getInt32(o, true));
           break;
         case OP.RECT:
+          if (len < 20) break;
           ctx.fillStyle = rgbaCss(view.getUint32(o + 16, true));
           ctx.fillRect(view.getFloat32(o, true), view.getFloat32(o + 4, true), view.getFloat32(o + 8, true), view.getFloat32(o + 12, true));
           break;
         case OP.RECT_STROKE:
+          if (len < 24) break;
           ctx.strokeStyle = rgbaCss(view.getUint32(o + 20, true));
           ctx.lineWidth = Math.max(view.getFloat32(o + 16, true), 0.5);
           ctx.strokeRect(view.getFloat32(o, true), view.getFloat32(o + 4, true), view.getFloat32(o + 8, true), view.getFloat32(o + 12, true));
           break;
         case OP.CIRCLE: {
+          if (len < 16) break;
           const r = view.getFloat32(o + 8, true);
           if (r <= 0) break;
           ctx.fillStyle = rgbaCss(view.getUint32(o + 12, true));
@@ -1938,6 +2062,7 @@ export class Canvas2DRenderer {
           break;
         }
         case OP.CIRCLE_STROKE: {
+          if (len < 20) break;
           const r = view.getFloat32(o + 8, true);
           if (r <= 0) break;
           ctx.strokeStyle = rgbaCss(view.getUint32(o + 16, true));
@@ -1948,6 +2073,7 @@ export class Canvas2DRenderer {
           break;
         }
         case OP.LINE:
+          if (len < 24) break;
           ctx.strokeStyle = rgbaCss(view.getUint32(o + 20, true));
           ctx.lineWidth = Math.max(view.getFloat32(o + 16, true), 0.5);
           ctx.beginPath();
@@ -1956,6 +2082,7 @@ export class Canvas2DRenderer {
           ctx.stroke();
           break;
         case OP.TRI:
+          if (len < 28) break;
           ctx.fillStyle = rgbaCss(view.getUint32(o + 24, true));
           ctx.beginPath();
           ctx.moveTo(view.getFloat32(o, true), view.getFloat32(o + 4, true));
@@ -1965,10 +2092,11 @@ export class Canvas2DRenderer {
           ctx.fill();
           break;
         case OP.POLY: {
+          if (len < 12) break;
           const count = view.getUint32(o, true);
+          if (count < 2 || count * 8 > len - 12) break;
           const rgba = view.getUint32(o + 4, true);
           const sw = view.getFloat32(o + 8, true);
-          if (count < 2) break;
           ctx.beginPath();
           ctx.moveTo(view.getFloat32(o + 12, true), view.getFloat32(o + 16, true));
           for (let i = 1; i < count; i++) {
@@ -1986,7 +2114,9 @@ export class Canvas2DRenderer {
           break;
         }
         case OP.QUADS_2D: {
+          if (len < 8) break;
           const vcount = view.getUint32(o, true);
+          if (vcount * 20 > len - 8) break;
           const quadCount = Math.floor(vcount / 4);
           for (let q = 0; q < quadCount; q++) {
             const vo = o + 8 + q * 80;
@@ -2002,6 +2132,7 @@ export class Canvas2DRenderer {
           break;
         }
         case OP.SPRITE: {
+          if (len < 40) break;
           const entry = this.textures.get(view.getInt32(o, true));
           if (!entry || !entry.off) break;
           ctx.imageSmoothingEnabled = Boolean(entry.filter);
@@ -2015,11 +2146,13 @@ export class Canvas2DRenderer {
           break;
         }
         case OP.TEXT: {
+          if (len < 20) break;
           const x = view.getFloat32(o, true);
           const y = view.getFloat32(o + 4, true);
           const size = Math.max(6, view.getFloat32(o + 8, true));
           const rgba = view.getUint32(o + 12, true);
           const tlen = view.getUint32(o + 16, true);
+          if (tlen > len - 20) break;
           const text = decodeUtf8(bytes, o + 20, tlen);
           ctx.fillStyle = rgbaCss(rgba);
           ctx.font = `${Math.round(size)}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
@@ -2027,9 +2160,13 @@ export class Canvas2DRenderer {
           ctx.fillText(text, x, y);
           break;
         }
-        case OP.CONTROL_SPEC:
-          if (this.onControlSpec) this.onControlSpec(decodeControlSpec(bytes, view, o));
+        case OP.CONTROL_SPEC: {
+          if (this.onControlSpec) {
+            const spec = decodeControlSpec(bytes, view, o, len);
+            if (spec) this.onControlSpec(spec);
+          }
           break;
+        }
         case OP.BEGIN_3D:
         case OP.SHADER_CREATE:
         case OP.TARGET_CREATE:
@@ -2050,6 +2187,14 @@ export class Canvas2DRenderer {
   resetSession() {
     this.textures.clear();
     this.warned3D = false;
+    while (this.clipStack.length > 0) {
+      const prevDepth = this.clipStack.pop();
+      while (this.clipDepth > prevDepth) {
+        this.ctx.restore();
+        this.clipDepth--;
+      }
+      this.ctx.restore();
+    }
     while (this.clipDepth > 0) {
       this.ctx.restore();
       this.clipDepth--;
@@ -2061,6 +2206,7 @@ export class Canvas2DRenderer {
 
   dispose() {
     this.textures.clear();
+    this.blitOff = null;
   }
 }
 
@@ -2163,8 +2309,10 @@ export class InputTracker {
     this.onKeyDown = (e) => {
       const code = mapDomKeyToPgKey(e.code, e.key);
       if (code === 256) {
-        // Escape releases canvas keyboard focus back to the playground.
+        // Escape releases canvas keyboard focus back to the playground; emit the event without latching keysDown.
+        pushEv({ type: 1, code, mods: eventMods(e), codepoint: 0, x: this.mouseX, y: this.mouseY, dx: 0, dy: 0 });
         this.canvas.blur();
+        return;
       }
       if (code === 32 || (code >= 260 && code <= 263) || code === 269 || code === 270) {
         e.preventDefault();
@@ -2321,7 +2469,13 @@ export class ControlsStrip {
   }
 
   registerSpec(spec) {
-    if (!spec || !spec.id || this.items.has(spec.id)) return;
+    if (!spec || !spec.id) return;
+    const prev = this.items.get(spec.id);
+    if (prev) {
+      if (prev.kind === spec.kind) return;
+      if (prev.el && prev.el.remove) prev.el.remove();
+      this.pendingClicks.delete(spec.id);
+    }
     const state = {
       id: spec.id,
       kind: spec.kind,
@@ -2329,6 +2483,7 @@ export class ControlsStrip {
       minV: spec.minV,
       maxV: spec.maxV,
       step: spec.step,
+      el: null,
     };
     this.items.set(spec.id, state);
     if (!this.container) return;
@@ -2337,6 +2492,7 @@ export class ControlsStrip {
     const wrap = document.createElement("div");
     wrap.className = "gfx-ctrl";
     wrap.dataset.ctrlId = spec.id;
+    state.el = wrap;
 
     if (spec.kind === PG_CTRL_SLIDER_F || spec.kind === PG_CTRL_SLIDER_I) {
       const lbl = document.createElement("label");

@@ -420,6 +420,18 @@ function cancelDbgGfxLoop() {
   }
 }
 
+function stopSuspendedGfxRun() {
+  if (gfxState.suspendedId !== 0 && gfxState.suspendedId === inflightId && worker) {
+    cancelGfxLoop();
+    worker.postMessage({ type: "run_stop" });
+    inflightId = 0;
+    pendingDownload = false;
+    setBusy(false);
+    return true;
+  }
+  return false;
+}
+
 function updateGfxToolbar() {
   if (!els.gfxStage) return;
   const active = gfxState.suspendedId !== 0 || (inflightId !== 0 && gfxState.visible);
@@ -1217,6 +1229,7 @@ function clearRunOutput() {
 }
 
 function showSharedRunGate() {
+  stopSuspendedGfxRun();
   clearRunOutput();
   els.runEmpty.classList.add("hidden");
   els.sharedRunGate.classList.remove("hidden");
@@ -1496,10 +1509,6 @@ function handleWorkerMessage(event) {
       const r = ensureDbgGfxRenderer();
       if (r && els.dbgGfxCard) {
         els.dbgGfxCard.classList.remove("hidden");
-        if (gfxState.pendingResize) {
-          r.resize(gfxState.pendingResize.w, gfxState.pendingResize.h);
-          gfxState.pendingResize = null;
-        }
         r.executeFrame(msg.cmdBuf);
         if (els.dbgGfxInfo) els.dbgGfxInfo.textContent = `${r.width}\u00d7${r.height}`;
       }
@@ -2637,13 +2646,7 @@ function startDebugSession({ startAction = null } = {}) {
     return false;
   }
   debugState.error = "";
-  if (gfxState.suspendedId !== 0 && gfxState.suspendedId === inflightId && worker) {
-    cancelGfxLoop();
-    worker.postMessage({ type: "run_stop" });
-    inflightId = 0;
-    pendingDownload = false;
-    setBusy(false);
-  }
+  stopSuspendedGfxRun();
   if (inflightId !== 0) {
     spawnWorker({ queuedRequest: { mode: "debug", opts: { startAction } } });
     return true;
@@ -2955,13 +2958,7 @@ function execute(mode, opts = {}) {
   }
 
   // A suspended graphics run is idle between frames: drop it in place without respawning the worker.
-  if (gfxState.suspendedId !== 0 && gfxState.suspendedId === inflightId && worker) {
-    cancelGfxLoop();
-    worker.postMessage({ type: "run_stop" });
-    inflightId = 0;
-    pendingDownload = false;
-    setBusy(false);
-  }
+  stopSuspendedGfxRun();
   // If the worker is stuck in a previous run, kill it and run the new request on a fresh worker.
   if (inflightId !== 0) {
     spawnWorker({ queuedRequest: { mode, opts } });

@@ -20,6 +20,7 @@ import { startSiteWorker } from "./worker_thread.mjs";
 import {
   Canvas2DRenderer,
   ControlsStrip,
+  InputTracker,
   OP,
   PGFX_MAGIC,
   PG_CAP_2D,
@@ -909,5 +910,108 @@ end program demo
   }
   console.log("11. Multi-language bindings (Modula-2, Hare, C3, Zig, Fortran): ok");
 }
+
+  // Test 12: Adversarial PGFX truncation fuzz, implicit init ordering, C2D clip/save balance,
+  // ControlsStrip kind replacement, and InputTracker Escape blur behavior
+  {
+    const src = `
+#include <playground.h>
+int main(void) {
+    pg_translate(12.0f, 16.0f);
+    pg_save();
+    pg_clip(0.0f, 0.0f, 50.0f, 50.0f);
+    pg_rect(0.0f, 0.0f, 20.0f, 20.0f, PG_RGB(255, 0, 0));
+    pg_restore();
+    pg_unclip();
+    pg_restore(); /* unbalanced extra restore -> must be ignored safely */
+    pg_present();
+    return 0;
+}
+`;
+    const meta = startRun(src, "-Wall");
+    assert.equal(meta.ok, true, meta.error);
+    assert.equal(frames.length, 1);
+    const parsed = parsePgfx(frames[0]);
+    assert.equal(parsed.cmds[0].op, OP.INIT, "OP.INIT must precede OP.TRANSLATE on implicit init");
+    assert.equal(parsed.cmds[1].op, OP.TRANSLATE);
+
+    // Canvas2DRenderer must keep save/restore strictly balanced across save+clip+restore+unclip+extra-restore
+    let depth = 0;
+    let minDepth = 0;
+    const ctx2d = {
+      fillStyle: "", strokeStyle: "", lineWidth: 1, font: "", textBaseline: "", globalCompositeOperation: "source-over",
+      save() { depth++; },
+      restore() { depth--; if (depth < minDepth) minDepth = depth; },
+      setTransform() {}, translate() {}, rotate() {}, scale() {},
+      beginPath() {}, closePath() {}, rect() {}, clip() {},
+      moveTo() {}, lineTo() {}, arc() {}, fill() {}, stroke() {},
+      fillRect() {}, strokeRect() {}, clearRect() {}, fillText() {},
+    };
+    const c2d = new Canvas2DRenderer({ width: 0, height: 0 }, ctx2d);
+    c2d.executeFrame(frames[0]);
+    assert.equal(depth, 0, `Canvas2D save/restore unbalanced: depth=${depth}`);
+    assert.equal(minDepth, 0, `Canvas2D over-restored: minDepth=${minDepth}`);
+
+    // Truncated payload fuzzing across every single PGFX opcode for both WebGL2Renderer & Canvas2DRenderer
+    const buildTruncFrame = (op, payloadLen) => {
+      const padded = (payloadLen + 3) & ~3;
+      const buf = new Uint8Array(16 + 8 + padded);
+      const dv = new DataView(buf.buffer);
+      dv.setUint32(0, PGFX_MAGIC, true);
+      dv.setUint16(4, 1, true);
+      dv.setUint32(8, 1, true);
+      dv.setUint32(12, buf.length, true);
+      dv.setUint16(16, op, true);
+      dv.setUint32(20, payloadLen, true);
+      return buf;
+    };
+    const mockGlCanvas = { width: 64, height: 64 };
+    const noop = () => {};
+    let objId = 1;
+    const stubGl = new Proxy({}, {
+      get(_t, prop) {
+        if (typeof prop === "string" && prop === prop.toUpperCase()) return 1;
+        if (prop.startsWith("create")) return () => ({ id: objId++ });
+        if (prop === "getShaderParameter" || prop === "getProgramParameter") return () => true;
+        if (prop === "getUniformLocation") return () => ({ loc: 1 });
+        return noop;
+      },
+    });
+    const glr = new WebGL2Renderer(mockGlCanvas, stubGl);
+    for (const op of Object.values(OP)) {
+      for (const truncLen of [0, 4, 8]) {
+        const fbuf = buildTruncFrame(op, truncLen);
+        glr.executeFrame(fbuf);
+        c2d.executeFrame(fbuf);
+      }
+    }
+    glr.dispose();
+
+    // ControlsStrip replaces an existing control when its kind changes
+    const strip = new ControlsStrip(null);
+    strip.registerSpec({ id: "x", kind: 0, minV: 0, maxV: 1, value: 0.5, step: 0.1, label: "X", opts: "" });
+    strip.registerSpec({ id: "x", kind: 2, minV: 0, maxV: 1, value: 1, step: 1, label: "X", opts: "" });
+    assert.equal(strip.items.get("x").kind, 2);
+    assert.equal(strip.items.get("x").value, 1);
+
+    // InputTracker Escape releases focus without sticking key 256 in keysDown
+    let blurred = false;
+    const fakeCanvas = {
+      width: 100, height: 100,
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 100 }),
+      blur() { blurred = true; tracker.onBlur(); },
+      focus() {},
+      addEventListener() {},
+      removeEventListener() {},
+    };
+    const tracker = new InputTracker(fakeCanvas);
+    tracker.onKeyDown({ code: "Escape", key: "Escape", preventDefault() {} });
+    assert.equal(blurred, true);
+    assert.equal(tracker.keysDown.has(256), false, "Escape must not latch in keysDown after blur");
+    assert.equal(tracker.events.length, 1);
+    assert.equal(tracker.events[0].code, 256);
+
+    console.log("12. Adversarial PGFX truncation fuzz, implicit init, C2D stack, controls, Escape blur: ok");
+  }
 
 console.log("all graphics runtime checks passed");

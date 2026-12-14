@@ -103,7 +103,7 @@ info: wrote file hello for target macos-aarch64
 | option | result |
 |---|---|
 | (none) | an executable: Mach-O, ELF, PE32+, or WebAssembly (`.wasm`) |
-| `-c` | an object file per source; badc writes ELF64 relocatable objects for native targets and `linking` v2 relocatable WebAssembly objects for `wasm32` / `wasm32-wasi` |
+| `-c` | an object file per source; badc writes ELF64 relocatable objects for native targets and `linking` v2 relocatable WebAssembly objects for `wasm32*` / `wasm64*` |
 | `--shared` | a shared library: `.dylib`, `.so` or `.dll` |
 | `--ar -o <lib>.a <inputs>` | an archive of the compiled sources and the objects |
 | `-E` | the preprocessed source, on stdout or to `-o` |
@@ -121,7 +121,7 @@ that run the program.
 
 | option | effect |
 |---|---|
-| `--target=<target>` | `macos-aarch64`, `linux-aarch64`, `linux-x64`, `windows-x64`, `windows-arm64`, `wasm32`, or `wasm32-wasi`; the default is the host |
+| `--target=<target>` | `macos-aarch64`, `linux-aarch64`, `linux-x64`, `windows-x64`, `windows-arm64`, `wasm32`, `wasm32-wasi`, `wasm64`, or `wasm64-wasi`; the default is the host |
 | `-O` | run the SSA optimizer and define `__OPTIMIZE__`, not `NDEBUG`; `-O1` to `-O3`, `-Os`, `-Oz`, `-Ofast` and `-Og` mean the same, `-O0` turns it off |
 | `-g` | write DWARF debug information |
 | `-fsanitize=<checks>` | insert run-time checks for undefined behavior; `undefined` names every check badc implements ([the list](std-conformance.md#command-line-compatibility)) |

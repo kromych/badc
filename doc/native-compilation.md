@@ -1,6 +1,6 @@
 # Native compilation
 
-badc compiles and links for seven targets from any host. It carries its own
+badc compiles and links for nine targets from any host. It carries its own
 assembler and linker, so a build needs no `ld`, `lld`, `wasm-ld`, or `link.exe`. This page
 covers the targets, object and image formats, the linker, the bundled headers
 and their library bindings, the instruction-set baseline, optimization, and the
@@ -43,6 +43,8 @@ code-generation options for kernel and firmware builds.
 | `windows-arm64` | `windows-aarch64`, `aarch64-pc-windows-gnullvm`, `aarch64-pc-windows-msvc` | PE32+  | LLP64      |
 | `wasm32`        | `wasm32-unknown-unknown`                                        | WebAssembly | ILP32 |
 | `wasm32-wasi`   | `wasm32-wasip1`                                                 | WebAssembly | ILP32 |
+| `wasm64`        | `wasm64-unknown-unknown`                                        | WebAssembly | LP64  |
+| `wasm64-wasi`   | `wasm64-wasip1`                                                 | WebAssembly | LP64  |
 
 The default is the host. `-target <spec>` and `--target <spec>` are the same
 as `--target=<spec>`. On `linux-x64`, `-m16` and `-m32` assemble an
@@ -88,14 +90,28 @@ FlagM2, SB, and SSBS from ARMv8.5-A, without BTI, BF16, or I8MM. The emitted
 code may use any instruction of the set at any optimization level. A processor
 that lacks one is not a target.
 
-On WebAssembly (`wasm32` and `wasm32-wasi`), badc targets the WebAssembly 2.0
-core instruction set (sign-extension operators, bulk-memory `memory.copy` /
-`memory.fill`, and non-trapping float-to-int conversions), predefining
-`__wasm_sign_ext__`, `__wasm_bulk_memory__`, and `__wasm_nontrapping_fptoint__`.
-`-msimd128` enables 128-bit WebAssembly SIMD (`v128` `0xFD` instructions, GNU
-16-byte vector lowering, and loop/SLP auto-vectorization under `-O`) and
-predefines `__wasm_simd128__`; `-mno-simd128` restores the default (no `v128`
-instructions emitted).
+On WebAssembly (`wasm32`, `wasm32-wasi`, `wasm64`, and `wasm64-wasi`), badc
+targets the WebAssembly 2.0 core instruction set (sign-extension operators,
+bulk-memory `memory.copy` / `memory.fill`, and non-trapping float-to-int
+conversions), predefining `__wasm_sign_ext__`, `__wasm_bulk_memory__`, and
+`__wasm_nontrapping_fptoint__`. `wasm64` and `wasm64-wasi` use 64-bit linear
+memory and tables (`memory64` / `table64`, predefining `__wasm64__`,
+`__wasm_memory64__`, and `__LP64__`). Opt-in WebAssembly proposal flags (off by
+default so standard output stays pure WebAssembly 2.0):
+
+- `-msimd128` / `-mno-simd128`: 128-bit `v128` SIMD (`0xFD` instructions, GNU
+  16-byte vector lowering, and loop/SLP auto-vectorization under `-O`; defines
+  `__wasm_simd128__`).
+- `-mtail-call` / `-mno-tail-call`: WebAssembly tail-call elimination via
+  `return_call` and `return_call_indirect` (`__wasm_tail_call__`).
+- `-fwasm-exceptions` / `-fno-wasm-exceptions`: `setjmp`/`longjmp` lowering via
+  modern Wasm exception handling (`try_table`, `throw`, and Tag section 13;
+  defines `__wasm_exception_handling__` and `__WASM_EXCEPTIONS__`).
+- `-matomics` / `-mno-atomics`: WebAssembly threads and atomics (`0xFE` atomic
+  loads/stores/RMW/CAS and `atomic.fence`, shared linear memory with bounded
+  maximum pages, `$__tls_base`/`$__tls_size`/`$__tls_align` globals, passive
+  `.tdata` template, and synthesized `__wasm_init_tls(ptr)`; defines
+  `__wasm_atomics__`).
 
 `-mno-sse` and `-mgeneral-regs-only` take the floating-point and vector
 registers out of the set ([Hardening and code-model
@@ -168,11 +184,12 @@ badc -o app main.c -L. -lfoo      # links against libfoo.a
 source. For native targets the object is an ELF64 `ET_REL` file: machine code in
 `.text`, static storage in `.data` and `.bss`, a symbol table, `.rela.*`
 relocations, and a `.note.badc` section of records badc's linker reads. For the
-WebAssembly targets (`wasm32`, `wasm32-wasi`), `-c` writes a standard
-`linking` v2 relocatable `.wasm` object (`reloc.CODE` / `reloc.DATA`, padded
-LEB128 relocations) that both badc's built-in Wasm linker and `wasm-ld` read,
-and badc's Wasm linker likewise accepts relocatable `.o` objects and `ar(5)`
-`.a` archives compiled by `clang --target=wasm32*`. The
+WebAssembly targets (`wasm32`, `wasm32-wasi`, `wasm64`, `wasm64-wasi`), `-c`
+writes a standard `linking` v2 relocatable `.wasm` object (`reloc.CODE` /
+`reloc.DATA`, 5-byte or 10-byte padded LEB128 relocations) that both badc's
+built-in Wasm linker and `wasm-ld` read, and badc's Wasm linker likewise accepts
+relocatable `.o` objects and `ar(5)` `.a` archives compiled by
+`clang --target=wasm32*` or `clang --target=wasm64*`. The
 target is fixed at compile time. A Linux object also links with GNU ld or lld.
 The address of an external symbol, and a data load from one, go through the
 GOT, so the object links into a PIE the system toolchain builds. Under
@@ -282,7 +299,7 @@ itself, with no `lib` prefix or suffix added, as GNU ld does:
 | ELF    | `usr/lib64`, `lib64`, `usr/lib`, `lib`, `usr/lib/<arch>-linux-gnu`, `lib/<arch>-linux-gnu` |
 | Mach-O | `usr/lib`, `usr/local/lib`                                                  |
 | PE     | `lib`, `usr/lib`                                                            |
-| Wasm   | `lib/wasm32-wasi`, `lib/wasm32-wasip1`, `lib`                               |
+| Wasm   | `lib/<arch>-wasi`, `lib/<arch>-wasip1`, `lib` (`<arch>` is `wasm32` or `wasm64`) |
 
 On PE, `-l<name>` that no directory resolves and that names one of the
 Windows system DLLs badc describes (`kernel32`, `user32`, `gdi32`,
@@ -419,15 +436,17 @@ the main executable, which no load command names.
 
 ## WebAssembly and WASI
 
-`wasm32` builds freestanding modules with no startup runtime or C library
-(on-demand `compiler-rt` routines for `__int128` and IEEE binary128 `long double`
-join automatically when referenced). `wasm32-wasi` builds hosted WASI Preview 1
-(`wasi_snapshot_preview1`) command modules: badc automatically links its bundled
-`_start` runtime (`libc/lib/runtime.c`) and WASI Preview 1 C library (heap
-allocator over `__heap_base` and `memory.grow`, buffered `FILE *` streams,
-POSIX path/file/directory I/O over preopened directories, full C99/C17
-`printf`/`scanf`/`strtod`/`<math.h>`/`<time.h>`/`<regex.h>`/`<getopt.h>`), or
-an external sysroot's `lib/wasm32-wasi/{crt1,crt1-command}.o` and `libc.a` when
+`wasm32` and `wasm64` build freestanding modules with no startup runtime or C
+library (on-demand `compiler-rt` routines for `__int128` and IEEE binary128
+`long double` join automatically when referenced). `wasm32-wasi` and
+`wasm64-wasi` build hosted WASI Preview 1 (`wasi_snapshot_preview1`) command
+modules: badc automatically links its bundled `_start` runtime
+(`libc/lib/runtime.c`) and WASI Preview 1 C library (heap allocator over
+`__heap_base` and `memory.grow`, buffered `FILE *` streams, POSIX
+path/file/directory I/O over preopened directories, full C99/C17
+`printf`/`scanf`/`strtod`/`<math.h>`/`<time.h>`/`<regex.h>`/`<getopt.h>`, with
+32-bit WASI Preview 1 host-ABI thunks on `wasm64-wasi`), or an external
+sysroot's `lib/<arch>-wasi/{crt1,crt1-command}.o` and `libc.a` when
 `--sysroot=<dir>` provides them.
 
 Calls follow the WebAssembly Tool Conventions Basic C ABI with a stack-first
@@ -459,9 +478,10 @@ WebAssembly link options:
 
 `-S` writes a structured WAT listing. `-g` emits DWARF 4 custom sections
 (`.debug_info`, `.debug_abbrev`, `.debug_line`, `.debug_str`) with
-code-section-relative offsets and `DW_OP_WASM_location` variable locations.
-`--jit` and the non-C frontends are not implemented for WebAssembly targets;
-`--interp --target=wasm32` interprets the ILP32 program under the SSA VM.
+code-section-relative offsets (32-bit on `wasm32`, 64-bit on `wasm64`) and
+`DW_OP_WASM_location` variable locations. `--jit` and the non-C frontends are
+not implemented for WebAssembly targets; `--interp --target=wasm32` and
+`--interp --target=wasm64` interpret the program under the SSA VM.
 
 ## Language and predefined macros
 
@@ -480,9 +500,14 @@ Target macros:
 | `_WIN32`, `_WIN64`, `__BADC_WINDOWS__`     | Windows targets                   |
 | `__APPLE__`                                | macOS                             |
 | `__linux__`, `__ELF__`                     | Linux                             |
-| `__wasm__`, `__wasm32__`, `__ILP32__`, `_ILP32` | WebAssembly targets          |
-| `__wasi__`                                 | `wasm32-wasi`                     |
+| `__wasm__`                                 | all WebAssembly targets           |
+| `__wasm32__`, `__ILP32__`, `_ILP32`        | `wasm32`, `wasm32-wasi`           |
+| `__wasm64__`, `__wasm_memory64__`, `__LP64__` | `wasm64`, `wasm64-wasi`        |
+| `__wasi__`                                 | `wasm32-wasi`, `wasm64-wasi`      |
 | `__wasm_simd128__`                         | WebAssembly targets under `-msimd128` |
+| `__wasm_tail_call__`                       | WebAssembly targets under `-mtail-call` |
+| `__wasm_exception_handling__`, `__WASM_EXCEPTIONS__` | WebAssembly targets under `-fwasm-exceptions` |
+| `__wasm_atomics__`                         | WebAssembly targets under `-matomics` |
 | `__USER_LABEL_PREFIX__`                    | every target: `_` on macOS, empty elsewhere, a C identifier's assembler prefix |
 | `__BADC_JIT__`, `__BADC_INTERP__`          | 1 for every unit `--jit` / `--interp` runs |
 
@@ -779,6 +804,9 @@ implement is refused, so a configure-time probe gets a true answer.
 | `-mno-sse`, `-mgeneral-regs-only` | keep the code off the floating-point and vector registers: a `float` or `double` only copied moves through a general register, and any other floating-point value, an aggregate passed or returned in a floating-point register included, is an error (B4006) |
 | `-mstrict-align` | each generated access at most as wide as its operand's alignment |
 | `-msimd128`, `-mno-simd128` | WebAssembly only: enable or disable 128-bit `v128` SIMD (`__wasm_simd128__`) |
+| `-mtail-call`, `-mno-tail-call` | WebAssembly only: enable or disable `return_call`/`return_call_indirect` tail calls (`__wasm_tail_call__`) |
+| `-fwasm-exceptions`, `-fno-wasm-exceptions` | WebAssembly only: enable or disable `setjmp`/`longjmp` via `try_table`/`throw` (`__wasm_exception_handling__`) |
+| `-matomics`, `-mno-atomics` | WebAssembly only: enable or disable `0xFE` atomics, shared memory, and per-thread TLS (`__wasm_atomics__`) |
 | `-fPIC`, `-fpic`, `-fPIE`, `-fpie` | position-independent `-c` object |
 | `-mindirect-branch=keep\|thunk-extern\|thunk-inline` | retpoline thunks for indirect branches (x86-64) |
 | `-mfunction-return=keep\|thunk-extern` | return thunk (x86-64) |

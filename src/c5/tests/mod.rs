@@ -100,6 +100,8 @@ mod wasm;
 #[cfg(all(feature = "native-emit", feature = "target-wasm"))]
 mod wasm32;
 #[cfg(all(feature = "linker", feature = "target-wasm"))]
+mod wasm_ext;
+#[cfg(all(feature = "linker", feature = "target-wasm"))]
 mod wasi;
 #[cfg(feature = "linker")]
 mod x64_frame;

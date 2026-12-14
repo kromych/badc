@@ -40,8 +40,9 @@ says nothing, badc follows C17. It records:
 
 ### Types and sizes
 
-Each target follows its platform ABI: LP64 on macOS and Linux, LLP64 on
-Windows, and ILP32 on WebAssembly (`wasm32`, `wasm32-wasi`) (C99 6.2.5, 6.7.2).
+Each target follows its platform ABI: LP64 on macOS, Linux, and 64-bit
+WebAssembly (`wasm64`, `wasm64-wasi`), LLP64 on Windows, and ILP32 on 32-bit
+WebAssembly (`wasm32`, `wasm32-wasi`) (C99 6.2.5, 6.7.2).
 Sizes are in bytes, and the `__SIZEOF_*__` predefines report the same values.
 
 | type          | macos-aarch64 | linux-x64 | linux-aarch64    | windows-x64, windows-arm64 | wasm32, wasm32-wasi |
@@ -76,7 +77,7 @@ array stride, static initializers, `<float.h>`, and the `__LDBL_*` and
 | target                                    | format              | size / align |
 |-------------------------------------------|---------------------|--------------|
 | linux-x64                                 | x87 80-bit extended | 16 / 16      |
-| linux-aarch64, wasm32, wasm32-wasi        | IEEE binary128      | 16 / 16      |
+| linux-aarch64, wasm32*, wasm64*           | IEEE binary128      | 16 / 16      |
 | macos-aarch64, windows-x64, windows-arm64 | IEEE binary64       | 8 / 8        |
 
 An object has the platform's layout and encoding, so a struct, an array, or a
@@ -107,10 +108,11 @@ by the platform toolchain, `printf("%Lf", x)` and `strtold` included:
 - AAPCS64 passes and returns binary128 in a whole vector register, fixed or
   variadic. An aggregate of up to four is a homogeneous floating-point
   aggregate.
-- WebAssembly (`wasm32`, `wasm32-wasi`) passes binary128 as two `i64`
-  parameters (or 16-byte aligned in the varargs buffer) and returns it through
-  a hidden `i32` out-pointer, matching Clang's WebAssembly Basic C ABI, using
-  badc's on-demand binary128 runtime routines.
+- WebAssembly (`wasm32`, `wasm32-wasi`, `wasm64`, `wasm64-wasi`) passes
+  binary128 as two `i64` parameters (or 16-byte aligned in the varargs buffer)
+  and returns it through a hidden out-pointer (`i32` on `wasm32`, `i64` on
+  `wasm64`), matching Clang's WebAssembly Basic C ABI, using badc's on-demand
+  binary128 runtime routines.
 
 **Precision.** `long double` arithmetic has the significand of the format,
 64 bits on linux-x64 and 113 on linux-aarch64, as with gcc and clang:

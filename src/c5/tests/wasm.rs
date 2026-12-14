@@ -14,8 +14,10 @@ use crate::c5::diag::{Code, Sink};
 use crate::c5::ir::{BinOp, Inst};
 
 fn compile_wasm(src: &str, target: Target, freestanding: bool) -> crate::Program {
-    let mut opts = CompileOptions::default();
-    opts.freestanding = freestanding;
+    let opts = CompileOptions {
+        freestanding,
+        ..Default::default()
+    };
     Compiler::with_options(src.to_string(), target, opts)
         .compile()
         .unwrap_or_else(|e| panic!("failed to compile for {target:?}: {e}"))
@@ -30,8 +32,10 @@ fn run_wasm_vm(src: &str, target: Target) -> i64 {
 
 fn optimize_wasm(src: &str, optimize: bool) -> OptimizedUnit {
     let prog = compile_wasm(src, Target::Wasm32, true);
-    let mut native = NativeOptions::default();
-    native.optimize = optimize;
+    let native = NativeOptions {
+        optimize,
+        ..Default::default()
+    };
     let imports = ResolvedImports::default();
     let mut sink = Sink::new(Default::default(), prog.diag_control.clone());
     optimize_unit(
@@ -175,8 +179,10 @@ fn wasm_import_export_attributes_and_asm_guards() {
         "int main(void) { register int x asm(\"r0\") = 1; return x; }",
         "asm(\".text\\nnop\"); int main(void) { return 0; }",
     ] {
-        let mut opts = CompileOptions::default();
-        opts.freestanding = true;
+        let opts = CompileOptions {
+            freestanding: true,
+            ..Default::default()
+        };
         let err = Compiler::with_options(bad.to_string(), Target::Wasm32, opts)
             .compile()
             .expect_err(&format!("expected wasm asm error for: {bad}"));
@@ -739,8 +745,10 @@ fn freestanding_fixture_corpus_matches_manifest_under_wasm32_vm() {
         let src = load_fixture(fx.name);
         // Only run strictly freestanding fixtures (those that compile cleanly
         // with `freestanding = true` for `Target::Wasm32`).
-        let mut opts = CompileOptions::default();
-        opts.freestanding = true;
+        let mut opts = CompileOptions {
+            freestanding: true,
+            ..Default::default()
+        };
         if src.contains("-ftrivial-auto-var-init=zero") {
             opts.auto_var_init = AutoVarInit::Zero;
         }

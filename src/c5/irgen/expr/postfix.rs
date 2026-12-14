@@ -891,15 +891,20 @@ impl<'a> Walker<'a> {
                 }
                 continue;
             };
-            let w = if is_struct_value_ty(ty)
-                && crate::c5::compiler::passes_by_reference(
+            let w = if is_struct_value_ty(ty) {
+                if crate::c5::compiler::passes_by_reference(
                     self.structs,
                     self.target,
                     crate::c5::codegen::CallConv::Target,
                     ty,
                     i >= named,
                 ) {
-                self.target.ptr_width_bytes() as u32
+                    self.target.ptr_width_bytes() as u32
+                } else if self.target.is_wasm() && self.struct_size(ty) <= 4 {
+                    4
+                } else {
+                    arg_width(ty, self.target, promoted)
+                }
             } else {
                 arg_width(ty, self.target, promoted)
             };

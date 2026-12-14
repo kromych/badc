@@ -3109,7 +3109,14 @@ impl Compiler {
                 super::type_layout::va_arg_align(&self.structs, self.target, arg_ty),
             )
         } else if is_floating_scalar(arg_ty) {
-            (VaArgDesc::FLOAT, 8)
+            let align = if super::types::is_long_double_scalar(arg_ty)
+                && self.target.long_double().computes_wide()
+            {
+                16
+            } else {
+                8
+            };
+            (VaArgDesc::FLOAT, align)
         } else {
             (
                 VaArgDesc::INT,
@@ -5705,6 +5712,13 @@ impl Compiler {
         }
         if is_pointer_ty(self.ty) {
             self.sanitize_pointer_binary(at);
+            if self.target.ptr_width_bytes() == 4 {
+                let fn_tag = self.ast_acc.and_then(|id| self.expr_fn(id));
+                self.emit_binop_with_imm(crate::c5::ir::BinOp::And, 0xffff_ffff);
+                if let (Some(id), Some((f, d))) = (self.ast_acc, fn_tag) {
+                    self.set_expr_fn(id, f, d);
+                }
+            }
         }
         self.pending.object_ref = displaced;
         Ok(())

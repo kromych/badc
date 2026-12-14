@@ -26,3 +26,11 @@ The branch and select scans require every reader to be accounted for. A shared a
 * A word arithmetic result and its mask must share a register. No other use can observe the producer's upper half. The lowering must support a word write and the mask must have no separate flag-setting job.
 
 The producer and consumer consult the same entry. Failure leaves ordinary materialization in place. A test places the reader eight IDs after the producer, twice the range of the former search. Other cases cover a second reader, incompatible placement and a fused mask.
+
+### Word shifts and bit-field insertion
+
+A shifted-register ADD, SUB, AND, ORR or EOR can absorb the final word mask if its left shift is between one and 31. Right shifts may move bits across the word boundary. They keep the full input width.
+
+For two disjoint fields, the selector can replace a mask, left shift and shifted OR, XOR or ADD with a shift and BFXIL. The right operand must have a clear upper word. The left mask must leave exactly the bits supplied by the right shift clear in the result. The mask and shift have one live reader each. Both intermediates and the final result must use the same general-purpose register in the same block. A reader that needs the high word disables the fold.
+
+The selector records all three decisions together. It shifts at the original mask, skips the superseded left shift and inserts the field at the original join. Neither input is needed beyond its original last use. See the [ARM64 measurements](arm64-trials.md) for the dependency and throughput checks.

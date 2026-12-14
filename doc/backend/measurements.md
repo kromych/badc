@@ -1,6 +1,6 @@
 # Backend measurements
 
-The comparison starts at `6f94966813` and ends at `7acc4311e9`. Both include the earlier fixes listed in the [architecture overview](README.md). These results isolate the subsequent implementation of the five designs.
+The comparison starts at `6f94966813` and ends at `7acc4311e9`. Both include the earlier fixes listed in the [architecture overview](README.md). These results isolate the subsequent implementation of the five designs. The [ARM64 follow-up](arm64-trials.md) measures later instruction selection changes separately.
 
 ## Generated code
 

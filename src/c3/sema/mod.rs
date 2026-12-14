@@ -261,6 +261,8 @@ pub struct SemaConfig {
     pub embedded_files: BTreeMap<String, Vec<u8>>,
     pub unit_line_maps: Vec<super::span::LineMap>,
     pub unit_sources: Vec<String>,
+    /// The levels the `-W` options give the cataloged warnings.
+    pub diag: crate::diag::Config,
     pub runtime_checks: bool,
     pub compiler_rt_module: Option<String>,
 }
@@ -272,6 +274,7 @@ impl Default for SemaConfig {
             embedded_files: BTreeMap::new(),
             unit_line_maps: Vec::new(),
             unit_sources: Vec::new(),
+            diag: crate::diag::Config::default(),
             runtime_checks: true,
             compiler_rt_module: None,
         }
@@ -289,12 +292,26 @@ pub fn analyze_units_with_config(
     target: Target,
     cfg: &SemaConfig,
 ) -> Result<TypedProgram, Vec<C3Error>> {
+    analyze_units_with_warnings(units, target, cfg).0
+}
+
+/// Analyze the units, and return the cataloged warnings `cfg.diag` reports
+/// whether or not analysis succeeds.
+pub fn analyze_units_with_warnings(
+    units: &[SourceUnit],
+    target: Target,
+    cfg: &SemaConfig,
+) -> (
+    Result<TypedProgram, Vec<C3Error>>,
+    Vec<crate::diag::Diagnostic>,
+) {
     let mut a = Analyzer::new(target, cfg);
     a.run(units);
+    let warnings = a.diag.take();
     if a.errors.is_empty() {
-        Ok(a.finish())
+        (Ok(a.finish()), warnings)
     } else {
-        Err(a.errors)
+        (Err(a.errors), warnings)
     }
 }
 
@@ -406,6 +423,7 @@ pub(crate) struct Analyzer {
     pub(crate) unit_files: Vec<String>,
     pub(crate) unit_line_maps: Vec<super::span::LineMap>,
     pub(crate) unit_sources: Vec<String>,
+    pub(crate) diag: crate::diag::Sink,
     pub(crate) unit_external_only: Vec<bool>,
     pub(crate) runtime_checks: bool,
     pub(crate) in_addr_of_deref: bool,
@@ -702,6 +720,7 @@ impl Analyzer {
             unit_files: Vec::new(),
             unit_line_maps: cfg.unit_line_maps.clone(),
             unit_sources: cfg.unit_sources.clone(),
+            diag: crate::diag::Sink::new(cfg.diag.clone(), Default::default()),
             unit_external_only: Vec::new(),
             runtime_checks: cfg.runtime_checks,
             in_addr_of_deref: false,

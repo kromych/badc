@@ -53,15 +53,21 @@ impl C3Error {
     /// This error as the shared diagnostic record: in `file` with text
     /// `source`, unless it names its own file.
     pub fn to_diagnostic(&self, file: &str, source: &str, map: &LineMap) -> Diagnostic {
-        let lc = map.line_col(self.span.start);
         let name = self.file.as_deref().unwrap_or(file);
-        let width = self.span.end.saturating_sub(self.span.start);
-        let loc = Loc::new(name, lc.line).with_columns(lc.col, width);
-        let line = map.line_slice(source, lc.line);
+        let (loc, line) = locate(self.span, name, source, map);
         let text = self.message.clone();
         Diagnostic::new(self.phase.diag_code(), Level::Error, Some(loc), text)
-            .with_source_line((!line.is_empty()).then(|| String::from(line)))
+            .with_source_line(line)
     }
+}
+
+/// The location of `span` in `file`, whose text is `source`, and the text of its line.
+pub(crate) fn locate(span: Span, file: &str, source: &str, map: &LineMap) -> (Loc, Option<String>) {
+    let lc = map.line_col(span.start);
+    let width = span.end.saturating_sub(span.start);
+    let loc = Loc::new(file, lc.line).with_columns(lc.col, width);
+    let line = map.line_slice(source, lc.line);
+    (loc, (!line.is_empty()).then(|| String::from(line)))
 }
 
 impl fmt::Display for C3Error {

@@ -30,7 +30,9 @@ pub use diag::{C3Error, Phase};
 pub use dump::dump_file;
 pub use irgen::{LowerOptions, lower_to_program};
 pub use parser::parse;
-pub use sema::{SemaConfig, SourceUnit, analyze_units, analyze_units_with_config};
+pub use sema::{
+    SemaConfig, SourceUnit, analyze_units, analyze_units_with_config, analyze_units_with_warnings,
+};
 pub use span::{LineCol, LineMap, Span};
 pub use stdlib::{
     collect_unit_embeds, collect_unit_imports, is_stdlib_module, resolve_stdlib_units,
@@ -49,6 +51,8 @@ pub struct CompileOptions {
     pub features: BTreeSet<String>,
     pub embedded_files: BTreeMap<String, Vec<u8>>,
     pub compiler_rt_module: Option<String>,
+    /// The levels the `-W` options give the cataloged warnings.
+    pub diag: crate::diag::Config,
 }
 
 impl Default for CompileOptions {
@@ -64,6 +68,7 @@ impl Default for CompileOptions {
             features: BTreeSet::new(),
             embedded_files: BTreeMap::new(),
             compiler_rt_module: None,
+            diag: crate::diag::Config::default(),
         }
     }
 }
@@ -114,6 +119,11 @@ impl CompileOptions {
         self
     }
 
+    pub fn with_diag(mut self, diag: crate::diag::Config) -> Self {
+        self.diag = diag;
+        self
+    }
+
     pub fn with_compiler_rt_module(mut self, module: impl Into<String>) -> Self {
         self.compiler_rt_module = Some(module.into());
         self
@@ -149,6 +159,15 @@ pub fn compile_source_with_options(
 
 /// Compile multiple parsed C3 source units into a single `badc::Program`.
 pub fn compile_units(units: &[SourceUnit], opts: &CompileOptions) -> Result<Program, Vec<C3Error>> {
+    compile_units_with_warnings(units, opts).0
+}
+
+/// [`compile_units`], with the cataloged warnings reported whether or not
+/// compilation succeeds.
+pub fn compile_units_with_warnings(
+    units: &[SourceUnit],
+    opts: &CompileOptions,
+) -> (Result<Program, Vec<C3Error>>, Vec<crate::diag::Diagnostic>) {
     let mut all_units = Vec::with_capacity(units.len());
     let mut debug_sources = Vec::new();
     let mut unit_sources = Vec::new();
@@ -184,18 +203,22 @@ pub fn compile_units(units: &[SourceUnit], opts: &CompileOptions) -> Result<Prog
         unit_sources,
         runtime_checks: opts.runtime_checks,
         compiler_rt_module: opts.compiler_rt_module.clone(),
+        diag: opts.diag.clone(),
     };
-    let typed = analyze_units_with_config(&all_units, opts.target, &sema_cfg)?;
-    Ok(lower_to_program(
-        &typed,
-        opts.target,
-        LowerOptions {
-            runtime_checks: opts.runtime_checks,
-            test_mode: opts.test_mode,
-            debug_sources,
-            primary_source_idx: primary_idx,
-        },
-    ))
+    let (typed, warnings) = analyze_units_with_warnings(&all_units, opts.target, &sema_cfg);
+    let program = typed.map(|typed| {
+        lower_to_program(
+            &typed,
+            opts.target,
+            LowerOptions {
+                runtime_checks: opts.runtime_checks,
+                test_mode: opts.test_mode,
+                debug_sources,
+                primary_source_idx: primary_idx,
+            },
+        )
+    });
+    (program, warnings)
 }
 
 #[cfg(test)]

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use badc::c3::{
     C3Error, CompileOptions, LineMap, SourceUnit, collect_unit_embeds, collect_unit_imports,
-    compile_units, is_stdlib_module, parse,
+    compile_units_with_warnings, is_stdlib_module, parse,
 };
 use badc::{NativeOptions, OnDemandSources, OutputKind, Vm};
 
@@ -694,7 +694,8 @@ fn compile_c3_sources_with_siblings(
         .with_stdlib(use_bundled_stdlib)
         .with_test_mode(cli.front.c3_test)
         .with_debug_sources(debug_sources)
-        .with_debug_texts(debug_texts);
+        .with_debug_texts(debug_texts)
+        .with_diag(cli.front.diag.clone());
     if let Some(ref rt_mod) = cli.front.c3_compiler_rt_module {
         opts = opts.with_compiler_rt_module(rt_mod.clone());
     }
@@ -719,7 +720,10 @@ fn compile_c3_sources_with_siblings(
         }
     }
 
-    match compile_units(&units, &opts) {
+    let (program, warnings) = compile_units_with_warnings(&units, &opts);
+    let promoted = eprint_diagnostics(&warnings).is_err();
+    match program {
+        Ok(_) if promoted => std::process::exit(1),
         Ok(program) => program,
         Err(errs) => {
             let mut by_file: BTreeMap<String, (&str, &LineMap)> = BTreeMap::new();

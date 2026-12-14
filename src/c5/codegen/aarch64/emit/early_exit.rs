@@ -160,7 +160,7 @@ impl Shadow<'_, '_> {
                     return Some(rd);
                 }
                 let word = match **rhs {
-                    ShadowExpr::Imm(k) => binop_imm_peephole(*op, k, false, rd, rn),
+                    ShadowExpr::Imm(k) => binop_imm_peephole(*op, k, || false, rd, rn),
                     _ => None,
                 };
                 let word = match word {

@@ -712,11 +712,11 @@ pub(crate) fn run_with_summaries(
     funcs: &mut [FunctionSsa],
     objects: &[(i64, i64)],
     summaries: &CallSummaries,
-    gprs: u32,
+    limits: crate::c5::codegen::ssa::pressure::Limits,
 ) {
     // A `__try` region's stores are the handler's to read.
     for func in funcs.iter_mut().filter(|f| !f.has_seh()) {
-        run_one_with(func, objects, summaries, gprs);
+        run_one_with(func, objects, summaries, limits.of(func).total[0]);
     }
 }
 

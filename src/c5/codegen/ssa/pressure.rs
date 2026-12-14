@@ -286,3 +286,29 @@ impl<'a> Regions<'a> {
         }
     }
 }
+
+/// Functions with a reserved frame base or a naked ABI have smaller banks.
+pub(crate) struct Limits {
+    target: super::Target,
+    fixed: super::FixedRegs,
+    usual: super::reg_alloc::BankCapacity,
+}
+
+impl Limits {
+    pub(crate) fn new(target: super::Target, fixed: super::FixedRegs) -> Self {
+        Self {
+            target,
+            fixed,
+            usual: super::reg_alloc::bank_capacity(target, fixed),
+        }
+    }
+
+    pub(crate) fn of(&self, func: &FunctionSsa) -> super::reg_alloc::BankCapacity {
+        let reserved = super::emit_common::fixed_for_function(func, self.target, self.fixed);
+        if reserved == self.fixed {
+            self.usual
+        } else {
+            super::reg_alloc::bank_capacity(self.target, reserved)
+        }
+    }
+}

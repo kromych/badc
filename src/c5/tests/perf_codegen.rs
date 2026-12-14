@@ -4572,6 +4572,46 @@ fn a64_index_add_extends_a_single_use_word() {
     }
 }
 
+/// Volatile stores keep the producer and its only reader more than
+/// four tape positions apart. The index and the multiply can still fold.
+#[test]
+fn a64_in_place_folds_cross_independent_stores() {
+    const SRC: &str = "
+        typedef unsigned long long U;
+        U si(U base, U v, volatile U *p) {
+            long long i = (int)v;
+            p[0] = base; p[1] = base; p[2] = base; p[3] = base; p[4] = base;
+            return base + ((U)i << 2);
+        }
+        U ui(U base, U v, volatile U *p) {
+            U i = (unsigned)v;
+            p[0] = base; p[1] = base; p[2] = base; p[3] = base; p[4] = base;
+            return base + (i << 4);
+        }
+        U product(U a, U b, volatile U *p) {
+            U x = a * b;
+            p[0] = b; p[1] = b; p[2] = b; p[3] = b; p[4] = b;
+            return (unsigned)x;
+        }
+    ";
+    for (name, word) in [
+        ("si", 0x8B21_C800),
+        ("ui", 0x8B21_5000),
+        ("product", 0x1B01_7C00),
+    ] {
+        let words = a64(SRC, name);
+        assert_eq!(words.len(), 7, "{name}: {words:x?}");
+        assert!(words.contains(&word), "{name}: {words:x?}");
+        assert_eq!(
+            words
+                .iter()
+                .filter(|&&w| w & 0xFFC0_0000 == 0xF900_0000)
+                .count(),
+            5
+        );
+    }
+}
+
 #[test]
 fn a64_masked_arithmetic_with_a_materialized_constant() {
     const SRC: &str = "

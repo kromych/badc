@@ -989,6 +989,111 @@ fn an_unhandled_direct_access_error_ends_the_program() {
     }
 }
 
+/// Formatted output follows F2018 13.7 under a constant or a run-time format: B, O, Z,
+/// E, D, EN, kP, G, G0, the sign, rounding and decimal modes, field overflow, infinities,
+/// reversion, tabs, and the record bounds of an internal file (F2018 12.11.4).
+#[test]
+#[cfg(feature = "std")]
+fn formatted_output_edits_each_value_as_its_descriptor_says() {
+    let src = r#"
+program edits
+  implicit none
+  character(len=24) :: b, r(3)
+  character(len=40) :: long
+  character(len=6) :: short, two(2)
+  character(len=20) :: f
+  character(len=4) :: fa(3) = ['(I1,', 'zzzz', ' I4)']
+  character(len=3) :: fg(3, 2)
+  integer :: ios
+  real(8) :: x = 1234.5678d0, inf, zero = 0
+  inf = 1 / zero
+  write(b, '(B8.8,O5,Z5)') 5, 8, 255
+  if (b /= '00000101   10   FF') stop 1
+  write(b, '(SP,I4,F6.2,SS,I3)') 5, 1.5d0, 7
+  if (b /= '  +5 +1.50  7') stop 2
+  write(b, '(E12.4,D12.4)') x, x
+  if (b /= '  0.1235E+04  0.1235D+04') stop 3
+  write(b, '(EN12.4,1PE12.4)') -0.000123456d0, x
+  if (b /= '************  1.2346E+03') stop 4
+  write(b, '(2PF10.2,E12.4E3)') x, x
+  if (b /= ' 123456.78 12.346E+002') stop 5
+  write(b, '(G12.4,DC,F8.2)') x, x
+  if (b /= '   1235.     1234,57') stop 6
+  write(b, '(RU,F8.2,RD,F8.2)') 1.005d0, 1.005d0
+  if (b /= '    1.01    1.00') stop 7
+  write(b, '(3F5.2)') 0.125d0, 0.375d0, 2.5d0
+  if (b /= ' 0.12 0.38 2.50') stop 8
+  write(b, '(G0)') 0.1d0
+  if (b /= '0.10000000000000001') stop 9
+  write(b, '(G0)') 1d100
+  if (b /= '0.10000000000000000E+101') stop 10
+  write(b, '(F10.3,F3.1,F2.1,ES9.1)') inf, -inf, inf, inf - inf
+  if (b /= '  Infinity*****      NaN') stop 11
+  write(r, '(I5,(I3,I2))') 1, 2, 3, 4, 5, 6
+  if (r(1) /= '    1  2 3' .or. r(2) /= '  4 5' .or. r(3) /= '  6') stop 12
+  f = '(SP,I3,(I3))'
+  write(r, f) 1, 2, 3
+  if (r(1) /= ' +1 +2' .or. r(2) /= ' +3') stop 13
+  write(b, '(A,T10,A,TL3,A)') 'abc', 'def', 'X'
+  if (b /= 'abc      Xef') stop 14
+  write(long, '(ES30.22,1X,Z0)') 5d-324, 1.5
+  if (long /= '  4.9406564584124654417657-324 3FC00000') stop 15
+  f = '(I3,'
+  write(b, f, iostat=ios) 5
+  if (ios /= 5006) stop 16
+  f = '(5X)'
+  write(b, f, iostat=ios) 5
+  if (ios /= 5006) stop 17
+  f = '(F8.2)'
+  write(b, f, iostat=ios) 5
+  if (ios /= 5006) stop 18
+  write(short, '(SP,I4,F6.2)', iostat=ios) 5, 1.5d0
+  if (ios /= -2 .or. short(1:4) /= '  +5') stop 19
+  write(short, '(I3,/)', iostat=ios) 1
+  if (ios /= -1 .or. short(1:3) /= '  1') stop 20
+  write(two, '(I3,/,I3)', iostat=ios) 1, 2
+  if (ios /= 0 .or. two(1) /= '  1' .or. two(2) /= '  2') stop 21
+  write(long, '(E40.3E20)') 1.5d0
+  if (long /= '             0.150E+00000000000000000001') stop 22
+  write(long, '(EX0.3,1X,EX0.0,1X,EX0.0)') 1.5d0, -0.75d0, transfer(1_8, 1d0)
+  if (long /= '0X1.800P+0 -0X1.8P-1 0X1.P-1074') stop 23
+  write(b, fa(1:3:2)) 6, 7
+  if (b /= '6   7') stop 24
+  fg = reshape(['(I2', ',  ', 'X, ', 'I3)', '   ', '   '], [3, 2])
+  write(b, fg) 3, 4
+  if (b /= ' 3   4') stop 25
+  open(10, status='scratch')
+  f = '(I3)'
+  write(10, f, iostat=ios) 'x'
+  write(10, '(A)') 'z'
+  rewind(10)
+  read(10, '(A)') b
+  if (ios /= 5006 .or. b /= 'z') stop 26
+  close(10)
+end program
+"#;
+    assert_eq!(run_all(src), 0);
+}
+
+/// A format given at run time is checked by the grammar the compile-time check uses.
+#[test]
+#[cfg(feature = "std")]
+fn a_format_given_at_run_time_follows_the_constant_format_grammar() {
+    let mut src = String::from(
+        "program corpus\n  implicit none\n  character(len=80) :: f\n  character(len=20) :: b\n  integer :: ios\n",
+    );
+    for (n, (spec, valid)) in FORMAT_CORPUS.iter().enumerate() {
+        let spec = spec.replace('\'', "''");
+        src += &format!(
+            "  f = '{spec}'\n  write(b, f, iostat=ios)\n  if ((ios == 0) .neqv. .{valid}.) stop {}\n",
+            n + 1
+        );
+    }
+    src += "end program\n";
+    let rc = run_all(&src);
+    assert_eq!(rc, 0, "{:?}", FORMAT_CORPUS.get(rc.max(1) as usize - 1));
+}
+
 /// The end of a program -- its last statement, STOP, and the EXIT intrinsic -- closes
 /// the units it connected, and FLUSH of a unit with no file flushes `stdout`, while the
 /// process holds the lock of a stream the program does not own. The C library's other

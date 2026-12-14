@@ -955,6 +955,25 @@ impl<'a> ModuleIrGen<'a> {
         b.load(addr, LoadKind::I64)
     }
 
+    /// The entry of C function `name` returning `long long`, which the link takes from
+    /// the C library sources it offers, as it does an external procedure.
+    pub fn ensure_runtime_c_fn(&mut self, name: &'static str) -> usize {
+        if let Some(&pc) = self.runtime_pcs.get(name) {
+            return pc;
+        }
+        let pc = self.alloc_ent_pc();
+        let mut sym = make_symbol(String::from(name), Token::Id as i64);
+        sym.class = Token::Fun as i64;
+        sym.val = pc as i64;
+        sym.defined_here = false;
+        sym.linkage = Linkage::External;
+        sym.type_ = Ty::LongLong as i64;
+        self.symbols.push(sym);
+        self.extern_function_imports.push((pc, String::from(name)));
+        self.runtime_pcs.insert(name, pc);
+        pc
+    }
+
     pub fn ensure_libc_fn(
         &mut self,
         name: &str,

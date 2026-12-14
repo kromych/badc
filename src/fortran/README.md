@@ -72,10 +72,16 @@ It is the opt-in `fortran` Cargo feature, part of neither `default` nor `full`
    - W^X-safe static-link wrapper thunks for internal `CONTAINS` procedures
      passed as actual procedure arguments or assigned to procedure pointers.
    - Zero-dependency runtime helpers synthesized directly into SSA IR on demand
-     (formatted/list-directed/internal-file I/O over `libc`, string compare and
+     (list-directed/internal-file I/O over `libc`, string compare and
      space-padded copy, power helpers, RNG) using `libc`/`libm` bindings, and
      on Windows kernel32's `SetHandleInformation`, which keeps a scratch
      file's handle from child processes.
+   - Formatted output through `libc/lib/fortran_fmt.c`, a C library source the
+     link joins: it parses a constant and a run-time format alike and edits
+     each value from its exact decimal expansion (F2018 13.7), so the output
+     does not depend on the platform's `printf`. The compile-time check of a
+     constant format follows the same grammar. `scripts/fortran_format_diff.py`
+     compares the output with gfortran's.
 
 ## CLI usage
 
@@ -116,9 +122,10 @@ measured against.
   derived types are not implemented.
 * Fortran 2003/2008/2018 constructs not yet implemented include `ENUM`,
   `SELECT RANK`, coarrays, and `ASYNC` I/O.
-* `FORMAT` edit descriptors beyond
-  `I`/`F`/`E`/`D`/`G`/`ES`/`EN`/`L`/`A`/`X`/`T`/`/`/`P` and repeat groups
-  are partial.
+* Formatted input reads the edit descriptors `I`/`F`/`E`/`D`/`G`/`ES`/`EN`/
+  `L`/`A`/`X`/`T`/`/` and repeat groups of a constant format; the `B`/`O`/`Z`
+  descriptors, the scale factor, and the blank, rounding and decimal modes
+  are partial on input.
 * A formatted direct-access `READ` takes records of at most 4095 characters.
 * `REAL(16)` (quad precision) maps to IEEE 754 `f64` (`real128 = 8`).
 * Internal `CONTAINS` procedures passed as direct call arguments save and

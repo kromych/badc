@@ -12,6 +12,7 @@ use crate::fortran::span::Span;
 use crate::fortran::types::*;
 
 use super::super::const_eval::eval_const_expr;
+use super::super::format::format_diagnostic;
 use super::super::{
     DeclRole, ExternalNameInfo, ModuleProcSig, apply_implicit_rules, bind_procedure_decl_sig,
     check_derived_group_layout, check_entity_init_valid, collect_attr_decls,
@@ -128,7 +129,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
         self.prescan_const_scope_names(&st);
         self.collect_decl_attrs(&mut st);
         // Also collect FORMAT statements inside the executable body (they may appear anywhere!).
-        collect_body_formats(raw_body, &mut self.formats);
+        collect_body_formats(raw_body, &mut self.formats, &mut self.ctx.errors);
 
         self.shadow_dummy_and_result_names(&st);
         if let Some(isig) = inherited_sig {
@@ -620,12 +621,12 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                         self.shadowed_host_names.insert(gname.clone());
                     }
                 }
-                DeclStmt::Format {
-                    label: Some(lbl),
-                    spec,
-                    ..
-                } => {
-                    self.formats.insert(*lbl, spec.clone());
+                DeclStmt::Format { label, spec, span } => {
+                    let err = format_diagnostic(&format!("({spec})"), *span);
+                    self.ctx.errors.extend(err);
+                    if let Some(lbl) = label {
+                        self.formats.insert(*lbl, spec.clone());
+                    }
                 }
                 DeclStmt::Namelist { groups, .. } => {
                     for (gname, vars) in groups {

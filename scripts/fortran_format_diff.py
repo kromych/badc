@@ -1,0 +1,403 @@
+#!/usr/bin/env python3
+"""Differential test of badc's Fortran formatted output against gfortran.
+
+A case is one value written under one format. The values are generated from a
+seed: the edge cases of IEEE 754 binary64 and binary32 (signed zeros,
+subnormals, the extremes, infinities and NaN, decimal ties) and of the integer
+kinds, then random bit patterns and random decimal values. The formats are
+generated from the F2018 13.7 edit descriptors with random widths, digit
+counts, exponent widths, scale factors, sign modes, rounding modes and decimal
+modes, so a field too narrow for its value, which prints asterisks, is common.
+
+Every case writes to an internal file under a format held in a CHARACTER
+variable, with IOSTAT=, and prints the record or the fact that the statement
+failed: a format the processor refuses at run time is part of the comparison.
+`--constant` writes the formats as constants instead, the compile-time path of
+the same edit descriptors; a format gfortran refuses at compile time stays a
+run-time one.
+
+The cases are split into programs of `--chunk` cases. Each program is built by
+gfortran and by badc (natively, unless `--jit`), both run, and the lines are
+compared. A program badc fails to build is reported with its first error; one
+gfortran fails to build is a defect of the generator and stops the run.
+
+Some differences are expected and counted apart, each for a measured reason
+(`EXPECTED`). Exit status: 0 when every other case agrees, 1 when one does
+not, 2 when gfortran or badc is missing. `--self-test` checks the generator and the comparison and
+needs neither compiler.
+"""
+
+from __future__ import annotations
+
+import argparse
+import fractions
+import os
+import pathlib
+import random
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+
+REPO = pathlib.Path(__file__).resolve().parent.parent
+
+# Values (as bit patterns) every run includes.
+EDGE_F64 = [
+    0.0, -0.0, 1.0, -1.0, 0.1, 0.5, 1.5, 2.5, 0.125, 0.375, 0.625, 1e-5, 9.995,
+    99.95, 999.5, 1234.5678, -0.000123456, 1e10, 1e15, 1e16, 1e22, 1e23,
+    123456789012345678.0, 0.1 + 0.2, 1 / 3, 2 / 3, 3.141592653589793,
+    2.718281828459045, 0.25, 0.75, 1.25, 2.675, 0.045, 5e-1, 9.5, 95.0, 0.95,
+    1.7976931348623157e308, 2.2250738585072014e-308, 2.2250738585072009e-308,
+    5e-324, 5e-310, 1e-300, 1e300, 4503599627370496.5, 9007199254740993.0,
+]
+SPECIAL_F64 = [0x7FF0000000000000, 0xFFF0000000000000, 0x7FF8000000000000]
+EDGE_I64 = [0, 1, -1, 7, -7, 42, 255, 256, -256, 2**31 - 1, -(2**31), 2**63 - 1, -(2**63)]
+
+SIGN_MODES = ["", "", "", "SP,", "SS,", "S,"]
+ROUND_MODES = ["", "", "", "RU,", "RD,", "RZ,", "RN,", "RC,", "RP,"]
+DECIMAL_MODES = ["", "", "", "", "DC,", "DP,"]
+
+
+def f64_bits(x: float) -> int:
+    return struct.unpack("<Q", struct.pack("<d", x))[0]
+
+
+def f32_bits(x: float) -> int:
+    return struct.unpack("<I", struct.pack("<f", x))[0]
+
+
+def signed(bits: int, width: int) -> int:
+    return bits - (1 << width) if bits >> (width - 1) else bits
+
+
+def random_f64_bits(rng: random.Random) -> int:
+    pick = rng.random()
+    if pick < 0.4:
+        return rng.getrandbits(63) | (rng.getrandbits(1) << 63)
+    if pick < 0.5:
+        # A subnormal.
+        return rng.getrandbits(52) | (rng.getrandbits(1) << 63)
+    # A decimal value of a few digits, the kind a program prints.
+    digits = rng.randint(1, 17)
+    mantissa = rng.randint(1, 10**digits - 1)
+    exp = rng.randint(-30, 30)
+    return f64_bits(float(f"{'-' if rng.random() < 0.3 else ''}{mantissa}e{exp}"))
+
+
+def values(rng: random.Random, count: int) -> list[tuple[str, int]]:
+    """(kind, bits) pairs: `r8` binary64, `r4` binary32, `i4` and `i8` integers."""
+    out: list[tuple[str, int]] = [("r8", f64_bits(x)) for x in EDGE_F64]
+    out += [("r8", b) for b in SPECIAL_F64]
+    out += [("r4", f32_bits(x)) for x in EDGE_F64 if abs(x) < 3e38]
+    out += [("i8", v & (2**64 - 1)) for v in EDGE_I64]
+    out += [("i4", v & (2**32 - 1)) for v in EDGE_I64 if -(2**31) <= v < 2**31]
+    while len(out) < count:
+        pick = rng.random()
+        if pick < 0.6:
+            out.append(("r8", random_f64_bits(rng)))
+        elif pick < 0.75:
+            out.append(("r4", rng.getrandbits(32)))
+        else:
+            width = rng.choice([32, 64])
+            v = rng.choice([rng.getrandbits(width), rng.randint(-1000, 1000) & (2**width - 1)])
+            out.append(("i4" if width == 32 else "i8", v))
+    return out
+
+
+def real_descriptor(rng: random.Random) -> str:
+    w = rng.randint(0, 30)
+    d = rng.randint(0, 12)
+    e = rng.randint(1, 4)
+    kind = rng.choice(["F", "E", "ES", "EN", "D", "G", "G0", "Z", "B", "O"])
+    if kind == "F":
+        return f"F{w}.{d}"
+    if kind == "G0":
+        return rng.choice(["G0", f"G0.{d}"])
+    if kind in "ZBO":
+        return f"{kind}{w}" if rng.random() < 0.5 else f"{kind}{w}.{d}"
+    w = max(w, 1)
+    exp = f"E{e}" if kind != "D" and rng.random() < 0.3 else ""
+    return f"{kind}{w}.{d}{exp}"
+
+
+def integer_descriptor(rng: random.Random) -> str:
+    w = rng.randint(0, 70)
+    kind = rng.choice(["I", "I", "B", "O", "Z", "G"])
+    if kind == "G":
+        return f"G{max(w, 1)}"
+    if rng.random() < 0.4:
+        return f"{kind}{w}.{rng.randint(0, w if w else 20)}"
+    return f"{kind}{w}"
+
+
+def format_for(rng: random.Random, kind: str) -> str:
+    desc = integer_descriptor(rng) if kind[0] == "i" else real_descriptor(rng)
+    scale = ""
+    if kind[0] == "r" and rng.random() < 0.3:
+        scale = f"{rng.randint(-3, 3)}P,"
+    modes = rng.choice(SIGN_MODES) + rng.choice(ROUND_MODES) + rng.choice(DECIMAL_MODES)
+    return f"({modes}{scale}{desc})"
+
+
+def cases(seed: int, count: int) -> list[tuple[str, int, str]]:
+    rng = random.Random(seed)
+    return [(k, b, format_for(rng, k)) for k, b in values(rng, count)]
+
+
+DECLS = {
+    "r8": ("real(8)", "integer(8)"),
+    "r4": ("real(4)", "integer(4)"),
+    "i8": ("integer(8)", "integer(8)"),
+    "i4": ("integer(4)", "integer(4)"),
+}
+
+
+def int_literal(bits: int, kind: str) -> str:
+    width = 64 if kind.endswith("8") else 32
+    v = signed(bits, width)
+    suffix = "_8" if width == 64 else ""
+    # The most negative value has no literal: write it as an expression.
+    return f"({v + 1}{suffix} - 1{suffix})" if v == -(2 ** (width - 1)) else f"{v}{suffix}"
+
+
+def program(chunk: list[tuple[str, int, str]], constant: bool, runtime: set[int] = frozenset()) -> str:
+    """One program writing each case of `chunk` as `<index> [<record>]` or `<index> ERR`,
+    under constant formats with `constant` but for the cases in `runtime`."""
+    lines = [
+        "program fmtdiff",
+        "  implicit none",
+        "  character(len=200) :: buf",
+        "  character(len=40) :: f",
+        "  integer :: ios",
+        "  real(8) :: r8",
+        "  real(4) :: r4",
+        "  integer(8) :: i8, b8",
+        "  integer(4) :: i4, b4",
+    ]
+    for n, (kind, bits, fmt) in enumerate(chunk):
+        width = 64 if kind.endswith("8") else 32
+        var = kind
+        if kind[0] == "r":
+            holder = "b8" if width == 64 else "b4"
+            lines.append(f"  {holder} = {int_literal(bits, kind)}")
+            lines.append(f"  {var} = transfer({holder}, {var})")
+        else:
+            lines.append(f"  {var} = {int_literal(bits, kind)}")
+        if constant and n not in runtime:
+            lines.append(f"  write(buf, '{fmt}', iostat=ios) {var}")
+        else:
+            lines.append(f"  f = '{fmt}'")
+            lines.append(f"  write(buf, f, iostat=ios) {var}")
+        lines.append(f"  call show({n}, buf, ios)")
+    lines += [
+        "contains",
+        "  subroutine show(n, buf, ios)",
+        "    integer, intent(in) :: n, ios",
+        "    character(len=*), intent(in) :: buf",
+        "    if (ios == 0) then",
+        "      write(*, '(I0,A,A,A)') n, ' [', trim(buf), ']'",
+        "    else",
+        "      write(*, '(I0,A)') n, ' ERR'",
+        "    end if",
+        "  end subroutine show",
+        "end program fmtdiff",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def describe(case: tuple[str, int, str]) -> str:
+    kind, bits, fmt = case
+    width = 64 if kind.endswith("8") else 32
+    if kind == "r8":
+        shown = repr(struct.unpack("<d", struct.pack("<Q", bits))[0])
+    elif kind == "r4":
+        shown = repr(struct.unpack("<f", struct.pack("<I", bits))[0])
+    else:
+        shown = str(signed(bits, width))
+    return f"{kind} {shown} (0x{bits:0{width // 4}x}) {fmt}"
+
+
+# Differences with a known cause, measured with gfortran 16.
+EXPECTED = {
+    # F2018 13.7.2.3.8: RU and RD give the nearest representable value above or
+    # below. gfortran first rounds to nearest 20 digits past the field's last
+    # one for a real(8) value, 12 for a real(4) one, so it prints zero for a
+    # smaller value: RU,F6.2 of 4.9d-23 is 0.00, RD,F19.1 of -1e-14 is -0.0.
+    "far-below": "gfortran's RU and RD round a value far below the last digit to zero",
+    # F2018 13.7.2.4: Zw.0 and Ow.0 print blanks only for a zero internal value.
+    "m-zero": "gfortran prints blanks for Zw.0 and Ow.0 of every real(8) value",
+    # The IR carries a real(4) value as binary64; widening quiets a signaling NaN.
+    "snan32": "badc quiets a real(4) signaling NaN",
+}
+
+FORMAT_RE = re.compile(
+    r"\((?P<modes>(?:[A-Z]+,)*)(?:(?P<k>-?\d)P,)?(?P<desc>[A-Z]+)(?P<w>\d+)(?:\.(?P<d>\d+))?(?:E\d+)?\)"
+)
+
+
+def expected(case: tuple[str, int, str], want: str, have: str) -> str | None:
+    """The `EXPECTED` key for a difference, or None."""
+    kind, bits, fmt = case
+    m = FORMAT_RE.fullmatch(fmt)
+    if not m:
+        return None
+    desc, d = m["desc"], m["d"]
+    if kind == "r8" and desc in ("Z", "O") and d == "0":
+        return "m-zero"
+    snan32 = (bits >> 23) & 0xFF == 0xFF and not bits >> 22 & 1 and bits & 0x3FFFFF
+    if kind == "r4" and desc in ("B", "O", "Z") and snan32:
+        return "snan32"
+    if desc == "F" and re.search(r"\bR[UD],", m["modes"]) and kind[0] == "r":
+        fmt64, raw = ("<d", struct.pack("<Q", bits)) if kind == "r8" else ("<f", struct.pack("<I", bits))
+        v = fractions.Fraction(struct.unpack(fmt64, raw)[0])
+        scaled = abs(v) * fractions.Fraction(10) ** (int(d) + int(m["k"] or 0))
+        zero = not re.search(r"[1-9]", want.split("[", 1)[-1])
+        one_up = have[::-1].replace("1", "0", 1)[::-1] == want
+        guard = 20 if kind == "r8" else 12
+        if v and scaled < fractions.Fraction(1, 2 * 10**guard) and zero and one_up:
+            return "far-below"
+    return None
+
+
+def compare(chunk, reference: str, got: str, counts: dict[str, int], skip=frozenset()) -> list[str]:
+    """One line per case but `skip` whose output differs, but for those `expected`, which
+    `counts` tallies."""
+    want = reference.splitlines()
+    have = got.splitlines()
+    out = []
+    for n, case in enumerate(chunk):
+        a = want[n] if n < len(want) else "<missing>"
+        b = have[n] if n < len(have) else "<missing>"
+        if a == b or n in skip:
+            continue
+        reason = expected(case, a, b)
+        if reason:
+            counts[reason] = counts.get(reason, 0) + 1
+        else:
+            out.append(f"{describe(case)}\n    gfortran: {a}\n    badc:     {b}")
+    return out
+
+
+def constant_refused(src: pathlib.Path, chunk, errors: str) -> set[int]:
+    """The cases whose constant format one of gfortran's `errors` names."""
+    lines = src.read_text().splitlines()
+    named = {lines[int(m) - 1] for m in re.findall(rf"^{re.escape(str(src))}:(\d+):", errors, re.M)}
+    return {n for n, (_, _, fmt) in enumerate(chunk) if any(f"'{fmt}'" in line for line in named)}
+
+
+def build_and_run(cmd: list[str], exe: pathlib.Path, run_jit: bool) -> tuple[bool, str]:
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+    if r.returncode != 0:
+        return False, (r.stderr or r.stdout).strip() or f"rc={r.returncode}"
+    if run_jit:
+        return True, r.stdout
+    r = subprocess.run([str(exe)], capture_output=True, text=True, timeout=600)
+    return True, r.stdout
+
+
+def run(args) -> int:
+    gfortran = shutil.which(args.gfortran)
+    badc = pathlib.Path(args.badc)
+    if not gfortran or not badc.exists():
+        print(f"missing: {'gfortran' if not gfortran else badc}", file=sys.stderr)
+        return 2
+    all_cases = cases(args.seed, args.count)
+    if args.work:
+        os.makedirs(args.work, exist_ok=True)
+    work = pathlib.Path(tempfile.mkdtemp(prefix="fmtdiff-", dir=args.work))
+    failures = 0
+    counts: dict[str, int] = {}
+    for start in range(0, len(all_cases), args.chunk):
+        chunk = all_cases[start : start + args.chunk]
+        src = work / f"c{start}.f90"
+        gexe = work / f"g{start}"
+        runtime: set[int] = set()
+        shown: set[int] = set()
+        bcmd = [str(badc), str(src)] + (["--jit"] if args.jit else ["-o", str(work / f"b{start}")])
+        while True:
+            src.write_text(program(chunk, args.constant, runtime))
+            ok, ref = build_and_run([gfortran, "-o", str(gexe), str(src)], gexe, False)
+            refused = constant_refused(src, chunk, ref) - runtime if not ok and args.constant else set()
+            if refused:
+                runtime |= refused
+                continue
+            if not ok:
+                print(f"gfortran rejects {src}: {ref.splitlines()[0]}", file=sys.stderr)
+                return 1
+            ok, got = build_and_run(bcmd, work / f"b{start}", args.jit)
+            refused = constant_refused(src, chunk, got) - runtime if not ok and args.constant else set()
+            if not refused:
+                break
+            # A constant badc refuses at compile time agrees with one gfortran
+            # refuses at run time.
+            want = ref.splitlines()
+            for n in sorted(refused):
+                if n >= len(want) or want[n] != f"{n} ERR":
+                    print(f"{describe(chunk[n])}\n    gfortran: {want[n] if n < len(want) else '<missing>'}")
+                    print("    badc:     refused at compile time")
+                    shown.add(n)
+            runtime |= refused
+        failures += len(shown)
+        if not ok:
+            print(f"badc rejects {src}: {got.splitlines()[0]}")
+            failures += len(chunk)
+            continue
+        diffs = compare(chunk, ref, got, counts, shown)
+        failures += len(diffs)
+        for d in diffs[: args.show]:
+            print(d)
+    print(f"{len(all_cases)} cases, {failures} differ (seed {args.seed})")
+    for key, n in sorted(counts.items()):
+        print(f"  {n} expected: {EXPECTED[key]}")
+    if not args.keep:
+        shutil.rmtree(work, ignore_errors=True)
+    else:
+        print(f"kept {work}")
+    return 1 if failures else 0
+
+
+def self_test() -> int:
+    a = cases(7, 300)
+    assert a == cases(7, 300), "generation is not deterministic"
+    assert len(a) == 300 and {k for k, _, _ in a} == {"r8", "r4", "i8", "i4"}
+    assert int_literal(2**63, "i8") == "(-9223372036854775807_8 - 1_8)"
+    assert int_literal(5, "i4") == "5"
+    src = program(a[:3], False)
+    assert src.count("call show(") == 3 and "write(buf, f, iostat=ios)" in src
+    assert "write(buf, '(" in program(a[:1], True)
+    counts: dict[str, int] = {}
+    diffs = compare(a[:2], "0 [x]\n1 [y]\n", "0 [x]\n1 [z]\n", counts)
+    assert len(diffs) == 1 and "badc:     1 [z]" in diffs[0]
+    assert len(compare(a[:2], "0 [x]\n1 [y]\n", "0 [x]\n", counts)) == 1 and not counts
+    tiny = ("r8", f64_bits(4.9e-23), "(RU,F6.2)")
+    assert expected(tiny, "0 [  0.00]", "0 [  0.01]") == "far-below"
+    assert expected(("r8", f64_bits(9e-23), "(RU,F6.2)"), "0 [  0.01]", "0 [  0.02]") is None
+    assert expected(("r4", f32_bits(-1e-14), "(RD,F5.1)"), "0 [ -0.0]", "0 [ -0.1]") == "far-below"
+    assert expected(("r4", f32_bits(-1e-13), "(RD,F5.1)"), "0 [ -0.0]", "0 [ -0.1]") is None
+    assert expected(("r8", f64_bits(1.5), "(SP,Z8.0)"), "0 []", "0 [********]") == "m-zero"
+    assert expected(("r4", 0xFF8E176F, "(Z9)"), "0 [ FF8E176F]", "0 [ FFCE176F]") == "snan32"
+    print("fortran_format_diff self-test: ok")
+    return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--badc", default=str(REPO / "target/release/badc"))
+    ap.add_argument("--gfortran", default=os.environ.get("GFORTRAN", "gfortran"))
+    ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--count", type=int, default=2000)
+    ap.add_argument("--chunk", type=int, default=400)
+    ap.add_argument("--show", type=int, default=20, help="differences printed per program")
+    ap.add_argument("--constant", action="store_true", help="constant formats instead of run-time ones")
+    ap.add_argument("--jit", action="store_true", help="run badc's programs under --jit")
+    ap.add_argument("--work", default=None, help="directory for the generated programs")
+    ap.add_argument("--keep", action="store_true", help="keep the generated programs")
+    ap.add_argument("--self-test", action="store_true")
+    args = ap.parse_args()
+    return self_test() if args.self_test else run(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

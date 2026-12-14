@@ -447,10 +447,7 @@ pub(super) struct FmtPlan {
     pub(super) pass1_end: usize,
     pub(super) revert_step: usize,
     pub(super) tail_trail: Vec<FmtItem>,
-    pub(super) tail_trail_no_advance: bool,
     pub(super) tail_revert: Vec<FmtItem>,
-    pub(super) tail_revert_no_advance: bool,
-    pub(super) has_no_advance: bool,
 }
 
 fn parse_steps_slice(
@@ -513,8 +510,7 @@ fn parse_steps_slice(
 }
 
 pub(super) fn build_fmt_plan(flat: &[FmtItem], revert_idx: usize) -> FmtPlan {
-    let (mut steps, starts, tail_trail, tail_trail_no_advance, tail_revert, tail_revert_no_advance) =
-        parse_steps_slice(flat);
+    let (mut steps, starts, tail_trail, _, tail_revert, _) = parse_steps_slice(flat);
     let pass1_end = steps.len();
     let mut revert_step = 0usize;
 
@@ -531,12 +527,6 @@ pub(super) fn build_fmt_plan(flat: &[FmtItem], revert_idx: usize) -> FmtPlan {
             }
         }
     }
-
-    let has_no_advance = tail_trail_no_advance
-        || tail_revert_no_advance
-        || steps
-            .iter()
-            .any(|s| s.trail_no_advance || s.data_no_advance);
 
     let mut runs: Vec<FmtStepRun> = Vec::new();
     let is_split = revert_step > pass1_end;
@@ -575,10 +565,7 @@ pub(super) fn build_fmt_plan(flat: &[FmtItem], revert_idx: usize) -> FmtPlan {
         pass1_end,
         revert_step,
         tail_trail,
-        tail_trail_no_advance,
         tail_revert,
-        tail_revert_no_advance,
-        has_no_advance,
     }
 }
 
@@ -594,56 +581,6 @@ impl FmtPlan {
             self.steps.len()
         }
     }
-
-    pub(super) fn step_for_idx(&self, idx: usize) -> Option<&FmtStep> {
-        if self.is_split() {
-            if idx < self.pass1_end {
-                self.steps.get(idx)
-            } else if idx > self.pass1_end {
-                self.steps.get(idx - 1)
-            } else {
-                None
-            }
-        } else {
-            self.steps.get(idx)
-        }
-    }
-
-    pub(super) fn needs_revert(&self, idx: usize) -> bool {
-        idx == self.pass1_end || idx >= self.rev_end()
-    }
-}
-
-pub(super) fn derived_has_dynamic_io_count(
-    types: &TypeTable,
-    did: DerivedId,
-    depth: usize,
-) -> bool {
-    if depth >= 16 {
-        return false;
-    }
-    types.get_derived(did).fields.iter().any(|f| {
-        f.ty.is_array()
-            || f.is_pointer
-            || f.is_allocatable
-            || matches!(
-                f.ty.base,
-                BaseType::Derived(sub) if derived_has_dynamic_io_count(types, sub, depth + 1)
-            )
-    })
-}
-
-pub(super) fn io_items_have_dynamic_count(types: &TypeTable, items: &[HirIoItem]) -> bool {
-    items.iter().any(|it| match it {
-        HirIoItem::ImpliedDo { .. } => true,
-        HirIoItem::Expr(e) => {
-            e.ty.is_array()
-                || matches!(
-                    e.ty.base,
-                    BaseType::Derived(did) if derived_has_dynamic_io_count(types, did, 0)
-                )
-        }
-    })
 }
 
 pub(super) fn fixed_read_width(desc: Option<&FmtItem>) -> Option<usize> {

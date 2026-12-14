@@ -1,0 +1,958 @@
+// Formatted output for the Fortran frontend (Fortran 2018 13): the format is
+// parsed at run time, a constant one and a computed one alike, and each value
+// is edited from its exact decimal expansion. The frontend passes the values
+// of the output list one at a time and writes each record the engine hands
+// back to its unit or internal file.
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef long long i64;
+typedef unsigned long long u64;
+
+enum {
+    K_END, K_LIT, K_OPEN, K_CLOSE, K_SLASH, K_COLON, K_DOLLAR, K_X, K_TL, K_T,
+    K_P, K_SIGN, K_ROUND, K_DECIMAL, K_BLANK,
+    // Data edit descriptors, from here on.
+    K_I, K_B, K_O, K_Z, K_F, K_E, K_D, K_EN, K_ES, K_EX, K_G, K_L, K_A,
+};
+
+// Rounding modes; RP and no mode at all round as RN, as gfortran does.
+enum { R_N, R_U, R_D, R_Z, R_C };
+
+// IOSTAT= values, those of gfortran.
+enum { E_END = -1, E_EOR = -2, E_FORMAT = 5006, E_MEMORY = 5014 };
+
+struct item {
+    int kind, rep, w, d, e;
+    int lit, len; // K_LIT: literal in the pool
+    int match;    // K_OPEN / K_CLOSE: the other parenthesis
+    int left;     // K_OPEN: repetitions left
+};
+
+// The frontend reserves 128 bytes for the state and reads the record from
+// `rec` and `len`. A file of `nrecs` records of `reclen` characters, an
+// internal file, bounds them; -1 does not.
+struct fmt {
+    char *rec;
+    i64 len, cap, pos, reclen, nrecs;
+    struct item *items;
+    char *pool;
+    const char *msg;
+    int n, pc, rep_left, revert;
+    int scale, sign, round, comma;
+    int status, ready, no_advance, consumed;
+    int room; // the width the optional zero of a G0 or E0 field fits in
+};
+_Static_assert(sizeof(struct fmt) <= 128, "the frontend reserves 128 bytes");
+
+static void fail(struct fmt *s, int status, const char *msg) {
+    if (!s->status) {
+        s->status = status;
+        s->msg = msg;
+    }
+}
+
+static int up(int c) {
+    return c >= 'a' && c <= 'z' ? c - 32 : c;
+}
+
+struct parser {
+    const char *f;
+    i64 i, n;
+    struct item *items;
+    int count, cap;
+    char *pool;
+    int pool_len;
+};
+
+static int peek(struct parser *p) {
+    while (p->i < p->n && (p->f[p->i] == ' ' || p->f[p->i] == '\t'))
+        p->i++;
+    return p->i < p->n ? up((unsigned char)p->f[p->i]) : 0;
+}
+
+static int number(struct parser *p, int *out) {
+    if (peek(p) < '0' || peek(p) > '9')
+        return 0;
+    long v = 0;
+    while (peek(p) >= '0' && peek(p) <= '9') {
+        v = v * 10 + (p->f[p->i++] - '0');
+        if (v > 100000000)
+            return -1;
+    }
+    *out = (int)v;
+    return 1;
+}
+
+static struct item *add(struct parser *p, int kind) {
+    if (p->count == p->cap) {
+        int cap = p->cap ? p->cap * 2 : 16;
+        struct item *g = realloc(p->items, (size_t)cap * sizeof *g);
+        if (!g)
+            return 0;
+        p->items = g;
+        p->cap = cap;
+    }
+    struct item *it = &p->items[p->count++];
+    memset(it, 0, sizeof *it);
+    it->kind = kind;
+    it->rep = 1;
+    it->w = it->d = it->e = -1;
+    return it;
+}
+
+static int literal(struct parser *p, const char *s, int len) {
+    char *g = realloc(p->pool, (size_t)p->pool_len + (size_t)len + 1);
+    if (!g)
+        return -1;
+    p->pool = g;
+    memcpy(g + p->pool_len, s, (size_t)len);
+    int at = p->pool_len;
+    p->pool_len += len;
+    return at;
+}
+
+// `w[.d[Ee]]` of a data edit descriptor: `.d` required with `need_d` but for
+// G0, `Ee` allowed with `allow_e`.
+static int widths(struct parser *p, struct item *it, int need_d, int allow_e) {
+    if (number(p, &it->w) <= 0)
+        return 0;
+    if (peek(p) != '.')
+        return !need_d || (it->w == 0 && it->kind == K_G);
+    p->i++;
+    if (number(p, &it->d) <= 0)
+        return 0;
+    if (!allow_e || peek(p) != 'E')
+        return 1;
+    p->i++;
+    return number(p, &it->e) > 0 && it->e > 0;
+}
+
+// The data edit descriptor `c` (consumed), `c2` following it.
+static int data(struct parser *p, int c, int c2, int rep) {
+    static const char kinds[] = "IBOZFDGLAE";
+    static const int kind_of[] = {K_I, K_B, K_O, K_Z, K_F, K_D, K_G, K_L, K_A, K_E};
+    const char *at = c ? strchr(kinds, c) : 0;
+    if (!at)
+        return 0;
+    int k = kind_of[at - kinds];
+    if (k == K_E && (c2 == 'N' || c2 == 'S' || c2 == 'X')) {
+        k = c2 == 'N' ? K_EN : c2 == 'S' ? K_ES : K_EX;
+        p->i++;
+    }
+    struct item *it = add(p, k);
+    if (!it)
+        return 0;
+    it->rep = rep;
+    switch (k) {
+    case K_I: case K_B: case K_O: case K_Z:
+        return widths(p, it, 0, 0) && !(it->d > it->w && it->w > 0);
+    case K_F: case K_D:
+        return widths(p, it, 1, 0);
+    case K_L:
+        return number(p, &it->w) >= 0;
+    case K_A:
+        return number(p, &it->w) >= 0 && it->w != 0;
+    default:
+        return widths(p, it, 1, 1);
+    }
+}
+
+static int parse(struct parser *p) {
+    int depth = 0, last_top_open = -1, stack[64];
+    if (peek(p) != '(' || !add(p, K_OPEN))
+        return 0;
+    p->i++;
+    stack[depth++] = 0;
+    while (depth > 0) {
+        int c = peek(p);
+        struct item *it;
+        if (c == ',') {
+            p->i++;
+            continue;
+        }
+        if (c == ')') {
+            p->i++;
+            int open = stack[--depth];
+            if (!(it = add(p, depth ? K_CLOSE : K_END)))
+                return 0;
+            it->match = open;
+            p->items[open].match = p->count - 1;
+            if (depth == 1)
+                last_top_open = open;
+            continue;
+        }
+        if (c == '\'' || c == '"') {
+            int start = p->pool_len;
+            for (p->i++;; p->i++) {
+                if (p->i >= p->n)
+                    return 0;
+                if (p->f[p->i] == c && !(p->i + 1 < p->n && p->f[p->i + 1] == c))
+                    break;
+                p->i += p->f[p->i] == c;
+                if (literal(p, &p->f[p->i], 1) < 0)
+                    return 0;
+            }
+            p->i++;
+            if (!(it = add(p, K_LIT)))
+                return 0;
+            it->lit = start;
+            it->len = p->pool_len - start;
+            continue;
+        }
+        int sign = c == '+' || c == '-', num = 0;
+        p->i += sign;
+        int has = number(p, &num);
+        if (has < 0 || (sign && !has))
+            return 0;
+        int kind = peek(p);
+        if (!kind)
+            return 0;
+        p->i++;
+        if (kind == 'P') {
+            if (!has || !(it = add(p, K_P)))
+                return 0;
+            it->w = c == '-' ? -num : num;
+            continue;
+        }
+        if (sign || (has && num == 0))
+            return 0;
+        int rep = has ? num : 1;
+        if (kind == 'H' && has) {
+            if (p->i + num > p->n || !(it = add(p, K_LIT)))
+                return 0;
+            if ((it->lit = literal(p, p->f + p->i, num)) < 0)
+                return 0;
+            it->len = num;
+            p->i += num;
+            continue;
+        }
+        int c2 = peek(p);
+        if (kind == '(') {
+            if (depth == 64 || !(it = add(p, K_OPEN)))
+                return 0;
+            it->rep = rep;
+            stack[depth++] = p->count - 1;
+            continue;
+        }
+        // A count-less X is 1X, as gfortran takes it.
+        if (kind == '/' || kind == 'X') {
+            if (!(it = add(p, kind == '/' ? K_SLASH : K_X)))
+                return 0;
+            it->rep = it->w = rep;
+            continue;
+        }
+        if (!has)
+            switch (kind) {
+            case ':': case '$': case '\\':
+                if (!add(p, kind == ':' ? K_COLON : K_DOLLAR))
+                    return 0;
+                continue;
+            case 'T':
+                if (!(it = add(p, c2 == 'L' ? K_TL : c2 == 'R' ? K_X : K_T)))
+                    return 0;
+                p->i += c2 == 'L' || c2 == 'R';
+                if (number(p, &it->w) <= 0 || (it->kind == K_T && it->w == 0))
+                    return 0;
+                continue;
+            case 'S':
+                if (!(it = add(p, K_SIGN)))
+                    return 0;
+                it->w = c2 == 'P';
+                p->i += c2 == 'P' || c2 == 'S';
+                continue;
+            case 'B': case 'R': case 'D': {
+                const char *m = kind == 'B' ? "NZ" : kind == 'R' ? "NUDZCP" : "PC";
+                const char *at = c2 ? strchr(m, c2) : 0;
+                if (!at && kind != 'R')
+                    break;
+                if (!at || !(it = add(p, kind == 'B' ? K_BLANK : kind == 'R' ? K_ROUND : K_DECIMAL)))
+                    return 0;
+                it->w = (int)(at - m) % 5; // RP rounds as RN
+                p->i++;
+                continue;
+            }
+            }
+        if (!data(p, kind, c2, rep))
+            return 0;
+    }
+    if (last_top_open >= 0)
+        p->items[p->count - 1].match = last_top_open;
+    return 1;
+}
+
+static char *reserve(struct fmt *s, i64 n) {
+    i64 end = s->pos + n;
+    if (s->status)
+        return 0;
+    if (s->reclen >= 0 && end > s->reclen) {
+        fail(s, E_EOR, "end of record");
+        return 0;
+    }
+    if (end > s->cap) {
+        i64 cap = s->cap ? s->cap : 128;
+        while (cap < end)
+            cap *= 2;
+        char *g = realloc(s->rec, (size_t)cap);
+        if (!g) {
+            fail(s, E_MEMORY, "out of memory");
+            return 0;
+        }
+        s->rec = g;
+        s->cap = cap;
+    }
+    if (s->pos > s->len)
+        memset(s->rec + s->len, ' ', (size_t)(s->pos - s->len));
+    char *at = s->rec + s->pos;
+    s->pos = end;
+    if (end > s->len)
+        s->len = end;
+    return at;
+}
+
+static void put_bytes(struct fmt *s, const char *b, i64 n) {
+    char *at = reserve(s, n);
+    if (at)
+        memcpy(at, b, (size_t)n);
+}
+
+static void stars(struct fmt *s, i64 w) {
+    char *at = reserve(s, w);
+    if (at)
+        memset(at, '*', (size_t)w);
+}
+
+// A field of width `w` (its content when 0) holding `b` right-justified, or
+// asterisks when `b` does not fit.
+static void field(struct fmt *s, const char *b, i64 n, i64 w) {
+    if (w == 0)
+        w = n;
+    if (n > w) {
+        stars(s, w);
+        return;
+    }
+    char *at = reserve(s, w);
+    if (!at)
+        return;
+    memset(at, ' ', (size_t)(w - n));
+    memcpy(at + w - n, b, (size_t)n);
+}
+
+// |v| = 0.d[0]d[1]...d[n-1] x 10^x, without trailing zeros; n = 0 for zero.
+struct num {
+    char d[800];
+    int n, x, neg, inf, nan;
+};
+
+static void mul(unsigned *limb, int *nl, unsigned f) {
+    u64 carry = 0;
+    for (int i = 0; i < *nl; i++) {
+        u64 t = (u64)limb[i] * f + carry;
+        limb[i] = (unsigned)(t % 1000000000u);
+        carry = t / 1000000000u;
+    }
+    while (carry) {
+        limb[(*nl)++] = (unsigned)(carry % 1000000000u);
+        carry /= 1000000000u;
+    }
+}
+
+static void expand(double v, struct num *r) {
+    u64 bits;
+    memcpy(&bits, &v, sizeof bits);
+    r->neg = (int)(bits >> 63);
+    int be = (int)((bits >> 52) & 0x7ff);
+    u64 m = bits & ((1ull << 52) - 1);
+    r->n = r->x = r->inf = r->nan = 0;
+    if (be == 0x7ff) {
+        r->inf = m == 0;
+        r->nan = m != 0;
+        return;
+    }
+    if (be == 0 && m == 0)
+        return;
+    int e2 = be ? be - 1075 : -1074;
+    if (be)
+        m |= 1ull << 52;
+    while (!(m & 1)) {
+        m >>= 1;
+        e2++;
+    }
+    unsigned limb[100];
+    int nl = 0;
+    for (; m; m /= 1000000000u)
+        limb[nl++] = (unsigned)(m % 1000000000u);
+    for (int k = e2; k > 0; k -= 29)
+        mul(limb, &nl, 1u << (k < 29 ? k : 29));
+    for (int k = -e2; k > 0; k -= 13) {
+        unsigned f = 1;
+        for (int j = 0; j < (k < 13 ? k : 13); j++)
+            f *= 5;
+        mul(limb, &nl, f);
+    }
+    int n = 0;
+    for (int i = nl - 1; i >= 0; i--) {
+        char t[9];
+        unsigned l = limb[i];
+        for (int j = 8; j >= 0; j--, l /= 10)
+            t[j] = (char)('0' + l % 10);
+        int j = 0;
+        if (i == nl - 1)
+            while (j < 8 && t[j] == '0')
+                j++;
+        for (; j < 9; j++)
+            r->d[n++] = t[j];
+    }
+    r->x = e2 < 0 ? n + e2 : n;
+    while (n > 0 && r->d[n - 1] == '0')
+        n--;
+    r->n = n;
+}
+
+// Whether rounding by `mode` increments the kept magnitude, the remainder
+// being nonzero and `cmp` its comparison with half a unit (F2018 13.7.2.3.8).
+static int bump(int mode, int neg, int cmp, int odd) {
+    return mode == R_U   ? !neg
+           : mode == R_D ? neg
+           : mode == R_Z ? 0
+           : mode == R_C ? cmp >= 0
+                         : cmp > 0 || (cmp == 0 && odd);
+}
+
+// Keep `keep` leading digits (zeros appended past n), rounding the rest by
+// `mode` (F2018 13.7.2.3.8). A value rounding to zero has n = 0.
+static void round_to(struct num *r, int keep, int mode) {
+    if (keep > 790)
+        keep = 790;
+    if (keep >= r->n) {
+        for (int i = r->n; i < keep; i++)
+            r->d[i] = '0';
+        if (r->n)
+            r->n = keep;
+        return;
+    }
+    // The remainder is nonzero: its last digit is.
+    int cmp = -1; // against half a unit
+    if (keep >= 0)
+        cmp = r->d[keep] > '5' ? 1 : r->d[keep] < '5' ? -1 : keep + 1 < r->n ? 1 : 0;
+    int up = bump(mode, r->neg, cmp, keep > 0 && ((r->d[keep - 1] - '0') & 1));
+    if (keep <= 0) {
+        if (up) {
+            r->d[0] = '1';
+            r->x = r->x - keep + 1;
+        }
+        r->n = up;
+        return;
+    }
+    r->n = keep;
+    if (!up)
+        return;
+    int i = keep - 1;
+    while (i >= 0 && r->d[i] == '9')
+        r->d[i--] = '0';
+    if (i >= 0) {
+        r->d[i]++;
+    } else {
+        r->d[0] = '1';
+        r->x++;
+    }
+}
+
+static char digit_at(const struct num *r, int i) {
+    return i >= 0 && i < r->n ? r->d[i] : '0';
+}
+
+// A buffer for one field; `b` grows on the heap past the inline part.
+struct out {
+    char inl[400];
+    char *b;
+    int n, cap;
+};
+
+static void out_c(struct out *o, char c) {
+    if (o->n == o->cap) {
+        int cap = o->cap * 2;
+        char *g = o->b == o->inl ? malloc((size_t)cap) : realloc(o->b, (size_t)cap);
+        if (!g)
+            return;
+        if (o->b == o->inl)
+            memcpy(g, o->inl, (size_t)o->n);
+        o->b = g;
+        o->cap = cap;
+    }
+    o->b[o->n++] = c;
+}
+
+// Start a field with the sign character `c`, if any.
+static void out_init(struct out *o, int c) {
+    o->b = o->inl;
+    o->n = 0;
+    o->cap = (int)sizeof o->inl;
+    if (c)
+        out_c(o, (char)c);
+}
+
+// `a` in base `base`, zero-padded to `min` digits; zero takes `min` zeros.
+static void digits(struct out *o, u64 a, unsigned base, int min) {
+    char t[64];
+    int n = 0;
+    for (; a; a /= base)
+        t[n++] = "0123456789ABCDEF"[a % base];
+    for (int i = n; i < min; i++)
+        out_c(o, '0');
+    while (n > 0)
+        out_c(o, t[--n]);
+}
+
+static void out_done(struct fmt *s, struct out *o, i64 w) {
+    field(s, o->b, o->n, w);
+    if (o->b != o->inl)
+        free(o->b);
+}
+
+static int sign_char(const struct fmt *s, int neg) {
+    return neg ? '-' : s->sign == 1 ? '+' : 0;
+}
+
+// F2018 13.7.2.3.1: the plus sign of an infinity is optional.
+static void special(struct fmt *s, const struct num *r, i64 w) {
+    char b[10];
+    int n = 0;
+    if (r->nan) {
+        memcpy(b, "NaN", 3);
+        n = 3;
+    } else {
+        int c = sign_char(s, r->neg);
+        if (c && (c == '-' || w == 0 || w > 3))
+            b[n++] = (char)c;
+        int full = w >= n + 8;
+        memcpy(b + n, full ? "Infinity" : "Inf", full ? 8 : 3);
+        n += full ? 8 : 3;
+    }
+    field(s, b, n, w);
+}
+
+// F2018 13.7.2.3.2: Fw.d of a value scaled by 10^k, followed by `trail`
+// blanks; the optional zero is written when the field fits in `room`.
+static void edit_f(struct fmt *s, struct num *r, int w, int d, int k, int trail, int room) {
+    if (r->n)
+        r->x += k;
+    round_to(r, r->x + d, s->round);
+    struct out o;
+    out_init(&o, sign_char(s, r->neg));
+    int ip = r->n && r->x > 0 ? r->x : 0;
+    for (int i = 0; i < ip; i++)
+        out_c(&o, digit_at(r, i));
+    int lead = !ip && (d == 0 || o.n + 2 + d + trail <= room);
+    if (lead)
+        out_c(&o, '0');
+    out_c(&o, s->comma ? ',' : '.');
+    for (int i = 0; i < d; i++)
+        out_c(&o, digit_at(r, r->x + i));
+    for (int i = 0; i < trail; i++)
+        out_c(&o, ' ');
+    out_done(s, &o, w);
+}
+
+// The length of the exponent part of x, appended to `o` when given, or zero
+// when x does not fit: `letter` and e digits, else two digits or three without
+// the letter (F2018 13.7.2.3.3, table 13.1), or for EX the digits x takes.
+static int exponent(struct out *o, int letter, int e, int x, int ex) {
+    int a = x < 0 ? -x : x, n = 1;
+    for (int t = a; t >= 10; t /= 10)
+        n++;
+    int len = e > 0 ? e : ex ? n : a <= 99 ? 2 : 3, tag = e > 0 || ex || a <= 99;
+    if (n > len)
+        return 0;
+    if (o) {
+        if (tag)
+            out_c(o, (char)letter);
+        out_c(o, x < 0 ? '-' : '+');
+        digits(o, (u64)a, 10, len);
+    }
+    return tag + 1 + len;
+}
+
+// E, D, ES and EN editing (F2018 13.7.2.3.3 to 13.7.2.3.5); `g0` drops a zero
+// exponent, as gfortran does in a G0 or G0.d field.
+static void edit_e(struct fmt *s, struct num *r, int kind, int w, int d, int e, int k, int g0) {
+    int before, sig;
+    if (kind == K_ES) {
+        before = 1;
+        sig = d + 1;
+    } else if (kind == K_EN) {
+        int x = r->n ? r->x : 1;
+        before = ((x - 1) % 3 + 3) % 3 + 1;
+        sig = before + d;
+    } else {
+        if (k <= -d || k >= d + 2) {
+            fail(s, E_FORMAT, "scale factor out of range for E or D editing");
+            return;
+        }
+        before = k > 0 ? k : 0;
+        sig = k > 0 ? d + 1 : d + k;
+    }
+    if (r->n) {
+        int x0 = r->x;
+        round_to(r, sig, s->round);
+        if (kind == K_EN && r->x != x0) {
+            before = ((r->x - 1) % 3 + 3) % 3 + 1;
+            sig = before + d;
+            round_to(r, sig, R_Z);
+        }
+    }
+    int e_or_d = kind == K_E || kind == K_D;
+    int x = r->n ? r->x - (e_or_d ? k : before) : 0, bare = g0 && x == 0;
+    int elen = bare ? 0 : exponent(0, 0, e, x, 0);
+    if (!bare && !elen) {
+        stars(s, w ? w : 1);
+        return;
+    }
+    struct out o;
+    out_init(&o, sign_char(s, r->neg));
+    int zeros = e_or_d && k < 0 ? -k : 0, after = sig - before;
+    for (int i = 0; i < before; i++)
+        out_c(&o, digit_at(r, i));
+    if (!before && o.n + 1 + zeros + after + elen < (w ? w : s->room))
+        out_c(&o, '0');
+    out_c(&o, s->comma ? ',' : '.');
+    for (int i = 0; i < zeros; i++)
+        out_c(&o, '0');
+    for (int i = 0; i < after; i++)
+        out_c(&o, digit_at(r, before + i));
+    if (!bare)
+        exponent(&o, kind == K_D ? 'D' : 'E', e, x, 0);
+    out_done(s, &o, w);
+}
+
+// EX editing (F2018 13.7.2.3.6): a hexadecimal significand 1.h... and a
+// binary exponent; d = 0 takes the digits the value needs.
+static void edit_ex(struct fmt *s, double v, int w, int d, int e) {
+    u64 bits;
+    memcpy(&bits, &v, sizeof bits);
+    int neg = (int)(bits >> 63), be = (int)((bits >> 52) & 0x7ff), x = be ? be - 1023 : 0;
+    u64 m = bits & ((1ull << 52) - 1);
+    int lead = be || m;
+    if (!be && m) {
+        for (x = -1022; !(m >> 52); m <<= 1)
+            x--;
+        m &= (1ull << 52) - 1;
+    }
+    if (d == 0)
+        for (d = 13; d > 0 && !((m >> (52 - 4 * d)) & 0xf); d--)
+            ;
+    int kept_digits = d < 13 ? d : 13, shift = 52 - 4 * kept_digits;
+    u64 kept = m >> shift;
+    u64 rest = m & ((1ull << shift) - 1), half = (1ull << shift) >> 1;
+    if (rest)
+        kept += (u64)bump(s->round, neg, rest > half ? 1 : rest < half ? -1 : 0, (int)(kept & 1));
+    if (kept >> (4 * kept_digits)) {
+        kept = 0;
+        x++;
+    }
+    if (!exponent(0, 0, e, x, 1)) {
+        stars(s, w ? w : 1);
+        return;
+    }
+    struct out o;
+    out_init(&o, sign_char(s, neg));
+    out_c(&o, '0');
+    out_c(&o, 'X');
+    out_c(&o, (char)('0' + lead));
+    out_c(&o, s->comma ? ',' : '.');
+    for (int i = kept_digits - 1; i >= 0; i--)
+        out_c(&o, "0123456789ABCDEF"[(kept >> (4 * i)) & 0xf]);
+    for (int i = kept_digits; i < d; i++)
+        out_c(&o, '0');
+    exponent(&o, 'P', e, x, 1);
+    out_done(s, &o, w);
+}
+
+static void edit_real(struct fmt *s, const struct item *it, double v, int kind) {
+    struct num r;
+    expand(v, &r);
+    if (r.inf || r.nan) {
+        special(s, &r, it->w);
+        return;
+    }
+    int w = it->w, d = it->d, e = it->e, k = s->scale;
+    // The widths gfortran gives G0 and E0 fields, which the optional zero
+    // has to fit in, and the digits of G0.
+    int digits = kind == 4 ? 9 : 17;
+    s->room = kind == 4 ? 16 : 25;
+    if (w == 0 && e < 0)
+        e = kind == 4 ? 2 : 3;
+    switch (it->kind) {
+    case K_F:
+        edit_f(s, &r, w, d, k, 0, w);
+        return;
+    case K_EX:
+        edit_ex(s, v, w, d, it->e);
+        return;
+    case K_G:
+        break;
+    default:
+        edit_e(s, &r, it->kind, w, d, e, k, 0);
+        return;
+    }
+    // F2018 13.7.5.2.2: Gw.d chooses F editing when the value, rounded to d
+    // significant digits, lies in [0.1, 10^d), and E editing when d is zero.
+    // G0 takes the kind's digits, one fewer under a positive scale factor.
+    int g0 = w == 0 && d <= 0;
+    if (g0)
+        d = digits;
+    int trail = w == 0 ? 0 : e > 0 ? e + 2 : 4;
+    struct num t = r;
+    if (t.n)
+        round_to(&t, d, s->round);
+    int x = t.n ? t.x : 1;
+    if (d > 0 && (!t.n || (x >= 0 && x <= d))) {
+        edit_f(s, &r, w, d - x, 0, trail, w ? w : s->room);
+        return;
+    }
+    edit_e(s, &r, K_E, w, g0 && k > 0 ? d - 1 : d, e, k, w == 0);
+}
+
+// I, B, O and Z editing (F2018 13.7.2.2, 13.7.2.4) of the magnitude `a` and
+// the sign `c`: Iw.m has at least m digits, so Iw.0 of zero has none.
+static void edit_int(struct fmt *s, const struct item *it, u64 a, int c) {
+    unsigned base = it->kind == K_B ? 2 : it->kind == K_O ? 8 : it->kind == K_Z ? 16 : 10;
+    int m = it->d < 0 ? 1 : it->d;
+    struct out o;
+    out_init(&o, a || m ? c : 0);
+    digits(&o, a, base, m);
+    if (it->w == 0 && !o.n)
+        out_c(&o, ' ');
+    out_done(s, &o, it->w);
+}
+
+static void edit_logical(struct fmt *s, const struct item *it, i64 v) {
+    char c = v ? 'T' : 'F';
+    field(s, &c, 1, it->w > 0 ? it->w : 1);
+}
+
+static void edit_char(struct fmt *s, const struct item *it, const char *p, i64 len) {
+    i64 w = it->w > 0 ? it->w : len;
+    if (w <= len) {
+        put_bytes(s, p, w);
+        return;
+    }
+    char *at = reserve(s, w);
+    if (!at)
+        return;
+    memset(at, ' ', (size_t)(w - len));
+    memcpy(at + w - len, p, (size_t)len);
+}
+
+i64 __badc_f90_fmt_begin(struct fmt *s, const char *f, i64 n, i64 reclen, i64 nrecs) {
+    memset(s, 0, sizeof *s);
+    s->reclen = reclen;
+    s->nrecs = nrecs;
+    struct parser p = {f, 0, n, 0, 0, 0, 0, 0};
+    int ok = parse(&p);
+    s->items = p.items;
+    s->pool = p.pool;
+    s->n = p.count;
+    if (!ok) {
+        fail(s, E_FORMAT, "invalid format");
+        return -E_FORMAT;
+    }
+    s->revert = s->items[s->n - 1].match;
+    if (s->revert < 0 || s->revert >= s->n)
+        s->revert = 0;
+    s->items[0].left = 1;
+    s->pc = 1;
+    return 0;
+}
+
+// Process format items up to the next data edit descriptor. Returns 1 when
+// a record is complete, 0 at a data edit descriptor, and 2 at the end of the
+// statement's format scan (`stop` set: no item is left to transfer).
+static int advance(struct fmt *s, int stop) {
+    for (; !s->status; s->pc++) {
+        struct item *it = &s->items[s->pc];
+        switch (it->kind) {
+        case K_END:
+            if (stop)
+                return 2;
+            // F2018 13.4p8 reverts to a part that has to hold a data edit
+            // descriptor for the item left over.
+            if (!s->consumed) {
+                fail(s, E_FORMAT, "no data edit descriptor for an output item");
+                return -1;
+            }
+            s->consumed = 0;
+            s->pc = s->revert ? s->revert : 1;
+            if (s->revert)
+                s->items[s->revert].left = 0;
+            return 1;
+        case K_OPEN:
+            if (!it->left)
+                it->left = it->rep;
+            break;
+        case K_CLOSE:
+            if (--s->items[it->match].left > 0)
+                s->pc = it->match;
+            break;
+        case K_LIT: put_bytes(s, s->pool + it->lit, it->len); break;
+        case K_SLASH:
+            if (!s->rep_left)
+                s->rep_left = it->rep;
+            s->pc += --s->rep_left == 0;
+            return 1;
+        case K_COLON:
+            if (stop)
+                return 2;
+            break;
+        case K_DOLLAR: s->no_advance = 1; break;
+        case K_X: s->pos += it->w; break;
+        case K_TL: s->pos = s->pos > it->w ? s->pos - it->w : 0; break;
+        case K_T: s->pos = it->w - 1; break;
+        case K_P: s->scale = it->w; break;
+        case K_SIGN: s->sign = it->w; break;
+        case K_ROUND: s->round = it->w; break;
+        case K_DECIMAL: s->comma = it->w; break;
+        case K_BLANK: break;
+        default: return stop ? 2 : 0;
+        }
+    }
+    return -1;
+}
+
+// A record is complete; the frontend writes it out before the next call.
+static int complete(struct fmt *s) {
+    s->ready = 1;
+    s->nrecs -= s->nrecs > 0;
+    return 1;
+}
+
+// Start the next record once the frontend wrote the last one out.
+static void resume(struct fmt *s) {
+    if (!s->ready)
+        return;
+    s->ready = 0;
+    s->len = s->pos = 0;
+    if (s->nrecs == 0)
+        fail(s, E_END, "end of file");
+}
+
+// The next data edit descriptor (2), a record to write first (1), or an
+// error (0).
+static int next_data(struct fmt *s, struct item **out) {
+    resume(s);
+    int r = advance(s, 0);
+    if (r)
+        return r > 0 ? complete(s) : 0;
+    struct item *it = &s->items[s->pc];
+    if (!s->rep_left)
+        s->rep_left = it->rep;
+    if (--s->rep_left == 0)
+        s->pc++;
+    s->consumed = 1;
+    *out = it;
+    return 2;
+}
+
+static void mismatch(struct fmt *s) {
+    fail(s, E_FORMAT, "edit descriptor does not match the type of the output item");
+}
+
+// Each put_ function edits one value and returns 0, or 1 when a record is to
+// be written first, after which the call is repeated.
+i64 __badc_f90_fmt_put_int(struct fmt *s, i64 v, i64 kind) {
+    struct item *it;
+    int r = next_data(s, &it);
+    if (r != 2)
+        return r;
+    struct item t = *it;
+    if (t.kind == K_G) {
+        t.kind = K_I;
+        t.d = -1;
+    }
+    if (t.kind == K_I)
+        edit_int(s, &t, v < 0 ? 0 - (u64)v : (u64)v, sign_char(s, v < 0));
+    else if (t.kind >= K_B && t.kind <= K_Z)
+        edit_int(s, &t, kind < 8 ? (u64)v & ((1ull << kind * 8) - 1) : (u64)v, 0);
+    else
+        mismatch(s);
+    return 0;
+}
+
+i64 __badc_f90_fmt_put_real(struct fmt *s, double v, i64 kind) {
+    struct item *it;
+    int r = next_data(s, &it);
+    if (r != 2)
+        return r;
+    switch (it->kind) {
+    case K_F: case K_E: case K_D: case K_EN: case K_ES: case K_EX: case K_G:
+        edit_real(s, it, v, (int)kind);
+        break;
+    case K_B: case K_O: case K_Z: {
+        u64 bits;
+        if (kind == 4) {
+            float f = (float)v;
+            unsigned b4;
+            memcpy(&b4, &f, sizeof b4);
+            bits = b4;
+        } else {
+            memcpy(&bits, &v, sizeof bits);
+        }
+        edit_int(s, it, bits, 0);
+        break;
+    }
+    default: mismatch(s);
+    }
+    return 0;
+}
+
+i64 __badc_f90_fmt_put_logical(struct fmt *s, i64 v) {
+    struct item *it;
+    int r = next_data(s, &it);
+    if (r != 2)
+        return r;
+    if (it->kind == K_L || it->kind == K_G)
+        edit_logical(s, it, v);
+    else
+        mismatch(s);
+    return 0;
+}
+
+i64 __badc_f90_fmt_put_char(struct fmt *s, const char *p, i64 len) {
+    struct item *it;
+    int r = next_data(s, &it);
+    if (r != 2)
+        return r;
+    if (it->kind == K_A || it->kind == K_G)
+        edit_char(s, it, p, len);
+    else
+        mismatch(s);
+    return 0;
+}
+
+// End the transfer: 1 while a record is ready to write, then 2 with the last
+// record, 3 when it does not end the record (`$`), or 0 with none, as after
+// an error that left the record empty.
+i64 __badc_f90_fmt_end(struct fmt *s) {
+    resume(s);
+    if (advance(s, 1) == 1)
+        return complete(s);
+    return s->status == E_END || (s->status && !s->len) ? 0 : s->no_advance ? 3 : 2;
+}
+
+// Release the state and return the IOSTAT= value; without an IOSTAT= or
+// ERR= specifier an error ends the program (F2018 12.11.2).
+i64 __badc_f90_fmt_finish(struct fmt *s, i64 handled) {
+    free(s->items);
+    free(s->pool);
+    free(s->rec);
+    // fputs, not fprintf: the printf family formats through ucrtbase.dll on Windows.
+    if (s->status && !handled) {
+        fputs("Fortran runtime error: ", stderr);
+        fputs(s->msg, stderr);
+        fputs("\n", stderr);
+        exit(2);
+    }
+    return s->status;
+}

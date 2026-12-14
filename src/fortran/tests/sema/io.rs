@@ -149,3 +149,36 @@ fn io_units_items_and_specifiers_rejected() {
         );
     }
 }
+
+/// The compile-time format check accepts the formats the run-time engine accepts.
+#[test]
+fn the_format_check_and_the_format_engine_share_one_grammar() {
+    for (spec, valid) in FORMAT_CORPUS {
+        let err = crate::fortran::sema::format::format_error(spec);
+        assert_eq!(err.is_none(), *valid, "{spec}: {err:?}");
+    }
+}
+
+/// A FORMAT statement or constant format that is not a format specification is an error
+/// (F2018 13.2.1).
+#[test]
+fn an_invalid_constant_format_is_diagnosed() {
+    assert_rejected(&[
+        (
+            "format_statement",
+            "program p\n  write(*, 10) 1\n10 format(I)\nend program\n",
+        ),
+        (
+            "unlabeled_format_statement",
+            "program p\n  format(F8)\nend program\n",
+        ),
+        (
+            "constant_format",
+            "program p\n  write(*, '(F8)') 1.0\nend program\n",
+        ),
+        (
+            "print_format",
+            "program p\n  print '(I3,', 1\nend program\n",
+        ),
+    ]);
+}

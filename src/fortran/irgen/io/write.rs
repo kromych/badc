@@ -12,25 +12,30 @@ use crate::fortran::hir::*;
 use crate::fortran::types::*;
 
 use super::super::expr::RVal;
-use super::super::runtime::{
-    ensure_io_direct_flush, ensure_io_rec_flush, ensure_io_rec_write, ensure_io_write_bytes,
-};
+use super::super::runtime::{ensure_io_direct_flush, ensure_io_rec_write, ensure_io_write_bytes};
 use super::super::stmt::FuncIrGen;
-use super::format::{
-    FmtItem, FmtPlan, FmtStep, MAX_FMT_WIDTH, build_fmt_plan, flatten_format,
-    io_items_have_dynamic_count, parse_format_spec,
-};
+
+/// Bytes a statement reserves for the state of the format engine
+/// (`libc/lib/fortran_fmt.c`), which reads its record from offsets 0 and 8.
+const FMT_STATE_SIZE: i64 = 128;
+
+/// The text of a format; the engine copies what it keeps, so `temps`, the array
+/// temporaries (descriptor, buffer, rank, base) holding it, are freed once it is parsed.
+struct FormatText {
+    ptr: ValueId,
+    len: ValueId,
+    temps: Vec<(ValueId, ValueId, usize, BaseType)>,
+}
 
 /// Output sink target for `WRITE` / `PRINT`.
 enum WriteSink {
     Unit(ValueId),
-    /// Record-buffered unit sink used when the format contains `Tn` / `TLn` tab descriptors,
-    /// and for a direct-access transfer, whose records are filled to their length with byte
-    /// `direct` (F2018 12.3.3.3).
-    BufferedUnit {
+    /// A direct-access transfer, whose records are filled to their length with byte `fill`
+    /// (F2018 12.3.3.3).
+    Direct {
         unit: ValueId,
         rec_ptr: ValueId,
-        direct: Option<i64>,
+        fill: i64,
     },
     /// Internal character string: `(buf_ptr, total_len, cur_pos_slot)`.
     Internal {
@@ -65,7 +70,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     CallConv::Target,
                 );
             }
-            WriteSink::BufferedUnit { rec_ptr, .. } => {
+            WriteSink::Direct { rec_ptr, .. } => {
                 let rw_pc = ensure_io_rec_write(self.m);
                 self.b.call(
                     rw_pc,
@@ -107,25 +112,12 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         }
         if s == "\n" {
             match sink {
-                WriteSink::BufferedUnit {
+                WriteSink::Direct {
                     unit,
                     rec_ptr,
-                    direct: Some(fill),
+                    fill,
                 } => {
                     self.emit_direct_flush(*unit, *rec_ptr, *fill, 0);
-                    return;
-                }
-                WriteSink::BufferedUnit { unit, rec_ptr, .. } => {
-                    let rf_pc = ensure_io_rec_flush(self.m);
-                    let one = self.b.imm(1);
-                    self.b.call(
-                        rf_pc,
-                        alloc::vec![*unit, *rec_ptr, one],
-                        3,
-                        false,
-                        FpMask::EMPTY,
-                        CallConv::Target,
-                    );
                     return;
                 }
                 WriteSink::InternalArray {
@@ -162,7 +154,9 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     self.b.switch_to(done_bb);
                     return;
                 }
-                _ => {}
+                // The format engine refuses a second record of the file.
+                WriteSink::Internal { .. } => return,
+                WriteSink::Unit(_) => {}
             }
         }
         let off = self.m.intern_bytes(s.as_bytes(), false);
@@ -273,20 +267,20 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         }
         let p = self.b.binop_imm(BinOp::Add, rec_ptr, 32);
         self.b.store(p, rec, StoreKind::I64);
-        WriteSink::BufferedUnit {
+        WriteSink::Direct {
             unit,
             rec_ptr,
-            direct: Some(i64::from(fill)),
+            fill: i64::from(fill),
         }
     }
 
     /// End a direct-access transfer: write the record, with `pending` only one that holds
     /// data, free the buffer, and report a failed record to IOSTAT=, else end the program.
     fn finish_direct_write(&mut self, sink: &WriteSink, iostat: Option<&HirExpr>, pending: i64) {
-        let WriteSink::BufferedUnit {
+        let WriteSink::Direct {
             unit,
             rec_ptr,
-            direct: Some(fill),
+            fill,
         } = *sink
         else {
             return;
@@ -297,9 +291,20 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         let status_p = self.b.binop_imm(BinOp::Add, rec_ptr, 40);
         let status = self.b.load(status_p, LoadKind::I64);
         match iostat {
-            Some(ios) => self.store_iostat(ios, status),
+            Some(ios) => self.store_iostat_on_error(ios, status),
             None => self.emit_exit_on_error(status),
         }
+    }
+
+    /// Store a nonzero `status` to IOSTAT=, which the statement set to zero.
+    fn store_iostat_on_error(&mut self, ios: &HirExpr, status: ValueId) {
+        let fail_bb = self.b.new_block();
+        let done_bb = self.b.new_block();
+        self.b.branch_nonzero(status, fail_bb, done_bb);
+        self.b.switch_to(fail_bb);
+        self.store_iostat(ios, status);
+        self.b.jmp(done_bb);
+        self.b.switch_to(done_bb);
     }
 
     /// Lower a `WRITE` / `PRINT` statement.
@@ -340,39 +345,13 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             return;
         }
 
-        // Resolve compile-time FORMAT string if available (label or constant literal).
-        let compiled_plan = self.resolve_const_fmt_spec(fmt).map(|spec| {
-            let parsed = parse_format_spec(&spec);
-            let (flat, revert_idx) = flatten_format(&parsed);
-            let has_tab = flat
-                .iter()
-                .any(|x| matches!(x, FmtItem::Tab { .. } | FmtItem::TabLeft(_)));
-            (build_fmt_plan(&flat, revert_idx), has_tab)
-        });
-        let need_rec_buf = compiled_plan.as_ref().is_some_and(|(_, has_tab)| *has_tab);
-
         let direct_rec = rec.map(|re| self.eval_scalar_i64(re));
         let make_unit_sink = |this: &mut Self, u: ValueId| -> WriteSink {
             if let Some(r) = direct_rec {
                 return this.direct_sink(u, r, b' ');
             }
             this.emit_sync_unit_mode(u, 2);
-            if need_rec_buf {
-                let rec_slot = this.b.alloc_synthetic_struct(32, 8);
-                let rec_ptr = this.b.local_addr(rec_slot);
-                let z = this.b.imm(0);
-                for off in [0i64, 8, 16, 24] {
-                    let p = this.b.binop_imm(BinOp::Add, rec_ptr, off);
-                    this.b.store(p, z, StoreKind::I64);
-                }
-                WriteSink::BufferedUnit {
-                    unit: u,
-                    rec_ptr,
-                    direct: None,
-                }
-            } else {
-                WriteSink::Unit(u)
-            }
+            WriteSink::Unit(u)
         };
         let sink = match unit {
             HirIoUnit::Stdout => {
@@ -456,66 +435,10 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 self.emit_sink_lit(&sink, ",\n");
             }
             self.emit_sink_lit(&sink, "/\n");
-        } else if let Some((plan, _)) = compiled_plan {
-            let base_suppress_nl = advance_no || is_internal_sink;
-
-            if io_items_have_dynamic_count(&self.m.hir.types, items) {
-                let step_s = self.b.alloc_synthetic_local();
-                let z = self.b.imm(0);
-                self.b.store_local(step_s, z, StoreKind::I64);
-                let suppress_nl_s = if plan.has_no_advance {
-                    let s = self.b.alloc_synthetic_local();
-                    let init = self.b.imm(i64::from(base_suppress_nl));
-                    self.b.store_local(s, init, StoreKind::I64);
-                    Some(s)
-                } else {
-                    None
-                };
-                for it in items {
-                    self.emit_formatted_write_item_dyn(&sink, it, &plan, step_s, suppress_nl_s);
-                }
-                self.emit_formatted_trail_dyn(&sink, &plan, step_s, suppress_nl_s);
-                if let Some(sn_s) = suppress_nl_s {
-                    let sn = self.b.load_local(sn_s, LoadKind::I64);
-                    let nl_bb = self.b.new_block();
-                    let done_bb = self.b.new_block();
-                    self.b.branch_zero(sn, nl_bb, done_bb);
-                    self.b.switch_to(nl_bb);
-                    self.emit_sink_lit(&sink, "\n");
-                    self.b.jmp(done_bb);
-                    self.b.switch_to(done_bb);
-                } else if !base_suppress_nl {
-                    self.emit_sink_lit(&sink, "\n");
-                }
-            } else {
-                let mut step_idx = 0usize;
-                let mut suppress_nl = base_suppress_nl;
-                for it in items {
-                    self.emit_formatted_write_item_static(
-                        &sink,
-                        it,
-                        &plan,
-                        &mut step_idx,
-                        &mut suppress_nl,
-                    );
-                }
-                if let Some(st) = plan.step_for_idx(step_idx) {
-                    self.emit_non_data_list(&sink, &st.trail_items);
-                    if st.trail_no_advance {
-                        suppress_nl = true;
-                    }
-                } else {
-                    self.emit_non_data_list(&sink, &plan.tail_trail);
-                    if plan.tail_trail_no_advance {
-                        suppress_nl = true;
-                    }
-                }
-                if !suppress_nl {
-                    self.emit_sink_lit(&sink, "\n");
-                }
-            }
+        } else if let Some(spec) = self.format_spec(fmt) {
+            let newline = !advance_no && !is_internal_sink;
+            self.emit_formatted_write(&sink, spec, items, newline, iostat);
         } else {
-            // List-directed output (or runtime format fallback).
             let mut first = true;
             for it in items {
                 self.emit_list_write_item(&sink, it, &mut first);
@@ -525,21 +448,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             }
         }
         match sink {
-            WriteSink::BufferedUnit {
-                direct: Some(_), ..
-            } => self.finish_direct_write(&sink, iostat, 1),
-            WriteSink::BufferedUnit { unit, rec_ptr, .. } => {
-                let rf_pc = ensure_io_rec_flush(self.m);
-                let two = self.b.imm(2);
-                self.b.call(
-                    rf_pc,
-                    alloc::vec![unit, rec_ptr, two],
-                    3,
-                    false,
-                    FpMask::EMPTY,
-                    CallConv::Target,
-                );
-            }
+            WriteSink::Direct { .. } => self.finish_direct_write(&sink, iostat, 1),
             WriteSink::InternalArray {
                 owned_buf: Some(ob),
                 ..
@@ -550,170 +459,159 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         }
     }
 
-    fn emit_non_data_fmt(&mut self, sink: &WriteSink, item: &FmtItem) {
-        match item {
-            FmtItem::Literal(s) => self.emit_sink_lit(sink, s),
-            FmtItem::Spaces(n) => {
-                let delta = (*n).min(MAX_FMT_WIDTH);
-                match sink {
-                    WriteSink::Unit(_) => {
-                        let s: String = core::iter::repeat_n(' ', delta).collect();
-                        self.emit_sink_lit(sink, &s);
-                    }
-                    WriteSink::BufferedUnit { rec_ptr, .. } => {
-                        let pos_p = self.b.binop_imm(BinOp::Add, *rec_ptr, 16);
-                        let cur = self.b.load(pos_p, LoadKind::I64);
-                        let np = self.b.binop_imm(BinOp::Add, cur, delta as i64);
-                        self.b.store(pos_p, np, StoreKind::I64);
-                    }
-                    WriteSink::Internal { pos_slot, .. }
-                    | WriteSink::InternalArray { pos_slot, .. } => {
-                        let cur = self.b.load_local(*pos_slot, LoadKind::I64);
-                        let np = self.b.binop_imm(BinOp::Add, cur, delta as i64);
-                        self.b.store_local(*pos_slot, np, StoreKind::I64);
-                    }
+    /// The address and length of the format `fmt` names: a FORMAT statement's or a
+    /// character constant's text, or a character variable's value.
+    fn format_spec(&mut self, fmt: &HirIoFmt) -> Option<FormatText> {
+        let text = match fmt {
+            HirIoFmt::Label(lbl) => format!("({})", self.proc.formats.get(lbl)?),
+            HirIoFmt::Expr(e) => match &e.kind {
+                HirExprKind::Const(ConstVal::Char(bytes)) => {
+                    String::from_utf8_lossy(bytes).into_owned()
                 }
-            }
-            FmtItem::Newline => self.emit_sink_lit(sink, "\n"),
-            FmtItem::Tab { col } => {
-                let target = (*col as i64).saturating_sub(1).max(0);
-                let tv = self.b.imm(target);
-                match sink {
-                    WriteSink::Internal { pos_slot, .. }
-                    | WriteSink::InternalArray { pos_slot, .. } => {
-                        self.b.store_local(*pos_slot, tv, StoreKind::I64);
-                    }
-                    WriteSink::BufferedUnit { rec_ptr, .. } => {
-                        let pos_p = self.b.binop_imm(BinOp::Add, *rec_ptr, 16);
-                        self.b.store(pos_p, tv, StoreKind::I64);
-                    }
-                    WriteSink::Unit(_) => {}
+                // F2018 13.2.1: the elements of a character array, concatenated in
+                // array element order.
+                _ if e.ty.is_array() => {
+                    let RVal::Array {
+                        desc_ptr,
+                        owned_buf,
+                    } = self.eval_expr(e)
+                    else {
+                        return None;
+                    };
+                    let (rank, base) = (e.ty.rank(), e.ty.base);
+                    let (tdesc, tbuf) = self.clone_array_to_temp(desc_ptr, rank, base);
+                    let esz = self.load_desc_elem_size(desc_ptr);
+                    let n = self.emit_desc_total_elems(desc_ptr, rank);
+                    let len = self.b.binop(BinOp::Mul, esz, n);
+                    let mut temps = alloc::vec![(tdesc, tbuf, rank, base)];
+                    temps.extend(owned_buf.map(|ob| (desc_ptr, ob, rank, base)));
+                    return Some(FormatText {
+                        ptr: tbuf,
+                        len,
+                        temps,
+                    });
                 }
-            }
-            FmtItem::TabLeft(n) => {
-                let delta = (*n).min(MAX_FMT_WIDTH) as i64;
-                match sink {
-                    WriteSink::Internal { pos_slot, .. }
-                    | WriteSink::InternalArray { pos_slot, .. } => {
-                        let cur = self.b.load_local(*pos_slot, LoadKind::I64);
-                        let raw = self.b.binop_imm(BinOp::Sub, cur, delta);
-                        let np = self.clamp_min_i64(raw, 0);
-                        self.b.store_local(*pos_slot, np, StoreKind::I64);
+                _ => match self.eval_expr(e) {
+                    RVal::Char { ptr, len } => {
+                        let temps = Vec::new();
+                        return Some(FormatText { ptr, len, temps });
                     }
-                    WriteSink::BufferedUnit { rec_ptr, .. } => {
-                        let pos_p = self.b.binop_imm(BinOp::Add, *rec_ptr, 16);
-                        let cur = self.b.load(pos_p, LoadKind::I64);
-                        let raw = self.b.binop_imm(BinOp::Sub, cur, delta);
-                        let np = self.clamp_min_i64(raw, 0);
-                        self.b.store(pos_p, np, StoreKind::I64);
-                    }
-                    WriteSink::Unit(_) => {}
-                }
-            }
-            _ => {}
-        }
+                    _ => return None,
+                },
+            },
+            _ => return None,
+        };
+        let off = self.m.intern_bytes(text.as_bytes(), false);
+        let (ptr, len) = (self.b.imm_data(off), self.b.imm(text.len() as i64));
+        let temps = Vec::new();
+        Some(FormatText { ptr, len, temps })
     }
 
-    fn emit_non_data_list(&mut self, sink: &WriteSink, items: &[FmtItem]) {
+    /// Call engine entry `name` with `args`, `double` where `fp` has the bit.
+    fn fmt_call(&mut self, name: &'static str, args: Vec<ValueId>, fp: FpMask) -> ValueId {
+        let pc = self.m.ensure_runtime_c_fn(name);
+        let n = args.len();
+        self.b.call(pc, args, n, false, fp, CallConv::Target)
+    }
+
+    /// A formatted transfer (F2018 13): the format engine edits each value and hands
+    /// back each record it completes for `sink`; the last one ends with a newline when
+    /// `newline` is set and the format does not suppress it.
+    fn emit_formatted_write(
+        &mut self,
+        sink: &WriteSink,
+        fmt: FormatText,
+        items: &[HirIoItem],
+        newline: bool,
+        iostat: Option<&HirExpr>,
+    ) {
+        let slot = self.b.alloc_synthetic_struct(FMT_STATE_SIZE, 8);
+        let st = self.b.local_addr(slot);
+        let (reclen, nrecs) = match *sink {
+            WriteSink::Internal { len, .. } => (len, self.b.imm(1)),
+            WriteSink::InternalArray {
+                rec_len,
+                total_elems,
+                ..
+            } => (rec_len, total_elems),
+            WriteSink::Unit(_) | WriteSink::Direct { .. } => (self.b.imm(-1), self.b.imm(-1)),
+        };
+        let begin = alloc::vec![st, fmt.ptr, fmt.len, reclen, nrecs];
+        let rc = self.fmt_call("__badc_f90_fmt_begin", begin, FpMask::EMPTY);
+        for (desc, buf, rank, base) in fmt.temps {
+            self.emit_free_array_temp_raw(desc, buf, rank, base);
+        }
+        let items_bb = self.b.new_block();
+        let done_bb = self.b.new_block();
+        self.b.branch_zero(rc, items_bb, done_bb);
+        self.b.switch_to(items_bb);
         for it in items {
-            self.emit_non_data_fmt(sink, it);
+            self.emit_formatted_item(sink, st, it);
         }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn emit_formatted_rval_static(
-        &mut self,
-        sink: &WriteSink,
-        rv: &RVal,
-        base: BaseType,
-        plan: &FmtPlan,
-        step_idx: &mut usize,
-        suppress_nl: &mut bool,
-        depth: usize,
-    ) {
-        if let BaseType::Derived(did) = base {
-            if let RVal::Aggregate { ptr, .. } = rv {
-                self.emit_derived_leaf_foreach(did, *ptr, depth, &mut |this, ep, bt, cl| {
-                    let frv = this.load_rval_from_ptr(ep, bt, cl);
-                    this.emit_formatted_rval_static(
-                        sink,
-                        &frv,
-                        bt,
-                        plan,
-                        step_idx,
-                        suppress_nl,
-                        depth + 1,
-                    );
-                });
-            }
-            return;
-        }
-        if let RVal::Complex { re, im, kind } = rv {
-            let rbt = BaseType::Real(*kind);
-            self.emit_formatted_rval_static(
-                sink,
-                &RVal::Scalar(*re),
-                rbt,
-                plan,
-                step_idx,
-                suppress_nl,
-                depth,
-            );
-            self.emit_formatted_rval_static(
-                sink,
-                &RVal::Scalar(*im),
-                rbt,
-                plan,
-                step_idx,
-                suppress_nl,
-                depth,
-            );
-            return;
-        }
-        if plan.steps.is_empty() {
-            self.emit_list_rval(sink, rv, base, true, depth);
-            return;
-        }
-        if plan.needs_revert(*step_idx) {
-            self.emit_non_data_list(sink, &plan.tail_revert);
-            if plan.tail_revert_no_advance {
-                *suppress_nl = true;
-            }
+        let r = self.emit_fmt_put(
+            sink,
+            st,
+            "__badc_f90_fmt_end",
+            alloc::vec![st],
+            FpMask::EMPTY,
+        );
+        let last = self.b.binop_imm(BinOp::Ge, r, 2);
+        let last_bb = self.b.new_block();
+        self.b.branch_nonzero(last, last_bb, done_bb);
+        self.b.switch_to(last_bb);
+        self.emit_fmt_record(sink, st);
+        if newline {
+            let ends = self.b.binop_imm(BinOp::Eq, r, 2);
+            let nl_bb = self.b.new_block();
+            self.b.branch_nonzero(ends, nl_bb, done_bb);
+            self.b.switch_to(nl_bb);
             self.emit_sink_lit(sink, "\n");
-            *step_idx = plan.revert_step;
         }
-        let st = plan.step_for_idx(*step_idx).expect("fmt step");
-        self.emit_non_data_list(sink, &st.data_prefix);
-        if st.data_no_advance {
-            *suppress_nl = true;
-        }
-        self.emit_write_rval_with_desc(sink, rv, base, &st.data);
-        *step_idx += 1;
-    }
-
-    fn emit_formatted_write_item_static(
-        &mut self,
-        sink: &WriteSink,
-        item: &HirIoItem,
-        plan: &FmtPlan,
-        step_idx: &mut usize,
-        suppress_nl: &mut bool,
-    ) {
-        if let HirIoItem::Expr(e) = item {
-            let rv = self.eval_expr(e);
-            self.emit_formatted_rval_static(sink, &rv, e.ty.base, plan, step_idx, suppress_nl, 0);
-            self.emit_cleanup_scalar_rval(&rv);
+        self.b.jmp(done_bb);
+        self.b.switch_to(done_bb);
+        let handled = self.b.imm(i64::from(iostat.is_some()));
+        let finish = alloc::vec![st, handled];
+        let status = self.fmt_call("__badc_f90_fmt_finish", finish, FpMask::EMPTY);
+        if let Some(ios) = iostat {
+            self.store_iostat_on_error(ios, status);
         }
     }
 
-    fn emit_formatted_write_item_dyn(
+    /// Write the record the engine state `st` holds to `sink`.
+    fn emit_fmt_record(&mut self, sink: &WriteSink, st: ValueId) {
+        let rec = self.b.load(st, LoadKind::I64);
+        let len_p = self.b.binop_imm(BinOp::Add, st, 8);
+        let len = self.b.load(len_p, LoadKind::I64);
+        self.emit_sink_bytes(sink, rec, len);
+    }
+
+    /// Call engine entry `name` until it returns other than 1, which hands back a
+    /// complete record for `sink`; return that result.
+    fn emit_fmt_put(
         &mut self,
         sink: &WriteSink,
-        item: &HirIoItem,
-        plan: &FmtPlan,
-        step_s: i64,
-        suppress_nl_s: Option<i64>,
-    ) {
+        st: ValueId,
+        name: &'static str,
+        args: Vec<ValueId>,
+        fp: FpMask,
+    ) -> ValueId {
+        let call_bb = self.b.new_block();
+        self.b.jmp(call_bb);
+        self.b.switch_to(call_bb);
+        let r = self.fmt_call(name, args, fp);
+        let ready = self.b.binop_imm(BinOp::Eq, r, 1);
+        let rec_bb = self.b.new_block();
+        let next_bb = self.b.new_block();
+        self.b.branch_nonzero(ready, rec_bb, next_bb);
+        self.b.switch_to(rec_bb);
+        self.emit_fmt_record(sink, st);
+        self.emit_sink_lit(sink, "\n");
+        self.b.jmp(call_bb);
+        self.b.switch_to(next_bb);
+        r
+    }
+
+    fn emit_formatted_item(&mut self, sink: &WriteSink, st: ValueId, item: &HirIoItem) {
         match item {
             HirIoItem::ImpliedDo {
                 items,
@@ -724,262 +622,85 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             } => {
                 self.emit_implied_do_loop(*var, start, end, step.as_ref(), |this| {
                     for sub in items {
-                        this.emit_formatted_write_item_dyn(sink, sub, plan, step_s, suppress_nl_s);
+                        this.emit_formatted_item(sink, st, sub);
                     }
                 });
             }
-            HirIoItem::Expr(e) => {
-                if e.ty.is_array() {
-                    let RVal::Array {
-                        desc_ptr,
-                        owned_buf,
-                    } = self.eval_expr(e)
-                    else {
-                        return;
-                    };
-                    let bt = e.ty.base;
-                    let esz = self.load_desc_elem_size(desc_ptr);
-                    self.emit_array_foreach(desc_ptr, e.ty.rank(), |this, elem_ptr| {
-                        let rv = this.load_rval_from_ptr(elem_ptr, bt, Some(esz));
-                        this.emit_formatted_rval_dyn(sink, &rv, bt, plan, step_s, suppress_nl_s, 0);
-                    });
-                    if let Some(ob) = owned_buf {
-                        self.emit_free_array_temp(desc_ptr, ob, &e.ty);
-                    }
+            HirIoItem::Expr(e) if e.ty.is_array() => {
+                let RVal::Array {
+                    desc_ptr,
+                    owned_buf,
+                } = self.eval_expr(e)
+                else {
                     return;
+                };
+                let bt = e.ty.base;
+                let esz = self.load_desc_elem_size(desc_ptr);
+                self.emit_array_foreach(desc_ptr, e.ty.rank(), |this, elem_ptr| {
+                    let rv = this.load_rval_from_ptr(elem_ptr, bt, Some(esz));
+                    this.emit_formatted_rval(sink, st, &rv, bt, 0);
+                });
+                if let Some(ob) = owned_buf {
+                    self.emit_free_array_temp(desc_ptr, ob, &e.ty);
                 }
+            }
+            HirIoItem::Expr(e) => {
                 let rv = self.eval_expr(e);
-                self.emit_formatted_rval_dyn(sink, &rv, e.ty.base, plan, step_s, suppress_nl_s, 0);
+                self.emit_formatted_rval(sink, st, &rv, e.ty.base, 0);
                 self.emit_cleanup_scalar_rval(&rv);
             }
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn emit_formatted_rval_dyn(
+    /// Pass `rv` to the engine: a complex value as its two parts and a derived-type
+    /// value as its components (F2018 9.6.3).
+    fn emit_formatted_rval(
         &mut self,
         sink: &WriteSink,
+        st: ValueId,
         rv: &RVal,
         base: BaseType,
-        plan: &FmtPlan,
-        step_s: i64,
-        suppress_nl_s: Option<i64>,
         depth: usize,
     ) {
-        if let BaseType::Derived(did) = base {
-            if let RVal::Aggregate { ptr, .. } = rv {
+        let mut fp = FpMask::EMPTY;
+        let (name, args) = match (rv, base) {
+            (RVal::Aggregate { ptr, .. }, BaseType::Derived(did)) => {
                 self.emit_derived_leaf_foreach(did, *ptr, depth, &mut |this, ep, bt, cl| {
                     let frv = this.load_rval_from_ptr(ep, bt, cl);
-                    this.emit_formatted_rval_dyn(
-                        sink,
-                        &frv,
-                        bt,
-                        plan,
-                        step_s,
-                        suppress_nl_s,
-                        depth + 1,
-                    );
+                    this.emit_formatted_rval(sink, st, &frv, bt, depth + 1);
                 });
+                return;
             }
-            return;
-        }
-        if let RVal::Complex { re, im, kind } = rv {
-            let rbt = BaseType::Real(*kind);
-            self.emit_formatted_rval_dyn(
-                sink,
-                &RVal::Scalar(*re),
-                rbt,
-                plan,
-                step_s,
-                suppress_nl_s,
-                depth,
-            );
-            self.emit_formatted_rval_dyn(
-                sink,
-                &RVal::Scalar(*im),
-                rbt,
-                plan,
-                step_s,
-                suppress_nl_s,
-                depth,
-            );
-            return;
-        }
-        if plan.runs.is_empty() {
-            self.emit_list_rval(sink, rv, base, true, depth);
-            return;
-        }
-
-        self.emit_fmt_dyn_dispatch(
-            plan,
-            step_s,
-            |this| {
-                this.emit_non_data_list(sink, &plan.tail_revert);
-                if plan.tail_revert_no_advance
-                    && let Some(sn_s) = suppress_nl_s
-                {
-                    let one = this.b.imm(1);
-                    this.b.store_local(sn_s, one, StoreKind::I64);
-                }
-                this.emit_sink_lit(sink, "\n");
-            },
-            |this, st| {
-                this.emit_non_data_list(sink, &st.data_prefix);
-                if st.data_no_advance
-                    && let Some(sn_s) = suppress_nl_s
-                {
-                    let one = this.b.imm(1);
-                    this.b.store_local(sn_s, one, StoreKind::I64);
-                }
-                this.emit_write_rval_with_desc(sink, rv, base, &st.data);
-            },
-        );
+            (RVal::Complex { re, im, kind }, _) => {
+                let bt = BaseType::Real(*kind);
+                self.emit_formatted_rval(sink, st, &RVal::Scalar(*re), bt, depth);
+                self.emit_formatted_rval(sink, st, &RVal::Scalar(*im), bt, depth);
+                return;
+            }
+            (RVal::Char { ptr, len }, _) => ("__badc_f90_fmt_put_char", alloc::vec![*ptr, *len]),
+            (RVal::Scalar(v), BaseType::Real(k)) => {
+                fp.set(1);
+                let v = self.to_f64(*v, base);
+                let kind = self.b.imm(if k == 4 { 4 } else { 8 });
+                ("__badc_f90_fmt_put_real", alloc::vec![v, kind])
+            }
+            (RVal::Scalar(v), BaseType::Logical(_)) => {
+                let v = self.to_i64(*v, base);
+                ("__badc_f90_fmt_put_logical", alloc::vec![v])
+            }
+            (RVal::Scalar(v), BaseType::Integer(k)) => {
+                let v = self.to_i64(*v, base);
+                let kind = self.b.imm(i64::from(k));
+                ("__badc_f90_fmt_put_int", alloc::vec![v, kind])
+            }
+            _ => return,
+        };
+        let mut call_args = alloc::vec![st];
+        call_args.extend(args);
+        self.emit_fmt_put(sink, st, name, call_args, fp);
     }
 
-    fn emit_formatted_trail_dyn(
-        &mut self,
-        sink: &WriteSink,
-        plan: &FmtPlan,
-        step_s: i64,
-        suppress_nl_s: Option<i64>,
-    ) {
-        let has_tail = !plan.tail_trail.is_empty() || plan.tail_trail_no_advance;
-        let active_runs: Vec<(usize, usize, &FmtStep)> = plan
-            .runs
-            .iter()
-            .filter(|r| !r.step.trail_items.is_empty() || r.step.trail_no_advance)
-            .map(|r| (r.start_idx, r.end_idx, &r.step))
-            .collect();
-        self.emit_fmt_trail_dispatch(
-            plan,
-            step_s,
-            has_tail,
-            &active_runs,
-            |this| {
-                this.emit_non_data_list(sink, &plan.tail_trail);
-                if plan.tail_trail_no_advance
-                    && let Some(sn_s) = suppress_nl_s
-                {
-                    let one = this.b.imm(1);
-                    this.b.store_local(sn_s, one, StoreKind::I64);
-                }
-            },
-            |this, step| {
-                this.emit_non_data_list(sink, &step.trail_items);
-                if step.trail_no_advance
-                    && let Some(sn_s) = suppress_nl_s
-                {
-                    let one = this.b.imm(1);
-                    this.b.store_local(sn_s, one, StoreKind::I64);
-                }
-            },
-        );
-    }
-
-    fn emit_write_rval_with_desc(
-        &mut self,
-        sink: &WriteSink,
-        rv: &RVal,
-        base: BaseType,
-        desc: &FmtItem,
-    ) {
-        match (rv, desc) {
-            (RVal::Scalar(v), FmtItem::Int { width, min_digits }) => {
-                let iv = self.to_i64(*v, base);
-                let cfmt = match (*width, *min_digits) {
-                    (0, None) => String::from("%lld"),
-                    (w, None) => format!("%{w}lld"),
-                    (w, Some(m)) => format!("%{w}.{m}lld"),
-                };
-                self.emit_sink_c_formatted(sink, &cfmt, alloc::vec![iv], FpMask::EMPTY);
-            }
-            (RVal::Scalar(v), FmtItem::Fixed { width, prec }) => {
-                let fv = self.to_f64(*v, base);
-                let cfmt = if *width == 0 {
-                    format!("%.{prec}f")
-                } else {
-                    format!("%{width}.{prec}f")
-                };
-                let mut fpm = FpMask::EMPTY;
-                fpm.set(0);
-                self.emit_sink_c_formatted(sink, &cfmt, alloc::vec![fv], fpm);
-            }
-            (RVal::Scalar(v), FmtItem::Exp { width, prec, .. }) => {
-                let fv = self.to_f64(*v, base);
-                let cfmt = if *width == 0 {
-                    format!("%.{prec}E")
-                } else {
-                    format!("%{width}.{prec}E")
-                };
-                let mut fpm = FpMask::EMPTY;
-                fpm.set(0);
-                self.emit_sink_c_formatted(sink, &cfmt, alloc::vec![fv], fpm);
-            }
-            (RVal::Scalar(v), FmtItem::General { width, prec }) => {
-                if base.is_integer() {
-                    let iv = self.to_i64(*v, base);
-                    let cfmt = if *width == 0 {
-                        String::from("%lld")
-                    } else {
-                        format!("%{width}lld")
-                    };
-                    self.emit_sink_c_formatted(sink, &cfmt, alloc::vec![iv], FpMask::EMPTY);
-                } else if base.is_logical() {
-                    self.emit_write_logical(sink, *v, *width);
-                } else {
-                    let fv = self.to_f64(*v, base);
-                    let cfmt = if *width == 0 {
-                        format!("%.{prec}G")
-                    } else {
-                        format!("%{width}.{prec}G")
-                    };
-                    let mut fpm = FpMask::EMPTY;
-                    fpm.set(0);
-                    self.emit_sink_c_formatted(sink, &cfmt, alloc::vec![fv], fpm);
-                }
-            }
-            (RVal::Scalar(v), FmtItem::Logical { width }) => {
-                self.emit_write_logical(sink, *v, *width);
-            }
-            (RVal::Char { ptr, len }, FmtItem::Char { .. } | FmtItem::General { .. }) => {
-                let width_opt = match desc {
-                    FmtItem::Char { width } => *width,
-                    FmtItem::General { width, .. } => (*width > 0).then_some(*width),
-                    _ => None,
-                };
-                let len_cl = self.clamp_min_i64(*len, 0);
-                if let Some(w) = width_opt {
-                    let w_cap = w.min(MAX_FMT_WIDTH);
-                    let wv = self.b.imm(w_cap as i64);
-                    let raw_pad = self.b.binop(BinOp::Sub, wv, len_cl);
-                    let pad = self.clamp_min_i64(raw_pad, 0);
-                    let need_pad = self.b.binop_imm(BinOp::Gt, pad, 0);
-                    let pad_bb = self.b.new_block();
-                    let emit_bb = self.b.new_block();
-                    self.b.branch_nonzero(need_pad, pad_bb, emit_bb);
-                    self.b.switch_to(pad_bb);
-                    let sp_bytes = alloc::vec![b' '; w_cap];
-                    let sp_off = self.m.intern_bytes(&sp_bytes, false);
-                    let sp_ptr = self.b.imm_data(sp_off);
-                    self.emit_sink_bytes(sink, sp_ptr, pad);
-                    self.b.jmp(emit_bb);
-
-                    self.b.switch_to(emit_bb);
-                    let olen = self.min_i64(len_cl, wv);
-                    self.emit_sink_bytes(sink, *ptr, olen);
-                } else {
-                    self.emit_sink_bytes(sink, *ptr, len_cl);
-                }
-            }
-            _ => self.emit_list_rval(sink, rv, base, false, 0),
-        }
-    }
-
-    fn emit_write_logical(&mut self, sink: &WriteSink, val: ValueId, width: usize) {
-        if width > 1 {
-            let pad: String = core::iter::repeat_n(' ', (width - 1).min(MAX_FMT_WIDTH)).collect();
-            self.emit_sink_lit(sink, &pad);
-        }
+    fn emit_write_logical(&mut self, sink: &WriteSink, val: ValueId) {
         let t_bb = self.b.new_block();
         let f_bb = self.b.new_block();
         let done_bb = self.b.new_block();
@@ -1069,7 +790,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     self.emit_sink_c_formatted(sink, fmt, alloc::vec![fv], fpm);
                 }
                 BaseType::Logical(_) => {
-                    self.emit_write_logical(sink, *v, 1);
+                    self.emit_write_logical(sink, *v);
                 }
                 _ => {
                     self.emit_sink_c_formatted(sink, "%lld", alloc::vec![*v], FpMask::EMPTY);

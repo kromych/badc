@@ -11,6 +11,7 @@ use crate::fortran::hir::*;
 use crate::fortran::span::Span;
 use crate::fortran::types::*;
 
+use super::super::format::format_diagnostic;
 use super::ProcAnalyzer;
 use super::expr::{expr_has_paren_in_designator, hir_expr_has_vector_subscript, is_null_intrinsic};
 
@@ -61,7 +62,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
         }
         let he = self.lower_expr(expr);
         self.reject_null_expr(&he, "I/O format");
-        if !is_null_intrinsic(&he) && (!he.ty.base.is_character() || he.ty.rank() > 1) {
+        if !is_null_intrinsic(&he) && !he.ty.base.is_character() {
             self.ctx.errors.push(FortranError::new(
                 Phase::Sema,
                 expr.span,
@@ -71,6 +72,10 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
             ));
         }
         self.reject_assumed_size(&he, "I/O format");
+        if let HirExprKind::Const(ConstVal::Char(text)) = &he.kind {
+            let err = format_diagnostic(&String::from_utf8_lossy(text), expr.span);
+            self.ctx.errors.extend(err);
+        }
         HirIoFmt::Expr(he)
     }
 

@@ -12,6 +12,7 @@ use crate::fortran::span::Span;
 use crate::fortran::types::*;
 
 use super::super::const_eval::{eval_const_expr, fortran_str_cmp, trunc_int_kind};
+use super::super::format::format_diagnostic;
 use super::super::{ModuleVarSig, const_base_assignable};
 use super::call::{base_types_compatible, char_const_lens_match};
 use super::expr::{
@@ -2049,12 +2050,17 @@ pub(super) fn collect_io_item_vars(item: &IoItem, out: &mut BTreeSet<String>) {
     }
 }
 
-pub(super) fn collect_body_formats(stmts: &[Stmt], out: &mut BTreeMap<u32, String>) {
+pub(super) fn collect_body_formats(
+    stmts: &[Stmt],
+    out: &mut BTreeMap<u32, String>,
+    errors: &mut Vec<FortranError>,
+) {
     walk_stmts(stmts, true, &mut |s| {
-        if let StmtKind::Format { spec } = &s.kind
-            && let Some(lbl) = s.label
-        {
-            out.insert(lbl, spec.clone());
+        if let StmtKind::Format { spec } = &s.kind {
+            errors.extend(format_diagnostic(&format!("({spec})"), s.span));
+            if let Some(lbl) = s.label {
+                out.insert(lbl, spec.clone());
+            }
         }
     });
 }

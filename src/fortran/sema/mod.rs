@@ -10,6 +10,7 @@ mod builtins;
 pub(crate) mod const_eval;
 mod data_init;
 mod decl_rules;
+pub(crate) mod format;
 pub(crate) mod intrinsics;
 mod module_spec;
 

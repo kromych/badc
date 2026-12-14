@@ -13,6 +13,53 @@ use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+/// Format specifications and whether they are valid: the compile-time check and the
+/// run-time format engine have to agree on each.
+const FORMAT_CORPUS: &[(&str, bool)] = &[
+    ("(I5)", true),
+    ("(I5.3,I0,I0.0)", true),
+    ("(B8,O8.3,Z4,B0)", true),
+    ("(F8.3,F0.2,D15.6)", true),
+    ("(E12.4,E12.4E3,ES10.2,EN12.3E2,EX20.5)", true),
+    ("(G12.4,G0,G0.5,G12.4E2)", true),
+    ("(L,L3,A,A10)", true),
+    ("(3I4,2(I3,1X),4(2(I1)))", true),
+    ("(I3,/,I3,3/,5X,I3)", true),
+    ("(I2,X,I2)", true),
+    ("(T10,I2,TL3,TR2,TL0)", true),
+    ("(SP,I3,SS,I3,S,I3,BN,BZ)", true),
+    ("(RU,RD,RZ,RN,RC,RP,DC,F8.2,DP)", true),
+    ("(2P,E12.4,-1P,F8.2,+1P,F8.2,0P)", true),
+    ("('it''s',I2,\"q\"\"\",3Habc)", true),
+    ("(I3:,I3$,I3\\)", true),
+    ("( 1x, i 1 2 , s p, e n 9 . 2 , r u )", true),
+    ("(I3) trailing text", true),
+    ("I5", false),
+    ("(I5", false),
+    ("(I)", false),
+    ("(F8)", false),
+    ("(F)", false),
+    ("(E10)", false),
+    ("(G12)", false),
+    ("(I5.6)", false),
+    ("(0I3)", false),
+    ("(-2I3)", false),
+    ("(+X)", false),
+    ("(P)", false),
+    ("(T)", false),
+    ("(T0)", false),
+    ("(RQ)", false),
+    ("(A0)", false),
+    ("(E10.3E0)", false),
+    ("(K5)", false),
+    ("('abc)", false),
+    ("(10Habc)", false),
+    ("(DT)", false),
+    ("(I3,(I2)", false),
+    ("(F8.)", false),
+    ("(999999999I3)", false),
+];
+
 #[cfg(all(feature = "std", feature = "optimizer"))]
 fn run_all_opts(src: &str, opts: &CompileOptions) -> i64 {
     let prog = compile_source_with_options(src, opts).unwrap_or_else(|errs| {
@@ -23,9 +70,7 @@ fn run_all_opts(src: &str, opts: &CompileOptions) -> i64 {
             .collect();
         panic!("Fortran compile failed:\n{}", msg.join("\n"));
     });
-    let vm_res = crate::Vm::new(prog.clone())
-        .run()
-        .unwrap_or_else(|e| panic!("VM execution failed: {e}"));
+    let vm_res = vm_run(prog.clone()).unwrap_or_else(|e| panic!("VM execution failed: {e}"));
     let mut ignore_diag = |_: &crate::diag::Diagnostic| {};
     let jit_o0 = crate::jit_run_with_options(
         &prog,
@@ -51,7 +96,21 @@ fn run_all_opts(src: &str, opts: &CompileOptions) -> i64 {
 #[cfg(all(feature = "std", not(feature = "optimizer")))]
 fn run_all_opts(src: &str, opts: &CompileOptions) -> i64 {
     let prog = compile_source_with_options(src, opts).expect("compile ok");
-    crate::Vm::new(prog).run().expect("vm ok")
+    vm_run(prog).expect("vm ok")
+}
+
+/// Run `prog` in the VM with the C library sources a link offers, as the CLI does: they
+/// hold the format engine.
+#[cfg(all(feature = "std", feature = "linker"))]
+fn vm_run(prog: crate::Program) -> Result<i64, crate::C5Error> {
+    let opts = crate::CompileOptions::default();
+    let sources = crate::OnDemandSources::new(prog.target, opts);
+    crate::Vm::with_sources(prog, crate::StdHost::default(), &sources).run()
+}
+
+#[cfg(all(feature = "std", not(feature = "linker")))]
+fn vm_run(prog: crate::Program) -> Result<i64, crate::C5Error> {
+    crate::Vm::new(prog).run()
 }
 
 #[cfg(feature = "std")]

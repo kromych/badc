@@ -182,6 +182,48 @@ fn c3_unknown_feature_define_warns_only_without_c_sources() {
     assert_eq!(Command::new(&bin).status().unwrap().code(), Some(3));
 }
 
+/// A `-D` or `-U` naming a C3 built-in feature is a fatal error in a
+/// C3-only build; in a build that also preprocesses C sources it is for C,
+/// and C3 neither applies nor diagnoses it.
+#[test]
+fn c3_builtin_feature_define_is_for_c_in_a_mixed_build() {
+    let dir = TempDir::new("badc-cli-c3-builtin-feature");
+    let c3_file = dir.join("main.c3");
+    let c_file = dir.join("helper.c");
+    std::fs::write(
+        &c3_file,
+        "extern fn int helper();\nfn int main() => helper() + ($feat(ARCH_64_BIT) ? 10 : 0);\n",
+    )
+    .unwrap();
+    std::fs::write(&c_file, "int helper(void) { return LINUX; }\n").unwrap();
+    for (flag, want) in [
+        ("-DLINUX", "cannot be set with '-D'"),
+        ("-UARCH_64_BIT", "cannot be removed with '-U'"),
+    ] {
+        let alone = badc()
+            .args([flag, "-fsyntax-only"])
+            .arg(&c3_file)
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&alone.stderr);
+        assert_eq!(alone.status.code(), Some(1), "{flag}: {err}");
+        assert!(err.contains(want), "{flag}: {err}");
+    }
+    let bin = exe_path(&dir, "mixed");
+    let mixed = badc()
+        .args(["-DLINUX=3", "-UARCH_64_BIT"])
+        .arg(&c3_file)
+        .arg(&c_file)
+        .arg("-o")
+        .arg(&bin)
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&mixed.stderr);
+    assert!(mixed.status.success(), "{err}");
+    assert!(!err.contains("built-in feature"), "{err}");
+    assert_eq!(Command::new(&bin).status().unwrap().code(), Some(13));
+}
+
 #[test]
 fn c3_mixed_with_c_single_command_link() {
     let dir = TempDir::new("badc-cli-c3-mixed");

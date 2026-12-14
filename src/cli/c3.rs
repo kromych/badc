@@ -736,8 +736,14 @@ fn compile_c3_sources_with_siblings(
     if let Some(ref rt_mod) = cli.front.c3_compiler_rt_module {
         opts = opts.with_compiler_rt_module(rt_mod.clone());
     }
+    // In a build with sources the C preprocessor runs over, a `-D` or `-U`
+    // naming a built-in feature is for C.
+    let for_c = cli.front.c3_defines_reach_c;
     for (name, _) in &cli.front.defines {
         if badc::c3::is_builtin_feature(name) {
+            if for_c {
+                continue;
+            }
             eprint_diagnostic(format!(
                 "badc: error: '{name}' is a built-in feature and cannot be set with '-D' \
                  or added as a project 'feature'."
@@ -750,6 +756,9 @@ fn compile_c3_sources_with_siblings(
     }
     for name in &cli.front.undefines {
         if badc::c3::is_builtin_feature(name) {
+            if for_c {
+                continue;
+            }
             eprint_diagnostic(format!(
                 "badc: error: '{name}' is a built-in feature and cannot be removed with '-U'."
             ));

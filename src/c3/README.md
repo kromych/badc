@@ -100,7 +100,9 @@ Additional flags:
   test. A program declares its features with `$featdef`; testing an undeclared
   feature warns (`undeclared-feature`, in the `deprecated` group), as does a
   `-D` naming one (`unknown-feature`), unless the build has sources the C
-  preprocessor runs over, for which it defines a macro.
+  preprocessor runs over, for which it defines a macro. A `-D` or `-U`
+  naming a built-in feature is an error, except in such a build, where it is
+  left to C.
 - `-I <dir>`: add directories searched for imported `.c3` / `.c3i` modules.
 
 ## Measured over the C3 tree

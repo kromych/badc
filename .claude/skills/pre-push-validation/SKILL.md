@@ -71,7 +71,7 @@ only SDK-libc target. `./scripts/validate_local_boxes.py` runs:
     compiler's `-S` output, which badc assembles and links. It needs a C
     compiler on the lane.
   * the gating demos, enumerated in `GATING_DEMOS` in the script -- the
-    frontends' demos (modula2 and zig everywhere; hare on the Linux lanes; c3 and
+    frontends' demos (modula2, zig and fortran everywhere; hare on the Linux lanes; c3 and
     `c3/frontend_smoke` on the POSIX lanes, since a C3 program importing C3's
     standard library does not link on Windows yet), openssl
     (Linux lanes, one configuration per box per run, below), sqlite3, lua,

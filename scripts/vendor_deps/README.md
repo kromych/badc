@@ -5,7 +5,8 @@ Demos that pull a third-party library (`miniz`, `kissfft`,
 `monocypher`, `bearssl`, `lua`, `curl`, `mbedtls`, `raylib`, `nasm`,
 `picocom`, `screen`, `vim`, `simplevisor`, `nuklear`, `openssl`,
 `symcrypt`, `systeminformer`, `coroutines`, `libdill`, `libmill`,
-`harec`, `qbe`, `hare`, `c3c`, `gm2-suite`, `ack-m2`, `gm2-mc`, `fcvs`, the `demos/zig`
+`harec`, `qbe`, `hare`, `c3c`, `gm2-suite`, `ack-m2`, `gm2-mc`, `fcvs`, the `demos/fortran`
+libraries, the `demos/zig`
 libraries and Zig itself, and `csmith` for
 the fuzzer)
 fetch the upstream
@@ -71,6 +72,7 @@ project's identifier for the release:
 | ack-m2     | github davidgiven/ack tag; subset packed| packed-sha256   |
 | gm2-mc     | gcc release tarball; mc subset packed   | packed-sha256   |
 | fcvs       | NIST fcvs21.tar.Z (Wayback); repacked   | packed-sha256   |
+| fortran-libs | four github commits, `build_fortran_libs.py` | packed-sha256 |
 | c3c        | github c3lang/c3c commit (`master` or a release tag) | git |
 | zig        | github ziglang/zig release commit archive | git           |
 | zig libraries | github commit archives, `demos/zig/setup.py` | git        |

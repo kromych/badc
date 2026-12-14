@@ -13,6 +13,8 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
 SRC_DIR = os.environ.get("FORTRAN_LIBS_DIR", os.path.join(HERE, "src"))
+sys.path.insert(0, HERE)
+import setup  # noqa: E402
 BUILD_DIR = os.path.join(HERE, "build")
 EXE = ".exe" if sys.platform == "win32" else ""
 
@@ -367,11 +369,9 @@ def main() -> int:
     if not has_fortran_feature(badc):
         print(f"[skip] {badc} built without --features fortran")
         return 0
-    required = ("lapack", "minpack", "fftpack", "quadpack")
-    missing = [r for r in required if not os.path.isdir(os.path.join(SRC_DIR, r))]
-    if missing:
-        print(f"[skip] missing upstream sources in {SRC_DIR}: {', '.join(missing)} (run demos/fortran/setup.py)")
-        return 0
+    if "FORTRAN_LIBS_DIR" not in os.environ:
+        os.makedirs(SRC_DIR, exist_ok=True)
+        setup.fetch_libs()
 
     os.makedirs(BUILD_DIR, exist_ok=True)
     libblas = verify_blas(badc, os.path.join(SRC_DIR, "lapack"))

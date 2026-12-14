@@ -52,10 +52,11 @@ projects were checked directly with `badc -O --verify-ssa`:
 
 ```sh
 cargo build --release --features "full fortran"
-python3 demos/fortran/setup.py
 python3 demos/fortran/smoke.py
 ```
 
-Set `BADC=<path>` to override the `badc` binary, or `FORTRAN_LIBS_DIR=<dir>`
-to reuse already-cloned upstream checkouts. Without the upstream checkouts, or
-with a `badc` built without `fortran`, `smoke.py` prints a skip and exits 0.
+`smoke.py` fetches the four libraries at the commits
+`scripts/vendor_deps/build_fortran_libs.py` pins, from the vendor-deps mirror
+(`setup.py` fetches them and FCVS). Set `BADC=<path>` to override the `badc`
+binary, or `FORTRAN_LIBS_DIR=<dir>` to build other checkouts. With a `badc`
+built without `fortran`, `smoke.py` prints a skip and exits 0.

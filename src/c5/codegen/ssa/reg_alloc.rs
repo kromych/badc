@@ -4363,7 +4363,7 @@ fn loop_save_code(
             Place::FpReg(r) => (r, true),
             _ => continue,
         };
-        let (Some(t), Some(store)) = (info.through(l, node), info.store(l)) else {
+        let (Some(reloads), Some(store)) = (info.reloads(l, node), info.store(l)) else {
             continue;
         };
         let wide = node_cons[node as usize].map_or(VecWidth::Scalar, |c| c.wide);
@@ -4383,7 +4383,7 @@ fn loop_save_code(
             super::loop_saves::Store::End(b) => at(&mut stores, b, save),
             super::loop_saves::Store::Start(b) => at(&mut stores_at_start, b, save),
         }
-        for &r in &t.reloads {
+        for &r in &reloads {
             match r {
                 super::loop_saves::Reload::Start(b) => at(&mut loads_at_start, b, save),
                 super::loop_saves::Reload::End(b) => at(&mut loads_at_end, b, save),
@@ -5533,6 +5533,27 @@ pub(crate) fn color_graph(
         let pick = pick.or_else(|| {
             let info = loops?;
             let inner = info.inside(node as ValueId)?;
+            // A callee-saved register no value holds yet costs its opening,
+            // unless the coloring is repeated without it when its holders
+            // cost less.
+            let mut base = [0u64; 64];
+            for &r in callee.iter().filter(|_| !banks.withholds) {
+                if (opened[usize::from(c.is_fp)] >> r) & 1 == 0 {
+                    base[r as usize] = banks.open_cost;
+                }
+            }
+            // The registers that may yet take the node at a cost under
+            // `limit`: holders only add to a cost or block a register.
+            let unsaved = c.forbid | c.call_forbid;
+            let open = |limit: u64| {
+                (caller.iter().filter(|_| !c.must_callee))
+                    .chain(callee)
+                    .filter(|&&r| (unsaved >> r) & 1 == 0 && base[r as usize] < limit)
+                    .fold(0u64, |m, &r| m | 1 << r)
+            };
+            if open(c.spill_cost.max(c.level_cost)) == 0 {
+                return None;
+            }
             holders.clear();
             for &m in &memb_val[memb_off[node] as usize..memb_off[node + 1] as usize] {
                 for &nb in interference.neighbors(m) {
@@ -5548,17 +5569,9 @@ pub(crate) fn color_graph(
                     }
                 }
             }
-            // A callee-saved register no value holds yet costs its opening,
-            // unless the coloring is repeated without it when its holders
-            // cost less.
-            let mut base = [0u64; 64];
-            for &r in callee.iter().filter(|_| !banks.withholds) {
-                if (opened[usize::from(c.is_fp)] >> r) & 1 == 0 {
-                    base[r as usize] = banks.open_cost;
-                }
-            }
             let mut best: Option<(u64, u32, u8)> = None;
             for l in info.chain(inner) {
+                let span = info.span(l);
                 let limit = if info.is_loop(l) {
                     c.spill_cost
                 } else {
@@ -5567,21 +5580,33 @@ pub(crate) fn color_graph(
                 let mut cost = base;
                 let mut blocked = [false; 64];
                 for (r, b) in blocked.iter_mut().enumerate() {
-                    *b = ((c.forbid | c.call_forbid) >> r) & 1 != 0;
+                    *b = (unsaved >> r) & 1 != 0;
                 }
+                // A region whose registers all cost at least the best found
+                // so far changes nothing, so its holders stop counting once
+                // none is left under that.
+                let bound = best.map_or(limit, |(b, _, _)| b.min(limit));
+                let mut left = open(bound);
                 for &(r, root) in &holders {
+                    if left == 0 {
+                        break;
+                    }
                     // A value saved around calls stores and reloads its
                     // register at each, also inside the region.
                     if saved[root as usize] {
                         blocked[r as usize] = true;
+                        left &= !(1 << r);
                         continue;
                     }
-                    if loop_saved.around(root, info.span(l)) {
+                    if loop_saved.around(root, span) {
                         continue;
                     }
-                    match info.through(l, root) {
-                        Some(t) => cost[r as usize] = cost[r as usize].saturating_add(t.cost),
+                    match info.save_cost(l, root) {
+                        Some(t) => cost[r as usize] = cost[r as usize].saturating_add(t),
                         None => blocked[r as usize] = true,
+                    }
+                    if blocked[r as usize] || cost[r as usize] >= bound {
+                        left &= !(1 << r);
                     }
                 }
                 let found = (caller.iter().filter(|_| !c.must_callee))
@@ -5913,8 +5938,8 @@ fn coloring_cost(
     }
     if let Some(info) = loops {
         for &(l, holder) in &coloring.loop_saved {
-            if let Some(t) = info.through(l, holder) {
-                total = total.saturating_add(t.cost);
+            if let Some(t) = info.save_cost(l, holder) {
+                total = total.saturating_add(t);
             }
         }
     }

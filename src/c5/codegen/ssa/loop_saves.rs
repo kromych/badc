@@ -59,12 +59,6 @@ pub(crate) enum Store {
     Start(BlockId),
 }
 
-/// A node a region may save: what the save costs and where it reloads.
-pub(crate) struct Through {
-    pub cost: u64,
-    pub reloads: Vec<Reload>,
-}
-
 pub(crate) struct Region {
     pub store: Store,
     /// The innermost region around this one.
@@ -73,8 +67,9 @@ pub(crate) struct Region {
     /// The block a value living through the region is live into.
     head: BlockId,
     /// The edges leaving the region, from and to, with the place of the load
-    /// of a value the target reads; `None` where none can go.
-    exits: Vec<(BlockId, BlockId, Option<Reload>)>,
+    /// of a value the target reads, `None` where none can go, and whether no
+    /// earlier edge loads there.
+    exits: Vec<(BlockId, BlockId, Option<Reload>, bool)>,
     /// The region and those inside it, as a range of the tree's preorder.
     span: (u32, u32),
 }
@@ -167,9 +162,11 @@ impl Regions<'_> {
         self.weights.get(b as usize).copied().unwrap_or(1)
     }
 
-    /// The save of `node` around region `l`, when the node lives through it:
-    /// live into it, and neither read nor defined in it.
-    pub(crate) fn through(&self, l: u32, node: ValueId) -> Option<Through> {
+    /// What saving `node` around region `l` costs, when the node lives
+    /// through it: live into it, and neither read nor defined in it. Each
+    /// reload's place goes to `place`; edges sharing a place share their
+    /// target, so the first of them reloads for all.
+    fn save(&self, l: u32, node: ValueId, mut place: impl FnMut(Reload)) -> Option<u64> {
         let r = &self.loops[l as usize];
         let v = self.live.first_live_in(r.head, self.members.row(node))?;
         if self.meets(l, self.reads.row(node)) || self.meets(l, self.defs.row(node)) {
@@ -177,9 +174,8 @@ impl Regions<'_> {
         }
         let (Store::End(at) | Store::Start(at)) = r.store;
         let mut cost = self.weight(at);
-        let mut reloads: Vec<Reload> = Vec::new();
-        let mut placed: BTreeSet<Reload> = BTreeSet::new();
-        for &(b, s, at) in &r.exits {
+        let mut reloads = false;
+        for &(b, s, at, first) in &r.exits {
             // A phi of the node's own class at the target takes the value
             // in place on this edge alone.
             let kept = self.kept.row(b).binary_search(&node).is_ok();
@@ -190,13 +186,14 @@ impl Regions<'_> {
             if kept && matches!(at, Reload::Start(_)) {
                 return None;
             }
-            if placed.insert(at) {
+            reloads = true;
+            if first {
                 let (Reload::Start(x) | Reload::End(x)) = at;
                 cost = cost.saturating_add(self.weight(x));
-                reloads.push(at);
+                place(at);
             }
         }
-        (!reloads.is_empty()).then_some(Through { cost, reloads })
+        reloads.then_some(cost)
     }
 
     /// The innermost region `node`'s range lies inside: every member
@@ -213,7 +210,7 @@ impl Regions<'_> {
         loop {
             let r = &self.loops[l as usize];
             let live = |b: BlockId| self.live.first_live_in(b, ms).is_some();
-            if !live(r.head) && !r.exits.iter().any(|&(_, s, _)| live(s)) {
+            if !live(r.head) && !r.exits.iter().any(|&(_, s, _, _)| live(s)) {
                 return Some(l);
             }
             l = r.parent?;
@@ -267,10 +264,17 @@ impl<'a> LoopSaves<'a> {
         Some(self.get()?.loops.get(l as usize)?.store)
     }
 
-    /// The save of `node` around region `l`, when the node lives through it:
-    /// live into it, and neither read nor defined in it.
-    pub(crate) fn through(&self, l: u32, node: ValueId) -> Option<Through> {
-        self.get()?.through(l, node)
+    /// What saving `node` around region `l` costs, when the node lives
+    /// through it: live into it, and neither read nor defined in it.
+    pub(crate) fn save_cost(&self, l: u32, node: ValueId) -> Option<u64> {
+        self.get()?.save(l, node, |_| {})
+    }
+
+    /// Where [`Self::save_cost`]'s save reloads `node`.
+    pub(crate) fn reloads(&self, l: u32, node: ValueId) -> Option<Vec<Reload>> {
+        let mut reloads = Vec::new();
+        self.get()?.save(l, node, |at| reloads.push(at))?;
+        Some(reloads)
     }
 
     /// The innermost region `node`'s range lies inside.
@@ -349,7 +353,7 @@ fn regions<'a>(
             exits: sh
                 .exits
                 .iter()
-                .map(|&(b, s, at)| (b, s, Some(at)))
+                .map(|&(b, s, at)| (b, s, Some(at), false))
                 .collect(),
             span: (0, 0),
         });
@@ -699,7 +703,23 @@ fn arm_exits(
         }
     }
     for (r, b, s, at) in exits {
-        out.loops[r as usize].exits.push((b, s, at));
+        out.loops[r as usize].exits.push((b, s, at, false));
+    }
+    // Per block, the last region loading at its start and at its end. A
+    // load at a start serves the edges into that block, and one at an end
+    // the lone edge out of it, so edges sharing a load share its target.
+    let mut seen = alloc::vec![[NO_REGION; 2]; func.blocks.len()];
+    for (r, region) in out.loops.iter_mut().enumerate() {
+        for (b, s, at, first) in &mut region.exits {
+            let (side, x) = match *at {
+                Some(Reload::Start(x)) => (0, x),
+                Some(Reload::End(x)) => (1, x),
+                None => continue,
+            };
+            debug_assert_eq!(x, if side == 0 { *s } else { *b });
+            *first = seen[x as usize][side] != r as u32;
+            seen[x as usize][side] = r as u32;
+        }
     }
 }
 
@@ -865,12 +885,57 @@ mod tests {
                 .expect("arm")
         };
         let (b1, b2) = (arm(1), arm(2));
-        let t = info.through(b1, 0).expect("v0 lives through b1");
-        assert_eq!(t.reloads, alloc::vec![Reload::End(1)]);
-        assert_eq!(t.cost, 2, "a store at the head and a load at the exit");
-        assert!(info.through(b2, 0).is_none(), "b2 reads v0");
+        assert_eq!(info.reloads(b1, 0), Some(alloc::vec![Reload::End(1)]));
+        assert_eq!(
+            info.save_cost(b1, 0),
+            Some(2),
+            "a store at the head and a load at the exit"
+        );
+        assert!(info.save_cost(b2, 0).is_none(), "b2 reads v0");
         assert_eq!(info.inside(3), Some(b1));
         assert_eq!(info.inside(0), None);
+    }
+
+    /// Two exits of a loop into one block it alone enters share the load at
+    /// that block's start: the save reloads there once and pays for it once.
+    #[test]
+    fn exits_into_one_block_share_its_reload() {
+        let insts = alloc::vec![load(2), load(3), store(0)];
+        let n = insts.len();
+        let exit = |fall_through| Terminator::Bz {
+            cond: 1,
+            target: 4,
+            fall_through,
+        };
+        let f = FunctionSsa {
+            inst_src: alloc::vec![InstSrc::default(); n],
+            f32_values: alloc::vec![false; n].into(),
+            insts: insts.into(),
+            blocks: alloc::vec![
+                block(0..2, Terminator::Jmp(1)),
+                block(2..2, Terminator::Jmp(2)),
+                block(2..2, exit(3)),
+                block(2..2, exit(5)),
+                block(2..3, Terminator::Return(None)),
+                block(3..3, Terminator::Jmp(2)),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        let live = Liveness::compute(&f);
+        let node_of: Vec<ValueId> = (0..n as ValueId).collect();
+        let weights = alloc::vec![1u64; f.blocks.len()];
+        let info = analyze(&f, &live, &node_of, &weights);
+        let l = (0..)
+            .find(|&r| info.store(r).is_none_or(|s| s == Store::End(1)))
+            .filter(|&r| info.store(r).is_some())
+            .expect("loop");
+        assert_eq!(info.reloads(l, 0), Some(alloc::vec![Reload::Start(4)]));
+        assert_eq!(
+            info.save_cost(l, 0),
+            Some(2),
+            "a store in the preheader and one load"
+        );
     }
 
     /// The arm holding each block, and the one holding its immediate

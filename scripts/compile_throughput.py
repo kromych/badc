@@ -29,12 +29,13 @@ over generated inputs:
     functions, as its largest unit holds two thousand: a search of the
     whole symbol table per function took a unit of 40,000 from 0.7 s to
     18 s and left every corpus counter where it was.
-  * `rounds / allocation` -- the register allocator's colorings per
+  * `rounds / allocation` -- the register allocator's scratch rounds per
     allocation over the corpus at `-O` for linux-x64, which
     `BADC_ALLOC_STATS` reports. An x86-64 allocation colors again while a
     site is left without its two scratch registers; a count, it is the
     same on every host, and it sees an allocator that reruns on a crowded
-    function, which the times do not.
+    function, which the times do not. The separate coloring count
+    includes density trials and retries within a scratch round.
   * `2N / N asm statements` -- the same over functions that each hold an
     `asm` statement declaring a symbol, compiled only. A copy of the
     unit's symbol declarations per statement took 16,000 of them from
@@ -285,11 +286,11 @@ def compile_once(badc: Path, src: Path, opt: bool, out: Path) -> float:
     return elapsed
 
 
-def allocation_rounds(badc: Path, corpus: list[Path], out: Path) -> tuple[int, int, int]:
-    """Allocations, rounds and the most rounds of one allocation over the
+def allocation_rounds(badc: Path, corpus: list[Path], out: Path) -> tuple[int, int, int, int, int]:
+    """Allocations, scratch rounds and colorings with both maxima over the
     corpus at `-O` for linux-x64, from the compiler's `BADC_ALLOC_STATS`."""
     env = dict(os.environ, BADC_ALLOC_STATS="1")
-    allocations = rounds = most = 0
+    allocations = rounds = most = colorings = most_colorings = 0
     for src in corpus:
         cmd = [
             str(badc),
@@ -305,13 +306,20 @@ def allocation_rounds(badc: Path, corpus: list[Path], out: Path) -> tuple[int, i
             str(out),
         ]
         r = subprocess.run(cmd, capture_output=True, text=True, errors="replace", env=env)
-        m = re.search(r"allocation stats: allocations=(\d+) rounds=(\d+) most=(\d+)", r.stderr)
+        m = re.search(
+            r"allocation stats: allocations=(\d+) rounds=(\d+) most=(\d+)"
+            r"(?: colorings=(\d+) most_colorings=(\d+))?",
+            r.stderr,
+        )
         if r.returncode != 0 or not m:
             raise SystemExit(f"[throughput] {src.name}: no allocation stats for linux-x64")
         allocations += int(m.group(1))
         rounds += int(m.group(2))
         most = max(most, int(m.group(3)))
-    return allocations, rounds, most
+        if m.group(4) is not None:
+            colorings += int(m.group(4))
+            most_colorings = max(most_colorings, int(m.group(5)))
+    return allocations, rounds, most, colorings, most_colorings
 
 
 def measure(badc: Path, corpus: list[Path], reps: int, out: Path):
@@ -338,7 +346,7 @@ def report(
     loops: tuple[float, float],
     saves: tuple[float, float],
     returns: tuple[float, float],
-    alloc: tuple[int, int, int],
+    alloc: tuple[int, int, int, int, int],
     check: bool,
 ) -> int:
     total0, total1 = sum(o0.values()), sum(o1.values())
@@ -388,6 +396,11 @@ def report(
         f"[throughput] linux-x64 -O: {alloc[0]} allocations, {alloc[1]} rounds, "
         f"rounds/allocation {per_alloc:.2f}, most {alloc[2]}"
     )
+    if alloc[3]:
+        print(
+            f"[throughput] linux-x64 -O: {alloc[3]} colorings, "
+            f"colorings/allocation {alloc[3] / alloc[0]:.2f}, most {alloc[4]}"
+        )
     if not check:
         return 0
     rc = 0

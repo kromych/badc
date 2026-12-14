@@ -222,6 +222,8 @@ Disassembly of section .text:
                	str	x16, [x20, #0x20]
                	ldr	w16, [x0, #0x28]
                	str	w16, [x20, #0x28]
+               	adrp	x21, <page>
+               	add	x21, x21, <lo12>
                	str	wzr, [sp, #0x40]
                	ldrsw	x0, [sp, #0x40]
                	cmp	w0, #0x9
@@ -238,8 +240,7 @@ Disassembly of section .text:
                	cmp	x0, #0x0
                	mov	x17, #-0x1              // =-1
                	csel	x2, x2, x17, ne
-               	adrp	x0, <page>
-               	add	x0, x0, <lo12>
+               	mov	x0, x21
                	bl	<addr>
                	ldrsw	x0, [sp, #0x40]
                	add	x0, x0, #0x1

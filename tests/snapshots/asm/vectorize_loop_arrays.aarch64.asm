@@ -386,31 +386,30 @@ Disassembly of section .text:
                	ldr	w16, [x1, #0x18]
                	str	w16, [x0, #0x18]
                	mov	x24, #0x0               // =0
-               	add	x0, sp, #0x860
-               	ldrsw	x20, [x0, x24, lsl #2]
-               	mov	x1, #0xa0               // =160
-               	add	x2, sp, #0x380
-               	mov	x0, #0x0                // =0
                	mov	x16, #0xc2c60000        // =3267756032
-               	fmov	s0, w16
-               	dup	v0.4s, v0.s[0]
-               	add	x3, x2, x0
-               	str	q0, [x3]
+               	fmov	s8, w16
+               	add	x20, sp, #0x380
+               	add	x22, sp, #0x420
+               	add	x23, sp, #0x4c0
+               	add	x0, sp, #0x860
+               	ldrsw	x21, [x0, x24, lsl #2]
+               	mov	x1, #0xa0               // =160
+               	mov	x0, #0x0                // =0
+               	dup	v0.4s, v8.s[0]
+               	add	x2, x20, x0
+               	str	q0, [x2]
                	add	x0, x0, #0x10
                	cmp	x0, x1
                	b.ne	<addr>
-               	add	x21, sp, #0x380
-               	add	x22, sp, #0x420
-               	add	x23, sp, #0x4c0
-               	mov	x0, x21
-               	mov	x3, x20
+               	mov	x0, x20
+               	mov	x3, x21
                	mov	x2, x23
                	mov	x1, x22
                	bl	<addr>
                	str	wzr, [sp, #0x880]
                	b	<addr>
                	ldrsw	x0, [sp, #0x880]
-               	cmp	w0, w20
+               	cmp	w0, w21
                	b.ge	<addr>
                	ldrsw	x0, [sp, #0x880]
                	ldr	s0, [x22, x0, lsl #2]
@@ -418,7 +417,7 @@ Disassembly of section .text:
                	ldr	s1, [x23, x0, lsl #2]
                	fadd	s0, s0, s1
                	ldrsw	x0, [sp, #0x880]
-               	ldr	s1, [x21, x0, lsl #2]
+               	ldr	s1, [x20, x0, lsl #2]
                	fcmp	s1, s0
                	b.eq	<addr>
                	b	<addr>

@@ -44,10 +44,11 @@ Disassembly of section .text:
                	strb	w1, [sp, #0x36]
                	ldrb	w1, [x3, #0x7]
                	strb	w1, [sp, #0x37]
-               	add	x21, sp, #0x40
                	mov	x1, #0x40               // =64
                	and	x22, x1, #0xfffffffffffffff0
-               	add	x24, x21, x22
+               	add	x1, sp, #0x40
+               	add	x24, x1, x22
+               	add	x21, sp, #0x40
                	mov	x0, x21
                	mov	x2, x23
                	add	x1, sp, #0x30

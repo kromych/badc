@@ -898,11 +898,11 @@ Disassembly of section .text:
                	vpxor	%ymm1, %ymm3, %ymm3
                	vmovdqa	%ymm3, <rip> # <addr>
                	vzeroupper
+               	leaq	<rip>, %r11 # <addr>
                	xorl	%r10d, %r10d
                	leaq	<rip>, %rax # <addr>
-               	movzbq	(%rax,%r10), %r11
-               	leaq	<rip>, %rax # <addr>
-               	movzbq	(%rax,%r10), %rax
+               	movzbq	(%rax,%r10), %rbx
+               	movzbq	(%r11,%r10), %rax
                	movl	$0xc3, %ecx
                	xorl	%esi, %esi
                	movq	%rsi, %rdx
@@ -922,7 +922,7 @@ Disassembly of section .text:
                	nop
                	testq	%rcx, %rcx
                	jne	<addr>
-               	cmpl	%edx, %r11d
+               	cmpl	%edx, %ebx
                	jne	<addr>
                	incq	%r10
                	cmpl	$0x100, %r10d           # imm = 0x100
@@ -1083,7 +1083,7 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	movzbq	0x400(%rcx,%rax), %rsi
                	movzbq	(%rdx,%rax), %rdi
-               	nop
+               	nopw	(%rax,%rax)
                	cmpl	%edi, %esi
                	jne	<addr>
                	incq	%rax
@@ -1138,11 +1138,11 @@ Disassembly of section .text:
                	vpxorq	%zmm1, %zmm3, %zmm3
                	vmovdqa64	%zmm3, <rip> # <addr>
                	vzeroupper
+               	leaq	<rip>, %r10 # <addr>
+               	leaq	<rip>, %r11 # <addr>
                	xorl	%r8d, %r8d
-               	leaq	<rip>, %rax # <addr>
-               	movzbq	(%rax,%r8), %r10
-               	leaq	<rip>, %rax # <addr>
-               	movzbq	(%rax,%r8), %rax
+               	movzbq	(%r11,%r8), %rbx
+               	movzbq	(%r10,%r8), %rax
                	movl	$0xc3, %ecx
                	xorl	%esi, %esi
                	movq	%rsi, %rdx
@@ -1162,7 +1162,7 @@ Disassembly of section .text:
                	nopl	(%rax)
                	testq	%rcx, %rcx
                	jne	<addr>
-               	cmpl	%edx, %r10d
+               	cmpl	%edx, %ebx
                	jne	<addr>
                	incq	%r8
                	cmpl	$0x100, %r8d            # imm = 0x100

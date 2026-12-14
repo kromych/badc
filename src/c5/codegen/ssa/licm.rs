@@ -1632,6 +1632,7 @@ fn redirect_uses(func: &mut FunctionSsa, redirect: &[ValueId]) {
 
 /// Place each hoist's copy and point its sites at it.
 /// [`super::tape::insert`] carries the renumbering the copies force.
+#[cfg(test)]
 fn apply(func: &mut FunctionSsa, hoists: &[Hoist]) -> Undo {
     apply_with_ids(func, hoists).0
 }
@@ -1698,27 +1699,28 @@ fn apply_with_ids(func: &mut FunctionSsa, hoists: &[Hoist]) -> (Undo, Vec<ValueI
     (undo, copy_id)
 }
 
-/// Try hoisting `hoists` without increasing [`placement_cost`] or spilling any
-/// hoisted copy. When the full batch overflows the available registers, drop
-/// spilled copies or trim the lowest-profit tail so the highest-profit subset
-/// that fits at zero extra cost is still hoisted.
+/// Hoist the copies of `hoists` that [`Room`] finds registers for in `now`,
+/// when the allocation with them spills none and costs no more
+/// ([`placement_cost`]); a second trial drops the copies the first spilled,
+/// or else those [`Room::losing`] names. Then the call-free unfolded wide
+/// immediates (a 10-byte `movabs` in a hot loop) are tried once, kept when
+/// they add no spill traffic and their profit outweighs a save they open.
 fn try_hoist_materials(
     func: &mut FunctionSsa,
     target: Target,
     fixed: FixedRegs,
     hoists: &[Hoist],
-    base_cost: u64,
-    base_traffic: u64,
-    base_saved: usize,
-) -> (Option<(Undo, Allocation, u64)>, bool) {
+    now: &Allocation,
+    dest: &[BlockId],
+) -> Option<(Undo, Allocation, u64)> {
     if hoists.is_empty() {
-        return (None, false);
+        return None;
     }
-    let mut active: Vec<Hoist> = hoists.to_vec();
-    let mut tried_call_free = active.iter().all(|h| h.call_free);
+    let base_cost = placement_cost(func, now, target);
+    let room = Room::of(func, target, fixed, now, dest, hoists);
+    let mut active = room.screen(func, hoists.to_vec(), false);
     let mut spilled_wide: hashbrown::HashSet<(ValueId, Key)> = hashbrown::HashSet::new();
-    let max_rounds = if func.insts.len() >= 8000 { 3 } else { 6 };
-    for round in 0..max_rounds {
+    for round in 0..2 {
         if active.is_empty() {
             break;
         }
@@ -1728,44 +1730,29 @@ fn try_hoist_materials(
             .iter()
             .map(|&c| matches!(alt.places[c as usize], Place::Spill(_)))
             .collect();
-        let any_spilled = spilled.iter().any(|&s| s);
         let cost = placement_cost(func, &alt, target);
-        if !any_spilled && cost <= base_cost {
-            return (Some((undo, alt, cost)), tried_call_free);
+        if !spilled.contains(&true) && cost <= base_cost {
+            return Some((undo, alt, cost));
         }
-        let alt_saved = alt.gpr_used.len() + alt.fp_used.len();
-        undo.restore(func);
-        if any_spilled {
-            if round == 0 {
-                for (h, &s) in active.iter().zip(&spilled) {
-                    if s && h.call_free && !h.unfold.is_empty() {
-                        spilled_wide.insert((h.at, h.key));
-                    }
-                }
-            }
-            active = active
-                .into_iter()
-                .zip(spilled)
-                .filter_map(|(h, s)| (!s).then_some(h))
-                .collect();
-        } else if alt_saved > base_saved && active.iter().any(|h| !h.call_free) {
-            active.retain(|h| h.call_free);
-            tried_call_free = true;
-        } else if active.len() <= 1 {
-            break;
+        let losing = if spilled.contains(&true) {
+            spilled.clone()
         } else {
-            active.sort_by(|a, b| {
-                b.profit
-                    .cmp(&a.profit)
-                    .then((a.at, a.key).cmp(&(b.at, b.key)))
-            });
-            active.truncate(active.len() / 2);
-            active.sort_by_key(|h| (h.at, h.key));
+            let after = super::split_ranges::spill_traffic_by_block(func, &alt);
+            room.losing(func, &alt, &active, &copy_ids, &after)
+        };
+        undo.restore(func);
+        for (h, &s) in active.iter().zip(&spilled) {
+            if s && h.call_free && !h.unfold.is_empty() {
+                spilled_wide.insert((h.at, h.key));
+            }
         }
+        if round == 1 || !losing.contains(&true) {
+            break;
+        }
+        active = (active.into_iter().zip(losing))
+            .filter_map(|(h, l)| (!l).then_some(h))
+            .collect();
     }
-    // Fall back to hoisting call-free unfolded wide immediates (e.g. a 10-byte
-    // `movabs` inside a hot loop) when doing so adds zero spill traffic and its
-    // loop profit outweighs the one-time prologue save / restore cost.
     let mut wide: Vec<Hoist> = hoists
         .iter()
         .filter(|h| {
@@ -1776,35 +1763,269 @@ fn try_hoist_materials(
         })
         .cloned()
         .collect();
-    if wide.is_empty() {
-        return (None, tried_call_free);
-    }
     wide.sort_by(|a, b| {
         b.profit
             .cmp(&a.profit)
             .then((a.at, a.key).cmp(&(b.at, b.key)))
     });
     wide.truncate(2);
-    wide.sort_by_key(|h| (h.at, h.key));
-    for _ in 0..2 {
-        if wide.is_empty() {
-            return (None, tried_call_free);
-        }
-        let (undo, copy_ids) = apply_with_ids(func, &wide);
-        let alt = super::reg_alloc::allocate(func, target, fixed);
-        let any_spilled = copy_ids
-            .iter()
-            .any(|&c| matches!(alt.places[c as usize], Place::Spill(_)));
-        let alt_traffic = super::split_ranges::spill_traffic(func, &alt);
-        let cost = placement_cost(func, &alt, target);
-        let profit: u64 = wide.iter().map(|h| h.profit).sum();
-        if !any_spilled && alt_traffic <= base_traffic && cost < base_cost.saturating_add(profit) {
-            return (Some((undo, alt, cost)), tried_call_free);
-        }
-        undo.restore(func);
-        wide.pop();
+    let wide = room.screen(func, wide, true);
+    if wide.is_empty() {
+        return None;
     }
-    (None, tried_call_free)
+    let base_traffic = super::split_ranges::spill_traffic(func, now);
+    let (undo, copy_ids) = apply_with_ids(func, &wide);
+    let alt = super::reg_alloc::allocate(func, target, fixed);
+    let any_spilled = (copy_ids.iter()).any(|&c| matches!(alt.places[c as usize], Place::Spill(_)));
+    let alt_traffic = super::split_ranges::spill_traffic(func, &alt);
+    let cost = placement_cost(func, &alt, target);
+    let profit: u64 = wide.iter().map(|h| h.profit).sum();
+    if !any_spilled && alt_traffic <= base_traffic && cost < base_cost.saturating_add(profit) {
+        return Some((undo, alt, cost));
+    }
+    undo.restore(func);
+    None
+}
+
+/// The registers the allocation `alloc` leaves in each destination's
+/// region: the destination past the copies' place and the blocks that
+/// hoist to it, across which a copy is live. Per bank, `spare[0]` is the
+/// caller-saved and the saved callee-saved registers less the most values
+/// the region holds in registers at once, the replaced sites aside;
+/// `spare[1]` is the saved callee-saved ones less the most held across a
+/// call. Where `alloc` spills in a region, a copy may open a callee-saved
+/// register, which then serves every region.
+struct Room {
+    spare: HashMap<BlockId, [[u32; 2]; 2]>,
+    /// Per block, the destination whose region holds it, or `NO_BLOCK`.
+    owner: Vec<BlockId>,
+    /// Per bank, the callee-saved registers the prologue does not save.
+    closed: [u64; 2],
+    /// Per block, the spill traffic of `alloc`.
+    traffic: Vec<u64>,
+    /// The destinations whose regions `alloc` spills in.
+    spilling: hashbrown::HashSet<BlockId>,
+    unsaved: [u32; 2],
+}
+
+impl Room {
+    fn of(
+        func: &FunctionSsa,
+        target: Target,
+        fixed: FixedRegs,
+        alloc: &Allocation,
+        dest: &[BlockId],
+        hoists: &[Hoist],
+    ) -> Room {
+        let mask = |regs: &[u8]| regs.iter().fold(0u64, |m, &r| m | 1u64 << r);
+        let fixed = super::emit_common::fixed_for_function(func, target, fixed);
+        let banks = super::reg_alloc::function_banks(func, target, fixed);
+        let used = [mask(&alloc.gpr_used), mask(&alloc.fp_used)];
+        let callee = [mask(&banks.callee_gprs), mask(&banks.callee_fprs)];
+        let saved = [0, 1].map(|k| (callee[k] & used[k]).count_ones());
+        let unsaved = [0, 1].map(|k| (callee[k] & !used[k]).count_ones());
+        let caller = [banks.caller_gprs.len(), banks.caller_fprs.len()].map(|n| n as u32);
+        let block_of = block_of(func);
+        let mut from: HashMap<BlockId, ValueId> = HashMap::new();
+        let mut gone = vec![false; func.insts.len()];
+        for h in hoists {
+            let at = from.entry(block_of[h.at as usize]).or_insert(h.at);
+            *at = (*at).min(h.at);
+            h.redirect.iter().for_each(|&v| gone[v as usize] = true);
+        }
+        let bank_of = |v: ValueId| match alloc.places[v as usize] {
+            _ if gone[v as usize] => None,
+            Place::IntReg(_) => Some(0),
+            Place::FpReg(_) => Some(1),
+            _ => None,
+        };
+        let reads = super::operands::operands_read(func, &alloc.use_counts);
+        let live = super::liveness::BlockLiveness::compute_reading(func, &reads);
+        let tls_call = super::reg_alloc::tls_addr_is_call(target, func);
+        let mut peak: HashMap<BlockId, [[u32; 2]; 2]> = HashMap::new();
+        let hold = |v: ValueId, held: &mut [bool], set: &mut Vec<ValueId>, now: &mut [u32; 2]| {
+            if let Some(k) = bank_of(v).filter(|_| !held[v as usize]) {
+                held[v as usize] = true;
+                set.push(v);
+                now[k] += 1;
+            }
+        };
+        let mut held = vec![false; func.insts.len()];
+        let mut set: Vec<ValueId> = Vec::new();
+        let mut owners = vec![NO_BLOCK; func.blocks.len()];
+        for (b, block) in func.blocks.iter().enumerate() {
+            let b = b as BlockId;
+            let (owner, stop) = match from.get(&b) {
+                Some(&at) => (b, at),
+                None if dest[b as usize] != NO_BLOCK && from.contains_key(&dest[b as usize]) => {
+                    (dest[b as usize], block.inst_range.start)
+                }
+                None => continue,
+            };
+            owners[b as usize] = owner;
+            let mut now = [0u32; 2];
+            live.for_each_live_out(b, |v| hold(v, &mut held, &mut set, &mut now));
+            let mut top = [[now[0], 0], [now[1], 0]];
+            for v in block.inst_range.clone().rev().take_while(|&v| v >= stop) {
+                if let Some(k) = bank_of(v).filter(|_| held[v as usize]) {
+                    held[v as usize] = false;
+                    now[k] -= 1;
+                }
+                let inst = &func.insts[v as usize];
+                if super::reg_alloc::is_call_site(inst, tls_call) {
+                    (0..2).for_each(|k| top[k][1] = top[k][1].max(now[k]));
+                }
+                if reads[v as usize] && !matches!(inst, Inst::Phi { .. }) {
+                    super::operands::for_each_operand(inst, |op| {
+                        hold(op, &mut held, &mut set, &mut now)
+                    });
+                }
+                (0..2).for_each(|k| top[k][0] = top[k][0].max(now[k]));
+            }
+            set.drain(..).for_each(|v| held[v as usize] = false);
+            let slot = peak.entry(owner).or_default();
+            for (k, j) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+                slot[k][j] = slot[k][j].max(top[k][j]);
+            }
+        }
+        let spare = (peak.into_iter())
+            .map(|(d, p)| {
+                let of = |k: usize| {
+                    let any = (caller[k] + saved[k]).saturating_sub(p[k][0]);
+                    [any, saved[k].saturating_sub(p[k][1])]
+                };
+                (d, [of(0), of(1)])
+            })
+            .collect();
+        let traffic = super::split_ranges::spill_traffic_by_block(func, alloc);
+        let spilling = (owners.iter().zip(&traffic))
+            .filter_map(|(&d, &t)| (d != NO_BLOCK && t > 0).then_some(d))
+            .collect();
+        Room {
+            spare,
+            owner: owners,
+            closed: [0, 1].map(|k| callee[k] & !used[k]),
+            traffic,
+            spilling,
+            unsaved,
+        }
+    }
+
+    /// Whether `place` is a callee-saved register the prologue did not save.
+    fn opens(&self, place: Place) -> bool {
+        match place {
+            Place::IntReg(r) => self.closed[0] >> r & 1 != 0,
+            Place::FpReg(r) => self.closed[1] >> r & 1 != 0,
+            _ => false,
+        }
+    }
+
+    /// The copies `copies` of `hoists` to drop when `alt`, the allocation
+    /// with them, spilled none and cost more: those in a register it opened,
+    /// and in each region it made dearer ([`Self::grown`]) the least
+    /// profitable ones, as many as the registers it opened, one at least.
+    fn losing(
+        &self,
+        func: &FunctionSsa,
+        alt: &Allocation,
+        hoists: &[Hoist],
+        copies: &[ValueId],
+        after: &[u64],
+    ) -> Vec<bool> {
+        let grown = self.grown(func, alt, after);
+        let block_of = block_of(func);
+        let dest_of = |k: usize| block_of[copies[k] as usize];
+        let mut losing: Vec<bool> = (copies.iter())
+            .map(|&c| self.opens(alt.places[c as usize]))
+            .collect();
+        let opened = (alt.gpr_used.iter().map(|&r| Place::IntReg(r)))
+            .chain(alt.fp_used.iter().map(|&r| Place::FpReg(r)))
+            .filter(|&p| self.opens(p))
+            .count()
+            .max(1);
+        let mut order: Vec<usize> = (0..copies.len())
+            .filter(|&k| grown.contains(&dest_of(k)))
+            .collect();
+        order.sort_by_key(|&k| (dest_of(k), !losing[k], hoists[k].profit, k));
+        let mut run = (NO_BLOCK, 0);
+        for k in order {
+            run = if run.0 == dest_of(k) {
+                (run.0, run.1 + 1)
+            } else {
+                (dest_of(k), 1)
+            };
+            losing[k] |= run.1 <= opened;
+        }
+        losing
+    }
+
+    /// The destinations whose regions `alt`, the allocation of `func` with
+    /// the copies, made dearer: more spill traffic, or a value defined or
+    /// read there in a callee-saved register the prologue did not save.
+    fn grown(
+        &self,
+        func: &FunctionSsa,
+        alt: &Allocation,
+        after: &[u64],
+    ) -> hashbrown::HashSet<BlockId> {
+        let mut delta: HashMap<BlockId, i128> = HashMap::new();
+        let mut out = hashbrown::HashSet::new();
+        for (b, &d) in self
+            .owner
+            .iter()
+            .enumerate()
+            .filter(|&(_, &d)| d != NO_BLOCK)
+        {
+            *delta.entry(d).or_default() += i128::from(after[b]) - i128::from(self.traffic[b]);
+            let opens = |v: ValueId| self.opens(alt.places[v as usize]);
+            if func.blocks[b].inst_range.clone().any(|v| {
+                let mut any = opens(v);
+                super::operands::for_each_operand(&func.insts[v as usize], |op| any |= opens(op));
+                any
+            }) {
+                out.insert(d);
+            }
+        }
+        out.extend(delta.into_iter().filter_map(|(d, x)| (x > 0).then_some(d)));
+        out
+    }
+
+    /// `hoists` that find a register, the most profitable first; with `open`,
+    /// or where the allocation spills, a copy may open a callee-saved register.
+    fn screen(&self, func: &FunctionSsa, mut hoists: Vec<Hoist>, open: bool) -> Vec<Hoist> {
+        let block_of = block_of(func);
+        hoists.sort_by(|a, b| {
+            b.profit
+                .cmp(&a.profit)
+                .then((a.at, a.key).cmp(&(b.at, b.key)))
+        });
+        let mut taken: HashMap<BlockId, [[u32; 2]; 2]> = HashMap::new();
+        let mut opened = [0u32; 2];
+        hoists.retain(|h| {
+            let k = usize::from(h.fp);
+            let d = block_of[h.at as usize];
+            let Some(spare) = self.spare.get(&d) else {
+                return false;
+            };
+            let took = taken.entry(d).or_default();
+            let call = !h.call_free;
+            let fits = |extra: u32| {
+                took[k][0] < spare[k][0] + extra && (!call || took[k][1] < spare[k][1] + extra)
+            };
+            if !fits(opened[k]) {
+                let may_open = open || self.spilling.contains(&d);
+                if !may_open || opened[k] >= self.unsaved[k] || !fits(opened[k] + 1) {
+                    return false;
+                }
+                opened[k] += 1;
+            }
+            took[k][0] += 1;
+            took[k][1] += u32::from(call);
+            true
+        });
+        hoists.sort_by_key(|h| (h.at, h.key));
+        hoists
+    }
 }
 
 /// Loop-weighted spill traffic plus the prologue's saves and the
@@ -1907,24 +2128,14 @@ pub(crate) fn allocate_hoisted_with_summaries(
         return super::split_ranges::allocate_split_with(func, target, fixed, picked);
     }
     let base = super::reg_alloc::allocate(func, target, fixed);
-    let base_traffic = super::split_ranges::spill_traffic(func, &base);
     let base_cost = placement_cost(func, &base, target);
-    let base_saved = base.gpr_used.len() + base.fp_used.len();
     // A hoisted materialization removes work from the loop
     // unconditionally; the only way it can lose is by taking a register
     // the function had another use for, which shows up as extra traffic
     // or an extra save. The loads it makes invariant are judged with it:
     // a moved load stops one load per iteration, and a reload the longer
     // ranges add costs one.
-    let (mat, tried_call_free) = try_hoist_materials(
-        func,
-        target,
-        fixed,
-        &hoists,
-        base_cost,
-        base_traffic,
-        base_saved,
-    );
+    let mat = try_hoist_materials(func, target, fixed, &hoists, &base, &cfg.dest);
     let loads = if hoists.is_empty() {
         early
     } else {
@@ -1942,13 +2153,7 @@ pub(crate) fn allocate_hoisted_with_summaries(
             if let Some((undo, _, _)) = both {
                 undo.restore(func);
             }
-            match mat {
-                Some((_, alt, _)) => alt,
-                None if !tried_call_free => {
-                    call_free_only(func, target, fixed, &hoists, base_cost).unwrap_or(base)
-                }
-                None => base,
-            }
+            mat.map_or(base, |(_, alt, _)| alt)
         }
     };
     let (picked, _) = hoist_frame_values(func, target, fixed, picked, &cfg, None, &weights);
@@ -3090,37 +3295,10 @@ fn hoist_frame_values(
     if hoists.is_empty() {
         return (alloc, false);
     }
-    let traffic = super::split_ranges::spill_traffic(func, &alloc);
-    let cost = placement_cost(func, &alloc, target);
-    let saved = alloc.gpr_used.len() + alloc.fp_used.len();
-    match try_hoist_materials(func, target, fixed, &hoists, cost, traffic, saved).0 {
+    match try_hoist_materials(func, target, fixed, &hoists, &alloc, &cfg.dest) {
         Some((_, alt, _)) => (alt, true),
         None => (alloc, false),
     }
-}
-
-/// With the whole plan rejected, the copies for loops without a call: a
-/// copy live across a call takes a callee-saved register, whose save can
-/// outweigh the plan, while these take none. The allocation when they do
-/// not cost more than `base_cost`.
-fn call_free_only(
-    func: &mut FunctionSsa,
-    target: Target,
-    fixed: FixedRegs,
-    hoists: &[Hoist],
-    base_cost: u64,
-) -> Option<Allocation> {
-    let free: Vec<Hoist> = hoists.iter().filter(|h| h.call_free).cloned().collect();
-    if free.is_empty() || free.len() == hoists.len() {
-        return None;
-    }
-    let undo = apply(func, &free);
-    let alt = super::reg_alloc::allocate(func, target, fixed);
-    if placement_cost(func, &alt, target) <= base_cost {
-        return Some(alt);
-    }
-    undo.restore(func);
-    None
 }
 
 #[cfg(test)]
@@ -3867,6 +4045,81 @@ mod tests {
                 alloc.gpr_used.is_empty(),
                 "prefix pruning must not buy callee-saved registers"
             );
+        });
+    }
+
+    /// `held` values loaded ahead of a loop whose body reads each of them
+    /// and `cap` data addresses, the loop's candidate copies.
+    fn loop_under_pressure(held: usize) -> FunctionSsa {
+        let mut pre: Vec<Inst> = Vec::new();
+        for i in 0..held {
+            pre.push(Inst::ImmData(0x800 + i as i64 * 8));
+            pre.push(load(2 * i as u32));
+        }
+        let base = pre.len() as u32 + 1;
+        let cap = register_share(Target::LinuxAarch64, FixedRegs::NONE);
+        let mut body: Vec<Inst> = Vec::new();
+        let mut acc = 1;
+        let mut push = |body: &mut Vec<Inst>, rhs: ValueId| {
+            body.push(Inst::Binop {
+                op: BinOp::Add,
+                lhs: acc,
+                rhs,
+            });
+            acc = base + body.len() as u32 - 1;
+        };
+        for i in 0..cap {
+            body.push(Inst::ImmData(0x100 + i as i64 * 8));
+            body.push(load(base + body.len() as u32 - 1));
+            let loaded = base + body.len() as u32 - 1;
+            push(&mut body, loaded);
+        }
+        for i in 1..held {
+            push(&mut body, 2 * i as u32 + 1);
+        }
+        body.push(sink(acc));
+        loop_func_pre(pre, body)
+    }
+
+    #[test]
+    fn the_screen_keeps_the_copies_registers_are_left_for() {
+        super::super::reg_alloc::with_default_registers(|| {
+            let target = Target::LinuxAarch64;
+            for held in [2, 10, 14] {
+                let mut f = loop_under_pressure(held);
+                let hoists = plan(&f, target);
+                let base = super::super::reg_alloc::allocate(&f, target, FixedRegs::NONE);
+                let cfg = CfgInfo::build(&f, &on_cycles(&f));
+                let room = Room::of(&f, target, FixedRegs::NONE, &base, &cfg.dest, &hoists);
+                let kept = room.screen(&f, hoists.clone(), false);
+                assert!(kept.len() <= hoists.len(), "{held}");
+                assert_eq!(kept.is_empty(), held == 14, "{held}: {} kept", kept.len());
+                let (undo, copies) = apply_with_ids(&mut f, &kept);
+                let alt = super::super::reg_alloc::allocate(&f, target, FixedRegs::NONE);
+                assert!(
+                    copies
+                        .iter()
+                        .all(|&c| !matches!(alt.places[c as usize], Place::Spill(_))),
+                    "{held}"
+                );
+                undo.restore(&mut f);
+            }
+        });
+    }
+
+    #[test]
+    fn copies_that_fit_take_one_trial_allocation() {
+        super::super::reg_alloc::with_default_registers(|| {
+            let mut f = loop_under_pressure(2);
+            let n = plan(&f, Target::LinuxAarch64).len();
+            let work = || super::super::reg_alloc::ROUND_WORK.with(|c| c.get().0);
+            let before = work();
+            allocate_hoisted(&mut f, Target::LinuxAarch64);
+            let hoisted = (f.blocks[0].inst_range.clone())
+                .filter(|&v| matches!(f.insts[v as usize], Inst::ImmData(k) if k < 0x800))
+                .count();
+            assert!(hoisted > 0 && hoisted <= n, "{hoisted} of {n}");
+            assert!(work() - before <= 3, "{} allocations", work() - before);
         });
     }
 

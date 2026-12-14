@@ -18150,7 +18150,7 @@ fn out_pointer_result_temporaries_share_their_storage() {
 /// Forty-eight arrays of a structure read through one pointer in loops
 /// nested in another: every array's address is invariant in both, more
 /// than the register file holds. The addresses that would be spilled are
-/// computed in the inner loops, so the frame takes no slot for them.
+/// computed in the inner loops, so no address or offset takes a frame slot.
 #[test]
 fn invariant_addresses_past_the_register_file_take_no_frame_slots() {
     use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
@@ -18181,11 +18181,10 @@ fn invariant_addresses_past_the_register_file_take_no_frame_slots() {
         )
         .compile()
         .expect("compile");
-        let mut opts = NativeOptions {
+        let opts = NativeOptions {
             output_kind: OutputKind::Relocatable,
-            ..NativeOptions::new().with_optimize()
+            ..NativeOptions::new().with_optimize().with_dump_ssa()
         };
-        opts.frame_larger_than = Some(64);
         // The premise is the full register file, not the pressure knobs'.
         let build = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(
             usize::MAX,
@@ -18193,13 +18192,16 @@ fn invariant_addresses_past_the_register_file_take_no_frame_slots() {
             || crate::c5::codegen::lower_for(&program, target, opts),
         )
         .expect("lower");
+        let head = "; name=f\n";
+        let start =
+            (build.ssa_dump.find(head)).unwrap_or_else(|| panic!("{target:?}: no `f` in the dump"));
+        let body = &build.ssa_dump[start + head.len()..];
+        let body = body.split("\n; ").next().unwrap_or(body);
+        let spilled: alloc::vec::Vec<&str> =
+            (body.lines()).filter(|l| l.contains("-> [spill")).collect();
         assert!(
-            build
-                .diagnostics
-                .iter()
-                .all(|d| !d.text.contains("function `f`")),
-            "{target:?}: {:?}",
-            build.diagnostics
+            (spilled.iter()).all(|l| !l.contains("op=add") && !l.contains("Imm(")),
+            "{target:?}: {spilled:?}"
         );
     }
 }

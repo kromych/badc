@@ -2478,11 +2478,7 @@ fn allocate_rounds(func: &FunctionSsa, target: Target, fixed: FixedRegs) -> Allo
     // preserves, and this function's callees follow the target's
     // convention unless they say otherwise. Only the prologue's save
     // list grows for a foreign convention -- see `conv_banks` below.
-    let banks = if func.sve_pcs.is_some() && !super::sve_alloc::reaches_other_pcs(func, target) {
-        RegBanks::sve_pcs(target, fixed)
-    } else {
-        RegBanks::new(target, fixed).with_free_rbp(func, target, fixed)
-    };
+    let banks = function_banks(func, target, fixed);
     if n_insts == 0 {
         return Allocation {
             places: Vec::new(),
@@ -2784,6 +2780,15 @@ fn allocate_rounds(func: &FunctionSsa, target: Target, fixed: FixedRegs) -> Allo
     ROUNDS.fetch_add(rounds.get(), Relaxed);
     MOST_ROUNDS.fetch_max(rounds.get(), Relaxed);
     alloc
+}
+
+/// The banks [`allocate`] colors `func` from, `fixed` its own reservations.
+pub(crate) fn function_banks(func: &FunctionSsa, target: Target, fixed: FixedRegs) -> RegBanks {
+    if func.sve_pcs.is_some() && !super::sve_alloc::reaches_other_pcs(func, target) {
+        RegBanks::sve_pcs(target, fixed)
+    } else {
+        RegBanks::new(target, fixed).with_free_rbp(func, target, fixed)
+    }
 }
 
 /// What a round of [`allocate_rounds`] reads: the function's analysis,

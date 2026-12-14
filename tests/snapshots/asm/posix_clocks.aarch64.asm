@@ -242,6 +242,12 @@ Disassembly of section .text:
                	mov	x0, #0x2                // =2
                	add	x1, sp, #0x20
                	bl	<addr>
+               	mov	x20, #0x86a0            // =34464
+               	movk	x20, #0x1, lsl #16
+               	mov	x21, #0x34db            // =13531
+               	movk	x21, #0xd7b6, lsl #16
+               	movk	x21, #0xde82, lsl #32
+               	movk	x21, #0x431b, lsl #48
                	mov	x0, #0x1                // =1
                	add	x1, sp, #0x50
                	bl	<addr>
@@ -250,9 +256,7 @@ Disassembly of section .text:
                	add	x1, x1, #0x1
                	str	w1, [sp, #0xc8]
                	add	x0, x0, #0x1
-               	mov	x17, #0x86a0            // =34464
-               	movk	x17, #0x1, lsl #16
-               	cmp	w0, w17
+               	cmp	w0, w20
                	b.lt	<addr>
                	mov	x0, #0x2                // =2
                	add	x1, sp, #0x30
@@ -268,21 +272,17 @@ Disassembly of section .text:
                	mov	x0, #0x1                // =1
                	add	x1, sp, #0x40
                	bl	<addr>
-               	ldr	x2, [sp, #0x40]
-               	mov	x3, #0x3e8              // =1000
-               	ldr	x1, [sp, #0x48]
-               	mov	x0, #0x34db             // =13531
-               	movk	x0, #0xd7b6, lsl #16
-               	movk	x0, #0xde82, lsl #32
-               	movk	x0, #0x431b, lsl #48
-               	smulh	x1, x1, x0
-               	asr	x1, x1, #18
-               	add	x1, x1, x1, lsr #63
-               	madd	x1, x2, x3, x1
+               	ldr	x1, [sp, #0x40]
+               	mov	x2, #0x3e8              // =1000
+               	ldr	x0, [sp, #0x48]
+               	smulh	x0, x0, x21
+               	asr	x0, x0, #18
+               	add	x0, x0, x0, lsr #63
+               	madd	x1, x1, x2, x0
                	ldr	x2, [sp, #0x50]
                	mov	x3, #0x3e8              // =1000
-               	ldr	x4, [sp, #0x58]
-               	smulh	x0, x4, x0
+               	ldr	x0, [sp, #0x58]
+               	smulh	x0, x0, x21
                	asr	x0, x0, #18
                	add	x0, x0, x0, lsr #63
                	madd	x0, x2, x3, x0

@@ -1069,14 +1069,14 @@ Disassembly of section .text:
                	nopl	(%rax)
                	jmp	<addr>
                	xorl	%ebx, %ebx
+               	leaq	<rip>, %r14 # <addr>
                	jmp	<addr>
                	incq	%rbx
                	testl	%eax, %eax
                	jne	<addr>
                	cmpl	$0xa, %ebx
                	jae	<addr>
-               	leaq	<rip>, %rax # <addr>
-               	movq	(%rax,%rbx,8), %rbp
+               	movq	(%r14,%rbx,8), %rbp
                	movq	%rbp, %rdi
                	callq	<addr>
                	testl	%eax, %eax

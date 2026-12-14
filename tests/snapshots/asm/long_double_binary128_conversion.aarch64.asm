@@ -218,19 +218,20 @@ Disassembly of section .text:
                	cmp	w23, #0x10
                	b.lo	<addr>
                	mov	x21, #0x0               // =0
-               	adrp	x0, <page>
-               	ldr	x1, [x0, #0x10]
-               	eor	x1, x1, x1, lsl #13
-               	eor	x1, x1, x1, lsr #7
-               	eor	x20, x1, x1, lsl #17
-               	eor	x1, x20, x20, lsl #13
-               	eor	x1, x1, x1, lsr #7
-               	eor	x22, x1, x1, lsl #17
-               	str	x22, [x0, #0x10]
+               	mov	x24, #0x1000            // =4096
+               	adrp	x23, <page>
+               	ldr	x0, [x23, #0x10]
+               	eor	x0, x0, x0, lsl #13
+               	eor	x0, x0, x0, lsr #7
+               	eor	x20, x0, x0, lsl #17
+               	eor	x0, x20, x20, lsl #13
+               	eor	x0, x0, x0, lsr #7
+               	eor	x22, x0, x0, lsl #17
+               	str	x22, [x23, #0x10]
                	stp	x22, x20, [sp, #0x40]
                	add	x0, sp, #0x40
                	bl	<addr>
-               	fmov	x23, d0
+               	fmov	x25, d0
                	and	x0, x20, #0x8000000000000000
                	ubfx	x3, x20, #48, #15
                	and	x1, x20, #0xffffffffffff
@@ -240,7 +241,7 @@ Disassembly of section .text:
                	orr	x2, x1, x22
                	cbnz	x2, <addr>
                	orr	x0, x0, #0x7ff0000000000000
-               	cmp	x23, x0
+               	cmp	x25, x0
                	b.eq	<addr>
                	b	<addr>
                	orr	x0, x0, #0x7ff8000000000000
@@ -258,11 +259,10 @@ Disassembly of section .text:
                	sub	x3, x3, x17
                	add	x3, x3, #0x3ff
                	bl	<addr>
-               	cmp	x23, x0
+               	cmp	x25, x0
                	b.ne	<addr>
                	add	x21, x21, #0x1
-               	mov	x17, #0x1000            // =4096
-               	cmp	w21, w17
+               	cmp	w21, w24
                	b.lt	<addr>
                	mov	x0, #0x0                // =0
                	bl	<addr>
@@ -318,20 +318,20 @@ Disassembly of section .text:
                	bl	<addr>
                	cbz	w0, <addr>
                	mov	x20, #0x0               // =0
-               	adrp	x1, <page>
-               	ldr	x0, [x1, #0x10]
+               	mov	x22, #0x1000            // =4096
+               	adrp	x21, <page>
+               	ldr	x0, [x21, #0x10]
                	eor	x0, x0, x0, lsl #13
                	eor	x0, x0, x0, lsr #7
                	eor	x0, x0, x0, lsl #17
-               	str	x0, [x1, #0x10]
+               	str	x0, [x21, #0x10]
                	and	x1, x0, #0x800fffffffffffff
                	tst	x20, #0x1
                	csel	x0, x1, x0, ne
                	bl	<addr>
                	cbz	w0, <addr>
                	add	x20, x20, #0x1
-               	mov	x17, #0x1000            // =4096
-               	cmp	w20, w17
+               	cmp	w20, w22
                	b.lt	<addr>
                	mov	x0, #0x0                // =0
                	ldp	x29, x30, [sp, #0x50]

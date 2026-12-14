@@ -443,12 +443,12 @@ Disassembly of section .text:
                	cmp	w0, #0x25
                	b.lt	<addr>
                	mov	x20, #0x0               // =0
+               	add	x21, sp, #0x9c8
                	str	wzr, [sp, #0xaf8]
                	movi	d8, #0000000000000000
                	b	<addr>
                	ldrsw	x0, [sp, #0xaf8]
-               	add	x1, sp, #0x9c8
-               	ldr	d0, [x1, x0, lsl #3]
+               	ldr	d0, [x21, x0, lsl #3]
                	add	x0, x20, x0
                	add	x1, x0, #0x1
                	mul	x0, x0, x1
@@ -465,8 +465,8 @@ Disassembly of section .text:
                	ldrsw	x0, [sp, #0xaf8]
                	cmp	w0, #0x25
                	b.lt	<addr>
+               	mov	x0, x21
                	mov	x1, x20
-               	add	x0, sp, #0x9c8
                	mov	x2, #0x25               // =37
                	bl	<addr>
                	fcmp	d0, d8

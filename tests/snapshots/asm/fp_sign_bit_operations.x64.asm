@@ -116,22 +116,21 @@ Disassembly of section .text:
                	cmpl	$0xa, %ebx
                	jb	<addr>
                	xorl	%ebx, %ebx
-               	leaq	<rip>, %rax # <addr>
-               	movl	(%rax,%rbx,4), %edi
+               	leaq	<rip>, %rbp # <addr>
+               	movl	(%rbp,%rbx,4), %edi
                	callq	<addr>
                	callq	<addr>
                	callq	<addr>
-               	leaq	<rip>, %rcx # <addr>
-               	movl	(%rcx,%rbx,4), %edi
+               	movl	(%rbp,%rbx,4), %edi
                	movl	%edi, %ecx
                	andl	$0x7fffffff, %ecx       # imm = 0x7FFFFFFF
+               	nopl	(%rax)
                	cmpl	%ecx, %eax
                	jne	<addr>
                	callq	<addr>
                	callq	<addr>
                	callq	<addr>
-               	leaq	<rip>, %rcx # <addr>
-               	movl	(%rcx,%rbx,4), %ecx
+               	movl	(%rbp,%rbx,4), %ecx
                	xorl	$0x80000000, %ecx       # imm = 0x80000000
                	cmpl	%ecx, %eax
                	jne	<addr>
@@ -180,6 +179,7 @@ Disassembly of section .text:
                	jmp	<addr>
                	movabsq	$0x3fd0000000000000, %r11 # imm = 0x3FD0000000000000
                	movq	%r11, %xmm2
+               	nop
                	jmp	<addr>
                	xorps	%xmm0, %xmm0
                	cvtsi2sd	%rax, %xmm0

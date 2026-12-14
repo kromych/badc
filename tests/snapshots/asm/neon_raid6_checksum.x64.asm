@@ -82,58 +82,56 @@ Disassembly of section .text:
                	nopl	(%rax)
                	cmpl	$0x7, %r8d
                	jl	<addr>
-               	xorl	%edi, %edi
-               	movq	%rdi, %rax
-               	leaq	<rip>, %r8 # <addr>
-               	movzbq	0x800(%r8,%rax), %rcx
+               	leaq	<rip>, %rdi # <addr>
+               	leaq	<rip>, %r9 # <addr>
+               	xorl	%r8d, %r8d
+               	movq	%r8, %rax
+               	movzbq	0x800(%rdi,%rax), %rcx
                	movl	%ecx, %edx
                	shll	%edx
                	movl	$0x1d, %esi
                	testb	$-0x80, %cl
-               	cmoveq	%rdi, %rsi
+               	cmoveq	%r8, %rsi
                	xorl	%esi, %edx
                	andl	$0xff, %edx
-               	movzbq	0x600(%r8,%rax), %rsi
+               	movzbq	0x600(%rdi,%rax), %rsi
                	xorl	%esi, %edx
                	xorl	%esi, %ecx
                	movl	%edx, %esi
                	shll	%esi
-               	movl	$0x1d, %r9d
+               	movl	$0x1d, %r10d
                	testb	$-0x80, %dl
-               	cmoveq	%rdi, %r9
-               	xorl	%r9d, %esi
+               	cmoveq	%r8, %r10
+               	xorl	%r10d, %esi
                	andl	$0xff, %esi
-               	movzbq	0x400(%r8,%rax), %rdx
+               	movzbq	0x400(%rdi,%rax), %rdx
                	xorl	%edx, %esi
                	xorl	%edx, %ecx
                	movl	%esi, %edx
                	shll	%edx
-               	movl	$0x1d, %r8d
+               	movl	$0x1d, %r10d
                	testb	$-0x80, %sil
-               	cmoveq	%rdi, %r8
-               	xorl	%r8d, %edx
+               	cmoveq	%r8, %r10
+               	xorl	%r10d, %edx
                	andl	$0xff, %edx
-               	leaq	<rip>, %r8 # <addr>
-               	movzbq	0x200(%r8,%rax), %rsi
+               	movzbq	0x200(%rdi,%rax), %rsi
                	xorl	%esi, %edx
                	xorl	%esi, %ecx
                	movl	%edx, %esi
                	shll	%esi
-               	movl	$0x1d, %r9d
-               	xorl	%r10d, %r10d
+               	movl	$0x1d, %r10d
+               	xorl	%r11d, %r11d
                	testb	$-0x80, %dl
-               	cmoveq	%r10, %r9
-               	xorl	%r9d, %esi
+               	cmoveq	%r11, %r10
+               	xorl	%r10d, %esi
                	andl	$0xff, %esi
-               	movzbq	(%r8,%rax), %rdx
+               	movzbq	(%rdi,%rax), %rdx
                	xorl	%edx, %esi
                	xorl	%edx, %ecx
-               	leaq	<rip>, %rdx # <addr>
-               	movb	%cl, (%rdx,%rax)
+               	movb	%cl, (%r9,%rax)
                	leaq	<rip>, %rcx # <addr>
                	movb	%sil, (%rcx,%rax)
                	incq	%rax
-               	nopl	(%rax,%rax)
                	cmpl	$0x200, %eax            # imm = 0x200
                	jl	<addr>
                	leaq	<rip>, %rdi # <addr>
@@ -155,6 +153,7 @@ Disassembly of section .text:
                	movq	%rcx, %rdx
                	imulq	%r8, %rdx
                	addq	$0x4, %rax
+               	nopl	(%rax)
                	cmpl	$0x200, %eax            # imm = 0x200
                	jl	<addr>
                	movabsq	$0x100000001b3, %rsi    # imm = 0x100000001B3

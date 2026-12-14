@@ -247,6 +247,7 @@ Disassembly of section .text:
                	movl	$0x2, %edi
                	leaq	0x20(%rsp), %rsi
                	callq	<addr>
+               	movabsq	$0x431bde82d7b634db, %rbx # imm = 0x431BDE82D7B634DB
                	movl	$0x1, %edi
                	leaq	0x50(%rsp), %rsi
                	callq	<addr>
@@ -255,40 +256,40 @@ Disassembly of section .text:
                	incl	%ecx
                	movl	%ecx, 0xc8(%rsp)
                	incl	%eax
+               	nop
                	cmpl	$0x186a0, %eax          # imm = 0x186A0
                	jl	<addr>
                	movl	$0x2, %edi
                	leaq	0x30(%rsp), %rsi
                	callq	<addr>
                	movq	0x30(%rsp), %rax
+               	nopl	(%rax,%rax)
                	cmpq	0x20(%rsp), %rax
                	jne	<addr>
                	movq	0x38(%rsp), %rax
-               	nop
                	cmpq	0x28(%rsp), %rax
                	jne	<addr>
                	movl	$0x1, %edi
                	leaq	0x40(%rsp), %rsi
                	callq	<addr>
-               	imulq	$0x3e8, 0x40(%rsp), %rsi # imm = 0x3E8
+               	imulq	$0x3e8, 0x40(%rsp), %rcx # imm = 0x3E8
                	movq	0x48(%rsp), %rax
-               	movabsq	$0x431bde82d7b634db, %rcx # imm = 0x431BDE82D7B634DB
-               	imulq	%rcx
+               	imulq	%rbx
                	sarq	$0x12, %rdx
                	movq	%rdx, %rax
                	shrq	$0x3f, %rax
                	addq	%rdx, %rax
-               	addq	%rax, %rsi
-               	imulq	$0x3e8, 0x50(%rsp), %rdi # imm = 0x3E8
+               	addq	%rax, %rcx
+               	imulq	$0x3e8, 0x50(%rsp), %rsi # imm = 0x3E8
                	movq	0x58(%rsp), %rax
-               	imulq	%rcx
+               	imulq	%rbx
                	sarq	$0x12, %rdx
                	movq	%rdx, %rax
                	shrq	$0x3f, %rax
                	addq	%rdx, %rax
-               	addq	%rdi, %rax
-               	subq	%rax, %rsi
-               	cmpq	$0x1388, %rsi           # imm = 0x1388
+               	addq	%rsi, %rax
+               	subq	%rax, %rcx
+               	cmpq	$0x1388, %rcx           # imm = 0x1388
                	jle	<addr>
                	movl	$0x29, %eax
                	popq	%rbx

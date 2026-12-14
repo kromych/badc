@@ -375,15 +375,14 @@ Disassembly of section .text:
                	stp	x16, x17, [x0, #0x10]
                	mov	x21, #0x1               // =1
                	mov	x20, #0x0               // =0
+               	add	x22, sp, #0x20
                	b	<addr>
                	and	x21, x21, x0
                	adrp	x0, <page>
-               	add	x1, sp, #0x20
-               	str	x1, [x0, #0x20]
+               	str	x22, [x0, #0x20]
                	add	x20, x20, #0x1
                	cmp	w20, #0x3
                	b.ge	<addr>
-               	add	x22, sp, #0x20
                	cbz	x20, <addr>
                	add	x8, sp, #0x40
                	bl	<addr>

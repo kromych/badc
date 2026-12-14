@@ -25,21 +25,21 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #0x20]
                	add	x29, sp, #0x20
                	mov	x20, #0x0               // =0
-               	adrp	x22, <addr>
-               	add	x22, x22, <lo12>
-               	ldr	w0, [x22, x20, lsl #2]
+               	adrp	x21, <addr>
+               	add	x21, x21, <lo12>
+               	ldr	w0, [x21, x20, lsl #2]
                	bl	<addr>
-               	mov	x21, x0
-               	ldr	w0, [x22, x20, lsl #2]
+               	mov	x22, x0
+               	ldr	w0, [x21, x20, lsl #2]
                	bl	<addr>
-               	cmp	w21, #0x51
+               	cmp	w22, #0x51
                	cset	x2, eq
-               	ldr	w1, [x22, x20, lsl #2]
+               	ldr	w1, [x21, x20, lsl #2]
                	cmp	w1, #0x51
                	cset	x3, eq
                	cmp	w2, w3
                	b.ne	<addr>
-               	cmn	w21, #0x1
+               	cmn	w22, #0x1
                	cset	x2, eq
                	mov	x17, #0xffffffff        // =4294967295
                	cmp	w1, w17
@@ -49,15 +49,13 @@ Disassembly of section .text:
                	mov	x17, #0xffffffff        // =4294967295
                	cmp	w0, w17
                	cset	x2, eq
-               	adrp	x1, <addr>
-               	add	x1, x1, <lo12>
-               	ldr	w1, [x1, x20, lsl #2]
+               	ldr	w1, [x21, x20, lsl #2]
                	mov	x17, #0xffffffff        // =4294967295
                	cmp	w1, w17
                	cset	x3, eq
                	cmp	w2, w3
                	b.ne	<addr>
-               	cmp	w21, w0
+               	cmp	w22, w0
                	b.ne	<addr>
                	mov	x17, #0x80000000        // =2147483648
                	cmp	w0, w17
@@ -68,7 +66,7 @@ Disassembly of section .text:
                	cmp	w0, w2
                	b.ne	<addr>
                	mov	x17, #-0x80000000       // =-2147483648
-               	cmp	w21, w17
+               	cmp	w22, w17
                	cset	x0, eq
                	mov	x17, #0x80000000        // =2147483648
                	cmp	w1, w17

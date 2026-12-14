@@ -441,3 +441,72 @@ fn environment_knobs_do_not_reach_a_production_build() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn multi_tu_wasm32_build_is_byte_for_byte_deterministic() {
+    let dir = tempdir("wasm32-multi");
+    let a = write(
+        &dir,
+        "a.c",
+        "extern int helper(int);\nint table_fn(int x) { return x + 1; }\n\
+         int (*fp)(int) = table_fn;\nint main(void) { return helper(fp(10)); }\n",
+    );
+    let b = write(
+        &dir,
+        "b.c",
+        "static int scale = 3;\nint helper(int x) { return x * scale; }\n",
+    );
+    let build = |tag: &str, jobs: &str| -> (Vec<u8>, Vec<u8>) {
+        let ao = dir.join(format!("a_{tag}.o"));
+        let bo = dir.join(format!("b_{tag}.o"));
+        let ar = dir.join(format!("libb_{tag}.a"));
+        let out = dir.join(format!("out_{tag}.wasm"));
+        for (src, obj) in [(&a, &ao), (&b, &bo)] {
+            let r = run(
+                &dir,
+                &[
+                    "-q",
+                    "--target=wasm32",
+                    "-O",
+                    "-c",
+                    src.to_str().unwrap(),
+                    "-o",
+                    obj.to_str().unwrap(),
+                ],
+                &[("SOURCE_DATE_EPOCH", "0")],
+            );
+            assert!(r.status.success(), "{}", stderr(&r));
+        }
+        let r = run(
+            &dir,
+            &["--ar", "rcs", ar.to_str().unwrap(), bo.to_str().unwrap()],
+            &[],
+        );
+        assert!(r.status.success(), "{}", stderr(&r));
+        let r = run(
+            &dir,
+            &[
+                "-q",
+                "--target=wasm32",
+                "-O",
+                jobs,
+                "--gc-sections",
+                ao.to_str().unwrap(),
+                ar.to_str().unwrap(),
+                "-o",
+                out.to_str().unwrap(),
+            ],
+            &[("SOURCE_DATE_EPOCH", "0")],
+        );
+        assert!(r.status.success(), "{}", stderr(&r));
+        (
+            std::fs::read(&ao).expect("read .o"),
+            std::fs::read(&out).expect("read .wasm"),
+        )
+    };
+    let (o1, w1) = build("1", "-j1");
+    let (o2, w2) = build("2", "-j4");
+    assert_eq!(o1, o2, "wasm32 relocatable .o must be deterministic");
+    assert_eq!(w1, w2, "wasm32 linked .wasm must be deterministic");
+    let _ = std::fs::remove_dir_all(&dir);
+}

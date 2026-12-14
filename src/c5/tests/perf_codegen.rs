@@ -12794,6 +12794,44 @@ void eval_a(const double *restrict u, double *restrict au, int n) {
 }
 
 #[test]
+fn x64_asm_flags_feed_select_and_branch_across_the_select_join() {
+    const SRC: &str = r#"
+typedef unsigned long long U;
+U pick(U x, U y, U *p) {
+    int ok;
+    __asm__ volatile("testq %1, %1" : "=@ccs"(ok) : "r"(x) : "cc");
+    *p = ok ? y : x;
+    if (ok) return y + 1;
+    return x ^ y;
+}
+U use(U x, U y, U *p) {
+    int ok;
+    __asm__ volatile("testq %1, %1" : "=@ccs"(ok) : "r"(x) : "cc");
+    *p = ok ? y : x;
+    if (ok) return y + ok;
+    return x ^ y;
+}
+U overwrite(U x, U y, U *p) {
+    int ok;
+    __asm__ volatile("testq %1, %1" : "=@ccs"(ok) : "r"(x) : "cc");
+    *p = (ok ? y : x) ^ y;
+    if (ok) return y + 1;
+    return x ^ y;
+}
+"#;
+    let setcc = |i: &X64Insn| matches!(i.op, 0x0F90..=0x0F9F);
+    let pick = x64(SRC, "pick");
+    assert!(pick.iter().any(|i| i.op == 0x0F48)); // cmovs
+    assert!(pick.iter().any(|i| matches!(i.op, 0x79 | 0x0F89))); // jns
+    assert!(!pick.iter().any(setcc), "{pick:x?}");
+    // A non-condition use or a flag-writing XOR requires the boolean.
+    for name in ["use", "overwrite"] {
+        let insns = x64(SRC, name);
+        assert!(insns.iter().any(setcc), "{name}: {insns:x?}");
+    }
+}
+
+#[test]
 fn x64_flag_output_branch_fuses_sign_and_overflow_inversions() {
     const SRC: &str = "\
 void slow(void);

@@ -112,6 +112,13 @@ pub(crate) struct NativeTu {
     pub(crate) ssa_dump: String,
 }
 
+/// One compiled WebAssembly translation unit for the Wasm linker path.
+pub(crate) struct WasmTu {
+    pub(crate) obj: badc::WasmObject,
+    pub(crate) entry: Option<String>,
+    pub(crate) ssa_dump: String,
+}
+
 /// Compile `units` and return each payload in unit order. `compile`
 /// yields a per-unit log and either a payload or an error marker (its
 /// message already in the log). `workers <= 1` runs inline and stops at
@@ -384,6 +391,43 @@ pub(crate) fn compile_native_tu(
                         entry,
                         subsystem,
                         auto_includes,
+                        ssa_dump: emit.ssa_dump,
+                    }),
+                ),
+                Err(e) => {
+                    log.error(cfg.stderr_is_tty, &format!("badc: {src_path}: "), &e);
+                    (log, Err(()))
+                }
+            }
+        }
+        Err(e) => {
+            log.error(cfg.stderr_is_tty, "", &e);
+            (log, Err(()))
+        }
+    }
+}
+
+/// Compile one `.c` source to an in-memory relocatable `linking` v2 WebAssembly
+/// object for the Wasm link path.
+pub(crate) fn compile_wasm_tu(src_path: &str, cfg: &CompileCfg) -> (TuLog, Result<WasmTu, ()>) {
+    let mut log = TuLog::default();
+    if cfg.multi_tu && !cfg.quiet {
+        log.diag(cfg.stderr_is_tty, format!("info: compiling {src_path}"));
+    }
+    let program = match translate_tu(src_path, None, cfg, &mut log) {
+        Ok(p) => p,
+        Err(()) => return (log, Err(())),
+    };
+    let entry = program.entry_pragma.clone();
+    match badc::emit_native_reporting(program, cfg.target, cfg.reloc_opts.clone(), None) {
+        Ok(emit) => {
+            log_codegen_diagnostics(&emit, cfg, &mut log);
+            match badc::parse_wasm_object(&emit.image, src_path) {
+                Ok(obj) => (
+                    log,
+                    Ok(WasmTu {
+                        obj,
+                        entry,
                         ssa_dump: emit.ssa_dump,
                     }),
                 ),

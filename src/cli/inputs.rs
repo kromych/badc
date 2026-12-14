@@ -144,6 +144,13 @@ pub(crate) fn find_library(name: &str, search_paths: &[String], target: Target) 
             .map(|p| p.to_string_lossy().into_owned());
     }
     let fmt = target.binary_format();
+    if fmt == badc::BinaryFormat::Wasm {
+        let archive = format!("lib{name}.a");
+        return (search_paths.iter())
+            .map(|d| std::path::Path::new(d).join(&archive))
+            .find(|p| p.is_file())
+            .map(|p| p.to_string_lossy().into_owned());
+    }
     if fmt == badc::BinaryFormat::Pe {
         let names = pe_library_spellings(name);
         return (search_paths.iter())
@@ -377,6 +384,9 @@ pub(crate) fn native_defined_globals(
     }
     if badc::is_mach_o_object(bytes) {
         return badc::mach_o_archive_symbols(bytes).map_err(|e| format!("badc: {path}: {e}"));
+    }
+    if badc::is_wasm_object(bytes) {
+        return badc::wasm_archive_symbols(bytes).map_err(|e| format!("badc: {path}: {e}"));
     }
     let obj = badc::parse_native_object_for(bytes, target_machine(target))
         .map_err(|e| format!("badc: {path}: {e}"))?;
@@ -700,6 +710,8 @@ impl Inputs {
                 None => {
                     let spellings: Vec<String> = if let Some(file) = name.strip_prefix(':') {
                         vec![file.to_string()]
+                    } else if cli.target.binary_format() == badc::BinaryFormat::Wasm {
+                        vec![format!("lib{name}.a")]
                     } else if cli.target.binary_format() == badc::BinaryFormat::Pe {
                         pe_library_spellings(&name).into()
                     } else {
@@ -736,8 +748,11 @@ impl Inputs {
         // and ld64 reports a reference a dylib leaves unresolved, so a PE
         // or Mach-O shared link takes the library.
         let hosted = match cli.mode {
-            Mode::NativeExecutable => true,
-            Mode::SharedLibrary => cli.target.binary_format() != badc::BinaryFormat::Elf,
+            Mode::NativeExecutable => !cli.target.is_wasm(),
+            Mode::SharedLibrary => {
+                !cli.target.is_wasm()
+                    && cli.target.binary_format() != badc::BinaryFormat::Elf
+            }
             _ => false,
         };
         self.target_libc =

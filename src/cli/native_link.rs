@@ -1,7 +1,9 @@
 use badc::{Compiler, OutputKind};
 
 use super::args::Cli;
-use super::compile::{CompileCfg, Recompile, compile_native_tu, compile_units, worker_count};
+use super::compile::{
+    CompileCfg, Recompile, compile_native_tu, compile_units, compile_wasm_tu, worker_count,
+};
 use super::diag::{color_diagnostics, eprint_diagnostic, eprint_error, rendered};
 
 use super::inputs::{
@@ -54,6 +56,9 @@ pub(crate) fn link_image_with_prebuilt(
         ..
     } = inputs;
     super::driver::refuse_link_options(cli, false);
+    if cli.target.is_wasm() {
+        return link_wasm_image(cli, sources, ordered, default_first_source, stdin);
+    }
     let mut stats = LinkStats::new();
 
     // These objects are linked into an image below. A position-
@@ -1819,4 +1824,169 @@ fn emit_image(cli: &Cli, image: ImageInputs, stats: &mut LinkStats) {
     }
     stats.mark("write");
     stats.report(image.objs.len());
+}
+
+/// WebAssembly static link path (`--target=wasm32` / `--target=wasm32-wasi`):
+/// compiles `.c` sources to relocatable `linking` v2 `.o` objects in memory,
+/// reads `.o` and `.a` inputs in command-line order, runs `badc::link_wasm_items`,
+/// and writes the resulting `.wasm` module without setting the executable bit.
+fn link_wasm_image(
+    cli: &Cli,
+    sources: Vec<String>,
+    ordered: Vec<LinkInput>,
+    default_first_source: Option<&str>,
+    stdin: &StdinSource,
+) {
+    let reloc_opts = cli
+        .codegen
+        .relocatable_options(cli.front.optimize, false, &cli.front.diag);
+    let stdin_src = stdin.for_sources(&sources);
+    let mut cfg = CompileCfg::new(cli, reloc_opts, &sources, stdin_src.as_deref());
+    // `--export-all` is applied by `link_wasm_items` respecting `VISIBILITY_HIDDEN`.
+    cfg.export_all = false;
+    let workers = worker_count(cli.jobs, sources.len());
+    let tus = compile_units(&sources, workers, |_, src| compile_wasm_tu(src, &cfg));
+
+    let mut entry_override: Option<String> = cli.link.entry.clone();
+    let mut source_objs: Vec<Option<badc::WasmObject>> = Vec::with_capacity(tus.len());
+    for tu in tus {
+        if entry_override.is_none() {
+            entry_override = tu.entry;
+        }
+        if !tu.ssa_dump.is_empty() {
+            eprint!("{}", tu.ssa_dump);
+        }
+        source_objs.push(Some(tu.obj));
+    }
+
+    let mut first_input: Option<String> = default_first_source
+        .map(str::to_string)
+        .or_else(|| sources.first().cloned());
+
+    let mut items: Vec<badc::WasmLinkItem> = Vec::with_capacity(ordered.len());
+    for input in ordered {
+        match input {
+            LinkInput::Source(i) => {
+                if let Some(obj) = source_objs[i].take() {
+                    items.push(badc::WasmLinkItem::Object(obj));
+                }
+            }
+            LinkInput::Object(path) => {
+                if first_input.is_none() {
+                    first_input = Some(path.clone());
+                }
+                let bytes = match std::fs::read(&path) {
+                    Ok(b) => b,
+                    Err(e) => {
+                        eprint_diagnostic(format!("badc: error: cannot read `{path}`: {e}"));
+                        std::process::exit(1);
+                    }
+                };
+                if !badc::is_wasm_object(&bytes) {
+                    let why = if badc::is_wasm_binary(&bytes) {
+                        String::from(
+                            "is a linked WebAssembly module, not a relocatable `linking` v2 object",
+                        )
+                    } else if let Some(fmt) = badc::detect_binary_format(&bytes) {
+                        format!(
+                            "is a {} binary; WebAssembly links require `linking` v2 `.o` objects",
+                            fmt.name()
+                        )
+                    } else {
+                        String::from("is not a relocatable WebAssembly `linking` v2 object")
+                    };
+                    eprint_diagnostic(format!("badc: error: `{path}` {why}"));
+                    std::process::exit(1);
+                }
+                let obj = match badc::parse_wasm_object(&bytes, &path) {
+                    Ok(o) => o,
+                    Err(e) => {
+                        eprint_error(&format!("badc: {path}: "), &e);
+                        std::process::exit(1);
+                    }
+                };
+                items.push(badc::WasmLinkItem::Object(obj));
+            }
+            LinkInput::Archive { path, whole } => {
+                if first_input.is_none() {
+                    first_input = Some(path.clone());
+                }
+                let blob = match std::fs::read(&path) {
+                    Ok(b) => b,
+                    Err(e) => {
+                        eprint_diagnostic(format!("badc: error: cannot read `{path}`: {e}"));
+                        std::process::exit(1);
+                    }
+                };
+                let base_dir = std::path::Path::new(&path).parent();
+                let indexed = match badc::read_indexed_archive_at(&blob, base_dir) {
+                    Ok(a) => a,
+                    Err(e) => {
+                        eprint_error(&format!("badc: {path}: "), &e);
+                        std::process::exit(1);
+                    }
+                };
+                let mut members = Vec::with_capacity(indexed.members.len());
+                for (mi, m) in indexed.members.into_iter().enumerate() {
+                    let syms = match indexed.symbols.as_ref().and_then(|v| v.get(mi)) {
+                        Some(s) => s.clone(),
+                        None if badc::is_wasm_object(&m.bytes) => {
+                            badc::wasm_archive_symbols(&m.bytes).unwrap_or_default()
+                        }
+                        None => Vec::new(),
+                    };
+                    members.push(badc::WasmArchiveMember {
+                        name: m.name,
+                        symbols: syms,
+                        bytes: m.bytes,
+                    });
+                }
+                items.push(badc::WasmLinkItem::Archive {
+                    path,
+                    members,
+                    whole,
+                });
+            }
+            LinkInput::Group(open) => items.push(badc::WasmLinkItem::Group(open)),
+            LinkInput::Shared(_) => {
+                eprint_diagnostic(
+                    "badc: error: WebAssembly static linking does not accept native shared libraries",
+                );
+                std::process::exit(1);
+            }
+        }
+    }
+
+    let mut link_opts = badc::WasmLinkOptions {
+        target: cli.target,
+        gc_sections: cli.link.gc_sections,
+        entry: entry_override,
+        no_entry: cli.link.no_entry || cli.mode == Mode::SharedLibrary,
+        exports: cli.link.wasm_exports.clone(),
+        export_all: cli.link.export_all,
+        import_memory: cli.link.import_memory,
+        initial_memory: cli.link.initial_memory,
+        max_memory: cli.link.max_memory,
+        allow_undefined: cli.link.allow_undefined,
+        pull_compiler_rt: true,
+        required: cli.link.required.clone(),
+        ..badc::WasmLinkOptions::default()
+    };
+    if let Some(sz) = cli.link.stack_size {
+        link_opts.stack_size = sz;
+    }
+
+    let wasm_bytes = match badc::link_wasm_items(items, &link_opts) {
+        Ok(b) => b,
+        Err(e) => {
+            eprint_error("badc: ", &e);
+            std::process::exit(1);
+        }
+    };
+
+    let out_path = cli.output_path.clone().unwrap_or_else(|| {
+        let base = first_input.as_deref().unwrap_or("a");
+        default_output_path(base, cli.target, cli.mode)
+    });
+    write_output(&out_path, &wasm_bytes, cli.target, cli.quiet, false);
 }

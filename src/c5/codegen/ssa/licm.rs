@@ -396,6 +396,12 @@ fn plan_of(
     let mut high: Option<Vec<bool>> = None;
     let mut clear: Option<Vec<bool>> = None;
     let mut materializes = |v: ValueId, op: BinOp, imm: i64| {
+        let imm = if target.is_aarch64() {
+            let word = crate::c5::codegen::passes::narrow::is_cmp32(&func.cmp32, v);
+            crate::c5::codegen::aarch64::emit::cmp_imm_value(imm, word)
+        } else {
+            imm
+        };
         if !binop_imm_materializes(target, op, imm, false) {
             return false;
         }

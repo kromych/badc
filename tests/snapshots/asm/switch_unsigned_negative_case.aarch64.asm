@@ -14,11 +14,9 @@ Disassembly of section .text:
                	brk	#0x1
 
 <u32>:
-               	mov	x17, #0xfffffffe        // =4294967294
-               	cmp	w0, w17
+               	cmn	w0, #0x2
                	b.lo	<addr>
-               	mov	x17, #0xffffffff        // =4294967295
-               	cmp	w0, w17
+               	cmn	w0, #0x1
                	b.lo	<addr>
                	mov	x0, #0x64               // =100
                	ret

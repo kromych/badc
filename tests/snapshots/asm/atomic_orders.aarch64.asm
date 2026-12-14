@@ -4955,8 +4955,7 @@ Disassembly of section .text:
                	mov	x4, #0x4                // =4
                	mov	x5, x2
                	casal	w5, w4, [x0]
-               	mov	x17, #0xffffffff        // =4294967295
-               	cmp	w5, w17
+               	cmn	w5, #0x1
                	b.ne	<addr>
                	ldar	w4, [x0]
                	cmp	w4, #0x4
@@ -4964,8 +4963,7 @@ Disassembly of section .text:
                	mov	x0, #0xb2               // =178
                	b	<addr>
                	casa	w2, w3, [x0]
-               	mov	x17, #0xffffffff        // =4294967295
-               	cmp	w2, w17
+               	cmn	w2, #0x1
                	b.ne	<addr>
                	mov	x0, #0xb3               // =179
                	b	<addr>

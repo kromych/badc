@@ -10165,6 +10165,33 @@ unsigned long pre(const unsigned char *p, unsigned long n) {\n\
 }
 
 #[test]
+fn a64_cmn_reads_only_the_comparison_width() {
+    const SRC: &str = "
+        int word(unsigned x) { return x < 0xfffffff7u; }
+        int wide(unsigned long long x) { return x < 0xfffffff7u; }
+        int limit(unsigned x) { return x == 0xfffff001u; }
+        unsigned count(const unsigned *p, unsigned n) {
+            unsigned s = 0;
+            for (unsigned i = 0; i < n; ++i) s += p[i] == 0xfffffff7u;
+            return s;
+        }";
+    let obj = object_at(SRC, Target::LinuxAarch64, true);
+    for (name, k) in [("word", 9), ("limit", 4095), ("count", 9)] {
+        let ws = function_words(&obj, name);
+        assert!(
+            ws.iter()
+                .any(|&w| w & 0xFFFF_FC1F == 0x3100_001F | (k << 10)),
+            "{name}: missing cmn wN, #{k}: {ws:08x?}"
+        );
+    }
+    let ws = function_words(&obj, "wide");
+    assert!(
+        ws.iter().any(|&w| w & 0xFFE0_FC1F == 0xEB00_001F),
+        "expected cmp xN, xM: {ws:08x?}"
+    );
+}
+
+#[test]
 fn a64_a_compare_with_a_small_negative_is_cmn() {
     const SRC: &str = "int f(long x) { return x == -7 ? 3 : 5; }\n";
     let ws = a64(SRC, "f");

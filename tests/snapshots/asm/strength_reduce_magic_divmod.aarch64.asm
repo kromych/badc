@@ -863,7 +863,7 @@ Disassembly of section .text:
                	add	x4, x4, <lo12>
                	str	w2, [sp, #0xd8]
                	ldr	w1, [x4, x0, lsl #2]
-               	cmp	w1, w2
+               	cmn	w1, #0x5
                	cset	x3, hs
                	ldr	w5, [sp, #0xd8]
                	udiv	w5, w1, w5

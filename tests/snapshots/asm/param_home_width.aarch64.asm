@@ -242,9 +242,7 @@ Disassembly of section .text:
                	movk	x0, #0xa5a5, lsl #48
                	mov	x1, #0x1                // =1
                	blr	x2
-               	mov	x17, #0xffd1            // =65489
-               	movk	x17, #0xffff, lsl #16
-               	cmp	w0, w17
+               	cmn	w0, #0x2f
                	b.eq	<addr>
                	mov	x0, #0x5                // =5
                	add	sp, sp, #0x50

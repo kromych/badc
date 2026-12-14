@@ -899,6 +899,12 @@ pub(super) fn compare_cond(op: BinOp) -> Option<Cond> {
     })
 }
 
+/// A W-register comparison reads the low word. Its signed representative
+/// lets CMN encode the same subtraction as CMP, including the carry flag.
+pub(crate) fn cmp_imm_value(imm: i64, word: bool) -> i64 {
+    if word { i64::from(imm as i32) } else { imm }
+}
+
 /// Unsigned 12-bit immediate field of `cmp Xn, #imm`, when `imm` fits.
 pub(crate) fn cmp_imm12(imm: i64) -> Option<u32> {
     u32::try_from(imm).ok().filter(|v| *v < (1u32 << 12))
@@ -1182,13 +1188,14 @@ pub(super) fn emit_binop_imm(
     }
     // `cmp Xn, #imm12` covers 0..4095, `cmn Xn, #imm12` -4095..-1.
     let narrow_compare = narrow_cmp(func, v);
-    let imm_compare = cmp_imm12(rhs_imm)
+    let cmp_imm = cmp_imm_value(rhs_imm, narrow_compare);
+    let imm_compare = cmp_imm12(cmp_imm)
         .map(|k| match narrow_compare {
             true => super::encode::enc_subs_imm_w(Reg::XZR, rn, k),
             false => enc_subs_imm(Reg::XZR, rn, k),
         })
         .or_else(|| {
-            cmn_imm12(rhs_imm).map(|k| match narrow_compare {
+            cmn_imm12(cmp_imm).map(|k| match narrow_compare {
                 true => super::encode::enc_adds_imm_w(Reg::XZR, rn, k),
                 false => super::encode::enc_adds_imm(Reg::XZR, rn, k),
             })

@@ -41,19 +41,16 @@ Disassembly of section .text:
                	b.ne	<addr>
                	cmn	w21, #0x1
                	cset	x2, eq
-               	mov	x17, #0xffffffff        // =4294967295
-               	cmp	w1, w17
+               	cmn	w1, #0x1
                	cset	x1, eq
                	cmp	w2, w1
                	b.ne	<addr>
-               	mov	x17, #0xffffffff        // =4294967295
-               	cmp	w0, w17
+               	cmn	w0, #0x1
                	cset	x2, eq
                	adrp	x1, <addr>
                	add	x1, x1, <lo12>
                	ldr	w1, [x1, x20, lsl #2]
-               	mov	x17, #0xffffffff        // =4294967295
-               	cmp	w1, w17
+               	cmn	w1, #0x1
                	cset	x3, eq
                	cmp	w2, w3
                	b.ne	<addr>

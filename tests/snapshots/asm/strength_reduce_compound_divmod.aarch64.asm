@@ -456,9 +456,9 @@ Disassembly of section .text:
                	mov	x1, #0xffffffff         // =4294967295
                	str	w1, [sp, #0x78]
                	ldr	x1, [x3, x0, lsl #3]
-               	cmp	w1, w2
+               	cmn	w1, #0x1
                	cset	x4, hs
-               	cmp	w1, w2
+               	cmn	w1, #0x1
                	cset	x5, hs
                	msub	x5, x5, x2, x1
                	ldr	w6, [sp, #0x78]

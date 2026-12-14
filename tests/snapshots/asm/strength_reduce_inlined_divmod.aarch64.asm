@@ -491,7 +491,7 @@ Disassembly of section .text:
                	add	x4, x4, <lo12>
                	str	w2, [sp, #0x90]
                	ldr	x1, [x4, x0, lsl #3]
-               	cmp	w1, w2
+               	cmn	w1, #0x2
                	cset	x3, hs
                	ldr	w5, [sp, #0x90]
                	udiv	w5, w1, w5
@@ -516,7 +516,7 @@ Disassembly of section .text:
                	add	x4, x4, <lo12>
                	str	w2, [sp, #0x98]
                	ldr	x1, [x4, x0, lsl #3]
-               	cmp	w1, w2
+               	cmn	w1, #0x1
                	cset	x3, hs
                	ldr	w5, [sp, #0x98]
                	udiv	w5, w1, w5
@@ -536,24 +536,24 @@ Disassembly of section .text:
                	add	x1, x1, #0x1
                	str	w1, [x0, #0xe0]
                	mov	x0, #0x0                // =0
-               	mov	x2, #0xfffd             // =65533
-               	movk	x2, #0xffff, lsl #16
+               	mov	x3, #0xfffd             // =65533
+               	movk	x3, #0xffff, lsl #16
                	adrp	x4, <page>
                	add	x4, x4, <lo12>
                	mov	x1, #-0x3               // =-3
                	str	w1, [sp, #0xa0]
                	ldr	x1, [x4, x0, lsl #3]
-               	cmp	w1, w2
-               	cset	x3, hs
+               	cmn	w1, #0x3
+               	cset	x2, hs
                	ldr	w5, [sp, #0xa0]
                	udiv	w5, w1, w5
-               	cmp	w3, w5
+               	cmp	w2, w5
                	b.ne	<addr>
-               	msub	x3, x3, x2, x1
+               	msub	x2, x2, x3, x1
                	ldr	w5, [sp, #0xa0]
                	udiv	w17, w1, w5
                	msub	w1, w17, w5, w1
-               	cmp	w3, w1
+               	cmp	w2, w1
                	b.ne	<addr>
                	add	x0, x0, #0x1
                	cmp	w0, #0x18
@@ -563,23 +563,23 @@ Disassembly of section .text:
                	add	x1, x1, #0x1
                	str	w1, [x0, #0xe0]
                	mov	x0, #0x0                // =0
-               	mov	x2, #0xffffffff         // =4294967295
+               	mov	x3, #0xffffffff         // =4294967295
                	adrp	x4, <page>
                	add	x4, x4, <lo12>
                	mov	x1, #-0x1               // =-1
                	str	w1, [sp, #0xa8]
                	ldr	x1, [x4, x0, lsl #3]
-               	cmp	w1, w2
-               	cset	x3, hs
+               	cmn	w1, #0x1
+               	cset	x2, hs
                	ldr	w5, [sp, #0xa8]
                	udiv	w5, w1, w5
-               	cmp	w3, w5
+               	cmp	w2, w5
                	b.ne	<addr>
-               	msub	x3, x3, x2, x1
+               	msub	x2, x2, x3, x1
                	ldr	w5, [sp, #0xa8]
                	udiv	w17, w1, w5
                	msub	w1, w17, w5, w1
-               	cmp	w3, w1
+               	cmp	w2, w1
                	b.ne	<addr>
                	add	x0, x0, #0x1
                	cmp	w0, #0x18
@@ -1992,24 +1992,24 @@ Disassembly of section .text:
                	add	x1, x1, #0x1
                	str	w1, [x0, #0xe0]
                	mov	x0, #0x0                // =0
-               	mov	x2, #0xfffd             // =65533
-               	movk	x2, #0xffff, lsl #16
+               	mov	x3, #0xfffd             // =65533
+               	movk	x3, #0xffff, lsl #16
                	adrp	x4, <page>
                	add	x4, x4, <lo12>
                	mov	x1, #-0x3               // =-3
                	str	w1, [sp, #0x50]
                	ldr	x1, [x4, x0, lsl #3]
-               	cmp	w1, w2
-               	cset	x3, hs
+               	cmn	w1, #0x3
+               	cset	x2, hs
                	ldr	w5, [sp, #0x50]
                	udiv	w5, w1, w5
-               	cmp	w3, w5
+               	cmp	w2, w5
                	b.ne	<addr>
-               	msub	x3, x3, x2, x1
+               	msub	x2, x2, x3, x1
                	ldr	w5, [sp, #0x50]
                	udiv	w17, w1, w5
                	msub	w1, w17, w5, w1
-               	cmp	w3, w1
+               	cmp	w2, w1
                	b.ne	<addr>
                	add	x0, x0, #0x1
                	cmp	w0, #0x18
@@ -2189,7 +2189,7 @@ Disassembly of section .text:
                	str	x2, [sp, #0x88]
                	ldr	x1, [x4, x0, lsl #3]
                	mov	w1, w1
-               	cmp	w1, w2
+               	cmn	w1, #0x1
                	cset	x3, hs
                	ldr	x5, [sp, #0x88]
                	sdiv	x5, x1, x5

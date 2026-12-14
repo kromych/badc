@@ -269,6 +269,13 @@ fn default_tags(target: Target, is_test: bool) -> BTreeSet<String> {
             tags.insert(String::from("wasi"));
             tags.insert(String::from("wasm32"));
         }
+        Target::Wasm64 => {
+            tags.insert(String::from("wasm64"));
+        }
+        Target::Wasm64Wasi => {
+            tags.insert(String::from("wasi"));
+            tags.insert(String::from("wasm64"));
+        }
     }
     if is_test {
         tags.insert(String::from("test"));

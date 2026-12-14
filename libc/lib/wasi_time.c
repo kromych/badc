@@ -16,12 +16,36 @@ extern int __wasi_errno_to_posix(int w);
 #define WASI_IMPORT(name) \
     __attribute__((import_module("wasi_snapshot_preview1"), import_name(name)))
 
+#ifdef __wasm64__
+extern int __wasi_raw_clock_res_get(unsigned int id, uint32_t resolution)
+    WASI_IMPORT("clock_res_get");
+extern int __wasi_raw_clock_time_get(unsigned int id, unsigned long long precision, uint32_t time)
+    WASI_IMPORT("clock_time_get");
+extern int __wasi_raw_poll_oneoff(uint32_t in, uint32_t out, uint32_t nsubscriptions,
+                                  uint32_t nevents) WASI_IMPORT("poll_oneoff");
+
+static int __wasi_clock_res_get(unsigned int id, unsigned long long *resolution) {
+    return __wasi_raw_clock_res_get(id, (uint32_t)(uintptr_t)resolution);
+}
+static int __wasi_clock_time_get(unsigned int id, unsigned long long precision,
+                                 unsigned long long *time) {
+    return __wasi_raw_clock_time_get(id, precision, (uint32_t)(uintptr_t)time);
+}
+static int __wasi_poll_oneoff(const void *in, void *out, size_t nsubscriptions, size_t *nevents) {
+    uint32_t n = 0;
+    int rc = __wasi_raw_poll_oneoff((uint32_t)(uintptr_t)in, (uint32_t)(uintptr_t)out,
+                                    (uint32_t)nsubscriptions, (uint32_t)(uintptr_t)&n);
+    *nevents = n;
+    return rc;
+}
+#else
 extern int __wasi_clock_res_get(unsigned int id, unsigned long long *resolution)
     WASI_IMPORT("clock_res_get");
 extern int __wasi_clock_time_get(unsigned int id, unsigned long long precision,
                                  unsigned long long *time) WASI_IMPORT("clock_time_get");
 extern int __wasi_poll_oneoff(const void *in, void *out, size_t nsubscriptions, size_t *nevents)
     WASI_IMPORT("poll_oneoff");
+#endif
 
 char *tzname[2] = {"UTC", "UTC"};
 long timezone = 0;

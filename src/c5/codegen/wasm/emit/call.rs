@@ -1,21 +1,131 @@
 //! Direct, indirect (`call_indirect`), external, and variadic call emission.
 
-use super::FuncEmitter;
+use super::{FuncEmitter, SjLjKind, classify_sjlj_name};
 use crate::c5::codegen::wasm::abi::{
     ParamLowering, ReturnLowering, WasmFuncType, call_abi, caller_va_slot_layout,
 };
-use crate::c5::codegen::wasm::encode::{MemArg, ValType, op};
+use crate::c5::codegen::wasm::encode::{MemArg, ValType};
 use crate::c5::diag::Code;
 use crate::c5::error::C5Error;
-use crate::c5::ir::{CallOperands, ValueId};
+use crate::c5::ir::{CallOperands, Inst, ValueId};
 
 impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
+    fn classify_call_sjlj(
+        &self,
+        v: ValueId,
+        target_pc: Option<usize>,
+        binding_idx: Option<i64>,
+    ) -> Option<SjLjKind> {
+        if let Some(bi) = binding_idx {
+            let sym = self
+                .ctx
+                .program
+                .symbols
+                .iter()
+                .find(|s| s.class == crate::c5::token::Token::Sys as i64 && s.val == bi)?;
+            let name = sym.link_name();
+            if self.ctx.func_by_name.contains_key(name) {
+                return None;
+            }
+            return classify_sjlj_name(name);
+        }
+        let pc = target_pc?;
+        if self.ctx.func_by_ent_pc.contains_key(&(self.ctx.unit_idx, pc)) {
+            return None;
+        }
+        if let Some(&sym_idx) = self.extern_call_map.get(&v) {
+            let name = self.ctx.program.symbols[sym_idx as usize].link_name();
+            if !self.ctx.func_by_name.contains_key(name) {
+                return classify_sjlj_name(name);
+            }
+            return None;
+        }
+        if let Some((_, name)) = self
+            .ctx
+            .program
+            .extern_function_imports
+            .iter()
+            .find(|(p, _)| *p == pc)
+            && !self.ctx.func_by_name.contains_key(name)
+        {
+            return classify_sjlj_name(name);
+        }
+        None
+    }
+
+    fn emit_setjmp_call(&mut self, v: ValueId, call: &CallOperands) -> Result<(), C5Error> {
+        if !self.ctx.wasm_exceptions {
+            return Err(C5Error::hard(
+                Code::UNSUPPORTED,
+                "`setjmp`/`longjmp` on WebAssembly requires `-fwasm-exceptions`",
+            ));
+        }
+        let site_id = self
+            .setjmp_sites
+            .iter()
+            .find(|s| s.call_val == v)
+            .map_or(1, |s| s.site_id);
+        let env_v = call.args.first().copied().ok_or_else(|| {
+            C5Error::hard(Code::UNSUPPORTED, "`setjmp` requires a `jmp_buf` argument")
+        })?;
+        let tmp_env = self.scratch_ptr(0);
+        let fp = self.layout.fp_local.expect("setjmp frame pointer");
+        self.emit_addr(env_v);
+        self.enc.local_tee(tmp_env);
+        self.enc.local_get(fp);
+        self.emit_ptr_store(0);
+        self.enc.local_get(tmp_env);
+        self.enc.i32_const(site_id as i32);
+        self.enc.i32_store(MemArg::new(2, 8));
+        self.enc.local_get(tmp_env);
+        self.emit_sp_get();
+        self.emit_ptr_store(16);
+        let dst = self.layout.val_locals[v as usize];
+        if dst != u32::MAX {
+            let ty = self.val_type(v);
+            self.emit_zero(ty);
+            self.enc.local_set(dst);
+        }
+        Ok(())
+    }
+
+    fn emit_longjmp_call(&mut self, call: &CallOperands) -> Result<(), C5Error> {
+        if !self.ctx.wasm_exceptions {
+            return Err(C5Error::hard(
+                Code::UNSUPPORTED,
+                "`setjmp`/`longjmp` on WebAssembly requires `-fwasm-exceptions`",
+            ));
+        }
+        let env_v = call.args.first().copied().ok_or_else(|| {
+            C5Error::hard(Code::UNSUPPORTED, "`longjmp` requires a `jmp_buf` argument")
+        })?;
+        let val_v = call.args.get(1).copied();
+        let tmp_val = self.scratch_i32(0);
+        self.emit_addr(env_v);
+        if let Some(vv) = val_v {
+            self.emit_i32(vv);
+        } else {
+            self.enc.i32_const(1);
+        }
+        self.enc.local_tee(tmp_val);
+        self.enc.i32_const(1);
+        self.enc.local_get(tmp_val);
+        self.enc.select();
+        self.emit_throw_longjmp();
+        Ok(())
+    }
+
     pub(crate) fn emit_direct_call(
         &mut self,
         v: ValueId,
         target_pc: usize,
         call: &CallOperands,
     ) -> Result<(), C5Error> {
+        match self.classify_call_sjlj(v, Some(target_pc), None) {
+            Some(SjLjKind::Setjmp) => return self.emit_setjmp_call(v, call),
+            Some(SjLjKind::Longjmp) => return self.emit_longjmp_call(call),
+            None => {}
+        }
         let (wasm_idx, target_sig, callee_variadic, callee_ret, sym_ov) =
             self.resolve_direct_callee(v, target_pc, call)?;
         let site = call_abi(call, &self.func.agg_descs, self.ctx.target, callee_variadic);
@@ -36,7 +146,7 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         let site = call_abi(call, &self.func.agg_descs, self.ctx.target, variadic);
         let type_idx = self.ctx.intern_type(site.sig.clone());
         self.push_call_args_matching(call, &site.fixed_params, &site.sig, variadic);
-        self.emit_i32(target);
+        self.emit_addr(target);
         self.emit_call_indirect_idx(type_idx);
         self.finish_call_result(v, call, site.ret, &site.sig.results);
         Ok(())
@@ -69,6 +179,11 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         binding_idx: i64,
         call: &CallOperands,
     ) -> Result<(), C5Error> {
+        match self.classify_call_sjlj(v, None, Some(binding_idx)) {
+            Some(SjLjKind::Setjmp) => return self.emit_setjmp_call(v, call),
+            Some(SjLjKind::Longjmp) => return self.emit_longjmp_call(call),
+            None => {}
+        }
         let (wasm_idx, target_sig) = self.resolve_binding_callee(binding_idx).ok_or_else(|| {
             C5Error::hard(
                 Code::UNDEFINED_SYMBOL,
@@ -84,6 +199,36 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
     }
 
     pub(crate) fn emit_tail_ext(&mut self, binding_idx: i64) -> Result<(), C5Error> {
+        if let Some(kind) = self.classify_call_sjlj(0, None, Some(binding_idx)) {
+            if !self.ctx.wasm_exceptions {
+                return Err(C5Error::hard(
+                    Code::UNSUPPORTED,
+                    "`setjmp`/`longjmp` on WebAssembly requires `-fwasm-exceptions`",
+                ));
+            }
+            if kind == SjLjKind::Longjmp {
+                let ptr_ty = self.ptr_ty();
+                let tmp_val = self.scratch_i32(0);
+                if let Some(&src0) = self.abi.sig.params.first() {
+                    self.enc.local_get(0);
+                    self.emit_convert(src0, ptr_ty);
+                } else {
+                    self.emit_zero(ptr_ty);
+                }
+                if let Some(&src1) = self.abi.sig.params.get(1) {
+                    self.enc.local_get(1);
+                    self.emit_convert(src1, ValType::I32);
+                } else {
+                    self.enc.i32_const(1);
+                }
+                self.enc.local_tee(tmp_val);
+                self.enc.i32_const(1);
+                self.enc.local_get(tmp_val);
+                self.enc.select();
+                self.emit_throw_longjmp();
+                return Ok(());
+            }
+        }
         let (wasm_idx, target_sig) = self.resolve_binding_callee(binding_idx).ok_or_else(|| {
             C5Error::hard(
                 Code::UNDEFINED_SYMBOL,
@@ -98,6 +243,17 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                 self.emit_zero(ty);
             }
         }
+        if self.ctx.wasm_tail_call
+            && self.setjmp_sites.is_empty()
+            && self.layout.saved_sp_local.is_none()
+            && !matches!(self.abi.ret, ReturnLowering::UnboxedAgg { .. })
+            && !self.func.insts.iter().any(|i| matches!(i, Inst::LocalAddr(_)))
+            && target_sig.results == self.abi.sig.results
+        {
+            self.emit_epilogue();
+            self.emit_return_call_idx_sym(wasm_idx, None);
+            return Ok(());
+        }
         self.emit_call_idx(wasm_idx);
         match (target_sig.results.first(), self.abi.sig.results.first()) {
             (Some(&got), Some(&want)) => self.emit_convert(got, want),
@@ -108,6 +264,106 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         self.emit_epilogue();
         self.enc.return_();
         Ok(())
+    }
+
+    pub(crate) fn can_emit_tail_call(&self, v: ValueId) -> bool {
+        match &self.func.insts[v as usize] {
+            Inst::Call { target_pc, call } => {
+                if self.classify_call_sjlj(v, Some(*target_pc), None).is_some() {
+                    return false;
+                }
+                if call.ret_agg.is_some()
+                    || call.callee_variadic
+                    || call.fixed_args < call.args.len()
+                    || call.arg_aggs.iter().any(|a| a.is_some())
+                {
+                    return false;
+                }
+                let Ok((_, target_sig, callee_variadic, callee_ret, _)) =
+                    self.resolve_direct_callee(v, *target_pc, call)
+                else {
+                    return false;
+                };
+                !callee_variadic
+                    && target_sig.results == self.abi.sig.results
+                    && callee_ret == self.abi.ret
+            }
+            Inst::CallIndirect {
+                callee_variadic,
+                call,
+                ..
+            } => {
+                if *callee_variadic
+                    || call.callee_variadic
+                    || call.ret_agg.is_some()
+                    || call.fixed_args < call.args.len()
+                    || call.arg_aggs.iter().any(|a| a.is_some())
+                {
+                    return false;
+                }
+                let site = call_abi(call, &self.func.agg_descs, self.ctx.target, false);
+                site.sig.results == self.abi.sig.results && site.ret == self.abi.ret
+            }
+            Inst::CallExt { binding_idx, call } => {
+                if self.classify_call_sjlj(v, None, Some(*binding_idx)).is_some() {
+                    return false;
+                }
+                if call.ret_agg.is_some()
+                    || call.callee_variadic
+                    || call.fixed_args < call.args.len()
+                    || call.arg_aggs.iter().any(|a| a.is_some())
+                {
+                    return false;
+                }
+                let Some((_, target_sig)) = self.resolve_binding_callee(*binding_idx) else {
+                    return false;
+                };
+                let site = call_abi(call, &self.func.agg_descs, self.ctx.target, false);
+                target_sig.results == self.abi.sig.results && site.ret == self.abi.ret
+            }
+            _ => false,
+        }
+    }
+
+    pub(crate) fn emit_tail_call_inst(&mut self, v: ValueId) -> Result<(), C5Error> {
+        if self.emit_debug
+            && let Some(&src) = self.func.inst_src.get(v as usize)
+        {
+            self.record_src(src);
+        }
+        match self.func.insts[v as usize].clone() {
+            Inst::Call { target_pc, call } => {
+                let (wasm_idx, target_sig, _, _, sym_ov) =
+                    self.resolve_direct_callee(v, target_pc, &call)?;
+                let site = call_abi(&call, &self.func.agg_descs, self.ctx.target, false);
+                self.push_call_args_matching(&call, &site.fixed_params, &target_sig, false);
+                self.emit_epilogue();
+                self.emit_return_call_idx_sym(wasm_idx, sym_ov);
+            }
+            Inst::CallIndirect { target, call, .. } => {
+                let site = call_abi(&call, &self.func.agg_descs, self.ctx.target, false);
+                let type_idx = self.ctx.intern_type(site.sig.clone());
+                self.push_call_args_matching(&call, &site.fixed_params, &site.sig, false);
+                self.emit_addr(target);
+                self.emit_epilogue();
+                self.emit_return_call_indirect_idx(type_idx);
+            }
+            Inst::CallExt { binding_idx, call } => {
+                let (wasm_idx, target_sig) =
+                    self.resolve_binding_callee(binding_idx).ok_or_else(|| {
+                        C5Error::hard(
+                            Code::UNDEFINED_SYMBOL,
+                            alloc::format!("undefined external call binding {binding_idx}"),
+                        )
+                    })?;
+                let site = call_abi(&call, &self.func.agg_descs, self.ctx.target, false);
+                self.push_call_args_matching(&call, &site.fixed_params, &target_sig, false);
+                self.emit_epilogue();
+                self.emit_return_call_idx_sym(wasm_idx, None);
+            }
+            _ => unreachable!("non-call passed to emit_tail_call_inst"),
+        }
+        self.take_deferred_err()
     }
 
     fn resolve_direct_callee(
@@ -243,7 +499,7 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                     if pushed + 1 >= fixed_wasm_target {
                         break;
                     }
-                    let ptr = self.scratch_i32(0);
+                    let ptr = self.scratch_ptr(0);
                     self.emit_addr(arg_v);
                     self.enc.local_tee(ptr);
                     self.enc.i64_load(MemArg::new(3, 0));
@@ -264,7 +520,7 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         if callee_variadic && pushed < target_sig.params.len() {
             let fixed = call.fixed_args.min(call.args.len());
             if fixed >= call.args.len() {
-                self.enc.i32_const(0);
+                self.emit_ptr_const(0);
             } else {
                 let fp = self.layout.fp_local.expect("varargs call requires fp local");
                 let base = self.layout.va_buf_base;
@@ -282,11 +538,11 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                         // Copy the by-value aggregate (`desc.size` bytes) into `fp + off`.
                         self.enc.local_get(fp);
                         if off != 0 {
-                            self.enc.i32_const(off as i32);
-                            self.enc.op(op::I32_ADD);
+                            self.emit_ptr_const(u64::from(off));
+                            self.emit_ptr_add();
                         }
                         self.emit_addr(arg_v);
-                        self.enc.i32_const(desc.size as i32);
+                        self.emit_ptr_const(u64::from(desc.size));
                         self.enc.memory_copy();
                     } else if call.fp_arg_mask.has(pos) {
                         self.enc.local_get(fp);
@@ -305,8 +561,8 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                 }
                 self.enc.local_get(fp);
                 if base != 0 {
-                    self.enc.i32_const(base as i32);
-                    self.enc.op(op::I32_ADD);
+                    self.emit_ptr_const(u64::from(base));
+                    self.emit_ptr_add();
                 }
             }
         }
@@ -393,12 +649,10 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                     }
                     self.enc.local_get(fp);
                     if off != 0 {
-                        self.enc.i32_const(off as i32);
-                        self.enc.op(op::I32_ADD);
+                        self.emit_ptr_const(u64::from(off));
+                        self.emit_ptr_add();
                     }
-                    if self.val_type(v) == ValType::I64 {
-                        self.enc.op(op::I64_EXTEND_I32_U);
-                    }
+                    self.emit_convert(self.ptr_ty(), self.val_type(v));
                     self.store_dst(v);
                 } else {
                     self.enc.drop_();

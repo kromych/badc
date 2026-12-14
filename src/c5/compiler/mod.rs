@@ -917,6 +917,14 @@ pub struct CompileOptions {
     /// `-msimd128` on WebAssembly targets: define `__wasm_simd128__` and
     /// enable 128-bit Wasm SIMD lowering.
     pub wasm_simd128: bool,
+    /// `-mtail-call` on WebAssembly targets: define `__wasm_tail_call__` and
+    /// emit `return_call` / `return_call_indirect`.
+    pub wasm_tail_call: bool,
+    /// `-fwasm-exceptions` on WebAssembly targets: define
+    /// `__wasm_exception_handling__` and `__WASM_EXCEPTIONS__`.
+    pub wasm_exceptions: bool,
+    /// `-matomics` on WebAssembly targets: define `__wasm_atomics__`.
+    pub wasm_atomics: bool,
     /// `-fsigned-char` / `-funsigned-char`, which C99 6.2.5p15 leaves to
     /// the implementation. `None` keeps the target ABI's own choice; see
     /// [`Self::plain_char_signed`], the sole resolution of the pair.
@@ -1120,6 +1128,24 @@ impl CompileOptions {
     /// Enable or disable WebAssembly 128-bit SIMD (`-msimd128`).
     pub fn with_wasm_simd128(mut self, on: bool) -> Self {
         self.wasm_simd128 = on;
+        self
+    }
+
+    /// Enable or disable WebAssembly tail calls (`-mtail-call`).
+    pub fn with_wasm_tail_call(mut self, on: bool) -> Self {
+        self.wasm_tail_call = on;
+        self
+    }
+
+    /// Enable or disable WebAssembly exception handling (`-fwasm-exceptions`).
+    pub fn with_wasm_exceptions(mut self, on: bool) -> Self {
+        self.wasm_exceptions = on;
+        self
+    }
+
+    /// Enable or disable WebAssembly threads/atomics (`-matomics`).
+    pub fn with_wasm_atomics(mut self, on: bool) -> Self {
+        self.wasm_atomics = on;
         self
     }
     /// Initialize the automatic objects the program leaves
@@ -3587,6 +3613,9 @@ impl Compiler {
         }
         if target.is_wasm() {
             pp.set_wasm_simd128(opts.wasm_simd128);
+            pp.set_wasm_tail_call(opts.wasm_tail_call);
+            pp.set_wasm_exceptions(opts.wasm_exceptions);
+            pp.set_wasm_atomics(opts.wasm_atomics);
         }
         if target.is_aarch64() {
             let features = opts.aarch64_features.unwrap_or_else(|| {

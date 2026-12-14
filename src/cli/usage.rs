@@ -611,6 +611,14 @@ Compile knobs:
                            that faults on an unaligned access needs.
   -msimd128, -mno-simd128  WebAssembly: enable or disable 128-bit Wasm SIMD
                            (defines __wasm_simd128__ and enables vectorization).
+  -mtail-call, -mno-tail-call
+                           WebAssembly: emit return_call / return_call_indirect
+                           for eligible tail calls (defines __wasm_tail_call__).
+  -fwasm-exceptions, -fno-wasm-exceptions
+                           WebAssembly: lower setjmp/longjmp via Wasm Exception
+                           Handling (try_table/throw on __c_longjmp).
+  -matomics, -mno-atomics  WebAssembly: emit 0xFE atomic ops, shared memory,
+                           and $__tls_base / __wasm_init_tls.
   -m[no-]branches-within-32B-boundaries
                            x86-64: start every function at a multiple of
                            32 bytes and pad with NOPs before a jump or a

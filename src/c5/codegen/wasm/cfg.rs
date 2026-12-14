@@ -112,7 +112,7 @@ pub(crate) fn phi_edge_moves(
 
 /// Structurize `func`'s CFG into either a reducible [`StructuredCfg::Tree`]
 /// or a [`StructuredCfg::Dispatch`] state machine.
-pub(crate) fn structurize(func: &FunctionSsa) -> StructuredCfg {
+pub(crate) fn structurize(func: &FunctionSsa, force_dispatch: bool) -> StructuredCfg {
     let n = func.blocks.len();
     if n == 0 {
         return StructuredCfg::Tree(Vec::new());
@@ -128,7 +128,7 @@ pub(crate) fn structurize(func: &FunctionSsa) -> StructuredCfg {
                     .any(|i| matches!(func.insts[i as usize], Inst::BlockAddr(_)))
         });
 
-    if has_computed_goto || is_irreducible(func, &idom, &rpo) {
+    if force_dispatch || has_computed_goto || is_irreducible(func, &idom, &rpo) {
         return build_dispatch(func, &rpo);
     }
 
@@ -389,7 +389,7 @@ mod tests {
             .into(),
             ..Default::default()
         };
-        match structurize(&f) {
+        match structurize(&f, false) {
             StructuredCfg::Tree(nodes) => {
                 assert!(matches!(nodes[0], StructNode::Block { target: 3, .. }));
                 assert!(matches!(nodes[1], StructNode::BasicBlock { block: 3, .. }));
@@ -429,7 +429,7 @@ mod tests {
             .into(),
             ..Default::default()
         };
-        match structurize(&f) {
+        match structurize(&f, false) {
             StructuredCfg::Dispatch { blocks, block_to_id } => {
                 assert_eq!(blocks.len(), 4);
                 assert_eq!(block_to_id[&0], 1);

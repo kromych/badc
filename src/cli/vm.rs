@@ -53,7 +53,10 @@ pub(crate) fn run_in_process(cli: &Cli, inputs: &Inputs, stdin: &StdinSource) ->
     };
     let copts = with_run_macro(cli, cli.front.compile_options(&src_path))
         .with_track_includes(cli.front.show_includes)
-        .with_wasm_simd128(cli.codegen.wasm_simd128);
+        .with_wasm_simd128(cli.codegen.wasm_simd128)
+        .with_wasm_tail_call(cli.codegen.wasm_tail_call)
+        .with_wasm_exceptions(cli.codegen.wasm_exceptions)
+        .with_wasm_atomics(cli.codegen.wasm_atomics);
     let compiler = Compiler::with_options(contents, cli.target, copts);
     if cli.front.show_includes {
         for line in compiler.include_trace() {

@@ -826,6 +826,9 @@ impl Analyzer {
             Target::Wasm32 | Target::Wasm32Wasi => {
                 self.features.insert(String::from("WASM32"));
             }
+            Target::Wasm64 | Target::Wasm64Wasi => {
+                self.features.insert(String::from("WASM64"));
+            }
         }
         match target.binary_format() {
             crate::BinaryFormat::MachO => {

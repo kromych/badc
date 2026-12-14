@@ -117,3 +117,17 @@ typedef jmp_buf sigjmp_buf;
 #define siglongjmp(env, val) longjmp(env, val)
 #endif
 
+#ifdef __wasm__
+// WebAssembly non-local jump buffer (64 bytes, 8-byte aligned).
+// Lowered directly to WebAssembly Exception Handling (`try_table` / `throw`
+// on the `__c_longjmp` tag) when `-fwasm-exceptions` is enabled.
+typedef unsigned long long jmp_buf[8];
+typedef jmp_buf sigjmp_buf;
+int setjmp(jmp_buf env);
+_Noreturn void longjmp(jmp_buf env, int val);
+int _setjmp(jmp_buf env);
+_Noreturn void _longjmp(jmp_buf env, int val);
+int sigsetjmp(sigjmp_buf env, int savemask);
+_Noreturn void siglongjmp(sigjmp_buf env, int val);
+#endif
+

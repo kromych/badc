@@ -1,6 +1,7 @@
 //! WebAssembly DWARF 4 custom section emitter (`.debug_info`, `.debug_abbrev`,
-//! `.debug_line`, `.debug_str`) using 32-bit `Code`-section-relative offsets
-//! and `DW_OP_WASM_location` (`0xED`) for locals and shadow-stack frame slots.
+//! `.debug_line`, `.debug_str`) using `Code`-section-relative offsets
+//! (32-bit on `wasm32`, 64-bit on `wasm64`) and `DW_OP_WASM_location` (`0xED`)
+//! for locals and shadow-stack frame slots.
 
 use alloc::collections::BTreeMap;
 use alloc::string::String;
@@ -165,14 +166,28 @@ pub(crate) fn emit_wasm_dwarf(
     funcs: &[WasmFunc],
     func_spans: &[(u32, u32)],
     reloc_ctx: Option<WasmDwarfRelocCtx<'_>>,
+    is_wasm64: bool,
 ) -> WasmRelocDwarf {
+    let addr_size: u8 = if is_wasm64 { 8 } else { 4 };
+    let fn_off_reloc = if is_wasm64 {
+        reloc_type::FUNCTION_OFFSET_I64
+    } else {
+        reloc_type::FUNCTION_OFFSET_I32
+    };
     let debug_abbrev = build_debug_abbrev();
     let mut strtab = StrTab::default();
     let mut info_relocs = Vec::new();
     let mut line_relocs = Vec::new();
 
     // Build `.debug_line`.
-    let debug_line = build_debug_line(unit, funcs, func_spans, reloc_ctx.as_ref(), &mut line_relocs);
+    let debug_line = build_debug_line(
+        unit,
+        funcs,
+        func_spans,
+        reloc_ctx.as_ref(),
+        &mut line_relocs,
+        is_wasm64,
+    );
 
     // Build `.debug_info`.
     let mut info = Vec::new();
@@ -190,8 +205,8 @@ pub(crate) fn emit_wasm_dwarf(
         });
     }
     info.extend_from_slice(&0u32.to_le_bytes());
-    // address_size = 4 (wasm32).
-    info.push(4);
+    // address_size = 4 (wasm32) or 8 (wasm64).
+    info.push(addr_size);
 
     // CU DIE.
     write_u32_leb(&mut info, ABBREV_CU);
@@ -224,7 +239,14 @@ pub(crate) fn emit_wasm_dwarf(
         }
     }
     for tag in needed_tags {
-        type_cache.ensure_type(&mut info, &mut strtab, tag, reloc_ctx.as_ref(), &mut info_relocs);
+        type_cache.ensure_type(
+            &mut info,
+            &mut strtab,
+            tag,
+            reloc_ctx.as_ref(),
+            &mut info_relocs,
+            is_wasm64,
+        );
     }
 
     // Emit one DW_TAG_subprogram per function with debug metadata.
@@ -254,13 +276,17 @@ pub(crate) fn emit_wasm_dwarf(
             && let Some(Some(sym_idx)) = rc.func_sym_by_def_idx.get(fi)
         {
             info_relocs.push(WasmReloc {
-                kind: reloc_type::FUNCTION_OFFSET_I32,
+                kind: fn_off_reloc,
                 offset: info.len() as u32,
                 index: *sym_idx,
                 addend: 0,
             });
         }
-        info.extend_from_slice(&low_pc.to_le_bytes());
+        if is_wasm64 {
+            info.extend_from_slice(&u64::from(low_pc).to_le_bytes());
+        } else {
+            info.extend_from_slice(&low_pc.to_le_bytes());
+        }
         info.extend_from_slice(&(high_pc - low_pc).to_le_bytes());
         emit_strp(&mut info, &mut strtab, &f.name, reloc_ctx.as_ref(), &mut info_relocs);
         write_u32_leb(&mut info, u32::from(dbg.decl_file) + 1);
@@ -391,16 +417,18 @@ impl TypeCache {
         tag: i64,
         reloc_ctx: Option<&WasmDwarfRelocCtx<'_>>,
         info_relocs: &mut Vec<WasmReloc>,
+        is_wasm64: bool,
     ) -> Option<u32> {
         if let Some(&off) = self.by_tag.get(&tag) {
             return Some(off);
         }
         let depth = types::ptr_depth_of(tag);
         let base_tag = types::strip_ptr_levels(tag);
-        let mut cur = base_key_wasm32(base_tag)
+        let mut cur = base_key_wasm(base_tag, is_wasm64)
             .map(|k| self.ensure_base(info, strtab, k, reloc_ctx, info_relocs));
+        let ptr_size: u8 = if is_wasm64 { 8 } else { 4 };
         for _ in 0..depth {
-            let p = self.ensure_ptr(info, cur);
+            let p = self.ensure_ptr(info, cur, ptr_size);
             cur = Some(p);
         }
         if let Some(off) = cur {
@@ -429,7 +457,7 @@ impl TypeCache {
         off
     }
 
-    fn ensure_ptr(&mut self, info: &mut Vec<u8>, inner: Option<u32>) -> u32 {
+    fn ensure_ptr(&mut self, info: &mut Vec<u8>, inner: Option<u32>, ptr_size: u8) -> u32 {
         if let Some(&off) = self.ptrs.get(&inner) {
             return off;
         }
@@ -437,12 +465,12 @@ impl TypeCache {
         match inner {
             Some(target) => {
                 write_u32_leb(info, ABBREV_PTR_TYPE_TYPED);
-                info.push(4);
+                info.push(ptr_size);
                 info.extend_from_slice(&target.to_le_bytes());
             }
             None => {
                 write_u32_leb(info, ABBREV_PTR_TYPE_VOID);
-                info.push(4);
+                info.push(ptr_size);
             }
         }
         self.ptrs.insert(inner, off);
@@ -450,7 +478,7 @@ impl TypeCache {
     }
 }
 
-fn base_key_wasm32(leaf_tag: i64) -> Option<BaseKey> {
+fn base_key_wasm(leaf_tag: i64, is_wasm64: bool) -> Option<BaseKey> {
     if types::is_void_ty(leaf_tag) {
         return None;
     }
@@ -485,7 +513,7 @@ fn base_key_wasm32(leaf_tag: i64) -> Option<BaseKey> {
     } else if bare == Ty::Long as i64 {
         BaseKey {
             name: if unsigned { "unsigned long" } else { "long" },
-            size: 4,
+            size: if is_wasm64 { 8 } else { 4 },
             encoding: if unsigned { DW_ATE_UNSIGNED } else { DW_ATE_SIGNED },
         }
     } else if bare == Ty::LongLong as i64 {
@@ -634,6 +662,7 @@ fn build_debug_line(
     func_spans: &[(u32, u32)],
     reloc_ctx: Option<&WasmDwarfRelocCtx<'_>>,
     line_relocs: &mut Vec<WasmReloc>,
+    is_wasm64: bool,
 ) -> Vec<u8> {
     let mut out = Vec::new();
     // Reserve unit_length (4 bytes).
@@ -680,21 +709,29 @@ fn build_debug_line(
         if high_pc <= low_pc {
             continue;
         }
-        // Extended opcode: DW_LNE_set_address (u32).
+        // Extended opcode: DW_LNE_set_address (u32 on wasm32, u64 on wasm64).
         out.push(0);
-        write_u32_leb(&mut out, 5);
+        write_u32_leb(&mut out, if is_wasm64 { 9 } else { 5 });
         out.push(DW_LNE_SET_ADDRESS);
         if let Some(rc) = reloc_ctx
             && let Some(Some(sym_idx)) = rc.func_sym_by_def_idx.get(fi)
         {
             line_relocs.push(WasmReloc {
-                kind: reloc_type::FUNCTION_OFFSET_I32,
+                kind: if is_wasm64 {
+                    reloc_type::FUNCTION_OFFSET_I64
+                } else {
+                    reloc_type::FUNCTION_OFFSET_I32
+                },
                 offset: out.len() as u32,
                 index: *sym_idx,
                 addend: 0,
             });
         }
-        out.extend_from_slice(&low_pc.to_le_bytes());
+        if is_wasm64 {
+            out.extend_from_slice(&u64::from(low_pc).to_le_bytes());
+        } else {
+            out.extend_from_slice(&low_pc.to_le_bytes());
+        }
 
         let mut cur_off = 0u32;
         let mut cur_line = 1i32;

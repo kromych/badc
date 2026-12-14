@@ -14,15 +14,42 @@ use alloc::vec::Vec;
 
 use super::abi::{FuncAbi, WasmFuncType};
 use super::debug::WasmLineRow;
-use super::encode::{ValType, WasmEncoder, op};
+use super::encode::{BlockType, MemArg, ValType, WasmEncoder, op, simd_op};
 use super::locals::LocalLayout;
 use super::reloc::{WasmReloc, WasmSym, reloc_type, sym_flag, sym_kind};
-use super::{GLOBAL_STACK_POINTER, WasmImport};
+use super::{GLOBAL_STACK_POINTER, GLOBAL_TLS_BASE, WasmImport};
 use crate::c5::codegen::Target;
 use crate::c5::diag::Code;
 use crate::c5::error::C5Error;
 use crate::c5::ir::{BlockId, FunctionSsa, Inst, ValueId};
 use crate::c5::program::Program;
+
+/// One `setjmp` call site inside a function lowered under `-fwasm-exceptions`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SetjmpSite {
+    /// 1-based site identifier stored in `jmp_buf` offset 8.
+    pub site_id: u32,
+    /// SSA `ValueId` of the `setjmp` / `_setjmp` / `sigsetjmp` call instruction.
+    pub call_val: ValueId,
+    /// Synthetic continuation block immediately following `call_val`.
+    pub resume_block: BlockId,
+}
+
+/// Non-local jump builtin family lowered via WebAssembly Exception Handling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SjLjKind {
+    Setjmp,
+    Longjmp,
+}
+
+/// Classify an external symbol link name as `setjmp` or `longjmp` family.
+pub(crate) fn classify_sjlj_name(name: &str) -> Option<SjLjKind> {
+    match name {
+        "setjmp" | "_setjmp" | "sigsetjmp" | "__sigsetjmp" => Some(SjLjKind::Setjmp),
+        "longjmp" | "_longjmp" | "siglongjmp" => Some(SjLjKind::Longjmp),
+        _ => None,
+    }
+}
 
 /// Relocatable `.o` (`linking` v2) state populated when `ModuleCtx::relocatable` is true.
 #[derive(Default)]
@@ -41,31 +68,83 @@ pub(crate) struct RelocState {
     pub sym_tbss_base: Option<u32>,
     pub data_init_len: u32,
     pub tls_init_len: u32,
-    /// Linker-supplied `env.__stack_pointer` global symbol index.
-    pub sym_stack_pointer: Option<u32>,
+    /// Linker-supplied `env.__stack_pointer` global symbol index & Wasm global index.
+    pub sym_stack_pointer: Option<(u32, u32)>,
+    /// Linker-supplied `env.__tls_base` global symbol index & Wasm global index.
+    pub sym_tls_base: Option<(u32, u32)>,
     /// Linker-supplied `env.__indirect_function_table` table symbol index.
     pub sym_indirect_table: Option<u32>,
+    /// Weakly-defined `__c_longjmp` event/tag symbol index.
+    pub sym_longjmp_tag: Option<u32>,
+    /// Ordered global imports for relocatable `.o` `(name, val_type, mutable)`.
+    pub global_imports: Vec<(String, ValType, bool)>,
     pub uses_stack_pointer: bool,
+    pub uses_tls_base: bool,
     pub uses_indirect_table: bool,
+    pub uses_longjmp_tag: bool,
 }
 
 impl RelocState {
-    pub(crate) fn ensure_stack_pointer_sym(&mut self) -> u32 {
+    pub(crate) fn ensure_stack_pointer_sym(&mut self, ptr_ty: ValType) -> (u32, u32) {
         self.uses_stack_pointer = true;
-        if let Some(id) = self.sym_stack_pointer {
-            return id;
+        if let Some(pair) = self.sym_stack_pointer {
+            return pair;
         }
+        let gidx = self.global_imports.len() as u32;
+        self.global_imports
+            .push((String::from("__stack_pointer"), ptr_ty, true));
         let id = self.syms.len() as u32;
         self.syms.push(WasmSym {
             kind: sym_kind::GLOBAL,
             flags: sym_flag::UNDEFINED,
             name: String::from("__stack_pointer"),
-            elem_index: GLOBAL_STACK_POINTER,
+            elem_index: gidx,
             data_seg: 0,
             data_off: 0,
             data_size: 0,
         });
-        self.sym_stack_pointer = Some(id);
+        self.sym_stack_pointer = Some((id, gidx));
+        (id, gidx)
+    }
+
+    pub(crate) fn ensure_tls_base_sym(&mut self, ptr_ty: ValType) -> (u32, u32) {
+        self.uses_tls_base = true;
+        if let Some(pair) = self.sym_tls_base {
+            return pair;
+        }
+        let gidx = self.global_imports.len() as u32;
+        self.global_imports
+            .push((String::from("__tls_base"), ptr_ty, true));
+        let id = self.syms.len() as u32;
+        self.syms.push(WasmSym {
+            kind: sym_kind::GLOBAL,
+            flags: sym_flag::UNDEFINED,
+            name: String::from("__tls_base"),
+            elem_index: gidx,
+            data_seg: 0,
+            data_off: 0,
+            data_size: 0,
+        });
+        self.sym_tls_base = Some((id, gidx));
+        (id, gidx)
+    }
+
+    pub(crate) fn ensure_longjmp_tag_sym(&mut self) -> u32 {
+        self.uses_longjmp_tag = true;
+        if let Some(id) = self.sym_longjmp_tag {
+            return id;
+        }
+        let id = self.syms.len() as u32;
+        self.syms.push(WasmSym {
+            kind: sym_kind::EVENT,
+            flags: sym_flag::BINDING_WEAK,
+            name: String::from("__c_longjmp"),
+            elem_index: 0,
+            data_seg: 0,
+            data_off: 0,
+            data_size: 0,
+        });
+        self.sym_longjmp_tag = Some(id);
         id
     }
 
@@ -142,6 +221,12 @@ impl RelocState {
 /// Shared module state threaded across every lowered function in a build.
 pub(crate) struct ModuleCtx<'a> {
     pub target: Target,
+    /// Enable `-mtail-call` (`return_call` / `return_call_indirect`).
+    pub wasm_tail_call: bool,
+    /// Enable `-fwasm-exceptions` (`setjmp` / `longjmp` via `try_table` / `throw`).
+    pub wasm_exceptions: bool,
+    /// Enable `-matomics` (`0xFE` atomic ops, shared memory, `$__tls_base`).
+    pub wasm_atomics: bool,
     /// True when lowering a relocatable `.o` (`linking` v2) instead of a standalone `.wasm`.
     pub relocatable: bool,
     pub reloc: RelocState,
@@ -173,13 +258,45 @@ pub(crate) struct ModuleCtx<'a> {
     pub has_indirect_call: bool,
     /// Linear memory base address of active unit's static data.
     pub data_base: u32,
-    /// Linear memory base address of active unit's single-threaded TLS data.
+    /// Linear memory base address of active unit's single-threaded TLS data
+    /// (or unit's TLS-relative offset within the TLS template under `-matomics`).
     pub tls_base: u32,
+    /// True if any function in this unit uses the `__c_longjmp` EH tag.
+    pub uses_longjmp_tag: bool,
+    /// Type index of `__c_longjmp` tag `(param ptr_ty i32)` when used.
+    pub longjmp_tag_type: Option<u32>,
     /// Dense `1..=K` block IDs recorded for functions with `LabelDataReloc`.
     pub label_ids: BTreeMap<(usize, usize, BlockId), i32>,
 }
 
 impl<'a> ModuleCtx<'a> {
+    pub(crate) fn is_wasm64(&self) -> bool {
+        self.target.is_wasm64()
+    }
+
+    pub(crate) fn ptr_ty(&self) -> ValType {
+        if self.target.is_wasm64() {
+            ValType::I64
+        } else {
+            ValType::I32
+        }
+    }
+
+    pub(crate) fn ensure_longjmp_tag(&mut self) -> u32 {
+        self.uses_longjmp_tag = true;
+        if self.longjmp_tag_type.is_none() {
+            let sig = WasmFuncType {
+                params: alloc::vec![self.ptr_ty(), ValType::I32],
+                results: Vec::new(),
+            };
+            self.longjmp_tag_type = Some(self.intern_type(sig));
+        }
+        if self.relocatable {
+            self.reloc.ensure_longjmp_tag_sym()
+        } else {
+            0
+        }
+    }
     pub(crate) fn intern_type(&mut self, sig: WasmFuncType) -> u32 {
         if let Some(&idx) = self.type_map.get(&sig) {
             return idx;
@@ -268,9 +385,9 @@ pub(crate) struct FuncEmitter<'p, 'a, 'm> {
     pub decl_locals: Vec<(u32, ValType)>,
     next_local: u32,
     scratch_i32: [Option<u32>; 3],
-    scratch_i64: [Option<u32>; 3],
-    scratch_f32: Option<u32>,
-    scratch_f64: Option<u32>,
+    scratch_i64: [Option<u32>; 6],
+    scratch_f32: [Option<u32>; 2],
+    scratch_f64: [Option<u32>; 2],
     scratch_v128: [Option<u32>; 2],
     /// Value currently being evaluated inline onto the Wasm operand stack.
     pub stack_target: Option<ValueId>,
@@ -288,6 +405,8 @@ pub(crate) struct FuncEmitter<'p, 'a, 'm> {
     pub labels: Vec<BlockId>,
     /// Block-to-ID map when emitting a `StructuredCfg::Dispatch` loop.
     pub block_to_id: Option<&'a BTreeMap<BlockId, i32>>,
+    /// `setjmp` sites inside `func` (non-empty only under `-fwasm-exceptions`).
+    pub setjmp_sites: &'a [SetjmpSite],
     /// Maps `Inst` index -> `extern_imm_data_refs` symbol index.
     pub extern_data_map: BTreeMap<u32, u32>,
     /// Maps `Inst` index -> `extern_tls_refs` symbol index.
@@ -305,6 +424,7 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         abi: &'a FuncAbi,
         layout: &'a LocalLayout,
         block_to_id: Option<&'a BTreeMap<BlockId, i32>>,
+        setjmp_sites: &'a [SetjmpSite],
         emit_debug: bool,
     ) -> Self {
         let extern_data_map = func.extern_imm_data_refs.iter().copied().collect();
@@ -320,9 +440,9 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
             decl_locals: layout.decl_locals.clone(),
             next_local: layout.next_local,
             scratch_i32: [None; 3],
-            scratch_i64: [None; 3],
-            scratch_f32: None,
-            scratch_f64: None,
+            scratch_i64: [None; 6],
+            scratch_f32: [None; 2],
+            scratch_f64: [None; 2],
             scratch_v128: [None; 2],
             stack_target: None,
             deferred_err: None,
@@ -332,6 +452,7 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
             line_rows: Vec::new(),
             labels: Vec::new(),
             block_to_id,
+            setjmp_sites,
             extern_data_map,
             extern_tls_map,
             extern_call_map,
@@ -371,20 +492,28 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
     }
 
     pub(crate) fn scratch_f32(&mut self) -> u32 {
-        if let Some(idx) = self.scratch_f32 {
+        self.scratch_f32_slot(0)
+    }
+
+    fn scratch_f32_slot(&mut self, slot: usize) -> u32 {
+        if let Some(idx) = self.scratch_f32[slot] {
             return idx;
         }
         let idx = self.alloc_local(ValType::F32);
-        self.scratch_f32 = Some(idx);
+        self.scratch_f32[slot] = Some(idx);
         idx
     }
 
     pub(crate) fn scratch_f64(&mut self) -> u32 {
-        if let Some(idx) = self.scratch_f64 {
+        self.scratch_f64_slot(0)
+    }
+
+    fn scratch_f64_slot(&mut self, slot: usize) -> u32 {
+        if let Some(idx) = self.scratch_f64[slot] {
             return idx;
         }
         let idx = self.alloc_local(ValType::F64);
-        self.scratch_f64 = Some(idx);
+        self.scratch_f64[slot] = Some(idx);
         idx
     }
 
@@ -422,10 +551,119 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         )
     }
 
+    pub(crate) fn ptr_ty(&self) -> ValType {
+        self.ctx.ptr_ty()
+    }
+
+    pub(crate) fn scratch_ptr(&mut self, slot: usize) -> u32 {
+        if self.ctx.is_wasm64() {
+            self.scratch_i64(slot)
+        } else {
+            self.scratch_i32(slot)
+        }
+    }
+
+    pub(crate) fn emit_ptr_const(&mut self, val: u64) {
+        if self.ctx.is_wasm64() {
+            self.enc.i64_const(val as i64);
+        } else {
+            self.enc.i32_const(val as i32);
+        }
+    }
+
+    pub(crate) fn emit_ptr_add(&mut self) {
+        self.enc
+            .op(if self.ctx.is_wasm64() { op::I64_ADD } else { op::I32_ADD });
+    }
+
+    pub(crate) fn emit_ptr_sub(&mut self) {
+        self.enc
+            .op(if self.ctx.is_wasm64() { op::I64_SUB } else { op::I32_SUB });
+    }
+
+    pub(crate) fn emit_ptr_and(&mut self) {
+        self.enc
+            .op(if self.ctx.is_wasm64() { op::I64_AND } else { op::I32_AND });
+    }
+
+    pub(crate) fn emit_ptr_ne(&mut self) {
+        self.enc
+            .op(if self.ctx.is_wasm64() { op::I64_NE } else { op::I32_NE });
+    }
+
+    pub(crate) fn emit_ptr_load(&mut self, offset: u32) {
+        if self.ctx.is_wasm64() {
+            self.enc.i64_load(MemArg::new(3, offset));
+        } else {
+            self.enc.i32_load(MemArg::new(2, offset));
+        }
+    }
+
+    pub(crate) fn emit_ptr_store(&mut self, offset: u32) {
+        if self.ctx.is_wasm64() {
+            self.enc.i64_store(MemArg::new(3, offset));
+        } else {
+            self.enc.i32_store(MemArg::new(2, offset));
+        }
+    }
+
+    pub(crate) fn emit_block_type_idx(&mut self, type_idx: u32) {
+        if self.ctx.relocatable {
+            let off = self.enc.block_type_padded5(type_idx);
+            self.relocs.push(WasmReloc {
+                kind: reloc_type::TYPE_INDEX_LEB,
+                offset: off,
+                index: type_idx,
+                addend: 0,
+            });
+        } else {
+            self.enc.block(BlockType::TypeIdx(type_idx));
+        }
+    }
+
+    pub(crate) fn emit_throw_longjmp(&mut self) {
+        let tag_idx = self.ctx.ensure_longjmp_tag();
+        if self.ctx.relocatable {
+            let sym = self.ctx.reloc.ensure_longjmp_tag_sym();
+            let off = self.enc.throw_padded5(tag_idx);
+            self.relocs.push(WasmReloc {
+                kind: reloc_type::EVENT_INDEX_LEB,
+                offset: off,
+                index: sym,
+                addend: 0,
+            });
+        } else {
+            self.enc.throw(tag_idx);
+        }
+    }
+
+    pub(crate) fn emit_try_table_longjmp(&mut self, label_depth: u32) {
+        let tag_idx = self.ctx.ensure_longjmp_tag();
+        if self.ctx.relocatable {
+            let sym = self.ctx.reloc.ensure_longjmp_tag_sym();
+            if let Some(off) =
+                self.enc
+                    .try_table_catch(BlockType::Empty, tag_idx, label_depth, true)
+            {
+                self.relocs.push(WasmReloc {
+                    kind: reloc_type::EVENT_INDEX_LEB,
+                    offset: off,
+                    index: sym,
+                    addend: 0,
+                });
+            }
+        } else {
+            let _ = self
+                .enc
+                .try_table_catch(BlockType::Empty, tag_idx, label_depth, false);
+        }
+    }
+
     pub(crate) fn emit_sp_get(&mut self) {
         if self.ctx.relocatable {
-            let sym = self.ctx.reloc.ensure_stack_pointer_sym();
-            let off = self.enc.global_get_padded5(GLOBAL_STACK_POINTER);
+            let ptr_ty = self.ptr_ty();
+            let (sym, gidx) = self.ctx.reloc.ensure_stack_pointer_sym(ptr_ty);
+            let off = self.enc.global_get_padded5(gidx);
             self.relocs.push(WasmReloc {
                 kind: reloc_type::GLOBAL_INDEX_LEB,
                 offset: off,
@@ -439,8 +677,9 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
 
     pub(crate) fn emit_sp_set(&mut self) {
         if self.ctx.relocatable {
-            let sym = self.ctx.reloc.ensure_stack_pointer_sym();
-            let off = self.enc.global_set_padded5(GLOBAL_STACK_POINTER);
+            let ptr_ty = self.ptr_ty();
+            let (sym, gidx) = self.ctx.reloc.ensure_stack_pointer_sym(ptr_ty);
+            let off = self.enc.global_set_padded5(gidx);
             self.relocs.push(WasmReloc {
                 kind: reloc_type::GLOBAL_INDEX_LEB,
                 offset: off,
@@ -449,6 +688,22 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
             });
         } else {
             self.enc.global_set(GLOBAL_STACK_POINTER);
+        }
+    }
+
+    pub(crate) fn emit_tls_base_get(&mut self) {
+        if self.ctx.relocatable {
+            let ptr_ty = self.ptr_ty();
+            let (sym, gidx) = self.ctx.reloc.ensure_tls_base_sym(ptr_ty);
+            let off = self.enc.global_get_padded5(gidx);
+            self.relocs.push(WasmReloc {
+                kind: reloc_type::GLOBAL_INDEX_LEB,
+                offset: off,
+                index: sym,
+                addend: 0,
+            });
+        } else {
+            self.enc.global_get(GLOBAL_TLS_BASE);
         }
     }
 
@@ -468,6 +723,21 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
             });
         } else {
             self.enc.call(wasm_idx);
+        }
+    }
+
+    pub(crate) fn emit_return_call_idx_sym(&mut self, wasm_idx: u32, sym_override: Option<u32>) {
+        if self.ctx.relocatable {
+            let sym = sym_override.unwrap_or_else(|| self.ctx.reloc.fn_sym_by_wasm_idx[&wasm_idx]);
+            let off = self.enc.return_call_padded5(wasm_idx);
+            self.relocs.push(WasmReloc {
+                kind: reloc_type::FUNCTION_INDEX_LEB,
+                offset: off,
+                index: sym,
+                addend: 0,
+            });
+        } else {
+            self.enc.return_call(wasm_idx);
         }
     }
 
@@ -493,6 +763,28 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         }
     }
 
+    pub(crate) fn emit_return_call_indirect_idx(&mut self, type_idx: u32) {
+        self.ctx.has_indirect_call = true;
+        if self.ctx.relocatable {
+            let tbl_sym = self.ctx.reloc.ensure_indirect_table_sym();
+            let (ty_off, tbl_off) = self.enc.return_call_indirect_padded5(type_idx, 0);
+            self.relocs.push(WasmReloc {
+                kind: reloc_type::TYPE_INDEX_LEB,
+                offset: ty_off,
+                index: type_idx,
+                addend: 0,
+            });
+            self.relocs.push(WasmReloc {
+                kind: reloc_type::TABLE_NUMBER_LEB,
+                offset: tbl_off,
+                index: tbl_sym,
+                addend: 0,
+            });
+        } else {
+            self.enc.return_call_indirect(type_idx, 0);
+        }
+    }
+
     pub(crate) fn emit_code_addr_from_wasm_idx(&mut self, wasm_idx: u32, dst_ty: ValType) {
         self.emit_code_addr_sym(wasm_idx, None, dst_ty);
     }
@@ -506,16 +798,22 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         if self.ctx.relocatable {
             let _ = self.ctx.reloc.ensure_indirect_table_sym();
             let sym = sym_override.unwrap_or_else(|| self.ctx.reloc.fn_sym_by_wasm_idx[&wasm_idx]);
-            let off = self.enc.i32_const_padded5(0);
+            let ptr_ty = self.ptr_ty();
+            let (off, kind) = if self.ctx.is_wasm64() {
+                (
+                    self.enc.i64_const_padded10(0),
+                    reloc_type::TABLE_INDEX_SLEB64,
+                )
+            } else {
+                (self.enc.i32_const_padded5(0), reloc_type::TABLE_INDEX_SLEB)
+            };
             self.relocs.push(WasmReloc {
-                kind: reloc_type::TABLE_INDEX_SLEB,
+                kind,
                 offset: off,
                 index: sym,
                 addend: 0,
             });
-            if dst_ty == ValType::I64 {
-                self.enc.op(op::I64_EXTEND_I32_U);
-            }
+            self.emit_convert(ptr_ty, dst_ty);
         } else {
             let slot = self.ctx.table_slot_for(wasm_idx);
             if dst_ty == ValType::I32 {
@@ -527,18 +825,57 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
     }
 
     pub(crate) fn emit_local_data_addr(&mut self, off: u32, is_tls: bool, dst_ty: ValType) {
+        let is_64 = self.ctx.is_wasm64();
+        let ptr_ty = self.ptr_ty();
+        if is_tls && self.ctx.wasm_atomics {
+            self.emit_tls_base_get();
+            if self.ctx.relocatable {
+                if let Some((sym, addend)) = self.ctx.reloc.local_data_target(off, true) {
+                    let (patch_off, kind) = if is_64 {
+                        (
+                            self.enc.i64_const_padded10(0),
+                            reloc_type::MEMORY_ADDR_TLS_SLEB64,
+                        )
+                    } else {
+                        (
+                            self.enc.i32_const_padded5(0),
+                            reloc_type::MEMORY_ADDR_TLS_SLEB,
+                        )
+                    };
+                    self.relocs.push(WasmReloc {
+                        kind,
+                        offset: patch_off,
+                        index: sym,
+                        addend,
+                    });
+                } else {
+                    self.emit_ptr_const(u64::from(off));
+                }
+            } else {
+                let tls_off = self.ctx.tls_base.wrapping_add(off);
+                self.emit_ptr_const(u64::from(tls_off));
+            }
+            self.emit_ptr_add();
+            self.emit_convert(ptr_ty, dst_ty);
+            return;
+        }
         if self.ctx.relocatable {
             if let Some((sym, addend)) = self.ctx.reloc.local_data_target(off, is_tls) {
-                let patch_off = self.enc.i32_const_padded5(0);
+                let (patch_off, kind) = if is_64 {
+                    (
+                        self.enc.i64_const_padded10(0),
+                        reloc_type::MEMORY_ADDR_SLEB64,
+                    )
+                } else {
+                    (self.enc.i32_const_padded5(0), reloc_type::MEMORY_ADDR_SLEB)
+                };
                 self.relocs.push(WasmReloc {
-                    kind: reloc_type::MEMORY_ADDR_SLEB,
+                    kind,
                     offset: patch_off,
                     index: sym,
                     addend,
                 });
-                if dst_ty == ValType::I64 {
-                    self.enc.op(op::I64_EXTEND_I32_U);
-                }
+                self.emit_convert(ptr_ty, dst_ty);
             } else if dst_ty == ValType::I32 {
                 self.enc.i32_const(off as i32);
             } else {
@@ -565,35 +902,72 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         is_tls: bool,
         dst_ty: ValType,
     ) -> Result<(), C5Error> {
+        let is_64 = self.ctx.is_wasm64();
+        let ptr_ty = self.ptr_ty();
         if self.ctx.relocatable {
             let sym = &self.ctx.program.symbols[sym_idx as usize];
             let name = String::from(sym.link_name());
             let is_weak = sym.is_weak;
-            if let Some(&(wasm_idx, _)) = self.ctx.func_by_name.get(&name) {
-                let sym_ov = self.ctx.reloc.fn_sym_by_name.get(&name).copied();
-                self.emit_code_addr_sym(wasm_idx, sym_ov, dst_ty);
-                return Ok(());
-            }
-            if let Some(&(wasm_idx, _)) = self.ctx.import_by_name.get(&name) {
-                let sym_ov = self.ctx.reloc.fn_sym_by_name.get(&name).copied();
-                self.emit_code_addr_sym(wasm_idx, sym_ov, dst_ty);
-                return Ok(());
+            if !is_tls {
+                if let Some(&(wasm_idx, _)) = self.ctx.func_by_name.get(&name) {
+                    let sym_ov = self.ctx.reloc.fn_sym_by_name.get(&name).copied();
+                    self.emit_code_addr_sym(wasm_idx, sym_ov, dst_ty);
+                    return Ok(());
+                }
+                if let Some(&(wasm_idx, _)) = self.ctx.import_by_name.get(&name) {
+                    let sym_ov = self.ctx.reloc.fn_sym_by_name.get(&name).copied();
+                    self.emit_code_addr_sym(wasm_idx, sym_ov, dst_ty);
+                    return Ok(());
+                }
             }
             let target_sym = self.ctx.reloc.ensure_undef_data_sym(&name, is_weak, is_tls);
-            let patch_off = self.enc.i32_const_padded5(0);
+            if is_tls && self.ctx.wasm_atomics {
+                self.emit_tls_base_get();
+                let (patch_off, kind) = if is_64 {
+                    (
+                        self.enc.i64_const_padded10(0),
+                        reloc_type::MEMORY_ADDR_TLS_SLEB64,
+                    )
+                } else {
+                    (
+                        self.enc.i32_const_padded5(0),
+                        reloc_type::MEMORY_ADDR_TLS_SLEB,
+                    )
+                };
+                self.relocs.push(WasmReloc {
+                    kind,
+                    offset: patch_off,
+                    index: target_sym,
+                    addend: 0,
+                });
+                self.emit_ptr_add();
+                self.emit_convert(ptr_ty, dst_ty);
+                return Ok(());
+            }
+            let (patch_off, kind) = if is_64 {
+                (
+                    self.enc.i64_const_padded10(0),
+                    reloc_type::MEMORY_ADDR_SLEB64,
+                )
+            } else {
+                (self.enc.i32_const_padded5(0), reloc_type::MEMORY_ADDR_SLEB)
+            };
             self.relocs.push(WasmReloc {
-                kind: reloc_type::MEMORY_ADDR_SLEB,
+                kind,
                 offset: patch_off,
                 index: target_sym,
                 addend: 0,
             });
-            if dst_ty == ValType::I64 {
-                self.enc.op(op::I64_EXTEND_I32_U);
-            }
+            self.emit_convert(ptr_ty, dst_ty);
             Ok(())
         } else {
             let addr = self.ctx.resolve_extern_data(sym_idx, is_tls)?;
-            if dst_ty == ValType::I32 {
+            if is_tls && self.ctx.wasm_atomics {
+                self.emit_tls_base_get();
+                self.emit_ptr_const(u64::from(addr));
+                self.emit_ptr_add();
+                self.emit_convert(ptr_ty, dst_ty);
+            } else if dst_ty == ValType::I32 {
                 self.enc.i32_const(addr as i32);
             } else {
                 self.enc.i64_const(i64::from(addr));
@@ -729,6 +1103,38 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
             }
             (ValType::F32, ValType::F64) => self.enc.op(op::F64_PROMOTE_F32),
             (ValType::F64, ValType::F32) => self.enc.op(op::F32_DEMOTE_F64),
+            (ValType::F64, ValType::V128) => {
+                let s = self.scratch_f64_slot(1);
+                self.enc.local_set(s);
+                self.enc.v128_const_zero();
+                self.enc.local_get(s);
+                self.enc.op_fd_lane(simd_op::F64X2_REPLACE_LANE, 0);
+            }
+            (ValType::I64, ValType::V128) => {
+                let s = self.scratch_i64(5);
+                self.enc.local_set(s);
+                self.enc.v128_const_zero();
+                self.enc.local_get(s);
+                self.enc.op_fd_lane(simd_op::I64X2_REPLACE_LANE, 0);
+            }
+            (ValType::F32, ValType::V128) => {
+                let s = self.scratch_f32_slot(1);
+                self.enc.local_set(s);
+                self.enc.v128_const_zero();
+                self.enc.local_get(s);
+                self.enc.op_fd_lane(simd_op::F32X4_REPLACE_LANE, 0);
+            }
+            (ValType::I32, ValType::V128) => {
+                let s = self.scratch_i32(2);
+                self.enc.local_set(s);
+                self.enc.v128_const_zero();
+                self.enc.local_get(s);
+                self.enc.op_fd_lane(simd_op::I32X4_REPLACE_LANE, 0);
+            }
+            (ValType::V128, ValType::F64) => self.enc.op_fd_lane(simd_op::F64X2_EXTRACT_LANE, 0),
+            (ValType::V128, ValType::I64) => self.enc.op_fd_lane(simd_op::I64X2_EXTRACT_LANE, 0),
+            (ValType::V128, ValType::F32) => self.enc.op_fd_lane(simd_op::F32X4_EXTRACT_LANE, 0),
+            (ValType::V128, ValType::I32) => self.enc.op_fd_lane(simd_op::I32X4_EXTRACT_LANE, 0),
             _ => {}
         }
     }
@@ -742,7 +1148,8 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
     }
 
     pub(crate) fn emit_addr(&mut self, v: ValueId) {
-        self.emit_val_as(v, ValType::I32);
+        let ptr_ty = self.ptr_ty();
+        self.emit_val_as(v, ptr_ty);
     }
 
     pub(crate) fn emit_v128(&mut self, v: ValueId) {

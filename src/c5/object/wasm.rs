@@ -14,8 +14,8 @@ use alloc::vec::Vec;
 
 use crate::c5::codegen::wasm::debug::{WasmDwarfRelocCtx, WasmRawDwarf, emit_wasm_dwarf};
 use crate::c5::codegen::wasm::encode::{
-    ValType, desc, section, write_custom_section, write_i32_leb, write_name, write_section,
-    write_u32_leb,
+    ValType, desc, section, write_custom_section, write_i32_leb, write_i64_leb, write_name,
+    write_section, write_u32_leb, write_u64_leb,
 };
 use crate::c5::codegen::wasm::reloc::{
     LINKING_VERSION, WasmReloc, WasmSym, reloc_has_addend, subsec, sym_flag, sym_kind,
@@ -42,7 +42,13 @@ pub(crate) fn write_wasm_module(build: &WasmBuild) -> Vec<u8> {
             write_name(&mut s, "env");
             write_name(&mut s, "memory");
             s.push(desc::MEMORY);
-            write_limits(&mut s, build.initial_pages, build.max_pages);
+            write_limits(
+                &mut s,
+                build.initial_pages,
+                build.max_pages,
+                build.shared_memory,
+                build.is_wasm64,
+            );
         }
         for imp in &build.imports {
             write_name(&mut s, &imp.module);
@@ -61,8 +67,13 @@ pub(crate) fn write_wasm_module(build: &WasmBuild) -> Vec<u8> {
         let mut s = Vec::new();
         write_u32_leb(&mut s, 1);
         s.push(ValType::FuncRef.byte());
-        s.push(0x00);
-        write_u32_leb(&mut s, (build.table_elems.len() + 1) as u32);
+        write_limits(
+            &mut s,
+            (build.table_elems.len() + 1) as u32,
+            None,
+            false,
+            build.is_wasm64,
+        );
         write_section(&mut out, section::TABLE, &s);
     }
 
@@ -70,17 +81,33 @@ pub(crate) fn write_wasm_module(build: &WasmBuild) -> Vec<u8> {
     if !build.import_memory {
         let mut s = Vec::new();
         write_u32_leb(&mut s, 1);
-        write_limits(&mut s, build.initial_pages, build.max_pages);
+        write_limits(
+            &mut s,
+            build.initial_pages,
+            build.max_pages,
+            build.shared_memory,
+            build.is_wasm64,
+        );
         write_section(&mut out, section::MEMORY, &s);
     }
 
-    // Section 6: Global (`$__stack_pointer`, `$__data_end`, `$__heap_base`)
+    // Section 13: Tag (must precede Global/Export per Wasm Exception Handling spec)
+    write_tag_section(&mut out, build);
+
+    // Section 6: Global (`$__stack_pointer`, `$__data_end`, `$__heap_base`,
+    // plus `$__tls_base`, `$__tls_size`, `$__tls_align` when `-matomics` is active)
     {
         let mut s = Vec::new();
-        write_u32_leb(&mut s, 3);
-        write_i32_global(&mut s, true, build.stack_top as i32);
-        write_i32_global(&mut s, false, build.data_end as i32);
-        write_i32_global(&mut s, false, build.heap_base as i32);
+        let count = if build.shared_memory { 6 } else { 3 };
+        write_u32_leb(&mut s, count);
+        write_ptr_global(&mut s, build.is_wasm64, true, u64::from(build.stack_top));
+        write_ptr_global(&mut s, build.is_wasm64, false, u64::from(build.data_end));
+        write_ptr_global(&mut s, build.is_wasm64, false, u64::from(build.heap_base));
+        if build.shared_memory {
+            write_ptr_global(&mut s, build.is_wasm64, true, u64::from(build.tls_base));
+            write_ptr_global(&mut s, build.is_wasm64, false, u64::from(build.tls_size));
+            write_ptr_global(&mut s, build.is_wasm64, false, u64::from(build.tls_align));
+        }
         write_section(&mut out, section::GLOBAL, &s);
     }
 
@@ -92,14 +119,19 @@ pub(crate) fn write_wasm_module(build: &WasmBuild) -> Vec<u8> {
         let mut s = Vec::new();
         write_u32_leb(&mut s, 1);
         write_u32_leb(&mut s, 0);
-        s.push(0x41);
-        write_i32_leb(&mut s, 1);
-        s.push(0x0B);
+        write_ptr_const_expr(&mut s, build.is_wasm64, 1);
         write_u32_leb(&mut s, build.table_elems.len() as u32);
         for &fn_idx in &build.table_elems {
             write_u32_leb(&mut s, fn_idx);
         }
         write_section(&mut out, section::ELEMENT, &s);
+    }
+
+    // Section 12: DataCount (required before Code when `memory.init` / passive segments exist)
+    if build.data_segments.iter().any(|seg| seg.passive) {
+        let mut s = Vec::new();
+        write_u32_leb(&mut s, build.data_segments.len() as u32);
+        write_section(&mut out, section::DATA_COUNT, &s);
     }
 
     // Section 10: Code
@@ -112,7 +144,7 @@ pub(crate) fn write_wasm_module(build: &WasmBuild) -> Vec<u8> {
     if let Some(ref raw) = build.raw_dwarf {
         write_raw_dwarf_sections(&mut out, raw);
     } else if let Some(ref unit) = build.debug_unit {
-        let dwarf = emit_wasm_dwarf(unit, &build.funcs, &func_spans, None);
+        let dwarf = emit_wasm_dwarf(unit, &build.funcs, &func_spans, None, build.is_wasm64);
         write_raw_dwarf_sections(&mut out, &dwarf.sections);
     }
 
@@ -146,15 +178,24 @@ pub(crate) fn write_wasm_relocatable(build: &WasmBuild) -> Vec<u8> {
         let imp_count = 1
             + build.imports.len()
             + usize::from(build.uses_indirect_table)
-            + usize::from(build.uses_stack_pointer);
+            + build.global_imports.len();
         let mut s = Vec::new();
         write_u32_leb(&mut s, imp_count as u32);
 
         write_name(&mut s, "env");
         write_name(&mut s, "__linear_memory");
         s.push(desc::MEMORY);
-        s.push(0x00);
-        write_u32_leb(&mut s, mem_pages);
+        write_limits(
+            &mut s,
+            mem_pages,
+            if build.shared_memory {
+                Some(mem_pages.max(256))
+            } else {
+                None
+            },
+            build.shared_memory,
+            build.is_wasm64,
+        );
 
         for imp in &build.imports {
             write_name(&mut s, &imp.module);
@@ -167,15 +208,14 @@ pub(crate) fn write_wasm_relocatable(build: &WasmBuild) -> Vec<u8> {
             write_name(&mut s, "__indirect_function_table");
             s.push(desc::TABLE);
             s.push(ValType::FuncRef.byte());
-            s.push(0x00);
-            write_u32_leb(&mut s, 0);
+            write_limits(&mut s, 0, None, false, build.is_wasm64);
         }
-        if build.uses_stack_pointer {
+        for (name, ty, mutable) in &build.global_imports {
             write_name(&mut s, "env");
-            write_name(&mut s, "__stack_pointer");
+            write_name(&mut s, name);
             s.push(desc::GLOBAL);
-            s.push(ValType::I32.byte());
-            s.push(0x01); // mutable
+            s.push(ty.byte());
+            s.push(u8::from(*mutable));
         }
         write_section(&mut out, section::IMPORT, &s);
         sec_idx += 1;
@@ -183,6 +223,11 @@ pub(crate) fn write_wasm_relocatable(build: &WasmBuild) -> Vec<u8> {
 
     // Section 3: Function
     if write_function_section(&mut out, build) {
+        sec_idx += 1;
+    }
+
+    // Section 13: Tag (must precede Export per Wasm EH spec)
+    if write_tag_section(&mut out, build) {
         sec_idx += 1;
     }
 
@@ -269,7 +314,13 @@ pub(crate) fn write_wasm_relocatable(build: &WasmBuild) -> Vec<u8> {
             line_sec_sym,
             func_sym_by_def_idx: &func_sym_by_def_idx,
         };
-        let dwarf = emit_wasm_dwarf(unit, &build.funcs, &func_spans, Some(rctx));
+        let dwarf = emit_wasm_dwarf(
+            unit,
+            &build.funcs,
+            &func_spans,
+            Some(rctx),
+            build.is_wasm64,
+        );
         write_custom_section(&mut out, ".debug_abbrev", &dwarf.sections.debug_abbrev);
         write_custom_section(&mut out, ".debug_str", &dwarf.sections.debug_str);
         write_custom_section(&mut out, ".debug_line", &dwarf.sections.debug_line);
@@ -316,18 +367,48 @@ pub(crate) fn write_wasm_relocatable(build: &WasmBuild) -> Vec<u8> {
     out
 }
 
-fn write_limits(out: &mut Vec<u8>, min: u32, max: Option<u32>) {
-    match max {
-        Some(m) => {
-            out.push(0x01);
-            write_u32_leb(out, min);
+fn write_limits(out: &mut Vec<u8>, min: u32, max: Option<u32>, shared: bool, is_64: bool) {
+    let eff_max = if shared {
+        Some(max.unwrap_or_else(|| min.max(256)))
+    } else {
+        max
+    };
+    let mut flags = 0u8;
+    if eff_max.is_some() {
+        flags |= 0x01;
+    }
+    if shared {
+        flags |= 0x02;
+    }
+    if is_64 {
+        flags |= 0x04;
+    }
+    out.push(flags);
+    if is_64 {
+        write_u64_leb(out, u64::from(min));
+        if let Some(m) = eff_max {
+            write_u64_leb(out, u64::from(m));
+        }
+    } else {
+        write_u32_leb(out, min);
+        if let Some(m) = eff_max {
             write_u32_leb(out, m);
         }
-        None => {
-            out.push(0x00);
-            write_u32_leb(out, min);
-        }
     }
+}
+
+fn write_tag_section(out: &mut Vec<u8>, build: &WasmBuild) -> bool {
+    if build.tags.is_empty() {
+        return false;
+    }
+    let mut s = Vec::new();
+    write_u32_leb(&mut s, build.tags.len() as u32);
+    for &ty_idx in &build.tags {
+        s.push(0x00); // attribute = exception
+        write_u32_leb(&mut s, ty_idx);
+    }
+    write_section(out, section::TAG, &s);
+    true
 }
 
 fn write_type_section(out: &mut Vec<u8>, build: &WasmBuild) -> bool {
@@ -470,10 +551,12 @@ fn write_data_section(out: &mut Vec<u8>, build: &WasmBuild) -> Vec<WasmReloc> {
     let mut s = Vec::new();
     write_u32_leb(&mut s, build.data_segments.len() as u32);
     for seg in &build.data_segments {
-        write_u32_leb(&mut s, 0); // active, memory 0
-        s.push(0x41); // i32.const offset
-        write_i32_leb(&mut s, seg.offset as i32);
-        s.push(0x0B); // end init expr
+        if seg.passive {
+            write_u32_leb(&mut s, 1); // passive segment
+        } else {
+            write_u32_leb(&mut s, 0); // active, memory 0
+            write_ptr_const_expr(&mut s, build.is_wasm64, u64::from(seg.offset));
+        }
         write_u32_leb(&mut s, seg.bytes.len() as u32);
         let bytes_base = s.len() as u32;
         for r in &seg.relocs {
@@ -571,12 +654,25 @@ fn write_reloc_section(
     write_custom_section(out, name, &payload);
 }
 
-fn write_i32_global(out: &mut Vec<u8>, mutable: bool, init: i32) {
-    out.push(ValType::I32.byte());
-    out.push(u8::from(mutable));
-    out.push(0x41); // i32.const
-    write_i32_leb(out, init);
+fn write_ptr_const_expr(out: &mut Vec<u8>, is_64: bool, val: u64) {
+    if is_64 {
+        out.push(0x42); // i64.const
+        write_i64_leb(out, val as i64);
+    } else {
+        out.push(0x41); // i32.const
+        write_i32_leb(out, val as i32);
+    }
     out.push(0x0B); // end
+}
+
+fn write_ptr_global(out: &mut Vec<u8>, is_64: bool, mutable: bool, init: u64) {
+    out.push(if is_64 {
+        ValType::I64.byte()
+    } else {
+        ValType::I32.byte()
+    });
+    out.push(u8::from(mutable));
+    write_ptr_const_expr(out, is_64, init);
 }
 
 fn write_name_section(out: &mut Vec<u8>, build: &WasmBuild) {

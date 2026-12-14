@@ -13,8 +13,8 @@ use crate::c5::codegen::passes::narrow::{is_cmp32, is_div32};
 use crate::c5::codegen::ssa::liveness::BlockLiveness;
 use crate::c5::compiler::types::{is_void_ty, strip_unsigned};
 use crate::c5::ir::{
-    BinOp, BlockId, FpCastKind, FunctionSsa, Inst, LoadKind, NO_VALUE, StoreKind, Terminator,
-    ValueId, is_fp_arith_op, is_fp_comparison_op, is_int_comparison_op,
+    BinOp, BlockId, FpCastKind, FunctionSsa, IndexExt, Inst, LoadKind, NO_VALUE, StoreKind,
+    Terminator, ValueId, is_fp_arith_op, is_fp_comparison_op, is_int_comparison_op,
 };
 use crate::c5::op::Intrinsic;
 use crate::c5::token::Ty;
@@ -60,6 +60,10 @@ pub(crate) struct LocalLayout {
     pub saved_sp_local: Option<u32>,
     /// State local (`i32`) for `StructuredCfg::Dispatch`.
     pub state_local: Option<u32>,
+    /// Caught `longjmp` `env` pointer local (`i32`/`i64`), present iff `has_setjmp`.
+    pub lj_env_local: Option<u32>,
+    /// Caught `longjmp` `val` local (`i32`), present iff `has_setjmp`.
+    pub lj_val_local: Option<u32>,
     /// Fixed shadow-stack frame size in bytes (16-byte aligned; 0 for leaf fns).
     pub frame_bytes: u32,
     /// Frame alignment requirement (>= 16; > 16 triggers dynamic SP realignment).
@@ -378,10 +382,12 @@ pub(crate) fn inst_has_value(inst: &Inst) -> bool {
 fn compute_wasm_high_observed(
     func: &FunctionSsa,
     abi: &FuncAbi,
+    target: Target,
     live: &[bool],
     blk_reach: &[bool],
     callee_variadic: &impl Fn(&Inst) -> bool,
 ) -> Vec<bool> {
+    let is_64 = target.is_wasm64();
     let n = func.insts.len();
     let mut hi = vec![false; n];
     let mut work: Vec<ValueId> = Vec::new();
@@ -404,25 +410,109 @@ fn compute_wasm_high_observed(
             }
             let inst = &func.insts[idx];
             match inst {
-                Inst::Store { value, kind, .. }
-                | Inst::StoreLocal { value, kind, .. }
-                | Inst::StoreIndexed { value, kind, .. } => {
+                Inst::Load { addr, .. } => {
+                    if is_64 {
+                        mark(*addr, &mut hi, &mut work);
+                    }
+                }
+                Inst::LoadIndexed {
+                    base,
+                    index,
+                    index_ext,
+                    ..
+                } => {
+                    if is_64 {
+                        mark(*base, &mut hi, &mut work);
+                        if *index_ext == IndexExt::None {
+                            mark(*index, &mut hi, &mut work);
+                        }
+                    }
+                }
+                Inst::Store {
+                    addr, value, kind, ..
+                } => {
+                    if is_64 {
+                        mark(*addr, &mut hi, &mut work);
+                    }
                     if *kind == StoreKind::I64 {
                         mark(*value, &mut hi, &mut work);
                     }
                 }
-                Inst::AtomicStore { value, width, .. } | Inst::AtomicRmw { value, width, .. } => {
+                Inst::StoreLocal { value, kind, .. } => {
+                    if *kind == StoreKind::I64 {
+                        mark(*value, &mut hi, &mut work);
+                    }
+                }
+                Inst::StoreIndexed {
+                    base,
+                    index,
+                    index_ext,
+                    value,
+                    kind,
+                    ..
+                } => {
+                    if is_64 {
+                        mark(*base, &mut hi, &mut work);
+                        if *index_ext == IndexExt::None {
+                            mark(*index, &mut hi, &mut work);
+                        }
+                    }
+                    if *kind == StoreKind::I64 {
+                        mark(*value, &mut hi, &mut work);
+                    }
+                }
+                Inst::Mcpy { dst, src, .. } => {
+                    if is_64 {
+                        mark(*dst, &mut hi, &mut work);
+                        mark(*src, &mut hi, &mut work);
+                    }
+                }
+                Inst::Mzero { dst, .. } => {
+                    if is_64 {
+                        mark(*dst, &mut hi, &mut work);
+                    }
+                }
+                Inst::AtomicLoad { addr, .. } => {
+                    if is_64 {
+                        mark(*addr, &mut hi, &mut work);
+                    }
+                }
+                Inst::AtomicStore {
+                    addr, value, width, ..
+                }
+                | Inst::AtomicRmw {
+                    addr, value, width, ..
+                } => {
+                    if is_64 {
+                        mark(*addr, &mut hi, &mut work);
+                    }
                     if *width > 4 {
                         mark(*value, &mut hi, &mut work);
                     }
                 }
                 Inst::AtomicCas {
+                    addr,
                     expected,
                     desired,
                     width,
                     ..
                 } => {
+                    if is_64 {
+                        mark(*addr, &mut hi, &mut work);
+                    }
                     if *width > 4 {
+                        mark(*expected, &mut hi, &mut work);
+                        mark(*desired, &mut hi, &mut work);
+                    }
+                }
+                Inst::AtomicCas16 {
+                    addr,
+                    expected,
+                    desired,
+                    ..
+                } => {
+                    if is_64 {
+                        mark(*addr, &mut hi, &mut work);
                         mark(*expected, &mut hi, &mut work);
                         mark(*desired, &mut hi, &mut work);
                     }
@@ -523,10 +613,22 @@ fn compute_wasm_high_observed(
                 Inst::Call { call, .. }
                 | Inst::CallIndirect { call, .. }
                 | Inst::CallExt { call, .. } => {
+                    if is_64
+                        && let Inst::CallIndirect { target: callee, .. } = inst
+                    {
+                        mark(*callee, &mut hi, &mut work);
+                    }
                     let variadic = callee_variadic(inst);
-                    let site = call_abi(call, &func.agg_descs, Target::Wasm32, variadic);
+                    let site = call_abi(call, &func.agg_descs, target, variadic);
                     for (pos, &pl) in site.fixed_params.iter().enumerate() {
-                        if matches!(pl, ParamLowering::Scalar { ty: ValType::I64, .. })
+                        let needs_hi = matches!(pl, ParamLowering::Scalar { ty: ValType::I64, .. })
+                            || (is_64
+                                && matches!(
+                                    pl,
+                                    ParamLowering::UnboxedAgg { .. }
+                                        | ParamLowering::PairI64 { .. }
+                                ));
+                        if needs_hi
                             && let Some(&arg) = call.args.get(pos)
                         {
                             mark(arg, &mut hi, &mut work);
@@ -535,9 +637,11 @@ fn compute_wasm_high_observed(
                     if variadic {
                         let fixed = call.fixed_args.min(call.args.len());
                         for pos in fixed..call.args.len() {
-                            if !call.fp_arg_mask.has(pos)
-                                && call.arg_aggs.get(pos).copied().flatten().is_none()
-                            {
+                            if call.arg_aggs.get(pos).copied().flatten().is_some() {
+                                if is_64 {
+                                    mark(call.args[pos], &mut hi, &mut work);
+                                }
+                            } else if !call.fp_arg_mask.has(pos) {
                                 let (_, size) = caller_va_slot_layout(call, pos, &func.agg_descs);
                                 if size >= 8 {
                                     mark(call.args[pos], &mut hi, &mut work);
@@ -547,38 +651,67 @@ fn compute_wasm_high_observed(
                     }
                 }
                 Inst::Intrinsic { kind, args } => {
-                    let low_only = matches!(
-                        Intrinsic::from_i64(*kind),
-                        Some(
-                            Intrinsic::Alloca
-                                | Intrinsic::AllocaSave
-                                | Intrinsic::AllocaRestore
-                                | Intrinsic::VaStart
-                                | Intrinsic::VaEnd
-                                | Intrinsic::VaCopy
-                                | Intrinsic::VaArg
-                                | Intrinsic::Trap
-                                | Intrinsic::Sqrt
-                                | Intrinsic::Sqrtf
-                                | Intrinsic::Fabs
-                                | Intrinsic::Fabsf
-                                | Intrinsic::Floor
-                                | Intrinsic::Floorf
-                                | Intrinsic::Ceil
-                                | Intrinsic::Ceilf
-                                | Intrinsic::Trunc
-                                | Intrinsic::Truncf
-                                | Intrinsic::FrameAddress
-                                | Intrinsic::StackPointer
-                                | Intrinsic::WasmMemorySize
-                                | Intrinsic::WasmMemoryGrow
-                                | Intrinsic::CpuRelax
-                                | Intrinsic::AtomicThreadFence
-                                | Intrinsic::AtomicAcquireFence
-                                | Intrinsic::AtomicReleaseFence
-                                | Intrinsic::AtomicSignalFence
+                    let intr = Intrinsic::from_i64(*kind);
+                    let low_only = if is_64 {
+                        matches!(
+                            intr,
+                            Some(
+                                Intrinsic::VaEnd
+                                    | Intrinsic::Trap
+                                    | Intrinsic::Sqrt
+                                    | Intrinsic::Sqrtf
+                                    | Intrinsic::Fabs
+                                    | Intrinsic::Fabsf
+                                    | Intrinsic::Floor
+                                    | Intrinsic::Floorf
+                                    | Intrinsic::Ceil
+                                    | Intrinsic::Ceilf
+                                    | Intrinsic::Trunc
+                                    | Intrinsic::Truncf
+                                    | Intrinsic::FrameAddress
+                                    | Intrinsic::StackPointer
+                                    | Intrinsic::WasmMemorySize
+                                    | Intrinsic::CpuRelax
+                                    | Intrinsic::AtomicThreadFence
+                                    | Intrinsic::AtomicAcquireFence
+                                    | Intrinsic::AtomicReleaseFence
+                                    | Intrinsic::AtomicSignalFence
+                            )
                         )
-                    );
+                    } else {
+                        matches!(
+                            intr,
+                            Some(
+                                Intrinsic::Alloca
+                                    | Intrinsic::AllocaSave
+                                    | Intrinsic::AllocaRestore
+                                    | Intrinsic::VaStart
+                                    | Intrinsic::VaEnd
+                                    | Intrinsic::VaCopy
+                                    | Intrinsic::VaArg
+                                    | Intrinsic::Trap
+                                    | Intrinsic::Sqrt
+                                    | Intrinsic::Sqrtf
+                                    | Intrinsic::Fabs
+                                    | Intrinsic::Fabsf
+                                    | Intrinsic::Floor
+                                    | Intrinsic::Floorf
+                                    | Intrinsic::Ceil
+                                    | Intrinsic::Ceilf
+                                    | Intrinsic::Trunc
+                                    | Intrinsic::Truncf
+                                    | Intrinsic::FrameAddress
+                                    | Intrinsic::StackPointer
+                                    | Intrinsic::WasmMemorySize
+                                    | Intrinsic::WasmMemoryGrow
+                                    | Intrinsic::CpuRelax
+                                    | Intrinsic::AtomicThreadFence
+                                    | Intrinsic::AtomicAcquireFence
+                                    | Intrinsic::AtomicReleaseFence
+                                    | Intrinsic::AtomicSignalFence
+                            )
+                        )
+                    };
                     if !low_only {
                         for &a in args {
                             mark(a, &mut hi, &mut work);
@@ -604,10 +737,11 @@ fn compute_wasm_high_observed(
                     mark(cond, &mut hi, &mut work);
                 }
             }
-            Terminator::Return(Some(rv)) => {
-                if matches!(abi.ret, ReturnLowering::Scalar(ValType::I64)) {
-                    mark(rv, &mut hi, &mut work);
-                }
+            Terminator::Return(Some(rv))
+                if matches!(abi.ret, ReturnLowering::Scalar(ValType::I64))
+                    || (is_64 && matches!(abi.ret, ReturnLowering::UnboxedAgg { .. })) =>
+            {
+                mark(rv, &mut hi, &mut work);
             }
             _ => {}
         }
@@ -679,9 +813,11 @@ fn compute_wasm_high_observed(
 fn narrow_val_types_wasm32(
     func: &FunctionSsa,
     abi: &FuncAbi,
+    target: Target,
     hi_obs: &[bool],
     val_types: &mut [ValType],
 ) {
+    let is_64 = target.is_wasm64();
     for (i, inst) in func.insts.iter().enumerate() {
         if val_types[i] != ValType::I64 {
             continue;
@@ -712,17 +848,17 @@ fn narrow_val_types_wasm32(
         let v = i as ValueId;
         let can_narrow = match inst {
             Inst::Imm(_)
-            | Inst::ImmData(_)
-            | Inst::TlsAddr(_)
-            | Inst::ImmCode(_)
-            | Inst::ImmExtCode(_)
             | Inst::BlockAddr(_)
-            | Inst::LocalAddr(_)
             | Inst::Neg(_)
             | Inst::MulAdd { .. }
             | Inst::Call { .. }
             | Inst::CallIndirect { .. }
             | Inst::CallExt { .. } => true,
+            Inst::ImmData(_)
+            | Inst::TlsAddr(_)
+            | Inst::ImmCode(_)
+            | Inst::ImmExtCode(_)
+            | Inst::LocalAddr(_) => !is_64,
             Inst::Copy { is_fp: false, .. } => true,
             Inst::Phi { kind, .. } | Inst::Select { kind, .. } | Inst::ParamRef { kind, .. } => {
                 kind.int_bytes().is_some()
@@ -785,18 +921,21 @@ fn narrow_val_types_wasm32(
             Inst::VecExtract { kind, .. } => {
                 kind.int_bytes().is_some() && *kind != LoadKind::I64
             }
-            Inst::Intrinsic { kind, .. } => matches!(
-                Intrinsic::from_i64(*kind),
-                Some(
-                    Intrinsic::Alloca
-                        | Intrinsic::AllocaSave
-                        | Intrinsic::VaArg
-                        | Intrinsic::FrameAddress
-                        | Intrinsic::StackPointer
-                        | Intrinsic::WasmMemorySize
-                        | Intrinsic::WasmMemoryGrow
-                )
-            ),
+            Inst::Intrinsic { kind, .. } => {
+                !is_64
+                    && matches!(
+                        Intrinsic::from_i64(*kind),
+                        Some(
+                            Intrinsic::Alloca
+                                | Intrinsic::AllocaSave
+                                | Intrinsic::VaArg
+                                | Intrinsic::FrameAddress
+                                | Intrinsic::StackPointer
+                                | Intrinsic::WasmMemorySize
+                                | Intrinsic::WasmMemoryGrow
+                        )
+                    )
+            }
             _ => false,
         };
         if can_narrow {
@@ -1472,7 +1611,9 @@ fn allocate_coalesced_locals(
 pub(crate) fn build_layout(
     func: &FunctionSsa,
     abi: &FuncAbi,
+    target: Target,
     needs_dispatch: bool,
+    has_setjmp: bool,
     optimize: bool,
     callee_variadic: &impl Fn(&Inst) -> bool,
 ) -> LocalLayout {
@@ -1480,8 +1621,9 @@ pub(crate) fn build_layout(
     let blk_reach = compute_reachable_blocks(func);
     let (live, has_use) = compute_live_insts(func);
     if optimize {
-        let hi_obs = compute_wasm_high_observed(func, abi, &live, &blk_reach, callee_variadic);
-        narrow_val_types_wasm32(func, abi, &hi_obs, &mut val_types);
+        let hi_obs =
+            compute_wasm_high_observed(func, abi, target, &live, &blk_reach, callee_variadic);
+        narrow_val_types_wasm32(func, abi, target, &hi_obs, &mut val_types);
     }
     let mut alloc = LocalAlloc::new(abi.sig.params.len() as u32);
 
@@ -1681,7 +1823,9 @@ pub(crate) fn build_layout(
     }
 
     let frame_align = (func.frame_align.max(16) as u32).next_power_of_two();
-    let frame_bytes = if cursor == 0 {
+    let frame_bytes = if has_setjmp {
+        cursor.max(16).next_multiple_of(16)
+    } else if cursor == 0 {
         0
     } else {
         cursor.next_multiple_of(16)
@@ -1690,14 +1834,22 @@ pub(crate) fn build_layout(
     let dynamic_sp = has_alloca || frame_align > 16;
 
     // 4. Allocate frame/state locals and per-SSA-value locals.
-    let fp_local = needs_stack.then(|| alloc.push(ValType::I32));
-    let saved_sp_local = dynamic_sp.then(|| alloc.push(ValType::I32));
+    let ptr_ty = if target.is_wasm64() {
+        ValType::I64
+    } else {
+        ValType::I32
+    };
+    let fp_local = needs_stack.then(|| alloc.push(ptr_ty));
+    let saved_sp_local = dynamic_sp.then(|| alloc.push(ptr_ty));
     let state_local = needs_dispatch.then(|| alloc.push(ValType::I32));
+    let lj_env_local = has_setjmp.then(|| alloc.push(ptr_ty));
+    let lj_val_local = has_setjmp.then(|| alloc.push(ValType::I32));
 
     let n = func.insts.len();
     let mut val_locals = vec![u32::MAX; n];
     let mut direct_param_ref = vec![false; n];
-    if optimize {
+    let opt_locals = optimize && !has_setjmp;
+    if opt_locals {
         for (i, inst) in func.insts.iter().enumerate() {
             if !live[i] || !has_use[i] {
                 continue;
@@ -1743,7 +1895,7 @@ pub(crate) fn build_layout(
         }
     }
 
-    let tree_inline = if optimize {
+    let tree_inline = if opt_locals {
         let (ti, root_consumer) = compute_tree_inline(func, &live, &blk_reach, &direct_param_ref);
         allocate_coalesced_locals(
             func,
@@ -1780,6 +1932,8 @@ pub(crate) fn build_layout(
         fp_local,
         saved_sp_local,
         state_local,
+        lj_env_local,
+        lj_val_local,
         frame_bytes,
         frame_align,
         needs_stack,

@@ -5,14 +5,14 @@ use alloc::vec::Vec;
 
 use super::FuncEmitter;
 use crate::c5::codegen::passes::narrow::is_cmp32;
-use crate::c5::codegen::wasm::abi::{ParamLowering, ReturnLowering};
+use crate::c5::codegen::wasm::abi::{ParamLowering, ReturnLowering, WasmFuncType};
 use crate::c5::codegen::wasm::cfg::{
     BranchAction, StructNode, StructTerm, StructuredCfg, phi_edge_moves,
 };
 use crate::c5::codegen::wasm::encode::{BlockType, MemArg, ValType, op};
 use crate::c5::codegen::wasm::locals::ParamHome;
 use crate::c5::error::C5Error;
-use crate::c5::ir::{BinOp, BlockId, Inst, Terminator, ValueId, is_int_comparison_op};
+use crate::c5::ir::{BinOp, BlockId, Inst, LoadKind, Terminator, ValueId, is_int_comparison_op};
 
 impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
     /// Emit the complete Wasm bytecode body for `self.func`.
@@ -45,13 +45,13 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
             if self.layout.frame_bytes > 0 || self.layout.frame_align > 16 {
                 self.emit_sp_get();
                 if self.layout.frame_bytes > 0 {
-                    self.enc.i32_const(self.layout.frame_bytes as i32);
-                    self.enc.op(op::I32_SUB);
+                    self.emit_ptr_const(u64::from(self.layout.frame_bytes));
+                    self.emit_ptr_sub();
                 }
                 if self.layout.frame_align > 16 {
-                    let mask = !(self.layout.frame_align - 1) as i32;
-                    self.enc.i32_const(mask);
-                    self.enc.op(op::I32_AND);
+                    let mask = !u64::from(self.layout.frame_align - 1);
+                    self.emit_ptr_const(mask);
+                    self.emit_ptr_and();
                 }
                 self.enc.local_tee(fp);
                 self.emit_sp_set();
@@ -141,8 +141,8 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         } else if self.layout.frame_bytes > 0 {
             let fp = self.layout.fp_local.expect("fp local");
             self.enc.local_get(fp);
-            self.enc.i32_const(self.layout.frame_bytes as i32);
-            self.enc.op(op::I32_ADD);
+            self.emit_ptr_const(u64::from(self.layout.frame_bytes));
+            self.emit_ptr_add();
             self.emit_sp_set();
         }
     }
@@ -165,8 +165,22 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                     self.enc.end();
                 }
                 StructNode::BasicBlock { block, term } => {
-                    self.emit_block_insts(*block)?;
-                    self.emit_struct_term(*block, term)?;
+                    let tail_rv = match term {
+                        StructTerm::Return(rv) => Some(*rv),
+                        StructTerm::Jmp(BranchAction::Branch { to }) => {
+                            self.resolve_tail_return_target(*block, *to)
+                        }
+                        _ => None,
+                    };
+                    if let Some(rv) = tail_rv
+                        && let Some(call_v) = self.detect_tail_call(*block, rv)
+                    {
+                        self.emit_block_insts_until(*block, Some(call_v))?;
+                        self.emit_tail_call_inst(call_v)?;
+                    } else {
+                        self.emit_block_insts(*block)?;
+                        self.emit_struct_term(*block, term)?;
+                    }
                 }
             }
         }
@@ -202,8 +216,19 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
     }
 
     fn emit_block_insts(&mut self, block: BlockId) -> Result<(), C5Error> {
+        self.emit_block_insts_until(block, None)
+    }
+
+    fn emit_block_insts_until(
+        &mut self,
+        block: BlockId,
+        stop_before: Option<ValueId>,
+    ) -> Result<(), C5Error> {
         let range = self.func.blocks[block as usize].inst_range.clone();
         for v in range {
+            if stop_before == Some(v) {
+                break;
+            }
             let vi = v as usize;
             if self.emit_debug
                 && self.layout.live[vi]
@@ -216,6 +241,140 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
             self.emit_inst(v)?;
         }
         Ok(())
+    }
+
+    fn unwrap_tail_noop(&self, v: ValueId, ret_i32: bool) -> Option<ValueId> {
+        match self.func.insts[v as usize] {
+            Inst::Copy { value, .. } if self.val_type(v) == self.val_type(value) => Some(value),
+            Inst::Extend { value, kind, .. }
+                if matches!(kind, LoadKind::I32 | LoadKind::U32)
+                    && (ret_i32
+                        || (self.val_type(v) == ValType::I32
+                            && self.val_type(value) == ValType::I32)) =>
+            {
+                Some(value)
+            }
+            Inst::BinopI {
+                op: BinOp::And,
+                lhs,
+                rhs_imm,
+            } if (rhs_imm as u32) == u32::MAX
+                && (ret_i32
+                    || (self.val_type(v) == ValType::I32
+                        && self.val_type(lhs) == ValType::I32)) =>
+            {
+                Some(lhs)
+            }
+            _ => None,
+        }
+    }
+
+    fn resolve_tail_return_target(&self, pred: BlockId, to: BlockId) -> Option<Option<ValueId>> {
+        if !self.ctx.wasm_tail_call || pred == to {
+            return None;
+        }
+        // Walk forward across up to 32 pure pass-through merge blocks (`Phi` + `Jmp`)
+        // to find a `Terminator::Return(rv)`, then trace `rv` back to `pred`.
+        let mut chain: Vec<(BlockId, BlockId)> = Vec::new();
+        let mut cur_pred = pred;
+        let mut cur = to;
+        let mut rv = loop {
+            if chain.len() >= 32 || chain.iter().any(|&(_, b)| b == cur) {
+                return None;
+            }
+            let blk = &self.func.blocks[cur as usize];
+            for v in blk.inst_range.clone() {
+                if !self.layout.live[v as usize] {
+                    continue;
+                }
+                match self.func.insts[v as usize] {
+                    Inst::Phi { .. }
+                    | Inst::Copy { .. }
+                    | Inst::Extend { .. }
+                    | Inst::BinopI {
+                        op: BinOp::And, ..
+                    }
+                    | Inst::Imm(_)
+                    | Inst::Undef
+                    | Inst::AllocaInit(_)
+                    | Inst::LifetimeEnd(_) => {}
+                    _ => return None,
+                }
+            }
+            chain.push((cur_pred, cur));
+            match blk.terminator {
+                Terminator::Return(r) => break r,
+                Terminator::Jmp(next) if next != cur => {
+                    cur_pred = cur;
+                    cur = next;
+                }
+                _ => return None,
+            }
+        };
+        if self.abi.sig.results.is_empty() {
+            return Some(None);
+        }
+        let ret_i32 = self.abi.sig.results.as_slice() == [ValType::I32];
+        for &(p, c) in chain.iter().rev() {
+            let range = self.func.blocks[c as usize].inst_range.clone();
+            while let Some(v) = rv {
+                if !range.contains(&v) {
+                    break;
+                }
+                if let Inst::Phi { incoming, .. } = &self.func.insts[v as usize] {
+                    let &(_, src) = incoming.iter().find(|&&(inc_p, _)| inc_p == p)?;
+                    rv = Some(src);
+                    break;
+                }
+                rv = Some(self.unwrap_tail_noop(v, ret_i32)?);
+            }
+        }
+        Some(rv)
+    }
+
+    fn detect_tail_call(&self, block: BlockId, rv: Option<ValueId>) -> Option<ValueId> {
+        if !self.ctx.wasm_tail_call
+            || !self.setjmp_sites.is_empty()
+            || self.layout.saved_sp_local.is_some()
+            || matches!(self.abi.ret, ReturnLowering::UnboxedAgg { .. })
+            || self.func.insts.iter().any(|i| matches!(i, Inst::LocalAddr(_)))
+        {
+            return None;
+        }
+        let range = self.func.blocks[block as usize].inst_range.clone();
+        let mut target_rv = rv;
+        let mut skipped_noops: Vec<ValueId> = Vec::new();
+        let ret_i32 = self.abi.sig.results.as_slice() == [ValType::I32];
+        while let Some(v) = target_rv {
+            if !range.contains(&v) {
+                break;
+            }
+            let Some(inner) = self.unwrap_tail_noop(v, ret_i32) else {
+                break;
+            };
+            skipped_noops.push(v);
+            target_rv = Some(inner);
+        }
+        let mut last_call = None;
+        for v in range.rev() {
+            let vi = v as usize;
+            if !self.layout.live[vi] || skipped_noops.contains(&v) {
+                continue;
+            }
+            match &self.func.insts[vi] {
+                Inst::Imm(_) | Inst::Undef | Inst::AllocaInit(_) | Inst::LifetimeEnd(_) => continue,
+                Inst::Call { .. } | Inst::CallIndirect { .. } | Inst::CallExt { .. } => {
+                    last_call = Some(v);
+                    break;
+                }
+                _ => return None,
+            }
+        }
+        let call_v = last_call?;
+        if !self.abi.sig.results.is_empty() && target_rv != Some(call_v) {
+            return None;
+        }
+        self.can_emit_tail_call(call_v).then_some(call_v)
     }
 
     fn emit_branch_action(&mut self, pred: BlockId, action: &BranchAction) -> Result<(), C5Error> {
@@ -415,7 +574,8 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
     }
 
     /// Lower an irreducible CFG or computed-goto function via a `loop` +
-    /// `br_table` dispatcher keyed on `$__state` (`1..=K`).
+    /// `br_table` dispatcher keyed on `$__state` (`1..=K`), wrapped in a
+    /// `try_table` catch loop when the function contains `setjmp` sites.
     fn emit_dispatch(
         &mut self,
         blocks: &[BlockId],
@@ -426,8 +586,23 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         self.enc.i32_const(entry_id);
         self.enc.local_set(state);
 
+        let active_setjmp = !self.setjmp_sites.is_empty()
+            && self
+                .setjmp_sites
+                .iter()
+                .any(|s| block_to_id.contains_key(&s.resume_block));
+        let extra_depth: u32 = if active_setjmp { 2 } else { 0 };
+
         let k = blocks.len();
         self.enc.loop_(BlockType::Empty);
+        if active_setjmp {
+            let catch_ty = self.ctx.intern_type(WasmFuncType {
+                params: Vec::new(),
+                results: alloc::vec![self.ptr_ty(), ValType::I32],
+            });
+            self.emit_block_type_idx(catch_ty);
+            self.emit_try_table_longjmp(0);
+        }
         // Open `k` blocks for the `k` basic blocks + 1 innermost `$invalid`.
         for _ in 0..k {
             self.enc.block(BlockType::Empty);
@@ -443,9 +618,83 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
 
         for (i, &b) in blocks.iter().enumerate() {
             self.enc.end(); // end $b_i
+            let tail_rv = match self.func.blocks[b as usize].terminator {
+                Terminator::Return(rv) => Some(rv),
+                Terminator::Jmp(to) => self.resolve_tail_return_target(b, to),
+                _ => None,
+            };
+            if let Some(rv) = tail_rv
+                && let Some(call_v) = self.detect_tail_call(b, rv)
+            {
+                self.emit_block_insts_until(b, Some(call_v))?;
+                self.emit_tail_call_inst(call_v)?;
+                continue;
+            }
             self.emit_block_insts(b)?;
-            let loop_depth = (k - 1 - i) as u32;
+            let loop_depth = (k - 1 - i) as u32 + extra_depth;
             self.emit_dispatch_term(b, block_to_id, state, loop_depth)?;
+        }
+
+        if active_setjmp {
+            self.enc.unreachable();
+            self.enc.end(); // end try_table
+            self.enc.unreachable();
+            self.enc.end(); // end $caught -> stack: [env (ptr_ty), val (i32)]
+
+            let lj_env = self.layout.lj_env_local.expect("lj_env local");
+            let lj_val = self.layout.lj_val_local.expect("lj_val local");
+            let fp = self.layout.fp_local.expect("setjmp fp local");
+            self.enc.local_set(lj_val);
+            self.enc.local_set(lj_env);
+
+            // Re-throw if this `longjmp` targets an outer activation frame.
+            self.enc.local_get(lj_env);
+            self.emit_ptr_load(0);
+            self.enc.local_get(fp);
+            self.emit_ptr_ne();
+            self.enc.if_(BlockType::Empty);
+            self.emit_epilogue();
+            self.enc.local_get(lj_env);
+            self.enc.local_get(lj_val);
+            self.emit_throw_longjmp();
+            self.enc.end();
+
+            // Restore `$__stack_pointer` saved at the matching `setjmp` site.
+            self.enc.local_get(lj_env);
+            self.emit_ptr_load(16);
+            self.emit_sp_set();
+
+            // Dispatch on `site_id` (1..=S) to resume at the matching continuation block.
+            let site_local = self.scratch_i32(0);
+            self.enc.local_get(lj_env);
+            self.enc.i32_load(MemArg::new(2, 8));
+            self.enc.local_set(site_local);
+
+            for site in self.setjmp_sites {
+                let Some(&resume_id) = block_to_id.get(&site.resume_block) else {
+                    continue;
+                };
+                self.enc.local_get(site_local);
+                self.enc.i32_const(site.site_id as i32);
+                self.enc.op(op::I32_EQ);
+                self.enc.if_(BlockType::Empty);
+                let dst = self.layout.val_locals[site.call_val as usize];
+                if dst != u32::MAX {
+                    self.enc.local_get(lj_val);
+                    let dst_ty = self.val_type(site.call_val);
+                    if dst_ty == ValType::I64 {
+                        self.enc.op(op::I64_EXTEND_I32_S);
+                    } else {
+                        self.emit_convert(ValType::I32, dst_ty);
+                    }
+                    self.enc.local_set(dst);
+                }
+                self.enc.i32_const(resume_id);
+                self.enc.local_set(state);
+                self.enc.br(1); // continue $dispatch loop
+                self.enc.end();
+            }
+            self.enc.unreachable();
         }
         self.enc.end(); // end $dispatch loop
         Ok(())

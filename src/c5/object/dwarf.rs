@@ -528,9 +528,12 @@ impl CfiArch {
             Target::MacOSAarch64 | Target::LinuxAarch64 | Target::WindowsAarch64 => {
                 CfiArch::Aarch64
             }
-            Target::LinuxX64 | Target::WindowsX64 | Target::Wasm32 | Target::Wasm32Wasi => {
-                CfiArch::X86_64
-            }
+            Target::LinuxX64
+            | Target::WindowsX64
+            | Target::Wasm32
+            | Target::Wasm32Wasi
+            | Target::Wasm64
+            | Target::Wasm64Wasi => CfiArch::X86_64,
         }
     }
 }

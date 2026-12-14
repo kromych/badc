@@ -31,7 +31,7 @@ use alloc::vec::Vec;
 use abi::{FuncAbi, WasmFuncType, call_abi, func_abi, scalar_tag_valtype};
 use cfg::StructuredCfg;
 use debug::{WasmDebugVar, WasmFuncDebug, WasmLineRow, WasmRawDwarf, WasmUnitDebug, WasmVarLoc};
-use emit::{FuncEmitter, ModuleCtx, RelocState};
+use emit::{FuncEmitter, ModuleCtx, RelocState, SetjmpSite, SjLjKind, classify_sjlj_name};
 use encode::{ValType, WasmEncoder, desc};
 use reloc::{WasmInitFunc, WasmReloc, WasmSegInfo, WasmSym, reloc_type, seg_flag, sym_flag, sym_kind};
 use crate::c5::codegen::{LowerMode, NativeOptions, OutputKind, ResolvedImports, Target};
@@ -48,6 +48,12 @@ pub(crate) const DEFAULT_STACK_SIZE: u32 = 1_048_576;
 pub(crate) const WASM_PAGE_SIZE: u32 = 65_536;
 /// Global index of the mutable shadow-stack pointer `$__stack_pointer`.
 pub(crate) const GLOBAL_STACK_POINTER: u32 = 0;
+/// Global index of mutable `$__tls_base` under `-matomics`.
+pub(crate) const GLOBAL_TLS_BASE: u32 = 3;
+/// Global index of immutable `$__tls_size` under `-matomics`.
+pub(crate) const GLOBAL_TLS_SIZE: u32 = 4;
+/// Global index of immutable `$__tls_align` under `-matomics`.
+pub(crate) const GLOBAL_TLS_ALIGN: u32 = 5;
 
 /// An imported Wasm function declared in section 2 (`Import`).
 #[derive(Debug, Clone)]
@@ -84,11 +90,13 @@ pub(crate) struct WasmExport {
     pub index: u32,
 }
 
-/// One active linear-memory data segment (section 11).
+/// One active or passive linear-memory data segment (section 11).
 #[derive(Debug, Clone)]
 pub(crate) struct WasmDataSeg {
     pub offset: u32,
     pub bytes: Vec<u8>,
+    /// True for passive segments (flags=1, initialized via `memory.init`).
+    pub passive: bool,
     /// Segment-relative relocations (populated for relocatable `.o` output).
     pub relocs: Vec<WasmReloc>,
 }
@@ -119,13 +127,26 @@ pub(crate) struct WasmBuild {
     pub max_pages: Option<u32>,
     /// Import linear memory from `env.memory` instead of defining it (`--import-memory`).
     pub import_memory: bool,
+    /// True for 64-bit WebAssembly (`memory64`, `table64`, `i64` globals/addresses).
+    pub is_wasm64: bool,
+    /// True when `-matomics` / shared memory + `$__tls_base` are active.
+    pub shared_memory: bool,
+    /// Main thread's initial `$__tls_base` address (when `shared_memory` is true).
+    pub tls_base: u32,
+    /// Total aligned TLS block byte size (when `shared_memory` is true).
+    pub tls_size: u32,
+    /// TLS block alignment in bytes (when `shared_memory` is true).
+    pub tls_align: u32,
+    /// Exception-handling tags defined in section 13 (each entry is a `Type` index).
+    pub tags: Vec<u32>,
     /// True when lowered as a relocatable `.o` (`linking` v2).
     #[allow(dead_code)]
     pub relocatable: bool,
     pub reloc_syms: Vec<WasmSym>,
     pub seg_infos: Vec<WasmSegInfo>,
     pub init_funcs: Vec<WasmInitFunc>,
-    pub uses_stack_pointer: bool,
+    /// Ordered global imports for relocatable `.o` `(name, val_type, mutable)`.
+    pub global_imports: Vec<(String, ValType, bool)>,
     pub uses_indirect_table: bool,
     /// Unit debug metadata populated when `-g` is active on single-unit / `.o` lowers.
     pub debug_unit: Option<WasmUnitDebug>,
@@ -192,6 +213,8 @@ pub(crate) fn lower_unit(
         rt_funcs.push(funcs);
     }
     let mut units: Vec<UnitInput<'_>> = Vec::with_capacity(1 + rt_progs.len());
+    let mut tls_rel_cursor: u32 = 0;
+    let mut tls_align_all: u32 = 16;
     for (p, funcs) in core::iter::once((program, opt.funcs)).chain(rt_progs.iter().zip(rt_funcs)) {
         let (data_base, tls_base) = if relocatable {
             (0, 0)
@@ -205,7 +228,17 @@ pub(crate) fn lower_unit(
                 data_base
             };
             let tls_len = (p.tls_data.len() + p.tls_zero_fill_len) as u32;
-            let tls_base = if tls_len > 0 {
+            let tls_base = if options.wasm_atomics {
+                if tls_len > 0 {
+                    let ta = (p.tls_align.max(16) as u32).next_power_of_two();
+                    tls_align_all = tls_align_all.max(ta);
+                    let rel = tls_rel_cursor.next_multiple_of(ta);
+                    tls_rel_cursor = rel + tls_len;
+                    rel
+                } else {
+                    tls_rel_cursor
+                }
+            } else if tls_len > 0 {
                 let tls_align = (p.tls_align.max(16) as u32).next_power_of_two();
                 let base = cursor.next_multiple_of(tls_align);
                 cursor = base + tls_len.next_multiple_of(16);
@@ -223,12 +256,24 @@ pub(crate) fn lower_unit(
         });
     }
 
+    let (main_tls_base, tls_size, tls_align) = if !relocatable && options.wasm_atomics {
+        let sz = tls_rel_cursor.next_multiple_of(tls_align_all);
+        let base = cursor.next_multiple_of(tls_align_all);
+        cursor = base + sz;
+        (base, sz, tls_align_all)
+    } else {
+        (0, 0, 1)
+    };
+
     let data_end = cursor;
     let heap_base = data_end.next_multiple_of(16);
     let initial_pages = heap_base.div_ceil(WASM_PAGE_SIZE).max(1);
 
     let mut ctx = ModuleCtx {
         target,
+        wasm_tail_call: options.wasm_tail_call,
+        wasm_exceptions: options.wasm_exceptions,
+        wasm_atomics: options.wasm_atomics,
         relocatable,
         reloc: RelocState::default(),
         unit_idx: 0,
@@ -248,6 +293,8 @@ pub(crate) fn lower_unit(
         has_indirect_call: false,
         data_base: units[0].data_base,
         tls_base: units[0].tls_base,
+        uses_longjmp_tag: false,
+        longjmp_tag_type: None,
         label_ids: BTreeMap::new(),
     };
 
@@ -284,6 +331,19 @@ pub(crate) fn lower_unit(
         }
     }
     collect_imports(&mut ctx, &units, &defined_pcs, &defined_names, target, relocatable)?;
+
+    let mut setjmp_sites_by_fn: BTreeMap<(usize, usize), Vec<SetjmpSite>> = BTreeMap::new();
+    if options.wasm_exceptions {
+        for (uid, u) in units.iter_mut().enumerate() {
+            for (fi, f) in u.funcs.iter_mut().enumerate() {
+                let sites =
+                    split_setjmp_blocks(f, u.program, &defined_pcs, &defined_names, uid);
+                if !sites.is_empty() {
+                    setjmp_sites_by_fn.insert((uid, fi), sites);
+                }
+            }
+        }
+    }
 
     // 3. Assign function indices and compute FuncAbi for every defined function.
     let import_count = ctx.imports.len() as u32;
@@ -336,7 +396,12 @@ pub(crate) fn lower_unit(
         ctx.data_base = u.data_base;
         ctx.tls_base = u.tls_base;
 
-        let structured = cfg::structurize(f);
+        let setjmp_sites = setjmp_sites_by_fn
+            .get(&(*uid, *fi))
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let has_setjmp = !setjmp_sites.is_empty();
+        let structured = cfg::structurize(f, has_setjmp);
         let block_to_id = match &structured {
             StructuredCfg::Dispatch { block_to_id, .. } => {
                 for r in &f.label_data_relocs {
@@ -350,11 +415,26 @@ pub(crate) fn lower_unit(
         };
         let is_dispatch = block_to_id.is_some();
         let callee_variadic = |inst: &Inst| -> bool { is_call_variadic(inst, *uid, &ctx) };
-        let layout = locals::build_layout(f, abi, is_dispatch, options.optimize, &callee_variadic);
+        let layout = locals::build_layout(
+            f,
+            abi,
+            target,
+            is_dispatch,
+            has_setjmp,
+            options.optimize,
+            &callee_variadic,
+        );
         let emit_debug = options.debug_info && *uid == 0;
         let (body, decl_locals, relocs, prologue_end, line_rows) = {
-            let mut emitter =
-                FuncEmitter::new(&mut ctx, f, abi, &layout, block_to_id, emit_debug);
+            let mut emitter = FuncEmitter::new(
+                &mut ctx,
+                f,
+                abi,
+                &layout,
+                block_to_id,
+                setjmp_sites,
+                emit_debug,
+            );
             emitter.emit_function(&structured)?;
             (
                 emitter.enc.into_bytes(),
@@ -401,18 +481,89 @@ pub(crate) fn lower_unit(
 
     // 6. Build active static data and TLS data segments across all units.
     let mut data_segments = Vec::new();
+    let mut init_tls_idx: Option<u32> = None;
     if relocatable {
         ctx.unit_idx = 0;
         ctx.program = program;
         data_segments = build_reloc_data_segments(&mut ctx, program, &units[0].funcs, &seg_infos)?;
+    } else if options.wasm_atomics {
+        let mut tls_template: Vec<u8> = Vec::new();
+        for (uid, u) in units.iter().enumerate() {
+            ctx.unit_idx = uid;
+            ctx.program = u.program;
+            ctx.data_base = u.data_base;
+            ctx.tls_base = main_tls_base + u.tls_base;
+            let segs = build_data_segments(
+                &mut ctx,
+                uid,
+                u.program,
+                &u.funcs,
+                u.data_base,
+                main_tls_base + u.tls_base,
+                false,
+            )?;
+            data_segments.extend(segs);
+            if !u.program.tls_data.is_empty() {
+                let mut bytes = u.program.tls_data.clone();
+                patch_relocs(
+                    &mut ctx,
+                    uid,
+                    u.program,
+                    &mut bytes,
+                    &u.program.tls_data_relocs,
+                    &u.program.tls_code_relocs,
+                    &u.program.tls_extern_data_relocs,
+                    u.data_base,
+                    main_tls_base + u.tls_base,
+                )?;
+                let dst_start = u.tls_base as usize;
+                let dst_end = dst_start + bytes.len();
+                if tls_template.len() < dst_end {
+                    tls_template.resize(dst_end, 0);
+                }
+                tls_template[dst_start..dst_end].copy_from_slice(&bytes);
+            }
+        }
+        let passive_tls_seg = if !tls_template.is_empty() {
+            // Active copy initializes the main thread's TLS block on instantiation.
+            data_segments.push(WasmDataSeg {
+                offset: main_tls_base,
+                bytes: tls_template.clone(),
+                passive: false,
+                relocs: Vec::new(),
+            });
+            let idx = data_segments.len() as u32;
+            data_segments.push(WasmDataSeg {
+                offset: 0,
+                bytes: tls_template.clone(),
+                passive: true,
+                relocs: Vec::new(),
+            });
+            Some((idx, tls_template.len() as u32))
+        } else {
+            None
+        };
+        init_tls_idx = Some(synthesize_init_tls(
+            &mut ctx,
+            &mut wasm_funcs,
+            passive_tls_seg,
+            tls_size,
+        ));
     } else {
         for (uid, u) in units.iter().enumerate() {
             ctx.unit_idx = uid;
             ctx.program = u.program;
             ctx.data_base = u.data_base;
             ctx.tls_base = u.tls_base;
-            let segs =
-                build_data_segments(&mut ctx, uid, u.program, &u.funcs, u.data_base, u.tls_base)?;
+            let segs = build_data_segments(
+                &mut ctx,
+                uid,
+                u.program,
+                &u.funcs,
+                u.data_base,
+                u.tls_base,
+                true,
+            )?;
             data_segments.extend(segs);
         }
     }
@@ -423,7 +574,7 @@ pub(crate) fn lower_unit(
     let exports = if relocatable {
         build_reloc_exports(&ctx, program, &wasm_funcs)
     } else {
-        build_exports(&ctx, program, &wasm_funcs, ctors_idx)
+        build_exports(&ctx, program, &wasm_funcs, ctors_idx, init_tls_idx)
     };
 
     let debug_unit = options.debug_info.then(|| {
@@ -445,6 +596,10 @@ pub(crate) fn lower_unit(
         }
     });
 
+    let tags = ctx.longjmp_tag_type.into_iter().collect();
+    let shared_memory = options.wasm_atomics;
+    let max_pages = (!relocatable && shared_memory).then(|| initial_pages.max(256));
+
     Ok(WasmBuild {
         types: ctx.types,
         imports: ctx.imports,
@@ -457,13 +612,19 @@ pub(crate) fn lower_unit(
         data_end,
         heap_base,
         initial_pages,
-        max_pages: None,
+        max_pages,
         import_memory: false,
+        is_wasm64: target.is_wasm64(),
+        shared_memory,
+        tls_base: main_tls_base,
+        tls_size,
+        tls_align,
+        tags,
         relocatable,
         reloc_syms: ctx.reloc.syms,
         seg_infos,
         init_funcs,
-        uses_stack_pointer: ctx.reloc.uses_stack_pointer,
+        global_imports: ctx.reloc.global_imports,
         uses_indirect_table: ctx.reloc.uses_indirect_table,
         debug_unit,
         raw_dwarf: None,
@@ -488,11 +649,14 @@ fn with_wasm_rt_members<R>(
     std::thread_local! {
         static WASM32_RT: OnceCell<Result<Vec<CachedRtMember>, C5Error>> = const { OnceCell::new() };
         static WASI_RT: OnceCell<Result<Vec<CachedRtMember>, C5Error>> = const { OnceCell::new() };
+        static WASM64_RT: OnceCell<Result<Vec<CachedRtMember>, C5Error>> = const { OnceCell::new() };
+        static WASM64_WASI_RT: OnceCell<Result<Vec<CachedRtMember>, C5Error>> = const { OnceCell::new() };
     }
-    let key = if target.is_wasi() {
-        &WASI_RT
-    } else {
-        &WASM32_RT
+    let key = match target {
+        Target::Wasm32Wasi => &WASI_RT,
+        Target::Wasm64 => &WASM64_RT,
+        Target::Wasm64Wasi => &WASM64_WASI_RT,
+        _ => &WASM32_RT,
     };
     key.with(|cell| {
         let res = cell.get_or_init(|| {
@@ -732,6 +896,111 @@ struct PendingImport {
     ext_pcs: Vec<(usize, usize)>,
 }
 
+fn split_setjmp_blocks(
+    func: &mut FunctionSsa,
+    program: &Program,
+    defined_pcs: &BTreeSet<(usize, usize)>,
+    defined_names: &BTreeSet<String>,
+    uid: usize,
+) -> Vec<SetjmpSite> {
+    if func.blocks.is_empty() {
+        return Vec::new();
+    }
+    let ext_call_map: BTreeMap<u32, u32> = func.extern_call_refs.iter().copied().collect();
+    let extern_pc_names: BTreeMap<usize, &str> = program
+        .extern_function_imports
+        .iter()
+        .map(|(pc, name)| (*pc, name.as_str()))
+        .collect();
+    let binding_syms: BTreeMap<i64, usize> = program
+        .symbols
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.class == Token::Sys as i64)
+        .map(|(i, s)| (s.val, i))
+        .collect();
+
+    let is_setjmp_inst = |v: u32, inst: &Inst| -> bool {
+        let name: Option<&str> = match inst {
+            Inst::Call { target_pc, .. } => {
+                if defined_pcs.contains(&(uid, *target_pc)) {
+                    None
+                } else if let Some(&sym_i) = ext_call_map.get(&v) {
+                    Some(program.symbols[sym_i as usize].link_name())
+                } else {
+                    extern_pc_names.get(target_pc).copied()
+                }
+            }
+            Inst::CallExt { binding_idx, .. } => binding_syms
+                .get(binding_idx)
+                .map(|&si| program.symbols[si].link_name()),
+            _ => None,
+        };
+        name.is_some_and(|n| {
+            !defined_names.contains(n) && classify_sjlj_name(n) == Some(SjLjKind::Setjmp)
+        })
+    };
+
+    let rpo = crate::c5::codegen::passes::layout::rpo_numbers(func);
+    let mut sites = Vec::new();
+    let mut next_site_id = 1u32;
+    let mut b = 0usize;
+    while b < func.blocks.len() {
+        if b < rpo.len() && rpo[b] == usize::MAX {
+            b += 1;
+            continue;
+        }
+        let range = func.blocks[b].inst_range.clone();
+        let found = range
+            .clone()
+            .find(|&v| is_setjmp_inst(v, &func.insts[v as usize]));
+        if let Some(v) = found {
+            let old_term = func.blocks[b].terminator;
+            let old_term_src = func.blocks[b].term_src;
+            let old_start_pc = func.blocks[b].start_pc;
+            let old_low_word = func.low_word_tests.get(b).copied().unwrap_or(false);
+            let resume_b = func.blocks.len() as crate::c5::ir::BlockId;
+
+            func.blocks[b].inst_range = range.start..(v + 1);
+            func.blocks[b].terminator = crate::c5::ir::Terminator::Jmp(resume_b);
+            func.blocks[b].term_src = func.inst_src.get(v as usize).copied().unwrap_or_default();
+            if b < func.low_word_tests.len() {
+                func.low_word_tests[b] = false;
+            }
+            func.blocks.push(crate::c5::ir::Block {
+                start_pc: old_start_pc,
+                inst_range: (v + 1)..range.end,
+                terminator: old_term,
+                term_src: old_term_src,
+            });
+            if !func.low_word_tests.is_empty() {
+                while func.low_word_tests.len() < resume_b as usize {
+                    func.low_word_tests.push(false);
+                }
+                func.low_word_tests.push(old_low_word);
+            }
+            let old_b = b as crate::c5::ir::BlockId;
+            for inst in func.insts.iter_mut() {
+                if let Inst::Phi { incoming, .. } = inst {
+                    for (pred, _) in incoming.iter_mut() {
+                        if *pred == old_b {
+                            *pred = resume_b;
+                        }
+                    }
+                }
+            }
+            sites.push(SetjmpSite {
+                site_id: next_site_id,
+                call_val: v,
+                resume_block: resume_b,
+            });
+            next_site_id += 1;
+        }
+        b += 1;
+    }
+    sites
+}
+
 fn collect_imports(
     ctx: &mut ModuleCtx<'_>,
     units: &[UnitInput<'_>],
@@ -741,6 +1010,8 @@ fn collect_imports(
     relocatable: bool,
 ) -> Result<(), C5Error> {
     let mut wanted_by_name: BTreeMap<String, PendingImport> = BTreeMap::new();
+    let wasm_exceptions = ctx.wasm_exceptions;
+    let mut sjlj_err: Option<C5Error> = None;
 
     let mut note_import = |name: &str,
                            sig: WasmFuncType,
@@ -749,6 +1020,24 @@ fn collect_imports(
                            binding: Option<(usize, i64)>,
                            ext_pc: Option<(usize, usize)>| {
         if defined_names.contains(name) {
+            return;
+        }
+        if classify_sjlj_name(name).is_some() {
+            if !wasm_exceptions {
+                sjlj_err.get_or_insert_with(|| {
+                    C5Error::hard(
+                        Code::UNSUPPORTED,
+                        "`setjmp`/`longjmp` on WebAssembly requires `-fwasm-exceptions`",
+                    )
+                });
+            } else if !sig_from_call {
+                sjlj_err.get_or_insert_with(|| {
+                    C5Error::hard(
+                        Code::UNSUPPORTED,
+                        "taking the address of `setjmp`/`longjmp` is not supported on WebAssembly",
+                    )
+                });
+            }
             return;
         }
         let entry = wanted_by_name
@@ -919,7 +1208,7 @@ fn collect_imports(
                     note_import(
                         sym.link_name(),
                         sig,
-                        false,
+                        true,
                         Some((uid, sym_i)),
                         Some((uid, binding_idx)),
                         None,
@@ -989,10 +1278,15 @@ fn collect_imports(
         && units[0].program.init_funcs.iter().any(|f| f.is_destructor)
     {
         let atexit_sig = WasmFuncType {
-            params: vec![encode::ValType::I32],
+            params: vec![ctx.ptr_ty()],
             results: vec![encode::ValType::I32],
         };
         note_import("atexit", atexit_sig, true, None, None, None);
+    }
+
+    drop(note_import);
+    if let Some(err) = sjlj_err {
+        return Err(err);
     }
 
     let def_mod = default_import_module(target);
@@ -1116,25 +1410,46 @@ fn synthesize_wasi_dtor_reg(
     };
     dtors.sort_by_key(|&(prio, ord, _)| (prio, ord));
 
+    let is_64 = ctx.is_wasm64();
     let mut enc = WasmEncoder::new();
     let mut relocs = Vec::new();
     ctx.reloc.ensure_indirect_table_sym();
     for &(_, _, dtor_sym) in &dtors {
-        let check_off = enc.i32_const_padded5(0);
-        relocs.push(WasmReloc {
-            kind: reloc_type::TABLE_INDEX_SLEB,
-            offset: check_off,
-            index: atexit_sym,
-            addend: 0,
-        });
-        enc.if_(encode::BlockType::Empty);
-        let arg_off = enc.i32_const_padded5(0);
-        relocs.push(WasmReloc {
-            kind: reloc_type::TABLE_INDEX_SLEB,
-            offset: arg_off,
-            index: dtor_sym,
-            addend: 0,
-        });
+        if is_64 {
+            let check_off = enc.i64_const_padded10(0);
+            relocs.push(WasmReloc {
+                kind: reloc_type::TABLE_INDEX_SLEB64,
+                offset: check_off,
+                index: atexit_sym,
+                addend: 0,
+            });
+            enc.i64_const(0);
+            enc.op(encode::op::I64_NE);
+            enc.if_(encode::BlockType::Empty);
+            let arg_off = enc.i64_const_padded10(0);
+            relocs.push(WasmReloc {
+                kind: reloc_type::TABLE_INDEX_SLEB64,
+                offset: arg_off,
+                index: dtor_sym,
+                addend: 0,
+            });
+        } else {
+            let check_off = enc.i32_const_padded5(0);
+            relocs.push(WasmReloc {
+                kind: reloc_type::TABLE_INDEX_SLEB,
+                offset: check_off,
+                index: atexit_sym,
+                addend: 0,
+            });
+            enc.if_(encode::BlockType::Empty);
+            let arg_off = enc.i32_const_padded5(0);
+            relocs.push(WasmReloc {
+                kind: reloc_type::TABLE_INDEX_SLEB,
+                offset: arg_off,
+                index: dtor_sym,
+                addend: 0,
+            });
+        }
         let call_off = enc.call_padded5(0);
         relocs.push(WasmReloc {
             kind: reloc_type::FUNCTION_INDEX_LEB,
@@ -1278,6 +1593,7 @@ fn build_data_segments(
     funcs: &[FunctionSsa],
     data_base: u32,
     tls_base: u32,
+    include_tls: bool,
 ) -> Result<Vec<WasmDataSeg>, C5Error> {
     let mut segs = Vec::new();
     if !program.data.is_empty() {
@@ -1301,16 +1617,21 @@ fn build_data_segments(
                     .copied()
                     .unwrap_or(0);
                 let at = r.data_offset as usize;
-                bytes[at..at + 4].copy_from_slice(&(id as u32).to_le_bytes());
+                if ctx.is_wasm64() {
+                    bytes[at..at + 8].copy_from_slice(&u64::from(id as u32).to_le_bytes());
+                } else {
+                    bytes[at..at + 4].copy_from_slice(&(id as u32).to_le_bytes());
+                }
             }
         }
         segs.push(WasmDataSeg {
             offset: data_base,
             bytes,
+            passive: false,
             relocs: Vec::new(),
         });
     }
-    if !program.tls_data.is_empty() {
+    if include_tls && !program.tls_data.is_empty() {
         let mut bytes = program.tls_data.clone();
         patch_relocs(
             ctx,
@@ -1326,10 +1647,77 @@ fn build_data_segments(
         segs.push(WasmDataSeg {
             offset: tls_base,
             bytes,
+            passive: false,
             relocs: Vec::new(),
         });
     }
     Ok(segs)
+}
+
+/// Encode the instruction stream for `__wasm_init_tls(ptr: ptr_ty)`.
+#[cfg_attr(not(feature = "linker"), allow(dead_code))]
+pub(crate) fn encode_init_tls_body(
+    is_wasm64: bool,
+    passive_tls_seg: Option<(u32, u32)>,
+    tls_size: u32,
+) -> Vec<u8> {
+    let mut enc = WasmEncoder::new();
+    enc.local_get(0);
+    enc.global_set(GLOBAL_TLS_BASE);
+    let init_len = if let Some((seg_idx, len)) = passive_tls_seg {
+        enc.local_get(0);
+        enc.i32_const(0);
+        enc.i32_const(len as i32);
+        enc.memory_init(seg_idx);
+        len
+    } else {
+        0
+    };
+    if tls_size > init_len {
+        enc.local_get(0);
+        if init_len > 0 {
+            if is_wasm64 {
+                enc.i64_const(i64::from(init_len));
+                enc.op(encode::op::I64_ADD);
+            } else {
+                enc.i32_const(init_len as i32);
+                enc.op(encode::op::I32_ADD);
+            }
+        }
+        enc.i32_const(0);
+        if is_wasm64 {
+            enc.i64_const(i64::from(tls_size - init_len));
+        } else {
+            enc.i32_const((tls_size - init_len) as i32);
+        }
+        enc.memory_fill();
+    }
+    enc.into_bytes()
+}
+
+fn synthesize_init_tls(
+    ctx: &mut ModuleCtx<'_>,
+    wasm_funcs: &mut Vec<WasmFunc>,
+    passive_tls_seg: Option<(u32, u32)>,
+    tls_size: u32,
+) -> u32 {
+    let ptr_ty = ctx.ptr_ty();
+    let type_idx = ctx.intern_type(WasmFuncType {
+        params: vec![ptr_ty],
+        results: Vec::new(),
+    });
+    let body = encode_init_tls_body(ctx.is_wasm64(), passive_tls_seg, tls_size);
+    let wasm_idx = (ctx.imports.len() + wasm_funcs.len()) as u32;
+    wasm_funcs.push(WasmFunc {
+        name: String::from("__wasm_init_tls"),
+        ent_pc: usize::MAX,
+        type_idx,
+        locals: Vec::new(),
+        body,
+        relocs: Vec::new(),
+        debug: None,
+    });
+    wasm_idx
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1344,10 +1732,18 @@ fn patch_relocs(
     data_base: u32,
     tls_base: u32,
 ) -> Result<(), C5Error> {
+    let is_64 = ctx.is_wasm64();
+    let write_ptr = |buf: &mut [u8], at: usize, val: u64| {
+        if is_64 {
+            buf[at..at + 8].copy_from_slice(&val.to_le_bytes());
+        } else {
+            buf[at..at + 4].copy_from_slice(&(val as u32).to_le_bytes());
+        }
+    };
     for r in data_relocs {
         let at = r.data_offset as usize;
-        let val = data_base.wrapping_add(r.target_offset as u32);
-        bytes[at..at + 4].copy_from_slice(&val.to_le_bytes());
+        let val = u64::from(data_base).wrapping_add(r.target_offset);
+        write_ptr(bytes, at, val);
     }
     for r in code_relocs {
         let at = r.data_offset as usize;
@@ -1364,14 +1760,14 @@ fn patch_relocs(
             Some(idx) => ctx.table_slot_for(idx),
             None => 0,
         };
-        let val = slot.wrapping_add_signed(r.addend as i32);
-        bytes[at..at + 4].copy_from_slice(&val.to_le_bytes());
+        let val = u64::from(slot).wrapping_add_signed(r.addend);
+        write_ptr(bytes, at, val);
     }
     for r in extern_data_relocs {
         let at = r.data_offset as usize;
         let addr = resolve_named_data_or_code(ctx, program, &r.symbol_name, data_base, tls_base)?;
-        let val = addr.wrapping_add_signed(r.addend as i32);
-        bytes[at..at + 4].copy_from_slice(&val.to_le_bytes());
+        let val = u64::from(addr).wrapping_add_signed(r.addend);
+        write_ptr(bytes, at, val);
     }
     Ok(())
 }
@@ -1416,6 +1812,7 @@ fn build_exports(
     program: &Program,
     wasm_funcs: &[WasmFunc],
     ctors_idx: Option<u32>,
+    init_tls_idx: Option<u32>,
 ) -> Vec<WasmExport> {
     let mut exports = vec![
         WasmExport {
@@ -1434,6 +1831,23 @@ fn build_exports(
             index: 2,
         },
     ];
+    if ctx.wasm_atomics {
+        exports.push(WasmExport {
+            name: String::from("__tls_base"),
+            kind: desc::GLOBAL,
+            index: GLOBAL_TLS_BASE,
+        });
+        exports.push(WasmExport {
+            name: String::from("__tls_size"),
+            kind: desc::GLOBAL,
+            index: GLOBAL_TLS_SIZE,
+        });
+        exports.push(WasmExport {
+            name: String::from("__tls_align"),
+            kind: desc::GLOBAL,
+            index: GLOBAL_TLS_ALIGN,
+        });
+    }
     let mut exported_names: BTreeSet<String> = exports.iter().map(|e| e.name.clone()).collect();
     let import_count = ctx.imports.len() as u32;
 
@@ -1449,6 +1863,9 @@ fn build_exports(
 
     if let Some(idx) = ctors_idx {
         push_fn_export(String::from("__wasm_call_ctors"), idx);
+    }
+    if let Some(idx) = init_tls_idx {
+        push_fn_export(String::from("__wasm_init_tls"), idx);
     }
 
     for (i, wf) in wasm_funcs.iter().enumerate() {
@@ -1848,7 +2265,11 @@ fn build_reloc_data_segments(
                     .copied()
                     .unwrap_or(0);
                 let at = r.data_offset as usize;
-                bytes[at..at + 4].copy_from_slice(&(id as u32).to_le_bytes());
+                if ctx.is_wasm64() {
+                    bytes[at..at + 8].copy_from_slice(&u64::from(id as u32).to_le_bytes());
+                } else {
+                    bytes[at..at + 4].copy_from_slice(&(id as u32).to_le_bytes());
+                }
             }
         }
         let off = next_offset(bytes.len() as u32, seg_i);
@@ -1856,6 +2277,7 @@ fn build_reloc_data_segments(
         segs.push(WasmDataSeg {
             offset: off,
             bytes,
+            passive: false,
             relocs,
         });
     }
@@ -1877,6 +2299,7 @@ fn build_reloc_data_segments(
         segs.push(WasmDataSeg {
             offset: off,
             bytes: vec![0u8; len],
+            passive: false,
             relocs: Vec::new(),
         });
     }
@@ -1895,6 +2318,7 @@ fn build_reloc_data_segments(
         segs.push(WasmDataSeg {
             offset: off,
             bytes,
+            passive: false,
             relocs,
         });
     }
@@ -1905,6 +2329,7 @@ fn build_reloc_data_segments(
         segs.push(WasmDataSeg {
             offset: off,
             bytes: vec![0u8; len],
+            passive: false,
             relocs: Vec::new(),
         });
     }
@@ -1919,10 +2344,38 @@ fn collect_reloc_data_entries(
     code_relocs: &[crate::c5::program::CodeReloc],
     extern_data_relocs: &[crate::c5::program::ExternDataReloc],
 ) -> Result<Vec<WasmReloc>, C5Error> {
+    let is_64 = ctx.is_wasm64();
+    let ptr_width = if is_64 { 8 } else { 4 };
+    let mem_kind = if is_64 {
+        reloc_type::MEMORY_ADDR_I64
+    } else {
+        reloc_type::MEMORY_ADDR_I32
+    };
+    let table_kind = |addend: i64| -> (u8, i32) {
+        if addend == 0 {
+            (
+                if is_64 {
+                    reloc_type::TABLE_INDEX_I64
+                } else {
+                    reloc_type::TABLE_INDEX_I32
+                },
+                0,
+            )
+        } else {
+            (
+                if is_64 {
+                    reloc_type::TABLE_INDEX_I64_ADDEND
+                } else {
+                    reloc_type::TABLE_INDEX_I32_ADDEND
+                },
+                addend as i32,
+            )
+        }
+    };
     let mut out = Vec::new();
     for r in data_relocs {
         let at = r.data_offset as usize;
-        bytes[at..at + 4].copy_from_slice(&0u32.to_le_bytes());
+        bytes[at..at + ptr_width].fill(0);
         let weak_sym = r.target_sym.and_then(|si| {
             let sym = program.symbols.get(si as usize)?;
             if sym.is_weak && sym.linkage != Linkage::Internal {
@@ -1934,7 +2387,7 @@ fn collect_reloc_data_entries(
         if let Some(sym_idx) = weak_sym {
             let addend = (r.target_offset as i64 - r.target_anchor as i64) as i32;
             out.push(WasmReloc {
-                kind: reloc_type::MEMORY_ADDR_I32,
+                kind: mem_kind,
                 offset: at as u32,
                 index: sym_idx,
                 addend,
@@ -1945,7 +2398,7 @@ fn collect_reloc_data_entries(
             false,
         ) {
             out.push(WasmReloc {
-                kind: reloc_type::MEMORY_ADDR_I32,
+                kind: mem_kind,
                 offset: at as u32,
                 index: sym_idx,
                 addend,
@@ -1954,7 +2407,7 @@ fn collect_reloc_data_entries(
     }
     for r in code_relocs {
         let at = r.data_offset as usize;
-        bytes[at..at + 4].copy_from_slice(&0u32.to_le_bytes());
+        bytes[at..at + ptr_width].fill(0);
         let wasm_idx = if let Some(&(_, bi)) = program
             .sys_trampolines
             .iter()
@@ -1967,11 +2420,7 @@ fn collect_reloc_data_entries(
         if let Some(idx) = wasm_idx {
             let _ = ctx.reloc.ensure_indirect_table_sym();
             let sym_idx = ctx.reloc.fn_sym_by_wasm_idx[&idx];
-            let (kind, addend) = if r.addend == 0 {
-                (reloc_type::TABLE_INDEX_I32, 0)
-            } else {
-                (reloc_type::TABLE_INDEX_I32_ADDEND, r.addend as i32)
-            };
+            let (kind, addend) = table_kind(r.addend);
             out.push(WasmReloc {
                 kind,
                 offset: at as u32,
@@ -1982,14 +2431,10 @@ fn collect_reloc_data_entries(
     }
     for r in extern_data_relocs {
         let at = r.data_offset as usize;
-        bytes[at..at + 4].copy_from_slice(&0u32.to_le_bytes());
+        bytes[at..at + ptr_width].fill(0);
         if let Some(&fn_sym) = ctx.reloc.fn_sym_by_name.get(&r.symbol_name) {
             let _ = ctx.reloc.ensure_indirect_table_sym();
-            let (kind, addend) = if r.addend == 0 {
-                (reloc_type::TABLE_INDEX_I32, 0)
-            } else {
-                (reloc_type::TABLE_INDEX_I32_ADDEND, r.addend as i32)
-            };
+            let (kind, addend) = table_kind(r.addend);
             out.push(WasmReloc {
                 kind,
                 offset: at as u32,
@@ -2008,7 +2453,7 @@ fn collect_reloc_data_entries(
                 .reloc
                 .ensure_undef_data_sym(&r.symbol_name, is_weak, is_tls);
             out.push(WasmReloc {
-                kind: reloc_type::MEMORY_ADDR_I32,
+                kind: mem_kind,
                 offset: at as u32,
                 index: sym_idx,
                 addend: r.addend as i32,

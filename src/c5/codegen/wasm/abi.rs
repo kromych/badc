@@ -343,8 +343,8 @@ fn return_results(ret: ReturnLowering) -> Vec<ValType> {
     }
 }
 
-/// Variadic argument buffer alignment and stride matching `clang --target=wasm32`.
-pub(crate) fn va_arg_wasm_layout(desc: VaArgDesc) -> VaArgLayout {
+/// Variadic argument buffer alignment and stride matching `clang --target=wasm32`/`wasm64`.
+pub(crate) fn va_arg_wasm_layout(desc: VaArgDesc, target: Target) -> VaArgLayout {
     if desc.kind == VaArgDesc::NONE {
         return VaArgLayout {
             align: 1,
@@ -354,9 +354,10 @@ pub(crate) fn va_arg_wasm_layout(desc: VaArgDesc) -> VaArgLayout {
         };
     }
     if desc.by_ref {
+        let ptr = target.ptr_width_bytes() as u32;
         return VaArgLayout {
-            align: 4,
-            stride: 4,
+            align: ptr,
+            stride: ptr,
             by_ref: true,
             is_empty: false,
         };
@@ -425,7 +426,7 @@ mod tests {
             eightbytes: 0,
         };
         assert_eq!(
-            va_arg_wasm_layout(int_d),
+            va_arg_wasm_layout(int_d, Target::Wasm32),
             VaArgLayout {
                 align: 4,
                 stride: 4,
@@ -436,7 +437,7 @@ mod tests {
 
         let ll_d = VaArgDesc { size: 8, ..int_d };
         assert_eq!(
-            va_arg_wasm_layout(ll_d),
+            va_arg_wasm_layout(ll_d, Target::Wasm32),
             VaArgLayout {
                 align: 8,
                 stride: 8,
@@ -451,10 +452,19 @@ mod tests {
             ..int_d
         };
         assert_eq!(
-            va_arg_wasm_layout(byref_d),
+            va_arg_wasm_layout(byref_d, Target::Wasm32),
             VaArgLayout {
                 align: 4,
                 stride: 4,
+                by_ref: true,
+                is_empty: false,
+            }
+        );
+        assert_eq!(
+            va_arg_wasm_layout(byref_d, Target::Wasm64),
+            VaArgLayout {
+                align: 8,
+                stride: 8,
                 by_ref: true,
                 is_empty: false,
             }
@@ -466,7 +476,7 @@ mod tests {
             ..int_d
         };
         assert_eq!(
-            va_arg_wasm_layout(ld_d),
+            va_arg_wasm_layout(ld_d, Target::Wasm32),
             VaArgLayout {
                 align: 16,
                 stride: 16,

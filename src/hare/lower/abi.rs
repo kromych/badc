@@ -374,7 +374,9 @@ pub(crate) fn classify_param_abi_variadic(
                 ParamAbi::AggByRef { size, align }
             }
         }
-        Target::Wasm32 | Target::Wasm32Wasi => ParamAbi::AggByRef { size, align },
+        Target::Wasm32 | Target::Wasm32Wasi | Target::Wasm64 | Target::Wasm64Wasi => {
+            ParamAbi::AggByRef { size, align }
+        }
     }
 }
 
@@ -411,7 +413,7 @@ pub(crate) fn build_va_arg_desc(ts: &TypeStore, target: Target, ty: TypeId) -> (
         Target::WindowsAarch64 => agg.size > 16,
         Target::WindowsX64 => !matches!(agg.size, 1 | 2 | 4 | 8),
         Target::LinuxX64 => false,
-        Target::Wasm32 | Target::Wasm32Wasi => true,
+        Target::Wasm32 | Target::Wasm32Wasi | Target::Wasm64 | Target::Wasm64Wasi => true,
     };
     let slot_align = arg_align(agg.align, agg.member_align, abi_obj).clamp(8, 16);
     if by_ref {
@@ -498,6 +500,8 @@ pub(crate) fn classify_return_abi(ts: &TypeStore, target: Target, ty: TypeId) ->
                 ReturnAbi::AggIndirect(desc)
             }
         }
-        Target::Wasm32 | Target::Wasm32Wasi => ReturnAbi::AggOutPtr { size, align },
+        Target::Wasm32 | Target::Wasm32Wasi | Target::Wasm64 | Target::Wasm64Wasi => {
+            ReturnAbi::AggOutPtr { size, align }
+        }
     }
 }

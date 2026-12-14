@@ -51,26 +51,70 @@ pub(crate) fn render(build: &WasmBuild) -> String {
         func_names.push(&f.name);
     }
 
+    let ptr_ty = if build.is_wasm64 { "i64" } else { "i32" };
+    let ptr_const = if build.is_wasm64 {
+        "i64.const"
+    } else {
+        "i32.const"
+    };
+
     if !build.table_elems.is_empty() || build.has_indirect_call {
         let sz = build.table_elems.len() + 1;
-        let _ = writeln!(out, "  (table (;0;) {sz} funcref)");
+        if build.is_wasm64 {
+            let _ = writeln!(out, "  (table (;0;) i64 {sz} funcref)");
+        } else {
+            let _ = writeln!(out, "  (table (;0;) {sz} funcref)");
+        }
     }
-    let _ = writeln!(out, "  (memory (;0;) {})", build.initial_pages);
+    if !build.import_memory {
+        let _ = write!(out, "  (memory (;0;)");
+        if build.is_wasm64 {
+            let _ = write!(out, " i64");
+        }
+        let _ = write!(out, " {}", build.initial_pages);
+        if let Some(max) = build.max_pages {
+            let _ = write!(out, " {max}");
+        }
+        if build.shared_memory {
+            let _ = write!(out, " shared");
+        }
+        let _ = writeln!(out, ")");
+    }
+    for (i, &ty_idx) in build.tags.iter().enumerate() {
+        let _ = writeln!(out, "  (tag (;{i};) (type {ty_idx}))");
+    }
     let _ = writeln!(
         out,
-        "  (global $__stack_pointer (;0;) (mut i32) (i32.const {}))",
+        "  (global $__stack_pointer (;0;) (mut {ptr_ty}) ({ptr_const} {}))",
         build.stack_top
     );
     let _ = writeln!(
         out,
-        "  (global $__data_end (;1;) i32 (i32.const {}))",
+        "  (global $__data_end (;1;) {ptr_ty} ({ptr_const} {}))",
         build.data_end
     );
     let _ = writeln!(
         out,
-        "  (global $__heap_base (;2;) i32 (i32.const {}))",
+        "  (global $__heap_base (;2;) {ptr_ty} ({ptr_const} {}))",
         build.heap_base
     );
+    if build.shared_memory {
+        let _ = writeln!(
+            out,
+            "  (global $__tls_base (;3;) (mut {ptr_ty}) ({ptr_const} {}))",
+            build.tls_base
+        );
+        let _ = writeln!(
+            out,
+            "  (global $__tls_size (;4;) {ptr_ty} ({ptr_const} {}))",
+            build.tls_size
+        );
+        let _ = writeln!(
+            out,
+            "  (global $__tls_align (;5;) {ptr_ty} ({ptr_const} {}))",
+            build.tls_align
+        );
+    }
 
     for exp in &build.exports {
         let kind = match exp.kind {
@@ -78,6 +122,7 @@ pub(crate) fn render(build: &WasmBuild) -> String {
             desc::TABLE => "table",
             desc::MEMORY => "memory",
             desc::GLOBAL => "global",
+            desc::TAG => "tag",
             _ => "func",
         };
         let _ = writeln!(
@@ -88,7 +133,7 @@ pub(crate) fn render(build: &WasmBuild) -> String {
     }
 
     if !build.table_elems.is_empty() {
-        let _ = write!(out, "  (elem (;0;) (i32.const 1) func");
+        let _ = write!(out, "  (elem (;0;) ({ptr_const} 1) func");
         for &idx in &build.table_elems {
             let name = func_names.get(idx as usize).copied().unwrap_or("");
             let _ = write!(out, " ${name}");
@@ -128,7 +173,11 @@ pub(crate) fn render(build: &WasmBuild) -> String {
     }
 
     for (i, seg) in build.data_segments.iter().enumerate() {
-        let _ = write!(out, "  (data (;{i};) (i32.const {}) \"", seg.offset);
+        if seg.passive {
+            let _ = write!(out, "  (data (;{i};) \"");
+        } else {
+            let _ = write!(out, "  (data (;{i};) ({ptr_const} {}) \"", seg.offset);
+        }
         for &b in &seg.bytes {
             if b.is_ascii_graphic() && b != b'"' && b != b'\\' {
                 out.push(b as char);
@@ -177,12 +226,50 @@ fn disassemble_body(code: &[u8], func_names: &[&str], out: &mut String) {
                     _ => "if",
                 };
                 write_indent(out, indent);
-                let bt = read_block_type(code, &mut pos);
-                if bt.is_empty() {
-                    let _ = writeln!(out, "{name}");
-                } else {
-                    let _ = writeln!(out, "{name} {bt}");
+                let _ = write!(out, "{name}");
+                write_block_type(code, &mut pos, out);
+                out.push('\n');
+                indent += 1;
+            }
+            0x08 => {
+                let tag = read_u32_leb(code, &mut pos);
+                write_indent(out, indent);
+                let _ = writeln!(out, "throw {tag}");
+            }
+            0x1F => {
+                write_indent(out, indent);
+                let _ = write!(out, "try_table");
+                write_block_type(code, &mut pos, out);
+                let ncatches = read_u32_leb(code, &mut pos);
+                for _ in 0..ncatches {
+                    if pos >= code.len() {
+                        break;
+                    }
+                    let kind = code[pos];
+                    pos += 1;
+                    match kind {
+                        0x00 => {
+                            let tag = read_u32_leb(code, &mut pos);
+                            let label = read_u32_leb(code, &mut pos);
+                            let _ = write!(out, " (catch {tag} {label})");
+                        }
+                        0x01 => {
+                            let tag = read_u32_leb(code, &mut pos);
+                            let label = read_u32_leb(code, &mut pos);
+                            let _ = write!(out, " (catch_ref {tag} {label})");
+                        }
+                        0x02 => {
+                            let label = read_u32_leb(code, &mut pos);
+                            let _ = write!(out, " (catch_all {label})");
+                        }
+                        0x03 => {
+                            let label = read_u32_leb(code, &mut pos);
+                            let _ = write!(out, " (catch_all_ref {label})");
+                        }
+                        _ => {}
+                    }
                 }
+                out.push('\n');
                 indent += 1;
             }
             0x0C | 0x0D => {
@@ -202,20 +289,26 @@ fn disassemble_body(code: &[u8], func_names: &[&str], out: &mut String) {
                 let def = read_u32_leb(code, &mut pos);
                 let _ = writeln!(out, " {def}");
             }
-            0x10 => {
+            0x10 | 0x12 => {
                 let idx = read_u32_leb(code, &mut pos);
+                let mnem = if op == 0x10 { "call" } else { "return_call" };
                 write_indent(out, indent);
                 if let Some(name) = func_names.get(idx as usize) {
-                    let _ = writeln!(out, "call ${name}");
+                    let _ = writeln!(out, "{mnem} ${name}");
                 } else {
-                    let _ = writeln!(out, "call {idx}");
+                    let _ = writeln!(out, "{mnem} {idx}");
                 }
             }
-            0x11 => {
+            0x11 | 0x13 => {
                 let ty = read_u32_leb(code, &mut pos);
                 let tbl = read_u32_leb(code, &mut pos);
+                let mnem = if op == 0x11 {
+                    "call_indirect"
+                } else {
+                    "return_call_indirect"
+                };
                 write_indent(out, indent);
-                let _ = writeln!(out, "call_indirect (type {ty}) ;; table {tbl}");
+                let _ = writeln!(out, "{mnem} (type {ty}) ;; table {tbl}");
             }
             0x20..=0x24 => {
                 let idx = read_u32_leb(code, &mut pos);
@@ -240,7 +333,7 @@ fn disassemble_body(code: &[u8], func_names: &[&str], out: &mut String) {
             }
             0x28..=0x3E => {
                 let align = read_u32_leb(code, &mut pos);
-                let off = read_u32_leb(code, &mut pos);
+                let off = read_u64_leb(code, &mut pos);
                 write_indent(out, indent);
                 let mnem = mem_mnemonic(op);
                 if off != 0 {
@@ -306,6 +399,15 @@ fn disassemble_body(code: &[u8], func_names: &[&str], out: &mut String) {
                     7 => {
                         let _ = writeln!(out, "i64.trunc_sat_f64_u");
                     }
+                    8 => {
+                        let seg = read_u32_leb(code, &mut pos);
+                        let _mem = read_u32_leb(code, &mut pos);
+                        let _ = writeln!(out, "memory.init {seg}");
+                    }
+                    9 => {
+                        let seg = read_u32_leb(code, &mut pos);
+                        let _ = writeln!(out, "data.drop {seg}");
+                    }
                     10 => {
                         pos += 2;
                         let _ = writeln!(out, "memory.copy");
@@ -324,6 +426,11 @@ fn disassemble_body(code: &[u8], func_names: &[&str], out: &mut String) {
                 write_indent(out, indent);
                 disassemble_simd(sub, code, &mut pos, out);
             }
+            0xFE => {
+                let sub = read_u32_leb(code, &mut pos);
+                write_indent(out, indent);
+                disassemble_atomic(sub, code, &mut pos, out);
+            }
             _ => {
                 write_indent(out, indent);
                 let _ = writeln!(out, "{}", simple_mnemonic(op));
@@ -337,25 +444,64 @@ fn global_label(idx: u32) -> &'static str {
         0 => "$__stack_pointer",
         1 => "$__data_end",
         2 => "$__heap_base",
+        3 => "$__tls_base",
+        4 => "$__tls_size",
+        5 => "$__tls_align",
         _ => "$g",
     }
 }
 
-fn read_block_type(code: &[u8], pos: &mut usize) -> &'static str {
+fn write_block_type(code: &[u8], pos: &mut usize, out: &mut String) {
     if *pos >= code.len() {
-        return "";
+        return;
     }
     let b = code[*pos];
-    *pos += 1;
     match b {
-        0x40 => "",
-        x if x == ValType::I32.byte() => "(result i32)",
-        x if x == ValType::I64.byte() => "(result i64)",
-        x if x == ValType::F32.byte() => "(result f32)",
-        x if x == ValType::F64.byte() => "(result f64)",
-        x if x == ValType::V128.byte() => "(result v128)",
-        _ => "",
+        0x40 => *pos += 1,
+        x if x == ValType::I32.byte() => {
+            *pos += 1;
+            let _ = write!(out, " (result i32)");
+        }
+        x if x == ValType::I64.byte() => {
+            *pos += 1;
+            let _ = write!(out, " (result i64)");
+        }
+        x if x == ValType::F32.byte() => {
+            *pos += 1;
+            let _ = write!(out, " (result f32)");
+        }
+        x if x == ValType::F64.byte() => {
+            *pos += 1;
+            let _ = write!(out, " (result f64)");
+        }
+        x if x == ValType::V128.byte() => {
+            *pos += 1;
+            let _ = write!(out, " (result v128)");
+        }
+        _ => {
+            let idx = read_i64_leb(code, pos);
+            if idx >= 0 {
+                let _ = write!(out, " (type {idx})");
+            }
+        }
     }
+}
+
+fn read_u64_leb(code: &[u8], pos: &mut usize) -> u64 {
+    let mut res = 0u64;
+    let mut shift = 0u32;
+    while *pos < code.len() {
+        let b = code[*pos];
+        *pos += 1;
+        if shift < 64 {
+            res |= u64::from(b & 0x7F).wrapping_shl(shift);
+        }
+        if b & 0x80 == 0 {
+            break;
+        }
+        shift += 7;
+    }
+    res
 }
 
 fn read_u32_leb(code: &[u8], pos: &mut usize) -> u32 {
@@ -571,7 +717,7 @@ fn disassemble_simd(sub: u32, code: &[u8], pos: &mut usize, out: &mut String) {
     match sub {
         0x00 | 0x0B => {
             let align = read_u32_leb(code, pos);
-            let offset = read_u32_leb(code, pos);
+            let offset = read_u64_leb(code, pos);
             let name = if sub == 0x00 { "v128.load" } else { "v128.store" };
             let _ = write!(out, "{name}");
             if offset != 0 {
@@ -764,6 +910,81 @@ fn disassemble_simd(sub: u32, code: &[u8], pos: &mut usize, out: &mut String) {
                 }
             };
             let _ = writeln!(out, "{mnem}");
+        }
+    }
+}
+
+fn disassemble_atomic(sub: u32, code: &[u8], pos: &mut usize, out: &mut String) {
+    if sub == 0x03 {
+        if *pos < code.len() {
+            *pos += 1;
+        }
+        let _ = writeln!(out, "atomic.fence");
+        return;
+    }
+    let align = read_u32_leb(code, pos);
+    let offset = read_u64_leb(code, pos);
+    let write_memarg = |out: &mut String| {
+        if offset != 0 {
+            let _ = write!(out, " offset={offset}");
+        }
+        let _ = writeln!(out, " align={}", 1u32 << align);
+    };
+    match sub {
+        0x00 => {
+            let _ = write!(out, "memory.atomic.notify");
+            write_memarg(out);
+        }
+        0x01 => {
+            let _ = write!(out, "memory.atomic.wait32");
+            write_memarg(out);
+        }
+        0x02 => {
+            let _ = write!(out, "memory.atomic.wait64");
+            write_memarg(out);
+        }
+        0x10..=0x1D => {
+            let mnem = match sub {
+                0x10 => "i32.atomic.load",
+                0x11 => "i64.atomic.load",
+                0x12 => "i32.atomic.load8_u",
+                0x13 => "i32.atomic.load16_u",
+                0x14 => "i64.atomic.load8_u",
+                0x15 => "i64.atomic.load16_u",
+                0x16 => "i64.atomic.load32_u",
+                0x17 => "i32.atomic.store",
+                0x18 => "i64.atomic.store",
+                0x19 => "i32.atomic.store8",
+                0x1A => "i32.atomic.store16",
+                0x1B => "i64.atomic.store8",
+                0x1C => "i64.atomic.store16",
+                _ => "i64.atomic.store32",
+            };
+            let _ = write!(out, "{mnem}");
+            write_memarg(out);
+        }
+        0x1E..=0x4E => {
+            const OPS: [&str; 7] = ["add", "sub", "and", "or", "xor", "xchg", "cmpxchg"];
+            const SLOTS: [(&str, &str); 7] = [
+                ("i32", ""),
+                ("i64", ""),
+                ("i32", "8"),
+                ("i32", "16"),
+                ("i64", "8"),
+                ("i64", "16"),
+                ("i64", "32"),
+            ];
+            let op_name = OPS[((sub - 0x1E) / 7) as usize];
+            let (ty, suf) = SLOTS[((sub - 0x1E) % 7) as usize];
+            if suf.is_empty() {
+                let _ = write!(out, "{ty}.atomic.rmw.{op_name}");
+            } else {
+                let _ = write!(out, "{ty}.atomic.rmw{suf}.{op_name}_u");
+            }
+            write_memarg(out);
+        }
+        _ => {
+            let _ = writeln!(out, "atomic.0x{sub:x}");
         }
     }
 }

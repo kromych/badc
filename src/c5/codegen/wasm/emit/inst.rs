@@ -87,12 +87,10 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                 })?;
                 self.enc.local_get(fp);
                 if fp_off != 0 {
-                    self.enc.i32_const(fp_off as i32);
-                    self.enc.op(op::I32_ADD);
+                    self.emit_ptr_const(u64::from(fp_off));
+                    self.emit_ptr_add();
                 }
-                if self.val_type(v) == ValType::I64 {
-                    self.enc.op(op::I64_EXTEND_I32_U);
-                }
+                self.emit_convert(self.ptr_ty(), self.val_type(v));
                 self.store_dst(v);
             }
 
@@ -347,7 +345,7 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                 expected,
                 desired,
                 ..
-            } => self.emit_atomic_cas16(v, *addr, *expected, *desired),
+            } => self.emit_atomic_cas16(v, *addr, *expected, *desired)?,
 
             // Calls
             Inst::Call { target_pc, call } => {

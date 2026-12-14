@@ -1096,8 +1096,8 @@ impl<'a> ModuleIrGen<'a> {
                 Target::MacOSAarch64 => "/usr/lib/libSystem.B.dylib",
                 Target::LinuxX64 | Target::LinuxAarch64 => "libc.so.6",
                 Target::WindowsX64 | Target::WindowsAarch64 => "msvcrt.dll",
-                Target::Wasm32 => "env",
-                Target::Wasm32Wasi => "wasi_snapshot_preview1",
+                Target::Wasm32 | Target::Wasm64 => "env",
+                Target::Wasm32Wasi | Target::Wasm64Wasi => "wasi_snapshot_preview1",
             };
             alloc::vec![DylibSpec {
                 name: String::from("libc"),

@@ -225,12 +225,17 @@ impl<'a> ParamEntry<'a> {
         // convention's.
         let abi_target = target.abi_row(fun.conv);
         let param_tys = &fun.param_tys[..];
-        // System V AMD64 3.2.3, Win64, and Wasm32 pass the result address as
+        // System V AMD64 3.2.3, Win64, and Wasm pass the result address as
         // integer argument 0, to a variadic definition as well.
         let hidden = ret_outptr
             && matches!(
                 abi_target,
-                Target::LinuxX64 | Target::WindowsX64 | Target::Wasm32 | Target::Wasm32Wasi
+                Target::LinuxX64
+                    | Target::WindowsX64
+                    | Target::Wasm32
+                    | Target::Wasm32Wasi
+                    | Target::Wasm64
+                    | Target::Wasm64Wasi
             );
         let shift = usize::from(hidden);
         b.set_n_params(shift + fun.n_params);

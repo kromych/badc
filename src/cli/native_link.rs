@@ -372,6 +372,9 @@ pub(crate) fn embedded_compile_options(cli: &Cli, label: &str) -> badc::CompileO
         .with_no_fp_regs(cli.codegen.no_fp_regs)
         .with_x86_features(cli.codegen.x86_features)
         .with_wasm_simd128(cli.codegen.wasm_simd128)
+        .with_wasm_tail_call(cli.codegen.wasm_tail_call)
+        .with_wasm_exceptions(cli.codegen.wasm_exceptions)
+        .with_wasm_atomics(cli.codegen.wasm_atomics)
         .with_elf_class(cli.codegen.elf_class)
         .with_code_model(cli.codegen.code_model)
 }
@@ -2093,6 +2096,7 @@ fn link_wasm_image(
         pull_wasi_libc: hosted_wasi && sysroot_libc.is_none(),
         strip_debug: cli.link.strip_debug,
         required: cli.link.required.clone(),
+        shared_memory: cli.codegen.wasm_atomics,
         ..badc::WasmLinkOptions::default()
     };
     if let Some(sz) = cli.link.stack_size {

@@ -262,6 +262,9 @@ pub(crate) fn tu_compile_options(
         .with_no_fp_regs(cfg.reloc_opts.no_fp_regs)
         .with_x86_features(cfg.reloc_opts.x86_features)
         .with_wasm_simd128(cfg.reloc_opts.wasm_simd128)
+        .with_wasm_tail_call(cfg.reloc_opts.wasm_tail_call)
+        .with_wasm_exceptions(cfg.reloc_opts.wasm_exceptions)
+        .with_wasm_atomics(cfg.reloc_opts.wasm_atomics)
         .with_code_model(cfg.reloc_opts.code_model);
     if let Some(r) = recompile {
         opts.force_includes.extend(r.auto_headers.iter().cloned());

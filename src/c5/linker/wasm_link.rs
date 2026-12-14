@@ -29,12 +29,13 @@ use super::wasm_object::{WasmObject, is_wasm_object, parse_wasm_object};
 use crate::c5::codegen::wasm::abi::WasmFuncType;
 use crate::c5::codegen::wasm::debug::WasmRawDwarf;
 use crate::c5::codegen::wasm::encode::{
-    ValType, WasmEncoder, desc, op, patch_i32_leb_padded5, patch_u32_leb_padded5,
+    ValType, WasmEncoder, desc, op, patch_i32_leb_padded5, patch_i64_leb_padded10,
+    patch_u32_leb_padded5, patch_u64_leb_padded10,
 };
 use crate::c5::codegen::wasm::reloc::{WasmReloc, reloc_type, sym_flag, sym_kind};
 use crate::c5::codegen::wasm::{
-    DEFAULT_STACK_SIZE, GLOBAL_STACK_POINTER, WASM_PAGE_SIZE, WasmBuild, WasmDataSeg, WasmExport,
-    WasmFunc, WasmImport,
+    DEFAULT_STACK_SIZE, GLOBAL_STACK_POINTER, GLOBAL_TLS_ALIGN, GLOBAL_TLS_BASE, GLOBAL_TLS_SIZE,
+    WASM_PAGE_SIZE, WasmBuild, WasmDataSeg, WasmExport, WasmFunc, WasmImport, encode_init_tls_body,
 };
 use crate::c5::codegen::{NativeOptions, OutputKind, Target};
 use crate::c5::diag::Code;
@@ -69,6 +70,8 @@ pub struct WasmLinkOptions {
     pub strip_debug: bool,
     /// Undefined symbols forced into the link (`-u <sym>`).
     pub required: Vec<String>,
+    /// Emit shared linear memory, `$__tls_base` globals, and `__wasm_init_tls` (`-matomics`).
+    pub shared_memory: bool,
 }
 
 impl Default for WasmLinkOptions {
@@ -89,6 +92,7 @@ impl Default for WasmLinkOptions {
             pull_wasi_libc: false,
             strip_debug: false,
             required: Vec::new(),
+            shared_memory: false,
         }
     }
 }
@@ -135,6 +139,22 @@ pub fn link_wasm_items(
 
     // 1. Ingest objects, pull needed archive members, and pull on-demand compiler-rt.
     let (objs, on_demand_start) = collect_objects(items, options)?;
+    let is_wasm64 = options.target.is_wasm64();
+    for obj in &objs[..on_demand_start] {
+        if obj.is_wasm64 != is_wasm64 {
+            let obj_arch = if obj.is_wasm64 { "wasm64" } else { "wasm32" };
+            let tgt_arch = if is_wasm64 { "wasm64" } else { "wasm32" };
+            return Err(link_err(
+                Code::LINK,
+                MODULE,
+                &format!(
+                    "`{}` targets `{obj_arch}`, incompatible with link target `{tgt_arch}`",
+                    obj.source
+                ),
+            ));
+        }
+    }
+    let shared_memory = options.shared_memory || objs.iter().any(|o| o.shared_memory);
 
     // 2. Build the global symbol table with strong/weak resolution.
     let globals = resolve_global_defs(&objs, on_demand_start)?;
@@ -147,22 +167,46 @@ pub fn link_wasm_items(
     //    verify no live strong symbol remains undefined.
     let mut plan = build_link_plan(&objs, &globals, &live_funcs, &live_segs, &roots, options)?;
 
-    // 5. Assign final function indices, synthesize `__wasm_call_ctors`, and
-    //    merge indirect `table 0` slots across all live functions and data.
-    assign_indices_and_table(&objs, &globals, &live_funcs, &live_segs, &mut plan, options)?;
+    // 5. Assign final function indices, synthesize `__wasm_call_ctors` /
+    //    `__wasm_init_tls`, and merge indirect `table 0` slots.
+    assign_indices_and_table(
+        &objs,
+        &globals,
+        &live_funcs,
+        &live_segs,
+        &mut plan,
+        shared_memory,
+        options,
+    )?;
 
     // 6. Compute stack-first linear memory layout and check page limits.
-    let mem = layout_memory(&objs, &live_segs, options)?;
+    let mem = layout_memory(&objs, &live_segs, shared_memory, options)?;
 
     // 7. Patch `reloc.CODE` and `reloc.DATA` entries and emit final bodies/segments.
-    let (final_funcs, final_data) =
-        patch_and_emit(&objs, &globals, &live_funcs, &live_segs, &plan, &mem, options)?;
+    let (final_funcs, final_data) = patch_and_emit(
+        &objs,
+        &globals,
+        &live_funcs,
+        &live_segs,
+        &plan,
+        &mem,
+        shared_memory,
+        options,
+    )?;
 
     // 8. Merge and relocate optional DWARF 4 custom sections (`.debug_*`).
     let raw_dwarf = merge_debug_sections(&objs, &globals, &plan, &final_funcs, options)?;
 
     // 9. Assemble final exports and serialize `.wasm`.
-    let exports = build_final_exports(&objs, &globals, &live_funcs, &plan, &roots, options);
+    let exports = build_final_exports(
+        &objs,
+        &globals,
+        &live_funcs,
+        &plan,
+        &roots,
+        shared_memory,
+        options,
+    );
     let build = WasmBuild {
         types: plan.types,
         imports: plan.imports,
@@ -177,11 +221,17 @@ pub fn link_wasm_items(
         initial_pages: mem.initial_pages,
         max_pages: mem.max_pages,
         import_memory: options.import_memory,
+        is_wasm64,
+        shared_memory,
+        tls_base: mem.tls_base,
+        tls_size: mem.tls_size,
+        tls_align: mem.tls_align,
+        tags: plan.tags,
         relocatable: false,
         reloc_syms: Vec::new(),
         seg_infos: Vec::new(),
         init_funcs: Vec::new(),
-        uses_stack_pointer: false,
+        global_imports: Vec::new(),
         uses_indirect_table: false,
         debug_unit: None,
         raw_dwarf,
@@ -229,10 +279,15 @@ fn is_linker_defined_name(name: &str) -> bool {
             | "__indirect_function_table"
             | "__data_end"
             | "__heap_base"
+            | "__tls_base"
+            | "__tls_size"
+            | "__tls_align"
             | "__dso_handle"
             | "__memory_base"
             | "__table_base"
             | "__wasm_call_ctors"
+            | "__wasm_init_tls"
+            | "__c_longjmp"
     )
 }
 
@@ -453,21 +508,22 @@ fn cached_on_demand_pool(
     target: Target,
     wasi_libc: bool,
 ) -> Result<&'static [CachedOnDemand], C5Error> {
-    static WASM_RT_CACHE: std::sync::OnceLock<Result<Vec<CachedOnDemand>, C5Error>> =
+    static WASM32_RT_CACHE: std::sync::OnceLock<Result<Vec<CachedOnDemand>, C5Error>> =
         std::sync::OnceLock::new();
-    static WASI_LIBC_CACHE: std::sync::OnceLock<Result<Vec<CachedOnDemand>, C5Error>> =
+    static WASM32_WASI_LIBC_CACHE: std::sync::OnceLock<Result<Vec<CachedOnDemand>, C5Error>> =
         std::sync::OnceLock::new();
-    let cell = if wasi_libc && target.is_wasi() {
-        &WASI_LIBC_CACHE
-    } else {
-        &WASM_RT_CACHE
+    static WASM64_RT_CACHE: std::sync::OnceLock<Result<Vec<CachedOnDemand>, C5Error>> =
+        std::sync::OnceLock::new();
+    static WASM64_WASI_LIBC_CACHE: std::sync::OnceLock<Result<Vec<CachedOnDemand>, C5Error>> =
+        std::sync::OnceLock::new();
+    let use_wasi = wasi_libc && target.is_wasi();
+    let (cell, effective_target) = match (target.is_wasm64(), use_wasi) {
+        (false, false) => (&WASM32_RT_CACHE, Target::Wasm32),
+        (false, true) => (&WASM32_WASI_LIBC_CACHE, Target::Wasm32Wasi),
+        (true, false) => (&WASM64_RT_CACHE, Target::Wasm64),
+        (true, true) => (&WASM64_WASI_LIBC_CACHE, Target::Wasm64Wasi),
     };
-    let effective_target = if wasi_libc && target.is_wasi() {
-        Target::Wasm32Wasi
-    } else {
-        Target::Wasm32
-    };
-    cell.get_or_init(|| compile_cached_on_demand(effective_target, wasi_libc && target.is_wasi()))
+    cell.get_or_init(|| compile_cached_on_demand(effective_target, use_wasi))
         .as_deref()
         .map_err(Clone::clone)
 }
@@ -669,8 +725,13 @@ enum ResolvedSym {
     WeakUndefData,
     LinkerGlobal(u32),
     LinkerAddr(LinkerAddr),
+    Event {
+        name: String,
+        sig: WasmFuncType,
+    },
     IndirectTable,
     SynthCtors,
+    SynthInitTls,
     Unresolved(String),
 }
 
@@ -678,6 +739,9 @@ enum ResolvedSym {
 enum LinkerAddr {
     DataEnd,
     HeapBase,
+    TlsBase,
+    TlsSize,
+    TlsAlign,
     Zero,
 }
 
@@ -705,11 +769,42 @@ fn resolve_sym_ref(
             "__stack_pointer" => Ok(ResolvedSym::LinkerGlobal(GLOBAL_STACK_POINTER)),
             "__data_end" => Ok(ResolvedSym::LinkerGlobal(GLOBAL_DATA_END)),
             "__heap_base" => Ok(ResolvedSym::LinkerGlobal(GLOBAL_HEAP_BASE)),
+            "__tls_base" => Ok(ResolvedSym::LinkerGlobal(GLOBAL_TLS_BASE)),
+            "__tls_size" => Ok(ResolvedSym::LinkerGlobal(GLOBAL_TLS_SIZE)),
+            "__tls_align" => Ok(ResolvedSym::LinkerGlobal(GLOBAL_TLS_ALIGN)),
             _ => Ok(ResolvedSym::Unresolved(sym.name.clone())),
         };
     }
     if sym.kind == sym_kind::TABLE {
         return Ok(ResolvedSym::IndirectTable);
+    }
+    if sym.kind == sym_kind::EVENT {
+        let imp_cnt = obj.tag_imports.len() as u32;
+        let type_idx = if (sym.flags & sym_flag::UNDEFINED) != 0 {
+            obj.tag_imports
+                .get(sym.elem_index as usize)
+                .map(|imp| imp.type_idx)
+        } else {
+            sym.elem_index
+                .checked_sub(imp_cnt)
+                .and_then(|i| obj.tags.get(i as usize).copied())
+        };
+        let sig = type_idx
+            .and_then(|ti| obj.types.get(ti as usize).cloned())
+            .ok_or_else(|| {
+                link_err(
+                    Code::MALFORMED_INPUT,
+                    MODULE,
+                    &format!(
+                        "`{}`: tag symbol `{}` has invalid type index",
+                        obj.source, sym.name
+                    ),
+                )
+            })?;
+        return Ok(ResolvedSym::Event {
+            name: sym.name.clone(),
+            sig,
+        });
     }
 
     let is_local = (sym.flags & sym_flag::BINDING_LOCAL) != 0;
@@ -760,10 +855,14 @@ fn resolve_sym_ref(
     match sym.name.as_str() {
         "__data_end" => return Ok(ResolvedSym::LinkerAddr(LinkerAddr::DataEnd)),
         "__heap_base" => return Ok(ResolvedSym::LinkerAddr(LinkerAddr::HeapBase)),
+        "__tls_base" => return Ok(ResolvedSym::LinkerAddr(LinkerAddr::TlsBase)),
+        "__tls_size" => return Ok(ResolvedSym::LinkerAddr(LinkerAddr::TlsSize)),
+        "__tls_align" => return Ok(ResolvedSym::LinkerAddr(LinkerAddr::TlsAlign)),
         "__dso_handle" | "__memory_base" | "__table_base" => {
             return Ok(ResolvedSym::LinkerAddr(LinkerAddr::Zero));
         }
         "__wasm_call_ctors" => return Ok(ResolvedSym::SynthCtors),
+        "__wasm_init_tls" => return Ok(ResolvedSym::SynthInitTls),
         _ => {}
     }
 
@@ -1048,6 +1147,8 @@ struct LinkPlan {
     type_remap: BTreeMap<(usize, u32), u32>,
     imports: Vec<WasmImport>,
     import_map: BTreeMap<(String, String), u32>,
+    tags: Vec<u32>,
+    tag_map: BTreeMap<String, u32>,
     weak_stubs: Vec<(WasmFuncType, u32)>,
     weak_stub_map: BTreeMap<WasmFuncType, u32>,
     sig_thunks: Vec<(usize, usize, WasmFuncType, u32)>,
@@ -1055,6 +1156,7 @@ struct LinkPlan {
     func_remap: BTreeMap<(usize, usize), u32>,
     ctors_wasm_idx: Option<u32>,
     ctors_calls: Vec<(u32, usize)>,
+    init_tls_wasm_idx: Option<u32>,
     table_slots: BTreeMap<u32, u32>,
     table_elems: Vec<u32>,
     has_indirect_call: bool,
@@ -1120,6 +1222,25 @@ impl LinkPlan {
         Ok(idx)
     }
 
+    fn intern_tag(&mut self, name: String, sig: WasmFuncType) -> Result<u32, C5Error> {
+        if let Some(&idx) = self.tag_map.get(&name) {
+            let existing = &self.types[self.tags[idx as usize] as usize];
+            if *existing != sig {
+                return Err(link_err(
+                    Code::LINK,
+                    MODULE,
+                    &format!("conflicting WebAssembly tag signature for `{name}`"),
+                ));
+            }
+            return Ok(idx);
+        }
+        let type_idx = self.intern_type(sig);
+        let idx = self.tags.len() as u32;
+        self.tag_map.insert(name, idx);
+        self.tags.push(type_idx);
+        Ok(idx)
+    }
+
     fn table_slot_for(&mut self, wasm_idx: u32) -> u32 {
         if let Some(&slot) = self.table_slots.get(&wasm_idx) {
             return slot;
@@ -1145,6 +1266,8 @@ fn build_link_plan(
         type_remap: BTreeMap::new(),
         imports: Vec::new(),
         import_map: BTreeMap::new(),
+        tags: Vec::new(),
+        tag_map: BTreeMap::new(),
         weak_stubs: Vec::new(),
         weak_stub_map: BTreeMap::new(),
         sig_thunks: Vec::new(),
@@ -1152,6 +1275,7 @@ fn build_link_plan(
         func_remap: BTreeMap::new(),
         ctors_wasm_idx: None,
         ctors_calls: Vec::new(),
+        init_tls_wasm_idx: None,
         table_slots: BTreeMap::new(),
         table_elems: Vec::new(),
         has_indirect_call: false,
@@ -1185,7 +1309,6 @@ fn build_link_plan(
             for r in &f.relocs {
                 match r.kind {
                     reloc_type::TYPE_INDEX_LEB => {
-                        plan.has_indirect_call = true;
                         let sig = obj.types.get(r.index as usize).cloned().ok_or_else(|| {
                             link_err(
                                 Code::MALFORMED_INPUT,
@@ -1247,6 +1370,9 @@ fn build_link_plan(
                                 }
                             }
                         }
+                        ResolvedSym::Event { name, sig } => {
+                            plan.intern_tag(name, sig)?;
+                        }
                         ResolvedSym::SynthCtors => {
                             plan.ctors_needed = true;
                         }
@@ -1297,6 +1423,7 @@ fn assign_indices_and_table(
     live_funcs: &[Vec<bool>],
     live_segs: &[Vec<bool>],
     plan: &mut LinkPlan,
+    shared_memory: bool,
     options: &WasmLinkOptions,
 ) -> Result<(), C5Error> {
     let mut next_fn_idx = plan.imports.len() as u32;
@@ -1346,10 +1473,24 @@ fn assign_indices_and_table(
             results: Vec::new(),
         });
         plan.ctors_wasm_idx = Some(next_fn_idx);
+        next_fn_idx += 1;
         plan.ctors_calls = ctors
             .into_iter()
             .map(|(_, _, _, widx, rcnt)| (widx, rcnt))
             .collect();
+    }
+
+    if shared_memory {
+        let ptr_ty = if options.target.is_wasm64() {
+            ValType::I64
+        } else {
+            ValType::I32
+        };
+        plan.intern_type(WasmFuncType {
+            params: vec![ptr_ty],
+            results: Vec::new(),
+        });
+        plan.init_tls_wasm_idx = Some(next_fn_idx);
     }
 
     // Assign unique indirect `table 0` slots across all live code and data.
@@ -1359,9 +1500,11 @@ fn assign_indices_and_table(
                 continue;
             }
             for r in &f.relocs {
-                if r.kind == reloc_type::TABLE_INDEX_SLEB
-                    && let Some(widx) =
-                        resolve_fn_wasm_idx(objs, globals, oi, r.index as usize, plan, options)?
+                if matches!(
+                    r.kind,
+                    reloc_type::TABLE_INDEX_SLEB | reloc_type::TABLE_INDEX_SLEB64
+                ) && let Some(widx) =
+                    resolve_fn_wasm_idx(objs, globals, oi, r.index as usize, plan, options)?
                 {
                     plan.table_slot_for(widx);
                 }
@@ -1374,7 +1517,10 @@ fn assign_indices_and_table(
             for r in &seg.relocs {
                 if matches!(
                     r.kind,
-                    reloc_type::TABLE_INDEX_I32 | reloc_type::TABLE_INDEX_I32_ADDEND
+                    reloc_type::TABLE_INDEX_I32
+                        | reloc_type::TABLE_INDEX_I32_ADDEND
+                        | reloc_type::TABLE_INDEX_I64
+                        | reloc_type::TABLE_INDEX_I64_ADDEND
                 ) && let Some(widx) =
                     resolve_fn_wasm_idx(objs, globals, oi, r.index as usize, plan, options)?
                 {
@@ -1400,6 +1546,7 @@ fn resolve_fn_wasm_idx(
             Ok(plan.import_map.get(&(module, field)).copied())
         }
         ResolvedSym::SynthCtors => Ok(plan.ctors_wasm_idx),
+        ResolvedSym::SynthInitTls => Ok(plan.init_tls_wasm_idx),
         ResolvedSym::WeakUndefFunc { .. } => Ok(None),
         _ => Ok(None),
     }
@@ -1409,55 +1556,78 @@ struct MemoryLayout {
     stack_top: u32,
     data_end: u32,
     heap_base: u32,
+    tls_base: u32,
+    tls_size: u32,
+    tls_align: u32,
+    tls_init_len: u32,
     initial_pages: u32,
     max_pages: Option<u32>,
     seg_addrs: BTreeMap<(usize, usize), u32>,
+    seg_tls_offs: BTreeMap<(usize, usize), u32>,
     seg_is_bss: BTreeMap<(usize, usize), bool>,
 }
 
 fn layout_memory(
     objs: &[WasmObject],
     live_segs: &[Vec<bool>],
+    shared_memory: bool,
     options: &WasmLinkOptions,
 ) -> Result<MemoryLayout, C5Error> {
     let stack_top = options.stack_size.next_multiple_of(16);
     let mut cursor = stack_top;
     let mut seg_addrs: BTreeMap<(usize, usize), u32> = BTreeMap::new();
+    let mut seg_tls_offs: BTreeMap<(usize, usize), u32> = BTreeMap::new();
     let mut seg_is_bss: BTreeMap<(usize, usize), bool> = BTreeMap::new();
 
-    // Order: 0 = `.rodata*`, 1 = `.data*`/other init, 2 = `.tdata*`, 3 = `.bss*`/`.tbss*`.
+    // Non-shared order: 0 = `.rodata*`, 1 = `.data*`/other init, 2 = `.tdata*`, 3 = `.bss*`/`.tbss*`.
+    // Shared order: `.rodata*` -> `.data*` -> TLS block (`.tdata*` + `.tbss*`) -> `.bss*`.
     let mut buckets: [Vec<(usize, usize)>; 4] = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+    let mut tls_init: Vec<(usize, usize)> = Vec::new();
+    let mut tls_bss: Vec<(usize, usize)> = Vec::new();
+
     for (oi, obj) in objs.iter().enumerate() {
         for (si, seg) in obj.data_segments.iter().enumerate() {
             if !live_segs[oi][si] || seg.bytes.is_empty() {
                 if live_segs[oi][si] {
                     seg_addrs.insert((oi, si), cursor);
+                    seg_tls_offs.insert((oi, si), 0);
                     seg_is_bss.insert((oi, si), true);
                 }
                 continue;
             }
             let effective_bss = seg.is_bss && seg.relocs.is_empty();
             seg_is_bss.insert((oi, si), effective_bss);
-            let b = if effective_bss {
-                3
-            } else if seg.is_tls {
-                2
-            } else if seg.name == ".rodata" || seg.name.starts_with(".rodata.") {
-                0
+            if shared_memory && seg.is_tls {
+                if effective_bss {
+                    tls_bss.push((oi, si));
+                } else {
+                    tls_init.push((oi, si));
+                }
             } else {
-                1
-            };
-            buckets[b].push((oi, si));
+                let b = if effective_bss {
+                    3
+                } else if seg.is_tls {
+                    2
+                } else if seg.name == ".rodata" || seg.name.starts_with(".rodata.") {
+                    0
+                } else {
+                    1
+                };
+                buckets[b].push((oi, si));
+            }
         }
     }
 
-    for bucket in &buckets {
+    let place_bucket = |bucket: &[(usize, usize)],
+                        cursor: &mut u32,
+                        seg_addrs: &mut BTreeMap<(usize, usize), u32>|
+     -> Result<(), C5Error> {
         for &(oi, si) in bucket {
             let seg = &objs[oi].data_segments[si];
             let align = 1u32 << seg.align_log2.min(16);
             let addr = cursor.next_multiple_of(align);
             seg_addrs.insert((oi, si), addr);
-            cursor = addr.checked_add(seg.bytes.len() as u32).ok_or_else(|| {
+            *cursor = addr.checked_add(seg.bytes.len() as u32).ok_or_else(|| {
                 link_err(
                     Code::LIMIT,
                     MODULE,
@@ -1465,7 +1635,60 @@ fn layout_memory(
                 )
             })?;
         }
-    }
+        Ok(())
+    };
+
+    place_bucket(&buckets[0], &mut cursor, &mut seg_addrs)?;
+    place_bucket(&buckets[1], &mut cursor, &mut seg_addrs)?;
+    place_bucket(&buckets[2], &mut cursor, &mut seg_addrs)?;
+
+    let (tls_base, tls_size, tls_align, tls_init_len) = if shared_memory {
+        let mut align = 16u32;
+        for &(oi, si) in tls_init.iter().chain(&tls_bss) {
+            let a = 1u32 << objs[oi].data_segments[si].align_log2.min(16);
+            align = align.max(a);
+        }
+        let base = cursor.next_multiple_of(align);
+        let mut tls_off = 0u32;
+        for &(oi, si) in &tls_init {
+            let seg = &objs[oi].data_segments[si];
+            let a = 1u32 << seg.align_log2.min(16);
+            tls_off = tls_off.next_multiple_of(a);
+            seg_tls_offs.insert((oi, si), tls_off);
+            seg_addrs.insert((oi, si), base.wrapping_add(tls_off));
+            tls_off = tls_off.checked_add(seg.bytes.len() as u32).ok_or_else(|| {
+                link_err(Code::LIMIT, MODULE, "TLS data exceeds 32-bit address space")
+            })?;
+        }
+        let init_len = tls_off;
+        for &(oi, si) in &tls_bss {
+            let seg = &objs[oi].data_segments[si];
+            let a = 1u32 << seg.align_log2.min(16);
+            tls_off = tls_off.next_multiple_of(a);
+            seg_tls_offs.insert((oi, si), tls_off);
+            seg_addrs.insert((oi, si), base.wrapping_add(tls_off));
+            tls_off = tls_off.checked_add(seg.bytes.len() as u32).ok_or_else(|| {
+                link_err(Code::LIMIT, MODULE, "TLS data exceeds 32-bit address space")
+            })?;
+        }
+        let size = if tls_off > 0 {
+            tls_off.next_multiple_of(align)
+        } else {
+            0
+        };
+        cursor = base.checked_add(size).ok_or_else(|| {
+            link_err(
+                Code::LIMIT,
+                MODULE,
+                "static data exceeds 32-bit linear memory address space",
+            )
+        })?;
+        (base, size, align, init_len)
+    } else {
+        (0, 0, 0, 0)
+    };
+
+    place_bucket(&buckets[3], &mut cursor, &mut seg_addrs)?;
 
     let data_end = cursor;
     let heap_base = data_end.next_multiple_of(16);
@@ -1487,7 +1710,10 @@ fn layout_memory(
         }
         None => min_pages,
     };
-    let max_pages = options.max_memory.map(|mm| mm / WASM_PAGE_SIZE);
+    let max_pages = options
+        .max_memory
+        .map(|mm| mm / WASM_PAGE_SIZE)
+        .or_else(|| shared_memory.then_some(initial_pages.max(256)));
     if let Some(mp) = max_pages
         && initial_pages > mp
     {
@@ -1506,13 +1732,115 @@ fn layout_memory(
         stack_top,
         data_end,
         heap_base,
+        tls_base,
+        tls_size,
+        tls_align,
+        tls_init_len,
         initial_pages,
         max_pages,
         seg_addrs,
+        seg_tls_offs,
         seg_is_bss,
     })
 }
 
+fn is_64_leb_reloc(kind: u8) -> bool {
+    matches!(
+        kind,
+        reloc_type::MEMORY_ADDR_LEB64
+            | reloc_type::MEMORY_ADDR_SLEB64
+            | reloc_type::TABLE_INDEX_SLEB64
+            | reloc_type::MEMORY_ADDR_TLS_SLEB64
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn patch_data_segment_bytes(
+    objs: &[WasmObject],
+    globals: &BTreeMap<String, GlobalEntry>,
+    oi: usize,
+    seg: &super::wasm_object::WasmObjDataSeg,
+    plan: &LinkPlan,
+    mem: &MemoryLayout,
+    options: &WasmLinkOptions,
+) -> Result<Vec<u8>, C5Error> {
+    let mut bytes = seg.bytes.clone();
+    let obj = &objs[oi];
+    for r in &seg.relocs {
+        let off = r.offset as usize;
+        let is_64 = matches!(
+            r.kind,
+            reloc_type::MEMORY_ADDR_I64
+                | reloc_type::TABLE_INDEX_I64
+                | reloc_type::TABLE_INDEX_I64_ADDEND
+        );
+        let width = if is_64 { 8 } else { 4 };
+        if off + width > bytes.len() {
+            return Err(link_err(
+                Code::MALFORMED_INPUT,
+                MODULE,
+                &format!(
+                    "`{}`: data relocation at offset {off} past end of `{}`",
+                    obj.source, seg.name
+                ),
+            ));
+        }
+        let val: u64 = match r.kind {
+            reloc_type::MEMORY_ADDR_I32 | reloc_type::MEMORY_ADDR_I64 => {
+                let addr = resolve_data_addr(objs, globals, oi, r.index as usize, mem, options)?;
+                u64::from(addr).wrapping_add_signed(i64::from(r.addend))
+            }
+            reloc_type::TABLE_INDEX_I32
+            | reloc_type::TABLE_INDEX_I32_ADDEND
+            | reloc_type::TABLE_INDEX_I64
+            | reloc_type::TABLE_INDEX_I64_ADDEND => {
+                let slot = match resolve_fn_wasm_idx(
+                    objs,
+                    globals,
+                    oi,
+                    r.index as usize,
+                    plan,
+                    options,
+                )? {
+                    Some(widx) => plan.table_slots.get(&widx).copied().unwrap_or(0),
+                    None => 0,
+                };
+                if matches!(
+                    r.kind,
+                    reloc_type::TABLE_INDEX_I32_ADDEND | reloc_type::TABLE_INDEX_I64_ADDEND
+                ) {
+                    u64::from(slot).wrapping_add_signed(i64::from(r.addend))
+                } else {
+                    u64::from(slot)
+                }
+            }
+            reloc_type::GLOBAL_INDEX_I32 => {
+                match resolve_sym_ref(objs, globals, oi, r.index as usize, options)? {
+                    ResolvedSym::LinkerGlobal(g) => u64::from(g),
+                    _ => 0,
+                }
+            }
+            other => {
+                return Err(link_err(
+                    Code::RELOCATION,
+                    MODULE,
+                    &format!(
+                        "`{}`: unsupported Wasm data relocation kind {other}",
+                        obj.source
+                    ),
+                ));
+            }
+        };
+        if is_64 {
+            bytes[off..off + 8].copy_from_slice(&val.to_le_bytes());
+        } else {
+            bytes[off..off + 4].copy_from_slice(&(val as u32).to_le_bytes());
+        }
+    }
+    Ok(bytes)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn patch_and_emit(
     objs: &[WasmObject],
     globals: &BTreeMap<String, GlobalEntry>,
@@ -1520,6 +1848,7 @@ fn patch_and_emit(
     live_segs: &[Vec<bool>],
     plan: &LinkPlan,
     mem: &MemoryLayout,
+    shared_memory: bool,
     options: &WasmLinkOptions,
 ) -> Result<(Vec<WasmFunc>, Vec<WasmDataSeg>), C5Error> {
     let mut final_funcs: Vec<WasmFunc> = Vec::new();
@@ -1532,7 +1861,8 @@ fn patch_and_emit(
             let mut body = f.body.clone();
             for r in &f.relocs {
                 let off = r.offset as usize;
-                if off + 5 > body.len() {
+                let patch_len = if is_64_leb_reloc(r.kind) { 10 } else { 5 };
+                if off + patch_len > body.len() {
                     return Err(link_err(
                         Code::MALFORMED_INPUT,
                         MODULE,
@@ -1589,6 +1919,7 @@ fn patch_and_emit(
                                     link_err(Code::RELOCATION, MODULE, "missing weak-undef stub")
                                 })?,
                             ResolvedSym::SynthCtors => plan.ctors_wasm_idx.unwrap_or(0),
+                            ResolvedSym::SynthInitTls => plan.init_tls_wasm_idx.unwrap_or(0),
                             _ => {
                                 return Err(link_err(
                                     Code::RELOCATION,
@@ -1599,7 +1930,7 @@ fn patch_and_emit(
                         };
                         patch_u32_leb_padded5(&mut body, off, widx);
                     }
-                    reloc_type::TABLE_INDEX_SLEB => {
+                    reloc_type::TABLE_INDEX_SLEB | reloc_type::TABLE_INDEX_SLEB64 => {
                         let slot = match resolve_fn_wasm_idx(
                             objs,
                             globals,
@@ -1611,19 +1942,47 @@ fn patch_and_emit(
                             Some(widx) => plan.table_slots.get(&widx).copied().unwrap_or(0),
                             None => 0,
                         };
-                        patch_i32_leb_padded5(&mut body, off, slot as i32);
+                        if r.kind == reloc_type::TABLE_INDEX_SLEB64 {
+                            patch_i64_leb_padded10(&mut body, off, i64::from(slot));
+                        } else {
+                            patch_i32_leb_padded5(&mut body, off, slot as i32);
+                        }
                     }
-                    reloc_type::MEMORY_ADDR_LEB => {
+                    reloc_type::MEMORY_ADDR_LEB | reloc_type::MEMORY_ADDR_LEB64 => {
                         let addr =
                             resolve_data_addr(objs, globals, oi, r.index as usize, mem, options)?;
-                        let val = addr.wrapping_add_signed(r.addend);
-                        patch_u32_leb_padded5(&mut body, off, val);
+                        if r.kind == reloc_type::MEMORY_ADDR_LEB64 {
+                            let val = u64::from(addr).wrapping_add_signed(i64::from(r.addend));
+                            patch_u64_leb_padded10(&mut body, off, val);
+                        } else {
+                            let val = addr.wrapping_add_signed(r.addend);
+                            patch_u32_leb_padded5(&mut body, off, val);
+                        }
                     }
-                    reloc_type::MEMORY_ADDR_SLEB | reloc_type::MEMORY_ADDR_TLS_SLEB => {
+                    reloc_type::MEMORY_ADDR_SLEB | reloc_type::MEMORY_ADDR_SLEB64 => {
                         let addr =
                             resolve_data_addr(objs, globals, oi, r.index as usize, mem, options)?;
-                        let val = addr.wrapping_add_signed(r.addend);
-                        patch_i32_leb_padded5(&mut body, off, val as i32);
+                        if r.kind == reloc_type::MEMORY_ADDR_SLEB64 {
+                            let val = u64::from(addr).wrapping_add_signed(i64::from(r.addend));
+                            patch_i64_leb_padded10(&mut body, off, val as i64);
+                        } else {
+                            let val = addr.wrapping_add_signed(r.addend);
+                            patch_i32_leb_padded5(&mut body, off, val as i32);
+                        }
+                    }
+                    reloc_type::MEMORY_ADDR_TLS_SLEB | reloc_type::MEMORY_ADDR_TLS_SLEB64 => {
+                        let addr = if shared_memory {
+                            resolve_tls_offset(objs, globals, oi, r.index as usize, mem, options)?
+                        } else {
+                            resolve_data_addr(objs, globals, oi, r.index as usize, mem, options)?
+                        };
+                        if r.kind == reloc_type::MEMORY_ADDR_TLS_SLEB64 {
+                            let val = u64::from(addr).wrapping_add_signed(i64::from(r.addend));
+                            patch_i64_leb_padded10(&mut body, off, val as i64);
+                        } else {
+                            let val = addr.wrapping_add_signed(r.addend);
+                            patch_i32_leb_padded5(&mut body, off, val as i32);
+                        }
                     }
                     reloc_type::TYPE_INDEX_LEB => {
                         let mapped = *plan.type_remap.get(&(oi, r.index)).ok_or_else(|| {
@@ -1649,6 +2008,29 @@ fn patch_and_emit(
                             }
                         };
                         patch_u32_leb_padded5(&mut body, off, gidx);
+                    }
+                    reloc_type::EVENT_INDEX_LEB => {
+                        let tidx = match resolve_sym_ref(
+                            objs,
+                            globals,
+                            oi,
+                            r.index as usize,
+                            options,
+                        )? {
+                            ResolvedSym::Event { name, .. } => {
+                                *plan.tag_map.get(&name).ok_or_else(|| {
+                                    link_err(Code::RELOCATION, MODULE, "missing tag remap")
+                                })?
+                            }
+                            _ => {
+                                return Err(link_err(
+                                    Code::RELOCATION,
+                                    MODULE,
+                                    &format!("`{}`: unsupported EVENT_INDEX_LEB target", obj.source),
+                                ));
+                            }
+                        };
+                        patch_u32_leb_padded5(&mut body, off, tidx);
                     }
                     reloc_type::TABLE_NUMBER_LEB => {
                         patch_u32_leb_padded5(&mut body, off, 0);
@@ -1744,8 +2126,13 @@ fn patch_and_emit(
         });
     }
 
-    // Emit non-BSS active data segments with patched `reloc.DATA`.
+    // Emit non-BSS active data segments with patched `reloc.DATA` (and shared TLS template).
     let mut final_data: Vec<WasmDataSeg> = Vec::new();
+    let mut tls_template: Vec<u8> = if shared_memory && mem.tls_init_len > 0 {
+        vec![0u8; mem.tls_init_len as usize]
+    } else {
+        Vec::new()
+    };
     for (oi, obj) in objs.iter().enumerate() {
         for (si, seg) in obj.data_segments.iter().enumerate() {
             if !live_segs[oi][si] || seg.bytes.is_empty() {
@@ -1754,72 +2141,100 @@ fn patch_and_emit(
             if mem.seg_is_bss.get(&(oi, si)).copied().unwrap_or(false) {
                 continue;
             }
-            let mut bytes = seg.bytes.clone();
-            for r in &seg.relocs {
-                let off = r.offset as usize;
-                if off + 4 > bytes.len() {
-                    return Err(link_err(
-                        Code::MALFORMED_INPUT,
-                        MODULE,
-                        &format!(
-                            "`{}`: data relocation at offset {off} past end of `{}`",
-                            obj.source, seg.name
-                        ),
-                    ));
-                }
-                let val = match r.kind {
-                    reloc_type::MEMORY_ADDR_I32 => {
-                        let addr =
-                            resolve_data_addr(objs, globals, oi, r.index as usize, mem, options)?;
-                        addr.wrapping_add_signed(r.addend)
-                    }
-                    reloc_type::TABLE_INDEX_I32 | reloc_type::TABLE_INDEX_I32_ADDEND => {
-                        let slot = match resolve_fn_wasm_idx(
-                            objs,
-                            globals,
-                            oi,
-                            r.index as usize,
-                            plan,
-                            options,
-                        )? {
-                            Some(widx) => plan.table_slots.get(&widx).copied().unwrap_or(0),
-                            None => 0,
-                        };
-                        if r.kind == reloc_type::TABLE_INDEX_I32_ADDEND {
-                            slot.wrapping_add_signed(r.addend)
-                        } else {
-                            slot
-                        }
-                    }
-                    reloc_type::GLOBAL_INDEX_I32 => {
-                        match resolve_sym_ref(objs, globals, oi, r.index as usize, options)? {
-                            ResolvedSym::LinkerGlobal(g) => g,
-                            _ => 0,
-                        }
-                    }
-                    other => {
-                        return Err(link_err(
-                            Code::RELOCATION,
-                            MODULE,
-                            &format!(
-                                "`{}`: unsupported Wasm data relocation kind {other}",
-                                obj.source
-                            ),
-                        ));
-                    }
-                };
-                bytes[off..off + 4].copy_from_slice(&val.to_le_bytes());
+            let bytes = patch_data_segment_bytes(objs, globals, oi, seg, plan, mem, options)?;
+            if shared_memory && seg.is_tls {
+                let tls_off = mem.seg_tls_offs.get(&(oi, si)).copied().unwrap_or(0) as usize;
+                tls_template[tls_off..tls_off + bytes.len()].copy_from_slice(&bytes);
+            } else {
+                final_data.push(WasmDataSeg {
+                    offset: mem.seg_addrs.get(&(oi, si)).copied().unwrap_or(0),
+                    bytes,
+                    passive: false,
+                    relocs: Vec::new(),
+                });
             }
-            final_data.push(WasmDataSeg {
-                offset: mem.seg_addrs.get(&(oi, si)).copied().unwrap_or(0),
-                bytes,
-                relocs: Vec::new(),
-            });
         }
     }
+    if shared_memory && mem.tls_init_len > 0 {
+        final_data.push(WasmDataSeg {
+            offset: mem.tls_base,
+            bytes: tls_template.clone(),
+            passive: false,
+            relocs: Vec::new(),
+        });
+    }
     final_data.sort_by_key(|s| s.offset);
+    let passive_tls_seg = if shared_memory && mem.tls_init_len > 0 {
+        let idx = final_data.len() as u32;
+        final_data.push(WasmDataSeg {
+            offset: 0,
+            bytes: tls_template,
+            passive: true,
+            relocs: Vec::new(),
+        });
+        Some((idx, mem.tls_init_len))
+    } else {
+        None
+    };
+
+    // Emit synthesized `__wasm_init_tls(ptr)` under `-matomics`.
+    if plan.init_tls_wasm_idx.is_some() {
+        let is_wasm64 = options.target.is_wasm64();
+        let ptr_ty = if is_wasm64 {
+            ValType::I64
+        } else {
+            ValType::I32
+        };
+        let init_ty = plan
+            .type_map
+            .get(&WasmFuncType {
+                params: vec![ptr_ty],
+                results: Vec::new(),
+            })
+            .copied()
+            .unwrap_or(0);
+        let body = encode_init_tls_body(is_wasm64, passive_tls_seg, mem.tls_size);
+        final_funcs.push(WasmFunc {
+            name: String::from("__wasm_init_tls"),
+            ent_pc: usize::MAX,
+            type_idx: init_ty,
+            locals: Vec::new(),
+            body,
+            relocs: Vec::new(),
+            debug: None,
+        });
+    }
 
     Ok((final_funcs, final_data))
+}
+
+fn resolve_tls_offset(
+    objs: &[WasmObject],
+    globals: &BTreeMap<String, GlobalEntry>,
+    oi: usize,
+    sym_idx: usize,
+    mem: &MemoryLayout,
+    options: &WasmLinkOptions,
+) -> Result<u32, C5Error> {
+    match resolve_sym_ref(objs, globals, oi, sym_idx, options)? {
+        ResolvedSym::Data {
+            obj,
+            seg_idx,
+            offset,
+        } => {
+            let base = mem.seg_tls_offs.get(&(obj, seg_idx)).copied().unwrap_or(0);
+            Ok(base.wrapping_add(offset))
+        }
+        ResolvedSym::WeakUndefData => Ok(0),
+        _ => Err(link_err(
+            Code::RELOCATION,
+            MODULE,
+            &format!(
+                "`{}`: TLS address relocation targets non-data symbol",
+                objs[oi].source
+            ),
+        )),
+    }
 }
 
 fn resolve_data_addr(
@@ -1842,6 +2257,9 @@ fn resolve_data_addr(
         ResolvedSym::WeakUndefData => Ok(0),
         ResolvedSym::LinkerAddr(LinkerAddr::DataEnd) => Ok(mem.data_end),
         ResolvedSym::LinkerAddr(LinkerAddr::HeapBase) => Ok(mem.heap_base),
+        ResolvedSym::LinkerAddr(LinkerAddr::TlsBase) => Ok(mem.tls_base),
+        ResolvedSym::LinkerAddr(LinkerAddr::TlsSize) => Ok(mem.tls_size),
+        ResolvedSym::LinkerAddr(LinkerAddr::TlsAlign) => Ok(mem.tls_align),
         ResolvedSym::LinkerAddr(LinkerAddr::Zero) => Ok(0),
         _ => Err(link_err(
             Code::RELOCATION,
@@ -1860,6 +2278,7 @@ fn build_final_exports(
     live_funcs: &[Vec<bool>],
     plan: &LinkPlan,
     roots: &LinkRoots,
+    shared_memory: bool,
     options: &WasmLinkOptions,
 ) -> Vec<WasmExport> {
     let mut exports = Vec::new();
@@ -1875,9 +2294,17 @@ fn build_final_exports(
     }
     push(String::from("__data_end"), desc::GLOBAL, GLOBAL_DATA_END);
     push(String::from("__heap_base"), desc::GLOBAL, GLOBAL_HEAP_BASE);
+    if shared_memory {
+        push(String::from("__tls_base"), desc::GLOBAL, GLOBAL_TLS_BASE);
+        push(String::from("__tls_size"), desc::GLOBAL, GLOBAL_TLS_SIZE);
+        push(String::from("__tls_align"), desc::GLOBAL, GLOBAL_TLS_ALIGN);
+    }
 
     if let Some(cidx) = plan.ctors_wasm_idx {
         push(String::from("__wasm_call_ctors"), desc::FUNC, cidx);
+    }
+    if let Some(tidx) = plan.init_tls_wasm_idx {
+        push(String::from("__wasm_init_tls"), desc::FUNC, tidx);
     }
 
     let lookup_global_func = |sym_name: &str| -> Option<u32> {
@@ -2073,7 +2500,12 @@ fn apply_debug_relocs(
     let obj = &objs[oi];
     for r in relocs {
         let off = r.offset as usize;
-        if off.checked_add(4).is_none_or(|end| end > buf.len()) {
+        let width = if r.kind == reloc_type::FUNCTION_OFFSET_I64 {
+            8usize
+        } else {
+            4usize
+        };
+        if off.checked_add(width).is_none_or(|end| end > buf.len()) {
             return Err(link_err(
                 Code::MALFORMED_INPUT,
                 MODULE,
@@ -2083,7 +2515,7 @@ fn apply_debug_relocs(
                 ),
             ));
         }
-        let val = match r.kind {
+        match r.kind {
             reloc_type::SECTION_OFFSET_I32 => {
                 let sec_base = obj
                     .symbols
@@ -2096,13 +2528,15 @@ fn apply_debug_relocs(
                         _ => 0,
                     })
                     .unwrap_or(0);
-                sec_base.wrapping_add_signed(r.addend)
+                let val = sec_base.wrapping_add_signed(r.addend);
+                buf[off..off + 4].copy_from_slice(&val.to_le_bytes());
             }
-            reloc_type::FUNCTION_OFFSET_I32 => {
+            reloc_type::FUNCTION_OFFSET_I32 | reloc_type::FUNCTION_OFFSET_I64 => {
                 // Only relocate functions from this TU that survived GC and
                 // were not overridden by a definition in another TU; emit the
-                // standard DWARF tombstone (`u32::MAX`) for discarded bodies.
-                match resolve_sym_ref(objs, globals, oi, r.index as usize, options)? {
+                // standard DWARF tombstone (`u32::MAX` / `u64::MAX`) for discarded bodies.
+                let live_low = match resolve_sym_ref(objs, globals, oi, r.index as usize, options)?
+                {
                     ResolvedSym::Func {
                         obj: target_oi,
                         func_idx: target_fi,
@@ -2111,13 +2545,21 @@ fn apply_debug_relocs(
                         .get(&(target_oi, target_fi))
                         .and_then(|&widx| widx.checked_sub(import_count))
                         .and_then(|def_i| final_spans.get(def_i as usize))
-                        .map_or(u32::MAX, |&(low, _)| low.wrapping_add_signed(r.addend)),
-                    _ => u32::MAX,
+                        .map(|&(low, _)| low),
+                    _ => None,
+                };
+                if r.kind == reloc_type::FUNCTION_OFFSET_I64 {
+                    let val = live_low.map_or(u64::MAX, |low| {
+                        u64::from(low).wrapping_add_signed(i64::from(r.addend))
+                    });
+                    buf[off..off + 8].copy_from_slice(&val.to_le_bytes());
+                } else {
+                    let val = live_low.map_or(u32::MAX, |low| low.wrapping_add_signed(r.addend));
+                    buf[off..off + 4].copy_from_slice(&val.to_le_bytes());
                 }
             }
             _ => continue,
-        };
-        buf[off..off + 4].copy_from_slice(&val.to_le_bytes());
+        }
     }
     Ok(())
 }

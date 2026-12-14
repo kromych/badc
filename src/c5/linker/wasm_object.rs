@@ -83,10 +83,14 @@ pub(crate) struct WasmObjDebug {
 #[derive(Debug, Clone)]
 pub struct WasmObject {
     pub source: String,
+    pub is_wasm64: bool,
+    pub shared_memory: bool,
     pub(crate) types: Vec<WasmFuncType>,
     pub func_imports: Vec<WasmObjImport>,
     pub global_imports: Vec<WasmObjImport>,
     pub table_imports: Vec<WasmObjImport>,
+    pub tag_imports: Vec<WasmObjImport>,
+    pub tags: Vec<u32>,
     pub funcs: Vec<WasmObjFunc>,
     pub data_segments: Vec<WasmObjDataSeg>,
     pub exports: Vec<WasmObjExport>,
@@ -154,10 +158,14 @@ pub fn parse_wasm_object(bytes: &[u8], source: &str) -> Result<WasmObject, C5Err
         ));
     }
 
+    let mut is_wasm64 = false;
+    let mut shared_memory = false;
     let mut types: Vec<WasmFuncType> = Vec::new();
     let mut func_imports: Vec<WasmObjImport> = Vec::new();
     let mut global_imports: Vec<WasmObjImport> = Vec::new();
     let mut table_imports: Vec<WasmObjImport> = Vec::new();
+    let mut tag_imports: Vec<WasmObjImport> = Vec::new();
+    let mut tags: Vec<u32> = Vec::new();
     let mut func_type_indices: Vec<u32> = Vec::new();
     let mut exports: Vec<WasmObjExport> = Vec::new();
     let mut funcs: Vec<WasmObjFunc> = Vec::new();
@@ -197,9 +205,13 @@ pub fn parse_wasm_object(bytes: &[u8], source: &str) -> Result<WasmObject, C5Err
                 &mut func_imports,
                 &mut global_imports,
                 &mut table_imports,
+                &mut tag_imports,
+                &mut is_wasm64,
+                &mut shared_memory,
                 source,
             )?,
             section::FUNCTION => parse_function_section(payload, &mut func_type_indices, source)?,
+            section::TAG => parse_tag_section(payload, &mut tags, source)?,
             section::EXPORT => parse_export_section(payload, &mut exports, source)?,
             section::CODE => {
                 code_sec_idx = Some(sec_idx);
@@ -311,6 +323,11 @@ pub fn parse_wasm_object(bytes: &[u8], source: &str) -> Result<WasmObject, C5Err
                         sym.name = imp.field.clone();
                     }
                 }
+                sym_kind::EVENT => {
+                    if let Some(imp) = tag_imports.get(sym.elem_index as usize) {
+                        sym.name = imp.field.clone();
+                    }
+                }
                 _ => {}
             }
         }
@@ -398,10 +415,14 @@ pub fn parse_wasm_object(bytes: &[u8], source: &str) -> Result<WasmObject, C5Err
 
     Ok(WasmObject {
         source: source.to_string(),
+        is_wasm64,
+        shared_memory,
         types,
         func_imports,
         global_imports,
         table_imports,
+        tag_imports,
+        tags,
         funcs,
         data_segments,
         exports,
@@ -485,11 +506,15 @@ fn parse_type_section(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn parse_import_section(
     payload: &[u8],
     func_imports: &mut Vec<WasmObjImport>,
     global_imports: &mut Vec<WasmObjImport>,
     table_imports: &mut Vec<WasmObjImport>,
+    tag_imports: &mut Vec<WasmObjImport>,
+    is_wasm64: &mut bool,
+    shared_memory: &mut bool,
     source: &str,
 ) -> Result<(), C5Error> {
     let mut r = Reader::new(payload, 0);
@@ -510,7 +535,8 @@ fn parse_import_section(
             }
             desc::TABLE => {
                 let _reftype = r.u8().map_err(|m| malformed(source, m))?;
-                skip_limits(&mut r).map_err(|m| malformed(source, m))?;
+                let (is_64, _) = parse_limits(&mut r).map_err(|m| malformed(source, m))?;
+                *is_wasm64 |= is_64;
                 table_imports.push(WasmObjImport {
                     module,
                     field,
@@ -519,7 +545,9 @@ fn parse_import_section(
                 });
             }
             desc::MEMORY => {
-                skip_limits(&mut r).map_err(|m| malformed(source, m))?;
+                let (is_64, is_shared) = parse_limits(&mut r).map_err(|m| malformed(source, m))?;
+                *is_wasm64 |= is_64;
+                *shared_memory |= is_shared;
             }
             desc::GLOBAL => {
                 let _valtype = r.u8().map_err(|m| malformed(source, m))?;
@@ -531,10 +559,15 @@ fn parse_import_section(
                     type_idx: 0,
                 });
             }
-            0x04 => {
-                // Tag / exception import
+            desc::TAG => {
                 let _attr = r.u8().map_err(|m| malformed(source, m))?;
-                let _ty = r.u32_leb().map_err(|m| malformed(source, m))?;
+                let type_idx = r.u32_leb().map_err(|m| malformed(source, m))?;
+                tag_imports.push(WasmObjImport {
+                    module,
+                    field,
+                    kind,
+                    type_idx,
+                });
             }
             _ => return Err(malformed(source, "unknown import descriptor kind")),
         }
@@ -542,13 +575,42 @@ fn parse_import_section(
     Ok(())
 }
 
-fn skip_limits(r: &mut Reader<'_>) -> Result<(), &'static str> {
-    let flags = r.u8()?;
-    let _min = r.u32_leb()?;
-    if (flags & 0x01) != 0 {
-        let _max = r.u32_leb()?;
+fn parse_tag_section(
+    payload: &[u8],
+    tags: &mut Vec<u32>,
+    source: &str,
+) -> Result<(), C5Error> {
+    let mut r = Reader::new(payload, 0);
+    let count = r.u32_leb().map_err(|m| malformed(source, m))?;
+    if count as usize > r.remaining() {
+        return Err(malformed(source, "Tag section count exceeds section size"));
+    }
+    tags.reserve(count as usize);
+    for _ in 0..count {
+        let _attr = r.u8().map_err(|m| malformed(source, m))?;
+        let type_idx = r.u32_leb().map_err(|m| malformed(source, m))?;
+        tags.push(type_idx);
     }
     Ok(())
+}
+
+fn parse_limits(r: &mut Reader<'_>) -> Result<(bool, bool), &'static str> {
+    let flags = r.u8()?;
+    let has_max = (flags & 0x01) != 0;
+    let is_shared = (flags & 0x02) != 0;
+    let is_64 = (flags & 0x04) != 0;
+    if is_64 {
+        let _min = r.u64_leb()?;
+        if has_max {
+            let _max = r.u64_leb()?;
+        }
+    } else {
+        let _min = r.u32_leb()?;
+        if has_max {
+            let _max = r.u32_leb()?;
+        }
+    }
+    Ok((is_64, is_shared))
 }
 
 fn parse_function_section(
@@ -701,7 +763,7 @@ fn skip_const_expr(r: &mut Reader<'_>) -> Result<(), &'static str> {
             0x23 => {
                 let _ = r.u32_leb()?;
             }
-            0x6A | 0x6B => {} // extended const i32.add / i32.sub
+            0x6A | 0x6B | 0x7C | 0x7D => {} // extended const i32/i64 add/sub
             _ => return Err("unsupported opcode in data segment offset expression"),
         }
     }
@@ -853,7 +915,7 @@ fn parse_reloc_section(payload: &[u8], source: &str) -> Result<(u32, Vec<WasmRel
         let offset = r.u32_leb().map_err(|m| malformed(source, m))?;
         let index = r.u32_leb().map_err(|m| malformed(source, m))?;
         let addend = if reloc_has_addend(kind) {
-            r.i32_leb().map_err(|m| malformed(source, m))?
+            r.i64_leb().map_err(|m| malformed(source, m))? as i32
         } else {
             0
         };
@@ -938,6 +1000,25 @@ impl<'a> Reader<'a> {
                 return Err("malformed u32 LEB128");
             }
             result |= u32::from(b & 0x7F).wrapping_shl(shift);
+            if (b & 0x80) == 0 {
+                return Ok(result);
+            }
+            shift += 7;
+        }
+    }
+
+    fn u64_leb(&mut self) -> Result<u64, &'static str> {
+        let mut result = 0u64;
+        let mut shift = 0u32;
+        loop {
+            let b = self.u8()?;
+            if shift == 63 && (b & 0xFE) != 0 {
+                return Err("u64 LEB128 overflow");
+            }
+            if shift >= 70 {
+                return Err("malformed u64 LEB128");
+            }
+            result |= u64::from(b & 0x7F).wrapping_shl(shift);
             if (b & 0x80) == 0 {
                 return Ok(result);
             }

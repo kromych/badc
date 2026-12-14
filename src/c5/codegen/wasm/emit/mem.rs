@@ -1,20 +1,20 @@
 //! Linear memory, local-slot, bulk-memory, and single-threaded atomic lowering.
 
 use super::FuncEmitter;
-use crate::c5::codegen::wasm::encode::{BlockType, MemArg, ValType, op};
+use crate::c5::codegen::wasm::encode::{BlockType, MemArg, ValType, atomic_op, op};
 use crate::c5::error::C5Error;
 use crate::c5::ir::{AtomicRmwOp, IndexExt, Inst, LoadKind, StoreKind, ValueId};
 
 impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
-    /// Emit `base_addr + disp` as an `i32` address plus an unsigned `MemArg`
+    /// Emit `base_addr + disp` as a pointer-width address plus an unsigned `MemArg`
     /// offset (folding non-negative `disp` directly into `memarg.offset`).
     fn emit_addr_and_offset(&mut self, addr: ValueId, disp: i32) -> u32 {
         self.emit_addr(addr);
         if disp >= 0 {
             disp as u32
         } else {
-            self.enc.i32_const(disp);
-            self.enc.op(op::I32_ADD);
+            self.emit_ptr_const(i64::from(disp) as u64);
+            self.emit_ptr_add();
             0
         }
     }
@@ -69,8 +69,8 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         if total >= 0 && total <= i64::from(u32::MAX) {
             Ok(total as u32)
         } else {
-            self.enc.i32_const(total as i32);
-            self.enc.op(op::I32_ADD);
+            self.emit_ptr_const(total as u64);
+            self.emit_ptr_add();
             Ok(0)
         }
     }
@@ -234,27 +234,51 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         &mut self,
         base: ValueId,
         index: ValueId,
-        _index_ext: IndexExt,
+        index_ext: IndexExt,
         scale: u8,
         disp: i32,
     ) -> u32 {
         self.emit_addr(base);
-        self.emit_i32(index);
-        if scale > 1 {
-            if scale.is_power_of_two() {
-                self.enc.i32_const(scale.trailing_zeros() as i32);
-                self.enc.op(op::I32_SHL);
-            } else {
-                self.enc.i32_const(i32::from(scale));
-                self.enc.op(op::I32_MUL);
+        if self.ctx.is_wasm64() {
+            match index_ext {
+                IndexExt::None => self.emit_i64(index),
+                IndexExt::Sxtw => {
+                    self.emit_i32(index);
+                    self.enc.op(op::I64_EXTEND_I32_S);
+                }
+                IndexExt::Uxtw => {
+                    self.emit_i32(index);
+                    self.enc.op(op::I64_EXTEND_I32_U);
+                }
             }
+            if scale > 1 {
+                if scale.is_power_of_two() {
+                    self.enc.i64_const(i64::from(scale.trailing_zeros()));
+                    self.enc.op(op::I64_SHL);
+                } else {
+                    self.enc.i64_const(i64::from(scale));
+                    self.enc.op(op::I64_MUL);
+                }
+            }
+            self.enc.op(op::I64_ADD);
+        } else {
+            self.emit_i32(index);
+            if scale > 1 {
+                if scale.is_power_of_two() {
+                    self.enc.i32_const(scale.trailing_zeros() as i32);
+                    self.enc.op(op::I32_SHL);
+                } else {
+                    self.enc.i32_const(i32::from(scale));
+                    self.enc.op(op::I32_MUL);
+                }
+            }
+            self.enc.op(op::I32_ADD);
         }
-        self.enc.op(op::I32_ADD);
         if disp >= 0 {
             disp as u32
         } else {
-            self.enc.i32_const(disp);
-            self.enc.op(op::I32_ADD);
+            self.emit_ptr_const(i64::from(disp) as u64);
+            self.emit_ptr_add();
             0
         }
     }
@@ -369,7 +393,7 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         }
         self.emit_addr(dst);
         self.emit_addr(src);
-        self.enc.i32_const(size as i32);
+        self.emit_ptr_const(size as u64);
         self.enc.memory_copy();
     }
 
@@ -379,7 +403,7 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         }
         self.emit_addr(dst);
         self.enc.i32_const(0);
-        self.enc.i32_const(size as i32);
+        self.emit_ptr_const(size as u64);
         self.enc.memory_fill();
     }
 
@@ -423,12 +447,37 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
 
     pub(crate) fn emit_atomic_load(&mut self, v: ValueId, addr: ValueId, width: u8) {
         self.emit_addr(addr);
+        if self.ctx.wasm_atomics {
+            let want_i32 = self.val_type(v) == ValType::I32 && width <= 4;
+            let (slot, align) = atomic_op::slot(want_i32, width);
+            self.enc
+                .atomic_mem(atomic_op::LOAD_BASE + slot, MemArg::new(align, 0));
+            self.store_dst(v);
+            return;
+        }
         self.emit_width_load_u(width);
+        if self.val_type(v) == ValType::I32 {
+            self.enc.op(op::I32_WRAP_I64);
+        }
         self.store_dst(v);
     }
 
     pub(crate) fn emit_atomic_store(&mut self, addr: ValueId, value: ValueId, width: u8) {
         self.emit_addr(addr);
+        if self.ctx.wasm_atomics {
+            let want_i32 = width <= 4
+                && (self.val_type(value) == ValType::I32
+                    || matches!(self.func.insts[value as usize], Inst::Imm(_) | Inst::Undef));
+            if want_i32 {
+                self.emit_i32(value);
+            } else {
+                self.emit_i64(value);
+            }
+            let (slot, align) = atomic_op::slot(want_i32, width);
+            self.enc
+                .atomic_mem(atomic_op::STORE_BASE + slot, MemArg::new(align, 0));
+            return;
+        }
         self.emit_i64(value);
         self.emit_width_store(width);
     }
@@ -441,7 +490,32 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         value: ValueId,
         width: u8,
     ) {
-        let ptr = self.scratch_i32(0);
+        if self.ctx.wasm_atomics {
+            let want_i32 = self.val_type(v) == ValType::I32 && width <= 4;
+            let (slot, align) = atomic_op::slot(want_i32, width);
+            let base = match rop {
+                AtomicRmwOp::Add => atomic_op::RMW_ADD_BASE,
+                AtomicRmwOp::Sub => atomic_op::RMW_SUB_BASE,
+                AtomicRmwOp::And => atomic_op::RMW_AND_BASE,
+                AtomicRmwOp::Or => atomic_op::RMW_OR_BASE,
+                AtomicRmwOp::Xor => atomic_op::RMW_XOR_BASE,
+                AtomicRmwOp::Xchg => atomic_op::RMW_XCHG_BASE,
+            };
+            self.emit_addr(addr);
+            if want_i32 {
+                self.emit_i32(value);
+            } else {
+                self.emit_i64(value);
+            }
+            self.enc.atomic_mem(base + slot, MemArg::new(align, 0));
+            self.store_dst(v);
+            return;
+        }
+        let ptr = if self.ctx.is_wasm64() {
+            self.scratch_i64(2)
+        } else {
+            self.scratch_i32(0)
+        };
         let old = self.scratch_i64(0);
         let val = self.scratch_i64(1);
         // Evaluate operands before writing scratch locals.
@@ -484,6 +558,9 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         self.emit_width_store(width);
 
         self.enc.local_get(old);
+        if self.val_type(v) == ValType::I32 {
+            self.enc.op(op::I32_WRAP_I64);
+        }
         self.store_dst(v);
     }
 
@@ -495,7 +572,27 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         desired: ValueId,
         width: u8,
     ) {
-        let ptr = self.scratch_i32(0);
+        if self.ctx.wasm_atomics {
+            let want_i32 = self.val_type(v) == ValType::I32 && width <= 4;
+            let (slot, align) = atomic_op::slot(want_i32, width);
+            self.emit_addr(addr);
+            if want_i32 {
+                self.emit_i32(expected);
+                self.emit_i32(desired);
+            } else {
+                self.emit_i64(expected);
+                self.emit_i64(desired);
+            }
+            self.enc
+                .atomic_mem(atomic_op::RMW_CMPXCHG_BASE + slot, MemArg::new(align, 0));
+            self.store_dst(v);
+            return;
+        }
+        let ptr = if self.ctx.is_wasm64() {
+            self.scratch_i64(3)
+        } else {
+            self.scratch_i32(0)
+        };
         let old = self.scratch_i64(0);
         let exp = self.scratch_i64(1);
         let des = self.scratch_i64(2);
@@ -519,6 +616,9 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         self.enc.end();
 
         self.enc.local_get(old);
+        if self.val_type(v) == ValType::I32 {
+            self.enc.op(op::I32_WRAP_I64);
+        }
         self.store_dst(v);
     }
 
@@ -528,10 +628,23 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         addr: ValueId,
         expected: ValueId,
         desired: ValueId,
-    ) {
-        let p_addr = self.scratch_i32(0);
-        let p_exp = self.scratch_i32(1);
-        let p_des = self.scratch_i32(2);
+    ) -> Result<(), C5Error> {
+        if self.ctx.wasm_atomics {
+            return Err(self.unsupported("16-byte atomic compare-exchange under -matomics"));
+        }
+        let (p_addr, p_exp, p_des) = if self.ctx.is_wasm64() {
+            (
+                self.scratch_i64(2),
+                self.scratch_i64(3),
+                self.scratch_i64(4),
+            )
+        } else {
+            (
+                self.scratch_i32(0),
+                self.scratch_i32(1),
+                self.scratch_i32(2),
+            )
+        };
         let cur_lo = self.scratch_i64(0);
         let cur_hi = self.scratch_i64(1);
 
@@ -579,6 +692,10 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         self.enc.i64_store(MemArg::new(3, 8));
         self.enc.i64_const(0);
         self.enc.end();
+        if self.val_type(v) == ValType::I32 {
+            self.enc.op(op::I32_WRAP_I64);
+        }
         self.store_dst(v);
+        Ok(())
     }
 }

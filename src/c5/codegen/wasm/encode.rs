@@ -99,6 +99,7 @@ pub(crate) mod section {
     pub(crate) const CODE: u8 = 10;
     pub(crate) const DATA: u8 = 11;
     pub(crate) const DATA_COUNT: u8 = 12;
+    pub(crate) const TAG: u8 = 13;
 }
 
 /// Standard Wasm export/import descriptor kinds.
@@ -107,6 +108,7 @@ pub(crate) mod desc {
     pub(crate) const TABLE: u8 = 0x01;
     pub(crate) const MEMORY: u8 = 0x02;
     pub(crate) const GLOBAL: u8 = 0x03;
+    pub(crate) const TAG: u8 = 0x04;
 }
 
 /// Append unsigned LEB128 encoding of `val`.
@@ -187,6 +189,34 @@ pub(crate) fn patch_i32_leb_padded5(buf: &mut [u8], off: usize, mut val: i32) {
     }
 }
 
+/// Append unsigned LEB128 encoding of `val` (`u64`).
+pub(crate) fn write_u64_leb(out: &mut Vec<u8>, mut val: u64) {
+    loop {
+        let mut byte = (val & 0x7F) as u8;
+        val >>= 7;
+        if val != 0 {
+            byte |= 0x80;
+        }
+        out.push(byte);
+        if val == 0 {
+            break;
+        }
+    }
+}
+
+/// Overwrite a 10-byte padded unsigned LEB128 slot in place during linking (`wasm64`).
+#[cfg_attr(not(feature = "linker"), allow(dead_code))]
+pub(crate) fn patch_u64_leb_padded10(buf: &mut [u8], off: usize, mut val: u64) {
+    for i in 0..10 {
+        let mut byte = (val & 0x7F) as u8;
+        val >>= 7;
+        if i < 9 {
+            byte |= 0x80;
+        }
+        buf[off + i] = byte;
+    }
+}
+
 /// Append signed LEB128 encoding of `val` (`i64`).
 pub(crate) fn write_i64_leb(out: &mut Vec<u8>, mut val: i64) {
     loop {
@@ -197,6 +227,31 @@ pub(crate) fn write_i64_leb(out: &mut Vec<u8>, mut val: i64) {
         if done {
             break;
         }
+    }
+}
+
+/// Append fixed 10-byte signed LEB128 encoding (for relocatable `wasm64` `.o` slots).
+pub(crate) fn write_i64_leb_padded10(out: &mut Vec<u8>, mut val: i64) {
+    for i in 0..10 {
+        let mut byte = (val & 0x7F) as u8;
+        val >>= 7;
+        if i < 9 {
+            byte |= 0x80;
+        }
+        out.push(byte);
+    }
+}
+
+/// Overwrite a 10-byte padded signed LEB128 slot in place during linking (`wasm64`).
+#[cfg_attr(not(feature = "linker"), allow(dead_code))]
+pub(crate) fn patch_i64_leb_padded10(buf: &mut [u8], off: usize, mut val: i64) {
+    for i in 0..10 {
+        let mut byte = (val & 0x7F) as u8;
+        val >>= 7;
+        if i < 9 {
+            byte |= 0x80;
+        }
+        buf[off + i] = byte;
     }
 }
 
@@ -279,6 +334,15 @@ impl WasmEncoder {
         self.write_block_type(bt);
     }
 
+    /// Emit `block (type idx)` with a 5-byte padded positive `s33` type index
+    /// for `R_WASM_TYPE_INDEX_LEB` relocation, returning its byte offset.
+    pub(crate) fn block_type_padded5(&mut self, type_idx: u32) -> u32 {
+        self.buf.push(0x02);
+        let off = self.buf.len() as u32;
+        write_u32_leb_padded5(&mut self.buf, type_idx);
+        off
+    }
+
     pub(crate) fn loop_(&mut self, bt: BlockType) {
         self.buf.push(0x03);
         self.write_block_type(bt);
@@ -343,6 +407,37 @@ impl WasmEncoder {
     /// `(type_operand_offset, table_operand_offset)`.
     pub(crate) fn call_indirect_padded5(&mut self, type_idx: u32, table_idx: u32) -> (u32, u32) {
         self.buf.push(0x11);
+        let ty_off = self.buf.len() as u32;
+        write_u32_leb_padded5(&mut self.buf, type_idx);
+        let tbl_off = self.buf.len() as u32;
+        write_u32_leb_padded5(&mut self.buf, table_idx);
+        (ty_off, tbl_off)
+    }
+
+    pub(crate) fn return_call(&mut self, func_idx: u32) {
+        self.buf.push(0x12);
+        write_u32_leb(&mut self.buf, func_idx);
+    }
+
+    pub(crate) fn return_call_padded5(&mut self, func_idx: u32) -> u32 {
+        self.buf.push(0x12);
+        let off = self.buf.len() as u32;
+        write_u32_leb_padded5(&mut self.buf, func_idx);
+        off
+    }
+
+    pub(crate) fn return_call_indirect(&mut self, type_idx: u32, table_idx: u32) {
+        self.buf.push(0x13);
+        write_u32_leb(&mut self.buf, type_idx);
+        write_u32_leb(&mut self.buf, table_idx);
+    }
+
+    pub(crate) fn return_call_indirect_padded5(
+        &mut self,
+        type_idx: u32,
+        table_idx: u32,
+    ) -> (u32, u32) {
+        self.buf.push(0x13);
         let ty_off = self.buf.len() as u32;
         write_u32_leb_padded5(&mut self.buf, type_idx);
         let tbl_off = self.buf.len() as u32;
@@ -538,6 +633,13 @@ impl WasmEncoder {
         self.buf.push(0x00);
     }
 
+    pub(crate) fn memory_init(&mut self, seg_idx: u32) {
+        self.buf.push(0xFC);
+        write_u32_leb(&mut self.buf, 8);
+        write_u32_leb(&mut self.buf, seg_idx);
+        self.buf.push(0x00);
+    }
+
     pub(crate) fn memory_copy(&mut self) {
         self.buf.push(0xFC);
         write_u32_leb(&mut self.buf, 10);
@@ -549,6 +651,60 @@ impl WasmEncoder {
         self.buf.push(0xFC);
         write_u32_leb(&mut self.buf, 11);
         self.buf.push(0x00);
+    }
+
+    // ---- Threads / Atomics (0xFE) ----
+
+    pub(crate) fn atomic_fence(&mut self) {
+        self.buf.push(0xFE);
+        write_u32_leb(&mut self.buf, atomic_op::ATOMIC_FENCE);
+        self.buf.push(0x00);
+    }
+
+    pub(crate) fn atomic_mem(&mut self, sub: u32, m: MemArg) {
+        self.buf.push(0xFE);
+        write_u32_leb(&mut self.buf, sub);
+        self.write_memarg(m);
+    }
+
+    // ---- Exception Handling (try_table / throw) ----
+
+    pub(crate) fn throw(&mut self, tag_idx: u32) {
+        self.buf.push(0x08);
+        write_u32_leb(&mut self.buf, tag_idx);
+    }
+
+    pub(crate) fn throw_padded5(&mut self, tag_idx: u32) -> u32 {
+        self.buf.push(0x08);
+        let off = self.buf.len() as u32;
+        write_u32_leb_padded5(&mut self.buf, tag_idx);
+        off
+    }
+
+    /// Emit `try_table` with a single `(catch tag_idx label_depth)` clause.
+    /// When `padded_tag` is true, encodes `tag_idx` as a 5-byte padded ULEB128
+    /// and returns its byte offset for `R_WASM_EVENT_INDEX_LEB`.
+    pub(crate) fn try_table_catch(
+        &mut self,
+        bt: BlockType,
+        tag_idx: u32,
+        label_depth: u32,
+        padded_tag: bool,
+    ) -> Option<u32> {
+        self.buf.push(0x1F);
+        self.write_block_type(bt);
+        write_u32_leb(&mut self.buf, 1); // 1 catch clause
+        self.buf.push(0x00); // catch tag label
+        let tag_off = if padded_tag {
+            let off = self.buf.len() as u32;
+            write_u32_leb_padded5(&mut self.buf, tag_idx);
+            Some(off)
+        } else {
+            write_u32_leb(&mut self.buf, tag_idx);
+            None
+        };
+        write_u32_leb(&mut self.buf, label_depth);
+        tag_off
     }
 
     pub(crate) fn v128_load(&mut self, m: MemArg) {
@@ -607,6 +763,13 @@ impl WasmEncoder {
     pub(crate) fn i64_const(&mut self, val: i64) {
         self.buf.push(0x42);
         write_i64_leb(&mut self.buf, val);
+    }
+
+    pub(crate) fn i64_const_padded10(&mut self, val: i64) -> u32 {
+        self.buf.push(0x42);
+        let off = self.buf.len() as u32;
+        write_i64_leb_padded10(&mut self.buf, val);
+        off
     }
 
     pub(crate) fn f32_const_bits(&mut self, bits: u32) {
@@ -942,6 +1105,39 @@ pub(crate) mod simd_op {
     pub(crate) const F32X4_CONVERT_I32X4_U: u32 = 0xFB;
     pub(crate) const F64X2_CONVERT_LOW_I32X4_S: u32 = 0xFE;
     pub(crate) const F64X2_CONVERT_LOW_I32X4_U: u32 = 0xFF;
+}
+
+/// WebAssembly threads / atomics (`0xFE` prefix) sub-opcodes.
+#[allow(dead_code)]
+pub(crate) mod atomic_op {
+    pub(crate) const MEMORY_ATOMIC_NOTIFY: u32 = 0x00;
+    pub(crate) const MEMORY_ATOMIC_WAIT32: u32 = 0x01;
+    pub(crate) const MEMORY_ATOMIC_WAIT64: u32 = 0x02;
+    pub(crate) const ATOMIC_FENCE: u32 = 0x03;
+
+    pub(crate) const LOAD_BASE: u32 = 0x10;
+    pub(crate) const STORE_BASE: u32 = 0x17;
+    pub(crate) const RMW_ADD_BASE: u32 = 0x1E;
+    pub(crate) const RMW_SUB_BASE: u32 = 0x25;
+    pub(crate) const RMW_AND_BASE: u32 = 0x2C;
+    pub(crate) const RMW_OR_BASE: u32 = 0x33;
+    pub(crate) const RMW_XOR_BASE: u32 = 0x3A;
+    pub(crate) const RMW_XCHG_BASE: u32 = 0x41;
+    pub(crate) const RMW_CMPXCHG_BASE: u32 = 0x48;
+
+    /// Return the sub-opcode offset (`0..=6`) within a `0xFE` atomic group for
+    /// `(want_i32, width)` along with the natural alignment `log2(width)`.
+    pub(crate) const fn slot(want_i32: bool, width: u8) -> (u32, u32) {
+        match (want_i32, width) {
+            (true, 1) => (2, 0),
+            (true, 2) => (3, 1),
+            (true, _) => (0, 2),
+            (false, 1) => (4, 0),
+            (false, 2) => (5, 1),
+            (false, 4) => (6, 2),
+            (false, _) => (1, 3),
+        }
+    }
 }
 
 #[cfg(test)]

@@ -422,7 +422,7 @@ fn resolve_single_tu_extern_refs(
     let machine = match target {
         Target::LinuxX64 | Target::WindowsX64 => Machine::X86_64,
         Target::MacOSAarch64 | Target::LinuxAarch64 | Target::WindowsAarch64 => Machine::Aarch64,
-        Target::Wasm32 | Target::Wasm32Wasi => {
+        Target::Wasm32 | Target::Wasm32Wasi | Target::Wasm64 | Target::Wasm64Wasi => {
             return Err(C5Error::hard(
                 Code::UNSUPPORTED,
                 "WebAssembly object emission is not yet implemented",
@@ -603,7 +603,7 @@ pub fn emit_native_reporting(
         Some(mut l) if output_kind == OutputKind::Relocatable => {
             let machine = match target {
                 Target::LinuxX64 | Target::WindowsX64 => Machine::X86_64,
-            Target::Wasm32 | Target::Wasm32Wasi => {
+            Target::Wasm32 | Target::Wasm32Wasi | Target::Wasm64 | Target::Wasm64Wasi => {
                 return Err(C5Error::hard(
                     Code::UNSUPPORTED,
                     "WebAssembly object emission is not yet implemented",
@@ -973,7 +973,7 @@ fn write_image_for(
                 Machine::Aarch64
             }
             Target::LinuxX64 | Target::WindowsX64 => Machine::X86_64,
-            Target::Wasm32 | Target::Wasm32Wasi => {
+            Target::Wasm32 | Target::Wasm32Wasi | Target::Wasm64 | Target::Wasm64Wasi => {
                 return Err(C5Error::hard(
                     Code::UNSUPPORTED,
                     "WebAssembly object emission is not yet implemented",
@@ -1010,10 +1010,12 @@ fn write_image_for(
         Target::LinuxX64 => elf::write(program, build, Machine::X86_64),
         Target::WindowsX64 => pe(Machine::X86_64),
         Target::WindowsAarch64 => pe(Machine::Aarch64),
-        Target::Wasm32 | Target::Wasm32Wasi => Err(C5Error::hard(
-            Code::UNSUPPORTED,
-            "WebAssembly object emission is not yet implemented",
-        )),
+        Target::Wasm32 | Target::Wasm32Wasi | Target::Wasm64 | Target::Wasm64Wasi => {
+            Err(C5Error::hard(
+                Code::UNSUPPORTED,
+                "WebAssembly object emission is not yet implemented",
+            ))
+        }
     }
 }
 

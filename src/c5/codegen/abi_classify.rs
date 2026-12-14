@@ -276,7 +276,7 @@ pub(crate) fn classify_aggregate(desc: &AggDesc, abi: Abi, is_return: bool) -> A
             // follows AAPCS64 aggregate rules.
             classify_aapcs64(desc, is_return)
         }
-        Arch::Wasm32 => classify_wasm32(desc, is_return),
+        Arch::Wasm32 | Arch::Wasm64 => classify_wasm32(desc, is_return),
     }
 }
 

@@ -30,17 +30,27 @@ pub(super) struct VmUnit {
     weak: BTreeSet<String>,
     /// Each extern function's placeholder `ent_pc`, weak ones included.
     imports: BTreeMap<usize, String>,
+    /// Host-supplied function bindings (name -> index in `binding_names`),
+    /// used when resolving static function-pointer initializers.
+    host_bindings: BTreeMap<String, i64>,
     /// True for the primary program and eagerly linked user units; false for
     /// on-demand runtime / C-library members.
     is_user: bool,
 }
 
 impl VmUnit {
-    pub(super) fn lift(program: Program) -> Result<Self, C5Error> {
-        Self::lift_as(program, true)
+    pub(super) fn lift(
+        program: Program,
+        host_supplies: &dyn Fn(&str) -> bool,
+    ) -> Result<Self, C5Error> {
+        Self::lift_as(program, true, host_supplies)
     }
 
-    pub(super) fn lift_as(mut program: Program, is_user: bool) -> Result<Self, C5Error> {
+    pub(super) fn lift_as(
+        mut program: Program,
+        is_user: bool,
+        host_supplies: &dyn Fn(&str) -> bool,
+    ) -> Result<Self, C5Error> {
         use crate::c5::codegen::ssa::shadow;
         // A weak function nothing defines is the null address, as a link
         // resolves it; only a call to it, when made, fails.
@@ -80,13 +90,20 @@ impl VmUnit {
         let mut binding_names: Vec<String> = (program.dylibs.iter())
             .flat_map(|d| d.bindings.iter().map(|b| b.local_name.clone()))
             .collect();
-        super::bind_interpreter_library(&program, &mut funcs, &weak_fn_pcs, &mut binding_names);
+        let host_bindings = super::bind_interpreter_library(
+            &program,
+            &mut funcs,
+            &weak_fn_pcs,
+            &mut binding_names,
+            host_supplies,
+        );
         Ok(Self {
             program,
             funcs,
             binding_names,
             weak,
             imports,
+            host_bindings,
             is_user,
         })
     }
@@ -144,7 +161,7 @@ impl VmUnit {
     }
 
     /// The strong external names referenced, neither defined, bound nor supplied.
-    pub(super) fn undefined(&self) -> BTreeSet<String> {
+    pub(super) fn undefined(&self, host_supplies: &dyn Fn(&str) -> bool) -> BTreeSet<String> {
         let mut names: BTreeSet<&str> = BTreeSet::new();
         for f in &self.funcs {
             for inst in &f.insts {
@@ -186,6 +203,7 @@ impl VmUnit {
                     && !internal.contains(n)
                     && !self.data_bound(n)
                     && !ssa::interp_supplies(n)
+                    && !host_supplies(n)
             })
             .map(String::from)
             .collect()
@@ -207,11 +225,18 @@ pub(super) type Sources<'a> = Option<&'a core::convert::Infallible>;
 
 /// The run's units: the program, then the on-demand sources a native link
 /// would join to it, offered once the program leaves a name undefined.
-pub(super) fn join_on_demand(user: VmUnit, sources: Sources<'_>) -> Result<Vec<VmUnit>, C5Error> {
+pub(super) fn join_on_demand(
+    user: VmUnit,
+    sources: Sources<'_>,
+    host_supplies: &dyn Fn(&str) -> bool,
+) -> Result<Vec<VmUnit>, C5Error> {
     match sources {
         #[cfg(feature = "linker")]
-        Some(sources) => pull_members(user, sources),
-        _ => Ok(alloc::vec![user]),
+        Some(sources) => pull_members(user, sources, host_supplies),
+        _ => {
+            let _ = host_supplies;
+            Ok(alloc::vec![user])
+        }
     }
 }
 
@@ -219,8 +244,9 @@ pub(super) fn join_on_demand(user: VmUnit, sources: Sources<'_>) -> Result<Vec<V
 fn pull_members(
     user: VmUnit,
     sources: &crate::c5::linker::OnDemandSources,
+    host_supplies: &dyn Fn(&str) -> bool,
 ) -> Result<Vec<VmUnit>, C5Error> {
-    let mut undefined = user.undefined();
+    let mut undefined = user.undefined(host_supplies);
     let (strong, weak) = user.program.external_definitions();
     let mut defined: BTreeSet<String> = strong.into_iter().chain(weak).collect();
     undefined.extend(
@@ -234,8 +260,8 @@ fn pull_members(
     }
     let members = sources.interp_members()?;
     crate::c5::linker::on_demand::select(members, &mut defined, &mut undefined, |i| {
-        let unit = VmUnit::lift_as(members[i].program.clone(), members[i].eager)?;
-        let refs = unit.undefined().into_iter().collect();
+        let unit = VmUnit::lift_as(members[i].program.clone(), members[i].eager, host_supplies)?;
+        let refs = unit.undefined(host_supplies).into_iter().collect();
         units.push(unit);
         Ok(refs)
     })?;
@@ -269,6 +295,7 @@ struct Bases {
 type Table = BTreeMap<String, (usize, Def, bool)>;
 
 fn undefined(name: &str) -> C5Error {
+    let name = crate::c5::mach_o_name::shown(name);
     C5Error::Runtime(format!("undefined reference to `{name}`"))
 }
 
@@ -504,8 +531,11 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
                 (Some(&(_, idx)), _) => (ssa::IMPORT_ADDR_TAG | (idx + b.binding)) as u64,
                 (None, Some(name)) => match code(name) {
                     Some(at) => ssa::CODE_ADDR_TAG as u64 | at as u64,
-                    None if u.weak.contains(name.as_str()) => 0,
-                    None => return Err(undefined(name)),
+                    None => match u.host_bindings.get(name.as_str()) {
+                        Some(&idx) => (ssa::IMPORT_ADDR_TAG | (idx + b.binding)) as u64,
+                        None if u.weak.contains(name.as_str()) => 0,
+                        None => return Err(undefined(name)),
+                    },
                 },
                 (None, None) => ssa::CODE_ADDR_TAG as u64 | (pc + b.pc) as u64,
             };

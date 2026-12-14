@@ -10,10 +10,11 @@ use alloc::string::ToString;
 use alloc::vec::Vec;
 
 use super::super::error::C5Error;
-use super::super::host::Host;
+use super::super::host::{Host, HostCall};
 use super::super::ir::{
     AtomicRmwOp, BinOp, FpCastKind, FunctionSsa, Inst, LoadKind, StoreKind, Terminator, ValueId,
 };
+use super::VmMemory;
 use super::eval::{self, round_if_f32};
 use super::fenv::{BINARY32, BINARY64, Format, FpEnv, Round};
 
@@ -159,7 +160,7 @@ pub(super) struct Memory {
     stdio: usize,
     /// The interpreted target, whose `long` and `long double` formats and
     /// libc conventions the library shims follow.
-    target: crate::c5::codegen::Target,
+    pub(super) target: crate::c5::codegen::Target,
     /// The program's floating-point environment.
     fp: FpEnv,
     /// Where `strtok` resumes, 0 before its first call.
@@ -451,7 +452,10 @@ impl Memory {
                         alloc.len
                     )));
                 }
-                if addr + len > alloc.start + alloc.len {
+                if addr
+                    .checked_add(len)
+                    .is_none_or(|end| end > alloc.start + alloc.len)
+                {
                     return Err(C5Error::Runtime(format!(
                         "out-of-bounds: {}-byte {} access at 0x{addr:x} runs past allocation #{} end=0x{:x}",
                         len,
@@ -685,6 +689,49 @@ impl Memory {
         Ok(())
     }
 
+    pub(super) fn read_bytes_checked(&self, addr: usize, len: usize) -> Result<&[u8], C5Error> {
+        if len == 0 {
+            return Ok(&[]);
+        }
+        Self::null_access("load", addr, len)?;
+        self.check_data_access(addr, len, AccessKind::Read)?;
+        self.read_bytes(addr, len)
+    }
+
+    pub(super) fn write_bytes_checked(&mut self, addr: usize, src: &[u8]) -> Result<(), C5Error> {
+        if src.is_empty() {
+            return Ok(());
+        }
+        Self::null_access("store", addr, src.len())?;
+        self.check_data_access(addr, src.len(), AccessKind::Write)?;
+        self.write_bytes(addr, src)
+    }
+
+    pub(super) fn read_cstring_bounded(
+        &self,
+        addr: usize,
+        max_len: usize,
+    ) -> Result<Vec<u8>, C5Error> {
+        Self::null_access("load", addr, 1)?;
+        self.check_data_access(addr, 1, AccessKind::Read)?;
+        let limit = self
+            .bytes
+            .len()
+            .min(addr.saturating_add(max_len).saturating_add(1));
+        let mut i = addr;
+        while i < limit && self.bytes[i] != 0 {
+            i += 1;
+        }
+        if i >= limit || i >= self.bytes.len() {
+            return Err(C5Error::Runtime(format!(
+                "vm_ssa: read_cstring: missing NUL terminator within {max_len} bytes past addr 0x{addr:x}",
+            )));
+        }
+        let span = (i - addr) + 1;
+        self.check_data_access(addr, span, AccessKind::Read)?;
+        Ok(self.bytes[addr..i].to_vec())
+    }
+
     fn copy_within(&mut self, dst: usize, src: usize, n: usize) -> Result<(), C5Error> {
         Self::null_access("copy from", src, n)?;
         Self::null_access("copy to", dst, n)?;
@@ -735,6 +782,10 @@ pub(super) struct Program<'a> {
     /// SSA-VM looks the name up and dispatches to the matching
     /// libc shim.
     binding_names: &'a [alloc::string::String],
+    /// Per-binding flag for symbols supplied by [`Host::supplies_ext`] rather
+    /// than the interpreter's built-in C library; those route through the
+    /// engine so a host call can cooperatively suspend execution.
+    host_ext_mask: Vec<bool>,
     /// Byte offset within `Memory::bytes` where the thread-local
     /// block starts. `Inst::TlsAddr(off)` resolves to
     /// `tls_base + off`. The interpreter is single-threaded and
@@ -772,6 +823,7 @@ impl<'a> Program<'a> {
             funcs,
             ent_pc_to_idx,
             binding_names: &[],
+            host_ext_mask: Vec::new(),
             tls_base: 0,
             aarch64: target.is_aarch64(),
             ctfe: false,
@@ -854,6 +906,13 @@ impl<'a> Program<'a> {
         self
     }
 
+    pub(super) fn with_host_ext<H: Host>(mut self, host: &H) -> Self {
+        self.host_ext_mask = (self.binding_names.iter())
+            .map(|n| !interp_supplies(n) && host.supplies_ext(n))
+            .collect();
+        self
+    }
+
     pub(super) fn with_tls_base(mut self, tls_base: usize) -> Self {
         self.tls_base = tls_base;
         self
@@ -864,10 +923,16 @@ impl<'a> Program<'a> {
     }
 
     /// Whether the library function binding `idx` names calls the program
-    /// back, so the engine runs it.
-    fn calls_back(&self, idx: i64) -> bool {
-        self.binding_name(idx)
-            .is_ok_and(|name| sort::NAMES.contains(&name))
+    /// back or is supplied by the host, so the engine runs it.
+    pub(super) fn runs_in_engine(&self, idx: i64) -> bool {
+        let is_host = usize::try_from(idx)
+            .ok()
+            .and_then(|i| self.host_ext_mask.get(i).copied())
+            .unwrap_or(false);
+        is_host
+            || self
+                .binding_name(idx)
+                .is_ok_and(|name| sort::NAMES.contains(&name))
     }
 
     pub(super) fn binding_name(&self, idx: i64) -> Result<&'a str, C5Error> {
@@ -1509,7 +1574,9 @@ fn ctfe_run(
     machine.push_root(&mut monitor, entry, args, arg_is_addr)?;
     match machine.run(&mut monitor)? {
         engine::Outcome::Returned(r) => Ok(r),
-        engine::Outcome::Stopped => unreachable!("the evaluation does not stop"),
+        engine::Outcome::Stopped | engine::Outcome::Suspended(_) => {
+            unreachable!("the evaluation does not stop")
+        }
     }
 }
 
@@ -3377,10 +3444,39 @@ fn dispatch_callext<H: Host>(
         }),
         // TODO: the library surface bound here is partial; `strcpy`,
         // `abs` and `atoi` are among the calls with no binding.
-        _ => Err(C5Error::Runtime(format!(
-            "vm_ssa: library call `{name}` is not implemented under --interp",
-        ))),
+        _ => {
+            let mut vm_mem = VmMemory::new(mem);
+            if let Some(res) = host.call_ext(name, args, &mut vm_mem) {
+                return match res? {
+                    HostCall::Return(v) => Ok(v),
+                    HostCall::Suspend(tag) => Err(C5Error::Runtime(format!(
+                        "vm_ssa: host call `{name}` suspended (tag {tag}) in a non-suspendable context",
+                    ))),
+                };
+            }
+            Err(C5Error::Runtime(format!(
+                "vm_ssa: library call `{name}` is not implemented under --interp",
+            )))
+        }
     }
+}
+
+/// Dispatch an external call in an engine context where cooperative host
+/// suspension is supported. Built-in C library symbols take precedence over
+/// [`Host::call_ext`].
+pub(super) fn dispatch_host_or_lib<H: Host>(
+    name: &str,
+    args: &[i64],
+    mem: &mut Memory,
+    host: &mut H,
+) -> Result<HostCall, C5Error> {
+    if !interp_supplies(name) {
+        let mut vm_mem = VmMemory::new(mem);
+        if let Some(res) = host.call_ext(name, args, &mut vm_mem) {
+            return res;
+        }
+    }
+    dispatch_callext(name, args, mem, host).map(HostCall::Return)
 }
 
 /// Read a NUL-terminated C string out of memory. Bounds-checks

@@ -174,6 +174,10 @@ pub enum DebugStop {
     Yielded {
         steps: u64,
     },
+    HostSuspended {
+        tag: u64,
+        steps: u64,
+    },
     Exited {
         code: i64,
         steps: u64,
@@ -531,6 +535,8 @@ pub struct VmDebugger<H: Host> {
     /// The entry function's result.
     status: i64,
     stepper: Stepper,
+    /// Pending host suspension tag when waiting on [`Self::resume_after_host`].
+    host_suspended: Option<u64>,
 }
 
 #[cfg(feature = "std")]
@@ -543,7 +549,8 @@ impl VmDebugger<crate::c5::host::StdHost> {
 impl<H: Host> VmDebugger<H> {
     /// As [`super::Vm::with_host`].
     pub fn with_host(program: Program, host: H) -> Self {
-        Self::from_linked(Linked::with_default_sources(program, true), host)
+        let linked = Linked::with_default_sources(program, true, &|n| host.supplies_ext(n));
+        Self::from_linked(linked, host)
     }
 
     /// As [`super::Vm::with_sources`].
@@ -553,7 +560,8 @@ impl<H: Host> VmDebugger<H> {
         host: H,
         sources: &crate::c5::linker::OnDemandSources,
     ) -> Self {
-        Self::from_linked(Linked::new(program, Some(sources), true), host)
+        let linked = Linked::new(program, Some(sources), true, &|n| host.supplies_ext(n));
+        Self::from_linked(linked, host)
     }
 
     fn from_linked(linked: Linked, host: H) -> Self {
@@ -590,6 +598,7 @@ impl<H: Host> VmDebugger<H> {
                 stack: 0,
                 depth: 0,
             },
+            host_suspended: None,
         };
         dbg.rebuild_line_index();
         dbg
@@ -817,7 +826,7 @@ impl<H: Host> VmDebugger<H> {
     fn frame_current_loc(&self, cf: &StoredFrame, is_top: bool) -> Option<(u32, u32)> {
         let func = self.ssa_funcs.as_ref().ok()?.get(cf.func_idx)?;
         let at = |v: ValueId| func.inst_src.get(v as usize).filter(|s| s.line > 0);
-        let src = if is_top {
+        let src = if is_top && !cf.is_host_suspended() {
             func.blocks.get(cf.block_idx).and_then(|b| {
                 let (start, end) = (b.inst_range.start, b.inst_range.end);
                 match start + cf.cursor.pos as u32 {
@@ -874,6 +883,7 @@ impl<H: Host> VmDebugger<H> {
         }
         let prog = SsaProgram::new(funcs, &self.ent_pc_to_idx, self.target)
             .with_bindings(&self.binding_names)
+            .with_host_ext(&self.host)
             .with_tls_base(self.launch.tls_base);
         let env = self.host.environment();
         let (mem, argv) = engine::load(&prog, &self.launch, &self.options, &env, self.target)?;
@@ -891,6 +901,7 @@ impl<H: Host> VmDebugger<H> {
         let funcs = self.ssa_funcs.as_deref().unwrap_or(&[]);
         let prog = SsaProgram::new(funcs, &self.ent_pc_to_idx, self.target)
             .with_bindings(&self.binding_names)
+            .with_host_ext(&self.host)
             .with_tls_base(self.launch.tls_base);
         let mut active = core::mem::replace(&mut self.active, ParkedStack::root()).attach(funcs);
         let mut coros: BTreeMap<_, _> = (core::mem::take(&mut self.coros).into_iter())
@@ -943,11 +954,22 @@ impl<H: Host> VmDebugger<H> {
     /// yet starts paused at its first user line for every mode but
     /// [`StepMode::Continue`].
     pub fn resume(&mut self, mode: StepMode, max_steps: usize) -> Result<DebugStop, C5Error> {
+        if let Some(tag) = self.host_suspended {
+            return Ok(DebugStop::HostSuspended {
+                tag,
+                steps: self.stepper.total_steps,
+            });
+        }
         let fresh = self.phase == Phase::NotStarted;
         self.ensure_started()?;
         if let Some(stop) = self.terminal_stop() {
             return Ok(stop);
         }
+        self.set_step_mode(mode, fresh);
+        self.resume_slice(max_steps)
+    }
+
+    fn set_step_mode(&mut self, mode: StepMode, fresh: bool) {
         let stack = self.active.frames.first().map_or(0, |f| f.data.id);
         let top = self.active.frames.last().map(|f| (f.data.id, f.data.level));
         self.stepper.step = Some(match (mode, top) {
@@ -962,6 +984,31 @@ impl<H: Host> VmDebugger<H> {
             (StepMode::StepOver, Some((frame, _))) => ActiveStep::StepOver { frame },
             (StepMode::StepOut, Some((frame, _))) => ActiveStep::StepOut { frame },
         });
+    }
+
+    /// Complete a pending [`DebugStop::HostSuspended`] with scalar return
+    /// value `ret` and resume execution. When `mode` is `None`, continues the
+    /// stepping mode that was active when the host suspended.
+    pub fn resume_after_host(
+        &mut self,
+        ret: i64,
+        mode: Option<StepMode>,
+        max_steps: usize,
+    ) -> Result<DebugStop, C5Error> {
+        if let Some(stop) = self.terminal_stop() {
+            return Ok(stop);
+        }
+        if self.host_suspended.take().is_none() {
+            return Err(C5Error::Runtime(
+                "vm_debug: resume_after_host called when not host-suspended".to_string(),
+            ));
+        }
+        if let Err(e) = self.with_machine(|m, w| m.complete_host_suspend(w, ret)) {
+            return Ok(self.handle_runtime_error(e));
+        }
+        if let Some(m) = mode {
+            self.set_step_mode(m, false);
+        }
         self.resume_slice(max_steps)
     }
 
@@ -969,6 +1016,12 @@ impl<H: Host> VmDebugger<H> {
     pub fn resume_slice(&mut self, max_steps: usize) -> Result<DebugStop, C5Error> {
         if let Some(stop) = self.terminal_stop() {
             return Ok(stop);
+        }
+        if let Some(tag) = self.host_suspended {
+            return Ok(DebugStop::HostSuspended {
+                tag,
+                steps: self.stepper.total_steps,
+            });
         }
         if self.phase == Phase::NotStarted {
             return self.resume(StepMode::StartPaused, max_steps);
@@ -988,6 +1041,13 @@ impl<H: Host> VmDebugger<H> {
                     self.stepper.step = None;
                     self.enter_reported_line();
                     return Ok(self.paused(reason));
+                }
+                Ok(Outcome::Suspended(tag)) => {
+                    self.host_suspended = Some(tag);
+                    return Ok(DebugStop::HostSuspended {
+                        tag,
+                        steps: self.stepper.total_steps,
+                    });
                 }
                 Ok(Outcome::Returned(r)) => {
                     if self.phase == Phase::Entry {
@@ -1024,6 +1084,13 @@ impl<H: Host> VmDebugger<H> {
         if let Some(stop) = self.terminal_stop() {
             return Ok(stop);
         }
+        if let Some(tag) = self.host_suspended {
+            self.stepper.step = Some(ActiveStep::Land);
+            return Ok(DebugStop::HostSuspended {
+                tag,
+                steps: self.stepper.total_steps,
+            });
+        }
         let stop = if self.phase == Phase::NotStarted {
             self.resume(StepMode::StartPaused, LANDING_STEPS)?
         } else if self.stepper.step.is_none() {
@@ -1046,6 +1113,7 @@ impl<H: Host> VmDebugger<H> {
     /// a fault that keeps the frames for inspection.
     fn handle_runtime_error(&mut self, e: C5Error) -> DebugStop {
         self.stepper.step = None;
+        self.host_suspended = None;
         if let Some(code) = ssa::exit_status_of(&e) {
             self.active.frames.clear();
             self.phase = Phase::Exited(code);

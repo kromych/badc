@@ -8663,6 +8663,27 @@ fn local_label_unit(n: usize) -> String {
     s
 }
 
+/// A declaration's asm label names the symbol the interpreter binds, as a
+/// native link resolves it: the C library's `strlen` on ELF, and on Mach-O
+/// the raw symbol `strlen`, which is not the library's `_strlen`.
+#[test]
+fn an_asm_label_names_the_symbol_the_interpreter_binds() {
+    let src = "unsigned long my_len(const char *) __asm__(\"strlen\");\n\
+               int main(void) { return (int)my_len(\"hello\"); }\n";
+    let run = |target| {
+        let program = crate::Compiler::with_options(src.to_string(), target, Default::default())
+            .compile()
+            .expect("compiles");
+        crate::Vm::new(program).run()
+    };
+    assert_eq!(run(crate::Target::LinuxX64).expect("runs"), 5);
+    let err = run(crate::Target::MacOSAarch64).expect_err("no raw `strlen`");
+    assert_eq!(
+        err.to_string(),
+        "error: runtime: undefined reference to `strlen`"
+    );
+}
+
 /// The tests that time a pass against a larger input; the test runner
 /// runs them apart from the rest, one at a time.
 #[cfg(not(debug_assertions))]
